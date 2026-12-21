@@ -3,6 +3,7 @@
  "hook_event_name": "PreToolUse",
  "tool_name": "Bash",
  "tool_input": {
-  "command": "npm test"
+  "command": "npm test",
+  "run_in_background": true
  }
 }

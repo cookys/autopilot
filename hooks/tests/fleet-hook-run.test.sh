@@ -16,7 +16,7 @@ cd "$TEST_TMP" || exit 1
 WRAP="${FLEET_HOOK_RUN_UNDER_TEST:-$REPO_ROOT/hooks/fleet-hook-run.sh}"
 name=bash-test-timeout-guard
 allow='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}'
-block='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test"}}'
+block='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true}}'
 
 parity() {
   local wrapper=$1 payload=$2
@@ -204,7 +204,7 @@ guards=(
   promise-needs-id-guard
 )
 payloads=(
-  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test"}}'
+  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true}}'
   '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"mcp__fleet__send","tool_input":{"to":"pm/console","content":"操作員掛載步驟請 PM 轉交，等操作員"}}'
 )
 

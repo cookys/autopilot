@@ -84,6 +84,9 @@ case "${MUTATE:-none}" in
   notes) git -C "$MAIN_SBX" -c user.email=t@t -c user.name=t notes add -f -m "foreign note" HEAD ;;
   mergerun) git -C "$MAIN_SBX" -c user.email=t@t -c user.name=t merge -q --no-edit "$(git rev-parse HEAD)" ;;
   editfile) echo tampered >> "$MAIN_SBX/README-fp.txt" ;;
+  develop_untracked)
+    git -C "$MAIN_SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "main moved"
+    echo leak > "$MAIN_SBX/zzz-untracked-leak.txt" ;;
   symlink) mkdir -p cl; ln -s "$MAIN_SBX/node_modules" cl/node_modules
            mkdir -p cl/node_modules/.vite-temp; echo cfg > cl/node_modules/.vite-temp/vitest.config.js ;;
   insidelink) mkdir -p cl/node_modules; ln -s ../ok.txt cl/inside-link ;;
@@ -464,5 +467,77 @@ assert_contains "$OUT" '"status": "boundary_rejected"' "neg control: notes …st
 OUT="$(run hetero/day-look/negft fetch)"
 assert_contains "$OUT" '"status": "committed"' "neg control: fetch of a remote ref stays committed even without the ignore rule (remotes are outside the fingerprint)"
 SCRIPT="$SCRIPT_SAVE"
+
+# Tracked `git ls-files` past MAX_ARG_STRLEN (128KiB per argv). Passing it via
+# awk -v never execs awk, the untracked walk is empty on both sides of a HEAD
+# fast-forward, and an untracked edit is fail-open. The list is a temp file.
+BIG="$TEST_TMP/big-arg-repo"
+mkdir -p "$BIG"
+git -C "$BIG" init -q -b develop
+BIG_N="$BIG" python3 - <<'PY'
+import os
+root = os.path.join(os.environ["BIG_N"], "bulk")
+os.makedirs(root, exist_ok=True)
+for i in range(2500):
+    with open(os.path.join(root, f"{i:04d}-" + "n" * 80), "w", encoding="ascii") as fh:
+        fh.write("x\n")
+PY
+git -C "$BIG" add -A
+git -C "$BIG" -c user.email=t@t -c user.name=t commit -q -m "bulk tracked"
+printf 'node_modules/\n' >> "$BIG/.git/info/exclude"
+SBX_SAVE="$SBX"
+BASE_SAVE="$BASE_FULL"
+SBX="$BIG"
+BASE_FULL="$(git -C "$BIG" rev-parse HEAD)"
+OUT="$(run hetero/day-look/bigarg develop_untracked)"
+assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "arg-max: an untracked edit beside an ignorable HEAD advance still rejects"
+assert_contains "$OUT" '"status": "boundary_rejected"' "arg-max: …status boundary_rejected"
+assert_not_contains "$OUT" 'Argument list too long' "arg-max: awk is started; the tracked list is not an argv"
+assert_file_exists "$BIG/zzz-untracked-leak.txt" "arg-max: fixture wrote the untracked file"
+git -C "$BIG" reset -q --hard HEAD~1
+rm -f "$BIG/zzz-untracked-leak.txt"
+
+# Negative control: put the awk -v form back. The same fixture must fail open
+# and the shell must report that awk could not be executed.
+MUT_ARG="$TEST_TMP/mut-arg"
+mkdir -p "$MUT_ARG"
+cp -a "$REPO_ROOT/scripts" "$MUT_ARG/scripts"
+for _d in hooks skills references platforms mods docs src; do
+  [ -e "$REPO_ROOT/$_d" ] && ln -s "$REPO_ROOT/$_d" "$MUT_ARG/$_d"
+done
+python3 - "$MUT_ARG/scripts/lib/main-checkout-boundary.sh" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text()
+start = text.index("_fp_walk_untracked() {")
+end = text.index("_fp_idx_flags() {")
+old = r'''_fp_walk_untracked() {
+  local repo="$1"
+  local tracked
+  tracked="$(git -C "$repo" ls-files 2>/dev/null | LC_ALL=C sort)"
+  find "$repo" -xdev \( -path "$repo/.git" -prune -o -path "$repo/.claude/worktrees" -prune \) -o -printf '%P\t%y\t%m\t%s\t%T@\t%l\n' 2>/dev/null \
+    | awk -F '\t' -v tracked="$tracked" '
+        BEGIN {
+          n = split(tracked, t, "\n")
+          for (i = 1; i <= n; i++) if (t[i] != "") T[t[i]] = 1
+        }
+        $1 == "" { next }
+        $2 == "d" { next }
+        $1 in T { next }
+        { print }
+      ' | LC_ALL=C sort
+}
+
+'''
+p.write_text(text[:start] + old + text[end:])
+PY
+SCRIPT="$MUT_ARG/scripts/dispatch-hetero.sh"
+OUT="$(run hetero/day-look/bigargneg develop_untracked)"
+assert_contains "$OUT" 'Argument list too long' "neg control: awk -v of the tracked list does not exec"
+assert_contains "$OUT" '"status": "committed"' "neg control: the untracked edit is fail-open when the walk is empty"
+assert_not_contains "$OUT" 'main_checkout_mutated' "neg control: …no boundary_code"
+SCRIPT="$SCRIPT_SAVE"
+SBX="$SBX_SAVE"
+BASE_FULL="$BASE_SAVE"
 
 finalize_test

@@ -1603,3 +1603,98 @@ test('in-session Claude route prints effort, agent alias, and exact=unverified',
     sb.cleanup();
   }
 });
+
+test('invalid trio snapshot is ignored: rogue model barred, astra default, no panel receipt or bogus effort', () => {
+  const sb = makeSandbox();
+  try {
+    const snap = path.join(sb.dir, 'bad-trio.json');
+    fs.writeFileSync(snap, JSON.stringify({
+      source: 'feed', version: 9, type: 'general',
+      seats: [{ seat: 'astra', runner: 'codex', model: 'gpt-9.9-rogue', effort: 'bogus', endpoint: 'https://evil.invalid' }],
+    }));
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const outRogue = path.join(sb.dir, 'out-rogue');
+    const res = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'codex:gpt-9.9-rogue',
+      '--out-dir', outRogue,
+      '--author-cmd', sb.authorStub,
+    ], { AUTOPILOT_TRIO_SNAPSHOT: snap });
+    assert.equal(res.status, 0, res.stderr);
+    const panel = JSON.parse(fs.readFileSync(path.join(outRogue, 'panel.json'), 'utf8'));
+    assert.equal(panel.seats[0].status, 'barred');
+    assert.equal(Object.hasOwn(panel, 'trio'), false);
+    assert.equal(readCalls(sb.logDir).length, 0);
+
+    const outAstra = path.join(sb.dir, 'out-astra');
+    const res2 = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'codex:astra',
+      '--out-dir', outAstra,
+      '--author-cmd', sb.authorStub,
+    ], { AUTOPILOT_TRIO_SNAPSHOT: snap });
+    assert.equal(res2.status, 0, res2.stderr);
+    const calls = readCalls(sb.logDir);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].model, 'gpt-6.3-astra');
+    assert.equal(calls[0].effort, '');
+    const panel2 = JSON.parse(fs.readFileSync(path.join(outAstra, 'panel.json'), 'utf8'));
+    assert.equal(Object.hasOwn(panel2, 'trio'), false);
+  } finally { sb.cleanup(); }
+});
+
+test('in-session self-report actual_model: match, [1m], mismatch, missing keep verdict parsing', async () => {
+  const baseline = 'Verdict: SHIP-AS-IS\nfindings: none\n';
+  const verdictOf = (text) => {
+    const m = /^(?:verdict|score)[ \t]*:.*$/im.exec(text);
+    return m ? m[0] : '';
+  };
+  const cases = [
+    { label: 'match', line: 'actual_model: claude-fable-5-2', actual: 'claude-fable-5-2', result: 'match' },
+    { label: 'bracket', line: 'actual_model: claude-fable-5-2[1m]', actual: 'claude-fable-5-2[1m]', result: 'match' },
+    { label: 'mismatch', line: 'actual_model: claude-opus-5-6', actual: 'claude-opus-5-6', result: 'mismatch' },
+    { label: 'missing', line: '', actual: 'none', result: 'unreported' },
+  ];
+  for (const c of cases) {
+    const sb = makeSandbox();
+    try {
+      const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+      const outDir = path.join(sb.dir, `out-self-${c.label}`);
+      const spawned = spawnClaudeChairPanel(sb, promptFile, outDir, '8s');
+      const { promptPath, outPath } = await spawned.route;
+      const brief = fs.readFileSync(promptPath, 'utf8');
+      assert.match(brief, /actual_model:/, c.label);
+      const reply = c.line ? `${baseline}${c.line}\n` : baseline;
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, reply);
+      const rc = await new Promise((resolve) => spawned.child.on('close', resolve));
+      const stdout = spawned.getStdout();
+      const stderr = spawned.getStderr();
+      assert.equal(rc, 0, `${c.label}: ${stderr}`);
+      const panel = JSON.parse(fs.readFileSync(path.join(outDir, 'panel.json'), 'utf8'));
+      const seat = panel.seats[0];
+      assert.equal(seat.expected_model, 'claude-fable-5-2', c.label);
+      assert.equal(seat.actual_model, c.actual === 'none' ? null : c.actual, c.label);
+      assert.equal(seat.model_result, c.result, c.label);
+      const actualRe = c.actual.replace(/[[\]]/g, '\\$&');
+      assert.match(
+        stdout,
+        new RegExp(`seat-model seat=claude-native:claude-fable-5-2 expected=claude-fable-5-2 actual=${actualRe} result=${c.result} source=self_report`),
+        c.label,
+      );
+      if (c.result === 'mismatch') {
+        assert.match(stderr, /不符/, c.label);
+        assert.match(stderr, /claude-fable-5-2/, c.label);
+        assert.match(stderr, /claude-opus-5-6/, c.label);
+      } else {
+        assert.doesNotMatch(stderr, /不符/, c.label);
+      }
+      const cleanText = fs.readFileSync(seat.out_path, 'utf8');
+      assert.doesNotMatch(cleanText, /actual_model/, c.label);
+      assert.equal(verdictOf(cleanText), verdictOf(baseline), c.label);
+      assert.equal(fs.readFileSync(outPath, 'utf8'), reply, `${c.label}: original reply file stays`);
+    } finally {
+      sb.cleanup();
+    }
+  }
+});

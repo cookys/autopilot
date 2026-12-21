@@ -1176,11 +1176,10 @@ fi
 
 # ---- state JSON ----
 STATE_TMP="$(mktemp -t ticket-run-state-XXXXXX)"
-# One snapshot per run. The file is created by the first trio resolve and then
-# reused, so a feed edit mid-run cannot change the review seats.
-if [ -z "${AUTOPILOT_TRIO_SNAPSHOT:-}" ]; then
-  AUTOPILOT_TRIO_SNAPSHOT="${STATE_TMP}.trio.json"
-fi
+# One new snapshot per run. The file is created by the first trio resolve and then
+# reused, so a feed edit mid-run cannot change the review seats. A parent-run
+# snapshot path is never inherited.
+AUTOPILOT_TRIO_SNAPSHOT="${STATE_TMP}.trio.json"
 export AUTOPILOT_TRIO_SNAPSHOT
 DIFF_FILE=""
 MSG_FILE=""
@@ -1308,7 +1307,7 @@ write_state() { # terminal [extra_json_object]
   local terminal="$1" extra="${2:-}"
   local out_dir out_tmp cp_rc mv_rc
   node -e '
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson,hasKnownRed,knownRedJson,writebackJson,trioSnap] = process.argv.slice(1);
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson,hasKnownRed,knownRedJson,writebackJson,trioSnap,modelPoolJs] = process.argv.slice(1);
     const doc = {
       task, branch, base, repo_root: repoRoot,
       steps: JSON.parse(stepsJson),
@@ -1325,15 +1324,14 @@ write_state() { # terminal [extra_json_object]
     if (writebackJson) { try { doc.writeback = JSON.parse(writebackJson); } catch {} }
     if (trioSnap) {
       try {
-        const fs = require("fs");
-        const t = JSON.parse(fs.readFileSync(trioSnap, "utf8"));
-        if (t && Array.isArray(t.seats)) {
-          doc.trio = { source: t.source || "builtin", version: t.version == null ? null : t.version, type: t.type || "general", seats: t.seats };
+        const t = require(modelPoolJs).readTrioSnapshot(trioSnap);
+        if (t) {
+          doc.trio = { source: t.source, version: t.version, type: t.type, seats: t.seats };
         }
       } catch {}
     }
     process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" "${HAS_KNOWN_RED_FLAG:-}" "${KNOWN_RED_JSON:-}" "${WRITEBACK_JSON:-}" "${AUTOPILOT_TRIO_SNAPSHOT:-}" > "$STATE_TMP" \
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" "${HAS_KNOWN_RED_FLAG:-}" "${KNOWN_RED_JSON:-}" "${WRITEBACK_JSON:-}" "${AUTOPILOT_TRIO_SNAPSHOT:-}" "$SELF_DIR/lib/model-pool.js" > "$STATE_TMP" \
     || { echo "ticket-run: cannot write state" >&2; exit 1; }
   # Write a sibling temp, then mv onto --out so readers never see a partial file.
   out_dir="$(dirname "$OUT")"
@@ -2484,11 +2482,11 @@ TIMEOUT_REVIEW_MIN="$(( TIMEOUT_REVIEW / 60 - 5 ))m"
 review_effort_for() { # runner model — effort lives on the snapshot, not in the pool columns
   [ -n "${AUTOPILOT_TRIO_SNAPSHOT:-}" ] && [ -f "$AUTOPILOT_TRIO_SNAPSHOT" ] || return 0
   node -e '
-    const fs = require("fs");
-    let doc; try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(0); }
-    const row = (doc.seats || []).find((s) => s && s.runner === process.argv[2] && s.model === process.argv[3] && s.effort);
+    const doc = require(process.argv[2]).readTrioSnapshot(process.argv[1]);
+    if (!doc) process.exit(0);
+    const row = (doc.seats || []).find((s) => s && s.runner === process.argv[3] && s.model === process.argv[4] && s.effort);
     if (row) process.stdout.write(String(row.effort));
-  ' "$AUTOPILOT_TRIO_SNAPSHOT" "$1" "$2" 2>/dev/null || true
+  ' "$AUTOPILOT_TRIO_SNAPSHOT" "$SELF_DIR/lib/model-pool.js" "$1" "$2" 2>/dev/null || true
 }
 review_seat_args() { # prints --runner/--model/--endpoint/--effort/--timeout for the CURRENT seat
   local args=() effort=""

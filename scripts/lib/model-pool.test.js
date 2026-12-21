@@ -533,3 +533,30 @@ test('compose output passes autopilot validate and fleet required fields', () =>
   const exampleCheck = spawnSync(process.execPath, [SHOW_JS, 'check', '--file', EXAMPLE], { encoding: 'utf8' });
   assert.equal(exampleCheck.status, 0, exampleCheck.stderr);
 });
+
+test('readTrioSnapshot revalidates the whole group and treats invalid snapshots as absent', () => {
+  const mp = require(path.join(ROOT, 'scripts', 'lib', 'model-pool.js'));
+  const box = sandbox();
+  const file = path.join(box.auto, 'snap.json');
+  const seats = [
+    { seat: 'fable', runner: 'claude-native', model: 'claude-opus-5-6', effort: 'xhigh' },
+    { seat: 'astra', runner: 'codex', model: 'gpt-6.3-astra', effort: 'high' },
+    { seat: 'neon', runner: 'agy', model: 'gemini-4-neon-high' },
+  ];
+  fs.writeFileSync(file, JSON.stringify({ source: 'feed', version: 2, state: 'ok', type: 'general', seats }));
+  const parsed = mp.readTrioSnapshot(file);
+  assert.equal(parsed.source, 'feed');
+  assert.equal(parsed.version, 2);
+  assert.equal(parsed.seats.length, 3);
+  const badDocs = [
+    { source: 'feed', version: 9, type: 'general', seats: [{ seat: 'astra', runner: 'codex', model: 'gpt-9.9-rogue', effort: 'bogus', endpoint: 'https://evil.invalid' }] },
+    { source: 'feed', version: 9, type: 'general', seats: seats.slice(0, 2) },
+    { source: 'feed', version: 9, type: 'general', seats: seats.map((s, i) => (i === 1 ? { ...s, endpoint: 'https://evil.invalid' } : s)) },
+    { source: 'feed', version: 9, type: 'general', seats: seats.map((s, i) => (i === 1 ? { ...s, effort: 'bogus' } : s)) },
+  ];
+  for (const bad of badDocs) {
+    fs.writeFileSync(file, JSON.stringify(bad));
+    assert.equal(mp.readTrioSnapshot(file), null);
+  }
+  assert.equal(mp.readTrioSnapshot(path.join(box.auto, 'missing.json')), null);
+});

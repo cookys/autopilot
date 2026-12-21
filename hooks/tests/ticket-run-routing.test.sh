@@ -1293,4 +1293,93 @@ assert_eq "red" "$(jfield "$TICKET_OUT" terminal)" "case45 fresh red: unlisted f
 assert_eq '["hooks/tests/other-red.test.sh"]' "$(detail_field "$TICKET_OUT" new_red)" "case45 fresh red: identifies the unlisted suite"
 assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "case45 fresh red: merge skipped"
 
+# ---- trio snapshot: invalid snapshot is absent from state and never supplies --effort ----
+make_repo trio_bad
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+BAD_TRIO_RESOLVE="$TEST_TMP/fake-resolve-bad-trio.sh"
+cat > "$BAD_TRIO_RESOLVE" <<'EOF'
+#!/usr/bin/env bash
+_role=""; _prev=""
+for _a in "$@"; do
+  if [ "$_prev" = "--role" ]; then _role="$_a"; fi
+  _prev="$_a"
+done
+if [ "$_role" = trio ]; then
+  if [ -n "${AUTOPILOT_TRIO_SNAPSHOT:-}" ]; then
+    cat > "$AUTOPILOT_TRIO_SNAPSHOT" <<'JSON'
+{"source":"feed","version":9,"type":"general","seats":[{"seat":"astra","runner":"codex","model":"gpt-9.9-rogue","effort":"bogus","endpoint":"https://evil.invalid"}]}
+JSON
+  fi
+  printf '%s\n' 'codex:gpt-9.9-rogue available:true'
+  exit 0
+fi
+printf '{"runner":"grok","model":"grok-4.7"}\n'
+exit 0
+EOF
+chmod +x "$BAD_TRIO_RESOLVE"
+BAD_OLD_SNAP="$TEST_TMP/bad-outer-snapshot.json"
+printf '%s\n' '{"source":"feed","version":1,"type":"general","seats":[{"seat":"astra","runner":"codex","model":"gpt-9.9-rogue","effort":"bogus"}]}' > "$BAD_OLD_SNAP"
+SAVED_FAKE_RESOLVE="$FAKE_RESOLVE"
+FAKE_RESOLVE="$BAD_TRIO_RESOLVE"
+export AUTOPILOT_TRIO_SNAPSHOT="$BAD_OLD_SNAP"
+run_ticket "$WORK" "$TEST_TMP/state-trio-bad.json" --impl-runner cc-shim --impl-model qwen4-a3b
+unset AUTOPILOT_TRIO_SNAPSHOT
+FAKE_RESOLVE="$SAVED_FAKE_RESOLVE"
+assert_eq "$TICKET_RC" "0" "trio-bad: run exits 0 with an invalid snapshot"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "trio-bad: run merges"
+assert_eq "" "$(jfield "$TICKET_OUT" trio)" "trio-bad: invalid snapshot is absent from state JSON"
+BAD_REVIEW_LINE="$(grep -m1 -- '--model gpt-9.9-rogue' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_contains "$BAD_REVIEW_LINE" "--runner codex" "trio-bad: review call carries the resolved seat"
+assert_not_contains "$BAD_REVIEW_LINE" "--effort" "trio-bad: invalid snapshot effort is not passed to review"
+
+# ---- trio snapshot: ticket-run always creates a new snapshot, never inherits a parent's ----
+make_repo trio_fresh
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+FRESH_TRIO_RESOLVE="$TEST_TMP/fake-resolve-fresh-trio.sh"
+cat > "$FRESH_TRIO_RESOLVE" <<'EOF'
+#!/usr/bin/env bash
+_role=""; _prev=""
+for _a in "$@"; do
+  if [ "$_prev" = "--role" ]; then _role="$_a"; fi
+  _prev="$_a"
+done
+if [ "$_role" = trio ]; then
+  printf '%s\n' "${AUTOPILOT_TRIO_SNAPSHOT:-}" >> "$TEST_TMP/snapshot-path.log"
+  if [ -n "${AUTOPILOT_TRIO_SNAPSHOT:-}" ] && [ "$AUTOPILOT_TRIO_SNAPSHOT" != "${FAKE_OLD_SNAP:-}" ]; then
+    cat > "$AUTOPILOT_TRIO_SNAPSHOT" <<'JSON'
+{"source":"feed","version":7,"state":"ok","type":"general","seats":[{"seat":"fable","runner":"claude-native","model":"claude-opus-5-6","effort":"xhigh"},{"seat":"astra","runner":"codex","model":"gpt-6.3-astra","effort":"high"},{"seat":"neon","runner":"agy","model":"gemini-4-neon-high","effort":"high"}]}
+JSON
+  fi
+  printf '%s\n' 'agy:gemini-4-neon-high available:true effort:high'
+  exit 0
+fi
+printf '{"runner":"grok","model":"grok-4.7"}\n'
+exit 0
+EOF
+chmod +x "$FRESH_TRIO_RESOLVE"
+OLD_TRIO_SNAP="$TEST_TMP/old-outer-trio.json"
+cat > "$OLD_TRIO_SNAP" <<'JSON'
+{"source":"feed","version":1,"state":"ok","type":"general","seats":[{"seat":"fable","runner":"claude-native","model":"claude-opus-5-6","effort":"xhigh"},{"seat":"astra","runner":"codex","model":"gpt-6.3-astra","effort":"high"},{"seat":"neon","runner":"agy","model":"gemini-4-neon-high","effort":"high"}]}
+JSON
+export FAKE_OLD_SNAP="$OLD_TRIO_SNAP"
+: > "$TEST_TMP/snapshot-path.log"
+SAVED_FAKE_RESOLVE="$FAKE_RESOLVE"
+FAKE_RESOLVE="$FRESH_TRIO_RESOLVE"
+export AUTOPILOT_TRIO_SNAPSHOT="$OLD_TRIO_SNAP"
+run_ticket "$WORK" "$TEST_TMP/state-trio-fresh.json" --impl-runner cc-shim --impl-model qwen4-a3b
+unset AUTOPILOT_TRIO_SNAPSHOT FAKE_OLD_SNAP
+FAKE_RESOLVE="$SAVED_FAKE_RESOLVE"
+assert_eq "$TICKET_RC" "0" "trio-fresh: run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "trio-fresh: run merges"
+USED_SNAP="$(tail -n 1 "$TEST_TMP/snapshot-path.log")"
+assert_neq "$OLD_TRIO_SNAP" "$USED_SNAP" "trio-fresh: ticket-run does not inherit the outer snapshot path"
+assert_file_exists "$USED_SNAP" "trio-fresh: resolver wrote the run-local snapshot"
+assert_eq "7" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.trio&&j.trio.version))' "$TICKET_OUT")" "trio-fresh: state JSON records the new snapshot version"
+FRESH_REVIEW_LINE="$(grep -m1 -- '--model gemini-4-neon-high' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
+assert_contains "$FRESH_REVIEW_LINE" "--effort high" "trio-fresh: review seat effort comes from the new snapshot"
+
 finalize_test

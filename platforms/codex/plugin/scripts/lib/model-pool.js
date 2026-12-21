@@ -634,26 +634,37 @@ function printTrioSource(result) {
   warn(`trio: source=builtin reason=${result.reason || 'unavailable'}`);
 }
 
+function trioSnapshotResult(doc) {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !Array.isArray(doc.seats)) return 'not_object';
+  const checked = validateTrioGroup(doc.seats);
+  if (typeof checked === 'string') return checked;
+  const type = doc.type === 'hard' ? 'hard' : 'general';
+  return {
+    source: doc.source === 'feed' ? 'feed' : 'builtin',
+    reason: doc.reason || '',
+    state: doc.state || (doc.source === 'feed' ? 'ok' : ''),
+    version: typeof doc.version === 'number' ? doc.version : null,
+    type,
+    seats: checked.seats,
+  };
+}
+
+/** Shared snapshot read + revalidation. Returns the normalized trio or null. */
+function readTrioSnapshot(file) {
+  if (!file || !fs.existsSync(file)) return null;
+  const doc = readJsonFile(file);
+  const result = trioSnapshotResult(doc);
+  return typeof result === 'string' ? null : result;
+}
+
 function snapshotTrio(env = process.env) {
   const file = env.AUTOPILOT_TRIO_SNAPSHOT;
   if (!file) return null;
   if (!fs.existsSync(file)) return { missing: true, file };
   const doc = readJsonFile(file);
-  if (!doc || !Array.isArray(doc.seats)) return { invalid: true, file };
-  const checked = validateTrioGroup(doc.seats);
+  const checked = trioSnapshotResult(doc);
   if (typeof checked === 'string') return { invalid: true, file, why: checked };
-  const type = doc.type === 'hard' ? 'hard' : 'general';
-  return {
-    file,
-    result: {
-      source: doc.source === 'feed' ? 'feed' : 'builtin',
-      reason: doc.reason || '',
-      state: doc.state || (doc.source === 'feed' ? 'ok' : ''),
-      version: typeof doc.version === 'number' ? doc.version : null,
-      type,
-      seats: checked.seats,
-    },
-  };
+  return { file, result: checked };
 }
 
 function writeTrioSnapshot(file, result) {
@@ -795,6 +806,7 @@ module.exports = {
   repoAllowlistFamilies,
   parseFeedStdout,
   loadTrio,
+  readTrioSnapshot,
   validateTrioGroup,
   validateTrioBlock,
   composePool,

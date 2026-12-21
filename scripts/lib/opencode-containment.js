@@ -2,8 +2,9 @@
 'use strict';
 // opencode containment — the ONE owner of the deny-all invocation an opencode
 // REVIEW/EXAM seat runs under (dispatch-review.sh opencode branch and
-// qualification-review-provider.js opencode kind). Never used by the implementer
-// rail (dispatch-hetero.sh), which must be able to write files.
+// qualification-review-provider.js opencode kind). The implementer rail
+// (dispatch-hetero.sh) uses the write-capable `implement` profile from the same
+// buildPlan(); that profile still isolates plugin install off the checkout.
 //
 // Facts (live adversarial probe 2026-10-16, opencode 1.19.2, model
 // opencode-go/muse-spark-1.3-contributor; permission docs
@@ -67,6 +68,45 @@ const CONFIG_JSON = JSON.stringify(CONFIG);
 // can widen permissions (OPENCODE_PERMISSION: read by v1, which lets it replace the injected
 // top-level `permission`; not present in the 2.0.32 binary; cleared on both adaptors anyway).
 const CLEARED_ENV = Object.freeze(['OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_PERMISSION', 'OPENCODE_CLI_CONFIG_CONTENT']);
+
+// OpenCode 1.19.x on start walks every `.opencode` dir (and OPENCODE_CONFIG_DIR) and
+// Npm.install()s `@opencode-ai/plugin@<CLI version>` with save:true when node_modules is
+// missing. That rewrites tracked `.opencode/package.json` + lockfile (1.18.27 → 1.19.6)
+// and dirties the checkout. `--version` is spawned from the caller's cwd, so a start
+// hook that rewrites pins would dirty the source checkout before the worktree exists.
+// Test seam: AUTOPILOT_OPENCODE_CHECKOUT_PLUGIN_INSTALL=1 restores the old in-checkout install.
+const CHECKOUT_PLUGIN_INSTALL_SEAM = 'AUTOPILOT_OPENCODE_CHECKOUT_PLUGIN_INSTALL';
+
+function checkoutPluginInstallAllowed(env) {
+  return String((env || process.env)[CHECKOUT_PLUGIN_INSTALL_SEAM] || '') === '1';
+}
+
+function versionProbeCwd() {
+  const tmp = os.tmpdir();
+  return fs.existsSync(tmp) ? tmp : os.homedir();
+}
+
+// Copy the worktree consumer layer into a scratch dir outside every git worktree and
+// point OpenCode at it. DISABLE_PROJECT_CONFIG keeps the checkout `.opencode` off the
+// install list; CONFIG_DIR is the scratch copy, so bun/npm writes land there.
+function isolateImplementPluginInstall(cwd, root, env) {
+  if (checkoutPluginInstallAllowed(env)) return {};
+  const src = path.join(cwd, '.opencode');
+  if (!fs.existsSync(src) || !fs.statSync(src).isDirectory()) return {};
+  let destRoot = root;
+  if (!destRoot) destRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-plugin-home-'));
+  fs.mkdirSync(destRoot, { recursive: true });
+  const dest = path.join(destRoot, 'opencode-config');
+  fs.cpSync(src, dest, {
+    recursive: true,
+    dereference: false,
+    filter: (from) => path.basename(from) !== 'node_modules',
+  });
+  return {
+    OPENCODE_CONFIG_DIR: dest,
+    OPENCODE_DISABLE_PROJECT_CONFIG: '1',
+  };
+}
 
 // argv for `opencode run` (prompt goes on stdin). `dir` must be an empty directory.
 function lockedArgs({ model, variant, dir }) {
@@ -201,8 +241,10 @@ const CONFIG_V2_JSON = JSON.stringify(CONFIG_V2);
 function detectAdaptor(bin, { env, versionString } = {}) {
   let raw = versionString;
   if (raw === undefined || raw === null || raw === '') {
+    const spawnEnv = env || process.env;
     const r = require('child_process').spawnSync(bin, ['--version'], {
-      encoding: 'utf8', timeout: 30000, env: env || process.env, stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8', timeout: 30000, env: spawnEnv, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: checkoutPluginInstallAllowed(spawnEnv) ? undefined : versionProbeCwd(),
     });
     if (r.error || r.status !== 0) throw new Error(`opencode --version failed for ${bin}: ${r.error ? r.error.message : `rc=${r.status}`}`);
     raw = r.stdout;
@@ -334,6 +376,7 @@ function buildPlan({ bin, model, effort, profile, root, cwd, baseEnv, versionStr
     if (profile === 'implement') {
       if (!cwd) throw new Error('implement profile needs a cwd');
       plan.args = ['run', '--dir', cwd, '--pure', '-m', model, ...(variant ? ['--variant', variant] : []), '--format', 'json'];
+      plan.env = { set: isolateImplementPluginInstall(cwd, root, base), unset: [] };
     } else if (profile === 'probe') {
       if (!cwd) throw new Error('probe profile needs a cwd');
       plan.args = ['run', '--dir', cwd, '--pure', '-m', model, '--agent', 'plan'];
@@ -353,7 +396,7 @@ function buildPlan({ bin, model, effort, profile, root, cwd, baseEnv, versionStr
   if (profile === 'implement') {
     if (!cwd) throw new Error('implement profile needs a cwd');
     plan.args = ['run', '--standalone', '-m', variant ? `${model}#${variant}` : model, '--format', 'json'];
-    plan.env = { set: { PWD: cwd }, unset: [] };   // v2 resolves its project dir from $PWD, not getcwd() (spike 2026-10-18)
+    plan.env = { set: { PWD: cwd, ...isolateImplementPluginInstall(cwd, root, base) }, unset: [] };   // v2 resolves its project dir from $PWD, not getcwd() (spike 2026-10-18)
     return plan;
   }
   if (!root) throw new Error(`${profile} profile needs a root`);
@@ -407,6 +450,7 @@ module.exports = {
   AGENT_NAME, CLEARED_ENV, CONFIG, CONFIG_JSON, CONFIG_V2, CONFIG_V2_JSON, lockedArgs, lockedArgsV2, lockedEnv, prepareHome,
   prepareHomeV2, insideGitWorktree, assertLocked, assertLockedV2, extractText, auditEvents, detectAdaptor,
   buildPlan, assertPlan, applyEnv, envOperands, parseEnvOperands, variantFor,
+  isolateImplementPluginInstall, checkoutPluginInstallAllowed, CHECKOUT_PLUGIN_INSTALL_SEAM,
 };
 
 if (require.main === module) {
@@ -422,6 +466,7 @@ if (require.main === module) {
     const out = opt('--out');
     if (!out || !opt('--bin')) fail('plan needs --bin and --out', 2);
     try {
+      if (opt('--root')) fs.mkdirSync(opt('--root'), { recursive: true });
       const plan = buildPlan({
         bin: opt('--bin'), model: opt('--model'), effort: opt('--effort'), profile: opt('--profile'),
         root: opt('--root'), cwd: opt('--cwd'), versionString: opt('--version-string'),

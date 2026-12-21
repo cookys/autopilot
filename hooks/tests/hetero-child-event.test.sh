@@ -332,7 +332,8 @@ C14_MUT_DIR="$TEST_TMP/c14-mut"
 mkdir -p "$C14_MUT_DIR"
 cp "$REPO_ROOT/scripts/lib/agent-event-emit.sh" "$C14_MUT_DIR/"
 sed_mutant "$LIB" "$C14_MUT_DIR/hetero-child-event.sh" \
-  's/_hce_note "fleet child ${1:-} failed/:/'
+  's/_hce_note "fleet child ${1:-} failed.*/:/'
+bash -n "$C14_MUT_DIR/hetero-child-event.sh" || fail "start failure negative control: mutant syntax invalid"
 C14_NEG_ERR="$TEST_TMP/c14-neg.err"
 STUB_EXIT=3 bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/fail"; sleep 0.4; exit 7' _ "$C14_MUT_DIR/hetero-child-event.sh" 2>"$C14_NEG_ERR"
 assert_eq "$?" "7" "start failure negative control: runner exit code untouched"

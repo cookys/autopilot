@@ -229,7 +229,7 @@ const FALLBACK_SEAT = 'unknown-seat';
 const RECENT_FILL_TIMEOUT_MS = 3000;
 // Named keys only: seat resolution and `fleet whoami` / `bin()` never receive the whole process.env.
 function fleetHookEnv() {
-  return {
+  const env = {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     USER: process.env.USER,
@@ -249,6 +249,9 @@ function fleetHookEnv() {
     XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
     XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
   };
+  // Courier socket is often off the default path; whoami needs this in the child env when set.
+  if (process.env.FLEET_COURIER_SOCKET) env.FLEET_COURIER_SOCKET = process.env.FLEET_COURIER_SOCKET;
+  return env;
 }
 function recentFillSnapshotName(sessionId) {
   if (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return null;

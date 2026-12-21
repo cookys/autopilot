@@ -121,3 +121,46 @@ test('a real address env beats everything: no whoami call, no fallback dir (norm
     assert.ok(!/seat handoff not written/.test(r.stderr), r.stderr);
   } finally { sb.cleanup(); }
 });
+
+test('whoami child env receives FLEET_COURIER_SOCKET when the parent has it', () => {
+  // Courier socket off the default path: `fleet whoami` needs FLEET_COURIER_SOCKET in the child env.
+  // fleetHookEnv() is the only env the PreCompact whoami spawn sees, so the stub records that value.
+  const home = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'seatck-sock-'));
+  const bin = path.join(home, 'bin'); fs.mkdirSync(bin);
+  const sockLog = path.join(home, 'whoami-courier-socket.log');
+  const sock = path.join(home, 'courier.sock');
+  fs.writeFileSync(path.join(bin, 'fleet'), `#!/bin/sh
+if [ "$1" = whoami ]; then
+  printf '%s\\n' "\${FLEET_COURIER_SOCKET-UNSET}" >> ${JSON.stringify(sockLog)}
+  if [ -z "\${FLEET_COURIER_SOCKET:-}" ]; then echo "session_unknown: missing courier socket" >&2; exit 2; fi
+  echo ${JSON.stringify(ADDR)}
+  exit 0
+fi
+if [ "$1" = recent ]; then echo '{"member":"${SEAT}","messages":[]}'; exit 0; fi
+exit 0
+`, { mode: 0o755 });
+  const env = {
+    PATH: `${bin}:${process.env.PATH}`, HOME: home,
+    AUTOPILOT_HANDOFF_ROOT: path.join(home, 'handoff'),
+    AUTOPILOT_LIVE_DIR: path.join(home, 'live'),
+    AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS: '1000',
+    AUTOPILOT_IDENTITY_CACHE: '0',
+    FLEET_BIN: path.join(bin, 'fleet'),
+    FLEET_COURIER_SOCKET: sock,
+    CLAUDE_CODE_SESSION_ID: 'sbx-sock-1',
+  };
+  fs.mkdirSync(env.AUTOPILOT_LIVE_DIR, { recursive: true, mode: 0o700 });
+  try {
+    const r = spawnSync(process.execPath, [CHECKPOINT], {
+      env, cwd: home, encoding: 'utf8', timeout: 60000,
+      input: JSON.stringify({ hook_event_name: 'PreCompact', session_id: 'sbx-sock-1', cwd: home, trigger: 'auto' }),
+    });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.ok(fs.existsSync(sockLog), `whoami stub never ran: ${r.stderr}`);
+    const dumps = fs.readFileSync(sockLog, 'utf8').trim().split('\n');
+    assert.ok(dumps.length >= 1, 'expected at least one whoami env dump');
+    assert.strictEqual(dumps[0], sock, `first whoami child env FLEET_COURIER_SOCKET: ${dumps[0]}`);
+    assert.match(latestIn(SEAT, env), /^000001-.*-precompact\.md$/);
+    assert.ok(!fs.existsSync(store.seatDir('unknown-seat', env)), 'resolved seat must not fall back to unknown-seat');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});

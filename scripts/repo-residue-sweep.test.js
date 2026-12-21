@@ -1321,6 +1321,39 @@ fs.readdirSync = function (p, opts) {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('missing parent repo idle 10 days stays on disk and is listed in orphan_worktree_dirs_kept', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orphan-idle-'));
+  try {
+    const repo = makeRepo(root);
+    const parent = path.join(root, 'fakeparent');
+    fs.mkdirSync(parent);
+    git(parent, ['init', '-q', '-b', 'develop']);
+    git(parent, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base']);
+    const orphanRoot = path.join(root, 'orphans');
+    fs.mkdirSync(orphanRoot);
+    const idle = path.join(orphanRoot, 'old-orphan');
+    git(parent, ['worktree', 'add', '-q', idle, '-b', 'o1']);
+    fs.rmSync(parent, { recursive: true, force: true });
+    const old = new Date(Date.now() - 10 * 86400000);
+    const stamp = (dir) => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, ent.name);
+        if (ent.isDirectory() && !ent.isSymbolicLink()) stamp(p);
+        fs.lutimesSync(p, old, old);
+      }
+      fs.utimesSync(dir, old, old);
+    };
+    stamp(idle);
+    const swept = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', '--orphan-root', orphanRoot], { encoding: 'utf8' });
+    assert.equal(swept.status, 0, swept.stderr);
+    const report = JSON.parse(swept.stdout);
+    assert.equal(fs.existsSync(idle), true);
+    assert.deepEqual(report.actions.orphan_worktree_dirs_removed, []);
+    const kept = report.actions.orphan_worktree_dirs_kept.find((item) => item.path === idle);
+    assert.equal(kept && kept.why, 'orphan_listed_gitdir_missing_idle_3d');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('a directory with no .git that has been idle 10 days is not listed and survives reap', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orphan-nogit-'));
   try {
@@ -1333,9 +1366,14 @@ test('a directory with no .git that has been idle 10 days is not listed and surv
     fs.utimesSync(idle, old, old);
     const scan = orphanDirs.scanOrphanWorktreeDirs(orphanRoot, { minAgeDays: 3, nowMs: Date.now() });
     assert.equal(scan.items.length, 0);
+    assert.equal(scan.reapable, 0);
     assert.equal(scan.items.some((item) => item.path === idle), false);
-    const reaped = orphanDirs.reapOrphanWorktreeDirs(scan, { nowMs: Date.now(), audit: () => {} });
-    assert.equal(reaped.removed.length, 0);
+    const repo = makeRepo(root);
+    const swept = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', '--orphan-root', orphanRoot], { encoding: 'utf8' });
+    assert.equal(swept.status, 0, swept.stderr);
+    const report = JSON.parse(swept.stdout);
+    assert.deepEqual(report.actions.orphan_worktree_dirs_removed, []);
+    assert.equal(report.actions.orphan_worktree_dirs_kept.some((item) => item.path === idle), false);
     assert.equal(fs.existsSync(idle), true);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

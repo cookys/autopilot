@@ -18,8 +18,9 @@
 //   repo-residue-sweep.js reap     --repo <dir> --auto --yes [--delete-branches] [--integration-ref <ref>] [--tmpdir <dir>] [--json]
 //   scan/reap (non-auto) also take --orphan-root <dir> [--orphan-min-age-days N, default 3]: class orphan_worktree_dir =
 //     a dir under <dir> whose .git FILE points at a deleted gitdir (parent repo gone). scan reports
-//     report.orphan_worktree_dirs {count,reapable,kept,items}; reap removes only those idle >= N days
-//     (filesystem newest mtime), after one audit line on stderr; newer ones are kept (recent_activity).
+//     report.orphan_worktree_dirs {count,reapable,kept,items} with reapable always 0 and decision keep.
+//     Idle >= N days uses why orphan_listed_gitdir_missing_idle_<N>d; newer ones use recent_activity.
+//     reap never deletes these dirs: orphan_worktree_dirs_removed is [] and orphan_worktree_dirs_kept lists every one.
 //   repo-residue-sweep.js close-session --session <sid> [--yes] [--delete-branches] [--repo <dir>] [--integration-ref <ref>] [--json]
 //
 // CLASSES (from git facts, never from a marker's claim):
@@ -2618,7 +2619,7 @@ function main() {
       deadline.hit('annotateWorktrees'); // the crossing landed before the scan phases could start
       report.partial = true;
     }
-    if (o.orphanRoot) report.orphan_worktree_dirs = orphanDirs.scanOrphanWorktreeDirs(o.orphanRoot, { minAgeDays: o.orphanMinAgeDays, guard: (dir) => { const h = holdNow(dir, mainPath); return h.hold ? h : null; } });
+    if (o.orphanRoot) report.orphan_worktree_dirs = orphanDirs.scanOrphanWorktreeDirs(o.orphanRoot, { minAgeDays: o.orphanMinAgeDays });
     writeStdout(`${JSON.stringify(report)}\n`);
     return 0;
   }
@@ -2805,11 +2806,9 @@ function main() {
     else keep(`reap ${res.status}: ${res.reason}`);
   }
   if (o.orphanRoot && onlyWt.length === 0) {
-    const guard = (dir) => { const h = holdNow(dir, mainPath); return h.hold ? h : null; };
-    const osc = orphanDirs.scanOrphanWorktreeDirs(o.orphanRoot, { minAgeDays: o.orphanMinAgeDays, guard });
-    const ores = orphanDirs.reapOrphanWorktreeDirs(osc, { guard });
-    actions.orphan_worktree_dirs_removed = ores.removed;
-    actions.orphan_worktree_dirs_kept = ores.kept;
+    const osc = orphanDirs.scanOrphanWorktreeDirs(o.orphanRoot, { minAgeDays: o.orphanMinAgeDays });
+    actions.orphan_worktree_dirs_removed = [];
+    actions.orphan_worktree_dirs_kept = osc.items.map((it) => ({ path: it.path, why: it.why }));
   }
   report.actions = actions;
   const after = classifyWorktrees(mainPath, mainPath, integrationSha.out);

@@ -22,40 +22,58 @@ function envWithUrl() {
   return { ...process.env, [URL_ENV]: SET_URL };
 }
 
-test('explicit glimmer-1.5 with pending_serve and URL set is not ready', () => {
-  const got = implementerEngine('glimmer-1.5', {
-    role: 'implementer',
-    explicit: true,
-    env: envWithUrl(),
-  });
-  assert.ok(got, 'explicit lookup must return a not-ready object, not null');
+function withPendingFixture(fn) {
+  const root = process.env.TMPDIR || path.join(LIB_DIR, '..', '..', '.scratch');
+  fs.mkdirSync(root, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(root, 'rt-pending-fixture-'));
+  const tablePath = path.join(dir, 'routing-table.json');
+  const table = JSON.parse(fs.readFileSync(path.join(LIB_DIR, 'routing-table.json'), 'utf8'));
+  table.implementer_engines = {
+    'pending-fixture': { key: 'pending-fixture', role: 'implementer', runner: 'local', model: 'pending-fixture', status: 'pending_serve', url_env: URL_ENV },
+  };
+  fs.writeFileSync(tablePath, JSON.stringify(table));
+  const previous = process.env.AUTOPILOT_ROUTING_TABLE_PATH;
+  process.env.AUTOPILOT_ROUTING_TABLE_PATH = tablePath;
+  try { return fn(tablePath); } finally {
+    if (previous === undefined) delete process.env.AUTOPILOT_ROUTING_TABLE_PATH;
+    else process.env.AUTOPILOT_ROUTING_TABLE_PATH = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('explicit pending fixture with URL set is not ready', () => withPendingFixture(() => {
+  const got = implementerEngine('pending-fixture', { role: 'implementer', explicit: true, env: envWithUrl() });
+  assert.ok(got);
   assert.equal(got.ready, false);
   assert.equal(got.status, 'not ready');
   assert.equal(got.reason, 'pending_serve');
-  assert.equal(got.engine, 'glimmer-1.5');
-});
+  assert.equal(got.engine, 'pending-fixture');
+}));
 
-test('CLI implementer-engine glimmer-1.5 with URL set reports not ready', () => {
-  const res = spawnSync(process.execPath, [RT_JS, 'implementer-engine', 'glimmer-1.5', '--role', 'implementer'], {
-    encoding: 'utf8',
-    env: envWithUrl(),
+test('CLI pending fixture with URL set reports not ready', () => withPendingFixture((tablePath) => {
+  const res = spawnSync(process.execPath, [RT_JS, 'implementer-engine', 'pending-fixture', '--role', 'implementer'], {
+    encoding: 'utf8', env: { ...envWithUrl(), AUTOPILOT_ROUTING_TABLE_PATH: tablePath },
   });
   assert.equal(res.status, 0, res.stderr);
   const got = JSON.parse(res.stdout.trim());
   assert.equal(got.ready, false);
   assert.equal(got.status, 'not ready');
   assert.equal(got.reason, 'pending_serve');
+}));
+
+test('non-explicit pending fixture stays unselected', () => withPendingFixture(() => {
+  assert.equal(implementerEngine('pending-fixture', { role: 'implementer', env: envWithUrl() }), null);
+}));
+
+test('glimmer-1.5 with URL set resolves ready', () => {
+  const got = implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env: envWithUrl() });
+  assert.ok(got);
+  assert.notEqual(got.ready, false);
+  assert.equal(got.engine, 'glimmer-1.5');
+  assert.equal(got.base_url, SET_URL);
 });
 
-test('non-explicit pending_serve glimmer-1.5 stays unselected', () => {
-  const got = implementerEngine('glimmer-1.5', {
-    role: 'implementer',
-    env: envWithUrl(),
-  });
-  assert.equal(got, null);
-});
-
-test('negative control: restoring the explicit status bypass makes pending_serve resolve ready', () => {
+test('negative control: restoring the explicit status bypass makes pending_serve resolve ready', () => withPendingFixture((tablePath) => {
   const src = fs.readFileSync(RT_JS, 'utf8');
   const fixed = `if (!engineSelectable(matched)) {
     return opts.explicit ? notReadyResult(matched, engineStatus(matched)) : null;
@@ -85,11 +103,12 @@ test('negative control: restoring the explicit status bypass makes pending_serve
     for (const name of ['routing-table.json', 'local-sandbox-endpoints.json', 'local-sandbox-roster.js']) {
       fs.copyFileSync(path.join(LIB_DIR, name), path.join(dir, name));
     }
+    fs.copyFileSync(tablePath, path.join(dir, 'routing-table.json'));
     const patched = path.join(dir, 'routing-table.js');
     fs.writeFileSync(patched, reverted);
     const probe = spawnSync(process.execPath, ['-e', `
       const table = require(${JSON.stringify(patched)});
-      const got = table.implementerEngine('glimmer-1.5', {
+      const got = table.implementerEngine('pending-fixture', {
         role: 'implementer',
         explicit: true,
         env: { ${JSON.stringify(URL_ENV)}: ${JSON.stringify(SET_URL)} },
@@ -99,9 +118,9 @@ test('negative control: restoring the explicit status bypass makes pending_serve
     assert.equal(probe.status, 0, probe.stderr);
     const got = JSON.parse(probe.stdout);
     assert.notEqual(got && got.ready, false, 'without the fix, explicit pending_serve must not report not ready');
-    assert.equal(got.engine, 'glimmer-1.5');
+    assert.equal(got.engine, 'pending-fixture');
     assert.equal(got.base_url, SET_URL);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));

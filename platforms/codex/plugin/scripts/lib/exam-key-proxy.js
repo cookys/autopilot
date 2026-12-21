@@ -22,8 +22,10 @@ const ALLOWED = new Set([
 const DROP_HEADERS = new Set([
   'authorization', 'x-api-key', 'cookie', 'host', 'connection',
   'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te',
-  'trailers', 'transfer-encoding', 'upgrade', 'content-length',
+  'trailer', 'trailers', 'transfer-encoding', 'upgrade', 'content-length',
+  'accept-encoding',
 ]);
+const FIXED_ERROR = Buffer.from('upstream error unavailable\n');
 
 function fail(msg, code) {
   process.stderr.write(`exam-key-proxy: ${msg}\n`);
@@ -87,25 +89,50 @@ function keysMatch(presented, fake) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function presentedKey(req) {
+function bearer(req) {
   const auth = req.headers.authorization || '';
   const m = /^Bearer\s+(\S+)\s*$/i.exec(auth);
-  if (m) return m[1];
+  return m ? m[1] : '';
+}
+
+function presentedKey(req) {
+  const fromAuth = bearer(req);
   const x = req.headers['x-api-key'];
-  if (typeof x === 'string' && x) return x;
-  return '';
+  const fromX = typeof x === 'string' ? x : '';
+  if (fromAuth && fromX) return null;
+  return fromAuth || fromX;
+}
+
+function hopDrop(req) {
+  const drop = new Set(DROP_HEADERS);
+  const raw = req.headers.connection;
+  const parts = Array.isArray(raw) ? raw : [raw || ''];
+  for (const part of parts) {
+    for (const token of String(part).split(',')) {
+      const name = token.trim().toLowerCase();
+      if (name) drop.add(name);
+    }
+  }
+  return drop;
 }
 
 function forwardHeaders(req, real, urlPath) {
+  const drop = hopDrop(req);
   const headers = {};
   for (const [name, value] of Object.entries(req.headers)) {
-    if (DROP_HEADERS.has(name)) continue;
+    if (drop.has(name)) continue;
+    if (name === 'authorization' || name === 'cookie' || name === 'x-api-key') continue;
     if (name.startsWith('x-opencode-')) headers[name] = value;
     else if (!name.startsWith('x-api-key')) headers[name] = value;
   }
   if (urlPath === '/v1/messages') headers['x-api-key'] = real;
   else headers.authorization = `Bearer ${real}`;
+  headers['accept-encoding'] = 'identity';
   return headers;
+}
+
+function encodedError(headers) {
+  return headers['content-encoding'] !== undefined;
 }
 
 function serve(opts) {
@@ -116,6 +143,12 @@ function serve(opts) {
   fs.mkdirSync(path.dirname(opts.socketPath), { recursive: true, mode: 0o700 });
   try { fs.chmodSync(path.dirname(opts.socketPath), 0o700); } catch { /* already */ }
   try { fs.unlinkSync(opts.socketPath); } catch { /* absent */ }
+  let envMarked = false;
+  function markEnvFail() {
+    if (envMarked || !opts.envFail) return;
+    envMarked = true;
+    try { fs.writeFileSync(opts.envFail, '1\n', { mode: 0o600 }); } catch { /* host signal best effort */ }
+  }
 
   const upstream = upstreamBase();
   const transport = upstream.protocol === 'https:' ? https : http;
@@ -147,7 +180,8 @@ function serve(opts) {
         logLine(req.method, urlPath, 404);
         return;
       }
-      if (!keysMatch(presentedKey(req), fake)) {
+      const presented = presentedKey(req);
+      if (presented === null || !keysMatch(presented, fake)) {
         res.writeHead(401);
         res.end();
         logLine(req.method, urlPath, 401);
@@ -156,6 +190,17 @@ function serve(opts) {
       const body = Buffer.concat(chunks);
       const headers = forwardHeaders(req, real, urlPath);
       if (body.length) headers['content-length'] = String(body.length);
+      let settled = false;
+      function failTransport() {
+        if (settled) return;
+        settled = true;
+        markEnvFail();
+        const msg = Buffer.from('upstream unreachable');
+        if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain', 'content-length': String(msg.length) });
+        if (!res.writableEnded) res.end(msg);
+        else res.destroy();
+        logLine(req.method, urlPath, 502);
+      }
       const ureq = transport.request({
         protocol: upstream.protocol,
         hostname: upstream.hostname,
@@ -165,6 +210,8 @@ function serve(opts) {
         headers,
       }, (ures) => {
         const status = ures.statusCode || 502;
+        ures.on('error', failTransport);
+        ures.on('aborted', failTransport);
         if (status >= 200 && status < 300) {
           const outHeaders = { ...ures.headers };
           for (const [name, value] of Object.entries(outHeaders)) {
@@ -173,26 +220,44 @@ function serve(opts) {
           }
           delete outHeaders['transfer-encoding'];
           res.writeHead(status, outHeaders);
-          ures.on('data', (c) => { res.write(c); });
-          ures.on('end', () => { res.end(); logLine(req.method, urlPath, status); });
+          ures.on('data', (c) => { if (!res.writableEnded) res.write(c); });
+          ures.on('end', () => {
+            if (settled) return;
+            settled = true;
+            res.end();
+            logLine(req.method, urlPath, status);
+          });
+          ures.on('close', () => { if (!settled) failTransport(); });
+          return;
+        }
+        if (encodedError(ures.headers)) {
+          ures.resume();
+          ures.on('end', () => {
+            if (settled) return;
+            settled = true;
+            res.writeHead(status, { 'content-type': 'text/plain', 'content-length': String(FIXED_ERROR.length) });
+            res.end(FIXED_ERROR);
+            logLine(req.method, urlPath, status);
+          });
+          ures.on('close', () => { if (!settled) failTransport(); });
           return;
         }
         const errChunks = [];
         ures.on('data', (c) => errChunks.push(c));
         ures.on('end', () => {
+          if (settled) return;
+          settled = true;
           const cleaned = redact(Buffer.concat(errChunks), real);
-          res.writeHead(status, { 'content-type': ures.headers['content-type'] || 'text/plain', 'content-length': cleaned.length });
+          let ct = ures.headers['content-type'] || 'text/plain';
+          ct = Array.isArray(ct) ? ct.join(',') : String(ct);
+          if (ct.includes(real)) ct = 'text/plain';
+          res.writeHead(status, { 'content-type': ct, 'content-length': String(cleaned.length) });
           res.end(cleaned);
           logLine(req.method, urlPath, status);
         });
+        ures.on('close', () => { if (!settled) failTransport(); });
       });
-      ureq.on('error', () => {
-        const msg = Buffer.from('upstream unreachable');
-        if (!res.headersSent) res.writeHead(502, { 'content-length': msg.length });
-        res.end(msg);
-        process.stderr.write('exam-key-proxy: environment error upstream unreachable\n');
-        logLine(req.method, urlPath, 502);
-      });
+      ureq.on('error', failTransport);
       if (body.length) ureq.write(body);
       ureq.end();
     });
@@ -228,12 +293,16 @@ function bridge(socketPath, port) {
         headers: req.headers,
       }, (pres) => {
         res.writeHead(pres.statusCode || 502, pres.headers);
+        pres.on('error', () => { if (!res.writableEnded) res.destroy(); });
+        pres.on('aborted', () => { if (!res.writableEnded) res.destroy(); });
         pres.pipe(res);
       });
       preq.on('error', () => {
-        if (!res.headersSent) res.writeHead(502);
-        res.end();
+        if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' });
+        if (!res.writableEnded) res.end();
+        else res.destroy();
       });
+      req.on('aborted', () => preq.destroy());
       req.pipe(preq);
     });
     server.listen(port, '127.0.0.1');
@@ -253,11 +322,12 @@ if (cmd === 'serve') {
   const socketPath = arg('--socket');
   const fakeOut = arg('--fake-out');
   if (!socketPath || !fakeOut) fail('serve needs --socket and --fake-out', 2);
+  const envFail = arg('--env-fail');
   const home = arg('--home') || process.env.HOME || '';
   const authFile = process.env.EXAM_KEY_PROXY_KEY_STDIN === '1'
     ? ''
     : (arg('--auth-file') || (home ? authPathFromHome(home) : ''));
-  serve({ socketPath, fakeOut, authFile });
+  serve({ socketPath, fakeOut, authFile, envFail });
 } else if (cmd === 'bridge') {
   const socketPath = arg('--socket');
   const port = Number(arg('--port') || 41999);

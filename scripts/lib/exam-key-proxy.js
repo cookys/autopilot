@@ -132,10 +132,7 @@ function forwardHeaders(req, real, urlPath) {
 }
 
 function encodedError(headers) {
-  const raw = headers['content-encoding'];
-  const value = Array.isArray(raw) ? raw.join(',') : String(raw || '');
-  const tokens = value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-  return tokens.some((token) => token !== 'identity');
+  return headers['content-encoding'] !== undefined;
 }
 
 function serve(opts) {
@@ -296,8 +293,6 @@ function bridge(socketPath, port) {
         headers: req.headers,
       }, (pres) => {
         res.writeHead(pres.statusCode || 502, pres.headers);
-        let bridged = false;
-        pres.on('end', () => { bridged = true; });
         pres.on('error', () => { if (!res.writableEnded) res.destroy(); });
         pres.on('aborted', () => { if (!res.writableEnded) res.destroy(); });
         pres.pipe(res);

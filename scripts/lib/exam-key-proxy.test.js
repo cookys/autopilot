@@ -7,6 +7,7 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
 const { spawn } = require('child_process');
 
 const proxyJs = path.join(__dirname, 'exam-key-proxy.js');
@@ -27,13 +28,20 @@ async function main() {
   const logPath = path.join(dir, 'log');
   let hits = 0;
   let seenAuth = '';
+  let seenHeaders = {};
   const upstream = http.createServer((req, res) => {
     hits += 1;
+    seenHeaders = req.headers;
     seenAuth = req.headers.authorization || req.headers['x-api-key'] || '';
     if (req.url.endsWith('/v1/models')) {
       res.writeHead(200, { 'content-type': 'text/plain', 'x-echo': REAL });
       res.write('ONE');
       setTimeout(() => res.end('TWO'), 150);
+      return;
+    }
+    if (req.url.endsWith('/v1/responses')) {
+      res.writeHead(401, { 'content-encoding': 'gzip', 'content-type': `text/plain; key=${REAL}` });
+      res.end(zlib.gzipSync(`denied ${REAL}`));
       return;
     }
     if (req.url.endsWith('/v1/messages')) {
@@ -85,15 +93,25 @@ async function main() {
   eq(missing.status, 404, 'path outside the list is 404');
   eq(hits, 0, 'unknown path does not reach upstream');
 
+  const dual = await call('POST', '/v1/chat/completions', { authorization: `Bearer ${fake}`, 'x-api-key': fake }, '{}');
+  eq(dual.status, 401, 'multiple credentials are rejected');
+
   const okChat = await call('POST', '/v1/chat/completions', {
     authorization: `Bearer ${fake}`,
-    'x-api-key': REAL,
     cookie: 'a=b',
     'x-opencode-session': 'ses_test',
+    connection: 'X-Private',
+    'x-private': 'private-test-value',
+    'accept-encoding': 'gzip',
   }, '{}');
   eq(okChat.status, 204, 'allowed chat path');
   eq(hits, 1, 'one upstream call');
   ok(seenAuth === `Bearer ${REAL}`, 'upstream sees the real key');
+  eq(seenHeaders['x-api-key'], undefined, 'chat does not send x-api-key');
+  eq(seenHeaders.cookie, undefined, 'cookie is removed');
+  eq(seenHeaders['x-private'], undefined, 'connection-nominated header is removed');
+  eq(seenHeaders['x-opencode-session'], 'ses_test', 'opencode header is preserved');
+  eq(seenHeaders['accept-encoding'], 'identity', 'identity encoding requested');
   ok(!okChat.body.includes(REAL), 'client body has no real key');
 
   const streamed = await call('GET', '/v1/models', { authorization: `Bearer ${fake}` });
@@ -107,6 +125,18 @@ async function main() {
   ok(echoed.body.includes('[redacted]'), 'upstream 401 body is redacted');
   ok(!echoed.body.includes(REAL), 'real key is not echoed');
   eq(hits, 3, 'messages was forwarded');
+  eq(seenHeaders.authorization, undefined, 'messages does not send authorization');
+  eq(seenHeaders['x-api-key'], REAL, 'messages sends x-api-key');
+
+  const encoded = await call('POST', '/v1/responses', { authorization: `Bearer ${fake}` }, '{}');
+  eq(encoded.status, 401, 'responses route is forwarded');
+  eq(encoded.body, 'upstream error unavailable\n', 'encoded errors use fixed body');
+  eq(encoded.headers['content-type'], 'text/plain', 'encoded error content type is sanitized');
+  ok(!JSON.stringify(encoded).includes(REAL), 'encoded error does not expose key');
+  const query = await call('GET', '/v1/models?query=1', { authorization: `Bearer ${fake}` });
+  eq(query.status, 404, 'query is rejected');
+  const method = await call('POST', '/v1/models', { authorization: `Bearer ${fake}` });
+  eq(method.status, 404, 'wrong method is rejected');
 
   fs.writeFileSync(logPath, logs.join(''));
   const text = fs.readFileSync(logPath, 'utf8');
@@ -124,7 +154,9 @@ async function main() {
   });
   const preRc = await new Promise((resolve) => pre.on('exit', resolve));
   eq(preRc, 0, 'auth file preflight finds opencode-go');
-  const none = spawn(process.execPath, [proxyJs, 'preflight', '--home', path.join(dir, 'empty')]);
+  const none = spawn(process.execPath, [proxyJs, 'preflight', '--home', path.join(dir, 'empty')], {
+    env: { PATH: process.env.PATH, HOME: path.join(dir, 'empty') },
+  });
   const noneRc = await new Promise((resolve) => none.on('exit', resolve));
   eq(noneRc, 2, 'missing credential is exit 2');
 

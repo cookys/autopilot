@@ -94,14 +94,9 @@ function loadPolicy() {
       throw err;
     }
   }
-  // Feed/cache cannot widen transcript: clamp to the code allowlist after load.
-  // Callers that pass a mutated policy object into verdict() (existing negative
-  // controls) still see the object they passed.
-  const clamped = JSON.parse(JSON.stringify(policy));
-  if (clamped.transcript && Array.isArray(clamped.transcript.families)) {
-    clamped.transcript.families = clamped.transcript.families.filter((f) => modelPool.HARD_TRANSCRIPT_FAMILIES.includes(f));
-  }
-  return clamped;
+  // Feed/cache documents are accepted or rejected by model-pool validate(); this
+  // loader does not clamp a bad transcript list back into range.
+  return policy;
 }
 
 function exampleEndpointLabels() {
@@ -300,6 +295,21 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
   if (engine) names.push(String(engine).toLowerCase() === 'agy' ? 'gemini-4-hydrogen-low' : String(engine));
   if (model && !names.includes(String(model))) names.push(String(model));
 
+  if (modelPool.hardClosedClass(dataClass) && dataClass !== 'transcript') {
+    return {
+      ok: false,
+      data_class: info.data_class,
+      family: names[0] ? famOf(names[0]) : 'unknown',
+      reason: `data-class-lane: lane "${lane || '(missing)'}" refused ${dataClass} (hard-closed; feed cannot open this class)`,
+    };
+  }
+  if (dataClass === 'transcript') {
+    if (!(info.origin === 'local-glm-5.3-flash' && names.length && names.every(isLocalGlm53) && info.data_class === 'internal')) {
+      const tv = checkNames(names, endpoint || '', 'transcript', policy);
+      if (!tv.ok) return { ok: false, data_class: info.data_class, family: tv.family, reason: tv.reason };
+    }
+  }
+
   // Restricted = private lanes plus infrastructure lanes (PM ledger a2c3593e: host facts stay off cloud Chinese models).
   if (info.data_class === 'private' || info.data_class === 'infra') {
     // PM ruling 01M8P6KWST: a private lane may use Claude, OpenAI, Google, xAI and local self-hosted models;
@@ -341,15 +351,6 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
       };
     }
     return { ok: true, data_class: 'private', family: famOf(names[0]), reason: '' };
-  }
-
-  if (modelPool.hardClosedClass(dataClass) && dataClass !== 'transcript') {
-    return {
-      ok: false,
-      data_class: info.data_class,
-      family: names[0] ? famOf(names[0]) : 'unknown',
-      reason: `data-class-lane: lane "${lane || '(missing)'}" refused ${dataClass} (hard-closed; feed cannot open this class)`,
-    };
   }
 
   // internal (public) lane: operator 2026-11-25 "private data stays off Chinese models, nothing else is restricted".

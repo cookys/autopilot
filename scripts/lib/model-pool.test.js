@@ -142,3 +142,78 @@ test('timeout on fleet counts as unread', () => {
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /model-pool: source=builtin/);
 });
+
+function tamperedCacheFallsBack(mutate, label) {
+  const box = sandbox();
+  const doc = exampleDoc();
+  mutate(doc);
+  fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(doc));
+  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  const env = envFor(box);
+  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env);
+  assert.equal(r.status, 3, `${label}: cursor+kimi private lane still refused`);
+  assert.match(r.stderr, /model-pool: source=builtin/, `${label}: tampered cache rejected as a whole`);
+}
+
+test('tampered cache: moonshot restricted:false + private_lane:true falls back and refuses cursor+kimi', () => {
+  tamperedCacheFallsBack((doc) => {
+    const moon = doc.cloud_operators.operators.find((o) => o.operator === 'moonshot');
+    moon.restricted = false;
+    moon.private_lane = true;
+    moon.model_patterns = ['kimi'];
+  }, 'moonshot unrestricted');
+});
+
+test('tampered cache: empty deny_names falls back and refuses cursor+kimi', () => {
+  tamperedCacheFallsBack((doc) => {
+    doc.data_class_policy.deny_names = [];
+  }, 'empty deny_names');
+});
+
+test('tampered cache: transcript allowing moonshot falls back and refuses cursor+kimi', () => {
+  tamperedCacheFallsBack((doc) => {
+    doc.data_class_policy.transcript.families = [...doc.data_class_policy.transcript.families, 'moonshot'];
+  }, 'transcript moonshot');
+});
+
+test('tampered cache: unknown extra data class falls back and refuses cursor+kimi', () => {
+  tamperedCacheFallsBack((doc) => {
+    doc.data_class_policy.secrets = { mode: 'allow', families: ['anthropic'] };
+  }, 'extra data class');
+});
+
+test('tampered cache: invalid model_patterns regex falls back and refuses cursor+kimi', () => {
+  tamperedCacheFallsBack((doc) => {
+    doc.cloud_operators.operators.find((o) => o.operator === 'meta').model_patterns = ['('];
+  }, 'bad regex');
+});
+
+test('private lane still refuses credentials and transcript', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedOkBody(exampleDoc()));
+  const env = envFor(box);
+  assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'credentials'], env).status, 3, 'credentials refused');
+  assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'transcript'], env).status, 3, 'transcript refused');
+  assert.equal(check(['--lane', '308', '--engine', 'codex', '--data-class', 'credentials'], env).status, 3, 'codex credentials refused');
+});
+
+test('resolve-dispatch with the example feed still resolves reviewer and Claude planner', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedOkBody(exampleDoc()));
+  const env = envFor(box, {
+    AUTOPILOT_POOL_MECH_ROUTE: '0',
+    AUTOPILOT_LOCAL_FIRST: '0',
+    MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null',
+  });
+  const resolve = path.join(ROOT, 'scripts', 'resolve-dispatch.sh');
+  const reviewer = spawnSync('bash', [resolve, '--role', 'reviewer'], { env, encoding: 'utf8', cwd: ROOT });
+  assert.equal(reviewer.status, 0, reviewer.stderr);
+  assert.match(reviewer.stdout, /"model":"grok-4.7"/);
+  const planner = spawnSync('bash', [resolve, '--role', 'planner'], { env, encoding: 'utf8', cwd: ROOT });
+  assert.equal(planner.status, 0, planner.stderr);
+  assert.match(planner.stdout, /"model":"sonnet"/);
+  const consult = spawnSync(process.execPath, [SHOW_JS, 'consult', '--role', 'implementer', '--model', 'sonnet'], { env, encoding: 'utf8' });
+  assert.equal(consult.status, 0, consult.stderr);
+  const mismatch = spawnSync(process.execPath, [SHOW_JS, 'consult', '--role', 'implementer', '--model', KIMI, '--runner', 'cursor'], { env, encoding: 'utf8' });
+  assert.equal(mismatch.status, 1, 'cursor runner must not inherit the opencode kimi row');
+});

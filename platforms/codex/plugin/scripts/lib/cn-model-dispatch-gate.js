@@ -452,7 +452,13 @@ function check(opts = {}) {
   if (!operator.restricted) return { allowed: true, family };
   const block = (cls) => ({ allowed: false, family, cls, line: refusalLine(family, cls) });
   // Published pool: runner+model id may take private-repo code. Transcript/host-fact/outbound scans still apply.
-  if (modelPool.privateCodeAllowed({ runner: opts.runner, model, dataClass: 'code' }, { env })) {
+  // The resolved operator must be the exception runner's operator (opencode), so a vendor-direct
+  // endpoint such as moonshot stays refused even when --runner opencode is set.
+  const exceptionRunner = String(opts.runner || '').trim().toLowerCase();
+  const exceptionOperator = String(operator.operator || '').trim().toLowerCase();
+  const exceptionBound = exceptionRunner !== '' && (exceptionOperator === exceptionRunner
+    || ((exceptionRunner === 'opencode' || exceptionRunner === 'opencode-go') && exceptionOperator === 'opencode'));
+  if (exceptionBound && modelPool.privateCodeAllowed({ runner: opts.runner, model, dataClass: 'code' }, { env })) {
     if (!scanBrief(files)) return block('restricted_operator_brief_scan');
     let briefText;
     try { briefText = files.map((file) => fs.readFileSync(file, 'utf8')).join('\n'); } catch { return block('restricted_operator_brief_scan'); }

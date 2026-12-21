@@ -93,7 +93,11 @@ finish_ok() {
   check_data_class "$model" "$ep" || exit $?
   # Role pools from fleet.model-pool: builtin leaves the table unchanged; a feed/cache
   # document refuses a model the role pool does not list.
-  if ! node "$SCRIPT_DIR/model-pool.js" consult --role "$ROLE" --model "$model" >/dev/null; then
+  local pool_runner=""
+  pool_runner="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.runner||""))}catch{process.stdout.write("")}' "$json")"
+  local -a consult=(consult --role "$ROLE" --model "$model")
+  [[ -n "$pool_runner" ]] && consult+=(--runner "$pool_runner")
+  if ! node "$SCRIPT_DIR/model-pool.js" "${consult[@]}" >/dev/null; then
     printf 'model-pool: role %s does not list %s\n' "$ROLE" "$model" >&2
     exit 3
   fi

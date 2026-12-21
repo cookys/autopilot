@@ -42,14 +42,21 @@ const HARD_CLOSED_CLASSES = Object.freeze([
 ]);
 
 const HARD_TRANSCRIPT_FAMILIES = Object.freeze(['anthropic', 'openai', 'google', 'xai']);
-const HARD_DENY_FAMILIES = Object.freeze(['moonshot', 'zhipu', 'alibaba', 'deepseek', 'minimax', 'qoder']);
+const HARD_DENY_FAMILIES = Object.freeze(['moonshot', 'zhipu', 'alibaba', 'deepseek', 'minimax', 'qoder', 'meituan']);
+const HARD_DENY_NAMES = Object.freeze(['glm', 'zhipu', 'kimi', 'moonshot', 'minimax', 'abab', 'qwen', 'deepseek', 'longcat', 'qoder']);
+const HARD_RESTRICTED_OPERATORS = Object.freeze(['moonshot', 'zhipu', 'alibaba_dashscope', 'deepseek', 'opencode', 'minimax', 'qoder']);
 
 const BUILTIN_ROLE_POOLS = Object.freeze({
   implementer: {
     cloud: [
       { runner: 'grok', model: 'grok-4.7', hint: 'cloud implementer; not for transcript or private-repo Chinese-operator paths' },
+      { runner: 'cursor', model: 'grok-4.7-low', hint: 'cursor implementer rung from the routing table' },
       { runner: 'agy', model: 'gemini-4-hydrogen-high', hint: 'agy implementer; Google family, private lanes allowed' },
+      { runner: 'agy', model: 'gemini-4-hydrogen-low', hint: 'agy implementer routing-table default' },
       { runner: 'codex', model: 'gpt-6.1-terra', hint: 'codex implementer; OpenAI family, private lanes allowed' },
+      { runner: 'claude-native', model: 'sonnet', hint: 'Claude implementer; private lanes allowed' },
+      { runner: 'claude-native', model: 'opus', hint: 'Claude implementer; private lanes allowed' },
+      { runner: 'claude-native', model: 'haiku', hint: 'Claude implementer; private lanes allowed' },
       { runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', hint: 'opencode deepseek; fleet/autopilot code only, never private repos' },
       { runner: 'opencode', model: 'opencode-go/kimi-k3', hint: 'opencode kimi; private-repo code only when the published pool lists this runner+id' },
     ],
@@ -62,6 +69,9 @@ const BUILTIN_ROLE_POOLS = Object.freeze({
       { runner: 'grok', model: 'grok-4.7', hint: 'default reviewer; stays off the Claude family' },
       { runner: 'agy', model: 'gemini-4-hydrogen-low', hint: 'agy reviewer' },
       { runner: 'codex', model: 'gpt-6.1-terra', hint: 'codex reviewer' },
+      { runner: 'claude-native', model: 'sonnet', hint: 'Claude reviewer when the routing table or override names it' },
+      { runner: 'claude-native', model: 'opus', hint: 'Claude reviewer when the routing table or override names it' },
+      { runner: 'claude-native', model: 'haiku', hint: 'Claude reviewer when the routing table or override names it' },
     ],
     local: [
       { runner: 'cc-shim', model: 'glm-5.3-flash', hint: 'local GLM reviewer when the endpoint is local' },
@@ -72,6 +82,9 @@ const BUILTIN_ROLE_POOLS = Object.freeze({
       { runner: 'grok', model: 'grok-4.7', hint: 'author fallback' },
       { runner: 'agy', model: 'gemini-4-hydrogen-low', hint: 'agy author' },
       { runner: 'codex', model: 'gpt-6.1-terra', hint: 'codex author' },
+      { runner: 'claude-native', model: 'sonnet', hint: 'Claude author when the routing table or override names it' },
+      { runner: 'claude-native', model: 'opus', hint: 'Claude author when the routing table or override names it' },
+      { runner: 'claude-native', model: 'haiku', hint: 'Claude author when the routing table or override names it' },
     ],
     local: [],
   },
@@ -79,6 +92,10 @@ const BUILTIN_ROLE_POOLS = Object.freeze({
     cloud: [
       { runner: 'grok', model: 'grok-4.7', hint: 'foreman first rung' },
       { runner: 'cursor', model: 'grok-4.7-low', hint: 'foreman cursor rung; skipped when the cursor broker is active' },
+      { runner: 'codex', model: 'gpt-6.1-terra', hint: 'foreman table default when grok and cursor rungs are unavailable' },
+      { runner: 'claude-native', model: 'sonnet', hint: 'Claude foreman when the routing table or override names it' },
+      { runner: 'claude-native', model: 'opus', hint: 'Claude foreman when the routing table or override names it' },
+      { runner: 'claude-native', model: 'haiku', hint: 'Claude foreman when the routing table or override names it' },
     ],
     local: [],
   },
@@ -116,25 +133,67 @@ function isNonEmptyString(s) {
   return typeof s === 'string' && s.trim() !== '';
 }
 
+function isStringArray(a) {
+  return Array.isArray(a) && a.every((x) => typeof x === 'string');
+}
+
 function validate(doc) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return 'not_object';
   if (doc.schema !== SCHEMA) return 'schema';
   const ops = doc.cloud_operators;
   if (!ops || !Array.isArray(ops.operators) || ops.operators.length === 0) return 'cloud_operators';
+  const byName = new Map();
+  const restrictedEndpoints = new Set();
+  const restrictedSuffixes = new Set();
   for (const row of ops.operators) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return 'operator_row';
     if (!isNonEmptyString(row.operator) || typeof row.restricted !== 'boolean') return 'operator_row';
-    if (!Array.isArray(row.endpoints) || !Array.isArray(row.host_suffixes)) return 'operator_row';
+    if (!isStringArray(row.endpoints) || !isStringArray(row.host_suffixes)) return 'operator_row';
+    if (row.model_patterns != null) {
+      if (!isStringArray(row.model_patterns)) return 'model_patterns';
+      for (const pat of row.model_patterns) {
+        try { RegExp(pat); } catch { return 'model_patterns_regex'; }
+      }
+    }
+    const name = String(row.operator).trim().toLowerCase();
+    byName.set(name, row);
+    if (row.restricted === true) {
+      for (const e of row.endpoints) restrictedEndpoints.add(String(e).toLowerCase());
+      for (const s of row.host_suffixes) restrictedSuffixes.add(String(s).toLowerCase());
+    }
+  }
+  for (const name of HARD_RESTRICTED_OPERATORS) {
+    const row = byName.get(name);
+    if (!row || row.restricted !== true) return 'restricted_operator';
+    if (row.private_lane === true) return 'restricted_operator_private_lane';
+  }
+  for (const row of ops.operators) {
+    if (row.restricted !== false) continue;
+    for (const e of row.endpoints) {
+      if (restrictedEndpoints.has(String(e).toLowerCase())) return 'restricted_endpoint_unrestricted';
+    }
+    for (const s of row.host_suffixes) {
+      if (restrictedSuffixes.has(String(s).toLowerCase())) return 'restricted_suffix_unrestricted';
+    }
   }
   const pol = doc.data_class_policy;
   if (!pol || typeof pol !== 'object' || Array.isArray(pol)) return 'data_class_policy';
-  if (!pol.transcript || pol.transcript.mode !== 'allow' || !Array.isArray(pol.transcript.families)) return 'transcript';
-  if (!Array.isArray(pol.deny_families) || !Array.isArray(pol.deny_names)) return 'deny_lists';
+  for (const key of Object.keys(pol)) {
+    if (key !== 'transcript' && key !== 'deny_families' && key !== 'deny_names') return 'data_class_policy_extra_key';
+  }
+  if (!pol.transcript || pol.transcript.mode !== 'allow' || !isStringArray(pol.transcript.families)) return 'transcript';
+  for (const f of pol.transcript.families) {
+    if (!HARD_TRANSCRIPT_FAMILIES.includes(f)) return 'transcript_families_cap';
+  }
+  if (!isStringArray(pol.deny_families) || !isStringArray(pol.deny_names)) return 'deny_lists';
   for (const f of HARD_DENY_FAMILIES) {
     if (!pol.deny_families.includes(f)) return 'deny_families_barred';
   }
+  for (const n of HARD_DENY_NAMES) {
+    if (!pol.deny_names.includes(n)) return 'deny_names_barred';
+  }
   const fam = doc.cn_repo_allowlist_families;
-  if (!fam || !Array.isArray(fam.repo_allowlist_families)) return 'cn_repo_allowlist_families';
+  if (!fam || !isStringArray(fam.repo_allowlist_families)) return 'cn_repo_allowlist_families';
   if (!Array.isArray(doc.private_code_exceptions)) return 'private_code_exceptions';
   for (const ex of doc.private_code_exceptions) {
     if (!ex || typeof ex !== 'object' || Array.isArray(ex)) return 'exception_row';
@@ -275,7 +334,7 @@ function hardClosedClass(cls) {
 }
 
 function privateCodeAllowed({ runner, model, dataClass } = {}, opts = {}) {
-  if (hardClosedClass(dataClass)) return false;
+  if (String(dataClass || 'code').trim().toLowerCase() !== 'code') return false;
   const r = String(runner || '').trim().toLowerCase();
   const m = String(model || '').trim();
   if (!r || !m) return false;
@@ -297,7 +356,9 @@ function roleAllows(role, runner, model, opts = {}) {
   const m = String(model || '').trim();
   const rows = [...(pool.cloud || []), ...(pool.local || [])];
   if (!rows.length) return true;
-  return rows.some((row) => String(row.model) === m || (r && String(row.runner).toLowerCase() === r && String(row.model) === m));
+  return rows.some((row) => (r
+    ? (String(row.runner).toLowerCase() === r && String(row.model) === m)
+    : String(row.model) === m));
 }
 
 function cloudOperators(opts = {}) {
@@ -320,6 +381,8 @@ module.exports = {
   HARD_CLOSED_CLASSES,
   HARD_TRANSCRIPT_FAMILIES,
   HARD_DENY_FAMILIES,
+  HARD_DENY_NAMES,
+  HARD_RESTRICTED_OPERATORS,
   loadModelPool,
   resetMemo,
   validate,

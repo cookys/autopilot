@@ -75,6 +75,7 @@ export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR
 export AUTOPILOT_LIVE_DIR="$(mktemp -d -p /dev/shm autopilot-test-dhsbx-XXXXXX)"
 cleanup_host_lock() {
   if [ -n "${HOST_LOCK_HOLDER:-}" ]; then
+    pkill -P "$HOST_LOCK_HOLDER" 2>/dev/null || true
     kill "$HOST_LOCK_HOLDER" 2>/dev/null || true
     wait "$HOST_LOCK_HOLDER" 2>/dev/null || true
     HOST_LOCK_HOLDER=""
@@ -235,14 +236,14 @@ rm -f "$TEST_TMP/host-lock.pid"
   flock -x 9 || exit 1
   echo $$ > "$TEST_TMP/host-lock.pid"
   exec sleep 300
-) &
+) </dev/null >/dev/null 2>&1 &
 HOST_LOCK_HOLDER=$!
 for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
   { [ -s "$TEST_TMP/host-lock.pid" ] || ! flock -n "$HOST_LOCK_FILE" true; } && break
   sleep 0.1
 done
 if flock -n "$HOST_LOCK_FILE" true; then
-  kill "$HOST_LOCK_HOLDER" 2>/dev/null || true
+  cleanup_host_lock
   echo "FAIL host ticket lock was not held" >&2
   exit 1
 fi

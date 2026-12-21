@@ -476,20 +476,26 @@ _fp_own_ref() {
 # Tracked-file and directory mtimes may change when HEAD fast-forwards; untracked
 # and ignored non-directory entries must not.
 _fp_walk_untracked() {
-  local repo="$1"
-  local tracked
-  tracked="$(git -C "$repo" ls-files 2>/dev/null | LC_ALL=C sort)"
+  local repo="$1" tracked_file rc
+  # The tracked list is a file, not an awk -v string. One argv past MAX_ARG_STRLEN
+  # makes awk fail to exec ("Argument list too long"); the pipeline then sorts
+  # empty input and the untracked walk compares equal, so a real edit is ignored.
+  tracked_file="$(mktemp)" || return 1
+  git -C "$repo" ls-files 2>/dev/null | LC_ALL=C sort > "$tracked_file" || { rm -f "$tracked_file"; return 1; }
+  # An empty tracked file has no awk records, so NR==FNR would stay true on stdin
+  # and drop every path. A trailing blank record forces the file to be read.
+  printf '\n' >> "$tracked_file"
   find "$repo" -xdev \( -path "$repo/.git" -prune -o -path "$repo/.claude/worktrees" -prune \) -o -printf '%P\t%y\t%m\t%s\t%T@\t%l\n' 2>/dev/null \
-    | awk -F '\t' -v tracked="$tracked" '
-        BEGIN {
-          n = split(tracked, t, "\n")
-          for (i = 1; i <= n; i++) if (t[i] != "") T[t[i]] = 1
-        }
+    | awk -F '\t' '
+        NR == FNR { if ($0 != "") T[$0] = 1; next }
         $1 == "" { next }
         $2 == "d" { next }
         $1 in T { next }
         { print }
-      ' | LC_ALL=C sort
+      ' "$tracked_file" - | LC_ALL=C sort
+  rc=$?
+  rm -f "$tracked_file"
+  return "$rc"
 }
 
 _fp_idx_flags() {

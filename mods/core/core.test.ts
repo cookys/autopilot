@@ -160,6 +160,7 @@ test('reload: resetCoreStart then the next turn.step re-arms seat.tps', async ($
   stopCoreTimer(undefined) // The host tears down the old registration's timer on reload.
   resetCoreStart()
   await runTurn($, 6000)
-  await w.clock.advance(20_000)
+  // Advance past the 60-second throttle in register.ts seatTpsTick.
+  await w.clock.advance(70_000)
   expect(ran.filter(isSeatTpsArgv).length).toBeGreaterThan(beforeReload)
 })

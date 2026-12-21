@@ -181,3 +181,54 @@ test('(k) a placeholder source repo is taken only with the exam flag (PM 01M8YNK
   assert.equal(check(clean, { sourceRepo: ph, exam: true }).allowed, true, 'exam flag: the placeholder is taken');
   assert.equal(check(clean, { exam: true }).allowed, true, 'a real source is unaffected by the flag');
 }));
+// 01MADDVVQ2YC0F4RJGKK11Z9QA: an explicit --endpoint must stand on its own — it may not borrow the
+// model-derived operator to reach the private-code exception. This test pins the five outcomes: an
+// unlisted URL and an unregistered name refuse as restricted_operator_unknown_endpoint, no endpoint
+// keeps the previous fallback behaviour, and a listed vendor endpoint stays refused even under
+// --runner opencode. The pool doc (config/fleet.model-pool.example.json) is served from a sandbox
+// AUTOPILOT_HOME; AUTOPILOT_FLEET_BIN=false keeps the feed read from ever running.
+// The cwd must sit outside every git work tree, or the vendor case lands on the repo_allowlist
+// branch instead of the operator refusal this test observes. os.tmpdir() alone is not enough when
+// the suite runs inside a checkout (TMPDIR pointing into it): a fresh dir there inherits the
+// checkout's allowlisted origin. Probe it, and when the probe lands inside a repo fall back to
+// /dev/shm, the tmpfs every fixture already uses for its runtime dir — no work tree above it.
+const OC_KIMI_MODEL = 'opencode-go/kimi-k3';
+const OC_CLEAN = 'Brief-Class: clean-sandbox\nTask: Add a pure function that adds two integers.\nInputs: None.\nOutput: One file.\nLimits: None.\n';
+function nonRepoDir() {
+  for (const base of [os.tmpdir(), '/dev/shm']) {
+    let dir;
+    try { dir = fs.mkdtempSync(path.join(base, 'cn-gate-cwd-')); } catch { continue; }
+    if (!gate.repoRootOf(dir)) return dir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  throw new Error('cn-gate: no writable directory outside a git work tree');
+}
+test('(l) a caller-supplied endpoint that the inventory cannot resolve cannot borrow the model-derived operator for the private-code exception (01MADDVVQ2YC0F4RJGKK11Z9QA)', () => fixture(({ runtime, check }) => {
+  const pool = fs.mkdtempSync(path.join(os.tmpdir(), 'cn-gate-pool-'));
+  const cwd = nonRepoDir();
+  try {
+    fs.copyFileSync(path.join(__dirname, '..', '..', 'config', 'fleet.model-pool.example.json'), path.join(pool, 'model-pool.cache.json'));
+    // runner=opencode, model=opencode-go/kimi-k3, clean brief, no source repo: check() judges the
+    // operator of the endpoint only. cwd is a sandbox with no git ancestor and no source repo is
+    // declared, so the repo_allowlist branch cannot fire from an inherited checkout origin;
+    // endpoint/tier are pinned empty so this test decides both itself and the fixture's defaults
+    // cannot leak in.
+    const base = { runner: 'opencode', model: OC_KIMI_MODEL, endpoint: '', tier: '', cwd, env: { XDG_RUNTIME_DIR: runtime, AUTOPILOT_HOME: pool, AUTOPILOT_FLEET_BIN: 'false' } };
+    const run = (overrides) => check(OC_CLEAN, { ...base, ...overrides });
+    const unlisted = run({ endpoint: 'https://unlisted-cn-proxy.example/v1' });
+    assert.equal(unlisted.allowed, false);
+    assert.equal(unlisted.cls, 'restricted_operator_unknown_endpoint', 'an explicit unlisted URL may not borrow the model-derived opencode operator');
+    const mystery = run({ endpoint: 'mystery' });
+    assert.equal(mystery.allowed, false);
+    assert.equal(mystery.cls, 'restricted_operator_unknown_endpoint', 'an unregistered name is refused the same way');
+    const bare = run({});
+    assert.equal(bare.allowed, true, 'without an explicit endpoint the behaviour is unchanged');
+    assert.equal(bare.cls, 'model_pool_private_code');
+    const named = run({ endpoint: 'opencode' });
+    assert.equal(named.allowed, true);
+    assert.equal(named.cls, 'model_pool_private_code');
+    const vendor = run({ endpoint: 'moonshot' });
+    assert.equal(vendor.allowed, false, 'vendor-direct stays refused even with --runner opencode');
+    assert.notEqual(vendor.cls, 'model_pool_private_code');
+  } finally { fs.rmSync(pool, { recursive: true, force: true }); fs.rmSync(cwd, { recursive: true, force: true }); }
+}));

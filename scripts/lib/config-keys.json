@@ -13730,6 +13730,23 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Per-role fallback endpoint lists for the implicit local implementer: a role considers only the intersection of its list with config.endpoints; without an entry every endpoint stays a candidate, and an empty intersection falls back to every endpoint."
+    },
+    {
+      "name": "refill.self_opened_skip_minutes",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Dispatch, topology and endpoints",
+      "type": "integer",
+      "default": 60,
+      "readers": [
+        "scripts/dispatch-refill.sh"
+      ],
+      "needle": "self_opened_skip_minutes",
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_AUTO_REFILL"
+      ],
+      "summary": "Minutes after a seat opens a ticket for itself during which dispatch-refill.sh skips that ticket (reason=self_opened_recent). The shipped default lives in scripts/lib/refill-defaults.json."
     }
   ]
 }

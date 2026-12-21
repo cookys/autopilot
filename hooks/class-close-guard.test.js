@@ -134,8 +134,10 @@ test('negative control: allowing an unresolved close is the bug; Stop and a plai
   assert.equal(decide(bash(`fleet task show ${ID}`), {}, { show: show(ESCALATED) }), null);
 });
 
-test('retired: close-dangling-guard has no file and no registration; class-close-guard holds its chain slot', () => {
-  assert.equal(fs.existsSync(path.join(__dirname, 'close-dangling-guard.js')), false);
+test('retired: close-dangling-guard is a tombstone and not registered; class-close-guard holds its chain slot', () => {
+  const retired = path.join(__dirname, 'close-dangling-guard.js');
+  assert.equal(fs.existsSync(retired), true);
+  assert.equal(fs.readFileSync(retired, 'utf8').includes('已刪 hook 的墓碑'), true);
   const text = fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8');
   assert.ok(!text.includes('close-dangling-guard'));
   assert.match(text, /pm-terminal-call-guard class-close-guard patrol-retire-guard/);

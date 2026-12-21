@@ -242,6 +242,18 @@ function recentlyRegisteredStems() {
   } catch (e) {
     return null;
   }
+  // Include the manifest that was current at the start of the 14-day window.
+  // Commits inside the window only show versions *after* each hooks.json change;
+  // a stem registered earlier and left untouched would otherwise vanish from the
+  // union the moment it is dropped, and --check would miss the missing file.
+  try {
+    const atWindowStart = execFileSync(
+      'git',
+      ['-C', REPO, 'log', '-1', '--until=14 days ago', '--pretty=%H', '--', HOOKS_JSON],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    ).trim();
+    if (atWindowStart && !shas.includes(atWindowStart)) shas.push(atWindowStart);
+  } catch (e) { /* no hooks.json history before the window */ }
   const historical = new Set();
   for (const sha of shas) {
     let text;

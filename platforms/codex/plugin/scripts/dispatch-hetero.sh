@@ -5249,7 +5249,7 @@ process.stdout.write([rung.model, rung.effort, rung.runner, rung.endpoint || "",
   fi
   [ -n "$engine" ] && [ -n "$effort" ] && [ -n "$runner" ] || return 1
   case "$runner" in
-    agy|grok|cursor|kimi) ;;
+    agy|grok|cursor|kimi|opencode) ;;
     cc-shim) [ -n "${target_endpoint:-}" ] || return 1 ;;
     *) return 1 ;;
   esac

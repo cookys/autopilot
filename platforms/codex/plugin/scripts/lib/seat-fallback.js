@@ -33,7 +33,7 @@
 const fs = require('fs');
 const path = require('path');
 const { familyOfEngine } = require('./stage-write');
-const { BARRED_FAMILIES, familyOf: cnFamilyOf } = require('./cn-model-dispatch-gate');
+const { BARRED_FAMILIES, familyOf: cnFamilyOf, chainSeatSelectable } = require('./cn-model-dispatch-gate');
 const { runsDir: defaultRunsDir } = require('./runtime-paths');
 const { recordedImplementerEngines } = require('./review-family-gate');
 const { sameEngine } = require('./engine-spelling');
@@ -334,6 +334,7 @@ function implementerFallbackPlan(opts = {}) {
     });
     if (!rung) continue;
     if (matchesFailedSeat(rung, opts)) continue;
+    if (!chainSeatSelectable(rung.family, opts.cwd || process.cwd(), opts)) continue;
     eligible.push(rung);
   }
   const lowKeys = readLowKeys(opts, roles, poolsDoc);

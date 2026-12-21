@@ -362,3 +362,77 @@ test('(pm-d) the filter-ladder refusal also ends with one command that passes', 
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr.trim().split('\n').pop(), /local_name_unresolved .* \| pass: AUTOPILOT_CN_LOCAL_BYPASS=/);
 }));
+
+// PM d-68d55b35 / 01MAB99DBBBFBZPG5Y497S8F39: deepseek via opencode uses the same
+// repo-allowlist shortcut as moonshot and minimax. Families come from the data list.
+const OC_DS = { runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', endpoint: 'opencode' };
+test('(oc-ds-a) opencode deepseek on cookys/autopilot is repo_allowlist', () => fixture((root) => {
+  const cwd = withOrigin(root, 'https://github.com/cookys/autopilot.git');
+  const prompt = brief(cwd, 'Add a pure function that adds two integers.\n');
+  const got = check({ ...OC_DS, cwd, files: [prompt] });
+  assert.equal(got.allowed, true);
+  assert.equal(got.cls, 'repo_allowlist');
+  assert.equal(got.family, 'deepseek');
+}));
+test('(oc-ds-b) opencode deepseek on cookys/fleet is repo_allowlist', () => fixture((root) => {
+  const cwd = withOrigin(root, 'https://github.com/cookys/fleet.git');
+  const prompt = brief(cwd, 'Add a pure function that adds two integers.\n');
+  const got = check({ ...OC_DS, cwd, files: [prompt] });
+  assert.equal(got.allowed, true);
+  assert.equal(got.cls, 'repo_allowlist');
+}));
+test('(oc-ds-c) opencode deepseek on a non-allowlisted origin is barred', () => fixture((root) => {
+  const cwd = withOrigin(root, 'https://github.com/other/x.git');
+  const prompt = brief(cwd, 'Add a pure function that adds two integers.\n');
+  const got = check({ ...OC_DS, cwd, files: [prompt] });
+  assert.equal(got.allowed, false);
+  assert.notEqual(got.cls, 'repo_allowlist');
+}));
+test('(oc-ds-d) dropping deepseek from the family data list bars an otherwise allowlisted repo', () => fixture((root) => {
+  const cwd = withOrigin(root, 'https://github.com/cookys/autopilot.git');
+  const prompt = brief(cwd, 'Add a pure function that adds two integers.\n');
+  const list = path.join(root, 'families.json');
+  fs.writeFileSync(list, JSON.stringify({ repo_allowlist_families: ['moonshot', 'minimax'] }));
+  const got = check({ ...OC_DS, cwd, files: [prompt], env: { AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE: list } });
+  assert.equal(got.allowed, false);
+  assert.notEqual(got.cls, 'repo_allowlist');
+}));
+test('(oc-ds-e) allowlisted repo with a host-fact brief stays blocked', () => fixture((root) => {
+  const cwd = withOrigin(root, 'https://github.com/cookys/autopilot.git');
+  const prompt = brief(cwd, 'Contact testhost-a for access.\n');
+  const got = check({ ...OC_DS, cwd, files: [prompt] });
+  assert.equal(got.allowed, false);
+  assert.equal(got.cls, 'restricted_operator_brief_scan');
+}));
+test('(oc-ds-f) model id opencode-go/deepseek-v4.1-flash classifies as operator opencode and family deepseek', () => fixture((root) => {
+  const cwd = withOrigin(root, 'https://github.com/cookys/autopilot.git');
+  const prompt = brief(cwd, 'Add a pure function that adds two integers.\n');
+  const got = check({ runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', cwd, files: [prompt] });
+  assert.equal(got.family, 'deepseek');
+  assert.equal(got.allowed, true);
+  assert.equal(got.cls, 'repo_allowlist');
+}));
+test('(oc-ds-g) opencode beam-free is not a barred family', () => fixture((root) => {
+  const cwd = withOrigin(root, 'https://github.com/other/x.git');
+  const prompt = brief(cwd, 'Add a pure function that adds two integers.\n');
+  const got = check({ runner: 'opencode', model: 'opencode-go/beam-free', endpoint: 'opencode', cwd, files: [prompt] });
+  assert.equal(got.allowed, true);
+}));
+test('(oc-ds-h) chainSeatSelectable keeps deepseek on allowlisted repos and skips it elsewhere', () => fixture((root) => {
+  const { chainSeatSelectable } = require('./lib/cn-model-dispatch-gate');
+  const ok = withOrigin(root, 'https://github.com/cookys/autopilot.git');
+  const other = originRepo(root, 'other', 'https://github.com/other/x.git');
+  assert.equal(chainSeatSelectable('deepseek', ok), true);
+  assert.equal(chainSeatSelectable('deepseek', other), false);
+  assert.equal(chainSeatSelectable('xai', other), true);
+}));
+test('(oc-ds-i) implementer fallback chain skips deepseek-flash off the repo allowlist and keeps later seats', () => fixture((root) => {
+  const sf = require('./lib/seat-fallback');
+  const other = originRepo(root, 'chain-other', 'https://github.com/other/x.git');
+  const ok = withOrigin(root, 'https://github.com/cookys/fleet.git');
+  const skipped = sf.implementerFallbackPlan({ cwd: other }).chain.map((r) => r.key);
+  const kept = sf.implementerFallbackPlan({ cwd: ok }).chain.map((r) => r.key);
+  assert.equal(skipped.includes('deepseek-flash'), false);
+  assert.ok(skipped.includes('agy') || skipped.includes('grok') || skipped.includes('glm'), 'non-allowlisted repo still has later/earlier seats');
+  assert.equal(kept.includes('deepseek-flash'), true);
+}));

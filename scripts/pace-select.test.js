@@ -303,7 +303,7 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
   assert.deepEqual(roles.implementer, ['agy', 'glm', 'codex', 'grok', 'kimi']);
   assert.deepEqual(roles.author, ['agy', 'glm', 'codex', 'grok', 'agyclaude', 'kimi']);
   assert.deepEqual(roles.priority, {
-    implementer: ['agy', 'grok', 'glm'],
+    implementer: ['agy', 'grok', 'glm', 'deepseek-flash'],
     reviewer: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
     author: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
   });
@@ -327,6 +327,7 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
     'codex A': { key: 'codex', runner: 'codex', model: 'gpt-6.1-terra', effort: 'low' },
     'codex B': { key: 'codex', runner: 'codex', model: 'gpt-6.1-terra', effort: 'low' },
     deepseek: roles.pools.deepseek, // the cn_gate seat: pinned field by field in the (deepseek 1) test
+    'deepseek-flash': { key: 'deepseek-flash', runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', family: 'deepseek', cn_gate: true },
   });
 
   const badWhy = cli(['--role', '_why', '--pace', fixturePath('ahead-vs-behind.json')]);
@@ -1200,7 +1201,7 @@ test('(seat-fallback cn) reviewer fallback drops every barred Chinese-model rung
 
 test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud-fallback still retreats', () => withEnv({ AUTOPILOT_PACE_FILE: MISSING_PACE }, () => {
   const chainAll = implementerFallbackChain({});
-  assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'glm']);
+  assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'glm', 'deepseek-flash']);
   assert.equal(chainAll[0].model, 'gemini-4-hydrogen-low');
   assert.equal(chainAll[1].key, 'grok');
   assert.equal(chainAll[1].runner, 'grok');
@@ -1645,7 +1646,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
 
     // 3. Implementer walk with agy low moves agy behind grok, glm and agyclaude.
     const implPlan = implementerFallbackPlan({ pacePath: agyLowPace });
-    assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'glm', 'agy']);
+    assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'glm', 'deepseek-flash', 'agy']);
     assert.deepEqual(implPlan.demoted, ['agy']);
 
     // 4. CLI supports --pace and AUTOPILOT_PACE_FILE.
@@ -1659,7 +1660,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
       SEAT_FALLBACK_CLI, 'implementer', '--all',
     ], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_PACE_FILE: agyLowPace } });
     assert.equal(cliEnv.status, 0, cliEnv.stderr);
-    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'glm', 'agy']);
+    assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'glm', 'deepseek-flash', 'agy']);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1682,7 +1683,7 @@ test('(seat-fallback g / 3d) missing or unreadable pace file leaves fallback ord
       assert.deepEqual(revGoogle.demoted, []);
 
       const imp = implementerFallbackPlan({ pacePath });
-      assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'glm']);
+      assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'glm', 'deepseek-flash']);
       assert.deepEqual(imp.demoted, []);
     }
   } finally {

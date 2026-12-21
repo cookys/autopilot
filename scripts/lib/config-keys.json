@@ -11686,6 +11686,19 @@
       "note": "Declared work tier (T0/T1/T2) the cn-model dispatch gate reads when the caller passes none; undeclared counts as T2."
     },
     {
+      "name": "AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/cn-model-dispatch-gate.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Optional override path to the JSON list of CN families that may use the cookys/autopilot and cookys/fleet repo-allowlist shortcut; default is scripts/lib/cn-repo-allowlist-families.json."
+    },
+    {
       "name": "AUTOPILOT_FLEET_QUOTA_CMD",
       "kind": "env",
       "audience": "internal",

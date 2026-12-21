@@ -112,3 +112,24 @@ test('(d) the env-specified file wins over the sandbox HOME file', () => {
   // The HOME file is not consulted when the env file loads.
   assert.deepStrictEqual(result.chains.reviewer, RT.pace.fallback.reviewer);
 });
+
+test('(e) builtin implementer chain is the routing-table order and includes the opencode deepseek seat', () => {
+  const home = mk();
+  const result = loadFallbackChain({ home, env: { HOME: home } });
+  assert.deepStrictEqual(result.chains.implementer, RT.pace.priority.implementer);
+  assert.ok(result.chains.implementer.includes('deepseek-flash'), 'deepseek-flash is on the builtin implementer chain');
+  const pool = RT.pace.pools['deepseek-flash'] || result.pools['deepseek-flash'];
+  assert.ok(pool, 'deepseek-flash pool row exists');
+  assert.strictEqual(pool.runner, 'opencode');
+  assert.strictEqual(pool.model, 'opencode-go/deepseek-v4.1-flash');
+});
+
+test('(f) rewriting the data-file implementer order changes the loaded chain; removing the file restores builtin', () => {
+  const home = mk();
+  const envFile = write(path.join(mk(), 'order-chain.json'), { chains: { implementer: ['deepseek-flash', 'agy', 'grok', 'glm'] } });
+  const moved = loadFallbackChain({ home, env: { HOME: home, AUTOPILOT_FALLBACK_CHAIN_FILE: envFile } });
+  assert.deepStrictEqual(moved.chains.implementer, ['deepseek-flash', 'agy', 'grok', 'glm']);
+  const restored = loadFallbackChain({ home, env: { HOME: home } });
+  assert.deepStrictEqual(restored.chains.implementer, RT.pace.priority.implementer);
+  assert.notDeepStrictEqual(moved.chains.implementer, restored.chains.implementer);
+});

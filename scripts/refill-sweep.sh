@@ -2251,8 +2251,8 @@ excluded_seats="$(node -e '
 remaining_seats=""
 while IFS= read -r member; do
   [ -n "$member" ] || continue
+  [ -z "$SEAT_FILTER" ] || [ "$member" = "${SEAT_FILTER##*/}" ] || continue
   if printf '%s\n' "$excluded_seats" | grep -Fqx -- "$member"; then
-    [ -z "$SEAT_FILTER" ] || [ "$member" = "${SEAT_FILTER##*/}" ] || continue
     seat="$(member_address "$member")"
     at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     if [ "$DRY_RUN" -ne 1 ]; then

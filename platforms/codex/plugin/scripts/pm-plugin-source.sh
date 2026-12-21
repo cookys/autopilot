@@ -14,7 +14,9 @@
 # Never stage under <checkout>/.scratch: the hetero rail deletes that directory.
 # Validate runs with an isolated HOME so it cannot write the caller's config.
 #
-# Exit: 0 ok; 2 usage; 1 export / rewrite / validate failure.
+# Exit: 0 ok; 2 usage or refused output dir; 1 export / rewrite / validate failure.
+# The output directory must resolve outside this checkout: not /, not the checkout,
+# not a parent of the checkout, and not a path under the checkout.
 set -euo pipefail
 
 if [ "${1:-}" = "" ] || [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
@@ -23,16 +25,23 @@ if [ "${1:-}" = "" ] || [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="$1"
-case "$OUT" in
-  /*) ;;
-  *) OUT="$(pwd)/$OUT" ;;
-esac
+ROOT="$(node -e 'process.stdout.write(require("path").resolve(process.argv[1]))' "$ROOT")"
+OUT="$(node -e 'process.stdout.write(require("path").resolve(process.argv[1]))' "$1")"
 
-if [ "$OUT" = "/" ] || [ "$OUT" = "$ROOT" ]; then
+refuse_out() {
   echo "pm-plugin-source: refusing output dir $OUT" >&2
   exit 2
+}
+
+if [ "$OUT" = "/" ] || [ "$OUT" = "$ROOT" ]; then
+  refuse_out
 fi
+case "$ROOT" in
+  "$OUT"|"$OUT"/*) refuse_out ;;
+esac
+case "$OUT" in
+  "$ROOT"/*) refuse_out ;;
+esac
 
 sha="$(git -C "$ROOT" rev-parse HEAD)"
 
@@ -56,7 +65,13 @@ stage_root="$(pick_stage_root)" || {
   exit 1
 }
 STAGE="$(mktemp -d "$stage_root/pm-plugin-source.XXXXXX")"
-cleanup() { rm -rf "$STAGE"; }
+vhome=""
+cleanup() {
+  rm -rf "$STAGE"
+  if [ -n "$vhome" ]; then
+    rm -rf "$vhome"
+  fi
+}
 trap cleanup EXIT
 
 exported=0

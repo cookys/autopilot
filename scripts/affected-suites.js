@@ -266,7 +266,7 @@ const FULL_TRIGGERS = [
 // extra_runners (selective AND full: a full run.sh still skips them). [re, runner]
 // The live and viewer mods import each other's files (the viewer takes the live mod's locale choice and colour roles, the live mod's pressable file paths call the viewer's
 // show.ts). The roundtable pane imports the same colour roles and is composed from mods/register.ts. Live, viewer and roundtable import mods/core, so a change under any of them runs all four runners.
-const MODS_RE = /^mods\/(core|live|viewer|roundtable)\/|^mods\/register\.ts$/;
+const MODS_RE = /^mods\/(core|live|viewer|roundtable)\/|^mods\/register(-pm)?\.ts$/;
 const EXTRA_RUNNERS = [
   [MODS_RE, 'mods/core/run-tests.sh'],
   [MODS_RE, 'mods/live/run-tests.sh'],

@@ -391,6 +391,11 @@
       ]
     },
     {
+      "file": "scripts/pm-plugin-source.sh",
+      "status": "out_of_scope",
+      "reason": "runs only `claude plugin validate` on the staged PM plugin manifest under env -i with a throwaway HOME and CLAUDE_CONFIG_DIR; it never starts a model session"
+    },
+    {
       "file": "scripts/preflight-release.sh",
       "status": "out_of_scope",
       "reason": "false positive: `--runner claude` is an argument to engine-capability-state.js (a state lookup), not a claude process"

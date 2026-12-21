@@ -9,6 +9,10 @@ S5a, S5b, S7, S8; `README.md` there is the verdict table). A mod is CC-only; non
 
 - A plugin ships a mod through `hooks/hooks.json`, top-level key `modules`: a list of module paths, **relative to
   `hooks.json`** (`"modules": ["../mods/<name>/register.ts"]` is accepted). Source lives under `mods/<name>/`.
+  The repo default is `"../mods/register.ts"` (core + viewer; every worker seat). The PM seat installs a source
+  produced by `scripts/pm-plugin-source.sh`, whose `modules` is `"../mods/register-pm.ts"` (core + viewer + live).
+  One manifest still carries exactly one `modules` entry. Worker config dirs must not `profile-link` `plugins`
+  or `settings.json` from a shared `~/.claude` (see `docs/guide/accounts.md` "Profile links").
 - The mod co-loads with the classic hooks: one `claude -p` session produced both the mod line and the classic
   `cost-tracker` row. A module that does not parse logs `hooks module did not load: ... does not parse` and every
   classic hook still runs.

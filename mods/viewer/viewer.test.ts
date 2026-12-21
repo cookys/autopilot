@@ -289,11 +289,11 @@ test('the tool says in its description that the content is shown to the user onl
   expect(Object.keys(s.inputSchema.properties).sort()).toEqual(['diff', 'end', 'path', 'start'])
 })
 
-test('session start: a viewer registration that fails does not stop the live mod or the chain (negative control: start the viewer first, uncaught, and this goes red)', async ($, on) => {
+test('session start: a viewer registration that fails does not stop the core mod or the chain (negative control: start the viewer first, uncaught, and this goes red)', async ($, on) => {
   const w = world(on)
   w.throwRegister = true
   await $.session.start({ surface: 'terminal', cwd: CWD })
-  expect(w.live, 'the core and live mods started').toBe(2)
+  expect(w.live, 'the core mod started').toBe(1)
   expect(w.chain, 'next(e) was called: the engine\'s own session.start ran').toBeGreaterThan(0)
   expect(w.registered.length).toBe(0)
 })

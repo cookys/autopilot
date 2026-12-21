@@ -191,7 +191,7 @@ const blank = m => m.replace(/[^\n]/g, '')
 const L8 = src => hits(src.replace(PALETTE_DECL, blank).replace(THEME_TYPE, blank), new RegExp(`['"\`](${THEME_KEYS})['"\`]`))
 test('mods source list: every mod directory and mods/register.ts is scanned, tests and generated files are not, and a newly added mod shows up with no edit', () => {
   const files = modSources()
-  for (const f of ['core/register.ts', 'live/ui.ts', 'live/model.ts', 'live/tabs.ts', 'live/band.tsx', 'live/scroll.tsx', 'viewer/pane.tsx', 'viewer/show.ts', 'viewer/register.ts', 'register.ts']) assert.ok(files.includes(f), f)
+  for (const f of ['core/register.ts', 'live/ui.ts', 'live/model.ts', 'live/tabs.ts', 'live/band.tsx', 'live/scroll.tsx', 'viewer/pane.tsx', 'viewer/show.ts', 'viewer/register.ts', 'register.ts', 'register-pm.ts']) assert.ok(files.includes(f), f)
   for (const f of files) assert.ok(!/\.(test|testkit)\./.test(f) && !f.endsWith('locales.ts') && !f.endsWith('.d.ts') && !f.split(path.sep).includes('types'), 'excluded kind in the list: ' + f)
   // negative control: a throwaway mods root with a brand-new mod, a test, a generated file and a types folder; only the new mod's source is listed
   const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'modsrc-'))

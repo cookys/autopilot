@@ -182,6 +182,8 @@ node scripts/claude-account.js set-default --restore <accounts-dir>/registry.jso
 
 登入 profile 目錄 `~/.claude-profiles/<sub>/` 要共用 `~/.claude` 的設定時，用 `node scripts/profile-link.js apply --profile <sub>`：只替「存在的」`settings.json`、`CLAUDE.md`、`skills`、`hooks`、`plugins`、`agents`、`commands` 建立符號連結，目錄不存在就先建立。`.credentials.json`、`.claude.json`、`metrics/`、`projects/` 一律各 profile 自有，絕不連結。
 
+預設 `apply` 會把 `plugins` 和 `settings.json` 一起連過去。worker 席的設定目錄必須排除這兩項（`apply --profile <sub> --entries CLAUDE.md,skills,hooks,agents,commands`），否則會載到共用來源裡的 plugin 入口。PM 席另外從 `bash scripts/pm-plugin-source.sh <輸出目錄>` 的產出安裝 plugin（該來源的 `hooks/hooks.json` 指向 `mods/register-pm.ts`）。實際在哪台機器、哪個設定目錄安裝，由 hangar 負責。
+
 - `apply` 只補缺的連結；遇到已存在的非連結項目會拒絕並印出手動處理程序（快照、影響範圍、還原指令、操作員自行確認），不取代、不重連、沒有 `--adopt`。每次 run 記在 `<profile>/.profile-links.json`（只含連結名稱、目標與連結前狀態，不含任何憑證）。
 - `status --profile <sub>` 列出每個連結、目標與是否可解析。
 - `rollback --profile <sub>` 回復最新一次 run（`--all` 回復全部，由新到舊）：只在該項目仍是符號連結且目標與紀錄相同時才移除，不符的略過並回報（結束碼 1）；目標不動，profile 目錄即使是空的也保留，移除目錄是操作員的手動步驟。

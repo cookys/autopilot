@@ -45,8 +45,12 @@ export type LiveFleetSummary = {
 // `panel_open_at_ms`: clock ms of the last draw of the O4 shell (band.tsx Shell), written at most every 15 s while it is on screen. codeforge's forge-stats reads it: within a minute of now it
 // keeps the quota mirror and its `forge-stats.panel` current. 0 until the shell was first drawn.
 
+// `live_pane_open`: 1 when the person last left the pane open, else 0 (mods/live/register.ts PANE_OPEN).
+// `v74_nav`: the 待決 card cursor / picks / notes the v7.4 pane restores (mods/live/register.ts V74_NAV).
+export type LiveV74Nav = { cursor: number; picks: Record<string, number>; notes: Record<string, string>; noteMode: boolean }
+
 declare module 'claude-code' {
   interface PluginState {
-    autopilot: { decide: LiveDecideState; steps: Shaped<LiveStep[]>; fleet: LiveFleetSummary; panel_open_at_ms: number }
+    autopilot: { decide: LiveDecideState; steps: Shaped<LiveStep[]>; fleet: LiveFleetSummary; panel_open_at_ms: number; live_pane_open: number; v74_nav: LiveV74Nav }
   }
 }

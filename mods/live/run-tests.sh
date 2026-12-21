@@ -75,10 +75,12 @@ mkdir -p "$tmp/.claude-plugin" "$tmp/hooks" "$tmp/mods"
 printf '%s\n' '{"name":"autopilot","version":"0.0.0","description":"throwaway wrapper for the live mod tests","types":"./mods/live/types/index.d.ts"}' > "$tmp/.claude-plugin/plugin.json"
 printf '%s\n' '{"modules":["../mods/live/register.ts"]}' > "$tmp/hooks/hooks.json"
 cp -r "$here" "$tmp/mods/live"
+cp -r "$here/../core" "$tmp/mods/core"
 cp -r "$here/../viewer" "$tmp/mods/viewer"
 cp -r "$here/../tux" "$tmp/mods/tux"
 rm -f "$tmp/mods/tux/"*.test.js
 rm -f "$tmp/mods/live/run-tests.sh"
+rm -f "$tmp/mods/core/"*.test.ts "$tmp/mods/core/"*.test.js "$tmp/mods/core/run-tests.sh" # the core suites run from their own wrapper
 rm -f "$tmp/mods/viewer/"*.test.ts "$tmp/mods/viewer/"*.test.js "$tmp/mods/viewer/run-tests.sh" # the viewer suites run from their own wrapper
 
 . "$here/../lib/real-claude-env.sh"

@@ -305,10 +305,11 @@ test('real tree: every suite run.sh discovers is a known suite path', () => {
 });
 
 // BL-0001 phase 2: mods/live has its own entry (mods/live/run-tests.sh) that run.sh never runs.
+const CORE_RUNNER = 'mods/core/run-tests.sh';
 const LIVE_RUNNER = 'mods/live/run-tests.sh';
 const VIEWER_RUNNER = 'mods/viewer/run-tests.sh'; // the viewer mod shares files with the live mod: a change under either runs both
 const RT_RUNNER = 'mods/roundtable/run-tests.sh';
-const MOD_RUNNERS = [LIVE_RUNNER, VIEWER_RUNNER, RT_RUNNER];
+const MOD_RUNNERS = [CORE_RUNNER, LIVE_RUNNER, VIEWER_RUNNER, RT_RUNNER];
 const LIVE_FILES = ['mods/live/ui.ts', 'mods/live/band.tsx', 'mods/live/locales/en.json', 'mods/live/locales/zh-TW.json',
   'mods/live/gen-locales.js', 'mods/live/run-tests.sh', 'mods/live/ui.test.ts', 'mods/live/ui-lint.test.js'];
 
@@ -316,12 +317,13 @@ test('mods/live: every kind of file under it adds mods/live/run-tests.sh to extr
   for (const f of LIVE_FILES) {
     const out = JSON.parse(execFileSync('node', [SEL, '--root', REAL_ROOT, '--files', f, '--json'], { stdio: 'pipe' }).toString());
     assert.ok(Array.isArray(out.extra_runners) && out.extra_runners.includes(LIVE_RUNNER), `${f}: extra_runners must name ${LIVE_RUNNER}`);
+    assert.ok(out.extra_runners.includes(CORE_RUNNER), `${f}: extra_runners must name ${CORE_RUNNER}`);
     assert.ok(out.extra_runners.includes(VIEWER_RUNNER), `${f}: extra_runners must name ${VIEWER_RUNNER}`);
     assert.ok(out.extra_runners.includes(RT_RUNNER), `${f}: extra_runners must name ${RT_RUNNER}`);
     assert.ok(!out.suites.includes(LIVE_RUNNER), `${f}: run.sh suites stay run.sh suites`);
   }
   const text = execFileSync('node', [SEL, '--root', REAL_ROOT, '--files', 'mods/live/ui.ts'], { stdio: 'pipe' }).toString().trim().split('\n');
-  assert.deepStrictEqual(text.slice(-3), MOD_RUNNERS, 'text output ends with the runner lines');
+  assert.deepStrictEqual(text.slice(-4), MOD_RUNNERS, 'text output ends with the runner lines');
 });
 
 test('mods/live: runner is present in selective and in full mode; absent for other diffs', () => {
@@ -341,7 +343,7 @@ test('mods/live: runner is present in selective and in full mode; absent for oth
 });
 
 test('mods/viewer and mods/register.ts: a change there adds both mod runners (negative control: a script change adds neither)', () => {
-  for (const f of ['mods/viewer/show.ts', 'mods/viewer/pane.tsx', 'mods/viewer/model.test.js', 'mods/viewer/run-tests.sh', 'mods/register.ts']) {
+  for (const f of ['mods/core/register.ts', 'mods/core/run-tests.sh', 'mods/viewer/show.ts', 'mods/viewer/pane.tsx', 'mods/viewer/model.test.js', 'mods/viewer/run-tests.sh', 'mods/register.ts']) {
     const out = JSON.parse(execFileSync('node', [SEL, '--root', REAL_ROOT, '--files', f, '--json'], { stdio: 'pipe' }).toString());
     assert.deepStrictEqual(out.extra_runners, MOD_RUNNERS, f);
   }
@@ -371,6 +373,7 @@ test('--run selective: suites then extra_runners, every entry runs after a failu
     'hooks/tests/mentions.test.sh': '#!/usr/bin/env bash\necho mods/live/x.js\nexit 0\n',
     'scripts/unit.test.js': "const fs = require('fs');\nfs.appendFileSync('order', 'js:' + process.execArgv.join(' ') + '\\n');\nconst test = require('node:test');\nconst assert = require('node:assert');\ntest('no', () => assert.strictEqual(1, 2));\n",
     'mods/live/x.js': 'module.exports = 1;\n',
+    'mods/core/run-tests.sh': '#!/usr/bin/env bash\nprintf core >> order\nexit 0\n',
     'mods/live/run-tests.sh': '#!/usr/bin/env bash\nprintf live >> order\nexit 0\n',
     'mods/viewer/run-tests.sh': '#!/usr/bin/env bash\nprintf view >> order\nexit 0\n',
     'mods/roundtable/run-tests.sh': '#!/usr/bin/env bash\nprintf rt >> order\nexit 0\n',
@@ -382,14 +385,17 @@ test('--run selective: suites then extra_runners, every entry runs after a failu
     assert.match(order, /bad/);
     assert.match(order, /ok/);
     assert.match(order, /js:--test/);
+    assert.match(order, /core/);
     assert.match(order, /live/);
     assert.match(order, /view/);
     assert.ok(order.indexOf('bad') < order.indexOf('ok'));
     assert.ok(order.indexOf('ok') < order.indexOf('js:'));
-    assert.ok(order.indexOf('js:') < order.indexOf('live'));
+    assert.ok(order.indexOf('js:') < order.indexOf('core'));
+    assert.ok(order.indexOf('core') < order.indexOf('live'));
     assert.ok(order.indexOf('live') < order.indexOf('view'));
     assert.match(ran.stdout, /rc=3 hooks\/tests\/bad\.test\.sh/);
     assert.match(ran.stdout, /rc=0 hooks\/tests\/ok\.test\.sh/);
+    assert.match(ran.stdout, /rc=0 mods\/core\/run-tests\.sh/);
     assert.match(ran.stdout, /rc=0 mods\/live\/run-tests\.sh/);
     assert.match(ran.stdout, /rc=0 mods\/viewer\/run-tests\.sh/);
     assert.match(ran.stdout, /summary:/);
@@ -404,6 +410,7 @@ test('--run full mode never executes hooks/tests/run.sh; it prints full_reasons 
     'hooks/tests/check-js-syntax.test.sh': '#!/usr/bin/env bash\nprintf ALWAYS >> order\nexit 0\n',
     'hooks/hooks.json': '{}\n',
     'mods/live/x.js': 'module.exports = 1;\n',
+    'mods/core/run-tests.sh': '#!/usr/bin/env bash\nprintf CORE >> order\nexit 0\n',
     'mods/live/run-tests.sh': '#!/usr/bin/env bash\nprintf LIVE >> order\nexit 0\n',
     'mods/viewer/run-tests.sh': '#!/usr/bin/env bash\nprintf VIEW >> order\nexit 0\n',
     'mods/roundtable/run-tests.sh': '#!/usr/bin/env bash\nprintf RT >> order\nexit 0\n',
@@ -415,6 +422,7 @@ test('--run full mode never executes hooks/tests/run.sh; it prints full_reasons 
     assert.ok(!order.includes('UMBRELLA'), order);
     assert.ok(!order.includes('SUITE'), order);
     assert.match(order, /ALWAYS/);
+    assert.match(order, /CORE/);
     assert.match(order, /LIVE/);
     assert.match(order, /VIEW/);
     assert.match(ran.stdout, /unjudgeable change: hooks\/hooks\.json/);

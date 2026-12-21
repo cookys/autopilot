@@ -241,11 +241,12 @@ assert_exit_code "$RUN_RC" "4" "missing seat file on seat-preview exits 4"
 printf '{}\n' >"$TEST_TMP/bad-seat.json"
 run_q "$TEST_TMP/bad-preview.out" seat-preview --seat-file "$TEST_TMP/bad-seat.json"
 assert_exit_code "$RUN_RC" "4" "schema-invalid seat file on seat-preview exits 4"
-REV="$TEST_TMP/seat-reviewer.json"
-"$NODE_BIN" -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); s.role="reviewer"; s.engine="eng-review"; s.model="eng-review"; fs.writeFileSync(process.argv[2], JSON.stringify(s));' "$SEAT" "$REV"
+REV="$TEST_TMP/seat-brain.json"
+"$NODE_BIN" -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); s.role="brain"; s.engine="eng-brain"; s.model="eng-brain"; fs.writeFileSync(process.argv[2], JSON.stringify(s));' "$SEAT" "$REV"
 run_q "$TEST_TMP/role-preview.out" seat-preview --seat-file "$REV"
-assert_exit_code "$RUN_RC" "2" "unknown role on seat-preview exits 2"
-assert_contains "$(cat "$TEST_TMP/err.txt")" "implementer" "unknown role names the implementer pin"
+assert_exit_code "$RUN_RC" "2" "unpinned role on seat-preview exits 2"
+assert_contains "$(cat "$TEST_TMP/err.txt")" "brain" "unpinned role names the role"
+assert_contains "$(cat "$TEST_TMP/err.txt")" "--harness-version" "unpinned role lists the harness-version flag"
 set +e
 env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID PATH="/usr/bin:/bin" \
   "$NODE_BIN" "$EQJS" seat-preview --seat-file "$SEAT_C" \
@@ -344,7 +345,7 @@ assert_contains "$(cat "$FAMILY_OUT")" "compared " "official-pair comparison ran
 # --- missing scope flag is the one named, not always --task-class ---
 run_q "$TEST_TMP/scope-flag.out" seat-preview --seat-file "$REV" \
   --family openai --task-class bounded_implementation
-assert_exit_code "$RUN_RC" "2" "non-implementer with a missing scope field exits 2"
+assert_exit_code "$RUN_RC" "2" "unpinned role with a missing scope field exits 2"
 SCOPE_LINE="$(head -n 1 "$TEST_TMP/err.txt")"
 assert_contains "$SCOPE_LINE" "--domain" "first missing scope flag is --domain"
 assert_not_contains "$SCOPE_LINE" "--task-class" "the error does not name a scope flag that was passed"

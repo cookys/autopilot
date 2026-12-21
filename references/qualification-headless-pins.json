@@ -1,5 +1,5 @@
 {
-  "note": "harness_version, containment_fingerprint, and the scope fields task_class, domain, language, and tool are pinned configuration. runner-version, family, and the semantic fingerprint are derived at run time (scripts/lib/runner-binary.js, familyOfEngine in scripts/lib/stage-write.js with named vendors before gemini/bison/flash, and EXPECTED_IMPL_CORPUS_HASH in scripts/engine-qualify.js). prompt_config_hash comes from the seat file. Prompt and semantic hashes are not stored in this file.",
+  "note": "harness_version, containment_fingerprint, and the scope fields task_class, domain, language, and tool are pinned configuration. runner-version, family, and the semantic fingerprint are derived at run time (scripts/lib/runner-binary.js, familyOfEngine in scripts/lib/stage-write.js with named vendors before gemini/bison/flash, and the role corpus hash constants in scripts/engine-qualify.js / scripts/lib/qualification-asset-seals.js). prompt_config_hash comes from the seat file. Prompt and semantic hashes are not stored in this file. Non-implementer containment_fingerprint is sha256(canonicalJson({role, prompt_config_hash, corpus_hash, harness_version})) using that role's glimmer-1.5 seat prompt hash, corpus hash, and harness pin. Implementer keeps the event-331 roster containment value.",
   "roles": {
     "implementer": {
       "task_class": ["bounded_implementation"],
@@ -8,6 +8,46 @@
       "tool": ["git_commit"],
       "harness_version": "dispatch-hetero:7481ead3",
       "containment_fingerprint": "2c1042fc7187841565fa4c9fafa2f25fa7efda49f0ed911cd0363300e21738fd"
+    },
+    "reviewer": {
+      "task_class": ["code_review"],
+      "domain": ["repository"],
+      "language": ["en"],
+      "tool": ["diff_read"],
+      "harness_version": "engine-qualify:a69a057b",
+      "containment_fingerprint": "9a900a88c4748e73ac8a904d940808bdc1f28d4a2bfbc8037a4add2d0e181b34"
+    },
+    "owner": {
+      "task_class": ["owner_intent_control"],
+      "domain": ["cross-cutting"],
+      "language": ["en"],
+      "tool": ["read_only"],
+      "harness_version": "engine-qualify:a69a057b",
+      "containment_fingerprint": "bb748ef09a28b0c7bf748dd82605472f429549088a610f6fdc6df8113c817e5b"
+    },
+    "verification_author": {
+      "task_class": ["verification_authoring"],
+      "domain": ["repository"],
+      "language": ["en"],
+      "tool": ["spec_read"],
+      "harness_version": "engine-qualify:a69a057b",
+      "containment_fingerprint": "c40c181f819059e1fbceace89b01adb4df639d12a37ce38fe2df582511df32f3"
+    },
+    "consult": {
+      "task_class": ["consult"],
+      "domain": ["cross-cutting"],
+      "language": ["en"],
+      "tool": ["read_only"],
+      "harness_version": "qrp:c6cca84e",
+      "containment_fingerprint": "45e92d361df1012aba2e9332e6945184abb4e74d0cfeac472841a371eb6b5235"
+    },
+    "discuss": {
+      "task_class": ["discuss"],
+      "domain": ["cross-cutting"],
+      "language": ["en"],
+      "tool": ["read_only"],
+      "harness_version": "qrp:c6cca84e",
+      "containment_fingerprint": "321588845f17a550395b4b349f980c2fd2d0e939535bc9a22b5cb668e95db65e"
     }
   }
 }

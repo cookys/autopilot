@@ -760,6 +760,11 @@
    "path": "hooks/claude-home-read-guard.test.js",
    "category": "home_path",
    "reason": "guard fixtures need a non-own absolute home prefix; the user name in them is a placeholder, not personal data"
+  },
+  {
+   "path": "scripts/engine-qualify-glimmer-exam.test.js",
+   "category": "private_ip",
+   "reason": "plaintext-private endpoint fixture needs a private-range address"
   }
  ]
 }

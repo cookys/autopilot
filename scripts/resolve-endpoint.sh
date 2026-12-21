@@ -53,7 +53,7 @@
 #        Never token values.
 # CREDENTIAL FILE FALLBACK: a var not set in the process env is filled from
 #        ${AUTOPILOT_ENDPOINTS_ENV:-$HOME/.autopilot/endpoints.env} (strict: regular file, not a
-#        symlink, owned by the current uid, mode exactly 0600; keys AUTOPILOT_ENDPOINT_<NAME>_URL|TOKEN
+#        symlink, owned by the current uid, mode exactly 0600; keys AUTOPILOT_ENDPOINT_<NAME>_URL|TOKEN|TOKEN_FILE|TRANSPORT
 #        only; never sourced). A rejected file reads nothing and prints only the reason on stderr.
 # Exit: 0 ready · 1 not-ready · 2 usage error. Fail-closed.
 

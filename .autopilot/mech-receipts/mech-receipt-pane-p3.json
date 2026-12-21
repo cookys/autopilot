@@ -1,0 +1,63 @@
+{
+  "plan": "autopilot:project/plans/2026-12-21-pane-p3.md@46236102ccd0f42cbdb8655519334d09d50ba82f#pane-p3",
+  "plan_base_sha": "46236102ccd0f42cbdb8655519334d09d50ba82f",
+  "trio_artifact": "trio-pane-p3.json",
+  "pm_ruling": "01MAC8NKW1679YHP5Q0RQA6Q5V",
+  "note": "PM ruling 01MAC8NKW1679YHP5Q0RQA6Q5V: one single-seat SHIP-AS-IS review (of b11568a166573f45aa1b90aa16c0150b996aac8a) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "pane-p3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b11568a166573f45aa1b90aa16c0150b996aac8a",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=entry split (mods/register.ts, mods/register-pm.ts), PM exporter and tests (scripts/pm-plugin-source.sh, scripts/pm-plugin-source.test.js), claude-spawn-sites registration and mirror (scripts/lib/claude-spawn-sites.json, platforms/codex/plugin/scripts/lib/claude-spawn-sites.json), core/viewer/roundtable/live test suites and runners, docs/plan/profile-link comments, and all platforms/codex/plugin mirrors; evidence=mods/register.ts loads only core and viewer with LOADED_UI_MODULES=[] while mods/register-pm.ts loads core/viewer/live/roundtable, scripts/pm-plugin-source.sh exports outside the checkout, rewrites only the staged hooks/hooks.json to ../mods/register-pm.ts, runs claude plugin validate under env -i with throwaway HOME/CLAUDE_CONFIG_DIR/TMPDIR, and is registered as out_of_scope in both scripts/lib/claude-spawn-sites.json and its platforms/codex/plugin mirror with matching JSON entries, entry-load/entry-worker/entry-pm/pm-plugin-source tests cover all required assertions, and no files under mods/live/{pages,wide}, askband.ts, navstate.ts, or repo hooks/hooks.json were modified; conclusion=all frozen specification requirements and the round-3 spawn-site registration are satisfied with no MUST-FIX defects remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-udM4BF",
+      "error": null,
+      "usage": {
+        "total_tokens": 28634,
+        "input_tokens": 24680,
+        "output_tokens": 3954,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "fb0adab523eb458da52f85c5f6018f100f8c5dc218f6fdb8067d27b5a1fda459",
+      "head_sha": "b11568a166573f45aa1b90aa16c0150b996aac8a"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/affected-suites.js",
+      "mode": "100755",
+      "before": "6ce19c9dbc53ba14f2043251226564375e4634f3",
+      "after": "03772eddfda86501b5d1aed28083dc81e6d276bd"
+    },
+    {
+      "path": "scripts/lib/claude-spawn-sites.json",
+      "mode": "100644",
+      "before": "2df541ab54017adec2c815d2b3a1806b2b8f12ea",
+      "after": "e2f880c4b3d12de4b3c2ac62d7cc23ddb46f579f"
+    },
+    {
+      "path": "scripts/pm-plugin-source.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "eaed1280b51c53880a43946969bc1e394737c95a"
+    },
+    {
+      "path": "scripts/profile-link.js",
+      "mode": "100644",
+      "before": "b7f0ba59b172fec5dd4f075f868dfca57894389c",
+      "after": "2cea5fe42e5b6a998f06bbbb6e5e8a1dc3488c43"
+    }
+  ]
+}

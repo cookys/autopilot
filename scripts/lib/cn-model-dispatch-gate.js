@@ -26,6 +26,17 @@ const CN_REPO_ALLOWLIST = Object.freeze(['cookys/autopilot', 'cookys/fleet']); /
 const BARRED_FAMILIES = Object.freeze(['moonshot', 'zhipu', 'alibaba', 'deepseek', 'minimax', 'qoder']);
 const LOCAL_ENDPOINTS_PATH = path.join(__dirname, 'local-sandbox-endpoints.json');
 const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
+const ALLOWLIST_FAMILIES_PATH = path.join(__dirname, 'cn-repo-allowlist-families.json');
+function repoAllowlistFamilies(env = process.env) {
+  const file = (env && env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE) || process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE || ALLOWLIST_FAMILIES_PATH;
+  const listed = readJson(file).repo_allowlist_families;
+  return Array.isArray(listed) ? listed.map(String) : [];
+}
+function modelProvider(model) {
+  const s = String(model || '');
+  const i = s.indexOf('/');
+  return i > 0 ? s.slice(0, i) : '';
+}
 function refusalLine(family, cls) { return `cn_model_dispatch_barred ${family} ${cls} (${TASK}, ${CARD})`; }
 // Every refusal ends with one command that passes (PM rule): the last segment of the line.
 function passHint(cls) {
@@ -357,6 +368,14 @@ function declaredSourceRepos(opts) {
   if (Array.isArray(opts.sourceRepos)) for (const repo of opts.sourceRepos) if (repo) listed.push(repo);
   return listed;
 }
+function chainSeatSelectable(family, cwd, opts = {}) {
+  const fam = String(family || '');
+  const listed = repoAllowlistFamilies(opts.env || process.env);
+  if (listed.includes(fam)) return originAllowlisted(cwd, opts);
+  // deepseek has no T0/sandbox implementer path on this rail: off the family list it is never a chain seat.
+  if (fam === 'deepseek') return false;
+  return true;
+}
 function originAllowlisted(cwd, opts) {
   const cwdRoot = repoRootOf(cwd);
   const roots = cwdRoot ? [cwdRoot] : declaredSourceRepos(opts);
@@ -373,7 +392,8 @@ function originAllowlisted(cwd, opts) {
 function check(opts = {}) {
   const { runner = '', model = '', cwd = process.cwd(), files = [], env = process.env } = opts;
   let { endpoint = '' } = opts;
-  if (!endpoint && ['kimi', 'qoderclicn'].includes(String(runner).toLowerCase())) endpoint = String(runner).toLowerCase();
+  if (!endpoint && ['kimi', 'qoderclicn', 'opencode'].includes(String(runner).toLowerCase())) endpoint = String(runner).toLowerCase();
+  if (!endpoint) endpoint = modelProvider(model);
   const family = familyOf(runner, model, endpoint);
   if (env.AUTOPILOT_TEST_CN_GATE_OFF === '1' || !BARRED_FAMILIES.includes(family)) return { allowed: true, family };
   const locals = localEndpoints();
@@ -411,13 +431,13 @@ function check(opts = {}) {
   // a loopback URL could be a tunnel or proxy to the cloud, so it is judged as a remote endpoint.
   if (host && isLocalHost(host, env) && family !== 'moonshot' && family !== 'minimax') return { allowed: true, family };
   const inventory = readJson(OPERATORS_PATH, null);
-  const operator = inventory && operatorFor(endpoint, host, inventory);
+  const operator = inventory && (operatorFor(endpoint, host, inventory) || operatorFor(modelProvider(model), host, inventory));
   if (!operator) return { allowed: false, family, cls: 'restricted_operator_unknown_endpoint', line: refusalLine(family, 'restricted_operator_unknown_endpoint') };
   if (!operator.restricted) return { allowed: true, family };
   const block = (cls) => ({ allowed: false, family, cls, line: refusalLine(family, cls) });
-  // d-68d55b35: moonshot (kimi) and minimax may take a code-only brief from cookys/autopilot or cookys/fleet.
-  // A miss leaves the tier, sandbox, and shingle checks below unchanged.
-  if ((family === 'moonshot' || family === 'minimax') && originAllowlisted(cwd, opts)) {
+  // d-68d55b35: families listed in cn-repo-allowlist-families.json may take a code-only brief
+  // from cookys/autopilot or cookys/fleet. A miss leaves the tier, sandbox, and shingle checks below unchanged.
+  if (repoAllowlistFamilies(env).includes(family) && originAllowlisted(cwd, opts)) {
     if (!scanBrief(files)) return block('restricted_operator_brief_scan');
     let briefText;
     try { briefText = files.map((file) => fs.readFileSync(file, 'utf8')).join('\n'); } catch { return block('restricted_operator_brief_scan'); }
@@ -465,5 +485,5 @@ function main(argv) {
   if (cmd === 'filter-ladder') { const r = filterLadder(rest, o); if (!r.kept.length && r.barred.length) { process.stderr.write(`${r.barred[0].line} | ${passHint(r.barred[0].cls)}\n`); return 2; } for (const x of r.kept) process.stdout.write(`${x}\n`); return 0; }
   process.stderr.write('usage: cn-model-dispatch-gate.js check|filter-ladder ...\n'); return 64;
 }
-module.exports = { CN_REPO_ALLOWLIST, normalizeOriginSlug, BARRED_FAMILIES, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, resolveEndpoint, listedGatewayHosts, isListedGatewayHost };
+module.exports = { CN_REPO_ALLOWLIST, normalizeOriginSlug, BARRED_FAMILIES, repoAllowlistFamilies, originAllowlisted, chainSeatSelectable, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, resolveEndpoint, listedGatewayHosts, isListedGatewayHost };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

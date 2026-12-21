@@ -1071,6 +1071,27 @@ resolve_a3b_fallback() {
     case "$key" in
       local|qwen|qwen4|qwen4-a3b|a3b) continue ;;
     esac
+    # Repo-allowlist families (deepseek via opencode, and any later peer) are skipped
+    # off cookys/autopilot and cookys/fleet so the rest of the chain still runs.
+    if ! timeout 10 node -e '
+      const gate = require(process.argv[1]);
+      const table = require(process.argv[2]);
+      const chain = require(process.argv[5]);
+      const key = process.argv[3];
+      const cwd = process.argv[4];
+      let family = "";
+      try {
+        const row = table.implementerEngine(key, { role: "implementer" });
+        family = (row && row.family) || "";
+      } catch (_) { family = ""; }
+      if (!family) {
+        try { family = gate.familyOf("", key, ""); } catch (_) { family = ""; }
+      }
+      if (!gate.chainSeatSelectable(family, cwd)) process.exit(1);
+      process.exit(chain.chainKeyZdrExpired(key) ? 1 : 0);
+    ' "$SELF_DIR/lib/cn-model-dispatch-gate.js" "$SELF_DIR/lib/routing-table.js" "$key" "$REPO_ROOT" "$SELF_DIR/lib/fallback-chain.js" >/dev/null 2>&1; then
+      continue
+    fi
     case " $tried " in *" $key "*) ;; *) tried="${tried:+$tried }$key";; esac
     if resolve_engine "$key" && ! impl_is_local_a3b; then
       return 0

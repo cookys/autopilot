@@ -4,6 +4,7 @@
     { "operator": "zhipu", "restricted": true, "endpoints": ["glm", "zhipu", "zhipu_ai", "glm_cn"], "host_suffixes": ["bigmodel.cn", "zhipuai.cn", "z.ai"] },
     { "operator": "alibaba_dashscope", "restricted": true, "endpoints": ["qwen", "dashscope", "qwen_cn", "aliyun_qwen", "alibaba", "aliyun", "dashscope_cn"], "host_suffixes": ["dashscope.aliyuncs.com", "aliyuncs.com", "qwen.ai"] },
     { "operator": "deepseek", "restricted": true, "endpoints": ["deepseek", "deepseek_api"], "host_suffixes": ["deepseek.com"] },
+    { "operator": "opencode", "restricted": true, "endpoints": ["opencode", "opencode-go"], "host_suffixes": [] },
     { "operator": "minimax", "restricted": true, "endpoints": ["minimax", "minimax_cn", "minimax_anthropic"], "host_suffixes": ["minimax.io", "minimaxi.com"] },
     { "operator": "qoder", "restricted": true, "endpoints": ["qoder", "qoder_cn", "qoderclicn"], "host_suffixes": ["qoder.com", "lingma.aliyun.com"] },
     { "operator": "openrouter", "restricted": false, "endpoints": ["openrouter"], "host_suffixes": ["openrouter.ai"] },

@@ -23,7 +23,8 @@ const PROMISE_PAYLOAD = {
 test('已開卡 without a card id is no longer registered or denied', () => {
   const manifest = fs.readFileSync(HOOKS_JSON, 'utf8');
   assert.equal(manifest.includes('promise-needs-id-guard'), false);
-  assert.equal(fs.existsSync(PROMISE_HOOK), false);
+  assert.equal(fs.existsSync(PROMISE_HOOK), true);
+  assert.equal(fs.readFileSync(PROMISE_HOOK, 'utf8').includes('已刪 hook 的墓碑'), true);
 
   // Remaining PreToolUse hooks on this matcher must not deny the old counterexample.
   const cfg = JSON.parse(manifest);

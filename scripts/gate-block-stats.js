@@ -74,7 +74,10 @@ function isScriptPathLabel(name) {
 function looksLikeScriptPathHook(text) {
   if (typeof text !== 'string' || !text) return false;
   const firstLine = text.split('\n', 1)[0];
-  return /hook error:\s*\[[^\]]*scripts\/[^\]\s]+\.sh[^\]]*\]/.test(firstLine);
+  const m = /hook error:\s*\[([^\]]*)\]/.exec(firstLine);
+  if (!m) return false;
+  // Same one-level shape as isScriptPathLabel: scripts/<name>.sh, not any descendant .sh under scripts/.
+  return m[1].split(/\s+/).some((tok) => isScriptPathLabel(tok));
 }
 
 // Extract a gate name from a blocked tool_result text, or null when no shape matches.

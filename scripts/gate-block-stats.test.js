@@ -301,3 +301,34 @@ test('scripts/*.sh path labels are not counted as gates', () => {
   const { stats } = analyzeTranscript(lines);
   assert.strictEqual(stats.size, 0, 'scripts/*.sh labels must not count as blocked or unknown');
 });
+
+test('fleet-hook-run under a scripts/ install path is counted', () => {
+  const { analyzeTranscript, extractGate } = require('./gate-block-stats.js');
+  const text = 'PreToolUse:Bash hook error: [sh /data/scripts/hangar/hooks/fleet-hook-run.sh pm-terminal-call-guard]: BLOCKED';
+  assert.strictEqual(extractGate(text), 'pm-terminal-call-guard');
+  const lines = [
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_fh1', name: 'Bash', input: {} }] } }),
+    JSON.stringify({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_fh1', is_error: true, content: text }] },
+    }),
+  ];
+  const kept = analyzeTranscript(lines).stats.get('pm-terminal-call-guard');
+  assert.ok(kept, 'wrapper block under a scripts/ install path must be counted');
+  assert.strictEqual(kept.blocked, 1);
+});
+
+test('scripts/dispatch-foreman.sh path labels stay excluded', () => {
+  const { analyzeTranscript, extractGate } = require('./gate-block-stats.js');
+  const text = 'PreToolUse:Bash hook error: [sh /repo/scripts/dispatch-foreman.sh]: BLOCKED';
+  assert.strictEqual(extractGate(text), null);
+  const lines = [
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_df1', name: 'Bash', input: {} }] } }),
+    JSON.stringify({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_df1', is_error: true, content: text }] },
+    }),
+  ];
+  const { stats } = analyzeTranscript(lines);
+  assert.strictEqual(stats.size, 0, 'scripts/dispatch-foreman.sh labels must stay excluded');
+});

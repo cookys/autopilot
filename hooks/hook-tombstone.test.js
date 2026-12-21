@@ -12,6 +12,7 @@ const { spawnSync } = require('node:child_process');
 const ROOT = path.join(__dirname, '..');
 const HOOKS_JSON = path.join(ROOT, 'hooks', 'hooks.json');
 const TOMBSTONES = [
+  'foreman-guard',
   'subagent-self-cap',
   'promise-needs-id-guard',
   'fleet-quota-wait-guard',

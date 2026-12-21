@@ -138,7 +138,10 @@ test('PRE_SPEC covers every member and the hooks.json registration lists exactly
 });
 
 test('retired foreman guard cannot deny a foreground sleep polling loop', () => {
-  assert.equal(fs.readdirSync(HOOKS).some((name) => name.startsWith('foreman-guard')), false);
+  const tombstone = spawnSync(process.execPath, [path.join(HOOKS, 'foreman-guard.js')], { input: JSON.stringify(bash('while true; do sleep 30; done')) });
+  assert.equal(tombstone.status, 0);
+  assert.equal(tombstone.stdout.toString(), '');
+  assert.equal(tombstone.stderr.toString(), '');
   const manifest = fs.readFileSync(path.join(HOOKS, 'hooks.json'), 'utf8');
   assert.doesNotMatch(manifest, /foreman-guard/);
   assert.ok(!PRE_MEMBERS.includes('foreman-guard'));

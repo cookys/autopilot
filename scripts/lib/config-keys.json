@@ -2395,127 +2395,6 @@
       "type": "number"
     },
     {
-      "name": "foreman_guard.advisory_every",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": 40,
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_FOREMAN_GUARD_ADVISORY_EVERY"
-      ],
-      "summary": "Repeat interval of the non-denying advisory for other Engine-header subagents.",
-      "type": "number"
-    },
-    {
-      "name": "foreman_guard.bash_cap",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": 40,
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_FOREMAN_GUARD_BASH_CAP"
-      ],
-      "summary": "Bash calls a foreman may make before it is told to hand off.",
-      "type": "number"
-    },
-    {
-      "name": "foreman_guard.mode",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": "block",
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_FOREMAN_GUARD_MODE"
-      ],
-      "summary": "Foreman guard (Bash cap, no-polling, no-Monitor for l4-l6 subagents): \"block\", \"warn\" or \"off\".",
-      "type": "enum",
-      "allowed": [
-        "block",
-        "warn",
-        "off"
-      ]
-    },
-    {
-      "name": "foreman_guard.poll_scope",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": "all",
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_FOREMAN_GUARD_POLL_SCOPE"
-      ],
-      "summary": "all (default): polling rules deny in every subagent; foreman: only inside l4-l6 marker sessions",
-      "type": "enum",
-      "allowed": [
-        "all",
-        "foreman"
-      ]
-    },
-    {
-      "name": "foreman_guard.poll_enforce_from",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": "2026-11-24T00:00:00+08:00",
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_FOREMAN_GUARD_POLL_ENFORCE_FROM"
-      ],
-      "summary": "ISO date-time when polling-rule hits switch from warn to deny. Before it, a hit is allowed with a stderr warning. An unparsable value denies immediately. With poll_scope=all this covers depth-0 as well as subagents.",
-      "type": "string"
-    },
-    {
-      "name": "foreman_guard.reserve_calls",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": 8,
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_FOREMAN_GUARD_RESERVE_CALLS"
-      ],
-      "summary": "Calls held back after the cap for the closing handoff (git status, add, commit, ...).",
-      "type": "number"
-    },
-    {
-      "name": "foreman_guard.role_caps",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_FOREMAN_GUARD_ROLE_CAPS"
-      ],
-      "summary": "Per-role Bash caps: an object with foreman, worker and reviewer integers (worker and reviewer default to 120).",
-      "type": "object"
-    },
-    {
       "name": "handoff_inject",
       "kind": "config_key",
       "audience": "user",
@@ -4954,18 +4833,6 @@
       "summary": "Test mode only (honoured when AUTOPILOT_QUALIFY_SEED is set). Points verifyPinnedForemanEvaluationAssets at a fixture tree instead of the repo evals pins. A non-test run that finds this key set exits 2; it is never silently ignored and does not redirect the exam."
     },
     {
-      "name": "AUTOPILOT_FOREMAN_GUARD_DIR",
-      "kind": "env",
-      "audience": "internal",
-      "class": "path_seam",
-      "default": null,
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
       "name": "AUTOPILOT_GITCONFIG_CONTAINMENT_SH",
       "kind": "env",
       "audience": "internal",
@@ -6268,7 +6135,6 @@
       "class": "plumbing",
       "default": null,
       "readers": [
-        "hooks/foreman-guard.js",
         "hooks/run-approval-gate.js",
         "scripts/dispatch-author.sh",
         "scripts/dispatch-explore.sh",
@@ -8317,28 +8183,12 @@
       "summary": "Path of the endpoints env file (mode 600) that load-endpoints-env.sh and resolve-endpoint.sh read."
     },
     {
-      "name": "AUTOPILOT_FOREMAN_GUARD_ADVISORY_EVERY",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "foreman_guard.advisory_every"
-      ],
-      "summary": "Environment override of foreman_guard.advisory_every."
-    },
-    {
       "name": "AUTOPILOT_FOREMAN_GUARD_BASH_CAP",
       "kind": "env",
       "audience": "user",
       "group": "hooks",
       "default": null,
       "readers": [
-        "hooks/foreman-guard.js",
         "scripts/dispatch-foreman.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
@@ -8346,81 +8196,6 @@
         "foreman_guard.bash_cap"
       ],
       "summary": "Environment override of foreman_guard.bash_cap."
-    },
-    {
-      "name": "AUTOPILOT_FOREMAN_GUARD_MODE",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "foreman_guard.mode"
-      ],
-      "summary": "Environment override of foreman_guard.mode."
-    },
-    {
-      "name": "AUTOPILOT_FOREMAN_GUARD_POLL_SCOPE",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "foreman_guard.poll_scope"
-      ],
-      "summary": "Environment override of foreman_guard.poll_scope."
-    },
-    {
-      "name": "AUTOPILOT_FOREMAN_GUARD_POLL_ENFORCE_FROM",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "foreman_guard.poll_enforce_from"
-      ],
-      "summary": "Environment override of foreman_guard.poll_enforce_from."
-    },
-    {
-      "name": "AUTOPILOT_FOREMAN_GUARD_RESERVE_CALLS",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "foreman_guard.reserve_calls"
-      ],
-      "summary": "Environment override of foreman_guard.reserve_calls."
-    },
-    {
-      "name": "AUTOPILOT_FOREMAN_GUARD_ROLE_CAPS",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/foreman-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "foreman_guard.role_caps"
-      ],
-      "summary": "Environment override of foreman_guard.role_caps as \"foreman=40,worker=120,reviewer=120\"."
     },
     {
       "name": "AUTOPILOT_HANDOFF_INJECT",

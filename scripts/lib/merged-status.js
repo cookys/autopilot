@@ -81,7 +81,11 @@ function setGitGuard(fn) { gitGuard = typeof fn === 'function' ? fn : null; }
 function git(repo, args, opts = {}) {
   if (gitGuard && gitGuard()) return { ok: false, status: null, out: '', err: 'git call refused by the caller guard' };
   const r = spawnSync('git', ['-C', repo, ...args], {
-    encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, input: opts.input, env: opts.env || GIT_ENV,
+    encoding: 'utf8',
+    timeout: opts.timeout || 30000,
+    maxBuffer: opts.maxBuffer || 64 * 1024 * 1024,
+    input: opts.input,
+    env: opts.env || GIT_ENV,
   });
   return { ok: !r.error && r.status === 0, status: r.status, out: r.stdout || '', err: r.stderr || '' };
 }
@@ -123,6 +127,48 @@ function cherryEquivalent(repo, ref, target) {
   return true;
 }
 
+// One process, one git common dir: a commit sha's stable patch-id does not change, and the
+// base..target windows of many refs overlap. Failures are not stored.
+const patchIdByCommonDir = new Map();
+
+function patchCacheFor(repo) {
+  const common = git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!common.ok) return new Map();
+  const key = common.out.trim();
+  if (!key) return new Map();
+  let cache = patchIdByCommonDir.get(key);
+  if (!cache) {
+    cache = new Map();
+    patchIdByCommonDir.set(key, cache);
+  }
+  return cache;
+}
+
+// Fill cache for shas that are missing. One `git log -p` over stdin, not one per sha and not
+// one per ref. Returns false when git could not answer; the cache is left unchanged then.
+function cachePatchIds(repo, cache, shas) {
+  const missing = [];
+  for (const sha of shas) if (!cache.has(sha)) missing.push(sha);
+  if (missing.length === 0) return true;
+  const log = git(repo, ['log', '-p', '--no-walk=unsorted', '--stdin', '--format=commit %H'], {
+    input: `${missing.join('\n')}\n`,
+  });
+  if (!log.ok) return false;
+  const ids = git(repo, ['patch-id', '--stable'], { input: log.out });
+  if (!ids.ok) return false;
+  const found = new Map();
+  for (const line of ids.out.split('\n')) {
+    if (!line) continue;
+    const sp = line.indexOf(' ');
+    if (sp <= 0) continue;
+    const id = line.slice(0, sp);
+    const sha = line.slice(sp + 1).trim();
+    if (id && /^[0-9a-f]{7,64}$/.test(sha)) found.set(sha, id);
+  }
+  for (const sha of missing) cache.set(sha, found.get(sha) || '');
+  return true;
+}
+
 // Criterion 2b: the branch's net change against the merge-base equals ONE commit's patch on target (squash re-land).
 function squashEquivalent(repo, ref, target) {
   const mb = git(repo, ['merge-base', ref, target]);
@@ -139,11 +185,14 @@ function squashEquivalent(repo, ref, target) {
   const want = git(repo, ['patch-id', '--stable'], { input: net.out });
   const wantId = want.ok ? (want.out.split(' ')[0] || '') : '';
   if (!wantId) return null;
-  const log = git(repo, ['log', '-p', '--no-merges', '-n', '500', '--format=commit %H', `${base}..${target}`]);
-  if (!log.ok) return null;
-  const ids = git(repo, ['patch-id', '--stable'], { input: log.out });
-  if (!ids.ok) return null;
-  return ids.out.split('\n').some((l) => (l.split(' ')[0] || '') === wantId);
+  // Same selection as `git log -p --no-merges -n 500 <base>..<target>`: the first 500 non-merge
+  // commits in that range, not "whatever is in the latest 500 of target".
+  const listed = git(repo, ['rev-list', '--no-merges', '-n', '500', `${base}..${target}`]);
+  if (!listed.ok) return null;
+  const shas = listed.out.split('\n').filter(Boolean);
+  const cache = patchCacheFor(repo);
+  if (!cachePatchIds(repo, cache, shas)) return null;
+  return shas.some((sha) => cache.get(sha) === wantId);
 }
 
 // { merged:boolean, how:'ancestor'|'patch-equivalent'|'none'|'unknown' }

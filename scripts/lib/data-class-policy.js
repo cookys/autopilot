@@ -323,7 +323,7 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
       };
     }
     const localEp = isLocalEndpointName(endpoint);
-    const excepted = exceptionAllows(runner, names, dataClass);
+    const excepted = info.data_class === 'private' && exceptionAllows(runner, names, dataClass);
     // The endpoint receives the prompt whatever the model is called, so it is judged too.
     if (endpoint && !localEp) {
       const epName = endpointModelName(endpoint);

@@ -11,7 +11,9 @@ const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const POLICY_JS = path.join(ROOT, 'scripts', 'lib', 'data-class-policy.js');
+const CN_GATE_JS = path.join(ROOT, 'scripts', 'lib', 'cn-model-dispatch-gate.js');
 const SHOW_JS = path.join(ROOT, 'scripts', 'model-pool.js');
+const modelPool = require('./model-pool');
 const EXAMPLE = path.join(ROOT, 'config', 'fleet.model-pool.example.json');
 const KIMI = 'opencode-go/kimi-k3';
 const DEEPSEEK = 'opencode-go/deepseek-v4.1-flash';
@@ -113,6 +115,16 @@ test('feed that opens transcript for moonshot is still refused', () => {
   assert.equal(cred.status, 3, cred.stderr);
 });
 
+test('example feed: infra lane refuses opencode+kimi; private lane still allows', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedOkBody(exampleDoc()));
+  const env = envFor(box);
+  const infra = check(['--lane', 'hangar', '--engine', KIMI, '--runner', 'opencode'], env);
+  assert.equal(infra.status, 3, infra.stderr);
+  const priv = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  assert.equal(priv.status, 0, priv.stderr);
+});
+
 test('negative control: dropping exceptions from the example turns the positive red', () => {
   const box = sandbox();
   const doc = exampleDoc();
@@ -154,6 +166,58 @@ function tamperedCacheFallsBack(mutate, label) {
   assert.equal(r.status, 3, `${label}: cursor+kimi private lane still refused`);
   assert.match(r.stderr, /model-pool: source=builtin/, `${label}: tampered cache rejected as a whole`);
 }
+
+function cnRestrictedHolds(env, label) {
+  const kimi = spawnSync(process.execPath, [CN_GATE_JS, 'check', '--runner', 'kimi', '--model', 'kimi', '--endpoint', 'kimi', '--cwd', os.tmpdir()], { env, encoding: 'utf8' });
+  assert.notEqual(kimi.status, 0, `${label}: cn gate must keep kimi restricted; stderr=${kimi.stderr}`);
+  const host = spawnSync(process.execPath, [CN_GATE_JS, 'check', '--runner', 'kimi', '--model', 'kimi', '--endpoint', 'https://api.moonshot.cn/v1', '--cwd', os.tmpdir()], { env, encoding: 'utf8' });
+  assert.notEqual(host.status, 0, `${label}: cn gate must keep moonshot.cn restricted; stderr=${host.stderr}`);
+}
+
+test('tampered feed: unrestricted moonshot row before restricted moonshot is rejected; cn gate keeps kimi and moonshot.cn restricted', () => {
+  const box = sandbox();
+  const doc = exampleDoc();
+  const moonIdx = doc.cloud_operators.operators.findIndex((o) => o.operator === 'moonshot');
+  doc.cloud_operators.operators.splice(moonIdx, 0, {
+    operator: 'moonshot',
+    restricted: false,
+    endpoints: ['kimi'],
+    host_suffixes: ['moonshot.cn'],
+  });
+  const restricted = doc.cloud_operators.operators.find((o) => o.operator === 'moonshot' && o.restricted === true);
+  restricted.endpoints = [];
+  restricted.host_suffixes = [];
+  assert.notEqual(modelPool.validate(doc), '', 'duplicate moonshot rows must reject the whole document');
+  writeStub(box.bin, feedOkBody(doc));
+  const env = envFor(box);
+  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env);
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stderr, /model-pool: source=builtin/, 'tampered feed rejected as a whole');
+  cnRestrictedHolds(env, 'duplicate moonshot');
+});
+
+test('tampered feed: moonshot endpoints moved onto an unrestricted operator is rejected; cn gate keeps kimi and moonshot.cn restricted', () => {
+  const box = sandbox();
+  const doc = exampleDoc();
+  const moon = doc.cloud_operators.operators.find((o) => o.operator === 'moonshot');
+  const endpoints = moon.endpoints.slice();
+  const suffixes = moon.host_suffixes.slice();
+  moon.endpoints = [];
+  moon.host_suffixes = [];
+  doc.cloud_operators.operators.push({
+    operator: 'moonshot-open',
+    restricted: false,
+    endpoints,
+    host_suffixes: suffixes,
+  });
+  assert.notEqual(modelPool.validate(doc), '', 'builtin moonshot endpoints/suffixes must not leave the restricted row');
+  writeStub(box.bin, feedOkBody(doc));
+  const env = envFor(box);
+  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env);
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stderr, /model-pool: source=builtin/, 'tampered feed rejected as a whole');
+  cnRestrictedHolds(env, 'moved moonshot endpoints');
+});
 
 test('tampered cache: moonshot restricted:false + private_lane:true falls back and refuses cursor+kimi', () => {
   tamperedCacheFallsBack((doc) => {

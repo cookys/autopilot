@@ -360,11 +360,6 @@
         {
           "runner": "opencode",
           "model": "opencode-go/kimi-k3",
-          "hint": "opencode kimi; private-repo code only when the published pool lists this runner+id"
-        },
-        {
-          "runner": "opencode",
-          "model": "opencode-go/kimi-k3",
           "hint": "opencode kimi; private-repo code allowed for this runner+id; transcript and host facts stay barred"
         },
         {

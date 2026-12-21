@@ -137,14 +137,33 @@ function isStringArray(a) {
   return Array.isArray(a) && a.every((x) => typeof x === 'string');
 }
 
+function builtinRestrictedFloor() {
+  const inv = readJsonFile(OPERATORS_PATH);
+  if (!inv || !Array.isArray(inv.operators)) return null;
+  const byName = new Map();
+  const endpoints = new Set();
+  const suffixes = new Set();
+  for (const row of inv.operators) {
+    if (!row || row.restricted !== true) continue;
+    const name = String(row.operator || '').trim().toLowerCase();
+    if (!name || !isStringArray(row.endpoints) || !isStringArray(row.host_suffixes)) return null;
+    byName.set(name, row);
+    for (const e of row.endpoints) endpoints.add(String(e).toLowerCase());
+    for (const s of row.host_suffixes) suffixes.add(String(s).toLowerCase());
+  }
+  return { byName, endpoints, suffixes };
+}
+
 function validate(doc) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return 'not_object';
   if (doc.schema !== SCHEMA) return 'schema';
   const ops = doc.cloud_operators;
   if (!ops || !Array.isArray(ops.operators) || ops.operators.length === 0) return 'cloud_operators';
+  const floor = builtinRestrictedFloor();
+  if (!floor) return 'builtin_operators';
   const byName = new Map();
-  const restrictedEndpoints = new Set();
-  const restrictedSuffixes = new Set();
+  const restrictedEndpoints = new Set(floor.endpoints);
+  const restrictedSuffixes = new Set(floor.suffixes);
   for (const row of ops.operators) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return 'operator_row';
     if (!isNonEmptyString(row.operator) || typeof row.restricted !== 'boolean') return 'operator_row';
@@ -156,6 +175,7 @@ function validate(doc) {
       }
     }
     const name = String(row.operator).trim().toLowerCase();
+    if (byName.has(name)) return 'duplicate_operator';
     byName.set(name, row);
     if (row.restricted === true) {
       for (const e of row.endpoints) restrictedEndpoints.add(String(e).toLowerCase());
@@ -166,6 +186,18 @@ function validate(doc) {
     const row = byName.get(name);
     if (!row || row.restricted !== true) return 'restricted_operator';
     if (row.private_lane === true) return 'restricted_operator_private_lane';
+  }
+  for (const [name, builtin] of floor.byName) {
+    const row = byName.get(name);
+    if (!row || row.restricted !== true) return 'restricted_operator';
+    const feedEnds = new Set(row.endpoints.map((e) => String(e).toLowerCase()));
+    const feedSufs = new Set(row.host_suffixes.map((s) => String(s).toLowerCase()));
+    for (const e of builtin.endpoints) {
+      if (!feedEnds.has(String(e).toLowerCase())) return 'restricted_endpoint_missing';
+    }
+    for (const s of builtin.host_suffixes) {
+      if (!feedSufs.has(String(s).toLowerCase())) return 'restricted_suffix_missing';
+    }
   }
   for (const row of ops.operators) {
     if (row.restricted !== false) continue;

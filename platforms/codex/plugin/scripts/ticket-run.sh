@@ -153,9 +153,12 @@
 #              blanket red: new_red → red, push_failed → push_failed,
 #              conflict/merge_failed → merge_failed, an unparseable status → red (fail
 #              closed).
-#   5. live    (only when --live <name>=<sha> was given) pins-json readback, run after
+#   5. live    (only when --live <name>=<sha> was given) readback, run after
 #              the merge step — including when the merge failed or was skipped, so the
-#              readback always reflects what is actually live. The executable is
+#              readback always reflects what is actually live. A readable
+#              $TICKET_RUN_PINS_SNAPSHOT JSON file supplies rows instead of pins-json;
+#              null live_sha is not_applicable (snapshot_null), and git ancestry is checked.
+#              Otherwise the executable is
 #              $TICKET_RUN_PINS_JSON_BIN, else $HOME/projects/hangar/bin/pins-json;
 #              called as `timeout 300 <bin> --check`, stdout only (stderr goes to the
 #              step log). stdout is TSV with header host subject live_sha upstream
@@ -212,6 +215,7 @@
 #   TICKET_RUN_SUITES   default <repo>/scripts/affected-suites.js
 #   TICKET_RUN_LAND     default <repo>/scripts/land-branch.js (the --known-red merge path)
 #   TICKET_RUN_HOT_PATH default <repo>/scripts/lib/hot-path.js
+#   TICKET_RUN_PINS_SNAPSHOT  absolute path to readable JSON snapshot; default empty
 #   TICKET_RUN_PINS_JSON_BIN  default $HOME/projects/hangar/bin/pins-json
 #   TICKET_RUN_RESOLVE_DISPATCH  default <repo>/scripts/resolve-dispatch.sh (second-round
 #                     engine resolution AND the reviewer seat when --review-runner is absent
@@ -1371,14 +1375,19 @@ record_step() { # step status sha log started ended
 LIVE_ALL_VERIFIED=1
 
 run_live_check() {
-  local live_log live_started live_ended live_tsv pins_rc
+  local live_log live_started live_ended live_tsv pins_rc live_source="pins-json"
   local live_rows_json=""
   live_log="$(mktemp -t ticket-run-live-XXXXXX.log)"
   live_started="$(now_iso)"
   live_tsv="$(mktemp -t ticket-run-live-XXXXXX.tsv)"
-  echo "ticket-run: live readback via $PINS_JSON_BIN --check" >"$live_log"
+  echo "ticket-run: live readback" >"$live_log"
   pins_rc=0
-  timeout "$TIMEOUT_LIVE" "$PINS_JSON_BIN" --check >"$live_tsv" 2>>"$live_log" || pins_rc=$?
+  if [ -n "${TICKET_RUN_PINS_SNAPSHOT:-}" ] && [ -r "$TICKET_RUN_PINS_SNAPSHOT" ]; then
+    live_source="snapshot"
+    cp -- "$TICKET_RUN_PINS_SNAPSHOT" "$live_tsv" || pins_rc=$?
+  else
+    timeout "$TIMEOUT_LIVE" "$PINS_JSON_BIN" --check >"$live_tsv" 2>>"$live_log" || pins_rc=$?
+  fi
   if [ "$pins_rc" -ne 0 ]; then
     echo "ticket-run: pins-json --check failed rc=$pins_rc" >>"$live_log"
     # Fail closed: no usable TSV means nothing can be verified.
@@ -1402,10 +1411,15 @@ run_live_check() {
   # prefix check): the verdict JSON is {"rows":[{name,sha,status,reason},...],"all":bool}.
   live_rows_json="$(node -e '
     const fs = require("fs");
-    const [tsvPath] = process.argv.slice(1);
-    const specs = process.argv.slice(2);
+    const { spawnSync } = require("child_process");
+    const [tsvPath, source, repo] = process.argv.slice(1);
+    const specs = process.argv.slice(4);
     const rows = [];
-    for (const line of fs.readFileSync(tsvPath, "utf8").split("\n")) {
+    if (source === "snapshot") {
+      const snapshot = JSON.parse(fs.readFileSync(tsvPath, "utf8"));
+      if (!Array.isArray(snapshot.rows)) throw new Error("invalid snapshot rows");
+      for (const row of snapshot.rows) rows.push({ ...row, reason: "" });
+    } else for (const line of fs.readFileSync(tsvPath, "utf8").split("\n")) {
       if (!line.trim()) continue;
       const cols = line.split("\t");
       if (cols[0] === "host" && cols[1] === "subject") continue; // header
@@ -1425,15 +1439,16 @@ run_live_check() {
       const isApplicable = (r) =>
         !r.reason.includes("not_own_account") &&
         (r.live_sha === "-" || r.live_sha === "" || /^[0-9a-fA-F]{7,40}$/.test(r.live_sha));
-      const applicable = matching.filter(isApplicable);
-      const inapplicable = matching.filter((r) => !isApplicable(r));
+      const nullRows = source === "snapshot" ? matching.filter((r) => r.live_sha === null) : [];
+      const applicable = matching.filter((r) => r.live_sha !== null && isApplicable(r));
+      const inapplicable = matching.filter((r) => r.live_sha === null || !isApplicable(r));
       let status = "verified";
       let reason = "";
       if (matching.length === 0) {
         status = "not_met"; reason = "no_rows";
       } else if (applicable.length === 0) {
         // Nothing judgeable: not a failure, and allVerified stays untouched.
-        status = "not_applicable"; reason = "not_applicable rows=" + inapplicable.length;
+        status = "not_applicable"; reason = nullRows.length ? "snapshot_null" : "not_applicable rows=" + inapplicable.length;
       } else {
         const unreadable = applicable.find((r) => r.live_sha === "-" || r.live_sha === "");
         if (unreadable) {
@@ -1441,7 +1456,10 @@ run_live_check() {
         } else {
           for (const r of applicable) {
             const a = r.live_sha.toLowerCase(), b = sha.toLowerCase();
-            if (!(a.startsWith(b) || b.startsWith(a))) {
+            const matches = source === "snapshot"
+              ? a === b || spawnSync("git", ["-C", repo, "merge-base", "--is-ancestor", b, a]).status === 0
+              : a.startsWith(b) || b.startsWith(a);
+            if (!matches) {
               status = "not_met"; reason = "mismatch host=" + r.host + " live=" + r.live_sha;
               break;
             }
@@ -1449,20 +1467,21 @@ run_live_check() {
         }
       }
       if (status !== "verified" && status !== "not_applicable") allVerified = false;
-      out.push({ name, sha, status, reason });
+      out.push({ name, sha, status, reason, ...(source === "snapshot" ? { source } : {}) });
     }
     process.stdout.write(JSON.stringify({ rows: out, all: allVerified }));
-  ' "$live_tsv" "${LIVE_SPECS[@]}" 2>>"$live_log")" || live_rows_json=""
+  ' "$live_tsv" "$live_source" "$REPO_ROOT" "${LIVE_SPECS[@]}" 2>>"$live_log")" || live_rows_json=""
   rm -f "$live_tsv"
   if [ -z "$live_rows_json" ]; then
     echo "ticket-run: live TSV judging failed; failing closed" >>"$live_log"
     live_rows_json="$(node -e '
-      const specs = process.argv.slice(1);
+      const source = process.argv[1];
+      const specs = process.argv.slice(2);
       process.stdout.write(JSON.stringify(specs.map((s) => {
         const i = s.indexOf("=");
-        return { name: s.slice(0, i), sha: s.slice(i + 1), status: "not_met", reason: "judge_failed" };
+        return { name: s.slice(0, i), sha: s.slice(i + 1), status: "not_met", reason: "judge_failed", ...(source === "snapshot" ? { source } : {}) };
       })));
-    ' "${LIVE_SPECS[@]}" 2>/dev/null)" || live_rows_json="[]"
+    ' "$live_source" "${LIVE_SPECS[@]}" 2>/dev/null)" || live_rows_json="[]"
     LIVE_JSON="$live_rows_json"
     LIVE_ALL_VERIFIED=0
   else

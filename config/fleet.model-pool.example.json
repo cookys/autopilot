@@ -1,0 +1,531 @@
+{
+  "schema": "fleet.model-pool/1",
+  "cloud_operators": {
+    "operators": [
+      {
+        "operator": "moonshot",
+        "restricted": true,
+        "endpoints": [
+          "kimi",
+          "moonshot",
+          "moonshot_cn",
+          "kimi_cn",
+          "moonshot_v1"
+        ],
+        "host_suffixes": [
+          "moonshot.cn",
+          "moonshot.ai"
+        ]
+      },
+      {
+        "operator": "zhipu",
+        "restricted": true,
+        "endpoints": [
+          "glm",
+          "zhipu",
+          "zhipu_ai",
+          "glm_cn"
+        ],
+        "host_suffixes": [
+          "bigmodel.cn",
+          "zhipuai.cn",
+          "z.ai"
+        ]
+      },
+      {
+        "operator": "alibaba_dashscope",
+        "restricted": true,
+        "endpoints": [
+          "qwen",
+          "dashscope",
+          "qwen_cn",
+          "aliyun_qwen",
+          "alibaba",
+          "aliyun",
+          "dashscope_cn"
+        ],
+        "host_suffixes": [
+          "dashscope.aliyuncs.com",
+          "aliyuncs.com",
+          "qwen.ai"
+        ]
+      },
+      {
+        "operator": "deepseek",
+        "restricted": true,
+        "endpoints": [
+          "deepseek",
+          "deepseek_api"
+        ],
+        "host_suffixes": [
+          "deepseek.com"
+        ]
+      },
+      {
+        "operator": "opencode",
+        "restricted": true,
+        "endpoints": [
+          "opencode",
+          "opencode-go"
+        ],
+        "host_suffixes": []
+      },
+      {
+        "operator": "minimax",
+        "restricted": true,
+        "endpoints": [
+          "minimax",
+          "minimax_cn",
+          "minimax_anthropic"
+        ],
+        "host_suffixes": [
+          "minimax.io",
+          "minimaxi.com"
+        ]
+      },
+      {
+        "operator": "qoder",
+        "restricted": true,
+        "endpoints": [
+          "qoder",
+          "qoder_cn",
+          "qoderclicn"
+        ],
+        "host_suffixes": [
+          "qoder.com",
+          "lingma.aliyun.com"
+        ]
+      },
+      {
+        "operator": "openrouter",
+        "restricted": false,
+        "endpoints": [
+          "openrouter"
+        ],
+        "host_suffixes": [
+          "openrouter.ai"
+        ]
+      },
+      {
+        "operator": "openai",
+        "restricted": false,
+        "endpoints": [
+          "openai",
+          "azure_openai"
+        ],
+        "host_suffixes": [
+          "openai.com",
+          "azure.com"
+        ]
+      },
+      {
+        "operator": "anthropic",
+        "restricted": false,
+        "endpoints": [
+          "anthropic"
+        ],
+        "host_suffixes": [
+          "anthropic.com"
+        ]
+      },
+      {
+        "operator": "google",
+        "restricted": false,
+        "endpoints": [
+          "google",
+          "vertex",
+          "vertex_ai"
+        ],
+        "host_suffixes": [
+          "googleapis.com",
+          "generativelanguage.googleapis.com"
+        ]
+      },
+      {
+        "operator": "amazon",
+        "restricted": false,
+        "endpoints": [
+          "bedrock",
+          "aws_bedrock"
+        ],
+        "host_suffixes": [
+          "amazonaws.com"
+        ]
+      },
+      {
+        "operator": "mistral",
+        "restricted": false,
+        "endpoints": [
+          "mistral"
+        ],
+        "host_suffixes": [
+          "mistral.ai"
+        ]
+      },
+      {
+        "operator": "meta",
+        "restricted": false,
+        "private_lane": true,
+        "endpoints": [
+          "meta",
+          "muse"
+        ],
+        "host_suffixes": [
+          "meta.ai"
+        ],
+        "model_patterns": [
+          "(^|[/-])muse(-|$)",
+          "^meta/"
+        ]
+      },
+      {
+        "operator": "xai",
+        "restricted": false,
+        "endpoints": [
+          "xai",
+          "grok"
+        ],
+        "host_suffixes": [
+          "x.ai"
+        ]
+      },
+      {
+        "operator": "groq",
+        "restricted": false,
+        "endpoints": [
+          "groq"
+        ],
+        "host_suffixes": [
+          "groq.com"
+        ]
+      },
+      {
+        "operator": "together",
+        "restricted": false,
+        "endpoints": [
+          "together"
+        ],
+        "host_suffixes": [
+          "together.ai"
+        ]
+      },
+      {
+        "operator": "fireworks",
+        "restricted": false,
+        "endpoints": [
+          "fireworks"
+        ],
+        "host_suffixes": [
+          "fireworks.ai"
+        ]
+      },
+      {
+        "operator": "deepinfra",
+        "restricted": false,
+        "endpoints": [
+          "deepinfra"
+        ],
+        "host_suffixes": [
+          "deepinfra.com"
+        ]
+      },
+      {
+        "operator": "cerebras",
+        "restricted": false,
+        "endpoints": [
+          "cerebras"
+        ],
+        "host_suffixes": [
+          "cerebras.ai"
+        ]
+      },
+      {
+        "operator": "perplexity",
+        "restricted": false,
+        "endpoints": [
+          "perplexity"
+        ],
+        "host_suffixes": [
+          "perplexity.ai"
+        ]
+      }
+    ]
+  },
+  "data_class_policy": {
+    "transcript": {
+      "mode": "allow",
+      "families": [
+        "anthropic",
+        "openai",
+        "google",
+        "xai"
+      ]
+    },
+    "deny_families": [
+      "zhipu",
+      "moonshot",
+      "minimax",
+      "alibaba",
+      "deepseek",
+      "meituan",
+      "qoder"
+    ],
+    "deny_names": [
+      "glm",
+      "zhipu",
+      "kimi",
+      "moonshot",
+      "minimax",
+      "abab",
+      "qwen",
+      "deepseek",
+      "longcat",
+      "qoder"
+    ]
+  },
+  "cn_repo_allowlist_families": {
+    "repo_allowlist_families": [
+      "moonshot",
+      "minimax",
+      "deepseek"
+    ]
+  },
+  "private_code_exceptions": [
+    {
+      "runner": "opencode",
+      "models": [
+        "opencode-go/kimi-k3",
+        "opencode-go/kimi-k3.1-pro",
+        "opencode-go/kimi-k3.1-pro-fast",
+        "opencode-go/minimax-m3",
+        "opencode-go/minimax-m3.1-flash",
+        "opencode-go/minimax-m4",
+        "opencode-go/glm-5.3",
+        "opencode-go/glm-5.3-fast",
+        "opencode-go/glm-5.3-flash",
+        "opencode-go/glm-5.4"
+      ],
+      "data_class": "code",
+      "hint": "opencode-go kimi/minimax/glm may take private-repo code; cursor or vendor-direct stays fleet/autopilot only"
+    }
+  ],
+  "role_pools": {
+    "implementer": {
+      "cloud": [
+        {
+          "runner": "grok",
+          "model": "grok-4.7",
+          "hint": "cloud implementer; not for transcript or private-repo Chinese-operator paths"
+        },
+        {
+          "runner": "cursor",
+          "model": "grok-4.7-low",
+          "hint": "cursor implementer rung from the routing table"
+        },
+        {
+          "runner": "agy",
+          "model": "gemini-4-hydrogen-high",
+          "hint": "agy implementer; Google family, private lanes allowed"
+        },
+        {
+          "runner": "agy",
+          "model": "gemini-4-hydrogen-low",
+          "hint": "agy implementer routing-table default"
+        },
+        {
+          "runner": "claude-native",
+          "model": "sonnet",
+          "hint": "Claude implementer; private lanes allowed"
+        },
+        {
+          "runner": "claude-native",
+          "model": "opus",
+          "hint": "Claude implementer; private lanes allowed"
+        },
+        {
+          "runner": "claude-native",
+          "model": "haiku",
+          "hint": "Claude implementer; private lanes allowed"
+        },
+        {
+          "runner": "codex",
+          "model": "gpt-6.1-terra",
+          "hint": "codex implementer; OpenAI family, private lanes allowed"
+        },
+        {
+          "runner": "opencode",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "hint": "opencode deepseek; fleet/autopilot code only, never private repos"
+        },
+        {
+          "runner": "opencode",
+          "model": "opencode-go/kimi-k3",
+          "hint": "opencode kimi; private-repo code allowed for this runner+id; transcript and host facts stay barred"
+        },
+        {
+          "runner": "opencode",
+          "model": "opencode-go/kimi-k3.1-pro",
+          "hint": "opencode kimi; private-repo code allowed for this runner+id; transcript and host facts stay barred"
+        },
+        {
+          "runner": "opencode",
+          "model": "opencode-go/kimi-k3.1-pro-fast",
+          "hint": "opencode kimi; private-repo code allowed for this runner+id; transcript and host facts stay barred"
+        },
+        {
+          "runner": "opencode",
+          "model": "opencode-go/minimax-m3",
+          "hint": "opencode minimax; private-repo code allowed for this runner+id; transcript and host facts stay barred"
+        },
+        {
+          "runner": "opencode",
+          "model": "opencode-go/minimax-m3.1-flash",
+          "hint": "opencode minimax; private-repo code allowed for this runner+id; transcript and host facts stay barred"
+        },
+        {
+          "runner": "opencode",
+          "model": "opencode-go/minimax-m4",
+          "hint": "opencode minimax; private-repo code allowed for this runner+id; transcript and host facts stay barred"
+        },
+        {
+          "runner": "opencode",
+          "model": "opencode-go/glm-5.3",
+          "hint": "opencode glm; private-repo code allowed for this runner+id; transcript and host facts stay barred"
+        },
+        {
+          "runner": "opencode",
+          "model": "opencode-go/glm-5.3-fast",
+          "hint": "opencode glm; private-repo code allowed for this runner+id; transcript and host facts stay barred"
+        },
+        {
+          "runner": "opencode",
+          "model": "opencode-go/glm-5.3-flash",
+          "hint": "opencode glm; private-repo code allowed for this runner+id; transcript and host facts stay barred"
+        },
+        {
+          "runner": "opencode",
+          "model": "opencode-go/glm-5.4",
+          "hint": "opencode glm; private-repo code allowed for this runner+id; transcript and host facts stay barred"
+        }
+      ],
+      "local": [
+        {
+          "runner": "cc-shim",
+          "model": "qwen4-a3b",
+          "hint": "local qwen4 implementer; stays on the host"
+        }
+      ]
+    },
+    "reviewer": {
+      "cloud": [
+        {
+          "runner": "grok",
+          "model": "grok-4.7",
+          "hint": "default reviewer; stays off the Claude family"
+        },
+        {
+          "runner": "agy",
+          "model": "gemini-4-hydrogen-low",
+          "hint": "agy reviewer"
+        },
+        {
+          "runner": "codex",
+          "model": "gpt-6.1-terra",
+          "hint": "codex reviewer"
+        },
+        {
+          "runner": "claude-native",
+          "model": "sonnet",
+          "hint": "Claude reviewer when the routing table or override names it"
+        },
+        {
+          "runner": "claude-native",
+          "model": "opus",
+          "hint": "Claude reviewer when the routing table or override names it"
+        },
+        {
+          "runner": "claude-native",
+          "model": "haiku",
+          "hint": "Claude reviewer when the routing table or override names it"
+        }
+      ],
+      "local": [
+        {
+          "runner": "cc-shim",
+          "model": "glm-5.3-flash",
+          "hint": "local GLM reviewer when the endpoint is local"
+        }
+      ]
+    },
+    "author": {
+      "cloud": [
+        {
+          "runner": "grok",
+          "model": "grok-4.7",
+          "hint": "author fallback"
+        },
+        {
+          "runner": "agy",
+          "model": "gemini-4-hydrogen-low",
+          "hint": "agy author"
+        },
+        {
+          "runner": "codex",
+          "model": "gpt-6.1-terra",
+          "hint": "codex author"
+        },
+        {
+          "runner": "claude-native",
+          "model": "sonnet",
+          "hint": "Claude author when the routing table or override names it"
+        },
+        {
+          "runner": "claude-native",
+          "model": "opus",
+          "hint": "Claude author when the routing table or override names it"
+        },
+        {
+          "runner": "claude-native",
+          "model": "haiku",
+          "hint": "Claude author when the routing table or override names it"
+        }
+      ],
+      "local": []
+    },
+    "foreman": {
+      "cloud": [
+        {
+          "runner": "grok",
+          "model": "grok-4.7",
+          "hint": "foreman first rung"
+        },
+        {
+          "runner": "cursor",
+          "model": "grok-4.7-low",
+          "hint": "foreman cursor rung; skipped when the cursor broker is active"
+        },
+        {
+          "runner": "codex",
+          "model": "gpt-6.1-terra",
+          "hint": "foreman table default when grok and cursor rungs are unavailable"
+        },
+        {
+          "runner": "claude-native",
+          "model": "sonnet",
+          "hint": "Claude foreman when the routing table or override names it"
+        },
+        {
+          "runner": "claude-native",
+          "model": "opus",
+          "hint": "Claude foreman when the routing table or override names it"
+        },
+        {
+          "runner": "claude-native",
+          "model": "haiku",
+          "hint": "Claude foreman when the routing table or override names it"
+        }
+      ],
+      "local": []
+    }
+  }
+}

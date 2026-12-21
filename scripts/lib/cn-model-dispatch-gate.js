@@ -19,6 +19,7 @@ const { redactText, defaultRules } = require('./ar-redact-rules');
 const personal = require('./personal-data-patterns');
 const outbound = require('./outbound-secret-scan');
 const { configPath } = require('./config-path');
+const modelPool = require('./model-pool');
 
 const TASK = '01M7E2A1';
 const CARD = 'd-1dfcf757';
@@ -28,9 +29,24 @@ const LOCAL_ENDPOINTS_PATH = path.join(__dirname, 'local-sandbox-endpoints.json'
 const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
 const ALLOWLIST_FAMILIES_PATH = path.join(__dirname, 'cn-repo-allowlist-families.json');
 function repoAllowlistFamilies(env = process.env) {
-  const file = (env && env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE) || process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE || ALLOWLIST_FAMILIES_PATH;
-  const listed = readJson(file).repo_allowlist_families;
-  return Array.isArray(listed) ? listed.map(String) : [];
+  const override = (env && env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE) || process.env.AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE;
+  if (override) {
+    const listed = readJson(override).repo_allowlist_families;
+    return Array.isArray(listed) ? listed.map(String) : [];
+  }
+  try {
+    return modelPool.repoAllowlistFamilies({ env });
+  } catch {
+    const listed = readJson(ALLOWLIST_FAMILIES_PATH).repo_allowlist_families;
+    return Array.isArray(listed) ? listed.map(String) : [];
+  }
+}
+function operatorsInventory(env = process.env) {
+  try {
+    return modelPool.cloudOperators({ env });
+  } catch {
+    return readJson(OPERATORS_PATH, null);
+  }
 }
 function modelProvider(model) {
   const s = String(model || '');
@@ -430,11 +446,25 @@ function check(opts = {}) {
   // A cloud Chinese family reaches 'local' only through a name in local-sandbox-endpoints.json (handled above):
   // a loopback URL could be a tunnel or proxy to the cloud, so it is judged as a remote endpoint.
   if (host && isLocalHost(host, env) && family !== 'moonshot' && family !== 'minimax') return { allowed: true, family };
-  const inventory = readJson(OPERATORS_PATH, null);
+  const inventory = operatorsInventory(env);
   const operator = inventory && (operatorFor(endpoint, host, inventory) || operatorFor(modelProvider(model), host, inventory));
   if (!operator) return { allowed: false, family, cls: 'restricted_operator_unknown_endpoint', line: refusalLine(family, 'restricted_operator_unknown_endpoint') };
   if (!operator.restricted) return { allowed: true, family };
   const block = (cls) => ({ allowed: false, family, cls, line: refusalLine(family, cls) });
+  // Published pool: runner+model id may take private-repo code. Transcript/host-fact/outbound scans still apply.
+  // The resolved operator must be the exception runner's operator (opencode), so a vendor-direct
+  // endpoint such as moonshot stays refused even when --runner opencode is set.
+  const exceptionRunner = String(opts.runner || '').trim().toLowerCase();
+  const exceptionOperator = String(operator.operator || '').trim().toLowerCase();
+  const exceptionBound = exceptionRunner !== '' && (exceptionOperator === exceptionRunner
+    || ((exceptionRunner === 'opencode' || exceptionRunner === 'opencode-go') && exceptionOperator === 'opencode'));
+  if (exceptionBound && modelPool.privateCodeAllowed({ runner: opts.runner, model, dataClass: 'code' }, { env })) {
+    if (!scanBrief(files)) return block('restricted_operator_brief_scan');
+    let briefText;
+    try { briefText = files.map((file) => fs.readFileSync(file, 'utf8')).join('\n'); } catch { return block('restricted_operator_brief_scan'); }
+    if (personal.findAll(briefText).length > 0 || personal.hasHostSerial(briefText) || outbound.scanText(briefText).length > 0) return block('restricted_operator_brief_scan');
+    return { allowed: true, family, cls: 'model_pool_private_code' };
+  }
   // d-68d55b35: families listed in cn-repo-allowlist-families.json may take a code-only brief
   // from cookys/autopilot or cookys/fleet. A miss leaves the tier, sandbox, and shingle checks below unchanged.
   if (repoAllowlistFamilies(env).includes(family) && originAllowlisted(cwd, opts)) {

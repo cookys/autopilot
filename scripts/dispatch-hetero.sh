@@ -7225,7 +7225,7 @@ local_busy_minimax_fallback() { # $1 slot reason, $2 slot detail
     printf 'local-busy-minimax-fallback: skipped: cn gate refused (%s)\n' "${_fb_gate_msg:-rc_nonzero}" >&2
     return 1
   fi
-  if ! _fb_dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "$_fb_model" --endpoint "$_fb_endpoint" 2>&1 >/dev/null)"; then
+  if ! _fb_dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "$_fb_model" --runner "$_fb_runner" --endpoint "$_fb_endpoint" 2>&1 >/dev/null)"; then
     printf 'local-busy-minimax-fallback: skipped: data class refused (%s)\n' "${_fb_dc_msg:-rc_nonzero}" >&2
     return 1
   fi
@@ -7328,7 +7328,7 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
         _shed_gate_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_shed_runner" --model "$_shed_model" --endpoint "$_shed_endpoint" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)" && _shed_gate_rc=0 || _shed_gate_rc=$?
         if [ "$_shed_gate_rc" -ne 0 ]; then _shed_reason="${_shed_gate_msg:-cn_model_dispatch_gate_rc_${_shed_gate_rc}}"; fi
         if [ -z "$_shed_reason" ]; then
-          _shed_dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "${_shed_model:-$_shed_runner}" --endpoint "$_shed_endpoint" 2>&1 >/dev/null)" && _shed_dc_rc=0 || _shed_dc_rc=$?
+          _shed_dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "${_shed_model:-$_shed_runner}" --runner "$_shed_runner" --endpoint "$_shed_endpoint" 2>&1 >/dev/null)" && _shed_dc_rc=0 || _shed_dc_rc=$?
           if [ "$_shed_dc_rc" -ne 0 ]; then _shed_reason="${_shed_dc_msg:-data_class_rc_${_shed_dc_rc}}"; fi
         fi
       fi
@@ -8057,7 +8057,7 @@ fi
 # cc-shim without --endpoint still sends the prompt to ANTHROPIC_BASE_URL: judge it as an unknown endpoint (fail-closed).
 _dcg_ep="${ENDPOINT:-}"
 if [ -z "$_dcg_ep" ] && [ "$IS_CCSHIM" -eq 1 ]; then _dcg_ep="$RUNNER"; fi
-_dcg_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_gate_prompt" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "${MODEL:-$RUNNER}" ${_dcg_ep:+--endpoint "$_dcg_ep"} 2>&1 >/dev/null)" \
+_dcg_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_gate_prompt" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "${MODEL:-$RUNNER}" --runner "$RUNNER" ${_dcg_ep:+--endpoint "$_dcg_ep"} 2>&1 >/dev/null)" \
   || die_precondition "${_dcg_msg:-data-class-lane: refused (unknown)}"
 unset _dcg_msg _dcg_ep
 

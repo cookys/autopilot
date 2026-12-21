@@ -29,6 +29,7 @@ const path = require('path');
 const { familyOfEngine } = require('./stage-write');
 const { BARRED_FAMILIES, localEndpoints } = require('./cn-model-dispatch-gate');
 const routingTable = require('./routing-table');
+const modelPool = require('./model-pool');
 
 const POLICY_PATH = path.join(__dirname, 'data-class-policy.json');
 const LANES_PATH = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH || routingTable.ROUTING_TABLE_PATH;
@@ -40,7 +41,13 @@ const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
 // endpoint label. private_lane:true lets a private lane use it (same class as xai). Unreadable registry -> no extras.
 function registryRows() {
   let data;
-  try { data = JSON.parse(fs.readFileSync(process.env.AUTOPILOT_CLOUD_OPERATORS_PATH || OPERATORS_PATH, 'utf8')); } catch { return []; }
+  try {
+    if (process.env.AUTOPILOT_CLOUD_OPERATORS_PATH) {
+      data = JSON.parse(fs.readFileSync(process.env.AUTOPILOT_CLOUD_OPERATORS_PATH, 'utf8'));
+    } else {
+      data = modelPool.cloudOperators();
+    }
+  } catch { return []; }
   return (Array.isArray(data && data.operators) ? data.operators : [])
     .filter((r) => r && r.restricted === false && Array.isArray(r.model_patterns) && r.model_patterns.length);
 }
@@ -69,13 +76,13 @@ function privateFamilyOk(fam) {
 function loadPolicy() {
   let policy;
   try {
-    policy = JSON.parse(fs.readFileSync(POLICY_PATH, 'utf8'));
+    policy = modelPool.dataClassPolicy();
   } catch (e) {
     const err = new Error(`data-class-policy: unreadable policy (${e.message})`);
     err.code = 3;
     throw err;
   }
-  if (!Array.isArray(policy.deny_families)) {
+  if (!policy || !Array.isArray(policy.deny_families)) {
     const err = new Error('data-class-policy: deny_families missing');
     err.code = 3;
     throw err;
@@ -87,6 +94,8 @@ function loadPolicy() {
       throw err;
     }
   }
+  // Feed/cache documents are accepted or rejected by model-pool validate(); this
+  // loader does not clamp a bad transcript list back into range.
   return policy;
 }
 
@@ -138,6 +147,9 @@ function classify(name, policy, cls) {
 
 function verdict(engine, endpoint, cls, policy) {
   const c = String(cls || '');
+  if (modelPool.hardClosedClass(c) && c !== 'transcript') {
+    return { ok: false, family: 'unknown', reason: `data-class ${c}: refused (hard-closed; feed cannot open this class)` };
+  }
   if (!policy || !c || !policy[c]) {
     return { ok: false, family: 'unknown', reason: `data-class ${c || '(missing)'}: refused (unknown data class)` };
   }
@@ -271,12 +283,32 @@ function checkLane(args, policy, lanesMap) {
   return v;
 }
 
-function checkLaneStrict({ lane, engine, model, endpoint, dataClass }, policy, lanesMap) {
+function exceptionAllows(runner, names, dataClass) {
+  if (modelPool.hardClosedClass(dataClass) || dataClass === 'transcript') return false;
+  return names.some((n) => modelPool.privateCodeAllowed({ runner, model: n, dataClass: dataClass || 'code' }));
+}
+
+function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, policy, lanesMap) {
   const info = laneEntry(lane, lanesMap);
   const names = [];
   // Bare runner `agy` is the Antigravity/Gemini rail (references/hetero-dispatch.md); its default model is Gemini.
   if (engine) names.push(String(engine).toLowerCase() === 'agy' ? 'gemini-4-hydrogen-low' : String(engine));
   if (model && !names.includes(String(model))) names.push(String(model));
+
+  if (modelPool.hardClosedClass(dataClass) && dataClass !== 'transcript') {
+    return {
+      ok: false,
+      data_class: info.data_class,
+      family: names[0] ? famOf(names[0]) : 'unknown',
+      reason: `data-class-lane: lane "${lane || '(missing)'}" refused ${dataClass} (hard-closed; feed cannot open this class)`,
+    };
+  }
+  if (dataClass === 'transcript') {
+    if (!(info.origin === 'local-glm-5.3-flash' && names.length && names.every(isLocalGlm53) && info.data_class === 'internal')) {
+      const tv = checkNames(names, endpoint || '', 'transcript', policy);
+      if (!tv.ok) return { ok: false, data_class: info.data_class, family: tv.family, reason: tv.reason };
+    }
+  }
 
   // Restricted = private lanes plus infrastructure lanes (PM ledger a2c3593e: host facts stay off cloud Chinese models).
   if (info.data_class === 'private' || info.data_class === 'infra') {
@@ -291,11 +323,14 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass }, policy, l
       };
     }
     const localEp = isLocalEndpointName(endpoint);
+    const excepted = info.data_class === 'private' && exceptionAllows(runner, names, dataClass);
     // The endpoint receives the prompt whatever the model is called, so it is judged too.
     if (endpoint && !localEp) {
       const epName = endpointModelName(endpoint);
       const epFam = famOf(epName);
-      if (!privateFamilyOk(epFam) && !isLocalGlmExplicit(epName)) {
+      const epOk = privateFamilyOk(epFam) || isLocalGlmExplicit(epName)
+        || (excepted && /^(opencode|opencode-go)$/i.test(String(endpoint).trim()));
+      if (!epOk) {
         return {
           ok: false,
           data_class: 'private',
@@ -307,6 +342,7 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass }, policy, l
     for (const n of names) {
       const fam = famOf(n);
       if (privateFamilyOk(fam) || isLocalGlmExplicit(n) || (localEp && BARRED_FAMILIES.includes(fam))) continue;
+      if (excepted && modelPool.privateCodeAllowed({ runner, model: n, dataClass: dataClass || 'code' })) continue;
       return {
         ok: false,
         data_class: 'private',
@@ -494,10 +530,11 @@ function main(argv) {
   let engine = '';
   let model = '';
   let endpoint = '';
+  let runner = '';
   let cls = '';
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--lane' || a === '--prompt-file' || a === '--repo-dir' || a === '--engine' || a === '--model' || a === '--endpoint' || a === '--data-class') {
+    if (a === '--lane' || a === '--prompt-file' || a === '--repo-dir' || a === '--engine' || a === '--model' || a === '--endpoint' || a === '--runner' || a === '--data-class') {
       const v = take(argv, i);
       if (v === null) {
         process.stderr.write(`data-class-policy: missing ${a} value\n`);
@@ -510,6 +547,7 @@ function main(argv) {
       else if (a === '--engine') engine = v;
       else if (a === '--model') model = v;
       else if (a === '--endpoint') endpoint = v;
+      else if (a === '--runner') runner = v;
       else cls = v;
     } else {
       process.stderr.write(`data-class-policy: unknown arg ${a}\n`);
@@ -519,7 +557,7 @@ function main(argv) {
   if (cmd === 'check-lane') {
     if (!lane && promptFile) lane = laneFromPromptFile(promptFile);
     if (!lane && repoDir) lane = laneFromRepo(repoDir);
-    const v = checkLane({ lane, engine, model, endpoint, dataClass: cls }, loadPolicy(), loadLanes());
+    const v = checkLane({ lane, engine, model, endpoint, dataClass: cls, runner }, loadPolicy(), loadLanes());
     if (!v.ok) {
       process.stderr.write(`${v.reason}\n`);
       return 3;

@@ -21,9 +21,15 @@ const gate = require('./cn-model-dispatch-gate');
 const { EXAM_LANE } = require('./qualification-cn-precheck');
 
 const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
+const modelPool = require('./model-pool');
 
 function readOperators() {
-  try { return JSON.parse(fs.readFileSync(process.env.AUTOPILOT_CLOUD_OPERATORS_PATH || OPERATORS_PATH, 'utf8')); } catch { return null; }
+  try {
+    if (process.env.AUTOPILOT_CLOUD_OPERATORS_PATH) {
+      return JSON.parse(fs.readFileSync(process.env.AUTOPILOT_CLOUD_OPERATORS_PATH, 'utf8'));
+    }
+    return modelPool.cloudOperators();
+  } catch { return null; }
 }
 
 function operatorFor(endpoint, host, inventory) {

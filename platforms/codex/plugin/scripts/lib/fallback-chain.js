@@ -244,10 +244,22 @@ function loadFallbackChain(opts = {}) {
     const pools = mergePart('pools', file.pools, builtin.pools, warnings);
     const roleModels = mergePart('role_models', file.role_models && file.role_models.implementer, builtin.roleModels, warnings);
     if (warnings.length) warn(`warn: ${warnings.join('; ')}`);
-    return { chains, pools, role_models: roleModels, source: `file:${cand.path}`, found: true, warnings };
+    return attachModelPool({ chains, pools, role_models: roleModels, source: `file:${cand.path}`, found: true, warnings }, opts);
   }
   if (warnings.length) warn(`warn: ${warnings.join('; ')}`);
-  return { chains: builtin.chains, pools: builtin.pools, role_models: builtin.roleModels, source: 'builtin', found: false, warnings };
+  return attachModelPool({ chains: builtin.chains, pools: builtin.pools, role_models: builtin.roleModels, source: 'builtin', found: false, warnings }, opts);
+}
+
+function attachModelPool(result, opts = {}) {
+  try {
+    const mp = require('./model-pool').loadModelPool(opts);
+    result.role_pools = mp.doc.role_pools || {};
+    result.model_pool_source = mp.source;
+  } catch (_err) {
+    result.role_pools = {};
+    result.model_pool_source = 'builtin';
+  }
+  return result;
 }
 
 /**
@@ -262,7 +274,7 @@ function seatPlans(opts = {}) {
   const implementerKeys = Array.isArray(loaded.chains.implementer) ? loaded.chains.implementer : [];
   const pools = loaded.pools || {};
   const roleModels = loaded.role_models || {};
-  return { loaded, reviewer, implementerKeys, pools, roleModels, source: loaded.source };
+  return { loaded, reviewer, implementerKeys, pools, roleModels, role_pools: loaded.role_pools || {}, source: loaded.source };
 }
 
 module.exports = {

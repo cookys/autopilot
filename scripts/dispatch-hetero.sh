@@ -620,13 +620,15 @@
 # or unbound variable), syntax error, Aborted, Killed, or out of memory.
 # Each signature drops volatile numbers (line, pid, address, duration) and absolute temp or worktree paths; a line
 # already parsed as a failing-case id is not a signature. Summary lines are
-# `N passed, M failed`, including after `FAIL [suite] `. A changed pass
+# `N passed, M failed`, including after `FAIL [suite] `, or
+# `PASS [suite] N assertions` (zero failed). A changed pass
 # count alone stays accepted. The baseline object adds "unnamed": short
 # reason strings, empty when none. Otherwise, including no parsable ids
 # or any error creating or running the base, the command stays a failure.
 # An accepted command counts as passed for tip_verify status and keeps its
 # real rc and tail. Each compared command records
-# "baseline": {base, base_rc, tip_reds, base_reds, new_reds, accepted, unnamed}.
+# "baseline": {base, base_rc, tip_reds, base_reds, new_reds, accepted, unnamed, note?}.
+# Accepted baselines include note `基線原本 N 紅`, counting base_reds.
 # When the base worktree cannot be created, or the base run does not exit
 # normally, baseline is still recorded with base_rc null, base_reds [],
 # new_reds equal to tip_reds, accepted false, and a short error string.
@@ -652,8 +654,9 @@
 # "tip_verify" (the object's status pass|fail|timeout, the string
 # no_source|skipped_by_flag, or null when this path never computed one),
 # "tip_verify_source" (flag|brief|repo_config, else null), and
-# "tip_verify_baseline" (array of {cmd, tip_reds, base_reds, new_reds,
-# accepted} for each compared command, or null when nothing was compared).
+# "tip_verify_baseline" (array of {cmd, rc, base_rc, tip_reds, base_reds,
+# new_reds, accepted, unnamed, note?, error?} for each compared command,
+# or null when nothing was compared). Values come from masked result JSON.
 # Source is null for no_source, skipped_by_flag, and when tip verify was
 # not computed. Command tails stay in the result JSON.
 
@@ -5855,6 +5858,11 @@ write_manifest() {
             if (!b || typeof b !== "object") continue;
             rows.push({
               cmd: String(c.cmd == null ? "" : c.cmd),
+              rc: c.rc,
+              base_rc: b.base_rc,
+              unnamed: Array.isArray(b.unnamed) ? b.unnamed : [],
+              ...(typeof b.error === "string" ? { error: b.error } : {}),
+              ...(typeof b.note === "string" ? { note: b.note } : {}),
               tip_reds: Array.isArray(b.tip_reds) ? b.tip_reds : [],
               base_reds: Array.isArray(b.base_reds) ? b.base_reds : [],
               new_reds: Array.isArray(b.new_reds) ? b.new_reds : [],
@@ -9537,6 +9545,7 @@ function summaryStats(text) {
   for (const raw of stripAnsi(text).split("\n")) {
     let body = raw.replace(/\r$/, "").trim();
     if (!body) continue;
+    if (/^PASS \[[^\]]+\]\s+\d+ assertions\s*$/.test(body)) { lines += 1; continue; }
     const pref = /^FAIL \[([^\]]+)\]\s*(.*)$/.exec(body);
     if (pref) body = pref[2].trim();
     const m = /^(\d+) passed, (\d+) failed\b/.exec(body);
@@ -9657,14 +9666,16 @@ function compareOnBase(cmd, tipResult, tipRc) {
   const baseSum = summaryStats(baseText);
   if (tipSum.lines < baseSum.lines) unnamed.push("summary lines fewer");
   if (tipSum.failed > baseSum.failed) unnamed.push("summary failed up");
+  const accepted = tipReds.length > 0 && baseRc === tipRc && newReds.length === 0 && unnamed.length === 0;
   return {
     base: baseSha,
     base_rc: baseRc,
     tip_reds: tipReds,
     base_reds: baseReds,
     new_reds: newReds,
-    accepted: tipReds.length > 0 && baseRc === tipRc && newReds.length === 0 && unnamed.length === 0,
+    accepted,
     unnamed,
+    ...(accepted ? { note: `基線原本 ${baseReds.length} 紅` } : {}),
   };
 }
 const commands = [];
@@ -9695,6 +9706,7 @@ function maskBaseline(b) {
   const out = Object.assign({}, b);
   for (const k of ["tip_reds", "base_reds", "new_reds", "unnamed"]) if (k in out) out[k] = maskList(out[k]);
   if (typeof out.error === "string") out.error = maskOut(out.error);
+  if (typeof out.note === "string") out.note = maskOut(out.note);
   return out;
 }
 function tailForEvidence(out, err, fallbackTail) {

@@ -701,6 +701,45 @@ T1="$(date +%s)"
 [ $((T1 - T0)) -ge 6 ] || fail "slot negative control: old single-slot wait was not slow (assertion did not go red)"
 kill "$H0" "$H1" 2>/dev/null; wait "$H0" "$H1" 2>/dev/null || true
 
+# Two originally failing suites: a PASS summary still counts as a completed suite.
+FIXED_CMD='printf "FAIL [a] old_a\nFAIL [a] 0 passed, 1 failed\n"; if test -f ok.txt; then printf "PASS [b] 1 assertions\n"; else printf "FAIL [b] old_b\nFAIL [b] 0 passed, 1 failed\n"; fi; exit 1'
+run_case tv-base-fixed --verify-cmd "$FIXED_CMD"
+assert_eq "$EXIT" "0" "fixed suite exits 0"
+assert_eq "$(jget "$J" status)" "committed" "fixed suite committed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" '["[a] old_a","[b] old_b"]' "fixed suite base reds"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.note)" '基線原本 2 紅' "fixed suite note"
+FIXED_MF="$(manifest_baseline)"
+assert_contains "$FIXED_MF" '基線原本 2 紅' "fixed suite manifest note"
+assert_contains "$FIXED_MF" '"rc":1' "fixed suite manifest tip rc"
+assert_contains "$FIXED_MF" '"base_rc":1' "fixed suite manifest base rc"
+assert_contains "$FIXED_MF" '"unnamed":[]' "fixed suite manifest unnamed"
+
+run_case tv-base-identical-summaries --verify-cmd 'printf "FAIL [a] old_a\nFAIL [a] 0 passed, 1 failed\nFAIL [b] old_b\nFAIL [b] 0 passed, 1 failed\n"; exit 1'
+assert_eq "$(jget "$J" status)" "committed" "identical summaries committed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.note)" '基線原本 2 紅' "identical summaries note"
+assert_contains "$(manifest_baseline)" '基線原本 2 紅' "identical summaries manifest note"
+
+run_case tv-base-summary-new --verify-cmd 'printf "FAIL [a] old_a\nFAIL [a] 0 passed, 1 failed\n"; if test -f ok.txt; then printf "FAIL [b] new_b\nFAIL [b] 0 passed, 1 failed\n"; else printf "PASS [b] 1 assertions\n"; fi; exit 1'
+assert_eq "$(jget "$J" status)" "verify_failed" "new summary red rejected"
+
+run_case tv-base-summary-missing --verify-cmd 'printf "FAIL [a] old_a\nFAIL [a] 0 passed, 1 failed\n"; if test ! -f ok.txt; then printf "FAIL [b] old_b\nFAIL [b] 0 passed, 1 failed\n"; fi; exit 1'
+assert_eq "$(jget "$J" status)" "verify_failed" "missing summary rejected"
+assert_contains "$(manifest_baseline)" 'summary lines fewer' "missing summary manifest unnamed"
+
+# The mutant lives beside the real script so its relative dependencies are unchanged.
+(
+  MUTANT_FAILS=${#__TEST_FAIL_MSGS[@]}
+  MUTANT="$(mktemp "$REPO_ROOT/scripts/.dispatch-hetero-mutant.XXXXXX")"
+  trap 'rm -f "$MUTANT"' EXIT
+  node -e 'const fs=require("fs"); const p=process.argv[1]; let s=fs.readFileSync(p,"utf8"); const line=s.split("\n").find(x=>x.includes("if (/^PASS ") && x.includes("lines += 1")); if (!line) process.exit(1); fs.writeFileSync(process.argv[2],s.replace(line+"\n",""));' "$SCRIPT" "$MUTANT" || { fail "cannot create summary mutant"; exit 1; }
+  chmod +x "$MUTANT"
+  SCRIPT="$MUTANT"
+  run_case tv-base-fixed-mutant --verify-cmd "$FIXED_CMD"
+  assert_eq "$(jget "$J" status)" "verify_failed" "summary mutant rejects fixed suite"
+  assert_contains "$(jget "$J" tip_verify.commands.0.baseline.unnamed)" 'summary lines fewer' "summary mutant exposes missing count"
+  [ "${#__TEST_FAIL_MSGS[@]}" -eq "$MUTANT_FAILS" ]
+) || fail "summary mutant negative control"
+
 # A suite summary (`N passed, M failed`), including after `FAIL [suite] `, is not an id.
 # A changed pass count with the same named failure stays accepted.
 run_case tv-base-summary --verify-cmd 'printf "FAIL [s] old\n"; if test -f ok.txt; then printf "FAIL [s] 5 passed, 1 failed\n"; else printf "FAIL [s] 3 passed, 1 failed\n"; fi; exit 1'
@@ -732,6 +771,7 @@ assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" "[]" "base sig
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["tip_red"]' "base signal new_reds are the tip reds"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "base signal is not accepted"
 assert_neq "$(jget "$J" tip_verify.commands.0.baseline.error)" "" "base signal records an error"
+assert_contains "$(manifest_baseline)" '"error":' "base signal manifest records error"
 
 # A `#N` inside a FAIL [suite] name is part of the id. Stripping every ` #...`
 # collapses `parameter #1` and `parameter #2` into one id and accepts a new red.

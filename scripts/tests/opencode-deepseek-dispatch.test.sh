@@ -17,6 +17,13 @@ chmod +x "$STUB"
 export DISPATCH_QUIET=1 DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0
 export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/caps"
+mkdir -p "$ENGINE_CAPABILITY_DIR"
+# lib.sh pins AUTOPILOT_FLEET_TASK=01ARZ3NDEKTSV4RRFFQ69G5FAV, so dispatch-hetero
+# takes the host-wide ticket lock. Isolate it: a held shared lock answers
+# lane_busy (exit 0, JSON with no model) and the CN-gate assertions never run.
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"
+chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 export OC_ARGV="$TEST_TMP/opencode.argv"
 
 make_repo() { # dir url
@@ -28,9 +35,11 @@ make_repo() { # dir url
 }
 
 json_model() {
+  # Result JSON is one line starting with `{ "status"`. lane_busy is `{"status"`
+  # with no model; taking any `{` line would read that as an empty model.
   printf '%s\n' "$1" | node -e '
     const lines = String(require("fs").readFileSync(0, "utf8")).split(/\n/).reverse();
-    const raw = lines.find((l) => l.trim().startsWith("{"));
+    const raw = lines.find((l) => l.startsWith("{ \"status\""));
     if (!raw) process.exit(0);
     process.stdout.write(String(JSON.parse(raw).model || ""));
   '

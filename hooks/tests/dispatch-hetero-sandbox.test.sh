@@ -227,7 +227,7 @@ status_of() { printf '%s' "$OUT" | result_json | jfield status; }
 # This round must still commit, because the suite locks under TEST_TMP, not
 # /tmp/autopilot-ticket-locks-<uid>.
 HOST_LOCK_DIR="/tmp/autopilot-ticket-locks-$(id -u)"
-mkdir -p "$HOST_LOCK_DIR" || { echo "FAIL cannot create host ticket lock dir $HOST_LOCK_DIR" >&2; exit 1; }
+mkdir -p -m 700 "$HOST_LOCK_DIR" || { echo "FAIL cannot create host ticket lock dir $HOST_LOCK_DIR" >&2; exit 1; }
 HOST_LOCK_FILE="$HOST_LOCK_DIR/autopilot-ticket-${AUTOPILOT_FLEET_TASK}.lock"
 rm -f "$TEST_TMP/host-lock.pid"
 (

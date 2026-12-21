@@ -1259,4 +1259,4 @@ function main(argv) {
 // few hundred manifests lost its tail, so every consumer parsed null and saw zero runs).
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { manifestDir, ensuredManifestDir, listRuns, runStatus, outcomeMismatch, listMismatches };
+module.exports = { manifestDir, ensuredManifestDir, listRuns, runStatus, outcomeMismatch, listMismatches, probeAlive };

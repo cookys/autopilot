@@ -10717,13 +10717,39 @@
       "kind": "env",
       "audience": "user",
       "group": "residue",
-      "default": "20",
+      "default": null,
       "readers": [
         "scripts/lib/disk-guard.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Minimum free disk percent below which the dispatch rails refuse to create a worktree. Below it, idle declared build output (.autopilot/build-artifacts.json) is swept first and the free space re-checked."
+      "summary": "Explicit percentage override for disks smaller than 500 GiB; otherwise the guard uses the configured floor and per-lane estimate."
+    },
+    {
+      "name": "AUTOPILOT_DISK_GUARD_FLOOR_GB",
+      "kind": "env",
+      "audience": "user",
+      "group": "residue",
+      "default": "25",
+      "readers": [
+        "scripts/lib/disk-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Small-disk free-space floor in GiB."
+    },
+    {
+      "name": "AUTOPILOT_DISK_GUARD_EST_GB",
+      "kind": "env",
+      "audience": "user",
+      "group": "residue",
+      "default": "5",
+      "readers": [
+        "scripts/lib/disk-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Estimated GiB per dispatch lane on small disks."
     },
     {
       "name": "AUTOPILOT_DISK_GUARD_FAKE_STATFS",

@@ -35,7 +35,6 @@
     { "stem": "decision-recall-guard", "class": "invariant_effect" },
     { "stem": "decision-unbound-stop", "class": "invariant_effect" },
     { "stem": "fleet-stop", "class": "invariant_effect" },
-    { "stem": "foreman-guard", "class": "invariant_effect" },
     { "stem": "inbox-drain-gate", "class": "invariant_effect" },
     { "stem": "intent-capture", "class": "invariant_effect" },
     { "stem": "large-file-warner", "class": "invariant_effect" },

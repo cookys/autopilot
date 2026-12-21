@@ -282,7 +282,6 @@ const bashPre = (matcher, timeoutMs = 60000) => ({ matcher, timeoutMs, args: [] 
 const PRE_SPEC = {
   'opt-in-multiplexer': { matcher: '.*', timeoutMs: 5000, args: ['PreToolUse'] },
   'lease-progress-emit': bashPre('.*', 10000),
-  'foreman-guard': bashPre('Bash|Monitor', 5000),
   'pm-intake-c': bashPre('Bash|mcp__fleet__dispatch|mcp__fleet__send|mcp__fleet__reply|mcp__fleet__task_comment', 15000),
   'bash-workdir-prefix': bashPre('Bash', 5000),
   'pm-terminal-call-guard': bashPre('Bash|mcp__fleet__task_cancel|mcp__fleet__task_accept|mcp__fleet__task_reject', 5000),
@@ -297,7 +296,7 @@ const PRE_SPEC = {
 };
 // literal list: scripts/check-hook-inventory.js reads it as text; post-tool-chain-pre.test.js pins it to PRE_SPEC's keys
 const PRE_MEMBERS = [
-  'opt-in-multiplexer', 'lease-progress-emit', 'foreman-guard', 'pm-intake-c',
+  'opt-in-multiplexer', 'lease-progress-emit', 'pm-intake-c',
   'bash-workdir-prefix', 'pm-terminal-call-guard', 'class-close-guard', 'patrol-retire-guard',
   'decision-gate-guard', 'decision-recall-guard', 'cn-cli-outbound-guard', 'depth0-delegate-gate',
   'claude-home-read-guard', 'lease-reclaim-guard'

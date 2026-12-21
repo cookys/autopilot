@@ -38,7 +38,6 @@
     "hooks/failure-escalation.js",
     "hooks/fleet-send-work-order-guard.js",
     "hooks/fleet-stop.js",
-    "hooks/foreman-guard.js",
     "hooks/inbox-drain-gate.js",
     "hooks/intent-capture-lib.js",
     "hooks/intent-capture.js",

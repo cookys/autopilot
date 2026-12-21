@@ -47,7 +47,7 @@ function run(tool, toolInput, extra = {}) {
 test('plain Bash command: no filtered member starts, the unfiltered ones still do', () => {
   const r = run('Bash', { command: 'ls -la && git status' });
   for (const s of FILTERED) assert.ok(!r.ran.includes(s), `${s} must not start`);
-  assert.ok(r.ran.includes('foreman-guard') && r.ran.includes('lease-reclaim-guard'));
+  assert.ok(r.ran.includes('lease-reclaim-guard'));
 });
 
 test('negative control: trigger words start exactly the matching member and the block still lands', () => {

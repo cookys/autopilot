@@ -528,7 +528,7 @@ test('lib: audit writes one fleet-shaped line under the live-state base and a re
   }
 });
 
-test('structural: exactly the four guard hooks call lib/pm-force.js (red-line guards do not)', () => {
+test('structural: exactly the three guard hooks call lib/pm-force.js (red-line guards do not)', () => {
   const target = path.join(HOOKS, 'lib', 'pm-force.js');
   const callers = new Set();
   // Recursively enumerate every production JavaScript file under hooks/ (subdirectories such as
@@ -551,7 +551,6 @@ test('structural: exactly the four guard hooks call lib/pm-force.js (red-line gu
   };
   walk(HOOKS);
   assert.deepEqual([...callers].sort(), [
-    'foreman-guard.js',
     'pm-intake-b.js',
     'pm-intake-c.js',
     'pm-terminal-call-guard.js',
@@ -579,32 +578,7 @@ test('pm-terminal-call-guard: PM seat with the flag passes a blocked accept and 
   }
 });
 
-test('foreman-guard: PM seat with the flag passes a denied poll loop and writes one audit line', () => {
-  const home = mkScratch('pm-force-fg-');
-  try {
-    const r = runHook('foreman-guard.js',
-      { tool_name: 'Bash', tool_input: { command: POLL_CMD }, session_id: 'pm-force-fg', cwd: home },
-      {
-        seat: PM,
-        home,
-        extra: {
-          AUTOPILOT_FOREMAN_GUARD_POLL_ENFORCE_FROM: '2000-01-01T00:00:00Z',
-          AUTOPILOT_GATE_ASSUME_BLOCK: '1',
-        },
-      });
-    assert.equal(r.status, 0, `expected allow (exit 0), got ${r.status}: ${r.stderr}`);
-    assert.equal(r.stdout, '', `expected no block JSON on bypass, got ${r.stdout}`);
-    const lines = auditLines(home);
-    assert.equal(lines.length, 1, `expected one audit line, got ${JSON.stringify(lines)}`);
-    assert.equal(lines[0].namespace, 'autopilot');
-    assert.equal(lines[0].actor, PM);
-    assert.equal(lines[0].op, 'Bash');
-    assert.deepEqual(lines[0].skipped, ['foreman-guard']);
-    assert.equal(lines[0].reason, 'operator override');
-  } finally {
-    rmScratch(home);
-  }
-});
+
 
 test('pm-intake-b: PM seat force on the current turn passes the intake block and writes one audit line', () => {
   const home = mkScratch('pm-force-intakeb-');
@@ -668,24 +642,7 @@ test('non-PM seat with the flag is still blocked and tagged pm_force_not_pm (no 
   } finally {
     rmScratch(h1);
   }
-  const h2 = mkScratch('pm-force-notpm2-');
-  try {
-    const r = runHook('foreman-guard.js',
-      { tool_name: 'Bash', tool_input: { command: POLL_CMD }, session_id: 'pm-force-notpm-fg', cwd: h2 },
-      {
-        seat: WORKER,
-        home: h2,
-        extra: {
-          AUTOPILOT_FOREMAN_GUARD_POLL_ENFORCE_FROM: '2000-01-01T00:00:00Z',
-          AUTOPILOT_GATE_ASSUME_BLOCK: '1',
-        },
-      });
-    assert.match(r.stdout, /"permissionDecision":"deny"/, `expected a deny JSON, got ${r.stdout}`);
-    assert.match(r.stdout, /pm_force_not_pm/);
-    assert.equal(auditLines(h2).length, 0, 'no audit line for a non-PM');
-  } finally {
-    rmScratch(h2);
-  }
+
 });
 
 test('PM seat without a valid flag is still blocked, with no audit line and no notPm tag', () => {

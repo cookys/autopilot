@@ -126,46 +126,7 @@ test('B: foreground 60s cap logs; block mode denies with a pass line', () => {
   delete process.env.AUTOPILOT_GATE_MODE_LOG;
 });
 
-test('B: foreman sleep and liveness-poll deny (restored to block, PM 01M9G8XFF5)', () => {
-  const box = isolated();
-  const hook = path.join(__dirname, 'foreman-guard.js');
-  function run(command) {
-    return spawnSync(process.execPath, [hook], {
-      input: JSON.stringify({
-        hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's', agent_id: 'a', cwd: box.home,
-        tool_input: { command },
-      }),
-      encoding: 'utf8',
-      env: {
-        ...box.env,
-        AUTOPILOT_HOOK_LOG: 'off',
-        AUTOPILOT_GUARD_STATS: 'off',
-        AUTOPILOT_CONFIG_FILE: path.join(box.home, 'none.json'),
-        AUTOPILOT_FOREMAN_GUARD_POLL_ENFORCE_FROM: '2000-01-01T00:00:00Z',
-      },
-    });
-  }
-  for (const cmd of ['sleep 30', 'pgrep -x node']) {
-    const r = run(cmd);
-    assert.match(r.stdout + r.stderr, /deny|BLOCKED/, cmd);
-  }
-  const blocked = spawnSync(process.execPath, [hook], {
-    input: JSON.stringify({
-      hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's2', agent_id: 'a', cwd: box.home,
-      tool_input: { command: 'sleep 5' },
-    }),
-    encoding: 'utf8',
-    env: {
-      ...box.env,
-      AUTOPILOT_GATE_MODE_FOREMAN_SLEEP: 'block',
-      AUTOPILOT_HOOK_LOG: 'off',
-      AUTOPILOT_GUARD_STATS: 'off',
-      AUTOPILOT_CONFIG_FILE: path.join(box.home, 'none.json'),
-      AUTOPILOT_FOREMAN_GUARD_POLL_ENFORCE_FROM: '2000-01-01T00:00:00Z',
-    },
-  });
-  assert.match(blocked.stdout, /permissionDecision":"deny/);
-});
+
 
 test('C: zsh footgun rewrites and allows; a command with no safe rewrite warns', () => {
   const box = isolated();

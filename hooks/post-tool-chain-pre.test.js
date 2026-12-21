@@ -93,8 +93,8 @@ const NEG = (stem, body) => ({ [stem]: body });
 
 test('negative control: one member blocking (exit 2) makes the chain block, and the other members cannot rescue it', () => {
   const dir = stubDir({
-    ...NEG('foreman-guard', "process.stderr.write('BLOCKED-BY-STUB\\n'); process.exit(2);"),
-    'bash-workdir-prefix': "process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:'ctx'}}));"
+    ...NEG('pm-terminal-call-guard', "process.stderr.write('BLOCKED-BY-STUB\\n'); process.exit(2);"),
+    'lease-progress-emit': "process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:'ctx'}}));"
   });
   const on = run(bash('ls'), { AUTOPILOT_PTC_DIR: dir });
   const off = run(bash('ls'), { AUTOPILOT_PTC_DIR: dir, AUTOPILOT_HOOK_CHAIN: '0' });
@@ -106,7 +106,7 @@ test('negative control: one member blocking (exit 2) makes the chain block, and 
 });
 
 test('negative control: the blocking stub is not run for a tool outside its matcher (matcher respected)', () => {
-  const dir = stubDir(NEG('foreman-guard', "process.stderr.write('X'); process.exit(2);"));
+  const dir = stubDir(NEG('pm-terminal-call-guard', "process.stderr.write('X'); process.exit(2);"));
   assert.strictEqual(run({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {} }, { AUTOPILOT_PTC_DIR: dir }).code, 0);
 });
 
@@ -115,7 +115,7 @@ test('permissionDecision: deny beats ask beats allow; additionalContext is joine
     decision ? `permissionDecision:'${decision}',permissionDecisionReason:'${reason}',` : ''}additionalContext:'${ctx}'}}));`;
   const dir = stubDir({
     'lease-progress-emit': j('allow', 'r-allow', 'c1'),
-    'foreman-guard': j('deny', 'r-deny', 'c2'),
+    'pm-terminal-call-guard': j('deny', 'r-deny', 'c2'),
     'pm-intake-c': j('ask', 'r-ask', 'c3')
   });
   // pm-intake-c is prefiltered to commands naming fleet / open-decision (hookcpu5), so this command names fleet
@@ -124,7 +124,7 @@ test('permissionDecision: deny beats ask beats allow; additionalContext is joine
   assert.strictEqual(r.code, 0);
   assert.strictEqual(o.hookSpecificOutput.permissionDecision, 'deny');
   assert.strictEqual(o.hookSpecificOutput.permissionDecisionReason, 'r-deny');
-  assert.strictEqual(o.hookSpecificOutput.additionalContext, 'c1\nc2\nc3');
+  assert.strictEqual(o.hookSpecificOutput.additionalContext, 'c1\nc3\nc2');
   const off = run(bash('fleet ls'), { AUTOPILOT_PTC_DIR: dir, AUTOPILOT_HOOK_CHAIN: '0' });
   assert.ok(r.out.equals(off.out));
 });
@@ -135,4 +135,13 @@ test('PRE_SPEC covers every member and the hooks.json registration lists exactly
   const cmds = hooks.flatMap((g) => g.hooks.map((h) => h.command)).filter((c) => c.includes('post-tool-chain --pre'));
   assert.strictEqual(cmds.length, 1);
   assert.deepStrictEqual(cmds[0].split('--pre ')[1].split(' '), PRE_MEMBERS);
+});
+
+test('retired foreman guard cannot deny a foreground sleep polling loop', () => {
+  assert.equal(fs.readdirSync(HOOKS).some((name) => name.startsWith('foreman-guard')), false);
+  const manifest = fs.readFileSync(path.join(HOOKS, 'hooks.json'), 'utf8');
+  assert.doesNotMatch(manifest, /foreman-guard/);
+  assert.ok(!PRE_MEMBERS.includes('foreman-guard'));
+  const result = run(bash('while true; do sleep 30; done'));
+  assert.doesNotMatch(result.out.toString() + result.err.toString(), /foreman-guard/i);
 });

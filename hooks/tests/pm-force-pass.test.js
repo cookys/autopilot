@@ -820,47 +820,9 @@ test('pm-terminal-call-guard: an unwritable audit file keeps the block (fail clo
   }
 });
 
-test('foreman-guard: a PM seat Bash poll loop with --note stays denied (Bash never passes)', () => {
-  const home = mkScratch('pm-note-fg-b-');
-  try {
-    writeDecisions(home, PM, []);
-    const r = runHook('foreman-guard.js',
-      { tool_name: 'Bash', tool_input: { command: POLL_CMD }, session_id: 'pm-note-fg-b', cwd: home },
-      {
-        seat: PM,
-        home,
-        extra: {
-          AUTOPILOT_FOREMAN_GUARD_POLL_ENFORCE_FROM: '2000-01-01T00:00:00Z',
-          AUTOPILOT_GATE_ASSUME_BLOCK: '1',
-        },
-      });
-    assert.match(r.stdout, /"permissionDecision":"deny"/, `expected a deny JSON (the --note is inert), got ${r.stdout}`);
-    assert.equal(passLines(home).length, 0, 'a Bash --note writes no audit line');
-  } finally {
-    rmScratch(home);
-  }
-});
 
-test('foreman-guard: PM seat without a note stays denied', () => {
-  const home = mkScratch('pm-note-fg-n-');
-  try {
-    writeDecisions(home, PM, []);
-    const r = runHook('foreman-guard.js',
-      { tool_name: 'Bash', tool_input: { command: POLL_CMD_BARE }, session_id: 'pm-note-fg-n', cwd: home },
-      {
-        seat: PM,
-        home,
-        extra: {
-          AUTOPILOT_FOREMAN_GUARD_POLL_ENFORCE_FROM: '2000-01-01T00:00:00Z',
-          AUTOPILOT_GATE_ASSUME_BLOCK: '1',
-        },
-      });
-    assert.match(r.stdout, /"permissionDecision":"deny"/, `expected a deny JSON, got ${r.stdout}`);
-    assert.equal(passLines(home).length, 0);
-  } finally {
-    rmScratch(home);
-  }
-});
+
+
 
 test('pm-intake-b: a PM seat structured note on the current turn passes the intake block and writes one audit line', () => {
   const home = mkScratch('pm-note-intakeb-');

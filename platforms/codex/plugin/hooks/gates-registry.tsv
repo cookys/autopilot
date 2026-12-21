@@ -18,7 +18,6 @@ exec-boundary	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/exec-bou
 fleet-dispatch-class	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/fleet-dispatch-class.js
 fleet-send-work-order-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/fleet-send-work-order-guard.js
 fleet-stop	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/fleet-stop.js
-foreman-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/foreman-guard.js
 inbox-drain-gate	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/inbox-drain-gate.js
 lane-rule-landing-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/lane-rule-landing-guard.js
 large-file-warner	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/large-file-warner.js

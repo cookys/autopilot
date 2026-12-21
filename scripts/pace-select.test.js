@@ -1200,7 +1200,7 @@ test('(seat-fallback cn) reviewer fallback drops every barred Chinese-model rung
 }));
 
 test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud-fallback still retreats', () => withEnv({ AUTOPILOT_PACE_FILE: MISSING_PACE }, () => {
-  const chainAll = implementerFallbackChain({});
+  const chainAll = implementerFallbackChain({ now: '2026-12-31' });
   assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'glm', 'deepseek-flash']);
   assert.equal(chainAll[0].model, 'gemini-4-hydrogen-low');
   assert.equal(chainAll[1].key, 'grok');
@@ -1645,7 +1645,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
     assert.deepEqual(recDemoted.demoted, ['hydrogen']);
 
     // 3. Implementer walk with agy low moves agy behind grok, glm and agyclaude.
-    const implPlan = implementerFallbackPlan({ pacePath: agyLowPace });
+    const implPlan = implementerFallbackPlan({ pacePath: agyLowPace, now: '2026-12-31' });
     assert.deepEqual(implPlan.chain.map((r) => r.key), ['grok', 'glm', 'deepseek-flash', 'agy']);
     assert.deepEqual(implPlan.demoted, ['agy']);
 
@@ -1658,7 +1658,7 @@ test('(seat-fallback f / 3c) pace demotion moves low rungs behind non-low rungs 
 
     const cliEnv = spawnSync(process.execPath, [
       SEAT_FALLBACK_CLI, 'implementer', '--all',
-    ], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_PACE_FILE: agyLowPace } });
+    ], { encoding: 'utf8', env: { ...process.env, AUTOPILOT_PACE_FILE: agyLowPace, AUTOPILOT_NOW: '2026-12-31T00:00:00.000Z' } });
     assert.equal(cliEnv.status, 0, cliEnv.stderr);
     assert.deepEqual(JSON.parse(cliEnv.stdout).map((r) => r.key), ['grok', 'glm', 'deepseek-flash', 'agy']);
   } finally {
@@ -1682,13 +1682,18 @@ test('(seat-fallback g / 3d) missing or unreadable pace file leaves fallback ord
       assert.deepEqual(revGoogle.chain.map((r) => r.key), ['grok', 'agyclaude']);
       assert.deepEqual(revGoogle.demoted, []);
 
-      const imp = implementerFallbackPlan({ pacePath });
+      const imp = implementerFallbackPlan({ pacePath, now: '2026-12-31' });
       assert.deepEqual(imp.chain.map((r) => r.key), ['agy', 'grok', 'glm', 'deepseek-flash']);
       assert.deepEqual(imp.demoted, []);
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('(seat-fallback zdr) on 2027-01-01 UTC the implementer chain omits deepseek-flash', () => {
+  const chain = implementerFallbackChain({ now: '2027-01-01' });
+  assert.equal(chain.map((r) => r.key).includes('deepseek-flash'), false);
 });
 
 // PM addendum 2: a kimi Highspeed variant burns 3x Coding Plan quota; no kimi id with "highspeed" may sit in a

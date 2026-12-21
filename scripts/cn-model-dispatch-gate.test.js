@@ -430,8 +430,8 @@ test('(oc-ds-i) implementer fallback chain skips deepseek-flash off the repo all
   const sf = require('./lib/seat-fallback');
   const other = originRepo(root, 'chain-other', 'https://github.com/other/x.git');
   const ok = withOrigin(root, 'https://github.com/cookys/fleet.git');
-  const skipped = sf.implementerFallbackPlan({ cwd: other }).chain.map((r) => r.key);
-  const kept = sf.implementerFallbackPlan({ cwd: ok }).chain.map((r) => r.key);
+  const skipped = sf.implementerFallbackPlan({ cwd: other, now: '2026-12-31' }).chain.map((r) => r.key);
+  const kept = sf.implementerFallbackPlan({ cwd: ok, now: '2026-12-31' }).chain.map((r) => r.key);
   assert.equal(skipped.includes('deepseek-flash'), false);
   assert.ok(skipped.includes('agy') || skipped.includes('grok') || skipped.includes('glm'), 'non-allowlisted repo still has later/earlier seats');
   assert.equal(kept.includes('deepseek-flash'), true);

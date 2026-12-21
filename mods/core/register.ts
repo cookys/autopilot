@@ -230,6 +230,16 @@ export async function seatTpsTick($: EngineInterface, nowMs: number): Promise<vo
 
 let timer: { cancel: () => void } | undefined
 
+function clearCoreTimer(): void {
+  try {
+    timer?.cancel()
+  } catch (_e) {
+    // A host may already have torn down the timer during reload.
+  } finally {
+    timer = undefined
+  }
+}
+
 export async function coreTick($: EngineInterface): Promise<void> {
   await notePointer($)
   const nowMs = await $.clock.now()
@@ -255,8 +265,9 @@ export async function startCore($: EngineInterface): Promise<void> {
   advisories.count = 0
   liveBaseSeen = null
   await notePointer($)
+  clearCoreTimer()
   try {
-    if (timer === undefined) timer = $.clock.every(TICK_MS, () => coreTick($))
+    timer = $.clock.every(TICK_MS, () => coreTick($))
   } catch (_e) {
     // a host that cannot arm the timer still gets the first advisory poll below
   }
@@ -271,6 +282,7 @@ export async function startCore($: EngineInterface): Promise<void> {
 let coreStarted = false
 let coreRearmed = false
 export function resetCoreStart(): void {
+  clearCoreTimer()
   if (coreStarted) coreRearmed = true
 }
 export async function ensureCoreStart($: EngineInterface): Promise<void> {
@@ -330,6 +342,7 @@ export function registerCore(on: Parameters<Register>[0]): void {
 }
 
 export const register: Register = on => {
+  resetCoreStart()
   registerCore(on)
   on('session.end', async ($, e, next) => {
     stopCoreTimer(e.reason)

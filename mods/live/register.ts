@@ -3566,6 +3566,7 @@ export async function readTerminalColour($: any): Promise<void> {
 }
 
 export const register: Register = on => {
+  resetLiveStart()
   registerCore(on)
   registerLive(on)
   on('session.start', async ($, e, next) => {

@@ -2,7 +2,7 @@
 // Run: bash mods/core/run-tests.sh
 import type { On } from 'claude-code'
 import { test, expect, mock } from 'claude-code/testing'
-import { resetCoreStart } from './register'
+import { resetCoreStart, stopCoreTimer } from './register'
 
 const HOME = '/work/t'
 const AHOME = HOME + '/.autopilot'
@@ -155,9 +155,11 @@ test('reload: resetCoreStart then the next turn.step re-arms seat.tps', async ($
   await runTurn($, 6000)
   await start($)
   await w.clock.advance(10_000)
-  expect(ran.filter(isSeatTpsArgv).length).toBeGreaterThanOrEqual(1)
+  const beforeReload = ran.filter(isSeatTpsArgv).length
+  expect(beforeReload).toBeGreaterThanOrEqual(1)
+  stopCoreTimer(undefined) // The host tears down the old registration's timer on reload.
   resetCoreStart()
   await runTurn($, 6000)
   await w.clock.advance(20_000)
-  expect(ran.filter(isSeatTpsArgv).length).toBeGreaterThanOrEqual(1)
+  expect(ran.filter(isSeatTpsArgv).length).toBeGreaterThan(beforeReload)
 })

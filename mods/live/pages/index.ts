@@ -12,6 +12,7 @@ import { petPage } from '../pettab'
 import { quotaPage } from './quota'
 import { forgePage } from './forge'
 import { todoPage } from './todo'
+import { askPage } from './ask'
 import { roomPage } from './room'
 
 const pet = (): Page => petPage
@@ -26,6 +27,7 @@ export const PAGES: Page[] = [
   fleetPage,
   todoPage,
   helpPage,
+  askPage,
   pet(),
 ]
 

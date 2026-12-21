@@ -165,7 +165,7 @@ export const paneRank = new Map<string, number>()
 export type FramePane = { wide?: { model: PaneModel; onPage: (n: number) => void; onKey: (key: string) => void }; pendingScroll?: PageCtx['pendingScroll']; poolEta?: PoolEta | null; meter?: MeterPack | null; room?: readonly { seq: number; from: string; kind: string; text: string }[]; pages: readonly Page[]; pageId?: PageId; onPage?: (id: PageId) => void; console: ConsoleSnapshot | null; nowMs: number; rows: number; maxRows?: number; bodyColumns?: number; scroll?: number; onScroll?: (to: number) => void; onWindow?: (page: PageId, w: BodyWindow) => void; view?: Record<string, PageView>; decide?: DecideNav; v74?: V74Ctx; v74Box?: true; askRows?: readonly Row[]; onPress?: (id: string) => void; onKey?: (k: KeyAction) => void; onText?: (v: string) => void; epoch?: number; steps?: readonly Step[]; pet?: unknown; lightBg?: boolean; others?: OthersView | null }
 const COMMON_KEYS: Record<string, KeyAction> = { z: { kind: 'fold' } } // the host takes a digit or a lowercase letter as a hotkey: Space is z here. j / k (next / previous card) are carried by the `[j] [k]` hint Buttons of the 待決 action row
 const CARD_KEYS: Record<string, KeyAction> = { a: { kind: 'pick', index: 0 }, b: { kind: 'pick', index: 1 }, c: { kind: 'pick', index: 2 } }
-const DECIDE_KEYS: Record<string, KeyAction> = { ...CARD_KEYS, d: { kind: 'pick', index: 3 }, e: { kind: 'expand' }, j: { kind: 'move', by: 1 }, k: { kind: 'move', by: -1 }, m: { kind: 'note' }, u: { kind: 'undo' }, f: { kind: 'fill' }, t: { kind: 'decide_tab' } } // t: 待決/我問 tab (Fleet 01M9X56WY2); free on 待決
+const DECIDE_KEYS: Record<string, KeyAction> = { ...CARD_KEYS, d: { kind: 'pick', index: 3 }, e: { kind: 'expand' }, j: { kind: 'move', by: 1 }, k: { kind: 'move', by: -1 }, m: { kind: 'note' }, u: { kind: 'undo' }, f: { kind: 'fill' } }
 // o acts on the focused (▸) row: quota shows / hides that pool's seats. decide has no o (a-e pick there); now has no focused row yet, so o is not bound there
 const OPEN_KEY: Record<string, KeyAction> = { o: { kind: 'open' } }
 const pageKeys = (id: string): Record<string, KeyAction> =>
@@ -173,7 +173,7 @@ const pageKeys = (id: string): Record<string, KeyAction> =>
 // every hotkey a framed page binds (f on fleet / quota is the page's own fill action): a visible `[x]` key hint must be one of these (frame.test.ts)
 export const pageHotkeys = (id: string): string[] => [...Object.keys(pageKeys(id)), ...(id === 'quota' ? ['f'] : [])]
 // quota renders under spend tab; spend page id maps to spend tab
-const PAGE_TAB: Record<string, PaneTab> = { now: 'now', decide: 'decide', fleet: 'fleet', quota: 'spend', dispatch: 'dispatch', review: 'review', spend: 'spend', hygiene: 'hygiene', todo: 'decide', help: 'legend' }
+const PAGE_TAB: Record<string, PaneTab> = { now: 'now', decide: 'decide', ask: 'decide', fleet: 'fleet', quota: 'spend', dispatch: 'dispatch', review: 'review', spend: 'spend', hygiene: 'hygiene', todo: 'decide', help: 'legend' }
 export const framedPage = (frame: FramePane | null, tab: PaneTab): Page | undefined => {
   if (frame === null) return undefined
   if (frame.pageId !== undefined) return frame.pages.find(p => p.framed === true && p.id === frame.pageId)
@@ -221,7 +221,7 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   // free rows go to content first: a folded page (fleet lines, a pool's seats, spend details) is drawn open when the open body fits whole in the rows the surface has left, unless folded by key
   const unfold = view.expanded || view.folded === true ? undefined : page.id === 'fleet' ? (c: PageCtx) => fleetPageView(c, { ...view, expanded: true }) : page.id === 'quota' ? (c: PageCtx) => renderQuota(c, { ...view, expanded: true }) : page.id === 'spend' ? (c: PageCtx) => renderSpend(c, { ...view, expanded: true }) : undefined
   let bodyWin: BodyWindow = { from: 0, max: 0, room: 0 }
-  const rows: Row[] = frameRows(drawn, ctx, { onWindow: w => { bodyWin = w; frame.onWindow?.(page.id, w) }, ...(box ? { topAnchor: true as const } : {}), pages: frame.pages, ...(unfold === undefined ? {} : { unfold }), ...(frame.scroll === undefined ? {} : { scroll: frame.scroll }), ...(frame.askRows === undefined || page.id === 'decide' ? {} : { askRows: frame.askRows }) })
+  const rows: Row[] = frameRows(drawn, ctx, { onWindow: w => { bodyWin = w; frame.onWindow?.(page.id, w) }, ...(box ? { topAnchor: true as const } : {}), pages: frame.pages, ...(unfold === undefined ? {} : { unfold }), ...(frame.scroll === undefined ? {} : { scroll: frame.scroll }) })
   const stripCount = effFrameRows <= 3 ? stripN : stripN + 1 // bottom border row (omitted at <= 3 rows) + tab strip
   // the action rows are exactly the ones the page returned (the frame pads nothing): only those rows may bind a `[x]` hint, never the body rows above them
   const avail = Math.max(0, effFrameRows - 1 - stripCount)
@@ -260,11 +260,11 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
     const nodes: unknown[] = []
     for (let j = 0; j < r.length; j++) {
       const sg = r[j]
-      const m = sg.press === undefined ? null : /^tab:(\d):(\w+)$/.exec(sg.press)
+      const m = sg.press === undefined ? null : /^tab:([0-9a-z]):(\w+)$/.exec(sg.press)
       const to = m === null ? undefined : PAGE_TAB[m[2]]
       if (m !== null && frame.pages.some(p => p.id === m[2]) && Button !== undefined) {
         // the strip owns the digit hotkey; the host draws `<digit>: <label>`, so the label is the page name alone. A page's own `[2]` action is a click target only.
-        const label = <Text key={'g' + j} {...drawSeg(sg)} wrap="truncate">{isStrip ? sg.text.replace(/^\d+\s+/, '') : sg.text}</Text>
+        const label = <Text key={'g' + j} {...drawSeg(sg)} wrap="truncate">{isStrip ? sg.text.replace(/^[0-9a-z]\s+/, '') : sg.text}</Text>
         const choose = () => (frame.onPage !== undefined ? frame.onPage(m[2] as PageId) : to === undefined ? undefined : onTab(to))
         paneRank.set(m[2] + ep, i * 1000 + j)
         nodes.push(isStrip ? <Button key={m[2] + ep} plain {...(typing ? {} : { hotkey: m[1] })} onPress={choose}>{label}</Button> : <Button key={'a:' + i + ':' + m[2] + ep} plain onPress={choose}>{label}</Button>)
@@ -369,7 +369,7 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   const entriesOf = (c: PageCtx) => stripRows(page, c).flat().filter(sg => sg.press !== undefined && !sg.press.endsWith(':pet'))
   const fullForm = entriesOf({ ...ctx, size: { ...ctx.size, cols: 1000 } })
   const tabItems = fullForm.flatMap(sg => {
-    const m = /^tab:(\d):(\w+)$/.exec(sg.press as string)
+    const m = /^tab:([0-9a-z]):(\w+)$/.exec(sg.press as string)
     return m === null ? [] : [{ key: m[1], id: m[2], text: sg.text }]
   })
   const fit = frameBottomFit(fullCols, frameHintText(page, ctx), frameHintShort(page, ctx), tabItems, page.id, frameHintMin(page, ctx))
@@ -398,7 +398,7 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   ]
   // The boxed fallback replaces the strip row (and its navHot buttons).
   // Keep card navigation registered on this bottom border too. s stays on the action row.
-  const letters = Button === undefined || typing || page.id !== 'decide' ? [] : (['a', 'b', 'c', 'e', 'm', 'j', 'k', 't'] as const).map(letter => (
+  const letters = Button === undefined || typing || page.id !== 'decide' ? [] : (['a', 'b', 'c', 'e', 'm', 'j', 'k'] as const).map(letter => (
     <Box key={'lk' + letter} width={0} height={0} overflow="hidden"><Button key={'letter:' + letter + ep} plain hotkey={letter} onPress={() => frame.onKey?.(keys[letter] ?? (letter === 'j' ? { kind: 'move', by: 1 } : letter === 'k' ? { kind: 'move', by: -1 } : { kind: 'none' }))}>{letter}</Button></Box>
   ))
   const expandKey = Button === undefined || typing ? [] : [

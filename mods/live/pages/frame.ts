@@ -30,7 +30,7 @@ export type PendingScroll = { list: ScrollModel; detail: ScrollModel; cursor: st
 
 export type { Row } from './rows'
 export interface PageCtx { pendingScroll?: PendingScroll; poolEta?: PoolEta | null; meter?: MeterPack | null; room?: readonly { seq: number; from: string; kind: string; text: string }[]; live: LiveSnapshot | null; console: ConsoleSnapshot | null; size: { cols: number; rows: number }; bodyColumns?: number; maxRows?: number; t: T; nowMs: number; shortBody?: boolean; steps?: readonly Step[]; pet?: unknown; lightBg?: boolean; v74?: V74Ctx; box?: true; decide?: { cursor?: number; picks?: Record<string, number>; notes?: Record<string, string>; textMode?: boolean; snap?: string; stale?: boolean; armed?: boolean; bgOpen?: boolean; style?: 'D' | 'C'; layoutMode?: DecideLayoutMode | null; compactExpanded?: boolean } } // box: drawn inside the v7.4 band frame (not the host Pane)
-export type PageId = 'now' | 'decide' | 'fleet' | 'quota' | 'dispatch' | 'review' | 'spend' | 'hygiene' | 'pet' | 'room' | 'forge' | 'help' | 'todo'
+export type PageId = 'now' | 'decide' | 'ask' | 'fleet' | 'quota' | 'dispatch' | 'review' | 'spend' | 'hygiene' | 'pet' | 'room' | 'forge' | 'help' | 'todo'
 // `framed` (optional, additive): true once the page is filled in; pane.tsx draws a framed page through frameRows and an unframed shell the old way, so S0 changes nothing on screen
 export interface Page { id: PageId; key: string; title: string; framed?: true; render(ctx: PageCtx): { body: Row[]; actions: Row[]; overflow?: true } }
 // a tab the frame's strip shows next to the pages (the old tabs that still draw the old way): `key` is its digit
@@ -101,7 +101,7 @@ export { STRIP_SPLIT_COLS } from './layout'
 const HOST_PREFIX = 1
 
 const V74_BORDER_KEY: Record<string, string> = {
-  now: 'v74.b.border.now', decide: 'v74.b.border.decide', dispatch: 'v74.b.border.dispatch', review: 'v74.b.border.review',
+  now: 'v74.b.border.now', decide: 'v74.b.border.decide', ask: 'v74.b.border.now', dispatch: 'v74.b.border.dispatch', review: 'v74.b.border.review',
   spend: 'v74.b.border.spend', hygiene: 'v74.b.border.hygiene', fleet: 'v74.b.border.fleet', todo: 'v74.b.border.todo',
   help: 'v74.b.border.help', pet: 'v74.b.border.pet', quota: 'v74.b.border.quota', forge: 'v74.b.border.default',
 }
@@ -109,7 +109,7 @@ const V74_BORDER_KEY: Record<string, string> = {
 // design-narrow: the short form of the hint keeps every key class (move, pick, send, Esc) and drops only the words and the ctrl+x tab clause
 const V74_SHORT_KEY: Record<string, string> = {
   decide: 'v74.b.short.decide', todo: 'v74.b.short.todo', pet: 'v74.b.short.pet',
-  now: 'v74.b.short.scroll', dispatch: 'v74.b.short.scroll', review: 'v74.b.short.scroll', spend: 'v74.b.short.scroll', hygiene: 'v74.b.short.scroll',
+  now: 'v74.b.short.scroll', ask: 'v74.b.short.scroll', dispatch: 'v74.b.short.scroll', review: 'v74.b.short.scroll', spend: 'v74.b.short.scroll', hygiene: 'v74.b.short.scroll',
   fleet: 'v74.b.short.scroll', help: 'v74.b.short.scroll', quota: 'v74.b.short.scroll', forge: 'v74.b.short.scroll',
 }
 // the keyboard state is words, not colour: `ctrl+x tab` until a key reached the pane, `keys in pane` after
@@ -217,8 +217,8 @@ export function frameRows(page: Page, ctx: PageCtx, opts: FrameOpts = {}): Row[]
   const S = foot.length
   if (H <= S) return foot.slice(-H).map(r => clip(r, ctx.size.cols))
   const avail = H - 1 - S
-  // the PM-asks band sits directly above the action rows; it is dropped when the surface is too short to keep a readable body (the 80x16 inline allocation)
-  const askRows: Row[] = avail >= ASK_BAND_MIN_AVAIL ? [...(opts.askRows ?? [])] : []
+  // PM 01MABY9RJK: 我問 is a bottom tab, not a hanging band above the actions. opts.askRows is ignored.
+  const askRows: Row[] = []
   const droppedDecideAct = first.actions.some(x => x.some(s => s.press === 'tab:2:decide'))
   const layout = (r: { body: Row[]; actions: Row[] }, short = false) => {
     const read = page.id === 'decide' || page.id === 'todo' || page.id === 'help'

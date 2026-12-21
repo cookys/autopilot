@@ -17,7 +17,7 @@ test('v74-b: strip order is 1–9 then 0 pet (negative: no quota tab)', () => {
   const ctx = { live: null, console: null, size: { cols: 209, rows: 24 }, t, nowMs: 0 }
   const strip = stripRows(page, ctx, { pages: PAGES })
   const text = strip.map(r => r.map(s => s.text).join('')).join(' ')
-  expect(text).toMatch(/1 現況.*9 說明.*0/)
+  expect(text).toMatch(/1 現況.*t 我問.*9 說明.*0/)
   expect(text).not.toMatch(/額度/)
 })
 
@@ -45,7 +45,8 @@ test('v74-b: help page draws S10 sections', () => {
   const ctx = { live: null, console: null, size: { cols: 120, rows: 40 }, t, nowMs: 0 }
   const body = helpPage.render(ctx).body.map(r => r.map(s => s.text).join('')).join('\n')
   expect(body).toContain('狀態')
-  expect(body).toContain('1 到 9 只管切頁')
+  expect(body).toContain('1 到 9 與 t 只管切頁')
+  expect(body).toContain('t 我問')
 })
 
 test('v74-b: feeds parse inline json (not used at page render time)', () => {

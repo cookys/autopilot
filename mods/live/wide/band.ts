@@ -24,6 +24,9 @@ export type WideSeg = { text: string; role: WideRole }
 export type WideBand = { rows: string[]; roles: WideSpan[][]; segs: WideSeg[][]; overflow: { list: WideListRow[]; reply: string[] } } // segs: each row cut into same-role pieces, for the drawing
 
 export const WIDE_TABS = ['現況', '待決', '派工', '審查', '花費', '殘留', '艦隊', '待辦', '說明'] // the nine pages, keys 1..9 (P3 moves the words into the locale tables)
+export const WIDE_BAND_TABS = [...WIDE_TABS, '我問'] // PM 01MABY9RJK: 我問 is a bottom tab (key t), not a hanging band
+export const wideTabKey = (i: number): string => (i < 9 ? String(i + 1) : 't')
+export const wideTabLabel = (i: number, name: string): string => wideTabKey(i) + ' ' + name
 export const WIDE_TAB_HINT = 'Tab 換頁'
 const STUCK_WORD = '卡住' // never drawn in the band (operator R7): a stalled line is the `⋯` mark
 const ELLIPSIS = '…'
@@ -103,7 +106,7 @@ export function wideBand(m: WideModel): WideBand {
     segs.push(segs0)
   }
   const last = BAND_COLS - 1 // 114
-  const left = clipTo(`${m.page} ${m.tabs[m.page - 1] ?? ''} · 清單`, BAND_LIST_COLS - 6)
+  const left = clipTo(`${wideTabKey(m.page - 1)} ${m.tabs[m.page - 1] ?? ''} · 清單`, BAND_LIST_COLS - 6)
   const leftTitle = ` ${left} `
   const rightRoom = last - 5 - (BAND_LIST_COLS + 2) - 2 // between the title start (col 38) and the fold button's left edge
   const rightTitle = ` ${clipTo(m.stepTitle, rightRoom)} `
@@ -131,7 +134,7 @@ export function wideBand(m: WideModel): WideBand {
   const tabSegs: Seg[] = [[F.v + ' ', 'frame']]
   let used = 0
   m.tabs.forEach((name, i) => {
-    const t = `${i + 1} ${name}`
+    const t = wideTabLabel(i, name)
     const sep = i === 0 ? '' : '  '
     tabSegs.push([sep, 'text'], [t, i + 1 === m.page ? 'current' : 'text'])
     used += w(sep) + w(t)

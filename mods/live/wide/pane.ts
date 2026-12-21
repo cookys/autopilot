@@ -111,19 +111,26 @@ export function widePane(m: PaneModel): WidePane {
     }
     push([[F.v + ' ', 'frame'], ...cut, [' '.repeat(PANE_INNER - used) + ' ' + F.v, 'frame']])
   }
-  const title = ` ${m.page} ${m.tabs[m.page - 1] ?? ''} · 詳情 `
+  const titleKey = m.page <= 9 ? String(m.page) : 't'
+  const title = ` ${titleKey} ${m.tabs[m.page - 1] ?? ''} · 詳情 `
   push([[F.tl + F.h, 'frame'], [title, 'text'], [fill(PANE_BODY_COLS - 3 - w(title)) + F.tr, 'frame']])
   const upper = paneUpper(m)
   for (let y = 0; y < PANE_OTHERS_ROW - 1; y++) inner(upper[y] ?? [])
   inner([['其他頁', 'dim']])
   let y = PANE_OTHERS_ROW + 1
+  let drawn = 0
+  const othersMax = 8 // rows 33-40 stay fixed (PANE_ROWS 42)
   m.tabs.forEach((name, i) => {
     const k = i + 1
     if (k === m.page) return
-    inner([[`${k} ${name}`, 'key'], ['  ' + (m.summaries[i] ?? PANE_NO_DATA), 'dim']])
+    if (drawn >= othersMax) return
+    const key = k <= 9 ? String(k) : 't'
+    inner([[`${key} ${name}`, 'key'], ['  ' + (m.summaries[i] ?? PANE_NO_DATA), 'dim']])
     clicks.push({ row: y, page: k })
     y++
+    drawn++
   })
+  while (drawn < othersMax) { inner([]); drawn++; y++ }
   const foot = ` ${PANE_KEY_HINT} `
   push([[F.bl + F.h, 'frame'], [foot, 'text'], [fill(PANE_BODY_COLS - 3 - w(foot)) + F.br, 'frame']])
   if (rows.length !== PANE_ROWS) throw new Error('wide pane: ' + rows.length + ' rows')

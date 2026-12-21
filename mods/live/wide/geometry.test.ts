@@ -27,15 +27,15 @@ const st = (page: string, wide: boolean) => ({ page, paneFocus: true, focusedBut
 test('P1 keys: in the wide band Tab cycles the pages 1 -> 9 -> 1', () => {
   let page = 'now'
   const seen: string[] = []
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < V74_PAGES.length; i++) {
     const act = routeKey('Tab', st(page, true))
     expect(act.kind).toBe('page')
     page = (act as { to: string }).to
     seen.push(page)
   }
-  expect(seen.slice(0, 9)).toEqual([...V74_PAGES.slice(1), 'now'])
-  expect(seen[9]).toBe('decide')
-  expect((routeKey('Tab', st('help', true)) as { to: string }).to).toBe('now')
+  expect(seen).toEqual([...V74_PAGES.slice(1), 'now'])
+  expect((routeKey('Tab', st('help', true)) as { to: string }).to).toBe('ask')
+  expect((routeKey('Tab', st('ask', true)) as { to: string }).to).toBe('now')
 })
 
 test('P1 keys: outside the wide band Tab changes nothing', () => {

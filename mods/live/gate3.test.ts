@@ -189,14 +189,14 @@ test('gate3 item 3: at 40, 49, 60, 65 and 66 columns every entry (1-8, 9, 0) is 
         if (cols < 66) {
           const r1Keys = drawnStrip[0].filter(s => s.press !== undefined).map(s => s.text.split(' ')[0])
           const r2Keys = drawnStrip[1].filter(s => s.press !== undefined).map(s => s.text.split(' ')[0])
-          expect(r1Keys).toEqual(['1', '2', '3', '4', '5', '6'])
-          expect(r2Keys).toEqual(['7', '8', '9', '0'])
+          expect(r1Keys).toEqual(['1', '2', 't', '3', '4', '5'])
+          expect(r2Keys).toEqual(['6', '7', '8', '9', '0'])
         } else {
           const keys = drawnStrip[0].filter(s => s.press !== undefined).map(s => s.text.split(' ')[0])
-          expect(keys).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'])
+          expect(keys).toEqual(['1', '2', 't', '3', '4', '5', '6', '7', '8', '9', '0'])
         }
         for (const r of drawnStrip) {
-          for (const s of r.filter(x => x.press !== undefined)) expect(s.text, 'non-empty tab label').toMatch(/^[0-9] \S/)
+          for (const s of r.filter(x => x.press !== undefined)) expect(s.text, 'non-empty tab label').toMatch(/^[0-9a-z] \S/)
         }
       }
       // Verify through Pane component: every Button has a non-empty label and each drawn row fits cols with "<key>: "
@@ -209,10 +209,11 @@ test('gate3 item 3: at 40, 49, 60, 65 and 66 columns every entry (1-8, 9, 0) is 
   }
   // At 65 cols (zh-TW), 2-row strip keeps full labels because both rows fit; at 40 cols row 1 shortens to first character
   const s65 = stripRows(nowPage, ctxOf(65, 24, c) as never, { pages: PAGES }).map(text)
-  expect(s65[0]).toContain('1 現況')
-  expect(s65[1]).toContain('7 艦隊')
+  expect(s65[0]).toContain('1 現')
+  expect(s65[0]).toContain('t 我')
+  expect(s65[1]).toContain('7 艦')
   const s40 = stripRows(nowPage, ctxOf(40, 24, c) as never, { pages: PAGES }).map(text)
-  expect(s40[0]).toBe('1 現 2 待 3 派 4 審 5 花 6 殘')
+  expect(s40[0]).toBe('1 現 2 待 t 我 3 派 4 審 5 花')
 })
 
 test('gate3 item 4: BandBar with pane closed in console mode draws new page names 1-8 as Buttons without digit hotkeys and no old console tab names', () => {

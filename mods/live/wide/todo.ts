@@ -10,6 +10,7 @@ import { wrapText } from './wrap'
 
 export type WideTodoInput = {
   todo: TodoCard[] | null
+  awaiting?: { id: string; title: string | null; question: string; operator_steps: string[] }[] | null
   cursor: number
   picks: Record<string, number>
   notes: Record<string, string>
@@ -36,13 +37,40 @@ const FOLDED = GLYPHS.structure.folded
 export function wideTodo(inp: WideTodoInput): WidePageOut {
   const { todo, cursor, picks, notes, stale } = inp
   const extra = { pin: inp.warnings ?? [], ctx: inp.detail ?? [] }
+  const awaiting = (inp.awaiting ?? []).filter(c => c.operator_steps.length > 0)
+  const awaitLines = awaiting.flatMap(c => {
+    const title = (c.title ?? '').trim() !== '' ? (c.title as string) : c.question
+    return [title, ...c.operator_steps.map((s, i) => `  ${i + 1}. ${s}`)]
+  })
   if (todo === null) {
+    if (awaitLines.length > 0) {
+      return {
+        stepTitle: inp.label ?? '等你動手',
+        list: ['待辦', ...awaitLines.map(l => '  ' + l)],
+        reply: awaitLines,
+        hints: 'Esc 關閉',
+        summary: awaiting.length + ' 張',
+        hist: null,
+        ...extra,
+      }
+    }
     return {
       stepTitle: inp.label ?? '缺源（還沒接線）',
       list: ['待辦', '  待辦還沒接線'],
       reply: inp.missingNote ?? ['待辦的資料還沒接上，這頁目前一定是空的。'],
       hints: 'Esc 關閉',
       summary: null,
+      hist: null,
+      ...extra,
+    }
+  }
+  if (todo.length === 0 && awaitLines.length > 0) {
+    return {
+      stepTitle: inp.label ?? '等你動手',
+      list: ['待辦', ...awaitLines.map(l => '  ' + l)],
+      reply: awaitLines,
+      hints: 'Esc 關閉',
+      summary: awaiting.length + ' 張',
       hist: null,
       ...extra,
     }
@@ -65,6 +93,7 @@ export function wideTodo(inp: WideTodoInput): WidePageOut {
   const list = [
     `待辦 ${n} 張${inp.staleNote ?? ''}`,
     ...todo.map((c, i) => `${i === idx ? FOLDED : ' '} ${dueText(c.dueMs) ?? '--'} ${c.title}`),
+    ...(awaitLines.length > 0 ? ['等你動手', ...awaitLines.map(l => '  ' + l)] : []),
   ]
 
   const picked = picks[cur.id]

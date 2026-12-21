@@ -15,10 +15,11 @@ test('P2 wide keys: e toggles the context on every page but 待決, in W only', 
 })
 
 test('P2 wide keys: digits 1-9 jump to the page with the pane focused; the current page stays put', () => {
-  V74_PAGES.forEach((to, i) => {
+  V74_PAGES.filter(p => p !== 'ask').forEach((to, i) => {
     const act = routeKey(String(i + 1), st({ page: 'now', wide: true }))
     expect(act).toEqual(to === 'now' ? { kind: 'none' } : { kind: 'page', to })
   })
+  expect(routeKey('t', st({ page: 'now', wide: true }))).toEqual({ kind: 'page', to: 'ask' })
 })
 
 test('P2 wide keys: with the prompt holding the keyboard every key is passed back; a note being typed keeps e as text', () => {

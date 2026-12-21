@@ -192,11 +192,8 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
       return text === null ? same({}) : { nav: { ...nav, cursor }, effect: { kind: 'fill', text } }
     }
     case 'decide_tab': {
-      // Fleet 01M9X56WY2 (review F1): the 待決/我問 tab switch honours the same isMergedLayout judgment the screen and the key
-      // handlers use — the tab is switchable while the merged column is drawn (>= 160 cols). The tab is a view state (survives a reload); the 我問 cursor/expand live with the ask pane. When the merged column
-      // is gone the stale tab is left in place (never cleared) and simply ignored by the key handlers.
-      if (!isMergedLayout(ctx.size.cols ?? 0, ctx.v74?.awaiting, nav.asks ?? [], nowMs)) return same({})
-      return same({ tab: (nav.tab ?? 'card') === 'card' ? 'ask' : 'card' })
+      // PM 01MABY9RJK: t no longer switches an inner 待決/我問 layer.
+      return same({})
     }
     default: return same({})
   }
@@ -258,8 +255,8 @@ export function frameBodyRoom(ctx: PageCtx, actions: number): number {
 // A card with no operator step has nothing to do: it is not drawn and not counted.
 const withSteps = (a: DurableAwaiting[] | null | undefined): DurableAwaiting[] | null | undefined => a?.filter(c => c.operator_steps.length > 0)
 // The tab column is available at wide widths even when both feeds are empty.
-export function isMergedLayout(cols: number, _awaiting: DurableAwaiting[] | null | undefined, _asks: AskRow[], _nowMs: number): boolean {
-  return cols >= DECIDE_THREE_MIN_COLS
+export function isMergedLayout(_cols: number, _awaiting: DurableAwaiting[] | null | undefined, _asks: AskRow[], _nowMs: number): boolean {
+  return false // PM 01MABY9RJK: 我問 is a bottom tab; the inner merged column is gone
 }
 export function awaitingBlockRows(awaitingAll: DurableAwaiting[] | null | undefined, ctx: PageCtx, cap: number): Row[] {
   const awaiting = withSteps(awaitingAll)
@@ -1107,20 +1104,7 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     return content.slice(0, contentRoom)
   }
 
-  if (single) {
-    const singleThree = merged === true && cols >= DECIDE_THREE_MIN_COLS
-    if (singleThree) {
-      // one card at >= 160 cols (Fleet 01M9X56WY2): no list column for a lone card; the merged 待決/我問 column takes the full
-      // width — a tab row (待決 = the card detail + 等你動手, 我問 = the ask list) above the active tab's content.
-      const colW = cols
-      const midRoom = Math.max(1, room - 2)
-      const tab = nav.tab ?? 'card'
-      const { aw, ask } = mergedColumnOf(ctx, v, nav, colW, Math.max(1, midRoom - 1), tailBlk.length > 0 ? tailBlk : undefined)
-      const headRow: Row = truncateSegs([dimSeg(`${ctx.t('v74.d.card_single')} · ${statusText}${recText}${ageSuffix}`)], colW)
-      const sepRow: Row = [dimSeg(GLYPHS.structure.rule.repeat(colW))]
-      const body: Row[] = [...topBanners, headRow, sepRow, buildTabRow(ctx, tab, colW), ...mergedTabContent(tab, colW, Math.max(1, midRoom - 1), aw, ask)]
-      return { body, actions }
-    }
+    if (single) {
     const headRow: Row = truncateSegs([dimSeg(`${ctx.t('v74.d.card_single')} · ${statusText}${recText}${ageSuffix}`)], cols)
     const sepRow: Row = [dimSeg(GLYPHS.structure.rule.repeat(cols))]
     const midRoom = Math.max(1, room - 2)
@@ -1133,9 +1117,8 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     const hasRec = x.options.some(o => o.recommended)
     return Math.max(m, displayWidth('  00 ' + x.title) + 2 + (hasRec ? 2 : 0))
   }, 0)
-  // PM 01M8KBE3 (2026-11-29) / Fleet 01M9X56WY2 (2026-12-15): >= 160 cols and the merged layout -> two columns (left 40 cards |
-  // the merged 待決/我問 tab column that takes everything the left column leaves); below 160 the dual layout stays as before.
-  const three = merged === true && cols >= DECIDE_THREE_MIN_COLS
+  // >= 160 cols: two columns (left 40 cards | the focused card detail). Inner 待決/我問 tabs are gone.
+  const three = cols >= DECIDE_THREE_MIN_COLS
   const { leftW, rightW } = three
     ? { leftW: DECIDE_THREE_LEFT_W, rightW: cols - DECIDE_THREE_LEFT_W - DECIDE_COL_SEP_W }
     : decideColumnWidths(cols, listWant)
@@ -1209,26 +1192,8 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   }
   while (leftShown.length < midRoom) leftShown.push(padRowTo([seg('')], leftW))
 
-  if (three) {
-    // Fleet 01M9X56WY2: two columns — left 40 card list | the merged column (rightW, all remaining). The merged column's head
-    // is the focused card's status; below the rule a tab row (待決/我問, the active one bold) leads the active tab's content
-    // (待決 = the card detail + 等你動手, 我問 = the ask list). Below 160 columns the dual layout stays.
-    const colW = rightW
-    const tab = nav.tab ?? 'card'
-    const contentRoom = Math.max(1, midRoom - 1)
-    const { aw, ask } = mergedColumnOf(ctx, v, nav, colW, contentRoom, tailBlk.length > 0 ? tailBlk : undefined)
-    const mergedCol: Row[] = [buildTabRow(ctx, tab, colW), ...mergedTabContent(tab, colW, contentRoom, aw, ask)]
-    const sep: Row = [dimSeg(' ' + GLYPHS.structure.bandSep + ' ')]
-    const body2: Row[] = [...topBanners, headRow, sepRow]
-    for (let i = 0; i < midRoom; i++) {
-      body2.push([...leftShown[i], ...sep, ...mergedCol[i]])
-    }
-    return { body: body2, actions }
-  }
   const detailRows = buildDetail(rightW)
-  const rightTail = tailBlk.slice(0, Math.max(0, midRoom - 1)).map(r => padRowTo(r, rightW))
-  const detailRoom = Math.max(1, midRoom - rightTail.length)
-  const rightShown = [...scrollDetail(detailRows, rightW, detailRoom), ...rightTail]
+  const rightShown = scrollDetail(detailRows, rightW, midRoom)
 
   const body: Row[] = [...topBanners, headRow, sepRow]
   for (let i = 0; i < midRoom; i++) {
@@ -1281,7 +1246,7 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
     const noSrcActions: Row[] = ctx.box === true ? [] : [[seg(t('shell.on_band'))]]
     return { body: [...staleBanners, ...noSrcBody], actions: noSrcActions }
   }
-  if (cards.length === 0) return { body: [...staleBanners, [seg(GLYPHS.state.pending + ' '), dimSeg(t('v74.d.empty'))], ...awaitingBlockRows(v.awaiting, ctx, Math.max(awaitingBodyCap(ctx), ctx.size.rows - 4 - frameActionRows(ctx.size.rows)))], actions: [] }
+  if (cards.length === 0) return { body: [...staleBanners, [seg(GLYPHS.state.pending + ' '), dimSeg(t('v74.d.empty'))]], actions: [] }
   const dn = ctx.decide
   const nav: DecideNav = { ...NO_NAV, ...(dn ?? {}), cursor: dn?.cursor ?? v.nav.cursor, picks: dn?.picks ?? v.nav.picks, notes: dn?.notes ?? v.nav.notes, textMode: dn?.textMode ?? v.nav.noteMode }
   const cursor = Math.max(0, Math.min(cards.length - 1, nav.cursor))
@@ -1295,62 +1260,20 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
     const resultRow: Row[] = m === undefined || m === null ? [] : [[dimSeg(GLYPHS.state.done + ' ' + t('v74.d.result', { n: m.n, left: m.left }))] as Row]
     // B120: one press sends (hold + u). The s/y preview list is gone.
     const sendRows: Row[] = [[seg(sendText, { press: 'submit', color: PALETTE.action })]]
-    // 等你動手 + 我問: the bottom of the body, directly above the action rows; the card box above gives way so the frame never cuts it
-    const room = frameBodyRoom(ctx, sendRows.length + resultRow.length)
-    const aw = awaitingBlockRows(v.awaiting, ctx, awaitingBodyCap(ctx, v.awaiting, room))
-    const asks = nav.asks ?? []
-    const askBlk: Row[] = asks.length > 0
-      ? askBlockRows(asks, Math.min(40, cols), aw.length > 0, nav.askCursor ?? 0, nav.askExpanded ?? false, { loc: ctx.t, nowMs: ctx.nowMs }).map(r => [seg(r)])
-      : []
-    const tailBlk = [...aw, ...askBlk]
-    const bodyCols = ctx.bodyColumns ?? ctx.size.cols
-    const effMaxRows = ctx.maxRows ?? ctx.size.rows
-    const wideBox = effMaxRows >= DECIDE_COMPACT_MAX_ROWS && decideLayoutMode(bodyCols, nav.layoutMode ?? null) !== 'single' && (nav.style ?? 'D') !== 'C'
-    const isDualBox = cards.length > 1 && wideBox
-    // PM 01M8KBE3 (2026-11-29) / Fleet 01M9X56WY2 (2026-12-15): >= 160 cols puts 等你動手 and 我問 in a merged 待決/我問 tab column
-    // (left 40 list · the rest the tab column); narrower layouts keep the blocks under the card. A LONE pending card keeps the merged column too (PM 01M8N4VP).
-    const merged = wideBox && isMergedLayout(cols, v.awaiting, asks, ctx.nowMs ?? Date.now())
-    // PM ruling 01M89BCVGB: the focused card's options are never left to a scroll. When the block hides one, it folds to its heading row.
-    const drawn = (blk: Row[], awMerged: Row[] | null): { body: Row[]; actions: Row[] } => {
-      if (merged) return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners, awMerged ?? [], merged)
-      if (isDualBox && askBlk.length > 0) return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners, blk)
-      const boxed = renderBoxV74(shrunk(ctx, blk.length), cards, nav, cursor, [...sendRows, ...resultRow], staleBanners)
-      return { body: blk.length === 0 ? boxed.body : [...frameWrap(boxed.body, ctx).slice(0, Math.max(0, room - blk.length)), ...blk], actions: boxed.actions }
-    }
-    const whole = drawn(tailBlk, null)
-    // The operator's own step is the card that waits on a person at a machine: when the block holds the first awaiting card with every step,
-    // it is kept and the card box above gives way to its compact list (Enter expands the focused card); the fold is for a block that cannot hold one whole card.
-    // Fleet 01M9X56WY2 (review F2): in the merged column the 等你動手 block and the card detail SHARE the column, so that keep-whole rule
-    // is not applied here (it would hide the options); the optionsShown comparison below decides fold vs whole. The box-block guards
-    // (`aw` rows) are the non-merged layout's and are skipped where the merged column is drawn.
-    const first = withSteps(v.awaiting)?.[0]
-    if (!merged && (aw.length <= 1 || (first !== undefined && aw.length >= 1 + awaitingCardRows(first, ctx).length))) return whole
-    const folded = drawn([...aw.slice(0, 1), ...askBlk], aw.slice(0, 1))
-    return optionsShown(folded.body, cards[cursor]) > optionsShown(whole.body, cards[cursor]) ? folded : whole
+    return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners)
   }
   const head = ruleTo(GLYPHS.structure.open + ' ' + t('v74.d.head', { n: cards.length, k: cursor + 1 }), cols)
-  // 等你動手: at the bottom of the body, directly above the action rows (awaitingBodyCap)
-  const aw = awaitingBlockRows(v.awaiting, ctx, awaitingBodyCap(ctx, v.awaiting, frameBodyRoom(ctx, actions.length)))
   if (ctx.pendingScroll !== undefined) {
-    const room = Math.max(1, ctx.size.rows - 1 - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - actions.length - staleBanners.length - aw.length)
-    return { body: [...staleBanners, ...pendingBody(ctx, cards, nav, cursor, room), ...aw], actions }
+    const room = Math.max(1, ctx.size.rows - 1 - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - actions.length - staleBanners.length)
+    return { body: [...staleBanners, ...pendingBody(ctx, cards, nav, cursor, room)], actions }
   }
   const blocks = cards.map((c, i) => [...v74Card(c, i, i === cursor, nav, ctx, nav.picks, nav.notes), [seg('')]])
   // a short allocation: leading cards go first so the selected one stays on screen (the frame cuts the tail)
-  const room = Math.max(1, ctx.size.rows - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - actions.length - aw.length)
+  const room = Math.max(1, ctx.size.rows - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - actions.length)
   let first = 0
   const total = (): number => 1 + staleBanners.length + blocks.slice(first).reduce((n, b) => n + b.length, 0)
   while (total() > room && first < cursor) first++
-  const listed = [head, ...staleBanners, ...blocks.slice(first).flat()]
-  const asks = nav.asks ?? []
-  const askBlk: Row[] = asks.length > 0
-    ? askBlockRows(asks, Math.min(40, cols), aw.length > 0, nav.askCursor ?? 0, nav.askExpanded ?? false, { loc: ctx.t, nowMs: ctx.nowMs }).map(r => [seg(r)])
-    : []
-  const tailBlk = [...aw, ...askBlk]
-  if (tailBlk.length === 0) return { body: listed, actions }
-  // the frame cuts an overlong body at its tail, so with the 等你動手 / 我問 block under the list the list is wrapped here the way the
-  // frame wraps a reading page (min(80, cols), hanging indent) and cut to its room: the block is never the part that is dropped
-  return { body: [...frameWrap(listed, ctx).slice(0, Math.max(0, frameBodyRoom(ctx, actions.length) - tailBlk.length)), ...tailBlk], actions }
+  return { body: [head, ...staleBanners, ...blocks.slice(first).flat()], actions }
 }
 
 export const decidePage: Page = { id: 'decide', key: '2', title: '待決', framed: true, render }

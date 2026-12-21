@@ -48,15 +48,19 @@
 // gate's verdict on the landing.
 //
 // Review-receipt head pin (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A): the merge takes the
-// SHA the review receipt names, never the branch tip. The review JSON must carry a
-// head_sha of 40 or 64 lowercase hex (the dispatch-review result's own echo; case-folded
-// here): the merge runs at that exact commit and the branch ref must STILL point at it —
-// a tip that moved past the reviewed head (review A, merge B) is status
-// review_head_moved (exit 1) with the reason, before any merge git write. Round 2 (fail
-// closed): a receipt WITHOUT a usable head_sha (absent, blank, uppercase, short) is
-// refused the same way — status review_head_moved, exit 1, before any merge write. There
-// is no branch-name fallback: merging an unreviewed branch name would let review A land
-// at tip B.
+// SHA the review receipt names, never an unreviewed branch name. The review JSON must
+// carry a head_sha of 40 or 64 lowercase hex (the dispatch-review result's own echo;
+// case-folded here). The branch tip may move past that sha only when the content tree
+// is unchanged: same paths, blob ids, and normalized modes (100755 compares as
+// 100644; symlink 120000, gitlink 160000, and every other mode stay distinct). A
+// chmod-only or commit-message-only follow-up is not review_head_moved; a blob
+// difference or a type-changing mode (regular file ↔ symlink) still is (review A,
+// merge B) — status review_head_moved (exit 1), before any merge git write. When
+// the content tree matches, the merge takes the current tip so a chmod on the
+// branch is included. Round 2 (fail closed): a receipt WITHOUT a usable
+// head_sha (absent, blank, uppercase, short) is refused the same way — status
+// review_head_moved, exit 1, before any merge write. There is no branch-name
+// fallback: merging an unreviewed branch name would let review A land at tip B.
 //
 // Exit: 0 only for status landed or merged_not_pushed. Usage errors exit 2. Every other
 // failure exits 1. Never force-pushes and never passes --no-verify.
@@ -64,6 +68,13 @@
 // Status: landed | merged_not_pushed | dirty_worktree | review_not_ship | conflict
 //   | new_red | check_failed | base_moved | push_failed | fetch_failed | checkout_failed
 //   | merge_failed | commit_failed | not_a_repo | usage | verify_not_green | review_head_moved
+// After the merge commit, landing checks that fail for a mechanical reason are
+// auto-fixed in one independent commit, then the same checks re-run: still red
+// blocks as check_failed. Mechanical fixes: chmod +x on tracked
+// hooks/tests/*.test.sh; rebuild platforms/codex/plugin via
+// scripts/sync-codex-plugin-skills.sh when that script exists; config-keys
+// registration only when scripts/sync-manifest.json already names a generator
+// for check-config-docs. The auto-fix commit contains only those paths.
 // conflict adds conflicted (paths). push_failed adds stderr_tail. new_red lists the names.
 // A live suites run that exits 0 with red entries adds base_red: those entries were re-run
 // at the base (pre-merge develop) by --attribute and were red there too — preexisting, so
@@ -477,6 +488,153 @@ function attributionGroups(stdout) {
   return seen === 3 ? groups : null;
 }
 
+// 100755 is the executable regular-file bit; it compares equal to 100644 so a
+// chmod-only follow-up still matches. 120000 (symlink), 160000 (gitlink), and
+// any other mode stay as-is: replacing a file with a same-blob symlink is a
+// content change, not a chmod.
+function normalizeTreeMode(mode) {
+  return mode === '100755' ? '100644' : mode;
+}
+
+// Content tree: every recursive ls-tree row with the normalized mode kept, so a
+// chmod-only or trailer-only follow-up compares equal while any blob, path, or
+// type-changing mode does not. Returns null when ls-tree fails (fail closed at
+// the caller).
+function contentTreeFingerprint(git, sha) {
+  const listed = git(['ls-tree', '-r', '-z', sha]);
+  if (listed.status !== 0) return null;
+  const rows = [];
+  for (const rec of String(listed.stdout || '').split('\0')) {
+    if (!rec) continue;
+    const tab = rec.indexOf('\t');
+    if (tab < 0) continue;
+    const meta = rec.slice(0, tab).trim().split(/\s+/);
+    if (meta.length < 3) continue;
+    rows.push(`${normalizeTreeMode(meta[0])} ${meta[1]} ${meta[2]}\t${rec.slice(tab + 1)}`);
+  }
+  rows.sort();
+  return rows.join('\n');
+}
+
+function contentTreesEqual(git, a, b) {
+  const left = contentTreeFingerprint(git, a);
+  const right = contentTreeFingerprint(git, b);
+  return left !== null && right !== null && left === right;
+}
+
+function runChecks(opts, run) {
+  const checks = {};
+  for (const cmd of opts.checks) {
+    const result = run(cmd.argv);
+    checks[cmd.key] = result.status;
+    if (result.status !== 0) return { ok: false, checks };
+  }
+  return { ok: true, checks };
+}
+
+function porcelainPaths(git) {
+  const status = git(['status', '--porcelain']);
+  if (status.status !== 0) return null;
+  const paths = [];
+  for (const line of status.stdout.split('\n')) {
+    if (!line) continue;
+    let filePath = line.slice(3);
+    const arrow = filePath.indexOf(' -> ');
+    if (arrow >= 0) filePath = filePath.slice(arrow + 4);
+    if (filePath) paths.push(filePath);
+  }
+  return paths;
+}
+
+function isMechanicalPath(filePath) {
+  return filePath === 'scripts/lib/config-keys.json'
+    || filePath === 'platforms/codex/plugin'
+    || filePath.startsWith('platforms/codex/plugin/')
+    || /^hooks\/tests\/[^/]+\.test\.sh$/.test(filePath);
+}
+
+function configDocsGenerator() {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join('scripts', 'sync-manifest.json'), 'utf8'));
+    const ritual = Array.isArray(manifest.rituals)
+      ? manifest.rituals.find((row) => row && row.id === 'check-config-docs')
+      : null;
+    return ritual && typeof ritual.generator === 'string' && ritual.generator.trim()
+      ? ritual.generator.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+// Apply the three mechanical land fixes in the current work tree and, when
+// anything mechanical changed, record them as one independent commit so the
+// merge commit stays the reviewed content. Returns {changed, error?}.
+// Paths outside the mechanical set are restored from HEAD.
+function applyMechanicalFixes(git, run, logPath, fleetTask) {
+  const ls = git(['ls-files', '-s', '-z', '--', 'hooks/tests/*.test.sh']);
+  if (ls.status === 0) {
+    for (const rec of String(ls.stdout || '').split('\0')) {
+      if (!rec) continue;
+      const tab = rec.indexOf('\t');
+      if (tab < 0) continue;
+      const mode = rec.slice(0, tab).trim().split(/\s+/)[0];
+      const filePath = rec.slice(tab + 1);
+      if (mode === '100755') continue;
+      git(['update-index', '--chmod=+x', '--', filePath]);
+      try { fs.chmodSync(filePath, 0o755); } catch { /* missing work tree file */ }
+    }
+  }
+
+  const syncCodex = path.join('scripts', 'sync-codex-plugin-skills.sh');
+  if (fs.existsSync(syncCodex)) {
+    run(['bash', syncCodex]);
+    git(['add', '-A', '--', 'platforms/codex/plugin']);
+  }
+
+  const generator = configDocsGenerator();
+  if (generator) {
+    run(['bash', '-c', generator]);
+    git(['add', '--', 'scripts/lib/config-keys.json']);
+  }
+
+  const dirty = porcelainPaths(git);
+  if (!dirty) return { changed: false, error: 'git status failed after mechanical auto-fix' };
+  for (const filePath of dirty) {
+    if (isMechanicalPath(filePath)) continue;
+    git(['checkout', 'HEAD', '--', filePath]);
+    git(['clean', '-f', '--', filePath]);
+  }
+
+  git(['add', '-u', '--', 'hooks/tests']);
+  const staged = git(['diff', '--cached', '--name-only']);
+  if (staged.status !== 0) return { changed: false, error: tail(staged.stderr || staged.stdout) };
+  const names = staged.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+  if (names.length === 0) return { changed: false };
+  if (names.some((name) => !isMechanicalPath(name))) {
+    git(['reset', '-q', 'HEAD']);
+    return { changed: false, error: 'mechanical auto-fix staged a non-mechanical path' };
+  }
+
+  const message = `land-branch: mechanical auto-fix\n\nFleet-Task: ${fleetTask}\n`;
+  const committed = git(['commit', '-m', message]);
+  if (committed.status !== 0) {
+    return { changed: false, error: tail(committed.stderr || committed.stdout) || 'mechanical auto-fix commit failed' };
+  }
+  fs.appendFileSync(logPath, `mechanical auto-fix commit ${headSha(git) || ''} paths=${names.join(',')}\n`);
+  return { changed: true };
+}
+
+function checksWithAutofix(opts, git, run, logPath) {
+  let outcome = runChecks(opts, run);
+  if (outcome.ok) return outcome;
+  const fixed = applyMechanicalFixes(git, run, logPath, opts.fleetTask);
+  if (fixed.error) return { ok: false, checks: outcome.checks, commitError: fixed.error };
+  if (!fixed.changed) return outcome;
+  outcome = runChecks(opts, run);
+  return outcome;
+}
+
 function conflictPaths(git) {
   const names = new Set();
   const diff = git(['diff', '--name-only', '--diff-filter=U']);
@@ -807,12 +965,16 @@ function main() {
   if (detached.status !== 0) finish({ status: 'checkout_failed', detail: tail(detached.stderr || detached.stdout) }, 1);
 
   // Review-receipt head pin (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A, round 2 fail closed):
-  // the merge takes the reviewed SHA itself, and the branch ref must still sit on it.
-  // A receipt WITHOUT a usable head_sha (absent, blank, not 40/64 lowercase hex — the
-  // echo is case-folded here) is refused with review_head_moved BEFORE any merge write:
-  // there is no branch-name / verifiedTip fallback, because merging an unreviewed branch
-  // name would let review A land at tip B. A receipt head_sha that no longer matches the
-  // tip means the branch moved after the review (review A, merge B) — same refusal.
+  // the merge takes the reviewed content, and the branch ref must still carry that
+  // content tree. A receipt WITHOUT a usable head_sha (absent, blank, not 40/64
+  // lowercase hex — the echo is case-folded here) is refused with review_head_moved
+  // BEFORE any merge write: there is no branch-name / verifiedTip fallback, because
+  // merging an unreviewed branch name would let review A land at tip B. A receipt
+  // head_sha whose content tree differs from the tip means the branch moved after
+  // the review (review A, merge B) — same refusal. Chmod-only (100644↔100755) or
+  // message-only follow-ups keep the same content tree and are allowed; the merge
+  // then takes the tip so those mode bits land. A same-blob symlink swap is a
+  // content change and is refused.
   const receiptHeadRaw = typeof opts.review.head_sha === 'string' ? opts.review.head_sha.trim() : '';
   const receiptHead = receiptHeadRaw.toLowerCase();
   if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(receiptHead)) {
@@ -832,22 +994,28 @@ function main() {
   if (tipNow.status !== 0) {
     finish({ status: 'review_head_moved', detail: `review receipt pins ${receiptSha.slice(0, 12)}… but branch ref ${opts.branch} no longer exists; refusing to merge` }, 1);
   }
-  if (tipNow.stdout.trim().toLowerCase() !== receiptSha) {
+  const tipSha = tipNow.stdout.trim().toLowerCase();
+  if (tipSha !== receiptSha && !contentTreesEqual(git, receiptSha, tipSha)) {
     finish({
       status: 'review_head_moved',
-      detail: `review receipt head_sha ${receiptSha.slice(0, 12)}… is not the branch tip ${tipNow.stdout.trim().slice(0, 12)}… (the branch moved after the review; merging the tip would merge unreviewed commits)`,
+      detail: `review receipt head_sha ${receiptSha.slice(0, 12)}… is not the branch tip ${tipSha.slice(0, 12)}… (the branch moved after the review; merging the tip would merge unreviewed commits)`,
     }, 1);
   }
-  // The adopted tip green (--result-file) is only usable when it IS the pinned sha:
-  // a mismatch means the receipt and the verify ran at different heads.
-  if (verifiedTip && verifiedTip.toLowerCase() !== receiptSha) {
+  // The adopted tip green (--result-file) is only usable when it names the same
+  // content tree as the receipt: a blob mismatch means the receipt and the verify
+  // ran at different heads. Chmod-only drift (100644↔100755) between those shas is allowed.
+  if (verifiedTip && verifiedTip.toLowerCase() !== receiptSha && !contentTreesEqual(git, verifiedTip, receiptSha)) {
     finish({
       status: 'review_head_moved',
       detail: `tip_verify adopted at ${verifiedTip.slice(0, 12)}… but the review receipt pins ${receiptSha.slice(0, 12)}…; refusing to merge (the receipt does not name the verified tip)`,
     }, 1);
   }
-  const mergeTarget = receiptSha;
-  fs.appendFileSync(log.logPath, `review receipt head_sha ${receiptSha} == branch tip; merging the reviewed sha itself\n`);
+  const mergeTarget = tipSha;
+  if (tipSha === receiptSha) {
+    fs.appendFileSync(log.logPath, `review receipt head_sha ${receiptSha} == branch tip; merging the reviewed sha itself\n`);
+  } else {
+    fs.appendFileSync(log.logPath, `review receipt head_sha ${receiptSha} content-tree matches branch tip ${tipSha}; merging the tip\n`);
+  }
 
   const merged = git(['merge', '--no-ff', '--no-commit', mergeTarget]);
   const inMerge = merging(git);
@@ -933,12 +1101,10 @@ function main() {
     if (fresh.length > 0) finish({ status: 'new_red', new_red: fresh, base_red: baseRed }, 1);
   }
 
-  const checks = {};
-  for (const cmd of opts.checks) {
-    const result = run(cmd.argv);
-    checks[cmd.key] = result.status;
-    if (result.status !== 0) finish({ status: 'check_failed', checks }, 1);
-  }
+  const firstChecks = checksWithAutofix(opts, git, run, log.logPath);
+  const checks = firstChecks.checks;
+  if (firstChecks.commitError) finish({ status: 'commit_failed', detail: firstChecks.commitError, checks }, 1);
+  if (!firstChecks.ok) finish({ status: 'check_failed', checks }, 1);
 
   if (!opts.push) {
     // No push, so no reap ran: the merge lives only on the local HEAD.
@@ -987,11 +1153,10 @@ function main() {
       }
       if (fresh.length > 0) finish({ status: 'new_red', new_red: fresh, base_red: baseRed, checks }, 1);
     }
-    for (const cmd of opts.checks) {
-      const result = run(cmd.argv);
-      checks[cmd.key] = result.status;
-      if (result.status !== 0) finish({ status: 'check_failed', checks }, 1);
-    }
+    const movedChecks = checksWithAutofix(opts, git, run, log.logPath);
+    Object.assign(checks, movedChecks.checks);
+    if (movedChecks.commitError) finish({ status: 'commit_failed', detail: movedChecks.commitError, checks }, 1);
+    if (!movedChecks.ok) finish({ status: 'check_failed', checks }, 1);
     ancestor = git(['merge-base', '--is-ancestor', opts.baseRef, 'HEAD']);
   }
   if (ancestor.status === 1) finish({ status: 'base_moved', checks }, 1);

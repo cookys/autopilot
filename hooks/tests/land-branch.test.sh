@@ -1528,4 +1528,96 @@ assert_eq "$(printf '%s' "$NOHEAD_LB_OUT" | node -e 'const j=JSON.parse(process.
   "case44 negative control: the mutant merges by branch name — the fail-closed check is what refused"
 rm -rf "$NOHEAD_LB_DIR"
 
+# --- slim2: content-tree pin + mechanical auto-fix (Fleet-Task 01MAANX255190E89CXY4WH6MY6)
+# (a) a follow-up commit that only flips a file mode is NOT review_head_moved
+# (b) a follow-up commit that changes one content line IS review_head_moved
+# (c) a new hooks/tests/*.test.sh missing +x is auto-fixed and lands
+# (d) after the auto-fix the original checks still red → check_failed, no push
+
+# (a) mode-only follow-up after the reviewed head
+reset_env
+make_repo mode_only
+REVIEW="$TEST_TMP/review-mode-only.json"
+write_review "$REVIEW" SHIP-AS-IS "$FEAT_SHA"
+git -C "$WORK" checkout -q feat/land
+chmod +x "$WORK/b.txt"
+git -C "$WORK" add b.txt
+git -C "$WORK" commit -qm 'mode only: +x on b.txt'
+MODE_TIP="$(git -C "$WORK" rev-parse HEAD)"
+git -C "$WORK" checkout -q develop
+assert_neq "$MODE_TIP" "$FEAT_SHA" "mode-only: follow-up commit moved the tip"
+assert_eq "$(git -C "$WORK" rev-parse "$FEAT_SHA:b.txt")" "$(git -C "$WORK" rev-parse "$MODE_TIP:b.txt")" "mode-only: blob content unchanged"
+assert_eq "$(git -C "$WORK" ls-tree "$MODE_TIP" b.txt | awk '{print $1}')" "100755" "mode-only: follow-up only flipped the mode"
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_one_json_line "mode-only"
+assert_eq "$LAND_RC" "0" "mode-only exits 0 — content tree matches the reviewed head"
+assert_eq "$(jfield status)" "landed" "mode-only landed (not review_head_moved)"
+
+# (b) one content line changed after the reviewed head
+reset_env
+make_repo content_moved
+REVIEW="$TEST_TMP/review-content-moved.json"
+write_review "$REVIEW" SHIP-AS-IS "$FEAT_SHA"
+git -C "$WORK" checkout -q feat/land
+printf 'feature changed\n' > "$WORK/b.txt"
+git -C "$WORK" add b.txt
+git -C "$WORK" commit -qm 'content: one line changed'
+git -C "$WORK" checkout -q develop
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$OK_CHECKS_JSON"
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_one_json_line "content-moved"
+assert_neq "$LAND_RC" "0" "content-moved exits non-zero"
+assert_eq "$(jfield status)" "review_head_moved" "content-moved status review_head_moved"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "content-moved remote unchanged"
+
+# (c) new test file missing +x → land auto-fixes and merges
+reset_env
+make_repo autofix_exec
+git -C "$WORK" checkout -q feat/land
+mkdir -p "$WORK/hooks/tests"
+printf '%s\n' '#!/bin/bash' 'exit 0' > "$WORK/hooks/tests/new-suite.test.sh"
+git -C "$WORK" add hooks/tests/new-suite.test.sh
+git -C "$WORK" update-index --chmod=-x hooks/tests/new-suite.test.sh
+git -C "$WORK" commit -qm 'add test without +x'
+FEAT_SHA="$(git -C "$WORK" rev-parse HEAD)"
+git -C "$WORK" checkout -q develop
+assert_eq "$(git -C "$WORK" ls-tree feat/land hooks/tests/new-suite.test.sh | awk '{print $1}')" "100644" \
+  "autofix-exec: fixture starts without +x"
+REVIEW="$TEST_TMP/review-autofix-exec.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$(node -e 'process.stdout.write(JSON.stringify([["node", process.argv[1], "--root", process.argv[2]]]))' "$REPO_ROOT/scripts/check-test-exec-bits.js" "$WORK")"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_one_json_line "autofix-exec"
+assert_eq "$LAND_RC" "0" "autofix-exec exits 0 — land chmod +x and merged"
+assert_eq "$(jfield status)" "landed" "autofix-exec landed"
+assert_eq "$(git -C "$BARE" ls-tree develop hooks/tests/new-suite.test.sh | awk '{print $1}')" "100755" \
+  "autofix-exec: landed tree has +x on the new test"
+
+# (d) auto-fix cannot clear a remaining red check → still check_failed, no push
+reset_env
+make_repo autofix_still_red
+git -C "$WORK" checkout -q feat/land
+mkdir -p "$WORK/hooks/tests"
+printf '%s\n' '#!/bin/bash' 'exit 0' > "$WORK/hooks/tests/new-suite.test.sh"
+git -C "$WORK" add hooks/tests/new-suite.test.sh
+git -C "$WORK" update-index --chmod=-x hooks/tests/new-suite.test.sh
+git -C "$WORK" commit -qm 'add test without +x'
+FEAT_SHA="$(git -C "$WORK" rev-parse HEAD)"
+git -C "$WORK" checkout -q develop
+REVIEW="$TEST_TMP/review-autofix-still-red.json"
+write_review "$REVIEW" SHIP-AS-IS
+LAND_SUITES_CMD="$OK_SUITES_JSON"
+LAND_CHECK_CMDS="$(node -e 'process.stdout.write(JSON.stringify([["node", process.argv[1], "--root", process.argv[2]], [process.argv[3]]]))' "$REPO_ROOT/scripts/check-test-exec-bits.js" "$WORK" "$FAIL_CHECK")"
+BEFORE="$(git -C "$BARE" rev-parse develop)"
+run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
+assert_one_json_line "autofix-still-red"
+assert_neq "$LAND_RC" "0" "autofix-still-red exits non-zero"
+assert_eq "$(jfield status)" "check_failed" "autofix-still-red still check_failed after auto-fix"
+assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "autofix-still-red remote unchanged"
+
 finalize_test

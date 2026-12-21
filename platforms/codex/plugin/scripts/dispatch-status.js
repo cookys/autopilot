@@ -858,6 +858,14 @@ function worktreeSafety(wt) {
   const git = (...args) => spawnSync('git', ['-C', wt, ...args], {
     encoding: 'utf8', timeout: 10000, env: cleanGitEnv(),
   });
+  // Ancestor walk-up guard: `git -C wt` walks UP to an enclosing repo when wt has no
+  // .git of its own, so status/HEAD below could judge the PARENT repo and a dirty wt
+  // would read clean. wt must be the toplevel itself (review: worktree-safety-ancestor-walkup).
+  const top = git('rev-parse', '--show-toplevel');
+  if (top.status !== 0) return 'state_unknown';
+  try {
+    if (fs.realpathSync(top.stdout.trim()) !== fs.realpathSync(wt)) return 'state_unknown';
+  } catch { return 'state_unknown'; }
   const gitdir = git('rev-parse', '--absolute-git-dir');
   if (gitdir.status !== 0 || !fs.existsSync(gitdir.stdout.trim())) return 'state_unknown';
   const status = git('status', '--porcelain', '--untracked-files=all', '-z');

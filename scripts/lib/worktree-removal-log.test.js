@@ -61,14 +61,64 @@ test('Name with a space is never truncated to a helper name (proc-name-space-tru
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('a helper name padded to the 15-char comm field still counts as the helper', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-helper-pad-'));
+test('Name trailing spaces remain part of the process name', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-trailing-'));
   try {
-    // The kernel pads comm with spaces to 15 chars ("systemd       "), so the Name
-    // line carries trailing spaces; the full-line match must still equal "systemd".
-    writePid(root, 11, 'systemd       ', process.getuid(), process.getgid(), 'EACCES');
+    writePid(root, 11, 'systemd ', process.getuid(), process.getgid(), 'EACCES');
     const { meta } = classifyProc(root);
-    assert.equal(meta.unknown, false);
-    assert.equal(meta.proc_unreadable_system, 1);
+    assert.equal(meta.unknown, true);
+    assert.equal(meta.proc_unreadable_system, 0);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+function readableProc(root, cwd) {
+  const proc = path.join(root, 'proc');
+  writePid(proc, 123, 'worker', process.getuid(), process.getgid(), '');
+  fs.unlinkSync(path.join(proc, '123', 'cwd.err'));
+  fs.symlinkSync(cwd, path.join(proc, '123', 'cwd'));
+  return proc;
+}
+
+test('unavailable git lock list holds the worktree', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-no-repo-'));
+  const previous = process.env.GIT_CEILING_DIRECTORIES;
+  try {
+    process.env.GIT_CEILING_DIRECTORIES = root;
+    const wt = path.join(root, 'wt');
+    fs.mkdirSync(wt);
+    const hold = removalHold(wt, { repo: wt, procRoot: readableProc(root, root), seats: { ok: true, members: [] } });
+    assert.equal(hold.hold, true);
+    assert.equal(hold.why, 'git_lock_unavailable');
+  } finally {
+    if (previous === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+    else process.env.GIT_CEILING_DIRECTORIES = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('git lock is found despite an unrelated GIT_DIR', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-git-lock-'));
+  const previous = process.env.GIT_DIR;
+  try {
+    const { execFileSync } = require('node:child_process');
+    const git = (...args) => execFileSync('git', args, { stdio: 'pipe' });
+    const repo = path.join(root, 'repo');
+    const other = path.join(root, 'other');
+    const wt = path.join(root, 'wt');
+    git('init', '-q', repo);
+    git('-C', repo, 'config', 'user.name', 'Test');
+    git('-C', repo, 'config', 'user.email', 't@t');
+    git('-C', repo, 'commit', '-q', '--allow-empty', '-m', 'base');
+    git('-C', repo, 'worktree', 'add', '-q', '-b', 'locked', wt);
+    git('-C', repo, 'worktree', 'lock', wt);
+    git('init', '-q', other);
+    process.env.GIT_DIR = path.join(other, '.git');
+    const hold = removalHold(wt, { repo, procRoot: readableProc(root, root), seats: { ok: true, members: [] } });
+    assert.equal(hold.hold, true);
+    assert.equal(hold.why, 'git_locked');
+  } finally {
+    if (previous === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

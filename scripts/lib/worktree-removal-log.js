@@ -215,8 +215,8 @@ function parseStatus(text) {
   // The full Name line, never a prefix: /proc comm is capped at 15 chars and can contain
   // spaces, so `\S+` would truncate "systemd worker" to "systemd" and let a same-uid
   // non-helper process match SYSTEM_PROC_NAMES (review: proc-name-space-truncation).
-  // The kernel pads comm with trailing spaces to 15 chars, so trailing spaces are trimmed.
-  const name = /^Name:[ \t]+([^\r\n]+?)[ \t]*$/m.exec(text || '');
+  // The kernel does not pad comm; trailing spaces are part of the name.
+  const name = /^Name:[ \t]+([^\r\n]+)$/m.exec(text || '');
   return {
     real: uid ? Number(uid[1]) : null,
     eff: uid ? Number(uid[2]) : null,

@@ -207,6 +207,32 @@ assert_file_exists "$WT_PROC/some-artifact.txt" "unavailable process table keeps
 assert_file_exists "$RUNS/proc.manifest.json" "unavailable process table keeps manifest"
 rm -f "$RUNS/proc.manifest.json"
 
+# A marked subdirectory of a clean repository is not itself a worktree.
+OUTER="$TEST_TMP/outer"
+git init -q "$OUTER"
+git -C "$OUTER" config user.name Test
+git -C "$OUTER" config user.email t@t
+printf 'tmp/\n' > "$OUTER/.gitignore"
+git -C "$OUTER" add .gitignore
+git -C "$OUTER" commit -qm base
+git -C "$OUTER" update-ref refs/remotes/origin/develop HEAD
+WT_NESTED="$OUTER/tmp/wt1"
+mkdir -p "$WT_NESTED"
+printf 'created_at=%s\nschema=1\n' "$OLD" > "$WT_NESTED/.autopilot-worktree"
+: > "$WT_NESTED/.autopilot-worktree.lock"
+printf 'unsaved\n' > "$WT_NESTED/untracked"
+add_wt_manifest nested "$WT_NESTED"
+run_reap
+assert_exit_code "$__RUN_EXIT" 0 "nested non-worktree reap exit 0"
+WT_NESTED="$WT_NESTED" REAP_RESULT="$__RUN_STDOUT" node -e '
+  const result = JSON.parse(process.env.REAP_RESULT);
+  if (!result.kept_worktrees.some(x => x.path === process.env.WT_NESTED && x.why === "state_unknown")) process.exit(1);
+'
+assert_exit_code "$?" 0 "nested non-worktree reported state_unknown"
+assert_file_exists "$WT_NESTED" "nested directory kept"
+assert_file_exists "$WT_NESTED/untracked" "nested unsaved file kept"
+rm -f "$RUNS/nested.manifest.json"
+
 # --- unparseable manifest is skipped with an error entry, not deleted ----------
 printf 'not json' > "$RUNS/junk.manifest.json"
 touch -d "30 days ago" "$RUNS/junk.manifest.json"

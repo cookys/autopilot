@@ -30,6 +30,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { cleanGitEnv } = require('../../src/status/git-env');
 
 const GONE_CODES = new Set(['ENOENT', 'ESRCH']);
 const PF_KTHREAD = 0x00200000;
@@ -211,7 +212,11 @@ const SYSTEM_PROC_NAMES = new Set(['systemd', '(sd-pam)', 'ssh-agent', 'sshd', '
 function parseStatus(text) {
   const uid = /^Uid:\s+(\d+)\s+(\d+)/m.exec(text || '');
   const state = /^State:\s+(\S+)/m.exec(text || '');
-  const name = /^Name:\s+(\S+)/m.exec(text || '');
+  // The full Name line, never a prefix: /proc comm is capped at 15 chars and can contain
+  // spaces, so `\S+` would truncate "systemd worker" to "systemd" and let a same-uid
+  // non-helper process match SYSTEM_PROC_NAMES (review: proc-name-space-truncation).
+  // The kernel does not pad comm; trailing spaces are part of the name.
+  const name = /^Name:[ \t]+([^\r\n]+)$/m.exec(text || '');
   return {
     real: uid ? Number(uid[1]) : null,
     eff: uid ? Number(uid[2]) : null,
@@ -402,10 +407,13 @@ function seatHit(dir, members) {
   return null;
 }
 
+// Locked worktrees of repo, as canonicalised prefixes. null = the table could not be read
+// (git failed, or GIT_DIR/GIT_WORK_TREE-style overrides pointed it elsewhere): an unknown
+// must never authorize deletion, so the caller holds (review: git-lock-check-fail-open).
 function lockedWorktreeSet(repo) {
   if (!repo) return new Set();
-  const r = spawnSync('git', ['-C', repo, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', 'worktree', 'list', '--porcelain'], { encoding: 'utf8' });
-  if (r.error || r.status !== 0) return new Set();
+  const r = spawnSync('git', ['-C', repo, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', 'worktree', 'list', '--porcelain'], { encoding: 'utf8', env: cleanGitEnv() });
+  if (r.error || r.status !== 0) return null;
   const locked = new Set();
   let cur = null;
   let isLocked = false;
@@ -468,11 +476,22 @@ function removalHold(dir, opts = {}) {
       proc_unreadable_other_uid: classified.meta.proc_unreadable_other_uid,
     };
   }
-  if (opts.repo && dirIsGitLocked(dir, lockedWorktreeSet(opts.repo))) {
-    return {
-      hold: true, why: 'git_locked', member: null, proc_error: null, live_pids: [],
-      proc_unreadable_other_uid: classified.meta.proc_unreadable_other_uid,
-    };
+  if (opts.repo) {
+    const lockedSet = lockedWorktreeSet(opts.repo);
+    if (lockedSet === null) {
+      // git could not answer (failed, or GIT_* overrides pointed it at another repo):
+      // an unknown lock state must never authorize deletion (review: git-lock-check-fail-open).
+      return {
+        hold: true, why: 'git_lock_unavailable', member: null, proc_error: null, live_pids: [],
+        proc_unreadable_other_uid: classified.meta.proc_unreadable_other_uid,
+      };
+    }
+    if (dirIsGitLocked(dir, lockedSet)) {
+      return {
+        hold: true, why: 'git_locked', member: null, proc_error: null, live_pids: [],
+        proc_unreadable_other_uid: classified.meta.proc_unreadable_other_uid,
+      };
+    }
   }
   return {
     hold: false, why: null, member: null, proc_error: null, live_pids: [],

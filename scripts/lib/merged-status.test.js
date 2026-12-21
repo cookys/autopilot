@@ -58,7 +58,7 @@ const rev = (dir, ref) => git(dir, 'rev-parse', '--verify', ref);
 function repo(t, opts = {}) {
   const dir = mk(t);
   git(dir, 'init', '-q', '-b', opts.branch || 'main');
-  git(dir, 'config', 'user.email', 't@example.com');
+  git(dir, 'config', 'user.email', 't@t');
   git(dir, 'config', 'user.name', 'T');
   git(dir, 'config', 'commit.gpgsign', 'false');
   fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
@@ -226,6 +226,133 @@ test('isMerged: none — an orphan commit-tree whose tree equals the target is n
   const r = MS.isMerged(dir, orphan, 'develop');
   assert.strictEqual(r.merged, false, `an orphan commit with nothing landed must never read as merged: ${JSON.stringify(r)}`);
   assert.strictEqual(r.how, 'none');
+});
+
+test('squash window: squashed ref, unmerged ref, and a squash older than the 500-commit cap', (t) => {
+  const dir = repo(t);
+  git(dir, 'checkout', '-qb', 'develop');
+  fs.writeFileSync(path.join(dir, 'd.txt'), 'd\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'develop base');
+
+  git(dir, 'checkout', '-q', '-b', 'oldfeat');
+  fs.writeFileSync(path.join(dir, 'old1.txt'), 'old1\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'old1');
+  fs.writeFileSync(path.join(dir, 'old2.txt'), 'old2\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'old2');
+  const oldTip = rev(dir, 'HEAD');
+  git(dir, 'checkout', '-q', 'develop');
+  git(dir, 'merge', '-q', '--squash', 'oldfeat');
+  git(dir, 'commit', '-qm', 'squash oldfeat');
+
+  for (let i = 1; i <= 500; i++) {
+    if (i === 250) {
+      git(dir, 'commit', '-q', '--allow-empty', '-m', 'empty pad');
+    } else {
+      fs.writeFileSync(path.join(dir, 'pad.txt'), `pad ${i}\n`);
+      git(dir, 'add', '.');
+      git(dir, 'commit', '-qm', `pad ${i}`);
+    }
+  }
+  git(dir, 'checkout', '-q', '-b', 'side');
+  fs.writeFileSync(path.join(dir, 'side.txt'), 'side\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'side');
+  git(dir, 'checkout', '-q', 'develop');
+  git(dir, 'merge', '-q', '--no-ff', '-m', 'merge side', 'side');
+
+  git(dir, 'checkout', '-q', '-b', 'newfeat');
+  fs.writeFileSync(path.join(dir, 'new1.txt'), 'new1\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'new1');
+  fs.writeFileSync(path.join(dir, 'new2.txt'), 'new2\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'new2');
+  const newTip = rev(dir, 'HEAD');
+  git(dir, 'checkout', '-q', 'develop');
+  git(dir, 'merge', '-q', '--squash', 'newfeat');
+  git(dir, 'commit', '-qm', 'squash newfeat');
+
+  git(dir, 'checkout', '-q', '-b', 'openfeat');
+  fs.writeFileSync(path.join(dir, 'open.txt'), 'open\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'open');
+  const openTip = rev(dir, 'HEAD');
+
+  const landed = MS.isMerged(dir, newTip, 'develop');
+  const outside = MS.isMerged(dir, oldTip, 'develop');
+  const open = MS.isMerged(dir, openTip, 'develop');
+  assert.deepStrictEqual(landed, { merged: true, how: 'patch-equivalent' });
+  assert.deepStrictEqual(outside, { merged: false, how: 'none' });
+  assert.deepStrictEqual(open, { merged: false, how: 'none' });
+  // A second pass must keep the same answers after the patch-id cache is warm.
+  assert.deepStrictEqual(MS.isMerged(dir, newTip, 'develop'), landed);
+  assert.deepStrictEqual(MS.isMerged(dir, oldTip, 'develop'), outside);
+});
+
+test('squash patch-id log -p does not grow with the number of refs', (t) => {
+  const dir = repo(t);
+  git(dir, 'checkout', '-qb', 'develop');
+  fs.writeFileSync(path.join(dir, 'd.txt'), 'd\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'develop base');
+  const tips = [];
+  for (let i = 1; i <= 4; i++) {
+    git(dir, 'checkout', '-q', 'develop');
+    git(dir, 'checkout', '-q', '-b', `feat${i}`);
+    fs.writeFileSync(path.join(dir, `f${i}a.txt`), `a${i}\n`);
+    git(dir, 'add', '.'); git(dir, 'commit', '-qm', `a${i}`);
+    fs.writeFileSync(path.join(dir, `f${i}b.txt`), `b${i}\n`);
+    git(dir, 'add', '.'); git(dir, 'commit', '-qm', `b${i}`);
+    tips.push(rev(dir, 'HEAD'));
+  }
+  git(dir, 'checkout', '-q', 'develop');
+  for (let i = 1; i <= 4; i++) {
+    fs.writeFileSync(path.join(dir, 't.txt'), `t ${i}\n`);
+    git(dir, 'add', '.'); git(dir, 'commit', '-qm', `target ${i}`);
+  }
+
+  const which = spawnSync('which', ['git'], { encoding: 'utf8', env: ENV });
+  assert.strictEqual(which.status, 0, which.stderr);
+  const realGit = which.stdout.trim();
+  const bin = path.join(SANDBOX, `gitbin-${process.pid}`);
+  fs.mkdirSync(bin, { recursive: true });
+  const callLog = path.join(SANDBOX, `git-calls-${process.pid}.log`);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/usr/bin/env node
+'use strict';
+const { spawnSync } = require('child_process');
+const fs = require('fs');
+fs.appendFileSync(process.env.GIT_CALL_LOG, process.argv.slice(2).join('\\n') === '' ? '' : process.argv.slice(2).join(' ') + '\\n');
+const chunks = [];
+process.stdin.on('data', (c) => chunks.push(c));
+process.stdin.on('end', () => {
+  const r = spawnSync(${JSON.stringify(realGit)}, process.argv.slice(2), {
+    input: Buffer.concat(chunks),
+    encoding: 'buffer',
+    timeout: 30000,
+    maxBuffer: 64 * 1024 * 1024,
+    env: process.env,
+  });
+  if (r.stdout) process.stdout.write(r.stdout);
+  if (r.stderr) process.stderr.write(r.stderr);
+  process.exit(r.status === null ? 1 : r.status);
+});
+`);
+  fs.chmodSync(path.join(bin, 'git'), 0o755);
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${prevPath}`;
+  process.env.GIT_CALL_LOG = callLog;
+  const resolved = require.resolve('./merged-status.js');
+  delete require.cache[resolved];
+  const Fresh = require('./merged-status.js');
+  process.env.PATH = prevPath;
+  try {
+    for (const tip of tips) {
+      const r = Fresh.isMerged(dir, tip, 'develop');
+      assert.deepStrictEqual(r, { merged: false, how: 'none' });
+    }
+  } finally {
+    delete require.cache[resolved];
+    delete process.env.GIT_CALL_LOG;
+  }
+  const lines = fs.readFileSync(callLog, 'utf8').split('\n').filter(Boolean);
+  const patchLogs = lines.filter((l) => /(^|\s)-p(\s|$)/.test(l));
+  assert.ok(tips.length >= 3, 'the fixture needs several refs');
+  assert.strictEqual(patchLogs.length, 1, `log -p calls must not track ref count:\\n${lines.join('\\n')}`);
 });
 
 // ---- integrationTarget -----------------------------------------------------------------------------------------------

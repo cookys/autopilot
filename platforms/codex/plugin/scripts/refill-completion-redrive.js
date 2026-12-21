@@ -11,14 +11,19 @@
 //
 //   node scripts/refill-completion-redrive.js --task T --repo R [--store D] [--class-cmd CMD]
 //
-// class_key = row.failure.kind, else `committed_unmerged`. Two modes, both work with NO host config:
+// class_key = row.failure.kind, else `committed_unmerged`. Three modes, all work with NO host config:
 //  - class command given (--class-cmd / REFILL_REPAIR_CLASS_CMD): `completion-repair.js repair`
 //    (reserve + class command in an isolated worktree + new row + superseded_by).
-//  - none (the default; option (a) of the plan): the re-dispatch ITSELF is the repair. The hook
-//    only `reserve`s (repairs/<task>/ file: operation_id, rejected_sha, class_key), so one
-//    (task, rejected_sha, class_key) is re-driven at most once. When the re-dispatched ticket-run
-//    later enqueues a new-sha row, the next hook pass writes superseded_by + a repair record
-//    (status redriven, result_sha) on the reserved old row. No row is edited before then.
+//  - none (the default): the DEFAULT class command scripts/repair-class-ancestry.js runs —
+//    `completion-repair.js repair` with the origin/develop ancestry check; a tip already
+//    merged upstream reports merged and the row gets its merge receipt, a not-merged tip
+//    lands no_change (row untouched).
+//  - REFILL_REPAIR_DISABLE=1: the re-dispatch ITSELF is the repair. The hook only `reserve`s
+//    (repairs/<task>/ file: operation_id, rejected_sha, class_key), so one
+//    (task, rejected_sha, class_key) is re-driven at most once. When the re-dispatched
+//    ticket-run later enqueues a new-sha row, the next hook pass writes superseded_by + a
+//    repair record (status redriven, result_sha) on the reserved old row. No row is edited
+//    before then.
 // REFILL_COMPLETION_REDRIVE=0 disables the hook (negative-control seam).
 // Output: one JSON line on stdout. Exit is always 0 unless usage is wrong (2): a failed repair is
 // reported, never fatal — ticket-run's check-merge precheck still gates every merge (indeterminate
@@ -46,7 +51,15 @@ if (process.env.REFILL_COMPLETION_REDRIVE === '0') out({ task, skipped: 'disable
 const store = opt('store') || process.env.REFILL_CLAIM_STORE
   || path.join(process.env.AUTOPILOT_STATE_DIR
     || path.join(process.env.AUTOPILOT_HOME || path.join(process.env.HOME || os.homedir(), '.autopilot'), 'state'), 'refill-claims');
-const classCmd = opt('class-cmd') || process.env.REFILL_REPAIR_CLASS_CMD || '';
+// The class command: --class-cmd / REFILL_REPAIR_CLASS_CMD override, otherwise the
+// DEFAULT class command scripts/repair-class-ancestry.js (the origin/develop ancestry
+// check — a merged tip reports {"result":"merged",...} and the repair writes the row's
+// merged receipt; a not-merged tip lands no_change). REFILL_REPAIR_DISABLE=1 falls back
+// to the reserve-only default (no class command runs; the re-dispatch itself is the
+// repair).
+const disable = process.env.REFILL_REPAIR_DISABLE === '1';
+const classCmd = disable ? '' : (opt('class-cmd') || process.env.REFILL_REPAIR_CLASS_CMD
+  || `node ${path.join(__dirname, 'repair-class-ancestry.js')}`);
 const here = __dirname;
 
 function node(script, a) {

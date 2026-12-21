@@ -927,3 +927,78 @@ test('superseded tip: repair moves the branch ref; re-run re-reviews the new sha
   const mergedIntents2 = (oldRow2.ops || []).filter((o) => o.kind === 'transition-intent' && o.to === 'merged');
   assert.equal(mergedIntents2.length, 1, 'the superseded row took exactly ONE merged intent (run 1); the re-run skipped it');
 });
+
+// The merged-report interface (Fleet-Task 01MA5W02MYSEETXQCZ0JQA920E, PM option A): a
+// class command whose LAST stdout line is {"result":"merged","merge_sha":"<40hex>"} says
+// the rejected tip is already merged — the row's repair becomes
+// {status:'merged',merge_sha,at}, the row's merge receipt is written under the existing
+// field names (sha/destination/receipt), the reservation finishes merged, and NO
+// worktree repair happens (no new row, no supersede, exit 0, changed:false). Any other
+// output (including repair-class-ancestry.js's {"result":"not_merged"}) takes the
+// existing worktree-dirty path: a command that changed nothing lands no_change.
+test('class command merged report: repair {status:merged} + merge receipt, no new row; not_merged lands no_change', { timeout: 180000 }, () => {
+  const w = makeWorld('mergedrep-');
+  const rev = JSON.parse(fs.readFileSync(path.join(w.root, 'show.json'), 'utf8')).revision;
+  const ver = run('bash', [path.join(SCRIPTS, 'refill-claim.sh'), 'version', '--ticket', TASK, '--revision', rev], w);
+  const claimVer = ver.stdout.trim();
+  const acq = run('bash', [path.join(SCRIPTS, 'refill-claim.sh'), 'acquire', '--ticket', TASK, '--version', claimVer, '--seat', 's', '--run', 'r', '--executor', String(process.pid)], w);
+  assert.equal(acq.rc, 0, `claim acquire failed: ${acq.stderr}`);
+  const tok = acq.stdout.trim();
+  const rej = w.sha1;
+  const enq = run(process.execPath, [CQ, 'enqueue', '--store', w.store, '--task', TASK, '--version', claimVer, '--token', tok, '--sha', rej, '--branch', 'feat/x', '--repo', w.repo], w);
+  assert.equal(enq.rc, 0);
+  // The merge the report names (a real --no-ff merge onto develop, like the default
+  // ancestry command would find): the report's merge_sha is THAT sha, not the tip.
+  git(w.repo, ['checkout', '-q', 'develop']);
+  git(w.repo, ['merge', '-q', '--no-ff', 'feat/x', '-m', 'Merge feat/x']);
+  const mergeSha = git(w.repo, ['rev-parse', 'develop']);
+  git(w.repo, ['checkout', '-q', 'feat/x']);
+  const classCmd = path.join(w.root, 'merged-report.sh');
+  fs.writeFileSync(classCmd, '#!/usr/bin/env bash\necho "checking ancestry..."\n' +
+    `printf '{"result":"merged","merge_sha":"%s"}\\n' ${JSON.stringify(mergeSha)}\nexit 0\n`);
+  fs.chmodSync(classCmd, 0o755);
+  const r = run(process.execPath, [CR, 'repair', '--store', w.store, '--task', TASK, '--version', claimVer, '--token', tok,
+    '--repo', w.repo, '--rejected-sha', rej, '--class-key', 'lint', '--wt-parent', w.root,
+    '--class-cmd', classCmd], w, undefined, w.repo);
+  assert.equal(r.rc, 0, `the merged-report repair must succeed: rc=${r.rc}\n${r.stderr}`);
+  const s = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(s.ok, true);
+  assert.equal(s.changed, false, 'no worktree repair happened');
+  assert.equal(s.merged, true, 'the result reports the merged outcome');
+  assert.equal(s.merge_sha, mergeSha);
+  // The row: repair {status:merged,merge_sha,at} + the merge receipt (existing names).
+  const row = rowOf(w, rej);
+  assert.ok(row, 'the rejected tip keeps its row');
+  assert.equal(row.repair.status, 'merged');
+  assert.equal(row.repair.merge_sha, mergeSha, 'the repair record names the reported merge sha');
+  assert.ok(typeof row.repair.at === 'number', 'the repair record carries its at timestamp');
+  assert.equal(row.merge.sha, mergeSha, 'the merge receipt follows the existing field names');
+  assert.equal(row.merge.destination, 'origin/develop');
+  assert.ok(row.merge.receipt, 'the merge receipt names its evidence');
+  assert.equal(row.superseded_by, null, 'nothing was superseded');
+  assert.equal(listRows(w).length, 1, `no new row was created, got ${listRows(w).length}`);
+  // The reservation finished merged.
+  const resvFile = path.join(w.store, 'completion', 'repairs', TASK, fs.readdirSync(path.join(w.store, 'completion', 'repairs', TASK))[0]);
+  assert.equal(JSON.parse(fs.readFileSync(resvFile, 'utf8')).status, 'merged');
+  // Other output as before: {"result":"not_merged"} + a clean worktree => no_change (the
+  // row is untouched), rc 0.
+  const rej2 = w.sha2;
+  const enq2 = run(process.execPath, [CQ, 'enqueue', '--store', w.store, '--task', TASK, '--version', claimVer, '--token', tok, '--sha', rej2, '--branch', 'feat/x', '--repo', w.repo], w);
+  assert.equal(enq2.rc, 0);
+  const classCmd2 = path.join(w.root, 'not-merged-report.sh');
+  fs.writeFileSync(classCmd2, '#!/usr/bin/env bash\nprintf \'{"result":"not_merged"}\\n\'\nexit 0\n');
+  fs.chmodSync(classCmd2, 0o755);
+  const r2 = run(process.execPath, [CR, 'repair', '--store', w.store, '--task', TASK, '--version', claimVer, '--token', tok,
+    '--repo', w.repo, '--rejected-sha', rej2, '--class-key', 'ancestry', '--wt-parent', w.root,
+    '--class-cmd', classCmd2], w, undefined, w.repo);
+  assert.equal(r2.rc, 0, `the not_merged repair must succeed as no_change: rc=${r2.rc}\n${r2.stderr}`);
+  const s2 = JSON.parse(r2.stdout.trim().split('\n').pop());
+  assert.equal(s2.changed, false);
+  const row2 = rowOf(w, rej2);
+  assert.ok(row2, 'the second tip keeps its row');
+  assert.ok(!row2.repair, 'no repair record on the not_merged row');
+  assert.ok(!(row2.merge && row2.merge.sha), 'no merge receipt on the not_merged row');
+  const resv2 = fs.readdirSync(path.join(w.store, 'completion', 'repairs', TASK)).map((f) =>
+    JSON.parse(fs.readFileSync(path.join(w.store, 'completion', 'repairs', TASK, f), 'utf8'))).find((x) => x.rejected_sha === rej2);
+  assert.ok(resv2 && resv2.status === 'no_change', 'the not_merged group closes no_change');
+});

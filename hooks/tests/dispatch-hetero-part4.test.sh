@@ -3,6 +3,10 @@
 # fast-gate: full-only (heavy part; runs in post-merge-suite, deferred by affected-suites --fast)
 # dispatch-hetero.sh integration test, part split out of dispatch-hetero.test.sh so the parts run in parallel (shared fixtures: lib/dispatch-hetero-prelude.sh)
 . "$(dirname "$0")/lib/dispatch-hetero-prelude.sh"
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"
+chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 # 22. Hands boundary gates (item (E) + 308-db's 2026-09-07 symlink incident, 2026-09-13).
 #     Three stubs, three rejections/blocks, all on the NON-strict path — the scope gate
 #     never sees these runs, so the new gate is the only thing standing.
@@ -121,6 +125,25 @@ assert_not_contains "$OUT" '"status": "no_op"' "22e: NOT classified as a harmles
 assert_neq "$MAIN_BEFORE_22E" "$(git -C "$SBX" rev-parse HEAD)" "22e fixture: main HEAD really moved (the incident happened)"
 git -C "$SBX" reset -q --hard "$MAIN_BEFORE_22E"   # undo the escaped commit for later cases
 
+# 22e2. Merging THIS run's commit into the main checkout's develop is still a
+#       boundary violation (PM 01MABBGECX). An unrelated develop advance is not.
+STUB_MERGERUN="$TEST_TMP/agy-mergerun"
+cat > "$STUB_MERGERUN" <<'EOF'
+#!/usr/bin/env bash
+echo ok > ok.txt
+git add ok.txt
+git -c user.email=t@t -c user.name=t commit -q -m "hands"
+git -C "$MAIN_SBX" -c user.email=t@t -c user.name=t merge -q --no-edit "$(git rev-parse HEAD)"
+"$AGY_FIXTURE_HELPER" "self-report: DONE"
+EOF
+chmod +x "$STUB_MERGERUN"; make_agy_stub_versioned "$STUB_MERGERUN"
+MAIN_BEFORE_22E2="$(git -C "$SBX" rev-parse HEAD)"
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch t22e2 --prompt-file "$PROMPT" --agy-bin "$STUB_MERGERUN" 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "22e2 merge this run into develop: exit 1"
+assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22e2: boundary_code main_checkout_mutated"
+assert_neq "$MAIN_BEFORE_22E2" "$(git -C "$SBX" rev-parse HEAD)" "22e2 fixture: main HEAD really moved (the run commit landed on develop)"
+git -C "$SBX" reset -q --hard "$MAIN_BEFORE_22E2"
+
 # 22g. The repo's OWN pre-commit hook still fires for a self-committing worker: the push
 #      block is core-level (protocol.allow), not a hooksPath override that would shadow
 #      every other hook (review, 2026-09-13).
@@ -189,10 +212,20 @@ OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" SIBLING_REF=refs/heads/hands/kr1/c2 "$SC
 assert_eq "0" "$EXIT" "22q: with --sibling-ref-prefix the declared namespace is exempt — round exit 0"
 assert_contains "$OUT" '"status": "committed"' "22q: …and the round is committed"
 git -C "$SBX" update-ref -d refs/heads/hands/kr1/c2 2>/dev/null || true
-# 22r. Other refs/heads/* are not a mutation even outside the declared prefix. A non-branch
-#      ref still is: the same stub planting a tag rejects with the flag present.
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" SIBLING_REF=refs/tags/outside-22r "$SCRIPT" --no-verify-tip --branch hands/kr1/c1c --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" --sibling-ref-prefix refs/heads/hands/kr1/ 2>&1)"; EXIT=$?
-assert_eq "1" "$EXIT" "22r: a tag planted mid-round still rejects"
+# 22r. Other refs/heads/* are not a mutation even outside the declared prefix. A tag
+#      that points at THIS run's commit still is: the run commit appeared on a main ref.
+STUB_TAGRUN="$TEST_TMP/agy-tagrun"
+cat > "$STUB_TAGRUN" <<'EOF2'
+#!/usr/bin/env bash
+echo ok > ok.txt
+git add ok.txt
+git -c user.email=t@t -c user.name=t commit -q -m "hands: tagrun"
+git -C "$MAIN_SBX" update-ref refs/tags/outside-22r "$(git rev-parse HEAD)"
+"$AGY_FIXTURE_HELPER" "self-report: DONE"
+EOF2
+chmod +x "$STUB_TAGRUN"; make_agy_stub_versioned "$STUB_TAGRUN"
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch hands/kr1/c1c --prompt-file "$PROMPT" --agy-bin "$STUB_TAGRUN" --sibling-ref-prefix refs/heads/hands/kr1/ 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "22r: a tag pointing at this run's commit still rejects"
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22r: …as main_checkout_mutated"
 git -C "$SBX" update-ref -d refs/tags/outside-22r 2>/dev/null || true
 # 22s. Argument validation: refs/heads/ alone and a non-namespace value are refused pre-spawn.

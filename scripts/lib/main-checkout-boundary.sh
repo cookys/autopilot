@@ -53,6 +53,11 @@
 #   build_hands_git_env       → HANDS_GIT_ENV array (prepends to any inherited GIT_CONFIG_COUNT)
 #   grok_boundary_foreign_ignored → 0 when a fingerprint delta is not this grok worker's write
 #     (GROK_BOUNDARY_SCOPE=ownproc and GROK_BOUNDARY_LOG). 1 keeps the main_checkout_mutated reject.
+#   main_checkout_ref_advance_ignorable <before-parts> <after-parts> → 0 when the only
+#     movement is an unrelated ref/HEAD fast-forward (PM 01MABBGECX). Prints the ignored
+#     ref names, one per line. Working-tree / index / config / hooks changes still fail
+#     unless they are the checkout update that accompanies that allowed HEAD fast-forward.
+#     walk is the working-tree stat inventory; idx is `ls-files -s -v`.
 #   main_checkout_validate_sibling_ref_prefix / _path_prefix → shared validators for the two
 #     --sibling-* flags (308 BACKLOG #46); print an error on stdout and return 1, or return 0.
 #   main_checkout_seed_sibling_env_defaults → appends AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX /
@@ -435,6 +440,178 @@ NODE
   [ "$verdict" = miss ] && return 0
   return 1
 }
+# Print `P <name>` hashes and `R ref=sha=sym` / `H sha` lines from a parts dump.
+_fp_part() { printf '%s\n' "$1" | sed -n "s/^P $2 //p"; }
+_fp_head() { printf '%s\n' "$1" | sed -n 's/^H //p'; }
+
+# 0 when commit $1 is reachable from $2 in MAIN_CHECKOUT (including equality).
+_fp_ancestor() {
+  git -C "$MAIN_CHECKOUT" merge-base --is-ancestor "$1" "$2" 2>/dev/null
+}
+
+# Commits this run added on the worktree / dispatch branch, relative to BASE_SHA.
+_fp_run_commits() {
+  local base="${BASE_SHA:-${DIFF_BASE_SHA:-}}" tip=""
+  if [ -n "${HEAD_SHA:-}" ]; then tip="$HEAD_SHA"
+  elif [ -n "${WT:-}" ] && [ -d "${WT:-}" ]; then tip="$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)"
+  fi
+  [ -n "$tip" ] || return 0
+  if [ -n "$base" ] && [ "$tip" != "$base" ]; then
+    git -C "${WT:-$MAIN_CHECKOUT}" rev-list "$base..$tip" 2>/dev/null || true
+  fi
+  if [ -n "${BRANCH:-}" ]; then
+    local bt
+    bt="$(git -C "$MAIN_CHECKOUT" rev-parse --verify "refs/heads/${BRANCH}" 2>/dev/null || true)"
+    if [ -n "$bt" ] && [ -n "$base" ] && [ "$bt" != "$base" ]; then
+      git -C "$MAIN_CHECKOUT" rev-list "$base..$bt" 2>/dev/null || true
+    fi
+  fi
+}
+
+_fp_own_ref() {
+  [ -n "${BRANCH:-}" ] && [ "$1" = "refs/heads/${BRANCH}" ]
+}
+
+# Working-tree content that is not explained by an allowed HEAD fast-forward.
+# Tracked-file and directory mtimes may change when HEAD fast-forwards; untracked
+# and ignored non-directory entries must not.
+_fp_walk_untracked() {
+  local repo="$1"
+  local tracked
+  tracked="$(git -C "$repo" ls-files 2>/dev/null | LC_ALL=C sort)"
+  find "$repo" -xdev \( -path "$repo/.git" -prune -o -path "$repo/.claude/worktrees" -prune \) -o -printf '%P\t%y\t%m\t%s\t%T@\t%l\n' 2>/dev/null \
+    | awk -F '\t' -v tracked="$tracked" '
+        BEGIN {
+          n = split(tracked, t, "\n")
+          for (i = 1; i <= n; i++) if (t[i] != "") T[t[i]] = 1
+        }
+        $1 == "" { next }
+        $2 == "d" { next }
+        $1 in T { next }
+        { print }
+      ' | LC_ALL=C sort
+}
+
+_fp_idx_flags() {
+  git -C "$1" ls-files -v 2>/dev/null | awk '{ print substr($0,1,1), substr($0,3) }' | LC_ALL=C sort
+}
+
+main_checkout_ref_advance_ignorable() {
+  local before="$1" after="$2"
+  local n bv av head_b head_a sym_b sym_a
+  [ -n "${MAIN_CHECKOUT:-}" ] || return 1
+  for n in cfg hooks dirty; do
+    bv="$(_fp_part "$before" "$n")"; av="$(_fp_part "$after" "$n")"
+    [ "$bv" = "$av" ] || return 1
+  done
+  sym_b="$(_fp_part "$before" sym)"; sym_a="$(_fp_part "$after" sym)"
+  [ "$sym_b" = "$sym_a" ] || return 1
+  head_b="$(_fp_head "$before")"; head_a="$(_fp_head "$after")"
+  [ -n "$head_b" ] && [ -n "$head_a" ] || return 1
+
+  local -a run_commits=()
+  local c
+  while IFS= read -r c; do
+    [ -n "$c" ] && run_commits+=("$c")
+  done < <(_fp_run_commits | awk 'NF && !seen[$0]++')
+
+  # Parse refs: name -> sha
+  declare -A BSHA ASH AREF BREF
+  local line name sha
+  while IFS= read -r line; do
+    case "$line" in
+      R\ *) line="${line#R }" ;;
+      *) continue ;;
+    esac
+    name="${line%%=*}"; sha="${line#*=}"; sha="${sha%%=*}"
+    BREF["$name"]=1; BSHA["$name"]="$sha"
+  done <<< "$before"
+  while IFS= read -r line; do
+    case "$line" in
+      R\ *) line="${line#R }" ;;
+      *) continue ;;
+    esac
+    name="${line%%=*}"; sha="${line#*=}"; sha="${sha%%=*}"
+    AREF["$name"]=1; ASH["$name"]="$sha"
+  done <<< "$after"
+
+  local ignored="" ref old new
+  for ref in "${!BREF[@]}"; do
+    [ -n "${AREF[$ref]:-}" ] || return 1  # deleted measured ref stays a mutation
+  done
+  for ref in "${!AREF[@]}"; do
+    _fp_own_ref "$ref" && continue
+    new="${ASH[$ref]}"
+    old="${BSHA[$ref]:-}"
+    if [ -n "$old" ] && [ "$old" = "$new" ]; then continue; fi
+    # Only a fast-forward (or a newly added ref) is an ignorable advance.
+    # A rewind or rewrite of an existing ref stays a mutation.
+    if [ -n "$old" ] && ! _fp_ancestor "$old" "$new"; then return 1; fi
+    # Added or advanced. New commits must not include this run's commits.
+    if [ "${#run_commits[@]}" -gt 0 ]; then
+      for c in "${run_commits[@]}"; do
+        if [ "$c" = "$new" ] || _fp_ancestor "$c" "$new"; then return 1; fi
+      done
+    fi
+    ignored="${ignored}${ignored:+$'\n'}${ref}"
+  done
+
+  # This run's commit must not appear on any main-checkout ref (own branch excluded).
+  if [ "${#run_commits[@]}" -gt 0 ]; then
+    local tip
+    while IFS= read -r tip; do
+      [ -n "$tip" ] || continue
+      ref="${tip%% *}"; new="${tip#* }"
+      _fp_own_ref "$ref" && continue
+      for c in "${run_commits[@]}"; do
+        if [ "$c" = "$new" ] || _fp_ancestor "$c" "$new"; then return 1; fi
+      done
+    done < <(git -C "$MAIN_CHECKOUT" for-each-ref --format='%(refname) %(objectname)' 2>/dev/null)
+  fi
+
+  local walk_b walk_a idx_b idx_a
+  walk_b="$(_fp_part "$before" walk)"; walk_a="$(_fp_part "$after" walk)"
+  idx_b="$(_fp_part "$before" idx)"; idx_a="$(_fp_part "$after" idx)"
+
+  if [ "$head_b" != "$head_a" ]; then
+    # HEAD may move only as a fast-forward of the branch it still points at,
+    # and only when the new commits are unreachable from this run.
+    # A round that produced no run commit cannot treat a MAIN HEAD move as
+    # someone else's merge: that is the original incident (hands commit in
+    # MAIN while the worktree HEAD never moves).
+    [ "${#run_commits[@]}" -gt 0 ] || return 1
+    _fp_ancestor "$head_b" "$head_a" || return 1
+    if [ "${#run_commits[@]}" -gt 0 ]; then
+      for c in "${run_commits[@]}"; do
+        if [ "$c" = "$head_a" ] || _fp_ancestor "$c" "$head_a"; then return 1; fi
+      done
+    fi
+    git -C "$MAIN_CHECKOUT" diff --quiet --ignore-submodules=none 2>/dev/null || return 1
+    git -C "$MAIN_CHECKOUT" diff --cached --quiet --ignore-submodules=none 2>/dev/null || return 1
+    local u_b u_a
+    u_b="$(printf '%s\n' "$before" | sed -n 's/^U //p')"
+    u_a="$(_fp_walk_untracked "$MAIN_CHECKOUT" | sha256sum | cut -c1-64)"
+    [ -n "$u_b" ] && [ "$u_b" = "$u_a" ] || return 1
+    local flags_now
+    flags_now="$(_fp_idx_flags "$MAIN_CHECKOUT")"
+    if [ -n "$flags_now" ]; then
+      printf '%s\n' "$flags_now" | awk 'NF && $1 != "H" && $1 != "S" && $1 != "M" { bad=1 } END { exit bad+0 }' || return 1
+    fi
+  else
+    [ "$walk_b" = "$walk_a" ] || return 1
+    [ "$idx_b" = "$idx_a" ] || return 1
+  fi
+
+  if [ "$head_b" = "$head_a" ] && [ -z "$ignored" ]; then
+    # Digest changed for a reason other than refs/HEAD.
+    [ "$walk_b" = "$walk_a" ] && [ "$idx_b" = "$idx_a" ] || return 1
+    return 1
+  fi
+
+  printf '%s\n' "$ignored"
+  return 0
+}
+
 main_checkout_fingerprint() {
   local head sym refs dirty
   [ -n "$MAIN_CHECKOUT" ] || { _fp_unverifiable no-main-checkout; return 0; }
@@ -610,6 +787,7 @@ $hooks"
     done
     printf 'H %s\n' "$head"
     printf '%s\n' "$refs" | sed -n 's/^\(.\)/R \1/p'
+    printf 'U %s\n' "$( _fp_walk_untracked "$MAIN_CHECKOUT" | sha256sum | cut -c1-64 )"
     printf 'D %s\n' "$digest"
     return 0
   fi

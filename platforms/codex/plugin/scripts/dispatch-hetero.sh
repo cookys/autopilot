@@ -3137,6 +3137,11 @@ NODE
       ', "boundary": "rejected", "boundary_code": %s, "boundary_reason": %s, "candidate_ref": %s, "possibly_effectful": %s, "mutation_failed": false, "unknown_status": false' \
       "$boundary_code_json" "$boundary_reason_json" "$commit_json" "$possibly_effectful_json")"
   fi
+  # Same ignore record the manifest sidecar carries, also on the result JSON so a
+  # caller can see it when the runs directory cannot be written.
+  if [ "${BOUNDARY_REF_ADVANCE_IGNORED:-}" = "true" ]; then
+    boundary_reject_fields="${boundary_reject_fields}, \"boundary_ref_advance_ignored\": true, \"boundary_ref_advance_ignored_refs\": ${BOUNDARY_REF_ADVANCE_IGNORED_REFS:-[]}"
+  fi
   local secret_reject_fields=""
   if [ "$1" = "secret_in_diff" ]; then
     secret_reject_fields=", \"secret_files\": ${WRAPPER_SECRET_FILES_JSON:-[]}"
@@ -5929,13 +5934,14 @@ write_manifest() {
   if [ "${MANIFEST_FINAL_STATUS:-}" = "scope_violation" ]; then
     _mf_soutside="${WRAPPER_SCOPE_OUTSIDE_JSON:-[]}"
   fi
-  if [ -n "$_mf_bcode$_mf_breason$_mf_sfiles$_mf_soutside${BOUNDARY_OBSERVED_FOREIGN:-}${TIP_VERIFY_RESULT_JSON:-}" ]; then
-    MF_BCODE="$_mf_bcode" MF_BREASON="$_mf_breason" MF_SFILES="$_mf_sfiles" MF_SOUTSIDE="$_mf_soutside" MF_FOREIGN="${BOUNDARY_OBSERVED_FOREIGN:-}" MF_TIPV="${TIP_VERIFY_RESULT_JSON:-}" \
+  if [ -n "$_mf_bcode$_mf_breason$_mf_sfiles$_mf_soutside${BOUNDARY_OBSERVED_FOREIGN:-}${BOUNDARY_REF_ADVANCE_IGNORED:-}${TIP_VERIFY_RESULT_JSON:-}" ]; then
+    MF_BCODE="$_mf_bcode" MF_BREASON="$_mf_breason" MF_SFILES="$_mf_sfiles" MF_SOUTSIDE="$_mf_soutside" MF_FOREIGN="${BOUNDARY_OBSERVED_FOREIGN:-}" MF_REFIGN="${BOUNDARY_REF_ADVANCE_IGNORED:-}" MF_REFREFS="${BOUNDARY_REF_ADVANCE_IGNORED_REFS:-[]}" MF_TIPV="${TIP_VERIFY_RESULT_JSON:-}" \
       node -e 'const fs=require("fs"),f=process.argv[1];const j=JSON.parse(fs.readFileSync(f,"utf8"));const e=process.env;
         if(e.MF_BCODE){j.boundary_code=e.MF_BCODE;j.boundary_reason=e.MF_BREASON.slice(0,2000);}
         if(e.MF_SFILES){try{const sf=JSON.parse(e.MF_SFILES);if(Array.isArray(sf))j.secret_files=sf;}catch(x){}}
         if(e.MF_SOUTSIDE){try{const so=JSON.parse(e.MF_SOUTSIDE);if(Array.isArray(so))j.outside_scope_files=so;}catch(x){}}
         if(e.MF_FOREIGN){j.boundary_observed_foreign=e.MF_FOREIGN.slice(0,2000);}
+        if(e.MF_REFIGN){j.boundary_ref_advance_ignored=e.MF_REFIGN==="true"; try{j.boundary_ref_advance_ignored_refs=JSON.parse(e.MF_REFREFS||"[]")}catch(x){j.boundary_ref_advance_ignored_refs=[]}}
         if(e.MF_TIPV){try{const t=JSON.parse(e.MF_TIPV);if(t&&typeof t==="object"&&typeof t.verify_tail==="string"&&t.verify_tail)j.verify_tail=t.verify_tail;}catch(x){}}
         fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" 2>/dev/null || true
   fi
@@ -13619,6 +13625,17 @@ WORKER_ENV_ALLOWLIST_AGY=(
   GEMINI_API_KEY
   GOOGLE_API_KEY
   AGY_FIXTURE_HELPER
+  # Test-fixture seams: part4 / fingerprint stubs mutate the main checkout
+  # through these names. The worker's env -i would otherwise drop them and
+  # the mutation cases would silently never run.
+  MAIN_SBX
+  MUTATE
+  OTHER_WT
+  SIBLING_REF
+  RAIL_IO_DIR
+  PUSH_RC_FILE
+  CUSTOM_RC_FILE
+  REAL_HOOKS
   AUTOPILOT_AGY_STDIN_MAX_BYTES
   AUTOPILOT_AGY_FILE_MAX_BYTES
   AUTOPILOT_AGY_FILE_FALLBACK
@@ -15126,13 +15143,15 @@ process.exit(0);
 HANDS_BOUNDARY_ERROR=""
 HANDS_BOUNDARY_CODE=""
 BOUNDARY_OBSERVED_FOREIGN=""
+BOUNDARY_REF_ADVANCE_IGNORED=""
+BOUNDARY_REF_ADVANCE_IGNORED_REFS=""
 # Main-checkout comparison runs on EVERY outcome — including no_op and failure — because
 # the case it exists for is hands committing in the MAIN checkout while the hands HEAD
 # never moves (review finding, 2026-09-13). Gating it on "a worktree commit exists" would
 # skip exactly the incident.
 check_main_checkout_boundary() {
   HANDS_BOUNDARY_ERROR=""; HANDS_BOUNDARY_CODE=""
-  local after after_parts delta leaks
+  local after after_parts delta leaks ignored_refs
   after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
   after="$(main_checkout_parts_digest "$after_parts")"
   case "${MAIN_CHECKOUT_BEFORE}${after}" in *UNVERIFIABLE-*)
@@ -15147,6 +15166,28 @@ check_main_checkout_boundary() {
       # Keep the round; record what was seen so it can be counted later.
       BOUNDARY_OBSERVED_FOREIGN="$(main_checkout_describe_delta "${MAIN_CHECKOUT_BEFORE_PARTS:-}" "$after_parts" 2>/dev/null)"
       [ -n "$BOUNDARY_OBSERVED_FOREIGN" ] || BOUNDARY_OBSERVED_FOREIGN="fingerprint changed"
+      return 0
+    fi
+    # Grok with a live strace: a hit means THIS worker wrote the main checkout.
+    # Do not let the unrelated-ref rule excuse that write.
+    if [ "${IS_GROK:-0}" -eq 1 ] && [ "${GROK_BOUNDARY_SCOPE:-}" = ownproc ] && [ -n "${GROK_BOUNDARY_LOG:-}" ] && [ -f "${GROK_BOUNDARY_LOG}" ]; then
+      HANDS_BOUNDARY_CODE="main_checkout_mutated"
+      delta="$(main_checkout_describe_delta "${MAIN_CHECKOUT_BEFORE_PARTS:-}" "$after_parts")"
+      leaks="$(main_checkout_wt_symlink_leaks "$WT")"
+      HANDS_BOUNDARY_ERROR="boundary_rejected: main checkout mutated during the round under ${MAIN_CHECKOUT:-?} (${delta}; before=${MAIN_CHECKOUT_BEFORE:0:12} after=${after:0:12}); the rail cannot attribute the change, so the round is discarded with the worktree retained — re-dispatch once the main checkout is quiescent"
+      [ -z "$leaks" ] || HANDS_BOUNDARY_ERROR="${HANDS_BOUNDARY_ERROR}. Likely cause: the worktree holds symlink(s) into the main checkout (${leaks}); a write through one lands in the main checkout (BL-0416: vite's node_modules/.vite-temp). Remove the symlink and install dependencies inside the worktree"
+      return 1
+    fi
+    # Unrelated ref advances (another merge, fetch, notes) are not this round's
+    # mutation when none of the new commits belong to this run (PM 01MABBGECX).
+    # GROK_BOUNDARY_SCOPE=allcheckout is the old reject-everything control: do
+    # not let the ignore rule weaken that negative control.
+    ignored_refs=""
+    if [ "${GROK_BOUNDARY_SCOPE:-}" != allcheckout ] \
+       && ignored_refs="$(main_checkout_ref_advance_ignorable "${MAIN_CHECKOUT_BEFORE_PARTS:-}" "$after_parts")"; then
+      BOUNDARY_REF_ADVANCE_IGNORED=true
+      BOUNDARY_REF_ADVANCE_IGNORED_REFS="$(printf '%s' "$ignored_refs" | awk 'NF' | awk 'BEGIN{printf "["} {printf "%s\"%s\"", (NR>1?",":""), $0} END{printf "]"}')"
+      [ -n "$BOUNDARY_REF_ADVANCE_IGNORED_REFS" ] || BOUNDARY_REF_ADVANCE_IGNORED_REFS="[]"
       return 0
     fi
     HANDS_BOUNDARY_CODE="main_checkout_mutated"
@@ -16988,7 +17029,7 @@ dispatch_detached_run() {
   rm -f "$RESULT_FILE" "$EXIT_FILE"
   local state_file; state_file="$(mktemp -t hetero-detach-state-XXXXXX)"
   {
-  declare -p MODEL BASE BASE_INPUT TIMEOUT AGY_BIN GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
+  declare -p MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
       WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
@@ -17012,7 +17053,7 @@ dispatch_detached_run() {
     declare -p NO_VERIFY_TIP VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS WRITE_SCOPE_ARG WRITERESOLVE_DONE 2>/dev/null || true
     # Hands boundary gates (item (E)): the pre-hands main-checkout fingerprint MUST cross the
     # detach boundary as the parent measured it, and the push-blocking env with it.
-    declare -p MAIN_CHECKOUT MAIN_CHECKOUT_BEFORE MAIN_CHECKOUT_BEFORE_PARTS HANDS_GIT_ENV HANDS_BOUNDARY_ERROR HANDS_BOUNDARY_CODE 2>/dev/null || true
+    declare -p MAIN_CHECKOUT MAIN_CHECKOUT_BEFORE MAIN_CHECKOUT_BEFORE_PARTS HANDS_GIT_ENV HANDS_BOUNDARY_ERROR HANDS_BOUNDARY_CODE BOUNDARY_OBSERVED_FOREIGN BOUNDARY_REF_ADVANCE_IGNORED BOUNDARY_REF_ADVANCE_IGNORED_REFS 2>/dev/null || true
     # The after-fingerprint in the detached child must use the same scope and the same
     # sibling namespaces the parent's before-fingerprint did. Without the scope, the child
     # measures every ref and every detached round rejects (fleet 01M788GD).
@@ -17097,8 +17138,8 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f agy_print_timeout agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
+    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \

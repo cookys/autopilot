@@ -13,6 +13,13 @@
 . "$(dirname "$0")/lib.sh"
 
 install_cli_sentinels
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+# Default /tmp/autopilot-ticket-locks-<uid> is shared with every other suite on this
+# host that dispatches the default ticket; pin a private dir so a concurrent holder
+# cannot turn these cases into lane_busy.
+export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.ticket-locks"
+mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"
+chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \
   AUTOPILOT_DISPATCH_DEPTH 2>/dev/null || true
@@ -25,6 +32,8 @@ unset _git_cfg_i
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/engine-capability"
 mkdir -p "$ENGINE_CAPABILITY_DIR"
+export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/fp-runs"
+mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode-empty"
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 
@@ -60,6 +69,21 @@ cat > "$STUB" <<'EOS'
 echo ok > ok.txt; git add ok.txt; git -c user.email=t@t -c user.name=t commit -q -m "hands"
 case "${MUTATE:-none}" in
   develop) git -C "$MAIN_SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "main moved" ;;
+  mergefile)
+    parent="$(git -C "$MAIN_SBX" rev-parse refs/heads/develop)"
+    idx="$MAIN_SBX/.git/fp-merge-index"
+    rm -f "$idx"
+    GIT_INDEX_FILE="$idx" git -C "$MAIN_SBX" read-tree "$parent"
+    blob="$(printf 'foreign\n' | git -C "$MAIN_SBX" hash-object -w --stdin)"
+    GIT_INDEX_FILE="$idx" git -C "$MAIN_SBX" update-index --add --cacheinfo "100644,$blob,foreign-merge.txt"
+    tree="$(GIT_INDEX_FILE="$idx" git -C "$MAIN_SBX" write-tree)"
+    new="$(git -C "$MAIN_SBX" -c user.email=t@t -c user.name=t commit-tree "$tree" -p "$parent" -m "foreign file")"
+    rm -f "$idx"
+    git -C "$MAIN_SBX" merge -q --ff-only "$new" ;;
+  fetch) git -C "$MAIN_SBX" update-ref refs/remotes/origin/fetched "$(git -C "$MAIN_SBX" rev-parse HEAD)" ;;
+  notes) git -C "$MAIN_SBX" -c user.email=t@t -c user.name=t notes add -f -m "foreign note" HEAD ;;
+  mergerun) git -C "$MAIN_SBX" -c user.email=t@t -c user.name=t merge -q --no-edit "$(git rev-parse HEAD)" ;;
+  editfile) echo tampered >> "$MAIN_SBX/README-fp.txt" ;;
   symlink) mkdir -p cl; ln -s "$MAIN_SBX/node_modules" cl/node_modules
            mkdir -p cl/node_modules/.vite-temp; echo cfg > cl/node_modules/.vite-temp/vitest.config.js ;;
   insidelink) mkdir -p cl/node_modules; ln -s ../ok.txt cl/inside-link ;;
@@ -86,6 +110,36 @@ git -C "$SBX" branch pre-existing
 git -C "$SBX" branch doomed
 git -C "$SBX" branch side-branch
 git -C "$SBX" branch tracked origin/develop >/dev/null
+echo base > "$SBX/README-fp.txt"
+git -C "$SBX" add README-fp.txt
+git -C "$SBX" -c user.email=t@t -c user.name=t commit -q -m "fp readme"
+BASE_FULL="$(git -C "$SBX" rev-parse HEAD)"
+git -C "$SBX" update-ref refs/remotes/origin/develop "$BASE_FULL"
+
+mf_field() { # dispatch-out field
+  local id field="$2" from_out=""
+  from_out="$(printf '%s\n' "$1" | node -e '
+    let d=""; process.stdin.on("data",c=>d+=c).on("end",()=>{
+      const lines=d.split(/\n/).filter(l=>l.trim().startsWith("{"));
+      const k=process.argv[1];
+      for (let i=lines.length-1;i>=0;i--) {
+        try {
+          const m=JSON.parse(lines[i]);
+          if (Object.prototype.hasOwnProperty.call(m,k)) {
+            const v=m[k];
+            process.stdout.write(v===undefined?"":(typeof v==="string"?v:JSON.stringify(v)));
+            return;
+          }
+        } catch (e) {}
+      }
+    });
+  ' "$field")"
+  if [ -n "$from_out" ]; then printf '%s' "$from_out"; return 0; fi
+  id="$(printf '%s\n' "$1" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p' | tail -n 1)"
+  [ -n "$id" ] || { printf ''; return 0; }
+  node -e 'const fs=require("fs");const p=process.argv[1],k=process.argv[2];try{const m=JSON.parse(fs.readFileSync(p,"utf8"));const v=m[k];process.stdout.write(v===undefined?"":(typeof v==="string"?v:JSON.stringify(v)));}catch(e){process.stdout.write("")}' \
+    "$AUTOPILOT_DISPATCH_RUNS_DIR/${id}.manifest.json" "$field"
+}
 
 OUT="$(run hetero/day-look/c none)"
 assert_contains "$OUT" '"status": "committed"' "own --branch ref moving alone is not a main-checkout mutation"
@@ -126,9 +180,11 @@ git -C "$SBX" branch -D other-wt-branch >/dev/null 2>&1 || true
 DEV_BEFORE="$(git -C "$SBX" rev-parse refs/heads/develop)"
 OUT="$(run hetero/day-look/e develop)"
 DEV_AFTER="$(git -C "$SBX" rev-parse refs/heads/develop)"
-assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "(3) the main checkout's branch advancing is still a mutation"
-assert_contains "$OUT" "refs/heads/develop ${DEV_BEFORE:0:12} -> ${DEV_AFTER:0:12}" "(3) …and the rejection names refs/heads/develop with before and after sha"
-assert_contains "$OUT" "HEAD ${DEV_BEFORE:0:12} -> ${DEV_AFTER:0:12}" "(3) …and HEAD with before and after sha"
+assert_contains "$OUT" '"status": "committed"' "(3) an unrelated commit on the main checkout's develop is not a mutation"
+assert_not_contains "$OUT" 'main_checkout_mutated' "(3) …no boundary_code"
+assert_neq "$DEV_BEFORE" "$DEV_AFTER" "(3) fixture: develop really advanced"
+assert_eq "$(mf_field "$OUT" boundary_ref_advance_ignored)" "true" "(3) manifest records boundary_ref_advance_ignored"
+assert_contains "$(mf_field "$OUT" boundary_ref_advance_ignored_refs)" "refs/heads/develop" "(3) …and names refs/heads/develop"
 
 OUT="$(run hetero/day-look/s switch)"
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "(4) switching the main checkout's HEAD is still a mutation"
@@ -344,5 +400,69 @@ git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "own b
 D1="$(fp_digest "$LIBSRC")"
 assert_neq "$D0" "$D1" "neg control: the digest is not frozen — moving the checkout's own branch changes it"
 git -C "$SBX" reset -q --hard HEAD~1 >/dev/null
+
+# PM 01MABBGECX: unrelated ref advances during a round are ignored; this run's
+# commits landing on a main-checkout ref, a HEAD switch, and a working-tree edit
+# still reject. Each positive case has a mutant that drops the ignore rule.
+OUT="$(run hetero/day-look/mf mergefile)"
+assert_contains "$OUT" '"status": "committed"' "positive: unrelated file merge into develop stays committed"
+assert_not_contains "$OUT" 'main_checkout_mutated' "positive: mergefile no boundary_code"
+assert_eq "$(mf_field "$OUT" boundary_ref_advance_ignored)" "true" "positive: mergefile manifest records ignored advance"
+assert_file_exists "$SBX/foreign-merge.txt" "positive: mergefile fixture landed the foreign file"
+
+OUT="$(run hetero/day-look/ft fetch)"
+assert_contains "$OUT" '"status": "committed"' "positive: fetch updating a remote ref stays committed"
+assert_not_contains "$OUT" 'main_checkout_mutated' "positive: fetch no boundary_code"
+
+OUT="$(run hetero/day-look/nt notes)"
+assert_contains "$OUT" '"status": "committed"' "positive: unrelated notes ref advance stays committed"
+assert_not_contains "$OUT" 'main_checkout_mutated' "positive: notes no boundary_code"
+assert_eq "$(mf_field "$OUT" boundary_ref_advance_ignored)" "true" "positive: notes manifest records ignored advance"
+assert_contains "$(mf_field "$OUT" boundary_ref_advance_ignored_refs)" "refs/notes/" "positive: notes list names the notes ref"
+
+OUT="$(run hetero/day-look/mr mergerun)"
+assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "reverse: merging this run's commit into develop still rejects"
+assert_contains "$OUT" '"status": "boundary_rejected"' "reverse: mergerun status boundary_rejected"
+git -C "$SBX" reset -q --hard "$DEV_AFTER" >/dev/null 2>&1 || git -C "$SBX" reset -q --hard HEAD~1 >/dev/null
+
+OUT="$(run hetero/day-look/sw2 switch)"
+assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "reverse: switching the main checkout HEAD still rejects"
+git -C "$SBX" checkout -q develop
+
+OUT="$(run hetero/day-look/ed editfile)"
+assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "reverse: editing a main-checkout working-tree file still rejects"
+git -C "$SBX" checkout -q -- README-fp.txt
+
+# Negative control: drop the ignore call. The unrelated-develop positive case
+# must turn red (boundary_rejected) when the fix is absent.
+MUT_ROOT="$TEST_TMP/mut-rail"
+mkdir -p "$MUT_ROOT"
+cp -a "$REPO_ROOT/scripts" "$MUT_ROOT/scripts"
+# dispatch-hetero.sh sources siblings by SELF_DIR; keep the rest of the repo reachable.
+# docs/ is required: D2 reads platform-capabilities.json relative to SELF_DIR/..
+for _d in hooks skills references platforms mods docs src; do
+  [ -e "$REPO_ROOT/$_d" ] && ln -s "$REPO_ROOT/$_d" "$MUT_ROOT/$_d"
+done
+sed_mutate "$MUT_ROOT/scripts/dispatch-hetero.sh" 's/ignored_refs="\$(main_checkout_ref_advance_ignorable/ignored_refs="$(false \&\& main_checkout_ref_advance_ignorable/'
+SCRIPT_SAVE="$SCRIPT"
+SCRIPT="$MUT_ROOT/scripts/dispatch-hetero.sh"
+OUT="$(run hetero/day-look/neg develop)"
+assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "neg control: without the ignore rule an unrelated develop advance rejects"
+assert_contains "$OUT" '"status": "boundary_rejected"' "neg control: …status boundary_rejected"
+git -C "$SBX" reset -q --hard HEAD~1 >/dev/null 2>&1 || true
+
+OUT="$(run hetero/day-look/negmf mergefile)"
+assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "neg control: without the ignore rule an unrelated file merge rejects"
+assert_contains "$OUT" '"status": "boundary_rejected"' "neg control: mergefile …status boundary_rejected"
+git -C "$SBX" reset -q --hard HEAD~1 >/dev/null 2>&1 || true
+rm -f "$SBX/foreign-merge.txt"
+
+OUT="$(run hetero/day-look/negnt notes)"
+assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "neg control: without the ignore rule an unrelated notes advance rejects"
+assert_contains "$OUT" '"status": "boundary_rejected"' "neg control: notes …status boundary_rejected"
+
+OUT="$(run hetero/day-look/negft fetch)"
+assert_contains "$OUT" '"status": "committed"' "neg control: fetch of a remote ref stays committed even without the ignore rule (remotes are outside the fingerprint)"
+SCRIPT="$SCRIPT_SAVE"
 
 finalize_test

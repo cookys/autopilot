@@ -6,7 +6,7 @@
 // Everything else is reported with a reason
 // and never touched. --apply runs `git worktree remove` (no --force) on REAP entries only; the branch ref stays.
 // Test-only injection (proc reader, between-classify-and-apply callback) goes through run(argv, inj); the CLI takes none.
-// Clones and plain directories are reported, never deleted. Exit 0 except bad usage (2) and a refused/stopped --apply (1: an unreadable process cwd with no 0700 ancestor).
+// Clones and plain directories are reported, never deleted. Exit 0 except bad usage (2) and a refused/stopped --apply (1: classifyProc unknown, or another uid's unreadable cwd with no 0700 ancestor).
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -124,7 +124,14 @@ function run(argv, inj) {
       }
     }
     for (const arr of pidsByName.values()) arr.sort((a, b) => a - b);
-    return { names, pidsByName, failures };
+    const classified = removalLog ? removalLog.classifyProc(procDir) : null;
+    return {
+      names,
+      pidsByName,
+      failures,
+      unknown: !!(classified && classified.meta.unknown),
+      proc_error: classified ? classified.meta.proc_error : null,
+    };
   }
   function worktreeLockState(dir) {
     return removalLog ? removalLog.probeWorktreeLock(dir) : 'free';
@@ -224,14 +231,17 @@ function run(argv, inj) {
 
   const priv = privateAncestor();
   let ruleNote = '';
-  if (snap.failures.length) {
+  if (snap.unknown) {
+    const codeName = (snap.proc_error && snap.proc_error.code) || 'UNKNOWN';
+    ruleNote = 'rule: process table unknown (' + codeName + '); a same-uid cwd could not be read, so deletion is unsafe';
+  } else if (snap.failures.length) {
     ruleNote = priv
       ? 'rule: ' + snap.failures.length + ' unreadable process cwd(s) (' + snap.failures[0].code + '); ' + priv + ' is mode 0700 owned by the caller, so no other non-root user can be inside root'
       : 'rule: ' + snap.failures.length + ' unreadable process cwd(s) (' + snap.failures[0].code + ') and no ancestor of root is mode 0700 owned by the caller; deletion is unsafe';
   }
   let code = 0;
   if (opt.apply) {
-    if (snap.failures.length && !priv) {
+    if (snap.unknown || (snap.failures.length && !priv)) {
       process.stderr.write('reap-scratch: refusing --apply, nothing removed. ' + ruleNote + '\n');
       return 1;
     }
@@ -242,7 +252,11 @@ function run(argv, inj) {
       const target = path.join(root, r.name);
       const branch = branchByName.get(r.name) || null;
       const now = readLive(); // live cwds right before this removal, not the classification snapshot
-      if (now.failures.length && !priv) {
+      if (now.unknown || (now.failures.length && !priv)) {
+        if (now.unknown) {
+          const codeName = (now.proc_error && now.proc_error.code) || 'UNKNOWN';
+          ruleNote = 'rule: process table unknown (' + codeName + '); a same-uid cwd could not be read, so deletion is unsafe';
+        }
         process.stderr.write('reap-scratch: stopping, unreadable process cwd appeared. ' + ruleNote + '\n');
         code = 1;
         break;

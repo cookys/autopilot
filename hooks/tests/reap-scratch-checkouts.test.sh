@@ -10,7 +10,7 @@ new_fixture() { # <dir>: main repo with worktrees in <dir>/scratch
   local d="$1" orphan
   mkdir -p "$d/scratch"
   git init -q -b develop "$d/main"
-  git -C "$d/main" config user.email test@example.com
+  git -C "$d/main" config user.email t@t
   git -C "$d/main" config user.name "Test User"
   printf '__pycache__/\n' > "$d/main/.gitignore"
   printf 'a\n' > "$d/main/f.txt"
@@ -105,7 +105,7 @@ JS
 export INJ_MOD="$REAPER"
 
 # g2: live cwds are re-read before each removal (a process that enters a candidate after classification keeps it)
-T7="$TEST_TMP/fx7"; new_fixture "$T7"; mkdir -p "$T7/proc"
+T7="$TEST_TMP/fx7"; new_fixture "$T7"; mkdir -p "$T7/proc/4000"; ln -s / "$T7/proc/4000/cwd"
 cat > "$T7/hook.sh" <<HOOK
 mkdir -p "$T7/proc/4242"
 ln -s "$T7/scratch/merged" "$T7/proc/4242/cwd"
@@ -130,14 +130,32 @@ OUT=$(INJ_PROC="$T9/proc" node "$INJ" --root "$T9/scratch" --repo "$T9/main" --a
 assert_file_absent "$T9/scratch/merged" "0700 ancestor owned by the caller lets --apply proceed"
 assert_contains "$OUT" "is mode 0700 owned by the caller" "output reports the rule that applied"
 
+# same-uid agy whose cwd cannot be read stays, even when a 0700 ancestor would excuse another uid
+T9B="$TEST_TMP/fx9b"; new_fixture "$T9B"; mkdir -p "$T9B/proc/55"
+printf 'EACCES\n' > "$T9B/proc/55/cwd.err"
+AGY_UID="$(id -u)"; AGY_GID="$(id -g)"; if [ "$AGY_GID" = 65534 ]; then AGY_GID=1; else AGY_GID=65534; fi
+printf 'Name:\tagy\nState:\tS (sleeping)\nUid:\t%s\t%s\t%s\t%s\nGid:\t%s\t%s\t%s\t%s\n' "$AGY_UID" "$AGY_UID" "$AGY_UID" "$AGY_UID" "$AGY_GID" "$AGY_GID" "$AGY_GID" "$AGY_GID" > "$T9B/proc/55/status"
+chmod 700 "$T9B"
+INJ_PROC="$T9B/proc" node "$INJ" --root "$T9B/scratch" --repo "$T9B/main" --apply > /dev/null 2>&1 < /dev/null
+assert_file_exists "$T9B/scratch/merged" "same-uid agy with unreadable cwd is not removed behind a 0700 ancestor"
+
 # negative control: re-read removed -> the late-entering process no longer protects the worktree
 MUT2="$TEST_TMP/mutant2.js"
 sed_mutant "$REAPER" "$MUT2" 's/const now = readLive();.*/const now = { failures: [], names: live };/'
-T10="$TEST_TMP/fx10"; new_fixture "$T10"; mkdir -p "$T10/proc"
+T10="$TEST_TMP/fx10"; new_fixture "$T10"; mkdir -p "$T10/proc/4000"; ln -s / "$T10/proc/4000/cwd"
 printf 'mkdir -p "%s/proc/4242"\nln -s "%s/scratch/merged" "%s/proc/4242/cwd"\n' "$T10" "$T10" "$T10" > "$T10/hook.sh"
 INJ_MOD="$MUT2" INJ_PROC="$T10/proc" INJ_HOOK="$T10/hook.sh" node "$INJ" --root "$T10/scratch" --repo "$T10/main" --apply < /dev/null > /dev/null
 if [ -d "$T10/scratch/merged" ]; then fail "negative control: stale-snapshot mutant kept the worktree (test cannot detect the break)"
 else __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); fi
+
+# An empty process table is unknown, so apply must leave every candidate intact.
+TEMPTY="$TEST_TMP/fx-empty"; new_fixture "$TEMPTY"; mkdir -p "$TEMPTY/proc"
+INJ_PROC="$TEMPTY/proc" node "$INJ" --root "$TEMPTY/scratch" --repo "$TEMPTY/main" --apply > /dev/null 2>&1 < /dev/null
+RC=$?
+assert_eq "$([ "$RC" -ne 0 ] && echo refused)" refused "empty process table refuses --apply"
+for n in merged ignored dirty untracked unreach kept aclone plain; do
+  assert_file_exists "$TEMPTY/scratch/$n" "empty process table keeps $n"
+done
 
 # g3: the CLI ignores the removed env seams; a live cwd still protects
 T11="$TEST_TMP/fx11"; new_fixture "$T11"; mkdir -p "$T11/emptyproc"; printf 'exit 0\n' > "$T11/nohook.sh"

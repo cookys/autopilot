@@ -24,6 +24,24 @@ run_reap() { # run_reap [extra args...] -> __RUN_STDOUT/__RUN_EXIT
   __RUN_STDERR=$(cat "$TEST_TMP/reap.err")
 }
 
+# Real linked worktrees with saved history.
+REPO="$TEST_TMP/repo"
+git init -q "$REPO"
+git -C "$REPO" config user.name Test
+git -C "$REPO" config user.email t@t
+printf 'saved\n' > "$REPO/some-artifact.txt"
+git -C "$REPO" add some-artifact.txt
+git -C "$REPO" commit -qm base
+git -C "$REPO" update-ref refs/remotes/origin/develop HEAD
+make_wt() {
+  git -C "$REPO" worktree add -q -b "$1" "$2" HEAD
+  printf 'created_at=%s\nschema=1\n' "$OLD" > "$2/.autopilot-worktree"
+  : > "$2/.autopilot-worktree.lock"
+}
+add_wt_manifest() {
+  mk_manifest "$1.manifest.json" "{\"schema\":1,\"run_id\":\"$1\",\"worktree\":\"$2\",\"pid\":null,\"started_epoch\":$OLD,\"ended_at\":\"x\",\"ended_epoch\":$OLD}"
+}
+
 # --- A: ended + aged manifest → reaped ----------------------------------------
 mk_manifest "runA.manifest.json" "{\"schema\":1,\"run_id\":\"runA\",\"role\":\"implementer\",\"runner\":\"codex\",\"model\":\"m\",\"worktree\":null,\"lock_path\":null,\"pid\":null,\"scope_unit\":null,\"started_epoch\":$OLD,\"ended_at\":\"x\",\"ended_epoch\":$OLD,\"final_status\":\"committed\"}"
 # --- B: ended + fresh manifest → kept ------------------------------------------
@@ -38,11 +56,29 @@ mk_manifest "runC.manifest.json" "{\"schema\":1,\"run_id\":\"runC\",\"role\":\"i
 
 # --- D: not-ended + dead + aged + marked worktree → both reaped -----------------
 WT_DEAD="$TEST_TMP/wt-dead"
-mkdir -p "$WT_DEAD"
-printf 'created_at=%s\nschema=1\n' "$OLD" > "$WT_DEAD/.autopilot-worktree"
-: > "$WT_DEAD/.autopilot-worktree.lock"
-: > "$WT_DEAD/some-artifact.txt"
+make_wt dead "$WT_DEAD"
 mk_manifest "runD.manifest.json" "{\"schema\":1,\"run_id\":\"runD\",\"role\":\"implementer\",\"runner\":\"codex\",\"model\":\"m\",\"worktree\":\"$WT_DEAD\",\"lock_path\":\"$WT_DEAD/.autopilot-worktree.lock\",\"pid\":null,\"scope_unit\":null,\"started_epoch\":$OLD,\"ended_at\":null,\"ended_epoch\":null,\"final_status\":null}"
+
+WT_UNMERGED="$TEST_TMP/wt-unmerged"
+make_wt unmerged "$WT_UNMERGED"
+printf 'local\n' >> "$WT_UNMERGED/some-artifact.txt"
+git -C "$WT_UNMERGED" commit -qam local
+add_wt_manifest unmerged "$WT_UNMERGED"
+WT_DIRTY="$TEST_TMP/wt-dirty"
+make_wt dirty "$WT_DIRTY"
+printf 'unsaved\n' > "$WT_DIRTY/untracked"
+add_wt_manifest dirty "$WT_DIRTY"
+BROKEN_REPO="$TEST_TMP/broken-repo"
+git init -q "$BROKEN_REPO"
+git -C "$BROKEN_REPO" config user.name Test
+git -C "$BROKEN_REPO" config user.email t@t
+git -C "$BROKEN_REPO" commit -q --allow-empty -m base
+WT_UNKNOWN="$TEST_TMP/wt-unknown"
+git -C "$BROKEN_REPO" worktree add -q -b broken "$WT_UNKNOWN"
+printf 'created_at=%s\nschema=1\n' "$OLD" > "$WT_UNKNOWN/.autopilot-worktree"
+: > "$WT_UNKNOWN/.autopilot-worktree.lock"
+add_wt_manifest unknown "$WT_UNKNOWN"
+rm -rf "$BROKEN_REPO"
 
 # --- F: dead + aged but worktree has NO marker → manifest reaped, wt kept ------
 WT_NOMARK="$TEST_TMP/wt-nomark"
@@ -60,9 +96,27 @@ mk_manifest "runF.manifest.json" "{\"schema\":1,\"run_id\":\"runF\",\"role\":\"i
   assert_file_exists "$RUNS/runA.manifest.json" "dry-run keeps manifest A"
   assert_file_exists "$WT_DEAD/some-artifact.txt" "dry-run keeps dead worktree"
 
+  DRY_RESULT="$__RUN_STDOUT"
   # ================= real reap ==================================================
   run_reap
   assert_exit_code "$__RUN_EXIT" 0 "reap exit 0"
+  WT_UNMERGED="$WT_UNMERGED" WT_DIRTY="$WT_DIRTY" WT_UNKNOWN="$WT_UNKNOWN" DRY_RESULT="$DRY_RESULT" REAL_RESULT="$__RUN_STDOUT" node -e '
+    const a = JSON.parse(process.env.DRY_RESULT), b = JSON.parse(process.env.REAL_RESULT);
+    for (const k of ["reaped_worktrees", "kept_worktrees"]) {
+      if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) process.exit(1);
+    }
+    for (const [p, why] of [[process.env.WT_UNMERGED,"unmerged"], [process.env.WT_DIRTY,"dirty"], [process.env.WT_UNKNOWN,"state_unknown"]]) {
+      if (!b.kept_worktrees.some(x => x.path === p && x.why === why)) process.exit(1);
+    }
+  '
+  assert_exit_code "$?" 0 "dry-run matches real results and reports reasons"
+  assert_file_exists "$RUNS/unmerged.manifest.json" "unmerged manifest kept"
+  assert_file_exists "$RUNS/dirty.manifest.json" "dirty manifest kept"
+  assert_file_exists "$RUNS/unknown.manifest.json" "unknown manifest kept"
+  assert_file_exists "$WT_UNMERGED/some-artifact.txt" "unmerged worktree kept"
+  assert_file_exists "$WT_DIRTY/untracked" "dirty worktree kept"
+  assert_file_exists "$WT_UNKNOWN/.autopilot-worktree" "unknown worktree kept"
+
 
   assert_file_absent "$RUNS/runA.manifest.json" "A: ended+aged manifest reaped"
   assert_file_exists "$RUNS/runB.manifest.json" "B: ended+fresh manifest kept"
@@ -114,10 +168,7 @@ assert_file_exists "$WT_NOLOCK/artifact.txt" "G: lock-missing (n/a) worktree NEV
 # --- H: worktree delete ERRORS → manifest KEPT for a later retry (gpt-5.5 R2) --
 test_wt_removal_failure_keeps_manifest() {
   local wt_stuck="$TEST_TMP/wt-stuck"
-  mkdir -p "$wt_stuck"
-  printf 'created_at=%s\nschema=1\n' "$OLD" > "$wt_stuck/.autopilot-worktree"
-  : > "$wt_stuck/.autopilot-worktree.lock"
-  : > "$wt_stuck/artifact.txt"
+  make_wt stuck "$wt_stuck"
   chmod a-w "$wt_stuck"   # unlink of children now EACCES → rmSync throws
   mk_manifest "runH.manifest.json" "{\"schema\":1,\"run_id\":\"runH\",\"role\":\"implementer\",\"runner\":\"codex\",\"model\":\"m\",\"worktree\":\"$wt_stuck\",\"lock_path\":\"$wt_stuck/.autopilot-worktree.lock\",\"pid\":null,\"scope_unit\":null,\"started_epoch\":$OLD,\"ended_at\":null,\"ended_epoch\":null,\"final_status\":null}"
   run_reap
@@ -130,6 +181,57 @@ test_wt_removal_failure_keeps_manifest() {
 if [ "$(id -u)" -ne 0 ]; then
   test_wt_removal_failure_keeps_manifest
 fi
+
+# Replace the module in the require cache only for this process; production has no seam.
+WT_PROC="$TEST_TMP/wt-proc"
+make_wt proc "$WT_PROC"
+add_wt_manifest proc "$WT_PROC"
+PROC_RESULT=$(STATUS_JS="$STATUS_JS" RUNS="$RUNS" node -e '
+  const mod = require.resolve(process.env.STATUS_JS.replace(/dispatch-status\.js$/, "lib/worktree-removal-log.js"));
+  const actual = require(mod);
+  require.cache[mod].exports = { ...actual, findLivePids: () => null };
+  process.argv = [process.argv[0], process.env.STATUS_JS, "--reap", "--dir", process.env.RUNS, "--days", "7"];
+  const Module = require("module"), fs = require("fs");
+  const m = new Module(process.env.STATUS_JS, module);
+  m.filename = process.env.STATUS_JS;
+  m.paths = Module._nodeModulePaths(require("path").dirname(m.filename));
+  m._compile(fs.readFileSync(m.filename, "utf8").replace("require.main === module", "true"), m.filename);
+')
+assert_exit_code "$?" 0 "unavailable process table reap exit 0"
+WT_PROC="$WT_PROC" PROC_RESULT="$PROC_RESULT" node -e '
+  const result = JSON.parse(process.env.PROC_RESULT);
+  if (!result.kept_worktrees.some(x => x.path === process.env.WT_PROC && x.why === "proc_unavailable")) process.exit(1);
+'
+assert_exit_code "$?" 0 "unavailable process table reported"
+assert_file_exists "$WT_PROC/some-artifact.txt" "unavailable process table keeps worktree"
+assert_file_exists "$RUNS/proc.manifest.json" "unavailable process table keeps manifest"
+rm -f "$RUNS/proc.manifest.json"
+
+# A marked subdirectory of a clean repository is not itself a worktree.
+OUTER="$TEST_TMP/outer"
+git init -q "$OUTER"
+git -C "$OUTER" config user.name Test
+git -C "$OUTER" config user.email t@t
+printf 'tmp/\n' > "$OUTER/.gitignore"
+git -C "$OUTER" add .gitignore
+git -C "$OUTER" commit -qm base
+git -C "$OUTER" update-ref refs/remotes/origin/develop HEAD
+WT_NESTED="$OUTER/tmp/wt1"
+mkdir -p "$WT_NESTED"
+printf 'created_at=%s\nschema=1\n' "$OLD" > "$WT_NESTED/.autopilot-worktree"
+: > "$WT_NESTED/.autopilot-worktree.lock"
+printf 'unsaved\n' > "$WT_NESTED/untracked"
+add_wt_manifest nested "$WT_NESTED"
+run_reap
+assert_exit_code "$__RUN_EXIT" 0 "nested non-worktree reap exit 0"
+WT_NESTED="$WT_NESTED" REAP_RESULT="$__RUN_STDOUT" node -e '
+  const result = JSON.parse(process.env.REAP_RESULT);
+  if (!result.kept_worktrees.some(x => x.path === process.env.WT_NESTED && x.why === "state_unknown")) process.exit(1);
+'
+assert_exit_code "$?" 0 "nested non-worktree reported state_unknown"
+assert_file_exists "$WT_NESTED" "nested directory kept"
+assert_file_exists "$WT_NESTED/untracked" "nested unsaved file kept"
+rm -f "$RUNS/nested.manifest.json"
 
 # --- unparseable manifest is skipped with an error entry, not deleted ----------
 printf 'not json' > "$RUNS/junk.manifest.json"

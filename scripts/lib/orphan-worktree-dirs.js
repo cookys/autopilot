@@ -4,11 +4,13 @@
 // A hetero worktree root (e.g. a `hetero-wt/` dir) can hold directories whose `.git` is a FILE
 // ("gitdir: <parent>/.git/worktrees/<name>") pointing at a parent repo that was deleted. No repo
 // lists them in `git worktree list`, so the git-based reapers never see them. Git cannot work
-// there, so the decision is filesystem-only:
+// there, so the decision is filesystem-only and never deletes:
 //   orphan  = <dir>/.git is a regular file, its `gitdir:` target does not exist.
-//   reap    = newest mtime anywhere under <dir> is older than the threshold (default 3 days);
-//             otherwise keep with why "recent_activity".
-// Directories whose .git is a directory, or whose gitdir target exists, are never listed.
+//   decision is always keep. why is orphan_listed_gitdir_missing_idle_<N>d when the newest mtime
+//             anywhere under <dir> is older than the threshold (default 3 days), otherwise
+//             recent_activity. An unreadable tree is unreadable_tree.
+//   reapable is always 0.
+// Directories whose .git is a directory, whose gitdir target exists, or that have no .git entry, are never listed.
 
 const fs = require('fs');
 const path = require('path');
@@ -56,8 +58,8 @@ function evaluateOrphanDir(dir, minAgeDays, nowMs) {
   const newest = newestMtimeMs(dir);
   if (newest === null) return { kind: 'orphan_worktree_dir', path: dir, gitdir: resolved, age_days: null, decision: 'keep', why: 'unreadable_tree' };
   const ageDays = (nowMs - newest) / 86400000;
-  const reap = ageDays >= minAgeDays;
-  return { kind: 'orphan_worktree_dir', path: dir, gitdir: resolved, age_days: Math.round(ageDays * 100) / 100, decision: reap ? 'reap' : 'keep', why: reap ? `gitdir_missing_and_idle_${minAgeDays}d` : 'recent_activity' };
+  const idle = ageDays >= minAgeDays;
+  return { kind: 'orphan_worktree_dir', path: dir, gitdir: resolved, age_days: Math.round(ageDays * 100) / 100, decision: 'keep', why: idle ? `orphan_listed_gitdir_missing_idle_${minAgeDays}d` : 'recent_activity' };
 }
 
 function scanOrphanWorktreeDirs(root, opts = {}) {
@@ -68,26 +70,11 @@ function scanOrphanWorktreeDirs(root, opts = {}) {
   let names;
   try { names = fs.readdirSync(rootAbs); } catch { return { root: rootAbs, min_age_days: minAgeDays, count: 0, reapable: 0, kept: 0, items }; }
   for (const name of names.sort()) {
-    const item = evaluateOrphanDir(path.join(rootAbs, name), minAgeDays, nowMs);
+    const full = path.join(rootAbs, name);
+    const item = evaluateOrphanDir(full, minAgeDays, nowMs);
     if (item) items.push(item);
   }
-  const reapable = items.filter((i) => i.decision === 'reap').length;
-  return { root: rootAbs, min_age_days: minAgeDays, count: items.length, reapable, kept: items.length - reapable, items };
+  return { root: rootAbs, min_age_days: minAgeDays, count: items.length, reapable: 0, kept: items.length, items };
 }
 
-// Removes the reapable items. Re-checks orphan-ness and age right before each rm and writes one
-// audit line (via opts.audit, default stderr) before deleting.
-function reapOrphanWorktreeDirs(scan, opts = {}) {
-  const audit = opts.audit || ((line) => process.stderr.write(`${line}\n`));
-  const removed = []; const kept = [];
-  for (const it of scan.items) {
-    if (it.decision !== 'reap') { kept.push({ path: it.path, why: it.why }); continue; }
-    const again = evaluateOrphanDir(it.path, scan.min_age_days, opts.nowMs || Date.now());
-    if (!again || again.decision !== 'reap') { kept.push({ path: it.path, why: again ? again.why : 'no_longer_orphan' }); continue; }
-    audit(`reap: orphan_worktree_dir ${it.path} gitdir=${it.gitdir} age_days=${it.age_days}`);
-    try { fs.rmSync(it.path, { recursive: true, force: true }); removed.push({ path: it.path, age_days: it.age_days }); } catch (e) { kept.push({ path: it.path, why: `rm failed: ${e.message}` }); }
-  }
-  return { removed, kept };
-}
-
-module.exports = { scanOrphanWorktreeDirs, reapOrphanWorktreeDirs, DEFAULT_MIN_AGE_DAYS };
+module.exports = { scanOrphanWorktreeDirs, DEFAULT_MIN_AGE_DAYS };

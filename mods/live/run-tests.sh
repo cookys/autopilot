@@ -24,7 +24,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 node "$here/gen-locales.js" --check
 # the shared contract: band-contract-data.ts must match band-statusline-contract.json (a hooks module cannot import the JSON)
 node "$here/gen-band-contract.js" --check
-# the shared LookTarget cleaner: look-target.ts must match src/status/look-target.js (a hooks module cannot require src/)
+# the shared LookTarget cleaner: mods/core/look-target.ts must match src/status/look-target.js (a hooks module cannot require src/)
 node "$here/gen-look-target.js" --check
 node --test "$here/gen-locales.test.js"
 node --test "$here/look-target.test.js"
@@ -59,6 +59,8 @@ node --test "$here/consolefeed.test.js"
 node --test "$here/pollgate.test.js"
 # the per-host fleet result cache (fleetcache.ts: the flock single-flight four-way split, nice prefix, tmp+mv, corruption self-heal, TTL)
 node --test "$here/fleetcache.test.js"
+# P2: the versioned fleet summary file matches the atom payload (schema autopilot.fleet/1)
+node --test "$here/fleet-summary-file.test.js"
 # the quota page's pick (pages/quota-pick.ts: worstPool / rankPools, g2 A1 / A7 order, the no-pace fallback): pure, imports the real source
 node --test "$here/pages/quota-pick.test.js" < /dev/null
 # console.test.ts (C1 U8: KR8 order and counts, the leak red light) is picked up by `claude plugin test` below with the other *.test.ts files
@@ -78,6 +80,8 @@ cp -r "$here" "$tmp/mods/live"
 cp -r "$here/../core" "$tmp/mods/core"
 cp -r "$here/../viewer" "$tmp/mods/viewer"
 cp -r "$here/../tux" "$tmp/mods/tux"
+mkdir -p "$tmp/scripts"
+cp "$here/../../scripts/publish-fleet-file.js" "$tmp/scripts/"
 rm -f "$tmp/mods/tux/"*.test.js
 rm -f "$tmp/mods/live/run-tests.sh"
 rm -f "$tmp/mods/core/"*.test.ts "$tmp/mods/core/"*.test.js "$tmp/mods/core/run-tests.sh" # the core suites run from their own wrapper

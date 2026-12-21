@@ -261,6 +261,43 @@ export function fleetSummary(view: FleetView, classify: FleetClassifier): FleetS
   return { v: FLEET_SUMMARY_V, fetchedMs: view.fetchedMs, error: view.error, capped: view.capped, totals, lanes, topStuck }
 }
 
+// Cross-plugin file for codeforge forge-stats (pane split P2). The `$.state` atom `autopilot.fleet` is still written; P3 移除 atom.
+export const FLEET_SUMMARY_SCHEMA = 'autopilot.fleet/1'
+export const FLEET_SUMMARY_FILE = 'fleet.json'
+export type FleetSummaryDocument = FleetSummary & { schema: typeof FLEET_SUMMARY_SCHEMA }
+export function fleetSummaryDocument(summary: FleetSummary): FleetSummaryDocument {
+  return { schema: FLEET_SUMMARY_SCHEMA, v: summary.v, fetchedMs: summary.fetchedMs, error: summary.error, capped: summary.capped, totals: summary.totals, lanes: summary.lanes, topStuck: summary.topStuck }
+}
+export function fleetSummaryPath(home: string): string {
+  return home.replace(/\/+$/, '') + '/.autopilot/state/' + FLEET_SUMMARY_FILE
+}
+export type FleetFileDeps = {
+  mkdir: (dir: string) => Promise<void>
+  write: (path: string, text: string) => Promise<void>
+  rename: (from: string, to: string) => Promise<void>
+  unlink?: (path: string) => Promise<void>
+  nonce?: () => string
+}
+function fleetTmpNonce(): string {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
+}
+// Atomic publish: write a unique sibling tmp, then rename onto the destination.
+// A failed write or rename unlinks the tmp so a leftover never sits next to fleet.json.
+export async function writeFleetSummaryFile(deps: FleetFileDeps, home: string, summary: FleetSummary): Promise<string> {
+  const dest = fleetSummaryPath(home)
+  const dir = dest.slice(0, dest.lastIndexOf('/'))
+  const tmp = dest + '.' + (deps.nonce ?? fleetTmpNonce)() + '.tmp'
+  await deps.mkdir(dir)
+  try {
+    await deps.write(tmp, JSON.stringify(fleetSummaryDocument(summary)))
+    await deps.rename(tmp, dest)
+  } catch (e) {
+    if (deps.unlink) await deps.unlink(tmp).catch(() => undefined)
+    throw e
+  }
+  return dest
+}
+
 // ---- the other hosts' cards (fleetcards phase 1, PM 01M6W4RNP6): READ-ONLY view of two files the PM host keeps (scripts/fleet-card-mirror.js writes the mirror; the PM keeps the to-do file) ----
 // Both files are outside input: every row is checked here again; a row of the wrong shape is skipped and counted, a file that is not JSON is an error line, never an empty table.
 // The panel runs no command and answers nothing: the card is answered in the session named on its row.

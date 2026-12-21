@@ -1,7 +1,7 @@
 // mods/viewer/strings.ts — the viewer pane's words (the pane is for the owner; the one line the MODEL reads is English and lives in model.ts).
-// Locale choice is the live mod's rule (live/i18n.ts resolveLocale): ~/.autopilot/config.json ui.locale > AUTOPILOT_LOCALE > Claude Code's language > LC_ALL / LANG > en.
+// Locale choice is the core rule (core/locale.ts resolveLocale): ~/.autopilot/config.json ui.locale > AUTOPILOT_LOCALE > Claude Code's language > LC_ALL / LANG > en.
 
-import type { Locale, Vars } from '../live/i18n'
+import type { Locale, Vars } from '../core/locale'
 
 const EN: Record<string, string> = {
   'viewer.lines': 'lines {a} to {b} of {n}',

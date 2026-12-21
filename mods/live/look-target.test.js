@@ -2,7 +2,7 @@
 
 // mods/live/look-target.test.js — parseLookTarget (mods/live/model.ts) and cleanLookTarget
 // (src/status/decision-input.js) consume one canonical implementation (src/status/look-target.js ->
-// generated mods/live/look-target.ts via mods/live/gen-look-target.js).
+// generated mods/core/look-target.ts via mods/live/gen-look-target.js; live re-exports core).
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -29,9 +29,9 @@ const cases = [
   { kind: 'other', path: 'src/a.ts' },
 ];
 
-test('mods/live/look-target.ts matches generated output of src/status/look-target.js (and fails on drift)', () => {
+test('mods/core/look-target.ts matches generated output of src/status/look-target.js (and fails on drift)', () => {
   const res = checkSync();
-  assert.equal(res.ok, true, 'mods/live/look-target.ts drifted from src/status/look-target.js');
+  assert.equal(res.ok, true, 'mods/core/look-target.ts drifted from src/status/look-target.js');
   // Negative control: any rule change in one copy without regenerating fails the sync check.
   const drifted = res.expected.replace('>= 1', '>= 0');
   assert.notEqual(drifted, res.expected);
@@ -46,7 +46,9 @@ test('decision-input and live model both consume the canonical cleaner, and Code
   assert.deepEqual(checkCodexMirrors(), []);
   const { parseLookTarget } = await import('./model.ts');
   const { cleanLookTarget: modCleanLookTarget } = await import('./look-target.ts');
+  const { cleanLookTarget: coreCleanLookTarget } = await import('../core/look-target.ts');
   assert.equal(parseLookTarget, modCleanLookTarget);
+  assert.equal(modCleanLookTarget, coreCleanLookTarget);
 });
 
 test('parseLookTarget matches cleanLookTarget on the same inputs', async () => {

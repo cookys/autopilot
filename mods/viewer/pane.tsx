@@ -1,6 +1,6 @@
 // mods/viewer/pane.tsx — the viewer window: the path, a count line, a hint line, the text, and a fixed action strip under it. Pure view over the state register.ts holds; `el`
 // comes from $.ui.resolve(e).
-// Layout (design plan §12.10, the shared frame in ../live/scroll.tsx): head (path, the range on screen, the hint), the scrolling content (the answer rows first, then the file or the
+// Layout (design plan §12.10, the shared frame in ../core/scroll.tsx): head (path, the range on screen, the hint), the scrolling content (the answer rows first, then the file or the
 // diff, cut into rows by the mod), a rule, the action strip. The strip never scrolls: row 1 the answer buttons, row 2 the part buttons (a file shown in parts), then the question
 // field, then the status line (always reserved, so the content window does not jump when a call starts). Scrolling is the mod's: arrows, PgUp, PgDn, Home, End and the wheel reach
 // `ui.scroll` (register.ts). Without a frame (a host that gave no room) the plain tree is drawn and the engine scrolls it.
@@ -8,8 +8,8 @@
 
 import { PALETTE } from '../tux/palette.ts'
 import { displayWidth } from '../tux/width.ts'
-import { frameOf, scrollFrame, sliceCells, wrapCells } from '../live/scroll'
-import type { ScrollModel } from '../live/scroll'
+import { frameOf, scrollFrame, sliceCells, wrapCells } from '../core/scroll'
+import type { ScrollModel } from '../core/scroll'
 import { DIFF_CHUNK_CHARS, totalTokens } from './model'
 import type { DiffView, FileView } from './model'
 import type { AiState } from './assist'

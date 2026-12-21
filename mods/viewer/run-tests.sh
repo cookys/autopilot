@@ -23,6 +23,8 @@ cp -r "$here/../tux" "$tmp/mods/tux"
 rm -f "$tmp/mods/tux/"*.test.js
 cp -r "$here/../roundtable" "$tmp/mods/roundtable"
 cp "$here/../register.ts" "$tmp/mods/register.ts"
+mkdir -p "$tmp/scripts"
+cp "$here/../../scripts/publish-fleet-file.js" "$tmp/scripts/"
 rm -f "$tmp/mods/viewer/run-tests.sh" "$tmp/mods/live/run-tests.sh" "$tmp/mods/roundtable/run-tests.sh" "$tmp/mods/core/run-tests.sh"
 rm -f "$tmp/mods/roundtable/"*.test.ts "$tmp/mods/roundtable/"*.test.js
 rm -f "$tmp/mods/core/"*.test.ts "$tmp/mods/core/"*.test.js

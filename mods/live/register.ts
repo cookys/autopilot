@@ -70,7 +70,7 @@ import { petTag, validSteps } from './speed'
 import type { Step } from './speed'
 import { COL_GAP, SPEED_ROWS, speedLabelParts, speedLayout } from './speedview'
 import { addrSuggestions, makeAddrFeed } from './addrcomplete'
-import { FLEET_SUMMARY_V, fleetSummary, fleetView, makeFleetFeed, othersView, utf8Bytes } from './fleet'
+import { FLEET_SUMMARY_V, fleetSummary, fleetSummaryDocument, fleetSummaryPath, fleetView, makeFleetFeed, othersView, utf8Bytes } from './fleet'
 import type { FleetSummary, FleetTask, FleetView } from './fleet'
 import type { BandPageId, BarTabId, ScrollView } from './tabs'
 import { BODY_ROWS, MAIN_CONTENT_ROWS, SHELL_MENUS, SHELL_MIN_ROWS, SHELL_ROWS, type ShellMenuId, type ShellPlan, cardRows, freshCount, isCompact, leftItems, leftTitle, legacyUsageRows, newestSeq, nextShellMenu, parseRoom, progressSegs, roomLines, shellContentRows, shellGeometry, shellPlan } from './shell'
@@ -120,13 +120,14 @@ import { FILL_PRESS } from './commandtab'
 import { type ScrollModel, applyScroll, fixedWindow, keyed, newScroll, scrollHook } from './scroll'
 import type { ShowRequest } from '../viewer/model'
 import { reopenLook, showPath } from '../viewer/show'
+import { recordShowLook as recordShowLookCore } from '../core/show-look'
 import {
   acceptanceToast, autoResidueCount, bandCardNote, decideDialog, decideFillText, decideFixing, decideHeld, decideLine, decideOpen, decidePick, cleanTargets, normalizeAbs, decideReply, NO_DECIDE, makeRecentTracker, bandFactsDocument, bandLine1, bandView, buildSections, checkEnvelope, sourceMoved, sourcesOf, commonDirOf, commonDirOfGitdir, gitdirOfGitFile, countsOf, ctxShown, ctxText, earliestReceiptMs, executionToast,
   isStepCard, BAND_NARROW_STEPS, displayWidth, fittedBandWidth, layoutBand, layoutBandLine, v74FitBand, slotFleet, headerText, hhmm, projectName as projectNameOf, isKey, isSectionId, isObject, isPlainRoot, jobOf, longestPrefixKey, markerRepoRootOf, mergeDecisions, mergeDurableDecisions, DECISION_STORE_SCHEMA, mergeEnvelopes, mergeJobModels, NO_SECTIONS, PANE_TABS, paneRows, parseJson, portOf, readAttention, readTurn, readDecisions, readDurableDecisionFiles,
   readForeman, readLoadSource, readSpendHistory, hourlySpend, readJobModel, readManifest, readMarker, readQc, readQcAt, readResidue, readReview, readStageWalk, readTasks, reviewLink, sanitizeSid, scopeKeyOf, sessionUsd,
   paneWidth, DEFAULT_PANE_COLS, slotTab, slotUnfolds, sparkText, truncateToWidth, spendOf, startMsOf, stateText, stalledCount, POINTER_SCHEMA, NO_DETAIL, usd, scanBackground, lastOutputLine, bgLabel, readQuota, readAccount,
 } from './model'
-import type { AccountView, ActivityItem, Counts, DecideState, DecisionsView, RecentGroup, EnvelopeCheck, JobModel, Json, LiveDecision, LiveSnapshot, LookTarget, Manifest, DurableAwaiting, PaneLine, PaneTab, Seg, Slot, SlotId, QuotaWindow, Sources, SourceGroup } from './model'
+import type { AccountView, ActivityItem, Counts, DecideState, DecisionsView, RecentGroup, EnvelopeCheck, JobModel, Json, LiveDecision, LiveSnapshot, Manifest, DurableAwaiting, PaneLine, PaneTab, Seg, Slot, SlotId, QuotaWindow, Sources, SourceGroup } from './model'
 
 const TICK_MS = 5000
 const FACTS_PRUNE_MS = 60_000
@@ -372,6 +373,7 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
 }
 // The summary other plugins read (PM G33a; fleet.ts `FleetSummary`, `v: 1`): written by the feed after each run, success or failure, never while drawing. Each row is counted
 // by the state the Fleet tab draws for it, so the band reader and the tab never disagree.
+// P2 also writes ~/.autopilot/state/fleet.json (schema autopilot.fleet/1). The atom stays until P3 移除 atom.
 const FLEET = atom({ plugin: 'autopilot', key: 'fleet' } as const, { v: FLEET_SUMMARY_V, fetchedMs: null, error: null, capped: 0, totals: { needYou: 0, failed: 0, stuck: 0, running: 0, waiting: 0 }, lanes: [], topStuck: null } as FleetSummary)
 const fleetState = (task: FleetTask): string => stateOf('fleetTask', { state: task.state, stuck: task.stuck !== null, stale: task.stale }).id
 // The band's three fleet feeds (pm/decide, fleet tree, console) share ONE per-host cache (fleetcache.ts): a single fleet start per distinct argv per 30 s across
@@ -404,13 +406,25 @@ function cliRunner($: EngineInterface) {
 function bandRawRunner($: EngineInterface) {
   return (argv: readonly string[]) => bandCacheDeps($).run(argv, 5000)
 }
+async function publishFleetSummary($: EngineInterface, summary: FleetSummary): Promise<void> {
+  const home = await $.env.get('HOME').catch(() => undefined)
+  if (typeof home !== 'string' || home.trim() === '') return
+  const dest = fleetSummaryPath(home.trim())
+  const script = $.plugin.root + '/' + FLEET_PUBLISH_SCRIPTS[0]
+  if (!(await $.fs.exists(script).catch(() => false))) return
+  let exitCode = -1
+  await execScript($, FLEET_PUBLISH_SCRIPTS[0], [dest, JSON.stringify(fleetSummaryDocument(summary))], undefined, 15_000, code => { exitCode = code })
+  if (exitCode !== 0) throw new Error('fleet summary publish failed')
+}
 function kickFleet($: EngineInterface, nowMs: number): void {
   void pollSeen($, nowMs).then(seen => { if (seen || (v74Open && fleetFeed.fetchedMs() === null)) kickFleetSeen($, nowMs) }, () => {}).catch(() => {})
 }
 function kickFleetSeen($: EngineInterface, nowMs: number): void {
   void fleetFeed.refresh(cliRunner($), nowMs).then(async ran => {
     if (!ran) return
-    await update($, FLEET, () => fleetSummary(fleetView(fleetFeed, nowMs), fleetState))
+    const summary = fleetSummary(fleetView(fleetFeed, nowMs), fleetState)
+    await update($, FLEET, () => summary) // P3 移除 atom
+    await publishFleetSummary($, summary).catch(() => undefined)
     void $.ui.invalidate('ui.render')
   }, () => {}).catch(() => {})
 }
@@ -1548,10 +1562,12 @@ export const CLEAN_SCRIPTS = ['scripts/repo-residue-sweep.js', 'scripts/prune-pl
 export const CLAIM_SCRIPTS = ['scripts/decision-claim.js'] as const
 // Durable card store writer (scripts/open-decision.js): records `show` items (`--kind look`) and closes dismissed step / look rows.
 export const DECISION_SCRIPTS = ['scripts/open-decision.js'] as const
+// Atomic fleet.json publish: plugin fs has no rename, so this Node script does writeFileSync + renameSync.
+export const FLEET_PUBLISH_SCRIPTS = ['scripts/publish-fleet-file.js'] as const
 type CleanRun = (argv: string[]) => Promise<{ exitCode: number; stdout: string }>
 // the one exec path for the whitelisted script lists: argv is node + a whitelisted script (ui-lint.test.js pins this); the only place `$.process` is used
-async function execScript($: EngineInterface, script: (typeof CLEAN_SCRIPTS)[number] | (typeof CLAIM_SCRIPTS)[number] | (typeof DECISION_SCRIPTS)[number], args: string[], run?: CleanRun, timeoutMs = 120_000, exit?: (code: number) => void): Promise<string> {
-  const allowed: readonly string[] = [...CLEAN_SCRIPTS, ...CLAIM_SCRIPTS, ...DECISION_SCRIPTS]
+async function execScript($: EngineInterface, script: (typeof CLEAN_SCRIPTS)[number] | (typeof CLAIM_SCRIPTS)[number] | (typeof DECISION_SCRIPTS)[number] | (typeof FLEET_PUBLISH_SCRIPTS)[number], args: string[], run?: CleanRun, timeoutMs = 120_000, exit?: (code: number) => void): Promise<string> {
+  const allowed: readonly string[] = [...CLEAN_SCRIPTS, ...CLAIM_SCRIPTS, ...DECISION_SCRIPTS, ...FLEET_PUBLISH_SCRIPTS]
   if (!allowed.includes(script)) throw new Error('script not allowed')
   const argv = ['node', $.plugin.root + '/' + script, ...args]
   const r = run === undefined ? await $.process.run(argv, { timeoutMs }) : await run(argv)
@@ -1588,48 +1604,8 @@ async function readDurableDecisions($: EngineInterface, commonDir: string | null
   return partial ? { ...result, partial: true } : result
 }
 
-function showItemLabel(req: ShowRequest, lane: string): { text: string; lookTarget: LookTarget; attach: string[] } {
-  if (req.kind === 'path') {
-    const trimmed = req.path.replace(/\/+$/, '')
-    const base = trimmed.slice(trimmed.lastIndexOf('/') + 1) || req.path
-    return {
-      text: '給你看：' + base + '（' + lane + '）',
-      lookTarget: { kind: 'path', path: req.path, start: req.start, end: req.end, ...(req.tail === true ? { tail: true } : {}) },
-      attach: [req.path],
-    }
-  }
-  const dash = req.args.indexOf('--')
-  const tailArgs = dash >= 0 ? req.args.slice(dash + 1) : []
-  const firstTail = tailArgs.length === 1 ? tailArgs[0].replace(/\/+$/, '') : ''
-  const name = firstTail !== ''
-    ? (firstTail.slice(firstTail.lastIndexOf('/') + 1) || tailArgs[0])
-    : req.args.length > 0 ? 'diff ' + req.args.join(' ') : 'diff'
-  return {
-    text: '給你看：' + name + '（' + lane + '）',
-    lookTarget: { kind: 'diff', args: [...req.args] },
-    attach: [],
-  }
-}
-
 export async function recordShowLook($: EngineInterface, req: ShowRequest): Promise<void> {
-  if (!(await $.fs.exists($.plugin.root + '/' + DECISION_SCRIPTS[0]).catch(() => false))) return
-  const cwd = await $.session.cwd()
-  const common = await commonDirAt($, cwd)
-  const fromSnap = snapshot !== null && snapshot.detail.project !== '' && snapshot.detail.project !== '—' ? snapshot.detail.project : null
-  const derived = common !== null ? projectNameOf('git-common-dir:' + common, '') : ''
-  const cwdBase = cwd.replace(/\/+$/, '').split('/').pop() ?? ''
-  const lane = fromSnap ?? (derived !== '' && derived !== '—' ? derived : cwdBase !== '' ? cwdBase : 'repo')
-  const item = showItemLabel(req, lane)
-  const rootRunId = snapshot !== null && typeof snapshot.root_run_id === 'string' && /^[A-Za-z0-9._-]+$/.test(snapshot.root_run_id) ? snapshot.root_run_id : null
-  const args = [
-    'open', '--cwd', cwd, '--kind', 'look',
-    '--question', item.text,
-    '--source', lane,
-    '--look-target', JSON.stringify(item.lookTarget),
-    ...item.attach.flatMap(a => ['--attach', a]),
-    ...(rootRunId === null ? [] : ['--root-run-id', rootRunId]),
-  ]
-  await execScript($, DECISION_SCRIPTS[0], args)
+  await recordShowLookCore($, req)
   await refresh($)
 }
 

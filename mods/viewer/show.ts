@@ -3,11 +3,11 @@
 // (the engine answers "no tool.call hook answered this call"), so a press in the live pane cannot go through the tool; it calls `showPath` instead.
 
 import type { EngineInterface } from 'claude-code'
-import type { LookTarget } from '../live/model'
+import type { LookTarget } from '../core/look-target'
 
-import { resolveLocale } from '../live/i18n'
-import type { Locale } from '../live/i18n'
-import { recordShowLook } from '../live/register'
+import { resolveLocale } from '../core/locale'
+import type { Locale } from '../core/locale'
+import { recordShowLook } from '../core/show-look'
 import { MAX_FILE_BYTES, TAIL_LINES, diffView, startAbove, fileView, gitDiffArgv, nextStart, prevStart, splitLines, summaryOfDiff, summaryOfEmpty, summaryOfFile } from './model'
 import type { DiffView, FileView, ShowRequest } from './model'
 import type { Shown } from './pane'

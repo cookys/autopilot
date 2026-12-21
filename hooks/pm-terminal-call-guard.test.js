@@ -161,11 +161,15 @@ test('variable id: allowed with one task-id-variable audit row; literal ids keep
   // is still refused — the id being literal does not excuse the call shape).
   const piped = bash(`fleet task accept ${A} | tee out.txt`, { env });
   assert.ok(denied(piped), piped.stderr);
-  // negative control 2: a literal short prefix that the local list cannot resolve is refused.
+  // negative control 2: a literal short prefix that the local list cannot resolve is allowed
+  // (fleet refuses task_unknown) and writes one prefix-unknown audit row.
   const b = board({ '01M9N0PE': 'notfound' });
+  fs.rmSync(log, { force: true });
   const prefix = bash('fleet task accept 01M9N0PE', { env: { ...b.env, AUTOPILOT_HOOK_LOG: log } });
-  assert.ok(denied(prefix), prefix.stderr);
-  assert.match(prefix.stderr, /單號前綴「01M9N0PE」查不到任何單/);
+  assert.equal(prefix.status, 0, prefix.stderr);
+  assert.doesNotMatch(prefix.stderr, /BLOCKED/);
+  const prefixRows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  assert.ok(prefixRows.some((x) => x.hook === 'pm-terminal-call-guard' && x.rule === 'prefix-unknown' && x.decision === 'allow'), JSON.stringify(prefixRows));
 });
 
 test('garbage input fails open', () => {
@@ -178,8 +182,8 @@ test('mutants: breaking a check lets the bad call through', () => {
   const cases = [
     ['noloop', "loop > 0 ? 'loop'", "false ? 'loop'", `for t in a; do fleet task accept ${A}; done`],
     ['nopipe', "const piped = s.before === '|' || s.after === '|';", "const piped = false;", `fleet task accept ${A} | tee o`],
-    ['selfsucc', "d.kind === 'successor' && d.id === c.id", "d.kind === 'successor' && false", `fleet task cancel ${A} --note '殘餘: successor:${A}'`, true],
-    ['selfsuccflag', '(succ && succ === c.id) ||', '', `fleet task cancel ${A} --successor=${A} --note x`],
+    ['selfsucc', "d.kind === 'successor' && sameTaskId(d.id, c.id)", "d.kind === 'successor' && false", `fleet task cancel ${A} --note '殘餘: successor:${A}'`, true],
+    ['selfsuccflag', '(succ && sameTaskId(succ, c.id)) ||', '', `fleet task cancel ${A} --successor=${A} --note x`],
     ['nostring', "if (CALL_TEXT.test(body))", "if (false)", `bash -c 'fleet task reject ${A}'`],
   ];
   for (const [name, from, to, cmd, all] of cases) {
@@ -854,28 +858,34 @@ test('C4 prefix: an 8-char unique prefix in local cache passes on Bash and MCP w
   assert.deepEqual(bc.calls(), [], 'short-id cancel without target spawns zero fleet calls');
 });
 
-test('C4 prefix: a prefix shared by two tasks is refused with both listed and starts no hub read', () => {
+test('C4 prefix: a prefix shared by two tasks is allowed with prefix-unknown and starts no hub read', () => {
+  const log = path.join(TMP, `hooklog-ambig-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
   const b1 = board();
-  const r = bash('fleet task accept 01M9PREF1X', { env: b1.env });
-  assert.ok(denied(r), r.stderr);
-  assert.match(r.stderr, /單號前綴「01M9PREF1X」不唯一，有 2 張/);
-  assert.ok(r.stderr.includes(P1) && r.stderr.includes(P2));
+  const r = bash('fleet task accept 01M9PREF1X', { env: { ...b1.env, AUTOPILOT_HOOK_LOG: log } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /BLOCKED/);
   assert.deepEqual(b1.calls(), [], 'ambiguous short id starts zero fleet calls');
+  const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  assert.ok(rows.some((x) => x.hook === 'pm-terminal-call-guard' && x.rule === 'prefix-unknown' && x.decision === 'allow'), JSON.stringify(rows));
   const b2 = board();
-  assert.ok(denied(mcp('reject', { task_id: '01M9PREF1X' }, { env: b2.env })));
+  const mcpR = mcp('reject', { task_id: '01M9PREF1X' }, { env: b2.env });
+  assert.equal(mcpR.status, 0, mcpR.stderr);
   assert.deepEqual(b2.calls(), []);
 });
 
-test('C4 prefix: a prefix absent from the local list is refused without starting any hub read; a non-id word is refused', () => {
+test('C4 prefix: a prefix absent from the local list is allowed without starting any hub read; a non-id word is allowed', () => {
+  const log = path.join(TMP, `hooklog-miss-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
   const b1 = board({ '01M9N0PE': 'notfound' });
-  const r = bash('fleet task accept 01M9N0PE', { env: b1.env });
-  assert.ok(denied(r), r.stderr);
-  assert.match(r.stderr, /單號前綴「01M9N0PE」查不到任何單/);
+  const r = bash('fleet task accept 01M9N0PE', { env: { ...b1.env, AUTOPILOT_HOOK_LOG: log } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /BLOCKED/);
   assert.deepEqual(b1.calls(), [], 'absent short id must not spawn fleet tasks or fleet task show');
+  const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  assert.ok(rows.some((x) => x.hook === 'pm-terminal-call-guard' && x.rule === 'prefix-unknown' && x.decision === 'allow'), JSON.stringify(rows));
   const b2 = board();
   const word = bash('fleet task accept done-task', { env: b2.env });
-  assert.ok(denied(word), word.stderr);
-  assert.match(word.stderr, /查不到/);
+  assert.equal(word.status, 0, word.stderr);
+  assert.doesNotMatch(word.stderr, /BLOCKED/);
   assert.deepEqual(b2.calls(), []);
 });
 
@@ -914,16 +924,22 @@ test('C4 prefix: missing, stale, truncated, or corrupt id list refuses that one 
   assert.ok(passed(stopRes), stopRes.stderr);
 });
 
-test('C4 negative controls: a prefix check that allows unreadable/unresolved prefixes, or ignores ambiguity, is caught', () => {
-  const any = mutant('prefix-any', 'else problems.push(r.refuse);', 'else { /* dropped refuse */ }');
+test('C4 negative controls: unique prefix still resolves; a mutant that treats two hits as unique is caught by the cancel-target check', () => {
   const first = mutant('prefix-first', 'if (hits.length === 1) {', 'if (hits.length >= 1) {');
   try {
-    assert.ok(denied(bash('fleet task accept 01M9N0PE', { env: board().env })));
-    assert.ok(passed(bash('fleet task accept 01M9N0PE', { env: board().env, hook: any })), 'mutant lets a missing prefix through');
-    assert.ok(denied(bash('fleet task accept 01M9PREF1X', { env: board().env })));
-    assert.ok(passed(bash('fleet task accept 01M9PREF1X', { env: board().env, hook: any })), 'mutant lets an ambiguous prefix through');
-    assert.ok(passed(bash('fleet task accept 01M9PREF1X', { env: board().env, hook: first })), 'mutant picks the first of two');
-  } finally { fs.rmSync(any, { force: true }); fs.rmSync(first, { force: true }); }
+    // Unique prefix still resolves (kept).
+    const uniq = bash('fleet task accept 01M9ZZZZ', { env: board().env });
+    assert.ok(passed(uniq), uniq.stderr);
+    // Ambiguous prefix is allowed unresolved. A mutant that picks the first hit would resolve
+    // 01M9PREF1X to P1 and then run show checks; with a 併入 of a terminal target that deny
+    // would fire. The real hook leaves the id unresolved, so the show check is skipped.
+    const doneTarget = { [X]: show({ task_id: X, state: 'done' }), [P1]: show({ task_id: P1, state: 'running' }), [P2]: show({ task_id: P2, state: 'running' }) };
+    const real = bash(`fleet task cancel 01M9PREF1X --note '併入 ${X}'`, { env: board(doneTarget).env });
+    assert.equal(real.status, 0, real.stderr);
+    assert.doesNotMatch(real.stderr, /BLOCKED/);
+    const mut = bash(`fleet task cancel 01M9PREF1X --note '併入 ${X}'`, { env: board(doneTarget).env, hook: first });
+    assert.ok(denied(mut), 'mutant that treats two hits as unique runs the cancel-target check');
+  } finally { fs.rmSync(first, { force: true }); }
 });
 
 test('C4 regression 01M9673ZNBAV9Y1YJDVM5ATQRZ: an accept whose closing text says 建議 / 下一步 / 後續 is not refused', () => {
@@ -949,7 +965,7 @@ test('C4: a cancel needs no 殘餘 line; a successor that is the cancelled task 
   assert.doesNotMatch(blocked.stderr, /26 碼|殘餘:/, 'the block text no longer demands the removed formats');
 });
 
-test('c4-successor-identity: a successor is upper-cased and must already be the full 26 characters', () => {
+test('c4-successor-identity: a successor is upper-cased; a short value is not refused for length; successor==self still is', () => {
   const self = board();
   const r1 = bash(`fleet task cancel ${P1} --successor ${P1.toLowerCase()}`, { env: self.env });
   assert.ok(denied(r1), r1.stderr);
@@ -960,25 +976,21 @@ test('c4-successor-identity: a successor is upper-cased and must already be the 
   assert.ok(denied(r1b), r1b.stderr);
   assert.match(r1b.stderr, /successor 不能等於被取消的單號/);
 
-  // A short prefix of the cancelled task is not resolved. Retry with the full id.
+  // A short prefix of the cancelled task is still self-successor (sameTaskId).
   const shortSelf = board();
   const r2 = bash(`fleet task cancel ${P1} --successor 01M9PREF1XA`, { env: shortSelf.env });
   assert.ok(denied(r2), r2.stderr);
-  assert.match(r2.stderr, /完整 26 碼/);
-  assert.doesNotMatch(r2.stderr, /不能等於/);
+  assert.match(r2.stderr, /successor 不能等於被取消的單號/);
   assert.deepEqual(shortSelf.calls(), []);
 
-  const shortOther = board();
+  const shortOther = board({ [P2]: { task_id: P2, state: 'running' } });
   const r3 = bash(`fleet task cancel ${P1} --successor 01M9PREF1XB`, { env: shortOther.env });
-  assert.ok(denied(r3), r3.stderr);
-  assert.match(r3.stderr, /完整 26 碼/);
-  assert.ok(!shortOther.calls().some((l) => l.includes('task show')), shortOther.calls().join('\n'));
+  assert.ok(passed(r3), r3.stderr);
+  assert.ok(shortOther.calls().some((l) => l.includes(`task show ${P2}`)), shortOther.calls().join('\n'));
 
-  const mcpShort = board();
+  const mcpShort = board({ [P2]: { task_id: P2, state: 'running' } });
   const r4 = mcp('cancel', { task_id: P1, successor: '01m9pref1xb' }, { env: mcpShort.env });
-  assert.ok(denied(r4), r4.stderr);
-  assert.match(r4.stderr, /完整 26 碼/);
-  assert.deepEqual(mcpShort.calls(), []);
+  assert.ok(passed(r4), r4.stderr);
 
   // The cancelled id may still be a prefix. It is resolved, then compared to the full successor.
   const resolved = board();
@@ -995,6 +1007,44 @@ test('c4-successor-identity: a successor is upper-cased and must already be the 
   const r7 = bash(`fleet task cancel ${P1} --note '殘餘: successor:${P1.toLowerCase()}'`, { env: note.env });
   assert.ok(denied(r7), r7.stderr);
   assert.match(r7.stderr, /successor 不能等於被取消的單號/);
+});
+
+// ---- GA1 01MAAYRZQ01EM3ZDA3YKX3DQ5V: prefix refusals narrowed; WHY / successor==self kept ----
+test('GA1: fleet task cancel --help is allowed', () => {
+  const r = bash('fleet task cancel --help');
+  assert.ok(passed(r), r.stderr);
+  assert.ok(passed(bash('fleet task accept -h')), 'accept -h');
+});
+
+test('GA1: empty task id is allowed and writes one prefix-unknown audit row', () => {
+  const log = path.join(TMP, `hooklog-empty-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
+  const r = bash('fleet task cancel', { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /BLOCKED/);
+  const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  const unk = rows.filter((x) => x.hook === 'pm-terminal-call-guard' && x.rule === 'prefix-unknown' && x.decision === 'allow');
+  assert.equal(unk.length, 1, JSON.stringify(rows));
+  const mcpR = mcp('cancel', { task_id: '' }, { env: { AUTOPILOT_PM_TERMINAL_GUARD: '1', AUTOPILOT_HOOK_LOG: log } });
+  assert.equal(mcpR.status, 0, mcpR.stderr);
+});
+
+test('GA1: a prefix absent from the local list is allowed', () => {
+  const b = board({ '01M9N0PE': 'notfound' });
+  const r = bash('fleet task cancel 01M9N0PE --note x', { env: b.env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /BLOCKED/);
+});
+
+test('GA1: cancel inside a for loop is still denied', () => {
+  const r = bash(`for t in a; do fleet task cancel ${A} --note x; done`);
+  assert.ok(denied(r), r.stderr);
+  assert.match(r.stderr, /迴圈/);
+});
+
+test('GA1: successor equal to the cancelled task is still denied', () => {
+  const r = bash(`fleet task cancel ${A} --successor ${A} --note x`);
+  assert.ok(denied(r), r.stderr);
+  assert.match(r.stderr, /successor 不能等於被取消的單號/);
 });
 
 // --- Post mode (--post): the waive-accept server receipt suite was removed with the rule it served

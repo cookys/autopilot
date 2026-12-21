@@ -10,6 +10,9 @@
 #                     --engine "<runner>" --task "<26-id>" --desc "<detail>; pid=<pid>" --pid <pid>
 #   fleet child end   --seat <member> --session "<same session>" --child "<same id>" --source external
 #                     --engine "<runner>" --status ok|error|killed|timeout [--task <26-id>]
+# `--engine` must be in the courier's enum (claude|codex|grok|glm|kimi|agy|opencode|qwen|fleet);
+# _hce_engine_of maps an off-enum runner name from the model family and keeps the raw runner
+# name in --desc. The model comes from the caller (dispatch-hetero's $MODEL, hce_start arg 3).
 # `fleet event child` is RETIRED on the courier (it answers `{"error":"upgrade_required"}`), so the
 # old verb reached nobody: that is why patrol's serial_queue counted 0 running lanes.
 # `--source external`: the runner is an OS child of the seat, not a tool call inside a Claude turn.
@@ -38,7 +41,7 @@ _HCE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
 hce_start() {
   [ -z "$HCE_ID" ] || return 0   # one live run per shell
-  local runner="${1:-}" detail="${2:-}"
+  local runner="${1:-}" detail="${2:-}" model="${3:-}"
   [ -n "$runner" ] || return 0
   local owner="$$"
   local epoch; epoch="$(date +%s)"
@@ -53,7 +56,7 @@ hce_start() {
     [ -n "${WT_BUDGET_LOCK_FD:-}" ] && exec {WT_BUDGET_LOCK_FD}>&-
     trap '' INT TERM HUP
     trap 'rm -rf "$HCE_STATE_DIR"' EXIT   # every watcher exit path (error, set -e) removes the state dir
-    _hce_watch "$owner" "$HCE_ID" "$runner" "$detail" "$HCE_STATE_DIR"
+    _hce_watch "$owner" "$HCE_ID" "$runner" "$detail" "$HCE_STATE_DIR" "$model"
   ) &
   _HCE_WATCHER_PID=$!
   disown 2>/dev/null || true
@@ -96,8 +99,16 @@ _hce_send() {
     fleet_bin="$(command -v fleet 2>/dev/null || true)"
     [ -n "$fleet_bin" ] || fleet_bin="${HOME:-}/.local/bin/fleet"
   fi
-  if ! timeout 5 "$fleet_bin" child "$@" >/dev/null 2>&1; then
-    _hce_note "fleet child ${1:-} failed"
+  # Keep the courier's own stderr: a refusal like `enum out of range` printed only as
+  # "failed" is undiagnosable from the NOTE alone (fleet task 01MABAWFG2ZKR204MXRC3FFXPV).
+  # `|| rc=$?` (not a bare assignment): a caller running set -e must never lose the watcher
+  # to a failed fleet call.
+  local err rc=0 first
+  err="$(timeout 5 "$fleet_bin" child "$@" 2>&1 >/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    first="$err"
+    first="${first%%$'\n'*}"
+    _hce_note "fleet child ${1:-} failed (rc=$rc): ${first:-<no stderr>}"
   fi
 }
 
@@ -117,6 +128,29 @@ _hce_status_of() {
 
 _hce_note() {
   printf 'NOTE: hetero-child-event: %s\n' "$1" >&2
+}
+
+# Map a dispatch runner name to the courier's `fleet child --engine` enum
+# (claude|codex|grok|glm|kimi|agy|opencode|qwen|fleet). A runner whose name is already an enum
+# value passes through; anything else (cursor, cc-shim, pi, qoderclicn, claude-native, local, ...)
+# is mapped from the model family, and `fleet` is the catch-all. The raw runner name still travels
+# in --desc (see _hce_watch), so mapping never hides which runner actually ran.
+_hce_engine_of() {
+  local runner="${1:-}" model="${2:-}" m
+  case "$runner" in
+    claude|codex|grok|glm|kimi|agy|opencode|qwen|fleet) printf '%s' "$runner"; return 0 ;;
+  esac
+  m="$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')"
+  case "$m" in
+    grok*)                                   printf 'grok' ;;
+    claude*|sonnet*|opus*|haiku*|fable*)     printf 'claude' ;;
+    qwen*)                                   printf 'qwen' ;;
+    glm*)                                    printf 'glm' ;;
+    kimi*)                                   printf 'kimi' ;;
+    deepseek*|opencode-go*)                  printf 'opencode' ;;
+    gpt*)                                    printf 'codex' ;;
+    *)                                       printf 'fleet' ;;
+  esac
 }
 
 _hce_member_of() {
@@ -231,8 +265,8 @@ _hce_resolve_member() {
 }
 
 _hce_watch() {
-  local owner="$1" id="$2" runner="$3" detail="$4" dir="$5"
-  local member now next
+  local owner="$1" id="$2" runner="$3" detail="$4" dir="$5" model="${6:-}"
+  local member now next engine desc
   # The seat is the dispatching seat's own member: the last segment of its fleet address.
   member="$(_hce_resolve_member || true)"
   if ! _hce_member_ok "$member"; then
@@ -240,10 +274,19 @@ _hce_watch() {
     rm -rf "$dir"
     return 0
   fi
+  # --engine must be in the courier's enum; an off-enum runner name is rejected with
+  # `enum out of range` and the registration is lost (fleet task 01MABAWFG2ZKR204MXRC3FFXPV).
+  engine="$(_hce_engine_of "$runner" "$model")"
+  # The raw runner name rides in --desc whenever the enum mapping changed it, so the console
+  # still shows which runner (cursor, cc-shim, claude-native, local, ...) actually ran.
+  desc="${detail:+$detail; }pid=$owner"
+  if [ "$engine" != "$runner" ]; then
+    desc="$desc; runner=$runner"
+  fi
   # --session is "<runner>:<id>", per the courier's own upgrade note for the retired verb.
   local session="${runner}:${id}"
   local start_args=(start --seat "$member" --session "$session" --child "$id" --source external
-    --engine "$runner" --desc "${detail:+$detail; }pid=$owner" --pid "$owner")
+    --engine "$engine" --desc "$desc" --pid "$owner")
   # --task is required to be a 26-char id; an empty or short one is dropped, never sent malformed.
   case "${AUTOPILOT_FLEET_TASK:-}" in
     ?????????????????????????? ) start_args+=(--task "$AUTOPILOT_FLEET_TASK") ;;
@@ -266,7 +309,7 @@ _hce_watch() {
     sleep "${HCE_POLL_S:-1}"
   done
   local end_args=(end --seat "$member" --session "$session" --child "$id" --source external
-    --engine "$runner" --status "$(_hce_status_of "${rc:-1}")")
+    --engine "$engine" --status "$(_hce_status_of "${rc:-1}")")
   case "${AUTOPILOT_FLEET_TASK:-}" in
     ?????????????????????????? ) end_args+=(--task "$AUTOPILOT_FLEET_TASK") ;;
   esac

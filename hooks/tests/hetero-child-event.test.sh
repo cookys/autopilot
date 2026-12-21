@@ -31,12 +31,32 @@ if [ "${1:-}" = "whoami" ]; then
   exit 0
 fi
 if [ "${1:-}" = "child" ] && { [ "${2:-}" = "start" ] || [ "${2:-}" = "end" ]; }; then
+  verb="$2"
   # Shift only `child`, so the logged line keeps its `start`/`end` verb — the assertions below pin
   # `^start ` / `^end `, and dropping it made every case look like "no event" for the wrong reason.
   shift
+  # The courier validates --engine against a closed enum; an off-enum runner name is rejected
+  # here exactly as the live courier rejects it: exit 2, `enum out of range` on stderr, and
+  # nothing logged — so an accepted event below is proven, never assumed.
+  eng=""; prev=""
+  for a in "$@"; do
+    [ "$prev" = "--engine" ] && { eng="$a"; break; }
+    prev="$a"
+  done
+  case "$eng" in
+    claude|codex|grok|glm|kimi|agy|opencode|qwen|fleet) ;;
+    *)
+      printf '%s\n' "$*" >> "${STUB_ENGINE_REJECT_LOG:-/dev/null}"
+      printf 'fleet child %s: --engine %s: enum out of range\n' "$verb" "$eng" >&2
+      exit 2
+      ;;
+  esac
   # NOT ${STUB_FLEET_LOG:?}: a `:?` failure kills the stub before it can log, and the watcher runs
   # with stderr discarded, so the case would look like "no event" for the wrong reason.
   printf '%s\n' "$*" >> "${STUB_FLEET_LOG:-/dev/null}"
+  if [ -n "${STUB_CHILD_STDERR:-}" ]; then   # case 16: a refusal the courier prints to stderr
+    printf '%s\n' "$STUB_CHILD_STDERR" >&2
+  fi
   [ "${STUB_EXIT:-0}" -gt 0 ] && exit "$STUB_EXIT"   # case 9: a courier that cannot be read
 fi
 exit 0
@@ -312,7 +332,7 @@ C14_MUT_DIR="$TEST_TMP/c14-mut"
 mkdir -p "$C14_MUT_DIR"
 cp "$REPO_ROOT/scripts/lib/agent-event-emit.sh" "$C14_MUT_DIR/"
 sed_mutant "$LIB" "$C14_MUT_DIR/hetero-child-event.sh" \
-  's/_hce_note "fleet child ${1:-} failed"/:/'
+  's/_hce_note "fleet child ${1:-} failed/:/'
 C14_NEG_ERR="$TEST_TMP/c14-neg.err"
 STUB_EXIT=3 bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/fail"; sleep 0.4; exit 7' _ "$C14_MUT_DIR/hetero-child-event.sh" 2>"$C14_NEG_ERR"
 assert_eq "$?" "7" "start failure negative control: runner exit code untouched"
@@ -320,5 +340,50 @@ sleep 0.5
 assert_not_contains "$(cat "$C14_NEG_ERR" 2>/dev/null || true)" "NOTE" \
   "negative control: swallowing start failure prints no NOTE"
 unset STUB_EXIT
+
+# Case 15: an off-enum runner name (cursor, cc-shim, claude-native, local, ...) is mapped to the
+# courier's --engine enum from the model family (_hce_engine_of); the raw runner name still rides
+# in --desc. The stub REJECTS an off-enum --engine, so every event below is proven accepted, never
+# assumed. Negative control: a copy with the mapping removed sends the raw runner name and the
+# enum rejects it — this case is red without the mapping.
+export STUB_FLEET_LOG="$TEST_TMP/c15.log"
+export STUB_ENGINE_REJECT_LOG="$TEST_TMP/c15-reject.log"
+for pair in "cursor:grok-4.7-low:grok" "cc-shim:MiniMax-M3:fleet" "claude-native:sonnet:claude" "local:qwen-local:qwen"; do
+  c15_runner="${pair%%:*}"; c15_rest="${pair#*:}"; c15_model="${c15_rest%%:*}"; c15_want="${c15_rest##*:}"
+  : > "$STUB_FLEET_LOG"; : > "$STUB_ENGINE_REJECT_LOG"
+  bash -c '. "$1"; hce_register_exit_trap; hce_start "$2" "feat/eng" "$3"; sleep 0.5; exit 0' _ "$LIB" "$c15_runner" "$c15_model"
+  assert_eq "0" "$?" "engine map: $c15_runner exit code untouched"
+  wait_for "$STUB_FLEET_LOG" "^end " || fail "engine map: no accepted end event for $c15_runner"
+  assert_contains "$(grep '^start ' "$STUB_FLEET_LOG")" "--engine $c15_want" \
+    "engine map: $c15_runner+$c15_model -> $c15_want"
+  assert_eq "0" "$(count "$STUB_ENGINE_REJECT_LOG" '^')" \
+    "engine map: $c15_runner+$c15_model never rejected by the enum"
+done
+assert_contains "$(grep '^start ' "$STUB_FLEET_LOG")" "runner=local" \
+  "engine map: the raw runner name is kept in --desc"
+C15_MUT_DIR="$TEST_TMP/c15-mut"
+mkdir -p "$C15_MUT_DIR"
+cp "$REPO_ROOT/scripts/lib/agent-event-emit.sh" "$C15_MUT_DIR/"
+sed_mutant "$LIB" "$C15_MUT_DIR/hetero-child-event.sh" \
+  's|engine="$(_hce_engine_of "$runner" "$model")"|engine="$runner"|'
+export STUB_FLEET_LOG="$TEST_TMP/c15-neg.log"
+export STUB_ENGINE_REJECT_LOG="$TEST_TMP/c15-neg-reject.log"
+bash -c '. "$1"; hce_register_exit_trap; hce_start cursor "feat/eng" "grok-4.7-low"; sleep 0.5; exit 0' _ "$C15_MUT_DIR/hetero-child-event.sh"
+wait_for "$STUB_ENGINE_REJECT_LOG" "--engine cursor" \
+  || fail "engine map negative control: mutant was not rejected (mutation missed the mapping)"
+assert_contains "$(cat "$STUB_ENGINE_REJECT_LOG" 2>/dev/null || true)" "--engine cursor" \
+  "negative control: without the mapping, the raw runner name is rejected by the enum"
+unset STUB_ENGINE_REJECT_LOG
+
+# Case 16: a courier refusal is diagnosable: the NOTE carries the rc and the first line of the
+# courier's stderr, not just "failed".
+export STUB_FLEET_LOG="$TEST_TMP/c16.log"
+C16_ERR="$TEST_TMP/c16.err"
+STUB_EXIT=2 STUB_CHILD_STDERR='fleet child start: --engine grok: enum out of range' \
+  bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/note"; sleep 0.4; exit 0' _ "$LIB" 2>"$C16_ERR"
+assert_eq "0" "$?" "note detail: runner exit code untouched"
+wait_for "$C16_ERR" "enum out of range" || fail "note detail: NOTE lacks the courier's stderr"
+assert_contains "$(cat "$C16_ERR")" "enum out of range" "note detail: NOTE carries the courier's stderr line"
+assert_contains "$(cat "$C16_ERR")" "rc=2" "note detail: NOTE carries the rc"
 
 finalize_test

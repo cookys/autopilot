@@ -66,7 +66,7 @@ test('inventory --check is green with tombstones present and excluded from the t
 const TOMBSTONE_MISS = /hooks\/stale-hook\.js: unregistered in the last 14 days but the file is missing/;
 
 function git(cwd, args, extraEnv) {
-  const r = spawnSync('git', ['-C', cwd, ...args], {
+  const r = spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=<email>', ...args], {
     encoding: 'utf8',
     env: { ...process.env, ...extraEnv },
   });

@@ -1488,6 +1488,13 @@
    "owner": "scripts/offload-intake.js",
    "retention_days": 1,
    "reason": "Scratch dir of one offload-intake run (gate worktree or dispatch prompt/result); cleanup() rmSync's it on every return path and on process exit, age-reaped after a hard kill."
+  },
+  {
+   "pattern": "opencode-plugin-home-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/opencode-containment.js",
+   "retention_days": 1,
+   "reason": "Implementer OpenCode config dir created when isolateImplementPluginInstall is called without a caller root; the returned OPENCODE_CONFIG_DIR must outlive the helper for the opencode process, and age-reap removes it."
   }
  ]
 }

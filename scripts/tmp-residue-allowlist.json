@@ -868,6 +868,51 @@
    "file": "scripts/ticket-run.sh",
    "match": "/fixcap",
    "reason": "fixcap 是修正輪預算的持久計數目錄（跨輪保留以計 class 合計上限），刻意不清理，不是暫存殘留；優先放 rail runs dir，TMPDIR 只是無 node 時的退路。"
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "DISPATCH_CALLER_TMPDIR=\"${DISPATCH_CALLER_TMPDIR:-${TMPDIR:-/tmp}}\"",
+   "reason": "Captures the caller temp root so the worker log outlives the per-dispatch scratch dir; this assignment allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-refill.sh",
+   "match": "brief=\"$(mktemp \"$STATE_DIR_T/refill-reattach-brief-XXXXXX\")\"",
+   "reason": "Reattach brief file under the rail state dir; removed by rm -f \"$brief\" on the next lines after ticket-run returns (scripts/dispatch-refill.sh is not edited on this branch)."
+  },
+  {
+   "file": "scripts/lane-pipe/test/runbook.sh",
+   "match": "ROOT=\"${TMPDIR:-/tmp}\"",
+   "reason": "Selects the temp-root parent for the runbook fixture; this assignment allocates nothing."
+  },
+  {
+   "file": "scripts/lane-pipe/test/runbook.sh",
+   "match": "WORK=\"$(mktemp -d \"$ROOT/lane-pipe-runbook.XXXXXX\")\"",
+   "reason": "Runbook fixture directory; the next line installs trap 'rm -rf \"$WORK\"' EXIT, which removes it."
+  },
+  {
+   "file": "scripts/lib/main-checkout-boundary.sh",
+   "match": "tracked_file=\"$(mktemp)\"",
+   "reason": "Tracked-path list for the untracked walk; rm -f \"$tracked_file\" runs on the git-failure path and again after the awk walk."
+  },
+  {
+   "file": "scripts/lib/opencode-containment.js",
+   "match": "const tmp = os.tmpdir();",
+   "reason": "versionProbeCwd reads the temp root and returns it only when the directory already exists; it allocates nothing."
+  },
+  {
+   "file": "scripts/pm-plugin-source.sh",
+   "match": "for d in \"${TMPDIR:-}\" /tmp \"${ROOT}/.t\"; do",
+   "reason": "Selects an existing writable stage parent (TMPDIR, /tmp, or the gitignored checkout .t); the loop allocates no unique temp file."
+  },
+  {
+   "file": "scripts/pm-plugin-source.sh",
+   "match": "STAGE=\"$(mktemp -d \"$stage_root/pm-plugin-source.XXXXXX\")\"",
+   "reason": "Export stage directory; cleanup() installed with trap cleanup EXIT before this line rm -rf's \"$STAGE\"."
+  },
+  {
+   "file": "scripts/pm-plugin-source.sh",
+   "match": "vhome=\"$(mktemp -d \"$stage_root/pm-validate-home.XXXXXX\")\"",
+   "reason": "Isolated HOME for claude plugin validate; cleanup() (trap EXIT, installed earlier) rm -rf's \"$vhome\", and the script also rm -rf's it before leaving the validate block."
   }
  ]
 }

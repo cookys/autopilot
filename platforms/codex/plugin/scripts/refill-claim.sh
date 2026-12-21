@@ -176,6 +176,27 @@ claim_holder_state() {
       [ "$rec_child" = "$child" ] || continue
       rec_epoch="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.epoch!=null?String(j.epoch):(j.started_epoch!=null?String(j.started_epoch):(j.at||"")))}catch{}' -- "$f" 2>/dev/null || true)"
       rec_pid="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.dispatch_pid!=null?String(j.dispatch_pid):(j.pid!=null?String(j.pid):""))}catch{}' -- "$f" 2>/dev/null || true)"
+      if [ -z "$rec_pid" ]; then
+        rec_pid="$(node -e '
+          const fs = require("fs"), path = require("path");
+          const childFile = process.argv[1];
+          const cands = [];
+          if (childFile.endsWith(".child.json")) {
+            const stem = childFile.slice(0, -".child.json".length);
+            cands.push(stem + ".log", stem + ".qwen4.log", stem + ".q4l.log");
+          } else if (path.basename(childFile) === "child.json") {
+            const dir = path.dirname(childFile);
+            cands.push(path.join(dir, "qwen4.log"), path.join(dir, "q4l.log"));
+            try { for (const n of fs.readdirSync(dir)) if (n.endsWith(".log")) cands.push(path.join(dir, n)); } catch {}
+          }
+          for (const file of cands) {
+            try {
+              const j = JSON.parse(fs.readFileSync(file, "utf8"));
+              if (j && j.dispatch_pid != null) { process.stdout.write(String(j.dispatch_pid)); process.exit(0); }
+            } catch {}
+          }
+        ' -- "$f" 2>/dev/null || true)"
+      fi
       break
     done
     if [ -z "$rec_child" ]; then printf 'unknown'; return 0; fi
@@ -516,6 +537,33 @@ for (const dir of found) {
     if (!matched) st = "unknown";
     else if (j.child_epoch && (matched.epoch || matched.started_epoch || matched.at) && String(j.child_epoch) !== String(matched.epoch || matched.started_epoch || matched.at)) st = "unknown";
     else if (matched.dispatch_pid || matched.pid) st = stateOf(matched.dispatch_pid || matched.pid);
+    else {
+      const runs = process.env.AUTOPILOT_DISPATCH_RUNS_DIR
+        || path.join(process.env.AUTOPILOT_STATE_DIR || path.join(process.env.AUTOPILOT_HOME || path.join(process.env.HOME || "", ".autopilot"), "state"), "runs");
+      let logPid = "";
+      const considerLog = (file) => {
+        if (logPid) return;
+        try {
+          const rec = JSON.parse(fs.readFileSync(file, "utf8"));
+          if (rec && rec.task && rec.task !== j.ticket) return;
+          if (rec && rec.dispatch_pid != null) logPid = String(rec.dispatch_pid);
+        } catch {}
+      };
+      try {
+        for (const name of fs.readdirSync(runs)) {
+          if (name.endsWith(".qwen4.log") || name.endsWith(".q4l.log") || name.endsWith(".log")) considerLog(path.join(runs, name));
+          else {
+            try {
+              if (fs.statSync(path.join(runs, name)).isDirectory()) {
+                considerLog(path.join(runs, name, "qwen4.log"));
+                considerLog(path.join(runs, name, "q4l.log"));
+              }
+            } catch {}
+          }
+        }
+      } catch {}
+      if (logPid) st = stateOf(logPid);
+    }
   }
   if (st === "dead") {
     // Occupying tickets (tip / blocked / live child) keep the slot: do not archive.

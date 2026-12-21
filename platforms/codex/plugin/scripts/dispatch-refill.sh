@@ -623,28 +623,55 @@ target_reattach_completions() {
   mkdir -p "$stamp_root" 2>/dev/null || true
   node -e '
     const fs = require("fs"), path = require("path");
+    const { spawnSync } = require("child_process");
     const store = process.argv[1];
+    const cq = process.argv[2];
     const root = path.join(store, "completion");
     let tasks = [];
     try { tasks = fs.readdirSync(root); } catch { process.exit(0); }
     for (const task of tasks) {
       if (task === "attempts" || task === "repairs") continue;
-      const dir = path.join(root, task);
-      let names = [];
-      try { names = fs.readdirSync(dir); } catch { continue; }
-      for (const name of names) {
-        if (!name.endsWith(".json")) continue;
-        let row;
-        try { row = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")); } catch { continue; }
+      let rows = [];
+      if (cq) {
+        const listed = spawnSync(process.execPath, [cq, "list", "--store", store, "--task", task], {
+          encoding: "utf8", timeout: 20000,
+        });
+        if (listed.status === 0) {
+          try { rows = JSON.parse(listed.stdout || "").rows || []; } catch { rows = []; }
+        }
+      }
+      if (!rows.length) {
+        const dir = path.join(root, task);
+        let names = [];
+        try { names = fs.readdirSync(dir); } catch { continue; }
+        for (const name of names) {
+          if (!name.endsWith(".json")) continue;
+          let row;
+          try { row = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")); } catch { continue; }
+          const jpath = path.join(dir, name.replace(/\.json$/, ".journal.jsonl"));
+          try {
+            for (const line of fs.readFileSync(jpath, "utf8").split("\n")) {
+              if (!line.trim()) continue;
+              try {
+                const j = JSON.parse(line);
+                if (j && j.u === true && j.state && typeof j.state === "object") row = Object.assign({}, row, j.state);
+              } catch {}
+            }
+          } catch {}
+          if (row) rows.push(row);
+        }
+      }
+      for (const row of rows) {
         if (!row || row.superseded_by) continue;
         const stage = String(row.stage || "");
         if (stage === "merged" || stage === "handed_in" || stage === "readback") continue;
-        const sha = row.commit_sha || name.slice(0, -5);
+        const sha = row.commit_sha || "";
         const branch = row.branch || "";
+        if (!sha) continue;
         process.stdout.write([task, sha, branch].join("\t") + "\n");
       }
     }
-  ' "$CLAIM_STORE_T" 2>/dev/null | while IFS=$'\t' read -r rtask rsha rbranch; do
+  ' "$CLAIM_STORE_T" "$SELF_DIR/lib/completion-queue.js" 2>/dev/null | while IFS=$'\t' read -r rtask rsha rbranch; do
     [ -n "$rtask" ] && [ -n "$rsha" ] || continue
     local stamp="$stamp_root/$rtask/$rsha"
     [ -f "$stamp" ] && continue
@@ -653,10 +680,13 @@ target_reattach_completions() {
     brief="$(mktemp "$STATE_DIR_T/refill-reattach-brief-XXXXXX")" || continue
     printf 'restart reattach %s %s\n' "$rtask" "$rsha" > "$brief"
     out="$STATE_DIR_T/refill-reattach-$rtask-$rsha.json"
-    timeout 30 bash "$TICKET_RUN_SCRIPT" --brief "$brief" --fleet-task "$rtask" \
+    local tr_rc=0
+    timeout 900 bash "$TICKET_RUN_SCRIPT" --brief "$brief" --fleet-task "$rtask" \
       --branch "${rbranch:-feat/auto}" --repo-root "$REPO_ROOT" --from-branch "${rbranch:-feat/auto}" \
-      --out "$out" >/dev/null 2>&1 || true
-    : > "$stamp"
+      --out "$out" >/dev/null 2>&1 || tr_rc=$?
+    if [ "$tr_rc" -eq 0 ]; then
+      : > "$stamp"
+    fi
     rm -f "$brief"
   done
 }
@@ -676,7 +706,18 @@ target_occupying_extra() { # <seat> — occupying tickets that are not already a
   node -e '
     const fs = require("fs"), path = require("path");
     const skip = require(process.argv[1]);
-    const [skipJs, stateDir, store, repo, seat, leaseDir] = process.argv.slice(1);
+    const [skipJs, stateDir, store, repo, seat, leaseDir, procRoot] = process.argv.slice(1);
+    function pidState(p) {
+      if (procRoot) {
+        try {
+          const s = fs.readFileSync(path.join(procRoot, String(p)), "utf8").split("\n")[0].trim();
+          if (s === "alive" || s === "dead" || s === "unknown") return s;
+        } catch { return "unknown"; }
+        return "unknown";
+      }
+      if (!/^[0-9]+$/.test(String(p || ""))) return "unknown";
+      try { process.kill(Number(p), 0); return "alive"; } catch (e) { return e && e.code === "EPERM" ? "unknown" : "dead"; }
+    }
     const ids = new Set();
     const add = (id) => { if (/^[A-Za-z0-9._-]{1,128}$/.test(id) && id !== "." && id !== "..") ids.add(id); };
     try {
@@ -707,12 +748,13 @@ target_occupying_extra() { # <seat> — occupying tickets that are not already a
       let liveLease = false;
       try {
         const rec = JSON.parse(fs.readFileSync(path.join(leaseDir, id + ".json"), "utf8"));
-        if (rec && rec.stage !== "done" && rec.reserved !== 1) liveLease = true;
+        // Count extra unless target_counts would already count this lease: alive pid, not reserved.
+        if (rec && rec.stage !== "done" && rec.reserved !== 1 && pidState(rec.pid) === "alive") liveLease = true;
       } catch {}
       if (!liveLease) extra += 1;
     }
     process.stdout.write(String(extra));
-  ' "$SKIP_JS_T" "$STATE_DIR_T" "$CLAIM_STORE_T" "$REPO_ROOT" "${1:-}" "$LEASE_DIR" 2>/dev/null || printf '0'
+  ' "$SKIP_JS_T" "$STATE_DIR_T" "$CLAIM_STORE_T" "$REPO_ROOT" "${1:-}" "$LEASE_DIR" "$REFILL_LEASE_PROC_ROOT" 2>/dev/null || printf '0'
 }
 
 # target_record_held <ticket> — rc 0 when a live lease or reservation record holds this ticket

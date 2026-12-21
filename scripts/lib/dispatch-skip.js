@@ -224,6 +224,86 @@ function gitOut(repo, args) {
   return (r.stdout || '').trim()
 }
 
+function runDirTask(runDir) {
+  const fs = require('fs')
+  const path = require('path')
+  const run = readJson(path.join(runDir, 'run.json'))
+  if (run && typeof run.task === 'string' && run.task) return run.task
+  let text = ''
+  try { text = fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8') } catch { return '' }
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue
+    try {
+      const row = JSON.parse(line)
+      if (row && typeof row.task === 'string' && row.task) return row.task
+    } catch {}
+  }
+  return ''
+}
+
+function readLaunchLog(file) {
+  const rec = readJson(file)
+  if (rec && typeof rec === 'object') return rec
+  const fs = require('fs')
+  let text = ''
+  try { text = fs.readFileSync(file, 'utf8') } catch { return null }
+  let last = null
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue
+    try {
+      const row = JSON.parse(line)
+      if (row && typeof row === 'object' && (row.dispatch_pid != null || row.started_epoch != null)) last = row
+    } catch {}
+  }
+  return last
+}
+
+function probeLaunchLog(childPath) {
+  const fs = require('fs')
+  const path = require('path')
+  const candidates = []
+  if (childPath.endsWith('.child.json')) {
+    const stem = childPath.slice(0, -'.child.json'.length)
+    candidates.push(stem + '.log', stem + '.qwen4.log', stem + '.q4l.log')
+  } else if (path.basename(childPath) === 'child.json') {
+    const dir = path.dirname(childPath)
+    candidates.push(path.join(dir, 'qwen4.log'), path.join(dir, 'q4l.log'), path.join(dir, 'dispatch.log'))
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (name.endsWith('.qwen4.log') || name.endsWith('.q4l.log') || name.endsWith('.log')) {
+          candidates.push(path.join(dir, name))
+        }
+      }
+    } catch {}
+  }
+  for (const file of candidates) {
+    const rec = readLaunchLog(file)
+    if (rec) return rec
+  }
+  return null
+}
+
+function fleetChildLive(identity) {
+  if (!identity) return null
+  const bin = process.env.AUTOPILOT_FLEET_BIN || process.env.FLEET_BIN || ''
+  if (!bin) return null
+  const r = require('child_process').spawnSync(bin, ['child', 'live', '--json'], {
+    encoding: 'utf8', timeout: 10000,
+  })
+  if (r.status !== 0) return null
+  let doc
+  try { doc = JSON.parse(r.stdout || '') } catch { return null }
+  if (!doc || !Array.isArray(doc.seats)) return null
+  for (const seat of doc.seats) {
+    if (!seat || !Array.isArray(seat.children)) continue
+    for (const child of seat.children) {
+      const id = child && (child.child || child.id || child.name)
+      if (id === identity) return true
+    }
+  }
+  return false
+}
+
 function scanChildRecords(task, runsDirs, procRoot) {
   const fs = require('fs')
   const path = require('path')
@@ -235,15 +315,24 @@ function scanChildRecords(task, runsDirs, procRoot) {
     for (const name of names) {
       const p = path.join(dir, name)
       let rec = null
+      let recPath = ''
       if (name === 'child.json' || name.endsWith('.child.json') || name.startsWith(task + '.')) {
-        if (name.endsWith('.child.json') || name === 'child.json') rec = readJson(p)
+        if (name.endsWith('.child.json') || name === 'child.json') {
+          rec = readJson(p)
+          recPath = p
+        }
       }
-      if (!rec && fs.existsSync(path.join(p, 'child.json'))) rec = readJson(path.join(p, 'child.json'))
+      if (!rec && fs.existsSync(path.join(p, 'child.json'))) {
+        rec = readJson(path.join(p, 'child.json'))
+        recPath = path.join(p, 'child.json')
+      }
       if (!rec || typeof rec !== 'object') continue
-      const recTask = typeof rec.task === 'string' ? rec.task : (name.startsWith(task) ? task : '')
+      let recTask = typeof rec.task === 'string' ? rec.task : (name.startsWith(task) ? task : '')
+      if (!recTask && recPath && path.basename(recPath) === 'child.json' && path.basename(path.dirname(recPath)) !== 'runs') {
+        recTask = runDirTask(path.dirname(recPath))
+      }
       if (recTask && recTask !== task) continue
-      if (!recTask && !name.includes(task) && name !== 'child.json') continue
-      if (!name.includes(task) && rec.task !== task && rec.run_id !== task) {
+      if (!recTask && !name.includes(task) && rec.run_id !== task) {
         if (!(typeof rec.run_id === 'string' && rec.run_id.includes(task))) continue
       }
       out.present = true
@@ -253,9 +342,7 @@ function scanChildRecords(task, runsDirs, procRoot) {
       else if (typeof rec.at === 'string') out.epoch = rec.at
       const pid = rec.dispatch_pid || rec.pid || rec.executor
       if (pid != null) out.pid = String(pid)
-      // Sibling launch log may carry the dispatcher pid + epoch.
-      const logGuess = p.replace(/\.child\.json$/, '.log')
-      const logRec = readJson(logGuess)
+      const logRec = recPath ? probeLaunchLog(recPath) : null
       if (logRec && typeof logRec === 'object') {
         if (!out.pid && logRec.dispatch_pid != null) out.pid = String(logRec.dispatch_pid)
         if (!out.epoch && logRec.started_epoch != null) out.epoch = String(logRec.started_epoch)
@@ -267,22 +354,54 @@ function scanChildRecords(task, runsDirs, procRoot) {
     if (st === 'alive') out.live = true
     else if (st === 'unknown') out.live = true // unknown is never seized
   } else if (out.present && !out.pid) {
-    // Identity persisted without a pid: treat as unconfirmed live (do not seize).
-    out.live = true
+    const fleetLive = fleetChildLive(out.identity)
+    if (fleetLive === true) out.live = true
+    else if (fleetLive === false) out.live = false
+    else out.live = true // unconfirmed identity stays live (do not seize)
   }
   return out
+}
+
+function mergeCompletionJournal(base, journalText) {
+  if (!base || typeof base !== 'object') return null
+  let row = base
+  if (!journalText) return row
+  for (const line of String(journalText).split('\n')) {
+    if (!line.trim()) continue
+    let j
+    try { j = JSON.parse(line) } catch { continue }
+    if (j && j.u === true && j.state && typeof j.state === 'object') {
+      row = Object.assign({}, row, j.state)
+    }
+  }
+  return row
 }
 
 function completionRowsFor(task, store) {
   const fs = require('fs')
   const path = require('path')
+  const cq = path.join(__dirname, 'completion-queue.js')
+  if (fs.existsSync(cq)) {
+    const r = require('child_process').spawnSync(process.execPath, [cq, 'list', '--store', store, '--task', task], {
+      encoding: 'utf8', timeout: 20000,
+    })
+    if (r.status === 0) {
+      try {
+        const parsed = JSON.parse(r.stdout || '')
+        if (parsed && Array.isArray(parsed.rows)) return parsed.rows
+      } catch {}
+    }
+  }
   const dir = path.join(store, 'completion', task)
   let names = []
   try { names = fs.readdirSync(dir) } catch { return [] }
   const rows = []
   for (const name of names) {
     if (!name.endsWith('.json') || name.endsWith('.journal.jsonl')) continue
-    const row = readJson(path.join(dir, name))
+    const base = readJson(path.join(dir, name))
+    let journalText = ''
+    try { journalText = fs.readFileSync(path.join(dir, name.replace(/\.json$/, '.journal.jsonl')), 'utf8') } catch {}
+    const row = mergeCompletionJournal(base, journalText)
     if (row && typeof row === 'object') rows.push(row)
   }
   return rows

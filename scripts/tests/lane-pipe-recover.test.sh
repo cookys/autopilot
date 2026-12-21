@@ -46,6 +46,12 @@ for a in "$@"; do
   [ "$a" = "--from-branch" ] && mode=from-branch
   prev="$a"
 done
+if [ "$mode" = "from-branch" ] && [ -n "${RECOVER_FROM_BRANCH_DELAY:-}" ]; then
+  sleep "$RECOVER_FROM_BRANCH_DELAY"
+fi
+if [ "$mode" = "from-branch" ] && [ "${RECOVER_FROM_BRANCH_FAIL:-}" = "1" ]; then
+  exit 1
+fi
 printf '%s %s\n' "$mode" "$task" >> "$HOME/ticket-calls"
 STUB
 chmod +x "$TEST_TMP/resolve" "$TEST_TMP/ticket-run" 
@@ -102,7 +108,8 @@ reset_calls() { : > "$HOME/ticket-calls"; rm -f "$AUTOPILOT_STATE_DIR/refill-rec
 isolate_case() {
   rm -rf "$REFILL_CLAIM_STORE" "$AUTOPILOT_STATE_DIR/refill-leases" "$AUTOPILOT_STATE_DIR/refill-reattach"
   mkdir -p "$REFILL_CLAIM_STORE" "$AUTOPILOT_DISPATCH_RUNS_DIR"
-  rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"/*.child.json
+  rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"/*.child.json "$AUTOPILOT_DISPATCH_RUNS_DIR"/*.qwen4.log "$AUTOPILOT_DISPATCH_RUNS_DIR"/*.q4l.log "$AUTOPILOT_DISPATCH_RUNS_DIR"/*.log
+  rm -rf "$AUTOPILOT_DISPATCH_RUNS_DIR"/lane-*
   git -C "$TEST_TMP/repo" checkout -q develop
   reset_calls
 }
@@ -266,5 +273,145 @@ s_recon="$(printf '%s\n' "$sweep_order" | grep -n '"step":"reconcile"' | head -n
 s_arch="$(printf '%s\n' "$sweep_order" | grep -n '"step":"archive"' | head -n1 | cut -d: -f1)"
 [ -n "$s_recon" ] && [ -n "$s_arch" ] && [ "$s_recon" -lt "$s_arch" ] \
   || fail "sweep round reconciles before archive"
+
+# ---- recover-stale-completion-journal --------------------------------------------------------------
+# Base row stays stage=committed while the journal records merged. Occupancy and
+# reattach must read the journal-merged row, free the slot, and skip from-branch.
+isolate_case
+T6="01RCVRSTALEJ0VRNA1MERGED6A"
+U6="01RCVR0THERT1CKETQ0E0EAAA6"
+SHA6="$(printf 'a%.0s' {1..40})"
+mkdir -p "$REFILL_CLAIM_STORE/completion/$T6"
+printf '{"schema_version":1,"task":"%s","commit_sha":"%s","stage":"committed","branch":"feat/auto-stale"}\n' \
+  "$T6" "$SHA6" > "$REFILL_CLAIM_STORE/completion/$T6/$SHA6.json"
+printf '{"u":true,"task":"%s","commit_sha":"%s","state":{"stage":"merged"}}\n' \
+  "$T6" "$SHA6" > "$REFILL_CLAIM_STORE/completion/$T6/$SHA6.journal.jsonl"
+install_fleet "[{\"task_id\":\"$T6\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$U6\",\"state\":\"open\",\"priority\":\"P1\"}]"
+reset_calls
+out="$(timeout 60 bash "$REFILL" --seat alpha --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
+assert_eq "$rc" "0" "recover-stale-completion-journal: --target exits 0"
+assert_eq "$(from_branch_calls "$T6")" "0" "recover-stale-completion-journal: merged journal row is not reattached"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ "$(implement_calls "$U6")" -ge 1 ] && break
+  sleep 0.2
+done
+assert_eq "$(implement_calls "$U6")" "1" "recover-stale-completion-journal: merged ticket frees the slot for the next ticket"
+assert_eq "$(implement_calls "$T6")" "0" "recover-stale-completion-journal: merged ticket is not re-implemented"
+
+# ---- recover-occupying-lease-undercount ------------------------------------------------------------
+# Crash after commit leaves a TTL-unexpired lease whose holder pid is dead.
+# target_counts ignores that lease; occupying extra must still count the tipped ticket.
+isolate_case
+T7="01RCVR0CCVPY1NGDEADEDLEA7A"
+U7="01RCVR0THERT1CKETQ0E0EAAA7"
+commit_tip "$T7"
+TOK7="$(bash "$CLAIM" acquire --ticket "$T7" --version rev1 --seat alpha --run r7 --executor "$DEAD_PID")"
+open_attempt "$T7" "$TOK7" "$DEAD_PID" "feat/auto-$(id8_of "$T7")"
+mkdir -p "$AUTOPILOT_STATE_DIR/refill-leases"
+now7="$(date +%s)"
+printf '{"task_id":"%s","stage":"running","seat":"alpha","pid":%s,"lease_until":%s}\n' \
+  "$T7" "$DEAD_PID" "$((now7 + 6000))" > "$AUTOPILOT_STATE_DIR/refill-leases/$T7.json"
+install_fleet "[{\"task_id\":\"$T7\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$U7\",\"state\":\"open\",\"priority\":\"P1\"}]"
+reset_calls
+out="$(timeout 60 bash "$REFILL" --seat alpha --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
+assert_eq "$rc" "0" "recover-occupying-lease-undercount: --target exits 0"
+assert_contains "$out" "active=1" "recover-occupying-lease-undercount: dead leftover lease still occupies the water level"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ "$(implement_calls "$U7")" -ge 1 ] && break
+  sleep 0.2
+done
+assert_eq "$(implement_calls "$T7")" "0" "recover-occupying-lease-undercount: tipped ticket is not re-implemented"
+assert_eq "$(implement_calls "$U7")" "0" "recover-occupying-lease-undercount: the other ticket does not steal the occupied slot"
+
+# ---- recover-child-record-no-pid-live --------------------------------------------------------------
+# Real launch writes child.json without a pid; the sibling qwen4 log carries dispatch_pid.
+# After crash the leftover no-pid record must not stay live when that pid is dead and there is no tip.
+isolate_case
+T8="01RCVRCH11DN0P1DDEADT1P8AA"
+SHORT8="np8"
+printf '{"child":"q-%s","engine":"local","task":"%s"}\n' "$T8" "$T8" \
+  > "$AUTOPILOT_DISPATCH_RUNS_DIR/$T8.$SHORT8.child.json"
+printf '{"task":"%s","dispatch_pid":%s,"started_epoch":1}\n' "$T8" "$DEAD_PID" \
+  > "$AUTOPILOT_DISPATCH_RUNS_DIR/$T8.$SHORT8.qwen4.log"
+TOK8="$(bash "$CLAIM" acquire --ticket "$T8" --version rev1 --seat alpha --run r8 --executor "$DEAD_PID")"
+git -C "$TEST_TMP/repo" branch "feat/auto-$(id8_of "$T8")" "$BASE"
+open_attempt "$T8" "$TOK8" "$DEAD_PID" "feat/auto-$(id8_of "$T8")"
+install_fleet "[{\"task_id\":\"$T8\",\"state\":\"open\",\"priority\":\"P0\"}]"
+reset_calls
+out="$(timeout 60 bash "$REFILL" --seat alpha --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
+assert_eq "$rc" "0" "recover-child-record-no-pid-live: --target exits 0"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ "$(implement_calls "$T8")" -ge 1 ] && break
+  sleep 0.2
+done
+if [ "$(implement_calls "$T8")" -lt 1 ]; then
+  out="$(timeout 60 bash "$REFILL" --seat alpha --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ "$(implement_calls "$T8")" -ge 1 ] && break
+    sleep 0.2
+  done
+fi
+assert_eq "$(implement_calls "$T8")" "1" "recover-child-record-no-pid-live: dead no-pid child with no tip is re-acquired"
+
+# lane-launch leftover: runs/<run_id>/child.json has no pid and no task; run.json names the task.
+isolate_case
+T8L="01RCVRCH11DN0P1DANCH88AAA1"
+RUN8="lane-20261221T000000Z-8"
+mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR/$RUN8"
+printf '{"child":"lane-child-8","engine":"local","run_id":"%s","at":"2026-12-21T00:00:00.000Z"}\n' "$RUN8" \
+  > "$AUTOPILOT_DISPATCH_RUNS_DIR/$RUN8/child.json"
+printf '{"run_id":"%s","task":"%s"}\n' "$RUN8" "$T8L" > "$AUTOPILOT_DISPATCH_RUNS_DIR/$RUN8/run.json"
+printf '{"task":"%s","dispatch_pid":%s,"started_epoch":1}\n' "$T8L" "$DEAD_PID" \
+  > "$AUTOPILOT_DISPATCH_RUNS_DIR/$RUN8/qwen4.log"
+TOK8L="$(bash "$CLAIM" acquire --ticket "$T8L" --version rev1 --seat alpha --run r8l --executor "$DEAD_PID")"
+git -C "$TEST_TMP/repo" branch "feat/auto-$(id8_of "$T8L")" "$BASE"
+open_attempt "$T8L" "$TOK8L" "$DEAD_PID" "feat/auto-$(id8_of "$T8L")"
+install_fleet "[{\"task_id\":\"$T8L\",\"state\":\"open\",\"priority\":\"P0\"}]"
+reset_calls
+out="$(timeout 60 bash "$REFILL" --seat alpha --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
+assert_eq "$rc" "0" "recover-child-record-no-pid-live: lane-launch --target exits 0"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ "$(implement_calls "$T8L")" -ge 1 ] && break
+  sleep 0.2
+done
+if [ "$(implement_calls "$T8L")" -lt 1 ]; then
+  out="$(timeout 60 bash "$REFILL" --seat alpha --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ "$(implement_calls "$T8L")" -ge 1 ] && break
+    sleep 0.2
+  done
+fi
+assert_eq "$(implement_calls "$T8L")" "1" "recover-child-record-no-pid-live: dead lane-launch child with no tip is re-acquired"
+
+# ---- recover-reattach-timeout-stamp ----------------------------------------------------------------
+# from-branch continuation longer than 30s must finish; stamp only after ticket-run succeeds.
+isolate_case
+T9="01RCVRREATTACHN0T1ME0VT9AA"
+commit_tip "$T9"
+TOK9="$(bash "$CLAIM" acquire --ticket "$T9" --version rev1 --seat alpha --run r9 --executor "$DEAD_PID")"
+open_attempt "$T9" "$TOK9" "$DEAD_PID" "feat/auto-$(id8_of "$T9")"
+install_fleet "[{\"task_id\":\"$T9\",\"state\":\"open\",\"priority\":\"P0\"}]"
+reset_calls
+out="$(RECOVER_FROM_BRANCH_DELAY=35 timeout 90 bash "$REFILL" --seat alpha --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
+assert_eq "$rc" "0" "recover-reattach-timeout-stamp: delayed --target exits 0"
+assert_eq "$(from_branch_calls "$T9")" "1" "recover-reattach-timeout-stamp: continuation longer than 30s still completes"
+assert_eq "$(implement_calls "$T9")" "0" "recover-reattach-timeout-stamp: implement redispatch is 0"
+
+# A failed continuation must not stamp, so the next round retries.
+isolate_case
+T9F="01RCVRREATTACHFA11STAMP9FA"
+commit_tip "$T9F"
+TOK9F="$(bash "$CLAIM" acquire --ticket "$T9F" --version rev1 --seat alpha --run r9f --executor "$DEAD_PID")"
+open_attempt "$T9F" "$TOK9F" "$DEAD_PID" "feat/auto-$(id8_of "$T9F")"
+install_fleet "[{\"task_id\":\"$T9F\",\"state\":\"open\",\"priority\":\"P0\"}]"
+reset_calls
+out="$(RECOVER_FROM_BRANCH_FAIL=1 timeout 60 bash "$REFILL" --seat alpha --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
+assert_eq "$rc" "0" "recover-reattach-timeout-stamp: failed --target exits 0"
+assert_eq "$(from_branch_calls "$T9F")" "0" "recover-reattach-timeout-stamp: failed continuation is not recorded as success"
+stamp_count="$(find "$AUTOPILOT_STATE_DIR/refill-reattach" -type f 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "$stamp_count" "0" "recover-reattach-timeout-stamp: failure does not write the reattach stamp"
+reset_calls
+out="$(timeout 60 bash "$REFILL" --seat alpha --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
+assert_eq "$(from_branch_calls "$T9F")" "1" "recover-reattach-timeout-stamp: later round retries the unstamped continuation"
 
 finalize_test

@@ -12,10 +12,13 @@
 //        phrase must not be read as the repair-loop stop.
 const assert = require('node:assert')
 const test = require('node:test')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
 const {
   NO_DISPATCH_TAGS, ESCALATION_WAIT_KIND, escalationWait, isEscalationWait,
   hasWait, notDispatchable, skipReason, pinnedToOtherSeat,
-  occupiesSlot, mayReacquireImplement,
+  occupiesSlot, mayReacquireImplement, collectTicketEvidence,
 } = require('./dispatch-skip.js')
 
 const row = (over) => ({ task_id: '01AAAAAAAAAAAAAAAAAAAAAAAA', state: 'open', ...over })
@@ -120,6 +123,39 @@ test('implement re-acquire is allowed only for a dead attempt with no tip and no
   assert.equal(mayReacquireImplement({ deadAttempt: true, liveChild: true }), false)
   assert.equal(mayReacquireImplement({ deadAttempt: true, blocked: true }), false)
   assert.equal(mayReacquireImplement({ deadAttempt: false }), false)
+})
+
+test('journal-merged terminal completion is not unsettled occupancy', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-skip-journal-'))
+  const store = path.join(root, 'store')
+  const task = '01RCVRSTALEJ0VRNA1MERGED6A'
+  const sha = 'a'.repeat(40)
+  fs.mkdirSync(path.join(store, 'completion', task), { recursive: true })
+  fs.writeFileSync(path.join(store, 'completion', task, `${sha}.json`),
+    JSON.stringify({ task, commit_sha: sha, stage: 'committed' }) + '\n')
+  fs.writeFileSync(path.join(store, 'completion', task, `${sha}.journal.jsonl`),
+    JSON.stringify({ u: true, task, commit_sha: sha, state: { stage: 'merged' } }) + '\n')
+  const ev = collectTicketEvidence(task, { claimStore: store, stateDir: root, reconciled: true })
+  assert.equal(ev.unsettled, false)
+  assert.equal(occupiesSlot(ev), false)
+})
+
+test('a no-pid child record is not live when the launch log pid is dead', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-skip-child-'))
+  const runs = path.join(root, 'runs')
+  const proc = path.join(root, 'proc')
+  const task = '01RCVRCH11DN0P1DDEADT1P8AA'
+  fs.mkdirSync(runs, { recursive: true })
+  fs.mkdirSync(proc, { recursive: true })
+  fs.writeFileSync(path.join(proc, '424242'), 'dead\n')
+  fs.writeFileSync(path.join(runs, `${task}.np8.child.json`),
+    JSON.stringify({ child: 'q-dead', engine: 'local', task }) + '\n')
+  fs.writeFileSync(path.join(runs, `${task}.np8.qwen4.log`),
+    JSON.stringify({ task, dispatch_pid: 424242, started_epoch: 1 }) + '\n')
+  const ev = collectTicketEvidence(task, { stateDir: root, runsDir: runs, procRoot: proc, reconciled: true })
+  assert.equal(ev.liveChild, false)
+  assert.equal(ev.deadAttempt, true)
+  assert.equal(mayReacquireImplement(ev), true)
 })
 
 test('NC5: a wait that only CONTAINS the escalation phrase is not the escalation stop', () => {

@@ -51,11 +51,13 @@
 // SHA the review receipt names, never an unreviewed branch name. The review JSON must
 // carry a head_sha of 40 or 64 lowercase hex (the dispatch-review result's own echo;
 // case-folded here). The branch tip may move past that sha only when the content tree
-// is unchanged: same paths and blob ids, ignoring file mode. A mode-only or
-// commit-message-only follow-up is not review_head_moved; any blob difference still
-// is (review A, merge B) — status review_head_moved (exit 1), before any merge git
-// write. When the content tree matches, the merge takes the current tip so a mode
-// fix on the branch is included. Round 2 (fail closed): a receipt WITHOUT a usable
+// is unchanged: same paths, blob ids, and normalized modes (100755 compares as
+// 100644; symlink 120000, gitlink 160000, and every other mode stay distinct). A
+// chmod-only or commit-message-only follow-up is not review_head_moved; a blob
+// difference or a type-changing mode (regular file ↔ symlink) still is (review A,
+// merge B) — status review_head_moved (exit 1), before any merge git write. When
+// the content tree matches, the merge takes the current tip so a chmod on the
+// branch is included. Round 2 (fail closed): a receipt WITHOUT a usable
 // head_sha (absent, blank, uppercase, short) is refused the same way — status
 // review_head_moved, exit 1, before any merge write. There is no branch-name
 // fallback: merging an unreviewed branch name would let review A land at tip B.
@@ -486,9 +488,18 @@ function attributionGroups(stdout) {
   return seen === 3 ? groups : null;
 }
 
-// Content tree: every recursive ls-tree row with the file mode stripped, so a
-// chmod-only or trailer-only follow-up compares equal while any blob or path
-// change does not. Returns null when ls-tree fails (fail closed at the caller).
+// 100755 is the executable regular-file bit; it compares equal to 100644 so a
+// chmod-only follow-up still matches. 120000 (symlink), 160000 (gitlink), and
+// any other mode stay as-is: replacing a file with a same-blob symlink is a
+// content change, not a chmod.
+function normalizeTreeMode(mode) {
+  return mode === '100755' ? '100644' : mode;
+}
+
+// Content tree: every recursive ls-tree row with the normalized mode kept, so a
+// chmod-only or trailer-only follow-up compares equal while any blob, path, or
+// type-changing mode does not. Returns null when ls-tree fails (fail closed at
+// the caller).
 function contentTreeFingerprint(git, sha) {
   const listed = git(['ls-tree', '-r', '-z', sha]);
   if (listed.status !== 0) return null;
@@ -499,7 +510,7 @@ function contentTreeFingerprint(git, sha) {
     if (tab < 0) continue;
     const meta = rec.slice(0, tab).trim().split(/\s+/);
     if (meta.length < 3) continue;
-    rows.push(`${meta[1]} ${meta[2]}\t${rec.slice(tab + 1)}`);
+    rows.push(`${normalizeTreeMode(meta[0])} ${meta[1]} ${meta[2]}\t${rec.slice(tab + 1)}`);
   }
   rows.sort();
   return rows.join('\n');
@@ -960,9 +971,10 @@ function main() {
   // BEFORE any merge write: there is no branch-name / verifiedTip fallback, because
   // merging an unreviewed branch name would let review A land at tip B. A receipt
   // head_sha whose content tree differs from the tip means the branch moved after
-  // the review (review A, merge B) — same refusal. Mode-only or message-only
-  // follow-ups keep the same content tree and are allowed; the merge then takes
-  // the tip so those mode bits land.
+  // the review (review A, merge B) — same refusal. Chmod-only (100644↔100755) or
+  // message-only follow-ups keep the same content tree and are allowed; the merge
+  // then takes the tip so those mode bits land. A same-blob symlink swap is a
+  // content change and is refused.
   const receiptHeadRaw = typeof opts.review.head_sha === 'string' ? opts.review.head_sha.trim() : '';
   const receiptHead = receiptHeadRaw.toLowerCase();
   if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(receiptHead)) {
@@ -991,7 +1003,7 @@ function main() {
   }
   // The adopted tip green (--result-file) is only usable when it names the same
   // content tree as the receipt: a blob mismatch means the receipt and the verify
-  // ran at different heads. Mode-only drift between those shas is allowed.
+  // ran at different heads. Chmod-only drift (100644↔100755) between those shas is allowed.
   if (verifiedTip && verifiedTip.toLowerCase() !== receiptSha && !contentTreesEqual(git, verifiedTip, receiptSha)) {
     finish({
       status: 'review_head_moved',

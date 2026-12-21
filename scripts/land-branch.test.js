@@ -121,7 +121,7 @@ ${fail ? 'exit 1' : 'exit 0'}
 // suites step like every writeback case; suites='affected' runs the script's real
 // default affected-suites command (with suitesCmd overriding the argv, for example
 // to add --entry-timeout). expectFail keeps a non-zero exit from throwing.
-function runLand(work, { fleetBin, binDir, stateDir, fleetTask = TASK_ID, push = true, suites = 'none', suitesCmd = null, expectFail = false } = {}) {
+function runLand(work, { fleetBin, binDir, stateDir, fleetTask = TASK_ID, push = true, suites = 'none', suitesCmd = null, expectFail = false, reviewHead = null } = {}) {
   const home = path.join(work, '..', 'home');
   fs.mkdirSync(home, { recursive: true });
   const body = path.join(work, '..', 'body.txt');
@@ -129,8 +129,9 @@ function runLand(work, { fleetBin, binDir, stateDir, fleetTask = TASK_ID, push =
   fs.writeFileSync(body, 'land the reviewed branch\n');
   // The review-receipt head pin is fail closed (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A
   // round 2): the receipt must carry the branch tip it was given, or land-branch refuses
-  // with review_head_moved before any merge write.
-  const headSha = git(['rev-parse', 'refs/heads/feat/land^{commit}'], work);
+  // with review_head_moved before any merge write. reviewHead pins an earlier reviewed
+  // sha so a follow-up commit on feat/land can be judged against that receipt.
+  const headSha = reviewHead || git(['rev-parse', 'refs/heads/feat/land^{commit}'], work);
   fs.writeFileSync(review, JSON.stringify({ verdict: 'SHIP-AS-IS', model: 'grok-4.7', runner: 'test-runner', head_sha: headSha }));
   const env = {
     ...gitEnv(),
@@ -546,6 +547,69 @@ test('base re-run timeout is unattributed, never preexisting: still blocked', (t
     assert.deepStrictEqual(out.new_red, ['hooks/tests/widget.test.sh']);
     assert.strictEqual(out.base_red, undefined);
     assert.strictEqual(git(['rev-parse', 'develop'], bare), before, 'unattributed red does not push');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('same-content regular file replaced by symlink is review_head_moved', (t) => {
+  // Negative of mode-stripping: git stores a symlink blob as the target bytes, so a
+  // regular file whose content equals that target keeps the same blob OID. Dropping
+  // mode from the fingerprint would treat 100644 → 120000 as mode-only and land an
+  // unreviewed tip. The pin must refuse.
+  const dir = tempDir();
+  try {
+    const { bare, work } = makeRepo(dir);
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const reviewed = git(['rev-parse', 'refs/heads/feat/land^{commit}'], work);
+    git(['checkout', '-q', 'feat/land'], work);
+    const blobBefore = git(['rev-parse', 'HEAD:b.txt'], work);
+    fs.unlinkSync(path.join(work, 'b.txt'));
+    fs.symlinkSync('feature\n', path.join(work, 'b.txt'));
+    git(['add', 'b.txt'], work);
+    git(['commit', '-qm', 'replace b.txt with same-content symlink'], work);
+    const tip = git(['rev-parse', 'HEAD'], work);
+    assert.notStrictEqual(tip, reviewed, 'symlink follow-up moved the tip');
+    assert.strictEqual(git(['rev-parse', 'HEAD:b.txt'], work), blobBefore, 'symlink blob OID matches the regular file');
+    assert.strictEqual(git(['ls-tree', 'HEAD', 'b.txt'], work).split(/\s+/)[0], '120000');
+    git(['checkout', '-q', 'develop'], work);
+    const before = git(['rev-parse', 'develop'], bare);
+    const result = runLand(work, {
+      fleetBin: fleet.bin, binDir: fleet.binDir, stateDir, expectFail: true, reviewHead: reviewed,
+    });
+    assert.strictEqual(result.status, 1, `land must exit non-zero: ${result.stdout}`);
+    const out = JSON.parse(result.stdout);
+    assert.strictEqual(out.status, 'review_head_moved');
+    assert.strictEqual(git(['rev-parse', 'develop'], bare), before, 'symlink swap does not push');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('100644 to 100755 chmod follow-up still lands as mode-only', (t) => {
+  const dir = tempDir();
+  try {
+    const { work } = makeRepo(dir);
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const reviewed = git(['rev-parse', 'refs/heads/feat/land^{commit}'], work);
+    git(['checkout', '-q', 'feat/land'], work);
+    const blobBefore = git(['rev-parse', 'HEAD:b.txt'], work);
+    fs.chmodSync(path.join(work, 'b.txt'), 0o755);
+    git(['add', 'b.txt'], work);
+    git(['commit', '-qm', 'mode only: +x on b.txt'], work);
+    const tip = git(['rev-parse', 'HEAD'], work);
+    assert.notStrictEqual(tip, reviewed, 'chmod follow-up moved the tip');
+    assert.strictEqual(git(['rev-parse', 'HEAD:b.txt'], work), blobBefore, 'chmod leaves the blob unchanged');
+    assert.strictEqual(git(['ls-tree', 'HEAD', 'b.txt'], work).split(/\s+/)[0], '100755');
+    git(['checkout', '-q', 'develop'], work);
+    const result = runLand(work, {
+      fleetBin: fleet.bin, binDir: fleet.binDir, stateDir, reviewHead: reviewed,
+    });
+    assert.strictEqual(result.status, 0, `land failed: ${result.stderr}`);
+    const out = JSON.parse(result.stdout);
+    assert.strictEqual(out.status, 'landed');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

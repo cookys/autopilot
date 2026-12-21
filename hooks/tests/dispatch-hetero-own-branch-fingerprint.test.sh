@@ -447,8 +447,22 @@ sed_mutate "$MUT_ROOT/scripts/dispatch-hetero.sh" 's/ignored_refs="\$(main_check
 SCRIPT_SAVE="$SCRIPT"
 SCRIPT="$MUT_ROOT/scripts/dispatch-hetero.sh"
 OUT="$(run hetero/day-look/neg develop)"
-SCRIPT="$SCRIPT_SAVE"
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "neg control: without the ignore rule an unrelated develop advance rejects"
 assert_contains "$OUT" '"status": "boundary_rejected"' "neg control: …status boundary_rejected"
+git -C "$SBX" reset -q --hard HEAD~1 >/dev/null 2>&1 || true
+
+OUT="$(run hetero/day-look/negmf mergefile)"
+assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "neg control: without the ignore rule an unrelated file merge rejects"
+assert_contains "$OUT" '"status": "boundary_rejected"' "neg control: mergefile …status boundary_rejected"
+git -C "$SBX" reset -q --hard HEAD~1 >/dev/null 2>&1 || true
+rm -f "$SBX/foreign-merge.txt"
+
+OUT="$(run hetero/day-look/negnt notes)"
+assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "neg control: without the ignore rule an unrelated notes advance rejects"
+assert_contains "$OUT" '"status": "boundary_rejected"' "neg control: notes …status boundary_rejected"
+
+OUT="$(run hetero/day-look/negft fetch)"
+assert_contains "$OUT" '"status": "committed"' "neg control: fetch of a remote ref stays committed even without the ignore rule (remotes are outside the fingerprint)"
+SCRIPT="$SCRIPT_SAVE"
 
 finalize_test

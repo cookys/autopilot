@@ -544,6 +544,9 @@ main_checkout_ref_advance_ignorable() {
     new="${ASH[$ref]}"
     old="${BSHA[$ref]:-}"
     if [ -n "$old" ] && [ "$old" = "$new" ]; then continue; fi
+    # Only a fast-forward (or a newly added ref) is an ignorable advance.
+    # A rewind or rewrite of an existing ref stays a mutation.
+    if [ -n "$old" ] && ! _fp_ancestor "$old" "$new"; then return 1; fi
     # Added or advanced. New commits must not include this run's commits.
     if [ "${#run_commits[@]}" -gt 0 ]; then
       for c in "${run_commits[@]}"; do

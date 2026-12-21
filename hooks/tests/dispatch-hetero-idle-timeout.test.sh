@@ -5,6 +5,7 @@
 # did not exist; refs/remotes/* mid-run was main_checkout_mutated.
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \

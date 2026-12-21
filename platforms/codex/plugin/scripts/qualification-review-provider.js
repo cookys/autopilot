@@ -760,6 +760,38 @@ function sessionHeader() {
   return id ? { 'x-opencode-session': id } : {};
 }
 
+// LAN gateways that authenticate by lane name (x-lane) rather than a bearer.
+// QRP_LANE is the lane name, not a credential. Empty means send nothing.
+function laneHeader() {
+  const lane = String(process.env.QRP_LANE || '').trim();
+  return lane ? { 'x-lane': lane } : {};
+}
+
+function authHeaders(token) {
+  const headers = { ...sessionHeader(), ...laneHeader() };
+  if (token) {
+    headers.authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+function samplingFields() {
+  const out = {};
+  const temperature = process.env.QRP_TEMPERATURE;
+  const topP = process.env.QRP_TOP_P;
+  if (temperature !== undefined && String(temperature).trim() !== '') {
+    const n = Number(temperature);
+    if (!Number.isFinite(n)) throw new Error(`QRP_TEMPERATURE must be a finite number (got: ${temperature})`);
+    out.temperature = n;
+  }
+  if (topP !== undefined && String(topP).trim() !== '') {
+    const n = Number(topP);
+    if (!Number.isFinite(n)) throw new Error(`QRP_TOP_P must be a finite number (got: ${topP})`);
+    out.top_p = n;
+  }
+  return out;
+}
+
 // OpenCode Go's client rules (docs/go, "Where can I use it") reject a generic
 // HTTP-library user agent. Node's fetch default is exactly that. This name is
 // sent only on the chat-completions path, which is the one that rule was
@@ -865,14 +897,14 @@ async function callResponses(baseUrl, token, model, maxTokens, systemPrompt, use
       signal: controller.signal,
       headers: {
         'content-type': 'application/json',
-        authorization: `Bearer ${token}`,
-        ...sessionHeader(),
+        ...authHeaders(token),
       },
       body: JSON.stringify({
         model,
         max_output_tokens: maxTokens,
         // Reasoning on: no temperature 0 (Qwen3 thinking + greedy degenerates into endless repeats).
         ...(effort ? {} : { temperature: 0 }),
+        ...samplingFields(),
         instructions: systemPrompt,
         input: userMessage,
         ...(effort ? { reasoning: { effort } } : {}),
@@ -937,10 +969,9 @@ async function callModel(baseUrl, token, model, maxTokens, systemPrompt, userMes
       signal: controller.signal,
       headers: {
         'content-type': 'application/json',
-        'x-api-key': token,
-        authorization: `Bearer ${token}`,
+        ...(token ? { 'x-api-key': token } : {}),
         'anthropic-version': '2023-06-01',
-        ...sessionHeader(),
+        ...authHeaders(token),
       },
       body: JSON.stringify({
         model,
@@ -948,6 +979,7 @@ async function callModel(baseUrl, token, model, maxTokens, systemPrompt, userMes
         // Thinking on: no temperature 0 (Anthropic thinking rejects it; Qwen3 greedy degenerates).
         // 'disabled' is an explicit off: the body keeps temperature 0.
         ...(thinking && thinking !== 'disabled' ? {} : { temperature: 0 }),
+        ...samplingFields(),
         system: systemPrompt,
         messages: [{
           role: 'user',
@@ -1092,15 +1124,15 @@ async function callChatCompletions(baseUrl, token, model, maxTokens, systemPromp
       signal: controller.signal,
       headers: {
         'content-type': 'application/json',
-        authorization: `Bearer ${token}`,
         'user-agent': CHAT_USER_AGENT,
-        ...sessionHeader(),
+        ...authHeaders(token),
       },
       body: JSON.stringify({
         model,
         max_tokens: maxTokens,
         // Thinking/reasoning on: no temperature 0 (Qwen3 thinking + greedy degenerates into endless repeats).
         ...(thinking === 'enabled' || effort ? {} : { temperature: 0 }),
+        ...samplingFields(),
         stream: true,
         stream_options: { include_usage: true },
         ...(effort ? { reasoning_effort: effort } : {}),
@@ -2073,8 +2105,9 @@ async function main() {
   if (!model || !provider) {
     fail('QRP_MODEL and QRP_PROVIDER are required');
   }
-  if (transport === 'http' && (!baseUrl || !token)) {
-    fail('QRP_BASE_URL, QRP_AUTH_TOKEN, QRP_MODEL, and QRP_PROVIDER are required');
+  const lane = String(process.env.QRP_LANE || '').trim();
+  if (transport === 'http' && (!baseUrl || (!token && !lane))) {
+    fail('QRP_BASE_URL, QRP_MODEL, and QRP_PROVIDER are required; QRP_AUTH_TOKEN or QRP_LANE must be set');
   }
   if (transport === 'cli' && !CLI_KINDS.includes(cliKind || '')) {
     fail(`QRP_TRANSPORT=cli requires QRP_CLI_KIND to be one of: ${CLI_KINDS.join(', ')}`);

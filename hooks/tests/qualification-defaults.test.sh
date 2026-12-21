@@ -357,6 +357,54 @@ else
   fail "seat_hash parity: not every checked seat agreed across artifact / independent derivation / engine-scorecard.js seat-status ($PARITY_OUT)"
 fi
 
+# --- glimmer-1.5 registered seats: six roles present -------------------------
+# Negative control: dropping one role must fail the same check.
+GLIMMER_CHECK=$(node - "$ARTIFACT" <<'NODE'
+const fs = require('fs');
+const artifact = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const seats = Array.isArray(artifact.registered_seats) ? artifact.registered_seats : [];
+const glimmer = seats.filter((s) => s && s.engine === 'glimmer-1.5');
+const roles = [...new Set(glimmer.map((s) => s.role))].sort();
+const want = ['consult', 'discuss', 'implementer', 'owner', 'reviewer', 'verification_author'];
+const missing = want.filter((r) => !roles.includes(r));
+const bad = glimmer.filter((s) => s.runner !== 'local' || !s.effort || !/^[0-9a-f]{64}$/.test(s.prompt_config_hash || ''));
+process.stdout.write(JSON.stringify({ count: glimmer.length, roles, missing, bad: bad.length }));
+NODE
+)
+assert_contains "$GLIMMER_CHECK" '"missing":[]' "glimmer-1.5 registered seats list all six roles: $GLIMMER_CHECK"
+assert_contains "$GLIMMER_CHECK" '"count":6' "glimmer-1.5 has one registered seat per role: $GLIMMER_CHECK"
+assert_contains "$GLIMMER_CHECK" '"bad":0' "each glimmer seat carries runner local, effort, and prompt_config_hash: $GLIMMER_CHECK"
+
+NEG_ARTIFACT="$TEST_TMP/glimmer-missing-role.json"
+node - "$ARTIFACT" "$NEG_ARTIFACT" <<'NODE'
+const fs = require('fs');
+const artifact = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+artifact.registered_seats = (artifact.registered_seats || []).filter((s) => s.role !== 'discuss');
+fs.writeFileSync(process.argv[3], JSON.stringify(artifact, null, 2));
+NODE
+NEG_CHECK=$(node - "$NEG_ARTIFACT" <<'NODE'
+const fs = require('fs');
+const artifact = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const seats = Array.isArray(artifact.registered_seats) ? artifact.registered_seats : [];
+const glimmer = seats.filter((s) => s && s.engine === 'glimmer-1.5');
+const roles = [...new Set(glimmer.map((s) => s.role))].sort();
+const want = ['consult', 'discuss', 'implementer', 'owner', 'reviewer', 'verification_author'];
+const missing = want.filter((r) => !roles.includes(r));
+process.stdout.write(JSON.stringify({ missing }));
+NODE
+)
+if echo "$NEG_CHECK" | grep -q '"missing":\["discuss"\]'; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "negative control: removing the discuss role must make the glimmer six-role check red ($NEG_CHECK)"
+fi
+# The live check on the broken copy must not look green.
+if echo "$NEG_CHECK" | grep -q '"missing":\[\]'; then
+  fail "negative control stayed green after dropping discuss"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
+
 # --- the real user-local stores were never touched ---------------------------
 assert_eq "$(fingerprint "$REAL_SCORECARD")" "$REAL_SCORECARD_BEFORE" \
   "isolation: the real scorecard store is byte-unchanged"

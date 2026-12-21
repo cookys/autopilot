@@ -1,0 +1,20 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "llmgw": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "llmgw",
+      "options": {
+        "baseURL": "{env:AUTOPILOT_ENDPOINT_LLMGW_URL}",
+        "headers": {
+          "x-lane": "gpu-eval"
+        }
+      },
+      "models": {
+        "glimmer-1.5": {
+          "name": "glimmer-1.5"
+        }
+      }
+    }
+  }
+}

@@ -39127,6 +39127,86 @@
   "downgrade_notice": "An adopted default is a seat-scoped strike target exactly like a self-qualified row (references/strike-decay.md). Authority is withdrawn by accumulated mechanical no-confidence, never because a date passed (there is no date on a default).",
   "generated_by": "scripts/build-qualification-defaults.js",
   "recipe_version": "2026-09-02",
+  "registered_seats": [
+    {
+      "corpus_version": "impl-live-rail-v1.impl-live-rail-v1",
+      "effort": "default",
+      "endpoint": "llmgw",
+      "engine": "glimmer-1.5",
+      "family": "meta",
+      "model": "glimmer-1.5",
+      "model_version": "glimmer-1.5",
+      "prompt_config_hash": "16b45e1a0ed185e494a602fd84e249f12fd6f86be0ab2b18ba3d5a6c64db7a5a",
+      "role": "implementer",
+      "runner": "local",
+      "seat_id": "glimmer-1.5 | local | default"
+    },
+    {
+      "corpus_version": "reviewer-known-bad-clean-v2.reviewer-metamorphic-v6",
+      "effort": "default",
+      "endpoint": "llmgw",
+      "engine": "glimmer-1.5",
+      "family": "meta",
+      "model": "glimmer-1.5",
+      "model_version": "glimmer-1.5",
+      "prompt_config_hash": "707d8a2b2b7e1700665ae623c450221392a3eecd8cd928fa036d9e56b256e7cd",
+      "role": "reviewer",
+      "runner": "local",
+      "seat_id": "glimmer-1.5 | local | default"
+    },
+    {
+      "corpus_version": "va-declared-plan-v1.va-declared-plan-v1",
+      "effort": "default",
+      "endpoint": "llmgw",
+      "engine": "glimmer-1.5",
+      "family": "meta",
+      "model": "glimmer-1.5",
+      "model_version": "glimmer-1.5",
+      "prompt_config_hash": "99d8c8386b234f683b787965a70184e4fa1fc789eb9b19420802e4ee13b09aad",
+      "role": "verification_author",
+      "runner": "local",
+      "seat_id": "glimmer-1.5 | local | default"
+    },
+    {
+      "corpus_version": "owner-intent-control-v1.owner-intent-control-metamorphic-v1",
+      "effort": "default",
+      "endpoint": "llmgw",
+      "engine": "glimmer-1.5",
+      "family": "meta",
+      "model": "glimmer-1.5",
+      "model_version": "glimmer-1.5",
+      "prompt_config_hash": "72a9552a654986b0bb856f52763496079c72aae993230f27e36f7ecb057adf1c",
+      "role": "owner",
+      "runner": "local",
+      "seat_id": "glimmer-1.5 | local | default"
+    },
+    {
+      "corpus_version": "consult-v6.consult-eval-generator-v1",
+      "effort": "default",
+      "endpoint": "llmgw",
+      "engine": "glimmer-1.5",
+      "family": "meta",
+      "model": "glimmer-1.5",
+      "model_version": "glimmer-1.5",
+      "prompt_config_hash": "cbbbc7ae3c8cf38440b26395089ffc457d9fb8e42590338cea42f296b21de0dc",
+      "role": "consult",
+      "runner": "local",
+      "seat_id": "glimmer-1.5 | local | default"
+    },
+    {
+      "corpus_version": "discuss-v4.discuss-v1",
+      "effort": "default",
+      "endpoint": "llmgw",
+      "engine": "glimmer-1.5",
+      "family": "meta",
+      "model": "glimmer-1.5",
+      "model_version": "glimmer-1.5",
+      "prompt_config_hash": "61754a89a3a93f986569b26dcdd9a1899ffec614a1401be5a256d6b5ad685391",
+      "role": "discuss",
+      "runner": "local",
+      "seat_id": "glimmer-1.5 | local | default"
+    }
+  ],
   "role_summary": {
     "consult": {
       "failed": 1,

@@ -575,7 +575,62 @@ function seatPreviewDocument(options) {
   };
 }
 
+function rewriteRoleFlagsFirst(argv) {
+  if (!Array.isArray(argv) || argv.length === 0) return argv;
+  const first = String(argv[0] || '');
+  // Only hoist --role when argv[0] is a flag. Subcommands such as seat-preview
+  // must keep their position; --help/-h stay first so usage still prints.
+  // parseArgs never owned --role (this rewrite consumes it), so a kept
+  // subcommand still drops --role <role> without moving argv[0].
+  if (!first.startsWith('-') || first === '--help' || first === '-h') {
+    if (!argv.includes('--role')) return argv;
+    return argv.filter((arg, i) => arg !== '--role' && !(i > 0 && argv[i - 1] === '--role'));
+  }
+  const roles = ['reviewer', 'owner', 'brain', 'verification_author', 'implementer', 'consult', 'discuss', 'foreman'];
+  const roleIdx = argv.indexOf('--role');
+  let role = roles.includes(argv[0]) ? argv[0] : '';
+  if (!role && roleIdx >= 0 && argv[roleIdx + 1] && !String(argv[roleIdx + 1]).startsWith('--')) {
+    role = argv[roleIdx + 1];
+  }
+  if (!role) return argv;
+  const rest = argv.filter((arg, i) => {
+    if (i === 0 && roles.includes(argv[0])) return false;
+    if (arg === '--role' || (i > 0 && argv[i - 1] === '--role')) return false;
+    return true;
+  });
+  return [role, ...rest];
+}
+
+function fillRegisteredImplementer(options, explicit) {
+  if (options.role !== 'implementer' || !options.model) return;
+  const table = require('./lib/routing-table');
+  const raw = table.findImplementerEngine(options.model);
+  // Only gateway-backed rows (url_env in the data file) get the short CLI fill.
+  if (!raw || typeof raw.url_env !== 'string' || !raw.url_env.trim()) return;
+  if (!explicit.has('engine') && !options.engine) options.engine = raw.key || raw.model;
+  if (!explicit.has('runner') && !options.runner) options.runner = raw.runner;
+  if (raw.model) options.model = raw.model;
+  if (!explicit.has('modelVersion') && !options.modelVersion) options.modelVersion = 'registered';
+  if (!explicit.has('effort') && !options.effort) options.effort = 'default';
+  if (!explicit.has('promptConfigHash') && !options.promptConfigHash) {
+    options.promptConfigHash = EXPECTED_IMPL_GENERATOR_HASH;
+  }
+  if (raw.endpoint && !options.endpoint) options.endpoint = raw.endpoint;
+  if (options.runner && !options.runnerVersion) {
+    try {
+      const { deriveHeadlessSeat } = require('./lib/headless-seat-derive');
+      deriveHeadlessSeat(options, explicit, {
+        repoRoot: REPO_ROOT,
+        semanticFingerprint: EXPECTED_IMPL_CORPUS_HASH,
+      });
+    } catch (error) {
+      usage(2, error.reason || error.message);
+    }
+  }
+}
+
 function parseArgs(argv) {
+  argv = rewriteRoleFlagsFirst(argv);
   if (argv.length === 0) usage(2);
   if (['-h', '--help', 'help'].includes(argv[0])) usage(0);
   // seat-preview is its own subcommand. Kept out of the corpus-version dispatch.
@@ -733,6 +788,7 @@ function parseArgs(argv) {
       }
     }
   }
+  if (!options.seatFile) fillRegisteredImplementer(options, explicit);
   // Foreman --plan is a precondition dry-run: asset pins, conformance hash,
   // and the case list. It does not open a panel and does not sit the model.
   if (!options.seatPreview && options.role === 'foreman' && options.plan) {
@@ -867,8 +923,8 @@ function parseArgs(argv) {
       // Only the cc-shim rail consumes ANTHROPIC_BASE_URL/AUTH_TOKEN. Any other runner would
       // ignore the binding while the row still attested "examined via <endpoint>" — a false
       // disclosure (review round 1, gpt-5.6-sol). Refuse at argv, before any case exists.
-      if (options.runner !== 'cc-shim') {
-        usage(2, `--endpoint applies only to --runner cc-shim (got runner: ${options.runner}) — other rails do not dial an Anthropic-compatible endpoint`);
+      if (options.runner !== 'cc-shim' && options.runner !== 'local') {
+        usage(2, `--endpoint applies only to --runner cc-shim or local (got runner: ${options.runner}) — other rails do not dial an Anthropic-compatible endpoint`);
       }
     }
     return options;
@@ -3678,7 +3734,7 @@ function implRunnerBinFlag(runner) {
 const IMPL_SANDBOX_TAG = 'impl-write-sandbox-bwrap-worktree-parent-v1';
 
 function implSandboxMode(runner) {
-  return runner === 'cc-shim' ? 'bwrap' : 'off';
+  return runner === 'cc-shim' || runner === 'local' ? 'bwrap' : 'off';
 }
 
 function readLocalEndpointRegistry(options) {

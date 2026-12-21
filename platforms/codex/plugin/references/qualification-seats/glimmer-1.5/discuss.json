@@ -1,0 +1,10 @@
+{
+  "engine": "glimmer-1.5",
+  "model": "glimmer-1.5",
+  "model_version": "glimmer-1.5",
+  "runner": "local",
+  "role": "discuss",
+  "effort": "default",
+  "prompt_config_hash": "61754a89a3a93f986569b26dcdd9a1899ffec614a1401be5a256d6b5ad685391",
+  "corpus_version": "discuss-v4.discuss-v1"
+}

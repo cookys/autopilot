@@ -1,0 +1,10 @@
+{
+  "engine": "glimmer-1.5",
+  "model": "glimmer-1.5",
+  "model_version": "glimmer-1.5",
+  "runner": "local",
+  "role": "consult",
+  "effort": "default",
+  "prompt_config_hash": "cbbbc7ae3c8cf38440b26395089ffc457d9fb8e42590338cea42f296b21de0dc",
+  "corpus_version": "consult-v6.consult-eval-generator-v1"
+}

@@ -41,6 +41,7 @@ function familyOfEngine(engine) {
   if (/gpt|codex|o1|o3|o4/.test(e)) return 'openai';
   if (/claude|opus|sonnet|haiku/.test(e)) return 'anthropic';
   if (/qwen|qwq/.test(e)) return 'alibaba';
+  if (/glimmer|muse-glimmer/.test(e)) return 'meta';
   if (/deepseek/.test(e)) return 'deepseek';
   if (/longcat/.test(e)) return 'meituan';
   if (/beam/.test(e)) return 'reflection';

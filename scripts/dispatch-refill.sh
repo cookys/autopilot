@@ -1088,7 +1088,7 @@ resolve_a3b_fallback() {
         try { family = gate.familyOf("", key, ""); } catch (_) { family = ""; }
       }
       if (!gate.chainSeatSelectable(family, cwd)) process.exit(1);
-      process.exit(chain.chainKeyZdrExpired(key) ? 1 : 0);
+      process.exit(chain.chainKeyZdrExpired(key) || chain.chainKeyNotReady(key) ? 1 : 0);
     ' "$SELF_DIR/lib/cn-model-dispatch-gate.js" "$SELF_DIR/lib/routing-table.js" "$key" "$REPO_ROOT" "$SELF_DIR/lib/fallback-chain.js" >/dev/null 2>&1; then
       continue
     fi

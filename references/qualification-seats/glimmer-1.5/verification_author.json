@@ -1,0 +1,10 @@
+{
+  "engine": "glimmer-1.5",
+  "model": "glimmer-1.5",
+  "model_version": "glimmer-1.5",
+  "runner": "local",
+  "role": "verification_author",
+  "effort": "default",
+  "prompt_config_hash": "99d8c8386b234f683b787965a70184e4fa1fc789eb9b19420802e4ee13b09aad",
+  "corpus_version": "va-declared-plan-v1.va-declared-plan-v1"
+}

@@ -469,6 +469,29 @@ function deriveFromSnapshot(recipe, snapshot) {
   return renderArtifact(recipe, entries);
 }
 
+function registeredSeatsFromRecipe(recipe) {
+  if (recipe.registered_seats === undefined) return undefined;
+  if (!Array.isArray(recipe.registered_seats)) {
+    fail('recipe registered_seats must be an array');
+  }
+  const roles = new Set();
+  for (const [i, seat] of recipe.registered_seats.entries()) {
+    if (!seat || typeof seat !== 'object' || Array.isArray(seat)) {
+      fail(`recipe registered_seats[${i}] is not an object`);
+    }
+    for (const field of ['seat_id', 'engine', 'model', 'model_version', 'runner', 'role', 'effort', 'prompt_config_hash', 'corpus_version']) {
+      if (typeof seat[field] !== 'string' || !seat[field]) {
+        fail(`recipe registered_seats[${i}] missing ${field}`);
+      }
+    }
+    if (!/^[0-9a-f]{64}$/.test(seat.prompt_config_hash)) {
+      fail(`recipe registered_seats[${i}] prompt_config_hash is not a SHA-256 digest`);
+    }
+    roles.add(`${seat.engine}\0${seat.role}`);
+  }
+  return recipe.registered_seats;
+}
+
 function renderArtifact(recipe, rawEntries) {
   const { roleCounts, entries } = assembleArtifact(recipe, rawEntries);
   const artifact = {
@@ -480,6 +503,8 @@ function renderArtifact(recipe, rawEntries) {
     role_summary: roleCounts,
     defaults: entries,
   };
+  const registered = registeredSeatsFromRecipe(recipe);
+  if (registered !== undefined) artifact.registered_seats = registered;
   return `${JSON.stringify(canonicalize(artifact), null, 2)}\n`;
 }
 

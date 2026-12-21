@@ -11,6 +11,9 @@
 #   scripts/resolve-dispatch.sh --role ar-analyst --data-class transcript --model glm-5.3
 #   scripts/resolve-dispatch.sh --role ar-analyst --data-class transcript --endpoint qwen_local
 #   scripts/resolve-dispatch.sh --role implementer --engine qwen4
+#   scripts/resolve-dispatch.sh --role implementer --engine glimmer-1.5
+#     local runner via endpoint llmgw; base URL from AUTOPILOT_ENDPOINT_LLMGW_URL.
+#     Unset URL prints not ready (exit 0) so fallback can take the next engine.
 #   scripts/resolve-dispatch.sh --role implementer --emit-command --prompt-file brief.md [--branch feat/x]
 #     prints the canonical dispatch-hetero.sh command instead of JSON: always --no-campaign, a branch name that
 #     is free (an existing one gets a suffix; never pre-create it), and a warning when the brief has no Lane
@@ -211,6 +214,10 @@ if [[ -n "$ENGINE_SELECT" ]]; then
   ROUTING_TABLE_JS="$SCRIPT_DIR/lib/routing-table.js"
   POOL_ROUTE_JS="$SCRIPT_DIR/lib/pool-mech-route.js"
   result="$(node "$ROUTING_TABLE_JS" implementer-engine "$ENGINE_SELECT" --role "$ROLE")" || exit $?
+  if printf '%s' "$result" | node -e 'let o; try { o = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { process.exit(1); } process.exit(o && o.ready === false ? 0 : 1);'; then
+    printf '%s\n' "$result"
+    exit 0
+  fi
   _sel_model="$(node -p 'JSON.parse(process.argv[1]).model || ""' "$result")"
   _sel_endpoint="$(node -p 'JSON.parse(process.argv[1]).endpoint || ""' "$result")"
   if [[ -n "$ENDPOINT" && "${ENDPOINT,,}" != "${_sel_endpoint,,}" ]]; then

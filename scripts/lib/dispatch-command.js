@@ -57,7 +57,7 @@ function build({ json, promptFile, branch, repoDir }) {
   if (endpoint) args.push('--endpoint', endpoint);
   // Operator ruling (fleet 01M9FH07YQ): no list-membership match on the endpoint name —
   // a local cc-shim route keeps --sandbox bwrap for any registered endpoint name.
-  if (runner === 'cc-shim' && r.local === true && endpoint) args.push('--sandbox', 'bwrap');
+  if ((runner === 'cc-shim' || runner === 'local') && r.local === true && endpoint) args.push('--sandbox', 'bwrap');
   if (model) args.push('--model', model);
   return { command: args.join(' '), warnings };
 }

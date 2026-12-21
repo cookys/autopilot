@@ -13747,6 +13747,35 @@
         "AUTOPILOT_AUTO_REFILL"
       ],
       "summary": "Minutes after a seat opens a ticket for itself during which dispatch-refill.sh skips that ticket (reason=self_opened_recent). The shipped default lives in scripts/lib/refill-defaults.json."
+    },
+    {
+      "name": "REFILL_ARCHIVE_BEFORE_RECONCILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-refill.sh",
+        "scripts/refill-sweep.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "TEST-ONLY negative-control seam: set to 1 to archive/reconcile claims BEFORE completion recovery. The shipped restart path never sets it; recover-reconcile-before-archive must go red when it is on."
+    },
+    {
+      "name": "REFILL_RECONCILE_REPO",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-refill.sh",
+        "scripts/refill-claim.sh",
+        "scripts/refill-sweep.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Repo root refill-claim.sh uses when restart reclaim checks committed tips. dispatch-refill --target and refill-sweep set it to the round repo before claim reconcile."
     }
   ]
 }

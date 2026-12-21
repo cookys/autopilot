@@ -1184,10 +1184,30 @@ if ! flock -n 9; then
   exit 0
 fi
 # Fail closed before any start: an unreadable claim store must not look like an empty one.
+# u3: every round reconciles committed tips / completion rows FIRST, then disposes leases,
+# then the walk below refills. TEST-ONLY REFILL_ARCHIVE_BEFORE_RECONCILE=1 reverses that.
 if [ "$DRY_RUN" -ne 1 ]; then
-  if ! bash "$CLAIM_SH" reconcile >/dev/null; then
-    echo "refill-sweep: claim store unreadable; nothing started" >&2
-    exit 4
+  sweep_recover_order() { # <step>
+    mkdir -p "$state_dir" 2>/dev/null || true
+    printf '{"at":"%s","step":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >> "$state_dir/refill-recover-order.jsonl" 2>/dev/null || true
+  }
+  sweep_completion_recovery() {
+    sweep_recover_order "reconcile"
+    timeout 60 bash "$SELF_DIR/refill-sweep.sh" --completion-recovery --repo-root "$REPO_ROOT" >/dev/null 2>&1 || true
+  }
+  sweep_lease_dispose() {
+    sweep_recover_order "archive"
+    if ! REFILL_RECONCILE_REPO="$REPO_ROOT" bash "$CLAIM_SH" reconcile >/dev/null; then
+      echo "refill-sweep: claim store unreadable; nothing started" >&2
+      exit 4
+    fi
+  }
+  if [ "${REFILL_ARCHIVE_BEFORE_RECONCILE:-}" = "1" ]; then
+    sweep_lease_dispose
+    sweep_completion_recovery
+  else
+    sweep_completion_recovery
+    sweep_lease_dispose
   fi
 fi
 

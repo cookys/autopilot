@@ -12,9 +12,13 @@
 //        phrase must not be read as the repair-loop stop.
 const assert = require('node:assert')
 const test = require('node:test')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
 const {
   NO_DISPATCH_TAGS, ESCALATION_WAIT_KIND, escalationWait, isEscalationWait,
   hasWait, notDispatchable, skipReason, pinnedToOtherSeat,
+  occupiesSlot, mayReacquireImplement, collectTicketEvidence,
 } = require('./dispatch-skip.js')
 
 const row = (over) => ({ task_id: '01AAAAAAAAAAAAAAAAAAAAAAAA', state: 'open', ...over })
@@ -99,6 +103,109 @@ test('an escalation wait reaches skipReason as a plain waiting_on (the shared cl
   // No new skip class: the escalation stop IS a typed wait, so both entries already refuse it.
   assert.equal(skipReason(row({ waiting_on: { kind: ESCALATION_WAIT_KIND } })), 'waiting_on')
   assert.equal(skipReason(row({ state: 'waiting', waiting_on: { kind: ESCALATION_WAIT_KIND } })), 'state_waiting')
+})
+
+// ---- restart occupancy (plan 2026-12-19-lane-pipe-cutover.md §4, unit u3) ----
+test('a committed tip, live child, blocked row, or unsettled completion occupies a slot', () => {
+  assert.equal(occupiesSlot({ committedTip: true }), true)
+  assert.equal(occupiesSlot({ liveChild: true }), true)
+  assert.equal(occupiesSlot({ blocked: true }), true)
+  assert.equal(occupiesSlot({ unsettled: true }), true)
+  assert.equal(occupiesSlot({ unreconciledRun: true }), true)
+  assert.equal(occupiesSlot({ unreconciledRun: true, reconciled: true }), false)
+  assert.equal(occupiesSlot({}), false)
+  assert.equal(occupiesSlot(null), false)
+})
+
+test('implement re-acquire is allowed only for a dead attempt with no tip and no live child', () => {
+  assert.equal(mayReacquireImplement({ deadAttempt: true }), true)
+  assert.equal(mayReacquireImplement({ deadAttempt: true, committedTip: true }), false)
+  assert.equal(mayReacquireImplement({ deadAttempt: true, liveChild: true }), false)
+  assert.equal(mayReacquireImplement({ deadAttempt: true, blocked: true }), false)
+  assert.equal(mayReacquireImplement({ deadAttempt: false }), false)
+})
+
+test('journal-merged terminal completion is not unsettled occupancy', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-skip-journal-'))
+  const store = path.join(root, 'store')
+  const task = '01RCVRSTALEJ0VRNA1MERGED6A'
+  const sha = 'a'.repeat(40)
+  fs.mkdirSync(path.join(store, 'completion', task), { recursive: true })
+  fs.writeFileSync(path.join(store, 'completion', task, `${sha}.json`),
+    JSON.stringify({ task, commit_sha: sha, stage: 'committed' }) + '\n')
+  fs.writeFileSync(path.join(store, 'completion', task, `${sha}.journal.jsonl`),
+    JSON.stringify({ u: true, task, commit_sha: sha, state: { stage: 'merged' } }) + '\n')
+  const ev = collectTicketEvidence(task, { claimStore: store, stateDir: root, reconciled: true })
+  assert.equal(ev.unsettled, false)
+  assert.equal(occupiesSlot(ev), false)
+})
+
+function scratchGitRepo(root, task) {
+  const { spawnSync } = require('node:child_process')
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo, { recursive: true })
+  const git = (args) => {
+    const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' })
+    assert.equal(r.status, 0, (r.stderr || '') + args.join(' '))
+    return (r.stdout || '').trim()
+  }
+  git(['init', '-q', '-b', 'develop'])
+  git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base'])
+  git(['update-ref', 'refs/remotes/origin/develop', 'HEAD'])
+  git(['checkout', '-q', '-B', 'feat/auto-staletip'])
+  fs.writeFileSync(path.join(repo, 'tip'), task + '\n')
+  git(['add', 'tip'])
+  git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'tip', '-m', 'Fleet-Task: ' + task])
+  const sha = git(['rev-parse', 'HEAD'])
+  git(['update-ref', 'refs/remotes/origin/feat/auto-staletip', sha])
+  git(['checkout', '-q', 'develop'])
+  git(['branch', '-D', 'feat/auto-staletip'])
+  return { repo, sha }
+}
+
+test('terminal completion ignores leftover remote git-tip occupancy', () => {
+  const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'dispatch-skip-stale-tip-'))
+  const store = path.join(root, 'store')
+  const task = '01RCVRSTALETIPREMOTEMERGED'
+  const { repo, sha } = scratchGitRepo(root, task)
+  fs.mkdirSync(path.join(store, 'completion', task), { recursive: true })
+  fs.writeFileSync(path.join(store, 'completion', task, `${sha}.json`),
+    JSON.stringify({ task, commit_sha: sha, stage: 'committed' }) + '\n')
+  fs.writeFileSync(path.join(store, 'completion', task, `${sha}.journal.jsonl`),
+    JSON.stringify({ u: true, task, commit_sha: sha, state: { stage: 'merged' } }) + '\n')
+  const ev = collectTicketEvidence(task, { claimStore: store, stateDir: root, repoRoot: repo, reconciled: true })
+  assert.equal(ev.unsettled, false)
+  assert.equal(ev.committedTip, false)
+  assert.equal(occupiesSlot(ev), false)
+})
+
+test('git-tip occupancy stays when no completion row exists yet', () => {
+  const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'dispatch-skip-git-tip-'))
+  const store = path.join(root, 'store')
+  const task = '01RCVRN0C0MPLET10NR0WG1TT1P'
+  const { repo } = scratchGitRepo(root, task)
+  fs.mkdirSync(store, { recursive: true })
+  const ev = collectTicketEvidence(task, { claimStore: store, stateDir: root, repoRoot: repo, reconciled: true })
+  assert.equal(ev.committedTip, true)
+  assert.equal(occupiesSlot(ev), true)
+})
+
+test('a no-pid child record is not live when the launch log pid is dead', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-skip-child-'))
+  const runs = path.join(root, 'runs')
+  const proc = path.join(root, 'proc')
+  const task = '01RCVRCH11DN0P1DDEADT1P8AA'
+  fs.mkdirSync(runs, { recursive: true })
+  fs.mkdirSync(proc, { recursive: true })
+  fs.writeFileSync(path.join(proc, '424242'), 'dead\n')
+  fs.writeFileSync(path.join(runs, `${task}.np8.child.json`),
+    JSON.stringify({ child: 'q-dead', engine: 'local', task }) + '\n')
+  fs.writeFileSync(path.join(runs, `${task}.np8.qwen4.log`),
+    JSON.stringify({ task, dispatch_pid: 424242, started_epoch: 1 }) + '\n')
+  const ev = collectTicketEvidence(task, { stateDir: root, runsDir: runs, procRoot: proc, reconciled: true })
+  assert.equal(ev.liveChild, false)
+  assert.equal(ev.deadAttempt, true)
+  assert.equal(mayReacquireImplement(ev), true)
 })
 
 test('NC5: a wait that only CONTAINS the escalation phrase is not the escalation stop', () => {

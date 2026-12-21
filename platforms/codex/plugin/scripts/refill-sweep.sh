@@ -24,6 +24,8 @@
 # to decide whether a seat still has startable work, whatever the lanes' state. A dry run
 # starts nothing and writes no start rows.
 #
+# Seats explicitly set enabled = false in fleet/seat-floor.toml are skipped.
+# Each skipped seat gets one census row, or a JSON row for dry-run/--json.
 # Usage: bash scripts/refill-sweep.sh [--repo-root DIR] [--seat MEMBER] [--dry-run] [--json] [--max-per-seat N]
 #        bash scripts/refill-sweep.sh --intake-snapshot --seat MEMBER [--run-id ID] [--repo-root DIR]
 #        bash scripts/refill-sweep.sh --writeback-report --seat MEMBER [--run-id ID] [--repo-root DIR] [--state-dir DIR]
@@ -2230,6 +2232,41 @@ trap 'rm -f "$REFILL_SWEEP_REASONS_FILE" "$REFILL_SWEEP_LIVE_FILE" "$REFILL_SWEE
 # the collected file — a replay would print the board diagnostic a second time. Each seat's line
 # stays seat-local: the shared board diagnostic is never overwritten by one seat's failure.
 
+# Read the configuration once; only exact seat sections and boolean false apply.
+excluded_seats="$(node -e '
+  const fs = require("fs");
+  let text;
+  try { text = fs.readFileSync(process.argv[1], "utf8"); }
+  catch (e) { if (e.code !== "ENOENT") console.error("refill-sweep: warning: cannot read seat-floor.toml"); process.exit(0); }
+  let seat = "";
+  const excluded = new Set();
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) {
+      const section = line.match(/^\s*\[seats\.(?:"([A-Za-z0-9][A-Za-z0-9._@+\-]*)"|([A-Za-z0-9][A-Za-z0-9._@+\-]*))\]\s*(?:#.*)?$/);
+      seat = section ? (section[1] || section[2]) : "";
+    } else if (seat && /^\s*enabled\s*=\s*false\s*(?:#.*)?$/.test(line)) excluded.add(seat);
+  }
+  console.log([...excluded].join("\n"));
+' "${XDG_CONFIG_HOME:-$HOME/.config}/fleet/seat-floor.toml")"
+remaining_seats=""
+while IFS= read -r member; do
+  [ -n "$member" ] || continue
+  if printf '%s\n' "$excluded_seats" | grep -Fqx -- "$member"; then
+    [ -z "$SEAT_FILTER" ] || [ "$member" = "${SEAT_FILTER##*/}" ] || continue
+    seat="$(member_address "$member")"
+    at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    if [ "$DRY_RUN" -ne 1 ]; then
+      node -e 'const fs=require("fs"); const [file,at,seat]=process.argv.slice(1); try { fs.appendFileSync(file, JSON.stringify({at,seat,target:0,active:0,reserved:0,eligible:0,cap:0,started:0,reason:"seat_excluded"})+"\n"); } catch {}' "$state_dir/refill-census.jsonl" "$at" "$seat"
+    fi
+    if [ "$DRY_RUN" -eq 1 ] || [ "$JSON_OUT" -eq 1 ]; then
+      node -e 'const [at,seat]=process.argv.slice(1); console.log(JSON.stringify({at,seat,started:0,startable:0,candidates:[],reasons:[{id:"-",reason:"seat_excluded"}]}));' "$at" "$seat"
+    fi
+  else
+    remaining_seats="${remaining_seats}${remaining_seats:+$'\n'}$member"
+  fi
+done <<< "$seats"
+seats="$remaining_seats"
+
 while IFS= read -r member; do
   [ -n "$member" ] || continue
   [ -z "$SEAT_FILTER" ] || [ "$member" = "${SEAT_FILTER##*/}" ] || continue
@@ -2244,7 +2281,7 @@ done <<< "$seats"
 # Resident follow-through stays inside the sweep. An empty slot waits on
 # refill-wake or until REFILL_SWEEP_WAKE_SECS, then this process refills.
 # The main line does not wait and does not start the next ticket.
-if [ "$DRY_RUN" -ne 1 ] && [ "$RESIDENT" -eq 1 ] && [ "$WAKE_SECS" -gt 0 ]; then
+if [ -n "$seats" ] && [ "$DRY_RUN" -ne 1 ] && [ "$RESIDENT" -eq 1 ] && [ "$WAKE_SECS" -gt 0 ]; then
   resident_deadline=$((SECONDS + WAKE_SECS))
   while [ "$SECONDS" -lt "$resident_deadline" ]; do
     if ! bash "$CLAIM_SH" reconcile >/dev/null; then

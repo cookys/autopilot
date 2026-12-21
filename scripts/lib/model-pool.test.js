@@ -36,7 +36,7 @@ function writeStub(binDir, body) {
 
 function feedOkBody(payloadObj) {
   const payload = JSON.stringify(payloadObj);
-  const outer = JSON.stringify({ entries: [{ payload }] });
+  const outer = JSON.stringify({ entries: [{ name: 'fleet.model-pool', payload }] });
   return `if [[ "$1" == feed && "$2" == show ]]; then printf '%s\\n' ${JSON.stringify(outer)}; exit 0; fi\necho unexpected >&2; exit 2`;
 }
 
@@ -90,7 +90,7 @@ test('bad feed format uses cache; without cache falls back to builtin', () => {
   const box = sandbox();
   const cached = exampleDoc();
   fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(cached));
-  writeStub(box.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"payload\\":\\"not-json\\"}]}"');
+  writeStub(box.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"name\\":\\"fleet.model-pool\\",\\"payload\\":\\"not-json\\"}]}"');
   const env = envFor(box);
   const withCache = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(withCache.status, 0, withCache.stderr);
@@ -98,7 +98,7 @@ test('bad feed format uses cache; without cache falls back to builtin', () => {
   assert.doesNotMatch(withCache.stderr, /model-pool: source=/);
 
   const box2 = sandbox();
-  writeStub(box2.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"payload\\":\\"not-json\\"}]}"');
+  writeStub(box2.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"name\\":\\"fleet.model-pool\\",\\"payload\\":\\"not-json\\"}]}"');
   const noCache = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], envFor(box2));
   assert.equal(noCache.status, 3);
   assert.match(noCache.stderr, /model-pool: warn/);
@@ -276,14 +276,46 @@ function countMatches(text, re) {
   return (String(text).match(re) || []).length;
 }
 
+test('empty feed entries: no warn, source is builtin', () => {
+  const box = sandbox();
+  writeStub(box.bin, 'echo "hub.toml: warning unused key" >&2; printf "%s\\n" "{\\"entries\\": []}"; exit 0');
+  const env = envFor(box);
+  const r = spawnSync(process.execPath, [SHOW_JS, 'source'], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'builtin');
+  assert.doesNotMatch(r.stderr, /model-pool: warn/);
+  assert.doesNotMatch(combinedOutput(r), /model-pool: warn/);
+});
+
+test('feed entries without fleet.model-pool: no warn, source is builtin', () => {
+  const box = sandbox();
+  writeStub(box.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"name\\":\\"other.feed\\",\\"payload\\":\\"{}\\"}]}"');
+  const env = envFor(box);
+  const r = spawnSync(process.execPath, [SHOW_JS, 'source'], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'builtin');
+  assert.doesNotMatch(combinedOutput(r), /model-pool: warn/);
+});
+
+test('empty feed entries with cache: source is cache, no warn', () => {
+  const box = sandbox();
+  fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(exampleDoc()));
+  writeStub(box.bin, 'printf "%s\\n" "{\\"entries\\": []}"');
+  const env = envFor(box);
+  const r = spawnSync(process.execPath, [SHOW_JS, 'source'], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'cache');
+  assert.doesNotMatch(combinedOutput(r), /model-pool: warn/);
+});
+
 test('default cn-gate check output starts with the barred reason', () => {
   const box = sandbox();
-  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  writeStub(box.bin, 'echo "hub.toml: warning unused key" >&2; printf "%s\\n" "{\\"entries\\": []}"; exit 0');
   const env = envFor(box);
   const r = spawnSync(process.execPath, [
     CN_GATE_JS, 'check',
     '--runner', 'cc-shim',
-    '--model', 'GLM-5.3',
+    '--model', 'Qwen3.8-27B-QUASAR-NVFP4',
     '--endpoint', 'https://api.bigmodel.cn/anthropic',
     '--cwd', box.home,
   ], { env, encoding: 'utf8' });
@@ -293,6 +325,7 @@ test('default cn-gate check output starts with the barred reason', () => {
   assert.match(first, /cn_model_dispatch_barred/);
   assert.match(out.slice(0, 120), /restricted_operator_/);
   assert.doesNotMatch(out, /model-pool: source=/);
+  assert.doesNotMatch(out, /model-pool: warn/);
 });
 
 test('TRACE=1 prints the source line once per process', () => {
@@ -313,7 +346,7 @@ test('TRACE=1 prints the source line once per process', () => {
 
 test('bad feed format warns once per process', () => {
   const box = sandbox();
-  writeStub(box.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"payload\\":\\"not-json\\"}]}"');
+  writeStub(box.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"name\\":\\"fleet.model-pool\\",\\"payload\\":\\"not-json\\"}]}"');
   const env = envFor(box);
   const r = spawnSync(process.execPath, [
     CN_GATE_JS, 'check',

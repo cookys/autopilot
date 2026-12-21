@@ -3,15 +3,18 @@
 // model-pool.js — single read point for fleet.model-pool (Fleet-Task 01MAC4Z0T6S33WG1TX86Z838WW).
 //
 // Load order:
-//   1. timeout `fleet feed show fleet.model-pool --json` → parse entries[0].payload (JSON string)
+//   1. timeout `fleet feed show fleet.model-pool --json` → parse stdout only; take the
+//      entries[] item whose name is fleet.model-pool and read its payload (JSON string)
 //   2. on success, atomic write ${AUTOPILOT_HOME:-$HOME/.autopilot}/model-pool.cache.json
-//   3. feed miss / timeout / bad format → cache
+//   3. feed miss / timeout / empty entries / no named item / bad format → cache
 //   4. cache unusable → builtin (the three repo JSON files + empty exceptions + builtin role pools)
 //
 // A bad document is rejected as a whole (never applied in part). The source line
 // (`model-pool: source=feed|cache|builtin`) is silent unless AUTOPILOT_MODEL_POOL_TRACE=1,
-// and then at most once per process. A feed that was read but failed format/validate, or a
-// cache file that exists but is unusable, prints one warn line per process.
+// and then at most once per process. Empty entries, or no item named fleet.model-pool,
+// count as a missing feed (cache then builtin) and print no warn. A payload that was
+// actually read but failed format/validate, or a cache file that exists but is unusable,
+// prints one warn line per process.
 //
 // Node >= 20.10, built-ins only.
 
@@ -128,7 +131,7 @@ function warnDegrade(line) {
 }
 
 function feedWasReadButBad(feed) {
-  return Boolean(feed && !feed.ok && feed.why && feed.why !== 'timeout' && feed.why !== 'unreadable');
+  return Boolean(feed && !feed.ok && feed.why && feed.why !== 'timeout' && feed.why !== 'unreadable' && feed.why !== 'missing');
 }
 
 function stateDir(env = process.env) {
@@ -299,11 +302,22 @@ function parsePayload(raw) {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
-function parseFeedStdout(stdout) {
+function findNamedFeedEntry(stdout) {
   let outer;
-  try { outer = JSON.parse(String(stdout || '')); } catch { return null; }
-  if (!outer || !Array.isArray(outer.entries) || !outer.entries[0]) return null;
-  return parsePayload(outer.entries[0].payload);
+  try { outer = JSON.parse(String(stdout || '')); } catch { return { kind: 'unparsed' }; }
+  if (!outer || typeof outer !== 'object' || Array.isArray(outer) || !Array.isArray(outer.entries)) {
+    return { kind: 'unparsed' };
+  }
+  if (outer.entries.length === 0) return { kind: 'missing' };
+  const entry = outer.entries.find((row) => row && String(row.name || '') === FEED_NAME);
+  if (!entry) return { kind: 'missing' };
+  return { kind: 'entry', payload: entry.payload };
+}
+
+function parseFeedStdout(stdout) {
+  const found = findNamedFeedEntry(stdout);
+  if (found.kind !== 'entry') return null;
+  return parsePayload(found.payload);
 }
 
 function atomicWrite(file, text) {
@@ -322,7 +336,9 @@ function fetchFeed(env = process.env) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   if (r.error || r.status !== 0) return { ok: false, doc: null, why: r.error && r.error.code === 'ETIMEDOUT' ? 'timeout' : 'unreadable' };
-  const parsed = parseFeedStdout(r.stdout);
+  const found = findNamedFeedEntry(r.stdout);
+  if (found.kind === 'missing') return { ok: false, doc: null, why: 'missing' };
+  const parsed = found.kind === 'entry' ? parsePayload(found.payload) : null;
   if (!parsed) return { ok: false, doc: null, why: 'bad_feed_json' };
   const why = validate(parsed);
   if (why) return { ok: false, doc: null, why };

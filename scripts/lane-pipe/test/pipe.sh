@@ -735,3 +735,239 @@ if (( rc == 0 )) || [[ -e "$STATE/runs/regate-buf-scope.log" ]]; then
   exit 9
 fi
 git worktree remove --force "$bufwt"
+# Negative control (unpinned from-branch tip): a detached candidate at commit B
+# while refs/heads/impl/<n> already points at commit A must not hand ticket-run
+# the stale ref. Pin/refresh the from-branch at the worktree HEAD, or refuse
+# when the resolved tip still differs. Drop that pin in pipe4.sh and ticket-run
+# reviews A while $STATE/runs/<n>.log still names B.
+git -C "$REPO" checkout -q develop
+stale_sha=$(git -C "$REPO" rev-parse develop)
+pinwt=$WORKTREE_ROOT/rewt-pin
+git -C "$REPO" branch -f pin-cand develop
+git -C "$REPO" worktree add -q "$pinwt" pin-cand
+echo pin-candidate > "$pinwt/pin-feature"
+git -C "$pinwt" add pin-feature
+git -C "$pinwt" commit -qm "pin candidate" -m "Fleet-Task: fixture"
+cand_sha=$(git -C "$pinwt" rev-parse HEAD)
+git -C "$pinwt" checkout -q --detach HEAD
+git -C "$REPO" branch -f impl/pin-stale "$stale_sha"
+[[ $cand_sha != "$stale_sha" ]] || { echo "FAIL pin-stale fixture SHAs collided"; exit 10; }
+review_heads=$D/review-heads
+: > "$review_heads"
+cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
+#!/usr/bin/env bash
+head=""
+prev=""
+for a in "$@"; do
+  [[ $prev == --head-sha ]] && head=$a
+  prev=$a
+done
+printf '%s\n' "$head" >> "$REVIEW_HEADS"
+echo "{\"status\":\"reviewed\",\"head_sha\":\"${head}\",\"verdict\":\"SHIP-AS-IS\"}"
+REVIEW
+chmod +x "$D/scripts/dispatch-review.sh"
+rc=0
+REVIEW_HEADS="$review_heads" CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" pin-stale "$pinwt" "$PIPE_TASK" >"$D/pin-stale.out" 2>&1 || rc=$?
+resolved=$(git -C "$REPO" rev-parse --verify --quiet refs/heads/impl/pin-stale || true)
+if grep -Fxq "$stale_sha" "$review_heads"; then
+  echo "FAIL pin-stale: ticket-run reviewed the stale same-name branch tip $stale_sha (candidate HEAD $cand_sha, rc=$rc)"
+  tail -8 "$D/pin-stale.out"
+  exit 10
+fi
+if (( rc == 0 )); then
+  [[ $resolved == "$cand_sha" ]] || {
+    echo "FAIL pin-stale: pipeline succeeded but impl/pin-stale is $resolved, not candidate HEAD $cand_sha"
+    exit 10
+  }
+  grep -Fxq "$cand_sha" "$review_heads" || {
+    echo "FAIL pin-stale: success path did not review candidate HEAD $cand_sha (heads=$(tr '\n' ' ' < "$review_heads"))"
+    exit 10
+  }
+else
+  # Refuse is acceptable when the stale ref cannot be moved onto HEAD.
+  [[ $resolved != "$stale_sha" || $rc != 0 ]] || {
+    echo "FAIL pin-stale: stale tip survived and the pipeline did not refuse"
+    exit 10
+  }
+fi
+# Mutant: restore the unpinned branch pick (use an existing same-name ref as-is).
+mutpin=$D/mut-pin
+mkdir -p "$mutpin"
+cp "$P/common.sh" "$mutpin/common.sh"
+python3 - "$P/pipe4.sh" "$mutpin/pipe4.sh" <<'PY'
+from pathlib import Path
+import sys
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+t = src.read_text()
+# Restore the unpinned picker: keep a same-name ref even when it is not HEAD.
+old = '''branch=$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+if [[ -z $branch || $branch == HEAD ]]; then
+  if git -C "$REPO" rev-parse --verify --quiet "refs/heads/impl/$n" >/dev/null; then
+    branch="impl/$n"
+  elif git -C "$REPO" rev-parse --verify --quiet "refs/heads/$n" >/dev/null; then
+    branch="$n"
+  else
+    branch="pipe4/$n"
+    git -C "$REPO" branch -f "$branch" "$(git -C "$wt" rev-parse HEAD)"
+  fi
+fi
+repo_root="$REPO"
+if ! git -C "$repo_root" rev-parse --verify --quiet "$branch" >/dev/null; then
+  repo_root=$(git -C "$wt" rev-parse --show-toplevel)
+fi
+'''
+start = t.find('branch=$(git -C "$wt" rev-parse --abbrev-ref HEAD')
+end = t.find('brief="$STATE/briefs/$n.md"')
+if start == -1 or end == -1 or start >= end:
+    raise SystemExit('pin-stale mutant anchor missed')
+t = t[:start] + old + t[end:]
+dst.write_text(t)
+PY
+chmod +x "$mutpin/pipe4.sh"
+git -C "$REPO" branch -f impl/pin-stale "$stale_sha"
+: > "$review_heads"
+LANE_TICKET_RUN="$(cd "$P/.." && pwd)/ticket-run.sh" \
+  REVIEW_HEADS="$review_heads" CANDIDATE_SANDBOX=0 bash "$mutpin/pipe4.sh" pin-stale "$pinwt" "$PIPE_TASK" >"$D/pin-stale-mut.out" 2>&1 || true
+if ! grep -Fxq "$stale_sha" "$review_heads"; then
+  echo "FAIL pin-stale NEGATIVE CONTROL: unpinned mutant did not review stale tip $stale_sha (heads=$(tr '\n' ' ' < "$review_heads"))"
+  tail -8 "$D/pin-stale-mut.out"
+  exit 10
+fi
+git -C "$REPO" worktree remove --force "$pinwt"
+# Negative control (reviewer override): pipe4 must not pass --review-runner or
+# --review-model. ticket-run owns the review pool and the same-family skip.
+# Restore those two flags in pipe4.sh and this argv check goes red.
+cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
+#!/usr/bin/env bash
+head=""
+prev=""
+for a in "$@"; do
+  [[ $prev == --head-sha ]] && head=$a
+  prev=$a
+done
+echo "{\"status\":\"reviewed\",\"head_sha\":\"${head}\",\"verdict\":\"SHIP-AS-IS\"}"
+REVIEW
+chmod +x "$D/scripts/dispatch-review.sh"
+revwt=$WORKTREE_ROOT/rewt-rev
+git -C "$REPO" checkout -q develop
+git -C "$REPO" branch -f rev-cand develop
+git -C "$REPO" worktree add -q "$revwt" rev-cand
+echo rev-candidate > "$revwt/rev-feature"
+git -C "$revwt" add rev-feature
+git -C "$revwt" commit -qm "rev candidate" -m "Fleet-Task: fixture"
+tr_args=$D/ticket-run.args
+: > "$tr_args"
+cat >"$D/ticket-run-record.sh" <<RECORD
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$tr_args"
+exec bash "$(cd "$P/.." && pwd)/ticket-run.sh" "\$@"
+RECORD
+chmod +x "$D/ticket-run-record.sh"
+rc=0
+LANE_TICKET_RUN="$D/ticket-run-record.sh" CANDIDATE_SANDBOX=0 \
+  bash "$P/pipe4.sh" rev-seat "$revwt" "$PIPE_TASK" >"$D/rev-seat.out" 2>&1 || rc=$?
+if grep -Eq -- '--review-runner|--review-model' "$tr_args"; then
+  echo "FAIL rev-seat: pipe4 passed review seat flags: $(tr '\n' ' ' < "$tr_args")"
+  tail -8 "$D/rev-seat.out"
+  exit 11
+fi
+grep -Fxq -- '--from-branch' "$tr_args" || {
+  echo "FAIL rev-seat: ticket-run was not invoked with --from-branch (rc=$rc args=$(tr '\n' ' ' < "$tr_args"))"
+  exit 11
+}
+# Mutant: put the REVIEWERS[0] override back.
+mutrev=$D/mut-rev
+mkdir -p "$mutrev"
+cp "$P/common.sh" "$mutrev/common.sh"
+python3 - "$P/pipe4.sh" "$mutrev/pipe4.sh" <<'PY'
+from pathlib import Path
+import sys
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+t = src.read_text()
+needle = 'bash "$ticket_run" --brief "$brief" --fleet-task "$task" --branch "$branch" \\\n  --from-branch "$branch" --repo-root "$repo_root" --base "$BASE" --out "$out" \\\n  "${nopush[@]}" || rc=$?'
+insert = '''review_args=()
+if [[ -n ${REVIEWERS:-} ]]; then
+  IFS=, read -ra _panel <<< "$REVIEWERS"
+  _seat=${_panel[0]}
+  review_args=(--review-runner "${_seat%%:*}" --review-model "${_seat#*:}")
+fi
+bash "$ticket_run" --brief "$brief" --fleet-task "$task" --branch "$branch" \\
+  --from-branch "$branch" --repo-root "$repo_root" --base "$BASE" --out "$out" \\
+  "${review_args[@]}" "${nopush[@]}" || rc=$?'''
+if needle not in t:
+    # Live file may still pass review_args; treat that as the unfixed baseline.
+    if '--review-runner' in t:
+        dst.write_text(t)
+        raise SystemExit(0)
+    raise SystemExit('rev-seat mutant anchor missed')
+dst.write_text(t.replace(needle, insert, 1))
+PY
+chmod +x "$mutrev/pipe4.sh"
+: > "$tr_args"
+LANE_TICKET_RUN="$D/ticket-run-record.sh" CANDIDATE_SANDBOX=0 \
+  bash "$mutrev/pipe4.sh" rev-seat "$revwt" "$PIPE_TASK" >"$D/rev-seat-mut.out" 2>&1 || true
+if ! grep -Eq -- '--review-runner|--review-model' "$tr_args"; then
+  echo "FAIL rev-seat NEGATIVE CONTROL: mutant did not pass review flags: $(tr '\n' ' ' < "$tr_args")"
+  tail -8 "$D/rev-seat-mut.out"
+  exit 11
+fi
+git -C "$REPO" worktree remove --force "$revwt"
+# Negative control (junk_in_diff): a candidate that adds target/ must be
+# rejected before review. Restore is the pre-wrapper gate from 829d9141.
+# Drop that gate in pipe4.sh and the junk tree proceeds to ticket-run.
+junkwt=$WORKTREE_ROOT/rewt-junk
+git -C "$REPO" checkout -q develop
+git -C "$REPO" branch -f junk-cand develop
+git -C "$REPO" worktree add -q "$junkwt" junk-cand
+mkdir -p "$junkwt/target"
+echo junk > "$junkwt/target/out.bin"
+git -C "$junkwt" add target/out.bin
+git -C "$junkwt" commit -qm "junk candidate" -m "Fleet-Task: fixture"
+before_reviews=$(grep -c '^junk-path review=' "$STATE/pipe.result" 2>/dev/null || true)
+rc=0
+CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" junk-path "$junkwt" "$PIPE_TASK" >"$D/junk-path.out" 2>&1 || rc=$?
+if (( rc != 15 )) || ! grep -q 'junk-path junk_in_diff' "$STATE/pipe.result"; then
+  echo "FAIL junk-path: target/ was not rejected as junk_in_diff (rc=$rc)"
+  tail -8 "$D/junk-path.out"
+  grep 'junk-path' "$STATE/pipe.result" || true
+  exit 12
+fi
+after_reviews=$(grep -c '^junk-path review=' "$STATE/pipe.result" 2>/dev/null || true)
+if (( after_reviews > before_reviews )); then
+  echo "FAIL junk-path: junk candidate reached review"
+  exit 12
+fi
+# Mutant: delete the junk gate so the same tree is handed to ticket-run.
+mutjunk=$D/mut-junk
+mkdir -p "$mutjunk"
+cp "$P/common.sh" "$mutjunk/common.sh"
+python3 - "$P/pipe4.sh" "$mutjunk/pipe4.sh" <<'PY'
+from pathlib import Path
+import sys
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+t = src.read_text()
+start = t.find('node - "$wt" "$STATE/pipe.result"')
+end = t.find("\nSANITY\n")
+if start == -1 or end == -1 or start >= end:
+    raise SystemExit('junk mutant anchor missed')
+# Drop the gate; keep a done-log write so the wrapper can continue.
+replacement = (
+    'printf \'%s\\n\' "{\\"status\\":\\"done\\",\\"worktree\\":\\"$wt\\",\\"commit\\":\\"$sha\\"}" '
+    '> "$STATE/runs/$n.log"\n'
+)
+t = t[:start] + replacement + t[end + len("\nSANITY\n"):]
+if "function junkPaths" in t:
+    raise SystemExit('junk mutant still contains junk_in_diff')
+dst.write_text(t)
+PY
+chmod +x "$mutjunk/pipe4.sh"
+before_reviews=$(grep -c '^junk-path review=' "$STATE/pipe.result" 2>/dev/null || true)
+LANE_TICKET_RUN="$(cd "$P/.." && pwd)/ticket-run.sh" CANDIDATE_SANDBOX=0 \
+  bash "$mutjunk/pipe4.sh" junk-path "$junkwt" "$PIPE_TASK" >"$D/junk-path-mut.out" 2>&1 || true
+after_reviews=$(grep -c '^junk-path review=' "$STATE/pipe.result" 2>/dev/null || true)
+if (( after_reviews <= before_reviews )); then
+  echo "FAIL junk-path NEGATIVE CONTROL: mutant did not reach review (gate still present?)"
+  tail -8 "$D/junk-path-mut.out"
+  exit 12
+fi
+git -C "$REPO" worktree remove --force "$junkwt"

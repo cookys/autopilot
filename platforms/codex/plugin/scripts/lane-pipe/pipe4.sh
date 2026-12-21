@@ -59,7 +59,36 @@ if (( rc != 0 )); then
   exit 1
 fi
 sha=$(git -C "$wt" rev-parse HEAD)
-printf '%s\n' "{\"status\":\"done\",\"worktree\":\"$wt\",\"commit\":\"$sha\"}" > "$STATE/runs/$n.log"
+# Baseline junk_in_diff sanity gate (pre-wrapper pipe4). ticket-run has no
+# equivalent reject for target/, .scratch/, hidden deploy/ files, or >1500-line
+# non-test paths, so this stays in the wrapper before review.
+node - "$wt" "$STATE/pipe.result" "$n" "$sha" <<'SANITY' || exit 15
+function junkPaths(wt) {
+  const diff=(...args)=>require('node:child_process').execFileSync('git',
+    ['-C',wt,'diff','--no-renames','-z',...args,process.env.BASE+'...HEAD','--'],
+    {encoding:'utf8',maxBuffer:32<<20}).split('\0').filter(Boolean)
+  const added=new Set(diff('--name-only','--diff-filter=A'))
+  const bad=[]
+  for (const entry of diff('--numstat')) {
+    const [count,,...parts]=entry.split('\t')
+    const path=parts.join('\t')
+    const test=/(^|\/)tests?\/|(^|\/)(?:test[-_.]|[^/]+[_.-]tests?\.)/i.test(path)
+    if (/(^|\/)(?:\.target-local|target|\.scratch)\//.test(path) ||
+        (added.has(path) && /^deploy\/(?:.*\/)?\./.test(path)) ||
+        (Number(count)>1500 && !test)) bad.push(path)
+  }
+  return bad
+}
+const fs = require('node:fs')
+const [worktree, result, name, commit] = process.argv.slice(2)
+const bad = junkPaths(worktree)
+if (bad.length) {
+  fs.appendFileSync(result, name+' junk_in_diff '+JSON.stringify(bad)+'\n')
+  process.exit(1)
+}
+fs.writeFileSync(process.env.STATE+'/runs/'+name+'.log',
+  JSON.stringify({status:'done',worktree,commit})+'\n')
+SANITY
 
 # ticket-run --from-branch is the single review/gate/QC/fix authority (plan §3).
 # The persisted ticket-run budget is the only repair cap.
@@ -73,8 +102,22 @@ if [[ -z $branch || $branch == HEAD ]]; then
     # Detached candidate worktrees (buf-scope and similar) still have a tip;
     # pin a branch at that sha so ticket-run --from-branch can review it.
     branch="pipe4/$n"
-    git -C "$REPO" branch -f "$branch" "$(git -C "$wt" rev-parse HEAD)"
   fi
+fi
+# Pin the from-branch at the candidate worktree HEAD. A same-name ref that
+# already exists at another commit must not be reviewed or merged as-is.
+# branch -f refuses a ref checked out in another worktree; the tip check
+# below then fails closed.
+git -C "$REPO" branch -f "$branch" "$sha" 2>/dev/null || true
+repo_root="$REPO"
+if ! git -C "$repo_root" rev-parse --verify --quiet "$branch" >/dev/null; then
+  repo_root=$(git -C "$wt" rev-parse --show-toplevel)
+  git -C "$repo_root" branch -f "$branch" "$sha" 2>/dev/null || true
+fi
+tip=$(git -C "$repo_root" rev-parse --verify "$branch^{commit}" 2>/dev/null || true)
+if [[ $tip != "$sha" ]]; then
+  record "tip_mismatch ${tip:-none} $sha"
+  exit 1
 fi
 brief="$STATE/briefs/$n.md"
 if [[ ! -f $brief ]]; then
@@ -90,16 +133,8 @@ ticket_run="${LANE_TICKET_RUN:-$(cd "$BIN/.." && pwd)/ticket-run.sh}"
 if [[ -z ${TICKET_RUN_REVIEW:-} && -f $AP/scripts/dispatch-review.sh ]]; then
   export TICKET_RUN_REVIEW="$AP/scripts/dispatch-review.sh"
 fi
-repo_root="$REPO"
-if ! git -C "$repo_root" rev-parse --verify --quiet "$branch" >/dev/null; then
-  repo_root=$(git -C "$wt" rev-parse --show-toplevel)
-fi
-review_args=()
-if [[ -n ${REVIEWERS:-} ]]; then
-  IFS=, read -ra _panel <<< "$REVIEWERS"
-  _seat=${_panel[0]}
-  review_args=(--review-runner "${_seat%%:*}" --review-model "${_seat#*:}")
-fi
+# Reviewer seat stays with ticket-run (review_pool + same-family skip).
+# Do not pass --review-runner/--review-model from REVIEWERS[0].
 nopush=()
 if [[ ${LANE_PIPE_NO_PUSH:-0} == 1 ]] || ! git -C "$repo_root" remote get-url origin >/dev/null 2>&1; then
   nopush=(--no-push)
@@ -108,7 +143,7 @@ out="$STATE/runs/$n.ticket.json"
 rc=0
 bash "$ticket_run" --brief "$brief" --fleet-task "$task" --branch "$branch" \
   --from-branch "$branch" --repo-root "$repo_root" --base "$BASE" --out "$out" \
-  "${review_args[@]}" "${nopush[@]}" || rc=$?
+  "${nopush[@]}" || rc=$?
 terminal=""
 if [[ -f $out ]]; then
   terminal=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.terminal||""))}catch{process.stdout.write("")}' "$out")

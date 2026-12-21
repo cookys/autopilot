@@ -20,8 +20,14 @@ cd scripts/lane-pipe
   --worktree-root "$HOME/worktrees" --state-dir "$HOME/.local/state/lanes" \
   --endpoint qwen4_35b_local --model qwen4-a3b --quota 4 --apply
 ./queue-owner.sh --dry-run
-./queue-owner-sup.sh
 ```
+
+`queue-owner-sup.sh` is retired with the resident owner (lane-pipe-cutover u1/u3).
+There is no watch process to restart after a crash: the next `refill-sweep.sh`
+timer round reconciles committed tips, unsettled completion rows and persisted
+child identity, then disposes leases, then `dispatch-refill.sh --target N`
+refills. A ticket that already has a committed tip occupies one slot and is
+continued with `ticket-run.sh --from-branch`, never re-dispatched as implement.
 
 The installer checks dispatch, Fleet, Node, Git and gateway reachability.
 Repeat the same flags to check for drift. `--dry-run` prints the systemd
@@ -113,6 +119,8 @@ removed and the core paths that referenced them degrade instead of calling:
 * conflict-fix.sh / launch2b.sh — superseded by rewt.sh and launch.sh.
 * rewt.sh — compatibility only: a committed tip's worktree is kept until merge/lane end,
   so the pipe uses it directly; rewt.sh serves runs dispatched before that contract.
+* queue-owner-sup.sh — retired restart path. After a seat restart the sweep timer
+  is the reconnect: completion recovery, then lease reclaim, then `--target` refill.
 * The opened child lease (id + engine) is persisted at start (`runs/<task>.<short>.child.json`, or
   `child.json` in a lane-launch run dir) and closed from that record, never re-derived.
 

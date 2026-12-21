@@ -56,9 +56,19 @@
 //   namedSeat(row)          the ticket's named to/assignee seat, or '' when unnamed
 //   pinnedToOtherSeat(row, seat) true when namedSeat is a different seat than `seat`
 //   skipReason(row)         'state_waiting' | 'waiting_on' | 'not_dispatchable' | null
+//   occupiesSlot(ev)        true when a restart-reconcile evidence object holds one active slot
+//   mayReacquireImplement(ev) true only for a dead attempt with no tip and no live child
+//   collectTicketEvidence(task, opts)  reads the four restart sources for one ticket
 //
 // `skipReason` is PURE: it takes one task row and answers, with no I/O and no state. Callers
 // own the surrounding policy (which states are pickable at all, ordering, caps).
+//
+// RESTART OCCUPANCY (plan 2026-12-19-lane-pipe-cutover.md §4, unit u3): after a restart the
+// --target round and claim reclaim share ONE predicate. A ticket with a committed tip, an
+// unreconciled run row, a live persisted child, or a blocked completion row occupies one
+// active slot and must not be re-dispatched as implement. The only continuation is the
+// completion queue's review/gate/merge for (task, SHA). Implement re-acquire is allowed
+// only when the attempt is confirmed dead, there is no committed tip, and no live child.
 
 const NO_DISPATCH_TAGS = ['不可派', '不可派工', 'no-dispatch', 'no_dispatch']
 
@@ -160,6 +170,237 @@ function skipReason(row) {
   return null
 }
 
+const TERMINAL_COMPLETION = new Set(['merged', 'handed_in', 'readback'])
+
+// Occupancy is a slot hold, not a pick skip: a blocked row keeps the slot until a typed
+// waiting_on is released (emptied). A live child or a committed tip always holds.
+// An unreconciled run occupies until the restart pass has reconciled it; after that,
+// only a tip, a blocked/unsettled completion row, or a live child keeps the slot.
+function occupiesSlot(ev) {
+  if (!ev || typeof ev !== 'object') return false
+  if (ev.committedTip) return true
+  if (ev.liveChild) return true
+  if (ev.blocked) return true
+  if (ev.unsettled) return true
+  if (ev.unreconciledRun && !ev.reconciled) return true
+  return false
+}
+
+function mayReacquireImplement(ev) {
+  if (!ev || typeof ev !== 'object') return false
+  if (!ev.deadAttempt) return false
+  if (ev.liveChild) return false
+  if (occupiesSlot(ev)) return false
+  return true
+}
+
+function readJson(file) {
+  try { return JSON.parse(require('fs').readFileSync(file, 'utf8')) } catch { return null }
+}
+
+function pidStateOf(pid, procRoot) {
+  const fs = require('fs')
+  const path = require('path')
+  if (procRoot) {
+    try {
+      const s = fs.readFileSync(path.join(procRoot, String(pid)), 'utf8').split('\n')[0].trim()
+      if (s === 'alive' || s === 'dead' || s === 'unknown') return s
+    } catch { return 'unknown' }
+    return 'unknown'
+  }
+  if (!/^[0-9]+$/.test(String(pid || ''))) return 'unknown'
+  try { process.kill(Number(pid), 0); return 'alive' } catch (e) {
+    if (e && e.code === 'EPERM') return 'unknown'
+    try { fs.statSync('/proc/' + pid); return 'unknown' } catch { return 'dead' }
+  }
+}
+
+function gitOut(repo, args) {
+  if (!repo) return null
+  const r = require('child_process').spawnSync('git', ['-C', repo, ...args], {
+    encoding: 'utf8', timeout: 20000, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' },
+  })
+  if (r.status !== 0) return null
+  return (r.stdout || '').trim()
+}
+
+function scanChildRecords(task, runsDirs, procRoot) {
+  const fs = require('fs')
+  const path = require('path')
+  const out = { present: false, live: false, identity: '', epoch: '', pid: '' }
+  for (const dir of runsDirs) {
+    if (!dir) continue
+    let names = []
+    try { names = fs.readdirSync(dir) } catch { continue }
+    for (const name of names) {
+      const p = path.join(dir, name)
+      let rec = null
+      if (name === 'child.json' || name.endsWith('.child.json') || name.startsWith(task + '.')) {
+        if (name.endsWith('.child.json') || name === 'child.json') rec = readJson(p)
+      }
+      if (!rec && fs.existsSync(path.join(p, 'child.json'))) rec = readJson(path.join(p, 'child.json'))
+      if (!rec || typeof rec !== 'object') continue
+      const recTask = typeof rec.task === 'string' ? rec.task : (name.startsWith(task) ? task : '')
+      if (recTask && recTask !== task) continue
+      if (!recTask && !name.includes(task) && name !== 'child.json') continue
+      if (!name.includes(task) && rec.task !== task && rec.run_id !== task) {
+        if (!(typeof rec.run_id === 'string' && rec.run_id.includes(task))) continue
+      }
+      out.present = true
+      if (typeof rec.child === 'string' && rec.child) out.identity = rec.child
+      if (rec.epoch != null) out.epoch = String(rec.epoch)
+      else if (rec.started_epoch != null) out.epoch = String(rec.started_epoch)
+      else if (typeof rec.at === 'string') out.epoch = rec.at
+      const pid = rec.dispatch_pid || rec.pid || rec.executor
+      if (pid != null) out.pid = String(pid)
+      // Sibling launch log may carry the dispatcher pid + epoch.
+      const logGuess = p.replace(/\.child\.json$/, '.log')
+      const logRec = readJson(logGuess)
+      if (logRec && typeof logRec === 'object') {
+        if (!out.pid && logRec.dispatch_pid != null) out.pid = String(logRec.dispatch_pid)
+        if (!out.epoch && logRec.started_epoch != null) out.epoch = String(logRec.started_epoch)
+      }
+    }
+  }
+  if (out.present && out.pid) {
+    const st = pidStateOf(out.pid, procRoot)
+    if (st === 'alive') out.live = true
+    else if (st === 'unknown') out.live = true // unknown is never seized
+  } else if (out.present && !out.pid) {
+    // Identity persisted without a pid: treat as unconfirmed live (do not seize).
+    out.live = true
+  }
+  return out
+}
+
+function completionRowsFor(task, store) {
+  const fs = require('fs')
+  const path = require('path')
+  const dir = path.join(store, 'completion', task)
+  let names = []
+  try { names = fs.readdirSync(dir) } catch { return [] }
+  const rows = []
+  for (const name of names) {
+    if (!name.endsWith('.json') || name.endsWith('.journal.jsonl')) continue
+    const row = readJson(path.join(dir, name))
+    if (row && typeof row === 'object') rows.push(row)
+  }
+  return rows
+}
+
+function attemptsFor(task, store) {
+  const fs = require('fs')
+  const path = require('path')
+  const dir = path.join(store, 'completion', 'attempts', task)
+  let names = []
+  try { names = fs.readdirSync(dir) } catch { return [] }
+  const out = []
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    const rec = readJson(path.join(dir, name))
+    if (rec && typeof rec === 'object') out.push(rec)
+  }
+  return out
+}
+
+function attemptIsBlocked(rec) {
+  if (!rec || typeof rec !== 'object') return false
+  const detail = String(rec.detail || '')
+  return detail.startsWith('blocked:') || String(rec.state || '') === 'blocked'
+}
+
+function gitHasTaskTip(task, repoRoot) {
+  if (!repoRoot || !task) return false
+  const refs = gitOut(repoRoot, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])
+  if (!refs) return false
+  const needle = 'Fleet-Task: ' + task
+  for (const ref of refs.split('\n').filter(Boolean)) {
+    if (ref.endsWith('/HEAD') || ref === 'refs/heads/develop' || ref === 'refs/remotes/origin/develop') continue
+    const log = gitOut(repoRoot, ['log', '-20', '--format=%B%x1e', ref])
+    if (log && log.split('\n').some((l) => l.trim() === needle)) return true
+  }
+  return false
+}
+
+function startsMention(task, stateDir) {
+  const fs = require('fs')
+  const path = require('path')
+  const file = path.join(stateDir, 'refill-sweep-starts.jsonl')
+  let text = ''
+  try { text = fs.readFileSync(file, 'utf8') } catch { return false }
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue
+    try {
+      const row = JSON.parse(line)
+      if (row && row.task === task) return true
+    } catch {}
+  }
+  return false
+}
+
+function pipeResultMentions(task, stateDir) {
+  const fs = require('fs')
+  const path = require('path')
+  for (const file of [path.join(stateDir, 'pipe.result'), path.join(stateDir, 'runs', 'pipe.result')]) {
+    let text = ''
+    try { text = fs.readFileSync(file, 'utf8') } catch { continue }
+    if (text.includes(task)) return true
+  }
+  return false
+}
+
+// Four sources named by u3: STATE/runs/, pipe.result, refill-sweep-starts.jsonl, git refs.
+// Also reads the durable completion queue and persisted child identity.
+function collectTicketEvidence(task, opts) {
+  const o = opts || {}
+  const stateDir = o.stateDir || ''
+  const store = o.claimStore || (stateDir ? require('path').join(stateDir, 'refill-claims') : '')
+  const repoRoot = o.repoRoot || ''
+  const procRoot = o.procRoot || process.env.REFILL_CLAIM_PROC_ROOT || ''
+  const runsDirs = []
+  if (o.runsDir) runsDirs.push(o.runsDir)
+  if (stateDir) {
+    runsDirs.push(require('path').join(stateDir, 'runs'))
+    runsDirs.push(stateDir)
+  }
+  const child = scanChildRecords(task, runsDirs, procRoot)
+  const rows = store ? completionRowsFor(task, store) : []
+  const attempts = store ? attemptsFor(task, store) : []
+  const openAttempts = attempts.filter((a) => a.state === 'open')
+  let committedTip = gitHasTaskTip(task, repoRoot)
+  let blocked = attempts.some(attemptIsBlocked)
+  let unsettled = false
+  for (const row of rows) {
+    if (row.superseded_by) continue
+    const stage = String(row.stage || '')
+    if (TERMINAL_COMPLETION.has(stage)) continue
+    unsettled = true
+    if (row.commit_sha) committedTip = true
+    if (stage === 'blocked') blocked = true
+  }
+  const unreconciledRun = openAttempts.length > 0 || (child.present && !child.live) || startsMention(task, stateDir) || pipeResultMentions(task, stateDir)
+  let deadAttempt = false
+  if (openAttempts.length > 0) {
+    deadAttempt = openAttempts.every((a) => pidStateOf(a.executor, procRoot) === 'dead')
+  } else if (child.present && !child.live) {
+    deadAttempt = true
+  }
+  return {
+    task,
+    committedTip,
+    unreconciledRun,
+    liveChild: child.live,
+    blocked,
+    unsettled,
+    deadAttempt,
+    reconciled: Boolean(o.reconciled),
+    childIdentity: child.identity,
+    childEpoch: child.epoch,
+    childPid: child.pid,
+    waiting_on: o.waiting_on,
+  }
+}
+
 module.exports = {
   NO_DISPATCH_TAGS,
   ESCALATION_WAIT_KIND,
@@ -170,4 +411,7 @@ module.exports = {
   namedSeat,
   pinnedToOtherSeat,
   skipReason,
+  occupiesSlot,
+  mayReacquireImplement,
+  collectTicketEvidence,
 }

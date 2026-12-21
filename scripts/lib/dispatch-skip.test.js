@@ -15,6 +15,7 @@ const test = require('node:test')
 const {
   NO_DISPATCH_TAGS, ESCALATION_WAIT_KIND, escalationWait, isEscalationWait,
   hasWait, notDispatchable, skipReason, pinnedToOtherSeat,
+  occupiesSlot, mayReacquireImplement,
 } = require('./dispatch-skip.js')
 
 const row = (over) => ({ task_id: '01AAAAAAAAAAAAAAAAAAAAAAAA', state: 'open', ...over })
@@ -99,6 +100,26 @@ test('an escalation wait reaches skipReason as a plain waiting_on (the shared cl
   // No new skip class: the escalation stop IS a typed wait, so both entries already refuse it.
   assert.equal(skipReason(row({ waiting_on: { kind: ESCALATION_WAIT_KIND } })), 'waiting_on')
   assert.equal(skipReason(row({ state: 'waiting', waiting_on: { kind: ESCALATION_WAIT_KIND } })), 'state_waiting')
+})
+
+// ---- restart occupancy (plan 2026-12-19-lane-pipe-cutover.md §4, unit u3) ----
+test('a committed tip, live child, blocked row, or unsettled completion occupies a slot', () => {
+  assert.equal(occupiesSlot({ committedTip: true }), true)
+  assert.equal(occupiesSlot({ liveChild: true }), true)
+  assert.equal(occupiesSlot({ blocked: true }), true)
+  assert.equal(occupiesSlot({ unsettled: true }), true)
+  assert.equal(occupiesSlot({ unreconciledRun: true }), true)
+  assert.equal(occupiesSlot({ unreconciledRun: true, reconciled: true }), false)
+  assert.equal(occupiesSlot({}), false)
+  assert.equal(occupiesSlot(null), false)
+})
+
+test('implement re-acquire is allowed only for a dead attempt with no tip and no live child', () => {
+  assert.equal(mayReacquireImplement({ deadAttempt: true }), true)
+  assert.equal(mayReacquireImplement({ deadAttempt: true, committedTip: true }), false)
+  assert.equal(mayReacquireImplement({ deadAttempt: true, liveChild: true }), false)
+  assert.equal(mayReacquireImplement({ deadAttempt: true, blocked: true }), false)
+  assert.equal(mayReacquireImplement({ deadAttempt: false }), false)
 })
 
 test('NC5: a wait that only CONTAINS the escalation phrase is not the escalation stop', () => {

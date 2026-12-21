@@ -961,7 +961,7 @@ test('C4: a cancel needs no 殘餘 line; a successor that is the cancelled task 
   assert.ok(denied(mcp('cancel', { task_id: A, note: `殘餘: successor:${A}` })));
   const blocked = mcp('cancel', { task_id: A, successor: A });
   assert.match(blocked.stderr, /successor 不能等於被取消的單號/);
-  assert.match(blocked.stderr, /node scripts\/pm-task-readback\.js <ids\.\.\.>/);
+  assert.doesNotMatch(blocked.stderr, /pm-task-readback/);
   assert.doesNotMatch(blocked.stderr, /26 碼|殘餘:/, 'the block text no longer demands the removed formats');
 });
 
@@ -1045,6 +1045,25 @@ test('GA1: successor equal to the cancelled task is still denied', () => {
   const r = bash(`fleet task cancel ${A} --successor ${A} --note x`);
   assert.ok(denied(r), r.stderr);
   assert.match(r.stderr, /successor 不能等於被取消的單號/);
+});
+
+test('GA1: default BLOCKED text omits pm-task-readback; readback-on still mentions it', () => {
+  const off = mcp('cancel', { task_id: A, successor: A });
+  assert.ok(denied(off), off.stderr);
+  assert.doesNotMatch(off.stderr, /pm-task-readback/);
+  const on = mcp('cancel', { task_id: A, successor: A }, { env: rbOn() });
+  assert.ok(denied(on), on.stderr);
+  assert.match(on.stderr, /node scripts\/pm-task-readback\.js <ids\.\.\.>/);
+  const file = mutant(
+    'always-readback-tail',
+    "(readbackEnabled(env) ? '可先跑 node scripts/pm-task-readback.js <ids...>。' : '')",
+    "'可先跑 node scripts/pm-task-readback.js <ids...>。'",
+  );
+  try {
+    const mut = mcp('cancel', { task_id: A, successor: A }, { hook: file });
+    assert.ok(denied(mut), mut.stderr);
+    assert.match(mut.stderr, /pm-task-readback/, 'without the readbackEnabled gate the default block mentions pm-task-readback');
+  } finally { fs.rmSync(file, { force: true }); }
 });
 
 // --- Post mode (--post): the waive-accept server receipt suite was removed with the rule it served

@@ -16,7 +16,6 @@ depth0-delegate-gate	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/d
 dispatch-model-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/dispatch-model-guard.js
 exec-boundary	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/exec-boundary.js
 fleet-dispatch-class	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/fleet-dispatch-class.js
-fleet-quota-wait-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/fleet-quota-wait-guard.js
 fleet-send-work-order-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/fleet-send-work-order-guard.js
 fleet-stop	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/fleet-stop.js
 foreman-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/foreman-guard.js

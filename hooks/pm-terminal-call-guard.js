@@ -786,7 +786,7 @@ function main() {
   process.stderr.write(
     `BLOCKED: fleet 終態呼叫（cancel／accept／reject）被擋，整批零筆寫入：${shown.join('；')}。`
     + '請使用直接的 CLI 或 MCP 呼叫，單號寫字面值（完整單號或唯一前綴）。'
-    + '可先跑 node scripts/pm-task-readback.js <ids...>。'
+    + (readbackEnabled(env) ? '可先跑 node scripts/pm-task-readback.js <ids...>。' : '')
     + 'PM 席要強制放行時，照 CLI 能跑的寫法加 --force --reason "<單行理由>"（例：fleet task accept <單號> --force --reason "readback probe"）。\n'
   );
   process.exit(2);

@@ -178,6 +178,22 @@ function writeReviewStub(dir, name, findings, verdict = 'FIX-THEN-SHIP') {
   return stub;
 }
 
+// Seat payload whose findings field is class-contract text and whose
+// findings_list is the string-array split of that text (the live seat shape).
+function writeStringFindingsDispatchStub(dir, name, findingsText, verdict = 'FIX-THEN-SHIP') {
+  const findings_list = findingsText.split(/\n(?=🟠 |🔴 |🟡 |🔵 |Major |Critical )/).filter(Boolean);
+  const review = {
+    status: 'reviewed',
+    verdict,
+    findings: findingsText,
+    findings_list,
+  };
+  const stub = path.join(dir, `dispatch-stub-${name}.sh`);
+  fs.writeFileSync(stub, `#!/usr/bin/env bash\nprintf '%s\\n' '${JSON.stringify(review)}'\n`);
+  fs.chmodSync(stub, 0o755);
+  return stub;
+}
+
 function runFinalize({ dir, ledgerDir, phase, dispositionsPath }) {
   return spawnSync(
     process.execPath,
@@ -476,12 +492,12 @@ test('(h) recheck at g2 flags untouched g1 finding as not_fixed with g1 head and
   });
 });
 
-// Rule 1 (review convergence guards): a blocking severity (Critical/Major) finding without an
-// attachable failure_scenario is demoted to a note AT ADMISSION — it never triggers a fix round
-// (verdict FIX-THEN-SHIP with a hands-brief) and never counts as an open blocking finding. One
-// WITH a failure_scenario stays blocking. Negative control: with the admission-site wiring removed
-// the no-scenario case below flips to FIX-THEN-SHIP (red).
-test('(i) Major without failure_scenario is a note (no fix round); Major with one stays blocking', () => {
+// Rule 1 (review convergence guards): a blocking severity (Critical/Major) finding whose
+// failure_scenario is present and empty is demoted to a note AT ADMISSION. A missing field is
+// not unreachability: the Major stays blocking, scenario_missing is recorded, and the chair
+// judges. One WITH a reachable failure_scenario stays blocking. Negative control: treat a
+// missing field as no_reachable_scenario and the missing-field case below flips to SHIP-AS-IS.
+test('(i) Major with missing failure_scenario stays blocking; explicit empty demotes; attached scenario stays blocking', () => {
   withTempRepo((ctx) => {
     const runCase = (name, findings) => {
       const dispatchStub = writeFindingsDispatchStub(ctx.dir, name, findings);
@@ -506,20 +522,29 @@ test('(i) Major without failure_scenario is a note (no fix round); Major with on
       return { collected, receipt };
     };
 
-    // No failure_scenario: demoted to a note at admission -> SHIP-AS-IS, no hands-brief.
-    const noScenario = runCase('i-noscenario', [
-      { class: 'logic-drift', class_sites: ['a.js:1'], severity: 'Major', text: 'Major claim with no failure scenario' },
+    // Missing failure_scenario: keep Major, mark scenario_missing, chair judges -> FIX-THEN-SHIP.
+    const missingScenario = runCase('i-noscenario', [
+      { class: 'logic-drift', class_sites: ['a.js:1'], severity: 'Major', text: 'Major claim with no failure scenario field' },
     ]);
-    // The behavioural contract first (negative control: without the admission wiring the verdict
-    // below flips to FIX-THEN-SHIP and this assertion is the red one).
-    assert.equal(noScenario.receipt.verdict, 'SHIP-AS-IS', `a Major without failure_scenario must not trigger a fix round, got ${noScenario.receipt.verdict}`);
-    assert.equal(fs.existsSync(path.join(ctx.ledgerDir, 'review-p-i-noscenario', 'g1', 'hands-brief.md')), false, 'no hands-brief on a converged verdict');
-    assert.equal(noScenario.receipt.open_findings.every((f) => f.severity !== 'Major' && f.severity !== 'Critical'), true,
-      `a demoted note is not an open blocking finding, got ${JSON.stringify(noScenario.receipt.open_findings)}`);
-    assert.equal(noScenario.collected.length, 1);
-    assert.equal(noScenario.collected[0].severity, 'Minor', `demoted finding must be recorded as Minor, got ${noScenario.collected[0].severity}`);
-    assert.equal(noScenario.collected[0].demoted_to_note, true, 'demoted finding must carry demoted_to_note');
-    assert.equal(noScenario.collected[0].demotion_reason, 'no_reachable_scenario', 'demoted finding must carry the no_reachable_scenario reason');
+    assert.equal(missingScenario.receipt.verdict, 'FIX-THEN-SHIP', `a Major with a missing failure_scenario must stay blocking, got ${missingScenario.receipt.verdict}`);
+    assert.equal(fs.existsSync(path.join(ctx.ledgerDir, 'review-p-i-noscenario', 'g1', 'hands-brief.md')), true, 'hands-brief on a blocking verdict');
+    assert.equal(missingScenario.collected.length, 1);
+    assert.equal(missingScenario.collected[0].severity, 'Major', `missing field keeps Major, got ${missingScenario.collected[0].severity}`);
+    assert.equal(missingScenario.collected[0].scenario_missing, true, 'missing field is marked scenario_missing for the chair');
+    assert.equal(missingScenario.collected[0].demoted_to_note, undefined, 'missing field is not demoted');
+
+    // Explicitly empty failure_scenario: demoted to a note at admission -> SHIP-AS-IS.
+    const emptyScenario = runCase('i-emptyscenario', [
+      { class: 'logic-drift', class_sites: ['a.js:1'], severity: 'Major', failure_scenario: '', text: 'Major claim with an explicitly empty failure scenario' },
+    ]);
+    assert.equal(emptyScenario.receipt.verdict, 'SHIP-AS-IS', `a Major with an explicit empty failure_scenario must not trigger a fix round, got ${emptyScenario.receipt.verdict}`);
+    assert.equal(fs.existsSync(path.join(ctx.ledgerDir, 'review-p-i-emptyscenario', 'g1', 'hands-brief.md')), false, 'no hands-brief on a converged verdict');
+    assert.equal(emptyScenario.receipt.open_findings.every((f) => f.severity !== 'Major' && f.severity !== 'Critical'), true,
+      `a demoted note is not an open blocking finding, got ${JSON.stringify(emptyScenario.receipt.open_findings)}`);
+    assert.equal(emptyScenario.collected.length, 1);
+    assert.equal(emptyScenario.collected[0].severity, 'Minor', `demoted finding must be recorded as Minor, got ${emptyScenario.collected[0].severity}`);
+    assert.equal(emptyScenario.collected[0].demoted_to_note, true, 'demoted finding must carry demoted_to_note');
+    assert.equal(emptyScenario.collected[0].demotion_reason, 'no_reachable_scenario', 'demoted finding must carry the no_reachable_scenario reason');
 
     // With failure_scenario: stays Major -> FIX-THEN-SHIP with a hands-brief and one open finding.
     const withScenario = runCase('i-scenario', [
@@ -534,13 +559,67 @@ test('(i) Major without failure_scenario is a note (no fix round); Major with on
   });
 });
 
-// The severity default is resolved BEFORE the admission demotion: a structured finding with no
-// failure_scenario and an omitted or non-canonical severity defaults to the conservative Major and
-// must still be demoted to a note. Negative control: with the default resolved after demotion (the
-// pre-fix order) demoteNoScenario sees the non-canonical severity, isBlockingSeverity is false, the
-// finding stays undemoted, and the later fallback records severity 'Major' WITHOUT demoted_to_note —
-// the verdict assertions below flip to FIX-THEN-SHIP (red).
-test('(j) Major-default without failure_scenario (omitted or non-canonical severity) is a note, not an unattached blocker', () => {
+// Replacement for the deleted "Major with no failure_scenario demotes to a note"
+// assertion: a missing field is scenario_missing and stays MUST-FIX. String
+// findings_list items parse failure_scenario= from the text; an unreachable
+// parsed value demotes, and a string with no marker stays scenario_missing.
+test('(i-str) string findings_list: unreachable failure_scenario= is a note; no marker is scenario_missing MUST-FIX', () => {
+  withTempRepo((ctx) => {
+    const runTextCase = (name, findingsText) => {
+      const dispatchStub = writeStringFindingsDispatchStub(ctx.dir, name, findingsText);
+      const res = runCollect({
+        ...ctx,
+        dispatchStub,
+        phase: `p-${name}`,
+        extraArgs: ['--seats', 'gpt-m1/low@codex', '--ledger', ctx.ledgerDir],
+      });
+      assert.equal(res.status, 0, `expected collect exit 0, got ${res.status}: ${res.stderr}`);
+      const collected = JSON.parse(fs.readFileSync(path.join(ctx.ledgerDir, `review-p-${name}`, 'g1', 'findings.json'), 'utf8')).findings;
+      const dispositionsPath = path.join(ctx.dir, `dispositions-${name}.json`);
+      fs.writeFileSync(dispositionsPath, JSON.stringify({
+        schema_version: 1,
+        phase: `p-${name}`,
+        generation: 1,
+        findings: collected.map((f) => ({ id: f.id, disposition: 'verified', rationale: 'verified in sandbox test' })),
+      }));
+      const fin = runFinalize({ dir: ctx.dir, ledgerDir: ctx.ledgerDir, phase: `p-${name}`, dispositionsPath });
+      assert.equal(fin.status, 0, `expected finalize exit 0, got ${fin.status}: ${fin.stderr}`);
+      const receipt = JSON.parse(fs.readFileSync(path.join(ctx.ledgerDir, `receipt-p-${name}.json`), 'utf8'));
+      return { collected, receipt };
+    };
+
+    const unreachable = runTextCase('i-str-empty', [
+      '🟠 [str-empty] MUST-FIX real defect',
+      'class: logic-drift',
+      'class_sites: a.js:1',
+      'failure_scenario=',
+    ].join('\n'));
+    assert.equal(unreachable.receipt.verdict, 'SHIP-AS-IS', `string with unreachable failure_scenario= must not trigger a fix round, got ${unreachable.receipt.verdict}`);
+    assert.equal(unreachable.collected.length, 1);
+    assert.equal(unreachable.collected[0].severity, 'Minor');
+    assert.equal(unreachable.collected[0].demoted_to_note, true);
+    assert.equal(unreachable.collected[0].demotion_reason, 'no_reachable_scenario');
+
+    const missing = runTextCase('i-str-missing', [
+      '🟠 [str-missing] MUST-FIX real defect',
+      'class: logic-drift',
+      'class_sites: a.js:1',
+    ].join('\n'));
+    assert.equal(missing.receipt.verdict, 'FIX-THEN-SHIP', `string with no scenario marker must stay MUST-FIX, got ${missing.receipt.verdict}`);
+    assert.equal(missing.collected.length, 1);
+    assert.equal(missing.collected[0].severity, 'Major');
+    assert.equal(missing.collected[0].scenario_missing, true, 'no field and no marker is scenario_missing');
+    assert.equal(missing.collected[0].demoted_to_note, undefined);
+  });
+});
+
+// The severity default is resolved BEFORE the admission demotion: a structured finding with an
+// explicitly empty failure_scenario and an omitted or non-canonical severity defaults to the
+// conservative Major and must still be demoted to a note. Negative control: with the default
+// resolved after demotion (the pre-fix order) demoteNoScenario sees the non-canonical severity,
+// isBlockingSeverity is false, the finding stays undemoted, and the later fallback records
+// severity 'Major' WITHOUT demoted_to_note — the verdict assertions below flip to FIX-THEN-SHIP.
+test('(j) Major-default with explicit empty failure_scenario (omitted or non-canonical severity) is a note, not an unattached blocker', () => {
   withTempRepo((ctx) => {
     const runCase = (name, findings) => {
       const dispatchStub = writeFindingsDispatchStub(ctx.dir, name, findings);
@@ -566,13 +645,13 @@ test('(j) Major-default without failure_scenario (omitted or non-canonical sever
     };
 
     // Severity omitted (undefined in the seat JSON): the fallback default Major is blocking, so the
-    // no-scenario rule must demote it at admission.
+    // explicit-empty scenario rule must demote it at admission.
     const omitted = runCase('j-omitted', [
-      { class: 'logic-drift', class_sites: ['a.js:1'], text: 'Claim with no severity and no failure scenario' },
+      { class: 'logic-drift', class_sites: ['a.js:1'], failure_scenario: '', text: 'Claim with no severity and an empty failure scenario' },
     ]);
     // The behavioural contract first (negative control: with the pre-fix order the verdict below
     // flips to FIX-THEN-SHIP and these assertions are the red ones).
-    assert.equal(omitted.receipt.verdict, 'SHIP-AS-IS', `a default-severity Major without failure_scenario must not trigger a fix round, got ${omitted.receipt.verdict}`);
+    assert.equal(omitted.receipt.verdict, 'SHIP-AS-IS', `a default-severity Major with an empty failure_scenario must not trigger a fix round, got ${omitted.receipt.verdict}`);
     assert.equal(fs.existsSync(path.join(ctx.ledgerDir, 'review-p-j-omitted', 'g1', 'hands-brief.md')), false, 'no hands-brief on a converged verdict');
     assert.equal(omitted.collected.length, 1);
     assert.equal(omitted.collected[0].severity, 'Minor', `the demoted default-major must be recorded as Minor, got ${omitted.collected[0].severity}`);
@@ -582,9 +661,9 @@ test('(j) Major-default without failure_scenario (omitted or non-canonical sever
     // Non-canonical severity ('major', wrong case): same gate — it defaults to Major, so a finding
     // without a failure_scenario is demoted, never filed as an unattached Major.
     const nonCanonical = runCase('j-noncanonical', [
-      { class: 'logic-drift', class_sites: ['a.js:1'], severity: 'major', text: 'Claim with a misspelled severity and no failure scenario' },
+      { class: 'logic-drift', class_sites: ['a.js:1'], severity: 'major', failure_scenario: '', text: 'Claim with a misspelled severity and an empty failure scenario' },
     ]);
-    assert.equal(nonCanonical.receipt.verdict, 'SHIP-AS-IS', `a non-canonical-severity Major without failure_scenario must not trigger a fix round, got ${nonCanonical.receipt.verdict}`);
+    assert.equal(nonCanonical.receipt.verdict, 'SHIP-AS-IS', `a non-canonical-severity Major with an empty failure_scenario must not trigger a fix round, got ${nonCanonical.receipt.verdict}`);
     assert.equal(fs.existsSync(path.join(ctx.ledgerDir, 'review-p-j-noncanonical', 'g1', 'hands-brief.md')), false, 'no hands-brief on a converged verdict');
     assert.equal(nonCanonical.collected.length, 1);
     assert.equal(nonCanonical.collected[0].severity, 'Minor', `the demoted non-canonical-severity finding must be recorded as Minor, got ${nonCanonical.collected[0].severity}`);
@@ -1111,7 +1190,7 @@ test('(k) cap demotion: coverage/no-scenario blockers become notes with a draft;
     // draft/receipt reason flips to no_reachable_scenario (red) while convergence says
     // coverage_class — the drift the finding names.
     const covStamped = runCapCase('k-cov-stamped', [
-      { class: 'test-coverage', class_sites: ['c.js:1'], severity: 'Major', text: 'coverage gap in c.js with no scenario (admission-stamped note)' },
+      { class: 'test-coverage', class_sites: ['c.js:1'], severity: 'Major', failure_scenario: '', text: 'coverage gap in c.js with an empty scenario (admission-stamped note)' },
     ]);
     assert.equal(covStamped.collectedFindings.length, 1);
     assert.equal(covStamped.collectedFindings[0].severity, 'Minor',

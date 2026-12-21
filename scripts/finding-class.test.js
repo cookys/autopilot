@@ -329,8 +329,9 @@ test('fix-round CLI rejects a missing class_scan and escalates a repeated class'
 
 // depth0-R (PM ruling 01M9SS39Q6 item 3) + review astra D0R: the coverage-class demotion is gated
 // on the generation cap — a coverage finding with a written scenario demotes ONLY at the cap
-// (generationAtCap), below the cap it stays blocking; a blocking finding with no scenario keeps
-// no_reachable_scenario at every admission. A product defect with a written scenario is untouched.
+// (generationAtCap), below the cap it stays blocking; a blocking finding whose failure_scenario
+// is present and empty keeps no_reachable_scenario at every admission. A product defect with a
+// written scenario is untouched. A missing field is scenario_missing, not this demotion.
 // Negative controls: (1) remove the cap gate (coverage demotes at any generation) and the
 // below-cap assertion turns red; (2) restore the unanchored substring match and the
 // latest-version case demotes (red).
@@ -348,7 +349,7 @@ test('demoteNoScenario: coverage class demotes at the cap only; defect with scen
   assert.equal(covWithScenario.demoted, true, 'at the cap a coverage class demotes even with a scenario written');
   assert.equal(covWithScenario.finding.demotion_reason, 'coverage_class');
   const covNoScenario = findingClass.demoteNoScenario({
-    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'], text: 'coverage gap',
+    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'], failure_scenario: '', text: 'coverage gap',
   }, { generationAtCap: true });
   assert.equal(covNoScenario.demoted, true);
   assert.equal(covNoScenario.finding.severity, 'Minor');
@@ -358,14 +359,14 @@ test('demoteNoScenario: coverage class demotes at the cap only; defect with scen
   }, { generationAtCap: true });
   assert.equal(negControl.demoted, true);
   assert.equal(negControl.finding.demotion_reason, 'coverage_class');
-  // The no-reachable-scenario rule is unchanged: it demotes at EVERY admission, cap or not.
+  // The no-reachable-scenario rule still demotes an explicitly empty field at EVERY admission.
   const noScenario = findingClass.demoteNoScenario({
-    severity: 'Major', class: 'logic-drift', class_sites: ['a.js:1'], text: 'no scenario',
+    severity: 'Major', class: 'logic-drift', class_sites: ['a.js:1'], failure_scenario: '', text: 'no scenario',
   });
   assert.equal(noScenario.demoted, true);
   assert.equal(noScenario.finding.demotion_reason, 'no_reachable_scenario');
   const noScenarioAtCap = findingClass.demoteNoScenario({
-    severity: 'Major', class: 'logic-drift', class_sites: ['a.js:1'], text: 'no scenario',
+    severity: 'Major', class: 'logic-drift', class_sites: ['a.js:1'], failure_scenario: '', text: 'no scenario',
   }, { generationAtCap: true });
   assert.equal(noScenarioAtCap.demoted, true, 'no-scenario demotion fires at the cap too');
   assert.equal(noScenarioAtCap.finding.demotion_reason, 'no_reachable_scenario');
@@ -393,7 +394,7 @@ test('demoteNoScenario: stamped coverage finding at the cap re-decides to covera
   // A coverage-class finding stamped no_reachable_scenario at admission (the no-scenario rule ran,
   // coverage was NOT demoted early), re-judged at the cap: coverage precedence outranks the stamp.
   const stampedCoverage = findingClass.demoteNoScenario({
-    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'], text: 'coverage gap',
+    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'], failure_scenario: '', text: 'coverage gap',
     demoted_to_note: true, demotion_reason: 'no_reachable_scenario',
   }, { generationAtCap: true });
   assert.equal(stampedCoverage.demoted, true, 'a stamped blocking coverage finding is re-demoted at the cap');
@@ -401,7 +402,7 @@ test('demoteNoScenario: stamped coverage finding at the cap re-decides to covera
     'coverage precedence outranks the stale admission stamp at the cap (review astra D0R cap-stamp-precedence)');
   // A stamped NON-coverage finding keeps its recorded reason: the no-scenario stamp is correct.
   const stampedPlain = findingClass.demoteNoScenario({
-    severity: 'Major', class: 'logic-drift', class_sites: ['a.js:1'], text: 'no scenario',
+    severity: 'Major', class: 'logic-drift', class_sites: ['a.js:1'], failure_scenario: '', text: 'no scenario',
     demoted_to_note: true, demotion_reason: 'no_reachable_scenario',
   }, { generationAtCap: true });
   assert.equal(stampedPlain.demoted, true);
@@ -433,14 +434,14 @@ test('demoteNoScenario: stamped coverage finding at the cap re-decides to covera
   // The shared precedence rule on the SAME stamped input at BLOCKING severity: coverage wins at
   // the cap, the stamp is kept below the cap (the blocking path the admission/cap rules share).
   const blockingStampedDecision = findingClass.demotionDecision({
-    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'],
+    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'], failure_scenario: '',
     demoted_to_note: true, demotion_reason: 'no_reachable_scenario',
   }, { generationAtCap: true });
   assert.equal(blockingStampedDecision.demoted, true);
   assert.equal(blockingStampedDecision.reason, 'coverage_class',
     'the shared precedence rule decides coverage_class for the stamped coverage input at the cap');
   const blockingStampedEarly = findingClass.demotionDecision({
-    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'],
+    severity: 'Major', class: 'test-coverage', class_sites: ['a.js:1'], failure_scenario: '',
     demoted_to_note: true, demotion_reason: 'no_reachable_scenario',
   }, { generationAtCap: false });
   assert.equal(blockingStampedEarly.demoted, true, 'the no-scenario rule still demotes below the cap');
@@ -470,4 +471,173 @@ test('isCoverageClass matches whole terms only: latest-version is not a coverage
   }, { generationAtCap: true });
   assert.equal(latestVersion.demoted, false, 'a reachable latest-version defect is not demoted at the cap');
   assert.equal(latestVersion.finding.severity, 'Major');
+});
+
+// Ticket 01MAAR2ME9G92DSCQEHHDC3C73: a missing failure_scenario field is not
+// evidence that the scenario is unreachable. Keep the original severity, mark
+// scenario_missing, and leave the chair to judge. Only a field that is present
+// and judged unreachable (empty / whitespace) demotes to a note.
+// Negative control: treat a missing field as no_reachable_scenario and the
+// first assertions turn red (severity Minor, demoted_to_note).
+test('missing failure_scenario keeps MUST-FIX and marks scenario_missing; explicit unreachable demotes', () => {
+  const missing = findingClass.demoteNoScenario({
+    severity: 'Major',
+    class: 'logic-drift',
+    class_sites: ['a.js:1'],
+    text: 'MUST-FIX real defect with no failure_scenario field',
+  });
+  assert.equal(missing.demoted, false, 'a missing failure_scenario field must not demote a MUST-FIX');
+  assert.equal(missing.finding.severity, 'Major', 'missing field keeps the original severity');
+  assert.equal(missing.finding.scenario_missing, true, 'missing field is marked scenario_missing for the chair');
+  assert.equal(missing.finding.demoted_to_note, undefined, 'missing field is not stamped demoted_to_note');
+
+  const admitted = findingClass.validateReview({
+    findings: [{
+      id: 'seat-finding',
+      seat: 's1',
+      severity: 'Major',
+      class: 'record-shape-mismatch',
+      class_sites: ['a.js:1'],
+      text: 'MUST-FIX with only class/id/seat/severity/text',
+    }],
+  });
+  assert.equal(admitted.ok, true);
+  assert.equal(admitted.findings[0].severity, 'Major', 'validateReview keeps MUST-FIX when the field is absent');
+  assert.equal(admitted.findings[0].scenario_missing, true);
+  assert.equal(admitted.findings[0].demoted_to_note, undefined);
+
+  const unreachable = findingClass.demoteNoScenario({
+    severity: 'Major',
+    class: 'logic-drift',
+    class_sites: ['a.js:1'],
+    failure_scenario: '',
+    text: 'MUST-FIX with an explicitly empty failure_scenario',
+  });
+  assert.equal(unreachable.demoted, true, 'an explicitly filled unreachable scenario still demotes');
+  assert.equal(unreachable.finding.severity, 'Minor');
+  assert.equal(unreachable.finding.demotion_reason, 'no_reachable_scenario');
+  assert.notEqual(unreachable.finding.scenario_missing, true, 'an explicit empty field is unreachable, not scenario_missing');
+
+  const whitespace = findingClass.demoteNoScenario({
+    severity: 'Major',
+    class: 'logic-drift',
+    class_sites: ['a.js:1'],
+    failure_scenario: '   ',
+    text: 'MUST-FIX with a whitespace-only failure_scenario',
+  });
+  assert.equal(whitespace.demoted, true);
+  assert.equal(whitespace.finding.demotion_reason, 'no_reachable_scenario');
+});
+
+// Ticket 01MAAR2ME9G92DSCQEHHDC3C73 repair: review-seat findings_list items are
+// strings, not objects, so they have no failure_scenario field. Parse
+// failure_scenario= (and synonyms such as 失敗情境：) from the text. A parsed
+// unreachable value demotes to a note; no marker stays scenario_missing and
+// MUST-FIX. Negative control: skip the parse and the unreachable string stays
+// Major with scenario_missing.
+test('string finding with unreachable failure_scenario= demotes to a note', () => {
+  const text = [
+    '🟠 [str-empty] MUST-FIX real defect',
+    'class: logic-drift',
+    'class_sites: a.js:1',
+    'failure_scenario=',
+  ].join('\n');
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].severity, 'Minor', 'unreachable string scenario demotes to a note');
+  assert.equal(result.findings[0].demoted_to_note, true);
+  assert.equal(result.findings[0].demotion_reason, 'no_reachable_scenario');
+  assert.notEqual(result.findings[0].scenario_missing, true);
+
+  const zh = findingClass.validateReviewText([
+    '🟠 [str-zh] MUST-FIX real defect',
+    'class: logic-drift',
+    'class_sites: a.js:1',
+    '失敗情境：',
+  ].join('\n'));
+  assert.equal(zh.ok, true, zh.reason);
+  assert.equal(zh.findings[0].severity, 'Minor', 'empty 失敗情境： is unreachable');
+  assert.equal(zh.findings[0].demotion_reason, 'no_reachable_scenario');
+
+  const listed = findingClass.validateReview({
+    findings: [[
+      '🟠 [str-list] MUST-FIX real defect',
+      'class: logic-drift',
+      'class_sites: a.js:1',
+      'failure_scenario=',
+    ].join('\n')],
+  });
+  assert.equal(listed.ok, true, listed.reason);
+  assert.equal(listed.findings[0].severity, 'Minor');
+  assert.equal(listed.findings[0].demotion_reason, 'no_reachable_scenario');
+});
+
+test('string finding without a scenario marker stays MUST-FIX and marks scenario_missing', () => {
+  const text = [
+    '🟠 [str-missing] MUST-FIX real defect',
+    'class: logic-drift',
+    'class_sites: a.js:1',
+  ].join('\n');
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].severity, 'Major', 'no marker keeps MUST-FIX');
+  assert.equal(result.findings[0].scenario_missing, true);
+  assert.equal(result.findings[0].demoted_to_note, undefined);
+
+  const listed = findingClass.validateReview({
+    findings: [[
+      '🟠 [str-list-missing] MUST-FIX real defect',
+      'class: logic-drift',
+      'class_sites: a.js:1',
+    ].join('\n')],
+  });
+  assert.equal(listed.ok, true, listed.reason);
+  assert.equal(listed.findings[0].severity, 'Major');
+  assert.equal(listed.findings[0].scenario_missing, true);
+});
+
+// Ticket 01MAAR2ME9G92DSCQEHHDC3C73 repair: parseScenarioMarker used `\s*`
+// around the separator, and `\s` matches newlines, so an empty marker that is
+// not the last line captured the following field. That value looked reachable,
+// the finding stayed Major, and a truly unreachable string finding was not
+// demoted. Negative control: restore `\s*` around the separator and this
+// assertion turns red (severity Major, scenario `class: logic-drift`).
+test('empty failure_scenario= before the next field line stays empty and demotes', () => {
+  const text = [
+    '🟠 [str-cross] MUST-FIX real defect',
+    'failure_scenario=',
+    'class: logic-drift',
+    'class_sites: a.js:1',
+  ].join('\n');
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].failure_scenario, '', 'empty marker must not capture the following field line');
+  assert.equal(result.findings[0].severity, 'Minor', 'unreachable empty marker before the next field still demotes');
+  assert.equal(result.findings[0].demoted_to_note, true);
+  assert.equal(result.findings[0].demotion_reason, 'no_reachable_scenario');
+  assert.notEqual(result.findings[0].scenario_missing, true);
+});
+
+// Ticket 01MAAR2ME9G92DSCQEHHDC3C73 repair: the same regex matched
+// failure_scenario / 失敗情境 after any whitespace, so claim prose ending in
+// `failure_scenario=` was treated as a present empty scenario and the MUST-FIX
+// was silently demoted. Negative control: drop the line-start anchor and this
+// assertion turns red (severity Minor, demoted_to_note).
+test('claim prose ending in failure_scenario= is not a field line and stays MUST-FIX', () => {
+  const text = [
+    '🟠 [str-unanchored] MUST-FIX real defect',
+    'class: logic-drift',
+    'class_sites: a.js:1',
+    'the claim prose ends with failure_scenario=',
+  ].join('\n');
+  const result = findingClass.validateReviewText(text);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].severity, 'Major', 'prose ending in failure_scenario= is not a present empty scenario');
+  assert.equal(result.findings[0].scenario_missing, true);
+  assert.equal(result.findings[0].demoted_to_note, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(result.findings[0], 'failure_scenario'), false);
 });

@@ -381,3 +381,155 @@ test('resolve-dispatch with the example feed still resolves reviewer and Claude 
   const mismatch = spawnSync(process.execPath, [SHOW_JS, 'consult', '--role', 'implementer', '--model', KIMI, '--runner', 'cursor'], { env, encoding: 'utf8' });
   assert.equal(mismatch.status, 1, 'cursor runner must not inherit the opencode kimi row');
 });
+
+function trioDoc() {
+  const doc = exampleDoc();
+  doc.trio = {
+    general: [
+      { seat: 'fable', runner: 'claude-native', model: 'claude-opus-5-6', effort: 'xhigh' },
+      { seat: 'astra', runner: 'codex', model: 'gpt-6.3-astra', effort: 'high' },
+      { seat: 'neon', runner: 'agy', model: 'gemini-4-neon-high' },
+    ],
+    hard: [
+      { seat: 'fable', runner: 'claude-native', model: 'claude-opus-5-6', effort: 'max' },
+      { seat: 'astra', runner: 'codex', model: 'gpt-6.3-astra', effort: 'xhigh' },
+      { seat: 'neon', runner: 'agy', model: 'gemini-4-neon-high' },
+    ],
+  };
+  return doc;
+}
+
+function feedEntriesBody(entries) {
+  const outer = JSON.stringify({ entries });
+  return `if [[ "$1" == feed && "$2" == show ]]; then printf '%s\\n' ${JSON.stringify(outer)}; exit 0; fi\necho unexpected >&2; exit 2`;
+}
+
+function poolEntry(doc, extra = {}) {
+  return {
+    name: 'fleet.model-pool',
+    payload: JSON.stringify(doc),
+    state: 'ok',
+    generated_at: doc.generated_at,
+    ...extra,
+  };
+}
+
+function runTrio(box, extraEnv = {}) {
+  const script = `
+    const { loadTrio } = require(${JSON.stringify(path.join(ROOT, 'scripts', 'lib', 'model-pool.js'))});
+    const r = loadTrio();
+    process.stdout.write(JSON.stringify({ source: r.source, reason: r.reason, state: r.state, type: r.type, version: r.version, models: (r.seats || []).map(s => s.model + (s.effort ? ':' + s.effort : '')) }));
+  `;
+  return spawnSync(process.execPath, ['-e', script], { env: envFor(box, extraEnv), encoding: 'utf8' });
+}
+
+test('trio feed seats and effort resolve; builtin stdout has no effort', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedEntriesBody([poolEntry(trioDoc())]));
+  const hit = runTrio(box);
+  assert.equal(hit.status, 0, hit.stderr);
+  assert.match(hit.stderr, /trio: source=feed version=2 state=ok type=general/);
+  const parsed = JSON.parse(hit.stdout);
+  assert.deepEqual(parsed.models, ['claude-opus-5-6:xhigh', 'gpt-6.3-astra:high', 'gemini-4-neon-high']);
+
+  const boxBuiltin = sandbox();
+  writeStub(boxBuiltin.bin, 'echo no-feed >&2; exit 1');
+  const resolve = path.join(ROOT, 'scripts', 'resolve-dispatch.sh');
+  const builtin = spawnSync('bash', [resolve, '--role', 'trio'], { env: envFor(boxBuiltin), encoding: 'utf8' });
+  assert.equal(builtin.status, 0, builtin.stderr);
+  assert.match(builtin.stderr, /trio: source=builtin reason=/);
+  assert.doesNotMatch(builtin.stdout, /effort:/);
+  assert.match(builtin.stdout, /^claude-native:claude-fable-5-2 available:(true|false)$/m);
+  assert.match(builtin.stdout, /^codex:gpt-6\.3-astra available:(true|false)$/m);
+  assert.match(builtin.stdout, /^agy:gemini-4-neon-high available:(true|false)$/m);
+});
+
+function expectBuiltin(box, label) {
+  const r = runTrio(box);
+  assert.equal(r.status, 0, `${label} ${r.stderr}`);
+  const parsed = JSON.parse(r.stdout);
+  assert.equal(parsed.source, 'builtin', label);
+  assert.match(r.stderr, /trio: source=builtin reason=/, label);
+  assert.deepEqual(parsed.models, ['claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon-high'], label);
+  return parsed;
+}
+
+test('negative: same family, restricted model, endpoint, agy effort, missing seat fall back', () => {
+  const cases = [
+    ['same_family', (doc) => { doc.trio.general[1] = { seat: 'astra', runner: 'agy', model: 'claude-sonnet-5-5' }; }],
+    ['restricted_model', (doc) => { doc.trio.general[0].model = 'kimi-k2'; }],
+    ['endpoint', (doc) => { doc.trio.general[1].endpoint = 'https://example.invalid'; }],
+    ['agy_effort', (doc) => { doc.trio.general[2].effort = 'max'; }],
+    ['incomplete', (doc) => { doc.trio.general.pop(); }],
+  ];
+  for (const [label, mutate] of cases) {
+    const box = sandbox();
+    const doc = trioDoc();
+    mutate(doc);
+    writeStub(box.bin, feedEntriesBody([poolEntry(doc)]));
+    const parsed = expectBuiltin(box, label);
+    assert.equal(parsed.reason, label === 'incomplete' ? 'incomplete' : label, label);
+  }
+});
+
+test('negative: feed timeout ignores a cached trio', () => {
+  const box = sandbox();
+  fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(trioDoc()));
+  writeStub(box.bin, 'sleep 30');
+  const r = runTrio(box, { AUTOPILOT_MODEL_POOL_FEED_TIMEOUT_MS: '200' });
+  assert.equal(r.status, 0, r.stderr);
+  const parsed = JSON.parse(r.stdout);
+  assert.equal(parsed.source, 'builtin');
+  assert.equal(parsed.reason, 'timeout');
+  assert.match(r.stderr, /reason=timeout/);
+  assert.deepEqual(parsed.models, ['claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon-high']);
+});
+
+test('negative: policy failure falls back even when a cache holds a trio', () => {
+  const box = sandbox();
+  fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(trioDoc()));
+  const doc = trioDoc();
+  doc.schema = 'nope';
+  writeStub(box.bin, feedEntriesBody([poolEntry(doc)]));
+  const parsed = expectBuiltin(box, 'policy');
+  assert.equal(parsed.reason, 'schema');
+});
+
+test('snapshot freezes the first trio when the feed changes', () => {
+  const box = sandbox();
+  const snap = path.join(box.auto, 'trio-snapshot.json');
+  writeStub(box.bin, feedEntriesBody([poolEntry(trioDoc())]));
+  const env = envFor(box, { AUTOPILOT_TRIO_SNAPSHOT: snap });
+  const first = spawnSync('bash', [path.join(ROOT, 'scripts', 'resolve-dispatch.sh'), '--role', 'trio'], { env, encoding: 'utf8' });
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /claude-native:claude-opus-5-6 available:(true|false) effort:xhigh/);
+  const other = trioDoc();
+  other.trio.general[0].model = 'claude-opus-5-5';
+  other.version = 3;
+  writeStub(box.bin, feedEntriesBody([poolEntry(other)]));
+  const second = spawnSync('bash', [path.join(ROOT, 'scripts', 'resolve-dispatch.sh'), '--role', 'trio'], { env, encoding: 'utf8' });
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /claude-opus-5-6/);
+  assert.doesNotMatch(second.stdout, /claude-opus-5-5/);
+});
+
+test('compose output passes autopilot validate and fleet required fields', () => {
+  const box = sandbox();
+  const trioFile = path.join(box.auto, 'trio.json');
+  const outFile = path.join(box.auto, 'pool.json');
+  fs.writeFileSync(trioFile, JSON.stringify(trioDoc().trio));
+  const composed = spawnSync(process.execPath, [SHOW_JS, 'compose', '--trio', trioFile, '--version', '2'], { encoding: 'utf8' });
+  assert.equal(composed.status, 0, composed.stderr);
+  fs.writeFileSync(outFile, composed.stdout);
+  const doc = JSON.parse(composed.stdout);
+  assert.equal(doc.version, 2);
+  assert.equal(typeof doc.generated_at, 'string');
+  assert.deepEqual(doc.roles, {});
+  assert.deepEqual(doc.engine_rules, []);
+  assert.deepEqual(doc.role_pools, {});
+  const checked = spawnSync(process.execPath, [SHOW_JS, 'check', '--file', outFile], { encoding: 'utf8' });
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.equal(checked.stdout.trim(), 'ok');
+  const exampleCheck = spawnSync(process.execPath, [SHOW_JS, 'check', '--file', EXAMPLE], { encoding: 'utf8' });
+  assert.equal(exampleCheck.status, 0, exampleCheck.stderr);
+});

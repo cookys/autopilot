@@ -13611,6 +13611,41 @@
         "AUTOPILOT_MODEL_POOL_FEED_TIMEOUT_MS"
       ],
       "note": "Set to 1 to print one stderr line naming the model-pool load source (feed|cache|builtin) per process. Default is silent; format/cache degrade still prints one warn line."
+    },
+    {
+      "name": "AUTOPILOT_TRIO_TYPE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "general",
+      "readers": [
+        "scripts/resolve-dispatch.sh",
+        "scripts/lib/model-pool.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_TRIO_SNAPSHOT"
+      ],
+      "note": "Trio difficulty. general or hard. hard falls back to general when the feed has no hard group. Default general."
+    },
+    {
+      "name": "AUTOPILOT_TRIO_SNAPSHOT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/model-pool.js",
+        "scripts/resolve-dispatch.sh",
+        "scripts/hetero-panel.sh",
+        "scripts/ticket-run.sh",
+        "scripts/dispatch-panel.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_TRIO_TYPE"
+      ],
+      "note": "Path of this run's trio snapshot. The first resolve writes it; later resolves revalidate and reuse it. ticket-run creates a new path per run. hetero-panel inherits a parent path or creates one. Not a second config source."
     }
   ]
 }

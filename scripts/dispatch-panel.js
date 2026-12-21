@@ -190,10 +190,39 @@ function buildKnownModelsByRunner() {
 
 const KNOWN_MODELS_BY_RUNNER = buildKnownModelsByRunner();
 
+function attachTrioReceipt(panelDoc) {
+  const file = process.env.AUTOPILOT_TRIO_SNAPSHOT;
+  if (!file) return;
+  try {
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!doc || !Array.isArray(doc.seats)) return;
+    panelDoc.trio = {
+      source: doc.source || 'builtin',
+      version: doc.version == null ? null : doc.version,
+      type: doc.type || 'general',
+      seats: doc.seats,
+    };
+  } catch { /* receipt stays absent when the snapshot is unreadable */ }
+}
+
+function snapshotTrioSeats() {
+  const file = process.env.AUTOPILOT_TRIO_SNAPSHOT;
+  if (!file) return [];
+  try {
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(doc.seats) ? doc.seats : [];
+  } catch {
+    return [];
+  }
+}
+
 function isKnownModelForRunner(runner, model) {
   if (typeof runner !== 'string' || typeof model !== 'string') return false;
   const norm = model.trim().toLowerCase();
   if (!norm) return false;
+  if (snapshotTrioSeats().some((seat) => seat && String(seat.runner) === runner && String(seat.model).trim().toLowerCase() === norm)) {
+    return true;
+  }
   if (runner === 'claude-native') return isClaudeNativeModel(norm);
   const models = KNOWN_MODELS_BY_RUNNER.get(runner);
   return Boolean(models && models.has(norm));
@@ -564,8 +593,14 @@ function resolveSeat(parsedSeat, promptPath, cwd = path.dirname(promptPath)) {
   const runner = alias ? alias.runner : rawRunner;
   const endpoint = (alias && alias.endpoint) || parsedSeat.endpoint || runner;
   const rawModel = parsedSeat.model;
-  const modelAlias = MODEL_ALIASES[rawModel.toLowerCase()];
-  const model = modelAlias || rawModel;
+  let model = rawModel;
+  if (rawModel.toLowerCase() === 'astra') {
+    const fromFeed = snapshotTrioSeats().find((seat) => seat && seat.seat === 'astra' && seat.model);
+    model = fromFeed ? String(fromFeed.model) : (MODEL_ALIASES.astra || rawModel);
+  } else {
+    const modelAlias = MODEL_ALIASES[rawModel.toLowerCase()];
+    model = modelAlias || rawModel;
+  }
 
   if (!SUPPORTED_RUNNERS.has(runner)) {
     return { allowed: false, runner, model, endpoint, effort: parsedSeat.effort, reason: 'unknown_runner' };
@@ -631,8 +666,18 @@ function isClaudeFamilySeat(resolved) {
   return isClaudeNativeModel(resolved.model);
 }
 
-function inSessionRouteLine(model, promptPath, outPath) {
-  return `route=in-session-agent model=${model} prompt=${promptPath} out=${outPath}`;
+function agentModelFor(model) {
+  const m = String(model || '').toLowerCase();
+  if (m === 'fable' || m.startsWith('claude-fable')) return 'fable';
+  if (m === 'opus' || m.startsWith('claude-opus')) return 'opus';
+  if (m === 'sonnet' || m.startsWith('claude-sonnet')) return 'sonnet';
+  if (m === 'haiku' || m.startsWith('claude-haiku')) return 'haiku';
+  return 'none';
+}
+
+function inSessionRouteLine(model, effort, promptPath, outPath) {
+  const eff = effort ? String(effort) : 'unset';
+  return `route=in-session-agent model=${model} effort=${eff} agent_model=${agentModelFor(model)} exact=unverified prompt=${promptPath} out=${outPath}`;
 }
 
 // Chair Agent dispatch of the printed prompt= path is gated by dispatch-model-guard:
@@ -863,7 +908,7 @@ async function runPanel(opts, outDir, promptPath) {
         if (rewritten !== existing) {
           fs.writeFileSync(seatPrompt, rewritten, { mode: 0o600 });
         }
-        process.stdout.write(`${inSessionRouteLine(resolved.model, path.resolve(seatPrompt), outPath)}\n`);
+        process.stdout.write(`${inSessionRouteLine(resolved.model, resolved.effort, path.resolve(seatPrompt), outPath)}\n`);
       }
 
       if (opts.dryRun) {
@@ -1022,6 +1067,7 @@ if (!land()) fs.watchFile(outPath, { interval: 100 }, () => { land(); });
         complete: true,
         dry_run: true,
       };
+      attachTrioReceipt(panelDoc);
       const panelPath = path.join(outDir, 'panel.json');
       writeAtomic(panelPath, JSON.stringify(panelDoc, null, 2) + '\n', 0o600);
       process.stdout.write(`panel: dry-run ${finalSeats.length} seats -> ${panelPath}\n`);
@@ -1092,6 +1138,7 @@ if (!land()) fs.watchFile(outPath, { interval: 100 }, () => { land(); });
       seats: finalSeats,
       complete,
     };
+    attachTrioReceipt(panelDoc);
     const panelPath = path.join(outDir, 'panel.json');
     writeAtomic(panelPath, JSON.stringify(panelDoc, null, 2) + '\n', 0o600);
 

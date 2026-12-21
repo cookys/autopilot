@@ -1356,7 +1356,7 @@ test('claude chair + fable seat dry-run prints in-session route and does not cal
       '--dry-run',
     ], { CLAUDECODE: '1' });
     assert.equal(res.status, 0, res.stderr);
-    assert.match(res.stdout, /route=in-session-agent model=\S+ prompt=\S+ out=\S+/);
+    assert.match(res.stdout, /route=in-session-agent model=\S+ effort=unset agent_model=fable exact=unverified prompt=\S+ out=\S+/);
     assert.equal(readCalls(sb.logDir).length, 0);
   } finally {
     sb.cleanup();
@@ -1410,7 +1410,7 @@ test('claude chair waits for the in-session out file and skips the author runner
     const outPath = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`no route line stdout=${stdout} stderr=${stderr}`)), 8000);
       const check = () => {
-        const m = /route=in-session-agent model=\S+ prompt=\S+ out=(\S+)/.exec(stdout);
+        const m = /route=in-session-agent model=\S+ effort=\S+ agent_model=\S+ exact=unverified prompt=\S+ out=(\S+)/.exec(stdout);
         if (m) {
           clearTimeout(timer);
           resolve(m[1]);
@@ -1461,7 +1461,7 @@ function spawnClaudeChairPanel(sb, promptFile, outDir, timeoutSpec) {
   const route = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`no route line stdout=${stdout} stderr=${stderr}`)), 8000);
     const check = () => {
-      const m = /route=in-session-agent model=\S+ prompt=(\S+) out=(\S+)/.exec(stdout);
+      const m = /route=in-session-agent model=\S+ effort=\S+ agent_model=\S+ exact=unverified prompt=(\S+) out=(\S+)/.exec(stdout);
       if (m) {
         clearTimeout(timer);
         resolve({ promptPath: m[1], outPath: m[2] });
@@ -1541,6 +1541,64 @@ test('in-session seat brief keeps Engine: as line 1 and passes the fable Agent g
     await new Promise((resolve) => spawned.child.on('close', resolve));
     assert.equal(hook.status, 0, hook.stderr);
     assert.doesNotMatch(hook.stdout, /"permissionDecision":"deny"/);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('a model inside the trio snapshot is dispatchable; one outside stays unknown', () => {
+  const sb = makeSandbox();
+  try {
+    const snap = path.join(sb.dir, 'trio-snapshot.json');
+    fs.writeFileSync(snap, JSON.stringify({
+      source: 'feed', version: 2, state: 'ok', type: 'general',
+      seats: [
+        { seat: 'fable', runner: 'claude-native', model: 'claude-opus-5-6', effort: 'xhigh' },
+        { seat: 'astra', runner: 'codex', model: 'gpt-9.9-zephyr', effort: 'high' },
+        { seat: 'neon', runner: 'agy', model: 'gemini-4-neon-high' },
+      ],
+    }));
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const known = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'codex:gpt-9.9-zephyr:high',
+      '--out-dir', path.join(sb.dir, 'out-known'),
+      '--author-cmd', sb.authorStub,
+      '--dry-run',
+    ], { AUTOPILOT_TRIO_SNAPSHOT: snap });
+    assert.equal(known.status, 0, known.stderr);
+    const knownPanel = JSON.parse(fs.readFileSync(path.join(sb.dir, 'out-known', 'panel.json'), 'utf8'));
+    assert.equal(knownPanel.seats[0].status, 'dry-run');
+    assert.equal(knownPanel.trio.source, 'feed');
+    assert.equal(knownPanel.trio.version, 2);
+    const unknown = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'codex:gpt-9.9-other',
+      '--out-dir', path.join(sb.dir, 'out-unknown'),
+      '--author-cmd', sb.authorStub,
+      '--dry-run',
+    ], { AUTOPILOT_TRIO_SNAPSHOT: snap });
+    assert.equal(unknown.status, 0, unknown.stderr);
+    const unknownPanel = JSON.parse(fs.readFileSync(path.join(sb.dir, 'out-unknown', 'panel.json'), 'utf8'));
+    assert.equal(unknownPanel.seats[0].status, 'barred');
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('in-session Claude route prints effort, agent alias, and exact=unverified', () => {
+  const sb = makeSandbox();
+  try {
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const res = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'claude-native:claude-opus-5-6:xhigh',
+      '--out-dir', path.join(sb.dir, 'out-opus'),
+      '--author-cmd', sb.authorStub,
+      '--dry-run',
+    ], { CLAUDECODE: '1' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /route=in-session-agent model=claude-opus-5-6 effort=xhigh agent_model=opus exact=unverified /);
   } finally {
     sb.cleanup();
   }

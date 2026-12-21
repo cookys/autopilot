@@ -11,16 +11,23 @@
 //
 // Node >= 20.10, built-ins only.
 
+const fs = require('fs');
 const {
   loadModelPool,
   rolePool,
   roleAllows,
+  composePool,
+  validate,
+  fleetFieldError,
+  validateTrioBlock,
 } = require('./lib/model-pool');
 
 function usage() {
   process.stdout.write('usage: model-pool.js show [--role R]\n');
   process.stdout.write('       model-pool.js consult --role R --model M [--runner U]\n');
   process.stdout.write('       model-pool.js source\n');
+  process.stdout.write('       model-pool.js compose --trio F --version N\n');
+  process.stdout.write('       model-pool.js check --file F\n');
 }
 
 function take(argv, i) {
@@ -61,6 +68,7 @@ function main(argv) {
     return argv.length === 0 ? 2 : 0;
   }
   const cmd = argv[0];
+  if (cmd === 'compose' || cmd === 'check') return composeOrCheck(cmd, argv);
   let role = '';
   let model = '';
   let runner = '';
@@ -110,6 +118,95 @@ function main(argv) {
   }
 
   process.stderr.write(`model-pool: unknown command ${cmd}\n`);
+  return 2;
+}
+
+function composeOrCheck(cmd, argv) {
+  if (cmd === 'compose') {
+    let trioFile = '';
+    let version = '';
+    for (let i = 1; i < argv.length; i += 1) {
+      const a = argv[i];
+      if (a === '--trio' || a === '--version') {
+        const v = take(argv, i);
+        if (v === null) {
+          process.stderr.write(`model-pool: missing ${a} value\n`);
+          return 2;
+        }
+        i += 1;
+        if (a === '--trio') trioFile = v;
+        else version = v;
+      } else {
+        process.stderr.write(`model-pool: unknown arg ${a}\n`);
+        return 2;
+      }
+    }
+    if (!trioFile || version === '' || !/^\d+$/.test(version)) {
+      process.stderr.write('model-pool: compose needs --trio F and --version N\n');
+      return 2;
+    }
+    let trio;
+    try { trio = JSON.parse(fs.readFileSync(trioFile, 'utf8')); } catch (e) {
+      process.stderr.write(`model-pool: unreadable trio (${e.message})\n`);
+      return 1;
+    }
+    const body = trio && trio.trio ? trio.trio : trio;
+    try {
+      const doc = composePool({ trio: body, version: Number(version) });
+      process.stdout.write(`${JSON.stringify(doc, null, 2)}\n`);
+      return 0;
+    } catch (e) {
+      process.stderr.write(`${e.message}\n`);
+      return 1;
+    }
+  }
+
+  if (cmd === 'check') {
+    let file = '';
+    for (let i = 1; i < argv.length; i += 1) {
+      const a = argv[i];
+      if (a === '--file') {
+        const v = take(argv, i);
+        if (v === null) {
+          process.stderr.write('model-pool: missing --file value\n');
+          return 2;
+        }
+        i += 1;
+        file = v;
+      } else {
+        process.stderr.write(`model-pool: unknown arg ${a}\n`);
+        return 2;
+      }
+    }
+    if (!file) {
+      process.stderr.write('model-pool: check needs --file F\n');
+      return 2;
+    }
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
+      process.stderr.write(`model-pool: unreadable file (${e.message})\n`);
+      return 1;
+    }
+    const why = validate(doc);
+    if (why) {
+      process.stderr.write(`model-pool: validate ${why}\n`);
+      return 1;
+    }
+    const fleetWhy = fleetFieldError(doc);
+    if (fleetWhy) {
+      process.stderr.write(`model-pool: fleet ${fleetWhy}\n`);
+      return 1;
+    }
+    if (doc.trio != null) {
+      const block = validateTrioBlock(doc.trio);
+      if (typeof block === 'string') {
+        process.stderr.write(`model-pool: trio ${block}\n`);
+        return 1;
+      }
+    }
+    process.stdout.write('ok\n');
+    return 0;
+  }
   return 2;
 }
 

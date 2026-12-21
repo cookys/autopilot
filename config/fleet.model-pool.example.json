@@ -1,5 +1,9 @@
 {
   "schema": "fleet.model-pool/1",
+  "version": 2,
+  "generated_at": "2026-12-22T08:00:00Z",
+  "roles": {},
+  "engine_rules": [],
   "cloud_operators": {
     "operators": [
       {

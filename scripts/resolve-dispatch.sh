@@ -136,6 +136,11 @@ seat_excluded() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --role) ROLE="$2"; shift 2 ;;
+    --trio-type)
+      if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == --* ]]; then
+        echo "missing --trio-type value" >&2; exit 2
+      fi
+      TRIO_TYPE="$2"; shift 2 ;;
     --tree) TREE_MODE=1; shift ;;
     --data-class)
       if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == --* ]]; then
@@ -179,28 +184,21 @@ fi
 # Trio is a fixed three-seat list. It does not consult reviewer overrides,
 # pool routing, or the single-seat role table.
 if [[ "$ROLE" == "trio" ]]; then
-  ROUTING_TABLE_JS="$SCRIPT_DIR/lib/routing-table.js"
-  TRIO_JSON="$(node "$ROUTING_TABLE_JS" trio)" || exit $?
-  TRIO_LINES="$(node -e '
-const seats = JSON.parse(process.argv[1]);
-if (!Array.isArray(seats) || seats.length !== 3) process.exit(3);
-const out = [];
-for (const s of seats) {
-  const runner = String(s.runner || "");
-  const model = String(s.model || "");
-  if (!/^[A-Za-z0-9._-]+$/.test(runner) || !/^[A-Za-z0-9._-]+$/.test(model)) process.exit(3);
-  out.push(runner + "\t" + model);
-}
-process.stdout.write(out.join("\n") + "\n");
-' "$TRIO_JSON")" || exit 3
-  printf '%s\n' "$TRIO_LINES" | while IFS=$'\t' read -r runner model; do
+  TRIO_TYPE="${TRIO_TYPE:-${AUTOPILOT_TRIO_TYPE:-general}}"
+  TRIO_LINES="$(node "$SCRIPT_DIR/lib/model-pool.js" trio-lines --type "$TRIO_TYPE")" || exit $?
+  printf '%s\n' "$TRIO_LINES" | while IFS=$'\t' read -r runner model effort; do
+    [[ -n "$runner" ]] || continue
     avail=true
     if [[ "$runner" == "codex" || "$runner" == "agy" ]]; then
       if ! command -v "$runner" >/dev/null 2>&1; then
         avail=false
       fi
     fi
-    printf '%s:%s available:%s\n' "$runner" "$model" "$avail"
+    if [[ -n "$effort" ]]; then
+      printf '%s:%s available:%s effort:%s\n' "$runner" "$model" "$avail" "$effort"
+    else
+      printf '%s:%s available:%s\n' "$runner" "$model" "$avail"
+    fi
   done
   exit 0
 fi

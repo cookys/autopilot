@@ -2205,6 +2205,25 @@ test('01MA7Q5280 fix: symlink at default projects/<ownHash> does not redirect th
 // a1-config-prefix: classify a hit only when the resolved path is under a real config
 // prefix (HOME/.claude, other protected homes' .claude, or CLAUDE_CONFIG_DIR when that
 // resolves to one of those). Repo, /fast, /tmp and workspace globs stay allowed.
+// a1-config-prefix: a large repo under HOME is still a workspace, not a home anchor.
+test('a1-config-prefix: large glob in a HOME repo stays allowed', () => {
+  const many = path.join(home, 'repo', 'ws-many');
+  for (let i = 0; i < 300; i++) {
+    fs.mkdirSync(path.join(many, `lane-${i}`), { recursive: true });
+  }
+  allowed(call('Bash', { command: `ls ${many}/*/plan-review*manifest*.json` }));
+});
+
+// a1-config-prefix: a config environment ancestor must not protect workspace files.
+test('a1-config-prefix: config-dir ancestor leaves workspace readable and config protected', () => {
+  const repoFile = path.join(home, 'repo', 'README.md');
+  fs.mkdirSync(path.dirname(repoFile), { recursive: true });
+  fs.writeFileSync(repoFile, 'workspace\n');
+  const extraEnv = { CLAUDE_CONFIG_DIR: path.dirname(home) };
+  allowed(call('Read', { file_path: repoFile }, extraEnv));
+  denied(call('Read', { file_path: path.join(home, '.claude', 'settings.json') }, extraEnv));
+});
+
 test('a1-config-prefix: workspace paths including repo, /fast, /tmp and the plan-review glob stay allowed', () => {
   const repoFile = path.join(cwd, 'hooks', 'claude-home-read-guard.js');
   fs.mkdirSync(path.dirname(repoFile), { recursive: true });

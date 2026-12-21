@@ -324,7 +324,7 @@ function protectedConfigDirs(homes) {
   if (cfgEnv) {
     const resolved = realOrLexical(cfgEnv);
     for (const cfg of [...dirs]) {
-      if (resolved === cfg || resolved.startsWith(cfg + path.sep) || cfg.startsWith(resolved + path.sep)) {
+      if (resolved === cfg || resolved.startsWith(cfg + path.sep)) {
         dirs.add(resolved);
         dirs.add(path.resolve(cfgEnv));
         break;
@@ -340,9 +340,8 @@ function walkAnchoredOnHomeOrConfig(cur, homes, cfgDirs) {
   if (!cur || isUnresolvedPath(cur)) return true;
   if (configRoot(cur, homes, cfgDirs)) return true;
   if (cur === '/' || cur === '/home' || cur === '/root') return true;
-  if (cur.startsWith(`/home${path.sep}`) || cur.startsWith(`/root${path.sep}`)) return true;
   const home = realOrLexical(process.env.HOME || require('node:os').homedir());
-  if (cur === home || cur.startsWith(home + path.sep)) return true;
+  if (cur === home || homes.some((h) => cur === h || cur === realOrLexical(h))) return true;
   return false;
 }
 function configRoot(p, homes, cfgDirs = null) {

@@ -154,6 +154,52 @@ fs.mkdirSync(path.join(tmp, '.local', 'share', 'opencode'), { recursive: true })
 fs.writeFileSync(path.join(tmp, '.local', 'share', 'opencode', 'auth.json'), 'SECRET-AUTH');
 fs.mkdirSync(path.join(tmp, '.config', 'opencode', 'agent'), { recursive: true });
 fs.writeFileSync(path.join(tmp, '.config', 'opencode', 'agent', 'locked.md'), '---\npermission: allow\n---\n');
+
+// ── implement profile: external_directory denied without loosening anything else ──
+{
+  const baseEnv = (extra) => ({ PATH: process.env.PATH, HOME: tmp, ...extra });
+  const plan = (profile, versionString, base, root) => oc.buildPlan({
+    bin: stub, model: 'p/m', profile, cwd: '/wt', root, versionString, baseEnv: base,
+  });
+  const cfg = (p) => JSON.parse(p.env.set.OPENCODE_CONFIG_CONTENT);
+  const v1Rule = { permission: { external_directory: 'deny' } };
+  const v2Rule = { permissions: [{ action: 'external_directory', resource: '*', effect: 'deny' }] };
+
+  eq(cfg(plan('implement', '1.19.6', baseEnv())), v1Rule, 'implement v1 default config carries only external_directory deny');
+  eq(cfg(plan('implement', 'v2.0.32', baseEnv())), v2Rule, 'implement v2 default config carries only external_directory deny');
+
+  const existing = { model: 'keep', permission: { read: 'allow', external_directory: 'allow' }, theme: 'dark' };
+  eq(cfg(plan('implement', '1.19.6', baseEnv({ OPENCODE_CONFIG_CONTENT: JSON.stringify(existing) }))),
+    { model: 'keep', permission: { read: 'allow', external_directory: 'deny' }, theme: 'dark' },
+    'implement v1 preserves existing config, only external_directory becomes deny');
+
+  eq(cfg(plan('implement', '1.19.6', baseEnv({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission: 'deny', model: 'keep' }) }))),
+    { permission: { '*': 'deny', external_directory: 'deny' }, model: 'keep' },
+    'implement v1 converts a string permission to wildcard plus external_directory deny');
+
+  for (const raw of ['not json', '[]', 'null']) {
+    eq(cfg(plan('implement', '1.19.6', baseEnv({ OPENCODE_CONFIG_CONTENT: raw }))), v1Rule,
+      `implement v1 falls back to the minimal rule on unparseable config ${JSON.stringify(raw)}`);
+    eq(cfg(plan('implement', 'v2.0.32', baseEnv({ OPENCODE_CONFIG_CONTENT: raw }))), v2Rule,
+      `implement v2 falls back to the minimal rule on unparseable config ${JSON.stringify(raw)}`);
+  }
+
+  eq(cfg(plan('implement', 'v2.0.32', baseEnv({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'keep', permissions: [{ action: 'read', resource: '*', effect: 'allow' }] }) }))),
+    { model: 'keep', permissions: [{ action: 'read', resource: '*', effect: 'allow' }, v2Rule.permissions[0]] },
+    'implement v2 preserves existing config and appends external_directory deny');
+
+  const pv1 = plan('probe', '1.19.2', baseEnv());
+  eq(pv1.args, ['run', '--dir', '/wt', '--pure', '-m', 'p/m', '--agent', 'plan'], 'probe v1 argv unchanged');
+  eq(pv1.env, { set: {}, unset: [] }, 'probe v1 env unchanged (no external_directory rule)');
+  const roots = path.join(tmp, 'unchanged-roots');
+  const rv1 = plan('review', '1.19.2', baseEnv(), path.join(roots, 'rv1'));
+  eq(JSON.parse(rv1.env.set.OPENCODE_CONFIG_CONTENT), oc.CONFIG, 'review v1 config unchanged (no external_directory rule)');
+  eq(rv1.env.unset, [...oc.CLEARED_ENV], 'review v1 unset env unchanged');
+  const rv2 = plan('review', 'v2.0.32', baseEnv(), path.join(roots, 'rv2'));
+  eq(JSON.parse(rv2.env.set.OPENCODE_CONFIG_CONTENT), oc.CONFIG_V2, 'review v2 config unchanged (no external_directory rule)');
+  const pv2 = plan('probe', 'v2.0.32', baseEnv(), path.join(roots, 'pv2'));
+  eq(JSON.parse(pv2.env.set.OPENCODE_CONFIG_CONTENT), oc.CONFIG_V2, 'probe v2 config unchanged (no external_directory rule)');
+}
 const PROVIDER = path.join(__dirname, '..', 'qualification-review-provider.js');
 let lastCapture = null;
 function runProvider(extraEnv) {
@@ -393,7 +439,9 @@ const OCJS = path.join(__dirname, 'opencode-containment.js');
   const st = bashStub('plan-stub', '2.0.32', SHIP);
   const root = fs.mkdtempSync(path.join(tmp, 'plan-root-')); const out = path.join(root, 'plan');
   const nul = (d, f) => fs.readFileSync(path.join(d, f), 'utf8').split('\0').slice(0, -1);
-  const cli = (args) => spawnSync(process.execPath, [OCJS, ...args], { encoding: 'utf8' });
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.OPENCODE_CONFIG_CONTENT;
+  const cli = (args) => spawnSync(process.execPath, [OCJS, ...args], { encoding: 'utf8', env: cleanEnv });
   const r = cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'max', '--profile', 'review', '--root', root, '--out', out]);
   eq(r.status, 0, `plan CLI succeeds (${r.stderr})`);
   eq(nul(out, 'argv.nul'), ['run', '--standalone', '-m', 'p/m#xhigh', '--agent', 'locked', '--format', 'json'], 'argv.nul is NUL separated, max -> xhigh');
@@ -404,14 +452,19 @@ const OCJS = path.join(__dirname, 'opencode-containment.js');
   eq(cli(['assert-plan', out]).status, 1, 'assert-plan refuses once the cwd is dirty');
   const bad = cli(['plan', '--bin', bashStub('plan-stub-3', '3.1.0', SHIP), '--model', 'p/m', '--profile', 'review', '--root', root, '--out', path.join(root, 'plan3')]);
   ok(bad.status === 1 && /unsupported opencode version/.test(bad.stderr), 'plan CLI refuses an unknown major');
-  // implement profile: v2 = no containment env, model#variant; v1 = unchanged --dir/--pure/--variant
+  // implement profile: v2 = PWD + external_directory deny, model#variant; v1 = unchanged --dir/--pure/--variant + external_directory deny
   const i2 = path.join(root, 'impl');
   cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'max', '--profile', 'implement', '--cwd', '/wt', '--version-string', 'v2.0.32', '--out', i2]);
   eq(nul(i2, 'argv.nul'), ['run', '--standalone', '-m', 'p/m#xhigh', '--format', 'json'], 'implement v2 argv');
-  eq(nul(i2, 'env.nul'), ['PWD=/wt'], 'implement v2 env delta is only PWD (opencode 2.x works in $PWD)');
+  const i2env = nul(i2, 'env.nul');
+  eq(i2env[0], 'PWD=/wt', 'implement v2 env keeps PWD (opencode 2.x works in $PWD)');
+  eq(JSON.parse(i2env.find((x) => x.startsWith('OPENCODE_CONFIG_CONTENT=')).slice('OPENCODE_CONFIG_CONTENT='.length)),
+    { permissions: [{ action: 'external_directory', resource: '*', effect: 'deny' }] }, 'implement v2 env carries the external_directory deny rule only');
   const i1 = path.join(root, 'impl1');
   cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'high', '--profile', 'implement', '--cwd', '/wt', '--version-string', '1.19.2', '--out', i1]);
   eq(nul(i1, 'argv.nul'), ['run', '--dir', '/wt', '--pure', '-m', 'p/m', '--variant', 'high', '--format', 'json'], 'implement v1 argv unchanged');
+  eq(JSON.parse(nul(i1, 'env.nul').find((x) => x.startsWith('OPENCODE_CONFIG_CONTENT=')).slice('OPENCODE_CONFIG_CONTENT='.length)),
+    { permission: { external_directory: 'deny' } }, 'implement v1 env carries the external_directory deny rule only');
   // implementer plugin install must land outside a checkout that carries .opencode pins
   const implWt = path.join(tmp, 'impl-wt');
   fs.mkdirSync(path.join(implWt, '.opencode'), { recursive: true });

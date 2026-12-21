@@ -360,6 +360,43 @@ function applyEnv(base, { set = {}, unset = [] } = {}) {
   return env;
 }
 
+const IMPLEMENT_CONFIG_V1 = Object.freeze({ permission: { external_directory: 'deny' } });
+const IMPLEMENT_CONFIG_V2 = Object.freeze({
+  permissions: [{ action: 'external_directory', resource: '*', effect: 'deny' }],
+});
+
+function parseJsonObject(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return parsed;
+}
+
+function implementConfigV1(base) {
+  const parsed = parseJsonObject(base && base.OPENCODE_CONFIG_CONTENT);
+  if (!parsed) return JSON.stringify(IMPLEMENT_CONFIG_V1);
+  const config = { ...parsed };
+  const permission = parsed.permission;
+  if (typeof permission === 'string') {
+    config.permission = { '*': permission, external_directory: 'deny' };
+  } else if (permission && typeof permission === 'object' && !Array.isArray(permission)) {
+    config.permission = { ...permission, external_directory: 'deny' };
+  } else {
+    config.permission = { external_directory: 'deny' };
+  }
+  return JSON.stringify(config);
+}
+
+function implementConfigV2(base) {
+  const parsed = parseJsonObject(base && base.OPENCODE_CONFIG_CONTENT);
+  if (!parsed) return JSON.stringify(IMPLEMENT_CONFIG_V2);
+  const config = { ...parsed };
+  const rule = { action: 'external_directory', resource: '*', effect: 'deny' };
+  config.permissions = Array.isArray(parsed.permissions) ? [...parsed.permissions, rule] : [rule];
+  return JSON.stringify(config);
+}
+
 // The one place that decides argv / env / cwd for an opencode call.
 //   profile review    contained deny-all seat (empty cwd, clean home)         -> root required
 //   profile probe     reachability probe; v1 = `--agent plan` as before; v2 = the contained seat
@@ -376,7 +413,13 @@ function buildPlan({ bin, model, effort, profile, root, cwd, baseEnv, versionStr
     if (profile === 'implement') {
       if (!cwd) throw new Error('implement profile needs a cwd');
       plan.args = ['run', '--dir', cwd, '--pure', '-m', model, ...(variant ? ['--variant', variant] : []), '--format', 'json'];
-      plan.env = { set: isolateImplementPluginInstall(cwd, root, base), unset: [] };
+      plan.env = {
+        set: {
+          ...isolateImplementPluginInstall(cwd, root, base),
+          OPENCODE_CONFIG_CONTENT: implementConfigV1(base),
+        },
+        unset: [],
+      };
     } else if (profile === 'probe') {
       if (!cwd) throw new Error('probe profile needs a cwd');
       plan.args = ['run', '--dir', cwd, '--pure', '-m', model, '--agent', 'plan'];
@@ -396,7 +439,7 @@ function buildPlan({ bin, model, effort, profile, root, cwd, baseEnv, versionStr
   if (profile === 'implement') {
     if (!cwd) throw new Error('implement profile needs a cwd');
     plan.args = ['run', '--standalone', '-m', variant ? `${model}#${variant}` : model, '--format', 'json'];
-    plan.env = { set: { PWD: cwd, ...isolateImplementPluginInstall(cwd, root, base) }, unset: [] };   // v2 resolves its project dir from $PWD, not getcwd() (spike 2026-10-18)
+    plan.env = { set: { PWD: cwd, ...isolateImplementPluginInstall(cwd, root, base), OPENCODE_CONFIG_CONTENT: implementConfigV2(base) }, unset: [] };   // v2 resolves its project dir from $PWD, not getcwd() (spike 2026-10-18)
     return plan;
   }
   if (!root) throw new Error(`${profile} profile needs a root`);

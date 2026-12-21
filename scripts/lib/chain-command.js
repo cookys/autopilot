@@ -98,12 +98,18 @@ function parseChainCommand(cmd) {
 // hooks/dirty-protected-paths.js (01M9V94HT5PSXH5PH9X1P428SF): it execs the .js with the
 // original stdin on every path it cannot prove silent, so the line unwraps to the same
 // node command and still counts as the hook.
+// `q=...fleet-hookq...; "$q" <name> [args]` (hookcut A3) runs the fleet client DIRECTLY — no sh wrapper in
+// the registration. The client asks the guard daemon and falls back to hooks/<name>.js itself, so the
+// registration still hosts exactly <name>: it unwraps to the same node command (a chain argv keeps its
+// members and still parses as the chain).
 function unwrapHookCommand(cmd) {
   if (typeof cmd !== 'string') return '';
   const pf = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/stop-aggregator-prefilter\.sh"|(?:[^\s"]*\/)?hooks\/stop-aggregator-prefilter\.sh)([\s\S]*)$/);
   if (pf) return `${pf[1]}node ${pf[2].replace('hooks/stop-aggregator-prefilter.sh', 'hooks/stop-aggregator.js')}${pf[3]}`;
   const dt = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/dirty-protected-paths\.sh"|(?:[^\s"]*\/)?hooks\/dirty-protected-paths\.sh)([\s\S]*)$/);
   if (dt) return `${dt[1]}node ${dt[2].replace('hooks/dirty-protected-paths.sh', 'hooks/dirty-protected-paths.js')}${dt[3]}`;
+  const hq = cmd.match(/^(\s*)q=(\S+)\s*;\s*"\$q"\s+([A-Za-z0-9_-]+)(?=\s|$)([\s\S]*)$/);
+  if (hq && /fleet-hookq/.test(hq[2])) return `${hq[1]}node \${CLAUDE_PLUGIN_ROOT}/hooks/${hq[3]}.js${hq[4]}`;
   const match = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/fleet-hook-run\.sh"|(?:[^\s"]*\/)?hooks\/fleet-hook-run\.sh)\s+([A-Za-z0-9_-]+)(?=\s|$)([\s\S]*)$/);
   if (!match) return cmd;
   const script = match[2].replace('hooks/fleet-hook-run.sh', `hooks/${match[3]}.js`);

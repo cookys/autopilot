@@ -3517,7 +3517,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "Exactly 0 skips fleet-hookq and uses the fleet-hook run path; anything else routes through fleet-hookq when its binary exists."
+      "note": "Read inside the fleet client itself: exactly 0 skips the guard daemon AND the fleet-hook run path and goes straight to node. hooks.json registrations run fleet-hookq directly (hookcut A3), so the switch lives in the client, not in the sh wrapper; the wrapper still reads it for its own fallback stages."
     },
     {
       "name": "AUTOPILOT_NATIVE_ENFORCE",

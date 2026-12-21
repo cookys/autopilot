@@ -166,7 +166,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --pre opt-in-multiplexer lease-progress-emit pm-intake-c bash-workdir-prefix pm-terminal-call-guard class-close-guard patrol-retire-guard decision-gate-guard decision-recall-guard cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard lease-reclaim-guard"
+            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; \"$q\" post-tool-chain --pre opt-in-multiplexer lease-progress-emit pm-intake-c bash-workdir-prefix pm-terminal-call-guard class-close-guard patrol-retire-guard decision-gate-guard decision-recall-guard cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard lease-reclaim-guard"
           }
         ]
       },
@@ -175,7 +175,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
+            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; \"$q\" no-op-rerun-guard",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -195,7 +195,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh bash-test-timeout-guard",
+            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; \"$q\" bash-test-timeout-guard",
             "timeout": 5,
             "onFailure": "continue"
           },
@@ -259,7 +259,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh fleet-send-work-order-guard",
+            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; \"$q\" fleet-send-work-order-guard",
             "timeout": 5,
             "onFailure": "continue"
           },
@@ -289,7 +289,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap"
+            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; \"$q\" post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap"
           },
           {
             "type": "command",
@@ -302,7 +302,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
+            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; \"$q\" no-op-rerun-guard",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -469,7 +469,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
+            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; \"$q\" no-op-rerun-guard",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -498,7 +498,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh pm-resume-stop",
+            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; \"$q\" pm-resume-stop",
             "timeout": 2,
             "onFailure": "continue"
           }

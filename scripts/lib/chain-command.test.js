@@ -81,6 +81,26 @@ test('unwraps fleet hook commands', () => {
   assert.equal(unwrapHookCommand(null), '');
 });
 
+test('hookcut A3: unwraps the direct fleet-hookq registrations to their node fallback', () => {
+  // the exact registered shapes from hooks/hooks.json
+  assert.equal(
+    unwrapHookCommand('q="${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}"; "$q" post-tool-chain --pre opt-in-multiplexer lease-progress-emit'),
+    'node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js --pre opt-in-multiplexer lease-progress-emit',
+  );
+  assert.equal(
+    unwrapHookCommand('q="${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}"; "$q" bash-test-timeout-guard'),
+    'node ${CLAUDE_PLUGIN_ROOT}/hooks/bash-test-timeout-guard.js',
+  );
+  assert.equal(
+    unwrapHookCommand('q="${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}"; "$q" no-op-rerun-guard'),
+    'node ${CLAUDE_PLUGIN_ROOT}/hooks/no-op-rerun-guard.js',
+  );
+  // negative controls: a different binary is not the fleet client, and a malformed shape is left alone
+  assert.equal(unwrapHookCommand('q="/x/other-bin"; "$q" guard extra'), 'q="/x/other-bin"; "$q" guard extra');
+  assert.equal(unwrapHookCommand('q="${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}"; "$q" invalid.name'), 'q="${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}"; "$q" invalid.name');
+  assert.equal(unwrapHookCommand('echo q="$HOME/x"; "$q" guard'), 'echo q="$HOME/x"; "$q" guard');
+});
+
 test('unwraps the pure-sh prefilters in front of their .js hooks', () => {
   assert.equal(unwrapHookCommand('sh ${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.sh'), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.js');
   assert.equal(unwrapHookCommand('sh "/opt/plugin/hooks/dirty-protected-paths.sh"'), 'node "/opt/plugin/hooks/dirty-protected-paths.js"');

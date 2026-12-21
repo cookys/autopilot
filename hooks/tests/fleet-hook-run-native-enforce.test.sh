@@ -76,6 +76,18 @@ st=$(FLEET_HOOK_BIN="$TEST_TMP/none" sh "$REPO_ROOT/scripts/hook-native-status.s
 printf '%s' "$st" | grep -q '^route=node$' && printf '%s' "$st" | grep -q '^decision_gate_guard_mode=shadow$' \
   && printf '%s' "$st" | grep -q '^class_close_guard_mode=shadow$' \
   && ok "status: binary absent unset -> shadow" || no "status absent: [$st]"
+# hookcut A3: per-hook daemon routing read back from the real registration.
+st=$(sh "$REPO_ROOT/scripts/hook-native-status.sh")
+printf '%s' "$st" | grep -q '^hook_daemon_routing=no-op-rerun-guard=PostToolUse,PreToolUse,Stop$' \
+  && printf '%s' "$st" | grep -q '^hook_daemon_routing=post-tool-chain=PostToolUse,PreToolUse$' \
+  && ok "status: daemon routing per hook" || no "status routing: [$st]"
+# negative control: a manifest with no direct fleet-hookq registrations reports none.
+ncroot="$TEST_TMP/nc-repo"; mkdir -p "$ncroot/hooks" "$ncroot/scripts"
+printf '{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"node ${CLAUDE_PLUGIN_ROOT}/hooks/other.js"}]}]}}' > "$ncroot/hooks/hooks.json"
+cp "$REPO_ROOT/scripts/hook-native-status.sh" "$ncroot/scripts/"
+st=$(sh "$ncroot/scripts/hook-native-status.sh")
+printf '%s' "$st" | grep -q '^hook_daemon_routing=none$' \
+  && ok "status: no direct registrations -> routing none" || no "status routing none: [$st]"
 
 [ "$fail" -eq 0 ] || fail "native-enforce: $fail failed"
 finalize_test

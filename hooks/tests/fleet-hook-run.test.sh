@@ -283,7 +283,7 @@ fi
 
 guards+=(no-op-rerun-guard)
 for hook in "${guards[@]}"; do
-  if grep -qF "\"command\": \"sh \${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh $hook\"" "$REPO_ROOT/hooks/hooks.json" &&
+  if grep -qF "\"command\": \"q=\\\"\${FLEET_HOOKQ_BIN:-\$HOME/.local/share/fleet/current/bin/fleet-hookq}\\\"; \\\"\$q\\\" $hook\"" "$REPO_ROOT/hooks/hooks.json" &&
      [ -f "$REPO_ROOT/hooks/$hook.js" ]; then
     ok "$hook registration and script"
   else
@@ -291,10 +291,18 @@ for hook in "${guards[@]}"; do
   fi
 done
 
-FLEET_HOOK_BIN="$TEST_TMP/no-such-bin" sh -c 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh" bash-test-timeout-guard' \
-  <"$TEST_TMP/payload" >"$TEST_TMP/shell.out" 2>"$TEST_TMP/shell.err"
-status=$?
-if [ "$status" -eq 2 ]; then ok "hooks.json shell command blocks"; else no "hooks.json shell command blocks"; fi
+# hookcut A3: the registered command runs fleet-hookq directly (no sh wrapper). Run the exact text out of
+# hooks.json through sh -c with a stub client that blocks (exit 2): the registration must block.
+registered_cmd=$(node -e 'const h=require(process.argv[1]);const g=h.hooks.PreToolUse.find(x=>x.matcher==="Bash");const c=g.hooks.map(x=>x.command).find(c=>c.includes("fleet-hookq"));process.stdout.write(c)' "$REPO_ROOT/hooks/hooks.json")
+[ -n "$registered_cmd" ] || { no "hooks.json direct fleet-hookq command found"; registered_cmd=''; }
+printf '#!/bin/sh\ncat >/dev/null\nprintf "fleet-hook-ok v1 %%s block\\n" "$1" >&2\nexit 2\n' >"$TEST_TMP/direct-hookq"
+chmod +x "$TEST_TMP/direct-hookq"
+if [ -n "$registered_cmd" ]; then
+  FLEET_HOOKQ_BIN="$TEST_TMP/direct-hookq" sh -c "$registered_cmd" \
+    <"$TEST_TMP/payload" >"$TEST_TMP/direct.out" 2>"$TEST_TMP/direct.err"
+  status=$?
+  if [ "$status" -eq 2 ]; then ok "hooks.json direct fleet-hookq command blocks"; else no "hooks.json direct fleet-hookq command blocks (status=$status)"; fi
+fi
 
 # --- hookq route: stub fleet-hookq present -> called once, marker stripped, exit passed through, node never run ---
 cat >"$TEST_TMP/hookq-stub" <<'EOF'
@@ -413,13 +421,18 @@ function visit(value) {
   }
 }
 visit(manifest);
+// hookcut A3: every wired hook now registers through the fleet client DIRECTLY (no sh wrapper layer).
+// The wrapped form stays supported by unwrapHookCommand (the wrapper file still exists as the fallback
+// consumer), but hooks.json no longer carries it.
+const directPrefix = 'q="${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}"; "$q" ';
 for (const name of [
   'bash-test-timeout-guard',
 ]) {
-  const command = 'sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ' + name;
+  const command = directPrefix + name;
   assert.ok(commands.includes(command), `missing ${name}`);
   assert.equal(unwrapHookCommand(command), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/' + name + '.js');
 }
+assert.equal(commands.filter((c) => c.includes('fleet-hook-run.sh')).length, 0, 'no wrapped registration left in hooks.json');
 assert.equal(
   unwrapHookCommand('sh "x/hooks/fleet-hook-run.sh" foo extra'),
   'node "x/hooks/foo.js" extra'
@@ -432,12 +445,22 @@ assert.equal(
   unwrapHookCommand('echo sh x/hooks/fleet-hook-run.sh foo'),
   'echo sh x/hooks/fleet-hook-run.sh foo'
 );
+// the direct client command unwraps to its node twin (hookcut A3)
+assert.equal(
+  unwrapHookCommand(directPrefix + 'guard extra'),
+  'node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.js extra'
+);
+// negative control: a q= command that is NOT fleet-hookq does not unwrap (the client name is what proves it)
+assert.equal(
+  unwrapHookCommand('q="/x/other-bin"; "$q" guard extra'),
+  'q="/x/other-bin"; "$q" guard extra'
+);
 assert.equal(unwrapHookCommand(null), '');
 EOF
 then
-  ok "inventory unwraps all four commands"
+  ok "inventory unwraps direct and legacy wrapped commands"
 else
-  no "inventory unwraps all four commands"
+  no "inventory unwraps direct and legacy wrapped commands"
 fi
 
 # F5 (r8 loop g1): hookq and fleet-hook that ignore TERM must not add up past the 5 s hook limit before the node fallback starts.

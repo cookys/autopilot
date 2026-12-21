@@ -14,7 +14,10 @@ function inventory() {
   const members = new Map();
   for (const [event, groups] of Object.entries(manifest.hooks)) {
     for (const { hooks } of groups) for (const { command } of hooks) {
-      const [, stem, tail] = unwrapHookCommand(command).match(/\/hooks\/([\w-]+)\.(?:js|sh)(.*)$/);
+      const unwrapped = unwrapHookCommand(command);
+      const m = unwrapped.match(/\/hooks\/([\w-]+)\.(?:js|sh)(.*)$/);
+      if (!m) continue; // a command hosting no hooks/ script (hookcut A3 bare client paths unwrap to node hooks/<name>.js; anything else is not an inventory row)
+      const [, stem, tail] = m;
       const args = tail.trim().split(/\s+/).filter(Boolean);
       let dispatcher = '直接';
       let names = [stem];

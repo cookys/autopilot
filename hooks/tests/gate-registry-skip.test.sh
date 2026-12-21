@@ -201,6 +201,15 @@ for (const row of rows) {
 }
 for (const groups of Object.values(require(dir + '/hooks.json').hooks)) {
   for (const {hooks} of groups) for (const {command} of hooks) {
+    // hookcut A3: direct fleet-client registrations name the stem right after `"$q" `.
+    const direct = command.match(/^q="\$\{FLEET_HOOKQ_BIN:-[^"]*\/fleet-hookq\}"; "\$q" ([A-Za-z0-9_-]+)(?:\s+([\s\S]*))?$/);
+    if (direct) {
+      const [, stem, tail = ''] = direct;
+      assert(names.has(stem), stem);
+      if (['post-tool-chain','stop-aggregator'].includes(stem))
+        for (const member of tail.split(' ').filter(w => w && !w.startsWith('--'))) assert(names.has(member), member);
+      continue;
+    }
     const words = command.split('/hooks/').pop().split(' ');
     if (words[0] === 'fleet-hook-run.sh') words.shift();
     const stem = words.shift().replace(/\.js$/, '');

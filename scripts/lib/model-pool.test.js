@@ -65,7 +65,7 @@ test('no feed and no cache: builtin, private lane still refuses kimi', () => {
   const env = envFor(box);
   const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(r.status, 3);
-  assert.match(r.stderr, /model-pool: source=builtin/);
+  assert.doesNotMatch(r.stderr, /model-pool: source=/);
   assert.equal(fs.existsSync(path.join(box.auto, 'model-pool.cache.json')), false);
 });
 
@@ -75,7 +75,7 @@ test('feed example payload: opencode+kimi private code allowed; four refusals ho
   const env = envFor(box);
   const allow = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(allow.status, 0, allow.stderr);
-  assert.match(allow.stderr, /model-pool: source=feed/);
+  assert.doesNotMatch(allow.stderr, /model-pool: source=/);
   const cache = path.join(box.auto, 'model-pool.cache.json');
   assert.equal(fs.existsSync(cache), true);
   JSON.parse(fs.readFileSync(cache, 'utf8'));
@@ -94,13 +94,15 @@ test('bad feed format uses cache; without cache falls back to builtin', () => {
   const env = envFor(box);
   const withCache = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(withCache.status, 0, withCache.stderr);
-  assert.match(withCache.stderr, /model-pool: source=cache/);
+  assert.match(withCache.stderr, /model-pool: warn/);
+  assert.doesNotMatch(withCache.stderr, /model-pool: source=/);
 
   const box2 = sandbox();
   writeStub(box2.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"payload\\":\\"not-json\\"}]}"');
   const noCache = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], envFor(box2));
   assert.equal(noCache.status, 3);
-  assert.match(noCache.stderr, /model-pool: source=builtin/);
+  assert.match(noCache.stderr, /model-pool: warn/);
+  assert.doesNotMatch(noCache.stderr, /model-pool: source=/);
 });
 
 test('feed that opens transcript for moonshot is still refused', () => {
@@ -141,6 +143,7 @@ test('model-pool show prints the role pool table', () => {
   const env = envFor(box);
   const r = spawnSync(process.execPath, [SHOW_JS, 'show', '--role', 'implementer'], { env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^source /m);
   assert.match(r.stdout, /role implementer/);
   assert.match(r.stdout, /qwen4-a3b/);
   assert.match(r.stdout, /hint/);
@@ -152,7 +155,8 @@ test('timeout on fleet counts as unread', () => {
   const env = envFor(box, { AUTOPILOT_MODEL_POOL_FEED_TIMEOUT_MS: '200' });
   const r = check(['--lane', '308', '--engine', 'codex'], env);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /model-pool: source=builtin/);
+  assert.doesNotMatch(r.stderr, /model-pool: source=/);
+  assert.doesNotMatch(r.stderr, /model-pool: warn/);
 });
 
 function tamperedCacheFallsBack(mutate, label) {
@@ -164,7 +168,8 @@ function tamperedCacheFallsBack(mutate, label) {
   const env = envFor(box);
   const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env);
   assert.equal(r.status, 3, `${label}: cursor+kimi private lane still refused`);
-  assert.match(r.stderr, /model-pool: source=builtin/, `${label}: tampered cache rejected as a whole`);
+  assert.match(r.stderr, /model-pool: warn/, `${label}: tampered cache rejected as a whole`);
+  assert.doesNotMatch(r.stderr, /model-pool: source=/);
 }
 
 function cnRestrictedHolds(env, label) {
@@ -192,7 +197,8 @@ test('tampered feed: unrestricted moonshot row before restricted moonshot is rej
   const env = envFor(box);
   const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env);
   assert.equal(r.status, 3, r.stderr);
-  assert.match(r.stderr, /model-pool: source=builtin/, 'tampered feed rejected as a whole');
+  assert.match(r.stderr, /model-pool: warn/, 'tampered feed rejected as a whole');
+  assert.doesNotMatch(r.stderr, /model-pool: source=/);
   cnRestrictedHolds(env, 'duplicate moonshot');
 });
 
@@ -215,7 +221,8 @@ test('tampered feed: moonshot endpoints moved onto an unrestricted operator is r
   const env = envFor(box);
   const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env);
   assert.equal(r.status, 3, r.stderr);
-  assert.match(r.stderr, /model-pool: source=builtin/, 'tampered feed rejected as a whole');
+  assert.match(r.stderr, /model-pool: warn/, 'tampered feed rejected as a whole');
+  assert.doesNotMatch(r.stderr, /model-pool: source=/);
   cnRestrictedHolds(env, 'moved moonshot endpoints');
 });
 
@@ -259,6 +266,66 @@ test('private lane still refuses credentials and transcript', () => {
   assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'credentials'], env).status, 3, 'credentials refused');
   assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'transcript'], env).status, 3, 'transcript refused');
   assert.equal(check(['--lane', '308', '--engine', 'codex', '--data-class', 'credentials'], env).status, 3, 'codex credentials refused');
+});
+
+function combinedOutput(r) {
+  return `${r.stdout || ''}${r.stderr || ''}`;
+}
+
+function countMatches(text, re) {
+  return (String(text).match(re) || []).length;
+}
+
+test('default cn-gate check output starts with the barred reason', () => {
+  const box = sandbox();
+  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  const env = envFor(box);
+  const r = spawnSync(process.execPath, [
+    CN_GATE_JS, 'check',
+    '--runner', 'cc-shim',
+    '--model', 'GLM-5.3',
+    '--endpoint', 'https://api.bigmodel.cn/anthropic',
+    '--cwd', box.home,
+  ], { env, encoding: 'utf8' });
+  assert.equal(r.status, 2, r.stderr);
+  const out = combinedOutput(r);
+  const first = out.split('\n')[0];
+  assert.match(first, /cn_model_dispatch_barred/);
+  assert.match(out.slice(0, 120), /restricted_operator_/);
+  assert.doesNotMatch(out, /model-pool: source=/);
+});
+
+test('TRACE=1 prints the source line once per process', () => {
+  const box = sandbox();
+  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  const env = envFor(box, { AUTOPILOT_MODEL_POOL_TRACE: '1' });
+  const r = spawnSync(process.execPath, [
+    CN_GATE_JS, 'check',
+    '--runner', 'cc-shim',
+    '--model', 'GLM-5.3',
+    '--endpoint', 'https://api.bigmodel.cn/anthropic',
+    '--cwd', box.home,
+  ], { env, encoding: 'utf8' });
+  assert.equal(r.status, 2, r.stderr);
+  const out = combinedOutput(r);
+  assert.equal(countMatches(out, /model-pool: source=/g), 1, out);
+});
+
+test('bad feed format warns once per process', () => {
+  const box = sandbox();
+  writeStub(box.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"payload\\":\\"not-json\\"}]}"');
+  const env = envFor(box);
+  const r = spawnSync(process.execPath, [
+    CN_GATE_JS, 'check',
+    '--runner', 'cc-shim',
+    '--model', 'GLM-5.3',
+    '--endpoint', 'https://api.bigmodel.cn/anthropic',
+    '--cwd', box.home,
+  ], { env, encoding: 'utf8' });
+  assert.equal(r.status, 2, r.stderr);
+  const out = combinedOutput(r);
+  assert.equal(countMatches(out, /model-pool: warn/g), 1, out);
+  assert.doesNotMatch(out, /model-pool: source=/);
 });
 
 test('resolve-dispatch with the example feed still resolves reviewer and Claude planner', () => {

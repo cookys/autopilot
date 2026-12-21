@@ -8,8 +8,10 @@
 //   3. feed miss / timeout / bad format → cache
 //   4. cache unusable → builtin (the three repo JSON files + empty exceptions + builtin role pools)
 //
-// A bad document is rejected as a whole (never applied in part). Every load prints one stderr
-// line naming the source: feed | cache | builtin.
+// A bad document is rejected as a whole (never applied in part). The source line
+// (`model-pool: source=feed|cache|builtin`) is silent unless AUTOPILOT_MODEL_POOL_TRACE=1,
+// and then at most once per process. A feed that was read but failed format/validate, or a
+// cache file that exists but is unusable, prints one warn line per process.
 //
 // Node >= 20.10, built-ins only.
 
@@ -102,9 +104,31 @@ const BUILTIN_ROLE_POOLS = Object.freeze({
 });
 
 let memo = null;
+let sourceTracePrinted = false;
+let degradeWarnPrinted = false;
 
 function warn(line) {
   try { process.stderr.write(`${line}\n`); } catch { /* advisory */ }
+}
+
+function traceEnabled(env = process.env) {
+  return String(env.AUTOPILOT_MODEL_POOL_TRACE || '') === '1';
+}
+
+function traceSource(source, env) {
+  if (!traceEnabled(env) || sourceTracePrinted) return;
+  sourceTracePrinted = true;
+  warn(`model-pool: source=${source}`);
+}
+
+function warnDegrade(line) {
+  if (degradeWarnPrinted) return;
+  degradeWarnPrinted = true;
+  warn(line);
+}
+
+function feedWasReadButBad(feed) {
+  return Boolean(feed && !feed.ok && feed.why && feed.why !== 'timeout' && feed.why !== 'unreadable');
 }
 
 function stateDir(env = process.env) {
@@ -307,11 +331,16 @@ function fetchFeed(env = process.env) {
 
 function loadCache(env = process.env) {
   const file = cachePath(env);
+  if (!fs.existsSync(file)) return { ok: false, doc: null, why: 'missing' };
   const doc = readJsonFile(file);
-  if (!doc) return { ok: false, doc: null, why: 'missing_or_unreadable' };
+  if (!doc) return { ok: false, doc: null, why: 'unreadable' };
   const why = validate(doc);
   if (why) return { ok: false, doc: null, why };
   return { ok: true, doc, why: '' };
+}
+
+function cacheBroken(cache) {
+  return Boolean(cache && !cache.ok && cache.why && cache.why !== 'missing');
 }
 
 function memoKey(env) {
@@ -325,7 +354,7 @@ function loadModelPool(opts = {}) {
   const env = opts.env || process.env;
   const key = memoKey(env);
   if (!opts.fresh && memo && memo.key === key) {
-    warn(`model-pool: source=${memo.result.source}`);
+    traceSource(memo.result.source, env);
     return memo.result;
   }
 
@@ -337,21 +366,31 @@ function loadModelPool(opts = {}) {
       warn(`model-pool: cache write failed (${e.code || e.message})`);
     }
     const result = { doc: feed.doc, source: 'feed', cache_path: cachePath(env) };
-    warn(`model-pool: source=feed`);
+    traceSource('feed', env);
     memo = { key, result };
     return result;
   }
 
   const cache = loadCache(env);
   if (cache.ok) {
+    if (feedWasReadButBad(feed)) {
+      warnDegrade(`model-pool: warn feed format invalid (${feed.why}); using cache`);
+    }
     const result = { doc: cache.doc, source: 'cache', cache_path: cachePath(env) };
-    warn(`model-pool: source=cache`);
+    traceSource('cache', env);
     memo = { key, result };
     return result;
   }
 
+  if (feedWasReadButBad(feed) || cacheBroken(cache)) {
+    const bits = [];
+    if (feedWasReadButBad(feed)) bits.push(`feed format invalid (${feed.why})`);
+    if (cacheBroken(cache)) bits.push(`cache unusable (${cache.why})`);
+    warnDegrade(`model-pool: warn ${bits.join('; ')}; falling back to builtin`);
+  }
+
   const result = { doc: builtinDoc(), source: 'builtin', cache_path: cachePath(env) };
-  warn(`model-pool: source=builtin`);
+  traceSource('builtin', env);
   memo = { key, result };
   return result;
 }

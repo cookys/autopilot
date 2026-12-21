@@ -23,6 +23,59 @@ const path = require('path');
 
 const RT_PATH = path.join(__dirname, 'routing-table.json');
 
+// UTC calendar date (YYYY-MM-DD). opts.now is a Date, epoch ms, or ISO string;
+// otherwise AUTOPILOT_NOW (ISO) replaces the clock; otherwise Date.now().
+function utcToday(opts = {}) {
+  const env = opts.env || process.env;
+  let ms = Date.now();
+  if (opts.now != null && opts.now !== '') {
+    const raw = typeof opts.now === 'function' ? opts.now() : opts.now;
+    const parsed = raw instanceof Date ? raw.getTime() : (typeof raw === 'number' ? raw : Date.parse(String(raw)));
+    if (Number.isFinite(parsed)) ms = parsed;
+  } else if (env.AUTOPILOT_NOW) {
+    const parsed = Date.parse(env.AUTOPILOT_NOW);
+    if (Number.isFinite(parsed)) ms = parsed;
+  }
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function implementerEnginesDoc(opts = {}) {
+  const env = opts.env || process.env;
+  const tablePath = (env.AUTOPILOT_ROUTING_TABLE_PATH && env.AUTOPILOT_ROUTING_TABLE_PATH !== '')
+    ? env.AUTOPILOT_ROUTING_TABLE_PATH
+    : RT_PATH;
+  try {
+    const doc = JSON.parse(fs.readFileSync(tablePath, 'utf8'));
+    return doc && doc.implementer_engines && typeof doc.implementer_engines === 'object' && !Array.isArray(doc.implementer_engines)
+      ? doc.implementer_engines
+      : {};
+  } catch (_err) {
+    return {};
+  }
+}
+
+function zdrUntilForKey(key, opts = {}) {
+  const needle = String(key || '').trim().toLowerCase();
+  if (!needle) return '';
+  const engines = implementerEnginesDoc(opts);
+  for (const [name, entry] of Object.entries(engines)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const candidates = [name, entry.key, entry.model, ...(Array.isArray(entry.aliases) ? entry.aliases : [])]
+      .filter((x) => typeof x === 'string' && x.trim())
+      .map((x) => x.trim().toLowerCase());
+    if (!candidates.includes(needle)) continue;
+    return typeof entry.zdr_until === 'string' ? entry.zdr_until.trim() : '';
+  }
+  return '';
+}
+
+// True when the row carries zdr_until and today's UTC date is strictly later.
+function chainKeyZdrExpired(key, opts = {}) {
+  const until = zdrUntilForKey(key, opts);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(until)) return false;
+  return utcToday(opts) > until;
+}
+
 // CP chains: the same list route-fallback.js used before the externalization (the PM
 // ruling order: first choice wins again as soon as its probe is up; no table edit).
 // Kept as data here so this module owns the single read point.
@@ -189,6 +242,8 @@ module.exports = {
   loadFallbackChain,
   seatPlans,
   BUILTIN_CP_CHAINS,
+  utcToday,
+  chainKeyZdrExpired,
 };
 
 if (require.main === module) {

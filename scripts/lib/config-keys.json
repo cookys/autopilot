@@ -3125,11 +3125,12 @@
       "default": null,
       "readers": [
         "scripts/noncq.js",
-        "scripts/profile-health.js"
+        "scripts/profile-health.js",
+        "scripts/lib/fallback-chain.js"
       ],
       "doc": null,
       "relates": [],
-      "note": "ISO time that replaces the clock in profile-health.js so tests get deterministic days-left. Also used by scripts/noncq.js for deterministic ids, expiry and empty cooldown."
+      "note": "ISO time that replaces the clock in profile-health.js so tests get deterministic days-left. Also used by scripts/noncq.js for deterministic ids, expiry and empty cooldown, and by scripts/lib/fallback-chain.js for the UTC zdr_until skip."
     },
     {
       "name": "AUTOPILOT_NONCQ_DIR",

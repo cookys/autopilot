@@ -867,6 +867,7 @@ resolve_a3b_fallback() {
     if ! timeout 10 node -e '
       const gate = require(process.argv[1]);
       const table = require(process.argv[2]);
+      const chain = require(process.argv[5]);
       const key = process.argv[3];
       const cwd = process.argv[4];
       let family = "";
@@ -877,8 +878,9 @@ resolve_a3b_fallback() {
       if (!family) {
         try { family = gate.familyOf("", key, ""); } catch (_) { family = ""; }
       }
-      process.exit(gate.chainSeatSelectable(family, cwd) ? 0 : 1);
-    ' "$SELF_DIR/lib/cn-model-dispatch-gate.js" "$SELF_DIR/lib/routing-table.js" "$key" "$REPO_ROOT" >/dev/null 2>&1; then
+      if (!gate.chainSeatSelectable(family, cwd)) process.exit(1);
+      process.exit(chain.chainKeyZdrExpired(key) ? 1 : 0);
+    ' "$SELF_DIR/lib/cn-model-dispatch-gate.js" "$SELF_DIR/lib/routing-table.js" "$key" "$REPO_ROOT" "$SELF_DIR/lib/fallback-chain.js" >/dev/null 2>&1; then
       continue
     fi
     case " $tried " in *" $key "*) ;; *) tried="${tried:+$tried }$key";; esac

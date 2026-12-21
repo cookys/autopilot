@@ -44,7 +44,7 @@ const { readPaceFile, isLowStatus, mergePools } = require('../pace-select');
 // merges an operator file (AUTOPILOT_FALLBACK_CHAIN_FILE or $HOME/.autopilot/fallback-chain.json)
 // over the builtin routing-table pace chains. seatPlans() hands the merged chains to both
 // plan builders below, so this module is the only reader of the seat chains.
-const { loadFallbackChain } = require('./fallback-chain');
+const { loadFallbackChain, chainKeyZdrExpired } = require('./fallback-chain');
 
 const DEFAULT_ROLES_PATH = path.join(__dirname, 'routing-table.json');
 const DEFAULT_POOLS_PATH = path.join(__dirname, 'noncq-pools.json');
@@ -335,6 +335,7 @@ function implementerFallbackPlan(opts = {}) {
     if (!rung) continue;
     if (matchesFailedSeat(rung, opts)) continue;
     if (!chainSeatSelectable(rung.family, opts.cwd || process.cwd(), opts)) continue;
+    if (chainKeyZdrExpired(k, opts)) continue;
     eligible.push(rung);
   }
   const lowKeys = readLowKeys(opts, roles, poolsDoc);

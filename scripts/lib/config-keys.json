@@ -5721,6 +5721,19 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_OPENCODE_CHECKOUT_PLUGIN_INSTALL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/opencode-containment.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to 1 to skip implementer plugin-install isolation so OpenCode may rewrite the checkout .opencode pins; negative-control seam only."
+    },
+    {
       "name": "AUTOPILOT_ORPHAN_STATE_DIR",
       "kind": "env",
       "audience": "internal",

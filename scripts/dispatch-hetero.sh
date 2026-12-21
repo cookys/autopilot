@@ -14360,7 +14360,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
   # `run --standalone -m M#V --format json` with the worktree as cwd. Max→xhigh in both.
   OC_PLAN_DIR="$(mktemp -d -t dispatch-hetero-opencode-plan-XXXXXX)"
   if node "$SELF_DIR/lib/opencode-containment.js" plan --bin "$OPENCODE_BIN" --model "$MODEL" --effort "$EFFORT" \
-       --profile implement --cwd "$WT" --version-string "$OPENCODE_VER" --out "$OC_PLAN_DIR" >"$OC_PLAN_DIR/err" 2>&1; then
+       --profile implement --cwd "$WT" --root "$OC_PLAN_DIR" --version-string "$OPENCODE_VER" --out "$OC_PLAN_DIR" >"$OC_PLAN_DIR/err" 2>&1; then
     mapfile -d '' -t OC_ARGV < "$OC_PLAN_DIR/argv.nul"
     mapfile -d '' -t OC_ENV < "$OC_PLAN_DIR/env.nul"
     run_worker bash -c 'cd "$1" && in="$2" && shift 2 && exec "$@" < "$in"' \

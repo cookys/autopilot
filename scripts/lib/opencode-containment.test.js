@@ -35,6 +35,22 @@ const LIVE = path.join(tmp, 'live');
 fs.mkdirSync(LIVE, { recursive: true, mode: 0o700 });
 process.env.AUTOPILOT_LIVE_DIR = LIVE;
 const emptyDir = fs.mkdtempSync(path.join(tmp, 'empty-'));
+// implementer plugin install must land outside a checkout that carries .opencode pins
+{
+  const implWt = path.join(tmp, 'impl-wt');
+  fs.mkdirSync(path.join(implWt, '.opencode'), { recursive: true });
+  fs.writeFileSync(path.join(implWt, '.opencode', 'package.json'), '{\n  "dependencies": {\n    "@opencode-ai/plugin": "1.18.27"\n  }\n}\n');
+  fs.writeFileSync(path.join(implWt, '.opencode', 'opencode.json'), '{}\n');
+  const implRoot = path.join(tmp, 'impl-root');
+  const isolated = oc.isolateImplementPluginInstall(implWt, implRoot, {});
+  eq(isolated.OPENCODE_DISABLE_PROJECT_CONFIG, '1', 'implement isolation disables project config');
+  ok(isolated.OPENCODE_CONFIG_DIR && isolated.OPENCODE_CONFIG_DIR.startsWith(implRoot), 'CONFIG_DIR is under the plan root');
+  ok(!isolated.OPENCODE_CONFIG_DIR.startsWith(implWt), 'CONFIG_DIR is not inside the worktree');
+  ok(fs.existsSync(path.join(isolated.OPENCODE_CONFIG_DIR, 'package.json')), 'scratch CONFIG_DIR holds a copy of the consumer package.json');
+  eq(fs.readFileSync(path.join(implWt, '.opencode', 'package.json'), 'utf8').includes('1.18.27'), true, 'worktree pin is unchanged by isolation copy');
+  const skipped = oc.isolateImplementPluginInstall(implWt, implRoot, { AUTOPILOT_OPENCODE_CHECKOUT_PLUGIN_INSTALL: '1' });
+  eq(skipped, {}, 'negative-control seam skips isolation');
+}
 const good = () => ({
   args: oc.lockedArgs({ model: 'p/m', dir: emptyDir }),
   env: oc.lockedEnv({ PATH: '/bin' }),
@@ -396,6 +412,23 @@ const OCJS = path.join(__dirname, 'opencode-containment.js');
   const i1 = path.join(root, 'impl1');
   cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'high', '--profile', 'implement', '--cwd', '/wt', '--version-string', '1.19.2', '--out', i1]);
   eq(nul(i1, 'argv.nul'), ['run', '--dir', '/wt', '--pure', '-m', 'p/m', '--variant', 'high', '--format', 'json'], 'implement v1 argv unchanged');
+  // implementer plugin install must land outside a checkout that carries .opencode pins
+  const implWt = path.join(tmp, 'impl-wt');
+  fs.mkdirSync(path.join(implWt, '.opencode'), { recursive: true });
+  fs.writeFileSync(path.join(implWt, '.opencode', 'package.json'), '{\n  "dependencies": {\n    "@opencode-ai/plugin": "1.18.27"\n  }\n}\n');
+  fs.writeFileSync(path.join(implWt, '.opencode', 'opencode.json'), '{}\n');
+  const implRoot = path.join(tmp, 'impl-root');
+  const iIso = path.join(tmp, 'impl-iso');
+  cli(['plan', '--bin', st, '--model', 'p/m', '--profile', 'implement', '--cwd', implWt, '--root', implRoot, '--version-string', '1.19.6', '--out', iIso]);
+  const isoEnv = nul(iIso, 'env.nul');
+  ok(isoEnv.includes('OPENCODE_DISABLE_PROJECT_CONFIG=1'), 'implement isolation disables project config');
+  const cfgOp = isoEnv.find((x) => x.startsWith('OPENCODE_CONFIG_DIR='));
+  ok(cfgOp, 'implement isolation sets OPENCODE_CONFIG_DIR');
+  const cfgDir = cfgOp.slice('OPENCODE_CONFIG_DIR='.length);
+  ok(cfgDir.startsWith(implRoot), 'CONFIG_DIR is under the plan root, not the worktree');
+  ok(!cfgDir.startsWith(implWt), 'CONFIG_DIR is not inside the worktree');
+  ok(fs.existsSync(path.join(cfgDir, 'package.json')), 'scratch CONFIG_DIR holds a copy of the consumer package.json');
+  eq(fs.readFileSync(path.join(implWt, '.opencode', 'package.json'), 'utf8').includes('1.18.27'), true, 'worktree pin is unchanged by plan');
   // effort `default` = send no variant at all (providers with no effort tier); never `#default` / `--variant default`
   const d2 = path.join(root, 'impl-default2');
   cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'default', '--profile', 'implement', '--cwd', '/wt', '--version-string', 'v2.0.32', '--out', d2]);

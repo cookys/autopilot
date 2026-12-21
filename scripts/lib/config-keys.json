@@ -4034,7 +4034,7 @@
       "group": "ui",
       "default": "auto",
       "readers": [
-        "mods/live/i18n.ts",
+        "mods/core/locale.ts",
         "mods/viewer/show.ts"
       ],
       "doc": "docs/guide/settings-reference.md",
@@ -8587,7 +8587,7 @@
       "group": "ui",
       "default": null,
       "readers": [
-        "mods/live/i18n.ts",
+        "mods/core/locale.ts",
         "mods/live/register.ts",
         "mods/viewer/show.ts"
       ],

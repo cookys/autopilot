@@ -443,6 +443,8 @@ const ALLOWED_CLEAN_SCRIPTS = ['scripts/repo-residue-sweep.js', 'scripts/prune-p
 const ALLOWED_CLAIM_SCRIPTS = ['scripts/decision-claim.js']
 // Operator ruling (persistent pane items): `show` and step/look dismiss persist through the durable decision store via scripts/open-decision.js, using the same single `$.process.run(argv, ...)` exec path.
 const ALLOWED_DECISION_SCRIPTS = ['scripts/open-decision.js']
+// Pane split P2: fleet.json is published by one Node script (writeFileSync + renameSync) through the same exec path.
+const ALLOWED_FLEET_PUBLISH_SCRIPTS = ['scripts/publish-fleet-file.js']
 // every way to reach the `process` member of `$`: `$.process`, `$?.process`, `$['process']`, `$["process"]`, `$[`process`]`, and a destructuring `const { process } = $` / `const { process: p } = $`.
 // Counting the ACCESS, not the `.run` call, is what makes an alias (`const p = $.process; p.run(...)`, `const { run } = $.process`) show up: the access is still there.
 const PROCESS_ACCESS = [/\$\s*\??\.\s*process\b/g, /\$\s*\[\s*['"`]process['"`]\s*\]/g, /\{[^}]*\bprocess\b[^}]*\}\s*=\s*\$(?![\w$])/g]
@@ -450,6 +452,7 @@ const processAccesses = src => PROCESS_ACCESS.flatMap(re => [...src.matchAll(re)
 const VIEWER_SHOW = path.join('viewer', 'show.ts')
 const RT_REGISTER = path.join('roundtable', 'register.ts')
 const CORE_REGISTER = path.join('core', 'register.ts')
+const CORE_SHOW_LOOK = path.join('core', 'show-look.ts')
 function roundtableSendOffenders(src) {
   const uses = processAccesses(src)
   const out = []
@@ -475,6 +478,14 @@ function corePutOffenders(src) {
   if (!src.includes('seat.tps')) out.push('argv does not publish seat.tps')
   return out
 }
+function showLookOffenders(src) {
+  const uses = processAccesses(src)
+  const out = []
+  if (uses.length !== 1) out.push('$.process reached ' + uses.length + ' times, one allowed')
+  if (!/\$\.process\.run\(argv,/.test(src)) out.push('the one use is not `$.process.run(argv, ...)`')
+  if (!src.includes('scripts/open-decision.js')) out.push('argv does not name scripts/open-decision.js')
+  return out
+}
 function processRunOffenders(src, where) {
   const isRegister = where === true || where === 'register'
   const uses = processAccesses(src)
@@ -482,6 +493,7 @@ function processRunOffenders(src, where) {
   if (where === 'viewer') return viewerDiffOffenders(src)
   if (where === 'roundtable') return roundtableSendOffenders(src)
   if (where === 'core') return corePutOffenders(src)
+  if (where === 'showlook') return showLookOffenders(src)
   if (!isRegister) return ['$.process outside register.ts']
   const out = []
   if (uses.length !== 1) out.push('$.process reached ' + uses.length + ' times, one allowed')
@@ -493,19 +505,21 @@ function processRunOffenders(src, where) {
   if (claim === null || claim.length !== ALLOWED_CLAIM_SCRIPTS.length || claim.some((n, i) => n !== ALLOWED_CLAIM_SCRIPTS[i])) out.push('CLAIM_SCRIPTS is not exactly the one allowed script')
   const decision = listOf('DECISION_SCRIPTS')
   if (decision === null || decision.length !== ALLOWED_DECISION_SCRIPTS.length || decision.some((n, i) => n !== ALLOWED_DECISION_SCRIPTS[i])) out.push('DECISION_SCRIPTS is not exactly the one allowed script')
+  const fleetPublish = listOf('FLEET_PUBLISH_SCRIPTS')
+  if (fleetPublish === null || fleetPublish.length !== ALLOWED_FLEET_PUBLISH_SCRIPTS.length || fleetPublish.some((n, i) => n !== ALLOWED_FLEET_PUBLISH_SCRIPTS[i])) out.push('FLEET_PUBLISH_SCRIPTS is not exactly the one allowed script')
   return out
 }
 // THE rule (main net): the whole word `process` appears in the code of mods/ (comments stripped, string literals KEPT) exactly as often as the one allowed use,
-// `$.process.run(argv, ...)` in live/register.ts, `$.process.run(gitDiffArgv(...))` in viewer/show.ts, and `$.process.run(argv, ...)` in roundtable/register.ts (window A send). No receiver, alias, destructuring, helper argument or string key (`Reflect.get($, 'process')`, `$['process']`) can get a second
+// `$.process.run(argv, ...)` in live/register.ts, `$.process.run(gitDiffArgv(...))` in viewer/show.ts, `$.process.run(argv, ...)` in roundtable/register.ts (window A send), and `$.process.run(argv, ...)` in core/show-look.ts (viewer look card). No receiver, alias, destructuring, helper argument or string key (`Reflect.get($, 'process')`, `$['process']`) can get a second
 // reach for it past a word count. The other nets above only give a better message. Anything legitimate that needs the word (copy, a type name) goes to a locale string.
-const PROCESS_WORD_BASELINE = 4 // core/register.ts, live/register.ts, viewer/show.ts, roundtable/register.ts
+const PROCESS_WORD_BASELINE = 5 // core/register.ts, core/show-look.ts, live/register.ts, viewer/show.ts, roundtable/register.ts
 const processWords = src => [...code(src).matchAll(/\bprocess\b/g)].map(m => m[0])
 test('process allowlist, word count: `process` as a whole word occurs exactly ' + PROCESS_WORD_BASELINE + ' time(s) in the non-test sources of mods/, in register.ts', () => {
   const root = path.join(__dirname, '..')
   const files = walk(root).filter(f => /\.(ts|tsx)$/.test(f) && !/\.(test|testkit)\.(ts|tsx)$/.test(f) && !f.includes('node_modules'))
   assert.ok(files.some(f => f.endsWith('register.ts')) && files.some(f => f.endsWith('locales.ts')), 'the scan sees register.ts and the generated locales.ts')
   const found = files.flatMap(f => processWords(fs.readFileSync(f, 'utf8')).map(() => path.relative(root, f)))
-  assert.deepEqual(found, ['core/register.ts', 'live/register.ts', 'roundtable/register.ts', 'viewer/show.ts'])
+  assert.deepEqual(found, ['core/register.ts', 'core/show-look.ts', 'live/register.ts', 'roundtable/register.ts', 'viewer/show.ts'])
   assert.equal(found.length, PROCESS_WORD_BASELINE)
 })
 test('process allowlist, word count, controls: an alias, a helper argument, a nested destructuring, a string key and a bracket key each add a count (negative controls)', () => {
@@ -519,7 +533,7 @@ test('process allowlist, word count, controls: an alias, a helper argument, a ne
   assert.equal(processWords(code('const processing = 1; // a process')).length, 0, 'a longer identifier and a comment are not counted')
 })
 test('process allowlist controls: an alias, a destructuring, a bracket access, another file, a second use and a changed script list are each reported (negative controls)', () => {
-  const list = "export const CLEAN_SCRIPTS = ['scripts/repo-residue-sweep.js', 'scripts/prune-plugin-cache.js'] as const\nexport const CLAIM_SCRIPTS = ['scripts/decision-claim.js'] as const\nexport const DECISION_SCRIPTS = ['scripts/open-decision.js'] as const\n"
+  const list = "export const CLEAN_SCRIPTS = ['scripts/repo-residue-sweep.js', 'scripts/prune-plugin-cache.js'] as const\nexport const CLAIM_SCRIPTS = ['scripts/decision-claim.js'] as const\nexport const DECISION_SCRIPTS = ['scripts/open-decision.js'] as const\nexport const FLEET_PUBLISH_SCRIPTS = ['scripts/publish-fleet-file.js'] as const\n"
   const ok = list + 'const r = await $.process.run(argv, { timeoutMs: 1 })'
   assert.deepEqual(processRunOffenders(code(ok), true), [])
   assert.equal(processRunOffenders(code('await $.process.run(argv, {})'), false).length, 1)
@@ -541,6 +555,8 @@ test('process allowlist controls: an alias, a destructuring, a bracket access, a
   assert.deepEqual(processRunOffenders(code(ok.replace(/export const CLAIM_SCRIPTS[^\n]*\n/, '')), true), ['CLAIM_SCRIPTS is not exactly the one allowed script'], 'no claim list')
   assert.deepEqual(processRunOffenders(code(ok.replace("['scripts/open-decision.js']", "['scripts/open-decision.js', 'scripts/other.js']")), true), ['DECISION_SCRIPTS is not exactly the one allowed script'], 'a second decision script')
   assert.deepEqual(processRunOffenders(code(ok.replace(/export const DECISION_SCRIPTS[^\n]*\n/, '')), true), ['DECISION_SCRIPTS is not exactly the one allowed script'], 'no decision list')
+  assert.deepEqual(processRunOffenders(code(ok.replace("['scripts/publish-fleet-file.js']", "['scripts/publish-fleet-file.js', 'scripts/other.js']")), true), ['FLEET_PUBLISH_SCRIPTS is not exactly the one allowed script'], 'a second fleet publish script')
+  assert.deepEqual(processRunOffenders(code(ok.replace(/export const FLEET_PUBLISH_SCRIPTS[^\n]*\n/, '')), true), ['FLEET_PUBLISH_SCRIPTS is not exactly the one allowed script'], 'no fleet publish list')
 })
 test('process allowlist, roundtable: the one send argv includes -- before the room; a missing --, a second use, another script and a missing send are each reported (negative controls)', () => {
   const ok = "const argv = ['node', root + '/scripts/roundtable-window.js', 'send', '--', room, body]\nconst ran = await $.process.run(argv, { timeoutMs: 1 })\n"
@@ -575,7 +591,7 @@ test('prompt.submit allowlist: under mods/ only register.ts sendDecide uses prom
     const src = code(fs.readFileSync(f, 'utf8'))
     if (/\basUser\b/.test(src)) offenders.push(rel + ': asUser')
     if (/process\s*\.\s*spawn\b/.test(src)) offenders.push(rel + ': process spawn')
-    for (const bad of processRunOffenders(src, rel === path.join('live', 'register.ts') ? 'register' : rel === VIEWER_SHOW ? 'viewer' : rel === RT_REGISTER ? 'roundtable' : rel === CORE_REGISTER ? 'core' : '')) offenders.push(rel + ': ' + bad)
+    for (const bad of processRunOffenders(src, rel === path.join('live', 'register.ts') ? 'register' : rel === VIEWER_SHOW ? 'viewer' : rel === RT_REGISTER ? 'roundtable' : rel === CORE_REGISTER ? 'core' : rel === CORE_SHOW_LOOK ? 'showlook' : '')) offenders.push(rel + ': ' + bad)
     const uses = submitUses(src)
     if (rel !== path.join('live', 'register.ts')) { if (uses.length > 0) offenders.push(rel + ': prompt.submit') ; continue }
     assert.equal(uses.length, 1, 'exactly one use in register.ts')

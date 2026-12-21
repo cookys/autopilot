@@ -7,7 +7,7 @@
 import type { On } from 'claude-code'
 import { test, expect } from 'claude-code/testing'
 import { currentView, reopenLook, reopenWindow, show } from './show'
-import { parseLookTarget } from '../live/model'
+import { cleanLookTarget as parseLookTarget } from '../core/look-target'
 import { makeVT } from './strings'
 import { displayWidth } from '../tux/width.ts'
 

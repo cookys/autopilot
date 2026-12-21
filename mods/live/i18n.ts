@@ -4,11 +4,13 @@
 // compiled into `locales.ts` by `gen-locales.js` (`node mods/live/gen-locales.js` writes it, `--check` fails on drift, a missing id,
 // a placeholder mismatch or an id the code uses but en lacks; run-tests.sh runs the check first). This file stays pure: no `$`,
 // no fs. register.ts reads the config / env / Claude Code language once per tick and hands the answer to `resolveLocale`.
+// Locale choice itself lives in mods/core/locale.ts so every-seat mods import core, not the pane.
 
 import { EN, ZH_TW } from './locales.ts'
+import type { Locale, Vars } from '../core/locale.ts'
+export type { Locale, Vars, LocaleInputs } from '../core/locale.ts'
+export { localeFromLanguage, localeFromPosix, resolveLocale } from '../core/locale.ts'
 
-export type Locale = 'en' | 'zh-TW'
-export type Vars = Record<string, string | number>
 export type T = (id: string, vars?: Vars) => string
 
 const TABLES: Record<Locale, Record<string, string>> = { en: EN, 'zh-TW': ZH_TW }
@@ -30,34 +32,3 @@ export function makeT(locale: Locale): T {
 }
 
 export const T_EN: T = makeT('en')
-
-// Claude Code's own language setting is free text ("正體中文台灣用語", "Traditional Chinese", "zh-TW", "English"…): map by pattern.
-// No other Chinese variant is claimed until someone ships it, so everything else is en.
-export function localeFromLanguage(text: string): Locale {
-  return /正體|繁體|台灣|zh[-_]?tw|zh[-_]?hant|traditional/i.test(text) ? 'zh-TW' : 'en'
-}
-
-// LANG / LC_ALL style value: zh_TW.UTF-8, zh_TW, zh-TW -> zh-TW; anything else -> en
-export function localeFromPosix(text: string): Locale {
-  return /^zh[-_]TW/i.test(text) ? 'zh-TW' : 'en'
-}
-
-const asLocale = (v: unknown): Locale | null => (v === 'en' || v === 'zh-TW' ? v : null)
-
-export type LocaleInputs = {
-  config: unknown // ~/.autopilot/config.json ui.locale: "en" | "zh-TW" | "auto"
-  env: string | null | undefined // AUTOPILOT_LOCALE
-  language: string | null | undefined // Claude Code's language setting (the /config row or settings.json)
-  lang: string | null | undefined // LC_ALL, else LANG
-}
-
-// ui.locale (explicit) > AUTOPILOT_LOCALE (explicit) > the Claude Code language setting > LC_ALL / LANG > en. "auto" / absent / unknown falls through.
-export function resolveLocale(i: LocaleInputs): Locale {
-  const c = asLocale(i.config)
-  if (c !== null) return c
-  const e = asLocale(i.env)
-  if (e !== null) return e
-  if (typeof i.language === 'string' && i.language.trim() !== '') return localeFromLanguage(i.language)
-  if (typeof i.lang === 'string' && i.lang.trim() !== '') return localeFromPosix(i.lang.trim())
-  return 'en'
-}

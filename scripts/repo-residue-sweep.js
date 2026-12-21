@@ -1791,8 +1791,10 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
     writeStdout(`${JSON.stringify(skipped)}\n`);
     return 0;
   }
-  const seats = loadSeatTable();
-  removalCtx = { seats, blockOnSeatTable: true };
+  // main() already loaded the seat table once per run; reuse it instead of spawning
+  // `fleet peers --json` a second time (review: duplicate-seat-table-load). Only force the
+  // blockOnSeatTable flag runAuto needs — a close-session run must not inherit it.
+  removalCtx = { seats: removalCtx.seats, blockOnSeatTable: true };
   const procs = readProcUse();
   // The identity-verified pin is ONE develop_sha for the whole run (weak-merge-proof fix): the
   // remote tip is drawn once here, never per worktree — an ls-remote per candidate is pure cost
@@ -2116,7 +2118,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common) {
     }
     const r = removeMarkerWorktree(mainPath, w);
     const reason = reason0;
-    if (!r.ok && (r.why === 'seat_cwd' || r.why === 'seat_table_unavailable' || r.why === 'proc_unavailable' || r.why === 'git_locked' || r.why === 'process_cwd_inside')) {
+    if (!r.ok && (r.why === 'seat_cwd' || r.why === 'seat_table_unavailable' || r.why === 'proc_unavailable' || r.why === 'git_locked' || r.why === 'git_lock_unavailable' || r.why === 'process_cwd_inside')) {
       const extraR = {};
       if (r.member) extraR.member = r.member;
       if (r.proc_error) extraR.proc_error = r.proc_error;
@@ -2725,7 +2727,7 @@ function main() {
       continue;
     }
     const r = removeManualWorktree(w, w.class === 'missing-dir');
-    if (!r.ok && (r.why === 'seat_cwd' || r.why === 'seat_table_unavailable' || r.why === 'proc_unavailable' || r.why === 'git_locked' || r.why === 'process_cwd_inside')) {
+    if (!r.ok && (r.why === 'seat_cwd' || r.why === 'seat_table_unavailable' || r.why === 'proc_unavailable' || r.why === 'git_locked' || r.why === 'git_lock_unavailable' || r.why === 'process_cwd_inside')) {
       const extra = { path: w.path, class: w.class, why: r.why };
       if (r.member) extra.member = r.member;
       if (r.proc_error) extra.proc_error = r.proc_error;

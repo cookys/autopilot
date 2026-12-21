@@ -49,3 +49,26 @@ test('Name systemd-foo is not the systemd helper and stays unknown', () => {
     assert.equal(meta.proc_unreadable_system, 0);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('Name with a space is never truncated to a helper name (proc-name-space-truncation)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-space-'));
+  try {
+    // comm may contain spaces: "systemd worker" must NOT match the "systemd" helper.
+    writePid(root, 10, 'systemd worker', process.getuid(), process.getgid(), 'EACCES');
+    const { meta } = classifyProc(root);
+    assert.equal(meta.unknown, true);
+    assert.equal(meta.proc_unreadable_system, 0);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a helper name padded to the 15-char comm field still counts as the helper', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-helper-pad-'));
+  try {
+    // The kernel pads comm with spaces to 15 chars ("systemd       "), so the Name
+    // line carries trailing spaces; the full-line match must still equal "systemd".
+    writePid(root, 11, 'systemd       ', process.getuid(), process.getgid(), 'EACCES');
+    const { meta } = classifyProc(root);
+    assert.equal(meta.unknown, false);
+    assert.equal(meta.proc_unreadable_system, 1);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

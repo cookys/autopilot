@@ -13821,6 +13821,21 @@
         "AUTOPILOT_FLEET_BIN"
       ],
       "note": "Timeout in ms for `fleet feed show fleet.model-pool --json`. On timeout the loader treats the feed as unread and falls back to cache, then builtin. Tests shorten it."
+    },
+    {
+      "name": "AUTOPILOT_MODEL_POOL_TRACE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/model-pool.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_MODEL_POOL_FEED_TIMEOUT_MS"
+      ],
+      "note": "Set to 1 to print one stderr line naming the model-pool load source (feed|cache|builtin) per process. Default is silent; format/cache degrade still prints one warn line."
     }
   ]
 }

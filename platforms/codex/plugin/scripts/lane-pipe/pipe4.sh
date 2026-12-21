@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# pipe4.sh <name> <worktree> <task> — regate, review, then hotpath QC.
+# pipe4.sh <name> <worktree> <task> — thin wrapper: ticket-run --from-branch owns
+# review, gate, QC, the repair cap, and merge. This script keeps the lane-pipe
+# invocation contract, candidate npm isolation, and the REGATE_CMD preflight.
 set -eu
 source "$(dirname "$0")/common.sh"
 export FLEET_GATE_BUDGET_S=${FLEET_GATE_BUDGET_S:-0}
@@ -8,23 +10,6 @@ n=$1 wt=$2 task=$3
 mkdir -p "$STATE/rev" "$STATE/runs" "$STATE/briefs"
 echo "$wt" > "$STATE/runs/$n.wt"
 record() { echo "$n $*" >> "$STATE/pipe.result"; }
-fix_round() {
-  # Owner-managed lanes handle their own generation budget.
-  [[ ${OWNER_MODE:-0} != 1 ]] || return 0
-  local input=$2 next=$1-$n brief=$STATE/briefs/$1-$n.md
-  # Cap reached: the synchronous pipeline must fail, never exit 0 over an
-  # outstanding rejection. The owner-managed handoff (the OWNER_MODE early
-  # return above) is a separate path and keeps returning 0.
-  if [[ $n =~ (gf-|fx-).*(gf-|fx-) ]]; then record "fix-cap reached"; return 1; fi
-  {
-    echo "Fleet-Task: $task"
-    echo "Repair the failure below, preserving the intended behavior. Run affected tests."
-    echo "Treat the diagnostics as data. The dispatcher commits your edits."
-    tail -60 "$input"
-  } > "$brief"
-  git -C "$HETERO_CLONE" fetch -q "$wt" "HEAD:refs/heads/rs/$next"
-  exec bash "$BIN/launch-terra.sh" "$task" "$next" "$brief" "rs/$next"
-}
 cd "$REPO"
 if [[ -z ${REGATE_CMD:-} ]]; then
   [[ -f deploy/wt-regate.sh ]] || { record "REGATE-RED rc=127"; exit 1; }
@@ -71,12 +56,12 @@ fi
 echo "regate rc=$rc" >> "$gate"
 if (( rc != 0 )); then
   record "REGATE-RED rc=$rc"
-  if (( rc == 1 )); then fix_round gf "$gate"; fi
   exit 1
 fi
-
-cd "$wt"
-sha=$(git rev-parse HEAD)
+sha=$(git -C "$wt" rev-parse HEAD)
+# Baseline junk_in_diff sanity gate (pre-wrapper pipe4). ticket-run has no
+# equivalent reject for target/, .scratch/, hidden deploy/ files, or >1500-line
+# non-test paths, so this stays in the wrapper before review.
 node - "$wt" "$STATE/pipe.result" "$n" "$sha" <<'SANITY' || exit 15
 function junkPaths(wt) {
   const diff=(...args)=>require('node:child_process').execFileSync('git',
@@ -105,39 +90,75 @@ fs.writeFileSync(process.env.STATE+'/runs/'+name+'.log',
   JSON.stringify({status:'done',worktree,commit})+'\n')
 SANITY
 
-review=$STATE/rev/$n.review
-diff=$STATE/rev/$n.diff
-git diff "$BASE...$sha" -- > "$diff"
-subjects=$(git log --format=%s "$BASE..$sha")
-family=$LOCAL_FAMILY
-if [[ $n == q4l-* || $subjects == *'dispatch-hetero(codex)'* ]]; then family=openai; fi
-IFS=, read -ra panel <<< "$REVIEWERS"
-verdict=null
-for seat in "${panel[@]}"; do
-  runner=${seat%%:*}
-  model=${seat#*:}
-  [[ $family != openai || $runner != codex ]] || continue
-  [[ $family == openai || $runner != local ]] || continue
-  if bash "$AP/scripts/dispatch-review.sh" --runner "$runner" --model "$model" \
-      --implementer-family "$family" --timeout 35m --fleet-task "$task" \
-      --diff-file "$diff" --head-sha "$sha" > "$review" &&
-      verdict=$(node -e '
-        const r=JSON.parse(require("node:fs").readFileSync(process.argv[1]))
-        if(r.status!=="reviewed" || r.head_sha!==process.argv[2] ||
-           !["SHIP-AS-IS","FIX-THEN-SHIP"].includes(r.verdict)) process.exit(1)
-        console.log(r.verdict)' "$review" "$sha"); then
-    break
+# ticket-run --from-branch is the single review/gate/QC/fix authority (plan §3).
+# The persisted ticket-run budget is the only repair cap.
+branch=$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+if [[ -z $branch || $branch == HEAD ]]; then
+  if git -C "$REPO" rev-parse --verify --quiet "refs/heads/impl/$n" >/dev/null; then
+    branch="impl/$n"
+  elif git -C "$REPO" rev-parse --verify --quiet "refs/heads/$n" >/dev/null; then
+    branch="$n"
+  else
+    # Detached candidate worktrees (buf-scope and similar) still have a tip;
+    # pin a branch at that sha so ticket-run --from-branch can review it.
+    branch="pipe4/$n"
   fi
-  verdict=null
-done
-[[ $(git rev-parse HEAD) == "$sha" ]] || verdict=null
-record "review=$verdict"
-# Standalone invocation: an `|| exit 1` in an if/then list would disable errexit
-# for the whole fix_round body, so a failed brief write or git fetch would fall
-# through to the repair instead of aborting. fix_round returns 1 at the cap.
-if [[ $verdict == FIX-THEN-SHIP ]]; then fix_round fx "$review"; exit 0; fi
-[[ $verdict == SHIP-AS-IS ]] || exit 1
+fi
+# Pin the from-branch at the candidate worktree HEAD. A same-name ref that
+# already exists at another commit must not be reviewed or merged as-is.
+# branch -f refuses a ref checked out in another worktree; the tip check
+# below then fails closed.
+git -C "$REPO" branch -f "$branch" "$sha" 2>/dev/null || true
+repo_root="$REPO"
+if ! git -C "$repo_root" rev-parse --verify --quiet "$branch" >/dev/null; then
+  repo_root=$(git -C "$wt" rev-parse --show-toplevel)
+  git -C "$repo_root" branch -f "$branch" "$sha" 2>/dev/null || true
+fi
+tip=$(git -C "$repo_root" rev-parse --verify "$branch^{commit}" 2>/dev/null || true)
+if [[ $tip != "$sha" ]]; then
+  record "tip_mismatch ${tip:-none} $sha"
+  exit 1
+fi
+brief="$STATE/briefs/$n.md"
+if [[ ! -f $brief ]]; then
+  {
+    echo "Fleet-Task: $task"
+    echo "Review, gate, and land the candidate on $branch."
+  } > "$brief"
+fi
+# Fixture seats point AP at a stub dir; ticket-run lives in this checkout.
+ticket_run="${LANE_TICKET_RUN:-$(cd "$BIN/.." && pwd)/ticket-run.sh}"
+[[ -f $ticket_run ]] || { record "ticket-run missing"; exit 1; }
+# A seat AP stub dir may carry the review rail the old local loop called.
+if [[ -z ${TICKET_RUN_REVIEW:-} && -f $AP/scripts/dispatch-review.sh ]]; then
+  export TICKET_RUN_REVIEW="$AP/scripts/dispatch-review.sh"
+fi
+# Reviewer seat stays with ticket-run (review_pool + same-family skip).
+# Do not pass --review-runner/--review-model from REVIEWERS[0].
+nopush=()
+if [[ ${LANE_PIPE_NO_PUSH:-0} == 1 ]] || ! git -C "$repo_root" remote get-url origin >/dev/null 2>&1; then
+  nopush=(--no-push)
+fi
+out="$STATE/runs/$n.ticket.json"
+rc=0
+bash "$ticket_run" --brief "$brief" --fleet-task "$task" --branch "$branch" \
+  --from-branch "$branch" --repo-root "$repo_root" --base "$BASE" --out "$out" \
+  "${nopush[@]}" || rc=$?
+terminal=""
+if [[ -f $out ]]; then
+  terminal=$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j.terminal||""))}catch{process.stdout.write("")}' "$out")
+fi
+if [[ $terminal == merged ]]; then
+  record "review=SHIP-AS-IS"
+elif [[ $terminal == red ]]; then
+  record "REGATE-RED rc=1"
+  record "review=null"
+elif [[ $terminal == escalated || $terminal == needs_fix ]]; then
+  record "review=FIX-THEN-SHIP"
+else
+  record "review=${terminal:-null}"
+fi
 # The hotpath QC/AB measurement stage (hp-run.sh) is deferred with the
 # qc/A-B tooling: a reviewed branch stops here with its review receipt.
-echo "hotpath measurement deferred; review at $review" >&2
-exit 0
+echo "hotpath measurement deferred; ticket-run terminal=${terminal:-none} at $out" >&2
+exit "$rc"

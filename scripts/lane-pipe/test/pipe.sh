@@ -11,6 +11,12 @@ esac
 mkdir -p "$TMPDIR" || { echo "FAIL TMPDIR not writable: $TMPDIR" >&2; exit 2; }
 export HOME="$PWD/.t"
 mkdir -p "$HOME"
+# ticket-run merge/fetch uses file remotes; the harness pins protocol.*=never.
+unset GIT_ALLOW_PROTOCOL
+for _i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  unset "GIT_CONFIG_KEY_${_i}" "GIT_CONFIG_VALUE_${_i}"
+done
+unset _i GIT_CONFIG_COUNT
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 D="$tmp/test space"
@@ -28,6 +34,73 @@ SESSION=fixture
 ENDPOINT=fixture
 CONFIG
 source "$P/common.sh"
+# ticket-run --from-branch is pipe4's review/gate/merge authority. The fixture
+# stubs the rails ticket-run would otherwise resolve against the live seat.
+PIPE_TASK=01M9GB2AN9A20M8P01Z64NRXK9
+mkdir -p "$D/scripts"
+cat >"$D/scripts/affected-suites-stub.js" <<'SUITES'
+process.exit(Number(process.env.GATE_RC || 0) === 0 ? 0 : 1)
+SUITES
+cat >"$D/scripts/resolve-dispatch-stub.sh" <<'RESOLVE'
+#!/usr/bin/env bash
+_role=""; _prev=""
+for _a in "$@"; do
+  [[ $_prev == --role ]] && _role=$_a
+  _prev=$_a
+done
+if [[ $_role == trio ]]; then
+  printf '%s\n' 'agy:model available:true' 'codex:gpt-6.3-astra available:true' 'claude-native:claude-fable-5-2 available:true'
+  exit 0
+fi
+printf '%s\n' '{"runner":"grok","model":"grok-4.7"}'
+RESOLVE
+chmod +x "$D/scripts/resolve-dispatch-stub.sh"
+cat >"$D/scripts/hetero-stub.sh" <<'HETERO'
+#!/usr/bin/env bash
+# Repair dispatch: add a commit on the delivered branch so ticket-run's ladder
+# has a new tip to re-review. The fixture repo is $REPO from lane-pipe config.
+branch=""
+prev=""
+for a in "$@"; do
+  [[ $prev == --branch ]] && branch=$a
+  prev=$a
+done
+[[ -n $branch ]] || branch=impl/test
+git -C "$REPO" checkout -q "$branch"
+echo "repair $$" >> "$REPO/feature"
+git -C "$REPO" add feature
+git -C "$REPO" commit -qm "repair $branch" -m "Fleet-Task: fixture"
+sha=$(git -C "$REPO" rev-parse HEAD)
+git -C "$REPO" checkout -q develop
+printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$sha" "$sha"
+HETERO
+chmod +x "$D/scripts/hetero-stub.sh"
+export TICKET_RUN_SUITES="$D/scripts/affected-suites-stub.js"
+export TICKET_RUN_RESOLVE_DISPATCH="$D/scripts/resolve-dispatch-stub.sh"
+export TICKET_RUN_HETERO="$D/scripts/hetero-stub.sh"
+export LANE_PIPE_NO_PUSH=1
+cat >"$D/fleet" <<'FLEET'
+#!/bin/bash
+if [[ $1 == task && $2 == show ]]; then
+  printf '%s\n' '{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"open","revision":"rev-pipe","comments":[]}'
+fi
+exit 0
+FLEET
+chmod +x "$D/fleet"
+export FLEET_BIN="$D/fleet"
+cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
+#!/usr/bin/env bash
+head=""
+prev=""
+for a in "$@"; do
+  [[ $prev == --head-sha ]] && head=$a
+  prev=$a
+done
+if [[ -n ${PIN:-} ]]; then head=$PIN; fi
+echo "{\"status\":\"reviewed\",\"head_sha\":\"${head}\",\"verdict\":\"SHIP-AS-IS\"}"
+REVIEW
+chmod +x "$D/scripts/dispatch-review.sh"
+export TICKET_RUN_REVIEW="$D/scripts/dispatch-review.sh"
 git init -q -b develop "$REPO"
 cd "$REPO"
 export GIT_AUTHOR_NAME=Smoke GIT_AUTHOR_EMAIL=a@example.org GIT_COMMITTER_NAME=Smoke GIT_COMMITTER_EMAIL=a@example.org
@@ -37,6 +110,9 @@ touch courier/file
 echo 'exit ${GATE_RC:-0}' > deploy/wt-regate.sh
 git add .
 git commit -qm base -m "Fleet-Task: fixture"
+git init -q --bare "$D/origin.git"
+git remote add origin "$D/origin.git"
+git push -q origin develop
 git update-ref refs/remotes/origin/develop HEAD
 # rewt.sh re-sources common.sh, which re-reads the config and resets
 # HETERO_CLONE to $D/clone; the clone dir must exist and carry the impl
@@ -65,11 +141,11 @@ wt=$WORKTREE_ROOT/rewt-test
 export OWNER_MODE=1
 # Default missing gate preserves the existing receipt.
 mv "$REPO/deploy/wt-regate.sh" "$D/default-gate"
-if bash "$P/pipe4.sh" missing "$wt" T; then exit 2; fi
+if bash "$P/pipe4.sh" missing "$wt" "$PIPE_TASK"; then exit 2; fi
 grep -Fx 'missing REGATE-RED rc=127' "$STATE/pipe.result"
 mv "$D/default-gate" "$REPO/deploy/wt-regate.sh"
 # Explicit commands run in the candidate worktree with its path as argument.
-if REGATE_CMD=lane-pipe-nonexistent-command bash "$P/pipe4.sh" badcmd "$wt" T; then exit 2; fi
+if REGATE_CMD=lane-pipe-nonexistent-command bash "$P/pipe4.sh" badcmd "$wt" "$PIPE_TASK"; then exit 2; fi
 grep -Fx 'badcmd REGATE_CMD not found: lane-pipe-nonexistent-command' "$STATE/pipe.result"
 cat >"$D/gate-success" <<'GATE'
 #!/usr/bin/env bash
@@ -77,7 +153,7 @@ cat >"$D/gate-success" <<'GATE'
 GATE
 chmod +x "$D/gate-success"
 printf -v custom_cmd 'bash %q' "$D/gate-success"
-REGATE_CMD="$custom_cmd" bash "$P/pipe4.sh" custom "$wt" T || true
+REGATE_CMD="$custom_cmd" bash "$P/pipe4.sh" custom "$wt" "$PIPE_TASK" || true
 [[ $(cat "$STATE/command-ran") == "$wt" ]]
 [[ -f $STATE/runs/custom.log ]]
 # Exercise the documented command through pipe4 against conflicting gates.
@@ -91,26 +167,39 @@ echo 'process.exit(0)' > "$wt/scripts/affected-suites.js"
 documented_cmd=$(sed -n 's/.*For autopilot: `\(REGATE_CMD=.*\)`\./\1/p' "$P/README.md")
 [[ -n $documented_cmd ]]
 eval "$documented_cmd"
-if REGATE_CMD="$REGATE_CMD" bash "$P/pipe4.sh" trusted "$wt" T; then exit 2; fi
+if REGATE_CMD="$REGATE_CMD" bash "$P/pipe4.sh" trusted "$wt" "$PIPE_TASK"; then exit 2; fi
 grep -Fx 'trusted REGATE-RED rc=23' "$STATE/pipe.result"
 node - "$STATE/gate-args" "$wt" <<'CHECK'
 const {cwd, args} = JSON.parse(require('fs').readFileSync(process.argv[2]))
 if (cwd !== process.argv[3] || JSON.stringify(args) !== JSON.stringify(['--base', 'origin/develop', '--fast', '--run'])) process.exit(1)
 CHECK
 rm -rf "$wt/scripts"
-if GATE_RC=1 bash "$P/pipe4.sh" test "$wt" T; then exit 2; fi
+if GATE_RC=1 bash "$P/pipe4.sh" test "$wt" "$PIPE_TASK"; then exit 2; fi
 grep -Fx 'test REGATE-RED rc=1' "$STATE/pipe.result"
 cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
-echo "{\"status\":\"reviewed\",\"head_sha\":\"${PIN:-${!#}}\",\"verdict\":\"SHIP-AS-IS\"}"
+#!/usr/bin/env bash
+head=""
+prev=""
+for a in "$@"; do
+  [[ $prev == --head-sha ]] && head=$a
+  prev=$a
+done
+if [[ -n ${PIN:-} ]]; then head=$PIN; fi
+echo "{\"status\":\"reviewed\",\"head_sha\":\"${head}\",\"verdict\":\"SHIP-AS-IS\"}"
 REVIEW
-if PIN=stale bash "$P/pipe4.sh" test "$wt" T; then exit 3; fi
-grep -Fx 'test review=null' "$STATE/pipe.result"
+chmod +x "$D/scripts/dispatch-review.sh"
+if PIN=stale bash "$P/pipe4.sh" test "$wt" "$PIPE_TASK"; then exit 3; fi
+grep -Fx 'test review=merge_failed' "$STATE/pipe.result" || grep -Fx 'test review=review_head_moved' "$STATE/pipe.result" || grep -Fx 'test review=null' "$STATE/pipe.result"
 # The boundary case needs a fleet CLI (after-run.sh closes the child first).
 cat >"$D/fleet" <<'FLEET'
 #!/bin/bash
+if [[ $1 == task && $2 == show ]]; then
+  printf '%s\n' '{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"open","revision":"rev-pipe","comments":[]}'
+fi
 exit 0
 FLEET
 chmod +x "$D/fleet"
+export FLEET_BIN="$D/fleet"
 # Negative control (child lease cleanup): a successful fleet child end removes the persisted
 # child.json; a failed end keeps it. Drop the rm in after-run.sh and the first check goes red.
 log=$STATE/runs/CJ.cj.log
@@ -183,7 +272,7 @@ mixedlog=$STATE/runs/B.mixed.log
 printf '%s\n' '{"status":"failed","worktree":"'"$WORKTREE_ROOT/rewt-stale"'"}' '{"status":"committed","branch":"impl/test"}' > "$mixedlog"
 before=$(grep -c 'test review=' "$STATE/pipe.result")
 rc=0
-PATH="$D:$PATH" bash "$P/after-run.sh" B mix "$mixedlog" "" local "" "$REPO" 2>"$D/mixed.err" || rc=$?
+PATH="$D:$PATH" bash "$P/after-run.sh" "$PIPE_TASK" mix "$mixedlog" "" local "" "$REPO" 2>"$D/mixed.err" || rc=$?
 [[ $rc == 0 ]] || { echo "FAIL mixed receipt did not complete the pipe (rc=$rc)"; cat "$D/mixed.err"; exit 6; }
 after=$(grep -c 'test review=' "$STATE/pipe.result")
 [[ $after == $((before + 1)) ]] || { echo "FAIL mixed receipt did not record a review (before=$before after=$after)"; cat "$D/mixed.err"; exit 6; }
@@ -251,6 +340,9 @@ out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TF next 
 cat >"$D/fleet" <<'FLEET'
 #!/bin/bash
 echo "$*" >> "$FLEET_CALLS"
+if [[ $1 == task && $2 == show ]]; then
+  printf '%s\n' '{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"open","revision":"rev-pipe","comments":[]}'
+fi
 # child end fails so the lease stays open (a successful end now removes child.json).
 [[ $* == *"child end"* ]] && exit 1
 exit 0
@@ -277,6 +369,9 @@ grep -q 'child_lease_reused' "$D/rerun.out" || { echo "FAIL rerun did not report
 [[ $(cat "$admit/TK.again.child.json") == "$before" ]] || { echo "FAIL rerun rewrote child.json"; exit 7; }
 cat >"$D/fleet" <<'FLEET'
 #!/bin/bash
+if [[ $1 == task && $2 == show ]]; then
+  printf '%s\n' '{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"open","revision":"rev-pipe","comments":[]}'
+fi
 exit 0
 FLEET
 # Negative control (start identity unavailable): the two records below cannot
@@ -406,53 +501,62 @@ fi
 CANDIDATE_SANDBOX=0 bash "$P/cand-sandbox.sh" --run-dir "$D/run" -- echo ok > "$D/run.out" 2>&1
 grep -Fx ok "$D/run.out"
 grep -F 'CANDIDATE_SANDBOX=0' "$D/run/sandbox.log"
-# Negative control (fix cap): when the synchronous review reaches the repair
-# cap (a name already carrying gf-/fx- repair markers), the pipeline must exit
-# non-zero, never 0 over the outstanding FIX-THEN-SHIP rejection. The owner-
-# managed handoff is a separate path (OWNER_MODE returns 0 in fix_round) and is
-# not exercised here. Revert the fix-cap `return 1` in pipe4.sh and this case
-# goes green (rc=0).
+# Negative control (fix cap): FIX-THEN-SHIP must not exit 0. The repair cap
+# lives in ticket-run --from-branch, not in a pipe4 name-pattern counter.
+# Restore a local name-pattern cap in pipe4.sh and this case would record a
+# second counting receipt instead of ticket-run's escalated terminal.
 cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
-echo "{\"status\":\"reviewed\",\"head_sha\":\"${!#}\",\"verdict\":\"FIX-THEN-SHIP\"}"
+#!/usr/bin/env bash
+head=""
+prev=""
+for a in "$@"; do
+  [[ $prev == --head-sha ]] && head=$a
+  prev=$a
+done
+echo "{\"status\":\"reviewed\",\"head_sha\":\"${head}\",\"verdict\":\"FIX-THEN-SHIP\",\"findings\":\"repair the candidate\"}"
 REVIEW
+chmod +x "$D/scripts/dispatch-review.sh"
 echo "$wt" > "$STATE/runs/gf-x-fx-x.wt"
 rc=0
-CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" gf-x-fx-x "$wt" T 2>/dev/null || rc=$?
+CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" gf-x-fx-x "$wt" "$PIPE_TASK" 2>/dev/null || rc=$?
 if (( rc == 0 )); then
   echo "FAIL fix-cap FIX-THEN-SHIP exited 0"
   exit 6
 fi
-grep -Fx 'gf-x-fx-x fix-cap reached' "$STATE/pipe.result" || { echo "FAIL fix-cap not recorded"; exit 6; }
 grep -Fx 'gf-x-fx-x review=FIX-THEN-SHIP' "$STATE/pipe.result" || { echo "FAIL cap review receipt missing"; exit 6; }
-# Negative control (fix_round errexit): fix_round must run with errexit ON, so a
-# failed brief write aborts the pipeline instead of falling through to the
-# repair dispatch. Put a DIRECTORY at the intended brief path so the redirect
-# fails with EISDIR regardless of privileges — removing write permissions on
-# the briefs dir does not stop a root test run. The standalone `fix_round fx`
-# invocation (not an `|| exit 1` list, which would disable errexit for the whole
-# function) must stop the pipeline. The discriminators: a non-zero exit AND no
-# rs/fx-* ref in the dispatch clone — under the `|| exit 1` bug the suppressed
-# write lets the fetch run and create the ref before launch-terra execs. The
-# FIX-THEN-SHIP review stub above is still active; a fresh single-marker name
-# stays below the repair cap.
-briefdir="$STATE/briefs/fx-fx-er.md"
+if grep -E 'fix_round|OWNER_MODE|fix-cap reached' "$P/pipe4.sh"; then
+  echo "FAIL pipe4.sh still carries a local repair counter"
+  exit 6
+fi
+# Negative control (brief path is a directory): pipe4 writes the ticket-run
+# brief under STATE/briefs. A directory at that path must stop the pipeline
+# instead of falling through to a repair dispatch.
+briefdir="$STATE/briefs/fx-er.md"
 if [[ -e $briefdir ]]; then echo "FAIL fx-er brief path already exists"; exit 6; fi
 mkdir -p "$briefdir"
 rc=0
-env -u GIT_ALLOW_PROTOCOL -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 GIT_ALLOW_PROTOCOL=file CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" fx-er "$wt" T 2>/dev/null || rc=$?
+env -u GIT_ALLOW_PROTOCOL -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 GIT_ALLOW_PROTOCOL=file CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" fx-er "$wt" "$PIPE_TASK" 2>/dev/null || rc=$?
 rm -rf "$briefdir"
 if (( rc == 0 )); then
-  echo "FAIL fix_round errexit: failed brief write did not stop the pipeline"
+  echo "FAIL brief-dir: directory at the brief path did not stop the pipeline"
   exit 6
 fi
 if git -C "$D/clone" show-ref --verify --quiet refs/heads/rs/fx-fx-er 2>/dev/null; then
-  echo "FAIL fix_round errexit: failed brief write still reached the repair fetch"
+  echo "FAIL brief-dir: failed brief write still reached a repair fetch"
   exit 6
 fi
 # Restore the SHIP-AS-IS stub the final case expects.
 cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
-echo "{\"status\":\"reviewed\",\"head_sha\":\"${!#}\",\"verdict\":\"SHIP-AS-IS\"}"
+#!/usr/bin/env bash
+head=""
+prev=""
+for a in "$@"; do
+  [[ $prev == --head-sha ]] && head=$a
+  prev=$a
+done
+echo "{\"status\":\"reviewed\",\"head_sha\":\"${head}\",\"verdict\":\"SHIP-AS-IS\"}"
 REVIEW
+chmod +x "$D/scripts/dispatch-review.sh"
 # With the documented opt-out the synchronous pipeline completes: a SHIP-AS-IS
 # review is the whole clearance now (the hotpath QC/AB stage is deferred).
 # Require a NEWLY APPENDED review receipt for this invocation: the earlier
@@ -460,7 +564,7 @@ REVIEW
 # `test review=SHIP-AS-IS` lines, so a line-presence grep would pass on stale
 # receipts. Drop `record "review=$verdict"` from pipe4.sh and this goes red.
 before_reviews=$(grep -c '^test review=' "$STATE/pipe.result" 2>/dev/null || true)
-CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" test "$wt" T
+CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" test "$wt" "$PIPE_TASK"
 after_reviews=$(grep -c '^test review=' "$STATE/pipe.result" 2>/dev/null || true)
 if (( after_reviews <= before_reviews )); then
   echo "FAIL restored SHIP-AS-IS run appended no new review receipt (before=$before_reviews after=$after_reviews)"
@@ -508,7 +612,7 @@ FAKE
 chmod +x "$D/fakebin/npm"
 rc=0
 PATH="$D/fakebin:$PATH" CANDIDATE_SANDBOX=0 BUFTARGET="$bufwt" \
-  bash "$P/pipe4.sh" buf-scope "$bufwt" T >"$D/bufscope.out" 2>&1 || rc=$?
+  bash "$P/pipe4.sh" buf-scope "$bufwt" "$PIPE_TASK" >"$D/bufscope.out" 2>&1 || rc=$?
 if (( rc != 0 )) || ! grep -Fx 'buf-scope review=SHIP-AS-IS' "$STATE/pipe.result"; then
   echo "FAIL buf-scope hub-without-buf pipeline did not complete (rc=$rc)"
   tail -5 "$D/bufscope.out"
@@ -535,7 +639,7 @@ FAKE
 chmod +x "$D/fakebin/npm"
 rc=0
 PATH="$D/fakebin:$PATH" CANDIDATE_SANDBOX=0 \
-  bash "$P/pipe4.sh" buf-scope "$bufwt" T >"$D/bufscope0.out" 2>&1 || rc=$?
+  bash "$P/pipe4.sh" buf-scope "$bufwt" "$PIPE_TASK" >"$D/bufscope0.out" 2>&1 || rc=$?
 if (( rc == 0 )) || ! grep -Fx 'buf-scope NPM-RED rc=0' "$STATE/pipe.result"; then
   echo "FAIL buf-scope missing-root-buf not NPM-RED (rc=$rc)"
   tail -5 "$D/bufscope0.out"
@@ -577,7 +681,7 @@ FAKE
 chmod +x "$D/fakebin/npm"
 rc=0
 PATH="$D/fakebin:$PATH" CANDIDATE_SANDBOX=0 BUFTARGET="$bufwt" \
-  bash "$P/pipe4.sh" buf-scope "$bufwt" T >"$D/bufscope1.out" 2>&1 || rc=$?
+  bash "$P/pipe4.sh" buf-scope "$bufwt" "$PIPE_TASK" >"$D/bufscope1.out" 2>&1 || rc=$?
 # Require a NEWLY APPENDED `buf-scope NPM-RED rc=3`: case (2) left an identical
 # rc=0 receipt, and case (4) leaves an identical rc=3 one, so a line-presence
 # grep passes on stale receipts. A dropped root-failure receipt (case 4) would
@@ -614,7 +718,7 @@ FAKE
 chmod +x "$D/fakebin/npm"
 rc=0
 PATH="$D/fakebin:$PATH" CANDIDATE_SANDBOX=0 \
-  bash "$P/pipe4.sh" buf-scope "$bufwt" T >"$D/bufscope2.out" 2>&1 || rc=$?
+  bash "$P/pipe4.sh" buf-scope "$bufwt" "$PIPE_TASK" >"$D/bufscope2.out" 2>&1 || rc=$?
 # Same freshness rule: the case-(3) hub failure left an identical rc=3 line, so
 # this must be a NEW append — otherwise dropping the root-failure record in
 # pipe4.sh leaves the regression green on the stale receipt. The pipeline must
@@ -631,3 +735,239 @@ if (( rc == 0 )) || [[ -e "$STATE/runs/regate-buf-scope.log" ]]; then
   exit 9
 fi
 git worktree remove --force "$bufwt"
+# Negative control (unpinned from-branch tip): a detached candidate at commit B
+# while refs/heads/impl/<n> already points at commit A must not hand ticket-run
+# the stale ref. Pin/refresh the from-branch at the worktree HEAD, or refuse
+# when the resolved tip still differs. Drop that pin in pipe4.sh and ticket-run
+# reviews A while $STATE/runs/<n>.log still names B.
+git -C "$REPO" checkout -q develop
+stale_sha=$(git -C "$REPO" rev-parse develop)
+pinwt=$WORKTREE_ROOT/rewt-pin
+git -C "$REPO" branch -f pin-cand develop
+git -C "$REPO" worktree add -q "$pinwt" pin-cand
+echo pin-candidate > "$pinwt/pin-feature"
+git -C "$pinwt" add pin-feature
+git -C "$pinwt" commit -qm "pin candidate" -m "Fleet-Task: fixture"
+cand_sha=$(git -C "$pinwt" rev-parse HEAD)
+git -C "$pinwt" checkout -q --detach HEAD
+git -C "$REPO" branch -f impl/pin-stale "$stale_sha"
+[[ $cand_sha != "$stale_sha" ]] || { echo "FAIL pin-stale fixture SHAs collided"; exit 10; }
+review_heads=$D/review-heads
+: > "$review_heads"
+cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
+#!/usr/bin/env bash
+head=""
+prev=""
+for a in "$@"; do
+  [[ $prev == --head-sha ]] && head=$a
+  prev=$a
+done
+printf '%s\n' "$head" >> "$REVIEW_HEADS"
+echo "{\"status\":\"reviewed\",\"head_sha\":\"${head}\",\"verdict\":\"SHIP-AS-IS\"}"
+REVIEW
+chmod +x "$D/scripts/dispatch-review.sh"
+rc=0
+REVIEW_HEADS="$review_heads" CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" pin-stale "$pinwt" "$PIPE_TASK" >"$D/pin-stale.out" 2>&1 || rc=$?
+resolved=$(git -C "$REPO" rev-parse --verify --quiet refs/heads/impl/pin-stale || true)
+if grep -Fxq "$stale_sha" "$review_heads"; then
+  echo "FAIL pin-stale: ticket-run reviewed the stale same-name branch tip $stale_sha (candidate HEAD $cand_sha, rc=$rc)"
+  tail -8 "$D/pin-stale.out"
+  exit 10
+fi
+if (( rc == 0 )); then
+  [[ $resolved == "$cand_sha" ]] || {
+    echo "FAIL pin-stale: pipeline succeeded but impl/pin-stale is $resolved, not candidate HEAD $cand_sha"
+    exit 10
+  }
+  grep -Fxq "$cand_sha" "$review_heads" || {
+    echo "FAIL pin-stale: success path did not review candidate HEAD $cand_sha (heads=$(tr '\n' ' ' < "$review_heads"))"
+    exit 10
+  }
+else
+  # Refuse is acceptable when the stale ref cannot be moved onto HEAD.
+  [[ $resolved != "$stale_sha" || $rc != 0 ]] || {
+    echo "FAIL pin-stale: stale tip survived and the pipeline did not refuse"
+    exit 10
+  }
+fi
+# Mutant: restore the unpinned branch pick (use an existing same-name ref as-is).
+mutpin=$D/mut-pin
+mkdir -p "$mutpin"
+cp "$P/common.sh" "$mutpin/common.sh"
+python3 - "$P/pipe4.sh" "$mutpin/pipe4.sh" <<'PY'
+from pathlib import Path
+import sys
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+t = src.read_text()
+# Restore the unpinned picker: keep a same-name ref even when it is not HEAD.
+old = '''branch=$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+if [[ -z $branch || $branch == HEAD ]]; then
+  if git -C "$REPO" rev-parse --verify --quiet "refs/heads/impl/$n" >/dev/null; then
+    branch="impl/$n"
+  elif git -C "$REPO" rev-parse --verify --quiet "refs/heads/$n" >/dev/null; then
+    branch="$n"
+  else
+    branch="pipe4/$n"
+    git -C "$REPO" branch -f "$branch" "$(git -C "$wt" rev-parse HEAD)"
+  fi
+fi
+repo_root="$REPO"
+if ! git -C "$repo_root" rev-parse --verify --quiet "$branch" >/dev/null; then
+  repo_root=$(git -C "$wt" rev-parse --show-toplevel)
+fi
+'''
+start = t.find('branch=$(git -C "$wt" rev-parse --abbrev-ref HEAD')
+end = t.find('brief="$STATE/briefs/$n.md"')
+if start == -1 or end == -1 or start >= end:
+    raise SystemExit('pin-stale mutant anchor missed')
+t = t[:start] + old + t[end:]
+dst.write_text(t)
+PY
+chmod +x "$mutpin/pipe4.sh"
+git -C "$REPO" branch -f impl/pin-stale "$stale_sha"
+: > "$review_heads"
+LANE_TICKET_RUN="$(cd "$P/.." && pwd)/ticket-run.sh" \
+  REVIEW_HEADS="$review_heads" CANDIDATE_SANDBOX=0 bash "$mutpin/pipe4.sh" pin-stale "$pinwt" "$PIPE_TASK" >"$D/pin-stale-mut.out" 2>&1 || true
+if ! grep -Fxq "$stale_sha" "$review_heads"; then
+  echo "FAIL pin-stale NEGATIVE CONTROL: unpinned mutant did not review stale tip $stale_sha (heads=$(tr '\n' ' ' < "$review_heads"))"
+  tail -8 "$D/pin-stale-mut.out"
+  exit 10
+fi
+git -C "$REPO" worktree remove --force "$pinwt"
+# Negative control (reviewer override): pipe4 must not pass --review-runner or
+# --review-model. ticket-run owns the review pool and the same-family skip.
+# Restore those two flags in pipe4.sh and this argv check goes red.
+cat >"$D/scripts/dispatch-review.sh" <<'REVIEW'
+#!/usr/bin/env bash
+head=""
+prev=""
+for a in "$@"; do
+  [[ $prev == --head-sha ]] && head=$a
+  prev=$a
+done
+echo "{\"status\":\"reviewed\",\"head_sha\":\"${head}\",\"verdict\":\"SHIP-AS-IS\"}"
+REVIEW
+chmod +x "$D/scripts/dispatch-review.sh"
+revwt=$WORKTREE_ROOT/rewt-rev
+git -C "$REPO" checkout -q develop
+git -C "$REPO" branch -f rev-cand develop
+git -C "$REPO" worktree add -q "$revwt" rev-cand
+echo rev-candidate > "$revwt/rev-feature"
+git -C "$revwt" add rev-feature
+git -C "$revwt" commit -qm "rev candidate" -m "Fleet-Task: fixture"
+tr_args=$D/ticket-run.args
+: > "$tr_args"
+cat >"$D/ticket-run-record.sh" <<RECORD
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$tr_args"
+exec bash "$(cd "$P/.." && pwd)/ticket-run.sh" "\$@"
+RECORD
+chmod +x "$D/ticket-run-record.sh"
+rc=0
+LANE_TICKET_RUN="$D/ticket-run-record.sh" CANDIDATE_SANDBOX=0 \
+  bash "$P/pipe4.sh" rev-seat "$revwt" "$PIPE_TASK" >"$D/rev-seat.out" 2>&1 || rc=$?
+if grep -Eq -- '--review-runner|--review-model' "$tr_args"; then
+  echo "FAIL rev-seat: pipe4 passed review seat flags: $(tr '\n' ' ' < "$tr_args")"
+  tail -8 "$D/rev-seat.out"
+  exit 11
+fi
+grep -Fxq -- '--from-branch' "$tr_args" || {
+  echo "FAIL rev-seat: ticket-run was not invoked with --from-branch (rc=$rc args=$(tr '\n' ' ' < "$tr_args"))"
+  exit 11
+}
+# Mutant: put the REVIEWERS[0] override back.
+mutrev=$D/mut-rev
+mkdir -p "$mutrev"
+cp "$P/common.sh" "$mutrev/common.sh"
+python3 - "$P/pipe4.sh" "$mutrev/pipe4.sh" <<'PY'
+from pathlib import Path
+import sys
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+t = src.read_text()
+needle = 'bash "$ticket_run" --brief "$brief" --fleet-task "$task" --branch "$branch" \\\n  --from-branch "$branch" --repo-root "$repo_root" --base "$BASE" --out "$out" \\\n  "${nopush[@]}" || rc=$?'
+insert = '''review_args=()
+if [[ -n ${REVIEWERS:-} ]]; then
+  IFS=, read -ra _panel <<< "$REVIEWERS"
+  _seat=${_panel[0]}
+  review_args=(--review-runner "${_seat%%:*}" --review-model "${_seat#*:}")
+fi
+bash "$ticket_run" --brief "$brief" --fleet-task "$task" --branch "$branch" \\
+  --from-branch "$branch" --repo-root "$repo_root" --base "$BASE" --out "$out" \\
+  "${review_args[@]}" "${nopush[@]}" || rc=$?'''
+if needle not in t:
+    # Live file may still pass review_args; treat that as the unfixed baseline.
+    if '--review-runner' in t:
+        dst.write_text(t)
+        raise SystemExit(0)
+    raise SystemExit('rev-seat mutant anchor missed')
+dst.write_text(t.replace(needle, insert, 1))
+PY
+chmod +x "$mutrev/pipe4.sh"
+: > "$tr_args"
+LANE_TICKET_RUN="$D/ticket-run-record.sh" CANDIDATE_SANDBOX=0 \
+  bash "$mutrev/pipe4.sh" rev-seat "$revwt" "$PIPE_TASK" >"$D/rev-seat-mut.out" 2>&1 || true
+if ! grep -Eq -- '--review-runner|--review-model' "$tr_args"; then
+  echo "FAIL rev-seat NEGATIVE CONTROL: mutant did not pass review flags: $(tr '\n' ' ' < "$tr_args")"
+  tail -8 "$D/rev-seat-mut.out"
+  exit 11
+fi
+git -C "$REPO" worktree remove --force "$revwt"
+# Negative control (junk_in_diff): a candidate that adds target/ must be
+# rejected before review. Restore is the pre-wrapper gate from 829d9141.
+# Drop that gate in pipe4.sh and the junk tree proceeds to ticket-run.
+junkwt=$WORKTREE_ROOT/rewt-junk
+git -C "$REPO" checkout -q develop
+git -C "$REPO" branch -f junk-cand develop
+git -C "$REPO" worktree add -q "$junkwt" junk-cand
+mkdir -p "$junkwt/target"
+echo junk > "$junkwt/target/out.bin"
+git -C "$junkwt" add target/out.bin
+git -C "$junkwt" commit -qm "junk candidate" -m "Fleet-Task: fixture"
+before_reviews=$(grep -c '^junk-path review=' "$STATE/pipe.result" 2>/dev/null || true)
+rc=0
+CANDIDATE_SANDBOX=0 bash "$P/pipe4.sh" junk-path "$junkwt" "$PIPE_TASK" >"$D/junk-path.out" 2>&1 || rc=$?
+if (( rc != 15 )) || ! grep -q 'junk-path junk_in_diff' "$STATE/pipe.result"; then
+  echo "FAIL junk-path: target/ was not rejected as junk_in_diff (rc=$rc)"
+  tail -8 "$D/junk-path.out"
+  grep 'junk-path' "$STATE/pipe.result" || true
+  exit 12
+fi
+after_reviews=$(grep -c '^junk-path review=' "$STATE/pipe.result" 2>/dev/null || true)
+if (( after_reviews > before_reviews )); then
+  echo "FAIL junk-path: junk candidate reached review"
+  exit 12
+fi
+# Mutant: delete the junk gate so the same tree is handed to ticket-run.
+mutjunk=$D/mut-junk
+mkdir -p "$mutjunk"
+cp "$P/common.sh" "$mutjunk/common.sh"
+python3 - "$P/pipe4.sh" "$mutjunk/pipe4.sh" <<'PY'
+from pathlib import Path
+import sys
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+t = src.read_text()
+start = t.find('node - "$wt" "$STATE/pipe.result"')
+end = t.find("\nSANITY\n")
+if start == -1 or end == -1 or start >= end:
+    raise SystemExit('junk mutant anchor missed')
+# Drop the gate; keep a done-log write so the wrapper can continue.
+replacement = (
+    'printf \'%s\\n\' "{\\"status\\":\\"done\\",\\"worktree\\":\\"$wt\\",\\"commit\\":\\"$sha\\"}" '
+    '> "$STATE/runs/$n.log"\n'
+)
+t = t[:start] + replacement + t[end + len("\nSANITY\n"):]
+if "function junkPaths" in t:
+    raise SystemExit('junk mutant still contains junk_in_diff')
+dst.write_text(t)
+PY
+chmod +x "$mutjunk/pipe4.sh"
+before_reviews=$(grep -c '^junk-path review=' "$STATE/pipe.result" 2>/dev/null || true)
+LANE_TICKET_RUN="$(cd "$P/.." && pwd)/ticket-run.sh" CANDIDATE_SANDBOX=0 \
+  bash "$mutjunk/pipe4.sh" junk-path "$junkwt" "$PIPE_TASK" >"$D/junk-path-mut.out" 2>&1 || true
+after_reviews=$(grep -c '^junk-path review=' "$STATE/pipe.result" 2>/dev/null || true)
+if (( after_reviews <= before_reviews )); then
+  echo "FAIL junk-path NEGATIVE CONTROL: mutant did not reach review (gate still present?)"
+  tail -8 "$D/junk-path-mut.out"
+  exit 12
+fi
+git -C "$REPO" worktree remove --force "$junkwt"

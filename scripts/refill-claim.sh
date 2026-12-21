@@ -6,6 +6,10 @@
 # the claim, and an executor whose liveness cannot be confirmed is kept and listed as
 # an exception. A confirmed-dead executor is archived under
 # archive/<ticket>/<version>/<token>/ and is never overwritten.
+# Restart reclaim (lane-pipe-cutover u3) checks persisted child identity/epoch
+# before treating a pid as dead; alive or unknown is never seized. A ticket that
+# still occupies a slot (committed tip, unsettled/blocked completion, live child)
+# is kept even when the executor pid is gone.
 #
 # Usage:
 #   refill-claim.sh version --ticket ID [--revision REV]
@@ -150,6 +154,115 @@ executor_state() { # alive | dead | unknown
   # EPERM and ESRCH both make kill -0 fail. A remaining /proc entry is not a
   # confirmed exit, so the claim stays.
   if [ -d "/proc/$pid" ]; then printf 'unknown'; else printf 'dead'; fi
+}
+
+# claim_holder_state <claim.json> — alive|dead|unknown using persisted child identity/epoch
+# when the claim recorded one. A missing or mismatched identity is unknown (never seized).
+claim_holder_state() {
+  local claim="$1" pid child epoch rec_child rec_epoch rec_pid
+  pid="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.executor==null?"":String(j.executor))}catch{}' -- "$claim" 2>/dev/null || true)"
+  child="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(typeof j.child==="string"?j.child:"")}catch{}' -- "$claim" 2>/dev/null || true)"
+  epoch="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.child_epoch==null?"":String(j.child_epoch))}catch{}' -- "$claim" 2>/dev/null || true)"
+  if [ -n "$child" ]; then
+    rec_child=""
+    rec_epoch=""
+    rec_pid=""
+    local state_dir runs f
+    state_dir="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
+    runs="${AUTOPILOT_DISPATCH_RUNS_DIR:-$state_dir/runs}"
+    for f in "$runs"/*.child.json "$state_dir/runs"/*.child.json "$runs"/*/child.json; do
+      [ -f "$f" ] || continue
+      rec_child="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(typeof j.child==="string"?j.child:"")}catch{}' -- "$f" 2>/dev/null || true)"
+      [ "$rec_child" = "$child" ] || continue
+      rec_epoch="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.epoch!=null?String(j.epoch):(j.started_epoch!=null?String(j.started_epoch):(j.at||"")))}catch{}' -- "$f" 2>/dev/null || true)"
+      rec_pid="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.dispatch_pid!=null?String(j.dispatch_pid):(j.pid!=null?String(j.pid):""))}catch{}' -- "$f" 2>/dev/null || true)"
+      if [ -z "$rec_pid" ]; then
+        rec_pid="$(node -e '
+          const fs = require("fs"), path = require("path");
+          const childFile = process.argv[1];
+          const cands = [];
+          if (childFile.endsWith(".child.json")) {
+            const stem = childFile.slice(0, -".child.json".length);
+            cands.push(stem + ".log", stem + ".qwen4.log", stem + ".q4l.log");
+          } else if (path.basename(childFile) === "child.json") {
+            const dir = path.dirname(childFile);
+            cands.push(path.join(dir, "qwen4.log"), path.join(dir, "q4l.log"));
+            try { for (const n of fs.readdirSync(dir)) if (n.endsWith(".log")) cands.push(path.join(dir, n)); } catch {}
+          }
+          for (const file of cands) {
+            try {
+              const j = JSON.parse(fs.readFileSync(file, "utf8"));
+              if (j && j.dispatch_pid != null) { process.stdout.write(String(j.dispatch_pid)); process.exit(0); }
+            } catch {}
+          }
+        ' -- "$f" 2>/dev/null || true)"
+      fi
+      break
+    done
+    if [ -z "$rec_child" ]; then printf 'unknown'; return 0; fi
+    if [ -n "$epoch" ] && [ -n "$rec_epoch" ] && [ "$epoch" != "$rec_epoch" ]; then printf 'unknown'; return 0; fi
+    if [ -n "$rec_pid" ]; then pid="$rec_pid"; fi
+  fi
+  executor_state "$pid"
+}
+
+ticket_live_child() { # <ticket> — rc 0 when persisted child identity is alive or unknown
+  local ticket="$1" state_dir store repo
+  state_dir="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
+  store="${REFILL_CLAIM_STORE:-$state_dir/refill-claims}"
+  repo="${REFILL_RECONCILE_REPO:-}"
+  node -e '
+    const skip = require(process.argv[1]);
+    const ev = skip.collectTicketEvidence(process.argv[2], {
+      stateDir: process.argv[3],
+      claimStore: process.argv[4],
+      repoRoot: process.argv[5],
+      runsDir: process.env.AUTOPILOT_DISPATCH_RUNS_DIR || "",
+      procRoot: process.env.REFILL_CLAIM_PROC_ROOT || "",
+      reconciled: true,
+    });
+    process.exit(ev.liveChild ? 0 : 1);
+  ' "$SELF_DIR/lib/dispatch-skip.js" "$ticket" "$state_dir" "$store" "$repo" 2>/dev/null
+}
+
+ticket_occupies_or_live() { # <ticket> — rc 0 when the ticket must keep its slot / not be seized
+  local ticket="$1" state_dir store repo
+  state_dir="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
+  store="${REFILL_CLAIM_STORE:-$state_dir/refill-claims}"
+  repo="${REFILL_RECONCILE_REPO:-}"
+  node -e '
+    const skip = require(process.argv[1]);
+    const ev = skip.collectTicketEvidence(process.argv[2], {
+      stateDir: process.argv[3],
+      claimStore: process.argv[4],
+      repoRoot: process.argv[5],
+      runsDir: process.env.AUTOPILOT_DISPATCH_RUNS_DIR || "",
+      procRoot: process.env.REFILL_CLAIM_PROC_ROOT || "",
+      reconciled: true,
+    });
+    process.exit(skip.occupiesSlot(ev) || ev.liveChild ? 0 : 1);
+  ' "$SELF_DIR/lib/dispatch-skip.js" "$ticket" "$state_dir" "$store" "$repo" 2>/dev/null
+}
+
+persist_child_on_claim() { # <claim.json> <ticket>
+  local claim="$1" ticket="$2" state_dir runs f child epoch
+  state_dir="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
+  runs="${AUTOPILOT_DISPATCH_RUNS_DIR:-$state_dir/runs}"
+  for f in "$runs/$ticket".*.child.json "$state_dir/runs/$ticket".*.child.json "$runs"/*/child.json; do
+    [ -f "$f" ] || continue
+    child="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(j.task && j.task!==process.argv[2] && !(process.argv[1]||"").includes(process.argv[2])) process.exit(0); process.stdout.write(typeof j.child==="string"?j.child:"")}catch{}' -- "$f" "$ticket" 2>/dev/null || true)"
+    [ -n "$child" ] || continue
+    epoch="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.epoch!=null?String(j.epoch):(j.started_epoch!=null?String(j.started_epoch):(j.at||"")))}catch{}' -- "$f" 2>/dev/null || true)"
+    node -e '
+      const fs = require("fs");
+      const p = process.argv[1];
+      const j = JSON.parse(fs.readFileSync(p, "utf8"));
+      j.child = process.argv[2];
+      if (process.argv[3]) j.child_epoch = process.argv[3];
+      fs.writeFileSync(p, JSON.stringify(j) + "\n");
+    ' -- "$claim" "$child" "$epoch" 2>/dev/null || true
+    return 0
+  done
 }
 
 note_exception() {
@@ -352,10 +465,11 @@ case "$CMD" in
     ;;
   reconcile)
     with_lock || exit 4
-    node - "$STORE" <<'NODE'
+    node - "$STORE" "$SELF_DIR" <<'NODE'
 const fs = require("fs");
 const path = require("path");
 const store = process.argv[2];
+const selfDir = process.argv[3];
 const { spawnSync } = require("child_process");
 function stateOf(pid) {
   const root = process.env.REFILL_CLAIM_PROC_ROOT;
@@ -399,7 +513,73 @@ for (const dir of found) {
     lines.push(JSON.stringify(row));
     continue;
   }
-  const st = stateOf(j.executor);
+  let st = stateOf(j.executor);
+  if (j.child) {
+    // Identity/epoch is the restart authority: unknown or alive is never seized.
+    const runs = process.env.AUTOPILOT_DISPATCH_RUNS_DIR
+      || path.join(process.env.AUTOPILOT_STATE_DIR || path.join(process.env.AUTOPILOT_HOME || path.join(process.env.HOME || "", ".autopilot"), "state"), "runs");
+    let matched = null;
+    const consider = (file) => {
+      try {
+        const rec = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (rec && rec.child === j.child) matched = rec;
+      } catch {}
+    };
+    try {
+      for (const name of fs.readdirSync(runs)) {
+        const p = path.join(runs, name);
+        if (name.endsWith(".child.json")) consider(p);
+        else {
+          try { if (fs.statSync(p).isDirectory()) consider(path.join(p, "child.json")); } catch {}
+        }
+      }
+    } catch {}
+    if (!matched) st = "unknown";
+    else if (j.child_epoch && (matched.epoch || matched.started_epoch || matched.at) && String(j.child_epoch) !== String(matched.epoch || matched.started_epoch || matched.at)) st = "unknown";
+    else if (matched.dispatch_pid || matched.pid) st = stateOf(matched.dispatch_pid || matched.pid);
+    else {
+      const runs = process.env.AUTOPILOT_DISPATCH_RUNS_DIR
+        || path.join(process.env.AUTOPILOT_STATE_DIR || path.join(process.env.AUTOPILOT_HOME || path.join(process.env.HOME || "", ".autopilot"), "state"), "runs");
+      let logPid = "";
+      const considerLog = (file) => {
+        if (logPid) return;
+        try {
+          const rec = JSON.parse(fs.readFileSync(file, "utf8"));
+          if (rec && rec.task && rec.task !== j.ticket) return;
+          if (rec && rec.dispatch_pid != null) logPid = String(rec.dispatch_pid);
+        } catch {}
+      };
+      try {
+        for (const name of fs.readdirSync(runs)) {
+          if (name.endsWith(".qwen4.log") || name.endsWith(".q4l.log") || name.endsWith(".log")) considerLog(path.join(runs, name));
+          else {
+            try {
+              if (fs.statSync(path.join(runs, name)).isDirectory()) {
+                considerLog(path.join(runs, name, "qwen4.log"));
+                considerLog(path.join(runs, name, "q4l.log"));
+              }
+            } catch {}
+          }
+        }
+      } catch {}
+      if (logPid) st = stateOf(logPid);
+    }
+  }
+  if (st === "dead") {
+    // Occupying tickets (tip / blocked / live child) keep the slot: do not archive.
+    try {
+      const skip = require(path.join(selfDir, "lib", "dispatch-skip.js"));
+      const stateDir = process.env.AUTOPILOT_STATE_DIR
+        || path.join(process.env.AUTOPILOT_HOME || path.join(process.env.HOME || "", ".autopilot"), "state");
+      const ev = skip.collectTicketEvidence(j.ticket, {
+        stateDir, claimStore: store, repoRoot: process.env.REFILL_RECONCILE_REPO || "",
+        runsDir: process.env.AUTOPILOT_DISPATCH_RUNS_DIR || "",
+        procRoot: process.env.REFILL_CLAIM_PROC_ROOT || "",
+        reconciled: true,
+      });
+      if (skip.occupiesSlot(ev) || ev.liveChild) st = "alive";
+    } catch { /* skip module missing: fall through to pid verdict */ }
+  }
   if (st === "dead") dead.push(dir);
   else if (st === "unknown") {
     const row = { at: Date.now(), ticket: j.ticket, version: j.version, why: "executor_unknown", fencing: j.fencing };
@@ -454,7 +634,12 @@ case "$CMD" in
       meta="$(read_claim 2>/dev/null)" || { note_exception "claim_unreadable" "$TICKET" "$VERSION"; exit 11; }
       old_tok="$(printf '%s\n' "$meta" | sed -n '1p')"
       old_pid="$(printf '%s\n' "$meta" | sed -n '2p')"
-      st="$(executor_state "$old_pid")"
+      st="$(claim_holder_state "$ACTIVE/claim.json")"
+      # A live persisted child is never seized, even when the recorded executor pid is gone.
+      if ticket_live_child "$TICKET"; then
+        echo "refill-claim: held by live child ticket=$TICKET version=$VERSION" >&2
+        exit 10
+      fi
       case "$st" in
         alive)
           echo "refill-claim: held by live executor pid=$old_pid ticket=$TICKET version=$VERSION" >&2
@@ -514,6 +699,7 @@ case "$CMD" in
       rm -rf "$ACTIVE"
       exit 4
     }
+    persist_child_on_claim "$ACTIVE/claim.json" "$TICKET"
     printf '%s\n' "$token"
     exit 0
     ;;

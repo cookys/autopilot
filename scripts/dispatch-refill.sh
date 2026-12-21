@@ -574,6 +574,202 @@ target_reserve() { # <ticket> <token>
   ' "$LEASE_DIR" "$1" "$TARGET_SEAT_KEY" "$$" "$2" "$LEASE_TTL_SECS" 2>/dev/null
 }
 
+# ---- u3 restart reconcile (lane-pipe-cutover §4) -------------------------------------------------------
+# After a restart the --target round, still inside the per-seat flock, reconciles committed
+# tips, unsettled completion rows and persisted child identity BEFORE any lease is archived
+# or re-acquired. TEST-ONLY seam REFILL_ARCHIVE_BEFORE_RECONCILE=1 reverses that order so
+# recover-reconcile-before-archive can prove the shipped sequence is load-bearing.
+CLAIM_STORE_T="${REFILL_CLAIM_STORE:-$STATE_DIR_T/refill-claims}"
+CLAIM_SH_T="${REFILL_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
+SWEEP_SH_T="${REFILL_SWEEP_SH:-$SELF_DIR/refill-sweep.sh}"
+SKIP_JS_T="$SELF_DIR/lib/dispatch-skip.js"
+RECOVER_ORDER_JSONL="$STATE_DIR_T/refill-recover-order.jsonl"
+
+recover_order_log() { # <step>
+  mkdir -p "$STATE_DIR_T" 2>/dev/null || true
+  printf '{"at":"%s","step":"%s","seat":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "${SEAT:-}" >> "$RECOVER_ORDER_JSONL" 2>/dev/null || true
+}
+
+ticket_evidence_json() { # <ticket> [reconciled=0|1]
+  local rec="${2:-1}"
+  node -e '
+    const skip = require(process.argv[1]);
+    const ev = skip.collectTicketEvidence(process.argv[2], {
+      stateDir: process.argv[3],
+      claimStore: process.argv[4],
+      repoRoot: process.argv[5],
+      runsDir: process.env.AUTOPILOT_DISPATCH_RUNS_DIR || "",
+      procRoot: process.env.REFILL_CLAIM_PROC_ROOT || "",
+      reconciled: process.argv[6] === "1",
+    });
+    process.stdout.write(JSON.stringify({
+      ev,
+      occupy: skip.occupiesSlot(ev),
+      reacquire: skip.mayReacquireImplement(ev),
+    }));
+  ' "$SKIP_JS_T" "$1" "$STATE_DIR_T" "$CLAIM_STORE_T" "$REPO_ROOT" "$rec" 2>/dev/null || printf '{"occupy":false,"reacquire":false}'
+}
+
+ticket_occupies_slot() { # <ticket>
+  local js
+  js="$(ticket_evidence_json "$1" 1)"
+  printf '%s' "$js" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.exit(JSON.parse(s).occupy?0:1)}catch{process.exit(1)}})'
+}
+
+target_completion_recovery() {
+  recover_order_log "reconcile"
+  if [ -x "$SWEEP_SH_T" ] || [ -r "$SWEEP_SH_T" ]; then
+    timeout 60 bash "$SWEEP_SH_T" --completion-recovery --repo-root "$REPO_ROOT" >/dev/null 2>&1 || true
+  fi
+}
+
+target_lease_dispose() {
+  recover_order_log "archive"
+  if [ -r "$CLAIM_SH_T" ]; then
+    REFILL_RECONCILE_REPO="$REPO_ROOT" timeout 30 bash "$CLAIM_SH_T" reconcile >/dev/null 2>&1 || true
+  fi
+}
+
+target_reattach_completions() {
+  # One continuation per unsettled (task, sha): ticket-run --from-branch, never implement.
+  local stamp_root="$STATE_DIR_T/refill-reattach"
+  mkdir -p "$stamp_root" 2>/dev/null || true
+  node -e '
+    const fs = require("fs"), path = require("path");
+    const { spawnSync } = require("child_process");
+    const store = process.argv[1];
+    const cq = process.argv[2];
+    const root = path.join(store, "completion");
+    let tasks = [];
+    try { tasks = fs.readdirSync(root); } catch { process.exit(0); }
+    for (const task of tasks) {
+      if (task === "attempts" || task === "repairs") continue;
+      let rows = [];
+      if (cq) {
+        const listed = spawnSync(process.execPath, [cq, "list", "--store", store, "--task", task], {
+          encoding: "utf8", timeout: 20000,
+        });
+        if (listed.status === 0) {
+          try { rows = JSON.parse(listed.stdout || "").rows || []; } catch { rows = []; }
+        }
+      }
+      if (!rows.length) {
+        const dir = path.join(root, task);
+        let names = [];
+        try { names = fs.readdirSync(dir); } catch { continue; }
+        for (const name of names) {
+          if (!name.endsWith(".json")) continue;
+          let row;
+          try { row = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")); } catch { continue; }
+          const jpath = path.join(dir, name.replace(/\.json$/, ".journal.jsonl"));
+          try {
+            for (const line of fs.readFileSync(jpath, "utf8").split("\n")) {
+              if (!line.trim()) continue;
+              try {
+                const j = JSON.parse(line);
+                if (j && j.u === true && j.state && typeof j.state === "object") row = Object.assign({}, row, j.state);
+              } catch {}
+            }
+          } catch {}
+          if (row) rows.push(row);
+        }
+      }
+      for (const row of rows) {
+        if (!row || row.superseded_by) continue;
+        const stage = String(row.stage || "");
+        if (stage === "merged" || stage === "handed_in" || stage === "readback") continue;
+        const sha = row.commit_sha || "";
+        const branch = row.branch || "";
+        if (!sha) continue;
+        process.stdout.write([task, sha, branch].join("\t") + "\n");
+      }
+    }
+  ' "$CLAIM_STORE_T" "$SELF_DIR/lib/completion-queue.js" 2>/dev/null | while IFS=$'\t' read -r rtask rsha rbranch; do
+    [ -n "$rtask" ] && [ -n "$rsha" ] || continue
+    local stamp="$stamp_root/$rtask/$rsha"
+    [ -f "$stamp" ] && continue
+    mkdir -p "$stamp_root/$rtask" 2>/dev/null || true
+    local brief out
+    brief="$(mktemp "$STATE_DIR_T/refill-reattach-brief-XXXXXX")" || continue
+    printf 'restart reattach %s %s\n' "$rtask" "$rsha" > "$brief"
+    out="$STATE_DIR_T/refill-reattach-$rtask-$rsha.json"
+    local tr_rc=0
+    timeout 900 bash "$TICKET_RUN_SCRIPT" --brief "$brief" --fleet-task "$rtask" \
+      --branch "${rbranch:-feat/auto}" --repo-root "$REPO_ROOT" --from-branch "${rbranch:-feat/auto}" \
+      --out "$out" >/dev/null 2>&1 || tr_rc=$?
+    if [ "$tr_rc" -eq 0 ]; then
+      : > "$stamp"
+    fi
+    rm -f "$brief"
+  done
+}
+
+target_restart_reconcile() {
+  if [ "${REFILL_ARCHIVE_BEFORE_RECONCILE:-}" = "1" ]; then
+    target_lease_dispose
+    target_completion_recovery
+  else
+    target_completion_recovery
+    target_lease_dispose
+  fi
+  target_reattach_completions
+}
+
+target_occupying_extra() { # <seat> — occupying tickets that are not already a live lease
+  node -e '
+    const fs = require("fs"), path = require("path");
+    const skip = require(process.argv[1]);
+    const [skipJs, stateDir, store, repo, seat, leaseDir, procRoot] = process.argv.slice(1);
+    function pidState(p) {
+      if (procRoot) {
+        try {
+          const s = fs.readFileSync(path.join(procRoot, String(p)), "utf8").split("\n")[0].trim();
+          if (s === "alive" || s === "dead" || s === "unknown") return s;
+        } catch { return "unknown"; }
+        return "unknown";
+      }
+      if (!/^[0-9]+$/.test(String(p || ""))) return "unknown";
+      try { process.kill(Number(p), 0); return "alive"; } catch (e) { return e && e.code === "EPERM" ? "unknown" : "dead"; }
+    }
+    const ids = new Set();
+    const add = (id) => { if (/^[A-Za-z0-9._-]{1,128}$/.test(id) && id !== "." && id !== "..") ids.add(id); };
+    try {
+      for (const name of fs.readdirSync(path.join(store, "completion"))) {
+        if (name !== "attempts" && name !== "repairs") add(name);
+      }
+    } catch {}
+    try {
+      for (const name of fs.readdirSync(path.join(store, "completion", "attempts"))) add(name);
+    } catch {}
+    try {
+      for (const name of fs.readdirSync(path.join(store, "active"))) add(name);
+    } catch {}
+    try {
+      for (const line of fs.readFileSync(path.join(stateDir, "refill-sweep-starts.jsonl"), "utf8").split("\n")) {
+        try { const r = JSON.parse(line); if (r && r.task) add(r.task); } catch {}
+      }
+    } catch {}
+    let extra = 0;
+    for (const id of ids) {
+      const ev = skip.collectTicketEvidence(id, {
+        stateDir, claimStore: store, repoRoot: repo,
+        runsDir: process.env.AUTOPILOT_DISPATCH_RUNS_DIR || "",
+        procRoot: process.env.REFILL_CLAIM_PROC_ROOT || "",
+        reconciled: true,
+      });
+      if (!skip.occupiesSlot(ev)) continue;
+      let liveLease = false;
+      try {
+        const rec = JSON.parse(fs.readFileSync(path.join(leaseDir, id + ".json"), "utf8"));
+        // Count extra unless target_counts would already count this lease: alive pid, not reserved.
+        if (rec && rec.stage !== "done" && rec.reserved !== 1 && pidState(rec.pid) === "alive") liveLease = true;
+      } catch {}
+      if (!liveLease) extra += 1;
+    }
+    process.stdout.write(String(extra));
+  ' "$SKIP_JS_T" "$STATE_DIR_T" "$CLAIM_STORE_T" "$REPO_ROOT" "${1:-}" "$LEASE_DIR" "$REFILL_LEASE_PROC_ROOT" 2>/dev/null || printf '0'
+}
+
 # target_record_held <ticket> — rc 0 when a live lease or reservation record holds this ticket
 # (any seat: a run in flight elsewhere is never re-picked), rc 1 when the store has no record
 # that blocks. A plain record → held while the lease is unexpired, or the holder is not confirmed
@@ -1221,6 +1417,11 @@ if [ -n "$TARGET" ]; then
   exec {target_fd}>"$TARGET_LOCK" || { echo "dispatch-refill: target lock unavailable: $TARGET_LOCK" >&2; exit 1; }
   flock -w 60 "$target_fd" || { echo "dispatch-refill: target lock busy past 60s (seat=$SEAT)" >&2; exit 1; }
 
+  # u3: reconcile committed tips, completion rows and child identity BEFORE lease disposition.
+  if [ "$DRY_RUN" -ne 1 ]; then
+    target_restart_reconcile
+  fi
+
   # ---- recompute: active and reserved for THIS seat ---------------------------------------------------
   target_counts_out="$(target_counts "$TARGET_SEAT_KEY")"
   target_active="${target_counts_out%%$'\t'*}"
@@ -1228,6 +1429,9 @@ if [ -n "$TARGET" ]; then
   target_reserved="${target_rest%%$'\t'*}"
   case "$target_active" in ''|*[!0-9]*) target_active=0 ;; esac
   case "$target_reserved" in ''|*[!0-9]*) target_reserved=0 ;; esac
+  occ_extra="$(target_occupying_extra "$TARGET_SEAT_KEY")"
+  case "$occ_extra" in ''|*[!0-9]*) occ_extra=0 ;; esac
+  target_active=$((target_active + occ_extra))
   # ---- the eligible queue ----------------------------------------------------------------------------
   # The same queue read and the same candidate filter as the classic path (open state, empty
   # waiting_on, dispatch-skip seat guard, stuck-repeat-failure history, P0-first/created-oldest).
@@ -1356,6 +1560,7 @@ if [ -n "$TARGET" ]; then
     while IFS= read -r cid; do
       [ -n "$cid" ] || continue
       target_record_held "$cid" && continue
+      ticket_occupies_slot "$cid" && continue
       candidate_is_startable "$cid" || continue
       target_eligible_ids="${target_eligible_ids:+$target_eligible_ids }$cid"
     done <<< "$target_candidates"
@@ -1414,7 +1619,7 @@ if [ -n "$TARGET" ]; then
     # the pinned branch admits when the reason is empty OR "ok" and the cap leaves room.
     # An existing live record for the pin (a reservation or lease this round did NOT write)
     # refuses too — the round's own 4b-equivalent gate: never reserve over a held ticket.
-    if { [ -n "$target_reason" ] && [ "$target_reason" != "ok" ]; } || [ "$target_cap" -lt 1 ] || target_record_held "$cid"; then
+    if { [ -n "$target_reason" ] && [ "$target_reason" != "ok" ]; } || [ "$target_cap" -lt 1 ] || target_record_held "$cid" || ticket_occupies_slot "$cid"; then
       # Refused (at_target / no_eligible / queue failure): the census row below names why and
       # the verdict line is the caller's contract (refill-sweep's starts) — a refusal must be
       # visible on stdout, not only in the census. The round exits 0 right after: the classic

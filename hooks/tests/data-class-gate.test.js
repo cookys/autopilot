@@ -15,12 +15,15 @@ const POLICY_JS = path.join(ROOT, 'scripts', 'lib', 'data-class-policy.js');
 const RAIL = path.join(ROOT, 'scripts', 'dispatch-hetero.sh');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dcg-'));
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dcg-home-'));
+const AUTOPILOT_HOME = path.join(HOME, '.autopilot');
+fs.mkdirSync(AUTOPILOT_HOME, { recursive: true });
 const LANES = path.join(tmp, 'lanes.json');
 fs.writeFileSync(LANES, JSON.stringify({ lanes: {
   priv: { data_class: 'private', origin: 'manual' },
   open: { data_class: 'internal', origin: 'manual' },
 } }));
-const baseEnv = { ...process.env, AUTOPILOT_DATA_CLASS_LANES_PATH: LANES, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' };
+const baseEnv = { ...process.env, HOME, AUTOPILOT_HOME, AUTOPILOT_DATA_CLASS_LANES_PATH: LANES, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' };
 
 const DENIED = ['kimi', 'minimax', 'glm-5.4', 'qwen', 'deepseek-v4.1-flash', 'grok-4.7', 'gpt-6.1-terra', 'gemini-4-hydrogen-low', 'agy', 'codex'];
 const PRIV_REFUSED = ['kimi', 'minimax', 'glm-5.4', 'qwen', 'deepseek-v4.1-flash', 'cursor']; // cloud Chinese + bare runner name (unknown family)
@@ -37,7 +40,7 @@ test('private lane refuses cloud Chinese models, allows Claude / OpenAI / Google
 });
 
 test('308 acceptance (real registry): codex allowed, z.ai refused, local GLM allowed', () => {
-  const real = { ...process.env, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' };
+  const real = { ...process.env, HOME, AUTOPILOT_HOME, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' };
   delete real.AUTOPILOT_DATA_CLASS_LANES_PATH;
   for (const lane of ['308', 'mple2', 'msn', 'thinksmart', 'alfred']) {
     assert.strictEqual(check(['--lane', lane, '--engine', 'codex', '--model', 'gpt-6.1-sol'], real).status, 0, `${lane} via codex`);
@@ -88,7 +91,7 @@ test('shed routing (lib/shed-routing) skips a private lane whose target is a clo
     return bm;
   };
   const saved = { ...process.env };
-  Object.assign(process.env, { AUTOPILOT_DATA_CLASS_LANES_PATH: LANES, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce', AUTOPILOT_SHED_ROUTE: '1' });
+  Object.assign(process.env, { HOME, AUTOPILOT_HOME, AUTOPILOT_DATA_CLASS_LANES_PATH: LANES, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce', AUTOPILOT_SHED_ROUTE: '1' });
   try {
     const mk = (lane) => `Engine: sonnet\nRole: inventory\nSize: S\nLane: ${lane}\nInventory files.`;
     process.env.AUTOPILOT_BURN_MORE = mkBm('burn-kimi.json', 'kimi');
@@ -151,7 +154,7 @@ test('rail wiring pin: cc-shim with no --endpoint is judged as an unknown endpoi
 // internal code class as `autopilot` and `fleet`. Cloud Chinese families (moonshot, minimax,
 // deepseek) may do code there; transcript, private repos, and infra stay barred.
 const REAL_LANE_ENV = (() => {
-  const env = { ...process.env, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' };
+  const env = { ...process.env, HOME, AUTOPILOT_HOME, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' };
   delete env.AUTOPILOT_DATA_CLASS_LANES_PATH;
   return env;
 })();

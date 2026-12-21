@@ -1,0 +1,144 @@
+'use strict';
+// model-pool.test.js — feed / cache / builtin load order, private-code exceptions,
+// hard-closed data classes, and `model-pool.js show`. Every case uses a sandbox
+// HOME and AUTOPILOT_HOME; fleet is a PATH stub.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const POLICY_JS = path.join(ROOT, 'scripts', 'lib', 'data-class-policy.js');
+const SHOW_JS = path.join(ROOT, 'scripts', 'model-pool.js');
+const EXAMPLE = path.join(ROOT, 'config', 'fleet.model-pool.example.json');
+const KIMI = 'opencode-go/kimi-k3';
+const DEEPSEEK = 'opencode-go/deepseek-v4.1-flash';
+const UNLISTED = 'opencode-go/kimi-not-in-list';
+
+function sandbox() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-home-'));
+  const auto = path.join(home, '.autopilot');
+  fs.mkdirSync(auto, { recursive: true });
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-bin-'));
+  return { home, auto, bin };
+}
+
+function writeStub(binDir, body) {
+  const file = path.join(binDir, 'fleet');
+  fs.writeFileSync(file, `#!/usr/bin/env bash\n${body}\n`);
+  fs.chmodSync(file, 0o755);
+  return file;
+}
+
+function feedOkBody(payloadObj) {
+  const payload = JSON.stringify(payloadObj);
+  const outer = JSON.stringify({ entries: [{ payload }] });
+  return `if [[ "$1" == feed && "$2" == show ]]; then printf '%s\\n' ${JSON.stringify(outer)}; exit 0; fi\necho unexpected >&2; exit 2`;
+}
+
+function envFor(box, extra = {}) {
+  return {
+    ...process.env,
+    HOME: box.home,
+    AUTOPILOT_HOME: box.auto,
+    PATH: `${box.bin}${path.delimiter}${process.env.PATH || ''}`,
+    AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce',
+    ...extra,
+  };
+}
+
+function check(args, env) {
+  return spawnSync(process.execPath, [POLICY_JS, 'check-lane', ...args], { env, encoding: 'utf8' });
+}
+
+function exampleDoc() {
+  return JSON.parse(fs.readFileSync(EXAMPLE, 'utf8'));
+}
+
+test('no feed and no cache: builtin, private lane still refuses kimi', () => {
+  const box = sandbox();
+  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  const env = envFor(box);
+  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  assert.equal(r.status, 3);
+  assert.match(r.stderr, /model-pool: source=builtin/);
+  assert.equal(fs.existsSync(path.join(box.auto, 'model-pool.cache.json')), false);
+});
+
+test('feed example payload: opencode+kimi private code allowed; four refusals hold', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedOkBody(exampleDoc()));
+  const env = envFor(box);
+  const allow = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  assert.equal(allow.status, 0, allow.stderr);
+  assert.match(allow.stderr, /model-pool: source=feed/);
+  const cache = path.join(box.auto, 'model-pool.cache.json');
+  assert.equal(fs.existsSync(cache), true);
+  JSON.parse(fs.readFileSync(cache, 'utf8'));
+
+  assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env).status, 3, 'cursor+kimi refused');
+  assert.equal(check(['--lane', '308', '--engine', DEEPSEEK, '--runner', 'opencode'], env).status, 3, 'opencode deepseek private refused');
+  assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'transcript'], env).status, 3, 'transcript refused');
+  assert.equal(check(['--lane', '308', '--engine', UNLISTED, '--runner', 'opencode'], env).status, 3, 'unlisted id refused');
+});
+
+test('bad feed format uses cache; without cache falls back to builtin', () => {
+  const box = sandbox();
+  const cached = exampleDoc();
+  fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(cached));
+  writeStub(box.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"payload\\":\\"not-json\\"}]}"');
+  const env = envFor(box);
+  const withCache = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  assert.equal(withCache.status, 0, withCache.stderr);
+  assert.match(withCache.stderr, /model-pool: source=cache/);
+
+  const box2 = sandbox();
+  writeStub(box2.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"payload\\":\\"not-json\\"}]}"');
+  const noCache = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], envFor(box2));
+  assert.equal(noCache.status, 3);
+  assert.match(noCache.stderr, /model-pool: source=builtin/);
+});
+
+test('feed that opens transcript for moonshot is still refused', () => {
+  const box = sandbox();
+  const doc = exampleDoc();
+  doc.data_class_policy.transcript.families = [...doc.data_class_policy.transcript.families, 'moonshot', 'minimax', 'zhipu'];
+  writeStub(box.bin, feedOkBody(doc));
+  const env = envFor(box);
+  const r = check(['--lane', 'autopilot', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'transcript'], env);
+  assert.equal(r.status, 3, r.stderr);
+  const cred = spawnSync(process.execPath, [POLICY_JS, 'check', '--engine', KIMI, '--data-class', 'credentials'], { env, encoding: 'utf8' });
+  assert.equal(cred.status, 3, cred.stderr);
+});
+
+test('negative control: dropping exceptions from the example turns the positive red', () => {
+  const box = sandbox();
+  const doc = exampleDoc();
+  doc.private_code_exceptions = [];
+  writeStub(box.bin, feedOkBody(doc));
+  const env = envFor(box);
+  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  assert.equal(r.status, 3, 'without exceptions, opencode+kimi on a private lane is refused');
+});
+
+test('model-pool show prints the role pool table', () => {
+  const box = sandbox();
+  writeStub(box.bin, 'exit 1');
+  const env = envFor(box);
+  const r = spawnSync(process.execPath, [SHOW_JS, 'show', '--role', 'implementer'], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /role implementer/);
+  assert.match(r.stdout, /qwen4-a3b/);
+  assert.match(r.stdout, /hint/);
+});
+
+test('timeout on fleet counts as unread', () => {
+  const box = sandbox();
+  writeStub(box.bin, 'sleep 30');
+  const env = envFor(box, { AUTOPILOT_MODEL_POOL_FEED_TIMEOUT_MS: '200' });
+  const r = check(['--lane', '308', '--engine', 'codex'], env);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /model-pool: source=builtin/);
+});

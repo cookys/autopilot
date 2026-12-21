@@ -91,6 +91,12 @@ finish_ok() {
   local model="$1" json="$2" ep
   if [[ $# -ge 3 ]]; then ep="$3"; else ep="$ENDPOINT"; fi
   check_data_class "$model" "$ep" || exit $?
+  # Role pools from fleet.model-pool: builtin leaves the table unchanged; a feed/cache
+  # document refuses a model the role pool does not list.
+  if ! node "$SCRIPT_DIR/model-pool.js" consult --role "$ROLE" --model "$model" >/dev/null; then
+    printf 'model-pool: role %s does not list %s\n' "$ROLE" "$model" >&2
+    exit 3
+  fi
   if [[ "$EMIT_COMMAND" -eq 1 ]]; then
     node "$SCRIPT_DIR/lib/dispatch-command.js" --json "$json" --prompt-file "$EMIT_PROMPT" --branch "$EMIT_BRANCH" --repo-dir "$PWD" || exit $?
     exit 0

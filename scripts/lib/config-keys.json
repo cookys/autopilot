@@ -2932,7 +2932,8 @@
         "scripts/lib/fleet-decision.js",
         "scripts/noncq.js",
         "scripts/profile-health.js",
-        "scripts/quota-provider-sync.js"
+        "scripts/quota-provider-sync.js",
+        "scripts/lib/model-pool.js"
       ],
       "doc": null,
       "relates": [],
@@ -8489,7 +8490,8 @@
       "class": "path_seam",
       "default": null,
       "readers": [
-        "scripts/affected-suites.js"
+        "scripts/affected-suites.js",
+        "scripts/lib/model-pool.js"
       ],
       "doc": null,
       "relates": [],
@@ -13803,6 +13805,22 @@
       "doc": null,
       "relates": [],
       "note": "Repo root refill-claim.sh uses when restart reclaim checks committed tips. dispatch-refill --target and refill-sweep set it to the round repo before claim reconcile."
+    },
+    {
+      "name": "AUTOPILOT_MODEL_POOL_FEED_TIMEOUT_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": 8000,
+      "readers": [
+        "scripts/lib/model-pool.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_HOME",
+        "AUTOPILOT_FLEET_BIN"
+      ],
+      "note": "Timeout in ms for `fleet feed show fleet.model-pool --json`. On timeout the loader treats the feed as unread and falls back to cache, then builtin. Tests shorten it."
     }
   ]
 }

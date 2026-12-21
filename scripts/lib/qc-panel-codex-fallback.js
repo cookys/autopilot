@@ -1,32 +1,60 @@
 'use strict';
 
-// Runtime codex-quota seat fallback for qc_panel (PM ruling 01M74DH2FF / card d-b155785a).
+// Runtime seat-gap fallback for qc_panel (PM ruling 01M74DH2FF / card d-b155785a;
+// receipt-chain cascade 01MAB3MRQMPX6HPQS4CVSJJTHS).
 //
 // Invariants:
 // - Never mutates qc_panel composition in config or roster resolution.
-// - Triggers ONLY when a qc_panel seat on the `codex` runner fails at runtime because
-//   codex quota or rate-limit is exhausted, reusing `classifyErrorContent` from
-//   `scripts/engine-capability-state.js` (no second classifier).
-// - Re-runs that seat at most ONCE on the first eligible substitute from
-//   `qc_panel.codex_quota_substitutes` (default: `grok-4.7/high@grok`, then
-//   `gemini-4-carbon-high/high@agy`), skipping any substitute whose family equals the
-//   implementer's family or fails existing panel cross-family / duplicate-tuple rules.
-// - Emits verbatim Traditional Chinese per substituted seat:
-//   `codex 額度用完，由 <engine> 代打`
+// - classifyCodexQuotaFailure stays the engine/final-panel classifier: codex runner,
+//   quota_exhausted / rate_limited only.
+// - classifySeatGapFailure is the receipt-chain classifier: any runner, any no_verdict
+//   except a CN-gate refusal (policy, not availability).
+// - listCodexQuotaSubstitutes returns every eligible substitute in table order;
+//   selectCodexQuotaSubstitute remains a thin wrapper that returns the first.
+// - Default table lives in scripts/lib/config-keys.json (`qc_panel.codex_quota_substitutes`).
+// - Codex quota/rate-limit keeps the verbatim notice `codex 額度用完，由 <engine> 代打`.
 
 const fs = require('fs');
+const path = require('path');
 const { configPath } = require('./config-path');
 const { familyOfEngine } = require('./stage-write');
 const { familiesOfImplementer } = require('./review-family-gate');
 const { resolveRawLog } = require('./raw-log-path');
 
-const DEFAULT_CODEX_QUOTA_SUBSTITUTES = Object.freeze([
-  'grok-4.7/high@grok',
-  'gemini-4-carbon-high/high@agy',
-]);
-
+const CONFIG_KEYS_PATH = path.join(__dirname, 'config-keys.json');
+const REGISTRY_KEY = 'qc_panel.codex_quota_substitutes';
 const QUOTA_FAILURE_CLASSES = new Set(['quota_exhausted', 'rate_limited']);
+const SEAT_GAP_CLASSES = new Set(['quota_exhausted', 'rate_limited', 'auth_failed', 'overloaded']);
 const RAW_LOG_TAIL_BYTES = 65536;
+const CN_GATE_MARKER = 'cn_model_dispatch_barred';
+
+function readRegistryDefaultSubstitutes() {
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(CONFIG_KEYS_PATH, 'utf8'));
+  } catch (err) {
+    const wrapped = new Error(`qc-panel-codex-fallback: cannot read ${REGISTRY_KEY} default from ${CONFIG_KEYS_PATH}: ${err.message}`);
+    wrapped.cause = err;
+    throw wrapped;
+  }
+  const entries = parsed && Array.isArray(parsed.entries) ? parsed.entries : [];
+  const row = entries.find((e) => e && e.name === REGISTRY_KEY);
+  if (!row || !Array.isArray(row.default) || row.default.length === 0) {
+    throw new Error(`qc-panel-codex-fallback: ${REGISTRY_KEY} default missing or empty in ${CONFIG_KEYS_PATH}`);
+  }
+  return row.default.map((item) => String(item));
+}
+
+let cachedRegistryDefaults = null;
+let registryDefaultError = null;
+try {
+  cachedRegistryDefaults = Object.freeze(readRegistryDefaultSubstitutes());
+} catch (err) {
+  registryDefaultError = err;
+  cachedRegistryDefaults = Object.freeze([]);
+}
+
+const DEFAULT_CODEX_QUOTA_SUBSTITUTES = cachedRegistryDefaults;
 
 function parseSubstituteSpec(entry) {
   if (typeof entry === 'string') {
@@ -111,8 +139,11 @@ function loadCodexQuotaSubstitutes(options = {}) {
         return configured.map(parseSubstituteSpec).filter(Boolean);
       }
     } catch (_err) {
-      // Malformed or unreadable config falls back to built-in default substitutes.
+      // Malformed or unreadable config falls back to the registry default.
     }
+  }
+  if (!DEFAULT_CODEX_QUOTA_SUBSTITUTES.length) {
+    throw registryDefaultError || new Error(`qc-panel-codex-fallback: ${REGISTRY_KEY} default unavailable`);
   }
   return DEFAULT_CODEX_QUOTA_SUBSTITUTES.map(parseSubstituteSpec).filter(Boolean);
 }
@@ -156,6 +187,29 @@ function readRawLogTail(rawLogPath, cwd) {
   }
 }
 
+function collectClassifyChunks({ runner, texts = [], rawLogPath = null, cwd = null, anyRunner = false } = {}) {
+  const chunks = [];
+  if (Array.isArray(texts)) {
+    for (const item of texts) {
+      if (typeof item === 'string' && item.trim()) {
+        chunks.push(item);
+      }
+    }
+  }
+  const rawTail = readRawLogTail(rawLogPath, cwd);
+  if (runner === 'codex' || !anyRunner) {
+    const logText = stderrSectionOf(rawTail);
+    if (logText) chunks.push(logText);
+  } else if (rawTail) {
+    chunks.push(rawTail);
+  }
+  return chunks;
+}
+
+function textsContainCnGate(chunks) {
+  return chunks.some((chunk) => chunk.includes(CN_GATE_MARKER));
+}
+
 function classifyCodexQuotaFailure({
   runner,
   exitCode = null,
@@ -165,16 +219,7 @@ function classifyCodexQuotaFailure({
 } = {}) {
   if (runner !== 'codex') return null;
 
-  const chunks = [];
-  if (Array.isArray(texts)) {
-    for (const item of texts) {
-      if (typeof item === 'string' && item.trim()) {
-        chunks.push(item);
-      }
-    }
-  }
-  const logText = stderrSectionOf(readRawLogTail(rawLogPath, cwd));
-  if (logText) chunks.push(logText);
+  const chunks = collectClassifyChunks({ runner, texts, rawLogPath, cwd, anyRunner: false });
 
   for (const chunk of chunks) {
     // Lazy: engine-capability-state pulls in src/engine, which isolated driver copies do not carry.
@@ -190,6 +235,34 @@ function classifyCodexQuotaFailure({
   }
 
   return null;
+}
+
+function classifySeatGapFailure({
+  runner,
+  exitCode = null,
+  texts = [],
+  rawLogPath = null,
+  cwd = null,
+} = {}) {
+  const chunks = collectClassifyChunks({ runner, texts, rawLogPath, cwd, anyRunner: true });
+  if (textsContainCnGate(chunks)) return null;
+
+  for (const chunk of chunks) {
+    const { classifyErrorContent } = require('../engine-capability-state');
+    const classified = classifyErrorContent(chunk);
+    if (SEAT_GAP_CLASSES.has(classified)) {
+      return { matched: true, reason: classified };
+    }
+  }
+
+  if (exitCode === 429) {
+    return { matched: true, reason: 'rate_limited' };
+  }
+  if (exitCode === 401) {
+    return { matched: true, reason: 'auth_failed' };
+  }
+
+  return { matched: true, reason: 'no_verdict' };
 }
 
 function seatEngineOf(seat) {
@@ -223,7 +296,7 @@ function isSameSeatTuple(seatA, seatB) {
     && normalizeEndpoint(seatA.endpoint) === normalizeEndpoint(seatB.endpoint);
 }
 
-function selectCodexQuotaSubstitute({
+function listCodexQuotaSubstitutes({
   failedSeat,
   failedIndex = -1,
   panelSeats = [],
@@ -241,7 +314,7 @@ function selectCodexQuotaSubstitute({
     ? substitutes.map(parseSubstituteSpec).filter(Boolean)
     : loadCodexQuotaSubstitutes(configFile ? { configFile } : {});
 
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0) return [];
 
   const implFamilies = new Set();
   if (typeof implementerFamily === 'string' && implementerFamily && implementerFamily !== 'unknown') {
@@ -278,11 +351,15 @@ function selectCodexQuotaSubstitute({
     ? Math.max(2, configuredRequired)
     : configuredRequired;
 
+  const eligible = [];
   for (const cand of candidates) {
     const candFamily = cand.family && cand.family !== 'unknown'
       ? cand.family
       : familyOfEngine(cand.engine);
     if (!candFamily || candFamily === 'unknown') continue;
+
+    // Skip the failed seat's own tuple so a grok failure does not re-pick grok-4.7@grok.
+    if (failedSeat && isSameSeatTuple(failedSeat, cand)) continue;
 
     // 1. Never pick a substitute whose family equals the implementer's family.
     if (implFamilies.size > 0 && implFamilies.has(candFamily)) continue;
@@ -305,16 +382,21 @@ function selectCodexQuotaSubstitute({
       }
     }
 
-    return {
+    eligible.push({
       engine: cand.engine,
       runner: cand.runner,
       effort: cand.effort || 'high',
       ...(cand.endpoint ? { endpoint: cand.endpoint } : {}),
       family: candFamily,
-    };
+    });
   }
 
-  return null;
+  return eligible;
+}
+
+function selectCodexQuotaSubstitute(opts = {}) {
+  const list = listCodexQuotaSubstitutes(opts);
+  return list.length ? list[0] : null;
 }
 
 function formatSubstituteEngineLabel(substitute) {
@@ -323,11 +405,20 @@ function formatSubstituteEngineLabel(substitute) {
   return runner ? `${engine}@${runner}` : engine;
 }
 
-function formatCodexQuotaNotice(substitute) {
-  return `codex 額度用完，由 ${formatSubstituteEngineLabel(substitute)} 代打`;
+function formatCodexQuotaNotice(substitute, originalSeat, reason) {
+  const label = formatSubstituteEngineLabel(substitute);
+  const origRunner = originalSeat && typeof originalSeat.runner === 'string' ? originalSeat.runner : '';
+  const quotaLike = reason === 'quota_exhausted' || reason === 'rate_limited' || reason == null;
+  if ((!originalSeat || origRunner === 'codex') && quotaLike) {
+    return `codex 額度用完，由 ${label} 代打`;
+  }
+  const origEngine = seatEngineOf(originalSeat) || 'seat';
+  const origLabel = origRunner ? `${origEngine}@${origRunner}` : origEngine;
+  const why = typeof reason === 'string' && reason ? reason : 'no_verdict';
+  return `${origLabel} ${why}，由 ${label} 代打`;
 }
 
-function buildSubstitutionRecord({ originalSeat, substitute, reason }) {
+function buildSubstitutionRecord({ originalSeat, substitute, reason, attempts }) {
   const origEngine = seatEngineOf(originalSeat);
   const origRunner = originalSeat && typeof originalSeat.runner === 'string' && originalSeat.runner
     ? originalSeat.runner
@@ -356,7 +447,8 @@ function buildSubstitutionRecord({ originalSeat, substitute, reason }) {
       ...(subEndpoint ? { endpoint: subEndpoint } : {}),
     },
     reason,
-    notice: formatCodexQuotaNotice(substitute),
+    notice: formatCodexQuotaNotice(substitute, originalSeat, reason),
+    ...(Array.isArray(attempts) ? { attempts } : {}),
   };
 }
 
@@ -365,8 +457,11 @@ module.exports = {
   parseSubstituteSpec,
   loadCodexQuotaSubstitutes,
   classifyCodexQuotaFailure,
+  classifySeatGapFailure,
   selectCodexQuotaSubstitute,
+  listCodexQuotaSubstitutes,
   formatSubstituteEngineLabel,
   formatCodexQuotaNotice,
   buildSubstitutionRecord,
+  readRegistryDefaultSubstitutes,
 };

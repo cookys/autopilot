@@ -137,6 +137,19 @@ cat > "$SCRATCH_REPO/scripts/dispatch-review.sh" <<'EOF'
 n_file="$STUB_COUNT_DIR/$STUB_SEAT_ID"
 n=$(( $(cat "$n_file" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$n_file"
 [ -n "${AUTOPILOT_REVIEW_RETRY_NOTE:-}" ] && echo "$AUTOPILOT_REVIEW_RETRY_NOTE" > "$STUB_COUNT_DIR/$STUB_SEAT_ID.note"
+# Seat-gap substitution reuses the same seat id. Fail those substitute models so a
+# format/transport gap stays a gap; otherwise grok would inherit STUB_MODE_s1.
+MODEL=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --model) MODEL="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ "$MODEL" = "grok-4.7" ] || [ "$MODEL" = "gpt-6.1-terra" ]; then
+  echo '{"status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "error": "runner timed out"}'
+  exit 1
+fi
 VAR="STUB_MODE_${STUB_SEAT_ID}"
 mode="${!VAR:-ok}"
 good='{"status": "reviewed", "verdict": "SHIP-AS-IS", "findings": "", "no_finding_proof": "checked=all; evidence=clean diff; conclusion=safe"}'
@@ -175,7 +188,7 @@ assert_contains "$T1" "format retry 1/1" "retry: log line names the seat attempt
 export STUB_MODE_s1=fmt_always
 T2=$(collect t2); T2_RC=$?
 assert_exit_code "$T2_RC" "1" "retry: two format failures still void the round"
-assert_eq "$(cat "$TEST_TMP/counts-t2/s1")" "2" "retry: at most one re-ask"
+assert_eq "$(cat "$TEST_TMP/counts-t2/s1")" "3" "retry: at most one re-ask, then one substitute attempt that also fails"
 assert_contains "$(cat "$TEST_TMP/ledger/review-t2/chain.json")" '"reason": "seat_gap"' "retry: second failure is a seat_gap as today"
 assert_contains "$(cat "$TEST_TMP/ledger/review-t2/g1/seat-s1.json")" '"outcome": "still_rejected"' "retry: ledger records the second failure"
 assert_contains "$(cat "$TEST_TMP/ledger/review-t2/g1/seat-s1.json")" '"format_reject": true' "retry: format_reject survives the non-zero-exit branch from the dispatch-review JSON into the seat artifact"
@@ -185,7 +198,7 @@ assert_contains "$(cat "$TEST_TMP/ledger/review-t2/g1/seat-s1.json")" '"first_us
 export STUB_MODE_s1=transport
 T3=$(collect t3); T3_RC=$?
 assert_exit_code "$T3_RC" "1" "retry: transport failure still gaps the round"
-assert_eq "$(cat "$TEST_TMP/counts-t3/s1")" "1" "retry: transport failure is not re-asked"
+assert_eq "$(cat "$TEST_TMP/counts-t3/s1")" "2" "retry: transport failure is not re-asked; one substitute attempt also fails"
 assert_not_contains "$(cat "$TEST_TMP/ledger/review-t3/g1/seat-s1.json")" 'format_retry' "retry: no retry record for a transport failure"
 
 # Negative control: remove the re-ask branch and T1 must go red.
@@ -198,6 +211,6 @@ node -e '
 export STUB_MODE_s1=fmt_then_ok
 TM=$(collect tm "$MUT/scripts/hetero-review-loop.js"); TM_RC=$?
 assert_exit_code "$TM_RC" "1" "negative control: without the re-ask branch the same input voids the round"
-assert_eq "$(cat "$TEST_TMP/counts-tm/s1")" "1" "negative control: without the re-ask branch the seat is asked once"
+assert_eq "$(cat "$TEST_TMP/counts-tm/s1")" "2" "negative control: without the re-ask branch the seat is asked once, then one substitute attempt fails"
 
 finalize_test

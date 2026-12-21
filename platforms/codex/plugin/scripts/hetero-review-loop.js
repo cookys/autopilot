@@ -1667,27 +1667,27 @@ async function handleCollect(flags) {
   const seatPromises = seats.map((seat) => runSeatDispatch(seat, repoRoot, gDir, specFile, timeout, implementerFamilyArg));
   const seatResults = await Promise.all(seatPromises);
 
-  // Runtime codex quota fallback (PM ruling 01M74DH2FF): when a codex seat fails because
-  // codex quota/rate-limit is exhausted, re-run that seat at most ONCE on an eligible
-  // substitute (grok-4.7/high@grok first, gemini-4-carbon-high/high@agy second).
+  // Runtime seat-gap fallback: when any seat returns no_verdict (quota, 429, 401,
+  // empty output, timeout; CN-gate refusal excluded), walk qc_panel.codex_quota_substitutes
+  // in order (default grok-4.7/high@grok, then gpt-6.1-terra/high@codex) until one reviews.
   const substitutedSeats = [];
   for (let i = 0; i < seatResults.length; i += 1) {
     const res = seatResults[i];
-    if (!res || !res.seat || res.seat.runner !== 'codex' || res.status === 'reviewed') {
+    if (!res || !res.seat || res.status === 'reviewed') {
       continue;
     }
     const raw = res.rawOutput && typeof res.rawOutput === 'object' ? res.rawOutput : {};
-    const quotaFailure = codexFallback.classifyCodexQuotaFailure({
+    const gapFailure = codexFallback.classifySeatGapFailure({
       runner: res.seat.runner,
       exitCode: Number.isInteger(raw.exit_code) ? raw.exit_code : res.exitCode,
       texts: [raw.reject_reason, raw.error, raw.stderr_tail, res.stderr],
       rawLogPath: typeof raw.raw_log === 'string' ? raw.raw_log : null,
       cwd: repoRoot || process.cwd(),
     });
-    if (!quotaFailure) continue;
+    if (!gapFailure) continue;
 
     const activePanelSeats = seatResults.map((r) => r.seat);
-    const sub = codexFallback.selectCodexQuotaSubstitute({
+    const candidates = codexFallback.listCodexQuotaSubstitutes({
       failedSeat: res.seat,
       failedIndex: i,
       panelSeats: activePanelSeats,
@@ -1696,32 +1696,75 @@ async function handleCollect(flags) {
       requiredReviewFamilies: panelPolicy.requiredReviewFamilies,
       allowSameFamily: Boolean(flags['allow-same-family']),
     });
-    if (!sub) continue;
+    if (!candidates.length) continue;
 
-    const subSeat = {
-      id: res.seat.id,
-      runner: sub.runner,
-      engine: sub.engine,
-      effort: sub.effort,
-      ...(sub.endpoint ? { endpoint: sub.endpoint } : {}),
-      family: sub.family,
-    };
-    if (invalidSeatModels([subSeat]).length > 0) continue;
+    const attempts = [];
+    let lastRes = res;
+    let reviewedRecord = null;
+    for (const sub of candidates) {
+      const subSeat = {
+        id: res.seat.id,
+        runner: sub.runner,
+        engine: sub.engine,
+        effort: sub.effort,
+        ...(sub.endpoint ? { endpoint: sub.endpoint } : {}),
+        family: sub.family,
+      };
+      if (invalidSeatModels([subSeat]).length > 0) {
+        attempts.push({
+          engine: sub.engine,
+          runner: sub.runner,
+          reason: gapFailure.reason,
+          status: 'skipped_invalid_model',
+        });
+        continue;
+      }
 
-    const subRecord = codexFallback.buildSubstitutionRecord({
-      originalSeat: res.seat,
-      substitute: sub,
-      reason: quotaFailure.reason,
-    });
-    console.error(subRecord.notice);
+      const subRecord = codexFallback.buildSubstitutionRecord({
+        originalSeat: res.seat,
+        substitute: sub,
+        reason: gapFailure.reason,
+        attempts,
+      });
+      console.error(subRecord.notice);
 
-    const subRes = await runSeatDispatch(subSeat, repoRoot, gDir, specFile, timeout);
-    subRes.substitution = subRecord;
-    if (subRes.rawOutput && typeof subRes.rawOutput === 'object') {
-      subRes.rawOutput.substitution = subRecord;
+      const subRes = await runSeatDispatch(subSeat, repoRoot, gDir, specFile, timeout, implementerFamilyArg);
+      attempts.push({
+        engine: sub.engine,
+        runner: sub.runner,
+        reason: gapFailure.reason,
+        status: subRes.status,
+      });
+      subRecord.attempts = attempts.slice();
+      subRes.substitution = subRecord;
+      if (subRes.rawOutput && typeof subRes.rawOutput === 'object') {
+        subRes.rawOutput.substitution = subRecord;
+      }
+      lastRes = subRes;
+      if (subRes.status === 'reviewed') {
+        reviewedRecord = subRecord;
+        break;
+      }
     }
-    seatResults[i] = subRes;
-    substitutedSeats.push(subRecord);
+    if (attempts.length) {
+      if (!lastRes.substitution) {
+        lastRes.substitution = { attempts: attempts.slice() };
+      } else {
+        lastRes.substitution.attempts = attempts.slice();
+      }
+      if (lastRes.rawOutput && typeof lastRes.rawOutput === 'object') {
+        lastRes.rawOutput.substitution = lastRes.substitution;
+        // Keep the original seat's format-retry evidence when every substitute also fails.
+        if (lastRes.status !== 'reviewed' && raw.format_retry) {
+          lastRes.rawOutput.format_retry = raw.format_retry;
+        }
+        if (lastRes.status !== 'reviewed' && raw.format_reject) {
+          lastRes.rawOutput.format_reject = raw.format_reject;
+        }
+      }
+      seatResults[i] = lastRes;
+      if (reviewedRecord) substitutedSeats.push(reviewedRecord);
+    }
   }
 
   // Write per-seat JSON files and compute hashes

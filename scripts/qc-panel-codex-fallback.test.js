@@ -13,9 +13,12 @@ const {
   parseSubstituteSpec,
   loadCodexQuotaSubstitutes,
   classifyCodexQuotaFailure,
+  classifySeatGapFailure,
   selectCodexQuotaSubstitute,
+  listCodexQuotaSubstitutes,
   formatCodexQuotaNotice,
   buildSubstitutionRecord,
+  readRegistryDefaultSubstitutes,
 } = require('./lib/qc-panel-codex-fallback');
 const { audit } = require('./lib/config-audit');
 
@@ -28,16 +31,23 @@ function withTempDir(fn) {
   }
 }
 
-test('DEFAULT_CODEX_QUOTA_SUBSTITUTES orders grok-4.7/high@grok first and gemini-4-carbon-high/high@agy second', () => {
+test('DEFAULT_CODEX_QUOTA_SUBSTITUTES orders grok-4.7/high@grok first and gpt-6.1-terra/high@codex second', () => {
   assert.deepEqual(DEFAULT_CODEX_QUOTA_SUBSTITUTES, [
     'grok-4.7/high@grok',
-    'gemini-4-carbon-high/high@agy',
+    'gpt-6.1-terra/high@codex',
   ]);
   const parsed = DEFAULT_CODEX_QUOTA_SUBSTITUTES.map(parseSubstituteSpec);
   assert.deepEqual(parsed, [
     { engine: 'grok-4.7', runner: 'grok', effort: 'high', family: 'xai' },
-    { engine: 'gemini-4-carbon-high', runner: 'agy', effort: 'high', family: 'google' },
+    { engine: 'gpt-6.1-terra', runner: 'codex', effort: 'high', family: 'openai' },
   ]);
+});
+
+test('lib default substitutes equal config-keys.json qc_panel.codex_quota_substitutes default', () => {
+  const registry = JSON.parse(fs.readFileSync(path.join(__dirname, 'lib/config-keys.json'), 'utf8'));
+  const row = registry.entries.find((e) => e && e.name === 'qc_panel.codex_quota_substitutes');
+  assert.deepEqual(DEFAULT_CODEX_QUOTA_SUBSTITUTES, row.default);
+  assert.deepEqual(readRegistryDefaultSubstitutes(), row.default);
 });
 
 test('parseSubstituteSpec defaults effort to high when omitted and parses optional endpoint', () => {
@@ -183,10 +193,10 @@ test('selectCodexQuotaSubstitute skips substitute matching implementer family an
     implementerEngine: 'grok-4.7',
   });
   assert.deepEqual(sub, {
-    engine: 'gemini-4-carbon-high',
-    runner: 'agy',
+    engine: 'gpt-6.1-terra',
+    runner: 'codex',
     effort: 'high',
-    family: 'google',
+    family: 'openai',
   });
 });
 
@@ -205,10 +215,10 @@ test('selectCodexQuotaSubstitute skips substitute whose family is already in a 2
     requiredReviewFamilies: 2,
   });
   assert.deepEqual(sub, {
-    engine: 'gemini-4-carbon-high',
-    runner: 'agy',
+    engine: 'gpt-6.1-terra',
+    runner: 'codex',
     effort: 'high',
-    family: 'google',
+    family: 'openai',
   });
 });
 
@@ -228,10 +238,10 @@ test('selectCodexQuotaSubstitute skips exact duplicate seat tuple already presen
     requiredReviewFamilies: 2,
   });
   assert.deepEqual(sub, {
-    engine: 'gemini-4-carbon-high',
-    runner: 'agy',
+    engine: 'gpt-6.1-terra',
+    runner: 'codex',
     effort: 'high',
-    family: 'google',
+    family: 'openai',
   });
 });
 
@@ -323,4 +333,53 @@ test('selectCodexQuotaSubstitute refuses a substitute whose family is already se
     effort: 'high',
     family: 'xai',
   });
+});
+
+test('classifySeatGapFailure matches agy no_verdict, 401, empty output, and refuses CN-gate text', () => {
+  assert.deepEqual(
+    classifySeatGapFailure({
+      runner: 'agy',
+      texts: ['HTTP 401 Unauthorized: invalid API key'],
+    }),
+    { matched: true, reason: 'auth_failed' },
+  );
+  assert.deepEqual(
+    classifySeatGapFailure({
+      runner: 'agy',
+      texts: [''],
+    }),
+    { matched: true, reason: 'no_verdict' },
+  );
+  assert.deepEqual(
+    classifySeatGapFailure({
+      runner: 'codex',
+      texts: ['seat_idle_timeout: reviewer produced no output for 120s'],
+    }),
+    { matched: true, reason: 'no_verdict' },
+  );
+  assert.equal(
+    classifySeatGapFailure({
+      runner: 'kimi',
+      texts: ['cn_model_dispatch_barred moonshot restricted_operator_not_public_source (01M7E2A1, d-1dfcf757)'],
+    }),
+    null,
+  );
+});
+
+test('listCodexQuotaSubstitutes returns the ordered eligible cascade', () => {
+  const failedSeat = { id: 's0', engine: 'gpt-6-astra', runner: 'codex', effort: 'max', family: 'openai' };
+  const panelSeats = [
+    failedSeat,
+    { id: 's1', engine: 'claude-fable-5-1', runner: 'claude-native', effort: 'high', family: 'anthropic' },
+  ];
+  const list = listCodexQuotaSubstitutes({
+    failedSeat,
+    failedIndex: 0,
+    panelSeats,
+    implementerEngine: 'claude-sonnet-5',
+  });
+  assert.deepEqual(list, [
+    { engine: 'grok-4.7', runner: 'grok', effort: 'high', family: 'xai' },
+    { engine: 'gpt-6.1-terra', runner: 'codex', effort: 'high', family: 'openai' },
+  ]);
 });

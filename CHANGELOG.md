@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 收據鏈席失敗當場依 `qc_panel.codex_quota_substitutes` 有序代席（Fleet-Task 01MAB3MRQMPX6HPQS4CVSJJTHS）：`hetero-review-loop collect` 對任一席 `no_verdict`（quota、429、401、空輸出、逾時；CN gate 拒絕除外）依表逐席重跑，預設 `grok-4.7/high@grok` 再 `gpt-6.1-terra/high@codex`，第一個 reviewed 即停；全失敗才維持 `seat_gap`。代席重跑補傳 `implementer-family`。預設表只留 `scripts/lib/config-keys.json`。整合測試 case 4 改為 CN gate 不代、其餘 no_verdict 代；case 5 改為 grok 失敗後串 terra。
 - hook 刪除（Fleet-Task 01MAAYRZQ01EM3ZDA3YKX3DQ5V，PM 同意 01MAAYK359）：刪除 `promise-needs-id-guard`（承諾／等待用語未帶卡號或單號的格式擋）及其 hooks.json 註冊、測試與 hookq-parity fixture；清掉已刪 `waiting-typed-guard` 的 gates-registry 與 gates.tsv 殘列。`config-protection` 未刪：清單列 `.autopilot:config.js:block` 的 153 筆原文無法核對為 config-protection。hook 計數 93→92（70→69 default-on、23 opt-in）。
 - 關卡瘦身：移除 M6 在 push 端的硬擋（Fleet-Task 01MAANWXRGRR4QRVCQEPET1D5H，PM 01MAANW6RX 裁 A）。刪 `.githooks/pre-push` 的 M6 呼叫、`.githooks/lib/m6-pre-push.sh` 與 `hooks/git/pre-push` shim。`.githooks/pre-merge-commit` 的 M6 檢查不變。推 develop 的 merge 即使含 managed path 新機制且無 Plan trailer，也不再被 push 端 M6 擋下。
 - 關卡瘦身：整條刪除 pre-push outcome stage（Fleet-Task 01MAANWXRGRR4QRVCQEPET1D5H，PM 01MAANW6RX）。移除 `.githooks/pre-push` 的 outcome 段、`scripts/check-test-outcome.js` 與其測試、`resolve-qc-gate.sh` 的 outcome 解析、`qc-gate-config` 的 outcome 鍵。qc-gate 的 QC-Verdict 檢查不變。`affected-suites.js --record` 保留。
@@ -37,6 +38,7 @@
   prose-justification: ON/OFF 評測基準 2/12、改後 12/12（evals/skill-onoff/results/par.v1.jsonl）；補的是原本缺的規則（何時才可排隊等前一件），不是重述；profiles 重釘 canonical rules 617 → 619、guided 不變、`obsolete: 0` 保留。
 
 ### Settings changes
+- `qc_panel.codex_quota_substitutes` default is now `["grok-4.7/high@grok", "gpt-6.1-terra/high@codex"]` (was gemini-4-carbon-high/high@agy as the second row). The key name is unchanged (Fleet-Task 01MAB3MRQMPX6HPQS4CVSJJTHS).
 - `AUTOPILOT_QC_OUTCOME` removed with the deleted pre-push outcome stage (Fleet-Task 01MAANWXRGRR4QRVCQEPET1D5H).
 - `AUTOPILOT_QUOTA_WAIT_GUARD_MODE` and `AUTOPILOT_WAITING_TYPED_GUARD` removed with the deleted `fleet-quota-wait-guard` and `waiting-typed-guard` hooks (PM ruling: 純成本, no real interception; Fleet-Task 01MA7Q5280E081C83MCY7SBA7E).
 - `AUTOPILOT_CLOSE_DANGLING_GUARD` removed with the retired `close-dangling-guard`; `AUTOPILOT_CLASS_CLOSE_GUARD` (default on) switches the class-escalation close check off.

@@ -335,14 +335,20 @@ function shingleHits(text, data, env) {
 }
 // Tier rule shared with the qualification bank eligibility check: T0 for every restricted family, T1 except MiniMax.
 function tierAllowed(family, tier) { const t = String(tier || '').toUpperCase(); return t === 'T0' || (t === 'T1' && family !== 'minimax'); }
-// ssh git@<host-alias>:owner/name and https://github.com/owner/name, trailing .git removed. Extra path segments stay in the slug.
-// Anything else (a local path, a non-GitHub URL, an SSH host that contains '/' or whitespace) is not a slug.
+// ssh git@<host-alias>:owner/name, scp <host-alias>:owner/name (no user@), and
+// https://github.com/owner/name, trailing .git removed. Extra path segments stay in the slug.
+// Host of an scp form contains no '/'. A URL scheme (anything with ://) is not scp.
+// Anything else (a local path, file://, a non-GitHub URL, an SSH host that contains '/' or whitespace) is not a slug.
 function normalizeOriginSlug(url) {
   const s = String(url || '').trim().replace(/\.git$/, '');
   const ssh = /^git@[^:/\s]+:(.+)$/.exec(s);
   if (ssh) return ssh[1].replace(/\/+$/, '');
   const https = /^https:\/\/github\.com\/(.+)$/.exec(s);
   if (https) return https[1].replace(/\/+$/, '');
+  if (!/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(s)) {
+    const scp = /^[^:/\s@]+:(.+)$/.exec(s);
+    if (scp) return scp[1].replace(/\/+$/, '');
+  }
   return '';
 }
 function declaredSourceRepos(opts) {

@@ -203,6 +203,24 @@ function withOrigin(root, url) {
   assert.equal(set.status, 0);
   return cwd;
 }
+test('(p-scp) d-68d55b35 kimi on host-alias:cookys/autopilot.git (no user@) is repo_allowlist', () => fixture((root) => {
+  const cwd = withOrigin(root, 'host-alias:cookys/autopilot.git');
+  const prompt = brief(cwd, 'Add a pure function that adds two integers.\n');
+  const got = check({ runner: 'kimi', model: 'kimi', endpoint: 'kimi', cwd, files: [prompt], env: endpointEnv('kimi', 'https://api.moonshot.cn/v1') });
+  assert.equal(got.allowed, true);
+  assert.equal(got.cls, 'repo_allowlist');
+}));
+test('(p-scp-neg) file:// and a local path origin stay unrecognized', () => fixture((root) => {
+  const env = endpointEnv('kimi', 'https://api.moonshot.cn/v1');
+  for (const url of ['file:///srv/cookys/autopilot.git', '/srv/cookys/autopilot.git']) {
+    const cwd = withOrigin(root, url);
+    const prompt = brief(cwd, 'Add a pure function that adds two integers.\n');
+    const got = check({ runner: 'kimi', model: 'kimi', endpoint: 'kimi', cwd, files: [prompt], env });
+    assert.equal(got.allowed, false, url);
+    assert.notEqual(got.cls, 'repo_allowlist', url);
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+}));
 test('(p) d-68d55b35 kimi on git@github-autopilot:cookys/autopilot.git is repo_allowlist', () => fixture((root) => {
   const cwd = withOrigin(root, ['git', 'github-autopilot:cookys/autopilot.git'].join('@'));
   const prompt = brief(cwd, 'Add a pure function that adds two integers.\n');

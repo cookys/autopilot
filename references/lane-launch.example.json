@@ -46,11 +46,11 @@
       "binary": "/usr/local/bin/kimi",
       "endpoint": "qwen_local",
       "model_by_size": {
-        "XS": "kimi-for-coding",
-        "S": "kimi-for-coding",
-        "M": "k3.1-pro",
-        "L": "k3.1-pro",
-        "XL": "k3.1-pro"
+        "XS": "kimi-code/kimi-for-coding",
+        "S": "kimi-code/kimi-for-coding",
+        "M": "kimi-code/k3.1-pro",
+        "L": "kimi-code/k3.1-pro",
+        "XL": "kimi-code/k3.1-pro"
       },
       "prefix": "qk",
       "max_parallel": 3,

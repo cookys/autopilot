@@ -25,6 +25,9 @@
 #                           persistent receipt forbids re-running hook or impl).
 # lane_busy from the dispatcher is a refusal, never an attempt: one `rejected`
 # event, exit 0, no hook call, no closeout, no start event.
+# dispatch status refused (already_merged and other preflight refusals, no
+# worker) is the same rejection shape: the attempt dir is not created before
+# dispatch, so the rail does not treat the refuse as an accepted attempt.
 #
 # kimi engine (Fleet-Task 01MA5N8HHNY3RAA59AJC8Q92BC): the model comes from
 # config `model_by_size` (never hardcoded); with no --size and no config size
@@ -334,10 +337,16 @@ marker_branch() { # $1=attempt-dir
 # provably belongs to another task+branch, 2 when unattributable (fail closed: the caller
 # treats 2 as a match and refuses).
 match_task_branch() { # $1=attempt-dir $2=task $3=branch-template
-  local att="$1" task="$2" tpl="$3" btpl rbtpl short
+  local att="$1" task="$2" tpl="$3" btpl rbtpl short rt
   btpl="$(marker_branch "$att")"
-  # No result.stdout branch: unattributable — fail closed (the caller treats 2 as a match).
-  [ -n "$btpl" ] || return 2
+  # No result.stdout branch: attribute by the run's recorded task (run.json /
+  # events). A marker whose task differs from --task does not block this lane;
+  # the same task, or a marker with no readable task, stays fail-closed.
+  if [ -z "$btpl" ]; then
+    rt="$(marker_task "$(dirname "$att")")"
+    [ -n "$rt" ] && [ "$rt" != "$task" ] && return 1
+    return 2
+  fi
   # MUST-FIX manual-restart-open: BOTH sides expand to a concrete branch name before the
   # comparison. tpl arrives as the raw config template ("lane/{short}-{task}"); comparing the
   # recorded branch against the UNEXPANDED template can never match ("lane/smoke-<task>" !=
@@ -862,7 +871,7 @@ attempt_loop() {
   # `set -e` inside here would make the function's own `return N` kill the shell before
   # the caller captures it (bash 5.3 reproduces this). rc is captured per attempt with
   # the `|| rc=$?` form, which errexit never fires on.
-  local queue=("$ENGINE") fb="" cur="" branch="" attempt="" receipt="" out="" rc=0 st st_commit st_errcat
+  local queue=("$ENGINE") fb="" cur="" branch="" attempt="" receipt="" out="" rc=0 st st_commit st_errcat refused_reason=""
   # Ordered fallback list of the REQUESTED engine (validated by lane-config).
   while IFS= read -r f; do [ -n "$f" ] && fb+="$f"$'\n'; done \
     < <(node -e 'const e=JSON.parse(require("fs").readFileSync(0,"utf8"));(e.fallback||[]).forEach(x=>process.stdout.write(x+"\n"))' <"$ENG_JSON_FILE" 2>/dev/null || true)
@@ -942,8 +951,12 @@ attempt_loop() {
     done < <(node -e 'const n=JSON.parse(require("fs").readFileSync(0,"utf8"));(n.dispatch_flags||[]).forEach(x=>process.stdout.write(x+"\n"))' <"$CFG_NORM_FILE" 2>/dev/null || true)
 
     receipt="$CFG_PATHS_RUNS/$RUN_ID/$attempt/after-run.json"
-    mkdir -p "$CFG_PATHS_RUNS/$RUN_ID/$attempt"
-    RESULT_JSON_FILE="$CFG_PATHS_RUNS/$RUN_ID/$attempt/result.stdout"
+    # Do NOT mkdir the attempt dir before dispatch: the rail's after-run hook
+    # treats an existing attempt dir as an accepted attempt. A preflight refuse
+    # (already_merged, rc 3, no worker) would then write an unknown receipt and
+    # the launcher would record closeout_failed. Capture stdout on the run dir.
+    mkdir -p "$CFG_PATHS_RUNS/$RUN_ID"
+    RESULT_JSON_FILE="$CFG_PATHS_RUNS/$RUN_ID/dispatch-${attempt}.result.stdout"
 
     # Dispatch. The hook flags bind this attempt; the rail calls the hook once
     # per accepted attempt (early refusals never call it). The `|| rc=$?` form keeps
@@ -986,7 +999,7 @@ attempt_loop() {
         --lane-runs "$CFG_PATHS_RUNS" \
         --intake-repo-root "$CFG_PATHS_REPO" \
         --after-run-ticket-run "$CFG_PATHS_TICKET_RUN" \
-        "${runner_args[@]}" ${flags[@]+"${flags[@]}"} ) >"$RESULT_JSON_FILE" 2>>"$CFG_PATHS_LANE_LOG" || rc=$?
+        "${runner_args[@]}" ${flags[@]+"${flags[@]}"} ) >"$RESULT_JSON_FILE" 2>>"$CFG_PATHS_LANE_LOG" {TASK_LOCK_FD}>&- || rc=$?
     out="$(cat "$RESULT_JSON_FILE" 2>/dev/null || true)"
 
     # Classification source: the stdout result JSON, cross-checked with the receipt.
@@ -1012,6 +1025,35 @@ attempt_loop() {
       printf '%s\n' "$(cat "$RESULT_JSON_FILE" 2>/dev/null || true)" >&2
       return 10
     fi
+    # Dispatch refused (already_merged and kin): no worker started. Same shape
+    # as lane_busy — rejected event, no hook, no closeout_failed marker, exit 0.
+    refused_reason="$(node -e '
+      try {
+        const lines = require("fs").readFileSync(0, "utf8").split("\n");
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const t = lines[i].trim();
+          if (!t.startsWith("{")) continue;
+          try {
+            const o = JSON.parse(t);
+            if (o.status === "refused") {
+              const r = typeof o.reason === "string" && /^[a-z_]+$/.test(o.reason) ? o.reason : "refused";
+              process.stdout.write(r);
+              break;
+            }
+          } catch {}
+        }
+      } catch {}
+    ' <"$RESULT_JSON_FILE" 2>/dev/null || true)"
+    if [ -n "$refused_reason" ]; then
+      cap_release
+      fleet_child_end
+      write_rejection "$refused_reason" "$rc"
+      printf '%s\n' "$(cat "$RESULT_JSON_FILE" 2>/dev/null || true)" >&2
+      return 10
+    fi
+    mkdir -p "$CFG_PATHS_RUNS/$RUN_ID/$attempt"
+    cp -f "$RESULT_JSON_FILE" "$CFG_PATHS_RUNS/$RUN_ID/$attempt/result.stdout" 2>/dev/null || true
+    RESULT_JSON_FILE="$CFG_PATHS_RUNS/$RUN_ID/$attempt/result.stdout"
     st="$(node -e '
       try {
         const lines = require("fs").readFileSync(0, "utf8").split("\n");

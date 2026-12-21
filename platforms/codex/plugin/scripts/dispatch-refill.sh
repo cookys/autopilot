@@ -76,10 +76,13 @@
 #   the same way (1) does.
 #   (4) a ticket whose `size` is L or XL (case-insensitive) needs a plan first: skip with
 #   `reason=size_requires_plan size=<L|XL>`. A row with no size field stays pickable.
+#   Pinned (--task, including --target N --task): refused with the same reason= line.
 #   (5) a ticket the refill seat opened for itself (`requester` matches the target seat by
 #   the same member compare dispatch-skip.js uses) stays with the opener while its
 #   `created_at` age is under `self_opened_skip_minutes` in scripts/lib/refill-defaults.json:
 #   skip with `reason=self_opened_recent age_min=<n>`. Another seat's ticket is unaffected.
+#   Pinned: refused with the same reason= line. Both (4) and (5) live in
+#   scripts/lib/refill-pick-skip.js so queue PICK and pinned admission cannot drift.
 #
 # PINNED ELIGIBILITY (--task, plan v6 機制 5 / v3 修訂 4): the same state rule runs against the
 #   pinned ticket's OWN `fleet task show <id> --json` row before any claim. The refillable states
@@ -92,7 +95,8 @@
 #   (result_reported, done, failed, cancelled, waiting, …), or carrying a non-empty waiting_on, is
 #   refused non-zero with a reason (never dispatched, the relay reports child end error). One
 #   waiting ticket never blocks another: the rule is per ticket, and the queue mode filters each
-#   row on its own.
+#   row on its own. After the show row is read, the same size_requires_plan and
+#   self_opened_recent skips as queue PICK run against that row (refill-pick-skip.js).
 #
 # CLAIMS (fleet lock; the shipped CLI's lock family — `fleet claim` is NOT a shipped subcommand,
 #   `fleet lock acquire <name> [--ttl <secs|30m|2h|1d>] | release <name>` is):
@@ -1155,6 +1159,36 @@ json_is_array() {
     });'
 }
 
+# Shared size_requires_plan / self_opened_recent verdict on a fleet task show JSON.
+# stdout: ok | size_requires_plan:<L|XL> | self_opened_recent:<n> | unreadable |
+#         defaults_unreadable | pick_skip_unreadable
+# PINNED_PICK_SKIP: queue PICK and pinned admission both call refill-pick-skip.js.
+refill_pick_skip_from_show() { # <show-json>
+  printf '%s' "$1" | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      const start = s.indexOf("{"); const end = s.lastIndexOf("}");
+      if (start === -1 || end <= start) { process.stdout.write("unreadable"); process.exit(0); }
+      let j; try { j = JSON.parse(s.slice(start, end + 1)); } catch { process.stdout.write("unreadable"); process.exit(0); }
+      const task = j && j.task && typeof j.task === "object" ? j.task : j;
+      if (!task || typeof task !== "object") { process.stdout.write("unreadable"); process.exit(0); }
+      let pick;
+      try {
+        pick = require(process.argv[1]);
+        if (typeof pick.refillPickSkip !== "function" || typeof pick.encodeSkip !== "function") throw new Error("missing");
+      } catch {
+        process.stdout.write("pick_skip_unreadable"); process.exit(0);
+      }
+      let mins = NaN;
+      try {
+        const defs = JSON.parse(require("fs").readFileSync(process.argv[3], "utf8"));
+        mins = Number(defs.self_opened_skip_minutes);
+      } catch {}
+      if (!Number.isFinite(mins) || mins < 0) { process.stdout.write("defaults_unreadable"); process.exit(0); }
+      const skip = pick.refillPickSkip(task, process.argv[2], mins);
+      process.stdout.write(skip ? pick.encodeSkip(skip) : "ok");
+    });' "$SELF_DIR/lib/refill-pick-skip.js" "$SEAT" "$REFILL_DEFAULTS_JSON" 2>/dev/null
+}
+
 # ---- the water-level round (--target N, lane-pipe-cutover u1) ------------------------------------------
 # The queue-owner quota state machine's replacement, and the ONE admission path every auto-refill
 # entry takes: strict single shot (no resident mode, no watch, no sleep loop, no `--once`), one
@@ -1206,8 +1240,25 @@ if [ -n "$TARGET" ]; then
     # The pin IS the candidate: no queue read, no candidate filter (the queue filter's job —
     # state/waiting/seat-guard/merged-check — is the classic pinned path's own eligibility, which
     # the round's spawned child runs). The water-level rule (cap, reservation) is what this
-    # round applies to the pin.
-    target_candidates="$TASK_PIN"
+    # round applies to the pin. size_requires_plan and self_opened_recent still run here: the
+    # sweep admits on this round, so an L/XL or recent self-opened pin must not be reserved.
+    target_show="$(timeout 20 "$FLEET" task show "$TASK_PIN" --json 2>/dev/null)" || target_show=""
+    target_skip="$(refill_pick_skip_from_show "$target_show")" || target_skip="unreadable"
+    case "$target_skip" in
+      ok) target_candidates="$TASK_PIN" ;;
+      size_requires_plan:*)
+        echo "refill: skip task=$TASK_PIN reason=size_requires_plan size=${target_skip#size_requires_plan:}" >&2
+        target_reason="size_requires_plan"
+        ;;
+      self_opened_recent:*)
+        echo "refill: skip task=$TASK_PIN reason=self_opened_recent age_min=${target_skip#self_opened_recent:}" >&2
+        target_reason="self_opened_recent"
+        ;;
+      *)
+        echo "refill: skip task=$TASK_PIN reason=pick_skip_unreadable" >&2
+        target_reason="pick_skip_unreadable"
+        ;;
+    esac
   elif list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
     target_queue="$list_out"
   elif list_out="$(timeout 20 "$FLEET" task list --assignee-self --json 2>/dev/null)" && json_is_array "$list_out"; then
@@ -1252,6 +1303,17 @@ if [ -n "$TARGET" ]; then
           process.stderr.write("dispatch-refill: refill defaults unreadable; queue not dispatched\n");
           process.exit(2);
         }
+        let refillPickSkip = null;
+        let formatSkipLine = null;
+        try {
+          const pick = require(process.argv[6]);
+          refillPickSkip = pick.refillPickSkip;
+          formatSkipLine = pick.formatSkipLine;
+        } catch {}
+        if (typeof refillPickSkip !== "function" || typeof formatSkipLine !== "function") {
+          process.stderr.write("dispatch-refill: pick skip (refill-pick-skip.js) unavailable; queue not dispatched\n");
+          process.exit(2);
+        }
         const out = [];
         for (const r of rows) {
           if (!r || typeof r !== "object") continue;
@@ -1270,24 +1332,10 @@ if [ -n "$TARGET" ]; then
             process.stderr.write(`refill: skip task=${id} reason=pinned_to_other_seat\n`);
             continue;
           }
-          if (r.size !== null && r.size !== undefined && String(r.size).trim() !== "") {
-            const sizeUp = String(r.size).trim().toUpperCase();
-            if (sizeUp === "L" || sizeUp === "XL") {
-              process.stderr.write(`refill: skip task=${id} reason=size_requires_plan size=${sizeUp}\n`);
-              continue;
-            }
-          }
-          const requesterTok = seatMember(r.requester) || seatMember(r.requester_addr);
-          const refillMem = seatMember(refillSeat);
-          if (requesterTok && refillMem && requesterTok === refillMem) {
-            const opened = Date.parse(String(r.created_at || ""));
-            if (Number.isFinite(opened)) {
-              const ageMin = Math.max(0, Math.floor((Date.now() - opened) / 60000));
-              if (ageMin < selfOpenedSkipMinutes) {
-                process.stderr.write(`refill: skip task=${id} reason=self_opened_recent age_min=${ageMin}\n`);
-                continue;
-              }
-            }
+          const skip = refillPickSkip(r, refillSeat, selfOpenedSkipMinutes);
+          if (skip) {
+            process.stderr.write(formatSkipLine(id, skip) + "\n");
+            continue;
           }
           const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
           const created = Date.parse(String(r.created_at || ""));
@@ -1295,7 +1343,7 @@ if [ -n "$TARGET" ]; then
         }
         out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
         for (const c of out) process.stdout.write(c.id + "\n");
-      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "$SEAT" "$REFILL_DEFAULTS_JSON")"
+      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "$SEAT" "$REFILL_DEFAULTS_JSON" "$SELF_DIR/lib/refill-pick-skip.js")"
     if [ $? -ne 0 ]; then
       target_reason="queue_unparseable"
     fi
@@ -1527,6 +1575,23 @@ if [ -n "$TASK_PIN" ]; then
     pinned_to_other_seat) echo "refill: skip task=$pick_id reason=pinned_to_other_seat" >&2; pinned_refusal "pinned_to_other_seat" ;;
     *) pinned_refusal "state not dispatchable ($pinned_verdict)" ;;
   esac
+  # PINNED_PICK_SKIP: same size_requires_plan / self_opened_recent rules as queue PICK,
+  # read from the show row already fetched above. Refuse with the same reason= line.
+  pinned_skip="$(refill_pick_skip_from_show "$pinned_json")" || pinned_skip="unreadable"
+  case "$pinned_skip" in
+    ok) : ;;
+    size_requires_plan:*)
+      echo "refill: skip task=$pick_id reason=size_requires_plan size=${pinned_skip#size_requires_plan:}" >&2
+      pinned_refusal "size_requires_plan size=${pinned_skip#size_requires_plan:}"
+      ;;
+    self_opened_recent:*)
+      echo "refill: skip task=$pick_id reason=self_opened_recent age_min=${pinned_skip#self_opened_recent:}" >&2
+      pinned_refusal "self_opened_recent age_min=${pinned_skip#self_opened_recent:}"
+      ;;
+    defaults_unreadable) pinned_refusal "refill defaults unreadable; pin eligibility undecidable (fail closed)" ;;
+    pick_skip_unreadable) pinned_refusal "pick skip (refill-pick-skip.js) unavailable; pin eligibility undecidable (fail closed)" ;;
+    *) pinned_refusal "pick skip unreadable (fail closed)" ;;
+  esac
   # The "already in flight" gates get their OWN refusal reason on the pinned path (the relay
   # must see WHY the leased ticket was not dispatched — a generic merged-check refusal would
   # name the wrong cause). The same gates re-run inside candidate_is_startable below; on a hit
@@ -1617,6 +1682,17 @@ candidates="$(printf '%s' "$queue_json" | node -e '
       process.stderr.write("dispatch-refill: refill defaults unreadable; queue not dispatched\n");
       process.exit(2);
     }
+    let refillPickSkip = null;
+    let formatSkipLine = null;
+    try {
+      const pick = require(process.argv[6]);
+      refillPickSkip = pick.refillPickSkip;
+      formatSkipLine = pick.formatSkipLine;
+    } catch {}
+    if (typeof refillPickSkip !== "function" || typeof formatSkipLine !== "function") {
+      process.stderr.write("dispatch-refill: pick skip (refill-pick-skip.js) unavailable; queue not dispatched\n");
+      process.exit(2);
+    }
 
     const out = [];
     for (const r of rows) {
@@ -1638,24 +1714,10 @@ candidates="$(printf '%s' "$queue_json" | node -e '
         process.stderr.write(`refill: skip task=${id} reason=pinned_to_other_seat\n`);
         continue;
       }
-      if (r.size !== null && r.size !== undefined && String(r.size).trim() !== "") {
-        const sizeUp = String(r.size).trim().toUpperCase();
-        if (sizeUp === "L" || sizeUp === "XL") {
-          process.stderr.write(`refill: skip task=${id} reason=size_requires_plan size=${sizeUp}\n`);
-          continue;
-        }
-      }
-      const requesterTok = seatMember(r.requester) || seatMember(r.requester_addr);
-      const refillMem = seatMember(refillSeat);
-      if (requesterTok && refillMem && requesterTok === refillMem) {
-        const opened = Date.parse(String(r.created_at || ""));
-        if (Number.isFinite(opened)) {
-          const ageMin = Math.max(0, Math.floor((Date.now() - opened) / 60000));
-          if (ageMin < selfOpenedSkipMinutes) {
-            process.stderr.write(`refill: skip task=${id} reason=self_opened_recent age_min=${ageMin}\n`);
-            continue;
-          }
-        }
+      const skip = refillPickSkip(r, refillSeat, selfOpenedSkipMinutes);
+      if (skip) {
+        process.stderr.write(formatSkipLine(id, skip) + "\n");
+        continue;
       }
       const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
       const created = Date.parse(String(r.created_at || ""));
@@ -1663,7 +1725,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     }
     out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const c of out) process.stdout.write(c.id + "\t" + c.title + "\n");
-  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "$SEAT" "$REFILL_DEFAULTS_JSON")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
+  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "$SEAT" "$REFILL_DEFAULTS_JSON" "$SELF_DIR/lib/refill-pick-skip.js")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
 
 # ---- 3. pick ----------------------------------------------------------------------------------------
 # First candidate whose Fleet-Task trailer is NOT yet on origin/develop. A checker failure

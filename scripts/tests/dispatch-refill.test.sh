@@ -1338,9 +1338,10 @@ assert_not_contains "$out" "size_requires_plan" 'size(S): an S ticket is not rep
 # Negative control: dropping the size skip lets the L ticket through.
 MUT_SIZE_DIR="$TEST_TMP/mutant-size-scripts"; mkdir -p "$MUT_SIZE_DIR"
 for f in "$REPO_ROOT/scripts/"*; do ln -sfn "$f" "$MUT_SIZE_DIR/$(basename "$f")"; done
-rm -f "$MUT_SIZE_DIR/dispatch-refill.sh"
-sed 's/if (sizeUp === "L" || sizeUp === "XL")/if (false \&\& (sizeUp === "L" || sizeUp === "XL"))/g' "$REPO_ROOT/scripts/dispatch-refill.sh" > "$MUT_SIZE_DIR/dispatch-refill.sh"
-if cmp -s "$REPO_ROOT/scripts/dispatch-refill.sh" "$MUT_SIZE_DIR/dispatch-refill.sh"; then
+rm -rf "$MUT_SIZE_DIR/lib"
+cp -a "$REPO_ROOT/scripts/lib" "$MUT_SIZE_DIR/lib"
+sed 's/if (sizeUp === "L" || sizeUp === "XL")/if (false \&\& (sizeUp === "L" || sizeUp === "XL"))/g' "$REPO_ROOT/scripts/lib/refill-pick-skip.js" > "$MUT_SIZE_DIR/lib/refill-pick-skip.js"
+if cmp -s "$REPO_ROOT/scripts/lib/refill-pick-skip.js" "$MUT_SIZE_DIR/lib/refill-pick-skip.js"; then
   fail 'size(L-neg): mutation anchor missed (sizeUp L/XL)'
 fi
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
@@ -1414,9 +1415,10 @@ assert_not_contains "$out" "self_opened_recent" 'self(foreign): a foreign reques
 # Negative control: dropping the self-opened skip lets the 59-minute self ticket through.
 MUT_SELF_DIR="$TEST_TMP/mutant-self-scripts"; mkdir -p "$MUT_SELF_DIR"
 for f in "$REPO_ROOT/scripts/"*; do ln -sfn "$f" "$MUT_SELF_DIR/$(basename "$f")"; done
-rm -f "$MUT_SELF_DIR/dispatch-refill.sh"
-sed 's/if (ageMin < selfOpenedSkipMinutes)/if (false \&\& ageMin < selfOpenedSkipMinutes)/g' "$REPO_ROOT/scripts/dispatch-refill.sh" > "$MUT_SELF_DIR/dispatch-refill.sh"
-if cmp -s "$REPO_ROOT/scripts/dispatch-refill.sh" "$MUT_SELF_DIR/dispatch-refill.sh"; then
+rm -rf "$MUT_SELF_DIR/lib"
+cp -a "$REPO_ROOT/scripts/lib" "$MUT_SELF_DIR/lib"
+sed 's/if (ageMin < selfOpenedSkipMinutes)/if (false \&\& ageMin < selfOpenedSkipMinutes)/g' "$REPO_ROOT/scripts/lib/refill-pick-skip.js" > "$MUT_SELF_DIR/lib/refill-pick-skip.js"
+if cmp -s "$REPO_ROOT/scripts/lib/refill-pick-skip.js" "$MUT_SELF_DIR/lib/refill-pick-skip.js"; then
   fail 'self(59-neg): mutation anchor missed (ageMin < selfOpenedSkipMinutes)'
 fi
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
@@ -1436,4 +1438,123 @@ assert_contains "$out" "dry-run seat=alpha task=$SO59" 'self(59-neg): RED — wi
 assert_not_contains "$out" "reason=self_opened_recent" 'self(59-neg): RED — the mutant does not print self_opened_recent'
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --dry-run 2>&1)"; rc=$?
 assert_contains "$out" "reason=self_opened_recent age_min=" 'self(59-neg): GREEN — the real script still skips the 59-minute self-opened ticket'
+# ---- pinned --task: the same two skips, because refill-sweep admits then runs --task --foreground ----
+# Queue PICK already skips L and recent self-opened tickets. The pinned path reads fleet task show
+# and must refuse with the same reason= line; an S pin still dispatches.
+PZL="01K${X22}1" ; PZS="01K${X22}2" ; PSO="01K${X22}3"
+PSO_AT="$(date -u -d '30 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$HOME/taskargs"
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
+echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"plan-needed","state":"open","waiting_on":null,"size":"L","priority":"P0"}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$PZL" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'pin-size(L): a pinned L ticket exits 1'
+assert_contains "$out" "reason=size_requires_plan size=L" 'pin-size(L): the pinned L ticket is refused and the size is named'
+assert_file_absent "$HOME/taskargs" 'pin-size(L): the pinned L ticket does not reach ticket-run'
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"self-opened","state":"open","waiting_on":null,"size":"S","requester":"alpha","created_at":"$PSO_AT"}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$PSO" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'pin-self(30): a pinned 30-minute self-opened ticket exits 1'
+assert_contains "$out" "reason=self_opened_recent age_min=" 'pin-self(30): the pinned 30-minute self-opened ticket is refused'
+assert_file_absent "$HOME/taskargs" 'pin-self(30): the pinned 30-minute self-opened ticket does not reach ticket-run'
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"small","state":"open","waiting_on":null,"size":"S","priority":"P0"}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$PZS" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'pin-size(S): a pinned S ticket dispatches and returns 0'
+assert_file_exists "$HOME/taskargs" 'pin-size(S): the pinned S ticket reached ticket-run'
+assert_contains "$(cat "$HOME/taskargs" 2>/dev/null)" "--fleet-task $PZS" 'pin-size(S): the pinned S ticket is the one dispatched'
+assert_not_contains "$out" "size_requires_plan" 'pin-size(S): a pinned S ticket is not reported as size_requires_plan'
+# Negative control: dropping only the pinned-path application lets the L and 30-minute pins through.
+MUT_PIN_DIR="$TEST_TMP/mutant-pin-scripts"; mkdir -p "$MUT_PIN_DIR"
+for f in "$REPO_ROOT/scripts/"*; do ln -sfn "$f" "$MUT_PIN_DIR/$(basename "$f")"; done
+rm -f "$MUT_PIN_DIR/dispatch-refill.sh"
+sed 's/PINNED_PICK_SKIP: same size_requires_plan/PINNED_PICK_SKIP_DISABLED: same size_requires_plan/; s/pinned_skip="$(refill_pick_skip_from_show "$pinned_json")"/pinned_skip="ok"/' "$REPO_ROOT/scripts/dispatch-refill.sh" > "$MUT_PIN_DIR/dispatch-refill.sh"
+if cmp -s "$REPO_ROOT/scripts/dispatch-refill.sh" "$MUT_PIN_DIR/dispatch-refill.sh"; then
+  fail 'pin-neg: mutation anchor missed (pinned_skip refill_pick_skip_from_show)'
+fi
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"plan-needed","state":"open","waiting_on":null,"size":"L","priority":"P0"}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(bash "$MUT_PIN_DIR/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$PZL" --foreground 2>&1)"; rc=$?
+assert_file_exists "$HOME/taskargs" 'pin-size(L-neg): RED — without the pinned skip the mutant dispatches the L ticket'
+assert_not_contains "$out" "reason=size_requires_plan" 'pin-size(L-neg): RED — the mutant does not print size_requires_plan'
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"self-opened","state":"open","waiting_on":null,"size":"S","requester":"alpha","created_at":"$PSO_AT"}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(bash "$MUT_PIN_DIR/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$PSO" --foreground 2>&1)"; rc=$?
+assert_file_exists "$HOME/taskargs" 'pin-self(30-neg): RED — without the pinned skip the mutant dispatches the 30-minute self-opened ticket'
+assert_not_contains "$out" "reason=self_opened_recent" 'pin-self(30-neg): RED — the mutant does not print self_opened_recent'
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"title":"plan-needed","state":"open","waiting_on":null,"size":"L","priority":"P0"}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$PZL" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'pin-size(L-neg): GREEN — the real script still refuses the pinned L ticket'
+assert_contains "$out" "reason=size_requires_plan size=L" 'pin-size(L-neg): GREEN — the real script still prints size_requires_plan'
 finalize_test

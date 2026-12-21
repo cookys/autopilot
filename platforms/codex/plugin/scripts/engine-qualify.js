@@ -3768,6 +3768,20 @@ function readLocalEndpointRegistry(options) {
   return { registry, listed };
 }
 
+// Tokenless dispatch is allowed only when the endpoint registry declares
+// no_token. Transport class (loopback / plaintext_private) is not auth policy.
+function endpointDeclaresNoToken(name, options) {
+  const { listed } = readLocalEndpointRegistry(options);
+  const eps = listed && listed.endpoints;
+  if (!eps || typeof eps !== 'object' || Array.isArray(eps)) return false;
+  const needle = String(name || '').trim().toLowerCase();
+  if (!needle) return false;
+  for (const [key, rec] of Object.entries(eps)) {
+    if (key.toLowerCase() === needle && rec && rec.no_token === true) return true;
+  }
+  return false;
+}
+
 // dispatch-hetero refuses a cc-shim implementer of a listed local endpoint unless
 // --sandbox bwrap is on the argv (scripts/lib/local-sandbox-endpoints.json).
 function implEndpointNeedsSandbox(binding, options) {
@@ -3871,11 +3885,11 @@ function resolveImplEndpoint(name) {
       || typeof meta.token_env !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(meta.token_env)) {
     usage(2, `--endpoint '${name}' resolved an empty base_url/token_env — refusing to fall through to ambient env`);
   }
-  // Loopback and plaintext-private endpoints are ready without a bearer
-  // (resolve-endpoint.sh). llmgw is registry no_token; requiring the token
-  // here blocked the exam even when URL + TRANSPORT were set.
-  const tokenlessReady = meta.transport_security === 'loopback'
-    || meta.transport_security === 'plaintext_private';
+  // resolve-endpoint.sh treats loopback / plaintext_private as ready without a
+  // bearer. That is transport policy, not auth policy. Skip the process.env
+  // token check only when the registry declares no_token (llmgw does).
+  const tokenlessReady = meta.no_token === true
+    || endpointDeclaresNoToken(meta.name || name);
   if (!process.env[meta.token_env] && !tokenlessReady) {
     usage(2, `--endpoint '${name}': token env ${meta.token_env} is empty in this process`);
   }

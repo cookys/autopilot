@@ -219,6 +219,35 @@ test('no-token plaintext LLMGW endpoint still reaches dispatch when --endpoint i
   assert.equal(got.AUTOPILOT_ENDPOINT_LLMGW_TRANSPORT, 'plaintext-private');
 });
 
+test('negative control: token-requiring plaintext-private endpoint with empty token exits 2', () => {
+  const dir = fs.mkdtempSync(path.join(scratchRoot(), 'glim-needtok-'));
+  const stub = writeEnvStub(dir, path.join(dir, 'seen.json'));
+  const bwrap = writeFakeBwrap(dir);
+  const runner = path.join(dir, 'run-empty-token.js');
+  const options = implOptions(path.join(dir, 'store'), stub, bwrap, {
+    endpoint: 'examlan',
+    testTruncateAfterCases: 1,
+  });
+  fs.writeFileSync(runner, `'use strict';
+const { runImplQualification } = require(${JSON.stringify(QUALIFY)});
+runImplQualification(${JSON.stringify(options)});
+`);
+  const env = { ...process.env };
+  env.AUTOPILOT_ENDPOINT_EXAMLAN_URL = LAN_URL;
+  env.AUTOPILOT_ENDPOINT_EXAMLAN_TRANSPORT = 'plaintext-private';
+  delete env.AUTOPILOT_ENDPOINT_EXAMLAN_TOKEN;
+  env.AUTOPILOT_QUALIFY_SEED = 'glim-needtok-seed';
+  env.AUTOPILOT_FLEET_TASK = '01MAC3914AHBHSPDR3QZWADZG0';
+  env.AUTOPILOT_ENDPOINTS_ENV = path.join(dir, 'absent-endpoints.env');
+  const res = spawnSync(process.execPath, [runner], {
+    encoding: 'utf8',
+    timeout: 30000,
+    env,
+  });
+  assert.equal(res.status, 2, `stderr: ${res.stderr}`);
+  assert.match(String(res.stderr || ''), /token env AUTOPILOT_ENDPOINT_EXAMLAN_TOKEN is empty/);
+});
+
 test('endpoints.env loader accepts AUTOPILOT_ENDPOINT_<NAME>_TRANSPORT', () => {
   assert.equal(keyAllowed('AUTOPILOT_ENDPOINT_LLMGW_TRANSPORT'), true);
   assert.equal(keyAllowed('AUTOPILOT_ENDPOINT_LLMGW_URL'), true);

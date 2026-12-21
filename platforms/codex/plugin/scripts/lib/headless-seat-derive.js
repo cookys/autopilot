@@ -89,10 +89,38 @@ function loadPins(repoRoot) {
   return doc;
 }
 
-function unpinnedRole(field, role) {
+function missingUnpinnedFlags(options, explicit) {
+  const missing = [];
+  if (!explicit.has('harnessVersion')) {
+    missing.push('--harness-version (producer script sha256 prefix)');
+  }
+  if (!explicit.has('containmentFingerprint')) {
+    missing.push('--containment-fingerprint (role containment recipe)');
+  }
+  if (!explicit.has('semanticFingerprint')) {
+    missing.push('--semantic-fingerprint (role corpus hash constant)');
+  }
+  for (const [prop, flag] of SCOPE_FLAGS) {
+    if (!explicit.has(prop) || !options[prop] || options[prop].length === 0) {
+      missing.push(`--${flag}`);
+    }
+  }
+  return missing;
+}
+
+function formatFlagList(flags) {
+  if (flags.length === 0) return '';
+  if (flags.length === 1) return flags[0];
+  if (flags.length === 2) return `${flags[0]} and ${flags[1]}`;
+  return `${flags.slice(0, -1).join(', ')}, and ${flags[flags.length - 1]}`;
+}
+
+function unpinnedRole(field, role, options, explicit) {
+  const missing = missingUnpinnedFlags(options || {}, explicit || new Set());
+  const pass = missing.length > 0 ? `; pass ${formatFlagList(missing)} explicitly` : '';
   fail(
     field,
-    `--${field} headless derivation is not pinned for role ${role}; pass --harness-version (producer script sha256 prefix), --containment-fingerprint (role containment recipe), --semantic-fingerprint (role corpus hash constant), --task-class, --domain, --language, and --tool explicitly`,
+    `--${field} headless derivation is not pinned for role ${role}${pass}`,
   );
 }
 
@@ -173,7 +201,9 @@ function deriveHeadlessSeat(options, explicit, { repoRoot, semanticFingerprint }
   let pins = null;
   if (missingPin) {
     pins = loadPins(repoRoot);
-    if (!pins.roles[options.role]) unpinnedRole(firstMissingScopeFlag(options, explicit), options.role);
+    if (!pins.roles[options.role]) {
+      unpinnedRole(firstMissingScopeFlag(options, explicit), options.role, options, explicit);
+    }
   }
   const rolePins = pins ? pins.roles[options.role] : null;
 

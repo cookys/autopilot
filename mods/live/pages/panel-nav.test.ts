@@ -2,11 +2,14 @@
 import { test, expect } from 'claude-code/testing'
 import { PAGES } from './index'
 import { frameRows, stripRows } from './frame'
+import type { PageCtx } from './frame'
 import { decidePage } from './decide'
 import { todoPage } from './todo'
 import { askPage } from './ask'
 import { routeKey } from './keys'
 import { makeT } from '../i18n'
+import { Pane } from '../pane'
+import { paneKey } from '../register'
 
 const t = makeT('zh-TW')
 const nowMs = Date.parse('2026-12-21T00:00:00Z')
@@ -47,4 +50,44 @@ test('the 我問 page shows the former ask-band content', () => {
 test('t no longer switches an inner 待決/我問 layer', () => {
   expect(routeKey('t', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false })).toEqual({ kind: 'page', to: 'ask' })
   expect(routeKey('t', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false }).kind).not.toBe('decide_tab')
+})
+
+const fakeEngine = {
+  ui: { invalidate: () => {}, close: async () => {}, scroll: async () => {}, focus: async () => {} },
+  env: { get: async () => undefined },
+  store: { set: async () => {} },
+  session: { cwd: async () => '/fixture/panel-nav' },
+} as never
+
+test('我問 expanded: Escape from paneKey returns ask_expand', async () => {
+  await paneKey(fakeEngine, 't')
+  await paneKey(fakeEngine, 'Enter')
+  expect(await paneKey(fakeEngine, 'Escape')).toEqual({ kind: 'ask_expand' })
+  await paneKey(fakeEngine, '1')
+})
+
+test('boxed host pane on the 我問 page mounts j/k hotkeys that emit ask_move', () => {
+  const el = Object.fromEntries(['Box', 'Text', 'Link', 'Button', 'Input'].map(type => [type, (props: unknown) => ({ type, props })]))
+  const walk = (n: unknown): { type?: string; props?: Record<string, unknown> }[] =>
+    !n || typeof n !== 'object' ? [] : Array.isArray(n) ? n.flatMap(walk) : [n as { type?: string; props?: Record<string, unknown> }, ...walk((n as { props?: { children?: unknown } }).props?.children)]
+  const seen: unknown[] = []
+  const tree = Pane(el as never, null, 'decide', () => {}, t, 209, () => {}, new Set(), () => {}, new Set(), null, null, null, null, null, {
+    pages: PAGES, pageId: 'ask', console: null, nowMs, rows: 30, v74Box: true,
+    v74: { decide: [card], awaiting: aw, asks, pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } },
+    decide: { asks, askCursor: 0, askExpanded: false },
+    onKey: (k: unknown) => { seen.push(k) },
+  } as never)
+  const all = walk(tree)
+  expect(all.some(n => n.type === 'Button' && n.props?.hotkey === 'j'), 'boxed 我問 has hotkey j').toBe(true)
+  expect(all.some(n => n.type === 'Button' && n.props?.hotkey === 'k'), 'boxed 我問 has hotkey k').toBe(true)
+  ;(all.find(n => n.type === 'Button' && n.props?.hotkey === 'j')!.props!.onPress as () => void)()
+  expect(seen).toEqual([{ kind: 'ask_move', by: 1 }])
+})
+
+test('PageCtx.decide carries asks, askCursor, and askExpanded for the 我問 page', () => {
+  const ctx: PageCtx = {
+    live: null, console: null, size: { cols: 160, rows: 40 }, t, nowMs,
+    decide: { asks, askCursor: 0, askExpanded: false },
+  }
+  expect(askPage.render(ctx).body.length).toBeGreaterThan(0)
 })

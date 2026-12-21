@@ -84,7 +84,7 @@ function render(ctx: PageCtx): { body: Row[]; actions: Row[] } {
     opts.push(seg('[' + keys[k] + '] ' + truncateToWidth(o.label, Math.max(4, Math.floor(cols / 3) - 6)), { press: 'key:' + keys[k], ...(picked === k ? { here: true } : {}) }))
   })
   const actions: Row[] = [[seg(' ' + t('v74.d.todo_for', { k: cursor + 1 }))], opts, [dimSeg(' ' + t('v74.d.todo_move'))]]
-  const room = Math.max(1, ctx.size.rows - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - actions.length)
+  const room = Math.max(1, ctx.size.rows - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - actions.length - awaitBlk.length)
   const blocks = cards.map((c, i) => [...todoCard(c, i, cards.length, i === cursor, v.nav.notes, ctx), [seg('')]])
   let first = 0
   while (blocks.slice(first).reduce((n, b) => n + b.length, 0) > room && first < cursor) first++

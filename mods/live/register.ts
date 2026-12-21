@@ -2385,7 +2385,7 @@ export async function paneKey($: EngineInterface, key: string, over: { paneFocus
     compactExpanded: page === 'decide' && decideLocal.compactExpanded === true,
     wide: bandWide,
     askFocus: page === 'ask',
-    askExpanded: page === 'decide' && askPaneExpanded,
+    askExpanded: page === 'ask' && askPaneExpanded,
     // Fleet 01M9X56WY2 (review F1): routeKey's 我問 key routing (j/k / Enter / Esc) honours the stored ask focus only while the merged
     // 待決/我問 column is drawn — the same isMergedLayout judgment the screen and the framed box use. When it is not drawn, the stored
     // 我問 tab is ignored (never cleared) and j/k / Enter drive the cards.

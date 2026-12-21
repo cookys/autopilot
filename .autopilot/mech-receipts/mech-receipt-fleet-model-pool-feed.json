@@ -1,0 +1,93 @@
+{
+  "plan": "autopilot:project/plans/2026-12-21-fleet-model-pool-feed.md@b644a694a8b792386a172509ce9859368662259a#fleet-model-pool-feed",
+  "plan_base_sha": "b644a694a8b792386a172509ce9859368662259a",
+  "trio_artifact": "trio-fleet-model-pool-feed.json",
+  "pm_ruling": "01MAC57Y50SP5EKET5WZWM8JR3",
+  "note": "PM ruling 01MAC57Y50SP5EKET5WZWM8JR3: one single-seat SHIP-AS-IS review (of 977d2403d6544b89212f11b52f75e5aba180ba32) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "fleet-model-pool-feed",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "977d2403d6544b89212f11b52f75e5aba180ba32",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/model-pool.js (feed->cache->builtin load order, atomic cache write, timeout, stderr source logging, whole-document validate() with duplicate-operator rejection and builtin restricted-operator endpoint/host_suffix floor), scripts/lib/data-class-policy.js (hard-closed classes, private-only exceptionAllows excluding infra lanes, endpoint/model binding), scripts/lib/cn-model-dispatch-gate.js (runner-to-operator binding, preserved brief/PII/serial/outbound scans), scripts/dispatch-hetero.sh, scripts/resolve-dispatch.sh, scripts/model-pool.js, scripts/lib/fallback-chain.js, scripts/lib/supplier-preflight.js, config/fleet.model-pool.example.json (10 opencode-go models, no duplicate operators, role_pools with hints), platforms/codex/plugin mirrors, config-keys.json, plan/docs, and sandboxed tests in scripts/lib/model-pool.test.js and hooks/tests/data-class-gate.test.js; evidence=all 3 round-3 fixes are present in the diff and mirrored byte-for-byte under platforms/codex/plugin (info.data_class === 'private' gate on exceptionAllows, duplicate_operator and builtinRestrictedFloor superset/unrestricted-overlap checks in validate(), deduplicated example payload), and supplied test evidence passes (model-pool 17/0, data-class-gate 17/0, fallback-chain 7/0, sync-all green); conclusion=all specification requirements and security invariants are satisfied with no MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-L0aekx",
+      "error": null,
+      "usage": {
+        "total_tokens": 62692,
+        "input_tokens": 47997,
+        "output_tokens": 14695,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "989902679db46fac3cfe062de98f3dc854d585fc1d2048e89b7fa0731a2dd646",
+      "head_sha": "977d2403d6544b89212f11b52f75e5aba180ba32"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "cb7c9e24035b749207d0e41c8bc8c811cc7a6e6a",
+      "after": "db1c73a86e00ed9e00578fbaea526eebaf566d13"
+    },
+    {
+      "path": "scripts/lib/cn-model-dispatch-gate.js",
+      "mode": "100644",
+      "before": "e0393d9849ea8bd7aa7969093695d27c8446f84d",
+      "after": "61ce9fa081d13d478616849edcf0573fef35056e"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "c23f87e31bcf14739d03bd54c36630770c0bcbd3",
+      "after": "1165dd546a63ba85738ccbb4a173141be08e3efc"
+    },
+    {
+      "path": "scripts/lib/data-class-policy.js",
+      "mode": "100644",
+      "before": "14a452bcea246e8b39a644d5aacd9a4ddf8c3fc7",
+      "after": "72c0661dcb33092e2f580337cb525acf3d52989a"
+    },
+    {
+      "path": "scripts/lib/fallback-chain.js",
+      "mode": "100644",
+      "before": "8414d6cc81e9cf914bbadd487a84b840f061dea2",
+      "after": "63918bc3a892005bfd5e75b42b16a87d03bd103f"
+    },
+    {
+      "path": "scripts/lib/model-pool.js",
+      "mode": "100644",
+      "before": null,
+      "after": "f634b43b193d8623236a848a71d3c5b03acd2b6e"
+    },
+    {
+      "path": "scripts/lib/supplier-preflight.js",
+      "mode": "100644",
+      "before": "52355159e191690d5bca67d43de95bd1094b29e3",
+      "after": "842aba631a017f4a0ba9158bfcd436c5cd76d00f"
+    },
+    {
+      "path": "scripts/model-pool.js",
+      "mode": "100644",
+      "before": null,
+      "after": "2b7a8baf59ec6983bb9be4ddb0eca64938ef4980"
+    },
+    {
+      "path": "scripts/resolve-dispatch.sh",
+      "mode": "100755",
+      "before": "85e747fccd06d3914fe2bff6ceff5dc965d54330",
+      "after": "a341c89e668910f3cdc42b1ba84338d11861ffa0"
+    }
+  ]
+}

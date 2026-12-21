@@ -2,8 +2,9 @@
 /**
  * bash-test-timeout-guard — PreToolUse/Bash (default-on)
  *
- * Prevents test or check commands from running unbounded in Bash tool calls
- * (e.g. if backgrounded and the parent subagent exits).
+ * Prevents backgrounded test or check commands from running unbounded
+ * (run_in_background, or a command ending in `&`) after the parent exits.
+ * Foreground Bash is already capped by the tool timeout, so it is allowed.
  *
  * Opt-out: AUTOPILOT_BASH_TEST_TIMEOUT=0
  */
@@ -167,6 +168,22 @@ function checkCommand(command) {
   return null;
 }
 
+function isAffirmative(v) {
+  if (v === true || v === 1) return true;
+  if (typeof v === 'string') return ['true', '1', 'yes', 'on'].includes(v.trim().toLowerCase());
+  return false;
+}
+
+/** True when the command's last operator is a single `&` (background), not `&&` or `>&`. */
+function commandEndsWithBackground(command) {
+  return /(?:^|[^>&])&\s*$/.test(String(command || '').trim());
+}
+
+function isBackgroundInvocation(toolInput, command) {
+  const input = toolInput && typeof toolInput === 'object' ? toolInput : {};
+  return isAffirmative(input.run_in_background) || commandEndsWithBackground(command);
+}
+
 function main() {
   // Opted out and not a base seat: leave before reading stdin (B8 only applies to base seats).
   if (process.env.AUTOPILOT_BASH_TEST_TIMEOUT === '0' && !isNeverAskSeat(process.env)) process.exit(0);
@@ -191,6 +208,9 @@ function main() {
   const command = String((input.tool_input && input.tool_input.command) || '');
   if (!command.trim()) process.exit(0);
 
+  // Foreground calls are bounded by the Bash tool; only backgrounded tests can orphan.
+  if (!isBackgroundInvocation(input.tool_input, command)) process.exit(0);
+
   const offending = checkCommand(command);
   if (offending) {
     const now = process.env.AUTOPILOT_BASH_TEST_TIMEOUT_NOW;
@@ -214,6 +234,8 @@ module.exports = {
   timeoutPrefixInfo,
   hasTimeoutPrefix,
   checkCommand,
+  commandEndsWithBackground,
+  isBackgroundInvocation,
 };
 
 if (require.main === module) {

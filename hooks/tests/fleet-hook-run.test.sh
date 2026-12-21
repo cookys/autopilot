@@ -16,7 +16,7 @@ cd "$TEST_TMP" || exit 1
 WRAP="${FLEET_HOOK_RUN_UNDER_TEST:-$REPO_ROOT/hooks/fleet-hook-run.sh}"
 name=bash-test-timeout-guard
 allow='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}'
-block='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test"}}'
+block='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true}}'
 
 parity() {
   local wrapper=$1 payload=$2
@@ -203,7 +203,7 @@ guards=(
   bash-test-timeout-guard
 )
 payloads=(
-  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test"}}'
+  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true}}'
 )
 
 for i in "${!guards[@]}"; do

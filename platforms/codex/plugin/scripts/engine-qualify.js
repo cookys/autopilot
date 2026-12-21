@@ -287,7 +287,12 @@ const HELP = `Usage:
                           grok/composer, gpt/codex/o1/o3/o4, claude/opus/sonnet/haiku,
                           qwen/qwq) before gemini/bison/flash; "unknown" exits 2 and
                           tells the caller to pass --family
-    semantic-fingerprint  the implementer constant EXPECTED_IMPL_CORPUS_HASH
+    semantic-fingerprint  the role corpus hash constant (implementer
+                          EXPECTED_IMPL_CORPUS_HASH; reviewer
+                          EXPECTED_CORPUS_MANIFEST_HASH; owner
+                          EXPECTED_OWNER_MANIFEST_HASH; verification_author
+                          EXPECTED_VA_CORPUS_HASH; consult/discuss corpus pins
+                          in scripts/lib/qualification-asset-seals.js)
     harness-version, containment-fingerprint, task-class, domain, language, tool
                           references/qualification-headless-pins.json
   Source precedence (a field is filled from the first source that has it):
@@ -299,9 +304,11 @@ const HELP = `Usage:
     tool: explicit flag, else the pins file.
   So: flag, then derived, then pins; the seat file wins only for the six
   fields it carries. seat-preview prints the winner per field under "sources".
-  Headless derivation is only pinned for the implementer role. Any other role
-  that still needs a pinned field exits 2 and names the first missing scope
-  flag (task-class, then domain, language, tool). A pins file that is unreadable,
+  Headless derivation is pinned for implementer, reviewer, owner,
+  verification_author, consult, and discuss. Any other role that still needs a
+  pinned field exits 2 and names the first missing flag plus the sources of
+  --harness-version, --containment-fingerprint, and --semantic-fingerprint.
+  A pins file that is unreadable,
   malformed, or has an unknown key exits 2 and names that pins file and the
   reason. Seat file missing or schema-invalid stays exit 4.
 
@@ -601,6 +608,18 @@ function rewriteRoleFlagsFirst(argv) {
   return [role, ...rest];
 }
 
+function headlessSemanticFingerprint(role) {
+  if (role === 'implementer') return EXPECTED_IMPL_CORPUS_HASH;
+  if (role === 'reviewer') return EXPECTED_CORPUS_MANIFEST_HASH;
+  if (role === 'owner') return EXPECTED_OWNER_MANIFEST_HASH;
+  if (role === 'verification_author') return EXPECTED_VA_CORPUS_HASH;
+  if (role === 'consult' || role === 'discuss') {
+    const pinned = qualificationAssetSeals.EXPECTED[role];
+    return pinned && pinned.corpus ? pinned.corpus : '';
+  }
+  return '';
+}
+
 function fillRegisteredImplementer(options, explicit) {
   if (options.role !== 'implementer' || !options.model) return;
   const table = require('./lib/routing-table');
@@ -776,7 +795,7 @@ function parseArgs(argv) {
       const { deriveHeadlessSeat } = require('./lib/headless-seat-derive');
       deriveHeadlessSeat(options, explicit, {
         repoRoot: REPO_ROOT,
-        semanticFingerprint: EXPECTED_IMPL_CORPUS_HASH,
+        semanticFingerprint: headlessSemanticFingerprint(options.role),
       });
     } catch (error) {
       usage(2, error.reason || error.message);
@@ -3852,7 +3871,12 @@ function resolveImplEndpoint(name) {
       || typeof meta.token_env !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(meta.token_env)) {
     usage(2, `--endpoint '${name}' resolved an empty base_url/token_env — refusing to fall through to ambient env`);
   }
-  if (!process.env[meta.token_env]) {
+  // Loopback and plaintext-private endpoints are ready without a bearer
+  // (resolve-endpoint.sh). llmgw is registry no_token; requiring the token
+  // here blocked the exam even when URL + TRANSPORT were set.
+  const tokenlessReady = meta.transport_security === 'loopback'
+    || meta.transport_security === 'plaintext_private';
+  if (!process.env[meta.token_env] && !tokenlessReady) {
     usage(2, `--endpoint '${name}': token env ${meta.token_env} is empty in this process`);
   }
   return {
@@ -4613,8 +4637,14 @@ function readAgentLog(dispatchJson) {
 function implEndpointEnv(binding) {
   if (!binding) return {};
   const uc = String(binding.name).toUpperCase();
-  const out = { [`AUTOPILOT_ENDPOINT_${uc}_URL`]: binding.base_url, [`AUTOPILOT_ENDPOINT_${uc}_TOKEN`]: process.env[binding.token_env] };
-  if (binding.transport_security === 'plaintext_private') out[`AUTOPILOT_ENDPOINT_${uc}_TRANSPORT`] = 'plaintext-private';
+  const out = { [`AUTOPILOT_ENDPOINT_${uc}_URL`]: binding.base_url };
+  const token = process.env[binding.token_env];
+  if (token) out[`AUTOPILOT_ENDPOINT_${uc}_TOKEN`] = token;
+  const transport = process.env[`AUTOPILOT_ENDPOINT_${uc}_TRANSPORT`];
+  if (transport) out[`AUTOPILOT_ENDPOINT_${uc}_TRANSPORT`] = transport;
+  else if (binding.transport_security === 'plaintext_private') {
+    out[`AUTOPILOT_ENDPOINT_${uc}_TRANSPORT`] = 'plaintext-private';
+  }
   return out;
 }
 
@@ -4724,17 +4754,15 @@ function prepareImplCase({
       // says which deployment was examined, so the rail must not be able to reach a
       // different one through ambient env.
       env.ANTHROPIC_BASE_URL = options.endpointBinding.base_url;
-      env.ANTHROPIC_AUTH_TOKEN = process.env[options.endpointBinding.token_env];
+      if (process.env[options.endpointBinding.token_env]) {
+        env.ANTHROPIC_AUTH_TOKEN = process.env[options.endpointBinding.token_env];
+      }
       // The child env is an allowlist, so dispatch-hetero's resolve-endpoint.sh cannot
       // see the parent namespace. Pin the same URL, token and transport under the
       // names load-endpoints-env.sh / resolve-endpoint.sh honour. A set key also
-      // blocks a different URL from ~/.autopilot/endpoints.env.
-      const endpointUc = String(options.endpointBinding.name).toUpperCase();
-      env[`AUTOPILOT_ENDPOINT_${endpointUc}_URL`] = options.endpointBinding.base_url;
-      env[`AUTOPILOT_ENDPOINT_${endpointUc}_TOKEN`] = process.env[options.endpointBinding.token_env];
-      if (options.endpointBinding.transport_security === 'plaintext_private') {
-        env[`AUTOPILOT_ENDPOINT_${endpointUc}_TRANSPORT`] = 'plaintext-private';
-      }
+      // blocks a different URL from ~/.autopilot/endpoints.env. TOKEN is copied
+      // only when present and is never logged.
+      Object.assign(env, implEndpointEnv(options.endpointBinding));
     }
     return { caseRoot, repoDir, caseTmpDir, worktreeParent, baseSha, argv, env };
   } catch (error) {

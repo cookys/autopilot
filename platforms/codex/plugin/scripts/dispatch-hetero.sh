@@ -13750,6 +13750,22 @@ worker_env_build() {
   for _kv in ${HANDS_GIT_ENV[@]+"${HANDS_GIT_ENV[@]}"}; do
     [ -n "$_kv" ] && WORKER_ENV_ARGS+=("$_kv")
   done
+
+  # Named --endpoint: the worker (and any nested resolve-endpoint.sh) needs the
+  # same URL / TOKEN / TRANSPORT trio the rail resolved. TOKEN is forwarded as
+  # an env assignment only — never echoed. Other AUTOPILOT_ENDPOINT_* names stay
+  # out, matching the chain-protection allowlist.
+  if [ -n "${ENDPOINT:-}" ] && [[ "$ENDPOINT" =~ ^[A-Za-z0-9_]+$ ]]; then
+    local _ep_uc="${ENDPOINT^^}"
+    local _ep_suffix _ep_var _ep_val
+    for _ep_suffix in URL TOKEN TRANSPORT; do
+      _ep_var="AUTOPILOT_ENDPOINT_${_ep_uc}_${_ep_suffix}"
+      _ep_val="${!_ep_var-}"
+      if [ -n "$_ep_val" ]; then
+        WORKER_ENV_ARGS+=("${_ep_var}=${_ep_val}")
+      fi
+    done
+  fi
 }
 
 run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + CONTAINMENT

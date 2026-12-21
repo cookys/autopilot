@@ -5,7 +5,7 @@
 #
 # Canonical file: ${AUTOPILOT_ENDPOINTS_ENV:-$HOME/.autopilot/endpoints.env}  (mode 600).
 # It is a persistence layer ONLY — the resolution contract stays the env-var convention
-# AUTOPILOT_ENDPOINT_<NAME>_{URL,TOKEN} consumed by resolve-endpoint.sh. This file merely
+# AUTOPILOT_ENDPOINT_<NAME>_{URL,TOKEN,TRANSPORT} consumed by resolve-endpoint.sh. This file merely
 # populates those vars into the process env before dispatch.
 #
 # SECRET HYGIENE (mirrors resolve-endpoint.sh):

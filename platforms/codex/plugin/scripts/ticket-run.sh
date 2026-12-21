@@ -196,6 +196,12 @@
 #
 # --dry-run prints each step's command and executes nothing; terminal dry_run.
 #
+# AUTO-REFILL (S1, Fleet-Task 01MA5P35TD47ZYS64P6YQDVNYV): after finish() writes the
+# terminal --out, AUTOPILOT_AUTO_REFILL=1 backgrounds one
+# `dispatch-refill.sh --target $AUTOPILOT_REFILL_PER_SEAT` (same env as
+# dispatch-hetero.sh's finished-row hook). The trigger never waits and never
+# changes this run's --out or exit code.
+#
 # RULES: never calls Claude; never reads/writes the user's Claude config dir; no
 # force-push, no stash, no --no-verify. Every external command carries a timeout
 # (impl 3600s, review 1800s, tests 300s, git 120s).
@@ -1719,7 +1725,29 @@ finish() { # terminal exit_code [extra_json_object]
   writeback_result "$terminal" "$rc"
   write_state "$terminal" "$extra"
   cat "$STATE_TMP"
+  # Slot release is visible only after the terminal --out is on disk. Fire-and-forget:
+  # a refill failure must not rewrite rc or the state file.
+  trigger_refill_after_terminal || true
   exit "$rc"
+}
+
+# After a terminal --out write: one setsid background `--target` round when
+# AUTOPILOT_AUTO_REFILL=1. Same switch and water-level env as
+# dispatch-hetero.sh's finished-row hook (no new knobs). Missing seat or a
+# non-integer water level skips the call. Never waits, never changes rc.
+trigger_refill_after_terminal() {
+  [ "${AUTOPILOT_AUTO_REFILL:-0}" = "1" ] || return 0
+  [ -r "$SELF_DIR/dispatch-refill.sh" ] || return 0
+  local _rf_seat _rf_repo _rf_target
+  _rf_seat="${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-${FLEET_MEMBER:-${FLEET_SEAT:-}}}}"
+  [ -n "$_rf_seat" ] || return 0
+  _rf_repo="${REPO_ROOT:-}"
+  [ -n "$_rf_repo" ] || _rf_repo="$SELF_DIR/.."
+  _rf_target="${AUTOPILOT_REFILL_PER_SEAT:-8}"
+  case "$_rf_target" in ''|*[!0-9]*) return 0 ;; esac
+  setsid bash "$SELF_DIR/dispatch-refill.sh" --seat "$_rf_seat" --repo-root "$_rf_repo" --target "$_rf_target" >/dev/null 2>&1 < /dev/null &
+  disown 2>/dev/null || true
+  return 0
 }
 
 dry_finish() {

@@ -82,6 +82,11 @@
       "origin": "manual",
       "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
     },
+    "autopilot--claude": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Seat-named autopilot program lane (PM ruling D / 01MAC17TAV7AJYJZ5SXE8FBV9C): same internal code class as autopilot; unregistered seat names otherwise fall to the private default."
+    },
     "qualification-exam": {
       "data_class": "internal",
       "origin": "synthetic-exam-bank",
@@ -91,6 +96,11 @@
       "data_class": "internal",
       "origin": "manual",
       "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "fleet--claude": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "Seat-named fleet program lane (PM ruling D / 01MAC17TAV7AJYJZ5SXE8FBV9C): same internal code class as fleet; unregistered seat names otherwise fall to the private default."
     },
     "codeforge": {
       "data_class": "internal",

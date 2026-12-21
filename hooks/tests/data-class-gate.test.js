@@ -74,9 +74,9 @@ test('brief Lane header drives the verdict (the rail path, --prompt-file)', () =
   assert.strictEqual(check(['--prompt-file', path.join(tmp, 'missing.md'), '--engine', 'kimi']).status, 3, 'unreadable brief = private');
 });
 
-test('rail wiring pin: both the normal route and the shed pre-check call check-lane', () => {
+test('rail wiring pin: fallback, shed pre-check, and the normal route call check-lane', () => {
   const src = fs.readFileSync(RAIL, 'utf8');
-  assert.strictEqual((src.match(/data-class-policy\.js" check-lane/g) || []).length, 2);
+  assert.strictEqual((src.match(/data-class-policy\.js" check-lane/g) || []).length, 3);
 });
 
 test('shed routing (lib/shed-routing) skips a private lane whose target is a cloud Chinese engine (reason=data_class); allowed targets still route', () => {
@@ -145,4 +145,52 @@ test('rail wiring pin: cc-shim with no --endpoint is judged as an unknown endpoi
   // the policy side: a Claude-named model on the bare runner name as endpoint is refused for a private lane
   assert.strictEqual(check(['--lane', 'priv', '--engine', 'claude-opus-4-7', '--endpoint', 'cc-shim']).status, 3, 'unknown endpoint family stays fail-closed');
   assert.strictEqual(check(['--lane', 'priv', '--engine', 'claude-opus-4-7']).status, 0, 'native Claude runner, no endpoint, still passes');
+});
+
+// PM ruling D / 01MAC17TAV7AJYJZ5SXE8FBV9C: seat-named fleet/autopilot lanes are the same
+// internal code class as `autopilot` and `fleet`. Cloud Chinese families (moonshot, minimax,
+// deepseek) may do code there; transcript, private repos, and infra stay barred.
+const REAL_LANE_ENV = (() => {
+  const env = { ...process.env, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' };
+  delete env.AUTOPILOT_DATA_CLASS_LANES_PATH;
+  return env;
+})();
+const DS = 'opencode-go/deepseek-v4.1-flash';
+const CODE_LANES = ['autopilot', 'fleet', 'autopilot--claude', 'fleet--claude'];
+const BARRED_LANES = ['308', 'hangar', 'mnemos', 'nobody'];
+
+test('deepseek code on fleet/autopilot seat lanes is allowed, same as kimi and minimax', () => {
+  for (const lane of CODE_LANES) {
+    assert.strictEqual(check(['--lane', lane, '--engine', DS], REAL_LANE_ENV).status, 0, `${lane} deepseek code`);
+    assert.strictEqual(check(['--lane', lane, '--engine', 'kimi'], REAL_LANE_ENV).status, 0, `${lane} kimi code`);
+    assert.strictEqual(check(['--lane', lane, '--engine', 'minimax'], REAL_LANE_ENV).status, 0, `${lane} minimax code`);
+  }
+  const brief = path.join(tmp, 'brief-autopilot-claude.md');
+  fs.writeFileSync(brief, 'Lane: autopilot--claude\nEngine: opencode\n\nbody\n');
+  assert.strictEqual(check(['--prompt-file', brief, '--engine', DS], REAL_LANE_ENV).status, 0, 'Lane header autopilot--claude');
+});
+
+test('deepseek transcript stays refused on fleet/autopilot seat lanes', () => {
+  for (const lane of CODE_LANES) {
+    assert.strictEqual(check(['--lane', lane, '--engine', DS, '--data-class', 'transcript'], REAL_LANE_ENV).status, 3, `${lane} deepseek transcript`);
+  }
+});
+
+test('deepseek stays refused on lanes that also refuse kimi and minimax', () => {
+  for (const lane of BARRED_LANES) {
+    assert.strictEqual(check(['--lane', lane, '--engine', DS], REAL_LANE_ENV).status, 3, `${lane} deepseek`);
+    assert.strictEqual(check(['--lane', lane, '--engine', 'kimi'], REAL_LANE_ENV).status, 3, `${lane} kimi`);
+    assert.strictEqual(check(['--lane', lane, '--engine', 'minimax'], REAL_LANE_ENV).status, 3, `${lane} minimax`);
+  }
+});
+
+test('negative control: dropping the seat-lane registry rows turns the deepseek code positive red', () => {
+  const table = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts', 'lib', 'routing-table.json'), 'utf8'));
+  delete table.lanes['autopilot--claude'];
+  delete table.lanes['fleet--claude'];
+  const stripped = path.join(tmp, 'lanes-without-seat.json');
+  fs.writeFileSync(stripped, JSON.stringify({ lanes: table.lanes }));
+  const env = { ...REAL_LANE_ENV, AUTOPILOT_DATA_CLASS_LANES_PATH: stripped };
+  assert.strictEqual(check(['--lane', 'autopilot--claude', '--engine', DS], env).status, 3, 'without the seat-lane row, autopilot--claude refuses deepseek');
+  assert.strictEqual(check(['--lane', 'autopilot', '--engine', DS], env).status, 0, 'registered autopilot lane still allows deepseek code');
 });

@@ -12,30 +12,36 @@ const { spawnSync } = require('node:child_process');
 
 const GUARD = process.env.DISK_GUARD_TEST_SCRIPT || path.join(__dirname, 'disk-guard.js');
 
-// This file asserts disk-guard's DEFAULT percentage threshold. A supported AUTOPILOT_DISK_GUARD_MIN_FREE_PCT
-// override inherited from the ambient shell would silently move that default (25 makes the 400 GiB disk
-// refuse at 80 GiB free), so every child env here drops it first.
+// Keep host threshold and reservation overrides from changing the defaults under test.
 const GUARD_ENV = { ...process.env };
-delete GUARD_ENV.AUTOPILOT_DISK_GUARD_MIN_FREE_PCT;
+for (const name of ['AUTOPILOT_DISK_GUARD_MIN_FREE_PCT', 'AUTOPILOT_DISK_GUARD_FLOOR_GB', 'AUTOPILOT_DISK_GUARD_EST_GB']) delete GUARD_ENV[name];
 
 test('large disks use 100 GiB available; smaller disks use the lane reservation', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-capacity-'));
   const seam = path.join(home, 'statfs.json');
+  const runs = path.join(home, 'runs');
+  const externalRuns = path.join(home, 'external-runs');
+  const worktree = path.join(home, 'external-worktree');
   const gib = 1024 ** 3;
   try {
-    function check(total, free) {
+    for (const dir of [runs, externalRuns, worktree]) fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(externalRuns, 'live.manifest.json'), JSON.stringify({ pid: process.ppid, worktree }));
+    GUARD_ENV.AUTOPILOT_DISPATCH_RUNS_DIR = externalRuns;
+    function check(total, free, extra = {}) {
       fs.writeFileSync(seam, JSON.stringify({ total_bytes: total * gib, free_bytes: free * gib, free_pct: 100 * free / total }));
       return spawnSync(process.execPath, [GUARD, 'check', '--path', home], {
         encoding: 'utf8', timeout: 25000,
-        env: { ...GUARD_ENV, HOME: home, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam },
+        env: { ...GUARD_ENV, HOME: home, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam, ...extra },
       });
     }
     assert.equal(check(2800, 584).status, 0);
     assert.equal(check(2800, 100).status, 0);
     assert.equal(check(2800, 99).status, 3);
     assert.equal(check(400, 29).status, 3);
+    assert.equal(check(400, 30, { AUTOPILOT_DISPATCH_RUNS_DIR: externalRuns }).status, 3);
     assert.equal(check(400, 30).status, 0);
   } finally {
+    delete GUARD_ENV.AUTOPILOT_DISPATCH_RUNS_DIR;
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
@@ -78,6 +84,8 @@ test('small disk reservations account for live same-filesystem manifests and ove
 test('refusal prints occupant lines from a sandbox HOME', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-occ-home-'));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-occ-path-'));
+  const runs = path.join(home, 'runs');
+  fs.mkdirSync(runs);
   const seam = path.join(home, 'statfs.json');
   try {
     fs.mkdirSync(path.join(home, 'sub'));
@@ -89,6 +97,7 @@ test('refusal prints occupant lines from a sandbox HOME', () => {
       env: {
         ...GUARD_ENV,
         HOME: home,
+        AUTOPILOT_DISPATCH_RUNS_DIR: runs,
         AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam,
       },
     });
@@ -106,6 +115,8 @@ test('refusal prints occupant lines from a sandbox HOME', () => {
 test('occupants never list anything below ~/.claude, ~/.claude-pools, ~/.grok', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-occ-excl-'));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-occ-path-'));
+  const runs = path.join(home, 'runs');
+  fs.mkdirSync(runs);
   const seam = path.join(home, 'statfs.json');
   try {
     for (const d of ['.claude', '.claude-pools', '.grok']) {
@@ -115,7 +126,7 @@ test('occupants never list anything below ~/.claude, ~/.claude-pools, ~/.grok', 
     fs.writeFileSync(seam, JSON.stringify({ free_pct: 5 }));
     const r = spawnSync(process.execPath, [GUARD, 'check', '--path', dir, '--min-free-pct', '20'], {
       encoding: 'utf8', timeout: 25000,
-      env: { ...GUARD_ENV, HOME: home, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam },
+      env: { ...GUARD_ENV, HOME: home, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam },
     });
     assert.equal(r.status, 3);
     assert.doesNotMatch(r.stderr, /secretsub/);

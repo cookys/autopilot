@@ -34,7 +34,6 @@
     { "stem": "decision-gate-guard", "class": "invariant_effect" },
     { "stem": "decision-recall-guard", "class": "invariant_effect" },
     { "stem": "decision-unbound-stop", "class": "invariant_effect" },
-    { "stem": "promise-needs-id-guard", "class": "invariant_effect" },
     { "stem": "fleet-stop", "class": "invariant_effect" },
     { "stem": "foreman-guard", "class": "invariant_effect" },
     { "stem": "inbox-drain-gate", "class": "invariant_effect" },

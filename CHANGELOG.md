@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- hook 刪除（Fleet-Task 01MAAYRZQ01EM3ZDA3YKX3DQ5V，PM 同意 01MAAYK359）：刪除 `promise-needs-id-guard`（承諾／等待用語未帶卡號或單號的格式擋）及其 hooks.json 註冊、測試與 hookq-parity fixture；清掉已刪 `waiting-typed-guard` 的 gates-registry 與 gates.tsv 殘列。`config-protection` 未刪：清單列 `.autopilot:config.js:block` 的 153 筆原文無法核對為 config-protection。hook 計數 93→92（70→69 default-on、23 opt-in）。
 - 關卡瘦身：移除 M6 在 push 端的硬擋（Fleet-Task 01MAANWXRGRR4QRVCQEPET1D5H，PM 01MAANW6RX 裁 A）。刪 `.githooks/pre-push` 的 M6 呼叫、`.githooks/lib/m6-pre-push.sh` 與 `hooks/git/pre-push` shim。`.githooks/pre-merge-commit` 的 M6 檢查不變。推 develop 的 merge 即使含 managed path 新機制且無 Plan trailer，也不再被 push 端 M6 擋下。
 - 關卡瘦身：整條刪除 pre-push outcome stage（Fleet-Task 01MAANWXRGRR4QRVCQEPET1D5H，PM 01MAANW6RX）。移除 `.githooks/pre-push` 的 outcome 段、`scripts/check-test-outcome.js` 與其測試、`resolve-qc-gate.sh` 的 outcome 解析、`qc-gate-config` 的 outcome 鍵。qc-gate 的 QC-Verdict 檢查不變。`affected-suites.js --record` 保留。
   prose-justification: PM 裁定移除未登記、未擋過真事故的關卡；dev-flow 只改寫既有 stage 列、刪掉已不存在的 qc-pass/fail 寫入者，canonical rules 維持 625。

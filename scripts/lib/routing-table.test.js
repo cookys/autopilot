@@ -65,6 +65,16 @@ test('non-explicit pending fixture stays unselected', () => withPendingFixture((
   assert.equal(implementerEngine('pending-fixture', { role: 'implementer', env: envWithUrl() }), null);
 }));
 
+test('glimmer-1.5 with url_env unset is endpoint_unset only when explicit', () => {
+  const env = { ...process.env };
+  delete env.AUTOPILOT_ENDPOINT_LLMGW_URL;
+  const explicit = implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env });
+  assert.ok(explicit);
+  assert.equal(explicit.ready, false);
+  assert.equal(explicit.reason, 'endpoint_unset');
+  assert.equal(implementerEngine('glimmer-1.5', { role: 'implementer', env }), null);
+});
+
 test('glimmer-1.5 with URL set resolves ready', () => {
   const got = implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env: envWithUrl() });
   assert.ok(got);

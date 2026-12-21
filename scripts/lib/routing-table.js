@@ -156,7 +156,7 @@ function implementerEngine(name, opts = {}) {
   const urlEnv = typeof matched.url_env === 'string' ? matched.url_env.trim() : '';
   const baseUrl = readNamedEnv(env, urlEnv);
   if (urlEnv && !baseUrl) {
-    return notReadyResult(matched, 'endpoint_unset');
+    return opts.explicit ? notReadyResult(matched, 'endpoint_unset') : null;
   }
   const modelEnv = typeof matched.model_env === 'string' ? matched.model_env.trim() : '';
   const envModel = readNamedEnv(env, modelEnv);

@@ -69,6 +69,7 @@ if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ] \
   _n_impl="$(grep -c -- '--prompt-file' "$TICKET_RUN_FAKE_ARGS_FILE" 2>/dev/null || echo 0)"
   _reuse_n="$(grep -cx -- 1 "$TICKET_RUN_FAKE_ARGS_FILE.reuse" 2>/dev/null || echo 0)"
   cd "$TICKET_RUN_REPO" || exit 1
+  git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
   _seat=local
   case "$*" in
     *"--model gpt-6.1-terra"*) _seat=terra ;;

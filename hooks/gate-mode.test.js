@@ -71,20 +71,20 @@ test('B: owner-question log, then block', () => {
 });
 
 test('B: missing Role stamps class subagent; block mode denies', () => {
-  const { decide } = require('./fleet-dispatch-class.js');
-  const input = { tool_name: 'mcp__fleet__dispatch', tool_input: { task: 'do the work' } };
-  process.env.AUTOPILOT_GATE_MODE_LOG = isolated().log;
-  delete process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE;
-  const allowed = decide(input);
-  assert.equal(allowed.hookSpecificOutput.updatedInput.class, 'subagent');
-  assert.match(allowed.hookSpecificOutput.updatedInput.task, /^Role: subagent\n/);
-  assert.equal(allowed.hookSpecificOutput.permissionDecision, undefined);
-  process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE = 'block';
-  const denied = decide(input);
-  assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(denied.hookSpecificOutput.permissionDecisionReason, /會過的那一行指令：Role: subagent/);
-  delete process.env.AUTOPILOT_GATE_MODE_FLEET_DISPATCH_ROLE;
-  delete process.env.AUTOPILOT_GATE_MODE_LOG;
+  // fleet-dispatch-class was deleted; the remaining file is a silent tombstone so
+  // unreloaded seats do not crash. It must not stamp class or deny.
+  const hook = path.join(__dirname, 'fleet-dispatch-class.js');
+  const src = fs.readFileSync(hook, 'utf8');
+  assert.equal(src.includes('已刪 hook 的墓碑'), true);
+  const hooks = fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8');
+  assert.equal(hooks.includes('fleet-dispatch-class'), false);
+  const r = spawnSync(process.execPath, [hook], {
+    input: JSON.stringify({ tool_name: 'mcp__fleet__dispatch', tool_input: { task: 'do the work' } }),
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  assert.equal(r.stderr, '');
 });
 
 test('B: Size M without Plan is logged; block mode denies', () => {

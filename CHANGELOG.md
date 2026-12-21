@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 已刪 hook 墓碑（Fleet-Task 01MAB9T2JH7MRGEF013XKKGBB9）：為近 14 天從 hooks.json 移除且檔案已刪的 hook 放回只讀 stdin 後 exit 0 的空殼（`subagent-self-cap`、`promise-needs-id-guard`、`fleet-quota-wait-guard`、`waiting-typed-guard`、`fleet-dispatch-class`、`lead-judge-prefilter`、`pm-waive-receipt`），不重新登記。`scripts/check-hook-inventory.js --check` 要求這些路徑仍在，墓碑不計入 hook tally。選既有 inventory 檢查而非只寫文件，因為漏放墓碑會讓未重載席位每次工具呼叫都報 Cannot find module。
 - 收據鏈席失敗當場依 `qc_panel.codex_quota_substitutes` 有序代席（Fleet-Task 01MAB3MRQMPX6HPQS4CVSJJTHS）：`hetero-review-loop collect` 對任一席 `no_verdict`（quota、429、401、空輸出、逾時；CN gate 拒絕除外）依表逐席重跑，預設 `grok-4.7/high@grok` 再 `gpt-6.1-terra/high@codex`，第一個 reviewed 即停；全失敗才維持 `seat_gap`。代席重跑補傳 `implementer-family`。預設表只留 `scripts/lib/config-keys.json`。整合測試 case 4 改為 CN gate 不代、其餘 no_verdict 代；case 5 改為 grok 失敗後串 terra。
 - hook 刪除（Fleet-Task 01MAAYRZQ01EM3ZDA3YKX3DQ5V，PM 同意 01MAAYK359）：刪除 `promise-needs-id-guard`（承諾／等待用語未帶卡號或單號的格式擋）及其 hooks.json 註冊、測試與 hookq-parity fixture；清掉已刪 `waiting-typed-guard` 的 gates-registry 與 gates.tsv 殘列。`config-protection` 未刪：清單列 `.autopilot:config.js:block` 的 153 筆原文無法核對為 config-protection。hook 計數 93→92（70→69 default-on、23 opt-in）。
 - 關卡瘦身：移除 M6 在 push 端的硬擋（Fleet-Task 01MAANWXRGRR4QRVCQEPET1D5H，PM 01MAANW6RX 裁 A）。刪 `.githooks/pre-push` 的 M6 呼叫、`.githooks/lib/m6-pre-push.sh` 與 `hooks/git/pre-push` shim。`.githooks/pre-merge-commit` 的 M6 檢查不變。推 develop 的 merge 即使含 managed path 新機制且無 Plan trailer，也不再被 push 端 M6 擋下。

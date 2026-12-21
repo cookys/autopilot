@@ -38,6 +38,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { parseChainCommand, unwrapHookCommand } = require('./lib/chain-command.js');
 
 const REPO = path.resolve(__dirname, '..');
@@ -63,6 +64,14 @@ const NON_HOOK = [
 ];
 
 function die(msg, code) { console.error(msg); process.exit(code === undefined ? 2 : code); }
+
+// Tombstones keep a deleted hook's path loadable for seats that have not reloaded
+// plugin hooks.json. They are not inventory members (wired or disabled).
+const TOMBSTONE_MARK = '已刪 hook 的墓碑';
+function isTombstoneFile(abs) {
+  try { return fs.readFileSync(abs, 'utf8').includes(TOMBSTONE_MARK); }
+  catch (e) { return false; }
+}
 
 function readJson(rel) {
   const p = path.join(REPO, rel);
@@ -204,6 +213,7 @@ function deriveInventory() {
   for (const f of fs.readdirSync(HOOKS_DIR)) {
     if (!/\.(js|sh)$/.test(f)) continue;
     if (NON_HOOK.some((re) => re.test(f))) continue;
+    if (isTombstoneFile(path.join(HOOKS_DIR, f))) continue;
     all.add(f.replace(/\.(js|sh)$/, ''));
   }
   const disabled = new Set([...all].filter((s) => !wired.has(s)));
@@ -212,10 +222,55 @@ function deriveInventory() {
     defaultOn: [...defaultOn].sort(),
     optIn: [...optIn].sort(),
     disabled: [...disabled].sort(),
+    wired: [...wired].sort(),
     mods: Array.isArray(modules) ? modules.length : 0,
     modErrors: [...modErrors, ...chainProblems],
     get total() { return this.defaultOn.length + this.optIn.length + this.disabled.length; },
   };
+}
+
+// Stems registered in hooks.json during the last 14 days but not wired now must
+// still exist on disk (tombstone or leftover script) so unreloaded seats can load them.
+function recentlyRegisteredStems() {
+  let shas;
+  try {
+    shas = execFileSync(
+      'git',
+      ['-C', REPO, 'log', '--since=14 days ago', '--pretty=%H', '--', HOOKS_JSON],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    ).trim().split('\n').filter(Boolean);
+  } catch (e) {
+    return null;
+  }
+  const historical = new Set();
+  for (const sha of shas) {
+    let text;
+    try {
+      text = execFileSync(
+        'git',
+        ['-C', REPO, 'show', `${sha}:${HOOKS_JSON}`],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+    } catch (e) { continue; }
+    try {
+      const parsed = JSON.parse(text);
+      for (const stem of stemsFromHookBlock(parsed.hooks, null)) historical.add(stem);
+    } catch (e) { /* skip an unreadable historical manifest */ }
+  }
+  return historical;
+}
+
+function checkRecentTombstones(errors, inv) {
+  const historical = recentlyRegisteredStems();
+  if (!historical) return;
+  const wired = new Set(inv.wired);
+  for (const stem of [...historical].sort()) {
+    if (wired.has(stem)) continue;
+    const js = path.join(HOOKS_DIR, `${stem}.js`);
+    const sh = path.join(HOOKS_DIR, `${stem}.sh`);
+    if (fs.existsSync(js) || fs.existsSync(sh)) continue;
+    errors.push(`hooks/${stem}.js: unregistered in the last 14 days but the file is missing; leave a tombstone so unreloaded seats do not crash`);
+  }
 }
 
 function printInventory(inv) {
@@ -343,6 +398,7 @@ function runCheck(inv) {
   checkHeaderCount(errors, HOOKS_README, /Opt-In \(\d+ hooks\)/, inv.optIn.length);
   checkTierAMembership(errors, HOOKS_README, inv);
   checkTierBMembership(errors, HOOKS_README, inv);
+  checkRecentTombstones(errors, inv);
 
   if (errors.length) {
     console.error('Hook inventory drift:\n');

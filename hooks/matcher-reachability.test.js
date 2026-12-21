@@ -113,7 +113,14 @@ const INTENTIONALLY_REMOVED_STEMS = new Set([
   'promise-needs-id-guard',
 ]);
 
+function isTombstone(stem) {
+  const js = path.join(ROOT, 'hooks', `${stem}.js`);
+  if (!fs.existsSync(js)) return false;
+  return fs.readFileSync(js, 'utf8').includes('已刪 hook 的墓碑');
+}
+
 function stemStillShipped(stem) {
+  if (isTombstone(stem)) return false;
   return fs.existsSync(path.join(ROOT, 'hooks', `${stem}.js`))
     || fs.existsSync(path.join(ROOT, 'hooks', `${stem}.sh`));
 }

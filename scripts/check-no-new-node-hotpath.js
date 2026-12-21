@@ -24,7 +24,11 @@ function currentSet(root, unsupported = []) {
   const set = new Set();
   const dir = path.join(root, 'hooks');
   for (const n of fs.readdirSync(dir)) {
-    if (n.endsWith('.js') && !n.endsWith('.test.js')) set.add(`hooks/${n}`);
+    if (n.endsWith('.js') && !n.endsWith('.test.js')) {
+      const body = fs.readFileSync(path.join(dir, n), 'utf8');
+      if (body.includes('已刪 hook 的墓碑')) continue;
+      set.add(`hooks/${n}`);
+    }
   }
   const json = JSON.parse(fs.readFileSync(path.join(dir, 'hooks.json'), 'utf8'));
   for (const groups of Object.values(json.hooks)) {

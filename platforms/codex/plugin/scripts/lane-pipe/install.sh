@@ -4,11 +4,16 @@ set -euo pipefail
 umask 077
 source "$(dirname "$0")/common.sh"
 usage() {
-  echo "usage: install.sh --seat ADDRESS --repo PATH --hetero-clone PATH --worktree-root PATH --state-dir PATH --endpoint NAME --quota N [--session ID] [--model MODEL] [--terra-model MODEL] [--reviewers RUNNER:MODEL,...] [--base REF] [--live-pin PATH] [--local-family NAME] [--grok-model MODEL]" >&2
+  echo "usage: install.sh --seat ADDRESS --repo PATH --hetero-clone PATH --worktree-root PATH --state-dir PATH --endpoint NAME --quota N [--session ID] [--model MODEL] [--terra-model MODEL] [--reviewers RUNNER:MODEL,...] [--base REF] [--live-pin PATH] [--local-family NAME] [--grok-model MODEL] [--dry-run] [--apply]" >&2
   exit 2
 }
 SEAT='' REPO='' HETERO_CLONE='' WORKTREE_ROOT='' STATE='' ENDPOINT='' LANE_TARGET=''
+DRY_RUN=0 APPLY=0
 while (( $# )); do
+  case $1 in
+    --dry-run) DRY_RUN=1; shift; continue ;;
+    --apply) APPLY=1; shift; continue ;;
+  esac
   [[ $# -ge 2 && -n $2 ]] || usage
   case $1 in
     --seat) SEAT=$2 ;;
@@ -76,12 +81,81 @@ check git command -v git
 check gateway gateway_ready
 (( failed == 0 )) || exit 1
 
+# Interval comes from the environment, else the existing seat config, else the
+# common.sh default. Read it before rewriting the config so a re-run keeps the
+# operator's SWEEP_INTERVAL_S.
+if [[ -f $LANE_PIPE_CONFIG ]]; then
+  _cfg_interval=$(
+    SWEEP_INTERVAL_S=
+    # shellcheck disable=SC1090
+    source "$LANE_PIPE_CONFIG"
+    printf '%s' "${SWEEP_INTERVAL_S:-}"
+  )
+  [[ -n ${_cfg_interval} ]] && SWEEP_INTERVAL_S=$_cfg_interval
+  unset _cfg_interval
+fi
+SWEEP_INTERVAL_S=${SWEEP_INTERVAL_S:-60}
+[[ $SWEEP_INTERVAL_S =~ ^[1-9][0-9]*$ ]] || {
+  echo "SWEEP_INTERVAL_S must be a positive integer" >&2
+  exit 1
+}
+
+quote_unit() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//%/%%}
+  printf '%s' "$s"
+}
+SWEEP_SH=$(realpath -e -- "$AP/scripts/refill-sweep.sh")
+UNIT_DIR=$(realpath -m -- "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user")
+SERVICE_UNIT=$UNIT_DIR/refill-sweep.service
+TIMER_UNIT=$UNIT_DIR/refill-sweep.timer
+render_service() {
+  local quoted
+  quoted=$(quote_unit "$SWEEP_SH")
+  cat <<UNIT
+[Unit]
+Description=Lane-pipe periodic refill sweep
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env bash "$quoted"
+UNIT
+}
+render_timer() {
+  cat <<UNIT
+[Unit]
+Description=Lane-pipe periodic refill sweep timer
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=${SWEEP_INTERVAL_S}s
+Persistent=true
+Unit=refill-sweep.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+}
+service_body=$(render_service)
+timer_body=$(render_timer)
+
+if (( DRY_RUN )); then
+  printf '%s\n' "$SERVICE_UNIT"
+  printf '%s\n' "$service_body"
+  printf '%s\n' "$TIMER_UNIT"
+  printf '%s\n' "$timer_body"
+  exit 0
+fi
+
 mkdir -p -- "$(dirname "$LANE_PIPE_CONFIG")" "$WORKTREE_ROOT" "$STATE"/{runs/rbt,briefs,rev}
 config=$(printf '%s=%q\n' \
   SEAT "$SEAT" SESSION "$SESSION" REPO "$REPO" HETERO_CLONE "$HETERO_CLONE" \
   WORKTREE_ROOT "$WORKTREE_ROOT" STATE "$STATE" ENDPOINT "$ENDPOINT" MODEL "$MODEL" \
   LOCAL_FAMILY "$LOCAL_FAMILY" BASE "$BASE" LANE_TARGET "$LANE_TARGET" \
-  TERRA_MODEL "$TERRA_MODEL" GROK_MODEL "$GROK_MODEL" REVIEWERS "$REVIEWERS" LIVE_PIN "$LIVE_PIN")
+  TERRA_MODEL "$TERRA_MODEL" GROK_MODEL "$GROK_MODEL" REVIEWERS "$REVIEWERS" LIVE_PIN "$LIVE_PIN" \
+  SWEEP_INTERVAL_S "$SWEEP_INTERVAL_S")
 if cmp -s - "$LANE_PIPE_CONFIG" <<< "$config"; then
   echo "unchanged $LANE_PIPE_CONFIG"
 else
@@ -91,4 +165,41 @@ else
   mv -T -- "$tmp" "$LANE_PIPE_CONFIG"
   trap - EXIT
   echo "configured $LANE_PIPE_CONFIG"
+fi
+
+unit_drift=0
+check_unit() {
+  local path=$1 body=$2
+  if [[ ! -e $path ]]; then
+    return 1
+  fi
+  if cmp -s - "$path" <<< "$body"; then
+    echo "unchanged $path"
+    return 0
+  fi
+  echo "drift $path"
+  unit_drift=1
+  return 0
+}
+write_unit() {
+  local path=$1 body=$2
+  mkdir -p -- "$UNIT_DIR"
+  tmp=
+  trap '[[ -n ${tmp:-} ]] && unlink "$tmp"' EXIT
+  tmp=$(mktemp "$path.XXXXXX")
+  printf '%s\n' "$body" > "$tmp"
+  mv -T -- "$tmp" "$path"
+  trap - EXIT
+  echo "installed $path"
+}
+
+units_present=0
+[[ -e $SERVICE_UNIT || -e $TIMER_UNIT ]] && units_present=1
+if (( units_present )); then
+  check_unit "$SERVICE_UNIT" "$service_body" || { echo "drift $SERVICE_UNIT"; unit_drift=1; }
+  check_unit "$TIMER_UNIT" "$timer_body" || { echo "drift $TIMER_UNIT"; unit_drift=1; }
+  (( unit_drift == 0 )) || exit 1
+elif (( APPLY )); then
+  write_unit "$SERVICE_UNIT" "$service_body"
+  write_unit "$TIMER_UNIT" "$timer_body"
 fi

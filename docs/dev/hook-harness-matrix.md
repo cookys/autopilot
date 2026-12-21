@@ -32,7 +32,6 @@ In `hooks/harness-support-evidence.json`, a `fired` row (a probe run saw the eve
 | `failure-escalation` | PostToolUse<br>未驗證 | — | — | — |
 | `fleet-send-work-order-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `fleet-stop` | Stop<br>未驗證 | — | — | — |
-| `foreman-guard` | PreToolUse<br>未驗證 | — | — | — |
 | `inbox-drain-gate` | Stop<br>未驗證 | — | — | — |
 | `intent-capture` | PostToolUse<br>未驗證 | — | — | — |
 | `lane-rule-landing-guard` | PreToolUse<br>未驗證 | — | — | — |

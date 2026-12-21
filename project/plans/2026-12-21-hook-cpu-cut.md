@@ -19,7 +19,7 @@ registry 真事故欄全「無」、到期日全 2027-01-02，不佔欄。gbs �
 | hook | gbs 14天 b/r | tx 去重 | 真攔截 | 誤擋 | CPU 秒/10分 | 建議 | 理由 |
 |---|---|---|---|---|---|---|---|
 | claude-home-read-guard | 137/125 | 122 | ≈66（真設定目錄讀取：settings、credentials 類名、外掛快取等） | ≈56（55 筆 repo／/fast／tmp 路徑誤判＋1 own-session，皆唯讀） | 16.9 | 併進 multiplexer（先修誤判） | 真攔截 54% 且是紅線需要它；46% 誤擋是 matcher bug；0.26 秒/呼叫全場最貴，值常駐化 |
-| foreman-guard | 202/195 | 191 | ≈127（輪詢迴圈 85＋單發含等待語意 ≈42） | ≈62（單發唯讀查詢無等待語意，含 PM 口頭 2 筆）＋2 筆無法歸類，合計 191 | 11.1 | 併進 multiplexer | 真攔截約 2/3 且有事故背書（1,900–7,400 次呼叫、≈$2,200/36h）；誤擋靠語意收窄不靠刪 |
+| foreman-guard | 202/195 | 191 | 63（輪詢迴圈 29＋前景等待 34） | 126（另 monitor 2 筆） | 11.1 | 刪除 | 誤擋 126 > 真攔截 63，依 PM 規則退役；詳見 A2 判定證據 |
 | pm-terminal-call-guard | 87/49 | 105 | ≈22（終態呼叫包進迴圈/管線/命令替換） | ≈83（done_when 65、cancel note 12 等；誤擋源多已於 hook-slim C4／01MA7R9VKD 移除） | 11.8 | 併進 multiplexer | 現存規則（≈22 筆全真）保「終態不落錯單」，是讀回結單 ≥80% 的前提 |
 | cn-cli-outbound-guard | 0/0（未出現） | 0 | 0 | 0 | 12.4 | **改判：保留，併進 multiplexer**（§2） | 0 攔截僅本席讀數；直連 CN CLI 路徑刪後無其他關卡（§2） |
 | secret-output-redact | 0/0（未出現） | 0 | —（PostToolUse 遮罩，設計上不擋） | — | 8.3 | 併進 multiplexer | 非攔截型 gate；刪了 PII／金鑰明文直接進 transcript；保留為設計判斷（遮罩量未量測） |
@@ -98,7 +98,6 @@ ctl 的 14 天攔截數讀不到（gate-block-stats 資料在席位設定目錄�
 ### 3.3 上 daemon 順序
 
 1. claude-home-read-guard（16.9s）——先落 §3.4 修正再上，避免把 bug 常駐化。
-2. foreman-guard（11.1s）——單發唯讀查詢加「等待語意」判定（A2 單），無語意者降級 warn。
 3. pm-terminal-call-guard（11.8s）——現行規則直接上（格式規則已於 C4／01MA7R9VKD 移除）。
 4. secret-output-redact（8.3s）——遮罩純樣式替換，daemon 內逐輸出呼叫。
 5. cn-cli-outbound-guard（12.4s）——規則原樣搬進 daemon，node 版完整保留為 fallback，不 tombstone（§2）。
@@ -116,7 +115,7 @@ claude-home-read-guard 誤判：把「設定目錄」判定收斂到解析後真
 4. **故障/回退三探針（必過）**：(a) kill daemon → 自動回退 node，回退後行為等於現況 node 路徑（含 A1/A2 修正）；(b) 模擬 daemon hang → 逾時回退（現值：FLEET_HOOKQ_TIMEOUT_MS=1000ms/讀、stage_cap 2.5s 總額，`hooks/fleet-hook-run.sh`），不得 fail-open 或無限卡住；(c) `AUTOPILOT_HOOKQ=0`（回退開關實名，位於 `hooks/fleet-hook-run.sh`，已 grep 核對）切回 node，行為不劣於現況。
 5. **daemon 常駐規格（F1a／F1b fleet 單交付，§5）**：F1a——watchdog＋重啟計數／退避遙測、每次 IPC 顯式帶 cwd 與關鍵 env（HOME、CLAUDE_CONFIG_DIR）做到長駐行程狀態隔離、協議擴充含 PostToolUse 遮罩回傳；F1b——規則集與規則版本雜湊檢核，不符自動重載或退回 node，防雙實作漂移。CI 雙路徑一致性見 §4.3 分工。
 6. **反向探針**：保留 hook 的真攔截樣本（輪詢迴圈、真設定目錄讀、終態呼叫包迴圈、含 PII 輸出）daemon 模式重放必同樣被擋／被遮罩；cn-cli-outbound-guard 以直連 RFC1918 樣本（`kimi -p` 內含 <RFC1918 內網位址樣本>）在 daemon 模式重放必同樣被擋。
-7. **誤擋讀回**：上線 14 天重跑歸類腳本（scratch 隨單附），誤擋不回升——claude-home-read-guard <10%；foreman-guard 以硬性比較 ≤ 現況基線 62/191（32.5%），即不得高於現況，不設 40% 上限。
+7. **誤擋讀回**：上線 14 天重跑歸類腳本（scratch 隨單附），誤擋不回升——claude-home-read-guard <10%。
 
 ## 5. 拆單建議
 
@@ -128,7 +127,7 @@ fleet repo 的 daemon 本體（規則集實作、fleet-hookq 協議擴充含 Pos
 | F1a 前置 | fleet/S–M | 協議擴充（含 PostToolUse 遮罩回傳）＋watchdog／重啟計數＋IPC 契約欄位（cwd、env）；驗收＝§4.5；獨立交付，解鎖 A3 |
 | F1b 規則集 | fleet/M | daemon 規則集＋規則版本雜湊，對齊 A0 搬遷清單與 A1/A2 規格、回歸樣本；依賴 A0、A1、A2；解鎖 A4/A5 |
 | A1 | autopilot/S | claude-home-read-guard 誤判修正＋40 筆回歸＋負向控制（§3.4） |
-| A2 | autopilot/S | foreman-guard 等待語意收窄＋回歸樣本＋負向控制（§3.3-2） |
+| A2 | autopilot/S | foreman-guard 退役＋反向探針（A2 判定證據） |
 | A3 對接 | autopilot/M | hooks.json／註冊調整、`AUTOPILOT_HOOKQ=0` 回退演練、IPC 契約對接、`hook-native-status.sh` 讀回擴充；依賴 F1a |
 | A4 搬遷 | autopilot/M | PreToolUse 鏈成員逐支上 daemon＋每支重放探針＋故障三探針（§4.4）；依賴 A1、A2、A3、F1b |
 | A4b stop 搬遷 | autopilot/S–M | stop 聚合成員上 daemon＋重放探針，保留 node fallback；依賴 A3、F1b |

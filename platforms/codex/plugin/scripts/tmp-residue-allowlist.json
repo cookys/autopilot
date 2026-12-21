@@ -120,10 +120,6 @@
    "reason": "Path policy: lists the temp roots as sanctioned execution roots; creates nothing."
   },
   {
-   "file": "hooks/foreman-guard.js",
-   "reason": "Path policy: expands $TMPDIR and compares against /tmp for the close-out rm allowance; creates nothing."
-  },
-  {
    "file": "scripts/lib/prune-tmp-residue.sh",
    "match": "[ -d \"${TMPDIR:-/tmp}\" ]",
    "reason": "Only checks that the temp root exists before delegating to tmp-residue.js prune (registry-driven); allocates nothing."

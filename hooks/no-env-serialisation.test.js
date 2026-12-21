@@ -92,7 +92,6 @@ const WHITELIST = {
   'hooks/_shared/slim-prefix.js': 1,
   'hooks/agent-usage-close.js': 2,
   'hooks/context-land-gate.js': 3,
-  'hooks/foreman-guard.js': 3,
   'hooks/lib/pm-force.js': 3,
   'hooks/lib/pm-seat.js': 7,
   'hooks/lib/rolling-input.js': 4,

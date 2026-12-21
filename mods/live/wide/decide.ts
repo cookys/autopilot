@@ -295,33 +295,9 @@ export function wideDecide(m: WideDecideInput): WideDecideOut {
   const asks = m.asks ?? []
   const hasAsks = asks.length > 0
   if (hasSteps || hasAsks) {
-    const ruleLine = (label: string): string => {
-      const prefix = `${GLYPHS.structure.rule.repeat(2)} ${label} `
-      const fill = Math.max(0, BAND_REPLY_COLS - displayWidth(prefix))
-      return prefix + GLYPHS.structure.rule.repeat(fill)
-    }
-    const cardBlock: string[] = [...head, ...body, ...opts, ...tail].slice(0, 6)
-    const awaitBlock: string[] = hasSteps
-      ? [ruleLine(`${T.titleAwait} (${cur.awaiting!.steps.length})`), ...awaitingRows(cur.awaiting!.steps).slice(0, 2)]
-      : []
-    const askBlock: string[] = []
-    if (hasAsks) {
-      const unanswered = asks.filter(r => r.status === '未答').length
-      askBlock.push(ruleLine(`我問 (${unanswered} 未答)`))
-      if (m.askExpanded === true && m.askCursor !== undefined && asks[m.askCursor] !== undefined) {
-        const sel = asks[m.askCursor]
-        askBlock.push(...wrapTo(`  ${summarizeAsk(sel.ask)}`, BAND_REPLY_COLS - 2).map(l => '  ' + l.trimStart()))
-        if (sel.answer !== null && sel.answer.trim() !== '') {
-          askBlock.push(...wrapTo(`  ＞ ${summarizeAsk(sel.answer)}`, BAND_REPLY_COLS - 2).map(l => '  ' + l.trimStart()))
-        }
-      } else {
-        const maxAsks = hasSteps ? 2 : 4
-        for (const r of asks.slice(0, maxAsks)) {
-          askBlock.push(formatAskItemRow(r, BAND_REPLY_COLS, true))
-        }
-      }
-    }
-    return { stepTitle: title, list, reply: [...cardBlock, ...awaitBlock, ...askBlock].slice(0, BAND_BODY_ROWS), hints: hintsOf(), overflow }
+    // PM 01MABY9RJK: 等你動手 lives on 8 待辦; 我問 is its own tab. The 待決 reply keeps the card only.
+    const cardBlock: string[] = [...head, ...body, ...opts, ...tail].slice(0, BAND_BODY_ROWS)
+    return { stepTitle: title, list, reply: cardBlock, hints: hintsOf(), overflow }
   }
   // 12 rows: the steps after the question move to the pane and the band keeps the question and the options
   const rows = [...head, ...body, ...stepRows, ...opts, ...tail]

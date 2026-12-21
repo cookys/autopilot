@@ -31,6 +31,7 @@ test('V5: the tab bar never advertises Escape to close while the prompt may own 
     const out = frameRows(page, ctx)
     const strips = out.slice(cols < 66 ? -2 : -1)
     expect(strips.map(r => r.map(s => s.text).join('')).join('\n')).not.toContain('Esc')
-    expect(strips.flat().filter(s => s.press?.startsWith('tab:')).length).toBe(10)
+    expect(strips.flat().filter(s => s.press?.startsWith('tab:')).length).toBe(11)
+    expect(strips.flat().some(s => s.press === 'tab:t:ask')).toBe(true)
   }
 })

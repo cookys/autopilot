@@ -11,7 +11,8 @@ export const actionRows = (rows: number): number => (rows >= 32 ? 6 : 4)
 // v7.4 tab digits (sub-task B); quota is not a tab (folded into spend).
 export const PAGE_KEYS: Record<string, string> = { ...V74_KEY, pet: PET_KEY, quota: '5' }
 
-export const V74_STRIP_ORDER = [...V74_PAGES, 'pet'] as const
+export const V74_STRIP_ORDER = ['now', 'decide', 'ask', 'dispatch', 'review', 'spend', 'hygiene', 'fleet', 'todo', 'help', 'pet'] as const
+export const ASK_PAGE_KEY = 't'
 
 // Decide page C degradation rules (PM 01M837ZECP):
 // Based on band bodyColumns only: >=83 dual-column (equal widths, >=40 each, 3-cell separator),
@@ -21,9 +22,8 @@ export const DECIDE_HYSTERESIS = 2
 export const DECIDE_MIN_COL_W = 40
 export const DECIDE_COL_SEP_W = 3
 export const DECIDE_COMPACT_MAX_ROWS = 10
-// PM 01M8KBE3 (2026-11-29) / Fleet 01M9X56WY2 (2026-12-15): 待決 two-column layout at >= 160 columns — left 40 cards, the
-// merged column (the 待決/我問 tabs: the focused card detail + 等你動手 on 待決, the 我問 list on 我問) takes everything the
-// left column leaves. Below 160 columns the two-column layout stays.
+// PM 01M8KBE3 (2026-11-29): 待決 two-column layout at >= 160 columns — left 40 cards, the focused card detail takes
+// everything the left column leaves. 我問 and 等你動手 are no longer inner tabs of this column (PM 01MABY9RJK).
 export const DECIDE_THREE_MIN_COLS = 160
 export const DECIDE_THREE_LEFT_W = 40
 

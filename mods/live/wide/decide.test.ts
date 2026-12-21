@@ -5,6 +5,7 @@ import { displayWidth } from '../../tux/width'
 import { WIDE_TABS, wideBand } from './band'
 import type { WideModel } from './band'
 import { cardUrl, wideCrossNote, wideDecide } from './decide'
+import { wideAsk } from './ask'
 import type { WideCard, WideDecideInput } from './decide'
 import { BAND_LIST_COLS, BAND_REPLY_COLS } from './geometry'
 import { askBlockRows } from '../askband'
@@ -97,7 +98,15 @@ for (const step of DECIDE_STEPS) {
     for (const r of band.rows) expect(displayWidth(r)).toBe(110)
     // 2-L3 is 2-L2 scrolled to the end; the wide band has no scroll, so only its title differs
     const skip = step.id === '2-L3' ? 1 : 0
-    expect(band.rows.slice(skip)).toEqual(want.slice(skip))
+    if (step.id === '2-L2' || step.id === '2-L3' || step.id === '2-A') {
+      // PM 01MABY9RJK: 等你動手 left the 待決 reply; the focused card stays.
+      const reply = band.rows.slice(1, 13).join('\n')
+      expect(reply).toContain('時冶 PL02')
+      expect(reply).not.toContain('── 等你動手')
+      expect(band.rows[15]).toBe(norm(step.rows[15]))
+    } else {
+      expect(band.rows.slice(skip)).toEqual(want.slice(skip))
+    }
   })
   test(`P3 wide 待決 ${step.id}: structure rows verbatim (frame, divider, tabs, bottom hint ending), status row has no 卡住`, () => {
     const out = wideDecide(MODELS[step.id])
@@ -125,8 +134,8 @@ test('P3 wide 待決: under 3-block layout, awaiting steps render in the awaitin
   expect(out.reply.length).toBeLessThanOrEqual(12)
   expect(out.reply[0].endsWith(long.question)).toBe(true)
   expect(out.reply.filter(r => /^ {4}[abc]: /.test(r)).length).toBe(3)
-  expect(out.reply.some(r => r.includes('── 等你動手 (12)'))).toBe(true)
-  expect(out.reply.some(r => r.includes('1. 步驟 1'))).toBe(true)
+  expect(out.reply.some(r => r.includes('── 等你動手 (12)'))).toBe(false)
+  expect(out.reply.some(r => r.includes('1. 步驟 1'))).toBe(false)
   expect(out.overflow.steps.length).toBe(0)
 })
 
@@ -224,8 +233,8 @@ test('ask-pane: right column shows 3 blocks when awaiting + asks present, and co
     asks: sampleAsks,
   })
   const awaitText = withAwait.reply.join('\n')
-  expect(awaitText).toContain('── 等你動手 (2) ')
-  expect(awaitText).toContain('── 我問 (2 未答) ')
+  expect(awaitText).not.toContain('── 等你動手 (2) ')
+  expect(awaitText).not.toContain('── 我問 (2 未答) ')
   for (const row of withAwait.reply) {
     expect(displayWidth(row)).toBeLessThanOrEqual(BAND_REPLY_COLS)
   }
@@ -245,16 +254,25 @@ test('ask-pane: right column shows 3 blocks when awaiting + asks present, and co
   })
   const noAwaitText = noAwait.reply.join('\n')
   expect(noAwaitText).not.toContain('── 等你動手')
-  expect(noAwaitText).toContain('── 我問 (2 未答) ')
-  expect(noAwaitText).toContain('第三個問題')
-  expect(noAwaitText).toContain('第四個問題')
+  expect(noAwaitText).not.toContain('── 我問 (2 未答) ')
+  expect(noAwaitText).not.toContain('第三個問題')
+  expect(noAwaitText).not.toContain('第四個問題')
   for (const row of noAwait.reply) {
     expect(displayWidth(row)).toBeLessThanOrEqual(BAND_REPLY_COLS)
   }
 })
 
 test('ask-pane: expands selected ask item on Enter without truncation and collapses back', () => {
-  const expanded = wideDecide({
+  const askNow = Date.parse('2026-11-29T09:00:00Z')
+  const expanded = wideAsk({ asks: sampleAsks, nowMs: askNow, cursor: 0, expanded: true })
+  const joined = expanded.reply.join('').replace(/\s+/g, '')
+  expect(joined).toContain('以及是否要同步更新遠端設定檔？')
+  for (const row of expanded.reply) {
+    expect(displayWidth(row)).toBeLessThanOrEqual(BAND_REPLY_COLS)
+  }
+  const collapsed = wideAsk({ asks: sampleAsks, nowMs: askNow, cursor: 0, expanded: false })
+  expect(collapsed.reply.join('').replace(/\s+/g, '')).toContain('以及是否要同步更新遠端設定檔？')
+  const onDecide = wideDecide({
     cards: makeAskCards(2, false),
     cursor: 0,
     picks: {},
@@ -269,27 +287,7 @@ test('ask-pane: expands selected ask item on Enter without truncation and collap
     askCursor: 0,
     askExpanded: true,
   })
-  const joined = expanded.reply.join('')
-  expect(joined).toContain('以及是否要同步更新遠端設定檔？')
-  for (const row of expanded.reply) {
-    expect(displayWidth(row)).toBeLessThanOrEqual(BAND_REPLY_COLS)
-  }
-  const collapsed = wideDecide({
-    cards: makeAskCards(2, false),
-    cursor: 0,
-    picks: {},
-    notes: {},
-    sent: {},
-    textMode: false,
-    textBuf: '',
-    armed: false,
-    notice: null,
-    source: null,
-    asks: sampleAsks,
-    askCursor: 0,
-    askExpanded: false,
-  })
-  expect(collapsed.reply.join('')).not.toContain('以及是否要同步更新遠端設定檔？')
+  expect(onDecide.reply.join('')).not.toContain('以及是否要同步更新遠端設定檔？')
 })
 
 test('ask-pane: narrow askBlockRows (40 cols) wraps whole questions, lists only open asks, expands on Enter', () => {

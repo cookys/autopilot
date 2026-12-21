@@ -509,15 +509,11 @@ test('awaiting block: a long step wraps onto continuation rows in full (never cu
   expect(stepRows.every(l => !l.includes('…')), 'no step is cut').toBe(true)
   expect(rows.every(r => r.reduce((w, s) => w + displayWidth(s.text), 0) <= 80)).toBe(true)
 
-  // frame: the block is under the card list (the body) and the send row, above the footer rows (border + strip)
+  // frame: 等你動手 left the 待決 detail (PM 01MABY9RJK); the card stays, the heading does not
   const framed = frameRows(decidePage, ctx(aw), { pages: PAGES })
   const rowText = (r: { text: string }[]) => r.map(s => s.text).join('')
-  const idxHead = framed.findIndex(r => rowText(r).includes(t('v74.d.await_head', { n: 1 })))
-  const idxCard = framed.findIndex(r => rowText(r).includes('這張卡的問題？'))
-  expect(idxHead).toBeGreaterThan(-1)
-  expect(idxCard).toBeGreaterThan(-1)
-  expect(idxCard, 'the card list is above the block').toBeLessThan(idxHead)
-  expect(idxHead, 'the block is above the footer (border + strip)').toBeLessThan(framed.length - 2)
+  expect(framed.some(r => rowText(r).includes(t('v74.d.await_head', { n: 1 })))).toBe(false)
+  expect(framed.some(r => rowText(r).includes('這張卡的問題？'))).toBe(true)
   expect(framed.every(r => r.reduce((w, s) => w + displayWidth(s.text), 0) <= 80)).toBe(true)
 
   // zero awaiting cards: the block is absent
@@ -541,8 +537,8 @@ test('awaiting block: a card with several long steps shows every step under a fu
     const text = flat(framed)
     const where = cols + 'x' + rows + (box ? ' boxed' : ' docked')
     expect(framed.length, where + ': the frame keeps its height').toBe(rows)
-    expect(text, where + ': heading').toContain(t('v74.d.await_head', { n: 1 }).replace(/\s+/g, ''))
-    for (const s of steps) expect(text, where + ': step whole: ' + s.slice(0, 12)).toContain(s.replace(/\s+/g, ''))
+    expect(text, where + ': heading left 待決').not.toContain(t('v74.d.await_head', { n: 1 }).replace(/\s+/g, ''))
+    for (const s of steps) expect(text, where + ': step left 待決: ' + s.slice(0, 12)).not.toContain(s.replace(/\s+/g, ''))
     expect(framed.every(r => r.reduce((w, s) => w + displayWidth(s.text), 0) <= cols), where + ': no row wider than the pane').toBe(true)
   }
 })
@@ -565,8 +561,8 @@ test('awaiting block: in the host box allocations (5 / 13 / 17 rows) the first c
     const text = flat(framed)
     const where = cols + 'x' + rows + ' box (maxRows ' + maxRows + ')'
     expect(framed.length, where + ': the frame keeps its height').toBe(rows)
-    expect(text, where + ': heading').toContain(t('v74.d.await_head', { n: 2 }).replace(/\s+/g, ''))
-    if (whole) for (const s of steps) expect(text, where + ': step whole: ' + s.slice(0, 12)).toContain(s.replace(/\s+/g, ''))
+    expect(text, where + ': heading left 待決').not.toContain(t('v74.d.await_head', { n: 2 }).replace(/\s+/g, ''))
+    if (whole) for (const s of steps) expect(text, where + ': step left 待決: ' + s.slice(0, 12)).not.toContain(s.replace(/\s+/g, ''))
     expect(framed.every(r => r.reduce((w, s) => w + displayWidth(s.text), 0) <= cols), where + ': no row wider than the pane').toBe(true)
   }
 })
@@ -586,7 +582,7 @@ test('awaiting block: the dual columns keep one separator column and the options
     const framed = frameRows(decidePage, ctx, { pages: PAGES })
     const texts = framed.map(rowText)
     const where = cols + 'x' + rows
-    expect(texts.some(x => x.includes(t('v74.d.await_head', { n: 1 }))), where + ': only the card with a step is counted').toBe(true)
+    expect(texts.some(x => x.includes(t('v74.d.await_head', { n: 1 }))), where + ': 等你動手 left the 待決 detail').toBe(false)
     expect(texts.some(x => x.includes('沒有步驟的卡')), where + ': the stepless card is not drawn').toBe(false)
     expect(texts.join('\n'), where + ': an option is visible').toContain('可以合併')
     expect(framed.every(r => r.reduce((w, s) => w + displayWidth(s.text), 0) <= cols), where + ': no row wider than the pane').toBe(true)
@@ -630,7 +626,7 @@ test('awaiting block: docked two-column list, 120x40 host box (13 rows), 17 rows
     const framed = frameRows(decidePage, ctx, { pages: PAGES, topAnchor: true })
     const text = flat(framed)
     const where = cols + 'x' + rows
-    for (const s of steps) expect(text, where + ': step whole: ' + s.slice(0, 12)).toContain(s.replace(/\s+/g, ''))
+    for (const s of steps) expect(text, where + ': step left 待決: ' + s.slice(0, 12)).not.toContain(s.replace(/\s+/g, ''))
     expect(framed.length, where + ': the frame keeps its height').toBe(rows)
   }
 })
@@ -661,13 +657,12 @@ test('two columns + tabs (≥160 cols): the separator sits at 41 on every grid r
       expect(x.indexOf('│', x.indexOf('│') + 1), where + ': exactly one separator').toBe(-1)
     }
     const flat = texts.join('\n')
-    expect(flat, where + ': the tab row leads the merged column').toContain('待決 我問  t 切換')
-    expect(flat, where + ': the 待決 tab shows the focused card').toContain('可以合併')
-    expect(flat, where + ': the 待決 tab docks 等你動手').toContain('到機櫃把第二槽電源線插好')
-    expect(flat, where + ': the 待決 tab keeps the first card whole').toContain('回到這張卡按完成')
+    expect(flat, where + ': inner tab row is gone').not.toContain('待決 我問  t 切換')
+    expect(flat, where + ': the 待決 page shows the focused card').toContain('可以合併')
+    expect(flat, where + ': 等你動手 left the 待決 detail').not.toContain('到機櫃把第二槽電源線插好')
     const askFlat = decidePage.render({ ...base, decide: { ...NO_NAV, picks: {}, notes: {}, asks, tab: 'ask' } } as never).body.map(r => r.map(s => s.text).join('')).join('\n')
-    expect(askFlat, where + ': the 我問 tab lists the asks').toContain('快取預熱腳本要跑多久？')
-    expect(askFlat, where + ': the 我問 tab hides the card options').not.toContain('可以合併')
+    expect(askFlat, where + ': t/tab ask no longer swaps the 待決 column').toContain('可以合併')
+    expect(askFlat, where + ': asks are not listed on 待決').not.toContain('快取預熱腳本要跑多久？')
   }
   const ctx = { live: null, console: null, size: { cols: 159, rows: 30 }, t, nowMs: stamp, box: true, maxRows: 30, decide: { ...NO_NAV, picks: {}, notes: {}, asks }, v74: { decide: cards, awaiting: aw, pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
   const texts = decidePage.render(ctx).body.map(r => r.map(s => s.text).join(''))

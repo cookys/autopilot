@@ -23,8 +23,7 @@ const KNOWN = new Set<string>([
   // measured 2026-11-25 on this base (docked: the expanded card's options and note; boxed: the card list rows)
   'decide a: 合併 ✧', 'decide b: 再審一輪', 'decide c: 待辦', 'decide m 附註：',
   'decide 02 外掛更新時機', 'decide 03 預覽先拍幾欄',
-  // Fleet 01M9X56WY2: 操作員要求頁籤放在欄頂。
-  'decide 待決', 'decide 我問',
+  // PM 01MABY9RJK: inner 待決/我問 tabs left the card column; leftover names stay listed so a return would still be known.
 ])
 
 const measure = (boxed: boolean): string[] => {

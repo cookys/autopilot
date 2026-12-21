@@ -82,7 +82,8 @@ import { followCard, parseSavedNav, scrollFields, type SavedNav } from './navsta
 import { focusAnchorKey, Pane, noteInputKey, resetNoteInputs, SCROLL_PAGES } from './pane'
 import { routeKey } from './pages/keys'
 import { PANE_COLS, wideNext } from './wide/geometry'
-import { WIDE_TABS, listRowText, wideBand, wideStatusText } from './wide/band'
+import { WIDE_BAND_TABS, WIDE_TABS, listRowText, wideBand, wideStatusText } from './wide/band'
+import { wideAsk } from './wide/ask'
 import type { WideListRow } from './wide/band'
 import { wideCrossNote, wideDecide } from './wide/decide'
 import type { WideCard, WideDecideInput, WideDecideOverflow } from './wide/decide'
@@ -361,6 +362,7 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
     fleetError: fltErr,
     fleetSummary: fleetSum,
     todo: V74_TODO,
+    asks: asksFeed.rows(),
     kreview: kreviewFeed.rows(),
     kreviewFetchedMs: kreviewFeed.fetchedMs(),
     kreviewError: kreviewFeed.error(),
@@ -1958,7 +1960,7 @@ const SPEED_PLACEMENT: SpeedPlacement = 'beside'
 const nextTab = (t: PaneTab): PaneTab => PANE_TABS[(PANE_TABS.indexOf(t) + 1) % PANE_TABS.length]
 const PAGE_TAB_OF: Partial<Record<PageId, PaneTab>> = {
   now: 'now', decide: 'decide', dispatch: 'dispatch', review: 'review', spend: 'spend',
-  hygiene: 'hygiene', fleet: 'fleet', todo: 'decide', help: 'legend', quota: 'spend',
+  hygiene: 'hygiene', fleet: 'fleet', todo: 'decide', help: 'legend', quota: 'spend', ask: 'decide',
 }
 const PAGE_CONSOLE_OF: Partial<Record<PageId, ConsoleTab>> = {
   now: 'command', decide: 'command', fleet: 'team', quota: 'quota',
@@ -2073,11 +2075,11 @@ function widePaneModel(): PaneModel {
   const hygSum = wideHygiene({ residue: snapshot?.detail.residue ?? null, loadSource: snapshot?.detail.load_source ?? null, focus: pageView.hygiene?.focus ?? 0, stale: snapshot?.state === 'stale' }).summary
   if (hygSum !== null) summaries[5] = hygSum
   if (counts !== null) summaries[6] = `執行 ${counts.running} · 失敗 ${counts.failed} · 卡住 ${counts.stuck}`
-  const todoSum = wideTodo({ todo: V74_TODO, cursor: decideLocal.cursor, picks: decideLocal.opt ? {} : {}, notes: {} }).summary
+  const todoSum = wideTodo({ todo: V74_TODO, awaiting: awaitingFeed.rows() ?? durableAwaiting, cursor: decideLocal.cursor, picks: decideLocal.opt ? {} : {}, notes: {} }).summary
   if (todoSum !== null) summaries[7] = todoSum
   summaries[8] = wideHelp(pageView.help?.focus ?? 0).summary
   return {
-    page, tabs: WIDE_TABS, moved: page === 2 ? wideDecideOverflow.steps : wideOverflow.reply, more: page === 2 ? wideDecideOverflow.list : wideOverflow.list.map(listRowText), pin: [], ctx: [], ctxFold: false, ctxOpen: widePaneCtxOpen,
+    page, tabs: WIDE_BAND_TABS, moved: page === 2 ? wideDecideOverflow.steps : wideOverflow.reply, more: page === 2 ? wideDecideOverflow.list : wideOverflow.list.map(listRowText), pin: [], ctx: [], ctxFold: false, ctxOpen: widePaneCtxOpen,
     lanes: rows === null ? null : rows.slice(0, 12).map(r => ({ state: mark(r.sid), name: r.line.label, speed: r.word, task: r.line.lead_display ?? '' })),
     lanesHead: rows === null ? '' : `艦隊 · ${rows.length} 條產線`,
     ...(page === 5 ? { meter: (b => ({ head: b.head, rows: b.rows.map(x => ({ text: x.text, role: x.warn ? 'action' as const : x.broken ? 'err' as const : 'text' as const })) }))(meteringPaneBlock(meterPack, 0, tr)) } : {}),
@@ -2245,7 +2247,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
     // (isMergedLayout, the same width judgment the screen and routeKey use). Below the width threshold the stored 我問 tab is ignored:
     // j/k / Enter fall through to the cards. A folded Esc still closes the pane
     // (falls through); a j/k with no open ask is a no-op, never the card.
-    const askTab = framePageId() === 'decide' && decideLocal.tab === 'ask' && bandWide !== true && isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now())
+    const askTab = framePageId() === 'ask'
     if (askTab && (k.kind === 'move' || k.kind === 'submit' || k.kind === 'close')) {
       const open = openAskRows(asksFeed.rows() ?? [], Date.now())
       if (k.kind === 'move') {
@@ -2265,7 +2267,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       return
     }
     const id = framePageId()
-    if (id === 'decide' && k.kind === 'ask_move') {
+    if ((id === 'decide' || id === 'ask') && k.kind === 'ask_move') {
       // the cursor walks the DRAWN list (open, capped), the same clip askBlockRows uses (review F1)
       const open = openAskRows(asksFeed.rows() ?? [], Date.now())
       if (open.length > 0) {
@@ -2274,7 +2276,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       }
       return
     }
-    if (id === 'decide' && k.kind === 'ask_expand') {
+    if ((id === 'decide' || id === 'ask') && k.kind === 'ask_expand') {
       askPaneExpanded = !askPaneExpanded
       return
     }
@@ -2382,12 +2384,12 @@ export async function paneKey($: EngineInterface, key: string, over: { paneFocus
     bgOpen: page === 'decide' && decideLocal.bgOpen === true,
     compactExpanded: page === 'decide' && decideLocal.compactExpanded === true,
     wide: bandWide,
-    askFocus: page === 'decide' && askPaneFocus,
-    askExpanded: page === 'decide' && askPaneExpanded,
+    askFocus: page === 'ask',
+    askExpanded: page === 'ask' && askPaneExpanded,
     // Fleet 01M9X56WY2 (review F1): routeKey's 我問 key routing (j/k / Enter / Esc) honours the stored ask focus only while the merged
     // 待決/我問 column is drawn — the same isMergedLayout judgment the screen and the framed box use. When it is not drawn, the stored
     // 我問 tab is ignored (never cleared) and j/k / Enter drive the cards.
-    merged: page === 'decide' && isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now()),
+    merged: false,
   })
   if (act.kind !== 'none' && act.kind !== 'pass' && act.kind !== 'button') await frameKey($, act)
   return act
@@ -2400,21 +2402,12 @@ async function fillPrompt($: EngineInterface, text: string): Promise<void> {
 async function framePress($: EngineInterface, id: string): Promise<void> {
   try {
     if (id.startsWith(DISMISS_PRESS)) { await decidePress($, id); return }
-    else if (id === 'decide:tab:card' || id === 'decide:tab:ask') {
-      // Fleet 01M9X56WY2 (review F1): a click on the inactive tab selects it (the active tab is plain text, not a Button, like the card list);
-      // honoured only while the merged 待決/我問 column is drawn (isMergedLayout, the same judgment as the screen and the key handlers)
-      const to: 'card' | 'ask' = id === 'decide:tab:ask' ? 'ask' : 'card'
-      if (isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now()) && decideLocal.tab !== to) {
-        decideLocal = { ...decideLocal, tab: to }
-        askPaneExpanded = false
-        void $.ui.invalidate('ui.render')
-      }
-      return
-    }
+    else if (id === 'decide:tab:ask') { await panePagePress($, 'ask'); return }
+    else if (id === 'decide:tab:card') { await panePagePress($, 'decide'); return }
     else if (id === 'submit') {
       // on the 我問 tab the send row expands / folds the focused ask (existing ask_expand), it does not send (Fleet 01M9X56WY2 review F1:
       // only while the merged column is drawn — isMergedLayout; below the width threshold it sends the card as usual)
-      if (framePageId() === 'decide' && decideLocal.tab === 'ask' && bandWide !== true && isMergedLayout(decideCols, awaitingFeed.rows() ?? durableAwaiting, asksFeed.rows() ?? [], Date.now())) { askPaneExpanded = !askPaneExpanded; void $.ui.invalidate('ui.render'); return }
+      if (framePageId() === 'ask') { askPaneExpanded = !askPaneExpanded; void $.ui.invalidate('ui.render'); return }
       await holdDecide($)
     }
     else if (/^decide:detail:\d+$/.test(id)) { decideLocal = { ...decideLocal, detailOffset: Number(id.slice('decide:detail:'.length)) } }
@@ -3005,9 +2998,11 @@ export function registerLive(on: Parameters<Register>[0]): void {
               return wideFleet({ lines: consoleSnap?.lines ?? null, counts: consoleSnap !== null ? consoleFleetCounts(consoleSnap, t) : null, steps, nowMs: bandNow, t, focus: pageView.fleet?.focus ?? 0, stale: lineStaleFlag, runsMissing: snap === null, cards })
             }
             case 8:
-              return wideTodo({ todo: V74_TODO, cursor: decideLocal.cursor, picks: {}, notes: {}, stale: liveStale })
+              return wideTodo({ todo: V74_TODO, awaiting: awaitingFeed.rows() ?? durableAwaiting, cursor: decideLocal.cursor, picks: {}, notes: {}, stale: liveStale })
             case 9:
               return wideHelp(pageView.help?.focus ?? 0)
+            case 10:
+              return wideAsk({ asks: asksFeed.rows(), nowMs: bandNow, cursor: askPaneCursor, expanded: askPaneExpanded })
             default:
               return null
           }
@@ -3031,12 +3026,11 @@ export function registerLive(on: Parameters<Register>[0]): void {
           }
         }
         await logBandGeometry($, rows, columns, 17)
-        const wide = wideBand({ page: pageNo, tabs: WIDE_TABS, stepTitle, list, reply, status, hints, ...(widePage?.replyKeep !== undefined ? { replyKeep: widePage.replyKeep } : {}) })
+        const wide = wideBand({ page: pageNo, tabs: WIDE_BAND_TABS, stepTitle, list, reply, status, hints, ...(widePage?.replyKeep !== undefined ? { replyKeep: widePage.replyKeep } : {}) })
         wideOverflow = wide.overflow
         const wideTree = WideBandTree(el, wide, (k) => { void paneKey($, k) }, panePlacementEpoch)
-        // Folded (v74Open false): only the band itself; the ask strip draws once the operator opens the pane (like the one-row band below).
-        const askTree = v74Open && pageNo !== 2 ? buildAskTree(el, asksFeed.rows() ?? [], columns, bandNow, 'wide-ask') : null
-        return askTree === null ? wideTree : stackRows(el, [wideTree, askTree])
+        // PM 01MABY9RJK: 我問 is a bottom tab, not a hanging ask band under the wide pane.
+        return wideTree
       }
       const onOneRowSegment = (id: BandSegmentId) => {
         const target = bandSlotPage(id, false)
@@ -3440,9 +3434,6 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     : undefined
   const v74 = legacy ? undefined : await v74CtxOf($, boxRows !== null)
   const askRowsRaw = asksFeed.rows()
-  const askRows = !legacy && panePage !== 'decide' && askRowsRaw !== null && askRowsRaw.length > 0
-    ? askBandRows(askRowsRaw, boxRows !== null ? Math.max(20, decideCols - 4) : decideCols, frameNow, { loc: tr })
-    : undefined
   const tree = Pane(
     $.ui.resolve(e), snapshot, paneTab, (t: PaneTab) => { void paneTabPress($, t, legacy) }, tr, e.props.bodyColumns,
     () => { paneTab = nextTab(paneTab); panePage = pageOfTab(paneTab); $.ui.invalidate('ui.render') },
@@ -3450,7 +3441,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     folded, boxRows !== null ? null : e.props.scroll ?? null,
     { state: decideState, batch: decideBatch, now: decideNow, inputs: decideInputs, onPress: (id: string) => { void decidePress($, id) }, onNote: (key: string, value: string) => { void decideNote($, key, value) }, onKeep: (key: string, value: string) => { void decideKeep($, key, value) } },
     decideScroll, fleet, null,
-    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }), ...(askRows !== undefined && askRows.length > 0 ? { askRows } : {}), view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
+    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }),  view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
   )
   if (boxRows === null) await probePane($, e as never, tree)
   return tree

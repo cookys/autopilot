@@ -372,7 +372,8 @@ test('now C1: short 現況 summarises each class once (pending -> fleet -> quota
   expect(zh7[3]).toContain('→ 待決 3 張（最舊 45 分）：')
   expect(zh7[4]).toBe('✗ 艦隊 離線 1 線（復原線）· 卡住 1 線（遊戲線）· 主機 17/18（離線 1）')
   expect(zh7[5]).toBe('✗ 額度 紅 2（F 池、trinity） · 資料過期 180 分')
-  expect(zh7[7]).toContain('1 現況 2 待決')
+  expect(zh7[7]).toMatch(/1 現/)
+  expect(zh7[7]).toMatch(/t 我/)
 
   const en7 = frameRows(nowPage, { ...(ctxOf(80, 8, c1Snap, liveNoRes) as object), t: makeT('en') } as never, { pages: PAGES }).map(text)
   expect(en7.length).toBe(8)
@@ -424,7 +425,8 @@ test('now C1: short 現況 summarises each class once (pending -> fleet -> quota
   expect(anchored[3]).toContain('→ 待決 3 張')
   expect(anchored[4]).toBe('✗ 艦隊 主機 17/18（離線 1）')
   expect(anchored[5]).toBe('✗ 額度 紅 1（trinity） · 資料過期 180 分')
-  expect(anchored[7]).toContain('1 現況 2 待決')
+  expect(anchored[7]).toMatch(/1 現/)
+  expect(anchored[7]).toMatch(/t 我/)
 
   // 5. Every pool_key appears at most once (including duplicate pool spellings and multiple unpooled seat_blocked items)
   const unpooledDupSnap = con({

@@ -28,8 +28,8 @@ const withBody = (p: Page, body: number, actions: number): Page => ({ ...p, rend
 const text = (r: Row): string => r.map(s => s.text).join('')
 const stale = (): NonNullable<PageCtx['console']> => ({ ...(SNAP as NonNullable<typeof SNAP>), sources: { fleet: { at_ms: NOW - 6 * 60000, state: 'stale' }, quota: { at_ms: null, state: 'no_source' } } })
 
-test('registry: ten pages in v7.4 key order 1-9, 0 pet (quota and forge are not on the strip); shells are empty, the pet page renders its no-pet state when absent (g2 folds A6)', () => {
-  expect(PAGES.map(p => p.id + p.key)).toEqual(['now1', 'decide2', 'dispatch3', 'review4', 'spend5', 'hygiene6', 'fleet7', 'todo8', 'help9', 'pet0'])
+test('registry: pages in v7.4 key order 1-9, 我問 on t, 0 pet (quota and forge are not on the strip); shells are empty, the pet page renders its no-pet state when absent (g2 folds A6)', () => {
+  expect(PAGES.map(p => p.id + p.key)).toEqual(['now1', 'decide2', 'dispatch3', 'review4', 'spend5', 'hygiene6', 'fleet7', 'todo8', 'help9', 'askt', 'pet0'])
   for (const p of PAGES) {
     const r = p.render(ctxOf(SIZES[0]))
     if (p.id === 'pet') expect(r.body.map(x => x.map(g => g.text).join(''))).toEqual(['沒有寵物資料'])
@@ -185,7 +185,7 @@ test('keys: fleet binds no letter (v7.4 plain list), row 2 of quota opens its se
   const hot = (tree: Node[], k: string) => tree.find(n => n.kind === 'Button' && n.props.hotkey === k)
   // v7.4 S8: the 艦隊 page is a plain list (pages/fleet.ts, covered by pages/v74-f.test.ts): no line Button, no 看 / fold / fill action, so it binds no letter
   expect(pageHotkeys('fleet'), 'fleet binds no page letter').toEqual([])
-  expect(drawn('fleet', 0).tree.filter(n => n.kind === 'Button' && /^[a-z]$/.test(n.props.hotkey ?? '')).map(n => n.props.hotkey), 'fleet draws no letter Button').toEqual([])
+  expect(drawn('fleet', 0).tree.filter(n => n.kind === 'Button' && /^[a-z]$/.test(n.props.hotkey ?? '')).map(n => n.props.hotkey), 'fleet draws only the 我問 tab letter').toEqual(['t'])
   const q = drawn('spend', 0)
   const pools = q.tree.filter(n => n.kind === 'Button' && typeof n.props.key === 'string' && n.props.key.startsWith('p:')).filter(n => { n.props.onPress(); return true })
   expect(q.pressed.filter(x => x.startsWith('quota:pool:')).slice(0, 2), 'quota: row 2 is pool index 1').toEqual(['quota:pool:0', 'quota:pool:1'])
@@ -199,7 +199,7 @@ test('keys: fleet binds no letter (v7.4 plain list), row 2 of quota opens its se
     else expect(hot(tree, 'j') ?? hot(tree, 'k'), 'no j / k off the decide page').toBeUndefined()
     const id = tab === 'spend' ? 'quota' : tab
     const letters = tree.filter(n => n.kind === 'Button' && /^[a-z]$/.test(n.props.hotkey ?? '')).map(n => n.props.hotkey as string)
-    expect(letters.filter(h => !pageHotkeys(id).includes(h)), id + ' draws a hotkey it does not list').toEqual([])
+    expect(letters.filter(h => h !== 't' && !pageHotkeys(id).includes(h)), id + ' draws a hotkey it does not list').toEqual([])
     expect(tree.filter(n => n.kind === 'Button' && n.props.key !== FOCUS_ANCHOR_KEY && flat(n).trim() === '').map(n => n.props.key), id + ': a Button with an empty label').toEqual([])
   }
   expect(hot(drawn('fleet', 0).tree, 'o'), 'fleet has no 看 action row').toBeUndefined()
@@ -254,7 +254,7 @@ test('frame: a pane under 6 rows is exactly H rows (0 -> none, 1 -> the strip, 2
     }
   }
   const one = frameRows(withBody(PAGES[0], 9, 3), ctxOf({ cols: 80, rows: 1 }), { pages: PAGES })
-  expect(text(one[0])).toContain('說明') // the strip
+  expect(text(one[0])).toMatch(/說明|說/) // the strip; 80 cols shortens names once 我問 is on the row
   const four = frameRows(withBody(PAGES[0], 9, 3), ctxOf({ cols: 80, rows: 4 }), { pages: PAGES })
   expect(text(four[1])).toBe('act 2') // the last action that fits, then the border row and the strip
   expect(text(four[2])).toMatch(/^╰─/)
@@ -456,9 +456,8 @@ test('askRows: the band sits directly above the action rows, the height stays fi
     const withAsk = frameRows(page, ctxOf(size), { askRows: ask })
     expect(withAsk.length).toBe(size.rows)
     expect(plain.length).toBe(size.rows)
-    const at = withAsk.findIndex(r => text(r).startsWith('我問：1 未答'))
-    expect(at).toBeGreaterThan(0)
-    expect(text(withAsk[at + 1])).toBe('第二列')
+    expect(withAsk.map(text)).toEqual(plain.map(text))
+    expect(withAsk.some(r => text(r).startsWith('我問：'))).toBe(false)
   }
   const tiny = frameRows(page, ctxOf({ cols: 80, rows: 12 }), { askRows: ask })
   expect(tiny.some(r => text(r).startsWith('我問：'))).toBe(false)

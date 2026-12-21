@@ -25,7 +25,9 @@ test('keys: Enter without focus folds (v7.4)', () => {
 test('keys: decide Enter sends; text mode still saves and types a space; removed keys are none', () => {
   const d = st({ page: 'decide' })
   expect(routeKey('Enter', d)).toEqual({ kind: 'submit' })
-  expect(routeKey('Enter', { ...d, askFocus: true })).toEqual({ kind: 'ask_expand' })
+  expect(routeKey('Enter', { ...d, askFocus: true })).toEqual({ kind: 'submit' })
+  expect(routeKey('t', d)).toEqual({ kind: 'page', to: 'ask' })
+  expect(routeKey('Enter', st({ page: 'ask' }))).toEqual({ kind: 'ask_expand' })
   expect(routeKey('Enter', { ...d, textMode: true })).toEqual({ kind: 'text_save' })
   expect(routeKey(' ', { ...d, textMode: true })).toEqual({ kind: 'text', ch: ' ' })
   expect(routeKey('Enter', { ...d, focusedButton: true })).toEqual({ kind: 'button' })
@@ -51,14 +53,15 @@ test('keys: decide Enter sends; text mode still saves and types a space; removed
 // and the `merged: false` assertions go red (they come back ask_move / ask_expand).
 test('keys: a stored 我問 focus is ignored once the merged column is gone (review F1)', () => {
   const ask = st({ page: 'decide', askFocus: true })
-  // the merged column is drawn: the ask pane keeps its keys (the pre-existing behaviour)
-  expect(routeKey('Enter', { ...ask, merged: true })).toEqual({ kind: 'ask_expand' })
-  expect(routeKey('j', { ...ask, merged: true })).toEqual({ kind: 'ask_move', by: 1 })
-  expect(routeKey('k', { ...ask, merged: true })).toEqual({ kind: 'ask_move', by: -1 })
-  // below the width threshold: j/k move the card and Enter sends, not the ask list
+  // 我問 is its own page: decide never routes j/k / Enter to the ask list
+  expect(routeKey('Enter', { ...ask, merged: true })).toEqual({ kind: 'submit' })
+  expect(routeKey('j', { ...ask, merged: true })).toEqual({ kind: 'move', by: 1 })
+  expect(routeKey('k', { ...ask, merged: true })).toEqual({ kind: 'move', by: -1 })
   expect(routeKey('Enter', { ...ask, merged: false })).toEqual({ kind: 'submit' })
   expect(routeKey('j', { ...ask, merged: false })).toEqual({ kind: 'move', by: 1 })
   expect(routeKey('k', { ...ask, merged: false })).toEqual({ kind: 'move', by: -1 })
+  expect(routeKey('j', st({ page: 'ask' }))).toEqual({ kind: 'ask_move', by: 1 })
+  expect(routeKey('k', st({ page: 'ask' }))).toEqual({ kind: 'ask_move', by: -1 })
 })
 
 test('keys: Esc with focus in the prompt box is passed to Claude Code', () => {

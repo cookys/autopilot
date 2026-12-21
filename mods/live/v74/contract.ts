@@ -64,9 +64,9 @@ export function offerTodo(cards: DecideCard[] | null, todo: TodoCard[] | null): 
 export type CardNav = { cursor: number; picks: Record<string, number>; notes: Record<string, string>; noteMode: boolean } // picks/notes keyed by card id; only the card at cursor draws its options as buttons
 
 // ---- v7.4 page order and keys (sub-task B owns keys.ts / layout.ts / index.ts; everyone else reads this) ----
-export const V74_PAGES = ['now', 'decide', 'dispatch', 'review', 'spend', 'hygiene', 'fleet', 'todo', 'help'] as const // keys 1..9; quota folds into spend (S6)
+export const V74_PAGES = ['now', 'decide', 'dispatch', 'review', 'spend', 'hygiene', 'fleet', 'todo', 'help', 'ask'] as const // keys 1..9 plus 我問 on t; quota folds into spend (S6). ask stays last so V74_PAGES[n-1] still matches digits 1-9.
 export type V74PageId = (typeof V74_PAGES)[number]
-export const V74_KEY: Record<V74PageId, string> = { now: '1', decide: '2', dispatch: '3', review: '4', spend: '5', hygiene: '6', fleet: '7', todo: '8', help: '9' }
+export const V74_KEY: Record<V74PageId, string> = { now: '1', decide: '2', ask: 't', dispatch: '3', review: '4', spend: '5', hygiene: '6', fleet: '7', todo: '8', help: '9' }
 export const PET_KEY = '0' // the pet keeps its own tab (operator rule, PM 01M78CB6); drawn after 9 when the width allows
 // Digits only switch pages. Letters act on 待決/待辦 only: a/b/c pick for the card at the cursor, m note (待決), s send all (待決). ↑↓ (j/k) move the card cursor on 待決/待辦 and scroll elsewhere; Enter folds the section at the cursor unless a Button has focus.
 export const PICK_KEYS = ['a', 'b', 'c'] as const
@@ -117,7 +117,8 @@ export type V74Ctx = {
   pmFetchedMs: number | null
   pmError?: string | null
   decide: DecideCard[] | null
-  awaiting?: DurableAwaiting[] | null // answered cards that still wait on the operator's own step (durable store, status awaiting_operator_action)
+  awaiting?: DurableAwaiting[] | null // answered cards that still wait on the operator's own step (durable store, status awaiting_operator_action); listed on 8 待辦
+  asks?: import('./feeds').AskRow[] | null // PM 01MABY9RJK: 我問 is its own bottom tab; the page reads this feed
   decideFetchedMs?: number | null
   decideError?: string | null
   fleetError?: string | null

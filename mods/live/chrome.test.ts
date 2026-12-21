@@ -33,7 +33,7 @@ test('R6: strip at 80, 70 and 60 columns binds 1-8, 9, 0 with named labels and n
       expect(['o', 'z', 'f'].includes(label.toLowerCase()), locale + ' ' + cols + ': ' + label).toBe(false)
       b.props.onPress()
     }
-    expect(pressed).toEqual(PAGES.map(p => p.id))
+    expect(pressed).toEqual(PAGES.filter(p => p.id !== 'ask').map(p => p.id))
     const rows = walk(tree).filter(n => /^f\d+$/.test(n.props.key ?? ''))
     for (const row of rows.slice(cols < 66 ? -2 : -1)) expect(hostWidth(row)).toBeLessThanOrEqual(cols)
   }

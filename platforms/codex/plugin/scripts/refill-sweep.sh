@@ -91,6 +91,9 @@
 
 set -uo pipefail
 
+# Saved before argument parsing shifts $# to zero: the lock wrapper below re-execs this script
+# with the same CLI arguments.
+ORIGINAL_ARGS=("$@")
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 FLEET="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
 if [ "$FLEET" = fleet ] && [ -z "${AUTOPILOT_FLEET_BIN:-}${FLEET_BIN:-}" ] && ! command -v fleet >/dev/null 2>&1; then
@@ -1178,11 +1181,24 @@ if ! command -v flock >/dev/null 2>&1; then
   echo "refill-sweep: flock not on PATH; refusing to run without the single-instance lock" >&2
   exit 1
 fi
-exec 9>"$lock_file" || { echo "refill-sweep: cannot open lock file: $lock_file" >&2; exit 1; }
-if ! flock -n 9; then
-  echo "refill-sweep: already running"
-  exit 0
+# The lock is held ONLY by the top-level process: the work runs in a child with fd 9 closed,
+# so none of its children (claim/store probes, fleet/board/node reads, detached starts, or a
+# stray background child) can inherit the lock. A killed round therefore releases the lock
+# the instant the main process dies, while a live round still holds it against the next run.
+if [ "${REFILL_SWEEP_LOCK_CHILD:-0}" != "1" ]; then
+  exec 9>"$lock_file" || { echo "refill-sweep: cannot open lock file: $lock_file" >&2; exit 1; }
+  if ! flock -n 9; then
+    echo "refill-sweep: already running"
+    exit 0
+  fi
+  REFILL_SWEEP_LOCK_CHILD=1 bash "${BASH_SOURCE[0]:-$0}" ${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"} 9>&- &
+  sweep_lock_child=$!
+  trap 'kill "$sweep_lock_child" 2>/dev/null || true' TERM INT HUP
+  wait "$sweep_lock_child"
+  sweep_lock_rc=$?
+  exit "$sweep_lock_rc"
 fi
+unset REFILL_SWEEP_LOCK_CHILD
 # Fail closed before any start: an unreadable claim store must not look like an empty one.
 # u3: every round reconciles committed tips / completion rows FIRST, then disposes leases,
 # then the walk below refills. TEST-ONLY REFILL_ARCHIVE_BEFORE_RECONCILE=1 reverses that.

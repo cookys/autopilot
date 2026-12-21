@@ -675,6 +675,50 @@ assert_not_contains "$out" 'TARGET_ADMITTED=1' 'target-unexpired-reservation: no
 assert_eq "$(cat "$AUTOPILOT_STATE_DIR/refill-leases/$UR1.json")" "$ur_before" 'target-unexpired-reservation: the held reservation is not rewritten'
 rm -f "$AUTOPILOT_STATE_DIR/refill-leases/$UR1.json"
 rm -rf "$TEST_TMP/ur-proc"
+# ---- target-nonterminal-completion: non-terminal completion rows occupy NO slot without a live lease --
+# A store with several non-terminal completion rows and NO live lease must report active=0 and
+# start the next eligible ticket. Before the fix target_occupying_extra folded every
+# completion/attempt/start id into active forever, so stale rows filled the water level.
+NT1="01T${T22}Q" ; NT2="01T${T22}R" ; NT3="01T${T22}S" ; NT4="01T${T22}T"
+NT_STORE="$TEST_TMP/nonterm-store"
+for nt in "$NT1" "$NT2" "$NT3"; do
+  sha="$(printf '%s' "$nt" | sha1sum | cut -c1-40)"
+  mkdir -p "$NT_STORE/completion/$nt"
+  printf '{"schema_version":1,"task":"%s","stage":"committed"}\n' "$nt" > "$NT_STORE/completion/$nt/$sha.json"
+done
+install_target_fleet "[{\"task_id\":\"$NT4\",\"state\":\"open\",\"priority\":\"P0\"}]"
+: > "$HOME/target-calls"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl"
+out="$(REFILL_CLAIM_STORE="$NT_STORE" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-nonterm --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-nonterminal-completion: the round exits 0'
+assert_contains "$out" 'active=0 reserved=0 eligible=1 cap=1 started=1' 'target-nonterminal-completion: stale non-terminal rows occupy no slot and the ticket starts'
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"active":0' 'target-nonterminal-completion: the census records active=0'
+wait_lines "$HOME/target-calls" 1 || fail 'target-nonterminal-completion: the eligible ticket never reached ticket-run'
+assert_eq "$(grep -c "^$NT4$" "$HOME/target-calls")" '1' 'target-nonterminal-completion: the eligible ticket started once'
+# ---- target-tip-branch-no-live-lease: an ahead branch with no live lease occupies no slot, is not re-dispatched
+TIP_REPO="$TEST_TMP/repo-tip-nolease"
+TIP_TASK="01T${T22}V" ; TIP_CLEAN="01T${T22}W"
+mkdir -p "$TIP_REPO"
+git -C "$TIP_REPO" init -q -b develop
+git -C "$TIP_REPO" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
+git -C "$TIP_REPO" update-ref refs/remotes/origin/develop HEAD
+git -C "$TIP_REPO" -c user.name=test -c user.email=test checkout -q -b fix/tip-ahead origin/develop
+git -C "$TIP_REPO" -c user.name=test -c user.email=test commit -q --allow-empty -m "ahead work
+
+Fleet-Task: $TIP_TASK"
+git -C "$TIP_REPO" update-ref refs/remotes/origin/fix/tip-ahead HEAD
+install_target_fleet "[{\"task_id\":\"$TIP_TASK\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$TIP_CLEAN\",\"state\":\"open\",\"priority\":\"P1\"}]"
+mkdir -p "$TEST_TMP/tip-store"
+: > "$HOME/target-calls"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl"
+out="$(REFILL_CLAIM_STORE="$TEST_TMP/tip-store" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-tipno --repo-root "$TIP_REPO" --target 1 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-tip-branch-no-live-lease: the round exits 0'
+assert_contains "$out" 'active=0 reserved=0 eligible=1 cap=1 started=1' 'target-tip-branch-no-live-lease: the ahead branch occupies no slot'
+assert_contains "$out" "ids=$TIP_CLEAN" 'target-tip-branch-no-live-lease: the clean ticket takes the free slot'
+assert_not_contains "$out" "ids=$TIP_TASK" 'target-tip-branch-no-live-lease: the tipped ticket is not re-dispatched'
+wait_lines "$HOME/target-calls" 1 || fail 'target-tip-branch-no-live-lease: the clean ticket never reached ticket-run'
+assert_eq "$(grep -c "^$TIP_CLEAN$" "$HOME/target-calls")" '1' 'target-tip-branch-no-live-lease: the clean ticket started once'
+assert_eq "$(grep -c "^$TIP_TASK$" "$HOME/target-calls" 2>/dev/null || true)" '0' 'target-tip-branch-no-live-lease: the tipped ticket never reached ticket-run'
 # ---- target-last-slot-race-timer-vs-hook: two entries race for the last slot -> active <= N --------------
 # The two entry shapes: the timer sweep's queue round (--target N) and the finished-row hook's
 # pinned round (--target N --task <id>). Both take the SAME per-seat flock, so they serialize

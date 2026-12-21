@@ -1,0 +1,4 @@
+{
+  "source_query": "{fleet} tasks --all --json",
+  "window": null
+}

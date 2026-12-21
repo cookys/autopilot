@@ -568,6 +568,59 @@ assert_eq "$rc_nowin" "1" "unpinned window: acceptance fails (zero cannot be pro
 assert_contains "$out_nowin" "reason=batch_window_not_pinned" "unpinned window: the reason is named"
 assert_contains "$out_nowin" "per_ticket=不可計算" "unpinned window: the ratio is not computable"
 
+# ============================ large fleet listing: maxBuffer, not source_query_failed ==============
+# Live `fleet tasks --all --json` is ~18.8MB. Node execFileSync defaults to a 1MB maxBuffer, so
+# the default query died with ENOBUFS and printed source_query_failed. A >2MB stub listing must
+# parse. Negative control: dropping maxBuffer from refill-sweep.sh makes THIS section red.
+unset RESIDENT_SOURCE_QUERY
+timeout 20 node -e '
+  const fs = require("fs");
+  const pad = "x".repeat(2 * 1024 * 1024 + 64);
+  fs.writeFileSync(process.argv[1], JSON.stringify([{
+    task_id: process.argv[2], created_at: "1970-01-01T00:00:00Z", pad
+  }]) + "\n");
+' "$FAKE_TASKS_JSON" "$T_NEW"
+assert_eq "$([ "$(wc -c < "$FAKE_TASKS_JSON")" -gt 2097152 ] && echo yes || echo no)" "yes" \
+  "large listing: the stub answer is over 2MB"
+: > "$CALLS"
+run_sweep "$TEST_TMP/batch-large.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
+out_large="$OUT"
+assert_eq "$RC" "0" "large listing: --batch-read parses a >2MB fleet JSON"
+assert_not_contains "$out_large" "source_query_failed" "large listing: the reading does not print source_query_failed"
+assert_contains "$out_large" "query=ok" "large listing: the ticket-source query succeeded"
+assert_contains "$(cat "$CALLS")" "tasks --all --json" "large listing: the default query still reached the fleet stub"
+printf '[]\n' > "$FAKE_TASKS_JSON"
+export RESIDENT_SOURCE_QUERY='fleet tasks --json'
+
+# ============================ data file owns the default query =====================================
+# Negative control: if the script still hardcoded `tasks --all --json`, changing the data file
+# would leave the recorded argv unchanged and this section would stay red on the new default.
+# The rewrite lands on a TEST_TMP copy so the repo data file is never mutated.
+RESIDENT_CFG="$REPO_ROOT/scripts/lane-pipe/resident-source.json"
+assert_file_exists "$RESIDENT_CFG" "data file: resident-source.json is present"
+SWEEP_CFG_DIR="$TEST_TMP/sweep-cfg"
+mkdir -p "$SWEEP_CFG_DIR/lane-pipe"
+cp "$SWEEP" "$SWEEP_CFG_DIR/refill-sweep.sh"
+cp "$RESIDENT_CFG" "$SWEEP_CFG_DIR/lane-pipe/resident-source.json"
+timeout 10 node -e '
+  const fs = require("fs");
+  const p = process.argv[1];
+  const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+  cfg.source_query = "{fleet} tasks --json";
+  fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n");
+' "$SWEEP_CFG_DIR/lane-pipe/resident-source.json"
+unset RESIDENT_SOURCE_QUERY
+printf '[]\n' > "$FAKE_TASKS_JSON"
+: > "$CALLS"
+SWEEP_SAVED="$SWEEP"
+SWEEP="$SWEEP_CFG_DIR/refill-sweep.sh"
+run_sweep "$TEST_TMP/batch-cfgq.err" --batch-read --state-dir "$ledger" --runs-dir "$runs_ok" --window "100000,260000"
+SWEEP="$SWEEP_SAVED"
+assert_eq "$RC" "0" "data file query: the rewritten default still answers"
+assert_contains "$(cat "$CALLS")" "tasks --json" "data file query: the stub recorded the rewritten argv"
+assert_not_contains "$(cat "$CALLS")" "tasks --all --json" "data file query: the previous default argv is not used"
+export RESIDENT_SOURCE_QUERY='fleet tasks --json'
+
 # ============================ the readings are read-only ===========================================
 # Neither mode starts, claims, releases, comments or creates: every fleet verb it did call is in
 # the log above and every one of them was the source query. (The claim store is asserted in the

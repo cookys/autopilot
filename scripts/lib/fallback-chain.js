@@ -76,6 +76,33 @@ function chainKeyZdrExpired(key, opts = {}) {
   return utcToday(opts) > until;
 }
 
+function engineRowForKey(key, opts = {}) {
+  const needle = String(key || '').trim().toLowerCase();
+  if (!needle) return null;
+  const engines = implementerEnginesDoc(opts);
+  for (const [name, entry] of Object.entries(engines)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const candidates = [name, entry.key, entry.model, ...(Array.isArray(entry.aliases) ? entry.aliases : [])]
+      .filter((x) => typeof x === 'string' && x.trim())
+      .map((x) => x.trim().toLowerCase());
+    if (candidates.includes(needle)) return entry;
+  }
+  return null;
+}
+
+// pending_serve (or any status other than ready) is not selectable. A row that
+// names url_env is also not selectable while that env is unset.
+function chainKeyNotReady(key, opts = {}) {
+  const entry = engineRowForKey(key, opts);
+  if (!entry) return false;
+  const status = typeof entry.status === 'string' ? entry.status.trim() : '';
+  if (status && status !== 'ready') return true;
+  const urlEnv = typeof entry.url_env === 'string' ? entry.url_env.trim() : '';
+  if (!urlEnv) return false;
+  const env = opts.env || process.env;
+  return !String(env[urlEnv] || '').trim();
+}
+
 // CP chains: the same list route-fallback.js used before the externalization (the PM
 // ruling order: first choice wins again as soon as its probe is up; no table edit).
 // Kept as data here so this module owns the single read point.
@@ -244,6 +271,7 @@ module.exports = {
   BUILTIN_CP_CHAINS,
   utcToday,
   chainKeyZdrExpired,
+  chainKeyNotReady,
 };
 
 if (require.main === module) {

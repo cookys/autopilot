@@ -6847,6 +6847,15 @@ apply_runner_local() {
   if [[ ! "$LOCAL_LANE" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$LOCAL_LANE" == "." ]] || [[ "$LOCAL_LANE" == ".." ]]; then
     die_precondition "--runner local refuses AUTOPILOT_LANE that is empty, '.' or '..', or contains '/' or a character outside [A-Za-z0-9._-]"
   fi
+  # Endpoint-configured x-lane (llmgw gpu-eval) wins over the seat/lane name.
+  # The value is a lane name, not a credential.
+  if [ -n "${ENDPOINT:-}" ] && declare -F local_sandbox_endpoint_header >/dev/null 2>&1; then
+    _ep_lane="$(local_sandbox_endpoint_header "$ENDPOINT" "x-lane" 2>/dev/null || true)"
+    if [ -n "$_ep_lane" ]; then
+      LOCAL_LANE="$_ep_lane"
+    fi
+    unset _ep_lane
+  fi
 }
 if [ "$RUNNER" = "local" ]; then
   apply_runner_local

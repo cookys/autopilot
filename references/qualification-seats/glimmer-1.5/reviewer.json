@@ -1,0 +1,10 @@
+{
+  "engine": "glimmer-1.5",
+  "model": "glimmer-1.5",
+  "model_version": "glimmer-1.5",
+  "runner": "local",
+  "role": "reviewer",
+  "effort": "default",
+  "prompt_config_hash": "707d8a2b2b7e1700665ae623c450221392a3eecd8cd928fa036d9e56b256e7cd",
+  "corpus_version": "reviewer-known-bad-clean-v2.reviewer-metamorphic-v6"
+}

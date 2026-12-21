@@ -1,0 +1,10 @@
+{
+  "engine": "glimmer-1.5",
+  "model": "glimmer-1.5",
+  "model_version": "glimmer-1.5",
+  "runner": "local",
+  "role": "implementer",
+  "effort": "default",
+  "prompt_config_hash": "16b45e1a0ed185e494a602fd84e249f12fd6f86be0ab2b18ba3d5a6c64db7a5a",
+  "corpus_version": "impl-live-rail-v1.impl-live-rail-v1"
+}

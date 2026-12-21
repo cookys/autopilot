@@ -101,11 +101,35 @@ function implementerEngines() {
   return engines && typeof engines === 'object' && !Array.isArray(engines) ? engines : {};
 }
 
-function implementerEngine(name, opts = {}) {
+function engineStatus(entry) {
+  return typeof entry.status === 'string' ? entry.status.trim() : '';
+}
+
+function engineSelectable(entry) {
+  const status = engineStatus(entry);
+  return !status || status === 'ready';
+}
+
+function readNamedEnv(env, name) {
+  if (!name || typeof name !== 'string') return '';
+  return String((env || process.env)[name] || '').trim();
+}
+
+function notReadyResult(matched, reason) {
+  return {
+    status: 'not ready',
+    ready: false,
+    reason,
+    engine: matched.key || matched.model || '',
+    runner: matched.runner || '',
+    endpoint: matched.endpoint || '',
+  };
+}
+
+function findImplementerEngine(name, opts = {}) {
   const needle = String(name || '').trim().toLowerCase();
   if (!needle) return null;
   const engines = implementerEngines();
-  let matched = null;
   for (const [entryName, entry] of Object.entries(engines)) {
     if (!entry || typeof entry !== 'object') continue;
     const roster = require('./local-sandbox-roster');
@@ -113,22 +137,36 @@ function implementerEngine(name, opts = {}) {
     const candidates = [entryName, entry.key, entry.model, entry.endpoint, ...(Array.isArray(entry.aliases) ? entry.aliases : []), ...fromRoster]
       .filter((x) => typeof x === 'string' && x.trim())
       .map((x) => x.trim().toLowerCase());
-    if (candidates.includes(needle)) {
-      matched = entry;
-      break;
-    }
+    if (candidates.includes(needle)) return entry;
   }
+  return null;
+}
+
+function implementerEngine(name, opts = {}) {
+  const matched = findImplementerEngine(name, opts);
   if (!matched) return null;
   const entryRole = matched.role || 'implementer';
   if (opts.role && String(opts.role).trim().toLowerCase() !== String(entryRole).toLowerCase()) {
     return null;
   }
+  const env = opts.env || process.env;
+  if (!opts.explicit && !engineSelectable(matched)) {
+    return null;
+  }
+  const urlEnv = typeof matched.url_env === 'string' ? matched.url_env.trim() : '';
+  const baseUrl = readNamedEnv(env, urlEnv);
+  if (urlEnv && !baseUrl) {
+    return notReadyResult(matched, 'endpoint_unset');
+  }
+  const modelEnv = typeof matched.model_env === 'string' ? matched.model_env.trim() : '';
+  const envModel = readNamedEnv(env, modelEnv);
+  const model = envModel || matched.model;
   const foremanEntry = role('foreman');
   const foreman = matched.foreman || (foremanEntry && foremanEntry.model) || 'gpt-6.1-terra';
   const maxRunning = matched.endpoint ? endpointMaxRunning(matched.endpoint, opts.endpointsPath) : 1;
-  return {
+  const out = {
     engine: matched.key || matched.model,
-    model: matched.model,
+    model,
     mode: matched.mode || 'default',
     agent: matched.agent || '',
     runner: matched.runner,
@@ -143,6 +181,9 @@ function implementerEngine(name, opts = {}) {
     max_running_source: matched.max_running_source || 'endpoint_max_running',
     provenance: matched.provenance || '',
   };
+  if (engineStatus(matched)) out.serve_status = engineStatus(matched);
+  if (baseUrl) out.base_url = baseUrl;
+  return out;
 }
 
 function trio() {
@@ -236,7 +277,7 @@ function main(argv) {
         i += 1;
       }
     }
-    const entry = implementerEngine(name, { role: roleFilter });
+    const entry = implementerEngine(name, { role: roleFilter, explicit: true });
     if (!entry) {
       const known = Object.keys(implementerEngines()).join(' ');
       process.stderr.write(`unknown implementer engine: ${name}${roleFilter ? ` for role ${roleFilter}` : ''} (known: ${known || 'none'})\n`);
@@ -259,6 +300,8 @@ module.exports = {
   treeRole,
   implementerEngines,
   implementerEngine,
+  findImplementerEngine,
+  engineSelectable,
   endpointMaxRunning,
   trio,
   seatPreference,

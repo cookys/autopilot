@@ -59,6 +59,7 @@ const RUNNER_VERSION_BINARY = Object.freeze({
   opencode: 'opencode',              // dispatch-hetero.sh OPENCODE_BIN="opencode" (`opencode run`)
   kimi: 'kimi',                      // dispatch-review.sh: PATH `kimi`, else ~/.kimi-code/bin/kimi
   'cc-shim': 'claude',               // a Claude Code CLI pointed at an arbitrary endpoint
+  local: 'claude',                   // --runner local is the cc-shim shorthand for a listed local seat
   'claude-native': 'claude',         // the local Claude Code CLI on its own ambient auth
   'anthropic-compatible': 'claude',  // not a binary runner (direct HTTP); see the note below
 });

@@ -49,6 +49,12 @@
     "role_summary": {
       "type": "object"
     },
+    "registered_seats": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/registered_seat"
+      }
+    },
     "defaults": {
       "type": "array",
       "minItems": 1,
@@ -58,6 +64,40 @@
     }
   },
   "$defs": {
+    "registered_seat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seat_id",
+        "engine",
+        "model",
+        "model_version",
+        "runner",
+        "role",
+        "effort",
+        "prompt_config_hash",
+        "corpus_version"
+      ],
+      "properties": {
+        "seat_id": { "type": "string", "minLength": 1 },
+        "engine": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "model_version": { "type": "string", "minLength": 1 },
+        "runner": { "type": "string", "minLength": 1 },
+        "role": { "$ref": "#/$defs/role" },
+        "effort": {
+          "type": "string",
+          "enum": ["none", "default", "low", "medium", "high", "xhigh", "max"]
+        },
+        "prompt_config_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "corpus_version": { "type": "string", "minLength": 1 },
+        "endpoint": { "type": "string", "minLength": 1 },
+        "family": { "type": "string", "minLength": 1 }
+      }
+    },
     "default_entry": {
       "type": "object",
       "additionalProperties": false,

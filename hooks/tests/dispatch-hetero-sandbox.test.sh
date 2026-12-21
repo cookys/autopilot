@@ -7,15 +7,17 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 #              parent really is writable, so the next case is not an empty test)
 #            - sandbox ON : the write fails (EROFS), the file does not exist, the result JSON
 #              records the denied write, the fingerprint is untouched (status committed).
-#   nested : a worktree under <repo>/.claude/worktrees with the sandbox on is moved outside the repo and continues.
+#   nested : a worktree whose parent sits inside the repo with the sandbox on is moved outside the repo and continues.
+#            Default placement is $AUTOPILOT_FAST_ROOT/hetero-wt (lib.sh), already outside the repo, so this case
+#            passes --worktree-parent inside $SBX to exercise the nested-move path.
 #   gitfile: a worker that repoints $WT/.git at a clone whose config sets core.fsmonitor must not get
 #            that command run by the rail outside the sandbox.
 #            - sandbox ON : the gitfile is read-only, the rewrite fails, the command never runs.
 #            - sandbox OFF: the rewrite lands, the rail's own check refuses to run git (boundary_rejected,
-#              worktree_gitfile_tampered), the command never runs.
+#              gitfile_repointed), the command never runs.
 #   nested : a worker that builds a nested git repo inside the worktree (its config names filter.x.clean and
 #            core.fsmonitor commands) must not get them run by the rail's add -A / status.
-#            Both sandbox ON and OFF: boundary_rejected, worktree_nested_repo, the command never runs.
+#            Both sandbox ON and OFF: boundary_rejected, nested_git, the command never runs.
 #            Positive control: the same tree under a plain unguarded `git status` does run it.
 #   hooksPath: a relative core.hooksPath resolves inside the writable worktree; the rail's git runs with
 #            core.hooksPath=/dev/null, so a worker-planted post-commit never runs (control: plain git does).
@@ -606,16 +608,21 @@ eq '[]' "$(printf '%s' "$OUT" | result_json | jfield sandbox_blocked_samples)" "
 unset STUB_TRANSCRIPT_SYMLINK
 
 # ---- nested worktree + sandbox -> moved outside the repo, then continues
-run_case bwrap 0
-eq '"committed"' "$(status_of)" "nested: sandbox with the default (in-repo) placement is moved and commits (rc=$RC)"
+# lib.sh pins AUTOPILOT_FAST_ROOT under TEST_TMP, so the default parent is already outside
+# the repo and the nested-move NOTE never prints. Point --worktree-parent inside $SBX.
+NEST_PARENT="$SBX/inside-nested"
+mkdir -p "$NEST_PARENT"
+run_case bwrap 0 --worktree-parent "$NEST_PARENT"
+eq '"committed"' "$(status_of)" "nested: sandbox with an in-repo worktree parent is moved and commits (rc=$RC)"
 case "$(cat "$TEST_TMP/stderr" 2>/dev/null)" in
   *"NOTE — worktree moved outside repo working tree:"*) eq 0 0 "nested: stderr notes the moved worktree" ;;
   *) fail "nested: missing NOTE: $(tail -c 500 "$TEST_TMP/stderr" 2>/dev/null)" ;;
 esac
 eq "0" "$({ /bin/ls -A "$SBX/.claude/worktrees" 2>/dev/null || true; } | wc -l | tr -d ' ')" "nested: no worktree was left inside the repo"
-# the same default placement without the sandbox still works (the rule is sandbox-only)
+eq "0" "$({ /bin/ls -A "$NEST_PARENT" 2>/dev/null || true; } | wc -l | tr -d ' ')" "nested: no worktree was left under the in-repo parent"
+# without the sandbox the same dispatch still commits (the move rule is sandbox-only)
 run_case none 0
-eq '"committed"' "$(status_of)" "nested control: without the sandbox the in-repo worktree still commits (rc=$RC)"
+eq '"committed"' "$(status_of)" "nested control: without the sandbox the worktree still commits (rc=$RC)"
 
 # ---- gitfile attack: repoint $WT/.git at a clone with core.fsmonitor = <command that writes outside the worktree and scratch>
 PWN_FILE="$TEST_TMP/pwned-by-fsmonitor.txt"
@@ -657,7 +664,7 @@ for sbxmode in bwrap off; do
   eq "no" "$([ -e "$PWN_FILE" ] && echo yes || echo no)" "nested($sbxmode): the nested repo's filter/fsmonitor command never ran (file written outside: $([ -e "$PWN_FILE" ] && echo YES || echo no))"
   eq '"boundary_rejected"' "$(status_of)" "nested($sbxmode): the round is not committed, status boundary_rejected (rc=$RC)"
   case "$(printf '%s' "$OUT" | result_json | jfield error)" in
-    *worktree_nested_repo*) eq 0 0 "nested($sbxmode): the result JSON error names worktree_nested_repo" ;;
+    *nested_git*) eq 0 0 "nested($sbxmode): the result JSON error names nested_git" ;;
     *) fail "nested($sbxmode): error text: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
   esac
 done
@@ -724,7 +731,7 @@ reuse_run
 eq "no" "$([ -e "$PWN_FILE" ] && echo yes || echo no)" "reuse(tampered): the hostile core.fsmonitor never ran (file written outside: $([ -e "$PWN_FILE" ] && echo YES || echo no))"
 eq '"precondition_failed"' "$(status_of)" "reuse(tampered): the reuse is refused (rc=$RC)"
 case "$(printf '%s' "$OUT" | result_json | jfield error)" in
-  *worktree_gitfile_tampered*) eq 0 0 "reuse(tampered): the error names worktree_gitfile_tampered" ;;
+  *gitfile_repointed*) eq 0 0 "reuse(tampered): the error names gitfile_repointed" ;;
   *) fail "reuse(tampered): error text: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
 esac
 cp "$TEST_TMP/gitfile.orig" "$RWT/.git"
@@ -774,7 +781,7 @@ done
 eq "3" "$(grep -c -e '_wt_git diff --ignore-submodules=none' "$REPO_ROOT/scripts/dispatch-hetero.sh" || true)" "g4 static: dispatch-hetero.sh makes exactly three diffs (shortstat, name-only, backlog path scan), all with =none"
 eq "4" "$(grep -c -e 'diff --cached --ignore-submodules=none\|diff --ignore-submodules=none --name-only' "$REPO_ROOT/scripts/check-disjointness.sh" || true)" "g4 static: check-disjointness.sh makes four diffs (staged, range, parent, empty-tree), all with =none"
 eq "0" "$(grep -E "'diff-tree'" "$REPO_ROOT/scripts/check-hands-commit.js" | grep -vc -e '--ignore-submodules=none' || true)" "g4 static: check-hands-commit.js's diff-tree carries --ignore-submodules=none (diff-tree honours ignore=all too)"
-eq "0" "$(grep -E 'status .*--ignore-submodules' "$REPO_ROOT/scripts/dispatch-hetero.sh" | grep -vc -e '--ignore-submodules=dirty' || true)" "g4 static: every rail status carries --ignore-submodules=dirty"
+eq "0" "$(grep -E 'status .*--ignore-submodules' "$REPO_ROOT/scripts/dispatch-hetero.sh" | grep -vc -e '--ignore-submodules=dirty' -e '--ignore-submodules=none' || true)" "g4 static: every rail status carries --ignore-submodules=dirty or =none"
 # behavioural: .gitmodules (committed in the base) says ignore=all for forbidden/gl; the worker adds the gitlink
 GMR="$TEST_TMP/gm-repo"; mkdir -p "$GMR"; $GIT -C "$GMR" init -q
 printf '[submodule "gl"]\n\tpath = forbidden/gl\n\turl = ./nowhere\n\tignore = all\n' > "$GMR/.gitmodules"

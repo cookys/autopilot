@@ -14859,7 +14859,7 @@ if { [ "$_ca_head" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "
   else
     _wt_git rm -r --cached --ignore-unmatch -f -- .local/state >/dev/null 2>&1 || true
   fi
-  if [ -n "$(_wt_git diff --cached --name-only -- .local/state 2>/dev/null)" ]; then
+  if [ -n "$(_wt_git diff --cached --ignore-submodules=none --name-only -- .local/state 2>/dev/null)" ]; then
     # Staged runtime state remains: do NOT commit; classify_outcome reports dirty.
     :
   elif ! run_strict_staged_precheck; then

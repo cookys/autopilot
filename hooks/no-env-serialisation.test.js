@@ -67,7 +67,7 @@ const WHITELIST = {
   'hooks/residue-auto-reap-lib.js': 4, // disabled + onPath default env, dispatchedRepos default env (runs dirs), openNeedsHumanTicket default env (the detached child resolves FLEET_BIN from its inherited env)
   'hooks/runs-watch-autostart.js': 4,
   'hooks/stuck-hand-lib.js': 1,
-  'hooks/subagent-budget.js': 2, // ticket ledger default env; infra-seat check reads single keys via ask-guard
+  'hooks/subagent-budget.js': 3, // ticket ledger default env; dispatchUsageLedgerFiles in-process alias reads named keys; infra-seat check default env
   'hooks/transcript-reader-lib.js': 4,
   'hooks/unmerged-ship-advisory.js': 1,
   'hooks/_shared/seat-cap.js': 3, // seat lookups read single keys; one is the env of the re-exec of the same hook
@@ -88,7 +88,6 @@ const WHITELIST = {
   'hooks/lease-progress-emit.js': 6, // default-param/local env for in-process readers
   'hooks/lease-reclaim-guard.js': 4, // default-param/local env for in-process readers
   'hooks/lib/lease-lib.js': 2, // default-param/local env for in-process readers
-  'hooks/state-checkpoint.js': 1, // default-param/local env for in-process readers
   'hooks/_shared/hook-output.js': 3,
   'hooks/_shared/slim-prefix.js': 1,
   'hooks/agent-usage-close.js': 2,

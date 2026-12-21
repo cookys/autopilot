@@ -227,6 +227,32 @@ const FALLBACK_SEAT = 'unknown-seat';
 // PreCompact fleet recent snapshot (fleet-views-resume 1A-2). Fail-open: a fleet miss never blocks compaction
 // and never writes a partial snapshot. The file sits beside compaction-state and is TTL-swept by session-start.
 const RECENT_FILL_TIMEOUT_MS = 3000;
+// Named keys only: seat resolution and `fleet whoami` / `bin()` never receive the whole process.env.
+function fleetHookEnv() {
+  const env = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    USER: process.env.USER,
+    LOGNAME: process.env.LOGNAME,
+    FLEET_BIN: process.env.FLEET_BIN,
+    AUTOPILOT_FLEET_BIN: process.env.AUTOPILOT_FLEET_BIN,
+    FLEET_ADDRESS: process.env.FLEET_ADDRESS,
+    AUTOPILOT_FLEET_ADDRESS: process.env.AUTOPILOT_FLEET_ADDRESS,
+    FLEET_SEAT: process.env.FLEET_SEAT,
+    FLEET_MEMBER: process.env.FLEET_MEMBER,
+    CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID,
+    AUTOPILOT_IDENTITY_CACHE: process.env.AUTOPILOT_IDENTITY_CACHE,
+    AUTOPILOT_LIVE_DIR: process.env.AUTOPILOT_LIVE_DIR,
+    AUTOPILOT_STATE_DIR: process.env.AUTOPILOT_STATE_DIR,
+    XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+    XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+    XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+  };
+  // Courier socket is often off the default path; whoami needs this in the child env when set.
+  if (process.env.FLEET_COURIER_SOCKET) env.FLEET_COURIER_SOCKET = process.env.FLEET_COURIER_SOCKET;
+  return env;
+}
 function recentFillSnapshotName(sessionId) {
   if (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return null;
   return `recent-fill-${sessionId}.json`;
@@ -236,13 +262,14 @@ function saveRecentFillSnapshot(input) {
   if (!name) return;
   const file = path.join(STATE_DIR, name);
   try {
-    const res = require('./lib/pm-resume.js').resolveSeatResult(input, process.env);
+    const env = fleetHookEnv();
+    const res = require('./lib/pm-resume.js').resolveSeatResult(input, env);
     if (!res.ok || !res.seat || !res.seat.member) {
       process.stderr.write(`[state-checkpoint] recent-fill snapshot skipped: ${res.reason || 'no seat member'}\n`);
       return;
     }
     const member = res.seat.member;
-    const bin = require('../scripts/lib/fleet-task.js').bin(process.env);
+    const bin = require('../scripts/lib/fleet-task.js').bin(env);
     const started = Date.now();
     const remain = Math.max(1, RECENT_FILL_TIMEOUT_MS - (Date.now() - started));
     const r = require('child_process').spawnSync(bin, ['recent', '--member', member, '--json'], {
@@ -278,7 +305,7 @@ function writeSeatHandoff(input) {
     if (r.status !== 0) process.stderr.write(`[state-checkpoint] seat handoff not written: ${String((r.error && r.error.code) || r.stderr).trim().slice(0, 200)}\n`);
   };
   try {
-    const res = require('./lib/pm-resume.js').resolveSeatResult(input, process.env);
+    const res = require('./lib/pm-resume.js').resolveSeatResult(input, fleetHookEnv());
     if (!res.ok) {
       if (input.agent_id) return;
       spawnHandoff(FALLBACK_SEAT, 'worker');

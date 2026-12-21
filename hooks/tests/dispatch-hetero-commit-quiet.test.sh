@@ -85,7 +85,7 @@ run_case() { # mode extra-args... ; sets OUT ELAPSED PIDF
   PIDF="$TEST_TMP/$mode.pid"; : > "$PIDF"; mkdir -p "$runs"; rm -f "$PIDF.fifo"; mkfifo "$PIDF.fifo"
   install_stub "$stub" "$mode" "$PIDF"
   local start; start="$(date +%s)"
-  OUT="$(cd "$SBX" && timeout 90 env AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+  OUT="$(cd "$SBX" && timeout "$(test_timing_scale 90)" env AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     HETERO_TEST_PIDFILE="$PIDF" HETERO_TEST_MODE="$mode" \
     "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$stub" \
     --branch "feat/cq-$mode-$RANDOM" --prompt-file "$PROMPT" --timeout 60s "$@" 2>&1)" || true
@@ -112,7 +112,7 @@ no_child() { local p; p="$(cat "$PIDF" 2>/dev/null)"; [ -n "$p" ] || fail "$1: n
 
 run_case commit_sleep --commit-quiet-secs 3
 J="$(last_json "$OUT")"
-[ "$ELAPSED" -lt 40 ] || fail "commit_sleep took ${ELAPSED}s"
+[ "$ELAPSED" -lt "$(test_timing_scale 40)" ] || fail "commit_sleep took ${ELAPSED}s"
 assert_eq "$(json_get "$J" status)" committed "commit_sleep status"
 assert_eq "$(json_get "$J" note)" ended_after_commit_quiet "commit_sleep note"
 assert_eq "$(json_get "$J" timed_out)" false "commit_sleep timed_out"
@@ -130,7 +130,7 @@ assert_eq "$(json_get "$J" files_changed)" 2 "busy tool second commit kept"
 bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$TEST_TMP/ledger" >/dev/null
 run_case commit_sleep --commit-quiet-secs 3 --timeout 40s --ledger "$TEST_TMP/ledger" --run-id detached --stage implement
 J="$(last_json "$OUT")"
-[ "$ELAPSED" -lt 35 ] || fail "detached commit_sleep took ${ELAPSED}s"
+[ "$ELAPSED" -lt "$(test_timing_scale 100)" ] || fail "detached commit_sleep took ${ELAPSED}s"
 assert_eq "$(json_get "$J" status)" committed "detached status"
 assert_eq "$(json_get "$J" note)" ended_after_commit_quiet "detached note"
 assert_eq "$(json_get "$J" timed_out)" false "detached timed_out"

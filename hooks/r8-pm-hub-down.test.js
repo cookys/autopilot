@@ -19,7 +19,7 @@ function sandbox() {
   for (const n of ['fleet', 'inbox-cli']) {
     fs.writeFileSync(path.join(bin, n), `#!/bin/bash\necho "${n} $*" >> ${JSON.stringify(calls)}\nexec sleep 30\n`, { mode: 0o755 });
   }
-  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: root, AUTOPILOT_LIVE_DIR: path.join(root, 'live'), XDG_RUNTIME_DIR: path.join(root, 'run'), FLEET_BIN: path.join(bin, 'fleet'), FLEET_ADDRESS: 'cookys/aimax395/pm--claude', AUTOPILOT_GUARD_STATS: 'off' };
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: root, AUTOPILOT_LIVE_DIR: path.join(root, 'live'), XDG_RUNTIME_DIR: path.join(root, 'run'), FLEET_BIN: path.join(bin, 'fleet'), FLEET_ADDRESS: 'user/host-e/pm--claude', AUTOPILOT_GUARD_STATS: 'off' };
   fs.mkdirSync(env.AUTOPILOT_LIVE_DIR, { recursive: true });
   return { root, env, calls };
 }

@@ -1,7 +1,7 @@
 {
   "schema": "plan-cap-pm-ruling/1",
   "pm_message_id": "01M95WQAKT6PB0B1RY6J91MWKD",
-  "pm_address": "cookys/cookys-ctl/pm--claude",
+  "pm_address": "user/host-d/pm--claude",
   "ruling": "A: freeze the plan at f3cbae6aac and continue implementation; the 6 recheck not_fixed items were under-precise spec text, now supplied, no new triggerable blocker",
   "frozen_plan_commit": "f3cbae6aac",
   "frozen_plan_sha256": "5ff261a295f1e7c3345ebee9b13c305af1bdf6ddec31140e2f1149f8880b0542",

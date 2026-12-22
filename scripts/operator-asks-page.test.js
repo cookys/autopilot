@@ -217,7 +217,7 @@ test('gap 2: PM-requested tasks with origin=operator or operator ask/quote in ti
     T('01M9D0K55J_BODY', {
       ...pmReq,
       title: 'MFlashKV 瓶頸評估',
-      body: '操作員原話：「MFlashKV 能不能解我們 KV cache 瓶頸？」\n請查完回報。',
+      body: '操作員原話：「示例問題：甲方案能不能解乙瓶頸？」\n請查完回報。',
       progress: `結論：現階段不做。因為它解容量不解速度。\n${live}`,
       stage: stageDone,
     }),
@@ -246,7 +246,7 @@ test('gap 2: PM-requested tasks with origin=operator or operator ask/quote in ti
   const bodyItem = m.items.find((i) => i.id === 'op:01M9D0K55J_BODY');
   assert.ok(bodyItem);
   assert.equal(bodyItem.category, 'direction_changed');
-  assert.match(bodyItem.detail.quote, /MFlashKV 能不能解我們 KV cache 瓶頸/);
+  assert.match(bodyItem.detail.quote, /示例問題：甲方案能不能解乙瓶頸/);
 });
 
 test('negative control: ordinary PM-dispatched tasks are NOT counted as operator asks', () => {

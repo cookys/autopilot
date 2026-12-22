@@ -1,7 +1,7 @@
 # 專案全貌框架（PM 計畫，2026-11-21）
 
-操作員原話：「我覺得你應該把維持每個專案全貌這件事情當成一項完整任務大家才不會大海撈針? 我們可以怎樣做? 我一定是想到什麼說什麼；你或專案負責人或團隊應該告訴我已經有什麼建議怎麼做，或是需要重構之類的? 怎樣架構這樣的框架?」
-操作員對方向的回覆：「方向對，先把 plan 寫好過 hetero loop review」。Ledger 81442df8。第三版：處理 r2 審查（fable 5.2、astra、grok 的共同阻擋意見，見 plans/evidence/project-full-picture/run-r2.out）。
+操作員要求（摘要）：把維持每個專案的全貌當成一項完整任務，避免每次大量翻找；操作員提出想法後，應由 PM、專案負責人或團隊主動回報建議做法或重構需求；要設計這樣的框架。
+操作員同意此方向，要求先寫好計畫並通過 hetero loop review。Ledger 81442df8。第三版：處理 r2 審查（fable 5.2、astra、grok 的共同阻擋意見，見 plans/evidence/project-full-picture/run-r2.out）。
 
 ## 1. 要解決的問題
 

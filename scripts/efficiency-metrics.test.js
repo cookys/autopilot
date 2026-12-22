@@ -226,12 +226,12 @@ test('metrics: no hostname, address or account name ever lands in the table', ()
   try {
     // Readers that would leak if the script echoed raw source output into the table.
     const readers = fakeReaders({
-      ctl_courier_restarts_per_day: () => ({ unknown: true, missing: 'courier log has host cookys-ctl and account seats-twgame in it' }),
+      ctl_courier_restarts_per_day: () => ({ unknown: true, missing: 'courier log has host host-d and account seats-user in it' }),
     });
     const res = runInProcess(file, ['--week-of', '2026-12-07'], readers);
     assert.equal(res.code, 0, res.output);
     const table = readTable(file).join('\n');
-    assert.doesNotMatch(table, /cookys-ctl|seats-twgame|\/run\/user|@/);
+    assert.doesNotMatch(table, /host-d|seats-user|\/run\/user|@/);
     // The missing reason on stderr may name the source, but the table may not.
     assert.match(res.output, /missing ctl_courier_restarts_per_day/);
   } finally {

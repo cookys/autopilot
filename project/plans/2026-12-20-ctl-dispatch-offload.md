@@ -16,7 +16,7 @@
 
 ### ctl 如何被辨識（有無既有 host 角色設定）
 
-席位位址 `ns/courier/member` 由 env `FLEET_ADDRESS` / `AUTOPILOT_FLEET_ADDRESS` 派生（`scripts/lib/seat-addr.js` `ownAddr()`）；ctl 席位的 courier 段是 `cookys-ctl`（例：`cookys/cookys-ctl/pm--claude`，`gate-count-host.sh:8`）。**repo 內沒有既有的 host 角色設定**。最接近的慣例是 `dispatch.engine_exclude`（config-keys.json:4003）：「a host without the engine excludes it here in its own operator config, never in the repo (no hostname is compared)」——主機在自己的 operator config 自我宣告，程式碼從不比較主機名。`FLEET_TRAIN_BUILD_HOST` 在 **repo 內零使用**（全檔型 grep 零命中）：它是 operator 環境變數，尚未被 repo 接線；本計畫把它接進來。
+席位位址 `ns/courier/member` 由 env `FLEET_ADDRESS` / `AUTOPILOT_FLEET_ADDRESS` 派生（`scripts/lib/seat-addr.js` `ownAddr()`）；ctl 席位的 courier 段是 `host-d-ctl`（例：`user/host-d-ctl/pm--claude`，`gate-count-host.sh:8`）。**repo 內沒有既有的 host 角色設定**。最接近的慣例是 `dispatch.engine_exclude`（config-keys.json:4003）：「a host without the engine excludes it here in its own operator config, never in the repo (no hostname is compared)」——主機在自己的 operator config 自我宣告，程式碼從不比較主機名。`FLEET_TRAIN_BUILD_HOST` 在 **repo 內零使用**（全檔型 grep 零命中）：它是 operator 環境變數，尚未被 repo 接線；本計畫把它接進來。
 
 ### 既有可複用原語
 

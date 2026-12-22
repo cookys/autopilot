@@ -49,7 +49,7 @@
 // external:/person:/card:/resource:, a missing or ended target) stays startable. A failed tasks
 // read fail-opens this Stop with one advisory line. Stop also allows, with one advisory line,
 // when the seat is `stale: true`, when `capped === 'budget'`, when every startable_tasks row is
-// budget_capped, or when this seat's courier is cookys-ctl and every remaining row is build/test.
+// budget_capped, or when this seat's courier is the control-host courier and every remaining row is build/test.
 // Without a `startable_tasks` array, legacyStartable keeps the integer / tasks --all filter
 // and writes one advisory line. A fleet error, an 8s timeout, or a parse failure allows the Stop
 // and writes one advisory line.

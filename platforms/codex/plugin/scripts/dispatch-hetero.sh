@@ -9605,7 +9605,7 @@ _verify_slot_release() {
 
 # dispatch_host_is_ctl — this process is the control host when the seat address
 # courier segment is `ctl` or ends in `-ctl` (plan 2026-12-20-ctl-dispatch-offload.md
-# §0: ctl seats use courier cookys-ctl). No OS hostname is compared. Tests fake the
+# §0: ctl seats use the control-host courier). No OS hostname is compared. Tests fake the
 # determination by setting FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS.
 dispatch_host_is_ctl() {
   local addr="" courier=""

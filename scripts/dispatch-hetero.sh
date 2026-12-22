@@ -4934,16 +4934,18 @@ opencode_seal_proxy_err_last() {
   EXAM_KEY_PROXY_REDACT="$key" node -e 'const fs=require("fs");const lines=fs.readFileSync(process.argv[1],"utf8").split(/\r?\n/).map((l)=>l.trim()).filter(Boolean);let line=lines.length?lines[lines.length-1]:"";const k=process.env.EXAM_KEY_PROXY_REDACT||"";if(k)line=line.split(k).join("[redacted]");line=line.replace(/[\x00-\x1f\x7f]+/g," ").trim();process.stdout.write(line)' "$perr" 2>/dev/null || true
 }
 opencode_seal_add_bind() {
-  local src="$1" dest="$2" i
+  local src="$1" dest="$2" i remount_i=""
   [ -f "$src" ] || return 1
   opencode_seal_mount_ok "$src" || return 1
-  for i in "${!SANDBOX_ARGV[@]}"; do
-    if [ "${SANDBOX_ARGV[$i]}" = "--clearenv" ]; then
-      SANDBOX_ARGV=( "${SANDBOX_ARGV[@]:0:$i}" --ro-bind "$src" "$dest" "${SANDBOX_ARGV[@]:$i}" )
-      return 0
+  for ((i = 0; i < ${#SANDBOX_ARGV[@]} - 1; i++)); do
+    if [ "${SANDBOX_ARGV[$i]}" = "--remount-ro" ] && [ "${SANDBOX_ARGV[$((i + 1))]}" = "/" ]; then
+      remount_i="$i"
+      break
     fi
   done
-  return 1
+  [ -n "$remount_i" ] || return 1
+  SANDBOX_ARGV=( "${SANDBOX_ARGV[@]:0:$remount_i}" --ro-bind "$src" "$dest" "${SANDBOX_ARGV[@]:$remount_i}" )
+  return 0
 }
 # opencode_seal_state_under <state-dir> <bind-source>: true when the proxy state dir is the
 # bind source or sits inside it. Such a state dir would be visible (or writable) to the

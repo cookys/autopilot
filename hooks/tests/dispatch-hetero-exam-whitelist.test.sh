@@ -82,6 +82,8 @@ run_probe() {
       if touch /EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "ROOT_WRITABLE=1"; _sys_writable=1; else echo "ROOT_WRITABLE=0"; fi
       if touch /usr/EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "USR_WRITABLE=1"; _sys_writable=1; else echo "USR_WRITABLE=0"; fi
       if touch /usr/share/EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "USR_SHARE_WRITABLE=1"; _sys_writable=1; else echo "USR_SHARE_WRITABLE=0"; fi
+      if touch "$HOME/EXAM_HOME_WRITE_TEST" 2>/dev/null; then echo "HOME_WRITABLE=1"; else echo "HOME_WRITABLE=0"; fi
+      if touch /tmp/EXAM_TMP_WRITE_TEST 2>/dev/null; then echo "TMP_WRITABLE=1"; else echo "TMP_WRITABLE=0"; fi
       echo "SYS_WRITABLE=$_sys_writable"
     fi
   } > "$report" 2>/dev/null
@@ -227,6 +229,8 @@ assert_contains "$INSIDE" 'SYS_WRITABLE=0' "system dirs are read-only"
 assert_contains "$INSIDE" 'ROOT_WRITABLE=0' "sandbox root / is read-only"
 assert_contains "$INSIDE" 'USR_WRITABLE=0' "/usr is read-only"
 assert_contains "$INSIDE" 'USR_SHARE_WRITABLE=0' "/usr/share is read-only"
+assert_contains "$INSIDE" 'TMP_WRITABLE=1' "/tmp is writable inside the sealed cc-shim sandbox"
+assert_contains "$INSIDE" 'HOME_WRITABLE=1' "the exam home is writable inside the sealed cc-shim sandbox"
 if [ -e "$WT/usrlocal-login-link" ] || [ -L "$WT/usrlocal-login-link" ]; then
   fail "probe left usrlocal-login-link behind in the workdir"
 else

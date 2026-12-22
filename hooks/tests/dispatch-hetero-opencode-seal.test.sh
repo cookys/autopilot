@@ -150,6 +150,8 @@ try {
 } catch {}
 console.log('LEAK=' + leak);
 NODE
+  if touch "\$HOME/EXAM_HOME_WRITE_TEST" 2>/dev/null; then echo "HOME_WRITABLE=1"; else echo "HOME_WRITABLE=0"; fi
+  if touch /tmp/EXAM_TMP_WRITE_TEST 2>/dev/null; then echo "TMP_WRITABLE=1"; else echo "TMP_WRITABLE=0"; fi
   if bash -c 'echo >/dev/tcp/127.0.0.1/$HOST_PORT' 2>/dev/null; then echo PORT=open; else echo PORT=closed; fi
 } > "\$report" 2>/dev/null || true
 node - "\$report" <<'NODE'
@@ -368,6 +370,8 @@ assert_contains "$(cat "$REPORT")" 'GIT_STATUS_OK=1' "sandbox git status works"
 assert_contains "$(cat "$REPORT")" 'GIT_DIFF_OK=1' "sandbox git diff works"
 assert_contains "$(cat "$REPORT")" 'GIT_LOG_N=1' "sandbox git log shows only the HEAD commit"
 assert_contains "$(cat "$REPORT")" 'LEAK=0' "stub cannot read the sentinel"
+assert_contains "$(cat "$REPORT")" 'TMP_WRITABLE=1' "/tmp is writable inside the sealed opencode sandbox"
+assert_contains "$(cat "$REPORT")" 'HOME_WRITABLE=1' "the exam home is writable inside the sealed opencode sandbox"
 assert_contains "$(cat "$REPORT")" 'PORT=closed' "stub cannot reach the host port"
 assert_not_contains "$(cat "$REPORT")" "$SENTINEL" "report does not contain the sentinel"
 assert_contains "$(cat "$REPORT")" 'GOOD=200' "bridge request succeeded"

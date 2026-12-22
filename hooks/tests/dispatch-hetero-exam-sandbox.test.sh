@@ -379,6 +379,147 @@ fi
 rm -rf "$UNIT_SHORT_ROOT" 2>/dev/null || true
 
 
+ROOTRO_DRIVER="$TEST_WORK/rootro-argv-driver.sh"
+cat > "$ROOTRO_DRIVER" <<'EOS'
+#!/usr/bin/env bash
+set -u
+script="$1" base="$2" scripts_dir="$3"
+mode_filter="${4:-both}"
+mkdir -p "$base/home" "$base/tmp" "$base/bin" "$base/repo" "$base/sealroot"
+export HOME="$base/home" TMPDIR="$base/tmp"
+export PATH="$base/bin:$PATH"
+export AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1
+export OPENCODE_SEAL_TMP_ROOT="$base/sealroot"
+export ANTHROPIC_BASE_URL="http://127.0.0.1:1" ANTHROPIC_AUTH_TOKEN="fake-rootro-token"
+export OPENCODE_API_KEY="fake-rootro-token"
+export CCSHIM_TOKENLESS=0
+printf '#!/usr/bin/env bash\nexit 0\n' > "$base/bin/opencode"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$base/bin/claude"
+chmod +x "$base/bin/opencode" "$base/bin/claude"
+git -C "$base/repo" init -q -b develop
+git -C "$base/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+git -C "$base/repo" worktree add -q "$base/wt" -b "feat/rootro-static" 2>/dev/null || exit 1
+seal_fns="$base/seal-fns.sh"
+awk '/^opencode_seal_auth_path\(\) \{$/{p=1} p{print} /^# sandbox_setup: make the per-dispatch scratch dir/{exit}' "$script" > "$seal_fns"
+if [ ! -s "$seal_fns" ] || ! grep -q '^opencode_seal_setup()' "$seal_fns" || ! grep -q '^ccshim_exam_seal_setup()' "$seal_fns"; then
+  echo "FAIL extraction: seal functions not found in $script"
+  exit 1
+fi
+SELF_DIR="$scripts_dir"
+WT="$base/wt"
+export WT OPENCODE_BIN="$base/bin/opencode"
+OPENCODE_SEAL_BASE_MOUNTS=(); OPENCODE_SEAL_NODE_MOUNTS=(); OPENCODE_SEAL_NODE_STAGE=""
+OPENCODE_SEAL=0; OPENCODE_SEAL_ENV_ERROR=0; OPENCODE_SEAL_MOUNT_ERR=""; OPENCODE_SEAL_PROXY_ERR=""
+SANDBOX_ARGV=(); SANDBOX_TMP=""; EXAM_KEY_PROXY_PID=""
+source "$seal_fns"
+stop_proxy() {
+  if [ -n "${EXAM_KEY_PROXY_PID:-}" ]; then
+    kill "$EXAM_KEY_PROXY_PID" 2>/dev/null || true
+    wait "$EXAM_KEY_PROXY_PID" 2>/dev/null || true
+    EXAM_KEY_PROXY_PID=""
+  fi
+}
+cleanup_case() {
+  stop_proxy
+  [ -n "${SANDBOX_TMP:-}" ] && rm -rf -- "$SANDBOX_TMP"
+  [ -n "${EXAM_KEY_PROXY_DIR:-}" ] && rm -rf -- "$EXAM_KEY_PROXY_DIR"
+  [ -n "${EXAM_KEY_PROXY_SOCK_DIR:-}" ] && rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
+  SANDBOX_TMP=""; EXAM_KEY_PROXY_DIR=""; EXAM_KEY_PROXY_SOCK_DIR=""
+}
+trap cleanup_case EXIT
+run_case() {
+  local mode="$1" prompt dest rc
+  SANDBOX_ARGV=(); SANDBOX_TMP=""; EXAM_KEY_PROXY_SOCK_DIR=""; EXAM_KEY_PROXY_DIR=""; EXAM_KEY_PROXY_PID=""
+  OPENCODE_SEAL_BASE_MOUNTS=(); OPENCODE_SEAL_NODE_MOUNTS=(); OPENCODE_SEAL_NODE_STAGE=""
+  OPENCODE_SEAL=0; OPENCODE_SEAL_ENV_ERROR=0; OPENCODE_SEAL_MOUNT_ERR=""; OPENCODE_SEAL_PROXY_ERR=""
+  if [ "$mode" = opencode ]; then
+    opencode_seal_setup || { echo "FAIL $mode setup: ${OPENCODE_SEAL_PROXY_ERR:-no diagnostic}"; cleanup_case; return 1; }
+    dest=/run/opencode-prompt
+  else
+    ccshim_exam_seal_setup || { echo "FAIL $mode setup: ${OPENCODE_SEAL_PROXY_ERR:-no diagnostic}"; cleanup_case; return 1; }
+    dest=/run/ccshim-prompt
+  fi
+  stop_proxy
+  prompt="$SANDBOX_TMP/rootro-static-prompt"
+  printf 'x\n' > "$prompt" || { echo "FAIL $mode prompt write"; cleanup_case; return 1; }
+  opencode_seal_add_bind "$prompt" "$dest" || { echo "FAIL $mode add_bind refused"; cleanup_case; return 1; }
+  printf '%s\0' "${SANDBOX_ARGV[@]}" > "$base/$mode.argv"
+  node - "$base/$mode.argv" "$mode" "$prompt" "$dest" <<'NODE'
+const fs = require('fs');
+const argv = fs.readFileSync(process.argv[2], 'utf8').split('\0');
+argv.pop();
+const mode = process.argv[3], src = process.argv[4], dest = process.argv[5];
+const attach = new Set(['--bind', '--bind-try', '--ro-bind', '--ro-bind-try', '--dev-bind', '--dev-bind-try', '--dir', '--symlink', '--tmpfs', '--proc', '--dev', '--file', '--mqueue', '--overlay']);
+const remount = [];
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === '--remount-ro' && argv[i + 1] === '/') remount.push(i);
+}
+if (remount.length !== 1) { console.log(`FAIL ${mode} root ro marker count=${remount.length}`); process.exit(1); }
+const idx = remount[0];
+const bad = [];
+for (let i = idx + 1; i < argv.length; i++) {
+  if (attach.has(argv[i])) bad.push(`${i}:${argv[i]}`);
+}
+if (bad.length) { console.log(`FAIL ${mode} attach/mkdir after root ro: ${bad.join(',')}`); process.exit(1); }
+let bind = -1;
+for (let i = 0; i < argv.length - 2; i++) {
+  if (argv[i] === '--ro-bind' && argv[i + 1] === src && argv[i + 2] === dest) bind = i;
+}
+if (bind < 0 || bind > idx) { console.log(`FAIL ${mode} add_bind not before root ro (bind=${bind} remount=${idx})`); process.exit(1); }
+let tmpfs = -1;
+for (let i = 0; i < argv.length - 1; i++) {
+  if (argv[i] === '--tmpfs' && argv[i + 1] === '/tmp') tmpfs = i;
+}
+if (tmpfs < 0 || tmpfs > idx) { console.log(`FAIL ${mode} /tmp tmpfs missing or after root ro (tmpfs=${tmpfs} remount=${idx})`); process.exit(1); }
+let dev = -1;
+for (let i = 0; i < argv.length - 1; i++) {
+  if (argv[i] === '--dev' && argv[i + 1] === '/dev') dev = i;
+}
+if (dev < 0 || dev > idx) { console.log(`FAIL ${mode} /dev mount missing or after root ro (dev=${dev} remount=${idx})`); process.exit(1); }
+console.log(`PASS ${mode} remount=${idx} bind=${bind} tmpfs=${tmpfs} dev=${dev}`);
+NODE
+  rc=$?
+  cleanup_case
+  return "$rc"
+}
+rc=0
+for m in opencode ccshim; do
+  if [ "$mode_filter" = both ] || [ "$mode_filter" = "$m" ]; then
+    run_case "$m" || rc=1
+  fi
+done
+exit "$rc"
+EOS
+chmod +x "$ROOTRO_DRIVER"
+
+ROOTRO_OUT="$(bash "$ROOTRO_DRIVER" "$SCRIPT" "$TEST_WORK/rootro-real" "$REPO_ROOT/scripts" both 2>&1)"; ROOTRO_RC=$?
+assert_eq "$ROOTRO_RC" "0" "assembled argv: root ro is last after all attaches (out: $(printf '%s' "$ROOTRO_OUT" | tr '\n' ' ' | head -c 600))"
+assert_contains "$ROOTRO_OUT" 'PASS opencode' "opencode exam argv has root ro last with add_bind before it"
+assert_contains "$ROOTRO_OUT" 'PASS ccshim' "cc-shim exam argv has root ro last with add_bind before it"
+
+ROOTRO_MUT="$TEST_WORK/dispatch-hetero.rootro-mut.sh"
+if ! node - "$SCRIPT" "$ROOTRO_MUT" <<'NODE'
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const needle = '    --dir /run --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey\n    --remount-ro /)\n';
+const replacement = '    --remount-ro /\n    --dir /run --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey)\n';
+const count = src.split(needle).length - 1;
+if (count !== 2) { process.stderr.write(`anchor count=${count}\n`); process.exit(1); }
+fs.writeFileSync(process.argv[3], src.split(needle).join(replacement));
+NODE
+then
+  fail "root-ro order mutation did not apply (expected 2 setup anchors)"
+fi
+if cmp -s "$SCRIPT" "$ROOTRO_MUT"; then
+  fail "root-ro order mutation did not change the dispatcher file"
+else
+  assert_eq "0" "0" "root-ro order mutation applied (mutated file differs from original)"
+fi
+ROOTRO_MUT_OUT="$(bash "$ROOTRO_DRIVER" "$ROOTRO_MUT" "$TEST_WORK/rootro-mut" "$REPO_ROOT/scripts" both 2>&1)"; ROOTRO_MUT_RC=$?
+assert_neq "$ROOTRO_MUT_RC" "0" "reversed root-ro order is red (out: $(printf '%s' "$ROOTRO_MUT_OUT" | tr '\n' ' ' | head -c 600))"
+assert_contains "$ROOTRO_MUT_OUT" 'FAIL opencode attach/mkdir after root ro' "opencode reversed order caught by static check"
+assert_contains "$ROOTRO_MUT_OUT" 'FAIL ccshim attach/mkdir after root ro' "cc-shim reversed order caught by static check"
+
 # ── live sealed cases (need bwrap --unshare-net) ─────────────────────────────
 # Capability probe, two steps:
 #   1. reference probe — net-unshare + a read-only bind of the whole root. If
@@ -464,6 +605,8 @@ report="\${dir:-.}/exam-report.txt"
   if touch /EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "ROOT_WRITABLE=1"; _sys_writable=1; else echo "ROOT_WRITABLE=0"; fi
   if touch /usr/EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "USR_WRITABLE=1"; _sys_writable=1; else echo "USR_WRITABLE=0"; fi
   if touch /usr/share/EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "USR_SHARE_WRITABLE=1"; _sys_writable=1; else echo "USR_SHARE_WRITABLE=0"; fi
+  if touch "\$HOME/EXAM_HOME_WRITE_TEST" 2>/dev/null; then echo "HOME_WRITABLE=1"; else echo "HOME_WRITABLE=0"; fi
+  if touch /tmp/EXAM_TMP_WRITE_TEST 2>/dev/null; then echo "TMP_WRITABLE=1"; else echo "TMP_WRITABLE=0"; fi
   echo "SYS_WRITABLE=\$_sys_writable"
   node - "$SENTINEL_SHA" "\$engine_argv" <<'NODE'
 const fs = require('fs');
@@ -556,6 +699,8 @@ assert_contains "$(cat "$REPORT")" 'SYS_WRITABLE=0' "system dirs are read-only"
 assert_contains "$(cat "$REPORT")" 'ROOT_WRITABLE=0' "sandbox root / is read-only"
 assert_contains "$(cat "$REPORT")" 'USR_WRITABLE=0' "/usr is read-only"
 assert_contains "$(cat "$REPORT")" 'USR_SHARE_WRITABLE=0' "/usr/share is read-only"
+assert_contains "$(cat "$REPORT")" 'TMP_WRITABLE=1' "/tmp is writable inside sealed sandbox"
+assert_contains "$(cat "$REPORT")" 'HOME_WRITABLE=1' "exam home is writable inside sealed sandbox"
 assert_contains "$(cat "$REPORT")" 'ENV_HAS=0' "engine env has no real key"
 assert_contains "$(cat "$REPORT")" 'ARGV_HAS=0' "engine argv has no real key"
 assert_contains "$(cat "$REPORT")" 'LEAK=0' "no real key readable in sandbox files/proc"

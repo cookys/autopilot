@@ -641,23 +641,26 @@ test('an unsafe place gets no directory at all (ancestors are checked before mkd
 });
 
 test('an over-long AUTOPILOT_ASJ_DIR falls back to /tmp for per-entry TMPDIRs (40-char limit); negative control: without the fallback it stays long', () => {
-  const longParent = fs.mkdtempSync(path.join(os.tmpdir(), 'long-asj-parent-'));
-  const files = { 'hooks/tests/len.test.sh': suite('echo "${#TMPDIR} $TMPDIR" > "$PWD/len.log"') };
-  const env = { AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv(), AUTOPILOT_ASJ_DIR: longParent };
-  let r = makeRepo(files);
+  const longParent = fs.mkdtempSync(path.join(os.tmpdir(), 'very-long-autopilot-asj-parent-prefix-that-exceeds-forty-chars-'));
   try {
-    const p = run(r.dir, ['--jobs', '2'], env);
-    assert.strictEqual(p.status, 0, p.stdout + p.stderr);
-    const [n, d] = fs.readFileSync(path.join(r.dir, 'len.log'), 'utf8').trim().split(' ');
-    assert.ok(Number(n) <= 20 && d.startsWith('/tmp/asj.'), `${n} ${d}`);
-    assert.match(p.stderr, /is too long for asj\.XXXXXX \(limit 40 characters\); per-entry TMPDIRs go under \/tmp/);
-  } finally { r.cleanup(); }
-  r = makeRepo(files);
-  try {
-    run(r.dir, ['--jobs', '2'], env, mutantRunner(r, [["const asjPathFits = (parent) => parent.length + '/asj.XXXXXX'.length <= 40;", "const asjPathFits = () => true;"]]));
-    const [n] = fs.readFileSync(path.join(r.dir, 'len.log'), 'utf8').trim().split(' ');
-    assert.ok(Number(n) > 40, `negative control: long (${n})`);
-  } finally { r.cleanup(); fs.rmSync(longParent, { recursive: true, force: true }); }
+    assert.ok(longParent.length + '/asj.XXXXXX'.length > 40, `longParent must exceed the 40-char limit even when os.tmpdir() is /tmp (${longParent})`);
+    const files = { 'hooks/tests/len.test.sh': suite('echo "${#TMPDIR} $TMPDIR" > "$PWD/len.log"') };
+    const env = { AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv(), AUTOPILOT_ASJ_DIR: longParent };
+    let r = makeRepo(files);
+    try {
+      const p = run(r.dir, ['--jobs', '2'], env);
+      assert.strictEqual(p.status, 0, p.stdout + p.stderr);
+      const [n, d] = fs.readFileSync(path.join(r.dir, 'len.log'), 'utf8').trim().split(' ');
+      assert.ok(Number(n) <= 20 && d.startsWith('/tmp/asj.'), `${n} ${d}`);
+      assert.match(p.stderr, /is too long for asj\.XXXXXX \(limit 40 characters\); per-entry TMPDIRs go under \/tmp/);
+    } finally { r.cleanup(); }
+    r = makeRepo(files);
+    try {
+      run(r.dir, ['--jobs', '2'], env, mutantRunner(r, [["const asjPathFits = (parent) => parent.length + '/asj.XXXXXX'.length <= 40;", "const asjPathFits = () => true;"]]));
+      const [n] = fs.readFileSync(path.join(r.dir, 'len.log'), 'utf8').trim().split(' ');
+      assert.ok(Number(n) > 40, `negative control: long (${n})`);
+    } finally { r.cleanup(); }
+  } finally { fs.rmSync(longParent, { recursive: true, force: true }); }
 });
 
 test('the per-entry TMPDIR length does not grow with the entry count: a unix socket 89 characters below it (what engine-qualify-a builds) binds at any position; negative control: a counter in the path (position >= 1000) overflows sun_path', (t) => {

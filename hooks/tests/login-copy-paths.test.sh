@@ -350,12 +350,39 @@ set -e
 assert_eq "$PGID_POS_RC" "0" "pgid: fake engine exiting immediately returns 0 ten times, caller alive"
 
 # Negative control: a broken copy with the caller-group guard disabled, plus a
-# setsid that delays 0.3 s before execing the real one, must kill its runner
+# setsid that delays before execing the real one, must kill its runner
 # (143). The same slow setsid against the fixed library must return 0.
+# The delay is a SYNC, not a clock: the shim waits until the poll loop has
+# recorded at least one caller-group reading (see the PGID_SLOW_DELAY gate
+# below), so the first ps sample is guaranteed to see the worker still in the
+# caller's group on any host — a fixed 0.3 s could expire before the first
+# poll on a busy host and the poll loop would fall back to worker_pid instead.
+# If the gate never trips (library change), the shim still execs after a
+# generous 5 s ceiling so the test fails on the assertion, not by hanging.
 SLOW_BIN="$TEST_TMP/slow-bin"
 mkdir -p "$SLOW_BIN"
-printf '#!/bin/sh\nsleep 0.3\nexec %s "$@"\n' "$(command -v setsid)" > "$SLOW_BIN/setsid"
+printf '#!/bin/sh\ndelay_file="${PGID_SLOW_DELAY:-}"\ni=0\nwhile [ -n "$delay_file" ] && [ ! -e "$delay_file" ] && [ "$i" -lt 250 ]; do sleep 0.02; i=$((i + 1)); done\nexec %s "$@"\n' "$(command -v setsid)" > "$SLOW_BIN/setsid"
 chmod +x "$SLOW_BIN/setsid"
+# Poll-loop gate: the poll loop drops a marker file the first time it sees
+# the worker still in the caller's group (the `pgid=""` reset). The slow
+# setsid shim waits for that marker instead of sleeping a fixed duration, so
+# the first ps sample always observes the worker in the caller's group —
+# the condition under which the guard matters. The marker is dropped only
+# inside the poll loop, so a worker that exits before any poll never trips
+# it and the shim still execs after its 5 s ceiling (test fails on the
+# assertion, not by hanging). Both the mutant and the fixed-library run use
+# the gated copy, so the fixed library's own guard is what keeps it alive.
+# The sed anchor is the poll line itself (unique in the file), not the
+# `pgid=""` reset, so the marker fires exactly once per poll.
+PGID_DELAY_DIR="$TEST_TMP/pgid-delay"
+mkdir -p "$PGID_DELAY_DIR"
+cp "$REPO_ROOT/scripts/lib/codex-no-fast.sh" "$PGID_DELAY_DIR/"
+[ -f "$REPO_ROOT/scripts/lib/idle-watch.js" ] && cp "$REPO_ROOT/scripts/lib/idle-watch.js" "$PGID_DELAY_DIR/" || true
+cp "$REPO_ROOT/scripts/lib/dispatch-author-codex-transport.sh" "$PGID_DELAY_DIR/dispatch-author-codex-transport.sh"
+sed_mutate "$PGID_DELAY_DIR/dispatch-author-codex-transport.sh" \
+  's|        if \[ -n "\$caller_pgid" \] && \[ "\$pgid" = "\$caller_pgid" \]; then|        [ -n "${PGID_SLOW_DELAY:-}" ] \&\& : > "$PGID_SLOW_DELAY" \|\| true\n        if [ -n "$caller_pgid" ] \&\& [ "$pgid" = "$caller_pgid" ]; then|'
+grep -q 'PGID_SLOW_DELAY' "$PGID_DELAY_DIR/dispatch-author-codex-transport.sh" \
+  || fail "pgid: gated copy lacks the first-poll marker"
 PGID_MUT_DIR="$TEST_TMP/pgid-mutant"
 mkdir -p "$PGID_MUT_DIR"
 cp "$REPO_ROOT/scripts/lib/codex-no-fast.sh" "$PGID_MUT_DIR/"
@@ -363,15 +390,31 @@ cp "$REPO_ROOT/scripts/lib/codex-no-fast.sh" "$PGID_MUT_DIR/"
 sed_mutant "$REPO_ROOT/scripts/lib/dispatch-author-codex-transport.sh" \
   "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" \
   's/if \[ -n "\$caller_pgid" \] && \[ "\$pgid" = "\$caller_pgid" \]; then/if false; then/'
+# The gated mutant copy carries the same gate but with the guard disabled:
+# its poll loop still drops the marker on a caller-group reading (the gate
+# is inserted before the guard), so the shim releases only after the mutant
+# has adopted the caller's pgid — the exact state that must kill it.
+# Anchor on the indented guard line (unique in the file).
+sed_mutate "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" \
+  's|        if false; then|        [ -n "${PGID_SLOW_DELAY:-}" ] \&\& : > "$PGID_SLOW_DELAY" \|\| true\n        if false; then|'
+grep -q 'PGID_SLOW_DELAY' "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" \
+  || fail "pgid: gated mutant copy lacks the first-poll marker"
 grep -q 'if false; then' "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" \
   || fail "pgid: broken copy does not carry the disabled guard"
-grep -q '\[ "\$pgid" = "\$caller_pgid" \]' "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" \
+# The guard's exact comparison is gone (the gate's own
+# `[ "$pgid" = "${caller_pgid:-}" ]` marker is a different, gated line).
+grep -q 'if \[ -n "\$caller_pgid" \] && \[ "\$pgid" = "\$caller_pgid" \]; then' \
+  "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" \
   && fail "pgid: broken copy still carries the caller-group guard"
 
+# Each run gets a fresh gate file; the shim waits for it (or its ceiling).
+export PGID_SLOW_DELAY="$TEST_TMP/pgid-gate"
+rm -f "$PGID_SLOW_DELAY"
 set +e
 PATH="$SLOW_BIN:$PATH" setsid bash "$PGID_RUNNER" "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" 1 > "$TEST_TMP/pgid.mut.log" 2>&1
 PGID_MUT_RC=$?
-PATH="$SLOW_BIN:$PATH" setsid bash "$PGID_RUNNER" "$REPO_ROOT/scripts/lib/dispatch-author-codex-transport.sh" 1 > "$TEST_TMP/pgid.slow.log" 2>&1
+rm -f "$PGID_SLOW_DELAY"
+PATH="$SLOW_BIN:$PATH" setsid bash "$PGID_RUNNER" "$PGID_DELAY_DIR/dispatch-author-codex-transport.sh" 1 > "$TEST_TMP/pgid.slow.log" 2>&1
 PGID_SLOW_RC=$?
 set -e
 assert_eq "$PGID_MUT_RC" "143" "pgid: broken copy with slow setsid kills its runner (143)"

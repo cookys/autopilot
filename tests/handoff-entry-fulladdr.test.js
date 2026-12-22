@@ -139,4 +139,93 @@ for (const base of [ROOT, path.join(ROOT, 'platforms/codex/plugin')]) {
       assert.match(fs.readFileSync(path.join(dir, 'args.log'), 'utf8'), /--seat nsX\/cZ\/pm--claude /);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
+
+  test(`[${label}] worker profile: unresolved short seat on a non-empty full-address list is unavailable, not ok 0; handoff still writes with a warning`, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-wu-'));
+    try {
+      const tasks = [
+        { task_id: T1, state: 'running', title: 'mine', assignee_addr: ME },
+        { task_id: T2, state: 'running', title: 'other host', assignee_addr: 'ns2/cA/w1' },
+      ];
+      const fleet = fakeFleet(dir, `printf '%s' '${JSON.stringify(tasks)}'`);
+      const env = { ...process.env, FLEET_BIN: fleet };
+      delete env.FLEET_ADDRESS; delete env.AUTOPILOT_FLEET_ADDRESS;
+      const w = require(path.join(base, 'scripts/lib/handoff-profiles/worker.js'));
+      const r = w.collect({ seat: 'w1', timeoutMs: 5000, cwd: dir, env, sessionId: 's' });
+      assert.equal(r.sources.tasks.status, 'unavailable');
+      assert.match(r.sources.tasks.reason, /^seat address unresolved: set FLEET_ADDRESS or pass --seat ns\/courier\/member$/);
+      assert.equal(r.sources.tasks.total, undefined);
+      assert.deepEqual(r.open_ids, []);
+      const note = { next_steps: [{ kind: 'act', text: 'do T1', ref: T1 }] };
+      const res = spawnSync(process.execPath, [path.join(base, 'scripts/handoff-note.js'), '--seat', 'w1', '--role', 'worker', '--trigger', 'manual', '--cwd', dir], {
+        encoding: 'utf8', input: JSON.stringify(note),
+        env: { ...env, AUTOPILOT_HANDOFF_ROOT: path.join(dir, 'root') },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      const out = JSON.parse(res.stdout);
+      assert.ok(Array.isArray(out.warnings) && out.warnings.length > 0, JSON.stringify(out));
+      assert.match(out.warnings[0].reason, /source unavailable/);
+      const file = fs.readFileSync(path.join(dir, 'root', 'w1', out.file), 'utf8');
+      assert.match(file, /### tasks \(status: unavailable, observed_at: /);
+      assert.match(file, /seat address unresolved: set FLEET_ADDRESS or pass --seat ns\/courier\/member/);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test(`[${label}] worker profile: FLEET_ADDRESS resolves a short seat, and another host's same member is not mine`, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-wenv-'));
+    try {
+      const tasks = [
+        { task_id: T1, state: 'running', title: 'mine', assignee_addr: ME },
+        { task_id: T2, state: 'running', title: 'other host', assignee_addr: 'ns2/cA/w1' },
+        { task_id: T3, state: 'running', title: 'other courier', assignee_addr: 'ns1/cB/w1' },
+      ];
+      const fleet = fakeFleet(dir, `printf '%s' '${JSON.stringify(tasks)}'`);
+      const w = require(path.join(base, 'scripts/lib/handoff-profiles/worker.js'));
+      const r = w.collect({ seat: 'w1', timeoutMs: 5000, cwd: dir, env: { ...process.env, FLEET_BIN: fleet, FLEET_ADDRESS: ME }, sessionId: 's' });
+      assert.equal(r.sources.tasks.status, 'ok');
+      assert.deepEqual(r.open_ids, [T1]);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test(`[${label}] --seat full address matches tasks and writes to the same directory as the short seat name`, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-wfull-'));
+    try {
+      const tasks = [{ task_id: T1, state: 'running', title: 'mine', assignee_addr: ME }];
+      const fleet = fakeFleet(dir, `printf '%s' '${JSON.stringify(tasks)}'`);
+      const env = { ...process.env, FLEET_BIN: fleet };
+      delete env.FLEET_ADDRESS; delete env.AUTOPILOT_FLEET_ADDRESS;
+      const note = { next_steps: [{ kind: 'act', text: 'do T1', ref: T1 }] };
+      const res = spawnSync(process.execPath, [path.join(base, 'scripts/handoff-note.js'), '--seat', ME, '--role', 'worker', '--trigger', 'manual', '--cwd', dir], {
+        encoding: 'utf8', input: JSON.stringify(note),
+        env: { ...env, AUTOPILOT_HANDOFF_ROOT: path.join(dir, 'root') },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      const out = JSON.parse(res.stdout);
+      assert.deepEqual(fs.readdirSync(path.join(dir, 'root')), ['w1']);
+      const file = fs.readFileSync(path.join(dir, 'root', 'w1', out.file), 'utf8');
+      assert.match(file, /"status":"ok"/);
+      assert.ok(file.includes(T1));
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test(`[${label}] worker profile: 25 open tasks keep all 25 open_ids and the 25th ref is accepted`, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hp-w25-'));
+    try {
+      const ids = Array.from({ length: 25 }, (_, i) => `01M8BSC21M4SEMM5H47JRZSP${String(i).padStart(2, '0')}`);
+      const tasks = ids.map((id) => ({ task_id: id, state: 'running', title: 't', assignee_addr: ME }));
+      const fleet = fakeFleet(dir, `printf '%s' '${JSON.stringify(tasks)}'`);
+      const env = { ...process.env, FLEET_BIN: fleet, FLEET_ADDRESS: ME };
+      const w = require(path.join(base, 'scripts/lib/handoff-profiles/worker.js'));
+      const r = w.collect({ seat: ME, timeoutMs: 5000, cwd: dir, env, sessionId: 's' });
+      assert.equal(r.open_ids.length, 25);
+      assert.ok(r.open_ids.includes(ids[24]));
+      const note = { next_steps: [{ kind: 'act', text: 'do 25th', ref: ids[24] }] };
+      const res = spawnSync(process.execPath, [path.join(base, 'scripts/handoff-note.js'), '--seat', ME, '--role', 'worker', '--trigger', 'manual', '--cwd', dir], {
+        encoding: 'utf8', input: JSON.stringify(note),
+        env: { ...env, AUTOPILOT_HANDOFF_ROOT: path.join(dir, 'root') },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(JSON.parse(res.stdout).warnings, undefined);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
 }

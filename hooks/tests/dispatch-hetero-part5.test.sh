@@ -602,6 +602,18 @@ assert_eq "2" "$EXIT" "hetero --pace-role with pace_unknown exits 2 (no silent d
 assert_contains "$OUT" '"status": "precondition_failed"' "hetero --pace-role pace_unknown emits precondition_failed"
 assert_contains "$OUT" "pace_unknown" "hetero --pace-role failure message names pace_unknown"
 
+# (5) --pace-role falls back to the existing dispatch default when pace is unknown and the local-busy grok seat is usable.
+rm -f "$HETERO_GROK_ARGV"
+OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$PACE_RUNS_DIR" \
+  AUTOPILOT_PACE_FILE="$REPO_ROOT/scripts/fixtures/pace-select/all-unknown.json" \
+  AUTOPILOT_QUALIFIED_FILE="$TEST_TMP/missing-qualified.json" \
+  DISPATCH_QUIET=1 \
+  "$SCRIPT" --no-verify-tip --pace-role implementer --agy-bin "$TEST_TMP/nonexistent-agy-bin" --grok-bin "$STUB_GROK_ARGV" \
+  --run-id pace-unknown-keeps-role --branch feat/pace-unknown-keeps-role --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "hetero --pace-role with usable grok falls back to the default and exits 0 on pace_unknown"
+assert_contains "$OUT" "pace: pace_unknown; using existing dispatch default" "hetero --pace-role stays on the pace path on pace_unknown"
+assert_not_contains "$OUT" "reason no_free_slot" "hetero --pace-role does not treat pace_unknown as local-busy rerouting"
+
 # ─── Commit 2: parent Fleet-Task inheritance + fail-soft progress updates ───
 HT_TASK_ID="01M7R609WK44HJP629E6C93Q9N"
 HT_FLEET_LOG="$TEST_TMP/ht-fleet-argv.log"

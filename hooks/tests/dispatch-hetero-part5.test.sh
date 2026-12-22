@@ -581,10 +581,17 @@ fi
 exit 0
 EOF
 HT_FLEET_EXIT3="$TEST_TMP/ht-fleet-exit3"
-printf '#!/usr/bin/env bash\nexit 3\n' > "$HT_FLEET_EXIT3"
+cat > "$HT_FLEET_EXIT3" <<'EOF'
+#!/usr/bin/env bash
+# whoami (ctl detection) answers a build-host courier so detection succeeds;
+# every other fleet call (progress writes) fails with rc 3.
+if [ "${1:-}" = "whoami" ]; then
+  printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
+fi
+exit 3
+EOF
 chmod +x "$HT_FLEET_STUB" "$HT_FLEET_EXIT3"
-# Unused now that case (c) takes the no-fleet path; kept for the stub's exit-3 shape.
-: "$HT_FLEET_EXIT3"
 
 HT_ENV_LOG="$TEST_TMP/ht-child-env.txt"
 HT_GROK_STUB="$TEST_TMP/ht-grok-stub"
@@ -627,13 +634,14 @@ OUT="$(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID AU
 assert_eq "0" "$EXIT" "hetero no-task run exits 0"
 assert_not_contains "$(cat "$HT_FLEET_LOG" 2>/dev/null)" "task " "hetero no-task writes no progress line"
 
-# (c) Fail-soft: a fleet that is not there does not alter stdout JSON or exit code
-OUT="$(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK FLEET_BIN="$TEST_TMP/ht-no-such-fleet" AUTOPILOT_UPSTREAM_TASK_ID="$HT_TASK_ID" \
+# (c) Fail-soft: fleet exists but progress writes fail (rc 3) — stdout JSON and exit code unchanged.
+# The whoami answer names a build-host courier, so ctl detection succeeds and gates stay local;
+# the no-fleet case is covered by dispatch-hetero-ctl-no-local-gate, not repeated here.
+OUT="$(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK FLEET_BIN="$HT_FLEET_EXIT3" AUTOPILOT_UPSTREAM_TASK_ID="$HT_TASK_ID" \
   AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 \
   "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$HT_GROK_STUB" \
   --run-id ht-prog-failsoft --branch feat/ht-prog-failsoft --prompt-file "$PROMPT" 2>"$TEST_TMP/ht-prog-fs.err")"; EXIT=$?
-assert_eq "0" "$EXIT" "hetero fail-soft preserves exit 0 when the fleet binary is absent"
-assert_contains "$OUT" '"run_id": "ht-prog-failsoft"' "hetero fail-soft preserves stdout JSON"
-assert_contains "$(cat "$TEST_TMP/ht-prog-fs.err")" "warn: fleet CLI" "absent fleet binary warns about ctl detection, then runs locally"
+assert_eq "0" "$EXIT" "hetero fail-soft preserves exit 0 when fleet progress writes fail"
+assert_contains "$OUT" '"run_id": "ht-prog-failsoft"' "hetero fail-soft preserves stdout JSON when fleet progress writes fail"
 assert_real_strike_store_untouched
 finalize_test

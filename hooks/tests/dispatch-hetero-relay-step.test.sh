@@ -255,7 +255,7 @@ cat > "$DIGEST_FLEET_STUB" <<'SH'
 # exits 1: the pm-check open-state probe stays on its fail-open path, exactly like the (a)-(e)
 # open-state stub the runner exports.
 case "$1 ${2:-}" in
-  'whoami ') printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}' ;;
+  'whoami '|'whoami --json') printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}' ;;
   'lock acquire') printf 'acquired: %s holder=other ttl=86400s\n' "${3:-}" ;;
   'lock list')
     printf '{"name":"digest:%s","holder":"other-seat","state":"ACTIVE","mine":false}\n' "${DIGEST_HELD_TASK:-}"

@@ -221,6 +221,8 @@ case "$cmd" in
       hang) sleep 10 ;;
       garbage) printf 'not json\n'; exit 0 ;;
       fail) exit 1 ;;
+      json_error) printf '%s\n' '{"error":"cannot open /run/fleet.sock"}'; exit 0 ;;
+      text_error) printf '%s\n' 'error: missing /etc/fleet'; exit 0 ;;
     esac
     printf '{"address":"testns/%s/lane--claude","courier":"%s"}\n' \
       "${FAKE_FLEET_WHOAMI_COURIER:-build}" "${FAKE_FLEET_WHOAMI_COURIER:-build}"
@@ -428,7 +430,7 @@ assert_contains "$(node -e 'const j=JSON.parse(require("fs").readFileSync(proces
 assert_contains "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write("ctl_host_source="+j.ctl_host_source)' "$_manifest_build")" "ctl_host_source=fleet" "whoami build: manifest records source fleet"
 
 # --- (j) env-free, whoami unreadable: stop before the worker, local gates stay 0 ---
-for _whoami_bad in hang garbage fail; do
+for _whoami_bad in hang garbage fail json_error text_error; do
   reset_counts
   rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
   unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS

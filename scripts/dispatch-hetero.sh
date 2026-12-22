@@ -9647,39 +9647,52 @@ _courier_from_address() { # ns/courier/member[@session] -> courier, empty when m
 }
 
 _ctl_courier_from_whoami() { # whoami stdout -> courier on stdout, rc 1 when unreadable
-  local out="$1" courier=""
+  local out="$1" courier="" _node_rc=0
   if command -v node >/dev/null 2>&1; then
+    # Exit 2: the output WAS valid JSON (an object) but carried no usable courier
+    # and no complete ns/courier/member address — unreadable, never fall through
+    # to the plain-text fallback. A non-JSON answer (exit 0, no output) does.
     courier="$(printf '%s' "$out" | node -e '
 let s = "";
 process.stdin.on("data", (d) => { s += d; });
 process.stdin.on("end", () => {
   let j = null;
   try { j = JSON.parse(s); } catch { j = null; }
-  if (j && typeof j === "object") {
-    if (typeof j.courier === "string" && j.courier) { process.stdout.write(j.courier); return; }
+  if (j && typeof j === "object" && !Array.isArray(j)) {
+    const seg = /^[A-Za-z0-9._@-]+$/;
+    if (typeof j.courier === "string" && seg.test(j.courier)) { process.stdout.write(j.courier); return; }
     if (typeof j.address === "string") {
       const p = j.address.split("@")[0].split("/");
-      if (p.length === 3 && p[1]) { process.stdout.write(p[1]); return; }
+      if (p.length === 3 && p.every((v) => seg.test(v))) { process.stdout.write(p[1]); return; }
     }
+    process.exit(2);
   }
-});' 2>/dev/null)" || courier=""
+});' 2>/dev/null)"
+    _node_rc=$?
+    if [ "$_node_rc" -eq 2 ]; then return 1; fi
+    [ "$_node_rc" -eq 0 ] || courier=""
   fi
   if [ -n "$courier" ]; then printf '%s' "$courier"; return 0; fi
-  # Plain-text fallback: a `courier: <name>` line, else the first ns/courier/member token.
+  # Plain-text fallback: strict ns/courier/member only — every segment non-empty
+  # and alphanumerics plus . _ - @. An absolute path such as /run/fleet.sock is
+  # never a courier. A `courier: <name>` line must pass the same segment check.
   courier="$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*courier:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -n 1)"
-  if [ -n "$courier" ]; then printf '%s' "$courier"; return 0; fi
-  courier="$(printf '%s\n' "$out" | awk '{ for (i = 1; i <= NF; i++) { n = split($i, p, "/"); if (n == 3 && p[2] != "") { print p[2]; exit } } }')"
+  case "$courier" in
+    ''|*[!A-Za-z0-9._-@]*) courier="" ;;
+    *) printf '%s' "$courier"; return 0 ;;
+  esac
+  courier="$(printf '%s\n' "$out" | awk '{ for (i = 1; i <= NF; i++) { n = split($i, p, "/"); if (n == 3 && p[1] ~ /^[A-Za-z0-9._@-]+$/ && p[2] ~ /^[A-Za-z0-9._@-]+$/ && p[3] ~ /^[A-Za-z0-9._@-]+$/) { print p[2]; exit } } }')"
   if [ -n "$courier" ]; then printf '%s' "$courier"; return 0; fi
   return 1
 }
 
 resolve_ctl_host_detection() {
   [ "${CTL_HOST_DETECTION_DONE:-0}" -eq 1 ] && return 0
-  CTL_HOST_DETECTION_DONE=1
   local addr="" courier="" bin="" out="" rc=0
   addr="${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-}}"
   courier="$(_courier_from_address "$addr")"
   if [ -n "$courier" ]; then
+    CTL_HOST_DETECTION_DONE=1
     CTL_HOST_SOURCE="env"
     if _courier_is_ctl "$courier"; then CTL_HOST_DETECTED=1; else CTL_HOST_DETECTED=0; fi
     return 0
@@ -9688,6 +9701,7 @@ resolve_ctl_host_detection() {
   # ctl_require_gate_host_before_worker, after every definition is loaded.
   bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
   if ! command -v "$bin" >/dev/null 2>&1; then
+    CTL_HOST_DETECTION_DONE=1
     CTL_HOST_SOURCE="no_fleet"
     CTL_HOST_DETECTED=0
     printf '%s\n' "dispatch-hetero: warn: fleet CLI (${bin}) not found; cannot ask which host this is — treating this host as non-ctl and running gates locally" >&2
@@ -9695,6 +9709,7 @@ resolve_ctl_host_detection() {
   fi
   out="$(timeout 5 "$bin" whoami --json 2>/dev/null)" || rc=$?
   if [ "$rc" -eq 0 ] && courier="$(_ctl_courier_from_whoami "$out")"; then
+    CTL_HOST_DETECTION_DONE=1
     CTL_HOST_SOURCE="fleet"
     if _courier_is_ctl "$courier"; then CTL_HOST_DETECTED=1; else CTL_HOST_DETECTED=0; fi
     return 0

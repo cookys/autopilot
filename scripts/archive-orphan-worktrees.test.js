@@ -92,6 +92,52 @@ function sha(p) {
   return require('crypto').createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 }
 
+// Full listing including content digests and exact mtimes for every file and directory (the
+// root itself included), so a single write anywhere in the tree makes the comparison red.
+function treeSnapshot(dir) {
+  const out = {};
+  const rootSt = fs.lstatSync(dir);
+  out['.'] = `dir|${rootSt.mtimeMs}`;
+  const walk = (d, rel) => {
+    for (const name of fs.readdirSync(d).sort()) {
+      const abs = path.join(d, name);
+      const r = rel ? `${rel}/${name}` : name;
+      const st = fs.lstatSync(abs);
+      if (st.isSymbolicLink()) {
+        out[r] = `link|${st.size}|${st.mtimeMs}|${fs.readlinkSync(abs)}`;
+      } else if (st.isDirectory()) {
+        out[r] = `dir|${st.mtimeMs}`;
+        walk(abs, r);
+      } else {
+        out[r] = `file|${st.size}|${st.mtimeMs}|${sha(abs)}`;
+      }
+    }
+  };
+  walk(dir, '');
+  return out;
+}
+
+// Per-file kind/content/link-target shape, ignoring mtimes (used for restore comparison).
+function contentSnapshot(dir) {
+  const out = {};
+  const walk = (d, rel) => {
+    for (const name of fs.readdirSync(d).sort()) {
+      const abs = path.join(d, name);
+      const r = rel ? `${rel}/${name}` : name;
+      const st = fs.lstatSync(abs);
+      if (st.isSymbolicLink()) out[r] = `link|${fs.readlinkSync(abs)}`;
+      else if (st.isDirectory()) { out[r] = 'dir'; walk(abs, r); }
+      else out[r] = `file|${sha(abs)}`;
+    }
+  };
+  walk(dir, '');
+  return out;
+}
+
+function assertTreeUnchanged(dir, before) {
+  assert.deepEqual(treeSnapshot(dir), before, 'original tree listing/content/mtimes unchanged');
+}
+
 function manifestLines(out) {
   const f = path.join(out, 'manifest.jsonl');
   if (!fs.existsSync(f)) return [];
@@ -993,6 +1039,263 @@ test('a declared build path that returns EACCES keeps the directory', (t) => {
   } finally {
     try { fs.chmodSync(secret, 0o755); } catch { /* already gone */ }
   }
+});
+
+// --- 14. --backup-only: read-only backup with manifest and restore --------------------------------------
+
+test('--backup-only backs up and verifies without writing anything in the original tree', () => {
+  const f = fixture('backup-only', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.mkdirSync(path.join(d, 'src'));
+  fs.writeFileSync(path.join(d, 'src', 'a.txt'), 'tracked\n');
+  fs.writeFileSync(path.join(d, 'untracked.txt'), 'never committed\n');
+  fs.symlinkSync('/etc/hostname', path.join(d, 'link'));
+  fs.writeFileSync(path.join(d, '.autopilot-worktree'), 'schema=2\nbranch=feat/backup\nbase_sha=deadbeef\n');
+  age(f.root);
+  const before = treeSnapshot(d);
+  const beforeRoot = listing(f.root);
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
+  const row = res.rows[0];
+
+  assert.equal(row.result, 'backed_up', `backed up (why=${row.why})`);
+  assert.equal(row.in_use, false, 'no process cwd inside');
+  assertTreeUnchanged(d, before);
+  assert.equal(listing(f.root), beforeRoot, '--root is unchanged');
+  assert.equal(fs.existsSync(path.join(d, '.autopilot-worktree.lock')), false,
+    'no lock file was created inside the original');
+
+  const lines = manifestLines(f.out);
+  assert.equal(lines.length, 1, 'one backed_up manifest line');
+  const rec = lines[0];
+  assert.equal(rec.name, 'wt-orphan');
+  assert.equal(rec.repo, path.join(f.base, 'gone'));
+  assert.equal(rec.branch, 'feat/backup');
+  assert.equal(rec.base_sha, 'deadbeef');
+  assert.equal(rec.path, d, 'the record carries the original path');
+  assert.ok(!Number.isNaN(Date.parse(rec.mtime)), 'the record carries the original mtime');
+  assert.equal(rec.files, row.files);
+  assert.ok(rec.files >= 4, `file count includes links (got ${rec.files})`);
+  assert.equal(rec.bytes, row.bytes);
+  assert.ok(rec.bytes > 0, 'byte count is recorded');
+  assert.deepEqual(rec.excluded, [], 'no build output to exclude');
+  assert.equal(rec.archive, path.join(f.out, 'wt-orphan.tar.gz'));
+  assert.equal(rec.archive_sha256, sha(rec.archive), 'the record pins the backup digest');
+  assert.ok(rec.restore.includes('tar -xzf'), 'the record carries a restore command');
+  assert.equal(rec.result, 'backed_up');
+  assert.equal(rec.in_use, false);
+
+  const restored = tmpdir('backup-restore');
+  const r = spawnSync('tar', ['-xzf', rec.archive, '-C', restored], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `backup extract ran clean: ${r.stderr}`);
+  assert.deepEqual(contentSnapshot(restored), contentSnapshot(d),
+    'the backup restores the original file for file');
+});
+
+test('--backup-only still backs up when a process cwd is inside and records in_use true', () => {
+  const f = fixture('backup-in-use', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'busy\n');
+  age(f.root);
+  fs.mkdirSync(path.join(f.proc, '4242'));
+  fs.symlinkSync(d, path.join(f.proc, '4242', 'cwd'));
+  const before = treeSnapshot(d);
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
+  const row = res.rows[0];
+
+  assert.equal(row.result, 'backed_up', `live cwd is not a skip gate for backup (why=${row.why})`);
+  assert.equal(row.in_use, true, 'the result reports in_use true');
+  const rec = manifestLines(f.out)[0];
+  assert.equal(rec.in_use, true, 'the manifest records in_use true');
+  assert.equal(rec.result, 'backed_up');
+  assertTreeUnchanged(d, before);
+});
+
+test('--backup-only records in_use null when the process table is unknown', () => {
+  const f = fixture('backup-proc-unknown', { classes: { 'wt-orphan': 'orphan' }, benignPid: false });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x\n');
+  age(f.root);
+  fs.mkdirSync(path.join(f.proc, '4243'));
+  fs.writeFileSync(path.join(f.proc, '4243', 'cwd.err'), 'EACCES\n');
+  fs.writeFileSync(path.join(f.proc, '4243', 'status'),
+    `Name:\tsleep\nState:\tS (sleeping)\nUid:\t${process.getuid()}\t${process.getuid()}\t${process.getuid()}\t${process.getuid()}\n`
+    + `Gid:\t${process.getgid()}\t${process.getgid()}\t${process.getgid()}\t${process.getgid()}\n`);
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
+  assert.equal(res.rows[0].result, 'backed_up', 'an unknown process table still backs up');
+  assert.equal(res.rows[0].in_use, null);
+  assert.equal(manifestLines(f.out)[0].in_use, null, 'the manifest records in_use null');
+});
+
+test('--backup-only fails and leaves no backup when a file changes during packing', () => {
+  const f = fixture('backup-race', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  const a = path.join(d, 'a.txt');
+  fs.writeFileSync(a, 'original content\n');
+  age(f.root);
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], {
+    procRoot: f.proc,
+    beforeRecheck() { fs.writeFileSync(a, 'changed during pack\n'); },
+  });
+  const row = res.rows[0];
+
+  assert.equal(row.result, 'failed', 'a changed original fails the backup');
+  assert.match(row.why, /changed_during_pack/, 'the reason names the pre/post difference');
+  assert.equal(row.archive, null, 'no archive was published');
+  const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+  assert.deepEqual(archives, [], 'no staged or published tar.gz was left behind');
+  assert.equal(manifestLines(f.out).length, 0, 'no backed_up record was written');
+});
+
+test('--backup-only skips an identical rerun as already_backed_up and backs up anew after a change', () => {
+  const f = fixture('backup-rerun', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'first content\n');
+  age(f.root);
+
+  const first = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
+  assert.equal(first.rows[0].result, 'backed_up', `first backup (why=${first.rows[0].why})`);
+  const firstArchive = first.rows[0].archive;
+  const firstSha = sha(firstArchive);
+  const tarsOf = () => fs.readdirSync(f.out).filter((n) => /^wt-orphan.*\.tar\.gz$/.test(n));
+  assert.equal(tarsOf().length, 1);
+
+  const second = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
+  assert.equal(second.rows[0].result, 'already_backed_up', 'identical rerun is skipped');
+  assert.equal(tarsOf().length, 1, 'no new backup file is produced');
+  assert.equal(manifestLines(f.out).length, 1, 'skipping appends no duplicate record');
+
+  fs.writeFileSync(path.join(d, 'a.txt'), 'second content\n');
+  const third = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
+  assert.equal(third.rows[0].result, 'backed_up', `changed tree is backed up again (why=${third.rows[0].why})`);
+  assert.notEqual(third.rows[0].archive, firstArchive, 'the new backup has a fresh name');
+  assert.equal(tarsOf().length, 2, 'the old backup and the new backup both exist');
+  assert.equal(fs.existsSync(firstArchive), true, 'the old backup is still there');
+  assert.equal(sha(firstArchive), firstSha, 'the old backup is byte-identical');
+  assert.equal(manifestLines(f.out).filter((l) => l.result === 'backed_up').length, 2,
+    'a second backed_up record was appended');
+});
+
+test('--backup-only and --apply are mutually exclusive: exit 2 and nothing done', () => {
+  const f = fixture('backup-mutex', { classes: { 'wt-orphan': 'orphan' } });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x\n');
+  age(f.root);
+  const before = listing(f.root);
+
+  const r = spawnSync(process.execPath,
+    [TOOL, '--root', f.root, '--archive-dir', f.out, '--backup-only', '--apply'], { encoding: 'utf8' });
+
+  assert.equal(r.status, 2, `exit code is 2 (stderr: ${r.stderr})`);
+  assert.match(r.stderr, /mutually exclusive/, 'the refusal names the conflict');
+  assert.equal(listing(f.root), before, '--root is unchanged');
+  assert.equal(fs.existsSync(f.out), false, '--archive-dir was not created');
+});
+
+test('--backup-only keeps the --archive-dir pre-flight refusals', () => {
+  const f = fixture('backup-preflight', { classes: { 'wt-orphan': 'orphan' } });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x'.repeat(8192));
+  age(f.root);
+  const before = listing(f.root);
+
+  const prev = process.env.AUTOPILOT_ARCHIVE_ORPHAN_FREE_BYTES;
+  process.env.AUTOPILOT_ARCHIVE_ORPHAN_FREE_BYTES = '1';
+  let err;
+  try {
+    run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
+  } catch (e) { err = e; } finally {
+    if (prev === undefined) delete process.env.AUTOPILOT_ARCHIVE_ORPHAN_FREE_BYTES;
+    else process.env.AUTOPILOT_ARCHIVE_ORPHAN_FREE_BYTES = prev;
+  }
+  assert.ok(err, 'short free space refused');
+  assert.match(err.message, /refused/, 'the reason is the space figure');
+  assert.equal(listing(f.root), before, 'nothing was written');
+
+  const inside = spawnSync(process.execPath,
+    [TOOL, '--root', f.root, '--archive-dir', path.join(f.root, 'nested'), '--backup-only'], { encoding: 'utf8' });
+  assert.equal(inside.status, 2, `inside --root exits 2 (stderr: ${inside.stderr})`);
+  assert.match(inside.stderr, /must not be inside --root/, 'the refusal names containment');
+  assert.equal(listing(f.root), before, 'still nothing written');
+});
+
+// --- 15. --only filtering and validation ---------------------------------------------------------------
+
+test('--only restricts listing, --backup-only and --apply to the named directories', () => {
+  const f = fixture('only', { classes: { 'wt-a': 'orphan', 'wt-b': 'orphan' } });
+  fs.writeFileSync(path.join(f.dirs['wt-a'], 'a.txt'), 'a\n');
+  fs.writeFileSync(path.join(f.dirs['wt-b'], 'b.txt'), 'b\n');
+  age(f.root);
+
+  const listedOne = run(['--root', f.root, '--archive-dir', f.out, '--only', 'wt-a'], { procRoot: f.proc });
+  assert.deepEqual(listedOne.rows.map((r) => r.name), ['wt-a'], 'listing is filtered');
+  const listedBoth = run(['--root', f.root, '--archive-dir', f.out, '--only', 'wt-a', '--only', 'wt-b'], { procRoot: f.proc });
+  assert.deepEqual(listedBoth.rows.map((r) => r.name), ['wt-a', 'wt-b'], '--only is repeatable');
+
+  const backed = run(['--root', f.root, '--archive-dir', f.out, '--backup-only', '--only', 'wt-a'], { procRoot: f.proc });
+  assert.deepEqual(backed.rows.map((r) => r.name), ['wt-a']);
+  assert.equal(backed.rows[0].result, 'backed_up');
+  assert.equal(fs.existsSync(path.join(f.out, 'wt-a.tar.gz')), true, 'wt-a was backed up');
+  assert.equal(fs.existsSync(path.join(f.out, 'wt-b.tar.gz')), false, 'wt-b was not backed up');
+  assert.equal(fs.existsSync(f.dirs['wt-b']), true, 'wt-b still exists');
+  assert.equal(fs.existsSync(f.dirs['wt-a']), true, 'wt-a still exists');
+
+  const applied = run(['--root', f.root, '--archive-dir', f.out, '--apply', '--only', 'wt-b'], { procRoot: f.proc });
+  assert.deepEqual(applied.rows.map((r) => r.name), ['wt-b']);
+  assert.equal(applied.rows[0].result, 'archived', `wt-b archived (why=${applied.rows[0].why})`);
+  assert.equal(fs.existsSync(f.dirs['wt-b']), false, 'wt-b was removed');
+  assert.equal(fs.existsSync(f.dirs['wt-a']), true, 'wt-a was left alone');
+});
+
+test('--only rejects illegal and absent names with exit 2 and does nothing', () => {
+  const f = fixture('only-bad', { classes: { 'wt-orphan': 'orphan' } });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x\n');
+  age(f.root);
+  const before = listing(f.root);
+
+  for (const bad of ['', '.', '..', 'a/b']) {
+    const r = spawnSync(process.execPath,
+      [TOOL, '--root', f.root, '--archive-dir', f.out, '--only', bad], { encoding: 'utf8' });
+    assert.equal(r.status, 2, `illegal --only ${JSON.stringify(bad)} exits 2 (stderr: ${r.stderr})`);
+    assert.match(r.stderr, /--only/, 'the refusal names --only');
+    assert.equal(listing(f.root), before, `illegal name ${JSON.stringify(bad)} changed nothing`);
+    assert.equal(fs.existsSync(f.out), false, 'no archive dir was created');
+  }
+
+  const missing = spawnSync(process.execPath,
+    [TOOL, '--root', f.root, '--archive-dir', f.out, '--only', 'nope', '--only', 'gone'], { encoding: 'utf8' });
+  assert.equal(missing.status, 2, `absent --only exits 2 (stderr: ${missing.stderr})`);
+  assert.match(missing.stderr, /nope/, 'the error lists the first missing name');
+  assert.match(missing.stderr, /gone/, 'the error lists every missing name');
+  assert.equal(listing(f.root), before, 'an absent name changed nothing');
+  assert.equal(fs.existsSync(f.out), false, 'an absent name created no archive dir');
+
+  const noValue = spawnSync(process.execPath,
+    [TOOL, '--root', f.root, '--archive-dir', f.out, '--only'], { encoding: 'utf8' });
+  assert.equal(noValue.status, 2, '--only without a value exits 2');
+});
+
+// --- 16. --backup-only negative control -----------------------------------------------------------------
+
+test('NEGATIVE CONTROL: a --backup-only delete path turns the untouched-original case red', () => {
+  const f = fixture('nc-backup-delete', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.mkdirSync(path.join(d, 'src'));
+  fs.writeFileSync(path.join(d, 'src', 'a.txt'), 'tracked\n');
+  fs.writeFileSync(path.join(d, 'untracked.txt'), 'never committed\n');
+  age(f.root);
+  const before = treeSnapshot(d);
+
+  const mod = mutant('backup-delete', (src) => src.replace(
+    "out.result = 'backed_up';",
+    "require('fs').rmSync(dir, { recursive: true, force: true });\n  out.result = 'backed_up';",
+  ));
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
+
+  assert.equal(res.rows[0].result, 'backed_up', 'the mutant still reports a successful backup');
+  assert.equal(fs.existsSync(d), false, 'the mutant took --backup-only down the delete path');
+  assert.throws(() => assertTreeUnchanged(d, before),
+    'the untouched-original assertion goes red when --backup-only deletes');
 });
 
 test.after(() => {

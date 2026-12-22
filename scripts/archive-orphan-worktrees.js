@@ -6,7 +6,8 @@
  * registration is gone.
  *
  *   node scripts/archive-orphan-worktrees.js --root <dir> --archive-dir <dir> [--apply]
- *                                            [--limit N] [--min-age-hours N] [--json]
+ *                                            [--backup-only] [--only <name>]... [--limit N]
+ *                                            [--min-age-hours N] [--json]
  *
  * A fleet scratch root accumulates worktree dirs. Most still have a `.git` file pointing at a
  * parent repo, so `git` can read them; on the 2026-12-22 incident 147 of 157 pointed at a gitdir
@@ -49,9 +50,26 @@
  *   j. a second JSON line with the final result is appended to manifest.jsonl; a write failure is
  *      reported as a failed result, never swallowed.
  *
+ * --backup-only is the read-only twin of --apply and is mutually exclusive with it (both together
+ * are exit 2). It runs the same pack, per-file sha256 read-back, publish and manifest record for
+ * each orphan, but never deletes and never writes inside the original directory: no lock file is
+ * created (an existing lock may be probed). Because it only reads, live processes and fresh mtimes
+ * do not skip a directory; the pre/post walk listing (including per-file sha256) must still be
+ * identical or the backup is discarded and recorded as failed. A manifest line for backed_up
+ * carries name, repo, branch, base_sha, path, mtime, files, bytes, excluded, archive,
+ * archive_sha256, restore, result and in_use (true/false/null from the process-cwd check). When an
+ * existing result=backed_up record for the directory still has its archive present with a matching
+ * sha256 and the current tree matches that backup file by file, the run reports already_backed_up
+ * and writes nothing; otherwise it makes a fresh archive under a new name.
+ *
+ * --only <name> may repeat. It restricts the first-level entries processed (listing, --backup-only
+ * and --apply alike) to the named directories. A name with a slash, an empty name, `.` or `..` is a
+ * usage error; a name absent under --root is a usage error listing the missing names, and nothing
+ * is done in either case.
+ *
  * --archive-dir must not be on tmpfs or ramfs (or on a filesystem whose type cannot be read) and
  * must not be inside --root. Before anything is written, free space there must cover the pending
- * orphan bytes plus 20%, or the run is refused.
+ * orphan bytes plus 20%, or the run is refused. --backup-only requires and checks all of these too.
  *
  * Re-running is safe by construction: an existing archive is never accepted as evidence and is
  * never overwritten. The pack is written to a staging file and verified, then published under a
@@ -80,7 +98,7 @@ const { loadDeclaration } = require('./lib/build-artifacts.js');
 const { SKIP_DIRS } = require('./lib/worktree-activity.js');
 
 const USAGE = 'usage: archive-orphan-worktrees.js --root <dir> --archive-dir <dir> '
-  + '[--apply] [--limit N] [--min-age-hours N] [--json]';
+  + '[--apply | --backup-only] [--only <name>]... [--limit N] [--min-age-hours N] [--json]';
 
 const DEFAULT_MIN_AGE_HOURS = 6;
 const MIN_AGE_FLOOR_HOURS = 1;
@@ -416,15 +434,25 @@ class UsageError extends Error {}
 
 function parseArgs(argv) {
   const opts = {
-    root: null, archiveDir: null, apply: false, limit: null,
+    root: null, archiveDir: null, apply: false, backupOnly: false, only: [], limit: null,
     minAgeHours: DEFAULT_MIN_AGE_HOURS, json: false,
   };
   const valued = new Map([['--root', 'root'], ['--archive-dir', 'archiveDir'], ['--limit', 'limit'], ['--min-age-hours', 'minAgeHours']]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--apply') { opts.apply = true; continue; }
+    if (a === '--backup-only') { opts.backupOnly = true; continue; }
     if (a === '--json') { opts.json = true; continue; }
     if (a === '--help' || a === '-h') throw new UsageError(USAGE);
+    if (a === '--only') {
+      const v = argv[++i];
+      if (v == null || v.startsWith('--')) throw new UsageError(`--only needs a value. ${USAGE}`);
+      if (v === '' || v === '.' || v === '..' || v.includes('/')) {
+        throw new UsageError(`--only must be a first-level directory name: ${JSON.stringify(v)}. ${USAGE}`);
+      }
+      opts.only.push(v);
+      continue;
+    }
     const key = valued.get(a);
     if (key) {
       const v = argv[++i];
@@ -436,6 +464,9 @@ function parseArgs(argv) {
   }
   if (!opts.root) throw new UsageError(`--root is required. ${USAGE}`);
   if (!opts.archiveDir) throw new UsageError(`--archive-dir is required. ${USAGE}`);
+  if (opts.apply && opts.backupOnly) {
+    throw new UsageError(`--backup-only and --apply are mutually exclusive. ${USAGE}`);
+  }
   if (opts.limit != null) {
     const n = Number(opts.limit);
     if (!Number.isInteger(n) || n < 0) throw new UsageError(`--limit must be a non-negative integer. ${USAGE}`);
@@ -603,6 +634,158 @@ function applyOne(dir, row, opts, ctx) {
   return out;
 }
 
+function readBackedUpRecords(archiveDir, name) {
+  let text;
+  try { text = fs.readFileSync(path.join(archiveDir, MANIFEST), 'utf8'); } catch { return []; }
+  const records = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let rec;
+    try { rec = JSON.parse(line); } catch { continue; }
+    if (rec && rec.name === name && rec.result === 'backed_up') records.push(rec);
+  }
+  return records;
+}
+
+function backupManifestRow(r) {
+  return {
+    name: r.name,
+    class: r.class,
+    repo: r.repo,
+    branch: r.branch,
+    base_sha: r.base_sha,
+    path: r.path,
+    mtime: r.mtime,
+    files: r.files,
+    bytes: r.bytes,
+    excluded: r.excluded,
+    archive: r.archive,
+    archive_sha256: r.archive_sha256,
+    restore: r.restore,
+    result: r.result,
+    why: r.why,
+    in_use: r.in_use,
+    at: new Date().toISOString(),
+    issues: Array.isArray(r.issues) ? r.issues : [],
+  };
+}
+
+function backupOne(dir, row, opts, ctx) {
+  const out = {
+    ...row,
+    path: dir,
+    archive: null,
+    archive_sha256: null,
+    excluded: [],
+    result: 'failed',
+    why: null,
+    restore: null,
+    in_use: null,
+    issues: Array.isArray(row.issues) ? row.issues : [],
+  };
+  const fail = (why) => { out.result = 'failed'; out.why = why; return out; };
+  const discard = (p) => { try { fs.rmSync(p, { force: true }); } catch { /* nothing written */ } };
+
+  // Read-only in-use check: recorded, never a skip gate for a backup.
+  const live = findLivePids(dir, { procRoot: ctx.procRoot });
+  out.in_use = live === null ? null : live.length > 0;
+
+  // One walk supplies exclusions, entry issues and digests. An unreadable or unsupported entry
+  // still fails the backup, exactly as it keeps the directory under --apply.
+  const exclusions = buildExclusions(dir);
+  const excludeRel = new Set(exclusions.keys());
+  const packed = walkTree(dir, excludeRel);
+  const issues = [...(exclusions.issues || []), ...(packed.issues || [])];
+  if (issues.length) {
+    out.issues = issues;
+    const chosen = issues.find((i) => i.reason === 'unreadable_entry') || issues[0];
+    return fail(chosen.reason);
+  }
+  out.files = packed.filter((e) => e.kind === 'file' || e.kind === 'link').length;
+  out.bytes = packed.reduce((sum, e) => (e.kind === 'dir' ? sum : sum + e.size), 0);
+  out.excluded = [...exclusions.entries()].map(([rel, bytes]) => ({ path: rel, bytes }));
+
+  // Already backed up: an existing record whose archive is intact AND whose contents match the
+  // current tree file by file. Anything else makes a fresh archive below.
+  const records = readBackedUpRecords(opts.archiveDir, row.name);
+  for (let i = records.length - 1; i >= 0; i--) {
+    const rec = records[i];
+    if (!rec.archive || !rec.archive_sha256) continue;
+    let st;
+    try { st = fs.statSync(rec.archive); } catch { continue; }
+    if (!st.isFile()) continue;
+    let digest;
+    try { digest = sha256File(rec.archive); } catch { continue; }
+    if (digest !== rec.archive_sha256) continue;
+    const match = verifyArchive(rec.archive, dir, packed);
+    if (!match.ok) continue;
+    out.archive = rec.archive;
+    out.archive_sha256 = rec.archive_sha256;
+    out.restore = rec.restore || `mkdir -p ${JSON.stringify(dir)} && tar -xzf ${JSON.stringify(rec.archive)} -C ${JSON.stringify(dir)}`;
+    out.result = 'already_backed_up';
+    out.why = 'already_backed_up';
+    return out;
+  }
+
+  // Pack, then read back path by path with sha256 before publishing.
+  let archivePath = pickArchivePath(opts.archiveDir, row.name);
+  const staged = `${archivePath}.${process.pid}.${Date.now()}.tmp`;
+  discard(staged);
+  const pack = packTree(dir, packed, staged);
+  if (!pack.ok) { discard(staged); return fail(pack.why); }
+  const verified = verifyArchive(staged, dir, packed);
+  if (!verified.ok) { discard(staged); return fail(`verify_failed:${verified.why}`); }
+
+  // The original must be unchanged across the pack (listing, sizes, mtimes, sha256).
+  if (ctx.inj && typeof ctx.inj.beforeRecheck === 'function') ctx.inj.beforeRecheck(dir);
+  const recheck = walkTree(dir, excludeRel);
+  if (recheck.issues && recheck.issues.length) {
+    out.issues = recheck.issues;
+    const chosen = recheck.issues.find((i) => i.reason === 'unreadable_entry') || recheck.issues[0];
+    discard(staged);
+    return fail(chosen.reason);
+  }
+  if (listingSignature(recheck) !== listingSignature(packed)) {
+    discard(staged);
+    return fail('changed_during_pack');
+  }
+
+  // Publish under a fresh name; never replace an existing archive.
+  let published = null;
+  for (;;) {
+    if (ctx.inj && typeof ctx.inj.beforePublish === 'function') ctx.inj.beforePublish(archivePath);
+    try {
+      fs.linkSync(staged, archivePath);
+      published = archivePath;
+      break;
+    } catch (e) {
+      if (e.code === 'EEXIST') {
+        archivePath = pickArchivePath(opts.archiveDir, row.name);
+        continue;
+      }
+      discard(staged);
+      return fail(`archive_move_failed:${e.code || 'ERR'}`);
+    }
+  }
+  discard(staged);
+  out.archive = published;
+  out.archive_sha256 = sha256File(published);
+  out.restore = `mkdir -p ${JSON.stringify(dir)} && tar -xzf ${JSON.stringify(published)} -C ${JSON.stringify(dir)}`;
+  out.result = 'backed_up';
+  out.why = 'backed_up';
+
+  try {
+    fs.appendFileSync(path.join(opts.archiveDir, MANIFEST), `${JSON.stringify(backupManifestRow(out))}\n`);
+  } catch {
+    discard(published);
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+    return fail('manifest_write_failed');
+  }
+  return out;
+}
+
 // --- run -----------------------------------------------------------------------------------------
 
 function run(argv, inj = {}) {
@@ -617,6 +800,17 @@ function run(argv, inj = {}) {
     throw new UsageError(`--root must be a real directory: ${opts.root}. ${USAGE}`);
   }
 
+  const allNames = fs.readdirSync(opts.root).sort();
+  if (opts.only.length) {
+    const missing = [...new Set(opts.only.filter((n) => !allNames.includes(n)))];
+    if (missing.length) {
+      throw new UsageError(`--only: no such first-level directory under --root: ${missing.join(', ')}. ${USAGE}`);
+    }
+  }
+  const selectedNames = opts.only.length
+    ? allNames.filter((n) => opts.only.includes(n))
+    : allNames;
+
   const rootReal = fs.realpathSync(opts.root);
   const archiveReal = realpathForContainment(opts.archiveDir);
   if (insideOf(archiveReal, rootReal)) {
@@ -630,7 +824,7 @@ function run(argv, inj = {}) {
   }
 
   const rows = [];
-  for (const name of fs.readdirSync(opts.root).sort()) {
+  for (const name of selectedNames) {
     const dir = path.join(opts.root, name);
     const c = classify(dir);
     const marker = readMarker(dir);
@@ -660,7 +854,7 @@ function run(argv, inj = {}) {
     });
   }
 
-  if (!opts.apply) return { rows, manifest: null };
+  if (!opts.apply && !opts.backupOnly) return { rows, manifest: null };
 
   const pending = rows.filter((r) => r.class === 'orphan');
   const selected = opts.limit == null ? pending : pending.slice(0, opts.limit);
@@ -683,7 +877,9 @@ function run(argv, inj = {}) {
   for (const row of selected) {
     // One directory's failure must not stop the next one.
     try {
-      const done = applyOne(path.join(opts.root, row.name), row, opts, ctx);
+      const done = opts.backupOnly
+        ? backupOne(path.join(opts.root, row.name), row, opts, ctx)
+        : applyOne(path.join(opts.root, row.name), row, opts, ctx);
       rows.splice(rows.indexOf(row), 1, done);
       processed.push(done);
     } catch (e) {
@@ -754,11 +950,18 @@ function main() {
   const kept = res.rows.filter((r) => r.result === 'kept').length;
   const failed = res.rows.filter((r) => r.result === 'failed').length;
   const archived = res.rows.filter((r) => r.result === 'archived').length;
+  const backedUp = res.rows.filter((r) => r.result === 'backed_up').length;
+  const already = res.rows.filter((r) => r.result === 'already_backed_up').length;
   if (process.argv.includes('--json')) process.stdout.write(`${JSON.stringify(res.rows, null, 2)}\n`);
   else {
     if (res.rows.length) process.stdout.write(`${table(res.rows)}\n`);
-    process.stderr.write(`archive-orphan-worktrees: ${res.rows.length} listed, ${archived} archived, `
-      + `${kept} kept, ${failed} failed${res.manifest ? `; manifest ${res.manifest}` : ''}\n`);
+    if (process.argv.includes('--backup-only')) {
+      process.stderr.write(`archive-orphan-worktrees: ${res.rows.length} listed, ${backedUp} backed up, `
+        + `${already} already backed up, ${failed} failed${res.manifest ? `; manifest ${res.manifest}` : ''}\n`);
+    } else {
+      process.stderr.write(`archive-orphan-worktrees: ${res.rows.length} listed, ${archived} archived, `
+        + `${kept} kept, ${failed} failed${res.manifest ? `; manifest ${res.manifest}` : ''}\n`);
+    }
   }
   process.exitCode = kept || failed ? 1 : 0;
 }

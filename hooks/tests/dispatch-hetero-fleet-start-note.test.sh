@@ -40,6 +40,10 @@ cat > "$FLEET_STUB" <<'EOF'
 if [ -n "${FLEET_CALL_LOG:-}" ]; then
   { for a in "$@"; do printf '%s\x1f' "$a"; done; printf '\n'; } >> "$FLEET_CALL_LOG"
 fi
+if [ "${1:-}" = "whoami" ]; then
+  printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
+fi
 if [ "${1:-}" = "task" ] && [ "${2:-}" = "comment" ] && [ "${FLEET_STUB_FAIL_COMMENT:-0}" = "1" ]; then
   printf 'next_step_required\n' >&2
   exit 3

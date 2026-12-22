@@ -13,7 +13,15 @@ export AUTOPILOT_STRIKE_WRITER=off DISPATCH_QUIET=1 AUTOPILOT_ENDPOINT_PREPROBE=
 export AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/endpoints.env"
 : > "$AUTOPILOT_ENDPOINTS_ENV"; chmod 600 "$AUTOPILOT_ENDPOINTS_ENV"
 FL="$TEST_TMP/fleet-open"
-printf '#!/bin/sh\necho "{\\"status\\":\\"open\\"}"\n' > "$FL"; chmod +x "$FL"
+cat > "$FL" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "whoami" ]; then
+  echo '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
+fi
+echo '{"status":"open"}'
+EOF
+chmod +x "$FL"
 export FLEET_BIN="$FL" AUTOPILOT_FLEET_TASK=01M8F07G74HH0N19TG1BPQPE59
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX" "$TEST_TMP/bin" "$TEST_TMP/cap"
 git -C "$SBX" init -q -b develop

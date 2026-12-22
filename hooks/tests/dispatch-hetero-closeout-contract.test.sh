@@ -27,7 +27,16 @@ export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/ticket-locks"; mkdir -p "$AUTOPILOT_
 # would die precondition_failed before any closeout case runs. Same stub the sibling end-to-end
 # suites use (dispatch-hetero-effort-rejected, -mirror-sync, -fail-line).
 FLEET_STUB="$TEST_TMP/fleet-open"
-printf '#!/usr/bin/env bash\nprintf '"'"'{"status":"open"}\\n'"'"'\nexit 0\n' > "$FLEET_STUB"; chmod +x "$FLEET_STUB"
+cat > "$FLEET_STUB" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "whoami" ]; then
+  printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
+fi
+printf '%s\n' '{"status":"open"}'
+exit 0
+EOF
+chmod +x "$FLEET_STUB"
 export FLEET_BIN="$FLEET_STUB" AUTOPILOT_FLEET_BIN="$FLEET_STUB"
 # The deny sandbox (non-Claude worker isolation via bwrap) cannot nest inside this suite's own
 # sandbox; the closeout contract is not the subject of that gate (same pin the sibling dispatch

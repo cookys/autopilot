@@ -80,6 +80,7 @@ function world(opts) {
     AUTOPILOT_DISPATCH_RUNS_DIR: path.join(fx.root, 'runs'),
     DISPATCH_QUIET: '1',
     AUTOPILOT_DISPATCH_ROLE: 'probe-account-fixture',
+    FLEET_ADDRESS: 'testns/build/lane--claude',
     GIT_CONFIG_NOSYSTEM: '1',
   });
   fs.mkdirSync(env.AUTOPILOT_DISPATCH_RUNS_DIR, { recursive: true });

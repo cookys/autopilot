@@ -63,7 +63,7 @@
 // N>1 cannot be combined with --budget-seconds): suites not listed in hooks/tests/lib/serial-suites.txt (the
 // single source run.sh also reads) go through a pool of N workers, slowest first by the durations file
 // (no record = first, then name order); once the pool is empty the listed suites run one at a time, then
-// extra_runners. Every entry, and every rerun, gets a NEW short TMPDIR (mkdtemp <asjParent>/asj.XXXXXX, 0700, fixed length whatever the entry count; all removed at the end with directory permissions restored first; the --fast worktrees and the attribute base worktree go to lib/big-tmp.js's root instead, /fast/<user>/autopilot-tmp when present). <asjParent> is $AUTOPILOT_ASJ_DIR when set and usable, else /fast/<user>/t when /fast/<user> is writable, else /tmp; parent + asj.XXXXXX must fit 40 characters. Each created directory carries a .autopilot-owner record (pid + start time); at startup dead-owner asj.* leftovers in the chosen parent are reaped unless AUTOPILOT_RESIDUE_AUTO_REAP=0 (unreadable records are kept). Pool entries also get a private XDG_RUNTIME_DIR under a per-run 0700
+// extra_runners. Every entry, and every rerun, gets a NEW short TMPDIR (mkdtemp <asjParent>/asj.XXXXXX, 0700, fixed length whatever the entry count; all removed at the end with directory permissions restored first; the --fast worktrees and the attribute base worktree go to lib/big-tmp.js's root instead, /fast/<user>/autopilot-tmp when present). <asjParent> is $AUTOPILOT_ASJ_DIR when set and usable, else /fast/<user>/t when /fast/<user> is writable, else /tmp; parent + asj.XXXXXX must fit 40 characters. Each created directory carries a .autopilot-owner record (pid + start time); at startup dead-owner asj.* leftovers in the chosen parent are reaped only when residue.auto_reap is on (AUTOPILOT_RESIDUE_AUTO_REAP=1 or residue.auto_reap=true in config; default off, unreadable records are kept). Pool entries also get a private XDG_RUNTIME_DIR under a per-run 0700
 // base under the caller's XDG_RUNTIME_DIR (else $HOME/.cache/autopilot-asj) whose ancestors are all non-group/world-writable and are checked before anything is created
 // (none usable = not isolated, one stderr line). The serial part (listed suites, reruns, extra_runners) keeps the
 // caller's XDG_RUNTIME_DIR, like a direct run (a per-entry one breaks dispatch-detach's no-setsid tuple lease). Path
@@ -228,6 +228,7 @@ const path = require('path');
 // Paths come from the layout registry (scripts/lib/repo-layout.js), never from literals here.
 const LAYOUT = require('./lib/repo-layout.js');
 const { bigTmpRoot } = require('./lib/big-tmp.js');
+const { loadResidueConfig } = require('./lib/residue-config.js');
 const HOOKS_DIR = LAYOUT.path('hooks_dir');
 const HOOKS_JSON = LAYOUT.path('hooks_json');
 const HOOK_TESTS_DIR = LAYOUT.path('hook_tests_dir');
@@ -1604,10 +1605,13 @@ function dirOwnerState(dir) {
   return start === o.start_time ? 'alive' : 'dead';
 }
 // Startup reap of SIGKILL leftovers: direct children of our own chosen parent, owned by this user,
-// named asj.*, with a readable owner record naming a process that is gone. AUTOPILOT_RESIDUE_AUTO_REAP=0
-// disables it (same switch as the repo residue reaper).
+// named asj.*, with a readable owner record naming a process that is gone. Opt-in only: residue.auto_reap
+// (lib/residue-config.js; AUTOPILOT_RESIDUE_AUTO_REAP=1 or residue.auto_reap=true in config) — default off,
+// and a config load failure keeps everything (same switch as the repo residue reaper).
 function reapDeadAsj(parent) {
-  if (process.env.AUTOPILOT_RESIDUE_AUTO_REAP === '0') return;
+  let cfg;
+  try { cfg = loadResidueConfig(); } catch { return; }
+  if (!cfg || cfg.auto_reap !== true) return;
   let names;
   try { names = fs.readdirSync(parent); } catch { return; }
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
@@ -1632,8 +1636,8 @@ function reapDeadAsj(parent) {
 //   writable directory, else /fast/<user>/t when /fast/<user> exists and is writable, else /tmp. The selected parent
 //   plus "asj.XXXXXX" must stay within 40 characters (unix socket paths); a longer choice falls back to /tmp.
 //   A small .autopilot-owner file in each created directory records the creator pid and start time; at startup
-//   dead-owner asj.* children of the chosen parent (same uid, readable owner record) are reaped unless
-//   AUTOPILOT_RESIDUE_AUTO_REAP=0. Unreadable owner records are always kept.
+//   dead-owner asj.* children of the chosen parent (same uid, readable owner record) are reaped only
+//   when residue.auto_reap is on (default off). Unreadable owner records are always kept.
 // - The private XDG_RUNTIME_DIR of a pool entry is <xdgBase>/asj.XXXXXX (also mkdtemp, fixed length). xdgBase is a
 //   per-run 0700 directory asj.XXXXXX, tried in this order: (a) under the caller's absolute XDG_RUNTIME_DIR, (b) only if
 //   (a) is unusable, under $HOME/.cache/autopilot-asj. Ancestors are checked BEFORE anything is created (an unsafe place

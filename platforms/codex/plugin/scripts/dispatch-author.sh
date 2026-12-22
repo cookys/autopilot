@@ -1730,11 +1730,17 @@ timeout_to_ms() {
 }
 
 # Author logs live under the existing dispatch-runs directory in author-logs/ and are capped to
-# the newest 200 named files; only this rail's own dispatch-author-log-XXXXXX format is ever pruned.
+# the newest 200 named files when residue.tmp_prune is on (same gate as prune_tmp_residue);
+# only this rail's own dispatch-author-log-XXXXXX format is ever pruned, and default off.
 AUTHOR_LOG_DIR=""
 prune_author_logs() {
-  local dir="$1" name keep=200
+  local dir="$1" name keep=200 cfg enabled
   [ -d "$dir" ] || return 0
+  cfg="$_AUTHOR_SELF_DIR/lib/residue-config.js"
+  [ -f "$cfg" ] || return 0
+  command -v node >/dev/null 2>&1 || return 0
+  enabled="$(node "$cfg" --field tmp_prune 2>/dev/null)" || return 0
+  [ "$enabled" = "true" ] || return 0
   while IFS= read -r name; do
     case "$name" in ''|*/*) continue ;; esac
     [[ "$name" =~ ^dispatch-author-log-[A-Za-z0-9]{6}$ ]] || continue

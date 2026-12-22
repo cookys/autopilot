@@ -981,7 +981,7 @@ per-user quota (usrquota) and silently broke every harness Bash call on the mach
 
 - **dispatch-author logs** live under the dispatch-runs directory in `author-logs/`, keeping
   the newest 200 own-named `dispatch-author-log-XXXXXX` files (only that name format is
-  pruned); its `raw_log` result field and manifest `log_path` point there. Its scratch
+  pruned, and only when `residue.tmp_prune` is on — default off); its `raw_log` result field and manifest `log_path` point there. Its scratch
   TMPDIR defaults to the fast scratch disk through `scripts/lib/fast-tmp.sh`.
 - **Startup log prune** (`scripts/lib/prune-tmp-residue.sh`): each dispatch script
   (`dispatch-hetero.sh` / `dispatch-review.sh` / `dispatch-author.sh` / `dispatch-explore.sh`)

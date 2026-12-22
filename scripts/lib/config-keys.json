@@ -2572,7 +2572,8 @@
       "group": "residue",
       "default": false,
       "readers": [
-        "scripts/lib/residue-config.js"
+        "scripts/lib/residue-config.js",
+        "scripts/affected-suites.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
@@ -2651,13 +2652,14 @@
       "group": "residue",
       "default": false,
       "readers": [
-        "scripts/lib/residue-config.js"
+        "scripts/lib/residue-config.js",
+        "scripts/dispatch-author.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
         "AUTOPILOT_RESIDUE_TMP_PRUNE"
       ],
-      "summary": "Opt-in daily host-wide prune of autopilot temp roots, riding on the automatic reap, and the dispatch startup prune-tmp-residue.sh (default false; set true to enable).",
+      "summary": "Opt-in daily host-wide prune of autopilot temp roots, riding on the automatic reap, and the dispatch startup prune-tmp-residue.sh and dispatch-author author-log cap (default false; set true to enable).",
       "type": "boolean"
     },
     {
@@ -8511,9 +8513,10 @@
       "group": "residue",
       "default": null,
       "readers": [
+        "scripts/lib/residue-config.js",
+        "scripts/affected-suites.js",
         "hooks/residue-auto-reap-lib.js",
-        "hooks/residue-auto-reap.js",
-        "scripts/lib/residue-config.js"
+        "hooks/residue-auto-reap.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [

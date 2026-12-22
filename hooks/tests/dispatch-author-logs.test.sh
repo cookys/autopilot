@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # dispatch-author author logs: placed under <runs dir>/author-logs/, bounded to the newest 200
-# own-named files (dispatch-author-log-XXXXXX), never touching other files in that directory,
-# and never adding temp files under /tmp.
+# own-named files (dispatch-author-log-XXXXXX) only when residue.tmp_prune is on (default off),
+# never touching other files in that directory, and never adding temp files under /tmp.
 . "$(dirname "$0")/lib.sh"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; seed_fake_claude_credentials "$CLAUDE_CONFIG_DIR"
 
@@ -42,7 +42,10 @@ fs.mkdirSync(path.join(dir, 'dispatch-author-log-ABCDEF'), { recursive: true });
 NODE
 
 run_author() {
+  # residue gate is per-phase explicit: never inherit the host's switch.
+  local tmp_prune="${1:-}"
   env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN \
+    ${tmp_prune:+AUTOPILOT_RESIDUE_TMP_PRUNE="$tmp_prune"} \
     WORKER_MOUNT_FORCE_MODE=no_root AUTOPILOT_DISPATCH_MANIFEST=0 \
     AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=10 \
     AUTOPILOT_AUTHOR_SAMPLE_S=1 \
@@ -50,6 +53,7 @@ run_author() {
     --prompt-file "$PROMPT" --bin "$FAKE" --timeout 10s 2>/dev/null
 }
 
+# Default off (no residue config in the fake HOME, no env switch): 205 old + 1 new all kept.
 OUT="$(run_author)"; EXIT=$?
 assert_eq "0" "$EXIT" "fake author dispatch exits 0"
 assert_contains "$OUT" '"status": "authored"' "fake author dispatch is authored"
@@ -59,23 +63,31 @@ case "$RAW" in
   "$LOGS"/dispatch-author-log-??????) ;;
   *) fail "raw_log is not under the runs dir author-logs/ with the own naming format: $RAW" ;;
 esac
-assert_eq "$(find "$LOGS" -maxdepth 1 -type f -name 'dispatch-author-log-??????' | wc -l | tr -d ' ')" "200" "205 old logs + 1 new => newest 200 kept"
-for i in 000001 000002 000003 000004 000005 000006; do
-  assert_file_absent "$LOGS/dispatch-author-log-$i" "oldest log $i deleted"
-done
-for i in 000007 000205; do
-  assert_file_exists "$LOGS/dispatch-author-log-$i" "newer old log $i kept"
+assert_eq "$(find "$LOGS" -maxdepth 1 -type f -name 'dispatch-author-log-??????' | wc -l | tr -d ' ')" "206" "default off: 205 old logs + 1 new all kept"
+for i in 000001 000002 000003 000004 000005 000006 000007 000205; do
+  assert_file_exists "$LOGS/dispatch-author-log-$i" "default off keeps log $i"
 done
 assert_file_exists "$LOGS/keep-me.txt" "unrelated file in author-logs kept"
 assert_file_exists "$LOGS/dispatch-author-log-abc" "short own-prefix name kept (not own format)"
 assert_file_exists "$LOGS/dispatch-author-log-ABCDEFG" "over-long own-prefix name kept (not own format)"
 assert_file_exists "$LOGS/dispatch-author-log-ABCDEF" "own-prefix directory kept"
 
-# A second dispatch still keeps the count at 200 and deletes only the oldest own-format file.
-OUT2="$(run_author)"; EXIT2=$?
+# With residue.tmp_prune on: newest 200 kept, oldest own-format files deleted.
+OUT2="$(run_author 1)"; EXIT2=$?
 assert_eq "0" "$EXIT2" "second fake author dispatch exits 0"
+assert_eq "$(find "$LOGS" -maxdepth 1 -type f -name 'dispatch-author-log-??????' | wc -l | tr -d ' ')" "200" "tmp_prune on: newest 200 kept"
+for i in 000001 000002 000003 000004 000005 000006 000007; do
+  assert_file_absent "$LOGS/dispatch-author-log-$i" "tmp_prune on deletes oldest log $i"
+done
+for i in 000008 000205; do
+  assert_file_exists "$LOGS/dispatch-author-log-$i" "newer old log $i kept"
+done
+
+# A third dispatch with tmp_prune on still keeps the count at 200 and deletes only the oldest own-format file.
+OUT3="$(run_author 1)"; EXIT3=$?
+assert_eq "0" "$EXIT3" "third fake author dispatch exits 0"
 assert_eq "$(find "$LOGS" -maxdepth 1 -type f -name 'dispatch-author-log-??????' | wc -l | tr -d ' ')" "200" "count stays at 200 after another run"
-assert_file_absent "$LOGS/dispatch-author-log-000007" "next oldest own-format log deleted on second run"
+assert_file_absent "$LOGS/dispatch-author-log-000008" "next oldest own-format log deleted on third run"
 
 TMP_AFTER="$(find /tmp -maxdepth 1 -printf '%f\n' 2>/dev/null | LC_ALL=C sort)"
 NEW_TMP="$(comm -13 <(printf '%s\n' "$TMP_BEFORE") <(printf '%s\n' "$TMP_AFTER") | grep -E '^(dispatch-author|author-logs)' || true)"

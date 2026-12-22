@@ -89,6 +89,7 @@ function run(dir, args, env = {}, bin = SEL) {
   const e = { ...process.env, HOME: TEST_HOME, ...env };
   delete e.NODE_TEST_CONTEXT; delete e.NODE_TEST_WORKER_ID;
   delete e.AUTOPILOT_TEST_TIMING_FACTOR;
+  delete e.AUTOPILOT_RESIDUE_AUTO_REAP; // residue gate is per-test explicit; never inherit the ambient switch
   Object.assign(e, env);
   const t0 = Date.now();
   const r = spawnSync('node', [bin, '--root', dir, '--run', '--files', 'scripts/seed.js', ...args], { encoding: 'utf8', env: e });
@@ -285,7 +286,7 @@ test('negative control b: a runner copy without the serial rerun turns the flaky
     const anchor = 'const again = await exec(rel, 1, false);';
     assert.ok(src.includes(anchor), 'mutation anchor drifted');
     const mutant = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mut-')), 'affected-suites.js');
-    fs.writeFileSync(mutant, src.replace(anchor, 'const again = r;').replace("require('./lib/repo-layout.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'repo-layout.js'))})`));
+    fs.writeFileSync(mutant, src.replace(anchor, 'const again = r;').replace("require('./lib/repo-layout.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'repo-layout.js'))})`).replace("require('./lib/big-tmp.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'big-tmp.js'))})`).replace("require('./lib/residue-config.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'residue-config.js'))})`));
     const env = { AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv() };
     const p = run(r.dir, ['--jobs', '3'], env, mutant);
     assert.match(p.stdout, /^rc=1 hooks\/tests\/flaky\.test\.sh$/m);
@@ -414,7 +415,9 @@ function runnerCopy({ noLock }) {
   src = src.replace(a1, DELAY);
   if (noLock) src = src.replace(a2, 'const lockedRun = (opts, fn) => fn();');
   src = src.replace("require('./lib/jsonl-store.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'jsonl-store.js'))})`)
-    .replace("require('./lib/repo-layout.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'repo-layout.js'))})`);
+    .replace("require('./lib/repo-layout.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'repo-layout.js'))})`)
+    .replace("require('./lib/big-tmp.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'big-tmp.js'))})`)
+    .replace("require('./lib/residue-config.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'residue-config.js'))})`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'durlock-'));
   const f = path.join(dir, 'affected-suites.js');
   fs.writeFileSync(f, src);
@@ -451,7 +454,7 @@ test('a lock that cannot be taken is a warning, not a hang or a failure', () => 
     fs.writeFileSync(`${tsv}.lock`, String(process.pid));
     const src = fs.readFileSync(SEL, 'utf8').replace('timeoutMs: 10000', 'timeoutMs: 300');
     const bin = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lockto-')), 'affected-suites.js');
-    fs.writeFileSync(bin, src.replace("require('./lib/jsonl-store.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'jsonl-store.js'))})`).replace("require('./lib/repo-layout.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'repo-layout.js'))})`));
+    fs.writeFileSync(bin, src.replace("require('./lib/jsonl-store.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'jsonl-store.js'))})`).replace("require('./lib/repo-layout.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'repo-layout.js'))})`).replace("require('./lib/big-tmp.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'big-tmp.js'))})`).replace("require('./lib/residue-config.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'residue-config.js'))})`));
     const p = run(r.dir, [], { AUTOPILOT_TEST_DURATIONS_FILE: tsv }, bin);
     assert.strictEqual(p.status, 0, p.stdout + p.stderr);
     assert.match(p.stderr, /durations not recorded: timed out waiting for durations lock/);
@@ -844,7 +847,7 @@ test('TERM without --entry-timeout stops the entry process group, confirms it en
   }
 });
 
-test('startup reaps dead-owner asj.* in its own parent and keeps live / unreadable / other entries; AUTOPILOT_RESIDUE_AUTO_REAP=0 disables it', (t) => {
+test('startup reaps dead-owner asj.* in its own parent and keeps live / unreadable / other entries; AUTOPILOT_RESIDUE_AUTO_REAP=0 disables it; default off keeps dead-owner residue', (t) => {
   const parent = shortAsjParent();
   if (!parent) { t.skip(SKIP_NO_SAFE_DIR); return; }
   const liveStart = procStartOf(process.pid);
@@ -867,10 +870,20 @@ test('startup reaps dead-owner asj.* in its own parent and keeps live / unreadab
     mk('otherdir', { pid: DEAD_PID, start_time: 1 });
     let r = makeRepo(files);
     try {
+      // Default off: no env switch and no residue config in the fake HOME => dead-owner residue kept.
       const p = run(r.dir, ['--jobs', '2'], env);
       assert.strictEqual(p.status, 0, p.stdout + p.stderr);
       const names = fs.readdirSync(parent).sort();
-      assert.ok(!names.includes('asj.dead'), 'dead owner reaped');
+      assert.ok(names.includes('asj.dead'), 'default off keeps dead-owner residue');
+      assert.ok(names.includes('asj.reused'), 'default off keeps reused-pid residue');
+      for (const keep of ['asj.live', 'asj.norecord', 'asj.badrecord', 'asj.incomplete', 'otherdir']) assert.ok(names.includes(keep), `${keep} must be kept`);
+    } finally { r.cleanup(); }
+    r = makeRepo(files);
+    try {
+      const p = run(r.dir, ['--jobs', '2'], { ...env, AUTOPILOT_RESIDUE_AUTO_REAP: '1' });
+      assert.strictEqual(p.status, 0, p.stdout + p.stderr);
+      const names = fs.readdirSync(parent).sort();
+      assert.ok(!names.includes('asj.dead'), 'AUTOPILOT_RESIDUE_AUTO_REAP=1 reaps dead owner');
       assert.ok(!names.includes('asj.reused'), 'reused pid with another start time means the recorded owner is gone');
       for (const keep of ['asj.live', 'asj.norecord', 'asj.badrecord', 'asj.incomplete', 'otherdir']) assert.ok(names.includes(keep), `${keep} must be kept`);
     } finally { r.cleanup(); }

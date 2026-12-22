@@ -375,6 +375,27 @@ function parsePayload(raw) {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
+// Shared by the model-pool loader and trio entry selection: an explicit no_source
+// state or an empty payload (null, blank string, empty object) is no_source; a
+// non-empty payload that fails to parse is a format error (bad_feed_json).
+function payloadEmpty(raw) {
+  return raw == null
+    || (typeof raw === 'string' && raw.trim() === '')
+    || (typeof raw === 'object' && !Array.isArray(raw) && Object.keys(raw).length === 0);
+}
+
+function classifyFeedPayload(state, rawPayload) {
+  const normalized = state == null || String(state).trim() === '' ? 'ok' : String(state).trim();
+  if (String(normalized).toLowerCase() === 'no_source' || payloadEmpty(rawPayload)) {
+    return { kind: 'no_source', state: normalized };
+  }
+  const parsed = parsePayload(rawPayload);
+  if (!parsed) return { kind: 'bad_feed_json', state: normalized };
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return { kind: 'not_object', state: normalized };
+  if (Object.keys(parsed).length === 0) return { kind: 'no_source', state: normalized };
+  return { kind: 'ok', state: normalized, payload: parsed };
+}
+
 function findNamedFeedEntry(stdout) {
   let outer;
   try { outer = JSON.parse(String(stdout || '')); } catch { return { kind: 'unparsed' }; }
@@ -413,16 +434,10 @@ function fetchFeed(env = process.env) {
   const found = findNamedFeedEntry(r.stdout);
   if (found.kind === 'missing') return { ok: false, doc: null, why: 'missing' };
   if (found.kind !== 'entry') return { ok: false, doc: null, why: 'bad_feed_json' };
-  const rawPayload = found.payload;
-  const payloadEmpty = rawPayload == null
-    || (typeof rawPayload === 'string' && rawPayload.trim() === '')
-    || (typeof rawPayload === 'object' && !Array.isArray(rawPayload) && Object.keys(rawPayload).length === 0);
-  const noSource = String(found.state || '').toLowerCase() === 'no_source' || payloadEmpty;
-  if (noSource) return { ok: false, doc: null, why: 'no_source', state: found.state };
-  const parsed = parsePayload(rawPayload);
-  if (!parsed) return { ok: false, doc: null, why: 'bad_feed_json', state: found.state };
-  if (typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, doc: null, why: 'not_object', state: found.state };
-  if (Object.keys(parsed).length === 0) return { ok: false, doc: null, why: 'no_source', state: found.state };
+  const classified = classifyFeedPayload(found.state, found.payload);
+  if (classified.kind === 'no_source') return { ok: false, doc: null, why: 'no_source', state: found.state };
+  if (classified.kind !== 'ok') return { ok: false, doc: null, why: classified.kind, state: found.state };
+  const parsed = classified.payload;
   const assembled = assembleDoc(parsed);
   const why = validate(assembled.doc);
   if (why) return { ok: false, doc: null, why, state: found.state };
@@ -819,15 +834,13 @@ function selectTrioEntry(entries) {
   let fallbackWhy = 'missing';
   for (const row of named) {
     const state = row.state == null || String(row.state).trim() === '' ? 'ok' : String(row.state).trim();
-    const payload = parsePayload(row.payload);
-    const payloadEmpty = row.payload == null
-      || (typeof row.payload === 'string' && row.payload.trim() === '')
-      || (payload && typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload).length === 0);
-    if (!TRIO_USABLE_STATES.has(state) || !payload || payloadEmpty) {
+    const classified = classifyFeedPayload(state, row.payload);
+    if (!TRIO_USABLE_STATES.has(state) || classified.kind !== 'ok') {
       if (state === 'absent' || state === 'no_source') fallbackWhy = state;
-      else if (!payload || payloadEmpty) fallbackWhy = 'no_source';
+      else if (classified.kind !== 'ok') fallbackWhy = classified.kind;
       continue;
     }
+    const payload = classified.payload;
     const stamp = Date.parse(String(row.generated_at || payload.generated_at || '')) || 0;
     usable.push({ state, payload, at: stamp });
   }

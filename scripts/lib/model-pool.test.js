@@ -842,6 +842,42 @@ test('no_source feed reuses a cached trio and both trio surfaces show the old co
   assert.match(resolved.stdout, /^agy:gemini-4-neon-high available:(true|false)$/m);
 });
 
+test('malformed trio feed with valid cache falls back to builtin as bad_feed_json; empty payload still reuses stale cache', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedEntriesBody([poolEntry(trioDoc())]));
+  const first = runLoadModelPool(box);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).source, 'feed');
+  const cacheFile = path.join(box.auto, 'model-pool.cache.json');
+  const past = new Date(Date.now() - 120000);
+  fs.utimesSync(cacheFile, past, past);
+
+  writeStub(box.bin, feedEntriesBody([{ name: 'fleet.model-pool', state: 'ok', payload: 'not-json' }]));
+  const malformed = runTrio(box);
+  assert.equal(malformed.status, 0, malformed.stderr);
+  const malformedOut = JSON.parse(malformed.stdout);
+  assert.equal(malformedOut.source, 'builtin');
+  assert.equal(malformedOut.reason, 'bad_feed_json');
+  assert.equal(malformedOut.stale, false);
+  assert.deepEqual(malformedOut.models, ['claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon-high']);
+  assert.match(malformed.stderr, /trio: source=builtin reason=bad_feed_json/);
+  assert.doesNotMatch(malformed.stderr, /沿用上一份/);
+
+  for (const payload of ['', null, {}]) {
+    writeStub(box.bin, feedEntriesBody([{ name: 'fleet.model-pool', state: 'ok', payload }]));
+    const empty = runTrio(box);
+    assert.equal(empty.status, 0, `${JSON.stringify(payload)}: ${empty.stderr}`);
+    const emptyOut = JSON.parse(empty.stdout);
+    assert.equal(emptyOut.source, 'cache', JSON.stringify(payload));
+    assert.equal(emptyOut.reason, 'no_source', JSON.stringify(payload));
+    assert.equal(emptyOut.state, 'stale', JSON.stringify(payload));
+    assert.equal(emptyOut.stale, true, JSON.stringify(payload));
+    assert.deepEqual(emptyOut.models, ['claude-opus-5-6:xhigh', 'gpt-6.3-astra:high', 'gemini-4-neon-high'], JSON.stringify(payload));
+    assert.match(empty.stderr, /沿用上一份/, JSON.stringify(payload));
+    assert.match(empty.stderr, /trio: source=cache version=2 state=stale age=\d+s type=general/, JSON.stringify(payload));
+  }
+});
+
 test('no_source feed rejects a cached transcript widened to openai and falls back Claude only', () => {
   const box = sandbox();
   const doc = exampleDoc();

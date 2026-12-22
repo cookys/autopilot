@@ -705,9 +705,29 @@ async function main() {
     const roleEndpoints = roleArg >= 0 && config?.role_endpoints && Array.isArray(config.role_endpoints[role]) ? config.role_endpoints[role] : null;
     const configCandidates = roleEndpoints ? allEndpoints.filter((ep) => roleEndpoints.includes(ep)) : allEndpoints;
     const pool = configCandidates.length ? configCandidates : allEndpoints;
+    // Published local engines (fleet.model-pool/1 local_engines[].dispatch) rank after
+    // the preferred seat and above the in-code table, in rank order (Fleet 01MAEC9WN3).
+    // Full/unreachable is the gateway's live answer plus the local concurrency count;
+    // the published state/free columns are carry-through values and never gate here.
+    let poolDoc = null;
+    const publishedKnown = {};
+    const publishedOrder = [];
+    try {
+      const cand = require('./model-pool').dispatchCandidates(roleArg >= 0 ? role : 'implementer', { env: process.env });
+      poolDoc = { source: cand.source, version: cand.version, skipped: cand.skipped };
+      for (const row of cand.list) {
+        if (publishedKnown[row.endpoint]) continue;
+        publishedOrder.push({ endpoint: row.endpoint, rank: row.rank, model: row.model });
+        const info = endpointInfo(process.env, row.endpoint);
+        if (row.model) info.model = row.model;
+        publishedKnown[row.endpoint] = info;
+      }
+    } catch { /* no readable pool: the in-code table alone, exactly as before */ }
     const table = require('./routing-table').load();
     const roleRow = roleArg >= 0 && table?.roles && typeof table.roles[role] === 'object' ? table.roles[role] : null;
     const preferred = roleRow && typeof roleRow.endpoint === 'string' && roleRow.endpoint ? roleRow.endpoint : null;
+    const publishedExtra = publishedOrder.map((r) => r.endpoint).filter((ep) => !pool.includes(ep) && ep !== preferred);
+    const fullPool = [...pool, ...publishedExtra];
     // A fallback seat is only chosen when cc-shim recognizes the served model id
     // (local-model-names.js roster over local-sandbox-endpoints.json — the same check
     // dispatch-hetero runs before it dispatches). An unrecognized id is exactly the
@@ -747,13 +767,29 @@ async function main() {
         : null;
       // Single-endpoint call: no rotation, no lease branch (probe context has no leaseConfig).
       result = await chooseEndpoint(process.env, [preferred], { [preferred]: preferredInfo }, undefined, preferredGuard);
-      if (!result.choose && pool.length) {
-        const poolResult = await chooseEndpoint(process.env, pool.filter((ep) => ep !== preferred), {}, undefined, fallbackGuard);
-        if (poolResult.choose) result = poolResult;
-        else result = { ...result, detail: `${result.detail || 'endpoint_not_ready'};fallback:${poolResult.detail || 'no_choice'}` };
+      if (!result.choose && fullPool.length) {
+        const preferredDetail = result.detail || '';
+        const poolResult = await chooseEndpoint(process.env, fullPool.filter((ep) => ep !== preferred), publishedKnown, undefined, fallbackGuard);
+        if (poolResult.choose) result = { ...poolResult, preferred_detail: preferredDetail || undefined };
+        else result = { ...result, detail: `${preferredDetail || 'endpoint_not_ready'};fallback:${poolResult.detail || 'no_choice'}` };
       }
     } else {
-      result = await chooseEndpoint(process.env, pool, {}, undefined, fallbackGuard);
+      result = await chooseEndpoint(process.env, fullPool, publishedKnown, undefined, fallbackGuard);
+    }
+    if (poolDoc) {
+      // Source of the selection is visible: list version, what was chosen, and why each
+      // earlier candidate was skipped (detail / preferred_detail name every probe failure).
+      result.model_pool = {
+        source: poolDoc.source,
+        version: poolDoc.version,
+        published: publishedOrder,
+        skipped: poolDoc.skipped,
+      };
+      const skipNote = result.detail || result.preferred_detail || '';
+      process.stderr.write(`local-impl-slot: model-pool source=${poolDoc.source} version=${poolDoc.version == null ? 'unset' : poolDoc.version}`
+        + ` published=${publishedOrder.map((r) => r.endpoint).join(',') || 'none'}`
+        + ` chose=${result.choose ? `${result.endpoint}/${result.model}` : 'none'}`
+        + `${skipNote ? ` skipped=${skipNote}` : ''}\n`);
     }
     console.log(JSON.stringify(result));
     // Not chosen exits 1, so resolve-dispatch keeps pool and load routing for this role.

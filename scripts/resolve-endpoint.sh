@@ -91,6 +91,19 @@ json_array() {
   printf '%s' "$out"
 }
 
+# pool_endpoint_base_url <name> -> prints the published base_url when the
+# fleet.model-pool feed (or its cache) lists <name> under local_engines[].dispatch,
+# else prints nothing. The read goes through scripts/lib/model-pool.js — the ONE
+# shared read function; routing-table.js and dispatch-hetero.sh use the same one.
+# Any failure (no fleet binary, feed down, no cache) yields no candidate and
+# resolution continues exactly as before the pool existed.
+pool_endpoint_base_url() {
+  local _here
+  _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  [ -n "$1" ] || return 1
+  node "$_here/lib/model-pool.js" pool-endpoint "$1" --field base_url 2>/dev/null || true
+}
+
 # token_is_present <ENV_VAR_NAME> -> exit 0 if the named var is set and non-empty.
 # Reads via indirect expansion; NEVER echoes the value. xtrace already disabled.
 token_is_present() {
@@ -325,6 +338,13 @@ resolve_single() {
   [ -n "${!ns_token_var+x}" ] && ns_token_set=1
   [ -n "${!ns_token_file_var+x}" ] && ns_token_set=1
 
+  # candidate 1b lookup runs once, only when the account set no namespace var (the
+  # published list is the no-local-config path; an explicit env pair stays atomic).
+  local _pool_url=""
+  if [ "$ns_url_set" -eq 0 ] && [ "$ns_token_set" -eq 0 ]; then
+    _pool_url="$(pool_endpoint_base_url "$name_lc")"
+  fi
+
   if [ "$ns_url_set" -eq 1 ] || [ "$ns_token_set" -eq 1 ]; then
     # candidate 1: autopilot-namespace (atomic — no fallthrough)
     source="autopilot-namespace"
@@ -351,6 +371,17 @@ resolve_single() {
     # transport opt-in is a namespace-candidate property (there is no provider-native or
     # generic-compatible plaintext story — those are always public https).
     transport="${!ns_transport_var-}"
+  elif [ -n "$_pool_url" ]; then
+    # candidate 1b: published model pool (fleet.model-pool/1 local_engines[].dispatch).
+    # One shared read function (scripts/lib/model-pool.js) feeds this, routing-table.js
+    # and dispatch-hetero.sh alike. A pool base_url is loopback/private by validation,
+    # and publishing it IS the plaintext-LAN consent (this source only).
+    source="model-pool"
+    token_env="$ns_token_var"
+    base_url="$_pool_url"
+    base_url_source="model-pool"
+    transport="plaintext-private"
+    if token_is_present "$token_env"; then token_present="true"; token_source="env"; fi
   elif [ "$name_lc" = "minimax" ]; then
     # candidate 2: provider-native (minimax ONLY)
     source="provider-native"
@@ -377,6 +408,12 @@ resolve_single() {
     missing+=("url_unsafe")
     [ -n "$URL_UNSAFE_REASON" ] && missing+=("$URL_UNSAFE_REASON")
   fi
+  # A pool-published http address is agreed plaintext LAN transport for this source —
+  # loopback included — so the class reads plaintext_private either way and tokenless
+  # local health probing treats it like any other published local endpoint.
+  if [ "$source" = "model-pool" ] && [ "$transport_security" = "loopback" ]; then
+    transport_security="plaintext_private"
+  fi
 
   # A token is required only for a public (tls) endpoint. A loopback or plaintext-private
   # endpoint is local to the operator's own machine or LAN, so it is ready without a token
@@ -393,7 +430,9 @@ resolve_single() {
   RESULT_TRANSPORT="$transport_security"
   [ "$token_present" = "true" ] && [ -z "$token_source" ] && token_source="env"
   RESULT_TOKEN_SOURCE="$token_source"; RESULT_TOKEN_FILE_ERROR="$token_file_error"
-  if [ "$ready" = "true" ] && [ "$transport_security" = "plaintext_private" ]; then
+  # A pool-published base_url IS the plaintext-LAN consent for this source: the
+  # operator published the address knowingly, so only the env opt-in warns here.
+  if [ "$ready" = "true" ] && [ "$transport_security" = "plaintext_private" ] && [ "$source" != "model-pool" ]; then
     printf 'resolve-endpoint: WARNING endpoint %s is PLAINTEXT to a private-range address (%s): bearer and prompts travel unencrypted on this LAN (AUTOPILOT_ENDPOINT_%s_TRANSPORT=plaintext-private)\n' \
       "$name_lc" "$base_url" "$name_uc" >&2
   fi

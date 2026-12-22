@@ -115,6 +115,56 @@ function readNamedEnv(env, name) {
   return String((env || process.env)[name] || '').trim();
 }
 
+// The published local engine row (fleet.model-pool/1 local_engines[].dispatch) that
+// serves this engine — matched by endpoint, id, model or alias. Lazy require: the
+// model-pool reader owns the feed/cache/builtin load order (Fleet 01MAEC9WN3).
+function poolRowFor(needleName, endpoint) {
+  let mp;
+  try { mp = require('./model-pool'); } catch { return null; }
+  const needle = String(needleName || '').trim().toLowerCase();
+  const ep = String(endpoint || '').trim().toLowerCase();
+  if (!needle && !ep) return null;
+  let loaded;
+  try { loaded = mp.localEngines(''); } catch { return null; }
+  const hit = loaded.list.find((row) => (ep && String(row.endpoint).toLowerCase() === ep)
+    || (needle && (String(row.id).toLowerCase() === needle
+      || String(row.model).toLowerCase() === needle
+      || row.aliases.some((a) => String(a).toLowerCase() === needle))));
+  return hit ? { row: hit, pool_source: loaded.source, pool_version: loaded.version } : null;
+}
+
+// A published engine the routing table does not carry: synthesized from the pool row,
+// bwrap-sandboxed like every local seat. max_concurrency and base_url come from the list.
+function poolImplementerEngine(name, opts = {}) {
+  const hit = poolRowFor(name, '');
+  if (!hit) return null;
+  const { row } = hit;
+  const entryRole = row.roles[0] || 'implementer';
+  if (opts.role && String(opts.role).trim().toLowerCase() !== String(entryRole).toLowerCase()) {
+    return null;
+  }
+  const foremanEntry = role('foreman');
+  const out = {
+    engine: row.id,
+    model: row.model,
+    mode: 'default',
+    agent: '',
+    runner: 'cc-shim',
+    endpoint: row.endpoint,
+    sandbox: 'bwrap',
+    role: entryRole,
+    foreman: (foremanEntry && foremanEntry.model) || 'gpt-6.1-terra',
+    family: row.family || 'unknown',
+    local: true,
+    counts_toward_claude_subagent_cap: false,
+    max_running: row.max_concurrency || 1,
+    max_running_source: 'model_pool',
+    provenance: `fleet.model-pool ${row.id} (source=${hit.pool_source} version=${hit.pool_version == null ? 'unset' : hit.pool_version})`,
+  };
+  if (row.base_url) out.base_url = row.base_url;
+  return out;
+}
+
 function notReadyResult(matched, reason) {
   return {
     status: 'not ready',
@@ -144,7 +194,7 @@ function findImplementerEngine(name, opts = {}) {
 
 function implementerEngine(name, opts = {}) {
   const matched = findImplementerEngine(name, opts);
-  if (!matched) return null;
+  if (!matched) return poolImplementerEngine(name, opts);
   const entryRole = matched.role || 'implementer';
   if (opts.role && String(opts.role).trim().toLowerCase() !== String(entryRole).toLowerCase()) {
     return null;
@@ -155,7 +205,11 @@ function implementerEngine(name, opts = {}) {
   }
   const urlEnv = typeof matched.url_env === 'string' ? matched.url_env.trim() : '';
   const baseUrl = readNamedEnv(env, urlEnv);
-  if (urlEnv && !baseUrl) {
+  // Published list first: a local_engines row with max_concurrency (and, when the env
+  // leaves it unset, base_url) replaces the in-code endpoint table (Fleet 01MAEC9WN3).
+  const poolHit = poolRowFor(name, matched.endpoint);
+  const poolRow = poolHit && poolHit.row;
+  if (urlEnv && !baseUrl && !(poolRow && poolRow.base_url)) {
     return opts.explicit ? notReadyResult(matched, 'endpoint_unset') : null;
   }
   const modelEnv = typeof matched.model_env === 'string' ? matched.model_env.trim() : '';
@@ -163,7 +217,9 @@ function implementerEngine(name, opts = {}) {
   const model = envModel || matched.model;
   const foremanEntry = role('foreman');
   const foreman = matched.foreman || (foremanEntry && foremanEntry.model) || 'gpt-6.1-terra';
-  const maxRunning = matched.endpoint ? endpointMaxRunning(matched.endpoint, opts.endpointsPath) : 1;
+  const maxRunning = poolRow && poolRow.max_concurrency
+    ? poolRow.max_concurrency
+    : (matched.endpoint ? endpointMaxRunning(matched.endpoint, opts.endpointsPath) : 1);
   const out = {
     engine: matched.key || matched.model,
     model,
@@ -178,11 +234,14 @@ function implementerEngine(name, opts = {}) {
     local: Boolean(matched.local),
     counts_toward_claude_subagent_cap: matched.counts_toward_claude_subagent_cap === true,
     max_running: maxRunning,
-    max_running_source: matched.max_running_source || 'endpoint_max_running',
+    max_running_source: poolRow && poolRow.max_concurrency
+      ? 'model_pool'
+      : (matched.max_running_source || 'endpoint_max_running'),
     provenance: matched.provenance || '',
   };
   if (engineStatus(matched)) out.serve_status = engineStatus(matched);
   if (baseUrl) out.base_url = baseUrl;
+  else if (poolRow && poolRow.base_url) out.base_url = poolRow.base_url;
   return out;
 }
 

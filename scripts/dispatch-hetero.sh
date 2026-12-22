@@ -7051,11 +7051,14 @@ _local_lane_from_seat() {
 # (LOCAL_RUNNER) for the result and the manifest.
 # The implementer default sets RUNNER=local after pace, so both sites call this.
 # local_sandbox_endpoint_for_model <model>: prints the endpoint name whose
+# local_sandbox_endpoint_for_model <model>: prints the endpoint name whose
 # models/aliases list <model> (case-insensitive, first match in endpoints order);
-# prints nothing (exit 0) when <model> is empty, no endpoint lists it, or the
-# registry cannot be read/parsed — the caller falls back to qwen_local.
+# the published model pool is consulted when no tracked endpoint lists it
+# (Fleet 01MAEC9WN3). Prints nothing (exit 0) when <model> is empty, nothing
+# lists it, or the registries cannot be read — the caller falls back to qwen_local.
 local_sandbox_endpoint_for_model() {
-  node -e '
+  local _ep
+  _ep="$(node -e '
     const fs = require("fs");
     let doc;
     try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
@@ -7075,7 +7078,13 @@ local_sandbox_endpoint_for_model() {
       }
     }
     process.exit(0);
-  ' "$SELF_DIR/lib/local-sandbox-endpoints.json" "$1" 2>/dev/null || true
+  ' "$SELF_DIR/lib/local-sandbox-endpoints.json" "$1" 2>/dev/null || true)"
+  if [ -n "$_ep" ]; then
+    printf '%s' "$_ep"
+    return 0
+  fi
+  [ -n "$1" ] || return 0
+  node "$SELF_DIR/lib/model-pool.js" pool-endpoint "$1" --field endpoint 2>/dev/null || true
 }
 # routing_default_model / routing_default_endpoint — the qualified implementer seat this rail
 # defaults to (scripts/lib/routing-table.json roles.implementer.model / .endpoint), read through
@@ -7192,7 +7201,9 @@ resolve_local_lane() {
   if [[ ! "$LOCAL_LANE" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$LOCAL_LANE" == "." ]] || [[ "$LOCAL_LANE" == ".." ]]; then
     die_precondition "--runner local refuses AUTOPILOT_LANE that is empty, '.' or '..', or contains '/' or a character outside [A-Za-z0-9._-]"
   fi
-  # Endpoint-configured x-lane (llmgw gpu-eval) wins over the seat/lane name.
+  # Endpoint-configured x-lane header wins over the seat/lane name. The tracked
+  # registry carries no lane headers today: the llmgw exam lane (gpu-eval) is set by
+  # engine-qualify's exam path (Fleet 01MAEC9WN3); daily dispatch keeps the seat name.
   # The value is a lane name, not a credential.
   if [ -n "${ENDPOINT:-}" ] && declare -F local_sandbox_endpoint_header >/dev/null 2>&1; then
     _ep_lane="$(local_sandbox_endpoint_header "$ENDPOINT" "x-lane" 2>/dev/null || true)"

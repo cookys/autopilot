@@ -1,5 +1,5 @@
 {
-  "_note": "Named endpoints whose cc-shim IMPLEMENTER dispatches must run under --sandbox bwrap (PM 01M748P8G8). One list, read by scripts/dispatch-hetero.sh and src/engine/autopilot-engine.js. Not transport_security: that field is the usage-ledger account alias and is credential-dependent. Today qwen_local, glm_local, qwen4_35b_local, and llmgw. local_gateway_hosts: hostnames, or an RFC1918 IPv4 that equals a list entry exactly, of fleet-owned gateways. Public IPv4, IPv6 literals and unlisted addresses do not qualify. The CN dispatch gate treats a listed endpoint as local only when resolve-endpoint.sh shows loopback or one of these hosts. Per-host entries go in ~/.autopilot/config.json local_gateway_hosts; RFC1918 IPv4 is allowed. This tracked list stays empty. endpoint_max_running: optional map of endpoint name (case-insensitive) to positive integer default concurrency for engine-qualify implementer --endpoint <name> when --concurrency is omitted (defaults to 1 when absent). context_cap is that endpoint's context ceiling in tokens; autocompact_tokens is the cc-shim claude --autocompact window (when only context_cap is set the window is context_cap minus 34000; a result below 100000 is not passed).",
+  "_note": "Named endpoints whose cc-shim IMPLEMENTER dispatches must run under --sandbox bwrap (PM 01M748P8G8). One list, read by scripts/dispatch-hetero.sh and src/engine/autopilot-engine.js. Not transport_security: that field is the usage-ledger account alias and is credential-dependent. Today qwen_local, glm_local, qwen4_35b_local, and llmgw. local_gateway_hosts: hostnames, or an RFC1918 IPv4 that equals a list entry exactly, of fleet-owned gateways. Public IPv4, IPv6 literals and unlisted addresses do not qualify. The CN dispatch gate treats a listed endpoint as local only when resolve-endpoint.sh shows loopback or one of these hosts. Per-host entries go in ~/.autopilot/config.json local_gateway_hosts; RFC1918 IPv4 is allowed. This tracked list stays empty. endpoint_max_running: optional map of endpoint name (case-insensitive) to positive integer default concurrency for engine-qualify implementer --endpoint <name> when --concurrency is omitted (defaults to 1 when absent); a fleet.model-pool local_engines.dispatch row with max_concurrency overrides it, so these are the no-pool defaults (llmgw 39 per its 39-path gateway). Endpoints published through the pool count as listed local endpoints too: bwrap is forced, no_token lane auth applies, and a new endpoint name needs no entry here. The llmgw exam lane (x-lane gpu-eval) moved out of this file: engine-qualify's exam path sets it; daily dispatch carries the seat name. context_cap is that endpoint's context ceiling in tokens; autocompact_tokens is the cc-shim claude --autocompact window (when only context_cap is set the window is context_cap minus 34000; a result below 100000 is not passed).",
   "local_sandbox_endpoints": [
     "glm_local",
     "qwen4_35b_local",
@@ -8,7 +8,7 @@
   ],
   "local_gateway_hosts": [],
   "bench_window_endpoints": [],
-  "endpoint_max_running": { "qwen4_35b_local": 64, "glm_local": 16, "qwen_local": 12, "llmgw": 1 },
+  "endpoint_max_running": { "qwen4_35b_local": 64, "glm_local": 16, "qwen_local": 12, "llmgw": 39 },
   "endpoints": {
     "glm_local": {
       "models": ["GLM-5.3-Flash"],
@@ -41,13 +41,12 @@
     },
     "llmgw": {
       "models": ["glimmer-1.5"],
-      "max_running": 1,
+      "max_running": 39,
       "no_token": true,
       "private_lane_ok": true,
       "bench_window": false,
       "kind": "engine",
       "aliases": ["llmgw", "glimmer-1.5", "muse-glimmer-1.5", "glimmer-1.5-gw"],
-      "headers": { "x-lane": "gpu-eval" },
       "sampling": { "temperature": 1.0, "top_p": 0.95 }
     }
   },

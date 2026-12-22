@@ -1,0 +1,367 @@
+'use strict';
+// model-pool-local-engines.test.js — the published local engine list
+// (fleet.model-pool/1 local_engines[].dispatch) drives resolution, concurrency,
+// sandbox listing, rank rotation and provenance with NO per-account edits
+// (Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47). Fake fleet binary + fake loopback
+// gateways; no real service is contacted.
+//
+// Negative controls (evidence-discipline §58):
+//   - "名單優先" red case: `resolves from the published list with no env and no file
+//     edits` — reverting pool priority makes its base_url/max_running_source pins red.
+//   - URL validation red case: `drops only the row whose base_url is a public IP` —
+//     removing the base_url check makes it red (the row would survive with base_url).
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn, spawnSync } = require('node:child_process');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const MODEL_POOL_JS = path.join(ROOT, 'scripts', 'lib', 'model-pool.js');
+const ROUTING_TABLE_JS = path.join(ROOT, 'scripts', 'lib', 'routing-table.js');
+const SLOT_JS = path.join(ROOT, 'scripts', 'lib', 'local-impl-slot.js');
+const ENDPOINT_SH = path.join(ROOT, 'scripts', 'resolve-endpoint.sh');
+const ENDPOINT_SH_LIB = path.join(ROOT, 'scripts', 'lib', 'local-sandbox-endpoint.sh');
+
+function sandbox() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mple-home-'));
+  const auto = path.join(home, '.autopilot');
+  fs.mkdirSync(auto, { recursive: true });
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'mple-bin-'));
+  return { home, auto, bin };
+}
+
+function writeFleetStub(box, docFile) {
+  const file = path.join(box.bin, 'fleet');
+  const body = docFile
+    ? `#!/usr/bin/env bash\nif [[ "$1" == feed && "$2" == show ]]; then\n  node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(JSON.stringify({entries:[{name:"fleet.model-pool",payload:JSON.stringify(d)}]}))' "${docFile}"\n  exit 0\nfi\necho unexpected >&2\nexit 2\n`
+    : '#!/usr/bin/env bash\necho courier-missing >&2\nexit 1\n';
+  fs.writeFileSync(file, body);
+  fs.chmodSync(file, 0o755);
+  return file;
+}
+
+function writeDoc(box, doc) {
+  const file = path.join(box.auto, 'pool-doc.json');
+  fs.writeFileSync(file, JSON.stringify(doc));
+  return file;
+}
+
+function glimmerRow(overrides = {}) {
+  return {
+    id: 'glimmer-1.5', model: 'glimmer-1.5', state: 'ok', max_concurrency: 39, free: 12,
+    dispatch: {
+      endpoint: 'llmgw', base_url: 'http://192.168.9.10:8780', rank: 20,
+      roles: ['implementer'], family: 'meta', aliases: ['muse-glimmer-1.5'],
+      ...overrides,
+    },
+  };
+}
+
+function baseDoc(rows) {
+  return {
+    schema: 'fleet.model-pool/1', version: 7, generated_at: '2026-12-22T08:00:00Z',
+    roles: {}, engine_rules: [], local_engines: rows,
+    role_pools: {
+      implementer: {
+        cloud: [],
+        local: [
+          { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
+          { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
+          { runner: 'cc-shim', model: 'glimmer-2', hint: 'published' },
+        ],
+      },
+    },
+  };
+}
+
+function baseEnv(box, extra = {}) {
+  return {
+    ...process.env,
+    HOME: box.home,
+    AUTOPILOT_HOME: box.auto,
+    AUTOPILOT_FLEET_BIN: path.join(box.bin, 'fleet'),
+    POOL_DOC_FILE: path.join(box.auto, 'pool-doc.json'),
+    TMPDIR: os.tmpdir(),
+    ...extra,
+  };
+}
+
+function runCli(box, args, extra = {}) {
+  return spawnSync(process.execPath, [MODEL_POOL_JS, ...args], {
+    env: baseEnv(box, extra), encoding: 'utf8',
+  });
+}
+
+function runRoutingTable(box, args, extra = {}) {
+  return spawnSync(process.execPath, [ROUTING_TABLE_JS, ...args], {
+    env: baseEnv(box, extra), encoding: 'utf8',
+  });
+}
+
+function runEndpointSh(box, name, extra = {}) {
+  return spawnSync('bash', [ENDPOINT_SH, name], {
+    env: baseEnv(box, extra), encoding: 'utf8',
+  });
+}
+
+// A fake gateway: 200 {data:[{id}]} on /v1/models, or `status` for the full case.
+function startGateway(model, status = 200) {
+  const server = http.createServer((req, res) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(status === 200 ? { data: [{ id: model }] } : { error: 'busy' }));
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
+  });
+}
+
+test('resolves from the published list with no env and no file edits (negative control for 名單優先)', () => {
+  const box = sandbox();
+  writeFleetStub(box, writeDoc(box, baseDoc([glimmerRow()])));
+  // No AUTOPILOT_ENDPOINT_* env, no endpoints.env, nothing else changed.
+  const eng = runRoutingTable(box, ['implementer-engine', 'glimmer-1.5']);
+  assert.equal(eng.status, 0, eng.stderr);
+  const got = JSON.parse(eng.stdout);
+  assert.equal(got.endpoint, 'llmgw');
+  assert.equal(got.max_running, 39, 'published max_concurrency replaces the in-code cap');
+  assert.equal(got.max_running_source, 'model_pool');
+  assert.equal(got.base_url, 'http://192.168.9.10:8780', 'base_url comes from the list');
+  assert.equal(got.sandbox, 'bwrap');
+
+  const ep = runEndpointSh(box, 'llmgw');
+  assert.equal(ep.status, 0, ep.stderr);
+  const resolved = JSON.parse(ep.stdout);
+  assert.equal(resolved.ready, true);
+  assert.equal(resolved.base_url, 'http://192.168.9.10:8780');
+  assert.equal(resolved.base_url_source, 'model-pool');
+  assert.equal(resolved.transport_security, 'plaintext_private', 'the published LAN http address is the consented plaintext transport');
+});
+
+test('removing Glimmer from the list: the next resolution does not select it', () => {
+  const box = sandbox();
+  writeFleetStub(box, writeDoc(box, baseDoc([])));
+  const cli = runCli(box, ['pool-endpoint', 'llmgw']);
+  assert.equal(cli.status, 1, 'no pool row for llmgw');
+  const eng = runRoutingTable(box, ['implementer-engine', 'glimmer-1.5']);
+  const got = JSON.parse(eng.stdout);
+  assert.equal(got.ready, false, 'without the published row the seat is not resolvable from the list alone');
+});
+
+test('a brand-new engine and endpoint name resolve without any code change, sandboxed', () => {
+  const box = sandbox();
+  const row = {
+    id: 'glimmer-2', model: 'glimmer-2', state: 'ok', max_concurrency: 5, free: 1,
+    dispatch: { endpoint: 'hyperion_gw', base_url: 'http://10.1.2.3:9000', rank: 10, roles: ['implementer'], family: 'meta', aliases: [] },
+  };
+  writeFleetStub(box, writeDoc(box, baseDoc([row])));
+  const eng = runRoutingTable(box, ['implementer-engine', 'glimmer-2']);
+  assert.equal(eng.status, 0, eng.stderr);
+  const got = JSON.parse(eng.stdout);
+  assert.equal(got.runner, 'cc-shim');
+  assert.equal(got.endpoint, 'hyperion_gw');
+  assert.equal(got.sandbox, 'bwrap', 'a pool endpoint is a local endpoint: bwrap forced');
+  assert.equal(got.max_running, 5);
+  assert.equal(got.base_url, 'http://10.1.2.3:9000');
+
+  // The dispatch rail's listed check (bwrap enforcement) and no_token lane auth
+  // must both fire for a name that exists in no tracked table.
+  const listed = spawnSync('bash', ['-c',
+    `source ${JSON.stringify(ENDPOINT_SH_LIB)}; local_sandbox_endpoint_listed hyperion_gw`],
+    { env: baseEnv(box), encoding: 'utf8' });
+  assert.equal(listed.status, 0, `listed rc=${listed.status}: ${listed.stderr}`);
+  const noToken = spawnSync('bash', ['-c',
+    `source ${JSON.stringify(ENDPOINT_SH_LIB)}; local_sandbox_endpoint_no_token hyperion_gw`],
+    { env: baseEnv(box), encoding: 'utf8' });
+  assert.equal(noToken.status, 0, `no_token rc=${noToken.status}: ${noToken.stderr}`);
+});
+
+test('drops only the row whose base_url is a public IP (negative control for the URL check)', () => {
+  const box = sandbox();
+  const rows = [
+    glimmerRow(),
+    { id: 'bad-public', model: 'bad-public', state: 'ok', max_concurrency: 4, free: 0,
+      dispatch: { endpoint: 'bad_public', base_url: 'http://8.8.8.8:9000', rank: 5, roles: ['implementer'], family: 'meta', aliases: [] } },
+  ];
+  writeFleetStub(box, writeDoc(box, baseDoc(rows)));
+  const cli = runCli(box, ['local-engines', 'implementer']);
+  assert.equal(cli.status, 0, cli.stderr);
+  const out = JSON.parse(cli.stdout);
+  assert.deepEqual(out.list.map((r) => r.id), ['glimmer-1.5'], 'the good row survives');
+  assert.equal(out.skipped.length, 1);
+  assert.equal(out.skipped[0].id, 'bad-public');
+  assert.equal(out.skipped[0].why, 'base_url_not_private');
+  assert.match(cli.stderr, /bad-public.*base_url_not_private/, 'one warning line for the dropped row');
+});
+
+test('drops rows with a hostname, credentials, query, fragment or a secret field — and only those rows', () => {
+  const box = sandbox();
+  const rows = [
+    { id: 'hostname', model: 'm1', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_hostname', base_url: 'http://gw.lan:9000', rank: 1, roles: ['implementer'], family: 'meta', aliases: [] } },
+    { id: 'userinfo', model: 'm2', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_userinfo', base_url: 'http://user:pw@10.0.0.1:9000', rank: 2, roles: ['implementer'], family: 'meta', aliases: [] } },
+    { id: 'query', model: 'm3', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_query', base_url: 'http://10.0.0.2:9000/x?y=1', rank: 3, roles: ['implementer'], family: 'meta', aliases: [] } },
+    { id: 'fragment', model: 'm4', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_fragment', base_url: 'http://10.0.0.3:9000/x#f', rank: 4, roles: ['implementer'], family: 'meta', aliases: [] } },
+    { id: 'secret', model: 'm5', state: 'ok', max_concurrency: 1, api_key: 'not-again',
+      dispatch: { endpoint: 'ep_secret', base_url: 'http://10.0.0.4:9000', rank: 5, roles: ['implementer'], family: 'meta', aliases: [] } },
+    glimmerRow(),
+  ];
+  writeFleetStub(box, writeDoc(box, baseDoc(rows)));
+  const cli = runCli(box, ['local-engines', 'implementer']);
+  const out = JSON.parse(cli.stdout);
+  assert.deepEqual(out.list.map((r) => r.id), ['glimmer-1.5'], 'exactly the valid row remains');
+  assert.deepEqual(
+    out.skipped.map((s) => `${s.id}:${s.why}`).sort(),
+    [
+      'fragment:base_url_fragment', 'hostname:base_url_not_private',
+      'query:base_url_query', 'secret:secret_field', 'userinfo:base_url_userinfo',
+    ],
+    'each bad row is dropped alone, with its reason');
+});
+
+test('rank rotation: a3b full or unreachable selects the published engine; all failing goes to cloud fallback', async () => {
+  const box = sandbox();
+  const gw = await startGateway('glimmer-1.5');
+  const rows = [glimmerRow({ base_url: `http://127.0.0.1:${gw.port}` })];
+  writeFleetStub(box, writeDoc(box, baseDoc(rows)));
+  // Async spawn: the fake gateway lives in THIS process, and a sync wait would block
+  // its event loop, so the probe child could never get an answer.
+  const run = (url, transport) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [SLOT_JS, '--probe-only', '--role', 'implementer'], {
+      env: baseEnv(box, {
+        AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL: url,
+        ...(transport ? { AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TRANSPORT: transport } : {}),
+        AUTOPILOT_LOCAL_SLOT_RR_FILE: path.join(box.auto, 'rr.json'),
+      }),
+      encoding: 'utf8',
+    });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('exit', () => resolve({ stdout: out, stderr: err }));
+  });
+
+  // a3b unreachable: connection refused on a private-range URL.
+  const dead = await run('http://10.255.255.1:1', 'plaintext-private');
+  const deadOut = JSON.parse(dead.stdout);
+  assert.equal(deadOut.choose, true, `dead a3b → published engine: ${dead.stdout} ${dead.stderr}`);
+  assert.equal(deadOut.endpoint, 'llmgw');
+  assert.equal(deadOut.model, 'glimmer-1.5');
+  assert.equal(deadOut.model_pool.version, 7, 'provenance carries the list version');
+  assert.match(dead.stderr, /model-pool source=\w+ version=7/, 'provenance on stderr');
+
+  // a3b full: the gateway answers 503.
+  const fullGw = await startGateway('qwen4-a3b', 503);
+  const busy = await run(`http://127.0.0.1:${fullGw.port}`, 'plaintext-private');
+  const busyOut = JSON.parse(busy.stdout);
+  assert.equal(busyOut.choose, true, `full a3b → published engine: ${busy.stdout} ${busy.stderr}`);
+  assert.equal(busyOut.endpoint, 'llmgw');
+  assert.match(busy.stderr, /skipped=/, 'why the earlier candidate was skipped is on the record');
+
+  // Everything failing: the probe declines and the caller (resolve-dispatch) takes
+  // its existing cloud fallback; nothing local is chosen. The published list now
+  // points at the just-closed port, so every candidate is dead.
+  const deadGw = await startGateway('glimmer-1.5');
+  const deadPort = deadGw.port;
+  await new Promise((r) => deadGw.server.close(r));
+  fs.writeFileSync(path.join(box.auto, 'pool-doc.json'), JSON.stringify(baseDoc([glimmerRow({ base_url: `http://127.0.0.1:${deadPort}` })])));
+  const none = await run(`http://127.0.0.1:${deadPort}`, 'plaintext-private');
+  const noneOut = JSON.parse(none.stdout);
+  assert.equal(noneOut.choose, false, 'no local seat when nothing answers');
+  assert.equal(noneOut.reason, 'no_free_slot');
+  gw.server.close();
+  fullGw.server.close();
+});
+
+test('rank order: the lower rank wins over list-array order', async () => {
+  const box = sandbox();
+  const gw = await startGateway('glimmer-2');
+  const rows = [
+    glimmerRow({ base_url: 'http://10.9.9.9:1' }), // rank 20, unreachable
+    {
+      id: 'glimmer-2', model: 'glimmer-2', state: 'ok', max_concurrency: 5, free: 1,
+      dispatch: { endpoint: 'hyperion_gw', base_url: `http://127.0.0.1:${gw.port}`, rank: 10, roles: ['implementer'], family: 'meta', aliases: [] },
+    },
+  ];
+  writeFleetStub(box, writeDoc(box, baseDoc(rows)));
+  const out = await new Promise((resolve) => {
+    const child = spawn(process.execPath, [SLOT_JS, '--probe-only', '--role', 'implementer'], {
+      env: baseEnv(box, {
+        AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL: 'http://10.255.255.1:1',
+        AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TRANSPORT: 'plaintext-private',
+        AUTOPILOT_LOCAL_SLOT_RR_FILE: path.join(box.auto, 'rr.json'),
+      }),
+      encoding: 'utf8',
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('exit', () => resolve({ stdout, stderr }));
+  });
+  const got = JSON.parse(out.stdout);
+  assert.equal(got.choose, true, out.stderr);
+  assert.equal(got.endpoint, 'hyperion_gw', 'rank 10 is tried before rank 20 despite coming second in the list');
+  assert.equal(got.model, 'glimmer-2');
+  gw.server.close();
+});
+
+test('models outside role_pools are not selected', () => {
+  const box = sandbox();
+  const row = glimmerRow();
+  const doc = baseDoc([row, {
+    id: 'unlisted-eng', model: 'unlisted-eng', state: 'ok', max_concurrency: 3, free: 0,
+    dispatch: { endpoint: 'unlisted_ep', base_url: 'http://10.0.0.8:9000', rank: 1, roles: ['implementer'], family: 'meta', aliases: [] },
+  }]);
+  writeFleetStub(box, writeDoc(box, doc));
+  const cli = runCli(box, ['local-engines', 'implementer']);
+  // local-engines is role-agnostic; the role_pools gate sits on dispatchCandidates.
+  const plain = JSON.parse(cli.stdout);
+  assert.equal(plain.list.length, 2);
+  const script = `const mp=require(${JSON.stringify(MODEL_POOL_JS)});process.stdout.write(JSON.stringify(mp.dispatchCandidates('implementer',{env:process.env})))`;
+  const gated = spawnSync(process.execPath, ['-e', script], { env: baseEnv(box), encoding: 'utf8' });
+  const cand = JSON.parse(gated.stdout);
+  assert.deepEqual(cand.list.map((r) => r.id), ['glimmer-1.5'], 'unlisted-eng is not in role_pools.implementer and is not selected');
+});
+
+test('hub unreachable with a cache uses the cache; with neither, behavior matches the pre-pool baseline', () => {
+  const box = sandbox();
+  // First successful read writes the cache.
+  writeFleetStub(box, writeDoc(box, baseDoc([glimmerRow()])));
+  const first = runCli(box, ['pool-endpoint', 'llmgw']);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).pool_source, 'feed');
+  assert.equal(fs.existsSync(path.join(box.auto, 'model-pool.cache.json')), true);
+
+  // Hub gone: the cache answers.
+  writeFleetStub(box, null);
+  const cached = runCli(box, ['pool-endpoint', 'llmgw']);
+  assert.equal(cached.status, 0, cached.stderr);
+  const hit = JSON.parse(cached.stdout);
+  assert.equal(hit.pool_source, 'cache', 'the last received list is reused');
+  assert.equal(hit.base_url, 'http://192.168.9.10:8780');
+
+  // Neither: the pool contributes nothing and resolution is exactly the old path.
+  const bare = sandbox();
+  writeFleetStub(bare, null);
+  const none = runEndpointSh(bare, 'llmgw');
+  const resolved = JSON.parse(none.stdout);
+  assert.equal(resolved.source, 'generic-compatible', 'falls through to the pre-pool candidate chain');
+  assert.equal(resolved.base_url_source, 'none');
+  assert.equal(resolved.ready, false, 'and is not ready, as before the pool existed');
+});
+
+test('daily dispatch lane is the seat name (no endpoint header); the exam path pins gpu-eval', () => {
+  const registry = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts', 'lib', 'local-sandbox-endpoints.json'), 'utf8'));
+  assert.equal(registry.endpoints.llmgw.headers, undefined, 'the llmgw exam lane moved out of the tracked registry');
+  const qualify = fs.readFileSync(path.join(ROOT, 'scripts', 'engine-qualify.js'), 'utf8');
+  assert.match(qualify, /AUTOPILOT_LANE = 'gpu-eval'/, 'engine-qualify sets the exam lane');
+  assert.match(qualify, /llmgw/, '…for the llmgw exam endpoint');
+});

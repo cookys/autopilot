@@ -6,11 +6,12 @@
 //   1. timeout `fleet feed show fleet.model-pool --json` → parse stdout only; take the
 //      entries[] item whose name is fleet.model-pool and read its payload (JSON string)
 //   2. per section, assemble the document: cloud_operators, data_class_policy,
-//      cn_repo_allowlist_families, private_code_exceptions, role_pools and trio come from
-//      the feed when that key is present, otherwise from the builtin section; unknown keys
-//      are ignored. The assembled document is then validated as a whole with the same rules
-//      (a missing section can never be laxer than builtin). A section that is present but
-//      null or malformed rejects the whole feed (no per-section substitution).
+//      cn_repo_allowlist_families, private_code_exceptions, role_pools, trio and
+//      local_engines come from the feed when that key is present, otherwise from the
+//      builtin section; unknown keys are ignored. The assembled document is then
+//      validated as a whole with the same rules (a missing section can never be laxer
+//      than builtin). A section that is present but null or malformed rejects the whole
+//      feed (no per-section substitution).
 //   3. when at least one section came from the feed, atomic write
 //      ${AUTOPILOT_HOME:-$HOME/.autopilot}/model-pool.cache.json as
 //      { cache_schema: 'model-pool-cache/2', section_sources, doc }. The cached doc
@@ -57,7 +58,15 @@ const SECTION_KEYS = Object.freeze([
   'private_code_exceptions',
   'role_pools',
   'trio',
+  'local_engines',
 ]);
+
+// fleet.model-pool/1 local_engines[].dispatch — the published local-engine row
+// (Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47). endpoint is a resolve-endpoint name
+// (env-var safe); base_url, when present, must be an http(s) URL at an IP literal
+// in a private range or the loopback range, with no userinfo, query or fragment.
+const LOCAL_ENGINE_ENDPOINT_RE = /^[A-Za-z0-9_]+$/;
+const LOCAL_ENGINE_SECRET_FIELD_RE = /token|key|secret|authorization/i;
 
 const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
 const POLICY_PATH = path.join(__dirname, 'data-class-policy.json');
@@ -311,6 +320,14 @@ function validate(doc) {
       }
     }
   }
+  // Structural floor only: row-level dispatch problems drop the row at read time
+  // (one warning each) and must never invalidate the whole published list.
+  if (doc.local_engines != null) {
+    if (!Array.isArray(doc.local_engines)) return 'local_engines';
+    for (const row of doc.local_engines) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return 'local_engines_row';
+    }
+  }
   if (Object.prototype.hasOwnProperty.call(doc, 'trio')) {
     const block = validateTrioBlock(doc.trio);
     if (typeof block === 'string') return block;
@@ -325,6 +342,7 @@ function builtinSection(key) {
     case 'cn_repo_allowlist_families': return readJsonFile(FAMILIES_PATH);
     case 'private_code_exceptions': return [];
     case 'role_pools': return JSON.parse(JSON.stringify(BUILTIN_ROLE_POOLS));
+    case 'local_engines': return [];
     case 'trio': {
       const seats = builtinTrioSeats();
       return seats ? { general: seats } : undefined;
@@ -460,9 +478,12 @@ function unpackCache(raw) {
     const doc = { ...raw.doc };
     const section_sources = {};
     for (const key of SECTION_KEYS) {
-      if (src[key] !== 'feed' && src[key] !== 'builtin') return null;
-      section_sources[key] = src[key];
-      if (src[key] === 'builtin') {
+      // Caches written before local_engines became a section carry no entry for it:
+      // a missing key reads as builtin so an older cache stays usable (Fleet 01MAEC9WN3).
+      const kind = src[key] == null && key === 'local_engines' ? 'builtin' : src[key];
+      if (kind !== 'feed' && kind !== 'builtin') return null;
+      section_sources[key] = kind;
+      if (kind === 'builtin') {
         const value = builtinSection(key);
         if (value === undefined) delete doc[key];
         else doc[key] = value;
@@ -705,6 +726,193 @@ function dataClassPolicy(opts = {}) {
 function repoAllowlistFamilies(opts = {}) {
   const listed = loadModelPool(opts).doc.cn_repo_allowlist_families.repo_allowlist_families;
   return Array.isArray(listed) ? listed.map(String) : [];
+}
+
+// --- local_engines[].dispatch (Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47) --------
+// One published list drives every seat: base_url, concurrency cap, rank order and
+// role scope come from the feed; a row that fails validation is dropped alone (one
+// warning line, same list still valid) and a row carrying a token-like field is
+// dropped outright — published dispatch bytes never carry credentials.
+
+const rowWarnPrinted = new Set();
+
+function warnRowOnce(line, key) {
+  if (rowWarnPrinted.has(key)) return;
+  rowWarnPrinted.add(key);
+  warn(line);
+}
+
+function canonicalIpv4Host(host) {
+  if (!/^[0-9]{1,3}(\.[0-9]{1,3}){3}$/.test(host)) return false;
+  for (const part of host.split('.')) {
+    if (part.length > 1 && part.startsWith('0')) return false; // WHATWG reads a leading 0 as octal
+    if (Number(part) > 255) return false;
+  }
+  return true;
+}
+
+function ipv4Private(host) {
+  if (!canonicalIpv4Host(host)) return false;
+  const [a, b] = host.split('.').map(Number);
+  if (a === 10 || a === 127) return true; // RFC1918 10/8, loopback 127/8
+  if (a === 169 && b === 254) return true; // link-local
+  if (a === 192 && b === 168) return true; // RFC1918 192.168/16
+  return a === 172 && b >= 16 && b <= 31; // RFC1918 172.16/12
+}
+
+function ipv6Private(host) {
+  if (!/^[0-9a-f:]+$/.test(host) || host.includes(':::')) return false;
+  if (host === '::1') return true; // loopback
+  const first = host.split(':')[0];
+  if (!/^[0-9a-f]{1,4}$/.test(first)) return false;
+  const n = parseInt(first, 16);
+  return (n & 0xfc00) === 0xfc00 // fc00::/7 ULA
+    || (n & 0xffc0) === 0xfe80; // fe80::/10 link-local
+}
+
+// base_url shape: scheme http(s), an IP literal host (private range or loopback),
+// optional port and path; no userinfo, no query, no fragment, no whitespace.
+function poolBaseUrlReason(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') return 'base_url_missing';
+  if (/\s/.test(raw)) return 'base_url_whitespace';
+  if (raw.includes('?')) return 'base_url_query';
+  if (raw.includes('#')) return 'base_url_fragment';
+  const m = /^(https?):\/\/([^/]+)(\/.*)?$/.exec(raw);
+  if (!m) return 'base_url_shape';
+  const authority = m[2];
+  if (authority.includes('@')) return 'base_url_userinfo';
+  let host = authority;
+  let port = '';
+  if (authority.startsWith('[')) {
+    const bracket = /^(\[[0-9a-fA-F:]+\])(:(\d{1,5}))?$/.exec(authority);
+    if (!bracket) return 'base_url_host';
+    host = bracket[1].slice(1, -1);
+    port = bracket[3] || '';
+  } else {
+    const withPort = /^(.*):(\d{1,5})$/.exec(authority);
+    if (withPort) {
+      host = withPort[1];
+      port = withPort[2];
+      if (host.includes(':')) return 'base_url_host'; // bare (unbracketed) IPv6 is not a valid URL host
+    } else {
+      host = authority;
+    }
+  }
+  if (port && !(Number(port) >= 1 && Number(port) <= 65535)) return 'base_url_port';
+  if (!ipv4Private(host) && !ipv6Private(host)) return 'base_url_not_private';
+  return '';
+}
+
+function localEngineRowProblem(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return 'row_shape';
+  if (!isNonEmptyString(row.id)) return 'id';
+  if (!isNonEmptyString(row.model)) return 'model';
+  if (row.max_concurrency != null
+    && (!Number.isSafeInteger(row.max_concurrency) || row.max_concurrency < 1)) return 'max_concurrency';
+  if (row.dispatch == null) return ''; // published without dispatch: simply not a dispatch candidate
+  const d = row.dispatch;
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return 'dispatch_shape';
+  if (!LOCAL_ENGINE_ENDPOINT_RE.test(String(d.endpoint || ''))) return 'endpoint';
+  if (d.base_url != null) {
+    const why = poolBaseUrlReason(d.base_url);
+    if (why) return why;
+  }
+  if (typeof d.rank !== 'number' || !Number.isFinite(d.rank)) return 'rank';
+  if (!isStringArray(d.roles) || d.roles.length === 0 || !d.roles.every(isNonEmptyString)) return 'roles';
+  if (d.family != null && !isNonEmptyString(d.family)) return 'family';
+  if (d.aliases != null && !isStringArray(d.aliases)) return 'aliases';
+  return '';
+}
+
+function rowHasSecretField(row) {
+  const keys = [
+    ...Object.keys(row).filter((k) => k !== 'dispatch'),
+    ...Object.keys(row.dispatch || {}).map((k) => `dispatch.${k}`),
+  ];
+  return keys.some((k) => LOCAL_ENGINE_SECRET_FIELD_RE.test(k));
+}
+
+/**
+ * Published local engines dispatchable for <role>, rank ascending (stable on ties).
+ * Per-row validation: a bad row is dropped with one warning; the rest of the list
+ * stays valid. `skipped` names every dropped row and why. The feed's state/free
+ * columns are publish-time values and are carried through but never gate here.
+ */
+function localEngines(role, opts = {}) {
+  const loaded = loadModelPool(opts);
+  const rows = Array.isArray(loaded.doc.local_engines) ? loaded.doc.local_engines : [];
+  const list = [];
+  const skipped = [];
+  const wantRole = String(role || '').trim().toLowerCase();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    let problem = localEngineRowProblem(row);
+    if (!problem && rowHasSecretField(row)) problem = 'secret_field';
+    if (problem) {
+      skipped.push({ index: i, id: row && row.id, why: problem });
+      warnRowOnce(`model-pool: local_engines row ${i} (${(row && row.id) || 'unnamed'}) dropped: ${problem}`, `i${i}:${problem}`);
+      continue;
+    }
+    if (!row.dispatch) continue;
+    if (wantRole && !row.dispatch.roles.map((r) => r.toLowerCase()).includes(wantRole)) continue;
+    list.push({
+      id: row.id,
+      model: row.model,
+      endpoint: row.dispatch.endpoint,
+      base_url: typeof row.dispatch.base_url === 'string' ? row.dispatch.base_url : '',
+      rank: row.dispatch.rank,
+      roles: [...row.dispatch.roles],
+      family: row.dispatch.family || '',
+      aliases: Array.isArray(row.dispatch.aliases) ? [...row.dispatch.aliases] : [],
+      max_concurrency: Number.isSafeInteger(row.max_concurrency) ? row.max_concurrency : null,
+      state: row.state == null ? '' : row.state,
+      free: row.free == null ? null : row.free,
+    });
+  }
+  list.sort((a, b) => a.rank - b.rank);
+  return {
+    source: loaded.source,
+    version: typeof loaded.doc.version === 'number' ? loaded.doc.version : null,
+    list,
+    skipped,
+  };
+}
+
+/**
+ * role_pools-gated view of localEngines: a published engine is dispatchable for a
+ * role only when that role's pool lists the model. Nothing listed → nothing selected.
+ */
+function dispatchCandidates(role, opts = {}) {
+  const result = localEngines(role, opts);
+  const loaded = loadModelPool(opts);
+  const key = String(role || '').trim();
+  const pool = key && loaded.doc.role_pools ? loaded.doc.role_pools[key] : null;
+  const listed = new Set();
+  if (pool) {
+    for (const side of ['local', 'cloud']) {
+      for (const row of (Array.isArray(pool[side]) ? pool[side] : [])) {
+        if (row && typeof row.model === 'string') listed.add(row.model);
+      }
+    }
+  }
+  const list = pool ? result.list.filter((row) => listed.has(row.model)) : [];
+  const skipped = pool ? result.skipped : [...result.skipped, { id: '', why: `role_pools has no ${key} pool` }];
+  return { source: result.source, version: result.version, list, skipped };
+}
+
+/**
+ * The published row serving <name> (endpoint, id, model or alias). Role-agnostic:
+ * endpoint resolution never filters by role. Returns null when nothing matches.
+ */
+function poolEndpoint(name, opts = {}) {
+  const needle = String(name || '').trim().toLowerCase();
+  if (!needle) return null;
+  const { source, version, list } = localEngines('', opts);
+  const hit = list.find((row) => String(row.endpoint).toLowerCase() === needle
+    || String(row.id).toLowerCase() === needle
+    || String(row.model).toLowerCase() === needle
+    || row.aliases.some((a) => String(a).toLowerCase() === needle));
+  return hit ? { ...hit, pool_source: source, pool_version: version } : null;
 }
 
 const TRIO_SEAT_ORDER = Object.freeze(['fable', 'astra', 'neon']);
@@ -1100,6 +1308,10 @@ module.exports = {
   cloudOperators,
   dataClassPolicy,
   repoAllowlistFamilies,
+  localEngines,
+  dispatchCandidates,
+  poolEndpoint,
+  poolBaseUrlReason,
   parseFeedStdout,
   findNamedFeedEntry,
   loadTrio,
@@ -1122,6 +1334,26 @@ if (require.main === module) {
     if (!loaded.seats) process.exit(3);
     for (const seat of loaded.seats) {
       process.stdout.write(`${seat.runner}\t${seat.model}\t${seat.effort || ''}\n`);
+    }
+  } else if (argv[0] === 'local-engines') {
+    // One shared read entry for the bash rails (dispatch-hetero.sh, resolve-endpoint.sh):
+    // the published local engines for a role, rank ascending, with skip reasons.
+    const role = argv[1] || '';
+    const result = localEngines(role);
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+  } else if (argv[0] === 'pool-endpoint') {
+    const name = argv[1] || '';
+    let field = '';
+    for (let i = 2; i < argv.length; i += 1) {
+      if (argv[i] === '--field') field = argv[i + 1] || '';
+    }
+    const hit = poolEndpoint(name);
+    if (!hit) process.exit(1);
+    if (field) {
+      const value = hit[field];
+      process.stdout.write(`${value == null ? '' : String(value)}\n`);
+    } else {
+      process.stdout.write(`${JSON.stringify(hit)}\n`);
     }
   } else {
     const loaded = loadModelPool({ fresh: true });

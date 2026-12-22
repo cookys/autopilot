@@ -82,12 +82,15 @@
 //      a failed fetch, no remote mainline, or a git answer that cannot be given: NOTHING in the
 //      repo is deleted (codes no_origin, fetch_failed, no_remote_mainline,
 //      origin_unverifiable / head_not_on_remote_mainline). --integration-ref never relaxes this.
-//   2. FULL CLEANLINESS (autoCleanStatus): `git status --porcelain --untracked-files=all
-//      --ignored=traditional` lists untracked AND ignored files. Exempt: only the two lifecycle
-//      files (.autopilot-worktree, .autopilot-worktree.lock) and IGNORED directories whose
-//      top-level name is a build-output directory (node_modules, target, dist, build, .venv,
-//      __pycache__, .pytest_cache, .next, coverage). A same-named UNTRACKED dir is dirty; a dirty
-//      submodule git lists is dirty; a git failure is dirty.
+//   2. FULL CLEANLINESS (autoCleanStatus): `git status --porcelain=v1 --untracked-files=all
+//      --ignored=matching` lists untracked AND ignored entries. Exempt: only the two lifecycle
+//      files (.autopilot-worktree, .autopilot-worktree.lock) and an entire IGNORED top-level
+//      directory (path ends with `/`, stripped name exactly in AUTO_CLEAN_IGNORED_DIRS:
+//      node_modules, target, dist, build, .venv, __pycache__, .pytest_cache, .next, coverage).
+//      Everything else is dirt, including an individually ignored file inside build/ or a nested
+//      packages/x/node_modules/. A same-named UNTRACKED dir is dirty; a dirty submodule git lists
+//      is dirty; a git failure is dirty. The same autoCleanStatus is re-run inside the removal
+//      lock by the shell helper; a dirty status or any failure there keeps the tree.
 //   3. NO PROCESS USER: the existing busy legs (cwd, exe, maps, cmdline, fd, root; the registered
 //      process-group leg; the lifetime lock; the seat table; recent activity). Any part unreadable
 //      keeps the tree. Every pre-existing keep condition stays; the verdict only tightens.
@@ -1670,6 +1673,10 @@ function noMarkerWorktreeClean(worktree) {
 // cmdRemoveSafe path: pin detached / non-tip HEAD under refs/archive, then `git worktree remove`
 // without --force so files written after the clean check are kept. When a lifetime lock file
 // exists, flock -n is held across the final cleanliness check, archival, and removal.
+function autoCleanShellCheck(indent = '') {
+  return `${indent}res=$(node -e 'const m=require(process.argv[1]);const r=m.autoCleanStatus(process.argv[2]);process.stdout.write(r&&r.clean?"clean":(r&&r.why?r.why:"dirty"))' ${shq(__filename)} "$1") || exit 3; `
+    + `if [ "$res" != clean ]; then [ "$res" = status_unreadable ] && exit 3; exit 4; fi`;
+}
 function removeNoMarkerWorktree(mainPath, w, nowMs) {
   const held = refuseHeld(w.path, mainPath);
   if (held) return { ok: false, lock: 'free', outcome: 'skipped', why: held.why, member: held.member, proc_error: held.proc_error, live_pids: held.live_pids };
@@ -1687,13 +1694,13 @@ function removeNoMarkerWorktree(mainPath, w, nowMs) {
   const head = w.head || '';
   const gitFlags = '-c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.file.allow=always';
   const script = [
-    `st=$(git ${gitFlags} -C "$1" status --porcelain --untracked-files=all --ignored=no) || exit 3`,
-    '[ -z "$st" ] || exit 4',
+    `cur=$(git ${gitFlags} -C "$1" rev-parse HEAD 2>/dev/null) || exit 3`,
+    '[ "$cur" = "$4" ] || exit 6',
+    autoCleanShellCheck(),
     'if [ -n "$3" ]; then',
     `  cur=$(git ${gitFlags} -C "$2" rev-parse --verify --quiet "$3" || true)`,
     `  if [ "$cur" != "$4" ]; then git ${gitFlags} -C "$2" update-ref "$3" "$4" "" || exit 5; fi`,
-    `  st=$(git ${gitFlags} -C "$1" status --porcelain --untracked-files=all --ignored=no) || exit 3`,
-    '  [ -z "$st" ] || exit 4',
+    autoCleanShellCheck('  '),
     'fi',
     `exec git ${gitFlags} -C "$2" worktree remove "$1"`,
   ].join('\n');
@@ -1710,6 +1717,7 @@ function removeNoMarkerWorktree(mainPath, w, nowMs) {
   if (r.status === 3) return { ok: false, lock, outcome: 'failed', why: `git status failed: ${(r.stderr || '').trim().slice(0, 200)}` };
   if (r.status === 4) return { ok: false, lock, outcome: 'skipped', why: 'became dirty' };
   if (r.status === 5) return { ok: false, lock, outcome: 'failed', why: `git update-ref failed: ${(r.stderr || '').trim().slice(0, 200)}` };
+  if (r.status === 6) return { ok: false, lock, outcome: 'skipped', why: 'head_changed' };
   if (fs.existsSync(w.path)) {
     const after = noMarkerWorktreeClean(w.path);
     if (after.state === 'dirty') return { ok: false, lock, outcome: 'skipped', why: 'became dirty' };
@@ -1722,16 +1730,16 @@ function removeMarkerWorktree(mainPath, w) {
   const held = refuseHeld(w.path, mainPath);
   if (held) return { ok: false, outcome: 'skipped', why: held.why, member: held.member, proc_error: held.proc_error, live_pids: held.live_pids || [] };
   if (!gitfileIntact(w.path, w.expected_gitdir)) return { ok: false, outcome: 'skipped', why: 'tampered' };
-  // Under the worktree's own lifetime lock: re-check cleanliness (ignoring the two marker files),
-  // then remove. A rail that took the lock in the meantime makes flock -n fail: nothing removed.
-  // The HEAD and cleanliness re-check runs INSIDE the lock, not before it: a HEAD that moved or
-  // dirt that appeared while acquiring the lock must keep the tree (exit 6 = head_changed,
-  // exit 4 = became dirty), so the check judged under the lock is the only one that counts.
+  // Under the worktree's own lifetime lock: re-check HEAD and cleanliness via the exported
+  // autoCleanStatus, then remove. A rail that took the lock in the meantime makes flock -n fail:
+  // nothing removed. The HEAD and cleanliness re-check runs INSIDE the lock, not before it: a HEAD
+  // that moved or dirt that appeared while acquiring the lock must keep the tree (exit 6 =
+  // head_changed, exit 4 = became dirty, exit 3 = git/status failure), so the check judged under
+  // the lock is the only one that counts. A dirty status or any failure keeps the tree.
   const script = 'cur=$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$1" rev-parse HEAD 2>/dev/null) || exit 3; '
     + '[ "$cur" = "$3" ] || exit 6; '
-    + 'st=$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$1" status --porcelain --untracked-files=all) || exit 3; '
-    + 'st=$(printf "%s\\n" "$st" | grep -v -E "^\\?\\? \\.autopilot-worktree(\\.lock)?$" || true); '
-    + '[ -z "$st" ] || exit 4; exec git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$2" worktree remove --force "$1"';
+    + `${autoCleanShellCheck()}; `
+    + 'exec git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$2" worktree remove --force "$1"';
   const r = spawnSync('flock', ['-n', '-E', '75', path.join(w.path, '.autopilot-worktree.lock'), 'bash', '-c', script, '_', w.path, mainPath, w.head || ''], { encoding: 'utf8' });
   if (r.error) return { ok: false, lock: 'unavailable', outcome: 'failed', why: `flock unavailable: ${r.error.message}` };
   if (r.status === 0) return { ok: true, lock: 'held_by_us', outcome: 'removed' };
@@ -1838,8 +1846,9 @@ function taskMergeEvidenceRepo(repo, task, candidateTip) {
 }
 
 // Release-condition cleanliness for the auto path is autoCleanStatus above (2026-12-22 incident
-// rules): the untracked+ignored judgement with the lifecycle-file and ignored-build-dir exemptions.
-// It mirrors statusIgnoredClean in scripts/lib/dispatch-residue.js, tightened the same way.
+// rules): the untracked+ignored judgement with the lifecycle-file and whole ignored top-level
+// directory exemptions. It mirrors statusIgnoredClean in scripts/lib/dispatch-residue.js, tightened
+// the same way.
 // HEAD-outside-develop verdict (unmerged-auto-remove fix): 'none' (tip landed on developSha:
 // equal, ancestor, or empty range) | 'unlanded' (commits outside AND no merge-record binding) |
 // null (no tip, no pin, or git could not answer = unverifiable = keep). With ticketEvidence, the
@@ -1876,11 +1885,14 @@ function headOutsideVerdictSweep(repo, tip, developSha, ev) {
 //    containing the commit do NOT count. No origin / failed fetch / no remote mainline / git
 //    cannot answer: NOTHING in the repo is deleted, each with its own reason code. --integration-ref
 //    never relaxes this.
-// 2. FULL CLEANLINESS (autoCleanStatus) — `git status --porcelain --untracked-files=all
-//    --ignored=traditional`. Exempt: only the two lifecycle files (.autopilot-worktree,
-//    .autopilot-worktree.lock) and IGNORED directories whose top-level name is a build-output
-//    directory (AUTO_CLEAN_IGNORED_DIRS). A same-named UNTRACKED dir is dirty; a dirty submodule
-//    git lists is dirty; a git failure is dirty.
+// 2. FULL CLEANLINESS (autoCleanStatus) — `git status --porcelain=v1 --untracked-files=all
+//    --ignored=matching`. Exempt: only the two lifecycle files (.autopilot-worktree,
+//    .autopilot-worktree.lock) and an entire IGNORED top-level directory whose stripped name
+//    (trailing `/` removed) is exactly in AUTO_CLEAN_IGNORED_DIRS. Everything else is dirt,
+//    including an individually ignored file inside build/ or a nested packages/x/node_modules/.
+//    A same-named UNTRACKED dir is dirty; a dirty submodule git lists is dirty; a git failure is
+//    dirty. The same autoCleanStatus is re-run inside the removal lock by the shell helper; a
+//    dirty status or any failure there keeps the tree.
 // 3. NO PROCESS USER — the existing busy legs (cwd/exe/maps/cmdline/fd/root, the process-group
 //    leg, locks, seat table). Any part unreadable → keep. Existing keep conditions all stay; the
 //    verdict only ever tightens.
@@ -1888,27 +1900,14 @@ const AUTO_CLEAN_EXEMPT_FILES = new Set(['.autopilot-worktree', '.autopilot-work
 const AUTO_CLEAN_IGNORED_DIRS = new Set(['node_modules', 'target', 'dist', 'build', '.venv', '__pycache__', '.pytest_cache', '.next', 'coverage']);
 const ORIGIN_MAINLINES = ['develop', 'main', 'master'];
 
-// Full cleanliness for every automatic removal. Returns {clean, why, offenders}: only ignored
-// build-output dirs and the two lifecycle files are exempt; everything else git lists is dirt.
+// Full cleanliness for every automatic removal. Returns {clean, why, offenders}: only an entire
+// ignored top-level build-output directory and the two lifecycle files are exempt; everything else
+// git lists is dirt.
 function autoCleanStatus(worktree) {
   if (!worktree || !fs.existsSync(worktree)) return { clean: false, why: 'status_unreadable', offenders: ['worktree_absent'] };
-  const st = git(worktree, ['status', '--porcelain=v1', '--untracked-files=all', '--ignored=traditional']);
+  const st = git(worktree, ['status', '--porcelain=v1', '--untracked-files=all', '--ignored=matching']);
   if (!st.ok) return { clean: false, why: 'status_unreadable', offenders: [`git status failed: ${(st.err || '').trim().slice(0, 200)}`] };
   const offenders = [];
-  // An ignored path is exempt only when it sits INSIDE a listed top-level build-output
-  // directory that holds no tracked file at all (`!! node_modules/pkg.json` with an empty
-  // tracked set under node_modules). git lists ignored FILES, not just dirs, so a slash
-  // alone proves nothing: a plain ignored file named `build` (single segment, no slash) and
-  // an ignored file inside a tracked `build/` (ls-files names build/README) are both dirt.
-  // Unreadable ls-files reads as tracked (dirty): fail closed.
-  const topTrackedCache = new Map();
-  const topHasTracked = (top) => {
-    if (!topTrackedCache.has(top)) {
-      const r = git(worktree, ['ls-files', '--', top]);
-      topTrackedCache.set(top, !r.ok || r.out.trim().length > 0);
-    }
-    return topTrackedCache.get(top);
-  };
   for (const line of (st.out || '').split('\n')) {
     if (!line) continue;
     const code = line.slice(0, 2);
@@ -1916,9 +1915,10 @@ function autoCleanStatus(worktree) {
     if (p.startsWith('"') && p.endsWith('"') && p.length >= 2) p = p.slice(1, -1);
     if (code === '!!') {
       if (AUTO_CLEAN_EXEMPT_FILES.has(p)) continue;
-      const bare = p.endsWith('/') ? p.slice(0, -1) : p;
-      const parts = bare.split('/');
-      if ((parts.length > 1 || p.endsWith('/')) && AUTO_CLEAN_IGNORED_DIRS.has(parts[0]) && !topHasTracked(parts[0])) continue;
+      // Only a WHOLE ignored top-level directory (trailing `/`) whose name is a listed
+      // build-output directory is exempt. An ignored FILE inside build/ (e.g. *.env makes git
+      // list `!! build/secret.env`) and a nested `packages/x/node_modules/` are dirt.
+      if (p.endsWith('/') && AUTO_CLEAN_IGNORED_DIRS.has(p.slice(0, -1))) continue;
       offenders.push(line);
       continue;
     }
@@ -1958,7 +1958,8 @@ function fetchOriginState(mainPath, deadline) {
 }
 
 // The ancestry leg: the first remote mainline HEAD (or sha) is an ancestor of. null = not on any
-// mainline; { unverifiable: true } = git could not answer (fail closed, same as null here).
+// mainline; { unverifiable: true } = git answered neither 0 nor 1 (fail closed, reason
+// origin_unverifiable).
 function headOnMainline(repo, head, mainlines) {
   if (!head || !Array.isArray(mainlines)) return null;
   for (const m of mainlines) {
@@ -1966,7 +1967,7 @@ function headOnMainline(repo, head, mainlines) {
     const r = git(repo, ['merge-base', '--is-ancestor', head, m.sha]);
     if (r.status === 0) return m;
     if (r.status === 1) continue; // a definitive "not an ancestor": try the next mainline
-    return null; // git answered neither yes nor no: unverifiable, fail closed
+    return { unverifiable: true }; // git answered neither yes nor no: unverifiable, fail closed
   }
   return null;
 }
@@ -2014,6 +2015,7 @@ function autoRemovalVerdict(mainPath, row, ctx) {
   // Condition 1: origin ancestry (never relaxed by --integration-ref).
   const m = headOnMainline(mainPath, head, origin.mainlines);
   if (!m) return { ok: false, code: 'head_not_on_remote_mainline' };
+  if (m.unverifiable) return { ok: false, code: 'origin_unverifiable' };
   return { ok: true, code: 'auto_verdict_ok', basis: { mainline: m.name, mainline_sha: m.sha, head } };
 }
 
@@ -2087,17 +2089,29 @@ function appendRemovalRecord(rec) {
   });
 }
 
+// Shared provenance for EVERY durable phase "result" row: who ran it (runner), which program
+// (program), the full HEAD sha at judgement (tip), the matched remote mainline and its sha, and
+// the verdict basis. All result writers spread these fields instead of assembling them locally.
+// rec may pass tip/head, mainline/mainline_sha directly or via verdict (a verdict basis object).
+function resultProvenance(rec) {
+  const r = rec || {};
+  const v = r.verdict && typeof r.verdict === 'object' ? r.verdict : {};
+  return {
+    ...removalIdentity(),
+    tip: r.tip || r.head || v.head || null,
+    mainline: r.mainline || v.mainline || null,
+    mainline_sha: r.mainline_sha || v.mainline_sha || null,
+    basis: r.basis || r.reason || null,
+  };
+}
+
 // The post-delete result line: closes the pending decision row with outcome "removed".
 function appendRemovalResult(rec) {
   return _auditWorktreeRemovalDurable({
     remover: 'repo-residue-sweep.js',
     path: typeof rec.path === 'string' ? rec.path : null,
     branch: rec.branch || null,
-    tip: rec.head || null,
-    mainline: rec.mainline || null,
-    mainline_sha: rec.mainline_sha || null,
-    basis: rec.reason || null,
-    ...removalIdentity(),
+    ...resultProvenance(rec),
     lock: 'held_by_us', pids: [], decision: 'remove', phase: 'result', outcome: 'removed',
     reason: rec.reason || '',
   });
@@ -2105,14 +2119,14 @@ function appendRemovalResult(rec) {
 
 // A removal row was appended BEFORE the delete but the delete itself then held (a late keep):
 // the pending decision row is closed with a skip result row so the log never names a removal
-// that did not happen.
+// that did not happen. The caller passes the verdict that cleared the decision row so the
+// result row carries the same provenance (tip/mainline/mainline_sha/basis) as the decision.
 function appendKeepCompensation(rec) {
   return _auditWorktreeRemovalDurable({
     remover: 'repo-residue-sweep.js',
     path: typeof rec.path === 'string' ? rec.path : null,
     branch: rec.branch || null,
-    basis: rec.reason || null,
-    ...removalIdentity(),
+    ...resultProvenance(rec),
     lock: 'held_by_us', pids: [], decision: 'skip', phase: 'result', outcome: 'skipped',
     reason: rec.reason || '',
   });
@@ -2133,10 +2147,11 @@ function manualRemovalBasis(mainPath, w) {
     if (r.ok && r.out.trim()) mainlines.push({ name: `origin/${name}`, sha: r.out.trim() });
   }
   const m = headOnMainline(mainPath, w.head || '', mainlines);
+  const matched = m && !m.unverifiable ? m : null;
   return {
     head: w.head || null,
-    mainline: m ? m.name : null,
-    mainline_sha: m ? m.sha : null,
+    mainline: matched ? matched.name : null,
+    mainline_sha: matched ? matched.sha : null,
     reason: w.class === 'missing-dir' ? 'missing_dir' : (w.class === 'dirty' ? 'preserved_dirty' : 'clean_integrated'),
   };
 }
@@ -2154,11 +2169,12 @@ function appendManualRemovalDecision(mainPath, w) {
 function appendManualRemovalResult(mainPath, w, basis, outcome, reason) {
   return _auditWorktreeRemovalDurable({
     remover: 'repo-residue-sweep.js', repo: mainPath, path: w.path, branch: w.branch || null,
-    tip: basis && basis.head ? basis.head : (w.head || null),
-    mainline: basis && basis.mainline ? basis.mainline : null,
-    mainline_sha: basis && basis.mainline_sha ? basis.mainline_sha : null,
-    basis: reason || (basis && basis.reason) || null,
-    ...removalIdentity(),
+    ...resultProvenance({
+      tip: basis && basis.head ? basis.head : (w.head || null),
+      mainline: basis && basis.mainline ? basis.mainline : null,
+      mainline_sha: basis && basis.mainline_sha ? basis.mainline_sha : null,
+      basis: reason || (basis && basis.reason) || null,
+    }),
     lock: 'held_by_us', pids: [], decision: 'remove', phase: 'result', outcome: outcome === 'removed' ? 'removed' : 'remove_failed',
     reason: reason || (basis && basis.reason) || '',
   });
@@ -2286,7 +2302,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
       if (!dryRun && !removeWorktreeRegistration(common, mainPath, p)) {
         keepRow(row, 'git worktree prune did not drop the entry (locked?)');
         failedWorktrees.add(p);
-        appendKeepCompensation({ kind: 'worktree', path: p, branch: row.branch || null, reason: 'registration_removal_failed' });
+        appendKeepCompensation({ kind: 'worktree', path: p, branch: row.branch || null, verdict: vGone.basis, reason: 'registration_removal_failed' });
         logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: 'missing_dir', lock: 'unavailable', live_pids: [], outcome: 'failed' });
         return;
       }
@@ -2294,7 +2310,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
       if (!dryRun && still.has(p)) {
         keepRow(row, 'git worktree prune did not drop the entry (locked?)');
         failedWorktrees.add(p);
-        appendKeepCompensation({ kind: 'worktree', path: p, branch: row.branch || null, reason: 'registration_removal_failed' });
+        appendKeepCompensation({ kind: 'worktree', path: p, branch: row.branch || null, verdict: vGone.basis, reason: 'registration_removal_failed' });
         logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: 'missing_dir', lock: 'unavailable', live_pids: [], outcome: 'failed' });
       } else {
         removedPaths.add(p);
@@ -2488,7 +2504,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
         if (rNm.live_pids && rNm.live_pids.length) extraFail.live_pids = rNm.live_pids;
         keepRow(row, rNm.why, Object.keys(extraFail).length ? extraFail : undefined);
         if (rNm.outcome === 'failed') failedWorktrees.add(p);
-        appendKeepCompensation({ kind: 'worktree', path: p, branch: row.branch || null, reason: rNm.why || 'no_marker_integrated' });
+        appendKeepCompensation({ kind: 'worktree', path: p, branch: row.branch || null, verdict: vNm1.basis, reason: rNm.why || 'no_marker_integrated' });
         logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: rNm.why || 'no_marker_integrated', lock: rNm.lock || 'unavailable', live_pids: [], outcome: rNm.outcome || 'failed' });
       }
       return;
@@ -2752,10 +2768,11 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
       const closeOk = logWorktreeRemovalDurable({
         remover: 'repo-residue-sweep.js',
         run_id: m.run_id || null, repo: mainPath, path: p, branch: row.branch || null,
-        tip: row.head, task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
+        task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
         merge_source: ticketEvidence ? (ticketEvidence.mergeSource || null) : null,
         merge_sha: ticketEvidence ? (ticketEvidence.mergeSha || null) : null,
         develop_sha: releaseDevelopSha,
+        ...resultProvenance({ tip: row.head, verdict: vMk0.basis, basis: vMk0.code || reason0 }),
         lock: decisionLock, pids, decision: 'skip', phase: 'result', outcome: 'skipped',
         reason: why, preservation,
       });
@@ -2771,10 +2788,11 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
       const closeOk = logWorktreeRemovalDurable({
         remover: 'repo-residue-sweep.js',
         run_id: m.run_id || null, repo: mainPath, path: p, branch: row.branch || null,
-        tip: row.head, task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
+        task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
         merge_source: ticketEvidence ? (ticketEvidence.mergeSource || null) : null,
         merge_sha: ticketEvidence ? (ticketEvidence.mergeSha || null) : null,
         develop_sha: releaseDevelopSha,
+        ...resultProvenance({ tip: row.head, verdict: vMk0.basis, basis: vMk1.code }),
         lock: decisionLock, pids: vMk1.live_pids || [], decision: 'skip', phase: 'result', outcome: 'skipped',
         reason: vMk1.code, preservation,
       });
@@ -2796,7 +2814,7 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
       if (r.proc_error) extraR.proc_error = r.proc_error;
       if (r.live_pids && r.live_pids.length) extraR.live_pids = r.live_pids;
       keepRow(row, r.why, Object.keys(extraR).length ? extraR : undefined);
-      appendKeepCompensation({ kind: 'worktree', path: p, branch: row.branch || null, reason: r.why });
+      appendKeepCompensation({ kind: 'worktree', path: p, branch: row.branch || null, verdict: vMk1.basis, reason: r.why });
       logWorktreeRemoval({ remover: 'repo-residue-sweep.js', path: p, branch: row.branch, reason: r.why, lock: 'free', live_pids: r.live_pids || [], outcome: 'skipped' });
       return;
     }
@@ -2807,14 +2825,11 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
       const resultOk = logWorktreeRemovalDurable({
         remover: 'repo-residue-sweep.js',
         run_id: m.run_id || null, repo: mainPath, path: p, branch: row.branch || null,
-        tip: vMk1.basis && vMk1.basis.head ? vMk1.basis.head : row.head || null, task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
+        task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
         merge_source: ticketEvidence ? (ticketEvidence.mergeSource || null) : null,
         merge_sha: ticketEvidence ? (ticketEvidence.mergeSha || null) : null,
         develop_sha: ticketEvidence ? (ticketEvidence.developSha || null) : null,
-        mainline: vMk1.basis && vMk1.basis.mainline ? vMk1.basis.mainline : null,
-        mainline_sha: vMk1.basis && vMk1.basis.mainline_sha ? vMk1.basis.mainline_sha : null,
-        basis: vMk1.code || reason,
-        ...removalIdentity(),
+        ...resultProvenance({ tip: row.head, verdict: vMk1.basis, basis: vMk1.code || reason }),
         lock: r.lock || decisionLock, pids: [], decision: 'remove', phase: 'result', outcome: 'removed',
         reason, preservation,
       });
@@ -2829,10 +2844,11 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
       const resultOk = logWorktreeRemovalDurable({
         remover: 'repo-residue-sweep.js',
         run_id: m.run_id || null, repo: mainPath, path: p, branch: row.branch || null,
-        tip: row.head || null, task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
+        task: ticketTask || null, task_source: ticketTask ? 'residue_record' : null,
         merge_source: ticketEvidence ? (ticketEvidence.mergeSource || null) : null,
         merge_sha: ticketEvidence ? (ticketEvidence.mergeSha || null) : null,
         develop_sha: ticketEvidence ? (ticketEvidence.developSha || null) : null,
+        ...resultProvenance({ tip: row.head, verdict: vMk1.basis, basis: vMk1.code || r.why || reason }),
         lock: r.lock || decisionLock, pids: [], decision: 'remove', phase: 'result', outcome: 'remove_failed',
         reason: r.why || reason, preservation,
       });
@@ -2874,54 +2890,62 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
     // Off: no delete at all. With deletion on, an integrated dispatch branch goes only when its
     // TIP is on a remote mainline (the shared condition 1, judged here on the tip).
     if (branchDelete) {
-      const prepared = [];
-      for (const b of part.doomedIntegrated) {
-        const mainline = headOnMainline(mainPath, b.tip, origin.mainlines);
-        if (!mainline) { kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'head_not_on_remote_mainline' }); continue; }
-        prepared.push({ b, ref: null, mainline });
-      }
-      const ready = [];
-      const protectRefs = [integrationBranch, o.integrationRef];
-      for (const item of prepared) {
-        if (branchIsProtected(item.b.branch, protectedBranchNames(mainPath, protectRefs))) {
-          kept.push(protectedSkip(item.b.branch));
-          continue;
+      if (!origin.ok) {
+        // No usable origin answer this round: delete NO branch; use the origin failure as the reason.
+        for (const b of part.doomedIntegrated) {
+          kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: origin.why || 'origin_unverifiable' });
         }
-        const nowTip = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${item.b.branch}`]);
-        if (!nowTip.ok || nowTip.out.trim() !== item.b.tip) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'tip_changed' }); continue; }
-        if (listWorktrees(mainPath).some((w) => w.branch === item.b.branch)) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'checked_out_late' }); continue; }
-        ready.push(item);
-      }
-      if (ready.length > 0) {
-        const args = [path.join(__dirname, 'pin-evidence-anchors.js'), 'apply', '--repo-root', mainPath, '--json'];
-        for (const { b } of ready) args.push('--exclude-ref', `refs/heads/${b.branch}`);
-        const r = spawnSync('node', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-        anchors = { ok: r.status === 0, stderr: (r.stderr || '').slice(0, 1000) };
-        if (r.status !== 0) {
-          for (const { b } of ready) { kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'evidence_anchoring_failed' }); failedBranches.add(b.branch); }
-        } else {
-          const final = [];
-          for (const item of ready) {
-            const nowTip = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${item.b.branch}`]);
-            if (!nowTip.ok || nowTip.out.trim() !== item.b.tip) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'tip_changed' }); continue; }
-            if (listWorktrees(mainPath).some((w) => w.branch === item.b.branch)) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'checked_out_late' }); continue; }
-            final.push(item);
+      } else {
+        const prepared = [];
+        for (const b of part.doomedIntegrated) {
+          const mainline = headOnMainline(mainPath, b.tip, origin.mainlines);
+          if (mainline && mainline.unverifiable) { kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'origin_unverifiable' }); continue; }
+          if (!mainline) { kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'head_not_on_remote_mainline' }); continue; }
+          prepared.push({ b, ref: null, mainline });
+        }
+        const ready = [];
+        const protectRefs = [integrationBranch, o.integrationRef];
+        for (const item of prepared) {
+          if (branchIsProtected(item.b.branch, protectedBranchNames(mainPath, protectRefs))) {
+            kept.push(protectedSkip(item.b.branch));
+            continue;
           }
-          printBranchTips(final.map((item) => item.b));
-          for (const { b, mainline } of final) {
-            // --dry-run: the same selection, recorded as would-remove, nothing deleted.
-            if (dryRun) { removed.push({ kind: 'branch', branch: b.branch, class: b.class, reason: 'integrated', tip: b.tip, ...removalFields({ head: b.tip, mainline: mainline.name, mainline_sha: mainline.sha }) }); continue; }
-            // The durable jsonl record precedes the delete; a failed append keeps the branch.
-            if (!appendRemovalRecord({ kind: 'branch', branch: b.branch, ...removalFields({ head: b.tip, mainline: mainline.name, mainline_sha: mainline.sha }), reason: 'integrated' })) {
-              kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'removal_log_write_failed' });
-              failedBranches.add(b.branch);
-              continue;
+          const nowTip = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${item.b.branch}`]);
+          if (!nowTip.ok || nowTip.out.trim() !== item.b.tip) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'tip_changed' }); continue; }
+          if (listWorktrees(mainPath).some((w) => w.branch === item.b.branch)) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'checked_out_late' }); continue; }
+          ready.push(item);
+        }
+        if (ready.length > 0) {
+          const args = [path.join(__dirname, 'pin-evidence-anchors.js'), 'apply', '--repo-root', mainPath, '--json'];
+          for (const { b } of ready) args.push('--exclude-ref', `refs/heads/${b.branch}`);
+          const r = spawnSync('node', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+          anchors = { ok: r.status === 0, stderr: (r.stderr || '').slice(0, 1000) };
+          if (r.status !== 0) {
+            for (const { b } of ready) { kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'evidence_anchoring_failed' }); failedBranches.add(b.branch); }
+          } else {
+            const final = [];
+            for (const item of ready) {
+              const nowTip = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${item.b.branch}`]);
+              if (!nowTip.ok || nowTip.out.trim() !== item.b.tip) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'tip_changed' }); continue; }
+              if (listWorktrees(mainPath).some((w) => w.branch === item.b.branch)) { kept.push({ kind: 'branch', branch: item.b.branch, class: item.b.class, why: 'checked_out_late' }); continue; }
+              final.push(item);
             }
-            const d = deleteHeadCas(mainPath, b.branch, b.tip, protectRefs);
-            if (d.protected) { kept.push(d.entry); appendKeepCompensation({ kind: 'branch', branch: b.branch, reason: 'protected' }); continue; }
-            if (!d.ok) { kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: d.err.trim().slice(0, 200) }); failedBranches.add(b.branch); appendKeepCompensation({ kind: 'branch', branch: b.branch, reason: d.err.trim().slice(0, 200) }); continue; }
-            removed.push({ kind: 'branch', branch: b.branch, class: b.class, reason: 'integrated', tip: b.tip, ...removalFields({ head: b.tip, mainline: mainline.name, mainline_sha: mainline.sha }) });
-            appendRemovalResult({ kind: 'branch', branch: b.branch, ...removalFields({ head: b.tip, mainline: mainline.name, mainline_sha: mainline.sha }), reason: 'integrated' }); // closes the pending decision row
+            printBranchTips(final.map((item) => item.b));
+            for (const { b, mainline } of final) {
+              // --dry-run: the same selection, recorded as would-remove, nothing deleted.
+              if (dryRun) { removed.push({ kind: 'branch', branch: b.branch, class: b.class, reason: 'integrated', tip: b.tip, ...removalFields({ head: b.tip, mainline: mainline.name, mainline_sha: mainline.sha }) }); continue; }
+              // The durable jsonl record precedes the delete; a failed append keeps the branch.
+              if (!appendRemovalRecord({ kind: 'branch', branch: b.branch, ...removalFields({ head: b.tip, mainline: mainline.name, mainline_sha: mainline.sha }), reason: 'integrated' })) {
+                kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'removal_log_write_failed' });
+                failedBranches.add(b.branch);
+                continue;
+              }
+              const d = deleteHeadCas(mainPath, b.branch, b.tip, protectRefs);
+              if (d.protected) { kept.push(d.entry); appendKeepCompensation({ kind: 'branch', branch: b.branch, tip: b.tip, mainline: mainline.name, mainline_sha: mainline.sha, reason: 'protected' }); continue; }
+              if (!d.ok) { kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: d.err.trim().slice(0, 200) }); failedBranches.add(b.branch); appendKeepCompensation({ kind: 'branch', branch: b.branch, tip: b.tip, mainline: mainline.name, mainline_sha: mainline.sha, reason: d.err.trim().slice(0, 200) }); continue; }
+              removed.push({ kind: 'branch', branch: b.branch, class: b.class, reason: 'integrated', tip: b.tip, ...removalFields({ head: b.tip, mainline: mainline.name, mainline_sha: mainline.sha }) });
+              appendRemovalResult({ kind: 'branch', branch: b.branch, ...removalFields({ head: b.tip, mainline: mainline.name, mainline_sha: mainline.sha }), reason: 'integrated' }); // closes the pending decision row
+            }
           }
         }
       }
@@ -3585,7 +3609,7 @@ function main() {
   return leftover.length > 0 ? 1 : 0;
 }
 
-module.exports = { parseSchema2Marker, changePresentAtTip }; // test seam: hooks/tests/repo-residue-auto.test.sh pins parity with _wt_read_schema2_marker; changePresentAtTip is the revert-check seam scripts/lib/dispatch-residue.js requires lazily
+module.exports = { parseSchema2Marker, changePresentAtTip, autoCleanStatus }; // test seam: hooks/tests/repo-residue-auto.test.sh pins parity with _wt_read_schema2_marker; changePresentAtTip is the revert-check seam scripts/lib/dispatch-residue.js requires lazily; autoCleanStatus is loaded by the in-lock shell helper
 if (require.main === module) {
   try { process.exit(main()); } catch (e) { process.stderr.write(`repo-residue-sweep: ${e && e.message ? e.message : e}\n`); process.exit(2); }
 }

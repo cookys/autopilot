@@ -765,6 +765,10 @@ if (pend.task !== process.argv[2]) fail(`ticket: decision row task ${pend.task}`
 if (!pend.develop_sha) fail("ticket: decision row carries no develop_sha");
 if (!pend.merge_source || !pend.merge_sha) fail("ticket: decision row carries no merge binding");
 if (!pend.tip || !pend.preservation) fail("ticket: decision row carries no tip/preservation");
+if (!res.runner || !Number.isInteger(res.runner.pid)) fail("ticket: result row carries no runner.pid");
+if (!res.program || !String(res.program.script || "").endsWith("repo-residue-sweep.js")) fail("ticket: result row carries no program.script");
+if (!res.mainline || !/^[0-9a-f]{40}$/.test(res.mainline_sha || "")) fail("ticket: result row carries no mainline/mainline_sha");
+if (!res.basis || !res.tip) fail("ticket: result row carries no basis/tip");
 ' "$LOGF" "$TK" && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 # the off switch is now the DEFAULT (deleter-before-retirement fix, finding 6): the same
 # merged-ticket, unexpired fixture is kept when the rule is not opted in. Its removal above proves

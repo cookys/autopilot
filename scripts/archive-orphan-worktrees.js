@@ -152,6 +152,9 @@ function readGitdir(dir) {
     return { target: null, why: 'gitdir_unrepresentable', readError: false };
   }
   const body = txt.endsWith('\n') ? txt.slice(0, -1) : txt;
+  if (body.includes('\r')) {
+    return { target: null, why: 'gitdir_crlf', readError: true };
+  }
   const prefix = /^gitdir:[ \t]?/.exec(body);
   const target = prefix ? body.slice(prefix[0].length) : '';
   return prefix && target && !target.includes('\n')
@@ -795,12 +798,31 @@ function chooseIssue(issues) {
 
 function publishedIdentity(p) {
   const st = fs.lstatSync(p);
-  return { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs };
+  return { dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs };
 }
 
 function samePublishedIdentity(a, b) {
-  return a.ino === b.ino && a.size === b.size
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size
     && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
+
+function discardPublishedIfOwned(p, id, ctx) {
+  let dirSt;
+  let fileSt;
+  try {
+    dirSt = fs.lstatSync(path.dirname(p));
+    fileSt = fs.lstatSync(p);
+  } catch (e) {
+    process.stderr.write(`archive-orphan-worktrees: left ${p} in place: ${e.code || 'ERR'}\n`);
+    return false;
+  }
+  if (!dirSt.isDirectory() || dirSt.dev !== ctx.archiveDir.dev || dirSt.ino !== ctx.archiveDir.ino
+      || fileSt.dev !== id.dev || fileSt.ino !== id.ino) {
+    process.stderr.write(`archive-orphan-worktrees: left ${p} in place: archive directory or file identity changed\n`);
+    return false;
+  }
+  try { fs.rmSync(p, { force: true }); } catch { /* nothing written */ }
+  return true;
 }
 
 function archiveDirFailure(ctx) {
@@ -906,19 +928,28 @@ function applyOne(dir, row, opts, ctx) {
   if (ctx.inj && typeof ctx.inj.afterPublish === 'function') ctx.inj.afterPublish(published);
 
   // The published file's sha256 must equal the digest of the copy that passed read-back.
+  let publishedStat;
+  try { publishedStat = publishedIdentity(published); } catch (e) {
+    discard(published);
+    return keep(`archive_meta_unreadable:${e.code || 'ERR'}`);
+  }
   let publishedSha;
   try { publishedSha = sha256File(published); } catch (e) {
     discard(published);
     return keep(`archive_unreadable:${e.code || 'ERR'}`);
   }
+  let publishedAfterHash;
+  try { publishedAfterHash = publishedIdentity(published); } catch (e) {
+    discard(published);
+    return keep(`archive_meta_unreadable:${e.code || 'ERR'}`);
+  }
+  if (!samePublishedIdentity(publishedStat, publishedAfterHash)) {
+    discardPublishedIfOwned(published, publishedStat, ctx);
+    return keep('archive_changed_during_hash');
+  }
   if (publishedSha !== verifiedSha) {
     discard(published);
     return keep('published_sha256_mismatch');
-  }
-  let publishedStat;
-  try { publishedStat = publishedIdentity(published); } catch (e) {
-    discard(published);
-    return keep(`archive_meta_unreadable:${e.code || 'ERR'}`);
   }
   archivePath = published;
   out.archive = archivePath;
@@ -996,7 +1027,7 @@ function applyOne(dir, row, opts, ctx) {
   }
 
   const clearArchive = () => {
-    discard(published);
+    discardPublishedIfOwned(published, publishedStat, ctx);
     out.archive = null;
     out.archive_sha256 = null;
     out.restore = null;
@@ -1156,19 +1187,28 @@ function backupOne(dir, row, opts, ctx) {
   discard(staged);
   if (ctx.inj && typeof ctx.inj.afterPublish === 'function') ctx.inj.afterPublish(published);
 
+  let publishedStat;
+  try { publishedStat = publishedIdentity(published); } catch (e) {
+    discard(published);
+    return fail(`archive_meta_unreadable:${e.code || 'ERR'}`);
+  }
   let publishedSha;
   try { publishedSha = sha256File(published); } catch (e) {
     discard(published);
     return fail(`archive_unreadable:${e.code || 'ERR'}`);
   }
+  let publishedAfterHash;
+  try { publishedAfterHash = publishedIdentity(published); } catch (e) {
+    discard(published);
+    return fail(`archive_meta_unreadable:${e.code || 'ERR'}`);
+  }
+  if (!samePublishedIdentity(publishedStat, publishedAfterHash)) {
+    discardPublishedIfOwned(published, publishedStat, ctx);
+    return fail('archive_changed_during_hash');
+  }
   if (publishedSha !== verifiedSha) {
     discard(published);
     return fail('published_sha256_mismatch');
-  }
-  let publishedStat;
-  try { publishedStat = publishedIdentity(published); } catch (e) {
-    discard(published);
-    return fail(`archive_meta_unreadable:${e.code || 'ERR'}`);
   }
   out.archive = published;
   out.archive_sha256 = publishedSha;
@@ -1214,7 +1254,7 @@ function backupOne(dir, row, opts, ctx) {
     return fail(`archive_unreadable_before_record:${e.code || 'ERR'}`);
   }
   if (!samePublishedIdentity(publishedStat, publishedNow)) {
-    discard(published);
+    discardPublishedIfOwned(published, publishedStat, ctx);
     out.archive = null;
     out.archive_sha256 = null;
     out.restore = null;

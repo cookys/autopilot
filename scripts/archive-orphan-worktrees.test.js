@@ -2739,6 +2739,219 @@ test('NEGATIVE CONTROL: separator concatenation turns the signature-collision ca
   assert.equal(fs.existsSync(d), false, 'mutant removed the orphan with the colliding listing');
 });
 
+test('a .git pointer ending in CRLF is kept and failed even when its target exists (--apply and --backup-only)', () => {
+  for (const mode of ['--apply', '--backup-only']) {
+    const f = fixture(`git-crlf-${mode.slice(2)}`, { classes: {} });
+    const d = path.join(f.root, 'wt-orphan');
+    fs.mkdirSync(d);
+    const admin = path.join(f.base, 'live-admin');
+    fs.mkdirSync(admin, { recursive: true });
+    fs.writeFileSync(path.join(d, '.git'), `gitdir: ${admin}\r\n`);
+    fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+    age(f.root);
+    const before = treeSnapshot(d);
+
+    const res = run(['--root', f.root, '--archive-dir', f.out, mode], { procRoot: f.proc });
+    const row = res.rows[0];
+
+    assert.equal(row.result, 'failed',
+      `${mode}: a CRLF pointer must fail, not report success (got ${row.result}:${row.why})`);
+    assert.equal(row.why, 'gitdir_crlf', `${mode}: the reason names the CRLF pointer`);
+    assert.equal(fs.existsSync(d), true, `${mode}: the directory survived`);
+    assertTreeUnchanged(d, before);
+    const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+    assert.deepEqual(archives, [], `${mode}: no archive was published`);
+  }
+});
+
+test('NEGATIVE CONTROL: dropping the CR check turns the CRLF pointer into a deleted orphan', () => {
+  const mod = mutant('nc-git-crlf', (src) => src.replace(
+    "  if (body.includes('\\r')) {",
+    "  if (false && body.includes('\\r')) {",
+  ));
+  const f = fixture('nc-git-crlf-mut', { classes: {} });
+  const d = path.join(f.root, 'wt-orphan');
+  fs.mkdirSync(d);
+  const admin = path.join(f.base, 'live-admin');
+  fs.mkdirSync(admin, { recursive: true });
+  fs.writeFileSync(path.join(d, '.git'), `gitdir: ${admin}\r\n`);
+  fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+  age(f.root);
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+  assert.equal(res.rows[0].result, 'archived', 'without the CR check the CRLF pointer is treated as an orphan');
+  assert.equal(fs.existsSync(d), false, 'mutant deleted the CRLF-pointer directory');
+});
+
+function runWithPublishedSwap(tool, f, archive, mode, replacement) {
+  const origOpen = fs.openSync;
+  const origRead = fs.readSync;
+  let archiveFd = null;
+  let swapped = false;
+  fs.openSync = function patchedOpen(p, ...rest) {
+    const fd = origOpen.call(fs, p, ...rest);
+    if (path.resolve(String(p)) === path.resolve(archive)) archiveFd = fd;
+    return fd;
+  };
+  fs.readSync = function patchedRead(fd, ...rest) {
+    const n = origRead.call(fs, fd, ...rest);
+    if (!swapped && fd === archiveFd) {
+      swapped = true;
+      const decoy = `${archive}.decoy`;
+      fs.writeFileSync(decoy, replacement);
+      fs.renameSync(decoy, archive);
+    }
+    return n;
+  };
+  try {
+    const res = tool.run(['--root', f.root, '--archive-dir', f.out, mode], { procRoot: f.proc });
+    return { res, swapped };
+  } finally {
+    fs.openSync = origOpen;
+    fs.readSync = origRead;
+  }
+}
+
+test('a published archive replaced by the same name during hashing fails and keeps the orphan', () => {
+  for (const mode of ['--apply', '--backup-only']) {
+    const f = fixture(`published-swap-hash-${mode.slice(2)}`, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+    age(f.root);
+    const before = treeSnapshot(d);
+    const archive = path.join(f.out, 'wt-orphan.tar.gz');
+
+    const { res, swapped } = runWithPublishedSwap({ run }, f, archive, mode, 'replacement bytes\n');
+    const row = res.rows[0];
+
+    assert.equal(swapped, true, `${mode}: the published file was swapped during hashing`);
+    assert.equal(row.result, mode === '--apply' ? 'kept' : 'failed',
+      `${mode}: a mid-hash swap must not succeed (got ${row.result}:${row.why})`);
+    assert.equal(row.why, 'archive_changed_during_hash', `${mode}: the reason names the mid-hash swap`);
+    assert.equal(fs.existsSync(d), true, `${mode}: the orphan directory survived`);
+    assertTreeUnchanged(d, before);
+  }
+});
+
+test('NEGATIVE CONTROL: restoring the post-hash identity capture deletes the orphan after a mid-hash swap', () => {
+  const applyBlock = `  // The published file's sha256 must equal the digest of the copy that passed read-back.
+  let publishedStat;
+  try { publishedStat = publishedIdentity(published); } catch (e) {
+    discard(published);
+    return keep(\`archive_meta_unreadable:\${e.code || 'ERR'}\`);
+  }
+  let publishedSha;
+  try { publishedSha = sha256File(published); } catch (e) {
+    discard(published);
+    return keep(\`archive_unreadable:\${e.code || 'ERR'}\`);
+  }
+  let publishedAfterHash;
+  try { publishedAfterHash = publishedIdentity(published); } catch (e) {
+    discard(published);
+    return keep(\`archive_meta_unreadable:\${e.code || 'ERR'}\`);
+  }
+  if (!samePublishedIdentity(publishedStat, publishedAfterHash)) {
+    discardPublishedIfOwned(published, publishedStat, ctx);
+    return keep('archive_changed_during_hash');
+  }`;
+  const oldBlock = `  let publishedSha;
+  try { publishedSha = sha256File(published); } catch (e) {
+    discard(published);
+    return keep(\`archive_unreadable:\${e.code || 'ERR'}\`);
+  }
+  if (publishedSha !== verifiedSha) {
+    discard(published);
+    return keep('published_sha256_mismatch');
+  }
+  let publishedStat;
+  try { publishedStat = publishedIdentity(published); } catch (e) {
+    discard(published);
+    return keep(\`archive_meta_unreadable:\${e.code || 'ERR'}\`);
+  }`;
+  const mod = mutant('nc-published-hash-identity', (src) => src.replace(applyBlock, oldBlock));
+  const f = fixture('nc-published-hash-identity-mut', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+  age(f.root);
+  const archive = path.join(f.out, 'wt-orphan.tar.gz');
+
+  const { res, swapped } = runWithPublishedSwap(mod, f, archive, '--apply', 'replacement bytes\n');
+  assert.equal(swapped, true, 'the mid-hash swap fired');
+  assert.equal(res.rows[0].result, 'archived',
+    'without the pre-hash identity and immediate comparison the swap escapes — the case goes red');
+  assert.equal(fs.existsSync(d), false, 'mutant deleted the orphan despite the swapped archive');
+});
+
+test('a published archive replaced by another file before the final comparison is left in place and its path is printed', () => {
+  for (const mode of ['--apply', '--backup-only']) {
+    const f = fixture(`published-replace-${mode.slice(2)}`, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+    age(f.root);
+    const before = treeSnapshot(d);
+    const archive = path.join(f.out, 'wt-orphan.tar.gz');
+    const replacement = 'someone else file\n';
+    let injected = false;
+    const chunks = [];
+    const origWrite = process.stderr.write;
+    process.stderr.write = function patchedWrite(chunk, ...rest) {
+      chunks.push(String(chunk));
+      return origWrite.call(process.stderr, chunk, ...rest);
+    };
+    let res;
+    try {
+      res = run(['--root', f.root, '--archive-dir', f.out, mode], {
+        procRoot: f.proc,
+        beforeRecheck() {
+          if (injected) return;
+          injected = true;
+          const decoy = `${archive}.other`;
+          fs.writeFileSync(decoy, replacement);
+          fs.renameSync(decoy, archive);
+        },
+      });
+    } finally {
+      process.stderr.write = origWrite;
+    }
+    const row = res.rows[0];
+
+    assert.equal(injected, true, `${mode}: the published archive was replaced`);
+    assert.equal(row.result, 'failed', `${mode}: a replaced backup must fail (got ${row.result}:${row.why})`);
+    assert.match(row.why, mode === '--apply' ? /^archive_changed_before_delete$/ : /^archive_changed_before_record$/,
+      `${mode}: the reason names the published-archive recheck`);
+    assert.equal(fs.existsSync(d), true, `${mode}: the orphan directory survived`);
+    assertTreeUnchanged(d, before);
+    assert.equal(fs.readFileSync(archive, 'utf8'), replacement, `${mode}: the replacement file is untouched`);
+    assert.ok(chunks.join('').includes(archive), `${mode}: the left-in-place path was printed`);
+  }
+});
+
+test('NEGATIVE CONTROL: removing the identity guard turns the replaced-archive cleanup into a deletion', () => {
+  const mod = mutant('nc-published-cleanup-identity', (src) => src.replace(
+    "  if (!dirSt.isDirectory() || dirSt.dev !== ctx.archiveDir.dev || dirSt.ino !== ctx.archiveDir.ino\n      || fileSt.dev !== id.dev || fileSt.ino !== id.ino) {",
+    '  if (false) {',
+  ));
+  const f = fixture('nc-published-cleanup-identity-mut', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+  age(f.root);
+  const archive = path.join(f.out, 'wt-orphan.tar.gz');
+  let injected = false;
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--apply'], {
+    procRoot: f.proc,
+    beforeRecheck() {
+      if (injected) return;
+      injected = true;
+      const decoy = `${archive}.other`;
+      fs.writeFileSync(decoy, 'someone else file\n');
+      fs.renameSync(decoy, archive);
+    },
+  });
+  assert.equal(injected, true, 'the replacement fired');
+  assert.equal(res.rows[0].result, 'failed', 'the replaced archive still fails the comparison');
+  assert.equal(fs.existsSync(archive), false,
+    'without the identity guard the replacement file is removed — the case goes red');
+});
+
 test.after(() => {
   for (const f of mutants) { try { fs.rmSync(f, { force: true }); } catch { /* gone */ } }
   for (const d of tmpRoots) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* gone */ } }

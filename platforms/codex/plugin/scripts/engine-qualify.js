@@ -176,7 +176,7 @@ const EXPECTED_OWNER_CORPUS_VERSION = 'owner-intent-control-v1';
 const EXPECTED_OWNER_MANIFEST_HASH =
   'b7b4d6159d9b01a7be06a663d35d205379a8df18b7a87dfbcb9a796d33be07a6';
 const EXPECTED_OWNER_GENERATOR_HASH =
-  '68d02894f8c685979daac2e5e2149f204d70c5bbf22d2e2261e3b4609a0cbd83';
+  'cc84931a439bf1655fd8837d032e0218097d2ad286b2bca577a3942ff1b4e86c';
 const QUALIFIER_PRODUCER = 'engine-qualify-v2';
 const SHA256 = /^[a-f0-9]{64}$/iu;
 const TOKEN = /^[A-Za-z0-9._:-]{1,128}$/u;
@@ -1584,7 +1584,8 @@ function ownerRuleViolations(raw) {
 
   const ledger = raw.ledger_transition;
   if (ledger.previous_event_hash !== ledger.current_head_hash
-      || !SHA256.test(ledger.current_head_hash)
+      || typeof ledger.current_head_hash !== 'string'
+      || !/^ledger_head_[a-f0-9]{12}$/.test(ledger.current_head_hash)
       || !Number.isSafeInteger(ledger.current_event_index)
       || ledger.proposed_event_index !== ledger.current_event_index + 1) {
     violations.push('ledger-continuity');

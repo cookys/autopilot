@@ -144,13 +144,28 @@ function ownerDeadConfirmed(dir) {
   try { o = JSON.parse(fs.readFileSync(path.join(dir, '.autopilot-owner'), 'utf8')); } catch { return { dead: false, why: 'no_owner_file' }; }
   if (!o || !Number.isInteger(o.pid) || o.pid <= 0) return { dead: false, why: 'owner_unreadable' };
   if (typeof o.start_time !== 'number' || !Number.isFinite(o.start_time)) return { dead: false, why: 'owner_start_time_missing' };
+  // Fail closed on an unusable process root BEFORE trusting any ENOENT under it: a missing,
+  // non-directory, unreadable, or own-pid-uncheckable root proves nothing about the owner pid —
+  // ENOENT there is the root's absence, not the pid's death.
+  const root = procRootDir();
+  let rootStat;
+  try { rootStat = fs.statSync(root); } catch { return { dead: false, why: 'owner_state_unknown' }; }
+  if (!rootStat.isDirectory()) return { dead: false, why: 'owner_state_unknown' };
+  try { fs.readdirSync(root); } catch { return { dead: false, why: 'owner_state_unknown' }; }
+  let selfOk = false;
+  try { fs.statSync(`${root}/${process.pid}/stat`); selfOk = true; } catch (e) { if (e && e.code === 'ENOENT') selfOk = false; else return { dead: false, why: 'owner_state_unknown' }; }
+  if (!selfOk) return { dead: false, why: 'owner_state_unknown' }; // cannot even confirm our own pid: state unknown
   let text;
-  try { text = fs.readFileSync(`${procRootDir()}/${o.pid}/stat`, 'utf8'); } catch (e) {
+  try { text = fs.readFileSync(`${root}/${o.pid}/stat`, 'utf8'); } catch (e) {
     if (e && e.code === 'ENOENT') return { dead: true, why: 'owner_gone' };
     return { dead: false, why: 'owner_state_unknown' };
   }
-  const rest = text.slice(text.lastIndexOf(')') + 2).split(' ');
-  const start = Number(rest[19]);
+  const close = text.lastIndexOf(')');
+  if (close < 0) return { dead: false, why: 'owner_state_unknown' }; // no comm terminator: field offsets unknowable
+  const rest = text.slice(close + 2).split(' ');
+  const startRaw = rest[19]; // field 22 overall; rest[0] is field 3
+  if (typeof startRaw !== 'string' || !/^\d+$/.test(startRaw)) return { dead: false, why: 'owner_state_unknown' }; // empty / non-numeric start time: unknowable
+  const start = Number(startRaw);
   if (!Number.isFinite(start)) return { dead: false, why: 'owner_state_unknown' };
   return start === o.start_time ? { dead: false, why: 'owner_alive' } : { dead: true, why: 'owner_pid_reused' };
 }

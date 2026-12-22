@@ -66,8 +66,11 @@ function fakeProc(dir) {
 }
 
 function runReap(repo, args, configFile) {
+  const home = path.join(path.dirname(configFile), 'home');
+  fs.mkdirSync(home, { recursive: true });
   const env = {
     ...process.env,
+    HOME: home, // sandbox HOME: the removal record must land here, never in live ~/.autopilot
     AUTOPILOT_RESIDUE_RECENT_HOURS: '0',
     AUTOPILOT_CONFIG_FILE: configFile,
     AUTOPILOT_FLEET_BIN: fakeFleet(path.dirname(configFile), '{"members":[],"hosts":[]}'),
@@ -140,6 +143,52 @@ test('superseded predecessor is archived and reaped after successor merges', () 
     assert.equal(after.status, 0, after.stderr);
     assert.equal(fs.existsSync(wt), false, after.stdout);
     assert.equal(git(remote, ['rev-parse', 'refs/heads/archive/lane/old']), old);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('manual reap writes decision before delete and exactly one result, and refuses when the record is unwritable (autoreapc1222 item 5)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-manual-log-'));
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const configFile = writeConfig(root, {});
+  const logFile = path.join(home, '.autopilot', 'autopilot', 'worktree-removals.jsonl');
+  try {
+    const repo = makeRepo(root);
+    const wt = addWorktree(repo, root, 'lane/manual-log');
+    const run = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', '--worktree', wt], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, HOME: home, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: configFile,
+        AUTOPILOT_FLEET_BIN: fakeFleet(root, '{"members":[],"hosts":[]}'), AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root),
+      },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.existsSync(wt), false);
+    const rows = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const dec = rows.filter((r) => r.path === wt && r.phase === 'decision' && r.outcome === 'pending' && r.decision === 'remove');
+    const res = rows.filter((r) => r.path === wt && r.phase === 'result' && r.outcome === 'removed');
+    assert.equal(dec.length, 1, `exactly one manual decision row: ${JSON.stringify(rows)}`);
+    assert.equal(res.length, 1, `exactly one manual result row: ${JSON.stringify(rows)}`);
+    assert.ok(rows.indexOf(res[0]) > rows.indexOf(dec[0]), 'the result row follows the decision row');
+    assert.ok(Number.isInteger(dec[0].runner.pid) && dec[0].program.script.endsWith('repo-residue-sweep.js'), 'decision carries runner + program');
+    assert.ok(res[0].runner && res[0].program, 'result carries runner + program');
+    assert.equal(dec[0].basis, 'clean_integrated');
+    assert.equal(res[0].basis, 'clean_integrated');
+    // Unwritable record (log path is a directory): no delete, kept with removal_log_write_failed.
+    const wt2 = addWorktree(repo, root, 'lane/manual-log2');
+    fs.rmSync(logFile, { force: true });
+    fs.mkdirSync(logFile, { recursive: true });
+    const run2 = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', '--worktree', wt2], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, HOME: home, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: configFile,
+        AUTOPILOT_FLEET_BIN: fakeFleet(root, '{"members":[],"hosts":[]}'), AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root),
+      },
+    });
+    assert.equal(run2.status, 1, run2.stderr); // a kept clean-integrated worktree is a reap leftover (exit 1), not a crash
+    assert.equal(fs.existsSync(wt2), true, 'an unwritable removal record keeps the worktree');
+    assert.ok(JSON.parse(run2.stdout).actions.worktrees_kept.some((k) => k.path === wt2 && k.why === 'removal_log_write_failed'), JSON.stringify(JSON.parse(run2.stdout).actions.worktrees_kept));
+    fs.rmdirSync(logFile);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -1151,6 +1200,96 @@ test('auto reap keeps the worktree when this uid cannot read one pid cwd and ano
     assert.equal(fs.existsSync(wt), true);
     fs.chmodSync(hidden, 0o755);
   } finally { try { fs.chmodSync(path.join(root, 'proc', '7'), 0o755); } catch { /* gone */ } fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('auto reap writes exactly one durable result row when the removal itself fails (autoreapc1222 item 5)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-single-result-'));
+  try {
+    const repo = makeAutoRepo(root);
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const wt = path.join(root, 'single-result-wt');
+    git(repo, ['worktree', 'add', '-q', '-b', 'b-single-result', wt, base]);
+    writeMarker(wt, 'b-single-result', base, 'run-single-result', Math.floor(Date.now() / 1000) - 100);
+    fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
+    writeResidueRecord(repo, 'run-single-result', wt);
+    // Hold the lifetime lock from a child process during the removal attempt so flock -n
+    // fails (75): the keep branch must close the pending decision with exactly ONE durable
+    // result row, not the old duplicate compensation + result pair.
+    const hook = path.join(root, 'hook-hold-lock.js');
+    fs.writeFileSync(hook, `'use strict';
+const cp = require('child_process');
+const fs = require('fs');
+const orig = cp.spawnSync;
+const wrapped = function (cmd, args, opts) {
+  if (cmd === 'flock' && Array.isArray(args) && args[0] === '-n' && args.includes('-E') && String(args[3] || '').endsWith('.autopilot-worktree.lock')) {
+    const lock = args[3];
+    const holder = cp.spawn('flock', ['-x', lock, 'sleep', '30'], { detached: true, stdio: 'ignore' });
+    holder.unref();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); // let the holder take the lock first
+    const probe = orig('flock', ['-n', '-E', '75', lock, 'true'], { encoding: 'utf8' });
+    if (probe.status === 0) { // holder did not take it yet: wait longer and retry once
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    }
+    setTimeout(() => { try { process.kill(holder.pid, 'SIGKILL'); } catch { /* gone */ } }, 8000);
+    return orig.apply(this, arguments);
+  }
+  return orig.apply(this, arguments);
+};
+cp.spawnSync = wrapped;
+`);
+    const { report } = runAutoReap(repo, root, hook, {});
+    const kept = report.kept.find((k) => k.path === wt);
+    assert.ok(kept, JSON.stringify(report));
+    assert.match(kept.why, /lock held \(live\) at removal time/);
+    assert.equal(fs.existsSync(wt), true);
+    const home = path.join(root, 'home');
+    const rows = auditRowsOf(home);
+    const dec = rows.filter((r) => r.path === wt && r.phase === 'decision');
+    const res = rows.filter((r) => r.path === wt && r.phase === 'result');
+    assert.equal(dec.length, 1, `exactly one decision row: ${JSON.stringify(rows)}`);
+    assert.equal(res.length, 1, `exactly one result row for one failure: ${JSON.stringify(rows)}`);
+    assert.equal(res[0].outcome, 'remove_failed', JSON.stringify(res[0]));
+    assert.ok(res[0].runner && res[0].program, 'result row carries runner + program');
+    assert.ok(res[0].reason, 'result row carries the failure reason');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('auto reap keeps a worktree whose HEAD moved after the scan (head_changed)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-head-changed-'));
+  try {
+    const repo = makeAutoRepo(root);
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const wt = path.join(root, 'head-changed-wt');
+    git(repo, ['worktree', 'add', '-q', '-b', 'b-head-changed', wt, base]);
+    writeMarker(wt, 'b-head-changed', base, 'run-head-changed', Math.floor(Date.now() / 1000) - 100);
+    fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
+    writeResidueRecord(repo, 'run-head-changed', wt);
+    const other = git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit-tree', base + '^{tree}', '-p', base, '-m', 'other-tip']);
+    // The hook fires only on the fresh verdict's rev-parse (the second HEAD read of this
+    // worktree's path): before the fix, the new HEAD was accepted when it was on the mainline.
+    const hook = path.join(root, 'hook-head-changed.js');
+    fs.writeFileSync(hook, `'use strict';
+const cp = require('child_process');
+const orig = cp.spawnSync;
+let n = 0;
+cp.spawnSync = function (cmd, args, opts) {
+  const r = orig.apply(this, arguments);
+  if (cmd === 'git' && Array.isArray(args) && args.includes('rev-parse') && args[args.length - 1] === 'HEAD') {
+    const ci = args.indexOf('-C');
+    if (ci !== -1 && args[ci + 1] === process.env.FX_WT) {
+      n += 1;
+      if (n === 1) { r.stdout = process.env.FX_OTHER + '\\n'; r.status = 0; }
+    }
+  }
+  return r;
+};
+`);
+    const { report } = runAutoReap(repo, root, hook, { FX_WT: wt, FX_OTHER: other });
+    const kept = report.kept.find((k) => k.path === wt);
+    assert.ok(kept, JSON.stringify(report));
+    assert.equal(kept.why, 'head_changed', JSON.stringify(report.kept));
+    assert.equal(fs.existsSync(wt), true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('auto reap still removes a clean integrated worktree when the only unreadable cwd is a same-uid systemd helper', () => {

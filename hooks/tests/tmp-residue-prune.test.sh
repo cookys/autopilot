@@ -162,6 +162,41 @@ printf 'junk without parens' > "$PROCROOT/2147483001/stat"
 age "$PROCFX/dispatch-consult-UNREADABLE" "$OLD"
 OUT="$(AUTOPILOT_RESIDUE_PROC_ROOT="$PROCROOT" node "$CLI" prune --require-dead-owner --tmpdir "$PROCFX")"
 assert_eq "$(jget "$OUT" 'j.kept.filter(k=>k.name==="dispatch-consult-UNREADABLE").map(k=>k.why)')" '["owner_state_unknown"]' "case4b: an unreadable /proc state keeps the dir (post-reboot tick counts are incomparable)"
+# autoreapc1222 item 2: a nonexistent or non-directory proc root, an uncheckable own pid, a
+# stat without ')', and a blank/non-numeric start-time field all keep (owner_state_unknown) —
+# RED BEFORE GREEN: dropping the root/self checks or the strict field parse below deletes these.
+mk_stat() { # <pid-dir> <stat-text> — a parseable-shaped stat whose field 22 is the 20th rest field
+  mkdir -p "$1"; printf '%s' "$2" > "$1/stat"
+}
+stat_with() { # <start-field> → a full /proc/<pid>/stat line with that value as field 22
+  printf '999 (x) S 1 999 999 0 -1 4194304 100 0 0 0 0 0 0 0 20 0 1 0 %s 0' "$1"
+}
+# (a) proc root missing entirely: the owner's ENOENT is the ROOT's absence, not the pid's death.
+P2A="$TEST_TMP/p2a"; mkdir -p "$P2A/dispatch-consult-MISSINGROOT"; printf '{"pid":2147483000,"start_time":1}\n' > "$P2A/dispatch-consult-MISSINGROOT/.autopilot-owner"; age "$P2A/dispatch-consult-MISSINGROOT" "$OLD"
+OUT="$(AUTOPILOT_RESIDUE_PROC_ROOT="$TEST_TMP/no-such-proc-root" node "$CLI" prune --require-dead-owner --tmpdir "$P2A")"
+assert_eq "$(jget "$OUT" 'j.kept.filter(k=>k.name==="dispatch-consult-MISSINGROOT").map(k=>k.why)')" '["owner_state_unknown"]' "item2: missing proc root keeps (root absence is not pid death)"
+# (b) proc root is a regular file, not a directory.
+: > "$TEST_TMP/proc-is-file"
+OUT="$(AUTOPILOT_RESIDUE_PROC_ROOT="$TEST_TMP/proc-is-file" node "$CLI" prune --require-dead-owner --tmpdir "$P2A")"
+assert_eq "$(jget "$OUT" 'j.kept.filter(k=>k.name==="dispatch-consult-MISSINGROOT").map(k=>k.why)')" '["owner_state_unknown"]' "item2: non-directory proc root keeps"
+# (c) root usable but OUR OWN pid's stat is absent: state unknown, never trust ENOENT below it.
+P2CROOT="$TEST_TMP/p2c-proc"; mkdir -p "$P2CROOT" "$TEST_TMP/p2c/dispatch-consult-SELFUNKNOWN"
+printf '{"pid":2147483000,"start_time":1}\n' > "$TEST_TMP/p2c/dispatch-consult-SELFUNKNOWN/.autopilot-owner"; age "$TEST_TMP/p2c/dispatch-consult-SELFUNKNOWN" "$OLD"
+OUT="$(AUTOPILOT_RESIDUE_PROC_ROOT="$P2CROOT" node "$CLI" prune --require-dead-owner --tmpdir "$TEST_TMP/p2c")"
+assert_eq "$(jget "$OUT" 'j.kept.filter(k=>k.name==="dispatch-consult-SELFUNKNOWN").map(k=>k.why)')" '["owner_state_unknown"]' "item2: own-pid stat absent keeps (state unknown)"
+# (d)/(e) root + own pid present: no-')' stat and blank start field keep; a DIFFERENT numeric
+# start time deletes (the reused-pid positive control in the same fixture). The self-pid stat
+# must be the CLI CHILD's pid, so the fixture writes it from a --require hook instead of $$.
+P2DROOT="$TEST_TMP/p2d-proc"; mkdir -p "$P2DROOT/2147483002" "$P2DROOT/2147483003" "$P2DROOT/2147483004" "$TEST_TMP/p2d"
+mk_stat "$P2DROOT/2147483002" 'junk no parens here'
+mk_stat "$P2DROOT/2147483003" "$(stat_with '')"
+mk_stat "$P2DROOT/2147483004" "$(stat_with 2)"
+for n in 2147483002 2147483003 2147483004; do mkdir -p "$TEST_TMP/p2d/dispatch-consult-$n"; printf '{"pid":%s,"start_time":1}\n' "$n" > "$TEST_TMP/p2d/dispatch-consult-$n/.autopilot-owner"; age "$TEST_TMP/p2d/dispatch-consult-$n" "$OLD"; done
+printf "'use strict'; const fs=require('fs'); const d=process.env.P2DROOT + '/' + process.pid; fs.mkdirSync(d,{recursive:true}); fs.writeFileSync(d + '/stat', '999 (x) S 1 999 999 0 -1 4194304 100 0 0 0 0 0 0 0 20 0 1 0 999 0');" > "$TEST_TMP/p2d-hook.js"
+OUT="$(P2DROOT="$P2DROOT" AUTOPILOT_RESIDUE_PROC_ROOT="$P2DROOT" node --require "$TEST_TMP/p2d-hook.js" "$CLI" prune --require-dead-owner --tmpdir "$TEST_TMP/p2d")"
+assert_eq "$(jget "$OUT" 'j.kept.filter(k=>k.name==="dispatch-consult-2147483002").map(k=>k.why)')" '["owner_state_unknown"]' "item2: stat without ) keeps"
+assert_eq "$(jget "$OUT" 'j.kept.filter(k=>k.name==="dispatch-consult-2147483003").map(k=>k.why)')" '["owner_state_unknown"]' "item2: blank start-time field keeps"
+assert_eq "$(jget "$OUT" 'j.deleted')" '["dispatch-consult-2147483004"]' "item2: different numeric start time is a reused pid: deleted"
 
 # ── Case 5: negative controls — a mutated copy of the CLI must be caught by the same fixture ──
 MUT="$TEST_TMP/mut"; mkdir -p "$MUT"; cp "$CLI" "$MUT/tmp-residue.js"; cp "$REPO_ROOT/scripts/lib/tmp-residue-registry.json" "$MUT/"

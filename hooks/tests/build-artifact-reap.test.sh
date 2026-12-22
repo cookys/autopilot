@@ -2,6 +2,12 @@
 # build-artifact-reap: scripts/lib/build-artifacts.js, scripts/reap-build-artifacts.js,
 # scripts/lib/disk-guard.js, and the reap-dispatch-worktrees.sh hook.
 . "$(dirname "$0")/lib.sh"
+unset GIT_ALLOW_PROTOCOL
+export GIT_CONFIG_COUNT=0
+export GIT_CONFIG_GLOBAL="$TEST_TMP/gitconfig"
+git config --global protocol.file.allow always
+git config --global user.name bar
+git config --global user.email bar@test
 
 REAP="$REPO_ROOT/scripts/reap-build-artifacts.js"
 GUARD="$REPO_ROOT/scripts/lib/disk-guard.js"
@@ -155,6 +161,11 @@ done
 # artifact dir is git-ignored (as in a real repo), so `git worktree remove` would delete it anyway;
 # the observable proof the hook ran is its audit line.
 DR="$TEST_TMP/dispatch-repo"; make_repo "$DR"
+DR_ORIGIN="$TEST_TMP/dispatch-origin.git"
+git init -q --bare "$DR_ORIGIN"
+git -C "$DR_ORIGIN" symbolic-ref HEAD refs/heads/develop
+git -C "$DR" remote add origin "$DR_ORIGIN"
+git -C "$DR" -c protocol.file.allow=always push -q -u origin develop
 BASE="$(git -C "$DR" rev-parse HEAD)"
 git -C "$DR" worktree add -q -b wlb/bar-clean "$TEST_TMP/dr-clean" develop
 {

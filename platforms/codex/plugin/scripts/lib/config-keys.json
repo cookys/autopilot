@@ -12413,17 +12413,17 @@
       "note": "Temp file ticket-run.sh writes the merge message into and exports into the git merge environment, so repo hooks see the same text git records; .githooks/pre-merge-commit's M6 gate reads it (unset: MERGE_MSG)."
     },
     {
-      "name": "AUTOPILOT_REAP_PROC_ROOT",
+      "name": "AUTOPILOT_SAFE_DELETE_PROC_ROOT",
       "kind": "env",
       "audience": "internal",
       "class": "test_seam",
       "default": "/proc",
       "readers": [
-        "scripts/reap-retained-hetero-worktrees.sh"
+        "scripts/lib/safe-delete.js"
       ],
       "doc": null,
       "relates": [],
-      "note": "Test seam that replaces /proc when reap-retained-hetero-worktrees.sh scans live-process cwds for the live_cwd protection; hooks/tests/reap-retained-hetero-worktrees.test.sh points it at a fake tree. Unset: real /proc."
+      "note": "Test seam that replaces /proc when scripts/lib/safe-delete.js scans process cwd/exe/fd/maps for the in_use/use_unknown rule; tests point it at a fake process tree. Unset: real /proc."
     },
     {
       "name": "AUTOPILOT_RESOLVE_DISPATCH",

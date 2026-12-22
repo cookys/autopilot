@@ -1,16 +1,32 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 . "$(dirname "$0")/lib.sh"
+unset GIT_ALLOW_PROTOCOL
+export GIT_CONFIG_COUNT=0
+export GIT_CONFIG_GLOBAL="$TEST_TMP/gitconfig"
+git config --global protocol.file.allow always
+git config --global user.name wlb
+git config --global user.email wlb@test
 
 CONTROLLER="$REPO_ROOT/scripts/reap-dispatch-worktrees.sh"
 REPO="$TEST_TMP/repo"
 ROOT_ID="wlb-p2-root"
+
+add_origin_merged() { # <repo>: local bare origin with develop pushed
+  local r="$1"
+  local bare="${r}.origin.git"
+  git init -q --bare "$bare"
+  git -C "$bare" symbolic-ref HEAD refs/heads/develop
+  git -C "$r" remote add origin "$bare"
+  git -C "$r" -c protocol.file.allow=always push -q -u origin develop
+}
 
 mkdir -p "$REPO"
 git -C "$REPO" init -q -b develop
 git -C "$REPO" -c user.email=wlb@test -c user.name=wlb \
   commit -q --allow-empty -m "fixture base"
 BASE="$(git -C "$REPO" rev-parse HEAD)"
+add_origin_merged "$REPO"
 COMMON="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)"
 mkdir -p "$COMMON/info"
 printf '%s\n' ".autopilot-worktree" ".autopilot-worktree.lock" >> "$COMMON/info/exclude"
@@ -196,6 +212,7 @@ mkdir -p "$LINKED_REPO"
 git -C "$LINKED_REPO" init -q -b develop
 git -C "$LINKED_REPO" -c user.email=wlb@test -c user.name=wlb \
   commit -q --allow-empty -m "linked fixture"
+add_origin_merged "$LINKED_REPO"
 mkdir -p "$LINKED_REPO/.git/info"
 printf '%s\n' ".autopilot-worktree" ".autopilot-worktree.lock" \
   >> "$LINKED_REPO/.git/info/exclude"
@@ -248,6 +265,7 @@ mkdir -p "$TORN_REPO"
 git -C "$TORN_REPO" init -q -b develop
 git -C "$TORN_REPO" -c user.email=wlb@test -c user.name=wlb \
   commit -q --allow-empty -m "torn fixture"
+add_origin_merged "$TORN_REPO"
 TORN_BASE="$(git -C "$TORN_REPO" rev-parse HEAD)"
 TORN_COMMON="$(git -C "$TORN_REPO" rev-parse --path-format=absolute --git-common-dir)"
 mkdir -p "$TORN_COMMON/info"
@@ -293,6 +311,7 @@ mkdir -p "$MIRROR_REPO"
 git -C "$MIRROR_REPO" init -q -b develop
 git -C "$MIRROR_REPO" -c user.email=wlb@test -c user.name=wlb \
   commit -q --allow-empty -m "mirror intent fixture"
+add_origin_merged "$MIRROR_REPO"
 MIRROR_BASE="$(git -C "$MIRROR_REPO" rev-parse HEAD)"
 MIRROR_COMMON="$(
   git -C "$MIRROR_REPO" rev-parse --path-format=absolute --git-common-dir
@@ -348,5 +367,48 @@ bash "$REPO_ROOT/scripts/run-ledger.sh" stage-acquire --ledger "$GC_LEDGER" \
 assert_exit_code "$?" "0" "reap with sandbox campaign ledger succeeds"
 assert_eq "$(jq -r '.lease_gc.scanned' < "$TEST_TMP/lease-gc-path-reap.json")" "1" \
   "lease_gc.scanned reflects the git-common-dir campaign ledger"
+
+# Safe-delete gate: a clean dead owned worktree that is NOT merged to remote origin develop/main
+# used to be removed; now it stays and is listed in safe_delete_kept with its reasons.
+UNMERGED_REPO="$TEST_TMP/unmerged-rule-repo"
+UNMERGED_WT="$TEST_TMP/unmerged-rule-wt"
+UNMERGED_ROOT="wlb-p2-unmerged-root"
+mkdir -p "$UNMERGED_REPO"
+git -C "$UNMERGED_REPO" init -q -b develop
+git -C "$UNMERGED_REPO" -c user.email=wlb@test -c user.name=wlb \
+  commit -q --allow-empty -m "unmerged rule fixture"
+add_origin_merged "$UNMERGED_REPO"
+UNMERGED_BASE="$(git -C "$UNMERGED_REPO" rev-parse HEAD)"
+mkdir -p "$UNMERGED_REPO/.git/info"
+printf '%s\n' ".autopilot-worktree" ".autopilot-worktree.lock" >> "$UNMERGED_REPO/.git/info/exclude"
+git -C "$UNMERGED_REPO" worktree add -q -b hetero/unmerged-rule "$UNMERGED_WT" develop
+echo local >"$UNMERGED_WT/local.txt"
+git -C "$UNMERGED_WT" add local.txt
+git -C "$UNMERGED_WT" commit -qm "unmerged work"
+UNMERGED_TIP="$(git -C "$UNMERGED_WT" rev-parse HEAD)"
+{
+  printf 'created_at=1\n'
+  printf 'branch=hetero/unmerged-rule\n'
+  printf 'base_sha=%s\n' "$UNMERGED_BASE"
+  printf 'run_id=unmerged-rule\n'
+  printf 'root_run_id=%s\n' "$UNMERGED_ROOT"
+  printf 'loop_id=unmerged-loop\n'
+  printf 'schema=2\n'
+} > "$UNMERGED_WT/.autopilot-worktree"
+: > "$UNMERGED_WT/.autopilot-worktree.lock"
+"$CONTROLLER" reap --repo "$UNMERGED_REPO" --root-run-id "$UNMERGED_ROOT" --yes \
+  > "$TEST_TMP/unmerged-rule-reap.json"
+assert_exit_code "$?" "0" "safe-delete gate reap exits 0"
+node - "$TEST_TMP/unmerged-rule-reap.json" "$UNMERGED_WT" <<'NODE'
+const fs = require("fs");
+const value = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+if (value.reaped.length !== 0) process.exit(1);
+if (!value.safe_delete_kept.some(x => x.path === process.argv[3]
+    && Array.isArray(x.reasons) && x.reasons.includes("not_merged"))) process.exit(2);
+NODE
+assert_exit_code "$?" "0" "safe-delete gate lists not_merged reason"
+assert_file_exists "$UNMERGED_WT/.git" "unmerged clean dead worktree is kept"
+assert_eq "$(git -C "$UNMERGED_REPO" rev-parse --verify refs/heads/hetero/unmerged-rule)" "$UNMERGED_TIP" \
+  "unmerged branch tip is untouched"
 
 finalize_test

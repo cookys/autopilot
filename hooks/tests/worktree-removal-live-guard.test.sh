@@ -7,6 +7,8 @@
 #   4. Lock gaps in dispatch-hetero.sh: lifetime flock taken BEFORE .autopilot-worktree marker publication, and preserved
 #      across setsid detach so detached_main holds the lock even after parent SIGKILL until the round's last write.
 . "$(dirname "$0")/lib.sh"
+unset GIT_ALLOW_PROTOCOL
+export GIT_CONFIG_COUNT=0
 enable_legacy_scorecard_test_projection
 scrub_session_env
 
@@ -43,6 +45,15 @@ init_fixture_repo() { # <repo_dir>
   common="$(git -C "$r" rev-parse --path-format=absolute --git-common-dir)"
   mkdir -p "$common/info"
   printf '%s\n' ".autopilot-worktree" ".autopilot-worktree.lock" >> "$common/info/exclude"
+}
+
+add_origin_merged() { # <repo_dir>: local bare origin with develop pushed
+  local r="$1"
+  local bare="${r}.origin.git"
+  git init -q --bare "$bare"
+  git -C "$bare" symbolic-ref HEAD refs/heads/develop
+  git -C "$r" remote add origin "$bare"
+  git -C "$r" -c protocol.file.allow=always push -q -u origin develop
 }
 
 write_schema2_marker() { # <wt> <branch> <base_sha> <root_run_id> <run_id> [expired_keep]
@@ -276,6 +287,7 @@ assert_audit_removal_rows "$XDG_AUTO_RM" "repo-residue-sweep.js" "$WT_AUTO" "het
 R_RDW="$TEST_TMP/rrdw-repo"
 WT_RDW="$TEST_TMP/rrdw-wt"
 init_fixture_repo "$R_RDW"
+add_origin_merged "$R_RDW"
 BASE_RDW="$(git -C "$R_RDW" rev-parse HEAD)"
 git -C "$R_RDW" worktree add -q -b hetero/rdw-live "$WT_RDW" develop
 write_schema2_marker "$WT_RDW" "hetero/rdw-live" "$BASE_RDW" "rdw-root" "rdw-run" 0
@@ -416,6 +428,7 @@ R_SCR="$TEST_TMP/rscr-main"
 SCR_ROOT="$TEST_TMP/rscr-scratch"
 mkdir -p "$SCR_ROOT"
 init_fixture_repo "$R_SCR"
+add_origin_merged "$R_SCR"
 WT_SCR="$SCR_ROOT/merged-lane"
 git -C "$R_SCR" worktree add -q -b feat/scr-live "$WT_SCR" develop
 
@@ -442,6 +455,7 @@ WT_DS="$TEST_TMP/rds-wt"
 DS_DIR="$TEST_TMP/rds-manifests"
 mkdir -p "$DS_DIR"
 init_fixture_repo "$R_DS"
+add_origin_merged "$R_DS"
 BASE_DS="$(git -C "$R_DS" rev-parse HEAD)"
 git -C "$R_DS" worktree add -q -b feat/ds-live "$WT_DS" develop
 write_schema2_marker "$WT_DS" "feat/ds-live" "$BASE_DS" "ds-root" "ds-run" 0

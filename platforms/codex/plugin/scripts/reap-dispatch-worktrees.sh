@@ -98,7 +98,7 @@ fi
 
 declare -a owned_items=() clean_items=() dirty_items=() live_items=()
 declare -a unsupported_items=() malformed_items=() legacy_items=()
-declare -a status_unsupported_items=() pending_items=() raced_items=() reaped_items=()
+declare -a status_unsupported_items=() pending_items=() raced_items=() reaped_items=() safe_delete_kept_items=()
 declare -a inventory_record_items=()
 declare -A snapshot_head=() snapshot_branch=()
 declare -a snapshot_paths=()
@@ -1166,6 +1166,68 @@ for path in "${snapshot_paths[@]}"; do
     _WT_PROBE_FD=""
     continue
   fi
+  # safe-delete rule: re-judge right before the durable inventory and removal.
+  # Release our probe fd first: holding the lifetime lock (or its open fd) is itself
+  # "in use" under the shared rule; reacquire it immediately after the judgement.
+  if [ -z "$raced_reason" ]; then
+    if [ -n "$probe_fd" ]; then
+      exec {probe_fd}>&- || true
+    fi
+    _WT_PROBE_FD=""
+    probe_fd=""
+    build_artifacts_reaped=0
+    _sd_attempt=0
+    _sd_reasons=""
+    while [ "$_sd_attempt" -lt 2 ]; do
+      _sd_attempt=$((_sd_attempt + 1))
+      _sd_json="$(node "$self_dir/lib/safe-delete.js" judge --repo "$repo" --worktree "$path" --json 2>/dev/null || true)"
+      _sd_reasons="$(printf '%s' "$_sd_json" | jq -r '.worktrees[0] | if .deletable == true then "ok" else ((.reasons // []) | if length == 0 then "safe_delete_unknown" else join(",") end) end' 2>/dev/null || true)"
+      [ -n "$_sd_reasons" ] || _sd_reasons="safe_delete_judge_failed"
+      if [ "$_sd_reasons" = "dirty_ignored" ] && [ "$_sd_attempt" -eq 1 ]; then
+        node "$(dirname "${BASH_SOURCE[0]}")/reap-build-artifacts.js" reap --worktree "$path" >/dev/null 2>&1 || true
+        build_artifacts_reaped=1
+        continue
+      fi
+      break
+    done
+    if [ "$_sd_reasons" != "ok" ]; then
+      _sd_item="$(printf '%s' "$_sd_json" | jq -c --arg path "$path" --arg branch "$branch" '.worktrees[0] | {path:$path,branch:$branch,tip:.head,state:"kept",reason:"safe_delete_blocked",reasons:(.reasons // []),unmerged:(.unmerged // {total:0,commits:[]})}' 2>/dev/null || true)"
+      [ -n "$_sd_item" ] || _sd_item="$(printf '{"path":"%s","branch":"%s","tip":"%s","state":"kept","reason":"safe_delete_blocked","reasons":["%s"]}' "$(json_escape "$path")" "$(json_escape "$branch")" "$(json_escape "$tip")" "$(json_escape "$_sd_reasons")")"
+      append_item owned_items "$_sd_item"
+      append_item safe_delete_kept_items "$_sd_item"
+      remaining_owned_count=$((remaining_owned_count + 1))
+      _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "$_sd_reasons" "free" "skipped"
+      continue
+    fi
+    _wt_is_live "$path"
+    live_rc=$?
+    probe_fd="${_WT_PROBE_FD:-}"
+    if [ "$live_rc" -eq 1 ]; then
+      item="$(worktree_object "$path" "$branch" "$tip" "live" "lifetime_lock_held")"
+      append_item owned_items "$item"
+      append_item live_items "$item"
+      remaining_owned_count=$((remaining_owned_count + 1))
+      _WT_PROBE_FD=""
+      continue
+    fi
+    if [ "$live_rc" -ne 0 ]; then
+      item="$(worktree_object "$path" "$branch" "$tip" "lock_unsupported" "lifetime_lock_unavailable")"
+      append_item owned_items "$item"
+      append_item unsupported_items "$item"
+      remaining_owned_count=$((remaining_owned_count + 1))
+      _WT_PROBE_FD=""
+      continue
+    fi
+    if ! probe_is_current "$path" "$probe_fd"; then
+      raced_reason="lifetime_lock_changed"
+    fi
+    [ -n "$raced_reason" ] \
+      || [ "$(git_common rev-parse --verify --quiet "refs/heads/$branch" 2>/dev/null || true)" = "$tip" ] \
+      || raced_reason="branch_tip_changed"
+    [ -n "$raced_reason" ] \
+      || [ "$(sha256sum < "$marker" 2>/dev/null | awk '{print $1}')" = "$marker_digest" ] \
+      || raced_reason="marker_changed"
+  fi
   if [ -z "$raced_reason" ]; then
     persist_branch_inventory "$path" "$branch" "$tip" "$marker_digest" \
       || raced_reason="inventory_persist_failed"
@@ -1173,7 +1235,7 @@ for path in "${snapshot_paths[@]}"; do
 
   # Build output the repo declares (.autopilot/build-artifacts.json) goes first, whatever the merge
   # status; best-effort, a failure here never blocks the removal.
-  [ -n "$raced_reason" ] \
+  [ -n "$raced_reason" ] || [ "${build_artifacts_reaped:-0}" = "1" ] \
     || node "$(dirname "${BASH_SOURCE[0]}")/reap-build-artifacts.js" reap --worktree "$path" >/dev/null 2>&1 || true
   if [ -z "$raced_reason" ] && git_common worktree remove "$path" >/dev/null 2>&1; then
     _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "dead_clean_exact" "held_by_us" "removed"
@@ -1217,6 +1279,7 @@ printf ',"legacy":'; emit_array legacy_items
 printf ',"pending_creation":'; emit_array pending_items
 printf ',"raced":'; emit_array raced_items
 printf ',"reaped":'; emit_array reaped_items
+printf ',"safe_delete_kept":'; emit_array safe_delete_kept_items
 printf ',"branch_inventory":'; emit_array reaped_items
 printf ',"branch_inventory_records":'; emit_array inventory_record_items
 printf ',"journal_branch_inventory":%s' "$_JOURNAL_BRANCH_INVENTORY"

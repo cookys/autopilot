@@ -36,9 +36,10 @@
 //   in_flight seats to in_flight_stale. Read-only.
 //   dispatch-status.js --reap [--days N] [--dir <manifest-dir>] [--dry-run]
 //   --reap: retention reaper for the runs dir — deletes not-live manifests older than
-//   --days (default 7) and, ONLY on a definitive dead lock verdict + .autopilot-worktree
-//   marker + free worktree lock, the failure-kept worktree (then `git worktree prune`s
-//   the owner repo). A live run is never touched. See the reapRuns() header for policy.
+//   --days (default 7). Its failure-kept worktree is removed only when
+//   scripts/lib/safe-delete.js judges it merged to remote origin develop/main, clean,
+//   and unused (re-judged before delete); otherwise it is listed with reasons and the
+//   manifest is kept. A live run is never touched. See the reapRuns() header for policy.
 //   --format codex-chrome|jsonl|jsonl-opencode|pi-rpc|agy-json|plain|auto — the DISPATCHER-declared stream format
 //   (manifest `log_format` when reading via --run). Telemetry parsing trusts the
 //   declaration, never content sniffing: a worker's own output can contain JSON
@@ -84,6 +85,7 @@ const { spawnSync } = require('child_process');
 const runtimePaths = require('./lib/runtime-paths');
 const { findLivePids, logWorktreeRemoval } = require('./lib/worktree-removal-log');
 const { cleanGitEnv } = require('../src/status/git-env');
+const safeDelete = require('./lib/safe-delete');
 
 const DEFAULT_STALL_SECS = 180;
 const TIP_VERIFY_VALUES = new Set(['pass', 'fail', 'timeout', 'no_source', 'skipped_by_flag']);
@@ -830,14 +832,14 @@ function usageOnly(logPath, declaredFormat) {
 // per-user quota. Policy (conservative, artifact-not-self-report):
 //   - a LIVE run (probeAlive true) is NEVER touched, regardless of age;
 //   - manifest reaped only when not-live AND older than --days (ended_epoch ||
-//     started_epoch || file mtime);
-//   - worktree removed ONLY on DEFINITIVE dead (alive === false, i.e. a lock verdict —
-//     never null/no-signal) AND the dir carries the .autopilot-worktree marker AND its
-//     own lifetime lock is free — the same eligibility contract as
-//     the marker + dead-lock contract of lib/worktree-reap.sh; unmarked dirs are never deleted;
-//   - unparseable manifests are reported in errors[], never deleted;
-//   - after a worktree removal the owner repo (from the linked worktree's .git file)
-//     gets a best-effort `git worktree prune` so no stale registration lingers.
+//     started_epoch || file mtime); unparseable manifests are reported in errors[],
+//     never deleted;
+//   - a failure-kept worktree (alive === false, absolute path, exists) is judged by
+//     scripts/lib/safe-delete.js: merged to remote origin develop/main (ancestor only),
+//     clean, and unused. Not-deletable worktrees are listed in kept_worktrees with
+//     reasons[]; worktrees with git metadata keep their manifest for a later retry.
+//     Deletion calls safe-delete deleteWorktree (re-judged, `git worktree remove`
+//     without --force).
 
 function worktreeOwnerRepo(wt) {
   // A linked worktree's .git is a FILE: "gitdir: <abs>/.git/worktrees/<name>".
@@ -852,36 +854,6 @@ function worktreeOwnerRepo(wt) {
   } catch (_e) {
     return null;
   }
-}
-
-function worktreeSafety(wt) {
-  const git = (...args) => spawnSync('git', ['-C', wt, ...args], {
-    encoding: 'utf8', timeout: 10000, env: cleanGitEnv(),
-  });
-  // Ancestor walk-up guard: `git -C wt` walks UP to an enclosing repo when wt has no
-  // .git of its own, so status/HEAD below could judge the PARENT repo and a dirty wt
-  // would read clean. wt must be the toplevel itself (review: worktree-safety-ancestor-walkup).
-  const top = git('rev-parse', '--show-toplevel');
-  if (top.status !== 0) return 'state_unknown';
-  try {
-    if (fs.realpathSync(top.stdout.trim()) !== fs.realpathSync(wt)) return 'state_unknown';
-  } catch { return 'state_unknown'; }
-  const gitdir = git('rev-parse', '--absolute-git-dir');
-  if (gitdir.status !== 0 || !fs.existsSync(gitdir.stdout.trim())) return 'state_unknown';
-  const status = git('status', '--porcelain', '--untracked-files=all', '-z');
-  if (status.status !== 0) return 'state_unknown';
-  for (const entry of status.stdout.split('\0')) {
-    if (!entry) continue;
-    const name = entry.slice(3);
-    if (name !== '.autopilot-worktree' && name !== '.autopilot-worktree.lock') return 'dirty';
-    if (/[RC]/.test(entry.slice(0, 2))) return 'dirty';
-  }
-  const head = git('rev-parse', '--verify', 'HEAD');
-  if (head.status !== 0) return 'state_unknown';
-  const refs = git('for-each-ref', '--format=%(refname)', '--contains', head.stdout.trim(),
-    'refs/remotes/', 'refs/tags/archive/');
-  if (refs.status !== 0) return 'state_unknown';
-  return refs.stdout.trim() ? null : 'unmerged';
 }
 
 function reapRuns(dir, days, dryRun) {
@@ -904,6 +876,7 @@ function reapRuns(dir, days, dryRun) {
   } catch (_e) { /* absent dir → empty result */ }
   const nowS = Math.floor(Date.now() / 1000);
   const maxAgeS = days * 86400;
+  const ctx = safeDelete.createContext();
   for (const f of entries) {
     const file = path.join(dir, f);
     out.scanned += 1;
@@ -928,72 +901,61 @@ function reapRuns(dir, days, dryRun) {
     const wt = typeof m.worktree === 'string' && m.worktree ? m.worktree : null;
     let wtRemovalFailed = false;
     if (wt && alive === false && path.isAbsolute(wt) && fs.existsSync(wt)) {
-      const marker = path.join(wt, '.autopilot-worktree');
-      const wtLock = path.join(wt, '.autopilot-worktree.lock');
-      // Require a DEFINITIVE 'free' verdict: 'n/a' (lock file missing) and
-      // 'unsupported' (flock unavailable) are unknowns, and an unknown must
-      // never authorize deletion (gpt-5.5 R1 Major). Such dirs stay — the
-      // pre-reaper status quo — rather than being reaped on a guess.
-      if (fs.existsSync(marker) && probeLock(wtLock) === 'free') {
-        let wtBranch = typeof m.branch === 'string' && m.branch ? m.branch : null;
-        if (!wtBranch) {
-          try {
-            const mb = fs.readFileSync(marker, 'utf8').match(/^branch=(.+)$/m);
-            if (mb) wtBranch = mb[1].trim();
-          } catch { /* best-effort branch read */ }
+      const repoRoot = worktreeOwnerRepo(wt) || undefined;
+      const wtBranch = typeof m.branch === 'string' && m.branch ? m.branch : null;
+      const hasGitMetadata = fs.existsSync(path.join(wt, '.git'));
+      const judgment = safeDelete.judgeWorktree({ path: wt, repo: repoRoot, ctx });
+      const lockProbe = probeLock(path.join(wt, '.autopilot-worktree.lock'));
+      const logLock = lockProbe === 'free' ? 'free' : lockProbe === 'held' ? 'held_by_us' : 'unavailable';
+      const logBranch = judgment.branch || wtBranch;
+      if (!judgment.deletable) {
+        const reasons = judgment.reasons.slice();
+        out.kept_worktrees.push({
+          path: wt,
+          why: reasons.join(','),
+          reasons,
+          unmerged: judgment.unmerged,
+        });
+        if (hasGitMetadata) wtRemovalFailed = true;
+        if (!dryRun) {
+          const livePids = findLivePids(wt);
+          logWorktreeRemoval({
+            remover: 'dispatch-status.js',
+            path: wt,
+            branch: logBranch,
+            reason: reasons.join(',') || 'safe_delete_blocked',
+            lock: logLock,
+            live_pids: livePids || [],
+            outcome: 'skipped',
+          });
         }
-        const livePids = findLivePids(wt);
-        const why = livePids === null ? 'proc_unavailable' :
-          livePids.length > 0 ? 'live_process_cwd' : worktreeSafety(wt);
-        if (why) {
-          out.kept_worktrees.push({ path: wt, why });
+      } else if (dryRun) {
+        out.reaped_worktrees.push(wt);
+      } else {
+        const deleted = safeDelete.deleteWorktree({ path: wt, repo: repoRoot, ctx });
+        if (!deleted.removed) {
           wtRemovalFailed = true;
-          if (!dryRun) {
-            logWorktreeRemoval({
-              remover: 'dispatch-status.js',
-              path: wt,
-              branch: wtBranch,
-              reason: why,
-              lock: 'free',
-              live_pids: livePids || [],
-              outcome: 'skipped',
-            });
-          }
-        } else if (dryRun) {
-          out.reaped_worktrees.push(wt);
+          out.errors.push({ file, error: `worktree: ${deleted.error || 'remove_failed'}` });
+          logWorktreeRemoval({
+            remover: 'dispatch-status.js',
+            path: wt,
+            branch: logBranch,
+            reason: `worktree: ${deleted.error || 'remove_failed'}`,
+            lock: logLock,
+            live_pids: [],
+            outcome: 'failed',
+          });
         } else {
-          try {
-            const repoRoot = worktreeOwnerRepo(wt);
-            fs.rmSync(wt, { recursive: true, force: true });
-            if (repoRoot) {
-              spawnSync('git', ['-C', repoRoot, 'worktree', 'prune'], { stdio: 'ignore', timeout: 10000 });
-            }
-            out.reaped_worktrees.push(wt);
-            logWorktreeRemoval({
-              remover: 'dispatch-status.js',
-              path: wt,
-              branch: wtBranch,
-              reason: 'aged_dead_manifest_reap',
-              lock: 'free',
-              live_pids: [],
-              outcome: 'removed',
-            });
-          } catch (e) {
-            // Keep the manifest when the paired worktree delete errored (gpt-5.5
-            // R2 Minor): deleting it would orphan a large failure-kept worktree
-            // where a later --reap retry could no longer find it.
-            wtRemovalFailed = true;
-            out.errors.push({ file, error: `worktree: ${e.message}` });
-            logWorktreeRemoval({
-              remover: 'dispatch-status.js',
-              path: wt,
-              branch: wtBranch,
-              reason: `worktree: ${e.message}`,
-              lock: 'free',
-              live_pids: [],
-              outcome: 'failed',
-            });
-          }
+          out.reaped_worktrees.push(wt);
+          logWorktreeRemoval({
+            remover: 'dispatch-status.js',
+            path: wt,
+            branch: logBranch,
+            reason: 'safe_delete_merged_clean_unused',
+            lock: logLock,
+            live_pids: [],
+            outcome: 'removed',
+          });
         }
       }
     }

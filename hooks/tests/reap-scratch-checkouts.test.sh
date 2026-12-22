@@ -2,6 +2,12 @@
 #!/usr/bin/env bash
 # Fixture coverage for scripts/reap-scratch-checkouts.js and scripts/scratch-closeout.sh.
 . "$(dirname "$0")/lib.sh"
+unset GIT_ALLOW_PROTOCOL
+export GIT_CONFIG_COUNT=0
+export GIT_CONFIG_GLOBAL="$TEST_TMP/gitconfig"
+git config --global protocol.file.allow always
+git config --global user.name "Test User"
+git config --global user.email t@t
 
 REAPER="$REPO_ROOT/scripts/reap-scratch-checkouts.js"
 CLOSEOUT="$REPO_ROOT/scripts/scratch-closeout.sh"
@@ -9,6 +15,8 @@ CLOSEOUT="$REPO_ROOT/scripts/scratch-closeout.sh"
 new_fixture() { # <dir>: main repo with worktrees in <dir>/scratch
   local d="$1" orphan
   mkdir -p "$d/scratch"
+  git init -q --bare "$d/origin.git"
+  git -C "$d/origin.git" symbolic-ref HEAD refs/heads/develop
   git init -q -b develop "$d/main"
   git -C "$d/main" config user.email t@t
   git -C "$d/main" config user.name "Test User"
@@ -16,6 +24,8 @@ new_fixture() { # <dir>: main repo with worktrees in <dir>/scratch
   printf 'a\n' > "$d/main/f.txt"
   git -C "$d/main" add -A
   git -C "$d/main" commit -q -m base
+  git -C "$d/main" remote add origin "$d/origin.git"
+  git -C "$d/main" push -q -u origin develop
   git -C "$d/main" worktree add -q -b lane/merged "$d/scratch/merged" develop
   git -C "$d/main" worktree add -q --detach "$d/scratch/dirty" develop
   printf 'changed\n' >> "$d/scratch/dirty/f.txt"
@@ -34,19 +44,19 @@ class_of() { printf '%s\n' "$1" | awk -F'\t' -v n="$2" '$4==n {print $1}'; }
 T="$TEST_TMP/fx1"; new_fixture "$T"
 OUT=$(node "$REAPER" --root "$T/scratch" --repo "$T/main" --keep kept < /dev/null)
 assert_eq "$(class_of "$OUT" merged)" REAP "clean merged worktree is REAP"
-assert_eq "$(class_of "$OUT" ignored)" REAP "ignored-only files do not block REAP"
+assert_eq "$(class_of "$OUT" ignored)" KEEP "ignored-only data dir is dirty_ignored and kept"
 assert_eq "$(class_of "$OUT" dirty)" KEEP "dirty tracked file is kept"
 assert_eq "$(class_of "$OUT" untracked)" KEEP "untracked file is kept"
-assert_eq "$(class_of "$OUT" unreach)" KEEP "unreachable detached HEAD is kept"
+assert_eq "$(class_of "$OUT" unreach)" KEEP "unreachable detached HEAD is not_merged and kept"
 assert_eq "$(class_of "$OUT" kept)" KEEP "--keep entry is kept"
 assert_eq "$(class_of "$OUT" aclone)" SKIP "clone is reported only"
 assert_eq "$(class_of "$OUT" plain)" SKIP "plain dir is reported only"
-assert_contains "$OUT" "unreachable commit" "reason names the unreachable commit"
+assert_contains "$OUT" "not_merged" "reason names not_merged for the unreachable commit"
 assert_file_exists "$T/scratch/merged/f.txt" "dry-run removes nothing"
 
 node "$REAPER" --root "$T/scratch" --repo "$T/main" --keep kept --apply < /dev/null > /dev/null
 assert_file_absent "$T/scratch/merged" "--apply removed the REAP worktree"
-assert_file_absent "$T/scratch/ignored" "--apply removed the ignored-only worktree"
+assert_file_exists "$T/scratch/ignored" "--apply kept the ignored-only data dir"
 for n in dirty untracked unreach kept aclone plain; do assert_file_exists "$T/scratch/$n" "--apply left $n"; done
 git -C "$T/main" rev-parse -q --verify refs/heads/lane/merged > /dev/null
 assert_eq "$?" 0 "branch ref remains after the worktree is removed"
@@ -58,7 +68,7 @@ SLP=$!
 sleep 0.5
 OUT=$(node "$REAPER" --root "$T2/scratch" --repo "$T2/main" < /dev/null)
 assert_eq "$(class_of "$OUT" merged)" KEEP "worktree with a live process cwd is not reaped"
-assert_contains "$OUT" "live process" "reason names the live process"
+assert_contains "$OUT" "in_use" "reason names the live process use"
 kill "$SLP" 2> /dev/null; wait "$SLP" 2> /dev/null
 
 # --warn-gb
@@ -81,9 +91,10 @@ assert_contains "$(cat "$REPO_ROOT/.githooks/post-merge")" "reap-scratch-checkou
 assert_not_contains "$(cat "$REPO_ROOT/.githooks/post-merge")" "--apply" "post-merge hook never applies"
 assert_contains "$(cat "$REPO_ROOT/skills/finish-flow/SKILL.md")" "scratch-closeout.sh" "finish-flow row calls the closeout helper"
 
-# negative control: break the reachability check -> unreachable worktree is reaped -> assertion goes red
+# negative control: bypass the safe-delete judgement -> unreachable worktree is force-removed -> assertion goes red
 MUT="$TEST_TMP/mutant.js"
-sed_mutant "$REAPER" "$MUT" 's/!reachable(head)/false/'
+sed_mutant "$REAPER" "$MUT" 's#.*const judgment = safeDelete.judgeWorktree({ path: dir, repo: main, ctx });.*#          const judgment = { deletable: true, reasons: [], branch: branch, unmerged: { total: 0, commits: [] } };#'
+sed_mutate "$MUT" 's#.*const result = safeDelete.deleteWorktree({ path: target, repo: main, ctx: applyCtx });.*#      const result = { deletable: true, removed: (require("child_process").spawnSync("git", ["-C", main, "worktree", "remove", "--force", target]).status === 0), branch: branch, reasons: [] };#'
 T5="$TEST_TMP/fx5"; new_fixture "$T5"
 node "$MUT" --root "$T5/scratch" --repo "$T5/main" --apply < /dev/null > /dev/null
 if [ -d "$T5/scratch/unreach" ]; then fail "negative control: mutant did not reap the unreachable worktree (test cannot detect the break)"
@@ -112,48 +123,43 @@ ln -s "$T7/scratch/merged" "$T7/proc/4242/cwd"
 HOOK
 INJ_PROC="$T7/proc" INJ_HOOK="$T7/hook.sh" node "$INJ" --root "$T7/scratch" --repo "$T7/main" --apply < /dev/null > /dev/null
 assert_file_exists "$T7/scratch/merged" "worktree entered after classification survives --apply"
-assert_file_absent "$T7/scratch/ignored" "other REAP candidates are still removed"
+assert_file_exists "$T7/scratch/ignored" "ignored-only data dir remains kept"
 
 # g2: unreadable cwd is an inspection failure, not "no process"
 T8="$TEST_TMP/fx8"; new_fixture "$T8"; mkdir -p "$T8/proc/77" "$T8/proc/78"
 printf 'EACCES\n' > "$T8/proc/77/cwd.err"
 printf 'ENOENT\n' > "$T8/proc/78/cwd.err"
 OUT=$(INJ_NOPRIV=1 INJ_PROC="$T8/proc" node "$INJ" --root "$T8/scratch" --repo "$T8/main" --apply 2>&1 < /dev/null)
-INJ_NOPRIV=1 INJ_PROC="$T8/proc" node "$INJ" --root "$T8/scratch" --repo "$T8/main" --apply > /dev/null 2>&1 < /dev/null
-RC=$?
-assert_eq "$([ "$RC" -ne 0 ] && echo refused)" refused "unreadable cwd without a 0700 ancestor refuses --apply"
-assert_file_exists "$T8/scratch/merged" "refused apply removed nothing"
-assert_contains "$OUT" "no ancestor of root is mode 0700" "refusal says why"
+assert_exit_code "$?" 0 "unreadable cwd keeps everything and exits 0"
+assert_file_exists "$T8/scratch/merged" "unreadable cwd removed nothing"
+assert_contains "$OUT" "use_unknown" "unreadable cwd reports use_unknown"
 T9="$TEST_TMP/fx9"; new_fixture "$T9"; mkdir -p "$T9/proc/77"; printf 'EPERM\n' > "$T9/proc/77/cwd.err"
 chmod 700 "$T9"
 OUT=$(INJ_PROC="$T9/proc" node "$INJ" --root "$T9/scratch" --repo "$T9/main" --apply < /dev/null)
-assert_file_absent "$T9/scratch/merged" "0700 ancestor owned by the caller lets --apply proceed"
-assert_contains "$OUT" "is mode 0700 owned by the caller" "output reports the rule that applied"
+assert_file_exists "$T9/scratch/merged" "unreadable process keeps worktree even behind a 0700 ancestor"
+assert_contains "$OUT" "use_unknown" "unreadable process reports use_unknown"
 
-# same-uid agy whose cwd cannot be read stays, even when a 0700 ancestor would excuse another uid
 T9B="$TEST_TMP/fx9b"; new_fixture "$T9B"; mkdir -p "$T9B/proc/55"
 printf 'EACCES\n' > "$T9B/proc/55/cwd.err"
-AGY_UID="$(id -u)"; AGY_GID="$(id -g)"; if [ "$AGY_GID" = 65534 ]; then AGY_GID=1; else AGY_GID=65534; fi
-printf 'Name:\tagy\nState:\tS (sleeping)\nUid:\t%s\t%s\t%s\t%s\nGid:\t%s\t%s\t%s\t%s\n' "$AGY_UID" "$AGY_UID" "$AGY_UID" "$AGY_UID" "$AGY_GID" "$AGY_GID" "$AGY_GID" "$AGY_GID" > "$T9B/proc/55/status"
 chmod 700 "$T9B"
 INJ_PROC="$T9B/proc" node "$INJ" --root "$T9B/scratch" --repo "$T9B/main" --apply > /dev/null 2>&1 < /dev/null
-assert_file_exists "$T9B/scratch/merged" "same-uid agy with unreadable cwd is not removed behind a 0700 ancestor"
+assert_file_exists "$T9B/scratch/merged" "another unreadable process is also kept"
 
 # negative control: re-read removed -> the late-entering process no longer protects the worktree
 MUT2="$TEST_TMP/mutant2.js"
-sed_mutant "$REAPER" "$MUT2" 's/const now = readLive();.*/const now = { failures: [], names: live };/'
+sed_mutant "$REAPER" "$MUT2" 's/const applyCtx = makeCtx();/const applyCtx = ctx;/'
 T10="$TEST_TMP/fx10"; new_fixture "$T10"; mkdir -p "$T10/proc/4000"; ln -s / "$T10/proc/4000/cwd"
 printf 'mkdir -p "%s/proc/4242"\nln -s "%s/scratch/merged" "%s/proc/4242/cwd"\n' "$T10" "$T10" "$T10" > "$T10/hook.sh"
 INJ_MOD="$MUT2" INJ_PROC="$T10/proc" INJ_HOOK="$T10/hook.sh" node "$INJ" --root "$T10/scratch" --repo "$T10/main" --apply < /dev/null > /dev/null
 if [ -d "$T10/scratch/merged" ]; then fail "negative control: stale-snapshot mutant kept the worktree (test cannot detect the break)"
 else __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); fi
 
-# An empty process table is unknown, so apply must leave every candidate intact.
+# An empty (readable) process table has no processes: only the merged clean unused tree is removed.
 TEMPTY="$TEST_TMP/fx-empty"; new_fixture "$TEMPTY"; mkdir -p "$TEMPTY/proc"
-INJ_PROC="$TEMPTY/proc" node "$INJ" --root "$TEMPTY/scratch" --repo "$TEMPTY/main" --apply > /dev/null 2>&1 < /dev/null
-RC=$?
-assert_eq "$([ "$RC" -ne 0 ] && echo refused)" refused "empty process table refuses --apply"
-for n in merged ignored dirty untracked unreach kept aclone plain; do
+INJ_PROC="$TEMPTY/proc" node "$INJ" --root "$TEMPTY/scratch" --repo "$TEMPTY/main" --keep kept --apply > /dev/null 2>&1 < /dev/null
+assert_exit_code "$?" 0 "empty process table apply exits 0"
+assert_file_absent "$TEMPTY/scratch/merged" "empty process table removes the merged clean unused tree"
+for n in ignored dirty untracked unreach kept aclone plain; do
   assert_file_exists "$TEMPTY/scratch/$n" "empty process table keeps $n"
 done
 

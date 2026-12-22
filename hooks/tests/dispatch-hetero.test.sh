@@ -711,7 +711,17 @@ git -C "$SBX" branch -D feat/grok-reuse >/dev/null 2>&1 || true
 CODEX_CONTROLLER_HOME="$TEST_TMP/controller-codex-home"
 CODEX_ISOLATION_LOG="$TEST_TMP/codex-isolation.log"
 mkdir -p "$CODEX_CONTROLLER_HOME/plugins"
-printf '{}\n' > "$CODEX_CONTROLLER_HOME/auth.json"
+# The codex cases below run through dispatch-hetero's pre-start login-copy gate
+# (scripts/lib/login-copy.js), which reads the expiry from the access_token JWT
+# `exp` (Unix seconds) and refuses an unreadable one. Built at runtime (three
+# segments, middle = base64url-encoded exp a few days out); never a hardcoded token.
+node -e '
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const exp = Math.floor(Date.now() / 1000) + 3 * 86400;
+  const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp})}.FAKE-SIGNATURE-NOT-REAL`;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+    tokens: { access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL" } }) + "\n", { mode: 0o600 });
+' "$CODEX_CONTROLLER_HOME/auth.json"
 printf 'model = "controller-only"\n' > "$CODEX_CONTROLLER_HOME/config.toml"
 OUT="$( (
   cd "$SBX"

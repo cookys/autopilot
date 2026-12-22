@@ -111,7 +111,18 @@ assert_not_contains "$(cat "$LOG")" "lock list" "auto + cloud model never querie
 #    exported evidence path.
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"; $GIT -C "$SBX" init -q; $GIT -C "$SBX" commit -q --allow-empty -m base
-mkdir -p "$TEST_TMP/codex-home"; echo '{}' >"$TEST_TMP/codex-home/auth.json"
+mkdir -p "$TEST_TMP/codex-home"
+# The dispatch pre-start login-copy gate (scripts/lib/login-copy.js) reads the expiry from the
+# access_token JWT `exp` claim (Unix seconds) and refuses to start the engine when it cannot be
+# read, so the fake must carry one. Built at runtime — three segments, the middle the base64url-
+# encoded exp a few days out, header/signature obviously fake; never a hardcoded token string.
+node -e '
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const exp = Math.floor(Date.now() / 1000) + 3 * 86400;
+  const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp})}.FAKE-SIGNATURE-NOT-REAL`;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+    tokens: { access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL" } }) + "\n", { mode: 0o600 });
+' "$TEST_TMP/codex-home/auth.json"
 STUB_CODEX="$TEST_TMP/codex"; CODEX_ARGV="$TEST_TMP/codex.argv"; : >"$CODEX_ARGV"
 cat >"$STUB_CODEX" <<EOF
 #!/usr/bin/env bash

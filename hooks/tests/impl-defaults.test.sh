@@ -20,7 +20,17 @@ export AUTOPILOT_QUALIFIED_FILE="$TEST_TMP/missing-qualified.json"
 export AUTOPILOT_PACE_FILE="$TEST_TMP/missing-pace.json"
 export AUTOPILOT_GROK_PROBE=off
 mkdir -p "$HOME/.codex"
-printf '{}\n' > "$HOME/.codex/auth.json"
+# The codex cases below run through dispatch-hetero's pre-start login-copy gate
+# (scripts/lib/login-copy.js), which reads the expiry from the access_token JWT
+# `exp` (Unix seconds) and refuses an unreadable one. Built at runtime (three
+# segments, middle = base64url-encoded exp a few days out); never a hardcoded token.
+node -e '
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const exp = Math.floor(Date.now() / 1000) + 3 * 86400;
+  const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp})}.FAKE-SIGNATURE-NOT-REAL`;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+    tokens: { access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL" } }) + "\n", { mode: 0o600 });
+' "$HOME/.codex/auth.json"
 export DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 

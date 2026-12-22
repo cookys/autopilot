@@ -544,8 +544,10 @@ if ! node - "$MUT3" <<'NODE'
 const fs = require('fs');
 const p = process.argv[2];
 let s = fs.readFileSync(p, 'utf8');
-const oldState = `  EXAM_KEY_PROXY_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-ocseal-state-XXXXXX)" || return 1
+const oldState = `  EXAM_KEY_PROXY_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-ocseal-state-XXXXXX)" \\
+    || { opencode_seal_step_fail "proxy state dir creation failed under $seal_tmp_root"; return 1; }
   if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
+    opencode_seal_step_fail "proxy state dir at \${EXAM_KEY_PROXY_DIR:-} could not be secured (0700)"
     rm -rf -- "$EXAM_KEY_PROXY_DIR"
     EXAM_KEY_PROXY_DIR=""
     return 1
@@ -561,6 +563,7 @@ const oldGuard = `opencode_seal_state_under() {
   [ "$src" = "/" ] && return 0
   [ "$state" = "$src" ] && return 0
   case "$state" in "$src"/*) return 0 ;; esac
+  case "$src" in "$state"/*) return 0 ;; esac
   return 1
 }`;
 const newGuard = `opencode_seal_state_under() { return 1; }`;
@@ -573,6 +576,11 @@ fs.writeFileSync(p, s);
 NODE
 then
   fail "negative control 3 mutation did not apply"
+fi
+if cmp -s "$SCRIPT" "$MUT3"; then
+  fail "negative control 3 mutation did not change the dispatcher file"
+else
+  assert_eq "0" "0" "negative control 3 mutation applied (mutated file differs from original)"
 fi
 require_tmpdir_wt "$TMPDIR_WT"
 rm -rf -- "$TMPDIR_WT/.local/state"
@@ -601,6 +609,11 @@ cp "$SCRIPT" "$MUT1"
 chmod +x "$MUT1"
 sed -i "s|--bind \"\$SANDBOX_TMP/home\" /sandbox/home|--bind \"\$SANDBOX_TMP/home\" /sandbox/home --bind \"$MUT1_HOME\" /sandbox/home|" "$MUT1"
 if ! grep -q -- "--bind \"$MUT1_HOME\" /sandbox/home" "$MUT1"; then fail "negative control 1 mutation did not apply"; fi
+if cmp -s "$SCRIPT" "$MUT1"; then
+  fail "negative control 1 mutation did not change the dispatcher file"
+else
+  assert_eq "0" "0" "negative control 1 mutation applied (mutated file differs from original)"
+fi
 : > "$UP_LOG"
 run_rail "$MUT1" feat/oc-mut1
 WT_LINE="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 's/.*: "//;s/"$//')"
@@ -618,6 +631,14 @@ MUT2="$(mktemp "$REPO_ROOT/scripts/dispatch-hetero.seal-mut2-XXXXXX.sh")"
 cp "$SCRIPT" "$MUT2"
 chmod +x "$MUT2"
 sed -i "s|SANDBOX_ARGV+=(--clearenv|SANDBOX_ARGV+=(--clearenv --setenv OPENCODE_API_KEY $SENTINEL|" "$MUT2"
+if ! grep -qF -- "--setenv OPENCODE_API_KEY $SENTINEL" "$MUT2"; then
+  fail "negative control 2 mutation did not apply"
+fi
+if cmp -s "$SCRIPT" "$MUT2"; then
+  fail "negative control 2 mutation did not change the dispatcher file"
+else
+  assert_eq "0" "0" "negative control 2 mutation applied (mutated file differs from original)"
+fi
 : > "$UP_LOG"
 run_rail "$MUT2" feat/oc-mut2
 WT_LINE="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 's/.*: "//;s/"$//')"
@@ -664,6 +685,11 @@ fs.writeFileSync(p, s);
 NODE
 then
   fail "negative control 4 mutation did not apply"
+fi
+if cmp -s "$SCRIPT" "$MUT4"; then
+  fail "negative control 4 mutation did not change the dispatcher file"
+else
+  assert_eq "0" "0" "negative control 4 mutation applied (mutated file differs from original)"
 fi
 : > "$UP_LOG"
 run_rail "$MUT4" feat/oc-mut4
@@ -715,6 +741,11 @@ fs.writeFileSync(p, s);
 NODE
 then
   fail "negative control 5 mutation did not apply"
+fi
+if cmp -s "$SCRIPT" "$MUT5"; then
+  fail "negative control 5 mutation did not change the dispatcher file"
+else
+  assert_eq "0" "0" "negative control 5 mutation applied (mutated file differs from original)"
 fi
 SAVED_TMPDIR="$TMPDIR"
 SAVED_PROMPT="$PROMPT"

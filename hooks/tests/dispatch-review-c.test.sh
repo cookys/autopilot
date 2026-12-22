@@ -13,7 +13,17 @@ mkdir -p "$CR_PKT/tree"
 printf '{}\n' > "$CR_PKT/MANIFEST.json"
 printf 'tree-ok\n' > "$CR_PKT/tree/README.md"
 CR_AUTH="$TEST_TMP/cleanroom-auth.json"
-printf '{"dummy":true}\n' > "$CR_AUTH"
+# The cleanroom pre-start login-copy gate (scripts/lib/login-copy.js) reads the expiry from the
+# access_token JWT `exp` claim (Unix seconds) and refuses to start the engine when it cannot be
+# read, so the fake must carry one. Built at runtime — three segments, the middle the base64url-
+# encoded exp a few days out, header/signature obviously fake; never a hardcoded token string.
+node -e '
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const exp = Math.floor(Date.now() / 1000) + 3 * 86400;
+  const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp})}.FAKE-SIGNATURE-NOT-REAL`;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ dummy: true,
+    tokens: { access_token: jwt } }) + "\n", { mode: 0o600 });
+' "$CR_AUTH"
 CR_BINDIR="$TEST_TMP/cleanroom-codex-bin"
 mkdir -p "$CR_BINDIR"
 CR_CODEX="$CR_BINDIR/codex"

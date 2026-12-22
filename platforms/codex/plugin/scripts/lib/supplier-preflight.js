@@ -18,6 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const dc = require('./data-class-policy');
 const gate = require('./cn-model-dispatch-gate');
+const publishedLocal = require('./published-local');
 const { EXAM_LANE } = require('./qualification-cn-precheck');
 
 const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
@@ -57,10 +58,20 @@ function rowTemplate({ model, endpoint, host }) {
 
 function isLocalName(endpoint) {
   const k = String(endpoint || '').trim().toLowerCase();
-  return !!k && gate.localEndpoints().some((n) => String(n).toLowerCase() === k);
+  if (!k) return false;
+  if (gate.localEndpoints().some((n) => String(n).toLowerCase() === k)) return true;
+  // A published local_engines row counts too, under the shared judgment
+  // (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF C).
+  return publishedLocal.isPublishedLocalEndpoint(k, '', { env: process.env });
 }
 function isLocalUrlHost(host) {
   return !!host && (gate.isLocalHost(host, process.env) || gate.isRosterLanHost(host));
+}
+
+function isPublishedLocal(endpoint, baseUrl) {
+  const name = String(endpoint || '').trim();
+  if (!name || name.includes('://')) return false;
+  return publishedLocal.isPublishedLocalEndpoint(name, baseUrl || '', { env: process.env });
 }
 
 function preflight({ model = '', endpoint = '', baseUrl = '', lane, skipLane = false } = {}) {
@@ -90,7 +101,7 @@ function preflight({ model = '', endpoint = '', baseUrl = '', lane, skipLane = f
   }
 
   const host = gate.hostOf(baseUrl);
-  const local = isLocalName(endpoint) || isLocalUrlHost(host);
+  const local = isLocalName(endpoint) || isLocalUrlHost(host) || isPublishedLocal(endpoint, baseUrl);
   if (!endpoint && !host) {
     pass('operator', 'skipped: no remote endpoint declared');
   } else if (local) {
@@ -142,7 +153,13 @@ function forQualifyOptions(options, env = process.env) {
     if (r && r.base_url) baseUrl = String(r.base_url);
   }
   if (!endpoint && !baseUrl) return { ok: true, steps: [], reason: '', skipped: true };
-  return preflight({ model: options.model || '', endpoint, baseUrl });
+  const result = preflight({ model: options.model || '', endpoint, baseUrl });
+  // A published local endpoint resolves by name even when the base_url is
+  // supplied separately: the row (not the URL alone) is what makes it local.
+  if (!result.ok && endpoint && publishedLocal.isPublishedLocalEndpoint(endpoint, baseUrl, { env })) {
+    return preflight({ model: options.model || '', endpoint, baseUrl });
+  }
+  return result;
 }
 
 function main(argv) {
@@ -166,4 +183,4 @@ function main(argv) {
 }
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
-module.exports = { preflight, forQualifyOptions, operatorFor, rowTemplate };
+module.exports = { preflight, forQualifyOptions, operatorFor, rowTemplate, isLocalName, isPublishedLocal };

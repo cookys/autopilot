@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF: a published local_engines row naming an
+# engine the code has never seen (fake fleet feed, fake loopback gateway that
+# answers 401 without x-lane) is selected with no code change, and every
+# published-local judgment in the gates agrees. No real runner, no real fleet.
+# Negative controls: each numbered case below has its own assertion; reverting
+# the data-class published-local branch makes the cc-shim/nova-1 case red
+# (recorded in the commit message).
+. "$(dirname "$0")/lib.sh"
+install_cli_sentinels
+TEST_NAME="dispatch-hetero-published-engine"
+SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
+LIB="$REPO_ROOT/scripts/lib"
+for __v in $(compgen -e | grep -E '^(AUTOPILOT_ENDPOINT_|AUTOPILOT_LOCAL_|AUTOPILOT_LANE$|FLEET_SEAT$)' || true); do unset "$__v"; done; unset __v
+export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home/.autopilot"
+mkdir -p "$AUTOPILOT_HOME" "$TEST_TMP/bin" "$TEST_TMP/session-mode" "$TEST_TMP/capabilities"
+export AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/no-endpoints.env" AUTOPILOT_FAST_ROOT=off
+export AUTOPILOT_LOCAL_SLOT_RR_FILE="$TEST_TMP/rr.json"
+export AUTOPILOT_GROK_PROBE=off AUTOPILOT_GROK_EFFORT_PROBE=0 AUTOPILOT_NONCLAUDE_HOME_DENY=0
+export AUTOPILOT_STRIKE_WRITER=off ENGINE_CAPABILITY_DIR="$TEST_TMP/capabilities"
+export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"
+export DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1
+export AUTOPILOT_QUALIFIED_FILE="$TEST_TMP/missing-qualified.json" AUTOPILOT_PACE_FILE="$TEST_TMP/missing-pace.json"
+# Real runner binaries are never reachable: explicit paths and PATH stubs.
+export GROK_BIN=/bin/false CODEX_BIN=/bin/false AGY_BIN=/bin/false CURSOR_AGENT_BIN=/bin/false
+for _b in claude grok codex agy opencode cursor; do printf '#!/bin/sh\nexit 97\n' > "$TEST_TMP/bin/$_b"; chmod +x "$TEST_TMP/bin/$_b"; done
+export PATH="$TEST_TMP/bin:$PATH"
+export AUTOPILOT_TEST_POOL_LOOPBACK=1
+
+ip4() { printf '%s.%s.%s.%s' "$1" "$2" "$3" "$4"; }
+
+# --- fake gateway: 401 without x-lane, mode file switches ok / redirect / full --
+PORT_FILE="$TEST_TMP/gw.port"; MODE_FILE="$TEST_TMP/gw.mode"; HITS_FILE="$TEST_TMP/gw.hits"
+printf 'ok\n' > "$MODE_FILE"; : > "$HITS_FILE"
+node - "$PORT_FILE" "$MODE_FILE" "$HITS_FILE" <<'EOF_GW' >/dev/null 2>&1 &
+const http = require('http'), fs = require('fs');
+const [portFile, modeFile, hitsFile] = process.argv.slice(2);
+const server = http.createServer((req, res) => {
+  fs.appendFileSync(hitsFile, `x-lane=${req.headers['x-lane'] ?? ''} ${req.method} ${req.url}\n`);
+  const mode = fs.readFileSync(modeFile, 'utf8').trim();
+  if (mode === 'full') { res.writeHead(503, { 'content-type': 'application/json' }); return res.end('{"error":"busy"}'); }
+  if (mode === 'redirect') {
+    const target = fs.readFileSync(portFile.replace('.port', '.target'), 'utf8').trim();
+    res.writeHead(302, { location: `http://127.0.0.1:${target}/v1/models` });
+    return res.end();
+  }
+  if (!req.headers['x-lane']) { res.writeHead(401, { 'content-type': 'application/json' }); return res.end('{"error":"unauthorized"}'); }
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ data: [{ id: 'nova-1' }] }));
+});
+server.listen(0, '127.0.0.1', () => fs.writeFileSync(portFile, String(server.address().port)));
+EOF_GW
+GW_PID=$!
+# Second server: the redirect target. It must never be hit.
+TARGET_PORT_FILE="$TEST_TMP/gw.target"; TARGET_HITS="$TEST_TMP/target.hits"; : > "$TARGET_HITS"
+node - "$TARGET_PORT_FILE" "$TARGET_HITS" <<'EOF_TGT2' >/dev/null 2>&1 &
+const http = require('http'), fs = require('fs');
+const [portFile, hitsFile] = process.argv.slice(2);
+const s = http.createServer((req, res) => {
+  fs.appendFileSync(hitsFile, `${req.method} ${req.url}\n`);
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ data: [{ id: 'nova-1' }] }));
+});
+s.listen(0, '127.0.0.1', () => fs.writeFileSync(portFile, String(s.address().port)));
+EOF_TGT2
+TARGET_PID=$!
+cleanup_pe() {
+  if [ "$BASHPID" = "$__TEST_TOP_BASHPID" ]; then kill "$GW_PID" "$TARGET_PID" 2>/dev/null || true; wait "$GW_PID" "$TARGET_PID" 2>/dev/null || true; fi
+  cleanup_test_tmp
+}
+trap cleanup_pe EXIT
+for _i in $(seq 1 50); do [ -s "$PORT_FILE" ] && [ -s "$TARGET_PORT_FILE" ] && break; sleep 0.1; done
+GW_PORT="$(cat "$PORT_FILE")"; TARGET_PORT="$(cat "$TARGET_PORT_FILE")"
+[ -n "$GW_PORT" ] && [ -n "$TARGET_PORT" ] || fail "fake gateways did not start"
+
+FLEET="$TEST_TMP/bin/fleet"
+FEED_FILE="$TEST_TMP/feed.json"
+cat > "$FLEET" <<EOF_FLEET
+#!/bin/sh
+case "\$1 \$2" in
+  "feed show") cat "$FEED_FILE" ;;
+  "whoami "*) echo '{"address":"testns/build/lane--claude","courier":"build"}' ;;
+  *) echo '{"status":"open"}' ;;
+esac
+EOF_FLEET
+chmod +x "$FLEET"
+export AUTOPILOT_FLEET_BIN="$FLEET" FLEET_BIN="$FLEET" FLEET_ADDRESS="testns/build/lane--claude"
+
+write_feed() { # <node-doc-file>: wrap a raw doc in the fleet.model-pool envelope
+  node -e 'const fs=require("fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); fs.writeFileSync(process.argv[2], JSON.stringify({entries:[{name:"fleet.model-pool", payload: JSON.stringify(d)}]}))' "$1" "$FEED_FILE"
+}
+write_doc() { # <json> -> feed file
+  printf '%s\n' "$1" > "$TEST_TMP/doc.json"
+  write_feed "$TEST_TMP/doc.json"
+}
+nova_doc() { # <base_url> [extra dispatch fields]
+  printf '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{},"engine_rules":[],"local_engines":[{"id":"nova-1","model":"nova-1","state":"ok","max_concurrency":3,"free":2,"dispatch":{"endpoint":"new_gw","base_url":"%s","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"nova-1","hint":"published"},{"runner":"cc-shim","model":"qwen4-a3b","hint":"builtin"}]}}}' "$1"
+}
+probe() { # run the dispatch selection (--probe-only) against the current feed
+  node "$LIB/local-impl-slot.js" --probe-only --role implementer 2>"$TEST_TMP/probe.err"
+}
+engines() { node "$LIB/model-pool.js" local-engines implementer 2>"$TEST_TMP/engines.err"; }
+local_engines_json() { engines; }
+
+# ---------------------------------------------------------------- positive
+printf 'ok\n' > "$MODE_FILE"; : > "$HITS_FILE"
+write_doc "$(nova_doc "http://127.0.0.1:$GW_PORT")"
+PROBE_OUT="$(probe)"; PROBE_RC=$?
+assert_eq "$PROBE_RC" 0 "published new engine is selected (rc)"
+assert_contains "$PROBE_OUT" '"choose":true' "published new engine choose=true"
+assert_contains "$PROBE_OUT" '"endpoint":"new_gw"' "published new engine endpoint new_gw"
+assert_contains "$PROBE_OUT" '"model":"nova-1"' "published new engine model nova-1"
+assert_contains "$(cat "$HITS_FILE")" "x-lane=autopilot" "gateway saw x-lane"
+
+# Remove the row: the next selection must not pick it.
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{},"engine_rules":[],"local_engines":[],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"nova-1","hint":"published"},{"runner":"cc-shim","model":"qwen4-a3b","hint":"builtin"}]}}}'
+PROBE_OUT="$(probe)"; PROBE_RC=$?
+assert_not_contains "$PROBE_OUT" '"endpoint":"new_gw"' "row removed: next selection does not pick the engine"
+
+# ---------------------------------------------------------------- negative 1: public base_url
+write_doc "$(nova_doc "http://$(ip4 8 8 8 8):9000")"
+OUT="$(local_engines_json)"
+assert_contains "$OUT" '"why":"base_url_not_private"' "public base_url row dropped"
+assert_not_contains "$OUT" '"endpoint":"new_gw"' "public base_url row not listed"
+
+# ---------------------------------------------------------------- negative 2: cloud-name collision
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{},"engine_rules":[],"local_engines":[{"id":"minimax","model":"nova-2","state":"ok","max_concurrency":1,"free":1,"dispatch":{"endpoint":"nova2_gw","base_url":"http://127.0.0.1:9000","rank":1,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[]}}}'
+OUT="$(local_engines_json)"
+assert_contains "$OUT" '"why":"cloud_name"' "cloud-name id row dropped"
+
+# ---------------------------------------------------------------- negative 3: cloud engine re-labelled local
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{},"engine_rules":[],"local_engines":[{"id":"nova-3","model":"grok-4.7","state":"ok","max_concurrency":1,"free":1,"dispatch":{"endpoint":"nova3_gw","base_url":"http://127.0.0.1:9000","rank":1,"roles":["implementer"],"family":"meta","aliases":[]}},{"id":"nova-4","model":"nova-4","state":"ok","max_concurrency":1,"free":1,"dispatch":{"endpoint":"QWEN38","base_url":"http://127.0.0.1:9001","rank":2,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[]}}}'
+OUT="$(local_engines_json)"
+assert_contains "$OUT" '"why":"cloud_model_name"' "cloud role_pools model id row dropped"
+assert_contains "$OUT" '"why":"cloud_endpoint_label"' "example-file endpoint label row dropped"
+assert_not_contains "$OUT" '"list":[{"id":"nova-3"' "cloud-model row not listed"
+assert_not_contains "$OUT" '"list":[{"id":"nova-4"' "cloud-label row not listed"
+
+# ---------------------------------------------------------------- negative 4: bad address spellings
+for CASE in "169.254|http://$(ip4 169 254 10 20):9000" "decimal|http://2130706433:9000" "octal|http://0177.0.0.1:9000" "hostname|http://gw.lan:9000"; do
+  NAME="${CASE%%|*}"; URL="${CASE#*|}"
+  write_doc "$(nova_doc "$URL")"
+  OUT="$(local_engines_json)"
+  assert_contains "$OUT" '"why":"base_url_not_private"' "address spelling $NAME dropped"
+done
+# The ::ffff: form is a bracketed IPv6 literal in a valid shape but a mapped
+# address, so the pool's own address floor drops it as not private.
+write_doc "$(nova_doc 'http://[::ffff:127.0.0.1]:9000')"
+OUT="$(local_engines_json)"
+assert_contains "$OUT" '"why":"base_url_not_private"' "address spelling mapped dropped"
+
+# ---------------------------------------------------------------- negative 5: loopback proof (pure function)
+LOOP_TEST='const p=require(process.argv[1]); const fs=require("fs"); const os=require("os");
+const feed=JSON.parse(fs.readFileSync(process.argv[2],"utf8"));
+const mk=(env)=>{ const e={...process.env, HOME: env.HOME, AUTOPILOT_HOME: env.AUTOPILOT_HOME, AUTOPILOT_FLEET_BIN: env.AUTOPILOT_FLEET_BIN}; delete e.AUTOPILOT_TEST_POOL_LOOPBACK; if (env.AUTOPILOT_TEST_POOL_LOOPBACK) e.AUTOPILOT_TEST_POOL_LOOPBACK="1"; return {env:e}; };
+const base={HOME:process.argv[3], AUTOPILOT_HOME:process.argv[4], AUTOPILOT_FLEET_BIN:process.argv[5]};
+const row=(model)=>{ const d=JSON.parse(fs.readFileSync(process.argv[6],"utf8")); d.local_engines[0].model=model; d.local_engines[0].id=model; fs.writeFileSync(process.argv[2], JSON.stringify({entries:[{name:"fleet.model-pool",payload:JSON.stringify(d)}]})); };
+// no test var -> not local
+row("nova-1"); const a=p.isPublishedLocalEndpoint("new_gw","",mk(base));
+// test var + sandbox HOME -> local
+const b=p.isPublishedLocalEndpoint("new_gw","",mk({...base, AUTOPILOT_TEST_POOL_LOOPBACK:"1"}));
+// test var + real HOME -> not local
+const c=p.isPublishedLocalEndpoint("new_gw","",mk({...base, HOME: os.userInfo().homedir, AUTOPILOT_TEST_POOL_LOOPBACK:"1"}));
+// restricted name on loopback + test var -> not local
+row("qoder-x"); const d2=p.isPublishedLocalEndpoint("new_gw","",mk({...base, AUTOPILOT_TEST_POOL_LOOPBACK:"1"}));
+process.stdout.write(JSON.stringify({a,b,c,d:d2}));'
+printf '%s\n' "$(nova_doc "http://127.0.0.1:$GW_PORT")" > "$TEST_TMP/doc.json"
+node -e "$LOOP_TEST" "$LIB/published-local.js" "$FEED_FILE" "$TEST_TMP/home" "$AUTOPILOT_HOME" "$FLEET" "$TEST_TMP/doc.json" > "$TEST_TMP/loop.json"
+assert_contains "$(cat "$TEST_TMP/loop.json")" '"a":false' "loopback without test var is not local"
+assert_contains "$(cat "$TEST_TMP/loop.json")" '"b":true' "loopback with test var and sandbox HOME is local"
+assert_contains "$(cat "$TEST_TMP/loop.json")" '"c":false' "loopback with test var but real HOME is not local"
+assert_contains "$(cat "$TEST_TMP/loop.json")" '"d":false' "restricted name on loopback is not local"
+
+# ---------------------------------------------------------------- negative 6: runner / transcript
+printf '%s\n' "$(nova_doc "http://127.0.0.1:$GW_PORT")" > "$TEST_TMP/doc.json"; write_feed "$TEST_TMP/doc.json"
+LANES="$TEST_TMP/lanes.json"
+printf '{"lanes":{"priv":{"data_class":"private","origin":"manual"}}}' > "$LANES"
+export AUTOPILOT_DATA_CLASS_LANES_PATH="$LANES" AUTOPILOT_DATA_CLASS_LANE_MODE=enforce
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine nova-1 --endpoint new_gw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 0 "cc-shim + published local endpoint + unknown model allowed on private lane"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine nova-1 --endpoint new_gw --runner codex >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "codex + local endpoint name + unknown model refused on private lane"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine nova-1 --endpoint new_gw --runner cc-shim --data-class transcript >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "transcript on a published local endpoint stays refused"
+
+# ---------------------------------------------------------------- negative 7: 302 not followed
+printf 'redirect\n' > "$MODE_FILE"; : > "$HITS_FILE"; : > "$TARGET_HITS"
+printf '%s\n' "$(nova_doc "http://127.0.0.1:$GW_PORT")" > "$TEST_TMP/doc.json"; write_feed "$TEST_TMP/doc.json"
+PROBE_OUT="$(probe)"; PROBE_RC=$?
+assert_eq "$PROBE_RC" 1 "redirecting endpoint is not chosen"
+assert_not_contains "$PROBE_OUT" '"choose":true' "redirecting endpoint choose=false"
+assert_eq "$(cat "$TARGET_HITS" | wc -l | tr -d ' ')" 0 "redirect target received zero requests"
+PROBE_JSON="$(node "$LIB/endpoint-probe.js" --endpoint new_gw --model nova-1 2>/dev/null)"
+assert_contains "$PROBE_JSON" '"decision":"unreachable"' "endpoint-probe treats 302 as unreachable"
+assert_contains "$PROBE_JSON" '"status":302' "endpoint-probe reports the 302"
+assert_eq "$(cat "$TARGET_HITS" | wc -l | tr -d ' ')" 0 "endpoint-probe never followed the redirect"
+
+# ---------------------------------------------------------------- negative 8: bad row drops alone
+printf 'ok\n' > "$MODE_FILE"
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{},"engine_rules":[],"local_engines":[{"id":"bad-rank","model":"bad-rank","state":"ok","max_concurrency":1,"free":1,"dispatch":{"endpoint":"bad_gw","base_url":"http://127.0.0.1:9000","rank":"high","roles":["implementer"],"family":"meta","aliases":[]}},{"id":"nova-1","model":"nova-1","state":"ok","max_concurrency":3,"free":2,"dispatch":{"endpoint":"new_gw","base_url":"http://127.0.0.1:9000","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"nova-1","hint":"published"}]}}}'
+OUT="$(local_engines_json)"
+assert_contains "$OUT" '"why":"rank"' "bad-format row dropped with its reason"
+assert_contains "$OUT" '"id":"nova-1"' "good row still listed beside the bad row"
+
+finalize_test

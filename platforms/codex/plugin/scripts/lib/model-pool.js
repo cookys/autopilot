@@ -269,6 +269,57 @@ function rowCloudNamed(row) {
   return candidates.some((v) => typeof v === 'string' && names.has(v.trim().toLowerCase()));
 }
 
+// The builtin role pools' CLOUD-side model ids. A published local row whose
+// id, model or alias equals one of them would re-label a cloud engine as a
+// local one, so the row is dropped (Fleet 01MAF5TRCK0CETR6Q0D2DNC9CF B).
+let cloudModelCache = null;
+function cloudModelSet() {
+  if (cloudModelCache) return cloudModelCache;
+  const ids = new Set();
+  for (const pool of Object.values(BUILTIN_ROLE_POOLS)) {
+    for (const row of pool.cloud || []) {
+      if (row && isNonEmptyString(row.model)) ids.add(String(row.model).trim().toLowerCase());
+    }
+  }
+  cloudModelCache = ids;
+  return ids;
+}
+
+function rowCloudModelNamed(row) {
+  const ids = cloudModelSet();
+  const candidates = [row.id, row.model, ...(Array.isArray(row.dispatch && row.dispatch.aliases) ? row.dispatch.aliases : [])];
+  return candidates.some((v) => typeof v === 'string' && ids.has(v.trim().toLowerCase()));
+}
+
+// Endpoint labels published in scripts/endpoints.env.example. A row whose
+// dispatch.endpoint is one of those labels, but is not one of the in-code
+// local endpoint names, would turn a cloud endpoint label local; drop it.
+// The in-code local names (local-sandbox-endpoints.json) keep their behaviour.
+const ENDPOINTS_EXAMPLE_PATH = path.join(__dirname, '..', 'endpoints.env.example');
+const LOCAL_ENDPOINTS_PATH = path.join(__dirname, 'local-sandbox-endpoints.json');
+let endpointLabelCache = null;
+function cloudEndpointLabels() {
+  if (endpointLabelCache) return endpointLabelCache;
+  const set = new Set();
+  try {
+    const text = fs.readFileSync(ENDPOINTS_EXAMPLE_PATH, 'utf8');
+    for (const m of text.matchAll(/AUTOPILOT_ENDPOINT_([A-Za-z0-9_]+)_URL/g)) set.add(m[1].toLowerCase());
+  } catch { /* unreadable example: no labels to protect */ }
+  endpointLabelCache = set;
+  return set;
+}
+
+function inCodeLocalEndpoints() {
+  const doc = readJsonFile(LOCAL_ENDPOINTS_PATH);
+  return Array.isArray(doc && doc.local_sandbox_endpoints) ? doc.local_sandbox_endpoints.map(String) : [];
+}
+
+function rowCloudEndpointLabel(row) {
+  const ep = String(row.dispatch && row.dispatch.endpoint || '').trim().toLowerCase();
+  if (!ep || !cloudEndpointLabels().has(ep)) return false;
+  return !inCodeLocalEndpoints().some((n) => String(n).toLowerCase() === ep);
+}
+
 function validate(doc) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return 'not_object';
   if (doc.schema !== SCHEMA) return 'schema';
@@ -825,7 +876,10 @@ function poolBaseUrlReason(raw) {
   let host = authority;
   let port = '';
   if (authority.startsWith('[')) {
-    const bracket = /^(\[[0-9a-fA-F:]+\])(:(\d{1,5}))?$/.exec(authority);
+    // Dotted tails are allowed through to the private-range check so an
+    // IPv4-mapped form (::ffff:127.0.0.1) drops as base_url_not_private,
+    // not as a host-shape error (Fleet 01MAF5TRCK0CETR6Q0D2DNC9CF).
+    const bracket = /^(\[[0-9a-fA-F:.]+\])(:(\d{1,5}))?$/.exec(authority);
     if (!bracket) return 'base_url_host';
     host = bracket[1].slice(1, -1);
     port = bracket[3] || '';
@@ -855,20 +909,31 @@ function localEngineRowProblem(row) {
   // The list never replaces a cloud provider or cloud endpoint: a row whose id,
   // endpoint, model or alias names one is dropped outright (review round 2).
   if (rowCloudNamed(row)) return 'cloud_name';
+  // Nor may the list turn a cloud engine into a local one: a cloud-side
+  // role_pools model id (or an endpoint label from endpoints.env.example
+  // outside the in-code local list) as id/model/alias/endpoint drops the row.
+  if (rowCloudModelNamed(row)) return 'cloud_model_name';
+  if (rowCloudEndpointLabel(row)) return 'cloud_endpoint_label';
   if (row.max_concurrency != null
     && (!Number.isSafeInteger(row.max_concurrency) || row.max_concurrency < 1)) return 'max_concurrency';
   if (row.dispatch == null) return ''; // published without dispatch: simply not a dispatch candidate
   const d = row.dispatch;
   if (!d || typeof d !== 'object' || Array.isArray(d)) return 'dispatch_shape';
   if (!LOCAL_ENGINE_ENDPOINT_RE.test(String(d.endpoint || ''))) return 'endpoint';
-  if (d.base_url != null) {
-    const why = poolBaseUrlReason(d.base_url);
-    if (why) return why;
-  }
+  if (d.base_url == null || (typeof d.base_url === 'string' && d.base_url.trim() === '')) return 'base_url_missing';
+  if (typeof d.base_url !== 'string') return 'base_url_shape';
+  const why = poolBaseUrlReason(d.base_url);
+  if (why) return why;
   if (typeof d.rank !== 'number' || !Number.isFinite(d.rank)) return 'rank';
   if (!isStringArray(d.roles) || d.roles.length === 0 || !d.roles.every(isNonEmptyString)) return 'roles';
   if (d.family != null && !isNonEmptyString(d.family)) return 'family';
   if (d.aliases != null && !isStringArray(d.aliases)) return 'aliases';
+  if (d.context_cap != null && (!Number.isSafeInteger(d.context_cap) || d.context_cap < 1)) return 'context_cap';
+  if (d.autocompact_window != null && (!Number.isSafeInteger(d.autocompact_window) || d.autocompact_window < 1)) return 'autocompact_window';
+  // Any other token-flavoured dispatch field is a secret carrier, not a window.
+  for (const key of Object.keys(d)) {
+    if (/token/i.test(key)) return 'secret_field';
+  }
   return '';
 }
 
@@ -924,6 +989,8 @@ function localEngines(role, opts = {}) {
       roles: [...row.dispatch.roles],
       family: row.dispatch.family || '',
       aliases: Array.isArray(row.dispatch.aliases) ? [...row.dispatch.aliases] : [],
+      context_cap: Number.isSafeInteger(row.dispatch.context_cap) ? row.dispatch.context_cap : null,
+      autocompact_window: Number.isSafeInteger(row.dispatch.autocompact_window) ? row.dispatch.autocompact_window : null,
       max_concurrency: Number.isSafeInteger(row.max_concurrency) ? row.max_concurrency : null,
       state: row.state == null ? '' : row.state,
       free: row.free == null ? null : row.free,
@@ -1375,6 +1442,9 @@ module.exports = {
   dispatchCandidates,
   poolEndpoint,
   poolBaseUrlReason,
+  localEngineRowProblem,
+  cloudModelSet,
+  cloudEndpointLabels,
   parseFeedStdout,
   findNamedFeedEntry,
   loadTrio,

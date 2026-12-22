@@ -32,6 +32,7 @@ const { familyOfEngine } = require('./stage-write');
 const { BARRED_FAMILIES, localEndpoints } = require('./cn-model-dispatch-gate');
 const routingTable = require('./routing-table');
 const modelPool = require('./model-pool');
+const publishedLocal = require('./published-local');
 
 const POLICY_PATH = path.join(__dirname, 'data-class-policy.json');
 const LANES_PATH = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH || routingTable.ROUTING_TABLE_PATH;
@@ -259,7 +260,12 @@ const PRIVATE_ALLOWED_FAMILIES = ['anthropic', 'openai', 'google', 'xai'];
 
 function isLocalEndpointName(endpoint) {
   const k = String(endpoint || '').trim().toLowerCase();
-  return !!k && localEndpoints().some((n) => String(n).toLowerCase() === k);
+  if (!k) return false;
+  if (localEndpoints().some((n) => String(n).toLowerCase() === k)) return true;
+  // A published local_engines row counts too, under the shared judgment
+  // (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): name-only, no resolved address
+  // to compare here, so a loopback row needs the test-sandbox proof.
+  return publishedLocal.isPublishedLocalEndpoint(k, '', { env: process.env });
 }
 
 // Private lanes accept a GLM name as local only when it says so (local-glm, glm-5.3-flash); a bare "glm-5.3"
@@ -277,10 +283,16 @@ function privateNameOk(name, endpoint) {
     return true;
   }
   const ep = String(endpoint || '').trim();
-  if (!ep || !isLocalEndpointName(ep)) return false;
-  const roster = require('./local-sandbox-roster');
-  const hit = roster.find(roster.load(), ep);
-  return !!(hit && hit.rec.private_lane_ok === true);
+  if (!ep) return false;
+  if (isLocalEndpointName(ep)) {
+    const roster = require('./local-sandbox-roster');
+    const hit = roster.find(roster.load(), ep);
+    if (hit && hit.rec.private_lane_ok === true) return true;
+    // A published local endpoint is local self-hosted hardware by the shared
+    // judgment; a published row without a base_url never counts.
+    if (publishedLocal.isPublishedLocalEndpoint(ep, '', { env: process.env })) return true;
+  }
+  return false;
 }
 
 function isLocalGlm53(name) {
@@ -342,6 +354,7 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
       };
     }
     const localEp = isLocalEndpointName(endpoint);
+    const publishedEp = Boolean(endpoint) && publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env: process.env });
     const excepted = info.data_class === 'private' && exceptionAllows(runner, names, dataClass);
     // The endpoint receives the prompt whatever the model is called, so it is judged too.
     if (endpoint && !localEp) {
@@ -362,6 +375,10 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
       const fam = famOf(n);
       if (privateFamilyOk(fam) || isLocalGlmExplicit(n) || (localEp && BARRED_FAMILIES.includes(fam))) continue;
       if (excepted && modelPool.privateCodeAllowed({ runner, model: n, dataClass: dataClass || 'code' })) continue;
+      // A published local endpoint (shared judgment) makes an unknown-family
+      // model name local self-hosted hardware, but only for a local runner —
+      // a cloud runner (codex, grok) on a local endpoint name stays refused.
+      if (fam === 'unknown' && publishedEp && publishedLocal.isLocalRunner(runner)) continue;
       return {
         ok: false,
         data_class: 'private',
@@ -382,7 +399,11 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
   // The transcript allowlist applies only when the task reads transcripts (dataClass === 'transcript').
   if (dataClass !== 'transcript') {
     // Known families (incl. glm, kimi, minimax) pass; an unknown name (a bare runner, a typo) stays refused.
-    const bad = names.find((n) => famOf(n) === 'unknown' && !isLocalGlm53(n));
+    // A published local endpoint (shared judgment) with a local runner passes
+    // an unknown model name the same way — it is local hardware, not a typo.
+    const publishedEp = Boolean(endpoint) && publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env: process.env });
+    const bad = names.find((n) => famOf(n) === 'unknown' && !isLocalGlm53(n)
+      && !(publishedEp && publishedLocal.isLocalRunner(runner)));
     if (!names.length || bad !== undefined) {
       return {
         ok: false,
@@ -639,7 +660,7 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { famOf, registryFamily, laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, laneIsPrivate, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
+module.exports = { famOf, registryFamily, laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, laneIsPrivate, checkLane, checkLaneStrict, isLocalEndpointName, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
 
 if (require.main === module) {
   try {

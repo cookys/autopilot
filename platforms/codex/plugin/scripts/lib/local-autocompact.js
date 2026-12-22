@@ -64,6 +64,27 @@ function fromRecord(rec) {
   return { tokens, reason: null };
 }
 
+// Published pool rows: dispatch.context_cap / dispatch.autocompact_window
+// (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF E) carry the same semantics as the
+// registry's context_cap / autocompact_tokens when the in-code registry has
+// no setting for the endpoint. The row is located by the endpoint column
+// only, and only when it passes the shared local judgment — a public or
+// loopback row without the test-sandbox proof supplies nothing.
+function poolRecord(endpoint, env = process.env) {
+  try {
+    const { isPublishedLocalEndpoint, publishedRow } = require('./published-local');
+    if (!isPublishedLocalEndpoint(endpoint, '', { env })) return null;
+    const row = publishedRow(endpoint, { env });
+    if (!row || (row.context_cap == null && row.autocompact_window == null)) return null;
+    const rec = {};
+    if (row.autocompact_window != null) rec.autocompact_tokens = row.autocompact_window;
+    if (row.context_cap != null) rec.context_cap = row.context_cap;
+    return rec;
+  } catch {
+    return null;
+  }
+}
+
 function resolve(endpoint, env = process.env, doc) {
   const raw = env && env.AUTOPILOT_LOCAL_AUTOCOMPACT_TOKENS;
   if (raw != null && String(raw).trim() !== '') {
@@ -71,7 +92,14 @@ function resolve(endpoint, env = process.env, doc) {
     if (override !== null && override >= MIN_TOKENS) return { tokens: override, reason: null };
   }
   const catalog = doc === undefined ? loadDoc() : doc;
-  return fromRecord(recordFor(catalog, endpoint));
+  const fromRegistry = fromRecord(recordFor(catalog, endpoint));
+  if (fromRegistry.tokens != null || fromRegistry.reason) return fromRegistry;
+  // Registry has no setting for this endpoint: the published pool row may.
+  if (doc === undefined) {
+    const rec = poolRecord(endpoint, env);
+    if (rec) return fromRecord(rec);
+  }
+  return fromRegistry;
 }
 
 function main(argv = process.argv.slice(2)) {

@@ -20,6 +20,7 @@ const personal = require('./personal-data-patterns');
 const outbound = require('./outbound-secret-scan');
 const { configPath } = require('./config-path');
 const modelPool = require('./model-pool');
+const publishedLocal = require('./published-local');
 
 const TASK = '01M7E2A1';
 const CARD = 'd-1dfcf757';
@@ -415,6 +416,18 @@ function check(opts = {}) {
   if (!endpoint) endpoint = modelProvider(model);
   const family = familyOf(runner, model, endpoint);
   if (env.AUTOPILOT_TEST_CN_GATE_OFF === '1' || !BARRED_FAMILIES.includes(family)) return { allowed: true, family };
+  // A published local engine (fleet.model-pool local_engines) counts as local
+  // under the shared judgment, before the in-code roster: the row must match
+  // by the endpoint column, carry a base_url, and the resolved address must
+  // match the row. Restricted names on loopback stay barred.
+  if (String(endpoint || '').trim() && !String(endpoint).includes('://')) {
+    const resolved = resolveEndpoint(String(endpoint).trim(), env);
+    const resolvedUrl = resolved && typeof resolved.base_url === 'string' ? resolved.base_url : '';
+    if (publishedLocal.isPublishedLocalEndpoint(String(endpoint).trim(), resolvedUrl, { env })) {
+      process.stderr.write(`cn-gate: published local endpoint ${String(endpoint).trim()} allowed (gateway/local host)\n`);
+      return { allowed: true, family };
+    }
+  }
   const locals = localEndpoints();
   const localName = locals.find((x) => x.toLowerCase() === String(endpoint).toLowerCase());
   if (localName) {
@@ -523,5 +536,5 @@ function main(argv) {
   if (cmd === 'filter-ladder') { const r = filterLadder(rest, o); if (!r.kept.length && r.barred.length) { process.stderr.write(`${r.barred[0].line} | ${passHint(r.barred[0].cls)}\n`); return 2; } for (const x of r.kept) process.stdout.write(`${x}\n`); return 0; }
   process.stderr.write('usage: cn-model-dispatch-gate.js check|filter-ladder ...\n'); return 64;
 }
-module.exports = { CN_REPO_ALLOWLIST, normalizeOriginSlug, BARRED_FAMILIES, repoAllowlistFamilies, originAllowlisted, chainSeatSelectable, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, resolveEndpoint, listedGatewayHosts, isListedGatewayHost };
+module.exports = { CN_REPO_ALLOWLIST, normalizeOriginSlug, BARRED_FAMILIES, repoAllowlistFamilies, originAllowlisted, chainSeatSelectable, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, resolveEndpoint, listedGatewayHosts, isListedGatewayHost, publishedLocal };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

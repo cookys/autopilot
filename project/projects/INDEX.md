@@ -964,3 +964,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-21 | [fleet-model-pool-feed](../plans/2026-12-21-fleet-model-pool-feed.md) | active | — | [plan](../plans/2026-12-21-fleet-model-pool-feed.md) |
 | 2026-12-21 | [fleet-model-pool](../plans/2026-12-21-fleet-model-pool.md) | active | — | [plan](../plans/2026-12-21-fleet-model-pool.md) |
 | 2026-12-21 | [pane-p3](../plans/2026-12-21-pane-p3.md) | active | — | [plan](../plans/2026-12-21-pane-p3.md) |
+| 2026-12-22 | [unregpriv1222](../plans/2026-12-22-unregpriv1222.md) | active | — | [plan](../plans/2026-12-22-unregpriv1222.md) |

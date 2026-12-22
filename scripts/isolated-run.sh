@@ -625,9 +625,12 @@ _iso_args+=(--)
 # stdin to /dev/null, so stdin is tied back explicitly. A trapped signal
 # interrupts wait; the handler forwards the same signal to the bwrap PID
 # only (never the process group, and only a numeric PID greater than 1),
-# then this waits up to 3 seconds for it to die before KILL, and the EXIT
-# trap cleans the private /tmp. A normal exit keeps bwrap's status; a
-# child killed by a signal already reports 128 + signal number from wait.
+# then this polls up to 3 seconds for it to die; if it is still alive and
+# not a zombie, KILL is sent first and only then does this wait (a wait
+# before KILL would block forever on a bwrap that ignores the forwarded
+# signal), and the EXIT trap cleans the private /tmp. A normal exit keeps
+# bwrap's status; a child killed by a signal already reports 128 + signal
+# number from wait.
 _iso_bwrap_pid=""
 _iso_signal=""
 _iso_forward_signal() {
@@ -666,11 +669,15 @@ if [ -n "$_iso_signal" ]; then
     sleep 0.1
     _iso_poll=$((_iso_poll + 1))
   done
-  wait "$_iso_bwrap_pid" 2>/dev/null || true
-  if kill -0 "$_iso_bwrap_pid" 2>/dev/null; then
+  # Still alive (and not a zombie) after the 3-second poll: KILL first,
+  # then wait. Waiting before KILL would block forever on a bwrap that
+  # ignores the forwarded signal, and the KILL would never be reached.
+  if kill -0 "$_iso_bwrap_pid" 2>/dev/null \
+     && ! { [ -r "/proc/$_iso_bwrap_pid/stat" ] \
+         && [ "$(awk '{print $3}' "/proc/$_iso_bwrap_pid/stat" 2>/dev/null)" = "Z" ]; }; then
     kill -KILL "$_iso_bwrap_pid" 2>/dev/null || true
-    wait "$_iso_bwrap_pid" 2>/dev/null || true
   fi
+  wait "$_iso_bwrap_pid" 2>/dev/null || true
   case "$_iso_signal" in
     TERM) _iso_num=15 ;;
     INT) _iso_num=2 ;;

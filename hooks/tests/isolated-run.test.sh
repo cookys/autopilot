@@ -683,4 +683,83 @@ assert_contains "$OUT" "credentials-hidden" "symlink cache case: credentials.tom
 assert_file_exists "$SYMLINK_REAL/new.txt" "write through the original path lands in the real directory"
 assert_contains "$(cat "$SYMLINK_REAL/new.txt" 2>/dev/null)" "new" "write through the original path keeps its content"
 
+# --- Forced termination order (round 8) -------------------------------------
+# If the forwarded TERM does not kill bwrap, the script must KILL it after
+# the 3-second poll and only then wait; waiting before KILL blocks forever
+# on a bwrap that ignores the forwarded signal. The real bwrap exits on
+# TERM, so the reproduction uses a copy of the script whose forwarded
+# signal is neutralised to `kill -s 0` (a no-op) plus a TERM-ignoring
+# inner command: the copy stands in for a bwrap that survives TERM.
+# Fake bwrap here execs the inner command, so the script's bwrap PID is
+# the inner command itself. The mutant must exit within 6 seconds of the
+# TERM with 143, the inner process must be gone, and no private /tmp dir
+# may be left behind. A guard that the mutation changed exactly one line
+# keeps anchor drift from silently passing.
+R8_FAKE_BIN="$TEST_TMP/r8-bin"
+R8_WORK="$TEST_TMP/r8-work"
+R8_PARENT="$TEST_TMP/r8-iso-parent"
+mkdir -p "$R8_FAKE_BIN" "$R8_WORK" "$R8_PARENT"
+printf '%s\n' '#!/usr/bin/env bash' \
+  'while [ $# -gt 0 ]; do' \
+  '  if [ "$1" = "--" ]; then shift; exec "$@"; fi' \
+  '  shift' \
+  'done' \
+  'exit 97' > "$R8_FAKE_BIN/bwrap"
+chmod +x "$R8_FAKE_BIN/bwrap"
+R8_MUTANT="$REPO_ROOT/scripts/isolated-run-signal0-mutant.sh"
+cp "$ISO" "$R8_MUTANT"
+sed -i 's|kill -s "\$1" "\$_iso_bwrap_pid"|kill -s 0 "\$_iso_bwrap_pid"|' "$R8_MUTANT"
+if cmp -s "$ISO" "$R8_MUTANT"; then
+  fail "forced-termination mutant did not change the script (anchor drifted)"
+else
+  _r8_diff_lines="$(diff "$ISO" "$R8_MUTANT" | grep -c '^< ')"
+  if [ "$_r8_diff_lines" -eq 1 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "forced-termination mutant changed $_r8_diff_lines lines, expected exactly 1"; fi
+  bash -n "$R8_MUTANT" || fail "forced-termination mutant fails bash -n"
+  timeout 30 bash "$R8_MUTANT" --workdir "$R8_WORK" -- true >/dev/null 2>&1
+  assert_exit_code "$?" 0 "forced-termination mutant still runs (exit 0)"
+  # The TERM-ignoring inner command keeps the script's bwrap PID alive
+  # past the 3-second poll in both the mutant and the real script.
+  for _r8_target in "$R8_MUTANT" "$ISO"; do
+    rm -f "$R8_WORK/pid"
+    env -u TMPDIR PATH="$R8_FAKE_BIN:$PATH" AUTOPILOT_ISO_TMP_PARENT="$R8_PARENT" \
+      timeout 30 bash "$_r8_target" --workdir "$R8_WORK" -- \
+      sh -c 'trap "" TERM; echo $$ > "$1/pid"; while :; do sleep 1; done' _ "$R8_WORK" \
+      >/dev/null 2>&1 &
+    _r8_pid=$!
+    sleep 1
+    _r8_start=$(date +%s%N)
+    kill -TERM "$_r8_pid" 2>/dev/null || true
+    for _i in $(seq 1 60); do
+      kill -0 "$_r8_pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    if kill -0 "$_r8_pid" 2>/dev/null; then
+      fail "forced termination: $_r8_target still alive 6s after TERM (inner ignores forwarded signal)"
+      timeout 10 kill -KILL "$_r8_pid" 2>/dev/null || true
+      wait "$_r8_pid" 2>/dev/null || true
+      _r8_rc="hung"
+    else
+      wait "$_r8_pid"; _r8_rc=$?
+      _r8_elapsed=$(awk -v s="$_r8_start" -v e="$(date +%s%N)" 'BEGIN{printf "%.2f", (e-s)/1e9}')
+      # The 3-second poll must have run before KILL: a sub-second exit
+      # means the poll was skipped, not that KILL worked.
+      awk -v e="$_r8_elapsed" 'BEGIN{exit !(e >= 2.5 && e < 6)}' \
+        && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) \
+        || fail "forced termination: $_r8_target exited after ${_r8_elapsed}s, expected the 3s poll then KILL"
+    fi
+    assert_exit_code "$_r8_rc" 143 "forced termination: $_r8_target exits 143 after TERM"
+    _r8_inner="$(timeout 10 cat "$R8_WORK/pid" 2>/dev/null || true)"
+    if [ -n "$_r8_inner" ] && kill -0 "$_r8_inner" 2>/dev/null; then
+      fail "forced termination: inner process $_r8_inner survived KILL"
+      timeout 10 kill -KILL "$_r8_inner" 2>/dev/null || true
+    else
+      __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+    fi
+    _r8_leftover="$(find "$R8_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
+    if [ -z "$_r8_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "forced termination: $_r8_target leaked private /tmp dir: $_r8_leftover"; fi
+  done
+fi
+rm -f -- "$R8_MUTANT"
+assert_file_absent "$R8_MUTANT" "forced-termination mutant removed"
+
 finalize_test

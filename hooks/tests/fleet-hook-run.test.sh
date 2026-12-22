@@ -283,9 +283,25 @@ fi
 
 guards+=(no-op-rerun-guard)
 for hook in "${guards[@]}"; do
-  if grep -qF "\"command\": \"sh \${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh $hook\"" "$REPO_ROOT/hooks/hooks.json" &&
-     [ -f "$REPO_ROOT/hooks/$hook.js" ]; then
-    ok "$hook registration and script"
+  if timeout 10 node - "$REPO_ROOT/hooks/hooks.json" "$hook" <<'EOF'
+const h = require(process.argv[2]);
+const hook = process.argv[3];
+const commands = [];
+(function visit(v) {
+  if (Array.isArray(v)) v.forEach(visit);
+  else if (v && typeof v === 'object') {
+    if (typeof v.command === 'string') commands.push(v.command);
+    Object.values(v).forEach(visit);
+  }
+})(h);
+process.exit(commands.some((c) => c.includes('fleet-hookq') && c.includes('fleet-hook-run.sh ' + hook)) ? 0 : 1);
+EOF
+  then
+    if [ -f "$REPO_ROOT/hooks/$hook.js" ]; then
+      ok "$hook registration and script"
+    else
+      no "$hook registration and script"
+    fi
   else
     no "$hook registration and script"
   fi
@@ -413,12 +429,16 @@ function visit(value) {
   }
 }
 visit(manifest);
+assert.equal(commands.filter((c) => c.includes('fleet-hookq')).length, 4, 'exactly four direct fleet-hookq registrations');
 for (const name of [
   'bash-test-timeout-guard',
+  'no-op-rerun-guard',
 ]) {
-  const command = 'sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ' + name;
-  assert.ok(commands.includes(command), `missing ${name}`);
-  assert.equal(unwrapHookCommand(command), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/' + name + '.js');
+  const matching = commands.filter((c) => c.includes('fleet-hookq') && c.includes('fleet-hook-run.sh ' + name));
+  assert.ok(matching.length > 0, `missing ${name}`);
+  for (const command of matching) {
+    assert.equal(unwrapHookCommand(command), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/' + name + '.js');
+  }
 }
 assert.equal(
   unwrapHookCommand('sh "x/hooks/fleet-hook-run.sh" foo extra'),

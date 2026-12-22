@@ -20,6 +20,10 @@
 . "$(dirname "$0")/lib.sh"
 
 ISO="$REPO_ROOT/scripts/isolated-run.sh"
+# Per-run random suffix for mutant filenames: parallel suites share
+# $REPO_ROOT/scripts, so a fixed name would let two runs clobber each
+# other. Cleanup removes only the file this run created.
+_MUTANT_SUFFIX="$$-$RANDOM-$RANDOM"
 unset AUTOPILOT_ISO_TMP_PARENT AUTOPILOT_ISOLATED AUTOPILOT_ISO_MARKER \
   AUTOPILOT_ISO_TOKEN AUTOPILOT_ISO_OUTER_PIDNS DBUS_SESSION_BUS_ADDRESS \
   TMUX TMUX_PANE 2>/dev/null || true
@@ -205,6 +209,8 @@ done
 if [ -z "$_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "private /tmp dir leaked: $_leftover"; fi
 assert_file_exists "$SIBLING/keep.txt" "sibling directory next to the private /tmp is untouched"
 
+# Mutant names carry a per-run random suffix so two suites running at
+# once never overwrite each other; cleanup removes only this run's file.
 # A run killed with TERM must still clean up its private /tmp dir: the
 # cleanup trap runs on the outer script's exit.
 timeout 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
@@ -212,8 +218,11 @@ _TERM_PID=$!
 sleep 0.5
 kill -TERM "$_TERM_PID" 2>/dev/null; wait "$_TERM_PID" 2>/dev/null; _TERM_RC=$?
 assert_exit_code "$_TERM_RC" 143 "TERM-killed run exits 143"
+# TERM/INT cleanup: the check waits up to 5 seconds for the cleanup trap
+# (which waits for inner processes and retries deletion) instead of
+# flagging a transient residue as a leak.
 _term_leftover=""
-for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
   _term_leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
   [ -z "$_term_leftover" ] && break
   sleep 0.25
@@ -229,7 +238,7 @@ sleep 0.5
 kill -INT "$_INT_PID" 2>/dev/null; wait "$_INT_PID" 2>/dev/null; _INT_RC=$?
 assert_exit_code "$_INT_RC" 130 "INT-killed run exits 130"
 _int_leftover=""
-for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
   _int_leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
   [ -z "$_int_leftover" ] && break
   sleep 0.25
@@ -303,7 +312,7 @@ drop_unshare_pid() {
 # a real script, not a syntax error. Detection uses `ps -eo pid=` output:
 # leading whitespace is stripped and the line is compared whole, so a pid
 # at the start of a line counts too.
-MUTANT="$REPO_ROOT/scripts/isolated-run-nopidns-mutant.sh"
+MUTANT="$REPO_ROOT/scripts/isolated-run-nopidns-mutant-$_MUTANT_SUFFIX.sh"
 cp "$ISO" "$MUTANT"
 drop_unshare_pid "$MUTANT"
 if grep -v '^[[:space:]]*#' "$MUTANT" | grep -q -- '--unshare-pid'; then
@@ -484,7 +493,7 @@ else
   HM_HOME="$HM_BASE/home"; HM_WORK="$HM_BASE/work"; HM_PARENT="$HM_BASE/parent"
   mkdir -p "$HM_HOME/.ssh" "$HM_WORK" "$HM_PARENT"
   printf 'login\n' > "$HM_HOME/.ssh/id_fixture"
-  HOME_MUTANT="$REPO_ROOT/scripts/isolated-run-nohomemask-mutant.sh"
+  HOME_MUTANT="$REPO_ROOT/scripts/isolated-run-nohomemask-mutant-$_MUTANT_SUFFIX.sh"
   cp "$ISO" "$HOME_MUTANT"
   # The home-mask loop is found by its first line AND the exact next two
   # lines (the --tmpfs append and `done`); another `for _h in "${_iso_homes[@]}"`
@@ -523,13 +532,24 @@ else
     assert_exit_code "$?" 0 "home-mask mutant still runs (exit 0)"
     # Same setting for both: no TMPDIR, private /tmp under HM_PARENT, fake
     # home outside /tmp. The real script must hide .ssh; the mutant must
-    # show it.
-    OUT="$(env -u TMPDIR HOME="$HM_HOME" AUTOPILOT_ISO_TMP_PARENT="$HM_PARENT" \
-      timeout 30 bash "$ISO" --workdir "$HM_WORK" -- sh -c \
+    # show it. Both runs also pin the compile caches (CARGO_HOME,
+    # CARGO_TARGET_DIR, npm cache, and a fake home) to this case's own
+    # directories: the real account's ~/.cargo/registry is a symlink to
+    # /fast/... and its npm cache lives outside /tmp, so without the
+    # pin the mutant (no home mask, no bind-back) would try to bind the
+    # real cache's "original path" onto the real symlink and die before
+    # the probe. With caches pinned, the only difference is the mask.
+    mkdir -p "$HM_BASE/cargo" "$HM_BASE/cargo-target" "$HM_BASE/npm-cache"
+    _hm_cache_env() {
+      env -u TMPDIR -u NPM_CONFIG_CACHE HOME="$HM_HOME" \
+        CARGO_HOME="$HM_BASE/cargo" CARGO_TARGET_DIR="$HM_BASE/cargo-target" \
+        NPM_CONFIG_CACHE="$HM_BASE/npm-cache" \
+        AUTOPILOT_ISO_TMP_PARENT="$HM_PARENT"
+    }
+    OUT="$(_hm_cache_env timeout 30 bash "$ISO" --workdir "$HM_WORK" -- sh -c \
       'test -f "$1/.ssh/id_fixture" && echo ssh-visible || echo ssh-hidden' _ "$HM_HOME" 2>&1)"
     assert_contains "$OUT" "ssh-hidden" "home mask hides .ssh (normal script, no TMPDIR)"
-    OUT="$(env -u TMPDIR HOME="$HM_HOME" AUTOPILOT_ISO_TMP_PARENT="$HM_PARENT" \
-      timeout 30 bash "$HOME_MUTANT" --workdir "$HM_WORK" -- sh -c \
+    OUT="$(_hm_cache_env timeout 30 bash "$HOME_MUTANT" --workdir "$HM_WORK" -- sh -c \
       'test -f "$1/.ssh/id_fixture" && echo ssh-visible || echo ssh-hidden' _ "$HM_HOME" 2>&1)"
     case "$OUT" in
       *ssh-visible*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
@@ -603,7 +623,7 @@ assert_contains "$OUT" "cwd=$FAKE_WORK/deep/sub" "cwd inside the workdir is pres
 # probe line), require bash -n and exit 0, then compare pid numbers line by
 # line: `ps -eo pid=` output, leading whitespace stripped, whole-line
 # comparison — a pid at the start of a line counts too.
-MUTANT2="$REPO_ROOT/scripts/isolated-run-nopidns2-mutant.sh"
+MUTANT2="$REPO_ROOT/scripts/isolated-run-nopidns2-mutant-$_MUTANT_SUFFIX.sh"
 cp "$ISO" "$MUTANT2"
 drop_unshare_pid "$MUTANT2"
 if grep -v '^[[:space:]]*#' "$MUTANT2" | grep -q -- '--unshare-pid'; then
@@ -706,7 +726,7 @@ printf '%s\n' '#!/usr/bin/env bash' \
   'done' \
   'exit 97' > "$R8_FAKE_BIN/bwrap"
 chmod +x "$R8_FAKE_BIN/bwrap"
-R8_MUTANT="$REPO_ROOT/scripts/isolated-run-signal0-mutant.sh"
+R8_MUTANT="$REPO_ROOT/scripts/isolated-run-signal0-mutant-$_MUTANT_SUFFIX.sh"
 cp "$ISO" "$R8_MUTANT"
 sed -i 's|kill -s "\$1" "\$_iso_bwrap_pid"|kill -s 0 "\$_iso_bwrap_pid"|' "$R8_MUTANT"
 if cmp -s "$ISO" "$R8_MUTANT"; then

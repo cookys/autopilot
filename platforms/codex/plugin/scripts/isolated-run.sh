@@ -472,13 +472,72 @@ elif [ -n "${TMPDIR:-}" ]; then
 else
   _iso_parent="/tmp"
 fi
-# Trap is registered BEFORE the mktemp so a leftover private dir is always
-# cleaned (check-tmp-residue-registry requires trap-before-mktemp).
+# Traps are registered BEFORE the mktemp so a signal arriving while the
+# private /tmp is being set up (or before bwrap is spawned) still cleans
+# up instead of killing the script on the default disposition (check-
+# tmp-residue-registry requires trap-before-mktemp). The forwarding
+# handler exits at once when bwrap has not started yet; once the bwrap
+# PID is known it only forwards to that PID, and the poll/KILL logic
+# after `wait` finishes the job.
 _iso_tmp=""
+_iso_bwrap_pid=""
+_iso_signal=""
+# Forwarding handler: before bwrap exists, exit at once with the signal's
+# conventional status so the EXIT cleanup trap still runs; once the bwrap
+# PID is known, only forward to that numeric PID (>1) and let the
+# poll/KILL logic after `wait` finish the job.
+_iso_forward_signal() {
+  _iso_signal="$1"
+  case "${_iso_bwrap_pid:-}" in
+    ''|*[!0-9]*)
+      case "$1" in
+        TERM) exit 143 ;;
+        INT)  exit 130 ;;
+        HUP)  exit 129 ;;
+        *)    exit 1 ;;
+      esac
+      ;;
+  esac
+  [ "$_iso_bwrap_pid" -gt 1 ] || return 0
+  kill -s "$1" "$_iso_bwrap_pid" 2>/dev/null || true
+}
+trap '_iso_forward_signal TERM' TERM
+trap '_iso_forward_signal INT' INT
+trap '_iso_forward_signal HUP' HUP
+_iso_tmp_has_processes() {
+  # True when some other process still has its working directory inside
+  # the private /tmp (host /proc sees namespace children too).
+  local _p _cwd
+  for _p in /proc/[0-9]*; do
+    [ "$_p" = "/proc/$$" ] && continue
+    _cwd="$(readlink "$_p/cwd" 2>/dev/null || true)"
+    case "$_cwd" in
+      "$_iso_tmp"|"$_iso_tmp"/*) return 0 ;;
+    esac
+  done
+  return 1
+}
 _iso_cleanup() {
   if [ -n "${_iso_tmp:-}" ] && [ -d "$_iso_tmp" ]; then
     case "$_iso_tmp" in
-      */autopilot-iso-tmp-*) rm -rf -- "$_iso_tmp" 2>/dev/null || true ;;
+      */autopilot-iso-tmp-*)
+        # Wait for processes still inside before deleting, retry a few
+        # times on transient deletion failure, and say so on stderr
+        # instead of silently leaving a private dir behind.
+        _iso_try=0
+        while [ "$_iso_try" -lt 5 ] && [ -d "$_iso_tmp" ]; do
+          if _iso_tmp_has_processes; then
+            sleep 0.2
+          else
+            rm -rf -- "$_iso_tmp" 2>/dev/null || true
+            [ -d "$_iso_tmp" ] && sleep 0.2
+          fi
+          _iso_try=$((_iso_try + 1))
+        done
+        if [ -d "$_iso_tmp" ]; then
+          printf '%s: warning: could not remove private /tmp %s\n' "$_iso_prog" "$_iso_tmp" >&2
+        fi
+        ;;
     esac
   fi
 }
@@ -623,27 +682,15 @@ _iso_args+=(--)
 # die on TERM/INT/HUP before the EXIT cleanup trap can run, leaking the
 # private /tmp while children are still writing. Background jobs default
 # stdin to /dev/null, so stdin is tied back explicitly. A trapped signal
-# interrupts wait; the handler forwards the same signal to the bwrap PID
-# only (never the process group, and only a numeric PID greater than 1),
-# then this polls up to 3 seconds for it to die; if it is still alive and
-# not a zombie, KILL is sent first and only then does this wait (a wait
-# before KILL would block forever on a bwrap that ignores the forwarded
-# signal), and the EXIT trap cleans the private /tmp. A normal exit keeps
-# bwrap's status; a child killed by a signal already reports 128 + signal
-# number from wait.
-_iso_bwrap_pid=""
-_iso_signal=""
-_iso_forward_signal() {
-  _iso_signal="$1"
-  case "${_iso_bwrap_pid:-}" in
-    ''|*[!0-9]*) return 0 ;;
-  esac
-  [ "$_iso_bwrap_pid" -gt 1 ] || return 0
-  kill -s "$1" "$_iso_bwrap_pid" 2>/dev/null || true
-}
-trap '_iso_forward_signal TERM' TERM
-trap '_iso_forward_signal INT' INT
-trap '_iso_forward_signal HUP' HUP
+# interrupts wait; the handler (installed above, before the private /tmp
+# was created) forwards the same signal to the bwrap PID only (never the
+# process group, and only a numeric PID greater than 1), then this polls
+# up to 3 seconds for it to die; if it is still alive and not a zombie,
+# KILL is sent first and only then does this wait (a wait before KILL
+# would block forever on a bwrap that ignores the forwarded signal), and
+# the EXIT trap cleans the private /tmp. A normal exit keeps bwrap's
+# status; a child killed by a signal already reports 128 + signal number
+# from wait.
 # Save stdin on a private fd first: reopening /dev/stdin fails when fd 0 is
 # closed, and a background job's stdin defaults to /dev/null. The subshell
 # resets INT before exec: bash starts background jobs with SIGINT ignored,
@@ -657,7 +704,7 @@ else
 fi
 _iso_bwrap_pid=$!
 wait "$_iso_bwrap_pid"; _iso_rc=$?
-if [ -n "$_iso_signal" ]; then
+if [ -n "${_iso_signal:-}" ]; then
   _iso_poll=0
   while [ "$_iso_poll" -lt 30 ]; do
     kill -0 "$_iso_bwrap_pid" 2>/dev/null || break

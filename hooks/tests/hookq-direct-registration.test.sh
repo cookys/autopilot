@@ -394,8 +394,15 @@ const DIRECT = eval(m[1]);
 const hit = (cmd) => { const x = DIRECT.exec(cmd); return x ? x[1] : null; };
 if (hit(registered) !== 'bash-test-timeout-guard') process.exit(4);
 if (hit(mutated) !== null) process.exit(5);
+const computed = registered.replace(
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $(printf ba)sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+);
+if (computed === registered) process.exit(6);
+if (unwrapHookCommand(computed) !== computed) process.exit(7);
+if (hit(computed) !== null) process.exit(8);
 process.exit(0);
 JS
-assert_eq "$?" "0" "capability fallback via \$sh is not a direct registration in either parser"
+assert_eq "$?" "0" "capability fallback via \$(printf ba)sh is not a direct registration in either parser"
 
 finalize_test

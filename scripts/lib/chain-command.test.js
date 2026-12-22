@@ -94,6 +94,13 @@ test('unwraps direct fleet-hookq registrations that keep the wrapper as fallback
   );
   assert.notEqual(dollarSh, direct('no-op-rerun-guard'), 'capability-path mutation must change the command');
   assert.equal(unwrapHookCommand(dollarSh), dollarSh, 'negative control: capability fallback via $sh must not unwrap');
+  // negative control: a computed prefix via $(...) is not the literal sh wrapper; it must not unwrap
+  const computedSh = direct('no-op-rerun-guard').replace(
+    '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh',
+    '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $(printf ba)sh',
+  );
+  assert.notEqual(computedSh, direct('no-op-rerun-guard'), 'computed-prefix mutation must change the command');
+  assert.equal(unwrapHookCommand(computedSh), computedSh, 'negative control: capability fallback via $(printf ba)sh must not unwrap');
 });
 
 test('unwraps the pure-sh prefilters in front of their .js hooks', () => {

@@ -111,12 +111,33 @@ assert_contains "$(sed -n 's/^ARGV_HAS_REPORT=//p' "$OUT_REPORT")" "1" "probe ar
 assert_contains "$(sed -n 's/^ENV_HAS_PROBE_VAR=//p' "$OUT_REPORT")" "1" "probe env self-check passes"
 
 # ── live sealed cases (need bwrap --unshare-net) ─────────────────────────
+# Capability probe, two steps:
+#   1. reference probe — net-unshare + a read-only bind of the whole root. If
+#      even this cannot start, bwrap is unusable here: SKIP loudly (never a
+#      fake), printing the real error text.
+#   2. product probe — the SAME base-mount-args the real sandbox launches with
+#      (scripts/lib/exam-sandbox.js). A host where the reference starts but
+#      the product mounts do not is a defect: FAIL, never skip.
+PROBE_ERR="$TEST_TMP/probe.err"
 if ! bwrap --die-with-parent --unshare-net --unshare-pid \
-     --ro-bind /usr/bin /usr/bin --ro-bind /usr/lib /usr/lib \
-     --proc /proc --dev /dev --tmpfs /tmp --clearenv --setenv PATH /usr/bin:/bin -- true >/dev/null 2>&1; then
-  echo "SKIP live whitelist probe cases: bwrap --unshare-net cannot start here (not a pass)"
+     --ro-bind / / --proc /proc --dev /dev --tmpfs /tmp \
+     --clearenv --setenv PATH /usr/bin:/bin -- true >"$PROBE_ERR" 2>&1; then
+  echo "SKIP live whitelist probe cases: bwrap --unshare-net cannot start here (not a pass): $(tr '\n' ' ' <"$PROBE_ERR" 2>/dev/null | head -c 300)"
   finalize_test
 fi
+PRODUCT_ARGS_FILE="$TEST_TMP/base-mount-args"
+if ! node "$REPO_ROOT/scripts/lib/exam-sandbox.js" base-mount-args >"$PRODUCT_ARGS_FILE" 2>"$PROBE_ERR"; then
+  fail "exam-sandbox.js base-mount-args failed: $(tr '\n' ' ' <"$PROBE_ERR" 2>/dev/null | head -c 300)"
+  finalize_test
+fi
+mapfile -d '' -t PRODUCT_PROBE_MOUNTS < "$PRODUCT_ARGS_FILE"
+if ! bwrap --die-with-parent --unshare-net --unshare-pid \
+     "${PRODUCT_PROBE_MOUNTS[@]}" \
+     --clearenv --setenv PATH /usr/bin:/bin -- true >"$PROBE_ERR" 2>&1; then
+  fail "bwrap starts with a read-only root bind but NOT with the product's base-mount-args (probe error: $(tr '\n' ' ' <"$PROBE_ERR" 2>/dev/null | head -c 600))"
+  finalize_test
+fi
+assert_eq "0" "0" "the product's own base-mount-args probe starts (same mounts as the real sandbox)"
 
 SBX="$TEST_WORK/repo"
 mkdir -p "$SBX"

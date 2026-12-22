@@ -189,6 +189,15 @@ run_rail() {
   RC=$rc
 }
 
+# On failure the refusal reason must be visible: the dispatcher's precondition
+# JSON (status/error) lands on stdout (OUT) and the details on stderr. Failure
+# messages carry the LAST 1500 chars of that error output, not a short warning.
+seal_error_tail() {
+  printf 'out_tail=%.1500s | stderr_tail=%.1500s' \
+    "$(printf '%s' "${OUT:-}" | tr '\n' ' ')" \
+    "$(tr '\n' ' ' <"$TEST_TMP/stderr" 2>/dev/null)"
+}
+
 run_rail_retain() {
   local script="$1" branch="$2" stub="$3" tmpdir="$4" owner="$5" reason="$6" until="$7"
   shift 7
@@ -342,7 +351,7 @@ export EXAM_KEY_PROXY_UPSTREAM="http://127.0.0.1:${HOST_PORT}"
 FOREIGN_SEAL_DIR="$(mktemp -d "/tmp/dispatch-hetero-ocseal-state-foreign-XXXXXX")" || fail "foreign seal-pattern dir could not be created"
 : > "$UP_LOG"
 run_rail "$SCRIPT" feat/oc-seal
-assert_eq "$RC" "0" "sealed opencode exits 0 (stderr $(tail -c 300 "$TEST_TMP/stderr"))"
+assert_eq "$RC" "0" "sealed opencode exits 0 (error output: $(seal_error_tail))"
 assert_contains "$OUT" 'sealed-read-netless-keyproxy-v1' "result names the sealed sandbox"
 WT_LINE="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 's/.*: "//;s/"$//')"
 REPORT="$WT_LINE/seal-report.txt"
@@ -384,7 +393,7 @@ export TMPDIR="$LONG_TMPDIR"
 : > "$UP_LOG"
 run_rail "$SCRIPT" feat/oc-longtmp
 export TMPDIR="$SAVED_TMPDIR"
-assert_eq "$RC" "0" "sealed opencode with long TMPDIR exits 0 (stderr $(tail -c 300 "$TEST_TMP/stderr"))"
+assert_eq "$RC" "0" "sealed opencode with long TMPDIR exits 0 (error output: $(seal_error_tail))"
 assert_contains "$OUT" 'sealed-read-netless-keyproxy-v1' "long TMPDIR result names the sealed sandbox"
 WT_LINE="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 's/.*: "//;s/"$//')"
 REPORT="$WT_LINE/seal-report.txt"
@@ -464,7 +473,7 @@ export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$TMPDIR_RETAIN_OWNER"
 : > "$UP_LOG"
 run_rail_retain "$SCRIPT" "$TMPDIR_BRANCH" "$STUB" "$TMPDIR" \
   "$TMPDIR_RETAIN_OWNER" "$TMPDIR_RETAIN_REASON" "$TMPDIR_RETAIN_UNTIL"
-assert_eq "$RC" "0" "tmpdir-in-worktree retained worktree created (stderr $(tail -c 300 "$TEST_TMP/stderr"))"
+assert_eq "$RC" "0" "tmpdir-in-worktree retained worktree created (error output: $(seal_error_tail))"
 TMPDIR_WT="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 's/.*: "//;s/"$//')"
 require_tmpdir_wt "$TMPDIR_WT"
 assert_eq "0" "0" "tmpdir-in-worktree retained worktree exists"
@@ -628,7 +637,7 @@ then
 fi
 : > "$UP_LOG"
 run_rail "$MUT4" feat/oc-mut4
-assert_eq "$RC" "0" "negative control 4 dispatcher exits 0 (stderr $(tail -c 300 "$TEST_TMP/stderr"))"
+assert_eq "$RC" "0" "negative control 4 dispatcher exits 0 (error output: $(seal_error_tail))"
 MUT4_DIRS="$(seal_dir_residue)"
 if printf '%s\n' "$MUT4_DIRS" | grep -q '^dispatch-hetero-ocseal-state-' \
    && printf '%s\n' "$MUT4_DIRS" | grep -q '^dispatch-hetero-ocseal-sock-'; then

@@ -257,6 +257,20 @@ function assertMountSourceAllowed(src, opts = {}) {
   for (const root of allowedSystemRoots()) {
     if (real === root || real.startsWith(`${root}${path.sep}`)) return real;
   }
+  // The legacy roots follow the host (baseMountArgs): where /bin,/sbin,/lib,
+  // /lib64 are REAL host dirs they are bound read-only at their own path, so
+  // the exact root is an allowed bind source — the product's own mount set
+  // must pass its own allowlist. Symlinked hosts emit --symlink instead and
+  // their /bin resolves into /usr/* above. Only the exact root opens up: a
+  // lookalike dir named bin elsewhere is still refused.
+  for (const name of LEGACY_ROOT_NAMES) {
+    const host = path.join(path.sep, name);
+    if (real !== host) continue;
+    try {
+      if (fs.lstatSync(host).isDirectory()) return real;
+    } catch { /* absent */ }
+    break;
+  }
   for (const root of (opts.examRoots || []).filter(Boolean).map(realPathOr)) {
     if (real === root || real.startsWith(`${root}${path.sep}`)) return real;
   }

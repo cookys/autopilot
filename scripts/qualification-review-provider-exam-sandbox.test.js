@@ -37,15 +37,36 @@ function runProvider(env, req, input) {
     },
   });
 }
-function bwrapWorks() {
+// Capability probe, two steps (scripts/lib/exam-sandbox.test.js pins the same
+// invariant): 1. reference probe — net-unshare + a read-only bind of the whole
+// root; failing that means bwrap is unusable here (loud SKIP, real error).
+// 2. product probe — the SAME base-mount-args the real sandbox launches with.
+// A host where the reference starts but the product mounts do not is a
+// defect: hard failure, never a skip.
+function bwrapProbe(mountArgs) {
   const probe = spawnSync('bwrap', [
     '--die-with-parent', '--unshare-net', '--unshare-pid',
-    '--ro-bind', '/usr', '/usr', '--ro-bind-try', '/bin', '/bin',
-    '--ro-bind-try', '/lib', '/lib', '--ro-bind-try', '/lib64', '/lib64',
-    '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
+    ...mountArgs,
     '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--', 'true',
   ], { encoding: 'utf8', timeout: 10_000 });
-  return !probe.error && probe.status === 0;
+  return {
+    ok: !probe.error && probe.status === 0,
+    error: probe.error ? probe.error.message : String(probe.stderr || '').trim(),
+  };
+}
+function rootBindProbe() {
+  return bwrapProbe(['--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp']);
+}
+function productMountProbe() {
+  const emitted = spawnSync(process.execPath, [SCRIPT_PREFIX, 'base-mount-args'], {
+    encoding: 'utf8', timeout: 10_000,
+  });
+  if (emitted.error || emitted.status !== 0) {
+    return { ok: false, error: `base-mount-args failed: ${emitted.error ? emitted.error.message : String(emitted.stderr || '').trim()}` };
+  }
+  // The emitted args end with the product's own --proc/--dev/--tmpfs tail.
+  const args = String(emitted.stdout || '').split('\0').filter((a) => a !== '');
+  return bwrapProbe(args);
 }
 
 async function main() {
@@ -142,11 +163,16 @@ async function main() {
       ok(!fs.existsSync(counter), 'stub engine is never started');
     }
 
-    if (!bwrapWorks()) {
-      console.log(`SKIP qualification-review-provider live sandbox: bwrap --unshare-net unavailable`);
+    const rootProbe = rootBindProbe();
+    if (!rootProbe.ok) {
+      console.log(`SKIP qualification-review-provider live sandbox: bwrap --unshare-net unavailable: ${rootProbe.error.slice(0, 300)}`);
       console.log(`PASS qualification-review-provider-exam-sandbox ${n}`);
       return;
     }
+    // bwrap itself works here: the product's own mount set must start too.
+    const productProbe = productMountProbe();
+    ok(productProbe.ok,
+      `bwrap starts with a read-only root bind but NOT with the product's base-mount-args: ${productProbe.error.slice(0, 600)}`);
 
     // ── proxy-capable claude CLI runs sealed and answers through the host proxy ─
     const dir = fs.mkdtempSync(path.join(tempRoot, 'sealed-'));

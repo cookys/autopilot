@@ -153,7 +153,17 @@ async function main() {
       'sealed sandbox mounts neither /usr wholesale nor /usr/local');
     ok(argv.some((a, i) => a === '--ro-bind' && argv[i + 1] === etcDir && argv[i + 2] === '/etc'),
       '/etc is the prepared per-file copy');
-    ok(argv.some((a, i) => a === '--symlink' && argv[i + 2] === '/bin'), '/bin follows the host symlink');
+    // Legacy roots follow the host: a symlinked host recreates the link, a
+    // real-dir host binds the root read-only. Never absent from the argv.
+    for (const name of sandbox.LEGACY_ROOT_NAMES) {
+      const host = path.join(path.sep, name);
+      let st;
+      try { st = fs.lstatSync(host); } catch { continue; }
+      const followed = st.isSymbolicLink()
+        ? argv.some((a, i) => a === '--symlink' && argv[i + 2] === host)
+        : argv.some((a, i) => a === '--ro-bind-try' && argv[i + 1] === host && argv[i + 2] === host);
+      ok(followed, `${host} follows the host (${st.isSymbolicLink() ? 'symlink' : 'read-only bind'})`);
+    }
     const bindAt = argv.indexOf('--bind');
     ok(bindAt >= 0, 'workdir is bound writable');
     ok(argv.lastIndexOf(path.join(tempRoot, 'work')) > 0, 'workdir appears in the bind set');
@@ -207,6 +217,35 @@ async function main() {
       const stagedCopy = sandbox.stageRuntimeFile({ src: fakeNode, stageDir: path.join(examRoot, 'staged'), name: 'node' });
       eq(sandbox.assertMountSourceAllowed(stagedCopy, opts), fs.realpathSync(stagedCopy),
         'the staged copy under the exam dir passes the allowlist');
+
+      // The product's OWN base mount set passes its own allowlist — the
+      // invariant dispatch-hetero.sh's fail-closed double check relies on.
+      // Legacy roots (/bin,/sbin,/lib,/lib64) are real dirs on some hosts and
+      // symlinks on others; a real-dir host binds the exact root read-only, so
+      // the exact root is an allowed source. A lookalike dir named bin
+      // anywhere else is still refused (negative control for that loosening).
+      const baseMounts = sandbox.baseMountArgs();
+      const bindSources = [];
+      for (let i = 0; i < baseMounts.length - 1; i++) {
+        if (['--ro-bind', '--ro-bind-try'].includes(baseMounts[i])) {
+          bindSources.push(baseMounts[i + 1]);
+        }
+      }
+      ok(bindSources.length > 0, 'base mount set emits read-only binds');
+      for (const src of bindSources) {
+        eq(sandbox.assertMountSourceAllowed(src, opts), fs.realpathSync(src),
+          `base mount source ${src} passes the allowlist`);
+      }
+      for (const name of sandbox.LEGACY_ROOT_NAMES) {
+        const host = path.join(path.sep, name);
+        if (!fs.existsSync(host)) continue;
+        eq(sandbox.assertMountSourceAllowed(host, opts), fs.realpathSync(host),
+          `legacy root ${host} is an allowed mount source (host shape follows baseMountArgs)`);
+      }
+      const lookalikeBin = path.join(tempRoot, 'bin');
+      fs.mkdirSync(lookalikeBin, { recursive: true });
+      throws(() => sandbox.assertMountSourceAllowed(lookalikeBin, opts),
+        'a lookalike bin dir outside the system roots is still refused');
     }
 
     // Staging safeguards: login-like names stop the copy; trees keep symlinks

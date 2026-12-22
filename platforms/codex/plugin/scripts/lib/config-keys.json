@@ -6700,6 +6700,19 @@
       "summary": "Master switch for all test-only seams."
     },
     {
+      "name": "AUTOPILOT_TEST_POOL_LOOPBACK",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/published-local.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Exactly 1, with a sandbox HOME that is not the user's real home, allows a published local_engines loopback row to count as local in tests. Production never sets it."
+    },
+    {
       "name": "AUTOPILOT_TEST_TIMEOUT_MS",
       "kind": "env",
       "audience": "internal",

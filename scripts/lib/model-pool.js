@@ -920,10 +920,17 @@ function localEngineRowProblem(row) {
   const d = row.dispatch;
   if (!d || typeof d !== 'object' || Array.isArray(d)) return 'dispatch_shape';
   if (!LOCAL_ENGINE_ENDPOINT_RE.test(String(d.endpoint || ''))) return 'endpoint';
-  if (d.base_url == null || (typeof d.base_url === 'string' && d.base_url.trim() === '')) return 'base_url_missing';
-  if (typeof d.base_url !== 'string') return 'base_url_shape';
-  const why = poolBaseUrlReason(d.base_url);
-  if (why) return why;
+  if (d.base_url == null || (typeof d.base_url === 'string' && d.base_url.trim() === '')) {
+    // An in-code local endpoint takes its address from host config, not the
+    // list: a row for one without base_url stays listed. A new (non in-code)
+    // endpoint without base_url is dropped (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF).
+    if (!inCodeLocalEndpoints().some((n) => String(n).toLowerCase() === String(d.endpoint).toLowerCase())) return 'base_url_missing';
+  } else if (typeof d.base_url !== 'string') {
+    return 'base_url_shape';
+  } else {
+    const why = poolBaseUrlReason(d.base_url);
+    if (why) return why;
+  }
   if (typeof d.rank !== 'number' || !Number.isFinite(d.rank)) return 'rank';
   if (!isStringArray(d.roles) || d.roles.length === 0 || !d.roles.every(isNonEmptyString)) return 'roles';
   if (d.family != null && !isNonEmptyString(d.family)) return 'family';

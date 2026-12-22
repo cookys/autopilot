@@ -28,6 +28,8 @@
 
 const net = require('net');
 const os = require('os');
+const fs = require('fs');
+const path = require('path');
 const { familyOfEngine } = require('./stage-write');
 const modelPool = require('./model-pool');
 
@@ -171,6 +173,26 @@ function isTestSandbox(env = process.env) {
   return Boolean(real) && home !== real;
 }
 
+// The in-code local endpoint names (local-sandbox-endpoints.json
+// local_sandbox_endpoints), case-insensitive. These keep their pre-pool
+// behaviour in every gate; the shared judgment never decides them.
+const LOCAL_ENDPOINTS_PATH = path.join(__dirname, 'local-sandbox-endpoints.json');
+let inCodeCache = null;
+function inCodeLocalEndpoints() {
+  if (inCodeCache) return inCodeCache;
+  let names = [];
+  try {
+    const doc = JSON.parse(fs.readFileSync(LOCAL_ENDPOINTS_PATH, 'utf8'));
+    if (doc && Array.isArray(doc.local_sandbox_endpoints)) names = doc.local_sandbox_endpoints.map(String);
+  } catch { /* unreadable registry: no in-code names */ }
+  inCodeCache = names;
+  return names;
+}
+function isInCodeLocalEndpoint(endpoint) {
+  const needle = String(endpoint || '').trim().toLowerCase();
+  return Boolean(needle) && inCodeLocalEndpoints().some((n) => n.toLowerCase() === needle);
+}
+
 // The published row serving <endpoint> by the endpoint column only, or null.
 function publishedRow(endpoint, opts = {}) {
   const needle = String(endpoint || '').trim().toLowerCase();
@@ -189,6 +211,10 @@ function publishedRow(endpoint, opts = {}) {
 // it and get the row + address-class judgment.
 function isPublishedLocalEndpoint(endpoint, resolvedBaseUrl, opts = {}) {
   const env = (opts && opts.env) || process.env;
+  // In-code endpoint names (local-sandbox-endpoints.json) keep their existing
+  // behaviour everywhere: this shared judgment only judges published NEW
+  // endpoint names, so an in-code name never rides a published row here.
+  if (isInCodeLocalEndpoint(endpoint)) return false;
   const row = publishedRow(endpoint, opts);
   if (!row || !row.base_url) return false;
   const rowUrl = parseBaseUrl(row.base_url);
@@ -227,6 +253,8 @@ module.exports = {
   hostKey,
   expandIpv6,
   restrictedNameHit,
+  isInCodeLocalEndpoint,
+  inCodeLocalEndpoints,
   isTestSandbox,
   isLocalRunner,
   publishedRow,

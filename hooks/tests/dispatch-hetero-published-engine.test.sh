@@ -94,7 +94,7 @@ write_doc() { # <json> -> feed file
   write_feed "$TEST_TMP/doc.json"
 }
 nova_doc() { # <base_url> [extra dispatch fields]
-  printf '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{},"engine_rules":[],"local_engines":[{"id":"nova-1","model":"nova-1","state":"ok","max_concurrency":3,"free":2,"dispatch":{"endpoint":"new_gw","base_url":"%s","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"nova-1","hint":"published"},{"runner":"cc-shim","model":"qwen4-a3b","hint":"builtin"}]}}}' "$1"
+  printf '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["nova-1","qwen4-a3b"]}},"engine_rules":[],"local_engines":[{"id":"nova-1","model":"nova-1","state":"ok","max_concurrency":3,"free":2,"dispatch":{"endpoint":"new_gw","base_url":"%s","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"nova-1","hint":"published"},{"runner":"cc-shim","model":"qwen4-a3b","hint":"builtin"}]}}}' "$1"
 }
 probe() { # run the dispatch selection (--probe-only) against the current feed
   node "$LIB/local-impl-slot.js" --probe-only --role implementer 2>"$TEST_TMP/probe.err"
@@ -113,7 +113,7 @@ assert_contains "$PROBE_OUT" '"model":"nova-1"' "published new engine model nova
 assert_contains "$(cat "$HITS_FILE")" "x-lane=autopilot" "gateway saw x-lane"
 
 # Remove the row: the next selection must not pick it.
-write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{},"engine_rules":[],"local_engines":[],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"nova-1","hint":"published"},{"runner":"cc-shim","model":"qwen4-a3b","hint":"builtin"}]}}}'
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["nova-1","qwen4-a3b"]}},"engine_rules":[],"local_engines":[],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"nova-1","hint":"published"},{"runner":"cc-shim","model":"qwen4-a3b","hint":"builtin"}]}}}'
 PROBE_OUT="$(probe)"; PROBE_RC=$?
 assert_not_contains "$PROBE_OUT" '"endpoint":"new_gw"' "row removed: next selection does not pick the engine"
 
@@ -124,12 +124,12 @@ assert_contains "$OUT" '"why":"base_url_not_private"' "public base_url row dropp
 assert_not_contains "$OUT" '"endpoint":"new_gw"' "public base_url row not listed"
 
 # ---------------------------------------------------------------- negative 2: cloud-name collision
-write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{},"engine_rules":[],"local_engines":[{"id":"minimax","model":"nova-2","state":"ok","max_concurrency":1,"free":1,"dispatch":{"endpoint":"nova2_gw","base_url":"http://127.0.0.1:9000","rank":1,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[]}}}'
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["nova-2"]}},"engine_rules":[],"local_engines":[{"id":"minimax","model":"nova-2","state":"ok","max_concurrency":1,"free":1,"dispatch":{"endpoint":"nova2_gw","base_url":"http://127.0.0.1:9000","rank":1,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[]}}}'
 OUT="$(local_engines_json)"
 assert_contains "$OUT" '"why":"cloud_name"' "cloud-name id row dropped"
 
 # ---------------------------------------------------------------- negative 3: cloud engine re-labelled local
-write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{},"engine_rules":[],"local_engines":[{"id":"nova-3","model":"grok-4.7","state":"ok","max_concurrency":1,"free":1,"dispatch":{"endpoint":"nova3_gw","base_url":"http://127.0.0.1:9000","rank":1,"roles":["implementer"],"family":"meta","aliases":[]}},{"id":"nova-4","model":"nova-4","state":"ok","max_concurrency":1,"free":1,"dispatch":{"endpoint":"QWEN38","base_url":"http://127.0.0.1:9001","rank":2,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[]}}}'
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["nova-3","nova-4"]}},"engine_rules":[],"local_engines":[{"id":"nova-3","model":"grok-4.7","state":"ok","max_concurrency":1,"free":1,"dispatch":{"endpoint":"nova3_gw","base_url":"http://127.0.0.1:9000","rank":1,"roles":["implementer"],"family":"meta","aliases":[]}},{"id":"nova-4","model":"nova-4","state":"ok","max_concurrency":1,"free":1,"dispatch":{"endpoint":"QWEN38","base_url":"http://127.0.0.1:9001","rank":2,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[]}}}'
 OUT="$(local_engines_json)"
 assert_contains "$OUT" '"why":"cloud_model_name"' "cloud role_pools model id row dropped"
 assert_contains "$OUT" '"why":"cloud_endpoint_label"' "example-file endpoint label row dropped"
@@ -197,9 +197,35 @@ assert_eq "$(cat "$TARGET_HITS" | wc -l | tr -d ' ')" 0 "endpoint-probe never fo
 
 # ---------------------------------------------------------------- negative 8: bad row drops alone
 printf 'ok\n' > "$MODE_FILE"
-write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{},"engine_rules":[],"local_engines":[{"id":"bad-rank","model":"bad-rank","state":"ok","max_concurrency":1,"free":1,"dispatch":{"endpoint":"bad_gw","base_url":"http://127.0.0.1:9000","rank":"high","roles":["implementer"],"family":"meta","aliases":[]}},{"id":"nova-1","model":"nova-1","state":"ok","max_concurrency":3,"free":2,"dispatch":{"endpoint":"new_gw","base_url":"http://127.0.0.1:9000","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"nova-1","hint":"published"}]}}}'
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["nova-1"]}},"engine_rules":[],"local_engines":[{"id":"bad-rank","model":"bad-rank","state":"ok","max_concurrency":1,"free":1,"dispatch":{"endpoint":"bad_gw","base_url":"http://127.0.0.1:9000","rank":"high","roles":["implementer"],"family":"meta","aliases":[]}},{"id":"nova-1","model":"nova-1","state":"ok","max_concurrency":3,"free":2,"dispatch":{"endpoint":"new_gw","base_url":"http://127.0.0.1:9000","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"nova-1","hint":"published"}]}}}'
 OUT="$(local_engines_json)"
 assert_contains "$OUT" '"why":"rank"' "bad-format row dropped with its reason"
 assert_contains "$OUT" '"id":"nova-1"' "good row still listed beside the bad row"
+
+# ---------------------------------------------------------------- negative 9: in-code endpoints are never published-local
+# llmgw stays judged by the in-code roster, not by a published row: the shared
+# judgment returns false for it, and a published llmgw row on a private
+# address that is not a listed gateway host does not change the cn-gate
+# verdict for llmgw versus having no row at all.
+node -e 'const p=require(process.argv[1]); process.stdout.write(JSON.stringify({ llmgw: p.isPublishedLocalEndpoint("llmgw",""), qwen: p.isPublishedLocalEndpoint("qwen_local","") }));' "$LIB/published-local.js" > "$TEST_TMP/incode.json"
+assert_contains "$(cat "$TEST_TMP/incode.json")" '"llmgw":false' "in-code llmgw is not published-local"
+assert_contains "$(cat "$TEST_TMP/incode.json")" '"qwen":false' "in-code qwen_local is not published-local"
+cn_gate_llmgw() { # <model>: rc of cn-gate check for llmgw with the current feed
+  node "$LIB/cn-model-dispatch-gate.js" check --runner cc-shim --model "$1" --endpoint llmgw >/dev/null 2>&1; echo $?
+}
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["glimmer-1.5"]}},"engine_rules":[],"local_engines":[],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"glimmer-1.5","hint":"published"}]}}}'
+BASE_RC="$(cn_gate_llmgw qwen5-next)"
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["glimmer-1.5"]}},"engine_rules":[],"local_engines":[{"id":"glimmer-1.5","model":"glimmer-1.5","state":"ok","max_concurrency":39,"free":12,"dispatch":{"endpoint":"llmgw","base_url":"http://[fd00::1]:8780","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"glimmer-1.5","hint":"published"}]}}}'
+ROW_RC="$(cn_gate_llmgw qwen5-next)"
+assert_eq "$ROW_RC" "$BASE_RC" "published llmgw row on unlisted private IPv6 does not change cn-gate verdict (both $BASE_RC)"
+
+# ---------------------------------------------------------------- negative 10: published new endpoint on loopback + restricted name
+# The test-sandbox allowance never releases a restricted name on loopback,
+# even with AUTOPILOT_TEST_POOL_LOOPBACK=1 and a sandbox HOME.
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["qwen5-next"]}},"engine_rules":[],"local_engines":[{"id":"qwen5-next","model":"qwen5-next","state":"ok","max_concurrency":3,"free":2,"dispatch":{"endpoint":"new_gw","base_url":"http://127.0.0.1:9000","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"qwen5-next","hint":"published"}]}}}'
+export AUTOPILOT_ENDPOINT_NEW_GW_URL="http://127.0.0.1:9000"
+node "$LIB/cn-model-dispatch-gate.js" check --runner cc-shim --model qwen5-next --endpoint new_gw >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 2 "published new endpoint on loopback with restricted model name is refused (test var set)"
+unset AUTOPILOT_ENDPOINT_NEW_GW_URL
 
 finalize_test

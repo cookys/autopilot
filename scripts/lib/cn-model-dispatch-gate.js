@@ -427,6 +427,19 @@ function check(opts = {}) {
       process.stderr.write(`cn-gate: published local endpoint ${String(endpoint).trim()} allowed (gateway/local host)\n`);
       return { allowed: true, family };
     }
+    // A published NEW endpoint (not in the in-code roster) whose resolved
+    // address is loopback and whose model or row identity names a restricted
+    // family is refused outright — the test-sandbox allowance never releases
+    // it, and it must not fall through to the raw-loopback path below. A row
+    // that is not a published local endpoint falls through unchanged.
+    const row = publishedLocal.publishedRow(String(endpoint).trim(), { env });
+    if (row && !publishedLocal.isInCodeLocalEndpoint(String(endpoint).trim())) {
+      const host = hostOf(resolvedUrl);
+      if (host && publishedLocal.isLoopbackHost(host)
+        && (publishedLocal.restrictedNameHit(row) || BARRED_FAMILIES.includes(familyOf('', model, String(endpoint).trim())))) {
+        return { allowed: false, family, cls: 'restricted_operator_loopback', line: refusalLine(family, 'restricted_operator_loopback') };
+      }
+    }
   }
   const locals = localEndpoints();
   const localName = locals.find((x) => x.toLowerCase() === String(endpoint).toLowerCase());

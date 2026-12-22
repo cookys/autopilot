@@ -154,11 +154,6 @@ function forQualifyOptions(options, env = process.env) {
   }
   if (!endpoint && !baseUrl) return { ok: true, steps: [], reason: '', skipped: true };
   const result = preflight({ model: options.model || '', endpoint, baseUrl });
-  // A published local endpoint resolves by name even when the base_url is
-  // supplied separately: the row (not the URL alone) is what makes it local.
-  if (!result.ok && endpoint && publishedLocal.isPublishedLocalEndpoint(endpoint, baseUrl, { env })) {
-    return preflight({ model: options.model || '', endpoint, baseUrl });
-  }
   return result;
 }
 

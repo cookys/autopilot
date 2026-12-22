@@ -36,7 +36,8 @@ function sandbox(llmgwPort) {
   const root = keep(fs.mkdtempSync(path.join(os.tmpdir(), 'lisp-')));
   const fleet = path.join(root, 'fleet');
   const doc = llmgwPort === null ? null : {
-    schema: 'fleet.model-pool/1', version: 7, generated_at: '2026-12-22T08:00:00Z', roles: {}, engine_rules: [],
+    schema: 'fleet.model-pool/1', version: 7, generated_at: '2026-12-22T08:00:00Z',
+    roles: { implementer: { cloud: [], local: ['glimmer-1.5'] } }, engine_rules: [],
     local_engines: [{ id: 'glimmer-1.5', model: 'glimmer-1.5', state: 'ok', max_concurrency: 39, free: 12,
       dispatch: { endpoint: 'llmgw', base_url: url(llmgwPort), rank: 5, roles: ['implementer'], family: 'meta', aliases: [] } }],
     role_pools: { implementer: { cloud: [], local: [{ runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' }] } },

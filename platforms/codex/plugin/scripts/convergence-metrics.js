@@ -64,7 +64,7 @@
  *      skipped.reconcile_reason is `seat_not_qualified` (never a silent skip).
  *
  * --runs-dir resolution: --runs-dir flag, else $AUTOPILOT_DISPATCH_RUNS_DIR, else
- *   /fast/seats-twgame/tmp/autopilot-dispatch-runs, else lib/runtime-paths.js runsDir().
+ *   `dispatch_runs_dir` in ~/.autopilot/config.json, else lib/runtime-paths.js runsDir().
  * --repo resolution: --repo flag, else cwd. --seat has no default; metric 4 is null without it.
  * --window: --since/--until (ISO with timezone) decide the window and override --days (a
  *   --since without --until runs to now); both missing falls back to the last --days days.
@@ -94,7 +94,6 @@ const DAY_MS = 86400e3;
 const GIT_TIMEOUT_MS = 30000;
 const RECONCILE_TIMEOUT_MS = 120000;
 const PEERS_TIMEOUT_MS = 15000;
-const DEFAULT_RUNS_DIR_FALLBACK = '/fast/seats-twgame/tmp/autopilot-dispatch-runs';
 
 const DEFINITIONS = {
   review_rounds_p90: 'per-ticket review rounds = max(distinct review-manifest head shas with a parsed verdict (SHIP-AS-IS / FIX-THEN-SHIP; no_verdict runs did not reach a verdict and never consumed a round), in-window review-family steps (step started_at within the window; step without started_at falls back to its own file mtime) in the dispatch-ticket-<id>.json job file, git merge commits carrying Fleet-Task: <id>); p90 = nearest-rank ceil(0.9*n)',
@@ -167,7 +166,8 @@ function resolveRunsDir(opts, env) {
   if (opts.runsDir) return opts.runsDir;
   if (env.AUTOPILOT_DISPATCH_RUNS_DIR) return env.AUTOPILOT_DISPATCH_RUNS_DIR;
   try {
-    if (fs.existsSync(DEFAULT_RUNS_DIR_FALLBACK)) return DEFAULT_RUNS_DIR_FALLBACK;
+    const cfg = JSON.parse(fs.readFileSync(require('./lib/config-path.js').configPath({ env }), 'utf8'));
+    if (typeof cfg.dispatch_runs_dir === 'string' && fs.existsSync(cfg.dispatch_runs_dir)) return cfg.dispatch_runs_dir;
   } catch { /* fall through */ }
   try {
     // eslint-disable-next-line global-require

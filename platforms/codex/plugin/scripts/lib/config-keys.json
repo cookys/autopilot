@@ -911,7 +911,7 @@
       "group": "Hook switches",
       "doc": "docs/guide/settings-reference.md",
       "name": "decision_recall_embed_url",
-      "default": "http://llm-gw.cookys.org:8780/v1/embeddings",
+      "default": null,
       "readers": [
         "scripts/lib/decision-recall-embed.js"
       ],
@@ -920,7 +920,39 @@
         "AUTOPILOT_DECISION_RECALL_EMBED",
         "AUTOPILOT_DECISION_RECALL_EMBED_URL"
       ],
-      "summary": "URL of the fleet-internal OpenAI-compatible embeddings endpoint (bge-m3, 1024 dims) decision-recall uses for similarity; unreachable = keyword fallback with a warning.",
+      "summary": "URL of the fleet-internal OpenAI-compatible embeddings endpoint (bge-m3, 1024 dims) decision-recall uses for similarity; unset or unreachable = keyword fallback with a warning.",
+      "type": "string"
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "hot_hosts",
+      "default": null,
+      "readers": [
+        "scripts/affected-suites.js"
+      ],
+      "relates": [
+        "AUTOPILOT_HOT_HOSTS"
+      ],
+      "summary": "Array of short host names where a long (non --fast) affected-suites --run is refused; unset = no host is refused.",
+      "type": "array"
+    },
+    {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "dispatch_runs_dir",
+      "default": null,
+      "readers": [
+        "scripts/convergence-metrics.js"
+      ],
+      "relates": [
+        "AUTOPILOT_DISPATCH_RUNS_DIR"
+      ],
+      "summary": "Dispatch runs directory convergence-metrics reads when neither --runs-dir nor AUTOPILOT_DISPATCH_RUNS_DIR is set; unset = the runtime default.",
       "type": "string"
     },
     {
@@ -3423,7 +3455,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "Comma list of hosts where a long (non --fast) affected-suites --run is refused. Unset: read scripts/hot-hosts.txt. Empty string: no host is hot."
+      "note": "Comma list of hosts where a long (non --fast) affected-suites --run is refused. Unset: read hot_hosts in config.json. Empty string: no host is hot."
     },
     {
       "name": "AUTOPILOT_HOSTNAME",
@@ -8700,14 +8732,13 @@
       "kind": "env",
       "audience": "user",
       "group": "ui",
-      "default": "cookys/cookys-ctl/pm--claude",
+      "default": null,
       "readers": [
-        "scripts/open-decision.js",
-        "scripts/list-lane-cards.js"
+        "scripts/lib/pm-address.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Fleet address of the PM seat receiving lane decision requests."
+      "summary": "Fleet address of the PM seat receiving lane decision requests. Unset: decision_pm_seat in the fleet decisions.toml; neither set = nothing is sent and the reason is printed."
     },
     {
       "name": "AUTOPILOT_CARD_NOTIFY",

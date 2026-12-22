@@ -13,9 +13,8 @@ const SEL = path.join(__dirname, 'affected-suites.js');
 const SINGLE = path.join(__dirname, 'check-single-home.sh');
 const REAL_TASKSET = ['/usr/bin/taskset', '/bin/taskset'].find((p) => fs.existsSync(p));
 
-// first entry of the shipped list, so the file-based (no env override) refusal stays covered
-const LISTED_HOT_HOST = fs.readFileSync(path.join(__dirname, 'hot-hosts.txt'), 'utf8')
-  .split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
+// written to the sandbox config, so the file-based (no env override) refusal stays covered
+const LISTED_HOT_HOST = 'host-e';
 
 function sandbox() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cpu-aff-'));
@@ -24,8 +23,10 @@ function sandbox() {
   const log = path.join(home, 'taskset-argv');
   // The shim records argv, then passes through to the real taskset.
   fs.writeFileSync(path.join(bin, 'taskset'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nexec ${REAL_TASKSET} "$@"\n`, { mode: 0o755 });
+  fs.mkdirSync(path.join(home, '.autopilot'));
+  fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify({ hot_hosts: [LISTED_HOT_HOST] }));
   const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
-  for (const k of ['NODE_TEST_CONTEXT', 'NODE_TEST_WORKER_ID', 'AUTOPILOT_HOT_HOSTS', 'AUTOPILOT_HOSTNAME', 'AUTOPILOT_ALLOW_LONG_SUITE', 'AUTOPILOT_SUITE_CPUS', 'AUTOPILOT_TEST_JOBS']) delete env[k];
+  for (const k of ['NODE_TEST_CONTEXT', 'NODE_TEST_WORKER_ID', 'AUTOPILOT_CONFIG_FILE', 'AUTOPILOT_HOT_HOSTS', 'AUTOPILOT_HOSTNAME', 'AUTOPILOT_ALLOW_LONG_SUITE', 'AUTOPILOT_SUITE_CPUS', 'AUTOPILOT_TEST_JOBS']) delete env[k];
   return { home, log, env };
 }
 
@@ -83,6 +84,25 @@ function allowedFile(sb, list) {
   fs.writeFileSync(f, `Name:\tx\nCpus_allowed_list:\t${list}\nMems_allowed:\t1\n`);
   return f;
 }
+
+test('no hot-host list at all prints one note on a long --run; a set list (even empty) or --fast does not', () => {
+  const sb = sandbox();
+  const dir = makeRepo();
+  try {
+    const note = /no hot-host list set/;
+    fs.rmSync(path.join(sb.home, '.autopilot', 'config.json'));
+    const unset = { ...sb.env, AUTOPILOT_HOSTNAME: 'devbox' };
+    let r = run(dir, unset);
+    assert.equal((r.stderr.match(/no hot-host list set/g) || []).length, 1, r.stderr);
+    r = run(dir, unset, '--fast');
+    assert.doesNotMatch(r.stderr, note);
+    r = run(dir, { ...unset, AUTOPILOT_HOT_HOSTS: '' });
+    assert.doesNotMatch(r.stderr, note);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(sb.home, { recursive: true, force: true });
+  }
+});
 
 test('taskset binds the first N CPUs of an injected Cpus_allowed_list (not 0-3); unparsable or missing list means no taskset', { skip: !REAL_TASKSET && 'no taskset' }, () => {
   const dir = makeRepo(); const sb = sandbox();

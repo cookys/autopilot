@@ -1885,7 +1885,6 @@ function main(argv) {
     if (rc.hits.length) process.stderr.write(`open-decision: audit: --not-answered-before "${nab}"; similar answered: ${rc.hits.map((h) => `${h.card_id || h.ref}${h.answer_id ? `/${h.answer_id}` : ''}`).join(', ')}\n`);
     return null;
   };
-  const pmSeat = process.env.AUTOPILOT_PM_SEAT || 'cookys/cookys-ctl/pm--claude';
   if (isForwardingSeat(ex)) {
     const message = ['[操作員決定]', `question: ${questionText}`, `background: ${backgroundText || ''}`,
       `options: ${options ? options.map((o) => `${o.label}::${o.description}`).join(' | ') : ''}`,
@@ -1897,6 +1896,9 @@ function main(argv) {
       process.stdout.write('dry-run: ok（會轉送 PM；沒有寫入、沒有送出任何東西）\n');
       return 0;
     }
+    const { pmAddress, MISSING } = require('./lib/pm-address.js');
+    const pmSeat = pmAddress();
+    if (!pmSeat) { process.stderr.write(`open-decision: forwarding to PM failed: ${MISSING}\n`); return 8; }
     const sent = sendFleet(pmSeat, message);
     if (!sent.ok) { process.stderr.write(`open-decision: forwarding to PM failed: ${sent.error}\n`); return 8; }
     process.stdout.write(`${JSON.stringify({ forwarded_to_pm: true, message_id: sent.message_id, hint: 'set your fleet task to waiting_on_operator <message_id>' })}\n`);

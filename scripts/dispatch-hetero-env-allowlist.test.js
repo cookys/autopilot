@@ -54,6 +54,7 @@ const BASE_ALLOW = new Set([
   'TZ',
   'TERM',
   'AUTOPILOT_EVIDENCE_NOTES',
+  'AUTOPILOT_HOT_HOSTS',
   'GIT_AUTHOR_NAME',
   'GIT_AUTHOR_EMAIL',
   'GIT_COMMITTER_NAME',
@@ -338,6 +339,20 @@ test('cc-shim child receives ONLY allowlisted + cc-shim endpoint vars; SECRET_X 
   ]) {
     assert.equal(got[forbidden], undefined, `${forbidden} must not leak into cc-shim child`);
   }
+});
+
+test('config hot_hosts reaches the child as AUTOPILOT_HOT_HOSTS (the child HOME need not have the config)', { timeout: 60000 }, () => {
+  const w = makeWorld('env-allow-hot-', { ANTHROPIC_BASE_URL: 'http://127.0.0.1:9/anthropic', ANTHROPIC_AUTH_TOKEN: '[REDACTED]' });
+  delete w.env.AUTOPILOT_HOT_HOSTS;
+  delete w.env.AUTOPILOT_CONFIG_FILE;
+  fs.mkdirSync(path.join(w.home, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(w.home, '.autopilot', 'config.json'), JSON.stringify({ hot_hosts: ['host-e', 'host-f'] }));
+  const dumpFile = path.join(w.cap, 'hot-env.json');
+  writeDumpStub(path.join(w.bin, 'claude'), dumpFile, 'claude');
+
+  const r = runDispatch(HETERO, w, ['--runner', 'cc-shim', '--pin-reason', 'test fixture', '--model', 'MiniMax-M3', '--branch', 'feat/env-hot']);
+  assert.ok(fs.existsSync(dumpFile), `cc-shim stub did not run:\n${r.out}`);
+  assert.equal(JSON.parse(fs.readFileSync(dumpFile, 'utf8')).AUTOPILOT_HOT_HOSTS, 'host-e,host-f');
 });
 
 test('grok child receives ONLY allowlisted + grok vars; SECRET_X and foreign tokens are dropped', { timeout: 60000 }, () => {

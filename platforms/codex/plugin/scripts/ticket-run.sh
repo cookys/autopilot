@@ -86,7 +86,7 @@
 #              ladder reads the result. A second no_verdict stays fail-closed (needs_fix).
 #              depth0-E (3): codex refuses a workspace it does not trust and /run/user is
 #              judged untrusted, so when the process cwd is not under /fast the review runs
-#              from a detached worktree added under /fast/seats-twgame/tmp/lanewt (removed on
+#              from a detached worktree added under $TMPDIR/lanewt (removed on
 #              exit; a failure degrades to the current cwd and never blocks the review).
 #   3. tests   in a detached worktree added at the branch tip (never at repo-root:
 #              untracked repo-root files that the branch also carries make a checkout
@@ -2556,7 +2556,7 @@ review_seat_args() { # prints --runner/--model/--endpoint/--effort/--timeout for
 # not trust, and /run/user (where XDG_RUNTIME_DIR usually points, and where dispatch-hetero
 # places local worktrees) is judged untrusted, so a review dispatched from there comes back
 # status=no_verdict with no verdict text at all. depth0-E: when the cwd is not under /fast,
-# the review runs from a worktree added under /fast/seats-twgame/tmp/lanewt instead.
+# the review runs from a worktree added under $TMPDIR/lanewt instead.
 # Sets REVIEW_CWD to the directory to run from and returns 0; returns 1 when the cwd
 # already is under /fast (run as-is) or when no fast root / worktree can be made (degrade:
 # review from here, never block the review on a placement nicety).

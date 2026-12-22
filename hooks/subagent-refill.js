@@ -1361,9 +1361,13 @@ function advisory(why) {
   try { process.stderr.write(`subagent-refill: stop-fill 放行（${why}）\n`); } catch { /* ignore */ }
 }
 
+// The control host is the courier of the PM seat in this host's fleet decisions.toml. No setting: not the control host.
 function onCtlHost(address) {
-  const parts = String(address || '').split('/');
-  return parts.length >= 2 && parts[parts.length - 2] === 'cookys-ctl';
+  const courier = (a) => String(a || '').split('/').slice(-2, -1)[0] || '';
+  const own = courier(address);
+  const seats = own ? require('./lib/pm-seat.js').pmSeats(process.env) : null;
+  if (own && !seats) advisory('讀不到 decisions.toml 的 decision_pm_seat，不套用控制主機的 build/test 排除');
+  return Boolean(seats && seats[0] && courier(seats[0]) === own);
 }
 
 function isBuildTestRow(row) {
@@ -1791,7 +1795,7 @@ function onUserPrompt(payload) {
   }
   const startable = nameableStartable(seat, payload.session_id);
   let named = hub.ok ? dropHubHeld(startable, hub.rows, address) : dropLocalTerminal(startable);
-  if (onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
+  if (named.some(isBuildTestRow) && onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
   named = orderByPriority(named, hub.ok ? hub.rows : null);
   const ft = fillTarget(named.length, named.filter((row) => row.priority === 'P0').length, running);
   if (running > ft.target) { digestNudge(payload.session_id, shrinkAdvice(ft, running), ['shrink', String(ft.target)], false); return; }
@@ -2116,7 +2120,7 @@ function main() {
   }
 }
 
-module.exports = { runFloor, startBudget, unknownWindowText, childTaskDir }; // tests
+module.exports = { runFloor, startBudget, unknownWindowText, childTaskDir, onCtlHost }; // tests
 
 if (require.main === module) {
   try {

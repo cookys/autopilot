@@ -107,10 +107,10 @@ if legacy is not None and (not isinstance(legacy, list) or any(not isinstance(x,
 sys.stdout.write(json.dumps({"seat": seat, "legacy": legacy}))
 `;
 
-// The PM seat list from decisions.toml (real-TOML parse, see above): an array of valid
-// three-segment addresses, or null when the config cannot be trusted — absent/unreadable, not
+// The PM settings from decisions.toml (real-TOML parse, see above): { current, seats } —
+// `current` is decision_pm_seat (null when unset), `seats` adds the legacy seats — or null when the config cannot be trusted — absent/unreadable, not
 // valid TOML, a wrong-typed or wrong-shaped PM value (fail closed: no list, no PM).
-function pmSeats(env) {
+function readPm(env) {
   const e = env || process.env;
   let out;
   try {
@@ -141,7 +141,19 @@ function pmSeats(env) {
   };
   if (typeof parsed.seat === 'string') take(parsed.seat);
   if (Array.isArray(parsed.legacy)) for (const s of parsed.legacy) take(s);
-  return seats;
+  return { current: (typeof parsed.seat === 'string' && parsed.seat) || null, seats };
+}
+
+// Every seat that counts as PM (current first), or null when the config cannot be trusted.
+function pmSeats(env) {
+  const pm = readPm(env);
+  return pm ? pm.seats : null;
+}
+
+// The seat to send to: decision_pm_seat only. A legacy seat is never a send target.
+function pmCurrentSeat(env) {
+  const pm = readPm(env);
+  return pm ? pm.current : null;
 }
 
 // This session's fleet seat address (ns/courier/member, @session stripped), or null. A DEFINED
@@ -271,4 +283,4 @@ function notePass({ toolName, toolInput, hook, rule, env } = {}) {
   }
 }
 
-module.exports = { notePass, isPmSeat, isNeverBypass, noteOf, taskIdOf, thisSeat, pmSeats, configPath, passFile, writePass };
+module.exports = { notePass, isPmSeat, isNeverBypass, noteOf, taskIdOf, thisSeat, pmSeats, pmCurrentSeat, configPath, passFile, writePass };

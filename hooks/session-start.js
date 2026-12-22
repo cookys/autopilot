@@ -809,9 +809,10 @@ function slimCheckpoint(text) {
 
 // Slim pointer lines (clear / startup only, when the volatile blocks were parked): the first turn after a
 // /clear is often a background notification, not a user prompt, so the parked resume block would never
-// surface. Three lines ride directly instead: the seat's latest handoff path, the 未結 / 在途 counts parsed
-// from the resume block already read this run (never fabricated: an unparseable count is 沒讀到, never 0),
-// and a pointer to run fleet pm resume for the full list. The parked block itself is untouched.
+// surface. Three lines ride directly instead: the seat's latest handoff path, the 未結 count parsed from
+// the resume block already read this run (never fabricated: an unparseable count is 沒讀到, never 0), and
+// a pointer to run fleet pm resume for the full list. The 在途 count is deliberately not shown: that line
+// truncates often enough that any number parsed from it lies. The parked block itself is untouched.
 function latestHandoffPath(payload, env) {
   try {
     const seat = require('./lib/pm-resume.js').resolveSeat(payload, env);
@@ -828,24 +829,21 @@ function latestHandoffPath(payload, env) {
   } catch { return null; }
 }
 
-function parseResumeCounts(text) {
-  const src = String(text || '');
-  const open = /未結\s+(\d+)/.exec(src);
-  let inflight = null;
-  const arr = /在途\s*(\[[\s\S]*?\])/.exec(src);
-  if (arr) {
-    try { inflight = JSON.parse(arr[1]).filter((e) => e && e.status === 'running').length; }
-    catch { inflight = (arr[1].match(/"status"\s*:\s*"running"/g) || []).length; }
-  }
-  return { open: open ? Number(open[1]) : null, inflight };
+// Only the 未結 count is parsed. The 在途 [...] line from fleet pm resume is routinely truncated (cut
+// mid-record, or carrying records with no status field), so counting it produced a confident 0 for work
+// that was still running. That number is not printed at all; the pointer line tells the reader to run
+// fleet pm resume for the full list.
+function parseOpenCount(text) {
+  const open = /未結\s+(\d+)/.exec(String(text || ''));
+  return open ? Number(open[1]) : null;
 }
 
 function clearPointerLines({ source, moveVolatile, resumeBlock, payload, env }) {
   if (!moveVolatile || (source !== 'clear' && source !== 'startup')) return '';
-  const { open, inflight } = parseResumeCounts(resumeBlock);
+  const open = parseOpenCount(resumeBlock);
   const num = (n) => (n === null ? '沒讀到' : `${n} 張`);
   const handoff = latestHandoffPath(payload, env);
-  return `交接檔：${handoff || '沒讀到'}\n未結 ${num(open)}、在途 ${num(inflight)}\n動手前先跑 fleet pm resume，看完整在途單。`;
+  return `交接檔：${handoff || '沒讀到'}\n未結 ${num(open)}\n動手前先跑 fleet pm resume，看完整在途單。`;
 }
 
 function run() {

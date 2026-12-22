@@ -1,7 +1,9 @@
 'use strict';
 // clear-pointer-lines.test.js — slim prefix on, source clear/startup: the three pointer lines ride in
-// SessionStart directly (no user prompt needed), the parked resume block is untouched. compact / resume
-// / slim-off output is byte-identical to the pre-change goldens captured below.
+// SessionStart directly (no user prompt needed), the parked resume block is untouched. The second line
+// carries only the 未結 count: the 在途 line from fleet pm resume truncates often enough that any number
+// parsed off it is wrong, so no in-flight count is printed. compact / resume / slim-off output is
+// byte-identical to the pre-change goldens captured below.
 //
 // Sandbox: own HOME, own AUTOPILOT_STATE_DIR, own handoff root, stub fleet. Nothing inherits the real
 // state. XDG_RUNTIME_DIR goes under /dev/shm (slim-prefix.test.sh precedent): ensurePrivateDir refuses a
@@ -22,7 +24,13 @@ const SAMPLE = [
   `在手 ${SEAT} 未結 50 在途 [{"task_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","status":"running"},{"task_id":"01ARZ3NDEKTSV4RRFFQ69G5FBW","status":"done"},{"task_id":"01ARZ3NDEKTSV4RRFFQ69G5FCX","status":"running"}]`,
 ].join('\n') + '\n';
 
-function build(root, { slim, seedHandoff = true } = {}) {
+// The truncation seen on real seats: the 在途 [...] line stops mid-record with no closing bracket.
+const SAMPLE_TRUNCATED_INFLIGHT = [
+  'HANDOFF /sb/.local/state/autopilot/handoff/worker--claude/000001-20261222T000000Z-stop.md  mtime 2026-12-22T00:00:00Z sha16 abcdef0123456789',
+  '在手 worker--claude 未結 7 在途 [{"task_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","engine":"fleet","started_ms":179792893',
+].join('\n') + '\n';
+
+function build(root, { slim, seedHandoff = true, sample = SAMPLE } = {}) {
   const home = path.join(root, 'home'), cwd = path.join(root, 'cwd');
   const plugin = path.join(root, 'plugin');
   for (const d of [home, cwd, path.join(plugin, '.claude-plugin'), path.join(home, '.autopilot')]) fs.mkdirSync(d, { recursive: true });
@@ -42,7 +50,7 @@ function build(root, { slim, seedHandoff = true } = {}) {
     fs.writeFileSync(path.join(dir, 'index.jsonl'), JSON.stringify({ file: HANDOFF_FILE, ts: '2026-12-22T00:00:00.000Z', seq: 1, trigger: 'stop', session_id: null, seat_lease_id: null, work_cursor: '', sha16: 'x', bytes: 0, has_model_note: true, open_ids: [], summary: '' }) + '\n');
   }
   const sampleFile = path.join(root, 'sample.txt');
-  fs.writeFileSync(sampleFile, SAMPLE);
+  fs.writeFileSync(sampleFile, sample);
   const fleet = path.join(root, 'fleet');
   fs.writeFileSync(fleet, '#!/bin/sh\ncase "$*" in\n*pm*resume*|*resume*pm*) cat "' + sampleFile + '";;\n*whoami*) printf "ns/courier/' + SEAT + '\\n";;\n*task*show*) printf "state open\\n";;\n*) exit 0;;\nesac\n', { mode: 0o755 });
   return { root, home, cwd, xdg, plugin, hroot, fleet, sampleFile };
@@ -109,7 +117,7 @@ test('clear, slim on: three pointer lines, no user prompt needed; parked block u
   assert.ok(!ctx.includes('[fleet pm resume'), 'slim prefix must not carry the resume block inline');
   assert.deepStrictEqual(lastLines(ctx, 3), [
     `交接檔：${handoffPath(sb)}`,
-    '未結 50 張、在途 2 張',
+    '未結 50 張',
     POINTER_TAIL,
   ]);
   const parkedPath = path.join(sb.xdg, 'autopilot', 'slim-prefix', 'sess-clear-pointer.txt');
@@ -125,42 +133,76 @@ test('startup, slim on: three pointer lines with correct counts', () => {
   assert.ok(!ctx.includes('[fleet pm resume]'));
   assert.deepStrictEqual(lastLines(ctx, 3), [
     `交接檔：${handoffPath(sb)}`,
-    '未結 50 張、在途 2 張',
+    '未結 50 張',
     POINTER_TAIL,
   ]);
 });
 
-test('clear, slim on, no handoff file: line 1 says 沒讀到, counts still parsed', () => {
+test('clear, slim on, no handoff file: line 1 says 沒讀到, count still parsed', () => {
   const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true, seedHandoff: false });
   const ctx = runSessionStart(sb, 'clear', 'sess-no-handoff', { slim: true });
   assert.deepStrictEqual(lastLines(ctx, 3), [
     '交接檔：沒讀到',
-    '未結 50 張、在途 2 張',
+    '未結 50 張',
     POINTER_TAIL,
   ]);
 });
 
-test('clear, slim on, fleet fails: counts are 沒讀到 (never 0), third line still present', () => {
+test('clear, slim on, fleet fails: count is 沒讀到 (never 0), third line still present', () => {
   const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true });
   setFleet(sb, 'exit1');
   const ctx = runSessionStart(sb, 'clear', 'sess-fleet-down', { slim: true });
   assert.deepStrictEqual(lastLines(ctx, 3), [
     `交接檔：${handoffPath(sb)}`,
-    '未結 沒讀到、在途 沒讀到',
+    '未結 沒讀到',
     POINTER_TAIL,
   ]);
-  assert.ok(!ctx.includes('未結 0 張') && !ctx.includes('在途 0 張'), 'unreadable counts must never be written as 0');
+  assert.ok(!ctx.includes('未結 0 張'), 'an unreadable count must never be written as 0');
 });
 
-test('clear, slim on, fleet times out: counts are 沒讀到, third line still present', () => {
+test('clear, slim on, fleet times out: count is 沒讀到, third line still present', () => {
   const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true });
   setFleet(sb, 'slow');
   const ctx = runSessionStart(sb, 'clear', 'sess-fleet-slow', { slim: true });
   assert.deepStrictEqual(lastLines(ctx, 3), [
     `交接檔：${handoffPath(sb)}`,
-    '未結 沒讀到、在途 沒讀到',
+    '未結 沒讀到',
     POINTER_TAIL,
   ]);
+});
+
+// Negative control for the reported bug: the 在途 line truncated mid-record. Under the old parser this
+// line printed a second count read off that fragment ("在途 0 張" when the fragment held no running
+// status, 沒讀到 otherwise). The pointer block must carry no in-flight number at all.
+test('clear, slim on, truncated 在途 line: only the 未結 count, no 在途 number anywhere', () => {
+  const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true, sample: SAMPLE_TRUNCATED_INFLIGHT });
+  const ctx = runSessionStart(sb, 'clear', 'sess-trunc-inflight', { slim: true });
+  assert.deepStrictEqual(lastLines(ctx, 3), [
+    `交接檔：${handoffPath(sb)}`,
+    '未結 7 張',
+    POINTER_TAIL,
+  ]);
+  const pointerBlock = lastLines(ctx, 3).join('\n');
+  assert.ok(!/在途\s*\d/.test(pointerBlock), `no in-flight count may be printed, got: ${pointerBlock}`);
+  assert.ok(!pointerBlock.includes('在途 0'), `must not print 在途 0, got: ${pointerBlock}`);
+  assert.ok(pointerBlock.includes('未結 7 張'), 'the 未結 count must still be right');
+});
+
+// Same bug through the other shape: a well-formed but empty/statusless array parses to a confident 0.
+test('clear, slim on, 在途 array with no running record: no in-flight number printed', () => {
+  const sample = [
+    'HANDOFF /sb/.local/state/autopilot/handoff/worker--claude/000001-20261222T000000Z-stop.md  mtime 2026-12-22T00:00:00Z sha16 abcdef0123456789',
+    '在手 worker--claude 未結 3 在途 [{"task_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","status":"done"}]',
+  ].join('\n') + '\n';
+  const sb = build(fs.mkdtempSync(path.join(os.tmpdir(), 'clearptr-')), { slim: true, sample });
+  const ctx = runSessionStart(sb, 'clear', 'sess-no-running', { slim: true });
+  assert.deepStrictEqual(lastLines(ctx, 3), [
+    `交接檔：${handoffPath(sb)}`,
+    '未結 3 張',
+    POINTER_TAIL,
+  ]);
+  const pointerBlock = lastLines(ctx, 3).join('\n');
+  assert.ok(!pointerBlock.includes('在途 0'), `must not print 在途 0, got: ${pointerBlock}`);
 });
 
 // Pre-change goldens (captured on develop before this change; <REPO>/<SB>/<PR> stand for the

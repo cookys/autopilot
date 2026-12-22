@@ -25,7 +25,7 @@ export TMPDIR="$TEST_TMP/tmp"; mkdir -p "$TMPDIR"
 # Operator's REAL claude config (fake): credentials plus things the child must never see.
 REAL_CLAUDE="$TEST_TMP/real-claude"
 mkdir -p "$REAL_CLAUDE/projects/p1"
-printf '{"claudeAiOauth":{"accessToken":"stub"}}\n' > "$REAL_CLAUDE/.credentials.json"
+printf '{"claudeAiOauth":{"accessToken":"stub","expiresAt":%s}}\n' "$(( $(date +%s) * 1000 + 3 * 86400000 ))" > "$REAL_CLAUDE/.credentials.json"
 printf '{"hooks":{}}\n' > "$REAL_CLAUDE/settings.json"
 export CLAUDE_CONFIG_DIR="$REAL_CLAUDE"
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"   # canonical config <HOME>/.autopilot/config.json; absent = no owner confirmation
@@ -166,7 +166,7 @@ assert_eq "0" "$(find "$TMPDIR" -maxdepth 1 -name 'claude-config-*' | wc -l)" "(
 # (seed-claude-config-exec.test.sh case l2); the runner-level proof here is the credential_source
 # field itself plus the env-tier precedence below.
 HELPROOT="$TEST_TMP/hetero-pools-root"; mkdir -p "$HELPROOT/cn-pool"
-printf '{"claudeAiOauth":{"accessToken":"FAKE-helper-pool"}}\n' > "$HELPROOT/cn-pool/.credentials.json"
+printf '{"claudeAiOauth":{"accessToken":"FAKE-helper-pool","expiresAt":%s}}\n' "$(( $(date +%s) * 1000 + 3 * 86400000 ))" > "$HELPROOT/cn-pool/.credentials.json"
 printf '{"claude_pools_dir":"%s"}\n' "$HELPROOT" > "$TEST_TMP/hetero-config.json"
 unset AUTOPILOT_ACCOUNT AUTOPILOT_CONFIG_FILE
 unset AUTOPILOT_CLAUDE_POOLS_DIR   # the caller seat may export an override; the fixture config below must decide the pools root

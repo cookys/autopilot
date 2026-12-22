@@ -262,7 +262,8 @@
 #                                              #   --settings file whose Stop hook is hooks/per-turn-gate.js. The gate
 #                                              #   file and the settings file are removed when the worker ends
 #                                              #   (success, failure, timeout) and by the exit/abort traps. Off unless given.
-#       [--role-kit <dir>]                     # claude-native only (any other runner is refused): the child
+#       [--role-kit <dir>]                     # claude-native / cc-shim (including local; any other runner is
+#                                              #   refused): the child
 #                                              #   gets <dir>/role.md as --system-prompt, <dir>/plugin as
 #                                              #   --plugin-dir (when present) and the one-line <dir>/tools
 #                                              #   allowlist as --tools. Validated before anything is created
@@ -961,7 +962,7 @@ KILLED_LAST_PROGRESS_S=""
 GATE_RULES_FILE=""     # --gate-rules: per-turn gate rule list for ONE claude-native/cc-shim hand (BL-0306 P2)
 GATE_SETTINGS_FILE=""
 GATE_ARMED_SESSION=""
-ROLE_KIT_DIR=""        # --role-kit: per-role kit dir for ONE claude-native hand (lib/role-kit.sh)
+ROLE_KIT_DIR=""        # --role-kit: per-role kit dir for ONE claude-native or cc-shim/local hand (lib/role-kit.sh)
 PIN_REASON=""
 PIN_REASON_SUPPLIED=0
 MODEL_SUPPLIED=0
@@ -3247,7 +3248,6 @@ NODE
   [ -z "${EFFORT_SENT:-}" ] || effort_fields=", \"effort\": \"$(_flat_json_escape "$EFFORT_SENT")\""
   local role_kit_fields=""
   [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && role_kit_fields=", \"role_kit\": $ROLE_KIT_JSON"
-  [ -z "${ROLE_KIT_SKIPPED_JSON:-}" ] || role_kit_fields="$role_kit_fields, \"role_kit\": null, \"role_kit_skipped\": $ROLE_KIT_SKIPPED_JSON"
   local sandbox_fields=""
   [ "${SANDBOX:-off}" = "bwrap" ] && sandbox_fields=", \"sandbox\": $(sandbox_json), \"sandbox_blocked_writes\": ${SANDBOX_BLOCKED:-0}, \"sandbox_blocked_samples\": ${SANDBOX_BLOCKED_SAMPLES:-[]}"
   [ "${LOCAL_RUNNER:-0}" -eq 1 ] && sandbox_fields="$sandbox_fields, \"resolved_runner\": \"cc-shim\", \"endpoint\": \"$(_flat_json_escape "$ENDPOINT")\""
@@ -5790,7 +5790,6 @@ write_manifest() {
   [ "$PINNED" = false ] || [ "$PIN_REASON_SUPPLIED" -eq 0 ] || pin_json="\"$(_flat_json_escape "$PIN_REASON")\""
   local role_kit_manifest_fields=", \"pinned\": $pinned_json, \"pin_reason\": $pin_json"
   [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && role_kit_manifest_fields="$role_kit_manifest_fields, \"role_kit\": $ROLE_KIT_JSON"
-  [ -z "${ROLE_KIT_SKIPPED_JSON:-}" ] || role_kit_manifest_fields="$role_kit_manifest_fields, \"role_kit\": null, \"role_kit_skipped\": $ROLE_KIT_SKIPPED_JSON"
   [ "${SANDBOX:-off}" = "bwrap" ] && role_kit_manifest_fields="$role_kit_manifest_fields, \"sandbox\": $(sandbox_json)"
   [ "${LOCAL_RUNNER:-0}" -eq 1 ] && role_kit_manifest_fields="$role_kit_manifest_fields, \"resolved_runner\": \"cc-shim\""
   [ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ -n "${GATEWAY_TOKEN_SOURCE:-}" ] && role_kit_manifest_fields="$role_kit_manifest_fields, \"gateway_token\": \"$(_flat_json_escape "$GATEWAY_TOKEN_SOURCE")\""
@@ -6606,8 +6605,9 @@ set_runner_flags() {
   fi
   if [ -n "${ROLE_KIT_DIR:-}" ]; then
     # Refused, never ignored: a kit the runner cannot carry would make the manifest claim a role it did not get.
-    role_kit_refuse_unless_claude_native "$([ "$IS_CNATIVE" -eq 1 ] && echo claude-native || echo "$RUNNER")"
-    if role_kit_role_allowed "${PACE_ROLE:-${AUTOPILOT_DISPATCH_ROLE:-implementer}}"; then role_kit_load "$ROLE_KIT_DIR"; else role_kit_skip "${PACE_ROLE:-${AUTOPILOT_DISPATCH_ROLE:-implementer}}"; fi
+    role_kit_refuse_unless_claude_or_ccshim "$([ "$IS_CNATIVE" -eq 1 ] && echo claude-native || echo "$RUNNER")"
+    role_kit_refuse_unsupported_role "${PACE_ROLE:-${AUTOPILOT_DISPATCH_ROLE:-implementer}}"
+    role_kit_load "$ROLE_KIT_DIR"
   fi
   # Only reached if resolution actually completed (no die_precondition fired above,
   # including the cursor auto-guard refusals inside the `auto` arm). See RUNNER_RESOLVED
@@ -14223,8 +14223,8 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         # ccshim-env-load-end
         exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
         --strict-mcp-config --dangerously-skip-permissions --disallowedTools TaskCreate,TaskUpdate,TaskGet,TaskList \
-        ${5:+--effort "$5"} ${7:+--settings "$7"} ${14:+--autocompact "${14}"} --output-format json < "$3" >"$6"' \
-        _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && printf 1)" "${SCRATCH_HOME:-$HOME}" "$_ccshim_config" "$CCSHIM_TOKENLESS" "$CCSHIM_AUTOCOMPACT"
+        ${5:+--effort "$5"} ${7:+--settings "$7"} ${14:+--autocompact "${14}"} --output-format json "${@:15}" < "$3" >"$6"' \
+        _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && printf 1)" "${SCRATCH_HOME:-$HOME}" "$_ccshim_config" "$CCSHIM_TOKENLESS" "$CCSHIM_AUTOCOMPACT" ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"}
     # Read the disposable transcript before _reap_ccshim_env_dir deletes CCSHIM_CONFIG_TMP.
     # bwrap uses $SANDBOX_TMP/claude-config, already folded into _ccshim_config above.
     _prt_raw="$(node "$SELF_DIR/lib/per-request-tokens.js" --config-dir "$_ccshim_config" --session "${CHILD_SESSION_ID:-}" 2>/dev/null || true)"

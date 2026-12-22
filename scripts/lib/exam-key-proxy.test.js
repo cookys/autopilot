@@ -274,13 +274,18 @@ async function main() {
   const pFake = path.join(parentDir, 'fake');
   const pEnvFail = path.join(parentDir, 'env-fail');
   const wrapperCode = `
+    const fs = require('fs');
     const { spawn } = require('child_process');
     const [proxy, sock, fake, auth, envFail, envJson] = process.argv.slice(1);
     const c = spawn(process.execPath, [proxy, 'serve', '--socket', sock, '--fake-out', fake, '--auth-file', auth, '--env-fail', envFail], {
       stdio: 'ignore', env: JSON.parse(envJson),
     });
     c.unref();
-    setTimeout(() => process.exit(0), 150);
+    const waitForSocket = () => {
+      if (fs.existsSync(sock)) process.exit(0);
+      setTimeout(waitForSocket, 10);
+    };
+    waitForSocket();
   `;
   const wrapper = spawn(process.execPath, ['-e', wrapperCode, proxyJs, pSock, pFake, authFile, pEnvFail,
     JSON.stringify(isolatedEnv())], { stdio: 'ignore', env: isolatedEnv() });

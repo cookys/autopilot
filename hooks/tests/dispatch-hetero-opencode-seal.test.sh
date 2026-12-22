@@ -244,23 +244,46 @@ assert_eq "$UP_N" "1" "upstream saw only the accepted request"
 assert_contains "$(cat "$UP_LOG")" "$SENTINEL" "upstream received the real key"
 FAKE="$(sed -n 's/^FAKE=//p' "$REPORT")"
 assert_not_contains "$FAKE" "$SENTINEL" "stub saw only the fake key"
-if pgrep -f -- "exam-key-proxy.js serve --socket ${TEST_TMP}/" >/dev/null; then fail "proxy still running"; else assert_eq "0" "0" "proxy stopped"; fi
-if find "$TMPDIR" -name 'proxy.sock' 2>/dev/null | grep -q .; then fail "socket remains"; else assert_eq "0" "0" "socket removed"; fi
+if pgrep -f -- "exam-key-proxy.js serve --socket /tmp/dispatch-hetero-ocseal-sock-" >/dev/null; then fail "proxy still running"; else assert_eq "0" "0" "proxy stopped"; fi
+if find /tmp -maxdepth 1 -name 'dispatch-hetero-ocseal-sock-*' 2>/dev/null | grep -q .; then fail "socket dir remains"; else assert_eq "0" "0" "socket dir removed"; fi
 
-# Negative control 1: ro-bind / (without the private /tmp overlay) exposes the sentinel.
+# Long TMPDIR: the proxy socket lives in its short /tmp dir, so a TMPDIR over 90 chars still works.
+LONG_TMPDIR="$TEST_TMP/tmp/$(printf '%070s' '' | tr ' ' 'l')"
+mkdir -p "$LONG_TMPDIR"
+if [ "${#LONG_TMPDIR}" -gt 90 ]; then
+  assert_eq "0" "0" "long TMPDIR exceeds 90 chars"
+else
+  fail "long TMPDIR is not over 90 chars: ${#LONG_TMPDIR}"
+fi
+SAVED_TMPDIR="$TMPDIR"
+export TMPDIR="$LONG_TMPDIR"
+: > "$UP_LOG"
+run_rail "$SCRIPT" feat/oc-longtmp
+export TMPDIR="$SAVED_TMPDIR"
+assert_eq "$RC" "0" "sealed opencode with long TMPDIR exits 0 (stderr $(tail -c 300 "$TEST_TMP/stderr"))"
+assert_contains "$OUT" 'sealed-read-netless-keyproxy-v1' "long TMPDIR result names the sealed sandbox"
+WT_LINE="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 's/.*: "//;s/"$//')"
+REPORT="$WT_LINE/seal-report.txt"
+assert_contains "$(cat "$REPORT")" 'EXECUTED=1' "long TMPDIR stub actually executed"
+assert_contains "$(cat "$REPORT")" 'LEAK=0' "long TMPDIR stub cannot read the sentinel"
+
+# Negative control 1: keep the sealed empty root and bind a sentinel-bearing fake home into the sandbox.
+MUT1_HOME="$TEST_TMP/mut-home"
+mkdir -p "$MUT1_HOME"
+printf '%s\n' "$SENTINEL" > "$MUT1_HOME/leak.txt"
 MUT1="$(mktemp "$REPO_ROOT/scripts/dispatch-hetero.seal-mut1-XXXXXX.sh")"
 cp "$SCRIPT" "$MUT1"
 chmod +x "$MUT1"
-sed -i 's|--ro-bind /usr /usr|--ro-bind / /|' "$MUT1"
-sed -i 's|--proc /proc --dev /dev --tmpfs /tmp|--proc /proc --dev /dev|' "$MUT1"
+sed -i "s|--bind \"\$SANDBOX_TMP/home\" /sandbox/home|--bind \"\$SANDBOX_TMP/home\" /sandbox/home --bind \"$MUT1_HOME\" /sandbox/home|" "$MUT1"
+if ! grep -q -- "--bind \"$MUT1_HOME\" /sandbox/home" "$MUT1"; then fail "negative control 1 mutation did not apply"; fi
 : > "$UP_LOG"
 run_rail "$MUT1" feat/oc-mut1
 WT_LINE="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 's/.*: "//;s/"$//')"
 MUT_REPORT="$WT_LINE/seal-report.txt"
 if grep -q 'EXECUTED=1' "$MUT_REPORT" 2>/dev/null && grep -q 'LEAK=1' "$MUT_REPORT" 2>/dev/null; then
-  assert_eq "0" "0" "negative control ro-bind / is red (sentinel readable)"
+  assert_eq "0" "0" "negative control 1 fake home is red (sentinel readable)"
 else
-  fail "negative control ro-bind / did not go red (report: $(cat "$MUT_REPORT" 2>/dev/null | head -c 200))"
+  fail "negative control 1 fake home did not go red (report: $(cat "$MUT_REPORT" 2>/dev/null | head -c 200))"
 fi
 rm -f -- "$MUT1"; MUT1=""
 

@@ -313,9 +313,12 @@ function bridge(socketPath, port) {
         pres.pipe(res);
       });
       preq.on('error', () => {
-        if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' });
-        if (!res.writableEnded) res.end();
-        else res.destroy();
+        if (res.headersSent) {
+          if (!res.writableEnded) res.destroy();
+        } else {
+          res.writeHead(502, { 'content-type': 'text/plain' });
+          if (!res.writableEnded) res.end();
+        }
       });
       req.on('aborted', () => preq.destroy());
       req.pipe(preq);

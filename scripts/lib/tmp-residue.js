@@ -12,12 +12,17 @@
 //       drops only the named kinds; --exclude-path drops exact paths. --fail-on-entries
 //       exits 1 when anything remains. Exit 2 on usage error.
 //   node tmp-residue.js prune [--days N] [--tmpdir DIR] [--registry FILE] [--stamp FILE
-//                       --throttle-hours H] [--now-ms MS] [--json]
+//                       --throttle-hours H] [--require-dead-owner] [--now-ms MS] [--json]
 //       Age-based deletion of kind scratch|evidence entries only: current-user direct children,
 //       no symlinks, mtime older than the entry's retention (default AUTOPILOT_TMP_LOG_RETENTION_DAYS;
 //       0 disables). Keeps a dir holding .autopilot-live.lock or a live .autopilot-owner
-//       {pid,start_time}. With --stamp/--throttle-hours, runs at most once per H hours. Prints a
-//       JSON receipt {tmpdir, deleted, kept, errors, skipped?}.
+//       {pid,start_time}. With --require-dead-owner (the automatic reaper's mode,
+//       2026-12-22 incident rules) a dir is deletable only when its .autopilot-owner names a
+//       readable pid AND start time and the process is PROVABLY gone (pid absent, or the pid was
+//       reused with a different start time): no owner file, corrupt owner, missing start time or
+//       an unreadable /proc state all keep — days alone never delete. With the flag, plain files
+//       (no owner file is possible) are kept too. Without it the manual behaviour is unchanged.
+//       Prints a JSON receipt {tmpdir, deleted, kept, errors, skipped?}.
 // Node built-ins only.
 
 const fs = require('fs');
@@ -103,11 +108,15 @@ function newSince(doc, opts) {
   return { tmpdir: root, stamp: opts.stamp, count: entries.length, entries };
 }
 
+// The /proc root is injectable (AUTOPILOT_RESIDUE_PROC_ROOT, the same seam repo-residue-sweep.js
+// uses) so tests can simulate an unreadable or odd /proc without a real reboot.
+function procRootDir() { return process.env.AUTOPILOT_RESIDUE_PROC_ROOT || '/proc'; }
+
 // Start time (clock ticks since boot) of a pid: field 22 of /proc/<pid>/stat, counted after the
 // last ')' because the comm field may itself contain spaces and parentheses. null if unknowable.
 function procStartTime(pid) {
   try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const stat = fs.readFileSync(`${procRootDir()}/${pid}/stat`, 'utf8');
     const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
     const v = Number(rest[19]); // field 22 overall; rest[0] is field 3
     return Number.isFinite(v) ? v : null;
@@ -123,6 +132,42 @@ function ownerAlive(dir) {
   if (start === null) return false; // pid gone
   if (o.start_time === null || o.start_time === undefined) return true; // writer could not record it: pid liveness only
   return start === o.start_time;
+}
+
+// The automatic-reap owner gate (2026-12-22 incident rules): {dead, why}. `dead` is true only
+// when the owner is PROVABLY gone — /proc/<pid>/stat answers ENOENT, or the pid exists with a
+// DIFFERENT start time (reused). Everything else fails closed: no/corrupt owner file
+// (no_owner_file, owner_unreadable), a missing start time (owner_start_time_missing), an
+// unreadable /proc state — after a reboot tick counts cannot be compared (owner_state_unknown).
+function ownerDeadConfirmed(dir) {
+  let o;
+  try { o = JSON.parse(fs.readFileSync(path.join(dir, '.autopilot-owner'), 'utf8')); } catch { return { dead: false, why: 'no_owner_file' }; }
+  if (!o || !Number.isInteger(o.pid) || o.pid <= 0) return { dead: false, why: 'owner_unreadable' };
+  if (typeof o.start_time !== 'number' || !Number.isFinite(o.start_time)) return { dead: false, why: 'owner_start_time_missing' };
+  // Fail closed on an unusable process root BEFORE trusting any ENOENT under it: a missing,
+  // non-directory, unreadable, or own-pid-uncheckable root proves nothing about the owner pid —
+  // ENOENT there is the root's absence, not the pid's death.
+  const root = procRootDir();
+  let rootStat;
+  try { rootStat = fs.statSync(root); } catch { return { dead: false, why: 'owner_state_unknown' }; }
+  if (!rootStat.isDirectory()) return { dead: false, why: 'owner_state_unknown' };
+  try { fs.readdirSync(root); } catch { return { dead: false, why: 'owner_state_unknown' }; }
+  let selfOk = false;
+  try { fs.statSync(`${root}/${process.pid}/stat`); selfOk = true; } catch (e) { if (e && e.code === 'ENOENT') selfOk = false; else return { dead: false, why: 'owner_state_unknown' }; }
+  if (!selfOk) return { dead: false, why: 'owner_state_unknown' }; // cannot even confirm our own pid: state unknown
+  let text;
+  try { text = fs.readFileSync(`${root}/${o.pid}/stat`, 'utf8'); } catch (e) {
+    if (e && e.code === 'ENOENT') return { dead: true, why: 'owner_gone' };
+    return { dead: false, why: 'owner_state_unknown' };
+  }
+  const close = text.lastIndexOf(')');
+  if (close < 0) return { dead: false, why: 'owner_state_unknown' }; // no comm terminator: field offsets unknowable
+  const rest = text.slice(close + 2).split(' ');
+  const startRaw = rest[19]; // field 22 overall; rest[0] is field 3
+  if (typeof startRaw !== 'string' || !/^\d+$/.test(startRaw)) return { dead: false, why: 'owner_state_unknown' }; // empty / non-numeric start time: unknowable
+  const start = Number(startRaw);
+  if (!Number.isFinite(start)) return { dead: false, why: 'owner_state_unknown' };
+  return start === o.start_time ? { dead: false, why: 'owner_alive' } : { dead: true, why: 'owner_pid_reused' };
 }
 
 function exists(p) { try { fs.lstatSync(p); return true; } catch { return false; } }
@@ -157,8 +202,13 @@ function pruneTmp(doc, opts) {
     if (st.isDirectory()) {
       if (exists(path.join(full, '.autopilot-live.lock'))) { keep('live_lock'); continue; }
       if (exists(path.join(full, '.autopilot-worktree'))) { keep('worktree_marker'); continue; }
-      if (ownerAlive(full)) { keep('owner_alive'); continue; }
-    }
+      if (opts.requireDeadOwner) {
+        // The automatic reaper's gate: days alone never delete — the owner must be provably
+        // gone. No owner file, corrupt owner, missing start time, unreadable state: all keep.
+        const dead = ownerDeadConfirmed(full);
+        if (!dead.dead) { keep(dead.why); continue; }
+      } else if (ownerAlive(full)) { keep('owner_alive'); continue; }
+    } else if (opts.requireDeadOwner) { keep('no_owner_file'); continue; } // a file cannot carry an owner: keep
     try {
       const again = fs.lstatSync(full); // re-check right before deleting: not swapped for a symlink
       if (again.isSymbolicLink()) { keep('symlink'); continue; }
@@ -195,6 +245,7 @@ function parseArgs(argv) {
     else if (a === '--exclude-kind') opts.excludeKinds.push(...val().split(',').filter(Boolean));
     else if (a === '--exclude-source') opts.excludeSources.push(...val().split(',').filter(Boolean));
     else if (a === '--days') { const n = Number(val()); if (!Number.isFinite(n) || n < 0) throw usage('--days must be a non-negative number'); opts.days = n; }
+    else if (a === '--require-dead-owner') opts.requireDeadOwner = true;
     else if (a === '--throttle-hours') { const n = Number(val()); if (!(n > 0)) throw usage('--throttle-hours must be positive'); opts.throttleHours = n; }
     else if (a === '--now-ms') opts.nowMs = Number(val());
     else if (a === '--exclude-path') opts.excludePaths.push(val());
@@ -245,6 +296,6 @@ function main(argv) {
   }
 }
 
-module.exports = { loadRegistry, classify, matchEntry, pruneTmp, ownerAlive, procStartTime, claimStamp, patterns, newSince, compileGlob, KINDS, AGE_DELETABLE, REGISTRY_PATH };
+module.exports = { loadRegistry, classify, matchEntry, pruneTmp, ownerAlive, ownerDeadConfirmed, procStartTime, claimStamp, patterns, newSince, compileGlob, KINDS, AGE_DELETABLE, REGISTRY_PATH };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

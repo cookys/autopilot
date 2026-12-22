@@ -16,6 +16,11 @@
 //     caller stop later removes. `logWorktreeRemovalDurable` is that append+fsync, and returns
 //     false on any failure so the caller can refuse to delete. Lines WITHOUT phase keep the exact
 //     legacy key set (every caller that only skips or logs a legacy decision is unchanged).
+//   - Proof-row provenance (Fleet-Task 01MAEJZPS12MXH8TMRRM0ZJSE2, PM 01MAEKBCP6): decision and
+//     result rows additionally carry `mainline`/`mainline_sha` (the matched remote mainline and
+//     its sha at judgement time), `basis` (the verdict reason), `runner` ({seat, pid,
+//     parent_command} — who ran the removal) and `program` ({script, repo_commit} — which code
+//     did it). Missing values are null, never omitted; legacy rows are unchanged.
 //   - Live-process discovery reads ONLY /proc/<pid>/cwd via readlinkSync (never environ or cmdline).
 //
 // CLI:
@@ -46,6 +51,11 @@ const VALID_DECISIONS = new Set(['remove', 'skip', 'error', 'would_remove']);
 // "field omitted". Legacy rows (no phase) keep their exact legacy key set.
 function buildProofRow(entry, lock, outcome, decision, phase) {
   const str = (v) => (typeof v === 'string' && v ? v : null);
+  // Provenance sub-objects: every field present, null when the caller could not know it.
+  const sub = (v, keys) => {
+    const o = v && typeof v === 'object' ? v : {};
+    return keys.reduce((acc, k) => { acc[k] = typeof o[k] === 'number' && Number.isFinite(o[k]) ? o[k] : str(o[k]); return acc; }, {});
+  };
   return {
     ts: typeof entry.ts === 'string' && entry.ts ? entry.ts : new Date().toISOString(),
     host: typeof entry.host === 'string' && entry.host ? entry.host : os.hostname(),
@@ -59,6 +69,11 @@ function buildProofRow(entry, lock, outcome, decision, phase) {
     merge_source: str(entry.merge_source),
     merge_sha: str(entry.merge_sha),
     develop_sha: str(entry.develop_sha),
+    mainline: str(entry.mainline),
+    mainline_sha: str(entry.mainline_sha),
+    basis: str(entry.basis),
+    runner: sub(entry.runner, ['seat', 'pid', 'parent_command']),
+    program: sub(entry.program, ['script', 'repo_commit']),
     lock,
     pids: normalizePids(entry.pids),
     decision,

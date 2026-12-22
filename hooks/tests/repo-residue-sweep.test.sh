@@ -196,6 +196,80 @@ printf 'gitdir: ../../missing\n' > "$TEST_TMP/elsewhere/deep/root/rel/.git"
 OUT="$(node "$SCRIPT" scan --repo "$SBX" --orphan-root "$TEST_TMP/lnk")"
 assert_eq "$(field "$OUT" orphan_worktree_dirs.count)" "1" "symlinked orphan-root: missing relative target still listed"
 
+# --- autoreapc1222: ignored-file exemption is whole top-level dirs only (item 1) ---
+# RED BEFORE GREEN: reverting the slash+single-segment guard in autoCleanStatus (back to the
+# old top-segment check) makes the build/README and ignored-file-named-build cases below delete.
+# The auto run needs an explicit opt-in and a hermetic empty seat table, like repo-residue-auto.
+export AUTOPILOT_RESIDUE_AUTO_REAP=1
+mkdir -p "$TEST_TMP/ac-bin"; printf '#!/bin/sh\necho '\''{"members":[]}'\''\n' > "$TEST_TMP/ac-bin/fleet"; chmod +x "$TEST_TMP/ac-bin/fleet"
+export AUTOPILOT_FLEET_BIN="$TEST_TMP/ac-bin/fleet"
+AC="$TEST_TMP/ac-repo"; mkdir -p "$AC"
+git -C "$AC" init -q -b develop; git -C "$AC" config user.email t@t; git -C "$AC" config user.name t
+git -C "$AC" config receive.denyCurrentBranch updateInstead
+printf 'x\n' > "$AC/a.txt"; git -C "$AC" add a.txt; git -C "$AC" commit -q -m base
+ACBASE_OLD="$(git -C "$AC" rev-parse HEAD)"
+mkdir -p "$AC/build"; printf 'r\n' > "$AC/build/README"; git -C "$AC" add build/README; git -C "$AC" commit -q -m 'track build/README'
+git -C "$AC" remote add origin "$AC"
+git -C "$AC" config autopilot.identityRemote origin
+git -C "$AC" config autopilot.identityRemoteUrl "$AC"
+git -C "$AC" push -q -u origin develop 2>/dev/null
+ACBASE="$(git -C "$AC" rev-parse HEAD)"
+git -C "$AC" worktree add -q "$TEST_TMP/ac-buildreadme" -b ac-buildreadme "$ACBASE" 2>/dev/null
+git -C "$AC" worktree add -q "$TEST_TMP/ac-plainfile" -b ac-plainfile "$ACBASE_OLD" 2>/dev/null
+git -C "$AC" worktree add -q "$TEST_TMP/ac-node" -b ac-node "$ACBASE" 2>/dev/null
+git -C "$AC" worktree add -q "$TEST_TMP/ac-control" -b ac-control "$ACBASE" 2>/dev/null
+# Marker fixtures: the unmarked path is gated by recent-activity (lib.sh sets it 0), so the
+# ignored-dir exemption only gets judged through the marked path below.
+NOW_AC="$(date +%s)"
+ac_marker() { # <dir> <branch> <run> — expired lease, marker + lock + dead residue record
+  { printf 'created_at=%s\nbranch=%s\nbase_sha=%s\nrun_id=%s\nroot_run_id=%s\nloop_id=%s\nretention_reason=failure\nretention_expires_at=%s\nschema=2\n' \
+    "$((NOW_AC - 3600))" "$2" "$ACBASE" "$3" "$3" "$3" "$((NOW_AC - 100))"; } > "$1/.autopilot-worktree"
+  : > "$1/.autopilot-worktree.lock"
+  mkdir -p "$AC/.git/autopilot/residue"
+  printf '{"run_id":"%s","branch":"%s","worktree":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' "$3" "$2" "$1" > "$AC/.git/autopilot/residue/$3.json"
+}
+ac_marker "$TEST_TMP/ac-buildreadme" ac-buildreadme ac-run-br
+ac_marker "$TEST_TMP/ac-plainfile" ac-plainfile ac-run-pf
+ac_marker "$TEST_TMP/ac-node" ac-node ac-run-nd
+ac_marker "$TEST_TMP/ac-control" ac-control ac-run-ct
+mkdir -p "$TEST_TMP/ac-node/node_modules"
+printf 'j\n' > "$TEST_TMP/ac-node/node_modules/pkg.json"
+printf 'b\n' > "$TEST_TMP/ac-plainfile/build"
+# Only the WHOLE ignored top-level dir (node_modules/) may be exempt; a tracked build/ with an
+# ignored file inside it and an ignored plain file named `build` are dirt.
+printf 'build/*\n' > "$AC/.git/info/exclude"
+printf 'build\n' >> "$AC/.git/info/exclude"
+printf 'node_modules/\n' >> "$AC/.git/info/exclude"
+printf 'i\n' > "$TEST_TMP/ac-buildreadme/build/ignored.log"
+git -C "$AC" worktree add -q "$TEST_TMP/ac-node2" -b ac-node2 "$ACBASE" 2>/dev/null
+# --- autoreapc1222: locked registration is kept, relative gitdir resolved from the admin dir (item 4) ---
+# RED BEFORE GREEN: dropping the `locked` check in removeWorktreeRegistration deletes the
+# registration below; resolving a relative gitdir against the cwd instead of the admin dir
+# misses this fixture's registration entirely.
+git -C "$AC" worktree add -q "$TEST_TMP/ac-gone" -b ac-gone "$ACBASE" 2>/dev/null
+rm -rf "$TEST_TMP/ac-gone"
+git -C "$AC" worktree lock "$TEST_TMP/ac-gone"
+ADMIN="$(git -C "$AC" rev-parse --path-format=absolute --git-common-dir)/worktrees/ac-gone"
+# git's admin gitdir file holds the raw worktree .git path (no `gitdir: ` prefix); a relative
+# value is resolved against the admin dir, not the process cwd.
+printf '%s/.git\n' "$(realpath -m --relative-to="$ADMIN" "$TEST_TMP/ac-gone")" > "$ADMIN/gitdir"
+# an UNLOCKED missing-dir registration with a relative gitdir must be removed
+git -C "$AC" worktree add -q "$TEST_TMP/ac-gone-unlocked" -b ac-gone-unlocked "$ACBASE" 2>/dev/null
+rm -rf "$TEST_TMP/ac-gone-unlocked"
+ADMIN2="$(git -C "$AC" rev-parse --path-format=absolute --git-common-dir)/worktrees/ac-gone-unlocked"
+printf '%s/.git\n' "$(realpath -m --relative-to="$ADMIN2" "$TEST_TMP/ac-gone-unlocked")" > "$ADMIN2/gitdir"
+AC_OUT="$(node "$SCRIPT" reap --repo "$AC" --auto --yes --json 2>/dev/null || true)"
+[ -d "$TEST_TMP/ac-buildreadme" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item1: tracked build/ with ignored file inside must be kept"
+assert_eq "$(printf '%s' "$AC_OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const k=(j.kept||[]).find(x=>x.kind==="worktree"&&x.path&&x.path.endsWith("/ac-buildreadme"));process.stdout.write(k?String(k.why):"<missing>")})')" "unmerged_content" "item1: tracked build/ with ignored file is kept as dirty, not for ancestry"
+[ -d "$TEST_TMP/ac-plainfile" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item1: ignored plain file named build must be kept"
+[ ! -d "$TEST_TMP/ac-node" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item1: whole ignored node_modules/ dir may be removed"
+[ ! -d "$TEST_TMP/ac-control" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item1: clean control worktree removed (case is not vacuous)"
+[ -f "$ADMIN/locked" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item4: locked registration must stay locked"
+assert_eq "$(git -C "$AC" worktree list --porcelain | grep -c 'worktree .*ac-gone$' || true)" "1" "item4: locked missing-dir registration stays listed"
+assert_eq "$(printf '%s' "$AC_OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const k=(j.kept||[]).find(x=>x.kind==="worktree"&&x.path&&x.path.endsWith("/ac-gone"));process.stdout.write(k?String(k.why):"<missing>")})')" "git worktree prune did not drop the entry (locked?)" "item4: locked registration stays because it is locked"
+assert_eq "$(git -C "$AC" worktree list --porcelain | grep -c 'worktree .*ac-gone-unlocked$' || true)" "0" "item4: unlocked missing-dir registration with relative gitdir is removed"
+[ ! -d "$ADMIN2" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item4: unlocked missing-dir admin dir is removed"
+
 exec 9>&-
 finalize_test
 

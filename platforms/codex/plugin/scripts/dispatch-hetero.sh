@@ -7585,6 +7585,80 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   # means "never ours" (the lane_busy refusal above exits before reaching here).
   _ticket_lock_owner_pid="$$"
 fi
+# digest_self_held_check <lock-list-json> <ticket> <this-run-id> <runs-dir>
+# Splits a same-member-held digest:<ticket> (the pre-acquire `lock list` row with
+# mine:true) into the two cases the acquire answer cannot tell apart:
+#   rc 0 — proceed: no self-held row, no live foreign run, or the runs dir is
+#          unreadable (degrade; never invent a refusal from a missing read).
+#   rc 1 — refuse: a *.manifest.json in the runs dir names this ticket, a
+#          different run_id, is non-terminal (ended_at and final_status both
+#          empty) and its pid is alive (kill -0, EPERM = alive — the same
+#          liveness judgment dispatch-refill.sh's live_running_run uses).
+#          DIGEST_SELF_BUSY_RUN / _PID / _HOLDER are set for the refusal.
+# The lock list itself is parsed with the same tolerant scan the refusal
+# branch below uses (JSONL rows or one array), then the runs-dir scan is
+# skipped when there is no self-held row, so foreign holders and a missing
+# fleet answer keep their existing behaviour.
+DIGEST_SELF_BUSY_RUN="" DIGEST_SELF_BUSY_PID="" DIGEST_SELF_BUSY_HOLDER=""
+digest_self_held_check() {
+  _dsh_list="$1"; _dsh_ticket="$2"; _dsh_self="$3"; _dsh_dir="$4"
+  _dsh_out="$(node -e '
+    const fs = require("fs"), path = require("path");
+    const [s, want, self, dir] = process.argv.slice(1);
+    const alive = (pid) => {
+      if (!Number.isInteger(pid) || pid <= 0) return false;
+      try { process.kill(pid, 0); return true; }
+      catch (err) { return !!(err && err.code === "EPERM"); }
+    };
+    const pidOf = (v) => {
+      if (typeof v === "number" && Number.isInteger(v) && v > 0) return v;
+      if (typeof v === "string" && /^[0-9]+$/.test(v) && Number(v) > 0) return Number(v);
+      return 0;
+    };
+    const name = "digest:" + want;
+    let rows = [];
+    if (s && s.trim()) {
+      try { rows = JSON.parse(s); if (!Array.isArray(rows)) rows = [rows]; }
+      catch {
+        for (const line of s.split(/\n/)) {
+          if (!line.trim()) continue;
+          try { rows.push(JSON.parse(line)); } catch {}
+        }
+      }
+    }
+    const selfHeld = rows.find((o) => o && o.name === name && o.mine === true && (!o.state || o.state === "ACTIVE"));
+    if (!selfHeld) process.exit(0);
+    const one = (x) => String(x == null ? "?" : x).replace(/["\\]/g, "").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
+    if (!dir) process.exit(0);
+    let names;
+    try { names = fs.readdirSync(dir); } catch { process.exit(0); } // unreadable/missing runs dir: degrade
+    for (const n of names) {
+      if (!n.endsWith(".manifest.json")) continue;
+      let m;
+      try { m = JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")); } catch { continue; }
+      if (!m || typeof m !== "object" || Array.isArray(m)) continue;
+      if (String(m.fleet_task || "") !== want) continue;
+      if (m.ended_at !== null && m.ended_at !== undefined && String(m.ended_at) !== "") continue;
+      if (m.final_status !== null && m.final_status !== undefined && String(m.final_status) !== "") continue;
+      const pid = pidOf(m.pid);
+      if (!alive(pid)) continue;
+      const rid = typeof m.run_id === "string" && m.run_id ? m.run_id : n.replace(/\.manifest\.json$/, "");
+      if (rid === self) continue;
+      process.stdout.write(rid + "\t" + pid + "\t" + one(selfHeld.holder));
+      process.exit(1);
+    }
+    process.exit(0);
+  ' "$_dsh_list" "$_dsh_ticket" "$_dsh_self" "$_dsh_dir" 2>/dev/null)"
+  _dsh_rc=$?
+  if [ "$_dsh_rc" -eq 1 ]; then
+    DIGEST_SELF_BUSY_RUN="${_dsh_out%%$'\t'*}"
+    _dsh_rest="${_dsh_out#*$'\t'}"
+    DIGEST_SELF_BUSY_PID="${_dsh_rest%%$'\t'*}"
+    DIGEST_SELF_BUSY_HOLDER="${_dsh_rest#*$'\t'}"
+    [ "$DIGEST_SELF_BUSY_PID" = "$_dsh_rest" ] && DIGEST_SELF_BUSY_PID=""
+  fi
+  return "$_dsh_rc"
+}
 # ---- digest:<ticket> fleet lock: the refill-sweep half of the per-ticket lock above --------------
 # The local flock serializes the dispatchers of THIS host; refill-sweep (any seat, any clone)
 # only sees the fleet's ACTIVE digest:<id> locks. Take the same name dispatch-refill.sh claims
@@ -7604,7 +7678,12 @@ fi
 # names its holder (dispatch-refill's lock_acquire makes the same held-vs-broken split).
 # Re-acquiring a name the SAME member already holds answers `acquired:` (hub-verified), so a
 # re-exec of this script (bench window, cloud fallback, busy redispatch) refreshes instead of
-# refusing itself, and cleanup releases once, on the final process's exit.
+# refusing itself, and cleanup releases once, on the final process's exit. The acquire line
+# alone cannot tell that own re-exec from a SECOND, concurrent dispatch of the same ticket by
+# the same seat: the pre-acquire list below splits the two (see digest_self_held_check). A
+# live other-run_id holder means lane_busy, naming the holder run and pid, before any model
+# call; a dead holder falls through to the acquire, which refreshes the name (the takeover
+# path, as for a stale lease).
 if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEET_READONLY:-0}" -eq 0 ] \
     && [ "${AUTOPILOT_REFILL_CHILD:-0}" != "1" ] \
     && ! dispatch_is_review_class && [[ "${_ticket_lock_role,,}" != review* ]] && [[ "${_ticket_lock_role,,}" != readback ]]; then
@@ -7612,6 +7691,22 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   if [ ! -x "$_digest_fleet" ] && ! command -v "$_digest_fleet" >/dev/null 2>&1; then
     echo "digest-lock: fleet binary unavailable; continuing without the digest lock" >&2
   else
+    # Same-member split BEFORE acquire: a row held by us (mine:true) whose runs-dir
+    # manifest names a DIFFERENT run_id that is still live (non-terminal, pid alive —
+    # the liveness judgment live_running_run in dispatch-refill.sh already uses)
+    # refuses; a same-run_id record, a dead pid, or no record falls through.
+    # digest_self_held_check rc 0 = proceed; rc 1 = refuse (names run_id/pid); rc 2 =
+    # list unreadable — degrade like the acquire-failure path below. An unreadable
+    # runs dir is NOT rc 1: that check must never invent a refusal from a missing read.
+    _digest_pre="$(timeout 20 "$_digest_fleet" lock list --json 2>/dev/null)" || _digest_pre=""
+    digest_self_held_check "$_digest_pre" "$FLEET_TASK_RESOLVED" "$DISPATCH_RUN_ID" \
+      "${MANIFEST_DIR_PATH:-${AUTOPILOT_DISPATCH_RUNS_DIR:-}}" ; _digest_pre_rc=$?
+    if [ "$_digest_pre_rc" -eq 1 ]; then
+      echo "digest-lock: digest:${FLEET_TASK_RESOLVED} already held by this seat's live run ${DIGEST_SELF_BUSY_RUN} (pid ${DIGEST_SELF_BUSY_PID}); refusing to start a second dispatch" >&2
+      printf '{"status":"lane_busy","task":"%s","digest_holder":"%s","holder_run_id":"%s","holder_pid":%s}\n' \
+        "$FLEET_TASK_RESOLVED" "$(_flat_json_escape "${DIGEST_SELF_BUSY_HOLDER:-self}")" "$(_flat_json_escape "$DIGEST_SELF_BUSY_RUN")" "${DIGEST_SELF_BUSY_PID:-null}"
+      exit 0
+    fi
     # 86400 s TTL: a backstop for a killed process (the release in cleanup is the norm). It
     # must outlive the longest lane (the local hard timeout defaults to 4 h), and it bounds
     # how long a leaked name blocks a refill.

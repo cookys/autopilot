@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# suite-timeout-secs: 420
+# dispatch-hetero-digest-selfheld.test.sh — a digest:<ticket> lock held by the SAME seat
+# must not mask a second live dispatch. `fleet lock acquire` answers `acquired:` for a
+# same-member re-acquire (hub-verified), indistinguishable from a fresh take, so
+# dispatch-hetero's digest block pre-lists before acquiring and splits the two cases
+# with the runs-dir manifests (the same non-terminal + kill -0 liveness judgment
+# dispatch-refill.sh's live_running_run uses):
+#   1. same seat, DIFFERENT run_id, holder's manifest live (non-terminal, pid alive)
+#      -> the second dispatch REFUSES: lane_busy, exit 0, holder run_id and pid named,
+#         no runner started, no branch created;
+#   2. same seat, SAME run_id (a continuation re-acquiring its own lock)
+#      -> proceeds (the re-exec refresh path);
+#   3. same seat, different run_id, holder's pid GONE
+#      -> proceeds: the stale/legacy lock is taken over by the acquire;
+#   4. --allow-parallel
+#      -> proceeds regardless (the whole digest block stays gated off);
+#   5. negative control (evidence-discipline §58): a mutated copy with the pre-acquire
+#      check removed lets case 1 start the runner beside the live same-seat lock — red.
+# Scratch under the worktree's .t/; the fake fleet is the only fleet ever seen
+# (AUTOPILOT_FLEET_BIN), the runs dir is pinned to scratch (AUTOPILOT_DISPATCH_RUNS_DIR),
+# and a fake sleep-30 process plays the holder's pid — nothing reaches the real hub
+# or a real model.
+. "$(dirname "$0")/lib.sh"
+install_cli_sentinels
+unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_DISPATCH_DEPTH GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 AUTOPILOT_GROK_EFFORT_PROBE=0 WORKER_MOUNT_FORCE_MODE=no_root
+T_ROOT="$REPO_ROOT/.t/dispatch-hetero-digest-selfheld.$$"
+mkdir -p "$T_ROOT"
+mut_a="$REPO_ROOT/scripts/.dispatch-hetero-no-selfheld-a.$$.sh"
+trap 'rm -f "$mut_a"; rm -rf "$T_ROOT"' EXIT
+export TMPDIR="$T_ROOT/tmp"; mkdir -p "$TMPDIR"
+export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/orphans"; mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"; chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
+export XDG_RUNTIME_DIR="$T_ROOT/runtime"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+export AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks"; mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+export ENGINE_CAPABILITY_DIR="$TEST_TMP/cap" AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session"
+mkdir -p "$ENGINE_CAPABILITY_DIR" "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/repo"
+git -C "$TEST_TMP/repo" init -q -b develop
+git -C "$TEST_TMP/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+printf 'make change\n' > "$TEST_TMP/prompt"
+DL_STARTED_FILE="$TEST_TMP/started"
+printf '#!/usr/bin/env bash\nprintf "started\\n" >> %q\nsleep 30\n' "$DL_STARTED_FILE" > "$TEST_TMP/runner"
+chmod +x "$TEST_TMP/runner"
+: > "$DL_STARTED_FILE"
+
+# A valid 26-char Crockford ULID — the digest name grammar is ^digest:[0-9A-HJKMNP-TV-Z]{26}$.
+TASK=01MA3KT48NYV9H48F120K2QM96
+RUNS_DIR="$T_ROOT/runs"; mkdir -p "$RUNS_DIR"
+export AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR"
+
+# ---- stateful fake fleet: same-member re-acquire is idempotent (the real hub behaviour) ------
+export FAKE_DIR="$T_ROOT/fakefleet"; mkdir -p "$FAKE_DIR"
+: > "$FAKE_DIR/locks"
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+state="$FAKE_DIR/locks"
+me="${FAKE_MEMBER:-direct}"
+case "$1 $2" in
+  'lock acquire')
+    name="$3"
+    [ -f "$state" ] || : > "$state"
+    holder="$(awk -v n="$name" '$1 == n { print $2; exit }' "$state" 2>/dev/null)"
+    if [ -n "$holder" ] && [ "$holder" != "$me" ]; then
+      printf 'fleet lock: %s is held by %s\n' "$name" "$holder" >&2
+      exit 1
+    fi
+    [ -n "$holder" ] || printf '%s %s\n' "$name" "$me" >> "$state"   # same-member re-acquire: idempotent
+    printf 'acquired: %s holder=%s ttl=86400s\n' "$name" "$me"
+    exit 0
+    ;;
+  'lock release')
+    name="$3"
+    if [ -f "$state" ]; then
+      grep -v "^$name " "$state" > "$state.tmp" 2>/dev/null || : > "$state.tmp"
+      mv "$state.tmp" "$state" 2>/dev/null || true
+    fi
+    printf 'released: %s\n' "$name"
+    exit 0
+    ;;
+  'lock list')
+    if [ -f "$state" ]; then
+      while read -r n h; do
+        mine=false; [ "$h" = "$me" ] && mine=true
+        [ -n "$n" ] && printf '{"name":"%s","holder":"%s","state":"ACTIVE","mine":%s}\n' "$n" "$h" "$mine"
+      done < "$state"
+    fi
+    exit 0
+    ;;
+esac
+exit 1
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+
+# One dispatch of $TASK, run in a distinct per-case ticket-lock dir so only the
+# digest check (not the local flock) can stop it. Backgrounded via exec so $!
+# is the timeout wrapper itself; callers kill/wait it explicitly.
+run_case() { # <branch> <run-id> <lock-dir> [extra args...]
+  local branch="$1" run_id="$2" lock_dir="$3"; shift 3
+  (cd "$TEST_TMP/repo" && exec env AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" \
+    AUTOPILOT_FLEET_TASK="$TASK" AUTOPILOT_TICKET_LOCK_DIR="$lock_dir" \
+    timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok \
+    --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
+    --branch "$branch" --run-id "$run_id" --prompt-file "$TEST_TMP/prompt" \
+    --timeout 50s "$@")
+}
+
+wait_for() { # <secs> <cmd...> — bounded poll, returns the cmd's final status
+  local i=0 n=$(( $1 * 10 )); shift
+  while [ "$i" -lt "$n" ]; do
+    if "$@"; then return 0; fi
+    i=$((i + 1)); sleep 0.1
+  done
+  "$@"
+}
+
+assert_started() { # <label> <seconds>
+  : > "$DL_STARTED_FILE"
+  wait_for "$2" grep -q '^started' "$DL_STARTED_FILE" \
+    || { echo "FAIL $1: lane never reached the runner" >&2; return 1; }
+}
+
+# Fixture: a fake holder process (sleep 30) whose manifest claims the ticket for
+# $1 as run $2 with $3 as its pid field. The pid is chosen by the caller.
+write_holder_manifest() { # <run-id> <pid>
+  printf '{ "run_id": "%s", "pid": %s, "ended_at": null, "final_status": null, "fleet_task": "%s" }\n' \
+    "$1" "$2" "$TASK" > "$RUNS_DIR/$1.manifest.json"
+}
+
+# ---- 1. same seat, different run_id, holder alive -> REFUSE ----------------------------------
+sleep 30 & HOLDER_PID=$!
+write_holder_manifest holder-run-1 "$HOLDER_PID"
+FAKE_MEMBER=direct "$FAKE_DIR/fleet" lock acquire "digest:$TASK" --ttl 86400 >/dev/null \
+  || { echo 'FAIL fixture: same-seat pre-hold failed' >&2; exit 1; }
+: > "$DL_STARTED_FILE"
+mkdir -m 700 "$T_ROOT/locks-1"
+(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
+  AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-1" \
+  timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok \
+  --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
+  --branch feat/selfheld1 --run-id second-run-1 --prompt-file "$TEST_TMP/prompt" --timeout 50s) \
+  > "$TEST_TMP/selfheld1.out" 2> "$TEST_TMP/selfheld1.err"
+[ $? -eq 0 ] || { echo 'FAIL case 1: refused dispatch did not exit 0' >&2; cat "$TEST_TMP/selfheld1.out" "$TEST_TMP/selfheld1.err" >&2; exit 1; }
+node -e '
+  const fs = require("fs");
+  const rows = fs.readFileSync(process.argv[1], "utf8").trim().split("\n");
+  const x = JSON.parse(rows[0]);
+  if (rows.length !== 1 || x.status !== "lane_busy" || x.task !== process.argv[2] ||
+      x.holder_run_id !== "holder-run-1" || Number(x.holder_pid) !== Number(process.argv[3])) process.exit(1);
+' "$TEST_TMP/selfheld1.out" "$TASK" "$HOLDER_PID" \
+  || { echo 'FAIL case 1: refusal did not name the holder run_id and pid' >&2; cat "$TEST_TMP/selfheld1.out" "$TEST_TMP/selfheld1.err" >&2; exit 1; }
+grep -q "holder-run-1" "$TEST_TMP/selfheld1.err" && grep -q "pid $HOLDER_PID" "$TEST_TMP/selfheld1.err" \
+  || { echo 'FAIL case 1: stderr did not print the holder run and pid' >&2; cat "$TEST_TMP/selfheld1.err" >&2; exit 1; }
+[ "$(grep -c '^started' "$DL_STARTED_FILE" || true)" = "0" ] \
+  || { echo 'FAIL case 1: refused dispatch started a runner' >&2; exit 1; }
+if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/selfheld1; then
+  echo 'FAIL case 1: refused dispatch created its branch' >&2; exit 1
+fi
+echo 'case 1 ok: same seat, different live run_id refused with holder run_id and pid'
+
+# ---- 2. same seat, SAME run_id (continuation re-acquiring its own lock) -> proceed -----------
+mkdir -m 700 "$T_ROOT/locks-2"
+run_case feat/selfheld2 holder-run-1 "$T_ROOT/locks-2" \
+  > "$TEST_TMP/selfheld2.out" 2> "$TEST_TMP/selfheld2.err" &
+SELF2=$!
+assert_started 'case 2' 60 || { cat "$TEST_TMP/selfheld2.out" "$TEST_TMP/selfheld2.err" >&2; kill "$SELF2" 2>/dev/null || true; exit 1; }
+echo 'case 2 ok: same run_id continuation refreshed its own lock'
+kill "$SELF2" 2>/dev/null || true; wait "$SELF2" 2>/dev/null || true
+git -C "$TEST_TMP/repo" branch -D feat/selfheld2 >/dev/null 2>&1 || true
+
+# ---- 3. same seat, different run_id, holder pid GONE -> proceed (takeover) -------------------
+# Isolate: the case-1 holder is done — kill its process and drop its manifest, so
+# only the dead-pid fixture below can be seen by the pre-acquire check.
+kill "$HOLDER_PID" 2>/dev/null || true; wait "$HOLDER_PID" 2>/dev/null || true
+rm -f "$RUNS_DIR/holder-run-1.manifest.json"
+# The holder manifest still claims the run (non-terminal), but its pid is dead:
+# the stale lock is refreshed by the acquire, exactly the legacy takeover path.
+# Use a just-reaped child for a pid that is certainly gone.
+sleep 0.1 & DEAD_PID=$!; wait "$DEAD_PID" 2>/dev/null || true
+write_holder_manifest holder-run-3 "$DEAD_PID"
+mkdir -m 700 "$T_ROOT/locks-3"
+run_case feat/selfheld3 third-run-3 "$T_ROOT/locks-3" \
+  > "$TEST_TMP/selfheld3.out" 2> "$TEST_TMP/selfheld3.err" &
+SELF3=$!
+assert_started 'case 3' 60 || { cat "$TEST_TMP/selfheld3.out" "$TEST_TMP/selfheld3.err" >&2; kill "$SELF3" 2>/dev/null || true; exit 1; }
+echo 'case 3 ok: dead holder pid taken over'
+kill "$SELF3" 2>/dev/null || true; wait "$SELF3" 2>/dev/null || true
+git -C "$TEST_TMP/repo" branch -D feat/selfheld3 >/dev/null 2>&1 || true
+
+# ---- 4. --allow-parallel -> proceed regardless of the live same-seat holder ------------------
+write_holder_manifest holder-run-1 "$HOLDER_PID"
+mkdir -m 700 "$T_ROOT/locks-4"
+run_case feat/selfheld4 fourth-run-4 "$T_ROOT/locks-4" --allow-parallel \
+  > "$TEST_TMP/selfheld4.out" 2> "$TEST_TMP/selfheld4.err" &
+SELF4=$!
+assert_started 'case 4' 60 || { cat "$TEST_TMP/selfheld4.out" "$TEST_TMP/selfheld4.err" >&2; kill "$SELF4" 2>/dev/null || true; exit 1; }
+echo 'case 4 ok: --allow-parallel bypassed the digest check'
+kill "$SELF4" 2>/dev/null || true; wait "$SELF4" 2>/dev/null || true
+git -C "$TEST_TMP/repo" branch -D feat/selfheld4 >/dev/null 2>&1 || true
+kill "$HOLDER_PID" 2>/dev/null || true; wait "$HOLDER_PID" 2>/dev/null || true
+
+# ---- 5. negative control: without the pre-acquire check, case 1 goes red ---------------------
+# Mutate a copy so the refusal branch never fires: the live same-seat holder no
+# longer stops the second dispatch — the runner starts, exactly the bug.
+node -e '
+  const fs = require("fs");
+  const [src, dst, from, to] = process.argv.slice(1);
+  const text = fs.readFileSync(src, "utf8");
+  if (text.split(from).length - 1 !== 1) { console.error("control: pattern count " + (text.split(from).length - 1)); process.exit(1); }
+  fs.writeFileSync(dst, text.replace(from, to));
+' "$REPO_ROOT/scripts/dispatch-hetero.sh" "$mut_a" 'if [ "$_digest_pre_rc" -eq 1 ]; then' 'if [ "$_digest_pre_rc" -eq 99 ]; then' \
+  || { echo 'FAIL control: refusal-branch mutation not found' >&2; exit 1; }
+sleep 30 & HOLDER_PID=$!
+write_holder_manifest holder-run-1 "$HOLDER_PID"
+FAKE_MEMBER=direct "$FAKE_DIR/fleet" lock acquire "digest:$TASK" --ttl 86400 >/dev/null \
+  || { echo 'FAIL fixture: control pre-hold failed' >&2; exit 1; }
+: > "$DL_STARTED_FILE"
+mkdir -m 700 "$T_ROOT/locks-5"
+(cd "$TEST_TMP/repo" && exec env AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" \
+  AUTOPILOT_FLEET_TASK="$TASK" AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-5" \
+  timeout 60 bash "$mut_a" --no-verify-tip --runner grok \
+  --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
+  --branch feat/selfheld5 --run-id control-run-5 --prompt-file "$TEST_TMP/prompt" --timeout 50s) \
+  > "$TEST_TMP/selfheld5.out" 2> "$TEST_TMP/selfheld5.err" &
+MUT5=$!
+if ! wait_for 60 grep -q '^started' "$DL_STARTED_FILE"; then
+  echo 'FAIL control: fix-less copy did not dispatch beside the live same-seat lock (refusal still live?)' >&2
+  cat "$TEST_TMP/selfheld5.out" "$TEST_TMP/selfheld5.err" >&2
+  kill "$MUT5" 2>/dev/null || true; kill "$HOLDER_PID" 2>/dev/null || true; exit 1
+fi
+if grep -Eiq 'no such file|not found|cannot find' "$TEST_TMP/selfheld5.err"; then
+  echo 'FAIL control: missing file or command' >&2
+  cat "$TEST_TMP/selfheld5.err" >&2
+  kill "$MUT5" 2>/dev/null || true; kill "$HOLDER_PID" 2>/dev/null || true; exit 1
+fi
+echo 'control red: without the pre-acquire check the second dispatch starts beside the live same-seat lock'
+kill "$MUT5" 2>/dev/null || true; wait "$MUT5" 2>/dev/null || true
+kill "$HOLDER_PID" 2>/dev/null || true; wait "$HOLDER_PID" 2>/dev/null || true
+git -C "$TEST_TMP/repo" branch -D feat/selfheld5 >/dev/null 2>&1 || true
+
+printf 'PASS digest self-held lock\n'
+finalize_test

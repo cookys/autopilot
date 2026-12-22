@@ -142,7 +142,79 @@ test('superseded predecessor is archived and reaped after successor merges', () 
     const after = runReap(repo, ['--worktree', wt, '--integration-ref', 'develop'], cfg);
     assert.equal(after.status, 0, after.stderr);
     assert.equal(fs.existsSync(wt), false, after.stdout);
-    assert.equal(git(remote, ['rev-parse', 'refs/heads/archive/lane/old']), old);
+    assert.equal(git(remote, ['for-each-ref', '--format=%(refname)', 'refs/heads/archive/']), '');
+    const localArchives = git(repo, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/archive/']).split('\n').filter(Boolean);
+    assert.equal(localArchives.length, 1, localArchives.join('\n'));
+    assert.equal(localArchives[0].split(' ')[1], old);
+    assert.equal(git(repo, ['rev-parse', '--verify', `${old}^{commit}`]), old);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+function makeSupersededFixture(root) {
+  const repo = makeRepo(root, 'develop');
+  const remote = path.join(root, 'remote.git');
+  fs.mkdirSync(remote);
+  git(remote, ['init', '--bare', '-q']);
+  git(repo, ['remote', 'add', 'origin', remote]);
+  fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '\n.autopilot-worktree\n.autopilot-worktree.lock\n');
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(repo, root, 'lane/old');
+  fs.writeFileSync(path.join(wt, 'old.txt'), 'old\n');
+  git(wt, ['add', 'old.txt']);
+  git(wt, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'old']);
+  const old = git(wt, ['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(wt, '.autopilot-worktree'), `created_at=${Math.floor(Date.now() / 1000)}\nbranch=lane/old\nbase_sha=${base}\nrun_id=old\nroot_run_id=old\nloop_id=old\nschema=2\nsuperseded_by=lane/new\n`);
+  git(repo, ['checkout', '-q', '-b', 'lane/new']);
+  fs.writeFileSync(path.join(repo, 'new.txt'), 'new\n');
+  git(repo, ['add', 'new.txt']);
+  git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'new']);
+  git(repo, ['checkout', '-q', 'develop']);
+  const cfg = writeConfig(root, {});
+  const before = runReap(repo, ['--worktree', wt, '--integration-ref', 'develop'], cfg);
+  assert.equal(before.status, 0, before.stderr);
+  git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'merge', '-q', '--no-ff', 'lane/new', '-m', 'merge']);
+  return { repo, remote, wt, base, old, cfg };
+}
+
+test('superseded archive succeeds when the same ref already points at the old commit', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-archive-same-'));
+  try {
+    const { repo, wt, old, cfg } = makeSupersededFixture(root);
+    const ref = `refs/archive/${new Date().toISOString().slice(0, 10)}/lane/old`;
+    git(repo, ['update-ref', ref, old]);
+    const after = runReap(repo, ['--worktree', wt, '--integration-ref', 'develop'], cfg);
+    assert.equal(after.status, 0, after.stderr);
+    assert.equal(fs.existsSync(wt), false, after.stdout);
+    assert.equal(git(repo, ['rev-parse', '--verify', `${ref}^{commit}`]), old);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('superseded archive keeps an existing different ref and preserves the old commit under another name', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-archive-diff-'));
+  try {
+    const { repo, wt, base, old, cfg } = makeSupersededFixture(root);
+    const ref = `refs/archive/${new Date().toISOString().slice(0, 10)}/lane/old`;
+    git(repo, ['update-ref', ref, base]);
+    const after = runReap(repo, ['--worktree', wt, '--integration-ref', 'develop'], cfg);
+    assert.equal(after.status, 0, after.stderr);
+    assert.equal(fs.existsSync(wt), false, after.stdout);
+    assert.equal(git(repo, ['rev-parse', '--verify', `${ref}^{commit}`]), base);
+    const rows = git(repo, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/archive/']).split('\n').filter(Boolean);
+    assert.ok(rows.some((row) => row.startsWith(`${ref}-`) && row.endsWith(` ${old}`)), rows.join('\n'));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('superseded archive failure keeps the worktree and pushes no remote ref', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-archive-fail-'));
+  try {
+    const { repo, remote, wt, cfg } = makeSupersededFixture(root);
+    const blocked = path.join(repo, '.git', 'refs', 'archive', new Date().toISOString().slice(0, 10), 'lane', 'old');
+    fs.mkdirSync(blocked, { recursive: true });
+    fs.writeFileSync(path.join(blocked, 'keep'), 'block\n');
+    const after = runReap(repo, ['--worktree', wt, '--integration-ref', 'develop'], cfg);
+    assert.equal(fs.existsSync(wt), true, after.stdout);
+    assert.match(after.stdout, /archive ref failed/);
+    assert.equal(git(remote, ['for-each-ref', '--format=%(refname)', 'refs/heads/archive/']), '');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

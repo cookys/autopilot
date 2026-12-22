@@ -45,7 +45,7 @@ Implementation commit: `727bdf9`
 
 ### Repair and final generation
 
-- Added sealed `source_from_edge` / `target_from_edge` fields, schema coverage, a TWGame regression
+- Added sealed `source_from_edge` / `target_from_edge` fields, schema coverage, a game-org regression
   assertion, and the corresponding P3 consumption rule in the plan.
 - GLM-5.2 then raised two `MUST-FIX` claims. Both were refuted with direct evidence:
   1. it predicted the digest-drift status test would fail, but the fresh named test passed and the

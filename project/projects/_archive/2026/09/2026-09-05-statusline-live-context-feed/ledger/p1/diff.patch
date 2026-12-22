@@ -13,14 +13,14 @@ index 567f776..2c4e663 100644
 +  temp+rename at mode 0600. Base-dir resolution order: `$AUTOPILOT_LIVE_DIR` →
 +  `$XDG_RUNTIME_DIR/autopilot` → `/dev/shm/autopilot-<uid>` → `/tmp/autopilot-<uid>`, each verified
 +  tmpfs/ramfs via `findmnt` (falls back to `/proc/mounts` parsing when `findmnt` is absent); every
-+  candidate rejected falls back to `~/.autopilot` with one warning line on stderr. `codeforge
++  candidate rejected falls back to `~/.autopilot` with one warning line on stderr. `usage-repo
 +  install --subagent-statusline` (opt-in, only when `statusLine.command` already points at
 +  `codeforge statusline`) idempotently wires the `subagentStatusLine` hook. Never changes
 +  statusline rendering or exit code — a write failure is logged to stderr once per process. See
 +  README § "Live context files".
  - **Brain connection indicators** — statusline bottom border 升級為兩顆真實狀態燈：
    - **`memory ●/◌`**（本地腦，永遠顯示）：`●` 綠＝active L1 > 0；`◌` 灰＝store 存在但 active = 0；不顯示＝全新專案。
-   - **`mnemos ●/◐/○/◌`**（央腦，僅 opt-in 顯示）：`●` ok / `◐` degraded / `○` offline / `◌` pending。server 沒跑為中性灰 `offline`，不是告警。
+   - **`memory-repo ●/◐/○/◌`**（央腦，僅 opt-in 顯示）：`●` ok / `◐` degraded / `○` offline / `◌` pending。server 沒跑為中性灰 `offline`，不是告警。
 diff --git a/Cargo.toml b/Cargo.toml
 index fc7f34f..b0e8e4d 100644
 --- a/Cargo.toml
@@ -173,7 +173,7 @@ index c98707f..2fdabf2 100644
 +    let prior = obj.get("subagentStatusLine").cloned();
 +    if let Some(p) = &prior {
 +        if !statusline_is_codeforge(p) && !force {
-+            bail!("settings.json.subagentStatusLine 已被其他程式設定（不是 codeforge）；使用 --force 覆蓋");
++            bail!("settings.json.subagentStatusLine 已被其他程式設定（不是 usage-repo）；使用 --force 覆蓋");
 +        }
 +    }
 +    obj.insert("subagentStatusLine".to_string(), new_block.clone());
@@ -208,7 +208,7 @@ index c98707f..2fdabf2 100644
 +        assert!(s["subagentStatusLine"][MARKER_KEY]
 +            .as_str()
 +            .unwrap()
-+            .starts_with("codeforge@"));
++            .starts_with("usage-repo@"));
 +    }
 +
 +    #[test]
@@ -264,7 +264,7 @@ index 6e99f51..bf3754c 100644
 +        /// 額外安裝 subagentStatusLine（讀取子代理任務清單、寫 live context tasks 檔）；opt-in，不改變預設安裝行為
 +        #[arg(long)]
 +        subagent_statusline: bool,
-         /// 安裝 codeforge-clone-only dev hooks（2 個：check-improvements SessionStart、check-dev-flow PreToolUse）到 $CWD/.claude/settings.json；只能在 codeforge clone 內執行
+         /// 安裝 usage-repo-clone-only dev hooks（2 個：check-improvements SessionStart、check-dev-flow PreToolUse）到 $CWD/.claude/settings.json；只能在 usage-repo clone 內執行
          #[arg(long)]
          project_hooks: bool,
 @@ -141,6 +145,9 @@ pub enum Commands {
@@ -372,7 +372,7 @@ index 9b52663..d2adb48 100644
 +    let sid = crate::live::sanitize_session_id(session_id);
 +    let record = build_main_record(raw, session_id);
 +    if let Err(e) = crate::live::write_live_json(context_dir, &format!("{sid}.json"), &record) {
-+        eprintln!("codeforge: failed to write live context file: {e}");
++        eprintln!("usage-repo: failed to write live context file: {e}");
 +    }
 +}
 +
@@ -523,7 +523,7 @@ index 0000000..bc5e17f
 +    if let Err(e) =
 +        crate::live::write_live_json(&context_dir, &format!("{sid}.tasks.json"), &record)
 +    {
-+        eprintln!("codeforge: failed to write live subagent context file: {e}");
++        eprintln!("usage-repo: failed to write live subagent context file: {e}");
 +    }
 +}
 +
@@ -1123,7 +1123,7 @@ index a879f77..ed2b4d1 100644
 +mod live;
  mod llm;
  mod memory;
- mod mnemos;
+ mod memory-repo;
 diff --git a/tests/fixtures/session-id-vectors.json b/tests/fixtures/session-id-vectors.json
 new file mode 100644
 index 0000000..dad056f

@@ -25,7 +25,8 @@
 #   --plan-repo-name repo prefix of the receipt plan id <name>:<path>@<sha>#<id> (default: the config repo name;
 #                    set it, e.g. pm, for a cross-repo plan); must match [A-Za-z0-9_-]+
 #   --out-dir        default <repo-root>/.autopilot/mech-receipts
-# Host names, private paths and seat roots in the review JSON and the note are written as placeholders.
+# Host names, private paths, seat roots, seat addresses, decision card ids and listed internal repo names in the review
+# JSON and the note are written as placeholders (scripts/lib/personal-data-patterns.js scrubInternal).
 # Output: the two files, one line of JSON on stdout. Exit: 0 written, 2 usage / input mismatch (nothing written).
 # Files and blob ids come from scripts/lib/new-mechanism-gate.js (the same detector the merge gate runs), never retyped.
 # Contract: this header. Tests: hooks/tests/m6-receipt.test.sh.
@@ -82,8 +83,8 @@ const scope = gate.parseScope(textB);
 if (!scope.some((i) => i.id === E.M6_ID)) fail(`mechanism id ${E.M6_ID} is not in the plan scope block at ${B}`);
 let rv; try { rv = JSON.parse(fs.readFileSync(E.M6_REVIEW, "utf8").split("\n").filter((l) => l.trim().startsWith("{")).join("\n")); } catch (e) { fail(`review json unreadable: ${e.message}`); }
 // Receipts are committed to a public repo: placeholders for host names, private paths and seat roots.
-const { redact } = require(path.join(path.dirname(E.M6_GATE), "personal-data-patterns.js"));
-const scrubText = (t) => redact(t).text.replace(/\/fast\/seats-[A-Za-z0-9_-]+/g, "/fast/seats-user");
+const { redact, scrubInternal } = require(path.join(path.dirname(E.M6_GATE), "personal-data-patterns.js"));
+const scrubText = (t) => redact(scrubInternal(t)).text.replace(/\/fast\/seats-[A-Za-z0-9_-]+/g, "/fast/seats-user");
 const scrub = (v) => typeof v === "string" ? scrubText(v) : Array.isArray(v) ? v.map(scrub)
   : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrub(x)])) : v;
 rv = scrub(rv);

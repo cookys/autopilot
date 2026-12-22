@@ -35,8 +35,8 @@ Pure-history is **KEEP, untouched** (KR5: zero content lost). The triage below i
 | # | File:line | Current | Why FLIP | Proposed |
 |---|-----------|---------|----------|----------|
 | V1 | `docs/dev/architecture.md:86-107` | "**Companion Plugins**… we **recommend installing voltagent** alongside" + `/plugin install voltagent` + "voltagent's role agents are usually the **better primary choice**" | Active recommendation of a now-dropped peer; the strongest "assumed voltagent" surface. (B): drop voltagent as assumed peer; keep only as out-of-scope. | Remove the recommendation + install line; reframe role specialization as **out of autopilot's scope** (autopilot owns methodology; bring-your-own role agents if you have them). |
-| V2 | `project-config-template/team-config.md:10` | example role row uses `voltagent-lang:typescript-pro` | Template seeds voltagent as the example role-agent vocabulary for every consuming project. | Swap to a generic / `codeforge:*` example, or a plugin-neutral placeholder. |
-| V3 | `agents/README.md:23,26,35,69-80` (+ `.opencode/agent-bodies/*` mirrors) | "autopilot methodology agents **and voltagent role agents** coexist…", "voltagent's role agents are usually the better primary choice", layer-cake names voltagent as **the** Role layer | Frames voltagent as the assumed Role half of the layer cake. | Keep the layer-cake **concept** (methodology vs role vs project), but name the Role layer **plugin-neutral** ("a role-specialist plugin, e.g. codeforge / any voltagent-style catalog if installed"), not voltagent-as-default. |
+| V2 | `project-config-template/team-config.md:10` | example role row uses `voltagent-lang:typescript-pro` | Template seeds voltagent as the example role-agent vocabulary for every consuming project. | Swap to a generic / `usage-repo:*` example, or a plugin-neutral placeholder. |
+| V3 | `agents/README.md:23,26,35,69-80` (+ `.opencode/agent-bodies/*` mirrors) | "autopilot methodology agents **and voltagent role agents** coexist…", "voltagent's role agents are usually the better primary choice", layer-cake names voltagent as **the** Role layer | Frames voltagent as the assumed Role half of the layer cake. | Keep the layer-cake **concept** (methodology vs role vs project), but name the Role layer **plugin-neutral** ("a role-specialist plugin, e.g. usage-repo / any voltagent-style catalog if installed"), not voltagent-as-default. |
 
 > Note: `agents/{reviewer,debugger,planner}.md` + `skills/quality-pipeline/references/code-review.md` only use
 > voltagent as an **example mapping target** for the `NEEDS_DOMAIN_EXPERT` enum, behind "the **calling skill**
@@ -87,8 +87,8 @@ All **already** standalone-first / explicitly-optional / historical; touching th
 
 ## 6. KR3 positive half — name the ecosystem trio (carry into P1, not a flip)
 
-KR3 is two-sided: not just *remove* superpowers-first, but *name autopilot+codeforge+mnemos as the assumed
-baseline where a baseline is stated*. **codeforge / mnemos are currently named nowhere.** Inject the trio at
+KR3 is two-sided: not just *remove* superpowers-first, but *name autopilot+usage-repo+memory-repo as the assumed
+baseline where a baseline is stated*. **usage-repo / memory-repo are currently named nowhere.** Inject the trio at
 the baseline-stating surfaces in P1:
 
 - `README.md` intro (the "what is autopilot / what's the assumed environment" sentence),

@@ -33,7 +33,7 @@ Two different workflows, two different dispatch paths, zero overlap in practice.
 |-------|-----------|--------------|
 | **Methodology** | autopilot (this plugin) | Dispatched automatically by autopilot skills to enforce Three Red Lines |
 | **Role** | a role-specialist plugin you bring (optional) | Invoked directly by user when domain expertise matters more than discipline uniformity |
-| **Project** | `<project>/.claude/agents/` | Project-specific agents (e.g., `twgs-reviewer` with TWGameServer active constraints) extend or replace the layers above |
+| **Project** | `<project>/.claude/agents/` | Project-specific agents (e.g., `twgs-reviewer` with GameServer active constraints) extend or replace the layers above |
 
 Autopilot does **not** runtime-detect voltagent. `:debugger` and `:planner` are named directly by their consumer skills; the reviewer is selected via the `.claude/dispatch-config.md` `## Code Review` chain with `autopilot:reviewer` as the default fallback when the chain is unset or no chain entry is dispatchable. If you want a reviewer not in the chain for a one-off task, invoke it explicitly via the `Agent` tool — that is a user-layer choice on top of the chain mechanism.
 

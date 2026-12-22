@@ -2,12 +2,12 @@
 
 > Status: **Phase 0 done 2026-09-19 (worth it). Redesign 2026-10-19: room log is the record; windows A and B are shipped (`scripts/lib/room-log.js`, `scripts/roundtable-window.js`, `mods/roundtable`); skill still waits on BL-0216.** · Owner: cookys (depth-0) · Branch: implementation landed ·
 > 稽核（2026-11-21，PM 01M7XQRV）：仍要做。Phase 1 的 /roundtable skill 尚未做（BL-0216 該列仍 open）；前置：owner 要不要 skill；建議執行者 grok/hydrogen。證據：BACKLOG.md L502-513 Pointer 指向本計畫；room-log.js 與 roundtable-window.js 已出貨。
-> Size: S (Phase 0, done) + M (Phase 1 room log + window A) + M (Phase 2 window B) + L (Phase 3 skill, BL-0216) + S (Phase 4 hangar) · Frame: plan, not review.
+> Size: S (Phase 0, done) + M (Phase 1 room log + window A) + M (Phase 2 window B) + L (Phase 3 skill, BL-0216) + S (Phase 4 infra-repo) · Frame: plan, not review.
 > Raised 2026-09-19: the hetero plan loop fits review, not a discussion the operator sits in. Revised 2026-10-19 around a room log file.
 
 ## 0. Owner rulings (2026-10-19)
 
-Recorded from panel card `d-e99062da`. These override the 2026-09-19 transport sketch where they conflict.
+Recorded from panel card `card-22`. These override the 2026-09-19 transport sketch where they conflict.
 
 1. Window A (tmux) and window B (mod pane) are both built to a usable state.
 2. Transport is fleet. Roundtable is an explicit exception to the rule "discussion goes through hetero". Review stays on hetero.
@@ -29,7 +29,7 @@ The star is correct for **review**: independence decorrelates errors, and ADR-00
 
 **Thesis.** Do not build a chat product and do not run a free-for-all. Every utterance is appended to one **room log file**. Windows only read that file. The moderator re-reads the file at the start of every round, so session compaction or a restart does not lose the discussion. Cross-visibility is the moderator relaying positions (a `relay` row plus a fleet send to each seat), not a broadcast. The operator sits in window A (tmux) and, once Phase 2 lands, window B (the live mod pane). Both show the same file.
 
-**Home = autopilot.** Roundtable is methodology (a sibling of `think-tank` / `brainstorm` / `hetero-review`). Fleet is the transport and must not learn what a "round" is. Hangar observes and links; it does not contain this skill. The precedent for an autopilot skill that depends on fleet and degrades without it is `agent-call`.
+**Home = autopilot.** Roundtable is methodology (a sibling of `think-tank` / `brainstorm` / `hetero-review`). Fleet is the transport and must not learn what a "round" is. infra-repo observes and links; it does not contain this skill. The precedent for an autopilot skill that depends on fleet and degrades without it is `agent-call`.
 
 One-line routing rule, unchanged, for the Phase 3 skill description: **think-tank is one brain holding a meeting; roundtable is a room of machines holding one.**
 
@@ -45,7 +45,7 @@ The operator wants to develop a plan *with* several genuinely different models, 
 - **KR3** Phase 1: no run ever emits an unqualified `@team`, `fleet_wide`, or a bare handle. Seats are addressed by the host's switchboard courier handle (BL-0217). Tests inject the send command and never touch the real fleet.
 - **KR4** Phase 2: window B reads the same `room.jsonl` through `PALETTE` in `mods/live/ui.ts`. The input spike (open point below) has a recorded result, and the pane matches the branch that result selects.
 - **KR5** Phase 3 (BL-0216, not this revision): `/roundtable <plan> --with <seat>,…` runs the moderator flow from the skill. An unreachable participant degrades to fewer seats and says so. No fleet at all refuses with the think-tank redirect. Trigger unchanged.
-- **KR6** Phase 4: a participant on a host that has never run one can join from the hangar runbook alone.
+- **KR6** Phase 4: a participant on a host that has never run one can join from the infra-repo runbook alone.
 
 ## 4. Global constraints
 
@@ -112,7 +112,7 @@ Shared helper (shipped): `scripts/lib/room-log.js`. Window A and the tests use i
 | `evidence/2026-09-19-roundtable/` | Phase 0 history only. Not the live record. Not rewritten. |
 | `CHANGELOG.md`, `.claude-plugin/plugin.json` | untouched until a later phase that actually ships code or a skill. This revision does not bump them. |
 
-**hangar** (cross-repo, Phase 4 — listed so the surface is visible; not edited from this repo):
+**infra-repo** (cross-repo, Phase 4 — listed so the surface is visible; not edited from this repo):
 
 | File | Responsibility |
 |---|---|
@@ -126,7 +126,7 @@ The moderator lives in the operator's Claude session. Until Phase 3 it is run by
 1. **Open room.** Create `<rooms>/<room-id>/` if needed. Append a `system` row naming the plan path, the branch, and the round budget.
 2. **Roster.** Seats are dedicated sessions. The moderator prints the exact `cr` line per host and waits. It never spawns remote harnesses. Each seat's address is the switchboard courier handle from `fleet peers` (the tag that marks a switchboard courier). A seat without that tag is not addressed.
 3. **Liveness probe.** One short "say READY" send per seat, 60 s deadline. A seat that does not answer is a `system` row and is out of the round. Quota-dead registrations looked healthy in Phase 0; the probe exists because of that.
-4. **Round.** Re-read `room.jsonl`. Collect `say` rows for this round. At the deadline, a seat with no `say` is a `system` row `no-reply`. The plan under discussion is a single file the seat can read (Phase 0: hangar clones are forbidden off-hub).
+4. **Round.** Re-read `room.jsonl`. Collect `say` rows for this round. At the deadline, a seat with no `say` is a `system` row `no-reply`. The plan under discussion is a single file the seat can read (Phase 0: infra-repo clones are forbidden off-hub).
 5. **Relay.** Append one `relay` row whose `text` is every position from the round, verbatim, and whose `to` lists the live seats. Fleet-send that text to each live seat's courier handle. A failed send appends a `system` row and is shown to the operator. Participants never address each other.
 6. **Steer point.** Show the operator a short digest of the new rows. The operator's next line is a `say` with `from` `owner` (window A, or window B if the spike says input works, or the moderator session prompt if window B is display-only). Operator text outranks the digest. Options at the steer point: next question, relay and ask for rebuttals, stop and write back.
 7. **Close.** Append a `system` row that the room is closed. Ask whether participants should exit. Write back into the plan: who held what, what converged, what did not. The write-back quotes `seq` numbers from `room.jsonl`. Commit is a later phase's job when code exists; this docs revision does not commit evidence.
@@ -213,7 +213,7 @@ Trigger unchanged: three more manual rooms under the Phase 0 protocol, each with
 
 **Acceptance**: KR5.
 
-### Phase 4 — hangar conventions (cross-repo)
+### Phase 4 — infra-repo conventions (cross-repo)
 
 ADR and runbook in §7. Verified by KR6: a participant on a host that has not done this before joins from the runbook alone.
 
@@ -268,14 +268,14 @@ The Phase 1 and Phase 2 test files are `scripts/lib/room-log.test.js`, `scripts/
 1. **Window B input (Phase 2 spike).** Resolved: INPUT-WORKS. The pane has an Input; the owner types and presses Enter. The facts are in §10. The display-only branch is not built.
 2. Default round budget 3 / deadline 10 min stayed the Phase 0 order of magnitude. Change it only after another manual room says otherwise.
 
-Phase 0's plan choice and the phone-steering question are closed: the dry run used hangar `docs/plans/peer-advisory-availability.md`, and the owner sits in tmux over ssh (ruling §0). A phone client is not a surface in this revision.
+Phase 0's plan choice and the phone-steering question are closed: the dry run used infra-repo `docs/plans/peer-advisory-availability.md`, and the owner sits in tmux over ssh (ruling §0). A phone client is not a surface in this revision.
 
 ## Phase 0 result (2026-09-19)
 
-Ran on hangar `docs/plans/peer-advisory-availability.md`: three seats (<host-a>/claude, <host-b>/claude, <host-b>/grok), three rounds,
+Ran on infra-repo `docs/plans/peer-advisory-availability.md`: three seats (<host-a>/claude, <host-b>/claude, <host-b>/grok), three rounds,
 ~45 min, unanimous on every question, the plan changed shape (offer/lessons split, tool-written stub + one-line asker obligation
 + gate, falsifiable P4). Evidence dir `evidence/2026-09-19-roundtable/` is **history**: `transcript.md`, `sends.jsonl`, `plan.diff`, `notes.md` (F1–F7, cost). Those two log names are the Phase 0 record only. They are not the live record; later phases use `room.jsonl` (§6). Write-back
-landed in hangar `b9438dd`. **Operator's verdict (cookys, 2026-09-19): worth it** — "值". Decision at the time: **do not build the skill yet;
+landed in infra-repo `b9438dd`. **Operator's verdict (cookys, 2026-09-19): worth it** — "值". Decision at the time: **do not build the skill yet;
 run more rooms by hand first**. That decision still holds for Phase 3 (BL-0216). The 2026-10-19 revision builds the room log and the windows first; the skill trigger is unchanged.
 
 What Phase 0 changed, still in force (§4, §8, §11):
@@ -283,11 +283,11 @@ What Phase 0 changed, still in force (§4, §8, §11):
 - **Only a switchboard courier handle is a seat address.** Never `fleet send --to <host> --local <pane>` (F1, BL-0217). `fleet peers` tags the handle with a switchboard marker and refuses a handle without one.
 - **Liveness probe before round 1** (F3/F6): codex and kimi seats died on their own quotas with healthy-looking registrations. A one-line "say READY" with a 60 s deadline, per seat, recorded as a `system` row.
 - **Reply path** is `fleet reply` back to the moderator. A late-joining seat gets the missed round as a moderator summary.
-- The plan under discussion is a **single file the seat can read** (hangar clones are forbidden off-hub). "Checked out in your cwd" is wrong for hangar plans.
+- The plan under discussion is a **single file the seat can read** (infra-repo clones are forbidden off-hub). "Checked out in your cwd" is wrong for infra-repo plans.
 - Roster changes mid-room are normal. They are `system` rows in the room log (Phase 0 stored them in its historical evidence files).
 
 ## Review log
 
 - R0 2026-09-19 author: cookys (depth-0) with Claude. No manifest yet — this plan is not entering the hetero plan loop until Phase 0 has run; the point of Phase 0 is to find out whether the shape is right before freezing a rubric for it.
-- R1 2026-10-19 author: cookys with Claude. Rewrite around `room.jsonl`. Windows A and B both owner-approved (card d-e99062da). Fleet is the discussion transport and an explicit exception to hetero; review stays on hetero. Phase 0 evidence kept as history. Skill remains BL-0216. That entry recorded the design before the scripts landed.
+- R1 2026-10-19 author: cookys with Claude. Rewrite around `room.jsonl`. Windows A and B both owner-approved (card card-22). Fleet is the discussion transport and an explicit exception to hetero; review stays on hetero. Phase 0 evidence kept as history. Skill remains BL-0216. That entry recorded the design before the scripts landed.
 - R2 2026-10-19 author: cookys with Claude. Implementation landed: `scripts/lib/room-log.js`, `scripts/roundtable-window.js`, `mods/roundtable`. Review fixes of rounds 8 and 9 were applied (option parsing stops at the first positional, send text after ROOM is verbatim, dash-leading handles are rejected, a bad derived `from` is skipped, an empty seat list says the row was sent to nobody, `open` checks the room id before tmux, and window B passes `--` before the room and body).

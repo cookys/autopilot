@@ -1,7 +1,7 @@
 # QC-metric emitter (ROADMAP P2.1) — additive review-event write seam
 
 `scripts/qc-metric-emit.js` appends one **QC review event** per reviewed change to the
-P2.1 measurement store owned by **llm-playground** (`qc-metrics/events.jsonl`). Those
+P2.1 measurement store owned by **eval-repo** (`qc-metrics/events.jsonl`). Those
 events feed the escape-rate + endorsement-rate calculator (`qc-metrics/qc_metric.py`) that
 GATES promoting a task class up the acceptance-delegation ladder (T0 → T1 → T2).
 
@@ -12,13 +12,13 @@ GATES promoting a task class up the acceptance-delegation ladder (T0 → T1 → 
 - If no store is configured (`$QC_METRIC_STORE` unset and no `--store`), it is a
   **non-breaking no-op**: it exits 0 and writes only a one-line diagnostic notice to
   **stderr** (never stdout), so wiring it into a review flow can never break that flow.
-- The authoritative schema + calculator live in llm-playground
+- The authoritative schema + calculator live in eval-repo
   (`qc-metrics/schema.md`, `qc_metric.py`). This emitter carries a thin fail-closed
   mirror of the schema check so a malformed event never lands in the store.
 
 ## Store resolution
 
-`--store <path>`  >  `$QC_METRIC_STORE`  >  no-op. Point it at the llm-playground store:
+`--store <path>`  >  `$QC_METRIC_STORE`  >  no-op. Point it at the eval-repo store:
 
 ```sh
 export QC_METRIC_STORE="$HOME/projects/llm-playground/qc-metrics/events.jsonl"

@@ -5,7 +5,7 @@
 
 ## 0. Context / thesis
 
-The 2026-07-14 audit of TWGameProject's 2026-07-10 codex-orchestrated hetero run found ~70 orphan
+The 2026-07-14 audit of GameProject's 2026-07-10 codex-orchestrated hetero run found ~70 orphan
 branches (O(engines×tasks×rounds)) plus a 46-commit integration candidate
 (`ceo-integration-candidate-r1`) that was never merged into develop. Verdict: the structural main
 cause is autopilot's — "merge-back + branch GC is owned by depth 0" exists only as prose
@@ -31,7 +31,7 @@ most valuable output is the thing that never lands) and unbounded branch accumul
 
 ## 2. OKR / KRs
 
-**Objective**: TWGameProject-style residue becomes structurally impossible to happen *silently*.
+**Objective**: GameProject-style residue becomes structurally impossible to happen *silently*.
 
 - **KR1 (gate)**: A deterministic check exists — dispatch-owned integration-candidate branches
   ahead of the integration target ⇒ non-zero exit demanding explicit adjudication — and is wired
@@ -273,7 +273,7 @@ fail closed with exit 2.
   the acceptance lists above; uses `mktemp -d` under `$TMPDIR` per the multi-user-/tmp lesson).
 - Script-gated: full suite and portability diff-scoped zero regression; any nonzero group is
   reproduced on immutable base and recorded PRE_EXISTING DEFERRED.
-- Human-gated: none beyond Board's standing qc — the reaper is never pointed at TWGameProject in
+- Human-gated: none beyond Board's standing qc — the reaper is never pointed at GameProject in
   this plan (user deferred that residue 2026-07-14).
 - Dogfood: `scan`/`check` on the autopilot repo itself (expected: zero dispatch-owned branches ⇒
   clean exit 0) recorded in the ship notes.
@@ -295,7 +295,7 @@ fail closed with exit 2.
 
 ## 7. Out of scope (focus as subtraction)
 
-- Executing any cleanup on TWGameProject (user adjudicated: fully deferred 2026-07-14).
+- Executing any cleanup on GameProject (user adjudicated: fully deferred 2026-07-14).
 - codex-native `spawn_agent` containment (separate BACKLOG entry).
 - E1 manifest-compliance merge gate (separate BACKLOG entry).
 - `unit-<id>-<run-id>` batch branches — owned by `dispatch-batch.sh` verify/merge-back/abort

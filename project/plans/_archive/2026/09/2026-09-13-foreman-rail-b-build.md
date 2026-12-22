@@ -10,7 +10,7 @@ built, and the policy forks taken conservatively so the operator can reverse the
 | Piece | Kind | Why |
 |---|---|---|
 | `scripts/lib/main-checkout-boundary.sh` | extraction | `_fp_unverifiable` / `main_checkout_fingerprint` / `build_hands_git_env` move out of `dispatch-hetero.sh` unchanged in behaviour so both rails run ONE implementation. `dispatch-hetero.test.sh` (279) is the regression test for the extraction and runs BEFORE any foreman code exists |
-| `scripts/wait-dispatch-results.js` | new, general rail | chatgpt-tunnel-host (B): the exit-file contract already exists (`dispatch-detach.sh:46`, `dispatch-hetero.sh` `EXIT_FILE`) — what was missing is a wait primitive. Blocks on `<ledger>.results/<run_id>.<stage>.exit`, names the missing ones on timeout |
+| `scripts/wait-dispatch-results.js` | new, general rail | tunnel-repo-host (B): the exit-file contract already exists (`dispatch-detach.sh:46`, `dispatch-hetero.sh` `EXIT_FILE`) — what was missing is a wait primitive. Blocks on `<ledger>.results/<run_id>.<stage>.exit`, names the missing ones on timeout |
 | `scripts/dispatch-foreman.sh` | new rail | kimi holds the loop in a dispatcher-created worktree; the rail enforces what `foreman-guard` enforces for Claude |
 | tests, inventory, CHANGELOG/INDEX | — | red-first; `/l5` routing through the rail is a SECOND patch (skill change, different bar) |
 

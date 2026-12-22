@@ -9,7 +9,7 @@
 - 實際發生過的失敗（回歸案例）：
   - F1：操作員要 Flash-Next 模型跑在 V100 主機，PM 把它跟 flashnext-sm120 搞混，因為沒有一份文件能查到「哪個名字是哪個專案、在哪台主機」（11-20）。
   - F2：openclaw 搬遷 v2 用整機 vzdump，PM 核准時沒對照到操作員之前說過「打包目錄」，結果 hub 卡死 4 小時（11-20 至 11-21）。
-  - F3：fleet 沒有架構文件；開機接回席位的功能只有 hangar 一台有，沒有人知道它缺了什麼，結果多接回一個舊的 hangar--claude-2（11-21）。
+  - F3：fleet 沒有架構文件；開機接回席位的功能只有 infra-repo 一台有，沒有人知道它缺了什麼，結果多接回一個舊的 infra-repo--claude-2（11-21）。
   - F4：pane v7.4 交件只看截圖，三輪都不能操作，沒有人知道「互動」根本沒有驗收規格（11-18 至 11-21）。
 
 ## 2. 設計
@@ -93,7 +93,7 @@
 | P1 | 範本、`pm-intake`（含自動確認單）、ledger.sh 的約束旗標、constraints.md 加 F2 回填、hook A/B/C、intake 回歸腳本、hook C 反向探針 | PM 派 sonnet 實作，PM 審 | 無 |
 | P2 | fleet 第一份地圖（task 01M7XBN6） | fleet | 先寫，P1 完成後對齊格式 |
 | P3 | 合併 gate、每日漂移 timer、兩週架構檢查 timer | autopilot | P1 範本 |
-| P4 | hangar、autopilot、codeforge、alfred、hippo、capacity、gpu-line 各自出地圖 | 各 lane，全部平行 | P1 範本 |
+| P4 | infra-repo、autopilot、usage-repo、alfred、hippo、capacity、gpu-line 各自出地圖 | 各 lane，全部平行 | P1 範本 |
 | P5 | 總覽頁 | PM 派 sonnet | P2，加上 P4 至少三份 |
 
 P1 和 P2 現在開；P3 和 P4 在範本出來後平行開。上線日：11-24。
@@ -134,7 +134,7 @@ r3 gen 2 審查（run-r3.out）三家共同的阻擋意見，逐條處理如下�
 1. **F4 不設觀察期**：互動驗收規則從第一天起就擋，「第一週只記錄」只適用於 §2.2 的「相關列」路徑對照。互動驗收要能用機械判斷：
    - 驗收欄必須指到 `tests/interaction/` 底下的腳本。
    - finish-flow 交件時，會拿實際建出來的成品真的跑一次這支腳本，rc 不是 0 就擋。只檢查腳本存不存在不算通過。
-2. **「在哪裡」一定要有 repo 路徑**：每一列至少要有一個 repo 內的路徑 glob，gate 靠它把 diff 對到對應的列。主機只寫角色 id，這個 id 對應 hangar inventory 的鍵。pm-intake 會唯讀讀取 hangar inventory 的索引，用來回答「在哪台主機」（F1）。主機名稱清單由 hangar 維護（/etc/lab/deny.txt），pm 的 host-names.txt 由 PM 維護。
+2. **「在哪裡」一定要有 repo 路徑**：每一列至少要有一個 repo 內的路徑 glob，gate 靠它把 diff 對到對應的列。主機只寫角色 id，這個 id 對應 infra-repo inventory 的鍵。pm-intake 會唯讀讀取 infra-repo inventory 的索引，用來回答「在哪台主機」（F1）。主機名稱清單由 infra-repo 維護（/etc/lab/deny.txt），pm 的 host-names.txt 由 PM 維護。
 3. **hook C 的範圍判斷改成機械式**：
    - constraints.md 開頭有一份固定的範圍字彙表，每個範圍標籤附一組關鍵字。計畫的範圍，就是它內文命中的標籤。
    - 觸發時機：PM 送出 dispatch、reply、task_comment，而且內容帶 ruling，或含「go、凍結、核准」；以及 open-decision close。

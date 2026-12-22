@@ -1,10 +1,10 @@
 # Plan — review ledger retention
 
-> Status: draft, awaiting owner decisions and plan review. Owner: the person who answered decision card d-1eb50117. Branch: not chosen. Frame: docs plan only; nothing here is implemented. No version bump decided here; ship timing is the owner's.
+> Status: draft, awaiting owner decisions and plan review. Owner: the person who answered decision card card-41. Branch: not chosen. Frame: docs plan only; nothing here is implemented. No version bump decided here; ship timing is the owner's.
 
 ## 0. Context / thesis
 
-On 2026-10-22 the owner chose "keep a copy in the home directory" on decision card d-1eb50117 and added "also design a rotate / archive mechanism" (owner brief, this plan). Hetero review already writes a ledger the seat report can read. That ledger lives in session scratch and disappears with the session. This plan specifies an opt-in home-directory copy, a stable layout, a rotate path that does not delete by default, and a report that can read the copy without double-counting.
+On 2026-10-22 the owner chose "keep a copy in the home directory" on decision card card-41 and added "also design a rotate / archive mechanism" (owner brief, this plan). Hetero review already writes a ledger the seat report can read. That ledger lives in session scratch and disappears with the session. This plan specifies an opt-in home-directory copy, a stable layout, a rotate path that does not delete by default, and a report that can read the copy without double-counting.
 
 Facts below are `read-code` (file and line, this worktree, 2026-10-22), `ran-command` (the register row only), or the foreman's measured copy cited as given. Anything else is UNVERIFIED. `.claude-plugin/plugin.json` line 3 reads `3.0.0-alpha.6` (read-code). This plan does not bump that version.
 
@@ -224,7 +224,7 @@ Items in 4.6. Also: changing how `scripts/hetero-review-loop.js` chooses the sou
 
 ## 8. Open questions
 
-Decided 2026-10-22 (d-3d5e0503): owner accepted all recommendations.
+Decided 2026-10-22 (card-42): owner accepted all recommendations.
 
 - `include_diff`: no. `diff.txt` is not stored; `include_diff` defaults to false.
 - After compress: keep both the tar and the original directory (`rotate_remove_source` stays false until the owner sets it).

@@ -45,7 +45,7 @@ Conclusion: R2's fatal "no consumption path" is genuinely resolved. §11-B (veri
 
 **Scope-aware routing**: the scan already attributes each signal to its originating project via the in-line `cwd`. So `distill review` routes each approved skill by scope:
 - **Global/personal** (e.g. fix-git-identity, remote-dev-handoff) → `~/.claude/skills/<key>/`
-- **Project-specific** (e.g. an llm-playground eval rule, a hangar file-guard) → `<that-project>/.claude/skills/<key>/`
+- **Project-specific** (e.g. an eval-repo eval rule, a infra-repo file-guard) → `<that-project>/.claude/skills/<key>/`
 CC's personal-vs-project-vs-plugin scoping (verified §0.1) backs this. autopilot's repo stays clean; the user's two skill tiers receive the products.
 
 ## 0.3 Fleet model — sync is a first-class concern, not P4 docs (the case is MANY machines)

@@ -51,7 +51,7 @@
   - `AUTOPILOT_RULE_LAYERS=0`：最高優先強制關閉。
   - `AUTOPILOT_RULE_LAYERS_SEATS`：逗號分隔白名單（如 `canary-member--claude`），覆寫設定檔。
   - `~/.autopilot/config.json`：`{ "rule_layers": { "seats": ["canary-member--claude"] } }`（預設空陣列＝全關）。
-- **角色解析**：依序讀取顯式參數／`AUTOPILOT_RULE_LAYER_ROLE`／`rule_layers.role` → 席位位址（`pm--claude`→`pm`、`*-lead--claude`／`hangar--claude`→`lead`、其餘→`member`）→ `scripts/lib/team.js` fallback。
+- **角色解析**：依序讀取顯式參數／`AUTOPILOT_RULE_LAYER_ROLE`／`rule_layers.role` → 席位位址（`pm--claude`→`pm`、`*-lead--claude`／`infra-repo--claude`→`lead`、其餘→`member`）→ `scripts/lib/team.js` fallback。
 - **快取前綴穩定性**：渲染出的 `[Autopilot Seat Rules — L1 Core + L2 Role:<role>]` 不含絕對路徑、時間戳或 session id，跨不同 session 與工作目錄維持 **100% byte-identical**。
 
 ### 2. 起席接線（`hooks/session-start.js` + `src/hooks/handlers/session-start.js`）
@@ -143,7 +143,7 @@
 ## 六、未做與後續項
 
 - **未在此單裁減根 `CLAUDE.md`／`AGENTS.md`**：依「先在一席試」原則，保留根檔完整以免影響非試驗席與既有規則錨點；待單席試跑觀察通過並取得 PM go 後，再進入第二階段裁剪根檔與接線外部派工腳本預設旗標。
-- **未動外部 `~/.claude/CLAUDE.md`**：受安全紅線與 repo 邊界限制，全域規則檔由後續 operator／hangar 流程比對同步。
+- **未動外部 `~/.claude/CLAUDE.md`**：受安全紅線與 repo 邊界限制，全域規則檔由後續 operator／infra-repo 流程比對同步。
 
 ## 七、Phases
 <!-- phases:v1 -->

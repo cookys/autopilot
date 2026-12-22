@@ -11,7 +11,7 @@ Frame：只寫計畫，本次不改任何腳本、hook 或文件（除了這一�
 | 預設 binary ＋ CLI 縫 | `:128`、`:152` | `KIMI_BIN="kimi"`；`--kimi-bin` 是唯一測試縫 |
 | 結果 JSON 的 `runner` 與 audit 註記 | `:185` | `"runner":"kimi"` 與 `audit_note` 都寫死字面 |
 | kimi 停權閘 | `:220` | `lib/kimi-local-stop.js check`：沒有 `AUTOPILOT_KIMI_LOCAL_ALLOW=1` 就 `precondition_failed`（grok 路徑不需要這道） |
-| CN 守門呼叫 | `:222` | 固定 `--runner kimi --endpoint kimi`（d-1dfcf757 註記：本軌永遠是 Kimi） |
+| CN 守門呼叫 | `:222` | 固定 `--runner kimi --endpoint kimi`（card-6 註記：本軌永遠是 Kimi） |
 | binary 存在檢查 | `:225` | `command -v "$KIMI_BIN"`，錯誤訊息寫死 "kimi binary not found" |
 | resume 前置條件文案 | `:265` | 以 kimi 探針 p6（異 cwd 拒 resume）為理由保留 worktree |
 | 事件流 runner 欄位 | `:121` | `agent_event_emit_init "foreman" "kimi"` |

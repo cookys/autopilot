@@ -14,7 +14,7 @@ Switch only if all four hold:
 
 All three engines run the same SWE34 task set, harness and seed. Recorded per engine: resolved, median seconds per task, integrity violations, quota used.
 
-If all four pass: pace-select puts hydrogen first for implementer, others only when it is behind pace; the fleet-wide CLI rollout goes to hangar (backup, sha16, rollback). Otherwise hydrogen stays a candidate.
+If all four pass: pace-select puts hydrogen first for implementer, others only when it is behind pace; the fleet-wide CLI rollout goes to infra-repo (backup, sha16, rollback). Otherwise hydrogen stays a candidate.
 
 Review of the result: agyclaude (PM; not grok, not codex), glm as fallback.
 

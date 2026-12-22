@@ -17,6 +17,6 @@ R12: every phase row has a launch date on or after 2026-11-22 Taipei time, a fle
 R13: the Stop-hook false-block work is attached to the existing task 01M7XQVB and no second task is opened for it.
 R14: the split with the fleet lane is stated: MCP tools and fleet CLI belong to fleet, the four requester tools stay on task 01M7XSNQ, and the hook-side Stop work belongs to autopilot.
 R15: the weekly run is delivered as a script plus one call example, with the schedule itself owned by an external lane.
-R16: measurement reads only the seat's own transcripts (d-7436a800) and, for other seats, only usage number fields (d-d031e0de); tests use a sandbox home and never read the real ~/.claude.
+R16: measurement reads only the seat's own transcripts (card-17) and, for other seats, only usage number fields (card-18); tests use a sandbox home and never read the real ~/.claude.
 R17: no version bump, no hosted CI workflow, no private network address literal in any committed file.
 R18: cited numbers from PM task 01M7XSVA are quoted as given (511 calls, about 98 white turns, 19 percent, 15 help, 41 errors, 42 Stop blocks) and are not re-measured by the plan.

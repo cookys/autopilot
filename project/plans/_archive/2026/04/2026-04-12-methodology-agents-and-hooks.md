@@ -110,7 +110,7 @@
 - **不**自建 role agent（fullstack / frontend / migration / db / refactor）— 留給 voltagent
 - **不**改現有 12 skill 的 API — 只做新增 + 文字擴充（`skills/quality-pipeline/**` 為本計畫唯一要改的 skill，且只改 prose 不改 API）
 - **不**強制用戶安裝 voltagent — README 寫「推薦搭配」不是「必要依賴」
-- **不**把 TWGameProject-specific 內容放進 autopilot — 留在 `server/.claude/`
+- **不**把 GameProject-specific 內容放進 autopilot — 留在 `server/.claude/`
 
 ### 2.3 已知方法論缺口（per review r1 S1）
 

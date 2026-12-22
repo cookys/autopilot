@@ -4,7 +4,7 @@
 
 ## 0. Context / thesis
 
-The 2026-07-26 TWGame review session rejected usable providers before reading the canonical
+The 2026-07-26 game-org review session rejected usable providers before reading the canonical
 Autopilot configuration, missed the native Kimi CLI and its `kimi-code/k3` alias, trusted stale
 Grok state, and discovered a verification-author qualification gap only near closeout.
 

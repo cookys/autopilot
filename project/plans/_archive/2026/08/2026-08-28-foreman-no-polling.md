@@ -4,7 +4,7 @@ Status: **implemented on `feat/foreman-no-polling`** (not merged).
 
 ## Background
 
-revival.3d session `5ca9b104` cost split: 30 opus foremen, 28 of them spent more
+game-repo-2 session `5ca9b104` cost split: 30 opus foremen, 28 of them spent more
 than all their sonnet leaves combined (foremen 227M vs leaves 130M). Tool mix
 3971 Bash / 337 Edit. Bash is almost entirely `sleep 240` loops plus
 `cat <leaf>.output` fed back into the foreman context. Every wake is a full-price
@@ -33,7 +33,7 @@ BACKLOG 2026-08-28 item 1 (P1). Item 2 (implementer ladder) is a sibling branch.
 | c | Bash tool_use count > 40 |
 
 Stdout JSON `{file, verdict, reasons[], counts}`. Exit 1 if any file is RED.
-`--self-test` uses in-process fixtures (never copies revival.3d samples into the
+`--self-test` uses in-process fixtures (never copies game-repo-2 samples into the
 repo).
 
 ## Out of scope

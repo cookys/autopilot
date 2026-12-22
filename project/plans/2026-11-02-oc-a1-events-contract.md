@@ -47,9 +47,9 @@ Constraints inherited from the repo:
 - Liveness and task state are observed by the courier (pid, member state, lock, heartbeat), never taken from a model's own claim.
 - hippo stores records as plain files on normal git branches; no custom refs, no git notes, no binary database in git.
 - hippo ids are ULIDs on disk; short prefixes are display-only; never sequential ids.
-- hippo never stores secrets or credentials; it stores where to obtain them. hippo does no embeddings or semantic search (mnemos does).
+- hippo never stores secrets or credentials; it stores where to obtain them. hippo does no embeddings or semantic search (memory-repo does).
 - A model never writes hippo record files directly; all writes go through the `hippo` CLI; `hippo check` runs on read, after merge and before commit, and names the offending file on failure.
-- Signature verification is done by software (hangar verifier), never by a model; no private signing key is reachable by any agent process.
+- Signature verification is done by software (infra-repo verifier), never by a model; no private signing key is reachable by any agent process.
 - A valid signature never authorizes a production target in this plan; production stays denied.
 - `fleet approve` stays a human tty gate; no model runs it.
 - Credentials move by 0600 file, never via chat, fleet message or a model's view.
@@ -61,7 +61,7 @@ Constraints inherited from the repo:
   - New subcommand `autopilot status events` and new schema; existing `status` subcommands, `autopilot.runs-live/1` and all sidecars are untouched. The unknown-subcommand message in `src/status/cli.js` and the usage text in `bin/autopilot.js` gain `events`.
   - One additive writer change: review chain entries written by `scripts/hetero-review-loop.js` gain `collected_at` (set in `collect`) and `finalized_at` (set in `finalize`), ISO strings. Old entries lack them; the reader falls back to file mtime and marks `ts_basis:"mtime"`. Unknown chain fields must not break existing readers (E2 runs `hooks/tests/hetero-review-loop.test.sh` and `scripts/review-input.test.js`).
   - A second additive writer change (decided §8 Q1): `collect` writes a ledger pointer `<git-common-dir>/autopilot/review-ledgers.txt` (one absolute ledger dir per line, appended if absent) so discovery needs no configuration; `hooks/tests/hetero-review-loop.test.sh` gets an assertion and a red-check.
-  - Consumers: hangar `console` (C1/C2) and A4 read the JSON; they pin `schema == "autopilot.events/1"`, ignore unknown fields, skip unknown `kind` values and tolerate unknown `warnings[].code`, `source` and `row_kind` values (open sets, see E1). Migration: none.
+  - Consumers: infra-repo `console` (C1/C2) and A4 read the JSON; they pin `schema == "autopilot.events/1"`, ignore unknown fields, skip unknown `kind` values and tolerate unknown `warnings[].code`, `source` and `row_kind` values (open sets, see E1). Migration: none.
 - **Dependency decision**: `platform/stdlib`. Node built-ins (`fs`, `crypto`, `child_process` for `git`); git is already required by the repo. No JSON-schema library: `schemas/events.schema.json` is validated by the existing `scripts/validate-json-schema.js`.
 
 ## 3. File-structure map
@@ -168,7 +168,7 @@ Not exposed on purpose: `repo_identity`, `prompt_file`, `log_path`, `worktree`, 
 | C1 `hangar console project <name>`, C2 per-project overview | `dispatch.started/ended` (`run_id`, `role`, `runner`, `model`, `final_status`, `duration_s`) for started/ended counts and last activity (max `ts`). The absence of `dispatch.ended` means "not ended", not "running": C1 takes liveness from `autopilot status runs --json`, never from this feed; `cost.turn` (`cost_usd`, `input_tokens`, `output_tokens`, `tier`, `model`, `session`) for cost and tokens today (UTC day); `review.finalized` (`phase`, `generation`, `verdict`, `open_findings`, `reviewed_seats`, `total_seats`) and `review.collected` (`findings_total`, `findings_by_severity`) for review stats; `qc.verdict` (`commit`, `verdict`, `basis`) |
 | C1 `decisions`, C2 decisions panel | `decision.row` (all self-reported; a panel labels vetoes "recorded veto") (`row_kind`, `decision_id`, `class`, `reversibility`, `rationale`, `target_decision_id`) to list autonomous decisions and vetoes (open operator cards come from fleet, not here) |
 | A4 anomaly cards | `cost.turn.cost_usd` and `dispatch.ended.duration_s` against the median of the previous N same-`role`/`model` events (cost or time N x median); `dispatch.started` count per source and window for burst; `dispatch.started` repeats per `parent_run_id` lineage and `decision.row` `row_kind=ladder` for ">2 retries"; quota % is not in A1 (§8 Q2) |
-| G1 dashboard | every `data.basis=self_reported` value (`qc.verdict`, **all** `decision.row` including veto and ladder, `run.stage`) must not be rendered as verified state (fail closed: only a `basis` value listed as observed in the doc renders as observed; an unknown or missing `basis` renders as "recorded"): show it as "recorded" or "claimed", never as observed; events without `basis` (`dispatch.*`, `cost.turn`, `review.*`) are written by autopilot tooling and are telemetry, not attestation (ADR-0001), and `basis` is an open set (an `observed` value may be added later, additively); `review.finalized.verdict`, `qc.verdict.verdict`, `dispatch.ended.final_status`, `cost.turn.cost_usd`, `run.stage.stage`, plus the rows above; hangar's dashboard source table maps each rendered field to a row of this table |
+| G1 dashboard | every `data.basis=self_reported` value (`qc.verdict`, **all** `decision.row` including veto and ladder, `run.stage`) must not be rendered as verified state (fail closed: only a `basis` value listed as observed in the doc renders as observed; an unknown or missing `basis` renders as "recorded"): show it as "recorded" or "claimed", never as observed; events without `basis` (`dispatch.*`, `cost.turn`, `review.*`) are written by autopilot tooling and are telemetry, not attestation (ADR-0001), and `basis` is an open set (an `observed` value may be added later, additively); `review.finalized.verdict`, `qc.verdict.verdict`, `dispatch.ended.final_status`, `cost.turn.cost_usd`, `run.stage.stage`, plus the rows above; infra-repo's dashboard source table maps each rendered field to a row of this table |
 | all | envelope `schema`, `generated_at` (data age), `cursor`, `has_more`, `sources[].state`, `warnings[]` |
 
 **Fixture** (`scripts/lib/events-fixture.js`): `buildFixture({dir})` creates under a tempdir HOME/TMPDIR (env built from an explicit allowlist, never copied from `process.env`; `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL` = a tempdir file):
@@ -269,7 +269,7 @@ Acceptance (A1 as a whole, from the master plan): a fixture repo yields each eve
 | performance | `node scripts/status-events-bench.js` | script |
 | writer change safe | `bash hooks/tests/run.sh hetero-review-loop`, `node --test scripts/review-input.test.js` | script |
 | layout | `node scripts/layout-lint.js` | script |
-| consumer fit | hangar C1 fixture test reads the doc's example envelope; the A4 author reads the consumer table before coding | human read at C1/A4 plan time |
+| consumer fit | infra-repo C1 fixture test reads the doc's example envelope; the A4 author reads the consumer table before coding | human read at C1/A4 plan time |
 
 Every new test is red-checked (restore the old behaviour, watch it fail); the transcript names the reverted hunk. No hosted CI; local gates only.
 

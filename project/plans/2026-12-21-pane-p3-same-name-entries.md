@@ -28,7 +28,7 @@ Fleet-Task: 01MABVRSV2XHDXXX54ASS7MQHZ
 5. 冪等：同一個 sha 重跑，輸出目錄內容相同。
 6. repo 本身的 `hooks/hooks.json` 維持 `../mods/register.ts`。
 
-實際在哪台機器、哪個設定目錄安裝這份來源，是 hangar 的事，本單不做。
+實際在哪台機器、哪個設定目錄安裝這份來源，是 infra-repo 的事，本單不做。
 
 ## 要刪的舊接線（與切換同一個 commit）
 
@@ -39,7 +39,7 @@ Fleet-Task: 01MABVRSV2XHDXXX54ASS7MQHZ
 
 ## 待辦（本單不停寫）
 
-`FleetSummary` 寫 `autopilot.fleet` atom 的那段先留著。外部消費端 codeforge forge-stats 還沒改讀 `~/.autopilot/state/fleet.json`。等 codeforge 子單 `01MAC7J0VF` 合併後再刪 atom 寫入。
+`FleetSummary` 寫 `autopilot.fleet` atom 的那段先留著。外部消費端 usage-repo forge-stats 還沒改讀 `~/.autopilot/state/fleet.json`。等 usage-repo 子單 `01MAC7J0VF` 合併後再刪 atom 寫入。
 
 ## profile-link
 
@@ -47,7 +47,7 @@ Fleet-Task: 01MABVRSV2XHDXXX54ASS7MQHZ
 
 - worker 設定目錄必須排除這兩項（`apply --entries` 不含 `plugins`、`settings.json`）。
 - PM 席另外從 `pm-plugin-source.sh` 的輸出安裝 plugin。
-- 本單只加註解並寫進 `docs/guide/accounts.md` 與 `references/mods.md`；不改 hangar 裝機步驟。
+- 本單只加註解並寫進 `docs/guide/accounts.md` 與 `references/mods.md`；不改 infra-repo 裝機步驟。
 
 ## 驗收讀數
 
@@ -58,4 +58,4 @@ Fleet-Task: 01MABVRSV2XHDXXX54ASS7MQHZ
 5. P1 在 `mods/core` 的讀數測試切換後仍全綠：固定 `turn.step` 的 `seat.tps`、advisory toast、reload 後重臂。
 6. `bash mods/core/run-tests.sh`、`bash mods/live/run-tests.sh`、`bash mods/viewer/run-tests.sh` 全綠；`bash scripts/sync-all.sh` 與 `--check`；新腳本 `bash -n`。
 
-r3 表上「PM 席以指定卡片 ID 回覆後讀到落盤」與真實兩席互動 session，屬 hangar / 上線讀回，不在本 worktree 的機器讀數裡。
+r3 表上「PM 席以指定卡片 ID 回覆後讀到落盤」與真實兩席互動 session，屬 infra-repo / 上線讀回，不在本 worktree 的機器讀數裡。

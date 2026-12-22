@@ -10,7 +10,7 @@ const pad = (s, n) => s + ' '.repeat(Math.max(0, n - dw(s)));
 const L = Math.round(cols * 0.29) - 1; // left content cells; the 36 -> ~59 at 209
 const R = cols - 3 - L;
 const body = rowsTotal - 5;
-const cards = ['部署前是否先跑完整回歸測試？', '資料庫 migration 鎖表策略選擇：先鎖表還是線上變更', '第三方 API 逾時重試次數上限調整', '快取失效策略改為 write-through 並保留舊鍵一天', '日誌保留天數從 30 天調為 14 天', '啟用新版本認證中介軟體前的相容性檢查', '調整背景佇列併發數為 8', '移除舊版相容性路由與對應的測試', '更新容器映像基礎版本到最新的長期支援版', '切換預設遙測取樣率至 10%', '合併兩份設定檔為單一 schema', '調整日誌輪替週期', '外掛更新時機：本週還是下週', '預覽先拍幾欄', 'hippo 安裝 canary 範圍', 'mnemos 匯入前先做快照', 'alfred 上線時間', 'lab gate 放行條件'];
+const cards = ['部署前是否先跑完整回歸測試？', '資料庫 migration 鎖表策略選擇：先鎖表還是線上變更', '第三方 API 逾時重試次數上限調整', '快取失效策略改為 write-through 並保留舊鍵一天', '日誌保留天數從 30 天調為 14 天', '啟用新版本認證中介軟體前的相容性檢查', '調整背景佇列併發數為 8', '移除舊版相容性路由與對應的測試', '更新容器映像基礎版本到最新的長期支援版', '切換預設遙測取樣率至 10%', '合併兩份設定檔為單一 schema', '調整日誌輪替週期', '外掛更新時機：本週還是下週', '預覽先拍幾欄', 'hippo 安裝 canary 範圍', 'memory-repo 匯入前先做快照', 'alfred 上線時間', 'lab gate 放行條件'];
 const shown = cards.slice(0, body);
 const remaining = cards.length - shown.length;
 const left = shown.map((c, i) => { const num = String(i + 1).padStart(2, ' ') + '. '; let s = num + c; if (i === body - 1 && remaining > 0) { const more = `↓另 ${remaining} 張`; return ' ' + pad(s, L - 2 - dw(more)) + more + ' '; } return ' ' + pad(s, L - 1); });

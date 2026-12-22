@@ -56,7 +56,7 @@ Fleet-Task: 01M9BD3C4R8MSM7APD6ZWPYW6W
 - **KR3**：依 runner 的實際模式驗收（附錄 A、B 的實測）：
   - agy 帶 `--agy-edit-only` 派一張需要 worker 跑 shell 的單，在建立 worktree 前就 exit 6，訊息點名 shell；預設模式（允許 shell）的同一張單照常派出。
   - codex 派一張需要遠端 git（fetch、push）的單，exit 6，訊息點名遠端 git；只需本地 git 與 shell 的單照常派出。codex 的一般網路能力沒有獨立實測前，不列進拒派條件。
-- **KR4**：事先列出目標主機清單（hangar 盤點上每台主機的每個 autopilot 安裝）。每台各自讀回一次，確認合併 sha 前 16 碼；若有新 hook 檔，也確認 `install-hooks.sh` 的 bridge 已建好。缺一台、或任何一台 sha 對不上，KR4 都不算完成。
+- **KR4**：事先列出目標主機清單（infra-repo 盤點上每台主機的每個 autopilot 安裝）。每台各自讀回一次，確認合併 sha 前 16 碼；若有新 hook 檔，也確認 `install-hooks.sh` 的 bridge 已建好。缺一台、或任何一台 sha 對不上，KR4 都不算完成。
 
 ## 2.5 Global Constraints
 
@@ -91,7 +91,7 @@ Fleet-Task: 01M9BD3C4R8MSM7APD6ZWPYW6W
 3. **終態機器收尾**：`ticket-closeout.js --task <id>` 讀登記逐項處理：
    - 已合進整合分支 → 刪本地分支（`git branch -d`）與工作目錄；
    - 沒合進（取消、退回、被取代）→ 先封存再刪（PM 01M9BW6NPJ：R2 保護的是「沒進主幹的工作不能消失」，不是本地分支名）：
-     - 封存命名與還原指令跟存量清理（01M9BQHZ72，hangar `runbooks/branch-archive-sweep.md`）共用同一套：`refs/archive/<YYYY-MM-DD>/<原分支名>`，不另立一套；
+     - 封存命名與還原指令跟存量清理（01M9BQHZ72，infra-repo `runbooks/branch-archive-sweep.md`）共用同一套：`refs/archive/<YYYY-MM-DD>/<原分支名>`，不另立一套；
      - 封存成功的定義寫死：封存 ref 已推到遠端，**而且** `git ls-remote` 讀回的 sha 等於本地 tip。兩者都成立才刪本地分支（`git branch -D` 只用在這條已驗證封存的路徑）和工作目錄，residue 記一行：原分支名、封存 ref、tip、單號、還原指令一行；
      - 推不上去或讀回不符：保留本地分支，residue 標「封存失敗」。只有這一類算殘留，計入背壓門檻；
      - residue 裡「已封存未合併」的列不計入背壓，由用量週報每週列出各線有幾條，交該線組長決定要不要撿回來；「先不合併必須留下有期限的單」（01M9BD423Z）讀的是同一個檔；
@@ -265,7 +265,7 @@ scope:
 | agy 只改檔指令（`agy_edit_only_directive`，禁 shell 與 git） | agy 早期版本長指令轉背景後回合先結束，改檔沒存 | 2026-09-02（fa9b4a64d9） | 已改：預設允許前景 shell 與本地 git，只改檔改成 `--agy-edit-only` 才加（PM 01M9BFCFM3，develop 852fdd8dee） |
 | codex 用受管 Codex home + bwrap 沙盒 | 不讓 worker 讀到真實設定與憑證 | 2026-11-09（86cd7ea8e0） | 有效 |
 | worker git 不讀全域設定（`GIT_CONFIG_GLOBAL=/dev/null`） | 隔離操作員的全域 git 設定與 hook | 2026-11-27（ecc7f5f21a） | 有效 |
-| Strix 量測窗等待（`strix-bench-window`） | 量測期間不讓派工搶資源 | 2026-12-03（8316b38e82） | 範圍過寬，01M9BB6PEJ 改成只對用 Strix 的派工生效 |
+| host-s 量測窗等待（`strix-bench-window`） | 量測期間不讓派工搶資源 | 2026-12-03（8316b38e82） | 範圍過寬，01M9BB6PEJ 改成只對用 host-s 的派工生效 |
 
 ## 附錄 B：runner 能力實測（PM 01M9BEPR78，經 dispatch-hetero 實跑，同主機）
 

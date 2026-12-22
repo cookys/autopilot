@@ -1,8 +1,8 @@
 # Qualification feed: adopt `--from <url|path>`, effort in the seat, environment ≠ exam identity
 
 Status: **shipped — v2.35.9** (merge `28bc2c78`; project README archived under `docs/projects/_archive/2026/09/2026-09-02-qualification-feed-adopt/`). Original handoff framing kept below for the record. Owner: the autopilot session on <host>. Board decisions and
-the feed contract are fixed (llm-playground plan 065, private repo); this doc carries everything
-needed here. Report back over the fleet relay to the llm-playground session on <host> with
+the feed contract are fixed (eval-repo plan 065, private repo); this doc carries everything
+needed here. Report back over the fleet relay to the eval-repo session on <host> with
 the commit sha.
 
 ## Background (why)
@@ -11,7 +11,7 @@ Every autopilot user who enables a hetero role pays 24 dispatches per seat to qu
 "adopt someone else's administration" path already exists (`references/qualification-defaults.md`,
 `scripts/adopt-qualification-defaults.js`) but the artifact is baked into the plugin release: static,
 17 rows, invisible, and it cannot carry the board score or later strikes. The maintainer's
-administrations are now a committed ledger in llm-playground (plan 064) and will be published as a
+administrations are now a committed ledger in eval-repo (plan 064) and will be published as a
 public feed from model-dyno. This side makes autopilot able to **opt in** to that feed.
 
 Board decisions (2026-09-02, verbatim intent):
@@ -80,7 +80,7 @@ new evidence producer, auto-adoption.
 
 - **Tests writing into the real store.** `hooks/tests/engine-qualify.test.sh` appended 100
   `eng-review` reviewer rows to `~/.autopilot/engine-scorecard/scorecard.jsonl` between 2026-06-30
-  and 2026-07-24 (the maintainer's real ledger; llm-playground now filters them). Every new test
+  and 2026-07-24 (the maintainer's real ledger; eval-repo now filters them). Every new test
   must isolate with `--store` / `ENGINE_CAPABILITY_DIR` / `ENGINE_SCORECARD_DIR`; add a guard that
   fails the suite if a test touches `~/.autopilot`. Fixing that existing test is in scope.
 - `scripts/validate-json-schema.js` rejects non-integer JSON numbers (BACKLOG:143). The feed's
@@ -117,5 +117,5 @@ new evidence producer, auto-adoption.
 ## Report back
 
 `fleet send --instance 01M1G0G3C35PY9AQNC5HQDJ1MB "<commit sha> + what changed + anything in the
-feed contract that had to change"` — the llm-playground side (producer, publish workflow, dyno page)
+feed contract that had to change"` — the eval-repo side (producer, publish workflow, dyno page)
 is being built in parallel against the same sample; a contract change needs both sides.

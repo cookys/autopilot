@@ -1,5 +1,5 @@
 # Plan — G40-data: the agent lane gets its own live quota for every alias
-> Status: design only (no code in this plan's authoring commit); P4/P5 parked. Owner: PM program. Branch: `hands/g40data/1`. Size: S (design); implementation phases below. Frame: builds on G37 (`project/plans/2026-11-03-g37-account-switching.md`) and the codeforge G40 design (codeforge `feature/g40-usage-accounts` @ `98c7a8b`, `doc/plans/2026-11-03-g40-usage-accounts.md`).
+> Status: design only (no code in this plan's authoring commit); P4/P5 parked. Owner: PM program. Branch: `hands/g40data/1`. Size: S (design); implementation phases below. Frame: builds on G37 (`project/plans/2026-11-03-g37-account-switching.md`) and the usage-repo G40 design (usage-repo `feature/g40-usage-accounts` @ `98c7a8b`, `doc/plans/2026-11-03-g40-usage-accounts.md`).
 > 稽核（2026-11-21，PM 01M7XQRV）：仍要做。P4/P5 parked；前置：g40 資料階段結論；建議執行者 hydrogen。證據：BACKLOG.md L1502 Pointer；板頭「P4/P5 parked」。
 >
 > 2026-11-20 schedule (PM 01M7V31A): P4/P5 parked — P5 waits on fleet F4; the 2026-11-10 freeze date lapsed.
@@ -10,13 +10,13 @@
 
 G37 picks an account per headless `claude` call from `codeforge.quota/1` snapshots. Those snapshots are written by the interactive statusline, which never runs under `claude -p`. So every headless-only alias is `class=unknown` forever, and a snapshot is at most as fresh as the last interactive render (G37 section 4.3).
 
-The operator's position: the user lane (statusline, codeforge) and the agent lane (dispatch) are two separate roads. Dispatch must not depend on a file the statusline happens to write. This plan designs how the agent lane obtains per-alias quota by itself, publishes it, and reads a shared view, while still accepting the statusline snapshot as one more source.
+The operator's position: the user lane (statusline, usage-repo) and the agent lane (dispatch) are two separate roads. Dispatch must not depend on a file the statusline happens to write. This plan designs how the agent lane obtains per-alias quota by itself, publishes it, and reads a shared view, while still accepting the statusline snapshot as one more source.
 
 ## 1. Problem
 
 For each alias, `pick` needs a current `{five_hour, seven_day}` utilization and reset time, produced by the agent lane's own traffic (or, optionally and only when enabled, a tiny probe), without reading any credential beyond what G37 already reads, and without per-call cost. Also: a token that expires in a year must warn before it dies.
 
-> Amended 2026-11-04 (d-2d6a93aa): "only when enabled" for the tiny probe is superseded by the per-provider default (on-demand before pick; periodic only for confirmed `false`). See "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): "only when enabled" for the tiny probe is superseded by the per-provider default (on-demand before pick; periodic only for confirmed `false`). See "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 
 ## 2. OKR / KRs
@@ -25,7 +25,7 @@ For each alias, `pick` needs a current `{five_hour, seven_day}` utilization and 
 - KR2 `pick` classifies an alias `ok`/`tight` from an agent-lane observation when no usable statusline snapshot exists.
 - KR3 No new spend by default: probing is off unless an operator switches it on.
 
-> Amended 2026-11-04 (d-2d6a93aa): supersedes the default only: KR3 no longer means "off unless an operator switches it on". The default is now per provider: on-demand probe before pick (spend only on an alias about to be used) for `true`/`unknown`/unconfirmed `false`, periodic probe only for confirmed `false` with a recorded Q5. The "no new spend" intent is carried by the evidence gates. See "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): supersedes the default only: KR3 no longer means "off unless an operator switches it on". The default is now per provider: on-demand probe before pick (spend only on an alias about to be used) for `true`/`unknown`/unconfirmed `false`, periodic probe only for confirmed `false` with a recorded Q5. The "no new spend" intent is carried by the evidence gates. See "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 - KR4 Every alias with a recorded issue date shows days-to-expiry; under 30 days warns.
 - KR5 Every new check ships a negative control (section 9).
@@ -38,7 +38,7 @@ For each alias, `pick` needs a current `{five_hour, seven_day}` utilization and 
 - The wrapper never changes a caller's `--output-format`, exit code or stdout bytes because of quota capture. Capture and publish failures are swallowed (one debug line), never a new exit code.
 - Probe defaults to OFF for every provider. It is enabled only by an explicit config key (5.3).
 
-> Amended 2026-11-04 (d-2d6a93aa): the default is no longer OFF for every provider. It follows the manifest: on-demand probe before pick for `starts_window` `true`/`unknown`, a periodic probe only for confirmed `false`; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan. Superseded only once the P4 build ships; until then probing stays gated off.
+> Amended 2026-11-04 (card-9): the default is no longer OFF for every provider. It follows the manifest: on-demand probe before pick for `starts_window` `true`/`unknown`, a periodic probe only for confirmed `false`; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan. Superseded only once the P4 build ships; until then probing stays gated off.
 
 - ADR-0001: no hash chains, signatures or attestation for these records; freshness comes from re-deriving (the next run or probe), not from proving the writer.
 
@@ -67,15 +67,15 @@ Legend: VERIFIED = measured or read at the cited place; UNVERIFIED = not establi
 
 | # | Fact | Mark | Evidence |
 |---|------|------|----------|
-| V1 | `claude -p ... --output-format stream-json --verbose` emits a `rate_limit_event` between the assistant message and the result | VERIFIED (by codeforge, two runs) | codeforge `98c7a8b` `doc/plans/2026-11-03-g40-usage-accounts.md` section 1.1 row 1; `evidence/2026-11-03-g40-agent-lane-quota/02-sources-and-callers.md` E1 |
+| V1 | `claude -p ... --output-format stream-json --verbose` emits a `rate_limit_event` between the assistant message and the result | VERIFIED (by usage-repo, two runs) | usage-repo `98c7a8b` `doc/plans/2026-11-03-g40-usage-accounts.md` section 1.1 row 1; `evidence/2026-11-03-g40-agent-lane-quota/02-sources-and-callers.md` E1 |
 | V2 | Shape: `rate_limit_info.{status, resetsAt, rateLimitType, unifiedWindows.{five_hour?, seven_day?}.{utilization 0..1, resetsAt unix s, status}}`; values come from `anthropic-ratelimit-unified-*` headers; a window not in the account state is absent | VERIFIED (same source rows 2 and 3) | same |
 | V3 | A probe observed `seven_day` only, no `five_hour`; cause unknown | VERIFIED phenomenon, UNVERIFIED cause | same row 4 |
 | V4 | The wrapper adds no flag; it runs the caller's argv. `parseEnvelope` keeps only the last `type:"result"` line and discards the event line | VERIFIED (code + fixture) | `scripts/claude-account.js` cmdRun/execAttempt/`parseEnvelope`; `01-parseenvelope-fixture.txt` |
-| V5 | Today's claude rails behind the wrapper use `--output-format json` (hetero `scripts/dispatch-hetero.sh:3949,3969,3980`), so they produce no `rate_limit_event` | VERIFIED (static) | evidence E3. That the single-object json form carries no quota field is codeforge's inference (row 5, UNVERIFIED) |
-| V6 | Probe cost: codeforge measured about 0.0016 USD API-equivalent, 8 output tokens, about 7.9K cache-creation tokens; the capability survey did not reproduce that and measured the same command at 0.0033936 USD with 16,412 cache-creation and 222 output tokens. Plan budgets use 0.0034 USD. Subscription plans are not billed per token, so the share of quota consumed is not measured | VERIFIED for tokens and USD (two differing measurements), UNVERIFIED for quota share | codeforge row 7; capability matrix claude field 4 (`project/plans/context/g40-capability-matrix.md`) |
-| V7 | No `claude` subcommand reports usage; `auth status` reports login only. No official usage endpoint was found, so none is used | VERIFIED for the CLI help (codeforge row 11, G37 F1/F2); official-endpoint question UNVERIFIED (no URL to cite) | G37 plan 4.0 F1, F2 |
-| V8 | `setup-token` tokens last 1 year; the command prints the token and does not save it | VERIFIED per official doc and binary constant | `https://code.claude.com/docs/en/authentication` ("generate a one-year OAuth token with `claude setup-token`"); codeforge doc section 2. `claude setup-token --help` lists no option, so a shorter lifetime cannot be requested from the CLI (UNVERIFIED that no env/other route exists) |
-| V9 | Statusline scale is 0..100 (`used_percentage`), `codeforge.quota/1` stores 0..1 | VERIFIED | G37 plan 4.3; codeforge `src/cli/statusline.rs:401-408` |
+| V5 | Today's claude rails behind the wrapper use `--output-format json` (hetero `scripts/dispatch-hetero.sh:3949,3969,3980`), so they produce no `rate_limit_event` | VERIFIED (static) | evidence E3. That the single-object json form carries no quota field is usage-repo's inference (row 5, UNVERIFIED) |
+| V6 | Probe cost: usage-repo measured about 0.0016 USD API-equivalent, 8 output tokens, about 7.9K cache-creation tokens; the capability survey did not reproduce that and measured the same command at 0.0033936 USD with 16,412 cache-creation and 222 output tokens. Plan budgets use 0.0034 USD. Subscription plans are not billed per token, so the share of quota consumed is not measured | VERIFIED for tokens and USD (two differing measurements), UNVERIFIED for quota share | usage-repo row 7; capability matrix claude field 4 (`project/plans/context/g40-capability-matrix.md`) |
+| V7 | No `claude` subcommand reports usage; `auth status` reports login only. No official usage endpoint was found, so none is used | VERIFIED for the CLI help (usage-repo row 11, G37 F1/F2); official-endpoint question UNVERIFIED (no URL to cite) | G37 plan 4.0 F1, F2 |
+| V8 | `setup-token` tokens last 1 year; the command prints the token and does not save it | VERIFIED per official doc and binary constant | `https://code.claude.com/docs/en/authentication` ("generate a one-year OAuth token with `claude setup-token`"); usage-repo doc section 2. `claude setup-token --help` lists no option, so a shorter lifetime cannot be requested from the CLI (UNVERIFIED that no env/other route exists) |
+| V9 | Statusline scale is 0..100 (`used_percentage`), `codeforge.quota/1` stores 0..1 | VERIFIED | G37 plan 4.3; usage-repo `src/cli/statusline.rs:401-408` |
 | V10 | `codeforge.quota/1` has exactly the keys `schema, alias, root, written_at_ms, five_hour, seven_day`: no `source` field | VERIFIED | G37 plan 4.3; `scripts/lib/account-quota.js` header |
 
 ## 5. Design
@@ -84,7 +84,7 @@ Legend: VERIFIED = measured or read at the cited place; UNVERIFIED = not establi
 
 Answer to "does `claude -p` output carry rate-limit info?": yes in stream-json with `--verbose` (V1, V2), per-event fields in V2; unknown for the single json object (V5). It is not on every run, and per V3 a window can be missing. The CLI's condition for emitting the event is UNVERIFIED (Q19; it may be on a change of rounded percentage, reset time, status or threshold, but no primary source says so). So the contract is "an event, when present, is recorded"; absence is not an error and not a zero.
 
-Where: `claude-account.js run`, after `classifyAttempt` for each finished attempt (success or not, but never when the outcome is `token_scrubbed`). A new pure function `extractRateLimit(stdoutText)` scans stdout lines of type `rate_limit_event` (and, per codeforge row 6, `rate_limit_info` on a rejected `result`) and returns the LAST one. Input is the already-scrubbed attempt bytes. Output: windows `rolling_5h` and `weekly` (or none), each with `utilization` copied (already 0..1; boundary rule of 6), `resets_at = resetsAt` (seconds) and `observed_at` = the START time of the attempt in seconds (the wrapper clock when the child was spawned). A lower bound that never overstates freshness: the event carries no time (Q19, N84).
+Where: `claude-account.js run`, after `classifyAttempt` for each finished attempt (success or not, but never when the outcome is `token_scrubbed`). A new pure function `extractRateLimit(stdoutText)` scans stdout lines of type `rate_limit_event` (and, per usage-repo row 6, `rate_limit_info` on a rejected `result`) and returns the LAST one. Input is the already-scrubbed attempt bytes. Output: windows `rolling_5h` and `weekly` (or none), each with `utilization` copied (already 0..1; boundary rule of 6), `resets_at = resetsAt` (seconds) and `observed_at` = the START time of the attempt in seconds (the wrapper clock when the child was spawned). A lower bound that never overstates freshness: the event carries no time (Q19, N84).
 
 Coverage reality (the biggest finding of this plan): with today's `--output-format json` callers (V5) there is no event, so passive capture alone would observe almost nothing from dispatch. Three ways to close it, in order of preference; the choice is a phase gate, not decided here:
 - C1 Rail migration: callers that go through the wrapper switch to `--output-format stream-json --verbose` and read the final `result` line. Touches every rail parser (hetero envelope parsing), so it is M or L and carries regression risk.
@@ -111,24 +111,24 @@ A quiet alias with only old windows falls to `unknown` at 6 h, the same fail-saf
 
 Default OFF for every provider and every manifest: `accounts.quota_probe = "off"`, regardless of the manifest's `starts_window`. Whether a probe starts the provider's window clock decides only what an operator who enables probing gets (enablement and scheduling eligibility are separate):
 
-> Amended 2026-11-04 (d-2d6a93aa): "Default OFF for every provider ... regardless of the manifest's `starts_window`" is replaced by a per-provider default derived from `starts_window` and `starts_window_confidence`; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): "Default OFF for every provider ... regardless of the manifest's `starts_window`" is replaced by a per-provider default derived from `starts_window` and `starts_window_confidence`; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 - `quota_probe = "stale"`: probe only just before pick, and only when the best observation of a candidate is older than N minutes (default 60). Used for `starts_window` `true` or `unknown` (treated as `true`; the glm result, 23.2, is the evidence for the conservative rule).
 
-> Amended 2026-11-04 (d-2d6a93aa): on-demand (`stale`) is now the default for `true`, `unknown` and unconfirmed `false`, not an opt-in mode.
+> Amended 2026-11-04 (card-9): on-demand (`stale`) is now the default for `true`, `unknown` and unconfirmed `false`, not an opt-in mode.
 
 - `quota_probe = "scheduled"`: a standing schedule (19.6 branch A). Accepted at config load only for providers whose manifest says `starts_window: false` with an evidence path; otherwise it is rejected with a message.
 
-> Amended 2026-11-04 (d-2d6a93aa): `scheduled` is now the default (about every 30 minutes, only without a newer observation) for confirmed `false` (`false` + `high` confidence + evidence); see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): `scheduled` is now the default (about every 30 minutes, only without a newer observation) for confirmed `false` (`false` + `high` confidence + evidence); see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 - Claude: its `starts_window` is `unknown` and no Claude experiment has run (19.8). The Claude probe code path (the `stale` trigger and `usage-probe`) may ship, but `quota_probe` stays `off` by default, `scheduled` is rejected for Claude (N66), and until the section 19 result is recorded no document or default may enable it; absent telemetry in that experiment is ambiguous, not a "does not start" result (19.5).
 
-> Amended 2026-11-04 (d-2d6a93aa): for Claude, the operator decision supersedes this paragraph. `unknown` means an on-demand probe before pick when the data is stale; the experiment of section 19 is no longer a precondition for that. Reason on the operator's card: the alias is about to be used anyway, so starting its clock is acceptable. `scheduled` is rejected for Claude only while its manifest is still `unknown` or any periodic-eligibility gate has not passed (`false` + `high` + evidence, and Claude's own Q5 recorded); after that it can flip on evidence like any other provider (N66 keeps the rejection for `unknown`/`true`); see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): for Claude, the operator decision supersedes this paragraph. `unknown` means an on-demand probe before pick when the data is stale; the experiment of section 19 is no longer a precondition for that. Reason on the operator's card: the alias is about to be used anyway, so starting its clock is acceptable. `scheduled` is rejected for Claude only while its manifest is still `unknown` or any periodic-eligibility gate has not passed (`false` + `high` + evidence, and Claude's own Q5 recorded); after that it can flip on evidence like any other provider (N66 keeps the rejection for `unknown`/`true`); see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 
 Cheapest first: (1) official no-quota endpoint: none found (V7), not used; if an official URL turns up, replace the probe with it and record it here. (2) Smallest model call: `claude -p <prompt> --model haiku --output-format stream-json --verbose --tools "" --no-session-persistence`, a few-word prompt, through the alias env (same path as a run). This is byte for byte the matrix's live command (capability matrix, claude field 4). `--no-session-persistence` is kept so a probe leaves no session transcript under the alias's config dir. `--strict-mcp-config` (listed by `claude --help` of 2.1.317) has no live run and is NOT in the argv; it may be added only after a live probe records it. Cost per V6: 0.0034 USD API-equivalent per probe (about 0.02 to 0.03 USD for the 6 to 8 probes of the experiment, up to about 0.08 USD per day per idle alias on a standing hourly schedule, which only the demand rule of 19.6 branch A allows); share of subscription quota UNVERIFIED (Q5).
 
-> Amended 2026-11-04 (d-2d6a93aa): supersedes the cost figure and the schedule: the standing schedule is now about every 30 minutes (up to 48 probes, about 0.16 USD API-equivalent per day per idle alias, 48 x 0.0034), not hourly at 0.08 USD, and only for confirmed `false` with a recorded Q5. The cost is recorded only, with no limit set. See "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): supersedes the cost figure and the schedule: the standing schedule is now about every 30 minutes (up to 48 probes, about 0.16 USD API-equivalent per day per idle alias, 48 x 0.0034), not hourly at 0.08 USD, and only for confirmed `false` with a recorded Q5. The cost is recorded only, with no limit set. See "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 
 Trigger in `stale` mode: the wrapper, in `gather`, asks pure `staleCandidates(accounts, merged, cooldowns, exclude, nowS, minutes)` for aliases that are not excluded or cooling, whose best observation is older than N minutes (or missing), and whose last known `used` is below 0.90 (a tight alias is never probed: it does not need refreshing and is the one most likely to 429). At most one probe per alias per N, serial, at most 1 per `run`, never when the `run` is `--alias`-pinned. A probe's observation is published like any other, `source: probe`. Probe failure (auth, 429, timeout) records nothing, applies the normal cooldown and auth-stop classification, and never blocks the real call; bounded by `accounts.quota_probe_timeout_secs` (default 20). A manual `claude-account.js usage-probe --alias A` (P4) is explicit and prints only `{alias, windows}`.
@@ -148,7 +148,7 @@ Section 8.
 ### 5.6 Item 5 — token expiry
 
 Write point: `accounts-onboard.sh` after the successful token write (the `onboard:token-write` line, about line 215), by a small Node helper call that records, per alias, `issued_at` = now. The script does not know when `setup-token` actually ran (another pane), so `issued_at` is the paste time; a lag of minutes against a 365-day life is irrelevant. File: `<accounts-dir>/<alias>/token-meta.json`, schema `autopilot.token-meta/1`, 0600, `{schema, alias, issued_at, lifetime_days}`. It is NOT put in `registry.json` (strict row keys, evidence E4) and NOT in the live dir (durable data on tmpfs would be lost). Validity: V8 says 365 days; store `lifetime_days = 365` as the default and let the operator override per alias, since the CLI help offers no option and the lifetime of a token made elsewhere is unknown. `token_expires_at = issued_at + lifetime_days*86400`.
-- Warn at 30 days remaining (contract constant, 21.4), higher severity at 7 days, `expired` after. Where it shows: `claude-account.js status` and `env-check` (a stderr warning line, never a failure: expiry is advisory, per the standing "expiry warns, never blocks" rule); the quota record carries both dates so the hub and codeforge can show them.
+- Warn at 30 days remaining (contract constant, 21.4), higher severity at 7 days, `expired` after. Where it shows: `claude-account.js status` and `env-check` (a stderr warning line, never a failure: expiry is advisory, per the standing "expiry warns, never blocks" rule); the quota record carries both dates so the hub and usage-repo can show them.
 - A recorded 401 (`auth_failed`) overrides the dates: `status` shows `invalid` regardless of days left (a token can be revoked early; UNVERIFIED how often); precedence over cached quota is the first bullet after this list.
 - Existing aliases without a file: `status` prints `token_expiry: unknown`; the operator backfills with `claude-account.js token-meta set --alias A --issued-at <date>` (P3). Backfilling from the token file's mtime is not done without the operator's consent (metadata of a secret file).
 - The helper never reads the token file and never prints it.
@@ -174,7 +174,7 @@ The record itself is `fleet.quota/1` (20.2). This section pins every number in i
 
 ### 8.1 `account-quota.js`
 - Reads the mirror view (22.2) through `account-observation.js` and returns `{state, used, source, note, tight_resets}` plus `observed_at` and per-window `sources`. `source` takes the window enum of 20.2 (`passive|endpoint|probe|estimated`) or `none` (reader output only, never stored) instead of `snapshot|none`; every caller that compares `source === 'snapshot'` is found by grep and updated in the same change (no alias kept, per the no-shim rule).
-- `interpretWindows(rows, manifest, nowS)` is pure over the row list (5.2 plus 8.3), so tests need no filesystem. `interpretSnapshot` survives only as the adapter for the codeforge file inside the reporter.
+- `interpretWindows(rows, manifest, nowS)` is pure over the row list (5.2 plus 8.3), so tests need no filesystem. `interpretSnapshot` survives only as the adapter for the usage-repo file inside the reporter.
 - One ingestion rule (F8): until P2b ships, G37's existing direct read of `codeforge.quota/1` is left exactly as it is. P2b moves that read into the reporter's statusline adapter (18.3), which writes the converted row into the mirror whether or not the hub is reachable, and DELETES the direct read from `account-quota.js`. After P2b a `codeforge.quota/1` file is read by exactly one component (N60). Interim precedence (P2 only): per alias, pick judges the mirror row and the snapshot each by its own age and takes the NEWER observation whole (no window-by-window mixing; a tie goes to the mirror); the stale one is ignored (N83).
 - Amended 2026-11-04 (PM ruling): equal stamps go to the snapshot; the mirror takes over only when strictly newer. After D5 a same-second mirror row is a copy of the same snapshot, so a tie carries no new information and G37 parity wins.
 
@@ -219,7 +219,7 @@ Each courier writes only its own row (key includes `writer_courier`, 22.1) and t
 
 `quota_probe` (`off|stale|scheduled`, default `off`; `scheduled` accepted only per 5.3), `quota_probe_stale_minutes` (default 60, range 5..360), `quota_probe_timeout_secs` (default 20), `host_role` (default `agent`), `quota_capture` (`on|off`, default `on`; zero-cost, so on). The token warn levels are contract constants (21.4), not config.
 
-> Amended 2026-11-04 (d-2d6a93aa): the `quota_probe` default `off` becomes a per-provider default resolved from the manifest (key name and values to be settled by the P4 build); see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): the `quota_probe` default `off` becomes a per-provider default resolved from the manifest (key name and values to be settled by the P4 build); see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 
 ## 11. Clock model (the only one)
@@ -235,14 +235,14 @@ Each courier writes only its own row (key includes `writer_courier`, 22.1) and t
 - Q1 With no recent run, does `five_hour` stay absent from the event (V3 cause)? It decides whether an idle alias shows `unknown` or `0`. Needs one operator-authorised comparison measurement (idle alias vs one used within 5 h).
 - Q2 Does one probe start the Claude 5-hour window clock? Gates Claude probing; stays `off` until answered (glm: yes, 19.8).
 
-> Amended 2026-11-04 (d-2d6a93aa): Q2 no longer gates Claude on-demand probing (confirmed by PM); it still gates any periodic probe for Claude, which needs `false` + `high` confidence + evidence + a recorded Claude Q5.
+> Amended 2026-11-04 (card-9): Q2 no longer gates Claude on-demand probing (confirmed by PM); it still gates any periodic probe for Claude, which needs `false` + `high` confidence + evidence + a recorded Claude Q5.
 
 - Q3 Is the stream `result` line equivalent to the single json envelope (C2), and does `--verbose` change stderr? Gates the transparent transform.
-- Q4 Does the single-object `--output-format json` carry any quota field? (codeforge inference only.)
+- Q4 Does the single-object `--output-format json` carry any quota field? (usage-repo inference only.)
 - Q5 How much subscription quota does one probe consume? (tokens known, share unknown.)
 - Q6 Is there an official, quota-free usage endpoint or `claude` subcommand? None found (V7); re-check against the official docs before P4.
 - Q7 `setup-token` lifetime: 1 year per official docs (V8); is it the same for team/enterprise subscriptions, and can the CLI be asked for a shorter lifetime? Unverified; treat 365 as default and allow override.
-- Q9 `host_role` vocabulary (also fleet note F1): enum from hangar's host inventory, or a free bounded string? Contract today: bounded string with the hub's pattern (N39). Owner: PM and fleet.
+- Q9 `host_role` vocabulary (also fleet note F1): enum from infra-repo's host inventory, or a free bounded string? Contract today: bounded string with the hub's pattern (N39). Owner: PM and fleet.
 - Q10 Pick reads the mirror on every run (two small files per alias, cheap); the hub read of P5 adds latency only to the reporter, not to pick. No budget is needed from the fleet side unless pick starts reading the hub directly.
 - Q12 Which of the ten names are providers and which are harnesses? Settled per row by the matrix; until then the provider word list in 20.1 is an example.
 - Q13 `rpm`/`tpm` and `credits` windows: do other lanes display them? The contract stores them, pick ignores rpm/tpm.
@@ -250,7 +250,7 @@ Each courier writes only its own row (key includes `writer_courier`, 22.1) and t
 - Q16 (fleet F2) Does any reader need cross-namespace quota? Assumed namespace-only; cross-namespace reads would need the dispatch-style channel and `_access` consent.
 - Q17 (fleet F3) Is a fleet-side `fleet quota` CLI wanted in v1, or only the courier mirror? This plan builds only the mirror reader.
 - Q21 Ruled (depth-0, 2026-11-04): the record-level `source` is a closed enum. It has one value today, `registry`, allowed only on a placeholder (21.6); an unknown value is rejected; adding a value bumps the contract version (N89). The window-level enum is pinned in 20.2. Only the hub's own pattern (`^[a-z0-9_-]{1,24}$`) is still fleet's to tighten; this plan's validator is already the stricter one. Owner of the hub side: PM and fleet.
-- Q19 The Claude CLI's emission condition for `rate_limit_event` (5.1) is UNVERIFIED. Closed by quoting the exact codeforge or CLI evidence line.
+- Q19 The Claude CLI's emission condition for `rate_limit_event` (5.1) is UNVERIFIED. Closed by quoting the exact usage-repo or CLI evidence line.
 
 ## 13. Phases (the only phase table; each independently shippable; acceptance = "done when")
 
@@ -266,7 +266,7 @@ Each courier writes only its own row (key includes `writer_courier`, 22.1) and t
 | A-agy, A-grok, A-codex, A-minimax, A-qoder, A-qoder-cli-cn, A-opencode, A-glm, A-kimi | each S to M | one provider adapter each (manifest from the matrix row plus the modes it marks `verified`); the `credential_ref` kind `env` checks (20.3 rule 3) already ship in P1 with N28 | each is its own project and starts ONLY after the PM gives a go for that provider; its gate is N24-N30 and N72 run on its own manifest, red then green |
 Dependency map: P1 -> P2 -> P2b; P3 after P1; P4 after P2 + experiment; P5 after P2b + F4; provider adapters after P1 + P2b + the matrix + a per-provider PM go; P6 after P2 + Q3.
 
-> Amended 2026-11-04 (d-2d6a93aa): P4 now also carries the per-provider probe policy build (BL-0375), after BL-0372 Tasks 0-3. For Claude, the "blocked on the section 19 experiment" gate applies only to periodic probing; on-demand probing is not blocked by it.
+> Amended 2026-11-04 (card-9): P4 now also carries the per-provider probe policy build (BL-0375), after BL-0372 Tasks 0-3. For Claude, the "blocked on the section 19 experiment" gate applies only to periodic probing; on-demand probing is not blocked by it.
 
 
 ## 14. Negative controls (every one shown red before green; ship with the check it guards)
@@ -287,7 +287,7 @@ N1-N17 and N49-N90 are here; N18-N23 sit with the reporter (18.2), N24-N30 with 
 - N12 A `.credentials.json` in `<alias>/claude/` is still refused while `token-meta.json` beside the token is accepted; the helper never opens the token file (test with an unreadable token file).
 - N13 Probe disabled by default: with `quota_probe` unset a stale alias triggers zero spawns (counted by the shim).
 
-> Amended 2026-11-04 (d-2d6a93aa): N13 is re-pinned (PM ruling) to: a provider with `starts_window` `unknown` or `true` never has a periodic spawn; an unset `quota_probe` follows the manifest.
+> Amended 2026-11-04 (card-9): N13 is re-pinned (PM ruling) to: a provider with `starts_window` `unknown` or `true` never has a periodic spawn; an unset `quota_probe` follows the manifest.
 
 - N14 A tight alias (>= 0.90) is never probed; a cooling or pinned run never probes.
 - N15 Probe timeout and 401 do not change the real call's outcome.
@@ -317,7 +317,7 @@ N1-N17 and N49-N90 are here; N18-N23 sit with the reporter (18.2), N24-N30 with 
 - N71 Nack table, one control per name: a fake hub answers each of `unsupported`, `quota_rate_limited`, `quota_rows_full`, `quota_publish_denied`, `quota_clock_invalid`, `quota_invalid`, `quota_writer_mismatch` in turn; the reporter must act as section 9 says (and log the name); a planted reporter that stays silent on any one is red for that name; none is recorded as pushed.
 - N66 Probe config: `quota_probe` unset is `off` for every manifest; `scheduled` is rejected for `starts_window` `true` or `unknown`.
 
-> Amended 2026-11-04 (d-2d6a93aa): "`quota_probe` unset is `off` for every manifest" is replaced by the per-provider default; the `scheduled`-rejection half stays, with the exception that `starts_window` `false` is accepted only with `high` confidence and evidence; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): "`quota_probe` unset is `off` for every manifest" is replaced by the per-provider default; the `scheduled`-rejection half stays, with the exception that `starts_window` `false` is accepted only with `high` confidence and evidence; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 - N72 A manifest at L2 or L3 with no `required` window fails the checker; one with a required window passes.
 - N73 `quota_probe_stale_minutes` outside 5..360 and a non-numeric `quota_probe_timeout_secs` are rejected at config load with a message.
@@ -343,12 +343,12 @@ N1-N17 and N49-N90 are here; N18-N23 sit with the reporter (18.2), N24-N30 with 
 
 What would guarantee failure: (a) all dispatch rails stay on json, so the passive channel yields nothing and the design looks finished but observes nothing (mitigation: P2 acceptance includes a coverage line in `status`, "observations in last 24 h per alias", and the C1/C2/C3 decision is explicit); (b) a probe moves the window and `pick` chases its own measurement (mitigation: off by default, per-provider `starts_window`, never probe tight); (c) a unit slip (0..100 vs 0..1, or seconds vs milliseconds) silently marks an alias `ok` (N1, N49, N51); (d) quota records on shared tmpfs become a covert channel between lanes (mitigation: 0600, alias-only content, one writer identity per row); (e) freshness is forged by receipt or by a courier correcting another's clock (mitigation: one clock model, section 11; N54, N55).
 
-> Amended 2026-11-04 (d-2d6a93aa): "off by default" in mitigation (b) is replaced by "on-demand by default, periodic only when confirmed `false`"; never probe tight and the per-provider `starts_window` stay. Residual (minor, accepted by PM): an on-demand probe may start an alias's window and `pick` then refuse that alias (for example the probe shows it is tight).
+> Amended 2026-11-04 (card-9): "off by default" in mitigation (b) is replaced by "on-demand by default, periodic only when confirmed `false`"; never probe tight and the per-provider `starts_window` stay. Residual (minor, accepted by PM): an on-demand probe may start an alias's window and `pick` then refuse that alias (for example the probe shows it is tight).
 
 
 ## 16. Out of scope
 
-Any code in this commit; running `claude setup-token`; real-binary measurement; changes to `~/projects/codeforge` or to `codeforge.quota/1`; the display side (bands, panes, charts: codeforge's); historical trends; per-model weekly limits (`seven_day_opus` and similar); synthetic 429 traffic; hub implementation.
+Any code in this commit; running `claude setup-token`; real-binary measurement; changes to `~/projects/codeforge` or to `codeforge.quota/1`; the display side (bands, panes, charts: usage-repo's); historical trends; per-model weekly limits (`seven_day_opus` and similar); synthetic 429 traffic; hub implementation.
 
 ## 17. Review log
 - R0 to R0f: authored by the G40-data hands lane across PM directions; the additions were folded into one current design, the layered text is in git history.
@@ -360,11 +360,11 @@ Any code in this commit; running `claude setup-token`; real-binary measurement; 
 
 ### 18.1 One contract, one store
 
-Every source writes the SAME record, `fleet.quota/1` (20.2; alias-only, no token, no path, no email, no organisation id). The hub is the store (one row per `(namespace, provider, alias, writer_courier)`, 22.1); the local mirror (18.4) is its local view. Every display and reader (codeforge chip, statusline, `codeforge usage accounts`, `claude-account.js pick`) reads the mirror, or the hub through the reporter's pull. No second pipeline: nothing reads `codeforge.quota/1` files, wrapper records or probe output directly for display or pick once the mirror exists (8.1). Window `source` values and their meaning are in 20.2; the interactive statusline feed is `passive`.
+Every source writes the SAME record, `fleet.quota/1` (20.2; alias-only, no token, no path, no email, no organisation id). The hub is the store (one row per `(namespace, provider, alias, writer_courier)`, 22.1); the local mirror (18.4) is its local view. Every display and reader (usage-repo chip, statusline, `codeforge usage accounts`, `claude-account.js pick`) reads the mirror, or the hub through the reporter's pull. No second pipeline: nothing reads `codeforge.quota/1` files, wrapper records or probe output directly for display or pick once the mirror exists (8.1). Window `source` values and their meaning are in 20.2; the interactive statusline feed is `passive`.
 
 ### 18.2 Courier-side reporter (always on, zero token)
 
-A reporter runs in the local courier for the life of the courier. It never calls the API and never touches a token or credentials file, so leaving it on costs nothing. It normalises local observations (the codeforge statusline snapshot files via its statusline adapter, the wrapper's passive and probe rows in the mirror) into the contract, writes statusline-derived rows into the mirror (18.3), and pushes to the hub when something changed.
+A reporter runs in the local courier for the life of the courier. It never calls the API and never touches a token or credentials file, so leaving it on costs nothing. It normalises local observations (the usage-repo statusline snapshot files via its statusline adapter, the wrapper's passive and probe rows in the mirror) into the contract, writes statusline-derived rows into the mirror (18.3), and pushes to the hub when something changed.
 
 Rules (a change is judged against the last row this reporter pushed, per alias, per window):
 0. Ownership: only rows tagged with the local courier id are ever pushed. Peer rows delivered by the hub are read-only; the reporter never republishes them as its own observation.
@@ -387,14 +387,14 @@ Frames and pacing:
 
 | Source | Writer into the mirror | Then |
 |--------|------------------------|------|
-| statusline feed | the reporter's statusline adapter: reads the codeforge snapshot file, converts once (6), writes the local row directly, whether or not the hub is reachable | reporter pushes it (rule 0) |
+| statusline feed | the reporter's statusline adapter: reads the usage-repo snapshot file, converts once (6), writes the local row directly, whether or not the hub is reachable | reporter pushes it (rule 0) |
 | passive | G37 wrapper after each attempt (5.1) | reporter pushes |
 | probe | wrapper `usage-probe` (5.3) | reporter pushes |
 | refusal (21.8) | wrapper's local-row write after a classified 429 attempt: `observed_at` = attempt time, `retry_at` from the response when present, no window (P2) | reporter pushes (rule 3) |
 | `token_state`, `token_state_at` | wrapper after `auth_failed` (401) or a successful authenticated attempt, and `account set --state` (P3) | reporter pushes (rule 3) |
 | estimated (20.2) | the adapter's fallback counter: P1 contract only, no Claude writer; first used by a provider adapter | reporter pushes |
 
-The writer set of the mirror's local row is therefore the wrapper (passive, probe) and the reporter (statusline adapter); the codeforge statusline path itself stays untouched and writes no mirror row. The hub note's section 3 says the same (the reporter writes the mirror, codeforge's statusline path does not). Reading the codeforge snapshot is read-only for this plan (G37 4.3).
+The writer set of the mirror's local row is therefore the wrapper (passive, probe) and the reporter (statusline adapter); the usage-repo statusline path itself stays untouched and writes no mirror row. The hub note's section 3 says the same (the reporter writes the mirror, usage-repo's statusline path does not). Reading the usage-repo snapshot is read-only for this plan (G37 4.3).
 
 ### 18.4 Local mirror
 
@@ -409,23 +409,23 @@ The hub is the store; the local mirror is its view, in one file per `(provider, 
 
 Question: is there any data source that gives the 5 h and 7 d utilization without spending tokens? Checked on the installed `claude 2.1.317` with `--help` only (no API call, no `auth status` run):
 - `claude --help` command list (full): `agents, attach, auth, auto-mode, doctor, gateway, import, install, logs, mcp, plugin, purge, respawn, rm, setup-token, stop, ultrareview, update`. No `usage`, `stats`, `quota` or `limits` subcommand. `claude usage --help` and `claude stats --help` fall through to the top-level help (they are treated as a prompt), which confirms they are not commands.
-- `claude auth --help`: `login, logout, status`. `claude auth status -h`: "Show authentication status", options `--json` (default) and `--text`. The description is authentication status, not usage. Whether its JSON contains any quota field: not run, so UNVERIFIED; the codeforge doc (row 11) only says it answers login state. The check to close it is one zero-token run of `claude auth status --json` by someone who may see the (account-identifying) output, with the keys redacted: that run is quota-free (it reads local login state), but it is not done here because its output names the account.
+- `claude auth --help`: `login, logout, status`. `claude auth status -h`: "Show authentication status", options `--json` (default) and `--text`. The description is authentication status, not usage. Whether its JSON contains any quota field: not run, so UNVERIFIED; the usage-repo doc (row 11) only says it answers login state. The check to close it is one zero-token run of `claude auth status --json` by someone who may see the (account-identifying) output, with the keys redacted: that run is quota-free (it reads local login state), but it is not done here because its output names the account.
 - `claude doctor --help`: "Check the health of your Claude Code installation. Reads settings files ..."; installation health, not usage.
 - `claude gateway`: an enterprise auth/telemetry component, not examined, not used (UNVERIFIED).
-- Statusline stdin JSON `rate_limits.five_hour|seven_day.{used_percentage, resets_at}`: zero token and already in use (codeforge `src/cli/statusline.rs:401-408`, row 8), but only in interactive sessions. Official doc URL for the statusline input schema was not fetched in this lane; the evidence is codeforge's reading of the real input. UNVERIFIED against the official page.
+- Statusline stdin JSON `rate_limits.five_hour|seven_day.{used_percentage, resets_at}`: zero token and already in use (usage-repo `src/cli/statusline.rs:401-408`, row 8), but only in interactive sessions. Official doc URL for the statusline input schema was not fetched in this lane; the evidence is usage-repo's reading of the real input. UNVERIFIED against the official page.
 - Interactive `/usage` (or similar): exists only inside an interactive session, not scriptable, not in the CLI help; not checked (UNVERIFIED).
-- Official documentation: no usage or quota API found in the pages this plan cites (`https://code.claude.com/docs/en/authentication` covers `setup-token` and login only); not searched exhaustively. An unpublished OAuth usage endpoint would need the token and is rejected by design (codeforge section 1.2 (c)).
-- codeforge design read (`98c7a8b`, section 1.2 (c)): `claude auth status` answers login state, not usage; an OAuth usage API needs the token and an undocumented endpoint: not adopted.
+- Official documentation: no usage or quota API found in the pages this plan cites (`https://code.claude.com/docs/en/authentication` covers `setup-token` and login only); not searched exhaustively. An unpublished OAuth usage endpoint would need the token and is rejected by design (usage-repo section 1.2 (c)).
+- usage-repo design read (`98c7a8b`, section 1.2 (c)): `claude auth status` answers login state, not usage; an OAuth usage API needs the token and an undocumented endpoint: not adopted.
 Result: found only two zero-token sources: the interactive statusline feed and the stream `rate_limit_event` already present in output the agent lane pays for anyway (passive). Not found: any quota-free, token-free-callable way to read an idle alias's usage. That is exactly why the probe exists and why section 19 matters. Re-check against the official docs before enabling probes by default (add to the experiment's preconditions).
 
 ### 18.6 Re-assessment: dispatch rails use `--output-format json`
 
-Evidence E3 stands: the claude rails behind the wrapper use `--output-format json` (`scripts/dispatch-hetero.sh:3949,3969,3980`), and codeforge infers (UNVERIFIED, row 5) that a single json object carries no quota field. In the new architecture:
+Evidence E3 stands: the claude rails behind the wrapper use `--output-format json` (`scripts/dispatch-hetero.sh:3949,3969,3980`), and usage-repo infers (UNVERIFIED, row 5) that a single json object carries no quota field. In the new architecture:
 - Courier reporter: unaffected by the output format. It is source-agnostic and reads local records; it never sees run output. What changes is how many records exist for it to push. With json callers, a headless-only alias gets nothing from passive capture, so its hub row comes from the probe (and from the statusline if someone also uses it interactively).
 - Passive capture: its value is capped by the rail formats. It records only for stream callers (the foreman's kimi stream is a different engine, not claude). So passive stays a free bonus for the stream callers that exist and for any rail migrated later; it is not the primary feed for dispatch.
 - Therefore probing moves from "optional supplement" to "the main feed for headless-only aliases". That makes the section 19 experiment the gating question for the whole design, not a detail.
 
-> Amended 2026-11-04 (d-2d6a93aa): supersedes the experiment gate: the section 19 experiment is no longer the gating question for the whole design. On-demand probing proceeds for `true`/`unknown` without waiting for it; the experiment (and the matching read-only evidence for other providers) now gates only whether a periodic probe can be enabled. See "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): supersedes the experiment gate: the section 19 experiment is no longer the gating question for the whole design. On-demand probing proceeds for `true`/`unknown` without waiting for it; the experiment (and the matching read-only evidence for other providers) now gates only whether a periodic probe can be enabled. See "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 - C1/C2/C3 recommendation updated: ship C3 (no rail change) first. Measure C2's precondition (stream `result` line equals the json envelope fields; Q3) as an extra step inside the section 19 experiment (it costs one more probe, 19.4 step E7). If equivalent, C2 (transparent transform in the wrapper, config-gated, default off) turns every json caller into a free observation source and the probe frequency can drop; if not, keep C3. C1 (migrating rails) is not recommended: it touches every rail parser for a signal a probe already gives cheaply.
 
@@ -435,7 +435,7 @@ Evidence E3 stands: the claude rails behind the wrapper use `--output-format jso
 
 Does one probe against an idle account START that account's 5-hour window (and with it the reset clock)? Always-on cheap probing (the operator accepts a small, low-frequency, standing probe cost, about 0.0034 USD API-equivalent per probe, V6) is only safe if a probe does not move the clock; if it does, a probed idle alias would present a 5 h window it would not otherwise have, and the reset time `pick` reads would be the probe's own doing.
 
-> Amended 2026-11-04 (d-2d6a93aa): the operator's stated standing probe is now limited to confirmed `false` providers (about every 30 minutes, only without a newer observation); see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): the operator's stated standing probe is now limited to confirmed `false` providers (about every 30 minutes, only without a newer observation); see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 
 ### 19.2 Who runs it and what authorisation it needs
@@ -492,15 +492,15 @@ Let `d1 = resetsAt(E2) - t1` (seconds). Expected for a window started by the pro
 
 - A. Probe does NOT start the window (third row, confirmed by an independent observation): the manifest may say `starts_window: false`, which makes `quota_probe = "scheduled"` available to the operator (the recommended setting; the default stays `off`, 5.3). Under it, periodic probing of every enrolled alias that has a token on that host: every P = 60 minutes, but SKIP an alias when it already has an observation (any source) newer than N = 30 minutes, and skip when its last known utilization is at or above 0.90. Reasons for N = 30 min: half the probe period, so a busy alias (passive or statusline feeding it more often than every 30 min) is never probed, an idle one is probed about once an hour; and the CLI's emission condition for the event is UNVERIFIED (Q19), so nothing here relies on it: N = 30 min is a policy choice, half the probe period, far inside the 6 h hard staleness limit. Demand rule: probe only an alias that a `pick` consulted within the last 24 h or that `staleCandidates` returned, never an alias nobody asks about; and `scheduled` is not enabled until Q5 has a recorded quota share. Cost: at most 24 probes per such alias per day, about 0.08 USD API-equivalent per day (24 x 0.0034), plus the quota share Q5 must have measured.
 
-> Amended 2026-11-04 (d-2d6a93aa): the schedule is now about one probe per 30 minutes (replacing P = 60 and N = 30), and only for an alias with no newer observation; the demand rule and the 0.90 skip stay. The "recommended setting, default stays `off`" wording is superseded by the per-provider default. The Q5 gate is KEPT, per provider (PM ruling): periodic probing starts only when the provider has `starts_window=false` + `high` + evidence AND that provider's own Q5 (quota cost of one probe) has a recorded share; on-demand probing is not limited by Q5. Cost at 48 probes per alias per day is about 0.16 USD API-equivalent (48 x 0.0034), double the figure above; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): the schedule is now about one probe per 30 minutes (replacing P = 60 and N = 30), and only for an alias with no newer observation; the demand rule and the 0.90 skip stay. The "recommended setting, default stays `off`" wording is superseded by the per-provider default. The Q5 gate is KEPT, per provider (PM ruling): periodic probing starts only when the provider has `starts_window=false` + `high` + evidence AND that provider's own Q5 (quota cost of one probe) has a recorded share; on-demand probing is not limited by Q5. Cost at 48 probes per alias per day is about 0.16 USD API-equivalent (48 x 0.0034), double the figure above; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 - B. Probe STARTS or slides the window (first, second rows): `quota_probe = "stale"` is the only mode: probing happens only just before pick and only when the best observation of the candidate aliases is older than 60 minutes: `pick` asks `staleCandidates` (5.3), the wrapper probes at most the top 1 stale candidate it is about to use, never the others. The alias being picked is going to be used immediately anyway, so starting its window costs nothing it would not have paid. No background schedule. Unknown (idle) aliases are never probed speculatively.
 
-> Amended 2026-11-04 (d-2d6a93aa): branch B is now the default for `true`, `unknown` and unconfirmed `false`; the same on-demand rule applies without a prior enablement step, and for Claude without waiting for this experiment.
+> Amended 2026-11-04 (card-9): branch B is now the default for `true`, `unknown` and unconfirmed `false`; the same on-demand rule applies without a prior enablement step, and for Claude without waiting for this experiment.
 
 - C. Void or ambiguous (fifth or fourth row): repeat the experiment on a fresh idle alias; until a result exists probing stays off and the system relies on statusline + passive only.
 
-> Amended 2026-11-04 (d-2d6a93aa): supersedes the experiment gate and the default: "until a result exists probing stays off" no longer holds. With a void or ambiguous result `starts_window` stays `unknown`, which means on-demand probe before pick when the data is stale; only the periodic probe stays off. See "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): supersedes the experiment gate and the default: "until a result exists probing stays off" no longer holds. With a void or ambiguous result `starts_window` stays `unknown`, which means on-demand probe before pick when the data is stale; only the periodic probe stays off. See "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 Record the answer in the manifest `starts_window` with its evidence path (section 12 Q2).
 
@@ -508,7 +508,7 @@ Record the answer in the manifest `starts_window` with its evidence path (sectio
 
 How much of the alias's subscription quota one probe consumes (Q5): the experiment records `utilization` before and after on a non-idle second alias only if the operator chooses to; it is not required for the tree. Whether an interactive session's first message starts the same window: out of scope.
 
-> Amended 2026-11-04 (d-2d6a93aa): measuring Q5 during the window-start experiment remains optional, but a recorded provider-specific Q5 share is required before periodic probing for that provider (A.5b); on-demand probing remains exempt.
+> Amended 2026-11-04 (card-9): measuring Q5 during the window-start experiment remains optional, but a recorded provider-specific Q5 share is required before periodic probing for that provider (A.5b); on-demand probing remains exempt.
 
 
 ### 19.8 Results so far
@@ -516,11 +516,11 @@ How much of the alias's subscription quota one probe consumes (Q5): the experime
 - glm (run by lane g40swexp, 2026-11-03): one probe (`max_tokens` 8, prompt `ok`) at an idle 5 h entry made `nextResetTime` appear at probe time plus 5 h and utilization 1 %, unchanged at +60 s. A probe moves an idle account's reset clock, so branch B applies: probe only just before pick, never on a standing schedule. `starts_window: true`. Evidence: [starts-window/RESULT.md](../../evidence/2026-11-03-g40-agent-lane-quota/starts-window/RESULT.md), copy `project/plans/context/g40-starts-window-result.md`. It is also the evidence for treating `unknown` as `true` (20.3 rule 2).
 - minimax: PENDING. The window was in use at T0 (fixed 5 h grid, 87 % remaining), so no probe was sent; a retry is scheduled for 20:03Z. `starts_window` stays `unknown` (treated as true) until it lands.
 
-> Amended 2026-11-04 (d-2d6a93aa): minimax leans `false` at medium confidence only, so it stays on-demand until read-only window-start evidence reaches `high`; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): minimax leans `false` at medium confidence only, so it stays on-demand until read-only window-start evidence reaches `high`; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 - Claude: not run (needs an idle alias); until it runs the Claude manifest keeps `starts_window: unknown`.
 
-> Amended 2026-11-04 (d-2d6a93aa): Claude stays `unknown`, so on-demand before pick, and `scheduled` is rejected until the manifest changes and all periodic gates pass (`false` + `high` + evidence, Claude's own Q5); the experiment now only decides whether periodic probing can ever be enabled; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): Claude stays `unknown`, so on-demand before pick, and `scheduled` is rejected until the manifest changes and all periodic gates pass (`false` + `high` + evidence, Claude's own Q5); the experiment now only decides whether periodic probing can ever be enabled; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 
 ## 20. Provider-neutral contract and adapter manifests
@@ -575,7 +575,7 @@ Semantics shared by all providers:
 - `estimated` windows may only make an alias look tighter: they can raise `used` and classify `tight` (>= 0.90), never `ok`; an alias whose only windows are `estimated` and below 0.90 stays `unknown`. They merge apart from measured windows and never lower or replace one (5.2 rule 4, N81).
 - `rpm` and `tpm` windows are short throttles: stored and displayed, excluded from the `used` that decides `ok`/`tight`; they feed the cooldown path only.
 - `used` for pick = max `utilization` over live windows of kinds `rolling_5h`, `weekly`, `daily`, `monthly`, `credits`. A window whose `resets_at` has passed is dropped (5.2 rule 2); `resets_at: null` never expires by clock, only the 6 h age limit retires it.
-- The codeforge file is converted to this contract once, in the reporter's statusline adapter (18.3); nothing else renames fields (21.5). Non-Claude kinds use the generic `interpretWindows` of P1.
+- The usage-repo file is converted to this contract once, in the reporter's statusline adapter (18.3); nothing else renames fields (21.5). Non-Claude kinds use the generic `interpretWindows` of P1.
 
 ### 20.3 Adapter manifest `fleet.quota-adapter/1`
 
@@ -611,7 +611,7 @@ Rules:
 1. Capture modes are listed in cost order, cheapest first: `passive` (parse normal run output), then `endpoint` (zero-token endpoint or header), then `tinyprobe` (spends tokens: the manifest states the exact argv template and the per-call cost), then `fallback` (a local counter against the plan's published limit, labelled `estimated`, plus the 429 cooldown). The runtime tries them in that order and stops at the first that yields a fresh window; it never calls a more expensive mode while a cheaper one produced a fresh observation (the `skip if recent` rule of 19.6 generalised).
 2. `starts_window` is `true | false | "unknown"`, with the evidence path when not unknown. `unknown` is treated as `true` for any decision (conservative; the glm measurement, 19.8, is the evidence): when an operator enables probing (`quota_probe=stale`, which is off by default whatever this field says, 5.3), probes run only before pick, never on a standing schedule (19.6 branch B). Only `false` with evidence makes `scheduled` available.
 
-> Amended 2026-11-04 (d-2d6a93aa): "which is off by default whatever this field says" and "never on a standing schedule" are replaced by the per-provider default; only `false` with `high` confidence and evidence makes periodic probing the default; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
+> Amended 2026-11-04 (card-9): "which is off by default whatever this field says" and "never on a standing schedule" are replaced by the per-provider default; only `false` with `high` confidence and evidence makes periodic probing the default; see "Amendment 2026-11-04: probe policy per provider" at the end of this plan.
 
 3. `credential_ref` holds a REFERENCE only, never a value. `kind` is `file` (a path template under the accounts dir) or `env` (`{"kind":"env","name":"<VAR>","file":"<env-file path template>"}`: the NAME of an environment variable, pattern `^[A-Z0-9_]{1,64}$`, plus the path template of the file that defines it). The checker rejects a `file` ref that is not a path template (no scheme, no `=`, no token-shaped string, no absolute path outside the accounts dir and the matrix-listed provider dirs) and an `env` ref whose name is followed by `=` and a value or does not match the pattern. The adapter reads the credential through the existing wrapper path; the manifest checker and the reporter never open it.
 4. `token_lifetime`: `{days, evidence}`; `days: null` means unknown and suppresses expiry warnings for that provider.
@@ -660,7 +660,7 @@ The 10-provider capability survey is NOT part of this plan (lane `g40survey` pro
 
 ## 21. Contract details
 
-Source of these details: codeforge `5eb4ed7`, `doc/plans/2026-11-03-g40-usage-accounts.md` section 9 (read-only). Code is not changed by this section.
+Source of these details: usage-repo `5eb4ed7`, `doc/plans/2026-11-03-g40-usage-accounts.md` section 9 (read-only). Code is not changed by this section.
 
 ### 21.1 Token revoked or invalid: record field `token_state`
 
@@ -670,7 +670,7 @@ Record-level fields `token_state`: `"ok" | "invalid" | "unknown"` (absent is rea
 - A record with no windows may carry only this state: shape (c) of 21.6 (`token_state_at` required), so a first-call 401 publishes `invalid` without any prior window (N85).
 - Reporter: a change of `token_state` pushes at once (18.2 rule 3), and counts as a change even when no window moved.
 - Pick: an `invalid` alias is never selected (precedence over cached quota: 5.6), gets class `invalid` (not `cooling`, not `unknown`), no cooldown timer is started, and `claude-account.js status` shows it on its own line. Its windows stay in the record but are ignored for ordering.
-- Display: `invalid` is drawn as the token chip (codeforge ordering: token chip first), with the alias and the word for revoked; no gauge, no utilization.
+- Display: `invalid` is drawn as the token chip (usage-repo ordering: token chip first), with the alias and the word for revoked; no gauge, no utilization.
 
 
 ### 21.2 Credits balance without a denominator
@@ -683,15 +683,15 @@ Record-level fields `token_state`: `"ok" | "invalid" | "unknown"` (absent is rea
 
 ### 21.3 One mirror root name: `<live_dir>`
 
-Pinned name: `<live_dir>`; mirror path `<live_dir>/quota/<provider>/<alias>.json`. codeforge's `<live_base>` is the same directory normally; the resolvers:
+Pinned name: `<live_dir>`; mirror path `<live_dir>/quota/<provider>/<alias>.json`. usage-repo's `<live_base>` is the same directory normally; the resolvers:
 - autopilot `resolveLiveDir()` (`scripts/lib/live-state-dir.js`): `$AUTOPILOT_LIVE_DIR` override (line 263, 282), else `$XDG_RUNTIME_DIR/autopilot` (line 244-245), else `<run-user-root>/<uid>/autopilot` when `XDG_RUNTIME_DIR` is unset and that dir exists (xdg-inferred, lines 246-251), else `/dev/shm/autopilot-<uid>` (line 254), else `~/.autopilot` (line 310).
-- codeforge `resolve_live_base()` (`src/live.rs` at `5eb4ed7`): `$AUTOPILOT_LIVE_DIR` (lines 54-58), `$XDG_RUNTIME_DIR/autopilot` (59-65), `/dev/shm/autopilot-<uid>` (66-69), `/tmp/autopilot-<uid>` (70-74), else `~/.autopilot` (line 87).
-- Same on: override, xdg, shm, `~/.autopilot` fallback. Different on exactly two points: autopilot has the xdg-inferred step, and its `/tmp` candidate (`/tmp/autopilot-<uid>`, source `tmp`) counts only when `/tmp` is a RAM filesystem (`live-state-dir.js` `ramCandidates`); codeforge takes its `/tmp` candidate without that rule and has no xdg-inferred step. codeforge's own files live one level below the base (`<live_base>/codeforge/...`); the quota mirror sits at `<live_dir>/quota/`, so the subdirectories never collide.
-- Rule: `<live_dir>` is defined by the autopilot resolver. A reader in another repo must reproduce it exactly: add the xdg-inferred step, and a mirror found only under a `/tmp` candidate is not a mirror (not RAM-backed by the autopilot rule). Parity vectors: N37. Coordination item for codeforge, tracked there, not edited here.
+- usage-repo `resolve_live_base()` (`src/live.rs` at `5eb4ed7`): `$AUTOPILOT_LIVE_DIR` (lines 54-58), `$XDG_RUNTIME_DIR/autopilot` (59-65), `/dev/shm/autopilot-<uid>` (66-69), `/tmp/autopilot-<uid>` (70-74), else `~/.autopilot` (line 87).
+- Same on: override, xdg, shm, `~/.autopilot` fallback. Different on exactly two points: autopilot has the xdg-inferred step, and its `/tmp` candidate (`/tmp/autopilot-<uid>`, source `tmp`) counts only when `/tmp` is a RAM filesystem (`live-state-dir.js` `ramCandidates`); usage-repo takes its `/tmp` candidate without that rule and has no xdg-inferred step. usage-repo's own files live one level below the base (`<live_base>/codeforge/...`); the quota mirror sits at `<live_dir>/quota/`, so the subdirectories never collide.
+- Rule: `<live_dir>` is defined by the autopilot resolver. A reader in another repo must reproduce it exactly: add the xdg-inferred step, and a mirror found only under a `/tmp` candidate is not a mirror (not RAM-backed by the autopilot rule). Parity vectors: N37. Coordination item for usage-repo, tracked there, not edited here.
 
 ### 21.4 Token warn levels are contract constants
 
-Contract constants (a data file shared by every consumer, proposed `scripts/lib/quota-contract.json`; both the autopilot code and codeforge read the same values, the display never hard-codes them):
+Contract constants (a data file shared by every consumer, proposed `scripts/lib/quota-contract.json`; both the autopilot code and usage-repo read the same values, the display never hard-codes them):
 ```json
 { "token_warn_days": { "notice": 30, "urgent": 7 }, "observation_max_age_hours": 6 }
 ```
@@ -708,7 +708,7 @@ Contract constants (a data file shared by every consumer, proposed `scripts/lib/
 | 5 h window | `kind: "rolling_5h"` in `windows[]` | top-level 5 h entry | `unifiedWindows.five_hour` |
 | 7 d window | `kind: "weekly"` | top-level 7 d entry | `unifiedWindows.seven_day` |
 | schema name | `fleet.quota/1` | `codeforge.quota/1` | n/a |
-The codeforge file keeps its own names and schema; it is an input to the reporter's statusline adapter, converted once at the boundary (6). The contract has exactly one spelling. A record carrying `pct`, `resetsAt`, `five_hour`, `seven_day` or any `*_ms` field is rejected by the validator (N38), never silently renamed. Display code locks onto `fleet.quota/1` (codeforge 14). When this contract's version is frozen, codeforge is told.
+The usage-repo file keeps its own names and schema; it is an input to the reporter's statusline adapter, converted once at the boundary (6). The contract has exactly one spelling. A record carrying `pct`, `resetsAt`, `five_hour`, `seven_day` or any `*_ms` field is rejected by the validator (N38), never silently renamed. Display code locks onto `fleet.quota/1` (usage-repo 14). When this contract's version is frozen, usage-repo is told.
 
 ### 21.6 L0 placeholder record for aliases with no data
 
@@ -730,7 +730,7 @@ For every alias in the G37 registry (implicitly provider `claude`, 20.1) that ha
 
 ### 21.7 Not in v1: history and sparkline
 
-v1 stores no history and defines no history field. A trend or sparkline is deferred to the hub table (fleet F4), which would own sampling; until then a display must not invent one from mirror reads (codeforge 10).
+v1 stores no history and defines no history field. A trend or sparkline is deferred to the hub table (fleet F4), which would own sampling; until then a display must not invent one from mirror reads (usage-repo 10).
 
 ### 21.8 Provider-neutral refusal
 
@@ -825,9 +825,9 @@ One rule set (5.2, 11): peer rows by hub time, the local row by the local clock,
 - Rate: about one write per alias per 6 h. This is not a heartbeat: it fires only when the hub copy is missing, carries no new observation and never refreshes a freshness stamp. Rows whose windows are all older than 6 h and that carry no non-aging state are not re-pushed (18.2 rule 4).
 - Hub behaviour, confirmed by fleet (`1949b11` section 4): only `observed_at > sent_at + 5 s` is refused; there is no "too old" floor; after a re-push the hub expiry restarts but `observed_at_hub` keeps the old value.
 
-## Amendment 2026-11-04: probe policy per provider (operator decision d-2d6a93aa)
+## Amendment 2026-11-04: probe policy per provider (operator decision card-9)
 
-Status: decision recorded; the build is a follow-up (BL-0375, after BL-0372 Tasks 0-3) on the P4 probe path, which is still gated off. Nothing in this amendment is implemented. Source: operator decision d-2d6a93aa, relayed by the PM on 2026-11-04.
+Status: decision recorded; the build is a follow-up (BL-0375, after BL-0372 Tasks 0-3) on the P4 probe path, which is still gated off. Nothing in this amendment is implemented. Source: operator decision card-9, relayed by the PM on 2026-11-04.
 
 ### A.1 The decision
 
@@ -882,4 +882,4 @@ The Q5 gate stays, counted per provider. Periodic probing for a provider starts 
 
 ### A.7 Sections touched
 
-Each of these carries a one-line `Amended 2026-11-04 (d-2d6a93aa)` note pointing here; original text is unchanged: 2.5 (Global Constraints bullet), 1 (problem statement), 2 (KR3), 5.3 (including the "Cheapest first" cost paragraph), 10, 12 Q2, 13 P4, 14 N13 and N66, 15 mitigation (b), 18.6 (third bullet), 19.1, 19.6 A, B and C, 19.7 (Q5 paragraph), 19.8, 20.3 rule 2.
+Each of these carries a one-line `Amended 2026-11-04 (card-9)` note pointing here; original text is unchanged: 2.5 (Global Constraints bullet), 1 (problem statement), 2 (KR3), 5.3 (including the "Cheapest first" cost paragraph), 10, 12 Q2, 13 P4, 14 N13 and N66, 15 mitigation (b), 18.6 (third bullet), 19.1, 19.6 A, B and C, 19.7 (Q5 paragraph), 19.8, 20.3 rule 2.

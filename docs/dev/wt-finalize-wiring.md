@@ -2,11 +2,11 @@
 
 > Purpose: locate every worktree-creation site, detached-start, termination exit,
 > closeout/marker write, and the residue-sweep apply entry that must route through the
-> hangar contract — so A01/A02 can wire `wt-registry.sh` (H01) and `wt-finalize.sh` (H09)
+> infra-repo contract — so A01/A02 can wire `wt-registry.sh` (H01) and `wt-finalize.sh` (H09)
 > without re-reading the 12k-line rail. Contract: [`../briefs/lev/brief-wt-A.md`](../../tmp/briefs/lev/brief-wt-A.md)
 > (§7.1 H01 registry, §7.2 H09 finalizer).
 >
-> Status: **A01/A02 pre-wiring inventory only.** The hangar CLIs are not merged yet; nothing
+> Status: **A01/A02 pre-wiring inventory only.** The infra-repo CLIs are not merged yet; nothing
 > here changes rail behavior. Each row names the contract subcommand to call
 > (`create`/`activate`/`transfer`/`finish`/`release`/`retain`, or the finalizer
 > `--trigger`/`--outcome`). All line numbers are against the current `develop` tip and must
@@ -121,7 +121,7 @@ direct `worktree remove --force`.
 ## Out of scope / deferred
 
 - No rail behavior change this round: `dispatch-hetero.sh` and `repo-residue-sweep.js` are
-  left untouched. The hangar CLIs (`wt-registry.sh`, `wt-finalize.sh`) are not merged; the
+  left untouched. The infra-repo CLIs (`wt-registry.sh`, `wt-finalize.sh`) are not merged; the
   fixtures in `hooks/tests/fixtures/` are stand-ins only.
 - H04, R6-B (the R6-confirmed WT creation function) are not present; `create`/`activate`
   sites above are the *planned* call points, not live calls.

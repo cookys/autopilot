@@ -76,9 +76,13 @@
 // registration only when scripts/sync-manifest.json already names a generator
 // for check-config-docs. The auto-fix commit contains only those paths.
 // conflict adds conflicted (paths). push_failed adds stderr_tail. new_red lists the names.
-// A live suites run that exits 0 with red entries adds base_red: those entries were re-run
-// at the base (pre-merge develop) by --attribute and were red there too — preexisting, so
-// they are absorbed and do not block (new_red stays empty).
+// A live suites run with a complete --attribute triple adds base_red: the preexisting entries
+// were re-run at the base (pre-merge develop) by --attribute and were red there too, so they
+// are absorbed. An exit-0 run is all preexisting (new_red stays empty); a non-zero run splits
+// them out — new_red lists new + unattributed (minus known-red), base_red lists preexisting,
+// and the non-empty new_red still blocks. Missing/mismatched attribution, or a non-zero run
+// whose new + unattributed (minus known-red) is empty while some red is not known-red, keeps
+// the old rule: every red is listed in new_red and blocks.
 // checks maps each check that ran to its exit code.
 // A landed or merged_not_pushed line adds writeback (ok | failed | skipped) and, when no
 // task id could be resolved, task: unknown. After a merge the result is written
@@ -121,10 +125,13 @@
 // detached worktree, always removed). Failing suites are `rc=<nonzero> <path>` lines (the
 // affected-suites contract). A run that exits 0 with red entries means every red is preexisting
 // (red at the base too): those names are absorbed into the result JSON's base_red and the land
-// proceeds. Any non-zero exit keeps the old rule — the red candidates block as new_red — and a
-// base re-run that timed out or exited 124 is unattributed (fail-closed, never preexisting).
-// --known-red is one suite path per line; only names not listed count as new red. --suites
-// none skips that step. Every child is spawned with stdin from /dev/null.
+// proceeds. A non-zero exit reads the same attribution: preexisting reds go to base_red and
+// new_red lists only new + unattributed (minus known-red), which still blocks. Without a
+// complete attribution triple that covers every red, or when new + unattributed (minus
+// known-red) is empty while some red is not known-red, the old rule stays: every red blocks as
+// new_red. A base re-run that timed out or exited 124 is unattributed (fail-closed, never
+// preexisting). --known-red is one suite path per line; only names not listed count as new red.
+// --suites none skips that step. Every child is spawned with stdin from /dev/null.
 //
 // --result-file <file> adopts the sub-executor's dispatch result JSON (dispatch-hetero.sh
 // stdout / <ledger>.results/<run_id>.<stage>.result.json). Its tip_verify is trusted as the
@@ -486,6 +493,39 @@ function attributionGroups(stdout) {
     groups[match[1]] = names;
   }
   return seen === 3 ? groups : null;
+}
+
+// Classify the red suites from one live --attribute run (see the --suites affected
+// header note). Exit 0 with a consistent triple absorbs every preexisting red into
+// baseRed (unchanged rule). A non-zero exit splits the triple too only when it covers
+// exactly the red rc lines and leaves at least one new/unattributed red outside
+// known-red; otherwise the old rule applies (every non-known-red blocks as new_red).
+// A non-zero exit with no rc lines still blocks as `(suites exit N)`.
+function classifySuitesRed(status, stdout, failed, known, baseRed) {
+  const allFresh = [...new Set(failed)].filter((name) => !known.has(name));
+  if (status !== 0 && failed.length === 0) {
+    return { fresh: [`(suites exit ${status})`], baseRed };
+  }
+  if (allFresh.length === 0) return { fresh: [], baseRed };
+  const attribution = attributionGroups(stdout);
+  if (!attribution) return { fresh: allFresh, baseRed };
+  const preexisting = [...new Set(attribution.preexisting)];
+  const attributedFresh = [...new Set([...attribution.new, ...attribution.unattributed])]
+    .filter((name) => !known.has(name));
+  if (status === 0) {
+    return { fresh: attributedFresh, baseRed: preexisting };
+  }
+  const failedSet = new Set(failed);
+  const attributedSet = new Set([
+    ...attribution.preexisting,
+    ...attribution.new,
+    ...attribution.unattributed,
+  ]);
+  const covered = failedSet.size === attributedSet.size
+    && [...failedSet].every((name) => attributedSet.has(name));
+  if (!covered) return { fresh: allFresh, baseRed };
+  if (attributedFresh.length === 0) return { fresh: allFresh, baseRed };
+  return { fresh: attributedFresh, baseRed: preexisting };
 }
 
 // 100755 is the executable regular-file bit; it compares equal to 100644 so a
@@ -1083,21 +1123,9 @@ function main() {
     // The --jobs pool re-runs a non-zero pool entry once alone: its rc line can appear
     // twice, so the candidate set is deduplicated. The summary check above keeps the raw
     // count (the summary's failed count must still be nameable by the rc lines).
-    let fresh = [...new Set(failed)].filter((name) => !opts.known.has(name));
-    if (suites.status !== 0 && failed.length === 0) fresh = [`(suites exit ${suites.status})`];
-    if (fresh.length > 0 && suites.status === 0) {
-      // A zero exit with red entries is only possible with --attribute: the red entries
-      // were re-run at the base (pre-merge develop) and were red there too — preexisting.
-      // Absorb them into base_red; a green base (new) or a timed-out base run
-      // (unattributed, fail-closed) would have made the run exit non-zero and stays a
-      // block. No consistent attribution triple (a custom suites command without
-      // --attribute): nothing was re-run at base, so nothing is absolved.
-      const attribution = attributionGroups(suites.stdout);
-      if (attribution) {
-        baseRed = attribution.preexisting;
-        fresh = [...new Set([...attribution.new, ...attribution.unattributed])].filter((name) => !opts.known.has(name));
-      }
-    }
+    const outcome = classifySuitesRed(suites.status, suites.stdout, failed, opts.known, baseRed);
+    const fresh = outcome.fresh;
+    baseRed = outcome.baseRed;
     if (fresh.length > 0) finish({ status: 'new_red', new_red: fresh, base_red: baseRed }, 1);
   }
 
@@ -1140,17 +1168,9 @@ function main() {
       if (summaries.some((match) => Number(match[1]) > failed.length)) {
         finish({ status: 'new_red', new_red: ['(incomplete suites-result evidence)'], checks }, 1);
       }
-      let fresh = [...new Set(failed)].filter((name) => !opts.known.has(name));
-      if (suites.status !== 0 && failed.length === 0) fresh = [`(suites exit ${suites.status})`];
-      if (fresh.length > 0 && suites.status === 0) {
-        // Same --attribute absorption as the pre-move run: red at the base too is
-        // preexisting (base_red), green or timed-out at base blocks.
-        const attribution = attributionGroups(suites.stdout);
-        if (attribution) {
-          baseRed = attribution.preexisting;
-          fresh = [...new Set([...attribution.new, ...attribution.unattributed])].filter((name) => !opts.known.has(name));
-        }
-      }
+      const outcome = classifySuitesRed(suites.status, suites.stdout, failed, opts.known, baseRed);
+      baseRed = outcome.baseRed;
+      const fresh = outcome.fresh;
       if (fresh.length > 0) finish({ status: 'new_red', new_red: fresh, base_red: baseRed, checks }, 1);
     }
     const movedChecks = checksWithAutofix(opts, git, run, log.logPath);

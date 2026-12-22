@@ -222,6 +222,25 @@ marketplace_source_desc() {
   node "$REPO_DIR/scripts/lib/load-source.js" marketplace-desc --claude-dir "$CLAUDE_DIR" --name "$MARKETPLACE_NAME"
 }
 
+marketplace_settings_desc() {
+  node "$REPO_DIR/scripts/lib/load-source.js" marketplace-settings-desc --claude-dir "$CLAUDE_DIR" --name "$MARKETPLACE_NAME"
+}
+
+check_marketplace_settings_mismatch() {
+  local mismatch
+  mismatch="$(node -e '
+    const { detectLoadSource } = require(process.argv[1]);
+    const r = detectLoadSource({ claudeDir: process.argv[2], repoDir: process.argv[3], behindUpstream: null });
+    process.stdout.write((r.flags || []).includes("marketplace_settings_mismatch") ? "1" : "0");
+  ' "$REPO_DIR/scripts/lib/load-source.js" "$CLAUDE_DIR" "$REPO_DIR")"
+  if [[ "$mismatch" = "1" ]]; then
+    local known settings
+    known="$(marketplace_source_desc)"
+    settings="$(marketplace_settings_desc)"
+    status WARN "claude" "autopilot marketplace source mismatch: $KNOWN_MARKETPLACES_JSON is \"$known\" but $CLAUDE_DIR/settings.json is \"$settings\"; next start uses settings.json, so set both to the same source"
+  fi
+}
+
 marketplace_is_dev_directory() {
   local desc kind path
   desc="$(marketplace_source_desc)"
@@ -281,6 +300,7 @@ check_agents_symlink() {
 
 check_claude() {
   require_repo_manifest
+  check_marketplace_settings_mismatch
 
   if [[ ! -f "$INSTALLED_JSON" ]]; then
     status WARN "claude" "$INSTALLED_JSON missing; install autopilot in Claude Code first"

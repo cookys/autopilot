@@ -76,6 +76,25 @@ test('pm-plugin-source.sh writes register-pm.ts into the export and leaves the r
   }
 });
 
+test('pm-plugin-source.sh keeps one stdout audit line and reminds both marketplace locations on stderr', () => {
+  const out = outDir();
+  try {
+    const r = run(out);
+    assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+    const audit = r.stdout.split('\n').filter((line) => line.startsWith('pm-plugin-source '));
+    assert.strictEqual(audit.length, 1);
+    assert.match(audit[0], /^pm-plugin-source sha=[0-9a-f]+ out=/);
+    assert.ok(audit[0].endsWith(' out=' + out));
+    assert.doesNotMatch(r.stdout, /known_marketplaces\.json.*settings\.json/);
+    assert.match(r.stderr, /known_marketplaces\.json/);
+    assert.match(r.stderr, /settings\.json/);
+    assert.match(r.stderr, /extraKnownMarketplaces\.autopilot\.source/);
+    assert.ok(r.stderr.includes(out));
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
 test('pm-plugin-source.sh is idempotent for the same sha', () => {
   const out = outDir();
   try {

@@ -1,0 +1,76 @@
+{
+  "plan": "autopilot:project/plans/2026-12-22-unregpriv1222.md@2eb8031825e2f8dc79da4dc8cdcc2a7a84eac0a6#unregpriv1222",
+  "plan_base_sha": "2eb8031825e2f8dc79da4dc8cdcc2a7a84eac0a6",
+  "trio_artifact": "trio-unregpriv1222.json",
+  "pm_ruling": "01MAER6BDRJGP8JX91HFPWEY68",
+  "note": "PM ruling 01MAER6BDRJGP8JX91HFPWEY68: one single-seat SHIP-AS-IS review (of c0ef52d9eed74673840c20efd0308e19e011d087) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "unregpriv1222",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "c0ef52d9eed74673840c20efd0308e19e011d087",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=supplier-preflight.js lane step and skipLane/unreadable-registry paths, routing-table.json and pace-select fixture lane/private_lanes edits, data-class-policy.js loadLanes/laneIsPrivate env forwarding and fail-closed handling, launch-decision.js, pool-mech-route.js, kimi-clean-dispatch.js entryChecks/scratchEntryChecks, and all updated/added tests (a-d) and fake-name hygiene; evidence=supplier-preflight.js passes unregistered/empty lanes as private via laneEntry and defers enforcement to lane-gate while failing closed on loadLanes errors; routing-table.json removes all six private lane rows and pool_mech_route.private_lanes and adds gpu-lead and llm-playground-ink as internal with PM ruling 01MAER6BDR; laneIsPrivate normalizes trim/lowercase, keeps empty lanes non-private, fails closed on unreadable registries, and receives caller env from launch-decision.js, pool-mech-route.js (route/loadRoute/private-model-ok), and kimi-clean-dispatch.js; scratchEntryChecks preserves unregistered kimi_scratch_lanes race lanes while refusing registered private/infra lanes and unreadable registries first; supplier-preflight.test.js, pool-mech-route-unregistered.test.js, kimi-clean-dispatch.test.js, and data-class-lanes.test.sh cover spec items a-d with fake lane names and negative controls; conclusion=all frozen spec requirements and prior-round fixes are satisfied with no in-scope correctness, security, or completeness defect remaining",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-q46KN2",
+      "error": null,
+      "usage": {
+        "total_tokens": 55577,
+        "input_tokens": 36528,
+        "output_tokens": 19049,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "c2e67036f73e09ef0daa0655bb8df76377ae14d97aa76cb5659b02943f8d8d1d",
+      "head_sha": "c0ef52d9eed74673840c20efd0308e19e011d087",
+      "read_sha": "c0ef52d9eed74673840c20efd0308e19e011d087"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/kimi-clean-dispatch.js",
+      "mode": "100644",
+      "before": "2200720eaed716d69a16fa8b2b8301a4311999b3",
+      "after": "5a94ac741d48b095bf400a03f95de9c544d9ceb2"
+    },
+    {
+      "path": "scripts/lib/data-class-policy.js",
+      "mode": "100644",
+      "before": "ddbd9dca57f86ef8f92d9ee802554f43de352dc4",
+      "after": "1ffa3ad65fa086a448547a59743e38367f2d3942"
+    },
+    {
+      "path": "scripts/lib/launch-decision.js",
+      "mode": "100644",
+      "before": "f7db7ce06436d3503c450728b3489316f826c206",
+      "after": "260fc66e73182f7b21471d2d3a8ebf7aa82d919f"
+    },
+    {
+      "path": "scripts/lib/pool-mech-route.js",
+      "mode": "100644",
+      "before": "ee39f6fa47fb79c9faf801396f7520614acd5456",
+      "after": "80cc3156574132aaee0822682e27c10d034a7c54"
+    },
+    {
+      "path": "scripts/lib/routing-table.json",
+      "mode": "100644",
+      "before": "58763216fea3b1451e5a27545bbd4a946ea2e5d5",
+      "after": "8a295852138397f3b77d566aae6a2fc9e403ad3f"
+    },
+    {
+      "path": "scripts/lib/supplier-preflight.js",
+      "mode": "100644",
+      "before": "842aba631a017f4a0ba9158bfcd436c5cd76d00f",
+      "after": "995e893c99d1646d00311fb8dbeb58bbe1dcfdf7"
+    }
+  ]
+}

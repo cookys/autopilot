@@ -238,6 +238,7 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `AUTOPILOT_CAPTURE_PAYLOAD` | Set to "1" to write hook payloads to disk for debugging (scripts/toggle-payload-capture.js). | off |  |
 | `AUTOPILOT_LEAK_GUARD_HOSTS` | Path of the per-user JSON host deny list (`{"strong":[...],"contextual":[...]}`) read by `scripts/leak-guard.js` and `scripts/redact-personal.js`; missing falls back to the local hostname only with one stderr notice, unreadable or malformed fails closed (exit 2). | `~/.autopilot/leak-guard-hosts.json` |  |
 | `AUTOPILOT_PM_OWN_FAULT_GATE` | PM seat Stop gate mode: `block` asks for a mechanism when an admission lacks one, `log` records without blocking, `off` skips the hook; every hit (a block that fires or a `log` record) appends phrase and mechanism presence to `state/pm-own-fault-gate.jsonl`. | `block` |  |
+| `AUTOPILOT_REDO_ON_REJECT` | Set to off, false, 0 or no to disable the redo-on-reject Stop hook entirely (release or maintenance window); `hooks.redo-on-reject` = false in config.json does the same. The hook re-dispatches a rejected task only from the structured fleet reopen notice (channel `message_id="reopen-<task>-<ms>"` plus a matching `[fleet task <task>] reopened by the requester:` header); ordinary chat that mentions 退回 or quotes a notice never triggers it. Redo is held while the ticket is `waiting`, while a redo dispatch for it is still running, or while a dependency predecessor is not done. | on | `hooks.redo-on-reject` (config.json) |
 
 ## Update notice
 

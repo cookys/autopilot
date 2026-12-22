@@ -21,6 +21,79 @@ dispatch_lane_json() {
   return 0
 }
 
+# dispatch_seat_raw  prints the raw seat value (unvalidated), first non-empty of
+# $FLEET_ADDRESS, $AUTOPILOT_FLEET_ADDRESS, $FLEET_MEMBER, $FLEET_SEAT — the same order
+# the worktree-registry wiring (AUTOPILOT_WT_REGISTRY_SEAT in dispatch-hetero.sh) uses.
+# A full ns/courier/member address stays whole here; deriving the bare seat name from it
+# is _local_lane_from_seat's job, never this function's.
+dispatch_seat_raw() {
+  printf '%s' "${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-${FLEET_MEMBER:-${FLEET_SEAT:-}}}}"
+  return 0
+}
+
+# dispatch_seat_name <raw>  prints the seat NAME derived from a raw seat value: the
+# last `/`-separated segment of a full ns/courier/member address (the member, which
+# is the seat name), sanitized to [A-Za-z0-9._-] only. Empty / '.' / '..' prints
+# nothing. This is the same derivation _local_lane_from_seat applies to whoami's
+# member, so a manifest `seat` and the x-lane derived from the same env value agree.
+dispatch_seat_name() {
+  local v="${1:-}"
+  v="${v##*/}"
+  v="$(printf '%s' "$v" | tr -cd 'A-Za-z0-9._-')"
+  case "$v" in ''|.|..) ;; *) printf '%s' "$v" ;; esac
+  return 0
+}
+
+# dispatch_seat_json [prompt-file]  prints a JSON string or null. Source order:
+# $FLEET_ADDRESS, $AUTOPILOT_FLEET_ADDRESS, $FLEET_MEMBER, $FLEET_SEAT (each
+# through dispatch_seat_name), else the `Lane:` field of the first 8 brief
+# lines, else null. An env value that derives to nothing falls through to the
+# NEXT env var (not straight to the brief), then to the brief, then to null —
+# a seat the shell cannot name is never invented. The brief value keeps
+# dispatch_lane_json's strict slug rule; the env-first / brief-fallback split
+# keeps an invalid env value from blocking a readable brief lane.
+# Pure bash, no node, never fails.
+dispatch_seat_json() {
+  local name
+  for _seat_var in FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER FLEET_SEAT; do
+    if [ -n "${!_seat_var:-}" ]; then
+      name="$(dispatch_seat_name "${!_seat_var}")"
+      [ -n "$name" ] && { printf '"%s"' "$name"; return 0; }
+    fi
+  done
+  local lane_json; lane_json="$(dispatch_lane_json "${1:-}")"
+  if [ "$lane_json" != "null" ]; then printf '%s' "$lane_json"; else printf 'null'; fi
+  return 0
+}
+
+# dispatch_seat_source [prompt-file]  prints a JSON string or null naming which
+# source dispatch_seat_json would use: "FLEET_ADDRESS" | "AUTOPILOT_FLEET_ADDRESS" |
+# "FLEET_MEMBER" | "FLEET_SEAT" | "brief" | null. Same derivation drop as
+# dispatch_seat_json: an env value that derives to nothing falls through exactly
+# like an unset one.
+dispatch_seat_source() {
+  local name
+  if [ -n "${FLEET_ADDRESS:-}" ]; then
+    name="$(dispatch_seat_name "$FLEET_ADDRESS")"
+    [ -n "$name" ] && { printf '"FLEET_ADDRESS"'; return 0; }
+  fi
+  if [ -n "${AUTOPILOT_FLEET_ADDRESS:-}" ]; then
+    name="$(dispatch_seat_name "$AUTOPILOT_FLEET_ADDRESS")"
+    [ -n "$name" ] && { printf '"AUTOPILOT_FLEET_ADDRESS"'; return 0; }
+  fi
+  if [ -n "${FLEET_MEMBER:-}" ]; then
+    name="$(dispatch_seat_name "$FLEET_MEMBER")"
+    [ -n "$name" ] && { printf '"FLEET_MEMBER"'; return 0; }
+  fi
+  if [ -n "${FLEET_SEAT:-}" ]; then
+    name="$(dispatch_seat_name "$FLEET_SEAT")"
+    [ -n "$name" ] && { printf '"FLEET_SEAT"'; return 0; }
+  fi
+  if [ "$(dispatch_lane_json "${1:-}")" != "null" ]; then printf '"brief"'; return 0; fi
+  printf 'null'
+  return 0
+}
+
 # dispatch_fleet_task_json [prompt-file]  prints "<ULID>" or null. Source order: a `Fleet-Task: <ULID>` line (or `| Fleet-Task:`
 # header field) in the brief, else $AUTOPILOT_FLEET_TASK, else $AUTOPILOT_UPSTREAM_TASK_ID. Not a ULID -> null.
 dispatch_fleet_task_json() {

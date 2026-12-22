@@ -119,27 +119,23 @@ function main() {
     }
   }
   try {
-    for (const model of ['qwen4-a3b', 'qwen-local']) {
-      const args = ['--fleet-task', o.task, '--branch', branch, '--base', base, '--prompt-file', brief, '--repo-root', o['repo-root'], '--runner', 'local', '--model', model, '--timeout', '1800', '--no-campaign'];
-      if (model === 'qwen-local') args.push('--effort', 'medium');
-      const run = spawnSync(process.env.DISPATCH_HETERO || path.join(__dirname, 'dispatch-hetero.sh'), args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-      let result;
-      // Parse stdout first: dispatch-hetero prints its result JSON even on a non-zero exit
-      // (engine_unavailable etc.), and that JSON carries the reason. Only a crashed or non-JSON
-      // run falls back to the plain-failure contract.
-      try { result = parseJson(run.stdout || ''); } catch (_) { result = null; }
-      if (run.error || !result || typeof result.status !== 'string') result = { status: 'failure', commit: null };
-      // Only a committed attempt ends the chain: any other outcome, or a status that is not a
-      // string, falls back to the next engine. Record why each attempt failed (exit code,
-      // stderr head, parsed reason) so a redo failure is diagnosable from the result file alone.
-      // committed counts only on a clean exit: a nonzero exit keeps its parsed details but falls back.
-      const status = result.status === 'committed' && run.status !== 0 ? 'failure' : result.status;
-      attempts.push({ model, status, commit: result.commit || null,
-        exit_code: typeof run.status === 'number' ? run.status : null,
-        stderr: (typeof run.stderr === 'string' ? run.stderr : String(run.stderr ?? '')).slice(0, STDERR_LIMIT),
-        reason: reasonOf(status === result.status ? result : { ...result, status: 'failure' }, run) });
-      if (status === 'committed') break;
-    }
+    // Role-only: one dispatch-hetero call with no --runner/--model/--endpoint/
+    // --effort, so the published list picks the engine. Never fall back to a
+    // second engine here — a dispatch failure is recorded once with its reason.
+    const args = ['--fleet-task', o.task, '--branch', branch, '--base', base, '--prompt-file', brief, '--repo-root', o['repo-root'], '--timeout', '1800', '--no-campaign'];
+    const run = spawnSync(process.env.DISPATCH_HETERO || path.join(__dirname, 'dispatch-hetero.sh'), args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    let result;
+    // Parse stdout first: dispatch-hetero prints its result JSON even on a non-zero exit
+    // (engine_unavailable etc.), and that JSON carries the reason. Only a crashed or non-JSON
+    // run falls back to the plain-failure contract.
+    try { result = parseJson(run.stdout || ''); } catch (_) { result = null; }
+    if (run.error || !result || typeof result.status !== 'string') result = { status: 'failure', commit: null };
+    // Record the engine actually used (from the result), not a hardcoded list.
+    const status = result.status === 'committed' && run.status !== 0 ? 'failure' : result.status;
+    attempts.push({ model: typeof result.model === 'string' && result.model ? result.model : null, status, commit: result.commit || null,
+      exit_code: typeof run.status === 'number' ? run.status : null,
+      stderr: (typeof run.stderr === 'string' ? run.stderr : String(run.stderr ?? '')).slice(0, STDERR_LIMIT),
+      reason: reasonOf(status === result.status ? result : { ...result, status: 'failure' }, run) });
     console.log(JSON.stringify({ task: o.task, attempts, branch, started_at_ms: start, ended_at_ms: Date.now() }));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }

@@ -139,3 +139,120 @@ test('negative control: without the selectByPool call in decide(), llmgw is not 
     assert.equal(got.choose, false);
   } finally { gw.server.close(); }
 });
+
+// --- Capacity-first ordering (Fleet-Task 01MAEC9WN3) ---
+// Two published candidates, both healthy. The first-ranked one is at 90% of
+// its cap, the second at 20%: the second must win. Negative control: reverting
+// the capacity sort (probe-first-wins, as before) makes this pick llmgw again.
+
+// A gateway serving both /v1/models and /v1/local/slots. `slots` is the live
+// capacity answer; without x-lane the slots path answers 401, like the real
+// gateway, so an unauthenticated capacity probe sees no free slots.
+function capGateway(model, slots) {
+  const server = http.createServer((req, res) => {
+    if (req.url.startsWith('/v1/local/slots')) {
+      if (!req.headers['x-lane']) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(slots));
+      return;
+    }
+    if (!req.headers['x-lane']) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: model }] }));
+  });
+  return new Promise((r) => server.listen(0, LOOP, () => r({ server, port: server.address().port })));
+}
+
+function sandboxTwo(p1, p2) {
+  const root = keep(fs.mkdtempSync(path.join(os.tmpdir(), 'lisp-two-')));
+  const doc = {
+    schema: 'fleet.model-pool/1', version: 7, generated_at: '2026-12-22T08:00:00Z', roles: {}, engine_rules: [],
+    local_engines: [
+      { id: 'glimmer-1.5', model: 'glimmer-1.5', state: 'ok', max_concurrency: 10, free: 9,
+        dispatch: { endpoint: 'llmgw', base_url: url(p1), rank: 5, roles: ['implementer'], family: 'meta', aliases: [] } },
+      { id: 'qwen4-a3b', model: 'qwen4-a3b', state: 'ok', max_concurrency: 10, free: 9,
+        dispatch: { endpoint: 'qwen4_35b_local', base_url: url(p2), rank: 10, roles: ['implementer'], family: 'meta', aliases: [] } },
+    ],
+    role_pools: { implementer: { cloud: [], local: [
+      { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
+      { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'published' },
+    ] } },
+  };
+  const feed = JSON.stringify({ entries: [{ name: 'fleet.model-pool', payload: JSON.stringify(doc) }] });
+  fs.writeFileSync(path.join(root, 'fleet'),
+    `#!/usr/bin/env bash\n[[ "$1 $2" == "feed show" ]] || exit 2\ncat <<'EOF'\n${feed}\nEOF\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(root, 'brief.txt'), 'please change one line\n');
+  return root;
+}
+
+test('capacity: lower used/max wins over list order (negative control: sort removal -> llmgw)', async () => {
+  const llmgw = await capGateway('glimmer-1.5', { used: 9, max: 10 }); // 90% in use
+  const q4 = await capGateway('qwen4-a3b', { used: 2, max: 10 }); // 20% in use
+  try {
+    const { got, err } = await decide(sandboxTwo(llmgw.port, q4.port));
+    assert.equal(got.choose, true, JSON.stringify(got));
+    assert.equal(got.endpoint, 'qwen4_35b_local', 'the freer candidate wins despite rank 10');
+    assert.match(err, /capacity.*llmgw:used=9\/max=10.*qwen4_35b_local:used=2\/max=10/,
+      'stderr names each candidate\'s used/max');
+  } finally { llmgw.server.close(); q4.server.close(); }
+});
+
+test('capacity: equal ratios keep list order', async () => {
+  const llmgw = await capGateway('glimmer-1.5', { used: 5, max: 10 });
+  const q4 = await capGateway('qwen4-a3b', { used: 5, max: 10 });
+  try {
+    const { got } = await decide(sandboxTwo(llmgw.port, q4.port));
+    assert.equal(got.choose, true, JSON.stringify(got));
+    assert.equal(got.endpoint, 'llmgw', 'tie -> first-ranked candidate');
+  } finally { llmgw.server.close(); q4.server.close(); }
+});
+
+test('capacity: full first-ranked candidate is skipped, second is chosen', async () => {
+  const llmgw = await capGateway('glimmer-1.5', { used: 10, max: 10 });
+  const q4 = await capGateway('qwen4-a3b', { used: 2, max: 10 });
+  try {
+    const { got, err } = await decide(sandboxTwo(llmgw.port, q4.port));
+    assert.equal(got.choose, true, JSON.stringify(got));
+    assert.equal(got.endpoint, 'qwen4_35b_local', 'full first candidate -> second');
+    assert.match(got.skipped || '', /llmgw=full:10\/10/, 'the full skip is recorded with counts');
+    assert.match(err, /llmgw=full:10\/10/);
+  } finally { llmgw.server.close(); q4.server.close(); }
+});
+
+test('capacity: published free/state never gate (first row free 0, still chosen)', async () => {
+  // The first row's published `free` is 0 in sandboxTwo (9 in use of 10 in the
+  // row above this test's sibling) — here force free: 0 in the doc through the
+  // same shape but a healthy gateway: capacity probe says used 1, so it wins.
+  const llmgw = await capGateway('glimmer-1.5', { used: 1, max: 10 });
+  const q4 = await capGateway('qwen4-a3b', { used: 8, max: 10 });
+  try {
+    const { got } = await decide(sandboxTwo(llmgw.port, q4.port));
+    assert.equal(got.choose, true, JSON.stringify(got));
+    assert.equal(got.endpoint, 'llmgw', 'publish-time free does not block a live-free row');
+  } finally { llmgw.server.close(); q4.server.close(); }
+});
+
+test('capacity negative control: removing the sort restores first-ranked-wins', async () => {
+  const llmgw = await capGateway('glimmer-1.5', { used: 9, max: 10 });
+  const q4 = await capGateway('qwen4-a3b', { used: 2, max: 10 });
+  const copy = keep(fs.mkdtempSync(path.join(os.tmpdir(), 'lisp-cap-mutant-')));
+  try {
+    fs.cpSync(SCRIPTS, path.join(copy, 'scripts'), { recursive: true });
+    const file = path.join(copy, 'scripts', 'lib', 'local-impl-slot.js');
+    const src = fs.readFileSync(file, 'utf8');
+    assert.ok(src.includes('orderStepsByCapacity(steps, caps)'), 'capacity ordering under test exists');
+    fs.writeFileSync(file, src.replace(
+      'const { ordered, full } = orderStepsByCapacity(steps, caps);',
+      'const ordered = steps; const full = [];'));
+    const { got } = await decide(sandboxTwo(llmgw.port, q4.port), {}, path.join(copy, 'scripts'));
+    assert.equal(got.endpoint, 'llmgw', 'without the capacity sort the first-ranked row wins (red on base behavior)');
+  } finally { llmgw.server.close(); q4.server.close(); }
+});

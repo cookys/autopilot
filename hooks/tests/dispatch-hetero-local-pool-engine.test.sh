@@ -117,6 +117,21 @@ assert_eq "$CASE_EXIT" 0 'unpinned dispatch on the published engine exits 0'
 assert_eq "$(manifest_get model)" glimmer-1.5 'manifest records the published model'
 assert_eq "$(manifest_get endpoint)" llmgw 'manifest records the llmgw endpoint'
 assert_not_contains "$CASE_OUT$CASE_ERR" MiniMax 'no MiniMax on the local path'
+# The brief has no Lane line, so the seat comes from FLEET_ADDRESS (the full
+# ns/courier/member address set above): manifest seat is the member, and the
+# gateway saw x-lane=member (without it the 401 rule would have failed the run).
+assert_eq "$(manifest_get seat)" lane--claude 'manifest seat derives from FLEET_ADDRESS'
+assert_eq "$(manifest_get seat_source)" FLEET_ADDRESS 'manifest seat_source names FLEET_ADDRESS'
+assert_eq "$(manifest_get lane)" '' 'manifest lane stays empty without AUTOPILOT_LANE or a brief Lane line'
+
+# (1b) nothing names the seat: seat/seat_source are null, dispatch still completes.
+printf 'ok\n' > "$MODE_FILE"
+unset FLEET_ADDRESS
+run_case no-seat --grok-bin "$TEST_TMP/bin/grok"
+assert_eq "$CASE_EXIT" 0 'no seat source: dispatch still exits 0'
+assert_eq "$(node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(o.seat===null?"<null>":"<set>")' "$CASE_MANIFEST")" '<null>' 'no seat source: manifest seat is null'
+assert_eq "$(node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(o.seat_source===null?"<null>":"<set>")' "$CASE_MANIFEST")" '<null>' 'no seat source: manifest seat_source is null'
+assert_eq "$(manifest_get model)" glimmer-1.5 'no seat source: published engine still chosen (x-lane falls back to autopilot)'
 
 # (2) every local candidate full: grok, with the reasons printed.
 printf 'full\n' > "$MODE_FILE"

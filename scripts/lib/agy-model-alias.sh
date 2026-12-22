@@ -78,12 +78,15 @@ agy_effort_clamp() {
 }
 
 # agy_effort_for_model <resolved-model> <effort>
-# If the resolved id ends in -low|-medium|-high, that suffix is the effort agy
+# If the resolved id ends in -low|-medium|-high|-xhigh, that suffix is the effort agy
 # will accept (agy ≥ 1.2.3 refuses a conflicting --effort). Otherwise clamp.
+# *-xhigh must come before *-high: xhigh ends in "high", so the shorter pattern
+# would otherwise swallow it and fold gemini-4-neon-xhigh to --effort=high.
 agy_effort_for_model() {
   case "${1:-}" in
     *-low) printf 'low' ;;
     *-medium) printf 'medium' ;;
+    *-xhigh) printf 'xhigh' ;;
     *-high) printf 'high' ;;
     *) agy_effort_clamp "${2:-}" ;;
   esac

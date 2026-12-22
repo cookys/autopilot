@@ -14,7 +14,12 @@
 #   5. a client that hangs on --capabilities or on the hook call is cut by the inner
 #      timeout and falls back to the wrapper inside the 4.5s budget (rc 2 with the real
 #      wrapper, wrapper stub sees the right name/stdin for all three no-op rows), plus a
-#      negative control that removes the formal-call timeout and turns the second case red.
+#      negative control that removes the formal-call timeout and turns the second case red;
+#   6. the capability probe requires exit 0 AND exact output: printing wrapper-duties/1
+#      then hanging or exiting non-zero falls back to the wrapper;
+#   7. a clean probe with a mismatched capability version keeps the original time budget,
+#      while a probe timeout or crash uses the shortened 1900ms budget (verified via the
+#      wrapper stub's received FLEET_HOOK_RUN_BUDGET_MS).
 . "$(dirname "$0")/lib.sh"
 
 HOOKS_JSON="$REPO_ROOT/hooks/hooks.json"
@@ -99,6 +104,7 @@ WRAPPER_STUB="$TEST_TMP/plugin/hooks/fleet-hook-run.sh"
 cat > "$WRAPPER_STUB" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >> "${WRAPPER_CALLS:?}"
+printf '%s\n' "${FLEET_HOOK_RUN_BUDGET_MS-}" >> "${WRAPPER_BUDGETS:-/dev/null}"
 cat > "${WRAPPER_STDIN:-/dev/null}"
 exit 99
 SH
@@ -154,6 +160,26 @@ fi
 exit "${FAKE_RC:-2}"
 SH
 chmod 755 "$CAP_HANG_HOOKQ"
+CAP_PRINT_HANG_HOOKQ="$TEST_TMP/bin/cap-print-hang-hookq"
+cat > "$CAP_PRINT_HANG_HOOKQ" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--capabilities" ]; then
+  printf 'wrapper-duties/1\n'
+  exec sleep 10
+fi
+exit "${FAKE_RC:-0}"
+SH
+chmod 755 "$CAP_PRINT_HANG_HOOKQ"
+CAP_PRINT_FAIL_HOOKQ="$TEST_TMP/bin/cap-print-fail-hookq"
+cat > "$CAP_PRINT_FAIL_HOOKQ" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--capabilities" ]; then
+  printf 'wrapper-duties/1\n'
+  exit 1
+fi
+exit "${FAKE_RC:-0}"
+SH
+chmod 755 "$CAP_PRINT_FAIL_HOOKQ"
 EXEC_HANG_HOOKQ="$TEST_TMP/bin/exec-hang-hookq"
 cat > "$EXEC_HANG_HOOKQ" <<'SH'
 #!/bin/sh
@@ -301,5 +327,48 @@ env -u AUTOPILOT_HOOKQ -u FLEET_HOOK_OFF -u FLEET_HOOK_RUN_BUDGET_MS \
   timeout -k 1 5 sh "$MUT_TIMEOUT_CMD" < "$BLOCK_PAYLOAD" \
   > "$MUT_DIR/timeout.out" 2> "$MUT_DIR/timeout.err" || mrc=$?
 assert_neq "$mrc" "2" "negative control: execution hang without the formal timeout no longer returns 2"
+
+# 6. Capability probe requires exit 0 AND exact output; print-then-hang and print-then-fail
+# fall back to the wrapper (the fake client would exit 0 on a direct hook call, so rc 99
+# proves the wrapper stub ran).
+PROBE_DIR="$TEST_TMP/probe"
+run_probe_case() { # <hookq-bin> <cmdfile> [env NAME=VALUE...]
+  local hookq_bin="$1" cmdfile="$2"
+  shift 2
+  local start_ns end_ns
+  rm -rf "$PROBE_DIR"
+  mkdir -p "$PROBE_DIR"
+  PROBE_RC=0
+  start_ns=$(date +%s%N)
+  env -u AUTOPILOT_HOOKQ -u FLEET_HOOK_OFF \
+    HOME="$HOME" CLAUDE_PLUGIN_ROOT="$TEST_TMP/plugin" TMPDIR="$TMPDIR" \
+    XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_STATE_HOME="$XDG_STATE_HOME" \
+    FLEET_HOOKQ_BIN="$hookq_bin" \
+    WRAPPER_CALLS="$PROBE_DIR/calls" WRAPPER_STDIN="$PROBE_DIR/stdin" WRAPPER_BUDGETS="$PROBE_DIR/budget" \
+    "$@" \
+    timeout -k 1 5 sh "$cmdfile" < "$BLOCK_PAYLOAD" \
+    > "$PROBE_DIR/out" 2> "$PROBE_DIR/err" || PROBE_RC=$?
+  end_ns=$(date +%s%N)
+  PROBE_ELAPSED=$(( (end_ns - start_ns) / 1000000 ))
+}
+
+run_probe_case "$CAP_PRINT_HANG_HOOKQ" "$BASH_CMD_FILE"
+assert_eq "$PROBE_RC" "99" "probe printing capability then hanging falls back to the wrapper"
+assert_eq "$(cat "$PROBE_DIR/calls" 2>/dev/null)" "bash-test-timeout-guard" "probe hang fallback receives the hook name"
+run_probe_case "$CAP_PRINT_FAIL_HOOKQ" "$BASH_CMD_FILE"
+assert_eq "$PROBE_RC" "99" "probe printing capability then exiting non-zero falls back to the wrapper"
+assert_eq "$(cat "$PROBE_DIR/calls" 2>/dev/null)" "bash-test-timeout-guard" "probe failure fallback receives the hook name"
+
+# 7. Clean probe with a mismatched capability version preserves the original budget;
+# only a probe timeout or crash uses the shortened 1900ms budget.
+run_probe_case "$FAKE_HOOKQ" "$BASH_CMD_FILE" \
+  FAKE_CAPS="other-duties/1" FLEET_HOOK_RUN_BUDGET_MS=3000 \
+  FAKE_ARGS="$PROBE_DIR/fake.args" FAKE_STDIN="$PROBE_DIR/fake.stdin" FAKE_RC=0
+assert_eq "$PROBE_RC" "99" "capability version mismatch falls back to the wrapper"
+assert_eq "$(cat "$PROBE_DIR/budget" 2>/dev/null)" "3000" "capability version mismatch keeps the original time budget"
+run_probe_case "$CAP_PRINT_HANG_HOOKQ" "$BASH_CMD_FILE"
+assert_eq "$(cat "$PROBE_DIR/budget" 2>/dev/null)" "1900" "probe timeout uses the shortened time budget"
+run_probe_case "$CAP_PRINT_FAIL_HOOKQ" "$BASH_CMD_FILE"
+assert_eq "$(cat "$PROBE_DIR/budget" 2>/dev/null)" "1900" "probe crash uses the shortened time budget"
 
 finalize_test

@@ -296,12 +296,16 @@ const commands = [];
 })(h);
 function wrappersExact(command, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const expected = new RegExp('sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');
+  const expected = new RegExp('(?<![A-Za-z0-9_./-])sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');
   const all = command.match(/fleet-hook-run\.sh/g) || [];
   const good = command.match(expected) || [];
   return all.length > 0 && all.length === good.length;
 }
-process.exit(commands.some((c) => c.includes('fleet-hookq') && wrappersExact(c, hook)) ? 0 : 1);
+const matched = commands.filter((c) => c.includes('fleet-hookq') && c.includes('fleet-hook-run.sh ' + hook));
+const longer = matched[0] && matched[0].replace('sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh', 'bash ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh');
+const ok = matched.some((c) => wrappersExact(c, hook)) &&
+  !!longer && longer !== matched[0] && !wrappersExact(longer, hook);
+process.exit(ok ? 0 : 1);
 EOF
   then
     if [ -f "$REPO_ROOT/hooks/$hook.js" ]; then
@@ -439,7 +443,7 @@ visit(manifest);
 assert.equal(commands.filter((c) => c.includes('fleet-hookq')).length, 4, 'exactly four direct fleet-hookq registrations');
 function wrappersExact(command, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const expected = new RegExp('sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');
+  const expected = new RegExp('(?<![A-Za-z0-9_./-])sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');
   const all = command.match(/fleet-hook-run\.sh/g) || [];
   const good = command.match(expected) || [];
   return all.length > 0 && all.length === good.length;
@@ -463,6 +467,12 @@ const mutatedNoop = noopRegistration.replace(
 );
 assert.notEqual(mutatedNoop, noopRegistration, 'negative control mutation must change the no-op-rerun-guard command');
 assert.equal(wrappersExact(mutatedNoop, 'no-op-rerun-guard'), false, 'negative control: missing wrapper path must be rejected');
+const longerNoop = noopRegistration.replace(
+  'sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+  'bash ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+);
+assert.notEqual(longerNoop, noopRegistration, 'negative control mutation must replace sh with a longer filename');
+assert.equal(wrappersExact(longerNoop, 'no-op-rerun-guard'), false, 'negative control: a longer filename ending in sh must be rejected');
 assert.equal(
   unwrapHookCommand('sh "x/hooks/fleet-hook-run.sh" foo extra'),
   'node "x/hooks/foo.js" extra'

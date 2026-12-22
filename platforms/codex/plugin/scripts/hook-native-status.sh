@@ -35,7 +35,7 @@ node_bin=${FLEET_HOOK_NODE_BIN:-node}
 "$node_bin" -e '
 const fs = require("fs");
 const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-const DIRECT = /^q="\$\{FLEET_HOOKQ_BIN:-[^"]*\/fleet-hookq\}";[\s\S]*\[\s*"\$\(timeout -k 0\.2 0\.5 "\$q" --capabilities <\/dev\/null 2>\/dev\/null\)"\s*=\s*wrapper-duties\/1\s*\][\s\S]*\|\s*timeout -k 0\.2 1\.8 "\$q"\s+([A-Za-z0-9_-]+)(?=[\s;])/;
+const DIRECT = /^q="\$\{FLEET_HOOKQ_BIN:-[^"]*\/fleet-hookq\}";[\s\S]*p=\$\(timeout -k 0\.2 0\.5 "\$q" --capabilities <\/dev\/null 2>\/dev\/null\);\s*s=\$\?;\s*if \[\s*"\$s" -ne 0\s*\];\s*then export AUTOPILOT_HOOKQ=0;\s*export FLEET_HOOK_RUN_BUDGET_MS=1900;\s*exec sh \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/fleet-hook-run\.sh [A-Za-z0-9_-]+;\s*fi;\s*\[\s*"\$p"\s*=\s*wrapper-duties\/1\s*\]\s*\|\|\s*\{[\s\S]*?\};\s*i=\$\(cat; printf \.\);\s*i=\$\{i%\.\};\s*printf %s "\$i"\s*\|\s*timeout -k 0\.2 1\.8 "\$q"\s+([A-Za-z0-9_-]+)(?=[\s;])/;
 const seen = new Map();
 for (const [event, groups] of Object.entries(manifest.hooks || {})) {
   for (const g of groups || []) for (const h of g.hooks || []) {

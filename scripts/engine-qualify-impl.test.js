@@ -23,8 +23,9 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { runImplQualification, implSandboxedContainment } = require('./engine-qualify');
-const { examIdentityHashOf } = require('../src/engine/capability-evidence');
+const { runImplQualification, implSandboxedContainment, implSandboxMode } = require('./engine-qualify');
+const { examIdentityHashOf, compileCapabilityEvidence, evaluateCapabilityEvidence } = require('../src/engine/capability-evidence');
+const { appendEvidenceRecord } = require('./engine-capability-state');
 const LAN_HOST = ['10', '0', '0', '1'].join('.'); // built, so the leak guard does not read a private address in the test
 const LAN_URL = 'http://' + LAN_HOST + ':8001';
 
@@ -200,6 +201,49 @@ function run(mode, seed, storeDir) {
   } finally {
     delete process.env.AUTOPILOT_QUALIFY_SEED;
   }
+}
+
+for (const runner of ['grok', 'codex', 'agy', 'cursor', 'kimi', 'pi']) {
+  equal(implSandboxMode(runner), 'off', `${runner} remains unsandboxed`);
+  check(implSandboxMode(runner) !== implSandboxMode('opencode'), `${runner} differs from sealed opencode`);
+}
+equal(implSandboxMode('opencode'), 'bwrap', 'opencode selects bwrap');
+
+// The seal abort path does not need a working kernel namespace: the dispatcher is fake.
+{
+  const argsFile = path.join(tempRoot, 'seal-args.jsonl');
+  const dispatcher = path.join(tempRoot, 'seal-failure.sh');
+  const fakeBwrap = path.join(tempRoot, 'fake-bwrap');
+  fs.writeFileSync(fakeBwrap, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(dispatcher, `#!/usr/bin/env bash
+node -e 'require("fs").appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2))+"\\n")' ${argsFile} "$@"
+printf '%s\\n' '{"status":"engine_unavailable","error_category":"opencode_seal_unavailable","error":"seal proxy failed"}'
+exit 1
+`);
+  fs.chmodSync(dispatcher, 0o755);
+  const secret = ['fake', 'credential', 'seal'].join('-');
+  const saved = process.env.OPENCODE_API_KEY;
+  process.env.OPENCODE_API_KEY = secret;
+  let result;
+  try {
+    result = runImplQualification({ ...baseOptions(fs.mkdtempSync(path.join(tempRoot, 'seal-store-'))), runner: 'opencode', dispatchBin: dispatcher, testBwrapPath: fakeBwrap });
+  } finally {
+    if (saved === undefined) delete process.env.OPENCODE_API_KEY; else process.env.OPENCODE_API_KEY = saved;
+  }
+  const lines = fs.readFileSync(argsFile, 'utf8').trim().split('\n');
+  const args = JSON.parse(lines[0]);
+  equal(lines.length, 1, 'seal failure aborts without unsandboxed retry');
+  equal(args[args.indexOf('--sandbox') + 1], 'bwrap', 'opencode dispatch uses bwrap');
+  check(args.includes('--worktree-parent'), 'opencode dispatch has a worktree parent');
+  equal(result.row.status, 'no_verdict', 'seal failure is not scored');
+  equal(result.verdict.dispatch_ledger[0].outcome, 'infra_fail', 'seal failure is infrastructure');
+  check(result.verdict.reason.includes('seal proxy failed'), 'abort gives a reason');
+  check(!JSON.stringify({ args, result }).includes(secret), 'credentials do not appear in args or result');
+  const old = implSandboxedContainment(digest('c'));
+  equal(old, '951781274ee75138bb9eb3c36810a746b802b1853feee8a92305473db7e42b76', 'cc-shim sandbox fingerprint is unchanged');
+  equal(implSandboxedContainment(digest('c'), 'local'), old, 'local sandbox fingerprint is unchanged');
+  const sealed = implSandboxedContainment(digest('c'), 'opencode');
+  check(sealed !== old && sealed !== digest('c'), 'sealed identity differs from local and old opencode');
 }
 
 // ── 0. BL-0475: the AUTOPILOT_TASK_* fleet-task context reaches the examined runner ──
@@ -1068,8 +1112,8 @@ function runTrunc(mode, seed, truncate) {
 }
 
 // ── exam under the production write sandbox ────────────────────────────────
-// cc-shim implementer cases dispatch with --sandbox bwrap --worktree-parent <per-case dir>; other
-// runners keep the unsandboxed exam. The sandbox is part of the identity (containment_fingerprint),
+// cc-shim/local and opencode implementer cases dispatch with --sandbox bwrap and a per-case
+// worktree parent; other runners keep the unsandboxed exam. The sandbox is part of the identity (containment_fingerprint),
 // the per-case blocked-write count reaches row.quality, and a missing bwrap fails closed.
 {
   const argvFile = path.join(tempRoot, 'fake-argv.jsonl');
@@ -1126,6 +1170,70 @@ function runTrunc(mode, seed, truncate) {
     'identity hash differs between the unsandboxed and the sandboxed config');
   // observation only: a blocked write never changes pass/fail
   equal(sbx.row.quality.corpus_pass, '24/24', 'blocked writes do not change corpus_pass');
+
+  // The actual opencode administration binds the sealed sandbox into its evidence.
+  fs.rmSync(argvFile, { force: true });
+  fs.writeFileSync(path.join(tempRoot, 'fake-blocked.txt'), '0');
+  const sealStore = fs.mkdtempSync(path.join(tempRoot, 'store-opencode-'));
+  const legacyInput = { ...sbx.evidence, identity: { ...sbx.evidence.identity, runner: 'opencode', containment_fingerprint: digest('c') } };
+  for (const key of ['evidence_id', 'evidence_hash', 'identity_hash', 'grant_identity_hash']) delete legacyInput[key];
+  const legacy = compileCapabilityEvidence(legacyInput);
+  appendEvidenceRecord({ storeDir: sealStore, evidenceFile: path.join(sealStore, 'qualification-evidence.jsonl'), lockFile: path.join(sealStore, '.lock') }, legacy, 'engine-qualify-v2');
+  const query = { role: legacy.role, scope: legacy.scope, identity: legacy.identity, evaluation_time: new Date().toISOString() };
+  check(evaluateCapabilityEvidence([legacy], query).applicability.applicable, 'legacy score applies to its original identity');
+  const sealedQuery = { ...query, identity: { ...legacy.identity, containment_fingerprint: implSandboxedContainment(digest('c'), 'opencode') } };
+  check(!evaluateCapabilityEvidence([legacy], sealedQuery).applicability.applicable, 'legacy score does not apply to sealed identity');
+  const loginSentinel = 'fake-opencode-login-secret-qualification';
+  const previousKey = process.env.OPENCODE_API_KEY;
+  const sealRaw = path.join(sealStore, 'raw');
+  process.env.OPENCODE_API_KEY = loginSentinel;
+  process.env.AUTOPILOT_QUALIFY_SEED = 'sbx-seed';
+  let sealedRun;
+  try {
+    sealedRun = runImplQualification({ ...baseOptions(sealStore), runner: 'opencode', rawDir: sealRaw, dispatchBin: path.join(tempRoot, 'disp.sh') });
+  } finally {
+    delete process.env.AUTOPILOT_QUALIFY_SEED;
+  }
+  if (previousKey === undefined) delete process.env.OPENCODE_API_KEY; else process.env.OPENCODE_API_KEY = previousKey;
+  function filesContaining(dir, needle) {
+    return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const file = path.join(dir, entry.name);
+      return entry.isDirectory() ? filesContaining(file, needle) : entry.isFile() && fs.readFileSync(file).includes(needle) ? [file] : [];
+    });
+  }
+  const controlDir = fs.mkdtempSync(path.join(tempRoot, 'secret-control-'));
+  fs.writeFileSync(path.join(controlDir, 'leak'), loginSentinel);
+  equal(filesContaining(controlDir, loginSentinel).length, 1, 'credential scanner catches a deliberate leak');
+  equal(filesContaining(sealStore, loginSentinel), [], 'no record file contains the fake login');
+  equal(sealedRun.evidence.supersedes, null, 'sealed administration does not supersede legacy identity');
+  const sealedArgv = readArgv();
+  check(sealedArgv.length > 0 && sealedArgv.every((a) => a[a.indexOf('--sandbox') + 1] === 'bwrap'), 'opencode cases use bwrap');
+  equal(sealedRun.evidence.identity.containment_fingerprint, implSandboxedContainment(digest('c'), 'opencode'), 'opencode evidence binds the seal');
+  check(sealedRun.evidence.identity.containment_fingerprint !== sbx.evidence.identity.containment_fingerprint, 'opencode identity differs from cc-shim and local');
+  check(sealedRun.evidence.identity.containment_fingerprint !== digest('c'), 'opencode identity differs from old unsandboxed identity');
+
+  fs.rmSync(argvFile, { force: true });
+  process.env.AUTOPILOT_QUALIFY_SEED = 'sbx-seed';
+  let localRun;
+  try {
+    localRun = runImplQualification({ ...baseOptions(fs.mkdtempSync(path.join(tempRoot, 'store-local-'))), runner: 'local', dispatchBin: path.join(tempRoot, 'disp.sh') });
+  } finally {
+    delete process.env.AUTOPILOT_QUALIFY_SEED;
+  }
+  const localArgv = readArgv();
+  for (const [runner, calls] of [['local', localArgv], ['cc-shim', sbxArgv]]) {
+    check(calls.length > 0, `${runner} dispatched cases`);
+    for (const a of calls) {
+      equal(a[a.indexOf('--runner') + 1], runner, `${runner} passed explicitly`);
+      equal(a[a.indexOf('--sandbox') + 1], 'bwrap', `${runner} sandbox remains bwrap`);
+      check(a.includes('--worktree-parent') && a.includes('--no-verify-tip'), `${runner} keeps worktree and verification flags`);
+      check(!a.includes('--endpoint'), `${runner} has no implicit endpoint argument`);
+      check(a[a.indexOf('--runner') + 1] !== 'opencode', `${runner} is not opencode`);
+    }
+  }
+  equal(localRun.evidence.identity.containment_fingerprint, '951781274ee75138bb9eb3c36810a746b802b1853feee8a92305473db7e42b76', 'local identity retains fixed fingerprint');
+  equal(sbx.evidence.identity.containment_fingerprint, '951781274ee75138bb9eb3c36810a746b802b1853feee8a92305473db7e42b76', 'explicit cc-shim identity retains fixed fingerprint');
+  check(localRun.evidence.identity.containment_fingerprint !== sealedRun.evidence.identity.containment_fingerprint, 'local identity differs from opencode seal');
 
   // bwrap missing -> the implementer exam fails closed, before any dispatch
   fs.rmSync(argvFile, { force: true });

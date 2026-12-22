@@ -4801,8 +4801,12 @@ opencode_seal_setup() {
 # sandbox_setup: make the per-dispatch scratch dir and the bwrap argv prefix (SANDBOX_ARGV).
 sandbox_setup() {
   if [ "${IS_OPENCODE:-0}" -eq 1 ]; then
-    opencode_seal_setup
-    return $?
+    if ! opencode_seal_setup; then
+      OPENCODE_SEAL_ENV_ERROR=1
+      [ -n "${OPENCODE_SEAL_PROXY_ERR:-}" ] || OPENCODE_SEAL_PROXY_ERR="seal setup failed"
+      return 1
+    fi
+    return 0
   fi
   SANDBOX_TMP="$(mktemp -d -t dispatch-hetero-sandbox-XXXXXX)" || return 1
   SANDBOX_TMP="$(realpath "$SANDBOX_TMP")" || return 1
@@ -18161,9 +18165,9 @@ mirror_sync
 compute_artifacts
 classify_outcome
 if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && [ "${OUTCOME_STATUS:-}" != "committed" ]; then
-  CLASSIFIED_ERROR="endpoint_unreachable"
+  CLASSIFIED_ERROR="opencode_seal_unavailable"
   OUTCOME_STATUS="engine_unavailable"
-  OUTCOME_ERR="engine unavailable (endpoint_unreachable): opencode seal proxy failed"
+  OUTCOME_ERR="engine unavailable (opencode_seal_unavailable): opencode seal proxy failed"
   if [ -n "${OPENCODE_SEAL_PROXY_ERR:-}" ]; then
     OUTCOME_ERR="$OUTCOME_ERR: $OPENCODE_SEAL_PROXY_ERR"
   fi

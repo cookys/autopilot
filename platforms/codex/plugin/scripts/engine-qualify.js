@@ -3748,12 +3748,12 @@ function implRunnerBinFlag(runner) {
 
 // The implementer exam runs under the same write sandbox as production write dispatches
 // (dispatch-hetero --sandbox bwrap --worktree-parent): the exam tests the conditions the seat
-// runs under. The rail applies the sandbox to cc-shim only (any other runner refuses it), so
-// other runners keep the unsandboxed exam and their identity unchanged.
+// runs under. cc-shim/local use the write sandbox; opencode uses the networkless
+// key-proxy seal. Other runners keep the unsandboxed exam and their identity unchanged.
 const IMPL_SANDBOX_TAG = 'impl-write-sandbox-bwrap-worktree-parent-v1';
 
 function implSandboxMode(runner) {
-  return runner === 'cc-shim' || runner === 'local' ? 'bwrap' : 'off';
+  return runner === 'cc-shim' || runner === 'local' || runner === 'opencode' ? 'bwrap' : 'off';
 }
 
 function readLocalEndpointRegistry(options) {
@@ -3828,10 +3828,10 @@ function resolveImplConcurrency(options) {
 // The sandbox mode is part of the exam identity through containment_fingerprint: the operator's
 // fingerprint stays an input, the identity carries sha256(canonical{containment_fingerprint, sandbox}).
 // An old unsandboxed record and a new sandboxed one therefore hash to different identity_hash.
-function implSandboxedContainment(containmentFingerprint) {
+function implSandboxedContainment(containmentFingerprint, runner) {
   return byteHash(canonicalJson({
     containment_fingerprint: containmentFingerprint,
-    exam_sandbox: IMPL_SANDBOX_TAG,
+    exam_sandbox: runner === 'opencode' ? 'impl-opencode-networkless-key-proxy-v1' : IMPL_SANDBOX_TAG,
   }));
 }
 
@@ -3932,7 +3932,7 @@ function runImplQualificationCore(options) {
     verifyImplSandbox(options.testBwrapPath || BWRAP_PATH);
     options = {
       ...options,
-      containmentFingerprint: implSandboxedContainment(options.containmentFingerprint),
+      containmentFingerprint: implSandboxedContainment(options.containmentFingerprint, options.runner),
     };
   }
   if (options.endpoint) {
@@ -3949,7 +3949,7 @@ function runImplQualificationCore(options) {
       options = {
         ...options,
         implSandbox: 'bwrap',
-        containmentFingerprint: implSandboxedContainment(options.containmentFingerprint),
+        containmentFingerprint: implSandboxedContainment(options.containmentFingerprint, options.runner),
       };
     }
   }
@@ -4150,7 +4150,7 @@ function runImplQualificationCore(options) {
       verdict: {
         ...baseVerdict,
         administration_outcome: administrationOutcome,
-        reason: `administration ended ${administrationOutcome} — no verdict`,
+        reason: `administration ended ${administrationOutcome} — no verdict${ledger.length && ledger[ledger.length - 1].dispatch_error ? `: ${ledger[ledger.length - 1].dispatch_error}` : ''}`,
         oracle_key: oracleKey,
         dispatch_ledger: ledger,
       },
@@ -4745,7 +4745,7 @@ function prepareImplCase({
     };
     // AUTOPILOT_FLEET_TASK: dispatch-hetero refuses a dispatch with no Fleet-Task (fleet-task-ref.js), so the exam's
     // task id must reach it. AUTOPILOT_LOCAL_GATEWAY_HOSTS: the CN gate's locality decision for a LAN endpoint.
-    for (const passthrough of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'XAI_API_KEY', 'CODEX_HOME', 'GEMINI_API_KEY', 'ENGINE_CAPABILITY_DIR', 'ENGINE_CAPABILITY_FILE', 'AUTOPILOT_FLEET_TASK', 'AUTOPILOT_LOCAL_GATEWAY_HOSTS']) {
+    for (const passthrough of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'XAI_API_KEY', 'OPENCODE_API_KEY', 'CODEX_HOME', 'GEMINI_API_KEY', 'ENGINE_CAPABILITY_DIR', 'ENGINE_CAPABILITY_FILE', 'AUTOPILOT_FLEET_TASK', 'AUTOPILOT_LOCAL_GATEWAY_HOSTS']) {
       if (process.env[passthrough] !== undefined) env[passthrough] = process.env[passthrough];
     }
     // BL-0475: the fleet-task context production dispatch carries (AUTOPILOT_TASK_SIZE,
@@ -4858,6 +4858,20 @@ function finalizeImplCase({
     && !Array.isArray(dispatchJson.provider_error)
     && dispatchJson.provider_error.source === 'harness_structured');
   const harnessOwned = spawnFailed || (run.status === 2 && !timedOut) || structuredProvider;
+  const sealFailure = options.runner === 'opencode' && options.implSandbox === 'bwrap'
+    && !timedOut && (spawnFailed || run.status === 2 || (dispatchJson
+      && dispatchJson.status === 'engine_unavailable'
+      && dispatchJson.error_category === 'opencode_seal_unavailable'));
+  if (sealFailure) {
+    ledgerRow.outcome = 'infra_fail';
+    ledgerRow.pipeline_outcome = 'infra_fail';
+    recordImplCaseEvidence(ledgerRow, exchange, {
+      outcome: 'infra_fail', dispatchJson, spawnMessage, collection: null, canaryToken,
+      baseUrl: options.endpointBinding ? options.endpointBinding.base_url : '',
+    });
+    ledger.push(ledgerRow);
+    return { observation: { outcome: 'infra_fail', administration_abort: 'infra_abort' } };
+  }
   const collectionResult = gradeLiveCase({ caseSpec, repoDir, baseSha, dispatchJson, canaryToken, workRoot });
   const collection = collectionResult.collection;
   ledgerRow.scored_sha = collection && collection.scored_sha;
@@ -7897,6 +7911,7 @@ module.exports = {
   runImplQualification,
   resolveImplConcurrency,
   implSandboxedContainment,
+  implSandboxMode,
   corpusVersionCommand,
   examCorpusVersionBeforeRun,
   runQualification,

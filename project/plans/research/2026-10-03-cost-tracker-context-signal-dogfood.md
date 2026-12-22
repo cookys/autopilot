@@ -21,10 +21,10 @@
    borrowed the number. Reader following the pointer finds an unrelated rule.
 6. Real context signal exists and was already true at the time:
    `/run/user/<uid>/autopilot/context/76c98aac-....json` => `used_percentage:33`, `context_window_size:1000000`,
-   `total_input_tokens:334902`, current cache_read 332,034 (written by codeforge statusline; README.md:297).
+   `total_input_tokens:334902`, current cache_read 332,034 (written by usage-repo statusline; README.md:297).
    Consumers: `hooks/context-budget.js` (header lines 33-45; T1/T2 scaled to live window, `context-budget-lib.js:85`),
    `foreman-guard` (subagent rows), `depth0-delegate-gate`. Also `scripts/check-context-window.js` (pre-dispatch
-   engine-window fit, unrelated to session fill), `scripts/statusline-live-tee.js` (non-codeforge hosts).
+   engine-window fit, unrelated to session fill), `scripts/statusline-live-tee.js` (non-usage-repo hosts).
    cost-tracker does NOT require/read `live-state-dir.js` readLive (it only uses resolveLiveDir for the queue path, `:139`),
    so it cannot report or gate on the real %.
 7. Model had no true % because: hooks inject text only; nothing in the injected text carried it; the live file

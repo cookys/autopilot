@@ -10,6 +10,7 @@
 #      yields nothing (fake file in a temp dir, content fake-value), and never prints it.
 #   3. cc-shim on qwen_local sends medium by default and preserves an explicit low effort.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 export AUTOPILOT_TEST_CN_GATE_OFF=1
 # Case-1 hygiene: same sandbox as cloud-fallback.test.sh — stub fleet (never the real one), no
 # real endpoints file, pre-probe off so the worker runs against a dead endpoint URL.

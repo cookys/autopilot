@@ -26,7 +26,7 @@ Source: docs/BACKLOG.md@05f97302492d26112f877bc2a97acb2578aca8df, migrated 2026-
 - **Effort**: M (skill is thin; the two references and the spike sweep are the work)
 - **Source**: cross-repo request via peer relay, 2026-08-24/25; ruled by two-round heterogeneous panel
 
-## 2026-08-28 foreman cost is the polling loop, not the model (revival.3d session 5ca9b104)
+## 2026-08-28 foreman cost is the polling loop, not the model (game-repo-2 session 5ca9b104)
 
 Evidence (grok cost split, `revival.3d/NOTE-FOR-FABLE-FOREMAN-COST.md`): 30 opus foremen, 28 of them
 burned more usage than all their sonnet leaves combined (foremen 227M vs leaves 130M). Foreman tool
@@ -48,7 +48,7 @@ Two items:
    `implementer_engine`. Add `implementer_ladder: gemini-3.7-flash-low → grok-4.6/low → sonnet`
    with two triggers: contract field `unit_class: mechanical|judgment` picks the starting rung; a
    red repair round climbs one rung; top rung then enters `awaiting_convergence_adjudication`
-   (existing). `on_engine_unavailable` stays availability-only. Sample: revival.3d AF
+   (existing). `on_engine_unavailable` stays availability-only. Sample: game-repo-2 AF
    (wizhall-mega 058 migration) — brief fully pre-resolved, flash-low one-shot, 5 files correct.
    Adjudication (BLOCKED) stays on opus/fable via `tree:judge`.
 
@@ -61,10 +61,10 @@ Two items:
 
 ## 2026-08-29 dispatch residue governance: mechanism in autopilot, declaration via project DI
 
-Evidence: revival.3d 2026-08-28 — 40 dispatches left 35 `.vite-<tag>` caches, 625 root-owned Chrome
+Evidence: game-repo-2 2026-08-28 — 40 dispatches left 35 `.vite-<tag>` caches, 625 root-owned Chrome
 udd dirs (238 MB+), 118 `/tmp/rw3d-*`, and 5 live Chromes holding 5.7 GB on GPU1 that killed the next
 line's WebGPU context. Owner: "治理你自己每一輪生產的垃圾要系統化". The project shipped
-revival.3d's `lab/reap-run.mjs` (under its own `scripts/`; `--tag/--check/--all-stale/--self-test` + hourly user timer) as a stopgap
+game-repo-2's `lab/reap-run.mjs` (under its own `scripts/`; `--tag/--check/--all-stale/--self-test` + hourly user timer) as a stopgap
 adapter; ruling: the **mechanism belongs in autopilot**, the project only declares what counts as residue.
 
 Split:
@@ -81,7 +81,7 @@ Split:
   `whitelist[]`; plus `resource_check[]` (e.g. `nvidia-smi` GPU index + mem threshold).
 - Leaves are not trusted to clean up ("已收" was false 3× on 2026-08-28); they only owe correct naming.
 
-Reference impl to absorb: revival.3d's `lab/reap-run.mjs` (under its own `scripts/`) + `docs/governance/dispatch.md`
+Reference impl to absorb: game-repo-2's `lab/reap-run.mjs` (under its own `scripts/`) + `docs/governance/dispatch.md`
 "派遣殘留物治理".
 
 ## 2026-08-29 qualification run.sh templates baked an invalid effort enum

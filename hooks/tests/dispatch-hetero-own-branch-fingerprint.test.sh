@@ -11,6 +11,7 @@
 # (parallel rails share the config; fleet 01M9CTAVMQ5). A rejection still names the refs that
 # did move. Two-level branch.<var> and every other config section still reject.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 install_cli_sentinels
 export AUTOPILOT_NONCLAUDE_HOME_DENY=0

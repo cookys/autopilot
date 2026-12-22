@@ -2,6 +2,7 @@
 #!/usr/bin/env bash
 # Capacity table admission at dispatch selection; all runners and tables are fixtures.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 TEST_NAME=dispatch-hetero-engines-table
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"

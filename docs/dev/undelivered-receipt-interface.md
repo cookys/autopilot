@@ -1,6 +1,6 @@
-# Undelivered-answer receipt: interface for hangar and fleet
+# Undelivered-answer receipt: interface for infra-repo and fleet
 
-Status: request to hangar and fleet (this repo implements only the consumer, `scripts/card-triage.js`). Source: 119 operator answers that were never delivered to the original requester (synthesis.md, decision-card reliability plan T4).
+Status: request to infra-repo and fleet (this repo implements only the consumer, `scripts/card-triage.js`). Source: 119 operator answers that were never delivered to the original requester (synthesis.md, decision-card reliability plan T4).
 
 ## Why
 

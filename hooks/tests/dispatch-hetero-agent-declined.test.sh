@@ -3,6 +3,7 @@
 # Clean no_op (dispatcher ran, exit 0, no commit) is agent_declined, not log-prose auth/rate.
 # Text classify and capability-store writes stay off for that no_op when BROKER_RUNNER is empty.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \
   AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT \

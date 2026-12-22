@@ -8,7 +8,7 @@
 
 ## 0. Context / thesis
 
-Dogfood (2026-06-26, `llm-playground` canonical-50, per-task de-confounded): best model is **domain-dependent** — `gemini-3.5-flash` leads on Rust (78%/27 = 54% of the exam) but on **backend/CLI** (autopilot's shape) **`opus-4.8` matches-or-leads** (80% vs 73%, n=15). Frontend confound falsified (8%).
+Dogfood (2026-06-26, `eval-repo` canonical-50, per-task de-confounded): best model is **domain-dependent** — `gemini-3.5-flash` leads on Rust (78%/27 = 54% of the exam) but on **backend/CLI** (autopilot's shape) **`opus-4.8` matches-or-leads** (80% vs 73%, n=15). Frontend confound falsified (8%).
 
 The review loop converged all findings on one conclusion — **measure now, route later**: thin evidence (R1); a diff-probe can't choose the *implementer* pre-impl (R2); routing to the motivating engine (`gemini` reviewer) isn't plumbed — `/l5` hardcodes `codex exec`, `reviewer_runner` unwired — and `cross_family_*`/`--enforce` are panel-vs-implementer, not inner-reviewer, semantics (R3). So the buildable, defensible core is the **measurement substrate**. Routing follows once there's real per-domain data AND the plumbing. `qc_panel` (terminal backstop) untouched. Standard shadow→calibrate→gate.
 

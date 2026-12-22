@@ -16,6 +16,7 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 #       invocation (`--version` and `--help` included). A runner with no stub that ran is `not_run` = FAIL.
 # Seams: stub binaries that dump their own environment; the hook paths run for real against scratch dirs.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 export AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1   # HETERO_TEST_* seams in dispatch-hetero.sh are inert without it
 eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
 

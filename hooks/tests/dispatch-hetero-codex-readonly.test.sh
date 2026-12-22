@@ -22,6 +22,7 @@
 # no courier, no user config or credential read.
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatches carry no Size/Role/Scope
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 
 export AUTOPILOT_STRIKE_WRITER=off

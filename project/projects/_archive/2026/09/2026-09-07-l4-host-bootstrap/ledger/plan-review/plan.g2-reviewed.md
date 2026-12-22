@@ -14,7 +14,7 @@ it resolves the roster once, derives a frozen invocation policy, live-probes eve
 `providerReadinessAuthority` + `qualificationProvider` that `campaign-intake.js`'s enforce-mode path
 (`consumeEnforcedProviderReadiness`, ~1280) and the engine's reviewer-qualification preflight consume.
 
-An l4 marker gets none of it. <host>'s WIZHALL run (revival-world-city-war, Codex platform, owner-selected
+An l4 marker gets none of it. <host>'s game-repo-3 run (revival-world-city-war, Codex platform, owner-selected
 agy `gemini-3.8-flash-low` implementer) therefore hit two walls in sequence:
 
 1. `reviewer_qualification` — **closed in v2.36.7** by waiving it at l4 with a `waived` ledger entry.
@@ -45,7 +45,7 @@ existing v2.36.7 reviewer-qualification waiver is a separate, narrower mechanism
 An operator who runs `engine implement-review` under an l4 marker against an enforce-mode mission
 campaign cannot proceed at all: the engine has no readiness authority to hand to intake. The only exits
 today are to downgrade the mission to shadow or to re-run under /l5 — and /l5's roster shape (VA seat +
-full QC panel) does not match an l4 roster, so the /l5 exit is itself blocked for the WIZHALL roster
+full QC panel) does not match an l4 roster, so the /l5 exit is itself blocked for the game-repo-3 roster
 (`strict_l5_provider_roster_incomplete`).
 
 The user goal: **an l4 managed run reaches intake with real readiness evidence, using the roster the
@@ -73,7 +73,7 @@ operator configured, with every uncertified seat recorded as such.**
 - **KR5** — `engine-lifecycle-observation.js` accepts `l4` in `OBSERVABLE_LEGACY_LEVELS` and `waived` in
   `OBSERVABLE_ENGINE_STATUSES`, so an l4 run's lifecycle observation serializes intact statuses (no
   `unknown` + hash). Verified by a unit test.
-- **KR6** — dogfood: <host> re-runs WIZHALL under l4 on the released version and reports intake reached
+- **KR6** — dogfood: <host> re-runs game-repo-3 under l4 on the released version and reports intake reached
   (`dispatcher_called: true` or a later-phase rejection), not `provider_readiness_authority_missing`.
 
 ## 2.5 Global Constraints (copied verbatim into every dispatch)
@@ -224,7 +224,7 @@ campaign-file rejection (same observable the L6 fixture uses).
 
 ### P5 — Dogfood (KR6, human-gated)
 
-<host> re-runs WIZHALL under l4 on the released develop; report the intake outcome and the ledger's
+<host> re-runs game-repo-3 under l4 on the released develop; report the intake outcome and the ledger's
 `reviewer_qualification` entry (`waived` vs absent). Any new rejection code becomes a BACKLOG row, not a
 same-day patch.
 
@@ -242,7 +242,7 @@ develop for the new assertions, GREEN on the branch.
 
 ## 6. Risks + inversion
 
-- **What guarantees failure**: making l4 coverage a hard gate "for safety" — it would re-block WIZHALL
+- **What guarantees failure**: making l4 coverage a hard gate "for safety" — it would re-block game-repo-3
   under a new code and contradict the 2026-08-16 Board decision. Mitigation: KR2 asserts the advisory path.
 - **Roster profile leak**: relaxing VA/QC for l5 by accident. Mitigation: KR3 negative control is mandatory
   in the same commit.

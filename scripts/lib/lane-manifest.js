@@ -1,6 +1,6 @@
 'use strict';
 /**
- * lane-manifest.js - lane record store for lane-switch (plan 2026-11-10-profile-switch.md section 3).
+ * lane-manifest.js - lane record store (plan 2026-11-10-profile-switch.md section 3).
  * One file per lane: <base>/lanes/<lane>.json, mode 0600, no secrets. Shape (docs/guide/accounts.md "Lane manifest"):
  *   { lane, pane, cwd, seat, session_id, model, launch_flags: [string], profile }
  * profile is 'home' (native ~/.claude) or a name under ~/.claude-profiles/. Prompt text and any unknown field are

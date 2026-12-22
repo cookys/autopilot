@@ -44,7 +44,7 @@ fleet 實作下列介面（本 repo 只呼叫，不實作），單號 01M9025J5H
 
 轉派：
 - 呼叫：`fleet task reroute --task <id> --to <seat> --cap <cap>`
-- 任務欄位 `required_caps`（proto 欄位號 69）：陣列，元素只允許 `ro-diag`、`code-wt`、`ops-rollout`、`ops-root`。席能力來自 hangar 名冊的成員描述，不由 fleet 猜。名冊出現前 `reroute_cap` 一律成立（目標無 caps 視為不合）。`reroute_count` 欄位號 70。
+- 任務欄位 `required_caps`（proto 欄位號 69）：陣列，元素只允許 `ro-diag`、`code-wt`、`ops-rollout`、`ops-root`。席能力來自 infra-repo 名冊的成員描述，不由 fleet 猜。名冊出現前 `reroute_cap` 一律成立（目標無 caps 視為不合）。`reroute_count` 欄位號 70。
 - 成功：`{ok:true, task_id, to, reroute_count:1}`
 - 錯誤碼：`reroute_once`（已轉過）、`reroute_started`（已開工）、`reroute_cap`（目標席能力不含該 cap 或沒有空槽）、`reroute_needs_root`（`required_caps` 含 `ops-root`）
 - 冪等：同一張單第二次轉派回 `reroute_once`，指派不變
@@ -82,7 +82,7 @@ fleet 實作下列介面（本 repo 只呼叫，不實作），單號 01M9025J5H
 
 a. 席內補位（僅 `act`）：S_dispatchable 大於 A_eff 且池有餘裕時，只對 `dispatchable` 為 true（kind 為 `review`、`impl`、`design`）且尚未被活 worker 涵蓋的列補位。池吃緊時依 `fan_in` 由大到小，先補擋最多的；池有餘裕時補到 `min(S_dispatchable, 池可負擔條數)`。`decision`、`resource`、`external`、`deploy` 跳過。每一張在呼叫 refill 既有的開 worker 途徑之前，先做兩段原子預留：（1）以 `wx` 建立 `capacity-fill.lock`（目錄由既有 state 目錄解析，測試以夾具目錄注入）；（2）`fleet task reserve` 成功才算預留完成。鎖已存在且年齡小於 120 秒則本輪不補。閒置滿 600 秒（預留後 `fleet tasks` 的 `last_progress_at` 沒有更新）則呼叫 `fleet task reserve --release --token <token>` 並刪除鎖。同一輪不得補兩次：鎖檔是同一席的互斥。
 
-c. 依能力轉派（僅 `act`）：只轉 `dispatchable` 為 true 的單。`required_caps` 不含 `ops-root` 的讀回與擷取，從帶 `ops-rollout` 的席轉到有空槽且能力相符的席。目標無 caps（hangar 名冊未出現）則 `reroute_cap` 成立，不轉。只轉 `started` 不為 true 的單。每張最多一次。空槽的定義是目標席 `idle_workers` 為大於 0 的整數，且 S_dispatchable 大於 A_eff，且池有餘裕。驗收讀數（建議報表對 ops 席的 6 小時窗，來源是 `fleet tasks --json`）：新進（`first_progress_at` 落在窗內）由 11 降到小於或等於 6，結單（`done_at_ms` 落在窗內）由 5 升到大於或等於 11。此讀數是上線後的對照，單元測試用夾具斷言呼叫形狀，不假裝已有線上數字。`created_at` 為 `null` 的列不入這條樣本。
+c. 依能力轉派（僅 `act`）：只轉 `dispatchable` 為 true 的單。`required_caps` 不含 `ops-root` 的讀回與擷取，從帶 `ops-rollout` 的席轉到有空槽且能力相符的席。目標無 caps（infra-repo 名冊未出現）則 `reroute_cap` 成立，不轉。只轉 `started` 不為 true 的單。每張最多一次。空槽的定義是目標席 `idle_workers` 為大於 0 的整數，且 S_dispatchable 大於 A_eff，且池有餘裕。驗收讀數（建議報表對 ops 席的 6 小時窗，來源是 `fleet tasks --json`）：新進（`first_progress_at` 落在窗內）由 11 降到小於或等於 6，結單（`done_at_ms` 落在窗內）由 5 升到大於或等於 11。此讀數是上線後的對照，單元測試用夾具斷言呼叫形狀，不假裝已有線上數字。`created_at` 為 `null` 的列不入這條樣本。
 
 d. 准入（僅 `act`，呼叫 fleet）：同一 `env_id`、同一 `version`、同一 `verify_condition` 的讀回，第 2 張起訂閱第 1 張，不另開單。`admit_no_done_when` 只在 opt-in 的 `fleet task admit` 出現（附留言與 nack），控制器不重試開單，也不在 dispatch 或 accept 加全域閘。
 

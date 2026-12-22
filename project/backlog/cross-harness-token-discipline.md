@@ -1,6 +1,6 @@
 # Cross-harness token discipline
 
-BL-0271. Reported by llm-playground claude-4 (<host>).
+BL-0271. Reported by eval-repo claude-4 (<host>).
 
 - Report 01M5EWE5D6HT343H26BCXSHBPM, reply 2026-10-21 01M5EWEHPTPD4F0P6KAP5VDCAH.
 - Report 01M5EX8WGH1FT9MJDXYNQ2WGWN, reply 2026-10-21 01M5EX9883PHTTG3N2HPE08CG6.
@@ -63,7 +63,7 @@ The five rules are the install block in `docs/guide/token-discipline.md`. tokmec
 1. Hand off by each machine's own context-budget setting. The rule text is in that file. `context_budget.seat` (`session` by default, or `resident`) chooses the T2 wording. `session` keeps the handoff sentence, and that sentence stays byte-identical. `resident` tells a fixed-address seat to update its state file and to keep only that path and the unfinished items. Anything else is ignored and the seat stays `session`.
 2. Read a file enough in one read. The rule is advisory text in that file. No hook blocks a second read.
 3. Do not sleep-then-check poll. The rule is advisory text in that file. No hook blocks a poll.
-4. Subagents doing light work use a cheap model at low effort, and at most 3 at once. The rule text shipped. The concurrency advisory did not. `project/plans/2026-10-21-subagent-concurrency-advisory.md` is frozen after two generations of hetero plan review and waits on owner decision d-02c60498.
+4. Subagents doing light work use a cheap model at low effort, and at most 3 at once. The rule text shipped. The concurrency advisory did not. `project/plans/2026-10-21-subagent-concurrency-advisory.md` is frozen after two generations of hetero plan review and waits on owner decision card-11.
 5. Accumulate peer messages, then reply once. The rule is advisory text in that file. No hook batches replies.
 
 SessionStart prints one extra line that points at `docs/guide/token-discipline.md`. The line is advisory only.
@@ -72,4 +72,4 @@ Two settings, both advisory. `context_budget.post_compact_warn` defaults to 1000
 
 Install is opt-in. `node scripts/install-token-discipline.js` accepts `install`, `uninstall`, `--check` and `--dry-run`. It writes the rules block into the Codex file at `CODEX_HOME/AGENTS.md` (or `~/.codex/AGENTS.md` when `CODEX_HOME` is unset) and the agy file at `~/.gemini/GEMINI.md`. `scripts/dev-setup.sh --check` only reports. It never installs.
 
-Not done: item 4, the sub-agent concurrency advisory, still waits on d-02c60498.
+Not done: item 4, the sub-agent concurrency advisory, still waits on card-11.

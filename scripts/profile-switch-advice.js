@@ -7,7 +7,8 @@
  * Reads 7-day quota snapshots per login profile (pool), appends usable readings to
  * <baseDir>/quota-readings.jsonl via lib/jsonl-store.js appendRow, evaluates move-out /
  * move-back / 24h cooldown rules, and outputs Traditional Chinese [建議] messages
- * (or sends via `fleet send` with --send-to). Never invokes lane-switch.
+ * (or sends via `fleet send` with --send-to). Never executes a switch itself:
+ * it only prints the `fleet seat switch-pool` command for the PM to run.
  *
  * Node >= 20.10, built-ins only.
  */
@@ -359,11 +360,25 @@ function saveState(f, stateFile, state) {
   f.renameSync(tmp, stateFile);
 }
 
-function switchCommand(lane, profile) {
-  return `node scripts/lane-switch.js --lane ${lane} --profile ${profile} --order ${ORDER_PLACEHOLDER}`;
+// The seat address comes from the lane record's `seat` field; when it is missing
+// the message says what is missing instead of inventing an address. `home` has
+// no pool directory, so `fleet seat switch-pool` cannot do it: say it needs
+// manual handling and print no command.
+function switchAdvice(laneRec, profile) {
+  // `home` has no pool directory, so `fleet seat switch-pool` cannot do it:
+  // say it needs manual handling and print no command. Checked before the
+  // seat lookup so a home target never falls through to a switch-pool hint.
+  if (profile === 'home') {
+    return `目標是 home（沒有池目錄），switch-pool 做不到：請人工處理切換到 home（不要用 switch-pool 指令）。`;
+  }
+  const seat = laneRec && typeof laneRec.seat === 'string' ? laneRec.seat.trim() : '';
+  if (!seat) {
+    return `車道紀錄缺少 seat 欄，無法組成切換指令：請先補上車道紀錄的 seat（fleet 席位位址），再手動以 \`fleet seat switch-pool <席位位址> --to ${profile} --reason <文字>\` 切換。`;
+  }
+  return `指令：fleet seat switch-pool ${seat} --to ${profile} --reason ${ORDER_PLACEHOLDER}`;
 }
 
-function formatMoveOutMessage({ lane, from, fromReading, burn, target }) {
+function formatMoveOutMessage({ laneRec, lane, from, fromReading, burn, target }) {
   const reason = fromReading.pct >= TIGHT_THRESHOLD
     ? `7天用量：${pctText(fromReading.pct)}（已達警戒 ${pctText(TIGHT_THRESHOLD)}）`
     : `7天用量：${pctText(fromReading.pct)}（依目前消耗速率，預估將於 ${taipei(burn.hitMs, false)} 達 100%，重置前預估達 ${pctText(burn.projectedAtReset)}）`;
@@ -372,7 +387,7 @@ function formatMoveOutMessage({ lane, from, fromReading, burn, target }) {
     `車道：${lane}`,
     `來源：${from}（${reason}，重置時間：${taipei(fromReading.resets_at, true)}）`,
     `目標：${target.profile}（7天用量：${pctText(target.reading.pct)}，重置時間：${taipei(target.reading.resets_at, true)}）`,
-    `指令：${switchCommand(lane, target.profile)}`,
+    switchAdvice(laneRec, target.profile),
   ].join('\n');
 }
 
@@ -388,7 +403,7 @@ function formatNoTargetMessage({ lane, from, fromReading, burn }) {
   ].join('\n');
 }
 
-function formatMoveBackMessage({ lane, from, fromPool, to, toPool, originResetsAt }) {
+function formatMoveBackMessage({ laneRec, lane, from, fromPool, to, toPool, originResetsAt }) {
   const fromDetail = fromPool && fromPool.reading && fromPool.reading.usable
     ? `7天用量：${pctText(fromPool.reading.pct)}，重置時間：${taipei(fromPool.reading.resets_at, true)}`
     : '目前無可用 7 天讀數';
@@ -400,7 +415,7 @@ function formatMoveBackMessage({ lane, from, fromPool, to, toPool, originResetsA
     `車道：${lane}`,
     `來源：${from}（${fromDetail}）`,
     `目標：${to}（${toDetail}）`,
-    `指令：${switchCommand(lane, to)}`,
+    switchAdvice(laneRec, to),
   ].join('\n');
 }
 
@@ -446,6 +461,7 @@ function evaluateLane(laneRec, laneState, poolsByName, allPools, historyRows, no
     if (shouldMoveBack(nextState, originPool, nowMs)) {
       const fromPool = poolsByName.get(profile) || null;
       const msg = formatMoveBackMessage({
+        laneRec,
         lane,
         from: profile,
         fromPool,
@@ -480,7 +496,7 @@ function evaluateLane(laneRec, laneState, poolsByName, allPools, historyRows, no
     return { advice: { kind: 'no_target', lane, from: profile, to: null, message: msg }, nextState };
   }
 
-  const msg = formatMoveOutMessage({ lane, from: profile, fromReading: r, burn, target });
+  const msg = formatMoveOutMessage({ laneRec, lane, from: profile, fromReading: r, burn, target });
   if (!nextState.origin_profile) {
     nextState.origin_profile = profile;
     nextState.origin_resets_at = r.resets_at;
@@ -588,4 +604,4 @@ function main(argv, deps) {
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { advise, main, evaluateBurnRate, parse, taipei, switchCommand };
+module.exports = { advise, main, evaluateBurnRate, parse, taipei, switchAdvice };

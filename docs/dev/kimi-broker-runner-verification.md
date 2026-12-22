@@ -102,7 +102,7 @@ The new suite is executable on disk; Git mode must be 100755 at staging. The Cur
 
 ## Deferred and limitations
 
-- No live broker, real lanegit permission, authentication or service deployment was exercised. All broker connections target fixture sockets; no /srv, hangar, real ~/.kimi-code or ~/.claude files were modified. No credential source file was intentionally inspected or changed.
+- No live broker, real lanegit permission, authentication or service deployment was exercised. All broker connections target fixture sockets; no /srv, infra-repo, real ~/.kimi-code or ~/.claude files were modified. No credential source file was intentionally inspected or changed.
 - A pre-existing failed transport recorder inherited endpoint credentials and its raw failure output was displayed during diagnosis. That temporary log was redacted, and both recorder suites now scrub secret-bearing environment names before recording and use an absent endpoint-env fixture. This incident is recorded rather than claiming no credential exposure occurred; no values are reproduced here.
 - The exact wire protocol has no effort field. Broker deployment owns effort; explicit local `--kimi-bin` retains its legacy environment control and argv byte guard. Existing parser validation remains; no extra wire key or invented effort mapping was added.
 - Explicit author/reviewer/qualification/version and live-spend local transports remain outside this implementer change. Existing qualification, role and CN gates remain authoritative.
@@ -110,7 +110,7 @@ The new suite is executable on disk; Git mode must be 100755 at staging. The Cur
 
 ## Live broker availability (2026-11-18)
 
-- The shared kimi broker socket `/srv/kimi-broker/sock` went live at 19:02 Taipei time; hangar test run `6076788e4c9c`.
+- The shared kimi broker socket `/srv/kimi-broker/sock` went live at 19:02 Taipei time; infra-repo test run `6076788e4c9c`.
 - 2026-12-03: the default is now the team socket `/srv/kimi-broker-team/sock` (the cookys broker was retired by hangar-3); real run evidence `kc-mx7pv26x-b6212828`, broker run `4609838ff645`, rc=0.
 - The socket directory is group `lanegit` (mode 2750), so a dispatching shell must carry that group (`sg lanegit -c ...`); without it the availability check reports the broker as absent and kimi is not selected.
 - The local kimi CLI stays stopped (`scripts/lib/kimi-local-stop.js`); only implementer jobs sent through the broker are admitted.

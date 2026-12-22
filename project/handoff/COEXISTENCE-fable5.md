@@ -11,7 +11,7 @@ colliding.
 
 | | Codex | Claude / Fable 5 |
 |---|---|---|
-| Owns | Engine code surfaces: `src/`, `scripts/`, `skills/`, `hooks/`, release trains | Depth-0 review, research/decision docs, side repos: `~/projects/ai-coding-course` (training material, moved out 2026-07-04), `~/projects/skills` (skill pack), `cookys/ai-coding-slides` (Pages) |
+| Owns | Engine code surfaces: `src/`, `scripts/`, `skills/`, `hooks/`, release trains | Depth-0 review, research/decision docs, side repos: `~/projects/ai-coding-course` (training material, moved out 2026-07-04), `~/projects/skills` (skill pack), `user/slides-repo` (Pages) |
 | Toward the other | Implements findings from Fable 5 review reports | Reviews Codex's changes; re-runs claims before believing them |
 
 The doer and the verifier are different families — the repo's own review-loop philosophy, applied

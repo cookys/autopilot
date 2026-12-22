@@ -3,6 +3,7 @@
 # suite-timeout-secs: 240
 # Hermetic broker transport + dispatch commit + observed-quota integration.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 unset AUTOPILOT_KIMI_LOCAL_ALLOW
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH

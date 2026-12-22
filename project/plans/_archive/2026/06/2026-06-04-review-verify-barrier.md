@@ -174,7 +174,7 @@ as over-built. The proven, cheap, evidence-backed deliverable:
   in `agents/reviewer.md`, distinguish **documented-fact** from **live-system-fact**; live claims
   (DNS/reachability/version/process) must be **Bash-execution-verified or marked `UNVERIFIED`**; **ban
   argument-from-silence** (a README not mentioning X is not evidence X is false). This is the actual fix
-  for the `fr.cookys.org` incident — at ~3 lines, not 6 phases.
+  for the `<domain>` incident — at ~3 lines, not 6 phases.
 - **Absorb superpowers' cheap wins** (prose, not phases): anti-over-flagging **calibration** ("not
   everything is Critical"; acknowledge strengths first; explicit DON'Ts) into reviewer.md's severity §;
   the **consumer verify-and-pushback + no-performative-agreement** note ("external feedback = suggestions

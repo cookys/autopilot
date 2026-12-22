@@ -179,7 +179,7 @@ publishes no live local role or agentic runner.
 
 ## Recommended Companions
 
-Autopilot is **self-sufficient for methodology and lifecycle** — you get all 33 skills + 3 methodology agents when you install autopilot alone. The assumed ecosystem baseline is cookys's own `autopilot` + `codeforge` + `mnemos` trio (standalone from third-party plugins), not a third-party stack. For **role specialization**, autopilot is out of scope and expects you to bring your own role-agent plugin if you want one (a voltagent-style catalog works if installed).
+Autopilot is **self-sufficient for methodology and lifecycle** — you get all 33 skills + 3 methodology agents when you install autopilot alone. The assumed ecosystem baseline is cookys's own `autopilot` + `usage-repo` + `memory-repo` trio (standalone from third-party plugins), not a third-party stack. For **role specialization**, autopilot is out of scope and expects you to bring your own role-agent plugin if you want one (a voltagent-style catalog works if installed).
 
 Autopilot and role-specialist plugins are **orthogonal by design**:
 

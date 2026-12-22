@@ -480,7 +480,7 @@ P-R and P0 run first, in parallel. P4a runs in parallel with P1/P2a.
 ## 7. Out of scope
 
 - An event-inferring stage hook (option C3).
-- The codeforge mod and the shared TUI style guide.
+- The usage-repo mod and the shared TUI style guide.
 - Changes to `/l3–/l6` meaning or to campaign engine states, which map onto `unit` only.
 - Re-qualifying verifier engines.
 - The stale `2.36.36` cache, which the doctor already warns about.

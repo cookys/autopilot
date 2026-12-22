@@ -13,6 +13,7 @@ if [ -z "${DISPATCH_PI_OUTER_BOUNDED:-}" ]; then
   exec timeout --signal=TERM --kill-after=15s 240 bash "$0" "$@"
 fi
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 STATUS_JS="$REPO_ROOT/scripts/dispatch-status.js"

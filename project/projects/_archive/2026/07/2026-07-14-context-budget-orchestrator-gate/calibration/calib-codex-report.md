@@ -6,7 +6,7 @@
 
 | 語料 | 路徑 | sessions |
 |------|------|----------|
-| A (twgs-dev) | `/home/<user>/.codex/sessions/` | 254 |
+| A (host-y) | `/home/<user>/.codex/sessions/` | 254 |
 | B (peace/cookys 複本) | `/home/<user>/peace-transcripts/codex-sessions/` | 778 |
 
 **每次 API call 的 context 大小** = `event_msg.token_count` → `info.last_token_usage.input_tokens`

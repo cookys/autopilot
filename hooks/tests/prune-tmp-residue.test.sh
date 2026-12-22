@@ -4,6 +4,7 @@
 # 1910 dispatch-review-log-* / 616 hetero fixture logs / 126 pi-rpc-session-*
 # accumulated with no retention and exhausted the /tmp usrquota).
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 LIB="$REPO_ROOT/scripts/lib/prune-tmp-residue.sh"
 

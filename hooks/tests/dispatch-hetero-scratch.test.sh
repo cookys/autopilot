@@ -2,6 +2,7 @@
 #!/usr/bin/env bash
 # Restricted operator scratch isolation uses stub Claude only.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 
 TEST_NAME="dispatch-hetero-scratch"

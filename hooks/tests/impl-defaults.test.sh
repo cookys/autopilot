@@ -8,6 +8,7 @@
 #   --runner agy                   -> gemini-4-hydrogen-low @ low (official scorecard event 37)
 # An explicit --model / --effort always wins. Stub binaries only: never a real CLI.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 install_cli_sentinels
 TEST_NAME="impl-defaults"

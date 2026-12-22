@@ -65,7 +65,7 @@ v1 不改任何 hook，也不在 hook 熱路徑上開 hub 連線。
 
 ## 5. 觸發（由機器做，不靠人記得）
 
-- **各主機**：週一 00:30 UTC，用 systemd user timer 跑 `usage-week-export.sh`。timer 的安裝交給 hangar，走它既有的每日排程流程（同 01M97NTZ8X）。本計畫只提供腳本，以及放在 `docs/guide/usage-week.md` 的 unit 範本。
+- **各主機**：週一 00:30 UTC，用 systemd user timer 跑 `usage-week-export.sh`。timer 的安裝交給 infra-repo，走它既有的每日排程流程（同 01M97NTZ8X）。本計畫只提供腳本，以及放在 `docs/guide/usage-week.md` 的 unit 範本。
 - **資料席**：`AUTOPILOT_USAGE_PUSH_TO` 設為本席的完整地址（`<namespace>/<資料主機 courier>/autopilot--claude`，部署時填），沒有預設值。附件到達時，courier 會叫醒本席，本席只跑一個確定性的指令 `usage-week-report.js add --ref <sha>`，只收件。
 - **送 PM，一週一份**：資料主機 06:00 UTC 的 timer 跑 `build --week <W> --send`。收齊與否都在這時送出唯一的一份；缺件主機在表上標「缺件」，訊息內文一行寫三張表各自的總數和缺件主機名。06:00 之後才到的件只入收件夾，不自動重送；要補送由 PM 決定。
 

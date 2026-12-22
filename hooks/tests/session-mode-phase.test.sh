@@ -6,6 +6,7 @@
 # still land (init); a marker WITHOUT a `level` key stays invalid for dispatch-hetero.sh check_session_mode_gate;
 # the real ~/.autopilot stores are untouched.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 CLI="$REPO_ROOT/scripts/session-mode.js"
 REAL_HOME="$HOME"

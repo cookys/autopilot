@@ -1,7 +1,7 @@
 # band 加一個 fleet 分頁，由 autopilot 畫 (BL-0358)
 
-Source: codeforge peer report 01M69BHRJMNZ6XRXEERDTX62KG, 2026-11-01.
-Decision: the owner chose "fleet tab is drawn by autopilot" on the codeforge card d-d99e2d99.
+Source: usage-repo peer report 01M69BHRJMNZ6XRXEERDTX62KG, 2026-11-01.
+Decision: the owner chose "fleet tab is drawn by autopilot" on the usage-repo card card-1.
 
 ## Problem
 The owner wants to see fleet state directly on the band. Today it takes a terminal and a command.

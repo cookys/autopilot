@@ -9,6 +9,7 @@
 # live hub refuses (next_step_required / ticket not running) and `>/dev/null 2>&1 || true`
 # hid — so patrols saw no progress. The stub never sees a `task comment`, so (a) is red.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \
   AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT \

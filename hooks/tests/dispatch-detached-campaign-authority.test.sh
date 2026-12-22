@@ -3,6 +3,7 @@
 # state serialization.  A campaign may authorize several output paths while a
 # narrow effectful attempt changes only one of them.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 enable_legacy_scorecard_test_projection
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"

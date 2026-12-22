@@ -7,6 +7,7 @@
 # zero executions in CI. Its live-probe section only asked the CLI's DEFAULT model, and the
 # per-model enum bug (grok-4.5 rejects xhigh; 4.6+ accept) shipped under it (2026-09-23).
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 install_cli_sentinels
 TEST_NAME="grok-effort"

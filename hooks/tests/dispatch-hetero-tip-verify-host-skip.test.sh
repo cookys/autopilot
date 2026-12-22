@@ -4,6 +4,7 @@
 # dispatch.tip_verify=skip skips tip verification by default; an explicit
 # --verify-cmd still runs. (Fleet-Task: 01M9KV5GG8H02E3E5HM1NKCMQ3)
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 install_cli_sentinels
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \

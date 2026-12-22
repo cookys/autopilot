@@ -6,6 +6,7 @@
 # STDIN, `opencode run --dir <wt> --pure -m <model> --format json`, wrapper commits, verdict
 # from git artifacts. Only the binary is stubbed; the real dispatch-hetero.sh runs.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 SBX="$TEST_TMP/repo"

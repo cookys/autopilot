@@ -1,4 +1,4 @@
-# 暫存前綴規則落地＋check-tmp-prefix.js 先 log-only（PM 01MA6PKZFC：hangar 缺陷 01MA6NDP9P 的暫存前綴規則落地；事故是座席主機 TMPDIR 22GiB、5012 個 tmp.* 追不到擁有者）
+# 暫存前綴規則落地＋check-tmp-prefix.js 先 log-only（PM 01MA6PKZFC：infra-repo 缺陷 01MA6NDP9P 的暫存前綴規則落地；事故是座席主機 TMPDIR 22GiB、5012 個 tmp.* 追不到擁有者）
 
 Fleet-Task: 01MA6NDP9PY1PKEK7229MJ809N
 

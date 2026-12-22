@@ -17,7 +17,7 @@ Reported by `pm--claude` (`fleet 01M7DKWKB6 (PM, 2026-11-14)`), registered into 
 
 4. **BL-0465 — 5a 本地模型分流** (`fleet task 01M7DM1SER20CGEHFSNBRWKCPM`, Effort `M`, Trigger-Type `event`)
    - 已有 gateway 允許清單 `9962787d0` 與 qwen canary 文件；可改走本地的四處尚未寫成文件、尚未接上。
-   - 限制：AR 對話內容不交 qwen 或任何中國模型（decision card `d-1dfcf757`）。
+   - 限制：AR 對話內容不交 qwen 或任何中國模型（decision card `card-6`）。
    - Trigger：qwen 恢復上線。
 
 5. **BL-0466 — 5b+5c ctx-reset W2 掃描重開** (`fleet task 01M7DM1XGAHFBJSG6RBE12R382`, Effort `M`, Trigger-Type `ready`)

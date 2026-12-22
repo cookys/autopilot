@@ -169,7 +169,7 @@ node scripts/claude-account.js set-default --restore <accounts-dir>/registry.jso
 ## Day to day
 
 - `node scripts/claude-account.js status` shows each alias, its class and used fraction, any cooldown, and the last audit lines.
-- The local `fleet.quota/1` mirror is refreshed by an opt-in systemd user timer, every 10 minutes: `node scripts/install-quota-mirror.js install`, then `systemctl --user daemon-reload && systemctl --user enable --now quota-mirror.timer`. `uninstall` removes those two units. Templates: [`examples/quota-mirror.service`](examples/quota-mirror.service) and [`examples/quota-mirror.timer`](examples/quota-mirror.timer). The timer is not part of the default install. Autopilot writes the mirror; codeforge only reads it. A second OS account that holds the minimax and glm provider tokens can run the same tick as a shared producer (`--steps sync-provider-minimax,sync-provider-glm --out-dir <shared-dir>`): the directory must already exist, must not be world-writable, and must be owned by that user or a group they are in. It writes only percentages and reset times under `<shared-dir>/quota` at mode 0640, and it never copies a token. Readers merge that quota directory by listing it in `quota_mirror_dirs` (entries are directories shaped like `<live_dir>/quota`) or in `AUTOPILOT_QUOTA_MIRROR_DIRS` (colon-separated; the environment wins, and an empty value means no extra directories). Per provider, account and window, the newest `observed_at` wins; a tie keeps the local live directory. A missing or unreadable extra directory is skipped, and a row that fails the fleet.quota/1 check is dropped.
+- The local `fleet.quota/1` mirror is refreshed by an opt-in systemd user timer, every 10 minutes: `node scripts/install-quota-mirror.js install`, then `systemctl --user daemon-reload && systemctl --user enable --now quota-mirror.timer`. `uninstall` removes those two units. Templates: [`examples/quota-mirror.service`](examples/quota-mirror.service) and [`examples/quota-mirror.timer`](examples/quota-mirror.timer). The timer is not part of the default install. Autopilot writes the mirror; usage-repo only reads it. A second OS account that holds the minimax and glm provider tokens can run the same tick as a shared producer (`--steps sync-provider-minimax,sync-provider-glm --out-dir <shared-dir>`): the directory must already exist, must not be world-writable, and must be owned by that user or a group they are in. It writes only percentages and reset times under `<shared-dir>/quota` at mode 0640, and it never copies a token. Readers merge that quota directory by listing it in `quota_mirror_dirs` (entries are directories shaped like `<live_dir>/quota`) or in `AUTOPILOT_QUOTA_MIRROR_DIRS` (colon-separated; the environment wins, and an empty value means no extra directories). Per provider, account and window, the newest `observed_at` wins; a tie keeps the local live directory. A missing or unreadable extra directory is skipped, and a row that fails the fleet.quota/1 check is dropped.
 - `node scripts/lane-reopen.js --pick --cwd <dir>` reopens a lane on the alias with the most headroom.
 - Adding an account later: repeat O1 to O4 for the new alias and add a row to `registry.json`. Disabling one: set `"enabled": false`.
 - Eight frozen evaluation runners are replay-only and keep using the logged-in credentials; see the `frozen_legacy` paragraph in the reference above.
@@ -182,7 +182,7 @@ node scripts/claude-account.js set-default --restore <accounts-dir>/registry.jso
 
 登入 profile 目錄 `~/.claude-profiles/<sub>/` 要共用 `~/.claude` 的設定時，用 `node scripts/profile-link.js apply --profile <sub>`：只替「存在的」`settings.json`、`CLAUDE.md`、`skills`、`hooks`、`plugins`、`agents`、`commands` 建立符號連結，目錄不存在就先建立。`.credentials.json`、`.claude.json`、`metrics/`、`projects/` 一律各 profile 自有，絕不連結。
 
-預設 `apply` 會把 `plugins` 和 `settings.json` 一起連過去。worker 席的設定目錄必須排除這兩項（`apply --profile <sub> --entries CLAUDE.md,skills,hooks,agents,commands`），否則會載到共用來源裡的 plugin 入口。PM 席另外從 `bash scripts/pm-plugin-source.sh <輸出目錄>` 的產出安裝 plugin（該來源的 `hooks/hooks.json` 指向 `mods/register-pm.ts`）。實際在哪台機器、哪個設定目錄安裝，由 hangar 負責。
+預設 `apply` 會把 `plugins` 和 `settings.json` 一起連過去。worker 席的設定目錄必須排除這兩項（`apply --profile <sub> --entries CLAUDE.md,skills,hooks,agents,commands`），否則會載到共用來源裡的 plugin 入口。PM 席另外從 `bash scripts/pm-plugin-source.sh <輸出目錄>` 的產出安裝 plugin（該來源的 `hooks/hooks.json` 指向 `mods/register-pm.ts`）。實際在哪台機器、哪個設定目錄安裝，由 infra-repo 負責。
 
 PM 席用 `bash scripts/pm-plugin-source.sh <輸出目錄>` 產出安裝來源時，`plugins/known_marketplaces.json` 與 `settings.json` 的 `extraKnownMarketplaces.autopilot.source` 兩處都要指向同一個輸出目錄。只改其中一處的話，重開 Claude Code 後會以 `settings.json` 的值蓋回另一處。改動前先備份這兩個檔案。重開後要確認面板有載入這個 plugin 來源。
 
@@ -214,20 +214,14 @@ Lanes are opened by hand in tmux, so keep a short manifest (one line per lane) t
 
 ## Switching a lane between subscriptions
 
-換訂閱已可執行：`node scripts/lane-switch.js --lane <lane> --profile <profile> --order <fleet 訊息 id>` 依序做步驟 1 到 7，每步寫進 `~/.config/autopilot/lane-switch-journal.jsonl`，最後印出步驟 8 的確認指令，不等它跑完。`--dry-run` 仍只印出步驟 1 到 8 和回滾指令。`--order` 必填：只有 PM 下令才換，工具不會自己換。切換前檢查失敗、交接逾時，或殼層沒有回來，結束碼 1，不啟動新的工作階段。開發頻道提示失敗，或事後檢查（fleet 位址、工作目錄、session、登入狀態、別名）不符，會停掉新的工作階段並改回原本的 profile，結束碼 1。結束碼 0 成功、1 執行失敗、2 用法、4 紀錄或日誌錯誤。
+換訂閱用 fleet 的席位指令：`fleet seat switch-pool <席位位址> --to <profile> --reason <文字>`。席位位址取車道紀錄的 `seat` 欄（`~/.config/autopilot/lanes/<lane>.json`）；紀錄沒有 `seat` 就先補上，不要編一個位址。目標是 `home`（沒有池目錄）時 switch-pool 做不到，需人工處理，不要用 switch-pool 指令。帳號別名只由 `scripts/lib/account-alias.js` 算出，工具不會自己開 `.claude.json`，也不碰任何 `.credentials.json`。
 
-- 帳號別名只由 `scripts/lib/account-alias.js` 算出，工具不會自己開 `.claude.json`，也不碰任何 `.credentials.json`。
-- 切換前檢查在 `scripts/lib/lane-switch-preflight.js`：`preflight(opts, deps)` 確認 fleet 席位在線、轉錄檔存在、窗格 cwd 已寫進車道紀錄、目前 profile 已登入與其別名、該 session 最新 cost 列的帳號，以及目標 profile 已登入且未進入到期窗口。外部指令都走可注入的 runner。`lane-switch.js` 在步驟 1 呼叫它；任一項失敗就結束，不停止舊工作階段。
-- 步驟 2（請 lane 執行 `autopilot:handoff`，等到交接檔比請求新、且該 lane 的 fleet `activity` 為 idle，預設最多 15 分鐘）在 `scripts/lib/lane-switch-handoff.js`。`lane-switch.js` 在步驟 2 呼叫它；逾時結束碼 1，什麼都沒改。
-- 步驟 4 由 `scripts/lib/lane-switch-transcript.js` 的 `collectAndCopy` 做：先對舊 profile 收集用量，再把該場次逐字稿與 `subagents/` 複製到新 profile 的同一專案目錄（只複製、不移動；目的端已有不同內容就拒絕）。`home` 的目錄是 `~/.claude`。
 - 車道紀錄放 `~/.config/autopilot/lanes/<lane>.json`（權限 0600，欄位同上面的 Lane manifest 表，加 pane 與 session id；不得含提示詞）。
-- 回滾：同一個指令，`--profile` 改成原本的 profile。
-- 事後確認（計畫步驟 8）：`node scripts/lib/lane-switch-confirm.js --lane <lane> --since <切換時間 ISO> --alias <目標別名> --profile <目標 profile>`。帳本是目標 profile 的 `<state>/autopilot/costs/<profile>.jsonl`（state 為 XDG_STATE_HOME 或 `~/.local/state`；`--profile` 決定路徑，省略時用車道紀錄裡的 profile）。`home` 對應 `default.jsonl`，其他 profile 對應 `p-<設定目錄 sha256 前 12 碼>.jsonl`；舊的 `<設定目錄>/metrics/costs.jsonl` 只在 `cost-ledgers.list` 已登記時一併讀。它找這個 session 比切換時間新的第一列，最多等到下一輪之後 30 分鐘；account 等於目標別名才算數。不符或這段時間沒有列，回傳一行給 PM 的報告，不送信。別名仍只由 `scripts/lib/account-alias.js` 算出後傳入，這個工具不開 `.claude.json`，也不碰 `.credentials.json`。`lane-switch.js` 印出的確認指令帶 `--profile`。
-- 計畫與步驟：`project/plans/2026-11-10-profile-switch.md`。
+- 回滾：同一個指令，`--to` 改成原本的 profile（目標是 `home` 時仍需人工處理）。
 
 ## Switching advice
 
-切換建議腳本 `node scripts/profile-switch-advice.js [--send-to <address>]` 只做建議、不自行執行 `lane-switch`：
+切換建議腳本 `node scripts/profile-switch-advice.js [--send-to <address>]` 只做建議、不自行執行切換：建議訊息印出 `fleet seat switch-pool <席位位址> --to <profile> --reason <文字>`，席位位址取車道紀錄的 `seat` 欄；紀錄沒有 `seat` 時說明缺什麼、不編位址。目標是 `home` 時 switch-pool 做不到，訊息明講需人工處理、不印指令：
 
 - **移出條件**：該訂閱池 7 天用量達到 `90%`（`TIGHT_THRESHOLD = 0.90`），或同一 `resets_at` 視窗內有 2 筆以上間隔至少 1 小時（最新讀數在 6 小時內）的讀數、依線性消耗速率預估將於 `resets_at` 前用完。目標池須 7 天用量低於 `70%` 且讀數在 6 小時內；若無合格目標，仍輸出 `[建議]` 說明無可用目標，不附切換指令。
 - **移回條件**：原訂閱池 `resets_at` 已過，或已進入較新視窗且 7 天用量低於 `70%` 時，建議切回原池。

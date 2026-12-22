@@ -6,11 +6,11 @@
 > **Owner**: Core / depth-0
 >
 > **Target branch**: `develop`
-> **Frame**: Autopilot flow correction; no Revival product implementation in this plan
+> **Frame**: Autopilot flow correction; no game-repo-2 product implementation in this plan
 
 ## 0. Context / thesis
 
-Revival World 3D ticket 057 exposed a control-plane failure, not one bad reviewer:
+game-repo-2 World 3D ticket 057 exposed a control-plane failure, not one bad reviewer:
 
 - the ticket ran for roughly 11.5 hours, produced 32 commits, and repeatedly dispatched
   implement/review work;
@@ -395,7 +395,7 @@ contract; no test weakens existing high-risk review, authorization, or artifact-
 
 ## 7. Out of scope
 
-- Revival World asset-pipeline product code or ticket 057 completion.
+- game-repo-2 World asset-pipeline product code or ticket 057 completion.
 - Replacing reviewer models, changing severity definitions, or introducing majority voting.
 - Weakening production security, integrity, authorization, or artifact provenance requirements.
 - A general workflow language, distributed scheduler, web dashboard, or new agent protocol.

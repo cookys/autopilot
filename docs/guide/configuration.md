@@ -97,7 +97,7 @@ level; `-x` can add a run-specific red line but cannot remove a project rule.
 ### Example: C++ Game Server Config
 
 ```markdown
-# Dev Flow — TWGameServer Config
+# Dev Flow — GameServer Config
 
 ## Size Rules
 - **S**: single module, no interface change → direct commit

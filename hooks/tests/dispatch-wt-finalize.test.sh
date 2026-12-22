@@ -15,6 +15,7 @@
 # finalizer-facing exit rows stay SKIP below (never fake-green); the registry rail IS wired
 # and IS asserted here.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH 2>/dev/null || true

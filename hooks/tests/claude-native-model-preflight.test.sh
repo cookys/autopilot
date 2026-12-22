@@ -6,6 +6,7 @@
 # dispatch-hetero.sh, and the resolver reviewer_engine path from a template copy.
 # Negative control: dispatch-review.sh with its check forced to `opus` starts claude and prints no NOTE.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.claude"
 REAL="$TEST_TMP/real-claude-config"; mkdir -p "$REAL"

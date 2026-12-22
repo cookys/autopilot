@@ -12,6 +12,7 @@
 # rehydration/campaign re-attach set ROOT without PARENT; that configuration must keep its
 # old behaviour. So the job root is adopted ONLY when ROOT env is empty AND no parent.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 SM="$REPO_ROOT/scripts/session-mode.js"
 HETERO="$REPO_ROOT/scripts/dispatch-hetero.sh"

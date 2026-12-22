@@ -3,6 +3,7 @@
 # (unstaged, or staged-only) must have them topped up into a WIP commit on the branch head;
 # status stays clean and the outcome is not `dirty` (fleet 01MA6R0SP4). Untracked residue is not swept in.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \

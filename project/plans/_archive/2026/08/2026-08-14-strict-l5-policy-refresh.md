@@ -59,7 +59,7 @@ behavior_class、observed_at、ttl_seconds、result、transport_binding）、
    | qc | codex | **gpt-5.6-sol** | **max** | — | openai |
    | qc | cc-shim | MiniMax-M3 | high | minimax | minimax |
 
-   ⚠ 正典用的是 **cc-shim**，不是 revival.3d 目前用的 `anthropic-compatible`。
+   ⚠ 正典用的是 **cc-shim**，不是 game-repo-2 目前用的 `anthropic-compatible`。
    兩者是不同 runner，要各自驗。
 3. `node scripts/platform-capability-claims.js generate --input <probe-input.json>
    --output <claims.json>` → 拿到六個新 `claim_id`。
@@ -67,7 +67,7 @@ behavior_class、observed_at、ttl_seconds、result、transport_binding）、
    （`STRICT_L5_PROVIDER_POLICY_DIGEST` 會自動重算），**兩棵樹都要**：
    `src/readiness/provider-bootstrap.js` 與
    `platforms/codex/plugin/src/readiness/provider-bootstrap.js`。
-5. 消費端 roster 對齊：revival.3d 的 `.claude/review-loop-config.md` 改成
+5. 消費端 roster 對齊：game-repo-2 的 `.claude/review-loop-config.md` 改成
    **正好那 6 席**（7→6：沒有 kimi、沒有 fable-5、沒有 gemini VA）。
 6. 驗收：
    - `node -e "deriveStrictL5InvocationPolicy(resolve-review-loop --check-scorecard)"`
@@ -145,6 +145,6 @@ archived 的 `platform-capabilities.json` 有 **17 條** claim，橫跨 D2/D3/D4
 3. 用本文件已備好的 6 條 D4 input ＋ 重新採證的 D2/D3 一起 `generate`。
 4. 取新的 `claim_id` 更新 `STRICT_L5_CLAIM_IDS` ＋ `STRICT_L5_PROVIDER_POLICY`，
    **兩棵樹**（`src/` 與 `platforms/codex/plugin/src/`）。
-5. revival.3d 的 roster 對齊成正好那 6 席。
+5. game-repo-2 的 roster 對齊成正好那 6 席。
 6. 驗收：`deriveStrictL5InvocationPolicy` 不再 drift、測試全綠、
    `status readiness --probe` 全綠、真跑一次 `engine implement-review`。

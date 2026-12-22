@@ -89,7 +89,7 @@ Generator `bash scripts/sync-codex-plugin-skills.sh < /dev/null`: exit 0 (`sync-
 ## Deferred / outside scope
 
 - Real broker, real lanegit permissions and live Cursor authentication were not exercised; wire/group behavior uses the required seams.
-- No broker service, hangar file, credential, login or real shared work directory was modified. No version bump, release, push, merge or deployment.
+- No broker service, infra-repo file, credential, login or real shared work directory was modified. No version bump, release, push, merge or deployment.
 - No Cursor review/author auto pool or roster qualification was added; qualification files remain authoritative.
 - The local implementer execution path is removed. `--cursor-bin`/`--cursor-fast` parsing is retained because the eval stub and historical consumers reference them; the broker refuses them clearly. The legacy mapper/table remains used by review/author wrappers and the model-name guard.
 - Existing dispatch/context-window failures are outside scope; baseline comparisons record added failures.

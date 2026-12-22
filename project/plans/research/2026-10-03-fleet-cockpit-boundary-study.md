@@ -6,7 +6,7 @@
 摘要（繁體中文）
 1. fleet 裡沒有「使用者 cockpit／儀表板」：現有的 "cockpit" 是舊的本機 courier（fleet-cockpit，v1），已被 fleet v2 取代並退場。
 2. 現行 fleet（cookys/fleet @2046dd1，與已安裝 release 相同）只有訊息脊柱：hub、courier、plugin，以及 member 狀態（idle/busy/needs_human + 200 字 summary）。沒有 project、work item、進度、排程、配額、甘特等概念。
-3. 與 autopilot 唯一的接點是一個叫 `autopilot` 的 channel（access yml）。沒有任何文件化的「消費者契約」。fuchikoma（"第二個 cookys"、預算有界的排程層）才是意圖上的 meta／排程歸屬。
+3. 與 autopilot 唯一的接點是一個叫 `autopilot` 的 channel（access yml）。沒有任何文件化的「消費者契約」。agent-repo（"第二個 cookys"、預算有界的排程層）才是意圖上的 meta／排程歸屬。
 4. 擴充點已存在：plugin（manifest + courier socket）、message kind、`state` summary、`fleet events --exec`、state 目錄 JSON 快照；但「進度」這類結構化 payload 在 fleet 是全新的。
 5. 建議：autopilot 擁有並發佈「單一專案進度快照」(schema 版本化、冪等、只含摘要與指標)；cockpit 擁有跨專案／跨主機彙整、排程、配額。fleet 只負責運送與授權，不解讀內容。
 
@@ -20,7 +20,7 @@
 - Per depth-0 addendum I shallow-cloned the v2 repo `cookys/fleet` ("Fleet messaging v2: contracts, hub, couriers, plugins")
   to `<scratchpad>/research/fleet-src`. **HEAD = 2046dd1cee140455dd87b0f405190fb8f62c0116** ("Merge feat/fleet-receipt ..."),
   exactly the installed release SHA (`VERSION: sha=2046dd1`). 497 files, 186 commits, last commit 2026-09-30.
-- Also cloned `cookys/fuchikoma` (SHA b893b66) to `<scratchpad>/research/fuchikoma-src` because it is the repo that
+- Also cloned `user/agent-repo` (SHA b893b66) to `<scratchpad>/research/fuchikoma-src` because it is the repo that
   describes a program/meta layer. Other read-only reads: `~/projects/hangar/bin/fleet-pulse.sh`, autopilot scripts inventory.
 - Live read-only commands: `fleet --help`, `fleet status`. Nothing was sent or changed.
 - The fleet v2 repo has NO README/AGENTS.md/CLAUDE.md; docs = `CHANGELOG.md`, `docs/operations.md`, per-component
@@ -43,9 +43,9 @@
   - `fleet peers` (fleet-wide, consent-filtered directory) / `fleet peers --local`.
   - `fleet events --follow [--to s] [--from s] [--exec argv...]` tails `<state>/events/state.jsonl`.
   - hub `GET /v1/admin/links` (loopback-only): per courier stream_open, last_activity_at, held_count, oldest_held_age_s.
-  - hangar `bin/fleet-pulse.sh`: weekly Telegram digest of reachability/config drift/staleness/BACKLOG due triggers
+  - infra-repo `bin/fleet-pulse.sh`: weekly Telegram digest of reachability/config drift/staleness/BACKLOG due triggers
     (host-level, not project progress; "NOT wired to cron yet" per its header).
-- fuchikoma (README, docs/ROADMAP.md, PORTFOLIO.md) is the **intended** program/meta layer ("budget-bounded", nightly
+- agent-repo (README, docs/ROADMAP.md, PORTFOLIO.md) is the **intended** program/meta layer ("budget-bounded", nightly
   `bin/night-proposer.sh` morning brief reading `git` state of `~/projects/*`, `bin/schedule...` rules-only scheduler
   proposal, ROADMAP P3.1 "audit-log instrumentation = daily dashboard"). It is the nearest existing home of the owner's
   "tracks all project-management systems" idea, but today it reads raw git, not a published contract. (Observation from
@@ -99,8 +99,8 @@ Ingestion from member sessions:
 
 - Project progress, work items, queues, schedules, quotas/accounts, gantt/timeline, completion tracking: **none in fleet v2**
   (grep clean). In fleet-comms v1: only token counts per session (`status`), not quota.
-- Quota/budget thinking lives elsewhere: hangar `bin/unattended-budget-guard.sh` + `etc/schedules/fuchikoma-budget-guard.*`
-  (runbook `runbooks/unattended-budget-guard.md`); fuchikoma ROADMAP P1.3 "billing-layer hard cap + kill-switch".
+- Quota/budget thinking lives elsewhere: infra-repo `bin/unattended-budget-guard.sh` + `etc/schedules/fuchikoma-budget-guard.*`
+  (runbook `runbooks/unattended-budget-guard.md`); agent-repo ROADMAP P1.3 "billing-layer hard cap + kill-switch".
 - Autopilot already has producer-side machine-readable state (candidates to publish from): `scripts/tree.js board-status`
   and `report` (task-tree JSONL), `scripts/run-ledger.sh` (stage state machine), `scripts/dispatch-status.js` (mid-run
   phase/liveness/usage/stall JSON), `scripts/next-pick.js parse` (BACKLOG row machine fields), `project/projects/INDEX.md`
@@ -113,7 +113,7 @@ Ingestion from member sessions:
      plan-review; autopilot `project/plans/2026-09-19-roundtable.md` consumes fleet send/receipts (v1 wording `fleet-cockpit status`).
 - Documented consumer-facing contracts that DO exist: the `.proto` IDL + `contracts/fixtures`, `fleet status --json`/
   `fleet task list --json`/`fleet inbox --json`/`fleet whoami --json`, `sessions-*.json` snapshots and `state.jsonl`
-  (described in `plugins/lib/session-observe.ts` header; used by hangar fleet-pulse). Stability promise = additive-only (contracts).
+  (described in `plugins/lib/session-observe.ts` header; used by infra-repo fleet-pulse). Stability promise = additive-only (contracts).
 
 ## 4. Extension points for a producer (exists vs new)
 
@@ -175,7 +175,7 @@ Autopilot owns / publishes:
 Cockpit owns:
 - Discovery of which projects/hosts exist, collection, cross-host dedupe, staleness judgment, history/timeline (it stores
   snapshots over time; autopilot does not need to keep history for it).
-- Priority/scheduling across projects, quota/account accounting and budget caps (fuchikoma/hangar budget-guard are the
+- Priority/scheduling across projects, quota/account accounting and budget caps (agent-repo/infra-repo budget-guard are the
   likely feeders), notifications, human routing of `needs_human`.
 - Acting is out of scope for the data path: any "do X on project Y" goes via normal fleet `dispatch` and needs the receiver's own
   operator permission (rule 5). Do not put commands in the snapshot.
@@ -213,7 +213,7 @@ anything requiring knowledge of autopilot internals to interpret (cockpit only n
 
 Open decisions for the owner (not resolvable from the repos):
 1. Name of the cockpit component (avoid "fleet-cockpit").
-2. Whether the cockpit lives in fleet repo, fuchikoma, or its own repo; which store holds history.
+2. Whether the cockpit lives in fleet repo, agent-repo, or its own repo; which store holds history.
 3. Whether to go through fleet messages at all for v1 (git/rsync/ssh pull of `progress.json` is simpler and needs no
    cross-namespace consent; messages add push + `needs_human` routing).
 4. `summary` visibility: confirm whether `State.summary` is actually surfaced fleet-wide before using it as a badge.

@@ -4,6 +4,8 @@
 # never touching other files in that directory, and never adding temp files under /tmp.
 . "$(dirname "$0")/lib.sh"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; seed_fake_claude_credentials "$CLAUDE_CONFIG_DIR"
+# The login-copy expiry gate refuses a credential file without expiresAt; keep the fixture valid.
+node -e 'const fs=require("fs"),p=process.argv[1],c=JSON.parse(fs.readFileSync(p,"utf8")); c.claudeAiOauth.expiresAt=Date.now()+7*24*3600*1000; fs.writeFileSync(p,JSON.stringify(c));' "$CLAUDE_CONFIG_DIR/.credentials.json"
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-author.sh"
 PROMPT="$TEST_TMP/prompt.txt"
@@ -103,5 +105,26 @@ assert_decoys_kept "after second run_author 1"
 TMP_AFTER="$(find /tmp -maxdepth 1 -printf '%f\n' 2>/dev/null | LC_ALL=C sort)"
 NEW_TMP="$(comm -13 <(printf '%s\n' "$TMP_BEFORE") <(printf '%s\n' "$TMP_AFTER") | grep -E '^(dispatch-author|author-logs)' || true)"
 assert_eq "" "$NEW_TMP" "no dispatch-author temp/log entries added under /tmp"
+
+# Unset TMPDIR: lib/fast-tmp.sh points TMPDIR at <AUTOPILOT_FAST_ROOT>/tmp before the first mktemp,
+# so the runs dir and RAW_LOG land on the fast scratch disk, never the root filesystem /tmp.
+FAST_HOME="$TEST_TMP/fast-home"
+FAST_ROOT="$TEST_TMP/fast-root-own"
+mkdir -p "$FAST_HOME" "$FAST_ROOT"; chmod 700 "$FAST_HOME" "$FAST_ROOT"
+OUT_FAST="$(env -u TMPDIR -u XDG_RUNTIME_DIR -u AUTOPILOT_DISPATCH_RUNS_DIR \
+  -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u AUTOPILOT_RESIDUE_TMP_PRUNE \
+  HOME="$FAST_HOME" AUTOPILOT_FAST_ROOT="$FAST_ROOT" \
+  WORKER_MOUNT_FORCE_MODE=no_root AUTOPILOT_DISPATCH_MANIFEST=0 DISPATCH_QUIET=1 \
+  AUTOPILOT_SETTLE_MS=10 AUTOPILOT_AUTHOR_SAMPLE_S=1 \
+  "$SCRIPT" --runner claude-native --model claude-fable-5 \
+  --prompt-file "$PROMPT" --bin "$FAKE" --timeout 10s 2>/dev/null)"; EXIT_FAST=$?
+assert_eq "0" "$EXIT_FAST" "unset TMPDIR author dispatch exits 0"
+assert_contains "$OUT_FAST" '"status": "authored"' "unset TMPDIR author dispatch is authored"
+RAW_FAST="$(printf '%s' "$OUT_FAST" | sed -n 's/.*"raw_log": "\([^"]*\)".*/\1/p' | head -n1)"
+assert_file_exists "$RAW_FAST" "unset TMPDIR raw_log exists"
+case "$RAW_FAST" in
+  "$FAST_ROOT"/tmp/*) ;;
+  *) fail "raw_log is not under <AUTOPILOT_FAST_ROOT>/tmp when TMPDIR is unset: $RAW_FAST" ;;
+esac
 
 finalize_test

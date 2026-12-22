@@ -54,7 +54,7 @@ Ship B 的 14 個 hook 每個都可能有類似的假設洞。**先跑 Ship A 1-
 
 ### 1.4 來源研究
 
-同 Ship A — [`NYCU-Chung/my-claude-devteam`](https://github.com/NYCU-Chung/my-claude-devteam) v1.1.0 (MIT)。devteam 的 15 個 hook 中，Ship B port 其中 14 個（移除 1 個 TWGameServer-specific）+ 依 Ship A review 發現的問題做調校。
+同 Ship A — [`NYCU-Chung/my-claude-devteam`](https://github.com/NYCU-Chung/my-claude-devteam) v1.1.0 (MIT)。devteam 的 15 個 hook 中，Ship B port 其中 14 個（移除 1 個 GameServer-specific）+ 依 Ship A review 發現的問題做調校。
 
 ---
 
@@ -77,7 +77,7 @@ Ship B 的 14 個 hook 每個都可能有類似的假設洞。**先跑 Ship A 1-
 - **不**做跨平台 polyglot—hooks 假設 Unix / Node.js，Windows 用戶需要 WSL 或不啟用
 - **不** port devteam 的 `log-error.sh`（Bash 版）—改寫為 `log-error.js` 和其他 hook 風格一致
 - **不**動 Ship A 的 agents / quality-pipeline 整合—那些已經 shipped，Ship B 只加 hook 層
-- **不**把 TWGameProject 特化 hook 放進 autopilot—（`dev-sh-enforcer` / `sync-bug-pattern-scanner` 等）留在 `server/.claude/hooks/`
+- **不**把 GameProject 特化 hook 放進 autopilot—（`dev-sh-enforcer` / `sync-bug-pattern-scanner` 等）留在 `server/.claude/hooks/`
 
 ### 2.3 從 Ship A review loop 繼承的約束
 

@@ -40,7 +40,7 @@ Fleet-Task: 01M99NQP8Z2JJ1959P3G58A98J（併 01M9BB6PEJXW8TJTXASDCM3YF6）· PM 
     - 沒有設定時，loopback 不查鎖，直接走到 runner。
   - local-impl-slot：任一模型可達。
 - 上線：換版後派三張 XS 真單，不帶 runner，走本機（PM 01M9BSPCJC 第 4 點）。讀回 runner local、glm_local、實際 id、雲端額度 0；三張過兩張就算本機路線正式可用。
-- 量測主機那一台，由 hangar 在它的 `~/.autopilot/config.json` 設 `"bench_window_loopback": 1`。
+- 量測主機那一台，由 infra-repo 在它的 `~/.autopilot/config.json` 設 `"bench_window_loopback": 1`。
 
 回滾：revert 合併 commit。
 

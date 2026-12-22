@@ -1114,6 +1114,12 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # The dispatcher's OWN path (never the state file a detached child sources: there $0 is that file).
 # Used for the no-commit ledger row's rerun command, which must be re-runnable by the caller.
 _DISPATCH_HETERO_SELF="${BASH_SOURCE[0]:-$0}"
+# A child may run under another HOME and cannot read config.json: hand it the hot-host list by env.
+if [ -z "${AUTOPILOT_HOT_HOSTS+x}" ] && [ -r "$SELF_DIR/affected-suites.js" ] && command -v node >/dev/null 2>&1; then
+  _hot_hosts="$(node "$SELF_DIR/affected-suites.js" --print-hot-hosts 2>/dev/null || true)"
+  if [ -n "$_hot_hosts" ]; then export AUTOPILOT_HOT_HOSTS="$_hot_hosts"; fi
+  unset _hot_hosts
+fi
 # shellcheck source=lib/repo-identity.sh
 # Fail-open: a missing helper only degrades the manifest to repo_identity null (telemetry sidecar).
 [ -r "$SELF_DIR/lib/repo-identity.sh" ] && . "$SELF_DIR/lib/repo-identity.sh" || true
@@ -4786,6 +4792,7 @@ opencode_seal_setup() {
     --setenv OPENCODE_DISABLE_AUTOUPDATE 1
     --setenv OPENCODE_DISABLE_DEFAULT_PLUGINS 1
     --setenv OPENCODE_DISABLE_LSP_DOWNLOAD 1
+    ${AUTOPILOT_HOT_HOSTS:+--setenv AUTOPILOT_HOT_HOSTS "$AUTOPILOT_HOT_HOSTS"}
     --chdir "$WT" --)
   local _seal_i _seal_src _seal_src_real
   for ((_seal_i = 0; _seal_i < ${#SANDBOX_ARGV[@]}; _seal_i++)); do
@@ -14167,6 +14174,7 @@ grok_boundary_arm() {
 #   TMPDIR                  — temp directory (overridden to sandbox TMPDIR when isolated)
 #   TZ, TERM                — non-secret timezone and terminal capability hints
 #   AUTOPILOT_EVIDENCE_NOTES — rail-owned path where the worker writes ## Tests / ## Risk notes
+#   AUTOPILOT_HOT_HOSTS     — host names that refuse a long suite run (the child HOME hides config.json)
 #   GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME, GIT_COMMITTER_EMAIL
 #                           — git commit identity when supplied via env (e.g. agy commits)
 #   GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM, GIT_CEILING_DIRECTORIES
@@ -14182,6 +14190,7 @@ WORKER_ENV_ALLOWLIST_BASE=(
   TZ
   TERM
   AUTOPILOT_EVIDENCE_NOTES
+  AUTOPILOT_HOT_HOSTS
   GIT_AUTHOR_NAME
   GIT_AUTHOR_EMAIL
   GIT_COMMITTER_NAME

@@ -2240,6 +2240,12 @@ test('a1-config-prefix: workspace paths including repo, /fast, /tmp and the plan
     fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(path.join(d, `plan-review-${i}-manifest.json`), '{}\n');
   }
+  // A seat scratch tree with real files, shaped like the incident paths.
+  const seatTmp = path.join(temp, 'seats-user', 'tmp');
+  const laneHooks = path.join(seatTmp, 'lanewt', 'hetero-lane-hca1d1221-NKAvVt', 'hooks');
+  fs.mkdirSync(laneHooks, { recursive: true });
+  fs.writeFileSync(path.join(laneHooks, 'claude-home-read-guard.js'), 'module.exports = {};\n');
+  fs.writeFileSync(path.join(seatTmp, 'lanewt', 'plan-review-manifest.json'), '{}\n');
 
   const allows = [
     () => allowed(call('Read', { file_path: repoFile })),
@@ -2255,12 +2261,12 @@ test('a1-config-prefix: workspace paths including repo, /fast, /tmp and the plan
     () => allowed(call('Bash', { command: `cat ${tmpDir}/note.txt` })),
     () => allowed(call('Bash', { command: `ls ${tmpDir}/*` })),
     () => allowed(call('Bash', { command: 'ls /tmp' })),
-    () => allowed(call('Bash', { command: 'ls /fast/seats-user/tmp' })),
-    () => allowed(call('Read', { file_path: '/fast/seats-user/tmp/lanewt/hetero-lane-hca1d1221-NKAvVt/hooks/claude-home-read-guard.js' })),
-    () => allowed(call('Bash', { command: 'ls /fast/seats-user/tmp/lanewt/*' })),
-    // Incident: ls with a glob over /fast/seats-user/tmp/*/plan-review*manifest*.json
-    () => allowed(call('Bash', { command: 'ls /fast/seats-user/tmp/*/plan-review*manifest*.json' })),
-    () => allowed(call('Glob', { path: '/fast/seats-user/tmp', pattern: '*/plan-review*manifest*.json' })),
+    () => allowed(call('Bash', { command: `ls ${seatTmp}` })),
+    () => allowed(call('Read', { file_path: path.join(laneHooks, 'claude-home-read-guard.js') })),
+    () => allowed(call('Bash', { command: `ls ${seatTmp}/lanewt/*` })),
+    // Incident: ls with a glob over <seat tmp>/*/plan-review*manifest*.json
+    () => allowed(call('Bash', { command: `ls ${seatTmp}/*/plan-review*manifest*.json` })),
+    () => allowed(call('Glob', { path: seatTmp, pattern: '*/plan-review*manifest*.json' })),
     () => allowed(call('Bash', { command: `ls ${many}/*/plan-review*manifest*.json` })),
     () => allowed(call('Bash', { command: `cat ${many}/*/plan-review*manifest*.json` })),
     () => allowed(call('Grep', { path: cwd, pattern: 'allowed' })),

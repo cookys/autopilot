@@ -13,7 +13,7 @@ const path = require('node:path');
 const SCRIPT = path.resolve(__dirname, '..', 'scripts', 'open-decision.js');
 const CURRENT_PM = 'ns/control/pm--claude';
 
-function run(extraEnv, { configured = true } = {}) {
+function run(extraEnv, { configured = true, key = 'decision_pm_seat' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'od-pmfwd-'));
   const repo = path.join(dir, 'repo');
   const log = path.join(dir, 'sent.log');
@@ -22,7 +22,7 @@ function run(extraEnv, { configured = true } = {}) {
   fs.mkdirSync(repo, { recursive: true });
   if (configured) {
     fs.mkdirSync(path.join(dir, 'home', '.config', 'fleet'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'home', '.config', 'fleet', 'decisions.toml'), `decision_pm_seat = "${CURRENT_PM}"\n`);
+    fs.writeFileSync(path.join(dir, 'home', '.config', 'fleet', 'decisions.toml'), key === 'decision_pm_seat' ? `decision_pm_seat = "${CURRENT_PM}"\n` : `${key} = ["${CURRENT_PM}"]\n`);
   }
   execFileSync('git', ['init', '-q'], { cwd: repo });
   fs.writeFileSync(fleetBin, `#!/usr/bin/env node
@@ -64,6 +64,13 @@ test('預設轉送目標是現任 PM 的完整地址', () => {
 
 test('沒有設定 PM 席位時不送出，並說明要設哪裡', () => {
   const { r, sent } = run({}, { configured: false });
+  assert.equal(r.status, 8);
+  assert.match(r.stderr, /decision_pm_seat/);
+  assert.deepEqual(sent, []);
+});
+
+test('只設舊席位欄位時不送給舊席位', () => {
+  const { r, sent } = run({}, { key: 'decision_pm_legacy_seats' });
   assert.equal(r.status, 8);
   assert.match(r.stderr, /decision_pm_seat/);
   assert.deepEqual(sent, []);

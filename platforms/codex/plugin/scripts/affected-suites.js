@@ -904,15 +904,19 @@ function suiteCpuSet() {
   return cpus.slice(0, n < 1 ? 4 : n).join(',');
 }
 
-// Hosts that refuse a long (non --fast) --run: AUTOPILOT_HOT_HOSTS (comma list; empty = none) else `hot_hosts` (array) in ~/.autopilot/config.json.
-// Neither set: no host is hot.
-function hotHosts() {
+// Hosts that refuse a long (non --fast) --run: AUTOPILOT_HOT_HOSTS (comma list; empty = none) else `hot_hosts` (array) in the
+// autopilot config. null = neither set (no host is hot). `--print-hot-hosts` prints the comma list: the dispatch rails export
+// it as AUTOPILOT_HOT_HOSTS before a child starts under another HOME.
+function configuredHotHosts() {
   const raw = process.env.AUTOPILOT_HOT_HOSTS;
   if (raw != null) return raw.split(',').map((x) => x.trim()).filter(Boolean);
   try {
     const cfg = JSON.parse(fs.readFileSync(require('./lib/config-path.js').configPath({ env: process.env }), 'utf8'));
-    return Array.isArray(cfg.hot_hosts) ? cfg.hot_hosts.filter((x) => typeof x === 'string' && x) : [];
-  } catch { return []; }
+    return Array.isArray(cfg.hot_hosts) ? cfg.hot_hosts.filter((x) => typeof x === 'string' && x) : null;
+  } catch { return null; }
+}
+function hotHosts() {
+  return configuredHotHosts() || [];
 }
 function isHotHost() {
   const host = (process.env.AUTOPILOT_HOSTNAME || os.hostname()).split('.')[0];
@@ -2088,6 +2092,7 @@ function pruneWithDepCache(root, doc, selection, headRef, depCacheArg, tree) {
 }
 
 async function main(argv) {
+  if (argv[0] === '--print-hot-hosts') { process.stdout.write(hotHosts().join(',')); return 0; }
   let a;
   try { a = parseArgs(argv); } catch (e) { process.stderr.write(e.message + '\n'); return 2; }
   if (a.help) {
@@ -2103,6 +2108,9 @@ async function main(argv) {
   if (a.run && !a.fast && process.env.AUTOPILOT_ALLOW_LONG_SUITE !== '1' && isHotHost()) {
     process.stderr.write('affected-suites: this host is on the hot-host list (config hot_hosts, AUTOPILOT_HOT_HOSTS); a long suite run is refused here. Run it on the dev host, or use --fast (<= 5 min).\n');
     return 2;
+  }
+  if (a.run && !a.fast && configuredHotHosts() === null) {
+    process.stderr.write('affected-suites: no hot-host list set (config hot_hosts or AUTOPILOT_HOT_HOSTS); no host refuses a long suite run.\n');
   }
   if (a.serial && a.jobs == null) a.jobs = 1;
   if (a.fast && a.jobs == null) a.jobs = fastJobsDefault();

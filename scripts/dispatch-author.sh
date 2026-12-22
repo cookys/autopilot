@@ -177,6 +177,12 @@ ORIG_ARGS=("$@")
 # absent/rejected file = no-op → the cc-shim precondition fires normally). Loaded BEFORE any
 # env consumption. Contract stays AUTOPILOT_ENDPOINT_<NAME>_* env vars.
 _AUTHOR_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# A child may run under another HOME and cannot read config.json: hand it the hot-host list by env.
+if [ -z "${AUTOPILOT_HOT_HOSTS+x}" ] && [ -r "$_AUTHOR_SELF_DIR/affected-suites.js" ] && command -v node >/dev/null 2>&1; then
+  _hot_hosts="$(node "$_AUTHOR_SELF_DIR/affected-suites.js" --print-hot-hosts 2>/dev/null || true)"
+  if [ -n "$_hot_hosts" ]; then export AUTOPILOT_HOT_HOSTS="$_hot_hosts"; fi
+  unset _hot_hosts
+fi
 # shellcheck source=lib/repo-identity.sh
 # Fail-open: a missing helper only degrades the manifest to repo_identity null (telemetry sidecar).
 [ -r "$_AUTHOR_SELF_DIR/lib/repo-identity.sh" ] && . "$_AUTHOR_SELF_DIR/lib/repo-identity.sh" || true

@@ -209,13 +209,19 @@ codex_transport_scan_fd_holders() {
   local stdout_path="$1"
   local stderr_path="$2"
   local sidecar_path="$3"
+  local caller_pid="${4:-$BASHPID}"
   # Single-process /proc walk. The previous shell loop forked stat(1) once per PID and
   # readlink(1) once per fd — ~5000 forks, measured 7.4-8.2s on a 543-process host — and it
   # runs on the NORMAL-exit path of essentially every codex dispatch, so it dominated both
   # production dispatch latency and the 318s test file. Cost is O(host process count), so it
   # got worse under a parallel test pool. Semantics are preserved one-for-one:
-  #   · skip pid 0, 1 and the scanning shell ($$, passed explicitly — dropping it would let
-  #     the scanner report ITSELF as a holder, since it owns the capture fds)
+  #   · exclude only a fixed set: pid 0, 1, the caller (arg 4, else $BASHPID),
+  #     this node process (process.pid), and node's parent (process.ppid) —
+  #     the $( ) subshell that ran this function when it was invoked that way.
+  #     No child enumeration: a live direct child (e.g. an engine still
+  #     holding a capture fd) is reported, never silently dropped. The old
+  #     _self_children ps listing could only ever see the just-exited ps/tr
+  #     inside $( ), and on a direct call it would exclude live children.
   #   · own-uid only (explicit uid compare, as before — not merely "readdir succeeded")
   #   · skip zombies (they hold no fds and are not live for incomplete-tree)
   #   · match the Linux "path (deleted)" readlink form (orphan_deleted_fd_holder contract)
@@ -226,12 +232,15 @@ codex_transport_scan_fd_holders() {
   # miss, so it is fixed here rather than faithfully reproduced.
   node -e '
     const fs = require("fs");
-    const [self, ...paths] = process.argv.slice(1);
+    const [caller, ...paths] = process.argv.slice(1);
+    // Fixed exclusion set only: 0, 1, the caller, this node process, and its
+    // parent (the $( ) subshell that invoked the scan). No child enumeration.
+    const excluded = new Set(["0", "1", caller, String(process.pid), String(process.ppid)]);
     const targets = new Set(paths.filter(Boolean).flatMap((p) => [p, `${p} (deleted)`]));
     const uid = process.getuid();
     const hits = new Set();
     for (const pid of fs.readdirSync("/proc")) {
-      if (!/^[0-9]+$/u.test(pid) || pid === "0" || pid === "1" || pid === self) continue;
+      if (!/^[0-9]+$/u.test(pid) || excluded.has(pid)) continue;
       try {
         if (fs.statSync(`/proc/${pid}`).uid !== uid) continue;
         const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -247,7 +256,7 @@ codex_transport_scan_fd_holders() {
       }
     }
     process.stdout.write([...hits].sort().map((p) => `${p}\n`).join(""));
-  ' "$$" "$stdout_path" "$stderr_path" "$sidecar_path"
+  ' "$caller_pid" "$stdout_path" "$stderr_path" "$sidecar_path"
 }
 
 # Reap remaining members of the worker tree within a fixed cleanup budget (seconds).
@@ -388,6 +397,7 @@ codex_transport_cgroup_empty() {
 # Optional 9th: trusted_cwd — when set, child runs with that working directory
 # (plan-review repository-trust binding). Empty keeps ambient cwd.
 codex_transport_run() {
+  local _run_bashpid="$BASHPID"
   local bin="$1"
   local model="$2"
   local effort="$3"
@@ -477,7 +487,17 @@ codex_transport_run() {
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ]; then
     _codex_sandbox_mode="danger-full-access"
     if declare -F nonclaude_home_deny_prepare_codex_home >/dev/null 2>&1; then
-      if ! nonclaude_home_deny_prepare_codex_home; then
+      # Login budget, not the raw hard cap: with no explicit --hard-timeout the
+      # other author paths use author_login_budget_seconds (default 3600 s),
+      # so a login with 2 h left is admitted; an explicit cap is honoured
+      # through the same helper. Fall back to the raw hard cap only when the
+      # helper is not defined (a direct caller that never sourced dispatch-author).
+      local _login_budget
+      if declare -F author_login_budget_seconds >/dev/null 2>&1; then
+        _login_budget="$(author_login_budget_seconds 2>/dev/null)" || _login_budget=""
+      fi
+      case "${_login_budget:-}" in ''|*[!0-9]*) _login_budget="${AUTHOR_HARD_S:-14400}" ;; esac
+      if ! nonclaude_home_deny_prepare_codex_home --hard-seconds "$_login_budget"; then
         RUNNER_EXIT=2
         return 1
       fi
@@ -543,12 +563,24 @@ codex_transport_run() {
   local worker_pid=$!
 
   local pgid="" i
+  # The caller's own group (BASHPID, not $$: $$ is the parent shell in a
+  # subshell). Until setsid execs, ps reports the worker in this group;
+  # adopting it would make cleanup signal the caller itself.
+  local caller_pgid
+  caller_pgid="$(ps -o pgid= -p "$BASHPID" 2>/dev/null | tr -d '[:space:]' || true)"
   # shellcheck disable=SC2034  # retry counter only; body uses sleep/break
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     pgid="$(ps -o pgid= -p "$worker_pid" 2>/dev/null | tr -d '[:space:]' || true)"
     case "$pgid" in
       ''|*[!0-9]*) ;;
-      *) break ;;
+      *)
+        # Still in the caller's group: setsid has not run yet; keep waiting.
+        if [ -n "$caller_pgid" ] && [ "$pgid" = "$caller_pgid" ]; then
+          pgid=""
+        else
+          break
+        fi
+        ;;
     esac
     # If the worker already exited, fall through to wait.
     kill -0 "$worker_pid" 2>/dev/null || break
@@ -712,7 +744,7 @@ codex_transport_run() {
   if ! codex_transport_pidset_has_live "$pidset" \
     && ! codex_transport_pgid_has_live "$pgid"; then
     holders="$(codex_transport_scan_fd_holders \
-      "$stdout_path" "$stderr_path" "$sidecar_path")"
+      "$stdout_path" "$stderr_path" "$sidecar_path" "$_run_bashpid")"
     pidset="$(codex_transport_merge_pidsets "$pidset" "$holders")"
   fi
   seed="$(codex_transport_merge_pidsets "$seen_set" "$holders")"

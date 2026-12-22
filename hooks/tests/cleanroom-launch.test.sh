@@ -33,7 +33,14 @@ printf 'packet-tree-bytes\n' > "$PKT/tree/README.md"
 PROMPT="$TEST_TMP/prompt.txt"
 printf 'review please\n' > "$PROMPT"
 AUTH="$TEST_TMP/seat-auth.json"
-printf '{"test":"copied-auth"}\n' > "$AUTH"
+# Real codex auth.json shape: expiry is the access_token JWT `exp` (Unix
+# seconds, far future here); built at runtime, never a hardcoded token.
+node -e '
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp:32503680000})}.FAKE-SIGNATURE-NOT-REAL`;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+    tokens: { id_token: "FAKE-ID-NOT-REAL", access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL", account_id: "FAKE-ACCOUNT-NOT-REAL" } }) + "\n", { mode: 0o600 });
+' "$AUTH"
 BINDIR="$TEST_TMP/bin"
 mkdir -p "$BINDIR"
 install_stub() {

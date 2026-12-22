@@ -2612,6 +2612,16 @@ if (/^\d+\s*m$/.test(v)) {
   process.stdout.write(String(m * 60));
   process.exit(0);
 }
+if (/^\d+\s*h$/.test(v)) {
+  const h = parseInt(v, 10);
+  process.stdout.write(String(h * 3600));
+  process.exit(0);
+}
+if (/^\d+\s*d$/.test(v)) {
+  const d = parseInt(v, 10);
+  process.stdout.write(String(d * 86400));
+  process.exit(0);
+}
 process.exit(2);
 ' "$1"
 }
@@ -8289,6 +8299,39 @@ _hetero_watch_limits_line() {
     "${WATCHDOG_HARD_S:-}" "${HARD_TIMEOUT_SOURCE:-default}" \
     "${WATCHDOG_SOFT_S:-}" "${TIMEOUT_SOURCE:-default}"
 }
+# Shortest stop that will actually end this run, in seconds, for the login-copy
+# expiry gate. On this rail --timeout IS a total-duration wall, so the soft
+# wall (WATCHDOG_SOFT_S / raw --timeout) counts — but only outside idle mode:
+# _arm_worker_watchdog extends the run past the soft wall while output bytes or
+# process-tree CPU still move when --idle-timeout was supplied (or the local
+# progress default is active), so there the only bound that always ends the run
+# is the hard cap (WATCHDOG_HARD_S / --hard-timeout / env). A --hard-timeout
+# alone does NOT switch the wall off (the extension condition reads
+# IDLE_TIMEOUT_SUPPLIED / LOCAL_PROGRESS_DEFAULTS only), so the wall still
+# counts in that case. The resolved values are authoritative once
+# _hetero_resolve_watch_limits has run; an early --check call site may run
+# before that, so fall back to parsing the raw flags / env hard cap itself and
+# never to the 4 h theory. Only when no applicable limit is parseable at all
+# does 14400 apply.
+# Prints one integer and returns 0; returns 1 only when no limit is parseable.
+_hetero_shortest_stop_seconds() {
+  local best="" cand
+  for cand in "${WATCHDOG_HARD_S:-}" \
+              "$(normalize_timeout_seconds "${HARD_TIMEOUT:-}" 2>/dev/null || true)" \
+              "$(normalize_timeout_seconds "${AUTOPILOT_HETERO_HARD_TIMEOUT:-}" 2>/dev/null || true)"; do
+    [[ "$cand" =~ ^[1-9][0-9]*$ ]] || continue
+    if [ -z "$best" ] || [ "$cand" -lt "$best" ]; then best="$cand"; fi
+  done
+  if [ "${IDLE_TIMEOUT_SUPPLIED:-0}" -ne 1 ] && [ "${LOCAL_PROGRESS_DEFAULTS:-0}" -ne 1 ]; then
+    for cand in "${WATCHDOG_SOFT_S:-}" \
+                "$(normalize_timeout_seconds "${TIMEOUT:-}" 2>/dev/null || true)"; do
+      [[ "$cand" =~ ^[1-9][0-9]*$ ]] || continue
+      if [ -z "$best" ] || [ "$cand" -lt "$best" ]; then best="$cand"; fi
+    done
+  fi
+  if [ -n "$best" ]; then printf '%s' "$best"; return 0; fi
+  return 1
+}
 # Idle / hard / sample limits. --timeout stays a soft deadline (WATCHDOG_SOFT_S);
 # an unenforced default still parses so a later arm uses the same numbers.
 _hetero_resolve_watch_limits() {
@@ -8940,7 +8983,7 @@ elif [ "$IS_CNATIVE" -eq 1 ]; then
     active) : ;;  # G37: the account registry is the only auth; the seeded .credentials.json path is not touched
     legacy)
       # Fail closed pre-spend: the child gets ONLY a seeded copy of .credentials.json, so it must exist.
-      node "$SELF_DIR/lib/seed-claude-config.js" --check \
+      node "$SELF_DIR/lib/seed-claude-config.js" --check --hard-seconds "$(_hetero_shortest_stop_seconds 2>/dev/null || echo 14400)" \
         || die_precondition "claude-native refused: source .credentials.json is missing/unreadable (see seed-claude-config message above); the child is never given the real claude config dir"
       ;;
     *) die_precondition "claude-native refused: the account registry exists but is not usable, or its env-check output is unrecognised (node scripts/claude-account.js env-check --any); nothing was spawned" ;;
@@ -13312,10 +13355,15 @@ prepare_managed_codex_home() {
       MANAGED_CODEX_HOME=""
       exit 1
     fi
-    cp -P -- "$auth_src" "$MANAGED_CODEX_HOME/auth.json" \
-      || die_precondition "cannot stage managed Codex authentication"
-    chmod 600 "$MANAGED_CODEX_HOME/auth.json" \
-      || die_precondition "cannot protect managed Codex authentication"
+    # The login copy is made by lib/login-copy.js only: read-only original,
+    # refresh blanked, expiry gate against this run's hard deadline + 10 min.
+    # Never a bare cp — a live refresh credential in the copy would rotate
+    # against the original and strand the account when the copy is deleted.
+    if ! node "$SELF_DIR/lib/login-copy.js" --kind codex --src "$auth_src" --dst "$MANAGED_CODEX_HOME/auth.json" --hard-seconds "$(_hetero_shortest_stop_seconds 2>/dev/null || echo 14400)"; then
+      rm -rf -- "$MANAGED_CODEX_HOME"
+      MANAGED_CODEX_HOME=""
+      exit 1
+    fi
   fi
 }
 
@@ -14889,12 +14937,12 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     else
       # --json-source prints {dir, source} on one line; the source class rides into the result JSON
       # (credential_source). A result line that is not that shape falls back to the bare-dir contract.
-      if _cn_seed_json="$(node "$SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --json-source)"; then
+      if _cn_seed_json="$(node "$SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --hard-seconds "$(_hetero_shortest_stop_seconds 2>/dev/null || echo 14400)" --json-source)"; then
         CNATIVE_CONFIG_DIR="$(printf '%s' "$_cn_seed_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);if(o&&typeof o.dir==="string"&&o.dir)process.stdout.write(o.dir)}catch{}})' 2>/dev/null || true)"
         CNATIVE_CRED_SOURCE="$(printf '%s' "$_cn_seed_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);if(o&&["env","helper","none"].includes(o.source))process.stdout.write(o.source)}catch{}})' 2>/dev/null || true)"
       fi
       if [ -z "${CNATIVE_CONFIG_DIR:-}" ]; then
-        CNATIVE_CONFIG_DIR="$(node "$SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}")" || CNATIVE_CONFIG_DIR=""
+        CNATIVE_CONFIG_DIR="$(node "$SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --hard-seconds "$(_hetero_shortest_stop_seconds 2>/dev/null || echo 14400)")" || CNATIVE_CONFIG_DIR=""
       fi
     fi
     if [ -n "${CNATIVE_CONFIG_DIR:-}" ]; then

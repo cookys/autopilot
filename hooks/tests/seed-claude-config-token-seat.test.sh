@@ -5,7 +5,7 @@
 # CLAUDE_CONFIG_DIR are fixtures under $TEST_TMP; the real config dir is never read.
 . "$(dirname "$0")/lib.sh"
 
-unset CLAUDE_CODE_OAUTH_TOKEN AUTOPILOT_TOKEN_SEAT CLAUDE_SECURESTORAGE_CONFIG_DIR
+unset CLAUDE_CODE_OAUTH_TOKEN AUTOPILOT_TOKEN_SEAT CLAUDE_SECURESTORAGE_CONFIG_DIR ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_CUSTOM_HEADERS
 export HOME="$TEST_TMP/home"
 mkdir -p "$HOME/.claude"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/empty-config"
@@ -99,13 +99,15 @@ assert_not_contains "$(cat "$TEST_TMP/neg-notoken.err")" "$DUMMY_TOKEN" "negativ
 
 # negative: seat + token + credentials file present still copies mode 0600
 reset_parent
-printf '%s\n' '{"fake":"fixture-bytes"}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
+# A real OAuth-shaped fixture (far-future expiry, fake refresh) so the
+# login-copy gate admits it; the copy blanks the refresh field.
+printf '{"claudeAiOauth":{"accessToken":"FAKE-ACCESS-NOT-REAL","refreshToken":"FAKE-REFRESH-NOT-REAL","expiresAt":9999999999999}}\n' > "$CLAUDE_CONFIG_DIR/.credentials.json"
 SHOT2="$(AUTOPILOT_TOKEN_SEAT=1 CLAUDE_CODE_OAUTH_TOKEN="$DUMMY_TOKEN" node "$SCRIPT" --parent "$PARENT" 2>"$TEST_TMP/neg-copy.err")"
 assert_eq "$?" "0" "negative: seat + token + source file still seeds"
 assert_eq "$(stat -c %a "$SHOT2/.credentials.json")" "600" "negative: copied credentials stay mode 0600"
-cmp -s "$SHOT2/.credentials.json" "$CLAUDE_CONFIG_DIR/.credentials.json"
-assert_eq "$?" "0" "negative: copied bytes match the fixture"
-assert_not_contains "$(cat "$TEST_TMP/neg-copy.err")" "fixture-bytes" "negative: stderr does not contain credential bytes"
+grep -q '"refreshToken": ""' "$SHOT2/.credentials.json" || fail "negative: copied credentials keep a live refresh field"
+assert_not_contains "$(cat "$SHOT2/.credentials.json")" "FAKE-REFRESH" "negative: copy carries no refresh credential"
+assert_not_contains "$(cat "$TEST_TMP/neg-copy.err")" "FAKE-REFRESH" "negative: stderr does not contain credential bytes"
 rm -rf "$SHOT2"
 rm -f "$CLAUDE_CONFIG_DIR/.credentials.json"
 

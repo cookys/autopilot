@@ -21,6 +21,15 @@
 // created empty (no .credentials.json) and the child authenticates from the env. A declared seat (flag set) with
 // no token is refused first.
 //
+// Login copies go through lib/login-copy.js (kind claude): the source is
+// opened read-only, the copy blanks claudeAiOauth.refreshToken, and the seed
+// is refused when the login expires before the dispatch hard deadline plus
+// 10 minutes (or no expiry can be read). The hard deadline is the
+// --hard-seconds value when the caller passes it, else 14400 (4 h, the
+// rails' default hard cap).
+// --check runs the same expiry gate read-only and creates nothing, so a
+// near-expiry login stops the caller before it starts the engine.
+//
 // --exec seeds that same directory, spawns <cmd> with stdio inherited and CLAUDE_CONFIG_DIR set to
 // the seeded dir, then removes the dir when the child exits, is killed, or cannot be spawned.
 // After a child was actually spawned, and only when the dir still exists, it asks codeforge to
@@ -50,6 +59,7 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { tokenSeatError } = require('./token-seat');
 const { configPath } = require('./config-path');
+const { makeLoginCopy } = require('./login-copy');
 
 // poolsDir — the ONE place that decides where the seat pool credential directories live.
 //
@@ -93,6 +103,7 @@ let jsonSource = false;
 let execMode = false;
 let sweepParent = null;
 let collectErrFd = null;
+let hardSecondsArg = null;
 let cmd = null;
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i += 1) {
@@ -102,6 +113,12 @@ for (let i = 0; i < argv.length; i += 1) {
   } else if (argv[i] === '--check') check = true;
   else if (argv[i] === '--json-source') jsonSource = true;
   else if (argv[i] === '--exec') execMode = true;
+  else if (argv[i] === '--hard-seconds' && argv[i + 1]) {
+    const n = Number(argv[i + 1]);
+    if (!Number.isFinite(n) || n < 0) fail('--hard-seconds must be a non-negative number');
+    hardSecondsArg = n;
+    i += 1;
+  }
   else if (argv[i] === '--sweep' && argv[i + 1]) { sweepParent = argv[i + 1]; i += 1; }
   else if (argv[i] === '--parent' && argv[i + 1]) { parent = argv[i + 1]; i += 1; }
   else if (argv[i] === '--collect-err-fd' && argv[i + 1]) {
@@ -211,7 +228,26 @@ if (!src && !tokenSeatEmptyOk) {
     : 'no pool config dir is set for this seat';
   fail(`source credentials missing or unreadable: ${first}; 找不到席位現行池設定目錄，請設 CLAUDE_CONFIG_DIR 或 AUTOPILOT_ACCOUNT; inside a Claude Code session, run this pass with the Agent tool with model: fable instead of a claude-native runner, or ask the PM for an account-registry alias for this seat`);
 }
-if (check) process.exit(0);
+// The hard deadline for the login-copy expiry gate: --hard-seconds wins,
+// else the rails' 4 h default hard cap.
+const seedHardSeconds = hardSecondsArg !== null ? hardSecondsArg : 14400;
+function loginCopyRefusal(result) {
+  if (result.reason === 'insufficient_lifetime') {
+    return `登入在 ${result.expiresAt} 到期，不夠跑完這次；補救：在正本所在帳號直接用該工具跑一次一般指令讓它自己更新，再重派（本次未啟動引擎）`;
+  }
+  if (result.reason === 'no_expiry') {
+    return `讀不出到期時刻（欄位 ${result.field}），不產生副本；補救：在正本所在帳號直接用該工具跑一次一般指令讓它自己更新，再重派（本次未啟動引擎）`;
+  }
+  return `login copy refused (${result.reason}): source ${src} — no copy produced, engine not started`;
+}
+if (check) {
+  // Read-only expiry gate: never creates a directory or a copy.
+  if (src) {
+    const probe = makeLoginCopy({ kind: 'claude', src, hardSeconds: seedHardSeconds, dryRun: true });
+    if (!probe.ok) fail(loginCopyRefusal(probe));
+  }
+  process.exit(0);
+}
 
 function buildSeed(onCreated) {
   let dir = '';
@@ -221,9 +257,16 @@ function buildSeed(onCreated) {
     if (onCreated) onCreated(dir);
     fs.chmodSync(dir, 0o700);
     if (src) {
+      // Login copy via lib/login-copy.js: read-only source, refresh field
+      // blanked, expiry gate against the hard deadline + 10 minutes. A
+      // refusal removes the half-built dir created above before exiting —
+      // exactly that one directory, never any sibling claude-config-*.
       const dst = path.join(dir, '.credentials.json');
-      fs.writeFileSync(dst, fs.readFileSync(src), { mode: 0o600 });
-      fs.chmodSync(dst, 0o600);
+      const copied = makeLoginCopy({ kind: 'claude', src, dst, hardSeconds: seedHardSeconds });
+      if (!copied.ok) {
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+        fail(loginCopyRefusal(copied));
+      }
     }
     // Test-only (SEED_TEST_PAUSE_AFTER_WRITE_MS): block here, credentials copy on disk, so a test can signal the window.
     const pauseMs = Number(process.env.SEED_TEST_PAUSE_AFTER_WRITE_MS || 0);

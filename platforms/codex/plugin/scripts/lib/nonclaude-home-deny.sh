@@ -78,18 +78,24 @@ nonclaude_home_deny_require_regular_auth() {
   return 0
 }
 
-# nonclaude_home_deny_prepare_codex_home
-# Allocates a throwaway per-run CODEX_HOME (mode 0700) copying ONLY auth.json
-# (mode 0600) from ${CODEX_HOME:-$HOME/.codex}, matching
-# dispatch-hetero.sh's prepare_managed_codex_home. auth.json itself must be a
-# regular non-symlink. The controller directory may be a symlink: both sides of
-# the inside-home check are fully resolved, so a regular auth.json behind a
-# symlinked ~/.codex or CODEX_HOME is accepted. Never reads or copies any other
-# private file. Idempotent per run.
+# nonclaude_home_deny_prepare_codex_home [--hard-seconds N]
+# Allocates a throwaway per-run CODEX_HOME (mode 0700) holding ONLY a login
+# copy of auth.json (mode 0600) made by lib/login-copy.js: the refresh field
+# is blanked and the copy is refused when the login expires before the hard
+# deadline plus 10 minutes, or when no expiry can be read. auth.json itself
+# must be a regular non-symlink. The controller directory may be a symlink:
+# both sides of the inside-home check are fully resolved, so a regular
+# auth.json behind a symlinked ~/.codex or CODEX_HOME is accepted. Never
+# reads or copies any other private file. Idempotent per run. --hard-seconds
+# defaults to 14400 (4 h, the rails' default hard cap) when the caller does
+# not know its own cap; callers that do know it pass it so a near-expiry
+# login is refused here instead of mid-run.
 nonclaude_home_deny_prepare_codex_home() {
   if [ -n "${NONCLAUDE_HOME_DENY_CODEX_HOME:-}" ] && [ -d "$NONCLAUDE_HOME_DENY_CODEX_HOME" ]; then
     return 0
   fi
+  local hard_seconds=14400
+  if [ "${1:-}" = "--hard-seconds" ] && [ -n "${2:-}" ]; then hard_seconds="$2"; fi
   local controller_home="${CODEX_HOME:-${HOME:-}/.codex}"
   local dir=""
   dir="$(mktemp -d -t autopilot-managed-codex-home-XXXXXX)" || return 1
@@ -118,8 +124,15 @@ nonclaude_home_deny_prepare_codex_home() {
         return 1
         ;;
     esac
-    cp -P -- "$src" "$dir/auth.json" || { rm -rf -- "$dir"; return 1; }
-    chmod 600 "$dir/auth.json" || { rm -rf -- "$dir"; return 1; }
+    # The login copy is made by lib/login-copy.js only: read-only original,
+    # refresh blanked, expiry gate against the hard deadline + 10 minutes.
+    # Never a bare cp — a live refresh credential in the copy would rotate
+    # against the original and strand the account when the copy is deleted.
+    if ! node "$NONCLAUDE_HOME_DENY_LIB_DIR/login-copy.js" --kind codex --src "$src" --dst "$dir/auth.json" --hard-seconds "$hard_seconds"; then
+      NONCLAUDE_HOME_DENY_ERR="nonclaude_home_deny_login_expired"
+      rm -rf -- "$dir"
+      return 1
+    fi
   fi
   NONCLAUDE_HOME_DENY_CODEX_HOME="$dir"
   return 0

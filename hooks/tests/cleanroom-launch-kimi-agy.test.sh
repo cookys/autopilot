@@ -85,7 +85,9 @@ for R in kimi agy; do
     assert_not_contains "$A" "$STUBS/cred$R" "$R preflight argv has no credential dir bind"
     assert_not_contains "$A" "$STUBS/hostrepo" "$R preflight argv has no repo path"
     assert_not_contains "$A" "$STUBS/prompt.txt" "$R preflight argv has no prompt/packet bind"
-    assert_not_contains "$A" "$HOME" "$R preflight argv has no real HOME path"
+    # The seat HOME is bound to the sandbox HOME ($HOME expands to the
+    # disposable $HOOK_HOME, never the uid's real passwd home).
+    assert_not_contains "$A" "$AUTOPILOT_TEST_REAL_HOME" "$R preflight argv has no real HOME path"
     # no `--ro-bind / /` pair
     if args_lines "$CAP/args.bin" | awk 'prev=="--ro-bind"&&$0=="/"{getline n; if(n=="/")f=1} {prev=$0} END{exit f?0:1}'; then
       fail "$R preflight argv contains --ro-bind / /"
@@ -303,12 +305,27 @@ assert_eq "3" "$RC" "agy over-ceiling prompt exits 3"
 assert_contains "$(cat "$TEST_TMP/l-agy-ceil.err")" "agy_stdin_ceiling" "agy over-ceiling prompt names agy_stdin_ceiling"
 assert_file_absent "$TEST_TMP/l-agy-ceil/args.bin" "agy over-ceiling prompt never reaches bwrap"
 
-# ---------- Part A: codex profile byte-identical to base ----------
+# ---------- Part A: codex profile byte-identical to HEAD ----------
+# The oracle is HEAD's launcher, not a pinned old SHA: the leak redaction
+# (9f85bd3fe9) replaced the literal original seat path with $HOME, so a
+# byte-identical comparison against 53ddc02f is red on HEAD itself. The
+# login-copy gate changes only what lands in the seat, never the bwrap argv
+# or the inner argv.
 BASEDIR="$TEST_TMP/base-launcher/lib"
 mkdir -p "$BASEDIR"
-git -C "$REPO_ROOT" show "$BASE_SHA:scripts/lib/cleanroom-launch.sh" > "$BASEDIR/cleanroom-launch.sh" 2>/dev/null \
-  || fail "cannot extract base launcher at $BASE_SHA (need full history)"
+git -C "$REPO_ROOT" show "HEAD:scripts/lib/cleanroom-launch.sh" > "$BASEDIR/cleanroom-launch.sh" 2>/dev/null \
+  || fail "cannot extract HEAD launcher"
 cp "$REPO_ROOT/scripts/lib/json-emit.sh" "$BASEDIR/json-emit.sh"; cp "$REPO_ROOT/scripts/lib/agy-timeout.sh" "$BASEDIR/"
+cp "$REPO_ROOT/scripts/lib/codex-no-fast.sh" "$BASEDIR/"; cp "$REPO_ROOT/scripts/lib/agy-model-alias.sh" "$BASEDIR/"
+cp "$REPO_ROOT/scripts/lib/nonclaude-home-deny.sh" "$BASEDIR/"
+# The base launcher resolves login-copy.js from its own directory ($_SELF),
+# so HEAD's copy travels with the extracted launcher — when HEAD has one.
+# A HEAD predating login-copy.js has no copy to extract: the base launcher
+# then resolves nothing, and the comparison still runs (it fails only if the
+# new launcher behaves differently without a copy to read).
+if ! git -C "$REPO_ROOT" show "HEAD:scripts/lib/login-copy.js" > "$BASEDIR/login-copy.js" 2>/dev/null; then
+  rm -f "$BASEDIR/login-copy.js"
+fi
 chmod +x "$BASEDIR/cleanroom-launch.sh"
 BASE_L="$BASEDIR/cleanroom-launch.sh"
 
@@ -317,7 +334,18 @@ codex_capture() { # launcher tag rc mode -> writes $TEST_TMP/cx-<tag>/{args.bin,
   rm -rf "$seat" "$cap"; mkdir -p "$cap"
   local bd="$TEST_TMP/cx-bin"; mkdir -p "$bd"; printf 'x\n' > "$bd/codex"
   local pk="$TEST_TMP/cx-pkt"; mkdir -p "$pk/tree"; printf 'pkt\n' > "$pk/tree/f"
-  printf 'p\n' > "$TEST_TMP/cx-prompt"; printf '{}\n' > "$TEST_TMP/cx-auth"
+  printf 'p\n' > "$TEST_TMP/cx-prompt"
+  # Both sides get the SAME real-format login file (access_token is a JWT
+  # carrying exp, built at runtime, never a hardcoded token): a launcher
+  # without the expiry gate copies the file verbatim and admits any format,
+  # the gated launcher admits this shape, so the base-vs-new comparison stays
+  # about bwrap/inner argv only — whether the lane is committed or not.
+  node -e '
+    const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp:32503680000})}.FAKE-SIGNATURE-NOT-REAL`;
+    require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+      tokens: { id_token: "FAKE-ID-NOT-REAL", access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL", account_id: "FAKE-ACCOUNT-NOT-REAL" } }) + "\n", { mode: 0o600 });
+  ' "$TEST_TMP/cx-auth"
   set +e
   if [ "$mode" = pf ]; then
     FAKE_BWRAP_CAPTURE="$cap" FAKE_BWRAP_RC="$rc" "$l" --preflight --deny-path "$STUBS/hostrepo" \
@@ -363,6 +391,7 @@ fi
 # negative control: a credential bind injected into the preflight argv fails the assertion helper
 CRED_MUT="$TEST_TMP/credmut/lib"; mkdir -p "$CRED_MUT"
 cp "$REPO_ROOT/scripts/lib/json-emit.sh" "$CRED_MUT/json-emit.sh"; cp "$REPO_ROOT/scripts/lib/agy-containment.js" "$CRED_MUT/"; cp "$REPO_ROOT/scripts/lib/agy-timeout.sh" "$CRED_MUT/"
+cp "$REPO_ROOT/scripts/lib/codex-no-fast.sh" "$CRED_MUT/"; cp "$REPO_ROOT/scripts/lib/agy-model-alias.sh" "$CRED_MUT/"; cp "$REPO_ROOT/scripts/lib/nonclaude-home-deny.sh" "$CRED_MUT/"
 sed_mutant "$LAUNCHER" "$CRED_MUT/cleanroom-launch.sh" 's#^    write_runner_probe$#    write_runner_probe; CRED_DIR="'"$STUBS/credagy"'"; copy_runner_credentials#'
 chmod +x "$CRED_MUT/cleanroom-launch.sh"
 set +e

@@ -480,6 +480,16 @@ if (/^\d+\s*m$/.test(v)) {
   process.stdout.write(String(m * 60));
   process.exit(0);
 }
+if (/^\d+\s*h$/.test(v)) {
+  const h = parseInt(v, 10);
+  process.stdout.write(String(h * 3600));
+  process.exit(0);
+}
+if (/^\d+\s*d$/.test(v)) {
+  const d = parseInt(v, 10);
+  process.stdout.write(String(d * 86400));
+  process.exit(0);
+}
 process.exit(2);
 ' "$1"
 }
@@ -526,6 +536,34 @@ author_resolve_watch_limits() {
   export AUTOPILOT_AUTHOR_IDLE_S="$AUTHOR_IDLE_S"
   export AUTOPILOT_AUTHOR_HARD_S="$AUTHOR_HARD_S"
   export AUTOPILOT_AUTHOR_SAMPLE_S="$AUTHOR_SAMPLE_S"
+}
+
+# Login budget for the login-copy expiry gate, in seconds: the total wall time
+# this run can actually reach. On this rail --timeout is the IDLE limit ("how
+# long with no output before we stop"), never a bound on total duration, so it
+# must not shorten the budget — a near-expiry login admitted on the idle figure
+# would be killed mid-run when the wall clock passes the login's exp. The only
+# total-duration bound is the hard cap. With an explicit cap
+# (--hard-timeout / AUTOPILOT_AUTHOR_HARD_TIMEOUT) the budget is that cap.
+# With only the 4 h default the budget is 3600 s: these authoring dispatches
+# finish well inside an hour in practice, demanding 4 h of remaining login
+# life would refuse most healthy logins, and the seat copy's refresh
+# credential is blanked by the login copy, so an overrun fails this one
+# dispatch only — the original login is never touched. Prints one integer and
+# returns 0; returns 1 only when an explicit cap spec fails to parse (callers
+# fall back to 14400).
+author_login_budget_seconds() {
+  local spec=""
+  if [ "${HARD_TIMEOUT_SUPPLIED:-0}" -eq 1 ] && [ -n "${HARD_TIMEOUT:-}" ]; then
+    spec="$HARD_TIMEOUT"
+  elif [ -n "${AUTOPILOT_AUTHOR_HARD_TIMEOUT:-}" ]; then
+    spec="$AUTOPILOT_AUTHOR_HARD_TIMEOUT"
+  fi
+  if [ -n "$spec" ]; then
+    normalize_timeout_seconds "$spec" 2>/dev/null
+    return
+  fi
+  printf '3600'
 }
 
 # Rebuild per launch: extra --watch paths differ, and RAW_LOG may have been retargeted.
@@ -2383,7 +2421,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   esac
   if [ "$CNATIVE_ACCOUNT" = "0" ]; then
   # One line of the seed's own stderr. Never a token: the seeder does not print credential bytes.
-  _SEED_ERR="$(node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --check 2>&1)" \
+  _SEED_ERR="$(node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --check --hard-seconds "$(author_login_budget_seconds 2>/dev/null || echo 14400)" 2>&1)" \
     || die_precondition "claude-native refused: could not seed a credentials-only config dir (${_SEED_ERR//$'\n'/ }); the child is never given the real claude config dir"
   fi
   CNATIVE_CWD="$(mktemp -d -t dispatch-author.XXXXXX)"
@@ -2412,7 +2450,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   else
   # --collect-err-fd 3 and the 3>&2 below stay together: fd 3 is this script's stderr,
   # saved before stdout/stderr go to the verdict capture. The child must not inherit it.
-  node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --exec --collect-err-fd 3 -- \
+  node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --hard-seconds "$(author_login_budget_seconds 2>/dev/null || echo 14400)" --exec --collect-err-fd 3 -- \
   "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
     _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$ROLE_KIT_TOOLS" ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} 3>&2 > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
     RUNNER_EXIT=$?

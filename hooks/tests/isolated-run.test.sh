@@ -575,4 +575,29 @@ fi
 rm -f -- "$MUTANT2"
 assert_file_absent "$MUTANT2" "pidns negative-control mutant removed"
 
+# --- Default .cargo cache + tools/bats (round 5) ------------------------------
+# With CARGO_HOME unset, each home's .cargo/registry and .cargo/git (only
+# those two subdirectories) come back writable; credentials-prefixed files
+# under .cargo stay hidden. tools/bats comes back read-only; the rest of
+# tools/ stays hidden. Fixtures use the same fake home/workdir as round 2;
+# CARGO_HOME is explicitly unset so the per-home default path runs.
+mkdir -p "$FAKE_HOME/.cargo/registry" "$FAKE_HOME/.cargo/git" \
+  "$FAKE_HOME/tools/bats/bin" "$FAKE_HOME/tools/other"
+printf 'plain-text-credential-marker\n' > "$FAKE_HOME/.cargo/credentials.toml"
+printf '#!/bin/sh\necho fixture-bats\n' > "$FAKE_HOME/tools/bats/bin/bats"
+chmod +x "$FAKE_HOME/tools/bats/bin/bats"
+printf 'other-tool\n' > "$FAKE_HOME/tools/other/file"
+OUT="$(env -u CARGO_HOME HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+  'printf "probe\n" > "$1/.cargo/registry/cache-probe" 2>/dev/null && echo registry-writable || echo registry-hidden; printf "probe\n" > "$1/.cargo/git/cache-probe" 2>/dev/null && echo git-writable || echo git-hidden; test -e "$1/.cargo/credentials.toml" && echo credentials-visible || echo credentials-hidden' _ "$FAKE_HOME" 2>&1)"
+assert_contains "$OUT" "registry-writable" "default .cargo/registry writable without CARGO_HOME"
+assert_contains "$OUT" "git-writable" "default .cargo/git writable without CARGO_HOME"
+assert_contains "$OUT" "credentials-hidden" "default .cargo credentials file hidden without CARGO_HOME"
+assert_file_exists "$FAKE_HOME/.cargo/registry/cache-probe" "default .cargo/registry write visible outside"
+assert_file_exists "$FAKE_HOME/.cargo/git/cache-probe" "default .cargo/git write visible outside"
+OUT="$(env -u CARGO_HOME HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+  'test -x "$1/tools/bats/bin/bats" && echo bats-executable || echo bats-not-executable; printf "x\n" >> "$1/tools/bats/bin/bats" 2>/dev/null && echo bats-writable || echo bats-readonly; test -e "$1/tools/other/file" && echo other-visible || echo other-hidden' _ "$FAKE_HOME" 2>&1)"
+assert_contains "$OUT" "bats-executable" "tools/bats bound back read-only"
+assert_contains "$OUT" "bats-readonly" "tools/bats is read-only inside"
+assert_contains "$OUT" "other-hidden" "tools/other stays hidden"
+
 finalize_test

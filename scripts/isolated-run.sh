@@ -22,7 +22,10 @@
 #     `git rev-parse --git-dir` and `--git-common-dir`, resolved to real
 #     paths — so git commit works in a normal repo and in a linked
 #     worktree), compile caches (the `registry` and `git` subdirectories of
-#     $CARGO_HOME, $CARGO_TARGET_DIR, the npm cache directory), /dev, the
+#     $CARGO_HOME — or, when $CARGO_HOME is unset, of each home's .cargo;
+#     only those two subdirectories, never the rest of .cargo, so
+#     credentials-prefixed files stay hidden — plus $CARGO_TARGET_DIR, the
+#     npm cache directory), /dev, the
 #     private /tmp, and each --rw path. The workdir, caches and --rw mounts
 #     are writable binds; /dev is a dev-bind. A workdir, git directory, or
 #     cache resolving to a home directory itself, an ancestor of one, the
@@ -45,7 +48,8 @@
 #     they differ) start empty: an empty tmpfs is mounted over each, then
 #     only tool paths are bound back read-only (.local/bin, .local/lib,
 #     .local/opt, .local/share/uv, .nvm, .cargo/bin, .rustup, .bun,
-#     .npm-global, and .gitconfig — existing entries only), plus the
+#     .npm-global, .gitconfig, and tools/bats — only that single subtree,
+#     never the whole tools directory — existing entries only), plus the
 #     directory of any PATH-resolved node, npm, npx, git, cargo, or
 #     python3 whose real location lies under a home (never a login
 #     directory). No login material, config directories, or $CARGO_HOME
@@ -350,6 +354,13 @@ _iso_add_cache() {
 if [ -n "${CARGO_HOME:-}" ]; then
   _iso_add_cache "$CARGO_HOME/registry"
   _iso_add_cache "$CARGO_HOME/git"
+else
+  # Default .cargo per home: only the registry and git subdirectories,
+  # never credentials-prefixed or other files under .cargo.
+  for _h in "${_iso_homes[@]}"; do
+    _iso_add_cache "$_h/.cargo/registry"
+    _iso_add_cache "$_h/.cargo/git"
+  done
 fi
 _iso_add_cache "${CARGO_TARGET_DIR:-}"
 _iso_add_cache "${NPM_CONFIG_CACHE:-}"
@@ -361,7 +372,7 @@ fi
 # --- Tool paths to bind back read-only under each empty home ------------------
 _iso_tool_rel=(
   .local/bin .local/lib .local/opt .local/share/uv .nvm .cargo/bin .rustup .bun
-  .npm-global .gitconfig
+  .npm-global .gitconfig tools/bats
 )
 # Resolves a home-relative tool entry (a real path, or the real target of a
 # symlink). Appends [src dest] pairs to _iso_home_bind pairs when the entry

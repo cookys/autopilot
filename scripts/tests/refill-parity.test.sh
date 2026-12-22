@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# refill-parity.test.sh — the water-level round (dispatch-refill.sh --target N) and the seat
+# sweep (refill-sweep.sh) must compute the SAME startable count for the same seat on ONE shared
+# fleet snapshot, and every exclusion must name its condition (Fleet-Task
+# 01MAEPGTMH2X3VW7339X0SN4PX: the 12-22 readback had the water level reading 0 while the sweep
+# read 6 for the same seat).
+#   one snapshot, eight tickets, one of each divergence class the readback exposed:
+#     A open plain                      -> startable on both sides
+#     B queued (requeue shape)          -> startable on both (the round used to accept only open)
+#     C open with an EMPTIED wait {}    -> startable on both (the retired String() shape read
+#                                          String({}) as "[object Object]" and stranded it)
+#     D open typed wait                 -> named waiting_on on both
+#     E state waiting                   -> named state_waiting on both
+#     F 不可派 marker                    -> named not_dispatchable on both
+#     G size L                          -> named size_requires_plan on both (the sweep used to
+#                                          count it startable; the round read the pick skips)
+#     H pinned to another seat          -> named pinned_to_other_seat on both
+#   both runs are READ-ONLY: the sweep --dry-run --json inventories only, the round --dry-run
+#   claims and dispatches nothing. Both are pointed at the same fake fleet (AUTOPILOT_FLEET_BIN),
+#   the same sandboxed HOME/state, the same empty runs dir and the same throwaway git repo.
+#   negative control: mutants that restore ONE side's pre-fix shape (the round back to
+#   open-only + String()-wait, the sweep back to no pick skips) must make the parity assertion
+#   RED on this same snapshot. Each mutant is asserted to have produced a row (non-empty
+#   output), so a broken mutant can never masquerade as a green control.
+# 流水線執行負對照。
+. "$(dirname "$0")/../../hooks/tests/lib.sh"
+
+SWEEP="$REPO_ROOT/scripts/refill-sweep.sh"
+REFILL="$REPO_ROOT/scripts/dispatch-refill.sh"
+assert_file_exists "$SWEEP" 'refill-sweep.sh ships'
+assert_file_exists "$REFILL" 'dispatch-refill.sh ships'
+# The mutants are dot-files BESIDE the real scripts: both programs resolve their shared
+# predicate modules ($SELF_DIR/lib/...) relative to their own location, so a scratch copy in
+# TEST_TMP would die on the missing lib instead of isolating the one class.
+MUT_ROUND="$REPO_ROOT/scripts/.refill-parity-mutant-round.$$.sh"
+MUT_SWEEP="$REPO_ROOT/scripts/.refill-parity-mutant-sweep.$$.sh"
+trap 'rm -f "$MUT_ROUND" "$MUT_SWEEP"; cleanup_test_tmp' EXIT
+
+# ---- isolation: sandboxed HOME/state/TMPDIR, empty runs dir, fake fleet -------------------------------
+export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR="$TEST_TMP/home/state" TMPDIR="$TEST_TMP"
+export XDG_CONFIG_HOME="$TEST_TMP/home/.config"
+export AUTOPILOT_REFILL_PER_SEAT=8 AUTOPILOT_REFILL_MACHINE_CAP=92
+export AUTOPILOT_REFILL_DISPATCH_RUN_DIRS="$TEST_TMP/runs-empty"
+mkdir -p "$HOME" "$AUTOPILOT_STATE_DIR" "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS" "$TEST_TMP/fake" "$TEST_TMP/repo"
+
+# The shared snapshot: one moment of the fleet, every divergence class of the readback.
+cat > "$TEST_TMP/fake/queue.json" <<'QUEUE'
+[
+ {"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"plain open ticket","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
+ {"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"queued","priority":"P1","title":"requeued ticket","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
+ {"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P2","title":"emptied wait","created_at":"2026-12-20T00:00:00Z","waiting_on":{},"requester":"someone--else"},
+ {"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","priority":"P3","title":"blocked","created_at":"2026-12-20T00:00:00Z","waiting_on":{"kind":"task","target":"01BBBBBBBBBBBBBBBBBBBBBBBB"},"requester":"someone--else"},
+ {"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"waiting","priority":"P3","title":"parked","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
+ {"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","priority":"P4","title":"長期用量收件 不可派","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
+ {"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","priority":"P2","title":"big ticket","size":"L","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
+ {"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"open","priority":"P2","title":"another seat's","to":"other--seat","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"}
+]
+QUEUE
+
+# One fake fleet, the SAME binary for both programs: every read answers from the shared
+# snapshot files. The contract form `task list --assignee` is unanswered on purpose — the
+# shipped CLI does not have it, so both entries fall back to `tasks --assignee` the same way.
+cat > "$TEST_TMP/fake/fleet" <<'FLEET'
+#!/usr/bin/env bash
+T="$PARITY_FAKE_DIR"
+case "$1 $2" in
+  'tasks --assignee') cat "$T/queue.json" ;;
+  'task list') echo "unknown flag --assignee" >&2; exit 1 ;;
+  'directory --local') printf 'alpha state=live\n' ;;
+  'peers --json') printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list') printf '[]\n' ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$TEST_TMP/fake/fleet"
+export PARITY_FAKE_DIR="$TEST_TMP/fake"
+export AUTOPILOT_FLEET_BIN="$TEST_TMP/fake/fleet"
+
+cat > "$TEST_TMP/fake/board.js" <<'BOARD'
+const fs = require('fs');
+process.stdout.write(fs.readFileSync(process.env.PARITY_FAKE_DIR + '/board', 'utf8'));
+BOARD
+printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}' > "$TEST_TMP/fake/board"
+export REFILL_SWEEP_BOARD_JS="$TEST_TMP/fake/board.js"
+
+# The throwaway repo: an empty repo with origin/develop at HEAD, so neither program's
+# merged-check or in-flight walk finds any branch carrying a Fleet-Task trailer.
+git -C "$TEST_TMP/repo" init -q
+git -C "$TEST_TMP/repo" -c user.name=test -c user.email=test commit -q --allow-empty -m initial
+git -C "$TEST_TMP/repo" update-ref refs/remotes/origin/develop HEAD
+printf 'alpha\t%s\n' "$TEST_TMP/repo" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
+
+# ---- the shared snapshot, both programs, read-only ---------------------------------------------------------
+# The sweep dry run inventories; the water-level dry run picks and reports, dispatching nothing.
+sweep_row() { # <sweep-script> -> the seat's JSON row (stdout)
+  bash "$1" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run --json 2>/dev/null | tail -n 1
+}
+round_out() { # <refill-script> -> the round's stdout+stderr (one stream: the skip lines are the contract)
+  bash "$1" --seat ns/box/alpha --repo-root "$TEST_TMP/repo" --target 8 --dry-run 2>&1
+}
+
+field_of() { # <json> <field> -> the field's number, empty when absent
+  printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s.trim().split("\n").pop());console.log(j[process.argv[1]]??"");}catch{console.log("");}})' "$2"
+}
+reason_ids() { # <json> -> "<id>:<reason>" per excluded ticket, sorted
+  printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s.trim().split("\n").pop());console.log((j.reasons||[]).map(r=>r.id+":"+r.reason).sort().join("\n"));}catch{console.log("");}})'
+}
+
+row="$(sweep_row "$SWEEP")"
+[ -n "$row" ] || fail 'parity: the sweep produced no row on the shared snapshot'
+out="$(round_out "$REFILL")"
+[ -n "$out" ] || fail 'parity: the water-level round produced no output on the shared snapshot'
+
+sweep_startable="$(field_of "$row" startable)"
+round_eligible="$(printf '%s\n' "$out" | grep -m1 -o 'eligible=[0-9]*' | cut -d= -f2)"
+assert_eq "$sweep_startable" '3' 'parity: the sweep counts three startable on the shared snapshot'
+assert_eq "$round_eligible" '3' 'parity: the water-level round counts the same three eligible'
+assert_eq "$sweep_startable" "$round_eligible" 'parity: same seat, same snapshot, same startable count'
+
+# Every exclusion names its condition on BOTH sides (the task's output clause: 輸出寫明差在哪個條件).
+assert_eq "$(reason_ids "$row")" "$(printf '01DDDDDDDDDDDDDDDDDDDDDDDD:waiting_on\n01EEEEEEEEEEEEEEEEEEEEEEEE:state_waiting\n01FFFFFFFFFFFFFFFFFFFFFFFF:not_dispatchable\n01GGGGGGGGGGGGGGGGGGGGGGGG:size_requires_plan\n01HHHHHHHHHHHHHHHHHHHHHHHH:pinned_to_other_seat')" 'parity: the sweep names every excluded ticket and its condition'
+for pair in \
+  '01DDDDDDDDDDDDDDDDDDDDDDDD waiting_on' \
+  '01EEEEEEEEEEEEEEEEEEEEEEEE state_waiting' \
+  '01FFFFFFFFFFFFFFFFFFFFFFFF not_dispatchable' \
+  '01GGGGGGGGGGGGGGGGGGGGGGGG size_requires_plan' \
+  '01HHHHHHHHHHHHHHHHHHHHHHHH pinned_to_other_seat'; do
+  set -- $pair
+  assert_contains "$out" "skip task=$1 reason=$2" "parity: the round names $1 as $2"
+done
+# The three startable tickets are the SAME three on both sides.
+assert_contains "$out" 'task=01AAAAAAAAAAAAAAAAAAAAAAAA' 'parity: the plain open ticket is startable on the round side'
+assert_contains "$out" 'task=01BBBBBBBBBBBBBBBBBBBBBBBB' 'parity: the requeued (queued) ticket is startable on the round side'
+assert_contains "$out" 'task=01CCCCCCCCCCCCCCCCCCCCCCCC' 'parity: the emptied-wait ticket is startable on the round side'
+
+# ---- negative control 1: the round's pre-fix filter shape (open-only + String()-wait) ------------------------
+# Restore the retired shape in a copy of the round: only `open` is pickable and the wait test is
+# the retired String() one. On this snapshot B (queued) drops out and C (emptied wait {}) is
+# misread as waiting, so the round counts 1 while the sweep counts 3 — the parity assertion goes
+# red. The mutant must still produce a row. (Both sed commands apply to the target-round filter
+# ONLY; the classic path's copy carries different indentation and is left alone — this test runs
+# the --target round.)
+sed_mutant "$REFILL" "$MUT_ROUND" 's|if (state === "waiting") {|if (state === "open" \|\| state === "queued") { process.stderr.write(`refill: skip task=${id} reason=state_not_pickable\\n`); continue; }|'
+sed_mutate "$MUT_ROUND" 's|^      if (state !== "open" \&\& state !== "queued") {|      if (state !== "open") {|'
+sed_mutate "$MUT_ROUND" 's|^      if (state !== "queued" \&\& hasWait(r.waiting_on)) {|      if (r.waiting_on !== null \&\& r.waiting_on !== undefined \&\& String(r.waiting_on).trim() !== "") {|'
+mut_row_out="$(round_out "$MUT_ROUND")"
+[ -n "$mut_row_out" ] || fail 'parity-NC1: the broken mutant produced no output (a broken mutant must never masquerade as green)'
+mut_round_eligible="$(printf '%s\n' "$mut_row_out" | grep -m1 -o 'eligible=[0-9]*' | cut -d= -f2)"
+if [ "$mut_round_eligible" = "$sweep_startable" ]; then
+  fail 'parity-NC1: RED — the open-only/String()-wait mutant still matches the sweep count (the filter is not load-bearing)'
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
+rm -f "$MUT_ROUND"
+# ---- negative control 2: the sweep's pre-fix shape (no pick skips: size_requires_plan / self_opened_recent) ----
+# Strip the pick-skip call from a copy of the sweep: G (size L) counts startable again (4) while
+# the round still excludes it (3) — the parity assertion goes red. The mutant must still produce a row.
+sed_mutant "$SWEEP" "$MUT_SWEEP" 's|const pickSkip = refillPickSkip(r, refillSeat, selfOpenedSkipMinutes);|const pickSkip = null;|'
+mut_sweep_row="$(sweep_row "$MUT_SWEEP")"
+[ -n "$mut_sweep_row" ] || fail 'parity-NC2: the broken mutant produced no row (a broken mutant must never masquerade as green)'
+mut_sweep_startable="$(field_of "$mut_sweep_row" startable)"
+if [ "$mut_sweep_startable" = "$round_eligible" ]; then
+  fail 'parity-NC2: RED — the no-pick-skips mutant still matches the round count (the pick skips are not load-bearing)'
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
+rm -f "$MUT_SWEEP"
+
+finalize_test

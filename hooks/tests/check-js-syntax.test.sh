@@ -186,6 +186,12 @@ printf "'use strict';\nmodule.exports = { ok: 1 };\n" > "$SCRATCH/null-pkg/valid
 node --check "$SCRATCH/null-pkg/valid.js" >/dev/null 2>&1; NODE_RC=$?
 OUT=$(run_scratch 2>&1); RC=$?
 assert_exit_code "$RC" "$NODE_RC" "package.json null matches node --check exit code"
+if [ "$NODE_RC" = "0" ]; then
+  assert_contains "$OUT" "parse cleanly" "package.json null reports a clean parse"
+else
+  assert_contains "$OUT" "null-pkg/valid.js" "package.json null failure names the file"
+fi
+assert_not_contains "$OUT" "TypeError" "package.json null does not surface a TypeError"
 ( cd "$SCRATCH" && git rm -q --cached -r null-pkg && rm -rf null-pkg ) >/dev/null 2>&1
 
 # ─────────────────────────────────────────────────────────────────────────────

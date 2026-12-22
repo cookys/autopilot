@@ -10,7 +10,7 @@ HOMEDIR="/ho""me"
 PERSONAL="$HOMEDIR/someone/proj"
 TMPCL="/tmp/claude-""1000/x"
 HOSTA="test""word"
-MAIL="who@""sample.test"
+MAIL="who@""sample.com"
 IP="10.2.""3.4"
 SK="sk-""$(printf 'A%.0s' $(seq 1 24))"
 export GIT_AUTHOR_NAME=sc GIT_AUTHOR_EMAIL=sc@example.com GIT_COMMITTER_NAME=sc GIT_COMMITTER_EMAIL=sc@example.com

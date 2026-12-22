@@ -10,13 +10,13 @@ OTHERU="zq""other"
 PERSONAL="$H/$REALU/proj"
 OTHERP="$H/$OTHERU/proj"
 FLAT="-ho""me-$REALU-proj"
-MAIL="who@""zqcorp.test"
-OTHERMAIL="who@""other.test"
+MAIL="who@""zqcorp.com"
+OTHERMAIL="who@""other.com"
 export GIT_AUTHOR_NAME=sc GIT_AUTHOR_EMAIL=sc@example.com GIT_COMMITTER_NAME=sc GIT_COMMITTER_EMAIL=sc@example.com
 
 printf '{"strong":["testhost-a"],"contextual":[]}\n' > "$TEST_TMP/hosts.json"
 export AUTOPILOT_LEAK_GUARD_HOSTS="$TEST_TMP/hosts.json"
-printf '{"home_users":["%s"],"emails":[],"email_domains":["zqcorp.test"]}\n' "$REALU" > "$TEST_TMP/ids.json"
+printf '{"home_users":["%s"],"emails":[],"email_domains":["zqcorp.com"]}\n' "$REALU" > "$TEST_TMP/ids.json"
 
 R="$TEST_TMP/repo"
 git init -q "$R"

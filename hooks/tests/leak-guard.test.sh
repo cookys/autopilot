@@ -149,7 +149,7 @@ chk 0 "usr local path" "/usr/local/$HOSTA/lib"
 chk 0 "bare ordinary word" "the $HOSTA toolkit is great"
 
 # ── NC5: new categories — email, composite host, flattened home, runtime ids (each red, with a green twin) ──
-MAIL="user@""example.invalid"
+MAIL="user@""example.testing"
 printf 'contact %s\n' "$MAIL" > "$R/src/m.txt"; git -C "$R" add -A
 OUT="$(guard)"; assert_eq "$?" "1" "NC5a: a personal e-mail address is red"
 assert_contains "$OUT" "[email]" "NC5a: names email"
@@ -157,7 +157,21 @@ reset_stage
 for ok in "noreply@anthr""opic.com" "bob@example.com" "bob@example.org" "bob@example.net"; do
   chk 0 "allowed e-mail $ok" "mail $ok"
 done
-chk 1 "other noreply is not allowed" "mail noreply@""example.invalid"
+chk 1 "other noreply is not allowed" "mail noreply@""example.testing"
+OK_INVALID="bob@""example.invalid"
+OK_SUB_INVALID="bob@""sub.example.invalid"
+OK_TEST="bob@""example.test"
+OK_SUB_TEST="bob@""sub.example.test"
+OK_UPPER="bob@""EXAMPLE.TEST"
+BAD_COM_INVALID="bob@""invalid.example.com"
+BAD_COM_TEST="bob@""example.test.com"
+BAD_TESTING="bob@""example.testing"
+for ok in "$OK_INVALID" "$OK_SUB_INVALID" "$OK_TEST" "$OK_SUB_TEST" "$OK_UPPER"; do
+  chk 0 "reserved RFC 2606 domain $ok" "mail $ok"
+done
+chk 1 "invalid before .com still blocks" "mail $BAD_COM_INVALID"
+chk 1 "test before .com still blocks" "mail $BAD_COM_TEST"
+chk 1 "testing last label still blocks" "mail $BAD_TESTING"
 chk 1 "composite host token" "on cookys-testhost-a today"
 chk 1 "composite host token, any prefix" "on lab-testhost-b-box"
 chk 1 "flattened home dir" "dir -ho""me-alice-projects-x"

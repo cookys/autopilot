@@ -1635,3 +1635,54 @@ test('control host: courier from AUTOPILOT_PM_SEAT / config.json pm_seat / decis
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// Reverse verification for the pmAddress env narrowing (01MAFGY59A5PN4YHHWCEM4YNK7): onCtlHost hands pmAddress only
+// the env keys it actually reads (AUTOPILOT_PM_SEAT, AUTOPILOT_CONFIG_FILE, AUTOPILOT_PM_SEAT_CONFIG, HOME), never the
+// whole process.env. Each key must stay behaviorally required: with it set the control host is recognised, and with it
+// removed the answer flips, so a fix that omits a key pmAddress reads goes red here.
+test('pmAddress env narrowing: onCtlHost reads each of the four keys it is handed', () => {
+  const { onCtlHost } = require('./subagent-refill.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'refill-narrow-'));
+  const toml = path.join(root, 'decisions.toml');
+  const config = path.join(root, 'config.json');
+  const saved = {
+    AUTOPILOT_PM_SEAT_CONFIG: process.env.AUTOPILOT_PM_SEAT_CONFIG,
+    AUTOPILOT_CONFIG_FILE: process.env.AUTOPILOT_CONFIG_FILE,
+    AUTOPILOT_PM_SEAT: process.env.AUTOPILOT_PM_SEAT,
+    HOME: process.env.HOME,
+  };
+  try {
+    fs.writeFileSync(toml, 'decision_pm_seat = "ns/toml/pm--claude"\n');
+    fs.writeFileSync(config, JSON.stringify({ pm_seat: 'ns/config/pm--claude' }));
+    // AUTOPILOT_PM_SEAT_CONFIG: the decisions.toml path.
+    process.env.AUTOPILOT_PM_SEAT_CONFIG = toml;
+    delete process.env.AUTOPILOT_CONFIG_FILE;
+    delete process.env.AUTOPILOT_PM_SEAT;
+    assert.equal(onCtlHost('ns/toml/a--claude'), true, 'AUTOPILOT_PM_SEAT_CONFIG is read');
+    delete process.env.AUTOPILOT_PM_SEAT_CONFIG;
+    assert.equal(onCtlHost('ns/toml/a--claude'), false, 'dropping AUTOPILOT_PM_SEAT_CONFIG flips the answer');
+    // AUTOPILOT_CONFIG_FILE: the config.json path.
+    process.env.AUTOPILOT_CONFIG_FILE = config;
+    assert.equal(onCtlHost('ns/config/a--claude'), true, 'AUTOPILOT_CONFIG_FILE is read');
+    delete process.env.AUTOPILOT_CONFIG_FILE;
+    assert.equal(onCtlHost('ns/config/a--claude'), false, 'dropping AUTOPILOT_CONFIG_FILE flips the answer');
+    // AUTOPILOT_PM_SEAT: the env seat wins over any file.
+    process.env.AUTOPILOT_PM_SEAT = 'ns/env/pm--claude';
+    assert.equal(onCtlHost('ns/env/a--claude'), true, 'AUTOPILOT_PM_SEAT is read');
+    delete process.env.AUTOPILOT_PM_SEAT;
+    assert.equal(onCtlHost('ns/env/a--claude'), false, 'dropping AUTOPILOT_PM_SEAT flips the answer');
+    // HOME: the default config.json location under $HOME/.autopilot.
+    const home = path.join(root, 'home');
+    fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify({ pm_seat: 'ns/home/pm--claude' }));
+    process.env.HOME = home;
+    assert.equal(onCtlHost('ns/home/a--claude'), true, 'HOME is read');
+    process.env.HOME = path.join(root, 'nowhere');
+    assert.equal(onCtlHost('ns/home/a--claude'), false, 'dropping HOME flips the answer');
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -639,9 +639,11 @@ run_exam_proxy_death() { # <label> <branch> <script args...>
   # the file to release it. A release file outside the workdir is invisible
   # inside the sandbox and the engine would wait forever. Both waits are
   # capped: the engine exits 4 after 60s, the host fails after 30s.
-  local label="$1" branch="$2" marker err out i ready
+  local label="$1" branch="$2" marker err out i ready host_auth host_auth_q
   shift 2
   ready="exam-proxy-death-ready-$label"
+  host_auth="${EXAM_DEATH_TOKEN:-}"
+  host_auth_q="$(printf '%q' "$host_auth")"
   find "$WTPARENT" -maxdepth 3 -name "$ready" -delete 2>/dev/null || true
   cat > "$EXAM_DEATH_BIN/claude" <<EOS
 #!/usr/bin/env bash
@@ -654,6 +656,12 @@ while [ -e "$ready" ]; do
   _deadline=\$((_deadline + 1))
   if [ "\$_deadline" -gt 1200 ]; then exit 4; fi
 done
+_host_auth=$host_auth_q
+_sandbox_auth="\${ANTHROPIC_AUTH_TOKEN:-}"
+_auth_diff=1
+[ -n "\$_sandbox_auth" ] && [ "\$_sandbox_auth" != "\$_host_auth" ] || _auth_diff=0
+printf 'AUTH_DIFF_HOST=%s\n' "\$_auth_diff" > exam-proxy-death-auth.txt
+[ "\$_auth_diff" = 1 ] || exit 5
 echo edited > exam-proxy-death-answer.txt
 printf '%s' '{"result":"{\\"verdict\\":\\"pass\\"}","modelUsage":{"fake-model-exact":{"inputTokens":1,"outputTokens":1}}}'
 EOS
@@ -707,16 +715,24 @@ EOS
   wait "$dpid" 2>/dev/null || true
   RC=0
   OUT="$(cat "$out" 2>/dev/null || true)"
-  local res
-  res="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s.trim().split("\n").filter(Boolean).pop());process.stdout.write(JSON.stringify({status:o.status,commit:o.commit||null,error_category:o.error_category||null}))}catch(e){process.stdout.write("PARSE_FAIL")}})')"
+  local res death_wt
+  res="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s.trim().split("\n").filter(Boolean).pop());process.stdout.write(JSON.stringify({status:o.status,commit:o.commit||null,error_category:o.error_category||null,worktree:o.worktree||null}))}catch(e){process.stdout.write("PARSE_FAIL")}})')"
   assert_contains "$res" '"status":"engine_unavailable"' "$label: proxy death after commit is engine_unavailable"
   assert_contains "$res" '"error_category":"exam_sandbox_unavailable"' "$label: proxy death is exam_sandbox_unavailable"
   assert_not_contains "$res" '"commit":null' "$label: candidate had already submitted a commit"
+  death_wt="$(printf '%s\n' "$res" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})')"
+  if [ -n "$death_wt" ] && [ -f "$death_wt/exam-proxy-death-auth.txt" ]; then
+    assert_contains "$(cat "$death_wt/exam-proxy-death-auth.txt")" 'AUTH_DIFF_HOST=1' \
+      "$label: sandbox auth value differs from the host value handed to the dispatcher"
+  else
+    fail "$label: death auth report missing (res: $res)"
+  fi
   find "$WTPARENT" -maxdepth 3 -name "$ready" -delete 2>/dev/null || true
 }
 EXAM_DEATH_TOKEN="fake-exam-death-token-$$" EXAM_DEATH_MODEL=fake-model-exact \
   run_exam_proxy_death ccshim feat/exam-death-cc cc-shim
-EXAM_DEATH_MODEL=GLM-5.3-Flash EXAM_DEATH_GLM_URL="http://127.0.0.1:$HOST_PORT" \
+EXAM_DEATH_TOKEN="fake-local-host-token-$$" EXAM_DEATH_MODEL=GLM-5.3-Flash \
+  EXAM_DEATH_GLM_URL="http://127.0.0.1:$HOST_PORT" \
   run_exam_proxy_death local feat/exam-death-local local --endpoint glm_local
 # upstream is one-shot per test; restart it for the next suite section if needed
 kill "$UP_PID" 2>/dev/null || true

@@ -13994,21 +13994,22 @@ _runner_tree_live_pids() {
   return 2
 }
 
-# Block until pid dies or cap seconds elapse. Non-spinning wait: a coproc holds
-# an open, never-written fd so `read -t 1` blocks on it (timeout path only, no
-# new external command), and `kill -0` checks liveness between naps. This is the
-# fallback when no python3 pidfd wait is available: some hosts ship a uutils
-# `tail` whose pid-watching `-f /dev/null` form spins at ~1 CPU per process. Returns 0
-# when pid is gone, 1 when the cap is reached. The coproc writer is killed and
-# its fd closed on every exit path.
+# Block until pid dies or cap seconds elapse. Non-spinning wait: a read-write
+# anonymous pipe opened on an empty process substitution is a descriptor that
+# never carries data, so `read -t 1` blocks on it (timeout path only, no new
+# external command and no background process), and `kill -0` checks liveness
+# between naps. This is the fallback when no python3 pidfd wait is available:
+# some hosts ship a uutils `tail` whose pid-watching `-f /dev/null` form spins
+# at ~1 CPU per process. Returns 0 when pid is gone, 1 when the cap is reached,
+# and 1 when the descriptor cannot be opened. The descriptor is closed on
+# every exit path.
 _wait_pid_no_spin() {
-  local pid=$1 cap=$2 deadline
+  local pid=$1 cap=$2 deadline fd
   deadline=$((SECONDS+cap))
-  coproc _NSLEEP { sleep 86400; } || return 1
-  local fd=${_NSLEEP[0]} spid=$COPROC_PID
+  exec {fd}<> <(:) || return 1
   while :; do
-    kill -0 "$pid" 2>/dev/null || { exec {fd}<&-; kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; return 0; }
-    [ $((deadline - SECONDS)) -gt 0 ] || { exec {fd}<&-; kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; return 1; }
+    kill -0 "$pid" 2>/dev/null || { exec {fd}>&-; return 0; }
+    [ $((deadline - SECONDS)) -gt 0 ] || { exec {fd}>&-; return 1; }
     read -t 1 -u "$fd" _ || true
   done
 }

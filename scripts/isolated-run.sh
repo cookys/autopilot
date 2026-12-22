@@ -24,29 +24,47 @@
 #     worktree), compile caches (the `registry` and `git` subdirectories of
 #     $CARGO_HOME, $CARGO_TARGET_DIR, the npm cache directory), /dev, the
 #     private /tmp, and each --rw path. The workdir, caches and --rw mounts
-#     are writable binds; /dev is a dev-bind.
+#     are writable binds; /dev is a dev-bind. A workdir, git directory, or
+#     cache resolving to a home directory itself, an ancestor of one, the
+#     root, or a known login directory is refused with exit 2, before
+#     anything runs. Git object stores borrowed through
+#     objects/info/alternates in the common dir are bound read-only
+#     (recursively, up to five levels, deduplicated).
 #   - /tmp is private: a fresh directory is allocated under
 #     $AUTOPILOT_ISO_TMP_PARENT, else $TMPDIR, else the system temp dir, and
 #     bound over /tmp. It is removed on exit, and only that exact path.
 #     A $TMPDIR inside /tmp is recreated at the same path inside the private
 #     /tmp (the leading /tmp is stripped before joining), so $TMPDIR itself
 #     is never changed and is writable inside. A $TMPDIR outside /tmp gets
-#     a fresh empty directory mounted at the same path, value unchanged;
-#     the original directory stays hidden.
+#     a fresh empty directory mounted at the same path inside the namespace,
+#     covered before the workdir, git directories, caches, --ro and --rw
+#     are restored on top of it, so a workdir inside (or equal to) that
+#     TMPDIR stays writable; TMPDIR itself is never changed and the
+#     original directory stays hidden.
 #   - Home directories (both $HOME and the account-database home, even when
 #     they differ) start empty: an empty tmpfs is mounted over each, then
 #     only tool paths are bound back read-only (.local/bin, .local/lib,
-#     .local/share/uv, .nvm, .cargo/bin, .rustup, .bun, .npm-global, and
-#     .gitconfig — existing entries only). No login material, config
-#     directories, or $CARGO_HOME credentials files are ever bound back.
-#     A tool path that is a symlink to a target outside the home gets the
-#     real target bound back read-only too. --ro adds more read-only paths.
-#     --ro/--rw naming a home directory itself, one of its ancestors, or a
-#     path containing a known login directory is refused with exit 2.
+#     .local/opt, .local/share/uv, .nvm, .cargo/bin, .rustup, .bun,
+#     .npm-global, and .gitconfig — existing entries only), plus the
+#     directory of any PATH-resolved node, npm, npx, git, cargo, or
+#     python3 whose real location lies under a home (never a login
+#     directory). No login material, config directories, or $CARGO_HOME
+#     credentials files are ever bound back. A tool path that is a symlink
+#     to a target outside the home gets the real target bound back
+#     read-only too. --ro adds more read-only paths.
+#     --ro refuses only a home directory itself, one of its ancestors, the
+#     root, or a known login directory; other existing paths under a home
+#     may be bound read-only. --rw keeps refusing paths under a home unless
+#     they lie inside the workdir. "Login directory" means the first path
+#     component under a home (the .claude/worktrees exception is only a
+#     first-level .claude, and .claude is itself a login name, so any
+#     path whose first component under a home is a login name is refused).
 #   - --hide-root <path> (repeatable; AUTOPILOT_ISO_HIDE_ROOTS, colon-
 #     separated, also applies) mounts an empty tmpfs over each such root
 #     first, then re-exposes the workdir, its git directories, caches, and
 #     --ro/--rw paths under them. Cover first, restore second.
+#   - The initial directory inside is the current directory when it lies
+#     under the workdir, else the workdir itself.
 #   - Network is shared, including LAN access.
 #   - /run/user is an empty tmpfs; DBUS_SESSION_BUS_ADDRESS, TMUX and
 #     TMUX_PANE are unset. Every other environment variable passes through.
@@ -125,6 +143,7 @@ _iso_under() {
 }
 
 # --- Workdir: --workdir, else git work tree root, else current directory -----
+_iso_workdir_pwd="$(pwd -P 2>/dev/null || pwd)"
 if [ -n "$_iso_workdir" ]; then
   case "$_iso_workdir" in
     /*) ;;
@@ -139,27 +158,10 @@ else
   _iso_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   if [ -n "$_iso_top" ]; then
     _iso_workdir="$(_iso_realpath "$_iso_top" 2>/dev/null || true)"
-    [ -n "$_iso_workdir" ] || _iso_workdir="$PWD"
+    [ -n "$_iso_workdir" ] || _iso_workdir="$_iso_workdir_pwd"
   else
-    _iso_workdir="$PWD"
+    _iso_workdir="$_iso_workdir_pwd"
   fi
-fi
-
-# --- Git metadata directories (resolved to real paths) -----------------------
-# The git dir of the workdir and the shared common dir, so `git commit`
-# writes to the right place in both a normal repo and a linked worktree.
-_iso_git_dirs=()
-if git -C "$_iso_workdir" rev-parse --git-dir >/dev/null 2>&1; then
-  for _iso_kind in --git-dir --git-common-dir; do
-    _iso_g="$(git -C "$_iso_workdir" rev-parse "$_iso_kind" 2>/dev/null || true)"
-    case "$_iso_g" in /*) ;; *) _iso_g="$_iso_workdir/$_iso_g" ;; esac
-    _iso_gr="$(_iso_realpath "$_iso_g" 2>/dev/null || true)"
-    if [ -n "$_iso_gr" ] && [ -d "$_iso_gr" ]; then
-      _iso_dup=0
-      for _iso_have in "${_iso_git_dirs[@]}"; do [ "$_iso_have" = "$_iso_gr" ] && _iso_dup=1; done
-      [ "$_iso_dup" -eq 0 ] && _iso_git_dirs+=("$_iso_gr")
-    fi
-  done
 fi
 
 # --- Home directories: $HOME and the account-database home -------------------
@@ -176,54 +178,138 @@ if command -v getent >/dev/null 2>&1; then
   _iso_db_home="$(getent passwd "$(id -un 2>/dev/null)" 2>/dev/null | cut -d: -f6 || true)"
   _iso_add_home "$_iso_db_home"
 fi
-[ "${#_iso_homes[@]}" -gt 0 ] || _iso_homes=("${HOME:-$PWD}")
+[ "${#_iso_homes[@]}" -gt 0 ] || _iso_homes=("${HOME:-$_iso_workdir_pwd}")
 
 # --- Known login material: never exposed, even via --ro/--rw -----------------
-# (Pathnames only — checked host-side; contents are never read.)
+# (Pathnames only — checked host-side; contents are never read.) A path is
+# login-adjacent when the first component under some home directory is a
+# login name — the .claude/worktrees exception is only a first-level
+# .claude, and .claude is itself a login name, so a path inside a home
+# whose first component is a login name is refused; deeper components
+# (e.g. a project directory named .ssh inside a workdir) do not count.
 _iso_login_names=(
   .claude .codex .config .ssh .aws .gnupg .kube .docker .netrc
   .npmrc .pypirc .git-credentials .terraform.d .mozilla .thunderbird
 )
-_iso_is_login_path() {
-  # $1: real path. True when it is, or contains, a known login directory.
-  local _p="$1" _rest _base
-  while [ -n "$_p" ]; do
-    _base="${_p##*/}"
-    for _n in "${_iso_login_names[@]}"; do
-      [ "$_base" = "$_n" ] && return 0
-    done
+_iso_is_login_first() {
+  # $1: real path. True when, relative to some home, its first component
+  # is a known login name.
+  local _p="$1" _h _rel _first _n
+  [ -n "$_p" ] || return 1
+  for _h in "${_iso_homes[@]}"; do
     case "$_p" in
-      */*) _p="${_p%/*}" ;;
-      *) break ;;
+      "$_h"/*) _rel="${_p#"$_h"/}" ;;
+      *) continue ;;
     esac
+    _first="${_rel%%/*}"
+    for _n in "${_iso_login_names[@]}"; do
+      [ "$_first" = "$_n" ] && return 0
+    done
   done
   return 1
+}
+# 0 when $1 (a real path) is the root, or a home itself, an ancestor of a
+# home, or login-adjacent by the first-component rule.
+_iso_is_homeish() {
+  [ -n "${1:-}" ] || return 1
+  [ "$1" = "/" ] && return 0
+  local _h
+  for _h in "${_iso_homes[@]}"; do
+    if [ "$1" = "$_h" ] || _iso_under "$_h" "$1"; then return 0; fi
+  done
+  _iso_is_login_first "$1"
 }
 _iso_refuse_homeish() {
   # $1: original user-supplied path, $2: real path (may be empty).
   local _orig="$1" _real="${2:-}"
   [ -n "$_real" ] || return 1
-  for _h in "${_iso_homes[@]}"; do
-    if _iso_under "$_real" "$_h" || _iso_under "$_h" "$_real"; then
-      printf '%s: refusing %s: %s is the home directory, an ancestor of it, or inside it\n' \
-        "$_iso_prog" "$_orig" "$_orig" >&2
-      return 0
-    fi
-  done
-  if _iso_is_login_path "$_real"; then
-    printf '%s: refusing %s: %s contains or is a known login directory\n' \
+  if _iso_is_homeish "$_real"; then
+    printf '%s: refusing %s: %s is the root, the home directory, an ancestor of it, or a known login directory\n' \
       "$_iso_prog" "$_orig" "$_orig" >&2
     return 0
   fi
   return 1
 }
-# Validate --ro/--rw: absolute, existing, and not home/login-adjacent.
+# Workdir: a home itself, an ancestor of one, the root, or login-adjacent
+# would re-expose the whole home writable — refuse before anything runs.
+if _iso_refuse_homeish "$_iso_workdir" "$_iso_workdir"; then exit 2; fi
+
+# --- Git metadata directories (resolved to real paths) -----------------------
+# The git dir of the workdir and the shared common dir, so `git commit`
+# writes to the right place in both a normal repo and a linked worktree.
+_iso_git_dirs=()
+if git -C "$_iso_workdir" rev-parse --git-dir >/dev/null 2>&1; then
+  for _iso_kind in --git-dir --git-common-dir; do
+    _iso_g="$(git -C "$_iso_workdir" rev-parse "$_iso_kind" 2>/dev/null || true)"
+    case "$_iso_g" in /*) ;; *) _iso_g="$_iso_workdir/$_iso_g" ;; esac
+    _iso_gr="$(_iso_realpath "$_iso_g" 2>/dev/null || true)"
+    if [ -n "$_iso_gr" ] && [ -d "$_iso_gr" ]; then
+      if _iso_refuse_homeish "$_iso_g" "$_iso_gr"; then exit 2; fi
+      _iso_dup=0
+      for _iso_have in "${_iso_git_dirs[@]}"; do [ "$_iso_have" = "$_iso_gr" ] && _iso_dup=1; done
+      [ "$_iso_dup" -eq 0 ] && _iso_git_dirs+=("$_iso_gr")
+    fi
+  done
+fi
+
+# --- Alternates: object stores borrowed through objects/info/alternates -----
+# Each existing object directory listed in the common dir's alternates file
+# is bound read-only, recursively (an alternate may itself borrow from
+# another), up to five levels deep, deduplicated.
+_iso_alternates=() _iso_alt_expanded=()
+_iso_add_alternate() {
+  # $1: candidate object directory (absolute or relative to $2), $2: base dir
+  # for relative entries, $3: recursion depth.
+  local _cand="$1" _base="$2" _depth="$3" _r _entry _seen
+  case "$_cand" in /*) ;; *) _cand="$_base/$_cand" ;; esac
+  _r="$(_iso_realpath "$_cand" 2>/dev/null || true)"
+  [ -n "$_r" ] && [ -d "$_r" ] || return 0
+  _seen=0
+  for _iso_have in "${_iso_alternates[@]}"; do [ "$_iso_have" = "$_r" ] && _seen=1; done
+  [ "$_seen" -eq 0 ] && _iso_alternates+=("$_r")
+  for _iso_have in "${_iso_alt_expanded[@]}"; do [ "$_iso_have" = "$_r" ] && return 0; done
+  [ "$_depth" -lt 5 ] || return 0
+  _iso_alt_expanded+=("$_r")
+  [ -f "$_r/info/alternates" ] || return 0
+  while IFS= read -r _entry || [ -n "$_entry" ]; do
+    case "$_entry" in ''|'#'*) continue ;; esac
+    _iso_add_alternate "$_entry" "$_r" "$((_depth + 1))"
+  done < "$_r/info/alternates"
+}
+if [ -n "${_iso_git_dirs[*]:-}" ]; then
+  _iso_common="${_iso_git_dirs[0]}"
+  for _iso_gd in "${_iso_git_dirs[@]}"; do
+    [ -f "$_iso_gd/commondir" ] && continue
+    _iso_common="$_iso_gd"; break
+  done
+  if [ -f "$_iso_common/objects/info/alternates" ]; then
+    while IFS= read -r _iso_alt || [ -n "$_iso_alt" ]; do
+      case "$_iso_alt" in ''|'#'*) continue ;; esac
+      _iso_add_alternate "$_iso_alt" "$_iso_common/objects" 1
+    done < "$_iso_common/objects/info/alternates"
+  fi
+fi
+
+# --- Validate --ro/--rw: absolute, existing, and not home/login-adjacent. ---
+# --ro refuses only the home itself, its ancestors, the root, or a
+# first-component login directory; other existing paths under a home may
+# be bound read-only. --rw still refuses any path under a home unless it
+# lies inside the workdir (the workdir itself is already checked above).
 _iso_rw_real=() _iso_ro_real=()
 for _p in "${_iso_rw[@]}"; do
   case "$_p" in /*) ;; *) printf '%s: --rw must be an absolute path: %s\n' "$_iso_prog" "$_p" >&2; exit 2 ;; esac
   _r="$(_iso_realpath "$_p" 2>/dev/null || true)"
   [ -n "$_r" ] && [ -e "$_r" ] || { printf '%s: --rw path does not exist: %s\n' "$_iso_prog" "$_p" >&2; exit 2; }
   if _iso_refuse_homeish "$_p" "$_r"; then exit 2; fi
+  if ! _iso_under "$_r" "$_iso_workdir"; then
+    for _h in "${_iso_homes[@]}"; do
+      if _iso_under "$_r" "$_h"; then
+        printf '%s: refusing --rw: %s is inside the home directory and outside the workdir\n' \
+          "$_iso_prog" "$_p" >&2
+        exit 2
+      fi
+    done
+  fi
   _iso_rw_real+=("$_r")
 done
 for _p in "${_iso_ro[@]}"; do
@@ -258,6 +344,7 @@ _iso_add_cache() {
   _iso_cr="$(_iso_realpath "$1" 2>/dev/null || true)"
   [ -n "$_iso_cr" ] && [ -d "$_iso_cr" ] || return 0
   for _iso_have in "${_iso_caches[@]}"; do [ "$_iso_have" = "$_iso_cr" ] && return 0; done
+  if _iso_refuse_homeish "$1" "$_iso_cr"; then exit 2; fi
   _iso_caches+=("$_iso_cr")
 }
 if [ -n "${CARGO_HOME:-}" ]; then
@@ -273,7 +360,7 @@ fi
 
 # --- Tool paths to bind back read-only under each empty home ------------------
 _iso_tool_rel=(
-  .local/bin .local/lib .local/share/uv .nvm .cargo/bin .rustup .bun
+  .local/bin .local/lib .local/opt .local/share/uv .nvm .cargo/bin .rustup .bun
   .npm-global .gitconfig
 )
 # Resolves a home-relative tool entry (a real path, or the real target of a
@@ -297,6 +384,30 @@ for _h in "${_iso_homes[@]}"; do
   done
 done
 
+# PATH-resolved tools whose real location is under a home: bind the
+# directory containing the tool read-only at its real path (never a login
+# directory, and never the home itself or a home ancestor). This covers
+# runtimes installed outside the fixed tool list, e.g. ~/.local/opt.
+_iso_path_tools=(node npm npx git cargo python3)
+for _tool in "${_iso_path_tools[@]}"; do
+  _tool_path="$(command -v "$_tool" 2>/dev/null || true)"
+  [ -n "$_tool_path" ] || continue
+  _tool_real="$(_iso_realpath "$_tool_path" 2>/dev/null || true)"
+  [ -n "$_tool_real" ] || continue
+  for _h in "${_iso_homes[@]}"; do
+    if _iso_under "$_tool_real" "$_h"; then
+      _tool_dir="${_tool_real%/*}"
+      [ -n "$_tool_dir" ] && [ "$_tool_dir" != "$_h" ] || continue
+      _iso_is_login_first "$_tool_dir" && continue
+      _dup=0
+      for (( _i = 0; _i < ${#_iso_home_bind_pairs[@]}; _i += 2 )); do
+        [ "${_iso_home_bind_pairs[_i]}" = "$_tool_dir" ] && _dup=1
+      done
+      [ "$_dup" -eq 0 ] && _iso_home_bind_pairs+=("$_tool_dir" "$_tool_dir")
+      break
+    fi
+  done
+done
 # --- Already isolated? Verify the outer marker file (in the private /tmp) and
 # that we are in a different PID namespace from the one recorded at outer
 # start. A hand-set AUTOPILOT_ISOLATED=1 alone does not satisfy either check.
@@ -407,22 +518,28 @@ _iso_args=(
   --bind "$_iso_tmp" /tmp
 )
 
-# 1. Hide roots first (empty tmpfs over each).
+# 1. Cover first: hide roots, the empty homes, and — before anything is
+# restored — a TMPDIR outside /tmp, so a workdir, git directory, cache,
+# --ro or --rw under it is put back on top of the empty directory.
 for _h in "${_iso_hide_real[@]}"; do
   _iso_args+=(--tmpfs "$_h")
 done
-
-# 2. Homes start empty: an empty tmpfs over each home directory.
 for _h in "${_iso_homes[@]}"; do
   _iso_args+=(--tmpfs "$_h")
 done
+if [ -n "${_iso_outside_tmpdir:-}" ]; then
+  case "$_iso_outside_tmpdir" in
+    /tmp|/tmp/*) ;;
+    *) _iso_args+=(--tmpfs "$_iso_outside_tmpdir") ;;
+  esac
+fi
 
-# 3. Tool paths bound back read-only under the empty homes.
+# 2. Tool paths bound back read-only under the empty homes.
 for (( _i = 0; _i < ${#_iso_home_bind_pairs[@]}; _i += 2 )); do
   _iso_args+=(--ro-bind "${_iso_home_bind_pairs[_i]}" "${_iso_home_bind_pairs[_i+1]}")
 done
 
-# 4. Writable: workdir, its git directories, compile caches, --rw.
+# 3. Writable: workdir, its git directories, compile caches, --rw.
 _iso_args+=(--bind "$_iso_workdir" "$_iso_workdir")
 for _g in "${_iso_git_dirs[@]}"; do
   _iso_args+=(--bind "$_g" "$_g")
@@ -434,18 +551,13 @@ for _r in "${_iso_rw_real[@]}"; do
   _iso_args+=(--bind "$_r" "$_r")
 done
 
-# 5. Read-only extras.
+# 4. Read-only extras: --ro paths and borrowed alternates object stores.
 for _r in "${_iso_ro_real[@]}"; do
   _iso_args+=(--ro-bind "$_r" "$_r")
 done
-
-# 6. TMPDIR outside /tmp: fresh empty directory at the same path.
-if [ -n "${_iso_outside_tmpdir:-}" ]; then
-  case "$_iso_outside_tmpdir" in
-    /tmp|/tmp/*) ;;
-    *) _iso_args+=(--tmpfs "$_iso_outside_tmpdir") ;;
-  esac
-fi
+for _a in "${_iso_alternates[@]}"; do
+  _iso_args+=(--ro-bind "$_a" "$_a")
+done
 
 if [ -d /run/user ]; then
   _iso_args+=(--tmpfs /run/user)
@@ -462,7 +574,11 @@ _iso_args+=(
 if [ -n "${TMPDIR:-}" ]; then
   _iso_args+=(--setenv TMPDIR "$TMPDIR")
 fi
-_iso_args+=(--chdir "$_iso_workdir")
+if _iso_under "$_iso_workdir_pwd" "$_iso_workdir"; then
+  _iso_args+=(--chdir "$_iso_workdir_pwd")
+else
+  _iso_args+=(--chdir "$_iso_workdir")
+fi
 _iso_args+=(--)
 
 # --die-with-parent makes bwrap kill the command when this script dies, so

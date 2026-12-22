@@ -27,23 +27,81 @@ unset AUTOPILOT_ISO_TMP_PARENT AUTOPILOT_ISOLATED AUTOPILOT_ISO_MARKER \
 if [ ! -x "$ISO" ]; then fail "isolated-run.sh missing or not executable: $ISO"; finalize_test; fi
 
 # --- Usage: no command -> exit 2 + usage line -------------------------------
-OUT="$(bash "$ISO" 2>&1)"; RC=$?
+OUT="$(timeout 30 bash "$ISO" 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "no command exits 2"
 assert_contains "$OUT" "Usage" "no command prints usage"
-OUT="$(bash "$ISO" -- 2>&1)"; RC=$?
+OUT="$(timeout 30 bash "$ISO" -- 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "'--' alone exits 2"
 
 # --- Fail-closed: no bwrap on PATH -> 97, command never runs ----------------
 FAKE_BIN="$TEST_TMP/no-bwrap-bin"
 mkdir -p "$FAKE_BIN"
-for _u in bash sh mktemp mkdir rm cat readlink printf; do
+for _u in bash sh mktemp mkdir rm cat readlink printf timeout; do
   _p="$(command -v "$_u" 2>/dev/null || true)"
   [ -n "$_p" ] && ln -sf "$_p" "$FAKE_BIN/$_u"
 done
 MARKER_OUT="$TEST_TMP/bwrap-absent-marker"
-OUT="$(PATH="$FAKE_BIN" bash "$ISO" touch "$MARKER_OUT" 2>&1)"; RC=$?
+OUT="$(PATH="$FAKE_BIN" timeout 30 bash "$ISO" touch "$MARKER_OUT" 2>&1)"; RC=$?
 assert_exit_code "$RC" 97 "bwrap absent exits 97"
 assert_file_absent "$MARKER_OUT" "bwrap absent: command is not executed"
+
+# --- Round 3: workdir/home refusal (no namespace needed: exits before bwrap) --
+# Fake home whose account-database home is also faked: a stub getent answers
+# only the passwd lookup, so neither the real home nor the real account home
+# is ever used. The stub is first on PATH for these cases only.
+R3_HOME="$TEST_TMP/r3-home"
+R3_WORK="$TEST_TMP/r3-work"
+R3_FAKE_BIN="$TEST_TMP/r3-bin"
+mkdir -p "$R3_HOME" "$R3_WORK" "$R3_FAKE_BIN"
+cat > "$R3_FAKE_BIN/getent" <<EOF
+#!/bin/sh
+# Fake account database: the only user resolves to the fake home.
+if [ "\$1" = "passwd" ]; then
+  printf 'testuser:x:1000:1000:Test User::%s:/bin/sh\n' "$R3_HOME"
+  exit 0
+fi
+exec /usr/bin/getent "\$@"
+EOF
+chmod +x "$R3_FAKE_BIN/getent"
+R3_PATH="$R3_FAKE_BIN:$PATH"
+
+# Running from inside the fake home (not a git repo) must refuse with exit 2
+# and the command must never run.
+R3_MARKER="$TEST_TMP/r3-home-marker"
+(cd "$R3_HOME" && timeout 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+  timeout 30 bash "$ISO" -- touch "$R3_MARKER" 2>/dev/null); RC=$?
+assert_exit_code "$RC" 2 "running from the fake home exits 2"
+assert_file_absent "$R3_MARKER" "home workdir refusal: command never ran"
+
+# --workdir pointing at the fake home is refused, too.
+OUT="$(timeout 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+  timeout 30 bash "$ISO" --workdir "$R3_HOME" -- true 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "--workdir at the home exits 2"
+assert_contains "$OUT" "refus" "--workdir at the home prints a refusal reason"
+
+# --workdir at the root is refused, and --rw at the home is refused.
+OUT="$(timeout 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+  timeout 30 bash "$ISO" --workdir / -- true 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "--workdir at the root exits 2"
+OUT="$(timeout 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+  timeout 30 bash "$ISO" --workdir "$R3_WORK" --rw "$R3_HOME" -- true 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "--rw at the home exits 2"
+
+# A workdir under the home whose first component is not a login name is not
+# refused for the homeish reason (on a host without namespaces it exits 97
+# instead; either way it must not print the home refusal). A first-level
+# login directory under the home is refused.
+mkdir -p "$R3_HOME/proj/sub"
+OUT="$(timeout 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+  timeout 30 bash "$ISO" --workdir "$R3_HOME/proj" -- true 2>&1)"; RC=$?
+case "$OUT" in
+  *refus*home*) fail "workdir under home (non-login first component) refused as homeish" ;;
+  *) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+esac
+mkdir -p "$R3_HOME/.config/app"
+OUT="$(timeout 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+  timeout 30 bash "$ISO" --workdir "$R3_HOME/.config/app" -- true 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "--workdir under a first-level login directory exits 2"
 
 # --- Host namespace probe ----------------------------------------------------
 if ! command -v bwrap >/dev/null 2>&1 \
@@ -58,19 +116,19 @@ mkdir -p "$ISO_PARENT"
 export AUTOPILOT_ISO_TMP_PARENT="$ISO_PARENT"
 
 # --- Exit codes pass through -------------------------------------------------
-bash "$ISO" true >/dev/null 2>&1; RC=$?
+timeout 30 bash "$ISO" true >/dev/null 2>&1; RC=$?
 assert_exit_code "$RC" 0 "true exits 0"
-bash "$ISO" -- sh -c 'exit 7' >/dev/null 2>&1; RC=$?
+timeout 30 bash "$ISO" -- sh -c 'exit 7' >/dev/null 2>&1; RC=$?
 assert_exit_code "$RC" 7 "exit 7 passes through"
 
 # Signal death -> 128 + signal number (bash convention).
-bash "$ISO" -- sh -c 'kill -TERM $$' >/dev/null 2>&1; RC=$?
+timeout 30 bash "$ISO" -- sh -c 'kill -TERM $$' >/dev/null 2>&1; RC=$?
 assert_exit_code "$RC" 143 "SIGTERM death maps to 143"
-bash "$ISO" -- sh -c 'kill -INT $$' >/dev/null 2>&1; RC=$?
+timeout 30 bash "$ISO" -- sh -c 'kill -INT $$' >/dev/null 2>&1; RC=$?
 assert_exit_code "$RC" 130 "SIGINT death maps to 130"
 
 # stdin / stdout / stderr pass through.
-OUT="$(printf 'hello-in\n' | bash "$ISO" -- sh -c 'cat; echo out-line; echo err-line >&2' 2>"$TEST_TMP/iso-err")"; RC=$?
+OUT="$(printf 'hello-in\n' | timeout 30 bash "$ISO" -- sh -c 'cat; echo out-line; echo err-line >&2' 2>"$TEST_TMP/iso-err")"; RC=$?
 assert_exit_code "$RC" 0 "stdio passthrough rc"
 assert_contains "$OUT" "hello-in" "stdin reaches the command"
 assert_contains "$OUT" "out-line" "stdout passes through"
@@ -78,7 +136,7 @@ assert_contains "$(cat "$TEST_TMP/iso-err")" "err-line" "stderr passes through"
 
 # --- PID namespace: outer sleep invisible; inner signal cannot reach it -----
 sleep 30 & OUTER_SLEEP=$!
-OUT="$(bash "$ISO" -- sh -c 'ps -eo pid,comm 2>/dev/null || ls /proc' 2>/dev/null || true)"
+OUT="$(timeout 30 bash "$ISO" -- sh -c 'ps -eo pid,comm 2>/dev/null || ls /proc' 2>/dev/null || true)"
 # The outer sleep PID must not appear in the inner process listing.
 case " $OUT " in
   *" $OUTER_SLEEP "*) fail "inner process list exposes the outer sleep pid $OUTER_SLEEP" ;;
@@ -86,7 +144,7 @@ case " $OUT " in
 esac
 # From inside, signal the outer sleep PID number: the namespace makes it a
 # no-op (no such process inside), and the outer sleep must still be alive.
-bash "$ISO" -- sh -c 'kill -TERM "$1" 2>/dev/null || true' _ "$OUTER_SLEEP" >/dev/null 2>&1
+timeout 30 bash "$ISO" -- sh -c 'kill -TERM "$1" 2>/dev/null || true' _ "$OUTER_SLEEP" >/dev/null 2>&1
 if kill -0 "$OUTER_SLEEP" 2>/dev/null; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
@@ -97,7 +155,7 @@ kill -TERM "$OUTER_SLEEP" 2>/dev/null; wait "$OUTER_SLEEP" 2>/dev/null || true
 # --- die-with-parent: killing the outer script kills inner children ---------
 ISO_PID_FILE="$TEST_TMP/iso-child-pid"
 OUTER_LOG="$TEST_TMP/iso-outer.log"
-bash "$ISO" -- sh -c 'sleep 60 & echo $! > "$1"; wait' _ "$ISO_PID_FILE" >"$OUTER_LOG" 2>&1 &
+timeout 30 bash "$ISO" -- sh -c 'sleep 60 & echo $! > "$1"; wait' _ "$ISO_PID_FILE" >"$OUTER_LOG" 2>&1 &
 WRAPPER_PID=$!
 for _i in 1 2 3 4 5 6 7 8 9 10; do
   [ -s "$ISO_PID_FILE" ] && break
@@ -119,7 +177,7 @@ fi
 # --- Private /tmp -------------------------------------------------------------
 SIBLING="$ISO_PARENT/sibling-keep"
 mkdir -p "$SIBLING"; printf 'keep\n' > "$SIBLING/keep.txt"
-OUT="$(bash "$ISO" -- sh -c 'printf x > /tmp/iso-private-probe.txt; echo "tmp_is_private=$(test -f /tmp/iso-private-probe.txt && echo yes)"' 2>&1)"; RC=$?
+OUT="$(timeout 30 bash "$ISO" -- sh -c 'printf x > /tmp/iso-private-probe.txt; echo "tmp_is_private=$(test -f /tmp/iso-private-probe.txt && echo yes)"' 2>&1)"; RC=$?
 assert_exit_code "$RC" 0 "private /tmp write rc"
 assert_contains "$OUT" "tmp_is_private=yes" "private /tmp is writable inside"
 assert_file_absent "$TEST_TMP/iso-private-probe.txt" "private /tmp write is not visible outside (repo tmp)"
@@ -130,7 +188,7 @@ assert_file_exists "$SIBLING/keep.txt" "sibling directory next to the private /t
 
 # --- Environment --------------------------------------------------------------
 OUT="$(DBUS_SESSION_BUS_ADDRESS=unix:path=/nope TMUX=/tmp/tmux-1,2,0 TMUX_PANE=%3 \
-  ISO_MARKER_VALUE=pass-through-marker bash "$ISO" -- sh -c \
+  ISO_MARKER_VALUE=pass-through-marker timeout 30 bash "$ISO" -- sh -c \
   'printf "iso=%s dbus=%s tmux=%s pane=%s marker=%s runuser=%s\n" \
     "${AUTOPILOT_ISOLATED:-unset}" "${DBUS_SESSION_BUS_ADDRESS:-unset}" "${TMUX:-unset}" "${TMUX_PANE:-unset}" \
     "${ISO_MARKER_VALUE:-unset}" "$(ls -A /run/user 2>/dev/null | wc -l)"' 2>&1)"
@@ -143,13 +201,13 @@ assert_contains "$OUT" "runuser=0" "/run/user is empty inside"
 
 # TMPDIR value unchanged and really writable inside (TMPDIR under /tmp is
 # recreated in the private /tmp).
-OUT="$(TMPDIR=/tmp bash "$ISO" -- sh -c 'printf "%s\n" "tmpdir=$TMPDIR"; printf x > "$TMPDIR/iso-tmpdir-probe" && echo tmpdir-writable=yes' 2>&1)"
+OUT="$(TMPDIR=/tmp timeout 30 bash "$ISO" -- sh -c 'printf "%s\n" "tmpdir=$TMPDIR"; printf x > "$TMPDIR/iso-tmpdir-probe" && echo tmpdir-writable=yes' 2>&1)"
 assert_contains "$OUT" "tmpdir=/tmp" "TMPDIR value unchanged inside"
 assert_contains "$OUT" "tmpdir-writable=yes" "TMPDIR under /tmp is writable inside"
 assert_file_absent "/tmp/iso-tmpdir-probe" "TMPDIR probe file stays in the private /tmp"
 
 # --- Nesting ------------------------------------------------------------------
-OUT="$(bash "$ISO" -- bash "$ISO" -- sh -c 'printf "nested rc=$? iso=%s\n" "${AUTOPILOT_ISOLATED:-unset}"; exit 5' 2>&1)"; RC=$?
+OUT="$(timeout 30 bash "$ISO" -- timeout 30 bash "$ISO" -- sh -c 'printf "nested rc=$? iso=%s\n" "${AUTOPILOT_ISOLATED:-unset}"; exit 5' 2>&1)"; RC=$?
 assert_exit_code "$RC" 5 "nested call propagates exit code"
 assert_contains "$OUT" "nested rc=0" "nested call runs the command"
 assert_contains "$OUT" "iso=1" "nested call stays isolated"
@@ -157,7 +215,7 @@ assert_contains "$OUT" "iso=1" "nested call stays isolated"
 # Spoofed env vars alone must NOT skip the wrap: no marker file, no recorded
 # PID namespace, so the script must still enter bwrap. Proof: the inner run
 # sees a different PID namespace from the outer (host) one.
-OUT="$(AUTOPILOT_ISOLATED=1 bash "$ISO" -- sh -c 'printf "pidns=%s" "$(readlink /proc/self/ns/pid)"' 2>&1)"
+OUT="$(AUTOPILOT_ISOLATED=1 timeout 30 bash "$ISO" -- sh -c 'printf "pidns=%s" "$(readlink /proc/self/ns/pid)"' 2>&1)"
 HOST_NS="$(readlink /proc/self/ns/pid)"
 case "$OUT" in
   "pidns=$HOST_NS"*) fail "spoofed AUTOPILOT_ISOLATED skipped the wrap (same pid ns)" ;;
@@ -169,18 +227,30 @@ esac
 # The mutant lives next to the real script (same directory) and is deleted
 # only after the check, by its full path. If the mutant still hides the
 # outer sleep, the pid-namespace isolation is not what provides the hiding.
+# Only the flag token is removed (the probe line and the _iso_args entry
+# stay syntactically valid); bash -n and an exit-0 run prove the mutant is
+# a real script, not a syntax error. Detection uses `ps -eo pid=` output:
+# leading whitespace is stripped and the line is compared whole, so a pid
+# at the start of a line counts too.
 MUTANT="$REPO_ROOT/scripts/isolated-run-nopidns-mutant.sh"
 cp "$ISO" "$MUTANT"
-sed -i '/--unshare-pid/d' "$MUTANT"
+sed -i 's/--unshare-pid //g' "$MUTANT"
 if cmp -s "$ISO" "$MUTANT"; then
   fail "negative-control mutant did not change the script (anchor drifted)"
 else
+  bash -n "$MUTANT" || fail "negative-control mutant fails bash -n"
+  timeout 30 bash "$MUTANT" --workdir "$TEST_TMP" -- true >/dev/null 2>&1
+  assert_exit_code "$?" 0 "negative-control mutant still runs (exit 0)"
   sleep 30 & MUT_SLEEP=$!
-  MOUT="$(bash "$MUTANT" -- sh -c 'ps -eo pid,comm 2>/dev/null || ls /proc' 2>/dev/null || true)"
-  case " $MOUT " in
-    *" $MUT_SLEEP "*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-    *) fail "negative control: without --unshare-pid the outer sleep was still hidden" ;;
-  esac
+  MOUT="$(timeout 30 bash "$MUTANT" -- sh -c 'ps -eo pid= 2>/dev/null || ls /proc' 2>/dev/null || true)"
+  _found=0
+  while IFS= read -r _line; do
+    _line="${_line#"${_line%%[![:space:]]*}"}"
+    [ "$_line" = "$MUT_SLEEP" ] && _found=1
+  done <<EOF
+$MOUT
+EOF
+  if [ "$_found" -eq 1 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "negative control: without --unshare-pid the outer sleep was still hidden"; fi
   kill -TERM "$MUT_SLEEP" 2>/dev/null; wait "$MUT_SLEEP" 2>/dev/null || true
 fi
 rm -f -- "$MUTANT"
@@ -207,7 +277,7 @@ printf 'lib\n' > "$FAKE_HOME/.local/lib/fixture-lib"
 printf 'global\n' > "$FAKE_SIBLING/only-here.txt"
 
 # Home mutations are blocked and the outside file is untouched.
-OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'rm -f "$1/secret.txt" 2>/dev/null; printf "changed\n" > "$1/secret.txt" 2>/dev/null; printf "new\n" > "$1/new.txt" 2>/dev/null; printf "del=%s mod=%s add=%s\n" \
     "$(test -e "$1/secret.txt" && echo present || echo absent)" \
     "$(grep -q changed "$1/secret.txt" 2>/dev/null && echo changed || echo unchanged)" \
@@ -217,27 +287,27 @@ assert_contains "$(cat "$FAKE_HOME/secret.txt")" "precious" "outside fake-home f
 assert_file_absent "$FAKE_HOME/new.txt" "no new file leaked into the fake home"
 
 # Login material and config dirs are absent inside (existence only).
-OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'for p in .ssh .config .cache .cargo/credentials.d; do test -e "$1/$p" && echo "visible:$p" || echo "hidden:$p"; done' _ "$FAKE_HOME" 2>&1)"
 assert_contains "$OUT" "hidden:.ssh" "fake .ssh absent inside"
 assert_contains "$OUT" "hidden:.config" "fake .config absent inside"
 assert_contains "$OUT" "hidden:.cache" "fake .cache absent inside"
 assert_contains "$OUT" "hidden:.cargo/credentials.d" "fake CARGO credentials absent inside"
 # Tool paths are bound back read-only.
-OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'test -f "$1/.local/bin/fixture-tool" && echo tool-visible; printf "x\n" >> "$1/.local/bin/fixture-tool" 2>/dev/null && echo tool-writable || echo tool-readonly' _ "$FAKE_HOME" 2>&1)"
 assert_contains "$OUT" "tool-visible" "tool path .local/bin bound back"
 assert_contains "$OUT" "tool-readonly" "tool path is read-only inside"
 # Workdir is writable.
-OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c 'printf "w\n" > work-probe.txt && echo work-writable' 2>&1)"
+OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c 'printf "w\n" > work-probe.txt && echo work-writable' 2>&1)"
 assert_contains "$OUT" "work-writable" "workdir writable inside"
 assert_file_exists "$FAKE_WORK/work-probe.txt" "workdir write visible outside"
 
 # Sibling workdir hidden by --hide-root; visible without it.
-OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" --hide-root "$TEST_TMP" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" --hide-root "$TEST_TMP" -- sh -c \
   'test -f "$1/only-here.txt" && echo sibling-visible || echo sibling-hidden' _ "$FAKE_SIBLING" 2>&1)"
 assert_contains "$OUT" "sibling-hidden" "hide-root hides the sibling workdir"
-OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'test -f "$1/only-here.txt" && echo sibling-visible || echo sibling-hidden' _ "$FAKE_SIBLING" 2>&1)"
 assert_contains "$OUT" "sibling-visible" "sibling visible without hide-root"
 
@@ -245,13 +315,13 @@ assert_contains "$OUT" "sibling-visible" "sibling visible without hide-root"
 GIT_WORK="$TEST_TMP/git-work"; mkdir -p "$GIT_WORK"
 git -C "$GIT_WORK" init -q; git -C "$GIT_WORK" config user.email t@t; git -C "$GIT_WORK" config user.name t
 printf 'one\n' > "$GIT_WORK/file.txt"; git -C "$GIT_WORK" add .; git -C "$GIT_WORK" commit -qm one
-OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$GIT_WORK" -- sh -c 'printf "two\n" >> file.txt; git add .; git commit -qm two; git log --oneline | head -1' 2>&1)"
+OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$GIT_WORK" -- sh -c 'printf "two\n" >> file.txt; git add .; git commit -qm two; git log --oneline | head -1' 2>&1)"
 assert_contains "$OUT" "two" "git commit inside a normal repo"
 assert_contains "$(git -C "$GIT_WORK" log --oneline -1 2>/dev/null)" "two" "commit visible outside"
 GIT_WT="$TEST_TMP/git-wt"
 git -C "$GIT_WORK" worktree add -q "$GIT_WT" HEAD 2>/dev/null || true
 if [ -d "$GIT_WT" ]; then
-  OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$GIT_WT" -- sh -c 'printf "three\n" >> file.txt; git add .; git commit -qm three; git log --oneline | head -1' 2>&1)"
+  OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$GIT_WT" -- sh -c 'printf "three\n" >> file.txt; git add .; git commit -qm three; git log --oneline | head -1' 2>&1)"
   assert_contains "$OUT" "three" "git commit inside a linked worktree"
   assert_contains "$(git -C "$GIT_WT" log --oneline -1 2>/dev/null)" "three" "worktree commit visible outside"
 else
@@ -260,10 +330,10 @@ fi
 
 # Caches writable; TMPDIR under /tmp: mktemp succeeds, value unchanged.
 CACHE_DIR="$TEST_TMP/cache-dir"; mkdir -p "$CACHE_DIR"
-OUT="$(HOME="$FAKE_HOME" CARGO_TARGET_DIR="$CACHE_DIR" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" CARGO_TARGET_DIR="$CACHE_DIR" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'printf "c\n" > "$1/cache-probe" && echo cache-writable' _ "$CACHE_DIR" 2>&1)"
 assert_contains "$OUT" "cache-writable" "compile cache writable inside"
-OUT="$(HOME="$FAKE_HOME" TMPDIR=/tmp/iso-subdir bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" TMPDIR=/tmp/iso-subdir timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'printf "v=%s\n" "$TMPDIR"; mktemp "$TMPDIR/iso-mk-XXXXXX" >/dev/null && echo mktemp-ok' 2>&1)"
 assert_contains "$OUT" "v=/tmp/iso-subdir" "TMPDIR value unchanged (subdir under /tmp)"
 assert_contains "$OUT" "mktemp-ok" "mktemp succeeds in TMPDIR subdir under /tmp"
@@ -271,7 +341,7 @@ assert_contains "$OUT" "mktemp-ok" "mktemp succeeds in TMPDIR subdir under /tmp"
 # TMPDIR outside /tmp: fresh empty dir at the same path, value unchanged,
 # original contents hidden and undeletable.
 OUT_TMP="$TEST_TMP/outside-tmpdir"; mkdir -p "$OUT_TMP"; printf 'keepme\n' > "$OUT_TMP/keep.txt"
-OUT="$(HOME="$FAKE_HOME" TMPDIR="$OUT_TMP" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" TMPDIR="$OUT_TMP" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'printf "v=%s\n" "$TMPDIR"; test -f "$1/keep.txt" && echo keep-visible || echo keep-hidden; rm -f "$1/keep.txt" 2>/dev/null && echo rm-ok || echo rm-blocked' _ "$OUT_TMP" 2>&1)"
 assert_contains "$OUT" "v=$OUT_TMP" "TMPDIR value unchanged (outside /tmp)"
 assert_contains "$OUT" "keep-hidden" "original TMPDIR contents hidden inside"
@@ -281,7 +351,7 @@ assert_file_exists "$OUT_TMP/keep.txt" "outside TMPDIR file intact after run"
 # Tools run inside.
 for _tool in node git bash; do
   if command -v "$_tool" >/dev/null 2>&1; then
-    bash "$ISO" --workdir "$FAKE_WORK" -- "$_tool" --version >/dev/null 2>&1
+    timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- "$_tool" --version >/dev/null 2>&1
     assert_exit_code "$?" 0 "$_tool executes inside"
   fi
 done
@@ -291,15 +361,15 @@ HTTP_PORT=18931
 python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TEST_TMP" >/dev/null 2>&1 &
 HTTP_PID=$!
 sleep 0.3
-OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'curl -fsS -m 5 "http://127.0.0.1:'"$HTTP_PORT"'/fake-sibling/only-here.txt" 2>/dev/null || echo unreachable' 2>&1)"
 kill "$HTTP_PID" 2>/dev/null; wait "$HTTP_PID" 2>/dev/null || true
 assert_contains "$OUT" "global" "HTTP service reachable inside"
 
 # --ro/--rw naming the fake home itself is refused with exit 2.
-OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" --ro "$FAKE_HOME" -- true 2>&1)"; RC=$?
+OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" --ro "$FAKE_HOME" -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "--ro naming the home exits 2"
-OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" --rw "$FAKE_HOME" -- true 2>&1)"; RC=$?
+OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" --rw "$FAKE_HOME" -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "--rw naming the home exits 2"
 
 # Negative control (home mask): drop the empty-tmpfs-over-home loop from a
@@ -307,15 +377,16 @@ assert_exit_code "$RC" 2 "--rw naming the home exits 2"
 HOME_MUTANT="$REPO_ROOT/scripts/isolated-run-nohomemask-mutant.sh"
 cp "$ISO" "$HOME_MUTANT"
 # Remove only the homes-mask loop (the `for _h ... done` block), keeping the
-# rest of the assembly intact.
-perl -0pi -e 's/\n# 2\. Homes start empty.*?\ndone\n\n# 3\. Tool paths/\n# 2. Homes start empty (mutant: mask removed)\n\n# 3. Tool paths/s' "$HOME_MUTANT" 2>/dev/null || true
+# rest of the assembly intact. The mask loop now sits between the hide-roots
+# loop and the `# 2. Tool paths` restore section.
+perl -0pi -e 's/\nfor _h in "\$\{_iso_homes\[@\]\}"; do\n  _iso_args\+=\(--tmpfs "\$_h"\)\ndone\n\n# 2\. Tool paths/\n# 2. Tool paths (mutant: home mask removed)/s' "$HOME_MUTANT" 2>/dev/null || true
 if cmp -s "$ISO" "$HOME_MUTANT"; then
   fail "home-mask negative-control mutant did not change the script (anchor drifted)"
 else
   bash -n "$HOME_MUTANT" || fail "home-mask mutant fails bash -n"
-  bash "$HOME_MUTANT" --workdir "$FAKE_WORK" -- true >/dev/null 2>&1
+  timeout 30 bash "$HOME_MUTANT" --workdir "$FAKE_WORK" -- true >/dev/null 2>&1
   assert_exit_code "$?" 0 "home-mask mutant still runs (exit 0)"
-  OUT="$(HOME="$FAKE_HOME" bash "$HOME_MUTANT" --workdir "$FAKE_WORK" -- sh -c \
+  OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$HOME_MUTANT" --workdir "$FAKE_WORK" -- sh -c \
     'test -f "$1/.ssh/id_fixture" && echo ssh-visible || echo ssh-hidden' _ "$FAKE_HOME" 2>&1)"
   case "$OUT" in
     *ssh-visible*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
@@ -325,9 +396,68 @@ fi
 rm -f -- "$HOME_MUTANT"
 assert_file_absent "$HOME_MUTANT" "home-mask negative-control mutant removed"
 
+# Workdir under TMPDIR (outside /tmp): the cover-first order puts the
+# workdir back on top of the empty TMPDIR, so it stays writable and the
+# write is visible outside. TMPDIR equal to the workdir behaves the same.
+R3_TMP_WORK="$TEST_TMP/r3-tmp-work"; mkdir -p "$R3_TMP_WORK"
+OUT="$(HOME="$FAKE_HOME" TMPDIR="$R3_TMP_WORK" timeout 30 bash "$ISO" --workdir "$R3_TMP_WORK" -- sh -c \
+  'printf "w\n" > tmp-work-probe.txt && echo tmp-work-writable' 2>&1)"
+assert_contains "$OUT" "tmp-work-writable" "workdir under TMPDIR is writable inside"
+assert_file_exists "$R3_TMP_WORK/tmp-work-probe.txt" "workdir under TMPDIR write visible outside"
+R3_TMP_NEST="$R3_TMP_WORK/nested"; mkdir -p "$R3_TMP_NEST"
+OUT="$(HOME="$FAKE_HOME" TMPDIR="$R3_TMP_WORK" timeout 30 bash "$ISO" --workdir "$R3_TMP_NEST" -- sh -c \
+  'printf "n\n" > nest-probe.txt && echo nest-writable' 2>&1)"
+assert_contains "$OUT" "nest-writable" "nested workdir under TMPDIR is writable inside"
+assert_file_exists "$R3_TMP_NEST/nest-probe.txt" "nested workdir under TMPDIR write visible outside"
+
+# Tools resolved through the home: node and npm live under .local/opt on
+# the host, so the .local/opt bind plus PATH-tool directory binds must
+# make them run inside under a fake home.
+if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+  OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+    'node -v && npm -v' 2>&1)"; RC=$?
+  assert_exit_code "$RC" 0 "node -v and npm -v run inside"
+  assert_contains "$OUT" "v" "node version printed inside"
+fi
+
+# Borrowed object store: git clone --shared borrows the source objects via
+# objects/info/alternates; git log and git commit must work inside.
+R3_SRC="$TEST_TMP/r3-src"; mkdir -p "$R3_SRC"
+git -C "$R3_SRC" init -q; git -C "$R3_SRC" config user.email t@t; git -C "$R3_SRC" config user.name t
+printf 'src\n' > "$R3_SRC/f.txt"; git -C "$R3_SRC" add .; git -C "$R3_SRC" commit -qm src-one
+R3_BORROW="$TEST_TMP/r3-borrow"
+if GIT_ALLOW_PROTOCOL=file git clone -q --shared "$R3_SRC" "$R3_BORROW" 2>/dev/null && [ -f "$R3_BORROW/.git/objects/info/alternates" ]; then
+  git -C "$R3_BORROW" config user.email t@t; git -C "$R3_BORROW" config user.name t
+  OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$R3_BORROW" -- sh -c \
+    'git log --oneline | head -1; printf "two\n" >> f.txt; git add .; git commit -qm borrow-two; git log --oneline -1' 2>&1)"
+  assert_contains "$OUT" "src-one" "git log reads a borrowed object store inside"
+  assert_contains "$OUT" "borrow-two" "git commit works with a borrowed object store inside"
+  assert_contains "$(git -C "$R3_BORROW" log --oneline -1 2>/dev/null)" "borrow-two" "borrowed commit visible outside"
+else
+  fail "could not create a --shared clone fixture with alternates"
+fi
+
+# --ro: ordinary existing paths under the home are allowed read-only; a
+# first-level login directory under the home is still refused.
+OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" --ro "$FAKE_HOME/.cache" -- sh -c \
+  'test -f "$1/blob" && echo ro-cache-visible || echo ro-cache-hidden' _ "$FAKE_HOME/.cache" 2>&1)"
+assert_contains "$OUT" "ro-cache-visible" "--ro allows a non-login path under the home"
+OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" --ro "$FAKE_HOME/.ssh" -- true 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "--ro under a first-level login directory exits 2"
+OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" --rw "$FAKE_HOME/.cache" -- true 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "--rw under the home (outside workdir) exits 2"
+
+# Initial directory inside: a subdirectory of the workdir stays put
+# instead of jumping to the workdir root.
+mkdir -p "$FAKE_WORK/deep/sub"
+OUT="$(cd "$FAKE_WORK/deep/sub" && HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+  'printf "cwd=%s\n" "$PWD"' 2>&1)"
+assert_contains "$OUT" "cwd=$FAKE_WORK/deep/sub" "cwd inside the workdir is preserved"
+
 # Fixed negative control: drop only --unshare-pid (keep the rest of the
 # probe line), require bash -n and exit 0, then compare pid numbers line by
-# line.
+# line: `ps -eo pid=` output, leading whitespace stripped, whole-line
+# comparison — a pid at the start of a line counts too.
 MUTANT2="$REPO_ROOT/scripts/isolated-run-nopidns2-mutant.sh"
 cp "$ISO" "$MUTANT2"
 sed -i 's/--unshare-pid //g' "$MUTANT2"
@@ -335,15 +465,14 @@ if cmp -s "$ISO" "$MUTANT2"; then
   fail "pidns negative-control mutant did not change the script (anchor drifted)"
 else
   bash -n "$MUTANT2" || fail "pidns mutant fails bash -n"
-  sleep 30 & MUT2_SLEEP=$!
-  bash "$MUTANT2" --workdir "$FAKE_WORK" -- true >/dev/null 2>&1
+  timeout 30 bash "$MUTANT2" --workdir "$FAKE_WORK" -- true >/dev/null 2>&1
   assert_exit_code "$?" 0 "pidns mutant still runs (exit 0)"
-  MOUT="$(bash "$MUTANT2" --workdir "$FAKE_WORK" -- sh -c 'ps -eo pid,comm 2>/dev/null || ls /proc' 2>/dev/null || true)"
+  sleep 30 & MUT2_SLEEP=$!
+  MOUT="$(timeout 30 bash "$MUTANT2" --workdir "$FAKE_WORK" -- sh -c 'ps -eo pid= 2>/dev/null || ls /proc' 2>/dev/null || true)"
   _found=0
   while IFS= read -r _line; do
-    case "$_line" in
-      "$MUT2_SLEEP "*|"$MUT2_SLEEP"|*"$MUT2_SLEEP "*) _found=1 ;;
-    esac
+    _line="${_line#"${_line%%[![:space:]]*}"}"
+    [ "$_line" = "$MUT2_SLEEP" ] && _found=1
   done <<EOF
 $MOUT
 EOF

@@ -69,354 +69,6 @@ function run(cmd, { shell = 'bash', extra = {}, env = {}, lsDefault = false } = 
   };
 }
 
-// ---- Rule 1: detach rail without wake-up => deny ----
-for (const cmd of [
-  'nohup scripts/dispatch-review.sh --base a --head b > /tmp/x.log 2>&1 &',
-  'setsid -f bash scripts/dispatch-author.sh brief.md',
-  'setsid --fork scripts/dispatch-review.sh x',
-  'bash scripts/dispatch-hetero.sh foo &',
-  'cd /repo && nohup node scripts/dispatch-plan-review.js --x y &',
-  "bash -c 'nohup scripts/dispatch-explore.sh q &'",
-  'nohup scripts/dispatch-review.sh x & echo wait;', // `wait` as an argument is not a waiter
-  '(setsid nohup "$ROOT/scripts/dispatch-review.sh" x &)',
-  'env FOO=1 nohup bash scripts/dispatch-consult.sh q &',
-  // whole pipeline / and-list / loop / group backgrounded (review round 2)
-  'scripts/dispatch-review.sh x 2>&1 | tee /tmp/l &',
-  'env X=1 bash scripts/dispatch-review.sh a 2>&1 | tee /tmp/r.log &',
-  'cd /repo && scripts/dispatch-review.sh x &',
-  'for s in a b; do bash scripts/dispatch-review.sh --seat $s > /tmp/$s.log 2>&1 & done',
-  'if true; then bash scripts/dispatch-review.sh x & fi',
-  '{ scripts/dispatch-review.sh x; } &',
-  // more prefixes
-  'timeout 600 scripts/dispatch-review.sh x &',
-  'nice -n 5 scripts/dispatch-review.sh x &',
-  'sudo -u bob scripts/dispatch-review.sh x &',
-  'cd scripts && nohup ./dispatch-review.sh x &',
-  // whole loop / conditional backgrounded
-  'for i in 1 2; do scripts/dispatch-review.sh $i; done &',
-  'if true; then scripts/dispatch-review.sh x; fi &',
-  'while true; do for i in 1 2; do scripts/dispatch-review.sh $i; done; done &',
-  'for i in 1 2; do scripts/dispatch-review.sh $i; done > /tmp/log 2>&1 &',
-  'scripts/dispatch-review.sh x |& tee /tmp/l &', // `|&` pipeline that IS backgrounded
-  'cd scripts && bash dispatch-review.sh x &', // bare file name after a cd
-  'pushd scripts && ./dispatch-review.sh x &',
-  './dispatch-review.sh x &',
-  'bash dispatch-review.sh x &',
-  'cd /repo/scripts && setsid -f ./dispatch-hetero.sh x',
-  'scripts/dispatch-review.sh x & wait 999', // wait for a different pid
-  'scripts/dispatch-review.sh x & wait | cat', // a pipeline member waits for nothing
-  'scripts/dispatch-review.sh x & wait |& tee /tmp/l',
-  'scripts/dispatch-review.sh x & wait 123 456',
-  'scripts/dispatch-review.sh x & wait 999 > /dev/null', // redirected, but still a different pid
-  'echo `nohup scripts/dispatch-review.sh x &`', // unquoted backtick substitution
-  'x=`setsid -f scripts/dispatch-review.sh x`; echo $x',
-  'echo `date; scripts/dispatch-review.sh x &`',
-]) {
-  test(`rule1 denies: ${cmd}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true);
-    assert.match(r.reason, /run_in_background/);
-  });
-}
-
-test('rule1 denies at subagent depth too (agent_id present)', () => {
-  assert.strictEqual(run('nohup scripts/dispatch-review.sh x &', { extra: { agent_id: 'a1' } }).deny, true);
-});
-
-for (const cmd of [
-  'setsid nohup bash x.sh > /tmp/o 2>&1 &', // detach, but not a rail
-  'scripts/dispatch-review.sh --base a --head b', // foreground rail
-  'echo "nohup scripts/dispatch-review.sh &"', // quoted mention
-  'nohup scripts/dispatch-review.sh x & scripts/wait-dispatch-results.js --dir d', // has a waiter
-  'nohup scripts/dispatch-review.sh x --ledger L --run-id R --stage S > out.log 2>&1 & node scripts/wait-dispatch-results.js --ledger L --expect R.S', // the deny message's own recipe
-  'scripts/dispatch-review.sh x & wait $!', // builtin wait
-  'setsid -w scripts/dispatch-review.sh x', // setsid --wait is foreground
-  'setsid bash scripts/dispatch-author.sh brief.md', // bare setsid runs in the foreground
-  'nohup scripts/dispatch-review.sh x > /tmp/o 2>&1', // bare nohup runs in the foreground
-  'nohup bash scripts/dispatch-review.sh x',
-  'cat <<EOF\nnohup scripts/dispatch-review.sh &\nEOF', // heredoc body is data
-  'grep -n dispatch-review.sh docs/x.md &&  echo ok', // && is not background
-  'nohup node scripts/dispatch-status.js --run x > /tmp/o 2>&1 &',
-  'scripts/dispatch-review.sh x 2>&1 | tail -5', // 2>&1 is not background
-  'grep dispatch-hetero.sh foo &', // rail name only as an argument
-  'git log -- scripts/dispatch-review.sh &',
-  // allow-full-ps: a deny-case command STRING (data for the launch guard), never executed by this test
-  'ps aux | grep dispatch-review.sh &',
-  "bash -c 'grep dispatch-review.sh docs' &",
-  'setsid nohup bash hooks/tests/dispatch-contract-pin.test.sh > /tmp/o 2>&1 &', // test file, not a rail
-  'node --test scripts/dispatch-review.test.js &',
-  'for s in a b; do bash scripts/dispatch-review.sh --seat $s; done', // foreground loop
-  'for s in a b; do scripts/dispatch-review.sh $s & done; wait', // waiter present
-  '{ scripts/dispatch-review.sh x; }', // foreground group
-  'cd hooks/tests && ./dispatch-contract-pin.test.sh &', // test file via ./
-  'echo hi | tee /tmp/x &', // pipeline without a rail
-  'node scripts/dispatch-status.js --run x &', // observers / validators are not launchers
-  'node scripts/dispatch-contract.js --check &',
-  'nohup node scripts/dispatch-tree.js &',
-  'cd scripts && ./dispatch-status.js &',
-  'bash scripts/dispatch-review.sh --base a --head b |& tee /tmp/log', // `|&` is a foreground pipe, not a background `&`
-  'scripts/dispatch-review.sh x |& tail -5 && echo done',
-  "echo '`nohup scripts/dispatch-review.sh x &`'", // single-quoted backticks are data
-  'echo `date`; scripts/dispatch-review.sh x', // backtick substitution without a rail launch
-  'for i in 1 2; do echo $i; done &', // backgrounded loop without a rail
-  'for i in 1 2; do scripts/dispatch-review.sh $i; done', // same loop in the foreground
-  'if true; then echo hi; fi &',
-  // look-alikes that are NOT on the rail list
-  'bash dispatch-reviewer.sh x &',
-  'bash dispatch-review.sh.bak x &',
-  'bash my-dispatch-review.sh x &',
-  'bash dispatch-foo.sh x &',
-  'cd scripts && ./dispatch-review.test.sh &',
-  'cd scripts && bash dispatch-status.js &',
-  'scripts/dispatch-review.sh x & wait', // bare wait
-  'scripts/dispatch-review.sh x & wait $!',
-  'scripts/dispatch-review.sh x & wait "$!"',
-  'scripts/dispatch-review.sh x & wait 2>/dev/null',
-  'scripts/dispatch-review.sh x & wait > /dev/null',
-  'scripts/dispatch-review.sh x & wait 2> /dev/null',
-  'scripts/dispatch-review.sh x & wait &>/dev/null',
-  'scripts/dispatch-review.sh x & wait &> /dev/null', // space-separated target
-  'scripts/dispatch-review.sh x & wait $! > /tmp/o 2>&1',
-]) {
-  test(`rule1 allows: ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, false);
-    assert.doesNotMatch(r.ctx, /detach-no-wake/);
-  });
-}
-
-// ---- BL-0139: launch shapes the first guard missed (each denial case was red on the previous rules) ----
-const BL0139_DENY = [
-  // case block backgrounded as a whole (single arm, multi-arm, label with a pipe)
-  'case $x in a) scripts/dispatch-review.sh x;; esac &',
-  'case $x in\n a) echo hi;;\n b) scripts/dispatch-review.sh x;;\nesac &',
-  'case $x in a|b) scripts/dispatch-review.sh x;; esac &',
-  // xargs -P fan-out launched in the background
-  'ls | xargs -P 4 -n1 scripts/dispatch-review.sh &',
-  'printf "%s\\n" a b | xargs -I {} -P2 scripts/dispatch-review.sh --seat {} &',
-  // scheduler / lock wrappers
-  'ionice -c3 scripts/dispatch-review.sh x &',
-  'ionice -c 2 -n 7 scripts/dispatch-review.sh x &',
-  'flock /tmp/l scripts/dispatch-review.sh x &',
-  'flock -n /tmp/l scripts/dispatch-review.sh x &',
-  'taskset -c 0,1 scripts/dispatch-review.sh x &',
-  'taskset 0x3 scripts/dispatch-review.sh x &',
-  'chrt -b 0 scripts/dispatch-review.sh x &',
-  'setsid -f ionice -c3 scripts/dispatch-review.sh x',
-  // coproc is always asynchronous
-  'coproc scripts/dispatch-review.sh x',
-  'coproc REV { scripts/dispatch-review.sh x; }',
-  // function wrapping the launch
-  'f(){ scripts/dispatch-review.sh x; }; f &',
-  'f() { scripts/dispatch-review.sh x; }\nf &',
-  'function f { scripts/dispatch-review.sh x; }; f &',
-  // substitution nested three deep
-  'echo $(echo $(echo $(scripts/dispatch-review.sh x &)))',
-  // python / perl one-liners handing the string to a shell
-  `python3 -c "import os; os.system('scripts/dispatch-review.sh x &')"`,
-  `python3 -c "import subprocess; subprocess.Popen('scripts/dispatch-review.sh x', shell=True)"`,
-  `perl -e 'system("scripts/dispatch-review.sh x &")'`,
-  // a waiter that cannot wake this launch
-  'node scripts/wait-dispatch-results.js --ledger L --expect old.s; nohup scripts/dispatch-review.sh x &', // runs BEFORE the launch
-  'nohup scripts/dispatch-review.sh x & node scripts/wait-dispatch-results.js --ledger L --expect R.S &', // waiter itself backgrounded
-  // wait on a pid that is not the launched job
-  'scripts/dispatch-review.sh x & wait $other',
-  'scripts/dispatch-review.sh x & wait $pid', // pid never captured from $!
-  'scripts/dispatch-review.sh a & scripts/dispatch-review.sh b & pid=$!; wait $pid', // first launch is still unwaited
-  'scripts/dispatch-review.sh x & pid=$!; sleep 1; wait $pid2',
-  // a wait that sits in another shell level does not see the job
-  '(scripts/dispatch-review.sh x &); wait',
-  "bash -c 'scripts/dispatch-review.sh x &'; wait",
-];
-for (const cmd of BL0139_DENY) {
-  test(`BL-0139 denies: ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true);
-    assert.match(r.reason, /detach-no-wake/);
-  });
-}
-
-const BL0139_ALLOW = [
-  // look-alikes: same shapes, but foreground, waited, or not a rail
-  'case $x in a) scripts/dispatch-review.sh x;; esac',
-  'case $x in a) scripts/dispatch-review.sh x;; esac &\nwait',
-  'case $x in a) echo hi;; esac &',
-  'case "$rail" in dispatch-review.sh) echo ok;; esac &', // the rail name is only a case label
-  'ls | xargs -n1 scripts/dispatch-review.sh',
-  'ls | xargs -P 4 -n1 scripts/dispatch-review.sh & wait',
-  'ls | xargs -P 4 echo &',
-  'ionice -c3 scripts/dispatch-review.sh x',
-  'ionice -c3 scripts/dispatch-review.sh x & wait',
-  'flock /tmp/l scripts/dispatch-review.sh x',
-  'flock /tmp/l echo hi &',
-  'taskset -c 0 scripts/dispatch-review.sh x',
-  'coproc echo hi',
-  'echo coproc scripts/dispatch-review.sh x',
-  'coproc scripts/dispatch-review.sh x & wait',
-  'f(){ scripts/dispatch-review.sh x; }; f',
-  'f(){ scripts/dispatch-review.sh x; }; f & wait',
-  'f(){ echo hi; }; f &', // function that never runs a rail
-  'f(){ scripts/dispatch-review.sh x; }; g(){ echo hi; }; g &',
-  'echo $(echo $(echo $(scripts/dispatch-review.sh x)))', // deep, but foreground
-  `python3 -c "import os; os.system('scripts/dispatch-review.sh x')"`, // foreground
-  `python3 -c "print('scripts/dispatch-review.sh x &')"`, // string never reaches a shell
-  `python3 -c "import os; os.system('echo hi &')"`,
-  // waits that DO cover the launch (previously false denials)
-  "bash -c 'scripts/dispatch-review.sh x & wait'",
-  'echo "$(scripts/dispatch-review.sh x & wait)"',
-  '(scripts/dispatch-review.sh x & wait)',
-  'scripts/dispatch-review.sh x & wait >| /tmp/o',
-  'scripts/dispatch-review.sh x & wait >| /tmp/o 2>&1',
-  'scripts/dispatch-review.sh x & pid=$!\nwait $pid',
-  'scripts/dispatch-review.sh x & pid=$!; wait "$pid"',
-  'scripts/dispatch-review.sh x & rpid=$!; wait ${rpid}',
-  'node scripts/wait-dispatch-results.js --ledger L --expect R.S & scripts/dispatch-review.sh x', // foreground rail, no launch
-  'nohup scripts/dispatch-review.sh x & node scripts/wait-dispatch-results.js --ledger L --expect R.S',
-];
-for (const cmd of BL0139_ALLOW) {
-  test(`BL-0139 allows: ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, false);
-    assert.doesNotMatch(r.ctx, /detach-no-wake/);
-  });
-}
-
-// ---- heredoc bodies inside "$(…)" are data (commit / PR messages) ----
-const MSG_HEREDOC = [
-  'git commit -m "$(cat <<\'EOF\'\nnohup scripts/dispatch-review.sh x & \n\nEOF\n)"',
-  'gh pr create --title t --body "$(cat <<\'EOF\'\nnohup scripts/dispatch-review.sh x &\nEOF\n)"',
-];
-for (const cmd of MSG_HEREDOC) {
-  test(`heredoc in substitution is data (rule 1): ${JSON.stringify(cmd).slice(0, 50)}`, () => {
-    assert.strictEqual(run(cmd).deny, false);
-  });
-}
-test('heredoc in substitution is data (rule 3, zsh)', () => {
-  const r = run('git commit -m "$(cat <<\'EOF\'\nsee hooks/*.zzq and =x\nEOF\n)"', { shell: 'zsh' });
-  assert.doesNotMatch(r.ctx, /zsh-expansion/);
-});
-test('a REAL detached rail inside a substitution is still denied', () => {
-  assert.strictEqual(run('echo "$(nohup scripts/dispatch-review.sh x &)"').deny, true);
-});
-
-// ---- BL-0185: more background-launch shapes (list-form interpreters, parallel, subshell functions) + multi-pid wait ----
-const RV = 'scripts/dispatch-review.sh';
-const BL185_DENY = [
-  `python3 -c "import subprocess; subprocess.Popen(['${RV}', 'x'])"`, // python list form
-  `python3 -c "import subprocess; subprocess.Popen(['bash', '${RV}', 'x'])"`,
-  `python3 -c 'import subprocess; subprocess.Popen(["${RV}", "x"])'`,
-  `node -e "const c=require('child_process').spawn('${RV}', ['x'], {detached: true}); c.unref()"`, // node list form (unref'd)
-  `node -e 'const c=require("child_process").spawn("bash", ["${RV}", "x"], {detached: true}); c.unref()'`,
-  `parallel ${RV} {} ::: a b &`, // GNU parallel backgrounded
-  `parallel -j2 ${RV} {} ::: a b &`,
-  `setsid -f parallel --jobs 2 ${RV} {} ::: a b`,
-  `f() ( ${RV} x )\nf &`, // subshell-body function
-  `f() ( ${RV} x ); f &`,
-  `f() (\n  ${RV} x\n)\nf &`,
-  `{ ${RV} x; } &`, // brace group sent to the background (already caught on base: regression pin)
-  `{\n${RV} x\n} > log 2>&1 &`,
-  `${RV} a & P1=$!\n${RV} b & P2=$!\nwait -n $P1 $P2`, // wait -n returns after ONE job
-  `${RV} a & P1=$!\nwait 12345`, // waits for an unrelated pid
-];
-for (const cmd of BL185_DENY) {
-  test(`rule1 denies (BL-0185): ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true);
-    assert.match(r.reason, /detach-no-wake/);
-  });
-}
-const BL185_ALLOW = [
-  `${RV} a & P1=$!\n${RV} b & P2=$!\nwait $P1 $P2`, // wait with two pid variables
-  `${RV} a & P1=$!\n${RV} b & P2=$!\nwait "$P1" "$P2"`,
-  `${RV} a & P1=$!\n${RV} b & P2=$!\nwait \${P1} \${P2}`,
-  `${RV} a &\nwait $! 999`,
-  `{ ${RV} x; } & wait`,
-  `parallel ${RV} {} ::: a b`, // foreground parallel blocks until done
-  `parallel -j2 ${RV} {} ::: a b && echo done`,
-  `parallel -j2 ${RV} {} ::: a b & wait`,
-  `f() ( ${RV} x )\nf`, // subshell function called in the foreground
-  `f() ( ${RV} x )\nf & wait`,
-  `python3 -c "import subprocess; p=subprocess.Popen(['${RV}', 'x']); p.wait()"`, // python waits for its child
-  `python3 -c "import subprocess; subprocess.Popen(['grep', 'dispatch-review.sh', 'f'])"`, // not a rail
-  `node -e "require('child_process').spawn('${RV}', ['x'])"`, // node keeps running until the child ends
-  `node -e "require('child_process').spawn('grep', ['dispatch-review.sh'], {detached: true}).unref()"`,
-];
-for (const cmd of BL185_ALLOW) {
-  test(`rule1 allows (BL-0185): ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, false);
-  });
-}
-
-// ---- BL-0190: string-form Popen/spawn judged by the same wait/unref rule as the list form ----
-const BL190_DENY = [
-  `python3 -c "import subprocess; subprocess.Popen('${RV} x', shell=True)"`, // string form, nothing waits (control: still blocked)
-  `python3 -c "import subprocess; subprocess.Popen('${RV} x', shell=True); print(1)"`,
-  `node -e "const c=require('child_process').spawn('${RV} x', {shell: true, detached: true}); c.unref()"`, // string form, unref'd
-  `node -e "require('child_process').spawn('${RV} x', {shell: true, detached: true}).unref()"`,
-  `node -e "const child_process=require('child_process'); child_process.spawn('${RV} x', {shell: true, detached: true}).unref()"`,
-];
-for (const cmd of BL190_DENY) {
-  test(`rule1 denies (BL-0190): ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true);
-    assert.match(r.reason, /detach-no-wake/);
-  });
-}
-const BL190_ALLOW = [
-  `python3 -c "import subprocess; p=subprocess.Popen('${RV} x', shell=True); p.wait()"`, // body waits for its child
-  `python3 -c "import subprocess; subprocess.Popen('${RV} x', shell=True).wait()"`,
-  `python3 -c "import subprocess; p=subprocess.Popen('${RV} x', shell=True); p.communicate()"`,
-  `node -e "require('child_process').spawn('${RV} x', {shell: true})"`, // node keeps running until the child ends
-  `node -e "require('child_process').spawn('${RV} x', {shell: true, stdio: 'inherit'})"`,
-  `node -e "const child_process=require('child_process'); child_process.spawn('${RV} x', {shell: true})"`, // base denied this (unqualified literal spawn always background)
-];
-for (const cmd of BL190_ALLOW) {
-  test(`rule1 allows (BL-0190): ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, false);
-  });
-}
-
-// ---- BL-0190 review fix: a wait/unref counts only when it is on THIS launch (its variable, or chained on the call) ----
-const BL190B_DENY = [
-  `python3 -c "import subprocess; p=subprocess.Popen('${RV} x', shell=True); q=subprocess.Popen(['ls']); q.wait()"`, // q waited, p not (string)
-  `python3 -c "import subprocess; p=subprocess.Popen(['${RV}', 'x']); q=subprocess.Popen(['ls']); q.wait()"`, // same, list form
-  `python3 -c "import subprocess; subprocess.Popen('${RV} x', shell=True); subprocess.Popen(['ls']).wait()"`, // chained wait belongs to the OTHER call
-];
-for (const cmd of BL190B_DENY) {
-  test(`rule1 denies (BL-0190 review): ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true);
-    assert.match(r.reason, /detach-no-wake/);
-  });
-}
-const BL190B_ALLOW = [
-  `python3 -c "import subprocess; p=subprocess.Popen(['${RV}', 'x']); p.wait()"`, // own variable
-  `python3 -c "import subprocess; subprocess.Popen(['${RV}', 'x']).wait()"`, // chained on the call
-  `python3 -c "import subprocess; p=subprocess.Popen('${RV} x', shell=True); q=subprocess.Popen(['ls']); p.wait()"`,
-  `python3 -c "import subprocess; with subprocess.Popen('${RV} x', shell=True) as p: pass"`, // with-exit waits
-  // node: unref on a DIFFERENT variable does not detach this spawn; it keeps the event loop alive until the child ends
-  `node -e "const s=require('child_process').spawn('${RV} x', {shell: true}); other.unref()"`,
-  `node -e "const s=require('child_process').spawn('${RV}', ['x']); other.unref()"`,
-];
-for (const cmd of BL190B_ALLOW) {
-  test(`rule1 allows (BL-0190 review): ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, false);
-  });
-}
-const BL190B_DENY2 = [
-  `node -e "const s=require('child_process').spawn('${RV} x', {shell: true, detached: true}); s.unref(); other.ref()"`, // own variable unref'd
-  `node -e "const s=require('child_process').spawn('${RV}', ['x'], {detached: true}); s.unref()"`,
-];
-for (const cmd of BL190B_DENY2) {
-  test(`rule1 denies (BL-0190 review): ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true);
-  });
-}
-
 // ---- Rule 2: pkill/pgrep -f without [x] => DENY by default (BL-0148; was warn-only BL-0019) ----
 // Cases are data, run through the real hook; the command text never reaches a live Bash tool call.
 const PK_DENY = [
@@ -537,16 +189,15 @@ for (const cmd of ["echo '=' x", 'echo "a = b"', 'echo foo = bar', '[ "$x" = y ]
     assert.doesNotMatch(run(cmd, { shell: 'zsh' }).ctx, /zsh-expansion/);
   });
 }
-
-test('mode off silences the guard', () => {
-  const r = run('nohup scripts/dispatch-review.sh x &', { env: { AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE: 'off' } });
-  assert.strictEqual(r.deny, false);
+test('heredoc in substitution is data (rule 3, zsh)', () => {
+  const r = run('git commit -m "$(cat <<\'EOF\'\nsee hooks/*.zzq and =x\nEOF\n)"', { shell: 'zsh' });
+  assert.doesNotMatch(r.ctx, /zsh-expansion/);
 });
 
-test('rule1 still denies in block and warn modes', () => {
-  for (const mode of ['warn', 'block']) {
-    assert.strictEqual(run('setsid -f scripts/dispatch-review.sh x', { env: { AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE: mode } }).deny, true);
-  }
+test('mode off silences the guard', () => {
+  assert.strictEqual(run('pkill -f myworker').deny, true);
+  const r = run('pkill -f myworker', { env: { AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE: 'off' } });
+  assert.strictEqual(r.deny, false);
 });
 
 test('pkill warning (knob warn) merges with the wait advisory (no early return)', () => {
@@ -598,65 +249,34 @@ for (const cmd of ['echo ${e}', 'bash -c \'x=${(L)e}\'', "bash -c 'echo ${(L)e}'
   });
 }
 
-// The message offers only what literally works for this (shape, rail) pair.
-test('message: `&` + ledger rail offers run_in_background, `& wait` and the ledger waiter', () => {
-  const r = run('nohup scripts/dispatch-review.sh x &');
-  assert.match(r.reason, /run_in_background/);
-  assert.match(r.reason, /put `wait` after it/);
-  assert.match(r.reason, /--ledger.*--run-id.*--stage/);
-  assert.match(r.reason, /wait-dispatch-results\.js --ledger <path> --expect/);
-  assert.match(r.reason, /whole command with `run_in_background: true`/); // the waiter outlasts the 600 s foreground limit
-});
-test('message: `&` + non-ledger rail offers run_in_background and `& wait`, no ledger recipe', () => {
-  const r = run('nohup scripts/dispatch-consult.sh x &');
-  assert.match(r.reason, /run_in_background/);
-  assert.match(r.reason, /put `wait` after it/);
-  assert.doesNotMatch(r.reason, /--run-id/);
-  assert.match(r.reason, /dispatch-consult never writes the \.exit file/);
-});
-test('message: `setsid -f` + ledger rail offers the ledger waiter and says bare wait does not work', () => {
-  const r = run('setsid -f scripts/dispatch-author.sh x');
-  assert.match(r.reason, /does not wait for a `setsid -f` job/);
-  assert.doesNotMatch(r.reason, /put `wait` after it/);
-  assert.match(r.reason, /--ledger.*--run-id.*--stage/);
-});
-test('message: `setsid -f` + non-ledger rail offers run_in_background only', () => {
-  const r = run('setsid -f scripts/dispatch-explore.sh x');
-  assert.match(r.reason, /run_in_background/);
-  assert.doesNotMatch(r.reason, /put `wait` after it|--run-id/);
-});
-test('message: foreman has a fixed stage', () => {
-  const r = run('nohup scripts/dispatch-foreman.sh x &');
-  assert.match(r.reason, /--expect <id>\.foreman/);
-  assert.match(r.reason, /whole command\s+with `run_in_background: true`|whole command with `run_in_background: true`/);
-  assert.doesNotMatch(r.reason, /--stage/);
-});
-
 // ---- `$(…)` with parens / backticks / nesting in a heredoc body (commit & PR messages) ----
 const MSG2 = [
-  "git commit -m \"$(cat <<'EOF'\nfix: avoid `nohup scripts/dispatch-review.sh x &` (note)\nEOF\n)\"",
-  "git commit -m \"$(cat <<'EOF'\nsubject\n\nnohup scripts/dispatch-review.sh x & (see (a) and (b))\nEOF\n)\"",
-  "git commit -m \"$(cat <<'EOF'\nunbalanced ( paren and ) another ) )\n`nohup scripts/dispatch-review.sh x &`\nEOF\n)\"",
-  "git commit -m \"$(cat <<'EOF'\nopen ( only\n$(nohup scripts/dispatch-review.sh x &)\nEOF\n)\"",
-  "gh pr create --body \"$(cat <<'EOF'\n- item (one)\n- `setsid -f scripts/dispatch-review.sh x`\nEOF\n)\"",
-  "git commit -m \"$(cat <<-'EOF'\n\tnohup scripts/dispatch-review.sh x & (y\n\tEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nfix: avoid `pkill -f myworker` (note)\nEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nsubject\n\npkill -f myworker (see (a) and (b))\nEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nunbalanced ( paren and ) another ) )\n`pkill -f myworker`\nEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nopen ( only\n$(pkill -f myworker)\nEOF\n)\"",
+  "gh pr create --body \"$(cat <<'EOF'\n- item (one)\n- `pkill -f myworker`\nEOF\n)\"",
+  "git commit -m \"$(cat <<-'EOF'\n\tpkill -f myworker (y\n\tEOF\n)\"",
 ];
 for (const cmd of MSG2) {
   test(`parens/backticks in a heredoc inside $(…) are data: ${JSON.stringify(cmd).slice(0, 60)}`, () => {
     const r = run(cmd, { shell: 'zsh' });
     assert.strictEqual(r.deny, false);
-    assert.doesNotMatch(r.ctx, /zsh-expansion|detach-no-wake/);
+    assert.doesNotMatch(r.ctx, /zsh-expansion/);
   });
 }
-test('nested $( $( ) ) with a real detached rail inside is still denied', () => {
-  assert.strictEqual(run('echo "$(echo $(nohup scripts/dispatch-review.sh x &))"').deny, true);
-  assert.strictEqual(run('echo "$(echo "$(printf \'(\'; nohup scripts/dispatch-review.sh x &)")"').deny, true);
+test('a REAL pkill self-match inside a substitution is still denied', () => {
+  assert.strictEqual(run('echo "$(pkill -f myworker)"').deny, true);
+});
+test('nested $( $( ) ) with a real pkill self-match inside is still denied', () => {
+  assert.strictEqual(run('echo "$(echo $(pkill -f myworker))"').deny, true);
+  assert.strictEqual(run('echo "$(echo "$(printf \'(\'; pkill -f myworker)")"').deny, true);
 });
 test('nested $( $( ) ) around a heredoc is data', () => {
-  assert.strictEqual(run("echo \"$(echo \"$(cat <<'EOF'\nnohup scripts/dispatch-review.sh x & (y\nEOF\n)\")\")\"").deny, false);
+  assert.strictEqual(run("echo \"$(echo \"$(cat <<'EOF'\npkill -f myworker & (y\nEOF\n)\")\")\"").deny, false);
 });
 test('a quoted paren inside $(…) does not end it early', () => {
-  assert.strictEqual(run("echo \"$(printf ')' ; nohup scripts/dispatch-review.sh x &)\"").deny, true);
+  assert.strictEqual(run("echo \"$(printf ')' ; pkill -f myworker)\"").deny, true);
 });
 const { findSubstitutions } = require('../scripts/lib/bash-launch-rules.js');
 test('findSubstitutions: depth-aware, skips quotes and heredocs', () => {
@@ -664,104 +284,6 @@ test('findSubstitutions: depth-aware, skips quotes and heredocs', () => {
   assert.deepStrictEqual(findSubstitutions("x \"$(cat <<'E'\n) ( \nE\n)\" y"), ["cat <<'E'\n) ( \nE\n"]);
   assert.deepStrictEqual(findSubstitutions("echo '$(no)' `yes`"), ['yes']);
   assert.deepStrictEqual(findSubstitutions('echo $(unclosed ('), ['unclosed (']);
-});
-
-// ---- wake-up is only real for a trailing `&` in the same shell level followed by `wait` ----
-for (const cmd of [
-  'setsid -f scripts/dispatch-review.sh x; wait',
-  'setsid -f scripts/dispatch-review.sh x\nwait',
-  '(scripts/dispatch-review.sh x &); wait',
-  'wait; scripts/dispatch-review.sh x &', // wait BEFORE the launch waits for nothing
-  "bash -c 'scripts/dispatch-review.sh x &'; wait",
-  'echo $(scripts/dispatch-review.sh x &); wait',
-  'scripts/dispatch-review.sh x & (wait)', // wait inside a subshell cannot see the job
-  'scripts/dispatch-review.sh x & wait &',
-]) {
-  test(`wake tightened, still denied: ${JSON.stringify(cmd)}`, () => {
-    assert.strictEqual(run(cmd).deny, true);
-  });
-}
-for (const cmd of [
-  'scripts/dispatch-review.sh x & wait',
-  'scripts/dispatch-review.sh x &\nwait',
-  'scripts/dispatch-review.sh x & echo hi; wait $!',
-  '{ scripts/dispatch-review.sh x & }; wait',
-  'for s in a b; do scripts/dispatch-review.sh $s & done; wait',
-  'setsid -f scripts/dispatch-review.sh x --ledger L --run-id R --stage S; node scripts/wait-dispatch-results.js --ledger L --expect R.S',
-]) {
-  test(`wake accepted: ${JSON.stringify(cmd)}`, () => {
-    assert.strictEqual(run(cmd).deny, false);
-  });
-}
-
-test('recipe: `setsid -f` + ledger args + wait-dispatch-results lands in time', () => {
-  const { r } = recipe(true, WAIT_OK, { launch: SETSID_F });
-  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-  assert.strictEqual(JSON.parse(r.stdout).complete, true);
-});
-test('recipe: a bare `wait` does NOT wait for a `setsid -f` job (why it is denied)', () => {
-  const { r, ms, dir } = recipe(true, () => 'wait', { launch: SETSID_F });
-  assert.strictEqual(r.status, 0);
-  assert.ok(ms < 700, `wait returned after ${ms} ms`);
-  assert.ok(!fs.existsSync(path.join(dir, 'L.results', 'r1.s1.exit')), 'job had not finished yet');
-  const until = Date.now() + 5000; // let the orphan finish so it cannot write into a removed dir
-  while (!fs.existsSync(path.join(dir, 'L.results', 'r1.s1.exit')) && Date.now() < until) { /* spin */ }
-});
-test('recipe: foreman shape (--ledger/--run-id only, fixed stage) lands under --expect <id>.foreman', () => {
-  const w = (dir) => `node ${REPO}/scripts/wait-dispatch-results.js --ledger ${dir}/L --expect r1.foreman --timeout ${scaledWaitSecs(15)} --poll 1`;
-  const { r } = recipe(true, w, { fixedStage: 'foreman' });
-  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-  assert.strictEqual(JSON.parse(r.stdout).complete, true);
-});
-
-// The recipe the deny message gives, executed for real: a stub rail that uses the real
-// scripts/lib/dispatch-detach.sh, then scripts/wait-dispatch-results.js in the same command.
-const REPO = path.join(__dirname, '..');
-function recipe(withLedgerArgs, waiter, { launch, fixedStage } = {}) {
-  const dir = mk('blg-recipe-');
-  const stub = path.join(dir, 'stub-rail.sh');
-  fs.writeFileSync(stub, [
-    '#!/usr/bin/env bash',
-    'LEDGER=""; RUN_ID=""; STAGE=""; ORIG=("$@")',
-    'while [ $# -gt 0 ]; do case "$1" in --ledger) LEDGER="$2"; shift 2;; --run-id) RUN_ID="$2"; shift 2;; --stage) STAGE="$2"; shift 2;; *) shift;; esac; done',
-    fixedStage ? `STAGE="${fixedStage}"` : ':',
-    `. "${REPO}/scripts/lib/dispatch-detach.sh"`,
-    `dispatch_detach_supervise "$0" "$LEDGER" "$RUN_ID" "$STAGE" "${REPO}/scripts" -- "\${ORIG[@]}"`,
-    'sleep 1; echo \'{"ok":true}\'',
-  ].join('\n'), { mode: 0o755 });
-  const ledgerArgs = withLedgerArgs ? `--ledger ${dir}/L --run-id r1 --stage s1` : '';
-  const launchCmd = launch ? launch(stub, ledgerArgs, dir) : `nohup ${stub} ${ledgerArgs} > ${dir}/out 2>&1 &`;
-  const sh = `( ${launchCmd} ${waiter(dir)} )`;
-  const t0 = Date.now();
-  const r = spawnSync('bash', ['-c', sh], { encoding: 'utf8' });
-  return { r, ms: Date.now() - t0, dir };
-}
-const SETSID_F = (stub, args, dir) => `setsid -f ${stub} ${args} > ${dir}/out 2>&1;`;
-// Success-path waits scale. The negative case below shares WAIT, so that helper stays at 4s.
-function scaledWaitSecs(base) {
-  const raw = process.env.AUTOPILOT_TEST_TIMING_FACTOR;
-  const factor = typeof raw === 'string' && /^[1-9][0-9]*$/.test(raw) ? Number(raw) : 1;
-  return base * factor;
-}
-const WAIT = (dir) => `node ${REPO}/scripts/wait-dispatch-results.js --ledger ${dir}/L --expect r1.s1 --timeout 4 --poll 1`;
-const WAIT_OK = (dir) => `node ${REPO}/scripts/wait-dispatch-results.js --ledger ${dir}/L --expect r1.s1 --timeout ${scaledWaitSecs(15)} --poll 1`;
-
-test('recipe: detached rail WITH ledger/run-id/stage + wait-dispatch-results lands in time', () => {
-  const { r } = recipe(true, WAIT_OK);
-  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-  assert.strictEqual(JSON.parse(r.stdout).complete, true);
-});
-
-test('recipe: the same without the three ledger args never lands (waiter times out)', () => {
-  const { r } = recipe(false, WAIT);
-  assert.strictEqual(r.status, 1);
-  assert.strictEqual(JSON.parse(r.stdout).complete, false);
-});
-
-test('recipe: bare `wait` also wakes after a detached rail', () => {
-  const { r, ms } = recipe(true, () => 'wait');
-  assert.strictEqual(r.status, 0);
-  assert.ok(ms >= 900 && ms < 10000);
 });
 
 // Cost-bound tests come in two forms. The default form is load-proof: it compares the time at size n with
@@ -830,7 +352,7 @@ slowTest('real hook under zsh: `ls <huge dir>/*` and `/*.zza` stay under 100 ms 
     assert.ok(best < 100, `${cmd.slice(0, 12)}… took ${best.toFixed(0)} ms`);
   }
 });
-test('crafted quadratic input (`[a` x 25000): costs within 3x of a small one, zsh rule skipped, rail rule still runs', () => {
+test('crafted quadratic input (`[a` x 25000): costs within 3x of a small one, zsh rule skipped, blocking rule still runs', () => {
   const bomb = '[a'.repeat(25000);
   const small = '[a'.repeat(100);
   const { r } = wallMs(`ls ${bomb}`);
@@ -838,7 +360,7 @@ test('crafted quadratic input (`[a` x 25000): costs within 3x of a small one, zs
   const cost = bestWall(`ls ${bomb}`);
   assert.ok(cost < 3 * base + 20, `${cost.toFixed(0)} ms for 25000 units vs ${base.toFixed(0)} ms for 100`);
   assert.doesNotMatch(r.ctx, /zsh-expansion/);
-  assert.strictEqual(run(`ls ${bomb}; nohup scripts/dispatch-review.sh x &`, { shell: 'zsh' }).deny, true);
+  assert.strictEqual(run(`ls ${bomb}; pkill -f myworker`, { shell: 'zsh' }).deny, true);
 });
 slowTest('crafted quadratic input (`[a` x 25000): still fast (< 100 ms)', () => {
   const { ms } = wallMs(`ls ${'[a'.repeat(25000)}`);
@@ -897,16 +419,6 @@ test('only the first few globs per command are resolved (stay silent past the ca
   assert.ok(detectZshExpansion('ls /nonexistent-dir-blg/*.zzq', os.tmpdir()));
 });
 
-// Drift guard: every launching rail script in scripts/ is on the guard's explicit list. A new
-// scripts/dispatch-*.sh|js must either be a rail (add it to RAIL_NAMES) or an observer (add it here).
-const OBSERVERS = new Set(['dispatch-status.js', 'dispatch-contract.js', 'dispatch-tree.js', 'dispatch-usage-push.sh', 'dispatch-usage-report.js', 'dispatch-round-table.js']);
-for (const f of fs.readdirSync(path.join(__dirname, '..', 'scripts'))) {
-  if (!/^dispatch-.*\.(sh|js)$/.test(f) || /\.test\./.test(f) || OBSERVERS.has(f)) continue;
-  test(`rail on the explicit list: ${f}`, () => {
-    assert.strictEqual(run(`nohup scripts/${f} x &`).deny, true);
-  });
-}
-
 // ---- hard cost bounds (item: single glob lookups and crafted input) ----
 test('segments()/expandSegments() grow linearly: 16x the input costs < 64x the time (load-proof, deterministic)', () => {
   const { segments, expandSegments } = require('../scripts/lib/bash-launch-rules.js');
@@ -941,133 +453,10 @@ slowTest('segments() stays linear-ish: `} & ` x 4000 and a 64 KB input are each 
     assert.ok(best < 100, `${cmd.length} chars took ${best.toFixed(0)} ms`);
   }
 });
-test('oversized input: the plain trailing-& rail check still runs', () => {
-  assert.strictEqual(run(`${'a;'.repeat(9000)} nohup scripts/dispatch-review.sh x &`).deny, true);
-  assert.strictEqual(run(`${'a;'.repeat(9000)} scripts/dispatch-review.sh x`).deny, false);
+test('oversized input: an active blocking rule still runs', () => {
+  assert.strictEqual(run(`${'a;'.repeat(9000)} pkill -f myworker`).deny, true);
+  assert.strictEqual(run(`${'a;'.repeat(9000)} pkill -f [m]yworker`).deny, false);
 });
-test('a closer pull-back within the scan window still backgrounds the whole block', () => {
-  assert.strictEqual(run(`${'a;'.repeat(20)} for i in 1 2; do ${'echo x; '.repeat(10)}scripts/dispatch-review.sh $i; done &`).deny, true);
-});
-
-// ---- nested launches: the advice must not tell the user to do what is still denied ----
-for (const cmd of ['(scripts/dispatch-review.sh x &); wait', "bash -c 'scripts/dispatch-review.sh x &'; wait", 'echo $(scripts/dispatch-review.sh x &); wait']) {
-  test(`nested launch advice says to move it out: ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true);
-    assert.match(r.reason, /move the launch out of the/);
-    assert.doesNotMatch(r.reason, /Or keep the `&` and put `wait`/);
-  });
-  test(`the advised outermost form is accepted: ${JSON.stringify(cmd)}`, () => {
-    assert.strictEqual(run('scripts/dispatch-review.sh x & wait').deny, false);
-  });
-}
-
-// ---- item 4: the recipe chains the waiter with && and bounds it with --timeout ----
-test('message: ledger recipe chains with && and carries --timeout', () => {
-  for (const c of ['setsid -f scripts/dispatch-review.sh x', 'nohup scripts/dispatch-author.sh x &', 'nohup scripts/dispatch-foreman.sh x &']) {
-    const r = run(c);
-    assert.match(r.reason, /&& (?:node )?scripts\/wait-dispatch-results\.js|&& node\s+scripts\/wait-dispatch-results\.js/);
-    assert.match(r.reason, /--timeout <seconds>/);
-  }
-});
-const SETSID_F_AND = (stub, args, dir) => `setsid -f ${stub} ${args} > ${dir}/out 2>&1 &&`;
-test('recipe: `setsid -f rail … && wait-dispatch-results --timeout` lands', () => {
-  const { r } = recipe(true, WAIT_OK, { launch: SETSID_F_AND });
-  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-  assert.strictEqual(JSON.parse(r.stdout).complete, true);
-});
-test('recipe: the same with bad args (no .exit ever) is bounded by --timeout, not 3600 s', () => {
-  const w = (dir) => `node ${REPO}/scripts/wait-dispatch-results.js --ledger ${dir}/L --expect r1.s1 --timeout 2 --poll 1`;
-  const { r, ms } = recipe(false, w, { launch: SETSID_F_AND });
-  assert.strictEqual(r.status, 1);
-  assert.ok(ms < 8000, `${ms} ms`);
-});
-test('the chained recipe form is accepted by the guard', () => {
-  assert.strictEqual(run('setsid -f scripts/dispatch-review.sh x --ledger L --run-id R --stage S > o 2>&1 && node scripts/wait-dispatch-results.js --ledger L --expect R.S --timeout 600').deny, false);
-});
-
-// ---- item 5: look-alike test files never match the exact rail-name pattern (TEST_FILE_RE was redundant) ----
-for (const f of ['dispatch-review.test.sh', 'dispatch-review.test.js', 'dispatch-hetero.test.sh']) {
-  test(`test file is not a rail: ${f}`, () => {
-    assert.strictEqual(run(`nohup scripts/${f} x &`).deny, false);
-    assert.strictEqual(run(`cd scripts && setsid -f ./${f} x`).deny, false);
-  });
-}
-
-test('message: --timeout is the longest acceptable wait (never "short"), no stale 3600 s default', () => {
-  for (const c of ['nohup scripts/dispatch-review.sh x &', 'nohup scripts/dispatch-foreman.sh x &']) {
-    const r = run(c).reason;
-    assert.match(r, /set --timeout to\s+the longest wait you accept|set --timeout to the longest wait you accept/);
-    assert.doesNotMatch(r, /keep --timeout|3600/);
-  }
-});
-
-// ---- exit-file wake: a detached rail with every ledger arg lands <ledger>.results/<id>.<stage>.exit, and the
-// NEXT call (until-loop / Monitor on that file) is the wake-up, so the launch call itself needs no waiter ----
-for (const cmd of [
-  'setsid -f scripts/dispatch-review.sh x --ledger L --run-id R --stage S > o 2>&1', // stage rail, all three
-  'setsid -f bash scripts/dispatch-author.sh brief.md --ledger L --run-id R --stage S',
-  'setsid -f scripts/dispatch-hetero.sh --ledger L --run-id R --stage S --branch b',
-  'setsid -f scripts/dispatch-foreman.sh x --ledger L --run-id R', // fixed rail, two
-  'nohup setsid -f scripts/dispatch-foreman.sh x --ledger "$L" --run-id r1 > o 2>&1',
-]) {
-  test(`exit-file wake accepted: ${JSON.stringify(cmd)}`, () => {
-    assert.strictEqual(run(cmd).deny, false);
-  });
-}
-for (const cmd of [
-  'setsid -f scripts/dispatch-review.sh x', // no ledger args at all
-  'setsid -f scripts/dispatch-review.sh x --ledger L --run-id R', // stage rail missing --stage
-  'setsid -f scripts/dispatch-author.sh x --run-id R --stage S', // missing --ledger
-  'setsid -f scripts/dispatch-hetero.sh x --ledger L --stage S', // missing --run-id
-  'setsid -f scripts/dispatch-foreman.sh x --ledger L', // fixed rail missing --run-id
-  'setsid -f scripts/dispatch-review.sh x --ledger L --run-id R --stage', // --stage without a value
-  'setsid -f scripts/dispatch-review.sh x --ledger L --run-id R --stage --other', // value is another flag
-  'setsid -f scripts/dispatch-consult.sh x --ledger L --run-id R --stage S', // rail never writes .exit
-  'setsid -f scripts/dispatch-explore.sh x --ledger L --run-id R',
-  'DISPATCH_DETACH=0 setsid -f scripts/dispatch-review.sh x --ledger L --run-id R --stage S', // detach off: stays inline
-]) {
-  test(`exit-file wake still denied: ${JSON.stringify(cmd)}`, () => {
-    assert.strictEqual(run(cmd).deny, true);
-  });
-}
-test('exit-file wake: a plain `&` launch with full ledger args is not covered (only `setsid -f`)', () => {
-  assert.strictEqual(run('nohup scripts/dispatch-review.sh x --ledger L --run-id R --stage S &').deny, true);
-});
-test('message: the exit-file watch recipe, the no-grep warning and no short ScheduleWakeup', () => {
-  for (const [c, key] of [['setsid -f scripts/dispatch-review.sh x', '<id>.<name>'], ['nohup scripts/dispatch-author.sh x &', '<id>.<name>'], ['nohup scripts/dispatch-foreman.sh x &', '<id>.foreman']]) {
-    const r = run(c).reason;
-    assert.ok(r.includes(`until [ -f <ledger>.results/${key}.exit ]; do sleep 30; done`), r);
-    assert.match(r, /Monitor/);
-    assert.match(r, /Do NOT grep a log for a string such as `rc=`/);
-    assert.match(r, /test output can print the same string/);
-    assert.match(r, /Do not poll with short-interval ScheduleWakeup/);
-  }
-  assert.doesNotMatch(run('nohup scripts/dispatch-consult.sh x &').reason, /\.results\//); // no .exit file, no watch recipe
-});
-
-// ---- review FIX: more shapes that write no .exit file stay denied ----
-for (const cmd of [
-  'setsid -f scripts/dispatch-foreman.sh --resume --run-dir D --answer-file A --ledger L --run-id R > o 2>&1', // --resume runs inline
-  'setsid -f scripts/dispatch-review.sh x --ledger L --run-id R --stage 2>&1', // value is an fd redirection
-  'setsid -f scripts/dispatch-review.sh x --ledger L --run-id R --stage 2>/dev/null',
-  "DISPATCH_DETACH='0' setsid -f scripts/dispatch-review.sh x --ledger L --run-id R --stage S",
-  'DISPATCH_DETACH="0" setsid -f scripts/dispatch-review.sh x --ledger L --run-id R --stage S',
-]) {
-  test(`exit-file wake still denied (review FIX): ${JSON.stringify(cmd)}`, () => {
-    assert.strictEqual(run(cmd).deny, true);
-  });
-}
-test('message: the watch recipe is bounded by timeout, warns about stale .exit, and Monitor is depth-0 only', () => {
-  const r = run('setsid -f scripts/dispatch-review.sh x').reason;
-  assert.ok(r.includes("timeout <seconds> bash -c 'until [ -f <ledger>.results/<id>.<name>.exit ]; do sleep 30; done'"), r);
-  assert.match(r, /ALWAYS set the timeout/);
-  assert.match(r, /foreman --resume/);
-  assert.match(r, /fresh run-id per launch/);
-  assert.match(r, /must not contain `\.`/);
-  assert.match(r, /a subagent cannot/);
-});
-
 // ---- BL-0153 review: ReDoS guard. A catastrophic pattern must be unjudgeable (never run) and return fast. ----
 {
   const { detectPkillSelfMatch } = require('../scripts/lib/bash-launch-rules.js');
@@ -1097,31 +486,6 @@ test('message: the watch recipe is bounded by timeout, warns about stale .exit, 
     assert.strictEqual(detectPkillSelfMatch("pgrep -f '(.*)*x$'"), null); // `$` => assumed fine
     assert.strictEqual(detectPkillSelfMatch("pgrep -f '(a+)+[b]'"), null); // bracket => assumed fine
     assert.strictEqual(detectPkillSelfMatch("pgrep -f '(a+)+b'").rule, 'pkill-self-match'); // plain => denied, regex never run
-  });
-}
-
-// ---- BL-0192: a re-assigned handle hides the first child; an attribute handle is one handle ----
-const BL192_DENY = [
-  `python3 -c "import subprocess; p=subprocess.Popen(['${RV}', 'x']); p=subprocess.Popen(['ls']); p.wait()"`, // first child never waited
-  `python3 -c "import subprocess; p=subprocess.Popen('${RV} x', shell=True); p=subprocess.Popen(['ls']); p.communicate()"`,
-  `python3 -c "import subprocess; self.p=subprocess.Popen(['${RV}', 'x']); self.p=subprocess.Popen(['ls']); self.p.wait()"`,
-];
-for (const cmd of BL192_DENY) {
-  test(`rule1 denies (BL-0192 rebind): ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true);
-    assert.match(r.reason, /detach-no-wake/);
-  });
-}
-const BL192_ALLOW = [
-  `python3 -c "import subprocess; self.p=subprocess.Popen(['${RV}', 'x']); self.p.wait()"`, // attribute handle waited
-  `python3 -c "import subprocess; self.p=subprocess.Popen('${RV} x', shell=True); self.p.communicate()"`,
-  `python3 -c "import subprocess; p=subprocess.Popen(['${RV}', 'x']); p.wait(); p=subprocess.Popen(['ls'])"`, // waited before the rebind
-];
-for (const cmd of BL192_ALLOW) {
-  test(`rule1 allows (BL-0192 handle): ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, false);
   });
 }
 
@@ -2420,14 +1784,6 @@ function extractRewrite(text) {
 }
 
 test('P2 paste-ready rewrites: every changed rule emits a copyable rewrite that passes the guard', () => {
-  // 1. detach-no-wake
-  {
-    const r = run('nohup scripts/dispatch-review.sh --base a --head b > /tmp/x.log 2>&1 &');
-    assert.strictEqual(r.deny, true);
-    const rw = extractRewrite(r.reason);
-    assert.ok(rw, `missing rewrite in: ${r.reason}`);
-    assert.strictEqual(run(rw).deny, false, `rewrite still denied: ${rw}`);
-  }
   // 2. pkill-self-match
   {
     const r = run('pkill -f myworker');

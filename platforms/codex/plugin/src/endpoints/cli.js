@@ -388,7 +388,7 @@ function cmdTest(io, rest) {
 
   // Load endpoints env first
   const loadedEnv = loadEndpointsEnv({ env: io.env, cwd: io.cwd, warn: () => {} });
-  if (loadedEnv.rejected) {
+  if (loadedEnv.rejected && loadedEnv.endpointSource === 'managed') {
     const code = loadedEnv.error || loadedEnv.reason || 'endpoints_env_rejected';
     if (jsonMode) io.stdout.write(JSON.stringify({ outcome: 'refused', reason: code }) + '\n');
     else io.stderr.write(`ERROR: ${code}\n`);

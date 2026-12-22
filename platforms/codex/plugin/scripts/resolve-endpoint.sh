@@ -227,11 +227,25 @@ ENDPOINT_KEY_RE='^AUTOPILOT_ENDPOINT_[A-Z0-9_]+_(URL|TOKEN|TOKEN_FILE|TRANSPORT)
 endpoints_file_fallback() {
   local managed_root="${1:-$(_autopilot_managed_root_default)}"
   local managed_uid="${2:-$(_autopilot_managed_uid_default)}"
-  local managed_account="${3:-$(_autopilot_managed_account_name)}"
-  local managed_file
+  local managed_account=""
+  if [ -n "${3:-}" ]; then managed_account="$3"; fi
+  local managed_file managed_state
   ENDPOINT_SOURCE="legacy"; ENDPOINT_DRIFT=(); ENDPOINT_LEGACY_ONLY=(); ENDPOINT_REFUSED=0; ENDPOINT_REFUSAL_CODE=""
-  managed_file="$(_autopilot_managed_endpoints_file "$managed_root" "$managed_account")"
-  if [ -L "$managed_file" ] || [ -e "$managed_file" ]; then
+  if [ -z "$managed_account" ]; then
+    if ! managed_account="$(_autopilot_managed_account_name)"; then
+      ENDPOINT_SOURCE="managed"; ENDPOINT_REFUSED=1; ENDPOINT_REFUSAL_CODE="managed_endpoints_refused"
+      printf 'resolve-endpoint: refusing managed endpoints file (cannot determine account)\n' >&2
+      return 1
+    fi
+  fi
+  if ! managed_file="$(_autopilot_managed_endpoints_file "$managed_root" "$managed_account")"; then
+    ENDPOINT_SOURCE="managed"; ENDPOINT_REFUSED=1; ENDPOINT_REFUSAL_CODE="managed_endpoints_refused"
+    printf 'resolve-endpoint: refusing managed endpoints file (cannot determine account)\n' >&2
+    return 1
+  fi
+  _autopilot_managed_lookup "$managed_file"
+  managed_state="$_AE_LOOKUP"
+  if [ "$managed_state" != "absent" ]; then
     ENDPOINT_SOURCE="managed"
     if autopilot_load_endpoints_env "$managed_root" "$managed_uid" "$managed_account"; then
       local _drift_keys="${_AE_DRIFT:-}" _legacy_keys="${_AE_LEGACY_ONLY:-}"
@@ -267,7 +281,7 @@ endpoints_file_fallback() {
   local line key val
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line#"${line%%[![:space:]]*}"}"
-    case "$line" in export\ *) line="${line#export }"; line="${line#"${line%%[![:space:]]*}"}" ;; esac
+    case "$line" in export[[:blank:]]*) line="${line#export}"; line="${line#"${line%%[![:space:]]*}"}" ;; esac
     case "$line" in *=*) ;; *) continue ;; esac
     key="${line%%=*}"; val="${line#*=}"
     [[ "$key" =~ $ENDPOINT_KEY_RE ]] || continue

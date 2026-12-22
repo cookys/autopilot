@@ -174,13 +174,30 @@ function runEndpoint(engine, env, work, home, timeout) {
 // Both local runners gate the brief before invoking the CLI and share patch collection and cleanup.
 function dispatchSandbox(a, env) {
   const endpointRun = a.engine === 'endpoint';
-  if (endpointRun) {
-    env = { ...env };
-    const loaded = require('./lib/load-endpoints-env').loadEndpointsEnv({ env });
-    if (loaded.rejected) throw new Refusal(loaded.error || 'endpoints_env_rejected', loaded.reason || 'managed endpoints policy');
-  }
+  env = { ...env };
   const endpoint = endpointRun ? a.endpoint : 'minimax';
-  const model = a.model || (endpointRun ? ENDPOINT_MODELS[endpoint] : 'MiniMax-M3');
+  const endpointLoader = require('./lib/load-endpoints-env');
+  const loaded = endpointLoader.loadEndpointsEnv({ env });
+  if (loaded.rejected && loaded.endpointSource === 'managed') {
+    throw new Refusal(loaded.error || 'endpoints_env_rejected', loaded.reason || 'managed endpoints policy');
+  }
+  let managedModel = '';
+  if (loaded.endpointSource === 'managed') {
+    const info = endpointLoader.inspectManaged();
+    if (info && info.present && info.qualified) {
+      managedModel = info.entries[`AUTOPILOT_ENDPOINT_${endpoint.toUpperCase()}_MODEL`] || '';
+    }
+  }
+  const model = a.model
+    || managedModel
+    || (endpointRun ? ENDPOINT_MODELS[endpoint] : 'MiniMax-M3');
+  const overrideCheck = endpointLoader.checkEndpointOverrides({
+    model: a.model || '',
+    endpoint,
+  });
+  if (overrideCheck.rejected) {
+    throw new Refusal(overrideCheck.error || 'endpoint_override_refused', overrideCheck.reason || 'endpoint override policy');
+  }
   const engine = { runner: endpointRun ? 'cc-shim' : 'pi', model, endpoint };
   const tier = a.tier.toUpperCase();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model)) throw new Refusal('usage', 'invalid model name');

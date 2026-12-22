@@ -285,18 +285,21 @@ assert_contains "$out" "TOKEN=[$FAKE_LEGACY_TOKEN]" "no managed file: legacy tok
 assert_not_contains "$out" 'DRIFT ' "no managed file: no drift line"
 assert_not_contains "$out" 'refusing' "no managed file: no refusal line"
 
-env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F_L/legacy.env" bash "$RESOLVE" glm > "$WORK/legacy1.json" 2>"$WORK/legacy1.err"; rc1=$?
-env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F_L/legacy.env" bash -c '
-  export RESOLVE_ENDPOINT_FUNCS_ONLY=1
-  . "$1/resolve-endpoint.sh"
-  endpoints_file_fallback "$2" "$3" || true
-  resolve_single glm; rc=$?
-  emit_result_json
-  exit "$rc"
-' _ "$REPO_ROOT/scripts" "$WORK/no-managed-root" "$MYUID" > "$WORK/legacy2.json" 2>"$WORK/legacy2.err"; rc2=$?
-assert_exit_code "$rc1" 0 "no managed file: default resolve exits 0"
-assert_exit_code "$rc2" 0 "no managed file: injected absent root exits 0"
-assert_eq "$(cat "$WORK/legacy1.json")" "$(cat "$WORK/legacy2.json")" "no managed file: resolve output matches legacy path"
+resolve_legacy_json() { # <root> <uid> <envfile> <out> <err>
+  env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$3" bash -c '
+    export RESOLVE_ENDPOINT_FUNCS_ONLY=1
+    . "$1/resolve-endpoint.sh"
+    endpoints_file_fallback "$2" "$3" || true
+    resolve_single glm; rc=$?
+    emit_result_json
+    exit "$rc"
+  ' _ "$REPO_ROOT/scripts" "$1" "$2" > "$4" 2> "$5"
+}
+resolve_legacy_json "$WORK/no-managed-root" "$MYUID" "$F_L/legacy.env" "$WORK/legacy1.json" "$WORK/legacy1.err"; rc1=$?
+resolve_legacy_json "$WORK/other-missing-root" "$MYUID" "$F_L/legacy.env" "$WORK/legacy2.json" "$WORK/legacy2.err"; rc2=$?
+assert_exit_code "$rc1" 0 "no managed file: injected absent root resolve exits 0"
+assert_exit_code "$rc2" 0 "no managed file: second injected absent root exits 0"
+assert_eq "$(cat "$WORK/legacy1.json")" "$(cat "$WORK/legacy2.json")" "no managed file: resolve output is identical across absent roots"
 assert_contains "$(cat "$WORK/legacy2.json")" '"endpoint_source":"legacy"' "no managed file: endpoint_source legacy"
 assert_contains "$(cat "$WORK/legacy2.json")" '"drift":[]' "no managed file: drift empty list"
 assert_eq "" "$(cat "$WORK/legacy1.err")$(cat "$WORK/legacy2.err")" "no managed file: no stderr noise"
@@ -382,6 +385,182 @@ sed_mutant "$SH" "$WORK/mut2/load-endpoints-env.sh" \
 mut_out="$(load_sh "$WORK/mut2/load-endpoints-env.sh" "$FT/root" "$MYUID" "$FT/legacy.env")"; mut_rc=$?
 assert_exit_code "$mut_rc" 0 "NEG transition: mutant still loads"
 assert_contains "$mut_out" 'MM_URL=[]' "NEG transition: without legacy read minimax disappears (red)"
+
+
+# ── 9. point 2: authoritative lookup error refuses without legacy fallback; prior values stay ──
+make_lookup_error_root() { # <name> -> temp root with a self-referential account symlink (ELOOP)
+  local d="$WORK/$1"
+  rm -rf "$d"; mkdir -p "$d/root"
+  ln -s "$d/root/$ACCOUNT" "$d/root/$ACCOUNT"
+  printf '%s' "$d/root"
+}
+F2G="$(make_fixture p2good "$FAKE_GW_URL" "$FAKE_GW_TOKEN" "$FAKE_DIRECT_URL" "$FAKE_LEGACY_TOKEN")"
+lock_fixture "$F2G"
+BADROOT="$(make_lookup_error_root p2bad)"
+out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F2G/legacy.env" bash -c '
+  . "'"$SH"'"
+  autopilot_load_endpoints_env "'"$F2G/root"'" "'"$MYUID"'"; rc1=$?
+  first_loaded="${AUTOPILOT_ENDPOINTS_LOADED:-}"
+  autopilot_load_endpoints_env "'"$BADROOT"'" "'"$MYUID"'"; rc2=$?
+  echo "RC1=$rc1 RC2=$rc2"
+  echo "ERR=${_AE_ERROR:-}"
+  echo "URL=[${AUTOPILOT_ENDPOINT_GLM_URL:-}]"
+  echo "LOADED=[${AUTOPILOT_ENDPOINTS_LOADED:-}]"
+  echo "FIRST_LOADED=[$first_loaded]"
+' 2>"$WORK/p2.err")"
+assert_contains "$out" 'RC1=0 RC2=1' "point 2: lookup error refuses on second load"
+assert_contains "$out" 'ERR=managed_endpoints_refused' "point 2: managed error code"
+assert_contains "$out" "URL=[$FAKE_GW_URL]" "point 2: previously loaded value preserved"
+assert_contains "$out" 'FIRST_LOADED=[' "point 2: loaded list recorded"
+first_loaded_line="$(printf '%s\n' "$out" | sed -n 's/^FIRST_LOADED=\[\(.*\)\]$/\1/p')"
+assert_contains "$out" "LOADED=[$first_loaded_line]" "point 2: loaded list unchanged on error"
+assert_contains "$out" 'ERR=managed_endpoints_refused' "point 2: lookup error reported"
+assert_not_contains "$out" "$FAKE_DIRECT_URL" "point 2: legacy direct value not loaded"
+assert_contains "$(cat "$WORK/p2.err")" 'lookup error' "point 2: explicit lookup error diagnostic"
+# fresh process: never loaded values, only error
+fout="$(load_sh "$SH" "$BADROOT" "$MYUID" "$F2G/legacy.env")"; frc=$?
+assert_exit_code "$frc" 1 "point 2: fresh lookup error exits 1"
+assert_contains "$fout" 'ERR=managed_endpoints_refused' "point 2: fresh error code"
+assert_contains "$fout" 'URL=[]' "point 2: fresh process loads nothing"
+probe_resolve_named "$BADROOT" "$MYUID" "$F2G/legacy.env" "$WORK" glm >/dev/null; rc=$?
+assert_exit_code "$rc" 1 "point 2: resolve refuses lookup error"
+assert_not_contains "$(cat "$WORK/last.out")" "$FAKE_DIRECT_URL" "point 2: resolve does not fall back to legacy"
+assert_contains "$(cat "$WORK/last.err")" 'lookup error' "point 2: resolve reports explicit lookup error"
+# negative control: classify lookup error as absent -> legacy fallback loads
+mkdir -p "$WORK/mutp2"
+sed_mutant "$SH" "$WORK/mutp2/load-endpoints-env.sh" \
+  's|_AE_LOOKUP="error"|_AE_LOOKUP="absent"|' \
+  || fail "point 2 negative control mutation did not apply"
+mut_out="$(load_sh "$WORK/mutp2/load-endpoints-env.sh" "$BADROOT" "$MYUID" "$F2G/legacy.env")"; mut_rc=$?
+assert_exit_code "$mut_rc" 0 "NEG point 2: mutant treats lookup error as absent"
+assert_contains "$mut_out" "URL=[$FAKE_DIRECT_URL]" "NEG point 2: mutant falls back to legacy direct"
+
+# ── 10. point 3: account only from system account data (id -un), never USER ──
+P3="$WORK/p3"
+mkdir -p "$P3/root/$ACCOUNT" "$P3/root/evil-acct"
+printf 'AUTOPILOT_ENDPOINT_GLM_URL=%s\n' "$FAKE_GW_URL" > "$P3/root/$ACCOUNT/endpoints.env"; chmod 600 "$P3/root/$ACCOUNT/endpoints.env"
+printf 'AUTOPILOT_ENDPOINT_GLM_URL=%s\n' "$FAKE_DIRECT_URL" > "$P3/root/evil-acct/endpoints.env"; chmod 600 "$P3/root/evil-acct/endpoints.env"
+chmod 555 "$P3/root" "$P3/root/$ACCOUNT" "$P3/root/evil-acct"
+out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$WORK/p3-absent.env" USER=evil-acct bash -c '
+  . "'"$SH"'"
+  autopilot_load_endpoints_env "'"$P3/root"'" "'"$MYUID"'" >/dev/null 2>&1
+  echo "RC=$?"
+  echo "URL=[${AUTOPILOT_ENDPOINT_GLM_URL:-}]"
+')"
+assert_contains "$out" 'RC=0' "point 3: normal load succeeds"
+assert_contains "$out" "URL=[$FAKE_GW_URL]" "point 3: USER env is ignored; system account used"
+REAL_ID="$(command -v id)"
+mkdir -p "$WORK/p3bin"
+cat > "$WORK/p3bin/id" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "-un" ]; then exit 1; fi
+exec "$REAL_ID" "\$@"
+EOF
+chmod +x "$WORK/p3bin/id"
+out="$(env -i PATH="$WORK/p3bin:$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$WORK/p3-absent.env" USER="$ACCOUNT" bash -c '
+  . "'"$SH"'"
+  autopilot_load_endpoints_env "'"$P3/root"'" "'"$MYUID"'" >/dev/null 2>&1
+  echo "RC=$?"
+  echo "ERR=${_AE_ERROR:-}"
+  echo "URL=[${AUTOPILOT_ENDPOINT_GLM_URL:-}]"
+')"
+assert_contains "$out" 'RC=1' "point 3: unavailable account refuses"
+assert_contains "$out" 'ERR=managed_endpoints_refused' "point 3: unavailable account error code"
+assert_contains "$out" 'URL=[]' "point 3: no USER fallback loaded"
+
+# ── 11. point 4: export accepts space or Tab in managed/legacy/overlay ──
+P4="$WORK/p4"
+mkdir -p "$P4/root/$ACCOUNT" "$P4/endpoints.d"
+printf 'export\tAUTOPILOT_ENDPOINT_GLM_URL=%s\nexport AUTOPILOT_ENDPOINT_GLM_TOKEN=%s\nexport\tAUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=%s\n' \
+  "$FAKE_GW_URL" "$FAKE_GW_TOKEN" "$FAKE_GW_URL" > "$P4/root/$ACCOUNT/endpoints.env"
+chmod 600 "$P4/root/$ACCOUNT/endpoints.env"
+printf 'export\tAUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=%s\n' "$FAKE_LEGACY_TOKEN" > "$P4/legacy.env"; chmod 600 "$P4/legacy.env"
+P4REPO="$WORK/p4repo"; mkdir -p "$P4REPO"
+git -C "$P4REPO" init -q >/dev/null 2>&1
+git -C "$P4REPO" remote add origin https://example.com/p4.git
+P4KEY="$(cd "$P4REPO" && bash -c '. "'"$SH"'"; _autopilot_repo_key')"
+printf 'export\tAUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=overlay-tab-tok\n' > "$P4/endpoints.d/$P4KEY.env"; chmod 600 "$P4/endpoints.d/$P4KEY.env"
+chmod 555 "$P4/root" "$P4/root/$ACCOUNT"
+out="$(cd "$P4REPO" && load_sh "$SH" "$P4/root" "$MYUID" "$P4/legacy.env")"; rc=$?
+assert_exit_code "$rc" 0 "point 4: tab export load succeeds"
+assert_contains "$out" "URL=[$FAKE_GW_URL]" "point 4: managed export<TAB> parsed"
+assert_contains "$out" "TOKEN=[$FAKE_GW_TOKEN]" "point 4: managed export<SPACE> parsed"
+assert_contains "$out" "Q_URL=[$FAKE_GW_URL]" "point 4: managed tab parses QWEN URL"
+assert_contains "$out" 'Q_TOKEN=[overlay-tab-tok]' "point 4: overlay export<TAB> parsed and wins"
+P4LEG="$WORK/p4legacy.env"
+printf 'export\tAUTOPILOT_ENDPOINT_GLM_URL=%s\n' "$FAKE_DIRECT_URL" > "$P4LEG"; chmod 600 "$P4LEG"
+out="$(load_sh "$SH" "$WORK/no-managed-root" "$MYUID" "$P4LEG")"; rc=$?
+assert_exit_code "$rc" 0 "point 4: legacy tab load succeeds"
+assert_contains "$out" "URL=[$FAKE_DIRECT_URL]" "point 4: legacy export<TAB> parsed"
+
+# ── 12. point 5: rejected legacy blocks overlay; empty overlay does not block legacy ──
+P5="$WORK/p5"
+mkdir -p "$P5/root/$ACCOUNT" "$P5/endpoints.d"
+printf 'AUTOPILOT_ENDPOINT_GLM_URL=%s\nAUTOPILOT_ENDPOINT_GLM_TOKEN=%s\n' "$FAKE_GW_URL" "$FAKE_GW_TOKEN" > "$P5/root/$ACCOUNT/endpoints.env"; chmod 600 "$P5/root/$ACCOUNT/endpoints.env"
+printf 'AUTOPILOT_ENDPOINT_MINIMAX_URL=%s\n' "$FAKE_DIRECT_URL" > "$P5/legacy.env"; chmod 666 "$P5/legacy.env"
+P5REPO="$WORK/p5repo"; mkdir -p "$P5REPO"
+git -C "$P5REPO" init -q >/dev/null 2>&1
+git -C "$P5REPO" remote add origin https://example.com/p5.git
+P5KEY="$(cd "$P5REPO" && bash -c '. "'"$SH"'"; _autopilot_repo_key')"
+printf 'AUTOPILOT_ENDPOINT_MINIMAX_URL=%s\n' "$FAKE_DIRECT_URL" > "$P5/endpoints.d/$P5KEY.env"; chmod 600 "$P5/endpoints.d/$P5KEY.env"
+chmod 555 "$P5/root" "$P5/root/$ACCOUNT"
+out="$(cd "$P5REPO" && load_sh "$SH" "$P5/root" "$MYUID" "$P5/legacy.env")"; rc=$?
+assert_exit_code "$rc" 0 "point 5: managed still loads with rejected legacy"
+assert_contains "$out" "URL=[$FAKE_GW_URL]" "point 5: managed URL loads"
+assert_contains "$out" 'MM_URL=[]' "point 5: rejected legacy blocks overlay load"
+P5B="$WORK/p5b"
+mkdir -p "$P5B/root/$ACCOUNT" "$P5B/endpoints.d"
+printf 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=%s\n' "$FAKE_GW_URL" > "$P5B/root/$ACCOUNT/endpoints.env"; chmod 600 "$P5B/root/$ACCOUNT/endpoints.env"
+printf 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=%s\n' "$FAKE_LEGACY_TOKEN" > "$P5B/legacy.env"; chmod 600 "$P5B/legacy.env"
+P5BREPO="$WORK/p5brepo"; mkdir -p "$P5BREPO"
+git -C "$P5BREPO" init -q >/dev/null 2>&1
+git -C "$P5BREPO" remote add origin https://example.com/p5b.git
+P5BKEY="$(cd "$P5BREPO" && bash -c '. "'"$SH"'"; _autopilot_repo_key')"
+printf 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=\n' > "$P5B/endpoints.d/$P5BKEY.env"; chmod 600 "$P5B/endpoints.d/$P5BKEY.env"
+chmod 555 "$P5B/root" "$P5B/root/$ACCOUNT"
+out="$(cd "$P5BREPO" && load_sh "$SH" "$P5B/root" "$MYUID" "$P5B/legacy.env")"; rc=$?
+assert_exit_code "$rc" 0 "point 5: empty overlay merge succeeds"
+assert_contains "$out" "Q_URL=[$FAKE_GW_URL]" "point 5: managed URL wins"
+assert_contains "$out" "Q_TOKEN=[$FAKE_LEGACY_TOKEN]" "point 5: empty overlay does not block legacy non-empty token"
+mkdir -p "$WORK/mutp5"
+sed_mutant "$SH" "$WORK/mutp5/load-endpoints-env.sh" \
+  's|_AE_LEGACY_STATUS="rejected"|_AE_LEGACY_STATUS="ok"|' \
+  || fail "point 5 negative control mutation did not apply"
+mut_out="$(cd "$P5REPO" && load_sh "$WORK/mutp5/load-endpoints-env.sh" "$P5/root" "$MYUID" "$P5/legacy.env")"
+assert_contains "$mut_out" "MM_URL=[$FAKE_DIRECT_URL]" "NEG point 5: mutant loads overlay despite rejected legacy"
+
+# ── 13. point 8: rejection leaves caller environment (AUTOPILOT_ENDPOINTS_LOADED) untouched ──
+out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F1/legacy.env" \
+  AUTOPILOT_ENDPOINTS_LOADED=PRESET AUTOPILOT_ENDPOINT_GLM_URL="$FAKE_DIRECT_URL" bash -c '
+    . "'"$SH"'"
+    autopilot_load_endpoints_env "'"$F1/root"'" "'"$MYUID"'" >/dev/null 2>&1; rc=$?
+    echo "RC=$rc"
+    echo "ERR=${_AE_ERROR:-}"
+    echo "LOADED=[${AUTOPILOT_ENDPOINTS_LOADED:-}]"
+    echo "URL=[${AUTOPILOT_ENDPOINT_GLM_URL:-}]"
+  ')"
+assert_contains "$out" 'RC=1' "point 8: override refusal exits 1"
+assert_contains "$out" 'ERR=endpoint_override_refused' "point 8: override refusal code"
+assert_contains "$out" 'LOADED=[PRESET]' "point 8: AUTOPILOT_ENDPOINTS_LOADED not cleared before validation"
+assert_contains "$out" "URL=[$FAKE_DIRECT_URL]" "point 8: caller env unchanged on refusal"
+
+# ── 14. point 9 (shell resolver): legacy rejection without managed keeps existing env creds ──
+P9ROOT="$WORK/p9-no-managed-root"; mkdir -p "$P9ROOT"
+P9LEG="$WORK/p9-legacy.env"
+printf 'AUTOPILOT_ENDPOINT_GLM_URL=%s\nAUTOPILOT_ENDPOINT_GLM_TOKEN=%s\n' "$FAKE_DIRECT_URL" "$FAKE_LEGACY_TOKEN" > "$P9LEG"
+chmod 666 "$P9LEG"
+out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$P9LEG" \
+  AUTOPILOT_ENDPOINT_GLM_URL="$FAKE_GW_URL" AUTOPILOT_ENDPOINT_GLM_TOKEN="$FAKE_ENV_TOKEN" bash -c '
+    export RESOLVE_ENDPOINT_FUNCS_ONLY=1
+    . "$1/resolve-endpoint.sh"
+    endpoints_file_fallback "$2" "$3" || true
+    resolve_single glm; rc=$?
+    echo "RC=$rc"
+    echo "URL=[${RESULT_BASE_URL:-}]"
+  ' _ "$REPO_ROOT/scripts" "$P9ROOT" "$MYUID" 2>"$WORK/p9.err")"
+assert_contains "$out" 'RC=0' "point 9 shell: legacy rejection does not block existing env credentials"
+assert_contains "$out" "URL=[$FAKE_GW_URL]" "point 9 shell: existing env URL used"
+assert_not_contains "$(cat "$WORK/p9.err")" "$FAKE_LEGACY_TOKEN" "point 9 shell: legacy token never printed"
 
 assert_eq "$REPO_HEAD_BEFORE" "$(git -C "$REPO_ROOT" rev-parse HEAD)" "tests did not move this repo's HEAD"
 finalize_test

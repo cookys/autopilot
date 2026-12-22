@@ -139,7 +139,7 @@ function endpointFileMeta(env, endpoint) {
   const file = env.AUTOPILOT_ENDPOINTS_ENV || path.join(env.HOME || os.homedir(), '.autopilot', 'endpoints.env');
   try {
     const loaded = require('./load-endpoints-env').loadEndpointsEnv({ path: file, env: copy, warn: () => {} });
-    if (loaded && loaded.rejected) {
+    if (loaded && loaded.rejected && loaded.endpointSource === 'managed') {
       return { model: '', transport: '', rejected: true, error: loaded.error || loaded.reason || 'endpoints_env_rejected' };
     }
   } catch { /* unreadable file: env only */ }
@@ -667,7 +667,7 @@ async function main() {
     // dispatch proceeds with a caller-supplied override. The value never leaves this process.
     try {
       const loaded = require('./load-endpoints-env').loadEndpointsEnv({ env: process.env, warn: () => {} });
-      if (loaded && loaded.rejected) {
+      if (loaded && loaded.rejected && loaded.endpointSource === 'managed') {
         process.stderr.write(`local-impl-slot: ${loaded.error || loaded.reason || 'endpoints_env_rejected'}\n`);
         process.exitCode = 2;
         return;

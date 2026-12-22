@@ -48,11 +48,34 @@ set +x
 # replacements ONLY through function parameters, never through environment variables.
 _autopilot_managed_root_default() { printf '%s' '/var/lib/hangar/managed'; }
 _autopilot_managed_uid_default() { printf '%s' '0'; }
-_autopilot_managed_account_name() { id -un 2>/dev/null || printf '%s' "${USER:-$(id -u)}"; }
+_autopilot_managed_account_name() {
+  local acct
+  acct="$(id -un 2>/dev/null)" || return 1
+  [ -n "$acct" ] || return 1
+  printf '%s' "$acct"
+}
 _autopilot_managed_endpoints_file() {
   local root="${1:-$(_autopilot_managed_root_default)}"
-  local account="${2:-$(_autopilot_managed_account_name)}"
+  local account="${2:-}"
+  if [ -z "$account" ]; then account="$(_autopilot_managed_account_name)" || return 1; fi
   printf '%s/%s/endpoints.env' "${root%/}" "$account"
+}
+
+# _autopilot_managed_lookup <path> — classify a lookup without conflating absence and errors.
+# Sets _AE_LOOKUP to present|absent|error. Only ENOENT/ENOTDIR (stat's C-locale text) go to
+# `absent`; permission/other lookup failures are `error` so callers refuse instead of falling
+# back to the legacy file.
+_autopilot_managed_lookup() {
+  local path="$1" out rc
+  _AE_LOOKUP=""; _AE_LOOKUP_ERR=""
+  if [ -L "$path" ]; then _AE_LOOKUP="present"; return 0; fi
+  out="$(LC_ALL=C stat "$path" 2>&1 >/dev/null)"; rc=$?
+  if [ "$rc" -eq 0 ]; then _AE_LOOKUP="present"; return 0; fi
+  case "$out" in
+    *"No such file or directory"*|*"Not a directory"*) _AE_LOOKUP="absent" ;;
+    *) _AE_LOOKUP="error"; _AE_LOOKUP_ERR="$out" ;;
+  esac
+  return 0
 }
 
 # _autopilot_endpoints_key_protected <key> — keys whose value must not override the managed
@@ -246,7 +269,7 @@ _autopilot_endpoints_parse_into_env() {
     line="${line#"${line%%[![:space:]]*}"}"          # strip leading whitespace
     [ -z "$line" ] && continue
     case "$line" in \#*) continue ;; esac            # comment
-    case "$line" in export\ *) line="${line#export }"; line="${line#"${line%%[![:space:]]*}"}" ;; esac
+    case "$line" in export[[:blank:]]*) line="${line#export}"; line="${line#"${line%%[![:space:]]*}"}" ;; esac
     case "$line" in *=*) ;; *) continue ;; esac      # must be NAME=VALUE
     key="${line%%=*}"
     val="${line#*=}"
@@ -275,11 +298,12 @@ _autopilot_endpoints_parse_map() {
   local -n _map="$2"
   local line key val
   _map=()
-  while IFS= read -r line || [ -n "$line" ]; do
+  { exec 3< "$envfile"; } 2>/dev/null || return 1
+  while IFS= read -r line <&3 || [ -n "$line" ]; do
     line="${line#"${line%%[![:space:]]*}"}"
     [ -z "$line" ] && continue
     case "$line" in \#*) continue ;; esac
-    case "$line" in export\ *) line="${line#export }"; line="${line#"${line%%[![:space:]]*}"}" ;; esac
+    case "$line" in export[[:blank:]]*) line="${line#export}"; line="${line#"${line%%[![:space:]]*}"}" ;; esac
     case "$line" in *=*) ;; *) continue ;; esac
     key="${line%%=*}"
     val="${line#*=}"
@@ -291,7 +315,9 @@ _autopilot_endpoints_parse_map() {
       val="${val:1:${#val}-2}"
     fi
     _map["$key"]="$val"
-  done < "$envfile"
+  done
+  { exec 3<&-; } 2>/dev/null || true
+  return 0
 }
 
 # _autopilot_endpoints_legacy_map_for_drift <legacy-file> <assoc-array-name> — parse the old
@@ -302,16 +328,25 @@ _autopilot_endpoints_legacy_map_for_drift() {
   local -n _lm="$map_name"
   local owner mode myuid
   _lm=()
-  [ -L "$envfile" ] && return 0
-  [ -f "$envfile" ] || return 0
+  _AE_LEGACY_STATUS="absent"
+  _autopilot_managed_lookup "$envfile"
+  case "$_AE_LOOKUP" in
+    absent) return 0 ;;
+    error) _AE_LEGACY_STATUS="rejected"; return 0 ;;
+  esac
+  if [ -L "$envfile" ]; then _AE_LEGACY_STATUS="rejected"; return 0; fi
+  if [ ! -f "$envfile" ]; then _AE_LEGACY_STATUS="rejected"; return 0; fi
   myuid="$(id -u 2>/dev/null || printf '')"
-  [ -n "$myuid" ] || return 0
+  if [ -z "$myuid" ]; then _AE_LEGACY_STATUS="rejected"; return 0; fi
   owner="$(stat -c '%u' "$envfile" 2>/dev/null || stat -f '%u' "$envfile" 2>/dev/null || printf '')"
-  [ "$owner" = "$myuid" ] || return 0
+  if [ "$owner" != "$myuid" ]; then _AE_LEGACY_STATUS="rejected"; return 0; fi
   mode="$(stat -c '%a' "$envfile" 2>/dev/null || stat -f '%Lp' "$envfile" 2>/dev/null || printf '')"
-  [ -n "$mode" ] || return 0
-  (( 0"$mode" & 022 )) && return 0
-  _autopilot_endpoints_parse_map "$envfile" "$map_name"
+  if [ -z "$mode" ]; then _AE_LEGACY_STATUS="rejected"; return 0; fi
+  if (( 0"$mode" & 022 )); then _AE_LEGACY_STATUS="rejected"; return 0; fi
+  if ! _autopilot_endpoints_parse_map "$envfile" "$map_name"; then
+    _lm=(); _AE_LEGACY_STATUS="rejected"; return 0
+  fi
+  _AE_LEGACY_STATUS="ok"
   return 0
 }
 
@@ -342,17 +377,39 @@ autopilot_load_endpoints_env() {
   set +x
   local managed_root="${1:-$(_autopilot_managed_root_default)}"
   local managed_uid="${2:-$(_autopilot_managed_uid_default)}"
-  local managed_account="${3:-$(_autopilot_managed_account_name)}"
+  local managed_account=""
+  if [ -n "${3:-}" ]; then managed_account="$3"; fi
   # ${HOME:-} — a caller under `set -u` with HOME unset (e.g. `env -i`) must not crash here.
   local base="${AUTOPILOT_ENDPOINTS_ENV:-${HOME:-}/.autopilot/endpoints.env}"
-  local managed_file
-  AUTOPILOT_ENDPOINTS_LOADED=""; _AUTOPILOT_LOADED_ACC=""
+  local managed_file managed_state legacy_status
+  _AUTOPILOT_LOADED_ACC="${AUTOPILOT_ENDPOINTS_LOADED:-}"
   _AE_SOURCE="legacy"; _AE_DRIFT=""; _AE_LEGACY_ONLY=""; _AE_ERROR=""; _AE_REFUSAL_REASON=""; _AE_DRIFT_KEYS=()
-  managed_file="$(_autopilot_managed_endpoints_file "$managed_root" "$managed_account")"
+  if [ -z "$managed_account" ]; then
+    if ! managed_account="$(_autopilot_managed_account_name)"; then
+      _AE_SOURCE="managed"; _AE_ERROR="managed_endpoints_refused"
+      _AE_REFUSAL_REASON="managed_account_unavailable"
+      printf 'load-endpoints-env: refusing managed endpoints file (cannot determine account)\n' >&2
+      return 1
+    fi
+  fi
+  if ! managed_file="$(_autopilot_managed_endpoints_file "$managed_root" "$managed_account")"; then
+    _AE_SOURCE="managed"; _AE_ERROR="managed_endpoints_refused"
+    _AE_REFUSAL_REASON="managed_account_unavailable"
+    printf 'load-endpoints-env: refusing managed endpoints file (cannot determine account)\n' >&2
+    return 1
+  fi
+  _autopilot_managed_lookup "$managed_file"
+  managed_state="$_AE_LOOKUP"
+  if [ "$managed_state" = "error" ]; then
+    _AE_SOURCE="managed"; _AE_ERROR="managed_endpoints_refused"
+    _AE_REFUSAL_REASON="managed_lookup_error"
+    printf 'load-endpoints-env: refusing managed endpoints file (lookup error): %s\n' "$managed_file" >&2
+    return 1
+  fi
 
   # Managed file present (valid or not) takes over the endpoints it defines; the legacy file is
   # still read for legacy-only endpoints and token fallback (transition period).
-  if [ -L "$managed_file" ] || [ -e "$managed_file" ]; then
+  if [ "$managed_state" = "present" ]; then
     _AE_SOURCE="managed"
     if ! _autopilot_managed_gate_ok "$managed_file" "$managed_root" "$managed_uid"; then
       _AE_ERROR="managed_endpoints_refused"
@@ -361,8 +418,14 @@ autopilot_load_endpoints_env() {
     fi
     local -A _m=() _l=() _ov=() _managed_names=() _legacy_names=() _drift_set=()
     local k name
-    _autopilot_endpoints_parse_map "$managed_file" _m
+    if ! _autopilot_endpoints_parse_map "$managed_file" _m; then
+      _AE_ERROR="managed_endpoints_refused"
+      _AE_REFUSAL_REASON="managed_read_error"
+      printf 'load-endpoints-env: refusing managed endpoints file (read error): %s\n' "$managed_file" >&2
+      return 1
+    fi
     _autopilot_endpoints_legacy_map_for_drift "$base" _l
+    legacy_status="${_AE_LEGACY_STATUS:-absent}"
 
     for k in "${!_m[@]}"; do
       if _autopilot_endpoints_named_key "$k"; then
@@ -371,14 +434,14 @@ autopilot_load_endpoints_env() {
     done
 
     local overlaydir; overlaydir="$(dirname "$base")/endpoints.d"
-    if [ -d "$overlaydir" ]; then
+    if [ "$legacy_status" != "rejected" ] && [ -d "$overlaydir" ]; then
       local repo_key overlayfile
       repo_key="$(_autopilot_repo_key 2>/dev/null)" || repo_key=""
       if [ -n "$repo_key" ]; then
         overlayfile="$overlaydir/$repo_key.env"
         if [ -L "$overlayfile" ] || [ -e "$overlayfile" ]; then
           if _autopilot_endpoints_gate_ok "$overlayfile"; then
-            _autopilot_endpoints_parse_map "$overlayfile" _ov
+            if ! _autopilot_endpoints_parse_map "$overlayfile" _ov; then _ov=(); fi
           fi
         fi
       fi
@@ -493,13 +556,13 @@ autopilot_load_endpoints_env() {
         local val="" have=0
         if [ "${_m[$k]+x}" = x ]; then
           val="${_m[$k]}"; have=1
-        elif _autopilot_endpoints_named_key "$k" && [ -n "${_managed_names[$_AE_NAMED_NAME]+x}" ]; then
-          _autopilot_endpoints_named_protected_suffix "$_AE_NAMED_SUFFIX" && continue
-          if [ "${_ov[$k]+x}" = x ]; then val="${_ov[$k]}"; have=1
-          elif [ "${_l[$k]+x}" = x ]; then val="${_l[$k]}"; have=1
-          fi
         else
-          if [ "${_ov[$k]+x}" = x ]; then val="${_ov[$k]}"; have=1
+          if _autopilot_endpoints_named_key "$k" && [ -n "${_managed_names[$_AE_NAMED_NAME]+x}" ]; then
+            _autopilot_endpoints_named_protected_suffix "$_AE_NAMED_SUFFIX" && continue
+          fi
+          if [ "${_ov[$k]+x}" = x ] && [ -n "${_ov[$k]}" ]; then val="${_ov[$k]}"; have=1
+          elif [ "${_l[$k]+x}" = x ] && [ -n "${_l[$k]}" ]; then val="${_l[$k]}"; have=1
+          elif [ "${_ov[$k]+x}" = x ]; then val="${_ov[$k]}"; have=1
           elif [ "${_l[$k]+x}" = x ]; then val="${_l[$k]}"; have=1
           fi
         fi

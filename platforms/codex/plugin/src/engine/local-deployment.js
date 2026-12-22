@@ -333,7 +333,7 @@ function resolveEndpointCredential(endpoint, options = {}) {
   let tokenValue = '';
   if (endpoint.credential_endpoint) {
     const loaded = loadEndpointsEnv({ env, cwd, warn: options.warn || (() => {}) });
-    if (loaded.rejected) {
+    if (loaded.rejected && loaded.endpointSource === 'managed') {
       fail(loaded.error || loaded.reason || 'endpoint_credentials_rejected', 'ENDPOINT_CREDENTIAL_REJECTED');
     }
     const key = endpoint.credential_endpoint.toUpperCase();

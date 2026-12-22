@@ -23,18 +23,31 @@ const MANAGED_ROOT_DEFAULT = '/var/lib/hangar/managed';
 const MANAGED_UID_DEFAULT = 0;
 
 function managedAccountName() {
+  let u;
   try {
-    if (typeof os.userInfo === 'function') {
-      const u = os.userInfo();
-      if (u && typeof u.username === 'string' && u.username) return u.username;
-    }
-  } catch (_err) { /* fall through */ }
-  return process.env.USER || String(typeof process.getuid === 'function' ? process.getuid() : '');
+    u = typeof os.userInfo === 'function' ? os.userInfo() : null;
+  } catch (_err) {
+    u = null;
+  }
+  if (u && typeof u.username === 'string' && u.username) return u.username;
+  const err = new Error('cannot determine system account for managed endpoints');
+  err.code = 'managed_account_unavailable';
+  throw err;
 }
 
 function managedEndpointsFile(root, account) {
   const base = String(root || MANAGED_ROOT_DEFAULT).replace(/\/+$/, '');
   return path.join(base, account || managedAccountName(), 'endpoints.env');
+}
+
+function lookupFile(file) {
+  try {
+    return { state: 'present', stat: fs.lstatSync(file) };
+  } catch (err) {
+    const code = err && err.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { state: 'absent' };
+    return { state: 'error', code: code || 'EUNKNOWN' };
+  }
 }
 
 // Allowlisted credential var NAMES (in sync with the shell twin + resolve-endpoint.sh).
@@ -109,7 +122,7 @@ function parseEntriesText(content) {
   for (const raw of content.split('\n')) {
     let line = raw.replace(/^\s+/, '');
     if (line === '' || line[0] === '#') continue;
-    if (/^export\s+/.test(line)) line = line.replace(/^export\s+/, '');
+    if (/^export[ \t]+/.test(line)) line = line.replace(/^export[ \t]+/, '');
     const eq = line.indexOf('=');
     if (eq < 0) continue;
     const key = line.slice(0, eq);
@@ -227,6 +240,23 @@ function checkManagedFile(file, root, expectedUid) {
   return { ok: true };
 }
 
+function legacyFileState(file) {
+  let lst;
+  try { lst = fs.lstatSync(file); } catch (err) {
+    const code = err && err.code;
+    return (code === 'ENOENT' || code === 'ENOTDIR') ? 'absent' : 'rejected';
+  }
+  if (lst.isSymbolicLink() || !lst.isFile()) return 'rejected';
+  if (typeof process.getuid === 'function') {
+    if (lst.uid !== process.getuid()) return 'rejected';
+    if ((lst.mode & 0o022) !== 0) return 'rejected';
+  } else {
+    return 'rejected';
+  }
+  try { fs.accessSync(file, fs.constants.R_OK); } catch (_err) { return 'rejected'; }
+  return 'ok';
+}
+
 // Quiet parse of the legacy file ONLY when it passes the legacy gate; used for drift reporting
 // against a qualified managed file. Never warns and never touches env.
 function legacyEntriesForDrift(file) {
@@ -279,12 +309,27 @@ function loadEndpointsEnv(opts) {
 
   const managedRoot = opts.managedRoot || MANAGED_ROOT_DEFAULT;
   const managedUid = opts.managedUid !== undefined ? Number(opts.managedUid) : MANAGED_UID_DEFAULT;
-  const managedAccount = opts.managedAccount || managedAccountName();
-  const managedFile = managedEndpointsFile(managedRoot, managedAccount);
-  let managedPresent = false;
-  try { fs.lstatSync(managedFile); managedPresent = true; } catch (_err) { managedPresent = false; }
+  let managedFile;
+  try {
+    const managedAccount = opts.managedAccount || managedAccountName();
+    managedFile = managedEndpointsFile(managedRoot, managedAccount);
+  } catch (err) {
+    warn('load-endpoints-env: refusing managed endpoints file (cannot determine account)');
+    return {
+      loaded, rejected: true, reason: 'managed_account_unavailable', error: 'managed_endpoints_refused',
+      endpointSource: 'managed', drift: [], legacyOnly: [], legacy_only: [],
+    };
+  }
+  const managedLookup = lookupFile(managedFile);
+  if (managedLookup.state === 'error') {
+    warn(`load-endpoints-env: refusing managed endpoints file (lookup error: ${managedLookup.code}): ${managedFile}`);
+    return {
+      loaded, rejected: true, reason: 'managed_lookup_error', error: 'managed_endpoints_refused',
+      endpointSource: 'managed', drift: [], legacyOnly: [], legacy_only: [],
+    };
+  }
 
-  if (managedPresent) {
+  if (managedLookup.state === 'present') {
     const gate = checkManagedFile(managedFile, managedRoot, managedUid);
     if (!gate.ok) {
       warn(floorWarnReason(gate.reason, gate.detail, managedFile));
@@ -303,12 +348,13 @@ function loadEndpointsEnv(opts) {
         endpointSource: 'managed', drift: [], legacyOnly: [], legacy_only: [],
       };
     }
+    const legacyState = legacyFileState(base);
     const legacy = legacyEntriesForDrift(base) || {};
     const overlaydir = path.join(path.dirname(base), 'endpoints.d');
     let overlayEntries = {};
     let overlayDirExists = false;
     try { overlayDirExists = fs.statSync(overlaydir).isDirectory(); } catch (_e) { overlayDirExists = false; }
-    if (overlayDirExists) {
+    if (overlayDirExists && legacyState !== 'rejected') {
       const key = repoKey(cwd);
       if (key) {
         const overlayfile = path.join(overlaydir, `${key}.env`);
@@ -381,23 +427,22 @@ function loadEndpointsEnv(opts) {
       };
     }
 
+    const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     const allKeys = new Set([...Object.keys(managed), ...Object.keys(overlayEntries), ...Object.keys(legacy)]);
     for (const k of [...allKeys].sort()) {
       let val;
       let have = false;
-      if (Object.prototype.hasOwnProperty.call(managed, k)) {
+      if (has(managed, k)) {
         val = managed[k]; have = true;
       } else {
         const ni = namedKeyInfo(k);
-        if (ni && managedNames.has(ni.name)) {
-          if (namedProtectedSuffix(ni.suffix)) continue;
-          if (Object.prototype.hasOwnProperty.call(overlayEntries, k)) { val = overlayEntries[k]; have = true; }
-          else if (Object.prototype.hasOwnProperty.call(legacy, k)) { val = legacy[k]; have = true; }
-        } else if (Object.prototype.hasOwnProperty.call(overlayEntries, k)) {
-          val = overlayEntries[k]; have = true;
-        } else if (Object.prototype.hasOwnProperty.call(legacy, k)) {
-          val = legacy[k]; have = true;
-        }
+        if (ni && managedNames.has(ni.name) && namedProtectedSuffix(ni.suffix)) continue;
+        const ovHas = has(overlayEntries, k);
+        const lHas = has(legacy, k);
+        if (ovHas && overlayEntries[k] !== '') { val = overlayEntries[k]; have = true; }
+        else if (lHas && legacy[k] !== '') { val = legacy[k]; have = true; }
+        else if (ovHas) { val = overlayEntries[k]; have = true; }
+        else if (lHas) { val = legacy[k]; have = true; }
       }
       if (!have) continue;
       if (!env[k]) { env[k] = val; loaded.push(k); }
@@ -458,17 +503,24 @@ function inspectManaged(opts) {
   opts = opts || {};
   const root = opts.managedRoot || MANAGED_ROOT_DEFAULT;
   const uid = opts.managedUid !== undefined ? Number(opts.managedUid) : MANAGED_UID_DEFAULT;
-  const account = opts.managedAccount || managedAccountName();
-  const file = managedEndpointsFile(root, account);
-  let present = false;
-  try { fs.lstatSync(file); present = true; } catch (_err) { present = false; }
-  if (!present) return { present: false, qualified: false, entries: {} };
+  let file;
+  try {
+    const account = opts.managedAccount || managedAccountName();
+    file = managedEndpointsFile(root, account);
+  } catch (_err) {
+    return { present: true, qualified: false, reason: 'managed_account_unavailable', error: 'managed_endpoints_refused', entries: {} };
+  }
+  const lookup = lookupFile(file);
+  if (lookup.state === 'absent') return { present: false, qualified: false, entries: {} };
+  if (lookup.state === 'error') {
+    return { present: true, qualified: false, reason: 'managed_lookup_error', error: 'managed_endpoints_refused', entries: {} };
+  }
   const gate = checkManagedFile(file, root, uid);
-  if (!gate.ok) return { present: true, qualified: false, reason: gate.reason, entries: {} };
+  if (!gate.ok) return { present: true, qualified: false, reason: gate.reason, error: 'managed_endpoints_refused', entries: {} };
   try {
     return { present: true, qualified: true, entries: parseEntriesText(fs.readFileSync(file, 'utf8')) };
   } catch (_err) {
-    return { present: true, qualified: false, reason: 'managed_read_error', entries: {} };
+    return { present: true, qualified: false, reason: 'managed_read_error', error: 'managed_endpoints_refused', entries: {} };
   }
 }
 
@@ -487,37 +539,49 @@ function checkEndpointOverrides(spec, opts) {
   }
   const entries = info.entries;
   const norm = (u) => String(u || '').replace(/\/+$/, '');
-  const urlKeys = Object.keys(entries).filter((k) => keyProtected(k) && /_URL$/.test(k));
+  const hasOwn = (k) => Object.prototype.hasOwnProperty.call(entries, k);
+  const ep = String(spec.endpoint || '').toUpperCase();
+  const epValid = Boolean(ep && /^[A-Z0-9_]+$/.test(ep));
+  const managedNames = new Set();
+  for (const k of Object.keys(entries)) {
+    const ni = namedKeyInfo(k);
+    if (ni) managedNames.add(ni.name);
+  }
   const refused = [];
 
   if (typeof spec.baseUrl === 'string' && spec.baseUrl) {
     const candidate = norm(spec.baseUrl);
-    const ep = String(spec.endpoint || '').toUpperCase();
-    const exactKey = ep && /^[A-Z0-9_]+$/.test(ep) ? `AUTOPILOT_ENDPOINT_${ep}_URL` : '';
-    const epManaged = ep && /^[A-Z0-9_]+$/.test(ep)
-      && Object.keys(entries).some((k) => { const ni = namedKeyInfo(k); return ni && ni.name === ep; });
-    if (exactKey && Object.prototype.hasOwnProperty.call(entries, exactKey)) {
-      if (norm(entries[exactKey]) !== candidate) refused.push(exactKey);
-    } else if (!ep || epManaged) {
-      if (!urlKeys.some((k) => norm(entries[k]) === candidate)) {
-        refused.push(exactKey || 'ANTHROPIC_BASE_URL');
+    if (epValid) {
+      const urlKey = `AUTOPILOT_ENDPOINT_${ep}_URL`;
+      if (hasOwn(urlKey)) {
+        if (norm(entries[urlKey]) !== candidate) refused.push(urlKey);
+      } else if (managedNames.has(ep)) {
+        refused.push(urlKey);
+      }
+    } else if (!ep) {
+      const nonNamedUrlKeys = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_COMPATIBLE_BASE_URL', 'AUTOPILOT_MINIMAX_BASE_URL']
+        .filter((k) => hasOwn(k));
+      if (nonNamedUrlKeys.length && !nonNamedUrlKeys.some((k) => norm(entries[k]) === candidate)) {
+        refused.push(nonNamedUrlKeys[0]);
       }
     }
   }
 
-  if (typeof spec.model === 'string' && spec.model) {
-    const ep = String(spec.endpoint || '').toUpperCase();
-    if (ep && /^[A-Z0-9_]+$/.test(ep)) {
-      const mk = `AUTOPILOT_ENDPOINT_${ep}_MODEL`;
-      if (Object.prototype.hasOwnProperty.call(entries, mk) && entries[mk] !== spec.model) refused.push(mk);
+  if (typeof spec.model === 'string' && spec.model && epValid) {
+    const mk = `AUTOPILOT_ENDPOINT_${ep}_MODEL`;
+    if (hasOwn(mk)) {
+      if (entries[mk] !== spec.model) refused.push(mk);
+    } else if (managedNames.has(ep)) {
+      refused.push(mk);
     }
   }
 
-  if (typeof spec.transport === 'string' && spec.transport) {
-    const ep = String(spec.endpoint || '').toUpperCase();
-    if (ep && /^[A-Z0-9_]+$/.test(ep)) {
-      const tk = `AUTOPILOT_ENDPOINT_${ep}_TRANSPORT`;
-      if (Object.prototype.hasOwnProperty.call(entries, tk) && entries[tk] !== spec.transport) refused.push(tk);
+  if (typeof spec.transport === 'string' && spec.transport && epValid) {
+    const tk = `AUTOPILOT_ENDPOINT_${ep}_TRANSPORT`;
+    if (hasOwn(tk)) {
+      if (entries[tk] !== spec.transport) refused.push(tk);
+    } else if (managedNames.has(ep)) {
+      refused.push(tk);
     }
   }
 

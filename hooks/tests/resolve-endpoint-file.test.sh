@@ -32,6 +32,7 @@ run_r() {
 # mutant <name> <sed-cmd> -> $WORK/mut-<name>/resolve-endpoint.sh (lib dir copied beside it)
 mutant() {
   local d="$WORK/mut-$1"; mkdir -p "$d"; cp -r "$REPO_ROOT/scripts/lib" "$d/lib"
+  cp "$REPO_ROOT/scripts/load-endpoints-env.sh" "$d/load-endpoints-env.sh"
   sed_mutant "$R" "$d/resolve-endpoint.sh" "$2" || return 1
   MUT="$d/resolve-endpoint.sh"
 }

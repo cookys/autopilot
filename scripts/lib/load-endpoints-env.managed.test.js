@@ -162,6 +162,66 @@ function makeKimiCase(fx) {
   return { base, xdg, out, run, env };
 }
 
+function makeKimiCaseWith(fx, extraArgs = [], extraEnv = {}) {
+  const base = mkTmp();
+  const home = path.join(base, 'home');
+  const live = path.join(base, 'live');
+  const src = path.join(base, 'src');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(live, { recursive: true });
+  fs.mkdirSync(src, { recursive: true });
+  gitIn(src, ['init', '-q']);
+  fs.writeFileSync(path.join(src, 'tracked.txt'), 'const peculiar = alpha beta gamma delta epsilon zeta eta theta iota kappa lambda;\n');
+  gitIn(src, ['add', 'tracked.txt']);
+  const brief = path.join(base, 'brief.md');
+  fs.writeFileSync(brief, KIMI_BRIEF);
+  const preload = path.join(base, 'preload.js');
+  fs.writeFileSync(preload, LOADER_PRELOAD);
+  const xdg = fs.mkdtempSync('/dev/shm/kimi-managed-');
+  const out = path.join(base, 'result.json');
+  const args = [
+    '--brief', brief, '--lane', 'aaa-race-demo', '--role', 'implementer', '--tier', 'T0',
+    '--source-repo', src, '--no-private-data', '--from-scratch', ...extraArgs, '--check-only', '--out', out,
+  ];
+  const env = {
+    PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: xdg, TMPDIR: base,
+    AUTOPILOT_KIMI_SCRATCH: '1', AUTOPILOT_LIVE_DIR: live,
+    AUTOPILOT_ENDPOINTS_ENV: fx.legacy,
+    AUTOPILOT_TEST_LOADER_PATH: EFFECTIVE_LOADER,
+    AUTOPILOT_TEST_MANAGED_ROOT: fx.root,
+    AUTOPILOT_TEST_MANAGED_UID: String(MYUID),
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+  };
+  const run = (scriptPath = KIMI_SCRIPT, extra = {}) => spawnSync(
+    process.execPath, ['-r', preload, scriptPath, ...args],
+    { env: { ...env, ...extraEnv, ...extra }, encoding: 'utf8', timeout: 30000 },
+  );
+  return { base, xdg, out, run, env };
+}
+
+function makeMutantScript(scriptRel, transform) {
+  const base = mkTmp();
+  const scriptsDir = path.join(base, 'scripts');
+  fs.mkdirSync(scriptsDir, { recursive: true });
+  const srcPath = path.join(ROOT, scriptRel);
+  const src = fs.readFileSync(srcPath, 'utf8');
+  const mutant = transform(src);
+  assert.notStrictEqual(mutant, src, `mutant transform changed ${scriptRel}`);
+  const outPath = path.join(scriptsDir, path.basename(scriptRel));
+  fs.writeFileSync(outPath, mutant);
+  fs.chmodSync(outPath, 0o755);
+  for (const name of fs.readdirSync(path.dirname(srcPath))) {
+    if (name === path.basename(scriptRel)) continue;
+    const dest = path.join(scriptsDir, name);
+    if (!fs.existsSync(dest)) fs.symlinkSync(path.join(path.dirname(srcPath), name), dest);
+  }
+  for (const top of ['src', 'hooks']) {
+    const p = path.join(ROOT, top);
+    if (fs.existsSync(p)) fs.symlinkSync(p, path.join(base, top));
+  }
+  return outPath;
+}
+
 function resolveCli(fx, extraEnv = {}, args = [], uid = MYUID) {
   const env = {
     PATH: process.env.PATH,
@@ -926,6 +986,87 @@ test('point 9: legacy rejection without managed file keeps existing env credenti
   } finally {
     fs.rmSync(kw.xdg, { recursive: true, force: true });
   }
+});
+
+test('item 4: kimi pi runner does not read the legacy endpoints file; managed check still runs', () => {
+  const fx = makeFixture('kimi-pi-nolegacy', {
+    managedBody: 'AUTOPILOT_ENDPOINT_GLM_URL=https://gw.pi.invalid/anthropic\n',
+    legacyBody: 'AUTOPILOT_ENDPOINT_MINIMAX_URL=https://legacy.mm.invalid/anthropic\nAUTOPILOT_ENDPOINT_MINIMAX_TOKEN=FAKE-PI-LEGACY-TOKEN\n',
+  });
+  const cases = [];
+  try {
+    const log = path.join(mkTmp(), 'pi-loader.log');
+    const kw = makeKimiCaseWith(fx, ['--engine', 'pi-minimax'], { AUTOPILOT_TEST_LOADER_LOG: log });
+    cases.push(kw);
+    const r = kw.run();
+    assert.strictEqual(r.status, 0, r.stderr);
+    const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : [];
+    assert.ok(!calls.includes('load'), `pi runner must not call loadEndpointsEnv: ${JSON.stringify(calls)}`);
+    assert.ok(calls.includes('check'), 'managed override check still runs before dispatch');
+
+    const mutPath = makeMutantScript('scripts/kimi-clean-dispatch.js', (src) => {
+      assert.ok(src.includes('if (endpointRun) {'));
+      return src.replace('if (endpointRun) {', 'if (true) {');
+    });
+    const log2 = path.join(mkTmp(), 'pi-loader-mut.log');
+    const mutKw = makeKimiCaseWith(fx, ['--engine', 'pi-minimax'], { AUTOPILOT_TEST_LOADER_LOG: log2 });
+    cases.push(mutKw);
+    const mr = mutKw.run(mutPath);
+    assert.strictEqual(mr.status, 0, mr.stderr);
+    const calls2 = fs.existsSync(log2) ? fs.readFileSync(log2, 'utf8').trim().split('\n').filter(Boolean) : [];
+    assert.ok(calls2.includes('load'), 'NEG: mutant pi runner reads the legacy file');
+  } finally {
+    for (const c of cases) fs.rmSync(c.xdg, { recursive: true, force: true });
+  }
+});
+
+test('item 4: dispatch-anthropic-review reads credentials only after supplier and CN prechecks', () => {
+  const fx = makeFixture('order-supplier', {
+    managedBody: 'AUTOPILOT_ENDPOINT_GLM_URL=https://gw.order.invalid/anthropic\n',
+  });
+  const base = mkTmp();
+  const preload = path.join(base, 'preload.js');
+  fs.writeFileSync(preload, LOADER_PRELOAD);
+  const script = path.join(ROOT, 'scripts', 'dispatch-anthropic-review.js');
+  const run = (scriptPath, log) => spawnSync(process.execPath, ['-r', preload, scriptPath,
+    '--model', 'GLM-5', '--lane', '__no_such_supplier_lane__', '--diff-file', path.join(base, 'diff.txt')],
+  {
+    env: {
+      PATH: process.env.PATH, HOME: path.join(fx.dir, 'home'),
+      AUTOPILOT_ENDPOINTS_ENV: fx.legacy,
+      AUTOPILOT_TEST_LOADER_PATH: EFFECTIVE_LOADER,
+      AUTOPILOT_TEST_MANAGED_ROOT: fx.root,
+      AUTOPILOT_TEST_MANAGED_UID: String(MYUID),
+      AUTOPILOT_TEST_LOADER_LOG: log,
+    },
+    encoding: 'utf8', timeout: 30000,
+  });
+  const log = path.join(base, 'supplier.log');
+  const r = run(script, log);
+  assert.strictEqual(r.status, 3, r.stderr);
+  assert.match(r.stderr, /supplier-preflight/);
+  const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : [];
+  assert.ok(!calls.includes('load'), `supplier refusal must not read credentials: ${JSON.stringify(calls)}`);
+  assert.ok(calls.includes('check'), 'override check still runs before dispatch');
+
+  const block = [
+    '  const loadedEndpoints = loadEndpointsEnv();',
+    "  if (loadedEndpoints && loadedEndpoints.rejected && loadedEndpoints.endpointSource === 'managed') {",
+    "    failPrecondition(loadedEndpoints.error || loadedEndpoints.reason || 'endpoints_env_rejected');",
+    '  }',
+    '',
+  ].join('\n');
+  const anchor = '  // Declared lane and registered supplier, before credentials or any HTTP request.\n';
+  const mutPath = makeMutantScript('scripts/dispatch-anthropic-review.js', (src) => {
+    assert.ok(src.includes(block), 'load block anchor present');
+    assert.ok(src.includes(anchor), 'supplier preflight anchor present');
+    return src.replace(block, '').replace(anchor, block + anchor);
+  });
+  const log2 = path.join(base, 'supplier-mut.log');
+  const mr = run(mutPath, log2);
+  assert.strictEqual(mr.status, 3, mr.stderr);
+  const calls2 = fs.existsSync(log2) ? fs.readFileSync(log2, 'utf8').trim().split('\n').filter(Boolean) : [];
+  assert.ok(calls2.includes('load'), 'NEG: mutant reads credentials before supplier preflight');
 });
 
 test('repo HEAD unchanged by these tests', () => {

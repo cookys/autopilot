@@ -695,15 +695,6 @@ async function main() {
     process.stderr.write(`endpoint_override_refused: ${(overrideCheck.keys || []).join(' ')}\n`);
     failPrecondition(overrideCheck.error || overrideCheck.reason || 'endpoint_override_refused');
   }
-  // Populate endpoint credential env from the authoritative managed file or legacy
-  // ~/.autopilot/endpoints.env before any token/base-url resolution or network request.
-  // Only a refusal caused by the authoritative file aborts; a rejected legacy file keeps its
-  // historical best-effort behavior (existing env credentials may continue).
-  const loadedEndpoints = loadEndpointsEnv();
-  if (loadedEndpoints && loadedEndpoints.rejected && loadedEndpoints.endpointSource === 'managed') {
-    failPrecondition(loadedEndpoints.error || loadedEndpoints.reason || 'endpoints_env_rejected');
-  }
-
   // Declared lane and registered supplier, before credentials or any HTTP request.
   {
     const { preflight } = require('./lib/supplier-preflight');
@@ -749,6 +740,15 @@ async function main() {
     cwd: process.cwd(),
   });
   if (!cn.allowed) failPrecondition(cn.line);
+
+  // Populate endpoint credential env from the authoritative managed file or legacy
+  // ~/.autopilot/endpoints.env after the supplier and CN prechecks, before token/base-url
+  // resolution. Only a refusal caused by the authoritative file aborts; a rejected legacy
+  // file keeps its historical best-effort behavior (existing env credentials may continue).
+  const loadedEndpoints = loadEndpointsEnv();
+  if (loadedEndpoints && loadedEndpoints.rejected && loadedEndpoints.endpointSource === 'managed') {
+    failPrecondition(loadedEndpoints.error || loadedEndpoints.reason || 'endpoints_env_rejected');
+  }
 
   if (rawMode && !args.promptFile) {
     failPrecondition('--raw requires --prompt-file');

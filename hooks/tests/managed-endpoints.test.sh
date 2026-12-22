@@ -562,5 +562,86 @@ assert_contains "$out" 'RC=0' "point 9 shell: legacy rejection does not block ex
 assert_contains "$out" "URL=[$FAKE_GW_URL]" "point 9 shell: existing env URL used"
 assert_not_contains "$(cat "$WORK/p9.err")" "$FAKE_LEGACY_TOKEN" "point 9 shell: legacy token never printed"
 
+# ── 15. item 1: set -e caller with no managed file does not abort on absent lookup ──
+set_e_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F_L/legacy.env" bash -c '
+  set -e
+  . "'"$SH"'"
+  autopilot_load_endpoints_env "'"$WORK/no-managed-root"'" "'"$MYUID"'"
+  echo "AFTER=yes"
+  echo "URL=[${AUTOPILOT_ENDPOINT_GLM_URL:-}]"
+' 2>&1)"; set_e_rc=$?
+assert_exit_code "$set_e_rc" 0 "item 1: set -e caller does not abort on absent managed lookup"
+assert_contains "$set_e_out" 'AFTER=yes' "item 1: shell continues after load"
+assert_contains "$set_e_out" "URL=[$FAKE_DIRECT_URL]" "item 1: legacy file still loaded"
+mkdir -p "$WORK/mut-item1"
+sed_mutant "$SH" "$WORK/mut-item1/load-endpoints-env.sh" \
+  's|\|\| rc=\$?|; rc=\$?|' \
+  || fail "item 1 negative control mutation did not apply"
+mut1_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F_L/legacy.env" bash -c '
+  set -e
+  . "'"$WORK/mut-item1/load-endpoints-env.sh"'"
+  autopilot_load_endpoints_env "'"$WORK/no-managed-root"'" "'"$MYUID"'"
+  echo "AFTER=yes"
+' 2>&1)"; mut1_rc=$?
+assert_neq "$mut1_rc" 0 "NEG item 1: unguarded stat aborts under set -e"
+assert_not_contains "$mut1_out" 'AFTER=yes' "NEG item 1: mutant never reaches the line after load"
+
+# ── 16. item 2: consecutive loads — second AUTOPILOT_ENDPOINTS_LOADED is empty ──
+twice_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F1/legacy.env" bash -c '
+  . "'"$SH"'"
+  autopilot_load_endpoints_env "'"$F1/root"'" "'"$MYUID"'" >/dev/null 2>&1; rc1=$?
+  first="${AUTOPILOT_ENDPOINTS_LOADED:-}"
+  autopilot_load_endpoints_env "'"$F1/root"'" "'"$MYUID"'" >/dev/null 2>&1; rc2=$?
+  second="${AUTOPILOT_ENDPOINTS_LOADED:-}"
+  echo "RC1=$rc1 RC2=$rc2"
+  echo "FIRST=[$first]"
+  echo "SECOND=[$second]"
+')"
+assert_contains "$twice_out" 'RC1=0 RC2=0' "item 2: both loads succeed"
+assert_not_contains "$twice_out" 'FIRST=[]' "item 2: first load records loaded keys"
+assert_contains "$twice_out" 'SECOND=[]' "item 2: second load publishes an empty loaded list"
+mkdir -p "$WORK/mut-item2"
+sed_mutant "$SH" "$WORK/mut-item2/load-endpoints-env.sh" \
+  's|_AUTOPILOT_LOADED_ACC=""|_AUTOPILOT_LOADED_ACC="${AUTOPILOT_ENDPOINTS_LOADED:-}"|' \
+  || fail "item 2 negative control mutation did not apply"
+mut2_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F1/legacy.env" bash -c '
+  . "'"$WORK/mut-item2/load-endpoints-env.sh"'"
+  autopilot_load_endpoints_env "'"$F1/root"'" "'"$MYUID"'" >/dev/null 2>&1
+  autopilot_load_endpoints_env "'"$F1/root"'" "'"$MYUID"'" >/dev/null 2>&1
+  echo "SECOND=[${AUTOPILOT_ENDPOINTS_LOADED:-}]"
+')"
+assert_not_contains "$mut2_out" 'SECOND=[]' "NEG item 2: carrying the old loaded list forward makes the second load non-empty"
+
+# ── 17. item 3: caller-set-empty legacy endpoint var is not filled from legacy under managed ──
+F3E="$WORK/item3-empty"
+mkdir -p "$F3E/root/$ACCOUNT"
+printf 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=%s\n' "$FAKE_GW_URL" > "$F3E/root/$ACCOUNT/endpoints.env"
+chmod 600 "$F3E/root/$ACCOUNT/endpoints.env"
+printf 'AUTOPILOT_ENDPOINT_GLM_URL=%s\nAUTOPILOT_ENDPOINT_GLM_TOKEN=%s\n' "$FAKE_DIRECT_URL" "$FAKE_LEGACY_TOKEN" > "$F3E/legacy.env"
+chmod 600 "$F3E/legacy.env"
+chmod 555 "$F3E/root" "$F3E/root/$ACCOUNT"
+probe_resolve_named "$F3E/root" "$MYUID" "$F3E/legacy.env" "$WORK" glm AUTOPILOT_ENDPOINT_GLM_URL= >/dev/null; rc=$?
+assert_exit_code "$rc" 1 "item 3: GLM with caller-empty URL is not ready"
+assert_contains "$(cat "$WORK/last.out")" '"ready":false' "item 3: GLM ready false"
+assert_not_contains "$(cat "$WORK/last.out")" "$FAKE_DIRECT_URL" "item 3: legacy URL did not fill caller-empty URL"
+mkdir -p "$WORK/mut-item3/scripts"
+sed_mutant "$SH" "$WORK/mut-item3/load-endpoints-env.sh" \
+  's|\[ -z "${!k+x}" \]|\[ -z "${!k:-}" \]|' \
+  || fail "item 3 negative control mutation did not apply"
+cp "$RESOLVE" "$WORK/mut-item3/scripts/resolve-endpoint.sh"
+ln -s "$REPO_ROOT/scripts/lib" "$WORK/mut-item3/scripts/lib"
+mv "$WORK/mut-item3/load-endpoints-env.sh" "$WORK/mut-item3/scripts/load-endpoints-env.sh"
+mut3_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F3E/legacy.env" AUTOPILOT_ENDPOINT_GLM_URL= bash -c '
+  dir="$1"; root="$2"; uid="$3"
+  export RESOLVE_ENDPOINT_FUNCS_ONLY=1
+  . "$dir/resolve-endpoint.sh"
+  endpoints_file_fallback "$root" "$uid" || true
+  resolve_single glm; rc=$?
+  emit_result_json
+  exit "$rc"
+' _ "$WORK/mut-item3/scripts" "$F3E/root" "$MYUID" 2>/dev/null)"; mut3_rc=$?
+assert_exit_code "$mut3_rc" 0 "NEG item 3: without presence check mutant fills legacy URL"
+assert_contains "$mut3_out" "$FAKE_DIRECT_URL" "NEG item 3: mutant GLM becomes ready from legacy"
+
 assert_eq "$REPO_HEAD_BEFORE" "$(git -C "$REPO_ROOT" rev-parse HEAD)" "tests did not move this repo's HEAD"
 finalize_test

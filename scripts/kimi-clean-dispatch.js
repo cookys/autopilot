@@ -174,19 +174,19 @@ function runEndpoint(engine, env, work, home, timeout) {
 // Both local runners gate the brief before invoking the CLI and share patch collection and cleanup.
 function dispatchSandbox(a, env) {
   const endpointRun = a.engine === 'endpoint';
-  env = { ...env };
   const endpoint = endpointRun ? a.endpoint : 'minimax';
   const endpointLoader = require('./lib/load-endpoints-env');
-  const loaded = endpointLoader.loadEndpointsEnv({ env });
-  if (loaded.rejected && loaded.endpointSource === 'managed') {
-    throw new Refusal(loaded.error || 'endpoints_env_rejected', loaded.reason || 'managed endpoints policy');
+  if (endpointRun) {
+    env = { ...env };
+    const loaded = endpointLoader.loadEndpointsEnv({ env });
+    if (loaded.rejected && loaded.endpointSource === 'managed') {
+      throw new Refusal(loaded.error || 'endpoints_env_rejected', loaded.reason || 'managed endpoints policy');
+    }
   }
   let managedModel = '';
-  if (loaded.endpointSource === 'managed') {
-    const info = endpointLoader.inspectManaged();
-    if (info && info.present && info.qualified) {
-      managedModel = info.entries[`AUTOPILOT_ENDPOINT_${endpoint.toUpperCase()}_MODEL`] || '';
-    }
+  const info = endpointLoader.inspectManaged();
+  if (info && info.present && info.qualified) {
+    managedModel = info.entries[`AUTOPILOT_ENDPOINT_${endpoint.toUpperCase()}_MODEL`] || '';
   }
   const model = a.model
     || managedModel

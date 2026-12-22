@@ -69,7 +69,8 @@ _autopilot_managed_lookup() {
   local path="$1" out rc
   _AE_LOOKUP=""; _AE_LOOKUP_ERR=""
   if [ -L "$path" ]; then _AE_LOOKUP="present"; return 0; fi
-  out="$(LC_ALL=C stat "$path" 2>&1 >/dev/null)"; rc=$?
+  rc=0
+  out="$(LC_ALL=C stat "$path" 2>&1 >/dev/null)" || rc=$?
   if [ "$rc" -eq 0 ]; then _AE_LOOKUP="present"; return 0; fi
   case "$out" in
     *"No such file or directory"*|*"Not a directory"*) _AE_LOOKUP="absent" ;;
@@ -382,7 +383,7 @@ autopilot_load_endpoints_env() {
   # ${HOME:-} — a caller under `set -u` with HOME unset (e.g. `env -i`) must not crash here.
   local base="${AUTOPILOT_ENDPOINTS_ENV:-${HOME:-}/.autopilot/endpoints.env}"
   local managed_file managed_state legacy_status
-  _AUTOPILOT_LOADED_ACC="${AUTOPILOT_ENDPOINTS_LOADED:-}"
+  _AUTOPILOT_LOADED_ACC=""
   _AE_SOURCE="legacy"; _AE_DRIFT=""; _AE_LEGACY_ONLY=""; _AE_ERROR=""; _AE_REFUSAL_REASON=""; _AE_DRIFT_KEYS=()
   if [ -z "$managed_account" ]; then
     if ! managed_account="$(_autopilot_managed_account_name)"; then
@@ -567,7 +568,7 @@ autopilot_load_endpoints_env() {
           fi
         fi
         [ "$have" -eq 1 ] || continue
-        if [ -z "${!k:-}" ]; then
+        if [ -z "${!k+x}" ]; then
           export "$k=$val"
           _AUTOPILOT_LOADED_ACC="${_AUTOPILOT_LOADED_ACC:+$_AUTOPILOT_LOADED_ACC }$k"
         fi

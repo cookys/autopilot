@@ -1602,3 +1602,20 @@ test('config-keys.json: subagent-refill knob notes match current rules (no legac
   assert.match(byName.get('AUTOPILOT_SUBAGENT_REFILL').note, /subagent-refill-hint/);
   assert.match(byName.get('AUTOPILOT_STOP_FILL').note, /never blocks/i);
 });
+
+test('control host: the courier of decision_pm_seat; another courier or no setting is not the control host', () => {
+  const { onCtlHost } = require('./subagent-refill.js');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'refill-ctl-')), 'decisions.toml');
+  const saved = process.env.AUTOPILOT_PM_SEAT_CONFIG;
+  process.env.AUTOPILOT_PM_SEAT_CONFIG = file;
+  try {
+    assert.equal(onCtlHost('ns/control/a--claude'), false, 'no setting');
+    fs.writeFileSync(file, 'decision_pm_seat = "ns/control/pm--claude"\n');
+    assert.equal(onCtlHost('ns/control/a--claude'), true);
+    assert.equal(onCtlHost('ns/other/a--claude'), false);
+    assert.equal(onCtlHost(''), false);
+  } finally {
+    if (saved === undefined) delete process.env.AUTOPILOT_PM_SEAT_CONFIG; else process.env.AUTOPILOT_PM_SEAT_CONFIG = saved;
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  }
+});

@@ -5,7 +5,7 @@
 set -euo pipefail
 pm_script=${PM_REPO:-$HOME/projects/pm}/scripts/gate-block-count.py
 since=14
-to=cookys/cookys-ctl/pm--claude
+to=
 dry_run=0
 while (($#)); do
   case $1 in
@@ -17,6 +17,7 @@ while (($#)); do
     *) echo "unknown option: $1" >&2; exit 2;;
   esac
 done
+[[ -n $to ]] || to=$(node "$(dirname "${BASH_SOURCE[0]}")/lib/pm-address.js") || exit 2
 [[ $since =~ ^[0-9]+$ ]] && ((10#$since > 0)) || { echo 'invalid --since' >&2; exit 2; }
 host=$(hostname -s)
 [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo 'invalid hostname' >&2; exit 1; }

@@ -124,7 +124,7 @@ function sandbox() {
   fs.writeFileSync(modeFile, mode);
   const transcript = path.join(tmp, 'transcript.jsonl');
   fs.writeFileSync(transcript, '');
-  const address = pmSeat ? 'cookys/aimax395/pm--claude' : 'fake/courier/seat--bench';
+  const address = pmSeat ? 'fake/courier/pm--claude' : 'fake/courier/seat--bench';
   let seedDir = null;
   if (seedSeat && !realFleet) {
     seedDir = path.join(tmp, 'seed');

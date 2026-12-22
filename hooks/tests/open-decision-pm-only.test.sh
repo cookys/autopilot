@@ -5,7 +5,7 @@ set -eu
 ROOT=$(git rev-parse --show-toplevel)
 # After lib.sh, TMPDIR is under TEST_TMP, so this directory is removed with it.
 T=$(mktemp -d)
-export AUTOPILOT_LIVE_DIR="$T/live" HOME="$T/home" AUTOPILOT_CARD_NOTIFY=off AUTOPILOT_FLEET_BIN="$T/fleet" FLEET_LOG="$T/send" FLEET_ADDRESS=lane/host/member
+export AUTOPILOT_LIVE_DIR="$T/live" HOME="$T/home" AUTOPILOT_CARD_NOTIFY=off AUTOPILOT_FLEET_BIN="$T/fleet" FLEET_LOG="$T/send" FLEET_ADDRESS=lane/host/member AUTOPILOT_PM_SEAT=ns/control/pm--claude
 mkdir -p "$HOME" "$T/repo"
 git -C "$T/repo" init -q
 cat > "$T/fleet" <<'FLEET'

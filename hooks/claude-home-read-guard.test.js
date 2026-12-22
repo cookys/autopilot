@@ -2255,12 +2255,12 @@ test('a1-config-prefix: workspace paths including repo, /fast, /tmp and the plan
     () => allowed(call('Bash', { command: `cat ${tmpDir}/note.txt` })),
     () => allowed(call('Bash', { command: `ls ${tmpDir}/*` })),
     () => allowed(call('Bash', { command: 'ls /tmp' })),
-    () => allowed(call('Bash', { command: 'ls /fast/seats-twgame/tmp' })),
-    () => allowed(call('Read', { file_path: '/fast/seats-twgame/tmp/lanewt/hetero-lane-hca1d1221-NKAvVt/hooks/claude-home-read-guard.js' })),
-    () => allowed(call('Bash', { command: 'ls /fast/seats-twgame/tmp/lanewt/*' })),
-    // Incident: ls with a glob over /fast/seats-twgame/tmp/*/plan-review*manifest*.json
-    () => allowed(call('Bash', { command: 'ls /fast/seats-twgame/tmp/*/plan-review*manifest*.json' })),
-    () => allowed(call('Glob', { path: '/fast/seats-twgame/tmp', pattern: '*/plan-review*manifest*.json' })),
+    () => allowed(call('Bash', { command: 'ls /fast/seats-user/tmp' })),
+    () => allowed(call('Read', { file_path: '/fast/seats-user/tmp/lanewt/hetero-lane-hca1d1221-NKAvVt/hooks/claude-home-read-guard.js' })),
+    () => allowed(call('Bash', { command: 'ls /fast/seats-user/tmp/lanewt/*' })),
+    // Incident: ls with a glob over /fast/seats-user/tmp/*/plan-review*manifest*.json
+    () => allowed(call('Bash', { command: 'ls /fast/seats-user/tmp/*/plan-review*manifest*.json' })),
+    () => allowed(call('Glob', { path: '/fast/seats-user/tmp', pattern: '*/plan-review*manifest*.json' })),
     () => allowed(call('Bash', { command: `ls ${many}/*/plan-review*manifest*.json` })),
     () => allowed(call('Bash', { command: `cat ${many}/*/plan-review*manifest*.json` })),
     () => allowed(call('Grep', { path: cwd, pattern: 'allowed' })),

@@ -7911,6 +7911,7 @@ module.exports = {
   runImplQualification,
   resolveImplConcurrency,
   implSandboxedContainment,
+  implSandboxMode,
   corpusVersionCommand,
   examCorpusVersionBeforeRun,
   runQualification,

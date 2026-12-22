@@ -18167,7 +18167,7 @@ classify_outcome
 if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && [ "${OUTCOME_STATUS:-}" != "committed" ]; then
   CLASSIFIED_ERROR="opencode_seal_unavailable"
   OUTCOME_STATUS="engine_unavailable"
-  OUTCOME_ERR="engine unavailable (endpoint_unreachable): opencode seal proxy failed"
+  OUTCOME_ERR="engine unavailable (opencode_seal_unavailable): opencode seal proxy failed"
   if [ -n "${OPENCODE_SEAL_PROXY_ERR:-}" ]; then
     OUTCOME_ERR="$OUTCOME_ERR: $OPENCODE_SEAL_PROXY_ERR"
   fi

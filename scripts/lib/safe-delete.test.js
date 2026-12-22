@@ -1474,3 +1474,160 @@ exec "$REAL_GIT" "$@"
   });
   assert.notEqual(fs.readFileSync(mut.exclude, 'utf8'), mut.content);
 });
+
+test('round5: relative admin gitdir pointer resolves against the admin dir for prunable bisect', (t) => {
+  const fx = fixture(t, 'r5-reladmin');
+  const branch = 'feat/r5-reladmin';
+  const wt = addWorktree(fx, 'r5-reladmin', branch);
+  git(wt, ['checkout', '-q', '--detach', fx.baseSha]);
+  const gitDir = git(wt, ['rev-parse', '--absolute-git-dir']);
+  fs.writeFileSync(path.join(gitDir, 'BISECT_START'), `${branch}\n`);
+  const relative = path.relative(gitDir, path.join(path.resolve(wt), '.git'));
+  assert.equal(path.isAbsolute(relative), false);
+  fs.writeFileSync(path.join(gitDir, 'gitdir'), `${relative}\n`);
+  fs.rmSync(wt, { recursive: true, force: true });
+  const ctx = ctxFor(emptyProc(fx.base));
+  const j = SD.judgeBranch({ repo: fx.repo, branch, ctx });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('checked_out'), JSON.stringify(j));
+  const del = SD.deleteBranch({ repo: fx.repo, branch, ctx });
+  assert.equal(del.removed, false, JSON.stringify(del));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', `refs/heads/${branch}`]), fx.baseSha);
+
+  const mutant = mutantSafeDelete(t, 'r5-reladmin',
+    '    if (samePath(path.resolve(dir, pointer), root)) return { state: \'found\', dir };',
+    '    if (samePath(pointer, root)) return { state: \'found\', dir };');
+  const jm = mutant.judgeBranch({ repo: fx.repo, branch, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(jm.deletable, true, JSON.stringify(jm));
+});
+
+test('round5: scan excludes at most one own lock descriptor', (t) => {
+  function setup(label, fds) {
+    const fx = fixture(t, label);
+    const branch = `feat/${label}`;
+    const wt = addWorktree(fx, label, branch);
+    const lock = path.join(wt, '.autopilot-worktree.lock');
+    const proc = fakeProc(fx.base, label, [
+      { pid: process.pid, fds: Object.fromEntries(fds.map((fd) => [fd, lock])) },
+    ]);
+    return { fx, branch, wt, proc };
+  }
+  const two = setup('r5-ownlock2', [3, 4]);
+  const res = SD.deleteWorktree({ path: two.wt, repo: two.fx.repo, ctx: ctxFor(two.proc) });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('in_use'), JSON.stringify(res));
+  assert.equal(fs.existsSync(two.wt), true);
+
+  const one = setup('r5-ownlock1', [3]);
+  const resOne = SD.deleteWorktree({ path: one.wt, repo: one.fx.repo, ctx: ctxFor(one.proc) });
+  assert.equal(resOne.removed, true, JSON.stringify(resOne));
+  assert.equal(fs.existsSync(one.wt), false);
+
+  const mutCase = setup('r5-ownlock-mut', [3, 4]);
+  const mutant = mutantSafeDelete(t, 'r5-ownlock',
+    '    if (opts.ownLockState && opts.ownLockState.excluded) return false;\n', '');
+  const resMut = mutant.deleteWorktree({
+    path: mutCase.wt, repo: mutCase.fx.repo, ctx: ctxFor(mutCase.proc),
+  });
+  assert.equal(resMut.removed, true, JSON.stringify(resMut));
+});
+
+test('round5: removal excludes escape git glob characters without matching buildd', (t) => {
+  function setup(label) {
+    const fx = fixture(t, label);
+    fs.mkdirSync(path.join(fx.repo, '.autopilot'), { recursive: true });
+    fs.writeFileSync(
+      path.join(fx.repo, '.autopilot', 'build-artifacts.json'),
+      '{"paths":["build[debug]"]}\n',
+    );
+    git(fx.repo, ['add', '-A']);
+    git(fx.repo, ['commit', '-qm', 'declare bracketed build dir']);
+    git(fx.repo, ['push', '-q', 'origin', 'develop']);
+    const wt = addWorktree(fx, label, `feat/${label}`, { from: 'develop' });
+    return { fx, wt };
+  }
+  const ok = setup('r5-brackets');
+  fs.mkdirSync(path.join(ok.wt, 'build[debug]'), { recursive: true });
+  fs.writeFileSync(path.join(ok.wt, 'build[debug]', 'artifact.bin'), 'artifact\n');
+  const j = SD.judgeWorktree({ path: ok.wt, repo: ok.fx.repo, ctx: ctxFor(emptyProc(ok.fx.base)) });
+  assert.equal(j.deletable, true, JSON.stringify(j));
+  const res = SD.deleteWorktree({
+    path: ok.wt, repo: ok.fx.repo, ctx: ctxFor(emptyProc(ok.fx.base)),
+  });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(fs.existsSync(ok.wt), false);
+
+  const kept = setup('r5-buildd');
+  fs.mkdirSync(path.join(kept.wt, 'buildd'), { recursive: true });
+  fs.writeFileSync(path.join(kept.wt, 'buildd', 'keep.txt'), 'keep\n');
+  const resKept = SD.deleteWorktree({
+    path: kept.wt, repo: kept.fx.repo, ctx: ctxFor(emptyProc(kept.fx.base)),
+  });
+  assert.equal(resKept.removed, false, JSON.stringify(resKept));
+  assert.equal(fs.existsSync(kept.wt), true);
+  assert.equal(fs.existsSync(path.join(kept.wt, 'buildd', 'keep.txt')), true);
+
+  const mut = setup('r5-brackets-mut');
+  fs.mkdirSync(path.join(mut.wt, 'build[debug]'), { recursive: true });
+  fs.writeFileSync(path.join(mut.wt, 'build[debug]', 'artifact.bin'), 'artifact\n');
+  const mutant = mutantSafeDelete(t, 'r5-brackets',
+    '    ...buildJunkPatterns(worktree, ctx),\n  ].map(escapeGitDirPattern);',
+    '    ...buildJunkPatterns(worktree, ctx),\n  ];');
+  const resMut = mutant.deleteWorktree({
+    path: mut.wt, repo: mut.fx.repo, ctx: ctxFor(emptyProc(mut.fx.base)),
+  });
+  assert.equal(resMut.removed, false, JSON.stringify(resMut));
+  assert.equal(fs.existsSync(mut.wt), true);
+});
+
+test('round5: delete rejects --branch with any expect flag before deleting', (t) => {
+  const fx = fixture(t, 'r5-branch-expect');
+  const wtBranch = 'feat/r5-expect-wt';
+  const wt = addWorktree(fx, 'r5-expect-wt', wtBranch);
+  const bare = 'feat/r5-expect-bare';
+  git(fx.repo, ['branch', bare, fx.baseSha]);
+  const proc = emptyProc(fx.base);
+  const runCli = (args) => spawnSync(process.execPath, [
+    path.join(__dirname, 'safe-delete.js'), 'delete',
+    '--repo', fx.repo, '--test-proc-root', proc, '--json', ...args,
+  ], { encoding: 'utf8', env: { ...ENV }, timeout: 60000 });
+  for (const [flag, value] of [
+    ['--expect-head', fx.baseSha],
+    ['--expect-branch', bare],
+    ['--expect-marker-sha256', '0'.repeat(64)],
+  ]) {
+    const r = runCli(['--worktree', wt, '--branch', bare, flag, value]);
+    assert.equal(r.status, 2, `${flag}: ${r.stdout}\n${r.stderr}`);
+    assert.equal(fs.existsSync(wt), true, `${flag}: worktree kept`);
+    assert.equal(git(fx.repo, ['rev-parse', '--verify', `refs/heads/${bare}`]), fx.baseSha);
+  }
+
+  const fxM = fixture(t, 'r5-branch-expect-mut');
+  const wtM = addWorktree(fxM, 'r5-expect-wt-mut', 'feat/r5-expect-wt-mut');
+  const bareM = 'feat/r5-expect-bare-mut';
+  git(fxM.repo, ['branch', bareM, fxM.baseSha]);
+  const procM = emptyProc(fxM.base);
+  const mutant = mutantSafeDelete(t, 'r5-branch-expect',
+    "  if (command === 'delete' && branches.length > 0\n"
+    + '      && (expectHead !== null || expectBranch !== null || expectMarkerSha256 !== null)) {\n'
+    + '    usage();\n'
+    + '    return 2;\n'
+    + '  }\n', '');
+  const savedWrite = process.stdout.write;
+  let rc;
+  process.stdout.write = () => true;
+  try {
+    rc = mutant.main([
+      'delete', '--repo', fxM.repo, '--worktree', wtM, '--branch', bareM,
+      '--test-proc-root', procM, '--expect-head', fxM.baseSha, '--json',
+    ]);
+  } finally {
+    process.stdout.write = savedWrite;
+  }
+  assert.equal(rc, 0);
+  assert.equal(fs.existsSync(wtM), false);
+  assert.notEqual(
+    git(fxM.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${bareM}`], { allowFail: true }).status,
+    0,
+  );
+});

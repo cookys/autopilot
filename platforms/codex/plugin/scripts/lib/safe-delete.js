@@ -213,7 +213,7 @@ function findWorktreeAdminDir(commonDir, worktreePath) {
       if (code === 'ENOENT' || code === 'ENOTDIR') continue;
       return { state: 'unknown' };
     }
-    if (samePath(pointer, root)) return { state: 'found', dir };
+    if (samePath(path.resolve(dir, pointer), root)) return { state: 'found', dir };
   }
   return { state: 'absent' };
 }
@@ -632,12 +632,16 @@ function isOwnLockFd(procRoot, pidName, pid, fd, targets, opts) {
   if (!targets.some((target) => samePath(target.replace(/ \(deleted\)$/, ''), own.path))) return false;
   try {
     const st = fs.statSync(path.join(procRoot, pidName, 'fd', fd));
-    return st.dev === own.dev && st.ino === own.ino;
+    if (st.dev !== own.dev || st.ino !== own.ino) return false;
+    if (opts.ownLockState && opts.ownLockState.excluded) return false;
+    if (opts.ownLockState) opts.ownLockState.excluded = true;
+    return true;
   } catch { return false; }
 }
 
 function scanProcesses(procRoot = '/proc', opts = {}) {
   const snapshot = { unknown: false, unknownCode: null, processes: [] };
+  if (opts && opts.ownLock) opts = { ...opts, ownLockState: { excluded: false } };
   let names;
   try {
     names = fs.readdirSync(procRoot);
@@ -1029,12 +1033,24 @@ function judgeBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
   return finish(result, reasons);
 }
 
+function escapeGitDirPattern(raw) {
+  let pattern = String(raw);
+  const dirOnly = pattern.endsWith('/');
+  if (dirOnly) pattern = pattern.slice(0, -1);
+  const anchored = pattern.startsWith('/');
+  if (anchored) pattern = pattern.slice(1);
+  let escaped = pattern.replace(/([\\*?\[\]])/g, '\\$1');
+  if (escaped.startsWith('#') || escaped.startsWith('!')) escaped = `\\${escaped}`;
+  escaped = escaped.replace(/[ \t]+$/, (ws) => ws.split('').map((c) => `\\${c}`).join(''));
+  return `${anchored ? '/' : ''}${escaped}${dirOnly ? '/' : ''}`;
+}
+
 function writeRemoveExcludes(gitDir, worktree, ctx) {
   const file = path.join(gitDir, 'autopilot-remove-excludes');
   const patterns = [
     ...[...ROOT_WHITELIST].map((name) => `/${name}`),
     ...buildJunkPatterns(worktree, ctx),
-  ];
+  ].map(escapeGitDirPattern);
   try {
     fs.writeFileSync(file, `${patterns.join('\n')}\n`);
     return { file };
@@ -1348,6 +1364,11 @@ function main(argv) {
     }
   }
   if (!repo) { usage(); return 2; }
+  if (command === 'delete' && branches.length > 0
+      && (expectHead !== null || expectBranch !== null || expectMarkerSha256 !== null)) {
+    usage();
+    return 2;
+  }
   void json;
   const ctx = createContext(testProcRoot ? { procRoot: testProcRoot } : {});
   const expect = command === 'delete'

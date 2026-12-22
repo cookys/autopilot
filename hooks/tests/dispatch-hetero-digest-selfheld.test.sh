@@ -158,28 +158,23 @@ start_case() { # <branch> <run-id> <lock-dir> [--script <path>] [--out <file>] [
   STARTED_PGID=$!
   RUN_GROUPS+=("$STARTED_PGID")
   # $! must be the group leader: setsid forks nothing here, so the pgid
-  # ps reports for the new process must equal $!.
-  local observed=""
-  wait_for 10 test -n "$(ps -o pgid= -p "$STARTED_PGID" 2>/dev/null | tr -d ' ')" \
-    || { echo "FAIL start_case: dispatch $STARTED_PGID ($branch) never appeared in ps" >&2; return 1; }
-  observed="$(ps -o pgid= -p "$STARTED_PGID" 2>/dev/null | tr -d ' ')"
+  # ps reports for the new process must equal $!. The child may still be
+  # between fork and setsid, reporting the parent's pgid — poll, re-reading
+  # ps each round, until it settles on $! (bounded ~5s); a process that is
+  # gone for good fails at once instead of waiting out the cap.
+  local observed="" i
+  for ((i = 0; i < 100; i++)); do
+    observed="$(ps -o pgid= -p "$STARTED_PGID" 2>/dev/null | tr -d ' ')"
+    if [ -z "$observed" ]; then
+      echo "FAIL start_case: dispatch $STARTED_PGID ($branch) disappeared from ps" >&2
+      return 1
+    fi
+    [ "$observed" = "$STARTED_PGID" ] && break
+    sleep 0.05
+  done
   [ "$observed" = "$STARTED_PGID" ] \
     || { echo "FAIL start_case: ps pgid $observed != \$! $STARTED_PGID ($branch) — group KILL would miss it" >&2; return 1; }
   return 0
-}
-
-# Foreground variant of a dispatch: no setsid, output to files via the caller's
-# redirection, waits for the dispatch to finish. Used by the refused (exit-0)
-# cases, where there is no background group to stop.
-run_case() { # <branch> <run-id> <lock-dir> [extra args...]
-  local branch="$1" run_id="$2" lock_dir="$3"; shift 3
-  (cd "$TEST_TMP/repo" && env FLEET_ADDRESS="$FLEET_ADDRESS" \
-    AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" \
-    AUTOPILOT_FLEET_TASK="$TASK" AUTOPILOT_TICKET_LOCK_DIR="$lock_dir" \
-    timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok \
-    --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
-    --branch "$branch" --run-id "$run_id" --prompt-file "$TEST_TMP/prompt" \
-    --timeout 50s "$@")
 }
 
 wait_for() { # <secs> <cmd...> — bounded poll, returns the cmd's final status

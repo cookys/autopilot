@@ -1652,6 +1652,9 @@ test('pmAddress env narrowing: onCtlHost reads each of the four keys it is hande
     HOME: process.env.HOME,
   };
   try {
+    // Isolate HOME first: pmAddress falls back to $HOME/.autopilot/config.json for pm_seat, so on a host whose real
+    // home has one, it would override the test's fake settings below and flip the first assertion. finally restores it.
+    process.env.HOME = path.join(root, 'isolated-home-nonexistent');
     fs.writeFileSync(toml, 'decision_pm_seat = "ns/toml/pm--claude"\n');
     fs.writeFileSync(config, JSON.stringify({ pm_seat: 'ns/config/pm--claude' }));
     // AUTOPILOT_PM_SEAT_CONFIG: the decisions.toml path.

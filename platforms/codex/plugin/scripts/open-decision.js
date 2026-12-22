@@ -228,13 +228,14 @@ function joinedOperatorSteps(entry) {
   const steps = entry.operator_steps.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
   return steps.length ? steps.join('\n') : null;
 }
-// Explicit --awaiting-operator wins. Otherwise the steps stored at open. A --kind step card always
-// waits for the operator's machine evidence after a non-decline answer: with neither field, its
-// question is the step. null = do not auto-await.
+// Explicit --awaiting-operator wins. A blank explicit counts as not given, so a --kind step card
+// still falls through to the steps stored at open, then its question. Otherwise the steps stored
+// at open. A --kind step card always waits for the operator's machine evidence after a non-decline
+// answer: with neither field, its question is the step. null = do not auto-await.
 function awaitingTextFor(entry, explicit) {
   if (explicit !== undefined && explicit !== null) {
     const t = String(explicit).trim();
-    return t || null;
+    if (t) return t;
   }
   const steps = joinedOperatorSteps(entry);
   if (steps) return steps;

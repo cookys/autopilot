@@ -337,6 +337,20 @@ test('step card without awaiting_operator or operator_steps waits for evidence a
   }
 });
 
+test('awaitingTextFor treats blank explicit text as not given: step card still waits for evidence', () => {
+  const od = require('../scripts/open-decision.js');
+  // Step card with no operator_steps, answered done, explicit step text of three
+  // spaces: blank is not given, so the question becomes the step and the card
+  // must stay awaiting_operator_action instead of skipping the evidence wait.
+  assert.equal(od.awaitingTextFor({ kind: 'step', question: '請在本機裝好 wrapper 並確認服務起來' }, '   '), '請在本機裝好 wrapper 並確認服務起來');
+  // Stored steps still win over a blank explicit.
+  assert.equal(od.awaitingTextFor({ kind: 'step', question: '問題', operator_steps: ['  刷卡  ', ''] }, '   '), '刷卡');
+  // Other kinds unchanged: blank explicit with no stored steps gives null.
+  assert.equal(od.awaitingTextFor({ kind: 'decide', question: '要不要？' }, '   '), null);
+  // A real explicit still wins.
+  assert.equal(od.awaitingTextFor({ kind: 'step', question: '問題' }, '確認服務正常'), '確認服務正常');
+});
+
 test('panel answer and executor delivery use the same step awaiting transition', () => {
   const od = require('../scripts/open-decision.js');
   const s = scratch();

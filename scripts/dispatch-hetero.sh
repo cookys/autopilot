@@ -13913,10 +13913,13 @@ _hetero_registry_end() {
 }
 
 # Live PIDs still in this round's containment cgroup or WORKER_SID session.
-# Zombies are ignored. Per-pid /proc reads; no whole-table ps.
+# Zombies and self are ignored. The setsid path is ONE ps query filtered to the
+# session (no per-pid subshell walk); ps -s unsupported / no match falls back to
+# one all-process listing filtered by session. rc 2 means the query failed
+# (cannot confirm empty), distinct from rc 0 with no output (empty).
 # Optional $1 is a SECONDS deadline: discovery stops when it is reached.
 _runner_tree_live_pids() {
-  local pid sid_want cg procs rest state session deadline remain
+  local pid sid_want cg procs rest deadline remain out
   deadline="${1:-}"
   if [ -n "$deadline" ] && [ "$SECONDS" -ge "$deadline" ]; then
     return 0
@@ -13947,32 +13950,55 @@ _runner_tree_live_pids() {
   fi
   sid_want="${WORKER_SID:-}"
   case "$sid_want" in ''|*[!0-9]*) return 0 ;; esac
-  for pid in /proc/[0-9]*; do
-    if [ -n "$deadline" ] && [ "$SECONDS" -ge "$deadline" ]; then
-      return 0
-    fi
-    pid="${pid#/proc/}"
-    [ "$pid" = "$$" ] && continue
-    rest="$(_watchdog_proc_stat_rest "$pid" 2>/dev/null || true)"
-    [ -n "$rest" ] || continue
-    state="${rest%% *}"
-    [ "$state" = Z ] && continue
-    # stat rest: state ppid pgrp session ...
-    set -- $rest
-    session="${4:-}"
-    [ "$session" = "$sid_want" ] && printf '%s\n' "$pid"
-  done
+  if out="$(ps -o pid=,stat= -s "$sid_want" 2>/dev/null)"; then
+    printf '%s\n' "$out" | awk -v self="$$" -v self2="${BASHPID:-$$}" '
+      NF >= 2 {
+        pid = $1; st = $2
+        if (pid == self || pid == self2) next
+        if (st ~ /^Z/) next
+        if (pid ~ /^[0-9]+$/) print pid
+      }'
+    return 0
+  fi
+  # ps -s returned nonzero: could be no match (ps rc 1) or a ps without -s
+  # (macOS). Resolve with ONE session-bearing listing, then filter here; if
+  # this query fails too, the answer is unknown, never "empty".
+  # allow-full-ps: one-shot fallback when ps -s is unsupported; filtered to one session, never polled per pid
+  if ! out="$(ps -A -o pid=,sid=,stat= 2>/dev/null)"; then
+    return 2
+  fi
+  printf '%s\n' "$out" | awk -v sid="$sid_want" -v self="$$" -v self2="${BASHPID:-$$}" '
+    NF >= 3 {
+      pid = $1; sess = $2; st = $3
+      if (pid == self || pid == self2) next
+      if (sess != sid) next
+      if (st ~ /^Z/) next
+      if (pid ~ /^[0-9]+$/) print pid
+    }'
+  return 0
 }
 
-# Block until that tree is empty or 30s elapse. pidfd wait (python3) or tail --pid;
-# never a sleep-poll loop. Cap reached: return so git status / the dirty path still run.
+# Block until that tree is empty or 30s elapse. pidfd wait (python3) or tail --pid
+# for a live pid (never a sleep-poll loop); a failed discovery query backs off
+# 0.2s and retries until the cap. Cap reached: return so git status / the dirty path still run.
 _wait_runner_tree_empty() {
-  local cap=30 deadline remain pids pid waited
+  local cap=30 deadline remain pids prc pid waited
   deadline=$((SECONDS + cap))
   while :; do
     remain=$((deadline - SECONDS))
     [ "$remain" -gt 0 ] || return 0
-    pids="$(_runner_tree_live_pids "$deadline" | tr '\n' ' ')"
+    prc=0
+    pids="$(_runner_tree_live_pids "$deadline")" || prc=$?
+    if [ "$prc" -ne 0 ]; then
+      # Query failed: cannot confirm empty. Same terminal behavior as the
+      # deadline cap (return so git status / the dirty path still run), but
+      # retry until the cap instead of treating it as already empty.
+      remain=$((deadline - SECONDS))
+      [ "$remain" -gt 0 ] || return 0
+      sleep 0.2
+      continue
+    fi
+    pids="${pids//$'\n'/ }"
     pids="${pids%% }"
     [ -n "$pids" ] || return 0
     remain=$((deadline - SECONDS))

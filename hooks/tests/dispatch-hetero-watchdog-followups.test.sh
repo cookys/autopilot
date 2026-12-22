@@ -1206,6 +1206,138 @@ assert_r11_test_knobs_inert_without_switch() {
   assert_eq "$(json_get "$json" timeout_enforced)" "true" "knobs ignored without switch: timeout_enforced stays true"
 }
 
+# runner tree single ps query (Fleet-Task 01MAAETYPNVC9Z66KGXJHH78Y5):
+# a background child left in the worker's session is still listed, while a
+# process in another session is not. Negative control: dropping the session
+# filter lists the outsider and turns this case red.
+assert_runner_tree_lists_live_session_child() {
+  set +e
+  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP WORKER_RP_START
+  eval "$(sed -n '/^_runner_tree_live_pids() {/,/^}$/p' "$SCRIPT")"
+  local childfile="$TEST_TMP/rt-child.pid" otherfile="$TEST_TMP/rt-other.pid"
+  : > "$childfile"; : > "$otherfile"
+  setsid bash -c 'sleep 30 & echo $! > "$1"' bash "$childfile" &
+  local l1=$!
+  setsid bash -c 'sleep 30 & echo $! > "$1"' bash "$otherfile" &
+  local l2=$!
+  if ! poll_until 5 test -s "$childfile"; then reap_pid "$l1"; fail "runner tree: child pidfile empty"; return; fi
+  if ! poll_until 5 test -s "$otherfile"; then reap_pid "$l1"; reap_pid "$l2"; fail "runner tree: outsider pidfile empty"; return; fi
+  wait "$l1" 2>/dev/null || true
+  wait "$l2" 2>/dev/null || true
+  local child outsider sid other_sid live
+  child="$(tr -d '[:space:]' < "$childfile")"
+  outsider="$(tr -d '[:space:]' < "$otherfile")"
+  [ -n "$child" ] && [ -n "$outsider" ] || { reap_pid "$l1"; reap_pid "$l2"; fail "runner tree: empty pid"; return; }
+  sid="$(ps -o sid= -p "$child" 2>/dev/null | tr -d '[:space:]')"
+  other_sid="$(ps -o sid= -p "$outsider" 2>/dev/null | tr -d '[:space:]')"
+  if [ -z "$sid" ] || [ -z "$other_sid" ] || [ "$sid" = "$other_sid" ]; then
+    reap_pid "$child"; reap_pid "$outsider"
+    fail "runner tree: fixture sids not distinct (child='$sid' other='$other_sid')"
+    return
+  fi
+  WORKER_SID="$sid"
+  live="$(_runner_tree_live_pids)"
+  reap_pid "$child"
+  reap_pid "$outsider"
+  if ! printf '%s\n' "$live" | grep -qx "$child"; then
+    fail "runner tree: same-session background child $child not listed (live='$live')"
+  fi
+  if printf '%s\n' "$live" | grep -qx "$outsider"; then
+    fail "runner tree: other-session pid $outsider listed (live='$live')"
+  fi
+}
+
+# ps failure is NOT an empty tree. Negative control: treating the failure as an
+# empty list returns 0 here and turns this case red. A real no-match session
+# (ps -s returns 1) is still a successful empty result.
+assert_runner_tree_ps_failure_not_empty() {
+  set +e
+  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP WORKER_RP_START
+  eval "$(sed -n '/^_runner_tree_live_pids() {/,/^}$/p' "$SCRIPT")"
+  local stubdir="$TEST_TMP/rt-ps-fail"
+  mkdir -p "$stubdir"
+  cat > "$stubdir/ps" <<'EOF'
+#!/usr/bin/env bash
+echo "ps: simulated failure" >&2
+exit 1
+EOF
+  chmod +x "$stubdir/ps"
+  WORKER_SID="12345"
+  local saved="$PATH" out rc
+  PATH="$stubdir:$PATH"
+  out="$(_runner_tree_live_pids 2>/dev/null)"; rc=$?
+  PATH="$saved"
+  [ "$rc" -ne 0 ] || fail "runner tree: ps failure treated as empty (rc=$rc out='$out')"
+  assert_eq "$out" "" "runner tree: ps failure emits no pids"
+  WORKER_SID="999999999"
+  out="$(_runner_tree_live_pids 2>/dev/null)"; rc=$?
+  assert_eq "$rc" "0" "runner tree: real no-match session returns success"
+  assert_eq "$out" "" "runner tree: real no-match session lists nothing"
+}
+
+# ps is called a fixed number of times regardless of how many processes share
+# the session (one -s query per call, never one per pid).
+assert_runner_tree_ps_call_count_fixed() {
+  set +e
+  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP WORKER_RP_START
+  eval "$(sed -n '/^_runner_tree_live_pids() {/,/^}$/p' "$SCRIPT")"
+  local real_ps
+  real_ps="$(command -v ps)"
+  case "$real_ps" in /*) ;; *) real_ps="/usr/bin/ps" ;; esac
+  local stubdir="$TEST_TMP/rt-ps-count" countfile="$TEST_TMP/rt-ps-count.log"
+  mkdir -p "$stubdir"
+  cat > "$stubdir/ps" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$countfile"
+exec "$real_ps" "\$@"
+STUB
+  chmod +x "$stubdir/ps"
+  : > "$countfile"
+  local onefile="$TEST_TMP/rt-one.pids" manyfile="$TEST_TMP/rt-many.pids"
+  : > "$onefile"; : > "$manyfile"
+  setsid bash -c 'sleep 30 & echo $! > "$1"; wait' bash "$onefile" &
+  local lone=$!
+  setsid bash -c 'i=0; while [ "$i" -lt 12 ]; do sleep 30 & echo $! >> "$1"; i=$((i + 1)); done; wait' bash "$manyfile" &
+  local lmany=$!
+  if ! poll_until 5 test -s "$onefile"; then reap_pid "$lone"; reap_pid "$lmany"; fail "runner tree count: one pidfile empty"; return; fi
+  if ! poll_until 10 bash -c '[ "$(wc -l < "$1")" -ge 12 ]' bash "$manyfile"; then
+    reap_pid "$lone"; reap_pid "$lmany"; fail "runner tree count: many pidfile short"; return
+  fi
+  local one_child many_child one_sid many_sid
+  one_child="$(tr -d '[:space:]' < "$onefile")"
+  IFS= read -r many_child < "$manyfile"
+  one_sid="$("$real_ps" -o sid= -p "$one_child" 2>/dev/null | tr -d '[:space:]')"
+  many_sid="$("$real_ps" -o sid= -p "$many_child" 2>/dev/null | tr -d '[:space:]')"
+  local saved="$PATH" out1 out2 rc1 rc2 n1 n2 p
+  : > "$countfile"
+  WORKER_SID="$one_sid"
+  PATH="$stubdir:$PATH"
+  out1="$(_runner_tree_live_pids)"; rc1=$?
+  n1="$(wc -l < "$countfile" | tr -d '[:space:]')"
+  : > "$countfile"
+  WORKER_SID="$many_sid"
+  out2="$(_runner_tree_live_pids)"; rc2=$?
+  n2="$(wc -l < "$countfile" | tr -d '[:space:]')"
+  PATH="$saved"
+  for p in $(cat "$onefile" "$manyfile"); do reap_pid "$p"; done
+  reap_pid "$lone"
+  reap_pid "$lmany"
+  assert_eq "$rc1" "0" "runner tree count: one-process query rc"
+  assert_eq "$rc2" "0" "runner tree count: many-process query rc"
+  [ "$n1" -ge 1 ] || fail "runner tree count: ps was not called (n1=$n1)"
+  assert_eq "$n1" "$n2" "runner tree count: ps call count fixed across process counts"
+  if ! printf '%s\n' "$out1" | grep -qx "$one_child"; then
+    fail "runner tree count: one-process child $one_child missing (out='$out1')"
+  fi
+  if ! printf '%s\n' "$out2" | grep -qx "$many_child"; then
+    fail "runner tree count: many-process child $many_child missing (out='$out2')"
+  fi
+}
+
+assert_runner_tree_lists_live_session_child
+assert_runner_tree_ps_failure_not_empty
+assert_runner_tree_ps_call_count_fixed
+
 assert_r11_nosetsid_sleeper_tagged_and_cancel_reaps
 assert_r11_watchdog_clears_sp_after_wait
 assert_r11_systemctl_kill_retries_transient_failure

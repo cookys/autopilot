@@ -15,7 +15,7 @@ One line. Speed (tok/s) and trend stay in the same segment as the pet. They drop
 | Fleet | Band |
 | Dispatch stalled ⊘ | Band. Not dropped by the narrow fallbacks. |
 | Speed, trend, pet | Band, forge segment |
-| Speed, worker seat | Status line: `mods/core/status-tps.ts` appends it after the existing text; PM seat stays in the band. |
+| Speed, worker seat | Status line: `mods/core/status-tps.ts` puts it in the first line's longest half-width space run when that run is at least the speed string's display width + 4 (two leading spaces stay, a reset precedes the speed, the run gives back the speed's width, so the line width and right-hand columns do not move); when no run is long enough and `e.viewport.columns` is known, it appends at the end only if that fits, else it leads the line followed by ` · `; without a column count it appends at the end as before. PM seat stays in the band. |
 | Dispatch ◉live, position, unit, review round, decisions | Statusline, via `band-facts/<sid>.json` |
 | Spend | Statusline, via `band-facts/<sid>.json` |
 | 5h / 7d quota | Statusline only. The expanded usage tab still draws the windows. |

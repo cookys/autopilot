@@ -4,8 +4,8 @@
 #   1. dispatch-author.sh ccshim_scratch_setup (_LOCAL_WRAP, --runner local / local cc-shim)
 #   2. dispatch-hetero.sh run_worker claude-native (host isolation bwrap when --sandbox bwrap
 #      and NONCLAUDE_HOME_DENY are both off)
-#   3. worker_group_signal_target: group ids must be integers > 1 (reap_container and
-#      _watchdog_signal_worker reject empty/0/1/negative/non-numeric with one line and no kill).
+#   3. worker_group_signal_target: group ids must be integers > 1; an empty id is refused
+#      silently (no output), while 0/1/negative/non-numeric print one refusal line and kill nothing.
 # Behavioral segments need real bubblewrap (user namespaces); static/argv and mutation
 # negative controls always run.
 . "$(dirname "$0")/lib.sh"
@@ -44,6 +44,22 @@ judge_no_kill_and_one_line() { # <label> <kill-log> <stderr-file>
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 }
 
+judge_no_kill_silent() { # <label> <kill-log> <stderr-file>
+  local label="$1" klog="$2" err="$3"
+  [ -s "$klog" ] && { fail "$label: kill was invoked: $(tr '\n' ' ' < "$klog")"; return 1; }
+  [ -s "$err" ] && { fail "$label: expected silent refusal, got: $(cat "$err")"; return 1; }
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+}
+
+judge_invalid_group_id() { # <label> <raw-token> <kill-log> <stderr-file>
+  local label="$1" tok="$2" klog="$3" err="$4"
+  if [ "$tok" = EMPTY ]; then
+    judge_no_kill_silent "$label" "$klog" "$err"
+  else
+    judge_no_kill_and_one_line "$label" "$klog" "$err"
+  fi
+}
+
 judge_kill_valid() { # <label> <kill-log>
   local label="$1" klog="$2"
   grep -qx -- '-TERM -4242' "$klog" || { fail "$label: valid group was not TERM'd: $(tr '\n' ' ' < "$klog")"; return 1; }
@@ -59,7 +75,7 @@ for v in $GS_BAD; do
     kill() { printf "%s\n" "$*" >> "$KILL_LOG"; }
     worker_group_signal_target "$2"
   ' _ "$DENY_LIB" "$val" 2>"$err" || true
-  judge_no_kill_and_one_line "helper($v)" "$klog" "$err" || true
+  judge_invalid_group_id "helper($v)" "$v" "$klog" "$err" || true
 
   # reap_container
   klog="$GS_DIR/reap.$v.kill"; err="$GS_DIR/reap.$v.err"; : > "$klog"
@@ -72,7 +88,7 @@ for v in $GS_BAD; do
     WORKER_SID="$2"
     reap_container
   ' _ "$DENY_LIB" "$val" 2>"$err" || true
-  judge_no_kill_and_one_line "reap_container($v)" "$klog" "$err" || true
+  judge_invalid_group_id "reap_container($v)" "$v" "$klog" "$err" || true
 
   # _watchdog_signal_worker non-scope (WORKER_SID)
   klog="$GS_DIR/wd.sid.$v.kill"; err="$GS_DIR/wd.sid.$v.err"; : > "$klog"
@@ -85,7 +101,7 @@ for v in $GS_BAD; do
     WORKER_SID="$2"
     _watchdog_signal_worker TERM
   ' _ "$WD_FNS" "$val" 2>"$err" || true
-  judge_no_kill_and_one_line "_watchdog_signal_worker(sid=$v)" "$klog" "$err" || true
+  judge_invalid_group_id "_watchdog_signal_worker(sid=$v)" "$v" "$klog" "$err" || true
 
   # _watchdog_signal_worker scope fallback (WORKER_FALLBACK_PGID)
   klog="$GS_DIR/wd.pgid.$v.kill"; err="$GS_DIR/wd.pgid.$v.err"; : > "$klog"
@@ -99,7 +115,7 @@ for v in $GS_BAD; do
     WORKER_FALLBACK_PGID="$2"
     _watchdog_signal_worker TERM
   ' _ "$WD_FNS" "$val" 2>"$err" || true
-  judge_no_kill_and_one_line "_watchdog_signal_worker(fallback=$v)" "$klog" "$err" || true
+  judge_invalid_group_id "_watchdog_signal_worker(fallback=$v)" "$v" "$klog" "$err" || true
 done
 
 # valid id > 1 is still signalled in every path
@@ -139,6 +155,52 @@ KILL_LOG="$klog" bash -c '
   _watchdog_signal_worker TERM
 ' _ "$WD_FNS" 2>/dev/null || true
 judge_kill_valid "_watchdog_signal_worker(fallback=4242)" "$klog" || true
+
+# ---------------------------------------------------------------------------
+# Part 1b: the group-signal path blocks empty/0/1/-1/text and signals >1;
+# mutation negative control removes the >1 guard and the judgment must go red.
+# ---------------------------------------------------------------------------
+group_signal_path_probe() { # <fns-file> <target> <kill-log> <stderr-file>
+  local fns="$1" target="$2" klog="$3" err="$4"
+  KILL_LOG="$klog" bash -c '
+    kill() { printf "%s\n" "$*" >> "$KILL_LOG"; }
+    sleep() { :; }
+    _self_pgid() { echo 999999; }
+    . "$1"
+    SCOPE_UNIT=""
+    WORKER_SID="$2"
+    _watchdog_signal_worker TERM
+  ' _ "$fns" "$target" 2>"$err" || true
+}
+
+for bad_tok in EMPTY 0 1 -1 text; do
+  bad_val="$(gs_value "$bad_tok")"
+  klog="$GS_DIR/path.$bad_tok.kill"; err="$GS_DIR/path.$bad_tok.err"; : > "$klog"
+  group_signal_path_probe "$WD_FNS" "$bad_val" "$klog" "$err"
+  judge_invalid_group_id "signal-path($bad_tok)" "$bad_tok" "$klog" "$err" || true
+done
+
+klog="$GS_DIR/path.valid.kill"; err="$GS_DIR/path.valid.err"; : > "$klog"
+group_signal_path_probe "$WD_FNS" "4242" "$klog" "$err"
+judge_kill_valid "signal-path(4242)" "$klog" || true
+
+# negative control: removing the >1 guard makes the same bad-id probe send a signal
+GS_MUT="$TEST_TMP/group-signal-mutant.sh"
+sed_mutant "$DENY_LIB" "$GS_MUT" '/^  case "\$id" in$/,/^  esac$/d' \
+  || fail "mutant anchor (worker_group_signal_target case guard) did not match"
+GS_MUT_FNS="$TEST_TMP/group-signal-mut-fns.sh"
+extract_fn "$GS_MUT" worker_group_signal_target "$GS_MUT_FNS" || fail "extract mutant worker_group_signal_target"
+GS_MUT_WD_FNS="$TEST_TMP/group-signal-mut-wd-fns.sh"
+cat "$GS_MUT_FNS" "$TEST_TMP/watchdog-signal-fn.sh" > "$GS_MUT_WD_FNS"
+klog="$GS_DIR/mut.1.kill"; err="$GS_DIR/mut.1.err"; : > "$klog"
+group_signal_path_probe "$GS_MUT_WD_FNS" "1" "$klog" "$err"
+if [ ! -s "$klog" ]; then
+  fail "negative control: guard-removed mutant did not reach kill for group id 1"
+elif ( judge_no_kill_and_one_line "mutant(1)" "$klog" "$err" ) >/dev/null 2>&1; then
+  fail "negative control: guard-removed mutant was still judged as blocking group id 1"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
 
 # ---------------------------------------------------------------------------
 # Part 2: claude-native bwrap argv + refuse-when-bwrap-fails
@@ -334,6 +396,59 @@ marker_pids() { # marker_pids <marker>
 
 marker_visible() { [ -n "$(marker_pids "$1")" ]; }
 
+MARKER_SLEEP_SECONDS=1800
+MARKER_PIDS_TO_CLEAN=()
+
+cleanup_marker_processes() {
+  local p
+  for p in "${MARKER_PIDS_TO_CLEAN[@]}"; do
+    kill "$p" 2>/dev/null || true
+    wait "$p" 2>/dev/null || true
+  done
+  MARKER_PIDS_TO_CLEAN=()
+}
+
+cleanup_pidns_test() {
+  [ "${BASHPID:-}" = "${__TEST_TOP_BASHPID:-}" ] || return 0
+  cleanup_marker_processes
+  cleanup_test_tmp || true
+  return 0
+}
+trap cleanup_pidns_test EXIT
+
+start_marker_process() { # <marker> <pid-var>
+  local mark="$1" pidvar="$2" pid
+  "$BASH" -c "exec -a '$mark' sleep $MARKER_SLEEP_SECONDS" &
+  pid=$!
+  printf -v "$pidvar" '%s' "$pid"
+  MARKER_PIDS_TO_CLEAN+=("$pid")
+}
+
+wait_marker_visible() { # <label> <marker> <pid>
+  local label="$1" mark="$2" pid="$3" i
+  for ((i = 0; i < 150; i++)); do
+    if marker_visible "$mark"; then
+      return 0
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      fail "$label: 標記行程提早結束 (marker=$mark pid=$pid)"
+      return 1
+    fi
+    sleep 0.1
+  done
+  fail "$label: marker process not visible after 15s (marker=$mark pid=$pid)"
+  return 1
+}
+
+require_marker_alive() { # <label> <marker> <pid>
+  local label="$1" mark="$2" pid="$3"
+  if ! kill -0 "$pid" 2>/dev/null || ! marker_visible "$mark"; then
+    fail "$label: 標記行程提早結束 (marker=$mark pid=$pid)"
+    return 1
+  fi
+  return 0
+}
+
 # Fake claude for dispatch-author local: reports visible process count and whether the
 # outside test sleep (marker in its argv0) is visible from inside the sandbox.
 make_author_probe() { # <script> <out-log>
@@ -370,13 +485,8 @@ judge_isolated_log() { # judge_isolated_log <raw-log-file>
 if [ "$BWRAP_OK" -eq 1 ]; then
   # --- dispatch-author local: no outside sleep visible ---
   OUT_MARK="ap-pidns-out-$$-$(date +%s)"
-  "$BASH" -c "exec -a '$OUT_MARK' sleep 120" &
-  OUT_SLEEP_PID=$!
-  sleep 0.3
-  if ! marker_visible "$OUT_MARK"; then
-    echo "SKIP [dispatch-worker-pidns] author local behavioral: host cannot see its own marker sleep"
-    kill "$OUT_SLEEP_PID" 2>/dev/null || true
-  else
+  start_marker_process "$OUT_MARK" OUT_SLEEP_PID
+  if wait_marker_visible "author local behavioral" "$OUT_MARK" "$OUT_SLEEP_PID"; then
     HOST_PROCS=0
     for d in /proc/[0-9]*; do [ -d "$d" ] && HOST_PROCS=$((HOST_PROCS + 1)); done
     AUTH_PROBE="$TEST_TMP/author-probe"
@@ -393,20 +503,25 @@ if [ "$BWRAP_OK" -eq 1 ]; then
           bash "$1" --runner local --model "$LOCAL_MODEL" --prompt-file "$AUTH_PROMPT" \
             --bin "$AUTH_PROBE" --context-window off 2>&1 )
     }
-    AOUT="$(AUTHOR_RUN "$AUTHOR")"; AUTH_RC=$?
-    assert_eq "$AUTH_RC" "0" "dispatch-author --runner local exits 0 under bwrap"
-    ARAW="$(printf '%s\n' "$AOUT" | grep '^{' | tail -1 | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).raw_log||"")}catch{}})' )"
-    if [ -n "$ARAW" ] && [ -r "$ARAW" ]; then
-      assert_contains "$(cat "$ARAW")" "OUTSIDE_VISIBLE:0" "author local child cannot see the outside sleep"
-      APROCS="$(sed -n 's/^PROCS://p' "$ARAW" | head -1)"
-      if [ -n "$APROCS" ] && [ "$APROCS" -lt "$HOST_PROCS" ]; then
-        __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-      else
-        fail "author local sees host-sized process table (inside=$APROCS host=$HOST_PROCS)"
+    AOUT=""; ARAW=""
+    if require_marker_alive "author local behavioral" "$OUT_MARK" "$OUT_SLEEP_PID"; then
+      AOUT="$(AUTHOR_RUN "$AUTHOR")"; AUTH_RC=$?
+      assert_eq "$AUTH_RC" "0" "dispatch-author --runner local exits 0 under bwrap"
+      ARAW="$(printf '%s\n' "$AOUT" | grep '^{' | tail -1 | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).raw_log||"")}catch{}})' )"
+      if require_marker_alive "author local behavioral" "$OUT_MARK" "$OUT_SLEEP_PID"; then
+        if [ -n "$ARAW" ] && [ -r "$ARAW" ]; then
+          assert_contains "$(cat "$ARAW")" "OUTSIDE_VISIBLE:0" "author local child cannot see the outside sleep"
+          APROCS="$(sed -n 's/^PROCS://p' "$ARAW" | head -1)"
+          if [ -n "$APROCS" ] && [ "$APROCS" -lt "$HOST_PROCS" ]; then
+            __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+          else
+            fail "author local sees host-sized process table (inside=$APROCS host=$HOST_PROCS)"
+          fi
+          judge_isolated_log "$ARAW"
+        else
+          fail "author local raw log missing: $AOUT"
+        fi
       fi
-      judge_isolated_log "$ARAW"
-    else
-      fail "author local raw log missing: $AOUT"
     fi
 
     # negative control: author script without --unshare-pid shares the host PID namespace
@@ -415,26 +530,27 @@ if [ "$BWRAP_OK" -eq 1 ]; then
     cp -a "$REPO_ROOT/scripts/." "$AUTH_MUT_TREE/scripts/"
     sed_mutant "$AUTHOR" "$AUTH_MUT_TREE/scripts/dispatch-author.sh" 's/ --unshare-pid --die-with-parent/ --die-with-parent/' \
       || fail "author mutant tree sed failed"
-    MOUT="$(AUTHOR_RUN "$AUTH_MUT_TREE/scripts/dispatch-author.sh")"
-    MRAW="$(printf '%s\n' "$MOUT" | grep '^{' | tail -1 | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).raw_log||"")}catch{}})' )"
-    if [ -n "$MRAW" ] && [ -r "$MRAW" ] && ! judge_isolated_log "$MRAW"; then
-      __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-    else
-      fail "negative control: author local mutant without --unshare-pid was still judged isolated"
+    if require_marker_alive "negative control: author local mutant without --unshare-pid" "$OUT_MARK" "$OUT_SLEEP_PID"; then
+      MOUT="$(AUTHOR_RUN "$AUTH_MUT_TREE/scripts/dispatch-author.sh")"
+      MRAW="$(printf '%s\n' "$MOUT" | grep '^{' | tail -1 | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).raw_log||"")}catch{}})' )"
+      if [ -z "$MRAW" ] || [ ! -r "$MRAW" ] || [ ! -s "$MRAW" ]; then
+        MUT_TAIL="$(printf '%s\n' "$MOUT" | tail -n 5 | tr '\n' ' ')"
+        fail "negative control: author local mutant without --unshare-pid did not run; last output: $MUT_TAIL"
+      elif ! require_marker_alive "negative control: author local mutant without --unshare-pid" "$OUT_MARK" "$OUT_SLEEP_PID"; then
+        :
+      elif judge_isolated_log "$MRAW"; then
+        fail "negative control: author local mutant without --unshare-pid was still judged isolated"
+      else
+        __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+      fi
     fi
-    kill "$OUT_SLEEP_PID" 2>/dev/null || true
   fi
-  wait "$OUT_SLEEP_PID" 2>/dev/null || true
+  cleanup_marker_processes
 
   # --- dispatch-hetero claude-native: isolation, exit code passthrough, timeout reap ---
   CN_MARK="ap-cn-out-$$-$(date +%s)"
-  "$BASH" -c "exec -a '$CN_MARK' sleep 120" &
-  CN_SLEEP_PID=$!
-  sleep 0.3
-  if ! marker_visible "$CN_MARK"; then
-    echo "SKIP [dispatch-worker-pidns] claude-native behavioral: host cannot see its own marker sleep"
-    kill "$CN_SLEEP_PID" 2>/dev/null || true
-  else
+  start_marker_process "$CN_MARK" CN_SLEEP_PID
+  if wait_marker_visible "claude-native behavioral" "$CN_MARK" "$CN_SLEEP_PID"; then
     CN_HOST_PROCS=0
     for d in /proc/[0-9]*; do [ -d "$d" ] && CN_HOST_PROCS=$((CN_HOST_PROCS + 1)); done
     CN_REPORT="$TEST_TMP/cn-probe-report"
@@ -469,22 +585,26 @@ EOF
             --context-window off --branch "$br" "$@" 2>&1 )
     }
     rm -f "$CN_REPORT"
-    COUT="$(CN_RUN "$CN_BIN2" "feat/cn-pidns-$$")"; CRC=$?
-    assert_eq "$CRC" "0" "claude-native dispatch exits 0 under bwrap"
-    assert_contains "$COUT" '"status": "committed"' "claude-native dispatch commits the worker edit"
-    if [ -r "$CN_REPORT" ]; then
-      assert_contains "$(cat "$CN_REPORT")" "OUTSIDE_VISIBLE=0" "claude-native child cannot see the outside sleep"
-      assert_contains "$(cat "$CN_REPORT")" "CFG_READABLE=1" "claude-native seeded config dir stays readable"
-      assert_contains "$(cat "$CN_REPORT")" "HOME_CLAUDE=1" "claude-native HOME/.claude is not masked"
-      assert_contains "$(cat "$CN_REPORT")" "HOME_CLAUDE_JSON=1" "claude-native HOME/.claude.json is not masked"
-      CPROCS="$(sed -n 's/^PROCS=//p' "$CN_REPORT" | head -1)"
-      if [ -n "$CPROCS" ] && [ "$CPROCS" -lt "$CN_HOST_PROCS" ]; then
-        __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-      else
-        fail "claude-native sees host-sized process table (inside=$CPROCS host=$CN_HOST_PROCS)"
+    if require_marker_alive "claude-native behavioral" "$CN_MARK" "$CN_SLEEP_PID"; then
+      COUT="$(CN_RUN "$CN_BIN2" "feat/cn-pidns-$$")"; CRC=$?
+      assert_eq "$CRC" "0" "claude-native dispatch exits 0 under bwrap"
+      assert_contains "$COUT" '"status": "committed"' "claude-native dispatch commits the worker edit"
+      if require_marker_alive "claude-native behavioral" "$CN_MARK" "$CN_SLEEP_PID"; then
+        if [ -r "$CN_REPORT" ]; then
+          assert_contains "$(cat "$CN_REPORT")" "OUTSIDE_VISIBLE=0" "claude-native child cannot see the outside sleep"
+          assert_contains "$(cat "$CN_REPORT")" "CFG_READABLE=1" "claude-native seeded config dir stays readable"
+          assert_contains "$(cat "$CN_REPORT")" "HOME_CLAUDE=1" "claude-native HOME/.claude is not masked"
+          assert_contains "$(cat "$CN_REPORT")" "HOME_CLAUDE_JSON=1" "claude-native HOME/.claude.json is not masked"
+          CPROCS="$(sed -n 's/^PROCS=//p' "$CN_REPORT" | head -1)"
+          if [ -n "$CPROCS" ] && [ "$CPROCS" -lt "$CN_HOST_PROCS" ]; then
+            __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+          else
+            fail "claude-native sees host-sized process table (inside=$CPROCS host=$CN_HOST_PROCS)"
+          fi
+        else
+          fail "claude-native probe report missing: $COUT"
+        fi
       fi
-    else
-      fail "claude-native probe report missing: $COUT"
     fi
 
     # exit code passthrough: claude exits 7, dispatch reports agent exit 7 (not swallowed by bwrap)
@@ -507,7 +627,7 @@ EOF
 #!/usr/bin/env bash
 cat >/dev/null
 printf 'started\n' > "$CN_STARTED"
-( exec -a '$CN_BG_MARK' sleep 300 ) &
+( exec -a '$CN_BG_MARK' sleep 1800 ) &
 trap '' TERM
 while :; do sleep 1; done
 EOF
@@ -523,9 +643,8 @@ EOF
     else
       __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
     fi
-    kill "$CN_SLEEP_PID" 2>/dev/null || true
   fi
-  wait "$CN_SLEEP_PID" 2>/dev/null || true
+  cleanup_marker_processes
 fi
 
 finalize_test

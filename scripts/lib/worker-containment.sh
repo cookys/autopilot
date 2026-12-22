@@ -315,14 +315,17 @@ worker_mount_brief_gate() {
 }
 
 # worker_group_signal_target <id> — 0 only when <id> is a decimal integer greater
-# than 1 (no leading zero). A group signal with 0, 1, a negative number, an empty
-# id or a non-number can hit the caller, init or the whole login session; callers
-# must not pass -<id> to kill unless this returns 0. On refusal prints one line
-# to stderr and returns 1.
+# than 1 (no leading zero). A group signal with 0, 1, a negative number or a
+# non-number can hit the caller, init or the whole login session; callers must not
+# pass -<id> to kill unless this returns 0. An empty id is refused silently (the
+# caller had no target); every other refusal prints one line to stderr and returns 1.
 worker_group_signal_target() {
   local id="${1:-}"
   case "$id" in
-    ''|*[!0-9]*|0*|1)
+    '')
+      return 1
+      ;;
+    *[!0-9]*|0*|1)
       printf 'worker_group_signal_refused: invalid group id (%s); not signalling\n' "$id" >&2
       return 1
       ;;

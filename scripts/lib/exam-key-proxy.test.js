@@ -280,18 +280,20 @@ async function main() {
     const c = spawn(process.execPath, [proxy, 'serve', '--socket', sock, '--fake-out', fake, '--auth-file', auth, '--env-fail', envFail], {
       stdio: 'ignore', env: JSON.parse(envJson),
     });
+    c.on('error', () => process.exit(3));
     c.unref();
+    const deadline = Date.now() + 5000;
     const waitForSocket = () => {
       if (fs.existsSync(sock)) process.exit(0);
+      if (c.exitCode !== null || c.signalCode !== null || Date.now() >= deadline) process.exit(2);
       setTimeout(waitForSocket, 10);
     };
     waitForSocket();
   `;
   const wrapper = spawn(process.execPath, ['-e', wrapperCode, proxyJs, pSock, pFake, authFile, pEnvFail,
     JSON.stringify(isolatedEnv())], { stdio: 'ignore', env: isolatedEnv() });
-  await new Promise((resolve) => wrapper.on('exit', resolve));
-  for (let i = 0; i < 50 && !fs.existsSync(pSock); i += 1) await sleep(20);
-  ok(fs.existsSync(pSock), 'parent-test proxy started');
+  const wrapperRc = await new Promise((resolve) => wrapper.on('exit', (code, signal) => resolve(code === null ? (signal ? 128 : 127) : code)));
+  ok(wrapperRc === 0, `parent-test proxy started (wrapper saw its socket before exiting, rc=${wrapperRc})`);
   let gone = false;
   for (let i = 0; i < 80; i += 1) {
     if (!fs.existsSync(pSock)) { gone = true; break; }

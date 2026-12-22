@@ -4636,6 +4636,17 @@ opencode_seal_add_bind() {
   done
   return 1
 }
+# opencode_seal_state_under <state-dir> <bind-source>: true when the proxy state dir is the
+# bind source or sits inside it. Such a state dir would be visible (or writable) to the
+# sandboxed worker through that bind, letting it forge the host-side env-failure signal.
+opencode_seal_state_under() {
+  local state="$1" src="$2"
+  [ -n "$state" ] && [ -n "$src" ] || return 1
+  [ "$src" = "/" ] && return 0
+  [ "$state" = "$src" ] && return 0
+  case "$state" in "$src"/*) return 0 ;; esac
+  return 1
+}
 opencode_seal_setup() {
   OPENCODE_SEAL=1
   OPENCODE_SEAL_PROXY_ERR=""
@@ -4643,7 +4654,12 @@ opencode_seal_setup() {
   SANDBOX_TMP="$(realpath "$SANDBOX_TMP")" || return 1
   SANDBOX_TMP_PATH="$SANDBOX_TMP"
   SANDBOX_WT_PATH="$WT"
-  EXAM_KEY_PROXY_DIR="$SANDBOX_TMP/proxy-state"
+  EXAM_KEY_PROXY_DIR="$(umask 077; mktemp -d "/tmp/dispatch-hetero-ocseal-state-XXXXXX")" || return 1
+  if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! EXAM_KEY_PROXY_DIR="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
+    rm -rf -- "$EXAM_KEY_PROXY_DIR"
+    EXAM_KEY_PROXY_DIR=""
+    return 1
+  fi
   EXAM_KEY_PROXY_ENV_FAIL="$EXAM_KEY_PROXY_DIR/env-fail"
   local sock fake perr
   EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; mktemp -d "/tmp/dispatch-hetero-ocseal-sock-XXXXXX")" || return 1
@@ -4661,7 +4677,7 @@ opencode_seal_setup() {
   fi
   fake="$EXAM_KEY_PROXY_DIR/fake"
   perr="$EXAM_KEY_PROXY_DIR/proxy.err"
-  mkdir -p -m 0700 "$EXAM_KEY_PROXY_DIR" \
+  mkdir -p -m 0700 \
     "$SANDBOX_TMP/home/.config" "$SANDBOX_TMP/home/.local/share" \
     "$SANDBOX_TMP/home/.local/state" "$SANDBOX_TMP/home/.cache" || return 1
   local auth="" key_env=()
@@ -4739,6 +4755,22 @@ opencode_seal_setup() {
     --setenv OPENCODE_DISABLE_DEFAULT_PLUGINS 1
     --setenv OPENCODE_DISABLE_LSP_DOWNLOAD 1
     --chdir "$WT" --)
+  local _seal_i _seal_src _seal_src_real
+  for ((_seal_i = 0; _seal_i < ${#SANDBOX_ARGV[@]}; _seal_i++)); do
+    case "${SANDBOX_ARGV[$_seal_i]}" in
+      --bind|--ro-bind|--ro-bind-try|--dev-bind|--dev-bind-try)
+        _seal_src="${SANDBOX_ARGV[$((_seal_i + 1))]:-}"
+        [ -n "$_seal_src" ] || continue
+        _seal_src_real="$(realpath -m -- "$_seal_src" 2>/dev/null || printf '%s' "$_seal_src")"
+        if opencode_seal_state_under "$EXAM_KEY_PROXY_DIR" "$_seal_src_real"; then
+          OPENCODE_SEAL_ENV_ERROR=1
+          OPENCODE_SEAL_PROXY_ERR="proxy state dir is inside sandbox bind source $_seal_src_real: $EXAM_KEY_PROXY_DIR"
+          printf 'opencode seal: %s\n' "$OPENCODE_SEAL_PROXY_ERR" >&2
+          return 1
+        fi
+        ;;
+    esac
+  done
   return 0
 }
 # sandbox_setup: make the per-dispatch scratch dir and the bwrap argv prefix (SANDBOX_ARGV).
@@ -17488,7 +17520,7 @@ dispatch_detached_run() {
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
-    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_node_prefix opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_setup 2>/dev/null || true
+    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_node_prefix opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
     declare -f token_seat_guard _reap_ccshim_env_dir 2>/dev/null || true

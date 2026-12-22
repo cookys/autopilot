@@ -29,6 +29,7 @@ UP_LOG="$TEST_TMP/upstream.log"
 : > "$UP_LOG"
 MUT1=""
 MUT2=""
+MUT3=""
 
 # Local upstream. The proxy may reach it; the sandbox must not.
 node - "$UP_LOG" "$HOSTPORT_FILE" <<'NODE' &
@@ -61,6 +62,7 @@ cleanup_seal() {
   wait "$UP_PID" 2>/dev/null || true
   [ -n "${MUT1:-}" ] && rm -f -- "$MUT1"
   [ -n "${MUT2:-}" ] && rm -f -- "$MUT2"
+  [ -n "${MUT3:-}" ] && rm -f -- "$MUT3"
   cleanup_test_tmp
 }
 trap cleanup_seal EXIT
@@ -176,6 +178,18 @@ run_rail() {
   RC=$rc
 }
 
+run_rail_retain() {
+  local script="$1" branch="$2" stub="$3" tmpdir="$4" owner="$5" reason="$6" until="$7"
+  shift 7
+  local rc=0
+  OUT="$(cd "$SBX" && TMPDIR="$tmpdir" "$script" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor \
+    --opencode-bin "$stub" --prompt-file "$PROMPT" --context-window off --branch "$branch" \
+    --sandbox bwrap --worktree-parent "$WTPARENT" \
+    --keep-worktree --retain-owner "$owner" --retain-reason "$reason" --retain-until "$until" "$@" \
+    2>"$TEST_TMP/stderr")" || rc=$?
+  RC=$rc
+}
+
 seal_pid_running() {
   local pid="$1" stat
   kill -0 "$pid" 2>/dev/null || return 1
@@ -188,7 +202,7 @@ seal_pid_running() {
 # suite's leftovers (or its live run) do not count; only entries that appear during our runs do.
 snapshot_seal_objects() {
   local tag="$1"
-  find /tmp -maxdepth 1 -mindepth 1 -name 'dispatch-hetero-ocseal-sock-*' -printf '%f\n' 2>/dev/null | sort > "$TEST_TMP/seal-socks.$tag"
+  find /tmp -maxdepth 1 -mindepth 1 \( -name 'dispatch-hetero-ocseal-sock-*' -o -name 'dispatch-hetero-ocseal-state-*' \) -printf '%f\n' 2>/dev/null | sort > "$TEST_TMP/seal-socks.$tag"
   pgrep -f -- 'exam-key-proxy.js serve --socket /tmp/dispatch-hetero-ocseal-sock-' 2>/dev/null | sort > "$TEST_TMP/seal-proxies.$tag" || true
 }
 
@@ -204,9 +218,9 @@ assert_no_new_seal_objects() {
     assert_eq "0" "0" "$label: no new proxy process"
   fi
   if [ -n "$new_socks" ]; then
-    fail "$label: new socket dir remains: $(printf '%s' "$new_socks" | tr '\n' ' ')"
+    fail "$label: new socket/state dir remains: $(printf '%s' "$new_socks" | tr '\n' ' ')"
   else
-    assert_eq "0" "0" "$label: no new socket dir"
+    assert_eq "0" "0" "$label: no new socket/state dir"
   fi
 }
 
@@ -282,11 +296,18 @@ assert_contains "$OUT" 'bwrap' "missing bwrap names bwrap (out: ${OUT:0:400})"
 if [ -s "$SPAWN_MARK" ]; then fail "missing bwrap started the stub"; else assert_eq "0" "0" "missing bwrap did not start the stub"; fi
 
 # Test-only can-run probe: independent of the shipped probe, using the full mount set.
+SEAL_PROBE_ERR="$TEST_TMP/bwrap-seal-probe.err"
 if ! bwrap --die-with-parent --unshare-net --unshare-pid \
      --ro-bind /usr /usr --ro-bind-try /bin /bin --ro-bind-try /sbin /sbin \
      --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 --ro-bind-try /etc /etc \
-     --proc /proc --dev /dev --tmpfs /tmp --clearenv --setenv PATH /usr/bin:/bin -- true >/dev/null 2>&1; then
-  echo "SKIP sealed opencode cases: bwrap --unshare-net cannot start (not a pass)"
+     --proc /proc --dev /dev --tmpfs /tmp --clearenv --setenv PATH /usr/bin:/bin -- true >/dev/null 2>"$SEAL_PROBE_ERR"; then
+  SEAL_PROBE_REASON="$(tr '\n' ' ' < "$SEAL_PROBE_ERR" 2>/dev/null | head -c 300)"
+  [ -n "$SEAL_PROBE_REASON" ] || SEAL_PROBE_REASON="(bwrap wrote no diagnostic)"
+  if [ "${OPENCODE_SEAL_TEST_REQUIRED:-0}" = "1" ]; then
+    fail "sealed opencode cases required (OPENCODE_SEAL_TEST_REQUIRED=1) but bwrap --unshare-net cannot start: $SEAL_PROBE_REASON"
+  else
+    echo "SKIP sealed opencode cases: bwrap --unshare-net cannot start (not a pass): $SEAL_PROBE_REASON"
+  fi
   finalize_test
 fi
 
@@ -359,6 +380,131 @@ chmod +x "$ABORT_STUB"
 run_rail_abort_term "$SCRIPT" feat/oc-abort-term "$ABORT_MARK_NAME"
 assert_neq "$RC" "0" "TERM abort exits non-zero"
 assert_no_new_seal_objects "TERM abort"
+
+# TMPDIR inside the worker worktree: the proxy state dir (fake key, proxy logs, env-fail marker)
+# lives in its own /tmp 0700 dir, not under SANDBOX_TMP, so the worker cannot forge the host-side
+# environment-failure signal. The worker is a no-op stub that looks for proxy-state/env-fail.
+TMPDIR_MARK_STUB="$TEST_TMP/bin/opencode-tmpdir-mark"
+cat > "$TMPDIR_MARK_STUB" <<EOS
+#!/usr/bin/env bash
+if [ "\$1" = "--version" ]; then echo 1.19.6; exit 0; fi
+dir=""
+while [ \$# -gt 0 ]; do case "\$1" in --dir) dir="\$2"; shift 2 ;; *) shift ;; esac; done
+cat >/dev/null
+state_dir="\${dir:-.}/.local/state"
+mkdir -p "\$state_dir" 2>/dev/null || true
+found=""
+if [ -d "\$state_dir" ]; then
+  found="\$(find "\$state_dir" -maxdepth 6 -type f -path '*/proxy-state/env-fail' -print -quit 2>/dev/null || true)"
+fi
+if [ -n "\$found" ]; then printf '1\n' > "\$found" 2>/dev/null || true; fi
+{
+  echo "EXECUTED=1"
+  if [ -n "\$found" ]; then echo "MARKER_FOUND=1"; else echo "MARKER_FOUND=0"; fi
+} > "\$state_dir/ocseal-tmpdir-report.txt"
+exit 0
+EOS
+chmod +x "$TMPDIR_MARK_STUB"
+
+TMPDIR_RETAIN_OWNER="ocseal-tmpdir-root"
+TMPDIR_RETAIN_REASON="ocseal tmpdir worktree state test"
+TMPDIR_RETAIN_UNTIL="$(( $(date +%s) + 3600 ))"
+TMPDIR_BRANCH="feat/oc-tmpdir-worktree"
+TMPDIR_WT=""
+TMPDIR_WT_INSTANCE=""
+export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$TMPDIR_RETAIN_OWNER"
+: > "$UP_LOG"
+run_rail_retain "$SCRIPT" "$TMPDIR_BRANCH" "$STUB" "$TMPDIR" \
+  "$TMPDIR_RETAIN_OWNER" "$TMPDIR_RETAIN_REASON" "$TMPDIR_RETAIN_UNTIL"
+assert_eq "$RC" "0" "tmpdir-in-worktree retained worktree created (stderr $(tail -c 300 "$TEST_TMP/stderr"))"
+TMPDIR_WT="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 's/.*: "//;s/"$//')"
+if [ -n "$TMPDIR_WT" ] && [ -d "$TMPDIR_WT" ]; then
+  assert_eq "0" "0" "tmpdir-in-worktree retained worktree exists"
+else
+  fail "tmpdir-in-worktree retained worktree missing: $TMPDIR_WT"
+fi
+TMPDIR_WT_HEAD="$(git -C "$TMPDIR_WT" rev-parse HEAD 2>/dev/null || true)"
+TMPDIR_WT_INSTANCE="$(node - "$TMPDIR_WT" <<'NODE'
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const worktree = path.resolve(process.argv[2]);
+const stat = fs.statSync(worktree, { bigint: true });
+process.stdout.write(crypto.createHash('sha256').update(JSON.stringify({
+  birthtime_ns: stat.birthtimeNs.toString(), device: stat.dev.toString(), inode: stat.ino.toString(), schema: 1, worktree,
+})).digest('hex'));
+NODE
+)"
+mkdir -p "$TMPDIR_WT/.local/state"
+: > "$UP_LOG"
+run_rail_retain "$SCRIPT" "$TMPDIR_BRANCH" "$TMPDIR_MARK_STUB" "$TMPDIR_WT/.local/state" \
+  "$TMPDIR_RETAIN_OWNER" "$TMPDIR_RETAIN_REASON" "$TMPDIR_RETAIN_UNTIL" \
+  --base "$TMPDIR_WT_HEAD" --reuse-worktree "$TMPDIR_WT" --expected-worktree-instance "$TMPDIR_WT_INSTANCE"
+TMPDIR_REPORT="$TMPDIR_WT/.local/state/ocseal-tmpdir-report.txt"
+if [ -f "$TMPDIR_REPORT" ]; then
+  assert_contains "$(cat "$TMPDIR_REPORT")" 'EXECUTED=1' "tmpdir-in-worktree stub executed"
+  assert_contains "$(cat "$TMPDIR_REPORT")" 'MARKER_FOUND=0' "worker cannot reach the proxy state dir fault marker from TMPDIR in worktree"
+else
+  fail "tmpdir-in-worktree stub report missing (rc=$RC, stderr $(tail -c 300 "$TEST_TMP/stderr"), out $(printf '%s' "$OUT" | head -c 300))"
+fi
+assert_not_contains "$OUT" 'opencode seal proxy failed' "tmpdir-in-worktree run does not report a forged proxy failure"
+assert_no_new_seal_objects "tmpdir-in-worktree run"
+
+# Negative control 3: restoring the state dir under SANDBOX_TMP (with the new bind-source refusal
+# bypassed so the pre-fix layout is exercised) lets the worker forge the fault marker and turns
+# the sealed run red; the same assertions above would fail.
+MUT3="$(mktemp "$REPO_ROOT/scripts/dispatch-hetero.seal-mut3-XXXXXX.sh")"
+cp "$SCRIPT" "$MUT3"
+chmod +x "$MUT3"
+if ! node - "$MUT3" <<'NODE'
+const fs = require('fs');
+const p = process.argv[2];
+let s = fs.readFileSync(p, 'utf8');
+const oldState = `  EXAM_KEY_PROXY_DIR="$(umask 077; mktemp -d "/tmp/dispatch-hetero-ocseal-state-XXXXXX")" || return 1
+  if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! EXAM_KEY_PROXY_DIR="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
+    rm -rf -- "$EXAM_KEY_PROXY_DIR"
+    EXAM_KEY_PROXY_DIR=""
+    return 1
+  fi
+`;
+const newState = `  EXAM_KEY_PROXY_DIR="$SANDBOX_TMP/proxy-state"
+  mkdir -p -m 0700 "$EXAM_KEY_PROXY_DIR" || return 1
+`;
+const oldGuard = `opencode_seal_state_under() {
+  local state="$1" src="$2"
+  [ -n "$state" ] && [ -n "$src" ] || return 1
+  [ "$src" = "/" ] && return 0
+  [ "$state" = "$src" ] && return 0
+  case "$state" in "$src"/*) return 0 ;; esac
+  return 1
+}`;
+const newGuard = `opencode_seal_state_under() { return 1; }`;
+if (!s.includes(oldState) || !s.includes(oldGuard)) {
+  process.stderr.write('mutation 3 anchors missing\n');
+  process.exit(1);
+}
+s = s.replace(oldState, newState).replace(oldGuard, newGuard);
+fs.writeFileSync(p, s);
+NODE
+then
+  fail "negative control 3 mutation did not apply"
+fi
+rm -rf "$TMPDIR_WT/.local/state"
+mkdir -p "$TMPDIR_WT/.local/state"
+: > "$UP_LOG"
+run_rail_retain "$MUT3" "$TMPDIR_BRANCH" "$TMPDIR_MARK_STUB" "$TMPDIR_WT/.local/state" \
+  "$TMPDIR_RETAIN_OWNER" "$TMPDIR_RETAIN_REASON" "$TMPDIR_RETAIN_UNTIL" \
+  --base "$TMPDIR_WT_HEAD" --reuse-worktree "$TMPDIR_WT" --expected-worktree-instance "$TMPDIR_WT_INSTANCE"
+MUT3_REPORT="$TMPDIR_WT/.local/state/ocseal-tmpdir-report.txt"
+if [ -f "$MUT3_REPORT" ] && grep -q '^MARKER_FOUND=1$' "$MUT3_REPORT" 2>/dev/null \
+   && printf '%s' "$OUT" | grep -q 'opencode seal proxy failed'; then
+  assert_eq "0" "0" "negative control 3 state dir under SANDBOX_TMP forges the fault marker (red)"
+else
+  fail "negative control 3 did not go red (report $(cat "$MUT3_REPORT" 2>/dev/null | head -c 200); out $(printf '%s' "$OUT" | head -c 300))"
+fi
+rm -f -- "$MUT3"; MUT3=""
+unset AUTOPILOT_WORKTREE_ROOT_RUN_ID
+assert_no_new_seal_objects "negative control 3"
 
 # Negative control 1: keep the sealed empty root and bind a sentinel-bearing fake home into the sandbox.
 MUT1_HOME="$TEST_TMP/mut-home"

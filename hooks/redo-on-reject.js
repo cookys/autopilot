@@ -6,7 +6,6 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { scanTranscriptLines, readScanOffset, writeScanOffset } = require('./lib/read-transcript-tail.js');
-const markers = require('./lib/redo-on-reject-markers.json');
 const { seatFromAddress } = require('./lib/pm-resume.js');
 const pluginRoot = path.resolve(__dirname, '..');
 const state = process.env.AUTOPILOT_STATE_DIR || path.join(os.homedir(), '.autopilot', 'state');
@@ -15,9 +14,37 @@ const member = value => String(value || '').split('/').pop().replace(/@.*$/, '')
 // 01M9SR06SA6PV9V5EFM8JR9RHA review fix). task_accepted/blocked_human were never admitted, and
 // trim/lowercase normalization is not added: a widened set or a normalized match lets a redo
 // dispatch through a state the frozen gate rejects.
-const REDO_STATES = ['open', 'running', 'queued', 'waiting'];
+// Ticket 01MAENGGG0APPDYKH2Y2QA0P0P narrows this gate further: `waiting` is no longer a redo
+// state (item 3 — a waiting ticket is not re-dispatched; its wait is the assignee's own
+// declaration). The frozen no-relaxation rule still holds for what remains: exact match, no
+// trim/lowercase normalization, no other state added.
+const REDO_STATES = ['open', 'running', 'queued'];
+// Off switch (ticket 01MAENGGG0APPDYKH2Y2QA0P0P item 4): AUTOPILOT_REDO_ON_REJECT=off|0|false|no
+// disables the whole hook during a release or maintenance window. The stop-aggregator C4 audit
+// (AUTOPILOT_<STEM>) records the override; this hook honours it itself.
+const OFF_VALUES = /^(off|0|false|no)$/i;
+function switchedOff() {
+  if (OFF_VALUES.test(String(process.env.AUTOPILOT_REDO_ON_REJECT || '').trim())) return true;
+  // Same config path the rest of autopilot uses ($AUTOPILOT_CONFIG_FILE or ~/.autopilot/config.json).
+  try {
+    const file = process.env.AUTOPILOT_CONFIG_FILE || path.join(os.homedir(), '.autopilot', 'config.json');
+    if (!fs.existsSync(file)) return false;
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const v = cfg && typeof cfg === 'object' && cfg.hooks ? cfg.hooks['redo-on-reject'] : undefined;
+    return v === false || (typeof v === 'string' && OFF_VALUES.test(v.trim()));
+  } catch { return false; }
+}
+// The ONLY accepted trigger is the structured rejection notice the fleet system sends
+// (courier task_wiring notify_reopen): channel tag message_id="reopen-<TASK>-<ms>" AND a body
+// that starts "[fleet task <TASK>] reopened by the requester:". Both id slots must name the
+// same ticket; the body is never scanned for ids (a human chat mentioning 退回 or quoting a
+// notice no longer triggers — ticket 01MAENGGG0APPDYKH2Y2QA0P0P).
+const TASK_ID = '[0-9A-HJKMNP-TV-Z]{26}';
+const REOPEN_MSG_ID = new RegExp(`^reopen-(${TASK_ID})-\\d+$`, 'i');
+const REOPEN_HEADER = new RegExp(`^\\s*\\[fleet task (${TASK_ID})\\] reopened by the requester:`);
 
 function run() {
+  if (switchedOff()) return;
   const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
   const resolved = seatFromAddress(process.env.AUTOPILOT_FLEET_ADDRESS || process.env.FLEET_ADDRESS || process.env.FLEET_MEMBER || process.env.FLEET_SEAT);
   const seat = resolved && resolved.member.trim();
@@ -43,13 +70,15 @@ function run() {
       if (typeof text !== 'string') continue;
       for (const block of text.matchAll(/<channel\b([^>]*)>([\s\S]*?)<\/channel>/g)) {
         if (!/\bsource=["']fleet["']/.test(block[1])) continue;
-        const body = block[2];
-        const marker = markers.find(m => body.toLowerCase().includes(m.toLowerCase()));
-        if (!marker) continue;
-        for (const id of body.matchAll(/\b[0-9A-HJKMNP-TV-Z]{26}\b/gi)) {
-          const task = id[0].toUpperCase();
-          if (!seen.has(task)) { seen.add(task); pending.push({ task, marker }); }
-        }
+        const msgId = (block[1].match(/\bmessage_id=(?:"([^"]*)"|'([^']*)')/) || [])[1] || (block[1].match(/\bmessage_id=(?:"([^"]*)"|'([^']*)')/) || [])[2] || '';
+        const tagMatch = msgId.match(REOPEN_MSG_ID);
+        if (!tagMatch) continue;
+        const header = block[2].match(REOPEN_HEADER);
+        // The tag's ticket and the body header's ticket must agree: a quoted or forwarded body
+        // under a different message id is not a notice.
+        if (!header || header[1].toUpperCase() !== tagMatch[1].toUpperCase()) continue;
+        const task = tagMatch[1].toUpperCase();
+        if (!seen.has(task)) { seen.add(task); pending.push({ task, marker: 'reopen_notice' }); }
       }
     }
   });
@@ -70,15 +99,49 @@ function run() {
     const result = spawnSync(process.env.FLEET_BIN || 'fleet', ['task', 'show', item.task, '--json'], { encoding: 'utf8', timeout: 2000 });
     if (result.status !== 0) { skip(item, 'fleet-task-show-failed'); continue; }
     let task; try { const out = result.stdout; const data = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); task = data.task || data; } catch { skip(item, 'fleet-task-show-invalid-json'); continue; }
-    // Exact four-state match, no normalization (the frozen gate; see REDO_STATES above).
+    // Exact-match state gate, no normalization (the frozen gate; see REDO_STATES above).
     if (!REDO_STATES.includes(task.state)) {
-      skip(item, `not-open:${task.state}`);
+      // 01MAENGGG0APPDYKH2Y2QA0P0P item 3: `waiting` is a deliberate exclusion, not an
+      // unknown state — a waiting ticket's wait is the assignee's own declaration.
+      skip(item, task.state === 'waiting' ? 'waiting' : `not-open:${task.state}`);
       continue;
     }
     if (member(task.assignee) !== seat) {
       skip(item);
       continue;
     }
+    // Item 3: never redo while a dispatch for this ticket is still running. redo-dispatch.js
+    // logs one result line per finished attempt in <state>/redo-dispatch/<task>-<ms>.log;
+    // a log without that line is a live child.
+    const redoDir = path.join(state, 'redo-dispatch');
+    let running = false;
+    try {
+      for (const f of fs.readdirSync(redoDir)) {
+        if (!f.startsWith(`${item.task}-`) || !f.endsWith('.log')) continue;
+        const text = fs.readFileSync(path.join(redoDir, f), 'utf8');
+        if (!/"ended_at_ms"\s*:/.test(text)) { running = true; break; }
+      }
+    } catch { /* no redo-dispatch dir: nothing running */ }
+    if (running) { skip(item, 'dispatch-running'); continue; }
+    // Item 3: a dependency predecessor that is not finished holds the redo. The P8 queue
+    // rule (courier eval_after) releases a successor only when every `after` predecessor is
+    // Done; a cancelled/failed/missing predecessor is broken, never released. The same
+    // rule gates a redo here: read each predecessor's state (bounded) and hold on anything
+    // not done. An unreadable predecessor holds too (fail-safe: no redo on unknown).
+    const deps = Array.isArray(task.queue && task.queue.after) ? task.queue.after
+      : Array.isArray(task.chain_after) ? task.chain_after : [];
+    let depHold = null;
+    for (const dep of deps) {
+      if (typeof dep !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{26}$/i.test(dep)) continue;
+      const depId = dep.toUpperCase();
+      let depState = null;
+      try {
+        const r = spawnSync(process.env.FLEET_BIN || 'fleet', ['task', 'show', depId, '--json'], { encoding: 'utf8', timeout: 2000 });
+        if (r.status === 0) { const out = r.stdout; const data = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); depState = (data.task || data).state; }
+      } catch { /* fail-safe below */ }
+      if (depState !== 'done') { depHold = depState === null ? `dep-unreadable:${depId}` : `dep-not-done:${depId}:${depState}`; break; }
+    }
+    if (depHold) { skip(item, depHold); continue; }
     const dispatch = spawnSync(process.execPath, [process.env.REDO_DISPATCH || path.join(pluginRoot, 'scripts/redo-dispatch.js'), '--task', item.task, '--repo-root', payload.cwd || process.cwd(), '--detach'], { encoding: 'utf8', timeout: 2000 });
     if (dispatch.status !== 0) { skip(item, 'redo-dispatch-failed'); continue; }
     skip(item);

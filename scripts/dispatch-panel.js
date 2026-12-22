@@ -54,6 +54,7 @@ const { spawn, spawnSync } = require('child_process');
 const { findSameFamilyVote } = require('./lib/review-family-gate');
 
 const { CLAUDE_CLI_ALIASES: SEAT_CLAUDE_ALIASES, isClaudeNativeModel } = require('./lib/seat-model-id');
+const { readTrioSnapshot } = require('./lib/model-pool');
 const NONCQ_POOLS = require('./lib/noncq-pools.json');
 const PACE_ROLES = require('./lib/routing-table').pace();
 
@@ -190,10 +191,29 @@ function buildKnownModelsByRunner() {
 
 const KNOWN_MODELS_BY_RUNNER = buildKnownModelsByRunner();
 
+function attachTrioReceipt(panelDoc) {
+  const trio = readTrioSnapshot(process.env.AUTOPILOT_TRIO_SNAPSHOT);
+  if (!trio) return;
+  panelDoc.trio = {
+    source: trio.source,
+    version: trio.version,
+    type: trio.type,
+    seats: trio.seats,
+  };
+}
+
+function snapshotTrioSeats() {
+  const trio = readTrioSnapshot(process.env.AUTOPILOT_TRIO_SNAPSHOT);
+  return trio ? trio.seats : [];
+}
+
 function isKnownModelForRunner(runner, model) {
   if (typeof runner !== 'string' || typeof model !== 'string') return false;
   const norm = model.trim().toLowerCase();
   if (!norm) return false;
+  if (snapshotTrioSeats().some((seat) => seat && String(seat.runner) === runner && String(seat.model).trim().toLowerCase() === norm)) {
+    return true;
+  }
   if (runner === 'claude-native') return isClaudeNativeModel(norm);
   const models = KNOWN_MODELS_BY_RUNNER.get(runner);
   return Boolean(models && models.has(norm));
@@ -564,8 +584,14 @@ function resolveSeat(parsedSeat, promptPath, cwd = path.dirname(promptPath)) {
   const runner = alias ? alias.runner : rawRunner;
   const endpoint = (alias && alias.endpoint) || parsedSeat.endpoint || runner;
   const rawModel = parsedSeat.model;
-  const modelAlias = MODEL_ALIASES[rawModel.toLowerCase()];
-  const model = modelAlias || rawModel;
+  let model = rawModel;
+  if (rawModel.toLowerCase() === 'astra') {
+    const fromFeed = snapshotTrioSeats().find((seat) => seat && seat.seat === 'astra' && seat.model);
+    model = fromFeed ? String(fromFeed.model) : (MODEL_ALIASES.astra || rawModel);
+  } else {
+    const modelAlias = MODEL_ALIASES[rawModel.toLowerCase()];
+    model = modelAlias || rawModel;
+  }
 
   if (!SUPPORTED_RUNNERS.has(runner)) {
     return { allowed: false, runner, model, endpoint, effort: parsedSeat.effort, reason: 'unknown_runner' };
@@ -631,13 +657,26 @@ function isClaudeFamilySeat(resolved) {
   return isClaudeNativeModel(resolved.model);
 }
 
-function inSessionRouteLine(model, promptPath, outPath) {
-  return `route=in-session-agent model=${model} prompt=${promptPath} out=${outPath}`;
+function agentModelFor(model) {
+  const m = String(model || '').toLowerCase();
+  if (m === 'fable' || m.startsWith('claude-fable')) return 'fable';
+  if (m === 'opus' || m.startsWith('claude-opus')) return 'opus';
+  if (m === 'sonnet' || m.startsWith('claude-sonnet')) return 'sonnet';
+  if (m === 'haiku' || m.startsWith('claude-haiku')) return 'haiku';
+  return 'none';
+}
+
+function inSessionRouteLine(model, effort, promptPath, outPath) {
+  const eff = effort ? String(effort) : 'unset';
+  return `route=in-session-agent model=${model} effort=${eff} agent_model=${agentModelFor(model)} exact=unverified prompt=${promptPath} out=${outPath}`;
 }
 
 // Chair Agent dispatch of the printed prompt= path is gated by dispatch-model-guard:
 // first non-blank line must be Engine:, and opus/fable still need Model-Reason in the
 // first 8 lines. trio-seat stays in that window as a routing hint, never as line 1.
+const SELF_REPORT_INSTRUCTION = '回覆檔最後一行請寫：actual_model: <你在自己系統資訊中看到的完整型號 ID>；不知道就寫 actual_model: unknown。';
+const ACTUAL_MODEL_LINE_RE = /^[ \t]*actual_model[ \t]*:[ \t]*(.*?)[ \t]*$/i;
+
 function rewriteInSessionSeatBrief(existing, model) {
   const raw = String(existing == null ? '' : existing);
   const lines = raw.split('\n');
@@ -658,7 +697,91 @@ function rewriteInSessionSeatBrief(existing, model) {
     inserts.push(`Model-Reason: hetero-panel in-session ${model} seat`);
   }
   if (inserts.length > 0) lines.splice(1, 0, ...inserts);
-  return lines.join('\n');
+  let brief = lines.join('\n');
+  if (!brief.includes(SELF_REPORT_INSTRUCTION)) {
+    const base = brief.endsWith('\n') ? brief : `${brief}\n`;
+    brief = `${base}\n${SELF_REPORT_INSTRUCTION}\n`;
+  }
+  return brief;
+}
+
+function extractActualModelLine(text) {
+  const raw = String(text == null ? '' : text);
+  const lines = raw.split('\n');
+  let lastIdx = -1;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (lines[i].trim().length > 0) {
+      lastIdx = i;
+      break;
+    }
+  }
+  if (lastIdx < 0) return { found: false, actual: '', cleaned: raw };
+  const m = ACTUAL_MODEL_LINE_RE.exec(lines[lastIdx]);
+  if (!m) return { found: false, actual: '', cleaned: raw };
+  const actual = m[1].trim();
+  const kept = lines.slice();
+  kept.splice(lastIdx, 1);
+  return { found: true, actual, cleaned: kept.join('\n') };
+}
+
+function normalizeModelForCompare(value) {
+  return String(value == null ? '' : value)
+    .trim()
+    .replace(/(?:\s*\[[^\]]*\])+\s*$/, '')
+    .trim()
+    .toLowerCase();
+}
+
+function analyzeSeatModelReport(record, expectedModel) {
+  let found = false;
+  let reported = '';
+  if (record && record.status === 'ok' && typeof record.out_path === 'string' && record.out_path) {
+    try {
+      const raw = fs.readFileSync(record.out_path, 'utf8');
+      const parsed = extractActualModelLine(raw);
+      found = parsed.found;
+      reported = parsed.actual;
+      if (found) {
+        const cleanPath = record.out_path.replace(/\.out$/, '.verdict.out');
+        const target = cleanPath === record.out_path ? `${record.out_path}.verdict` : cleanPath;
+        writeAtomic(target, parsed.cleaned, 0o600);
+        record.out_path = target;
+        record.bytes = Buffer.byteLength(parsed.cleaned, 'utf8');
+      }
+    } catch {
+      found = false;
+      reported = '';
+    }
+  }
+  const value = String(reported || '').trim();
+  const hasActual = found && value !== '' && value.toLowerCase() !== 'unknown';
+  let modelResult = 'unreported';
+  if (hasActual) {
+    const expectedNorm = normalizeModelForCompare(expectedModel);
+    const actualNorm = normalizeModelForCompare(value);
+    modelResult = expectedNorm && actualNorm && expectedNorm === actualNorm ? 'match' : 'mismatch';
+  }
+  record.expected_model = expectedModel || null;
+  record.actual_model = hasActual ? value : null;
+  record.model_result = modelResult;
+  return { actual: hasActual ? value : 'none', result: modelResult };
+}
+
+function reportSeatModel(record, expectedModel, print) {
+  const expected = expectedModel || 'none';
+  const verdict = analyzeSeatModelReport(record, expectedModel);
+  if (print && record && record.status === 'ok') {
+    const seat = record.seat || '';
+    process.stdout.write(
+      `seat-model seat=${seat} expected=${expected} actual=${verdict.actual} result=${verdict.result} source=self_report\n`,
+    );
+    if (verdict.result === 'mismatch') {
+      process.stderr.write(
+        `dispatch-panel: 警告：seat=${seat} 回報型號 ${verdict.actual} 與指定型號 ${expected} 不符\n`,
+      );
+    }
+  }
+  return verdict;
 }
 
 function safeOutPath(outDir, index, model) {
@@ -840,6 +963,8 @@ async function runPanel(opts, outDir, promptPath) {
         seatMeta.push({
           index: i,
           barred: true,
+          useInSession: false,
+          expectedModel: resolved.model,
           record: {
             seat: parsed.raw,
             status: 'barred',
@@ -863,16 +988,18 @@ async function runPanel(opts, outDir, promptPath) {
         if (rewritten !== existing) {
           fs.writeFileSync(seatPrompt, rewritten, { mode: 0o600 });
         }
-        process.stdout.write(`${inSessionRouteLine(resolved.model, path.resolve(seatPrompt), outPath)}\n`);
+        process.stdout.write(`${inSessionRouteLine(resolved.model, resolved.effort, path.resolve(seatPrompt), outPath)}\n`);
       }
 
       if (opts.dryRun) {
         seatMeta.push({
           index: i,
           barred: false,
+          useInSession,
+          expectedModel: resolved.model,
           record: {
             seat: parsed.raw,
-            status: useInSession ? 'dry-run' : 'dry-run',
+            status: 'dry-run',
             rc: 0,
             out_path: outPath,
             bytes: 0,
@@ -886,7 +1013,7 @@ async function runPanel(opts, outDir, promptPath) {
       const outChunks = [];
       const errChunks = [];
       seatKeyMap.set(expectKey, { index: i, seat: parsed.raw, outPath, errChunks });
-      seatMeta.push({ index: i, barred: false, expectKey, seat: parsed.raw });
+      seatMeta.push({ index: i, barred: false, useInSession, expectKey, seat: parsed.raw, expectedModel: resolved.model });
 
       let child;
       if (useInSession) {
@@ -1015,13 +1142,17 @@ if (!land()) fs.watchFile(outPath, { interval: 100 }, () => { land(); });
     }
 
     if (opts.dryRun) {
-      const finalSeats = seatMeta.map((m) => m.record);
+      const finalSeats = seatMeta.map((m) => {
+        if (m.useInSession) reportSeatModel(m.record, m.expectedModel, false);
+        return m.record;
+      });
       const panelDoc = {
         schema: 'autopilot.panel/1',
         seats: finalSeats,
         complete: true,
         dry_run: true,
       };
+      attachTrioReceipt(panelDoc);
       const panelPath = path.join(outDir, 'panel.json');
       writeAtomic(panelPath, JSON.stringify(panelDoc, null, 2) + '\n', 0o600);
       process.stdout.write(`panel: dry-run ${finalSeats.length} seats -> ${panelPath}\n`);
@@ -1082,6 +1213,11 @@ if (!land()) fs.watchFile(outPath, { interval: 100 }, () => { land(); });
       const rf = path.join(resultsDir, `${m.expectKey}.result.json`);
       return JSON.parse(fs.readFileSync(rf, 'utf8'));
     });
+    for (let i = 0; i < finalSeats.length; i += 1) {
+      if (seatMeta[i] && seatMeta[i].useInSession) {
+        reportSeatModel(finalSeats[i], seatMeta[i].expectedModel, true);
+      }
+    }
 
     const readKeys = seatMeta.filter(m => !m.barred && !missingSet.has(m.expectKey)).map(m => m.expectKey);
     if (readKeys.length) await spawnWaitResults(waitBin, resultsDir, readKeys, 0, true);
@@ -1092,6 +1228,7 @@ if (!land()) fs.watchFile(outPath, { interval: 100 }, () => { land(); });
       seats: finalSeats,
       complete,
     };
+    attachTrioReceipt(panelDoc);
     const panelPath = path.join(outDir, 'panel.json');
     writeAtomic(panelPath, JSON.stringify(panelDoc, null, 2) + '\n', 0o600);
 

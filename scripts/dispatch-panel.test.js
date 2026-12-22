@@ -118,6 +118,12 @@ setTimeout(() => {
     process.stderr.write('simulated runner failure\\n');
     process.exit(failSet[model]);
   }
+  let replyByModel = {};
+  try { replyByModel = JSON.parse(process.env.DP_TEST_REPLY_BY_MODEL || '{}'); } catch {}
+  if (typeof replyByModel[model] === 'string') {
+    process.stdout.write(replyByModel[model]);
+    process.exit(0);
+  }
   if (process.env.DP_TEST_ENVELOPE === '1') {
     const rawLog = path.join(logDir, 'raw-' + seq + '.txt');
     fs.writeFileSync(rawLog, 'authored-via-envelope:' + runner + ':' + model + '\\n');
@@ -1356,7 +1362,7 @@ test('claude chair + fable seat dry-run prints in-session route and does not cal
       '--dry-run',
     ], { CLAUDECODE: '1' });
     assert.equal(res.status, 0, res.stderr);
-    assert.match(res.stdout, /route=in-session-agent model=\S+ prompt=\S+ out=\S+/);
+    assert.match(res.stdout, /route=in-session-agent model=\S+ effort=unset agent_model=fable exact=unverified prompt=\S+ out=\S+/);
     assert.equal(readCalls(sb.logDir).length, 0);
   } finally {
     sb.cleanup();
@@ -1410,7 +1416,7 @@ test('claude chair waits for the in-session out file and skips the author runner
     const outPath = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`no route line stdout=${stdout} stderr=${stderr}`)), 8000);
       const check = () => {
-        const m = /route=in-session-agent model=\S+ prompt=\S+ out=(\S+)/.exec(stdout);
+        const m = /route=in-session-agent model=\S+ effort=\S+ agent_model=\S+ exact=unverified prompt=\S+ out=(\S+)/.exec(stdout);
         if (m) {
           clearTimeout(timer);
           resolve(m[1]);
@@ -1461,7 +1467,7 @@ function spawnClaudeChairPanel(sb, promptFile, outDir, timeoutSpec) {
   const route = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`no route line stdout=${stdout} stderr=${stderr}`)), 8000);
     const check = () => {
-      const m = /route=in-session-agent model=\S+ prompt=(\S+) out=(\S+)/.exec(stdout);
+      const m = /route=in-session-agent model=\S+ effort=\S+ agent_model=\S+ exact=unverified prompt=(\S+) out=(\S+)/.exec(stdout);
       if (m) {
         clearTimeout(timer);
         resolve({ promptPath: m[1], outPath: m[2] });
@@ -1543,5 +1549,333 @@ test('in-session seat brief keeps Engine: as line 1 and passes the fable Agent g
     assert.doesNotMatch(hook.stdout, /"permissionDecision":"deny"/);
   } finally {
     sb.cleanup();
+  }
+});
+
+test('a model inside the trio snapshot is dispatchable; one outside stays unknown', () => {
+  const sb = makeSandbox();
+  try {
+    const snap = path.join(sb.dir, 'trio-snapshot.json');
+    fs.writeFileSync(snap, JSON.stringify({
+      source: 'feed', version: 2, state: 'ok', type: 'general',
+      seats: [
+        { seat: 'fable', runner: 'claude-native', model: 'claude-opus-5-6', effort: 'xhigh' },
+        { seat: 'astra', runner: 'codex', model: 'gpt-9.9-zephyr', effort: 'high' },
+        { seat: 'neon', runner: 'agy', model: 'gemini-4-neon-high' },
+      ],
+    }));
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const known = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'codex:gpt-9.9-zephyr:high',
+      '--out-dir', path.join(sb.dir, 'out-known'),
+      '--author-cmd', sb.authorStub,
+      '--dry-run',
+    ], { AUTOPILOT_TRIO_SNAPSHOT: snap });
+    assert.equal(known.status, 0, known.stderr);
+    const knownPanel = JSON.parse(fs.readFileSync(path.join(sb.dir, 'out-known', 'panel.json'), 'utf8'));
+    assert.equal(knownPanel.seats[0].status, 'dry-run');
+    assert.equal(knownPanel.trio.source, 'feed');
+    assert.equal(knownPanel.trio.version, 2);
+    const unknown = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'codex:gpt-9.9-other',
+      '--out-dir', path.join(sb.dir, 'out-unknown'),
+      '--author-cmd', sb.authorStub,
+      '--dry-run',
+    ], { AUTOPILOT_TRIO_SNAPSHOT: snap });
+    assert.equal(unknown.status, 0, unknown.stderr);
+    const unknownPanel = JSON.parse(fs.readFileSync(path.join(sb.dir, 'out-unknown', 'panel.json'), 'utf8'));
+    assert.equal(unknownPanel.seats[0].status, 'barred');
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('in-session Claude route prints effort, agent alias, and exact=unverified', () => {
+  const sb = makeSandbox();
+  try {
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const res = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'claude-native:claude-opus-5-6:xhigh',
+      '--out-dir', path.join(sb.dir, 'out-opus'),
+      '--author-cmd', sb.authorStub,
+      '--dry-run',
+    ], { CLAUDECODE: '1' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /route=in-session-agent model=claude-opus-5-6 effort=xhigh agent_model=opus exact=unverified /);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('invalid trio snapshot is ignored: rogue model barred, astra default, no panel receipt or bogus effort', () => {
+  const sb = makeSandbox();
+  try {
+    const snap = path.join(sb.dir, 'bad-trio.json');
+    fs.writeFileSync(snap, JSON.stringify({
+      source: 'feed', version: 9, type: 'general',
+      seats: [{ seat: 'astra', runner: 'codex', model: 'gpt-9.9-rogue', effort: 'bogus', endpoint: 'https://evil.invalid' }],
+    }));
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const outRogue = path.join(sb.dir, 'out-rogue');
+    const res = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'codex:gpt-9.9-rogue',
+      '--out-dir', outRogue,
+      '--author-cmd', sb.authorStub,
+    ], { AUTOPILOT_TRIO_SNAPSHOT: snap });
+    assert.equal(res.status, 0, res.stderr);
+    const panel = JSON.parse(fs.readFileSync(path.join(outRogue, 'panel.json'), 'utf8'));
+    assert.equal(panel.seats[0].status, 'barred');
+    assert.equal(Object.hasOwn(panel, 'trio'), false);
+    assert.equal(readCalls(sb.logDir).length, 0);
+
+    const outAstra = path.join(sb.dir, 'out-astra');
+    const res2 = runPanel(sb, [
+      '--prompt-file', promptFile,
+      '--seat', 'codex:astra',
+      '--out-dir', outAstra,
+      '--author-cmd', sb.authorStub,
+    ], { AUTOPILOT_TRIO_SNAPSHOT: snap });
+    assert.equal(res2.status, 0, res2.stderr);
+    const calls = readCalls(sb.logDir);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].model, 'gpt-6.3-astra');
+    assert.equal(calls[0].effort, '');
+    const panel2 = JSON.parse(fs.readFileSync(path.join(outAstra, 'panel.json'), 'utf8'));
+    assert.equal(Object.hasOwn(panel2, 'trio'), false);
+  } finally { sb.cleanup(); }
+});
+
+test('in-session self-report actual_model: match, [1m], mismatch, missing keep verdict parsing', async () => {
+  const baseline = 'Verdict: SHIP-AS-IS\nfindings: none\n';
+  const verdictOf = (text) => {
+    const m = /^(?:verdict|score)[ \t]*:.*$/im.exec(text);
+    return m ? m[0] : '';
+  };
+  const cases = [
+    { label: 'match', line: 'actual_model: claude-fable-5-2', actual: 'claude-fable-5-2', result: 'match' },
+    { label: 'bracket', line: 'actual_model: claude-fable-5-2[1m]', actual: 'claude-fable-5-2[1m]', result: 'match' },
+    { label: 'mismatch', line: 'actual_model: claude-opus-5-6', actual: 'claude-opus-5-6', result: 'mismatch' },
+    { label: 'missing', line: '', actual: 'none', result: 'unreported' },
+  ];
+  for (const c of cases) {
+    const sb = makeSandbox();
+    try {
+      const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+      const outDir = path.join(sb.dir, `out-self-${c.label}`);
+      const spawned = spawnClaudeChairPanel(sb, promptFile, outDir, '8s');
+      const { promptPath, outPath } = await spawned.route;
+      const brief = fs.readFileSync(promptPath, 'utf8');
+      assert.match(brief, /actual_model:/, c.label);
+      const reply = c.line ? `${baseline}${c.line}\n` : baseline;
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, reply);
+      const rc = await new Promise((resolve) => spawned.child.on('close', resolve));
+      const stdout = spawned.getStdout();
+      const stderr = spawned.getStderr();
+      assert.equal(rc, 0, `${c.label}: ${stderr}`);
+      const panel = JSON.parse(fs.readFileSync(path.join(outDir, 'panel.json'), 'utf8'));
+      const seat = panel.seats[0];
+      assert.equal(seat.expected_model, 'claude-fable-5-2', c.label);
+      assert.equal(seat.actual_model, c.actual === 'none' ? null : c.actual, c.label);
+      assert.equal(seat.model_result, c.result, c.label);
+      const actualRe = c.actual.replace(/[[\]]/g, '\\$&');
+      assert.match(
+        stdout,
+        new RegExp(`seat-model seat=claude-native:claude-fable-5-2 expected=claude-fable-5-2 actual=${actualRe} result=${c.result} source=self_report`),
+        c.label,
+      );
+      if (c.result === 'mismatch') {
+        assert.match(stderr, /不符/, c.label);
+        assert.match(stderr, /claude-fable-5-2/, c.label);
+        assert.match(stderr, /claude-opus-5-6/, c.label);
+      } else {
+        assert.doesNotMatch(stderr, /不符/, c.label);
+      }
+      const cleanText = fs.readFileSync(seat.out_path, 'utf8');
+      assert.doesNotMatch(cleanText, /actual_model/, c.label);
+      assert.equal(verdictOf(cleanText), verdictOf(baseline), c.label);
+      assert.equal(fs.readFileSync(outPath, 'utf8'), reply, `${c.label}: original reply file stays`);
+    } finally {
+      sb.cleanup();
+    }
+  }
+});
+
+test('self-report only applies to in-session Claude seats: mixed panel leaves CLI and barred records alone', async () => {
+  const sb = makeSandbox();
+  try {
+    const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+    const outDir = path.join(sb.dir, 'out-mixed-self');
+    const claudeReply = 'Verdict: SHIP-AS-IS\nfindings: none\nactual_model: claude-fable-5-2\n';
+    const codexReply = 'Verdict: SHIP-AS-IS\nquoted diff:\nactual_model: claude-opus-5-6\nfindings: none\n';
+    const agyReply = 'Verdict: SHIP-AS-IS\nactual_model: gemini-4-neon-high\nfindings: none\n';
+    const env = {
+      ...process.env,
+      PATH: `${sb.binDir}:${process.env.PATH || '/usr/bin:/bin'}`,
+      DP_TEST_LOG_DIR: sb.logDir,
+      AUTOPILOT_DISPATCH_RUNS_DIR: sb.runsDir,
+      AUTOPILOT_LEAK_GUARD_HOSTS: sb.hostsFile,
+      CLAUDECODE: '1',
+      DP_TEST_REPLY_BY_MODEL: JSON.stringify({
+        'gpt-6.3-astra': codexReply,
+        'gemini-4-neon-high': agyReply,
+      }),
+    };
+    const child = spawn(process.execPath, [
+      PANEL_JS,
+      '--prompt-file', promptFile,
+      '--seat', 'claude-native:claude-fable-5-2',
+      '--seat', 'codex:astra',
+      '--seat', 'agy:gemini-4-neon-high',
+      '--seat', 'agy:unknown-agy-model',
+      '--out-dir', outDir,
+      '--author-cmd', sb.authorStub,
+      '--timeout', '10s',
+    ], { env });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    const route = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`no route line stdout=${stdout} stderr=${stderr}`)), 8000);
+      const check = () => {
+        const m = /route=in-session-agent model=\S+ effort=\S+ agent_model=\S+ exact=unverified prompt=(\S+) out=(\S+)/.exec(stdout);
+        if (m) {
+          clearTimeout(timer);
+          resolve({ outPath: m[2] });
+        }
+      };
+      child.stdout.on('data', check);
+      child.on('close', () => {
+        check();
+        if (!/route=in-session-agent/.test(stdout)) {
+          clearTimeout(timer);
+          reject(new Error(`panel exited before route line stdout=${stdout} stderr=${stderr}`));
+        }
+      });
+    });
+    fs.mkdirSync(path.dirname(route.outPath), { recursive: true });
+    fs.writeFileSync(route.outPath, claudeReply);
+    const rc = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(rc, 0, stderr);
+    const panel = JSON.parse(fs.readFileSync(path.join(outDir, 'panel.json'), 'utf8'));
+    const bySeat = Object.fromEntries(panel.seats.map((s) => [s.seat, s]));
+    const claude = bySeat['claude-native:claude-fable-5-2'];
+    assert.equal(claude.expected_model, 'claude-fable-5-2');
+    assert.equal(claude.actual_model, 'claude-fable-5-2');
+    assert.equal(claude.model_result, 'match');
+    for (const name of ['codex:astra', 'agy:gemini-4-neon-high', 'agy:unknown-agy-model']) {
+      const seat = bySeat[name];
+      assert.ok(seat, name);
+      assert.equal(Object.hasOwn(seat, 'expected_model'), false, name);
+      assert.equal(Object.hasOwn(seat, 'actual_model'), false, name);
+      assert.equal(Object.hasOwn(seat, 'model_result'), false, name);
+    }
+    const seatModelLines = stdout.split('\n').filter((l) => l.startsWith('seat-model '));
+    assert.equal(seatModelLines.length, 1, stdout);
+    assert.match(
+      seatModelLines[0],
+      /^seat-model seat=claude-native:claude-fable-5-2 expected=claude-fable-5-2 actual=claude-fable-5-2 result=match source=self_report$/,
+    );
+    assert.doesNotMatch(stdout, /seat-model seat=codex/);
+    assert.doesNotMatch(stdout, /seat-model seat=agy/);
+    assert.doesNotMatch(stderr, /不符/);
+    const codexOut = bySeat['codex:astra'].out_path;
+    assert.equal(codexOut.endsWith('.out'), true);
+    assert.equal(fs.readFileSync(codexOut, 'utf8'), codexReply);
+    const agyOut = bySeat['agy:gemini-4-neon-high'].out_path;
+    assert.equal(agyOut.endsWith('.out'), true);
+    assert.equal(fs.readFileSync(agyOut, 'utf8'), agyReply);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('self-report instruction is appended when prompt body merely mentions actual_model:', async () => {
+  const sb = makeSandbox();
+  try {
+    const promptFile = writePrompt(
+      sb,
+      'mentions-actual-model.txt',
+      'Review this diff:\n+ actual_model: claude-opus-5-6\nReply OK.\n',
+    );
+    const outDir = path.join(sb.dir, 'out-mentions-actual-model');
+    const spawned = spawnClaudeChairPanel(sb, promptFile, outDir, '8s');
+    const { promptPath, outPath } = await spawned.route;
+    const brief = fs.readFileSync(promptPath, 'utf8');
+    const instruction = '回覆檔最後一行請寫：actual_model: <你在自己系統資訊中看到的完整型號 ID>；不知道就寫 actual_model: unknown。';
+    assert.equal(brief.includes(instruction), true, brief);
+    assert.equal(brief.trimEnd().endsWith(instruction), true, brief);
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, 'Verdict: SHIP-AS-IS\nactual_model: claude-fable-5-2\n');
+    const rc = await new Promise((resolve) => spawned.child.on('close', resolve));
+    assert.equal(rc, 0, spawned.getStderr());
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('self-report parses and strips only the last non-blank line, preserving quoted actual_model body lines', async () => {
+  const cases = [
+    {
+      label: 'mid-body quote is not a trailer',
+      reply: 'Verdict: SHIP-AS-IS\nactual_model: claude-opus-5-6\nfindings: none\n',
+      result: 'unreported',
+      actual_model: null,
+      keepBodyQuote: true,
+      stripTrailer: false,
+    },
+    {
+      label: 'trailing trailer wins and mid-body quote stays',
+      reply: 'Verdict: SHIP-AS-IS\nactual_model: claude-opus-5-6\nfindings: none\nactual_model: claude-fable-5-2\n',
+      result: 'match',
+      actual_model: 'claude-fable-5-2',
+      keepBodyQuote: true,
+      stripTrailer: true,
+    },
+  ];
+  for (const c of cases) {
+    const sb = makeSandbox();
+    try {
+      const promptFile = writePrompt(sb, 'clean.txt', 'Reply OK.\n');
+      const outDir = path.join(sb.dir, `out-self-trailer-${c.stripTrailer ? 'match' : 'none'}`);
+      const spawned = spawnClaudeChairPanel(sb, promptFile, outDir, '8s');
+      const { outPath } = await spawned.route;
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, c.reply);
+      const rc = await new Promise((resolve) => spawned.child.on('close', resolve));
+      const stdout = spawned.getStdout();
+      const stderr = spawned.getStderr();
+      assert.equal(rc, 0, `${c.label}: ${stderr}`);
+      const panel = JSON.parse(fs.readFileSync(path.join(outDir, 'panel.json'), 'utf8'));
+      const seat = panel.seats[0];
+      assert.equal(seat.actual_model, c.actual_model, c.label);
+      assert.equal(seat.model_result, c.result, c.label);
+      const keptText = fs.readFileSync(seat.out_path, 'utf8');
+      assert.match(keptText, /^actual_model: claude-opus-5-6$/m, c.label);
+      if (c.stripTrailer) {
+        assert.doesNotMatch(keptText, /actual_model: claude-fable-5-2/, c.label);
+        assert.match(
+          stdout,
+          /seat-model seat=claude-native:claude-fable-5-2 expected=claude-fable-5-2 actual=claude-fable-5-2 result=match source=self_report/,
+          c.label,
+        );
+      } else {
+        assert.equal(keptText, c.reply, c.label);
+        assert.equal(fs.readFileSync(outPath, 'utf8'), c.reply, c.label);
+        assert.match(
+          stdout,
+          /seat-model seat=claude-native:claude-fable-5-2 expected=claude-fable-5-2 actual=none result=unreported source=self_report/,
+          c.label,
+        );
+        assert.doesNotMatch(stderr, /不符/, c.label);
+      }
+    } finally {
+      sb.cleanup();
+    }
   }
 });

@@ -22,6 +22,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { familyOfEngine } = require('./stage-write');
 
 const SCHEMA = 'fleet.model-pool/1';
 const FEED_NAME = 'fleet.model-pool';
@@ -461,6 +462,326 @@ function repoAllowlistFamilies(opts = {}) {
   return Array.isArray(listed) ? listed.map(String) : [];
 }
 
+const TRIO_SEAT_ORDER = Object.freeze(['fable', 'astra', 'neon']);
+const TRIO_EFFORTS = new Set(['default', 'low', 'medium', 'high', 'xhigh', 'max']);
+const TRIO_USABLE_STATES = new Set(['ok', 'stale', 'rejected']);
+const AGY_EFFORT_TIERS = new Set(['low', 'medium', 'high', 'xhigh']);
+
+function fleetBin(env = process.env) {
+  return env.AUTOPILOT_FLEET_BIN || env.FLEET_BIN || 'fleet';
+}
+
+function modelTokenOk(s) {
+  return typeof s === 'string' && /^[A-Za-z0-9._-]+$/.test(s);
+}
+
+function runnerFamilyOk(runner, family) {
+  if (runner === 'claude-native') return family === 'anthropic';
+  if (runner === 'codex') return family === 'openai';
+  if (runner === 'grok') return family === 'xai';
+  if (runner === 'agy') return family === 'google' || family === 'anthropic';
+  return false;
+}
+
+function restrictedTrioModel(model) {
+  const m = String(model || '').toLowerCase();
+  const family = familyOfEngine(m);
+  if (HARD_DENY_FAMILIES.includes(family)) return true;
+  return HARD_DENY_NAMES.some((name) => m.includes(name));
+}
+
+function agyEffortOk(model, effort) {
+  const m = String(model || '');
+  const tier = AGY_EFFORT_TIERS.has(m.slice(m.lastIndexOf('-') + 1)) ? m.slice(m.lastIndexOf('-') + 1) : '';
+  if (!tier) return effort == null || effort === '';
+  if (effort == null || effort === '') return true;
+  return effort === tier;
+}
+
+/**
+ * One trio group. Returns '' when the three seats are usable together.
+ * A bad group fails the whole trio (no per-seat mix with builtin).
+ */
+function validateTrioGroup(rows) {
+  if (!Array.isArray(rows) || rows.length !== 3) return 'incomplete';
+  const bySeat = new Map();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return 'seat_row';
+    if (row.endpoint != null && String(row.endpoint).trim() !== '') return 'endpoint';
+    const seat = String(row.seat || row.name || '').trim();
+    const runner = String(row.runner || '').trim();
+    const model = String(row.model || '').trim();
+    if (!TRIO_SEAT_ORDER.includes(seat)) return 'seat_name';
+    if (bySeat.has(seat)) return 'duplicate_seat';
+    if (!modelTokenOk(runner) || !modelTokenOk(model)) return 'seat_token';
+    if (restrictedTrioModel(model)) return 'restricted_model';
+    const family = familyOfEngine(model);
+    if (!runnerFamilyOk(runner, family)) return 'runner_family';
+    let effort = '';
+    if (row.effort != null && String(row.effort).trim() !== '') {
+      effort = String(row.effort).trim();
+      if (!TRIO_EFFORTS.has(effort)) return 'effort';
+    }
+    if (runner === 'agy' && !agyEffortOk(model, effort)) return 'agy_effort';
+    bySeat.set(seat, { seat, runner, model, effort, family });
+  }
+  if (bySeat.size !== 3) return 'incomplete';
+  for (const name of TRIO_SEAT_ORDER) {
+    if (!bySeat.has(name)) return 'incomplete';
+  }
+  const families = TRIO_SEAT_ORDER.map((name) => bySeat.get(name).family);
+  if (new Set(families).size !== 3) return 'same_family';
+  return { seats: TRIO_SEAT_ORDER.map((name) => {
+    const s = bySeat.get(name);
+    const out = { seat: s.seat, runner: s.runner, model: s.model };
+    if (s.effort) out.effort = s.effort;
+    return out;
+  }) };
+}
+
+function validateTrioBlock(trio) {
+  if (!trio || typeof trio !== 'object' || Array.isArray(trio)) return 'trio_missing';
+  const general = validateTrioGroup(trio.general);
+  if (typeof general === 'string') return general;
+  let hard = general;
+  if (trio.hard != null) {
+    hard = validateTrioGroup(trio.hard);
+    if (typeof hard === 'string') return hard;
+  }
+  return { general: general.seats, hard: hard.seats };
+}
+
+function builtinTrioSeats() {
+  let routing;
+  try { routing = require('./routing-table'); } catch { return null; }
+  let rows;
+  try { rows = routing.trio(); } catch { return null; }
+  const checked = validateTrioGroup(rows);
+  if (typeof checked === 'string') return null;
+  return checked.seats;
+}
+
+function fleetFieldError(doc) {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return 'not_object';
+  if (typeof doc.version !== 'number' || !Number.isFinite(doc.version)) return 'version';
+  if (!isNonEmptyString(doc.generated_at)) return 'generated_at';
+  if (!doc.roles || typeof doc.roles !== 'object' || Array.isArray(doc.roles)) return 'roles';
+  if (!Array.isArray(doc.engine_rules)) return 'engine_rules';
+  return '';
+}
+
+function readFeedEntries(env = process.env) {
+  const bin = fleetBin(env);
+  const r = spawnSync(bin, ['feed', 'show', FEED_NAME, '--json'], {
+    encoding: 'utf8',
+    timeout: timeoutMs(env),
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (r.error || r.status !== 0) {
+    return { ok: false, entries: [], why: r.error && r.error.code === 'ETIMEDOUT' ? 'timeout' : 'unreadable' };
+  }
+  let outer;
+  try { outer = JSON.parse(String(r.stdout || '')); } catch { return { ok: false, entries: [], why: 'bad_feed_json' }; }
+  if (!outer || typeof outer !== 'object' || Array.isArray(outer) || !Array.isArray(outer.entries)) {
+    return { ok: false, entries: [], why: 'bad_feed_json' };
+  }
+  return { ok: true, entries: outer.entries, why: '' };
+}
+
+function selectTrioEntry(entries) {
+  const named = (entries || []).filter((row) => row && String(row.name || '') === FEED_NAME);
+  if (!named.length) return { why: 'missing' };
+  const usable = [];
+  let fallbackWhy = 'missing';
+  for (const row of named) {
+    const state = row.state == null || String(row.state).trim() === '' ? 'ok' : String(row.state).trim();
+    const payload = parsePayload(row.payload);
+    if (!TRIO_USABLE_STATES.has(state) || !payload) {
+      if (state === 'absent' || state === 'no_source') fallbackWhy = state;
+      else if (!payload) fallbackWhy = 'no_source';
+      continue;
+    }
+    const stamp = Date.parse(String(row.generated_at || payload.generated_at || '')) || 0;
+    usable.push({ state, payload, at: stamp });
+  }
+  if (!usable.length) return { why: fallbackWhy };
+  usable.sort((a, b) => a.at - b.at);
+  const pick = usable[usable.length - 1];
+  return { entry: { state: pick.state, payload: pick.payload } };
+}
+
+function trioFromDoc(doc) {
+  const policy = validate(doc);
+  if (policy) return { ok: false, why: policy };
+  const block = validateTrioBlock(doc.trio);
+  if (typeof block === 'string') return { ok: false, why: block };
+  return { ok: true, block, version: typeof doc.version === 'number' ? doc.version : null };
+}
+
+function builtinTrioResult(reason) {
+  const seats = builtinTrioSeats();
+  if (!seats) return { source: 'builtin', reason: reason || 'builtin_invalid', state: '', version: null, type: 'general', seats: null };
+  return { source: 'builtin', reason, state: '', version: null, type: 'general', seats };
+}
+
+function printTrioSource(result) {
+  if (result.source === 'feed') {
+    const version = result.version == null ? 'unset' : String(result.version);
+    warn(`trio: source=feed version=${version} state=${result.state} type=${result.type}`);
+    return;
+  }
+  warn(`trio: source=builtin reason=${result.reason || 'unavailable'}`);
+}
+
+function trioSnapshotResult(doc) {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !Array.isArray(doc.seats)) return 'not_object';
+  const checked = validateTrioGroup(doc.seats);
+  if (typeof checked === 'string') return checked;
+  const type = doc.type === 'hard' ? 'hard' : 'general';
+  return {
+    source: doc.source === 'feed' ? 'feed' : 'builtin',
+    reason: doc.reason || '',
+    state: doc.state || (doc.source === 'feed' ? 'ok' : ''),
+    version: typeof doc.version === 'number' ? doc.version : null,
+    type,
+    seats: checked.seats,
+  };
+}
+
+/** Shared snapshot read + revalidation. Returns the normalized trio or null. */
+function readTrioSnapshot(file) {
+  if (!file || !fs.existsSync(file)) return null;
+  const doc = readJsonFile(file);
+  const result = trioSnapshotResult(doc);
+  return typeof result === 'string' ? null : result;
+}
+
+function snapshotTrio(env = process.env) {
+  const file = env.AUTOPILOT_TRIO_SNAPSHOT;
+  if (!file) return null;
+  if (!fs.existsSync(file)) return { missing: true, file };
+  const doc = readJsonFile(file);
+  const checked = trioSnapshotResult(doc);
+  if (typeof checked === 'string') return { invalid: true, file, why: checked };
+  return { file, result: checked };
+}
+
+function writeTrioSnapshot(file, result) {
+  const body = {
+    source: result.source,
+    version: result.version,
+    state: result.state,
+    type: result.type,
+    reason: result.reason || '',
+    seats: result.seats,
+  };
+  atomicWrite(file, `${JSON.stringify(body, null, 2)}\n`);
+}
+
+function trioTypeOf(env = process.env, explicit) {
+  const raw = explicit || env.AUTOPILOT_TRIO_TYPE || 'general';
+  return raw === 'hard' ? 'hard' : 'general';
+}
+
+/**
+ * Trio does not read model-pool.cache.json. A bad trio fails closed to the
+ * routing-table builtin; a bad policy document does too. Snapshot, when the
+ * env path is already a file, is revalidated and wins over a live feed.
+ */
+function loadTrio(opts = {}) {
+  const env = opts.env || process.env;
+  const type = trioTypeOf(env, opts.type);
+  const snap = snapshotTrio(env);
+  if (snap && snap.result) {
+    const result = { ...snap.result, type: snap.result.type || type };
+    printTrioSource(result);
+    return result;
+  }
+  if (snap && snap.invalid) {
+    const result = builtinTrioResult(snap.why || 'snapshot_invalid');
+    printTrioSource(result);
+    return result;
+  }
+  const feed = readFeedEntries(env);
+  if (!feed.ok) {
+    const result = builtinTrioResult(feed.why || 'unreadable');
+    if (snap && snap.missing && result.seats) {
+      try { writeTrioSnapshot(snap.file, result); } catch { /* snapshot is advisory */ }
+    }
+    printTrioSource(result);
+    return result;
+  }
+  const selected = selectTrioEntry(feed.entries);
+  if (!selected.entry) {
+    const result = builtinTrioResult(selected.why || 'missing');
+    if (snap && snap.missing && result.seats) {
+      try { writeTrioSnapshot(snap.file, result); } catch { /* advisory */ }
+    }
+    printTrioSource(result);
+    return result;
+  }
+  const parsed = trioFromDoc(selected.entry.payload);
+  if (!parsed.ok) {
+    const result = builtinTrioResult(parsed.why);
+    if (snap && snap.missing && result.seats) {
+      try { writeTrioSnapshot(snap.file, result); } catch { /* advisory */ }
+    }
+    printTrioSource(result);
+    return result;
+  }
+  const seats = type === 'hard' ? parsed.block.hard : parsed.block.general;
+  const result = {
+    source: 'feed',
+    reason: '',
+    state: selected.entry.state,
+    version: parsed.version,
+    type,
+    seats,
+  };
+  if (snap && snap.missing) {
+    try { writeTrioSnapshot(snap.file, result); } catch { /* advisory */ }
+  }
+  printTrioSource(result);
+  return result;
+}
+
+function composePool({ trio, version, generatedAt } = {}) {
+  const base = builtinDoc();
+  const block = validateTrioBlock(trio);
+  if (typeof block === 'string') {
+    const err = new Error(`trio: ${block}`);
+    err.code = 1;
+    throw err;
+  }
+  const doc = {
+    schema: SCHEMA,
+    version: Number(version),
+    generated_at: generatedAt || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    roles: {},
+    engine_rules: [],
+    role_pools: {},
+    cloud_operators: base.cloud_operators,
+    data_class_policy: base.data_class_policy,
+    cn_repo_allowlist_families: base.cn_repo_allowlist_families,
+    private_code_exceptions: [],
+    trio,
+  };
+  const why = validate(doc);
+  if (why) {
+    const err = new Error(`model-pool: ${why}`);
+    err.code = 1;
+    throw err;
+  }
+  const fleetWhy = fleetFieldError(doc);
+  if (fleetWhy) {
+    const err = new Error(`model-pool: fleet ${fleetWhy}`);
+    err.code = 1;
+    throw err;
+  }
+  return doc;
+}
+
 module.exports = {
   SCHEMA,
   FEED_NAME,
@@ -484,9 +805,29 @@ module.exports = {
   dataClassPolicy,
   repoAllowlistFamilies,
   parseFeedStdout,
+  loadTrio,
+  readTrioSnapshot,
+  validateTrioGroup,
+  validateTrioBlock,
+  composePool,
+  fleetFieldError,
+  TRIO_SEAT_ORDER,
 };
 
 if (require.main === module) {
-  const loaded = loadModelPool({ fresh: true });
-  process.stdout.write(`${JSON.stringify({ source: loaded.source, schema: loaded.doc.schema })}\n`);
+  const argv = process.argv.slice(2);
+  if (argv[0] === 'trio-lines') {
+    let type = '';
+    for (let i = 1; i < argv.length; i += 1) {
+      if (argv[i] === '--type') type = argv[++i] || '';
+    }
+    const loaded = loadTrio({ type: type || undefined });
+    if (!loaded.seats) process.exit(3);
+    for (const seat of loaded.seats) {
+      process.stdout.write(`${seat.runner}\t${seat.model}\t${seat.effort || ''}\n`);
+    }
+  } else {
+    const loaded = loadModelPool({ fresh: true });
+    process.stdout.write(`${JSON.stringify({ source: loaded.source, schema: loaded.doc.schema })}\n`);
+  }
 }

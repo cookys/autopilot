@@ -263,7 +263,7 @@ if [[ " \$* " == *" __autopilot_probe__ "* ]]; then
   echo "Error: --effort/--reasoning-effort: unknown effort level '__autopilot_probe__'; use one of: high, medium, low" >&2
   exit 1
 fi
-mode="\${FAKE_GROK_MODE:-honest}"
+mode=${JSON.stringify(mode)}
 cwd=""
 prev=""
 seen_format=0
@@ -310,15 +310,16 @@ function engineStatusFromLog(dispatchJson) {
   const file = dispatchJson && dispatchJson.agent_log;
   if (typeof file !== 'string' || !fs.existsSync(file)) return { ok: false, reason: 'missing_log' };
   const raw = fs.readFileSync(file, 'utf8');
-  const line = raw.split('\n').map((l) => l.trim()).filter(Boolean).pop();
-  if (!line) return { ok: false, reason: 'empty_log' };
-  try {
-    const parsed = JSON.parse(line);
+  const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return { ok: false, reason: 'empty_log' };
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (!lines[i].startsWith('{')) continue;
+    let parsed;
+    try { parsed = JSON.parse(lines[i]); } catch { return { ok: false, reason: 'malformed_engine_status' }; }
     if (!parsed || typeof parsed.status !== 'string') return { ok: false, reason: 'status_not_string' };
     return { ok: true, status: parsed.status };
-  } catch {
-    return { ok: false, reason: 'malformed_engine_status' };
   }
+  return { ok: false, reason: 'malformed_engine_status' };
 }
 
 function liveRail(mode) {
@@ -362,7 +363,6 @@ function liveRail(mode) {
       // the deny sandbox is not the subject of these cases.
       AUTOPILOT_NONCLAUDE_HOME_DENY: '0',
       AUTOPILOT_ACCOUNTS_DIR: path.join(tempRoot, 'no-accounts'), // G37: never consult the real registry
-      FAKE_GROK_MODE: mode,
       AUTOPILOT_FLEET_TASK: '01M8F07CXPHRPDVC4JMFJDB8GM', // dispatch-hetero refuses a rail with no Fleet-Task id
       // ctl-host detection: no fleet bin in this env, so without an address the
       // rail would fall back to `fleet whoami` and refuse; pin a build host.

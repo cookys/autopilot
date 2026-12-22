@@ -1361,13 +1361,19 @@ function advisory(why) {
   try { process.stderr.write(`subagent-refill: stop-fill 放行（${why}）\n`); } catch { /* ignore */ }
 }
 
-// The control host is the courier of the PM seat in this host's fleet decisions.toml. No setting: not the control host.
+// The control host is the courier of the PM seat from this host's settings:
+// AUTOPILOT_PM_SEAT, else `pm_seat` in ~/.autopilot/config.json, else
+// `decision_pm_seat` in the fleet decisions.toml (scripts/lib/pm-address.js).
+// No setting: not the control host, and the exclusion is not applied.
 function onCtlHost(address) {
   const courier = (a) => String(a || '').split('/').slice(-2, -1)[0] || '';
   const own = courier(address);
-  const seats = own ? require('./lib/pm-seat.js').pmSeats(process.env) : null;
-  if (own && !seats) advisory('讀不到 decisions.toml 的 decision_pm_seat，不套用控制主機的 build/test 排除');
-  return Boolean(seats && seats[0] && courier(seats[0]) === own);
+  let pm = null;
+  if (own) {
+    try { pm = require('../scripts/lib/pm-address.js').pmAddress(process.env); } catch { pm = null; }
+  }
+  if (own && !pm) advisory('讀不到 PM 席位設定（AUTOPILOT_PM_SEAT、config.json 的 pm_seat、decisions.toml 的 decision_pm_seat），不套用控制主機的 build/test 排除');
+  return Boolean(pm && courier(pm) === own);
 }
 
 function isBuildTestRow(row) {

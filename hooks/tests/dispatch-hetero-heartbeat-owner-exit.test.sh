@@ -52,33 +52,34 @@ kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
 WAIT_FN="$(awk '/^_wait_pid_no_spin\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$ROOT/scripts/dispatch-hetero.sh")"
 [ -n "$WAIT_FN" ] || { bad "_wait_pid_no_spin not found"; }
 printf '%s\n' "$WAIT_FN" > "$TMP/wait-fn.sh"
-# One invocation per case, timed, CPU-measured, and descriptor-audited together: the
-# braces put the redirect on the whole `time` (a redirect on the subshell alone
-# captures nothing), and TIMEFORMAT pins exactly two lines: user seconds, sys
-# seconds. A missing line fails the case rather than counting as 0 CPU. The
-# subshell counts its own descriptors (BASHPID, not $$) before and after the call
-# and reports the delta, so leaks inside the subshell cannot hide behind its exit.
+# One invocation per case, timed, CPU-measured, and descriptor-audited together:
+# `time` wraps only the function call inside the subshell (a `time` on the
+# subshell itself prints nothing once the EXIT trap calls `exit`), and
+# TIMEFORMAT pins exactly two lines: user seconds, sys seconds. A missing line
+# fails the case rather than counting as 0 CPU. The subshell counts its own
+# descriptors before and after the call via a bash builtin glob array over
+# /proc/$self/fd (self captured first, since a command substitution would
+# expand BASHPID to the wrong child), and reports the delta from an EXIT trap
+# so errexit stays live on the direct call.
 run_wait_case() { # pid cap
   case_elapsed=0; case_rc=0; case_cpu=0; case_fds_delta=0
   local t0 t1
   t0=$(date +%s.%N)
-  { TIMEFORMAT='%U
-%S'; time ( set -euo pipefail; . "$TMP/wait-fn.sh"
-    fds_before=$(ls /proc/$BASHPID/fd | wc -l)
-    rc=0
-    _wait_pid_no_spin "$1" "$2" || rc=$?
-    fds_after=$(ls /proc/$BASHPID/fd | wc -l)
-    echo "FDS_DELTA=$((fds_after - fds_before))" >&2
-    exit "$rc"
-  ); } 2>"$TMP/wait-time.err" ; case_rc=$?
+  ( set -euo pipefail; . "$TMP/wait-fn.sh"
+    self=$BASHPID
+    count_fds() { local a; a=(/proc/$self/fd/*); echo "${#a[@]}"; }
+    fds_before=$(count_fds)
+    trap 'rc=$?; fds_after=$(count_fds); echo "FDS_DELTA=$((fds_after - fds_before))" >&2; exit "$rc"' EXIT
+    TIMEFORMAT='%U
+%S'; time _wait_pid_no_spin "$1" "$2"
+  ) 2>"$TMP/wait-time.err" ; case_rc=$?
   t1=$(date +%s.%N)
   case_elapsed=$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.3f", b-a}')
   case_cpu_missing=0
   case_cpu=$(awk 'function secs(x){return x+0}
     /^FDS_DELTA=/{next}
-    !u && NF==1 && $1 ~ /^[0-9.]+$/{u=$1; next}
-    !s && NF==1 && $1 ~ /^[0-9.]+$/{s=$1}
-    END{if (!u || !s) exit 1; printf "%.3f", secs(u)+secs(s)}' "$TMP/wait-time.err") || { case_cpu=0; case_cpu_missing=1; }
+    NF==1 && $1 ~ /^[0-9.]+$/{n++; if (n==1) u=$1; else if (n==2) s=$1}
+    END{if (n!=2) exit 1; printf "%.3f", secs(u)+secs(s)}' "$TMP/wait-time.err") || { case_cpu=0; case_cpu_missing=1; }
   case_fds_delta=$(awk '/^FDS_DELTA=/{sub(/^FDS_DELTA=/, "", $0); print $0; exit}' "$TMP/wait-time.err")
   return 0
 }
@@ -139,5 +140,13 @@ sleep 0 & gone=$!; wait "$gone"
 run_wait_case "$gone" 10
 [ -n "$case_fds_delta" ] && [ "$case_fds_delta" -ne 0 ] \
   && ok || bad "negative control 4b: unclosed fd gave descriptor delta ${case_fds_delta:-missing}, want non-zero"
+# 4c. Insert a bare, unguarded `false` into the function copy: with errexit live
+#     on the direct call the subshell must exit non-zero. A `|| rc=$?` wrapper
+#     would swallow it and return 0, so this proves errexit is not masked.
+sed '1a false' "$TMP/wait-fn.orig" > "$TMP/wait-fn.sh"
+cmp -s "$TMP/wait-fn.orig" "$TMP/wait-fn.sh" && bad "negative control 4c: sed did not insert the false line" || ok
+sleep 0 & gone=$!; wait "$gone"
+run_wait_case "$gone" 10
+[ "$case_rc" -ne 0 ] && ok || bad "negative control 4c: unguarded false returned $case_rc, want non-zero (errexit masked?)"
 cp "$TMP/wait-fn.orig" "$TMP/wait-fn.sh"
 if [ "$fail" -eq 0 ]; then echo "PASS [heartbeat-owner-exit] $pass assertions"; else echo "FAIL [heartbeat-owner-exit] $pass passed, $fail failed"; exit 1; fi

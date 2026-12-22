@@ -186,4 +186,171 @@ fi
 rm -f -- "$MUTANT"
 assert_file_absent "$MUTANT" "negative-control mutant removed"
 
+# --- Filesystem whitelist (round 2) ------------------------------------------
+# All fixtures live under TEST_TMP with a FAKE home; the real home and real
+# login paths are never read or written. The account-database home is the
+# real one, which the script empties inside only (a tmpfs), so probes there
+# assert absence, never content.
+FAKE_HOME="$TEST_TMP/fake-home"
+FAKE_WORK="$TEST_TMP/fake-work"
+FAKE_SIBLING="$TEST_TMP/fake-sibling"
+mkdir -p "$FAKE_HOME/.local/bin" "$FAKE_HOME/.local/lib" "$FAKE_HOME/.config/app" \
+  "$FAKE_HOME/.ssh" "$FAKE_HOME/.cache" "$FAKE_HOME/.cargo/credentials.d" \
+  "$FAKE_WORK" "$FAKE_SIBLING"
+printf 'precious\n' > "$FAKE_HOME/secret.txt"
+printf 'login\n' > "$FAKE_HOME/.ssh/id_fixture"
+printf 'settings\n' > "$FAKE_HOME/.config/app/settings.ini"
+printf 'cache\n' > "$FAKE_HOME/.cache/blob"
+printf 'cred\n' > "$FAKE_HOME/.cargo/credentials.d/creds.toml"
+printf 'tool\n' > "$FAKE_HOME/.local/bin/fixture-tool"
+printf 'lib\n' > "$FAKE_HOME/.local/lib/fixture-lib"
+printf 'global\n' > "$FAKE_SIBLING/only-here.txt"
+
+# Home mutations are blocked and the outside file is untouched.
+OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+  'rm -f "$1/secret.txt" 2>/dev/null; printf "changed\n" > "$1/secret.txt" 2>/dev/null; printf "new\n" > "$1/new.txt" 2>/dev/null; printf "del=%s mod=%s add=%s\n" \
+    "$(test -e "$1/secret.txt" && echo present || echo absent)" \
+    "$(grep -q changed "$1/secret.txt" 2>/dev/null && echo changed || echo unchanged)" \
+    "$(test -e "$1/new.txt" && echo present || echo absent)"' _ "$FAKE_HOME" 2>&1)"
+assert_contains "$OUT" "del=absent mod=unchanged add=absent" "fake home is invisible/unwritable inside"
+assert_contains "$(cat "$FAKE_HOME/secret.txt")" "precious" "outside fake-home file content unchanged"
+assert_file_absent "$FAKE_HOME/new.txt" "no new file leaked into the fake home"
+
+# Login material and config dirs are absent inside (existence only).
+OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+  'for p in .ssh .config .cache .cargo/credentials.d; do test -e "$1/$p" && echo "visible:$p" || echo "hidden:$p"; done' _ "$FAKE_HOME" 2>&1)"
+assert_contains "$OUT" "hidden:.ssh" "fake .ssh absent inside"
+assert_contains "$OUT" "hidden:.config" "fake .config absent inside"
+assert_contains "$OUT" "hidden:.cache" "fake .cache absent inside"
+assert_contains "$OUT" "hidden:.cargo/credentials.d" "fake CARGO credentials absent inside"
+# Tool paths are bound back read-only.
+OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+  'test -f "$1/.local/bin/fixture-tool" && echo tool-visible; printf "x\n" >> "$1/.local/bin/fixture-tool" 2>/dev/null && echo tool-writable || echo tool-readonly' _ "$FAKE_HOME" 2>&1)"
+assert_contains "$OUT" "tool-visible" "tool path .local/bin bound back"
+assert_contains "$OUT" "tool-readonly" "tool path is read-only inside"
+# Workdir is writable.
+OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c 'printf "w\n" > work-probe.txt && echo work-writable' 2>&1)"
+assert_contains "$OUT" "work-writable" "workdir writable inside"
+assert_file_exists "$FAKE_WORK/work-probe.txt" "workdir write visible outside"
+
+# Sibling workdir hidden by --hide-root; visible without it.
+OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" --hide-root "$TEST_TMP" -- sh -c \
+  'test -f "$1/only-here.txt" && echo sibling-visible || echo sibling-hidden' _ "$FAKE_SIBLING" 2>&1)"
+assert_contains "$OUT" "sibling-hidden" "hide-root hides the sibling workdir"
+OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+  'test -f "$1/only-here.txt" && echo sibling-visible || echo sibling-hidden' _ "$FAKE_SIBLING" 2>&1)"
+assert_contains "$OUT" "sibling-visible" "sibling visible without hide-root"
+
+# git commit works in a normal repo and in a linked worktree.
+GIT_WORK="$TEST_TMP/git-work"; mkdir -p "$GIT_WORK"
+git -C "$GIT_WORK" init -q; git -C "$GIT_WORK" config user.email t@t; git -C "$GIT_WORK" config user.name t
+printf 'one\n' > "$GIT_WORK/file.txt"; git -C "$GIT_WORK" add .; git -C "$GIT_WORK" commit -qm one
+OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$GIT_WORK" -- sh -c 'printf "two\n" >> file.txt; git add .; git commit -qm two; git log --oneline | head -1' 2>&1)"
+assert_contains "$OUT" "two" "git commit inside a normal repo"
+assert_contains "$(git -C "$GIT_WORK" log --oneline -1 2>/dev/null)" "two" "commit visible outside"
+GIT_WT="$TEST_TMP/git-wt"
+git -C "$GIT_WORK" worktree add -q "$GIT_WT" HEAD 2>/dev/null || true
+if [ -d "$GIT_WT" ]; then
+  OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$GIT_WT" -- sh -c 'printf "three\n" >> file.txt; git add .; git commit -qm three; git log --oneline | head -1' 2>&1)"
+  assert_contains "$OUT" "three" "git commit inside a linked worktree"
+  assert_contains "$(git -C "$GIT_WT" log --oneline -1 2>/dev/null)" "three" "worktree commit visible outside"
+else
+  fail "could not create a linked worktree fixture"
+fi
+
+# Caches writable; TMPDIR under /tmp: mktemp succeeds, value unchanged.
+CACHE_DIR="$TEST_TMP/cache-dir"; mkdir -p "$CACHE_DIR"
+OUT="$(HOME="$FAKE_HOME" CARGO_TARGET_DIR="$CACHE_DIR" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+  'printf "c\n" > "$1/cache-probe" && echo cache-writable' _ "$CACHE_DIR" 2>&1)"
+assert_contains "$OUT" "cache-writable" "compile cache writable inside"
+OUT="$(HOME="$FAKE_HOME" TMPDIR=/tmp/iso-subdir bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+  'printf "v=%s\n" "$TMPDIR"; mktemp "$TMPDIR/iso-mk-XXXXXX" >/dev/null && echo mktemp-ok' 2>&1)"
+assert_contains "$OUT" "v=/tmp/iso-subdir" "TMPDIR value unchanged (subdir under /tmp)"
+assert_contains "$OUT" "mktemp-ok" "mktemp succeeds in TMPDIR subdir under /tmp"
+
+# TMPDIR outside /tmp: fresh empty dir at the same path, value unchanged,
+# original contents hidden and undeletable.
+OUT_TMP="$TEST_TMP/outside-tmpdir"; mkdir -p "$OUT_TMP"; printf 'keepme\n' > "$OUT_TMP/keep.txt"
+OUT="$(HOME="$FAKE_HOME" TMPDIR="$OUT_TMP" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+  'printf "v=%s\n" "$TMPDIR"; test -f "$1/keep.txt" && echo keep-visible || echo keep-hidden; rm -f "$1/keep.txt" 2>/dev/null && echo rm-ok || echo rm-blocked' _ "$OUT_TMP" 2>&1)"
+assert_contains "$OUT" "v=$OUT_TMP" "TMPDIR value unchanged (outside /tmp)"
+assert_contains "$OUT" "keep-hidden" "original TMPDIR contents hidden inside"
+assert_contains "$OUT" "rm-blocked" "original TMPDIR file cannot be deleted inside"
+assert_file_exists "$OUT_TMP/keep.txt" "outside TMPDIR file intact after run"
+
+# Tools run inside.
+for _tool in node git bash; do
+  if command -v "$_tool" >/dev/null 2>&1; then
+    bash "$ISO" --workdir "$FAKE_WORK" -- "$_tool" --version >/dev/null 2>&1
+    assert_exit_code "$?" 0 "$_tool executes inside"
+  fi
+done
+
+# LAN: reach an HTTP service this test started itself on 127.0.0.1.
+HTTP_PORT=18931
+python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TEST_TMP" >/dev/null 2>&1 &
+HTTP_PID=$!
+sleep 0.3
+OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+  'curl -fsS -m 5 "http://127.0.0.1:'"$HTTP_PORT"'/fake-sibling/only-here.txt" 2>/dev/null || echo unreachable' 2>&1)"
+kill "$HTTP_PID" 2>/dev/null; wait "$HTTP_PID" 2>/dev/null || true
+assert_contains "$OUT" "global" "HTTP service reachable inside"
+
+# --ro/--rw naming the fake home itself is refused with exit 2.
+OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" --ro "$FAKE_HOME" -- true 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "--ro naming the home exits 2"
+OUT="$(HOME="$FAKE_HOME" bash "$ISO" --workdir "$FAKE_WORK" --rw "$FAKE_HOME" -- true 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "--rw naming the home exits 2"
+
+# Negative control (home mask): drop the empty-tmpfs-over-home loop from a
+# copy; the login-material check must go red (the home shows through).
+HOME_MUTANT="$REPO_ROOT/scripts/isolated-run-nohomemask-mutant.sh"
+cp "$ISO" "$HOME_MUTANT"
+# Remove only the homes-mask loop (the `for _h ... done` block), keeping the
+# rest of the assembly intact.
+perl -0pi -e 's/\n# 2\. Homes start empty.*?\ndone\n\n# 3\. Tool paths/\n# 2. Homes start empty (mutant: mask removed)\n\n# 3. Tool paths/s' "$HOME_MUTANT" 2>/dev/null || true
+if cmp -s "$ISO" "$HOME_MUTANT"; then
+  fail "home-mask negative-control mutant did not change the script (anchor drifted)"
+else
+  bash -n "$HOME_MUTANT" || fail "home-mask mutant fails bash -n"
+  bash "$HOME_MUTANT" --workdir "$FAKE_WORK" -- true >/dev/null 2>&1
+  assert_exit_code "$?" 0 "home-mask mutant still runs (exit 0)"
+  OUT="$(HOME="$FAKE_HOME" bash "$HOME_MUTANT" --workdir "$FAKE_WORK" -- sh -c \
+    'test -f "$1/.ssh/id_fixture" && echo ssh-visible || echo ssh-hidden' _ "$FAKE_HOME" 2>&1)"
+  case "$OUT" in
+    *ssh-visible*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+    *) fail "negative control: without the home tmpfs mask, .ssh was still hidden" ;;
+  esac
+fi
+rm -f -- "$HOME_MUTANT"
+assert_file_absent "$HOME_MUTANT" "home-mask negative-control mutant removed"
+
+# Fixed negative control: drop only --unshare-pid (keep the rest of the
+# probe line), require bash -n and exit 0, then compare pid numbers line by
+# line.
+MUTANT2="$REPO_ROOT/scripts/isolated-run-nopidns2-mutant.sh"
+cp "$ISO" "$MUTANT2"
+sed -i 's/--unshare-pid //g' "$MUTANT2"
+if cmp -s "$ISO" "$MUTANT2"; then
+  fail "pidns negative-control mutant did not change the script (anchor drifted)"
+else
+  bash -n "$MUTANT2" || fail "pidns mutant fails bash -n"
+  sleep 30 & MUT2_SLEEP=$!
+  bash "$MUTANT2" --workdir "$FAKE_WORK" -- true >/dev/null 2>&1
+  assert_exit_code "$?" 0 "pidns mutant still runs (exit 0)"
+  MOUT="$(bash "$MUTANT2" --workdir "$FAKE_WORK" -- sh -c 'ps -eo pid,comm 2>/dev/null || ls /proc' 2>/dev/null || true)"
+  _found=0
+  while IFS= read -r _line; do
+    case "$_line" in
+      "$MUT2_SLEEP "*|"$MUT2_SLEEP"|*"$MUT2_SLEEP "*) _found=1 ;;
+    esac
+  done <<EOF
+$MOUT
+EOF
+  if [ "$_found" -eq 1 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "negative control: without --unshare-pid the outer sleep was still hidden"; fi
+  kill -TERM "$MUT2_SLEEP" 2>/dev/null; wait "$MUT2_SLEEP" 2>/dev/null || true
+fi
+rm -f -- "$MUTANT2"
+assert_file_absent "$MUTANT2" "pidns negative-control mutant removed"
+
 finalize_test

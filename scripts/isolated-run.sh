@@ -482,10 +482,53 @@ fi
 _iso_tmp=""
 _iso_bwrap_pid=""
 _iso_signal=""
+# --- PID safety (round 11) ---------------------------------------------------
+# A `wait` that returned does not prove the number is gone forever: the
+# kernel can recycle it, and an EXIT-time kill on a recycled number would
+# signal an unrelated process of the same account. Every signal therefore
+# goes through _iso_signal_pid, which only fires for a plain integer > 1
+# whose /proc/<pid>/stat parent is this script and which is not a zombie;
+# _iso_reap_child clears _iso_bwrap_pid after a `wait` unless the child is
+# still a live child of this script (a wait interrupted by a signal leaves
+# it running, and that one must stay addressable).
+_iso_pid_is_own_live() {
+  local _iso_rest _iso_state _iso_ppid
+  case "${1:-}" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "${#1}" -le 10 ] || return 1
+  (( 10#$1 > 1 )) || return 1
+  [ -r "/proc/$1/stat" ] || return 1
+  _iso_rest="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
+  # Comm may contain spaces or ')': take the fields after the LAST ')'.
+  _iso_rest="${_iso_rest##*) }"
+  _iso_state="${_iso_rest%% *}"
+  case "$_iso_state" in
+    ''|*[!A-Za-z]*) return 1 ;;
+  esac
+  [ "$_iso_state" != "Z" ] || return 1
+  _iso_rest="${_iso_rest#* }"
+  _iso_ppid="${_iso_rest%% *}"
+  case "$_iso_ppid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$_iso_ppid" = "$$" ]
+}
+_iso_signal_pid() {
+  _iso_pid_is_own_live "${2:-}" || return 1
+  kill -s "$1" "$2" 2>/dev/null
+}
+_iso_reap_child() {
+  if ! _iso_pid_is_own_live "${_iso_bwrap_pid:-}"; then
+    _iso_bwrap_pid=""
+  fi
+}
 # Forwarding handler: before bwrap exists, exit at once with the signal's
 # conventional status so the EXIT cleanup trap still runs; once the bwrap
 # PID is known, only forward to that numeric PID (>1) and let the
-# poll/KILL logic after `wait` finish the job.
+# poll/KILL logic after `wait` finish the job. The forward itself goes
+# through _iso_signal_pid, so a stale or recycled number never gets a
+# signal, even if the handler runs after `wait` reaped the child.
 _iso_forward_signal() {
   _iso_signal="$1"
   case "${_iso_bwrap_pid:-}" in
@@ -499,7 +542,7 @@ _iso_forward_signal() {
       ;;
   esac
   [ "$_iso_bwrap_pid" -gt 1 ] || return 0
-  kill -s "$1" "$_iso_bwrap_pid" 2>/dev/null || true
+  _iso_signal_pid "$1" "$_iso_bwrap_pid" || true
 }
 trap '_iso_forward_signal TERM' TERM
 trap '_iso_forward_signal INT' INT
@@ -512,10 +555,15 @@ _iso_cleanup() {
   # still be running; there is no need to scan the host's /proc for
   # processes with a cwd in the private /tmp.
   trap '' TERM INT HUP
-  if [ -n "${_iso_bwrap_pid:-}" ] && kill -0 "$_iso_bwrap_pid" 2>/dev/null; then
-    kill -KILL "$_iso_bwrap_pid" 2>/dev/null || true
+  # Only a live child of this script may be signalled; _iso_signal_pid
+  # re-checks ownership and liveness, so a stale/recycled number is never
+  # used. The wait reaps the child; clear the variable only once it is no
+  # longer a live child (a wait interrupted by a signal keeps it).
+  if _iso_pid_is_own_live "${_iso_bwrap_pid:-}"; then
+    _iso_signal_pid KILL "$_iso_bwrap_pid" || true
     wait "$_iso_bwrap_pid" 2>/dev/null || true
   fi
+  _iso_reap_child
   if [ -n "${_iso_tmp:-}" ] && [ -d "$_iso_tmp" ]; then
     case "$_iso_tmp" in
       */autopilot-iso-tmp-*)
@@ -701,27 +749,22 @@ else
 fi
 _iso_bwrap_pid=$!
 wait "$_iso_bwrap_pid"; _iso_rc=$?
+_iso_reap_child
 if [ -n "${_iso_signal:-}" ]; then
   _iso_poll=0
   while [ "$_iso_poll" -lt 30 ]; do
-    kill -0 "$_iso_bwrap_pid" 2>/dev/null || break
-    # A zombie is dead but not yet reaped by wait; count it as exited.
-    if [ -r "/proc/$_iso_bwrap_pid/stat" ] \
-       && [ "$(awk '{print $3}' "/proc/$_iso_bwrap_pid/stat" 2>/dev/null)" = "Z" ]; then
-      break
-    fi
+    _iso_pid_is_own_live "$_iso_bwrap_pid" || break
     sleep 0.1
     _iso_poll=$((_iso_poll + 1))
   done
   # Still alive (and not a zombie) after the 3-second poll: KILL first,
   # then wait. Waiting before KILL would block forever on a bwrap that
   # ignores the forwarded signal, and the KILL would never be reached.
-  if kill -0 "$_iso_bwrap_pid" 2>/dev/null \
-     && ! { [ -r "/proc/$_iso_bwrap_pid/stat" ] \
-         && [ "$(awk '{print $3}' "/proc/$_iso_bwrap_pid/stat" 2>/dev/null)" = "Z" ]; }; then
-    kill -KILL "$_iso_bwrap_pid" 2>/dev/null || true
+  if _iso_pid_is_own_live "$_iso_bwrap_pid"; then
+    _iso_signal_pid KILL "$_iso_bwrap_pid" || true
   fi
   wait "$_iso_bwrap_pid" 2>/dev/null || true
+  _iso_reap_child
   case "$_iso_signal" in
     TERM) _iso_num=15 ;;
     INT) _iso_num=2 ;;

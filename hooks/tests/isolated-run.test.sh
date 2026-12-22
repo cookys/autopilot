@@ -221,6 +221,80 @@ fi
 rm -f -- "$R10_MUTANT"
 assert_file_absent "$R10_MUTANT" "round 10: process-scan mutant removed"
 
+# --- Round 11: reaped PIDs must never be signalled ---------------------------
+# A `wait` that returned leaves _iso_bwrap_pid holding a number the kernel
+# may recycle; the EXIT cleanup then signalled whatever process reused it.
+# These cases use a fake bwrap that execs the command, so no real namespace
+# is needed and they run before the namespace probe below. First, a copy
+# whose _iso_bwrap_pid is poisoned at exit with the PID of an unrelated
+# sleep the test started: the sleep must survive. Second, the helper's
+# guard must reject empty/0/1/non-numeric values without calling kill.
+R11_FAKE_BIN="$TEST_TMP/r11-bin"
+R11_WORK="$TEST_TMP/r11-work"
+R11_PARENT="$TEST_TMP/r11-iso-parent"
+mkdir -p "$R11_FAKE_BIN" "$R11_WORK" "$R11_PARENT"
+printf '%s\n' '#!/usr/bin/env bash' \
+  'while [ $# -gt 0 ]; do' \
+  '  if [ "$1" = "--" ]; then shift; exec "$@"; fi' \
+  '  shift' \
+  'done' \
+  'exit 97' > "$R11_FAKE_BIN/bwrap"
+chmod +x "$R11_FAKE_BIN/bwrap"
+R11_MUTANT="$REPO_ROOT/scripts/isolated-run-stalepid-mutant-$_MUTANT_SUFFIX.sh"
+cp "$ISO" "$R11_MUTANT"
+awk '/^exit "\$_iso_rc"$/{print "  _iso_bwrap_pid=\"${_iso_poison_pid:-}\""} {print}' \
+  "$R11_MUTANT" > "$R11_MUTANT.tmp" && mv "$R11_MUTANT.tmp" "$R11_MUTANT"
+if cmp -s "$ISO" "$R11_MUTANT"; then
+  fail "round 11: stale-PID mutant did not change the script (anchor drifted)"
+else
+  bash -n "$R11_MUTANT" || fail "round 11: stale-PID mutant fails bash -n"
+  # The victim is the test's own sleep, not a child of the script under
+  # test: a cleanup that signals the stale number kills it.
+  sleep 30 & _r11_victim=$!
+  timeout 10 sleep 0.3
+  timeout 30 env -u TMPDIR PATH="$R11_FAKE_BIN:$PATH" \
+    AUTOPILOT_ISO_TMP_PARENT="$R11_PARENT" _iso_poison_pid="$_r11_victim" \
+    timeout 30 bash "$R11_MUTANT" --workdir "$R11_WORK" -- true >/dev/null 2>&1
+  assert_exit_code "$?" 0 "round 11: poisoned stale-PID copy exits 0"
+  if kill -0 "$_r11_victim" 2>/dev/null; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "round 11: stale PID cleanup killed unrelated sleep $_r11_victim"
+  fi
+  kill -TERM "$_r11_victim" 2>/dev/null; wait "$_r11_victim" 2>/dev/null || true
+fi
+rm -f -- "$R11_MUTANT"
+assert_file_absent "$R11_MUTANT" "round 11: stale-PID mutant removed"
+
+# Guard cases: source only the three helpers and shadow `kill` with a
+# recorder, then probe empty, 0, 1, and non-numeric values. None of them
+# may reach kill. (kill is a shell builtin, so the shadow must be a
+# function, not a PATH stub.)
+_R11_HELPERS="$(mktemp "$TEST_TMP/r11-helpers.XXXXXX" 2>/dev/null || true)"
+if [ -z "$_R11_HELPERS" ] || ! grep -q '^_iso_signal_pid() {' "$ISO"; then
+  fail "round 11: signal helper _iso_signal_pid not found in $ISO"
+fi
+if [ -n "$_R11_HELPERS" ]; then
+  awk '/^_iso_pid_is_own_live\(\) \{/,/^_iso_reap_child\(\) \{/' "$ISO" \
+    | sed '/^_iso_reap_child/,$d' > "$_R11_HELPERS"
+  awk '/^_iso_reap_child\(\) \{/,/^}/' "$ISO" >> "$_R11_HELPERS"
+  timeout 10 bash -n "$_R11_HELPERS" || fail "round 11: helper extraction fails bash -n"
+  _r11_kill_log="$TEST_TMP/r11-kill-log"
+  timeout 30 bash -c '
+    kill() { printf "kill %s\n" "$*" >> "$1"; }
+    _iso_bwrap_pid=""
+    . "$2"
+    for _v in "" 0 1 abc 12x; do
+      _iso_signal_pid TERM "$_v" || true
+    done
+  ' _ "$_r11_kill_log" "$_R11_HELPERS" 2>/dev/null
+  if [ -s "$_r11_kill_log" ]; then
+    fail "round 11: signal helper called kill for an invalid PID: $(cat "$_r11_kill_log")"
+  else
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  fi
+  rm -f -- "$_R11_HELPERS"
+fi
 # --- Host namespace probe ----------------------------------------------------
 if ! command -v bwrap >/dev/null 2>&1 \
   || ! bwrap --unshare-user --unshare-pid --unshare-ipc --share-net \
@@ -842,7 +916,10 @@ printf '%s\n' '#!/usr/bin/env bash' \
 chmod +x "$R8_FAKE_BIN/bwrap"
 R8_MUTANT="$REPO_ROOT/scripts/isolated-run-signal0-mutant-$_MUTANT_SUFFIX.sh"
 cp "$ISO" "$R8_MUTANT"
-sed -i 's|kill -s "\$1" "\$_iso_bwrap_pid"|kill -s 0 "\$_iso_bwrap_pid"|' "$R8_MUTANT"
+# Neutralise the forward through the single signal helper (round 11): the
+# helper's kill becomes a signal-0 probe, so the TERM-ignoring inner
+# command survives the forwarded signal while KILL still reaches it.
+sed -i 's|kill -s "\$1" "\$2"|kill -s 0 "$2"|' "$R8_MUTANT"
 if cmp -s "$ISO" "$R8_MUTANT"; then
   fail "forced-termination mutant did not change the script (anchor drifted)"
 else

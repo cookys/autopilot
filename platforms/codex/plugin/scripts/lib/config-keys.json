@@ -3706,6 +3706,19 @@
       "note": "Set by gate-verify.js for a registered check: the worker repo it should inspect. The check itself runs in an exported temp dir."
     },
     {
+      "name": "AUTOPILOT_REDO_ON_REJECT",
+      "kind": "env",
+      "audience": "user",
+      "group": "hooks",
+      "default": "on",
+      "readers": [
+        "hooks/redo-on-reject.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Set to off, false, 0 or no to disable the redo-on-reject Stop hook entirely (release or maintenance window); config.json hooks.redo-on-reject=false does the same. The hook re-dispatches a rejected task only from the structured fleet reopen notice, never from ordinary chat text."
+    },
+    {
       "name": "AUTOPILOT_REVIEW_LEDGER_ARCHIVE_DIR",
       "kind": "env",
       "audience": "user",

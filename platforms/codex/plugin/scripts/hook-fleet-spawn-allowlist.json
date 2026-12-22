@@ -166,8 +166,8 @@
   },
   {
     "file": "redo-on-reject.js",
-    "sites": 1,
-    "reason": "Stop: `fleet task show` reads the assignee for a rejected task"
+    "sites": 2,
+    "reason": "Stop: `fleet task show` reads the assignee and state for a rejected task; +1 the dependency-predecessor state read (01MAENGGG0APPDYKH2Y2QA0P0P item 3). Worst case per Stop: 1 + one per dependency (bounded by the P8 after-list); the hook processes at most one pending ticket per run."
   },
   {
     "file": "residue-auto-reap-lib.js",

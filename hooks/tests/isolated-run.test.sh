@@ -657,4 +657,30 @@ assert_contains "$OUT" "bats-executable" "tools/bats bound back read-only"
 assert_contains "$OUT" "bats-readonly" "tools/bats is read-only inside"
 assert_contains "$OUT" "other-hidden" "tools/other stays hidden"
 
+# --- Symlink cache alias (round 7) --------------------------------------------
+# A cache reached through a symlink in a home (e.g. ~/.cargo/registry
+# pointing at a directory on another disk) must be writable at BOTH the
+# real path and the original home-relative path: the empty-home mask
+# hides the symlink, so the real directory is bound writable over the
+# original path too. Writes through the original path land in the real
+# directory, and credentials-prefixed files stay hidden.
+SYMLINK_HOME="$TEST_TMP/symlink-home"
+SYMLINK_WORK="$TEST_TMP/symlink-work"
+SYMLINK_REAL="$TEST_TMP/symlink-real-registry"
+mkdir -p "$SYMLINK_HOME/.cargo" "$SYMLINK_WORK" "$SYMLINK_REAL"
+printf 'existing\n' > "$SYMLINK_REAL/existing.txt"
+printf 'secret\n' > "$SYMLINK_HOME/.cargo/credentials.toml"
+ln -s "$SYMLINK_REAL" "$SYMLINK_HOME/.cargo/registry"
+OUT="$(env -u CARGO_HOME HOME="$SYMLINK_HOME" timeout 30 bash "$ISO" --workdir "$SYMLINK_WORK" -- sh -c \
+  'test -f "$1/.cargo/registry/existing.txt" && echo orig-read-ok || echo orig-read-missing; \
+   printf "new\n" > "$1/.cargo/registry/new.txt" 2>/dev/null && echo orig-write-ok || echo orig-write-failed; \
+   test -f "$2/existing.txt" && echo real-read-ok || echo real-read-missing; \
+   test -e "$1/.cargo/credentials.toml" && echo credentials-visible || echo credentials-hidden' _ "$SYMLINK_HOME" "$SYMLINK_REAL" 2>&1)"
+assert_contains "$OUT" "orig-read-ok" "symlink cache readable at the original home path"
+assert_contains "$OUT" "orig-write-ok" "symlink cache writable at the original home path"
+assert_contains "$OUT" "real-read-ok" "symlink cache still readable at the real path"
+assert_contains "$OUT" "credentials-hidden" "symlink cache case: credentials.toml stays hidden"
+assert_file_exists "$SYMLINK_REAL/new.txt" "write through the original path lands in the real directory"
+assert_contains "$(cat "$SYMLINK_REAL/new.txt" 2>/dev/null)" "new" "write through the original path keeps its content"
+
 finalize_test

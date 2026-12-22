@@ -26,7 +26,12 @@
 #     only those two subdirectories, never the rest of .cargo, so
 #     credentials-prefixed files stay hidden — plus $CARGO_TARGET_DIR, the
 #     npm cache directory), /dev, the
-#     private /tmp, and each --rw path. The workdir, caches and --rw mounts
+#     private /tmp, and each --rw path. A cache whose original path is a
+#     symlink to a different real directory is bound writable at both the
+#     real path and the original path (the original over the empty home
+#     when it lies under one), deduplicated by (source, destination) pair;
+#     home and login checks apply to both the original and the real path.
+#     The workdir, caches and --rw mounts
 #     are writable binds; /dev is a dev-bind. A workdir, git directory, or
 #     cache resolving to a home directory itself, an ancestor of one, the
 #     root, or a known login directory is refused with exit 2, before
@@ -342,14 +347,33 @@ for _p in "${_iso_hide[@]}"; do
 done
 
 # --- Writable compile caches (existing only) ----------------------------------
+# _iso_caches holds (source, destination) pairs: normally a cache's real
+# path bound at itself. When the original path is a symlink to a different
+# real directory, the real directory is bound writable at BOTH paths, so
+# tools that use the original (home-relative) path still find the cache
+# after the empty-home mask. Dedup is on the pair, not the source alone,
+# so one source can serve two destinations.
 _iso_caches=()
 _iso_add_cache() {
+  # $1: original path as supplied (may be a symlink).
   [ -n "${1:-}" ] || return 0
   _iso_cr="$(_iso_realpath "$1" 2>/dev/null || true)"
   [ -n "$_iso_cr" ] && [ -d "$_iso_cr" ] || return 0
-  for _iso_have in "${_iso_caches[@]}"; do [ "$_iso_have" = "$_iso_cr" ] && return 0; done
+  # Home/login refusal applies to both the original and the real path:
+  # the original may name a login directory whose target lives elsewhere,
+  # and a real target under a home is refused the same way.
   if _iso_refuse_homeish "$1" "$_iso_cr"; then exit 2; fi
-  _iso_caches+=("$_iso_cr")
+  if _iso_refuse_homeish "$1" "$1"; then exit 2; fi
+  for _iso_dst in "$_iso_cr" "$1"; do
+    case "$_iso_dst" in /*) ;; *) continue ;; esac
+    _iso_dup=0
+    for (( _ci = 0; _ci < ${#_iso_caches[@]}; _ci += 2 )); do
+      if [ "${_iso_caches[_ci]}" = "$_iso_cr" ] && [ "${_iso_caches[_ci+1]}" = "$_iso_dst" ]; then
+        _iso_dup=1
+      fi
+    done
+    [ "$_iso_dup" -eq 0 ] && _iso_caches+=("$_iso_cr" "$_iso_dst")
+  done
 }
 if [ -n "${CARGO_HOME:-}" ]; then
   _iso_add_cache "$CARGO_HOME/registry"
@@ -555,8 +579,8 @@ _iso_args+=(--bind "$_iso_workdir" "$_iso_workdir")
 for _g in "${_iso_git_dirs[@]}"; do
   _iso_args+=(--bind "$_g" "$_g")
 done
-for _c in "${_iso_caches[@]}"; do
-  _iso_args+=(--bind "$_c" "$_c")
+for (( _ci = 0; _ci < ${#_iso_caches[@]}; _ci += 2 )); do
+  _iso_args+=(--bind "${_iso_caches[_ci]}" "${_iso_caches[_ci+1]}")
 done
 for _r in "${_iso_rw_real[@]}"; do
   _iso_args+=(--bind "$_r" "$_r")

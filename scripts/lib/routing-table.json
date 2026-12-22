@@ -33,14 +33,9 @@
     "synthesizer": { "model": "haiku", "mode": "plan", "agent": "" }
   },
   "seat_preference": [
-    "glm-5.3",
     "haiku",
     "sonnet",
-    "grok-4.7",
-    "gemini-4-carbon-high",
-    "gemini-4-neon-high",
-    "gemini-4-hydrogen-high",
-    "gpt-6-astra"
+    "opus"
   ],
   "lanes": {
     "308": {

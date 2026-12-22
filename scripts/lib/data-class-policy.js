@@ -2,7 +2,9 @@
 // data-class-policy.js — allowlist for transcript content (AR layer 2, fleet task 01M7DJQ5SMD4FETKXVYW38P1HD).
 //
 // scripts/lib/data-class-policy.json is the only policy. transcript.mode is "allow";
-// families outside that list are refused, including unknown and any new vendor.
+// transcript is Claude only (families: anthropic); families outside that list are refused,
+// including unknown and any new vendor. Published pool bytes cannot widen it: model-pool
+// caps transcript.families at anthropic. Private-lane PRIVATE_ALLOWED_FAMILIES is separate.
 // deny_families is the second lock (zhipu, moonshot, minimax, alibaba, deepseek, meituan, qoder).
 // It must cover cn-model-dispatch-gate BARRED_FAMILIES — that array stays the cloud-dispatch
 // list; this file is the transcript list, and loadPolicy() refuses a policy that drops a barred id.
@@ -142,7 +144,8 @@ function classify(name, policy, cls) {
   const why = [];
   if (!allowOk) why.push('not in allowlist');
   if (denied) why.push('deny list');
-  return { ok: false, family, name, why: why.join('; ') || 'refused' };
+  const detail = why.join('; ') || 'refused';
+  return { ok: false, family, name, why: cls === 'transcript' ? `${detail}; only Claude allowed` : detail };
 }
 
 function verdict(engine, endpoint, cls, policy) {
@@ -160,7 +163,8 @@ function verdict(engine, endpoint, cls, policy) {
     probes.push({ kind: 'endpoint', name: ep, model: endpointModelName(ep) });
   }
   if (!probes.length) {
-    return { ok: false, family: 'unknown', reason: `data-class ${c}: refused (no engine) family=unknown (not in allowlist)` };
+    const tail = c === 'transcript' ? '; only Claude allowed' : '';
+    return { ok: false, family: 'unknown', reason: `data-class ${c}: refused (no engine) family=unknown (not in allowlist${tail})` };
   }
   let last = null;
   for (const p of probes) {
@@ -180,7 +184,8 @@ function checkNames(names, endpoint, cls, policy) {
     if (n && !list.includes(n)) list.push(n);
   }
   if (!list.length && !endpoint) {
-    return { ok: false, family: 'unknown', reason: `data-class ${cls}: refused (no engine) family=unknown (not in allowlist)` };
+    const tail = cls === 'transcript' ? '; only Claude allowed' : '';
+    return { ok: false, family: 'unknown', reason: `data-class ${cls}: refused (no engine) family=unknown (not in allowlist${tail})` };
   }
   let last = null;
   for (const n of list) {
@@ -304,10 +309,8 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
     };
   }
   if (dataClass === 'transcript') {
-    if (!(info.origin === 'local-glm-5.3-flash' && names.length && names.every(isLocalGlm53) && info.data_class === 'internal')) {
-      const tv = checkNames(names, endpoint || '', 'transcript', policy);
-      if (!tv.ok) return { ok: false, data_class: info.data_class, family: tv.family, reason: tv.reason };
-    }
+    const tv = checkNames(names, endpoint || '', 'transcript', policy);
+    if (!tv.ok) return { ok: false, data_class: info.data_class, family: tv.family, reason: tv.reason };
   }
 
   // Restricted = private lanes plus infrastructure lanes (PM ledger a2c3593e: host facts stay off cloud Chinese models).
@@ -353,6 +356,12 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
     return { ok: true, data_class: 'private', family: famOf(names[0]), reason: '' };
   }
 
+  // Restore the develop exception for an internal lane whose origin is the local GLM-5.3-Flash
+  // endpoint. It applies only without a transcript data class; transcript is refused first above.
+  if (dataClass !== 'transcript' && info.origin === 'local-glm-5.3-flash' && names.length && names.every(isLocalGlm53)) {
+    return { ok: true, data_class: 'internal', family: 'zhipu', reason: '' };
+  }
+
   // internal (public) lane: operator 2026-11-25 "private data stays off Chinese models, nothing else is restricted".
   // The transcript allowlist applies only when the task reads transcripts (dataClass === 'transcript').
   if (dataClass !== 'transcript') {
@@ -367,9 +376,6 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
       };
     }
     return { ok: true, data_class: 'internal', family: famOf(names[0]), reason: '' };
-  }
-  if (info.origin === 'local-glm-5.3-flash' && names.length && names.every(isLocalGlm53)) {
-    return { ok: true, data_class: 'internal', family: 'zhipu', reason: '' };
   }
   const v = checkNames(names, endpoint || '', 'transcript', policy);
   return { ok: v.ok, data_class: 'internal', family: v.family, reason: v.reason };

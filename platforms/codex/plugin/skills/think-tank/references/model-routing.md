@@ -43,7 +43,7 @@ Role name, model, and mode for `resolve-dispatch` live in `scripts/lib/routing-t
 | **test-runner** | haiku | default |  |
 | **researcher** | sonnet | default |  |
 | **think-tank-role** | sonnet | plan |  |
-| **ar-analyst** | haiku | default |  |
+| **ar-analyst** | haiku | default | AR transcript digest. First seat is haiku, then sonnet, then opus. `--data-class transcript` allows only Claude models (`anthropic`) in `scripts/lib/data-class-policy.json`. |
 
 ### CP dispatch defaults
 

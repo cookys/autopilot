@@ -100,7 +100,9 @@ function main(argv) {
   if (cmd === 'show') {
     const loaded = loadModelPool();
     const roles = role ? [role] : Object.keys(loaded.doc.role_pools || {});
-    process.stdout.write(`source ${loaded.source}\n`);
+    const age = loaded.stale && loaded.cache_age_seconds != null ? ` age=${loaded.cache_age_seconds}s` : '';
+    const reason = loaded.reason === 'no_source' ? ' reason=no_source' : '';
+    process.stdout.write(`source ${loaded.source}${loaded.stale ? ' stale' : ''}${age}${reason}\n`);
     for (const r of roles) {
       const { pool } = rolePool(r);
       printTable(r, pool);

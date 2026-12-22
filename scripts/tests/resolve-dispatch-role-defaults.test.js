@@ -276,9 +276,10 @@ test('rejected-local-fallback', async t => {
     AUTOPILOT_ACCOUNT: 'singularaion', AUTOPILOT_LANE: '308' }, ['--data-class', 'transcript']));
   assert.match(result.stderr, /refused glm-5\.3-flash/);
   assert.match(result.stdout, /^engine_unavailable: /);
-  const opted = await probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '1',
+  const opted = await capture(probedHands(t, { AUTOPILOT_POOL_MECH_ROUTE: '1',
     AUTOPILOT_ACCOUNT: 'singularaion', AUTOPILOT_LANE: '308', AUTOPILOT_ALLOW_CLOUD_FALLBACK: '1' },
-    ['--data-class', 'transcript', '--allow-cloud-fallback']);
-  assert.match(opted.stdout, /^actual_engine: /);
-  assert.equal(JSON.parse(opted.stdout.trim().split(/\n/).reverse().find((l) => l.startsWith('{'))).source, 'pool-route');
+    ['--data-class', 'transcript', '--allow-cloud-fallback']));
+  assert.equal(opted.code, 3, 'pool-route non-Claude engine is refused for transcript');
+  assert.match(opted.stderr, /family=google/);
+  assert.match(opted.stderr, /only Claude allowed/);
 });

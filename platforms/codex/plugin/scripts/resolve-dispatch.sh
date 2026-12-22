@@ -33,15 +33,16 @@
 #
 # --data-class <name> works with any role. After the role resolves, the engine,
 # an optional --model probe, and --endpoint are checked against
-# scripts/lib/data-class-policy.json. A family outside the allowlist (or on the
-# deny list) exits 3 with one reason line on stderr. No flag overrides that file.
+# scripts/lib/data-class-policy.json. Transcript content is Claude only
+# (anthropic); any non-Claude model or endpoint exits 3 with one reason line on
+# stderr saying only Claude is allowed. No flag overrides that file.
 # implementer and the mechanical roles move to grok (then agy, codex) while the Claude 5H usage is over 70%
 # (scripts/lib/pool-mech-route.js route --load); otherwise they stay on the table default.
 # Unset engine: implementer (legacy and --tree) is local qwen4-a3b (cc-shim, qwen4_35b_local, bwrap),
 # gateway model name; Qwen4-35B-A3B remains an accepted alias.
 # fallback qwen-local / qwen_local effort medium; foreman prefers grok, then cursor, then the table default.
 # Reviewer stays off the Claude family (grok-4.7).
-# ar-analyst's default seat is haiku, first of haiku, sonnet, grok, carbon, hydrogen, astra.
+# ar-analyst's default seat is haiku, first of haiku, sonnet, opus (Claude only for transcript).
 #
 # Operator engine exclusion list (scripts/lib/engine-exclude.js, operator config
 #   dispatch.engine_exclude): the auto paths below never emit an excluded engine — a host

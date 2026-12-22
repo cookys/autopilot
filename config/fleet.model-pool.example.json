@@ -259,10 +259,7 @@
     "transcript": {
       "mode": "allow",
       "families": [
-        "anthropic",
-        "openai",
-        "google",
-        "xai"
+        "anthropic"
       ]
     },
     "deny_families": [

@@ -1643,6 +1643,13 @@ AFTER_RUN_SIGNALLED=0       # 1 when an INT/TERM/HUP interrupted this process mi
 # output lands in that file. Review/chain sub-steps (review-class seats) never call it.
 FLEET_RELAY_DONE=0          # 1 once the relay spawn was made (or the seam/ticket/reexec gate closed it)
 FLEET_RELAY_LOG=""          # log file the detached relay's stdout+stderr land in (one per dispatch)
+# --- target-release sweep (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG) ---
+# Once per dispatch, the dispatch's own worktree's deploy/target-release.sh (shipped by that
+# repo, never this one) reaps compiled build output. TARGET_RELEASE_DONE guards re-entry; the
+# result lands in the manifest key target_release (MANIFEST_TARGET_RELEASE_JSON) — never on
+# stdout, never in the result JSON, and the exit code is untouched.
+TARGET_RELEASE_DONE=0            # 1 once target_release_step ran (or the detached-parent gate closed it)
+MANIFEST_TARGET_RELEASE_JSON=""  # one-line JSON for the manifest "target_release" key
 LANE_ADMISSION_REPO_ROOT="" # item 11 admission snapshot: the absolute intake repo (--repo-root), frozen at flag validation
 LANE_ADMISSION_HETERO_CLONE="" # item 11 admission snapshot: the absolute dispatch clone (main checkout), frozen at flag validation
 LANE_CALLER_CHECKOUT=""     # item 11: the dispatch clone's toplevel, captured from the caller's cwd BEFORE cd "$REPO_ROOT" (after the cd it would always equal REPO_ROOT)
@@ -1840,6 +1847,170 @@ dispatch_residue_closeout() {
       true
     fi
   fi
+  return 0
+}
+
+# _target_release_record <result> <reason> [path] — write the manifest "target_release" key
+# (one-line JSON, schema {"tool","path","result","reason","bytes"}) and re-stamp the manifest.
+# result: kept (every skip: the build output was left in place) or error (timeout / parse
+# failure). Best-effort like every manifest write: a failure never changes the caller's rc.
+_target_release_record() {
+  local r="${1:-kept}" reason="${2:-}" p="${3:-}" rec mf mf_dir safe_id
+  [ "$r" = error ] || r="kept"
+  rec="$(TR_R="$r" TR_REASON="$reason" TR_P="$p" node -e '
+    const result = process.env.TR_R === "error" ? "error" : "kept";
+    const reason = process.env.TR_REASON || "";
+    const p = process.env.TR_P || "";
+    process.stdout.write(JSON.stringify({ tool: "target-release", path: p, result, reason, bytes: 0 }));
+  ' 2>/dev/null)" || rec=""
+  [ -n "$rec" ] || rec="{\"tool\":\"target-release\",\"path\":\"$(printf '%s' "$p" | sed 's/\\/\\\\/g; s/"/\\"/g')\",\"result\":\"$r\",\"reason\":\"$(printf '%s' "$reason" | sed 's/\\/\\\\/g; s/"/\\"/g')\",\"bytes\":0}"
+  MANIFEST_TARGET_RELEASE_JSON="$rec"
+  # This step only updates the manifest this dispatch already wrote; a refused dispatch that
+  # never reached the pre-dispatch write has no record to stamp, and write_manifest must not
+  # fabricate one (it would look live: pid null, no ended_at/final_status).
+  mf="${MANIFEST_FILE:-}"
+  if [ -z "$mf" ] && [ -n "${DISPATCH_RUN_ID:-}" ]; then
+    mf_dir="${MANIFEST_DIR_PATH:-${RUNS_DIR_ENSURED:-}}"
+    if [ -n "$mf_dir" ]; then
+      safe_id="$(printf '%s' "$DISPATCH_RUN_ID" | tr -c 'A-Za-z0-9._-' '-')"
+      mf="$mf_dir/${safe_id}.manifest.json"
+    fi
+  fi
+  # An early exit can reach cleanup before write_manifest is defined (bash reads top to bottom).
+  if [ -n "$mf" ] && [ -f "$mf" ] && declare -F write_manifest >/dev/null 2>&1; then
+    write_manifest >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
+# target_release_step — the once-per-dispatch target-release sweep (Fleet-Task
+# 01MAEFWF7YH3SYDDV7XKWK91DG). If THIS dispatch's own worktree carries a
+# deploy/target-release.sh, run it once as `<tool> --worktree <full real path>` so it reaps
+# the compiled build output the residue pass cannot know about. The tool ships in the
+# WORKTREE's base commit (another repo); this repo never carries one.
+#
+# Call sites (exactly one per dispatch): cleanup() — after the single-lock release,
+# lane_after_run_hook and fleet_relay_step, before dispatch_residue_closeout — and
+# detached_main, before the child's own dispatch_residue_closeout. In detached mode the
+# child is the real closer (the parent's residue closeout is disarmed at spawn), so the
+# parent's cleanup stands down: the closer calls, the parent does not.
+#
+# Skip rules (never fatal): an empty worktree path returns without writing anything (the
+# dispatch was refused before a worktree existed, so there is no record to update); a
+# missing worktree path, or a path that IS the repo main checkout, is recorded only when
+# this dispatch already has a manifest record; a tool that is not a regular executable
+# file whose realpath stays under the worktree (a link escaping it is never followed);
+# engine children still alive (the existing runner-tree check — a failed query cannot
+# confirm empty and counts as busy, the pscan5 stance); a tool whose on-disk bytes no
+# longer match the base commit's copy (the engine may have rewritten a worktree file:
+# reason modified).
+#
+# Execution: `timeout -k 5 60` (HETERO_TEST_TARGET_RELEASE_TIMEOUT shortens it, honoured ONLY
+# under AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1); only the LAST stdout line may carry the verdict
+# JSON (result removed|kept|absent). Parse failure or timeout records result=error with the
+# reason. The record lands in the manifest key target_release only — never on this
+# dispatcher's stdout, never in the result JSON, never in the exit code. Every path returns 0.
+target_release_step() {
+  [ "${TARGET_RELEASE_DONE:-0}" = 1 ] && return 0
+  TARGET_RELEASE_DONE=1
+  # The detached child is the real closer (it owns the residue closeout the parent's cleanup
+  # had to disarm); the parent must not run the sweep a second time after relaying the result.
+  if [ "${IN_DETACHED_CHILD:-0}" != "1" ] && [ "${_CONT_WO_PARENT_TRANSFERRED:-0}" = "1" ]; then
+    return 0
+  fi
+  local wt="${OUTCOME_WT:-${WT:-}}" wt_real main_chk tool tool_real
+  local file_hash base_hash pids prc tmo rc out line rec mf mf_dir safe_id
+  # No worktree means the dispatch was refused before one was created: there is nothing to
+  # sweep and no record to update, so return without touching the manifest.
+  [ -n "$wt" ] || return 0
+  wt_real="$(realpath "$wt" 2>/dev/null)" || { _target_release_record kept path_missing "$wt"; return 0; }
+  [ -d "$wt_real" ] || { _target_release_record kept path_missing "$wt_real"; return 0; }
+  main_chk=""
+  [ -n "${MAIN_CHECKOUT:-}" ] && main_chk="$(realpath "${MAIN_CHECKOUT}" 2>/dev/null)" || true
+  if [ -n "$main_chk" ] && [ "$wt_real" = "$main_chk" ]; then
+    _target_release_record kept is_main_checkout "$wt_real"; return 0
+  fi
+  tool="$wt_real/deploy/target-release.sh"
+  [ -f "$tool" ] || { _target_release_record kept tool_missing "$wt_real"; return 0; }
+  tool_real="$(realpath "$tool" 2>/dev/null)" || { _target_release_record kept realpath_failed "$wt_real"; return 0; }
+  case "$tool_real" in
+    "$wt_real"/*) : ;;
+    *) _target_release_record kept outside_worktree "$wt_real"; return 0 ;;
+  esac
+  [ -f "$tool_real" ] || { _target_release_record kept not_regular "$wt_real"; return 0; }
+  [ -x "$tool_real" ] || { _target_release_record kept not_executable "$wt_real"; return 0; }
+  # Engine children all gone? Reuse the existing runner-tree check (one bounded ps query).
+  # A signal or refusal during startup reaches cleanup before that function is defined: the
+  # check cannot run, so the build output is kept.
+  declare -F _runner_tree_live_pids >/dev/null 2>&1 \
+    || { _target_release_record kept not_ready "$wt_real"; return 0; }
+  prc=0
+  pids="$(_runner_tree_live_pids)" || prc=$?
+  if [ "$prc" -ne 0 ] || [ -n "${pids//[[:space:]]/}" ]; then
+    _target_release_record kept busy "$wt_real"; return 0
+  fi
+  # Content guard: the tool is a worktree file the engine may have rewritten. Run it only
+  # when its on-disk bytes still equal the base commit's copy (git show <base>:path).
+  file_hash="$(sha256sum -- "$tool" 2>/dev/null | awk 'NR==1{print $1}')" || file_hash=""
+  base_hash=""
+  if [ -n "${BASE_SHA:-}" ]; then
+    base_hash="$(git -C "$wt_real" show "${BASE_SHA}:deploy/target-release.sh" 2>/dev/null | sha256sum 2>/dev/null | awk 'NR==1{print $1}')" || base_hash=""
+  fi
+  if [ -z "$file_hash" ] || [ -z "$base_hash" ] || [ "$file_hash" != "$base_hash" ]; then
+    _target_release_record kept modified "$wt_real"; return 0
+  fi
+  tmo=60
+  if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ]; then
+    case "${HETERO_TEST_TARGET_RELEASE_TIMEOUT:-}" in
+      ''|*[!0-9]*) : ;;
+      *) tmo="$HETERO_TEST_TARGET_RELEASE_TIMEOUT" ;;
+    esac
+  fi
+  case "$tmo" in ''|*[!0-9]*) tmo=60 ;; esac
+  [ "$tmo" -ge 1 ] || tmo=60
+  # Stdin /dev/null: the tool never waits on a tty. Stderr is discarded: the verdict travels on
+  # the last stdout line (or a fixed error reason here) — the tool's diagnostics are not the
+  # dispatch's, and this step prints nothing on the dispatcher's own streams.
+  out="$(timeout -k 5 "$tmo" "$tool_real" --worktree "$wt_real" </dev/null 2>/dev/null)"
+  rc=$?
+  line="$(printf '%s\n' "$out" | tail -n 1)"
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    _target_release_record error timeout "$wt_real"; return 0
+  fi
+  rec="$(printf '%s' "$line" | TR_P="$wt_real" node -e '
+    let raw = "";
+    process.stdin.on("data", (d) => (raw += d));
+    process.stdin.on("end", () => {
+      let o = null;
+      try { o = JSON.parse(raw.trim()); } catch (e) { o = null; }
+      const p = process.env.TR_P || "";
+      if (!o || typeof o !== "object" || Array.isArray(o) || !["removed", "kept", "absent"].includes(o.result)) {
+        process.stdout.write(JSON.stringify({ tool: "target-release", path: p, result: "error", reason: "unparseable_output", bytes: 0 }));
+        return;
+      }
+      const b = Number(o.bytes);
+      process.stdout.write(JSON.stringify({
+        tool: "target-release",
+        path: p,
+        result: o.result,
+        reason: typeof o.reason === "string" ? o.reason.slice(0, 500) : "",
+        bytes: Number.isFinite(b) ? b : 0,
+      }));
+    });
+  ' 2>/dev/null)" || rec=""
+  if [ -z "$rec" ]; then
+    _target_release_record error unparseable_output "$wt_real"; return 0
+  fi
+  MANIFEST_TARGET_RELEASE_JSON="$rec"
+  mf="${MANIFEST_FILE:-}"
+  if [ -z "$mf" ] && [ -n "${DISPATCH_RUN_ID:-}" ]; then
+    mf_dir="${MANIFEST_DIR_PATH:-${RUNS_DIR_ENSURED:-}}"
+    if [ -n "$mf_dir" ]; then
+      safe_id="$(printf '%s' "$DISPATCH_RUN_ID" | tr -c 'A-Za-z0-9._-' '-')"
+      mf="$mf_dir/${safe_id}.manifest.json"
+    fi
+  fi
+  if [ -n "$mf" ] && [ -f "$mf" ]; then write_manifest >/dev/null 2>&1 || true; fi
   return 0
 }
 
@@ -2269,6 +2440,11 @@ cleanup() {
   # outcome AND every early refusal (die_precondition, lane_busy, ...) lands here. Never
   # changes _cleanup_entry_rc.
   fleet_relay_step || true
+  # Target-release sweep (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG): the worktree's own
+  # deploy/target-release.sh reaps compiled build output. In detached mode the PARENT stands
+  # down (the child is the real closer and owns the one call); inline this is the call. One
+  # line into the manifest key target_release — never stdout, never the result, never the exit.
+  target_release_step || true
   dispatch_residue_closeout || true
   declare -F hce_end >/dev/null 2>&1 && hce_end "$_cleanup_entry_rc"
   release_local_lease || true
@@ -6289,6 +6465,12 @@ write_manifest() {
   fi
   if [ -n "${MODEL_SUBSTITUTED_JSON:-}" ]; then
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.model_substituted=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$MODEL_SUBSTITUTED_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
+  fi
+  # Target-release sweep record (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG): the one-line JSON
+  # target_release_step settled (a skip record or the tool's verdict); absent until then, so
+  # pre-step manifest writes stay byte-identical.
+  if [ -n "${MANIFEST_TARGET_RELEASE_JSON:-}" ]; then
+    node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.target_release=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$MANIFEST_TARGET_RELEASE_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   fi
   # Evidence fields the printf above does not carry (best effort, never changes the outcome): boundary
   # code/reason on a rejection, a foreign main-checkout delta that was ignored, and the masked verify tail.
@@ -18011,6 +18193,11 @@ detached_main() {
       OUTCOME_EXIT=1
     fi
   fi
+  # Target-release sweep (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG): the detached child is the
+  # real closer, so it owns the one call (the parent's cleanup stands down on
+  # _CONT_WO_PARENT_TRANSFERRED). Runs BEFORE the residue closeout so the tool still finds
+  # the worktree. Never changes OUTCOME_EXIT.
+  target_release_step || true
   dispatch_residue_closeout || true
   if [ "$OUTCOME_STATUS" = "committed" ]; then
     sync_branch_to_repo_root
@@ -18197,6 +18384,18 @@ dispatch_detached_run() {
     # is durable; the parent's cleanup skips on a DONE the child already set. The log path
     # crosses too, so a second spawn in the same dispatch reuses the one log file.
     declare -p FLEET_RELAY_DONE FLEET_RELAY_LOG 2>/dev/null || true
+    # Target-release sweep (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG): the exactly-once guard and
+    # the settled record cross the setsid boundary so the child (the real closer) starts with
+    # the parent's pre-spawn state and its manifest writes carry the same key.
+    declare -p TARGET_RELEASE_DONE MANIFEST_TARGET_RELEASE_JSON 2>/dev/null || true
+    # write_manifest returns early without runs_dir_ensure (repo-identity.sh). The child sources
+    # this state file, not the lib, so the function and its memo cross here: the memo answers
+    # without re-resolving runtime-paths.js next to BASH_SOURCE (which would be the state file).
+    declare -p _RUNS_DIR_MEMO _RUNS_DIR_FAILED 2>/dev/null || true
+    declare -f runs_dir_ensure 2>/dev/null || true
+    # Variables write_manifest reads that nothing above carries: under set -u one missing name
+    # ends the child before it can write a result.
+    declare -p DISPATCH_STARTED_AT PINNED PIN_REASON PIN_REASON_SUPPLIED PROMPT_SHA256_SEALED MODEL_SUBSTITUTED_JSON STRIKE_WRITER_SUPPRESSED_SEAT 2>/dev/null || true
     # H01 registry wiring state + seam (plan 2026-12-18-wt-registry-a01-a02.md step 5): the
     # detached child runs the closeout (dispatch_residue_closeout -> _wt_reg_closeout), so the
     # seam env, the resource identity and the create/activate trace must cross the setsid
@@ -18230,7 +18429,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_release _resume_on_timeout_eligible 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_release _resume_on_timeout_eligible 2>/dev/null || true
   } > "$state_file.tmp"
     # TEST-ONLY negative-control seam (applied ONLY here, honoured ONLY with
     # AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 — the BL-0099 guard above drops it otherwise):

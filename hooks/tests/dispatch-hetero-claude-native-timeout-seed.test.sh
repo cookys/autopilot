@@ -15,7 +15,7 @@ export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"; mkdir -p "$AUTOPILOT_DISPAT
 export DISPATCH_QUIET=1
 export TMPDIR="$TEST_TMP/tmp"; mkdir -p "$TMPDIR"
 REAL_CLAUDE="$TEST_TMP/real-claude"; mkdir -p "$REAL_CLAUDE"
-printf '{"claudeAiOauth":{"accessToken":"FAKE-token"}}\n' > "$REAL_CLAUDE/.credentials.json"
+printf '{"claudeAiOauth":{"accessToken":"FAKE-token","expiresAt":%s}}\n' "$(( $(date +%s) * 1000 + 3 * 86400000 ))" > "$REAL_CLAUDE/.credentials.json"
 export CLAUDE_CONFIG_DIR="$REAL_CLAUDE"
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 unset AUTOPILOT_CONFIG_FILE

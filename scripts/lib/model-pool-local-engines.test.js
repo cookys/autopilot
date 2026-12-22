@@ -84,9 +84,20 @@ function baseDoc(rows) {
   };
 }
 
+// The host's real seat, lane and endpoints must never reach a test: copy process.env, drop
+// them, and only then apply what the test itself provides.
+function hostFreeEnv() {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('AUTOPILOT_ENDPOINT_')) delete env[k];
+  delete env.AUTOPILOT_LANE;
+  delete env.FLEET_SEAT;
+  delete env.AUTOPILOT_ENDPOINTS_ENV;
+  return env;
+}
+
 function baseEnv(box, extra = {}) {
   return {
-    ...process.env,
+    ...hostFreeEnv(),
     HOME: box.home,
     AUTOPILOT_HOME: box.auto,
     AUTOPILOT_FLEET_BIN: path.join(box.bin, 'fleet'),
@@ -115,10 +126,26 @@ function runEndpointSh(box, name, extra = {}) {
 }
 
 // A fake gateway: 200 {data:[{id}]} on /v1/models, or `status` for the full case.
-function startGateway(model, status = 200) {
+// The llmgw gateway follows the real one (Fleet 01MAEC9WN3ZTB4RSVJZH0F7F47):
+// no x-lane header → 401, with one → 200. `requireLane` defaults to the llmgw
+// model only; `ignoreLane` pretends the header never arrived (401 always).
+// `record`, when given, collects each request's x-lane value (undefined if absent).
+function startGateway(model, status = 200, opts = {}) {
+  const requireLane = opts.requireLane ?? model === 'glimmer-1.5';
   const server = http.createServer((req, res) => {
-    res.writeHead(status, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(status === 200 ? { data: [{ id: model }] } : { error: 'busy' }));
+    if (opts.record) opts.record.push(req.headers['x-lane']);
+    if (status !== 200) {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'busy' }));
+      return;
+    }
+    if (opts.ignoreLane || (requireLane && !req.headers['x-lane'])) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: model }] }));
   });
   return new Promise((resolve) => {
     server.listen(0, ip(127, 0, 0, 1), () => resolve({ server, port: server.address().port }));
@@ -994,4 +1021,105 @@ test('routing-table resolves a published engine by ENDPOINT name alone (poolEndp
   assert.equal(got.engine, 'glimmer-2');
   assert.equal(got.sandbox, 'bwrap');
   assert.equal(got.max_running, 5);
+});
+
+// ---------------------------------------------------------------------------
+// Health-probe x-lane (Fleet 01MAEC9WN3ZTB4RSVJZH0F7F47): the real gateway
+// answers GET /v1/models with 401 unless x-lane is present, so the probe of a
+// no_token registry endpoint must carry one. The fake llmgw gateway now enforces
+// that rule (startGateway); these cases pin who decides the value, and the
+// negative control pins the 401 → skip → next-row path.
+
+test('no env vars: llmgw is first and the probe sends x-lane: autopilot', async () => {
+  const box = sandbox();
+  const seen = [];
+  const llmgwGw = await startGateway('glimmer-1.5', 200, { record: seen });
+  const qwen4Gw = await startGateway('qwen4-a3b');
+  try {
+    writeFleetStub(box, writeDoc(box, manifestProbeDoc([
+      llmgwRow({ base_url: url(ip(127, 0, 0, 1), llmgwGw.port) }), qwen4Row(qwen4Gw.port),
+    ], [
+      { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
+      { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
+    ])));
+    const { stdout, stderr } = await runManifestProbe(box);
+    const got = JSON.parse(stdout);
+    assert.equal(got.choose, true, stderr);
+    assert.equal(got.endpoint, 'llmgw', 'the lane header makes the first-ranked no_token seat reachable');
+    assert.equal(got.model, 'glimmer-1.5');
+    assert.deepEqual(seen, ['autopilot'], 'no AUTOPILOT_LANE / FLEET_SEAT → the fixed fallback value');
+  } finally { llmgwGw.server.close(); qwen4Gw.server.close(); }
+});
+
+test('AUTOPILOT_LANE is sent verbatim; an unusable value falls to the next source', async () => {
+  const box = sandbox();
+  const seen = [];
+  const llmgwGw = await startGateway('glimmer-1.5', 200, { record: seen });
+  const qwen4Gw = await startGateway('qwen4-a3b');
+  try {
+    writeFleetStub(box, writeDoc(box, manifestProbeDoc([
+      llmgwRow({ base_url: url(ip(127, 0, 0, 1), llmgwGw.port) }), qwen4Row(qwen4Gw.port),
+    ], [
+      { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
+      { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
+    ])));
+    const named = await runManifestProbe(box, { AUTOPILOT_LANE: 'seat-x1' });
+    assert.equal(JSON.parse(named.stdout).endpoint, 'llmgw', named.stderr);
+    assert.deepEqual(seen, ['seat-x1'], 'AUTOPILOT_LANE wins over the fallback');
+
+    // A value outside [A-Za-z0-9._-] (or '.'/'..') is not sent and not thrown on:
+    // the next source (FLEET_SEAT) is used instead.
+    const fellBack = await runManifestProbe(box, { AUTOPILOT_LANE: 'bad/lane', FLEET_SEAT: 'seat-f2' });
+    assert.equal(JSON.parse(fellBack.stdout).endpoint, 'llmgw', fellBack.stderr);
+    assert.deepEqual(seen, ['seat-x1', 'seat-f2'], 'an unusable AUTOPILOT_LANE falls through to FLEET_SEAT');
+
+    const dots = await runManifestProbe(box, { AUTOPILOT_LANE: '..', FLEET_SEAT: 'bad lane' });
+    assert.equal(JSON.parse(dots.stdout).endpoint, 'llmgw', dots.stderr);
+    assert.deepEqual(seen, ['seat-x1', 'seat-f2', 'autopilot'], 'both sources unusable → the fixed fallback');
+  } finally { llmgwGw.server.close(); qwen4Gw.server.close(); }
+});
+
+test('an endpoint not marked no_token sends no x-lane', async () => {
+  const box = sandbox();
+  const seen = [];
+  const qwenGw = await startGateway('qwen-local', 200, { record: seen });
+  try {
+    writeFleetStub(box, writeDoc(box, manifestProbeDoc([], [
+      { runner: 'cc-shim', model: 'qwen-local', hint: 'builtin seat' },
+    ])));
+    const { stdout, stderr } = await runManifestProbe(box, {
+      AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: url(ip(127, 0, 0, 1), qwenGw.port),
+      AUTOPILOT_ENDPOINT_QWEN_LOCAL_MODEL: 'qwen-local',
+      AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: '',
+      AUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT: 'plaintext-private',
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL: url(ip(127, 0, 0, 1), 1),
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TRANSPORT: 'plaintext-private',
+      AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: url(ip(127, 0, 0, 1), 1),
+      AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT: 'plaintext-private',
+    });
+    const got = JSON.parse(stdout);
+    assert.equal(got.choose, true, stderr);
+    assert.equal(got.endpoint, 'qwen_local');
+    assert.deepEqual(seen, [undefined], 'qwen_local is no_token:false in the registry — no header is added');
+  } finally { qwenGw.server.close(); }
+});
+
+test('negative control: a gateway that never sees x-lane skips llmgw with http_401 and falls through', async () => {
+  const box = sandbox();
+  const llmgwGw = await startGateway('glimmer-1.5', 200, { ignoreLane: true });
+  const qwen4Gw = await startGateway('qwen4-a3b');
+  try {
+    writeFleetStub(box, writeDoc(box, manifestProbeDoc([
+      llmgwRow({ base_url: url(ip(127, 0, 0, 1), llmgwGw.port) }), qwen4Row(qwen4Gw.port),
+    ], [
+      { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
+      { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
+    ])));
+    const { stdout, stderr } = await runManifestProbe(box);
+    const got = JSON.parse(stdout);
+    assert.equal(got.choose, true, stderr);
+    assert.equal(got.endpoint, 'qwen4_35b_local', 'the 401 skips llmgw and the second row is chosen');
+    assert.match(got.skipped || '', /llmgw=http_401/, 'the skip reason names the 401');
+    assert.match(stderr, /skipped=.*llmgw=http_401/);
+  } finally { llmgwGw.server.close(); qwen4Gw.server.close(); }
 });

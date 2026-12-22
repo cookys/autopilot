@@ -13672,6 +13672,37 @@
         "AUTOPILOT_TRIO_TYPE"
       ],
       "note": "Path of this run's trio snapshot. The first resolve writes it; later resolves revalidate and reuse it. ticket-run creates a new path per run. hetero-panel inherits a parent path or creates one. Not a second config source."
+    },
+    {
+      "name": "local_sandbox_parent",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Dispatch, topology and endpoints",
+      "type": "string",
+      "default": null,
+      "readers": [
+        "scripts/lib/local-sandbox-parent.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_LOCAL_SANDBOX_PARENT"
+      ],
+      "summary": "Absolute base directory for the per-uid local-implementer sandbox worktree parent (autopilot-local-sbx-<uid>). The path must resolve, have no .git ancestor, not be on tmpfs or ramfs, and not sit under /run/user or /dev/shm. Unset tries the passed temp dir, then /tmp, then /var/tmp; a configured but unusable value refuses the dispatch instead of falling back."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_SANDBOX_PARENT",
+      "kind": "env",
+      "audience": "user",
+      "group": "Dispatch, topology and endpoints",
+      "default": null,
+      "readers": [
+        "scripts/lib/local-sandbox-parent.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "local_sandbox_parent"
+      ],
+      "summary": "Overrides local_sandbox_parent. Must be an absolute path meeting the same rules (realpath resolves, no .git ancestor, not tmpfs or ramfs, not under /run/user or /dev/shm); an invalid value refuses the dispatch instead of falling back."
     }
   ]
 }

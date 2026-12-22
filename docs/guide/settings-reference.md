@@ -391,6 +391,8 @@ The merge gate reads a local clone of the plan repo when a `Plan:` trailer names
 | `AUTOPILOT_REFILL_RUNNING_WINDOW_SECS` | Seconds of recent activity (worktree commits or progress comments) within which a ticket still counts as running for refill-sweep.sh; a non-negative integer, non-integer exits 2. | `1800` |  |
 | `refill.self_opened_skip_minutes` | Minutes after a seat opens a ticket for itself during which `dispatch-refill.sh` skips that ticket (`reason=self_opened_recent`). The shipped default lives in `scripts/lib/refill-defaults.json`. | `60` |  |
 | `role_endpoints` (config.json) | Per-role fallback endpoint lists for the implicit local implementer: a role considers only the intersection of its list with `endpoints`; without an entry every endpoint stays a candidate, and an empty intersection falls back to every endpoint. | unset |  |
+| `local_sandbox_parent` (config.json) | Absolute base directory for the per-uid local-implementer sandbox worktree parent (`autopilot-local-sbx-<uid>`, mode 0700): the shell and the engine both resolve it through `scripts/lib/local-sandbox-parent.js`. Must resolve via realpath, have no `.git` ancestor, not be on tmpfs or ramfs, and not sit under `/run/user` or `/dev/shm` (the bwrap sandbox masks those). Unset tries the passed temp directory, then `/tmp`, then `/var/tmp`; a configured but unusable value throws and refuses the dispatch instead of falling back to another path. | unset | `AUTOPILOT_LOCAL_SANDBOX_PARENT` |
+| `AUTOPILOT_LOCAL_SANDBOX_PARENT` | Overrides `local_sandbox_parent`. Must be an absolute path meeting the same rules; an invalid value refuses the dispatch instead of falling back. | unset |  |
 
 ## Claude accounts (G37)
 

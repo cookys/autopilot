@@ -782,9 +782,11 @@ function resolveEngineUnavailableDirective(roster, dispatchStatus, errorText) {
 // them (PM 01M748P8G8). The shell re-resolves auto plus a listed endpoint onto cc-shim. The
 // worktree parent is one per-uid directory (mode 0700, one lstat after mkdir), created by
 // scripts/lib/local-sandbox-parent.js because every implementer argv (engine, l5/l6, the
-// ladder) is built by this function. This passes os.tmpdir(); the helper realpaths it
-// before the .git walk. A relative path, a realpath error, or a .git ancestor uses /tmp.
-// dispatch-hetero removes the child worktree. This function does not.
+// ladder) is built by this function. The shared helper picks the base from the
+// local_sandbox_parent config key (or AUTOPILOT_LOCAL_SANDBOX_PARENT), this os.tmpdir(),
+// /tmp, then /var/tmp, rejecting paths that fail realpath, have a .git ancestor, are on
+// tmpfs/ramfs, or sit under /run/user or /dev/shm. dispatch-hetero removes the child
+// worktree. This function does not.
 const LOCAL_SANDBOX_ENDPOINTS = path.join(
   __dirname, '..', '..', 'scripts', 'lib', 'local-sandbox-endpoints.json',
 );
@@ -814,14 +816,9 @@ const {
 } = require('../../scripts/lib/local-sandbox-parent');
 
 // One shared parent per uid. Not a per-call mkdtemp: two builds reuse this path.
-// The joined name keeps the registered residue prefix on this os.tmpdir() call.
-// The helper realpaths the directory before it walks for .git.
+// Only the shared helper decides the base and creates the registered residue parent.
 function localSandboxWorktreeParent() {
-  if (typeof process.getuid !== 'function') {
-    throw new Error('local sandbox worktree parent requires process.getuid()');
-  }
-  const named = path.join(os.tmpdir(), 'autopilot-local-sbx-' + process.getuid());
-  return sharedLocalSandboxWorktreeParent(path.dirname(named));
+  return sharedLocalSandboxWorktreeParent(os.tmpdir());
 }
 
 function implementerSeatEndpoint(extraImplementationArgs, roster) {

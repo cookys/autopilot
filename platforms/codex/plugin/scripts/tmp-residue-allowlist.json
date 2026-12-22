@@ -50,12 +50,12 @@
   {
    "file": "scripts/dispatch-hetero.sh",
    "match": "_local_wt_base=",
-   "reason": "Selects a parent passed to local-sandbox-parent.js; this assignment allocates nothing."
+   "reason": "Selects the temp-dir candidate passed to local-sandbox-parent.js (the config key/env, then temp dir, /tmp, /var/tmp rules are resolved there); this assignment allocates nothing."
   },
   {
    "file": "scripts/dispatch-hetero.sh",
    "match": "_scratch_parent=",
-   "reason": "Resolves the registered autopilot-local-sbx-* worktree parent through local-sandbox-parent.js; the scratch child uses the registered dispatch-hetero-* prefix."
+   "reason": "Resolves the registered autopilot-local-sbx-* worktree parent through local-sandbox-parent.js (local_sandbox_parent/env, then temp dir, /tmp, /var/tmp; tmpfs/ramfs, .git ancestors and /run/user or /dev/shm rejected); the scratch child uses the registered dispatch-hetero-* prefix."
   },
   {
    "file": "scripts/dispatch-hetero.sh",
@@ -632,7 +632,7 @@
   {
    "file": "scripts/dispatch-hetero.sh",
    "match": "_exam_parent=\"$(node \"$SELF_DIR/lib/local-sandbox-parent.js\"",
-   "reason": "Resolves the parent dir for the --exam gate dir; it allocates nothing."
+   "reason": "Resolves the parent dir for the --exam gate dir through the shared local_sandbox_parent/env, temp-dir, /tmp, /var/tmp rule; it allocates nothing."
   },
   {
    "file": "scripts/dispatch-hetero.sh",
@@ -692,7 +692,7 @@
   {
    "file": "scripts/lib/fast-tmp.sh",
    "match": "echo \"dispatch: TMPDIR=${TMPDIR:-} is under /run/user",
-   "reason": "Degrade-never-block warning line for a masked /run/user TMPDIR with no fast-root alternate; it names the value, allocates nothing."
+   "reason": "Degrade-never-block warning line for a masked /run/user TMPDIR with no fast-root alternate (local-sandbox-parent.js rejects /run/user as a sandbox parent); it names the value, allocates nothing."
   },
   {
    "file": "scripts/ticket-run.sh",

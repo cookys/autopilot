@@ -444,7 +444,7 @@
    "kind": "worktree",
    "owner": "src/engine/autopilot-engine.js",
    "retention_days": null,
-   "reason": "shared per-uid local-implementer worktree parent autopilot-local-sbx-<uid>, mode 0700 (src/engine/autopilot-engine.js buildImplementationArgs and scripts/qualification-sweep.sh). Child worktrees are removed by dispatch-hetero; the parent stays bounded and is never age-pruned. Not a per-dispatch mkdtemp."
+   "reason": "shared per-uid local-implementer worktree parent autopilot-local-sbx-<uid>, mode 0700 (src/engine/autopilot-engine.js buildImplementationArgs and scripts/qualification-sweep.sh). Base chosen by scripts/lib/local-sandbox-parent.js: local_sandbox_parent (or AUTOPILOT_LOCAL_SANDBOX_PARENT), else the passed temp dir, else /tmp, else /var/tmp, rejecting paths that fail realpath, have a .git ancestor, are on tmpfs/ramfs, or sit under /run/user or /dev/shm. Child worktrees are removed by dispatch-hetero; the parent stays bounded and is never age-pruned. Not a per-dispatch mkdtemp."
   },
   {
    "pattern": ".autopilot-suite-run.*.lock",

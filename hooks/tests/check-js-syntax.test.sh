@@ -175,6 +175,20 @@ assert_contains "$OUT" "cjs-import-pkg/bad.js" "commonjs .js with import is name
 ( cd "$SCRATCH" && git rm -q --cached cjs-import-pkg/package.json cjs-import-pkg/bad.js && rm -rf cjs-import-pkg ) >/dev/null 2>&1
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 7b. package.json that parses to a non-plain-object (null, array, number,
+#     string, boolean) is not a valid package type: the result must match
+#     `node --check` (which rejects the invalid package config).
+# ─────────────────────────────────────────────────────────────────────────────
+mkdir -p "$SCRATCH/null-pkg"
+printf 'null\n' > "$SCRATCH/null-pkg/package.json"
+printf "'use strict';\nmodule.exports = { ok: 1 };\n" > "$SCRATCH/null-pkg/valid.js"
+( cd "$SCRATCH" && git add null-pkg ) >/dev/null 2>&1
+node --check "$SCRATCH/null-pkg/valid.js" >/dev/null 2>&1; NODE_RC=$?
+OUT=$(run_scratch 2>&1); RC=$?
+assert_exit_code "$RC" "$NODE_RC" "package.json null matches node --check exit code"
+( cd "$SCRATCH" && git rm -q --cached -r null-pkg && rm -rf null-pkg ) >/dev/null 2>&1
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 8. Shebang files: a valid `#!` file passes; the same shape with a later syntax
 #    error exits 1 with the original line number (shebang strip keeps the newline).
 # ─────────────────────────────────────────────────────────────────────────────

@@ -128,7 +128,10 @@ function readPackageType(pkgPath) {
   } catch (_err) {
     return 'invalid';
   }
-  return parsed && parsed.type === 'module' ? 'module' : 'commonjs';
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return 'invalid';
+  }
+  return parsed.type === 'module' ? 'module' : 'commonjs';
 }
 
 function nearestPackageType(startDir) {

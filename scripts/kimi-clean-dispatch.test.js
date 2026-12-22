@@ -109,7 +109,7 @@ async function refused(w, args, extraEnv, pattern) {
 }
 
 test('private lanes are refused at entry: a registered private lane, an unregistered lane, and the infra lanes', () => world(async (w) => {
-  // The six former private_lanes rows are now unregistered, so they refuse the same way as any other
+  // The six formerly listed private lanes are now unregistered, so they refuse the same way as any other
   // unregistered name (fake names here; the shape is what is pinned, not the list).
   for (const lane of ['private-demo', 'no-such-lane', 'PRIVATE-DEMO', 'hangar']) {
     await refused(w, w.good().map((x, i, a) => (a[i - 1] === '--lane' ? lane : x)), {}, /kimi_clean_refused private_lane/);

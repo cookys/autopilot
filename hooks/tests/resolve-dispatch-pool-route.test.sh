@@ -91,7 +91,7 @@ OUT="$(run_pool AUTOPILOT_ACCOUNT=singularaion bash "$SCRIPT" --role hands --dat
 assert_eq "3" "$EC"                              "(e) routed + unknown data class: refused exit 3"
 assert_not_contains "$OUT" '"engine"'            "(e) refused routed output prints no JSON"
 cat > "$TEST_TMP/cn-route.json" <<'CFG'
-{"enabled":true,"pools":["singularaion"],"roles":["hands"],"engines":[{"engine":"kimi","pool":"kimi","runner":"kimi","model":"kimi-code/k3"}],"private_lanes":[],"private_allowed_engines":["codex","agy","claude"],"private_barred_model_pattern":"kimi"}
+{"enabled":true,"pools":["singularaion"],"roles":["hands"],"engines":[{"engine":"kimi","pool":"kimi","runner":"kimi","model":"kimi-code/k3"}],"private_allowed_engines":["codex","agy","claude"],"private_barred_model_pattern":"kimi"}
 CFG
 OUT="$(run_pool AUTOPILOT_ACCOUNT=singularaion AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/cn-route.json" bash "$SCRIPT" --role hands --data-class transcript)"; EC=$?
 assert_eq "3" "$EC"                              "(e) routed Chinese-model engine + transcript: gate refuses (exit 3)"

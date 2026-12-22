@@ -239,6 +239,21 @@ function laneEntry(lane, lanesMap) {
   };
 }
 
+// A named lane is private when it is registered private or unregistered (the private default).
+// Unreadable or corrupt lanes registry: a named lane fails closed to private (never permissive);
+// an empty lane name keeps the old behaviour (not private). lanesMap may be a pre-loaded registry
+// (callers that already read it); when omitted the registry is loaded here.
+function laneIsPrivate(lane, lanesMap) {
+  const key = String(lane || '').trim().toLowerCase();
+  if (!key) return false;
+  let lanes = lanesMap;
+  if (lanes === undefined) {
+    try { lanes = loadLanes(); } catch { return true; }
+  }
+  const entry = laneEntry(key, lanes);
+  return !entry.registered || entry.data_class === 'private';
+}
+
 const PRIVATE_ALLOWED_FAMILIES = ['anthropic', 'openai', 'google', 'xai'];
 
 function isLocalEndpointName(endpoint) {
@@ -585,7 +600,7 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { famOf, registryFamily, laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
+module.exports = { famOf, registryFamily, laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, laneIsPrivate, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
 
 if (require.main === module) {
   try {

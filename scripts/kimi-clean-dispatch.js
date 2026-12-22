@@ -91,8 +91,10 @@ function entryChecks(a, env) {
   if (!a['no-private-data']) throw new Refusal('private_data_unattested', 'pass --no-private-data only for a job that reads no operator private data');
   const mech = routingTable.poolMechRoute();
   const lane = a.lane.trim().toLowerCase();
-  // Private = data-class-policy says private, or unregistered (the private default). A registered internal lane
-  // is the only non-private shape here; registered infra is still refused.
+  // Private = data-class-policy says private: registered private or unregistered, and an unreadable
+  // or corrupt registry fails closed to private. A registered internal lane is the only non-private
+  // shape here; registered infra is still refused.
+  if (dataClass.laneIsPrivate(lane)) throw new Refusal('private_lane', `lane ${lane} is private (registered private, unregistered, or registry unreadable)`);
   const info = dataClass.laneEntry(lane, dataClass.loadLanes());
   if (info.data_class !== 'internal' || !info.registered) throw new Refusal('private_lane', `lane ${lane} is ${info.registered ? info.data_class : 'unregistered (treated as private)'}`);
   if (!(mech.roles || []).includes(a.role)) throw new Refusal('role_not_mechanical', `role ${a.role} (mechanical roles: ${(mech.roles || []).join(', ')})`);
@@ -106,9 +108,18 @@ function scratchEntryChecks(a, env) {
   if (!a['no-private-data']) throw new Refusal('private_data_unattested', 'pass --no-private-data only for a job that reads no operator private data');
   const mech = routingTable.poolMechRoute();
   const lane = a.lane.trim().toLowerCase();
-  // A registered non-internal lane is private. An unregistered lane is private by default too, but a race lane
-  // that matches kimi_scratch_lanes may still pass: the pattern check below is what admits it.
-  const info = dataClass.laneEntry(lane, dataClass.loadLanes());
+  // A registered non-internal lane is private; an unreadable or corrupt registry is private too
+  // (fail-closed, as the old loadLanes() throw was). An unregistered lane is private by default
+  // as well, but a race lane matching kimi_scratch_lanes may still pass: the pattern check
+  // below is what admits it.
+  let lanes;
+  try { lanes = dataClass.loadLanes(); } catch { throw new Refusal('private_lane', `lane ${lane} is private (registry unreadable)`); }
+  if (dataClass.laneIsPrivate(lane, lanes)) {
+    const info = dataClass.laneEntry(lane, lanes);
+    if (info.registered) throw new Refusal('private_lane', `lane ${lane} is ${info.data_class}`);
+    // Unregistered: falls through to the scratch-pattern allowlist below.
+  }
+  const info = dataClass.laneEntry(lane, lanes);
   if (info.registered && info.data_class !== 'internal') throw new Refusal('private_lane', `lane ${lane} is ${info.data_class}`);
   const patterns = ((routingTable.load().kimi_scratch_lanes || {}).patterns || []).map((p) => new RegExp(p));
   if (!patterns.some((re) => re.test(lane))) throw new Refusal('lane_not_scratch', `lane ${lane} is not in routing-table kimi_scratch_lanes (race lanes only)`);

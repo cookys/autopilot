@@ -32,7 +32,7 @@
 const fs = require('fs');
 const { spawnSync } = require('child_process');
 const { poolMechRoute } = require('./routing-table');
-const { privateNameOk, laneEntry, loadLanes } = require('./data-class-policy');
+const { privateNameOk, laneIsPrivate } = require('./data-class-policy');
 
 const NAME = /^[a-z0-9-]{1,24}$/;
 
@@ -49,18 +49,13 @@ function seatPool(env) {
   return m ? m[1] : null;
 }
 
-// A named lane is private when data-class-policy says so: registered private, or unregistered (the private
-// default). Internal/infra lanes stay non-private; an empty lane keeps the old behaviour (not private).
-// The routing-table config no longer carries a private-lane list. Unreadable registry -> not private, so
-// private-model-ok stays permissive the way the old missing-list behaviour was; the callers' 2>/dev/null
-// wrappers only ever see exit 0/1 here.
+// A named lane is private when data-class-policy says so: registered private, or unregistered (the
+// private default); an unreadable or corrupt registry fails closed to private. Internal/infra lanes
+// stay non-private; an empty lane keeps the old behaviour (not private). Shared with
+// launch-decision.js via data-class-policy.laneIsPrivate; the callers' 2>/dev/null wrappers only
+// ever see exit 0/1 here.
 function isPrivateLane(cfg, lane) {
-  const key = String(lane || '').trim().toLowerCase();
-  if (!key) return false;
-  let lanes;
-  try { lanes = loadLanes(); } catch { return false; }
-  const entry = laneEntry(key, lanes);
-  return !entry.registered || entry.data_class === 'private';
+  return laneIsPrivate(lane);
 }
 
 function route(cfg, env, role, lane) {

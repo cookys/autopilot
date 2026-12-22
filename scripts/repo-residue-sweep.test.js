@@ -3,6 +3,12 @@
 
 require('./lib/test-git-env');
 
+// The sandbox ships an ambient EMPTY GIT_ALLOW_PROTOCOL, which makes git refuse every transport
+// before any protocol.*.allow config is read (hooks/tests/lib.sh unsets the same injected set for
+// the bash suites). Every fixture remote in this file is a local bare repo, so allow exactly the
+// file scheme for every child git, including the sweep subprocesses under test.
+process.env.GIT_ALLOW_PROTOCOL = 'file';
+
 const assert = require('node:assert/strict');
 const { spawnSync, spawn } = require('node:child_process');
 const fs = require('node:fs');

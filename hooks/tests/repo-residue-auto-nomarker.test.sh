@@ -12,12 +12,23 @@ SCRIPT="$REPO_ROOT/scripts/repo-residue-sweep.js"
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.autopilot"
 unset AUTOPILOT_RESIDUE_AUTO_REAP AUTOPILOT_RESIDUE_RECENT_HOURS AUTOPILOT_RESIDUE_DELETE_BRANCHES
 export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
+# Hermetic seat table: the auto run must not depend on the host's fleet daemon (a sandbox host
+# without a live courier answers `fleet peers --json` with a non-JSON error line and every judged
+# worktree would keep for `seat_table_unavailable`). The fake prints an EMPTY member table.
+FAKE_BIN="$TEST_TMP/bin"; mkdir -p "$FAKE_BIN"
+printf '#!/bin/sh\necho '\''{"members":[]}'\''\n' > "$FAKE_BIN/fleet"
+chmod +x "$FAKE_BIN/fleet"
+export AUTOPILOT_FLEET_BIN="$FAKE_BIN/fleet"
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"
 G() { git -C "$SBX" -c user.email=t@t -c user.name=t "$@"; }
 jx() { printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const v=eval(process.argv[1]);process.stdout.write(typeof v==="string"?v:JSON.stringify(v));})' "$2"; }
 
 G init -q -b develop
 G config core.logAllRefUpdates true
+# The shared verdict (2026-12-22 incident rules) judges origin ancestry on every automatic
+# removal: the fixture repo is its own origin, so the round-start fetch draws
+# refs/remotes/origin/develop and the integrated tips (at BASE == the develop tip) pass it.
+G remote add origin "$SBX"
 echo a > "$SBX/a.txt"; G add a.txt; G commit -q -m base
 BASE="$(G rev-parse HEAD)"
 
@@ -191,13 +202,20 @@ PATH="$WRAP:$PATH" node "$SCRIPT" reap --repo "$SBX" --auto --yes --json >/dev/n
 [ ! -d "$TEST_TMP/wt-nm-noforce" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "no-force: clean unmarked worktree must still be removed"
 grep -F -- '--force' "$TEST_TMP/git-argv.log" | grep -q 'worktree' && fail "no-force: unmarked removal must not invoke worktree remove --force" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 
-# negative control: drop the (b) clean gate; dirt after classification must make the dirty-keep assertion go red
+# negative control: drop the (b) clean gate; dirt after classification must make the dirty-keep assertion go red.
+# The shared verdict (2026-12-22 incident rules) is collapsed in the same mutant: its cleanliness
+# leg would otherwise catch the late dirt first (kept 'unmerged_content') and the
+# removal-time re-check the control exists to exercise would never be reached.
 MUT="$TEST_TMP/mut-clean"; mkdir -p "$MUT/scripts"; ln -s "$REPO_ROOT/src" "$MUT/src"
 for f in "$REPO_ROOT"/scripts/*; do ln -s "$f" "$MUT/scripts/$(basename "$f")"; done
 rm -f "$MUT/scripts/repo-residue-sweep.js"
+# One sed command per call (lib.sh rule): first copies src→dest, the second mutates the copy in place.
 sed_mutant "$SCRIPT" "$MUT/scripts/repo-residue-sweep.js" \
   's/^function noMarkerWorktreeClean(worktree) {$/function noMarkerWorktreeClean(worktree) { return { state: "clean" }; \/\/ MUTANT: (b) clean gate removed/' \
   || fail "clean-gate mutation did not apply"
+sed_mutate "$MUT/scripts/repo-residue-sweep.js" \
+  's/^function autoRemovalVerdict(mainPath, row, ctx) {$/function autoRemovalVerdict(mainPath, row, ctx) { return { ok: true, code: "auto_verdict_ok", basis: {} }; \/\/ MUTANT: shared verdict collapsed/' \
+  || fail "verdict-collapse mutation did not apply"
 MSBX="$TEST_TMP/mut-repo"; mkdir -p "$MSBX"
 M() { git -C "$MSBX" -c user.email=t@t -c user.name=t "$@"; }
 M init -q -b develop

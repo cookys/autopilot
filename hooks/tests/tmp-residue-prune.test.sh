@@ -2,16 +2,22 @@
 # tmp-residue-prune.test.sh — KR4 of docs/plans/_archive/2026/10/2026-10-12-tmp-residue-containment.md: the daily
 # temp-root prune that rides on `repo-residue-sweep.js reap --auto` actually fires, and only on
 # what the registry allows.
-#   case 1: the sweep's receipt lists exactly the aged scratch entry; fresh scratch, an aged
-#           live-kind dir, an aged dir holding .autopilot-live.lock, an aged dir whose
+#   case 1: the sweep's receipt lists exactly the provably-dead-owner scratch entry; an aged
+#           no-owner dir (days alone never delete — 2026-12-22 incident rules), fresh scratch, an
+#           aged live-kind dir, an aged dir holding .autopilot-live.lock, an aged dir whose
 #           .autopilot-owner pid is alive, an aged symlink, an aged test-lockgated dir and an
 #           aged unregistered dir are all kept
 #   case 2: a second call inside 24 h reports tmp_prune.skipped = "throttled"
 #   case 3: both opt-outs (env, config) report "disabled" and leave the host stamp unclaimed
 #   case 4: CLI rules — evidence keeps 14 days, dead / reused-pid owners are pruned, retention 0
 #           disables, --days never prunes earlier than the entry's own retention
+#   case 4b: --require-dead-owner (the automatic reaper's mode): provably dead / pid-reused owners
+#           delete; alive, no owner, corrupt owner, unparsable pid, missing start time, an
+#           unreadable /proc state (fake proc root, post-reboot shape) and plain files all keep
 #   case 5: negative controls on a mutated copy of the CLI: ignoring .autopilot-owner deletes the
 #           live-owner dir, accepting `live` deletes the live dir (each must be caught)
+#   case 5b: negative control for the owner gate itself: collapsing --require-dead-owner deletes
+#           the no-owner dir the gate protects
 . "$(dirname "$0")/lib.sh"
 
 SWEEP="$REPO_ROOT/scripts/repo-residue-sweep.js"
@@ -35,6 +41,12 @@ assert_neq "$START" "" "setup: sleeper start_time read from /proc/<pid>/stat fie
 
 mkdir -p "$FX/dispatch-review-log-OLD" ; : > "$FX/dispatch-review-log-OLD/log"; age "$FX/dispatch-review-log-OLD" "$OLD"
 mkdir -p "$FX/dispatch-review-log-FRESH"
+# The automatic reaper prunes with --require-dead-owner (2026-12-22 incident rules): a dir is
+# deletable only when its .autopilot-owner names a readable pid AND start time and the process is
+# PROVABLY gone. The no-owner OLD dir above is therefore KEPT now; the delete case is the dir whose
+# owner is provably dead (a pid no /proc lists).
+mkdir -p "$FX/dispatch-review-log-DEAD"
+printf '{"pid":2147483000,"start_time":1}\n' > "$FX/dispatch-review-log-DEAD/.autopilot-owner"; age "$FX/dispatch-review-log-DEAD" "$OLD"
 mkdir -p "$FX/autopilot-dispatch-runs"; age "$FX/autopilot-dispatch-runs" "$OLD"
 mkdir -p "$FX/dispatch-author-LOCKED"; : > "$FX/dispatch-author-LOCKED/.autopilot-live.lock"; age "$FX/dispatch-author-LOCKED" "$OLD"
 mkdir -p "$FX/autopilot-review-loop-LIVEOWNER"
@@ -51,10 +63,12 @@ sweep() { # sweep <xdg> [env assignments...] — one auto sweep against the fixt
   env -u AUTOPILOT_RESIDUE_TMP_PRUNE XDG_RUNTIME_DIR="$xdg" AUTOPILOT_RESIDUE_AUTO_REAP=1 "$@" node "$SWEEP" reap --auto --yes --repo "$REPO" --tmpdir "$FX" --json
 }
 
-# ── Case 1: the first call fires and deletes exactly the aged scratch entry ──
+# ── Case 1: the first call fires and deletes exactly the provably-dead-owner entry ──
 OUT="$(sweep "$XDG" AUTOPILOT_RESIDUE_TMP_PRUNE=1)"
-assert_eq "$(jget "$OUT" 'j.tmp_prune.deleted')" '["dispatch-review-log-OLD"]' "case1: tmp_prune.deleted lists exactly the aged scratch entry"
-assert_file_absent "$FX/dispatch-review-log-OLD" "case1: aged scratch entry is gone"
+assert_eq "$(jget "$OUT" 'j.tmp_prune.deleted')" '["dispatch-review-log-DEAD"]' "case1: tmp_prune.deleted lists exactly the dead-owner entry"
+assert_file_absent "$FX/dispatch-review-log-DEAD" "case1: aged dead-owner scratch entry is gone"
+assert_file_exists "$FX/dispatch-review-log-OLD" "case1: aged scratch entry WITHOUT an owner file is kept (days alone never delete)"
+assert_eq "$(jget "$OUT" 'j.tmp_prune.kept.filter(k=>k.name==="dispatch-review-log-OLD").map(k=>k.why)')" '["no_owner_file"]' "case1: receipt says the no-owner dir was kept for want of an owner"
 assert_file_exists "$FX/dispatch-review-log-FRESH" "case1: fresh scratch entry kept"
 assert_file_exists "$FX/autopilot-dispatch-runs" "case1: aged live-kind dir kept"
 assert_file_exists "$FX/dispatch-author-LOCKED" "case1: aged dir holding .autopilot-live.lock kept"
@@ -67,16 +81,17 @@ assert_file_exists "$FX/never-heard-of-it.Qq" "case1: aged unregistered dir kept
 assert_eq "$(jget "$OUT" 'j.tmp_prune.kept.filter(k=>k.name==="autopilot-review-loop-LIVEOWNER").map(k=>k.why)')" '["owner_alive"]' "case1: receipt says why the live-owner dir was kept"
 assert_file_exists "$XDG/autopilot-tmp-prune.stamp" "case1: host stamp written under XDG_RUNTIME_DIR"
 assert_file_exists "$(dirname "$REPO/.git")/.git/autopilot-residue-auto.json" "case1: result file written"
-assert_eq "$(jget "$(cat "$REPO/.git/autopilot-residue-auto.json")" 'j.tmp_prune.deleted')" '["dispatch-review-log-OLD"]' "case1: the receipt is also in the result file the hook reads"
+assert_eq "$(jget "$(cat "$REPO/.git/autopilot-residue-auto.json")" 'j.tmp_prune.deleted')" '["dispatch-review-log-DEAD"]' "case1: the receipt is also in the result file the hook reads"
 
 # ── Case 2: second call inside 24 h is throttled ──
-mkdir -p "$FX/dispatch-review-log-OLD2"; age "$FX/dispatch-review-log-OLD2" "$OLD"
+mkdir -p "$FX/dispatch-review-log-DEAD2"
+printf '{"pid":2147483000,"start_time":1}\n' > "$FX/dispatch-review-log-DEAD2/.autopilot-owner"; age "$FX/dispatch-review-log-DEAD2" "$OLD"
 OUT="$(sweep "$XDG" AUTOPILOT_RESIDUE_TMP_PRUNE=1)"
 assert_eq "$(jget "$OUT" 'j.tmp_prune.skipped')" "throttled" "case2: second call within 24 h is throttled"
-assert_file_exists "$FX/dispatch-review-log-OLD2" "case2: throttled call deletes nothing"
+assert_file_exists "$FX/dispatch-review-log-DEAD2" "case2: throttled call deletes nothing"
 touch -d '25 hours ago' "$XDG/autopilot-tmp-prune.stamp"
 OUT="$(sweep "$XDG" AUTOPILOT_RESIDUE_TMP_PRUNE=1)"
-assert_eq "$(jget "$OUT" 'j.tmp_prune.deleted')" '["dispatch-review-log-OLD2"]' "case2: a 25 h-old stamp runs again"
+assert_eq "$(jget "$OUT" 'j.tmp_prune.deleted')" '["dispatch-review-log-DEAD2"]' "case2: a 25 h-old stamp runs again"
 
 # ── Case 3: opt-outs ──
 XDG2="$TEST_TMP/xdg2"; mkdir -p "$XDG2"
@@ -114,6 +129,40 @@ age "$C4B/dispatch-consult-2d" '2 days ago'; age "$C4B/dispatch-review-log-4d" '
 OUT="$(node "$CLI" prune --tmpdir "$C4B" --days 3)"
 assert_eq "$(jget "$OUT" 'j.deleted')" '["dispatch-review-log-4d"]' "case4: --days 3 never prunes earlier than the caller asked (2-day consult dir kept)"
 
+# ── Case 4b: the automatic reaper's gate (--require-dead-owner, 2026-12-22 incident rules) ──
+# Every owner state gets its delete-or-keep verdict: provably dead → delete; pid reused with a
+# different start time → delete; alive, no owner file, corrupt owner, missing start time and an
+# unreadable /proc state all KEEP. Days alone never delete under this flag.
+C4O="$TEST_TMP/c4owner"; mkdir -p "$C4O"
+mk_owner() { # <name> <owner-json|''> — an aged dir with (optionally) an .autopilot-owner file
+  mkdir -p "$C4O/$1"; [ -n "$2" ] && printf '%s\n' "$2" > "$C4O/$1/.autopilot-owner"; age "$C4O/$1" "$OLD"
+}
+mk_owner dispatch-consult-DEAD    '{"pid":2147483000,"start_time":1}'
+mk_owner dispatch-consult-REUSED  "$(printf '{"pid":%s,"start_time":%s}' "$SLEEPER" "$((START + 1))")"
+mk_owner dispatch-consult-ALIVE   "$(printf '{"pid":%s,"start_time":%s}' "$SLEEPER" "$START")"
+mk_owner dispatch-consult-NOOWN   ''
+mk_owner dispatch-consult-CORRUPT 'garbage'
+mk_owner dispatch-consult-BADPID  '{"pid":"x"}'
+mk_owner dispatch-consult-NOSTART '{"pid":2147483000}'
+: > "$C4O/dispatch-consult-PLAINFILE"; age "$C4O/dispatch-consult-PLAINFILE" "$OLD"
+OUT="$(node "$CLI" prune --require-dead-owner --tmpdir "$C4O")"
+assert_eq "$(jget "$OUT" 'j.deleted.sort()')" '["dispatch-consult-DEAD","dispatch-consult-REUSED"]' "case4b: provably dead and pid-reused owners are the only deletions"
+assert_eq "$(jget "$OUT" 'j.kept.filter(k=>k.name==="dispatch-consult-ALIVE").map(k=>k.why)')" '["owner_alive"]' "case4b: live owner kept"
+assert_eq "$(jget "$OUT" 'j.kept.filter(k=>k.name==="dispatch-consult-NOOWN").map(k=>k.why)')" '["no_owner_file"]' "case4b: no owner file kept"
+assert_eq "$(jget "$OUT" 'j.kept.filter(k=>k.name==="dispatch-consult-CORRUPT").map(k=>k.why)')" '["no_owner_file"]' "case4b: corrupt owner kept"
+assert_eq "$(jget "$OUT" 'j.kept.filter(k=>k.name==="dispatch-consult-BADPID").map(k=>k.why)')" '["owner_unreadable"]' "case4b: unparsable pid kept"
+assert_eq "$(jget "$OUT" 'j.kept.filter(k=>k.name==="dispatch-consult-NOSTART").map(k=>k.why)')" '["owner_start_time_missing"]' "case4b: missing start time kept"
+assert_eq "$(jget "$OUT" 'j.kept.filter(k=>k.name==="dispatch-consult-PLAINFILE").map(k=>k.why)')" '["no_owner_file"]' "case4b: a plain file cannot carry an owner: kept"
+# post-reboot shape (fake /proc root, the seam repo-residue-sweep.js also uses): the owner's stat
+# exists but its start time cannot be read — tick counts are incomparable after a reboot, so the
+# dir is kept (owner_state_unknown), never deleted on a guess.
+PROCFX="$TEST_TMP/procfx"; PROCROOT="$TEST_TMP/fakeproc"; mkdir -p "$PROCROOT/2147483001" "$PROCFX/dispatch-consult-UNREADABLE"
+printf '{"pid":2147483001,"start_time":1}\n' > "$PROCFX/dispatch-consult-UNREADABLE/.autopilot-owner"
+printf 'junk without parens' > "$PROCROOT/2147483001/stat"
+age "$PROCFX/dispatch-consult-UNREADABLE" "$OLD"
+OUT="$(AUTOPILOT_RESIDUE_PROC_ROOT="$PROCROOT" node "$CLI" prune --require-dead-owner --tmpdir "$PROCFX")"
+assert_eq "$(jget "$OUT" 'j.kept.filter(k=>k.name==="dispatch-consult-UNREADABLE").map(k=>k.why)')" '["owner_state_unknown"]' "case4b: an unreadable /proc state keeps the dir (post-reboot tick counts are incomparable)"
+
 # ── Case 5: negative controls — a mutated copy of the CLI must be caught by the same fixture ──
 MUT="$TEST_TMP/mut"; mkdir -p "$MUT"; cp "$CLI" "$MUT/tmp-residue.js"; cp "$REPO_ROOT/scripts/lib/tmp-residue-registry.json" "$MUT/"
 mutant_deleted() { # <sed expr> → names the mutated CLI deletes from a fresh fixture
@@ -131,5 +180,19 @@ mutant_deleted() { # <sed expr> → names the mutated CLI deletes from a fresh f
 assert_eq "$(mutant_deleted 's/@@NO-SUCH-TEXT@@//')" "" "case5: control baseline (unmutated copy) keeps both"
 assert_eq "$(mutant_deleted "s/if (ownerAlive(full)) {/if (false) {/")" "autopilot-review-loop-LIVEOWNER" "case5: ignoring .autopilot-owner deletes the live-owner dir (the keep rule is what protects it)"
 assert_eq "$(mutant_deleted "s/^const AGE_DELETABLE = Object.freeze(\['scratch', 'evidence'\]);/const AGE_DELETABLE = Object.freeze(['scratch', 'evidence', 'live']);/")" "autopilot-dispatch-runs" "case5: accepting the live kind deletes the live dir (the kind filter is what protects it)"
+
+# ── Case 5b: negative control for the automatic reaper's owner gate (2026-12-22 incident rules) ──
+# With --require-dead-owner, a dir WITHOUT an .autopilot-owner file is kept (days alone never
+# delete). Collapsing the gate makes the same copy delete it: the gate is what protects it.
+gate_deleted() { # <sed expr|none> → deleted names on a fresh no-owner/dead-owner fixture
+  local m="$TEST_TMP/mutg"; rm -rf "$m"; mkdir -p "$m/dispatch-review-log-NOOWN" "$m/dispatch-review-log-DEAD"
+  printf '{"pid":2147483000,"start_time":1}\n' > "$m/dispatch-review-log-DEAD/.autopilot-owner"
+  age "$m/dispatch-review-log-NOOWN" "$OLD"; age "$m/dispatch-review-log-DEAD" "$OLD"
+  cp "$CLI" "$MUT/tmp-residue.js"
+  [ "$1" != none ] && sed_mutate "$MUT/tmp-residue.js" "$1"
+  node "$MUT/tmp-residue.js" prune --require-dead-owner --tmpdir "$m" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).deleted.sort().join(",")))'
+}
+assert_eq "$(gate_deleted none)" "dispatch-review-log-DEAD" "case5b: the real gate deletes only the provably-dead-owner dir; the no-owner dir is kept"
+assert_eq "$(gate_deleted 's/if (opts\.requireDeadOwner) {/if (false) {/')" "dispatch-review-log-DEAD,dispatch-review-log-NOOWN" "case5b: collapsing the owner gate deletes the no-owner dir too (the gate is what protects it)"
 
 finalize_test "tmp-residue-prune"

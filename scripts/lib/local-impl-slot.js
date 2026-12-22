@@ -554,17 +554,24 @@ function rotateByPrevious(items, prevFamily, getFamily) {
   return [...items.slice(idx + 1), ...items.slice(0, idx + 1)];
 }
 
-// Capacity probe for the published list (Fleet-Task 01MAEC9WN3): one live
-// /v1/local/slots read per candidate, taken BEFORE any health probe, so the
-// first-ranked row does not always win. The gateway's live answer carries
-// `used` (in-flight) and `max` (concurrency cap); when it does not, the cap
-// falls back to the published row's max_concurrency, then the registry's
-// max_running. Publish-time `free`/`state` never gate here — only this probe
-// counts. Returns { used, max, error? }: 401, unreachable, timeout and 5xx keep
-// the health probe's reason format on `error` so the candidate is skipped before
-// any health probe; a direct server without a slot endpoint (404, malformed or
-// non-slot body) is no cap data, not a failure.
-async function probeCandidateCapacity(info, endpoint, env = process.env) {
+// Capacity probe for the published list (Fleet-Task 01MAEC9WN3; gateway shape
+// 01MAFQ6N7): one live /v1/local/slots read per candidate, taken BEFORE any
+// health probe, so a full or unavailable first-ranked row drops out before its
+// health probe runs. The gateway's live answer carries `used` (in-flight) and
+// `max` (concurrency cap); when it does not, the cap falls back to the
+// published row's max_concurrency, then the registry's max_running. The real
+// gateway shape instead lists `endpoints` per backend: `model` picks the
+// backends whose `models` object keys it (candidates may share one gateway and
+// backend ids differ from endpoint names), used/max sum in_flight /
+// cap.effective over `up` backends only, and fullness is the free_for_caller
+// sum (0 = full even while in_flight stays below the cap); a model with no
+// `up` backend is unavailable. Publish-time `free`/`state` never gate here —
+// only this probe counts. Returns { used, max, error? }: 401, unreachable,
+// timeout and 5xx keep the health probe's reason format on `error` so the
+// candidate is skipped before any health probe; a direct server without a
+// slot endpoint (404, malformed or non-slot body) is no cap data, not a
+// failure.
+async function probeCandidateCapacity(info, endpoint, env = process.env, model) {
   const base = info && info.baseUrl ? slotsUrl({}, env, info.baseUrl) : '';
   if (!base) return { used: null, max: null };
   // With AUTOPILOT_LOCAL_SLOTS_URL set the probe is skipped entirely — that
@@ -592,9 +599,45 @@ async function probeCandidateCapacity(info, endpoint, env = process.env) {
       if (hit && (Number.isSafeInteger(hit.used) || Number.isSafeInteger(hit.max))) {
         return { used: cap(hit.used), max: max(hit.max) };
       }
+      if (typeof model === 'string' && model) {
+        const gw = gatewayCapacity(eps, model);
+        if (gw) return gw;
+      }
     }
   }
   return { used: null, max: null };
+}
+
+// Aggregate one model over the real gateway's `endpoints` array: backends whose
+// `models` object has this model as a key, `up` only for the numbers, every
+// matched backend (any state) for availability. Returns { used, max, error }
+// when the shape is recognized — fullness is free_for_caller summing to 0, no
+// `up` backend is unavailable — and null when the model matches nothing or a
+// field has the wrong type (no cap data, never a skip).
+function gatewayCapacity(eps, model) {
+  const matched = eps.filter((ep) => ep && typeof ep === 'object'
+    && ep.models && typeof ep.models === 'object' && !Array.isArray(ep.models)
+    && Object.prototype.hasOwnProperty.call(ep.models, model));
+  if (!matched.length) return null;
+  const up = matched.filter((ep) => ep.state === 'up');
+  if (!up.length) {
+    const states = [...new Set(matched.map((ep) => (typeof ep.state === 'string' ? ep.state : 'unknown')))].join(',');
+    return { used: null, max: null, error: `unavailable:state=${states}` };
+  }
+  let used = 0;
+  let max = 0;
+  let freeForCaller = 0;
+  for (const ep of up) {
+    if (!Number.isSafeInteger(ep.in_flight) || ep.in_flight < 0
+      || !ep.cap || typeof ep.cap !== 'object' || Array.isArray(ep.cap)
+      || !Number.isSafeInteger(ep.cap.effective) || ep.cap.effective < 1
+      || !Number.isSafeInteger(ep.free_for_caller) || ep.free_for_caller < 0) return null;
+    used += ep.in_flight;
+    max += ep.cap.effective;
+    freeForCaller += ep.free_for_caller;
+  }
+  if (freeForCaller === 0) return { used, max, error: 'full' };
+  return { used, max };
 }
 
 function candidateCap(env, endpoint, row) {
@@ -608,36 +651,21 @@ function candidateCap(env, endpoint, row) {
   return null;
 }
 
-// Order the published-list steps by live free capacity (Fleet-Task 01MAEC9WN3):
-// candidates with a measured `used` and a cap come first, sorted by used/cap
-// ascending (list order breaks ties); candidates with a cap but no measured
-// `used` keep list order among themselves; candidates with neither stay last in
-// list order. A candidate whose probe says used >= max is full and drops out of
-// the ordering — the caller records it as skipped instead of probing it.
-// Returns { ordered, full } where full is [{ endpoint, used, max }].
-function orderStepsByCapacity(steps, caps) {
-  const measured = [];
-  const capped = [];
-  const rest = [];
-  const full = [];
+// Candidate order follows the published list (Fleet-Task 01MAFQ6N7): the
+// first candidate that is not full and not unavailable wins, in list order —
+// no utilization re-ranking. A full or unavailable probe result drops its
+// candidate out of the ordering; the caller records it as skipped instead of
+// probing it. Returns { ordered, skipped } where skipped is
+// [{ endpoint, used, max, error }] in list order.
+function filterFullSteps(steps, caps) {
+  const ordered = [];
+  const skipped = [];
   for (const step of steps) {
     const c = caps.get(step.endpoint) || null;
-    if (c && Number.isSafeInteger(c.used) && Number.isSafeInteger(c.max)) {
-      if (c.used >= c.max) full.push({ endpoint: step.endpoint, used: c.used, max: c.max });
-      else measured.push(step);
-    } else if (c && Number.isSafeInteger(c.max)) {
-      capped.push(step);
-    } else {
-      rest.push(step);
-    }
+    if (c && c.error) skipped.push({ endpoint: step.endpoint, used: c.used, max: c.max, error: c.error });
+    else ordered.push(step);
   }
-  measured.sort((a, b) => {
-    const ca = caps.get(a.endpoint); const cb = caps.get(b.endpoint);
-    const ra = ca.used / ca.max; const rb = cb.used / cb.max;
-    if (ra !== rb) return ra - rb;
-    return steps.indexOf(a) - steps.indexOf(b);
-  });
-  return { ordered: [...measured, ...capped, ...rest], full };
+  return { ordered, skipped };
 }
 
 async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig, guard) {
@@ -945,31 +973,46 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
       // it: the manifest branch must not silently drop the role row's seat.
       steps.push({ endpoint: preferred, guard: seatGuard });
     }
-    // Capacity-first ordering (Fleet-Task 01MAEC9WN3): probe each published
-    // candidate's live capacity once, then order by used/max (list order on
-    // ties). A candidate with no cap data keeps list order; a full candidate
-    // (used >= max) is skipped with its counts recorded. The stderr line
-    // names every candidate's used/max so the choice is auditable.
+    // List-order selection (Fleet-Task 01MAFQ6N7): probe each published
+    // candidate's live capacity once, in list order. A full candidate
+    // (free_for_caller summed to 0, or used >= max) or an unavailable one
+    // (no `up` backend) is skipped with its counts recorded; the first
+    // remaining candidate in list order is probed. The stderr line names
+    // every candidate's used/max so the choice is auditable.
     const caps = new Map();
     const capacityRows = [];
     // A failed capacity probe (401, unreachable, timeout, 5xx) skips its
     // candidate before any health probe and keeps the reason in the live format;
-    // unsupported (404/non-slot) is no cap data and never a skip reason.
+    // unsupported (404/non-slot) is no cap data and never a skip reason. A
+    // model with no `up` backend is unavailable and also skips its candidate.
     const capacityErrors = new Map();
     for (const step of steps) {
       const info = knownInfo[step.endpoint] || endpointInfo(env, step.endpoint);
-      const live = await probeCandidateCapacity(info, step.endpoint, env);
+      const live = await probeCandidateCapacity(info, step.endpoint, env, info.model);
       const row = publishedOrder.find((r) => r.endpoint === step.endpoint);
       const cap = live && Number.isSafeInteger(live.max) ? live.max : candidateCap(env, step.endpoint, row);
-      caps.set(step.endpoint, { used: live && Number.isSafeInteger(live.used) ? live.used : null, max: cap });
-      if (live && live.error) capacityErrors.set(step.endpoint, `${step.endpoint}=${live.error}`);
+      // Fullness rides on `error` so the filter drops the candidate while
+      // keeping its real used/max on the record and in the stderr line. A
+      // gateway answer without `error` but used >= max is full by the same
+      // rule, so normalize it here instead of re-deriving it downstream. The
+      // gateway's own `error` (full / unavailable) takes precedence: a
+      // draining backend has no `up` backend, so its used is null, and a
+      // free_for_caller 0 answer is already full before any ratio check.
+      const error = live && live.error
+        ? live.error
+        : (live && Number.isSafeInteger(live.used) && Number.isSafeInteger(cap) && live.used >= cap ? 'full' : null);
+      caps.set(step.endpoint, {
+        used: live && Number.isSafeInteger(live.used) ? live.used : null,
+        max: cap,
+        ...(error ? { error } : {}),
+      });
+      if (error) capacityErrors.set(step.endpoint, `${step.endpoint}=${error === 'full' ? `full:${caps.get(step.endpoint).used}/${caps.get(step.endpoint).max}` : error}`);
       capacityRows.push(`${step.endpoint}:used=${caps.get(step.endpoint).used ?? 'unknown'}/max=${cap ?? 'unknown'}`);
     }
     process.stderr.write(`local-impl-slot: capacity ${capacityRows.join(' ')}\n`);
     capacity = [...capacityRows.map((_, i) => ({ endpoint: steps[i].endpoint, used: caps.get(steps[i].endpoint).used, max: caps.get(steps[i].endpoint).max }))];
     steps = steps.filter((step) => !capacityErrors.has(step.endpoint));
-    const { ordered, full } = orderStepsByCapacity(steps, caps);
-    for (const f of full) priorFailures.push(`${f.endpoint}=full:${f.used}/${f.max}`);
+    const { ordered } = filterFullSteps(steps, caps);
     for (const err of capacityErrors.values()) priorFailures.push(err);
     // The remaining in-code endpoints keep the original multi-endpoint call,
     // whose round-robin rotation still applies within that last group.
@@ -1001,8 +1044,8 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
     }
     if (!manifestResult) {
       // Every candidate was skipped before any health probe could produce a
-      // result (all full, capacity 401/unreachable/timeout/5xx) and there is no
-      // in-code rest: keep chooseEndpoint's not-chosen shape so the priorFailures
+      // result (all full, capacity 401/unreachable/timeout/5xx, or no `up`
+      // backend) and there is no in-code rest: keep chooseEndpoint's not-chosen shape so the priorFailures
       // block below can still name every skipped candidate instead of throwing.
       manifestResult = { choose: false, reason: 'no_free_slot', detail: 'endpoint_not_ready', local_slots: null };
     }

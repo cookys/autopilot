@@ -2,11 +2,12 @@
 /**
  * shim-install.js - test helpers for the G37 account layer (plan P3).
  *   installShim(tmpRoot, control) -> { binDir, shimPath, controlFile, setControl(c), spawns() }
- *     copies claude-shim.js to <tmpRoot>/bin/claude (mode 0755, a copy, not a link) and writes the
- *     control file beside it.
+ *     copies claude-shim.js to <tmpRoot>/bin/claude (mode 0755, a copy, not a link), installs a
+ *     no-op fleet (exit 0) beside it, and writes the control file beside them.
  *   makeFixture(opts) -> a complete tempdir world: fake passwd home with a DECOY credentials file,
  *     accounts dir + registry + per-alias dirs/tokens, live dir, state dir, config file, shim, and
- *     the caller env (PATH with the shim first, TMPDIR, XDG_RUNTIME_DIR, AUTOPILOT_* locators).
+ *     the caller env (PATH with the shim first, TMPDIR, XDG_RUNTIME_DIR, AUTOPILOT_* locators,
+ *     FLEET_BIN pointed at the no-op fleet so a rail never reaches the real one).
  *     The fixture root is mkdtemp under os.tmpdir() so TMPDIR stays on that filesystem (git
  *     clone --local hardlinks into it). Only the live dir is its own mkdtemp under /dev/shm:
  *     codeforge rejects any other filesystem and would fall through to the uid live dir.
@@ -25,13 +26,16 @@ function installShim(tmpRoot, control) {
   const shimPath = path.join(binDir, 'claude');
   fs.copyFileSync(SHIM_SRC, shimPath);
   fs.chmodSync(shimPath, 0o755);
+  const fleetPath = path.join(binDir, 'fleet');
+  fs.writeFileSync(fleetPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  fs.chmodSync(fleetPath, 0o755);
   const controlFile = path.join(binDir, 'shim-control.json');
   const log = path.join(tmpRoot, 'shim.log');
   const state = { control: Object.assign({ log }, control || {}) };
   const write = () => fs.writeFileSync(controlFile, JSON.stringify(state.control));
   write();
   return {
-    binDir, shimPath, controlFile, log,
+    binDir, shimPath, fleetPath, controlFile, log,
     setControl(c) { state.control = Object.assign({ log }, c); write(); },
     spawns() { return readLog(log).length; },
     calls() { return readLog(log); },
@@ -149,6 +153,7 @@ function makeFixture(opts) {
     // rail spawned from this fixture stays env-sourced (same value as
     // hooks/tests/lib.sh's default).
     FLEET_ADDRESS: 'testns/build/lane--claude',
+    FLEET_BIN: shim.fleetPath,
     AUTOPILOT_ACCOUNTS_DIR: accountsDir, AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_STATE_DIR: stateDir,
     AUTOPILOT_CONFIG: configFile,
     AUTOPILOT_CODEFORGE_COLLECT: 'off',

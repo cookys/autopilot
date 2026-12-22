@@ -917,7 +917,7 @@ note_first_gateway_request() {
 # function from the serialized state; finding [detached-gate-helper]).
 if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" != "1" ]; then
   unset HETERO_TEST_SYSTEMCTL_KILL_FAIL HETERO_TEST_NO_SETSID HETERO_TEST_NO_JOBCONTROL \
-    AUTOPILOT_TEST_DETACH_DROP_FUNC
+    HETERO_TEST_PROC_ROOT AUTOPILOT_TEST_DETACH_DROP_FUNC
 fi
 
 # tmux-session variables: a dispatch must never look like it runs inside a tmux session, and
@@ -13913,17 +13913,22 @@ _hetero_registry_end() {
 }
 
 # Live PIDs still in this round's containment cgroup or WORKER_SID session.
-# Zombies and self are ignored. The setsid path is ONE ps query filtered to the
-# session (no per-pid subshell walk); ps -s unsupported / no match falls back to
-# one all-process listing filtered by session. rc 2 means the query failed
-# (cannot confirm empty), distinct from rc 0 with no output (empty).
+# Zombies and self are ignored. Without a proc filesystem directory (e.g. macOS)
+# discovery returns empty/0 (pre-change behavior). Otherwise the setsid path is
+# ONE timeout-bounded ps query filtered to the session, filtered in bash. rc 2
+# means unknown (timeout / signal / error message), distinct from rc 0 empty.
 # Optional $1 is a SECONDS deadline: discovery stops when it is reached.
 _runner_tree_live_pids() {
-  local pid sid_want cg procs rest deadline remain out
+  local pid sid_want cg procs rest deadline remain out proc_root errf err rc tmo st
   deadline="${1:-}"
   if [ -n "$deadline" ] && [ "$SECONDS" -ge "$deadline" ]; then
     return 0
   fi
+  proc_root="/proc"
+  if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${HETERO_TEST_PROC_ROOT:-}" ]; then
+    proc_root="${HETERO_TEST_PROC_ROOT}"
+  fi
+  [ -d "$proc_root" ] || return 0
   if [ -n "${SCOPE_UNIT:-}" ]; then
     remain=""
     if [ -n "$deadline" ]; then
@@ -13950,32 +13955,32 @@ _runner_tree_live_pids() {
   fi
   sid_want="${WORKER_SID:-}"
   case "$sid_want" in ''|*[!0-9]*) return 0 ;; esac
-  if out="$(ps -o pid=,stat= -s "$sid_want" 2>/dev/null)"; then
-    printf '%s\n' "$out" | awk -v self="$$" -v self2="${BASHPID:-$$}" '
-      NF >= 2 {
-        pid = $1; st = $2
-        if (pid == self || pid == self2) next
-        if (st ~ /^Z/) next
-        if (pid ~ /^[0-9]+$/) print pid
-      }'
+  tmo=5
+  if [ -n "$deadline" ]; then
+    remain=$((deadline - SECONDS))
+    [ "$remain" -gt 0 ] || return 0
+    [ "$remain" -lt "$tmo" ] && tmo="$remain"
+  fi
+  [ "$tmo" -ge 1 ] || tmo=1
+  errf="$(mktemp -t dispatch-hetero-pserr-XXXXXX 2>/dev/null)" || return 2
+  out="$(timeout "$tmo" ps -o pid=,stat= -s "$sid_want" 2>"$errf")"
+  rc=$?
+  err="$(<"$errf")"
+  rm -f "$errf" 2>/dev/null || true
+  if [ "$rc" -eq 0 ] && [ -z "$err" ]; then
+    while read -r pid st _; do
+      case "$pid" in ''|*[!0-9]*) continue ;; esac
+      [ "$pid" = "$$" ] && continue
+      [ "$pid" = "${BASHPID:-$$}" ] && continue
+      case "$st" in Z*) continue ;; esac
+      printf '%s\n' "$pid"
+    done <<< "$out"
     return 0
   fi
-  # ps -s returned nonzero: could be no match (ps rc 1) or a ps without -s
-  # (macOS). Resolve with ONE session-bearing listing, then filter here; if
-  # this query fails too, the answer is unknown, never "empty".
-  # allow-full-ps: one-shot fallback when ps -s is unsupported; filtered to one session, never polled per pid
-  if ! out="$(ps -A -o pid=,sid=,stat= 2>/dev/null)"; then
-    return 2
+  if [ "$rc" -eq 1 ] && [ -z "$out" ] && [ -z "$err" ]; then
+    return 0
   fi
-  printf '%s\n' "$out" | awk -v sid="$sid_want" -v self="$$" -v self2="${BASHPID:-$$}" '
-    NF >= 3 {
-      pid = $1; sess = $2; st = $3
-      if (pid == self || pid == self2) next
-      if (sess != sid) next
-      if (st ~ /^Z/) next
-      if (pid ~ /^[0-9]+$/) print pid
-    }'
-  return 0
+  return 2
 }
 
 # Block until that tree is empty or 30s elapse. pidfd wait (python3) or tail --pid
@@ -14408,6 +14413,16 @@ worker_env_build() {
       if [ -n "$_ep_val" ]; then
         WORKER_ENV_ARGS+=("${_ep_var}=${_ep_val}")
       fi
+    done
+  fi
+  # Test-only worker stub knobs (same seam family as the fixture helpers above): the
+  # worker's env -i would otherwise drop them. Honoured only with the test-mode switch.
+  if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ]; then
+    for _var in HETERO_TEST_SLEEP HETERO_TEST_PIDFILE HETERO_TEST_CHILD_PIDFILE \
+        HETERO_TEST_IGNORE_TERM HETERO_TEST_BUSYLOOP HETERO_TEST_TERM_LOG \
+        HETERO_TEST_WDOG_OWNER HETERO_TEST_MODE; do
+      _val="${!_var-}"
+      [ -n "$_val" ] && WORKER_ENV_ARGS+=("${_var}=${_val}")
     done
   fi
 }

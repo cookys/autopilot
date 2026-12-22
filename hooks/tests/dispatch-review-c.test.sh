@@ -968,6 +968,19 @@ assert_contains "$OUT" 'agy-argv-effort=high' \
   "review gemini-flash-high default xhigh reaches stub as --effort high"
 assert_eq "0" "$(count_fold_notes "$OUT")" "review zero fold notes for default xhigh on -high id"
 
+# gemini-4-neon-xhigh: the -xhigh suffix must win (before the fix *-high swallowed
+# it and folded to --effort=high, which agy rejects as conflicting with the model).
+OUT="$(STUB_MODE=effort_pin AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-4-neon-xhigh \
+  --diff-file "$DIFF" --bin "$STUB_AGY_JSON" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "review gemini-4-neon-xhigh default effort exit 0"
+assert_contains "$OUT" 'agy-argv-effort=xhigh' \
+  "review gemini-4-neon-xhigh default xhigh reaches stub as --effort xhigh"
+OUT="$(STUB_MODE=effort_pin AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-4-neon-xhigh \
+  --effort high --diff-file "$DIFF" --bin "$STUB_AGY_JSON" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "review gemini-4-neon-xhigh --effort high exit 0"
+assert_contains "$OUT" 'agy-argv-effort=xhigh' \
+  "review gemini-4-neon-xhigh --effort high still reaches stub as --effort xhigh"
+
 # (preservation, green at base) bare (non-suffixed) agy id under default effort → --effort high
 OUT="$(STUB_MODE=effort_pin AUTOPILOT_SETTLE_MS=0 "$SCRIPT" --runner agy --model gemini-3.6-flash \
   --diff-file "$DIFF" --bin "$STUB_AGY_JSON" 2>&1)"; EXIT=$?

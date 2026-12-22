@@ -54,6 +54,8 @@ export AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://127.0.0.1:9"
 export AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="t"
 export AUTOPILOT_ENDPOINT_GLM_URL="https://api.z.ai/api/anthropic"
 export AUTOPILOT_ENDPOINT_GLM_TOKEN="t"
+export AUTOPILOT_ENDPOINT_LLMGW_URL="http://127.0.0.1:9"
+export AUTOPILOT_ENDPOINT_LLMGW_TOKEN="t"
 
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"; $GIT -C "$SBX" init -q; $GIT -C "$SBX" commit -q --allow-empty -m base
@@ -80,6 +82,22 @@ echo edited > ccshim-usage-edit.txt
 printf '%s' "${CCSHIM_STUB_ENVELOPE:-ok}"
 EOS
 chmod +x "$BINDIR/claude"
+# User namespaces are blocked here; listed local endpoints imply --sandbox bwrap,
+# so the x-lane cases use this drop-flags bwrap stub (same as local-lane-auth).
+cat > "$BINDIR/bwrap" <<'EOS'
+#!/usr/bin/bash
+args=("$@")
+i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+  case "${args[$i]}" in
+    bash|true) exec "${args[@]:$i}" ;;
+  esac
+  i=$((i + 1))
+done
+printf '%s\n' "bwrap stub found no command" >&2
+exit 2
+EOS
+chmod +x "$BINDIR/bwrap"
 
 # run_case <envelope-text> -> sets OUT (the one-line result JSON printed to stdout) + RC.
 # CCSHIM_EP (optional): pass --endpoint <name> (the named-endpoint X-Fleet-Task cases).
@@ -94,7 +112,7 @@ run_case() {
   OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
       CCSHIM_STUB_ENVELOPE="$env_text" PATH="$BINDIR:$PATH" \
       AUTOPILOT_FLEET_GATEWAY_ENDPOINTS="${CCSHIM_ALLOWLIST-}" \
-      "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+      "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model "${CCSHIM_MODEL:-MiniMax-M3}" \
       --prompt-file "$PROMPT" --context-window off --branch "$branch" \
       ${ep_args[@]+"${ep_args[@]}"} 2>"$TEST_TMP/stderr")" || RC=$?
 }
@@ -319,5 +337,31 @@ assert_eq "$RC" "0" "case10: cc-shim run exits 0 on the case-insensitive allowli
 eq "X-Fleet-Task: $ULID_OK" "$(cat "$CCSHIM_STUB_ENV_FILE")" \
   "case10: valid ULID, allowlist TESTEP matches endpoint testep -> child env is exactly 'X-Fleet-Task: <V>' (got: '$(cat "$CCSHIM_STUB_ENV_FILE")')"
 unset CCSHIM_EP CCSHIM_ALLOWLIST AUTOPILOT_UPSTREAM_TASK_ID
+
+# A listed local endpoint reached as --runner cc-shim sends x-lane with the same
+# lane value rules as --runner local: headers.x-lane then AUTOPILOT_LANE then seat.
+# Negative control: removing the listed-endpoint lane block makes case11 red.
+: > "$CCSHIM_STUB_ENV_FILE"
+AUTOPILOT_LANE=cc-shim-lane CCSHIM_MODEL=qwen-local CCSHIM_EP=qwen_local run_case "$EN1"
+assert_eq "$RC" "0" "case11: cc-shim listed endpoint dispatch exits 0 (stderr: $(tail -c 300 "$TEST_TMP/stderr" 2>/dev/null))"
+eq "x-lane: cc-shim-lane" "$(cat "$CCSHIM_STUB_ENV_FILE")" \
+  "case11: listed endpoint qwen_local sends x-lane from AUTOPILOT_LANE (got: '$(cat "$CCSHIM_STUB_ENV_FILE")')"
+unset CCSHIM_EP CCSHIM_MODEL
+
+: > "$CCSHIM_STUB_ENV_FILE"
+AUTOPILOT_LANE=cc-lane-overridden CCSHIM_MODEL=glimmer-1.5 CCSHIM_EP=llmgw run_case "$EN1"
+assert_eq "$RC" "0" "case12: cc-shim listed endpoint with headers.x-lane exits 0 (stderr: $(tail -c 300 "$TEST_TMP/stderr" 2>/dev/null))"
+eq "x-lane: gpu-eval" "$(cat "$CCSHIM_STUB_ENV_FILE")" \
+  "case12: endpoint-configured headers.x-lane wins over AUTOPILOT_LANE (got: '$(cat "$CCSHIM_STUB_ENV_FILE")')"
+unset CCSHIM_EP CCSHIM_MODEL
+
+# Unlisted cloud endpoint: no x-lane, and inherited ANTHROPIC_CUSTOM_HEADERS stays scrubbed.
+: > "$CCSHIM_STUB_ENV_FILE"
+export ANTHROPIC_CUSTOM_HEADERS="X-Cloud-Caller: hidden"
+AUTOPILOT_LANE=cc-lane-cloud CCSHIM_EP=glm run_case "$EN1"
+assert_eq "$RC" "0" "case13: cc-shim cloud endpoint dispatch exits 0 (stderr: $(tail -c 300 "$TEST_TMP/stderr" 2>/dev/null))"
+eq "@UNSET@" "$(cat "$CCSHIM_STUB_ENV_FILE")" \
+  "case13: unlisted cloud endpoint sends no x-lane and scrubs inherited headers (got: '$(cat "$CCSHIM_STUB_ENV_FILE")')"
+unset ANTHROPIC_CUSTOM_HEADERS CCSHIM_EP
 
 finalize_test

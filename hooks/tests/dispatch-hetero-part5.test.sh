@@ -60,6 +60,20 @@ assert_eq "high" "$(agy_effort_from_argv "$TEST_TMP/hetero-agy.argv")" \
   "hetero gemini-flash-high default xhigh reaches stub as --effort high"
 assert_eq "0" "$(count_fold_notes "$OUT")" "hetero zero fold notes for default xhigh on -high id"
 
+# gemini-4-neon-xhigh: the -xhigh suffix must win (before the fix *-high swallowed
+# it and fold to --effort=high, which agy rejects as conflicting with the model).
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/effort-neon-xhigh --prompt-file "$PROMPT" \
+  --agy-bin "$STUB_EFFORT_ARGV" --model gemini-4-neon-xhigh --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "hetero gemini-4-neon-xhigh exit 0"
+assert_eq "xhigh" "$(agy_effort_from_argv "$TEST_TMP/hetero-agy.argv")" \
+  "hetero gemini-4-neon-xhigh reaches stub as --effort xhigh"
+
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/effort-neon-xhigh-explicit --prompt-file "$PROMPT" \
+  --agy-bin "$STUB_EFFORT_ARGV" --model gemini-4-neon-xhigh --effort high --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "hetero gemini-4-neon-xhigh --effort high exit 0"
+assert_eq "xhigh" "$(agy_effort_from_argv "$TEST_TMP/hetero-agy.argv")" \
+  "hetero gemini-4-neon-xhigh --effort high still reaches stub as --effort xhigh"
+
 # (preservation, green at base) bare non-suffixed agy id
 export AGY_STUB_MODELS="$(printf '%s\n' \
   'gemini-3.7-flash	Gemini 3.7 Flash' \

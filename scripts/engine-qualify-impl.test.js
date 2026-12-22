@@ -202,6 +202,43 @@ function run(mode, seed, storeDir) {
   }
 }
 
+// The seal abort path does not need a working kernel namespace: the dispatcher is fake.
+{
+  const argsFile = path.join(tempRoot, 'seal-args.jsonl');
+  const dispatcher = path.join(tempRoot, 'seal-failure.sh');
+  const fakeBwrap = path.join(tempRoot, 'fake-bwrap');
+  fs.writeFileSync(fakeBwrap, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(dispatcher, `#!/usr/bin/env bash
+node -e 'require("fs").appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2))+"\\n")' ${argsFile} "$@"
+printf '%s\\n' '{"status":"engine_unavailable","error_category":"opencode_seal_unavailable","error":"seal proxy failed"}'
+exit 1
+`);
+  fs.chmodSync(dispatcher, 0o755);
+  const secret = ['fake', 'credential', 'seal'].join('-');
+  const saved = process.env.OPENCODE_API_KEY;
+  process.env.OPENCODE_API_KEY = secret;
+  let result;
+  try {
+    result = runImplQualification({ ...baseOptions(fs.mkdtempSync(path.join(tempRoot, 'seal-store-'))), runner: 'opencode', dispatchBin: dispatcher, testBwrapPath: fakeBwrap });
+  } finally {
+    if (saved === undefined) delete process.env.OPENCODE_API_KEY; else process.env.OPENCODE_API_KEY = saved;
+  }
+  const lines = fs.readFileSync(argsFile, 'utf8').trim().split('\n');
+  const args = JSON.parse(lines[0]);
+  equal(lines.length, 1, 'seal failure aborts without unsandboxed retry');
+  equal(args[args.indexOf('--sandbox') + 1], 'bwrap', 'opencode dispatch uses bwrap');
+  check(args.includes('--worktree-parent'), 'opencode dispatch has a worktree parent');
+  equal(result.row.status, 'no_verdict', 'seal failure is not scored');
+  equal(result.verdict.dispatch_ledger[0].outcome, 'infra_fail', 'seal failure is infrastructure');
+  check(result.verdict.reason.includes('seal proxy failed'), 'abort gives a reason');
+  check(!JSON.stringify({ args, result }).includes(secret), 'credentials do not appear in args or result');
+  const old = implSandboxedContainment(digest('c'));
+  equal(old, '951781274ee75138bb9eb3c36810a746b802b1853feee8a92305473db7e42b76', 'cc-shim sandbox fingerprint is unchanged');
+  equal(implSandboxedContainment(digest('c'), 'local'), old, 'local sandbox fingerprint is unchanged');
+  const sealed = implSandboxedContainment(digest('c'), 'opencode');
+  check(sealed !== old && sealed !== digest('c'), 'sealed identity differs from local and old opencode');
+}
+
 // ── 0. BL-0475: the AUTOPILOT_TASK_* fleet-task context reaches the examined runner ──
 // Runs FIRST on purpose: it asserts the dispatch env contract only (the fake rail
 // records every AUTOPILOT_* key it received) and never looks at the grade, so it
@@ -1068,8 +1105,8 @@ function runTrunc(mode, seed, truncate) {
 }
 
 // ── exam under the production write sandbox ────────────────────────────────
-// cc-shim implementer cases dispatch with --sandbox bwrap --worktree-parent <per-case dir>; other
-// runners keep the unsandboxed exam. The sandbox is part of the identity (containment_fingerprint),
+// cc-shim/local and opencode implementer cases dispatch with --sandbox bwrap and a per-case
+// worktree parent; other runners keep the unsandboxed exam. The sandbox is part of the identity (containment_fingerprint),
 // the per-case blocked-write count reaches row.quality, and a missing bwrap fails closed.
 {
   const argvFile = path.join(tempRoot, 'fake-argv.jsonl');

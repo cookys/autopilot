@@ -1980,22 +1980,32 @@ function shellListItems(src) {
   endItem('');
   return items;
 }
+const LEAD_WRAP_RE = /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:[({]|![ \t]|time\s|[0-9]+[<>]|[&<>])/;
 function redirectScriptDecision(segment, here, depth, deadline) {
   const cwd = here.cwd || process.cwd();
   const cands = String(segment).split(/[\s<>|&;()'"`\\$]+/).filter(Boolean);
-  if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
-    const hit = textWriteDecision(segment, here); if (hit) return hit;
-  }
+  const leadWrap = LEAD_WRAP_RE.test(segment);
   const shells = new Set([...SHELLS, 'dash']);
   const isShell = (w, i) => shells.has(path.basename(w)) || (i === 0 && (w === 'source' || w === '.'));
-  if (!cands.some(isShell)) return null;
-  const toks = [...String(segment).matchAll(/[^\s<>|&;()'"`\\$]+/g)];
-  if (toks.filter((m, i) => isShell(m[0], i)).every((m) => /^\s+-n(?:\s|$)/.test(segment.slice(m.index + m[0].length)))) return null;
+  const files = [];
   for (let i = 0; i < cands.length; i++) {
     if (isShell(cands[i], i)) continue;
     const p = expand(cands[i], cwd);
-    let st; try { st = fs.statSync(p); } catch { continue; }
-    if (!st.isFile() || hangarBinSeatTool(p) || rootSbinHelperSkip(p, cwd)) continue;
+    let st; try { st = fs.statSync(p); } catch { continue; } if (st.isFile() && !hangarBinSeatTool(p) && !rootSbinHelperSkip(p, cwd)) files.push(p);
+  }
+  if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
+    const hit = textWriteDecision(segment, here); if (hit) return hit;
+    if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of files) {
+      const content = readBounded(p); if (content === null) continue;
+      const hit = textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) });
+      if (hit) return hit;
+    }
+  }
+  if (!leadWrap && !cands.some(isShell)) return null;
+  const toks = [...String(segment).matchAll(/[^\s<>|&;()'"`\\$]+/g)];
+  const shellToks = toks.filter((m, i) => isShell(m[0], i));
+  if (shellToks.length && shellToks.every((m) => /^\s+-n(?:\s|$)/.test(segment.slice(m.index + m[0].length)))) return null;
+  for (const p of files) {
     const content = readBounded(p); if (content === null) continue;
     const hit = bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, depth + 1, deadline);
     if (hit) return hit;
@@ -2167,7 +2177,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       }
     }
     const here = { ...payload, cwd };
-    if (/[<>]/.test(segment)) {
+    if (/[<>]/.test(segment) || LEAD_WRAP_RE.test(segment) || /\$\(|`|\\\n/.test(segment)) {
       const hit = redirectScriptDecision(segment, here, depth, deadline);
       if (hit) return hit;
     }

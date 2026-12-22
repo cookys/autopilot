@@ -1609,7 +1609,7 @@ seat_queue_rows() {
         try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && Array.isArray(j.approvals) ? { status: "ok", approvals: j.approvals } : { status: "unreadable" }; }
         catch { return { status: "unreadable" }; }
       };
-      const optinCtx = { optin: { list: optinList, show: (row) => showFor(row.task_id || row.id), fetchBody: false }, approvals: (row) => approvalsFor(row.task_id || row.id) };
+      const optinCtx = { optin: { list: optinList, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
       const refillSeat = process.argv[4] || "";
       let selfOpenedSkipMinutes = NaN;
       try {

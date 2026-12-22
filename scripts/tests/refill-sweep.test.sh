@@ -1274,6 +1274,50 @@ fi
 # Restore the default open queue the later cases expect.
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
 
+
+# ---- opt-in live_service: a marked row without a body is checked through task show ----------------
+# The sweep's seat_queue_rows used to skip task show (fetchBody:false), so a marked queue row whose
+# body / done_when live_service keywords were never checked became a candidate. Old code stays red:
+# no task show read, no live_service reason, and the ticket is listed as a candidate.
+OPTSHOW_DIR="$TEST_TMP/optin-show"; mkdir -p "$OPTSHOW_DIR"
+OPTSHOW_TICKET=01MAF6JC0RNHA6TMDY6MF16KKZ
+printf '[{"task_id":"%s","state":"open","priority":"P1","title":"body-check","refill_ok":true}]
+' "$OPTSHOW_TICKET" > "$OPTSHOW_DIR/queue"
+cat > "$OPTSHOW_DIR/fleet" <<FLEET
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$OPTSHOW_DIR/fleet-calls"
+case "\$1 \$2" in
+  'directory --local') printf 'alpha state=live\n' ;;
+  'peers --json') printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list') printf '[]\n' ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show') printf 'warning before json\n{"title":"body-check","state":"open","waiting_on":null,"refill_ok":true,"body":"重啟後讀回"}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
+  'tasks --assignee') cat "$OPTSHOW_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$OPTSHOW_DIR/fleet"
+make_locks 0
+board_live 0
+: > "$OPTSHOW_DIR/fleet-calls"
+out="$(AUTOPILOT_REFILL_OK_FILE="$OPTSHOW_DIR/refill-ok.tsv" \
+  AUTOPILOT_FLEET_BIN="$OPTSHOW_DIR/fleet" \
+  REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" \
+  REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" \
+  REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" \
+  bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$OPTSHOW_DIR/stderr")"; rc=$?
+assert_eq "$rc" '0' 'optin-live-service: dry run exits 0'
+assert_contains "$out" "\"id\":\"$OPTSHOW_TICKET\",\"reason\":\"live_service\"" 'optin-live-service: marked body keyword refuses the ticket'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$OPTSHOW_TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'optin-live-service: marked live_service ticket stays out of the candidates'
+fi
+assert_contains "$(cat "$OPTSHOW_DIR/fleet-calls" 2>/dev/null)" 'task show' 'optin-live-service: marked row reads task show for its body'
+rm -f "$OPTSHOW_DIR/fleet-calls"
+
 # Fleet discovery must work without a PATH entry, and lock warnings stay on stderr.
 mkdir -p "$HOME/.local/bin"
 cp "$FAKE_DIR/fleet" "$HOME/.local/bin/fleet"

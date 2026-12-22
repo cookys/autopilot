@@ -99,9 +99,9 @@ function eligibilityVerdict(row, ctx) {
   // these. Manual (--task + --manual) callers pass ctx.manual and skip all
   // three. The mark is decided ONLY from the queue row's refill_ok field and
   // the local list (refill-optin.js); task show is never consulted to find a
-  // mark. c.optin is { list, show, fetchBody } — show(row) returns the
-  // `fleet task show` row when a MARKED row still needs its body for the
-  // live_service check (the caller owns the I/O; null = unreadable).
+  // mark. c.optin is { list, show } — show(row) returns the `fleet task show`
+  // row when a MARKED row still needs its body for the live_service check
+  // (the caller owns the I/O; null = unreadable).
   // ctx.approvals(row) returns { status: 'ok', approvals: [...] } or
   // { status: 'unreadable' }. Unmarked rows make no show/approvals calls.
   if (!c.manual) {
@@ -113,9 +113,7 @@ function eligibilityVerdict(row, ctx) {
     // The queue row carries only the title; body / done_when live in `task
     // show`. A marked row whose body has not been read yet must still be
     // charged with the live_service and approval judgments on the full text.
-    // Callers that only inventory (refill-sweep's seat_queue_rows) pass
-    // optin.fetchBody === false: the pinned round re-checks with the body.
-    if (c.optin.fetchBody !== false && c.optin.show && typeof effRow.body !== 'string' && typeof effRow.done_when !== 'string' && typeof effRow.doneWhen !== 'string') {
+    if (c.optin.show && typeof effRow.body !== 'string' && typeof effRow.done_when !== 'string' && typeof effRow.doneWhen !== 'string') {
       const shown = c.optin.show(row)
       if (shown && typeof shown === 'object') effRow = { ...effRow, ...shown }
     }

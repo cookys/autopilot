@@ -2296,3 +2296,43 @@ test('a1-config-prefix: real config-dir samples stay denied (settings, credentia
   denied(call('Grep', { path: opCfg, pattern: 'x' }));
   denied(call('Read', { file_path: `${cfg}/settings.local.json` }));
 });
+
+test('read guard: syntax checks, byte reads, and quoted heredoc file writes stay allowed', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guard-fp-allow-'));
+  const script = path.join(dir, 'script.sh');
+  const js = path.join(dir, 'script.js');
+  const out = path.join(dir, 'out.txt');
+  const other = path.join(dir, 'other.sh');
+  fs.writeFileSync(script, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
+  fs.writeFileSync(js, "require('node:fs').writeFileSync(process.env.HOME + '/.claude/x', 'y');\n");
+  fs.writeFileSync(other, '#!/bin/bash\necho ok\n', { mode: 0o755 });
+  allowed(call('Bash', { command: `sha256sum ${script}` }));
+  allowed(call('Bash', { command: `git show HEAD:${path.basename(script)} | grep cat` }, {}, dir));
+  allowed(call('Bash', { command: `bash -n ${script}` }));
+  allowed(call('Bash', { command: `sh -n ${script}` }));
+  allowed(call('Bash', { command: `node --check ${js}` }));
+  allowed(call('Bash', { command: `node -c ${js}` }));
+  allowed(call('Bash', { command: `cat <<'EOF' > ${out}\ncat ~/.claude/settings.json\nEOF\ncd ${dir} && ./other.sh &` }));
+});
+
+test('read guard: executed scripts, piped reads, and unsafe heredocs stay denied', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guard-fp-deny-'));
+  const script = path.join(dir, 'script.sh');
+  const cfg = path.join(home, '.claude');
+  fs.writeFileSync(script, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
+  const commands = [
+    `bash ${script}`,
+    `bash ${script} -n`,
+    `source ${script}`,
+    `cat ${script} | bash`,
+    "bash <<'EOF'\ncat ~/.claude/settings.json\nEOF",
+    'cat <<EOF\n$(cat ~/.claude/settings.json)\nEOF',
+    `cat <<'EOF' > ${dir}/run.sh\ncat ~/.claude/settings.json\nEOF\nbash ${dir}/run.sh`,
+    `cat <<'EOF' > ${dir}/var.sh\ncat ~/.claude/settings.json\nEOF\nf=${dir}/var.sh; bash $f`,
+    `cat <<'EOF' > ${cfg}/out.txt\ncat x\nEOF`,
+    `cat ${cfg}/.credentials.json`,
+    `D=${dir}; D=${cfg}; cat $D/settings.json`,
+    `python3 -c "print(open('${cfg}/settings.json').read())"`,
+  ];
+  for (const command of commands) denied(call('Bash', { command }));
+});

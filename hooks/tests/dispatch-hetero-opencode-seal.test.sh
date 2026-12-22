@@ -32,6 +32,7 @@ MUT1=""
 MUT2=""
 MUT3=""
 MUT4=""
+MUT5=""
 SEAL_ROOT=""
 FOREIGN_SEAL_DIR=""
 
@@ -68,6 +69,7 @@ cleanup_seal() {
   [ -n "${MUT2:-}" ] && rm -f -- "$MUT2"
   [ -n "${MUT3:-}" ] && rm -f -- "$MUT3"
   [ -n "${MUT4:-}" ] && rm -f -- "$MUT4"
+  [ -n "${MUT5:-}" ] && rm -f -- "$MUT5"
   if [ -n "${SEAL_ROOT:-}" ]; then
     for _seal_cleanup_pid in $(pgrep -f -- "exam-key-proxy.js serve --socket ${SEAL_ROOT}/dispatch-hetero-ocseal-sock-" 2>/dev/null || true); do
       kill -KILL "$_seal_cleanup_pid" 2>/dev/null || true
@@ -79,6 +81,7 @@ cleanup_seal() {
 }
 trap cleanup_seal EXIT
 
+HOST_PROMPT_MARKER="HOST-TEMP-PROMPT-MARKER-$$"
 STUB="$TEST_TMP/bin/opencode"
 cat > "$STUB" <<EOS
 #!/usr/bin/env bash
@@ -92,6 +95,7 @@ host_auth="$HOST_AUTH_PATH"
   echo "EXECUTED=1"
   echo "HOME=\$HOME"
   if [ -n "\$prompt" ]; then echo "PROMPT_OK=1"; else echo "PROMPT_OK=0"; fi
+  if printf '%s' "\$prompt" | grep -q -- "$HOST_PROMPT_MARKER"; then echo "PROMPT_HOST_MARKER=1"; else echo "PROMPT_HOST_MARKER=0"; fi
   if git -C "\${dir:-.}" status --short >/dev/null 2>&1; then echo "GIT_STATUS_OK=1"; else echo "GIT_STATUS_OK=0"; fi
   if git -C "\${dir:-.}" diff --stat >/dev/null 2>&1; then echo "GIT_DIFF_OK=1"; else echo "GIT_DIFF_OK=0"; fi
   echo "GIT_LOG_N=\$(git -C "\${dir:-.}" log --oneline 2>/dev/null | wc -l | tr -d ' ')"
@@ -381,6 +385,31 @@ else
   fail "unrelated same-pattern seal dir disappeared: $FOREIGN_SEAL_DIR"
 fi
 
+# Host-temp prompt: the combined prompt temp is created under TMPDIR, outside every
+# exam allowlist root, so the dispatcher must copy it into SANDBOX_TMP before the
+# read-only bind. A direct bind of the host temp file is rejected by the allowlist.
+HOST_TMP_PROMPT_ROOT="$TEST_TMP/host-temp-prompt"
+mkdir -p "$HOST_TMP_PROMPT_ROOT/tmp"
+HOST_TMP_PROMPT_FILE="$HOST_TMP_PROMPT_ROOT/prompt.txt"
+printf '%s\n' "$HOST_PROMPT_MARKER" > "$HOST_TMP_PROMPT_FILE"
+case "$HOST_TMP_PROMPT_ROOT" in
+  "$SEAL_ROOT"|"$SEAL_ROOT"/*) fail "host prompt root must be outside the exam scratch root" ;;
+esac
+SAVED_TMPDIR="$TMPDIR"
+SAVED_PROMPT="$PROMPT"
+export TMPDIR="$HOST_TMP_PROMPT_ROOT/tmp"
+PROMPT="$HOST_TMP_PROMPT_FILE"
+: > "$UP_LOG"
+run_rail "$SCRIPT" feat/oc-hosttmp-prompt
+export TMPDIR="$SAVED_TMPDIR"
+PROMPT="$SAVED_PROMPT"
+assert_eq "$RC" "0" "sealed opencode with host-temp prompt path exits 0 (error output: $(seal_error_tail))"
+assert_contains "$OUT" 'sealed-read-netless-keyproxy-v1' "host-temp prompt result names the sealed sandbox"
+WT_LINE="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 's/.*: "//;s/"$//')"
+REPORT="$WT_LINE/seal-report.txt"
+assert_contains "$(cat "$REPORT")" 'PROMPT_HOST_MARKER=1' "host-temp prompt is copied into the exam dir and reaches the sandbox"
+assert_no_new_seal_objects "host-temp prompt run"
+
 # Long TMPDIR: the proxy socket lives in its short /tmp dir, so a TMPDIR over 90 chars still works.
 LONG_TMPDIR="$TEST_TMP/tmp/$(printf '%070s' '' | tr ' ' 'l')"
 mkdir -p "$LONG_TMPDIR"
@@ -649,6 +678,57 @@ fi
 find "$SEAL_ROOT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 rm -f -- "$MUT4"; MUT4=""
 assert_no_new_seal_objects "negative control 4 residue cleaned"
+
+# Negative control 5: bind the host temp prompt directly instead of copying it into
+# the exam scratch dir. The allowlist must reject it and the error must carry the
+# mount diagnostic (OPENCODE_SEAL_MOUNT_ERR); removing the copy fix goes red.
+MUT5="$(mktemp "$REPO_ROOT/scripts/dispatch-hetero.seal-mut5-XXXXXX.sh")"
+cp "$SCRIPT" "$MUT5"
+chmod +x "$MUT5"
+if ! node - "$MUT5" <<'NODE'
+const fs = require('fs');
+const p = process.argv[2];
+let s = fs.readFileSync(p, 'utf8');
+const oldCopy = `  if [ "\${OPENCODE_SEAL:-0}" -eq 1 ]; then
+    # The host prompt file is outside the exam allowlist; the exam's private
+    # copy is what the sandbox sees (read-only at /run/opencode-prompt).
+    local _seal_prompt="$SANDBOX_TMP/opencode-prompt"
+    local _seal_cp_err=""
+    if ! _seal_cp_err="$(cp -- "$OPENCODE_PROMPT_FILE" "$_seal_prompt" 2>&1)"; then
+      die_precondition "opencode seal: could not copy the prompt into the exam scratch dir (\${OPENCODE_SEAL_MOUNT_ERR:-no diagnostic}): \${_seal_cp_err:-copy failed}"
+    fi
+    opencode_seal_add_bind "$_seal_prompt" /run/opencode-prompt \\
+      || die_precondition "opencode seal: prompt file cannot be exposed read-only inside the sandbox (\${OPENCODE_SEAL_MOUNT_ERR:-no diagnostic})"
+  fi
+`;
+const newCopy = `  if [ "\${OPENCODE_SEAL:-0}" -eq 1 ]; then
+    opencode_seal_add_bind "$OPENCODE_PROMPT_FILE" /run/opencode-prompt \\
+      || die_precondition "opencode seal: prompt file cannot be exposed read-only inside the sandbox (\${OPENCODE_SEAL_MOUNT_ERR:-no diagnostic})"
+  fi
+`;
+if (!s.includes(oldCopy)) {
+  process.stderr.write('mutation 5 anchors missing\n');
+  process.exit(1);
+}
+s = s.replace(oldCopy, newCopy);
+fs.writeFileSync(p, s);
+NODE
+then
+  fail "negative control 5 mutation did not apply"
+fi
+SAVED_TMPDIR="$TMPDIR"
+SAVED_PROMPT="$PROMPT"
+export TMPDIR="$HOST_TMP_PROMPT_ROOT/tmp"
+PROMPT="$HOST_TMP_PROMPT_FILE"
+: > "$UP_LOG"
+run_rail "$MUT5" feat/oc-mut5
+export TMPDIR="$SAVED_TMPDIR"
+PROMPT="$SAVED_PROMPT"
+assert_neq "$RC" "0" "negative control 5 direct host-temp prompt bind exits non-zero"
+assert_contains "$OUT" 'prompt file cannot be exposed read-only inside the sandbox' "negative control 5 names the prompt bind refusal"
+assert_contains "$OUT" 'outside the exam allowlist' "negative control 5 error carries the mount diagnostic"
+rm -f -- "$MUT5"; MUT5=""
+assert_no_new_seal_objects "negative control 5"
 
 # Process residue detection: a matching proxy-shaped process under our root must be seen.
 PROBE_SOCK="$SEAL_ROOT/dispatch-hetero-ocseal-sock-probe/proxy.sock"

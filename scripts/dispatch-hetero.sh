@@ -15968,8 +15968,15 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
   printf '%s' "${OPENCODE_EDIT_ONLY}$(cat "$PROMPT_FILE")" > "$OPENCODE_PROMPT_FILE"
   seal_runner_prompt_bytes "$OPENCODE_PROMPT_FILE"
   if [ "${OPENCODE_SEAL:-0}" -eq 1 ]; then
-    opencode_seal_add_bind "$OPENCODE_PROMPT_FILE" /run/opencode-prompt \
-      || die_precondition "opencode seal: prompt file cannot be exposed read-only inside the sandbox"
+    # The host prompt file is outside the exam allowlist; the exam's private
+    # copy is what the sandbox sees (read-only at /run/opencode-prompt).
+    local _seal_prompt="$SANDBOX_TMP/opencode-prompt"
+    local _seal_cp_err=""
+    if ! _seal_cp_err="$(cp -- "$OPENCODE_PROMPT_FILE" "$_seal_prompt" 2>&1)"; then
+      die_precondition "opencode seal: could not copy the prompt into the exam scratch dir (${OPENCODE_SEAL_MOUNT_ERR:-no diagnostic}): ${_seal_cp_err:-copy failed}"
+    fi
+    opencode_seal_add_bind "$_seal_prompt" /run/opencode-prompt \
+      || die_precondition "opencode seal: prompt file cannot be exposed read-only inside the sandbox (${OPENCODE_SEAL_MOUNT_ERR:-no diagnostic})"
   fi
   EFFORT_SENT="$EFFORT"
   # argv/env come from lib/opencode-containment.js (`plan --profile implement`): v1 =

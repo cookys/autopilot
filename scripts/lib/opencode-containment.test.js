@@ -293,6 +293,74 @@ function review(bin, extraEnv, script = REVIEW) {
   return spawnSync('bash', [script, '--runner', 'opencode', '--model', 'opencode-go/x', '--diff-file', diff, '--bin', bin],
     { encoding: 'utf8', timeout: 90000, env: { ...process.env, TMPDIR: tmp, ...extraEnv, AUTOPILOT_DISPATCH_RUNS_DIR: runs } });
 }
+// ── v2 auth export gate + v1 oauth/type edge cases (placed before the known dispatch-review supplier_preflight failure) ──
+{
+  const v2stub = path.join(tmp, 'v2-auth-gate-stub.js');
+  fs.writeFileSync(v2stub, `#!/usr/bin/env node
+const fs = require('fs');
+const a = process.argv.slice(2);
+if (a[0] === 'auth' && a[1] === 'export') { process.stdout.write(process.env.STUB_EXPORT || ''); process.exit(0); }
+if (a[0] === 'auth' && a[1] === 'import') {
+  fs.appendFileSync(process.env.STUB_MARKER, JSON.stringify({ file: a[a.length - 1], exists: fs.existsSync(a[a.length - 1]) }) + '\\n');
+  process.exit(0);
+}
+process.exit(2);
+`, { mode: 0o755 });
+  const runV2 = (name, exportContent) => {
+    const root = path.join(tmp, name);
+    fs.mkdirSync(path.join(root, 'work'), { recursive: true });
+    const marker = path.join(tmp, `${name}.imported`);
+    let err = null;
+    try {
+      oc.prepareHomeV2(root, {
+        bin: v2stub,
+        realEnv: { PATH: process.env.PATH, HOME: tmp, STUB_EXPORT: exportContent, STUB_MARKER: marker },
+      });
+    } catch (e) { err = e; }
+    return { err, imported: fs.existsSync(marker), exportGone: !fs.existsSync(path.join(root, 'auth-export.json')) };
+  };
+  const noOauth = runV2('v2-no-oauth', '{"credential":"FAKE-V2-CRED-NOT-REAL"}');
+  ok(!noOauth.err && noOauth.imported && noOauth.exportGone,
+    `v2 export without an account login imports normally (${noOauth.err && noOauth.err.message})`);
+  const deepSecret = 'FAKE-V2-OAUTH-ACCESS-NOT-REAL';
+  const deep = runV2('v2-deep-oauth', JSON.stringify({ outer: { accounts: [{ provider: 'p', credentials: { type: 'oauth', access: deepSecret } }] } }));
+  ok(deep.err && /account login item/.test(deep.err.message) && /login-copies\.md/.test(deep.err.message),
+    `v2 deep nested type oauth stops (${deep.err && deep.err.message})`);
+  ok(!deep.imported, 'v2 deep nested type oauth: no auth import executed');
+  ok(deep.exportGone, 'v2 deep nested type oauth: export file deleted');
+  ok(!deep.err.message.includes(deepSecret), 'v2 deep nested type oauth: message contains no credential content');
+  const notJson = runV2('v2-not-json', '{not json FAKE-V2-NOT-JSON-NOT-REAL');
+  ok(notJson.err && /not valid JSON/.test(notJson.err.message) && /login-copies\.md/.test(notJson.err.message),
+    `v2 non-JSON export stops (${notJson.err && notJson.err.message})`);
+  ok(!notJson.imported && notJson.exportGone, 'v2 non-JSON export: no import, export file deleted');
+
+  const mkData = (name, content) => {
+    const d = path.join(tmp, name, 'opencode');
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'auth.json'), content);
+    return path.join(tmp, name);
+  };
+  const readCopy = (root) => fs.readFileSync(path.join(root, 'home', '.local', 'share', 'opencode', 'auth.json'), 'utf8');
+  // v1: github-copilot is an exception and must not set sawOauth for another model provider.
+  {
+    const d = mkData('oc-copilot-other-provider', JSON.stringify({ 'github-copilot': { type: 'oauth', token: 'FAKE-COPILOT-TOKEN-NOT-REAL' } }));
+    let err = null;
+    try { oc.prepareHome(path.join(tmp, 'oc-copilot-other-root'), d, 'anthropic/claude'); } catch (e) { err = e; }
+    ok(!err, `v1 github-copilot with another provider model is not refused (${err && err.message})`);
+    eq(JSON.parse(readCopy(path.join(tmp, 'oc-copilot-other-root'))),
+      { 'github-copilot': { type: 'oauth', token: 'FAKE-COPILOT-TOKEN-NOT-REAL' } },
+      'v1 github-copilot copy still carries the entry');
+  }
+  // v1: non-string type prints only typeof, never nested content.
+  {
+    const nested = 'FAKE-NESTED-TYPE-SECRET-NOT-REAL';
+    const d = mkData('oc-type-object', JSON.stringify({ p: { type: { token: nested } } }));
+    let msg = null;
+    try { oc.prepareHome(path.join(tmp, 'oc-type-object-root'), d, 'p/m'); } catch (e) { msg = e.message; }
+    ok(msg && /unrecognised type object/.test(msg), `v1 object type refused with typeof only (${msg})`);
+    ok(!msg || !msg.includes(nested), 'v1 object type message contains no nested content');
+  }
+}
 {
   // v1: unchanged shape (--dir / --pure / --variant), same canonical env, scratch cwd empty
   const st = bashStub('sh-stub-v1', '1.19.2', SHIP);

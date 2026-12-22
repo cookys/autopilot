@@ -145,7 +145,8 @@ function filterAuthForCopy(parsed, model) {
   for (const [provider, entry] of entries) {
     const t = entry && typeof entry === 'object' ? entry.type : undefined;
     if (t !== 'api' && t !== 'oauth') {
-      return fail(`opencode auth.json provider "${provider}" has unrecognised type ${JSON.stringify(t ?? null)} (field "type") — refusing to copy (see docs/dev/login-copies.md)`);
+      const shown = typeof t === 'string' ? JSON.stringify(t) : typeof t;
+      return fail(`opencode auth.json provider "${provider}" has unrecognised type ${shown} (field "type") — refusing to copy (see docs/dev/login-copies.md)`);
     }
   }
   const needed = providerOf(model);
@@ -153,8 +154,8 @@ function filterAuthForCopy(parsed, model) {
   let sawOauth = false;
   for (const [provider, entry] of entries) {
     if (entry.type === 'oauth') {
-      sawOauth = true;
       if (provider === 'github-copilot') { filtered[provider] = entry; continue; }
+      sawOauth = true;
       if (!needed) {
         return fail(`opencode auth.json has oauth provider "${provider}" and no provider can be determined from the model — refusing to copy (see docs/dev/login-copies.md)`);
       }
@@ -343,6 +344,15 @@ function makeCleanHome(root) {
   };
 }
 
+// The v2 auth export format has no reliable field schema: a credential object of
+// type "oauth" anywhere in the tree means an account login is present, even if
+// unused. Stop instead of importing the whole export.
+function containsOauthEntry(value) {
+  if (!value || typeof value !== 'object') return false;
+  if (value.type === 'oauth') return true;
+  return Object.values(value).some(containsOauthEntry);
+}
+
 // v2 credentials live in opencode.db: export from the REAL environment, import under the
 // clean one, delete the export file whatever happens (it holds secrets in plaintext).
 function prepareHomeV2(root, { bin, realEnv }) {
@@ -356,6 +366,13 @@ function prepareHomeV2(root, { bin, realEnv }) {
       r = spawnSync(bin, ['auth', 'export', '--standalone'], { env: realEnv || process.env, stdio: ['ignore', fd, 'pipe'], encoding: 'utf8', timeout: 120000 });
     } finally { fs.closeSync(fd); }
     if (r.error || r.status !== 0) throw new Error(`opencode auth export failed: ${r.error ? r.error.message : `rc=${r.status} ${String(r.stderr || '').slice(0, 200)}`}`);
+    let exported;
+    try { exported = JSON.parse(fs.readFileSync(exp, 'utf8')); } catch {
+      throw new Error('opencode auth export is not valid JSON — refusing to import (see docs/dev/login-copies.md)');
+    }
+    if (containsOauthEntry(exported)) {
+      throw new Error('opencode auth export contains an account login item (type "oauth") — refusing to import (see docs/dev/login-copies.md)');
+    }
     const cleanEnv = { ...(realEnv || process.env), ...clean };
     for (const k of CLEARED_ENV) delete cleanEnv[k];
     delete cleanEnv.OPENCODE_CONFIG_CONTENT;

@@ -351,6 +351,27 @@ test('awaitingTextFor treats blank explicit text as not given: step card still w
   assert.equal(od.awaitingTextFor({ kind: 'step', question: '問題' }, '確認服務正常'), '確認服務正常');
 });
 
+// A blank explicit --awaiting-operator is refused by the CLI before awaitingTextFor runs
+// (open-decision.js line 1703), so the blank-is-not-given fallthrough that the test above
+// checks directly is unreachable through `close`. This pins the real contract at that entry:
+// the card is left untouched. It cannot go red on an awaitingTextFor change, and says so.
+test('close refuses a blank --awaiting-operator instead of guessing the step text (CLI entry: awaitingTextFor is not reached)', () => {
+  const s = scratch();
+  try {
+    const id = openStep(s);
+    const closed = s.run(['close', '--id', id, '--answer', 'done', '--awaiting-operator', '   ', '--cwd', s.repo]);
+    assert.notEqual(closed.status, 0, 'a blank --awaiting-operator must be refused, not accepted');
+    assert.match(closed.stderr, /--awaiting-operator needs the step the operator must do/);
+    const card = s.card(id);
+    assert.equal(card.status, 'open', 'the card must not move on a refused close');
+    assert.equal(card.answer, undefined);
+    assert.equal(card.awaiting_operator, undefined);
+    assert.equal(card.answered_at, undefined);
+  } finally {
+    s.cleanup();
+  }
+});
+
 test('panel answer and executor delivery use the same step awaiting transition', () => {
   const od = require('../scripts/open-decision.js');
   const s = scratch();

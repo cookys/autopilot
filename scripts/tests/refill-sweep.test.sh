@@ -1149,6 +1149,28 @@ mut_scan=0
 [ -s "$LQ_DIR/git-calls" ] && mut_scan=1
 grep -q 'lock list' "$LQ_DIR/fleet-calls" 2>/dev/null && mut_scan=1
 assert_eq "$mut_scan" '1' 'large queue NEG: lock/board/git scan runs without the early exit'
+# Negative control for the old write: pass the whole queue JSON as an argv argument again.
+# The >300KB argv hits E2BIG, the prescan falls back to the full scan, and the early row is gone.
+LQ_OLD="$LQ_DIR/old-argv"; mkdir -p "$LQ_OLD"
+cp "$SCRIPT" "$LQ_OLD/refill-sweep.sh"
+ln -s "$REPO_ROOT/scripts/lib" "$LQ_OLD/lib"
+python3 - "$LQ_OLD/refill-sweep.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = 'queue_file="$(refill_json_spill seat-prescan "$queue_text")" || return 1'
+assert old in s
+s = s.replace(old, 'queue_file="$queue_text"')
+open(p, 'w').write(s)
+PY
+: > "$LQ_DIR/fleet-calls"; rm -f "$LQ_DIR/git-calls" "$LQ_DIR/board-calls"
+old_lq="$(lq_run "$LQ_OLD/refill-sweep.sh")"
+assert_not_contains "$old_lq" '"no_scan":true' 'large queue OLD NEG: argv delivery hits E2BIG and does not exit early'
+old_scan=0
+[ -s "$LQ_DIR/board-calls" ] && old_scan=1
+[ -s "$LQ_DIR/git-calls" ] && old_scan=1
+grep -q 'lock list' "$LQ_DIR/fleet-calls" 2>/dev/null && old_scan=1
+assert_eq "$old_scan" '1' 'large queue OLD NEG: argv E2BIG falls back to the full scan'
 unset AUTOPILOT_REFILL_OK_FILE
 
 # Fleet discovery must work without a PATH entry, and lock warnings stay on stderr.

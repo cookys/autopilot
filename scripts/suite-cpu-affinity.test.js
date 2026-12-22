@@ -13,6 +13,10 @@ const SEL = path.join(__dirname, 'affected-suites.js');
 const SINGLE = path.join(__dirname, 'check-single-home.sh');
 const REAL_TASKSET = ['/usr/bin/taskset', '/bin/taskset'].find((p) => fs.existsSync(p));
 
+// first entry of the shipped list, so the file-based (no env override) refusal stays covered
+const LISTED_HOT_HOST = fs.readFileSync(path.join(__dirname, 'hot-hosts.txt'), 'utf8')
+  .split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
+
 function sandbox() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cpu-aff-'));
   const bin = path.join(home, 'bin');
@@ -40,10 +44,10 @@ test('no taskset on a non-hot host by default; a hot host pins 4 CPUs, AUTOPILOT
   const dir = makeRepo(); const sb = sandbox();
   try {
     // a big dev host keeps every core: pinning there only slows the merge gate
-    let r = run(dir, { ...sb.env, AUTOPILOT_HOSTNAME: 'devbox', AUTOPILOT_HOT_HOSTS: 'aimax395' });
+    let r = run(dir, { ...sb.env, AUTOPILOT_HOSTNAME: 'devbox', AUTOPILOT_HOT_HOSTS: 'host-e' });
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     assert.ok(!fs.existsSync(sb.log), 'non-hot host must not taskset');
-    r = run(dir, { ...sb.env, AUTOPILOT_HOSTNAME: 'aimax395', AUTOPILOT_HOT_HOSTS: 'aimax395' }, '--fast');
+    r = run(dir, { ...sb.env, AUTOPILOT_HOSTNAME: 'host-e', AUTOPILOT_HOT_HOSTS: 'host-e' }, '--fast');
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     const first = fs.readFileSync(sb.log, 'utf8').trim().split('\n');
     assert.ok(first.every((l) => /^-c \d+(,\d+){0,3} /.test(l)), first.join('|'));
@@ -57,7 +61,7 @@ test('no taskset on a non-hot host by default; a hot host pins 4 CPUs, AUTOPILOT
 test('hot host refuses a long run, lets --fast through; env list, bypass and non-hot host behave', () => {
   const dir = makeRepo(); const sb = sandbox();
   try {
-    const hot = { ...sb.env, AUTOPILOT_HOSTNAME: 'aimax395' };
+    const hot = { ...sb.env, AUTOPILOT_HOSTNAME: LISTED_HOT_HOST };
     let r = run(dir, hot);
     assert.strictEqual(r.status, 2, r.stdout + r.stderr);
     assert.match(r.stderr, /hot-host list/);

@@ -11,7 +11,7 @@ const run = (input, env = {}) => spawnSync('node', [HOOK], { input: JSON.stringi
 const send = (content, tool = 'mcp__fleet__send') => ({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { content } });
 
 test('(a) unsourced operator quote is denied, with how to fix', () => {
-  const r = run(send('操作員本席原話：「對調好了，等會開機」'));
+  const r = run(send('操作員本席原話：「示例內容」'));
   const o = JSON.parse(r.stdout).hookSpecificOutput;
   assert.strictEqual(o.permissionDecision, 'deny');
   assert.match(o.permissionDecisionReason, /message id/);

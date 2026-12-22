@@ -162,19 +162,19 @@ function seatSession(f, address) {
 }
 test('seat session (no address env, FLEET_SEAT only) resolves the PM seat via whoami and records', () => {
   const f = setup([user(), assistant(text('done'))]);
-  assert.equal(seatSession(f, 'cookys/cookys-ctl/pm--claude'), null);
+  assert.equal(seatSession(f, 'user/host-d/pm--claude'), null);
   const rows = fs.readFileSync(path.join(f.dir, 'state/pm-own-fault-gate.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(rows.length, 1);
   assert.deepEqual({ evaluated: rows[0].evaluated, hit: rows[0].hit, mode: rows[0].mode }, { evaluated: true, hit: false, mode: 'block' });
 });
 test('seat session whose whoami resolves a non-PM seat writes nothing', () => {
   const f = setup([user(), assistant(text('done'))]);
-  assert.equal(seatSession(f, 'cookys/host/worker--claude'), null);
+  assert.equal(seatSession(f, 'user/host/worker--claude'), null);
   assert.equal(fs.existsSync(path.join(f.dir, 'state')), false);
 });
 test('defined FLEET_ADDRESS PM seat still records (authoritative env seat)', () => {
   const f = setup([user(), assistant(text('done'))]);
-  const env = { HOME: f.dir, AUTOPILOT_STATE_DIR: f.dir, FLEET_SEAT: 'pm--claude', AUTOPILOT_PM_OWN_FAULT_GATE: 'block', FLEET_ADDRESS: 'cookys/cookys-ctl/pm--claude' };
+  const env = { HOME: f.dir, AUTOPILOT_STATE_DIR: f.dir, FLEET_SEAT: 'pm--claude', AUTOPILOT_PM_OWN_FAULT_GATE: 'block', FLEET_ADDRESS: 'user/host-d/pm--claude' };
   assert.equal(gate.main(f.raw, env), null);
   const rows = fs.readFileSync(path.join(f.dir, 'state/pm-own-fault-gate.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(rows.length, 1);

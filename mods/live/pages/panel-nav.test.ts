@@ -15,8 +15,8 @@ const t = makeT('zh-TW')
 const nowMs = Date.parse('2026-12-21T00:00:00Z')
 const text = (rows: { text: string }[][]) => rows.map(r => r.map(s => s.text).join('')).join('\n')
 
-const card = { id: 'd-xl270d', title: 'xl270d GPU5/7 對調', question: '要不要對調 GPU5/7？', background: null, options: [{ label: '可以', detail: '', recommended: true }, { label: '先不要', detail: '', recommended: false }] }
-const aw = [{ id: 'd-xl270d', title: 'xl270d GPU5/7 對調', question: '要不要對調 GPU5/7？', operator_steps: ['把 GPU5 與 GPU7 對調'] }]
+const card = { id: 'd-host-c', title: 'host-c GPU5/7 對調', question: '要不要對調 GPU5/7？', background: null, options: [{ label: '可以', detail: '', recommended: true }, { label: '先不要', detail: '', recommended: false }] }
+const aw = [{ id: 'd-host-c', title: 'host-c GPU5/7 對調', question: '要不要對調 GPU5/7？', operator_steps: ['把 GPU5 與 GPU7 對調'] }]
 const asks = [{ status: '未答', count: 1, at: '2026-12-21T00:00:00Z', ask: '部署要今晚上線？', answer: null }]
 
 const ctxOf = (pageAsks = asks) => ({
@@ -38,7 +38,7 @@ test('decide detail does not contain 等你動手; 8 待辦 lists the fixture ca
   expect(decideText).not.toContain('等你動手')
   expect(decideText).toContain('可以')
   const todoText = text(todoPage.render(ctxOf()).body)
-  expect(todoText).toContain('xl270d GPU5/7 對調')
+  expect(todoText).toContain('host-c GPU5/7 對調')
   expect(todoText).toContain('把 GPU5 與 GPU7 對調')
 })
 

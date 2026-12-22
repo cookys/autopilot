@@ -229,7 +229,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger**: 3.0.0 之後；mods shipped with 3.0.0 AND hangar lab-ingress v2 `lab preview` decided
 - **Trigger-Type**: peer
 - **Effort**: M
-- **Source**: fleet `01M45R3JWAVVZ5WDTQ4M89A503` from hangar--claude-2 (2026-10-05, on cookys' request); replied `01M45R4M3V0999MB5HEV8E7R84`
+- **Source**: fleet `01M45R3JWAVVZ5WDTQ4M89A503` from hangar--claude-2 (2026-10-05, on the user's request); replied `01M45R4M3V0999MB5HEV8E7R84`
 - **Pointer**: project/backlog/lab-ingress-preview-integration.md
 - **Context**: review server self-registers; a PreToolUse hook (not skill text) routes ad-hoc previews to `lab preview` with a LAN-bound registered fallback; registry format co-defined with hangar.
 
@@ -1373,7 +1373,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-11-19
 - **Origin**: peer
-- **Reporter**: cookys/aimax395/pm--claude
+- **Reporter**: user/host-e/pm--claude
 - **Report**: 01M7RP1YE7JDT0N66AM1KY01NK
 - **Reply**: none
 - **Problem**: PM 599 則殘餘 9.85%，最大組 courier chat 31 則沒有規則。fleet-replay 殘餘加方括號前綴直方圖（不印內文），PM 跑一次取前 3 種，各補一條規則與測試。
@@ -1389,7 +1389,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-11-19
 - **Origin**: peer
-- **Reporter**: cookys/aimax395/pm--claude
+- **Reporter**: user/host-e/pm--claude
 - **Report**: 01M7RQPXFZYHEWAER07C3YRFHE
 - **Reply**: none
 - **Problem**: 5e4302c88 的 pii-read-guard 在 repo 內擋下 16 個追蹤檔（docs/plans 下舊評測的 raw log 與 transcript jsonl，命中多為 3 個以上真格式 email 或像手機號碼的數字），代理讀不到這些證據檔，只能改走 safe-inspect。
@@ -1868,7 +1868,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-11-29
 - **Origin**: peer
-- **Reporter**: cookys/aimax395/pm--claude
+- **Reporter**: user/host-e/pm--claude
 - **Report**: 01M8KBPKG5YXSVGPZA05DCY0J8
 - **Reply**: none
 - **Problem**: 訊息引述操作員時，只要附上形似 message id 或 d-id 的字串就放行，不查該 id 是否存在、是否出自操作員。
@@ -1876,7 +1876,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Trigger**: 出現一次附假 id 的引述，或下次修改 operator-quote-source-guard 時
 - **Trigger-Type**: event
 - **Effort**: S
-- **Source**: PEER-REPORTED cookys/aimax395/pm--claude 2026-11-29
+- **Source**: PEER-REPORTED user/host-e/pm--claude 2026-11-29
 - **Pointer**: none
 
 ### verifier-calibration receipt 會因 grader 套件版本漂移而過期
@@ -1889,7 +1889,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Reply**: 2026-11-30 01M8M9G4JX6WDGHW5B22JSH665
 - **Problem**: run-swe-personal.py 要求本機 grader 指紋有 verifier-calibration receipt；grader 的 python 套件（openai 3.60→3.57）一變，指紋就變，既有 receipt 失效，harness 拒跑，只能用 --no-verifier-calibration 讓紀錄變成 official_score_eligible=false。
 - **Impact**: 每次套件漂移都擋正式或重跑的評測；繞過後紀錄不能算正式分。
-- **Trigger**: next harness run on cookys-aimax395 that hits the no-verifier-calibration-receipt refusal, or the next grader dependency bump
+- **Trigger**: next harness run on host-e that hits the no-verifier-calibration-receipt refusal, or the next grader dependency bump
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: PM ruling on task 01M8M617PB (GLM-5.4 rerun), 2026-11-30
@@ -1914,7 +1914,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-11-30
 - **Origin**: peer
-- **Reporter**: cookys/aimax395/pm--claude
+- **Reporter**: user/host-e/pm--claude
 - **Report**: 01M8P90E5G97G3D86EXZH2K8XE
 - **Reply**: none
 - **Problem**: c01 單只交了目錄半（bash-workdir-prefix）。工具半（每個新 session 手動 ToolSearch 載入 fleet MCP 等 deferred 工具）repo 內無任何 hook／腳本處理，grep ToolSearch 於 hooks／scripts 只命中測試檔。
@@ -1930,7 +1930,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-11-30
 - **Origin**: peer
-- **Reporter**: cookys/aimax395/pm--claude
+- **Reporter**: user/host-e/pm--claude
 - **Report**: 01M8P934Q3SWCYT6K4WYP6MD4J
 - **Reply**: none
 - **Problem**: origin/main 停在 2.34.9，落後 develop 約 8576 個 commit（develop 為 3.0.0-alpha.14）。無已知讀者：GitHub 預設分支是 develop，live 釘 develop sha。PM 裁定現在不合 main。cd 前綴 hook 的 24 小時量測不依賴 main，688ac522 已在 live，今天起量。
@@ -1946,7 +1946,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-11-30
 - **Origin**: peer
-- **Reporter**: cookys/cuda/game-lead--claude
+- **Reporter**: user/host-f/game-lead--claude
 - **Report**: 01M8PFCT7FKG4BZTM84QAR623R
 - **Reply**: 2026-11-30 01M8PFCT7FKG4BZTM84QAR623R
 - **Problem**: 遊戲組在 git commit 的訊息裡只是寫到 kimi 這個詞，整條指令就被擋，理由是會把主機事實送給中國供應商。實際上沒有任何呼叫或外送。
@@ -1963,7 +1963,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-11-30
 - **Origin**: peer
-- **Reporter**: cookys/aimax395/pm--claude
+- **Reporter**: user/host-e/pm--claude
 - **Report**: 01M8PT994S6YR6DEJZPM5BPQXA
 - **Reply**: 2026-12-01 01M8PT994S6YR6DEJZPM5BPQXA
 - **Problem**: 額度池閒置通知只說去找標了 noncq-ok 的列，但 backlog 沒有這個欄位，也沒人標。每次都要人手動挑列、排進佇列。drain 另看 capacity 的 pace 檔，agyclaude 那列是 stale 不合格，通知卻說閒置 100%，判斷不一致。
@@ -1993,7 +1993,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-02
 - **Origin**: peer
-- **Reporter**: cookys/aimax395/pm--claude
+- **Reporter**: user/host-e/pm--claude
 - **Report**: 01M8VQVW1DJ3C4KZFRXBTV18ZZ
 - **Reply**: none
 - **Problem**: PM 裁定 msg id 目前不能當 M6 閘的 Plan 來源
@@ -2009,7 +2009,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-02
 - **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Reporter**: user/host-d/pm--claude
 - **Report**: 01M8VVWYQMQH6284EZASXAT6BE
 - **Reply**: none
 - **Problem**: 只列名稱的 --sweep 也被守門擋住，PM 與各席都無法核實 SEED_LEFTOVER
@@ -2039,7 +2039,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Reporter**: user/host-d/pm--claude
 - **Report**: 01M8WN6TNY89VYFPWPG1PTV2RS
 - **Reply**: none
 - **Problem**: parked：stage-graph 在 plan-tracking-resume S0 標為不做；要重啟須先有 pm 計畫 scope。分支 feat/flow-p2-r4 @ b3c77716c 保留不刪。
@@ -2055,7 +2055,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Reporter**: user/host-d/pm--claude
 - **Report**: 01M8WR02G0AGKKMXCVER087ZKE
 - **Reply**: none
 - **Problem**: parked：分支 feat/tracking-loss-single-home @ e5e8a6ee7 保留。重啟先修兩項：JS 的 # 欄位與 * 續行被當註解放行；guard 不可讀仍 exit 0。收據 base 到時再定。
@@ -2071,7 +2071,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Reporter**: user/host-d/pm--claude
 - **Report**: 01M8WRDHAYF3GN09KK8VB22KSK
 - **Reply**: none
 - **Problem**: tip 多出一個印不出紅例名的崩潰，且 rc 與已列紅例同基準時仍放行。PM 裁定要改成 fail-closed，排下一批。
@@ -2088,7 +2088,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Reporter**: user/host-d/pm--claude
 - **Report**: 01M8WRDHAYF3GN09KK8VB22KSK
 - **Reply**: none
 - **Problem**: 22106079a 最後的 # 後綴修正在審查兩輪上限後才做，以 PM 上限裁定併入，沒有異質審查。下次改到此段時補審。
@@ -2104,7 +2104,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Reporter**: user/host-d/pm--claude
 - **Report**: 01M8WTZZ7813JNP5HPWMQQY8DQ
 - **Reply**: none
 - **Problem**: fail-closed 修正只用沙箱 fixture 卡驗過正反例，沒用真卡。下次操作員真的給 grant 時順帶驗。
@@ -2120,7 +2120,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Reporter**: user/host-d/pm--claude
 - **Report**: 01M8X2GZ8KC8WVSZH02RCA9EMF
 - **Reply**: none
 - **Problem**: 45 支套件在整合前的 develop 就是紅的，未逐支查因；其中 dispatch-hetero 在 live 8c5d0f3a4 與 fae09b3ff 都紅（pi runner 缺 --model 的拒絕訊息）
@@ -2203,7 +2203,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Reporter**: user/host-d/pm--claude
 - **Report**: 01M8X8SDYAWJX2GBKXG46THVQR
 - **Reply**: none
 - **Problem**: 簽章比對放不掉清單外崩潰。要改成紅例名單以外的非零一律擋，先以影子模式量誤擋。
@@ -2443,7 +2443,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-03
 - **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Reporter**: user/host-d/pm--claude
 - **Report**: 01M8YNSR0QBEZZ7DJ55BV8J5KW
 - **Reply**: none
 - **Problem**: 乾淨 develop 紅 5 項：stop-aggregator、askpm-disposition-auto、askpm-reply-writer、hook-log-autopilot、codex-mirror-require-closure；每次併入手工比對紅清單，逐支查因、清單只縮不增
@@ -2579,7 +2579,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-04
 - **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Reporter**: user/host-d/pm--claude
 - **Report**: PM 01M8ZFHR5X91T4EM1MYJXKKCC5
 - **Reply**: none
 - **Problem**: main 落後 develop 9489 個提交，合併被 m6-merge-gate 判 no_plan，雖然這些機制都已在 develop 過閘
@@ -2596,7 +2596,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-04
 - **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Reporter**: user/host-d/pm--claude
 - **Report**: 01M8ZJYKET6W33NN4B2PVDXQHV
 - **Reply**: none
 - **Problem**: 一次合併只能掛一個計畫 id，但一份計畫的 M1-M3 改動常在同一分支，收據要列全部改檔，閘回 scope_not_covered
@@ -2680,7 +2680,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-05
 - **Origin**: peer
-- **Reporter**: cookys/4124gs-seats-twgame/fleet--claude
+- **Reporter**: user/host-a-user/fleet--claude
 - **Report**: 01M8TV9A8GR4C1HRP6M31NBPN9
 - **Reply**: none
 - **Problem**: fleet 端 resume --brief 已有；autopilot 派工腳本尚未寫 in_flight 也不取 brief，接點未定義。
@@ -2696,7 +2696,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-05
 - **Origin**: peer
-- **Reporter**: cookys/4124gs-seats-twgame/fleet--claude
+- **Reporter**: user/host-a-user/fleet--claude
 - **Report**: 01M8TV9A8GR4C1HRP6M31NBPN9
 - **Reply**: none
 - **Problem**: scripts/lib/agent-event-emit.sh 與 hooks/lease-progress-emit.js 已有，codex、grok、kimi、agy、opencode 的包裝與子代理事件覆蓋缺口未盤點；先盤點再實作。
@@ -2712,7 +2712,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Status**: open
 - **Since**: 2026-12-08
 - **Origin**: peer
-- **Reporter**: cookys/cookys-ctl/pm--claude
+- **Reporter**: user/host-d/pm--claude
 - **Report**: 01M9A4AAWX1KBJXG0BBWM2SNXQ
 - **Reply**: none
 - **Source**: 01M9A4AAWX1KBJXG0BBWM2SNXQ

@@ -24,6 +24,59 @@ ISO="$REPO_ROOT/scripts/isolated-run.sh"
 # $REPO_ROOT/scripts, so a fixed name would let two runs clobber each
 # other. Cleanup removes only the file this run created.
 _MUTANT_SUFFIX="$$-$RANDOM-$RANDOM"
+# _iso_poll <attempts> <interval> <shell-cmd...>: re-evaluate the command
+# every interval until it exits 0 (return 0) or the attempts run out
+# (return 1). Replaces fixed "sleep, then check once" waits so a case
+# proceeds the moment its condition holds instead of paying the whole
+# sleep under load.
+_iso_poll() {
+  local _attempts="$1" _interval="$2"; shift 2
+  local _i
+  for (( _i = 0; _i < _attempts; _i++ )); do
+    if "$@"; then return 0; fi
+    sleep "$_interval"
+  done
+  "$@"
+}
+# Round 12: cleanup may only signal PIDs this suite itself started, and
+# only while they are still children of this test process. Each case
+# records the PIDs it launched (mutant/background runs, filler groups,
+# victim sleeps) in _ISO_OWN_PIDS; _iso_reap_own kills a recorded PID
+# only when /proc/<pid> still names this shell as its parent, so a
+# recycled number that now belongs to some other process is never
+# signalled. kill/wait are plain builtins here on purpose: `timeout`
+# cannot wait for a process it did not start, and wrapping kill in
+# timeout changes its exit status. The trap runs at EXIT, before
+# finalize_test exits, so a case that fails partway still reaps what it
+# started.
+_ISO_OWN_PIDS=()
+_iso_own_live() { # <pid>: 1 when <pid> is a live child of this shell
+  local _pid="${1:-}" _ppid
+  [ -n "$_pid" ] && case "$_pid" in *[!0-9]*) return 1 ;; esac || return 1
+  [ "$_pid" -gt 1 ] 2>/dev/null || return 1
+  _ppid="$(timeout -k 5 10 ps -o ppid= -p "$_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+  [ "$_ppid" = "$$" ]
+}
+_iso_reap_own() { # [<pid>...]: TERM then KILL recorded live children only
+  local _pid _ppid
+  if [ "$#" -gt 0 ]; then
+    _ISO_OWN_PIDS=("$@")
+  fi
+  for _pid in "${_ISO_OWN_PIDS[@]}"; do
+    _iso_own_live "$_pid" || continue
+    kill -TERM "$_pid" 2>/dev/null || true
+    for _i in 1 2 3 4 5 6 7 8 9 10; do
+      _iso_own_live "$_pid" || break
+      sleep 0.1
+    done
+    _iso_own_live "$_pid" && kill -KILL "$_pid" 2>/dev/null || true
+    wait "$_pid" 2>/dev/null || true
+  done
+  _ISO_OWN_PIDS=()
+}
+# Chain after lib.sh's cleanup_test_tmp (a plain `trap` would replace it):
+# reap this suite's own recorded children first, then remove TEST_TMP.
+trap '_iso_reap_own; cleanup_test_tmp' EXIT
 unset AUTOPILOT_ISO_TMP_PARENT AUTOPILOT_ISOLATED AUTOPILOT_ISO_MARKER \
   AUTOPILOT_ISO_TOKEN AUTOPILOT_ISO_OUTER_PIDNS DBUS_SESSION_BUS_ADDRESS \
   TMUX TMUX_PANE 2>/dev/null || true
@@ -31,10 +84,10 @@ unset AUTOPILOT_ISO_TMP_PARENT AUTOPILOT_ISOLATED AUTOPILOT_ISO_MARKER \
 if [ ! -x "$ISO" ]; then fail "isolated-run.sh missing or not executable: $ISO"; finalize_test; fi
 
 # --- Usage: no command -> exit 2 + usage line -------------------------------
-OUT="$(timeout 30 bash "$ISO" 2>&1)"; RC=$?
+OUT="$(timeout -k 5 30 bash "$ISO" 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "no command exits 2"
 assert_contains "$OUT" "Usage" "no command prints usage"
-OUT="$(timeout 30 bash "$ISO" -- 2>&1)"; RC=$?
+OUT="$(timeout -k 5 30 bash "$ISO" -- 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "'--' alone exits 2"
 
 # --- Fail-closed: no bwrap on PATH -> 97, command never runs ----------------
@@ -45,7 +98,7 @@ for _u in bash sh mktemp mkdir rm cat readlink printf timeout; do
   [ -n "$_p" ] && ln -sf "$_p" "$FAKE_BIN/$_u"
 done
 MARKER_OUT="$TEST_TMP/bwrap-absent-marker"
-OUT="$(PATH="$FAKE_BIN" timeout 30 bash "$ISO" touch "$MARKER_OUT" 2>&1)"; RC=$?
+OUT="$(PATH="$FAKE_BIN" timeout -k 5 30 bash "$ISO" touch "$MARKER_OUT" 2>&1)"; RC=$?
 assert_exit_code "$RC" 97 "bwrap absent exits 97"
 assert_file_absent "$MARKER_OUT" "bwrap absent: command is not executed"
 
@@ -72,23 +125,23 @@ R3_PATH="$R3_FAKE_BIN:$PATH"
 # Running from inside the fake home (not a git repo) must refuse with exit 2
 # and the command must never run.
 R3_MARKER="$TEST_TMP/r3-home-marker"
-(cd "$R3_HOME" && timeout 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
-  timeout 30 bash "$ISO" -- touch "$R3_MARKER" 2>/dev/null); RC=$?
+(cd "$R3_HOME" && timeout -k 5 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+  timeout -k 5 30 bash "$ISO" -- touch "$R3_MARKER" 2>/dev/null); RC=$?
 assert_exit_code "$RC" 2 "running from the fake home exits 2"
 assert_file_absent "$R3_MARKER" "home workdir refusal: command never ran"
 
 # --workdir pointing at the fake home is refused, too.
-OUT="$(timeout 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
-  timeout 30 bash "$ISO" --workdir "$R3_HOME" -- true 2>&1)"; RC=$?
+OUT="$(timeout -k 5 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+  timeout -k 5 30 bash "$ISO" --workdir "$R3_HOME" -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "--workdir at the home exits 2"
 assert_contains "$OUT" "refus" "--workdir at the home prints a refusal reason"
 
 # --workdir at the root is refused, and --rw at the home is refused.
-OUT="$(timeout 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
-  timeout 30 bash "$ISO" --workdir / -- true 2>&1)"; RC=$?
+OUT="$(timeout -k 5 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+  timeout -k 5 30 bash "$ISO" --workdir / -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "--workdir at the root exits 2"
-OUT="$(timeout 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
-  timeout 30 bash "$ISO" --workdir "$R3_WORK" --rw "$R3_HOME" -- true 2>&1)"; RC=$?
+OUT="$(timeout -k 5 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+  timeout -k 5 30 bash "$ISO" --workdir "$R3_WORK" --rw "$R3_HOME" -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "--rw at the home exits 2"
 
 # A workdir under the home whose first component is not a login name is not
@@ -96,15 +149,15 @@ assert_exit_code "$RC" 2 "--rw at the home exits 2"
 # instead; either way it must not print the home refusal). A first-level
 # login directory under the home is refused.
 mkdir -p "$R3_HOME/proj/sub"
-OUT="$(timeout 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
-  timeout 30 bash "$ISO" --workdir "$R3_HOME/proj" -- true 2>&1)"; RC=$?
+OUT="$(timeout -k 5 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+  timeout -k 5 30 bash "$ISO" --workdir "$R3_HOME/proj" -- true 2>&1)"; RC=$?
 case "$OUT" in
   *refus*home*) fail "workdir under home (non-login first component) refused as homeish" ;;
   *) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
 esac
 mkdir -p "$R3_HOME/.config/app"
-OUT="$(timeout 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
-  timeout 30 bash "$ISO" --workdir "$R3_HOME/.config/app" -- true 2>&1)"; RC=$?
+OUT="$(timeout -k 5 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+  timeout -k 5 30 bash "$ISO" --workdir "$R3_HOME/.config/app" -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "--workdir under a first-level login directory exits 2"
 
 # --- Cleanup must not scan the host's process table (round 10) -------------
@@ -121,29 +174,29 @@ assert_exit_code "$RC" 2 "--workdir under a first-level login directory exits 2"
 # end-to-end in under 10 seconds. Every command is prefixed with timeout.
 _iso_r10_work="$TEST_TMP/r10-work"; mkdir -p "$_iso_r10_work"
 _iso_r10_parent="$TEST_TMP/r10-iso-parent"; mkdir -p "$_iso_r10_parent"
-_iso_r10_start=$(timeout 10 date +%s%N)
-timeout 30 env AUTOPILOT_ISO_TMP_PARENT="$_iso_r10_parent" \
-  timeout 30 bash "$ISO" --workdir "$_iso_r10_work" -- true >/dev/null 2>&1
+_iso_r10_start=$(timeout -k 5 10 date +%s%N)
+timeout -k 5 30 env AUTOPILOT_ISO_TMP_PARENT="$_iso_r10_parent" \
+  timeout -k 5 30 bash "$ISO" --workdir "$_iso_r10_work" -- true >/dev/null 2>&1
 _iso_r10_rc=$?
-_iso_r10_elapsed=$(timeout 10 awk -v s="$_iso_r10_start" -v e="$(timeout 10 date +%s%N)" \
+_iso_r10_elapsed=$(timeout -k 5 10 awk -v s="$_iso_r10_start" -v e="$(timeout -k 5 10 date +%s%N)" \
   'BEGIN{printf "%.2f", (e-s)/1e9}')
 case "$_iso_r10_rc" in
   0|97) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
   *) fail "round 10: normal run exits $_iso_r10_rc, expected 0 (or 97 without namespaces)" ;;
 esac
-timeout 10 awk -v e="$_iso_r10_elapsed" 'BEGIN{exit !(e < 10)}' \
+timeout -k 5 10 awk -v e="$_iso_r10_elapsed" 'BEGIN{exit !(e < 10)}' \
   && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) \
   || fail "round 10: normal run took ${_iso_r10_elapsed}s, expected < 10s"
-timeout 10 find "$_iso_r10_parent" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | grep -q . \
+timeout -k 5 10 find "$_iso_r10_parent" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | grep -q . \
   && fail "round 10: normal run leaked a private /tmp dir" \
   || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-_iso_r10_start=$(timeout 10 date +%s%N)
-timeout 30 bash "$ISO" --workdir "$TEST_TMP/r10-no-such-dir" -- true >/dev/null 2>&1
+_iso_r10_start=$(timeout -k 5 10 date +%s%N)
+timeout -k 5 30 bash "$ISO" --workdir "$TEST_TMP/r10-no-such-dir" -- true >/dev/null 2>&1
 _iso_r10_rc=$?
-_iso_r10_elapsed=$(timeout 10 awk -v s="$_iso_r10_start" -v e="$(timeout 10 date +%s%N)" \
+_iso_r10_elapsed=$(timeout -k 5 10 awk -v s="$_iso_r10_start" -v e="$(timeout -k 5 10 date +%s%N)" \
   'BEGIN{printf "%.2f", (e-s)/1e9}')
 assert_exit_code "$_iso_r10_rc" 2 "round 10: rejected --workdir exits 2"
-timeout 10 awk -v e="$_iso_r10_elapsed" 'BEGIN{exit !(e < 10)}' \
+timeout -k 5 10 awk -v e="$_iso_r10_elapsed" 'BEGIN{exit !(e < 10)}' \
   && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) \
   || fail "round 10: rejected --workdir took ${_iso_r10_elapsed}s, expected < 10s"
 
@@ -158,7 +211,7 @@ R10_FAKE_BIN="$TEST_TMP/r10-bin"; mkdir -p "$R10_FAKE_BIN"
 cat > "$R10_FAKE_BIN/readlink" <<'R10EOF'
 #!/bin/sh
 # Fake readlink: 0.05s per call, then delegate to the real one.
-timeout 10 sleep 0.05
+timeout -k 5 10 sleep 0.05
 exec /usr/bin/readlink "$@"
 R10EOF
 chmod +x "$R10_FAKE_BIN/readlink"
@@ -194,29 +247,47 @@ if cmp -s "$ISO" "$R10_MUTANT"; then
 else
   bash -n "$R10_MUTANT" || fail "round 10: process-scan mutant fails bash -n"
   # 300 filler processes; kill them all via a dedicated process group so
-  # no filler survives the suite.
-  setsid bash -c 'for _i in $(seq 1 300); do timeout 30 sleep 30 & done; wait' >/dev/null 2>&1 &
+  # no filler survives the suite. The launcher is recorded for the EXIT
+  # reap as well: if the case fails before the group kill below, the trap
+  # still takes this test's own child down (and only that child).
+  setsid bash -c 'for _i in $(seq 1 300); do timeout -k 5 30 sleep 30 & done; wait' >/dev/null 2>&1 &
   _R10_FILLER_PGID=$!
+  _ISO_OWN_PIDS+=("$_R10_FILLER_PGID")
   # Wait until the fillers are actually alive before timing the mutant.
   _r10_ready=0
   for _i in $(seq 1 50); do
-    if [ "$(timeout 10 bash -c 'ls -d /proc/[0-9]* 2>/dev/null | wc -l')" -ge 300 ]; then _r10_ready=1; break; fi
-    timeout 10 sleep 0.1
+    if [ "$(timeout -k 5 10 bash -c 'ls -d /proc/[0-9]* 2>/dev/null | wc -l')" -ge 300 ]; then _r10_ready=1; break; fi
+    timeout -k 5 10 sleep 0.1
   done
   if [ "$_r10_ready" -eq 0 ]; then
-    fail "round 10: filler processes never reached 300 (got $(timeout 10 bash -c 'ls -d /proc/[0-9]* 2>/dev/null | wc -l'))"
+    fail "round 10: filler processes never reached 300 (got $(timeout -k 5 10 bash -c 'ls -d /proc/[0-9]* 2>/dev/null | wc -l'))"
   else
-    _r10_start=$(timeout 10 date +%s%N)
-    timeout 30 env PATH="$R10_FAKE_BIN:$PATH" AUTOPILOT_ISO_TMP_PARENT="$_iso_r10_parent" \
-      timeout 30 bash "$R10_MUTANT" --workdir "$_iso_r10_work" -- true >/dev/null 2>&1
-    _r10_elapsed=$(timeout 10 awk -v s="$_r10_start" -v e="$(timeout 10 date +%s%N)" \
+    # The mutant run is bounded by timeout -k 2 12: on a busy host the
+    # per-process scan can take minutes and an outer TERM alone cannot stop
+    # it (the cleanup trap re-enters the scan). -k 2 escalates to KILL, so a
+    # run that outlives the 12s budget is killed and its exit code (124 on
+    # TERM, 137 after the KILL) is itself the expected >= 10s red result —
+    # the elapsed-time check alone would report the same outcome but only
+    # after the full scan finished.
+    _r10_start=$(timeout -k 5 10 date +%s%N)
+    timeout -k 2 12 env PATH="$R10_FAKE_BIN:$PATH" AUTOPILOT_ISO_TMP_PARENT="$_iso_r10_parent" \
+      timeout -k 2 12 bash "$R10_MUTANT" --workdir "$_iso_r10_work" -- true >/dev/null 2>&1
+    _r10_rc=$?
+    _r10_elapsed=$(timeout -k 5 10 awk -v s="$_r10_start" -v e="$(timeout -k 5 10 date +%s%N)" \
       'BEGIN{printf "%.2f", (e-s)/1e9}')
-    timeout 10 awk -v e="$_r10_elapsed" 'BEGIN{exit !(e >= 10)}' \
-      && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) \
-      || fail "negative control: process-scan mutant finished in ${_r10_elapsed}s (expected >= 10s under slow readlink)"
+    case "$_r10_rc" in
+      124|137) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+      *) timeout -k 5 10 awk -v e="$_r10_elapsed" 'BEGIN{exit !(e >= 10)}' \
+        && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) \
+        || fail "negative control: process-scan mutant finished in ${_r10_elapsed}s (rc $_r10_rc, expected >= 10s under slow readlink)" ;;
+    esac
   fi
-  timeout 10 kill -KILL -"$_R10_FILLER_PGID" 2>/dev/null || true
-  timeout 10 wait "$_R10_FILLER_PGID" 2>/dev/null || true
+  # The group leader is this test's own child, so a plain kill of the
+  # group is safe here; the launcher is dropped from the recorded list
+  # once the group is dead so the EXIT reap has nothing left to signal.
+  kill -KILL -"$_R10_FILLER_PGID" 2>/dev/null || true
+  wait "$_R10_FILLER_PGID" 2>/dev/null || true
+  _ISO_OWN_PIDS=()
 fi
 rm -f -- "$R10_MUTANT"
 assert_file_absent "$R10_MUTANT" "round 10: process-scan mutant removed"
@@ -249,19 +320,30 @@ if cmp -s "$ISO" "$R11_MUTANT"; then
 else
   bash -n "$R11_MUTANT" || fail "round 11: stale-PID mutant fails bash -n"
   # The victim is the test's own sleep, not a child of the script under
-  # test: a cleanup that signals the stale number kills it.
+  # test: a cleanup that signals the stale number kills it. Record it so
+  # the EXIT reap can take it down if this case fails partway.
   sleep 30 & _r11_victim=$!
-  timeout 10 sleep 0.3
-  timeout 30 env -u TMPDIR PATH="$R11_FAKE_BIN:$PATH" \
+  _ISO_OWN_PIDS+=("$_r11_victim")
+  _iso_poll 10 0.1 bash -c 'kill -0 "$1" 2>/dev/null' _ "$_r11_victim"
+  # Mutant runs are bounded by timeout -k 2 12 (see round 10): a run
+  # killed by timeout (124/137) is the expected >= 10s red result, not a
+  # hang; only a clean 0 proves the poisoned copy still exits correctly.
+  timeout -k 2 12 env -u TMPDIR PATH="$R11_FAKE_BIN:$PATH" \
     AUTOPILOT_ISO_TMP_PARENT="$R11_PARENT" _iso_poison_pid="$_r11_victim" \
-    timeout 30 bash "$R11_MUTANT" --workdir "$R11_WORK" -- true >/dev/null 2>&1
-  assert_exit_code "$?" 0 "round 11: poisoned stale-PID copy exits 0"
+    timeout -k 2 12 bash "$R11_MUTANT" --workdir "$R11_WORK" -- true >/dev/null 2>&1
+  _r11_rc=$?
+  case "$_r11_rc" in
+    0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+    124|137) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+    *) fail "round 11: poisoned stale-PID copy exited $_r11_rc, expected 0 (124/137 = timeout-killed, the >= 10s red result)" ;;
+  esac
   if kill -0 "$_r11_victim" 2>/dev/null; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   else
     fail "round 11: stale PID cleanup killed unrelated sleep $_r11_victim"
   fi
   kill -TERM "$_r11_victim" 2>/dev/null; wait "$_r11_victim" 2>/dev/null || true
+  _ISO_OWN_PIDS=()
 fi
 rm -f -- "$R11_MUTANT"
 assert_file_absent "$R11_MUTANT" "round 11: stale-PID mutant removed"
@@ -278,9 +360,9 @@ if [ -n "$_R11_HELPERS" ]; then
   awk '/^_iso_pid_is_own_live\(\) \{/,/^_iso_reap_child\(\) \{/' "$ISO" \
     | sed '/^_iso_reap_child/,$d' > "$_R11_HELPERS"
   awk '/^_iso_reap_child\(\) \{/,/^}/' "$ISO" >> "$_R11_HELPERS"
-  timeout 10 bash -n "$_R11_HELPERS" || fail "round 11: helper extraction fails bash -n"
+  timeout -k 5 10 bash -n "$_R11_HELPERS" || fail "round 11: helper extraction fails bash -n"
   _r11_kill_log="$TEST_TMP/r11-kill-log"
-  timeout 30 bash -c '
+  timeout -k 5 30 bash -c '
     kill() { printf "kill %s\n" "$*" >> "$1"; }
     _iso_bwrap_pid=""
     . "$2"
@@ -308,19 +390,19 @@ mkdir -p "$ISO_PARENT"
 export AUTOPILOT_ISO_TMP_PARENT="$ISO_PARENT"
 
 # --- Exit codes pass through -------------------------------------------------
-timeout 30 bash "$ISO" true >/dev/null 2>&1; RC=$?
+timeout -k 5 30 bash "$ISO" true >/dev/null 2>&1; RC=$?
 assert_exit_code "$RC" 0 "true exits 0"
-timeout 30 bash "$ISO" -- sh -c 'exit 7' >/dev/null 2>&1; RC=$?
+timeout -k 5 30 bash "$ISO" -- sh -c 'exit 7' >/dev/null 2>&1; RC=$?
 assert_exit_code "$RC" 7 "exit 7 passes through"
 
 # Signal death -> 128 + signal number (bash convention).
-timeout 30 bash "$ISO" -- sh -c 'kill -TERM $$' >/dev/null 2>&1; RC=$?
+timeout -k 5 30 bash "$ISO" -- sh -c 'kill -TERM $$' >/dev/null 2>&1; RC=$?
 assert_exit_code "$RC" 143 "SIGTERM death maps to 143"
-timeout 30 bash "$ISO" -- sh -c 'kill -INT $$' >/dev/null 2>&1; RC=$?
+timeout -k 5 30 bash "$ISO" -- sh -c 'kill -INT $$' >/dev/null 2>&1; RC=$?
 assert_exit_code "$RC" 130 "SIGINT death maps to 130"
 
 # stdin / stdout / stderr pass through.
-OUT="$(printf 'hello-in\n' | timeout 30 bash "$ISO" -- sh -c 'cat; echo out-line; echo err-line >&2' 2>"$TEST_TMP/iso-err")"; RC=$?
+OUT="$(printf 'hello-in\n' | timeout -k 5 30 bash "$ISO" -- sh -c 'cat; echo out-line; echo err-line >&2' 2>"$TEST_TMP/iso-err")"; RC=$?
 assert_exit_code "$RC" 0 "stdio passthrough rc"
 assert_contains "$OUT" "hello-in" "stdin reaches the command"
 assert_contains "$OUT" "out-line" "stdout passes through"
@@ -328,7 +410,8 @@ assert_contains "$(cat "$TEST_TMP/iso-err")" "err-line" "stderr passes through"
 
 # --- PID namespace: outer sleep invisible; inner signal cannot reach it -----
 sleep 30 & OUTER_SLEEP=$!
-OUT="$(timeout 30 bash "$ISO" -- sh -c 'ps -eo pid,comm 2>/dev/null || ls /proc' 2>/dev/null || true)"
+_ISO_OWN_PIDS+=("$OUTER_SLEEP")
+OUT="$(timeout -k 5 30 bash "$ISO" -- sh -c 'ps -eo pid,comm 2>/dev/null || ls /proc' 2>/dev/null || true)"
 # The outer sleep PID must not appear in the inner process listing.
 case " $OUT " in
   *" $OUTER_SLEEP "*) fail "inner process list exposes the outer sleep pid $OUTER_SLEEP" ;;
@@ -336,13 +419,14 @@ case " $OUT " in
 esac
 # From inside, signal the outer sleep PID number: the namespace makes it a
 # no-op (no such process inside), and the outer sleep must still be alive.
-timeout 30 bash "$ISO" -- sh -c 'kill -TERM "$1" 2>/dev/null || true' _ "$OUTER_SLEEP" >/dev/null 2>&1
+timeout -k 5 30 bash "$ISO" -- sh -c 'kill -TERM "$1" 2>/dev/null || true' _ "$OUTER_SLEEP" >/dev/null 2>&1
 if kill -0 "$OUTER_SLEEP" 2>/dev/null; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
   fail "inner signal reached the outer sleep (pid $OUTER_SLEEP is dead)"
 fi
 kill -TERM "$OUTER_SLEEP" 2>/dev/null; wait "$OUTER_SLEEP" 2>/dev/null || true
+_ISO_OWN_PIDS=()
 
 # --- die-with-parent: killing the outer script kills inner children ---------
 # The pid file is written inside and read outside, so it lives in a
@@ -354,22 +438,18 @@ ISO_WORK="$TEST_TMP/iso-work"
 mkdir -p "$ISO_WORK"
 ISO_PID_FILE="$ISO_WORK/iso-child-pid"
 OUTER_LOG="$TEST_TMP/iso-outer.log"
-timeout 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 60 & echo $! > "$1"; wait' _ "$ISO_PID_FILE" >"$OUTER_LOG" 2>&1 &
+timeout -k 5 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 60 & echo $! > "$1"; wait' _ "$ISO_PID_FILE" >"$OUTER_LOG" 2>&1 &
 WRAPPER_PID=$!
-for _i in 1 2 3 4 5 6 7 8 9 10; do
-  [ -s "$ISO_PID_FILE" ] && break
-  sleep 0.2
-done
+_ISO_OWN_PIDS+=("$WRAPPER_PID")
+_iso_poll 10 0.2 test -s "$ISO_PID_FILE"
 assert_file_exists "$ISO_PID_FILE" "inner background sleep started"
 kill -TERM "$WRAPPER_PID" 2>/dev/null; wait "$WRAPPER_PID" 2>/dev/null || true
+_ISO_OWN_PIDS=()
 # Give the namespace a moment to tear down, then the inner sleep must be gone.
 if [ -s "$ISO_PID_FILE" ]; then
   INNER_PID="$(cat "$ISO_PID_FILE")"
   _gone=0
-  for _i in 1 2 3 4 5 6 7 8 9 10; do
-    kill -0 "$INNER_PID" 2>/dev/null || { _gone=1; break; }
-    sleep 0.2
-  done
+  _iso_poll 10 0.2 bash -c '! kill -0 "$1" 2>/dev/null' _ "$INNER_PID" && _gone=1
   if [ "$_gone" -eq 1 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "inner sleep $INNER_PID survived the outer script death"; fi
 fi
 
@@ -381,7 +461,7 @@ ISO_HOME="$TEST_TMP/iso-home"
 mkdir -p "$ISO_HOME"
 SIBLING="$ISO_PARENT/sibling-keep"
 mkdir -p "$SIBLING"; printf 'keep\n' > "$SIBLING/keep.txt"
-OUT="$(HOME="$ISO_HOME" timeout 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'printf x > /tmp/iso-private-probe.txt; echo "tmp_is_private=$(test -f /tmp/iso-private-probe.txt && echo yes)"' 2>&1)"; RC=$?
+OUT="$(HOME="$ISO_HOME" timeout -k 5 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'printf x > /tmp/iso-private-probe.txt; echo "tmp_is_private=$(test -f /tmp/iso-private-probe.txt && echo yes)"' 2>&1)"; RC=$?
 assert_exit_code "$RC" 0 "private /tmp write rc"
 assert_contains "$OUT" "tmp_is_private=yes" "private /tmp is writable inside"
 assert_file_absent "$TEST_TMP/iso-private-probe.txt" "private /tmp write is not visible outside (repo tmp)"
@@ -389,11 +469,8 @@ assert_file_absent "$TEST_TMP/iso-private-probe.txt" "private /tmp write is not 
 # preceding case kills the outer timeout with TERM, so allow up to 3
 # seconds for the cleanup trap to finish before calling it a leak.
 _leftover=""
-for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-  _leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
-  [ -z "$_leftover" ] && break
-  sleep 0.25
-done
+_iso_poll 12 0.25 bash -c 'test -z "$(find "$1" -maxdepth 1 -name "autopilot-iso-tmp-*" -print 2>/dev/null | head -n 1)"' _ "$ISO_PARENT"
+_leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
 if [ -z "$_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "private /tmp dir leaked: $_leftover"; fi
 assert_file_exists "$SIBLING/keep.txt" "sibling directory next to the private /tmp is untouched"
 
@@ -401,41 +478,39 @@ assert_file_exists "$SIBLING/keep.txt" "sibling directory next to the private /t
 # once never overwrite each other; cleanup removes only this run's file.
 # A run killed with TERM must still clean up its private /tmp dir: the
 # cleanup trap runs on the outer script's exit.
-timeout 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
+timeout -k 5 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
 _TERM_PID=$!
-sleep 0.5
+_ISO_OWN_PIDS+=("$_TERM_PID")
+_iso_poll 20 0.1 bash -c 'kill -0 "$1" 2>/dev/null' _ "$_TERM_PID"
 kill -TERM "$_TERM_PID" 2>/dev/null; wait "$_TERM_PID" 2>/dev/null; _TERM_RC=$?
+_ISO_OWN_PIDS=()
 assert_exit_code "$_TERM_RC" 143 "TERM-killed run exits 143"
 # TERM/INT cleanup: the check waits up to 5 seconds for the cleanup trap
 # (which waits for inner processes and retries deletion) instead of
 # flagging a transient residue as a leak.
 _term_leftover=""
-for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  _term_leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
-  [ -z "$_term_leftover" ] && break
-  sleep 0.25
-done
+_iso_poll 20 0.25 bash -c 'test -z "$(find "$1" -maxdepth 1 -name "autopilot-iso-tmp-*" -print 2>/dev/null | head -n 1)"' _ "$ISO_PARENT"
+_term_leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
 if [ -z "$_term_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "TERM-killed run leaked its private /tmp dir: $_term_leftover"; fi
 
 # Same for INT, signalled directly at the script's own PID (the test
 # process itself may run with INT ignored, so the signal must not go
 # through the test process's disposition).
-timeout 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
+timeout -k 5 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
 _INT_PID=$!
-sleep 0.5
+_ISO_OWN_PIDS+=("$_INT_PID")
+_iso_poll 20 0.1 bash -c 'kill -0 "$1" 2>/dev/null' _ "$_INT_PID"
 kill -INT "$_INT_PID" 2>/dev/null; wait "$_INT_PID" 2>/dev/null; _INT_RC=$?
+_ISO_OWN_PIDS=()
 assert_exit_code "$_INT_RC" 130 "INT-killed run exits 130"
 _int_leftover=""
-for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  _int_leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
-  [ -z "$_int_leftover" ] && break
-  sleep 0.25
-done
+_iso_poll 20 0.25 bash -c 'test -z "$(find "$1" -maxdepth 1 -name "autopilot-iso-tmp-*" -print 2>/dev/null | head -n 1)"' _ "$ISO_PARENT"
+_int_leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
 if [ -z "$_int_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "INT-killed run leaked its private /tmp dir: $_int_leftover"; fi
 
 # --- Environment --------------------------------------------------------------
 OUT="$(DBUS_SESSION_BUS_ADDRESS=unix:path=/nope TMUX=/tmp/tmux-1,2,0 TMUX_PANE=%3 \
-  ISO_MARKER_VALUE=pass-through-marker timeout 30 bash "$ISO" -- sh -c \
+  ISO_MARKER_VALUE=pass-through-marker timeout -k 5 30 bash "$ISO" -- sh -c \
   'printf "iso=%s dbus=%s tmux=%s pane=%s marker=%s runuser=%s\n" \
     "${AUTOPILOT_ISOLATED:-unset}" "${DBUS_SESSION_BUS_ADDRESS:-unset}" "${TMUX:-unset}" "${TMUX_PANE:-unset}" \
     "${ISO_MARKER_VALUE:-unset}" "$(ls -A /run/user 2>/dev/null | wc -l)"' 2>&1)"
@@ -448,13 +523,13 @@ assert_contains "$OUT" "runuser=0" "/run/user is empty inside"
 
 # TMPDIR value unchanged and really writable inside (TMPDIR under /tmp is
 # recreated in the private /tmp).
-OUT="$(TMPDIR=/tmp timeout 30 bash "$ISO" -- sh -c 'printf "%s\n" "tmpdir=$TMPDIR"; printf x > "$TMPDIR/iso-tmpdir-probe" && echo tmpdir-writable=yes' 2>&1)"
+OUT="$(TMPDIR=/tmp timeout -k 5 30 bash "$ISO" -- sh -c 'printf "%s\n" "tmpdir=$TMPDIR"; printf x > "$TMPDIR/iso-tmpdir-probe" && echo tmpdir-writable=yes' 2>&1)"
 assert_contains "$OUT" "tmpdir=/tmp" "TMPDIR value unchanged inside"
 assert_contains "$OUT" "tmpdir-writable=yes" "TMPDIR under /tmp is writable inside"
 assert_file_absent "/tmp/iso-tmpdir-probe" "TMPDIR probe file stays in the private /tmp"
 
 # --- Nesting ------------------------------------------------------------------
-OUT="$(timeout 30 bash "$ISO" -- timeout 30 bash "$ISO" -- sh -c 'printf "nested rc=$? iso=%s\n" "${AUTOPILOT_ISOLATED:-unset}"; exit 5' 2>&1)"; RC=$?
+OUT="$(timeout -k 5 30 bash "$ISO" -- timeout -k 5 30 bash "$ISO" -- sh -c 'printf "nested rc=$? iso=%s\n" "${AUTOPILOT_ISOLATED:-unset}"; exit 5' 2>&1)"; RC=$?
 assert_exit_code "$RC" 5 "nested call propagates exit code"
 assert_contains "$OUT" "nested rc=0" "nested call runs the command"
 assert_contains "$OUT" "iso=1" "nested call stays isolated"
@@ -462,7 +537,7 @@ assert_contains "$OUT" "iso=1" "nested call stays isolated"
 # Spoofed env vars alone must NOT skip the wrap: no marker file, no recorded
 # PID namespace, so the script must still enter bwrap. Proof: the inner run
 # sees a different PID namespace from the outer (host) one.
-OUT="$(AUTOPILOT_ISOLATED=1 timeout 30 bash "$ISO" -- sh -c 'printf "pidns=%s" "$(readlink /proc/self/ns/pid)"' 2>&1)"
+OUT="$(AUTOPILOT_ISOLATED=1 timeout -k 5 30 bash "$ISO" -- sh -c 'printf "pidns=%s" "$(readlink /proc/self/ns/pid)"' 2>&1)"
 HOST_NS="$(readlink /proc/self/ns/pid)"
 case "$OUT" in
   "pidns=$HOST_NS"*) fail "spoofed AUTOPILOT_ISOLATED skipped the wrap (same pid ns)" ;;
@@ -512,10 +587,18 @@ if cmp -s "$ISO" "$MUTANT"; then
   fail "negative-control mutant did not change the script (anchor drifted)"
 else
   bash -n "$MUTANT" || fail "negative-control mutant fails bash -n"
-  timeout 30 bash "$MUTANT" --workdir "$ISO_WORK" -- true >/dev/null 2>&1
-  assert_exit_code "$?" 0 "negative-control mutant still runs (exit 0)"
+  # Mutant runs are bounded by timeout -k 2 12 (see round 10): 124/137
+  # (killed by timeout) is the expected >= 10s red result.
+  timeout -k 2 12 bash "$MUTANT" --workdir "$ISO_WORK" -- true >/dev/null 2>&1
+  _mut_rc=$?
+  case "$_mut_rc" in
+    0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+    124|137) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+    *) fail "negative-control mutant exited $_mut_rc, expected 0 (124/137 = timeout-killed, the >= 10s red result)" ;;
+  esac
   sleep 30 & MUT_SLEEP=$!
-  MOUT="$(timeout 30 bash "$MUTANT" -- sh -c 'ps -eo pid= 2>/dev/null || ls /proc' 2>/dev/null || true)"
+  _ISO_OWN_PIDS+=("$MUT_SLEEP")
+  MOUT="$(timeout -k 2 12 bash "$MUTANT" -- sh -c 'ps -eo pid= 2>/dev/null || ls /proc' 2>/dev/null || true)"
   _found=0
   while IFS= read -r _line; do
     _line="${_line#"${_line%%[![:space:]]*}"}"
@@ -525,6 +608,7 @@ $MOUT
 EOF
   if [ "$_found" -eq 1 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "negative control: without --unshare-pid the outer sleep was still hidden"; fi
   kill -TERM "$MUT_SLEEP" 2>/dev/null; wait "$MUT_SLEEP" 2>/dev/null || true
+  _ISO_OWN_PIDS=()
 fi
 rm -f -- "$MUTANT"
 assert_file_absent "$MUTANT" "negative-control mutant removed"
@@ -554,7 +638,7 @@ printf 'global\n' > "$FAKE_SIBLING/only-here.txt"
 # there — the assertion is on the outside: the original file still
 # exists, unchanged, and no new file appears. The raw output is printed
 # on failure so a red here names what the inside actually saw.
-OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'rm -f "$1/secret.txt" 2>/dev/null; printf "changed\n" > "$1/secret.txt" 2>/dev/null; printf "new\n" > "$1/new.txt" 2>/dev/null; printf "del=%s mod=%s add=%s\n" \
     "$(test -e "$1/secret.txt" && echo present || echo absent)" \
     "$(grep -q changed "$1/secret.txt" 2>/dev/null && echo changed || echo unchanged)" \
@@ -567,27 +651,27 @@ else
 fi
 
 # Login material and config dirs are absent inside (existence only).
-OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'for p in .ssh .config .cache .cargo/credentials.d; do test -e "$1/$p" && echo "visible:$p" || echo "hidden:$p"; done' _ "$FAKE_HOME" 2>&1)"
 assert_contains "$OUT" "hidden:.ssh" "fake .ssh absent inside"
 assert_contains "$OUT" "hidden:.config" "fake .config absent inside"
 assert_contains "$OUT" "hidden:.cache" "fake .cache absent inside"
 assert_contains "$OUT" "hidden:.cargo/credentials.d" "fake CARGO credentials absent inside"
 # Tool paths are bound back read-only.
-OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'test -f "$1/.local/bin/fixture-tool" && echo tool-visible; printf "x\n" >> "$1/.local/bin/fixture-tool" 2>/dev/null && echo tool-writable || echo tool-readonly' _ "$FAKE_HOME" 2>&1)"
 assert_contains "$OUT" "tool-visible" "tool path .local/bin bound back"
 assert_contains "$OUT" "tool-readonly" "tool path is read-only inside"
 # Workdir is writable.
-OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c 'printf "w\n" > work-probe.txt && echo work-writable' 2>&1)"
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c 'printf "w\n" > work-probe.txt && echo work-writable' 2>&1)"
 assert_contains "$OUT" "work-writable" "workdir writable inside"
 assert_file_exists "$FAKE_WORK/work-probe.txt" "workdir write visible outside"
 
 # Sibling workdir hidden by --hide-root; visible without it.
-OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" --hide-root "$TEST_TMP" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" --hide-root "$TEST_TMP" -- sh -c \
   'test -f "$1/only-here.txt" && echo sibling-visible || echo sibling-hidden' _ "$FAKE_SIBLING" 2>&1)"
 assert_contains "$OUT" "sibling-hidden" "hide-root hides the sibling workdir"
-OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'test -f "$1/only-here.txt" && echo sibling-visible || echo sibling-hidden' _ "$FAKE_SIBLING" 2>&1)"
 assert_contains "$OUT" "sibling-visible" "sibling visible without hide-root"
 
@@ -595,13 +679,13 @@ assert_contains "$OUT" "sibling-visible" "sibling visible without hide-root"
 GIT_WORK="$TEST_TMP/git-work"; mkdir -p "$GIT_WORK"
 git -C "$GIT_WORK" init -q; git -C "$GIT_WORK" config user.email t@t; git -C "$GIT_WORK" config user.name t
 printf 'one\n' > "$GIT_WORK/file.txt"; git -C "$GIT_WORK" add .; git -C "$GIT_WORK" commit -qm one
-OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$GIT_WORK" -- sh -c 'printf "two\n" >> file.txt; git add .; git commit -qm two; git log --oneline | head -1' 2>&1)"
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$GIT_WORK" -- sh -c 'printf "two\n" >> file.txt; git add .; git commit -qm two; git log --oneline | head -1' 2>&1)"
 assert_contains "$OUT" "two" "git commit inside a normal repo"
 assert_contains "$(git -C "$GIT_WORK" log --oneline -1 2>/dev/null)" "two" "commit visible outside"
 GIT_WT="$TEST_TMP/git-wt"
 git -C "$GIT_WORK" worktree add -q "$GIT_WT" HEAD 2>/dev/null || true
 if [ -d "$GIT_WT" ]; then
-  OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$GIT_WT" -- sh -c 'printf "three\n" >> file.txt; git add .; git commit -qm three; git log --oneline | head -1' 2>&1)"
+  OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$GIT_WT" -- sh -c 'printf "three\n" >> file.txt; git add .; git commit -qm three; git log --oneline | head -1' 2>&1)"
   assert_contains "$OUT" "three" "git commit inside a linked worktree"
   assert_contains "$(git -C "$GIT_WT" log --oneline -1 2>/dev/null)" "three" "worktree commit visible outside"
 else
@@ -610,10 +694,10 @@ fi
 
 # Caches writable; TMPDIR under /tmp: mktemp succeeds, value unchanged.
 CACHE_DIR="$TEST_TMP/cache-dir"; mkdir -p "$CACHE_DIR"
-OUT="$(HOME="$FAKE_HOME" CARGO_TARGET_DIR="$CACHE_DIR" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" CARGO_TARGET_DIR="$CACHE_DIR" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'printf "c\n" > "$1/cache-probe" && echo cache-writable' _ "$CACHE_DIR" 2>&1)"
 assert_contains "$OUT" "cache-writable" "compile cache writable inside"
-OUT="$(HOME="$FAKE_HOME" TMPDIR=/tmp/iso-subdir timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" TMPDIR=/tmp/iso-subdir timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'printf "v=%s\n" "$TMPDIR"; mktemp "$TMPDIR/iso-mk-XXXXXX" >/dev/null && echo mktemp-ok' 2>&1)"
 assert_contains "$OUT" "v=/tmp/iso-subdir" "TMPDIR value unchanged (subdir under /tmp)"
 assert_contains "$OUT" "mktemp-ok" "mktemp succeeds in TMPDIR subdir under /tmp"
@@ -621,7 +705,7 @@ assert_contains "$OUT" "mktemp-ok" "mktemp succeeds in TMPDIR subdir under /tmp"
 # TMPDIR outside /tmp: fresh empty dir at the same path, value unchanged,
 # original contents hidden and undeletable.
 OUT_TMP="$TEST_TMP/outside-tmpdir"; mkdir -p "$OUT_TMP"; printf 'keepme\n' > "$OUT_TMP/keep.txt"
-OUT="$(HOME="$FAKE_HOME" TMPDIR="$OUT_TMP" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" TMPDIR="$OUT_TMP" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'printf "v=%s\n" "$TMPDIR"; test -f "$1/keep.txt" && echo keep-visible || echo keep-hidden' _ "$OUT_TMP" 2>&1)"
 assert_contains "$OUT" "v=$OUT_TMP" "TMPDIR value unchanged (outside /tmp)"
 assert_contains "$OUT" "keep-hidden" "original TMPDIR contents hidden inside"
@@ -631,7 +715,7 @@ assert_contains "$(cat "$OUT_TMP/keep.txt")" "keepme" "outside TMPDIR file conte
 # Tools run inside.
 for _tool in node git bash; do
   if command -v "$_tool" >/dev/null 2>&1; then
-    timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- "$_tool" --version >/dev/null 2>&1
+    timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- "$_tool" --version >/dev/null 2>&1
     assert_exit_code "$?" 0 "$_tool executes inside"
   fi
 done
@@ -640,16 +724,18 @@ done
 HTTP_PORT=18931
 python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TEST_TMP" >/dev/null 2>&1 &
 HTTP_PID=$!
-sleep 0.3
-OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+_ISO_OWN_PIDS+=("$HTTP_PID")
+_iso_poll 20 0.1 bash -c 'kill -0 "$1" 2>/dev/null' _ "$HTTP_PID"
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'curl -fsS -m 5 "http://127.0.0.1:'"$HTTP_PORT"'/fake-sibling/only-here.txt" 2>/dev/null || echo unreachable' 2>&1)"
 kill "$HTTP_PID" 2>/dev/null; wait "$HTTP_PID" 2>/dev/null || true
+_ISO_OWN_PIDS=()
 assert_contains "$OUT" "global" "HTTP service reachable inside"
 
 # --ro/--rw naming the fake home itself is refused with exit 2.
-OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" --ro "$FAKE_HOME" -- true 2>&1)"; RC=$?
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" --ro "$FAKE_HOME" -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "--ro naming the home exits 2"
-OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" --rw "$FAKE_HOME" -- true 2>&1)"; RC=$?
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" --rw "$FAKE_HOME" -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "--rw naming the home exits 2"
 
 # Negative control (home mask): drop the empty-tmpfs-over-home loop AND the
@@ -716,8 +802,15 @@ else
     _hm_diff_lines="$(diff "$ISO" "$HOME_MUTANT" | grep -c '^< ')"
     if [ "$_hm_diff_lines" -eq 6 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "home-mask mutant removed $_hm_diff_lines lines, expected exactly 6"; fi
     bash -n "$HOME_MUTANT" || fail "home-mask mutant fails bash -n"
-    timeout 30 bash "$HOME_MUTANT" --workdir "$HM_WORK" -- true >/dev/null 2>&1
-    assert_exit_code "$?" 0 "home-mask mutant still runs (exit 0)"
+    # Mutant runs are bounded by timeout -k 2 12 (see round 10): 124/137
+    # (killed by timeout) is the expected >= 10s red result.
+    timeout -k 2 12 bash "$HOME_MUTANT" --workdir "$HM_WORK" -- true >/dev/null 2>&1
+    _hm_rc=$?
+    case "$_hm_rc" in
+      0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+      124|137) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+      *) fail "home-mask mutant exited $_hm_rc, expected 0 (124/137 = timeout-killed, the >= 10s red result)" ;;
+    esac
     # Same setting for both: no TMPDIR, private /tmp under HM_PARENT, fake
     # home outside /tmp. The real script must hide .ssh; the mutant must
     # show it. Both runs also pin the compile caches (CARGO_HOME,
@@ -734,10 +827,10 @@ else
         NPM_CONFIG_CACHE="$HM_BASE/npm-cache" \
         AUTOPILOT_ISO_TMP_PARENT="$HM_PARENT"
     }
-    OUT="$(_hm_cache_env timeout 30 bash "$ISO" --workdir "$HM_WORK" -- sh -c \
+    OUT="$(_hm_cache_env timeout -k 5 30 bash "$ISO" --workdir "$HM_WORK" -- sh -c \
       'test -f "$1/.ssh/id_fixture" && echo ssh-visible || echo ssh-hidden' _ "$HM_HOME" 2>&1)"
     assert_contains "$OUT" "ssh-hidden" "home mask hides .ssh (normal script, no TMPDIR)"
-    OUT="$(_hm_cache_env timeout 30 bash "$HOME_MUTANT" --workdir "$HM_WORK" -- sh -c \
+    OUT="$(_hm_cache_env timeout -k 2 12 bash "$HOME_MUTANT" --workdir "$HM_WORK" -- sh -c \
       'test -f "$1/.ssh/id_fixture" && echo ssh-visible || echo ssh-hidden' _ "$HM_HOME" 2>&1)"
     case "$OUT" in
       *ssh-visible*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
@@ -753,12 +846,12 @@ fi
 # workdir back on top of the empty TMPDIR, so it stays writable and the
 # write is visible outside. TMPDIR equal to the workdir behaves the same.
 R3_TMP_WORK="$TEST_TMP/r3-tmp-work"; mkdir -p "$R3_TMP_WORK"
-OUT="$(HOME="$FAKE_HOME" TMPDIR="$R3_TMP_WORK" timeout 30 bash "$ISO" --workdir "$R3_TMP_WORK" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" TMPDIR="$R3_TMP_WORK" timeout -k 5 30 bash "$ISO" --workdir "$R3_TMP_WORK" -- sh -c \
   'printf "w\n" > tmp-work-probe.txt && echo tmp-work-writable' 2>&1)"
 assert_contains "$OUT" "tmp-work-writable" "workdir under TMPDIR is writable inside"
 assert_file_exists "$R3_TMP_WORK/tmp-work-probe.txt" "workdir under TMPDIR write visible outside"
 R3_TMP_NEST="$R3_TMP_WORK/nested"; mkdir -p "$R3_TMP_NEST"
-OUT="$(HOME="$FAKE_HOME" TMPDIR="$R3_TMP_WORK" timeout 30 bash "$ISO" --workdir "$R3_TMP_NEST" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" TMPDIR="$R3_TMP_WORK" timeout -k 5 30 bash "$ISO" --workdir "$R3_TMP_NEST" -- sh -c \
   'printf "n\n" > nest-probe.txt && echo nest-writable' 2>&1)"
 assert_contains "$OUT" "nest-writable" "nested workdir under TMPDIR is writable inside"
 assert_file_exists "$R3_TMP_NEST/nest-probe.txt" "nested workdir under TMPDIR write visible outside"
@@ -767,7 +860,7 @@ assert_file_exists "$R3_TMP_NEST/nest-probe.txt" "nested workdir under TMPDIR wr
 # the host, so the .local/opt bind plus PATH-tool directory binds must
 # make them run inside under a fake home.
 if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
-  OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+  OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
     'node -v && npm -v' 2>&1)"; RC=$?
   assert_exit_code "$RC" 0 "node -v and npm -v run inside"
   assert_contains "$OUT" "v" "node version printed inside"
@@ -781,7 +874,7 @@ printf 'src\n' > "$R3_SRC/f.txt"; git -C "$R3_SRC" add .; git -C "$R3_SRC" commi
 R3_BORROW="$TEST_TMP/r3-borrow"
 if GIT_ALLOW_PROTOCOL=file git clone -q --shared "$R3_SRC" "$R3_BORROW" 2>/dev/null && [ -f "$R3_BORROW/.git/objects/info/alternates" ]; then
   git -C "$R3_BORROW" config user.email t@t; git -C "$R3_BORROW" config user.name t
-  OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$R3_BORROW" -- sh -c \
+  OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$R3_BORROW" -- sh -c \
     'git log --oneline | head -1; printf "two\n" >> f.txt; git add .; git commit -qm borrow-two; git log --oneline -1' 2>&1)"
   assert_contains "$OUT" "src-one" "git log reads a borrowed object store inside"
   assert_contains "$OUT" "borrow-two" "git commit works with a borrowed object store inside"
@@ -792,18 +885,18 @@ fi
 
 # --ro: ordinary existing paths under the home are allowed read-only; a
 # first-level login directory under the home is still refused.
-OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" --ro "$FAKE_HOME/.cache" -- sh -c \
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" --ro "$FAKE_HOME/.cache" -- sh -c \
   'test -f "$1/blob" && echo ro-cache-visible || echo ro-cache-hidden' _ "$FAKE_HOME/.cache" 2>&1)"
 assert_contains "$OUT" "ro-cache-visible" "--ro allows a non-login path under the home"
-OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" --ro "$FAKE_HOME/.ssh" -- true 2>&1)"; RC=$?
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" --ro "$FAKE_HOME/.ssh" -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "--ro under a first-level login directory exits 2"
-OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" --rw "$FAKE_HOME/.cache" -- true 2>&1)"; RC=$?
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" --rw "$FAKE_HOME/.cache" -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "--rw under the home (outside workdir) exits 2"
 
 # Initial directory inside: a subdirectory of the workdir stays put
 # instead of jumping to the workdir root.
 mkdir -p "$FAKE_WORK/deep/sub"
-OUT="$(cd "$FAKE_WORK/deep/sub" && HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(cd "$FAKE_WORK/deep/sub" && HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'printf "cwd=%s\n" "$PWD"' 2>&1)"
 assert_contains "$OUT" "cwd=$FAKE_WORK/deep/sub" "cwd inside the workdir is preserved"
 
@@ -823,10 +916,18 @@ if cmp -s "$ISO" "$MUTANT2"; then
   fail "pidns negative-control mutant did not change the script (anchor drifted)"
 else
   bash -n "$MUTANT2" || fail "pidns mutant fails bash -n"
-  timeout 30 bash "$MUTANT2" --workdir "$FAKE_WORK" -- true >/dev/null 2>&1
-  assert_exit_code "$?" 0 "pidns mutant still runs (exit 0)"
+  # Mutant runs are bounded by timeout -k 2 12 (see round 10): 124/137
+  # (killed by timeout) is the expected >= 10s red result.
+  timeout -k 2 12 bash "$MUTANT2" --workdir "$FAKE_WORK" -- true >/dev/null 2>&1
+  _mut2_rc=$?
+  case "$_mut2_rc" in
+    0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+    124|137) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+    *) fail "pidns mutant exited $_mut2_rc, expected 0 (124/137 = timeout-killed, the >= 10s red result)" ;;
+  esac
   sleep 30 & MUT2_SLEEP=$!
-  MOUT="$(timeout 30 bash "$MUTANT2" --workdir "$FAKE_WORK" -- sh -c 'ps -eo pid= 2>/dev/null || ls /proc' 2>/dev/null || true)"
+  _ISO_OWN_PIDS+=("$MUT2_SLEEP")
+  MOUT="$(timeout -k 2 12 bash "$MUTANT2" --workdir "$FAKE_WORK" -- sh -c 'ps -eo pid= 2>/dev/null || ls /proc' 2>/dev/null || true)"
   _found=0
   while IFS= read -r _line; do
     _line="${_line#"${_line%%[![:space:]]*}"}"
@@ -836,6 +937,7 @@ $MOUT
 EOF
   if [ "$_found" -eq 1 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "negative control: without --unshare-pid the outer sleep was still hidden"; fi
   kill -TERM "$MUT2_SLEEP" 2>/dev/null; wait "$MUT2_SLEEP" 2>/dev/null || true
+  _ISO_OWN_PIDS=()
 fi
 rm -f -- "$MUTANT2"
 assert_file_absent "$MUTANT2" "pidns negative-control mutant removed"
@@ -852,14 +954,14 @@ printf 'plain-text-credential-marker\n' > "$FAKE_HOME/.cargo/credentials.toml"
 printf '#!/bin/sh\necho fixture-bats\n' > "$FAKE_HOME/tools/bats/bin/bats"
 chmod +x "$FAKE_HOME/tools/bats/bin/bats"
 printf 'other-tool\n' > "$FAKE_HOME/tools/other/file"
-OUT="$(env -u CARGO_HOME HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(env -u CARGO_HOME HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'printf "probe\n" > "$1/.cargo/registry/cache-probe" 2>/dev/null && echo registry-writable || echo registry-hidden; printf "probe\n" > "$1/.cargo/git/cache-probe" 2>/dev/null && echo git-writable || echo git-hidden; test -e "$1/.cargo/credentials.toml" && echo credentials-visible || echo credentials-hidden' _ "$FAKE_HOME" 2>&1)"
 assert_contains "$OUT" "registry-writable" "default .cargo/registry writable without CARGO_HOME"
 assert_contains "$OUT" "git-writable" "default .cargo/git writable without CARGO_HOME"
 assert_contains "$OUT" "credentials-hidden" "default .cargo credentials file hidden without CARGO_HOME"
 assert_file_exists "$FAKE_HOME/.cargo/registry/cache-probe" "default .cargo/registry write visible outside"
 assert_file_exists "$FAKE_HOME/.cargo/git/cache-probe" "default .cargo/git write visible outside"
-OUT="$(env -u CARGO_HOME HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
+OUT="$(env -u CARGO_HOME HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'test -x "$1/tools/bats/bin/bats" && echo bats-executable || echo bats-not-executable; printf "x\n" >> "$1/tools/bats/bin/bats" 2>/dev/null && echo bats-writable || echo bats-readonly; test -e "$1/tools/other/file" && echo other-visible || echo other-hidden' _ "$FAKE_HOME" 2>&1)"
 assert_contains "$OUT" "bats-executable" "tools/bats bound back read-only"
 assert_contains "$OUT" "bats-readonly" "tools/bats is read-only inside"
@@ -879,7 +981,7 @@ mkdir -p "$SYMLINK_HOME/.cargo" "$SYMLINK_WORK" "$SYMLINK_REAL"
 printf 'existing\n' > "$SYMLINK_REAL/existing.txt"
 printf 'secret\n' > "$SYMLINK_HOME/.cargo/credentials.toml"
 ln -s "$SYMLINK_REAL" "$SYMLINK_HOME/.cargo/registry"
-OUT="$(env -u CARGO_HOME HOME="$SYMLINK_HOME" timeout 30 bash "$ISO" --workdir "$SYMLINK_WORK" -- sh -c \
+OUT="$(env -u CARGO_HOME HOME="$SYMLINK_HOME" timeout -k 5 30 bash "$ISO" --workdir "$SYMLINK_WORK" -- sh -c \
   'test -f "$1/.cargo/registry/existing.txt" && echo orig-read-ok || echo orig-read-missing; \
    printf "new\n" > "$1/.cargo/registry/new.txt" 2>/dev/null && echo orig-write-ok || echo orig-write-failed; \
    test -f "$2/existing.txt" && echo real-read-ok || echo real-read-missing; \
@@ -926,27 +1028,37 @@ else
   _r8_diff_lines="$(diff "$ISO" "$R8_MUTANT" | grep -c '^< ')"
   if [ "$_r8_diff_lines" -eq 1 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "forced-termination mutant changed $_r8_diff_lines lines, expected exactly 1"; fi
   bash -n "$R8_MUTANT" || fail "forced-termination mutant fails bash -n"
-  timeout 30 bash "$R8_MUTANT" --workdir "$R8_WORK" -- true >/dev/null 2>&1
-  assert_exit_code "$?" 0 "forced-termination mutant still runs (exit 0)"
+  # Mutant runs are bounded by timeout -k 2 12 (see round 10): 124/137
+  # (killed by timeout) is the expected >= 10s red result.
+  timeout -k 2 12 bash "$R8_MUTANT" --workdir "$R8_WORK" -- true >/dev/null 2>&1
+  _r8_rc=$?
+  case "$_r8_rc" in
+    0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+    124|137) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+    *) fail "forced-termination mutant exited $_r8_rc, expected 0 (124/137 = timeout-killed, the >= 10s red result)" ;;
+  esac
   # The TERM-ignoring inner command keeps the script's bwrap PID alive
   # past the 3-second poll in both the mutant and the real script.
   for _r8_target in "$R8_MUTANT" "$ISO"; do
     rm -f "$R8_WORK/pid"
+    # The inner command ignores TERM, so this run must be force-killable
+    # rather than wait on the TERM-ignoring child: timeout -k 2 12.
     env -u TMPDIR PATH="$R8_FAKE_BIN:$PATH" AUTOPILOT_ISO_TMP_PARENT="$R8_PARENT" \
-      timeout 30 bash "$_r8_target" --workdir "$R8_WORK" -- \
+      timeout -k 2 12 bash "$_r8_target" --workdir "$R8_WORK" -- \
       sh -c 'trap "" TERM; echo $$ > "$1/pid"; while :; do sleep 1; done' _ "$R8_WORK" \
       >/dev/null 2>&1 &
     _r8_pid=$!
-    sleep 1
+    _ISO_OWN_PIDS+=("$_r8_pid")
+    _iso_poll 20 0.1 test -s "$R8_WORK/pid"
     _r8_start=$(date +%s%N)
     kill -TERM "$_r8_pid" 2>/dev/null || true
-    for _i in $(seq 1 60); do
-      kill -0 "$_r8_pid" 2>/dev/null || break
-      sleep 0.1
-    done
+    _iso_poll 60 0.1 bash -c '! kill -0 "$1" 2>/dev/null' _ "$_r8_pid"
     if kill -0 "$_r8_pid" 2>/dev/null; then
       fail "forced termination: $_r8_target still alive 6s after TERM (inner ignores forwarded signal)"
-      timeout 10 kill -KILL "$_r8_pid" 2>/dev/null || true
+      # _r8_pid is this test's own child (recorded above), so a plain
+      # kill of it is safe; timeout cannot wait for a process it did
+      # not start.
+      kill -KILL "$_r8_pid" 2>/dev/null || true
       wait "$_r8_pid" 2>/dev/null || true
       _r8_rc="hung"
     else
@@ -959,15 +1071,22 @@ else
         || fail "forced termination: $_r8_target exited after ${_r8_elapsed}s, expected the 3s poll then KILL"
     fi
     assert_exit_code "$_r8_rc" 143 "forced termination: $_r8_target exits 143 after TERM"
-    _r8_inner="$(timeout 10 cat "$R8_WORK/pid" 2>/dev/null || true)"
-    if [ -n "$_r8_inner" ] && kill -0 "$_r8_inner" 2>/dev/null; then
+    _r8_inner="$(timeout -k 5 10 cat "$R8_WORK/pid" 2>/dev/null || true)"
+    # The inner PID belongs to the script under test, not to this shell,
+    # so only reap it when it is still this test's own child; a number
+    # recycled onto some other process is never signalled.
+    if [ -n "$_r8_inner" ] && _iso_own_live "$_r8_inner"; then
       fail "forced termination: inner process $_r8_inner survived KILL"
-      timeout 10 kill -KILL "$_r8_inner" 2>/dev/null || true
+      kill -KILL "$_r8_inner" 2>/dev/null || true
+      wait "$_r8_inner" 2>/dev/null || true
+    elif [ -n "$_r8_inner" ] && kill -0 "$_r8_inner" 2>/dev/null && ! _iso_own_live "$_r8_inner"; then
+      fail "forced termination: inner process $_r8_inner survived KILL (not reaped: not this test's child)"
     else
       __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
     fi
     _r8_leftover="$(find "$R8_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
     if [ -z "$_r8_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "forced termination: $_r8_target leaked private /tmp dir: $_r8_leftover"; fi
+    _ISO_OWN_PIDS=()
   done
 fi
 rm -f -- "$R8_MUTANT"

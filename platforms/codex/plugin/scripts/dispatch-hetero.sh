@@ -1062,6 +1062,10 @@ PROVIDER_SESSION_REUSED=0
 WORKTREE_REUSED=0
 BRANCH=""
 PROMPT_FILE=""
+SPARSE_EXCLUDED_JSON="[]"
+SPARSE_PROMPT_FILE=""
+SPARSE_NEED_DIRS=()
+SPARSE_ADD_ARGS=()
 FILL_FILE_ARG=""    # --fill-file; wake-brief text with the [fill] block
 CONTINUATION_CHECKPOINT=""
 CONTINUATION_DURABLE=""
@@ -2233,6 +2237,7 @@ cleanup() {
   release_local_lease || true
   [ "${LOCAL_LEASE_GRANTED:-0}" -eq 1 ] && write_manifest "$$" 2>/dev/null || true
   [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
+  [ -n "${SPARSE_PROMPT_FILE:-}" ] && rm -f "$SPARSE_PROMPT_FILE"
   [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
   [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ] && rm -f "$CODEX_TICKET_PREFETCH_FILE"
   [ -n "${CODEX_RO_PROMPT_FILE:-}" ] && rm -f "$CODEX_RO_PROMPT_FILE"
@@ -3347,7 +3352,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -5899,7 +5904,7 @@ write_manifest() {
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
       "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}" \
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
-      "$(target_precommit_json)" "$scratch_manifest_field" > "$tmp"
+      "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}" > "$tmp"
   } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   if [ -n "${ENGINE_PREFLIGHT_JSON:-}" ]; then
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.engine_preflight=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$ENGINE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
@@ -5975,6 +5980,7 @@ while [ $# -gt 0 ]; do
     --allow-merged) ALLOW_MERGED=1; shift ;;
     --allow-umbrella) shift ;;
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
+    --need-dir) [ $# -ge 2 ] || die_precondition "--need-dir requires a path"; SPARSE_NEED_DIRS+=("$2"); shift 2 ;;
     --fill-file) FILL_FILE_ARG="${2:-}"; shift 2 ;;
     --source-repo)  SOURCE_REPO="${2:-}"; export SOURCE_REPO; shift 2 ;;
     --scratch) SCRATCH=1; shift ;;
@@ -6932,6 +6938,147 @@ esac
 [ -n "$BRANCH" ] || die_precondition "--branch is required"
 [ -n "$PROMPT_FILE" ] || die_precondition "--prompt-file is required"
 [ -r "$PROMPT_FILE" ] || die_precondition "prompt file not readable: $PROMPT_FILE"
+# Sparse checkout policy: .claude/dispatch-config.md sparse_exclude_dirs (whole-line keys),
+# --need-dir, and brief need_dir lines. An unconfigured repo with no --need-dir keeps the
+# legacy path byte-for-byte: no brief parse, no node spawn.
+_sparse_config_file=".claude/dispatch-config.md"
+_sparse_configured=0
+if [ -r "$_sparse_config_file" ] && grep -q '^sparse_exclude_dirs:' "$_sparse_config_file" 2>/dev/null; then
+  _sparse_configured=1
+fi
+_sparse_reuse_json() { # read existing exclusions from a retained worktree (no reconfigure)
+  local sparse_file="" line dir out item seen entry
+  local -a items=()
+  sparse_file="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    git -C "$REUSE_WORKTREE" rev-parse --path-format=absolute --git-path info/sparse-checkout 2>/dev/null || true)"
+  if [ -n "$sparse_file" ] && [ -r "$sparse_file" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      case "$line" in
+        '!/'*'/') ;;
+        *) continue ;;
+      esac
+      dir="${line#\!/}"
+      dir="${dir%/}"
+      case "$dir" in
+        ''|/*|.|..|./*|../*|*/.|*/..|*/./*|*/../*|*//*|*[[:space:]]*) continue ;;
+      esac
+      case "$dir" in
+        *\\*|*\**|*\?*|*\[*|*\]*) continue ;;
+      esac
+      seen=0
+      if [ "${#items[@]}" -gt 0 ]; then
+        for entry in "${items[@]}"; do
+          [ "$entry" = "$dir" ] && { seen=1; break; }
+        done
+      fi
+      [ "$seen" -eq 1 ] || items+=("$dir")
+    done < "$sparse_file"
+  fi
+  out="["
+  if [ "${#items[@]}" -gt 0 ]; then
+    for item in "${items[@]}"; do
+      [ -n "$item" ] || continue
+      [ "$out" = "[" ] || out+=","
+      out+="\"$item\""
+    done
+  fi
+  out+="]"
+  printf '%s' "$out"
+}
+if [ -n "$REUSE_WORKTREE" ]; then
+  # --reuse-worktree keeps the retained worktree's sparse state as-is. Validate an explicit
+  # --need-dir (operator input still fails closed) but never apply config/brief exclusions.
+  if [ "${#SPARSE_NEED_DIRS[@]}" -gt 0 ]; then
+    _sparse_need_json="$(node -e 'process.stdout.write(JSON.stringify(process.argv.slice(1)))' "${SPARSE_NEED_DIRS[@]}")"
+    _sparse_parse="$(node - "$PROMPT_FILE" "$_sparse_need_json" "$_sparse_config_file" 0 <<'NODE'
+const fs=require('fs'), cp=require('child_process'), path=require('path');
+const [brief, cli, cfg, configuredFlag]=process.argv.slice(2);
+const configured = configuredFlag === '1';
+const strip=p=>typeof p==='string'?p.replace(/\/+$/,''):p;
+const valid=p0=>{
+  const p=strip(p0);
+  if(typeof p!=='string' || !p || p.startsWith('/') || p.split('/').some(s=>!s || s==='.' || s==='..') || /[\\*?\[\]\n\r]/.test(p) || /\s$/.test(p)) return false;
+  try {
+    const root=fs.realpathSync('.');
+    const resolved=fs.realpathSync(p);
+    return resolved.startsWith(root+path.sep) && fs.statSync(resolved).isDirectory();
+  } catch {
+    try { return cp.execFileSync('git',['cat-file','-t','HEAD:'+p],{stdio:['ignore','pipe','ignore']}).toString().trim()==='tree'; }
+    catch { return false; }
+  }
+};
+const cliNeeds=JSON.parse(cli).map(strip);
+if(cliNeeds.some(p=>!valid(p))) { console.error('dispatch-hetero: invalid need_dir: expected a relative directory without ..'); process.exit(2); }
+if(!configured) { process.stdout.write('[]'); process.exit(0); }
+let text=''; try {text=fs.readFileSync(cfg,'utf8')} catch {}
+const matches=text.split(/\r?\n/).filter(l=>/^sparse_exclude_dirs:/.test(l));
+let dirs=[];
+try {
+  if(matches.length!==1) throw Error();
+  dirs=JSON.parse(matches[0].replace(/^sparse_exclude_dirs:\s*/,''));
+  if(!Array.isArray(dirs)||dirs.some(p=>!valid(p))) throw Error();
+  dirs=dirs.map(strip);
+} catch { console.error('dispatch-hetero: warning: invalid sparse_exclude_dirs; using full checkout'); process.stdout.write('[]'); process.exit(0); }
+const briefNeeds=fs.readFileSync(brief,'utf8').split(/\r?\n/).map(l=>/^\s*need_dir:\s*(.*?)\s*$/.exec(l)).filter(Boolean).map(m=>strip(m[1]));
+if(briefNeeds.some(p=>!valid(p))) { console.error('dispatch-hetero: warning: invalid need_dir in brief; using full checkout'); process.stdout.write('[]'); process.exit(0); }
+const needs=cliNeeds.concat(briefNeeds);
+dirs=[...new Set(dirs)].filter(d=>!needs.some(n=>n===d || n.startsWith(d+'/') || d.startsWith(n+'/')));
+process.stdout.write(JSON.stringify(dirs));
+NODE
+)" || die_precondition "invalid need_dir"
+  fi
+  SPARSE_EXCLUDED_JSON="$(_sparse_reuse_json)"
+elif [ "$_sparse_configured" -eq 0 ] && [ "${#SPARSE_NEED_DIRS[@]}" -eq 0 ]; then
+  SPARSE_EXCLUDED_JSON="[]"
+else
+  _sparse_need_json="$(node -e 'process.stdout.write(JSON.stringify(process.argv.slice(1)))' "${SPARSE_NEED_DIRS[@]}")"
+  _sparse_parse="$(node - "$PROMPT_FILE" "$_sparse_need_json" "$_sparse_config_file" "$_sparse_configured" <<'NODE'
+const fs=require('fs'), cp=require('child_process'), path=require('path');
+const [brief, cli, cfg, configuredFlag]=process.argv.slice(2);
+const configured = configuredFlag === '1';
+const strip=p=>typeof p==='string'?p.replace(/\/+$/,''):p;
+const valid=p0=>{
+  const p=strip(p0);
+  if(typeof p!=='string' || !p || p.startsWith('/') || p.split('/').some(s=>!s || s==='.' || s==='..') || /[\\*?\[\]\n\r]/.test(p) || /\s$/.test(p)) return false;
+  try {
+    const root=fs.realpathSync('.');
+    const resolved=fs.realpathSync(p);
+    return resolved.startsWith(root+path.sep) && fs.statSync(resolved).isDirectory();
+  } catch {
+    try { return cp.execFileSync('git',['cat-file','-t','HEAD:'+p],{stdio:['ignore','pipe','ignore']}).toString().trim()==='tree'; }
+    catch { return false; }
+  }
+};
+const cliNeeds=JSON.parse(cli).map(strip);
+if(cliNeeds.some(p=>!valid(p))) { console.error('dispatch-hetero: invalid need_dir: expected a relative directory without ..'); process.exit(2); }
+if(!configured) { process.stdout.write('[]'); process.exit(0); }
+let text=''; try {text=fs.readFileSync(cfg,'utf8')} catch {}
+const matches=text.split(/\r?\n/).filter(l=>/^sparse_exclude_dirs:/.test(l));
+let dirs=[];
+try {
+  if(matches.length!==1) throw Error();
+  dirs=JSON.parse(matches[0].replace(/^sparse_exclude_dirs:\s*/,''));
+  if(!Array.isArray(dirs)||dirs.some(p=>!valid(p))) throw Error();
+  dirs=dirs.map(strip);
+} catch { console.error('dispatch-hetero: warning: invalid sparse_exclude_dirs; using full checkout'); process.stdout.write('[]'); process.exit(0); }
+const briefNeeds=fs.readFileSync(brief,'utf8').split(/\r?\n/).map(l=>/^\s*need_dir:\s*(.*?)\s*$/.exec(l)).filter(Boolean).map(m=>strip(m[1]));
+if(briefNeeds.some(p=>!valid(p))) { console.error('dispatch-hetero: warning: invalid need_dir in brief; using full checkout'); process.stdout.write('[]'); process.exit(0); }
+const needs=cliNeeds.concat(briefNeeds);
+dirs=[...new Set(dirs)].filter(d=>!needs.some(n=>n===d || n.startsWith(d+'/') || d.startsWith(n+'/')));
+process.stdout.write(JSON.stringify(dirs));
+NODE
+)" || die_precondition "invalid need_dir"
+  SPARSE_EXCLUDED_JSON="$_sparse_parse"
+  if [ "$SCRATCH" -eq 1 ]; then SPARSE_EXCLUDED_JSON='[]'; fi
+fi
+if [ "$SPARSE_EXCLUDED_JSON" != '[]' ]; then
+  [ -n "$REUSE_WORKTREE" ] || SPARSE_ADD_ARGS=(--no-checkout)
+  SPARSE_PROMPT_FILE="$(mktemp -t dispatch-hetero-sparse-prompt-XXXXXX)" || die_precondition "cannot create sparse prompt"
+  cat -- "$PROMPT_FILE" > "$SPARSE_PROMPT_FILE"
+  printf '\nDirectories not checked out (not deleted): %s\n' "$SPARSE_EXCLUDED_JSON" >> "$SPARSE_PROMPT_FILE"
+  PROMPT_FILE="$SPARSE_PROMPT_FILE"
+fi
 [ "$SCRATCH" -eq 0 ] || [ -z "$REUSE_WORKTREE" ] || die_precondition "--scratch cannot be combined with --reuse-worktree"
 # --- ticket resolution: ONE implementation for every consumer (the per-ticket lock below, the
 # fill list, fleet-task-ref resolve-parent and the manifest). Precedence: --fleet-task,
@@ -9313,7 +9460,7 @@ run_tip_verify() {
   fi
   if [ "$tip_verify_rc" -eq 0 ]; then
     _verify_slot_acquire
-    tip_verify_out="$(node - "$WT" "$HEAD_SHA" "$TIP_VERIFY_SOURCE" "$VERIFY_TIMEOUT" "$cmdfile" "$BRANCH" "${DIFF_BASE_SHA:-}" "$SELF_DIR" <<'NODE'
+    tip_verify_out="$(node - "$WT" "$HEAD_SHA" "$TIP_VERIFY_SOURCE" "$VERIFY_TIMEOUT" "$cmdfile" "$BRANCH" "${DIFF_BASE_SHA:-}" "$SELF_DIR" "${SPARSE_EXCLUDED_JSON:-[]}" <<'NODE'
 const fs = require("fs");
 const path = require("path");
 const cp = require("child_process");
@@ -9327,6 +9474,11 @@ const cmdFile = process.argv[6];
 const branch = process.argv[7];
 const baseSha = process.argv[8] || "";
 const scriptsDir = process.argv[9] || "";
+let sparseExcluded = [];
+try {
+  const parsedSparse = JSON.parse(process.argv[10] || "[]");
+  if (Array.isArray(parsedSparse)) sparseExcluded = parsedSparse.filter((d) => typeof d === "string" && d.length > 0);
+} catch (e) { /* no sparse exclusions */ }
 const railGitArgs = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor="];
 const railGitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1" };
 function emit(payload, code) {
@@ -9579,13 +9731,35 @@ function ensureBaseWt() {
   baseTmp = String(made.stdout || "").trim();
   if (!baseTmp) return "";
   const dest = path.join(baseTmp, "base");
-  const add = cp.spawnSync("git", [...railGitArgs, "-C", worktree, "worktree", "add", "--detach", dest, baseSha], {
+  const addArgs = [...railGitArgs, "-C", worktree, "worktree", "add", "--detach"];
+  if (sparseExcluded.length > 0) addArgs.push("--no-checkout");
+  addArgs.push(dest, baseSha);
+  const add = cp.spawnSync("git", addArgs, {
     env: railGitEnv, encoding: "utf8",
     timeout: 60000,
   });
   if (!add || add.error || add.status !== 0) {
     removeBaseWt();
     return "";
+  }
+  if (sparseExcluded.length > 0) {
+    const patterns = "/*\n" + sparseExcluded.map((d) => "!/" + d + "/").join("\n") + "\n";
+    const sparseSet = cp.spawnSync("git", [...railGitArgs, "-C", dest, "sparse-checkout", "set", "--no-cone", "--stdin"], {
+      env: railGitEnv, encoding: "utf8", input: patterns,
+      timeout: 60000,
+    });
+    if (!sparseSet || sparseSet.error || sparseSet.status !== 0) {
+      removeBaseWt();
+      return "";
+    }
+    const reset = cp.spawnSync("git", [...railGitArgs, "-C", dest, "reset", "--hard", "--quiet", baseSha], {
+      env: railGitEnv, encoding: "utf8",
+      timeout: 60000,
+    });
+    if (!reset || reset.error || reset.status !== 0) {
+      removeBaseWt();
+      return "";
+    }
   }
   baseWt = dest;
   return baseWt;
@@ -12134,7 +12308,7 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     # REUSE_BRANCH_TIP_RESOLVED, so the pre-existing tip is never deleted.
     _rb_add_out=""
     _rb_add_rc=0
-    _rb_add_out="$(git worktree add --quiet "$WT" "$BRANCH" 2>&1)" || _rb_add_rc=$?
+    _rb_add_out="$(git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" "$BRANCH" 2>&1)" || _rb_add_rc=$?
     if [ "$_rb_add_rc" -ne 0 ]; then
       [ -n "$_rb_add_out" ] && printf '%s\n' "$_rb_add_out" >&2
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
@@ -12276,7 +12450,7 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     fi
     [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
     _rb_wt_rc=0
-    git worktree add --quiet -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" >"$_rb_gout" 2>&1 || _rb_wt_rc=$?
+    git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" >"$_rb_gout" 2>&1 || _rb_wt_rc=$?
     [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&2
     _rb_fail_line=""
     if [ "$_rb_wt_rc" -ne 0 ]; then
@@ -12306,10 +12480,30 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
   exec {REUSE_BRANCH_LOCK_FD}>&- || true
   REUSE_BRANCH_LOCK_FD=""
 elif [ "$WORKTREE_REUSED" -eq 0 ] \
-  && ! git worktree add --quiet "$WT" -b "$BRANCH" "$BASE_SHA"; then
+  && ! git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA"; then
   # `git worktree add -b` creates the branch ref BEFORE the dir, so the ref leaks
   # even when dir creation fails (verified 2026-06-22). Reap it before bailing.
   _wt_lock_fail "git worktree add failed"
+fi
+# Git stores sparse settings in the linked worktree's config; verify that its
+# worktreeConfig upgrade did not change the caller's effective setting.
+# --reuse-worktree keeps the retained worktree's existing sparse state (never reconfigure it).
+if [ "$SPARSE_EXCLUDED_JSON" != '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_REUSED" -eq 0 ]; then
+  _sparse_before="$(git config --get core.sparseCheckout 2>/dev/null || true)"
+  _sparse_patterns="$(node -e 'for(const d of JSON.parse(process.argv[1])) console.log("!/"+d+"/")' "$SPARSE_EXCLUDED_JSON")"
+  { printf '/*\n'; printf '%s\n' "$_sparse_patterns"; } | git -C "$WT" sparse-checkout set --no-cone --stdin \
+    || _wt_lock_fail "cannot configure sparse checkout"
+  [ "$(git config --get core.sparseCheckout 2>/dev/null || true)" = "$_sparse_before" ] \
+    || _wt_lock_fail "sparse checkout changed the caller configuration"
+  git -C "$WT" reset --hard --quiet HEAD || _wt_lock_fail "cannot populate sparse checkout"
+  _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
+  # Only the shared config upgrade is expected here. Preserve the boundary for
+  # every other measured component across worktree creation and sparse setup.
+  [ "$(printf '%s\n' "$MAIN_CHECKOUT_BEFORE_PARTS" | sed '/^P cfg /d; /^D /d')" = \
+    "$(printf '%s\n' "$_sparse_after_parts" | sed '/^P cfg /d; /^D /d')" ] \
+    || _wt_lock_fail "main checkout changed during sparse setup"
+  MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_after_parts"
+  MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
 fi
 # Record a continuation on its predecessor only after the new branch exists.
 if [ "${BASE_SUPPLIED:-0}" -eq 1 ] && [ "$BASE_INPUT" != "$BRANCH" ]; then
@@ -14839,6 +15033,41 @@ _prefer_structured_classified_error() {
   esac
 }
 
+# Sparse intake protection: a scratch/new index or a worker that cleared skip-worktree bits
+# would leave omitted files without the flag, and git add -A / git diff --cached would then
+# record them as deletions. Re-assert skip-worktree on every index entry under an excluded
+# directory before any staging, and detect any staged deletion under one (fail closed).
+_sparse_restore_skip_worktree() {
+  [ "${SPARSE_EXCLUDED_JSON:-[]}" != '[]' ] || return 0
+  local _sparse_dir _entry _p
+  local -a _sparse_paths=()
+  while IFS= read -r _sparse_dir; do
+    [ -n "$_sparse_dir" ] || continue
+    while IFS= read -r -d '' _entry; do
+      case "${_entry:0:2}" in
+        'S ') ;;
+        *) _p="${_entry:2}"; _sparse_paths+=("$_p") ;;
+      esac
+    done < <(_wt_git ls-files -v -z -- ":(literal)$_sparse_dir" 2>/dev/null)
+  done < <(node -e 'for(const d of JSON.parse(process.argv[1])) console.log(d)' "$SPARSE_EXCLUDED_JSON")
+  if [ "${#_sparse_paths[@]}" -gt 0 ]; then
+    _wt_git update-index --skip-worktree -- "${_sparse_paths[@]}" >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+_sparse_staged_deletion_dir() {
+  [ "${SPARSE_EXCLUDED_JSON:-[]}" != '[]' ] || return 0
+  local _sparse_dir
+  while IFS= read -r _sparse_dir; do
+    [ -n "$_sparse_dir" ] || continue
+    if [ -n "$(_wt_git diff --cached --ignore-submodules=none --name-only --diff-filter=D -- ":(literal)$_sparse_dir" 2>/dev/null)" ]; then
+      printf '%s' "$_sparse_dir"
+      return 0
+    fi
+  done < <(node -e 'for(const d of JSON.parse(process.argv[1])) console.log(d)' "$SPARSE_EXCLUDED_JSON")
+  return 0
+}
+
 compute_artifacts() {
 # agy/grok/codex run edit-only → the wrapper makes the commit (deterministic). It fires
 # whenever the worker left edits but did NOT move HEAD (HEAD==DIFF_BASE && dirty),
@@ -14870,6 +15099,20 @@ if ! wt_gitfile_check; then
 fi
 # Re-check the runner tree immediately before dirty / top-up judgement.
 _wait_runner_tree_empty
+# Preserve sparse skip-worktree flags before any intake status/staging reads.
+_sparse_restore_skip_worktree
+# A materialized excluded path can otherwise be silently skipped by git add.
+# Also reject changes the worker already committed inside an excluded path.
+SPARSE_VIOLATION=""
+if [ "${SPARSE_EXCLUDED_JSON:-[]}" != '[]' ]; then
+  while IFS= read -r _sparse_dir; do
+    if [ -e "$WT/$_sparse_dir" ] || [ -L "$WT/$_sparse_dir" ] ||
+       [ -n "$(_wt_git diff --name-only "$DIFF_BASE_SHA..HEAD" -- ":(literal)$_sparse_dir" 2>/dev/null)" ]; then
+      SPARSE_VIOLATION="$_sparse_dir"
+      break
+    fi
+  done < <(node -e 'for(const d of JSON.parse(process.argv[1])) console.log(d)' "$SPARSE_EXCLUDED_JSON")
+fi
 # Top-up (fleet 01MA6R0SP4): the worker committed (HEAD moved) but left TRACKED edits
 # (unstaged or staged-only) behind. Previously that skipped the wrapper commit and the round
 # was scored `dirty`, forcing a re-dispatch. Now a WIP commit of the tracked changes only
@@ -14881,7 +15124,7 @@ if [ -n "$_ca_head" ] && [ "$_ca_head" != "$DIFF_BASE_SHA" ] \
    && [ -n "$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')" ]; then
   _ca_topup=1
 fi
-if { [ "$_ca_head" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "$_ca_head" ]; } || [ "$_ca_topup" -eq 1 ]; } \
+if [ -z "$SPARSE_VIOLATION" ] && { [ "$_ca_head" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "$_ca_head" ]; } || [ "$_ca_topup" -eq 1 ]; } \
    && [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')" ]; then
   _runner_label="agy"; [ "$IS_CODEX" -eq 1 ] && _runner_label="codex"; [ "$IS_GROK" -eq 1 ] && _runner_label="grok"; [ "$IS_CCSHIM" -eq 1 ] && _runner_label="cc-shim"; [ "$IS_PI" -eq 1 ] && _runner_label="pi"; [ "$IS_CURSOR" -eq 1 ] && _runner_label="cursor"; [ "$IS_OPENCODE" -eq 1 ] && _runner_label="opencode"; [ "$IS_KIMI" -eq 1 ] && _runner_label="kimi"; [ "$IS_QODER" -eq 1 ] && _runner_label="qoderclicn"; [ "$IS_CNATIVE" -eq 1 ] && _runner_label="claude-native"
   if [ "$_ca_topup" -eq 1 ]; then
@@ -14889,6 +15132,8 @@ if { [ "$_ca_head" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "
   else
     _wt_git add -A -- . ':(exclude).local/state' ':(exclude).local/state/**'
   fi
+  _sparse_bad_del="$(_sparse_staged_deletion_dir)"
+  if [ -n "${_sparse_bad_del:-}" ]; then SPARSE_VIOLATION="$_sparse_bad_del"; fi
   if [ "$IS_CODEX" -eq 1 ]; then
     _wt_git rm -r --cached --ignore-unmatch -- .tmp-run >/dev/null
   fi
@@ -14903,6 +15148,9 @@ if { [ "$_ca_head" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "
   fi
   if [ -n "$(_wt_git diff --cached --ignore-submodules=none --name-only -- .local/state 2>/dev/null)" ]; then
     # Staged runtime state remains: do NOT commit; classify_outcome reports dirty.
+    :
+  elif [ -n "${SPARSE_VIOLATION:-}" ]; then
+    # An excluded sparse path is staged for deletion: commit refused, classify_outcome rejects.
     :
   elif ! run_strict_staged_precheck; then
     # Staged manifest violation: leave the worktree staged for in-place repair;
@@ -16197,7 +16445,7 @@ mirror_sync() {
       MIRROR_SYNC=failed
     elif [ -z "$status" ]; then
       MIRROR_SYNC=clean
-    elif _wt_git add -A >/dev/null 2>&1 && _wt_git -c commit.gpgsign=false commit --no-verify -q -m 'chore: codex 鏡像同步' ${trailer:+-m "$trailer"} >/dev/null 2>&1; then
+    elif { _sparse_restore_skip_worktree; _wt_git add -A >/dev/null 2>&1; [ -z "$(_sparse_staged_deletion_dir)" ]; } && _wt_git -c commit.gpgsign=false commit --no-verify -q -m 'chore: codex 鏡像同步' ${trailer:+-m "$trailer"} >/dev/null 2>&1; then
       MIRROR_SYNC=committed
       cur_head="$(_wt_git rev-parse HEAD)"
     else
@@ -16261,7 +16509,10 @@ classify_outcome() {
   # Once, before any branch reads CLASSIFIED_ERROR. Worker exit is already
   # gated inside capture_structured_provider_error (non-zero only, never text).
   _prefer_structured_classified_error
-  if ! wt_gitfile_check; then
+  if [ -n "${SPARSE_VIOLATION:-}" ]; then
+    OUTCOME_STATUS="boundary_rejected"
+    OUTCOME_ERR="boundary_rejected: worker wrote excluded sparse directory: $SPARSE_VIOLATION"; OUTCOME_EXIT=1
+  elif ! wt_gitfile_check; then
     HANDS_BOUNDARY_CODE="${WT_GITFILE_ERROR%%:*}"
     OUTCOME_STATUS="boundary_rejected"
     OUTCOME_ERR="boundary_rejected: $WT_GITFILE_ERROR"; OUTCOME_EXIT=1
@@ -17054,7 +17305,7 @@ dispatch_detached_run() {
   rm -f "$RESULT_FILE" "$EXIT_FILE"
   local state_file; state_file="$(mktemp -t hetero-detach-state-XXXXXX)"
   {
-  declare -p MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
+  declare -p SPARSE_EXCLUDED_JSON MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
       WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
@@ -17163,7 +17414,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts capture_structured_provider_error _prefer_structured_classified_error passive_capture \
+    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \

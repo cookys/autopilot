@@ -9216,11 +9216,12 @@
       "readers": [
         "skills/ceo-agent/SKILL.md",
         "skills/debug/SKILL.md",
-        "skills/dev-flow/SKILL.md"
+        "skills/dev-flow/SKILL.md",
+        "scripts/dispatch-hetero.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Which dispatcher, reviewer and methodology autopilot delegates to when other plugins are installed."
+      "summary": "Dispatcher preferences and sparse_exclude_dirs for dispatch worktrees."
     },
     {
       "name": ".claude/dispatch-guard-config.md",

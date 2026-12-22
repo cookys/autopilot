@@ -445,7 +445,7 @@ These are plain-markdown files you place in a project's `.claude/` directory. Ho
 | `.claude/backlog-config.md` | Backlog entry schema options and pointer rule. ([template](../../project-config-template/backlog-config.md)) |
 | `.claude/debug-config.md` | Project-specific debug tools and log paths. ([template](../../project-config-template/debug-config.md)) |
 | `.claude/dev-flow-config.md` | Size rules, quality gates, build commands, special rules. ([template](../../project-config-template/dev-flow-config.md)) |
-| `.claude/dispatch-config.md` | Which dispatcher, reviewer and methodology autopilot delegates to when other plugins are installed. ([template](../../project-config-template/dispatch-config.md)) |
+| `.claude/dispatch-config.md` | Dispatcher preferences and `sparse_exclude_dirs`, a JSON array of repo-relative directories omitted from new dispatch worktrees. Use `--need-dir <path>` or a brief line `need_dir: <path>` to restore a directory. ([template](../../project-config-template/dispatch-config.md)) |
 | `.claude/dispatch-guard-config.md` | Per-project gate on expensive-model dispatch (dispatch-model-guard). ([template](../../project-config-template/dispatch-guard-config.md)) |
 | `.claude/doa-config.md` | Delegated Operations Authority presets for subagent dispatch. ([template](../../project-config-template/doa-config.md)) |
 | `.claude/doc-drift-config.md` | Doc-to-code domains the doc-sync skill audits. ([template](../../project-config-template/doc-drift-config.md)) |

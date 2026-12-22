@@ -46,7 +46,7 @@ const server = http.createServer((req, res) => {
   }
   if (!req.headers['x-lane']) { res.writeHead(401, { 'content-type': 'application/json' }); return res.end('{"error":"unauthorized"}'); }
   res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ data: [{ id: 'nova-1' }] }));
+  res.end(JSON.stringify({ data: [{ id: 'nova-1' }, { id: 'kestrel-2' }, { id: 'glimmer-1.5' }] }));
 });
 server.listen(0, '127.0.0.1', () => fs.writeFileSync(portFile, String(server.address().port)));
 EOF_GW
@@ -227,5 +227,59 @@ export AUTOPILOT_ENDPOINT_NEW_GW_URL="http://127.0.0.1:9000"
 node "$LIB/cn-model-dispatch-gate.js" check --runner cc-shim --model qwen5-next --endpoint new_gw >/dev/null 2>&1; RC=$?
 assert_eq "$RC" 2 "published new endpoint on loopback with restricted model name is refused (test var set)"
 unset AUTOPILOT_ENDPOINT_NEW_GW_URL
+
+# ---------------------------------------------------------------- positive 2: a new model name on the in-code llmgw
+# The main scenario of Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF: the roster adds a
+# model the code has never seen (kestrel-2) under the in-code endpoint llmgw,
+# no code change. Unpinned selection must pick it (rank 3 beats glimmer-1.5's
+# rank 5, and the first row must not hide the second), and check-lane must
+# allow cc-shim/local on a private lane. The gateway serves both ids.
+kestrel_doc() { # <base_url>: glimmer-1.5 rank 5 + kestrel-2 rank 3 on llmgw
+  printf '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["kestrel-2","glimmer-1.5"]}},"engine_rules":[],"local_engines":[{"id":"glimmer-1.5","model":"glimmer-1.5","state":"ok","max_concurrency":39,"free":12,"dispatch":{"endpoint":"llmgw","base_url":"%s","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}},{"id":"kestrel-2","model":"kestrel-2","state":"ok","max_concurrency":39,"free":12,"dispatch":{"endpoint":"llmgw","base_url":"%s","rank":3,"roles":["implementer"],"family":"meta","aliases":["kestrel-2-gw"]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"kestrel-2","hint":"published"},{"runner":"cc-shim","model":"glimmer-1.5","hint":"published"}]}}}' "$1" "$1"
+}
+printf 'ok\n' > "$MODE_FILE"; : > "$HITS_FILE"
+write_doc "$(kestrel_doc "http://127.0.0.1:$GW_PORT")"
+PROBE_OUT="$(probe)"; PROBE_RC=$?
+assert_eq "$PROBE_RC" 0 "llmgw + published kestrel-2 is selected (rc)"
+assert_contains "$PROBE_OUT" '"choose":true' "llmgw + published kestrel-2 choose=true"
+assert_contains "$PROBE_OUT" '"endpoint":"llmgw"' "llmgw + published kestrel-2 endpoint llmgw"
+assert_contains "$PROBE_OUT" '"model":"kestrel-2"' "llmgw + published kestrel-2 model kestrel-2 (not the first row)"
+assert_contains "$(cat "$HITS_FILE")" "x-lane=autopilot" "llmgw gateway saw x-lane for kestrel-2"
+# The in-code endpoint itself still never rides the published-local judgment.
+node -e 'const p=require(process.argv[1]); process.stdout.write(JSON.stringify({ llmgw: p.isPublishedLocalEndpoint("llmgw","") }));' "$LIB/published-local.js" > "$TEST_TMP/incode2.json"
+assert_contains "$(cat "$TEST_TMP/incode2.json")" '"llmgw":false' "in-code llmgw still not published-local after kestrel-2 row"
+printf '{"lanes":{"priv":{"data_class":"private","origin":"manual"},"pub":{"data_class":"internal","origin":"manual"}}}' > "$LANES"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine kestrel-2 --endpoint llmgw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 0 "private lane cc-shim + llmgw + published kestrel-2 allowed"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine kestrel-2 --endpoint llmgw --runner local >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 0 "private lane local runner + llmgw + published kestrel-2 allowed"
+node "$LIB/data-class-policy.js" check-lane --lane pub --engine kestrel-2 --endpoint llmgw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 0 "internal lane cc-shim + llmgw + published kestrel-2 allowed"
+
+# ---------------------------------------------------------------- negative 11: llmgw kestrel-2 row removed
+# No row names kestrel-2 any more: selection falls back to glimmer-1.5 and
+# check-lane refuses the unknown name again.
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["glimmer-1.5"]}},"engine_rules":[],"local_engines":[{"id":"glimmer-1.5","model":"glimmer-1.5","state":"ok","max_concurrency":39,"free":12,"dispatch":{"endpoint":"llmgw","base_url":"http://127.0.0.1:'$GW_PORT'","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"glimmer-1.5","hint":"published"}]}}}'
+PROBE_OUT="$(probe)"; PROBE_RC=$?
+assert_eq "$PROBE_RC" 0 "row removed: llmgw selection still succeeds on glimmer-1.5"
+assert_not_contains "$PROBE_OUT" '"model":"kestrel-2"' "row removed: next selection does not pick kestrel-2"
+assert_contains "$PROBE_OUT" '"model":"glimmer-1.5"' "row removed: next selection picks glimmer-1.5"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine kestrel-2 --endpoint llmgw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "row removed: check-lane refuses kestrel-2 again"
+
+# ---------------------------------------------------------------- negative 12: llmgw kestrel-2, cloud runner / transcript / public row / public env override
+write_doc "$(kestrel_doc "http://127.0.0.1:$GW_PORT")"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine kestrel-2 --endpoint llmgw --runner codex >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "codex runner + llmgw + published kestrel-2 refused"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine kestrel-2 --endpoint llmgw --runner cc-shim --data-class transcript >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "transcript + llmgw + published kestrel-2 refused"
+write_doc "$(kestrel_doc "http://$(ip4 8 8 8 8):9000")"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine kestrel-2 --endpoint llmgw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "public base_url row + llmgw + kestrel-2 refused"
+write_doc "$(kestrel_doc "http://127.0.0.1:$GW_PORT")"
+export AUTOPILOT_ENDPOINT_LLMGW_URL="http://$(ip4 8 8 8 8):9000"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine kestrel-2 --endpoint llmgw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "public AUTOPILOT_ENDPOINT_LLMGW_URL override + kestrel-2 refused"
+unset AUTOPILOT_ENDPOINT_LLMGW_URL
 
 finalize_test

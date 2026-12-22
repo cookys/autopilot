@@ -233,6 +233,63 @@ function isPublishedLocalEndpoint(endpoint, resolvedBaseUrl, opts = {}) {
   return true;
 }
 
+// Data-class-only release for a model name published on an IN-CODE endpoint
+// (llmgw and friends), where isPublishedLocalEndpoint deliberately stays
+// false. A name counts as a published local model of <endpoint> only when ALL
+// hold:
+//   - <endpoint> is an in-code local endpoint name;
+//   - some validated local_engines row (all rows, not just the first) has
+//     dispatch.endpoint equal to it AND model, id or alias equal to the name;
+//   - that row's base_url host is private (loopback only under the
+//     test-sandbox proof, via isTestSandbox);
+//   - when AUTOPILOT_ENDPOINT_<NAME>_URL is set, its parsed host is private
+//     too (loopback only under the test-sandbox proof) — a public override
+//     never releases the name;
+//   - neither the name nor the row hits a restricted family.
+function isInCodePublishedLocalModel(endpoint, model, opts = {}) {
+  const env = (opts && opts.env) || process.env;
+  const name = String(endpoint || '').trim();
+  const needle = String(model || '').trim().toLowerCase();
+  if (!name || !needle) return false;
+  if (!isInCodeLocalEndpoint(name)) return false;
+  let list;
+  try {
+    list = modelPool.localEngines('', opts).list;
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(list) || !list.length) return false;
+  // The env override is judged once, before any row: a public override fails
+  // every row of this endpoint.
+  const override = env[`AUTOPILOT_ENDPOINT_${name.toUpperCase()}_URL`];
+  let overrideClass = null;
+  if (typeof override === 'string' && override.trim() !== '') {
+    const parsed = parseBaseUrl(override);
+    if (!parsed) return false;
+    overrideClass = classifyHost(parsed.host);
+    if (overrideClass === 'reject') return false;
+    if (overrideClass === 'loopback' && !isTestSandbox(env)) return false;
+  }
+  for (const row of list) {
+    if (String(row.endpoint || '').toLowerCase() !== name.toLowerCase()) continue;
+    const rowName = String(row.model || '').toLowerCase() === needle
+      || String(row.id || '').toLowerCase() === needle
+      || (Array.isArray(row.aliases) && row.aliases.some((a) => String(a).toLowerCase() === needle));
+    if (!rowName) continue;
+    if (!row.base_url) continue;
+    const rowUrl = parseBaseUrl(row.base_url);
+    if (!rowUrl) continue;
+    const cls = classifyHost(rowUrl.host);
+    if (cls === 'reject') continue;
+    if (cls === 'loopback' && !isTestSandbox(env)) continue;
+    if (restrictedNameHit(row)) continue;
+    // The model name itself must not name a restricted family either.
+    if (RESTRICTED_KEYWORDS.test(needle) || RESTRICTED_FAMILIES.includes(familyOfEngine(needle))) continue;
+    return true;
+  }
+  return false;
+}
+
 // x-lane seat value for published local probes: AUTOPILOT_LANE, then
 // FLEET_SEAT, then the fixed fallback. Unusable values fall through.
 function seatLaneValue(env = process.env) {
@@ -259,5 +316,6 @@ module.exports = {
   isLocalRunner,
   publishedRow,
   isPublishedLocalEndpoint,
+  isInCodePublishedLocalModel,
   seatLaneValue,
 };

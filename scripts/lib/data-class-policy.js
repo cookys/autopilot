@@ -278,10 +278,20 @@ function isLocalGlmExplicit(name) {
 // True when a private lane may use this model/endpoint name: allowed vendor family or local self-hosted.
 // Narrow local-qwen4 allowance (operator a-59c02a0d via PM 01M9ECQMN4): only when endpoint is the registered
 // local endpoint `qwen4_35b_local` and the model is Alibaba/Qwen; cloud Qwen and all other CN engines stay barred.
+// A published model of an in-code endpoint (llmgw) whose row names it and
+// carries a private base_url: the model is local self-hosted hardware, not a
+// cloud Chinese model, for the data-class judgment only (published-local
+// isInCodePublishedLocalModel, Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF).
+function isInCodePublishedLocalModel(endpoint, model) {
+  return Boolean(endpoint) && Boolean(model)
+    && publishedLocal.isInCodePublishedLocalModel(endpoint, model, { env: process.env });
+}
+
 function privateNameOk(name, endpoint) {
   if (privateFamilyOk(famOf(name)) || isLocalGlmExplicit(name) || isLocalEndpointName(name)) {
     return true;
   }
+  if (isInCodePublishedLocalModel(endpoint, name)) return true;
   const ep = String(endpoint || '').trim();
   if (!ep) return false;
   if (isLocalEndpointName(ep)) {
@@ -379,6 +389,9 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
       // model name local self-hosted hardware, but only for a local runner —
       // a cloud runner (codex, grok) on a local endpoint name stays refused.
       if (fam === 'unknown' && publishedEp && publishedLocal.isLocalRunner(runner)) continue;
+      // A model published on an in-code endpoint (llmgw + kestrel-2) is the
+      // same local-hardware release, same local-runner condition.
+      if (fam === 'unknown' && isInCodePublishedLocalModel(endpoint, n) && publishedLocal.isLocalRunner(runner)) continue;
       return {
         ok: false,
         data_class: 'private',
@@ -403,7 +416,8 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
     // an unknown model name the same way — it is local hardware, not a typo.
     const publishedEp = Boolean(endpoint) && publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env: process.env });
     const bad = names.find((n) => famOf(n) === 'unknown' && !isLocalGlm53(n)
-      && !(publishedEp && publishedLocal.isLocalRunner(runner)));
+      && !(publishedEp && publishedLocal.isLocalRunner(runner))
+      && !(isInCodePublishedLocalModel(endpoint, n) && publishedLocal.isLocalRunner(runner)));
     if (!names.length || bad !== undefined) {
       return {
         ok: false,

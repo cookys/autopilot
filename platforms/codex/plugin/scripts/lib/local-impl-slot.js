@@ -808,6 +808,15 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
     try {
       const roster = require('./local-model-names').load();
       fallbackGuard = (endpoint, model) => {
+        // A published model of an in-code endpoint (llmgw + kestrel-2): the
+        // pool row names it and its base_url is private, so the roster's
+        // in-code name list no longer has to know it (Fleet-Task
+        // 01MAF5TRCK0CETR6Q0D2DNC9CF). The same published-local judgment the
+        // data-class gate uses decides; a row that fails it falls through to
+        // the roster check below.
+        try {
+          if (require('./published-local').isInCodePublishedLocalModel(endpoint, model, { env })) return null;
+        } catch { /* unreadable pool: fall through to the roster judgment */ }
         const verdict = require('./local-model-names').check(roster, endpoint, model);
         if (verdict.applicable && !verdict.ok) {
           process.stderr.write(`local-impl-slot: ${endpoint} serves '${model}', which cc-shim does not recognize (roster names: ${require('./local-model-names').namesOf(roster, endpoint).join(', ') || '(none listed)'}); not choosing it\n`);

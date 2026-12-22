@@ -25,11 +25,11 @@ autopilot 開發 session 換帳號續做（PM 01M6QT6WVY：Z3 不推，排查回
 | Z3 的另 14 條 lane | 見 `$MOVE/lanes/TIPS` | 在 Z3 內；bundle 一起帶 |
 | stack/z3 | deacd769f | `$MOVE/lanes/stack-z3.bundle` |
 
-- 審查 ledger 整份搬到 `$MOVE/ledger`（hangar 裁定）：沿用原本的 review chain，不加尾碼重開，代數接著算（例 gategap 下一代是 g3）。collect／finalize／map 輔助腳本在 `$MOVE/review-tools/`，裡面寫死舊帳號的 scratch 與 ledger 路徑，先複製到自己的 scratch 再把路徑改成自己的 ledger 副本（ledger 也先複製出來，`$MOVE` 只讀）。
+- 審查 ledger 整份搬到 `$MOVE/ledger`（infra-repo 裁定）：沿用原本的 review chain，不加尾碼重開，代數接著算（例 gategap 下一代是 g3）。collect／finalize／map 輔助腳本在 `$MOVE/review-tools/`，裡面寫死舊帳號的 scratch 與 ledger 路徑，先複製到自己的 scratch 再把路徑改成自己的 ledger 副本（ledger 也先複製出來，`$MOVE` 只讀）。
 
 ## 已決事項(不重議)
 - 側邊窗格採方案 B（PM 核）：側邊窗格不自動開；「現況」併進 O4 右側摘要欄；其他分頁按下才開；文字進 locales；給一個按鍵或指令手動開；交件附 240／160 欄改前改後真機截圖。
-- 面板 O4 contract 定稿 = codeforge aad858d `doc/specs/panel-band-contract.md`；band 依 bodyColumns 分五級（≥235／195／155／115／其餘 80 級）；autopilot 做 band 外殼＋forge-stats reader，codeforge 寫 panel state。
+- 面板 O4 contract 定稿 = usage-repo aad858d `doc/specs/panel-band-contract.md`；band 依 bodyColumns 分五級（≥235／195／155／115／其餘 80 級）；autopilot 做 band 外殼＋forge-stats reader，usage-repo 寫 panel state。
 - roster：implementer 用 template gpt-6.1-sol/high；autopilot 自己有 grok override 到 2026-11-20（PM 裁 B）。
 - rmtrash＋autoyesimpl 合成一條 backlog（PM 選 A）；下一版設計 = 去掉引號、反斜線、換行後仍有 rm/sh/bash/eval 字就擋，只放行窄文法。
 - Gate rule A：已核實的 Major 以上必須修掉，或正式降級並附 unreachable／bounded 證據；「判不擋」不算。G14 就是把它變成機器檢查。
@@ -37,12 +37,12 @@ autopilot 開發 session 換帳號續做（PM 01M6QT6WVY：Z3 不推，排查回
 - 不升版號；全套只在合併到 develop 前跑一次、單獨跑；不加 hosted CI。
 
 ## 下一步
-1. 與 PM 雙向 nonce＋/status 對時，確認 `git log -1` 是本檔的 commit，fetch lane bundle（hangar 會先做好）。
+1. 與 PM 雙向 nonce＋/status 對時，確認 `git log -1` 是本檔的 commit，fetch lane bundle（infra-repo 會先做好）。
 1b. 重建 Z3：從 `$MOVE/scratch/z3/stack-Z3.sh` 複製一份，把 base 改成本檔這個 commit、lane 清單拿掉來源 lane（或先修好那條 lane 再放回）；合併衝突照舊：CHANGELOG 用 `-c core.attributesFile=<union-attrs>` 走 union、staleconf 的 template 用 `-X ours`、odverify 的 scripts-inventory 用 `resolve-rows.js`（兩支都在 `$MOVE/review-tools/`）。每條核對 parent2、trailer、receipt，再跑 leak-guard 與 codex check。全套照 `full-Z3.sh`（單獨跑，`suite-baseline.js run-all --jobs 6`），紅項要和 develop 同紅；推送照 `push-Z3.sh`（核對 HEAD~N = base、develop 沒動）。推上後交 seedclean（fleet 工單 01M6Q1QYZPJNM5MT44X6D4AKFT）與 recenthint（01M6QA3AF01BYYSDKQECPE9TSQ）的 task_result，附 develop sha。
 2. leadexam 三家考試（腳本寫死舊 scratch 路徑，先複製到自己的 scratch 並改路徑）（PM 核准這 6 次放寬 haiku-only，可用 Sonnet/Opus）：`bash $MOVE/scratch/leadexam-three.sh <自己的 checkout>`（setsid nohup，約 1 小時），再 `node $MOVE/scratch/leadexam-three-summary.js <輸出目錄>`。回報每家兩次分數＋平均＋差距、各類、D1 D3 N1 N3、tokens、時間；多工核心題 A1 E1 E2 E3 R、輔助題 N1–N3。任一家兩次差 >10 或三家平均差 <10 就停下回報，不加跑。
 3. G14 g3：照 gategap-handoff.md 剩下的 5 步（重跑紅燈、修 fixture 到綠、三支 receipt 套件＋hetero-review-loop、CHANGELOG 與 code-loop.md 一句、收成單一提交），然後 astra 或四席審，進下一批合併。
-4. rosterp1 第二段：等最終 50 支（清單與結果在 `$MOVE/scratch/rp1-final*`）逐一和 develop 比紅；重跑 resolve-review-loop-b。PM 承諾：2026-11-07 06:00Z 前收斂、審過、合併，附 sha＋mnemos／llm-playground 遷移證據（fleet 工單 01M6Q91F24W0EK7YR5Y7DP8JGW，操作員親自追）。
-5. 面板 O4 band 外殼五級＋reader＋側邊窗格 B：11-07 12:00 台北收斂（四席審）。完成通知 codeforge 新位址（team 帳號那一個）。
+4. rosterp1 第二段：等最終 50 支（清單與結果在 `$MOVE/scratch/rp1-final*`）逐一和 develop 比紅；重跑 resolve-review-loop-b。PM 承諾：2026-11-07 06:00Z 前收斂、審過、合併，附 sha＋memory-repo／eval-repo 遷移證據（fleet 工單 01M6Q91F24W0EK7YR5Y7DP8JGW，操作員親自追）。
+5. 面板 O4 band 外殼五級＋reader＋側邊窗格 B：11-07 12:00 台北收斂（四席審）。完成通知 usage-repo 新位址（team 帳號那一個）。
 6. PM 用量三件：(a) 漏 model 的子代理——plugin agents/*.md 補 `model: sonnet`，查證 PreToolUse 能否回 updatedInput（能就補值，不能維持 deny），11-07 08:00Z；(b) 工單結案清 context 的做法提案，11-07 04:00Z；(c) 同批派工的喚醒合併設計，11-07 08:00Z；機械性子代理試 Haiku 一週（11-07 起），每天回報次數與失敗率。
 7. 下一批合併：reapscratch、G14、rosterp1/2/3。每次推完跑 `scripts/scratch-closeout.sh --keep <在跑的 lane>`。
 8. 文件 lane（task #67）：rmtrash＋autoyesimpl backlog 列（findings 在舊 ledger review-rmtrash g1–g4，已附在 `$MOVE/scratch/`）、f4claim 文件、E2 反斜線換行與 `rm>` 黏著重導向。
@@ -65,6 +65,6 @@ autopilot 開發 session 換帳號續做（PM 01M6QT6WVY：Z3 不推，排查回
 - receipt 的 base 用 phase-base（chain 第一代的 base）；前一代沒 finalize，下一代 collect 會報錯；已處置的 Minor 不能在 finalize 再列。
 - G14 合併前，finalize 在有已核實未處置 Major 時仍可能印 SHIP-AS-IS，要手動擋。
 - 平行跑長套件會互相干擾：一次一支、`< /dev/null`、nice；測試用哨兵 PATH、mktemp 的 ENGINE_CAPABILITY_DIR／AUTOPILOT_ACCOUNTS_DIR、AUTOPILOT_STRIKE_WRITER=off，不帶 AUTOPILOT_SESSION_ID。
-- rm 目標只寫字面路徑（先確認在 scratchpad 或 repo build 目錄下再刪；cargo 用 `cargo clean`），不要 mv 進 trash（不會釋放空間；hangar 掃除器只是最後一道防線），不用 `$(...)`／`$VAR`；含 rm 的腳本先寫檔再跑。
+- rm 目標只寫字面路徑（先確認在 scratchpad 或 repo build 目錄下再刪；cargo 用 `cargo clean`），不要 mv 進 trash（不會釋放空間；infra-repo 掃除器只是最後一道防線），不用 `$(...)`／`$VAR`；含 rm 的腳本先寫檔再跑。
 - dispatch-author-kill-after、dispatch-author-codex-transport 在 develop 上本來就紅（已在 backlog）。
 - 主 checkout 的 8 個 untracked 檔留在舊帳號（PM：不要動），不屬於本交接。

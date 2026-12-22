@@ -43,7 +43,7 @@ new production packages: 0
 - host bridge architecture;
 - standalone Autopilot primary UI/runtime;
 - Pi- or DSH-based primary harness migration;
-- changes to Mnemos, CodeForge, Fuchikoma, Hangar, or hangar-bridge;
+- changes to memory-repo, usage-repo, agent-repo, infra-repo, or hangar-bridge;
 - production Option-A extraction before the conformance report names a specific deletable manual semantic duplicate.
 
 ## Architecture decision after evidence

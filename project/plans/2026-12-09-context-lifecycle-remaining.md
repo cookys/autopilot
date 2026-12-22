@@ -112,12 +112,12 @@
 - `fleet` 的 `mcp-claude` 與 `courierd` 二進位更新：`mcp-claude` 是席位啟動時拉起的 MCP 子行程，新版二進位歸**第二類（外掛／MCP 待生效更新）**；`courierd` 不在席位行程內，換版不觸發席位重開。
 
 **G2. 每次上線的啟用步驟（掛鉤註冊改了，先冷重開目標席再啟用）**
-1. `autopilot` 的改動不是「免等班車同日啟用」，而是隨 hangar 的 live pin 換到新 sha；`fleet` 二進位隨班車。
+1. `autopilot` 的改動不是「免等班車同日啟用」，而是隨 infra-repo 的 live pin 換到新 sha；`fleet` 二進位隨班車。
 2. 新掛鉤一律以「預設不改變清除行為」上線：未設組態時，清除時機與舊行為相同（片 3b、7 已照此實作；`auto_restart_include` 預設空陣列，新提早清除路徑全關）。
    - **明示例外：片 3a 的 rolling 錄寫與載回預設開啟**。這是裁定 #4 本身要求的行為，而且只寫本機 0600 檔、只載回本席。
    - 片 3a 的在場延後只在清除已經要發生時才作用，不新增清除。
    - 錄寫只收真人輸入：已審實作的 `isHumanText` 排除以 `<channel`、`<task-notification`、`<system-reminder`、`<fleet`、`<command-name`、`<local-command` 開頭的輸入，也排除子代理。courier 投遞的來訊與催單不會進 rolling 檔。
-3. 若該次 pin 含 (a) 類改動或第二類二進位：pin 生效後，由 hangar 用既有換版流程（`fleet seat restart --mode resume`，席位安全點、每批 ≤ 5 席）**先對目標席冷重開**；全機隊在下一個安全點滾動重開。純函式在這段期間看到的第一類條件，即是這次計畫內的重開，不另計為「誤觸」。
+3. 若該次 pin 含 (a) 類改動或第二類二進位：pin 生效後，由 infra-repo 用既有換版流程（`fleet seat restart --mode resume`，席位安全點、每批 ≤ 5 席）**先對目標席冷重開**；全機隊在下一個安全點滾動重開。純函式在這段期間看到的第一類條件，即是這次計畫內的重開，不另計為「誤觸」。
 4. 確認目標席的行程啟動時間晚於 pin 時間後，才用 (c) 類組態打開該席的新功能（例如把它加進白名單）。
 5. 所有驗收讀數**只計行程啟動時間晚於該片 pin 的席位**；舊行程的樣本剔除並另列筆數。
 6. **凍結窗**：片 6 canary 到全量期間（2026-12-18 00:00 至 2026-12-20 全量完成後 24 小時）凍結兩類改動：
@@ -173,13 +173,13 @@
 | **12-22**（片 7） | 開 | 允許集再加 PM 席 | 再加 PM 席 | **排除**（要等片 5B 結果、`01M9DHQ19D` 上線並取得 PM 另給的 go） | 開 |
 
 - **回退**：任一階段出事，把該席放回排除清單即可。這屬 G1(c)，下一次呼叫即生效，不需重開。
-- **新席位**：排除清單是黑名單，新開的席位預設不在裡面。因此 12-14 起，本線每天比對一次「名冊 −（排除清單 ∪ 允許集）」，結果必須為空；不為空就把多出的席位加進排除清單，並記一筆。hangar 開新席時，也照此先把新席加進排除清單。
+- **新席位**：排除清單是黑名單，新開的席位預設不在裡面。因此 12-14 起，本線每天比對一次「名冊 −（排除清單 ∪ 允許集）」，結果必須為空；不為空就把多出的席位加進排除清單，並記一筆。infra-repo 開新席時，也照此先把新席加進排除清單。
 - **讀數歸屬**：既有開啟席不計入片 6 canary 與全量的達標分母，只看它在 G3 基線前後有沒有退化。
 
 **G8. 測試席時段表**（回應 fable m6）
 - 用兩席：**測試席 A** 負責片 1、片 3、片 5A；**測試席 B** 負責片 4 的快取前綴實驗與空白載回探針（探針要關閉載回，不能和 A 共用）。B 平時在排除清單內，只在探針時段移出。
 - 另設**受控測試 haiku 席 H**，專供片 5B 與總驗收第 3 項取樣。它不是線上 haiku 席，平時留在排除清單，只在對照實驗時段移出。
-- **換池凍結**：hangar 換池鎖寫入端子單上線前，片 6 canary 期間（12-18 起），測試席 A、B、H 凍結換池。
+- **換池凍結**：infra-repo 換池鎖寫入端子單上線前，片 6 canary 期間（12-18 起），測試席 A、B、H 凍結換池。
 - **12-13**：B 做第 1 輪快取前綴實驗（當時的前綴）。
 - **12-14 pin 後**：A、B 依 G2 重開。
 - **12-14～12-15 上午**，A 依序做三組：
@@ -200,11 +200,11 @@
     - **時程**：以 12-12 班車為目標，最遲 12-14 班車。片 1b 上線是片 3 驗收中換池互斥組的前置，也是片 6 canary（12-18）的放行前置。
     - 若 12-12 未能同班：12-12 至 12-14 間，任何換池前先把目標席放進排除清單，換池完成後再移出。
   - **換池鎖寫入端與粒度**（第 3 輪定案 1）：
-    - 鎖的寫入端是 hangar 的換池腳本，另開 **hangar 子單**實作，單號開立後補登在第十一節。
+    - 鎖的寫入端是 infra-repo 的換池腳本，另開 **infra-repo 子單**實作，單號開立後補登在第十一節。
     - 鎖粒度為**每席一把**，路徑以席位鍵區分；片 1b 只讀該席自己的鎖。
     - 片 1b 的驗收除模擬鎖之外，子單上線後再做一次**真實換池**樣本：換池期間純函式發動的動作 = 0。
     - 子單上線前，片 6 canary 期間凍結測試席換池（見 G8）；其他席位換池前，照舊先把目標席放進排除清單。
-  - **換池鎖逾期處理**：鎖檔帶持有者 pid、開始時間與時限（預設 15 分鐘）。符合下列任一條件即視為殘鎖：持有者 pid 已不存在，或已超過時限。殘鎖時純函式恢復正常判斷，並送告警給 hangar。紅測加兩條：殘鎖（pid 已死）恢復判斷；逾時鎖恢復判斷。
+  - **換池鎖逾期處理**：鎖檔帶持有者 pid、開始時間與時限（預設 15 分鐘）。符合下列任一條件即視為殘鎖：持有者 pid 已不存在，或已超過時限。殘鎖時純函式恢復正常判斷，並送告警給 infra-repo。紅測加兩條：殘鎖（pid 已死）恢復判斷；逾時鎖恢復判斷。
   - **缺啟動雜湊時的規則**（回應 fable m1）：片 1 上線前就在跑的行程沒有啟動時雜湊。缺值時以首次觀測值補登，並記一筆「基準補登」；**當次不判第一類**，避免 12-12 後全席首次滿水位就全部冷重開。啟動雜湊**以行程為鍵（pid 加行程啟動時間），只在行程啟動（`startup`）時擷取**；`/clear` 換 session 不換基準。12-12 的 G2 滾動重開會讓各席取得真正的啟動雜湊。紅測再加一條：清除後基準不變。紅測加一條：缺基準時走清除，並補登。
 - **依賴**：開發與紅測無前置依賴；上線僅要求現況中 fleet 席已完成之降級修正不晚於片 1 上線（搭較早班次或與片 1 同班併入 2026-12-12 班車）。
 - **可否平行**：開發可與片 2、片 3、片 4 平行（片 3 之上線須等片 1 上線完成）。
@@ -458,7 +458,7 @@ scope:
   - { id: ctxlife-s5a-observe, repo: autopilot, paths: [hooks/first-turn-observe.js, hooks/first-turn-tool-observe.js, hooks/lib/seat-auto-restart.js, hooks/hooks.json, scripts/lib/config-keys.json, scripts/hook-fleet-spawn-allowlist.json] }
   - { id: ctxlife-s2c, repo: autopilot, paths: [hooks/lib/pm-resume.js, scripts/lib/config-keys.json] }
   - { id: ctxlife-s3d, repo: autopilot, paths: [hooks/session-start.js, hooks/lib/rolling-input.js] }
-  - { id: ctxlife-s1b-hangar, repo: hangar, paths: [pool-switch 腳本（子單開立後補實際路徑）] }
+  - { id: ctxlife-s1b-hangar, repo: infra-repo, paths: [pool-switch 腳本（子單開立後補實際路徑）] }
   - { id: ctxlife-s6, repo: autopilot, paths: [hooks/lib/seat-auto-restart.js, hooks/context-budget.js, scripts/lib/config-keys.json] }
   - { id: ctxlife-s7-autopilot, repo: autopilot, paths: [hooks/pm-output-cap.js, hooks/context-land-gate.js, hooks/lib/seat-auto-restart.js, hooks/hooks.json, scripts/lib/config-keys.json, scripts/pm-inbox-index.js, scripts/lib/pm-inbox-index.js] }
   - { id: ctxlife-s7-fleet, repo: fleet, paths: [courier/crates/courierd/src/] }
@@ -520,7 +520,7 @@ scope:
 
 | # | 發現 | 嚴重度 | 定案 | 落點 |
 |---|---|---|---|---|
-| 1 | 換池鎖的寫入端沒有歸屬，粒度未定（兩席） | 🟠 | 開 hangar 子單實作寫入端（單號待補）；鎖為每席一把；子單上線前，片 6 canary 期間凍結測試席換池；子單上線後加一筆真實換池樣本 | 片 1b、G8、scope `ctxlife-s1b-hangar` |
+| 1 | 換池鎖的寫入端沒有歸屬，粒度未定（兩席） | 🟠 | 開 infra-repo 子單實作寫入端（單號待補）；鎖為每席一把；子單上線前，片 6 canary 期間凍結測試席換池；子單上線後加一筆真實換池樣本 | 片 1b、G8、scope `ctxlife-s1b-hangar` |
 | 2 | 片 5A 觀察欄位跟不上成功口徑（gemini） | 🟠 | 5A 新註冊工具級 `PostToolUse` 觀察掛鉤；清除當下快照在途單；註冊隨 12-16 pin，排在 12-17 凍結窗之前 | 片 5A、scope `ctxlife-s5a-observe` |
 | 3 | 片 7 離線模擬用 rolling 時間戳，資料不夠（兩席） | 🟠／🟡 | 改用 context-budget 狀態紀錄；跨度不足時首發用預設值 | 片 7 |
 | 4 | `01M9DHQ19D` 延誤時總驗收 #3 樣本為 0（gemini） | 🟠 | 改用受控測試 haiku 席 H 取樣 | G8、片 5B、第八節 #3 |

@@ -1,6 +1,6 @@
 # P4 round discarded as `main_checkout_mutated` though the reflog proves HEAD never moved
 
-Status: UNVERIFIED hypothesis (no reproduction). Peer report (hangar, bundle docs/hangar-harvest-2026-10 ea8b40a95, 2026-10-23); source session d12f8e4c 2026-09-19T12:41. The observation is the peer's account and was not re-derived here; only the code facts under Hypothesis were checked against develop c38fc9620.
+Status: UNVERIFIED hypothesis (no reproduction). Peer report (infra-repo, bundle docs/hangar-harvest-2026-10 ea8b40a95, 2026-10-23); source session d12f8e4c 2026-09-19T12:41. The observation is the peer's account and was not re-derived here; only the code facts under Hypothesis were checked against develop c38fc9620.
 
 ## Observation
 

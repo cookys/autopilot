@@ -1,6 +1,6 @@
 # BL-0253 — agy 1.4.2 headless large output does not exit
 
-Reported by codepower. Report `01M5AMCPARPY10G4GYCJAKT80X`. Reply `2026-10-20 01M5AMDBG5B1ZDDVFD1CPTKM3Y`.
+Reported by band-repo. Report `01M5AMCPARPY10G4GYCJAKT80X`. Reply `2026-10-20 01M5AMDBG5B1ZDDVFD1CPTKM3Y`.
 
 With agy 1.4.2 in headless mode, a large output (roughly 6k or more output tokens) prints the SUCCESS envelope and then the process stays alive until an external timeout. agy 1.2.1 does not do this.
 

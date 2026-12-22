@@ -393,7 +393,7 @@
       "class": "decision-now",
       "severity": "non-blocking",
       "affected_surface": "envelope project.repo_identity; docs/events-contract.md examples; evidence transcripts",
-      "claim": "The envelope always carries repo_identity 'git-common-dir:<realpath>', which is an absolute path that normally sits under the home directory. It goes to the hangar console and any downstream fleet surface. The plan's own leak test ('greps the golden envelope for home/tmp path') would trip on it. The 'Not exposed on purpose' list omits it.",
+      "claim": "The envelope always carries repo_identity 'git-common-dir:<realpath>', which is an absolute path that normally sits under the home directory. It goes to the infra-repo console and any downstream fleet surface. The plan's own leak test ('greps the golden envelope for home/tmp path') would trip on it. The 'Not exposed on purpose' list omits it.",
       "evidence": "Envelope: \"repo_identity\": \"git-common-dir:<realpath>\". §6 Risks: 'a test greps the golden envelope for home/tmp path and token patterns'. E4 step 6 scrubs paths only in the evidence transcript.",
       "evidence_reference": "project/plans/2026-11-02-oc-a1-events-contract.md §4 E1 Envelope, §6 risk row 'Secrets, prompts or home paths leak', §4 E4 step 6",
       "repair": "Expose only project_key, plus an optional repo basename, in the envelope. Keep repo_identity internal for filtering, or behind an explicit --debug flag outside the contract. Make the leak grep in the test cover the full envelope.",
@@ -440,7 +440,7 @@
       "rubric_id": "R5",
       "class": "decision-now",
       "severity": "non-blocking",
-      "affected_surface": "cross-host transport of autopilot.events/1 to hangar console",
+      "affected_surface": "cross-host transport of autopilot.events/1 to infra-repo console",
       "claim": "§7 says each host serves its own feed and the console merges by project_key and host, but the plan never says how a remote host's feed reaches the console. If it travels courier to hub, the shape must come from contracts/ to gen/, and F1's single hub change must already carry it, either as an opaque payload or as a generated type. Freezing /1 here without that check risks a second hub contract change.",
       "evidence": "§7: 'Cross-host aggregation (each host serves its own project feed; the console merges by project_key and host)'. No contracts/ or gen/ file appears in the §3 file map.",
       "evidence_reference": "project/plans/2026-11-02-oc-a1-events-contract.md §7 bullet 5, §3 file map",
@@ -666,7 +666,7 @@
       "fingerprint": "caa88dbb402575d018bdb13fcbd5687a85c104816e425fcdcf2c13879a6ee997",
       "rubric_id": "R3",
       "affected_surface": "envelope project.repo_identity; docs/events-contract.md examples; evidence transcripts",
-      "claim": "The envelope always carries repo_identity 'git-common-dir:<realpath>', which is an absolute path that normally sits under the home directory. It goes to the hangar console and any downstream fleet surface. The plan's own leak test ('greps the golden envelope for home/tmp path') would trip on it. The 'Not exposed on purpose' list omits it.",
+      "claim": "The envelope always carries repo_identity 'git-common-dir:<realpath>', which is an absolute path that normally sits under the home directory. It goes to the infra-repo console and any downstream fleet surface. The plan's own leak test ('greps the golden envelope for home/tmp path') would trip on it. The 'Not exposed on purpose' list omits it.",
       "evidence_reference": "project/plans/2026-11-02-oc-a1-events-contract.md §4 E1 Envelope, §6 risk row 'Secrets, prompts or home paths leak', §4 E4 step 6",
       "disposition": null
     },
@@ -681,7 +681,7 @@
     {
       "fingerprint": "1cb603250d318afb468aaae5b32addfc152d1a60c1c55e73a8cb58b0415fc7c9",
       "rubric_id": "R5",
-      "affected_surface": "cross-host transport of autopilot.events/1 to hangar console",
+      "affected_surface": "cross-host transport of autopilot.events/1 to infra-repo console",
       "claim": "§7 says each host serves its own feed and the console merges by project_key and host, but the plan never says how a remote host's feed reaches the console. If it travels courier to hub, the shape must come from contracts/ to gen/, and F1's single hub change must already carry it, either as an opaque payload or as a generated type. Freezing /1 here without that check risks a second hub contract change.",
       "evidence_reference": "project/plans/2026-11-02-oc-a1-events-contract.md §7 bullet 5, §3 file map",
       "disposition": null

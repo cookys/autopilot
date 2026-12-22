@@ -123,6 +123,21 @@ assert_file_exists "$COUNTER" "T1: counter file created under sandbox HOME"
 LAST_ROW="$(tail -n 1 "$COUNTER")"
 assert_eq "$(jget "$LAST_ROW" result)" "generated" "T1: counter result=generated"
 assert_eq "$(jget "$LAST_ROW" reason)" "plan_generated" "T1: counter reason=plan_generated"
+
+# T1b: the brief text goes into a tracked plan, so seat addresses and card ids in it are replaced
+BRIEF1B="$TEST_TMP/brief-t1b.md"
+write_brief "$BRIEF1B" "S" "qwen4" "- scripts/demo.js"
+sed -i 's|^不改動閘門規則。|不改動閘門規則（cookys/testhost-b/pm--claude，卡 d-0123abcd）。|' "$BRIEF1B"
+assert_contains "$(cat "$BRIEF1B")" "cookys/testhost-b/pm--claude" "T1b: negative control, the brief carries the address"
+R1B="$TEST_TMP/repo-t1b"
+make_fixture_repo "$R1B"
+OUT1B="$(timeout 60 node "$SCRIPT" plan --repo-root "$R1B" --brief-file "$BRIEF1B" --id demo --base develop --date 2026-12-10 2>"$TEST_TMP/t1b.err")"
+assert_eq "$?" "0" "T1b: plan exits 0 (err=$(cat "$TEST_TMP/t1b.err"))"
+PLAN1B="$(git -C "$R1B" show "$(jget "$OUT1B" plan_sha):$(jget "$OUT1B" plan_path)")"
+assert_contains "$PLAN1B" "user/<host>/pm--claude" "T1b: address replaced"
+assert_contains "$PLAN1B" "<card>" "T1b: card id replaced"
+assert_not_contains "$PLAN1B" "cookys/testhost-b" "T1b: no address in the plan"
+
 assert_eq "$(jget "$LAST_ROW" branch)" "refs/heads/m6seed/demo" "T1: counter branch"
 assert_neq "$(jget "$LAST_ROW" ts)" "" "T1: counter has ts"
 

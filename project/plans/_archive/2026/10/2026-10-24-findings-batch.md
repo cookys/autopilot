@@ -8,9 +8,9 @@ Facts are `read-code` (file:line at base). The peer report (1.1) is external, un
 
 ## 1. Problem
 
-### 1.1 External report (peer revival.3d, 2026-10-24, unverified)
+### 1.1 External report (peer game-repo-2, 2026-10-24, unverified)
 
-About 10 parallel lanes, each serial (red test, implement, mutate, review). Review finds a new edge-case Major almost every round, the lane stops, repair opens, the next review finds another. Throughput is about zero. Causes: (a) "any verified Critical/Major blocks" does not say what is blocked, and is executed as "stop the lane"; (b) "at most 1 repair per lane" turns a finding into a stop-loss; (c) a product-grade bar (strict mutation >= 0.90) is applied to tool lanes; (d) no rule collects findings across lanes for one batched repair round per area. Side: a subagent Write of any `FINDINGS*` filename is refused ("Subagents should return findings as text"; peer revival.3d: a Claude Code built-in limit on report-style subagent filenames, not a hook), which conflicts with "a lane delivers a FINDINGS file"; and a dead-man timer that ends on "RECEIPT appears" is tripped early by a draft receipt.
+About 10 parallel lanes, each serial (red test, implement, mutate, review). Review finds a new edge-case Major almost every round, the lane stops, repair opens, the next review finds another. Throughput is about zero. Causes: (a) "any verified Critical/Major blocks" does not say what is blocked, and is executed as "stop the lane"; (b) "at most 1 repair per lane" turns a finding into a stop-loss; (c) a product-grade bar (strict mutation >= 0.90) is applied to tool lanes; (d) no rule collects findings across lanes for one batched repair round per area. Side: a subagent Write of any `FINDINGS*` filename is refused ("Subagents should return findings as text"; peer game-repo-2: a Claude Code built-in limit on report-style subagent filenames, not a hook), which conflicts with "a lane delivers a FINDINGS file"; and a dead-man timer that ends on "RECEIPT appears" is tripped early by a draft receipt.
 
 ### 1.2 Local measurement (this session, 2026-10-23/24, Taipei)
 

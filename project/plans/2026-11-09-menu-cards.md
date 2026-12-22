@@ -6,7 +6,7 @@
 
 ## 0. Context / thesis
 
-Four lanes sat on menus the operator could not see (read-outside-cwd prompt, AskUserQuestion, hangar needs_human, dev-channel dialog). Ask: wherever a lane (any account/host) waits on the user, show a PM-panel card with context and options; the operator's answer returns to the lane and releases its menu.
+Four lanes sat on menus the operator could not see (read-outside-cwd prompt, AskUserQuestion, infra-repo needs_human, dev-channel dialog). Ask: wherever a lane (any account/host) waits on the user, show a PM-panel card with context and options; the operator's answer returns to the lane and releases its menu.
 
 Research: `project/plans/evidence/2026-11-12-menucard-scope/research.md`. Facts:
 

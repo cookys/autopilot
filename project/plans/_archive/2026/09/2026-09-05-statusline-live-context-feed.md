@@ -25,7 +25,7 @@ inference or gave up:
 On this host the status line is already `codeforge statusline` (`~/.claude/settings.json`). `src/cli/statusline.rs`
 parses `context_window.used_percentage` / `context_window_size` to draw the ctx bar and **does not persist them**
 (only a `CODEFORGE_DEBUG` dump to `/tmp/codeforge-sl.json`, no session id, multi-session clobber). So the gap is
-one hop: codeforge sees the numbers, autopilot's hooks cannot read them.
+one hop: usage-repo sees the numbers, autopilot's hooks cannot read them.
 
 **Relation to the 2026-07-14 ruling "no window-relative thresholds"**: that panel rejected *percent-of-window as
 the budget signal* because it institutionalises the quadratic-cost pathology. This plan keeps the absolute-token
@@ -61,7 +61,7 @@ sessions, foremen with no context ceiling, and no gate on depth-0 self-research.
 ## 2.5 Global Constraints (copied verbatim into every dispatch)
 
 - Node ≥ 20.10, built-ins only; no new npm dependency in autopilot. Rust side: no new crate beyond what
-  codeforge already pulls (serde_json, libc if already present).
+  usage-repo already pulls (serde_json, libc if already present).
 - Live-dir resolution order is fixed: `$AUTOPILOT_LIVE_DIR` → `$XDG_RUNTIME_DIR/autopilot` →
   `/dev/shm/autopilot-<uid>` → `/tmp/autopilot-<uid>`. **Every** candidate, the override included, is accepted ONLY if
   `findmnt -T <dir> -o FSTYPE -n` prints `tmpfs` or `ramfs`; if `findmnt` is absent, fall back to longest-prefix
@@ -111,7 +111,7 @@ sessions, foremen with no context ceiling, and no gate on depth-0 self-research.
   diffs all three against a pinned fixture run); only the state-file *location* moves to the resolved live dir
   when one is RAM-backed (owner requirement: no per-call SSD writes), and stays at the legacy path otherwise.
   (2) `depth0-delegate-gate` is a **new** default-on hook: its `warn` nudge is new stderr by design; `block`
-  requires a fresh live model. codeforge's rendered status line is unchanged; `subagent-statusline` emits no rows.
+  requires a fresh live model. usage-repo's rendered status line is unchanged; `subagent-statusline` emits no rows.
 - **Dependency decision**: `platform/stdlib`. `findmnt` is util-linux (present on every fleet host); `/proc/mounts`
   is the fallback. No new npm package; Rust uses crates already in `Cargo.lock`.
 
@@ -122,7 +122,7 @@ sessions, foremen with no context ceiling, and no gate on depth-0 self-research.
 | `codeforge/src/cli/statusline.rs` | after parsing stdin: build the live record and call `live::write_live(...)`; keep rendering unchanged |
 | `codeforge/src/cli/subagent_statusline.rs` (new) | `codeforge subagent-statusline`: parse `tasks[]`, write ONLY `<live-dir>/context/<sid>.tasks.json`; never reads or merges into `<sid>.json`; prints nothing (default rows) |
 | `codeforge/src/live.rs` (new) | live-dir probe (§2.5 order, `findmnt`/`/proc/mounts`), atomic 0600 write, `session_id` sanitiser; unit tests with a fake `findmnt` on `PATH` |
-| `codeforge/src/cli/install.rs` | `codeforge install` also writes `subagentStatusLine` into `~/.claude/settings.json` when `statusLine` is codeforge (idempotent) |
+| `codeforge/src/cli/install.rs` | `codeforge install` also writes `subagentStatusLine` into `~/.claude/settings.json` when `statusLine` is usage-repo (idempotent) |
 | `codeforge/CHANGELOG.md`, `README.md` | document the live file, its schema, knobs |
 | `autopilot/scripts/lib/live-state-dir.js` (new) | Node twin of `live.rs`: same probe order, same acceptance rule, `readLive(sessionId)` with freshness check |
 | `autopilot/hooks/context-budget.js` / `-lib.js` | consume live file: exact window (drop inference when present), `total_input_tokens` as the signal when transcript lags; move state dir to the live dir; subagent branch uses `tasks[]` |
@@ -148,7 +148,7 @@ sessions, foremen with no context ceiling, and no gate on depth-0 self-research.
    contract: either `tasks[].id == agent_id`, or an exact match on `(model, cwd, startTime)` — all three carried in
    the tasks schema above — with ambiguity (0 or ≥2 rows) ⇒ fail-open plus one stderr diagnostic naming the count.
 
-### P1 — codeforge writes the live file (size L in codeforge; dispatched to a sonnet hands agent)
+### P1 — usage-repo writes the live file (size L in usage-repo; dispatched to a sonnet hands agent)
 1. `src/live.rs`: `resolve_live_dir() -> (PathBuf, LiveDirSource)`; probe per §2.5; `write_live(&LiveRecord)`;
    `sanitize_session_id`. Tests: fake `findmnt` script on `PATH` returning `tmpfs` for `/run/user/…` (accept),
    `ext4` for all (fallback + exactly one warning on stderr), `findmnt` missing (uses `/proc/mounts` fixture via
@@ -206,14 +206,14 @@ sessions, foremen with no context ceiling, and no gate on depth-0 self-research.
    the value through another channel" (this incident).
 5. **Acceptance**: `bash scripts/preflight-release.sh` green.
 
-Dependencies: P0 → P1 → P2; P3 depends on P1 only (needs `model.id`); P4 last. P1 lives in the codeforge repo and
-ships there first (its own commit); autopilot phases pin the codeforge version that wrote the fixture.
+Dependencies: P0 → P1 → P2; P3 depends on P1 only (needs `model.id`); P4 last. P1 lives in the usage-repo repo and
+ships there first (its own commit); autopilot phases pin the usage-repo version that wrote the fixture.
 
 ## 5. Test / validation
 
 Script-gated: every `*.test.js` above; `hooks/tests/run.sh --parallel 4` full suite per deliverable;
 `check-hook-inventory.js --check`; `check-claude-md-inventory.js`; `build-profile-payload.js`; `preflight-release.sh`;
-`cargo test` in codeforge. The fake-`findmnt` fallback test is mandatory (owner requirement) and must show the
+`cargo test` in usage-repo. The fake-`findmnt` fallback test is mandatory (owner requirement) and must show the
 warning line exactly once.
 
 Human-gated: the P0 id-mapping ruling; the one real l4 run in P2 (depth-0 reads the ledger receipt, not the
@@ -232,7 +232,7 @@ What would guarantee failure:
   They do not: one file per writer, rename-atomic each, per-file freshness; no read-modify-write anywhere.
 - **A host where `/tmp` is SSD and `XDG_RUNTIME_DIR` unset** ⇒ probe must reject `/tmp`; the ext4 fake test
   covers it. macOS (no tmpfs, no findmnt) ⇒ SSD fallback with one warning, documented, not a failure.
-- **Two-repo skew**: codeforge older than autopilot ⇒ no live file ⇒ `context-budget`/`foreman-guard` old
+- **Two-repo skew**: usage-repo older than autopilot ⇒ no live file ⇒ `context-budget`/`foreman-guard` old
   behaviour, and `depth0-delegate-gate` in `warn` only (its nudge needs no live file by design, §2.6; it never
   blocks without one). autopilot older ⇒ file ignored. Schema version acceptance rule guards future changes.
   Tests cover both skew directions.
@@ -242,9 +242,9 @@ What would guarantee failure:
 ## 7. Out of scope
 
 - Depth-0 T2/T3 **deny** (owner cannot be forced to hand off; BACKLOG T3 row stays).
-- Changing what the codeforge status line renders, or the subagent rows' appearance.
+- Changing what the usage-repo status line renders, or the subagent rows' appearance.
 - Fleet rollout of codeforge/autopilot versions (P5 rollout is a separate owner-gated item).
-- Windows hosts; a non-codeforge status line (a thin `scripts/statusline-live-tee.sh` for hosts without codeforge is a
+- Windows hosts; a non-usage-repo status line (a thin `scripts/statusline-live-tee.sh` for hosts without usage-repo is a
   BACKLOG candidate, not this plan).
 - Replacing `check-context-window.js` (hetero pre-dispatch gate) — different channel, different problem.
 
@@ -252,8 +252,8 @@ What would guarantee failure:
 
 1. Should `depth0-delegate-gate` default to `block` on Fable-class models once P0–P3 are dogfooded, or stay `warn`?
    Plan ships `warn`.
-2. Is the codeforge repo in scope for the same hetero code-loop review, or does its own flow apply? Plan assumes
-   codeforge's P1 gets one hetero seat via `dispatch-review.sh` on its diff, recorded in this project's ledger.
+2. Is the usage-repo repo in scope for the same hetero code-loop review, or does its own flow apply? Plan assumes
+   usage-repo's P1 gets one hetero seat via `dispatch-review.sh` on its diff, recorded in this project's ledger.
 
 ## Review log
 

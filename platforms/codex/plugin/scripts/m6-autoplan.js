@@ -588,7 +588,9 @@ function runPlan(flags, counterPath) {
     }
     const planAbs = path.join(wtDir, planPath);
     fs.mkdirSync(path.dirname(planAbs), { recursive: true });
-    fs.writeFileSync(planAbs, planMd, 'utf8');
+    // The plan is committed to a public repo and carries the brief text: same placeholders as the receipt.
+    const { redact, scrubInternal } = require('./lib/personal-data-patterns');
+    fs.writeFileSync(planAbs, redact(scrubInternal(planMd)).text.replace(/\/fast\/seats-[A-Za-z0-9_-]+/g, '/fast/seats-user'), 'utf8');
 
     const added = gate.git(wtDir, ['add', '--', planPath]);
     if (added.status !== 0) {

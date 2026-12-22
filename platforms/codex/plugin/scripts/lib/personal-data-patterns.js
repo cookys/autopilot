@@ -247,6 +247,43 @@ function isEnvFileName(p) {
   return base === '.env' || base.endsWith('.env');
 }
 
+// Text the repo's own producers write into tracked records. No internal name is listed here (public repo): seat
+// addresses and decision card ids are matched by shape; host names and internal repo names come from the per-user
+// list outside the repo ("strong"/"contextual" hosts, plus an optional "repos" array).
+// "<ns>/role/<member>" carries no host name and is read back as the reporter's address, so it stays.
+const SEAT_ADDR_RE = /(?<![A-Za-z0-9_.-])cookys\/(?!role\/)(?:[A-Za-z0-9_.-]+|<host>)\/(?=[A-Za-z0-9_-]*--)/g;
+// "key:card:<id>" tags are idempotency keys: the ':' lookbehind leaves them.
+const CARD_ID_RE = /(?<![A-Za-z0-9_:/-])d-[0-9a-f]{8}(?![A-Za-z0-9_-])/g;
+
+function repoNames() {
+  let j;
+  try {
+    j = JSON.parse(fs.readFileSync(hostsFilePath(), 'utf8'));
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return [];
+    throw e;
+  }
+  const repos = j.repos === undefined ? [] : j.repos;
+  if (!Array.isArray(repos) || !repos.every((s) => typeof s === 'string' && s.trim() !== '')) {
+    throw new Error('host list malformed: "repos" needs an array of non-empty strings');
+  }
+  return repos;
+}
+
+/**
+ * Replace seat addresses, decision card ids and listed internal repo names. A repo name inside an identifier or a
+ * path (name-collect.sh, name/bin, NAME_DIR) is left, so code references stay valid.
+ */
+function scrubInternal(text) {
+  let out = String(text).replace(SEAT_ADDR_RE, 'user/<host>/').replace(CARD_ID_RE, '<card>');
+  const names = repoNames();
+  if (names.length > 0) {
+    const R = names.map(escapeRe).join('|');
+    out = out.replace(new RegExp(`(?<![A-Za-z0-9_./-])(?:${R})(?![A-Za-z0-9_/]|-(?!-)|\\.[A-Za-z0-9])`, 'gi'), '<repo>');
+  }
+  return out;
+}
+
 const SERIAL_RE = /\b(?:serial(?:[ _-]?(?:no|number|num))?|s\/n|service[ _-]?tag)\b\s*[:=#]?\s*([A-Za-z0-9][A-Za-z0-9-]{5,})/gi;
 
 /** True when text names a host serial number / service tag (the value must contain a digit). Not part of findAll. */
@@ -255,4 +292,4 @@ function hasHostSerial(text) {
   return false;
 }
 
-module.exports = { CATEGORIES, PLACEHOLDER, findAll, redact, overlapsExcluded, isEnvFileName, isPrivateIp, rules, hostsFilePath, hasHostSerial };
+module.exports = { CATEGORIES, PLACEHOLDER, scrubInternal, findAll, redact, overlapsExcluded, isEnvFileName, isPrivateIp, rules, hostsFilePath, hasHostSerial };

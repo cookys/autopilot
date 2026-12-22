@@ -8,7 +8,7 @@
 
 ### worktree 在哪裡被決定
 
-`scripts/dispatch-hetero.sh`（14,698 行）是單一 rail，worktree 隔離硬編碼（hetero-dispatch 不變量 1：無 flag 可在主 checkout 執行）。新 worktree 的放置決定在 `dispatch-hetero.sh:9420-9440`：呼叫 `resolve-repo-placement.js worktree --prefix hetero --slug <branch> --from <repo root>`，答案是 `<main checkout>/.claude/worktrees/hetero-<…>`；注意 `resolve-repo-placement.js` 檔案頭明言正常路徑會先 `mkdir -p <main>/.claude/worktrees`——連「解析」這一步就會在呼叫端主機上建目錄。可覆蓋：`--worktree-parent`（parse 於 5305）；local runner 用 `lib/local-sandbox-parent.js`（6769-6771）；`--sandbox bwrap` 強制放在任何 repo 之外（9443-9447）。scratch/tmp 走 fast-root（`AUTOPILOT_FAST_ROOT`，else `~/.config/autopilot/fast-root`）→ /tmp（1052-1063）。在此之前的 `lib/disk-guard.js check` 可在磁碟餘量不足時拒開 worktree（<20%，或 ≥500 GiB 磁碟需 100 GiB 空餘）——_ctl 根分割區 81% 時擋掉 hangar 派工的就是這個閘門_。
+`scripts/dispatch-hetero.sh`（14,698 行）是單一 rail，worktree 隔離硬編碼（hetero-dispatch 不變量 1：無 flag 可在主 checkout 執行）。新 worktree 的放置決定在 `dispatch-hetero.sh:9420-9440`：呼叫 `resolve-repo-placement.js worktree --prefix hetero --slug <branch> --from <repo root>`，答案是 `<main checkout>/.claude/worktrees/hetero-<…>`；注意 `resolve-repo-placement.js` 檔案頭明言正常路徑會先 `mkdir -p <main>/.claude/worktrees`——連「解析」這一步就會在呼叫端主機上建目錄。可覆蓋：`--worktree-parent`（parse 於 5305）；local runner 用 `lib/local-sandbox-parent.js`（6769-6771）；`--sandbox bwrap` 強制放在任何 repo 之外（9443-9447）。scratch/tmp 走 fast-root（`AUTOPILOT_FAST_ROOT`，else `~/.config/autopilot/fast-root`）→ /tmp（1052-1063）。在此之前的 `lib/disk-guard.js check` 可在磁碟餘量不足時拒開 worktree（<20%，或 ≥500 GiB 磁碟需 100 GiB 空餘）——_ctl 根分割區 81% 時擋掉 infra-repo 派工的就是這個閘門_。
 
 ### runner 在哪裡被決定
 

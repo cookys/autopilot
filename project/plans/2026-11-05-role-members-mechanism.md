@@ -1,6 +1,6 @@
 # Plan — 角色成員的機制側：role kit 版本、帶入、升版
 
-> Status: parked — waits on the rolekit pilot result.（凍結 rubric，最多兩代）。Owner: autopilot depth-0，回覆 PM。Branch: 無（只有計畫，不含程式、不改測試）。Size: M（設計＋一個小的實作 phase，P2 之前不出貨）。Frame: autopilot develop `8c0d36273`。Related: `project/plans/2026-11-05-rolekit-direction.md`（決定 d-c76529c3）、`evals/rolekit/README.md`、PM 草稿 role-members.md v0.1 的 §3、§4、§5，章程 v1 §8。
+> Status: parked — waits on the rolekit pilot result.（凍結 rubric，最多兩代）。Owner: autopilot depth-0，回覆 PM。Branch: 無（只有計畫，不含程式、不改測試）。Size: M（設計＋一個小的實作 phase，P2 之前不出貨）。Frame: autopilot develop `8c0d36273`。Related: `project/plans/2026-11-05-rolekit-direction.md`（決定 card-51）、`evals/rolekit/README.md`、PM 草稿 role-members.md v0.1 的 §3、§4、§5，章程 v1 §8。
 > 稽核（2026-11-21，PM 01M7XQRV）：仍要做。parked，等 rolekit pilot 結果；前置：rolekit pilot 過門檻；建議執行者 PM 判定後 hydrogen。證據：板頭「parked — waits on the rolekit pilot result」。
 >
 > 2026-11-20 schedule (PM 01M7V31A): status parked — waits on the rolekit pilot result.
@@ -11,7 +11,7 @@
 
 ## 0. Context / thesis
 
-- rolekit 方向（d-c76529c3）讓弱模型靠角色專屬的 kit 做出好結果；kit 的 A/B 還沒跑（pilot 材料已備好但未蓋章，`evals/rolekit/README.md`）。章程 v1 §8 要在 P2 才開放捏麵人。
+- rolekit 方向（card-51）讓弱模型靠角色專屬的 kit 做出好結果；kit 的 A/B 還沒跑（pilot 材料已備好但未蓋章，`evals/rolekit/README.md`）。章程 v1 §8 要在 P2 才開放捏麵人。
 - 機制側現況一句話：**kit 已能經 `--role-kit <dir>` 帶進 claude-native 的三條 rail，並把 role.md 與 tools 的 sha 記進結果 JSON；其他 harness 一律被拒；「成員目錄」「kit 版本識別」「經驗升版」三件事都還不存在。**
 - 本文的立場：成員 = 「一份不可變的 kit 版本」＋「一份只讀快照的成員目錄」＋「每次派工的任務」三者在派工當下組合；成員自己沒有常駐狀態，狀態全部在檔案裡。
 
@@ -30,7 +30,7 @@
 
 - kit 版本一旦被登記表引用就不可變：不原地改檔，只能產生新版本（§4.1）。
 - A/B 蓋章期間，`evals/rolekit/` 的 kits、placebo、tasks、checks、prereg 不動（`evals/rolekit/README.md` stamp 段）；成員經驗不得寫進任何已蓋章的 kit。
-- 帳號規則 d-2ab1e732（PM 轉述）：每台主機固定帳號，任務中途不切換。
+- 帳號規則 card-53（PM 轉述）：每台主機固定帳號，任務中途不切換。
 - 子行程只用一次性 config dir（只放憑證），不給真的 `~/.claude`（`scripts/lib/seed-claude-config.js:1-12`）。
 - 成員目錄與 kit 內不得出現憑證、真實主機名、個人資料；進 repo 前過 leak-guard。
 - 不新增信任機制（ADR-0001）：驗證靠獨立重算，不靠自述；不做相容墊片。
@@ -77,7 +77,7 @@
 **建議 P2 用 per-task headless**，理由：
 1. **成本**：休眠的成員要零成本；常駐 session 即使閒置也佔 context 與額度，而且 context 越久越貴、要壓縮。
 2. **隔離**：每次乾淨 context，kit 與成員目錄是唯一輸入；A/B 量到的就是「kit＋目錄」的效果，不混入對話殘留。這也是 PM 草稿 §2.3「休眠時沒有 session」的天然實作。
-3. **帳號規則 d-2ab1e732**：headless 在派工當下固定帳號（`claude-account.js run`，`references/hetero-dispatch.md:740-763` account layer），一件工單一個帳號，不會中途換。常駐 session 會黏在開啟時的帳號，額度用盡時沒有「不換帳號」又不卡死的出路。
+3. **帳號規則 card-53**：headless 在派工當下固定帳號（`claude-account.js run`，`references/hetero-dispatch.md:740-763` account layer），一件工單一個帳號，不會中途換。常駐 session 會黏在開啟時的帳號，額度用盡時沒有「不換帳號」又不卡死的出路。
 4. 現有監看：rail 結果 JSON 與 manifest 就是可稽核的紀錄，不需新機制。
 
 **代價（誠實列）**：每次叫醒要重新讀目錄（有字數上限，§4.3）；成員無法被中途插話（要插話就等這張工單結束再派新單）；成員不能長時間互動討論。這些在「一次一張主工單」（PM 草稿 §2.3、章程 §9）下可接受。
@@ -259,7 +259,7 @@
 
 **角色成員 = 一套 role kit（autopilot 的機制側）＋ 一個長期身分（組織側）。**
 role kit 定的是「這個角色怎麼做事」：CLAUDE.md、skill set、模型等級。長期身分定的是「這個成員是誰、能做什麼、記得什麼」：登記、權限、預算、期限、專屬目錄、監看。
-autopilot 的 rolekit 方向（d-c76529c3：讓弱模型靠角色專屬的 kit 做出好結果）負責前者；章程負責後者。兩邊共用同一個角色名稱和同一個 kit 版本號。
+autopilot 的 rolekit 方向（card-51：讓弱模型靠角色專屬的 kit 做出好結果）負責前者；章程負責後者。兩邊共用同一個角色名稱和同一個 kit 版本號。
 
 #### 2. 組織側（PM 負責，本草稿先寫）
 

@@ -519,7 +519,7 @@ What an incremental round does:
   seat receives only these: the cumulative diff of the changed ones as `diff.patch`, the fix itself as
   `delta.diff`, and the complete content of the re-check files as `tree/`.
 - **Does not close earlier findings by silence.** The earlier round's findings are carried into the new round
-  as still open, and each seat is shown the list (owner ruling d-3cf4dc4c, 2026-10-17): a machine-generated
+  as still open, and each seat is shown the list (owner ruling card-13, 2026-10-17): a machine-generated
   addendum appended to the spec holds one line per open finding, `[id] | severity | path:line | claim`, and
   nothing else (no verdict, no earlier reasoning, no commit message, no author or disposition text). The
   blind-evidence scanner runs on it before any seat is dispatched; a claim it flags sends the round to full

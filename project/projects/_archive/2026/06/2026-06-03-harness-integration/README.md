@@ -50,7 +50,7 @@ User fixed the candidate list ("全做完"). Bulletproof exactly these; no scope
 - **P1** — `/goal` integration docs (ceo-agent + multi-agent-portability)
 - **P2** — `loop.md` unattended-babysit template + consumption docs
 - **P3** — Monitor CI-polling docs (finish-flow + quality-pipeline)
-- **P4** — Open#2: llm-playground `.gitignore` fix
+- **P4** — Open#2: eval-repo `.gitignore` fix
 - **P5** — release hygiene (version, CHANGELOG, INDEX, preflight)
 - **L-5** — invoke `autopilot:finish-flow`
 
@@ -65,5 +65,5 @@ stale-qualifier guard) + two Suggestions (post-merge `mktemp` + happy-path inden
 fixed in `9e2af4f`. The post-merge hook **dogfooded itself** during its own merge
 (printed SHA + preflight ✅ 5/5, exit 0).
 
-Open#2 (llm-playground `.gitignore`) fixed + committed locally in that repo (`410f65b`),
+Open#2 (eval-repo `.gitignore`) fixed + committed locally in that repo (`410f65b`),
 **not pushed** — push left to the user.

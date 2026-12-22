@@ -19,7 +19,7 @@
 - KR1：每席每百輪的白跑輪數，修前、修後各用同一支量測腳本量一次；白跑佔比從 19% 降到 5% 以下。
 - KR2：全機隊每席跑過一次量測，前 N 名排行入庫，之後每週自動跑一次。
 - KR3：納入範圍表（§3）每一項都有一個選定做法加一行理由，或標「外部 lane 負責」。
-- **壓縮次數（每席每 24 小時）**：來源為既有 `bin/claude-seat-ctx.sh` 探針／updater 全機隊掃描所計數之 `compact_boundary` 事件（只取數字欄位，不讀訊息內容）。修前基準（2026-11-21 01:02Z 掃描）：`autopilot--claude` 64、`fleet--claude` 31、`hangar--claude` 28（對照：`alfred` 8、`codeforge` 13、`capacity` 12、`ops` 17、`pm` 1，其餘多為 0–5）。目標：各 lane 席位壓縮次數 <= 15 次 / 24 小時；於 P7 修後重開 session 後，以同一 `claude-seat-ctx.sh` 24 小時掃描重測並與基準對照。
+- **壓縮次數（每席每 24 小時）**：來源為既有 `bin/claude-seat-ctx.sh` 探針／updater 全機隊掃描所計數之 `compact_boundary` 事件（只取數字欄位，不讀訊息內容）。修前基準（2026-11-21 01:02Z 掃描）：`autopilot--claude` 64、`fleet--claude` 31、`infra-repo--claude` 28（對照：`alfred` 8、`usage-repo` 13、`capacity` 12、`ops` 17、`pm` 1，其餘多為 0–5）。目標：各 lane 席位壓縮次數 <= 15 次 / 24 小時；於 P7 修後重開 session 後，以同一 `claude-seat-ctx.sh` 24 小時掃描重測並與基準對照。
 
 ### 2.1 壓縮頻繁的原因與改法
 
@@ -35,16 +35,16 @@
   - 驗證指標：於 P1 窗口統計該席最後一次 session 中，各 `tool_result` 與 subagent 回傳訊息的 size 欄位分布（只讀大小欄位，不讀內容）。
   - 改法（沿用 P1／P6）：透過 P6 把量測數據送交 fleet lane，請其於 P5 對應的腳本化／MCP 回傳格式中限制單次狀態查詢與子席回報只回摘要欄位。
 
-- **`hangar--claude`（28 次 / 24h，ctx 171654，autoCompactWindow 250000，佔 68.7%）**：
+- **`infra-repo--claude`（28 次 / 24h，ctx 171654，autoCompactWindow 250000，佔 68.7%）**：
   - 最可能原因：**單次工具輸出過大**（假設，待量測驗證：主機側巡檢／維運指令若把整段系統 log 或多步輸出直接印回 context，在 `250K` 上限下極易反覆觸發壓縮）。
   - 驗證指標：於 P1 窗口統計該席最後一次 session 的最大 `tool_result` size 欄位與 `compact_boundary` 前一輪的單次增量（只讀用量／大小欄位，不讀內容）。
-  - 改法（沿用 P5／P6）：透過 P6 請 hangar lane 依 §3.2「hangar 腳本 (c)+(e)」原則，將多步巡檢 shell 收斂為只輸出異常摘要的腳本，不刪除任何檢查。
+  - 改法（沿用 P5／P6）：透過 P6 請 infra-repo lane 依 §3.2「infra-repo 腳本 (c)+(e)」原則，將多步巡檢 shell 收斂為只輸出異常摘要的腳本，不刪除任何檢查。
 
 ## 2.5 Global Constraints (copied verbatim into every dispatch)
 
 - 不得在 session 中途改變工具清單的前段（會讓快取整段重寫）。新增或改名的工具、改過說明的工具，下次 session 開頭才生效；本計畫所有「工具」類變更都以此為上線條件。
 - 每個新增或修改的檢查（gate、hook、scan）都附負控制：故意做錯的案例先紅、改完才綠（scripts/CLAUDE.md 的 negative control 規則）。
-- 量測只讀自己席位的逐字稿（d-7436a800）；別席只讀用量數字欄位（model、token 數、時間戳），絕不讀訊息內容（d-d031e0de）。不碰真實 ~/.claude 的設定、hooks、憑證。
+- 量測只讀自己席位的逐字稿（card-17）；別席只讀用量數字欄位（model、token 數、時間戳），絕不讀訊息內容（card-18）。不碰真實 ~/.claude 的設定、hooks、憑證。
 - 不加 trust machinery（ADR-0001）；腳本用獨立重算驗證，不用簽章或帳本。
 - 不得為了降低數字而放寬真正在擋危險操作的 guard（rm、秘密、跨 lane 派工）；這類只改拒絕訊息，不改判定。
 - 不 bump 版號，不寫 CHANGELOG 以外的發版動作；committed 檔案不放私網 IP 字面值。
@@ -87,11 +87,11 @@
 |---|---|---|---|
 | bash-footgun-guard（zsh glob，12 次，最大單項） | 外部 lane，來源待查（本 repo `git grep` 無此名稱） | (d)：自動給 glob 加引號；做不到則 (e) | 規則 3 的拒絕訊息已含正確寫法，等於已經知道答案卻要模型重打一輪 |
 | time_in_content（7 次） | fleet lane（`due_reason` 規則，本 repo 無此檢查） | (e)：訊息附合格的 `依據:` 單行範例 | 規則已寫在使用者記憶 fleet-evidence-due-reason-basis，應由拒絕訊息攜帶 |
-| command hook（原文「5 共 4」，未解，不重測） | hangar lane（主機側 command hook；不在本 repo） | (e) | 小計矛盾只保留引用；autopilot 不重算、不改該 hook |
+| command hook（原文「5 共 4」，未解，不重測） | infra-repo lane（主機側 command hook；不在本 repo） | (e) | 小計矛盾只保留引用；autopilot 不重算、不改該 hook |
 | fleet CLI 與 MCP | fleet lane | (a)：MCP 工具說明寫必填欄位與拒絕碼；requester 四個（task_status、task_accept、task_progress、task_comment）已在 fleet 單 01M7XSNQ | 工具說明每輪只幾十 token，勝過每次查 help |
 | inbox-cli | fleet lane | (a) 或 (e) | 同上 |
 | 各 repo 的 ledger.sh（本 repo 以外） | 各 repo 的 lane | (e) | 各自的用法錯誤印可貼範例 |
-| hangar、capacity 的腳本 | hangar lane、capacity 負責人 | (c)+(e) | 重複的多步 shell 變成一支腳本，帶 usage 範例（hangar 只能從 <host> 讀，本席不碰） |
+| infra-repo、capacity 的腳本 | infra-repo lane、capacity 負責人 | (c)+(e) | 重複的多步 shell 變成一支腳本，帶 usage 範例（infra-repo 只能從 <host> 讀，本席不碰） |
 | fleet hook stop 的判定 | fleet lane | 與 01M7XQVB 對接 | 判定在 fleet 二進位內 |
 
 ## 4. 分段與上線
@@ -106,15 +106,15 @@
 | P3 | Stop hook 拒絕訊息（做法 (e)）：訊息附可直接照打的指令，allow/deny 不變 | M | 2026-11-26 | 01M7XQVBYG2Q8A4M6RFR8Z4MBR | P1 | 該席 P1 基準檔已接受。每個被改的 hook 一個負控制；訊息中的指令被測試照字面執行並通過同一個 guard。既有 allow/deny 測試仍為原判定 |
 | P4 | 查 help 的來源：`scripts/open-decision.js`、`decision-ledger.js`、`request-decision.js`、`run-ledger.sh` 的用法錯誤印完整範例；新增 `scripts/brief-head.sh`（做法 (c)；訊息列為 (e)） | S | 2026-11-27 | 待開 | P1 | 該席 P1 基準檔已接受。缺必填欄位時輸出含完整範例且退出碼固定；測試把該範例照字面執行，須通過剛才拒絕它的同一支腳本並以成功退出碼結束 |
 | P5 | 重複多步 shell 的清單（P0 輸出第五類）→ 逐項腳本化或進既有腳本；超過兩次手跑的才做 | S | 2026-11-30 | 待開 | P1 | 每項附腳本與測試。每個新增或修改的腳本有負控制，其拒絕範例照字面跑過同一支腳本。清單中未做的標明理由 |
-| P6 | 外部 lane 對接：把 §3.2 的表和 P1 數字送 fleet lane、hangar lane、PM；MCP 變更在下次 session 開頭生效 | S | 2026-11-24 | 01M8TTW3NNJ4GRV3MMDH8XF127 | P0 | 對方回覆單號；autopilot 不改它們的程式 |
+| P6 | 外部 lane 對接：把 §3.2 的表和 P1 數字送 fleet lane、infra-repo lane、PM；MCP 變更在下次 session 開頭生效 | S | 2026-11-24 | 01M8TTW3NNJ4GRV3MMDH8XF127 | P0 | 對方回覆單號；autopilot 不改它們的程式 |
 | P7 | 修後量測：全機隊每席跑一次，與 P1 對照；每週自動跑一次 | S | 2026-12-03 | 01M8TTW3NRQ7AE3KVWAY6JT1YA | P2–P5 合併且新 session 已開 | KR1 的「修後」欄 < 5%；週跑排程上線 |
 
 ### 4.1 量測腳本規格（P0）
 
 - 腳本：`scripts/wasted-turns-report.js`；共用邏輯放 `scripts/lib/wasted-turns-classify.js`；測試 `scripts/wasted-turns-report.test.js`。登記進 `docs/scripts-inventory.md` 和 `scripts/CLAUDE.md` 的分組（Mission, campaign & session state 之外另開「Session efficiency」一行）。Node >= 20.10，只用內建模組，逐字稿解析沿用 `hooks/transcript-reader-lib.js`，用量欄位沿用 `hooks/cost-tracker-lib.js`（每個 assistant 回應只算一次，避免多行重複計）。
 - 輸入：
-  - `--self`：只分析本席逐字稿（預設），範圍依 d-7436a800（本席現在與先前的 session）。
-  - `--usage-only --transcript <path>`：別席，只讀 model、token 數、時間戳；程式內只建立這些欄位的投影，訊息內容不進記憶體的輸出路徑，依 d-d031e0de。此模式五類中只能算「輪數與 context 成本」，分類欄輸出 `null`。（別席的分類改由該席自己跑 `--self` 後交 JSON。）
+  - `--self`：只分析本席逐字稿（預設），範圍依 card-17（本席現在與先前的 session）。
+  - `--usage-only --transcript <path>`：別席，只讀 model、token 數、時間戳；程式內只建立這些欄位的投影，訊息內容不進記憶體的輸出路徑，依 card-18。此模式五類中只能算「輪數與 context 成本」，分類欄輸出 `null`。（別席的分類改由該席自己跑 `--self` 後交 JSON。）
   - `--window <days>`（預設 7）、`--out <path>`、`--top <N>`（預設 10）。
   - `--aggregate <dir>`：讀各席交來的 JSON，排前 N 名，不再讀任何逐字稿。
 - 五類定義（一輪只算一次，優先序由上而下，前四類加總為「白跑輪」，與 PM 單口徑相同；第五類另列、不計入白跑佔比）：
@@ -183,7 +183,7 @@
 ## 7. Out of scope
 
 - 不改任何 guard 的 deny/allow 判定（除 §2.6 的 bare-ls spike）。哪些 Stop 檢查是誤擋、可以收緊或刪除，是記在既有單 01M7XQVBYG2Q8A4M6RFR8Z4MBR 的另一項決定，由 PM 用 P1 資料判定；本計畫不刪除、不收緊任何檢查。
-- 不改 fleet、hangar、capacity 與其他 repo 的程式。
+- 不改 fleet、infra-repo、capacity 與其他 repo 的程式。
 - 不建 hosted CI；不 bump 版號。
 - 不分析別席的訊息內容。
 - 不新增 skill（做法 (b) 本次沒有項目選用：沒有一項是「偶爾才需要、又說不完一行」）。若 P1 資料顯示某類 help 查詢集中在單一流程，再回頭評估。
@@ -199,4 +199,4 @@
 - plan-review-manifest：待 PM 決定是否送審；`logical_plan_id: 2026-11-21-wasted-turns`。
 - generation 1（astra + grok，皆 STOP），8 項發現全部接受，已折入本次修訂。
 - generation 2 (astra CONDITIONAL, grok STOP): R8 and R5 blockers folded at the cap (deletions moved out of scope to 01M7XQVB; one row per hook); R3, R7 non-blocking folded.
-- PM 11-22 裁 A 後補齊：新增「壓縮次數（每席每 24 小時）」量測項與 `§2.1 壓縮頻繁的原因與改法`（`autopilot`、`fleet`、`hangar`），並依指示將本計畫設為凍結版。
+- PM 11-22 裁 A 後補齊：新增「壓縮次數（每席每 24 小時）」量測項與 `§2.1 壓縮頻繁的原因與改法`（`autopilot`、`fleet`、`infra-repo`），並依指示將本計畫設為凍結版。

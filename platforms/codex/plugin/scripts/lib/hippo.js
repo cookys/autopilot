@@ -337,11 +337,12 @@ function flush(repo, opts = {}) {
 
 const nl = (s) => String(s).replace(/\n*$/, '\n');
 
-// Public own store: host names in written strings are replaced before compare and write.
+// Public own store: internal names (hosts, seat addresses, card ids, listed repos) are replaced before compare and write.
 // A throw while loading the host list propagates (fail closed).
 function redactOwnStoreStep(step) {
-  const { findAll, PLACEHOLDER } = require('./personal-data-patterns');
-  const redact = (text) => {
+  const { findAll, PLACEHOLDER, scrubInternal } = require('./personal-data-patterns');
+  const redact = (input) => {
+    const text = scrubInternal(input);
     const hits = findAll(text, ['host']);
     let out = text;
     for (let i = hits.length - 1; i >= 0; i--) {

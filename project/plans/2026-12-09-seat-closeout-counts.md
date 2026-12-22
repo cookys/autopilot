@@ -50,4 +50,4 @@ scope:
 ## 驗收
 
 - `timeout 120 node --test scripts/seat-closeout-counts.test.js`：假 jsonl 夾具，含隱私斷言（輸出不含對話文字）和負對照。
-- 真實使用：本席、hangar、ops 已用它回報 7 天計數（01M9BBWQRG 單上）。
+- 真實使用：本席、infra-repo、ops 已用它回報 7 天計數（01M9BBWQRG 單上）。

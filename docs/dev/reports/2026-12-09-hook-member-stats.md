@@ -4,7 +4,7 @@
 
 ## 這台主機有哪些席的記錄
 
-Session 數：24。席名：autopilot--claude、codeforge--claude、fleet--claude、lab--claude、sps-canary--claude。
+Session 數：24。席名：autopilot--claude、usage-repo--claude、fleet--claude、lab--claude、sps-canary--claude。
 
 2026-11-25T07:19:30.812Z 至 2026-12-09T07:19:30.812Z（UTC）；主機以外未計。
 
@@ -183,8 +183,8 @@ accumulator、advisory-relay、askpm-log、audit-log、awaiting-owner、batch-fo
 | c89edf87 | context-land-gate | 0 | 5 |
 | c89edf87 | native-msg-record | 0 | 1 |
 | c89edf87 | owner-question-guard | 0 | 137 |
-| codeforge--claude | 合計（同次 Stop 合併） | 1 | 3 |
-| codeforge--claude | owner-question-guard | 1 | 3 |
+| usage-repo--claude | 合計（同次 Stop 合併） | 1 | 3 |
+| usage-repo--claude | owner-question-guard | 1 | 3 |
 | d64eb955 | 合計（同次 Stop 合併） | 0 | 0 |
 | e1315d0d | 合計（同次 Stop 合併） | 0 | 2 |
 | e1315d0d | context-land-gate | 0 | 1 |

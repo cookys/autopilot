@@ -9,8 +9,8 @@
 batch parallelism).** Autopilot-only read was 9–13% (would FAIL), but autopilot is a biased
 sample. Built a portable fleet probe (`measure-task-width.sh` + `task-width-fleet.sh` +
 `task-width-ingest.py`) and collected **6 machines / 37 distinct repos / 7 measurable**: at the
-layout-appropriate depth (d2) **6/7 clear the 20% gate** (cado-nfs 46, autopilot 42, codeforge
-40, PEACE 38, hangar 31, codepower 30; TWGameProject 6 = the miss). Semantic spot-check on
+layout-appropriate depth (d2) **6/7 clear the 20% gate** (cado-nfs 46, autopilot 42, usage-repo
+40, PEACE 38, infra-repo 31, band-repo 30; GameProject 6 = the miss). Semantic spot-check on
 autopilot (`--show-wide`): ~⅓–⅖ of "wide" tasks are genuinely independent **batch** work
 (universal-hooks = 14 independent hooks, quality-pipeline = 8 independent scripts, task-tree
 components, hook+test pairs); the rest are theme-cascades (file-disjoint but coupled). Net
@@ -104,7 +104,7 @@ width-1, and ship the safety guard that's valuable regardless of that answer.
   `/tmp/.../scratchpad/s0a-substantive.txt` (regenerable from the merge log).
 - **Fleet S0.a concluded → reopen (2026-06-23)** — collected the metric across the fleet via the
   ingest endpoint: 6 machines, 37 distinct repos (46 dup clones deduped), **7 measurable**. At the
-  layout-appropriate depth-2, 6/7 clear the 20% gate (the miss = TWGameProject, a Unity repo whose
+  layout-appropriate depth-2, 6/7 clear the 20% gate (the miss = GameProject, a Unity repo whose
   merges are monolithic scene/asset changes). The d1/d2/d3 spread is wide (d1 1/7, d2 6/7, d3 7/7)
   — the verdict rides on per-repo layout, so d2 is the honest row for these `src/<module>` app/game
   repos. Semantic `--show-wide` on autopilot: genuine independent **batch** tasks exist (14-hook
@@ -119,7 +119,7 @@ width-1, and ship the safety guard that's valuable regardless of that answer.
   the local repo set: of 9 distinct repos only 2–3 are *measurable* (real feature-merge history;
   the rest are solo direct-to-main / vendored shallow clones / non-software — itself a finding:
   the population where width fan-out applies is thin), and the measurable ones mostly clear the
-  20% gate at depth-2 (autopilot 42 / cado-nfs 46 / codeforge 75% d2c25; conservative d1 sits
+  20% gate at depth-2 (autopilot 42 / cado-nfs 46 / usage-repo 75% d2c25; conservative d1 sits
   18–22%, right at the gate). So the cheap "descope" conclusion does **not** survive contact with
   real repos — but n is tiny and depth-2 is an upper bound. Next: collect more measurable repos
   fleet-wide (endpoint flow in `HANDOFF-collect-task-width.md`), then `--show-wide` semantic check

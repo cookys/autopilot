@@ -22,7 +22,7 @@ Binding decisions (parent plan §0, §2.6, review dispositions):
 |---|---|
 | Card Q1 | hippo is the single writer of backlog and flow records; autopilot stays the project manager |
 | Card Q12 | knowledge = one file per record in git + a rebuildable local index; live coordination state = fleet task tree, not git |
-| Card d-661bf338 | hippo = knowledge inside one project; mnemos = cross-project aggregation; personal preferences = a user-level store |
+| Card card-52 | hippo = knowledge inside one project; memory-repo = cross-project aggregation; personal preferences = a user-level store |
 | Parent §2.6 | BACKLOG.md, handoffs and ADR files are imported idempotently; old numbers kept as provenance; old files stay readable until the operator retires them |
 | Parent §8 | hippo v1 runs in autopilot and fleet first; other repos only after KR2 holds and a week passes with no data problem |
 | g1 0ed6829d | import is idempotent on (source, locator); old numbers are provenance only; import runs twice |
@@ -88,9 +88,9 @@ and degrades loudly where it does not; every skill reads through `hippo search/r
 - Liveness and task state are observed by the courier (pid, member state, lock, heartbeat), never taken from a model's own claim.
 - hippo stores records as plain files on normal git branches; no custom refs, no git notes, no binary database in git.
 - hippo ids are ULIDs on disk; short prefixes are display-only; never sequential ids.
-- hippo never stores secrets or credentials; it stores where to obtain them. hippo does no embeddings or semantic search (mnemos does).
+- hippo never stores secrets or credentials; it stores where to obtain them. hippo does no embeddings or semantic search (memory-repo does).
 - A model never writes hippo record files directly; all writes go through the `hippo` CLI; `hippo check` runs on read, after merge and before commit, and names the offending file on failure.
-- Signature verification is done by software (hangar verifier), never by a model; no private signing key is reachable by any agent process.
+- Signature verification is done by software (infra-repo verifier), never by a model; no private signing key is reachable by any agent process.
 - A valid signature never authorizes a production target in this plan; production stays denied.
 - `fleet approve` stays a human tty gate; no model runs it.
 - Credentials move by 0600 file, never via chat, fleet message or a model's view.

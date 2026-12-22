@@ -1,7 +1,7 @@
 # ADR-0002 — Task-tree and qc-panel are dormant
 
-- **Status**: Accepted (owner, 2026-10-22, d-22217b38)
-- **Deciders**: owner (d-22217b38, 2026-10-22)
+- **Status**: Accepted (owner, 2026-10-22, card-10)
+- **Deciders**: owner (card-10, 2026-10-22)
 
 ## Context
 

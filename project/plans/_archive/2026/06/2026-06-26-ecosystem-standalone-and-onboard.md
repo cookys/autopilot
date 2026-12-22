@@ -20,14 +20,14 @@ Two asks from the Board, one project:
   So every new project is onboarded by hand (just done for hangar-bridge: detect repo reality → write 9
   `*-config.md` → docs skeleton → reconcile CLAUDE.md → seed memory). This is the **net-new value**.
 - **(B) Ecosystem-standalone premise** — autopilot's default operating assumption should be **cookys's own
-  ecosystem (autopilot + codeforge + mnemos), standalone**, not coexistence with third-party plugins
+  ecosystem (autopilot + usage-repo + memory-repo), standalone**, not coexistence with third-party plugins
   (superpowers / voltagent). voltagent is **dropped** (not integrated); superpowers stays **documented but
   explicitly optional**.
 
 **Key scoping discovery (lowers B's cost):** the `dispatch-config.md` template's **defaults are already
 autopilot-only** (lines 9–16: absent file ⇒ native / `autopilot:reviewer` / autopilot fallbacks; "create
 this file only when you have third-party plugins"). So (B) is **mostly positioning/emphasis**, not broken
-defaults: the README leads with "Superpowers Coexistence", and codeforge/mnemos are nowhere named as the
+defaults: the README leads with "Superpowers Coexistence", and usage-repo/memory-repo are nowhere named as the
 assumed ecosystem. The 296-hit / ~40-file superpowers footprint is dominated by **legitimately-historical**
 records (coexistence plan, internalize-trio plan, archive) that should be **kept**, not scrubbed.
 
@@ -41,7 +41,7 @@ partly merged) is already relocating the README's superpowers-coexistence conten
    config subset, choose ecosystem-only chains, derive doc-drift domains) is redone by hand each time; the
    mechanical half (copy+fill templates, gitignore runtime state) is trivially scriptable but unscripted.
 2. autopilot's surface still *reads* as "superpowers-adjacent". A newcomer can't tell that the intended
-   default is autopilot+codeforge+mnemos standalone.
+   default is autopilot+usage-repo+memory-repo standalone.
 
 ## 2. OKR / KRs
 
@@ -94,7 +94,7 @@ separately fixture-tested so the testable core stays testable even though the pr
    flip = states or implies a superpowers-first default). Most hits are keep.
 2. **Flip** the small flip-set: template intros that imply third-party as the baseline; `quality-gate-config`
    /`dispatch-config` wording; `docs/guide/coexistence.md` + `docs/guide/configuration.md` positioning; AGENTS.md +
-   CLAUDE.md "what autopilot assumes" surfaces — **name autopilot+codeforge+mnemos as the default ecosystem**.
+   CLAUDE.md "what autopilot assumes" surfaces — **name autopilot+usage-repo+memory-repo as the default ecosystem**.
    Drop voltagent as an assumed peer (keep any factual mention as "not supported / out of scope").
 3. **Coordinate README** edits with `feat/onboarding-readme-revamp` (rebase onto its end-state; touch only
    the positioning sentences, not the relocated tables).
@@ -146,7 +146,7 @@ This plan was authored from a session **rooted in `hangar-bridge` with autopilot
 work target is the **autopilot repo** (dev clone just fast-forwarded to **2.25.12**). Two consequences:
 
 1. **`/l5`'s native foreman uses `Agent(isolation:"worktree")`, which worktrees the *current* session repo.**
-   From a hangar-bridge-rooted session it would isolate the **wrong repo**. Run `/l5` from a Claude Code
+   From a infra-repo-bridge-rooted session it would isolate the **wrong repo**. Run `/l5` from a Claude Code
    session **rooted in `$HOME/projects/autopilot`**.
 2. **The loaded plugin (2.25.5) lags the source (2.25.12)** being edited, and the edits are self-referential
    (autopilot editing its own skills/scripts). **Restart Claude Code** in the autopilot repo first so the

@@ -147,7 +147,7 @@
 ```
 
 **設計理由**：
-- 4 職能提供 domain awareness（理解 TWGameServer 現實）
+- 4 職能提供 domain awareness（理解 GameServer 現實）
 - 2 對抗性 **在 prompt 層級就要求提出反對**，不依賴「剛好想出反對意見」的運氣
 - 6 人總數不變，維持和 think-tank 同等 token 成本（除 R2 觸發時增加）
 

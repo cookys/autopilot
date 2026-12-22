@@ -93,7 +93,7 @@ These are documented as deferred verification in plan §7 success criterion foot
 
 **Caveat**: this is a verification log, NOT an automated regression test. Re-verify each release cycle.
 
-**Env**: hostname `twgs-dev`@TWGameProject/server cwd, autopilot v2.7.0 (dev install — `installPath: ~/projects/autopilot`, `version: dev`, gitCommitSha pre-pull `ceb96844` → post-pull HEAD `c386e09`), superpowers `@superpowers-marketplace` install. Note: user described both as `/plugin install` — autopilot is actually dev-mode (source repo install), only superpowers is marketplace.
+**Env**: hostname `host-y`@GameProject/server cwd, autopilot v2.7.0 (dev install — `installPath: ~/projects/autopilot`, `version: dev`, gitCommitSha pre-pull `ceb96844` → post-pull HEAD `c386e09`), superpowers `@superpowers-marketplace` install. Note: user described both as `/plugin install` — autopilot is actually dev-mode (source repo install), only superpowers is marketplace.
 
 ### ⚠️ Pre-test loud findings (recorded per Step 0 trap #5 "log loudly, do NOT silently work around")
 

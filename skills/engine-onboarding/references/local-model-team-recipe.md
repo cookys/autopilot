@@ -3,6 +3,8 @@
 Canonical recipe referenced from `SKILL.md` § Implementer. Worked example (2026-09-03):
 `qwen3.8-flash-next` on SGLang, 24/24 implementer,
 `evidence/2026-09-03-flash-next-implementer-qualify/` (題型公開: reference only).
+The scores under `evidence/2026-08-28-consult-discuss-qualify/` and
+`evidence/2026-08-29-verdict-stability/` are also 題型公開: reference only.
 
 
 A model served on your own hardware needs no new adaptor: `cc-shim` (Claude Code driving an

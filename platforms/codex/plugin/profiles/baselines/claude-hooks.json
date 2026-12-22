@@ -172,7 +172,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
+            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; if [ \"${AUTOPILOT_HOOKQ:-1}\" = 0 ] || [ \"${FLEET_HOOK_OFF:-}\" = 1 ] || [ ! -x \"$q\" ]; then exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; fi; p=$(timeout -k 0.2 0.5 \"$q\" --capabilities </dev/null 2>/dev/null); s=$?; if [ \"$s\" -ne 0 ]; then export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; fi; [ \"$p\" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; }; i=$(cat; printf .); i=${i%.}; printf %s \"$i\" | timeout -k 0.2 1.8 \"$q\" no-op-rerun-guard; r=$?; case $r in 0|2) exit $r;; esac; export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; printf %s \"$i\" | sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -192,7 +192,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh bash-test-timeout-guard",
+            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; if [ \"${AUTOPILOT_HOOKQ:-1}\" = 0 ] || [ \"${FLEET_HOOK_OFF:-}\" = 1 ] || [ ! -x \"$q\" ]; then exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh bash-test-timeout-guard; fi; p=$(timeout -k 0.2 0.5 \"$q\" --capabilities </dev/null 2>/dev/null); s=$?; if [ \"$s\" -ne 0 ]; then export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh bash-test-timeout-guard; fi; [ \"$p\" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh bash-test-timeout-guard; }; i=$(cat; printf .); i=${i%.}; printf %s \"$i\" | timeout -k 0.2 1.8 \"$q\" bash-test-timeout-guard; r=$?; case $r in 0|2) exit $r;; esac; export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; printf %s \"$i\" | sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh bash-test-timeout-guard",
             "timeout": 5,
             "onFailure": "continue"
           },
@@ -299,7 +299,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
+            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; if [ \"${AUTOPILOT_HOOKQ:-1}\" = 0 ] || [ \"${FLEET_HOOK_OFF:-}\" = 1 ] || [ ! -x \"$q\" ]; then exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; fi; p=$(timeout -k 0.2 0.5 \"$q\" --capabilities </dev/null 2>/dev/null); s=$?; if [ \"$s\" -ne 0 ]; then export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; fi; [ \"$p\" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; }; i=$(cat; printf .); i=${i%.}; printf %s \"$i\" | timeout -k 0.2 1.8 \"$q\" no-op-rerun-guard; r=$?; case $r in 0|2) exit $r;; esac; export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; printf %s \"$i\" | sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -466,7 +466,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
+            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; if [ \"${AUTOPILOT_HOOKQ:-1}\" = 0 ] || [ \"${FLEET_HOOK_OFF:-}\" = 1 ] || [ ! -x \"$q\" ]; then exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; fi; p=$(timeout -k 0.2 0.5 \"$q\" --capabilities </dev/null 2>/dev/null); s=$?; if [ \"$s\" -ne 0 ]; then export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; fi; [ \"$p\" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; }; i=$(cat; printf .); i=${i%.}; printf %s \"$i\" | timeout -k 0.2 1.8 \"$q\" no-op-rerun-guard; r=$?; case $r in 0|2) exit $r;; esac; export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; printf %s \"$i\" | sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
             "timeout": 5,
             "onFailure": "continue"
           }

@@ -327,7 +327,10 @@ function orphanRun(tool, flags, kind, deaf, legacy, forkExtra) {
     if (legacy) { // the seeded path needs a (fake) credentials file in the config dir it copies from
       const cfg = path.join(fx.root, 'realcfg');
       fs.mkdirSync(cfg, { recursive: true });
-      fs.writeFileSync(path.join(cfg, '.credentials.json'), '{"claudeAiOauth":{"accessToken":"FAKE-stub"}}');
+      // The login-copy expiry gate (lib/login-copy.js) refuses a claudeAiOauth file with no readable
+      // expiresAt, so the fake carries one a few days out; otherwise the rail refuses pre-spawn and the
+      // claude double never starts (the case proves nothing).
+      fs.writeFileSync(path.join(cfg, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'FAKE-stub', expiresAt: Date.now() + 3 * 86400 * 1000 } }));
       env.CLAUDE_CONFIG_DIR = cfg;
     }
     let cmd;

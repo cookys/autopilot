@@ -147,20 +147,30 @@ assert_file_exists "$T9B/scratch/merged" "another unreadable process is also kep
 
 # negative control: re-read removed -> the late-entering process no longer protects the worktree
 MUT2="$TEST_TMP/mutant2.js"
-sed_mutant "$REAPER" "$MUT2" 's/const applyCtx = makeCtx();/const applyCtx = ctx;/'
+sed_mutant "$REAPER" "$MUT2" 's#.*const result = safeDelete.deleteWorktree({ path: target, repo: main, ctx: applyCtx });.*#      const result = (() => { const j = safeDelete.judgeWorktree({ path: target, repo: main, ctx }); const r = require("child_process").spawnSync("git", ["-C", main, "worktree", "remove", "--force", target]); return { ...j, deletable: r.status === 0, reasons: [], removed: r.status === 0 }; })();#'
 T10="$TEST_TMP/fx10"; new_fixture "$T10"; mkdir -p "$T10/proc/4000"; ln -s / "$T10/proc/4000/cwd"
 printf 'mkdir -p "%s/proc/4242"\nln -s "%s/scratch/merged" "%s/proc/4242/cwd"\n' "$T10" "$T10" "$T10" > "$T10/hook.sh"
 INJ_MOD="$MUT2" INJ_PROC="$T10/proc" INJ_HOOK="$T10/hook.sh" node "$INJ" --root "$T10/scratch" --repo "$T10/main" --apply < /dev/null > /dev/null
 if [ -d "$T10/scratch/merged" ]; then fail "negative control: stale-snapshot mutant kept the worktree (test cannot detect the break)"
 else __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); fi
 
-# An empty (readable) process table has no processes: only the merged clean unused tree is removed.
+# An empty (unverifiable) process table refuses: use_unknown keeps every candidate.
 TEMPTY="$TEST_TMP/fx-empty"; new_fixture "$TEMPTY"; mkdir -p "$TEMPTY/proc"
-INJ_PROC="$TEMPTY/proc" node "$INJ" --root "$TEMPTY/scratch" --repo "$TEMPTY/main" --keep kept --apply > /dev/null 2>&1 < /dev/null
+OUT=$(INJ_PROC="$TEMPTY/proc" node "$INJ" --root "$TEMPTY/scratch" --repo "$TEMPTY/main" --keep kept --apply 2>&1 < /dev/null)
 assert_exit_code "$?" 0 "empty process table apply exits 0"
-assert_file_absent "$TEMPTY/scratch/merged" "empty process table removes the merged clean unused tree"
-for n in ignored dirty untracked unreach kept aclone plain; do
+assert_contains "$OUT" "use_unknown" "empty process table reports use_unknown"
+for n in merged ignored dirty untracked unreach kept aclone plain; do
   assert_file_exists "$TEMPTY/scratch/$n" "empty process table keeps $n"
+done
+
+# A known benign process makes the table verifiable: only the merged clean unused tree is removed.
+TPOS="$TEST_TMP/fx-proc-positive"; new_fixture "$TPOS"; mkdir -p "$TPOS/proc/1"
+printf 'node\0benign\0' > "$TPOS/proc/1/cmdline"; ln -s / "$TPOS/proc/1/cwd"
+INJ_PROC="$TPOS/proc" node "$INJ" --root "$TPOS/scratch" --repo "$TPOS/main" --keep kept --apply > /dev/null 2>&1 < /dev/null
+assert_exit_code "$?" 0 "known benign process apply exits 0"
+assert_file_absent "$TPOS/scratch/merged" "known benign process removes the merged clean unused tree"
+for n in ignored dirty untracked unreach kept aclone plain; do
+  assert_file_exists "$TPOS/scratch/$n" "known benign process keeps $n"
 done
 
 # g3: the CLI ignores the removed env seams; a live cwd still protects

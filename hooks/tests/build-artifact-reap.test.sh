@@ -179,4 +179,40 @@ build "$TEST_TMP/dr-clean"
 assert_file_absent "$TEST_TMP/dr-clean" "dispatch reap removed the worktree holding build output"
 assert_contains "$(grep -F "$TEST_TMP/dr-clean" "$AUDIT" | tail -1)" '"bytes":5242880' "dispatch reap ran the build-artifact reap first (audit line)"
 
+
+# ---- dispatch reap must not pre-clean artifacts when another blocker keeps the tree --------
+DR2="$TEST_TMP/dispatch-dirty"
+make_repo "$DR2" "courier/target/ data/"
+DR2_ORIGIN="$TEST_TMP/dispatch-dirty-origin.git"
+git init -q --bare "$DR2_ORIGIN"
+git -C "$DR2_ORIGIN" symbolic-ref HEAD refs/heads/develop
+git -C "$DR2" remote add origin "$DR2_ORIGIN"
+git -C "$DR2" -c protocol.file.allow=always push -q -u origin develop
+DR2_BASE="$(git -C "$DR2" rev-parse HEAD)"
+git -C "$DR2" worktree add -q -b wlb/bar-dirty "$TEST_TMP/dr-dirty" develop
+{
+  printf 'created_at=%s\n' "$(date +%s)"; printf 'branch=%s\n' "wlb/bar-dirty"
+  printf 'base_sha=%s\n' "$DR2_BASE"; printf 'run_id=%s\n' "bar-dirty"
+  printf 'root_run_id=%s\n' "bar-dirty-root"; printf 'loop_id=%s\n' "bar-dirty-loop"; printf 'schema=%s\n' 2
+} > "$TEST_TMP/dr-dirty/.autopilot-worktree"
+: > "$TEST_TMP/dr-dirty/.autopilot-worktree.lock"
+build "$TEST_TMP/dr-dirty"
+mkdir -p "$TEST_TMP/dr-dirty/data"
+printf 'user data\n' > "$TEST_TMP/dr-dirty/data/payload.bin"
+AUDIT_BEFORE="$(wc -l < "$AUDIT" 2>/dev/null || echo 0)"
+"$CONTROLLER" reap --repo "$DR2" --root-run-id "bar-dirty-root" --yes > "$TEST_TMP/dr-dirty.json" 2>&1
+assert_exit_code "$?" "0" "dirty dispatch reap exits 0"
+assert_file_exists "$TEST_TMP/dr-dirty" "dirty worktree kept"
+assert_file_exists "$TEST_TMP/dr-dirty/courier/target/debug/artifact.bin" "artifact not pre-cleaned for blocked tree"
+assert_file_exists "$TEST_TMP/dr-dirty/data/payload.bin" "undeclared ignored data kept"
+assert_eq "$(wc -l < "$AUDIT" 2>/dev/null || echo 0)" "$AUDIT_BEFORE" "no build-artifact audit line for blocked tree"
+DR2_WT="$TEST_TMP/dr-dirty" node - "$TEST_TMP/dr-dirty.json" <<'NODE'
+const fs = require("fs");
+const value = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+if (value.reaped.length !== 0) process.exit(1);
+if (!value.safe_delete_kept.some(x => x.path === process.env.DR2_WT
+    && Array.isArray(x.reasons) && x.reasons.includes("dirty_ignored"))) process.exit(2);
+NODE
+assert_exit_code "$?" "0" "blocked tree lists dirty_ignored reasons"
+
 finalize_test

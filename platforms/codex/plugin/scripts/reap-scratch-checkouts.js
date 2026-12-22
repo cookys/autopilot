@@ -112,12 +112,14 @@ function run(argv, inj) {
           } else {
             row.reason = judgment.reasons.join(',') || 'not deletable';
             if (judgment.reasons.includes('in_use') || judgment.reasons.includes('use_unknown')) {
+              const snapshot = safeDelete.ensureProcSnapshot(ctx);
+              const usage = safeDelete.processUsesDir(dir, snapshot);
               skipAuditByName.set(name, {
                 path: dir,
                 branch: judgment.branch || branch,
                 reason: row.reason,
                 lock: 'free',
-                live_pids: removalLog ? (removalLog.findLivePids(dir) || []) : [],
+                live_pids: usage.pids || [],
                 outcome: 'skipped',
               });
             }
@@ -142,6 +144,7 @@ function run(argv, inj) {
         r.cls = 'KEEP';
         r.reason = result.reasons.join(',') || 'not deletable';
         r.reasons = result.reasons;
+        if (result.unmerged && result.unmerged.total > 0) r.unmerged = result.unmerged;
         emitAudit({
           path: target,
           branch: result.branch || branch,

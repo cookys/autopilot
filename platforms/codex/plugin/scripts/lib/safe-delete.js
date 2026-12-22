@@ -50,24 +50,17 @@ const REASON_CODES = new Set([
   'main_worktree',
 ]);
 
-function git(cwd, args, opts = {}) {
+function gitEnv(opts = {}) {
   const env = cleanGitEnv(opts.env || process.env);
-  const count = Number(env.GIT_CONFIG_COUNT);
-  if (Number.isSafeInteger(count) && count >= 0) {
-    for (let i = 0; i < count; i += 1) {
-      delete env[`GIT_CONFIG_KEY_${i}`];
-      delete env[`GIT_CONFIG_VALUE_${i}`];
-    }
-  }
-  delete env.GIT_CONFIG_COUNT;
-  delete env.GIT_CONFIG;
-  delete env.GIT_CONFIG_PARAMETERS;
-  delete env.GIT_ALLOW_PROTOCOL;
   env.GIT_TERMINAL_PROMPT = '0';
+  return env;
+}
+
+function git(cwd, args, opts = {}) {
+  const env = gitEnv(opts);
   const prefix = [
     '-c', 'core.fsmonitor=false',
     '-c', 'core.hooksPath=/dev/null',
-    '-c', 'protocol.file.allow=always',
   ];
   const r = spawnSync('git', [...prefix, '-C', cwd, ...args], {
     encoding: 'utf8',
@@ -214,11 +207,8 @@ function originDefaultBranch(repo, ctx) {
   const remote = git(repo, ['ls-remote', '--symref', 'origin', 'HEAD'], { timeout: 30000 });
   if (remote.status === 0) {
     const m = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(remote.stdout);
-    if (m) name = m[1];
-  }
-  if (!name) {
-    const local = git(repo, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']);
-    if (local.status === 0 && local.stdout) name = local.stdout.replace(/^origin\//, '');
+    const hasHead = /^[0-9a-f]{7,64}\s+HEAD$/m.test(remote.stdout);
+    if (m && hasHead) name = m[1];
   }
   ctx.defaultBranchCache.set(key, name);
   return name;
@@ -325,6 +315,24 @@ function checkMerged(repo, tips, ctx) {
   };
 }
 
+function declaredArtifactPatterns(worktree) {
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(path.join(worktree, '.autopilot', 'build-artifacts.json'), 'utf8'));
+  } catch { return []; }
+  if (!doc || !Array.isArray(doc.paths)) return [];
+  const out = [];
+  for (const raw of doc.paths) {
+    if (typeof raw !== 'string' || !raw) continue;
+    const normalized = raw.replace(/\\/g, '/').replace(/^\.\/+/, '');
+    if (!normalized || path.posix.isAbsolute(normalized)) continue;
+    const segments = normalized.split('/').filter((part) => part && part !== '.');
+    if (!segments.length || segments.includes('..')) continue;
+    out.push(`${segments.join('/')}/`);
+  }
+  return out;
+}
+
 function buildJunkPatterns(worktree, ctx) {
   const key = path.resolve(worktree);
   if (ctx.junkCache.has(key)) return ctx.junkCache.get(key);
@@ -342,12 +350,21 @@ function buildJunkPatterns(worktree, ctx) {
       }
     }
   } catch { /* keep the defaults */ }
+  for (const pattern of declaredArtifactPatterns(worktree)) patterns.add(pattern);
   const list = [...patterns];
   ctx.junkCache.set(key, list);
   return list;
 }
 
-function matchesBuildJunk(rel, patterns) {
+function isRealDirectory(worktree, rel) {
+  if (!worktree) return false;
+  try {
+    const st = fs.lstatSync(path.join(worktree, rel));
+    return st.isDirectory() && !st.isSymbolicLink();
+  } catch { return false; }
+}
+
+function matchesBuildJunk(rel, patterns, worktree) {
   const clean = rel.replace(/^\/+/, '').replace(/\/+$/, '');
   if (!clean) return false;
   const segments = clean.split('/');
@@ -358,9 +375,17 @@ function matchesBuildJunk(rel, patterns) {
     const core = isDir ? pattern.replace(/\/+$/, '') : pattern;
     if (!core) continue;
     if (!core.includes('/')) {
-      if (segments.includes(core)) return true;
+      if (isDir) {
+        for (let i = 0; i < segments.length; i += 1) {
+          if (segments[i] !== core) continue;
+          if (isRealDirectory(worktree, segments.slice(0, i + 1).join('/'))) return true;
+        }
+      } else if (segments.includes(core)) {
+        return true;
+      }
     } else if (clean === core || clean.startsWith(`${core}/`)) {
-      return true;
+      if (!isDir) return true;
+      if (isRealDirectory(worktree, core)) return true;
     }
   }
   return false;
@@ -397,48 +422,77 @@ function indexFlagsDirty(worktree) {
     try {
       fs.lstatSync(path.join(worktree, rel));
       return { dirty: true };
-    } catch { /* the file is gone: the flag hides no on-disk work */ }
+    } catch (e) {
+      const code = codeOf(e);
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+      return { unknown: true };
+    }
   }
   return { dirty: false };
+}
+
+function statusPathExempt(worktree, rel, xy, patterns) {
+  const clean = String(rel || '').replace(/\/+$/, '');
+  if (ROOT_WHITELIST.has(clean) && !clean.includes('/')) {
+    try {
+      const st = fs.lstatSync(path.join(worktree, clean));
+      if (st.isFile() && !st.isSymbolicLink()) return true;
+    } catch { /* fall through */ }
+  }
+  if (xy === '!!') return matchesBuildJunk(clean, patterns, worktree);
+  return false;
 }
 
 function checkClean(worktree, ctx) {
   const reasons = [];
   const top = git(worktree, ['rev-parse', '--show-toplevel']);
-  if (top.status !== 0) return { reasons: ['status_unknown'] };
-  if (!samePath(top.stdout, worktree)) return { reasons: ['status_unknown'] };
+  if (top.status !== 0 || !samePath(top.stdout, worktree)) reasons.push('status_unknown');
   const absGitDir = git(worktree, ['rev-parse', '--absolute-git-dir']);
-  if (absGitDir.status !== 0 || !absGitDir.stdout) return { reasons: ['status_unknown'] };
-  const op = hasOperationInProgress(absGitDir.stdout);
-  if (op.unknown) return { reasons: ['status_unknown'] };
-  if (op.active) reasons.push('dirty');
+  if (absGitDir.status !== 0 || !absGitDir.stdout) {
+    reasons.push('status_unknown');
+  } else {
+    const op = hasOperationInProgress(absGitDir.stdout);
+    if (op.unknown) reasons.push('status_unknown');
+    else if (op.active) reasons.push('dirty');
+  }
   const flags = indexFlagsDirty(worktree);
-  if (flags.unknown) return { reasons: [...new Set([...reasons, 'status_unknown'])] };
+  if (flags.unknown) reasons.push('status_unknown');
   if (flags.dirty) reasons.push('dirty');
   const status = git(worktree, ['status', '--porcelain=v1', '--ignored=traditional', '--untracked-files=all', '-z'], { raw: true });
-  if (status.status !== 0) return { reasons: [...new Set([...reasons, 'status_unknown'])] };
-  const patterns = buildJunkPatterns(worktree, ctx);
-  const entries = status.stdout ? status.stdout.split('\0') : [];
-  for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i];
-    if (!entry || entry.length < 3) continue;
-    const xy = entry.slice(0, 2);
-    const rawPath = entry.slice(3);
-    if (xy === 'R ' || xy === 'RM' || xy === 'C ' || xy === ' T' || xy.includes('R') || xy.includes('C')) {
-      if (i + 1 < entries.length) i += 1;
-    }
-    const rel = rawPath.replace(/\/+$/, '');
-    if (ROOT_WHITELIST.has(rel) && !rel.includes('/')) {
-      try {
-        const st = fs.lstatSync(path.join(worktree, rel));
-        if (st.isFile() && !st.isSymbolicLink()) continue;
-      } catch { /* fall through: missing/odd whitelisted name is not exempt */ }
-    }
-    if (xy === '!!') {
-      if (matchesBuildJunk(rel, patterns)) continue;
-      reasons.push('dirty_ignored');
-    } else {
-      reasons.push('dirty');
+  if (status.status !== 0) {
+    reasons.push('status_unknown');
+  } else {
+    const patterns = buildJunkPatterns(worktree, ctx);
+    const entries = status.stdout ? status.stdout.split('\0') : [];
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (!entry || entry.length < 3) continue;
+      const xy = entry.slice(0, 2);
+      const rawPath = entry.slice(3);
+      const isRenameOrCopy = /[RC]/.test(xy.slice(0, 2));
+      let originPath = null;
+      if (isRenameOrCopy) {
+        if (i + 1 < entries.length) {
+          originPath = entries[i + 1];
+          i += 1;
+        } else {
+          reasons.push('dirty');
+          continue;
+        }
+      }
+      const rel = rawPath.replace(/\/+$/, '');
+      const destExempt = statusPathExempt(worktree, rel, xy, patterns);
+      if (isRenameOrCopy) {
+        const originExempt = originPath === null
+          ? false
+          : statusPathExempt(worktree, String(originPath).replace(/\/+$/, ''), xy, patterns);
+        if (destExempt && originExempt) continue;
+        reasons.push('dirty');
+        continue;
+      }
+      if (destExempt) continue;
+      if (xy === '!!') reasons.push('dirty_ignored');
+      else reasons.push('dirty');
     }
   }
   return { reasons: [...new Set(reasons)] };
@@ -476,10 +530,14 @@ function scanProcesses(procRoot = '/proc') {
     snapshot.unknownCode = codeOf(e);
     return snapshot;
   }
-  for (const name of names) {
-    if (!/^\d+$/.test(name)) continue;
+  const numeric = names.filter((name) => /^\d+$/.test(name));
+  if (numeric.length === 0) {
+    snapshot.unknown = true;
+    snapshot.unknownCode = 'EMPTY_PROC';
+    return snapshot;
+  }
+  for (const name of numeric) {
     const pid = Number(name);
-    if (pid === process.pid) continue;
     try {
       const stat = fs.readFileSync(path.join(procRoot, name, 'stat'), 'utf8');
       const close = stat.lastIndexOf(')');
@@ -559,9 +617,8 @@ function scanProcesses(procRoot = '/proc') {
     if (unreadable) {
       snapshot.unknown = true;
       if (!snapshot.unknownCode) snapshot.unknownCode = unreadable;
-      continue;
     }
-    if (!hasExe && cmdlineEmpty && paths.length === 0) continue; // kernel thread
+    if (!unreadable && !hasExe && cmdlineEmpty && paths.length === 0) continue; // kernel thread
     snapshot.processes.push({ pid, paths: paths.map(stripDeleted) });
   }
   return snapshot;
@@ -635,6 +692,17 @@ function resolveOwnerRepo(worktree, repoArg) {
   return { parsed, owner };
 }
 
+function classifiedRefProbe(cwd, ref) {
+  const run = git(cwd, ['rev-parse', '--verify', ref]);
+  if (run.status === 0 && run.stdout) return { state: 'ok', sha: run.stdout };
+  const message = `${run.stderr || ''}\n${run.stdout || ''}`;
+  if (run.status === 1
+      || /not a valid object name|Needed a single revision|unknown revision|ambiguous argument/i.test(message)) {
+    return { state: 'missing' };
+  }
+  return { state: 'unknown' };
+}
+
 function judgeWorktree({ path: worktreePath, repo: repoArg, ctx } = {}) {
   const c = normalizeCtx(ctx);
   const result = {
@@ -656,86 +724,88 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx } = {}) {
     const parsedMissing = parseGitFile(wt);
     if (parsedMissing.kind === 'file' && !parsedMissing.gitdirExists) reasons.push('parent_repo_missing');
     else reasons.push('git_metadata_missing');
+    const missingUse = checkUse(wt, c);
+    reasons.push(...missingUse.reasons);
     return finish(result, reasons);
   }
   const parsed = parseGitFile(wt);
-  if (parsed.kind === 'missing') {
+  let owner = repoArg ? path.resolve(repoArg) : null;
+  let repoOk = false;
+  if (parsed.kind === 'missing' || parsed.kind === 'invalid') {
     reasons.push('git_metadata_missing');
-    return finish(result, reasons);
-  }
-  if (parsed.kind === 'invalid') {
-    reasons.push('git_metadata_missing');
-    return finish(result, reasons);
-  }
-  if (parsed.kind === 'file' && !parsed.gitdirExists) {
+  } else if (parsed.kind === 'file' && !parsed.gitdirExists) {
     reasons.push('parent_repo_missing');
-    return finish(result, reasons);
+  } else {
+    if (!owner && parsed.owner) owner = parsed.owner;
+    if (!owner || !fs.existsSync(owner)) {
+      reasons.push('parent_repo_missing');
+    } else if (!gitRepoAvailable(owner)) {
+      reasons.push(parsed.kind === 'file' ? 'parent_repo_missing' : 'git_metadata_missing');
+    } else {
+      repoOk = true;
+    }
   }
-  const owner = repoArg ? path.resolve(repoArg) : (parsed.owner || null);
-  if (!owner || !fs.existsSync(owner)) {
-    reasons.push('parent_repo_missing');
-    return finish(result, reasons);
+
+  if (repoOk) {
+    if (parsed.kind === 'directory' || samePath(wt, owner)) {
+      reasons.push('main_worktree');
+    } else {
+      const list = parseWorktreeList(owner);
+      if (!list) {
+        reasons.push('git_metadata_missing');
+      } else {
+        const entry = list.find((item) => samePath(item.path, wt));
+        if (!entry) reasons.push('git_metadata_missing');
+        else if (list[0] && samePath(list[0].path, wt)) reasons.push('main_worktree');
+      }
+    }
   }
-  if (!gitRepoAvailable(owner)) {
-    reasons.push(parsed.kind === 'file' ? 'parent_repo_missing' : 'git_metadata_missing');
-    return finish(result, reasons);
-  }
-  if (parsed.kind === 'directory' || samePath(wt, owner)) {
-    const list = parseWorktreeList(owner);
-    const entry = list ? list[0] : null;
+
+  const canProbe = parsed.kind === 'directory'
+    || (parsed.kind === 'file' && parsed.gitdirExists);
+  if (canProbe) {
     const headRun = git(wt, ['rev-parse', '--verify', 'HEAD']);
+    if (headRun.status === 0 && headRun.stdout) {
+      result.head = headRun.stdout;
+    } else if (repoOk) {
+      reasons.push('status_unknown');
+    }
     const branchRun = git(wt, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-    result.head = headRun.status === 0 ? headRun.stdout : (entry ? entry.head : null);
-    result.branch = branchRun.status === 0 && branchRun.stdout ? normalizeBranch(branchRun.stdout)
-      : (entry && entry.branch ? entry.branch : null);
-    reasons.push('main_worktree');
-    return finish(result, reasons);
+    if (branchRun.status === 0 && branchRun.stdout) {
+      result.branch = normalizeBranch(branchRun.stdout);
+    } else if (branchRun.status === 1) {
+      result.branch = null;
+    } else if (repoOk) {
+      reasons.push('status_unknown');
+    }
   }
-  const list = parseWorktreeList(owner);
-  if (!list) {
-    reasons.push('git_metadata_missing');
-    return finish(result, reasons);
-  }
-  const entry = list.find((item) => samePath(item.path, wt));
-  if (!entry) {
-    reasons.push('git_metadata_missing');
-    return finish(result, reasons);
-  }
-  if (list[0] && samePath(list[0].path, wt)) {
-    reasons.push('main_worktree');
-    return finish(result, reasons);
-  }
-  const headRun = git(wt, ['rev-parse', '--verify', 'HEAD']);
-  const branchRun = git(wt, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-  result.head = headRun.status === 0 && headRun.stdout ? headRun.stdout : (entry.head || null);
-  result.branch = branchRun.status === 0 && branchRun.stdout
-    ? normalizeBranch(branchRun.stdout)
-    : (entry.branch ? entry.branch : null);
 
   const clean = checkClean(wt, c);
   reasons.push(...clean.reasons);
 
-  const tips = [];
-  if (result.head) tips.push(result.head);
-  if (result.branch) {
-    const tipRun = git(owner, ['rev-parse', '--verify', `refs/heads/${result.branch}`]);
-    if (tipRun.status === 0 && tipRun.stdout) {
-      tips.push(tipRun.stdout);
-    } else {
-      reasons.push('merge_unknown');
+  if (repoOk) {
+    const tips = [];
+    if (result.head) tips.push(result.head);
+    if (result.branch) {
+      const tipProbe = classifiedRefProbe(owner, `refs/heads/${result.branch}`);
+      if (tipProbe.state === 'ok') {
+        tips.push(tipProbe.sha);
+      } else if (tipProbe.state === 'missing') {
+        reasons.push('git_metadata_missing');
+      } else {
+        reasons.push('status_unknown');
+      }
     }
-  }
-  if (tips.length === 0) {
-    reasons.push('merge_unknown');
-  } else {
-    const merge = checkMerged(owner, tips, c);
-    if (merge.status === 'merged') {
-      // merged
-    } else if (merge.status === 'not_merged') {
-      reasons.push('not_merged');
-      result.unmerged = merge.unmerged || emptyUnmerged();
-    } else {
+    if (tips.length === 0) {
       reasons.push('merge_unknown');
+    } else {
+      const merge = checkMerged(owner, tips, c);
+      if (merge.status === 'not_merged') {
+        reasons.push('not_merged');
+        result.unmerged = merge.unmerged || emptyUnmerged();
+      } else if (merge.status === 'unknown') {
+        reasons.push('merge_unknown');
+      }
     }
   }
 
@@ -759,8 +829,12 @@ function judgeBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
     return finish(result, reasons);
   }
   const repo = path.resolve(repoArg);
-  if (!fs.existsSync(repo) || !gitRepoAvailable(repo)) {
-    reasons.push(fs.existsSync(repo) ? 'git_metadata_missing' : 'parent_repo_missing');
+  if (!fs.existsSync(repo)) {
+    reasons.push('parent_repo_missing');
+    return finish(result, reasons);
+  }
+  if (!gitRepoAvailable(repo)) {
+    reasons.push('git_metadata_missing');
     return finish(result, reasons);
   }
   if (!branch) {
@@ -769,73 +843,236 @@ function judgeBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
   }
   if (PROTECTED_BRANCHES.has(branch)) reasons.push('main_worktree');
   const defaultBranch = originDefaultBranch(repo, c);
-  if (defaultBranch && branch === defaultBranch) reasons.push('main_worktree');
+  if (!defaultBranch) reasons.push('merge_unknown');
+  else if (branch === defaultBranch) reasons.push('main_worktree');
+
   const list = parseWorktreeList(repo);
   if (!list) {
     reasons.push('git_metadata_missing');
-  } else {
-    if (list.some((item) => item.branch === branch)) reasons.push('checked_out');
+  } else if (list.some((item) => item.branch === branch)) {
+    reasons.push('checked_out');
   }
-  const tipRun = git(repo, ['rev-parse', '--verify', `refs/heads/${branch}`]);
-  if (tipRun.status !== 0 || !tipRun.stdout) {
+
+  const symbolic = git(repo, ['symbolic-ref', '--quiet', `refs/heads/${branch}`]);
+  const isSymbolic = symbolic.status === 0;
+  if (symbolic.status !== 0 && symbolic.status !== 1) reasons.push('status_unknown');
+  if (isSymbolic) {
     reasons.push('git_metadata_missing');
-    return finish(result, reasons);
-  }
-  result.head = tipRun.stdout;
-  const merge = checkMerged(repo, [result.head], c);
-  if (merge.status === 'merged') {
-    // merged
-  } else if (merge.status === 'not_merged') {
-    reasons.push('not_merged');
-    result.unmerged = merge.unmerged || emptyUnmerged();
-  } else {
     reasons.push('merge_unknown');
+  } else {
+    const tipProbe = classifiedRefProbe(repo, `refs/heads/${branch}`);
+    if (tipProbe.state === 'ok') {
+      result.head = tipProbe.sha;
+      const merge = checkMerged(repo, [result.head], c);
+      if (merge.status === 'not_merged') {
+        reasons.push('not_merged');
+        result.unmerged = merge.unmerged || emptyUnmerged();
+      } else if (merge.status === 'unknown') {
+        reasons.push('merge_unknown');
+      }
+    } else if (tipProbe.state === 'missing') {
+      reasons.push('git_metadata_missing');
+      reasons.push('merge_unknown');
+    } else {
+      reasons.push('status_unknown');
+      reasons.push('merge_unknown');
+    }
   }
   return finish(result, reasons);
 }
 
+function prepareRemovalExcludes(owner) {
+  const common = git(owner, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (common.status !== 0 || !common.stdout) return { error: 'exclude_unavailable' };
+  const file = path.join(common.stdout, 'info', 'exclude');
+  let existed = false;
+  let original = null;
+  try {
+    original = fs.readFileSync(file, 'utf8');
+    existed = true;
+  } catch (e) {
+    if (!e || (e.code !== 'ENOENT' && e.code !== 'ENOTDIR')) return { error: 'exclude_unavailable' };
+  }
+  const lines = original === null ? [] : original.split(/\r?\n/);
+  const additions = [...ROOT_WHITELIST].filter((name) => !lines.some((line) => line.trim() === name));
+  if (additions.length === 0) return { file, existed, original, written: original };
+  const sep = original && !original.endsWith('\n') ? '\n' : '';
+  const written = `${original || ''}${sep}${additions.join('\n')}\n`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, written);
+  } catch (e) {
+    return { error: `exclude_write_failed:${codeOf(e)}` };
+  }
+  return { file, existed, original, written };
+}
+
+function restoreRemovalExcludes(state) {
+  if (!state || !state.file || state.original === state.written) return;
+  try {
+    const current = fs.readFileSync(state.file, 'utf8');
+    if (current !== state.written) return;
+    if (state.existed) fs.writeFileSync(state.file, state.original);
+    else fs.unlinkSync(state.file);
+  } catch { /* never overwrite a replacement file */ }
+}
+
+function createLockIfAbsent(lockPath) {
+  try {
+    const st = fs.lstatSync(lockPath);
+    if (!st.isFile() || st.isSymbolicLink()) return { valid: false, error: 'invalid_lock' };
+    return { valid: true, created: false };
+  } catch (e) {
+    if (!e || e.code !== 'ENOENT') return { valid: false, error: codeOf(e) };
+  }
+  let fd;
+  try {
+    fd = fs.openSync(lockPath, 'wx', 0o600);
+    const st = fs.fstatSync(fd);
+    return { valid: true, created: true, ino: st.ino, dev: st.dev };
+  } catch (e) {
+    if (e && e.code === 'EEXIST') {
+      try {
+        const st = fs.lstatSync(lockPath);
+        if (st.isFile() && !st.isSymbolicLink()) return { valid: true, created: false };
+      } catch { /* fall through */ }
+    }
+    return { valid: false, error: codeOf(e) };
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* already closed */ }
+    }
+  }
+}
+
+function cleanupCreatedLock(lockPath, lockInfo) {
+  if (!lockInfo || !lockInfo.created) return;
+  try {
+    const st = fs.lstatSync(lockPath);
+    if (st.isFile() && !st.isSymbolicLink() && st.ino === lockInfo.ino && st.dev === lockInfo.dev) {
+      fs.unlinkSync(lockPath);
+    }
+  } catch { /* replacement or gone */ }
+}
+
+function removeWorktreeWithLock(owner, wt, lockPath) {
+  const r = spawnSync('flock', [
+    '-n', '-E', '75', lockPath,
+    'git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+    '-C', owner, 'worktree', 'remove', wt,
+  ], {
+    encoding: 'utf8',
+    env: gitEnv(),
+    timeout: 60000,
+    maxBuffer: 64 << 20,
+  });
+  if (r.error) return { state: 'unknown', error: r.error.code || r.error.message };
+  if (r.status === 75) return { state: 'held' };
+  if (r.status === 0) return { state: 'removed' };
+  const stderr = (r.stderr || '').trim();
+  if (/^flock:/m.test(stderr)) return { state: 'unknown', error: 'flock_failed' };
+  return {
+    state: 'failed',
+    stdout: (r.stdout || '').trim(),
+    stderr,
+  };
+}
+
 function deleteWorktree({ path: worktreePath, repo: repoArg, ctx } = {}) {
   const c = normalizeCtx(ctx);
-  const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: c });
+  const freshCtx = createContext({ procRoot: c.procRoot });
+  const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx });
   if (!judgment.deletable) return { ...judgment, removed: false };
   const wt = path.resolve(worktreePath);
   const { owner } = resolveOwnerRepo(wt, repoArg);
   if (!owner) return { ...judgment, removed: false, error: 'parent_repo_missing' };
-  const saved = [];
-  for (const name of ROOT_WHITELIST) {
-    const file = path.join(wt, name);
-    try {
-      const st = fs.lstatSync(file);
-      if (!st.isFile() || st.isSymbolicLink()) continue;
-      const data = fs.readFileSync(file);
-      fs.unlinkSync(file);
-      saved.push({ file, data, mode: st.mode & 0o777 });
-    } catch (e) {
-      if (!e || e.code !== 'ENOENT') {
-        for (const item of saved.reverse()) {
-          try { fs.writeFileSync(item.file, item.data, { mode: item.mode }); } catch { /* best effort */ }
-        }
-        return { ...judgment, removed: false, error: `whitelist_remove_failed:${(e && e.code) || 'UNKNOWN'}` };
-      }
-    }
+  const lockPath = path.join(wt, '.autopilot-worktree.lock');
+  const lockInfo = createLockIfAbsent(lockPath);
+  if (!lockInfo.valid) {
+    return {
+      ...judgment,
+      deletable: false,
+      reasons: dedupeReasons([...judgment.reasons, 'use_unknown']),
+      removed: false,
+      error: `lock_unavailable:${lockInfo.error || 'invalid'}`,
+    };
   }
-  const r = git(owner, ['worktree', 'remove', wt], { timeout: 60000 });
-  if (r.status !== 0) {
-    for (const item of saved.reverse()) {
-      try { fs.writeFileSync(item.file, item.data, { mode: item.mode }); } catch { /* best effort */ }
-    }
-    return { ...judgment, removed: false, error: r.stderr || 'worktree_remove_failed' };
+  const excludeState = prepareRemovalExcludes(owner);
+  if (excludeState.error) {
+    cleanupCreatedLock(lockPath, lockInfo);
+    return { ...judgment, removed: false, error: excludeState.error };
   }
-  return { ...judgment, removed: true };
+  let outcome;
+  try {
+    outcome = removeWorktreeWithLock(owner, wt, lockPath);
+  } finally {
+    restoreRemovalExcludes(excludeState);
+  }
+  if (outcome.state === 'removed') return { ...judgment, removed: true };
+  cleanupCreatedLock(lockPath, lockInfo);
+  if (outcome.state === 'held') {
+    return {
+      ...judgment,
+      deletable: false,
+      reasons: dedupeReasons([...judgment.reasons, 'in_use']),
+      removed: false,
+      error: 'lock_held',
+    };
+  }
+  if (outcome.state === 'unknown') {
+    return {
+      ...judgment,
+      deletable: false,
+      reasons: dedupeReasons([...judgment.reasons, 'use_unknown']),
+      removed: false,
+      error: `lock_unavailable:${outcome.error}`,
+    };
+  }
+  return { ...judgment, removed: false, error: outcome.stderr || outcome.stdout || 'worktree_remove_failed' };
 }
 
 function deleteBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
   const c = normalizeCtx(ctx);
-  const judgment = judgeBranch({ repo: repoArg, branch: branchArg, ctx: c });
+  const freshCtx = createContext({ procRoot: c.procRoot });
+  const judgment = judgeBranch({ repo: repoArg, branch: branchArg, ctx: freshCtx });
   if (!judgment.deletable) return { ...judgment, removed: false };
   const repo = path.resolve(repoArg);
   const branch = normalizeBranch(branchArg);
-  const r = git(repo, ['update-ref', '-d', `refs/heads/${branch}`, judgment.head]);
+  const list = parseWorktreeList(repo);
+  if (!list) {
+    return {
+      ...judgment,
+      deletable: false,
+      reasons: dedupeReasons([...judgment.reasons, 'git_metadata_missing']),
+      removed: false,
+    };
+  }
+  if (list.some((item) => item.branch === branch)) {
+    return {
+      ...judgment,
+      deletable: false,
+      reasons: dedupeReasons([...judgment.reasons, 'checked_out']),
+      removed: false,
+    };
+  }
+  const symbolic = git(repo, ['symbolic-ref', '--quiet', `refs/heads/${branch}`]);
+  if (symbolic.status === 0) {
+    return {
+      ...judgment,
+      deletable: false,
+      reasons: dedupeReasons([...judgment.reasons, 'git_metadata_missing']),
+      removed: false,
+    };
+  }
+  if (symbolic.status !== 1) {
+    return {
+      ...judgment,
+      deletable: false,
+      reasons: dedupeReasons([...judgment.reasons, 'status_unknown']),
+      removed: false,
+    };
+  }
+  const r = git(repo, ['update-ref', '--no-deref', '-d', `refs/heads/${branch}`, judgment.head]);
   if (r.status !== 0) {
     return { ...judgment, removed: false, error: r.stderr || 'branch_delete_failed' };
   }
@@ -903,6 +1140,8 @@ module.exports = {
   deleteWorktree,
   deleteBranch,
   scanProcesses,
+  ensureProcSnapshot,
+  processUsesDir,
   buildJunkPatterns,
   matchesBuildJunk,
   listUnmerged,

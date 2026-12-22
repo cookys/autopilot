@@ -250,4 +250,69 @@ __RUN_STDOUT=$(node "$STATUS_JS" --reap --dir "$TEST_TMP/absent-runs" --days 7 2
 assert_exit_code $? 0 "absent dir exit 0"
 assert_contains "$__RUN_STDOUT" '"scanned": 0' "absent dir scanned 0"
 
+
+# --- manifest retention is independent of the shared deletion judgment -----------
+WT_UNMARKED_DIRTY="$TEST_TMP/wt-unmarked-dirty"
+git -C "$REPO" worktree add -q -b unmarked-dirty "$WT_UNMARKED_DIRTY" HEAD
+printf 'unsaved\n' > "$WT_UNMARKED_DIRTY/untracked"
+mk_manifest "unmarkeddirty.manifest.json" "{\"schema\":1,\"run_id\":\"unmarkeddirty\",\"worktree\":\"$WT_UNMARKED_DIRTY\",\"started_epoch\":$OLD,\"ended_at\":\"x\",\"ended_epoch\":$OLD}"
+run_reap
+assert_exit_code "$__RUN_EXIT" 0 "unmarked dirty checkpoint reap exit 0"
+assert_file_absent "$RUNS/unmarkeddirty.manifest.json" "unmarked dirty checkout manifest still retires"
+assert_file_exists "$WT_UNMARKED_DIRTY/untracked" "unmarked dirty checkout kept untouched"
+rm -f "$RUNS/unmarkeddirty.manifest.json"
+
+WT_NOGIT="$TEST_TMP/wt-nogit-meta"
+mkdir -p "$WT_NOGIT"
+printf 'created_at=%s\nschema=1\n' "$OLD" > "$WT_NOGIT/.autopilot-worktree"
+: > "$WT_NOGIT/.autopilot-worktree.lock"
+printf 'keep\n' > "$WT_NOGIT/precious"
+mk_manifest "nogitmeta.manifest.json" "{\"schema\":1,\"run_id\":\"nogitmeta\",\"worktree\":\"$WT_NOGIT\",\"started_epoch\":$OLD,\"ended_at\":\"x\",\"ended_epoch\":$OLD}"
+run_reap
+assert_exit_code "$__RUN_EXIT" 0 "marked free-lock no-git reap exit 0"
+assert_file_exists "$RUNS/nogitmeta.manifest.json" "marked free-lock no-git manifest retained for retry"
+assert_file_exists "$WT_NOGIT/precious" "marked free-lock no-git dir kept"
+WT_NOGIT="$WT_NOGIT" REAP_RESULT="$__RUN_STDOUT" node -e '
+  const r = JSON.parse(process.env.REAP_RESULT);
+  if (!r.kept_worktrees.some(x => x.path === process.env.WT_NOGIT
+      && Array.isArray(x.reasons) && x.reasons.includes("git_metadata_missing"))) process.exit(1);
+'
+assert_exit_code "$?" 0 "marked free-lock no-git reports git_metadata_missing"
+rm -f "$RUNS/nogitmeta.manifest.json"
+
+# --- failed deletion-time recheck is reported as a kept worktree with reasons ------
+WT_RECHECK="$TEST_TMP/wt-recheck"
+make_wt recheck "$WT_RECHECK"
+add_wt_manifest recheck "$WT_RECHECK"
+REAL_GIT="$(command -v git)"
+WRAPDIR="$TEST_TMP/recheck-bin"
+mkdir -p "$WRAPDIR"
+cat > "$WRAPDIR/git" <<EOF
+#!/bin/sh
+"$REAL_GIT" "\$@"
+rc=\$?
+trigger=0
+for a in "\$@"; do
+  case "\$a" in *refs/heads/develop*) trigger=1 ;; esac
+done
+if [ "\$trigger" = 1 ] && [ ! -e "$TEST_TMP/recheck-done" ]; then
+  : > "$TEST_TMP/recheck-done"
+  printf 'late unsaved\n' > "$WT_RECHECK/late.txt"
+fi
+exit \$rc
+EOF
+chmod +x "$WRAPDIR/git"
+RECHECK_RESULT=$(PATH="$WRAPDIR:$PATH" node "$STATUS_JS" --reap --dir "$RUNS" --days 7 2>"$TEST_TMP/recheck.err")
+assert_exit_code "$?" 0 "late dirty recheck reap exit 0"
+WT_RECHECK="$WT_RECHECK" RECHECK_RESULT="$RECHECK_RESULT" node -e '
+  const r = JSON.parse(process.env.RECHECK_RESULT);
+  const kept = r.kept_worktrees.find(x => x.path === process.env.WT_RECHECK);
+  if (!kept || !Array.isArray(kept.reasons) || !kept.reasons.includes("dirty")) process.exit(1);
+  if (r.errors.some(e => String(e.error || "").includes("worktree:"))) process.exit(2);
+'
+assert_exit_code "$?" 0 "late dirty recheck lists kept reasons, not remove_failed"
+assert_file_exists "$WT_RECHECK/late.txt" "late dirty worktree preserved"
+assert_file_exists "$RUNS/recheck.manifest.json" "late dirty manifest retained"
+rm -f "$RUNS/recheck.manifest.json"
+
 finalize_test

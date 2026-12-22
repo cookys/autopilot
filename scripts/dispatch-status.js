@@ -83,7 +83,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const runtimePaths = require('./lib/runtime-paths');
-const { findLivePids, logWorktreeRemoval } = require('./lib/worktree-removal-log');
+const { logWorktreeRemoval } = require('./lib/worktree-removal-log');
 const { cleanGitEnv } = require('../src/status/git-env');
 const safeDelete = require('./lib/safe-delete');
 
@@ -901,61 +901,86 @@ function reapRuns(dir, days, dryRun) {
     const wt = typeof m.worktree === 'string' && m.worktree ? m.worktree : null;
     let wtRemovalFailed = false;
     if (wt && alive === false && path.isAbsolute(wt) && fs.existsSync(wt)) {
-      const repoRoot = worktreeOwnerRepo(wt) || undefined;
-      const wtBranch = typeof m.branch === 'string' && m.branch ? m.branch : null;
-      const hasGitMetadata = fs.existsSync(path.join(wt, '.git'));
-      const judgment = safeDelete.judgeWorktree({ path: wt, repo: repoRoot, ctx });
-      const lockProbe = probeLock(path.join(wt, '.autopilot-worktree.lock'));
+      const marker = path.join(wt, '.autopilot-worktree');
+      const wtLock = path.join(wt, '.autopilot-worktree.lock');
+      const lockProbe = probeLock(wtLock);
       const logLock = lockProbe === 'free' ? 'free' : lockProbe === 'held' ? 'held_by_us' : 'unavailable';
-      const logBranch = judgment.branch || wtBranch;
-      if (!judgment.deletable) {
-        const reasons = judgment.reasons.slice();
-        out.kept_worktrees.push({
-          path: wt,
-          why: reasons.join(','),
-          reasons,
-          unmerged: judgment.unmerged,
-        });
-        if (hasGitMetadata) wtRemovalFailed = true;
-        if (!dryRun) {
-          const livePids = findLivePids(wt);
-          logWorktreeRemoval({
-            remover: 'dispatch-status.js',
-            path: wt,
-            branch: logBranch,
-            reason: reasons.join(',') || 'safe_delete_blocked',
-            lock: logLock,
-            live_pids: livePids || [],
-            outcome: 'skipped',
-          });
-        }
-      } else if (dryRun) {
-        out.reaped_worktrees.push(wt);
+      const wtBranch = typeof m.branch === 'string' && m.branch ? m.branch : null;
+      const eligible = fs.existsSync(marker) && lockProbe === 'free';
+      if (!eligible) {
+        // Preserve the baseline manifest eligibility: unmarked or non-free-lock
+        // directories are not deletion attempts and their aged manifests retire.
       } else {
-        const deleted = safeDelete.deleteWorktree({ path: wt, repo: repoRoot, ctx });
-        if (!deleted.removed) {
+        const repoRoot = worktreeOwnerRepo(wt) || undefined;
+        const judgment = safeDelete.judgeWorktree({ path: wt, repo: repoRoot, ctx });
+        const logBranch = judgment.branch || wtBranch;
+        if (!judgment.deletable) {
+          const reasons = judgment.reasons.slice();
+          out.kept_worktrees.push({
+            path: wt,
+            why: reasons.join(','),
+            reasons,
+            unmerged: judgment.unmerged,
+          });
           wtRemovalFailed = true;
-          out.errors.push({ file, error: `worktree: ${deleted.error || 'remove_failed'}` });
-          logWorktreeRemoval({
-            remover: 'dispatch-status.js',
-            path: wt,
-            branch: logBranch,
-            reason: `worktree: ${deleted.error || 'remove_failed'}`,
-            lock: logLock,
-            live_pids: [],
-            outcome: 'failed',
-          });
-        } else {
+          if (!dryRun) {
+            const usage = safeDelete.processUsesDir(wt, safeDelete.ensureProcSnapshot(ctx));
+            logWorktreeRemoval({
+              remover: 'dispatch-status.js',
+              path: wt,
+              branch: logBranch,
+              reason: reasons.join(',') || 'safe_delete_blocked',
+              lock: logLock,
+              live_pids: usage.pids || [],
+              outcome: 'skipped',
+            });
+          }
+        } else if (dryRun) {
           out.reaped_worktrees.push(wt);
-          logWorktreeRemoval({
-            remover: 'dispatch-status.js',
-            path: wt,
-            branch: logBranch,
-            reason: 'safe_delete_merged_clean_unused',
-            lock: logLock,
-            live_pids: [],
-            outcome: 'removed',
-          });
+        } else {
+          const deleted = safeDelete.deleteWorktree({ path: wt, repo: repoRoot, ctx });
+          if (!deleted.deletable) {
+            const reasons = deleted.reasons.slice();
+            out.kept_worktrees.push({
+              path: wt,
+              why: reasons.join(','),
+              reasons,
+              unmerged: deleted.unmerged,
+            });
+            wtRemovalFailed = true;
+            logWorktreeRemoval({
+              remover: 'dispatch-status.js',
+              path: wt,
+              branch: deleted.branch || logBranch,
+              reason: reasons.join(',') || 'safe_delete_blocked',
+              lock: logLock,
+              live_pids: [],
+              outcome: 'skipped',
+            });
+          } else if (!deleted.removed) {
+            wtRemovalFailed = true;
+            out.errors.push({ file, error: `worktree: ${deleted.error || 'remove_failed'}` });
+            logWorktreeRemoval({
+              remover: 'dispatch-status.js',
+              path: wt,
+              branch: deleted.branch || logBranch,
+              reason: `worktree: ${deleted.error || 'remove_failed'}`,
+              lock: logLock,
+              live_pids: [],
+              outcome: 'failed',
+            });
+          } else {
+            out.reaped_worktrees.push(wt);
+            logWorktreeRemoval({
+              remover: 'dispatch-status.js',
+              path: wt,
+              branch: deleted.branch || logBranch,
+              reason: 'safe_delete_merged_clean_unused',
+              lock: logLock,
+              live_pids: [],
+              outcome: 'removed',
+            });
+          }
         }
       }
     }

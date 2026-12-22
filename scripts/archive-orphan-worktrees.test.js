@@ -751,7 +751,7 @@ test('a manifest write failure keeps the directory and reports manifest_write_fa
 
   const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
   const row = res.rows[0];
-  assert.equal(row.result, 'kept', 'the directory is kept when the manifest cannot be written');
+  assert.equal(row.result, 'failed', 'the result is failed when the pending manifest cannot be written');
   assert.equal(row.why, 'manifest_write_failed', 'the reason names the manifest write');
   assert.equal(fs.existsSync(d), true, 'the directory survived');
   assert.equal(listing(d), before, 'the directory content is unchanged');
@@ -813,7 +813,7 @@ test('NEGATIVE CONTROL: removing the read-back verification turns the corrupt-ar
   // Mutant: same corruption, but the verdict is forced to ok, so nothing is ever compared.
   const fMut = build('nc-mut');
   const mutMod = mutant('nc-mut', (src) => src
-    .replace(VERIFY_CALL, `corruptNc(staged);\n  const verified = { ok: true };`)
+    .replace(VERIFY_CALL, `corruptNc(staged);\n  const verified = { ok: true, sha256: sha256File(staged) };`)
     .replace('function listingSignature(', `${CORRUPT_HELPER}function listingSignature(`));
   const mutRes = mutMod.run(['--root', fMut.root, '--archive-dir', fMut.out, '--apply'], { procRoot: fMut.proc });
 
@@ -1149,10 +1149,10 @@ test('--backup-only fails and leaves no backup when a file changes during packin
   assert.equal(manifestLines(f.out).length, 0, 'no backed_up record was written');
 });
 
-test('--backup-only skips an identical rerun as already_backed_up and backs up anew after a change', () => {
+test('--backup-only run twice on the same directory writes two differently named backups and leaves the old one unchanged', () => {
   const f = fixture('backup-rerun', { classes: { 'wt-orphan': 'orphan' } });
   const d = f.dirs['wt-orphan'];
-  fs.writeFileSync(path.join(d, 'a.txt'), 'first content\n');
+  fs.writeFileSync(path.join(d, 'a.txt'), 'same content\n');
   age(f.root);
 
   const first = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
@@ -1163,15 +1163,9 @@ test('--backup-only skips an identical rerun as already_backed_up and backs up a
   assert.equal(tarsOf().length, 1);
 
   const second = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
-  assert.equal(second.rows[0].result, 'already_backed_up', 'identical rerun is skipped');
-  assert.equal(tarsOf().length, 1, 'no new backup file is produced');
-  assert.equal(manifestLines(f.out).length, 1, 'skipping appends no duplicate record');
-
-  fs.writeFileSync(path.join(d, 'a.txt'), 'second content\n');
-  const third = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
-  assert.equal(third.rows[0].result, 'backed_up', `changed tree is backed up again (why=${third.rows[0].why})`);
-  assert.notEqual(third.rows[0].archive, firstArchive, 'the new backup has a fresh name');
-  assert.equal(tarsOf().length, 2, 'the old backup and the new backup both exist');
+  assert.equal(second.rows[0].result, 'backed_up', `second backup is made fresh (why=${second.rows[0].why})`);
+  assert.notEqual(second.rows[0].archive, firstArchive, 'the second backup has a different filename');
+  assert.equal(tarsOf().length, 2, 'both backups exist');
   assert.equal(fs.existsSync(firstArchive), true, 'the old backup is still there');
   assert.equal(sha(firstArchive), firstSha, 'the old backup is byte-identical');
   assert.equal(manifestLines(f.out).filter((l) => l.result === 'backed_up').length, 2,
@@ -1317,7 +1311,7 @@ test('manifest writes never follow symlinks and require a sole-link regular mani
       const res = run(['--root', f.root, '--archive-dir', f.out, mode], { procRoot: f.proc });
       const row = res.rows[0];
 
-      assert.equal(row.result, mode === '--apply' ? 'kept' : 'failed',
+      assert.equal(row.result, 'failed',
         `${mode}/${bad}: manifest write must be treated as failed (got ${row.result}:${row.why})`);
       assert.equal(row.why, 'manifest_write_failed', `${mode}/${bad}: the reason names the manifest write`);
       assert.equal(fs.readFileSync(target, 'utf8'), 'untouched\n',
@@ -1326,108 +1320,6 @@ test('manifest writes never follow symlinks and require a sole-link regular mani
       const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
       assert.deepEqual(archives, [], `${mode}/${bad}: no archive was published`);
     }
-  }
-});
-
-test('a reused backup archive must be a regular file directly under --archive-dir', () => {
-  for (const bad of ['symlink', 'outside']) {
-    const f = fixture(`reuse-archive-${bad}`, { classes: { 'wt-orphan': 'orphan' } });
-    const d = f.dirs['wt-orphan'];
-    fs.writeFileSync(path.join(d, 'a.txt'), 'same content\n');
-    age(f.root);
-
-    const first = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
-    assert.equal(first.rows[0].result, 'backed_up', `first backup succeeded (why=${first.rows[0].why})`);
-    const originalArchive = first.rows[0].archive;
-    const externalDir = path.join(f.base, 'external');
-    fs.mkdirSync(externalDir);
-    const external = path.join(externalDir, 'wt-orphan.tar.gz');
-    fs.copyFileSync(originalArchive, external);
-    const externalSha = sha(external);
-
-    if (bad === 'symlink') {
-      fs.rmSync(originalArchive);
-      fs.symlinkSync(external, originalArchive);
-    } else {
-      const lines = manifestLines(f.out);
-      lines[0].archive = external;
-      fs.writeFileSync(path.join(f.out, 'manifest.jsonl'),
-        `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
-    }
-
-    const second = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
-    assert.equal(second.rows[0].result, 'backed_up',
-      `${bad}: an archive that is not a direct regular child must not be reused (got ${second.rows[0].result})`);
-    assert.notEqual(second.rows[0].archive, bad === 'symlink' ? originalArchive : external,
-      `${bad}: a fresh archive was published`);
-    assert.equal(sha(external), externalSha, `${bad}: the external file is untouched`);
-  }
-});
-
-test('a backup record is reused only when its path equals the current directory path', () => {
-  const f = fixture('reuse-path', { classes: { 'wt-orphan': 'orphan' } });
-  const d = f.dirs['wt-orphan'];
-  fs.writeFileSync(path.join(d, 'a.txt'), 'same content\n');
-  age(f.root);
-
-  const first = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
-  assert.equal(first.rows[0].result, 'backed_up');
-  const firstArchive = first.rows[0].archive;
-  const gitPointer = fs.readFileSync(path.join(d, '.git'), 'utf8');
-
-  const root2 = path.join(f.base, 'root2');
-  const d2 = path.join(root2, 'wt-orphan');
-  fs.mkdirSync(d2, { recursive: true });
-  fs.writeFileSync(path.join(d2, '.git'), gitPointer);
-  fs.writeFileSync(path.join(d2, 'a.txt'), 'same content\n');
-
-  const second = run(['--root', root2, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
-  assert.equal(second.rows[0].result, 'backed_up',
-    `same name at a different path must not reuse the old record (got ${second.rows[0].result})`);
-  assert.notEqual(second.rows[0].archive, firstArchive, 'a fresh archive was published');
-  assert.equal(manifestLines(f.out).filter((l) => l.result === 'backed_up').length, 2,
-    'a second backed_up record was appended for the new path');
-});
-
-test('already_backed_up re-walks the original and refuses reuse when it changed or is unreadable', (t) => {
-  const f = fixture('reuse-rewalk', { classes: { 'wt-orphan': 'orphan' } });
-  const d = f.dirs['wt-orphan'];
-  const file = path.join(d, 'a.txt');
-  fs.writeFileSync(file, 'original\n');
-  age(f.root);
-
-  const first = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
-  assert.equal(first.rows[0].result, 'backed_up');
-
-  const second = run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], {
-    procRoot: f.proc,
-    beforeReuse() { fs.writeFileSync(file, 'modified\n'); },
-  });
-  assert.notEqual(second.rows[0].result, 'already_backed_up', 'a changed original must not be reported as already backed up');
-  assert.equal(second.rows[0].result, 'failed', `a changed original fails reuse (got ${second.rows[0].result}:${second.rows[0].why})`);
-  assert.equal(second.rows[0].why, 'changed_before_reuse');
-  assert.equal(manifestLines(f.out).length, 1, 'no reuse or new backup record was appended');
-
-  if (typeof process.geteuid === 'function' && process.geteuid() !== 0) {
-    const f2 = fixture('reuse-unreadable', { classes: { 'wt-orphan': 'orphan' } });
-    const d2 = f2.dirs['wt-orphan'];
-    const file2 = path.join(d2, 'a.txt');
-    fs.writeFileSync(file2, 'original\n');
-    age(f2.root);
-    const first2 = run(['--root', f2.root, '--archive-dir', f2.out, '--backup-only'], { procRoot: f2.proc });
-    assert.equal(first2.rows[0].result, 'backed_up');
-    try {
-      const second2 = run(['--root', f2.root, '--archive-dir', f2.out, '--backup-only'], {
-        procRoot: f2.proc,
-        beforeReuse() { fs.chmodSync(file2, 0o000); },
-      });
-      assert.equal(second2.rows[0].result, 'failed', 'an unreadable original cannot reuse a record');
-      assert.equal(second2.rows[0].why, 'unreadable_entry');
-    } finally {
-      try { fs.chmodSync(file2, 0o644); } catch { /* already gone */ }
-    }
-  } else {
-    t.diagnostic('running as root: skipped the unreadable-original reuse subcase');
   }
 });
 
@@ -1493,6 +1385,106 @@ test('--only rejects a first-level file or symlink with exit 2 and does nothing'
     assert.equal(listing(f.root), before, `--only ${bad} changed nothing`);
     assert.equal(fs.existsSync(f.out), false, `--only ${bad} created no archive dir and did no work`);
   }
+});
+
+test('a file added to the original during publish keeps --apply from deleting and fails --backup-only', () => {
+  for (const mode of ['--apply', '--backup-only']) {
+    const f = fixture(`publish-late-${mode.slice(2)}`, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+    age(f.root);
+    let added = false;
+
+    const res = run(['--root', f.root, '--archive-dir', f.out, mode], {
+      procRoot: f.proc,
+      beforePublish() {
+        if (added) return;
+        added = true;
+        fs.writeFileSync(path.join(d, 'late.txt'), 'appeared during publish\n');
+      },
+    });
+    const row = res.rows[0];
+    assert.equal(added, true, `${mode}: the publish-period injection fired`);
+    assert.equal(row.result, mode === '--apply' ? 'kept' : 'failed',
+      `${mode}: a publish-period change must not succeed (got ${row.result}:${row.why})`);
+    assert.equal(row.why, 'changed_during_pack', `${mode}: the reason names the final re-walk`);
+    assert.equal(fs.existsSync(d), true, `${mode}: the original directory survived`);
+    assert.equal(fs.existsSync(path.join(d, 'late.txt')), true, `${mode}: the new file survived`);
+    const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+    assert.deepEqual(archives, [], `${mode}: the new backup was discarded`);
+  }
+});
+
+test('a backup corrupted during publish keeps --apply from deleting the original', () => {
+  const f = fixture('publish-corrupt', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'payload\n');
+  age(f.root);
+  let corrupted = false;
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], {
+    procRoot: f.proc,
+    afterPublish(archivePath) {
+      if (corrupted) return;
+      corrupted = true;
+      corruptArchive(archivePath);
+    },
+  });
+  const row = res.rows[0];
+
+  assert.equal(corrupted, true, 'the publish-period corruption fired');
+  assert.equal(row.result, 'kept', `a corrupted published backup keeps the directory (got ${row.result}:${row.why})`);
+  assert.equal(row.why, 'published_sha256_mismatch', 'the published file digest no longer matches read-back');
+  assert.equal(fs.existsSync(d), true, 'the original directory survived');
+  assert.equal(fs.readFileSync(path.join(d, 'a.txt'), 'utf8'), 'payload\n', 'the original content is intact');
+  const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+  assert.deepEqual(archives, [], 'the corrupted published backup was discarded');
+});
+
+test('two symlink targets that differ only in non-UTF-8 bytes are treated as different', () => {
+  const fixed = new Date('2020-01-01T00:00:00Z');
+  const targetA = Buffer.from([0x61, 0xff]);
+  const targetB = Buffer.from([0x61, 0xfe]);
+  assert.equal(targetA.toString('utf8'), targetB.toString('utf8'),
+    'the two byte targets collapse to the same UTF-8 text — only raw bytes tell them apart');
+  const setup = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+    const link = path.join(d, 'link');
+    fs.symlinkSync(targetA, link);
+    age(f.root);
+    fs.lutimesSync(link, fixed, fixed);
+    return { f, link };
+  };
+
+  const a = setup('nonutf8-link-signature');
+  const resA = run(['--root', a.f.root, '--archive-dir', a.f.out, '--apply'], {
+    procRoot: a.f.proc,
+    beforeRecheck() {
+      fs.rmSync(a.link);
+      fs.symlinkSync(targetB, a.link);
+      fs.lutimesSync(a.link, fixed, fixed);
+    },
+  });
+  assert.equal(resA.rows[0].result, 'kept',
+    `the raw-byte link target change keeps the directory (got ${resA.rows[0].result}:${resA.rows[0].why})`);
+  assert.equal(resA.rows[0].why, 'changed_during_pack', 'the recheck signature distinguishes raw link bytes');
+  assert.equal(fs.existsSync(a.f.dirs['wt-orphan']), true, 'the original survived');
+
+  const b = setup('nonutf8-link-verify');
+  const resB = run(['--root', b.f.root, '--archive-dir', b.f.out, '--apply'], {
+    procRoot: b.f.proc,
+    beforePack() {
+      fs.rmSync(b.link);
+      fs.symlinkSync(targetB, b.link);
+      fs.lutimesSync(b.link, fixed, fixed);
+    },
+  });
+  assert.equal(resB.rows[0].result, 'kept', `a mismatched raw-byte archived link keeps the directory (why=${resB.rows[0].why})`);
+  assert.match(resB.rows[0].why, /verify_failed:link_target_mismatch/,
+    'the archive link target is compared as raw bytes against the walk record');
+  assert.equal(fs.existsSync(b.f.dirs['wt-orphan']), true, 'the original survived');
 });
 
 test('restore commands shell-quote paths with spaces, quotes, dollars and backticks', () => {

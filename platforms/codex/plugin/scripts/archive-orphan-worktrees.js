@@ -39,32 +39,34 @@
  *      are recorded; an unreadable excluded tree keeps the directory. `.git` and `.scratch` are
  *      not exclusions. Symlinks are stored as symlinks; nothing is followed.
  *   f. read-back: every file path, size and sha256 in the archive equals the original, link
- *      targets equal, and the counts are equal. Any difference deletes the archive, keeps the
- *      directory, and records failure.
- *   g. the original's listing (path, size, mtime, content digest, link target) is re-read and must
- *      equal the pre-pack listing; a difference keeps the directory and deletes the archive. Live
- *      cwds are re-read here too.
+ *      targets equal (raw bytes compared as hex), and the counts are equal. Any difference deletes
+ *      the archive, keeps the directory, and records failure. The verified archive's sha256 is
+ *      recorded.
+ *   g. the verified archive is published under a fresh name (never overwriting an existing file),
+ *      and the published file's sha256 must equal the sha256 recorded at read-back; a mismatch
+ *      discards the published archive and keeps the directory.
  *   h. a JSON line result=archived_pending_delete (archive path, sha256 and restore command) is
  *      appended to <archive-dir>/manifest.jsonl. The manifest is opened without following
- *      symlinks and must be a single-link regular file; any open/stat/write failure keeps the
- *      directory and discards the new archive.
- *   i. that one first-level directory is removed. Only that directory; no symlink is followed.
- *   j. a second JSON line with the final result is appended to manifest.jsonl; a write failure is
+ *      symlinks and must be a single-link regular file; any open/stat/write failure reports a
+ *      failed result, keeps the directory, and discards the new archive.
+ *   i. the original's listing (path, size, mtime, content digest, link target) is re-read and must
+ *      equal the pre-pack listing; a difference discards the new archive, keeps the directory and
+ *      records failure. Live cwds and the lock are re-read here too.
+ *   j. immediately after that comparison, with no other work in between, that one first-level
+ *      directory is removed. Only that directory; no symlink is followed.
+ *   k. a second JSON line with the final result is appended to manifest.jsonl; a write failure is
  *      reported as a failed result, never swallowed.
  *
  * --backup-only is the read-only twin of --apply and is mutually exclusive with it (both together
- * are exit 2). It runs the same pack, per-file sha256 read-back, publish and manifest record for
- * each orphan, but never deletes and never writes inside the original directory: no lock file is
- * created (an existing lock may be probed). Because it only reads, live processes and fresh mtimes
- * do not skip a directory; the pre/post walk listing (including per-file sha256) must still be
- * identical or the backup is discarded and recorded as failed. A manifest line for backed_up
- * carries name, repo, branch, base_sha, path, mtime, files, bytes, excluded, archive,
- * archive_sha256, restore, result and in_use (true/false/null from the process-cwd check). When an
- * existing result=backed_up record for this exact directory path still has its archive present as
- * a non-symlink regular file directly under --archive-dir with a matching sha256, and a fresh walk
- * of the original still matches that backup file by file, the run reports already_backed_up and
- * writes nothing; otherwise it makes a fresh archive under a new name (or fails if the re-walk is
- * unreadable or changed).
+ * are exit 2). It runs the same pack, per-file sha256 read-back, publish, published-sha256 check
+ * and final original re-walk for each orphan, but never deletes and never writes inside the
+ * original directory: no lock file is created (an existing lock may be probed). Because it only
+ * reads, live processes and fresh mtimes do not skip a directory; the pre/post walk listing
+ * (including per-file sha256 and hex-encoded link targets) must still be identical or the backup
+ * is discarded and recorded as failed. Every run makes a fresh archive under a new name; an old
+ * backup record is never reused. A manifest line for backed_up carries name, repo, branch, base_sha,
+ * path, mtime, files, bytes, excluded, archive, archive_sha256, restore, result and in_use
+ * (true/false/null from the process-cwd check).
  *
  * --only <name> may repeat. It restricts the first-level entries processed (listing, --backup-only
  * and --apply alike) to the named directories. A name with a slash, an empty name, `.` or `..` is a
@@ -76,10 +78,11 @@
  * must not be inside --root. Before anything is written, free space there must cover the pending
  * orphan bytes plus 20%, or the run is refused. --backup-only requires and checks all of these too.
  *
- * Re-running is safe by construction: an existing archive is never accepted as evidence and is
- * never overwritten. The pack is written to a staging file and verified, then published under a
- * fresh name; the original directory is removed only after the pending-delete manifest line is
- * written.
+ * Re-running is safe by construction: every run makes a fresh archive, an existing archive is
+ * never accepted as evidence and is never overwritten. The pack is written to a staging file and
+ * verified, then published under a fresh name whose sha256 must match the verified copy; the
+ * original is re-walked once more before --apply removes it, and it is removed only after the
+ * pending-delete manifest line is written.
  *
  * Never wired into a hook or a schedule. Manual only.
  *
@@ -227,7 +230,7 @@ function walkTree(root, excludeRel = new Set()) {
     let kind = 'file'; let sha = null; let linkTarget = null;
     if (st.isSymbolicLink()) {
       kind = 'link';
-      try { linkTarget = fs.readlinkSync(abs); } catch (e) {
+      try { linkTarget = fs.readlinkSync(abs, { encoding: 'buffer' }).toString('hex'); } catch (e) {
         addIssue(rel, 'unreadable_entry', `readlink:${e.code || 'ERR'}`);
       }
     } else if (st.isDirectory()) kind = 'dir';
@@ -389,6 +392,8 @@ function verifyArchive(archivePath, originalDir, expected) {
   const stageBase = verifyStageParent || path.dirname(archivePath);
   const stage = fs.mkdtempSync(path.join(stageBase, '.aow-verify-'));
   try {
+    let archiveSha;
+    try { archiveSha = sha256File(archivePath); } catch { return { ok: false, why: 'archive_unreadable' }; }
     const unt = spawnSync('tar', ['-xzf', archivePath, '-C', stage], { encoding: 'utf8' });
     if (unt.error || unt.status !== 0) return { ok: false, why: 'extract_failed' };
     const want = expected.filter((e) => e.kind === 'file' || e.kind === 'link');
@@ -406,7 +411,9 @@ function verifyArchive(archivePath, originalDir, expected) {
       if (g.kind !== w.kind) return { ok: false, why: `kind_mismatch:${w.rel}` };
       if (w.kind === 'link') {
         let a;
-        try { a = fs.readlinkSync(path.join(stage, w.rel)); } catch { return { ok: false, why: `link_unreadable:${w.rel}` }; }
+        try {
+          a = fs.readlinkSync(path.join(stage, w.rel), { encoding: 'buffer' }).toString('hex');
+        } catch { return { ok: false, why: `link_unreadable:${w.rel}` }; }
         if (w.linkTarget == null) return { ok: false, why: `original_unreadable:${w.rel}` };
         if (a !== w.linkTarget) return { ok: false, why: `link_target_mismatch:${w.rel}` };
         continue;
@@ -415,7 +422,7 @@ function verifyArchive(archivePath, originalDir, expected) {
       if (w.sha256 === null) return { ok: false, why: `original_unreadable:${w.rel}` };
       if (g.sha256 !== w.sha256) return { ok: false, why: `sha256_mismatch:${w.rel}` };
     }
-    return { ok: true };
+    return { ok: true, sha256: archiveSha };
   } finally {
     try { fs.rmSync(stage, { recursive: true, force: true }); } catch { /* stage already gone */ }
   }
@@ -588,30 +595,12 @@ function applyOne(dir, row, opts, ctx) {
   const pack = packTree(dir, packed, staged);
   if (!pack.ok) { discard(staged); return keep(pack.why); }
 
-  // f. read back and compare, path by path.
+  // f. read back and compare, path by path. The verified archive's sha256 is recorded.
   const verified = verifyArchive(staged, dir, packed);
   if (!verified.ok) { discard(staged); return keep(`verify_failed:${verified.why}`); }
+  const verifiedSha = verified.sha256;
 
-  // g. the original must not have moved while the pack was being read, and no process may have
-  // entered it since step a.
-  if (ctx.inj && typeof ctx.inj.beforeRecheck === 'function') ctx.inj.beforeRecheck(dir);
-  const recheck = walkTree(dir, excludeRel);
-  if (recheck.issues && recheck.issues.length) {
-    out.issues = recheck.issues;
-    const chosen = recheck.issues.find((i) => i.reason === 'unreadable_entry') || recheck.issues[0];
-    discard(staged);
-    return keep(chosen.reason);
-  }
-  if (listingSignature(recheck) !== listingSignature(packed)) {
-    discard(staged);
-    return keep('changed_during_pack');
-  }
-  const liveAgain = findLivePids(dir, { procRoot: ctx.procRoot });
-  if (liveAgain === null || liveAgain.length > 0) { discard(staged); return keep('live_process_cwd_before_delete'); }
-  const lockAgain = probeWorktreeLock(dir);
-  if (lockAgain !== 'free') { discard(staged); return keep(`lock_${lockAgain}_before_delete`); }
-
-  // publish the verified archive under a fresh path; an existing file is never replaced.
+  // g. publish the verified archive under a fresh path; an existing file is never replaced.
   let published = null;
   for (;;) {
     if (ctx.inj && typeof ctx.inj.beforePublish === 'function') ctx.inj.beforePublish(archivePath);
@@ -629,28 +618,81 @@ function applyOne(dir, row, opts, ctx) {
     }
   }
   discard(staged);
+  if (ctx.inj && typeof ctx.inj.afterPublish === 'function') ctx.inj.afterPublish(published);
+
+  // The published file's sha256 must equal the digest of the copy that passed read-back.
+  let publishedSha;
+  try { publishedSha = sha256File(published); } catch (e) {
+    discard(published);
+    return keep(`archive_unreadable:${e.code || 'ERR'}`);
+  }
+  if (publishedSha !== verifiedSha) {
+    discard(published);
+    return keep('published_sha256_mismatch');
+  }
   archivePath = published;
   out.archive = archivePath;
-  out.archive_sha256 = sha256File(archivePath);
+  out.archive_sha256 = publishedSha;
   out.files = packed.filter((e) => e.kind === 'file' || e.kind === 'link').length;
   // Bytes from the walk that was already done, not a second pass over the tree.
   out.bytes = packed.reduce((sum, e) => (e.kind === 'dir' ? sum : sum + e.size), 0);
   out.excluded = [...exclusions.entries()].map(([rel, bytes]) => ({ path: rel, bytes }));
   out.restore = restoreCommand(dir, archivePath);
 
-  // h. the pending-delete line must be durable before the delete; if it cannot be written the
-  // directory is kept and the new archive is discarded.
+  // h. the pending-delete line must be durable before the delete; a failure unifies on the failed
+  // result, keeps the directory and discards the new archive.
   const pending = manifestRow({ ...out, result: 'archived_pending_delete', why: 'pending_delete' });
   try { appendManifestLine(opts.archiveDir, pending); } catch {
     discard(published);
     out.archive = null;
     out.archive_sha256 = null;
     out.restore = null;
-    return keep('manifest_write_failed');
+    out.result = 'failed';
+    out.why = 'manifest_write_failed';
+    return out;
   }
 
-  // i. the delete is last and touches exactly this first-level directory. rmSync does not follow
-  // a symlink it meets on the way down, so a link out of the tree is untouched.
+  // i. final pass: no process may have entered, the lock must still be free, and the original's
+  // listing must still equal the pre-pack listing; any difference discards the new archive and
+  // keeps the directory.
+  if (ctx.inj && typeof ctx.inj.beforeRecheck === 'function') ctx.inj.beforeRecheck(dir);
+  const liveAgain = findLivePids(dir, { procRoot: ctx.procRoot });
+  if (liveAgain === null || liveAgain.length > 0) {
+    discard(published);
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+    return keep('live_process_cwd_before_delete');
+  }
+  const lockAgain = probeWorktreeLock(dir);
+  if (lockAgain !== 'free') {
+    discard(published);
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+    return keep(`lock_${lockAgain}_before_delete`);
+  }
+  const recheck = walkTree(dir, excludeRel);
+  if (recheck.issues && recheck.issues.length) {
+    out.issues = recheck.issues;
+    const chosen = recheck.issues.find((i) => i.reason === 'unreadable_entry') || recheck.issues[0];
+    discard(published);
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+    return keep(chosen.reason);
+  }
+  if (listingSignature(recheck) !== listingSignature(packed)) {
+    discard(published);
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+    return keep('changed_during_pack');
+  }
+
+  // j. immediately after that comparison, with no other work in between, remove exactly this
+  // first-level directory. rmSync does not follow a symlink it meets on the way down, so a link
+  // out of the tree is untouched.
   try {
     fs.rmSync(dir, { recursive: true, force: true });
   } catch (e) {
@@ -662,7 +704,7 @@ function applyOne(dir, row, opts, ctx) {
     out.why = 'backed_up_and_removed';
   }
 
-  // j. final result line; a failed write is never swallowed or reported as success.
+  // k. final result line; a failed write is never swallowed or reported as success.
   try {
     appendManifestLine(opts.archiveDir, manifestRow(out));
   } catch {
@@ -670,28 +712,6 @@ function applyOne(dir, row, opts, ctx) {
     out.why = 'manifest_write_failed';
   }
   return out;
-}
-
-function readBackedUpRecords(archiveDir, name) {
-  let text;
-  try { text = fs.readFileSync(path.join(archiveDir, MANIFEST), 'utf8'); } catch { return []; }
-  const records = [];
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    let rec;
-    try { rec = JSON.parse(line); } catch { continue; }
-    if (rec && rec.name === name && rec.result === 'backed_up') records.push(rec);
-  }
-  return records;
-}
-
-function isDirectRegularFile(archiveDir, candidate) {
-  if (typeof candidate !== 'string' || !candidate) return false;
-  const abs = path.resolve(candidate);
-  if (path.dirname(abs) !== path.resolve(archiveDir)) return false;
-  let st;
-  try { st = fs.lstatSync(abs); } catch { return false; }
-  return st.isFile() && !st.isSymbolicLink();
 }
 
 function backupManifestRow(r) {
@@ -752,39 +772,9 @@ function backupOne(dir, row, opts, ctx) {
   out.bytes = packed.reduce((sum, e) => (e.kind === 'dir' ? sum : sum + e.size), 0);
   out.excluded = [...exclusions.entries()].map(([rel, bytes]) => ({ path: rel, bytes }));
 
-  // Already backed up: an existing record for THIS path whose archive is a direct regular file
-  // under --archive-dir, intact, AND whose contents match the current tree after a fresh walk.
-  // Anything else makes a fresh archive below.
-  const records = readBackedUpRecords(opts.archiveDir, row.name);
-  for (let i = records.length - 1; i >= 0; i--) {
-    const rec = records[i];
-    if (!rec.archive || !rec.archive_sha256) continue;
-    if (rec.path !== dir) continue;
-    if (!isDirectRegularFile(opts.archiveDir, rec.archive)) continue;
-    let digest;
-    try { digest = sha256File(rec.archive); } catch { continue; }
-    if (digest !== rec.archive_sha256) continue;
-    const match = verifyArchive(rec.archive, dir, packed);
-    if (!match.ok) continue;
-    if (ctx.inj && typeof ctx.inj.beforeReuse === 'function') ctx.inj.beforeReuse(dir);
-    const reuseWalk = walkTree(dir, excludeRel);
-    if (reuseWalk.issues && reuseWalk.issues.length) {
-      out.issues = reuseWalk.issues;
-      const chosen = reuseWalk.issues.find((i) => i.reason === 'unreadable_entry') || reuseWalk.issues[0];
-      return fail(chosen.reason);
-    }
-    if (listingSignature(reuseWalk) !== listingSignature(packed)) {
-      return fail('changed_before_reuse');
-    }
-    out.archive = rec.archive;
-    out.archive_sha256 = rec.archive_sha256;
-    out.restore = rec.restore || restoreCommand(dir, rec.archive);
-    out.result = 'already_backed_up';
-    out.why = 'already_backed_up';
-    return out;
-  }
-
-  // Pack, then read back path by path with sha256 before publishing.
+  // Pack, read back path by path with sha256, publish under a fresh name, then confirm the
+  // published file's sha256 equals the digest recorded at read-back. Every run makes a fresh
+  // archive; an old backup record or archive is never reused.
   let archivePath = pickArchivePath(opts.archiveDir, row.name);
   const staged = `${archivePath}.${process.pid}.${Date.now()}.tmp`;
   discard(staged);
@@ -793,22 +783,8 @@ function backupOne(dir, row, opts, ctx) {
   if (!pack.ok) { discard(staged); return fail(pack.why); }
   const verified = verifyArchive(staged, dir, packed);
   if (!verified.ok) { discard(staged); return fail(`verify_failed:${verified.why}`); }
+  const verifiedSha = verified.sha256;
 
-  // The original must be unchanged across the pack (listing, sizes, mtimes, sha256).
-  if (ctx.inj && typeof ctx.inj.beforeRecheck === 'function') ctx.inj.beforeRecheck(dir);
-  const recheck = walkTree(dir, excludeRel);
-  if (recheck.issues && recheck.issues.length) {
-    out.issues = recheck.issues;
-    const chosen = recheck.issues.find((i) => i.reason === 'unreadable_entry') || recheck.issues[0];
-    discard(staged);
-    return fail(chosen.reason);
-  }
-  if (listingSignature(recheck) !== listingSignature(packed)) {
-    discard(staged);
-    return fail('changed_during_pack');
-  }
-
-  // Publish under a fresh name; never replace an existing archive.
   let published = null;
   for (;;) {
     if (ctx.inj && typeof ctx.inj.beforePublish === 'function') ctx.inj.beforePublish(archivePath);
@@ -826,12 +802,44 @@ function backupOne(dir, row, opts, ctx) {
     }
   }
   discard(staged);
+  if (ctx.inj && typeof ctx.inj.afterPublish === 'function') ctx.inj.afterPublish(published);
+
+  let publishedSha;
+  try { publishedSha = sha256File(published); } catch (e) {
+    discard(published);
+    return fail(`archive_unreadable:${e.code || 'ERR'}`);
+  }
+  if (publishedSha !== verifiedSha) {
+    discard(published);
+    return fail('published_sha256_mismatch');
+  }
   out.archive = published;
-  out.archive_sha256 = sha256File(published);
+  out.archive_sha256 = publishedSha;
   out.restore = restoreCommand(dir, published);
+
+  // Final walk: the original must be unchanged across pack + publish (listing, sizes, mtimes,
+  // sha256, hex link targets); any difference discards the new archive and fails.
+  if (ctx.inj && typeof ctx.inj.beforeRecheck === 'function') ctx.inj.beforeRecheck(dir);
+  const recheck = walkTree(dir, excludeRel);
+  if (recheck.issues && recheck.issues.length) {
+    out.issues = recheck.issues;
+    const chosen = recheck.issues.find((i) => i.reason === 'unreadable_entry') || recheck.issues[0];
+    discard(published);
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+    return fail(chosen.reason);
+  }
+  if (listingSignature(recheck) !== listingSignature(packed)) {
+    discard(published);
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+    return fail('changed_during_pack');
+  }
+
   out.result = 'backed_up';
   out.why = 'backed_up';
-
   try {
     appendManifestLine(opts.archiveDir, backupManifestRow(out));
   } catch {
@@ -1024,13 +1032,12 @@ function main() {
   const failed = res.rows.filter((r) => r.result === 'failed').length;
   const archived = res.rows.filter((r) => r.result === 'archived').length;
   const backedUp = res.rows.filter((r) => r.result === 'backed_up').length;
-  const already = res.rows.filter((r) => r.result === 'already_backed_up').length;
   if (process.argv.includes('--json')) process.stdout.write(`${JSON.stringify(res.rows, null, 2)}\n`);
   else {
     if (res.rows.length) process.stdout.write(`${table(res.rows)}\n`);
     if (process.argv.includes('--backup-only')) {
       process.stderr.write(`archive-orphan-worktrees: ${res.rows.length} listed, ${backedUp} backed up, `
-        + `${already} already backed up, ${failed} failed${res.manifest ? `; manifest ${res.manifest}` : ''}\n`);
+        + `${failed} failed${res.manifest ? `; manifest ${res.manifest}` : ''}\n`);
     } else {
       process.stderr.write(`archive-orphan-worktrees: ${res.rows.length} listed, ${archived} archived, `
         + `${kept} kept, ${failed} failed${res.manifest ? `; manifest ${res.manifest}` : ''}\n`);

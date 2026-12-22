@@ -1,0 +1,100 @@
+{
+  "plan": "autopilot:project/plans/2026-12-22-logincopy1222.md@33b4a8e35f29827a69af5b2dc592d86a65f4b9cf#logincopy1222",
+  "plan_base_sha": "33b4a8e35f29827a69af5b2dc592d86a65f4b9cf",
+  "trio_artifact": "trio-logincopy1222.json",
+  "pm_ruling": "01MAEE66ZYAZ4F7VXVP8744P4M",
+  "note": "PM ruling 01MAEE66ZYAZ4F7VXVP8744P4M: one single-seat SHIP-AS-IS review (of b2ae0e70941c63d2a932d0897c2ef763fb3d322f) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "logincopy1222",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "b2ae0e70941c63d2a932d0897c2ef763fb3d322f",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=hooks/tests/login-copy-paths.test.sh against all five spec items (REAL_SETSID capture before shim creation, removal of global export PGID_SLOW_DELAY, scoped \"$REAL_SETSID\" env invocations for both runs, pre-run gate file cleanup, corrected comment near line 404), sed_mutate escaping, POSIX /bin/sh shim loop, and test/assertion integrity; evidence=line 362 captures REAL_SETSID before building $SLOW_BIN/setsid; no global export PGID_SLOW_DELAY is present; lines 415-421 delete $TEST_TMP/pgid-gate before each run and pass PATH=\"$SLOW_BIN:$PATH\" and PGID_SLOW_DELAY=\"$TEST_TMP/pgid-gate\" inside \"$REAL_SETSID\" env for both mutant and gated-fixed runs while capturing PGID_MUT_RC before the second rm -f; lines 405-407 accurately match the actual marker write; sed_mutate replacements properly escape \\& and \\|; no tests were deleted or weakened and the spec reports 5 parallel runs passing in ~36s each; conclusion=all frozen specification requirements are met and no in-scope correctness, security, or completeness defect remains",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-xp8pq5",
+      "error": null,
+      "usage": {
+        "total_tokens": 11107,
+        "input_tokens": 4285,
+        "output_tokens": 6822,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "bb5c03c099f6445941874778db8a3f8e11211f98876e27212f39e8038e17b162",
+      "head_sha": "b2ae0e70941c63d2a932d0897c2ef763fb3d322f",
+      "read_sha": "b2ae0e70941c63d2a932d0897c2ef763fb3d322f"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-author.sh",
+      "mode": "100755",
+      "before": "ab16c45b0bec11ca9f6616da22ac2075028f522c",
+      "after": "4aa9f5848722f6db06a13f773d11856d5c129c1a"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "f6cfdea01d7b4115882a333f80325380e08d073d",
+      "after": "5ea718966e2f03349365b06d50069fb69137f60e"
+    },
+    {
+      "path": "scripts/dispatch-review.sh",
+      "mode": "100755",
+      "before": "c82547f9d9404efa4a2dad9cf1339871a12591c9",
+      "after": "6ed8001713a71555182eb4e1ceb30946e750580e"
+    },
+    {
+      "path": "scripts/engine-capability-state.js",
+      "mode": "100755",
+      "before": "dddfffd6a8a9098f0e1628c13396fded361a2725",
+      "after": "81e79edccab78fc2ac8618adad308075f6a623bb"
+    },
+    {
+      "path": "scripts/lib/cleanroom-launch.sh",
+      "mode": "100755",
+      "before": "a057b9a489ff3c3b77f2bd1da12a187a74d009ef",
+      "after": "9689ab17d41a3c5e4cfcab43e1a071b2f96f4841"
+    },
+    {
+      "path": "scripts/lib/dispatch-author-codex-transport.sh",
+      "mode": "100644",
+      "before": "23509364207257ee37dd457844ac634a3dc80cce",
+      "after": "f547ae945c06f6b9d3ad32a503247bb79b1f25da"
+    },
+    {
+      "path": "scripts/lib/login-copy.js",
+      "mode": "100644",
+      "before": null,
+      "after": "d10079dc28336d2c6d799d5ac26322e49b74993a"
+    },
+    {
+      "path": "scripts/lib/nonclaude-home-deny.sh",
+      "mode": "100644",
+      "before": "57345e66a16847d76d25cb53dcf07b24b86d75ea",
+      "after": "76e229c4b9fca463009d243b2d411a46834ae546"
+    },
+    {
+      "path": "scripts/lib/seed-claude-config.js",
+      "mode": "100755",
+      "before": "37a2f99e6414e9fd9175f92b415198773819b057",
+      "after": "187af8324be1123d42a2b16219010b3622b40513"
+    },
+    {
+      "path": "scripts/probe-codex-enforcement.js",
+      "mode": "100755",
+      "before": "a77eeffc0b8f236f6df08614d52ded27f8e68ff6",
+      "after": "8a3842653c0aa80bd79222fef67b864fa7b1a94b"
+    }
+  ]
+}

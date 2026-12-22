@@ -12683,19 +12683,6 @@
       "note": "Legacy env read by scripts/dispatch-hetero.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
     },
     {
-      "name": "AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": 1,
-      "readers": [
-        "scripts/dispatch-hetero.sh"
-      ],
-      "doc": null,
-      "relates": [],
-      "note": "Legacy env read by scripts/dispatch-hetero.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
-    },
-    {
       "name": "AUTOPILOT_ATTACH_RECEIPT_JS",
       "kind": "env",
       "audience": "internal",

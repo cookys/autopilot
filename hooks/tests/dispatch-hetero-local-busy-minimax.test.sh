@@ -1,13 +1,10 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
-# Operator 12-09 fallback (Fleet-Task 01M99NQP8Z2JJ1959P3G58A98J): the unpinned implementer
-# default seat is local (Qwen4, then 27b). When the local slot probe reports the slots full
-# (no_free_slot) or the local engine unavailable, the dispatch must redispatch once to the
-# cloud minimax seat (cc-shim + endpoint minimax + MiniMax-M3 — the shed-route's existing
-# minimax config, never kimi) and the result JSON must carry fell_back with the trigger and
-# reason — never a silent switch. AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK=0 turns it off.
-# Red on a dispatch-hetero.sh whose implementer ladder still falls through to pace on a
-# busy local seat without recording fell_back.
+# Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47 (PM ruling, replaces the 12-09 cloud MiniMax retreat):
+# when the local slot probe reports the slots full (no_free_slot) or the local engine
+# unavailable, the unpinned implementer switches once to the grok seat, never to MiniMax. The
+# result JSON carries fell_back with the trigger and reason — never a silent switch — and a
+# refused grok seat ends the run as engine_unavailable.
 # Stub claude / stub grok / stub slot probe only. No live CLI and no HTTP endpoint.
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
@@ -136,10 +133,10 @@ if [[ "${1:-}" == *"local-impl-slot.js" ]]; then
   printf '%s\n' "${LBM_SLOT_RESULT:-$_lbm_slot_default}"
   exit 0
 fi
-# CN gate: refuse cc-shim seats only when LBM_GATE_REJECT=1; every other seat allowed.
+# CN gate: refuse the grok seat only when LBM_GATE_REJECT=1; every other seat allowed.
 if [[ " $* " == *"cn-model-dispatch-gate.js"* ]]; then
-  if [ "${LBM_GATE_REJECT:-0}" = "1" ] && [[ " $* " == *"--runner cc-shim"* ]]; then
-    echo 'cn_model_dispatch_barred minimax restricted_operator_private_workdir' >&2
+  if [ "${LBM_GATE_REJECT:-0}" = "1" ] && [[ " $* " == *"--runner grok"* ]]; then
+    echo 'stub_gate_refused grok' >&2
     exit 2
   fi
   exit 0
@@ -209,66 +206,66 @@ run_case() {
   fi
 }
 
-# (1) positive: local slots full -> cloud minimax, fell_back records trigger and reason.
-run_case busy-minimax
+# (1) positive: local slots full -> grok, fell_back records trigger and reason.
+run_case busy-grok
 assert_eq "$CASE_EXIT" 0 'busy local slots redispatch exits 0'
-case "$CASE_OUT" in 'actual_engine: cc-shim/MiniMax-M3'*) ;; *) fail "busy-minimax first stdout line is actual_engine: cc-shim/MiniMax-M3: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
-case "$CASE_OUT" in *no_free_slot*) ;; *) fail 'busy-minimax actual_engine line names the reason no_free_slot' ;; esac
-"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.runner!=="cc-shim"||o.model!=="MiniMax-M3") process.exit(1)' "$CASE_JSON" \
-  || fail 'busy-minimax result selects the minimax seat (cc-shim/MiniMax-M3)'
+case "$CASE_OUT" in 'actual_engine: grok/grok-4.7'*) ;; *) fail "busy-grok first stdout line is actual_engine: grok/grok-4.7: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
+case "$CASE_OUT" in *no_free_slot*) ;; *) fail 'busy-grok actual_engine line names the reason no_free_slot' ;; esac
+assert_contains "$CASE_ERR" 'leaving local: reason=no_free_slot detail=all_full' 'busy-grok prints why local was left'
+assert_not_contains "$CASE_OUT$CASE_ERR" 'MiniMax' 'busy-grok never names MiniMax'
+"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.runner!=="grok"||o.model!=="grok-4.7") process.exit(1)' "$CASE_JSON" \
+  || fail 'busy-grok result selects the grok seat'
 "$REAL_NODE" -e '
 const o=JSON.parse(process.argv[1]);
 const fb=o.fell_back;
-if(!fb||typeof fb!=="object"){console.error("DIAG: no fell_back; result keys="+Object.keys(o).join(","));process.exit(1);}
+if(!fb||typeof fb!=="object"){console.error("DIAG: no fell_back");process.exit(1);}
 if(fb.error_class!=="no_free_slot"){console.error("DIAG: error_class="+fb.error_class);process.exit(2);}
 if(fb.trigger!=="local_slots_full"){console.error("DIAG: trigger="+fb.trigger);process.exit(3);}
-if(fb.to_rung!=="cc-shim/MiniMax-M3#minimax"){console.error("DIAG: to_rung="+fb.to_rung);process.exit(4);}
-if(!fb.fallback||fb.fallback.reason!=="no_free_slot"||fb.fallback.to!=="cc-shim/MiniMax-M3#minimax"){console.error("DIAG: fallback="+JSON.stringify(fb.fallback));process.exit(5);}
+if(fb.to_rung!=="grok/grok-4.7"){console.error("DIAG: to_rung="+fb.to_rung);process.exit(4);}
+if(!fb.fallback||fb.fallback.reason!=="no_free_slot"||fb.fallback.to!=="grok/grok-4.7"){console.error("DIAG: fallback="+JSON.stringify(fb.fallback));process.exit(5);}
 if(fb.from_runner!=="local"||fb.from_endpoint!=="qwen_local"){console.error("DIAG: from="+fb.from_runner+"@"+fb.from_model+"#"+fb.from_endpoint);process.exit(6);}
-' "$CASE_JSON" || fail "busy-minimax result JSON carries fell_back with trigger, reason, to_rung and fallback record: CASE_JSON=$CASE_JSON"
+' "$CASE_JSON" || fail "busy-grok result JSON carries fell_back with trigger, reason, to_rung and fallback record: CASE_JSON=$CASE_JSON"
 "$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(!o.local_fallback||o.local_fallback.reason!=="no_free_slot") process.exit(1)' "$CASE_JSON" \
-  || fail 'busy-minimax keeps the existing local_fallback record'
-assert_file_exists "$CASE_MANIFEST" 'busy-minimax manifest written'
+  || fail 'busy-grok keeps the existing local_fallback record'
+assert_file_exists "$CASE_MANIFEST" 'busy-grok manifest written'
 if [ -n "$CASE_MANIFEST" ]; then
   "$REAL_NODE" -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(!o.fell_back||o.fell_back.error_class!=="no_free_slot") process.exit(1)' "$CASE_MANIFEST" \
-    || fail 'busy-minimax manifest carries fell_back'
+    || fail 'busy-grok manifest carries fell_back'
 fi
-# The successful dispatch reaps the worktree, so the endpoint proof lives on in
-# the commit message the claude stub left on the branch.
+# The successful dispatch reaps the worktree, so the worker proof lives on in the commit
+# message the grok stub left on the branch.
 LBM_COMMIT_SHA="$("$REAL_NODE" -e 'process.stdout.write(String(JSON.parse(process.argv[1]).commit||""))' "$CASE_JSON")"
 LBM_COMMIT_MSG=""
 [ -n "$LBM_COMMIT_SHA" ] && LBM_COMMIT_MSG="$(git -C "$SBX" log -1 --format=%s "$LBM_COMMIT_SHA" 2>/dev/null || true)"
 if [ -n "$LBM_COMMIT_MSG" ]; then
-  assert_contains "$LBM_COMMIT_MSG" 'base=https://minimax.example.test' 'busy-minimax worker ran against the minimax endpoint'
-  assert_contains "$LBM_COMMIT_MSG" 'token=yes' 'busy-minimax worker received the endpoint token'
+  assert_contains "$LBM_COMMIT_MSG" 'stub normal route' 'busy-grok worker was the grok stub'
 else
-  fail 'busy-minimax worker ran (commit message on the branch): no commit found'
+  fail 'busy-grok worker ran (commit message on the branch): no commit found'
 fi
 
-# (2) negative control: the kill switch restores the previous pace fall-through.
+# (2) the removed kill switch changes nothing: there is no MiniMax retreat left to turn off.
 run_case kill-switch-off AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK=0
-assert_eq "$CASE_EXIT" 0 'kill switch off: busy local slots still dispatch via normal routing'
+assert_eq "$CASE_EXIT" 0 'old kill switch: busy local slots still dispatch'
 "$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.runner!=="grok"||o.model!=="grok-4.7") process.exit(1)' "$CASE_JSON" \
-  || fail 'kill switch off: no minimax switch, pace fall-through keeps grok-4.7'
-"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.fell_back!=null) process.exit(1)' "$CASE_JSON" \
-  || fail 'kill switch off: no fell_back is recorded'
-case "$CASE_OUT" in *actual_engine:cc-shim*) fail 'kill switch off: minimax seat was still selected' ;; *) : ;; esac
+  || fail 'old kill switch: grok-4.7'
+"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(!o.fell_back||o.fell_back.to_rung!=="grok/grok-4.7") process.exit(1)' "$CASE_JSON" \
+  || fail 'old kill switch: the grok switch is still recorded'
+case "$CASE_OUT" in *actual_engine:cc-shim*) fail 'old kill switch: a cc-shim seat was selected' ;; *) : ;; esac
 
-# (3) negative control: a minimax seat refused by the CN gate is not switched to.
+# (3) negative control: a grok seat refused by the gate ends the run, no cloud substitute.
 run_case gate-refuses LBM_GATE_REJECT=1
-assert_eq "$CASE_EXIT" 0 'gate refusal: busy local slots still dispatch via normal routing'
-assert_contains "$CASE_ERR" 'local-busy-minimax-fallback: skipped' 'gate refusal: the skipped switch is printed, never silent'
-"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.runner!=="grok") process.exit(1)' "$CASE_JSON" \
-  || fail 'gate refusal: no minimax switch, normal routing keeps grok'
-"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.fell_back!=null) process.exit(1)' "$CASE_JSON" \
-  || fail 'gate refusal: no fell_back is recorded for a seat that was not switched to'
+assert_eq "$CASE_EXIT" 1 'gate refusal: exit 1'
+assert_contains "$CASE_ERR" 'local-busy-grok-fallback: grok unusable' 'gate refusal: printed, never silent'
+assert_contains "$CASE_ERR" 'leaving local: reason=no_free_slot' 'gate refusal: the local reason is printed'
+assert_contains "$CASE_OUT" 'engine_unavailable: grok/grok-4.7' 'gate refusal: engine_unavailable'
+assert_not_contains "$CASE_OUT$CASE_ERR" 'MiniMax' 'gate refusal: never MiniMax'
 
 # (4) control: local_ctx_over is not this fallback — the trigger set was not widened.
 run_case ctx-over AUTOPILOT_ALLOW_CLOUD_FALLBACK=1 \
   LBM_SLOT_RESULT='{"choose":false,"reason":"local_ctx_over","detail":"est_tokens=999999 limit=100"}'
 assert_eq "$CASE_EXIT" 0 'ctx-over: oversized local context still dispatches via the existing path'
 "$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.runner==="cc-shim"||o.fell_back!=null) process.exit(1)' "$CASE_JSON" \
-  || fail 'ctx-over: the minimax fallback did not widen to local_ctx_over'
+  || fail 'ctx-over: the grok fallback did not widen to local_ctx_over'
 "$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(!o.local_fallback||o.local_fallback.reason!=="local_ctx_over") process.exit(1)' "$CASE_JSON" \
   || fail 'ctx-over: the existing local_ctx_over record is kept'
 
@@ -276,7 +273,7 @@ assert_eq "$CASE_EXIT" 0 'ctx-over: oversized local context still dispatches via
 run_case engine-unavailable \
   LBM_SLOT_RESULT='{"choose":false,"reason":"no_free_slot","detail":"endpoint_not_ready","local_lease":{"status":null},"local_slots":{"free":0}}'
 assert_eq "$CASE_EXIT" 0 'engine-unavailable: busy local engine redispatch exits 0'
-"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); const fb=o.fell_back; if(o.runner!=="cc-shim"||!fb||fb.trigger!=="engine_unavailable"||fb.error_class!=="no_free_slot") process.exit(1)' "$CASE_JSON" \
-  || fail 'engine-unavailable: minimax switch records fell_back.trigger=engine_unavailable'
+"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); const fb=o.fell_back; if(o.runner!=="grok"||!fb||fb.trigger!=="engine_unavailable"||fb.error_class!=="no_free_slot") process.exit(1)' "$CASE_JSON" \
+  || fail 'engine-unavailable: grok switch records fell_back.trigger=engine_unavailable'
 
 finalize_test

@@ -378,16 +378,6 @@ refill_optin_prescan_judge() { # <pinned:0|1> <pinned-id> ; queue/show JSON on s
 
 refill_optin_prescan() {
   local queue_json="" q_rc=0 jrc=0 jout=""
-  if [ -n "$TASK_PIN" ]; then
-    # The pin's own show row supplies the queue-row field; the list is read by
-    # the same single judge child. Missing/empty field + no list entry is
-    # unmarked here (no fall-through to another show/approvals read).
-    queue_json="$(fleet_show_row "$TASK_PIN")" || queue_json=""
-    [ -n "$queue_json" ] || return 0
-    jout="$(printf '%s' "$queue_json" | refill_optin_prescan_judge 1 "$TASK_PIN")" || jrc=$?
-    if [ "$jrc" -eq 10 ]; then printf '%s' "$jout"; return 10; fi
-    return 0
-  fi
   queue_json="$(timeout 20 "$FLEET" task list --assignee "$SEAT" --json 2>/dev/null)" || q_rc=$?
   if [ "$q_rc" -eq 0 ]; then
     jrc=0; jout=""
@@ -1402,7 +1392,7 @@ live_running_run() { # <id>
       let names;
       try { names = fs.readdirSync(dir); }
       catch (err) {
-        if (err && err.code === "ENOENT") continue;
+        if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) continue;
         process.exit(2);
       }
       for (const n of names) {
@@ -1526,18 +1516,20 @@ refill_pick_skip_from_show() { # <show-json>
 # last-slot race honest: two entries racing for the seat's last slot serialize here, and the
 # spawned child re-checks its own ticket before it starts anything.
 # ---- early-exit pre-scan: no opted-in ticket anywhere → end before any scan ----
-# Manual (--task + --manual) never prescans. A prescan refusal (10) prints
-# the no_refill_optin skip count and does no census, worktree or git work; a
-# queue read failure (3) is an error on the classic path, but the --target
-# round reports it as queue_unreadable (exit 0, census row) — the prescan
-# must not pre-empt that contract.
-if [ "$MANUAL" -eq 0 ] && [ -z "$TARGET" ]; then
+# A pinned --task never prescans: it runs its own task show + refill_optin_gate
+# (which refuses an unmarked pin non-zero). Manual (--task + --manual) never
+# prescans either. A prescan refusal (10) prints the no_refill_optin skip count
+# and does no census, worktree or git work; a queue read failure (3) is an
+# error on the classic path, but the --target round reports it as
+# queue_unreadable (exit 0, census row) — the prescan must not pre-empt that
+# contract.
+if [ "$MANUAL" -eq 0 ] && [ -z "$TARGET" ] && [ -z "$TASK_PIN" ]; then
   _prescan_rc=0; _prescan_out=""
   _prescan_out="$(refill_optin_prescan)" || _prescan_rc=$?
   if [ "$_prescan_rc" -eq 10 ]; then refill_optin_prescan_exit "$_prescan_out"; fi
   if [ "$_prescan_rc" -ne 0 ]; then exit 3; fi
 fi
-if [ "$MANUAL" -eq 0 ] && [ -n "$TARGET" ]; then
+if [ "$MANUAL" -eq 0 ] && [ -n "$TARGET" ] && [ -z "$TASK_PIN" ]; then
   _prescan_rc=0; _prescan_out=""
   _prescan_out="$(refill_optin_prescan)" || _prescan_rc=$?
   if [ "$_prescan_rc" -eq 10 ]; then refill_optin_prescan_exit "$_prescan_out"; fi
@@ -1591,10 +1583,13 @@ refill_optin_gate() {
   local appr_verdict
   appr_verdict="$(printf '%s' "$appr" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j.status==="ok" ? (Array.isArray(j.approvals) && j.approvals.length ? "has_go_approval" : "ok") : "approvals_unreadable")}catch{process.stdout.write("approvals_unreadable")}});' 2>/dev/null)"
   case "$appr_verdict" in
-    has_go_approval|approvals_unreadable)
+    ok) printf 'ok' ;;
+    has_go_approval)
       echo "refill: skip task=$id reason=$appr_verdict" >&2
       printf '%s' "$appr_verdict" ;;
-    *) printf 'ok' ;;
+    *)
+      echo "refill: skip task=$id reason=approvals_unreadable" >&2
+      printf 'approvals_unreadable' ;;
   esac
 }
 
@@ -2155,7 +2150,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
       // the queue claim, the seat pin, the title classes, then the pick skips.
       const verdict = eligibilityVerdict(r, optinCtx);
       if (!verdict.ok) {
-        process.stderr.write(formatSkipLine(id, verdict) + "\n");
+        if (verdict.reason !== "state_not_pickable") process.stderr.write(formatSkipLine(id, verdict) + "\n");
         continue;
       }
       const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;

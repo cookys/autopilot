@@ -142,6 +142,22 @@ test('marked row with no body whose show is unreadable refuses show_unreadable',
   assert.equal(eligibilityVerdict(row({ refill_ok: true }), { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ body: 'ok' }) } }).ok, true)
 })
 
+test('marked row with body/done_when/doneWhen still reads task show; unreadable show refuses', () => {
+  for (const field of ['body', 'done_when', 'doneWhen']) {
+    let shows = 0
+    const ctx = {
+      ...OPTIN_CTX,
+      optin: { list: new Map(), show: () => { shows++; return null } },
+      approvals: () => ({ status: 'ok', approvals: [] }),
+    }
+    const r = row({ refill_ok: true, [field]: 'ok' })
+    assert.equal(eligibilityVerdict(r, ctx).reason, 'show_unreadable')
+    assert.equal(shows, 1, `show runs once for a marked row carrying ${field}`)
+    const bad = { ...ctx, optin: { list: new Map(), show: () => 'not-an-object' } }
+    assert.equal(eligibilityVerdict(r, bad).reason, 'show_unreadable')
+  }
+})
+
 test('go approvals: any record refuses; unreadable refuses; no record passes', () => {
   const base = { ...OPTIN_CTX, optin: { list: new Map([[ID_ROW, 'yes']]), show: () => ({ ...row({}), refill_ok: true }) } }
   assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'ok', approvals: [{ by: 'pm' }] }) }).reason, 'has_go_approval')

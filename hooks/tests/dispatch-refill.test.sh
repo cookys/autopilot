@@ -119,7 +119,7 @@ printf '%s\n' '#!/usr/bin/env bash' \
   '  "task list") printf "unknown flag\\n" >&2; exit 2 ;;' \
   '  "tasks --assignee") mode queue; exit 0 ;;' \
   '  "task show") mode show_body; exit 0 ;;' \
-  '  "task approvals") printf "%s\\n" "{\"approvals\":[]}"' \
+  '  "task approvals") printf "%s\\n" "{\"approvals\":[]}"; exit 0 ;;' \
   '  "task comment") exit 0 ;;' \
   '  "lock"*) printf "fleet — courier CLI\\n\\nUSAGE:\\n" >&2; exit 1 ;;' \
   '  "claim"*) printf "fleet — courier CLI\\n\\nUSAGE:\\n" >&2; exit 1 ;;' \

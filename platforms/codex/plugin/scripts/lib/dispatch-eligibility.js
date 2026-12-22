@@ -111,17 +111,16 @@ function eligibilityVerdict(row, ctx) {
     }
     let effRow = row
     // The queue row carries only the title; body / done_when live in `task
-    // show`. A marked row whose body has not been read yet must still be
-    // charged with the live_service and approval judgments on the full text.
-    if (typeof effRow.body !== 'string' && typeof effRow.done_when !== 'string' && typeof effRow.doneWhen !== 'string') {
+    // show`. A marked row always reads `task show` when the caller provides
+    // it, so the live_service and approval judgments see the full row; an
+    // unreadable or unparseable show refuses as show_unreadable.
+    if (c.optin.show) {
       let shown = null
-      if (c.optin.show) {
-        try { shown = c.optin.show(row) } catch { shown = null }
-      }
+      try { shown = c.optin.show(row) } catch { shown = null }
       if (!shown || typeof shown !== 'object' || Array.isArray(shown)) {
         return { ok: false, reason: 'show_unreadable' }
       }
-      effRow = { ...effRow, ...shown }
+      effRow = { ...shown, ...effRow }
     }
     if (typeof c.approvals === 'function') {
       const res = c.approvals(effRow)

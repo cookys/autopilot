@@ -39,6 +39,7 @@
   prose-justification: ON/OFF 評測基準 2/12、改後 12/12（evals/skill-onoff/results/par.v1.jsonl）；補的是原本缺的規則（何時才可排隊等前一件），不是重述；profiles 重釘 canonical rules 617 → 619、guided 不變、`obsolete: 0` 保留。
 
 ### Settings changes
+- `residue.auto_reap` and `residue.tmp_prune` defaults are now `false` (opt in with `true` in config.json or `AUTOPILOT_RESIDUE_AUTO_REAP=1` / `AUTOPILOT_RESIDUE_TMP_PRUNE=1`; missing/corrupt config, wrong types and other env values stay off). A disabled SessionStart hook starts no sweep/lock/stamp but keeps the previous-round needs-human reminder.
 - `qc_panel.codex_quota_substitutes` default is now `["grok-4.7/high@grok", "gpt-6.1-terra/high@codex"]` (was gemini-4-carbon-high/high@agy as the second row). The key name is unchanged (Fleet-Task 01MAB3MRQMPX6HPQS4CVSJJTHS).
 - `AUTOPILOT_QC_OUTCOME` removed with the deleted pre-push outcome stage (Fleet-Task 01MAANWXRGRR4QRVCQEPET1D5H).
 - `AUTOPILOT_QUOTA_WAIT_GUARD_MODE` and `AUTOPILOT_WAITING_TYPED_GUARD` removed with the deleted `fleet-quota-wait-guard` and `waiting-typed-guard` hooks (PM ruling: 純成本, no real interception; Fleet-Task 01MA7Q5280E081C83MCY7SBA7E).

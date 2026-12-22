@@ -13,6 +13,7 @@ export HOME="$TEST_TMP/home"
 mkdir -p "$HOME/.autopilot"
 export AUTOPILOT_RESIDUE_RECENT_HOURS=0
 unset AUTOPILOT_RESIDUE_AUTO_REAP AUTOPILOT_RESIDUE_LEASE_HOURS AUTOPILOT_RESIDUE_ARCHIVE_BRANCH_DAYS AUTOPILOT_RESIDUE_PROC_ROOT
+export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
 
 PIDS=(); STARTED=()
 track() { PIDS+=("$1"); STARTED+=("$1"); }   # every long-lived test process is started in THIS shell (never inside $(...), a pipe or a subshell function call) so its pid lands here

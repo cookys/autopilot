@@ -48,11 +48,11 @@ mkdir -p "$FX/never-heard-of-it.Qq"; age "$FX/never-heard-of-it.Qq" "$OLD"
 jget() { printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const v=eval(process.argv[1]);process.stdout.write(typeof v==="string"?v:JSON.stringify(v));})' "$2"; }
 sweep() { # sweep <xdg> [env assignments...] — one auto sweep against the fixture repo + fixture temp root
   local xdg="$1"; shift
-  env -u AUTOPILOT_RESIDUE_TMP_PRUNE XDG_RUNTIME_DIR="$xdg" "$@" node "$SWEEP" reap --auto --yes --repo "$REPO" --tmpdir "$FX" --json
+  env -u AUTOPILOT_RESIDUE_TMP_PRUNE XDG_RUNTIME_DIR="$xdg" AUTOPILOT_RESIDUE_AUTO_REAP=1 "$@" node "$SWEEP" reap --auto --yes --repo "$REPO" --tmpdir "$FX" --json
 }
 
 # ── Case 1: the first call fires and deletes exactly the aged scratch entry ──
-OUT="$(sweep "$XDG")"
+OUT="$(sweep "$XDG" AUTOPILOT_RESIDUE_TMP_PRUNE=1)"
 assert_eq "$(jget "$OUT" 'j.tmp_prune.deleted')" '["dispatch-review-log-OLD"]' "case1: tmp_prune.deleted lists exactly the aged scratch entry"
 assert_file_absent "$FX/dispatch-review-log-OLD" "case1: aged scratch entry is gone"
 assert_file_exists "$FX/dispatch-review-log-FRESH" "case1: fresh scratch entry kept"
@@ -71,11 +71,11 @@ assert_eq "$(jget "$(cat "$REPO/.git/autopilot-residue-auto.json")" 'j.tmp_prune
 
 # ── Case 2: second call inside 24 h is throttled ──
 mkdir -p "$FX/dispatch-review-log-OLD2"; age "$FX/dispatch-review-log-OLD2" "$OLD"
-OUT="$(sweep "$XDG")"
+OUT="$(sweep "$XDG" AUTOPILOT_RESIDUE_TMP_PRUNE=1)"
 assert_eq "$(jget "$OUT" 'j.tmp_prune.skipped')" "throttled" "case2: second call within 24 h is throttled"
 assert_file_exists "$FX/dispatch-review-log-OLD2" "case2: throttled call deletes nothing"
 touch -d '25 hours ago' "$XDG/autopilot-tmp-prune.stamp"
-OUT="$(sweep "$XDG")"
+OUT="$(sweep "$XDG" AUTOPILOT_RESIDUE_TMP_PRUNE=1)"
 assert_eq "$(jget "$OUT" 'j.tmp_prune.deleted')" '["dispatch-review-log-OLD2"]' "case2: a 25 h-old stamp runs again"
 
 # ── Case 3: opt-outs ──

@@ -1,6 +1,6 @@
 'use strict';
 /**
- * residue-auto-reap-lib — the logic behind hooks/residue-auto-reap.js (SessionStart, default-on), plus the detached
+ * residue-auto-reap-lib — the logic behind hooks/residue-auto-reap.js (SessionStart; sweep default-off, opt-in), plus the detached
  * runner the hook starts. Contract: evidence/2026-10-09-residue-auto-reap/contract.md R3.
  *
  * Two roles in one file (a `-lib.js` name keeps check-hook-inventory from counting it as a hook):
@@ -52,10 +52,10 @@ function userConfig() {
   }
 }
 
-// Default-on disable convention: an explicitly negative value switches the hook off; absent / garbage leaves it on.
+// Disable convention: the sweep is off unless explicitly enabled; absent / garbage leaves it off.
 //   hook-specific knobs: env AUTOPILOT_HOOK_RESIDUE_AUTO_REAP=0 | ~/.autopilot/config.json {"hooks":{"residue-auto-reap":false}}
 //   residue.auto_reap: decided by scripts/lib/residue-config.js, the same chain and env as the sweep
-//   (defaults -> ~/.autopilot/config.json residue -> env AUTOPILOT_RESIDUE_AUTO_REAP=0|1).
+//   (default false -> ~/.autopilot/config.json residue -> env AUTOPILOT_RESIDUE_AUTO_REAP=0|1).
 function disabled(env = process.env, cfg = userConfig(), home) {
   if (isOff(env.AUTOPILOT_HOOK_RESIDUE_AUTO_REAP)) return true;
   if (cfg.hooks && typeof cfg.hooks === 'object' && isOff(cfg.hooks[STEM])) return true;

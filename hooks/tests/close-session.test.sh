@@ -12,6 +12,7 @@ SCRIPT="$REPO_ROOT/scripts/repo-residue-sweep.js"
 LIB="$REPO_ROOT/scripts/lib/dispatch-branch-ledger.sh"
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.autopilot"
 unset AUTOPILOT_RESIDUE_AUTO_REAP AUTOPILOT_RESIDUE_LEASE_HOURS AUTOPILOT_RESIDUE_ARCHIVE_BRANCH_DAYS AUTOPILOT_RESIDUE_DELETE_BRANCHES AUTOPILOT_SESSION_ID
+export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
 NOW="$(date +%s)"
 TODAY="$(date -u +%F)"
 jx() { printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const v=eval(process.argv[1]);process.stdout.write(typeof v==="string"?v:JSON.stringify(v));})' "$2"; }

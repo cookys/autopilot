@@ -115,14 +115,15 @@
 //      test-lockgated kinds, symlinks, lock-holding dirs and live .autopilot-owner dirs are never touched). Host stamp
 //      ${XDG_RUNTIME_DIR:-~/.autopilot}/autopilot-tmp-prune.stamp under flock. Receipt = `tmp_prune` in the report and
 //      the result file: {deleted:[names], kept:[{name,kind,why}]} or {skipped: "throttled"|"disabled"|"locked"|...}.
-//      Off with residue.tmp_prune=false or AUTOPILOT_RESIDUE_TMP_PRUNE=0. `--tmpdir <dir>` is the test seam.
+//      Default off: opt in with residue.tmp_prune=true or AUTOPILOT_RESIDUE_TMP_PRUNE=1 (false/0 and any
+//      absent or malformed value keep it off). `--tmpdir <dir>` is the test seam.
 // Everything else is remind-only: `needs_human` (kind, path|branch, class, age_days, bytes,
 // reason, command) + needs_human_count / needs_human_bytes, emitted by `scan --json` too.
 // `bytes` (`du -sk`, 60 s total budget, null after it) exists only for `reap --auto` and
 // `scan --sizes`; a plain scan copies cached sizes from the auto result. The auto result is
 // written to <git-common-dir>/autopilot-residue-auto.json (schema autopilot.residue-auto/1).
-// Config: scripts/lib/residue-config.js (residue.auto_reap, residue.delete_branches default
-// false, lease_hours, archive_branch_days, branch_prefixes). pin-evidence-anchors is run
+// Config: scripts/lib/residue-config.js (residue.auto_reap default false, residue.tmp_prune default
+// false, residue.delete_branches default false, lease_hours, archive_branch_days, branch_prefixes). pin-evidence-anchors is run
 // before every branch deletion, archived or not, and only when deletion is opted in
 // (the archive ref would keep the tip reachable, but anchors may point at commits that are
 // not the tip's ancestors, so the integrated path's guard is reused unchanged).

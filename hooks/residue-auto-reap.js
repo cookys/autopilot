@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * residue-auto-reap — SessionStart startup|resume|clear|compact (default-on; residue auto-reap R3, 3.0.0-alpha.3).
+ * residue-auto-reap — SessionStart startup|resume|clear|compact (hook Tier A default-on; residue auto-reap R3, 3.0.0-alpha.3).
  *
- * Starts the canonical automatic reaper, `scripts/repo-residue-sweep.js reap --auto --yes --repo <repo>`, DETACHED and
+ * When automatic reaping is opted in (residue.auto_reap=true or AUTOPILOT_RESIDUE_AUTO_REAP=1; default false),
+ * starts the canonical automatic reaper, `scripts/repo-residue-sweep.js reap --auto --yes --repo <repo>`, DETACHED and
  * without waiting, at most once per repo per 24 h, then returns at once: budget < 50 ms (one git process + a few
- * stats). The sweep only removes what the contract allows (missing-dir worktrees, lease-expired
+ * stats). When disabled it starts no sweep and writes no stamp; the previous round's needs-human reminder still injects. The sweep only removes what the contract allows (missing-dir worktrees, lease-expired
  * or integrated clean marker worktrees, long-idle archived dispatch branches); everything else is listed for the owner.
  * The hook's own stdout is at most ONE injection line: when the previous round left needs_human items it names the
  * repo, the count, the scan command and the repo-hygiene skill (see Injection below).
@@ -37,8 +38,10 @@
  *     env AUTOPILOT_RESIDUE_REAP_TICKET=0 (ticket only; the injection stays).
  *   - Skipped when: not a git repo; cwd inside a dispatch worktree (top-level `.autopilot-worktree` marker); the stamp is
  *     younger than 24 h; flock(1) is not on PATH (one stderr line).
- *   - Opt out (default-on convention): env AUTOPILOT_HOOK_RESIDUE_AUTO_REAP=0, ~/.autopilot/config.json
- *     {"hooks":{"residue-auto-reap":false}}, or {"residue":{"auto_reap":false}} / env AUTOPILOT_RESIDUE_AUTO_REAP=0.
+ *   - Opt in (default off): ~/.autopilot/config.json {"residue":{"auto_reap":true}} or env AUTOPILOT_RESIDUE_AUTO_REAP=1.
+ *     The hook-specific opt-outs env AUTOPILOT_HOOK_RESIDUE_AUTO_REAP=0 and {"hooks":{"residue-auto-reap":false}} also
+ *     keep the sweep off; disabling (either knob or residue.auto_reap=false / unset) never suppresses the needs-human
+ *     injection and starts no sweep, lock or stamp.
  *   - Test seam: AUTOPILOT_RESIDUE_AUTO_SWEEP names the sweep script to run instead of the shipped one.
  *   - Fail-open: any problem is at most ONE stderr line, exit 0; stdout carries at most the one injection JSON.
  */
@@ -70,18 +73,19 @@ function run(payload) {
     runTicketChild();
     return;
   }
-  if (lib.disabled()) return;
   const cwd = path.resolve(typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd());
   const facts = lib.gitFacts(cwd);
   if (!facts) return; // not a git repo
   if (lib.insideDispatchWorktree(facts.toplevel)) return; // a dispatch worktree is a leaf, never the place to sweep from
   // Injection + detached ticket child first: they read the PREVIOUS round's result and must happen even when this
-  // round's sweep is throttled or flock(1) is missing. One repo (the cwd repo) per session; fail-open everywhere.
+  // round's sweep is throttled, flock(1) is missing, or automatic reaping is disabled. One repo (the cwd repo) per
+  // session; fail-open everywhere.
   try {
     needsHumanNotice(facts);
   } catch (_error) {
     // the notice is best-effort: the sweep below still runs
   }
+  if (lib.disabled()) return; // disabled: no background sweep, lock or stamp (the reminder above stays)
   if (!lib.onPath('flock')) {
     process.stderr.write(`${TAG}: not run: flock(1) (util-linux) is not available on PATH\n`);
     return;
@@ -122,6 +126,7 @@ function needsHumanNotice(facts) {
   const repo = lib.sweepRepo(facts);
   process.stdout.write(`${additionalContextJson('SessionStart', lib.injectionText(repo, result))}\n`);
   if (isOff(process.env.AUTOPILOT_RESIDUE_REAP_TICKET)) return;
+  if (lib.disabled()) return; // disabled: the reminder stays, but no background ticket child starts
   try {
     spawnTicketChild({ repo, common: facts.common, count: result.needs_human_count });
   } catch (_error) {

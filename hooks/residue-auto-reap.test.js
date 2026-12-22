@@ -50,7 +50,8 @@ function fixture(opts = {}) {
   fs.mkdirSync(repo);
   sh('git', ['init', '-q', '-b', 'main'], repo);
   sh('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], repo);
-  if (opts.config) fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify(opts.config));
+  const config = opts.config === undefined ? { residue: { auto_reap: true, tmp_prune: true } } : opts.config;
+  fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify(config));
   const sweep = stubSweep(root, opts.sweep);
   const env = {
     PATH: process.env.PATH, HOME: home, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_RESIDUE_AUTO_SWEEP: sweep,
@@ -137,16 +138,16 @@ test('reap and closeout classify a repointed gitfile without running its fsmonit
   } finally { fs.rmSync(fx.root, { recursive: true, force: true }); }
 });
 
-test('disabled(): default on; env and config knobs switch it off', () => {
+test('disabled(): default off; hook knobs switch it off (and cannot turn it on)', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rar-home-'));
-  assert.strictEqual(LIB.disabled({}, {}, home), false);
+  assert.strictEqual(LIB.disabled({}, {}, home), true, 'default off');
   assert.strictEqual(LIB.disabled({ AUTOPILOT_HOOK_RESIDUE_AUTO_REAP: '0' }, {}, home), true);
   assert.strictEqual(LIB.disabled({ AUTOPILOT_HOOK_RESIDUE_AUTO_REAP: 'false' }, {}, home), true);
-  assert.strictEqual(LIB.disabled({ AUTOPILOT_HOOK_RESIDUE_AUTO_REAP: '1' }, {}, home), false);
+  assert.strictEqual(LIB.disabled({ AUTOPILOT_HOOK_RESIDUE_AUTO_REAP: '1' }, {}, home), true, 'residue.auto_reap default stays off');
   assert.strictEqual(LIB.disabled({ AUTOPILOT_RESIDUE_AUTO_REAP: '0' }, {}, home), true);
   assert.strictEqual(LIB.disabled({}, { hooks: { 'residue-auto-reap': false } }, home), true);
-  assert.strictEqual(LIB.disabled({}, { hooks: { 'residue-auto-reap': true } }, home), false);
-  assert.strictEqual(LIB.disabled({}, { hooks: { 'residue-auto-reap': 'garbage' } }, home), false);
+  assert.strictEqual(LIB.disabled({}, { hooks: { 'residue-auto-reap': true } }, home), true, 'hooks.<stem> does not enable the sweep');
+  assert.strictEqual(LIB.disabled({}, { hooks: { 'residue-auto-reap': 'garbage' } }, home), true);
 });
 
 test('disabled(): residue.auto_reap goes through scripts/lib/residue-config.js (same chain and env as the sweep)', () => {
@@ -169,6 +170,24 @@ test('disabled(): residue.auto_reap goes through scripts/lib/residue-config.js (
   }
   // 'off' was accepted by the old private reader but is not part of the shared chain: the sweep would still run
   assert.strictEqual(LIB.disabled({ AUTOPILOT_RESIDUE_AUTO_REAP: 'off' }, {}, on), false);
+});
+
+test('disabled: no sweep and no stamp, but the previous-round needs-human reminder still injects', () => {
+  const cases = [
+    ['default-off', { config: {}, env: { AUTOPILOT_RESIDUE_REAP_TICKET: '0' } }],
+    ['config residue.auto_reap=false', { config: { residue: { auto_reap: false } }, env: { AUTOPILOT_RESIDUE_REAP_TICKET: '0' } }],
+    ['hook knob off', { env: { AUTOPILOT_HOOK_RESIDUE_AUTO_REAP: '0', AUTOPILOT_RESIDUE_REAP_TICKET: '0' } }],
+  ];
+  for (const [label, opts] of cases) {
+    const fx = fixture(opts);
+    seedResult(fx, { needs: 2 });
+    const r = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
+    assert.strictEqual(r.status, 0, label);
+    assert.match(r.stdout, /repo-hygiene/, `${label}: the reminder still injects`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
+    assert.strictEqual(calls(fx).length, 0, `${label}: no background sweep`);
+    assert.strictEqual(fs.existsSync(path.join(fx.common, 'autopilot-residue-auto.stamp')), false, `${label}: no stamp`);
+  }
 });
 
 test('fires: spawns the sweep detached with the contract argv, writes the stamp, advisory after the sweep', () => {
@@ -552,10 +571,12 @@ test('skips: knobs, not a repo, inside a dispatch worktree', () => {
   };
   let fx = fixture({ env: { AUTOPILOT_HOOK_RESIDUE_AUTO_REAP: '0' } });
   assert.ok(skipped(fx, fx.repo), 'env knob');
-  fx = fixture({ config: { hooks: { 'residue-auto-reap': false } } });
+  fx = fixture({ config: { residue: { auto_reap: true }, hooks: { 'residue-auto-reap': false } } });
   assert.ok(skipped(fx, fx.repo), 'hooks config knob');
   fx = fixture({ config: { residue: { auto_reap: false } } });
   assert.ok(skipped(fx, fx.repo), 'residue.auto_reap=false');
+  fx = fixture({ config: {} });
+  assert.ok(skipped(fx, fx.repo), 'no residue config (default off)');
 
   fx = fixture();
   const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'rar-nogit-'));

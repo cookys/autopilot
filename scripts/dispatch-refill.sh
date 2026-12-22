@@ -1585,13 +1585,13 @@ refill_optin_gate() {
         const list = new Map(l.entries || []);
         let row = null;
         try { const j = JSON.parse(process.argv[3]); row = j && j.task && typeof j.task === "object" ? j.task : j; } catch {}
-        if (!row) row = { task_id: s.trim() };
+        if (!row || typeof row !== "object" || Array.isArray(row)) { process.stdout.write("show_unreadable"); return; }
         if (!isRefillOptedIn(row, list)) { process.stdout.write("no_refill_optin"); return; }
         process.stdout.write(isLiveService(row) ? "live_service" : "opted_in");
       } catch { process.stdout.write("no_refill_optin"); }
     });' "$REFILL_OPTIN_JS" "$list_json" "$show_json" 2>/dev/null)" || verdict="no_refill_optin"
   case "$verdict" in
-    no_refill_optin|live_service)
+    show_unreadable|no_refill_optin|live_service)
       echo "refill: skip task=$id reason=$verdict" >&2; printf '%s' "$verdict"; return 0 ;;
   esac
   local appr

@@ -1669,4 +1669,33 @@ rm -f "$HOME/taskargs"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$PZL" --foreground 2>&1)"; rc=$?
 assert_eq "$rc" '1' 'pin-size(L-neg): GREEN — the real script still refuses the pinned L ticket'
 assert_contains "$out" "reason=size_requires_plan size=L" 'pin-size(L-neg): GREEN — the real script still prints size_requires_plan'
+# ---- gate show_unreadable: a marked pin whose task show fails or is unparseable is refused ----
+# With the transitional list naming the pin as opted in, the old gate fell back to a bare
+# {task_id} row and let the ticket through; the pinned path then refused with a generic state
+# reason. The gate itself must refuse show_unreadable (like approvals_unreadable), and the
+# refusal must name show_unreadable.
+GATE_ID="01Z${X22}9"
+GATE_LIST="$TEST_TMP/gate-ok.tsv"
+printf '%s\tyes\n' "$GATE_ID" > "$GATE_LIST"
+for GATE_MODE in fail unparseable; do
+  if [ "$GATE_MODE" = fail ]; then GATE_SHOW="exit 1"; else GATE_SHOW="printf 'not json\\n'"; fi
+  cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') $GATE_SHOW ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+  chmod +x "$AUTOPILOT_FLEET_BIN"
+  rm -f "$HOME/taskargs"
+  out="$(AUTOPILOT_REFILL_OK_FILE="$GATE_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$GATE_ID" --dry-run 2>&1)"; rc=$?
+  assert_eq "$rc" '1' "gate-show-unreadable ($GATE_MODE): the automatic pin is refused"
+  assert_contains "$out" 'reason=show_unreadable' "gate-show-unreadable ($GATE_MODE): the refusal names show_unreadable"
+  assert_file_absent "$HOME/taskargs" "gate-show-unreadable ($GATE_MODE): the unreadable pin never reaches ticket-run"
+done
 finalize_test

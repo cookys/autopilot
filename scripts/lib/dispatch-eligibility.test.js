@@ -85,7 +85,7 @@ test('formatSkipLine renders the round stderr vocabulary from one verdict', () =
 // ---- auto-refill opt-in (01MAF6JC0RNHA6TMDY6MF16KK9) ----------------------------------------------
 const ID_ROW = '01AAAAAAAAAAAAAAAAAAAAAAAA'
 const OPTIN_CTX = { refillSeat: 'ns/box/alpha', selfOpenedSkipMinutes: 60, nowMs: Date.parse('2026-12-22T00:00:00Z'),
-  optin: { list: new Map([[ID_ROW, 'no']]), show: () => null },
+  optin: { list: new Map([[ID_ROW, 'no']]), show: () => ({ body: 'ok' }) },
   approvals: () => ({ status: 'ok', approvals: [] }) }
 
 test('opt-in: refill_ok true passes, false / null / absent / string do not', () => {
@@ -97,7 +97,7 @@ test('opt-in: refill_ok true passes, false / null / absent / string do not', () 
 })
 
 test('opt-in: false beats a list yes; null + list yes passes; null + list no / missing does not', () => {
-  const yes = { ...OPTIN_CTX, optin: { list: new Map([[ID_ROW, 'yes']]), show: () => null } }
+  const yes = { ...OPTIN_CTX, optin: { list: new Map([[ID_ROW, 'yes']]), show: () => ({ body: 'ok' }) } }
   assert.equal(eligibilityVerdict(row({ refill_ok: false }), yes).reason, 'no_refill_optin')
   assert.equal(eligibilityVerdict(row({ refill_ok: null }), yes).ok, true)
   assert.equal(eligibilityVerdict(row({ refill_ok: null }), OPTIN_CTX).reason, 'no_refill_optin')
@@ -131,6 +131,17 @@ test('opt-in runs after every other class and only when opted in', () => {
   assert.equal(eligibilityVerdict(row({ size: 'L', refill_ok: false }), OPTIN_CTX).reason, 'size_requires_plan')
 })
 
+test('marked row with no body whose show is unreadable refuses show_unreadable', () => {
+  for (const bad of [null, undefined, 'not-an-object', 42, true, [], () => { throw new Error('boom') }]) {
+    const show = typeof bad === 'function' ? bad : () => bad
+    const ctx = { ...OPTIN_CTX, optin: { list: new Map(), show }, approvals: () => ({ status: 'ok', approvals: [] }) }
+    assert.equal(eligibilityVerdict(row({ refill_ok: true }), ctx).reason, 'show_unreadable')
+  }
+  // A body already on the queue row needs no show, and a readable object is merged.
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, body: 'ok' }), OPTIN_CTX).ok, true)
+  assert.equal(eligibilityVerdict(row({ refill_ok: true }), { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ body: 'ok' }) } }).ok, true)
+})
+
 test('go approvals: any record refuses; unreadable refuses; no record passes', () => {
   const base = { ...OPTIN_CTX, optin: { list: new Map([[ID_ROW, 'yes']]), show: () => ({ ...row({}), refill_ok: true }) } }
   assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'ok', approvals: [{ by: 'pm' }] }) }).reason, 'has_go_approval')
@@ -139,7 +150,7 @@ test('go approvals: any record refuses; unreadable refuses; no record passes', (
 })
 
 test('live_service: title/body/done_when keyword refuses even when opted in; never admits', () => {
-  const ctx = { ...OPTIN_CTX, optin: { list: new Map(), show: () => null } }
+  const ctx = { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ body: 'ok' }) } }
   assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '重啟後讀回' }), ctx).reason, 'live_service')
   assert.equal(eligibilityVerdict(row({ refill_ok: true, title: 'root 設定' }), ctx).reason, 'live_service')
   assert.equal(eligibilityVerdict(row({ refill_ok: true, done_when: '線上寫入完成' }), ctx).reason, 'live_service')

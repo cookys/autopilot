@@ -140,11 +140,14 @@ for pair in \
 done
 # I (size L AND typed wait) must NOT be named size_requires_plan on either side: the
 # shared order reports the typed wait first, so the two sides agree on the reason too.
-assert_not_contains "$out" '01JJJJJJJJJJJJJJJJJJJJJJJJ: size_requires_plan' 'parity: I is not reported as size on the round side'
+assert_not_contains "$out" 'skip task=01JJJJJJJJJJJJJJJJJJJJJJJJ reason=size_requires_plan' 'parity: I is not reported as size on the round side'
 # The three startable tickets are the SAME three on both sides.
-assert_contains "$out" 'task=01AAAAAAAAAAAAAAAAAAAAAAAA' 'parity: the plain open ticket is startable on the round side'
-assert_contains "$out" 'task=01BBBBBBBBBBBBBBBBBBBBBBBB' 'parity: the requeued (queued) ticket is startable on the round side'
-assert_contains "$out" 'task=01CCCCCCCCCCCCCCCCCCCCCCCC' 'parity: the emptied-wait ticket is startable on the round side'
+assert_contains "$out" 'target dry-run seat=ns/box/alpha task=01AAAAAAAAAAAAAAAAAAAAAAAA' 'parity: the plain open ticket is startable on the round side'
+assert_not_contains "$out" 'skip task=01AAAAAAAAAAAAAAAAAAAAAAAA' 'parity: the plain open ticket is not skipped on the round side'
+assert_contains "$out" 'target dry-run seat=ns/box/alpha task=01BBBBBBBBBBBBBBBBBBBBBBBB' 'parity: the requeued (queued) ticket is startable on the round side'
+assert_not_contains "$out" 'skip task=01BBBBBBBBBBBBBBBBBBBBBBBB' 'parity: the requeued (queued) ticket is not skipped on the round side'
+assert_contains "$out" 'target dry-run seat=ns/box/alpha task=01CCCCCCCCCCCCCCCCCCCCCCCC' 'parity: the emptied-wait ticket is startable on the round side'
+assert_not_contains "$out" 'skip task=01CCCCCCCCCCCCCCCCCCCCCCCC' 'parity: the emptied-wait ticket is not skipped on the round side'
 
 # ---- negative control 1: break the shared module's wait class for the ROUND only ------------
 # The round reads a scratch copy of dispatch-eligibility.js with the waiting_on check
@@ -158,7 +161,8 @@ mut_out="$(DISPATCH_REFILL_ELIGIBILITY_JS="$MUT_ELIG_ROUND" round_out "$REFILL")
 [ -n "$mut_out" ] || fail 'parity-NC1: the broken mutant produced no output (a broken mutant must never masquerade as green)'
 mut_round_eligible="$(printf '%s\n' "$mut_out" | grep -m1 -o 'eligible=[0-9]*' | cut -d= -f2)"
 assert_eq "$mut_round_eligible" '4' 'parity-NC1: disabling waiting_on admits exactly D on the round side (3 -> 4)'
-assert_contains "$mut_out" 'task=01DDDDDDDDDDDDDDDDDDDDDDDD' 'parity-NC1: the mutant round admits the typed-wait ticket'
+assert_contains "$mut_out" 'target dry-run seat=ns/box/alpha task=01DDDDDDDDDDDDDDDDDDDDDDDD' 'parity-NC1: the mutant round admits the typed-wait ticket'
+assert_not_contains "$mut_out" 'skip task=01DDDDDDDDDDDDDDDDDDDDDDDD' 'parity-NC1: the mutant round does not skip the typed-wait ticket'
 assert_contains "$mut_out" 'skip task=01JJJJJJJJJJJJJJJJJJJJJJJJ reason=size_requires_plan size=L' 'parity-NC1: the mutant round now names J by the next class (size), proving the order is shared'
 # ---- negative control 2: break the shared module's pick skips for the SWEEP only ------------
 # The sweep reads a scratch copy with the size/self-opened check disabled. On this

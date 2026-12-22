@@ -549,7 +549,7 @@ test('a secret field nested inside dispatch objects drops the row', () => {
   const rows = [
     { id: 'nested-secret', model: 'm1', state: 'ok', max_concurrency: 1,
       dispatch: { endpoint: 'ep_nested', base_url: url(ip(10, 0, 0, 9), 9000), rank: 1, roles: ['implementer'], family: 'meta', aliases: [],
-        headers: { 'X-Lane': 'lane-a', Authorization: 'Bearer sandbox-placeholder-not-a-secret' } } },
+        headers: { 'X-Lane': 'lane-a', Authorization: 'x' } } },
     { id: 'array-secret', model: 'm2', state: 'ok', max_concurrency: 1,
       dispatch: { endpoint: 'ep_arr', base_url: url(ip(10, 0, 0, 8), 9000), rank: 2, roles: ['implementer'], family: 'meta', aliases: [],
         steps: [{ name: 'a' }, { api_token: 'sandbox-placeholder-not-a-secret' }] } },

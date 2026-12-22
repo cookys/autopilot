@@ -4,6 +4,7 @@
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/lib/dispatch-review-fixtures.sh"
 export DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 
 # (a) quota error on stdout NDJSON, then loops forever (retry loop). Must exit promptly.
 STUB_QUOTA="$TEST_TMP/opencode-quota-loop"
@@ -19,7 +20,7 @@ SEOF
 chmod +x "$STUB_QUOTA"
 export QUOTA_PID_FILE="$TEST_TMP/quota.pid"
 START=$SECONDS
-OUT="$("$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_QUOTA" --timeout 60s 2>&1)"; EXIT=$?
+OUT="$("$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_QUOTA" --timeout 60s 2>&1)"; EXIT=$?
 ELAPSED=$((SECONDS - START))
 assert_eq "1" "$EXIT" "opencode quota loop: no_verdict exit 1"
 assert_contains "$OUT" 'engine_quota_exhausted' "opencode quota loop: distinct reason recorded"
@@ -35,7 +36,7 @@ STUB_TEXT="$TEST_TMP/opencode-quota-word"
 sed 's/conclusion=no concrete/conclusion=quota and rate limit handling reviewed, no concrete/' "$STUB_OPENCODE_JSON" > "$STUB_TEXT"
 grep -q quota "$STUB_TEXT" || fail "negative control stub lacks 'quota' (vacuous)"
 chmod +x "$STUB_TEXT"
-OUT="$("$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_TEXT" 2>&1)"; EXIT=$?
+OUT="$("$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_TEXT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "opencode review text containing 'quota' still reviewed"
 assert_not_contains "$OUT" 'engine_quota_exhausted' "opencode review text 'quota' is not quota exhaustion"
 
@@ -47,7 +48,7 @@ if [ "\$1" = "run" ]; then echo '{"type":"step_finish","part":{"cost":0.429,"tok
 exec "$STUB_OPENCODE_JSON" "\$@"
 SEOF
 chmod +x "$STUB_429"
-OUT="$("$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_429" 2>&1)"; EXIT=$?
+OUT="$("$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_429" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "opencode bare 429 number in non-text event still reviewed"
 assert_not_contains "$OUT" 'engine_quota_exhausted' "bare 429 number is not quota exhaustion"
 
@@ -59,7 +60,7 @@ if [ "\$1" = "run" ]; then echo 'reviewing quota handling in src/429.ts' >&2; fi
 exec "$STUB_OPENCODE_JSON" "\$@"
 SEOF
 chmod +x "$STUB_ERRTXT"
-OUT="$("$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_ERRTXT" 2>&1)"; EXIT=$?
+OUT="$("$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_ERRTXT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "opencode healthy stderr mentioning quota/429 still reviewed"
 assert_not_contains "$OUT" 'engine_quota_exhausted' "healthy stderr free text is not quota exhaustion"
 
@@ -79,10 +80,10 @@ _OLD_PATH="$PATH"; PATH="$NOSETSID_BIN"
 [ -z "$(type -P setsid)" ]; _nos=$?
 PATH="$_OLD_PATH"
 assert_eq "0" "$_nos" "no-setsid PATH really lacks setsid"
-OUT="$(PATH="$NOSETSID_BIN" "$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_OPENCODE_JSON" 2>&1)"; EXIT=$?
+OUT="$(PATH="$NOSETSID_BIN" "$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_OPENCODE_JSON" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "opencode without setsid: normal path works"
 START=$SECONDS
-OUT="$(PATH="$NOSETSID_BIN" "$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_QUOTA" --timeout 60s 2>&1)"; EXIT=$?
+OUT="$(PATH="$NOSETSID_BIN" "$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_QUOTA" --timeout 60s 2>&1)"; EXIT=$?
 ELAPSED=$((SECONDS - START))
 assert_contains "$OUT" 'engine_quota_exhausted' "opencode without setsid: quota still detected"
 [ "$ELAPSED" -lt 10 ]; assert_eq "0" "$?" "opencode without setsid: quota prompt (${ELAPSED}s)"
@@ -93,7 +94,7 @@ kill -0 "$PID" 2>/dev/null; assert_eq "1" "$?" "opencode without setsid: child g
 # (f) stdout structured quota error is prompt every time (5 repeats, each < 10s).
 for i in 1 2 3 4 5; do
   START=$SECONDS
-  OUT="$("$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_QUOTA" --timeout 60s 2>&1)"
+  OUT="$("$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_QUOTA" --timeout 60s 2>&1)"
   ELAPSED=$((SECONDS - START))
   case "$OUT" in *engine_quota_exhausted*) R=0;; *) R=1;; esac
   [ "$ELAPSED" -lt 10 ] || R=1
@@ -112,7 +113,7 @@ while :; do sleep 1; done
 SEOF
   chmod +x "$STUB_F"
   START=$SECONDS
-  OUT="$("$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_F" --timeout 60s 2>&1)"
+  OUT="$("$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_F" --timeout 60s 2>&1)"
   ELAPSED=$((SECONDS - START))
   assert_contains "$OUT" 'engine_quota_exhausted' "opencode error event with \"$FIELD\":429 is quota"
   [ "$ELAPSED" -lt 20 ]; assert_eq "0" "$?" "opencode $FIELD:429 prompt (${ELAPSED}s)"
@@ -124,7 +125,7 @@ if [ "\$1" = "run" ]; then echo '{"type":"step_finish","part":{"status_code":429
 exec "$STUB_OPENCODE_JSON" "\$@"
 SEOF
 chmod +x "$STUB_H"
-OUT="$("$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_H" 2>&1)"; EXIT=$?
+OUT="$("$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_H" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "opencode healthy event with code 429 fields still reviewed"
 assert_not_contains "$OUT" 'engine_quota_exhausted' "healthy event 429 fields are not quota exhaustion"
 
@@ -139,7 +140,7 @@ echo $$ > "$QUOTA_PID_FILE"
 while :; do sleep 1; done
 SEOF
 chmod +x "$STUB_LOOP"
-"$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_LOOP" --timeout 120s >/dev/null 2>&1 < /dev/null &
+"$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_LOOP" --timeout 120s >/dev/null 2>&1 < /dev/null &
 DR_PID=$!
 for _ in $(seq 1 50); do [ -s "$QUOTA_PID_FILE" ] && break; sleep 0.2; done
 PID="$(cat "$QUOTA_PID_FILE" 2>/dev/null)"
@@ -161,7 +162,7 @@ exit 1
 SEOF
 chmod +x "$STUB_FAST"
 for i in 1 2 3; do
-  OUT="$("$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_FAST" --timeout 60s 2>&1)"
+  OUT="$("$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_FAST" --timeout 60s 2>&1)"
   assert_contains "$OUT" 'engine_quota_exhausted' "opencode quota event then instant exit is quota ($i)"
 done
 
@@ -194,7 +195,7 @@ wait
 SEOF
 chmod +x "$STUB_GC"
 rm -f "$QUOTA_PID_FILE" "$GC_PID_FILE"
-OUT="$(PATH="$NOPK_BIN" STUB_GC_QUOTA=1 "$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_GC" --timeout 60s 2>&1)"
+OUT="$(PATH="$NOPK_BIN" STUB_GC_QUOTA=1 "$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_GC" --timeout 60s 2>&1)"
 assert_contains "$OUT" 'engine_quota_exhausted' "no setsid/pkill: quota detected"
 PID="$(cat "$QUOTA_PID_FILE" 2>/dev/null)"; GPID="$(cat "$GC_PID_FILE" 2>/dev/null)"; sleep 0.5
 [ -n "$PID" ] && [ -n "$GPID" ]; assert_eq "0" "$?" "no setsid/pkill: child and grandchild pids recorded"
@@ -203,7 +204,7 @@ kill -0 "$GPID" 2>/dev/null; assert_eq "1" "$?" "no setsid/pkill quota: grandchi
 [ -n "$GPID" ] && kill -KILL "$GPID" 2>/dev/null
 
 rm -f "$QUOTA_PID_FILE" "$GC_PID_FILE"
-PATH="$NOPK_BIN" STUB_GC_QUOTA= "$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_GC" --timeout 120s >/dev/null 2>&1 < /dev/null &
+PATH="$NOPK_BIN" STUB_GC_QUOTA= "$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_GC" --timeout 120s >/dev/null 2>&1 < /dev/null &
 DR_PID=$!
 for _ in $(seq 1 50); do [ -s "$GC_PID_FILE" ] && break; sleep 0.2; done
 PID="$(cat "$QUOTA_PID_FILE" 2>/dev/null)"; GPID="$(cat "$GC_PID_FILE" 2>/dev/null)"
@@ -214,7 +215,7 @@ kill -0 "$GPID" 2>/dev/null; assert_eq "1" "$?" "no setsid/pkill TERM: grandchil
 [ -n "$GPID" ] && kill -KILL "$GPID" 2>/dev/null
 
 # (c) normal stub unchanged.
-OUT="$("$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_OPENCODE_JSON" 2>&1)"; EXIT=$?
+OUT="$("$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_OPENCODE_JSON" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "opencode normal path exit 0"
 assert_contains "$OUT" '"verdict": "SHIP-AS-IS"' "opencode normal path verdict"
 

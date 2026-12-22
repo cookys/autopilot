@@ -5,6 +5,7 @@
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/lib/dispatch-review-fixtures.sh"
 export DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 
 # PATH without the session launcher (symlink farm of every PATH executable except it).
 SL=set; SL="${SL}sid"
@@ -44,7 +45,7 @@ for MODE in with without; do
   for Q in "" 1; do
     rm -f "$GC_PID_FILE"
     P="$PATH"; [ "$MODE" = without ] && P="$NOSL_BIN"
-    PATH="$P" STUB_ORPHAN_QUOTA="$Q" "$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_ORPHAN" --timeout 60s >/dev/null 2>&1 < /dev/null
+    PATH="$P" STUB_ORPHAN_QUOTA="$Q" "$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_ORPHAN" --timeout 60s >/dev/null 2>&1 < /dev/null
     GPID="$(cat "$GC_PID_FILE" 2>/dev/null)"; sleep 0.5
     [ -n "$GPID" ]; assert_eq "0" "$?" "orphan $MODE launcher quota=${Q:-0}: grandchild pid recorded"
     kill -0 "$GPID" 2>/dev/null; assert_eq "1" "$?" "orphan $MODE launcher quota=${Q:-0}: grandchild gone after child exit"
@@ -74,7 +75,7 @@ SEOF
 chmod +x "$STUB_FORK"
 for i in 1 2 3; do
   : > "$FORK_PID_FILE"
-  OUT="$(PATH="$NOSL_BIN" "$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_FORK" --timeout 60s 2>&1 < /dev/null)"
+  OUT="$(PATH="$NOSL_BIN" "$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_FORK" --timeout 60s 2>&1 < /dev/null)"
   assert_contains "$OUT" 'engine_quota_exhausted' "forker $i: quota detected"
   sleep 0.5
   ALIVE=0
@@ -99,7 +100,7 @@ SEOF
 chmod +x "$STUB_IMM"
 for i in 1 2 3 4 5 6; do
   rm -f "$GC_PID_FILE"
-  PATH="$NOSL_BIN" "$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_IMM" --timeout 60s >/dev/null 2>&1 < /dev/null
+  PATH="$NOSL_BIN" "$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_IMM" --timeout 60s >/dev/null 2>&1 < /dev/null
   GPID="$(cat "$GC_PID_FILE" 2>/dev/null)"; sleep 0.3
   [ -n "$GPID" ]; assert_eq "0" "$?" "immediate-exit $i: grandchild pid recorded"
   kill -0 "$GPID" 2>/dev/null; assert_eq "1" "$?" "immediate-exit $i: grandchild gone though root exited at once"
@@ -128,7 +129,7 @@ for SIG in TERM INT; do
   sleep 300 > /dev/null 2>&1 < /dev/null &
   BYSTANDER=$!
   set -m
-  PATH="$NOSL_BIN" "$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB_HANG" --timeout 120s >/dev/null 2>&1 < /dev/null &
+  PATH="$NOSL_BIN" "$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB_HANG" --timeout 120s >/dev/null 2>&1 < /dev/null &
   DR_PID=$!
   set +m
   for _ in $(seq 1 50); do [ -s "$GC_PID_FILE" ] && break; sleep 0.2; done
@@ -155,7 +156,7 @@ for MODE in quota plain; do
   BYSTANDER=$!
   if [ "$MODE" = quota ]; then STUB="$STUB_FORK"; else STUB="$STUB_IMM"; fi
   : > "$FORK_PID_FILE"; rm -f "$GC_PID_FILE"
-  PATH="$NOSL_BIN" "$SCRIPT" --runner opencode --model fixture --diff-file "$DIFF" --bin "$STUB" --timeout 60s >/dev/null 2>&1 < /dev/null
+  PATH="$NOSL_BIN" "$SCRIPT" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$DIFF" --bin "$STUB" --timeout 60s >/dev/null 2>&1 < /dev/null
   sleep 0.3
   kill -0 "$BYSTANDER" 2>/dev/null; assert_eq "0" "$?" "$MODE no launcher: unrelated process outside the group untouched"
   GPID="$(cat "$GC_PID_FILE" 2>/dev/null)"; [ -n "$GPID" ] && kill -KILL "$GPID" 2>/dev/null

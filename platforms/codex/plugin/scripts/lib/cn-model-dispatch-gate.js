@@ -407,6 +407,9 @@ function originAllowlisted(cwd, opts) {
 }
 function check(opts = {}) {
   const { runner = '', model = '', cwd = process.cwd(), files = [], env = process.env } = opts;
+  // Remember whether the caller named the endpoint before the defaults below fill it in: an explicit
+  // endpoint must stand on its own (01MADDVVQ2YC0F4RJGKK11Z9QA).
+  const callerEndpoint = String(opts.endpoint || '').trim() !== '';
   let { endpoint = '' } = opts;
   if (!endpoint && ['kimi', 'qoderclicn', 'opencode'].includes(String(runner).toLowerCase())) endpoint = String(runner).toLowerCase();
   if (!endpoint) endpoint = modelProvider(model);
@@ -447,7 +450,12 @@ function check(opts = {}) {
   // a loopback URL could be a tunnel or proxy to the cloud, so it is judged as a remote endpoint.
   if (host && isLocalHost(host, env) && family !== 'moonshot' && family !== 'minimax') return { allowed: true, family };
   const inventory = operatorsInventory(env);
-  const operator = inventory && (operatorFor(endpoint, host, inventory) || operatorFor(modelProvider(model), host, inventory));
+  const endpointOperator = inventory && operatorFor(endpoint, host, inventory);
+  // An endpoint the caller named explicitly must resolve to its own operator: it may not borrow the
+  // model-derived one (01MADDVVQ2YC0F4RJGKK11Z9QA). Otherwise an unlisted --endpoint on a barred
+  // model family fell back to the model's operator (opencode) and the private-code exception below
+  // let private-repo content through. Without an explicit endpoint the fallback stays.
+  const operator = callerEndpoint ? endpointOperator : (inventory && (endpointOperator || operatorFor(modelProvider(model), host, inventory)));
   if (!operator) return { allowed: false, family, cls: 'restricted_operator_unknown_endpoint', line: refusalLine(family, 'restricted_operator_unknown_endpoint') };
   if (!operator.restricted) return { allowed: true, family };
   const block = (cls) => ({ allowed: false, family, cls, line: refusalLine(family, cls) });

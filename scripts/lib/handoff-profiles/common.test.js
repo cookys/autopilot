@@ -87,7 +87,7 @@ test('worker profile tasks read is scoped the same way and still writes on failu
   fs.writeFileSync(out, JSON.stringify(rows));
   const log = path.join(d, 'worker-args.log');
   const bin = withFleetStub(d, { out, log });
-  const res = worker.collect({ seat: 'lane--claude', timeoutMs: 5000, cwd: d, env: baseEnv(d, bin, { FLEET_ADDRESS: 'ns/courier/member1' }), sessionId: 'S1' });
+  const res = worker.collect({ seat: 'member1', timeoutMs: 5000, cwd: d, env: baseEnv(d, bin, { FLEET_ADDRESS: 'ns/courier/member1' }), sessionId: 'S1' });
   assert.strictEqual(res.sources.tasks.status, 'ok', JSON.stringify(res.sources.tasks));
   assert.match(fs.readFileSync(log, 'utf8'), /--assignee[ \t]+ns\/courier\/member1/);
   const res2 = worker.collect({ seat: 'lane--claude', timeoutMs: 5000, cwd: d, env: baseEnv(d, withFleetStub(d, { fail: 3 })), sessionId: 'S1' });

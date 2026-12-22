@@ -204,7 +204,7 @@ test('worker profile reads the real fleet tasks shape (task_id/state), open ones
   const stub = path.join(sb.d, 'fleet-tasks');
   const rows = [{ task_id: ID1, state: 'running', title: 'open one', assignee: 'lane--claude' }, { task_id: '01M8Q7AVS0DF2PRNWNXBK7J5H9', state: 'done', title: 'closed', assignee: 'lane--claude' }];
   fs.writeFileSync(stub, `#!/bin/sh\ncat <<'EOF'\n${JSON.stringify(rows)}\nEOF\n`, { mode: 0o755 });
-  const r = spawnSync(process.execPath, [WRITER, '--seat', 'lane--claude', '--role', 'worker', '--trigger', 'manual', '--cwd', path.join(sb.d, 'repo')], { env: { ...sb.env, FLEET_BIN: stub }, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [WRITER, '--seat', 'lane--claude', '--role', 'worker', '--trigger', 'manual', '--cwd', path.join(sb.d, 'repo')], { env: { ...sb.env, FLEET_BIN: stub, FLEET_ADDRESS: 'ns/courier/lane--claude' }, encoding: 'utf8' });
   assert.strictEqual(r.status, 0, r.stderr);
   const t = fs.readFileSync(path.join(sb.d, 'root', 'lane--claude', JSON.parse(r.stdout).file), 'utf8');
   assert.match(t, /### tasks \(status: ok, observed_at: /);

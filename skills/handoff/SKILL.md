@@ -44,8 +44,10 @@ The script writes the machine part (in-flight tickets, git state, last operator 
 3. **Hand it in**:
 
    ```bash
-   node <plugin>/scripts/handoff-note.js --seat <seat member, e.g. pm--claude> --role <pm|worker> --trigger manual --json-file <scratch.json>
+   node <plugin>/scripts/handoff-note.js --seat <seat member or ns/courier/member, e.g. pm--claude> --role <pm|worker> --trigger manual --json-file <scratch.json>
    ```
+
+   `--seat` accepts a short seat name or a full `ns/courier/member` address; when the environment has no `FLEET_ADDRESS`, pass the full address. With a full address the storage directory is the same as for the short seat name.
 
    Exit 0 prints the written file; exit 2 names each failing field and why: fix those and run again (nothing was written). `--trigger stop` is what the Stop gate's message asks for.
 

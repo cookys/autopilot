@@ -53,14 +53,28 @@ function noteBody(text) {
   return i < 0 ? null : text.slice(i + NOTE_HEAD.length + 2).replace(/\s+$/, '');
 }
 
+// `--seat` accepts a short member name or a full ns/courier/member address. Storage always uses the short
+// member name, so a full address lands in the same directory as `--seat <member>`.
+function parseSeat(raw) {
+  if (store.validSeat(raw)) return { seat: raw, address: null };
+  const addr = store.normAddress(raw);
+  if (!addr) return null;
+  const parts = addr.split('/');
+  if (!parts.every((p) => store.validSeat(p))) return null;
+  return { seat: parts[2], address: addr };
+}
+
 function write(opts) {
   const env = opts.env || process.env;
-  const { seat, role, trigger } = opts;
-  if (!store.validSeat(seat)) return { exit: 3, error: 'invalid --seat' };
+  const { role, trigger } = opts;
+  const parsedSeat = parseSeat(opts.seat);
+  if (!parsedSeat) return { exit: 3, error: 'invalid --seat' };
+  const seat = parsedSeat.seat;
+  const profileSeat = parsedSeat.address || seat;
   if (!['pm', 'worker'].includes(role)) return { exit: 3, error: '--role must be pm or worker' };
   if (!store.TRIGGERS.has(trigger)) return { exit: 3, error: 'bad --trigger' };
   const timeoutMs = Number(opts.timeoutMs || env.AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS || 3000);
-  const profile = require(`./lib/handoff-profiles/${role}.js`).collect({ seat, timeoutMs, cwd: opts.cwd || process.cwd(), env, sessionId: opts.session_id });
+  const profile = require(`./lib/handoff-profiles/${role}.js`).collect({ seat: profileSeat, timeoutMs, cwd: opts.cwd || process.cwd(), env, sessionId: opts.session_id });
 
   if (trigger === 'precompact' && (opts.noteFile || opts.noteObj)) return { exit: 3, error: 'precompact never writes a new model section (it carries the previous one)' };
   let noteText = null;

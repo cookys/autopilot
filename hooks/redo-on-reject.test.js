@@ -145,6 +145,7 @@ test('negative controls: near-notice text does not trigger the hook', () => {
       try {
         const t = path.join(d, 'transcript');
         fs.writeFileSync(t, row + '\n');
+        fs.rmSync(f.calls, { force: true });
         const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: t, cwd: f.dir }), env: { ...env, AUTOPILOT_STATE_DIR: d }, encoding: 'utf8' });
         assert.equal(r.status, 0);
         assert.equal(fs.existsSync(f.calls), false, `false trigger dispatched: ${row.slice(0, 120)}`);
@@ -320,6 +321,7 @@ test('off switch: env and config.json disable the whole hook', () => {
     for (const v of ['off', '0', 'false', 'no', 'OFF', ' false ']) {
       const d = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-off-env-'));
       try {
+        fs.rmSync(f.calls, { force: true });
         const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: f.transcript, cwd: f.dir }), env: { ...f.env, AUTOPILOT_STATE_DIR: d, AUTOPILOT_REDO_ON_REJECT: v }, encoding: 'utf8' });
         assert.equal(r.status, 0);
         assert.equal(r.stdout, '');
@@ -343,6 +345,7 @@ test('off switch: env and config.json disable the whole hook', () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-off-on-'));
     try {
       const cfgFile = path.join(d, 'config.json');
+      fs.rmSync(f.calls, { force: true });
       fs.writeFileSync(cfgFile, JSON.stringify({ hooks: { 'redo-on-reject': true } }));
       const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: f.transcript, cwd: f.dir }), env: { ...f.env, AUTOPILOT_STATE_DIR: d, AUTOPILOT_CONFIG_FILE: cfgFile }, encoding: 'utf8' });
       assert.equal(r.status, 0);
@@ -352,6 +355,7 @@ test('off switch: env and config.json disable the whole hook', () => {
     const d2 = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-off-bad-'));
     try {
       const cfgFile = path.join(d2, 'config.json');
+      fs.rmSync(f.calls, { force: true });
       fs.writeFileSync(cfgFile, '{ not json');
       const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: f.transcript, cwd: f.dir }), env: { ...f.env, AUTOPILOT_STATE_DIR: d2, AUTOPILOT_CONFIG_FILE: cfgFile }, encoding: 'utf8' });
       assert.equal(r.status, 0);
@@ -539,6 +543,7 @@ test('negative control: the exact three-state whitelist keeps widened/case-varia
     // Guard: the exact-match whitelist keeps every widened/variant state out of the queue and
     // audits it as not-open; the shared stub dispatch target is never touched.
     for (const state of states) {
+      fs.rmSync(calls, { force: true });
       const stateDir = runState(state, hook);
       try {
         assert.equal(fs.existsSync(calls), false, `whitelist let a widened state dispatch: ${state}`);
@@ -566,6 +571,7 @@ test('negative control: the exact three-state whitelist keeps widened/case-varia
       fs.appendFileSync(admitTranscript, noticeRow(task));
       const admitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-neg-admit-'));
       try {
+        fs.rmSync(calls, { force: true });
         const r = spawnSync(process.execPath, [copy], { input: JSON.stringify({ transcript_path: admitTranscript, cwd: dir }), env: { ...env, STATE: admitState, AUTOPILOT_STATE_DIR: admitDir }, encoding: 'utf8' });
         assert.equal(r.status, 0);
         assert.equal(fs.existsSync(calls), true, `reverted gate did not dispatch the admitted state: ${admitState} (test cannot discriminate)`);
@@ -573,7 +579,8 @@ test('negative control: the exact three-state whitelist keeps widened/case-varia
       fs.rmSync(calls, { force: true });
       // Positive leg (race proof): the SAME dispatch through the async stub (detached child
       // writes after a delay) must be caught by the bounded wait instead of an immediate read.
-      fs.writeFileSync(calls, '');
+      // No empty calls file is recreated here: the wait must observe real content, not the
+      // mere existence of a file the previous leg left behind.
       const admit2Transcript = path.join(dir, 'transcript-admit2');
       fs.writeFileSync(admit2Transcript, '');
       fs.appendFileSync(admit2Transcript, noticeRow(task));
@@ -581,7 +588,7 @@ test('negative control: the exact three-state whitelist keeps widened/case-varia
       try {
         const r = spawnSync(process.execPath, [copy], { input: JSON.stringify({ transcript_path: admit2Transcript, cwd: dir }), env: { ...env, STATE: admitState, AUTOPILOT_STATE_DIR: admit2Dir, REDO_DISPATCH: path.join(dir, 'redo.js-async') }, encoding: 'utf8' });
         assert.equal(r.status, 0);
-        const sawDispatch = waitFor(() => fs.existsSync(calls), { timeoutMs: 3000 });
+        const sawDispatch = waitFor(() => fs.existsSync(calls) && fs.readFileSync(calls, 'utf8').includes('dispatch'), { timeoutMs: 3000 });
         assert.equal(sawDispatch, true, 'bounded wait did not catch the async dispatch record');
       } finally { fs.rmSync(admit2Dir, { recursive: true, force: true }); }
     } finally { fs.rmSync(copy, { force: true }); }

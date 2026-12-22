@@ -189,6 +189,10 @@ for (const cmd of ["echo '=' x", 'echo "a = b"', 'echo foo = bar', '[ "$x" = y ]
     assert.doesNotMatch(run(cmd, { shell: 'zsh' }).ctx, /zsh-expansion/);
   });
 }
+test('heredoc in substitution is data (rule 3, zsh)', () => {
+  const r = run('git commit -m "$(cat <<\'EOF\'\nsee hooks/*.zzq and =x\nEOF\n)"', { shell: 'zsh' });
+  assert.doesNotMatch(r.ctx, /zsh-expansion/);
+});
 
 test('mode off silences the guard', () => {
   const r = run('nohup scripts/dispatch-review.sh x &', { env: { AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE: 'off' } });
@@ -246,12 +250,12 @@ for (const cmd of ['echo ${e}', 'bash -c \'x=${(L)e}\'', "bash -c 'echo ${(L)e}'
 
 // ---- `$(…)` with parens / backticks / nesting in a heredoc body (commit & PR messages) ----
 const MSG2 = [
-  "git commit -m \"$(cat <<'EOF'\nfix: avoid `nohup scripts/dispatch-review.sh x &` (note)\nEOF\n)\"",
-  "git commit -m \"$(cat <<'EOF'\nsubject\n\nnohup scripts/dispatch-review.sh x & (see (a) and (b))\nEOF\n)\"",
-  "git commit -m \"$(cat <<'EOF'\nunbalanced ( paren and ) another ) )\n`nohup scripts/dispatch-review.sh x &`\nEOF\n)\"",
-  "git commit -m \"$(cat <<'EOF'\nopen ( only\n$(nohup scripts/dispatch-review.sh x &)\nEOF\n)\"",
-  "gh pr create --body \"$(cat <<'EOF'\n- item (one)\n- `setsid -f scripts/dispatch-review.sh x`\nEOF\n)\"",
-  "git commit -m \"$(cat <<-'EOF'\n\tnohup scripts/dispatch-review.sh x & (y\n\tEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nfix: avoid `pkill -f myworker` (note)\nEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nsubject\n\npkill -f myworker (see (a) and (b))\nEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nunbalanced ( paren and ) another ) )\n`pkill -f myworker`\nEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nopen ( only\n$(pkill -f myworker)\nEOF\n)\"",
+  "gh pr create --body \"$(cat <<'EOF'\n- item (one)\n- `pkill -f myworker`\nEOF\n)\"",
+  "git commit -m \"$(cat <<-'EOF'\n\tpkill -f myworker (y\n\tEOF\n)\"",
 ];
 for (const cmd of MSG2) {
   test(`parens/backticks in a heredoc inside $(…) are data: ${JSON.stringify(cmd).slice(0, 60)}`, () => {
@@ -260,6 +264,19 @@ for (const cmd of MSG2) {
     assert.doesNotMatch(r.ctx, /zsh-expansion/);
   });
 }
+test('a REAL detached rail inside a substitution is still denied', () => {
+  assert.strictEqual(run('echo "$(pkill -f myworker)"').deny, true);
+});
+test('nested $( $( ) ) with a real detached rail inside is still denied', () => {
+  assert.strictEqual(run('echo "$(echo $(pkill -f myworker))"').deny, true);
+  assert.strictEqual(run('echo "$(echo "$(printf \'(\'; pkill -f myworker)")"').deny, true);
+});
+test('nested $( $( ) ) around a heredoc is data', () => {
+  assert.strictEqual(run("echo \"$(echo \"$(cat <<'EOF'\npkill -f myworker & (y\nEOF\n)\")\")\"").deny, false);
+});
+test('a quoted paren inside $(…) does not end it early', () => {
+  assert.strictEqual(run("echo \"$(printf ')' ; pkill -f myworker)\"").deny, true);
+});
 const { findSubstitutions } = require('../scripts/lib/bash-launch-rules.js');
 test('findSubstitutions: depth-aware, skips quotes and heredocs', () => {
   assert.deepStrictEqual(findSubstitutions('a $(b $(c) d) e'), ['b $(c) d']);
@@ -334,7 +351,7 @@ slowTest('real hook under zsh: `ls <huge dir>/*` and `/*.zza` stay under 100 ms 
     assert.ok(best < 100, `${cmd.slice(0, 12)}… took ${best.toFixed(0)} ms`);
   }
 });
-test('crafted quadratic input (`[a` x 25000): costs within 3x of a small one, zsh rule skipped', () => {
+test('crafted quadratic input (`[a` x 25000): costs within 3x of a small one, zsh rule skipped, blocking rule still runs', () => {
   const bomb = '[a'.repeat(25000);
   const small = '[a'.repeat(100);
   const { r } = wallMs(`ls ${bomb}`);
@@ -342,6 +359,7 @@ test('crafted quadratic input (`[a` x 25000): costs within 3x of a small one, zs
   const cost = bestWall(`ls ${bomb}`);
   assert.ok(cost < 3 * base + 20, `${cost.toFixed(0)} ms for 25000 units vs ${base.toFixed(0)} ms for 100`);
   assert.doesNotMatch(r.ctx, /zsh-expansion/);
+  assert.strictEqual(run(`ls ${bomb}; pkill -f myworker`, { shell: 'zsh' }).deny, true);
 });
 slowTest('crafted quadratic input (`[a` x 25000): still fast (< 100 ms)', () => {
   const { ms } = wallMs(`ls ${'[a'.repeat(25000)}`);
@@ -433,6 +451,10 @@ slowTest('segments() stays linear-ish: `} & ` x 4000 and a 64 KB input are each 
     const best = Math.min(...[1, 2, 3].map(() => wallMs(cmd).ms));
     assert.ok(best < 100, `${cmd.length} chars took ${best.toFixed(0)} ms`);
   }
+});
+test('oversized input: an active blocking rule still runs', () => {
+  assert.strictEqual(run(`${'a;'.repeat(9000)} pkill -f myworker`).deny, true);
+  assert.strictEqual(run(`${'a;'.repeat(9000)} pkill -f [m]yworker`).deny, false);
 });
 // ---- BL-0153 review: ReDoS guard. A catastrophic pattern must be unjudgeable (never run) and return fast. ----
 {

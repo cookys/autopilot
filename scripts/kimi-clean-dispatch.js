@@ -94,8 +94,8 @@ function entryChecks(a, env) {
   // Private = data-class-policy says private: registered private or unregistered, and an unreadable
   // or corrupt registry fails closed to private. A registered internal lane is the only non-private
   // shape here; registered infra is still refused.
-  if (dataClass.laneIsPrivate(lane)) throw new Refusal('private_lane', `lane ${lane} is private (registered private, unregistered, or registry unreadable)`);
-  const info = dataClass.laneEntry(lane, dataClass.loadLanes());
+  if (dataClass.laneIsPrivate(lane, undefined, env)) throw new Refusal('private_lane', `lane ${lane} is private (registered private, unregistered, or registry unreadable)`);
+  const info = dataClass.laneEntry(lane, dataClass.loadLanes(env));
   if (info.data_class !== 'internal' || !info.registered) throw new Refusal('private_lane', `lane ${lane} is ${info.registered ? info.data_class : 'unregistered (treated as private)'}`);
   if (!(mech.roles || []).includes(a.role)) throw new Refusal('role_not_mechanical', `role ${a.role} (mechanical roles: ${(mech.roles || []).join(', ')})`);
   if (!['T0', 'T1'].includes(a.tier.toUpperCase())) throw new Refusal('tier', 'tier must be T0 or T1');
@@ -113,7 +113,7 @@ function scratchEntryChecks(a, env) {
   // as well, but a race lane matching kimi_scratch_lanes may still pass: the pattern check
   // below is what admits it.
   let lanes;
-  try { lanes = dataClass.loadLanes(); } catch { throw new Refusal('private_lane', `lane ${lane} is private (registry unreadable)`); }
+  try { lanes = dataClass.loadLanes(env); } catch { throw new Refusal('private_lane', `lane ${lane} is private (registry unreadable)`); }
   if (dataClass.laneIsPrivate(lane, lanes)) {
     const info = dataClass.laneEntry(lane, lanes);
     if (info.registered) throw new Refusal('private_lane', `lane ${lane} is ${info.data_class}`);

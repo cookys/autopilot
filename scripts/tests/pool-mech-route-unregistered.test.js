@@ -61,6 +61,12 @@ test('unreadable or corrupt lanes registry: a named lane is private, so Chinese-
       const kimi = { engine: 'kimi', runner: 'kimi', model: 'kimi-k3', pool: 'kimi' };
       assert.equal(decide(kimi, {}, { ...env, AUTOPILOT_LANE: 'lane-a' }).code, 3, `registry ${badPath}: decide refuses kimi`);
       assert.equal(decide(kimi, {}, { ...env, AUTOPILOT_LANE: '' }).code, 0, `registry ${badPath}: decide with no lane name allows kimi`);
+      // The bad registry path is set in `env` above, before any decide call: even a
+      // normally-internal lane (autopilot) fails closed to private when the registry
+      // cannot be read, so a cloud Chinese model is refused and a local one passes.
+      const local = { engine: 'qwen4', runner: 'cc-shim', model: 'qwen4-a3b', endpoint: 'qwen4_35b_local', local: true };
+      assert.equal(decide(kimi, {}, { ...env, AUTOPILOT_LANE: 'autopilot' }).code, 3, `registry ${badPath}: decide refuses kimi on autopilot`);
+      assert.equal(decide(local, {}, { ...env, AUTOPILOT_LANE: 'autopilot' }).code, 0, `registry ${badPath}: decide allows a local model on autopilot`);
       // laneIsPrivate reads process.env at call time (loadLanes), so point the test process at the bad registry too.
       process.env.AUTOPILOT_DATA_CLASS_LANES_PATH = badPath;
       assert.equal(laneIsPrivate('lane-a'), true, `registry ${badPath}: laneIsPrivate fails closed`);

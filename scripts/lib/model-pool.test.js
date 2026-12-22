@@ -981,13 +981,8 @@ test('feed with only cloud_pools/engine_rules/local_engines/roles: no warn, sect
   assert.equal(out.private_kimi, false);
   assert.equal(out.role_allow_listed, true);
   assert.equal(out.role_allow_other, true);
-<<<<<<< HEAD
-  assert.equal(fs.existsSync(path.join(box.auto, 'model-pool.cache.json')), false, 'all-builtin feed does not write cache');
-  const refused = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
-=======
   assert.equal(fs.existsSync(path.join(box.auto, 'model-pool.cache.json')), true, 'feed-sourced local_engines is cached');
-  const refused = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
->>>>>>> origin/develop
+  const refused = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(refused.status, 3, refused.stderr);
   assert.doesNotMatch(refused.stderr, /model-pool: warn/);
 

@@ -35,7 +35,7 @@ function decide(resolved, opts, env) {
   const lane = String(env.AUTOPILOT_LANE || '').trim().toLowerCase();
   // Shared with pool-mech-route.js: registered private or unregistered; an unreadable or corrupt
   // registry fails closed to private. An empty lane name keeps the old behaviour (not private).
-  const isPrivate = laneIsPrivate(lane);
+  const isPrivate = laneIsPrivate(lane, undefined, env);
   if (isPrivate
     && new RegExp(cfg.private_barred_model_pattern, 'i').test(`${runner} ${engine} ${resolved.model}`)
     && !privateNameOk(resolved.model, resolved.endpoint)) {

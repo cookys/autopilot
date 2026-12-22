@@ -144,22 +144,15 @@
 #                                              #   AUTOPILOT_ALLOW_CLOUD_FALLBACK=1). Default off:
 #                                              #   unavailable endpoints fail closed (exit 1,
 #                                              #   engine_unavailable) without switching to cloud.
-#       LOCAL-BUSY MINIMAX FALLBACK (operator 12-09): the unpinned implementer default seat is
-#                                              #   local (Qwen4, then 27b). When the local slot probe
-#                                              #   at selection time reports the slots full
-#                                              #   (no_free_slot) or the local engine unavailable
-#                                              #   (draining / endpoint not ready), the dispatch
-#                                              #   switches once to the cloud minimax seat — cc-shim +
-#                                              #   endpoint minimax + MiniMax-M3, the shed-route's
-#                                              #   existing minimax configuration, never kimi. The
-#                                              #   result JSON carries fell_back {trigger, error_class,
-#                                              #   to_rung, fallback {from,to,reason}} plus an
-#                                              #   actual_engine line on stdout; never a silent
-#                                              #   switch. A seat failing the shed-style pre-checks
-#                                              #   (resolve-endpoint, CN gate, data class) is not
-#                                              #   switched to and the refusal is printed on stderr.
-#                                              #   Off: AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK=0
-#                                              #   restores the pace fall-through.
+#       LOCAL-BUSY GROK FALLBACK (Fleet 01MAEC9WN3): the unpinned implementer takes the local
+#                                              #   seat (published list, then in-code endpoints). When
+#                                              #   every local candidate fails or is full (no_free_slot
+#                                              #   / draining) the run switches once to grok/grok-4.7 —
+#                                              #   never to a cloud MiniMax seat. Each candidate's
+#                                              #   failure is printed; the result carries fell_back.
+#                                              #   No local-slot queue exists, so there is no wait.
+#                                              #   When grok cannot be used either: engine_unavailable,
+#                                              #   exit 1.
 #       [--fleet-readonly]                    # expose only read-only fleet commands through a host broker
 #                                             #   (bwrap only). Also the pair-flag for --sandbox read-only: a
 #                                             #   read-only readback that must not write.
@@ -8043,50 +8036,46 @@ pace_cloud_fallback() {
   printf 'actual_engine: codex/ (requested %s/%s; reason pace_cloud_fallback)\n' "$_req_runner" "$_req_model"
   return 1
 }
-# Operator 12-09 fallback (Fleet-Task 01M99NQP8Z2JJ1959P3G58A98J): the implementer default seat
-# is local (Qwen4, then 27b). When the local slot probe at selection time reports the slots full
-# (no_free_slot) or the local engine unavailable (draining / endpoint not ready), switch once to
-# the cloud minimax seat — cc-shim + endpoint minimax + MiniMax-M3, the shed-route's existing
-# minimax configuration, never kimi. The switch is recorded in the result JSON (fell_back with
-# trigger and reason) and on stdout (actual_engine line); never silent. A seat that fails the
-# shed-route-style pre-checks (resolve-endpoint, CN gate, data class) is not switched to and the
-# refusal is printed; the normal pace fall-through continues. Off:
-# AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK=0.
-local_busy_minimax_fallback() { # $1 slot reason, $2 slot detail
-  [ "${AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK:-1}" != "0" ] || return 1
+# Local exhausted (Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47): the unpinned implementer's local
+# candidates all failed or are full (no_free_slot / draining). No local-slot queue exists, so the
+# run switches once to the grok seat; a cloud MiniMax seat is never chosen here. The switch is
+# recorded in the result JSON (fell_back) and on stdout (actual_engine line). A grok seat that
+# cannot be used (binary missing, CN gate, data class) ends the run: engine_unavailable, exit 1.
+local_busy_grok_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
   case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
   local _reason="$1" _detail="${2:-}"
-  local _fb_runner="cc-shim" _fb_model="MiniMax-M3" _fb_endpoint="minimax"
-  # Pre-checks mirror the shed route's minimax branch: never switch to a seat a later
-  # gate would refuse; the refusal is printed, never silent.
-  if ! bash "$SELF_DIR/resolve-endpoint.sh" "$_fb_endpoint" >/dev/null 2>&1; then
-    printf 'local-busy-minimax-fallback: skipped: resolve-endpoint %s failed\n' "$_fb_endpoint" >&2
-    return 1
+  local _fb_runner="grok" _fb_model="grok-4.7" _fb_why="" _fb_msg=""
+  if ! command -v "$GROK_BIN" >/dev/null 2>&1 && ! command -v "$(runner_bin_fallback "$GROK_BIN")" >/dev/null 2>&1; then
+    _fb_why="grok binary not found: $GROK_BIN"
+  elif ! _fb_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_fb_runner" --model "$_fb_model" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)"; then
+    _fb_why="cn gate refused (${_fb_msg:-rc_nonzero})"
+  elif ! _fb_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "$_fb_model" --runner "$_fb_runner" 2>&1 >/dev/null)"; then
+    _fb_why="data class refused (${_fb_msg:-rc_nonzero})"
   fi
-  local _fb_gate_msg="" _fb_dc_msg=""
-  if ! _fb_gate_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_fb_runner" --model "$_fb_model" --endpoint "$_fb_endpoint" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)"; then
-    printf 'local-busy-minimax-fallback: skipped: cn gate refused (%s)\n' "${_fb_gate_msg:-rc_nonzero}" >&2
-    return 1
+  if [ -n "$_fb_why" ]; then
+    printf 'engine_unavailable: %s/%s reason %s\n' "$_fb_runner" "$_fb_model" "$_reason"
+    printf 'local-busy-grok-fallback: grok unusable: %s\n' "$_fb_why" >&2
+    record_task_fail_line "engine_unavailable" "" "local $_reason; grok unusable"
+    exit 1
   fi
-  if ! _fb_dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "$_fb_model" --runner "$_fb_runner" --endpoint "$_fb_endpoint" 2>&1 >/dev/null)"; then
-    printf 'local-busy-minimax-fallback: skipped: data class refused (%s)\n' "${_fb_dc_msg:-rc_nonzero}" >&2
-    return 1
+  # Same engine preflight the pace path ran here: it records the grok seat's capacity/auth state.
+  # The seat is fixed, so a skip reason is printed and grok still runs; a real outage ends as
+  # grok's own engine_unavailable.
+  local _fb_ep=""
+  _fb_ep="$(node "$SELF_DIR/lib/engine-preflight.js" --fallback-on-all-skipped --candidates-json '[{"runner":"grok","model":"grok-4.7"}]' 2>/dev/null)" || _fb_ep=""
+  if [ -n "$_fb_ep" ]; then
+    ENGINE_PREFLIGHT_JSON="$_fb_ep"
+    node -e 'const j=JSON.parse(process.argv[1]);process.stderr.write(`engine-preflight: read ${j.table_path} generated_at=${j.generated_at}; ${j.skipped.map(x=>`skipped ${x.runner}:${x.model} (${x.reason})`).join(", ")}${j.skipped.length?"; ":""}chosen ${j.chosen.runner}:${j.chosen.model}\n`)' "$_fb_ep" || true
   fi
-  # Build the record before the switch: a switch that cannot be recorded is a silent switch.
   local _fb_from_model _fb_from_endpoint _fb_trigger _fb_to_rung
   _fb_from_model="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.family||"qwen"))}catch{process.stdout.write("qwen")}' "${LOCAL_FALLBACK_JSON:-null}")"
   _fb_from_endpoint="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.endpoint||"qwen_local"))}catch{process.stdout.write("qwen_local")}' "${LOCAL_FALLBACK_JSON:-null}")"
   _fb_trigger="engine_unavailable"
   case "$_detail" in *all_full*) _fb_trigger="local_slots_full" ;; esac
-  _fb_to_rung="${_fb_runner}/${_fb_model}#${_fb_endpoint}"
+  _fb_to_rung="${_fb_runner}/${_fb_model}"
   # node -e: argv[1] is the first argument (there is no script-path slot).
   FELL_BACK_JSON="$(node -e '
-const fromModel = process.argv[1] || "qwen";
-const fromEndpoint = process.argv[2] || "qwen_local";
-const reason = process.argv[3] || "no_free_slot";
-const detail = process.argv[4] || "";
-const trigger = process.argv[5] === "local_slots_full" ? "local_slots_full" : "engine_unavailable";
-const toRung = process.argv[6];
+const [fromModel, fromEndpoint, reason, detail, trigger, toRung] = process.argv.slice(1);
 process.stdout.write(JSON.stringify({
   from_runner: "local",
   from_model: fromModel,
@@ -8095,21 +8084,17 @@ process.stdout.write(JSON.stringify({
   to_rung: toRung,
   trigger: trigger,
   detail: detail,
-  fallback: {
-    from: "local@" + fromModel + "#" + fromEndpoint,
-    to: toRung,
-    reason: reason,
-  },
+  fallback: { from: "local@" + fromModel + "#" + fromEndpoint, to: toRung, reason: reason },
   probe: null,
 }));
 ' "$_fb_from_model" "$_fb_from_endpoint" "$_reason" "$_detail" "$_fb_trigger" "$_fb_to_rung")" || FELL_BACK_JSON=""
-  if [ -z "$FELL_BACK_JSON" ] || ! node -e 'JSON.parse(process.argv[1])' "$FELL_BACK_JSON" 2>/dev/null; then
-    printf 'local-busy-minimax-fallback: skipped: the fallback record could not be built\n' >&2
-    FELL_BACK_JSON=""
-    return 1
+  if [ -z "$FELL_BACK_JSON" ]; then
+    printf 'engine_unavailable: %s/%s reason %s\n' "$_fb_runner" "$_fb_model" "$_reason"
+    printf 'local-busy-grok-fallback: the fallback record could not be built\n' >&2
+    exit 1
   fi
-  RUNNER="$_fb_runner"; ENDPOINT="$_fb_endpoint"; MODEL="$_fb_model"; MODEL_IS_DEFAULT=0
-  MINIMAX_BUSY_FALLBACK=1
+  RUNNER="$_fb_runner"; ENDPOINT=""; MODEL="$_fb_model"; MODEL_IS_DEFAULT=0
+  LOCAL_BUSY_FALLBACK=1
   LOCAL_PROGRESS_DEFAULTS=0   # off the local seat: the standard watchdog defaults return
   printf 'actual_engine: %s/%s (requested local/%s; reason %s)\n' "$_fb_runner" "$_fb_model" "$_fb_from_model" "$_reason"
   return 0
@@ -8122,7 +8107,7 @@ process.stdout.write(JSON.stringify({
 # or AUTOPILOT_QUALIFICATION_OVERRIDE is set. Explicit --runner never falls back.
 LOCAL_FALLBACK_JSON="${AUTOPILOT_LOCAL_FALLBACK_PRESET:-null}"
 LOCAL_SLOTS_JSON=null
-MINIMAX_BUSY_FALLBACK=""
+LOCAL_BUSY_FALLBACK=""
 SHED_ROUTE_JSON=null
 SHED_ROUTE_MANIFEST_JSON=null
 SHED_ROUTE_TARGET=""
@@ -8214,7 +8199,7 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
   LOCAL_SLOT_FLEET_TASK_RAW="$(awk '/^[[:space:]]*Fleet-Task:/ { sub(/^[[:space:]]*Fleet-Task:[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); print; exit }' "$PROMPT_FILE")"
   export LOCAL_SLOT_FLEET_TASK_RAW
   _slot_line="$(node "$SELF_DIR/lib/local-impl-slot.js" --prompt-file "$PROMPT_FILE" --cwd "$(pwd)")"
-  _slot_parsed="$(node -e 'let o; try{o=JSON.parse(process.argv[1]);}catch{o={choose:false,reason:"no_free_slot",detail:"lease_query_failed:malformed"};} const fb={reason:o.reason||"no_free_slot"}; if(o.reason==="local_ctx_over") Object.assign(fb,{est_tokens:o.est_tokens,limit:o.limit}); else fb.detail=String(o.detail||""); if(o.family==="glm"||o.local_fallback_from) Object.assign(fb,{family:o.family||"glm",endpoint:o.endpoint||"glm_local",local_fallback_from:o.local_fallback_from||null}); console.log(o.choose?"choose":"fallback"); console.log(JSON.stringify(o.local_lease||null)); console.log(JSON.stringify(o.local_slots||null)); console.log(o.lease_url||""); console.log(o.lease_token_env||""); console.log(JSON.stringify(fb));' "$_slot_line")"
+  _slot_parsed="$(node -e 'let o; try{o=JSON.parse(process.argv[1]);}catch{o={choose:false,reason:"no_free_slot",detail:"lease_query_failed:malformed"};} const fb={reason:o.reason||"no_free_slot"}; if(o.reason==="local_ctx_over") Object.assign(fb,{est_tokens:o.est_tokens,limit:o.limit}); else fb.detail=String(o.detail||""); if(o.family==="glm"||o.local_fallback_from||(o.choose&&o.family&&o.endpoint)) Object.assign(fb,{family:o.family||"glm",endpoint:o.endpoint||"glm_local",local_fallback_from:o.local_fallback_from||null}); console.log(o.choose?"choose":"fallback"); console.log(JSON.stringify(o.local_lease||null)); console.log(JSON.stringify(o.local_slots||null)); console.log(o.lease_url||""); console.log(o.lease_token_env||""); console.log(JSON.stringify(fb));' "$_slot_line")"
   _slot_kind="$(printf '%s\n' "$_slot_parsed" | sed -n '1p')"
   if [ "$_slot_kind" = "choose" ]; then
     _lease_json="$(printf '%s\n' "$_slot_parsed" | sed -n '2p')"
@@ -8278,8 +8263,9 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
     LOCAL_SLOTS_JSON=null
     _slot_fb_reason="$(node -e 'try{process.stdout.write(JSON.parse(process.argv[1]).reason||"")}catch{}' "$LOCAL_FALLBACK_JSON")"
     _slot_fb_detail="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).detail||""))}catch{}' "$LOCAL_FALLBACK_JSON")"
-    if local_busy_minimax_fallback "$_slot_fb_reason" "$_slot_fb_detail"; then
-      : # switched in-process to the cloud minimax seat; the result carries fell_back
+    printf 'local-slot: leaving local: reason=%s detail=%s\n' "$_slot_fb_reason" "${_slot_fb_detail:-none}" >&2
+    if local_busy_grok_fallback "$_slot_fb_reason" "$_slot_fb_detail"; then
+      : # switched in-process to the grok seat; the result carries fell_back
     else
       LOCAL_PROGRESS_DEFAULTS=0   # the run leaves the local seat (or was never there): standard watchdog defaults
       if [ "$SHED_ROUTE_TARGET" = "local" ]; then pace_cloud_fallback || true; fi
@@ -8310,7 +8296,7 @@ unset _impl_role
 
 if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_SUPPLIED" -eq 0 ] \
    && [ "${IMPLICIT_LOCAL_DEFAULT:-0}" != "1" ] && [ -z "${SHED_ROUTE_TARGET:-}" ] \
-   && [ "${LOCAL_CTX_CODEX_FALLBACK:-0}" != "1" ] && [ -z "${MINIMAX_BUSY_FALLBACK:-}" ]; then
+   && [ "${LOCAL_CTX_CODEX_FALLBACK:-0}" != "1" ] && [ -z "${LOCAL_BUSY_FALLBACK:-}" ]; then
 # Pace is the default only for an unpinned seat. Strict contracts carry their own tuple.
 _ps_args=(--dispatch --role "${PACE_ROLE:-implementer}")
 [ -z "${PROMPT_FILE:-}" ] || _ps_args+=(--prompt-file "$PROMPT_FILE")

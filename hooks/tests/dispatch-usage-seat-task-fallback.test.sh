@@ -103,12 +103,16 @@ $GIT -C "$REPO" commit -q -m "feat: trailer test
 
 Fleet-Task: $TASK_ID"
 SHA="$($GIT -C "$REPO" rev-parse HEAD)"
-# Extract the function definition from the script and drive it in the repo (the whole rail is not sourced:
-# it would reach for real runners). The definition is the script's own bytes, so the test drives what ships.
+# Extract the trailer-binding definitions from the script and drive them in the repo (the whole rail is
+# not sourced: it would reach for real runners). The definitions are the script's own bytes, so the test
+# drives what ships. The range covers review_bind_upstream_task_from_head AND its helper
+# review_bind_task_trailer through the script's own invocation line — the first calls the second, and
+# an extraction that stops at the first closing brace drops the helper and reads the commit message
+# line out of scope (32b21a9e7b split the two functions apart).
 FN_FILE="$TEST_TMP/trailer-fn.sh"
-awk '/^review_bind_upstream_task_from_head\(\) \{$/,/^\}$/' "$REPO_ROOT/scripts/dispatch-review.sh" > "$FN_FILE"
+awk '/^review_bind_upstream_task_from_head\(\) \{$/{f=1} f{print} /^review_bind_upstream_task_from_head \|\| true$/{exit}' "$REPO_ROOT/scripts/dispatch-review.sh" > "$FN_FILE"
 assert_file_exists "$FN_FILE" "(b) the trailer function was extracted from dispatch-review.sh"
-assert_contains "$(cat "$FN_FILE")" "git log -1 --format=%B" "(b) the extracted function reads the commit message"
+assert_contains "$(cat "$FN_FILE")" "log -1 --format=%B" "(b) the extracted function reads the commit message"
 (
   cd "$REPO" || exit 1
   HEAD_SHA="$SHA"

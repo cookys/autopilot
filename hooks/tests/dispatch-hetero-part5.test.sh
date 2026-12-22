@@ -602,6 +602,18 @@ assert_eq "2" "$EXIT" "hetero --pace-role with pace_unknown exits 2 (no silent d
 assert_contains "$OUT" '"status": "precondition_failed"' "hetero --pace-role pace_unknown emits precondition_failed"
 assert_contains "$OUT" "pace_unknown" "hetero --pace-role failure message names pace_unknown"
 
+# (5) --pace-role stays on the pace path even when the local-busy grok seat is usable.
+rm -f "$HETERO_GROK_ARGV"
+OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$PACE_RUNS_DIR" \
+  AUTOPILOT_PACE_FILE="$REPO_ROOT/scripts/fixtures/pace-select/all-unknown.json" \
+  AUTOPILOT_QUALIFIED_FILE="$TEST_TMP/missing-qualified.json" \
+  DISPATCH_QUIET=1 \
+  "$SCRIPT" --no-verify-tip --pace-role implementer --agy-bin "$TEST_TMP/nonexistent-agy-bin" --grok-bin "$STUB_GROK_ARGV" \
+  --run-id pace-unknown-keeps-role --branch feat/pace-unknown-keeps-role --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "hetero --pace-role with usable grok still exits 2 on pace_unknown"
+assert_contains "$OUT" "pace_unknown" "hetero --pace-role pace_unknown keeps the pace selection path"
+assert_file_absent "$HETERO_GROK_ARGV" "hetero --pace-role does not dispatch to grok on pace_unknown"
+
 # ─── Commit 2: parent Fleet-Task inheritance + fail-soft progress updates ───
 HT_TASK_ID="01M7R609WK44HJP629E6C93Q9N"
 HT_FLEET_LOG="$TEST_TMP/ht-fleet-argv.log"

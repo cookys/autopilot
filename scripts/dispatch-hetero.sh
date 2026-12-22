@@ -8063,6 +8063,7 @@ pace_cloud_fallback() {
 # recorded in the result JSON (fell_back) and on stdout (actual_engine line). A grok seat that
 # cannot be used (binary missing, CN gate, data class) ends the run: engine_unavailable, exit 1.
 local_busy_grok_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
+  [ -z "${PACE_ROLE:-}" ] || return 1
   case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
   local _reason="$1" _detail="${2:-}"
   local _fb_runner="grok" _fb_model="grok-4.7" _fb_why="" _fb_msg=""

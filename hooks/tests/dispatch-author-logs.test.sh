@@ -53,6 +53,18 @@ run_author() {
     --prompt-file "$PROMPT" --bin "$FAKE" --timeout 10s 2>/dev/null
 }
 
+# The decoys must survive every run, including the tmp_prune-on runs that
+# actually delete own-format logs. Relaxing prune_author_logs' name rule to
+# a mere prefix match would turn this red (it would delete the wrong-length
+# files and/or the same-named directory).
+assert_decoys_kept() {
+  local when="$1"
+  assert_file_exists "$LOGS/keep-me.txt" "$when: unrelated file in author-logs kept"
+  assert_file_exists "$LOGS/dispatch-author-log-abc" "$when: short own-prefix name kept (not own format)"
+  assert_file_exists "$LOGS/dispatch-author-log-ABCDEFG" "$when: over-long own-prefix name kept (not own format)"
+  assert_file_exists "$LOGS/dispatch-author-log-ABCDEF" "$when: own-prefix directory kept"
+}
+
 # Default off (no residue config in the fake HOME, no env switch): 205 old + 1 new all kept.
 OUT="$(run_author)"; EXIT=$?
 assert_eq "0" "$EXIT" "fake author dispatch exits 0"
@@ -67,10 +79,7 @@ assert_eq "$(find "$LOGS" -maxdepth 1 -type f -name 'dispatch-author-log-??????'
 for i in 000001 000002 000003 000004 000005 000006 000007 000205; do
   assert_file_exists "$LOGS/dispatch-author-log-$i" "default off keeps log $i"
 done
-assert_file_exists "$LOGS/keep-me.txt" "unrelated file in author-logs kept"
-assert_file_exists "$LOGS/dispatch-author-log-abc" "short own-prefix name kept (not own format)"
-assert_file_exists "$LOGS/dispatch-author-log-ABCDEFG" "over-long own-prefix name kept (not own format)"
-assert_file_exists "$LOGS/dispatch-author-log-ABCDEF" "own-prefix directory kept"
+assert_decoys_kept "default off"
 
 # With residue.tmp_prune on: newest 200 kept, oldest own-format files deleted.
 OUT2="$(run_author 1)"; EXIT2=$?
@@ -82,12 +91,14 @@ done
 for i in 000008 000205; do
   assert_file_exists "$LOGS/dispatch-author-log-$i" "newer old log $i kept"
 done
+assert_decoys_kept "after first run_author 1"
 
 # A third dispatch with tmp_prune on still keeps the count at 200 and deletes only the oldest own-format file.
 OUT3="$(run_author 1)"; EXIT3=$?
 assert_eq "0" "$EXIT3" "third fake author dispatch exits 0"
 assert_eq "$(find "$LOGS" -maxdepth 1 -type f -name 'dispatch-author-log-??????' | wc -l | tr -d ' ')" "200" "count stays at 200 after another run"
 assert_file_absent "$LOGS/dispatch-author-log-000008" "next oldest own-format log deleted on third run"
+assert_decoys_kept "after second run_author 1"
 
 TMP_AFTER="$(find /tmp -maxdepth 1 -printf '%f\n' 2>/dev/null | LC_ALL=C sort)"
 NEW_TMP="$(comm -13 <(printf '%s\n' "$TMP_BEFORE") <(printf '%s\n' "$TMP_AFTER") | grep -E '^(dispatch-author|author-logs)' || true)"

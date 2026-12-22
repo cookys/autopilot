@@ -305,9 +305,10 @@ function endpointRestrictedHit(endpoint, model, opts = {}) {
 // restricted name), so an override to a private address cannot mask a loopback
 // list address; an override pointing somewhere the list does not describe stays
 // refused (the dispatch sends to the override, which the rows never describe).
-// A source that resolves to no usable address is not judged by itself; when
-// NO source yields an address the judgment fails closed (false): an unresolved
-// endpoint is never released as local.
+// A source that resolves to no address is not judged by itself; a NON-EMPTY
+// source that does not parse refuses the endpoint outright (never dropped as
+// "no source"). When NO source yields an address the judgment fails closed
+// (false): an unresolved endpoint is never released as local.
 function isPublishedLocalEndpoint(endpoint, resolvedBaseUrl, opts = {}) {
   const env = (opts && opts.env) || process.env;
   // In-code endpoint names (local-sandbox-endpoints.json) keep their existing
@@ -317,13 +318,17 @@ function isPublishedLocalEndpoint(endpoint, resolvedBaseUrl, opts = {}) {
   const rows = publishedRows(endpoint, opts);
   if (!rows.length) return false;
   // Every address source, each parsed with parseBaseUrl (bracketed IPv6 host
-  // included); null when the source yields no usable address.
+  // included); null when the source yields no usable address. A NON-EMPTY
+  // source that does not parse is refused outright, not dropped: it names
+  // somewhere the dispatch could send to that no row describes.
   const callerAddress = typeof resolvedBaseUrl === 'string' ? resolvedBaseUrl.trim() : '';
   const callerUrl = callerAddress ? parseBaseUrl(callerAddress) : null;
   const override = hostOverrideUrl(endpoint, env);
-  const overrideUrl = override && typeof override.url === 'string' && override.url.trim()
-    ? parseBaseUrl(override.url.trim()) : null;
-  const resolvedUrl = parseBaseUrl(resolveEndpointAddress(endpoint, env) || '');
+  const overrideRaw = override && typeof override.url === 'string' ? override.url.trim() : '';
+  const overrideUrl = overrideRaw ? parseBaseUrl(overrideRaw) : null;
+  const resolvedRaw = String(resolveEndpointAddress(endpoint, env) || '').trim();
+  const resolvedUrl = resolvedRaw ? parseBaseUrl(resolvedRaw) : null;
+  if ((callerAddress && !callerUrl) || (overrideRaw && !overrideUrl) || (resolvedRaw && !resolvedUrl)) return false;
   // The override is the address the host ACTUALLY sends to when it is set, so
   // it must match a published row's host and port exactly: a host override that
   // points the name somewhere the list does not describe is not the published
@@ -383,8 +388,10 @@ function isPublishedLocalEndpoint(endpoint, resolvedBaseUrl, opts = {}) {
 //     parseBaseUrl parsing): the host-config override (AUTOPILOT_ENDPOINT_<NAME>_URL
 //     in the process env or in the endpoints env file) AND the address
 //     resolveEndpointAddress returns (resolve-endpoint.sh, published list first).
-//     A source that resolves to nothing, is public, or is loopback without the
-//     test-sandbox proof fails the name; so does having neither address. This
+//     A non-empty address that does not parse refuses the name outright (never
+//     dropped as "no source"); a source that resolves to nothing, is public, or
+//     is loopback without the test-sandbox proof also fails the name; so does
+//     having neither address. This
 //     judgment does NOT require an address to equal the row's base_url (an
 //     in-code endpoint's address may legitimately come from host config alone).
 //   - neither the name nor the row hits a restricted family.
@@ -399,12 +406,16 @@ function isInCodePublishedLocalModel(endpoint, model, opts = {}) {
   // The model name itself must not name a restricted family either.
   if (RESTRICTED_KEYWORDS.test(needle) || RESTRICTED_FAMILIES.includes(familyOfEngine(needle))) return false;
   // The actual addresses first: BOTH the override and the resolver's answer are
-  // judged. A source that resolves to nothing usable is not judged by itself;
-  // with neither address there is nothing to release the name on.
+  // judged. A non-empty address that does not parse refuses the name outright
+  // (never dropped as "no source"); a source that resolves to nothing usable is
+  // not judged by itself; with neither address there is nothing to release the
+  // name on.
   const override = hostOverrideUrl(name, env);
-  const overrideUrl = override && typeof override.url === 'string' && override.url.trim()
-    ? parseBaseUrl(override.url.trim()) : null;
-  const resolvedUrl = parseBaseUrl(resolveEndpointAddress(name, env) || '');
+  const overrideRaw = override && typeof override.url === 'string' ? override.url.trim() : '';
+  const overrideUrl = overrideRaw ? parseBaseUrl(overrideRaw) : null;
+  const resolvedRaw = String(resolveEndpointAddress(name, env) || '').trim();
+  const resolvedUrl = resolvedRaw ? parseBaseUrl(resolvedRaw) : null;
+  if ((overrideRaw && !overrideUrl) || (resolvedRaw && !resolvedUrl)) return false;
   if (!overrideUrl && !resolvedUrl) return false;
   for (const url of [overrideUrl, resolvedUrl]) {
     if (!url) continue;

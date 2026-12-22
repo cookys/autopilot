@@ -442,9 +442,21 @@ function check(opts = {}) {
     // list address. Host extraction is published-local's parseBaseUrl, so
     // bracketed IPv6 literals parse like every other judgment here.
     const overrideUrl = (publishedLocal.hostOverrideUrl(epName, env) || {}).url || '';
-    const addresses = [publishedLocal.parseBaseUrl(resolvedUrl), publishedLocal.parseBaseUrl(overrideUrl)].filter(Boolean);
+    const parsedAddresses = [resolvedUrl, overrideUrl].map((u) => {
+      const raw = typeof u === 'string' ? u.trim() : '';
+      return raw ? { parsed: publishedLocal.parseBaseUrl(raw) } : null;
+    });
+    const addresses = parsedAddresses.filter((a) => a && a.parsed).map((a) => a.parsed);
     const rows = publishedLocal.publishedRows(epName, { env });
     if (rows.length && !publishedLocal.isInCodeLocalEndpoint(epName)) {
+      // A NON-EMPTY address that does not parse (query, fragment, userinfo,
+      // bare IPv6, ...) is a refusal on its own when a restricted name is
+      // involved: never drop it and let the other source release the dispatch.
+      // Empty sources are still "no source" and do not trigger this.
+      if (parsedAddresses.some((a) => a && !a.parsed)
+        && (publishedLocal.endpointRestrictedHit(epName, model, { env }) || BARRED_FAMILIES.includes(familyOf('', model, epName)))) {
+        return { allowed: false, family, cls: 'restricted_operator_loopback', line: refusalLine(family, 'restricted_operator_loopback') };
+      }
       if (addresses.some((a) => publishedLocal.isLoopbackHost(a.host))
         && (publishedLocal.endpointRestrictedHit(epName, model, { env }) || BARRED_FAMILIES.includes(familyOf('', model, epName)))) {
         return { allowed: false, family, cls: 'restricted_operator_loopback', line: refusalLine(family, 'restricted_operator_loopback') };

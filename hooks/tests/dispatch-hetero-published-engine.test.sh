@@ -499,6 +499,35 @@ write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23
 node -e 'const p=require(process.argv[1]); process.stdout.write(String(p.isPublishedLocalEndpoint("no_such_ep_gw","",{})));' "$LIB/published-local.js" > "$TEST_TMP/ov19f"
 assert_eq "$(cat "$TEST_TMP/ov19f")" "false" "no published row and no address: the shared judgment fails closed"
 
+# ---------------------------------------------------------------- negative 20: unparseable addresses are refused, never dropped
+# The previous round made each source parse with parseBaseUrl and treated a
+# null as "no source", so a non-empty-but-unparseable address (query string,
+# userinfo, IPv4-mapped IPv6) was dropped and a private roster row released
+# the dispatch. Every source that is non-empty but unparseable refuses now.
+# All addresses are built with ip4, never written as literals.
+# (a) env override is a PUBLIC address with a query string, private row:
+#     check-lane refuses and the shared judgment is false.
+write_doc "$(nova_doc "http://127.0.0.1:$GW_PORT")"
+export AUTOPILOT_ENDPOINT_NEW_GW_URL="http://$(ip4 8 8 8 8):9000?token=x"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine nova-1 --endpoint new_gw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "unparseable env override (public address + query): check-lane refuses a private roster row"
+node -e 'const p=require(process.argv[1]); process.stdout.write(String(p.isPublishedLocalEndpoint("new_gw","",{})));' "$LIB/published-local.js" > "$TEST_TMP/ov20a"
+assert_eq "$(cat "$TEST_TMP/ov20a")" "false" "unparseable env override (public address + query): the shared judgment is false"
+# (b) supplier-preflight given the same unparseable baseUrl plus a new
+#     endpoint name: not judged local.
+node -e 'const s=require(process.argv[1]); process.stdout.write(String(s.isLocalEndpointFor("new_gw",process.argv[2])));' "$LIB/supplier-preflight.js" "http://$(ip4 8 8 8 8):9000?token=x" > "$TEST_TMP/ov20b"
+assert_contains "$(cat "$TEST_TMP/ov20b")" "false" "supplier-preflight: unparseable baseUrl (public address + query) + rostered new endpoint is not local"
+unset AUTOPILOT_ENDPOINT_NEW_GW_URL
+# (c) llmgw + a new model name, override is a PUBLIC address with userinfo:
+#     check-lane refuses (the in-code release sees the unparseable override).
+write_doc "$(kestrel_doc "http://127.0.0.1:$GW_PORT")"
+export AUTOPILOT_ENDPOINT_LLMGW_URL="http://user@$(ip4 8 8 8 8):9000"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine kestrel-2 --endpoint llmgw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "llmgw + new model + unparseable override (public address + userinfo): check-lane refuses"
+node -e 'const p=require(process.argv[1]); process.stdout.write(String(p.isInCodePublishedLocalModel("llmgw","kestrel-2",{})));' "$LIB/published-local.js" > "$TEST_TMP/ov20c"
+assert_eq "$(cat "$TEST_TMP/ov20c")" "false" "llmgw + new model + unparseable override (public address + userinfo): the in-code release is false"
+unset AUTOPILOT_ENDPOINT_LLMGW_URL
+
 # ---------------------------------------------------------------- end-to-end: real dispatch-hetero.sh, no --runner / --model / --endpoint
 # Everything above only ran selection (local-impl-slot --probe-only). This
 # segment actually runs scripts/dispatch-hetero.sh, copied from

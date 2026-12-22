@@ -223,6 +223,7 @@ case "$cmd" in
       fail) exit 1 ;;
       json_error) printf '%s\n' '{"error":"cannot open /run/fleet.sock"}'; exit 0 ;;
       text_error) printf '%s\n' 'error: missing /etc/fleet'; exit 0 ;;
+      text_courier) printf 'courier: %s\n' "${FAKE_FLEET_WHOAMI_COURIER:-build}"; exit 0 ;;
     esac
     printf '{"address":"testns/%s/lane--claude","courier":"%s"}\n' \
       "${FAKE_FLEET_WHOAMI_COURIER:-build}" "${FAKE_FLEET_WHOAMI_COURIER:-build}"
@@ -476,6 +477,57 @@ assert_file_absent "$FLEET_STATE/detect-whoami.log" "env-set: ctl detection neve
 _manifest_env="$(ls "$AUTOPILOT_DISPATCH_RUNS_DIR"/*.manifest.json 2>/dev/null | tail -n 1)"
 assert_contains "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.ctl_host===false?"ctl_host=false":"ctl_host="+j.ctl_host)' "$_manifest_env")" "ctl_host=false" "env-set: manifest records ctl_host false"
 assert_contains "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write("ctl_host_source="+j.ctl_host_source)' "$_manifest_env")" "ctl_host_source=env" "env-set: manifest records source env"
+
+# --- (m) plain-text whoami fallback: `courier: <name>` line ---
+# The fake fleet prints ONLY plain text (no JSON), so _ctl_courier_from_whoami
+# falls through to the `courier:` sed + case segment check. The segment check
+# once spelled the class [!A-Za-z0-9._-@], whose -@ is a reversed range: any
+# name with '-', '_' or '@' was rejected as unreadable.
+reset_counts
+restore_gate_config
+rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
+export FAKE_FLEET_WHOAMI_MODE="text_courier"
+export FAKE_FLEET_WHOAMI_COURIER="cookys-ctl"
+export FLEET_BIN="$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+run_case text-courier-ctl --gate-host "testns/build/lane--claude"
+assert_eq "$EXIT" "0" "plain-text courier cookys-ctl exits 0"
+assert_eq "$(count_lines "$BATS_COUNT")" "0" "plain-text cookys-ctl: local bats count is 0"
+assert_eq "$(count_lines "$XARGS_COUNT")" "0" "plain-text cookys-ctl: local xargs count is 0"
+assert_neq "$(count_lines "$REMOTE_COUNT")" "0" "plain-text cookys-ctl: remote runner was invoked"
+assert_file_absent "$VERIFY_MARKER" "plain-text cookys-ctl: local verify command never ran"
+
+# --- (n) plain-text whoami fallback: non-ctl name with '_' runs gates locally ---
+reset_counts
+restore_gate_config
+rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_TRAIN_BUILD_HOST
+export FAKE_FLEET_WHOAMI_MODE="text_courier"
+export FAKE_FLEET_WHOAMI_COURIER="build-host_1"
+export FLEET_BIN="$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+run_case text-courier-nonctl
+assert_eq "$EXIT" "0" "plain-text courier build-host_1 exits 0"
+assert_neq "$(count_lines "$BATS_COUNT")" "0" "plain-text build-host_1: local bats ran"
+assert_neq "$(count_lines "$XARGS_COUNT")" "0" "plain-text build-host_1: local xargs ran"
+assert_eq "$(count_lines "$REMOTE_COUNT")" "0" "plain-text build-host_1: remote runner was not invoked"
+assert_file_exists "$VERIFY_MARKER" "plain-text build-host_1: local verify command ran"
+
+# --- (o) plain-text whoami fallback: a path is unreadable → fail closed ---
+reset_counts
+restore_gate_config
+rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
+export FAKE_FLEET_WHOAMI_MODE="text_courier"
+export FAKE_FLEET_WHOAMI_COURIER="/run/fleet.sock"
+export FLEET_BIN="$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+run_case text-courier-path
+assert_neq "$EXIT" "0" "plain-text courier /run/fleet.sock exits non-zero"
+assert_contains "$OUT" "cannot determine whether this host is ctl" "plain-text courier /run/fleet.sock: refusal names the cause"
+assert_eq "$(count_lines "$BATS_COUNT")" "0" "plain-text courier /run/fleet.sock: local bats count is 0"
+assert_eq "$(count_lines "$REMOTE_COUNT")" "0" "plain-text courier /run/fleet.sock: remote runner was not invoked"
 
 # restore the default gate config so a later re-run of this file stays deterministic
 restore_gate_config

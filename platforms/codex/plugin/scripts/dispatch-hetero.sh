@@ -9678,7 +9678,7 @@ process.stdin.on("end", () => {
   # never a courier. A `courier: <name>` line must pass the same segment check.
   courier="$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*courier:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -n 1)"
   case "$courier" in
-    ''|*[!A-Za-z0-9._-@]*) courier="" ;;
+    ''|*[!A-Za-z0-9._@-]*) courier="" ;;
     *) printf '%s' "$courier"; return 0 ;;
   esac
   courier="$(printf '%s\n' "$out" | awk '{ for (i = 1; i <= NF; i++) { n = split($i, p, "/"); if (n == 3 && p[1] ~ /^[A-Za-z0-9._@-]+$/ && p[2] ~ /^[A-Za-z0-9._@-]+$/ && p[3] ~ /^[A-Za-z0-9._@-]+$/) { print p[2]; exit } } }')"

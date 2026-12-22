@@ -74,10 +74,12 @@ local_sandbox_endpoint_no_token() {
 # local_sandbox_worktree_parent
 # One per-uid directory, mode 0700, owned by this user. Prints the path.
 # The implementation is scripts/lib/local-sandbox-parent.js (also required by
-# the engine): realpath the temp dir, walk that real path for .git, one lstat
-# after mkdir. A relative temp dir, a realpath error, or a .git ancestor uses
-# /tmp. Non-zero from node refuses the dispatch. Does not remove the directory:
-# dispatch-hetero removes the child worktree, and a later call reuses this parent.
+# the engine): config key local_sandbox_parent (or AUTOPILOT_LOCAL_SANDBOX_PARENT),
+# then this temp dir, then /tmp, then /var/tmp; a candidate must realpath, have
+# no .git ancestor, not be tmpfs/ramfs, and not be under /run/user or /dev/shm;
+# one lstat after mkdir. A configured bad value is an error. Non-zero from node
+# refuses the dispatch. Does not remove the directory: dispatch-hetero removes
+# the child worktree, and a later call reuses this parent.
 local_sandbox_worktree_parent() {
   local _here raw out
   _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

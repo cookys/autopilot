@@ -1674,7 +1674,7 @@ function noMarkerWorktreeClean(worktree) {
 // without --force so files written after the clean check are kept. When a lifetime lock file
 // exists, flock -n is held across the final cleanliness check, archival, and removal.
 function autoCleanShellCheck(indent = '') {
-  return `${indent}res=$(node -e 'const m=require(process.argv[1]);const r=m.autoCleanStatus(process.argv[2]);process.stdout.write(r&&r.clean?"clean":(r&&r.why?r.why:"dirty"))' ${shq(__filename)} "$1") || exit 3; `
+  return `${indent}res=$(${shq(process.execPath)} -e 'const m=require(process.argv[1]);const r=m.autoCleanStatus(process.argv[2]);process.stdout.write(r&&r.clean?"clean":(r&&r.why?r.why:"dirty"))' ${shq(__filename)} "$1") || exit 3; `
     + `if [ "$res" != clean ]; then [ "$res" = status_unreadable ] && exit 3; exit 4; fi`;
 }
 function removeNoMarkerWorktree(mainPath, w, nowMs) {
@@ -2916,13 +2916,21 @@ function runAuto(o, mainPath, integrationSha, integrationBranch, common, deadlin
           ready.push(item);
         }
         if (ready.length > 0) {
-          const args = [path.join(__dirname, 'pin-evidence-anchors.js'), 'apply', '--repo-root', mainPath, '--json'];
-          for (const { b } of ready) args.push('--exclude-ref', `refs/heads/${b.branch}`);
-          const r = spawnSync('node', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-          anchors = { ok: r.status === 0, stderr: (r.stderr || '').slice(0, 1000) };
-          if (r.status !== 0) {
-            for (const { b } of ready) { kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'evidence_anchoring_failed' }); failedBranches.add(b.branch); }
+          let anchoringOk = true;
+          if (dryRun) {
+            // --dry-run writes no anchor refs: pin-evidence-anchors apply is skipped.
+            anchors = { skipped: 'dry_run' };
           } else {
+            const args = [path.join(__dirname, 'pin-evidence-anchors.js'), 'apply', '--repo-root', mainPath, '--json'];
+            for (const { b } of ready) args.push('--exclude-ref', `refs/heads/${b.branch}`);
+            const r = spawnSync('node', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+            anchors = { ok: r.status === 0, stderr: (r.stderr || '').slice(0, 1000) };
+            if (r.status !== 0) {
+              anchoringOk = false;
+              for (const { b } of ready) { kept.push({ kind: 'branch', branch: b.branch, class: b.class, why: 'evidence_anchoring_failed' }); failedBranches.add(b.branch); }
+            }
+          }
+          if (anchoringOk) {
             const final = [];
             for (const item of ready) {
               const nowTip = git(mainPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${item.b.branch}`]);

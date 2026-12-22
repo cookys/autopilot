@@ -560,6 +560,21 @@ else
   fail "dry run: writes no removal log"
 fi
 [ -n "$(G worktree list --porcelain | grep 'wt-dry-gone')" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "dry run: leaves registrations in place"
+# a dry run with branch deletion opted in must write no ref at all: pin-evidence-anchors apply is
+# skipped, so even a receipt-referenced unreachable commit gets no anchor ref. The origin fetch is
+# the only allowed write, hence refs/remotes/* is excluded from the snapshot.
+ORPHAN_SHA="$(G commit-tree "$BASE^{tree}" -m dry-run-orphan)"
+printf '{"candidate_sha":"%s"}\n' "$ORPHAN_SHA" > "$COMMON/autopilot/dry-run-receipt.json"
+refs_snapshot() { G for-each-ref --format='%(refname) %(objectname)' | grep -v '^refs/remotes/' || true; }
+DRY_REFS_BEFORE="$(refs_snapshot)"
+OUTDRYB="$(node "$SCRIPT" reap --repo "$SBX" --auto --dry-run --delete-branches --json 2>/dev/null)"
+DRY_REFS_AFTER="$(refs_snapshot)"
+assert_eq "$DRY_REFS_AFTER" "$DRY_REFS_BEFORE" "dry run: for-each-ref output is identical before/after (refs/remotes excluded)"
+assert_eq "$(jx "$OUTDRYB" 'j.anchors && j.anchors.skipped')" "dry_run" "dry run: pin-evidence-anchors apply is skipped"
+assert_eq "$(jx "$OUTDRYB" 'j.removed.some(r=>r.kind==="branch"&&r.branch==="hands/merged"&&r.tip==="'"$BASE"'")')" "true" "dry run: qualifying branch is listed as would-remove"
+G rev-parse --verify -q refs/heads/hands/merged >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "dry run: qualifying branch is not actually deleted"
+G rev-parse --verify -q "refs/autopilot/evidence-anchors/$ORPHAN_SHA" >/dev/null && fail "dry run: no evidence anchor ref written" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+rm -f "$COMMON/autopilot/dry-run-receipt.json"
 # the real run after it: wt-dry-1 goes, and the durable removal log records the deletion BEFORE
 # the fact — a decision row (phase decision, outcome pending) and after it a result row (phase
 # result, outcome removed) carrying who ran it, which program, path, branch, full HEAD, the
@@ -589,7 +604,7 @@ for (const [tag, row] of [["decision", dec], ["result", res]]) {
   if (!row.ts || Number.isNaN(Date.parse(row.ts))) fail(`removal log (${tag}): ts ${row.ts}`);
 }
 if (!g.some((r) => r.phase === "decision") || !g.some((r) => r.phase === "result")) fail("removal log: no missing_dir decision+result rows for wt-dry-gone");
-' "$LOGF" && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+' "$LOGF" && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "dry run: removal log rows malformed or missing"
 [ -z "$(G worktree list --porcelain | grep 'wt-dry-gone')" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "removal log: the real run removed the stale registration"
 # the append-fails control: an unwritable removal log keeps the worktree (the decision record
 # precedes the delete; a failed write must not delete). The log path made a DIRECTORY is the
@@ -769,7 +784,7 @@ if (!res.runner || !Number.isInteger(res.runner.pid)) fail("ticket: result row c
 if (!res.program || !String(res.program.script || "").endsWith("repo-residue-sweep.js")) fail("ticket: result row carries no program.script");
 if (!res.mainline || !/^[0-9a-f]{40}$/.test(res.mainline_sha || "")) fail("ticket: result row carries no mainline/mainline_sha");
 if (!res.basis || !res.tip) fail("ticket: result row carries no basis/tip");
-' "$LOGF" "$TK" && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+' "$LOGF" "$TK" && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: removal log proof rows missing or malformed"
 # the off switch is now the DEFAULT (deleter-before-retirement fix, finding 6): the same
 # merged-ticket, unexpired fixture is kept when the rule is not opted in. Its removal above proves
 # the rule releases it when opted in; this proves the switch gates it by default.

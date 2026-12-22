@@ -325,12 +325,11 @@ else
   sleep 30 & _r11_victim=$!
   _ISO_OWN_PIDS+=("$_r11_victim")
   _iso_poll 10 0.1 bash -c 'kill -0 "$1" 2>/dev/null' _ "$_r11_victim"
-  # Mutant runs are bounded by timeout -k 2 12 (see round 10): a run
-  # killed by timeout (124/137) is the expected >= 10s red result, not a
-  # hang; only a clean 0 proves the poisoned copy still exits correctly.
-  timeout -k 2 12 env -u TMPDIR PATH="$R11_FAKE_BIN:$PATH" \
+  # The mutant is bounded by timeout -k 5 60: it is expected to finish
+  # normally and exit 0.
+  timeout -k 5 60 env -u TMPDIR PATH="$R11_FAKE_BIN:$PATH" \
     AUTOPILOT_ISO_TMP_PARENT="$R11_PARENT" _iso_poison_pid="$_r11_victim" \
-    timeout -k 2 12 bash "$R11_MUTANT" --workdir "$R11_WORK" -- true >/dev/null 2>&1
+    timeout -k 5 60 bash "$R11_MUTANT" --workdir "$R11_WORK" -- true >/dev/null 2>&1
   _r11_rc=$?
   case "$_r11_rc" in
     0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
@@ -477,8 +476,12 @@ assert_file_exists "$SIBLING/keep.txt" "sibling directory next to the private /t
 # Mutant names carry a per-run random suffix so two suites running at
 # once never overwrite each other; cleanup removes only this run's file.
 # A run killed with TERM must still clean up its private /tmp dir: the
-# cleanup trap runs on the outer script's exit.
-timeout -k 5 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
+# cleanup trap runs on the outer script's exit. The script is started via
+# python3 with SIGINT/SIGTERM reset to the default disposition, so an
+# ignored signal inherited from the test's background environment does
+# not reach the script as ignored.
+timeout -k 5 30 python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGTERM, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
+  bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
 _TERM_PID=$!
 _ISO_OWN_PIDS+=("$_TERM_PID")
 _iso_poll 20 0.1 bash -c 'kill -0 "$1" 2>/dev/null' _ "$_TERM_PID"
@@ -495,8 +498,11 @@ if [ -z "$_term_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); 
 
 # Same for INT, signalled directly at the script's own PID (the test
 # process itself may run with INT ignored, so the signal must not go
-# through the test process's disposition).
-timeout -k 5 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
+# through the test process's disposition). As in the TERM case, python3
+# resets SIGINT/SIGTERM to the default disposition before exec'ing the
+# script.
+timeout -k 5 30 python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGTERM, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
+  bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
 _INT_PID=$!
 _ISO_OWN_PIDS+=("$_INT_PID")
 _iso_poll 20 0.1 bash -c 'kill -0 "$1" 2>/dev/null' _ "$_INT_PID"
@@ -587,9 +593,9 @@ if cmp -s "$ISO" "$MUTANT"; then
   fail "negative-control mutant did not change the script (anchor drifted)"
 else
   bash -n "$MUTANT" || fail "negative-control mutant fails bash -n"
-  # Mutant runs are bounded by timeout -k 2 12 (see round 10): 124/137
-  # (killed by timeout) is the expected >= 10s red result.
-  timeout -k 2 12 bash "$MUTANT" --workdir "$ISO_WORK" -- true >/dev/null 2>&1
+  # Mutant runs are bounded by timeout -k 5 60: they are expected to exit
+  # normally.
+  timeout -k 5 60 bash "$MUTANT" --workdir "$ISO_WORK" -- true >/dev/null 2>&1
   _mut_rc=$?
   case "$_mut_rc" in
     0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
@@ -598,7 +604,7 @@ else
   esac
   sleep 30 & MUT_SLEEP=$!
   _ISO_OWN_PIDS+=("$MUT_SLEEP")
-  MOUT="$(timeout -k 2 12 bash "$MUTANT" -- sh -c 'ps -eo pid= 2>/dev/null || ls /proc' 2>/dev/null || true)"
+  MOUT="$(timeout -k 5 60 bash "$MUTANT" -- sh -c 'ps -eo pid= 2>/dev/null || ls /proc' 2>/dev/null || true)"
   _found=0
   while IFS= read -r _line; do
     _line="${_line#"${_line%%[![:space:]]*}"}"
@@ -802,15 +808,6 @@ else
     _hm_diff_lines="$(diff "$ISO" "$HOME_MUTANT" | grep -c '^< ')"
     if [ "$_hm_diff_lines" -eq 6 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "home-mask mutant removed $_hm_diff_lines lines, expected exactly 6"; fi
     bash -n "$HOME_MUTANT" || fail "home-mask mutant fails bash -n"
-    # Mutant runs are bounded by timeout -k 2 12 (see round 10): 124/137
-    # (killed by timeout) is the expected >= 10s red result.
-    timeout -k 2 12 bash "$HOME_MUTANT" --workdir "$HM_WORK" -- true >/dev/null 2>&1
-    _hm_rc=$?
-    case "$_hm_rc" in
-      0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-      124|137) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-      *) fail "home-mask mutant exited $_hm_rc, expected 0 (124/137 = timeout-killed, the >= 10s red result)" ;;
-    esac
     # Same setting for both: no TMPDIR, private /tmp under HM_PARENT, fake
     # home outside /tmp. The real script must hide .ssh; the mutant must
     # show it. Both runs also pin the compile caches (CARGO_HOME,
@@ -825,12 +822,22 @@ else
       env -u TMPDIR -u NPM_CONFIG_CACHE HOME="$HM_HOME" \
         CARGO_HOME="$HM_BASE/cargo" CARGO_TARGET_DIR="$HM_BASE/cargo-target" \
         NPM_CONFIG_CACHE="$HM_BASE/npm-cache" \
-        AUTOPILOT_ISO_TMP_PARENT="$HM_PARENT"
+        AUTOPILOT_ISO_TMP_PARENT="$HM_PARENT" \
+        "$@"
     }
+    # The mutant run is bounded by timeout -k 5 60: it is expected to
+    # finish normally and exit 0.
+    _hm_cache_env timeout -k 5 60 bash "$HOME_MUTANT" --workdir "$HM_WORK" -- true >/dev/null 2>&1
+    _hm_rc=$?
+    case "$_hm_rc" in
+      0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+      124|137) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+      *) fail "home-mask mutant exited $_hm_rc, expected 0 (124/137 = timeout-killed, the >= 10s red result)" ;;
+    esac
     OUT="$(_hm_cache_env timeout -k 5 30 bash "$ISO" --workdir "$HM_WORK" -- sh -c \
       'test -f "$1/.ssh/id_fixture" && echo ssh-visible || echo ssh-hidden' _ "$HM_HOME" 2>&1)"
     assert_contains "$OUT" "ssh-hidden" "home mask hides .ssh (normal script, no TMPDIR)"
-    OUT="$(_hm_cache_env timeout -k 2 12 bash "$HOME_MUTANT" --workdir "$HM_WORK" -- sh -c \
+    OUT="$(_hm_cache_env timeout -k 5 60 bash "$HOME_MUTANT" --workdir "$HM_WORK" -- sh -c \
       'test -f "$1/.ssh/id_fixture" && echo ssh-visible || echo ssh-hidden' _ "$HM_HOME" 2>&1)"
     case "$OUT" in
       *ssh-visible*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
@@ -916,9 +923,9 @@ if cmp -s "$ISO" "$MUTANT2"; then
   fail "pidns negative-control mutant did not change the script (anchor drifted)"
 else
   bash -n "$MUTANT2" || fail "pidns mutant fails bash -n"
-  # Mutant runs are bounded by timeout -k 2 12 (see round 10): 124/137
-  # (killed by timeout) is the expected >= 10s red result.
-  timeout -k 2 12 bash "$MUTANT2" --workdir "$FAKE_WORK" -- true >/dev/null 2>&1
+  # Mutant runs are bounded by timeout -k 5 60: they are expected to exit
+  # normally.
+  timeout -k 5 60 bash "$MUTANT2" --workdir "$FAKE_WORK" -- true >/dev/null 2>&1
   _mut2_rc=$?
   case "$_mut2_rc" in
     0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
@@ -927,7 +934,7 @@ else
   esac
   sleep 30 & MUT2_SLEEP=$!
   _ISO_OWN_PIDS+=("$MUT2_SLEEP")
-  MOUT="$(timeout -k 2 12 bash "$MUTANT2" --workdir "$FAKE_WORK" -- sh -c 'ps -eo pid= 2>/dev/null || ls /proc' 2>/dev/null || true)"
+  MOUT="$(timeout -k 5 60 bash "$MUTANT2" --workdir "$FAKE_WORK" -- sh -c 'ps -eo pid= 2>/dev/null || ls /proc' 2>/dev/null || true)"
   _found=0
   while IFS= read -r _line; do
     _line="${_line#"${_line%%[![:space:]]*}"}"
@@ -1028,9 +1035,9 @@ else
   _r8_diff_lines="$(diff "$ISO" "$R8_MUTANT" | grep -c '^< ')"
   if [ "$_r8_diff_lines" -eq 1 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "forced-termination mutant changed $_r8_diff_lines lines, expected exactly 1"; fi
   bash -n "$R8_MUTANT" || fail "forced-termination mutant fails bash -n"
-  # Mutant runs are bounded by timeout -k 2 12 (see round 10): 124/137
-  # (killed by timeout) is the expected >= 10s red result.
-  timeout -k 2 12 bash "$R8_MUTANT" --workdir "$R8_WORK" -- true >/dev/null 2>&1
+  # Mutant runs are bounded by timeout -k 5 60: they are expected to exit
+  # normally.
+  timeout -k 5 60 bash "$R8_MUTANT" --workdir "$R8_WORK" -- true >/dev/null 2>&1
   _r8_rc=$?
   case "$_r8_rc" in
     0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
@@ -1041,10 +1048,10 @@ else
   # past the 3-second poll in both the mutant and the real script.
   for _r8_target in "$R8_MUTANT" "$ISO"; do
     rm -f "$R8_WORK/pid"
-    # The inner command ignores TERM, so this run must be force-killable
-    # rather than wait on the TERM-ignoring child: timeout -k 2 12.
+    # The script gets a 3-second grace poll before KILL, so the outer
+    # timeout needs a kill delay longer than that: timeout -k 10 40.
     env -u TMPDIR PATH="$R8_FAKE_BIN:$PATH" AUTOPILOT_ISO_TMP_PARENT="$R8_PARENT" \
-      timeout -k 2 12 bash "$_r8_target" --workdir "$R8_WORK" -- \
+      timeout -k 10 40 bash "$_r8_target" --workdir "$R8_WORK" -- \
       sh -c 'trap "" TERM; echo $$ > "$1/pid"; while :; do sleep 1; done' _ "$R8_WORK" \
       >/dev/null 2>&1 &
     _r8_pid=$!

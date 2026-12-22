@@ -119,3 +119,4 @@ mkdir -p "$OUT"
 rsync -a "$STAGE"/ "$OUT"/
 
 printf 'pm-plugin-source sha=%s out=%s\n' "$sha" "$OUT"
+printf 'pm-plugin-source: set both plugins/known_marketplaces.json and settings.json extraKnownMarketplaces.autopilot.source to this output dir %s\n' "$OUT" >&2

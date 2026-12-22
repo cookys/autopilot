@@ -79,6 +79,81 @@ OUT="$(node "$LIB" detect --claude-dir "$C4" --repo-dir "$REPO")"
 assert_eq "$(printf '%s' "$OUT" | jget 'j.source')" "unknown" "no dev link and no live cache pid -> unknown"
 assert_eq "$(printf '%s' "$OUT" | jget 'j.marketplace')" "missing" "no known_marketplaces.json -> marketplace missing"
 
+# --- marketplace settings (settings.json extraKnownMarketplaces.autopilot.source)
+write_settings() { # <claude-dir> <extraKnownMarketplaces-json>
+  printf '{"extraKnownMarketplaces":%s}\n' "$2" > "$1/settings.json"
+}
+
+C5="$TEST_TMP/c5"
+mk_claude "$C5" "{\"source\":\"directory\",\"path\":\"$REPO\"}"
+ln -s "$REPO" "$C5/plugins/cache/autopilot/autopilot/dev"
+ln -s "$REPO" "$TEST_TMP/repo-alias"
+write_settings "$C5" "{\"autopilot\":{\"source\":{\"source\":\"directory\",\"path\":\"$TEST_TMP/repo-alias\"}}}"
+OUT="$(node "$LIB" detect --claude-dir "$C5" --repo-dir "$REPO")"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.settings_marketplace')" "directory" "settings marketplace kind is reported"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.settings_marketplace_path')" "$TEST_TMP/repo-alias" "settings marketplace path is reported"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.flags')" "[]" "same directory through a symlink has no mismatch flag"
+assert_eq "$(node "$LIB" marketplace-settings-desc --claude-dir "$C5")" "directory $TEST_TMP/repo-alias" "marketplace-settings-desc prints directory and path"
+
+C6="$TEST_TMP/c6"
+mk_claude "$C6" "{\"source\":\"directory\",\"path\":\"$REPO\"}"
+ln -s "$REPO" "$C6/plugins/cache/autopilot/autopilot/dev"
+printf '{}\n' > "$C6/settings.json"
+OUT="$(node "$LIB" detect --claude-dir "$C6" --repo-dir "$REPO")"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.settings_marketplace')" "missing" "settings without extraKnownMarketplaces reads missing"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.settings_marketplace_path')" "null" "unset settings path is null"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.flags')" "[]" "unset settings is not an anomaly"
+
+C7="$TEST_TMP/c7"
+mk_claude "$C7" "{\"source\":\"directory\",\"path\":\"$REPO\"}"
+ln -s "$REPO" "$C7/plugins/cache/autopilot/autopilot/dev"
+OUT="$(node "$LIB" detect --claude-dir "$C7" --repo-dir "$REPO")"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.settings_marketplace')" "missing" "absent settings.json reads missing"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.settings_marketplace_path')" "null" "absent settings.json path is null"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.flags')" "[]" "absent settings.json is not an anomaly"
+assert_eq "$(node "$LIB" marketplace-settings-desc --claude-dir "$C7")" "missing" "marketplace-settings-desc prints missing"
+
+OTHER="$TEST_TMP/other-repo"
+mkdir -p "$OTHER"
+C8="$TEST_TMP/c8"
+mk_claude "$C8" "{\"source\":\"directory\",\"path\":\"$REPO\"}"
+printf '{"apiKey":"FAKE-SECRET-VALUE-9f3a","extraKnownMarketplaces":{"autopilot":{"source":{"source":"directory","path":"%s","token":"FAKE-SOURCE-SECRET-71bc"}}}}\n' "$OTHER" > "$C8/settings.json"
+OUT="$(node "$LIB" detect --claude-dir "$C8" --repo-dir "$REPO")"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.settings_marketplace')" "directory" "different directory settings kind"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.settings_marketplace_path')" "$OTHER" "different directory settings path"
+assert_contains "$(printf '%s' "$OUT" | jget 'j.flags')" "marketplace_settings_mismatch" "different directory path flags mismatch"
+assert_not_contains "$OUT" "FAKE-SECRET-VALUE-9f3a" "detect output never contains unrelated settings values"
+assert_not_contains "$OUT" "FAKE-SOURCE-SECRET-71bc" "detect output never contains other source fields"
+assert_eq "$(node "$LIB" marketplace-settings-desc --claude-dir "$C8")" "directory $OTHER" "marketplace-settings-desc reads settings.json"
+
+C9="$TEST_TMP/c9"
+mk_claude "$C9" "{\"source\":\"directory\",\"path\":\"$REPO\"}"
+write_settings "$C9" '{"autopilot":{"source":{"source":"github","repo":"cookys/autopilot"}}}'
+OUT="$(node "$LIB" detect --claude-dir "$C9" --repo-dir "$REPO")"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.settings_marketplace')" "github" "settings marketplace kind github"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.settings_marketplace_path')" "null" "github settings path is null"
+assert_contains "$(printf '%s' "$OUT" | jget 'j.flags')" "marketplace_settings_mismatch" "directory vs github flags mismatch"
+assert_eq "$(node "$LIB" marketplace-settings-desc --claude-dir "$C9")" "github" "marketplace-settings-desc prints github kind"
+
+C9B="$TEST_TMP/c9b"
+mk_claude "$C9B" '{"source":"github","repo":"cookys/autopilot"}'
+write_settings "$C9B" '{"autopilot":{"source":{"source":"github","repo":"cookys/autopilot"}}}'
+OUT="$(node "$LIB" detect --claude-dir "$C9B" --repo-dir "$REPO")"
+assert_not_contains "$(printf '%s' "$OUT" | jget 'j.flags')" "marketplace_settings_mismatch" "same github repo has no mismatch flag"
+write_settings "$C9B" '{"autopilot":{"source":{"source":"github","repo":"cookys/other"}}}'
+OUT="$(node "$LIB" detect --claude-dir "$C9B" --repo-dir "$REPO")"
+assert_contains "$(printf '%s' "$OUT" | jget 'j.flags')" "marketplace_settings_mismatch" "different github repo flags mismatch"
+
+C10="$TEST_TMP/c10"
+mk_claude "$C10" "{\"source\":\"directory\",\"path\":\"$REPO\"}"
+ln -s "$REPO" "$C10/plugins/cache/autopilot/autopilot/dev"
+printf '{"extraKnownMarketplaces":{\n' > "$C10/settings.json"
+OUT="$(node "$LIB" detect --claude-dir "$C10" --repo-dir "$REPO")"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.settings_marketplace')" "missing" "invalid settings.json reads missing"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.settings_marketplace_path')" "null" "invalid settings.json path is null"
+assert_eq "$(printf '%s' "$OUT" | jget 'j.flags')" "[]" "invalid settings.json is not an anomaly"
+assert_eq "$(node "$LIB" marketplace-settings-desc --claude-dir "$C10")" "missing" "marketplace-settings-desc treats invalid JSON as missing"
+
 # --- 5. behind_upstream from local refs
 BARE="$TEST_TMP/origin.git"; A="$TEST_TMP/clone-a"; B="$TEST_TMP/clone-b"
 git init -q --bare "$BARE"

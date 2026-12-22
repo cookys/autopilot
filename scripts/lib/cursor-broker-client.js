@@ -123,6 +123,10 @@ function projectReply(raw, runner) {
     reason: typeof raw.reason === 'string' ? raw.reason : '',
     billing_confirmed, billing_line,
   };
+  // Broker-reported token usage passes through when it is an object; absent or
+  // malformed usage stays absent (unknown is null, never guessed). The author
+  // rail copies this into the result JSON, which the usage ledger reads.
+  if (raw.usage && typeof raw.usage === 'object' && !Array.isArray(raw.usage)) response.usage = raw.usage;
   const hardFail = typeof verdict === 'string' && HARD_FAIL.has(verdict);
   const missing = verdict == null || verdict === '';
   const success = raw.ok === true && !hardFail && (verdict === 'done' || missing || verdict === 'failed');

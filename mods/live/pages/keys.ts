@@ -7,7 +7,7 @@ import { PET_KEY, PICK_KEYS, V74_KEY, V74_PAGES } from '../v74/contract'
 export const ASK_PAGE_KEY = 't'
 export const DECIDE_TAB_KEY = ASK_PAGE_KEY // kept so older imports still resolve; routeKey no longer emits decide_tab
 
-export type KeyState = { page: string; paneFocus: boolean; focusedButton: boolean; textMode: boolean; armed?: boolean; bgOpen?: boolean; compactExpanded?: boolean; wide?: boolean; askFocus?: boolean; askExpanded?: boolean; merged?: boolean }
+export type KeyState = { page: string; paneFocus: boolean; focusedButton: boolean; textMode: boolean; armed?: boolean; bgOpen?: boolean; compactExpanded?: boolean; cardCount?: number; wide?: boolean; askFocus?: boolean; askExpanded?: boolean; merged?: boolean }
 export type KeyAction =
   | { kind: 'page'; to: string } | { kind: 'close' } | { kind: 'pass' } | { kind: 'button' } | { kind: 'submit' } | { kind: 'confirm' } | { kind: 'disarm' }
   | { kind: 'pick'; index: number } | { kind: 'text'; ch: string } | { kind: 'text_save' } | { kind: 'text_cancel' }
@@ -43,6 +43,8 @@ export function routeKey(key: string, st: KeyState): KeyAction {
     if (key === 'ArrowUp' || key === 'k') return { kind: 'ask_move', by: -1 }
     if (key === 'ArrowDown' || key === 'j') return { kind: 'ask_move', by: 1 }
   }
+  // l returns from the single-card view to the list layer (two or more cards); in text mode l is text (returned above).
+  if (key === 'l' && st.page === 'decide' && st.compactExpanded === true && (st.cardCount === undefined || st.cardCount >= 2)) return { kind: 'list' }
   // Removed on 待決 (PM 01M8M8EV / B120): p/n and h/l duplicated j/k, v was the single-card toggle, s/y/x were the two-step preview. p stays the pet page key on every other page.
   if (st.page === 'decide' && (key === 'p' || key === 'n' || key === 'v' || key === 's' || key === 'y' || key === 'x' || key === 'h' || key === 'l')) return { kind: 'none' }
   if (st.page === 'decide') {

@@ -642,7 +642,7 @@ function v74CardAgeText(c: DecideCard, ctx: PageCtx): string {
 }
 
 const v74ExpiredText = (c: DecideCard, ctx: PageCtx): string => (isCardExpired(c, ctx.nowMs) ? ' ' + DOT + ' ' + ctx.t('v74.d.expired') : '')
-const v74ListBackSegs = (ctx: PageCtx): Seg[] => [seg('  '), seg(ctx.t('v74.d.back_list'), { press: 'decide:list', color: PALETTE.action })]
+const v74ListBackSegs = (ctx: PageCtx): Seg[] => [seg('  '), seg('[l] ' + ctx.t('v74.d.back_list'), { press: 'decide:list', color: PALETTE.action })]
 
 function v74StaleBanners(ctx: PageCtx): Row[] {
   const { t, nowMs, size, live } = ctx
@@ -965,10 +965,17 @@ function renderBoxCompactList(ctx: PageCtx, cards: DecideCard[], nav: DecideNav,
   const { t } = ctx
   const cols = ctx.size.cols
   const room = Math.max(1, ctx.size.rows - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - 1 - actions.length - topBanners.length)
-  const hasHead = room >= 2
+  let hasHead = room >= 2
+  // Too short for the hint row, two cards and a "more below" row: drop the hint row, keep at least two cards.
+  if (hasHead && room < 4 && cards.length > room - 1) hasHead = false
   const afterHead = hasHead ? room - 1 : room
-  const needHint = cards.length > afterHead
-  const listCap = needHint ? Math.max(0, afterHead - 1) : afterHead
+  const needHint = hasHead ? cards.length > afterHead : cards.length > 2
+  let listCap = needHint ? Math.max(0, afterHead - 1) : afterHead
+  let showHint = needHint
+  if (!hasHead && needHint && listCap < Math.min(2, cards.length)) {
+    listCap = Math.min(afterHead, cards.length)
+    showHint = false
+  }
   const maxOff = Math.max(0, cards.length - listCap)
   const offset = listCap <= 0 ? 0 : Math.max(0, Math.min(maxOff, cursor < listCap ? 0 : cursor - listCap + 1))
   const shown = listCap <= 0 ? [] : cards.slice(offset, offset + listCap)
@@ -997,7 +1004,7 @@ function renderBoxCompactList(ctx: PageCtx, cards: DecideCard[], nav: DecideNav,
       : [seg(mark + num + time + title, { press }), { text: pad + suffix, dim: true, press }]
     body.push(padRowTo(row, cols))
   })
-  if (needHint) {
+  if (showHint) {
     const above = offset
     const below = Math.max(0, cards.length - offset - shown.length)
     const hint = [

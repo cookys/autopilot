@@ -2387,6 +2387,8 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
 }
 export async function paneKey($: EngineInterface, key: string, over: { paneFocus?: boolean; focusedButton?: boolean } = {}): Promise<KeyAction> {
   const page = framePageId()
+  const allCards = page === 'decide' ? mergeDecideCards(decideFeed.cards(), durableOpenCards) : null
+  const cardCount = allCards === null ? 0 : durableClosedIds.size === 0 ? allCards.length : allCards.filter(c => !durableClosedIds.has(c.id)).length
   const act = routeKey(key, {
     page,
     paneFocus: over.paneFocus ?? true,
@@ -2395,6 +2397,7 @@ export async function paneKey($: EngineInterface, key: string, over: { paneFocus
     armed: page === 'decide' && decideLocal.armed === true,
     bgOpen: page === 'decide' && decideLocal.bgOpen === true,
     compactExpanded: page === 'decide' && decideLocal.compactExpanded === true,
+    cardCount,
     wide: bandWide,
     askFocus: page === 'ask',
     askExpanded: page === 'ask' && askPaneExpanded,

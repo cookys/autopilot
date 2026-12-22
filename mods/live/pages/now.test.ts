@@ -296,6 +296,11 @@ test('now R2: shortBody (<= 4 rows) combines Button + pending summary first, dro
   expect(shortRendered.actions).toEqual([])
   expect(shortRendered.body[0][0].press).toBe('tab:2:decide')
   expect(text(shortRendered.body[0])).toBe('→ 待決 3 張（最新 30 分）：q3')
+  const longNewest = { ...c, cards: (c.cards ?? []).map(x => x.id === 'd-00000003' ? { ...x, question: '最新卡標題'.repeat(30) } : x) }
+  const longRow = text(nowPage.render({ ...(ctxOf(80, 7, longNewest, liveNoRes) as object), shortBody: true } as never).body[0])
+  expect(longRow.startsWith('→ 待決 3 張（最新 30 分）：')).toBe(true)
+  expect(longRow.endsWith('…')).toBe(true)
+  expect(displayWidth(longRow)).toBeLessThanOrEqual(80)
   const framed6 = frameRows(nowPage, ctxOf(80, 7, c, liveNoRes)).map(text).slice(1, 5)
   expect(framed6[0]).toContain('→ 待決 3 張（最新 30 分）：')
   expect(framed6[1]).toBe('✗ 艦隊 離線 1 線（復原線）· 主機 17/18（離線 1）')

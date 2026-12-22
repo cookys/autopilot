@@ -2,6 +2,7 @@
 import { test, expect } from 'claude-code/testing'
 import { decidePage, decideReduce, NO_NAV } from './decide'
 import { routeKey } from './keys'
+import { frameHintText } from './frame'
 import { makeT } from '../i18n'
 import { sortDecideCards } from '../v74/contract'
 import type { DecideCard, V74Ctx } from '../v74/contract'
@@ -85,7 +86,7 @@ test('card-list: clicking a list row (even the cursor row) opens that card in fu
   expect(fullText).toContain('虛構選項甲7')
   expect(fullText).toContain('虛構選項乙7')
   expect(allText(full.actions)).toContain('回清單')
-  expect(full.actions.flat().some(s => s.press === 'decide:list')).toBe(true)
+  expect(full.actions.flat().some(s => s.press === 'decide:list' && s.text.startsWith('[l] '))).toBe(true)
 
   const esc = routeKey('Escape', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false, compactExpanded: true })
   expect(esc).toEqual({ kind: 'list' })
@@ -94,6 +95,20 @@ test('card-list: clicking a list row (even the cursor row) opens that card in fu
   const listAgain = allText(decidePage.render({ ...(listCtx as object), decide: back.nav } as never).body)
   expect(listAgain).toContain('虛構主題7')
   expect(listAgain).not.toContain('虛構選項甲7')
+
+  const lBack = routeKey('l', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false, compactExpanded: true })
+  expect(lBack).toEqual({ kind: 'list' })
+  expect(decideReduce(opened.nav, lBack, { ...(listCtx as object), decide: opened.nav } as never, NOW).nav.compactExpanded).toBe(false)
+  expect(routeKey('l', { page: 'decide', paneFocus: true, focusedButton: false, textMode: true, compactExpanded: true })).toEqual({ kind: 'text', ch: 'l' })
+  expect(routeKey('l', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false, compactExpanded: false })).toEqual({ kind: 'none' })
+})
+
+test('card-list: single-card view with a list layer lists l back in the bottom hint; a card without one does not', () => {
+  const two = ctxOf({ rows: 30, cols: 100, nav: { compactExpanded: true } })
+  const hint = frameHintText(decidePage, two as never)
+  expect(hint).toContain('l 回清單')
+  const one = ctxOf({ cards: [makeCard(7, 1 * HOUR)], rows: 30, cols: 100, nav: { compactExpanded: true } })
+  expect(frameHintText(decidePage, one as never)).not.toContain('回清單')
 })
 
 test('card-list: a single card has no list layer and opens straight in full', () => {
@@ -131,4 +146,14 @@ test('card-list: a short list names the cards hidden above and below, never drop
   expect(full).toMatch(/下面還有 \d+ 張/)
   expect(full).toContain('上面還有 3 張')
   expect(full).toContain('下面還有 2 張')
+})
+test('card-list: a short list drops the open hint row to keep two cards and name the cards hidden below', () => {
+  const short = decidePage.render(ctxOf({ rows: 7, cols: 100 })).body.map(text)
+  expect(short.some(l => l.includes('e 或點列打開卡片'))).toBe(false)
+  const shown = short.filter(l => /^\s*(?:‣\s+)?\d\d /.test(l))
+  expect(shown.length).toBeGreaterThanOrEqual(2)
+  expect(short.join('\n')).toContain('下面還有 5 張')
+  const tall = decidePage.render(ctxOf({ rows: 30, cols: 100 })).body.map(text)
+  expect(tall.some(l => l.includes('e 或點列打開卡片'))).toBe(true)
+  expect(tall.filter(l => /^\s*(?:‣\s+)?\d\d /.test(l)).length).toBe(7)
 })

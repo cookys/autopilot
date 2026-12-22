@@ -100,6 +100,14 @@ async function host($: any, on: any, maxRows = 34) {
     await settle()
     return await draw()
   }
+  const openCard = async (needle = 'store-only') => {
+    const tree = await draw()
+    const row = walk(tree).find(n => n.type === 'Button' && /^card:/.test(String(n.props?.key)) && text(n).includes(needle))
+    expect(row !== undefined, 'card row ' + needle).toBe(true)
+    await band.press({ key: row.props.key })
+    await settle()
+    return await draw()
+  }
   const type = async (value: string) => {
     await draw()
     await band.input({ key: 'v74-note', text: value, kind: 'change' })
@@ -117,7 +125,7 @@ async function host($: any, on: any, maxRows = 34) {
   const close = async () => { await drop(); await $.session.end({ reason: 'exit' }) }
   await draw()
   const mounted = async () => { await draw(); return band }
-  return { seen, hold, drop, store, ids, files, failRead, broken, mounted, gate, draw, key, type, noteValue, title, shown, tick, reload, restart, close }
+  return { seen, hold, drop, store, ids, files, failRead, broken, mounted, gate, draw, key, openCard, type, noteValue, title, shown, tick, reload, restart, close }
 }
 
 
@@ -126,6 +134,7 @@ for (const heldTick of [false, true]) {
     const h = await host($, on)
     await h.tick(); await h.tick()
     await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
+    await h.openCard()
     if (!(await h.shown()).includes('store-only')) expect([...new Set(h.seen)].join(' | '), 'PATHS').toBe('')
     expect(await h.shown(), 'on store card').toContain('Question for store-only?')
     await h.key('m'); await h.type('store draft')
@@ -149,6 +158,7 @@ test('keep-state: startup before the card store has loaded keeps the draft of a 
   const h = await host($, on)
   await h.tick(); await h.tick()
   await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
+  await h.openCard()
   await h.key('m'); await h.type('store draft')
   await h.tick(); await h.drop()
   h.hold.on = true
@@ -169,6 +179,7 @@ test('pointer read fails transiently: draft on a store-only card survives after 
   const h = await host($, on)
   await h.tick(); await h.tick()
   await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
+  await h.openCard()
   expect(await h.shown(), 'on store card').toContain('Question for store-only?')
   await h.key('m'); await h.type('store draft')
   expect(await h.noteValue(), 'typed').toBe('store draft')
@@ -193,6 +204,7 @@ test('common dir unreadable: draft on a store-only card survives after recovery'
   h.files[runs] = JSON.stringify(env)
   await h.tick(); await h.tick()
   await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
+  await h.openCard()
   expect(await h.shown(), 'on store card').toContain('Question for store-only?')
   await h.key('m'); await h.type('store draft')
   expect(await h.noteValue(), 'typed').toBe('store draft')
@@ -212,6 +224,7 @@ test('absent decisions directory counts as read: the draft of a vanished store-o
   const h = await host($, on)
   await h.tick(); await h.tick()
   await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
+  await h.openCard()
   await h.key('m'); await h.type('store draft')
   expect(await h.noteValue(), 'typed').toBe('store draft')
   const dir = '/fixture/keep-state/.git/autopilot/decisions'
@@ -235,6 +248,7 @@ for (const [name, fault] of faults) {
     const h = await host($, on)
     await h.tick(); await h.tick()
     await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
+    await h.openCard()
     expect(await h.shown(), 'on store card').toContain('Question for store-only?')
     await h.key('m'); await h.type('store draft')
     expect(await h.noteValue(), 'typed').toBe('store draft')
@@ -263,6 +277,7 @@ test('linked worktree: the HEAD probe under a .git file (ENOTDIR) is absent, so 
   h.files[root + '/.git'] = 'gitdir: /fixture/common/worktrees/wt\n'
   await h.tick(); await h.tick()
   await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
+  await h.openCard()
   expect(await h.shown()).toContain('Question for store-only?')
   await h.close()
 })
@@ -277,6 +292,7 @@ test('malformed .git file: draft on a store-only card survives after recovery', 
   h.files[runs] = JSON.stringify(env)
   await h.tick(); await h.tick()
   await h.key('2'); await h.key('j'); await h.key('j'); await h.key('j')
+  await h.openCard()
   await h.key('m'); await h.type('store draft')
   expect(await h.noteValue(), 'typed').toBe('store draft')
   const head = h.files[root + '/.git/HEAD']

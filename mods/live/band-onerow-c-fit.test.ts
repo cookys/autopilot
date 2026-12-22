@@ -492,7 +492,7 @@ test('80x24 mounted AbovePrompt opens Decide page via digit hotkey 2 at maxRows=
   const list12 = await b12.drawn() as Node
   expect(countRows(list12)).toBeLessThanOrEqual(12)
   const listText12 = text(list12)
-  expect(listText12).toContain('01 合併 shared-tui')
+  expect(listText12).toContain('01 是否要將 shared-tui')
   const firstRow = walk(list12).find(n => n.type === 'Button' && /^card:0$/.test(String(n.props?.key ?? '')))
   expect(firstRow, 'first card row is clickable').toBeDefined()
   await b12.press({ key: firstRow!.props.key })

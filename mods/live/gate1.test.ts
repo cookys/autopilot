@@ -96,7 +96,7 @@ test('gate G6: a stale reason is wrapped, never cut with an ellipsis', () => {
     expect(out.join('').replace(/\s+/g, ''), 'the whole reason is on screen').toContain('statusline沒在跑')
   }
   const now = screen(nowPage, 60, 40, snap())
-  expect(now.filter(l => !l.includes('還有')).some(l => l.endsWith('…'))).toBe(false)
+  expect(now.filter(l => !l.includes('還有') && !l.startsWith('→ 待決')).some(l => l.endsWith('…'))).toBe(false)
 })
 
 test('gate G7: when the strip does not fit every entry 1-8, 9, 0 stays, names shorten first (2 rows under 66 columns)', () => {

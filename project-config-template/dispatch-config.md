@@ -13,8 +13,12 @@
 #                          team, profiling) as primary; superpowers equivalents
 #                          NOT auto-preferred (this file is where you express
 #                          that preference)
-# Create this file only when you have third-party plugins (typically `superpowers`)
-# and want autopilot orchestrators to prefer them over autopilot's fallbacks.
+# Create this file to customize dispatch preferences or sparse worktrees.
+#
+# Optional sparse dispatch: list repo-relative directories as a JSON array.
+# A dispatch can restore one with --need-dir <path> or a brief line need_dir: <path>.
+# Invalid settings warn and fall back to a full checkout.
+# sparse_exclude_dirs: ["datasets", "large-assets"]
 
 ## Parallel Dispatch
 # Ordered preference for skills that fan out work (think-tank, think-tank-dialectic,

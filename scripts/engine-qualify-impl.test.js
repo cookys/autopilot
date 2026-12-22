@@ -203,11 +203,11 @@ function run(mode, seed, storeDir) {
   }
 }
 
-for (const runner of ['grok', 'codex', 'agy', 'cursor', 'kimi', 'pi']) {
-  equal(implSandboxMode(runner), 'off', `${runner} remains unsandboxed`);
-  check(implSandboxMode(runner) !== implSandboxMode('opencode'), `${runner} differs from sealed opencode`);
+for (const runner of ['grok', 'codex', 'agy', 'cursor', 'kimi', 'pi', 'opencode', 'cc-shim', 'local']) {
+  equal(implSandboxMode(runner), 'bwrap', `${runner} uses the sealed exam sandbox`);
+  equal(implSandboxedContainment(digest('c'), runner), implSandboxedContainment(digest('c'), 'opencode'),
+    `${runner} shares the exam sandbox identity tag`);
 }
-equal(implSandboxMode('opencode'), 'bwrap', 'opencode selects bwrap');
 
 // The seal abort path does not need a working kernel namespace: the dispatcher is fake.
 {
@@ -240,10 +240,12 @@ exit 1
   check(result.verdict.reason.includes('seal proxy failed'), 'abort gives a reason');
   check(!JSON.stringify({ args, result }).includes(secret), 'credentials do not appear in args or result');
   const old = implSandboxedContainment(digest('c'));
-  equal(old, '951781274ee75138bb9eb3c36810a746b802b1853feee8a92305473db7e42b76', 'cc-shim sandbox fingerprint is unchanged');
-  equal(implSandboxedContainment(digest('c'), 'local'), old, 'local sandbox fingerprint is unchanged');
+  equal(old, '8d1a4c6b7ec689a8854bd19b0dc9358745acf2ef2560bbe246ae4ef307e9e514', 'exam sandbox fingerprint is the new label');
+  equal(implSandboxedContainment(digest('c'), 'local'), old, 'local uses the same exam sandbox fingerprint');
   const sealed = implSandboxedContainment(digest('c'), 'opencode');
-  check(sealed !== old && sealed !== digest('c'), 'sealed identity differs from local and old opencode');
+  equal(sealed, old, 'opencode uses the same exam sandbox fingerprint');
+  check(sealed !== digest('c'), 'sealed identity differs from the unsandboxed operator fingerprint');
+  equal(args[args.indexOf('--sandbox-root') + 1], 'exam', 'opencode dispatch passes --sandbox-root exam');
 }
 
 // ── 0. BL-0475: the AUTOPILOT_TASK_* fleet-task context reaches the examined runner ──
@@ -1123,15 +1125,16 @@ function runTrunc(mode, seed, truncate) {
   const storeG = fs.mkdtempSync(path.join(tempRoot, 'store-grok-'));
   const grokRun = run('honest', 'sbx-seed', storeG);
   const grokArgv = readArgv();
-  check(grokArgv.length > 0, 'unsandboxed run dispatched');
-  check(grokArgv.every((a) => !a.includes('--sandbox') && !a.includes('--worktree-parent')),
-    'non-cc-shim runner: the exam passes neither --sandbox nor --worktree-parent');
+  check(grokArgv.length > 0, 'grok implementer run dispatched under the exam sandbox');
+  check(grokArgv.every((a) => a[a.indexOf('--sandbox-root') + 1] === 'exam' && a[a.indexOf('--sandbox') + 1] === 'bwrap'
+    && a.includes('--worktree-parent')),
+    'every implementer engine passes --sandbox-root exam, --sandbox bwrap and --worktree-parent');
   check(grokArgv.every((a) => !a.includes('--endpoint')),
     'a run without --endpoint passes no --endpoint');
   check(grokArgv.every((a) => a.includes('--no-verify-tip')),
     'qualification exam passes --no-verify-tip');
-  check(!('sandbox_blocked_writes' in grokRun.row.quality), 'unsandboxed row has no sandbox_blocked_writes key');
-  equal(grokRun.evidence.identity.containment_fingerprint, digest('c'), 'unsandboxed identity carries the operator fingerprint');
+  equal(grokRun.row.quality.sandbox_blocked_writes.total, 0, 'sandboxed grok row records blocked-write observation');
+  equal(grokRun.evidence.identity.containment_fingerprint, implSandboxedContainment(digest('c'), 'grok'), 'grok identity carries the exam sandbox fingerprint');
 
   fs.rmSync(argvFile, { force: true });
   fs.writeFileSync(path.join(tempRoot, 'fake-blocked.txt'), '1');
@@ -1148,6 +1151,8 @@ function runTrunc(mode, seed, truncate) {
   equal(sbxArgv.length, grokArgv.length, 'sandboxed run dispatched the same number of cases');
   check(sbxArgv.every((a) => a.includes('--no-verify-tip')),
     'sandboxed exam passes --no-verify-tip');
+  check(sbxArgv.every((a) => a[a.indexOf('--sandbox-root') + 1] === 'exam'),
+    'every implementer case passes --sandbox-root exam');
   const parents = sbxArgv.map((a) => {
     const i = a.indexOf('--sandbox');
     equal(a[i + 1], 'bwrap', 'every implementer case passes --sandbox bwrap');
@@ -1209,7 +1214,7 @@ function runTrunc(mode, seed, truncate) {
   const sealedArgv = readArgv();
   check(sealedArgv.length > 0 && sealedArgv.every((a) => a[a.indexOf('--sandbox') + 1] === 'bwrap'), 'opencode cases use bwrap');
   equal(sealedRun.evidence.identity.containment_fingerprint, implSandboxedContainment(digest('c'), 'opencode'), 'opencode evidence binds the seal');
-  check(sealedRun.evidence.identity.containment_fingerprint !== sbx.evidence.identity.containment_fingerprint, 'opencode identity differs from cc-shim and local');
+  equal(sealedRun.evidence.identity.containment_fingerprint, sbx.evidence.identity.containment_fingerprint, 'opencode shares the exam sandbox identity with cc-shim');
   check(sealedRun.evidence.identity.containment_fingerprint !== digest('c'), 'opencode identity differs from old unsandboxed identity');
 
   fs.rmSync(argvFile, { force: true });
@@ -1231,9 +1236,9 @@ function runTrunc(mode, seed, truncate) {
       check(a[a.indexOf('--runner') + 1] !== 'opencode', `${runner} is not opencode`);
     }
   }
-  equal(localRun.evidence.identity.containment_fingerprint, '951781274ee75138bb9eb3c36810a746b802b1853feee8a92305473db7e42b76', 'local identity retains fixed fingerprint');
-  equal(sbx.evidence.identity.containment_fingerprint, '951781274ee75138bb9eb3c36810a746b802b1853feee8a92305473db7e42b76', 'explicit cc-shim identity retains fixed fingerprint');
-  check(localRun.evidence.identity.containment_fingerprint !== sealedRun.evidence.identity.containment_fingerprint, 'local identity differs from opencode seal');
+  equal(localRun.evidence.identity.containment_fingerprint, '8d1a4c6b7ec689a8854bd19b0dc9358745acf2ef2560bbe246ae4ef307e9e514', 'local identity uses the exam sandbox fingerprint');
+  equal(sbx.evidence.identity.containment_fingerprint, '8d1a4c6b7ec689a8854bd19b0dc9358745acf2ef2560bbe246ae4ef307e9e514', 'explicit cc-shim identity uses the exam sandbox fingerprint');
+  equal(localRun.evidence.identity.containment_fingerprint, sealedRun.evidence.identity.containment_fingerprint, 'local shares the exam sandbox identity with opencode');
 
   // bwrap missing -> the implementer exam fails closed, before any dispatch
   fs.rmSync(argvFile, { force: true });
@@ -1279,8 +1284,9 @@ function runTrunc(mode, seed, truncate) {
   check(listedArgv.length > 0, 'listed endpoint run dispatched');
   check(listedArgv.every((a) => {
     const i = a.indexOf('--sandbox');
-    return i >= 0 && a[i + 1] === 'bwrap' && a.includes('--worktree-parent');
-  }), 'listed endpoint passes --sandbox bwrap');
+    return i >= 0 && a[i + 1] === 'bwrap' && a.includes('--worktree-parent')
+      && a[a.indexOf('--sandbox-root') + 1] === 'exam';
+  }), 'listed endpoint passes --sandbox-root exam --sandbox bwrap');
   equal(listed.evidence.identity.containment_fingerprint, implSandboxedContainment(digest('c')),
     'listed endpoint records sandbox bwrap in the identity input');
   check(examIdentityHashOf(listed.evidence.identity) !== examIdentityHashOf({
@@ -1311,11 +1317,12 @@ function runTrunc(mode, seed, truncate) {
   }
   const offArgv = readNew(beforeOff);
   check(offArgv.length > 0, 'unlisted endpoint run dispatched');
-  check(offArgv.every((a) => !a.includes('--sandbox') && !a.includes('--worktree-parent')),
-    'unlisted endpoint on a non-cc-shim runner stays sandbox off');
-  equal(unlisted.evidence.identity.containment_fingerprint, digest('c'),
-    'unlisted endpoint identity stays the operator fingerprint');
-  check(!('sandbox_blocked_writes' in unlisted.row.quality), 'unlisted endpoint row has no sandbox_blocked_writes');
+  check(offArgv.every((a) => a[a.indexOf('--sandbox-root') + 1] === 'exam'
+    && a[a.indexOf('--sandbox') + 1] === 'bwrap' && a.includes('--worktree-parent')),
+    'unlisted endpoint on a non-cc-shim runner also uses the exam sandbox');
+  equal(unlisted.evidence.identity.containment_fingerprint, implSandboxedContainment(digest('c'), 'grok'),
+    'unlisted endpoint identity carries the exam sandbox fingerprint');
+  check('sandbox_blocked_writes' in unlisted.row.quality, 'unlisted endpoint row records blocked-write observation');
 }
 
 // ── 14. parallel implementer qualification (concurrency=4) matches sequential parity ──

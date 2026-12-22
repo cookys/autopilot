@@ -1404,6 +1404,8 @@ AGY_ENVELOPE=""       # private native JSON stdout; never exposed as agent_log
 CCSHIM_ENVELOPE=""    # private claude -p --output-format json stdout; result text is what reaches LOG
 SANDBOX="off"          # --sandbox off|bwrap|read-only (bwrap: cc-shim or the one cloud fallback re-exec; read-only: codex only)
 SANDBOX_SUPPLIED=0
+SANDBOX_ROOT="host"    # --sandbox-root host|exam (exam: sealed networkless key-proxy sandbox; default host)
+SANDBOX_ROOT_SUPPLIED=0
 FLEET_READONLY=0
 # C6 (Fleet-Task 01MA1HY7AEYEPF35RGCFV7XERG): dispatch-hetero write-mode bookkeeping.
 # WRITE_MODE_WARNED guards the one-time stderr warn; DISPATCH_WRITE_MODE_MISMATCH_JSON is
@@ -4501,6 +4503,8 @@ EXAM_KEY_PROXY_PID=""
 EXAM_KEY_PROXY_DIR=""
 EXAM_KEY_PROXY_SOCK_DIR=""
 EXAM_KEY_PROXY_ENV_FAIL=""
+EXAM_KEY_PROXY_FAKE_KEY=""
+EXAM_SEAL_HOME=""
 OPENCODE_SEAL_ENV_ERROR=0
 OPENCODE_SEAL_PROXY_ERR=""
 OPENCODE_SEAL_BASE_MOUNTS=()
@@ -4805,8 +4809,171 @@ opencode_seal_setup() {
   done
   return 0
 }
+# cc-shim / local under --sandbox-root exam: the same sealed networkless mount set as
+# opencode, with the real endpoint bearer only in the host proxy. The sandbox endpoint
+# env file carries the fake key and the loopback bridge address; the worktree is
+# writable, the host home/autopilot repo/other exam files are never mounted.
+ccshim_exam_seal_setup() {
+  OPENCODE_SEAL=1
+  OPENCODE_SEAL_PROXY_ERR=""
+  EXAM_SEAL_HOME="/sandbox/home"
+  local seal_dir_real seal_tmp_root="/tmp"
+  if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${OPENCODE_SEAL_TMP_ROOT:-}" ]; then
+    seal_tmp_root="$OPENCODE_SEAL_TMP_ROOT"
+  fi
+  SANDBOX_TMP="$(mktemp -d -t dispatch-hetero-examseal-XXXXXX)" || return 1
+  if ! seal_dir_real="$(realpath "$SANDBOX_TMP")"; then
+    rm -rf -- "$SANDBOX_TMP"
+    SANDBOX_TMP=""
+    return 1
+  fi
+  SANDBOX_TMP="$seal_dir_real"
+  SANDBOX_TMP_PATH="$SANDBOX_TMP"
+  SANDBOX_WT_PATH="$WT"
+  EXAM_KEY_PROXY_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-examseal-state-XXXXXX)" || return 1
+  if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
+    rm -rf -- "$EXAM_KEY_PROXY_DIR"
+    EXAM_KEY_PROXY_DIR=""
+    return 1
+  fi
+  EXAM_KEY_PROXY_DIR="$seal_dir_real"
+  EXAM_KEY_PROXY_ENV_FAIL="$EXAM_KEY_PROXY_DIR/env-fail"
+  EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-examseal-sock-XXXXXX)" || return 1
+  if ! chmod 0700 "$EXAM_KEY_PROXY_SOCK_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_SOCK_DIR")"; then
+    rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
+    EXAM_KEY_PROXY_SOCK_DIR=""
+    return 1
+  fi
+  EXAM_KEY_PROXY_SOCK_DIR="$seal_dir_real"
+  local sock="$EXAM_KEY_PROXY_SOCK_DIR/proxy.sock"
+  if [ "${#sock}" -gt 107 ]; then
+    OPENCODE_SEAL_ENV_ERROR=1
+    OPENCODE_SEAL_PROXY_ERR="proxy socket path too long (${#sock} > 107): $sock"
+    printf 'exam seal: %s\n' "$OPENCODE_SEAL_PROXY_ERR" >&2
+    return 1
+  fi
+  local fake="$EXAM_KEY_PROXY_DIR/fake"
+  local perr="$EXAM_KEY_PROXY_DIR/proxy.err"
+  mkdir -p -m 0700 \
+    "$SANDBOX_TMP/home/.config" "$SANDBOX_TMP/home/.local/share" \
+    "$SANDBOX_TMP/home/.local/state" "$SANDBOX_TMP/home/.cache" \
+    "$SANDBOX_TMP/home/.claude" "$SANDBOX_TMP/claude-config" "$SANDBOX_TMP/tmp" || return 1
+  local upstream="${ANTHROPIC_BASE_URL:-}"
+  if [ -z "$upstream" ]; then
+    OPENCODE_SEAL_ENV_ERROR=1
+    OPENCODE_SEAL_PROXY_ERR="cc-shim exam seal needs ANTHROPIC_BASE_URL for the host proxy upstream"
+    return 1
+  fi
+  local no_auth=0
+  if [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] || [ -z "${ANTHROPIC_AUTH_TOKEN:-}" ]; then
+    no_auth=1
+  fi
+  local key_env=(env -u OPENCODE_API_KEY -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY)
+  if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ]; then
+    key_env+=(AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1)
+    [ -n "${EXAM_KEY_PROXY_UPSTREAM:-}" ] && key_env+=("EXAM_KEY_PROXY_UPSTREAM=$EXAM_KEY_PROXY_UPSTREAM")
+  fi
+  if [ "$no_auth" -eq 1 ]; then
+    "${key_env[@]}" node "$SELF_DIR/lib/exam-key-proxy.js" serve --service anthropic --upstream "$upstream" \
+      --no-auth --socket "$sock" --fake-out "$fake" --env-fail "$EXAM_KEY_PROXY_ENV_FAIL" \
+      >"$EXAM_KEY_PROXY_DIR/proxy.out" 2>"$perr" &
+  else
+    printf '%s' "$ANTHROPIC_AUTH_TOKEN" | "${key_env[@]}" EXAM_KEY_PROXY_KEY_STDIN=1 \
+      node "$SELF_DIR/lib/exam-key-proxy.js" serve --service anthropic --upstream "$upstream" \
+      --socket "$sock" --fake-out "$fake" --env-fail "$EXAM_KEY_PROXY_ENV_FAIL" \
+      >"$EXAM_KEY_PROXY_DIR/proxy.out" 2>"$perr" &
+  fi
+  EXAM_KEY_PROXY_PID=$!
+  local n
+  for n in {1..100}; do
+    [ -S "$sock" ] && [ -s "$fake" ] && break
+    kill -0 "$EXAM_KEY_PROXY_PID" 2>/dev/null || break
+    sleep 0.02
+  done
+  if [ ! -S "$sock" ] || [ ! -s "$fake" ]; then
+    OPENCODE_SEAL_ENV_ERROR=1
+    OPENCODE_SEAL_PROXY_ERR="$(opencode_seal_proxy_err_last "$perr" "")"
+    [ -n "$OPENCODE_SEAL_PROXY_ERR" ] || OPENCODE_SEAL_PROXY_ERR="exam key proxy did not start"
+    return 1
+  fi
+  EXAM_KEY_PROXY_FAKE_KEY="$(cat "$fake")"
+  local node_prefix claude_real seal_git seal_git_ptr
+  opencode_seal_mount_ok "$EXAM_KEY_PROXY_SOCK_DIR" || return 1
+  opencode_seal_base_mount_args || return 1
+  node_prefix="$(opencode_seal_node_prefix)" || return 1
+  opencode_seal_mount_ok "$node_prefix" || return 1
+  claude_real="$(opencode_seal_resolve_exec claude)" || return 1
+  opencode_seal_mount_ok "$claude_real" || return 1
+  opencode_seal_mount_ok "$SELF_DIR/lib/exam-key-proxy.js" || return 1
+  opencode_seal_mount_ok "$SANDBOX_TMP/home" || return 1
+  opencode_seal_mount_ok "$SANDBOX_TMP" || return 1
+  opencode_seal_mount_ok "$WT" || return 1
+  [ -f "$WT/.git" ] || return 1
+  seal_git="$SANDBOX_TMP/git"
+  seal_git_ptr="$SANDBOX_TMP/git.pointer"
+  opencode_seal_git_setup "$WT" "$seal_git" "$seal_git_ptr" || return 1
+  opencode_seal_mount_ok "$seal_git" || return 1
+  opencode_seal_mount_ok "$seal_git_ptr" || return 1
+  SANDBOX_ARGV=(bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net
+    "${OPENCODE_SEAL_BASE_MOUNTS[@]}"
+    --ro-bind "$node_prefix" /opt/node
+    --ro-bind "$claude_real" /opt/exam-bin/claude
+    --ro-bind "$SELF_DIR/lib/exam-key-proxy.js" /opt/bridge/exam-key-proxy.js
+    --bind "$SANDBOX_TMP" "$SANDBOX_TMP"
+    --bind "$SANDBOX_TMP/home" /sandbox/home
+    --bind "$WT" "$WT"
+    --ro-bind "$seal_git" /opt/gitdir
+    --ro-bind "$seal_git_ptr" "$WT/.git"
+    --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey)
+  SANDBOX_ARGV+=(--clearenv
+    --setenv PATH /opt/exam-bin:/opt/node/bin:/opt/node:/usr/local/bin:/usr/bin:/bin
+    --setenv HOME /sandbox/home
+    --setenv XDG_CONFIG_HOME /sandbox/home/.config
+    --setenv XDG_DATA_HOME /sandbox/home/.local/share
+    --setenv XDG_STATE_HOME /sandbox/home/.local/state
+    --setenv XDG_CACHE_HOME /sandbox/home/.cache
+    --setenv CLAUDE_CONFIG_DIR /sandbox/home/.claude
+    --setenv TMPDIR /tmp
+    --setenv LANG C.UTF-8
+    --setenv GIT_CONFIG_GLOBAL /dev/null
+    --setenv EXAM_KEY_PROXY_BRIDGE 1
+    --chdir "$WT" --)
+  local _seal_i _seal_src _seal_src_real
+  for ((_seal_i = 0; _seal_i < ${#SANDBOX_ARGV[@]}; _seal_i++)); do
+    case "${SANDBOX_ARGV[$_seal_i]}" in
+      --bind|--ro-bind|--ro-bind-try|--dev-bind|--dev-bind-try)
+        _seal_src="${SANDBOX_ARGV[$((_seal_i + 1))]:-}"
+        [ -n "$_seal_src" ] || continue
+        _seal_src_real="$(realpath -m -- "$_seal_src" 2>/dev/null || printf '%s' "$_seal_src")"
+        if opencode_seal_state_under "$EXAM_KEY_PROXY_DIR" "$_seal_src_real"; then
+          OPENCODE_SEAL_ENV_ERROR=1
+          OPENCODE_SEAL_PROXY_ERR="proxy state dir is inside sandbox bind source $_seal_src_real: $EXAM_KEY_PROXY_DIR"
+          printf 'exam seal: %s\n' "$OPENCODE_SEAL_PROXY_ERR" >&2
+          return 1
+        fi
+        ;;
+    esac
+  done
+  return 0
+}
 # sandbox_setup: make the per-dispatch scratch dir and the bwrap argv prefix (SANDBOX_ARGV).
 sandbox_setup() {
+  if [ "${SANDBOX_ROOT:-host}" = "exam" ]; then
+    if [ "${IS_OPENCODE:-0}" -eq 1 ]; then
+      if ! opencode_seal_setup; then
+        OPENCODE_SEAL_ENV_ERROR=1
+        [ -n "${OPENCODE_SEAL_PROXY_ERR:-}" ] || OPENCODE_SEAL_PROXY_ERR="seal setup failed"
+        return 1
+      fi
+      return 0
+    fi
+    if ! ccshim_exam_seal_setup; then
+      OPENCODE_SEAL_ENV_ERROR=1
+      [ -n "${OPENCODE_SEAL_PROXY_ERR:-}" ] || OPENCODE_SEAL_PROXY_ERR="exam seal setup failed"
+      return 1
+    fi
+    return 0
+  fi
   if [ "${IS_OPENCODE:-0}" -eq 1 ]; then
     if ! opencode_seal_setup; then
       OPENCODE_SEAL_ENV_ERROR=1
@@ -6370,6 +6537,8 @@ while [ $# -gt 0 ]; do
     --allow-cloud-fallback) ALLOW_CLOUD_FALLBACK=1; shift ;;
     --fleet-readonly) FLEET_READONLY=1; shift ;;
     --sandbox) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--sandbox requires off|bwrap|read-only"; SANDBOX="$2"; SANDBOX_SUPPLIED=1; shift 2 ;;
+    --sandbox-root) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--sandbox-root requires host|exam"; SANDBOX_ROOT="$2"; SANDBOX_ROOT_SUPPLIED=1; shift 2 ;;
+    --sandbox-root=*) SANDBOX_ROOT="${1#--sandbox-root=}"; [ -n "$SANDBOX_ROOT" ] || die_precondition "--sandbox-root requires host|exam"; SANDBOX_ROOT_SUPPLIED=1; shift ;;
     --worktree-parent) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--worktree-parent requires a non-empty directory path"; WORKTREE_PARENT="$2"; shift 2 ;;
     --repo-root) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--repo-root requires a non-empty directory path"; REPO_ROOT="$2"; shift 2 ;;
     --repo-root=*) REPO_ROOT="${1#--repo-root=}"; [ -n "$REPO_ROOT" ] || die_precondition "--repo-root requires a non-empty directory path"; shift ;;
@@ -6940,15 +7109,38 @@ set_runner_flags() {
     GATE_RULES_FILE="$(cd "$(dirname "$GATE_RULES_FILE")" && pwd -P)/$(basename "$GATE_RULES_FILE")"
     [[ "${CHILD_SESSION_ID:-}" =~ ^[A-Za-z0-9-]{1,128}$ ]] || die_precondition "--gate-rules: could not mint a fresh session id; refusing to dispatch"
   fi
+  case "$SANDBOX_ROOT" in
+    host) ;;
+    exam)
+      # Exam root: sealed networkless key-proxy sandbox for every eligible engine.
+      # Login-bound engines (codex, grok, cursor, agy, kimi, pi, claude-native,
+      # qoderclicn and the like) cannot keep their login outside the sandbox and
+      # are refused before any worktree or engine process exists.
+      if [ "$IS_OPENCODE" -ne 1 ] && [ "$IS_CCSHIM" -ne 1 ]; then
+        RUNNER_RESOLVED=1
+        die_precondition "這個引擎目前不能在隔離下考 (runner: ${RUNNER:-unknown}); engine cannot be examined under isolation"
+      fi
+      SANDBOX="bwrap"
+      ;;
+    *) die_precondition "--sandbox-root must be host or exam (got: $SANDBOX_ROOT)" ;;
+  esac
   case "$SANDBOX" in
     off)
       # --fleet-readonly without a sandbox is the old refusal: the broker only exists under bwrap.
       [ "$FLEET_READONLY" -eq 1 ] && die_precondition "--fleet-readonly requires --sandbox bwrap"
       ;;
     bwrap)
+      if [ "$SANDBOX_ROOT" = "exam" ]; then
+        if [ "$IS_OPENCODE" -eq 1 ]; then
+          case "$MODEL" in
+            opencode-go/*) ;;
+            *) die_precondition "--sandbox bwrap for opencode supports only opencode-go/* (got: ${MODEL:-})" ;;
+          esac
+        fi
+        opencode_seal_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
       # opencode uses the sealed key-proxy profile. cc-shim keeps the read-only-root profile.
       # The one cloud fallback re-exec keeps the caller's bwrap. Any other runner still refuses it.
-      if [ "$IS_OPENCODE" -eq 1 ]; then
+      elif [ "$IS_OPENCODE" -eq 1 ]; then
         case "$MODEL" in
           opencode-go/*) ;;
           *) die_precondition "--sandbox bwrap for opencode supports only opencode-go/* (got: ${MODEL:-})" ;;
@@ -7216,7 +7408,7 @@ apply_runner_local() {
     ENDPOINT="$(local_sandbox_endpoint_for_model "$MODEL")"
     [ -n "$ENDPOINT" ] || ENDPOINT="qwen_local"
   fi
-  if [ "$SANDBOX_SUPPLIED" -eq 1 ] && [ "$SANDBOX" != "bwrap" ]; then
+  if [ "$SANDBOX_SUPPLIED" -eq 1 ] && [ "$SANDBOX" != "bwrap" ] && [ "${SANDBOX_ROOT:-host}" != "exam" ]; then
     die_precondition "--runner local conflicts with --sandbox ${SANDBOX} (local sets --sandbox bwrap; omit --sandbox or pass bwrap)"
   fi
   SANDBOX="bwrap"
@@ -14384,7 +14576,7 @@ worker_env_build() {
   # same URL / TOKEN / TRANSPORT trio the rail resolved. TOKEN is forwarded as
   # an env assignment only — never echoed. Other AUTOPILOT_ENDPOINT_* names stay
   # out, matching the chain-protection allowlist.
-  if [ -n "${ENDPOINT:-}" ] && [[ "$ENDPOINT" =~ ^[A-Za-z0-9_]+$ ]]; then
+  if [ "${SANDBOX_ROOT:-host}" != "exam" ] && [ -n "${ENDPOINT:-}" ] && [[ "$ENDPOINT" =~ ^[A-Za-z0-9_]+$ ]]; then
     local _ep_uc="${ENDPOINT^^}"
     local _ep_suffix _ep_var _ep_val
     for _ep_suffix in URL TOKEN TRANSPORT; do
@@ -14640,6 +14832,12 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
   CCSHIM_PROMPT_FILE="$(mktemp -t dispatch-hetero-ccshim-prompt-XXXXXX)"
   printf '%s' "${CCSHIM_EDIT_ONLY}$(cat "$PROMPT_FILE")" > "$CCSHIM_PROMPT_FILE"
   seal_runner_prompt_bytes "$CCSHIM_PROMPT_FILE"
+  CCSHIM_PROMPT_ARG="$CCSHIM_PROMPT_FILE"
+  if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${SANDBOX:-off}" = "bwrap" ]; then
+    opencode_seal_add_bind "$CCSHIM_PROMPT_FILE" /run/ccshim-prompt \
+      || die_precondition "cc-shim exam seal: prompt file cannot be exposed read-only inside the sandbox"
+    CCSHIM_PROMPT_ARG="/run/ccshim-prompt"
+  fi
   # Harness-owned envelope: claude's JSON stdout never shares the worker log.
   # The result string (or the raw bytes if it does not parse) is appended to
   # LOG so classify-error and other log consumers still see the old plain text.
@@ -14799,7 +14997,12 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
       # CCSHIM_TOKENLESS=1 (registry no_token endpoint, 01MA8JJ0F257SGTV9FGK9PT0Z8): the bearer
       # was unset above, so the env file gets the placeholder too — an unset %q is an empty
       # expansion, and the write subshell would fail under set -u.
-      if [ "${LOCAL_LANE_GATEWAY:-0}" -eq 1 ]; then
+      if [ "${SANDBOX_ROOT:-host}" = "exam" ]; then
+        # The real endpoint bearer stays in the host proxy. The sandbox gets the
+        # loopback bridge URL and the proxy-minted fake key only.
+        printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
+          "http://127.0.0.1:41999" "$EXAM_KEY_PROXY_FAKE_KEY" > "$CCSHIM_ENV_FILE"
+      elif [ "${LOCAL_LANE_GATEWAY:-0}" -eq 1 ]; then
         printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
           "$ANTHROPIC_BASE_URL" "lane" > "$CCSHIM_ENV_FILE"
       elif [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ]; then
@@ -14834,6 +15037,21 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
       rm -f "$_ac_err"
       unset _ac_err _ac_reason
     fi
+    CCSHIM_EXAM_BRIDGE_SNIPPET=""
+    if [ "${SANDBOX_ROOT:-host}" = "exam" ]; then
+      CCSHIM_EXAM_BRIDGE_SNIPPET='if [ "${EXAM_KEY_PROXY_BRIDGE:-0}" = "1" ]; then
+          node /opt/bridge/exam-key-proxy.js bridge --socket /run/examkey/proxy.sock --port 41999 >/dev/null 2>&1 &
+          _bp=$!
+          _ok=0
+          for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+            kill -0 "$_bp" 2>/dev/null || exit 2
+            if node -e "const n=require(\"net\");const s=n.connect(41999,\"127.0.0.1\",()=>{s.end();process.exit(0)});s.on(\"error\",()=>process.exit(1))"; then _ok=1; break; fi
+            sleep 0.05
+          done
+          [ "$_ok" = 1 ] || exit 2
+        fi
+        '
+    fi
     run_worker bash -c 'cd "$1" || exit 1
         _ccshim_env_file="$9"
         # ccshim-env-load
@@ -14855,12 +15073,19 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         _ccshim_env_probe="${ANTHROPIC_BASE_URL:+1}"
         [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && [ "$_ccshim_env_probe" = "1" ] || { printf "%s\n" "cc-shim 拒絕啟動：mount 隔離前綴不會保留環境變數，端點環境變數（ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN）將被清空" >&2; exit 2; }
         # ccshim-env-load-end
-        exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
+        '"$CCSHIM_EXAM_BRIDGE_SNIPPET"'exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
         --strict-mcp-config --dangerously-skip-permissions --disallowedTools TaskCreate,TaskUpdate,TaskGet,TaskList \
         ${5:+--effort "$5"} ${7:+--settings "$7"} ${14:+--autocompact "${14}"} --output-format json "${@:15}" < "$3" >"$6"' \
-        _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && printf 1)" "${SCRATCH_HOME:-$HOME}" "$_ccshim_config" "$CCSHIM_TOKENLESS" "$CCSHIM_AUTOCOMPACT" ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"}
+        _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_ARG" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ "${SANDBOX_ROOT:-host}" != "exam" ] && printf 1)" "${SCRATCH_HOME:-${EXAM_SEAL_HOME:-$HOME}}" "$_ccshim_config" "$CCSHIM_TOKENLESS" "$CCSHIM_AUTOCOMPACT" ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"}
+    if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${SANDBOX:-off}" = "bwrap" ]; then
+      if [ -n "${EXAM_KEY_PROXY_ENV_FAIL:-}" ] && [ -s "$EXAM_KEY_PROXY_ENV_FAIL" ]; then
+        OPENCODE_SEAL_ENV_ERROR=1
+      elif [ -n "${EXAM_KEY_PROXY_PID:-}" ] && ! kill -0 "$EXAM_KEY_PROXY_PID" 2>/dev/null; then
+        OPENCODE_SEAL_ENV_ERROR=1
+      fi
+    fi
     # Read the disposable transcript before _reap_ccshim_env_dir deletes CCSHIM_CONFIG_TMP.
-    # bwrap uses $SANDBOX_TMP/claude-config, already folded into _ccshim_config above.
+    # bwrap uses $SANDBOX_TMP/claude-config, already folded into $_ccshim_config above.
     _prt_raw="$(node "$SELF_DIR/lib/per-request-tokens.js" --config-dir "$_ccshim_config" --session "${CHILD_SESSION_ID:-}" 2>/dev/null || true)"
     PER_REQUEST_TOKENS_JSON="$(printf '%s' "$_prt_raw" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(Array.isArray(j)?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
     _reap_ccshim_env_dir
@@ -17821,7 +18046,7 @@ dispatch_detached_run() {
     # _AP_HOST_TMUX_TMPDIR: the caller's TMUX_TMPDIR saved before the top-level unset; the
     # detached child's sandbox_setup masks its tmux-<uid> dir on top of the read-only host /tmp.
     declare -p _AP_HOST_TMUX_TMPDIR 2>/dev/null || true
-    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR 2>/dev/null || true
+    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ROOT SANDBOX_ROOT_SUPPLIED SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL EXAM_KEY_PROXY_FAKE_KEY EXAM_SEAL_HOME OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR 2>/dev/null || true
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
     # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child
@@ -17868,7 +18093,7 @@ dispatch_detached_run() {
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
-    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_node_prefix opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup 2>/dev/null || true
+    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_node_prefix opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
     declare -f token_seat_guard _reap_ccshim_env_dir 2>/dev/null || true
@@ -18172,9 +18397,15 @@ mirror_sync
 compute_artifacts
 classify_outcome
 if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && [ "${OUTCOME_STATUS:-}" != "committed" ]; then
-  CLASSIFIED_ERROR="opencode_seal_unavailable"
-  OUTCOME_STATUS="engine_unavailable"
-  OUTCOME_ERR="engine unavailable (opencode_seal_unavailable): opencode seal proxy failed"
+  if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${IS_OPENCODE:-0}" -ne 1 ]; then
+    CLASSIFIED_ERROR="exam_sandbox_unavailable"
+    OUTCOME_STATUS="engine_unavailable"
+    OUTCOME_ERR="engine unavailable (exam_sandbox_unavailable): exam sealed sandbox proxy failed"
+  else
+    CLASSIFIED_ERROR="opencode_seal_unavailable"
+    OUTCOME_STATUS="engine_unavailable"
+    OUTCOME_ERR="engine unavailable (opencode_seal_unavailable): opencode seal proxy failed"
+  fi
   if [ -n "${OPENCODE_SEAL_PROXY_ERR:-}" ]; then
     OUTCOME_ERR="$OUTCOME_ERR: $OPENCODE_SEAL_PROXY_ERR"
   fi

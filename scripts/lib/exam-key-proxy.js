@@ -39,6 +39,11 @@ function upstreamBase() {
   return new URL(seam || DEFAULT_UPSTREAM);
 }
 
+function readKeyFile(file) {
+  if (!file) return '';
+  try { return fs.readFileSync(file, 'utf8').replace(/\r?\n$/, ''); } catch { return ''; }
+}
+
 function readRealKey(authFile) {
   if (process.env.EXAM_KEY_PROXY_KEY_STDIN === '1') {
     const raw = fs.readFileSync(0, 'utf8').replace(/\r?\n$/, '');
@@ -116,7 +121,18 @@ function hopDrop(req) {
   return drop;
 }
 
-function forwardHeaders(req, real, urlPath) {
+function upstreamForService(service, upstreamArg) {
+  if (service === 'anthropic') {
+    if (!upstreamArg) fail('anthropic service requires --upstream <url>', 2);
+    let parsed;
+    try { parsed = new URL(upstreamArg); } catch { fail('invalid --upstream url', 2); }
+    if (!['http:', 'https:'].includes(parsed.protocol)) fail('--upstream must be http or https', 2);
+    return parsed;
+  }
+  return upstreamBase();
+}
+
+function forwardHeaders(req, real, urlPath, service) {
   const drop = hopDrop(req);
   const headers = {};
   for (const [name, value] of Object.entries(req.headers)) {
@@ -125,7 +141,9 @@ function forwardHeaders(req, real, urlPath) {
     if (name.startsWith('x-opencode-')) headers[name] = value;
     else if (!name.startsWith('x-api-key')) headers[name] = value;
   }
-  if (urlPath === '/v1/messages') headers['x-api-key'] = real;
+  if (service === 'anthropic') {
+    if (real) headers.authorization = `Bearer ${real}`;
+  } else if (urlPath === '/v1/messages') headers['x-api-key'] = real;
   else headers.authorization = `Bearer ${real}`;
   headers['accept-encoding'] = 'identity';
   return headers;
@@ -145,8 +163,13 @@ function sanitizeContentType(raw, secret) {
 }
 
 function serve(opts) {
-  const real = readRealKey(opts.authFile);
-  if (!real) fail('no opencode credential (OPENCODE_API_KEY or opencode-go login entry)', 2);
+  const service = opts.service || 'opencode';
+  const real = opts.noAuth ? '' : (opts.keyFile ? readKeyFile(opts.keyFile) : readRealKey(opts.authFile));
+  if (!opts.noAuth && !real) {
+    fail(service === 'anthropic'
+      ? 'no anthropic credential (--no-auth not set)'
+      : 'no opencode credential (OPENCODE_API_KEY or opencode-go login entry)', 2);
+  }
   const fake = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(opts.fakeOut, fake, { mode: 0o600 });
   fs.mkdirSync(path.dirname(opts.socketPath), { recursive: true, mode: 0o700 });
@@ -160,12 +183,13 @@ function serve(opts) {
     try { fs.writeFileSync(opts.envFail, '1\n', { mode: 0o600 }); } catch { /* host signal best effort */ }
   }
 
-  const upstream = upstreamBase();
+  const upstream = upstreamForService(service, opts.upstream);
   const transport = upstream.protocol === 'https:' ? https : http;
   const parent = process.ppid;
 
   const server = http.createServer((req, res) => {
-    const urlPath = (req.url || '').split('?')[0];
+    const rawUrl = req.url || '';
+    const urlPath = rawUrl.split('?')[0];
     const exact = `${req.method} ${urlPath}`;
     const chunks = [];
     let size = 0;
@@ -186,7 +210,7 @@ function serve(opts) {
     });
     req.on('end', () => {
       if (rejected || res.writableEnded) return;
-      if (req.url !== urlPath || !ALLOWED.has(exact)) {
+      if ((service !== 'anthropic' && rawUrl !== urlPath) || !ALLOWED.has(exact)) {
         res.writeHead(404);
         res.end();
         logLine(req.method, urlPath, 404);
@@ -200,7 +224,7 @@ function serve(opts) {
         return;
       }
       const body = Buffer.concat(chunks);
-      const headers = forwardHeaders(req, real, urlPath);
+      const headers = forwardHeaders(req, real, urlPath, service);
       if (body.length) headers['content-length'] = String(body.length);
       let settled = false;
       function failTransport() {
@@ -220,7 +244,7 @@ function serve(opts) {
         protocol: upstream.protocol,
         hostname: upstream.hostname,
         port: upstream.port || (upstream.protocol === 'https:' ? 443 : 80),
-        path: `${upstream.pathname.replace(/\/$/, '')}${urlPath}`,
+        path: `${upstream.pathname.replace(/\/$/, '')}${service === 'anthropic' ? rawUrl : urlPath}`,
         method: req.method,
         headers,
       }, (ures) => {
@@ -231,7 +255,7 @@ function serve(opts) {
           const outHeaders = { ...ures.headers };
           for (const [name, value] of Object.entries(outHeaders)) {
             const flat = Array.isArray(value) ? value.join(',') : String(value ?? '');
-            if (flat.includes(real)) delete outHeaders[name];
+            if (real && flat.includes(real)) delete outHeaders[name];
           }
           delete outHeaders['transfer-encoding'];
           res.writeHead(status, outHeaders);
@@ -342,10 +366,17 @@ if (cmd === 'serve') {
   if (!socketPath || !fakeOut) fail('serve needs --socket and --fake-out', 2);
   const envFail = arg('--env-fail');
   const home = arg('--home') || process.env.HOME || '';
-  const authFile = process.env.EXAM_KEY_PROXY_KEY_STDIN === '1'
+  const service = arg('--service') || 'opencode';
+  if (!['opencode', 'anthropic'].includes(service)) fail('unknown --service', 2);
+  const noAuth = process.argv.includes('--no-auth');
+  const keyFile = arg('--key-file');
+  const authFile = noAuth || keyFile || process.env.EXAM_KEY_PROXY_KEY_STDIN === '1'
     ? ''
     : (arg('--auth-file') || (home ? authPathFromHome(home) : ''));
-  serve({ socketPath, fakeOut, authFile, envFail });
+  serve({
+    socketPath, fakeOut, authFile, envFail, service, noAuth, keyFile,
+    upstream: arg('--upstream'),
+  });
 } else if (cmd === 'bridge') {
   const socketPath = arg('--socket');
   const port = Number(arg('--port') || 41999);
@@ -353,10 +384,18 @@ if (cmd === 'serve') {
   bridge(socketPath, port);
 } else if (cmd === 'preflight') {
   const home = arg('--home') || process.env.HOME || '';
-  const authFile = process.env.EXAM_KEY_PROXY_KEY_STDIN === '1'
+  const service = arg('--service') || 'opencode';
+  if (process.argv.includes('--no-auth')) process.exit(0);
+  const keyFile = arg('--key-file');
+  const authFile = keyFile || process.env.EXAM_KEY_PROXY_KEY_STDIN === '1'
     ? ''
     : (arg('--auth-file') || (home ? authPathFromHome(home) : ''));
-  if (!readRealKey(authFile)) fail('no opencode credential (OPENCODE_API_KEY or opencode-go login entry)', 2);
+  const real = keyFile ? readKeyFile(keyFile) : readRealKey(authFile);
+  if (!real) {
+    fail(service === 'anthropic'
+      ? 'no anthropic credential (--no-auth not set)'
+      : 'no opencode credential (OPENCODE_API_KEY or opencode-go login entry)', 2);
+  }
   process.exit(0);
 } else {
   fail('usage: exam-key-proxy.js serve|bridge|preflight', 2);

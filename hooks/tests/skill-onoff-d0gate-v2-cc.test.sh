@@ -17,7 +17,7 @@ unset GIT_ALLOW_PROTOCOL
 export GIT_CONFIG_COUNT=0
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.claude"
 export CLAUDE_CONFIG_DIR="$HOME/.claude"
-echo '{"claudeAiOauth":{"accessToken":"stub"}}' >"$CLAUDE_CONFIG_DIR/.credentials.json"
+seed_fake_claude_credentials "$CLAUDE_CONFIG_DIR"
 export TMPDIR="$TEST_TMP/tmp"; mkdir -p "$TMPDIR"
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID ONOFF_MAX_USD D0GATE_ALLOW_STUB_ROWS ONOFF_PACKS_DIR AUTOPILOT_CONFIG_FILE ANTHROPIC_API_KEY ANTHROPIC_BASE_URL
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

@@ -9,7 +9,7 @@
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.claude"
 REAL="$TEST_TMP/real-claude-config"; mkdir -p "$REAL/projects"
-printf '{"claudeAiOauth":{"accessToken":"stub"}}\n' > "$REAL/.credentials.json"
+seed_fake_claude_credentials "$REAL"
 printf '{"hooks":{}}\n' > "$REAL/settings.json"
 printf '{}\n' > "$REAL/.claude.json"
 export CLAUDE_CONFIG_DIR="$REAL"
@@ -139,7 +139,7 @@ done
 # (exit 2, stub never launched) instead of seeding from the external dir. Negative control: lib.sh without
 # its unset lets the external dir through (exit 0, stub launched).
 EXT="$TEST_TMP/external-config"; mkdir -p "$EXT"
-printf '{"claudeAiOauth":{"accessToken":"ext"}}\n' > "$EXT/.credentials.json"; printf '{}\n' > "$EXT/settings.json"
+printf '{"claudeAiOauth":{"accessToken":"ext","expiresAt":%s}}\n' "$(( $(date +%s) * 1000 + 3 * 86400000 ))" > "$EXT/.credentials.json"; printf '{}\n' > "$EXT/settings.json"
 LEAK_INNER="$TEST_TMP/leak-inner.sh"
 cat > "$LEAK_INNER" <<'INNER'
 . "$1"

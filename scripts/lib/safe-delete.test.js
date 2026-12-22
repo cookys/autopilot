@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const crypto = require('node:crypto');
 
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'safe-delete-run-'));
 const HOME = path.join(SANDBOX, 'home');
@@ -30,7 +31,7 @@ const ENV = {
 for (const k of [
   'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT',
-  'GIT_ALLOW_PROTOCOL',
+  'GIT_ALLOW_PROTOCOL', 'GIT_CEILING_DIRECTORIES',
 ]) delete ENV[k];
 for (const k of Object.keys(ENV)) {
   if (/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(k)) delete ENV[k];
@@ -42,7 +43,7 @@ Object.assign(process.env, {
 });
 for (const k of [
   'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_ALLOW_PROTOCOL',
-  'GIT_CONFIG_COUNT', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CEILING_DIRECTORIES',
 ]) delete process.env[k];
 for (const k of Object.keys(process.env)) {
   if (/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(k)) delete process.env[k];
@@ -888,6 +889,24 @@ function mutantSafeDelete(t, name, from, to, all = false) {
   return require(file);
 }
 
+function mutantSafeDeleteMutations(t, name, pairs) {
+  const source = fs.readFileSync(path.join(__dirname, 'safe-delete.js'), 'utf8');
+  const gitEnvPath = path.resolve(__dirname, '..', '..', 'src', 'status', 'git-env.js');
+  let mutated = source.replace(
+    "require('../../src/status/git-env')",
+    `require(${JSON.stringify(gitEnvPath)})`,
+  );
+  for (const [from, to] of pairs) {
+    assert.ok(mutated.includes(from), `mutant ${name}: anchor not found: ${from}`);
+    mutated = mutated.replace(from, to);
+  }
+  const dir = mkdirT(t, `mutant-${name}`);
+  const file = path.join(dir, 'safe-delete.js');
+  fs.writeFileSync(file, mutated);
+  delete require.cache[require.resolve(file)];
+  return require(file);
+}
+
 test('round3: deletion queries remote before taking the lock and revalidating local state', (t) => {
   const fx = fixture(t, 'r3-stale', { ignore: ['data/'] });
   const wt = addWorktree(fx, 'r3-stale', 'feat/r3-stale');
@@ -1038,16 +1057,20 @@ test('round3: branch deletion refuses a repository discovered through an enclosi
   assert.equal(del.removed, false, JSON.stringify(del));
   assert.equal(git(fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/outer']), fx.baseSha);
 
-  const mutant = mutantSafeDelete(t, 'r3-ancestor',
-    "  const top = git(repo, ['rev-parse', '--show-toplevel']);\n"
-    + "  if (top.status === 0 && top.stdout && samePath(top.stdout, repo)) return true;\n"
-    + "  const bare = git(repo, ['rev-parse', '--is-bare-repository']);\n"
-    + "  if (bare.status === 0 && bare.stdout === 'true') {\n"
-    + "    const gd = git(repo, ['rev-parse', '--path-format=absolute', '--git-dir']);\n"
-    + "    if (gd.status === 0 && gd.stdout && samePath(gd.stdout, repo)) return true;\n"
-    + "  }\n"
-    + "  return false;",
-    "  return git(repo, ['rev-parse', '--git-dir']).status === 0;");
+  const mutant = mutantSafeDeleteMutations(t, 'r3-ancestor', [
+    [
+      "  const top = git(repo, ['rev-parse', '--show-toplevel']);\n"
+      + "  if (top.status === 0 && top.stdout && samePath(top.stdout, repo)) return true;\n"
+      + "  const bare = git(repo, ['rev-parse', '--is-bare-repository']);\n"
+      + "  if (bare.status === 0 && bare.stdout === 'true') {\n"
+      + "    const gd = git(repo, ['rev-parse', '--path-format=absolute', '--git-dir']);\n"
+      + "    if (gd.status === 0 && gd.stdout && samePath(gd.stdout, repo)) return true;\n"
+      + "  }\n"
+      + "  return false;",
+      "  return git(repo, ['rev-parse', '--git-dir']).status === 0;",
+    ],
+    ['  env.GIT_CEILING_DIRECTORIES = gitCeiling(cwd);\n', ''],
+  ]);
   const dm = mutant.deleteBranch({ repo: nested, branch: 'feat/outer', ctx: ctxFor(emptyProc(fx.base)) });
   assert.equal(dm.removed, true, JSON.stringify(dm));
   assert.notEqual(
@@ -1076,8 +1099,8 @@ test('round3: detached bisect and rebase worktrees keep their branch', (t) => {
     assert.equal(del.removed, false, `${branch}: ${JSON.stringify(del)}`);
   }
   const mutant = mutantSafeDelete(t, 'r3-op',
-    '} else if (list.some((item) => item.branch === branch) || branchHeldByOperation(list, branch)) {',
-    '} else if (list.some((item) => item.branch === branch)) {');
+    '    if (list.some((item) => item.branch === branch) || held.held) reasons.push(\'checked_out\');',
+    '    if (list.some((item) => item.branch === branch)) reasons.push(\'checked_out\');');
   const jm = mutant.judgeBranch({ repo: fx.repo, branch: 'feat/r3-bisect', ctx: ctxFor(emptyProc(fx.base)) });
   assert.equal(jm.deletable, true, JSON.stringify(jm));
 });
@@ -1160,4 +1183,294 @@ test('round3: a literal "(deleted)" directory name still matches live processes'
     '  return stripped !== raw ? [stripped] : [raw];');
   const jm = mutant.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(proc) });
   assert.equal(jm.deletable, true, JSON.stringify(jm));
+});
+
+test('round4: delete ignores only its own lifetime lock fd and still checks other fds', (t) => {
+  const fx = fixture(t, 'r4-selflock');
+  const wt = addWorktree(fx, 'r4-selflock', 'feat/r4-selflock');
+  const lock = path.join(wt, '.autopilot-worktree.lock');
+  const proc = fakeProc(fx.base, 'r4-selflock-own', [{ pid: process.pid, fds: { 3: lock } }]);
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(proc) });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), false);
+
+  const fx2 = fixture(t, 'r4-selflock-other');
+  const wt2 = addWorktree(fx2, 'r4-selflock-other', 'feat/r4-selflock-other');
+  const lock2 = path.join(wt2, '.autopilot-worktree.lock');
+  const other = path.join(wt2, 'base.txt');
+  const proc2 = fakeProc(fx2.base, 'r4-selflock-own-other', [
+    { pid: process.pid, fds: { 3: lock2, 4: other } },
+  ]);
+  const res2 = SD.deleteWorktree({ path: wt2, repo: fx2.repo, ctx: ctxFor(proc2) });
+  assert.equal(res2.removed, false, JSON.stringify(res2));
+  assert.equal(res2.deletable, false, JSON.stringify(res2));
+  assert.ok(res2.reasons.includes('in_use'), JSON.stringify(res2));
+  assert.equal(fs.existsSync(wt2), true);
+
+  const mutant = mutantSafeDelete(t, 'r4-selflock',
+    '          if (isOwnLockFd(procRoot, name, pid, fd, targets, opts)) continue;\n',
+    '');
+  const fx3 = fixture(t, 'r4-selflock-mut');
+  const wt3 = addWorktree(fx3, 'r4-selflock-mut', 'feat/r4-selflock-mut');
+  const lock3 = path.join(wt3, '.autopilot-worktree.lock');
+  const proc3 = fakeProc(fx3.base, 'r4-selflock-mut-own', [{ pid: process.pid, fds: { 3: lock3 } }]);
+  const res3 = mutant.deleteWorktree({ path: wt3, repo: fx3.repo, ctx: ctxFor(proc3) });
+  assert.equal(res3.removed, false, JSON.stringify(res3));
+  assert.ok(res3.reasons.includes('in_use'), JSON.stringify(res3));
+  assert.equal(fs.existsSync(wt3), true);
+});
+
+test('round4: delete checks expected head, branch and marker sha256 after locking', (t) => {
+  function setup(label, branch) {
+    const fx = fixture(t, label);
+    const wt = addWorktree(fx, label, branch);
+    const marker = path.join(wt, '.autopilot-worktree');
+    fs.writeFileSync(marker, 'schema=2\nbranch=test\n');
+    const proc = emptyProc(fx.base);
+    const head = git(wt, ['rev-parse', 'HEAD']);
+    const sha = crypto.createHash('sha256').update(fs.readFileSync(marker)).digest('hex');
+    return { fx, wt, proc, head, branch, sha };
+  }
+  function runCli(c, args) {
+    return spawnSync(process.execPath, [
+      path.join(__dirname, 'safe-delete.js'), 'delete',
+      '--repo', c.fx.repo, '--worktree', c.wt, '--test-proc-root', c.proc,
+      '--json', ...args,
+    ], { encoding: 'utf8', env: { ...ENV }, timeout: 60000 });
+  }
+  const ok = setup('r4-exp-ok', 'feat/r4-exp-ok');
+  const okRun = runCli(ok, [
+    '--expect-head', ok.head, '--expect-branch', ok.branch,
+    '--expect-marker-sha256', ok.sha,
+  ]);
+  assert.equal(okRun.status, 0, okRun.stderr);
+  const okOut = JSON.parse(okRun.stdout).worktrees[0];
+  assert.equal(okOut.removed, true, JSON.stringify(okOut));
+  assert.equal(fs.existsSync(ok.wt), false);
+
+  const cases = [
+    ['r4-exp-head', 'feat/r4-exp-head', 'head', '0'.repeat(40)],
+    ['r4-exp-branch', 'feat/r4-exp-branch', 'branch', 'feat/other-branch'],
+    ['r4-exp-marker', 'feat/r4-exp-marker', 'marker', '0'.repeat(64)],
+  ];
+  for (const [label, branch, kind, wrong] of cases) {
+    const c = setup(label, branch);
+    const args = [
+      '--expect-head', c.head,
+      '--expect-branch', c.branch,
+      '--expect-marker-sha256', c.sha,
+    ];
+    if (kind === 'head') args[1] = wrong;
+    if (kind === 'branch') args[3] = wrong;
+    if (kind === 'marker') args[5] = wrong;
+    const r = runCli(c, args);
+    assert.equal(r.status, 0, `${kind}: ${r.stderr}`);
+    const out = JSON.parse(r.stdout).worktrees[0];
+    assert.equal(out.removed, false, `${kind}: ${JSON.stringify(out)}`);
+    assert.equal(out.deletable, false, `${kind}: ${JSON.stringify(out)}`);
+    assert.ok(out.reasons.includes('status_unknown'), `${kind}: ${JSON.stringify(out)}`);
+    assert.equal(out.error, 'identity_changed', `${kind}: ${JSON.stringify(out)}`);
+    assert.equal(fs.existsSync(c.wt), true, `${kind}: kept`);
+  }
+
+  const mutant = mutantSafeDelete(t, 'r4-exp',
+    '    if (expectedIdentityMismatch(expect, judgment, wt)) {\n',
+    '    if (false) {\n');
+  const m = setup('r4-exp-mut', 'feat/r4-exp-mut');
+  const mRes = mutant.deleteWorktree({
+    path: m.wt,
+    repo: m.fx.repo,
+    ctx: ctxFor(m.proc),
+    expect: { head: '0'.repeat(40) },
+  });
+  assert.equal(mRes.removed, true, JSON.stringify(mRes));
+});
+
+test('round4: git calls set GIT_CEILING_DIRECTORIES and cannot discover an enclosing repo', (t) => {
+  const fx = fixture(t, 'r4-ceiling');
+  git(fx.repo, ['branch', 'feat/r4-outer', fx.baseSha]);
+  const nested = path.join(fx.repo, 'nested', 'no-git');
+  fs.mkdirSync(nested, { recursive: true });
+  const expectedCeiling = path.dirname(fs.realpathSync(nested));
+  const log = path.join(fx.base, 'r4-ceiling.log');
+  const wrapper = installGitWrapper(t, 'r4-ceiling', `
+for a in "$@"; do
+  if [ "$a" = ${shQuote(nested)} ]; then
+    printf '%s\\n' "\${GIT_CEILING_DIRECTORIES-<unset>}" >> ${shQuote(log)}
+  fi
+done
+exec "$REAL_GIT" "$@"
+`);
+  const ctx = ctxFor(emptyProc(fx.base));
+  const res = withPathPrefix(wrapper, () => SD.deleteBranch({
+    repo: nested, branch: 'feat/r4-outer', ctx,
+  }));
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/r4-outer']), fx.baseSha);
+  const lines = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean);
+  assert.ok(lines.length > 0, 'deleteBranch must invoke git on the nested path');
+  assert.ok(lines.every((line) => line === expectedCeiling), `ceiling log: ${lines.join('|')}`);
+
+  const envNoCeiling = { ...ENV };
+  delete envNoCeiling.GIT_CEILING_DIRECTORIES;
+  const found = spawnSync(REAL_GIT, ['-C', nested, 'rev-parse', '--show-toplevel'], {
+    encoding: 'utf8', env: envNoCeiling,
+  });
+  assert.equal(found.status, 0, found.stderr);
+  assert.equal(fs.realpathSync(found.stdout.trim()), fs.realpathSync(fx.repo));
+  const stopped = spawnSync(REAL_GIT, ['-C', nested, 'rev-parse', '--show-toplevel'], {
+    encoding: 'utf8', env: { ...envNoCeiling, GIT_CEILING_DIRECTORIES: expectedCeiling },
+  });
+  assert.notEqual(stopped.status, 0);
+
+  const mutant = mutantSafeDelete(t, 'r4-ceiling',
+    '  env.GIT_CEILING_DIRECTORIES = gitCeiling(cwd);\n', '');
+  const log2 = path.join(fx.base, 'r4-ceiling-mut.log');
+  const wrapper2 = installGitWrapper(t, 'r4-ceiling-mut', `
+for a in "$@"; do
+  if [ "$a" = ${shQuote(nested)} ]; then
+    printf '%s\\n' "\${GIT_CEILING_DIRECTORIES-<unset>}" >> ${shQuote(log2)}
+  fi
+done
+exec "$REAL_GIT" "$@"
+`);
+  withPathPrefix(wrapper2, () => mutant.deleteBranch({
+    repo: nested, branch: 'feat/r4-outer', ctx: ctxFor(emptyProc(fx.base)),
+  }));
+  const lines2 = fs.readFileSync(log2, 'utf8').trim().split('\n').filter(Boolean);
+  assert.ok(lines2.length > 0);
+  assert.ok(lines2.some((line) => line === '<unset>'), `mutant ceiling log: ${lines2.join('|')}`);
+});
+
+test('round4: unreadable operation marker keeps branch as status_unknown', (t) => {
+  const fx = fixture(t, 'r4-opunknown');
+  const wt = addWorktree(fx, 'r4-opunknown', 'feat/r4-opunknown');
+  git(wt, ['checkout', '-q', '--detach', fx.baseSha]);
+  const gitDir = git(wt, ['rev-parse', '--absolute-git-dir']);
+  fs.mkdirSync(path.join(gitDir, 'BISECT_START'));
+  const ctx = ctxFor(emptyProc(fx.base));
+  const j = SD.judgeBranch({ repo: fx.repo, branch: 'feat/r4-opunknown', ctx });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('status_unknown'), JSON.stringify(j));
+  const del = SD.deleteBranch({ repo: fx.repo, branch: 'feat/r4-opunknown', ctx });
+  assert.equal(del.removed, false, JSON.stringify(del));
+  assert.ok(del.reasons.includes('status_unknown'), JSON.stringify(del));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/r4-opunknown']), fx.baseSha);
+
+  const mutant = mutantSafeDelete(t, 'r4-opunknown',
+    "      if (code !== 'ENOENT' && code !== 'ENOTDIR') unknown = true;\n", '');
+  const jm = mutant.judgeBranch({
+    repo: fx.repo, branch: 'feat/r4-opunknown', ctx: ctxFor(emptyProc(fx.base)),
+  });
+  assert.equal(jm.deletable, true, JSON.stringify(jm));
+});
+
+test('round4: prunable worktree operations are read from the common admin dir', (t) => {
+  const fx = fixture(t, 'r4-prunable');
+  const wt = addWorktree(fx, 'r4-prunable', 'feat/r4-prunable');
+  git(wt, ['checkout', '-q', '--detach', fx.baseSha]);
+  const gitDir = git(wt, ['rev-parse', '--absolute-git-dir']);
+  fs.writeFileSync(path.join(gitDir, 'BISECT_START'), 'feat/r4-prunable\n');
+  fs.rmSync(wt, { recursive: true, force: true });
+  const ctx = ctxFor(emptyProc(fx.base));
+  const j = SD.judgeBranch({ repo: fx.repo, branch: 'feat/r4-prunable', ctx });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('checked_out'), JSON.stringify(j));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/r4-prunable']), fx.baseSha);
+
+  fs.rmSync(gitDir, { recursive: true, force: true });
+  const j2 = SD.judgeBranch({
+    repo: fx.repo, branch: 'feat/r4-prunable', ctx: ctxFor(emptyProc(fx.base)),
+  });
+  assert.equal(j2.deletable, true, JSON.stringify(j2));
+});
+
+test('round4: removal excludes live in the worktree admin dir and leave shared info/exclude untouched', (t) => {
+  function setup(label) {
+    const fx = fixture(t, label);
+    fs.mkdirSync(path.join(fx.repo, '.autopilot'), { recursive: true });
+    fs.writeFileSync(
+      path.join(fx.repo, '.autopilot', 'build-artifacts.json'),
+      '{"paths":["buildout"]}\n',
+    );
+    git(fx.repo, ['add', '-A']);
+    git(fx.repo, ['commit', '-qm', 'declare buildout']);
+    git(fx.repo, ['push', '-q', 'origin', 'develop']);
+    const wt = addWorktree(fx, label, `feat/${label}`, { from: 'develop' });
+    fs.mkdirSync(path.join(wt, 'buildout', 'debug'), { recursive: true });
+    fs.writeFileSync(path.join(wt, 'buildout', 'debug', 'out.bin'), 'artifact\n');
+    const common = git(fx.repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const exclude = path.join(common, 'info', 'exclude');
+    fs.mkdirSync(path.dirname(exclude), { recursive: true });
+    const content = 'original-exclude\n';
+    fs.writeFileSync(exclude, content);
+    const mtimeNs = fs.statSync(exclude, { bigint: true }).mtimeNs;
+    return { fx, wt, exclude, content, mtimeNs };
+  }
+  function assertUnchanged(c) {
+    assert.equal(fs.readFileSync(c.exclude, 'utf8'), c.content);
+    assert.equal(fs.statSync(c.exclude, { bigint: true }).mtimeNs, c.mtimeNs);
+  }
+
+  const ok = setup('r4-exclude-ok');
+  const res = SD.deleteWorktree({
+    path: ok.wt, repo: ok.fx.repo, ctx: ctxFor(emptyProc(ok.fx.base)),
+  });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(fs.existsSync(ok.wt), false);
+  assertUnchanged(ok);
+
+  const kept = setup('r4-exclude-kept');
+  fs.writeFileSync(path.join(kept.wt, 'outside.txt'), 'keep me\n');
+  const keptRes = SD.deleteWorktree({
+    path: kept.wt, repo: kept.fx.repo, ctx: ctxFor(emptyProc(kept.fx.base)),
+  });
+  assert.equal(keptRes.removed, false, JSON.stringify(keptRes));
+  assert.equal(keptRes.deletable, false, JSON.stringify(keptRes));
+  assert.ok(keptRes.reasons.includes('dirty'), JSON.stringify(keptRes));
+  assert.equal(fs.existsSync(kept.wt), true);
+  assert.equal(fs.existsSync(path.join(kept.wt, 'outside.txt')), true);
+  assertUnchanged(kept);
+
+  const fail = setup('r4-exclude-fail');
+  const argsLog = path.join(fail.fx.base, 'remove-args.log');
+  const failBin = installGitWrapper(t, 'r4-exclude-fail', `
+remove=0
+for a in "$@"; do
+  [ "$a" = "remove" ] && remove=1
+done
+if [ "$remove" = 1 ]; then
+  printf '%s\\n' "$@" > ${shQuote(argsLog)}
+  echo "simulated remove failure" >&2
+  exit 128
+fi
+exec "$REAL_GIT" "$@"
+`);
+  const failRes = withPathPrefix(failBin, () => SD.deleteWorktree({
+    path: fail.wt, repo: fail.fx.repo, ctx: ctxFor(emptyProc(fail.fx.base)),
+  }));
+  assert.equal(failRes.removed, false, JSON.stringify(failRes));
+  assert.equal(fs.existsSync(fail.wt), true);
+  const failGitDir = git(fail.wt, ['rev-parse', '--absolute-git-dir']);
+  assert.equal(
+    fs.existsSync(path.join(failGitDir, 'autopilot-remove-excludes')),
+    false,
+    'failed removal must delete the per-worktree exclude file',
+  );
+  assert.ok(
+    fs.readFileSync(argsLog, 'utf8').includes('core.excludesFile='),
+    'worktree remove must receive core.excludesFile',
+  );
+  assertUnchanged(fail);
+
+  const overwriteMutant = mutantSafeDelete(t, 'r4-exclude-overwrite',
+    '    const exclude = writeRemoveExcludes(gitDirRun.stdout, wt, freshCtx);\n',
+    "    const commonRun = git(owner, ['rev-parse', '--path-format=absolute', '--git-common-dir']);\n"
+    + "    if (commonRun.status === 0 && commonRun.stdout) fs.writeFileSync(path.join(commonRun.stdout, 'info', 'exclude'), 'mutated\\n');\n"
+    + '    const exclude = writeRemoveExcludes(gitDirRun.stdout, wt, freshCtx);\n');
+  const mut = setup('r4-exclude-mut');
+  overwriteMutant.deleteWorktree({
+    path: mut.wt, repo: mut.fx.repo, ctx: ctxFor(emptyProc(mut.fx.base)),
+  });
+  assert.notEqual(fs.readFileSync(mut.exclude, 'utf8'), mut.content);
 });

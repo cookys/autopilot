@@ -181,13 +181,20 @@ for n in ignored dirty untracked unreach kept aclone plain; do
   assert_file_exists "$TPOS/scratch/$n" "known benign process keeps $n"
 done
 
-# g3: the CLI ignores the removed env seams; a live cwd still protects
-T11="$TEST_TMP/fx11"; new_fixture "$T11"; mkdir -p "$T11/emptyproc"; printf 'exit 0\n' > "$T11/nohook.sh"
-mkdir -p "$T11/proc/1" "$T11/proc/4242"
-printf 'node\0benign\0' > "$T11/proc/1/cmdline"; ln -s / "$T11/proc/1/cwd"
-ln -s "$T11/scratch/merged" "$T11/proc/4242/cwd"; printf 'node\0live\0' > "$T11/proc/4242/cmdline"
-AUTOPILOT_SAFE_DELETE_PROC_ROOT="$T11/emptyproc" REAP_SCRATCH_PROC="$T11/emptyproc" REAP_SCRATCH_HOOK_AFTER_CLASSIFY="$T11/nohook.sh" REAP_SCRATCH_ASSUME_NO_PRIVATE_ANCESTOR=1 node "$REAPER" --root "$T11/scratch" --repo "$T11/main" --apply --test-proc-root "$T11/proc" < /dev/null > /dev/null
-assert_file_exists "$T11/scratch/merged" "CLI ignores REAP_SCRATCH_PROC and env proc root: live cwd still protects"
+# g3: the CLI ignores the removed env seams; a real sleep cwd still protects
+T11="$TEST_TMP/fx11"; new_fixture "$T11"; mkdir -p "$T11/benign/1"; printf 'exit 0\n' > "$T11/nohook.sh"
+printf 'node\0benign\0' > "$T11/benign/1/cmdline"; ln -s / "$T11/benign/1/cwd"
+( cd "$T11/scratch/merged" && exec sleep 300 ) </dev/null >/dev/null 2>&1 &
+T11_SLEEP=$!
+poll_until 5 bash -c '[ "$(realpath "/proc/'"$T11_SLEEP"'/cwd" 2>/dev/null)" = "'"$(realpath "$T11/scratch/merged")"'" ]' \
+  || fail "T11: sleep cwd did not resolve inside merged worktree"
+T11_OUT="$(AUTOPILOT_SAFE_DELETE_PROC_ROOT="$T11/benign" REAP_SCRATCH_PROC="$T11/benign" REAP_SCRATCH_HOOK_AFTER_CLASSIFY="$T11/nohook.sh" REAP_SCRATCH_ASSUME_NO_PRIVATE_ANCESTOR=1 node "$REAPER" --root "$T11/scratch" --repo "$T11/main" --apply --json < /dev/null)"
+T11_RC=$?
+kill "$T11_SLEEP" 2>/dev/null || true
+wait "$T11_SLEEP" 2>/dev/null || true
+assert_exit_code "$T11_RC" 0 "T11 real-process CLI apply exits 0"
+assert_file_exists "$T11/scratch/merged/f.txt" "CLI ignores REAP_SCRATCH_PROC and env proc root: live sleep cwd still protects"
+assert_contains "$T11_OUT" "in_use" "T11 output reports in_use for the live sleep cwd"
 T12="$TEST_TMP/fx12"; new_fixture "$T12"; printf 'touch "%s/hook-ran"\n' "$T12" > "$T12/hook.sh"
 REAP_SCRATCH_HOOK_AFTER_CLASSIFY="$T12/hook.sh" node "$REAPER" --root "$T12/scratch" --repo "$T12/main" --apply --test-proc-root "$BENIGN" < /dev/null > /dev/null
 assert_file_absent "$T12/hook-ran" "CLI never runs REAP_SCRATCH_HOOK_AFTER_CLASSIFY"

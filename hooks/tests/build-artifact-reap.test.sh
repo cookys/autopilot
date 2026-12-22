@@ -161,9 +161,9 @@ for mode in reap sweep; do
   assert_eq "$END" "0" "$mode: total courier/target size back to starting size (was $START)"
 done
 
-# ---- reap-dispatch-worktrees.sh reaps declared artifacts before removal -------------------------
-# artifact dir is git-ignored (as in a real repo), so `git worktree remove` would delete it anyway;
-# the observable proof the hook ran is its audit line.
+# ---- reap-dispatch-worktrees.sh leaves declared artifacts to worktree removal ------------------
+# artifact dir is git-ignored (as in a real repo), so `git worktree remove` deletes it with the tree;
+# the shell must no longer pre-clean artifacts with its own reap-build-artifacts call.
 DR="$TEST_TMP/dispatch-repo"; make_repo "$DR"
 DR_ORIGIN="$TEST_TMP/dispatch-origin.git"
 git init -q --bare "$DR_ORIGIN"
@@ -179,9 +179,11 @@ git -C "$DR" worktree add -q -b wlb/bar-clean "$TEST_TMP/dr-clean" develop
 } > "$TEST_TMP/dr-clean/.autopilot-worktree"
 : > "$TEST_TMP/dr-clean/.autopilot-worktree.lock"
 build "$TEST_TMP/dr-clean"
+AUDIT_BEFORE="$(wc -l < "$AUDIT" 2>/dev/null || echo 0)"
 "$CONTROLLER" reap --repo "$DR" --root-run-id "bar-root" --test-proc-root "$PROC_BENIGN" --yes > "$TEST_TMP/dr.json" 2>&1
 assert_file_absent "$TEST_TMP/dr-clean" "dispatch reap removed the worktree holding build output"
-assert_contains "$(grep -F "$TEST_TMP/dr-clean" "$AUDIT" | tail -1)" '"bytes":5242880' "dispatch reap ran the build-artifact reap first (audit line)"
+assert_file_absent "$TEST_TMP/dr-clean/courier/target" "dispatch reap build output disappeared with the worktree"
+assert_eq "$(wc -l < "$AUDIT" 2>/dev/null || echo 0)" "$AUDIT_BEFORE" "dispatch reap did not pre-clean artifacts with its own audit line"
 
 
 # ---- dispatch reap must not pre-clean artifacts when another blocker keeps the tree --------
@@ -250,5 +252,81 @@ if (!value.safe_delete_kept.some(x => x.path === process.argv[3]
 if (value.blocked_only_by_unreadable !== 1) process.exit(3);
 NODE
 assert_exit_code "$?" "0" "unreadable process reported use_unknown and counted"
+
+
+# ---- dispatch reap keeps build artifacts when the lifetime lock is held at delete time ----------
+DR4="$TEST_TMP/dispatch-lock-held"; make_repo "$DR4"
+DR4_ORIGIN="$TEST_TMP/dispatch-lock-held-origin.git"
+git init -q --bare "$DR4_ORIGIN"
+git -C "$DR4_ORIGIN" symbolic-ref HEAD refs/heads/develop
+git -C "$DR4" remote add origin "$DR4_ORIGIN"
+git -C "$DR4" -c protocol.file.allow=always push -q -u origin develop
+DR4_BASE="$(git -C "$DR4" rev-parse HEAD)"
+DR4_WT="$TEST_TMP/dr-lock"
+git -C "$DR4" worktree add -q -b wlb/bar-lock "$DR4_WT" develop
+{
+  printf 'created_at=%s\n' "$(date +%s)"; printf 'branch=%s\n' "wlb/bar-lock"
+  printf 'base_sha=%s\n' "$DR4_BASE"; printf 'run_id=%s\n' "bar-lock"
+  printf 'root_run_id=%s\n' "bar-lock-root"; printf 'loop_id=%s\n' "bar-lock-loop"; printf 'schema=%s\n' 2
+} > "$DR4_WT/.autopilot-worktree"
+: > "$DR4_WT/.autopilot-worktree.lock"
+build "$DR4_WT"
+
+NODE_WRAP_DIR="$TEST_TMP/node-wrap-lock"
+mkdir -p "$NODE_WRAP_DIR"
+REAL_NODE_BIN="$(command -v node)"
+cat > "$NODE_WRAP_DIR/node" <<'WRAP'
+#!/usr/bin/env bash
+case " $* " in
+  *"safe-delete.js delete "*)
+    rm -f "$WRAP_READY"
+    sh -c 'exec 9>>"$WRAP_LOCK"; flock -x 9; touch "$WRAP_READY"; exec sleep 20' &
+    echo $! > "$WRAP_PID"
+    while [ ! -e "$WRAP_READY" ]; do sleep 0.05; done
+    ;;
+esac
+exec "$REAL_NODE_BIN" "$@"
+WRAP
+chmod +x "$NODE_WRAP_DIR/node"
+WRAP_LOCK="$DR4_WT/.autopilot-worktree.lock"
+WRAP_READY="$TEST_TMP/dr-lock-holder-ready"
+WRAP_PID="$TEST_TMP/dr-lock-holder-pid"
+WRAP_LOCK="$WRAP_LOCK" WRAP_READY="$WRAP_READY" WRAP_PID="$WRAP_PID" \
+REAL_NODE_BIN="$REAL_NODE_BIN" PATH="$NODE_WRAP_DIR:$PATH" \
+  "$CONTROLLER" reap --repo "$DR4" --root-run-id "bar-lock-root" \
+    --test-proc-root "$PROC_BENIGN" --yes > "$TEST_TMP/dr-lock.json" 2>&1
+assert_exit_code "$?" 0 "lock-held dispatch reap exits 0"
+HOLDER_PID="$(cat "$WRAP_PID" 2>/dev/null || true)"
+assert_file_exists "$DR4_WT/courier/target/debug/artifact.bin" \
+  "dispatch reap leaves build artifacts untouched when the lifetime lock is held"
+assert_file_exists "$DR4_WT/.autopilot-worktree" "lock-held worktree is kept"
+[ -n "$HOLDER_PID" ] && kill "$HOLDER_PID" 2>/dev/null || true
+poll_until 5 flock -n "$DR4_WT/.autopilot-worktree.lock" true \
+  || fail "dr-lock holder did not release the lifetime lock"
+
+# negative control: reintroducing the shell pre-clean deletes artifacts before the lock is held
+MUT_SCRIPTS="$TEST_TMP/mutant-scripts-lock"
+mkdir -p "$MUT_SCRIPTS"
+for entry in "$REPO_ROOT/scripts"/*; do
+  base="$(basename "$entry")"
+  [ "$base" = "reap-dispatch-worktrees.sh" ] && continue
+  ln -s "$entry" "$MUT_SCRIPTS/$base"
+done
+sed_mutant "$CONTROLLER" "$MUT_SCRIPTS/reap-dispatch-worktrees.sh" \
+  's#^    _sd_delete_json=#    node "$(dirname "${BASH_SOURCE[0]}")/reap-build-artifacts.js" reap --worktree "$path" >/dev/null 2>\&1 || true\n    _sd_delete_json=#'
+WRAP_READY2="$TEST_TMP/dr-lock-holder-ready2"
+WRAP_PID2="$TEST_TMP/dr-lock-holder-pid2"
+WRAP_LOCK="$WRAP_LOCK" WRAP_READY="$WRAP_READY2" WRAP_PID="$WRAP_PID2" \
+REAL_NODE_BIN="$REAL_NODE_BIN" PATH="$NODE_WRAP_DIR:$PATH" \
+  "$MUT_SCRIPTS/reap-dispatch-worktrees.sh" reap --repo "$DR4" --root-run-id "bar-lock-root" \
+    --test-proc-root "$PROC_BENIGN" --yes > "$TEST_TMP/dr-lock-mut.json" 2>&1
+HOLDER_PID2="$(cat "$WRAP_PID2" 2>/dev/null || true)"
+if [ ! -e "$DR4_WT/courier/target/debug/artifact.bin" ]; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "negative control: re-added shell pre-clean left artifacts in place (test cannot detect the break)"
+fi
+[ -n "$HOLDER_PID2" ] && kill "$HOLDER_PID2" 2>/dev/null || true
+poll_until 5 flock -n "$DR4_WT/.autopilot-worktree.lock" true || true
 
 finalize_test

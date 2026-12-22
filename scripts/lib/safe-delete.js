@@ -27,6 +27,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { cleanGitEnv } = require('../../src/status/git-env');
 
@@ -58,8 +59,15 @@ function gitEnv(opts = {}) {
   return env;
 }
 
+function gitCeiling(cwd) {
+  let real;
+  try { real = fs.realpathSync(cwd); } catch { real = path.resolve(cwd); }
+  return path.dirname(real);
+}
+
 function git(cwd, args, opts = {}) {
   const env = gitEnv(opts);
+  env.GIT_CEILING_DIRECTORIES = gitCeiling(cwd);
   const prefix = [
     '-c', 'core.fsmonitor=false',
     '-c', 'core.hooksPath=/dev/null',
@@ -160,30 +168,90 @@ function parseWorktreeList(repo) {
   return out;
 }
 
+function isAbsentPath(p) {
+  try {
+    fs.lstatSync(p);
+    return false;
+  } catch (e) {
+    const code = codeOf(e);
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
+}
+
 function operationBranchNames(gitDir) {
-  const out = [];
+  const names = [];
+  let unknown = false;
   for (const rel of [['rebase-merge', 'head-name'], ['rebase-apply', 'head-name'], ['BISECT_START']]) {
     try {
       const raw = fs.readFileSync(path.join(gitDir, ...rel), 'utf8').trim();
-      if (raw) out.push(normalizeBranch(raw));
-    } catch { /* absent or unreadable */ }
+      if (raw) names.push(normalizeBranch(raw));
+    } catch (e) {
+      const code = codeOf(e);
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') unknown = true;
+    }
   }
-  return out;
+  return { names, unknown };
 }
 
-function branchHeldByOperation(list, branch) {
+function findWorktreeAdminDir(commonDir, worktreePath) {
+  if (!commonDir) return { state: 'unknown' };
+  const root = path.join(path.resolve(worktreePath), '.git');
+  let names;
+  try {
+    names = fs.readdirSync(path.join(commonDir, 'worktrees'));
+  } catch (e) {
+    const code = codeOf(e);
+    return { state: code === 'ENOENT' || code === 'ENOTDIR' ? 'absent' : 'unknown' };
+  }
+  for (const name of names) {
+    const dir = path.join(commonDir, 'worktrees', name);
+    let pointer;
+    try {
+      pointer = fs.readFileSync(path.join(dir, 'gitdir'), 'utf8').trim();
+    } catch (e) {
+      const code = codeOf(e);
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+      return { state: 'unknown' };
+    }
+    if (samePath(pointer, root)) return { state: 'found', dir };
+  }
+  return { state: 'absent' };
+}
+
+function branchHeldByOperation(list, branch, commonDir) {
+  let held = false;
+  let unknown = false;
   for (const item of list) {
     if (!item || !item.path) continue;
+    const prunableMissing = item.prunable === true && isAbsentPath(item.path);
     let gitDir = null;
-    const parsed = parseGitFile(item.path);
-    if (parsed.kind === 'file' && parsed.gitdirExists) gitDir = parsed.gitdir;
-    else if (parsed.kind === 'directory') {
-      const r = git(item.path, ['rev-parse', '--absolute-git-dir']);
-      if (r.status === 0 && r.stdout) gitDir = r.stdout;
+    if (prunableMissing) {
+      const admin = findWorktreeAdminDir(commonDir, item.path);
+      if (admin.state === 'found') gitDir = admin.dir;
+      else if (admin.state === 'unknown') unknown = true;
+      if (!gitDir) continue;
+    } else {
+      const parsed = parseGitFile(item.path);
+      if (parsed.kind === 'file' && parsed.gitdirExists) gitDir = parsed.gitdir;
+      else if (parsed.kind === 'directory') {
+        const r = git(item.path, ['rev-parse', '--absolute-git-dir']);
+        if (r.status === 0 && r.stdout) gitDir = r.stdout;
+      }
+      if (!gitDir && item.bare) {
+        try { if (fs.statSync(item.path).isDirectory()) gitDir = item.path; } catch { /* unknown below */ }
+      }
+      if (!gitDir) { unknown = true; continue; }
     }
-    if (gitDir && operationBranchNames(gitDir).includes(branch)) return true;
+    const op = operationBranchNames(gitDir);
+    if (op.unknown) unknown = true;
+    if (op.names.includes(branch)) held = true;
   }
-  return false;
+  return { held, unknown };
+}
+
+function gitCommonDir(repo) {
+  const r = git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  return r.status === 0 && r.stdout ? r.stdout : null;
 }
 
 function samePath(a, b) {
@@ -473,7 +541,7 @@ function statusPathExempt(worktree, rel, xy, patterns) {
       if (st.isFile() && !st.isSymbolicLink()) return true;
     } catch { /* fall through */ }
   }
-  if (xy === '!!') return matchesBuildJunk(clean, patterns, worktree);
+  if (xy === '!!' || xy === '??') return matchesBuildJunk(clean, patterns, worktree);
   return false;
 }
 
@@ -556,7 +624,19 @@ function pathVariants(p) {
   return stripped !== raw ? [raw, stripped] : [raw];
 }
 
-function scanProcesses(procRoot = '/proc') {
+function isOwnLockFd(procRoot, pidName, pid, fd, targets, opts) {
+  const own = opts && opts.ownLock;
+  if (!own) return false;
+  const selfPid = opts.selfPid === undefined ? process.pid : opts.selfPid;
+  if (pid !== selfPid) return false;
+  if (!targets.some((target) => samePath(target.replace(/ \(deleted\)$/, ''), own.path))) return false;
+  try {
+    const st = fs.statSync(path.join(procRoot, pidName, 'fd', fd));
+    return st.dev === own.dev && st.ino === own.ino;
+  } catch { return false; }
+}
+
+function scanProcesses(procRoot = '/proc', opts = {}) {
   const snapshot = { unknown: false, unknownCode: null, processes: [] };
   let names;
   try {
@@ -625,7 +705,9 @@ function scanProcesses(procRoot = '/proc') {
       if (fake) throw fake;
       for (const fd of fs.readdirSync(path.join(procRoot, name, 'fd'))) {
         try {
-          for (const target of pathVariants(fs.readlinkSync(path.join(procRoot, name, 'fd', fd)))) {
+          const targets = pathVariants(fs.readlinkSync(path.join(procRoot, name, 'fd', fd)));
+          if (isOwnLockFd(procRoot, name, pid, fd, targets, opts)) continue;
+          for (const target of targets) {
             if (target.startsWith('/')) paths.push(target);
           }
         } catch (e) {
@@ -665,7 +747,12 @@ function scanProcesses(procRoot = '/proc') {
 }
 
 function ensureProcSnapshot(ctx) {
-  if (!ctx.procSnapshot) ctx.procSnapshot = scanProcesses(ctx.procRoot);
+  if (!ctx.procSnapshot) {
+    ctx.procSnapshot = scanProcesses(ctx.procRoot, {
+      ownLock: ctx.ownLock || null,
+      selfPid: process.pid,
+    });
+  }
   return ctx.procSnapshot;
 }
 
@@ -908,8 +995,10 @@ function judgeBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
   const list = parseWorktreeList(repo);
   if (!list) {
     reasons.push('git_metadata_missing');
-  } else if (list.some((item) => item.branch === branch) || branchHeldByOperation(list, branch)) {
-    reasons.push('checked_out');
+  } else {
+    const held = branchHeldByOperation(list, branch, gitCommonDir(repo));
+    if (list.some((item) => item.branch === branch) || held.held) reasons.push('checked_out');
+    if (held.unknown) reasons.push('status_unknown');
   }
 
   const symbolic = git(repo, ['symbolic-ref', '--quiet', `refs/heads/${branch}`]);
@@ -940,40 +1029,18 @@ function judgeBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
   return finish(result, reasons);
 }
 
-function prepareRemovalExcludes(owner) {
-  const common = git(owner, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  if (common.status !== 0 || !common.stdout) return { error: 'exclude_unavailable' };
-  const file = path.join(common.stdout, 'info', 'exclude');
-  let existed = false;
-  let original = null;
+function writeRemoveExcludes(gitDir, worktree, ctx) {
+  const file = path.join(gitDir, 'autopilot-remove-excludes');
+  const patterns = [
+    ...[...ROOT_WHITELIST].map((name) => `/${name}`),
+    ...buildJunkPatterns(worktree, ctx),
+  ];
   try {
-    original = fs.readFileSync(file, 'utf8');
-    existed = true;
-  } catch (e) {
-    if (!e || (e.code !== 'ENOENT' && e.code !== 'ENOTDIR')) return { error: 'exclude_unavailable' };
-  }
-  const lines = original === null ? [] : original.split(/\r?\n/);
-  const additions = [...ROOT_WHITELIST].filter((name) => !lines.some((line) => line.trim() === name));
-  if (additions.length === 0) return { file, existed, original, written: original };
-  const sep = original && !original.endsWith('\n') ? '\n' : '';
-  const written = `${original || ''}${sep}${additions.join('\n')}\n`;
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, written);
+    fs.writeFileSync(file, `${patterns.join('\n')}\n`);
+    return { file };
   } catch (e) {
     return { error: `exclude_write_failed:${codeOf(e)}` };
   }
-  return { file, existed, original, written };
-}
-
-function restoreRemovalExcludes(state) {
-  if (!state || !state.file || state.original === state.written) return;
-  try {
-    const current = fs.readFileSync(state.file, 'utf8');
-    if (current !== state.written) return;
-    if (state.existed) fs.writeFileSync(state.file, state.original);
-    else fs.unlinkSync(state.file);
-  } catch { /* never overwrite a replacement file */ }
 }
 
 function createLockIfAbsent(lockPath) {
@@ -1037,9 +1104,10 @@ function acquireLifetimeLock(lockPath) {
   }
 }
 
-function removeWorktreeUnderLock(owner, wt) {
+function removeWorktreeUnderLock(owner, wt, excludesFile) {
   const r = spawnSync('git', [
     '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+    '-c', `core.excludesFile=${excludesFile}`,
     '-C', owner, 'worktree', 'remove', wt,
   ], {
     encoding: 'utf8',
@@ -1056,7 +1124,23 @@ function removeWorktreeUnderLock(owner, wt) {
   };
 }
 
-function deleteWorktree({ path: worktreePath, repo: repoArg, ctx } = {}) {
+function expectedIdentityMismatch(expect, judgment, worktree) {
+  if (!expect || typeof expect !== 'object') return false;
+  if (expect.head != null && expect.head !== judgment.head) return true;
+  if (expect.branch != null && normalizeBranch(expect.branch) !== judgment.branch) return true;
+  if (expect.markerSha256 != null) {
+    let sha = null;
+    try {
+      sha = crypto.createHash('sha256')
+        .update(fs.readFileSync(path.join(worktree, '.autopilot-worktree')))
+        .digest('hex');
+    } catch { /* unreadable marker is an identity mismatch */ }
+    if (sha !== String(expect.markerSha256).toLowerCase()) return true;
+  }
+  return false;
+}
+
+function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect } = {}) {
   const c = normalizeCtx(ctx);
   const freshCtx = createContext({ procRoot: c.procRoot });
   if (!worktreePath || typeof worktreePath !== 'string') {
@@ -1109,35 +1193,41 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx } = {}) {
   try {
     freshCtx.ownLock = { path: lockPath, ino: held.ino, dev: held.dev };
     const owner = structure.owner;
-    const excludeState = prepareRemovalExcludes(owner);
-    if (excludeState.error) {
-      const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx });
-      return { ...judgment, removed: false, error: excludeState.error };
+    ensureProcSnapshot(freshCtx);
+    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx });
+    if (!judgment.deletable) return { ...judgment, removed: false };
+    if (expectedIdentityMismatch(expect, judgment, wt)) {
+      return {
+        ...judgment,
+        deletable: false,
+        reasons: dedupeReasons([...judgment.reasons, 'status_unknown']),
+        removed: false,
+        error: 'identity_changed',
+      };
     }
+    const gitDirRun = git(wt, ['rev-parse', '--absolute-git-dir']);
+    if (gitDirRun.status !== 0 || !gitDirRun.stdout) {
+      return { ...judgment, removed: false, error: 'exclude_unavailable' };
+    }
+    const exclude = writeRemoveExcludes(gitDirRun.stdout, wt, freshCtx);
+    if (exclude.error) return { ...judgment, removed: false, error: exclude.error };
+    let outcome;
     try {
-      ensureProcSnapshot(freshCtx);
-      const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx });
-      if (!judgment.deletable) return { ...judgment, removed: false };
-      let outcome;
-      try {
-        outcome = removeWorktreeUnderLock(owner, wt);
-      } finally {
-        restoreRemovalExcludes(excludeState);
-      }
-      if (outcome.state === 'removed') return { ...judgment, removed: true };
-      if (outcome.state === 'unknown') {
-        return {
-          ...judgment,
-          deletable: false,
-          reasons: dedupeReasons([...judgment.reasons, 'use_unknown']),
-          removed: false,
-          error: `lock_unavailable:${outcome.error}`,
-        };
-      }
-      return { ...judgment, removed: false, error: outcome.stderr || outcome.stdout || 'worktree_remove_failed' };
+      outcome = removeWorktreeUnderLock(owner, wt, exclude.file);
     } finally {
-      restoreRemovalExcludes(excludeState);
+      try { fs.unlinkSync(exclude.file); } catch { /* removed with admin dir or already gone */ }
     }
+    if (outcome.state === 'removed') return { ...judgment, removed: true };
+    if (outcome.state === 'unknown') {
+      return {
+        ...judgment,
+        deletable: false,
+        reasons: dedupeReasons([...judgment.reasons, 'use_unknown']),
+        removed: false,
+        error: `lock_unavailable:${outcome.error}`,
+      };
+    }
+    return { ...judgment, removed: false, error: outcome.stderr || outcome.stdout || 'worktree_remove_failed' };
   } finally {
     held.release();
   }
@@ -1159,11 +1249,20 @@ function deleteBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
       removed: false,
     };
   }
-  if (list.some((item) => item.branch === branch) || branchHeldByOperation(list, branch)) {
+  const held = branchHeldByOperation(list, branch, gitCommonDir(repo));
+  if (list.some((item) => item.branch === branch) || held.held) {
     return {
       ...judgment,
       deletable: false,
       reasons: dedupeReasons([...judgment.reasons, 'checked_out']),
+      removed: false,
+    };
+  }
+  if (held.unknown) {
+    return {
+      ...judgment,
+      deletable: false,
+      reasons: dedupeReasons([...judgment.reasons, 'status_unknown']),
       removed: false,
     };
   }
@@ -1212,6 +1311,9 @@ function main(argv) {
   }
   let repo = null;
   let testProcRoot = null;
+  let expectHead = null;
+  let expectBranch = null;
+  let expectMarkerSha256 = null;
   const worktrees = [];
   const branches = [];
   let json = false;
@@ -1229,6 +1331,12 @@ function main(argv) {
     } else if (a === '--test-proc-root') {
       if (i + 1 >= argv.length) { usage(); return 2; }
       testProcRoot = argv[++i];
+    } else if (a === '--expect-head' || a === '--expect-branch' || a === '--expect-marker-sha256') {
+      if (command !== 'delete' || i + 1 >= argv.length) { usage(); return 2; }
+      const value = argv[++i];
+      if (a === '--expect-head') expectHead = value;
+      else if (a === '--expect-branch') expectBranch = value;
+      else expectMarkerSha256 = value;
     } else if (a === '--json') {
       json = true;
     } else if (a === '--help' || a === '-h') {
@@ -1242,10 +1350,14 @@ function main(argv) {
   if (!repo) { usage(); return 2; }
   void json;
   const ctx = createContext(testProcRoot ? { procRoot: testProcRoot } : {});
+  const expect = command === 'delete'
+    && (expectHead !== null || expectBranch !== null || expectMarkerSha256 !== null)
+    ? { head: expectHead, branch: expectBranch, markerSha256: expectMarkerSha256 }
+    : null;
   const wResults = worktrees.map((wt) => ({
     path: path.resolve(wt),
     ...(command === 'delete'
-      ? deleteWorktree({ path: wt, repo, ctx })
+      ? deleteWorktree({ path: wt, repo, ctx, expect })
       : judgeWorktree({ path: wt, repo, ctx })),
   }));
   const bResults = branches.map((branch) => (

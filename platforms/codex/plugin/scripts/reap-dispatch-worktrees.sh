@@ -1228,11 +1228,10 @@ for path in "${snapshot_paths[@]}"; do
       || raced_reason="inventory_persist_failed"
   fi
 
-  # Build output the repo declares (.autopilot/build-artifacts.json) is reaped only
-  # after every safety check passed; best-effort, a failure never blocks removal.
   if [ -z "$raced_reason" ]; then
-    node "$(dirname "${BASH_SOURCE[0]}")/reap-build-artifacts.js" reap --worktree "$path" >/dev/null 2>&1 || true
-    _sd_delete_json="$(node "$self_dir/lib/safe-delete.js" delete --repo "$repo" --worktree "$path" "${_sd_proc_args[@]}" --json 2>/dev/null || true)"
+    _sd_delete_json="$(node "$self_dir/lib/safe-delete.js" delete --repo "$repo" --worktree "$path" \
+      --expect-head "$tip" --expect-branch "$branch" --expect-marker-sha256 "$marker_digest" \
+      "${_sd_proc_args[@]}" --json 2>/dev/null || true)"
     _sd_deleted="$(printf '%s' "$_sd_delete_json" | jq -c '.worktrees[0]' 2>/dev/null || true)"
     if [ -n "$_sd_deleted" ] && [ "$(printf '%s' "$_sd_deleted" | jq -r '.removed == true' 2>/dev/null || true)" = "true" ]; then
       _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "dead_clean_exact" "held_by_us" "removed"

@@ -14,6 +14,10 @@ scrub_session_env
 
 ALL_SLEEPS=()
 LIVE_SLEEP_PID=""
+BENIGN="$TEST_TMP/proc-benign"
+mkdir -p "$BENIGN/1"
+printf 'node\0benign\0' > "$BENIGN/1/cmdline"
+ln -s / "$BENIGN/1/cwd"
 
 start_live_sleep() { # <dir> -> sets LIVE_SLEEP_PID
   local dir="$1" target_real
@@ -304,7 +308,7 @@ stop_live_sleep "$SLP_RDW"
 
 XDG_RDW_RM="$TEST_TMP/xdg-rdw-rm"
 XDG_RUNTIME_DIR="$XDG_RDW_RM" bash "$REPO_ROOT/scripts/reap-dispatch-worktrees.sh" reap \
-  --repo "$R_RDW" --root-run-id "rdw-root" --yes < /dev/null > /dev/null
+  --repo "$R_RDW" --root-run-id "rdw-root" --test-proc-root "$BENIGN" --yes < /dev/null > /dev/null
 assert_file_absent "$WT_RDW" "3b: reap-dispatch-worktrees.sh removes dead clean worktree"
 assert_audit_line "$XDG_RDW_RM" 1 0 "reap-dispatch-worktrees.sh" "$WT_RDW" "hetero/rdw-live" "removed" 0 \
   "3b: reap-dispatch-worktrees.sh writes 1 removed JSONL line"
@@ -444,7 +448,7 @@ stop_live_sleep "$SLP_SCR"
 
 XDG_SCR_RM="$TEST_TMP/xdg-scr-rm"
 XDG_RUNTIME_DIR="$XDG_SCR_RM" node "$REPO_ROOT/scripts/reap-scratch-checkouts.js" \
-  --root "$SCR_ROOT" --repo "$R_SCR" --apply < /dev/null > /dev/null
+  --root "$SCR_ROOT" --repo "$R_SCR" --apply --test-proc-root "$BENIGN" < /dev/null > /dev/null
 assert_file_absent "$WT_SCR" "3e: reap-scratch-checkouts.js --apply removes dead clean worktree"
 assert_audit_line "$XDG_SCR_RM" 1 0 "reap-scratch-checkouts.js" "$WT_SCR" "feat/scr-live" "removed" 0 \
   "3e: reap-scratch-checkouts.js writes 1 removed JSONL line"
@@ -481,7 +485,7 @@ assert_audit_line "$XDG_DS_SKIP" 1 0 "dispatch-status.js" "$WT_DS" "feat/ds-live
 stop_live_sleep "$SLP_DS"
 
 XDG_DS_RM="$TEST_TMP/xdg-ds-rm"
-XDG_RUNTIME_DIR="$XDG_DS_RM" node "$REPO_ROOT/scripts/dispatch-status.js" --reap --days 1 --dir "$DS_DIR" < /dev/null > /dev/null
+XDG_RUNTIME_DIR="$XDG_DS_RM" node "$REPO_ROOT/scripts/dispatch-status.js" --reap --days 1 --dir "$DS_DIR" --test-proc-root "$BENIGN" < /dev/null > /dev/null
 assert_file_absent "$WT_DS" "3f: dispatch-status.js --reap removes dead aged worktree"
 assert_audit_line "$XDG_DS_RM" 1 0 "dispatch-status.js" "$WT_DS" "feat/ds-live" "removed" 0 \
   "3f: dispatch-status.js --reap writes 1 removed JSONL line"

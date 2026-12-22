@@ -46,48 +46,98 @@ if run_loop "$live" 3; then bad "loop with live owner exited early"; else ok; fi
 [ -s "$TMP/beats" ] && ok || bad "live owner produced no beat"
 kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
 # 3. _wait_pid_no_spin, extracted from the production file and run under set -euo pipefail.
-#    The caller snapshots this shell's process group and open descriptors first; the three
-#    cases must leave both unchanged, and the live-target case must cost <0.5s CPU.
+#    Each case snapshots the process group first and, inside the case subshell, its own
+#    open descriptors before and after the call; the three cases must leave both
+#    unchanged, and the live-target case must cost <0.5s CPU.
 WAIT_FN="$(awk '/^_wait_pid_no_spin\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$ROOT/scripts/dispatch-hetero.sh")"
 [ -n "$WAIT_FN" ] || { bad "_wait_pid_no_spin not found"; }
 printf '%s\n' "$WAIT_FN" > "$TMP/wait-fn.sh"
-# One invocation per case, timed and CPU-measured together: `time` (as a prefix on
-# the subshell, so its report lands on the file) gives user+sys, and the elapsed
-# comes from `date` around the call.
+# One invocation per case, timed, CPU-measured, and descriptor-audited together: the
+# braces put the redirect on the whole `time` (a redirect on the subshell alone
+# captures nothing), and TIMEFORMAT pins exactly two lines: user seconds, sys
+# seconds. A missing line fails the case rather than counting as 0 CPU. The
+# subshell counts its own descriptors (BASHPID, not $$) before and after the call
+# and reports the delta, so leaks inside the subshell cannot hide behind its exit.
 run_wait_case() { # pid cap
-  case_elapsed=0; case_rc=0; case_cpu=0
+  case_elapsed=0; case_rc=0; case_cpu=0; case_fds_delta=0
   local t0 t1
   t0=$(date +%s.%N)
-  time ( set -euo pipefail; . "$TMP/wait-fn.sh"; _wait_pid_no_spin "$1" "$2" ) 2>"$TMP/wait-time.err" ; case_rc=$?
+  { TIMEFORMAT='%U
+%S'; time ( set -euo pipefail; . "$TMP/wait-fn.sh"
+    fds_before=$(ls /proc/$BASHPID/fd | wc -l)
+    rc=0
+    _wait_pid_no_spin "$1" "$2" || rc=$?
+    fds_after=$(ls /proc/$BASHPID/fd | wc -l)
+    echo "FDS_DELTA=$((fds_after - fds_before))" >&2
+    exit "$rc"
+  ); } 2>"$TMP/wait-time.err" ; case_rc=$?
   t1=$(date +%s.%N)
   case_elapsed=$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.3f", b-a}')
-  case_cpu=$(awk 'function secs(x,   p){gsub(/m/," ",x); gsub(/s/,"",x); split(x,p,/ +/); return p[1]*60+(p[2]+0)}
-    /^user/{u=$2} /^sys/{s=$2} END{printf "%.3f", secs(u)+secs(s)}' "$TMP/wait-time.err")
+  case_cpu_missing=0
+  case_cpu=$(awk 'function secs(x){return x+0}
+    /^FDS_DELTA=/{next}
+    !u && NF==1 && $1 ~ /^[0-9.]+$/{u=$1; next}
+    !s && NF==1 && $1 ~ /^[0-9.]+$/{s=$1}
+    END{if (!u || !s) exit 1; printf "%.3f", secs(u)+secs(s)}' "$TMP/wait-time.err") || { case_cpu=0; case_cpu_missing=1; }
+  case_fds_delta=$(awk '/^FDS_DELTA=/{sub(/^FDS_DELTA=/, "", $0); print $0; exit}' "$TMP/wait-time.err")
   return 0
 }
 pgid_here() { ps -o pgid= -p "$$" | tr -d ' '; }
-# Snapshot before any target is spawned: each case must leave the process group
-# and this shell's descriptor set exactly as it found them.
-fds_before=$(ls /proc/$$/fd | wc -l); pg_before=$(pgrep -g "$(pgid_here)" | wc -l)
-# Target exits after 2 s, cap 10: rc 0, 1..5 s, and <0.5 s CPU.
+# Snapshot the process group once here; each case must leave it unchanged. The
+# pgrep output is captured into a variable first, so the pipeline's own processes
+# are not counted as members of the group.
+pg_before=$(pgrep -g "$(pgid_here)")
+pg_before_count=$(printf '%s\n' "$pg_before" | grep -c . || true)
+# The three cases spawn and reap targets inside their own subshells, so the group
+# membership at this point is the baseline for the post-case comparison below.
+# Target exits after 2 s, cap 10: rc 0, 1..5 s, <0.5 s CPU, no leaked descriptors.
 sleep 2 & tgt=$!
 run_wait_case "$tgt" 10
 wait "$tgt" 2>/dev/null
 [ "$case_rc" -eq 0 ] && ok || bad "target exiting after 2 s returned $case_rc, want 0"
 awk -v e="$case_elapsed" 'BEGIN{exit !(e>=1 && e<=5)}' && ok || bad "target exiting after 2 s took ${case_elapsed}s, want 1..5"
+[ "$case_cpu_missing" -eq 0 ] && ok || bad "CPU timing missing for target exiting after 2 s (want both user and sys lines)"
 awk -v c="$case_cpu" 'BEGIN{exit !(c<0.5)}' && ok || bad "wait burned ${case_cpu}s CPU, want <0.5"
+[ -n "$case_fds_delta" ] && [ "$case_fds_delta" -eq 0 ] && ok || bad "target exiting after 2 s leaked ${case_fds_delta:-missing} descriptors"
 # Cap reached: a target that does not exit returns 1 inside the window.
 sleep 30 & tgt=$!
 run_wait_case "$tgt" 2
 kill "$tgt" 2>/dev/null; wait "$tgt" 2>/dev/null
 [ "$case_rc" -eq 1 ] && ok || bad "cap 2 s with live target returned $case_rc, want 1"
 awk -v e="$case_elapsed" 'BEGIN{exit !(e>=1 && e<=5)}' && ok || bad "cap 2 s with live target took ${case_elapsed}s, want 1..5"
+[ "$case_cpu_missing" -eq 0 ] && ok || bad "CPU timing missing for cap 2 s with live target (want both user and sys lines)"
+awk -v c="$case_cpu" 'BEGIN{exit !(c<0.5)}' && ok || bad "cap 2 s wait burned ${case_cpu}s CPU, want <0.5"
+[ -n "$case_fds_delta" ] && [ "$case_fds_delta" -eq 0 ] && ok || bad "cap 2 s with live target leaked ${case_fds_delta:-missing} descriptors"
 # Already-dead target: returns 0 immediately.
 sleep 0 & gone=$!; wait "$gone"
 run_wait_case "$gone" 10
 [ "$case_rc" -eq 0 ] && ok || bad "already-dead target returned $case_rc, want 0"
 awk -v e="$case_elapsed" 'BEGIN{exit !(e<1)}' && ok || bad "already-dead target took ${case_elapsed}s, want <1"
-# No process-group growth and no leaked descriptors after all three cases.
-[ "$(ls /proc/$$/fd | wc -l)" -eq "$fds_before" ] && ok || bad "descriptor count changed after _wait_pid_no_spin cases"
-[ "$(pgrep -g "$(pgid_here)" | wc -l)" -eq "$pg_before" ] && ok || bad "process group grew after _wait_pid_no_spin cases"
+[ "$case_cpu_missing" -eq 0 ] && ok || bad "CPU timing missing for already-dead target (want both user and sys lines)"
+[ -n "$case_fds_delta" ] && [ "$case_fds_delta" -eq 0 ] && ok || bad "already-dead target leaked ${case_fds_delta:-missing} descriptors"
+# No process-group growth after all three cases.
+pg_after=$(pgrep -g "$(pgid_here)")
+pg_after_count=$(printf '%s\n' "$pg_after" | grep -c . || true)
+[ "$pg_after_count" -eq "$pg_before_count" ] && ok || bad "process group grew after _wait_pid_no_spin cases (${pg_before_count} -> ${pg_after_count})"
+# 4. Negative controls (fixed cases, in-tree): mutate the extracted function with
+#    sed and re-run the same checks; each mutation must turn its check red.
+#    A sed that changes nothing proves nothing, so assert the mutation landed first.
+cp "$TMP/wait-fn.sh" "$TMP/wait-fn.orig"
+# 4a. Drop the `read -t 1` nap: the wait busy-loops and must burn >=0.5s CPU.
+sed '/read -t 1/d' "$TMP/wait-fn.orig" > "$TMP/wait-fn.sh"
+cmp -s "$TMP/wait-fn.orig" "$TMP/wait-fn.sh" && bad "negative control 4a: sed did not remove the read -t 1 line" || ok
+sleep 30 & tgt=$!
+run_wait_case "$tgt" 2
+kill "$tgt" 2>/dev/null; wait "$tgt" 2>/dev/null
+[ "$case_cpu_missing" -eq 0 ] && awk -v c="$case_cpu" 'BEGIN{exit !(c>=0.5)}' \
+  && ok || bad "negative control 4a: busy-loop wait burned ${case_cpu}s CPU (missing=$case_cpu_missing), want >=0.5"
+# 4b. Drop the descriptor closes: the wait returns without closing its fd and
+#     the in-subshell descriptor delta must go positive.
+sed 's/exec {fd}>&-; //g' "$TMP/wait-fn.orig" > "$TMP/wait-fn.sh"
+cmp -s "$TMP/wait-fn.orig" "$TMP/wait-fn.sh" && bad "negative control 4b: sed did not remove the fd closes" || ok
+sleep 0 & gone=$!; wait "$gone"
+run_wait_case "$gone" 10
+[ -n "$case_fds_delta" ] && [ "$case_fds_delta" -ne 0 ] \
+  && ok || bad "negative control 4b: unclosed fd gave descriptor delta ${case_fds_delta:-missing}, want non-zero"
+cp "$TMP/wait-fn.orig" "$TMP/wait-fn.sh"
 if [ "$fail" -eq 0 ]; then echo "PASS [heartbeat-owner-exit] $pass assertions"; else echo "FAIL [heartbeat-owner-exit] $pass passed, $fail failed"; exit 1; fi

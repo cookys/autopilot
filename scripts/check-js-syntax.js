@@ -14,15 +14,24 @@
  * sweep the repo has 0 tracked .mjs files; both extensions are still swept in case one
  * is added later.
  *
- * Module-type correctness (the trap): `node --check` itself resolves a .js file's module
- * type from its own module system — walking up to the NEAREST tracked package.json for
- * an explicit "type" field, and (Node >= 22, --experimental-detect-module, on by default)
- * falling back to syntax-based detection when no package.json / no "type" field is found.
- * .cjs is always CommonJS and .mjs is always ESM regardless of package.json.
+ * Parsing strategy: spawning `node --check` per file costs one Node process per file
+ * (4000+ files, >90s). Most files are CommonJS-compatible, so they are parsed IN THIS
+ * PROCESS with `vm.compileFunction(source, ['exports','require','module','__filename',
+ * '__dirname'], { filename })`, which parses the file as a real CommonJS function body
+ * (not a text wrapper handed to `vm.Script`, so a body that closes the wrapper early
+ * such as `}); (function(){` still fails). A leading `#!` line is stripped but its
+ * newline is kept so reported line numbers do not shift. The nearest `package.json`
+ * (walking up from the file's directory, cached per directory) decides module type:
+ * `.cjs`, and `.js` whose nearest package.json does not declare `"type": "module"`,
+ * are parsed in-process first. `.mjs`, `"type":"module"` `.js`, and files whose nearest
+ * package.json cannot be parsed always use `node --check`.
  *
- * This script deliberately does NOT reimplement that resolution — it just runs
- * `node --check <path>` per file and lets Node's own module system decide, which by
- * construction matches exactly what Node would do if the file were actually loaded.
+ * Why a failed in-process parse still goes to `node --check`: `vm.compileFunction`
+ * only proves CommonJS-function-body syntax. A `.js` with no explicit module type may
+ * legally be ESM (Node >= 22 syntax detection accepts `import` and top-level `await`),
+ * and `node --check` resolves module type exactly as Node itself would if the file were
+ * loaded. So a compileFunction failure is not proof of a syntax error — it is delegated
+ * to `node --check`, whose pass/fail verdict and stderr message are authoritative.
  * Verified against this repo's real package.json layout (no root package.json; three
  * subtrees — .opencode/plugin-package/, platforms/opencode/plugin/, website/ — declare
  * "type":"module"; everything else is unmarked/CommonJS with syntax-detection fallback)
@@ -36,7 +45,8 @@
  * silently cover nothing. Currently empty: the full tracked-JS sweep is clean.
  *
  * Exit contract:
- *   0 — every checked file parses; prints a count.
+ *   0 — every checked file parses; prints a count plus how many files needed a separate
+ *       `node --check` process.
  *   1 — one or more files fail to parse; every failing file is named with Node's actual
  *       stderr message (not just the first).
  *   2 — usage/precondition error (git unavailable, not a git repo, a listed exclusion
@@ -48,6 +58,7 @@ const { execFileSync, execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const vm = require('vm');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -56,7 +67,7 @@ const EXCLUDED_PREFIXES = [];
 
 function usage() {
   console.log('Usage: node scripts/check-js-syntax.js');
-  console.log('  Syntax-check every git-tracked .js/.cjs/.mjs file via `node --check`.');
+  console.log('  Syntax-check every git-tracked .js/.cjs/.mjs file (in-process parse, `node --check` fallback).');
   console.log('  Exit 0 = all parse, 1 = one or more fail (all named), 2 = usage/precondition error.');
 }
 
@@ -100,8 +111,93 @@ function isExcluded(f) {
   return EXCLUDED_PREFIXES.some((prefix) => f === prefix || f.startsWith(prefix));
 }
 
+// Nearest package.json resolution, cached per directory so each directory is walked
+// once. Values: 'module' | 'commonjs' | 'invalid' (unparseable package.json).
+const packageTypeCache = new Map();
+
+function readPackageType(pkgPath) {
+  let raw;
+  try {
+    raw = fs.readFileSync(pkgPath, 'utf8');
+  } catch (_err) {
+    return 'invalid';
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (_err) {
+    return 'invalid';
+  }
+  return parsed && parsed.type === 'module' ? 'module' : 'commonjs';
+}
+
+function nearestPackageType(startDir) {
+  const trail = [];
+  let dir = startDir;
+  for (;;) {
+    const cached = packageTypeCache.get(dir);
+    if (cached !== undefined) {
+      for (const d of trail) packageTypeCache.set(d, cached);
+      return cached;
+    }
+    trail.push(dir);
+    const pkgPath = path.join(dir, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const type = readPackageType(pkgPath);
+      for (const d of trail) packageTypeCache.set(d, type);
+      return type;
+    }
+    if (dir === REPO_ROOT) {
+      for (const d of trail) packageTypeCache.set(d, 'commonjs');
+      return 'commonjs';
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) {
+      for (const d of trail) packageTypeCache.set(d, 'commonjs');
+      return 'commonjs';
+    }
+    dir = parent;
+  }
+}
+
+function needsNodeCheck(relPath) {
+  if (relPath.endsWith('.mjs')) return true;
+  const abs = path.join(REPO_ROOT, relPath);
+  const type = nearestPackageType(path.dirname(abs));
+  if (type === 'invalid') return true;
+  if (relPath.endsWith('.cjs')) return false;
+  return type === 'module';
+}
+
+function parsesInProcess(relPath) {
+  const abs = path.join(REPO_ROOT, relPath);
+  let source;
+  try {
+    source = fs.readFileSync(abs, 'utf8');
+  } catch (_err) {
+    return false;
+  }
+  if (source.startsWith('#!')) {
+    const nl = source.indexOf('\n');
+    source = nl === -1 ? '' : source.slice(nl);
+  }
+  try {
+    vm.compileFunction(
+      source,
+      ['exports', 'require', 'module', '__filename', '__dirname'],
+      { filename: abs }
+    );
+    return true;
+  } catch (_err) {
+    return false;
+  }
+}
+
+let spawnedChecks = 0;
+
 function checkOne(relPath, cb) {
   const abs = path.join(REPO_ROOT, relPath);
+  spawnedChecks++;
   execFile(process.execPath, ['--check', abs], { cwd: REPO_ROOT }, (err, _stdout, stderr) => {
     if (err) {
       cb({ file: relPath, message: (stderr || err.message || '').trim() });
@@ -156,7 +252,18 @@ function main() {
   const concurrency = Math.max(1, Math.min(8, os.cpus().length));
   const start = Date.now();
 
-  runPool(files, concurrency, (failures) => {
+  const nodeCheckFiles = [];
+  for (const f of files) {
+    if (needsNodeCheck(f)) {
+      nodeCheckFiles.push(f);
+    } else if (!parsesInProcess(f)) {
+      // In-process parse only proves CommonJS syntax; delegate the verdict and error
+      // message to `node --check` (which resolves module type the way Node itself does).
+      nodeCheckFiles.push(f);
+    }
+  }
+
+  runPool(nodeCheckFiles, concurrency, (failures) => {
     const elapsedMs = Date.now() - start;
     if (failures.length > 0) {
       console.error(`check-js-syntax: ${failures.length} of ${files.length} tracked file(s) FAILED to parse:\n`);
@@ -167,7 +274,7 @@ function main() {
       }
       process.exit(1);
     }
-    console.log(`✓ check-js-syntax: ${files.length} tracked .js/.cjs/.mjs file(s) parse cleanly (${elapsedMs}ms)`);
+    console.log(`✓ check-js-syntax: ${files.length} tracked .js/.cjs/.mjs file(s) parse cleanly (${elapsedMs}ms)（${spawnedChecks} 個另開行程）`);
     process.exit(0);
   });
 }

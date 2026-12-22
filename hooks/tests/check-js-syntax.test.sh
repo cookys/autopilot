@@ -136,4 +136,86 @@ assert_contains "$OUT" "stale exclusion" "stale-exclusion message says why it re
 cp "$SCRIPT" "$SCRATCH/scripts/check-js-syntax.js"
 ( cd "$SCRATCH" && git add scripts/check-js-syntax.js ) >/dev/null 2>&1
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 5. A body that closes a naive function wrapper early (`}); (function(){`) must
+#    still fail: the in-process parse compiles a real CommonJS function body, not
+#    a text wrapper around vm.Script.
+# ─────────────────────────────────────────────────────────────────────────────
+printf '}); (function(){\n' > "$SCRATCH/wrapper-escape.js"
+( cd "$SCRATCH" && git add wrapper-escape.js ) >/dev/null 2>&1
+OUT=$(run_scratch 2>&1); RC=$?
+assert_exit_code "$RC" "1" "wrapper-escape bad file exits 1"
+assert_contains "$OUT" "wrapper-escape.js" "wrapper-escape bad file is named"
+( cd "$SCRATCH" && git rm -q --cached wrapper-escape.js && rm -f wrapper-escape.js ) >/dev/null 2>&1
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 6. A .js with no package.json may legally be ESM (Node syntax detection):
+#    `import` and top-level `await` both pass. The in-process CommonJS parse fails
+#    and delegates to `node --check`, which accepts them.
+# ─────────────────────────────────────────────────────────────────────────────
+printf 'import fs from "fs";\nexport const hasFs = !!fs;\n' > "$SCRATCH/no-pkg-import.js"
+printf 'const value = await Promise.resolve(1);\nmodule.exports = { value };\n' > "$SCRATCH/no-pkg-await.js"
+( cd "$SCRATCH" && git add no-pkg-import.js no-pkg-await.js ) >/dev/null 2>&1
+OUT=$(run_scratch 2>&1); RC=$?
+assert_exit_code "$RC" "0" "no-package.json .js with import or top-level await passes"
+assert_contains "$OUT" "parse cleanly" "no-package.json ESM fixtures report clean parse"
+( cd "$SCRATCH" && git rm -q --cached no-pkg-import.js no-pkg-await.js && rm -f no-pkg-import.js no-pkg-await.js ) >/dev/null 2>&1
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 7. Explicit "type":"commonjs" forbids ESM syntax: a .js with `import` fails and
+#    is reported with Node's real error.
+# ─────────────────────────────────────────────────────────────────────────────
+mkdir -p "$SCRATCH/cjs-import-pkg"
+printf '{"type":"commonjs"}\n' > "$SCRATCH/cjs-import-pkg/package.json"
+printf 'import fs from "fs";\nmodule.exports = { fs };\n' > "$SCRATCH/cjs-import-pkg/bad.js"
+( cd "$SCRATCH" && git add cjs-import-pkg/package.json cjs-import-pkg/bad.js ) >/dev/null 2>&1
+OUT=$(run_scratch 2>&1); RC=$?
+assert_exit_code "$RC" "1" "commonjs .js with import exits 1"
+assert_contains "$OUT" "cjs-import-pkg/bad.js" "commonjs .js with import is named"
+( cd "$SCRATCH" && git rm -q --cached cjs-import-pkg/package.json cjs-import-pkg/bad.js && rm -rf cjs-import-pkg ) >/dev/null 2>&1
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 8. Shebang files: a valid `#!` file passes; the same shape with a later syntax
+#    error exits 1 with the original line number (shebang strip keeps the newline).
+# ─────────────────────────────────────────────────────────────────────────────
+cat > "$SCRATCH/shebang-ok.js" <<'EOF'
+#!/usr/bin/env node
+'use strict';
+const ok = 1;
+module.exports = { ok };
+EOF
+( cd "$SCRATCH" && git add shebang-ok.js ) >/dev/null 2>&1
+OUT=$(run_scratch 2>&1); RC=$?
+assert_exit_code "$RC" "0" "valid shebang file passes"
+assert_contains "$OUT" "parse cleanly" "valid shebang file reports clean parse"
+( cd "$SCRATCH" && git rm -q --cached shebang-ok.js && rm -f shebang-ok.js ) >/dev/null 2>&1
+
+cat > "$SCRATCH/shebang-bad.js" <<'EOF'
+#!/usr/bin/env node
+'use strict';
+const ok = 1;
+const bad = ;
+EOF
+( cd "$SCRATCH" && git add shebang-bad.js ) >/dev/null 2>&1
+OUT=$(run_scratch 2>&1); RC=$?
+assert_exit_code "$RC" "1" "shebang file with later syntax error exits 1"
+assert_contains "$OUT" "shebang-bad.js" "bad shebang file is named"
+assert_contains "$OUT" "shebang-bad.js:4" "bad shebang file reports the original line number"
+( cd "$SCRATCH" && git rm -q --cached shebang-bad.js && rm -f shebang-bad.js ) >/dev/null 2>&1
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 9. 20 normal CommonJS files under normal PATH/env need zero separate processes:
+#    the success line's trailing count is 0 while still saying `parse cleanly`.
+# ─────────────────────────────────────────────────────────────────────────────
+mkdir -p "$SCRATCH/twenty-cjs"
+for i in $(seq 1 20); do
+  printf "'use strict';\nmodule.exports = { n: %s };\n" "$i" > "$SCRATCH/twenty-cjs/cjs-$i.js"
+done
+( cd "$SCRATCH" && git add twenty-cjs ) >/dev/null 2>&1
+OUT=$(run_scratch 2>&1); RC=$?
+assert_exit_code "$RC" "0" "20 normal CommonJS files pass"
+assert_contains "$OUT" "parse cleanly" "20 CommonJS files success line keeps parse cleanly"
+assert_contains "$OUT" "（0 個另開行程）" "20 CommonJS files report zero spawned processes"
+( cd "$SCRATCH" && git rm -q --cached -r twenty-cjs && rm -rf twenty-cjs ) >/dev/null 2>&1
+
 finalize_test

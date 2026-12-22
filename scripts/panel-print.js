@@ -16,15 +16,16 @@
 // PAGES registry; the todo page's source is not wired in the panel, so it fails with the missing
 // item instead of printing the page's broken row.)
 //
-// Output is plain text: the Seg rows the panel builders return are joined by their `text` and
-// printed as-is, so there is no colour code to strip and no second layout. A page whose data
-// cannot be read prints which item is missing to stderr and exits non-zero; it never prints an
-// empty page and claims success.
+// Output is plain text: rowText joins the Seg rows the panel builders return by their `text` and
+// strips any ANSI escape sequences the source data carried (the panel's own colour rides on Seg
+// fields, not escape codes), so the print is plain text with no second layout. A page whose data
+// cannot be read prints which item is missing to stderr and exits non-zero. A successful read
+// with no cards is a normal state, not a failure: the panel's own empty page is printed and the
+// exit is 0; only a --id that matches no card exits non-zero.
 //
 // Loading the .ts modules: the one-line `.ts` resolve hook from mods/live/consolestrip.golden.js
 // (the hook the panel tests register), so a bare `node` runs it with nothing installed.
 
-const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { register } = require('node:module')
@@ -92,7 +93,10 @@ function localeOf() {
 }
 
 function rowText(row) {
-  return row.map(s => s.text).join('')
+  // The Seg texts are plain data; strip any ANSI escape sequences the card data carried
+  // (colour, cursor moves) before printing, so the output is plain text. Brackets are data
+  // and stay: a title like `[WIP] …` prints verbatim.
+  return row.map(s => s.text).join('').replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-Z\\-_])/g, '')
 }
 
 // The decision list, exactly as the panel reads it: `fleet decision list --json` through
@@ -130,8 +134,9 @@ async function main() {
   if (args.page === 'decisions') {
     const { cards, missing } = await readDecideCards(mods, nowMs)
     if (missing !== null) { process.stderr.write('panel-print: missing ' + missing + '\n'); process.exitCode = 1; return }
-    if (cards.length === 0) { process.stderr.write('panel-print: missing decision cards (fleet decision list --json returned no cards)\n'); process.exitCode = 1; return }
     const page = mods.index.PAGES.find(p => p.id === 'decide')
+    // A successful read with no cards is normal: print the panel's own empty page (frameRows
+    // with decide: []) and exit 0. Only a --id matching no card is an error.
     const cursor = args.id === null ? 0 : cards.findIndex(c => c.id === args.id)
     if (cursor < 0) { process.stderr.write('panel-print: missing decision card ' + args.id + ' (not in fleet decision list --json)\n'); process.exitCode = 1; return }
     const ctx = pageCtx(mods, args, nowMs, {

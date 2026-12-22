@@ -370,6 +370,141 @@ test('hub unreachable with a cache uses the cache; with neither, behavior matche
   assert.equal(resolved.ready, false, 'and is not ready, as before the pool existed');
 });
 
+function manifestProbeDoc(rows, roleLocal = [{ runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' }]) {
+  const doc = baseDoc(rows);
+  doc.role_pools.implementer.local = roleLocal;
+  return doc;
+}
+
+// Probe a --probe-only child against a fake fleet manifest, an isolated
+// AUTOPILOT_HOME and fake gateways. Returns { stdout, stderr } parsed JSON.
+function runManifestProbe(box, extraEnv = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [SLOT_JS, '--probe-only', '--role', 'implementer'], {
+      env: baseEnv(box, { AUTOPILOT_LOCAL_SLOT_RR_FILE: path.join(box.auto, 'rr.json'), ...extraEnv }),
+      encoding: 'utf8',
+    });
+    let stdout = ''; let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('exit', () => resolve({ stdout, stderr }));
+  });
+}
+
+function llmgwRow(overrides = {}) {
+  return { id: 'glimmer-1.5', model: 'glimmer-1.5', state: 'ok', max_concurrency: 39, free: 12,
+    dispatch: { endpoint: 'llmgw', base_url: url(ip(127, 0, 0, 1), 1), rank: 5, roles: ['implementer'], family: 'meta', aliases: [],
+      ...overrides } };
+}
+
+function qwen4Row(port, free = 3) {
+  return { id: 'qwen4-a3b', model: 'qwen4-a3b', state: 'ok', max_concurrency: 32, free,
+    dispatch: { endpoint: 'qwen4_35b_local', base_url: url(ip(127, 0, 0, 1), port), rank: 10, roles: ['implementer'], family: 'meta', aliases: [] } };
+}
+
+test('manifest rank 5 llmgw 503 falls through to qwen4_35b_local in the default config pool', async () => {
+  const box = sandbox();
+  const llmgwGw = await startGateway('glimmer-1.5', 503);
+  const qwen4Gw = await startGateway('qwen4-a3b');
+  try {
+    writeFleetStub(box, writeDoc(box, manifestProbeDoc([
+      llmgwRow({ base_url: url(ip(127, 0, 0, 1), llmgwGw.port) }), qwen4Row(qwen4Gw.port),
+    ], [
+      { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
+      { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
+    ])));
+    const { stdout, stderr } = await runManifestProbe(box);
+    const got = JSON.parse(stdout);
+    assert.equal(got.choose, true, stderr);
+    assert.equal(got.endpoint, 'qwen4_35b_local');
+    assert.equal(got.model, 'qwen4-a3b');
+    assert.match(got.skipped || '', /llmgw=http_503/);
+    assert.match(stderr, /skipped=.*llmgw=http_503/);
+  } finally { llmgwGw.server.close(); qwen4Gw.server.close(); }
+});
+
+test('manifest llmgw connection refused falls through to qwen4_35b_local within 5 seconds', async () => {
+  const box = sandbox();
+  const qwen4Gw = await startGateway('qwen4-a3b');
+  try {
+    const dead = await startGateway('glimmer-1.5'); const deadPort = dead.port;
+    await new Promise((r) => dead.server.close(r));
+    writeFleetStub(box, writeDoc(box, manifestProbeDoc([
+      llmgwRow({ base_url: url(ip(127, 0, 0, 1), deadPort) }), qwen4Row(qwen4Gw.port),
+    ], [
+      { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
+      { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
+    ])));
+    const started = Date.now();
+    const { stdout, stderr } = await runManifestProbe(box);
+    assert.ok(Date.now() - started < 5000, `elapsed ${Date.now() - started}`);
+    const got = JSON.parse(stdout);
+    assert.equal(got.choose, true, stderr);
+    assert.equal(got.endpoint, 'qwen4_35b_local');
+    assert.match(got.skipped || '', /llmgw=unreachable/);
+  } finally { qwen4Gw.server.close(); }
+});
+
+test('manifest llmgw accepting but never replying falls through to qwen4_35b_local within the probe cap', async () => {
+  const box = sandbox();
+  const hang = http.createServer(() => { /* accept, never answer */ });
+  await new Promise((r) => hang.listen(0, ip(127, 0, 0, 1), r));
+  const qwen4Gw = await startGateway('qwen4-a3b');
+  try {
+    writeFleetStub(box, writeDoc(box, manifestProbeDoc([
+      llmgwRow({ base_url: url(ip(127, 0, 0, 1), hang.address().port) }), qwen4Row(qwen4Gw.port),
+    ], [
+      { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
+      { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
+    ])));
+    const started = Date.now();
+    const { stdout, stderr } = await runManifestProbe(box);
+    assert.ok(Date.now() - started < 10000, `elapsed ${Date.now() - started}`);
+    const got = JSON.parse(stdout);
+    assert.equal(got.choose, true, stderr);
+    assert.equal(got.endpoint, 'qwen4_35b_local');
+    assert.match(got.skipped || '', /llmgw=timeout/);
+  } finally { hang.close(); qwen4Gw.server.close(); }
+});
+
+test('shared rr file: three consecutive probes with both seats healthy always pick llmgw', async () => {
+  const box = sandbox();
+  const llmgwGw = await startGateway('glimmer-1.5');
+  const qwen4Gw = await startGateway('qwen4-a3b');
+  try {
+    writeFleetStub(box, writeDoc(box, manifestProbeDoc([
+      llmgwRow({ base_url: url(ip(127, 0, 0, 1), llmgwGw.port) }), qwen4Row(qwen4Gw.port),
+    ], [
+      { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
+      { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
+    ])));
+    for (let i = 0; i < 3; i += 1) {
+      const { stdout, stderr } = await runManifestProbe(box);
+      const got = JSON.parse(stdout);
+      assert.equal(got.choose, true, stderr);
+      assert.equal(got.endpoint, 'llmgw', `probe ${i + 1}: first-ranked row must not rotate away`);
+    }
+  } finally { llmgwGw.server.close(); qwen4Gw.server.close(); }
+});
+
+test('manifest first row at capacity (free 0) falls through to the second row', async () => {
+  const box = sandbox();
+  const llmgwGw = await startGateway('glimmer-1.5');
+  const qwen4Gw = await startGateway('qwen4-a3b');
+  try {
+    const full = { ...llmgwRow({ base_url: url(ip(127, 0, 0, 1), llmgwGw.port) }), free: 0 };
+    writeFleetStub(box, writeDoc(box, manifestProbeDoc([full, qwen4Row(qwen4Gw.port)], [
+      { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
+      { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
+    ])));
+    const { stdout, stderr } = await runManifestProbe(box);
+    const got = JSON.parse(stdout);
+    assert.equal(got.choose, true, stderr);
+    assert.equal(got.endpoint, 'qwen4_35b_local');
+    assert.match(got.skipped || '', /llmgw=manifest_full/);
+  } finally { llmgwGw.server.close(); qwen4Gw.server.close(); }
+});
+
 test('daily dispatch lane is the seat name (no endpoint header); the exam path pins gpu-eval', () => {
   const registry = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts', 'lib', 'local-sandbox-endpoints.json'), 'utf8'));
   assert.equal(registry.endpoints.llmgw.headers, undefined, 'the llmgw exam lane moved out of the tracked registry');

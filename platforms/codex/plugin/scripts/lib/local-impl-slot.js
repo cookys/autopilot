@@ -698,9 +698,15 @@ async function main() {
     // Candidate order (Fleet 01M9TH43500T3NVNW7517GKB3V; priority re-fixed in round 4,
     // 01MAEC9WN3: 名單有寫就用名單，名單沒列到的程式內端點（含 preferred）排後面；
     // 名單是空的才維持 preferred 優先):
-    // 1. With a published list, the list governs: its rows are probed first in rank
-    //    order, and the in-code candidates it does not name — including the routing
-    //    table's role row endpoint (roles[role].endpoint) — follow.
+    // 1. With a published list, the list governs: its rows are probed ONE AT A TIME
+    //    in rank order (smaller rank first), stopping at the first success, then
+    //    the preferred seat (when the list does not name it), then the in-code
+    //    endpoints the list does not name. Probing rows singly keeps the
+    //    round-robin state from rotating a later row ahead of the first-ranked
+    //    one; a merged multi-endpoint call would hand the whole list to
+    //    chooseEndpoint, whose rotation moves the last-picked family to the back
+    //    on the next run. Every failed step's reason accumulates into
+    //    skipped/detail so the source line names each skipped candidate.
     // 2. With no list (or an empty one), the role row endpoint is the preferred seat
     //    and is probed FIRST, alone: the fallback pool is only consulted when the
     //    preferred seat is unreachable. Probing it as a separate single-endpoint call
@@ -725,7 +731,7 @@ async function main() {
       poolDoc = { source: cand.source, version: cand.version, skipped: cand.skipped };
       for (const row of cand.list) {
         if (publishedKnown[row.endpoint]) continue;
-        publishedOrder.push({ endpoint: row.endpoint, rank: row.rank, model: row.model });
+        publishedOrder.push({ endpoint: row.endpoint, rank: row.rank, model: row.model, free: row.free, state: row.state });
         const info = endpointInfo(process.env, row.endpoint);
         if (row.model) info.model = row.model;
         publishedKnown[row.endpoint] = info;
@@ -741,6 +747,7 @@ async function main() {
     const manifestActive = publishedRanked.length > 0;
     const publishedSet = new Set(publishedRanked);
     const inCodeRest = pool.filter((ep) => !publishedSet.has(ep));
+    // The empty-list branch probes preferred first, then the rest of the pool.
     const fullPool = [...publishedRanked, ...inCodeRest];
     // A fallback seat is only chosen when cc-shim recognizes the served model id
     // (local-model-names.js roster over local-sandbox-endpoints.json — the same check
@@ -793,10 +800,11 @@ async function main() {
         else result = { ...result, detail: `${preferredDetail || 'endpoint_not_ready'};fallback:${poolResult.detail || 'no_choice'}` };
       }
     } else {
-      // Published list leads: one ordered call over the whole pool, manifest rank
-      // first. A seat the list names keeps the published model (publishedKnown); the
-      // preferred seat keeps its qualified-model pass-through, every other seat the
-      // roster gate.
+      // Published list leads: probe each manifest row singly in rank order,
+      // stopping at the first success. A row the list names keeps the published
+      // model (publishedKnown); the preferred seat keeps its qualified-model
+      // pass-through, every other seat the roster gate. Each failure's reason is
+      // carried forward so the final result names every skipped candidate.
       const knownInfo = preferred && !publishedKnown[preferred]
         ? { ...publishedKnown, [preferred]: preferredInfo }
         : publishedKnown;
@@ -804,7 +812,58 @@ async function main() {
         endpoint === preferred && preferredGuard
           ? preferredGuard(endpoint, model)
           : fallbackGuard ? fallbackGuard(endpoint, model) : null);
-      result = await chooseEndpoint(process.env, fullPool, knownInfo, undefined, seatGuard);
+      const priorFailures = [];
+      const steps = [];
+      for (const row of publishedOrder) {
+        if (typeof row.free === 'number' && row.free <= 0) {
+          // The published list already reports this seat at capacity: do not
+          // spend a probe on it, and keep the reason on the skipped record.
+          priorFailures.push(`${endpointFamily(row.endpoint)}=manifest_full`);
+          continue;
+        }
+        steps.push({ endpoint: row.endpoint, guard: seatGuard });
+      }
+      if (preferred && !publishedSet.has(preferred)) {
+        // The preferred seat is probed even when config.endpoints does not list
+        // it: the manifest branch must not silently drop the role row's seat.
+        steps.push({ endpoint: preferred, guard: seatGuard });
+      }
+      // The remaining in-code endpoints keep the original multi-endpoint call,
+      // whose round-robin rotation still applies within that last group.
+      const rest = inCodeRest.filter((candidate) => candidate !== preferred);
+      let manifestResult = null;
+      for (const step of steps) {
+        const attempt = await chooseEndpoint(process.env, [step.endpoint],
+          { [step.endpoint]: knownInfo[step.endpoint] }, undefined, step.guard);
+        if (attempt.choose) {
+          manifestResult = attempt;
+          break;
+        }
+        priorFailures.push(attempt.detail || 'endpoint_not_ready');
+        manifestResult = attempt;
+      }
+      if (manifestResult && !manifestResult.choose) {
+        if (rest.length) {
+          const restResult = await chooseEndpoint(process.env, rest, knownInfo, undefined, seatGuard);
+          manifestResult = restResult;
+          if (!restResult.choose) priorFailures.push(restResult.detail || 'endpoint_not_ready');
+        }
+      } else if (!manifestResult) {
+        // Every step was skipped without a probe (all manifest rows full):
+        // surface the accumulated reasons instead of a null result.
+        manifestResult = { choose: false, reason: 'no_free_slot', detail: priorFailures.join(';') || 'endpoint_not_ready', local_slots: null };
+      }
+      if (priorFailures.length) {
+        const skippedNote = priorFailures.join(';');
+        if (manifestResult.choose) {
+          // The winning probe's own record comes first; the earlier failures
+          // follow, so every skipped candidate stays visible on success too.
+          manifestResult = { ...manifestResult, skipped: manifestResult.skipped ? `${manifestResult.skipped};${skippedNote}` : skippedNote };
+        } else {
+          manifestResult = { ...manifestResult, detail: skippedNote };
+        }
+      }
+      result = manifestResult;
     }
     if (poolDoc) {
       // Source of the selection is visible: list version, what was chosen, and why each

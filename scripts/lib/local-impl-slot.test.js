@@ -569,6 +569,23 @@ function spawnProbe(tableFile, env, role) {
   return new Promise((resolve) => child.on("close", (code) => resolve({ code, out, err })));
 }
 
+// A throwaway fleet binary publishing an EMPTY local_engines list into a
+// throwaway AUTOPILOT_HOME, so a probe child never reads the host's real
+// model-pool feed or cache (which would activate the manifest branch and
+// rotate the preferred seat away).
+function emptyPoolEnv(dir, env) {
+  const docFile = path.join(dir, "pool-doc.json");
+  fs.writeFileSync(docFile, JSON.stringify({
+    schema: "fleet.model-pool/1", version: 1, generated_at: "2026-12-22T08:00:00Z",
+    roles: {}, engine_rules: [], local_engines: [],
+    role_pools: { implementer: { cloud: [], local: [{ runner: "cc-shim", model: "qwen4-a3b", hint: "empty list" }] } },
+  }));
+  const fleet = path.join(dir, "fleet");
+  fs.writeFileSync(fleet, `#!/usr/bin/env bash\nnode -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(JSON.stringify({entries:[{name:"fleet.model-pool",payload:JSON.stringify(d)}]}))' "${docFile}"\n`);
+  fs.chmodSync(fleet, 0o755);
+  return { ...env, AUTOPILOT_HOME: dir, AUTOPILOT_FLEET_BIN: fleet };
+}
+
 async function fakeHealthEndpoints(t) {
   const env = readyEnv();
   const servers = {};
@@ -722,7 +739,7 @@ test("--probe-only implementer prefers the table seat even when the preferred se
   t.after(() => fs.rmSync(rrDir, { recursive: true, force: true }));
   const rrFile = path.join(rrDir, "rr.json");
   fs.writeFileSync(rrFile, JSON.stringify({ family: "qwen4" }));
-  const env = readyEnv({ ...qwen4.env, ...qwen.env, AUTOPILOT_LOCAL_SLOT_RR_FILE: rrFile });
+  const env = emptyPoolEnv(rrDir, readyEnv({ ...qwen4.env, ...qwen.env, AUTOPILOT_LOCAL_SLOT_RR_FILE: rrFile }));
   const { file, dir } = fakeLocalFirstTable({ endpoints: ["qwen4_35b_local", "qwen_local"] });
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const got = await spawnProbe(file, env, "implementer");

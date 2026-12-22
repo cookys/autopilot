@@ -56,7 +56,7 @@ test('resolve-dispatch --role implementer --engine qwen4 resolves to cc-shim + q
     assert.equal(got.local, true, `alias=${alias}`);
     assert.equal(got.counts_toward_claude_subagent_cap, false, `alias=${alias}`);
     assert.equal(got.max_running_source, 'endpoint_max_running', `alias=${alias}`);
-    assert.equal(got.max_running, 64, `alias=${alias} committed cap (gpu-lead readback 01M9GPZ8WJ: two backends x 32 slots behind sticky-router; operator a-7be944be two cards = 64)`);
+    assert.equal(got.max_running, 32, `alias=${alias} committed cap matches the gateway (llmgw 39, qwen4_35b_local 32, glm_local 14, qwen_local 14)`);
     assert.equal(got.provenance, EXPECTED_PROVENANCE, `alias=${alias}`);
     assert.equal(got.source, 'default', `alias=${alias}`);
   }

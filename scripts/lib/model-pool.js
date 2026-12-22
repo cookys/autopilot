@@ -832,11 +832,13 @@ function selectTrioEntry(entries) {
   if (!named.length) return { why: 'missing' };
   const usable = [];
   let fallbackWhy = 'missing';
+  let formatWhy = '';
   for (const row of named) {
     const state = row.state == null || String(row.state).trim() === '' ? 'ok' : String(row.state).trim();
     const classified = classifyFeedPayload(state, row.payload);
     if (!TRIO_USABLE_STATES.has(state) || classified.kind !== 'ok') {
-      if (state === 'absent' || state === 'no_source') fallbackWhy = state;
+      if (classified.kind === 'bad_feed_json' || classified.kind === 'not_object') formatWhy = classified.kind;
+      else if (state === 'absent' || state === 'no_source') fallbackWhy = state;
       else if (classified.kind !== 'ok') fallbackWhy = classified.kind;
       continue;
     }
@@ -844,7 +846,7 @@ function selectTrioEntry(entries) {
     const stamp = Date.parse(String(row.generated_at || payload.generated_at || '')) || 0;
     usable.push({ state, payload, at: stamp });
   }
-  if (!usable.length) return { why: fallbackWhy };
+  if (!usable.length) return { why: formatWhy || fallbackWhy };
   usable.sort((a, b) => a.at - b.at);
   const pick = usable[usable.length - 1];
   return { entry: { state: pick.state, payload: pick.payload } };

@@ -878,6 +878,43 @@ test('malformed trio feed with valid cache falls back to builtin as bad_feed_jso
   }
 });
 
+test('trio duplicate named entries keep a format error over an empty sibling in either order', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedEntriesBody([poolEntry(trioDoc())]));
+  const first = runLoadModelPool(box);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).source, 'feed');
+  const cacheFile = path.join(box.auto, 'model-pool.cache.json');
+  const past = new Date(Date.now() - 120000);
+  fs.utimesSync(cacheFile, past, past);
+
+  const malformed = { name: 'fleet.model-pool', state: 'ok', payload: 'not-json' };
+  const empty = { name: 'fleet.model-pool', state: 'ok', payload: '' };
+  for (const entries of [[malformed, empty], [empty, malformed]]) {
+    writeStub(box.bin, feedEntriesBody(entries));
+    const r = runTrio(box);
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.source, 'builtin');
+    assert.equal(out.reason, 'bad_feed_json');
+    assert.equal(out.stale, false);
+    assert.deepEqual(out.models, ['claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon-high']);
+    assert.match(r.stderr, /trio: source=builtin reason=bad_feed_json/);
+    assert.doesNotMatch(r.stderr, /沿用上一份/);
+  }
+
+  writeStub(box.bin, feedEntriesBody([empty, { ...empty }]));
+  const bothEmpty = runTrio(box);
+  assert.equal(bothEmpty.status, 0, bothEmpty.stderr);
+  const emptyOut = JSON.parse(bothEmpty.stdout);
+  assert.equal(emptyOut.source, 'cache');
+  assert.equal(emptyOut.reason, 'no_source');
+  assert.equal(emptyOut.state, 'stale');
+  assert.equal(emptyOut.stale, true);
+  assert.deepEqual(emptyOut.models, ['claude-opus-5-6:xhigh', 'gpt-6.3-astra:high', 'gemini-4-neon-high']);
+  assert.match(bothEmpty.stderr, /沿用上一份/);
+});
+
 test('no_source feed rejects a cached transcript widened to openai and falls back Claude only', () => {
   const box = sandbox();
   const doc = exampleDoc();

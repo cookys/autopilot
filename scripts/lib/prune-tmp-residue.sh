@@ -29,8 +29,10 @@
 #       umask 077; if the directory or log is a symlink, not owned by the current user, or
 #       the log is not a regular file, nothing is pruned. The log is opened in append mode
 #       BEFORE pruning: if it cannot be opened nothing is deleted and one reason line goes
-#       to stderr. If writing the receipt after a deletion fails, the receipt goes to stderr
-#       instead of being swallowed. Log failures never break the dispatch.
+#       to stderr. If writing the receipt after a deletion fails, or the log path no longer
+#       names the open regular file, the receipt goes to stderr instead of being swallowed;
+#       a failed parser or an unreadable receipt prints the raw receipt to stderr. Log
+#       failures never break the dispatch.
 #     - the registry is the only source of patterns: every call prunes all of its
 #       scratch/evidence entries. A caller-passed pattern is honoured only if it
 #       equals one of them (so it adds nothing); any other is dropped, as is one
@@ -39,7 +41,8 @@
 #     - the work is done by scripts/lib/tmp-residue.js prune (Node); no node => no-op
 #     - ALWAYS returns 0: a prune failure must never break or noise up a dispatch
 #       (this runs before arg parsing on every invocation); only a log preflight
-#       refusal or a failed post-delete receipt write prints one stderr line.
+#       refusal, a failed post-delete receipt write/inode check, or a receipt parse failure
+#       prints to stderr.
 #
 # Scope guard: this prunes LOGS AND SCRATCH ONLY — never pass a worktree
 # pattern (e.g. hetero-<branch>-XXXXXX). Worktrees have a lock/marker-aware
@@ -63,7 +66,7 @@ prune_tmp_residue() {
   enabled="$(node "$cfg" --field tmp_prune 2>/dev/null)" || return 0
   [ "$enabled" = "true" ] || return 0
   # Log validation/preflight happens before any deletion.
-  local state_base log_dir log
+  local state_base log_dir log saved_umask log_fd
   state_base="${XDG_STATE_HOME:-${HOME:+$HOME/.local/state}}"
   [ -n "$state_base" ] || return 0
   log_dir="$state_base/autopilot"
@@ -90,23 +93,47 @@ prune_tmp_residue() {
     printf 'prune-tmp-residue: refusing log file (symlink, not a regular file, or not owned by this user): %s\n' "$log" >&2
     return 0
   fi
-  if ! ( umask 077; : >>"$log" ) 2>/dev/null; then
+  saved_umask="$(umask)" || return 0
+  umask 077
+  if ! { exec {log_fd}>>"$log"; } 2>/dev/null; then
+    umask "$saved_umask"
     printf 'prune-tmp-residue: cannot open log for append: %s\n' "$log" >&2
     return 0
   fi
-  if [ -L "$log" ] || [ ! -f "$log" ] || [ ! -O "$log" ]; then
+  umask "$saved_umask"
+  if [ -L "$log" ] || [ ! -f "$log" ] || [ ! -O "$log" ] || ! [ "$log" -ef "/dev/fd/$log_fd" ]; then
+    exec {log_fd}>&-
     printf 'prune-tmp-residue: refusing log file (symlink, not a regular file, or not owned by this user): %s\n' "$log" >&2
     return 0
   fi
+  # Bash opens redirection fds without CLOEXEC, so every child started while log_fd is
+  # open explicitly closes it; all receipt writes go through this one append fd.
   # Caller patterns equal to a registry pattern are already pruned; the rest are dropped here.
-  local receipt
-  receipt="$(node "$cli" prune --days "$days" 2>/dev/null)" || return 0
-  if printf '%s' "$receipt" | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const r=JSON.parse(s);process.exit(Array.isArray(r.deleted)&&r.deleted.length>0?0:1)}catch(e){process.exit(1)}})' 2>/dev/null; then
+  local receipt prune_rc
+  receipt="$(node "$cli" prune --days "$days" 2>/dev/null {log_fd}>&-)"
+  prune_rc=$?
+  if [ "$prune_rc" -ne 0 ]; then
+    [ -n "$receipt" ] && printf '%s\n' "$receipt" >&2
+    exec {log_fd}>&-
+    return 0
+  fi
+  local parsed parse_rc
+  parsed="$(node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{let r;try{r=JSON.parse(s)}catch(e){process.exit(2)}if(!r||!Array.isArray(r.deleted))process.exit(2);process.stdout.write(r.deleted.length>0?"deleted":"none")})' <<<"$receipt" {log_fd}>&- 2>/dev/null)"
+  parse_rc=$?
+  if [ "$parse_rc" -ne 0 ] || { [ "$parsed" != "deleted" ] && [ "$parsed" != "none" ]; }; then
+    printf '%s\n' "$receipt" >&2
+    exec {log_fd}>&-
+    return 0
+  fi
+  if [ "$parsed" = "deleted" ]; then
     local line
-    line="$(date -u +%Y-%m-%dT%H:%M:%SZ) prune-tmp-residue: $receipt"
-    if ! ( umask 077; printf '%s\n' "$line" >>"$log" ) 2>/dev/null; then
+    line="$(date -u +%Y-%m-%dT%H:%M:%SZ {log_fd}>&-) prune-tmp-residue: $receipt"
+    if ! printf '%s\n' "$line" >&"$log_fd" 2>/dev/null \
+       || [ -L "$log" ] || [ ! -f "$log" ] || [ ! -O "$log" ] \
+       || ! [ "$log" -ef "/dev/fd/$log_fd" ]; then
       printf '%s\n' "$line" >&2
     fi
   fi
+  exec {log_fd}>&-
   return 0
 }

@@ -457,4 +457,171 @@ test_wiring_default_off_keeps() {
 }
 test_wiring_default_off_keeps
 
+# Stub node wrapper for receipt-descriptor / parse-failure tests; delegates to real node.
+STUB_NODE_DIR="$TEST_TMP/node-stub"
+REAL_NODE="$(command -v node)"
+mkdir -p "$STUB_NODE_DIR"
+cat > "$STUB_NODE_DIR/node" <<'SH'
+#!/usr/bin/env bash
+if [ "${STUB_NODE_FAIL_PARSER:-0}" = 1 ] && [ "${1:-}" = "-e" ]; then
+  exit 7
+fi
+if [ "${STUB_NODE_BAD_RECEIPT:-0}" = 1 ] && [ "${2:-}" = "prune" ]; then
+  "$REAL_NODE" "$@" >/dev/null
+  rc=$?
+  if [ -n "${STUB_NODE_SWAP_LOG:-}" ]; then
+    rm -f -- "$STUB_NODE_SWAP_LOG"
+    ln -s /dev/null "$STUB_NODE_SWAP_LOG"
+  fi
+  printf 'not-a-json-receipt\n'
+  exit $rc
+fi
+"$REAL_NODE" "$@"
+rc=$?
+if [ -n "${STUB_NODE_SWAP_LOG:-}" ] && [ "${2:-}" = "prune" ]; then
+  rm -f -- "$STUB_NODE_SWAP_LOG"
+  ln -s /dev/null "$STUB_NODE_SWAP_LOG"
+fi
+exit $rc
+SH
+chmod +x "$STUB_NODE_DIR/node"
+
+# --- t12: log path swapped to /dev/null symlink mid-prune: receipt -> stderr ---
+test_log_swapped_mid_prune_prints_receipt_stderr() {
+  local home="$TEST_TMP/swap-home" tmp="$TEST_TMP/swap-tmp"
+  local log="$home/.local/state/autopilot/tmp-prune.log"
+  local err="$TEST_TMP/swap.err" out="$TEST_TMP/swap.out"
+  mkdir -p "$home/.autopilot" "$tmp"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home/.autopilot/config.json"
+  mk_aged "$tmp/dispatch-review-log-swap"
+  prune_call "$home" "$tmp" 3 'dispatch-review-log-*' \
+    PATH="$STUB_NODE_DIR:$PATH" REAL_NODE="$REAL_NODE" \
+    STUB_NODE_SWAP_LOG="$log" AUTOPILOT_RESIDUE_TMP_PRUNE=1 >"$out" 2>"$err"
+  assert_exit_code $? 0 "swapped log: prune returns 0"
+  assert_file_absent "$tmp/dispatch-review-log-swap" "swapped log: residue still pruned"
+  assert_contains "$(cat "$err" 2>/dev/null)" 'prune-tmp-residue:' \
+    "swapped log: stderr carries the receipt line"
+  assert_contains "$(cat "$err" 2>/dev/null)" 'dispatch-review-log-swap' \
+    "swapped log: stderr receipt names the deleted item"
+  assert_eq "$(cat "$out" 2>/dev/null)" "" "swapped log: stdout stays empty"
+
+  local home2="$TEST_TMP/swap-control-home" tmp2="$TEST_TMP/swap-control-tmp"
+  local log2="$home2/.local/state/autopilot/tmp-prune.log"
+  local err2="$TEST_TMP/swap-control.err"
+  mkdir -p "$home2/.autopilot" "$tmp2"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home2/.autopilot/config.json"
+  mk_aged "$tmp2/dispatch-review-log-swap-control"
+  prune_call "$home2" "$tmp2" 3 'dispatch-review-log-*' \
+    PATH="$STUB_NODE_DIR:$PATH" REAL_NODE="$REAL_NODE" \
+    AUTOPILOT_RESIDUE_TMP_PRUNE=1 >/dev/null 2>"$err2"
+  assert_eq "$(cat "$err2" 2>/dev/null)" "" \
+    "negative control (no swap): no stderr receipt"
+  assert_contains "$(cat "$log2" 2>/dev/null)" 'dispatch-review-log-swap-control' \
+    "negative control (no swap): receipt lands in the log"
+}
+test_log_swapped_mid_prune_prints_receipt_stderr
+
+# --- t13: parser node failure prints raw receipt to stderr --------------------
+test_parser_failure_prints_raw_receipt_stderr() {
+  local home="$TEST_TMP/parsefail-home" tmp="$TEST_TMP/parsefail-tmp"
+  local log="$home/.local/state/autopilot/tmp-prune.log"
+  local err="$TEST_TMP/parsefail.err"
+  mkdir -p "$home/.autopilot" "$tmp"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home/.autopilot/config.json"
+  mk_aged "$tmp/dispatch-review-log-parsefail"
+  prune_call "$home" "$tmp" 3 'dispatch-review-log-*' \
+    PATH="$STUB_NODE_DIR:$PATH" REAL_NODE="$REAL_NODE" \
+    STUB_NODE_FAIL_PARSER=1 AUTOPILOT_RESIDUE_TMP_PRUNE=1 >/dev/null 2>"$err"
+  assert_exit_code $? 0 "parser failure: prune returns 0"
+  assert_file_absent "$tmp/dispatch-review-log-parsefail" \
+    "parser failure: deletion still happened"
+  assert_contains "$(cat "$err" 2>/dev/null)" '"deleted"' \
+    "parser failure: raw receipt printed to stderr"
+  assert_contains "$(cat "$err" 2>/dev/null)" 'dispatch-review-log-parsefail' \
+    "parser failure: stderr receipt names the deleted item"
+  assert_not_contains "$(cat "$log" 2>/dev/null)" 'dispatch-review-log-parsefail' \
+    "parser failure: no receipt line written to the log"
+
+  local home2="$TEST_TMP/parsec-control-home" tmp2="$TEST_TMP/parsec-control-tmp"
+  local log2="$home2/.local/state/autopilot/tmp-prune.log"
+  local err2="$TEST_TMP/parsec-control.err"
+  mkdir -p "$home2/.autopilot" "$tmp2"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home2/.autopilot/config.json"
+  mk_aged "$tmp2/dispatch-review-log-parse-control"
+  prune_call "$home2" "$tmp2" 3 'dispatch-review-log-*' \
+    PATH="$STUB_NODE_DIR:$PATH" REAL_NODE="$REAL_NODE" \
+    AUTOPILOT_RESIDUE_TMP_PRUNE=1 >/dev/null 2>"$err2"
+  assert_eq "$(cat "$err2" 2>/dev/null)" "" \
+    "negative control (parser ok): no stderr receipt"
+  assert_contains "$(cat "$log2" 2>/dev/null)" 'dispatch-review-log-parse-control' \
+    "negative control (parser ok): receipt written to the log"
+}
+test_parser_failure_prints_raw_receipt_stderr
+
+# --- t13b: unreadable receipt prints raw receipt to stderr --------------------
+test_unreadable_receipt_prints_raw_stderr() {
+  local home="$TEST_TMP/badreceipt-home" tmp="$TEST_TMP/badreceipt-tmp"
+  local log="$home/.local/state/autopilot/tmp-prune.log"
+  local err="$TEST_TMP/badreceipt.err"
+  mkdir -p "$home/.autopilot" "$tmp"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home/.autopilot/config.json"
+  mk_aged "$tmp/dispatch-review-log-badreceipt"
+  prune_call "$home" "$tmp" 3 'dispatch-review-log-*' \
+    PATH="$STUB_NODE_DIR:$PATH" REAL_NODE="$REAL_NODE" \
+    STUB_NODE_BAD_RECEIPT=1 AUTOPILOT_RESIDUE_TMP_PRUNE=1 >/dev/null 2>"$err"
+  assert_exit_code $? 0 "unreadable receipt: prune returns 0"
+  assert_file_absent "$tmp/dispatch-review-log-badreceipt" \
+    "unreadable receipt: deletion still happened"
+  assert_contains "$(cat "$err" 2>/dev/null)" 'not-a-json-receipt' \
+    "unreadable receipt: raw receipt printed to stderr"
+  assert_not_contains "$(cat "$log" 2>/dev/null)" 'not-a-json-receipt' \
+    "unreadable receipt: raw receipt not written to the log"
+
+  local home2="$TEST_TMP/badreceipt-control-home" tmp2="$TEST_TMP/badreceipt-control-tmp"
+  local log2="$home2/.local/state/autopilot/tmp-prune.log"
+  local err2="$TEST_TMP/badreceipt-control.err"
+  mkdir -p "$home2/.autopilot" "$tmp2"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home2/.autopilot/config.json"
+  mk_aged "$tmp2/dispatch-review-log-badreceipt-control"
+  prune_call "$home2" "$tmp2" 3 'dispatch-review-log-*' \
+    PATH="$STUB_NODE_DIR:$PATH" REAL_NODE="$REAL_NODE" \
+    AUTOPILOT_RESIDUE_TMP_PRUNE=1 >/dev/null 2>"$err2"
+  assert_eq "$(cat "$err2" 2>/dev/null)" "" \
+    "negative control (valid receipt): no stderr receipt"
+  assert_contains "$(cat "$log2" 2>/dev/null)" 'dispatch-review-log-badreceipt-control' \
+    "negative control (valid receipt): receipt written to the log"
+}
+test_unreadable_receipt_prints_raw_stderr
+
+# --- t14: nothing deleted is silent in stdout/stderr/log ----------------------
+test_nothing_deleted_is_silent() {
+  local home="$TEST_TMP/silent-home" tmp="$TEST_TMP/silent-tmp"
+  local log="$home/.local/state/autopilot/tmp-prune.log"
+  local out="$TEST_TMP/silent.out" err="$TEST_TMP/silent.err"
+  mkdir -p "$home/.autopilot" "$tmp"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home/.autopilot/config.json"
+  : > "$tmp/dispatch-review-log-fresh-only"
+  prune_call "$home" "$tmp" 3 'dispatch-review-log-*' \
+    AUTOPILOT_RESIDUE_TMP_PRUNE=1 >"$out" 2>"$err"
+  assert_exit_code $? 0 "nothing deleted: prune returns 0"
+  assert_file_exists "$tmp/dispatch-review-log-fresh-only" "nothing deleted: fresh residue kept"
+  assert_eq "$(cat "$out" 2>/dev/null)" "" "nothing deleted: stdout empty"
+  assert_eq "$(cat "$err" 2>/dev/null)" "" "nothing deleted: stderr empty"
+  assert_eq "$(cat "$log" 2>/dev/null)" "" "nothing deleted: log empty"
+
+  local home2="$TEST_TMP/silent-control-home" tmp2="$TEST_TMP/silent-control-tmp"
+  local log2="$home2/.local/state/autopilot/tmp-prune.log"
+  local out2="$TEST_TMP/silent-control.out" err2="$TEST_TMP/silent-control.err"
+  mkdir -p "$home2/.autopilot" "$tmp2"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home2/.autopilot/config.json"
+  mk_aged "$tmp2/dispatch-review-log-silent-control"
+  prune_call "$home2" "$tmp2" 3 'dispatch-review-log-*' \
+    AUTOPILOT_RESIDUE_TMP_PRUNE=1 >"$out2" 2>"$err2"
+  assert_eq "$(cat "$out2" 2>/dev/null)" "" "negative control (deleted): stdout empty"
+  assert_eq "$(cat "$err2" 2>/dev/null)" "" "negative control (deleted): stderr empty"
+  assert_contains "$(cat "$log2" 2>/dev/null)" 'dispatch-review-log-silent-control' \
+    "negative control (deleted): receipt written to the log"
+}
+test_nothing_deleted_is_silent
+
 finalize_test

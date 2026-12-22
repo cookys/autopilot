@@ -66,11 +66,13 @@ async function host($: any, on: any, maxRows = 34, asksJson: string | null = nul
   await $.command.run({ command: 'live-pane', args: '' })
 
   let band: any
+  let cols = 209
   const draw = async () => {
     if (band) await band.unmount()
-    band = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt', props: { bodyColumns: 209, maxRows }, viewport: { columns: 209, rows: 50, isFullscreen: true } })
+    band = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt', props: { bodyColumns: cols, maxRows }, viewport: { columns: cols, rows: 50, isFullscreen: true } })
     return await band.drawn()
   }
+  const resize = async (columns: number) => { cols = columns; return await draw() }
   const settle = async () => { await clock.advance(50) }
   const openCursor = async () => {
     const tree = await draw()
@@ -114,7 +116,7 @@ async function host($: any, on: any, maxRows = 34, asksJson: string | null = nul
   const close = async () => { await drop(); await $.session.end({ reason: 'exit' }) }
   await draw()
   const mounted = async () => { await draw(); return band }
-  return { ids, store, mounted, gate, draw, key, openCursor, type, noteValue, title, shown, tick, reload, restart, close }
+  return { ids, store, mounted, gate, draw, resize, key, openCursor, type, noteValue, title, shown, tick, reload, restart, close }
 }
 
 // tab 2 (待決, not 'now'), cursor on card 3
@@ -200,6 +202,20 @@ test('keep-state: a new card keeps the tab and unsent text', async ($, on) => {
   await h.tick()
   expect(await h.title()).toMatch(/^╭─ 待決/)
   expect(await h.noteValue()).toBe('half typed')
+  await h.close()
+})
+
+test('keep-state: changing width both ways keeps the note input and its text', async ($, on) => {
+  const h = await host($, on)
+  await h.key('2')
+  await h.openCursor()
+  await h.key('m')
+  await h.type('虛構附註文字')
+  expect(await h.noteValue(), 'typed before resize').toBe('虛構附註文字')
+  await h.resize(75)
+  expect(await h.noteValue(), 'narrow keeps the note input and text').toBe('虛構附註文字')
+  await h.resize(209)
+  expect(await h.noteValue(), 'wide again keeps the note input and text').toBe('虛構附註文字')
   await h.close()
 })
 

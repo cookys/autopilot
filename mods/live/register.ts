@@ -2864,9 +2864,9 @@ export function registerLive(on: Parameters<Register>[0]): void {
       decideCols = paneWidth(columns)
       const prevLayout = decideLayout
       decideLayout = decideLayoutMode(columns, decideLayout)
-      if (prevLayout !== null && prevLayout !== decideLayout) {
+      if (prevLayout === 'single' && decideLayout === 'dual' && !decideLocal.textMode) {
         clearCardLayer()
-        if (decideLayout === 'dual') decideLocal = { ...decideLocal, style: 'D' }
+        decideLocal = { ...decideLocal, style: 'D' }
       }
       bandExpand = bandExpandOnResize(bandExpand, columns)
       const decideCards = mergedDecide(bandNow)

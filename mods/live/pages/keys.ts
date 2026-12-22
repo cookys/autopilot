@@ -32,7 +32,7 @@ export function routeKey(key: string, st: KeyState): KeyAction {
   if (st.textMode) return key === 'Enter' ? { kind: 'text_save' } : key === 'Escape' ? { kind: 'text_cancel' } : { kind: 'text', ch: key }
   // 我問 is its own page: j/k / Enter / Esc drive the ask list there, never as an inner 待決 tab.
   const askOn = st.page === 'ask'
-  if (key === 'Escape') return askOn && st.askExpanded === true ? { kind: 'ask_expand' } : st.page === 'decide' && st.bgOpen === true ? { kind: 'expand' } : st.page === 'decide' && st.compactExpanded === true && (st.cardCount === undefined || st.cardCount >= 2) ? { kind: 'list' } : st.armed === true && st.page === 'decide' ? { kind: 'disarm' } : { kind: 'close' }
+  if (key === 'Escape') return askOn && st.askExpanded === true ? { kind: 'ask_expand' } : st.page === 'decide' && st.bgOpen === true ? { kind: 'expand' } : st.page === 'decide' && st.wide !== true && st.compactExpanded === true && (st.cardCount === undefined || st.cardCount >= 2) ? { kind: 'list' } : st.armed === true && st.page === 'decide' ? { kind: 'disarm' } : { kind: 'close' }
   if (key === 'Tab' && st.wide === true) { const at = (V74_PAGES as readonly string[]).indexOf(st.page); return { kind: 'page', to: V74_PAGES[(at + 1) % V74_PAGES.length] } } // console v5 wide band: Tab cycles 1 -> 9 -> 1
   if (key === 'e' && st.wide === true && st.page !== 'decide') return { kind: 'toggle_ctx' } // console v5 wide pane: e opens / folds the context (來龍去脈); 待決 keeps its own e
   if (key === 'w') return { kind: 'toggle_expand' }
@@ -44,7 +44,7 @@ export function routeKey(key: string, st: KeyState): KeyAction {
     if (key === 'ArrowDown' || key === 'j') return { kind: 'ask_move', by: 1 }
   }
   // l returns from the single-card view to the list layer (two or more cards); in text mode l is text (returned above).
-  if (key === 'l' && st.page === 'decide' && st.compactExpanded === true && (st.cardCount === undefined || st.cardCount >= 2)) return { kind: 'list' }
+  if (key === 'l' && st.page === 'decide' && st.wide !== true && st.compactExpanded === true && (st.cardCount === undefined || st.cardCount >= 2)) return { kind: 'list' }
   // Removed on 待決 (PM 01M8M8EV / B120): p/n and h/l duplicated j/k, v was the single-card toggle, s/y/x were the two-step preview. p stays the pet page key on every other page.
   if (st.page === 'decide' && (key === 'p' || key === 'n' || key === 'v' || key === 's' || key === 'y' || key === 'x' || key === 'h' || key === 'l')) return { kind: 'none' }
   if (st.page === 'decide') {

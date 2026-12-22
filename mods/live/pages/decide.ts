@@ -128,12 +128,12 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
   // B120: s/y no longer open a preview. A leftover armed flag is cleared by the next key, then that key does its own work. submit itself sends.
   if (nav.armed === true && key.kind !== 'submit' && key.kind !== 'confirm') return decideReduce({ ...nav, armed: false, snap: undefined, stale: false }, key, ctx, nowMs)
   if (key.kind === 'style') return same({ style: (nav.style ?? 'D') === 'D' ? 'C' : 'D', bgOpen: false, detailOffset: 0 })
-  const listMode = decideListMode({ effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: nav.compactExpanded, cardCount: m.all.length })
+  const listMode = decideListMode({ effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: nav.compactExpanded, cardCount: m.all.length, wide: ctx.wide })
   if (key.kind === 'list') return same({ ...LIST_LAYER_CLEAR, detailOffset: 0 })
   if (key.kind === 'expand') {
     if (nav.bgOpen) return same({ bgOpen: false, detailOffset: 0 })
     if (listMode) return same({ compactExpanded: true, bgOpen: false, detailOffset: 0 })
-    const fromList = v74Cards(ctx) !== null && m.all.length >= 2 && nav.compactExpanded === true
+    const fromList = ctx.wide !== true && v74Cards(ctx) !== null && m.all.length >= 2 && nav.compactExpanded === true
     const bgMore = (): boolean => {
       if (d === null || !d.background) return false
       const bgLines = d.background.split('\n')
@@ -147,7 +147,7 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
   }
   if (v74Cards(ctx) !== null && key.kind === 'move') return same({ cursor: Math.min(Math.max(0, m.all.length - 1), Math.max(0, cursor + key.by)), opt: null, detailOffset: 0, bgOpen: false })
   if (v74Cards(ctx) !== null && key.kind === 'cursor') return same({ cursor: Math.min(Math.max(0, m.all.length - 1), Math.max(0, key.at)), opt: null, detailOffset: 0, bgOpen: false, ...(listMode ? { compactExpanded: true } : {}) })
-  if (v74Cards(ctx) !== null && (listMode || nav.compactExpanded === true) && key.kind === 'fold') return same({ compactExpanded: nav.compactExpanded !== true, detailOffset: 0, bgOpen: false })
+  if (ctx.wide !== true && v74Cards(ctx) !== null && (listMode || nav.compactExpanded === true) && key.kind === 'fold') return same({ compactExpanded: nav.compactExpanded !== true, detailOffset: 0, bgOpen: false })
   if (v74Cards(ctx) !== null && listMode && (key.kind === 'pick' || key.kind === 'note')) return same({})
   if (v74Cards(ctx) !== null && listMode && key.kind === 'undo') {
     const heldId = (id: string | null): string | null => (id !== null && nav.hold?.[id] !== undefined && nowMs - nav.hold[id] < DECIDE_UNDO_MS ? id : null)
@@ -257,7 +257,7 @@ function awaitingCardRows(c: DurableAwaiting, ctx: PageCtx): Row[] {
 // The rows as the frame will draw them: a reading page's body wraps at min(80, cols) with a hanging indent (frame.ts layout), so a
 // page that cuts its own content counts the wrapped rows, not the rows it returned.
 function frameWrap(rows: Row[], ctx: PageCtx): Row[] {
-  const width = decideFullWidth({ boxed: ctx.v74 !== undefined && ctx.box === true, effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: ctx.decide?.compactExpanded, cardCount: ctx.v74?.decide?.length ?? 0, bodyCols: ctx.bodyColumns ?? ctx.size.cols, layoutMode: ctx.decide?.layoutMode ?? null, styleC: ctx.decide?.style === 'C' }) ? ctx.size.cols : Math.min(80, ctx.size.cols)
+  const width = decideFullWidth({ boxed: ctx.v74 !== undefined && ctx.box === true, effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: ctx.decide?.compactExpanded, cardCount: ctx.v74?.decide?.length ?? 0, bodyCols: ctx.bodyColumns ?? ctx.size.cols, layoutMode: ctx.decide?.layoutMode ?? null, styleC: ctx.decide?.style === 'C', wide: ctx.wide }) ? ctx.size.cols : Math.min(80, ctx.size.cols)
   return rows.flatMap(x => {
     const lead = /^ */.exec(x.map(sg => sg.text).join(''))?.[0].length ?? 0
     return wrapRow(x, width, Math.max(WRAP_HANG, Math.min(lead, Math.max(0, width - 4))))
@@ -1248,7 +1248,7 @@ function renderBoxV74(ctx: DecideCtx, cards: DecideCard[], nav: DecideNav, curso
   const bodyCols = ctx.bodyColumns ?? ctx.size.cols
   const effMaxRows = ctx.maxRows ?? ctx.size.rows
   const mode = decideLayoutMode(bodyCols, nav.layoutMode ?? null)
-  if (decideListMode({ effMaxRows, compactExpanded: nav.compactExpanded, cardCount: cards.length })) {
+  if (decideListMode({ effMaxRows, compactExpanded: nav.compactExpanded, cardCount: cards.length, wide: ctx.wide })) {
     return renderBoxCompactList(ctx, cards, nav, cursor, actions, topBanners)
   }
   const singleCol = effMaxRows < DECIDE_COMPACT_MAX_ROWS || mode === 'single' || (nav.style ?? 'D') === 'C'
@@ -1291,7 +1291,7 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
   const dn = ctx.decide
   const nav: DecideNav = { ...NO_NAV, ...(dn ?? {}), cursor: dn?.cursor ?? v.nav.cursor, picks: dn?.picks ?? v.nav.picks, notes: dn?.notes ?? v.nav.notes, textMode: dn?.textMode ?? v.nav.noteMode }
   const cursor = Math.max(0, Math.min(cards.length - 1, nav.cursor))
-  const showBack = cards.length >= 2 && nav.compactExpanded === true && !nav.textMode
+  const showBack = ctx.wide !== true && cards.length >= 2 && nav.compactExpanded === true && !nav.textMode
   const ready = cards.filter(c => decideLine(cardToLive(c), nav) !== null && nav.hold?.[c.id] === undefined).length
   const left = cards.length - ready
   // `s` sends the picked cards only: say how many go and how many stay (nothing after the `·` when none stay)

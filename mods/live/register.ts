@@ -2311,7 +2311,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       if (k.kind === 'text_save' && (!decideLocal.textMode || (cursorCardId !== null && v74.decide?.[decideLocal.cursor]?.id !== cursorCardId))) return
       // The focus path's cursor event names the card that already has the ▸. Applying it
       // after a move puts the cursor back. A later cursor event in the queue still runs.
-      const compactCollapsed = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: v74.decide?.length ?? 0 })
+      const compactCollapsed = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: v74.decide?.length ?? 0, wide: bandWide })
       if (k.kind === 'cursor' && k.at === decideLocal.cursor && !compactCollapsed) {
         void v74Keylog($, {
           handler: 'frameKey', component: 'AbovePrompt', key: 'cursor', event: 'cursor',
@@ -2320,7 +2320,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
         })
         return
       }
-      const ctx = { live: snapshot, console: consoleSnap, size: { cols: decideCols, rows: 24 }, bodyColumns: decideCols, maxRows: decideMaxRows, t: tr, nowMs, v74 }
+      const ctx = { live: snapshot, console: consoleSnap, size: { cols: decideCols, rows: 24 }, bodyColumns: decideCols, maxRows: decideMaxRows, wide: bandWide, t: tr, nowMs, v74 }
       const prevStyle = decideLocal.style ?? 'D'
       const cursorAtReduce = decideLocal.cursor
       // Fleet 01M9X56WY2 (review F1): the stored nav never carries the feed's asks, but the reduce-side isMergedLayout gate of the
@@ -2872,7 +2872,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
       const decideCards = mergedDecide(bandNow)
       const height = Math.max(0, rows - 1) // total band height = height + 1 = the whole host allocation (operator 2026-11-29: no 28-row cap; host maxRows is the cap)
       const showBox = v74Open && height >= V74_FRAME_MIN
-      const listModeNow = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: decideCards?.length ?? 0 })
+      const listModeNow = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: decideCards?.length ?? 0, wide: bandWide })
       const cursorCard = decideCards !== null && decideCards.length > 0 ? decideCards[Math.max(0, Math.min(decideCards.length - 1, decideLocal.cursor))] : null
       const firstOpenCard = decideCards !== null && decideCards.length > 0
         ? decideCards.find(c => !isCardExpired(c, bandNow) && decideState.sent[c.id] === undefined) ?? decideCards[0]

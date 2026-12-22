@@ -1263,21 +1263,28 @@ rt_load_functions() {
   eval "$(sed -n '/^_wait_runner_tree_empty() {/,/^}$/p' "$SCRIPT")"
 }
 
-# Live child: waits until it exits; session filter excludes another session.
-# Negative control: an implementation that treats non-empty as empty returns in
-# well under 1s (elapsed lower bound fails), and dropping the session filter
-# lists the outsider (not-listed assertion fails).
+# Live child: stays up until the test creates its release file (25s escape cap),
+# so a slow ps on a busy host cannot miss it; session filter excludes another
+# session. Negative control: an implementation that treats non-empty as empty
+# returns in well under 1s (elapsed lower bound fails), and dropping the session
+# filter lists the outsider (not-listed assertion fails).
 assert_runner_tree_waits_for_live_child() {
   rt_load_functions
   local childfile="$TEST_TMP/rt-child.pid" otherfile="$TEST_TMP/rt-other.pid"
+  local releasefile="$TEST_TMP/rt-child.release"
+  rm -f "$releasefile"
   : > "$childfile"; : > "$otherfile"
-  setsid bash -c 'sleep 2 & echo $! > "$1"' bash "$childfile" &
+  setsid bash -c '
+    release="$1"; pidfile="$2"
+    echo $$ > "$pidfile"
+    deadline=$((SECONDS + 25))
+    while [ ! -e "$release" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
+  ' bash "$releasefile" "$childfile" &
   local l1=$!
   setsid bash -c 'sleep 30 & echo $! > "$1"' bash "$otherfile" &
   local l2=$!
   if ! poll_until 5 test -s "$childfile"; then reap_pid "$l1"; reap_pid "$l2"; fail "runner tree: child pidfile empty"; return; fi
   if ! poll_until 5 test -s "$otherfile"; then reap_pid "$l1"; reap_pid "$l2"; fail "runner tree: outsider pidfile empty"; return; fi
-  wait "$l1" 2>/dev/null || true
   wait "$l2" 2>/dev/null || true
   local child outsider sid other_sid live rc start elapsed
   child="$(tr -d '[:space:]' < "$childfile")"
@@ -1299,19 +1306,29 @@ assert_runner_tree_waits_for_live_child() {
   if printf '%s\n' "$live" | grep -qx "$outsider"; then
     fail "runner tree live: other-session pid $outsider listed (live='$live')"
   fi
+  ( sleep 1.5; : > "$releasefile" ) &
+  local releaser=$!
   start="$(rt_now_ms)"
   _wait_runner_tree_empty
   elapsed=$(( $(rt_now_ms) - start ))
+  wait "$releaser" 2>/dev/null || true
   if [ "$elapsed" -lt 1000 ]; then
     fail "runner tree live: wait returned in ${elapsed}ms before live child exited"
   fi
   if [ "$elapsed" -gt 10000 ]; then
-    fail "runner tree live: wait took ${elapsed}ms for a 2s child"
+    fail "runner tree live: wait took ${elapsed}ms for a 1.5s release"
   fi
+  wait "$l1" 2>/dev/null || true
   live="$(_runner_tree_live_pids)"
   if printf '%s\n' "$live" | grep -qx "$child"; then
     fail "runner tree live: child $child still listed after wait (live='$live')"
   fi
+  local child_stat
+  child_stat="$(ps -o stat= -p "$child" 2>/dev/null | tr -d '[:space:]')"
+  case "$child_stat" in
+    ''|Z*) ;;
+    *) fail "runner tree live: child $child still alive after wait (stat='$child_stat')" ;;
+  esac
   reap_pid "$child"
   reap_pid "$outsider"
   unset WORKER_SID

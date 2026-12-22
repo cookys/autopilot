@@ -15564,7 +15564,7 @@ SPARSE_VIOLATION=""
 if [ "${SPARSE_EXCLUDED_JSON:-[]}" != '[]' ]; then
   while IFS= read -r _sparse_dir; do
     if [ -e "$WT/$_sparse_dir" ] || [ -L "$WT/$_sparse_dir" ] ||
-       [ -n "$(_wt_git diff --name-only "$DIFF_BASE_SHA..HEAD" -- ":(literal)$_sparse_dir" 2>/dev/null)" ]; then
+       [ -n "$(_wt_git diff --ignore-submodules=none --name-only "$DIFF_BASE_SHA..HEAD" -- ":(literal)$_sparse_dir" 2>/dev/null)" ]; then
       SPARSE_VIOLATION="$_sparse_dir"
       break
     fi

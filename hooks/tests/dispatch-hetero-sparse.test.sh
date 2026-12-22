@@ -39,6 +39,7 @@ if [ -e data/tracked.txt ]; then echo present > observed.txt; else echo absent >
 if [ -f "$(dirname "$0")/round2.flag" ]; then printf 'round2\n' > reuse-round2.txt; fi
 if [ -f make-excluded ] || [ -f make-selfcommit ]; then mkdir -p data; echo new > data/new.txt; fi
 if [ -f make-selfcommit ]; then git add --sparse data/new.txt && git -c user.email=sparse-test -c user.name=t commit -qm "test: excluded file"; fi
+if [ -f make-gitlink ]; then git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),data/gl" && git -c user.email=sparse-test -c user.name=t commit -qm "test: excluded gitlink"; fi
 node -e 'process.stdout.write(JSON.stringify({conversation_id:"sparse-fixture",duration_seconds:1,num_turns:1,response:"done",status:"SUCCESS",usage:{input_tokens:10,output_tokens:5,total_tokens:15}}))'
 STUBEOF
 chmod +x "$STUB"
@@ -56,6 +57,10 @@ new_repo() {
   if [ "$2" = yes ]; then printf 'sparse_exclude_dirs: ["data"]\n' > "$SBX/.claude/dispatch-config.md"; fi
   if [ "${3:-}" = mutate ]; then touch "$SBX/make-excluded"; fi
   if [ "${3:-}" = selfcommit ]; then touch "$SBX/make-selfcommit"; fi
+  if [ "${3:-}" = gitlink ]; then
+    printf '[submodule "gl"]\n\tpath = data/gl\n\turl = ./nowhere\n\tignore = all\n' > "$SBX/.gitmodules"
+    touch "$SBX/make-gitlink"
+  fi
   git -C "$SBX" add -A
   git -C "$SBX" commit -qm base
 }
@@ -217,4 +222,12 @@ else
   commit="$(jget "$J" commit)"
   assert_eq "$(git -C "$SBX" show "$commit:data/new.txt" 2>/dev/null)" new "self-committed excluded file is retained"
 fi
+new_repo gitlink-ignore yes gitlink
+run_case
+if [ "$EXIT" -ne 0 ]; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "committing a gitlink under an ignore=all excluded path must be rejected (out: $J)"
+fi
+assert_contains "$(jget "$J" error)" "excluded sparse directory: data" "gitlink ignore=all rejection names the excluded directory: $J"
 finalize_test

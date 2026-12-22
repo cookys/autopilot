@@ -1463,6 +1463,29 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
     try { if (proxy) proxy.stop(); } catch { /* best effort */ }
     try { fs.rmSync(rootDir, { recursive: true, force: true }); } catch { /* best effort */ }
   };
+  // Shared proxy-death judgment: the proxy is dead if its exit was already
+  // observed, its child record already carries an exit code or signal, a
+  // signal-0 probe gets ESRCH, or /proc/<pid>/stat shows a zombie/dead
+  // state (Z/X). Judged only while cleanup has not run — a proxy we stopped
+  // ourselves in finish() never counts as a death.
+  const PROXY_DEATH_ERROR = 'exam sandbox unavailable: the host key proxy exited during the exam; the answer is void (infrastructure failure)';
+  const isProxyDead = () => {
+    if (cleanupDone) return false;
+    if (proxyDied) return true;
+    const child = proxy && proxy.child;
+    if (!child || child.pid == null) return false;
+    if (child.exitCode !== null || child.signalCode !== null) return true;
+    try { process.kill(child.pid, 0); } catch (error) {
+      if (error && error.code === 'ESRCH') return true;
+      return false; // EPERM: alive, just not signalable by us
+    }
+    try {
+      const stat = fs.readFileSync(`/proc/${child.pid}/stat`, 'utf8');
+      const state = stat.slice(stat.lastIndexOf(') ') + 2).split(' ')[0];
+      if (state === 'Z' || state === 'X') return true;
+    } catch { /* no /proc entry: the signal-0 probe above already decided */ }
+    return false;
+  };
   let spawnBin;
   let spawnArgs;
   let spawnEnv;
@@ -1559,29 +1582,6 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
     proxy.child.on('exit', () => {
       if (!cleanupDone) proxyDied = true;
     });
-    // Shared proxy-death judgment: the proxy is dead if its exit was already
-    // observed, its child record already carries an exit code or signal, a
-    // signal-0 probe gets ESRCH, or /proc/<pid>/stat shows a zombie/dead
-    // state (Z/X). Judged only while cleanup has not run — a proxy we stopped
-    // ourselves in finish() never counts as a death.
-    const PROXY_DEATH_ERROR = 'exam sandbox unavailable: the host key proxy exited during the exam; the answer is void (infrastructure failure)';
-    const isProxyDead = () => {
-      if (cleanupDone) return false;
-      if (proxyDied) return true;
-      const child = proxy && proxy.child;
-      if (!child || child.pid == null) return false;
-      if (child.exitCode !== null || child.signalCode !== null) return true;
-      try { process.kill(child.pid, 0); } catch (error) {
-        if (error && error.code === 'ESRCH') return true;
-        return false; // EPERM: alive, just not signalable by us
-      }
-      try {
-        const stat = fs.readFileSync(`/proc/${child.pid}/stat`, 'utf8');
-        const state = stat.slice(stat.lastIndexOf(') ') + 2).split(' ')[0];
-        if (state === 'Z' || state === 'X') return true;
-      } catch { /* no /proc entry: the signal-0 probe above already decided */ }
-      return false;
-    };
     // Non-secret test-fixture knobs only. Credential variables (OPENCODE_API_KEY,
     // ANTHROPIC_AUTH_TOKEN, QRP_AUTH_TOKEN, ...) and host paths never cross.
     for (const name of [

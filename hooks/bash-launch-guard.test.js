@@ -89,6 +89,11 @@ test('heredoc in substitution is data (rule 3, zsh)', () => {
   assert.doesNotMatch(r.ctx, /zsh-expansion/);
 });
 
+test('rule3 sees cd behind a leading redirect (no glob rewrite)', () => {
+  const r = run('>/dev/null cd hooks && ls /nonexistent-dir-blg/*.zzz', { shell: 'zsh' });
+  assert.strictEqual(r.updatedInput, null);
+});
+
 test('mode off silences the guard', () => {
   assert.strictEqual(run('rm -rf "$D"').deny, true);
   const r = run('rm -rf "$D"', { env: { AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE: 'off' } });
@@ -350,7 +355,7 @@ test('oversized input: an active blocking rule still runs', () => {
   assert.strictEqual(run(`${'a;'.repeat(9000)} rm -rf /tmp/blg-literal-dir`).deny, false);
 });
 // Cost bound: the hook runs on every Bash call, so crafted unclosed `[a` / `a=(` runs must stay linear.
-for (const [name, unit] of [['[a', '[a'], ['a=(', 'a=('], ['"((', '"(('], ['((', '(('], ['<(', '<(']]) {
+for (const [name, unit] of [['[a', '[a'], ['a=(', 'a=('], ['"((', '"(('], ['((', '(('], ['<(', '<('], ['>', '>']]) {
   test(`rm-var preprocessing grows linearly on ${name} runs: 16x the input costs < 64x the time (load-proof)`, () => {
     const { detectRecursiveRmVar } = require('../scripts/lib/bash-launch-rules.js');
     for (const prefix of ['echo rm -rf $D ', 'echo rm -rf $D ls ']) {
@@ -531,6 +536,19 @@ const RM_PARSE_DENY = [
   `cat <(command rm -rf "$D")`,
   "echo \"`command rm -rf $D`\"",
   `a=( $(command rm -rf "$D") )`,
+  `> /tmp/x rm -rf "$D"`,
+  `2>/dev/null rm -rf "$D"`,
+  `2> /dev/null rm -rf "$D"`,
+  `<f rm -rf "$D"`,
+  `>>x rm -rf "$D"`,
+  `&>x rm -rf "$D"`,
+  `FOO=1 >x rm -rf "$D"`,
+  `a[1]=x rm -rf "$D"`,
+  `a[1]=( x ) rm -rf "$D"`,
+  `>|x rm -rf "$D"`,
+  `<<<x rm -rf "$D"`,
+  `<<< x rm -rf "$D"`,
+  `&>>x rm -rf "$D"`,
 ];
 for (const cmd of RM_PARSE_DENY) {
   test(`rm-parse denies: ${JSON.stringify(cmd)}`, () => {
@@ -564,6 +582,13 @@ const RM_PARSE_ALLOW = [
   `commands=( rm -rf "$D" -la )`,
   `commands=(\nrm -rf "$D"\n)`,
   `declare -a c=( rm -rf "$D" x )`,
+  `echo x > rm`,
+  `echo "2>/dev/null rm -rf $D"`,
+  `cat <<'EOF'\nrm -rf $D\nEOF`,
+  `grep "2>/dev/null rm -rf" foo`,
+  `cat <f`,
+  `echo hi >rm`,
+  `> rm echo hi`,
 ];
 for (const cmd of RM_PARSE_ALLOW) {
   test(`rm-parse allows: ${JSON.stringify(cmd)}`, () => {
@@ -592,6 +617,13 @@ test('rule5 fails open (no throw) on deeply nested quote/substitution input', ()
   const { detectRecursiveRmVar } = require('../scripts/lib/bash-launch-rules.js');
   for (const unit of ['a=( "$(', 'x="$(', '"`', '"((', "'((", '"<(', '"a=(']) {
     assert.doesNotThrow(() => detectRecursiveRmVar(`echo rm ${unit.repeat(25000)}`));
+  }
+});
+
+test('rule5 fails open (no throw) on 25000 repeated redirection operators', () => {
+  const { detectRecursiveRmVar } = require('../scripts/lib/bash-launch-rules.js');
+  for (const cmd of [`${'>'.repeat(25000)} rm -rf "$D"`, `echo rm ${'>'.repeat(25000)}`]) {
+    assert.doesNotThrow(() => detectRecursiveRmVar(cmd));
   }
 });
 
@@ -629,6 +661,8 @@ test('rule6 denies subagent recursive rm across flags, wrappers, cwd resolution,
     `rm -R ${outDir}`,
     `rm -fr -- ${outDir}`,
     `rm --recursive ${outDir}`,
+    `> ${sandbox}/out.log rm -rf ${outDir}`,
+    `a[1]=x rm -rf ${outDir}`,
     `sudo rm -rf ${outDir}`,
     `/bin/rm -rf ${outDir}`,
     `command rm -rf ${outDir}`,
@@ -961,6 +995,18 @@ test('rule7 warns on chmod 0775 (group-writable) and 0777 (world-writable) dir i
   assert.doesNotMatch(ok755.ctx, /rm-shared-dir/);
 });
 
+test('rule7 detects rm after a leading redirect or subscripted assignment', () => {
+  const { tmpRoot, sandbox } = mkScratchSandbox('blg');
+  const grpDir = path.join(sandbox, 'shared-rmredir');
+  fs.mkdirSync(grpDir);
+  fs.chmodSync(grpDir, 0o775);
+  for (const cmd of [`> ${sandbox}/out.log rm -rf ${grpDir}`, `a[1]=x rm -rf ${grpDir}`]) {
+    const r = run(cmd, { env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
+    assert.strictEqual(r.deny, false, r.reason);
+    assert.match(r.ctx, /rm-shared-dir/);
+  }
+});
+
 test('rule7 precedence & scratchpad exemption: subagent + shared dir outside scratch -> deny (rule 6 wins); shared dir inside scratch -> exempt', () => {
   const { tmpRoot, sandbox, scratch } = mkScratchSandbox('blg');
   const outsideShared = path.join(sandbox, 'shared-outside');
@@ -1091,6 +1137,7 @@ const secretDenied = [
   'set', 'export -p', 'export -np',
   'sudo -u nobody timeout 5 env', 'timeout 5 sudo cat .env',
   'env FOO=1 cat app.env', 'true && cat .env.local; echo done',
+  '> /tmp/blg-out.log cat .env',
   'cat .env | wc -l', "bash -c 'cat .env'", "sudo bash -c 'cat .env'",
   'echo $(cat .env)', 'cat < .env',
   "sed -n '1,8p' config_main.php", "awk '{print}' dbdef.h",
@@ -1379,6 +1426,8 @@ const RM_WRAPPED_OTHER_DENY = [
   'for f in /abs/scratch/a.txt /abs/scratch/b.txt; do rm -f "$f"; done',
   'for f in /abs/scratch/a.txt /abs/scratch/b.txt\ndo\n  rm -f "$f"\ndone',
   'for ((i=0; i<2; i++)); do rm -f "/abs/scratch/$i.txt"; done',
+  'for f in a; do a[1]=x rm -f /abs/scratch/a.txt; done',
+  'for f in a; do <<<x rm -f /abs/scratch/a.txt; done',
   'while read -r f; do rm -f "$f"; done < /abs/scratch/list.txt',
   'until [ ! -f /abs/scratch/a.txt ]; do rm -f /abs/scratch/a.txt; done',
   // xargs rm and find -exec rm / -delete

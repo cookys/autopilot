@@ -249,6 +249,7 @@ function closeParen(s, i) { // i is just past `$(`; returns the index of the mat
     if (c === '"') { i = skipDq(s, i + 1); continue; }
     if (c === '`') { const j = findBacktickClose(s, i + 1); i = j < 0 ? s.length : j + 1; continue; }
     if (c === '#' && (i === 0 || /[\s;&|(]/.test(s[i - 1]))) { const j = s.indexOf('\n', i); i = j < 0 ? s.length : j; continue; }
+    if (c === '<' && s[i + 1] === '<' && s[i + 2] === '<') { i += 3; continue; }
     if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<' && s[i + 2] !== '(') {
       const hm = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_]\w*))/.exec(s.slice(i, i + 200));
       if (hm) { pending.push({ tag: hm[2] !== undefined ? hm[2] : (hm[3] !== undefined ? hm[3] : hm[4]), dash: hm[1] === '-' }); i += hm[0].length; continue; }
@@ -369,19 +370,31 @@ const unq = (w) => w.replace(/^['"]|['"]$/g, '');
 // their flags). Returns { head, detach, rest }: head is the first real command word, detach is true when
 // `setsid -f` / `--fork` (a real background fork) was stripped. A bare `nohup X` or `setsid X` runs in the
 // FOREGROUND (the tool call waits for it) and is not a detach; only a trailing `&` or `setsid -f` is.
+// A command-position redirection word: `>`, `>>`, `>|`, `2>`, `&>`, `&>>`, `<`, `<<<`, `<<`,
+// `<<-`, `>&`, `<&`, `<>`, optionally followed directly by its target word. Returns null when
+// the word is not a redirection, else { target: true } when the operator stands alone and the
+// NEXT word is its file (not the command).
+const CMD_REDIR_RE = /^(?:&>>|&>|(?:\d+|&)?(?:<<<|<<-|<<|>>|>\||>&|<&|<>|>|<))(.*)$/s;
+function commandRedirect(raw) {
+  const m = CMD_REDIR_RE.exec(raw);
+  return m ? { target: m[1] === '' } : null;
+}
 function commandPosition(segText, opts = {}) {
-  const w = opts.words || tokens(segText).map((t) => opts.decode ? dequote(t.raw) : unq(t.raw));
+  const toks = opts.words ? null : tokens(segText);
+  const w = opts.words || toks.map((t) => opts.decode ? dequote(t.raw) : unq(t.raw));
+  const rw = opts.words ? w : toks.map((t) => opts.decode ? dequote(t.raw) : t.masked);
   let detach = false;
   let armStart = false;
   let bg = false; // `coproc`: always asynchronous, but a plain background job (`wait` does see it)
   let i = 0;
   while (i < w.length) {
     const a = w[i];
-    if (opts.decode && REDIR_RE.test(a)) {
-      if (REDIR_RE.exec(a)[1] === '') i += 1;
+    const redir = commandRedirect(rw[i]);
+    if (redir) {
+      if (redir.target) i += 1;
       i += 1; continue;
     }
-    if (/^[A-Za-z_]\w*=/.test(a) || KEYWORDS.has(a)) { i += 1; continue; }
+    if (/^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(a) || KEYWORDS.has(a)) { i += 1; continue; }
     if (a === 'coproc') {
       bg = true; i += 1;
       if (/^[A-Za-z_]\w*$/.test(w[i] || '') && w[i + 1] === '{') i += 1; // `coproc NAME { … }`
@@ -858,9 +871,7 @@ function detectRecursiveRmVar(cmd) {
 // A redirection word: `>`, `>>`, `2>`, `&>`, `<`, `<<<`, `>&2`, `2>&1`, `>"$LOG"`. Returns null when the word is not one,
 // else { target: true } when the operator stands alone and the NEXT word is its file (not an rm target).
 function redirectWord(raw) {
-  const m = /^(?:\d*|&)(?:>>|>\||>&|<&|<<<|<<|>|<|&>)(.*)$/s.exec(raw) || /^&>>(.*)$/s.exec(raw);
-  if (!m) return null;
-  return { target: m[1] === '' };
+  return commandRedirect(raw);
 }
 function rmSegmentTargets(seg) {
   const { head, rest } = commandPosition(seg.text);
@@ -1624,9 +1635,9 @@ function shellWords(segText) {
 function stripRedirWords(wordObjs) {
   const out = [];
   for (let i = 0; i < wordObjs.length; i += 1) {
-    const r = /^(?:\d*|&)(?:>>|>\||>&|<&|<<<|<<|>|<|&>)(.*)$/s.exec(wordObjs[i].raw);
+    const r = commandRedirect(wordObjs[i].raw);
     if (r) {
-      if (r[1] === '') i += 1;
+      if (r.target) i += 1;
       continue;
     }
     out.push(wordObjs[i].val);
@@ -1799,6 +1810,7 @@ function lexScriptAndHeredocs(raw) {
       i = nl;
       continue;
     }
+    if (c === '<' && s[i + 1] === '<' && s[i + 2] === '<') { exec += '<<<'; curCode.line += '<<<'; i += 3; wordStart = false; continue; }
     if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<' && s[i + 2] !== '(') {
       const hm = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z0-9_.-]+))/.exec(s.slice(i, i + 200));
       if (hm) {

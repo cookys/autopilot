@@ -37,6 +37,7 @@ function executableText(cmd) {
       if (c === '\\' && i + 1 < line.length) { keep += c + line[i + 1]; i += 2; wordStart = false; continue; }
       if (c === "'" || c === '"') { q = c; keep += c; i += 1; wordStart = false; continue; }
       if (c === '#' && wordStart) break; // comment to EOL
+      if (c === '<' && line[i + 1] === '<' && line[i + 2] === '<') { keep += '<<<'; i += 3; wordStart = false; continue; } // here-string, not a heredoc
       if (c === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
         const m = /^<<-?\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][\w]*))/.exec(line.slice(i));
         if (m) { heredocTag = m[1] || m[2] || m[3]; i += m[0].length; wordStart = true; continue; } // drop the introducer only

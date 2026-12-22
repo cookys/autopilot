@@ -21,6 +21,8 @@
 #      refuses;
 #   5. negative control (evidence-discipline §58): a mutated copy with the pre-acquire
 #      check removed lets case 1 start the runner beside the live same-seat lock — red.
+#   unit: stop_dispatch_tree kills a TERM-ignoring child whose parent already
+#      died on TERM (the retained target list across the KILL round).
 # Scratch under the worktree's .t/; the fake fleet is the only fleet ever seen
 # (AUTOPILOT_FLEET_BIN), the runs dir is pinned to scratch (AUTOPILOT_DISPATCH_RUNS_DIR),
 # and a fake sleep-30 process plays the holder's pid — nothing reaches the real hub
@@ -172,31 +174,80 @@ _tree_alive() { # <pid...>
   return 1
 }
 
+# descendants_of prints one pid per line. descendants_with_start prints
+# "<pid> <start_ticks>" (field 22 of /proc/<pid>/stat, Linux-only; ps has no
+# starttime field, and ps is the source descendants_of uses).
+descendants_with_start() { # <pid>
+  local p start
+  descendants_of "$1" | while IFS= read -r p; do
+    start="$(awk '{print $22}' "/proc/$p/stat" 2>/dev/null || true)"
+    [ -n "$start" ] && printf '%s %s\n' "$p" "$start"
+  done
+}
+
+# A pid is a collected target only while /proc still shows the start ticks
+# recorded at collection time; a recycled pid number must never be signalled.
+_is_target_alive() { # <pid> <start_ticks>
+  local now st
+  now="$(awk '{print $22}' "/proc/$1/stat" 2>/dev/null || true)"
+  [ "$now" = "$2" ] || return 1
+  st="$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')"
+  [ -n "$st" ] && case "$st" in Z*) return 1 ;; *) return 0 ;; esac
+  return 1
+}
+
 # Stop a background dispatch (a `timeout` wrapper from run_case, or the same
 # `( ... ) &` shape) together with its whole descendant tree, wait (bounded)
 # until every process is really gone, then drop this run's manifest from the
 # scratch runs dir so the next case's pre-acquire scan cannot mistake it for
 # a live holder. TERM first, KILL after a bounded grace; still alive after
-# the KILL grace => FAIL. Returns 0 only when the tree is dead and the
-# manifest is gone.
+# the KILL grace => FAIL, printing the survivors. Returns 0 only when the
+# tree is dead and the manifest is gone.
+# The target list is declared OUTSIDE the signal loop: a child reparented to
+# pid 1 when its parent dies on TERM is invisible to a fresh descendants_of
+# scan, so the KILL round must signal the targets collected in the TERM round
+# (with new descendants merged in, still-live entries kept). Every target
+# carries its start ticks, re-checked before each signal and liveness read.
 stop_dispatch_tree() { # <label> <pid> <run-id>
-  local label="$1" pid="$2" run_id="$3" sig t d pgid i
+  local label="$1" pid="$2" run_id="$3" sig t start pgid i entry p s
+  local -a targets=() starts=()
+  local -A known=()
   case "$pid" in ''|*[!0-9]*) echo "FAIL $label: no dispatch pid to stop" >&2; return 1 ;; esac
+  start="$(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null || true)"
+  [ -n "$start" ] && { targets+=("$pid"); starts+=("$start"); known["$pid"]="$start"; }
   for sig in TERM KILL; do
-    local -a targets=("$pid")
-    while IFS= read -r d; do [ -n "$d" ] && targets+=("$d"); done < <(descendants_of "$pid")
-    for t in "${targets[@]}"; do [ "$t" != "$$" ] && kill -"$sig" "$t" 2>/dev/null || true; done
+    # Merge in descendants collected so far (still-live known targets stay).
+    while IFS=' ' read -r p s; do
+      [ -n "$p" ] && [ -n "$s" ] || continue
+      [ -n "${known[$p]:-}" ] || { targets+=("$p"); starts+=("$s"); known["$p"]="$s"; }
+    done < <(descendants_with_start "$pid")
+    for ((i = 0; i < ${#targets[@]}; i++)); do
+      t="${targets[i]}"
+      [ "$t" != "$$" ] || continue
+      _is_target_alive "$t" "${starts[i]}" && kill -"$sig" "$t" 2>/dev/null || true
+    done
     # A leader that is its own process-group leader takes the group too.
     pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')"
     if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then kill -"$sig" -- "-$pid" 2>/dev/null || true; fi
     # Bounded wait for the whole tree to disappear; re-scan each round so a
-    # child forked mid-teardown is caught too.
+    # child forked mid-teardown is caught too. The root's own pgid check
+    # above is enough for the group case; targets are tracked by start ticks.
     for ((i = 0; i < 40; i++)); do
-      _tree_alive "${targets[@]}" || { [ -z "$(descendants_of "$pid")" ] && break; }
+      local alive_now=0
+      for ((j = 0; j < ${#targets[@]}; j++)); do
+        _is_target_alive "${targets[j]}" "${starts[j]}" && alive_now=1 && break
+      done
+      [ "$alive_now" = 0 ] && break
       sleep 0.1
     done
-    _tree_alive "${targets[@]}" && { [ "$sig" = "KILL" ] && { echo "FAIL $label: dispatch tree (pid $pid) still alive after KILL" >&2; return 1; }; continue; }
-    [ -z "$(descendants_of "$pid")" ] || { [ "$sig" = "KILL" ] && { echo "FAIL $label: dispatch tree (pid $pid) still alive after KILL" >&2; return 1; }; continue; }
+    local -a survivors=()
+    for ((i = 0; i < ${#targets[@]}; i++)); do
+      _is_target_alive "${targets[i]}" "${starts[i]}" && survivors+=("${targets[i]}")
+    done
+    if [ "${#survivors[@]}" -gt 0 ]; then
+      [ "$sig" = "KILL" ] && { echo "FAIL $label: dispatch tree (pid $pid) still alive after KILL: ${survivors[*]}" >&2; return 1; }
+      continue
+    fi
     break
   done
   wait "$pid" 2>/dev/null || true
@@ -213,6 +264,67 @@ write_holder_manifest() { # <run-id> <pid>
   printf '{ "run_id": "%s", "pid": %s, "ended_at": null, "final_status": null, "fleet_task": "%s" }\n' \
     "$1" "$2" "$TASK" > "$RUNS_DIR/$1.manifest.json"
 }
+
+
+# ---- stop_dispatch_tree unit: parent dies on TERM, child ignores TERM --------------
+# The child must still be killed: it is collected in the TERM round and must
+# survive in the target list into the KILL round. A temporary copy of the
+# helper functions with the declaration moved back into the loop must turn
+# this red, then is deleted. (The helper functions are extracted, not the
+# whole test file, which would re-run every case.)
+unit_fake_tree() { # <helper-file> — run stop_dispatch_tree against a fake parent
+  (
+    RUNS_DIR="$T_ROOT/unit-runs"; mkdir -p "$RUNS_DIR"
+    . "$1"
+    child_file="$T_ROOT/unit-child.$$"; : > "$child_file"
+    bash -c '
+      trap "exit 0" TERM
+      bash -c '\''trap "" TERM; sleep 60'\'' &
+      printf "%s\n" "$!" > "$1"
+      wait "$!" 2>/dev/null || true
+    ' _ "$child_file" &
+    parent=$!
+    wait_for 20 test -s "$child_file" && wait_for 20 kill -0 "$parent" || exit 1
+    child="$(cat "$child_file")"
+    wait_for 20 kill -0 "$child" || exit 1
+    # Give the parent time to actually exec bash (trap armed) before TERM.
+    sleep 0.2
+    stop_dispatch_tree 'unit' "$parent" 'unit-run' || exit 1
+    if kill -0 "$child" 2>/dev/null; then
+      st="$(ps -o stat= -p "$child" 2>/dev/null | tr -d ' ')"
+      case "$st" in Z*) ;; *) exit 1 ;; esac
+    fi
+    wait "$parent" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+  )
+}
+unit_src="$REPO_ROOT/hooks/tests/dispatch-hetero-digest-selfheld.test.sh"
+unit_helpers="$T_ROOT/unit-helpers.$$"
+unit_mut="$T_ROOT/unit-stop-dispatch-broken.$$"
+awk '/^descendants_of\(\) \{/, /^# ---- stop_dispatch_tree unit:/ { if ($0 !~ /^# ---- stop_dispatch_tree unit:/) print }' "$unit_src" > "$unit_helpers"
+grep -q '^stop_dispatch_tree() {' "$unit_helpers" || { echo 'FAIL unit: helper extraction failed' >&2; exit 1; }
+unit_fake_tree "$unit_helpers" || { echo 'FAIL unit: TERM-ignoring child survived stop_dispatch_tree' >&2; exit 1; }
+echo 'unit ok: stop_dispatch_tree kills a TERM-ignoring child whose parent died on TERM'
+node -e '
+  const fs = require("fs");
+  const [src, dst] = process.argv.slice(1);
+  let text = fs.readFileSync(src, "utf8");
+  const decl = "  local -a targets=() starts=()\n  local -A known=()\n";
+  const inLoop = "    local -a targets=(\"$pid\")\n    local -A known=()\n";
+  if (!text.includes(decl) || !text.includes("for sig in TERM KILL; do")) { console.error("unit control: anchors missing"); process.exit(1); }
+  text = text.replace(decl, "");
+  text = text.replace("  for sig in TERM KILL; do\n", "  for sig in TERM KILL; do\n" + inLoop);
+  fs.writeFileSync(dst, text);
+' "$unit_helpers" "$unit_mut" || { echo 'FAIL unit control: broken-copy mutation failed' >&2; exit 1; }
+if grep -q 'local -a targets=() starts=()' "$unit_mut" || ! grep -q 'local -a targets=("$pid")' "$unit_mut"; then
+  echo 'FAIL unit control: broken copy not mutated as intended' >&2; exit 1
+fi
+if unit_fake_tree "$unit_mut"; then
+  echo 'FAIL unit control: broken copy (list reset inside loop) still passed — test does not catch the bug' >&2
+  exit 1
+fi
+echo 'unit reverse ok: broken copy (list reset inside loop) is red'
+rm -f "$unit_helpers" "$unit_mut"
 
 # ---- 1. same seat, different run_id, holder alive -> REFUSE ----------------------------------
 sleep 30 & HOLDER_PID=$!
@@ -250,7 +362,7 @@ mkdir -m 700 "$T_ROOT/locks-2"
 run_case feat/selfheld2 holder-run-1 "$T_ROOT/locks-2" \
   > "$TEST_TMP/selfheld2.out" 2> "$TEST_TMP/selfheld2.err" &
 SELF2=$!
-assert_started 'case 2' 60 || { cat "$TEST_TMP/selfheld2.out" "$TEST_TMP/selfheld2.err" >&2; kill "$SELF2" 2>/dev/null || true; exit 1; }
+assert_started 'case 2' 60 || { cat "$TEST_TMP/selfheld2.out" "$TEST_TMP/selfheld2.err" >&2; stop_dispatch_tree 'case 2' "$SELF2" holder-run-1 || true; exit 1; }
 echo 'case 2 ok: same run_id continuation refreshed its own lock'
 stop_dispatch_tree 'case 2' "$SELF2" holder-run-1 || exit 1
 git -C "$TEST_TMP/repo" branch -D feat/selfheld2 >/dev/null 2>&1 || true
@@ -275,7 +387,7 @@ mkdir -m 700 "$T_ROOT/locks-3"
 run_case feat/selfheld3 third-run-3 "$T_ROOT/locks-3" \
   > "$TEST_TMP/selfheld3.out" 2> "$TEST_TMP/selfheld3.err" &
 SELF3=$!
-assert_started 'case 3' 60 || { cat "$TEST_TMP/selfheld3.out" "$TEST_TMP/selfheld3.err" >&2; kill "$SELF3" 2>/dev/null || true; exit 1; }
+assert_started 'case 3' 60 || { cat "$TEST_TMP/selfheld3.out" "$TEST_TMP/selfheld3.err" >&2; stop_dispatch_tree 'case 3' "$SELF3" third-run-3 || true; exit 1; }
 echo 'case 3 ok: dead holder pid taken over'
 stop_dispatch_tree 'case 3' "$SELF3" third-run-3 || exit 1
 git -C "$TEST_TMP/repo" branch -D feat/selfheld3 >/dev/null 2>&1 || true
@@ -327,7 +439,7 @@ mkdir -m 700 "$T_ROOT/locks-4"
 run_case feat/selfheld4 fourth-run-4 "$T_ROOT/locks-4" --allow-parallel \
   > "$TEST_TMP/selfheld4.out" 2> "$TEST_TMP/selfheld4.err" &
 SELF4=$!
-assert_started 'case 4' 60 || { cat "$TEST_TMP/selfheld4.out" "$TEST_TMP/selfheld4.err" >&2; kill "$SELF4" 2>/dev/null || true; exit 1; }
+assert_started 'case 4' 60 || { cat "$TEST_TMP/selfheld4.out" "$TEST_TMP/selfheld4.err" >&2; stop_dispatch_tree 'case 4' "$SELF4" fourth-run-4 || true; exit 1; }
 echo 'case 4 ok: --allow-parallel bypassed the digest check'
 stop_dispatch_tree 'case 4' "$SELF4" fourth-run-4 || exit 1
 git -C "$TEST_TMP/repo" branch -D feat/selfheld4 >/dev/null 2>&1 || true
@@ -411,15 +523,17 @@ MUT5=$!
 if ! wait_for 60 grep -q '^started' "$DL_STARTED_FILE"; then
   echo 'FAIL control: fix-less copy did not dispatch beside the live same-seat lock (refusal still live?)' >&2
   cat "$TEST_TMP/selfheld5.out" "$TEST_TMP/selfheld5.err" >&2
-  kill "$MUT5" 2>/dev/null || true; kill "$HOLDER_PID" 2>/dev/null || true; exit 1
+  stop_dispatch_tree 'control' "$MUT5" control-run-5 || true
+  kill "$HOLDER_PID" 2>/dev/null || true; wait "$HOLDER_PID" 2>/dev/null || true; exit 1
 fi
 if grep -Eiq 'no such file|not found|cannot find' "$TEST_TMP/selfheld5.err"; then
   echo 'FAIL control: missing file or command' >&2
   cat "$TEST_TMP/selfheld5.err" >&2
-  kill "$MUT5" 2>/dev/null || true; kill "$HOLDER_PID" 2>/dev/null || true; exit 1
+  stop_dispatch_tree 'control' "$MUT5" control-run-5 || true
+  kill "$HOLDER_PID" 2>/dev/null || true; wait "$HOLDER_PID" 2>/dev/null || true; exit 1
 fi
 echo 'control red: without the pre-acquire check the second dispatch starts beside the live same-seat lock'
-kill "$MUT5" 2>/dev/null || true; wait "$MUT5" 2>/dev/null || true
+stop_dispatch_tree 'control' "$MUT5" control-run-5 || exit 1
 kill "$HOLDER_PID" 2>/dev/null || true; wait "$HOLDER_PID" 2>/dev/null || true
 git -C "$TEST_TMP/repo" branch -D feat/selfheld5 >/dev/null 2>&1 || true
 

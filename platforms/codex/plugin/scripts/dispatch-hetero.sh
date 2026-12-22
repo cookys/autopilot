@@ -4658,7 +4658,10 @@ opencode_seal_state_under() {
 opencode_seal_setup() {
   OPENCODE_SEAL=1
   OPENCODE_SEAL_PROXY_ERR=""
-  local seal_dir_real
+  local seal_dir_real seal_tmp_root="/tmp"
+  if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${OPENCODE_SEAL_TMP_ROOT:-}" ]; then
+    seal_tmp_root="$OPENCODE_SEAL_TMP_ROOT"
+  fi
   SANDBOX_TMP="$(mktemp -d -t dispatch-hetero-ocseal-XXXXXX)" || return 1
   if ! seal_dir_real="$(realpath "$SANDBOX_TMP")"; then
     rm -rf -- "$SANDBOX_TMP"
@@ -4668,7 +4671,7 @@ opencode_seal_setup() {
   SANDBOX_TMP="$seal_dir_real"
   SANDBOX_TMP_PATH="$SANDBOX_TMP"
   SANDBOX_WT_PATH="$WT"
-  EXAM_KEY_PROXY_DIR="$(umask 077; mktemp -d "/tmp/dispatch-hetero-ocseal-state-XXXXXX")" || return 1
+  EXAM_KEY_PROXY_DIR="$(umask 077; mktemp -d "$seal_tmp_root/dispatch-hetero-ocseal-state-XXXXXX")" || return 1
   if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
     rm -rf -- "$EXAM_KEY_PROXY_DIR"
     EXAM_KEY_PROXY_DIR=""
@@ -4677,7 +4680,7 @@ opencode_seal_setup() {
   EXAM_KEY_PROXY_DIR="$seal_dir_real"
   EXAM_KEY_PROXY_ENV_FAIL="$EXAM_KEY_PROXY_DIR/env-fail"
   local sock fake perr
-  EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; mktemp -d "/tmp/dispatch-hetero-ocseal-sock-XXXXXX")" || return 1
+  EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; mktemp -d "$seal_tmp_root/dispatch-hetero-ocseal-sock-XXXXXX")" || return 1
   if ! chmod 0700 "$EXAM_KEY_PROXY_SOCK_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_SOCK_DIR")"; then
     rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
     EXAM_KEY_PROXY_SOCK_DIR=""

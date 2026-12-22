@@ -121,12 +121,12 @@ ${fail ? 'exit 1' : 'exit 0'}
 // suites step like every writeback case; suites='affected' runs the script's real
 // default affected-suites command (with suitesCmd overriding the argv, for example
 // to add --entry-timeout). expectFail keeps a non-zero exit from throwing.
-function runLand(work, { fleetBin, binDir, stateDir, fleetTask = TASK_ID, push = true, suites = 'none', suitesCmd = null, expectFail = false, reviewHead = null } = {}) {
+function runLand(work, { fleetBin, binDir, stateDir, fleetTask = TASK_ID, push = true, suites = 'none', suitesCmd = null, expectFail = false, reviewHead = null, bodyText = null, landBranchPath = null, seedChecker = null, mechGateCmd = null, mechGateTimeoutMs = null, mechRecord = null } = {}) {
   const home = path.join(work, '..', 'home');
   fs.mkdirSync(home, { recursive: true });
   const body = path.join(work, '..', 'body.txt');
   const review = path.join(work, '..', 'review.json');
-  fs.writeFileSync(body, 'land the reviewed branch\n');
+  fs.writeFileSync(body, bodyText || 'land the reviewed branch\n');
   // The review-receipt head pin is fail closed (Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A
   // round 2): the receipt must carry the branch tip it was given, or land-branch refuses
   // with review_head_moved before any merge write. reviewHead pins an earlier reviewed
@@ -147,6 +147,24 @@ function runLand(work, { fleetBin, binDir, stateDir, fleetTask = TASK_ID, push =
   } else {
     env.LAND_BRANCH_SUITES_CMD = '["true"]';
   }
+  // The mechanism gate needs scripts/check-phase-review-receipt.js in the fixture
+  // repo. Seed it BEFORE any land runs (the tree is clean there) with a fake that
+  // inspects the real --base/--tip/--message-file it receives: it proves the
+  // land-branch call shape, then decides by the seeded rule. Without a seed the
+  // fixture has no checker and the gate skips — the default path every other case
+  // here takes, asserted by the skipped case below.
+  if (seedChecker) {
+    const checkerDir = path.join(work, 'scripts');
+    fs.mkdirSync(checkerDir, { recursive: true });
+    fs.writeFileSync(path.join(checkerDir, 'check-phase-review-receipt.js'), seedChecker);
+    git(['add', 'scripts/check-phase-review-receipt.js'], work);
+    git(['commit', '-qm', 'seed fake mechanism gate checker'], work);
+    git(['checkout', '-q', 'develop'], work);
+    git(['push', '-q', 'origin', 'develop'], work);
+  }
+  if (mechGateCmd) env.LAND_BRANCH_MECH_GATE_CMD = JSON.stringify(mechGateCmd);
+  if (mechGateTimeoutMs !== null) env.LAND_BRANCH_MECH_GATE_TIMEOUT_MS = String(mechGateTimeoutMs);
+  if (mechRecord) env.MECH_RECORD = mechRecord;
   // Keep the stage-event merged line (task update) and the hub breaker out of
   // the real home/XDG runtime dir: both land under this test's temp dir.
   env.AUTOPILOT_SESSION_MODE_DIR = path.join(home, 'session-mode');
@@ -157,7 +175,7 @@ function runLand(work, { fleetBin, binDir, stateDir, fleetTask = TASK_ID, push =
   env.AUTOPILOT_TASK_FAIL_WRITE = '0';
   if (binDir) env.PATH = `${binDir}:${process.env.PATH || ''}`;
   const args = [
-    LAND_BRANCH,
+    landBranchPath || LAND_BRANCH,
     '--branch', 'feat/land',
     '--review-json', review,
     '--fleet-task', fleetTask,
@@ -610,6 +628,213 @@ test('100644 to 100755 chmod follow-up still lands as mode-only', (t) => {
     assert.strictEqual(result.status, 0, `land failed: ${result.stderr}`);
     const out = JSON.parse(result.stdout);
     assert.strictEqual(out.status, 'landed');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- new-mechanism gate (M6) on the --no-commit path: `git merge --no-commit`
+// plus a separate commit never fires pre-merge-commit, so land-branch runs the
+// same checker (scripts/check-phase-review-receipt.js --mech-gate) itself, base
+// = the pre-merge HEAD, tip = git write-tree of the merged index, message file
+// = the exact merge message, and aborts the merge when it blocks. The fixture
+// repos have no real checker, so these cases seed a fake that records the
+// --base/--tip/--message-file it received and decides by the same shape (a new
+// file under hooks/ or scripts/ needs a Fix-of trailer). No seed = no checker
+// = skipped, the default for every case above.
+const FAKE_CHECKER = `'use strict';
+const fs = require('fs');
+const { spawnSync } = require('child_process');
+const flags = {};
+for (let i = 2; i < process.argv.length; i += 1) {
+  if (process.argv[i].startsWith('--')) flags[process.argv[i].slice(2)] = process.argv[i + 1];
+}
+const msg = fs.readFileSync(flags['message-file'], 'utf8');
+const tipType = spawnSync('git', ['cat-file', '-t', flags.tip], { encoding: 'utf8' }).stdout.trim();
+const added = spawnSync('git', ['diff', '--name-status', '--diff-filter=A', flags.base, flags.tip], { encoding: 'utf8' }).stdout.trim().split('\\n').filter(Boolean);
+if (process.env.MECH_RECORD) {
+  fs.appendFileSync(process.env.MECH_RECORD, 'base=' + flags.base + ' tip=' + flags.tip + ' tip_type=' + tipType + ' added=' + added.map((l) => l.split('\\t')[1]).join(',') + ' first=' + msg.split('\\n')[0] + '\\n');
+}
+const isNewMechanism = added.some((line) => /^A\\t(hooks|scripts)\\//.test(line));
+if (!isNewMechanism) {
+  process.stdout.write(JSON.stringify({ gate: 'm6-merge-gate', result: 'pass', reason: 'no_new_mechanism' }) + '\\n');
+  process.exit(0);
+}
+if (/^Fix-of:[ \\t]*[0-7][0-9A-HJKMNP-TV-Z]{25}[ \\t]*$/m.test(msg)) {
+  process.stdout.write(JSON.stringify({ gate: 'm6-merge-gate', result: 'pass', reason: 'fix_of' }) + '\\n');
+  process.exit(0);
+}
+process.stdout.write(JSON.stringify({ gate: 'm6-merge-gate', result: 'block', reason: 'no_plan', detail: 'a new mechanism in a managed path needs a Plan: trailer' }) + '\\n');
+process.exit(1);
+`;
+
+function gateRecord(mechRecord) {
+  return fs.readFileSync(mechRecord, 'utf8').trim().split('\n').filter(Boolean).pop();
+}
+
+test('mechanism gate blocks a new script file without Plan or Fix-of: merge aborted, target untouched, tree clean', (t) => {
+  const dir = tempDir();
+  try {
+    const { bare, work } = makeRepo(dir, {
+      featFiles: { 'scripts/new-thing.js': 'module.exports = {};\n', 'b.txt': 'feature\n' },
+    });
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const mechRecord = path.join(dir, 'mech-record.log');
+    const result = runLand(work, {
+      fleetBin: fleet.bin, binDir: fleet.binDir, stateDir, expectFail: true,
+      seedChecker: FAKE_CHECKER, mechRecord,
+    });
+    assert.strictEqual(result.status, 1, `land must exit non-zero: ${result.stdout}`);
+    const out = JSON.parse(result.stdout);
+    assert.strictEqual(out.status, 'mechanism_gate_failed');
+    assert.match(out.detail || '', /no_plan/);
+    // The gate really ran with the hook's call shape: base = the pre-merge HEAD
+    // (the detached checkout after the abort), tip = a tree, the new file seen.
+    const record = gateRecord(mechRecord);
+    assert.ok(record, 'checker must have been invoked');
+    assert.match(record, new RegExp(`^base=${git(['rev-parse', 'HEAD'], work).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} `));
+    assert.match(record, / tip_type=tree /);
+    assert.match(record, / added=[^ ]*scripts\/new-thing\.js/);
+    assert.match(record, / first=Merge feat\/land: /);
+    assert.ok(!/mechanism_gate: skipped/.test(result.stderr || ''), 'the gate ran, it did not skip');
+    // No commit, no push, no leftover merge state: the bare develop is still
+    // exactly the seed commit the work tree sits on, and the tree is clean.
+    assert.strictEqual(git(['rev-parse', 'develop'], bare), git(['rev-parse', 'HEAD'], work));
+    assert.strictEqual(git(['status', '--porcelain'], work), '');
+    assert.notStrictEqual(spawnSync('git', ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: work, encoding: 'utf8', env: gitEnv() }).status, 0, 'MERGE_HEAD must be gone after abort');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mechanism gate passes with Fix-of: <26-char id> in the merge message', (t) => {
+  const dir = tempDir();
+  try {
+    const { work } = makeRepo(dir, {
+      featFiles: { 'scripts/new-thing.js': 'module.exports = {};\n', 'b.txt': 'feature\n' },
+    });
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const mechRecord = path.join(dir, 'mech-record.log');
+    const result = runLand(work, {
+      fleetBin: fleet.bin, binDir: fleet.binDir, stateDir,
+      seedChecker: FAKE_CHECKER, mechRecord,
+      bodyText: `land the reviewed branch\n\nFix-of: ${TASK_ID}\n`,
+    });
+    assert.strictEqual(result.status, 0, `land failed: ${result.stderr}`);
+    assert.strictEqual(JSON.parse(result.stdout).status, 'landed');
+    assert.ok(gateRecord(mechRecord), 'checker must have been invoked');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mechanism gate passes when the branch only modifies existing files', (t) => {
+  const dir = tempDir();
+  try {
+    const { work } = makeRepo(dir, { featFiles: { 'a.txt': 'feature\n' } });
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const mechRecord = path.join(dir, 'mech-record.log');
+    const result = runLand(work, {
+      fleetBin: fleet.bin, binDir: fleet.binDir, stateDir,
+      seedChecker: FAKE_CHECKER, mechRecord,
+    });
+    assert.strictEqual(result.status, 0, `land failed: ${result.stderr}`);
+    assert.strictEqual(JSON.parse(result.stdout).status, 'landed');
+    assert.match(gateRecord(mechRecord), / added= /);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mechanism gate that cannot run blocks the merge', (t) => {
+  const dir = tempDir();
+  try {
+    const { bare, work } = makeRepo(dir);
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const result = runLand(work, {
+      fleetBin: fleet.bin, binDir: fleet.binDir, stateDir, expectFail: true,
+      seedChecker: FAKE_CHECKER,
+      mechGateCmd: ['definitely-not-a-binary-xyz', '--mech-gate'],
+    });
+    assert.strictEqual(result.status, 1, `land must exit non-zero: ${result.stdout}`);
+    const out = JSON.parse(result.stdout);
+    assert.strictEqual(out.status, 'mechanism_gate_failed');
+    assert.match(out.detail || '', /could not run/);
+    assert.strictEqual(git(['rev-parse', 'develop'], bare), git(['rev-parse', 'HEAD'], work));
+    assert.strictEqual(git(['status', '--porcelain'], work), '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mechanism gate timeout blocks the merge', (t) => {
+  const dir = tempDir();
+  try {
+    const { bare, work } = makeRepo(dir);
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const result = runLand(work, {
+      fleetBin: fleet.bin, binDir: fleet.binDir, stateDir, expectFail: true,
+      seedChecker: FAKE_CHECKER,
+      mechGateCmd: ['sleep', '30'],
+      mechGateTimeoutMs: 500,
+    });
+    assert.strictEqual(result.status, 1, `land must exit non-zero: ${result.stdout}`);
+    assert.strictEqual(JSON.parse(result.stdout).status, 'mechanism_gate_failed');
+    assert.strictEqual(git(['rev-parse', 'develop'], bare), git(['rev-parse', 'HEAD'], work));
+    assert.strictEqual(git(['status', '--porcelain'], work), '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mechanism gate skipped when the checker is absent from the repo', (t) => {
+  const dir = tempDir();
+  try {
+    const { work } = makeRepo(dir);
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const result = runLand(work, { fleetBin: fleet.bin, binDir: fleet.binDir, stateDir });
+    assert.strictEqual(result.status, 0, `land failed: ${result.stderr}`);
+    assert.strictEqual(JSON.parse(result.stdout).status, 'landed');
+    assert.match(result.stderr || '', /mechanism_gate: skipped/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('reverse control: without the gate call the blocked fixture merges', (t) => {
+  const dir = tempDir();
+  try {
+    const { work } = makeRepo(dir, {
+      featFiles: { 'scripts/new-thing.js': 'module.exports = {};\n', 'b.txt': 'feature\n' },
+    });
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const mechRecord = path.join(dir, 'mech-record.log');
+    // Mutant copy: the gate call replaced by an unconditional pass. Assert the
+    // copy really changed before running it — a no-op mutation proves nothing.
+    const original = fs.readFileSync(LAND_BRANCH, 'utf8');
+    const anchor = 'const gate = mechanismGate(log.logPath, preMergeHead, gateTree.stdout.trim(), messagePath);';
+    assert.ok(original.includes(anchor), 'gate call anchor must exist in land-branch.js');
+    const mutant = original.replace(anchor, "const gate = { outcome: 'pass' }; // MUTANT: gate call removed");
+    assert.notStrictEqual(mutant, original, 'mutant copy must differ from the original');
+    assert.ok(!mutant.includes('mechanismGate(log.logPath'), 'mutant must not call the gate');
+    const mutantDir = path.join(dir, 'mutant');
+    fs.mkdirSync(mutantDir, { recursive: true });
+    const mutantPath = path.join(mutantDir, 'land-branch.js');
+    fs.writeFileSync(mutantPath, mutant);
+    const result = runLand(work, {
+      fleetBin: fleet.bin, binDir: fleet.binDir, stateDir, push: false,
+      seedChecker: FAKE_CHECKER, mechRecord, landBranchPath: mutantPath,
+    });
+    assert.strictEqual(result.status, 0, `mutant land failed: ${result.stderr}`);
+    assert.strictEqual(JSON.parse(result.stdout).status, 'merged_not_pushed');
+    assert.ok(!fs.existsSync(mechRecord), 'checker must not have been invoked by the mutant');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

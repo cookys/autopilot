@@ -9,6 +9,7 @@ require('./_shared/hook-log.js').armStats('claude-home-read-guard', module);
 // copy grant (card-bound, mode=copy, items+dest+expires_at): read-only tar -c / find / sha256sum over the listed own-home items, never credential-named files.
 const fs = require('node:fs');
 const path = require('node:path');
+const deniedTrigger = new Map();
 
 const READ_COMMANDS = new Set('cat head tail less more grep egrep rg ugrep ag find fd jq sed awk ls stat tree du tar zip xxd od strings diff python python3 node ruby perl sqlite3 base64 file wc sha256sum'.split(' '));
 const WRITE_COMMANDS = new Set('cp mv rsync install ln tee truncate touch mkdir rm rmdir chmod chown'.split(' '));
@@ -818,10 +819,10 @@ function ownProjectRoots(payload) {
 function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false, variant = false, home = null, namesOnly = false } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
   if (!resolved && !variant) {
-    if (opaqueAdjacentProtected(raw)) return raw;
+    if (opaqueAdjacentProtected(raw)) { if (!deniedTrigger.has(raw)) deniedTrigger.set(raw, raw); return raw; }
     for (const v of expandArgVariants(raw, home)) {
       const hit = targetDecision(v, payload, { write, hooksRead, homes, cfgDirs, home, namesOnly, variant: true });
-      if (hit) return hit;
+      if (hit) { if (!deniedTrigger.has(hit)) deniedTrigger.set(hit, raw); return hit; }
     }
     return null;
   }
@@ -2321,7 +2322,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
           const target = walk
             ? (globReachesConfig(variant, cwd, homes, { ...payload, cwd }, opts) ? expand(variant, cwd) : null)
             : targetDecision(variant, { ...payload, cwd }, opts);
-          if (target) return target;
+          if (target) { if (!deniedTrigger.has(target)) deniedTrigger.set(target, arg); return target; }
         }
       }
     }
@@ -2342,14 +2343,22 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   }
   return null;
 }
-function deny(p) {
+function denyExtra(payload, hit) { try {
+  const raw = deniedTrigger.get(hit); let extra = raw === undefined ? '' : ` 觸發字：${String(raw).replace(/\r?\n/g, ' ').slice(0, 80)}`;
+  if (payload.tool_name !== 'Bash') return extra;
+  let s = (payload.tool_input || {}).command || ''; for (const b of heredocBodies(s)) if (b) s = s.split(b).join('');
+  s = s.replace(/(\bgit\s+commit\b[^\n]*?)\s+-m\s*(?:"(?:[^"\\]|\\.)*"|'[^']*')/g, '$1');
+  return !bashDecision(s, payload) ? `${extra} 這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）` : extra;
+} catch { return ''; } }
+function deny(p, extra = '') {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason:
     `這個操作會讀到真正的 Claude 預設設定目錄（${p}）。依紅線要操作員本人的卡才能讀；自己這席的 session 檔案（~/.claude/projects/<本專案>/）不受限。 [claude-home-read-guard]`
-    + require('./lib/gate-hint.js').gateHint('只讀自己專案的 session 檔（~/.claude/projects/<本專案>/）；要看別席設定就開 fleet task 請操作員處理', 'hooks/README.md') } };
+    + require('./lib/gate-hint.js').gateHint('只讀自己專案的 session 檔（~/.claude/projects/<本專案>/）；要看別席設定就開 fleet task 請操作員處理', 'hooks/README.md') + extra } };
 }
 function handle(payload) {
   if (payload?.hook_event_name !== 'PreToolUse') return null;
   cmdDotglob = false;
+  deniedTrigger.clear();
   const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null; let rule = 'targetDecision';
   if (name === 'Bash') {
     const command = input.command || '';
@@ -2372,7 +2381,7 @@ function handle(payload) {
   if (hit && name === 'Bash' && /^\s*(?:tar|find|sha256sum)\s/.test(input.command || '') &&
       cardGrants('copy', true).some((g) => copyCommandAllowed(input.command, payload, g))) hit = null;
   if (hit) recordDenyRow(rule, hit);
-  return hit ? deny(hit) : null;
+  return hit ? deny(hit, denyExtra(payload, hit)) : null;
 }
 // A deny row for the 7-day count. Never throws; the verdict does not depend on it.
 function recordDenyRow(rule, hit) {

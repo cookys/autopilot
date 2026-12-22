@@ -2546,3 +2546,22 @@ test('wrappers, leading redirections, and substitutions do not hide the executed
   }
   assert.deepEqual(falseDenies, [], `expected allow but denied:\n${falseDenies.join('\n')}`);
 });
+
+test('deny message names the trigger word and hints when only heredoc text triggered', () => {
+  const script = path.join(cwd, 'tool.sh');
+  fs.writeFileSync(script, `#!/bin/sh\ngrep -r x ${home}/.claude\n`, { mode: 0o755 });
+  const direct = call('Bash', { command: `grep -r x ${home}/.claude` });
+  denied(direct);
+  const directMsg = direct.hookSpecificOutput.permissionDecisionReason;
+  assert.match(directMsg, /觸發字：/);
+  assert.ok(directMsg.includes(`${home}/.claude`), directMsg);
+  assert.ok(!directMsg.includes('這段是文字內容的話，請用 Write 工具寫成檔案'), directMsg);
+  const heredoc = call('Bash', { command: "cat > b.md <<'EOF'\n`./tool.sh`\nEOF" });
+  denied(heredoc);
+  const heredocMsg = heredoc.hookSpecificOutput.permissionDecisionReason;
+  assert.match(heredocMsg, /觸發字：/);
+  assert.ok(heredocMsg.includes(`${home}/.claude`), heredocMsg);
+  assert.ok(heredocMsg.includes('這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）'), heredocMsg);
+  assert.equal(call('Bash', { command: 'echo hi > out.txt' }), null);
+  assert.equal(call('Bash', { command: 'echo hi > out.txt' }), null);
+});

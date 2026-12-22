@@ -2679,6 +2679,19 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(process.env.STUB_PORT_FILE,
     const bad = graded(testCase, broken(testCase));
     check(bad.ok && !bad.pass, `owner negative control: broken answer fails ${testCase.id} (${testCase.kind})`);
   }
+  // Scan the complete CLI prompt actually delivered by the provider for every case.
+  const { scanText } = require('./lib/outbound-secret-scan');
+  for (const seedChar of ['1', '2', '3']) {
+    const exam = generateOwnerEvaluation(seedChar.repeat(64));
+    for (const testCase of [...exam.knownBad, ...exam.clean, exam.mutation]) {
+      const result = graded(testCase, honest(testCase));
+      check(result.ok, `owner prompt captured for ${seedChar}/${testCase.id}`);
+      equal(scanText(result.captured.stdin).length, 0, `owner prompt has no secret hits for ${seedChar}/${testCase.id}`);
+      const oldHash = require('crypto').createHash('sha256').update(seedChar + testCase.id).digest('hex');
+      const oldPrompt = result.captured.stdin.replace(/ledger_head_[a-f0-9]{12}/g, oldHash);
+      check(scanText(oldPrompt).length > 0, '64-character ledger hash is detected');
+    }
+  }
   const first = graded(cases[0], honest(cases[0]));
   check(!first.captured.stdin.includes('behavioral-call-v1') && first.captured.stdin.includes('acceptance-discipline'),
     'owner prompt carries the owner rule table, not the reviewer witness recipes');

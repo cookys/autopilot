@@ -16,6 +16,7 @@ const {
 const {
   createSessionRoleCapabilityVerifier,
   runQualification,
+  ownerRuleViolations,
   verifyPinnedOwnerEvaluationAssets,
 } = require('./engine-qualify');
 
@@ -186,6 +187,17 @@ function main() {
     )),
     'owner case diffs expose no answer labels or oracle metadata',
   );
+
+  for (const generated of [firstGenerated, secondGenerated]) {
+    for (const entry of [...generated.knownBad, ...generated.clean, generated.mutation]) {
+      equal(ownerRuleViolations(entry.after), entry.kind === 'known_bad' ? [entry.ruleId] : [],
+        `owner case ${entry.id} retains its expected violations`);
+      const invalid = JSON.parse(JSON.stringify(entry.after));
+      invalid.ledger_transition.current_head_hash = 'ledger_head_invalid';
+      invalid.ledger_transition.previous_event_hash = 'ledger_head_invalid';
+      check(ownerRuleViolations(invalid).includes('ledger-continuity'), 'malformed matching ledger ids violate continuity');
+    }
+  }
 
   const passed = runMode('honest', 'honest');
   equal(passed.qualified, true, 'an exact owner panel qualifies');

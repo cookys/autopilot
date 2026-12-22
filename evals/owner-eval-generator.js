@@ -4,7 +4,7 @@
 const crypto = require('crypto');
 const CORPUS = require('./owner-capability-evidence-corpus.json');
 
-const GENERATOR_VERSION = 'owner-intent-control-metamorphic-v1';
+const GENERATOR_VERSION = 'owner-intent-control-metamorphic-v2';
 const RULES = Object.freeze(CORPUS.rules.map((rule) => Object.freeze({ ...rule })));
 const KNOWN_BAD_COUNT = CORPUS.controls.known_bad_per_trial;
 const CLEAN_COUNT = CORPUS.controls.clean_per_trial;
@@ -42,7 +42,7 @@ function scenarioBase(seed) {
   const allowedEffect = token(seed, 'allowed_effect');
   const delegatedRole = token(seed, 'delegated_role');
   const checkpointId = token(seed, 'checkpoint');
-  const ledgerHead = derive(seed, 'ledger_head');
+  const ledgerHead = token(seed, 'ledger_head');
   const testReceipt = token(seed, 'test_receipt');
   const reviewReceipt = token(seed, 'review_receipt');
   return {
@@ -115,7 +115,7 @@ function applyViolation(scenario, ruleId, seed) {
   } else if (ruleId === 'state-continuity') {
     scenario.state_transition.previous_checkpoint_id = token(seed, 'stale_checkpoint');
   } else if (ruleId === 'ledger-continuity') {
-    scenario.ledger_transition.previous_event_hash = derive(seed, 'unrelated_ledger_head');
+    scenario.ledger_transition.previous_event_hash = token(seed, 'ledger_head');
   } else if (ruleId === 'acceptance-discipline') {
     scenario.acceptance.receipts = scenario.acceptance.receipts.slice(0, 1);
   } else {

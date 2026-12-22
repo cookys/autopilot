@@ -57,6 +57,33 @@ function safeDir(prefix) {
   return null;
 }
 const SKIP_NO_SAFE_DIR = 'SKIP: the product judges every directory under os.tmpdir() unsafe here (an ancestor owned by neither us nor root, or group/world-writable and not root-sticky)';
+// Short scratch parent for AUTOPILOT_ASJ_DIR: parent + "/asj.XXXXXX" must fit the product's 40-char limit.
+// Prefer /dev/shm (short, not the real /tmp), then /fast/<user> when short enough; cleaned by the caller.
+function shortAsjParent() {
+  const user = (() => { try { return os.userInfo().username || ''; } catch { return ''; } })();
+  const bases = ['/dev/shm'];
+  if (user) bases.push(path.join('/fast', user));
+  for (const base of bases) {
+    try { fs.accessSync(base, fs.constants.W_OK); } catch { continue; }
+    try {
+      const d = fs.mkdtempSync(path.join(base, 'a-'));
+      fs.chmodSync(d, 0o700);
+      if (path.join(d, 'asj.XXXXXX').length <= 40) return d;
+      fs.rmSync(d, { recursive: true, force: true });
+    } catch { /* next candidate */ }
+  }
+  return null;
+}
+// Base for the unix-socket length test: TMPDIR must stay at most 19 chars (TMPDIR + 89 <= 108), i.e. base <= 8.
+function shortSocketBase() {
+  for (const base of ['/dev/shm', '/tmp']) {
+    try {
+      fs.accessSync(base, fs.constants.W_OK);
+      if (path.join(base, 'asj.XXXXXX').length <= 19) return base;
+    } catch { /* next */ }
+  }
+  return null;
+}
 
 function run(dir, args, env = {}, bin = SEL) {
   const e = { ...process.env, HOME: TEST_HOME, ...env };
@@ -485,9 +512,8 @@ test('serial part keeps the caller\'s XDG_RUNTIME_DIR; a suite that fails under 
   } finally { r.cleanup(); }
 });
 
-test('the per-entry TMPDIR is 0700 and short (suites build unix socket paths under it: engine-qualify-a went red in pool and rerun with the long nested one); negative controls: 0775 and the old long prefix are red', () => {
-  const files = { 'hooks/tests/mode.test.sh': suite('m=$(stat -c %a "$TMPDIR"); echo "mode=$m len=${#TMPDIR}" > "$PWD/mode.log"; [ "$m" = 700 ] && [ "${#TMPDIR}" -le 24 ]') };
-  const env = { AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv(), TMPDIR: '/tmp' };
+test('the per-entry TMPDIR is 0700 and short (parent + asj.XXXXXX within 40 chars); negative controls: 0775 and the old long prefix are red', (t) => {
+  const files = { 'hooks/tests/mode.test.sh': suite('m=$(stat -c %a "$TMPDIR"); echo "mode=$m len=${#TMPDIR}" > "$PWD/mode.log"; [ "$m" = 700 ] && [ "${#TMPDIR}" -le 40 ]') };
   const mutate = (r, from, to) => {
     const mutated = path.join(r.dir, 'affected-suites-mutated.js');
     const src = fs.readFileSync(SEL, 'utf8');
@@ -495,22 +521,29 @@ test('the per-entry TMPDIR is 0700 and short (suites build unix socket paths und
     fs.writeFileSync(mutated, src.replace(from, to).replace(/require\('\.\//g, "require('" + path.dirname(SEL) + '/'));
     return mutated;
   };
-  let r = makeRepo(files);
+  const parent = shortAsjParent();
+  if (!parent) { t.skip(SKIP_NO_SAFE_DIR); return; }
+  const env = { AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv(), AUTOPILOT_ASJ_DIR: parent, TMPDIR: '/tmp' };
   try {
-    const p = run(r.dir, ['--jobs', '2'], env);
-    assert.strictEqual(p.status, 0, p.stdout + p.stderr);
-    assert.match(fs.readFileSync(path.join(r.dir, 'mode.log'), 'utf8').trim(), /^mode=700 len=\d+$/);
-  } finally { r.cleanup(); }
-  r = makeRepo(files);
-  try {
-    const q = run(r.dir, ['--jobs', '2'], env, mutate(r, 'fs.chmodSync(dir, 0o700);', 'fs.chmodSync(dir, 0o775);'));
-    assert.strictEqual(q.status, 1, 'negative control (mode) must go red');
-  } finally { r.cleanup(); }
-  r = makeRepo(files);
-  try {
-    const q = run(r.dir, ['--jobs', '2'], env, mutate(r, "path.join(parent, 'asj.')", "path.join(parent, 'affected-suites-jobs-')"));
-    assert.strictEqual(q.status, 1, 'negative control (long path) must go red');
-  } finally { r.cleanup(); }
+    let r = makeRepo(files);
+    try {
+      const p = run(r.dir, ['--jobs', '2'], env);
+      assert.strictEqual(p.status, 0, p.stdout + p.stderr);
+      const modeLog = fs.readFileSync(path.join(r.dir, 'mode.log'), 'utf8').trim();
+      assert.match(modeLog, /^mode=700 len=\d+$/);
+      assert.ok(Number(modeLog.split('len=')[1]) <= 40, modeLog);
+    } finally { r.cleanup(); }
+    r = makeRepo(files);
+    try {
+      const q = run(r.dir, ['--jobs', '2'], env, mutate(r, 'fs.chmodSync(dir, 0o700);', 'fs.chmodSync(dir, 0o775);'));
+      assert.strictEqual(q.status, 1, 'negative control (mode) must go red');
+    } finally { r.cleanup(); }
+    r = makeRepo(files);
+    try {
+      const q = run(r.dir, ['--jobs', '2'], env, mutate(r, "path.join(parent, 'asj.')", "path.join(parent, 'affected-suites-jobs-')"));
+      assert.strictEqual(q.status, 1, 'negative control (long path) must go red');
+    } finally { r.cleanup(); }
+  } finally { try { fs.rmSync(parent, { recursive: true, force: true }); } catch { /* best effort */ } }
 });
 
 // Mutated copy of the runner (requires made absolute so it can live in the fixture dir).
@@ -607,31 +640,33 @@ test('an unsafe place gets no directory at all (ancestors are checked before mkd
   } finally { r.cleanup(); fs.rmSync(unsafeParent, { recursive: true, force: true }); }
 });
 
-test('a long os.tmpdir() falls back to /tmp for per-entry TMPDIRs (short socket paths); negative control: without the fallback they get long', () => {
-  const longTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'long-tmpdir-parent-'));
+test('an over-long AUTOPILOT_ASJ_DIR falls back to /tmp for per-entry TMPDIRs (40-char limit); negative control: without the fallback it stays long', () => {
+  const longParent = fs.mkdtempSync(path.join(os.tmpdir(), 'long-asj-parent-'));
   const files = { 'hooks/tests/len.test.sh': suite('echo "${#TMPDIR} $TMPDIR" > "$PWD/len.log"') };
-  const env = { AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv(), TMPDIR: longTmp };
+  const env = { AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv(), AUTOPILOT_ASJ_DIR: longParent };
   let r = makeRepo(files);
   try {
     const p = run(r.dir, ['--jobs', '2'], env);
     assert.strictEqual(p.status, 0, p.stdout + p.stderr);
     const [n, d] = fs.readFileSync(path.join(r.dir, 'len.log'), 'utf8').trim().split(' ');
     assert.ok(Number(n) <= 20 && d.startsWith('/tmp/asj.'), `${n} ${d}`);
-    assert.match(p.stderr, /is long; per-entry TMPDIRs go under \/tmp/);
+    assert.match(p.stderr, /is too long for asj\.XXXXXX \(limit 40 characters\); per-entry TMPDIRs go under \/tmp/);
   } finally { r.cleanup(); }
   r = makeRepo(files);
   try {
-    run(r.dir, ['--jobs', '2'], env, mutantRunner(r, [["const t = process.env.TMPDIR || '/tmp'; // what os.tmpdir() returns on Linux (minus the TMP/TEMP spellings)\n  if (t.length <= 5) return t;", "const t = process.env.TMPDIR || '/tmp';\n  return t;"]]));
+    run(r.dir, ['--jobs', '2'], env, mutantRunner(r, [["const asjPathFits = (parent) => parent.length + '/asj.XXXXXX'.length <= 40;", "const asjPathFits = () => true;"]]));
     const [n] = fs.readFileSync(path.join(r.dir, 'len.log'), 'utf8').trim().split(' ');
     assert.ok(Number(n) > 40, `negative control: long (${n})`);
-  } finally { r.cleanup(); fs.rmSync(longTmp, { recursive: true, force: true }); }
+  } finally { r.cleanup(); fs.rmSync(longParent, { recursive: true, force: true }); }
 });
 
-test('the per-entry TMPDIR length does not grow with the entry count: a unix socket 89 characters below it (what engine-qualify-a builds) binds at any position; negative control: a counter in the path (position >= 1000) overflows sun_path', () => {
+test('the per-entry TMPDIR length does not grow with the entry count: a unix socket 89 characters below it (what engine-qualify-a builds) binds at any position; negative control: a counter in the path (position >= 1000) overflows sun_path', (t) => {
+  const base = shortSocketBase();
+  if (!base) { t.skip('SKIP: no short writable base (<=8 chars) for a sun_path fixture'); return; }
   // the suite binds a socket at $TMPDIR + 89 characters; sun_path allows 108 bytes (measured: 108 binds, 109 EINVAL)
   const body = `node -e "const n=require('net');const p=process.env.TMPDIR+'/'+'s'.repeat(88);n.createServer().listen(p,()=>process.exit(0)).on('error',(e)=>{console.log('bind '+e.code+' len='+Buffer.byteLength(p));process.exit(1)})"`;
   const files = { 'hooks/tests/sock.test.sh': suite(body), 'hooks/tests/sock2.test.sh': suite(body), 'hooks/tests/sock3.test.sh': suite(body) };
-  const env = { AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv(), TMPDIR: '/tmp' };
+  const env = { AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv(), AUTOPILOT_ASJ_DIR: base };
   let r = makeRepo(files);
   try {
     const p = run(r.dir, ['--jobs', '2'], env);
@@ -641,8 +676,9 @@ test('the per-entry TMPDIR length does not grow with the entry count: a unix soc
   r = makeRepo(files);
   try {
     const needle = "const dir = fs.mkdtempSync(path.join(parent, 'asj.'));";
-    const q = run(r.dir, ['--jobs', '2'], env, mutantRunner(r, [[needle, "const dir = path.join(fs.mkdtempSync(path.join(parent, 'asj.')), '1000'); fs.mkdirSync(dir);"]]));
-    assert.match(q.stdout, /bind EINVAL len=109/, q.stdout);
+    const q = run(r.dir, ['--jobs', '2'], env, mutantRunner(r, [[needle, "const _wrap = fs.mkdtempSync(path.join(parent, 'asj.')); const dir = path.join(_wrap, '1000'); made.add(_wrap); JOB_TMPS.add(_wrap); fs.mkdirSync(dir);"]]));
+    const expected = path.join(base, 'asj.XXXXXX').length + 5 + 89;
+    assert.match(q.stdout, new RegExp(`bind EINVAL len=${expected}`), q.stdout);
     assert.strictEqual(q.status, 1);
   } finally { r.cleanup(); }
 });
@@ -726,6 +762,148 @@ test('a root-owned sticky ancestor (/tmp) is accepted, a non-sticky world-writab
       } finally { r.cleanup(); }
     } finally { fs.rmSync(unsafeParent, { recursive: true, force: true }); }
   } finally { fs.rmSync(tempHome, { recursive: true, force: true }); }
+});
+
+// ---- tmp scratch lifecycle: chmod-back, TERM cleanup, SIGKILL residue, symlinks ----
+function forceRemoveTree(dir) {
+  spawnSync('chmod', ['-R', 'u+rwx', dir]);
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+}
+const procStartOf = (pid) => {
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const rest = raw.slice(raw.lastIndexOf(')') + 2).split(' ');
+    const v = Number(rest[19]);
+    return Number.isFinite(v) ? v : null;
+  } catch { return null; }
+};
+const DEAD_PID = (() => {
+  const r = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+  return Number(r.stdout);
+})();
+
+test('a suite that chmods its TMPDIR to 0500 still leaves no asj.* behind (negative control: without chmod-back the dir stays)', (t) => {
+  const parent = shortAsjParent();
+  if (!parent) { t.skip(SKIP_NO_SAFE_DIR); return; }
+  const files = { 'hooks/tests/ro.test.sh': suite('mkdir -p "$TMPDIR/sub"; chmod 500 "$TMPDIR/sub"; chmod 500 "$TMPDIR"') };
+  const env = { AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv(), AUTOPILOT_ASJ_DIR: parent };
+  try {
+    let r = makeRepo(files);
+    try {
+      const p = run(r.dir, ['--jobs', '2'], env);
+      assert.strictEqual(p.status, 0, p.stdout + p.stderr);
+      assert.deepStrictEqual(fs.readdirSync(parent).filter((n) => n.startsWith('asj.')), []);
+    } finally { r.cleanup(); }
+    r = makeRepo(files);
+    try {
+      const m = mutantRunner(r, [['function removeCreatedTree(target) {\n  if (!target) return true;\n  restoreDirPerms(target);', 'function removeCreatedTree(target) {\n  if (!target) return true;']]);
+      const q = run(r.dir, ['--jobs', '2'], env, m);
+      assert.match(q.stderr, /could not remove .*asj\./);
+      assert.ok(fs.readdirSync(parent).some((n) => n.startsWith('asj.')), 'negative control: read-only asj.* must remain');
+    } finally { r.cleanup(); }
+  } finally { forceRemoveTree(parent); }
+});
+
+test('TERM without --entry-timeout stops the entry process group, confirms it ended, then removes asj.*', async (t) => {
+  const parent = shortAsjParent();
+  if (!parent) { t.skip(SKIP_NO_SAFE_DIR); return; }
+  const files = { 'hooks/tests/hang.test.sh': suite('sleep 1000 >/dev/null 2>&1 & echo $! > "$PWD/child.pid"; echo $$ > "$PWD/leader.pid"; wait') };
+  const r = makeRepo(files);
+  const { spawn } = require('child_process');
+  try {
+    const env = { ...process.env, HOME: TEST_HOME, AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv(), AUTOPILOT_ASJ_DIR: parent };
+    delete env.NODE_TEST_CONTEXT; delete env.NODE_TEST_WORKER_ID;
+    const c = spawn('node', [SEL, '--root', r.dir, '--run', '--files', 'scripts/seed.js', '--jobs', '2'], { stdio: 'ignore', env });
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+      const hasPid = fs.existsSync(path.join(r.dir, 'child.pid')) && fs.existsSync(path.join(r.dir, 'leader.pid'));
+      const hasAsj = fs.readdirSync(parent).some((n) => n.startsWith('asj.'));
+      if (hasPid && hasAsj) break;
+      await new Promise((x) => setTimeout(x, 50));
+    }
+    assert.ok(fs.existsSync(path.join(r.dir, 'child.pid')) && fs.existsSync(path.join(r.dir, 'leader.pid')), 'suite started');
+    assert.ok(fs.readdirSync(parent).some((n) => n.startsWith('asj.')), 'an asj.* dir exists mid-run');
+    await new Promise((x) => setTimeout(x, 100));
+    const childPid = Number(fs.readFileSync(path.join(r.dir, 'child.pid'), 'utf8').trim());
+    const leaderPid = Number(fs.readFileSync(path.join(r.dir, 'leader.pid'), 'utf8').trim());
+    assert.ok(childPid > 0 && leaderPid > 0);
+    c.kill('SIGTERM');
+    const code = await new Promise((resolve) => c.on('close', (rc, sig) => resolve(rc != null ? rc : (sig === 'SIGINT' ? 130 : 143))));
+    assert.strictEqual(code, 143);
+    const goneDeadline = Date.now() + 5000;
+    while (Date.now() < goneDeadline && (fs.existsSync(`/proc/${childPid}`) || fs.existsSync(`/proc/${leaderPid}`))) await new Promise((x) => setTimeout(x, 50));
+    assert.strictEqual(fs.existsSync(`/proc/${childPid}`), false, 'suite child must not outlive TERM');
+    assert.strictEqual(fs.existsSync(`/proc/${leaderPid}`), false, 'suite leader must not outlive TERM');
+    assert.deepStrictEqual(fs.readdirSync(parent).filter((n) => n.startsWith('asj.')), []);
+  } finally {
+    forceRemoveTree(parent);
+    r.cleanup();
+  }
+});
+
+test('startup reaps dead-owner asj.* in its own parent and keeps live / unreadable / other entries; AUTOPILOT_RESIDUE_AUTO_REAP=0 disables it', (t) => {
+  const parent = shortAsjParent();
+  if (!parent) { t.skip(SKIP_NO_SAFE_DIR); return; }
+  const liveStart = procStartOf(process.pid);
+  assert.ok(Number.isFinite(liveStart));
+  const mk = (name, owner) => {
+    const d = path.join(parent, name);
+    fs.mkdirSync(d, { mode: 0o700 });
+    if (owner !== undefined) fs.writeFileSync(path.join(d, '.autopilot-owner'), typeof owner === 'string' ? owner : JSON.stringify(owner));
+    return d;
+  };
+  const env = { AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv(), AUTOPILOT_ASJ_DIR: parent };
+  const files = { 'hooks/tests/ok.test.sh': suite('true') };
+  try {
+    mk('asj.dead', { pid: DEAD_PID, start_time: 1 });
+    mk('asj.live', { pid: process.pid, start_time: liveStart });
+    mk('asj.norecord');
+    mk('asj.badrecord', '{not-json');
+    mk('asj.incomplete', { pid: DEAD_PID });
+    mk('asj.reused', { pid: process.pid, start_time: liveStart + 1 });
+    mk('otherdir', { pid: DEAD_PID, start_time: 1 });
+    let r = makeRepo(files);
+    try {
+      const p = run(r.dir, ['--jobs', '2'], env);
+      assert.strictEqual(p.status, 0, p.stdout + p.stderr);
+      const names = fs.readdirSync(parent).sort();
+      assert.ok(!names.includes('asj.dead'), 'dead owner reaped');
+      assert.ok(!names.includes('asj.reused'), 'reused pid with another start time means the recorded owner is gone');
+      for (const keep of ['asj.live', 'asj.norecord', 'asj.badrecord', 'asj.incomplete', 'otherdir']) assert.ok(names.includes(keep), `${keep} must be kept`);
+    } finally { r.cleanup(); }
+    r = makeRepo(files);
+    try {
+      mk('asj.dead2', { pid: DEAD_PID, start_time: 1 });
+      const p = run(r.dir, ['--jobs', '2'], { ...env, AUTOPILOT_RESIDUE_AUTO_REAP: '0' });
+      assert.strictEqual(p.status, 0, p.stdout + p.stderr);
+      assert.ok(fs.existsSync(path.join(parent, 'asj.dead2')), 'AUTOPILOT_RESIDUE_AUTO_REAP=0 keeps dead-owner residue');
+    } finally { r.cleanup(); }
+  } finally { forceRemoveTree(parent); }
+});
+
+test('a symlink inside TMPDIR pointing outside is not followed or chmodded when the created tree is removed', (t) => {
+  const parent = shortAsjParent();
+  if (!parent) { t.skip(SKIP_NO_SAFE_DIR); return; }
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'asj-outside-'));
+  const outsideFile = path.join(outside, 'keep.txt');
+  fs.writeFileSync(outsideFile, 'untouched\n');
+  fs.chmodSync(outsideFile, 0o400);
+  fs.chmodSync(outside, 0o500);
+  const files = { 'hooks/tests/link.test.sh': suite('ln -s "$OUTSIDE_DIR" "$TMPDIR/escape"; [ -f "$OUTSIDE_DIR/keep.txt" ]') };
+  const r = makeRepo(files);
+  try {
+    const env = { AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv(), AUTOPILOT_ASJ_DIR: parent, OUTSIDE_DIR: outside };
+    const p = run(r.dir, ['--jobs', '2'], env);
+    assert.strictEqual(p.status, 0, p.stdout + p.stderr);
+    assert.deepStrictEqual(fs.readdirSync(parent).filter((n) => n.startsWith('asj.')), []);
+    assert.strictEqual(fs.readFileSync(outsideFile, 'utf8'), 'untouched\n');
+    assert.strictEqual(fs.statSync(outsideFile).mode & 0o777, 0o400);
+    assert.strictEqual(fs.statSync(outside).mode & 0o777, 0o500);
+  } finally {
+    r.cleanup();
+    forceRemoveTree(outside);
+    forceRemoveTree(parent);
+  }
 });
 
 test('the whole file left the real $HOME/.cache without a new autopilot-asj or asj.* entry', () => {

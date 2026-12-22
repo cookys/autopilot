@@ -63,7 +63,7 @@
 // N>1 cannot be combined with --budget-seconds): suites not listed in hooks/tests/lib/serial-suites.txt (the
 // single source run.sh also reads) go through a pool of N workers, slowest first by the durations file
 // (no record = first, then name order); once the pool is empty the listed suites run one at a time, then
-// extra_runners. Every entry, and every rerun, gets a NEW short TMPDIR (mkdtemp /tmp/asj.XXXXXX, 0700, fixed length whatever the entry count; all removed at the end; the --fast worktrees and the attribute base worktree go to lib/big-tmp.js's root instead, /fast/<user>/autopilot-tmp when present); pool entries also get a private XDG_RUNTIME_DIR under a per-run 0700
+// extra_runners. Every entry, and every rerun, gets a NEW short TMPDIR (mkdtemp <asjParent>/asj.XXXXXX, 0700, fixed length whatever the entry count; all removed at the end with directory permissions restored first; the --fast worktrees and the attribute base worktree go to lib/big-tmp.js's root instead, /fast/<user>/autopilot-tmp when present). <asjParent> is $AUTOPILOT_ASJ_DIR when set and usable, else /fast/<user>/t when /fast/<user> is writable, else /tmp; parent + asj.XXXXXX must fit 40 characters. Each created directory carries a .autopilot-owner record (pid + start time); at startup dead-owner asj.* leftovers in the chosen parent are reaped unless AUTOPILOT_RESIDUE_AUTO_REAP=0 (unreadable records are kept). Pool entries also get a private XDG_RUNTIME_DIR under a per-run 0700
 // base under the caller's XDG_RUNTIME_DIR (else $HOME/.cache/autopilot-asj) whose ancestors are all non-group/world-writable and are checked before anything is created
 // (none usable = not isolated, one stderr line). The serial part (listed suites, reruns, extra_runners) keeps the
 // caller's XDG_RUNTIME_DIR, like a direct run (a per-entry one breaks dispatch-detach's no-setsid tuple lease). Path
@@ -104,8 +104,9 @@
 // non-zero (1) if any entry is `new` or `unattributed` or an unverified whole-run skip (or an empty selection is not a pass); 3 is
 // kept for a budget stop (any suite skipped for budget, even when the executed failures are all
 // preexisting) only when no executed suite is unverified; preexisting-only failures with nothing skipped (base finished normally, non-zero) exit 0.
-// Order: new/unattributed -> 1; else budget stop -> 3; else 0. With --entry-timeout, TERM/INT kills every
-// running entry's process group (they run detached) and exits 143/130, in the head phase as well.
+// Order: new/unattributed -> 1; else budget stop -> 3; else 0. In every --run mode (with or without --entry-timeout),
+// TERM/INT kills every running entry's process group (they run detached), confirms it ended, then removes the
+// scratch directories this run created, and exits 143/130, in the head phase as well.
 // Without --attribute the exit code is unchanged. --record adds, per re-run suite, an additive
 // `base_rc` after the existing keys (schema 1 keys and order unchanged; consumers read path/rc only).
 //
@@ -1265,7 +1266,7 @@ function entryCommand(rel) {
   return { cmd: front[0], argv: front.slice(1).concat(cmd, argv) };
 }
 
-// Process groups of entries currently running with an --entry-timeout (killed on TERM/INT too).
+// Process groups of entries currently running grouped (killed on TERM/INT too).
 const ACTIVE = new Set();
 // Signals the group only. No fallback to the positive pid: once the leader is gone its pid may belong to someone else.
 function killGroup(pid, sig) { try { process.kill(-pid, sig); } catch { /* ESRCH: the group is already gone */ } }
@@ -1529,14 +1530,110 @@ function emitChunks(chunks) {
   for (const [kind, d] of chunks || []) (kind === 'err' ? process.stderr : process.stdout).write(d);
 }
 
+// Every scratch directory this process creates is an exact asj.* path. Removal must not be swallowed:
+// a suite (dispatch-wt-finalize) may chmod its TMPDIR to 0500, which used to make fs.rmSync throw into
+// an empty catch and leave the directory forever. restoreDirPerms walks the literal tree with lstat
+// (never following symlinks) and puts directory permissions back to writable before the delete.
+function restoreDirPerms(dir) {
+  let st;
+  try { st = fs.lstatSync(dir); } catch { return; }
+  if (st.isSymbolicLink() || !st.isDirectory()) return;
+  try { fs.chmodSync(dir, (st.mode & 0o7777) | 0o700); } catch { /* reported by removeCreatedTree if deletion still fails */ }
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    const child = path.join(dir, name);
+    let cst;
+    try { cst = fs.lstatSync(child); } catch { continue; }
+    if (!cst.isSymbolicLink() && cst.isDirectory()) restoreDirPerms(child);
+  }
+}
+
+function removeCreatedTree(target) {
+  if (!target) return true;
+  restoreDirPerms(target);
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+  } catch (e) {
+    process.stderr.write(`affected-suites: could not remove ${target}: ${e && e.message ? e.message : e}\n`);
+    return false;
+  }
+  let still = false;
+  try { fs.lstatSync(target); still = true; } catch { /* gone */ }
+  if (still) {
+    process.stderr.write(`affected-suites: could not remove ${target}: path still exists\n`);
+    return false;
+  }
+  return true;
+}
+
+// Owner record for SIGKILL residue: a small file inside each asj.* directory we create, holding the
+// creator pid and its /proc start time (so a recycled pid is not mistaken for the owner). Same name
+// and field shape as scripts/lib/tmp-residue.js's .autopilot-owner.
+const OWNER_FILE = '.autopilot-owner';
+function procStartTime(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    const v = Number(rest[19]);
+    return Number.isFinite(v) ? v : null;
+  } catch { return null; }
+}
+function claimDirOwner(dir) {
+  try {
+    fs.writeFileSync(path.join(dir, OWNER_FILE), JSON.stringify({ pid: process.pid, start_time: procStartTime(process.pid) }) + '\n', { mode: 0o600 });
+  } catch { /* an unreadable owner record keeps the directory on a later reap (safe) */ }
+}
+// 'dead' only when the record is readable and proves the recorded process is gone; everything else
+// ('unknown', 'alive') keeps the directory.
+function dirOwnerState(dir) {
+  const marker = path.join(dir, OWNER_FILE);
+  let mst;
+  try { mst = fs.lstatSync(marker); } catch { return 'unknown'; }
+  if (mst.isSymbolicLink() || !mst.isFile()) return 'unknown';
+  let raw;
+  try { raw = fs.readFileSync(marker, 'utf8'); } catch { return 'unknown'; }
+  let o;
+  try { o = JSON.parse(raw); } catch { return 'unknown'; }
+  if (!o || !Number.isInteger(o.pid) || o.pid <= 0 || !Number.isFinite(o.start_time)) return 'unknown';
+  let stat;
+  try { stat = fs.readFileSync(`/proc/${o.pid}/stat`, 'utf8'); } catch (e) { return e && e.code === 'ENOENT' ? 'dead' : 'unknown'; }
+  const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  const start = Number(rest[19]);
+  if (!Number.isFinite(start)) return 'unknown';
+  return start === o.start_time ? 'alive' : 'dead';
+}
+// Startup reap of SIGKILL leftovers: direct children of our own chosen parent, owned by this user,
+// named asj.*, with a readable owner record naming a process that is gone. AUTOPILOT_RESIDUE_AUTO_REAP=0
+// disables it (same switch as the repo residue reaper).
+function reapDeadAsj(parent) {
+  if (process.env.AUTOPILOT_RESIDUE_AUTO_REAP === '0') return;
+  let names;
+  try { names = fs.readdirSync(parent); } catch { return; }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  for (const name of names) {
+    if (!name.startsWith('asj.')) continue;
+    const full = path.join(parent, name);
+    let st;
+    try { st = fs.lstatSync(full); } catch { continue; }
+    if (st.isSymbolicLink() || !st.isDirectory()) continue;
+    if (uid !== null && st.uid !== uid) continue;
+    if (dirOwnerState(full) !== 'dead') continue;
+    let again;
+    try { again = fs.lstatSync(full); } catch { continue; }
+    if (again.isSymbolicLink() || !again.isDirectory() || (uid !== null && again.uid !== uid)) continue;
+    removeCreatedTree(full);
+  }
+}
+
 // Per-entry env: every call (pool run or rerun) makes its own fresh directories with mkdtemp, so a name never depends
 // on how many entries ran before (a counter in the path once pushed engine-qualify-a's socket past sun_path at entry 1000).
-// - TMPDIR is <tmpParent>/asj.XXXXXX = /tmp/asj.XXXXXX, 15 characters, 0700, new each time. Suites build unix socket
-//   paths under $TMPDIR (engine-qualify-a's case broker); Linux sun_path is 108 bytes of path. Measured with the real
-//   suite: its socket path is TMPDIR plus 89 characters, so TMPDIR may be at most 19 characters (a 19-character one
-//   passes, 20 gives 109 bytes and EINVAL). 15 leaves 4 characters. tmpParent is os.tmpdir() only when that is at most
-//   5 characters ("/tmp"); a longer one falls back to /tmp with a stderr line, and when /tmp is not writable the long
-//   one is kept with a stderr warning.
+// - TMPDIR is <asjParent>/asj.XXXXXX (0700, new each time). asjParent is $AUTOPILOT_ASJ_DIR when that is set and a
+//   writable directory, else /fast/<user>/t when /fast/<user> exists and is writable, else /tmp. The selected parent
+//   plus "asj.XXXXXX" must stay within 40 characters (unix socket paths); a longer choice falls back to /tmp.
+//   A small .autopilot-owner file in each created directory records the creator pid and start time; at startup
+//   dead-owner asj.* children of the chosen parent (same uid, readable owner record) are reaped unless
+//   AUTOPILOT_RESIDUE_AUTO_REAP=0. Unreadable owner records are always kept.
 // - The private XDG_RUNTIME_DIR of a pool entry is <xdgBase>/asj.XXXXXX (also mkdtemp, fixed length). xdgBase is a
 //   per-run 0700 directory asj.XXXXXX, tried in this order: (a) under the caller's absolute XDG_RUNTIME_DIR, (b) only if
 //   (a) is unusable, under $HOME/.cache/autopilot-asj. Ancestors are checked BEFORE anything is created (an unsafe place
@@ -1553,6 +1650,7 @@ function jobEnv(parent, factor, xdgBase, made, isolateHome) {
   const dir = fs.mkdtempSync(path.join(parent, 'asj.'));
   made.add(dir); JOB_TMPS.add(dir);
   fs.chmodSync(dir, 0o700);
+  claimDirOwner(dir);
   const env = { ...process.env, TMPDIR: dir };
   if (xdgBase) {
     const xdg = fs.mkdtempSync(path.join(xdgBase, 'asj.')); // inside xdgBase, removed with it
@@ -1563,10 +1661,12 @@ function jobEnv(parent, factor, xdgBase, made, isolateHome) {
   if (isolateHome) {
     const home = fs.mkdtempSync(path.join(parent, 'asj.'));
     fs.chmodSync(home, 0o700);
+    claimDirOwner(home);
     made.add(home); JOB_TMPS.add(home);
     env.HOME = home;
     const ap = fs.mkdtempSync(path.join(parent, 'asj.'));
     fs.chmodSync(ap, 0o700);
+    claimDirOwner(ap);
     made.add(ap); JOB_TMPS.add(ap);
     env.AUTOPILOT_HOME = ap;
   }
@@ -1616,12 +1716,59 @@ function makeXdgBase() {
   return null;
 }
 
-// Parent of the per-run TMPDIR base: os.tmpdir() when short, else /tmp (see the path-length note above).
+function usableParent(dir) {
+  try {
+    const st = fs.statSync(dir);
+    if (!st.isDirectory()) return false;
+    fs.accessSync(dir, fs.constants.W_OK | fs.constants.X_OK);
+    return true;
+  } catch { return false; }
+}
+const asjPathFits = (parent) => parent.length + '/asj.XXXXXX'.length <= 40;
+
+// Parent of the per-entry TMPDIR base (short path):
+//   1. $AUTOPILOT_ASJ_DIR when set and a writable directory;
+//   2. /fast/<user>/t when /fast/<user> exists and is writable (user from os.userInfo, never hardcoded);
+//   3. /tmp.
+// The selected parent + "/asj.XXXXXX" must not exceed 40 characters (unix socket paths); an over-long
+// choice falls back to /tmp. Dead-owner asj.* leftovers of a previous SIGKILLed run in the chosen
+// parent are reaped at startup (see reapDeadAsj).
 function tmpParent() {
-  const t = process.env.TMPDIR || '/tmp'; // what os.tmpdir() returns on Linux (minus the TMP/TEMP spellings)
-  if (t.length <= 5) return t;
-  try { fs.accessSync('/tmp', fs.constants.W_OK); process.stderr.write(`affected-suites: TMPDIR ${t} is long; per-entry TMPDIRs go under /tmp to keep unix socket paths short\n`); return '/tmp'; }
-  catch { process.stderr.write(`affected-suites: TMPDIR ${t} is long and /tmp is not writable; unix socket paths under per-entry TMPDIRs may exceed sun_path\n`); return t; }
+  let selected = null;
+  const envDir = process.env.AUTOPILOT_ASJ_DIR;
+  if (envDir) {
+    const p = path.resolve(envDir);
+    if (usableParent(p)) {
+      if (asjPathFits(p)) selected = p;
+      else {
+        process.stderr.write(`affected-suites: AUTOPILOT_ASJ_DIR ${p} is too long for asj.XXXXXX (limit 40 characters); per-entry TMPDIRs go under /tmp\n`);
+        selected = '/tmp';
+      }
+    } else {
+      process.stderr.write(`affected-suites: AUTOPILOT_ASJ_DIR ${p} is not a writable directory; falling back\n`);
+    }
+  }
+  if (!selected) {
+    let user = '';
+    try { user = os.userInfo().username || ''; } catch { /* no passwd entry */ }
+    if (user) {
+      const fastHome = path.join('/fast', user);
+      if (usableParent(fastHome)) {
+        const t = path.join(fastHome, 't');
+        try { fs.mkdirSync(t, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') { /* checked below */ } }
+        if (usableParent(t)) {
+          if (asjPathFits(t)) selected = t;
+          else {
+            process.stderr.write(`affected-suites: ${t} is too long for asj.XXXXXX (limit 40 characters); per-entry TMPDIRs go under /tmp\n`);
+            selected = '/tmp';
+          }
+        }
+      }
+    }
+  }
+  if (!selected) selected = '/tmp';
+  reapDeadAsj(selected);
+  return selected;
 }
 
 const FAST_WTS = []; // {root, wt} detached worktrees this run created; removed by literal path
@@ -1630,7 +1777,7 @@ function removeFastWorktree(root, wt) {
   try { execFileSync('git', ['worktree', 'remove', '--force', wt], { cwd: root, stdio: 'pipe' }); } catch { /* already gone */ }
   // The worktree sits in its own asw-XXXXXX dir under the big-scratch root (lib/big-tmp.js); remove that too.
   const parent = path.dirname(wt);
-  if (path.basename(parent).startsWith('asw-')) { try { fs.rmSync(parent, { recursive: true, force: true }); } catch { /* best effort */ } }
+  if (path.basename(parent).startsWith('asw-')) removeCreatedTree(parent);
 }
 
 // Worktrees (about 200 MB each, up to 8 at once) go to the big-scratch disk, not the root partition's /tmp
@@ -1662,6 +1809,7 @@ async function runPool(root, doc, alwaysRun, jobs, entryTimeout, fast) {
   const skipInfos = [];
   let failed = 0;
   const callerFactor = process.env.AUTOPILOT_TEST_TIMING_FACTOR;
+  if (!SIG_INSTALLED) installSignalKill();
   const exec = async (rel, factor, isolateXdg) => {
     const t0 = Date.now();
     const cap = capFor(hist, rel, entryTimeout);
@@ -1744,7 +1892,7 @@ async function runPool(root, doc, alwaysRun, jobs, entryTimeout, fast) {
     for (const d of [...made, xdgBase]) {
       if (!d) continue;
       JOB_TMPS.delete(d);
-      try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ }
+      removeCreatedTree(d);
     }
   }
   let emptyFail = false;
@@ -1840,22 +1988,50 @@ async function runSelected(root, docIn, alwaysIn, budget, entryTimeout, jobs, fa
 // which may be a timeout inside the suite; fail-closed, never washed into preexisting).
 function removeWorktree(root, tmp, wt) {
   try { execFileSync('git', ['worktree', 'remove', '--force', wt], { cwd: root, stdio: 'ignore' }); } catch { /* fall through to rm */ }
-  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best effort */ }
+  removeCreatedTree(tmp);
   try { execFileSync('git', ['worktree', 'prune'], { cwd: root, stdio: 'ignore' }); } catch { /* best effort */ }
 }
 
-// Installed once per process (main, when --entry-timeout is set): entries run detached, so an outer
-// TERM/INT would otherwise leave their process groups behind. `cleanup` is the attribute worktree removal.
+// True when any process still in the group is alive (a zombie has already exited and holds nothing).
+function groupHasLiveMember(pgid) {
+  try { process.kill(-pgid, 0); } catch { return false; }
+  let names = null;
+  try { names = fs.readdirSync('/proc'); } catch { return true; }
+  for (const name of names) {
+    if (!/^[0-9]+$/.test(name)) continue;
+    let raw;
+    try { raw = fs.readFileSync(`/proc/${name}/stat`, 'utf8'); } catch { continue; }
+    const rest = raw.slice(raw.lastIndexOf(')') + 2).split(' ');
+    if (Number(rest[2]) !== pgid) continue;
+    if (rest[0] !== 'Z' && rest[0] !== 'X') return true;
+  }
+  return false;
+}
+function stopActiveGroupsAndWait() {
+  const pids = [...ACTIVE];
+  for (const pid of pids) killGroup(pid, 'SIGKILL');
+  const deadline = Date.now() + groupWaitMs();
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  while (pids.some((pid) => groupHasLiveMember(pid)) && Date.now() < deadline) {
+    try { Atomics.wait(sleeper, 0, 0, 20); } catch { /* fall through to busy poll */ }
+  }
+}
+
+// Installed once per process for every --run mode that creates asj.* directories: entries run in
+// their own process group, so an outer TERM/INT stops the groups, confirms they are gone, then removes
+// the exact scratch paths this run created (chmod-back + report on failure, see removeCreatedTree).
+// `cleanup` is the attribute worktree removal.
 let SIG_CLEANUP = null;
 let SIG_INSTALLED = false;
 function installSignalKill() {
+  if (SIG_INSTALLED) return;
   SIG_INSTALLED = true;
   for (const sig of ['SIGTERM', 'SIGINT']) {
     process.on(sig, () => {
-      for (const pid of ACTIVE) killGroup(pid, 'SIGKILL');
+      stopActiveGroupsAndWait();
       for (const w of FAST_WTS.splice(0)) removeFastWorktree(w.root, w.wt);
-      for (const d of JOB_TMPS) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
-      if (SIG_CLEANUP) { try { SIG_CLEANUP(); } catch { /* best effort */ } }
+      for (const d of [...JOB_TMPS]) { JOB_TMPS.delete(d); removeCreatedTree(d); }
+      if (SIG_CLEANUP) { try { SIG_CLEANUP(); } catch { /* reported by callee */ } }
       process.exit(sig === 'SIGINT' ? 130 : 143);
     });
   }

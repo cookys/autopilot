@@ -14,7 +14,7 @@ Keeps personal data out of tracked files. Two scripts share one pattern engine.
 ## What counts
 
 - Home paths under `/home` or `/Users` (the user name must not start with a dot), including the flattened Claude Code project-dir form `-home-<user>-`; `/tmp/claude-<digits>`; `/run/user/<digits>`.
-- E-mail addresses, except `noreply@anthropic.com` and any address at `example.com`, `example.org` or `example.net` (a list, not any noreply). A git author identity that must stay is registered per file.
+- E-mail addresses, except `noreply@anthropic.com`, any address at `example.com`, `example.org` or `example.net` (a list, not any noreply), and any address whose domain's last label is `invalid` or `test` (RFC 2606, case-insensitive). A git author identity that must stay is registered per file.
 - Host names: the local hostname and the per-user fleet list (`$AUTOPILOT_LEAK_GUARD_HOSTS` if set, else `~/.autopilot/leak-guard-hosts.json`, shape `{"strong":[...],"contextual":[...]}`). When the host-list file is absent, the engine runs with the local hostname only and writes one stderr line naming the expected path; an unreadable or malformed file fails closed (exit 2). Ordinary words (`alpha`, `beta`, `testnode`) count only in a host context: `@name`, `ssh name`, `name:` not followed by a digit, a `/name/` path segment not under `local|opt|lib|usr|share`, `name.local`, `cookys-name`. A hyphenated token that contains a strong name is replaced whole (a `cookys-` prefix plus a fleet name becomes `<host>`). Contextual words match lowercase only, so uppercase acronyms never match.
 - Private IPv4: 10/8, 172.16/12, 192.168/16, 100.64/10.
 - Credential shapes: the prefixes of `hooks/_shared/secret-patterns.js` (reused, not copied).

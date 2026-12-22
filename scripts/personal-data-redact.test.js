@@ -22,6 +22,42 @@ delete require.cache[require.resolve('./lib/personal-data-redact')];
 process.env.AUTOPILOT_LEAK_GUARD_HOSTS = hostsFile;
 const { redactText, redactFile } = require('./lib/personal-data-redact');
 
+const mail = (local, ...labels) => [local, labels.join('.')].join('@');
+
+test('redactText: RFC 2606 invalid/test last label is allowed, nested subdomains and case included', () => {
+  const allowed = [
+    mail('user', 'example', 'invalid'),
+    mail('user', 'deep', 'sub', 'example', 'invalid'),
+    mail('user', 'example', 'test'),
+    mail('user', 'deep', 'sub', 'example', 'test'),
+    mail('user', 'EXAMPLE', 'INVALID'),
+    mail('user', 'Example', 'Test'),
+  ];
+  for (const addr of allowed) {
+    const src = `contact ${addr} today\n`;
+    const { text, hits } = redactText(src);
+    assert.equal(hits.length, 0, addr);
+    assert.equal(text, src, addr);
+  }
+});
+
+test('redactText: invalid/test before .com and a testing last label are still reported', () => {
+  const blocked = [
+    mail('user', 'invalid', 'example', 'com'),
+    mail('user', 'test', 'example', 'com'),
+    mail('user', 'example', 'invalid', 'com'),
+    mail('user', 'example', 'test', 'com'),
+    mail('user', 'EXAMPLE', 'TESTING'),
+    mail('user', 'deep', 'example', 'testing'),
+  ];
+  for (const addr of blocked) {
+    const src = `contact ${addr} today\n`;
+    const { text, hits } = redactText(src);
+    assert.ok(hits.some((h) => h.category === 'email'), addr);
+    assert.equal(text, 'contact <email> today\n', addr);
+  }
+});
+
 test('redactText: benign prose unchanged', () => {
   const src = 'version 3.0.0-alpha.7; no personal paths here.\n';
   const { text, hits } = redactText(src);

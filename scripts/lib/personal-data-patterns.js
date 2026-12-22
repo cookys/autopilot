@@ -20,7 +20,8 @@
  *                   local|opt|lib|usr|share, "name.local", "cookys-name".
  *   private_ip      10/8, 172.16/12, 192.168/16, 100.64/10
  *   secret          the credential prefixes of hooks/_shared/secret-patterns.js (reused, not copied)
- *   email           an e-mail address, except noreply@anthropic.com and the example.com/.org/.net domains
+ *   email           an e-mail address, except noreply@anthropic.com, the example.com/.org/.net
+ *                   domains, and domains whose last label is invalid or test (RFC 2606)
  *   env_file        a file NAMED ".env" or "*.env" (file-name check, see isEnvFileName)
  *
  * There is deliberately no benign-list here: a false positive is handled by a per-file
@@ -103,10 +104,13 @@ function loadHosts() {
 }
 
 const MAIL_OK_DOMAINS = new Set(['example.com', 'example.org', 'example.net']);
+const MAIL_OK_TLDS = new Set(['invalid', 'test']);
 function isReportableEmail(s) {
   const low = s.toLowerCase();
   if (low === 'noreply@anthropic.com') return false;
-  return !MAIL_OK_DOMAINS.has(low.slice(low.lastIndexOf('@') + 1));
+  const domain = low.slice(low.lastIndexOf('@') + 1);
+  if (MAIL_OK_DOMAINS.has(domain)) return false;
+  return !MAIL_OK_TLDS.has(domain.slice(domain.lastIndexOf('.') + 1));
 }
 
 function isPrivateIp(s) {

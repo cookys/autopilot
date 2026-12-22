@@ -31,7 +31,7 @@ const ctxOf = (fx, over = {}) => ({
 });
 const COLD = { sinceTs: null, slackMs: 300000, hints: {} };
 const codes = (result) => result.warnings.map((w) => w.code).sort();
-const PIN_MAIL = ['a', 'fixture.invalid'].join('@');
+const PIN_MAIL = ['a', 'fixture.testing'].join('@');
 const FX = fresh();
 const GOLDEN = goldenEvents(FX);
 const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
@@ -250,7 +250,7 @@ test('source-qc: redaction runs before the cap - a token, a JWT and an e-mail st
   const env = { ...fx.env, GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: PIN_MAIL, GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: PIN_MAIL };
   const tok = fx.tokenShaped; // ghp_ + 36
   const jwtLike = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'c2lnbmF0dXJlLWJ5dGVz'].join('.');
-  const mailLike = ['bob.smith', 'corp.invalid'].join('@');
+  const mailLike = ['bob.smith', 'corp.testing'].join('@');
   const commit = (message, file) => {
     fs.writeFileSync(path.join(fx.repoDir, file), file);
     execFileSync('git', ['add', file], { cwd: fx.repoDir, env });
@@ -265,7 +265,7 @@ test('source-qc: redaction runs before the cap - a token, a JWT and an e-mail st
   const r = qc.read(ctxOf(fx), COLD);
   const added = r.events.filter((e) => e.data.commit !== fx.commits.c2 && e.data.commit !== fx.commits.c3);
   assert.equal(added.length, 4);
-  const frags = [tok.slice(0, 8), jwtLike.slice(0, 8), 'bob.smi', 'corp.inv', tok.slice(4, 12)];
+  const frags = [tok.slice(0, 8), jwtLike.slice(0, 8), 'bob.smi', 'corp.tes', tok.slice(4, 12)];
   for (const e of added) {
     for (const f of frags) { assert.equal(e.data.subject.includes(f), false, 'subject leaks ' + f); assert.equal(e.data.verdict.includes(f), false, 'verdict leaks ' + f); }
     assert.ok(e.data.subject.length <= 120 && e.data.verdict.length <= 64);
@@ -325,7 +325,7 @@ test('degrade-qc-no-repo-info: a project with neither root nor identity degrades
 // ---- redact ----------------------------------------------------------------------------------------------------------
 
 const homePath = ['', 'home', 'alice', 'work', 'repo'].join('/');
-const mail = ['alice', 'corp.invalid'].join('@');
+const mail = ['alice', 'corp.testing'].join('@');
 const hostsFile = path.join(__dirname, 'lib', 'leak-guard-hosts.example.json'); // the real hosts file is host-local and absent from the repo
 process.env.AUTOPILOT_LEAK_GUARD_HOSTS = hostsFile;
 const hosts = JSON.parse(fs.readFileSync(hostsFile, 'utf8'));

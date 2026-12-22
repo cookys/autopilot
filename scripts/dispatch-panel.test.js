@@ -357,7 +357,7 @@ test('one timeout produces complete:false and status:timeout for the slow seat',
 });
 
 test('de-identification blocks fake email, private IP, fleet names, and secrets with exit 4 and zero writes/spawns', () => {
-  const fakeEmail = ['alice', '@', 'internal-corp', '.invalid'].join('');
+  const fakeEmail = ['alice', '@', 'internal-corp', '.testing'].join('');
   const fakeLanIp = ['192', '168', '42', '17'].join('.');
   const fakeSecret = ['sk', 'ant', 'api03', 'AbCdEfGhIjKlMnOpQrStUv'].join('-');
   const cases = [

@@ -187,3 +187,59 @@ test('unanswered list path on a FIFO never blocks the read', () => {
     assert.ok(h.slimForInjection(fileBody).includes(`${path.join(dir, 'real.txt')}，用 fleet recent`));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// Reverse verification for the clearPointerLines env narrowing (01MAFGY59A5PN4YHHWCEM4YNK7): the SessionStart hook
+// hands latestHandoffPath (via clearPointerLines) only the env keys that chain actually reads, never the whole
+// process.env. POINTER_ENV_KEYS is that narrowed key list (exported for this probe) and pointerEnv() builds the env
+// from it. Two things must hold, so a fix that drops a key the chain reads goes red: (1) POINTER_ENV_KEYS is exactly
+// the set of keys the chain reads — every key it carries is behaviorally required (removing it changes the answer),
+// and it carries no key the chain does not read; (2) pointerEnv over a fixture source still resolves the handoff file.
+test('clearPointerLines env narrowing: POINTER_ENV_KEYS is exactly the keys latestHandoffPath reads', () => {
+  const { latestHandoffPath, pointerEnv, POINTER_ENV_KEYS } = require('./session-start.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-pointer-'));
+  try {
+    const handoffRoot = path.join(root, 'handoff');
+    const seatDir = path.join(handoffRoot, 'a--claude');
+    fs.mkdirSync(seatDir, { recursive: true });
+    const handoffFile = path.join(seatDir, '000001-20260101T000000Z-test.md');
+    fs.writeFileSync(handoffFile, '# handoff\n');
+    // A source env where every key the chain reads is set to a value the chain would act on.
+    const source = {
+      FLEET_ADDRESS: 'ns/courier/a--claude',
+      AUTOPILOT_FLEET_ADDRESS: 'ns/alt/a--claude',
+      FLEET_SEAT: 'seat-fallback',
+      FLEET_MEMBER: 'member-fallback',
+      CLAUDE_CODE_SESSION_ID: 'sess-1',
+      AUTOPILOT_IDENTITY_CACHE: '1',
+      AUTOPILOT_LIVE_DIR: path.join(root, 'live'),
+      XDG_RUNTIME_DIR: path.join(root, 'xdg'),
+      AUTOPILOT_HANDOFF_ROOT: handoffRoot,
+    };
+    // (1a) pointerEnv over the fixture source keeps exactly POINTER_ENV_KEYS and still resolves the handoff file.
+    const narrowed = pointerEnv(source);
+    assert.deepStrictEqual(Object.keys(narrowed).sort(), [...POINTER_ENV_KEYS].sort(),
+      'pointerEnv carries exactly POINTER_ENV_KEYS');
+    assert.strictEqual(latestHandoffPath({ session_id: 'sess-1' }, narrowed), handoffFile,
+      'pointerEnv output still resolves the handoff file');
+    // (1b) Every key POINTER_ENV_KEYS carries is behaviorally read: removing it from the narrowed env changes the
+    //      answer, so dropping a key from POINTER_ENV_KEYS (the fix) goes red here.
+    //      FLEET_ADDRESS drives resolveSeat; with every address/seat key gone the seat cannot resolve.
+    const noSeat = { ...narrowed, FLEET_ADDRESS: undefined, AUTOPILOT_FLEET_ADDRESS: undefined, FLEET_SEAT: undefined, FLEET_MEMBER: undefined };
+    assert.notStrictEqual(latestHandoffPath({ session_id: 'sess-1' }, noSeat), handoffFile,
+      'dropping the seat keys changes the answer');
+    //      AUTOPILOT_HANDOFF_ROOT drives resolveDir; dropping it falls back to the default home root.
+    assert.notStrictEqual(latestHandoffPath({ session_id: 'sess-1' }, { ...narrowed, AUTOPILOT_HANDOFF_ROOT: undefined }), handoffFile,
+      'dropping AUTOPILOT_HANDOFF_ROOT changes the answer');
+    //      FLEET_SEAT is read when no address is set: with the address keys gone, FLEET_SEAT alone resolves the seat.
+    const seatOnly = { ...narrowed, FLEET_ADDRESS: undefined, AUTOPILOT_FLEET_ADDRESS: undefined };
+    assert.strictEqual(latestHandoffPath({ session_id: 'sess-1' }, { ...seatOnly, FLEET_SEAT: 'a--claude' }), handoffFile,
+      'FLEET_SEAT is read when no address is set');
+    assert.notStrictEqual(latestHandoffPath({ session_id: 'sess-1' }, seatOnly), handoffFile,
+      'dropping FLEET_SEAT changes the answer');
+    // (2) POINTER_ENV_KEYS carries no key the chain does not read: the list is exactly the nine keys above.
+    assert.deepStrictEqual([...POINTER_ENV_KEYS].sort(), [
+      'AUTOPILOT_FLEET_ADDRESS', 'AUTOPILOT_HANDOFF_ROOT', 'AUTOPILOT_IDENTITY_CACHE', 'AUTOPILOT_LIVE_DIR',
+      'CLAUDE_CODE_SESSION_ID', 'FLEET_ADDRESS', 'FLEET_MEMBER', 'FLEET_SEAT', 'XDG_RUNTIME_DIR',
+    ].sort(), 'POINTER_ENV_KEYS is exactly the keys the chain reads');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

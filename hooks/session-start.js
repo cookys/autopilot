@@ -829,6 +829,25 @@ function latestHandoffPath(payload, env) {
   } catch { return null; }
 }
 
+// The env keys clearPointerLines -> latestHandoffPath is handed: only what that chain actually reads, never the whole
+// process.env (it holds the account token). pm-resume.js resolveSeat reads FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS /
+// FLEET_SEAT / FLEET_MEMBER / CLAUDE_CODE_SESSION_ID; its fleet whoami cache (fleet-identity-cache.js ->
+// fleet-hub-breaker.js stateBase) reads AUTOPILOT_IDENTITY_CACHE / FLEET_ADDRESS / AUTOPILOT_LIVE_DIR /
+// XDG_RUNTIME_DIR; handoff-store.js resolveDir reads AUTOPILOT_HANDOFF_ROOT. Exported so the reverse probe pins this
+// list against the chain (hooks/session-start.test.js): dropping any key from it changes latestHandoffPath's answer.
+const POINTER_ENV_KEYS = [
+  'FLEET_ADDRESS', 'AUTOPILOT_FLEET_ADDRESS', 'FLEET_SEAT', 'FLEET_MEMBER', 'CLAUDE_CODE_SESSION_ID',
+  'AUTOPILOT_IDENTITY_CACHE', 'AUTOPILOT_LIVE_DIR', 'XDG_RUNTIME_DIR', 'AUTOPILOT_HANDOFF_ROOT',
+];
+
+// Build the narrowed env from `source` (an env-like object), keeping only POINTER_ENV_KEYS. The call site passes
+// process.env; the probe passes a fixture source. Reads each key individually (source[k]), never the whole object.
+function pointerEnv(source) {
+  const out = {};
+  for (const key of POINTER_ENV_KEYS) out[key] = source[key];
+  return out;
+}
+
 // Only the 未結 count is parsed. The 在途 [...] line from fleet pm resume is routinely truncated (cut
 // mid-record, or carrying records with no status field), so counting it produced a confident 0 for work
 // that was still running. That number is not printed at all; the pointer line tells the reader to run
@@ -1258,7 +1277,11 @@ function run() {
         require('../scripts/lib/compaction-handoff.js').recordCoverage({ sessionId: payload.session_id, text });
       } catch { /* measurement only */ }
     }
-    const pointerLines = clearPointerLines({ source, moveVolatile, resumeBlock: resumeTextForPointer, payload, env: process.env });
+    // Only the keys clearPointerLines -> latestHandoffPath actually reads (pointerEnv; never the whole process.env:
+    // it holds the account token). Built key-by-key from process.env (process.env[key] is a single-key read).
+    const pointerSrcEnv = {};
+    for (const key of POINTER_ENV_KEYS) pointerSrcEnv[key] = process.env[key];
+    const pointerLines = clearPointerLines({ source, moveVolatile, resumeBlock: resumeTextForPointer, payload, env: pointerEnv(pointerSrcEnv) });
     const output = buildSessionStartOutput({
       context: pointerLines ? `${budget.text}\n${pointerLines}` : budget.text,
       claudePluginRoot: process.env.CLAUDE_PLUGIN_ROOT,
@@ -1278,4 +1301,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = { dedupeCompactDecisionCards, fitInjection, recoveryOriginalFor };
+module.exports = { dedupeCompactDecisionCards, fitInjection, recoveryOriginalFor, latestHandoffPath, pointerEnv, POINTER_ENV_KEYS }; // latestHandoffPath + pointerEnv + POINTER_ENV_KEYS: tests

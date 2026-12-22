@@ -825,12 +825,27 @@ fi
 # keep its worktree: resume is only possible from the same cwd.
 if [ "$STATUS" = completed ] && [ "$KEEP" -eq 0 ]; then
   if _wt_check_live_or_log_skip "dispatch-foreman.sh" "$WT" "$BRANCH" "foreman_completed_reap" "held_by_us"; then
-    exec {WT_LOCK_FD}>&-
-    WT_LOCK_FD=""
-    if git worktree remove --force "$WT" >/dev/null 2>&1; then
-      _wt_log_removal "dispatch-foreman.sh" "$WT" "$BRANCH" "foreman_completed_reap" "free" "removed"
+    wt_ticket=""
+    if [ -r "$RUN_DIR/brief.md" ]; then
+      wt_ticket="$(sed -n 's/^Fleet-Task:[[:space:]]*//p' "$RUN_DIR/brief.md" 2>/dev/null | head -1 | tr -d '[:space:]')" || wt_ticket=""
+    fi
+    [ -n "$wt_ticket" ] || wt_ticket="$RUN_ID"
+    leftover_reason=""
+    if leftover_reason="$(_wt_has_leftovers "$WT")"; then
+      printf 'dispatch-foreman: keeping worktree %s (ticket %s, reason %s)\n' \
+        "$WT" "$wt_ticket" "$leftover_reason" >&2
+      _wt_log_removal "dispatch-foreman.sh" "$WT" "$BRANCH" \
+        "leftover_kept:$wt_ticket:$leftover_reason" "held_by_us" "skipped"
+      _wt_record_retention "$WT" "leftover_files" || true
     else
-      _wt_log_removal "dispatch-foreman.sh" "$WT" "$BRANCH" "foreman_completed_reap" "free" "failed"
+      exec {WT_LOCK_FD}>&-
+      WT_LOCK_FD=""
+      if git worktree remove "$WT" >/dev/null 2>&1; then
+        _wt_log_removal "dispatch-foreman.sh" "$WT" "$BRANCH" "foreman_completed_reap" "free" "removed"
+      else
+        _wt_log_removal "dispatch-foreman.sh" "$WT" "$BRANCH" "foreman_completed_reap" "free" "failed"
+        _wt_record_retention "$WT" "remove_failed" || true
+      fi
     fi
   else
     _wt_record_retention "$WT" "live_process_cwd" || true

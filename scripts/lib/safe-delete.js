@@ -1404,6 +1404,7 @@ module.exports = {
   SCHEMA,
   REASON_CODES,
   createContext,
+  checkClean,
   judgeWorktree,
   judgeBranch,
   deleteWorktree,

@@ -52,10 +52,22 @@ function allCards(repo) {
 // The open questions only (status absent or 'open'): what "the card is closed" means to the owner's panel.
 const cards = (repo) => allCards(repo).filter((c) => !c.status || c.status === 'open');
 const inRepo = (ev, repo) => ({ ...ev, cwd: repo });
+// Simulate a card opened by an older version (origin permission_prompt): the current code never opens one.
+function legacyCard(env, repo, { session, origin = 'permission_prompt', question = 'legacy permission prompt card' } = {}) {
+  const od = path.join(ROOT, 'scripts', 'open-decision.js');
+  const payload = { cwd: repo, session, question, ...(origin ? { origin } : {}) };
+  const code = `const od=require(${JSON.stringify(od)});process.stdout.write(JSON.stringify(od.openDecision(${JSON.stringify(payload)})));`;
+  const r = spawnSync('node', ['-e', code], { encoding: 'utf8', env });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const j = JSON.parse(r.stdout);
+  assert.strictEqual(j.status, 'ok', j.message);
+  return { file: j.file, id: j.id };
+}
+const stateRecordFile = (stateDir) => path.join(stateDir, fs.readdirSync(stateDir).find((f) => /^_7-[0-9a-f]{8}\.json$/.test(f)));
 
 // ---------- hook path ----------
 
-test('Notification permission_prompt marks the entry BLOCKED_ON_PERMISSION and opens exactly one card', () => {
+test('Notification permission_prompt marks BLOCKED_ON_PERMISSION and opens no decision card', () => {
   const { live, repo, env } = mkEnv();
   feed(env, inRepo(PERM, repo));
   assert.strictEqual(readJ(attnFile(live)).pending[0].state, undefined, 'PermissionRequest alone is not yet BLOCKED (a prompt answered in seconds must not notify)');
@@ -67,40 +79,33 @@ test('Notification permission_prompt marks the entry BLOCKED_ON_PERMISSION and o
   assert.strictEqual(e.pane_id, '%7');
   assert.strictEqual(e.cwd, repo);
   assert.match(e.summary, /^Bash: rm -rf "\$\(cat cfg-pw\)" victim-b/);
-  const cs = cards(repo);
-  assert.strictEqual(cs.length, 1);
-  assert.strictEqual(cs[0].origin, 'permission_prompt');
-  assert.strictEqual(cs[0].opened_by_session, SID);
-  assert.match(cs[0].question, /權限確認框/);
-  assert.match(cs[0].question, /rm -rf/);
-  assert.match(cs[0].background, /pane %7/);
-  assert.ok(cs[0].background.includes(repo) && cs[0].background.includes(SID));
-  assert.strictEqual(e.decision_id, cs[0].id);
+  assert.strictEqual(e.decision_id, undefined);
+  assert.strictEqual(e.decision_file, undefined);
+  assert.strictEqual(cards(repo).length, 0);
+  assert.strictEqual(allCards(repo).length, 0);
 });
 
-test('duplicate Notification (and duplicate PermissionRequest) opens no second card', () => {
+test('duplicate Notification (and duplicate PermissionRequest) keeps one entry and opens no card', () => {
   const { live, repo, env } = mkEnv();
   feed(env, inRepo(PERM, repo));
   feed(env, inRepo(NOTIF, repo));
   feed(env, inRepo(NOTIF, repo));
   feed(env, inRepo(PERM, repo));
   feed(env, inRepo(NOTIF, repo));
-  assert.strictEqual(cards(repo).length, 1);
+  assert.strictEqual(cards(repo).length, 0);
   assert.strictEqual(readJ(attnFile(live)).pending.length, 1);
   assert.strictEqual(readJ(attnFile(live)).pending[0].state, 'BLOCKED_ON_PERMISSION');
 });
 
-test('clear on resolve: PostToolUse (approved) closes the card and removes the state', () => {
+test('clear on resolve: PostToolUse removes the state (no card was opened)', () => {
   const { live, repo, env } = mkEnv();
   feed(env, inRepo(PERM, repo));
   feed(env, inRepo(NOTIF, repo));
-  assert.strictEqual(cards(repo).length, 1);
+  assert.strictEqual(cards(repo).length, 0);
   feed(env, inRepo({ ...PERM, hook_event_name: 'PostToolUse', tool_response: {} }, repo));
   assert.ok(!fs.existsSync(attnFile(live)));
   assert.strictEqual(cards(repo).length, 0);
-  const kept = allCards(repo);
-  assert.strictEqual(kept.length, 1, 'cardtrail: the closed card is kept');
-  assert.strictEqual(kept[0].status, 'closed', 'closed, not pending_dispatch (a permission card has no executor)');
+  assert.strictEqual(allCards(repo).length, 0);
 });
 
 test('clear on deny (UserPromptSubmit) and on SessionEnd', () => {
@@ -108,17 +113,79 @@ test('clear on deny (UserPromptSubmit) and on SessionEnd', () => {
     const { live, repo, env } = mkEnv();
     feed(env, inRepo(PERM, repo));
     feed(env, inRepo(NOTIF, repo));
-    assert.strictEqual(cards(repo).length, 1, end);
+    assert.strictEqual(cards(repo).length, 0, end);
     feed(env, inRepo({ session_id: SID, hook_event_name: end }, repo));
     assert.ok(!fs.existsSync(attnFile(live)), end);
     assert.strictEqual(cards(repo).length, 0, end);
-    const kept = allCards(repo);
-    assert.strictEqual(kept.length, 1, end + ': the card is kept');
-    assert.ok(kept.every((c) => c.status === 'closed'), end + ': kept as closed, not pending_dispatch');
+    assert.strictEqual(allCards(repo).length, 0, end);
   }
 });
 
-test('a prompt answered before the Notification leaves no card; a late Notification cannot resurrect one', () => {
+test('legacy pointer: an attention entry decision_id still closes its card when the entry ends', () => {
+  for (const end of ['PostToolUse', 'Stop', 'UserPromptSubmit', 'SessionEnd']) {
+    const { live, repo, env } = mkEnv();
+    feed(env, inRepo(PERM, repo));
+    const card = legacyCard(env, repo, { session: SID });
+    const a = readJ(attnFile(live));
+    Object.assign(a.pending[0], { state: 'BLOCKED_ON_PERMISSION', decision_file: card.file, decision_id: card.id });
+    fs.writeFileSync(attnFile(live), JSON.stringify(a));
+    assert.strictEqual(cards(repo).length, 1, end);
+    const payload = end === 'PostToolUse' ? { ...PERM, hook_event_name: 'PostToolUse', tool_response: {}, cwd: repo } : { session_id: SID, hook_event_name: end, cwd: repo };
+    feed(env, payload);
+    assert.strictEqual(cards(repo).length, 0, `${end}: legacy card closed`);
+    assert.strictEqual(allCards(repo).find((c) => c.id === card.id).status, 'closed', `${end}: closed, not pending_dispatch`);
+  }
+});
+
+test("orphan legacy card: Stop/UserPromptSubmit/SessionEnd closes this session's permission_prompt card; other session and normal cards stay", () => {
+  for (const end of ['Stop', 'UserPromptSubmit', 'SessionEnd']) {
+    const { repo, env } = mkEnv();
+    const mine = legacyCard(env, repo, { session: SID });
+    const other = legacyCard(env, repo, { session: 'other-session' });
+    const normal = legacyCard(env, repo, { session: SID, origin: null, question: 'normal decision card' });
+    assert.strictEqual(cards(repo).length, 3, end);
+    feed(env, { session_id: SID, hook_event_name: end, cwd: repo });
+    const left = cards(repo);
+    assert.strictEqual(left.length, 2, end);
+    assert.ok(!left.some((c) => c.id === mine.id), `${end}: this session's legacy permission card is closed`);
+    assert.ok(left.some((c) => c.id === other.id), `${end}: another session's card is untouched`);
+    assert.ok(left.some((c) => c.id === normal.id), `${end}: a normal decision card is untouched`);
+    assert.strictEqual(allCards(repo).find((c) => c.id === mine.id).status, 'closed', end);
+  }
+});
+
+test('orphan legacy card stays open while another permission dialog is pending (subagent survives main Stop)', () => {
+  const { live, repo, env } = mkEnv();
+  const mine = legacyCard(env, repo, { session: SID });
+  feed(env, inRepo({ ...PERM, agent_id: 'sub-1' }, repo));
+  feed(env, { session_id: SID, hook_event_name: 'Stop', cwd: repo });
+  assert.ok(cards(repo).some((c) => c.id === mine.id), 'old card must not close while the subagent permission dialog is pending');
+  assert.ok(fs.existsSync(attnFile(live)));
+});
+
+test('no legacy card: decision file content and mtime are unchanged by Stop/UserPromptSubmit/SessionEnd', () => {
+  for (const end of ['Stop', 'UserPromptSubmit', 'SessionEnd']) {
+    const { repo, env } = mkEnv();
+    const other = legacyCard(env, repo, { session: 'other-session' });
+    legacyCard(env, repo, { session: SID, origin: null, question: 'normal decision card' });
+    const before = fs.readFileSync(other.file, 'utf8');
+    const past = new Date('2020-01-01T00:00:00Z');
+    fs.utimesSync(other.file, past, past);
+    const mtime = fs.statSync(other.file).mtimeMs;
+    feed(env, { session_id: SID, hook_event_name: end, cwd: repo });
+    assert.strictEqual(fs.readFileSync(other.file, 'utf8'), before, `${end}: bytes unchanged`);
+    assert.strictEqual(fs.statSync(other.file).mtimeMs, mtime, `${end}: mtime unchanged`);
+    assert.strictEqual(cards(repo).length, 2, end);
+  }
+});
+
+test('no legacy card at all: Stop does not create a decisions dir', () => {
+  const { repo, env } = mkEnv();
+  feed(env, { session_id: SID, hook_event_name: 'Stop', cwd: repo });
+  assert.ok(!fs.existsSync(path.join(repo, '.git', 'autopilot', 'decisions')));
+});
+
+test('a prompt answered before the Notification leaves no BLOCKED state and no card', () => {
   const { live, repo, env } = mkEnv();
   feed(env, inRepo(PERM, repo));
   feed(env, inRepo({ ...PERM, hook_event_name: 'PostToolUse', tool_response: {} }, repo));
@@ -127,25 +194,26 @@ test('a prompt answered before the Notification leaves no card; a late Notificat
   assert.strictEqual(cards(repo).length, 0);
 });
 
-test("another session's card is never closed", () => {
-  const { live, repo, env } = mkEnv();
+test("another session's legacy card is never closed", () => {
+  const { repo, env } = mkEnv();
+  const other = legacyCard(env, repo, { session: 'other-session' });
   feed(env, inRepo(PERM, repo));
   feed(env, inRepo(NOTIF, repo));
-  const other = { ...PERM, session_id: 'other-session' };
-  feed(env, inRepo(other, repo));
-  feed(env, inRepo({ ...other, hook_event_name: 'SessionEnd' }, repo));
+  feed(env, inRepo({ session_id: SID, hook_event_name: 'Stop' }, repo));
   assert.strictEqual(cards(repo).length, 1);
-  assert.ok(fs.existsSync(attnFile(live)));
+  assert.strictEqual(cards(repo)[0].id, other.id);
 });
 
 test('cwd outside a git repo: state is still written, no card, exit 0', () => {
-  const { live, env } = mkEnv();
+  const { live, repo, env } = mkEnv();
   const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-plain-'));
   feed(env, inRepo(PERM, plain));
   feed(env, inRepo(NOTIF, plain));
   const e = readJ(attnFile(live)).pending[0];
   assert.strictEqual(e.state, 'BLOCKED_ON_PERMISSION');
   assert.strictEqual(e.decision_id, undefined);
+  assert.strictEqual(cards(repo).length, 0);
+  assert.strictEqual(cards(plain).length, 0);
 });
 
 test('knob AUTOPILOT_AWAITING_OWNER=off: no state, no card', () => {
@@ -232,7 +300,7 @@ function watch(env, repo, stateDir, textFile, nowMs, extra = []) {
   return JSON.parse(r.stdout.trim());
 }
 
-test('watch CLI: pending -> BLOCKED_ON_PERMISSION with one card -> repeat reports no new card -> cleared closes it', () => {
+test('watch CLI: pending -> BLOCKED_ON_PERMISSION with no card -> repeat -> cleared', () => {
   const { repo, env } = mkEnv();
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-state-'));
   const text = path.join(stateDir, 'pane.txt');
@@ -241,13 +309,16 @@ test('watch CLI: pending -> BLOCKED_ON_PERMISSION with one card -> repeat report
   assert.strictEqual(cards(repo).length, 0);
   const hit = watch(env, repo, stateDir, text, 11500);
   assert.strictEqual(hit.verdict, 'BLOCKED_ON_PERMISSION');
+  assert.strictEqual(hit.card, null);
   assert.match(hit.command, /rm -rf/);
   assert.ok(hit.frame.includes('Dangerous rm operation'));
-  const rec = readJ(path.join(stateDir, fs.readdirSync(stateDir).find((f) => /^_7-[0-9a-f]{8}\.json$/.test(f))));
+  const rec = readJ(stateRecordFile(stateDir));
   assert.ok(rec.fired && rec.pane === '%7' && rec.session === 'pane-_7' && rec.cwd === repo && rec.frame === hit.frame && rec.command === hit.command, 'state record carries frame, command, pane, session, cwd');
-  assert.strictEqual(cards(repo).length, 1);
-  assert.strictEqual(watch(env, repo, stateDir, text, 20000).verdict, 'BLOCKED_ON_PERMISSION');
-  assert.strictEqual(cards(repo).length, 1, 'no second card for the same prompt');
+  assert.ok(!('card' in rec), 'the state record carries no card pointer');
+  assert.strictEqual(cards(repo).length, 0);
+  const again = watch(env, repo, stateDir, text, 20000);
+  assert.strictEqual(again.verdict, 'BLOCKED_ON_PERMISSION');
+  assert.strictEqual(cards(repo).length, 0, 'still no card for the same prompt');
   fs.writeFileSync(text, 'prompt answered, normal screen\n');
   assert.strictEqual(watch(env, repo, stateDir, text, 21000).verdict, 'cleared');
   assert.strictEqual(cards(repo).length, 0);
@@ -266,11 +337,11 @@ test('watch CLI: prompt gone after 5 s -> no card ever', () => {
   assert.strictEqual(cards(repo).length, 0);
 });
 
-test('watch CLI: the hook got there first (attention says BLOCKED) -> no second card', () => {
+test('watch CLI: the hook got there first (attention says BLOCKED) -> watcher reports BLOCKED with card null, no card', () => {
   const { live, repo, env } = mkEnv();
   feed(env, inRepo(PERM, repo));
   feed(env, inRepo(NOTIF, repo));
-  assert.strictEqual(cards(repo).length, 1);
+  assert.strictEqual(cards(repo).length, 0);
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-state-'));
   const text = path.join(stateDir, 'pane.txt');
   fs.writeFileSync(text, PANE);
@@ -278,7 +349,7 @@ test('watch CLI: the hook got there first (attention says BLOCKED) -> no second 
   const hit = watch(env, repo, stateDir, text, 11000, ['--session', SID]);
   assert.strictEqual(hit.verdict, 'BLOCKED_ON_PERMISSION');
   assert.strictEqual(hit.card, null);
-  assert.strictEqual(cards(repo).length, 1);
+  assert.strictEqual(cards(repo).length, 0);
   assert.ok(fs.existsSync(attnFile(live)));
 });
 
@@ -299,42 +370,54 @@ function firePrompt(env, repo, stateDir, extra = []) {
   return watch(env, repo, stateDir, text, 11000, extra);
 }
 
-test('class B: the pane is gone (capture fails) -> the watcher closes the card it opened and drops its state, exit 3', () => {
+test('class B: the pane is gone (capture fails) -> a legacy state card is closed and the state dropped, exit 3', () => {
   const { repo, env } = mkEnv();
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-state-'));
   const sock = path.join(stateDir, 'no-such.sock');
-  assert.strictEqual(firePrompt(env, repo, stateDir, ['--socket', sock]).verdict, 'BLOCKED_ON_PERMISSION');
+  const hit = firePrompt(env, repo, stateDir, ['--socket', sock]);
+  assert.strictEqual(hit.verdict, 'BLOCKED_ON_PERMISSION');
+  assert.strictEqual(hit.card, null);
+  assert.strictEqual(cards(repo).length, 0);
+  const recFile = stateRecordFile(stateDir);
+  const rec = readJ(recFile);
+  const legacy = legacyCard(env, repo, { session: rec.session });
+  fs.writeFileSync(recFile, JSON.stringify({ ...rec, card: { file: legacy.file, id: legacy.id } }));
   assert.strictEqual(cards(repo).length, 1);
   const r = watchRaw(env, repo, stateDir, ['--socket', sock]);
   assert.strictEqual(r.status, 3, r.stderr);
-  assert.strictEqual(cards(repo).length, 0, 'the card of a vanished pane is closed');
+  assert.strictEqual(cards(repo).length, 0, 'the legacy card of a vanished pane is closed');
   assert.deepStrictEqual(fs.readdirSync(stateDir).filter((f) => f.endsWith('.json')), [], 'the state record is removed');
 });
 
-test('class C: the hook opened the card first, the watcher (same session) opens no second one', () => {
+test('class C: the hook reports first, the watcher (same session) also opens no card', () => {
   const { repo, env } = mkEnv();
   feed(env, inRepo(PERM, repo));
   feed(env, inRepo(NOTIF, repo));
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-state-'));
   const hit = firePrompt(env, repo, stateDir, ['--session', SID]);
   assert.strictEqual(hit.verdict, 'BLOCKED_ON_PERMISSION');
-  assert.strictEqual(cards(repo).length, 1, 'one card for one prompt');
+  assert.strictEqual(hit.card, null);
+  assert.strictEqual(cards(repo).length, 0, 'no card for a permission prompt');
 });
 
-test('class C: the watcher opened the card first (same session and socket), the hook then opens no second one', () => {
+test('class C: the watcher reports first (same session and socket), the hook then opens no card', () => {
   const { repo, env } = mkEnv({ TMUX: '/x/a.sock,4242,0' });
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-state-'));
-  firePrompt(env, repo, stateDir, ['--session', SID, '--socket', '/x/a.sock']);
-  assert.strictEqual(cards(repo).length, 1);
+  assert.strictEqual(firePrompt(env, repo, stateDir, ['--session', SID, '--socket', '/x/a.sock']).card, null);
+  assert.strictEqual(cards(repo).length, 0);
   feed(env, inRepo(PERM, repo));
   feed(env, inRepo(NOTIF, repo));
-  assert.strictEqual(cards(repo).length, 1, 'one card for one prompt');
+  assert.strictEqual(cards(repo).length, 0, 'no card for a permission prompt');
 });
 
-test('class D: a run with a different --session than the one that opened the card still closes it', () => {
+test('class D: a run with a different --session still closes the legacy state card with the session that opened it', () => {
   const { repo, env } = mkEnv();
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-state-'));
   firePrompt(env, repo, stateDir);
+  const recFile = stateRecordFile(stateDir);
+  const rec = readJ(recFile);
+  const legacy = legacyCard(env, repo, { session: rec.session });
+  fs.writeFileSync(recFile, JSON.stringify({ ...rec, card: { file: legacy.file, id: legacy.id } }));
   assert.strictEqual(cards(repo).length, 1);
   const empty = path.join(stateDir, 'empty.txt');
   fs.writeFileSync(empty, 'normal screen\n');
@@ -350,34 +433,42 @@ test('class D: two tmux servers with the same pane id keep separate state', () =
   watch(env, repo, stateDir, text, 0, ['--socket', '/x/a.sock']);
   watch(env, repo, stateDir, text, 0, ['--socket', '/x/b.sock']);
   assert.strictEqual(fs.readdirSync(stateDir).filter((f) => f.endsWith('.json')).length, 2);
+  assert.strictEqual(cards(repo).length, 0);
 });
 
-// ---------- g2: a card is reused only by the same session and the same tmux socket ----------
+// ---------- g2: legacy cards of another session/socket are never reused or closed ----------
 
-test("g2: an old open card of session S1 is not reused by a new prompt of S2 in the same pane and cwd; S1's card stays", () => {
+test("g2: an old legacy card of session S1 is not touched by a new prompt of S2 in the same pane and cwd", () => {
   const { repo, env } = mkEnv();
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-state-'));
-  firePrompt(env, repo, stateDir, ['--session', 'S1-died-without-sessionend']);
+  const legacy = legacyCard(env, repo, { session: 'S1-died-without-sessionend' });
+  assert.strictEqual(firePrompt(env, repo, stateDir, ['--session', SID]).card, null);
   assert.strictEqual(cards(repo).length, 1);
   feed(env, inRepo(PERM, repo));
   feed(env, inRepo(NOTIF, repo));
   const all = cards(repo);
-  assert.strictEqual(all.length, 2, 'the new session gets its own card');
-  assert.ok(all.some((c) => c.background.includes(`session ${SID}`)));
-  assert.ok(all.some((c) => c.background.includes('session S1-died-without-sessionend')), "the other owner's card is left open");
+  assert.strictEqual(all.length, 1, 'neither a watcher nor the hook opens a card');
+  assert.strictEqual(all[0].id, legacy.id, "the other owner's card is left open");
 });
 
-test('g2: two tmux sockets with the same pane id and cwd get two cards; closing one leaves the other open', () => {
+test('g2: two tmux sockets with the same pane id and cwd keep separate state and close only their own legacy card', () => {
   const { repo, env } = mkEnv();
   const sA = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-state-'));
   const sB = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-state-'));
   assert.strictEqual(firePrompt(env, repo, sA, ['--session', SID, '--socket', '/x/a.sock']).verdict, 'BLOCKED_ON_PERMISSION');
   assert.strictEqual(firePrompt(env, repo, sB, ['--session', SID, '--socket', '/x/b.sock']).verdict, 'BLOCKED_ON_PERMISSION');
-  assert.strictEqual(cards(repo).length, 2, 'one card per socket');
+  assert.strictEqual(cards(repo).length, 0, 'no card is opened for either socket');
+  const recA = readJ(stateRecordFile(sA));
+  const recB = readJ(stateRecordFile(sB));
+  const legacyA = legacyCard(env, repo, { session: recA.session });
+  const legacyB = legacyCard(env, repo, { session: recB.session });
+  fs.writeFileSync(stateRecordFile(sA), JSON.stringify({ ...recA, card: { file: legacyA.file, id: legacyA.id } }));
+  fs.writeFileSync(stateRecordFile(sB), JSON.stringify({ ...recB, card: { file: legacyB.file, id: legacyB.id } }));
+  assert.strictEqual(cards(repo).length, 2);
   const empty = path.join(sA, 'empty.txt');
   fs.writeFileSync(empty, 'normal screen\n');
   assert.strictEqual(watch(env, repo, sA, empty, 13000, ['--session', SID, '--socket', '/x/a.sock']).verdict, 'cleared');
   const left = cards(repo);
-  assert.strictEqual(left.length, 1, 'the second prompt is still blocked and keeps its card');
-  assert.ok(left[0].background.includes('socket /x/b.sock'));
+  assert.strictEqual(left.length, 1, 'the second socket still keeps its own legacy card');
+  assert.strictEqual(left[0].id, legacyB.id);
 });

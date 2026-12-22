@@ -23,14 +23,17 @@
  *                                        create this entry. UserPromptSubmit and SessionEnd end it (Stop still ends every main-thread entry).
  *   Notification permission_prompt    -> heartbeat (updated_at) only; never creates a file, so a late Notification cannot resurrect
  *                                        PERMWATCH: the oldest permission entry not yet marked also becomes state "BLOCKED_ON_PERMISSION" (the prompt is
- *                                        still up ~6 s after PermissionRequest) and opens ONE owner-panel card (hooks/permission-block-lib.js); the card
- *                                        closes with the entry (PostToolUse / Stop / UserPromptSubmit / SubagentStop / SessionEnd). Detection only: no key is sent.
+ *                                        still up ~6 s after PermissionRequest); it opens NO decision card (hooks/permission-block-lib.js).
+ *                                        Detection only: no key is sent.
  *   PostToolUse                       -> end the exact (agent_id, tool_name, digest) entry; else the OLDEST permission/question entry of
  *                                        the same (agent_id, tool_name) (Tab-to-amend changes the input); NEVER another agent's entry
  *   Stop | UserPromptSubmit           -> end main-thread entries (agent_id null) and idle; subagent entries survive
  *                                        (UserPromptSubmit is the ONLY end for a human deny/Esc of a main-thread dialog)
  *   SubagentStop(agent_id)            -> end that agent's entries (the only end for a human-denied subagent dialog)
  *   SessionEnd                        -> end everything
+ * Legacy cards: entries that still carry decision_id close their card when the entry ends. Cards with origin permission_prompt
+ * and opened_by_session = this session whose pointer is lost are closed on this session's Stop / UserPromptSubmit / SessionEnd
+ * when no permission dialog remains pending (hooks/permission-block-lib.js closeOrphanCards).
  * Consequence: an approved subagent dialog keeps showing until that agent's PostToolUse (the main-thread limitation, now for subagents).
  * Also maintains <live>/turn/<sid>.json (schema "autopilot.session-turn/1", mods P1W TURN, same knob):
  * UserPromptSubmit -> state "active"; Stop -> "ended" (since = now); SessionEnd -> removed. Payloads with
@@ -113,9 +116,9 @@ function inputDigest(input) {
   return require('crypto').createHash('sha256').update(JSON.stringify(canon(input === undefined ? null : input))).digest('hex').slice(0, 16);
 }
 
-// PERMWATCH: the optional fields a Notification permission_prompt adds to a permission entry (see permission-block-lib.js).
-// cwd / pane_id come from the PermissionRequest; state + decision_* appear once the prompt has stayed up long enough for
-// Claude Code to notify (about 6 s), and ride along on every rewrite.
+// PERMWATCH: the optional fields a permission entry carries (see permission-block-lib.js).
+// cwd / pane_id come from the PermissionRequest; state appears once the prompt has stayed up long enough for Claude Code
+// to notify (about 6 s). decision_file / decision_id are legacy pointers from older versions, kept so they still close.
 function blockedFields(e) {
   const o = {};
   for (const k of ['cwd', 'pane_id', 'state', 'decision_file', 'decision_id']) if (typeof e[k] === 'string' && e[k]) o[k] = e[k];
@@ -128,6 +131,12 @@ function closeGoneCards(p, prev, next) {
     if (!e.decision_id || next.some((n) => n.decision_id === e.decision_id)) continue;
     try { require('./permission-block-lib.js').closeBlockedCard(e.decision_file, e.decision_id, p.session_id); } catch (err) { L.failOpen('awaiting-owner/permission-card', err); }
   }
+}
+
+// Close legacy permission_prompt cards of this session whose pointer is lost, once no permission dialog is still pending.
+function closeOrphanCardsIfClear(p, remaining) {
+  if (remaining.some((e) => e.kind === 'permission')) return;
+  try { require('./permission-block-lib.js').closeOrphanCards(p.cwd, p.session_id); } catch (err) { L.failOpen('awaiting-owner/permission-card-sweep', err); }
 }
 
 // The entries of a parsed attention file; an old-shape file (no `pending`) is one main-thread entry.
@@ -216,21 +225,27 @@ function handle(p) {
   if (ev === 'PostToolUse' || ev === 'UserPromptSubmit' || ev === 'Stop' || ev === 'SessionEnd') {
     // Hot path (every tool call / prompt): one stat, no lock when nothing is pending. Removing a
     // missing file is a no-op, so skipping the lock for the end events is behaviour-identical.
-    if (!require('fs').existsSync(file)) return;
+    if (!require('fs').existsSync(file)) {
+      if (ev === 'Stop' || ev === 'UserPromptSubmit') closeOrphanCardsIfClear(p, []);
+      else if (ev === 'SessionEnd') closeOrphanCardsIfClear(p, []);
+      return;
+    }
   }
   if (ev === 'SessionEnd') {
     const cur = L.readJsonFile(file);
     if (cur && cur.schema === 'autopilot.attention/1') closeGoneCards(p, entriesOf(cur), []);
     L.removeFile(file);
+    closeOrphanCardsIfClear(p, []);
     return;
   }
 
+  let remaining = [];
   L.withLock(file, () => {
     const cur = L.readJsonFile(file);
     const hasFile = cur && cur.schema === 'autopilot.attention/1';
     const entries = hasFile ? entriesOf(cur) : [];
     const projectKey = hasFile ? cur.project_key : undefined;
-    const commit = (next) => { closeGoneCards(p, entries, next); writeEntries(file, p, next, projectKey, now); };
+    const commit = (next) => { closeGoneCards(p, entries, next); writeEntries(file, p, next, projectKey, now); remaining = next; };
     if (ev === 'UserPromptSubmit' || ev === 'Stop') {
       commit(entries.filter((e) => e.agent_id !== null));
     } else if (ev === 'PostToolUse') {
@@ -255,14 +270,11 @@ function handle(p) {
       }
     } else if (ev === 'Notification' && notifType === 'permission_prompt') {
       // PERMWATCH: the prompt is still up when Claude Code notifies (about 6 s after PermissionRequest). The oldest permission
-      // entry not yet marked becomes BLOCKED_ON_PERMISSION and opens ONE card; a repeat Notification finds it marked and only heartbeats.
+      // entry not yet marked becomes BLOCKED_ON_PERMISSION (no card); a repeat Notification finds it marked and only heartbeats.
       const fresh = entries.filter((e) => e.kind === 'permission' && !e.state).sort(bySince)[0];
       if (fresh) {
         const pb = require('./permission-block-lib.js');
-        const card = pb.openBlockedCard({ cwd: fresh.cwd || p.cwd, sessionId: p.session_id, paneId: fresh.pane_id, socket: pb.socketFromTmuxEnv(process.env.TMUX), summary: fresh.summary });
-        commit(entries.map((e) => (e === fresh
-          ? { ...e, state: require('./permission-block-lib.js').STATE, ...(card ? { decision_file: card.file, decision_id: card.id } : {}) }
-          : { ...e })));
+        commit(entries.map((e) => (e === fresh ? { ...e, state: pb.STATE } : { ...e })));
       } else if (entries.some((e) => e.kind !== 'idle')) commit(entries.map((e) => ({ ...e })));
     } else if (ev === 'Notification' && notifType === 'idle_prompt') {
       if (entries.some((e) => e.kind !== 'idle')) return; // a real prompt outranks idle
@@ -278,6 +290,7 @@ function handle(p) {
       }]);
     }
   });
+  if (ev === 'UserPromptSubmit' || ev === 'Stop') closeOrphanCardsIfClear(p, remaining);
 }
 
 // UserPromptSubmit work for the host process (advisory-relay.js, default-on): end any pending wait, then

@@ -89,7 +89,7 @@ test('CLI: idle pane -> verdict idle', () => {
   assert.equal(out.pane, '%7');
 });
 
-test('CLI: held prompt -> pending then BLOCKED_ON_PERMISSION with one card', () => {
+test('CLI: held prompt -> pending then BLOCKED_ON_PERMISSION with no decision card', () => {
   const { repo, env } = initRepo();
   const stateDir = fs.mkdtempSync(path.join(TMP_ROOT, 'state-'));
   const text = path.join(stateDir, 'pane.txt');
@@ -101,6 +101,7 @@ test('CLI: held prompt -> pending then BLOCKED_ON_PERMISSION with one card', () 
   assert.equal(r.status, 0, r.stderr);
   const hit = JSON.parse(r.stdout.trim());
   assert.equal(hit.verdict, 'BLOCKED_ON_PERMISSION');
+  assert.equal(hit.card, null);
   assert.match(hit.command, /rm -rf/);
   const decisions = path.join(repo, '.git', 'autopilot', 'decisions');
   const open = fs.existsSync(decisions)
@@ -109,7 +110,7 @@ test('CLI: held prompt -> pending then BLOCKED_ON_PERMISSION with one card', () 
       return (j.decisions || []).filter((d) => !d.status || d.status === 'open');
     })
     : [];
-  assert.equal(open.length, 1);
+  assert.equal(open.length, 0, 'a permission prompt opens no decision card');
   fs.writeFileSync(text, 'answered\n');
   r = runCli(env, repo, stateDir, text, 12000);
   assert.equal(JSON.parse(r.stdout.trim()).verdict, 'cleared');

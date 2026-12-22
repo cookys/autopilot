@@ -257,8 +257,9 @@ function buildExclusions(dir) {
   for (const rel of [...rels.keys()]) {
     let st;
     try { st = fs.lstatSync(path.join(dir, rel)); } catch (e) {
-      addIssue(rel, 'unreadable_entry', `lstat:${e.code || 'ERR'}`);
       rels.delete(rel);
+      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') continue;
+      addIssue(rel, 'unreadable_entry', `lstat:${e.code || 'ERR'}`);
       continue;
     }
     if (st.isSymbolicLink()) { rels.set(rel, st.size); continue; } // a link is not the build output it points at
@@ -363,7 +364,7 @@ function verifyArchive(archivePath, originalDir, expected) {
 }
 
 function listingSignature(entries) {
-  return entries.map((e) => `${e.rel}|${e.kind}|${e.size}|${Math.round(e.mtimeMs)}`).join('\n');
+  return entries.map((e) => `${e.rel}|${e.kind}|${e.size}|${Math.round(e.mtimeMs)}|${e.sha256 || ''}`).join('\n');
 }
 
 // --- pre-flight ----------------------------------------------------------------------------------
@@ -397,6 +398,15 @@ function nearestExisting(p) {
     if (up === cur) return path.resolve(p);
     cur = up;
   }
+}
+
+function realpathForContainment(p) {
+  const abs = path.resolve(p);
+  const existing = nearestExisting(abs);
+  let real;
+  try { real = fs.realpathSync(existing); } catch { return abs; }
+  const tail = path.relative(existing, abs);
+  return tail ? path.join(real, tail) : real;
 }
 
 // --- usage ---------------------------------------------------------------------------------------
@@ -449,12 +459,13 @@ function utcStamp(now = new Date()) {
 }
 
 function pickArchivePath(archiveDir, name) {
+  const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
   const base = path.join(archiveDir, `${name}.tar.gz`);
-  if (!fs.existsSync(base)) return base;
+  if (!exists(base)) return base;
   const stamp = utcStamp();
   let candidate = path.join(archiveDir, `${name}.${stamp}.tar.gz`);
   let seq = 1;
-  while (fs.existsSync(candidate)) {
+  while (exists(candidate)) {
     candidate = path.join(archiveDir, `${name}.${stamp}-${seq}.tar.gz`);
     seq += 1;
   }
@@ -490,17 +501,18 @@ function applyOne(dir, row, opts, ctx) {
     return keep(chosen.reason);
   }
 
-  // d. old enough, using the last mtime the walk already saw (excluded build dirs absent, no cap).
-  let freshMtime = null;
+  // d. old enough, using the last mtime the walk already saw (excluded build dirs absent, no cap),
+  // plus the directory's own mtime so a just-touched directory is not archived.
+  let freshMtime = mtimeOf(dir);
   for (const e of packed) {
-    if (freshMtime === null || e.mtimeMs > freshMtime) freshMtime = e.mtimeMs;
+    if (e.mtimeMs > freshMtime) freshMtime = e.mtimeMs;
   }
-  if (freshMtime !== null && ctx.nowMs - freshMtime < ctx.minAgeMs) {
+  if (freshMtime > 0 && ctx.nowMs - freshMtime < ctx.minAgeMs) {
     return keep(`too_new:${Math.max(1, Math.round((ctx.nowMs - freshMtime) / 60000))}min`);
   }
 
   // e. pack, excluding rebuildable build output; never overwrite an existing archive.
-  const archivePath = pickArchivePath(opts.archiveDir, row.name);
+  let archivePath = pickArchivePath(opts.archiveDir, row.name);
   const staged = `${archivePath}.${process.pid}.${Date.now()}.tmp`;
   discard(staged);
   const pack = packTree(dir, packed, staged);
@@ -512,18 +524,42 @@ function applyOne(dir, row, opts, ctx) {
 
   // g. the original must not have moved while the pack was being read, and no process may have
   // entered it since step a.
-  if (listingSignature(walkTree(dir, excludeRel)) !== listingSignature(packed)) {
+  if (ctx.inj && typeof ctx.inj.beforeRecheck === 'function') ctx.inj.beforeRecheck(dir);
+  const recheck = walkTree(dir, excludeRel);
+  if (recheck.issues && recheck.issues.length) {
+    out.issues = recheck.issues;
+    const chosen = recheck.issues.find((i) => i.reason === 'unreadable_entry') || recheck.issues[0];
+    discard(staged);
+    return keep(chosen.reason);
+  }
+  if (listingSignature(recheck) !== listingSignature(packed)) {
     discard(staged);
     return keep('changed_during_pack');
   }
   const liveAgain = findLivePids(dir, { procRoot: ctx.procRoot });
   if (liveAgain === null || liveAgain.length > 0) { discard(staged); return keep('live_process_cwd_before_delete'); }
+  const lockAgain = probeWorktreeLock(dir);
+  if (lockAgain !== 'free') { discard(staged); return keep(`lock_${lockAgain}_before_delete`); }
 
   // publish the verified archive under a fresh path; an existing file is never replaced.
-  try { fs.renameSync(staged, archivePath); } catch (e) {
-    discard(staged);
-    return keep(`archive_move_failed:${e.code || 'ERR'}`);
+  let published = null;
+  for (;;) {
+    if (ctx.inj && typeof ctx.inj.beforePublish === 'function') ctx.inj.beforePublish(archivePath);
+    try {
+      fs.linkSync(staged, archivePath);
+      published = archivePath;
+      break;
+    } catch (e) {
+      if (e.code === 'EEXIST') {
+        archivePath = pickArchivePath(opts.archiveDir, row.name);
+        continue;
+      }
+      discard(staged);
+      return keep(`archive_move_failed:${e.code || 'ERR'}`);
+    }
   }
+  discard(staged);
+  archivePath = published;
   out.archive = archivePath;
   out.archive_sha256 = sha256File(archivePath);
   out.files = packed.filter((e) => e.kind === 'file' || e.kind === 'link').length;
@@ -536,7 +572,7 @@ function applyOne(dir, row, opts, ctx) {
   // directory is kept and the new archive is discarded.
   const pending = manifestRow({ ...out, result: 'archived_pending_delete', why: 'pending_delete' });
   try { appendManifest(pending); } catch {
-    discard(archivePath);
+    discard(published);
     out.archive = null;
     out.archive_sha256 = null;
     out.restore = null;
@@ -580,10 +616,12 @@ function run(argv, inj = {}) {
     throw new UsageError(`--root must be a real directory: ${opts.root}. ${USAGE}`);
   }
 
-  if (insideOf(opts.archiveDir, opts.root)) {
+  const rootReal = fs.realpathSync(opts.root);
+  const archiveReal = realpathForContainment(opts.archiveDir);
+  if (insideOf(archiveReal, rootReal)) {
     throw new UsageError(`--archive-dir must not be inside --root (${opts.archiveDir}). ${USAGE}`);
   }
-  if (insideOf(opts.root, opts.archiveDir)) {
+  if (insideOf(rootReal, archiveReal)) {
     throw new UsageError(`--root must not be inside --archive-dir (${opts.root}). ${USAGE}`);
   }
   if (isVolatile(nearestExisting(opts.archiveDir))) {
@@ -639,7 +677,7 @@ function run(argv, inj = {}) {
       + `(${needBytes} bytes plus 20%). ${USAGE}`);
   }
 
-  const ctx = { nowMs, minAgeMs: opts.minAgeHours * 3600000, procRoot: inj.procRoot };
+  const ctx = { nowMs, minAgeMs: opts.minAgeHours * 3600000, procRoot: inj.procRoot, inj };
   const processed = [];
   for (const row of selected) {
     // One directory's failure must not stop the next one.

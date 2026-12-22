@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=both detached setsid branches in scripts/dispatch-hetero.sh and its mirror platforms/codex/plugin/scripts/dispatch-hetero.sh, the added grep-count assertions and executable bit in hooks/tests/dispatch-hetero-stderr-fd.test.sh, and the removal of the stray fd-listing artifact file; evidence=both script files have identical pre/post blob hashes (fa1889c035..8518e3a8a7) and unset HETERO_ORIG_STDERR immediately after closing the fd in both WT_LOCK_FD and non-WT_LOCK_FD branches before source/detached_main, both BRE grep patterns in the test match the two setsid lines in $SCRIPT and $MIRROR without unintended expansion, and the deleted file was an accidental /proc/fd dump; conclusion=the diff cleanly closes and unsets HETERO_ORIG_STDERR across both mirrored launchers with matching test verification and no in-scope correctness, security, or completeness defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-rlcJQY",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-rlcJQY",
       "error": null,
       "usage": {
         "total_tokens": 10701,

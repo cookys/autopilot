@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=both wait-dispatch-results.js mirrors (--ack receipt write, sha256 match, overdue loop), the no-ack path, and scripts/wait-dispatch-results.test.js; evidence=the receipt stores the sha256 of the result bytes and is accepted only when key, sha256, and acknowledged_at all match; overdue walks snap.done from snapshot(resultsDir, expect) and increments only when unacknowledged and the exit-file mtime is older than 600000ms; writeFileSync runs only under opts.ack; the test expects overdue 1 at an 11-minute exit mtime and 0 after --ack, so dropping the field or the ack write fails it; both script hunks are the same f4425be2f1..bc84c9d2e8 change; conclusion=the frozen ack binding, requested-key scope, exit-mtime threshold, no-ack behavior, red-on-revert test, and mirror match all hold, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-zTWGjZ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-zTWGjZ",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=Git identity fixtures, negative-control isolation, existing gates and Codex mirror parity; evidence=both files contain identical email substitutions, t@t remains nonempty, and empty or missing identity cases and assertions remain unchanged; conclusion=the fixture-only changes preserve the existing acceptance conditions and introduce no reachable product failure",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-asEvOZ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-asEvOZ",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

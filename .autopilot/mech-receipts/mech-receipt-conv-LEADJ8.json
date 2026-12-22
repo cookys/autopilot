@@ -20,7 +20,7 @@
         "🟠 [collect-report-truncation] MUST-FIX With 100 unreadable tasks having 26-character IDs and an 8 KiB Linux stderr pipe whose reader temporarily pauses, the individual warnings fit but the new aggregate report exceeds the remaining capacity. Immediate process.exit() discards queued writes, losing the skipped count and potentially the all-unreadable error. Set process.exitCode and return from both collect branches so pending output drains.\nclass: undrained-collect-output\nclass_sites: [\"scripts/lead-judge-replay.js:657\",\"scripts/lead-judge-replay.js:699\",\"scripts/lead-judge-replay.js:702\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:657\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:699\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:702\"]"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-g44VtK",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-g44VtK",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

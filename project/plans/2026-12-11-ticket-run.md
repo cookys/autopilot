@@ -12,4 +12,4 @@ scope:
 ```
 
 ## Review log
-- neon（gemini-4-neon-high）g1～g3 FIX-THEN-SHIP，g4 SHIP-AS-IS（/fast/seats-twgame/tmp/gates/gb2/rv4.json）。affected-suites --fast 7 套 0 failed。
+- neon（gemini-4-neon-high）g1～g3 FIX-THEN-SHIP，g4 SHIP-AS-IS（/fast/seats-user/tmp/gates/gb2/rv4.json）。affected-suites --fast 7 套 0 failed。

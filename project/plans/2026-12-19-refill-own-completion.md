@@ -2,7 +2,7 @@
 
 ## 範圍與先決條件
 
-PM 選 A：autopilot 擁有完成流程，沿用 D（`scripts/dispatch-refill.sh`）認領、H（`scripts/dispatch-hetero.sh`）鎖及 T（`scripts/ticket-run.sh`）審查／發行紀錄。S 是 `scripts/refill-sweep.sh`。先完成分類收件、prepared spec 匯入及既有 pipeline 的復原／盤點，再啟用新 completion 路徑；非實作類別須有具名接手者，不能被派成實作。這是上線前置條件，不假設已完成。Incident evidence 第 5 點只證明兩次 committed 後缺 branch、未見於凍結的 pipe.result；不能推論永久遺失（`/fast/seats-twgame/tmp/refillplan.md`）。
+PM 選 A：autopilot 擁有完成流程，沿用 D（`scripts/dispatch-refill.sh`）認領、H（`scripts/dispatch-hetero.sh`）鎖及 T（`scripts/ticket-run.sh`）審查／發行紀錄。S 是 `scripts/refill-sweep.sh`。先完成分類收件、prepared spec 匯入及既有 pipeline 的復原／盤點，再啟用新 completion 路徑；非實作類別須有具名接手者，不能被派成實作。這是上線前置條件，不假設已完成。Incident evidence 第 5 點只證明兩次 committed 後缺 branch、未見於凍結的 pipe.result；不能推論永久遺失（`/fast/seats-user/tmp/refillplan.md`）。
 
 ## 現況（以本 checkout 行號為準）
 

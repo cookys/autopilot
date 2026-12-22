@@ -20,7 +20,7 @@
         "{\"claim\":\"🟠 [version-gate-widened] MUST-FIX the installer now accepts any higher version in the same major, such as 1.18.0 when the extension targets ^1.17.15. The previous gate required an exact match, so this widens an existing gate contrary to the review constraint and can install against an unverified version. Normalize the declared pin and require an exact version match.\",\"class\":\"version-gate-widened\",\"class_sites\":[\"scripts/install-opencode.sh:44\"]}"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-zUAsoO",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-zUAsoO",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

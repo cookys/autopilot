@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=timestamp separator validation, negative control, mirror consistency and existing gates; evidence=both implementations use identical [Tt ] separators, the regression test checks actual CLI exit 2, the reverted separator mutation checks exit 0, and existing timestamp assertions remain intact; conclusion=the diff closes the whitespace acceptance gap without weakening existing validation or introducing an in-scope defect",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-bG8rLr",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-bG8rLr",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

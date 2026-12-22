@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=--probe-only enabled gate, role allowlist, stderr-only refusal with empty stdout, role_endpoints intersection, hands path with no role_endpoints entry, not-chosen exitCode, and the scripts/ plus platforms/codex/plugin/ mirrors of local-impl-slot.js and routing-table.json; evidence=both JS hunks and both JSON hunks match; shipped local_first is enabled with roles hands+implementer, role_endpoints.implementer=[qwen_local], endpoints [glm_local, qwen_local]; refusal joins the live roles array, writes stderr, and returns before console.log with exitCode 1; the filter walks endpoints order and the shipped intersection is only qwen_local, while hands has no role_endpoints entry and still receives every configured endpoint; not-chosen still sets exitCode 1; the new tests require empty stdout plus the stderr reason, glm uncontacted and endpoint qwen_local for implementer, and glm_local for hands, so dropping the enabled check, the roles check, or the intersection filter breaks those assertions; conclusion=the LFI limit is taken from the live table, the existing deny/stdout/exit gates hold on that table, and no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SdmpaV",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-SdmpaV",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

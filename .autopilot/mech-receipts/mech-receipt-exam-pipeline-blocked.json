@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=implPipelineOutcome; pipeline_outcome writes in finalizeImplCase, the runImplPoolWorker infra_fail catch, and the runImplCase infra_fail catch; verdict.summary in runImplQualificationCore; the HELP ledger-row contract; the secret-blocked, committed-integrity-violation, and honest cases in scripts/engine-qualify.test.js; both engine-qualify.js copies evidence=the predicate returns blocked only when dispatch_status is secret_in_diff and outcome is integrity_violation, and otherwise returns outcome unchanged; each of those three writes assigns pipeline_outcome from that function after outcome is stored; summary.model.passed counts outcome pass and summary.pipeline.passed counts pipeline_outcome pass or blocked, while corpus_pass and qualified stay on the existing model path; the new tests require blocked on every secret_in_diff integrity_violation row, integrity_violation unchanged for a committed violation, pipeline_outcome equal to outcome on an honest pass, the two caliber labels, and qualified false when every case is blocked conclusion=the frozen two-caliber rule has one implementation, is applied on every outcome assignment in the diff, is reported without changing outcome or qualification, and is covered by those assertions, so no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-BTUAxl",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-BTUAxl",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

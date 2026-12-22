@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=g1Readout in scripts/convergence-readout.js and platforms/codex/plugin/scripts/convergence-readout.js, the preserved failure and unqualified counters, both exit paths, and the extended plus new G1 tests; evidence=both copies share the identical hunk (7e716958b4..ffb939db0f); failures still increment only on status==='failed'; every non-seat implementer manifest still increments unqualified before the G1(a)/G1(b) split; success stays exit 0 and read errors stay exit 2; the new fixture yields G1(a)=1 from the degraded muse/m dispatch and G1(b)=9 with top five codex/x=3,grok/g=2,e4/m=1,e5/m=1,e6/m=1 (nobody/m tied at 1 and sorted sixth); removing the new lines makes those asserts fail; conclusion=live counts, mirror parity, and the existing gates all hold, so no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-l6MjJa",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-l6MjJa",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

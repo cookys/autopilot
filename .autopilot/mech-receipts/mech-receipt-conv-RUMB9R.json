@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=merge conflict resolution, sandbox ignore rules, per-dispatch state initialization, and Codex mirror consistency; evidence=all shown conflict markers are removed, both sandbox exclusions remain, and both ticket-run.sh copies identically reset IMPL_REASON and NOOP_KIND alongside existing state before JSON parsing; conclusion=the diff preserves both branches' intended behavior without weakening existing gates or introducing a reachable product failure",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-QOmRgE",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-QOmRgE",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -20,7 +20,7 @@
         "🔵 [fifo-fill-sync] CUT/FOLLOW-UP The marker precedes FIFO filling, so a delayed filler can let the reverted implementation print and release the lock before the pipe fills. Fill synchronously using nonblocking writes until EAGAIN, then publish the marker. This is test timing hardening excluded from the current release.\nclass: unsynchronized-test-fixture\nclass_sites: [\"hooks/tests/dispatch-hetero-reuse-timeout.test.sh:599\",\"hooks/tests/dispatch-hetero-reuse-timeout.test.sh:600\",\"hooks/tests/dispatch-hetero-reuse-timeout.test.sh:601\",\"hooks/tests/dispatch-hetero-reuse-timeout.test.sh:630\"]"
       ],
       "no_finding_proof": "checked=continuation-add failure handling, lock release ordering, diagnostic retention, Codex mirror and regression-test changes; evidence=both production copies close and clear the lock descriptor before printing the retained diagnostic, preserve the return code and output path, and leave success cleanup intact; conclusion=no reachable product regression appears in the supplied delta and the remaining fixture timing concern is explicitly nonblocking",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-McDHdd",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-McDHdd",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

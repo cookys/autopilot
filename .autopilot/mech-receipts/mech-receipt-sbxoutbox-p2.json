@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=both fleet-readonly-broker.js copies (allowedRead/spawnRead, shapeOf, runWrite, fetchAllowedIds), both fleet-readonly-shim.js outbox paths, both dispatch-hetero.sh sandbox_setup argv handoffs, AUTOPILOT_OUTBOX config keys, and scripts/tests/fleet-readonly-limited-write.test.js; evidence=shapeOf accepts only `task comment|progress` with one non-flag id and one non-flag text, so send, task result, done/approve, and any `--waiting-on`/stage argv return rc 2 with no fleet write; every write re-queries `tasks --all --json` and allows only the outside-sandbox ticket argv plus rows whose parent_task_id or parent_id matches, otherwise rc 2; bare progress states, byte length above 4000, and writesUsed>=20 are refused before spawn; scanText runs on the single argv `[sandbox <engine> <dispatch-id>] ` plus text and a hit is rc 2; the shim appends `$AUTOPILOT_OUTBOX/comments.jsonl` only for rc 1 comment/progress and skips rc 2; allowedRead is the previous read enumeration moved into spawnRead; the new test requires a prefixed comment on the dispatched ticket and prefixed progress on the child, and rc 2 with an empty write log for the other ticket, send, task result, `--waiting-on`, bare `waiting`, 4001-byte text, and a runtime secret sample; conclusion=P2 limited write is enforced on the broker side of the socket, the read-only verbs stay on the old allowlist, and no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-HJdpeT",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-HJdpeT",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

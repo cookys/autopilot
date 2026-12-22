@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=buildBoard refill gap, stillRunning continue, handed-in, and prevEnd update in scripts/local-dispatch-board.js and platforms/codex/plugin/scripts/local-dispatch-board.js, plus the new in-flight refill test; evidence=the start/onDate/gap>=0/gap<=refillSecs check now runs before the stillRunning continue, so an open run with a prior end counts, while continue still skips handed-in and prevEnd so a live run is not a later predecessor; completed rows still refill against the previous prevEnd and then update handed-in and prevEnd; both JS copies match; the new test seeds a committed end at T(500) and a running start at T(470) and expects running_local 1 and refills_today 1, matching a 30s gap inside the existing refill predicate; conclusion=the open-run refill fix meets the stated behavior, completed-run accounting stays intact, and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SvffQY",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-SvffQY",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

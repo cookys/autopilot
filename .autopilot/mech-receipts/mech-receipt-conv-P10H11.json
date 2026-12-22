@@ -20,7 +20,7 @@
         "{\"claim\":\"🟠 [first-scan-timestampless] MUST-FIX the first-scan timestamp guard drops timestamp-less rejection messages and queued-command attachments, including the attachment format used by the new test. The scan then advances the offset, so a rejection already present at the first stop is never dispatched. Handle timestamp-less eligible rows on the first scan and add a test with the attachment present before that scan.\",\"class\":\"first-scan-message-loss\",\"class_sites\":[\"hooks/redo-on-reject.js:31\",\"platforms/codex/plugin/hooks/redo-on-reject.js:31\"]}"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-5WkSnE",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-5WkSnE",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

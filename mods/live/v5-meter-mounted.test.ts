@@ -9,7 +9,7 @@ const PACK = JSON.stringify({
   coverage: {
     'host-a': { expected: 137, got: 88, missing: 49, retention_days: 7, no_data: false },
     'host-b': { expected: 81, got: 86, missing: 5, retention_days: 4, no_data: false },
-    'host-c': { expected: 137, got: 125, missing: 12, retention_days: 7, no_data: false },
+    hostc: { expected: 137, got: 125, missing: 12, retention_days: 7, no_data: false },
   },
   evidence: { lines: [] },
 })
@@ -71,12 +71,12 @@ test('v5 spend page: the wide band draws the three metering rows whole (no …) 
   const tree = await h.key('5')
   const all = text(tree)
   expect(all).toContain('5 花費')
-  for (const row of ['host-a 88/137 缺 49 · 留 7 日', 'host-b 86/81 缺 5 · 留 4 日', 'host-c 125/137 缺 12 · 留 7 日']) expect(all, row).toContain(row)
+  for (const row of ['host-a 88/137 缺 49 · 留 7 日', 'host-b 86/81 缺 5 · 留 4 日', 'hostc  125/137 缺 12 · 留 7 日']) expect(all, row).toContain(row)
   expect(all).not.toContain('…')
   const colour = (needle: string) => pieces(tree).find(([t]) => t.includes(needle))?.[1]
   expect(colour('host-a 88/137')).toBe('remember')
   expect(colour('host-b 86/81')).toBeUndefined()
-  expect(colour('host-c 125/137')).toBeUndefined()
+  expect(colour('hostc  125/137')).toBeUndefined()
 })
 
 test('v5 spend page: the docked pane draws the metering block in place of the fleet lanes', async ($, on) => {
@@ -87,7 +87,7 @@ test('v5 spend page: the docked pane draws the metering block in place of the fl
   expect(all).toContain('計量覆蓋')
   expect(all).toContain('host-a  覆蓋 88/137（缺 49）· 保留 7 日')
   expect(all).toContain('host-b  覆蓋 86/81（缺 5）· 保留 4 日')
-  expect(all).toContain('host-c  覆蓋 125/137（缺 12）· 保留 7 日')
+  expect(all).toContain('hostc   覆蓋 125/137（缺 12）· 保留 7 日')
   expect(all).toContain('證據：尚無生產者（約 11-30）')
   expect(all).not.toContain('艦隊 ·')
   const colour = (needle: string) => pieces(tree).find(([t]) => t.includes(needle))?.[1]

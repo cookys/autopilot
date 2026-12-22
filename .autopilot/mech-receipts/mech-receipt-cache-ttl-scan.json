@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=stdout draining, directory enumeration failures, transcript read failures, diagnostic privacy, regression tests and Codex mirror parity; evidence=both scanner copies set process.exitCode to 3 after reporting and route both I/O failure paths through fail() with fixed content-free diagnostics and exit 2. Regression tests cover a delayed pipe with 10000 hits and both unreadable resource cases; conclusion=both required fixes are implemented consistently, and relative-root classification is explicitly deferred",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-LZRifl",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-LZRifl",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

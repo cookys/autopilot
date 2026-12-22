@@ -12,4 +12,4 @@ scope:
 ```
 
 ## Review log
-- 審查：agy gemini-4-neon-high SHIP-AS-IS（/fast/seats-twgame/tmp/trunk1/W3.rv）。
+- 審查：agy gemini-4-neon-high SHIP-AS-IS（/fast/seats-user/tmp/trunk1/W3.rv）。

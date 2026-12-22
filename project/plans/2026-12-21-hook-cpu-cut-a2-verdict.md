@@ -6,9 +6,9 @@ PM 規則：一支 gate 的誤擋比真攔截多，就直接刪掉。
 
 ## 0. 資料與方法
 
-- 資料：本席 14 天 transcript 副本（`/fast/seats-twgame/tmp/hookcut/tx/*.jsonl`，18 檔，唯讀）。解析 473,470 行 JSONL（8 行壞行略過），全窗 2026-12-05T20:36Z～2026-12-21T14:38Z。
+- 資料：本席 14 天 transcript 副本（`/fast/seats-user/tmp/hookcut/tx/*.jsonl`，18 檔，唯讀）。解析 473,470 行 JSONL（8 行壞行略過），全窗 2026-12-05T20:36Z～2026-12-21T14:38Z。
 - block 定義：`tool_result.is_error` 為真，且文字含各 hook 專屬特徵訊息（pm-terminal-call-guard：`BLOCKED: fleet 終態呼叫`；foreman-guard：deny reason 開頭的 `foreman-guard: `），按 `tool_use_id` 去重。抽出 foreman-guard 191 筆、pm-terminal-call-guard 105 筆，與計畫 §1 表的 tx 去重數完全一致（191／105），方法有效。
-- 分類：臨時 node 腳本（本席 sandbox scratch，未進 repo；原定的 `/fast/seats-twgame/tmp/hookcut/` 為唯讀掛載建不了目錄）。pm 依任務定義：終態呼叫包進迴圈、管線、命令替換，或一行多筆終態呼叫＝真攔截；原指令無害的單發呼叫（單號解析、狀態未知、successor 等）＝誤擋。foreman 依計畫 §1 同套語意：輪詢迴圈與含等待語意（前景 `sleep`、`tail -f`、`inotifywait`、`watch`）＝真攔截；單發唯讀查詢無等待語意＝誤擋。每筆用指令結構特徵與 guard 自回傳的規則關鍵詞雙軌核對，liveness-poll 誤擋群另以去內容的結構骨架人工抽核。
+- 分類：臨時 node 腳本（本席 sandbox scratch，未進 repo；原定的 `/fast/seats-user/tmp/hookcut/` 為唯讀掛載建不了目錄）。pm 依任務定義：終態呼叫包進迴圈、管線、命令替換，或一行多筆終態呼叫＝真攔截；原指令無害的單發呼叫（單號解析、狀態未知、successor 等）＝誤擋。foreman 依計畫 §1 同套語意：輪詢迴圈與含等待語意（前景 `sleep`、`tail -f`、`inotifywait`、`watch`）＝真攔截；單發唯讀查詢無等待語意＝誤擋。每筆用指令結構特徵與 guard 自回傳的規則關鍵詞雙軌核對，liveness-poll 誤擋群另以去內容的結構骨架人工抽核。
 - 本檔只寫歸納類別與次數，不引用 transcript 原文；類別詞彙取自 guard 原始碼字串。
 
 ## 1. 時間窗（git log）

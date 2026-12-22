@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=implementation retries, review resends, checkout freshness, placement controls, verdict gates and Codex mirror; evidence=the diff preserves retry caps, passes the active repair brief, refreshes changed tips, rejects contradictory no_verdict responses and adds assertions using observed dispatch counts, checkout contents and arguments. Both script diffs match. Tests were inspected statically; conclusion=no concrete in-scope correctness, security or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-bnX16T",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-bnX16T",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

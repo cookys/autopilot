@@ -20,7 +20,7 @@
         "🔵 [fifo-test-timeout] CUT/FOLLOW-UP Reverting the guard would hang the synchronous FIFO regression test indefinitely. Run the probe in a child process with a bounded timeout so the negative control fails deterministically. Test timing is excluded from this release gate.\nclass: unbounded-test-probe\nclass_sites: [\"hooks/session-start.test.js:180\"]"
       ],
       "no_finding_proof": "checked=FIFO handling, inline fallback, regular-file readability, mirror consistency and regression assertions; evidence=both implementations identically guard reads with isFile(), retain the original body on non-files or exceptions, and preserve the existing readability check. The added test covers FIFO fallback and regular-file shortening; conclusion=the supplied diff addresses the demonstrated production failure without weakening existing gates, leaving only nonblocking test hardening",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-hpmG3N",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-hpmG3N",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

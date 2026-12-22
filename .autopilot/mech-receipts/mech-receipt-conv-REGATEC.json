@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=documented REGATE_CMD, trusted gate selection, worktree context, argument preservation, timeout, failure propagation and Codex mirror; evidence=the wrapper changes into the supplied worktree and executes the trusted AP script with all four original arguments and a configurable 900-second default timeout, the regression test checks recorded cwd and arguments plus rc=23 against a conflicting successful candidate gate, and both mirrors match; conclusion=the diff preserves existing gate requirements and demonstrates no reachable in-scope product failure",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8FHaud",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-8FHaud",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

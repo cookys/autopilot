@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/ticket-run.sh CLI parsing/validation, per-step state JSON persistence, all four step pipelines (impl/review/tests/merge) and timeouts, dry-run mode, fail-closed gating, hook/rule constraints, hooks/tests/ticket-run.test.sh coverage, docs/scripts-inventory.md, and docs/dev/scripts-index.md; evidence=ticket-run.sh validates 26-char ULID and required flags (exit 2), wraps external commands with 3600/1800/300/120s timeouts, parses stdout-only JSON via process.argv without shell injection, computes a three-dot diff against resolved 40-hex SHAs, checks out the feature branch before affected-suites, sets AUTOPILOT_MERGE_MESSAGE_FILE with QC-Verdict and Fleet-Task trailers on --no-ff merge, avoids Claude/force-push/stash/--no-verify, supports TICKET_RUN_HETERO/REVIEW/SUITES seams, and ticket-run.test.sh exercises usage errors, merged (2 parents + trailers), impl_failed, needs_fix, red, dry_run, branch checkout, incremental --out writes, git failure handling, stderr isolation, and three-dot diff; conclusion=all specification requirements and safety rules are satisfied with no concrete in-scope failure remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-4HP02t",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-4HP02t",
       "error": null,
       "usage": {
         "total_tokens": 36672,

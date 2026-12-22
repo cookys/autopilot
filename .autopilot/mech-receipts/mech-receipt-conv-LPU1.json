@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=delta vs already-reviewed head 50c2060a: scripts/tmp-residue-allowlist.json removal of the scripts/lane-pipe/test/owner.sh pool=$(mktemp -d) item, plus the stubbed owner.sh in the supplied diff; evidence=the allowlist hunk deletes only that object (file scripts/lane-pipe/test/owner.sh, match pool=$(mktemp -d)) and leaves neighboring entries and JSON commas intact; the rewritten scripts/lane-pipe/test/owner.sh and platforms/codex/plugin/scripts/lane-pipe/test/owner.sh keep tmp=$(mktemp -d) and no longer contain pool=$(mktemp -d); conclusion=the stale allowlist row that check-tmp-residue-registry would flag as allowlist_stale is gone, the remaining tmp=$(mktemp -d) allowlist row still matches the stub test, and no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-41itVQ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-41itVQ",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

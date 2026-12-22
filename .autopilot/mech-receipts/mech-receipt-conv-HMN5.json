@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=HMN5 pre-launch local-model-names check in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh, unrostered-endpoint warning in scripts/lib/local-model-names.js and platforms/codex/plugin/scripts/lib/local-model-names.js, mirror parity, gate preservation, and regression/negative-control coverage in hooks/tests/dispatch-hetero-local-default.test.sh; evidence=both script/lib mirror pairs have identical git blob hashes (24f6890389..0f198b84be and 16e28f9d09..877ea994e6), dispatch-hetero.sh quotes all arguments, safely captures exit status under set -e (|| _lmn_rc=$?), aborts via die_precondition on rc 2 before worker launch, emits stderr warnings on rc != 0 or warning:* output without relaxing existing gates, and dispatch-hetero-local-default.test.sh verifies both unknown-model rejection against dynamically derived TABLE_IMPL_ENDPOINT/TABLE_IMPL_MODEL (plus empty claude-calls, which turns red if the check is reverted) and accepted-model worker invocation in a6b; conclusion=all HMN5 review criteria and correctness/security checks are satisfied with no in-scope MUST-FIX remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-84g2uj",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-84g2uj",
       "error": null,
       "usage": {
         "total_tokens": 23119,

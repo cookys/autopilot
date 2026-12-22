@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=runAuto confirming lstat in scripts/repo-residue-sweep.js and platforms/codex/plugin/scripts/repo-residue-sweep.js (same markerFinal===null branch); absent/error lstat hooks and both auto-reap tests; computeNeedsHuman export injection; deadline git shim worktree/list match; evidence=only ENOENT/ENOTDIR leave markerRereadFailed clear, any other lstat error including a missing code sets it and the later valid===false line does not clear it, and lstat success still sets markerStillThere so the delete set only shrinks; sticky lstat-only injection from the Nth call makes the confirming lstat see ENOENT (removal) or EACCES (keep why=marker_reread_failed, dir survives, skipped result after pending remove); spec run repo-residue-sweep.test.js 24/0 and dispatch-residue 44/0; export replace is a prefix so changePresentAtTip still parses and computeNeedsHuman is still injected; shim matches adjacent argv worktree/list so a third -c still hits the 3rd-call sleep; conclusion=lstat-error-as-absent and absent-hook-misses-confirm hold, and this delta adds no mis-delete or permanent never-reap path",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-FCqLdG",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-FCqLdG",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

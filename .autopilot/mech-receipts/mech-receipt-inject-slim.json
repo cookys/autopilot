@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/compaction-handoff.js, platforms/codex/plugin/scripts/lib/compaction-handoff.js, hooks/state-checkpoint-budget.test.js, and hooks/tests/compaction-handoff.test.sh for resumeListsWork filtering, fleetBufferWarning preamble scoping, ReDoS/quoting safety, and copy parity; evidence=RESUME_FAIL_LINE_RE filters failure lines per-line without blocking valid work lines, fleetBufferWarning restricts buffer-failure detection to !! lines before the first ### subsection so task titles mentioning ENOBUFS/maxBuffer/ERR_CHILD_PROCESS_STDIO_MAXBUFFER stay intact, both library copies have identical hashes (6cafff6a8f), and both unit and shell tests cover the false-positive and fallback cases; conclusion=all changes match the intended contract with no correctness, security, or completeness defects remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-CO2kJ4",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-CO2kJ4",
       "error": null,
       "usage": {
         "total_tokens": 9099,

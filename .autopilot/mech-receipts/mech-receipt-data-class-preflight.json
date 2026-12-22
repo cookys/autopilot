@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=preflight lane/operator/family/lane-gate plus local and runner-only skips; famOf, registryFamily, and privateFamilyOk in privateNameOk and checkLaneStrict; meta operator row and the codex mirror; qualification-exam lane and EXAM_LANE; Lane header injection in prepareImplCase; engine-qualify forQualifyOptions before case work; QRP http preflight; supplier-preflight.test.js acceptance cases; evidence=an undeclared lane fails step lane, an unregistered label or host fails step operator and prints the registry row, an unmatched model id fails step family, muse-ember-1.1 and meta/ ids resolve to operator meta only after the static family is unknown, private_lane lets lane 308 accept that family while zhipu, kimi, unknown names, and transcript checks stay refused, loopback and runner-only seats skip the registry, and the scripts and codex copies carry the same registry, policy, preflight, and qualify wiring; conclusion=the onboarding gate fails closed for unregistered remote suppliers and the synthetic exam lane is declared internal with a Lane header, so no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-UpCEHx",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-UpCEHx",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

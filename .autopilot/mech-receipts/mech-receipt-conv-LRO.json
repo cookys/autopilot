@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=prefetch gate and all five die_precondition paths in both mirrored dispatch-hetero.sh copies; stdout-only `fleet task show` capture; cc-shim test green, `--runner local`, red 1, red 2, red 3, keep, and noisy-stderr cases; worktree count and prompt order assertions; evidence=both files share index f59d8c007a..8a1ccb5ee9 and the same gate (FLEET_READONLY and SANDBOX=read-only or IS_CCSHIM), leaving the codex seat equivalent and the earlier `--sandbox bwrap` refusal untouched; every prefetch refusal string includes `; hint:`; task show stays command-substitution stdout with done-when optional; the test derives the worktree count before/after, pins the ticket header, body, done_when line, banner-before-brief order, and `task show`/`done-when` log lines, and the red/keep cases go red if prefetch is swallowed, `task show` leaks, the hint is missing, or fleet stderr enters the prompt; conclusion=the LRO seat extension meets the frozen spec and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-bqwt21",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-bqwt21",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

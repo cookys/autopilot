@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/fleet-read.js, scripts/release-wait-backfill.js, scripts/ticket-reconcile.js, their platforms/codex/plugin/scripts/ mirrors, scripts/ticket-reconcile.test.js, docs/dev/scripts-index.md, and docs/scripts-inventory.md; evidence=all three mirrored script files match byte-for-byte by git blob hash (0934bbb6f4, e5193d283f, 1387277e8a), release-wait-backfill.js preserves its envelope-completeness and exit-3 gates via lib/fleet-read.js, ticket-reconcile.js computes summary/balance_ok dynamically from post-apply rows without shelling out or executing ticket body text, and regression tests (8)-(12) pin R1 typed-wait discrimination, dead-pid/n/a-scope R2 verdict, bare/warning-decorated array parsing in childTickets, --live-ref plus --all fallback in findMerge, and not_all_met readback reporting so reverting any fix turns the assertions red; conclusion=all acceptance criteria and convergence constraints are met with no in-scope MUST-FIX remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-V4VcsJ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-V4VcsJ",
       "error": null,
       "usage": {
         "total_tokens": 47430,

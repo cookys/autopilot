@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh (dispatch_residue_closeout, cleanup, INT/TERM/HUP traps, detached declare -f, three AFTER_RUN_REEXEC persist sites); both lane-launch.sh match_task_branch; both lane-pipe/after-run.sh write_receipt; evidence=both hetero blobs are a971cf81f3..7e7c3d1428; the only deletions are trap lines replaced by AFTER_RUN_SIGNALLED plus the same exit, and detached traps still call record_interrupted_worktree before exit; explicit dispatch_residue_closeout remains before emit/mkdir so the new no-receipt return does not run on that call and DISPATCH_CLOSEOUT_DONE makes a later call a no-op, while lane_after_run_hook is only in cleanup() after that closeout (|| true, so a hook return cannot skip the rest); wta helper names stay on the setsid declare -f list with the lane hook fns added; hook stand-down is only REEXEC=1 and empty OUTCOME_STATUS, and detached/finalizer/post-emit persists use REEXEC=0 or non-empty OUTCOME_STATUS; match_task_branch still does rbtpl=\"$(expand \"$tpl\")\" before the case compare; failed_ticket_run still passes \",\\\"ticket_run_rc\\\":$tr_rc\"; conclusion=wta termination closeout still runs on these exits, the accepted-attempt --after-run hook still runs after it, and the three g3 fixes are intact, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-35UOLh",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-35UOLh",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

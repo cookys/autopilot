@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=Kimi broker path preconditions, worker-start group resolution, negative controls and Codex mirror; evidence=the work root is checked independently before quota lookup, the socket permission guard remains intact, group exceptions emit the client message on stderr line one with exit code 1, both regressions have targeted assertions, and both production diffs match; conclusion=the changes address both reported failure paths without weakening existing gates, and no reachable in-scope product defect remains in the supplied diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-f3N0yg",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-f3N0yg",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

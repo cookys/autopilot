@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=success JSON selection, multiline fleet stub, regression assertions, negative control and Codex mirror; evidence=both parser copies identically require ok === true, the stub emits separate JSON lines, and the regression checks the created ID, excludes the progress ID and verifies one dispatch with no error. Removing the guard would select the progress ID and fail the assertion; conclusion=the supplied progress-first scenario is corrected without weakening existing gates, and no reachable in-scope product defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-zRvlmd",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-zRvlmd",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

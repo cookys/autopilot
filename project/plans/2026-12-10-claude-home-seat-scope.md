@@ -23,4 +23,4 @@ scope:
 ```
 
 ## Review log
-- grok-4.7 五代（/fast/seats-twgame/tmp/gates/rv5/chg*.out）；g5 FIX-THEN-SHIP 一條（printf/echo 非讀者組合）依 PM 01M9FX644Z 裁 A 列已知限制，不再追。
+- grok-4.7 五代（/fast/seats-user/tmp/gates/rv5/chg*.out）；g5 FIX-THEN-SHIP 一條（printf/echo 非讀者組合）依 PM 01M9FX644Z 裁 A 列已知限制，不再追。

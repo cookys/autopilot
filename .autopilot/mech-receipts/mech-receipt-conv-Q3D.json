@@ -20,7 +20,7 @@
         "🔵 [test-timeout-position] CUT/FOLLOW-UP All five node:test calls place timeout options after the callback, so the intended 60-second timeout is ignored. Move the options before the callback. This affects test timing only and is excluded from the current release gate.\nclass: misplaced-test-options\nclass_sites: [\"scripts/lib/fleet-read.test.js:56\",\"scripts/lib/fleet-read.test.js:67\",\"scripts/lib/fleet-read.test.js:77\",\"scripts/lib/fleet-read.test.js:97\",\"scripts/lib/fleet-read.test.js:109\"]"
       ],
       "no_finding_proof": "checked=flat completeness validation, legacy fallback, conflicting envelopes, regression assertions and Codex mirror parity; evidence=both implementations require strict boolean true, allow legacy fallback only when the top-level field is absent, preserve nested rejection and return code 3 on incomplete reads, while the new missing-field and non-boolean assertions would fail against the baseline; conclusion=no reachable product regression or weakened completeness gate remains within the supplied review scope",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-PpQuc2",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-PpQuc2",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=status selection, no-output denominator, reopen counting, regression assertions, mirror consistency and existing gates; evidence=usableStatus selects the first trimmed nonempty string, invalid-only task arrays return null while empty arrays preserve zero reopens, added assertions distinguish both previous failures, both production copies share blob 2a160e327b and no existing assertions were weakened; conclusion=the supplied diff addresses both reachable failures without introducing an observable in-scope regression",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-HZdoYk",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-HZdoYk",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

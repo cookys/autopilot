@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=Q3R2 live-child detection, negative controls, unavailable-source handling, existing gates and Codex mirror; evidence=classification reads fleet child live output dynamically, matching children select R5, empty fixtures select R2, missing binaries and invalid output report unknowable, removing the child check breaks the R5 assertion, and both implementation diffs match; conclusion=the supplied diff preserves existing liveness gates and satisfies the stated acceptance criteria under static review",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-LWkvQI",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-LWkvQI",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

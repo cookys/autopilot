@@ -20,7 +20,7 @@
         "🔵 [cross-courier-short-assignee] REVOKED: a non-empty assignee_addr is the only holder, so ns1/cB/w1 plus assignee w1 is not held\nclass: cross-courier-mix\nclass_sites: [\"scripts/lib/seat-addr.js:60\", \"platforms/codex/plugin/scripts/lib/seat-addr.js:60\"]"
       ],
       "no_finding_proof": "checked=scripts and platforms/codex seat-addr.js, handoff-profiles pm.js and worker.js, pm-accept-drain.sh, pm-handoff-write.js, tests/handoff-entry-fulladdr.test.js, fleet task_table assignee/assignee_addr; evidence=holderValues uses only a non-empty assignee_addr, the unit case {assignee_addr:ns1/cB/w1, assignee:w1} is false, and the worker fixture keeps bare w1 while dropping the other courier, other namespace, foreign addr-plus-short, and title-only rows; pm resume, --check, and the drain pass ns/courier/member after @-strip and AUTOPILOT_FLEET_ADDRESS fallback, and a 3-segment --seat is unchanged; conclusion=the prior mix is fixed on reachable fleet rows and the 1A full-address entry points plus short-name fallback meet the plan, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-HZ59we",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-HZ59we",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

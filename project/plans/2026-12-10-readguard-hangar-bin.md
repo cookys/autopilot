@@ -22,4 +22,4 @@ scope:
 ```
 
 ## Review log
-- grok-4.7 low 實作；grok-4.7 medium 審一輪 SHIP-AS-IS，0 條（/fast/seats-twgame/tmp/gates/sfr/rv.out）。
+- grok-4.7 low 實作；grok-4.7 medium 審一輪 SHIP-AS-IS，0 條（/fast/seats-user/tmp/gates/sfr/rv.out）。

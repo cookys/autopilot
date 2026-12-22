@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=schedule emission, timeout parsing, markerless compatibility, Case 4 negative control and Codex mirrors; evidence=both producers emit schedule-end before execution, both parsers exclude subsequent scheduled lines while preserving rc processing and markerless behavior, and Case 4 asserts exit 3, excludes nightly and retains both selected suites; conclusion=the diff prevents suite output from extending the schedule without weakening existing gates, and no reachable in-scope product failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-26GZPo",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-26GZPo",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

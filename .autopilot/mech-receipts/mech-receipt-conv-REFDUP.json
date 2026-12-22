@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=g1 MUST-FIX inflight-pipefail-head, inflight-own-auto-shadow, and inflight-git-fail-open on both scripts/dispatch-refill.sh and platforms/codex/plugin/scripts/dispatch-refill.sh, plus candidate_is_startable and the pinned --task path, and the new P1(ig-pipe)/P1(is-shadow)/P1(if-unreadable) assertions; evidence=in_flight_branch now takes the SHA with `git log -n 1` and no `head` pipe, drops this ticket's `refs/remotes/origin/feat/auto-<id8>[-rN]` refs before that walk, returns 2 on for-each-ref/rev-parse/log/branch --contains failure or timeout, and both callers skip or refuse on ibrc>=2 with `in_flight_check_unreadable`; the supplied tests cover 2000 ahead trailer commits, a newer own-auto commit shadowing older origin/fix/late, and a destroyed ahead-commit object while origin/develop stays readable; spec reports scripts/tests/dispatch-refill.test.sh 174 assertions green and the codex mirror identical; conclusion=the three g1 MUST-FIX items are closed in the current diff, the new fail-closed and exclusion paths do not re-open a reachable re-dispatch, and no remaining in-scope MUST-FIX is left",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-9THNWB",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-9THNWB",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=default gate mode, explicit overrides, regression test, documentation and mirrored hook; evidence=both hook copies default to block, the test asserts default blocking and explicit log/off behavior, and restoring the old log default would fail the new default assertion; conclusion=the supplied diff shows no remaining in-scope failure, though tests were not run",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-oE4BP1",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-oE4BP1",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

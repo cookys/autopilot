@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=dispatch-usage-push comment_task on both successful send paths and the comment-failure exit path; usage-inbox-pull --task/--since parsing, fleet task show comment extraction, UTC since window, zero-match exit, and scanned/matched/hosts text and JSON output; updated pull tests plus the three new push tests; evidence=comment_task is quoted argv, returns success after a single stderr warning, and runs only after the snapshot send and the rows send; a failed comment does not change the exit code; pull accepts only a 26-character Crockford task id and a real YYYY-MM-DD since, reads comments from fleet task show, keeps dates >= since, still skips bad hosts before writing, and returns 2 only when matched is 0 after printing the scan line; tests require two comments byte-identical to the sends, no comment when the task env is unset, exit 0 with exactly one warning when comment fails, --task not to call fleet recent, --since 2026-12-11 to exit 2, and a chat-only task to exit 2; conclusion=the frozen contract (durable copies of every sent ref, non-fatal comment errors, a since window, and a loud exit when nothing matches) is met and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-lA68w2",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-lA68w2",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

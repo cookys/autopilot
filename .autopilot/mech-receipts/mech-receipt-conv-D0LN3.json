@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=whole-line masking, empty-line preservation, regression assertions, and Codex mirror consistency; evidence=both implementations preserve only the empty string and route whitespace-only lines through mask(line), while the added assertions reject the previous trim-based behavior for spaces, tabs, and mixed whitespace; conclusion=the change closes the identified disclosure gap without weakening existing checks, and no reachable in-scope failure remains.",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-dHkneJ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-dHkneJ",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

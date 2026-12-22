@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/config-keys.json, platforms/codex/plugin/scripts/lib/config-keys.json, and the bench_window_loopback row in docs/guide/settings-reference.md; evidence=both catalogs share blobs 1f78e16ab8..461c061001 and the same nine hunks, filling defaults 0, 20000, 1, 30, and 1 and appending readers resolve-dispatch.sh, wasted-turns-report.js, supplier-preflight.js, resolve-repo-placement.js, and local-autocompact.js with valid JSON commas and no readers or keys removed; settings-reference.md drops only the named bench_window_loopback row and leaves the adjacent table rows in place; conclusion=byte-identical catalogs, the null-default and missing-reader edits, and the single specified dead-row deletion meet the notes-layer spec, so no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-gJnuTY",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-gJnuTY",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

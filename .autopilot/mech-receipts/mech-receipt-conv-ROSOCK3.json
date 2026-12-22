@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=socket priority, inode identity, refusal formatting, regression assertions and Codex mirror; evidence=both implementations select one effective socket, retain -ef comparison and escape embedded newlines with printf %q. Case e1 would fail under the previous candidate loop and e2 would fail with raw newline output. Existing assertions remain intact; conclusion=the supplied diff satisfies the frozen requirements with no reachable in-scope product failure identified by static review",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-m81d8u",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-m81d8u",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

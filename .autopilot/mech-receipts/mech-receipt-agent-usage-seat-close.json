@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/agent-usage-close.js failure detection, hooks/hooks.json and platforms/codex/plugin/profiles/baselines/claude-hooks.json PostToolUseFailure registrations, scripts/usage-count.js and platforms/codex/plugin/scripts/usage-count.js mergeDispatch deduplication/backfill, unit tests in hooks/agent-usage-close.test.js and scripts/usage-count.test.js, and docs in hooks/README.md and docs/dev/hook-harness-matrix.md; evidence=failed() handles PostToolUseFailure and top-level input.error while preserving existing is_error and tool_response checks, both hook manifests register Agent|Task with timeout 5 and fail-open onFailure continue, both copies of usage-count.js have identical mergeDispatch logic that keeps finished rows over later running rows without mutating inputs and backfills blank started_at/model/fallbacks in both read orders, tests cover both failure triggers, both manifests, both read orders across both usage-count copies, and fix the temp-dir leak in agent-usage-close.test.js, and documentation tables match the wired behavior; conclusion=all changed code, manifests, tests, and docs are consistent and correct with no in-scope MUST-FIX defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-cqduEd",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-cqduEd",
       "error": null,
       "usage": {
         "total_tokens": 22952,

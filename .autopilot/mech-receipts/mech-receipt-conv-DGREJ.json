@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=refusal gate and post-worktree clear in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh; record/clear/list, empty-task no-op, one-line reason, and runs-dir order in both disk-refused-dispatches.js copies; hooks/tests/dispatch-hetero-disk-guard.test.sh; scripts/lib/disk-refused-dispatches.test.js; docs/dev/scripts-index.md and docs/scripts-inventory.md; evidence=rc 3 still records best-effort then calls die_precondition while any other rc only degrades, and the shell test still requires exit 2, precondition_failed, no runner, no worktree, and no branch; rerun is printf %q and the ledger reason is the guard's first line via JSON.stringify; clear is task-id only and a no-op when the id is empty; list only reads and prints 無被磁碟守門擋下的派工 when no rows remain; the new count is grep -c of the live jsonl; both shell hunks and both lib files match; conclusion=DGREJ holds, the existing disk-guard gate is unchanged, the mirrors match, and no in-scope correctness or security failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-oUOmim",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-oUOmim",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

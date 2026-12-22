@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=merge-conflict resolution, shell function boundaries, negative-control documentation and existing assertions; evidence=all displayed conflict markers are removed, wait_for_path and parity_check retain separate closing braces, both sets of negative-control comments are preserved and no assertion is weakened; conclusion=the supplied diff resolves the conflicts without introducing a reachable product failure or weakening an existing gate",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-PgFxfk",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-PgFxfk",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

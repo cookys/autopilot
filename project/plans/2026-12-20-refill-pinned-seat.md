@@ -12,4 +12,4 @@ scope:
 ```
 
 ## Review log
-- 審查：astra SHIP-AS-IS（/fast/seats-twgame/tmp/ap-lane/review-pinseat-fx2-rv/review.json）。
+- 審查：astra SHIP-AS-IS（/fast/seats-user/tmp/ap-lane/review-pinseat-fx2-rv/review.json）。

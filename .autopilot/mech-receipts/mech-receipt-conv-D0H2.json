@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=all three child environments, threshold isolation, fixture calculations and existing gates; evidence=GUARD_ENV removes the ambient percentage override from a copy of process.env, all three spawn sites use it, and computed disk readings, explicit CLI threshold and assertions remain unchanged; conclusion=the change isolates default-threshold tests without weakening existing checks or altering production behavior",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-GJWmuW",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-GJWmuW",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

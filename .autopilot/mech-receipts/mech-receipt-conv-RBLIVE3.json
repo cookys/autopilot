@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/dispatch-readback.sh, scripts/lib/readback-gate.js, scripts/lib/readback-loop.js, their platforms/codex/plugin/scripts mirrors, and scripts/tests/{dispatch-readback,readback-gate}.test.js; evidence=git index blob hashes match identically across all three mirror pairs, liveFacts computes HEAD and merge-base --is-ancestor live from git via spawnSync without shell interpolation or hardcoded values, validateVerdict adds waits_on_live_release checks for both criteria.recommend.waiting_on and summary.named_waits without relaxing existing gates (defaulting facts={}), buildPrompt injects rail-computed LIVE FACTS and the live-release judging rule, and the added real-git unit tests and end-to-end rail test assert LIVE/UNKNOWN classification, first-prompt delivery, and waits_on_live_release rejection (while dispatch-readback.test.js accounts for the single extra rev-parse call from liveFacts); conclusion=all RBLIVE3 convergence requirements, mirror parity, negative-control coverage, and gate invariants are satisfied with no in-scope MUST-FIX defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-opL2CA",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-opL2CA",
       "error": null,
       "usage": {
         "total_tokens": 27059,

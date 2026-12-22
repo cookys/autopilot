@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=trainFailFromJournal and readTrainSwitchFailRate; courierRestartsFromJournal and readCtlCourierRestartsPerDay; unknownStopsFromJsonl and readUnknownStateBlocks; --pm-root parse/main wiring; verified_defects; new unit and spawn tests in scripts/efficiency-metrics.test.js; identical plugin copy; evidence=train rate is rollback_(ok|failed)/(shipped+rollback), rollback_skipped excluded, empty or no-match text stays unknown (test locks 2/5 and both unknown cases) and a non-zero journalctl status is passed as empty; courier is Started-line count/7 and unknown when the -n1 probe fails (test locks 2/7); unknown_stop counts only event=unknown_stop with ts >= now-7d, skips bad JSON, and the boundary fixture expects 2; missing jsonl stays unknown and a live row asserts column value 1; --pm-root without a value exits 2; verified_defects remains unknown; journalctl argv is a fixed vector and --pm-root only joins log/unknown-stop.jsonl; conclusion=the rolling-window readers match the stated efficiency-status.sh rules and the new tests, absent or failed sources stay unknown, and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-JSzgu7",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-JSzgu7",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

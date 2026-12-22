@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=dispatch-ticket argument parsing, launch arguments, default gate behavior, Codex mirror, regression test and devnull.sh deletion; evidence=both script copies have identical changes, ALLOW_MERGED defaults to zero, forwarding requires explicit opt-in, and case 14 checks successful dry-run output for the forwarded flag, so removing forwarding loses the expected output. The deletion targets devnull.sh, leaving scripts/dispatch-hetero.sh unchanged. Static review only; conclusion=no concrete in-scope regression or default gate relaxation is evident in the supplied diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8rsjBb",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-8rsjBb",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

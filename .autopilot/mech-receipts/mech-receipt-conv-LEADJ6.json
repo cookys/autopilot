@@ -23,7 +23,7 @@
         "🟠 [recommendation-question-scope] MUST-FIX An explicit line `建議：選 A。你同意嗎？` is discarded in both passes because the question-mark check rejects the entire line. This drops a valid recommendation and its matching ruling from collection. Apply question filtering to individual sentences and retain the explicit declarative advice.\nclass: overbroad-question-filter\nclass_sites: [\"scripts/lead-judge-replay.js:151\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:151\"]"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-CcqU1Y",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-CcqU1Y",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

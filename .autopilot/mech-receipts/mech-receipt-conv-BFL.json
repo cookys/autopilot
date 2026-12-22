@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=own-seat publish and fleet-bin order; writer throttle plus written-dir spawn; --fleet merge, merged TOTAL/JSON, exit 3, non-JSON degrade; (a4)/(b) revert mutants; codex mirrors; refused-row and trigger-off gates; evidence=putArgs emits only running/done_today/refills_today and --window-s 600, ownRow skips non-matching seats, spawnBoardPublish passes path.dirname(file) and the (a4) sed back to ledgerDir(env) expects running=2, the (b) seds restore the pre-merge total for both the table and JSON, blobs c809cdc1c9 / 40e1394270 / 6e237b7251 match across scripts and platforms/codex, a refused append still leaves the state dir empty and the trigger stays off unless AUTOPILOT_DISPATCH_BOARD_PUBLISH=on; conclusion=lane counts are computed from the ledger and merged fleet rows, the negative controls target the real fix lines, the mirrors match, and no existing gate is weakened, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-JETaJm",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-JETaJm",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

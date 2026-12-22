@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/dispatch-ticket.sh, platforms/codex/plugin/scripts/dispatch-ticket.sh, scripts/tests/dispatch-ticket.test.sh, tmp-residue-registry.json, tmp-residue-allowlist.json (both root and codex mirrors), docs/scripts-inventory.md, docs/dev/scripts-index.md; evidence=scripts/dispatch-ticket.sh and its codex mirror share identical blob 4eaa87891e (and registry/allowlist mirrors share blobs 7e83f5eb89 and 66df105de4), ULID validation and anchored repo-name regex ^[A-Za-z0-9][A-Za-z0-9._-]*$ block path traversal and prose false-positives, single-quoting in sq() and argv/stdin passing to node avoid shell/JS injection, engine model/needs_spec/terminal state are derived dynamically rather than hardcoded, tmp-residue-allowlist only narrows the runs_dir fallback while dispatch-ticket-wrap-* is registered in tmp-residue-registry.json without relaxing gates, and dispatch-ticket.test.sh exercises dry-run, missing done_when, blank ticket with/without --goal, title/body deduplication, real detached dispatch, and negative controls that fail if repo validation, deduplication, done_when rendering, or blank-ticket handling are reverted; conclusion=all in-scope correctness, security, mirror-parity, gate-integrity, and negative-control requirements are satisfied with no MUST-FIX remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ZQ0ryB",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ZQ0ryB",
       "error": null,
       "usage": {
         "total_tokens": 35056,

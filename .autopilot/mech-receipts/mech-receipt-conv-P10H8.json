@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/redo-on-reject.js, hooks/lib/redo-on-reject-markers.json, hooks/redo-on-reject.test.js, hooks/hooks.json, hooks/stop-aggregator-lib.js, scripts/hook-fleet-spawn-allowlist.json, scripts/sync-codex-plugin-skills.sh, all codex plugin mirrors under platforms/codex/plugin/, and all 7 hook-count manifests/docs; evidence=redo-on-reject.js safely parses user-role fleet channel blocks, validates 26-char Crockford ULIDs without shell interpolation, enforces per-seat offset/10-minute stamp dedup and single-item per-Stop pacing with skipped-task state within its 5000ms stop-aggregator budget, fails open without stdout, is covered by positive and negative-control tests (non-marker, non-fleet source, assistant role, subagent, wrong assignee, dedup window, failed lookup recovery), has byte-identical codex mirrors and matching baseline/allowlist/sync entries, and updates hook tallies consistently to 96 (73 default-on, 23 opt-in) without relaxing any existing Stop or allowlist gate; conclusion=all correctness, security, completeness, mirror-parity, and gate-preservation requirements are satisfied with no MUST-FIX remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-QlgB31",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-QlgB31",
       "error": null,
       "usage": {
         "total_tokens": 34839,

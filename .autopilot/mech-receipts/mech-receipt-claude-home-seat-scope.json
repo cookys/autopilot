@@ -20,7 +20,7 @@
         "🟠 [subst-echo-printf-glob] MUST-FIX the new deny assert covers `cat $(printf %s <homes>/*/*)` and ``cat `echo <homes>/*/*` ``, but those stay allowed: the latch only helps a substitution whose own argv0 is a reader, `printf`/`echo` are not, and the outer `cat` words keep a trailing `)` or backtick so the glob segment does not match `.claude`. The unquoted echo form still IFS-splits expanded dot paths into `cat` after `shopt -s dotglob`. On a forceComposed substitution, run the glob reachability check on every glob word, including when the inner command is not a reader. The inner `x=\"$(cat <homes>/*/*)\"` case already matches the latch and can stay.\nclass: composed-nonreader-glob\nclass_sites: [\"hooks/claude-home-read-guard.test.js:1080\", \"hooks/claude-home-read-guard.test.js:1081\"]"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-g46WkJ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-g46WkJ",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

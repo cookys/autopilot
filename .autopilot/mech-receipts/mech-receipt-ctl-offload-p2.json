@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=receipt deadlines, SSH publication prompts, skipped synchronization fields, and Codex mirror alignment; evidence=both scripts bound watch and task show by the remaining budget, recheck expiry before accepting the receipt pair, force SSH through the failing askpass helper, and unconditionally emit repo_root_branch with a null default. The missing-artifact refusal test asserts field presence and null value; conclusion=all three specified fixes are present in both script copies with corresponding regression assertions, and no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-xerGrR",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-xerGrR",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

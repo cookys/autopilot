@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=headLogStamp and recentActivityMs in scripts/repo-residue-sweep.js and platforms/codex/plugin/scripts/repo-residue-sweep.js, mergedBranchSkipsRecent in both scripts, and tests 7-8 in hooks/tests/residue-recent-activity.test.sh; evidence=both script copies have identical diffs (46a208f993..d72a9888c4), headLogStamp falls back to the newest moving reflog entry timestamp when trailing logs/HEAD entries have oldSha===newSha while preserving mtimeMs otherwise and handling fs errors safely, mergedBranchSkipsRecent guards mainline commits via rev-list --first-parent before scanning reachable --merges --parents with fail-safe skip:false on git errors, and tests 7-8 cover two-level --no-ff merges and no-op vs moving HEAD resets alongside existing mainline-sync test 6; conclusion=all changed paths are correct, safe, synchronized, and covered with no in-scope MUST-FIX remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-QeR5dv",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-QeR5dv",
       "error": null,
       "usage": {
         "total_tokens": 27007,

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=local no-flag limits line, sized-local last wall line, flag override, non-local JSON defaults, busy-redispatch reset, idle/flag/busy negative controls, scripts and codex-plugin mirror, watchdog extend predicate, size-wall skip, detach declare -p/-f, emit JSON escaping; evidence=LOCAL_PROGRESS_DEFAULTS is set only when --timeout/--idle-timeout/--hard-timeout are all absent and is cleared on busy redispatch and off-seat fallbacks before resolve, TIMEOUT is set from LOCAL_HARD_TIMEOUT before _hetero_resolve_watch_limits so wall and hard both derive from 40m, the size arm does not put back a short wall, extend treats that flag like an explicit idle opt-in, mutants d/e/g target those sites and require the green needle to disappear, both script hunks match, and CN/home-deny overrides stay test-only; conclusion=live 300/2400/2400 default_local readings, flag precedence, non-local defaults, negative controls, mirror parity, and existing gates hold, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Dx6Dea",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-Dx6Dea",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

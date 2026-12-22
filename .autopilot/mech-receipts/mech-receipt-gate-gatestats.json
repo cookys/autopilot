@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=die_precondition in scripts/dispatch-hetero.sh, scripts/dispatch-review.sh and their platforms/codex/plugin/scripts/ mirrors, scripts/lib/dispatch-gate-names.js and its mirror, scripts/dispatch-gate-stats.js, scripts/dispatch-gate-stats.test.js, hooks/tests/dispatch-gate-refusal.test.sh, docs/scripts-inventory.md, and docs/dev/scripts-index.md; evidence=both dispatch rails and their byte-identical codex plugin mirrors guard dispatch_fleet_task_json with declare -F and JSON-shape validation before emitting fleet_task in precondition_failed JSON, create ${XDG_RUNTIME_DIR:-/tmp}/autopilot with mode 0700, append 200-char-capped refusal rows with gate classification while swallowing write errors so exit 2 is preserved, dispatch-gate-names.js covers all 11 named rules plus other, dispatch-gate-stats.js implements --since/--refusals/--runs-dir/--json with default XDG refusals path and dispatch-status.manifestDir() counting blocks/false_blocks (later final_status=committed manifest for same fleet_task)/無法判斷, both test suites use isolated mktemp/TEST_TMP HOME and XDG_RUNTIME_DIR sandboxes covering refusals/manifest fleet_task/counting windows, and docs/scripts-inventory.md documents dispatch-gate-stats.js; conclusion=all five specification items are satisfied with no correctness, security, or completeness defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-PfNuTH",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-PfNuTH",
       "error": null,
       "usage": {
         "total_tokens": 31068,

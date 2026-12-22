@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=JavaScript and shell lookups, direct and chain assertions, corrupt-registry checks, Codex generator and mirror; evidence=unknown non-observers resolve to skipped_unregistered without automatic activation, direct and chain tests expect exit 0, literal-tab assertions cover missing and malformed registries, and both data files appear in the generator and generated package; conclusion=all three prior MUST-FIX items are addressed with no additional in-scope blocker visible in the diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-F3ZEI0",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-F3ZEI0",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

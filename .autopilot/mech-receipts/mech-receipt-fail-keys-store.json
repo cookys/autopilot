@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=stage-event.js fail-key filename change and parity across scripts/ and platforms/codex/plugin/scripts/, both *.json marker loops in dispatch-hetero.sh (check_session_mode_gate and check_marker_campaign_admission_bridge), shell quoting and safety, and regression tests in hooks/tests/dispatch-hetero-part2.test.sh and hooks/tests/task-fail-lines.test.sh; evidence=both stage-event.js copies consistently rename the local dedupe store to task-fail-keys.state (identical blob 36fa55f663), both dispatch-hetero.sh copies skip stage-events.json and leftover task-fail-keys.json using quoted basename matching in both marker glob loops (identical blob ce7c050477), and the added tests verify both that new fail-line stores are never *.json and that a leftover task-fail-keys.json still allows dispatch without triggering session-mode gate errors; conclusion=the fix is complete, mirrored accurately, and free of concrete in-scope MUST-FIX defects",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-wTz2QN",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-wTz2QN",
       "error": null,
       "usage": {
         "total_tokens": 17516,

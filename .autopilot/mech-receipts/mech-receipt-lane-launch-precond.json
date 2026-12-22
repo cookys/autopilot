@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=lane-launch.sh (find_closeout_marker, attempt_loop dispatch subshell cwd, precondition_failed classification/cleanup/exit mapping), lane-pipe/common.sh missing-config guard, lane-pipe/README.md docs, test-lane-launch.sh flarb positive/negative/missing-config tests, and mirror parity between scripts/ and platforms/codex/plugin/scripts/; evidence=all four mirrored file pairs have identical git blob hashes, dispatch executes via ( cd \"$CFG_PATHS_HETERO\" && exec env ... ) with outer redirections, precondition_failed persists impl.json, releases cap, balances fleet_child_start/fleet_child_end, exits 2 without triggering closeout_failed or leaving a blocking marker (find_closeout_marker fail-closes unless status===\"precondition_failed\"&&dispatcher_called===false&&!model_calls), common.sh guards [[ -f $LANE_PIPE_CONFIG ]] with stderr guidance before sourcing, and test-lane-launch.sh covers all three behaviors plus a pre-fix negative control; conclusion=all changes are correct, fail-safe, symmetric across mirrors, and no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-9ylO26",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-9ylO26",
       "error": null,
       "usage": {
         "total_tokens": 22388,

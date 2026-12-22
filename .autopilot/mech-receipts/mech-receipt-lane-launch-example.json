@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=example JSON schema and paths in docs/examples/lane-launch.autopilot--claude.config.json, positive/negative validation logic and quoting in scripts/test-lane-config-example.sh, sync-codex-plugin-skills.sh single-line DOC_FILES invariant, codex plugin mirror parity, and docs/index/README entries; evidence=the example config is valid JSON with schema 1, allowlisted absolute paths, valid dispatch_flags/fallback/timeouts, test-lane-config-example.sh (0755) validates both grok and terra and rejects a schema-2 mutation inside a trapped mktemp dir with all paths quoted, DOC_FILES keeps all entries on one line, and all four mirrored paths under platforms/codex/plugin/ match their source files byte-for-byte; conclusion=all in-scope files are correct, complete, and consistent with no concrete failure remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SuvsM4",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-SuvsM4",
       "error": null,
       "usage": {
         "total_tokens": 13871,

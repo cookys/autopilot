@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/pm-own-fault-gate.js, hooks/lib/pm-own-fault-judge.js, hooks/lib/own-fault-phrases.js, scripts/pm-own-fault-replay.js, hooks/stop-aggregator-lib.js, hooks/hooks.json, hooks/tests/pm-own-fault-gate.test.js, hooks/tests/sync-version-check-clean.test.sh, all platforms/codex/plugin mirrors, and hook-count/inventory docs; evidence=gate and replay dynamically parse live transcripts and compute phrase/mechanism readings without hardcoded counts, log and replay emit phrase-only fields with 0700/0600 permissions and fail-open handling, negative control test monkey-patches judge to always-false and asserts AssertionError, all mirrored code/baseline/sync files share identical blob SHAs and member ordering while keeping pm-backlog-stop-gate last and strengthening sync-version-check-clean.test.sh without loosening any existing gate, and all 7 hook-count surfaces consistently update 94(71+23) to 95(72+23); conclusion=all P11TR convergence checks pass and no in-scope correctness, security, or completeness defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-kL1AYe",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-kL1AYe",
       "error": null,
       "usage": {
         "total_tokens": 30625,

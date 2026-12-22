@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/merged-status.js (integrationTarget, isMerged, cherryEquivalent, squashEquivalent, CLI), scripts/lib/merged-status.test.js (sandbox env, GIT_DIR stripping, tmp cleanup, mutant negative controls, deleted-branch patch-equivalent coverage), scripts/repo-residue-sweep.js (isIntegrated fail-closed handling on git errors and revert check), skills/finish-flow/SKILL.md (lines 63 and 142-149 JSON target extraction), hooks/merge-task-status-lib.js, scripts/check-unmerged-ship.js, scripts/finish-hygiene-check.sh, scripts/reap-retained-hetero-worktrees.sh, scripts/reap-scratch-checkouts.js, and file mode headers; evidence=delete ENV.GIT_DIR and delete process.env.GIT_DIR now execute before require('./merged-status.js') after populating sandbox HOME/GIT_CONFIG_NOSYSTEM, isIntegrated returns null on mb.status !== 0 && mb.status !== 1 and present === null and { integrated: false } on mb.status === 1 || !mb.out.trim(), containedInARef gate is removed from isMerged with deleted-branch squash/cherry-pick tests added, SKILL.md extracts .target via node JSON.parse at both sites, mutant() writes and requires mutated temp copies under SANDBOX with t.after/test.after cleanup, and no existing file permissions changed; conclusion=all original specification requirements and all Round 1-3 MUST-FIX defects are concretely resolved with no remaining in-scope failures",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-FWVXeq",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-FWVXeq",
       "error": null,
       "usage": {
         "total_tokens": 37109,

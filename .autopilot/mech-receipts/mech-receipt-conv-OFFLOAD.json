@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=offload send in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh; size/--parent/--root argv; message_id then ULID fallback; submitted-phase refusals; settings-reference and CHANGELOG; dispatch-hetero-offload.test.js send-verb, send_fails, task-create negative control, payload last-line vs stdin, and updated call-site asserts; evidence=both rails call fleet dispatch \"$OFFLOAD_TARGET\" with quoted positional title plus payload as last line; --size only when DISPATCH_SIZE_VALUE is nonempty; --parent when HETERO_FLEET_TASK_ID is set else --root new; id parse prefers ok:true message_id ULID then prior scan; rc!=0 and missing id still offload_target_unavailable with phase submitted; tests require dispatch not task create, intact last-line payload, empty stdin, and send_fails refusal; stub answers removed task create with usage and exit 2; spec states 33 offload tests passed; intake adapter is documented as a separate ticket; conclusion=ticket 01MA8BP95H send-path contract is met, declared downstream and non-hitting edges are notes only, and no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-hSJh8S",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-hSJh8S",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

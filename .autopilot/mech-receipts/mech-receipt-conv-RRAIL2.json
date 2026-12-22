@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/dispatch-readback.sh and platforms/codex/plugin/scripts/dispatch-readback.sh turn loop (fixed reads, convergence, exec), scripts/lib/readback-loop.js and its plugin mirror (decide/prompt/result), scripts/tests/dispatch-readback.test.js (legal exec, allowlist refusal, mutant, convergence, invalid and empty verdict, cloud and same-family refusal, live readings, §4 summary, json-out); evidence=shell blobs match at be8689ff56 and loop blobs at 749bf1f096; model argv is executed only after checkArgv returns ok, as timeout 30 -- argv with no shell, and both the convergence and rejected branches record and do not exec; fixed readings are fleet stdout appended to the scratch file and the test requires the first prompt to contain the stub texts stub card and rail ships; the mutant appends checkArgv=(argv)=>({ok:true,argv}) so the non-execution assertion goes red; openai/xai/anthropic and --cloud-checker refuse with rc 2 before resolve-endpoint or any model call; checkFamily runs before credentials; invalid or empty replies emit no_verdict rc 1 with criteria []; readback-gate.js is not modified; conclusion=RRAIL2 live readings, negative control, mirror match, convergence-with-no-exec, and existing gates all hold, so no in-scope correctness, security, or completeness MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ZxnayH",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ZxnayH",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

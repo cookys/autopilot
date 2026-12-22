@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/release-handin.js, scripts/lib/fleet-read.js, platforms/codex/plugin/scripts/{release-handin.js,lib/fleet-read.js}, scripts/tests/release-handin.test.js, docs/scripts-inventory.md, docs/dev/scripts-index.md, and .gitignore; evidence=mirror blob hashes match identically (229bcbf68e for fleet-read.js and f0dcea6a87 for release-handin.js), classify() resolves live merges per-repo via liveMerge and aligns non-live skip reasons with matching merge evidence, pinnedLineFor() enforces single-line host+16-hex+EOL matching, applyRow() handles all_met/not-met/--no-readback/readback-failure with single-write idempotency and no shell interpolation of ticket text, and test (5) runs a non-vacuous negative control proving ancestry removal causes not_live writes; conclusion=all in-scope correctness, security, mirror-parity, and negative-control requirements are satisfied with no MUST-FIX remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-1IVgrB",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-1IVgrB",
       "error": null,
       "usage": {
         "total_tokens": 46793,

@@ -2,7 +2,7 @@
 
 Fleet-Task: 01MABVRSV2XHDXXX54ASS7MQHZ
 
-來源：`/fast/seats-twgame/tmp/astra-pane/plan.md` r3 表 P3；P0 讀數 `/fast/seats-twgame/tmp/pane-p0/readings.md` 結論走「同名互斥入口」。P1、P2 已合進 develop。
+來源：`/fast/seats-user/tmp/astra-pane/plan.md` r3 表 P3；P0 讀數 `/fast/seats-user/tmp/pane-p0/readings.md` 結論走「同名互斥入口」。P1、P2 已合進 develop。
 
 ## 入口檔
 

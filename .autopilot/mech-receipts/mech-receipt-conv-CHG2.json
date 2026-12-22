@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/claude-home-read-guard.js (oneshotExemptionsFile, oneshotExemptionList, logOneshotExemption, oneshotFileSha16, oneshotExemptionDecision, bashDecision hook site), hooks/claude-home-read-guard.test.js (allow/sudo/negative controls/audit failure/g1 cd+relative negative control), hooks/lib/oneshot-tool-exemptions.json and its mirror platforms/codex/plugin/hooks/lib/oneshot-tool-exemptions.json; evidence=oneshotExemptionDecision enforces absolute non-unresolved ws[0] matching realOrLexical(scriptPath) and row.path before checking exact single arg, live on-disk sha256 prefix via oneshotFileSha16, and Date.now() < Date.parse(row.expires), failing closed on any missing/malformed list or mismatch while leaving other segments and direct config-dir operands subject to existing checks; the cd+relative test geometry maps ../../usr/local/sbin/fake-oneshot-tool-cdrel to the registered tool under sessionCwd and to a denied decoy under deep, so reverting the CHG2 guard turns denied(result) red while the fixed guard denies with empty audit and still allows absolute-path invocation; both exemption JSON mirrors have identical blob d2d52bff65 and valid schema fields; conclusion=CHG2 cwd-path-confusion guard, live digest/expiry evaluation, negative controls, mirror parity, and existing gate preservation are satisfied with no concrete in-scope MUST-FIX remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-9baBmd",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-9baBmd",
       "error": null,
       "usage": {
         "total_tokens": 29194,

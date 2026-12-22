@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=G2W `--readout` tally, result-mtime overdue gate and `digest` guard, `--expect`/`--ack` CLI gates, panel ack-after-read plus 0700 results retention, `scripts/` and `platforms/codex/plugin/scripts/` mirrors, readout negative-control test; evidence=overdue and 總數 are computed by hashing every `*.result.json`, accepting an ack only when key, sha256, and acknowledged_at all match, and applying the existing 600000ms result mtime threshold; the new test expects 3/3, then 1/3 after two real `--ack`s, then 2/3 after the acked body changes with mtime held old, so dropping sha binding, ack recognition, or the live count fails that test; non-readout still requires `--expect`, `--readout` is rejected together with `--ack` or `--expect`, and the key regex is unchanged; both mirrored hunks match and the panel acks only non-barred keys absent from missingSet before leaving the 0700 dir in place; conclusion=G2W counts come from current files, the negative control goes red if that fix is removed, mirrors match, and existing wait/ack gates stay intact, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-cgRzul",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-cgRzul",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

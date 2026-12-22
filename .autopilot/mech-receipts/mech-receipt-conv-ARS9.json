@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/context-land-gate.js decision logging and deferClear handoffAt propagation, hooks/lib/seat-auto-restart.js logDecision deduplication and per-session bounded failure/backoff/gave-up/newer-handoff reset logic, hooks/lib/deferred-clear.js handoffAt forwarding and gaveUp/logging handling, platforms/codex/plugin/hooks/lib/{deferred-clear,seat-auto-restart}.js mirror parity, and hooks/context-land-gate.test.js regression tests; evidence=all deferClear call sites pass handoffAt and persist cur.handoffAt, logDecision wraps I/O in try/catch and deduplicates skipped and skip-backoff per session+reason without altering any landing/in-flight/not-landed gate semantics, dispatch caps retries at 3 per session with exponential backoff and resets gaveUp when handoffAt > failures.gaveUp, both codex plugin mirror files match source blob hashes identically (f8a896c06a and 4fe1edbbe4), and the four added tests exercise real hook and deferred-clear executions covering deduplicated skip logging, 3-attempt cap with rc/stderr diagnostics, disabled deferred-clear logging, and newer-handoff recovery after gave-up; conclusion=the ARS9 changes are correct, mirrored, fail-safe on existing gates, and covered by runtime tests with no remaining MUST-FIX defects",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ZjZAYe",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ZjZAYe",
       "error": null,
       "usage": {
         "total_tokens": 28457,

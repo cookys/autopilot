@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=warn-mode and infra-seat logging, ticket denials, runaway and standard budget denials, Budget-Ack overrides, existing enforcement gates; evidence=both warning paths record warn, all four visible denial paths record block, both acknowledgement paths record override using their actual hit sets, and logging remains fail-open with unchanged enforcement conditions; conclusion=the supplied diff adds outcome attribution without weakening dispatch gates or introducing a concrete in-scope failure",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-gcPHC5",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-gcPHC5",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

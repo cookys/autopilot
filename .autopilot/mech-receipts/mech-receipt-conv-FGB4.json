@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=model/backend gate and kimi exception, grok argv contract, whitelist reject-before-exec, handoff turn and result selection, CN gate runner/endpoint, finish/escalate status, mirror copies; evidence=both dispatch-foreman.sh blobs stay d3249fd5c7..df73771432 and both foreman-backend.sh blobs are 70081a3eb2; foreman_backend_select fails unless the model family is grok*/composer* or kimi* and matches --foreman-backend, and kimi still requires AUTOPILOT_FOREMAN_ALLOW_KIMI=1 before any worktree; grok is launched with --output-format json, --reasoning-effort from grok_effort_clamp low, and no --always-approve; allowed() rejects off-whitelist argv and git branch options after --list before spawnSync, and writes stay under the run-dir realpath; the forced handoff is last existing turn-N-prompt.md plus one and cats the highest turn-*-result.json that exists; the CN check is still invoked with --runner/--endpoint set to the selected backend; a grok run is completed only when next=finish and REPORT.md is non-empty; conclusion=FGB4 is met (readings taken from files on disk, negative controls go red if the gate or numbering is reverted, mirrors match, existing kimi/CN/worktree gates are not widened) and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ZGglV3",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ZGglV3",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

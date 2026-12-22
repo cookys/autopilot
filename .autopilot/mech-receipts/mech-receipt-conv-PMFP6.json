@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=environment precedence, empty-seat rejection, ownerAddress fallback, note authorization, audit behavior and Codex mirror; evidence=explicit undefined checks preserve FLEET_ADDRESS precedence and reject either defined-empty seat before fallback, added tests assert seat-unresolved with zero audit entries and successful fallback with one entry when both variables are undefined, and both implementation files share resulting blob 10621a273d; conclusion=the change closes the empty-seat authorization gap while preserving existing validation and legitimate fallback, with no reachable in-scope failure identified",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-fL7hlN",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-fL7hlN",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=lock identity during STATE replacement, directory-change failure, lock contention, dry-run behavior and mirror consistency; evidence=both scripts enter STATE before opening queue.lock relative to the working directory, exit on failed cd, retain nonblocking flock with exit 75 and preserve the dry-run exemption; conclusion=directory replacement cannot separate lock acquisition from the entered queue directory, both copies match and no reachable regression remains in the supplied diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-flfNHi",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-flfNHi",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

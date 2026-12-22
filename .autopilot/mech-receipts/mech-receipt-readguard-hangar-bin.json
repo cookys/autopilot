@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/claude-home-read-guard.js seatToolAllowlist and hangarBinSeatTool, the bashDecision script-body branch, hooks/lib/seat-tool-allowlist.json, the new hooks/claude-home-read-guard.test.js case, the hooks/README.md guard row, and the docs/dev/gate-modes.md mode cell; evidence=the exemption runs only when the basename is in the parsed tools set and the two parent directory names are bin and hangar, a missing or unparseable allowlist leaves an empty set so the exemption stays off, continue is placed before readBounded so only that script body is skipped and a later semicolon segment is still judged, and the new test allows the $HOME/.claude body at temp/x/hangar/bin/seat-fresh-restart.sh and temp/x/live/hangar/bin/seat-lifecycle.sh, denies that body outside hangar/bin, and denies a same-line cat of ~/.claude/projects/x/y.jsonl, while the gate mode cell stays block; conclusion=the diff implements the stated */hangar/bin/<name> body exemption and still denies direct config-dir reads and copies outside that layout, so no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-iyZfjQ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-iyZfjQ",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

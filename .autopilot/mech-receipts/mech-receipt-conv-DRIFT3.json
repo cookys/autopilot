@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=role-table generation, bidirectional drift checks, negative controls, and supplied mirror diffs; evidence=role rows are generated from JSON, missing roles and incorrect modes produce errors, the tests exercise both cases, and the mirrored changes match; conclusion=static review found no in-scope MUST-FIX; tests were not run",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-it33Vj",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-it33Vj",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

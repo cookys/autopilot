@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=eachJsonlRow 1 MiB reassembly, broken-line skip, EOF partial line, byte count in readJsonl/loadFile, additive export, scripts vs platforms/codex/plugin mirror; evidence=tail is held until byte 0x0A before utf8/JSON.parse, fd closed in finally, bytes is the sum of readSync counts; the new test uses a 1536 KiB field so the record crosses a chunk, expects rows [1, 2], compares big.length to the fixture and bytes to stat size, and dropping the carry would yield [2]; both js hunks match and no existing assertion or export was removed; conclusion=span handling, live counts, mirror parity, and prior skip/export gates hold, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8Imvg0",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-8Imvg0",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

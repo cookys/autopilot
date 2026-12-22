@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=M1b code-cap constant, plan-vs-code gate tests, negative-control pins, paired mirrors, pm-resume noise contract, engine-qualified-table.js and seat-config-set.js; evidence=both repair-recheck.js copies set CODE_CAP=2 (blob e4160a8863) and hetero-loops.md/plan-loop.md mirrors match (c14431afc1, 6284b1d4fd); pm-resume tests share d861da3b80 and strictEqual the retained populated section; NC4, loop-convergence.test.js and plan-loop-cap pin lc.CAP 2, g2-open→cap, g3 RangeError, plan g3 divergence only with cap:lc.PLAN_CAP, code g3 adjudication pm_adjudication_generation_not_at_cap, hand-edited and caller_generation_cap blocks still convergence_mismatch, forged loop_kind false while a legit code block at lc.CAP generation 2 verifies; openHistoryPrev length is gen-1; seat-config-set rejects __proto__/prototype/constructor and .claude via realpath, and the scorecard writer refuses store clobber by resolved path and inode; conclusion=the cap change tightens the code loop, plan behavior stays on the live plan cap, reverting 2→5 reddens the pinned CAP/g3 assertions, policy mirrors are identical, and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-bjPONB",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-bjPONB",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=bad_host guard in scripts/usage-inbox-pull.js and platforms/codex/plugin/scripts/usage-inbox-pull.js; fixture and assertions in scripts/usage-inbox-pull.test.js (first pull, second pull, failing fetch, --json row count, exists-skip mutant, parent-dir write check); evidence=both copies skip exact host '.' and '..' as bad_host and continue before fetch/write; fixture adds `usage-rows ..` and every summary moves skipped 1→2 (rows 3→4) while fetched/exists/failed stay on the two real hosts; action('..') expects bad_host and dirname(inbox) must contain no .jsonl; conclusion=the frozen host-dotdot-escape acceptance is met on both entry points and the updated counts stay consistent, so no in-scope failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Pcxqxs",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-Pcxqxs",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

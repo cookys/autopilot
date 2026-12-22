@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=all seven changed descriptor closes, their Codex mirrors, and the regression probe; evidence=group-scoped redirection preserves subsequent stderr, both mirrors match their sources, and the probe extracts actual close commands and asserts stderr output that the previous metadata close suppressed; conclusion=the diff corrects stderr suppression while retaining descriptor closure and existing lint assertions, with no reachable product failure identified",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-x18IDP",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-x18IDP",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

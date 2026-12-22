@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=TOKEN_FILE allowlists and suffix stripping in scripts/ and platforms/codex loaders (shell and JS), both resolve-endpoint.sh mirrors (trigger, mode gate, env-over-file, JSON emit), the transport negative mutant, and scripts/tests/resolve-endpoint-token-file.test.js; evidence=both mirrors keep the same preimage hashes and the same hunks; JS TOKEN|TOKEN_FILE still matches AUTOPILOT_ENDPOINT_TEST_TOKEN_FILE at $ via backtracking and the shell *_TOKEN arm does not match *_TOKEN_FILE, while %_TOKEN_FILE runs before %_TOKEN; mode 8#7177 rejects group/other/exec/setuid/setgid/sticky and the owner-read test requires 8#400, and GNU stat without -L reports symlink mode 0777 so the link is mode_too_open and its target is not read; an in-env TOKEN is accepted before any file read; the printf has 12 conversions and 12 arguments, with the new strings limited to env/file and missing/unreadable/mode_too_open; mutant s/|TRANSPORT)$'/)$'/ still deletes TRANSPORT so the existing ready:false control stays red; the new test covers mode 0600 present, missing, 0644, env override, mode 000, keyAllowed, and the fixture secret absent from stdout/stderr; conclusion=step TF matches the frozen bar (live mutant, negative control still fails closed, mirrors agree, prior transport and file-mode gates stay intact) and no in-scope correctness or security failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-kwicg4",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-kwicg4",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

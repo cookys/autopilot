@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=liveFacts JSON slicing and edge cases in both scripts/lib/readback-gate.js and platforms/codex/plugin/scripts/lib/readback-gate.js, mirror parity, gate preservation, and negative control in scripts/tests/readback-gate.test.js; evidence=both mirrors transition identically from ca34facbed to 13fdbe5d86, indexOf('{') to lastIndexOf('}') + 1 parses warning-prefixed task JSON while missing or reversed braces produce empty or single-brace slices caught by try/catch without altering validateVerdict or relaxing any gate, and the new test passes with the slice and fails with releases=[] when reverted because doneWhen is empty; conclusion=all four review criteria are satisfied and no concrete in-scope MUST-FIX defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-CBgg7l",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-CBgg7l",
       "error": null,
       "usage": {
         "total_tokens": 12237,

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=bounded retry, exact argument matching, negative control, admission gate and mirror consistency; evidence=both copies contain identical 50-attempt loops with 0.1-second sleeps, success requires an exact --no-campaign line, exhaustion retains exit 8 and the lane_busy check is unchanged; conclusion=the retry accommodates delayed writes while preserving existing failure conditions, with no reachable product defect introduced",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-j7NWgS",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-j7NWgS",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

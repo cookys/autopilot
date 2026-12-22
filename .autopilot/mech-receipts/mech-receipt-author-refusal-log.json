@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=die_precondition refusal logging in scripts/dispatch-author.sh, mirror parity in platforms/codex/plugin/scripts/dispatch-author.sh, JSON schema/argv mapping/error isolation, and the added author test in hooks/tests/dispatch-gate-refusal.test.sh; evidence=both script files have identical git blob hashes (1556c23f1b..f43aa28c52), die_precondition creates ${XDG_RUNTIME_DIR:-/tmp}/autopilot with chmod 700, passes all dynamic values safely via process.argv to write one JSONL row containing ts, script (\"dispatch-author\"), reason, gate (via gateName from lib/dispatch-gate-names.js with fallback), fleet_task, runner, and model, isolates all logging failures via try/catch and || true so emit_result exit code 2 is preserved, and the test triggers missing --model for cursor and asserts exit 2, +1 refusal line, \"script\":\"dispatch-author\", and fleet_task; conclusion=all frozen specification requirements are satisfied and no concrete correctness, security, or completeness defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Rv9T10",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-Rv9T10",
       "error": null,
       "usage": {
         "total_tokens": 10830,

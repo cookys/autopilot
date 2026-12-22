@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=resume readmission, prefix deduplication, recovery pinning, byte cap, rolling-input retention and negative control; evidence=static inspection confirms the supplied scenario emits 2281 bytes with one card ID, while reverting the readmission branch duplicates the ID and drops rolling-input; conclusion=the changed path preserves the retry decision and existing budget checks with no reachable in-scope product failure identified",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-WZS6iY",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-WZS6iY",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

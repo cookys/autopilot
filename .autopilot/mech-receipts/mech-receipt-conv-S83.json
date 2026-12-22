@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/stage-event.js, platforms/codex/plugin/scripts/lib/stage-event.js, and hooks/tests/stage-events-from-scripts.test.sh covering S83 merged release-wait emission, repo-name resolution (origin parsing, no-repoRoot cwd fallback, GIT_DIR/GIT_WORK_TREE stripping), dynamic UTC-tomorrow readback date, error/idempotency handling, negative controls, and mirror parity; evidence=both stage-event.js files share identical git blob hashes (0537c68513..35d058afc4), waitArgs passes literal argv arrays to spawnSync without shell interpolation, mergedRepoName strips GIT_DIR/GIT_WORK_TREE and falls back to resolved cwd basename without ever emitting release:undefined, failures on either fleet call set fleetDown and skip writing stage-events.json so retries work while preserving existing single-stderr/exit-0 gates, and tests derive expected values dynamically from live fixtures with three negative controls (MUT, MUT2, MUT3) that turn red when each fix is reverted; conclusion=all S83 requirements and review gates are met with no in-scope correctness, security, or mirror-consistency defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-9YZWtk",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-9YZWtk",
       "error": null,
       "usage": {
         "total_tokens": 26143,

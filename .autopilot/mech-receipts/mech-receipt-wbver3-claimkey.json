@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/ticket-run.sh claim-gate revisionOf plus writeback re-check, scripts/refill-claim.sh version verb, scripts/lib/ticket-claim-key.js revisionOf/digestOf, hooks/tests/ticket-run-integration.test.sh cases (a)-(d), scripts/lib/ticket-claim-key.test.js NC1-NC3, codex mirrors of ticket-run.sh/refill-claim.sh/ticket-claim-key.js/config-keys.json; evidence=writeback calls revisionOf(doc) with candidate order [task.revision, revision] and never reads task.version, empty revision falls back to digestOf(task) (sha256 hex slice 32, same bytes as the old inline hash), a differing or newly appearing revision calls bad(\"version_changed\"), case (b) keeps a top-level revision beside a task object so a flat-only read would miss it, case (d) flips a revision-less row to one with a revision, NC1 asserts free-text version yields \"\", and the four codex runtime copies match the scripts side with no 32+ char base64 literal; conclusion=the frozen spec (same claim key, real revision changes still version_changed, cases a-d, mirror) is met and the prior doc-vs-flat gap is closed, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-DG7Q29",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-DG7Q29",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

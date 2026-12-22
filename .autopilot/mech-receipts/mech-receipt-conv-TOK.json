@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=the cc-shim token_present branch added in scripts/dispatch-author.sh and platforms/codex/plugin/scripts/dispatch-author.sh, the resolver exit-code readiness die on the next line, and every assertion in hooks/tests/dispatch-author-token-preflight.test.sh; evidence=both files move from blob 92d45b8098 to 67f1379830 with the same four-line insert, die_precondition runs only for RUNNER=cc-shim when resolver JSON contains the literal \"token_present\":false, comma form the stub prints, and only when local_sandbox_endpoint_no_token fails, the [ _ep_rc -eq 0 ] die stays unconditional after that if so a non-zero resolver status still fail-closes after an allowlisted no-token endpoint, the stub's true value does not match that literal, and deleting the insert leaves the qwen_local FAKE_RC=1 path on the old not-ready message which has no 沒有權杖 so that assertion goes red; conclusion=the TOK gate is fail-closed, the no-token exception does not bypass readiness, the mirrors match, and the negative control goes red, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-iKKTaV",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-iKKTaV",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

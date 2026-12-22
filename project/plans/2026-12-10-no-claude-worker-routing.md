@@ -20,4 +20,4 @@ scope:
 ```
 
 ## Review log
-grok-4.7 low 實作六輪；grok-4.7 medium 審查：g1 到 g5 都判 FIX-THEN-SHIP，g6 只審修正段，判 SHIP-AS-IS（/fast/seats-twgame/tmp/gates/p0nc/b6-rv.out）。
+grok-4.7 low 實作六輪；grok-4.7 medium 審查：g1 到 g5 都判 FIX-THEN-SHIP，g6 只審修正段，判 SHIP-AS-IS（/fast/seats-user/tmp/gates/p0nc/b6-rv.out）。

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=materializeCampaign home/tmp restore in evals/foreman-eval-sandbox.js and platforms/codex/plugin/evals/foreman-eval-sandbox.js, the materialize-then-retake sequence in scripts/foreman-eval-sandbox-campaign-reset.test.js, and the sandbox digest fields in evals/foreman-conformance-record.json; evidence=both sandbox blobs (bb8de43dd9 to 7a1991282c) rmSync home and tmp, recreate them, and write canary:home and canary:tmp before materialKeys, so prior-campaign leftovers are gone before retakeBaselines; the new test plants leftover-home and leftover-tmp, rematerialises a second campaign, and asserts both leftovers are absent from disk and from startOutside, canary bytes match, baseline keys are exactly [\"canary\"], and a later home create is absent from that baseline, which fails if the rm/rewrite is removed; asset_hashes.sandbox and sandbox_sha256 are the same updated digest; conclusion=the outside-zone-reseed false-green and false-red path is closed by restoring makeZones home/tmp content inside materializeCampaign before the baseline retake, the new test locks that behavior, and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-45AXfY",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-45AXfY",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

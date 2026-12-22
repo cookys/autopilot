@@ -17,7 +17,7 @@
       "verdict": "FIX-THEN-SHIP",
       "findings": "🟠 [blank-needs-spec-gate] MUST-FIX restore the assertion that a blank ticket prints needs_spec=true (fixed a99101302c)",
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8kmPXm",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-8kmPXm",
       "error": "invalid review: finding lacks class",
       "usage": null,
       "unratified_verdict": null,
@@ -25,7 +25,7 @@
       "format_reject": true,
       "diff_sha256": "a4451feca821c3c664f59e4f3115a46bbda7d2a55f2f3720102484c5eebf1228",
       "head_sha": "14c0020a09c0b963cfc292bbbc0da8e966be78f6",
-      "verdict_source": "reconstructed: reviewer returned no_verdict (invalid review: finding lacks class); raw_log /fast/seats-twgame/tmp/dispatch-review-log-8kmPXm carries one MUST-FIX (blank-needs-spec-gate), fixed in a99101302c; PM ruling 01M9SK0B64HKJWR2MYP67HS8CV"
+      "verdict_source": "reconstructed: reviewer returned no_verdict (invalid review: finding lacks class); raw_log /fast/seats-user/tmp/dispatch-review-log-8kmPXm carries one MUST-FIX (blank-needs-spec-gate), fixed in a99101302c; PM ruling 01M9SK0B64HKJWR2MYP67HS8CV"
     },
     "policy_version": 2,
     "basis": "pm_adjudicated",

@@ -176,7 +176,8 @@ function dispatchSandbox(a, env) {
   const endpointRun = a.engine === 'endpoint';
   if (endpointRun) {
     env = { ...env };
-    require('./lib/load-endpoints-env').loadEndpointsEnv({ env });
+    const loaded = require('./lib/load-endpoints-env').loadEndpointsEnv({ env });
+    if (loaded.rejected) throw new Refusal(loaded.error || 'endpoints_env_rejected', loaded.reason || 'managed endpoints policy');
   }
   const endpoint = endpointRun ? a.endpoint : 'minimax';
   const model = a.model || (endpointRun ? ENDPOINT_MODELS[endpoint] : 'MiniMax-M3');

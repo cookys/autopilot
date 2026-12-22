@@ -14,7 +14,28 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+
+// Managed (authoritative) file defaults. Tests inject replacements ONLY through function options
+// (managedRoot / managedUid / managedAccount), never through environment variables.
+const MANAGED_ROOT_DEFAULT = '/var/lib/hangar/managed';
+const MANAGED_UID_DEFAULT = 0;
+
+function managedAccountName() {
+  try {
+    if (typeof os.userInfo === 'function') {
+      const u = os.userInfo();
+      if (u && typeof u.username === 'string' && u.username) return u.username;
+    }
+  } catch (_err) { /* fall through */ }
+  return process.env.USER || String(typeof process.getuid === 'function' ? process.getuid() : '');
+}
+
+function managedEndpointsFile(root, account) {
+  const base = String(root || MANAGED_ROOT_DEFAULT).replace(/\/+$/, '');
+  return path.join(base, account || managedAccountName(), 'endpoints.env');
+}
 
 // Allowlisted credential var NAMES (in sync with the shell twin + resolve-endpoint.sh).
 function keyAllowed(key) {
@@ -62,6 +83,31 @@ function repoKey(cwd) {
   } catch (_err) {
     return null;
   }
+}
+
+// Keys whose value must not override the managed file (URL / MODEL / TRANSPORT). Token keys are
+// deliberately NOT protected.
+function keyProtected(key) {
+  if (key === 'ANTHROPIC_BASE_URL'
+      || key === 'ANTHROPIC_COMPATIBLE_BASE_URL'
+      || key === 'AUTOPILOT_MINIMAX_BASE_URL') return true;
+  return /^AUTOPILOT_ENDPOINT_[A-Za-z0-9_]+_(URL|MODEL|TRANSPORT)$/.test(key);
+}
+
+function parseEntriesText(content) {
+  const entries = {};
+  for (const raw of content.split('\n')) {
+    let line = raw.replace(/^\s+/, '');
+    if (line === '' || line[0] === '#') continue;
+    if (/^export\s+/.test(line)) line = line.replace(/^export\s+/, '');
+    const eq = line.indexOf('=');
+    if (eq < 0) continue;
+    const key = line.slice(0, eq);
+    if (!/^[A-Za-z0-9_]+$/.test(key)) continue;
+    if (!keyAllowed(key)) continue;
+    entries[key] = stripOneQuoteLayer(line.slice(eq + 1));
+  }
+  return entries;
 }
 
 // parseEndpointsFile(file, opts) -> { rejected, reason?, entries } — perms-gate + line-parse ONE
@@ -113,24 +159,99 @@ function parseEndpointsFile(file, opts) {
     warn(`load-endpoints-env: cannot read credential file: ${file}`);
     return { rejected: true, reason: 'read-error', entries };
   }
-  for (const raw of content.split('\n')) {
-    let line = raw.replace(/^\s+/, '');
-    if (line === '' || line[0] === '#') continue;
-    if (/^export\s+/.test(line)) line = line.replace(/^export\s+/, '');
-    const eq = line.indexOf('=');
-    if (eq < 0) continue;
-    const key = line.slice(0, eq);
-    if (!/^[A-Za-z0-9_]+$/.test(key)) continue;
-    if (!keyAllowed(key)) continue;
-    entries[key] = stripOneQuoteLayer(line.slice(eq + 1));
-  }
+  Object.assign(entries, parseEntriesText(content));
   return { rejected: false, entries };
 }
 
-// loadEndpointsEnv({ path?, env?, warn?, cwd? }) -> { loaded: string[], rejected: bool, reason? }
-// Loads the (opt-in) per-repo overlay FIRST then the by-user base into `env` (default
-// process.env), existing-env-wins. Precedence: process env > overlay > base. A missing base is a
-// success no-op. Overlay is gated on the endpoints.d/ dir existing (zero cost otherwise).
+// ---- managed (authoritative) file helpers ------------------------------------------------
+
+function dirWritableByMe(dir) {
+  if (typeof process.getuid !== 'function') return true; // fail closed
+  let st;
+  try { st = fs.statSync(dir); } catch (_err) { return true; }
+  if (!st.isDirectory()) return true;
+  const uid = process.getuid();
+  const mode = st.mode & 0o7777;
+  if (st.uid === uid && (mode & 0o200)) return true;
+  if (mode & 0o002) return true;
+  if (mode & 0o020) {
+    const groups = [];
+    if (typeof process.getgid === 'function') groups.push(process.getgid());
+    if (typeof process.getgroups === 'function') groups.push(...process.getgroups());
+    if (groups.includes(st.gid)) return true;
+  }
+  return false;
+}
+
+function checkManagedFile(file, root, expectedUid) {
+  let lst;
+  try { lst = fs.lstatSync(file); } catch (_err) {
+    return { ok: false, reason: 'managed_unverifiable' };
+  }
+  if (lst.isSymbolicLink()) return { ok: false, reason: 'managed_symlink' };
+  if (!lst.isFile()) return { ok: false, reason: 'managed_not_regular' };
+  if (typeof process.getuid !== 'function') return { ok: false, reason: 'managed_unverifiable' };
+  if (lst.uid !== expectedUid) {
+    return { ok: false, reason: 'managed_owner', detail: `owner uid ${lst.uid}, required ${expectedUid}` };
+  }
+  if ((lst.mode & 0o022) !== 0) return { ok: false, reason: 'managed_writable' };
+  try { fs.accessSync(file, fs.constants.R_OK); } catch (_err) {
+    return { ok: false, reason: 'managed_read_error' };
+  }
+  const rootNorm = String(root || MANAGED_ROOT_DEFAULT).replace(/\/+$/, '');
+  let dir = path.dirname(file);
+  while (true) {
+    let st;
+    try { st = fs.statSync(dir); } catch (_err) {
+      return { ok: false, reason: 'managed_parent_unverifiable' };
+    }
+    if (!st.isDirectory()) return { ok: false, reason: 'managed_parent_unverifiable' };
+    if (dirWritableByMe(dir)) {
+      return { ok: false, reason: 'managed_parent_writable', detail: dir };
+    }
+    if (dir === rootNorm) break;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return { ok: true };
+}
+
+// Quiet parse of the legacy file ONLY when it passes the legacy gate; used for drift reporting
+// against a qualified managed file. Never warns and never touches env.
+function legacyEntriesForDrift(file) {
+  let lst;
+  try { lst = fs.lstatSync(file); } catch (_err) { return null; }
+  if (lst.isSymbolicLink() || !lst.isFile()) return null;
+  if (typeof process.getuid === 'function') {
+    if (lst.uid !== process.getuid()) return null;
+    if ((lst.mode & 0o022) !== 0) return null;
+  } else {
+    return null;
+  }
+  try { return parseEntriesText(fs.readFileSync(file, 'utf8')); } catch (_err) { return null; }
+}
+
+function sha256_8(value) {
+  return crypto.createHash('sha256').update(String(value), 'utf8').digest('hex').slice(0, 8);
+}
+
+function clearAllowedEnv(env) {
+  for (const key of Object.keys(env)) {
+    if (keyAllowed(key)) delete env[key];
+  }
+}
+
+function floorWarnReason(reason, detail, file) {
+  const why = detail ? ` (${detail})` : '';
+  return `load-endpoints-env: refusing managed endpoints file: ${reason}${why}: ${file}`;
+}
+
+// loadEndpointsEnv({ path?, env?, warn?, cwd?, managedRoot?, managedUid?, managedAccount? }) ->
+//   { loaded: string[], rejected: bool, reason?, error?, endpointSource, drift: string[] }
+// Loads the authoritative managed file when present; otherwise the by-user base plus (opt-in)
+// per-repo overlay (existing-env-wins). A missing base is a success no-op. managedRoot /
+// managedUid / managedAccount are TEST-ONLY function options (production uses constants).
 function loadEndpointsEnv(opts) {
   opts = opts || {};
   const env = opts.env || process.env;
@@ -146,11 +267,98 @@ function loadEndpointsEnv(opts) {
       if (!env[k]) { env[k] = v; loaded.push(k); }
     }
   };
+  const fillSorted = (entries) => {
+    for (const k of Object.keys(entries).sort()) {
+      if (!env[k]) { env[k] = entries[k]; loaded.push(k); }
+    }
+  };
+
+  const managedRoot = opts.managedRoot || MANAGED_ROOT_DEFAULT;
+  const managedUid = opts.managedUid !== undefined ? Number(opts.managedUid) : MANAGED_UID_DEFAULT;
+  const managedAccount = opts.managedAccount || managedAccountName();
+  const managedFile = managedEndpointsFile(managedRoot, managedAccount);
+  let managedPresent = false;
+  try { fs.lstatSync(managedFile); managedPresent = true; } catch (_err) { managedPresent = false; }
+
+  if (managedPresent) {
+    const gate = checkManagedFile(managedFile, managedRoot, managedUid);
+    if (!gate.ok) {
+      warn(floorWarnReason(gate.reason, gate.detail, managedFile));
+      clearAllowedEnv(env);
+      return {
+        loaded, rejected: true, reason: gate.reason, error: 'managed_endpoints_refused',
+        endpointSource: 'managed', drift: [],
+      };
+    }
+    let managed;
+    try {
+      managed = parseEntriesText(fs.readFileSync(managedFile, 'utf8'));
+    } catch (_err) {
+      warn(floorWarnReason('managed_read_error', '', managedFile));
+      clearAllowedEnv(env);
+      return {
+        loaded, rejected: true, reason: 'managed_read_error', error: 'managed_endpoints_refused',
+        endpointSource: 'managed', drift: [],
+      };
+    }
+    const legacy = legacyEntriesForDrift(base) || {};
+    const drift = Object.keys(managed)
+      .filter((k) => Object.prototype.hasOwnProperty.call(legacy, k) && managed[k] !== legacy[k])
+      .sort();
+    for (const k of drift) {
+      warn(`load-endpoints-env: DRIFT ${k} managed=${sha256_8(managed[k])} legacy=${sha256_8(legacy[k])}`);
+    }
+
+    const refused = [];
+    for (const k of Object.keys(env)) {
+      if (!keyAllowed(k) || !keyProtected(k)) continue;
+      const cur = env[k];
+      if (!cur) continue;
+      const mval = Object.prototype.hasOwnProperty.call(managed, k) ? managed[k] : '';
+      if (cur !== mval) refused.push(k);
+    }
+
+    const overlaydir = path.join(path.dirname(base), 'endpoints.d');
+    let overlayEntries = {};
+    let overlayDirExists = false;
+    try { overlayDirExists = fs.statSync(overlaydir).isDirectory(); } catch (_e) { overlayDirExists = false; }
+    if (overlayDirExists) {
+      const key = repoKey(cwd);
+      if (key) {
+        const overlayfile = path.join(overlaydir, `${key}.env`);
+        const ov = parseEndpointsFile(overlayfile, { warn });
+        if (!ov.rejected) overlayEntries = ov.entries;
+      }
+    }
+    for (const k of Object.keys(overlayEntries)) {
+      if (!keyProtected(k)) continue;
+      const mval = Object.prototype.hasOwnProperty.call(managed, k) ? managed[k] : '';
+      if (overlayEntries[k] !== mval) refused.push(k);
+    }
+
+    if (refused.length) {
+      const keys = [...new Set(refused)].sort();
+      warn(`load-endpoints-env: endpoint_override_refused: ${keys.join(' ')}`);
+      clearAllowedEnv(env);
+      return {
+        loaded, rejected: true, reason: 'endpoint_override_refused', error: 'endpoint_override_refused',
+        endpointSource: 'managed', drift,
+      };
+    }
+
+    fillSorted(overlayEntries);
+    fillSorted(managed);
+    return { loaded, rejected: false, endpointSource: 'managed', drift };
+  }
+
+  // --- No managed file (transition period): legacy behavior unchanged. ---
 
   // Gate + parse the BASE FIRST. A present-but-rejected base fails closed — load NOTHING (not
   // even a valid overlay), so `rejected:true` guarantees no secret entered `env` (panel finding).
   const b = parseEndpointsFile(base, { warn });
-  if (b.rejected) return { loaded, rejected: true, reason: b.reason };
+  if (b.rejected) {
+    return { loaded, rejected: true, reason: b.reason, endpointSource: 'legacy', drift: [] };
+  }
 
   // Opt-in per-repo overlay — only if the endpoints.d/ dir exists (else a pure no-op). Loaded
   // BEFORE the base values so the overlay wins.
@@ -168,7 +376,7 @@ function loadEndpointsEnv(opts) {
 
   // Base values (already gated above).
   fill(b.entries);
-  return { loaded, rejected: false };
+  return { loaded, rejected: false, endpointSource: 'legacy', drift: [] };
 }
 
 // Return the file token only to the caller; never print the value here.
@@ -190,4 +398,82 @@ function resolveTokenFromFile(name, env = process.env) {
   }
 }
 
-module.exports = { loadEndpointsEnv, keyAllowed, parseEndpointsFile, repoKey, resolveTokenFromFile };
+// inspectManaged(opts) — read the managed file metadata for override checks. opts supports
+// managedRoot / managedUid / managedAccount test injection.
+function inspectManaged(opts) {
+  opts = opts || {};
+  const root = opts.managedRoot || MANAGED_ROOT_DEFAULT;
+  const uid = opts.managedUid !== undefined ? Number(opts.managedUid) : MANAGED_UID_DEFAULT;
+  const account = opts.managedAccount || managedAccountName();
+  const file = managedEndpointsFile(root, account);
+  let present = false;
+  try { fs.lstatSync(file); present = true; } catch (_err) { present = false; }
+  if (!present) return { present: false, qualified: false, entries: {} };
+  const gate = checkManagedFile(file, root, uid);
+  if (!gate.ok) return { present: true, qualified: false, reason: gate.reason, entries: {} };
+  try {
+    return { present: true, qualified: true, entries: parseEntriesText(fs.readFileSync(file, 'utf8')) };
+  } catch (_err) {
+    return { present: true, qualified: false, reason: 'managed_read_error', entries: {} };
+  }
+}
+
+// checkEndpointOverrides({ baseUrl?, model?, transport?, endpoint? }, opts) -> { rejected, reason?,
+// error?, keys? } — refuses command-line/service overrides (e.g. --base-url / --model) that
+// differ from a qualified managed file. No managed file ⇒ no-op (legacy behavior).
+function checkEndpointOverrides(spec, opts) {
+  spec = spec || {};
+  const info = inspectManaged(opts);
+  if (!info.present) return { rejected: false, keys: [] };
+  if (!info.qualified) {
+    return {
+      rejected: true, reason: info.reason || 'managed_unqualified',
+      error: 'managed_endpoints_refused', keys: [],
+    };
+  }
+  const entries = info.entries;
+  const norm = (u) => String(u || '').replace(/\/+$/, '');
+  const urlKeys = Object.keys(entries).filter((k) => keyProtected(k) && /_URL$/.test(k));
+  const refused = [];
+
+  if (typeof spec.baseUrl === 'string' && spec.baseUrl) {
+    const candidate = norm(spec.baseUrl);
+    const ep = String(spec.endpoint || '').toUpperCase();
+    const exactKey = ep && /^[A-Z0-9_]+$/.test(ep) ? `AUTOPILOT_ENDPOINT_${ep}_URL` : '';
+    if (exactKey && Object.prototype.hasOwnProperty.call(entries, exactKey)) {
+      if (norm(entries[exactKey]) !== candidate) refused.push(exactKey);
+    } else if (!urlKeys.some((k) => norm(entries[k]) === candidate)) {
+      refused.push(exactKey || 'ANTHROPIC_BASE_URL');
+    }
+  }
+
+  if (typeof spec.model === 'string' && spec.model) {
+    const ep = String(spec.endpoint || '').toUpperCase();
+    if (ep && /^[A-Z0-9_]+$/.test(ep)) {
+      const mk = `AUTOPILOT_ENDPOINT_${ep}_MODEL`;
+      if (Object.prototype.hasOwnProperty.call(entries, mk) && entries[mk] !== spec.model) refused.push(mk);
+    }
+  }
+
+  if (typeof spec.transport === 'string' && spec.transport) {
+    const ep = String(spec.endpoint || '').toUpperCase();
+    if (ep && /^[A-Z0-9_]+$/.test(ep)) {
+      const tk = `AUTOPILOT_ENDPOINT_${ep}_TRANSPORT`;
+      if (Object.prototype.hasOwnProperty.call(entries, tk) && entries[tk] !== spec.transport) refused.push(tk);
+    }
+  }
+
+  if (refused.length) {
+    return {
+      rejected: true, reason: 'endpoint_override_refused', error: 'endpoint_override_refused',
+      keys: [...new Set(refused)].sort(),
+    };
+  }
+  return { rejected: false, keys: [] };
+}
+
+module.exports = {
+  loadEndpointsEnv, keyAllowed, keyProtected, parseEndpointsFile, repoKey,
+  resolveTokenFromFile, inspectManaged, checkEndpointOverrides,
+  managedEndpointsFile, MANAGED_ROOT_DEFAULT, MANAGED_UID_DEFAULT,
+};

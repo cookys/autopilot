@@ -332,7 +332,10 @@ function resolveEndpointCredential(endpoint, options = {}) {
   const cwd = options.cwd || process.cwd();
   let tokenValue = '';
   if (endpoint.credential_endpoint) {
-    loadEndpointsEnv({ env, cwd, warn: options.warn || (() => {}) });
+    const loaded = loadEndpointsEnv({ env, cwd, warn: options.warn || (() => {}) });
+    if (loaded.rejected) {
+      fail(loaded.error || loaded.reason || 'endpoint_credentials_rejected', 'ENDPOINT_CREDENTIAL_REJECTED');
+    }
     const key = endpoint.credential_endpoint.toUpperCase();
     if (!/^[A-Z0-9_]+$/u.test(key)) {
       fail('credential endpoint name is invalid', 'INVALID_LOCAL_ENGINE_CONFIG');

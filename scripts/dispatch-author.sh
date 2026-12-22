@@ -194,7 +194,12 @@ UPSTREAM_ERROR_SELF_DIR="$_AUTHOR_SELF_DIR"
 # A TMPDIR that is set but missing is made before anything below uses it (BL-0336); a failure prints its reason and the run carries on.
 if declare -F runs_tmpdir_ensure >/dev/null 2>&1; then runs_tmpdir_ensure || true; fi
 # shellcheck source=/dev/null
-[ -r "$_AUTHOR_SELF_DIR/load-endpoints-env.sh" ] && . "$_AUTHOR_SELF_DIR/load-endpoints-env.sh" && autopilot_load_endpoints_env || true
+if [ -r "$_AUTHOR_SELF_DIR/load-endpoints-env.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$_AUTHOR_SELF_DIR/load-endpoints-env.sh" || true
+  autopilot_load_endpoints_env || true
+  if [ -n "${_AE_ERROR:-}" ]; then exit 2; fi
+fi
 # Startup retention prune of OUR OWN aged ${TMPDIR} residue (raw logs, prompt temps,
 # scratch cwds). Best-effort; AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 disables.
 # shellcheck source=/dev/null

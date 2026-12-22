@@ -38,7 +38,7 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const { URL } = require('url');
-const { loadEndpointsEnv } = require(path.join(__dirname, 'lib', 'load-endpoints-env'));
+const { loadEndpointsEnv, checkEndpointOverrides } = require(path.join(__dirname, 'lib', 'load-endpoints-env'));
 const cnGate = require(path.join(__dirname, 'lib', 'cn-model-dispatch-gate'));
 
 let sharedRedact = (text) => String(text);
@@ -683,6 +683,23 @@ async function main() {
     failPrecondition('--model is required');
   }
 
+  // Populate endpoint credential env from the authoritative managed file or legacy
+  // ~/.autopilot/endpoints.env before any token/base-url resolution or network request.
+  const loadedEndpoints = loadEndpointsEnv();
+  if (loadedEndpoints && loadedEndpoints.rejected) {
+    failPrecondition(loadedEndpoints.error || loadedEndpoints.reason || 'endpoints_env_rejected');
+  }
+  const overrideEndpoint = args.endpoint || process.env[FLEET_TASK_ENDPOINT_ENV] || '';
+  const overrideCheck = checkEndpointOverrides({
+    baseUrl: args.baseUrl,
+    model,
+    endpoint: overrideEndpoint,
+  });
+  if (overrideCheck.rejected) {
+    process.stderr.write(`endpoint_override_refused: ${(overrideCheck.keys || []).join(' ')}\n`);
+    failPrecondition(overrideCheck.error || overrideCheck.reason || 'endpoint_override_refused');
+  }
+
   // Declared lane and registered supplier, before credentials or any HTTP request.
   {
     const { preflight } = require('./lib/supplier-preflight');
@@ -728,12 +745,6 @@ async function main() {
     cwd: process.cwd(),
   });
   if (!cn.allowed) failPrecondition(cn.line);
-
-  // Populate endpoint credential env from the canonical ~/.autopilot/endpoints.env before any
-  // token/base-url resolution. Best-effort: a rejected/absent file is a no-op and the normal
-  // "missing auth token" precondition fires. Usually dispatch-review.sh already loaded these
-  // via the shell twin, but direct invocation must honor the same one-credential-home contract.
-  loadEndpointsEnv();
 
   if (rawMode && !args.promptFile) {
     failPrecondition('--raw requires --prompt-file');

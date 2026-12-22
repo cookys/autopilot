@@ -155,7 +155,7 @@ async function main() {
   try { prompt = fs.readFileSync(args.promptFile, 'utf8'); } catch { fail(2, `prompt not found: ${args.promptFile}`); }
 
   const loaded = loadEndpointsEnv({ env: process.env });
-  if (loaded.rejected) fail(2, 'vision_rail_endpoints_env_rejected');
+  if (loaded.rejected) fail(2, loaded.error || 'vision_rail_endpoints_env_rejected');
   const resolved = resolveEndpoint();
   const host = gate.hostOf(resolved.base_url);
   if (!host || !gate.isLocalHost(host, process.env)) fail(3, 'vision_rail_non_local_backend');

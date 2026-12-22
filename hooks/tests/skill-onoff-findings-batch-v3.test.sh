@@ -24,7 +24,7 @@ unset GIT_ALLOW_PROTOCOL
 export GIT_CONFIG_COUNT=0
 export HOME="$TEST_TMP/home"
 mkdir -p "$HOME/.claude"
-printf '{"claudeAiOauth":{"accessToken":"fake"}}\n' > "$HOME/.claude/.credentials.json"
+seed_fake_claude_credentials "$HOME/.claude"
 case "$HOME" in "$TEST_TMP"/*) ;; *) echo "FAIL: HOME is not under TEST_TMP: $HOME" >&2; exit 1 ;; esac
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

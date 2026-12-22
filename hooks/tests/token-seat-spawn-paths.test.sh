@@ -24,7 +24,7 @@ export AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9" AUTOPILOT_ENDPOINT_TES
 export AUTOPILOT_ENDPOINT_PREPROBE=off
 REAL="$TEST_TMP/real-claude"
 mkdir -p "$REAL"
-printf '{"claudeAiOauth":{"accessToken":"stub"}}\n' > "$REAL/.credentials.json"
+seed_fake_claude_credentials "$REAL"
 export CLAUDE_CONFIG_DIR="$REAL"
 SHA_FILE="$TEST_TMP/sha"
 INVOKED="$TEST_TMP/invoked"

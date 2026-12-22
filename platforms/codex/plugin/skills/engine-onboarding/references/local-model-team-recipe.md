@@ -31,6 +31,11 @@ to.
    dispatch env from the resolver instead of the raw `ANTHROPIC_BASE_URL` passthrough, and the
    row discloses `endpoint: {name, base_url, transport_security}`. A row without that field
    was examined over whatever the ambient env pointed at.
+   For the reviewer/brain/consult/discuss exams driven through `qualification-review-provider.js`,
+   pass the same local endpoint name as `QRP_ENDPOINT` (listed in `--provider-env`) with the URL
+   actually dialed (`QRP_BASE_URL` for http; `ANTHROPIC_BASE_URL` for cli `claude`). The CN gate
+   checks that listed name against the bound URL, so a local name whose URL is not local/private
+   stays refused.
 4. **Pin the deployment in the bundle README** (checkpoint revision, engine build, parser
    flags, context length): the seat identity hashes the model token, not the weights — a
    different checkpoint behind the same URL is a different deployment; re-administer.

@@ -13,6 +13,7 @@ const {
   sha256,
 } = require('../src/engine/owner-kernel/canonical');
 const { validateWireUsage } = require('./lib/qualification-usage');
+const gate = require('./lib/cn-model-dispatch-gate');
 
 const BWRAP_PATH = '/usr/bin/bwrap';
 const SCHEMA_VERSION = 1;
@@ -528,6 +529,7 @@ function providerEnvironment(options, providerRoot) {
   for (const name of options.providerEnvironment) {
     environment[name] = process.env[name];
   }
+  environment.AUTOPILOT_LOCAL_GATEWAY_HOSTS = gate.listedGatewayHosts().join(',');
   return environment;
 }
 

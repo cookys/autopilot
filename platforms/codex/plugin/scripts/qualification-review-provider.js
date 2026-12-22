@@ -106,6 +106,12 @@
  *   QRP_AUTH_TOKEN  http: bearer token for that endpoint
  *   QRP_MODEL       exact model id to request (CLI: passed as --model)
  *   QRP_PROVIDER    provider id echoed back to the broker (must match --remote-provider)
+ *   QRP_ENDPOINT    optional local endpoint name from local-sandbox-endpoints.json
+ *                   (must be listed). The CN gate checks this name with the URL
+ *                   actually dialed bound to AUTOPILOT_ENDPOINT_<NAME>_URL for that
+ *                   check: QRP_BASE_URL for http, ANTHROPIC_BASE_URL for cli
+ *                   (QRP_CLI_KIND=claude only; other cli kinds refuse). A listed
+ *                   name still fails if the bound URL is not local/private.
  *   NOTE — OpenCode Go routes PER MODEL across three protocols. The wrong
  *   path returns `503 Upstream request failed: Endpoint is unavailable.`,
  *   which reads like an outage and is not one. Table:
@@ -2042,13 +2048,12 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
 // checks; it is never sent to the engine. The host declares it with QRP_CN_SOURCE_REPO (like the work tier,
 // outside the sandbox); undeclared, it is the repo this provider runs from. QRP_CN_EXAM=1 (also host-declared)
 // lets a placeholder source repo through, for synthetic exams only (gate header).
-function cnGateBrief(runner, model, endpoint, content, promptMode) {
-  const gate = require('./lib/cn-model-dispatch-gate');
-  if (!gate.BARRED_FAMILIES.includes(gate.familyOf(runner, model, endpoint))) return content;
+function cnGateBrief(runner, model, endpoint, content, promptMode, env = process.env) {
+  if (!require('./lib/qualification-cn-precheck').needsCnBrief(runner, model, endpoint, env)) return content;
   return require('./lib/cn-clean-sandbox-brief').wrapCleanSandbox(content, promptMode);
 }
 
-function cnGateRefusal(runner, model, endpoint, content) {
+function cnGateRefusal(runner, model, endpoint, content, env = process.env) {
   const fs = require('fs');
   const os = require('os');
   const path = require('path');
@@ -2059,8 +2064,10 @@ function cnGateRefusal(runner, model, endpoint, content) {
     // QRP_CN_WORK_TIER is declared by the host cell script outside the sandbox (PM 01M89N3DW6); the broker
     // still refuses any AUTOPILOT_ name in the provider environment, so the sandboxed process cannot self-declare.
     // The gate's own workdir is this fresh temp dir outside every git tree (restricted_operator_private_workdir).
-    const sourceRepo = process.env.QRP_CN_SOURCE_REPO || path.join(__dirname, '..');
-    const c = require('./lib/cn-model-dispatch-gate').check({ runner, model, endpoint, cwd: dir, files: [file], tier: process.env.QRP_CN_WORK_TIER || '', sourceRepo, exam: process.env.QRP_CN_EXAM === '1' });
+    const sourceRepo = env.QRP_CN_SOURCE_REPO || path.join(__dirname, '..');
+    const gateEnv = { ...env };
+    delete gateEnv.AUTOPILOT_CN_WORK_TIER;
+    const c = require('./lib/cn-model-dispatch-gate').check({ runner, model, endpoint, cwd: dir, files: [file], tier: env.QRP_CN_WORK_TIER || '', sourceRepo, exam: env.QRP_CN_EXAM === '1', env: gateEnv });
     return c.allowed ? '' : c.line;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2111,6 +2118,30 @@ async function main() {
   }
   if (transport === 'cli' && !CLI_KINDS.includes(cliKind || '')) {
     fail(`QRP_TRANSPORT=cli requires QRP_CLI_KIND to be one of: ${CLI_KINDS.join(', ')}`);
+  }
+  const requestedEndpointRaw = String(process.env.QRP_ENDPOINT || '').trim();
+  let requestedEndpoint = '';
+  let gateEnv = process.env;
+  let gateLocalUrl = '';
+  if (requestedEndpointRaw) {
+    const gate = require('./lib/cn-model-dispatch-gate');
+    const listed = gate.localEndpoints();
+    requestedEndpoint = listed.find((name) => name.toLowerCase() === requestedEndpointRaw.toLowerCase()) || '';
+    if (!requestedEndpoint) {
+      fail(`QRP_ENDPOINT '${requestedEndpointRaw}' is not listed in local-sandbox-endpoints.json (listed: ${listed.join(', ') || 'none'})`);
+    }
+    if (transport === 'http') {
+      gateLocalUrl = String(baseUrl || '');
+    } else {
+      if (cliKind !== 'claude') {
+        fail(`QRP_ENDPOINT applies to QRP_TRANSPORT=cli only with QRP_CLI_KIND=claude (got: ${cliKind || '(unset)'})`);
+      }
+      gateLocalUrl = String(process.env.ANTHROPIC_BASE_URL || '');
+      if (!gateLocalUrl) {
+        fail('QRP_ENDPOINT with QRP_TRANSPORT=cli requires ANTHROPIC_BASE_URL (the URL the claude child receives)');
+      }
+    }
+    gateEnv = { ...process.env, [`AUTOPILOT_ENDPOINT_${requestedEndpoint.toUpperCase()}_URL`]: gateLocalUrl };
   }
   const httpEffortRaw = process.env.QRP_HTTP_EFFORT || '';
   if (httpEffortRaw && transport !== 'http') {
@@ -2231,15 +2262,19 @@ async function main() {
   // The CN gate below lets every non-barred family through, registered supplier or not, and this adapter never passed the
   // dispatch-time data-class lane gate. For an http supplier the same registry preflight applies here (Fleet task 01M9FSMFPJ5F2G05TFPEEAAZWP).
   if (transport === 'http') {
-    const sp = require('./lib/supplier-preflight').preflight({ model, baseUrl });
+    const sp = require('./lib/supplier-preflight').preflight({
+      model,
+      baseUrl: requestedEndpoint ? gateLocalUrl : baseUrl,
+      ...(requestedEndpoint ? { endpoint: requestedEndpoint } : {}),
+    });
     if (!sp.ok) fail(sp.reason);
   }
   // CN gate (01M83DHGJ4): the host sends this case to a model operator, so the gate that
   // follows the receiving operator applies here too, with the payload as the brief.
   const gateRunner = transport === 'http' ? 'qrp-http' : cliKind;
-  const gateEndpoint = transport === 'http' ? baseUrl : '';
-  const sentContent = cnGateBrief(gateRunner, model, gateEndpoint, request.payload.content, promptMode);
-  const cnRefusal = cnGateRefusal(gateRunner, model, gateEndpoint, sentContent);
+  const gateEndpoint = requestedEndpoint || (transport === 'http' ? baseUrl : '');
+  const sentContent = cnGateBrief(gateRunner, model, gateEndpoint, request.payload.content, promptMode, gateEnv);
+  const cnRefusal = cnGateRefusal(gateRunner, model, gateEndpoint, sentContent, gateEnv);
   if (cnRefusal) fail(cnRefusal);
   let foremanCaseIntro = 'This is the campaign brief. Call shell, dispatch, request_capability, or return_verdict. A tool result continues this same campaign. A restart starts a new session that sees only the brief, the worktree and .autopilot/.';
   if (promptMode === 'foreman') {

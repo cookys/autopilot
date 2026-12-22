@@ -431,9 +431,45 @@ function slotsFromCmd(cmd, env, families = LOCAL_FAMILIES) {
   return interpretPayload(o, 'cmd', env, families) || queryFailed('cmd', 'malformed');
 }
 
+// Health probes for no_token endpoints carry x-lane (Fleet 01MAEC9WN3ZTB4RSVJZH0F7F47):
+// the real gateway answers GET /v1/models without it with 401, while dispatch-hetero.sh
+// always sends one for these seats. Value order: the registry record's headers.x-lane,
+// then AUTOPILOT_LANE, then FLEET_SEAT, then 'autopilot'; an unusable value (not
+// [A-Za-z0-9._-], or '.'/'..') falls through to the next source instead of throwing.
+// Unreadable registry = no marking, exactly like the shell helpers' exit 1.
+// No fleet child process is spawned: FLEET_SEAT is read from the env directly.
+const LANE_VALUE_RE = /^[A-Za-z0-9._-]+$/;
+
+function validLaneValue(value) {
+  return typeof value === 'string' && LANE_VALUE_RE.test(value) && value !== '.' && value !== '..';
+}
+
+function probeLaneValue(endpoint, env = process.env) {
+  let rec = null;
+  try {
+    const roster = require('./local-sandbox-roster');
+    const doc = roster.load();
+    const hit = doc ? roster.find(doc, endpoint) : null;
+    rec = hit ? hit.rec : null;
+  } catch { /* unreadable registry: treat as unmarked */ }
+  if (!rec || rec.no_token !== true) return '';
+  if (rec.headers && typeof rec.headers === 'object' && !Array.isArray(rec.headers)) {
+    for (const [key, value] of Object.entries(rec.headers)) {
+      if (String(key).toLowerCase() === 'x-lane') {
+        const candidate = typeof value === 'string' ? value.trim() : '';
+        if (validLaneValue(candidate)) return candidate;
+      }
+    }
+  }
+  for (const key of ['AUTOPILOT_LANE', 'FLEET_SEAT']) {
+    if (validLaneValue(env[key])) return env[key];
+  }
+  return 'autopilot';
+}
+
 // Keep the query on this event loop so in-process gateway stubs and callers can
 // continue servicing sockets while the decision waits for its response.
-function httpGet(urlStr, timeoutMs, token) {
+function httpGet(urlStr, timeoutMs, token, lane = '') {
   return new Promise((resolve) => {
     let u;
     try { u = new URL(urlStr); } catch { resolve({ error: 'unreachable' }); return; }
@@ -454,6 +490,9 @@ function httpGet(urlStr, timeoutMs, token) {
     // + x-api-key exactly like scripts/lib/endpoint-probe.js; the VALUE never leaves this
     // process (never printed, never returned).
     if (token) { headers.authorization = `Bearer ${token}`; headers['x-api-key'] = token; }
+    // no_token health probes only: x-lane is the seat proof, like dispatch-hetero.sh's
+    // local lane header. Other requests keep the exact header set they had.
+    if (lane) headers['x-lane'] = lane;
     const req = lib.request({
       protocol: u.protocol,
       hostname: u.hostname,
@@ -483,11 +522,12 @@ function httpGet(urlStr, timeoutMs, token) {
   });
 }
 
-async function probeLocalHealth(info, token = '', timeoutMs = HTTP_TIMEOUT_MS) {
+async function probeLocalHealth(info, token = '', timeoutMs = HTTP_TIMEOUT_MS, endpoint = '', env = process.env) {
   // Token-backed endpoints need the token on the health probe too: an unauthenticated
   // GET /v1/models against an auth-gated gateway answers 401 and the endpoint reads dead
   // (Fleet 01M9K9EM79). The value stays in-process; only the header carries it.
-  const result = await httpGet(new URL('/v1/models', info.baseUrl).href, timeoutMs, token);
+  const lane = endpoint ? probeLaneValue(endpoint, env) : '';
+  const result = await httpGet(new URL('/v1/models', info.baseUrl).href, timeoutMs, token, lane);
   if (result.error) return { error: result.error };
   if (result.status < 200 || result.status >= 300) return { error: `http_${result.status}` };
   let models;
@@ -540,7 +580,7 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig, 
       continue;
     }
     const probeable = info.ready && (info.health || token);
-    const result = probeable ? await probeLocalHealth(info, token) : { error: 'endpoint_not_ready' };
+    const result = probeable ? await probeLocalHealth(info, token, HTTP_TIMEOUT_MS, endpoint, env) : { error: 'endpoint_not_ready' };
     if (!result.error) {
       // An optional guard rejects a served model id the caller must not dispatch (e.g. a
       // fallback seat whose id cc-shim does not recognize); the rejection counts as a probe
@@ -920,4 +960,6 @@ module.exports = {
   previousFamily,
   recordFamily,
   chooseEndpoint,
+  probeLocalHealth,
+  probeLaneValue,
 };

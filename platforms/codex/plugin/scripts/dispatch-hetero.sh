@@ -1849,7 +1849,7 @@ dispatch_residue_closeout() {
 # result: kept (every skip: the build output was left in place) or error (timeout / parse
 # failure). Best-effort like every manifest write: a failure never changes the caller's rc.
 _target_release_record() {
-  local r="${1:-kept}" reason="${2:-}" p="${3:-}" rec
+  local r="${1:-kept}" reason="${2:-}" p="${3:-}" rec mf mf_dir safe_id
   [ "$r" = error ] || r="kept"
   rec="$(TR_R="$r" TR_REASON="$reason" TR_P="$p" node -e '
     const result = process.env.TR_R === "error" ? "error" : "kept";
@@ -1859,8 +1859,21 @@ _target_release_record() {
   ' 2>/dev/null)" || rec=""
   [ -n "$rec" ] || rec="{\"tool\":\"target-release\",\"path\":\"$(printf '%s' "$p" | sed 's/\\/\\\\/g; s/"/\\"/g')\",\"result\":\"$r\",\"reason\":\"$(printf '%s' "$reason" | sed 's/\\/\\\\/g; s/"/\\"/g')\",\"bytes\":0}"
   MANIFEST_TARGET_RELEASE_JSON="$rec"
+  # This step only updates the manifest this dispatch already wrote; a refused dispatch that
+  # never reached the pre-dispatch write has no record to stamp, and write_manifest must not
+  # fabricate one (it would look live: pid null, no ended_at/final_status).
+  mf="${MANIFEST_FILE:-}"
+  if [ -z "$mf" ] && [ -n "${DISPATCH_RUN_ID:-}" ]; then
+    mf_dir="${MANIFEST_DIR_PATH:-${RUNS_DIR_ENSURED:-}}"
+    if [ -n "$mf_dir" ]; then
+      safe_id="$(printf '%s' "$DISPATCH_RUN_ID" | tr -c 'A-Za-z0-9._-' '-')"
+      mf="$mf_dir/${safe_id}.manifest.json"
+    fi
+  fi
   # An early exit can reach cleanup before write_manifest is defined (bash reads top to bottom).
-  if declare -F write_manifest >/dev/null 2>&1; then write_manifest >/dev/null 2>&1 || true; fi
+  if [ -n "$mf" ] && [ -f "$mf" ] && declare -F write_manifest >/dev/null 2>&1; then
+    write_manifest >/dev/null 2>&1 || true
+  fi
   return 0
 }
 
@@ -1876,12 +1889,15 @@ _target_release_record() {
 # child is the real closer (the parent's residue closeout is disarmed at spawn), so the
 # parent's cleanup stands down: the closer calls, the parent does not.
 #
-# Skip rules (recorded, never fatal): an empty / missing worktree path, or a path that IS
-# the repo main checkout; a tool that is not a regular executable file whose realpath stays
-# under the worktree (a link escaping it is never followed); engine children still alive
-# (the existing runner-tree check — a failed query cannot confirm empty and counts as busy,
-# the pscan5 stance); a tool whose on-disk bytes no longer match the base commit's copy
-# (the engine may have rewritten a worktree file: reason modified).
+# Skip rules (never fatal): an empty worktree path returns without writing anything (the
+# dispatch was refused before a worktree existed, so there is no record to update); a
+# missing worktree path, or a path that IS the repo main checkout, is recorded only when
+# this dispatch already has a manifest record; a tool that is not a regular executable
+# file whose realpath stays under the worktree (a link escaping it is never followed);
+# engine children still alive (the existing runner-tree check — a failed query cannot
+# confirm empty and counts as busy, the pscan5 stance); a tool whose on-disk bytes no
+# longer match the base commit's copy (the engine may have rewritten a worktree file:
+# reason modified).
 #
 # Execution: `timeout -k 5 60` (HETERO_TEST_TARGET_RELEASE_TIMEOUT shortens it, honoured ONLY
 # under AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1); only the LAST stdout line may carry the verdict
@@ -1897,8 +1913,10 @@ target_release_step() {
     return 0
   fi
   local wt="${OUTCOME_WT:-${WT:-}}" wt_real main_chk tool tool_real
-  local file_hash base_hash pids prc tmo rc out line rec
-  [ -n "$wt" ] || { _target_release_record kept no_worktree; return 0; }
+  local file_hash base_hash pids prc tmo rc out line rec mf mf_dir safe_id
+  # No worktree means the dispatch was refused before one was created: there is nothing to
+  # sweep and no record to update, so return without touching the manifest.
+  [ -n "$wt" ] || return 0
   wt_real="$(realpath "$wt" 2>/dev/null)" || { _target_release_record kept path_missing "$wt"; return 0; }
   [ -d "$wt_real" ] || { _target_release_record kept path_missing "$wt_real"; return 0; }
   main_chk=""
@@ -1978,7 +1996,15 @@ target_release_step() {
     _target_release_record error unparseable_output "$wt_real"; return 0
   fi
   MANIFEST_TARGET_RELEASE_JSON="$rec"
-  write_manifest >/dev/null 2>&1 || true
+  mf="${MANIFEST_FILE:-}"
+  if [ -z "$mf" ] && [ -n "${DISPATCH_RUN_ID:-}" ]; then
+    mf_dir="${MANIFEST_DIR_PATH:-${RUNS_DIR_ENSURED:-}}"
+    if [ -n "$mf_dir" ]; then
+      safe_id="$(printf '%s' "$DISPATCH_RUN_ID" | tr -c 'A-Za-z0-9._-' '-')"
+      mf="$mf_dir/${safe_id}.manifest.json"
+    fi
+  fi
+  if [ -n "$mf" ] && [ -f "$mf" ]; then write_manifest >/dev/null 2>&1 || true; fi
   return 0
 }
 

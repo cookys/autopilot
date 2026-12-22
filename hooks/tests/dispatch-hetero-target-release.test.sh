@@ -1,6 +1,6 @@
+#!/usr/bin/env bash
 # fast-gate: full-only (14-day gate review: end-to-end dispatch runs, no red record; runs in post-merge-suite only)
 # suite-timeout-secs: 420
-#!/usr/bin/env bash
 # dispatch-hetero-target-release.test.sh — the once-per-dispatch target-release sweep
 # (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG).
 #
@@ -307,7 +307,8 @@ cd "$_prev_pwd"
 poll_until 180 grep -q '"kind":"heartbeat"' "$LEDGER4" \
   || fail "(4) detached worker never heartbeated before SIGTERM (wrapper: $(tail -n 5 "$RUNS4/wrapper.err" 2>/dev/null | tr '\n' ' '))"
 kill -TERM "$WRAPPER_PID" 2>/dev/null || true
-wait "$WRAPPER_PID" 2>/dev/null || true
+WRAPPER_RC=0
+wait "$WRAPPER_PID" 2>/dev/null || WRAPPER_RC=$?
 RESULT4="${LEDGER4}.results/trd4.implement.result.json"
 if ! poll_until 180 test -f "$RESULT4"; then
   fail "(4) detached child never landed its result after the parent TERM (child stderr: $(tail -n 5 "$RUNS4/wrapper.err" 2>/dev/null | tr '\n' ' '))"
@@ -315,7 +316,9 @@ fi
 J="$(last_json "$(cat "$RESULT4")")"
 assert_eq "$(jget "$J" status)" "committed" "(4) interrupted parent: the child still committed"
 assert_eq "$(wc -l < "$C4" 2>/dev/null || echo 0)" "1" "(4) the child made the one call; the TERM'd parent made none"
+assert_eq "$(head -n 1 "$C4")" "$(jget "$J" path)" "(4) tool received the full worktree path"
 assert_eq "$(manifest_get "$RUNS4" target_release.result)" "removed" "(4) manifest verdict after the TERM interrupt"
+assert_eq "$WRAPPER_RC" "143" "(4) TERM'd detached parent exit code"
 
 # =====================================================================
 # Collect and assert.
@@ -332,11 +335,13 @@ collect c2
 assert_eq "$RUN_RC" "1" "(2) engine failure exit code (same as without the tool)"
 assert_eq "$(jget "$J" status)" "failure" "(2) status failure"
 assert_eq "$(wc -l < "$C2" 2>/dev/null || echo 0)" "1" "(2) tool called exactly once on failure"
+assert_eq "$(head -n 1 "$C2")" "$(jget "$J" path)" "(2) tool received the full worktree path"
 collect c3
 J="$(last_json "$(cat "$RUNS3/wrapper.out")")"
 assert_eq "$RUN_RC" "0" "(3) detached success exit code (same as without the tool)"
 assert_eq "$(jget "$J" status)" "committed" "(3) relayed status committed"
 assert_eq "$(wc -l < "$C3" 2>/dev/null || echo 0)" "1" "(3) exactly one call (child only, not child+parent)"
+assert_eq "$(head -n 1 "$C3")" "$(jget "$J" path)" "(3) tool received the full worktree path"
 assert_eq "$(manifest_get "$RUNS3" target_release.result)" "removed" "(3) manifest verdict from the child's run"
 collect c5
 assert_eq "$RUN_RC" "0" "(5) no-tool exit code (same as without the tool)"
@@ -380,5 +385,133 @@ awk '/^(_target_release_record|target_release_step)\(\) \{/{f=1} f{print} f&&/^}
 OUT="$(OUTCOME_WT="$R1/repo" bash -c 'set -uo pipefail; . "$1"; target_release_step; printf "%s" "$MANIFEST_TARGET_RELEASE_JSON"' bash "$EARLY" 2>"$TEST_TMP/early.err")"
 assert_eq "$(jget "$OUT" result)/$(jget "$OUT" reason)" "kept/not_ready" "(11) early closeout keeps the build output and says why"
 assert_eq "$(cat "$TEST_TMP/early.err")" "" "(11) early closeout prints nothing"
+
+# =====================================================================
+# (12) refused before any worktree (single ticket lock held elsewhere):
+# the lane_busy exit must not fabricate a manifest record in the runs dir.
+# Negative control: removing the new no-worktree + existence judgment makes
+# the same refused dispatch fabricate one (red as expected).
+# =====================================================================
+TASK_REJ=01ARZ3NDEKTSV4RRFFQ69G5FAV
+LOCK_REJ="$AUTOPILOT_TICKET_LOCK_DIR/autopilot-ticket-$TASK_REJ.lock"
+R_REJ="$TEST_TMP/c12"; setup_repo "$R_REJ/repo" "$TOOL_OK"
+C_REJ="$TEST_TMP/c12/count"; RUNS_REJ="$TEST_TMP/c12/runs"; W_REJ="$TEST_TMP/c12/wts"
+mkdir -p "$R_REJ" "$W_REJ"
+REJ_RC=0
+( flock -x 9
+  run_inline "$SCRIPT" "$R_REJ/repo" "$W_REJ" "$STUB_OK" "$RUNS_REJ" "$C_REJ" feat-busy --fleet-task "$TASK_REJ"
+) 9> "$LOCK_REJ" > "$TEST_TMP/c12.out" 2> "$TEST_TMP/c12.err" || REJ_RC=$?
+J="$(last_json "$(cat "$TEST_TMP/c12.out")")"
+assert_eq "$REJ_RC" "0" "(12) lane_busy refusal exits 0"
+assert_eq "$(jget "$J" status)" "lane_busy" "(12) the dispatch was refused before a worktree existed"
+assert_eq "$(ls "$RUNS_REJ"/*.manifest.json 2>/dev/null | wc -l | tr -d ' ')" "0" \
+  "(12) refused dispatch left no manifest record in the runs dir"
+
+mutant_tree "$TEST_TMP/mutant-rej"; MUT_REJ="$TEST_TMP/mutant-rej/scripts/dispatch-hetero.sh"
+node -e '
+const fs = require("fs");
+const f = process.argv[1];
+let s = fs.readFileSync(f, "utf8");
+const nb = "  [ -n \"$wt\" ] || return 0";
+if (!s.includes(nb)) { console.error("mutant rej: no-worktree return not found"); process.exit(1); }
+s = s.replace(nb, "  [ -n \"$wt\" ] || { _target_release_record kept no_worktree; return 0; }");
+const gate = [
+  "  if [ -n \"$mf\" ] && [ -f \"$mf\" ] && declare -F write_manifest >/dev/null 2>&1; then",
+  "    write_manifest >/dev/null 2>&1 || true",
+  "  fi",
+].join("\n");
+if (!s.includes(gate)) { console.error("mutant rej: manifest existence gate not found"); process.exit(1); }
+s = s.replace(gate, "  if declare -F write_manifest >/dev/null 2>&1; then write_manifest >/dev/null 2>&1 || true; fi");
+fs.writeFileSync(f, s);
+' "$MUT_REJ" || fail "(12) negative-control mutant was not produced"
+R_REJ_M="$TEST_TMP/c12m"; setup_repo "$R_REJ_M/repo" "$TOOL_OK"
+C_REJ_M="$TEST_TMP/c12m/count"; RUNS_REJ_M="$TEST_TMP/c12m/runs"; W_REJ_M="$TEST_TMP/c12m/wts"
+mkdir -p "$R_REJ_M" "$W_REJ_M"
+REJ_M_RC=0
+( flock -x 9
+  run_inline "$MUT_REJ" "$R_REJ_M/repo" "$W_REJ_M" "$STUB_OK" "$RUNS_REJ_M" "$C_REJ_M" feat-busy-m --fleet-task "$TASK_REJ"
+) 9> "$LOCK_REJ" > "$TEST_TMP/c12m.out" 2> "$TEST_TMP/c12m.err" || REJ_M_RC=$?
+J="$(last_json "$(cat "$TEST_TMP/c12m.out")")"
+assert_eq "$REJ_M_RC" "0" "(12) NEG-CONTROL: mutant refusal still exits 0"
+assert_eq "$(jget "$J" status)" "lane_busy" "(12) NEG-CONTROL: mutant is still refused"
+assert_eq "$(ls "$RUNS_REJ_M"/*.manifest.json 2>/dev/null | wc -l | tr -d ' ')" "1" \
+  "(12) NEG-CONTROL: without the new judgment a manifest is fabricated (red as expected)"
+assert_eq "$(manifest_get "$RUNS_REJ_M" target_release.reason)" "no_worktree" \
+  "(12) NEG-CONTROL: fabricated record carries the old no_worktree marker"
+
+# =====================================================================
+# (13) foreground TERM while the engine runs: the sweep still makes its
+# one call with the full path, records removed, and the exit code is the
+# one abort_dispatch already had (verified against a call-less mutant).
+# =====================================================================
+make_term_stub() { # <path> <started-marker>
+  local path="$1" marker="$2"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'if [ "${1:-}" = "--version" ]; then echo "grok 0.0.0-test"; exit 0; fi\n'
+    printf 'printf "started\\n" > %q\n' "$marker"
+    printf 'sleep 60\nexit 0\n'
+  } > "$path"
+  chmod +x "$path"
+}
+term_inline_start() { # <label> <script> <stub> <repo> <wtp> <runs> <count> <branch>
+  local label="$1" script="$2" stub="$3" repo="$4" wtp="$5" runs="$6" count="$7" branch="$8"
+  mkdir -p "$runs" "$wtp"
+  rm -f "$count"
+  (
+    cd "$repo" || exit 1
+    exec env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
+      TR_TEST_COUNT_FILE="$count" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+      "$script" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
+      --grok-bin "$stub" --worktree-parent "$wtp" --context-window off \
+      --branch "$branch" --prompt-file "$PROMPT"
+  ) >"$TEST_TMP/$label.out" 2>"$TEST_TMP/$label.err" &
+  LAST_BG_PID=$!
+}
+R_TERM="$TEST_TMP/c13"; setup_repo "$R_TERM/repo" "$TOOL_OK"
+C_TERM="$TEST_TMP/c13/count"; RUNS_TERM="$TEST_TMP/c13/runs"; W_TERM="$TEST_TMP/c13/wts"
+MARK_TERM="$TEST_TMP/c13/started"; STUB_TERM="$TEST_TMP/grok-term"
+mkdir -p "$R_TERM"; make_term_stub "$STUB_TERM" "$MARK_TERM"
+term_inline_start c13 "$SCRIPT" "$STUB_TERM" "$R_TERM/repo" "$W_TERM" "$RUNS_TERM" "$C_TERM" feat-termfg
+TERM_PID=$LAST_BG_PID
+
+mutant_tree "$TEST_TMP/mutant-term"; MUT_TERM="$TEST_TMP/mutant-term/scripts/dispatch-hetero.sh"
+node -e '
+const fs = require("fs");
+const f = process.argv[1];
+const s = fs.readFileSync(f, "utf8");
+const call = "  target_release_step || true\n";
+const i = s.indexOf(call);
+if (i < 0) { console.error("mutant term: call site not found"); process.exit(1); }
+fs.writeFileSync(f, s.slice(0, i) + s.slice(i + call.length));
+' "$MUT_TERM" || fail "(13) baseline mutant was not produced"
+R_TERM_B="$TEST_TMP/c13b"; setup_repo "$R_TERM_B/repo" "$TOOL_OK"
+C_TERM_B="$TEST_TMP/c13b/count"; RUNS_TERM_B="$TEST_TMP/c13b/runs"; W_TERM_B="$TEST_TMP/c13b/wts"
+MARK_TERM_B="$TEST_TMP/c13b/started"; STUB_TERM_B="$TEST_TMP/grok-term-b"
+mkdir -p "$R_TERM_B"; make_term_stub "$STUB_TERM_B" "$MARK_TERM_B"
+term_inline_start c13b "$MUT_TERM" "$STUB_TERM_B" "$R_TERM_B/repo" "$W_TERM_B" "$RUNS_TERM_B" "$C_TERM_B" feat-termbase
+TERM_BASE_PID=$LAST_BG_PID
+
+if ! poll_until 180 test -s "$MARK_TERM"; then
+  kill -TERM "$TERM_PID" "$TERM_BASE_PID" 2>/dev/null || true
+  fail "(13) foreground engine never started before TERM (stderr: $(tail -n 5 "$TEST_TMP/c13.err" 2>/dev/null | tr '\n' ' '))"
+fi
+if ! poll_until 180 test -s "$MARK_TERM_B"; then
+  kill -TERM "$TERM_PID" "$TERM_BASE_PID" 2>/dev/null || true
+  fail "(13) baseline foreground engine never started before TERM (stderr: $(tail -n 5 "$TEST_TMP/c13b.err" 2>/dev/null | tr '\n' ' '))"
+fi
+kill -TERM "$TERM_PID" 2>/dev/null || true
+kill -TERM "$TERM_BASE_PID" 2>/dev/null || true
+TERM_RC=0
+wait "$TERM_PID" 2>/dev/null || TERM_RC=$?
+TERM_BASE_RC=0
+wait "$TERM_BASE_PID" 2>/dev/null || TERM_BASE_RC=$?
+assert_eq "$TERM_RC" "$TERM_BASE_RC" "(13) foreground TERM exit code matches the run without the sweep"
+assert_eq "$TERM_RC" "2" "(13) foreground TERM exits via abort_dispatch (2)"
+assert_eq "$(wc -l < "$C_TERM" 2>/dev/null || echo 0)" "1" "(13) foreground TERM: tool called exactly once"
+assert_eq "$(head -n 1 "$C_TERM")" "$(manifest_get "$RUNS_TERM" target_release.path)" \
+  "(13) tool received the full worktree path"
+assert_eq "$(manifest_get "$RUNS_TERM" target_release.result)" "removed" \
+  "(13) manifest verdict after foreground TERM"
 
 finalize_test

@@ -1,0 +1,52 @@
+{
+  "plan": "autopilot:project/plans/2026-12-22-panelprint1222.md@3f7438989cc91cacf27af04c8e3ac6d86d1d25e9#panelprint1222",
+  "plan_base_sha": "3f7438989cc91cacf27af04c8e3ac6d86d1d25e9",
+  "trio_artifact": "trio-panelprint1222.json",
+  "pm_ruling": "01MAEQ6T153QSSK1PNNE4TTKX3",
+  "note": "PM ruling 01MAEQ6T153QSSK1PNNE4TTKX3: one single-seat SHIP-AS-IS review (of 2311ab98f03a1e28fbe2046e37d59daf0488f2fa) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "panelprint1222",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "2311ab98f03a1e28fbe2046e37d59daf0488f2fa",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/panel-print.js (CLI parsing, read-only fleet invocation, .ts resolve hook, rowText ANSI stripping, tabs/decisions/todo branches, empty-list and missing-data exit paths), scripts/panel-print.test.js (exact stripRows/frameRows equality assertions, ANSI and [WIP] bracket handling, HOME read-only snapshot, empty-list and error-path tests), docs/dev/scripts-index.md, docs/scripts-inventory.md, and scripts/lib/config-keys.json; evidence=panel-print.js delegates directly to mods/live stripRows/frameRows/makeDecideFeed/makeT without modifying mods/live or writing a second layout, invokes fleet only via shell-free spawnSync for `decision list --json` with bounded timeout/maxBuffer, strips ANSI escapes while preserving bracketed data, exits 0 with frameRows output on an empty decision list, and exits non-zero naming the missing source on unreadable decisions, unknown --id, or unwired todo; tests cover all these surfaces plus byte-for-byte HOME invariance, and all script/doc/env-key registries match the code; conclusion=all spec requirements and prior-round fixes are satisfied and no in-scope MUST-FIX defect remains",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-sru4JM",
+      "error": null,
+      "usage": {
+        "total_tokens": 22819,
+        "input_tokens": 12739,
+        "output_tokens": 10080,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "e5db8ca463db88422ac5d7cd34e3f395268ba8cb32c861b5505b2b6551ca3d29",
+      "head_sha": "2311ab98f03a1e28fbe2046e37d59daf0488f2fa",
+      "read_sha": "2311ab98f03a1e28fbe2046e37d59daf0488f2fa"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "26b0a18c45ecc94e21a71700942bac6c815f6d80",
+      "after": "2146765f55725253e07a6d84cb035d06fb7767b4"
+    },
+    {
+      "path": "scripts/panel-print.js",
+      "mode": "100644",
+      "before": null,
+      "after": "9c7ce643b2fe283adc5931cda7016e004a145d68"
+    }
+  ]
+}

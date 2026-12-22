@@ -117,19 +117,22 @@ test('drift check: passes on repo and fails when md disagrees with routing-table
   }
 });
 
-// PM ruling 01M8M0AY0PJPGFY3RQW85N9WJ6: alfred is a private lane (S9 M1 list 308/mple2/thinksmart/alfred): Claude or local only.
-test('alfred is a private lane: Claude, OpenAI, Google, xAI and local models pass, cloud Chinese models are refused; autopilot stays internal', () => {
+// Unregistered lanes are private by default (data-class-policy laneEntry): Claude, OpenAI, Google, xAI and
+// local models pass, cloud Chinese models are refused; autopilot stays internal. Fake name here — the
+// assertion is about the unregistered shape, not about any real seat.
+test('private-demo is an unregistered lane: Claude, OpenAI, Google, xAI and local models pass, cloud Chinese models are refused; autopilot stays internal', () => {
   const policy = dataClassPolicy.loadPolicy();
   const lanes = dataClassPolicy.loadLanes();
   const prev = process.env.AUTOPILOT_DATA_CLASS_LANE_MODE;
   process.env.AUTOPILOT_DATA_CLASS_LANE_MODE = 'enforce';
   try {
-    assert.equal(dataClassPolicy.laneEntry('alfred', lanes).data_class, 'private');
-    assert.equal(dataClassPolicy.checkLane({ lane: 'alfred', engine: 'sonnet' }, policy, lanes).ok, true);
-    assert.equal(dataClassPolicy.checkLane({ lane: 'alfred', engine: 'codex' }, policy, lanes).ok, true); // PM ruling 01M8P6KWST: OpenAI/Google/xAI allowed
-    assert.equal(dataClassPolicy.checkLane({ lane: 'alfred', engine: 'grok-4.7' }, policy, lanes).ok, true);
-    assert.equal(dataClassPolicy.checkLane({ lane: 'alfred', engine: 'kimi' }, policy, lanes).ok, false); // cloud Chinese barred
-    assert.equal(dataClassPolicy.checkLane({ lane: 'alfred', engine: 'glm-5.4', endpoint: 'glm-zai' }, policy, lanes).ok, false);
+    assert.equal(dataClassPolicy.laneEntry('private-demo', lanes).data_class, 'private');
+    assert.equal(dataClassPolicy.laneEntry('private-demo', lanes).registered, false);
+    assert.equal(dataClassPolicy.checkLane({ lane: 'private-demo', engine: 'sonnet' }, policy, lanes).ok, true);
+    assert.equal(dataClassPolicy.checkLane({ lane: 'private-demo', engine: 'codex' }, policy, lanes).ok, true); // PM ruling 01M8P6KWST: OpenAI/Google/xAI allowed
+    assert.equal(dataClassPolicy.checkLane({ lane: 'private-demo', engine: 'grok-4.7' }, policy, lanes).ok, true);
+    assert.equal(dataClassPolicy.checkLane({ lane: 'private-demo', engine: 'kimi' }, policy, lanes).ok, false); // cloud Chinese barred
+    assert.equal(dataClassPolicy.checkLane({ lane: 'private-demo', engine: 'glm-5.4', endpoint: 'glm-zai' }, policy, lanes).ok, false);
     assert.equal(dataClassPolicy.checkLane({ lane: 'autopilot', engine: 'codex' }, policy, lanes).ok, true); // negative control: internal stays open
   } finally {
     if (prev === undefined) delete process.env.AUTOPILOT_DATA_CLASS_LANE_MODE; else process.env.AUTOPILOT_DATA_CLASS_LANE_MODE = prev;

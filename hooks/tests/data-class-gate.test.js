@@ -39,10 +39,12 @@ test('private lane refuses cloud Chinese models, allows Claude / OpenAI / Google
   for (const e of PRIV_ALLOWED) assert.strictEqual(check(['--lane', 'priv', '--engine', e]).status, 0, `private lane must allow ${e}`);
 });
 
-test('308 acceptance (real registry): codex allowed, z.ai refused, local GLM allowed', () => {
+test('unregistered lane acceptance (real registry): codex allowed, z.ai refused, local GLM allowed', () => {
   const real = { ...process.env, HOME, AUTOPILOT_HOME, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' };
   delete real.AUTOPILOT_DATA_CLASS_LANES_PATH;
-  for (const lane of ['308', 'mple2', 'msn', 'thinksmart', 'alfred']) {
+  // Fake names only: unregistered lanes are private by default, so the same verdicts hold for any
+  // name absent from the registry.
+  for (const lane of ['private-demo', 'private-demo-2']) {
     assert.strictEqual(check(['--lane', lane, '--engine', 'codex', '--model', 'gpt-6.1-sol'], real).status, 0, `${lane} via codex`);
     assert.strictEqual(check(['--lane', lane, '--engine', 'glm-5.4', '--endpoint', 'glm-zai'], real).status, 3, `${lane} via z.ai`);
     assert.strictEqual(check(['--lane', lane, '--engine', 'glm-5.3-flash', '--endpoint', 'local-glm'], real).status, 0, `${lane} via local GLM`);
@@ -160,7 +162,7 @@ const REAL_LANE_ENV = (() => {
 })();
 const DS = 'opencode-go/deepseek-v4.1-flash';
 const CODE_LANES = ['autopilot', 'fleet', 'autopilot--claude', 'fleet--claude'];
-const BARRED_LANES = ['308', 'hangar', 'mnemos', 'nobody'];
+const BARRED_LANES = ['private-demo', 'hangar', 'nobody'];
 
 test('deepseek code on fleet/autopilot seat lanes is allowed, same as kimi and minimax', () => {
   for (const lane of CODE_LANES) {

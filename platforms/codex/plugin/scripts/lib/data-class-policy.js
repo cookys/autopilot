@@ -196,8 +196,8 @@ function checkNames(names, endpoint, cls, policy) {
   return last;
 }
 
-function loadLanes() {
-  const overridePath = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH;
+function loadLanes(env = process.env) {
+  const overridePath = (env || process.env).AUTOPILOT_DATA_CLASS_LANES_PATH;
   if (!overridePath) {
     try {
       return routingTable.lanes();
@@ -237,6 +237,22 @@ function laneEntry(lane, lanesMap) {
     origin: (entry && entry.origin) || '',
     registered: true,
   };
+}
+
+// A named lane is private when it is registered private or unregistered (the private default).
+// Unreadable or corrupt lanes registry: a named lane fails closed to private (never permissive);
+// an empty lane name keeps the old behaviour (not private). lanesMap may be a pre-loaded registry
+// (callers that already read it); when omitted the registry is loaded here. `env` (default
+// process.env) selects the registry override; a pre-loaded lanesMap wins over it.
+function laneIsPrivate(lane, lanesMap, env = process.env) {
+  const key = String(lane || '').trim().toLowerCase();
+  if (!key) return false;
+  let lanes = lanesMap;
+  if (lanes === undefined) {
+    try { lanes = loadLanes(env); } catch { return true; }
+  }
+  const entry = laneEntry(key, lanes);
+  return !entry.registered || entry.data_class === 'private';
 }
 
 const PRIVATE_ALLOWED_FAMILIES = ['anthropic', 'openai', 'google', 'xai'];
@@ -585,7 +601,7 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { famOf, registryFamily, laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
+module.exports = { famOf, registryFamily, laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, laneIsPrivate, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
 
 if (require.main === module) {
   try {

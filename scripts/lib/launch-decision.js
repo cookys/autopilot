@@ -10,12 +10,14 @@
  *     {"launch":"claude","model":...,"mode":...,"agent":...,"source":...}      no engine/runner, or Claude
  *     {"launch":"hetero","runner":"agy","model":...,"pool":...,"argv":["scripts/dispatch-hetero.sh","--runner",...]}
  *   exit 2 invalid input (runner/model token outside [A-Za-z0-9._-]); exit 3 private lane + Chinese-model runner.
- * Lane: AUTOPILOT_LANE; private lanes and the barred pattern come from routing-table.json (pool_mech_route).
+ * Lane: AUTOPILOT_LANE; a named lane is private per data-class-policy (registered private or unregistered,
+ * unreadable registry fails closed); the barred pattern comes from routing-table.json (pool_mech_route).
+ * An empty lane keeps the old behaviour.
  */
 
 const fs = require('fs');
 const { poolMechRoute } = require('./routing-table');
-const { privateNameOk } = require('./data-class-policy');
+const { privateNameOk, laneIsPrivate } = require('./data-class-policy');
 
 const TOKEN = /^[A-Za-z0-9._-]+$/;
 
@@ -30,8 +32,11 @@ function decide(resolved, opts, env) {
   const cfg = env.AUTOPILOT_POOL_MECH_ROUTE_CONFIG
     ? JSON.parse(fs.readFileSync(env.AUTOPILOT_POOL_MECH_ROUTE_CONFIG, 'utf8'))
     : poolMechRoute();
-  const lane = env.AUTOPILOT_LANE || '';
-  if (lane && cfg.private_lanes.includes(lane)
+  const lane = String(env.AUTOPILOT_LANE || '').trim().toLowerCase();
+  // Shared with pool-mech-route.js: registered private or unregistered; an unreadable or corrupt
+  // registry fails closed to private. An empty lane name keeps the old behaviour (not private).
+  const isPrivate = laneIsPrivate(lane, undefined, env);
+  if (isPrivate
     && new RegExp(cfg.private_barred_model_pattern, 'i').test(`${runner} ${engine} ${resolved.model}`)
     && !privateNameOk(resolved.model, resolved.endpoint)) {
     return { code: 3, err: `private lane ${lane} refuses runner ${runner}` };

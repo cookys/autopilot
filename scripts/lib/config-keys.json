@@ -8750,8 +8750,26 @@
         "scripts/lib/pm-address.js"
       ],
       "doc": "docs/guide/settings-reference.md",
-      "relates": [],
-      "summary": "Fleet address of the PM seat receiving lane decision requests. Unset: decision_pm_seat in the fleet decisions.toml; neither set = nothing is sent and the reason is printed."
+      "relates": [
+        "pm_seat"
+      ],
+      "summary": "Fleet address of the PM seat receiving lane decision requests. Unset: pm_seat in ~/.autopilot/config.json, then decision_pm_seat in the fleet decisions.toml; neither set = nothing is sent and the reason is printed."
+    },
+    {
+      "name": "pm_seat",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "ui",
+      "doc": "docs/guide/settings-reference.md",
+      "default": null,
+      "readers": [
+        "scripts/lib/pm-address.js"
+      ],
+      "relates": [
+        "AUTOPILOT_PM_SEAT"
+      ],
+      "summary": "Fleet address (namespace/courier/member) of the PM seat receiving lane decision requests, read from ~/.autopilot/config.json. AUTOPILOT_PM_SEAT wins over it; when both are unset, decision_pm_seat in the fleet decisions.toml is used; when nothing is set, nothing is sent and the reason is printed.",
+      "type": "string"
     },
     {
       "name": "AUTOPILOT_CARD_NOTIFY",

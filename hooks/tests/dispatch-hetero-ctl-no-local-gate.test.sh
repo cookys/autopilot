@@ -488,15 +488,15 @@ restore_gate_config
 rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
 unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
 export FAKE_FLEET_WHOAMI_MODE="text_courier"
-export FAKE_FLEET_WHOAMI_COURIER="cookys-ctl"
+export FAKE_FLEET_WHOAMI_COURIER="host-ctl"
 export FLEET_BIN="$FAKE_FLEET"
 export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
 run_case text-courier-ctl --gate-host "testns/build/lane--claude"
-assert_eq "$EXIT" "0" "plain-text courier cookys-ctl exits 0"
-assert_eq "$(count_lines "$BATS_COUNT")" "0" "plain-text cookys-ctl: local bats count is 0"
-assert_eq "$(count_lines "$XARGS_COUNT")" "0" "plain-text cookys-ctl: local xargs count is 0"
-assert_neq "$(count_lines "$REMOTE_COUNT")" "0" "plain-text cookys-ctl: remote runner was invoked"
-assert_file_absent "$VERIFY_MARKER" "plain-text cookys-ctl: local verify command never ran"
+assert_eq "$EXIT" "0" "plain-text courier host-ctl exits 0"
+assert_eq "$(count_lines "$BATS_COUNT")" "0" "plain-text host-ctl: local bats count is 0"
+assert_eq "$(count_lines "$XARGS_COUNT")" "0" "plain-text host-ctl: local xargs count is 0"
+assert_neq "$(count_lines "$REMOTE_COUNT")" "0" "plain-text host-ctl: remote runner was invoked"
+assert_file_absent "$VERIFY_MARKER" "plain-text host-ctl: local verify command never ran"
 
 # --- (n) plain-text whoami fallback: non-ctl name with '_' runs gates locally ---
 reset_counts

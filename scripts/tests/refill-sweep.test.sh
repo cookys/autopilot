@@ -1318,6 +1318,47 @@ fi
 assert_contains "$(cat "$OPTSHOW_DIR/fleet-calls" 2>/dev/null)" 'task show' 'optin-live-service: marked row reads task show for its body'
 rm -f "$OPTSHOW_DIR/fleet-calls"
 
+# ---- argv-free opt-in list: sweep queue filter reads the list file in node ------------------------
+# A refill-ok.tsv whose JSON form exceeds one argv string (128KB) used to be passed as an argv
+# argument to node in seat_queue_rows, failing with E2BIG. The list now reads through
+# refill-optin.js inside node, so the listed ticket stays a candidate.
+BIGL_DIR="$TEST_TMP/biglist-sweep"; mkdir -p "$BIGL_DIR"
+BIGL_TICKET="01Q$(printf 'C%.0s' $(seq 1 22))Z"
+{
+  printf '%s\tyes\n' "$BIGL_TICKET"
+  node -e 'for (let i = 0; i < 6000; i++) process.stdout.write(("01" + String(i).padStart(24, "0")).slice(0, 26) + "\tno\n")'
+} > "$BIGL_DIR/refill-ok.tsv"
+printf '[{"task_id":"%s","state":"open","priority":"P1","title":"big-list-candidate"}]\n' "$BIGL_TICKET" > "$BIGL_DIR/queue"
+cat > "$BIGL_DIR/fleet" <<FLEET
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  'directory --local') printf 'alpha state=live\n' ;;
+  'peers --json') printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list') printf '[]\n' ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show') printf '{"task_id":"$BIGL_TICKET","title":"big-list-candidate","state":"open","waiting_on":null,"body":"ok"}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
+  'tasks --assignee') cat "$BIGL_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$BIGL_DIR/fleet"
+make_locks 0
+board_live 0
+out="$(AUTOPILOT_REFILL_OK_FILE="$BIGL_DIR/refill-ok.tsv" \
+  AUTOPILOT_FLEET_BIN="$BIGL_DIR/fleet" \
+  REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" \
+  REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" \
+  REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" \
+  bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$BIGL_DIR/stderr")"; rc=$?
+assert_eq "$rc" '0' 'argv-free list sweep: dry run exits 0 with the large list'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out" "$BIGL_TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'argv-free list sweep: the listed ticket is a candidate when the list is read from file'
+fi
+
 # Fleet discovery must work without a PATH entry, and lock warnings stay on stderr.
 mkdir -p "$HOME/.local/bin"
 cp "$FAKE_DIR/fleet" "$HOME/.local/bin/fleet"

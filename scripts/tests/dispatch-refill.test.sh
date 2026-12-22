@@ -1669,6 +1669,67 @@ rm -f "$HOME/taskargs"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$PZL" --foreground 2>&1)"; rc=$?
 assert_eq "$rc" '1' 'pin-size(L-neg): GREEN — the real script still refuses the pinned L ticket'
 assert_contains "$out" "reason=size_requires_plan size=L" 'pin-size(L-neg): GREEN — the real script still prints size_requires_plan'
+# ---- argv-free opt-in data: large list and show JSON never ride node argv ----------------------
+# A refill-ok.tsv whose JSON form exceeds one argv string (Linux 128KB) and a task show body of
+# the same size were only usable by passing the whole JSON as a node argument, which exec rejects
+# with E2BIG. The list is now read in node through refill-optin.js and the show row rides stdin.
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/"*.manifest.json 2>/dev/null || true
+echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
+BIG_LIST="$TEST_TMP/big-ok.tsv"
+BIG_TASK="01Q${X22}7"
+{
+  printf '%s\tyes\n' "$BIG_TASK"
+  node -e 'for (let i = 0; i < 6000; i++) process.stdout.write(("01" + String(i).padStart(24, "0")).slice(0, 26) + "\tno\n")'
+} > "$BIG_LIST"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$BIG_TASK\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"big-list\"}]" ;;
+ 'task list') echo "[{\"task_id\":\"$BIG_TASK\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"big-list\"}]" ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"task_id":"'"$BIG_TASK"'","title":"big-list","state":"open","waiting_on":null,"size":"S","body":"ok"}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(AUTOPILOT_REFILL_OK_FILE="$BIG_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'argv-free list (classic): large refill-ok list dispatches'
+assert_contains "$out" "dry-run seat=alpha task=$BIG_TASK" 'argv-free list (classic): the listed ticket is picked'
+out="$(AUTOPILOT_REFILL_OK_FILE="$BIG_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --target 1 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'argv-free list (target): large refill-ok list admits the ticket'
+assert_contains "$out" "target dry-run seat=alpha task=$BIG_TASK target=1" 'argv-free list (target): the listed ticket is eligible'
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+out="$(AUTOPILOT_REFILL_OK_FILE="$BIG_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$BIG_TASK" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'argv-free list (gate): large refill-ok list passes the pinned gate'
+assert_contains "$out" "dry-run seat=alpha task=$BIG_TASK" 'argv-free list (gate): the pinned ticket is dispatched'
+# Large show JSON: only the show row is big; the list is tiny so this specifically catches
+# passing show_json as a node argument in refill_optin_gate.
+SHOW_TASK="01S${X22}8"
+SHOW_LIST="$TEST_TMP/small-ok.tsv"
+printf '%s\tyes\n' "$SHOW_TASK" > "$SHOW_LIST"
+HUGE_SHOW="$TEST_TMP/huge-show.json"
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ task_id: process.argv[2], title: "huge-show", state: "open", waiting_on: null, size: "S", body: "x".repeat(200000) }))' "$HUGE_SHOW" "$SHOW_TASK"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') cat "$HUGE_SHOW" ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+out="$(AUTOPILOT_REFILL_OK_FILE="$SHOW_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$SHOW_TASK" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'argv-free show: large show JSON passes the pinned gate'
+assert_contains "$out" "dry-run seat=alpha task=$SHOW_TASK" 'argv-free show: the pinned ticket is dispatched'
 # ---- gate show_unreadable: a marked pin whose task show fails or is unparseable is refused ----
 # With the transitional list naming the pin as opted in, the old gate fell back to a bare
 # {task_id} row and let the ticket through; the pinned path then refused with a generic state

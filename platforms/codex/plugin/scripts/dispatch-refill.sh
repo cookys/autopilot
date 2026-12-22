@@ -292,19 +292,6 @@ REFILL_ELIGIBILITY_JS="${DISPATCH_REFILL_ELIGIBILITY_JS:-$SELF_DIR/lib/dispatch-
 STATE_DIR_T="${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}"
 REFILL_OPTIN_JS="${DISPATCH_REFILL_OPTIN_JS:-$SELF_DIR/lib/refill-optin.js}"
 
-# refill_optin_list_json — prints {status, entries} for the opt-in list
-# (AUTOPILOT_REFILL_OK_FILE or <state>/refill-ok.tsv), read-only. Prints a
-# status line to stderr when the list is missing / unreadable / malformed.
-refill_optin_list_json() {
-  local j
-  j="$(node -e '
-    const { readRefillOkList, refillOkFilePath } = require(process.argv[1]);
-    const r = readRefillOkList(refillOkFilePath());
-    process.stdout.write(JSON.stringify({ status: r.status, entries: [...r.map.entries()] }));
-  ' "$REFILL_OPTIN_JS" 2>/dev/null)" || { printf '{"status":"unreadable","entries":[]}'; return 0; }
-  printf '%s' "$j"
-}
-
 # refill_optin_preamble <file> <status> — one line per verdict, printed by the
 # node passes below (the list is read ONCE per round, before any per-row work).
 refill_optin_status_line() { # <status> <file>
@@ -1561,38 +1548,43 @@ fi
 # refill_optin_gate <id> <show-json-or-empty> — the opt-in / approvals /
 # live_service gate for ONE candidate that already passed the shared verdict.
 # Prints "ok" or the refusal reason; prints the stderr line itself. Manual
-# (--task + --manual) callers never reach here. The show row is fetched by
-# the caller only when the queue row lacks refill_ok (the caller passes the
-# show JSON; empty = unreadable show → list fallback).
+# (--task + --manual) callers never reach here. The show row rides stdin; the
+# opt-in list is read in node through refill-optin.js. An unreadable or
+# unparseable show row is refused as show_unreadable.
 refill_optin_gate() {
   local id="$1" show_json="${2:-}"
-  local list_json verdict
-  list_json="$(node -e '
-    const { readRefillOkList, refillOkFilePath } = require(process.argv[1]);
-    const r = readRefillOkList(refillOkFilePath());
-    process.stdout.write(JSON.stringify({ status: r.status, entries: [...r.map.entries()] }));
-  ' "$REFILL_OPTIN_JS" 2>/dev/null)" || { echo "refill: skip task=$id reason=no_refill_optin" >&2; printf 'no_refill_optin'; return 0; }
-  case "$(printf '%s' "$list_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).status||"ok")}catch{process.stdout.write("unreadable")}});' 2>/dev/null)" in
+  local result status verdict
+  result="$(printf '%s' "$show_json" | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      let status = "ok", list = new Map(), mod;
+      try {
+        mod = require(process.argv[1]);
+        const lr = mod.readRefillOkList(mod.refillOkFilePath());
+        status = lr.status || "ok";
+        list = lr.map;
+      } catch { process.stdout.write("unreadable\tshow_unreadable"); return; }
+      let row = null;
+      try { const j = JSON.parse(s); row = j && j.task && typeof j.task === "object" ? j.task : j; } catch {}
+      if (!row || typeof row !== "object" || Array.isArray(row)) { process.stdout.write(status + "\tshow_unreadable"); return; }
+      let opted = false;
+      try { opted = mod.isRefillOptedIn(row, list); } catch {}
+      if (!opted) { process.stdout.write(status + "\tno_refill_optin"); return; }
+      let live = false;
+      try { live = mod.isLiveService(row); } catch {}
+      process.stdout.write(status + "\t" + (live ? "live_service" : "opted_in"));
+    });' "$REFILL_OPTIN_JS" 2>/dev/null)" || result="unreadable"$'\t'"show_unreadable"
+  status="${result%%$'\t'*}"
+  verdict="${result#*$'\t'}"
+  case "$status" in
     missing) echo "refill: refill-ok list missing (no opt-in evidence); unmarked tickets skipped" >&2 ;;
     unreadable) echo "refill: refill-ok list unreadable; unmarked tickets skipped" >&2 ;;
     bad_format) echo "refill: refill-ok list has malformed lines; unmarked tickets skipped" >&2 ;;
   esac
-  verdict="$(printf '%s' "$id" | node -e '
-    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-      try {
-        const { isRefillOptedIn, isLiveService } = require(process.argv[1]);
-        const l = JSON.parse(process.argv[2]);
-        const list = new Map(l.entries || []);
-        let row = null;
-        try { const j = JSON.parse(process.argv[3]); row = j && j.task && typeof j.task === "object" ? j.task : j; } catch {}
-        if (!row || typeof row !== "object" || Array.isArray(row)) { process.stdout.write("show_unreadable"); return; }
-        if (!isRefillOptedIn(row, list)) { process.stdout.write("no_refill_optin"); return; }
-        process.stdout.write(isLiveService(row) ? "live_service" : "opted_in");
-      } catch { process.stdout.write("no_refill_optin"); }
-    });' "$REFILL_OPTIN_JS" "$list_json" "$show_json" 2>/dev/null)" || verdict="no_refill_optin"
   case "$verdict" in
     show_unreadable|no_refill_optin|live_service)
       echo "refill: skip task=$id reason=$verdict" >&2; printf '%s' "$verdict"; return 0 ;;
+    opted_in) : ;;
+    *) echo "refill: skip task=$id reason=show_unreadable" >&2; printf 'show_unreadable'; return 0 ;;
   esac
   local appr
   appr="$(fleet_approvals_row "$id")"
@@ -1724,12 +1716,15 @@ if [ -n "$TARGET" ]; then
           process.stderr.write("dispatch-refill: refill defaults unreadable; queue not dispatched\n");
           process.exit(2);
         }
-        // Opt-in gate (01MAF6JC0RNHA6TMDY6MF16KK9): the list was read once by
-        // bash and arrives as argv[6]; `fleet task show` / `fleet task approvals`
-        // are fetched here, only for rows that pass every other judgment.
+        // Opt-in gate (01MAF6JC0RNHA6TMDY6MF16KK9): node reads the list file
+        // through refill-optin.js (argv[6]); `fleet task show` / `fleet task
+        // approvals` are fetched here, only for rows passing every other judgment.
         const { spawnSync } = require("child_process");
-        const listJson = (() => { try { return JSON.parse(process.argv[6]); } catch { return { status: "unreadable", entries: [] }; } })();
-        const optinList = new Map(listJson.entries || []);
+        let optinList = new Map();
+        try {
+          const optinMod = require(process.argv[6]);
+          optinList = optinMod.readRefillOkList(optinMod.refillOkFilePath()).map;
+        } catch {}
         const showFor = (id) => {
           const r = spawnSync(process.argv[7], ["task", "show", id, "--json"], { encoding: "utf8", timeout: 20000 });
           if (r.status !== 0 || !r.stdout) return null;
@@ -1773,7 +1768,7 @@ if [ -n "$TARGET" ]; then
         }
         out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
         for (const c of out) process.stdout.write(c.id + "\n");
-      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$(refill_optin_list_json)" "$FLEET")"
+      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET")"
     if [ $? -ne 0 ]; then
       target_reason="queue_unparseable"
     fi
@@ -2123,8 +2118,11 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     }
 
     const { spawnSync } = require("child_process");
-    const listJson = (() => { try { return JSON.parse(process.argv[6]); } catch { return { status: "unreadable", entries: [] }; } })();
-    const optinList = new Map(listJson.entries || []);
+    let optinList = new Map();
+    try {
+      const optinMod = require(process.argv[6]);
+      optinList = optinMod.readRefillOkList(optinMod.refillOkFilePath()).map;
+    } catch {}
     const showFor = (id) => {
       const r = spawnSync(process.argv[7], ["task", "show", id, "--json"], { encoding: "utf8", timeout: 20000 });
       if (r.status !== 0 || !r.stdout) return null;
@@ -2166,7 +2164,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     }
     out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const c of out) process.stdout.write(c.id + "\t" + c.title + "\n");
-  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$(refill_optin_list_json)" "$FLEET")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
+  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
 
 # ---- 3. pick ----------------------------------------------------------------------------------------
 # First candidate whose Fleet-Task trailer is NOT yet on origin/develop. A checker failure

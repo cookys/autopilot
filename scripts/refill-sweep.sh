@@ -1560,18 +1560,6 @@ auto_branch_running() { # <id> -> 0 when feat/auto-<id8> exists here with commit
 # title), a JSON array of {id, reason} on stream 2.
 # Stream 2 is empty only for a queue this could not read; the caller turns that into the
 # queue_unreadable reason rather than reporting a seat with no tickets.
-# refill_optin_list_json — {status, entries} for the opt-in list, read-only;
-# prints a status line to stderr when missing / unreadable / malformed.
-refill_optin_list_json() {
-  local j
-  j="$(node -e '
-    const { readRefillOkList, refillOkFilePath } = require(process.argv[1]);
-    const r = readRefillOkList(refillOkFilePath());
-    process.stdout.write(JSON.stringify({ status: r.status, entries: [...r.map.entries()] }));
-  ' "$REFILL_OPTIN_JS" 2>/dev/null)" || { printf '{"status":"unreadable","entries":[]}'; return 0; }
-  printf '%s' "$j"
-}
-
 seat_queue_rows() {
   local queue_file="" reasons_err="" rows_rc=0
   queue_file="$(refill_json_spill seat-queue "$1")" || return 1
@@ -1588,12 +1576,15 @@ seat_queue_rows() {
       // queue JSON file, argv[2] the failures ledger, argv[3] the eligibility module,
       // argv[4] the refill seat, argv[5] the refill defaults JSON.
       const { eligibilityVerdict } = require(process.argv[3]);
-      // Opt-in gate (01MAF6JC0RNHA6TMDY6MF16KK9): the list was read once by
-      // bash (argv[6]); `fleet task show` / `fleet task approvals` are
-      // fetched here, only for rows passing every other judgment.
+      // Opt-in gate (01MAF6JC0RNHA6TMDY6MF16KK9): node reads the list file
+      // through refill-optin.js (argv[6]); `fleet task show` / `fleet task
+      // approvals` are fetched here, only for rows passing every other judgment.
       const { spawnSync } = require("child_process");
-      const listJson = (() => { try { return JSON.parse(process.argv[6]); } catch { return { status: "unreadable", entries: [] }; } })();
-      const optinList = new Map(listJson.entries || []);
+      let optinList = new Map();
+      try {
+        const optinMod = require(process.argv[6]);
+        optinList = optinMod.readRefillOkList(optinMod.refillOkFilePath()).map;
+      } catch {}
       const showFor = (id) => {
         const r = spawnSync(process.argv[7], ["task", "show", id, "--json"], { encoding: "utf8", timeout: 20000 });
         if (r.status !== 0 || !r.stdout) return null;
@@ -1660,7 +1651,7 @@ seat_queue_rows() {
         process.stdout.write(c.id + "\t" + rev + "\t" + c.title + "\n");
       }
       process.stderr.write(JSON.stringify(reasons));
-  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "${2:-}" "$REFILL_DEFAULTS_JSON" "$(refill_optin_list_json)" "$FLEET" || rows_rc=$?
+  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "${2:-}" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" || rows_rc=$?
   if [ "$rows_rc" -ne 0 ]; then
     : > "$REFILL_SWEEP_REASONS_FILE" 2>/dev/null || true
     return "$rows_rc"

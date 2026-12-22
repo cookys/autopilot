@@ -32,7 +32,15 @@ run_r() {
 # mutant <name> <sed-cmd> -> $WORK/mut-<name>/resolve-endpoint.sh (lib dir copied beside it)
 mutant() {
   local d="$WORK/mut-$1"; mkdir -p "$d"; cp -r "$REPO_ROOT/scripts/lib" "$d/lib"
-  cp "$REPO_ROOT/scripts/load-endpoints-env.sh" "$d/load-endpoints-env.sh"
+  local absent_root="$WORK/absent-managed-root"
+  sed_mutant "$REPO_ROOT/scripts/load-endpoints-env.sh" "$d/load-endpoints-env.sh" \
+    "s|/var/lib/hangar/managed|$absent_root|g" \
+    || { fail "($1) loader default managed root rewrite did not apply"; return 1; }
+  [ ! -e "$absent_root" ] || { fail "($1) injected managed root should stay absent"; return 1; }
+  grep -q '/var/lib/hangar/managed' "$d/load-endpoints-env.sh" \
+    && { fail "($1) loader copy still points at the real managed root"; return 1; }
+  grep -q "$absent_root" "$d/load-endpoints-env.sh" \
+    || { fail "($1) loader copy lacks the sandbox managed root"; return 1; }
   sed_mutant "$R" "$d/resolve-endpoint.sh" "$2" || return 1
   MUT="$d/resolve-endpoint.sh"
 }

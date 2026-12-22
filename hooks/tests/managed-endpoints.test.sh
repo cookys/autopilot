@@ -643,5 +643,68 @@ mut3_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F3E/
 assert_exit_code "$mut3_rc" 0 "NEG item 3: without presence check mutant fills legacy URL"
 assert_contains "$mut3_out" "$FAKE_DIRECT_URL" "NEG item 3: mutant GLM becomes ready from legacy"
 
+# ── 18. item 4: caller-empty env URL still loads the managed endpoint value ──
+F4M="$WORK/item4-managed-empty"
+mkdir -p "$F4M/root/$ACCOUNT"
+printf 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=%s\nAUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=%s\n' \
+  "$FAKE_GW_URL" "$FAKE_GW_TOKEN" > "$F4M/root/$ACCOUNT/endpoints.env"
+chmod 600 "$F4M/root/$ACCOUNT/endpoints.env"
+printf 'AUTOPILOT_ENDPOINT_GLM_URL=%s\nAUTOPILOT_ENDPOINT_GLM_TOKEN=%s\n' \
+  "$FAKE_DIRECT_URL" "$FAKE_LEGACY_TOKEN" > "$F4M/legacy.env"
+chmod 600 "$F4M/legacy.env"
+chmod 555 "$F4M/root" "$F4M/root/$ACCOUNT"
+out="$(load_sh_state "$SH" "$F4M/root" "$MYUID" "$F4M/legacy.env" "$FAKE_LEGACY_TOKEN" \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL= AUTOPILOT_ENDPOINT_GLM_URL=)"; rc=$?
+assert_exit_code "$rc" 0 "item 4: load succeeds with caller-empty URLs"
+assert_contains "$out" "Q_URL=[$FAKE_GW_URL]" "item 4: empty env URL does not block managed QWEN_LOCAL URL"
+assert_contains "$out" "Q_TOKEN=[$FAKE_GW_TOKEN]" "item 4: managed QWEN_LOCAL token loaded"
+assert_contains "$out" 'URL=[]' "item 4: legacy-only GLM keeps caller-empty URL"
+assert_contains "$out" 'TOKEN_KEPT=yes' "item 4: legacy-only GLM token still loaded"
+mkdir -p "$WORK/mut-item4"
+sed_mutant "$SH" "$WORK/mut-item4/load-endpoints-env.sh" \
+  's|local presence_only=0|local presence_only=1|' \
+  || fail "item 4 negative control mutation did not apply"
+mut4_out="$(load_sh_state "$WORK/mut-item4/load-endpoints-env.sh" "$F4M/root" "$MYUID" "$F4M/legacy.env" "$FAKE_LEGACY_TOKEN" \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL= AUTOPILOT_ENDPOINT_GLM_URL=)"; mut4_rc=$?
+assert_exit_code "$mut4_rc" 0 "NEG item 4: mutant still loads"
+assert_contains "$mut4_out" 'Q_URL=[]' "NEG item 4: without managed-endpoint exception the caller-empty URL suppresses managed value"
+
+# ── 19. item 5: loading a managed file does not clobber caller fd 3 ──
+F5FD="$WORK/item5-fd3"
+mkdir -p "$F5FD/root/$ACCOUNT"
+printf 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=%s\nAUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=%s\n' \
+  "$FAKE_GW_URL" "$FAKE_GW_TOKEN" > "$F5FD/root/$ACCOUNT/endpoints.env"
+chmod 600 "$F5FD/root/$ACCOUNT/endpoints.env"
+chmod 555 "$F5FD/root" "$F5FD/root/$ACCOUNT"
+run_fd3_load() { # <loader>
+  local loader="$1" outfile="$WORK/fd3.out"
+  : > "$outfile"
+  env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F5FD/legacy.env" bash -c '
+    . "'"$loader"'" || exit 99
+    exec 3>"'"$outfile"'"
+    autopilot_load_endpoints_env "'"$F5FD/root"'" "'"$MYUID"'" >/dev/null 2>&1; rc=$?
+    printf "fd3-still-open\n" >&3 2>/dev/null && wrote=1 || wrote=0
+    exec 3>&-
+    printf "RC=%s WROTE=%s Q_URL=[%s]\n" "$rc" "$wrote" "${AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL:-}"
+  ' 2>&1
+}
+fd3_out="$(run_fd3_load "$SH")"; rc=$?
+assert_exit_code "$rc" 0 "item 5: fd-3 probe exits 0"
+assert_contains "$fd3_out" "RC=0 WROTE=1 Q_URL=[$FAKE_GW_URL]" "item 5: managed load succeeds and caller fd 3 still writable"
+assert_eq "fd3-still-open" "$(cat "$WORK/fd3.out")" "item 5: fd 3 still writes to the caller file"
+mkdir -p "$WORK/mut-item5"
+sed_mutant "$SH" "$WORK/mut-item5/load-endpoints-env.sh" \
+  's|exec {map_fd}< "$envfile"|exec 3< "$envfile"|' \
+  || fail "item 5 negative control open mutation did not apply"
+sed_mutate "$WORK/mut-item5/load-endpoints-env.sh" \
+  's|<&\$map_fd|<\&3|' \
+  || fail "item 5 negative control read-fd mutation did not apply"
+sed_mutate "$WORK/mut-item5/load-endpoints-env.sh" \
+  's|exec {map_fd}<&-|exec 3<\&-|' \
+  || fail "item 5 negative control close mutation did not apply"
+mut5_out="$(run_fd3_load "$WORK/mut-item5/load-endpoints-env.sh")"; mut5_rc=$?
+assert_exit_code "$mut5_rc" 0 "NEG item 5: mutant probe exits 0"
+assert_contains "$mut5_out" 'WROTE=0' "NEG item 5: fixed fd 3 closes caller fd"
+
 assert_eq "$REPO_HEAD_BEFORE" "$(git -C "$REPO_ROOT" rev-parse HEAD)" "tests did not move this repo's HEAD"
 finalize_test

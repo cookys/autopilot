@@ -47,7 +47,15 @@ node -e 'const j=JSON.parse(process.argv[1]); if (j.decision!=="ok" || j.served_
 MUT_TREE="$TEST_TMP/strict-mut"
 mkdir -p "$MUT_TREE/lib"
 cp "$REPO_ROOT/scripts/resolve-endpoint.sh" "$MUT_TREE/resolve-endpoint.sh"
-cp "$REPO_ROOT/scripts/load-endpoints-env.sh" "$MUT_TREE/load-endpoints-env.sh"
+MUT_MANAGED_ROOT="$TEST_TMP/absent-managed-root"
+sed_mutant "$REPO_ROOT/scripts/load-endpoints-env.sh" "$MUT_TREE/load-endpoints-env.sh" \
+  "s|/var/lib/hangar/managed|$MUT_MANAGED_ROOT|g" \
+  || fail "strict mutant loader: default managed root rewrite did not apply"
+assert_file_absent "$MUT_MANAGED_ROOT" "strict mutant loader: injected managed root stays absent"
+grep -q '/var/lib/hangar/managed' "$MUT_TREE/load-endpoints-env.sh" \
+  && fail "strict mutant loader still points at the real managed root"
+grep -q "$MUT_MANAGED_ROOT" "$MUT_TREE/load-endpoints-env.sh" \
+  || fail "strict mutant loader did not receive the sandbox managed root"
 cp "$REPO_ROOT/scripts/lib/json-emit.sh" "$MUT_TREE/lib/json-emit.sh"
 MUT="$MUT_TREE/lib/endpoint-probe.js"
 cp "$REPO_ROOT/scripts/lib/endpoint-probe.js" "$MUT"
@@ -108,7 +116,15 @@ mkdir -p "$LATE/lib"
 cp "$REPO_ROOT/scripts/lib/endpoint-probe.sh" "$LATE/lib/endpoint-probe.sh"
 cp "$REPO_ROOT/scripts/lib/endpoint-probe.js" "$LATE/lib/endpoint-probe.js"
 cp "$REPO_ROOT/scripts/resolve-endpoint.sh" "$LATE/resolve-endpoint.sh"
-cp "$REPO_ROOT/scripts/load-endpoints-env.sh" "$LATE/load-endpoints-env.sh"
+LATE_MANAGED_ROOT="$TEST_TMP/absent-managed-root-late"
+sed_mutant "$REPO_ROOT/scripts/load-endpoints-env.sh" "$LATE/load-endpoints-env.sh" \
+  "s|/var/lib/hangar/managed|$LATE_MANAGED_ROOT|g" \
+  || fail "late mutant loader: default managed root rewrite did not apply"
+assert_file_absent "$LATE_MANAGED_ROOT" "late mutant loader: injected managed root stays absent"
+grep -q '/var/lib/hangar/managed' "$LATE/load-endpoints-env.sh" \
+  && fail "late mutant loader still points at the real managed root"
+grep -q "$LATE_MANAGED_ROOT" "$LATE/load-endpoints-env.sh" \
+  || fail "late mutant loader did not receive the sandbox managed root"
 cp "$REPO_ROOT/scripts/lib/json-emit.sh" "$LATE/lib/json-emit.sh"
 sed -i '/armFirstRequestNote();/d' "$LATE/lib/endpoint-probe.js"
 # shellcheck source=/dev/null

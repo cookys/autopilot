@@ -297,10 +297,10 @@ _autopilot_endpoints_parse_into_env() {
 _autopilot_endpoints_parse_map() {
   local envfile="$1"
   local -n _map="$2"
-  local line key val
+  local line key val map_fd
   _map=()
-  { exec 3< "$envfile"; } 2>/dev/null || return 1
-  while IFS= read -r line <&3 || [ -n "$line" ]; do
+  { exec {map_fd}< "$envfile"; } 2>/dev/null || return 1
+  while IFS= read -r line <&$map_fd || [ -n "$line" ]; do
     line="${line#"${line%%[![:space:]]*}"}"
     [ -z "$line" ] && continue
     case "$line" in \#*) continue ;; esac
@@ -317,7 +317,7 @@ _autopilot_endpoints_parse_map() {
     fi
     _map["$key"]="$val"
   done
-  { exec 3<&-; } 2>/dev/null || true
+  { exec {map_fd}<&-; } 2>/dev/null || true
   return 0
 }
 
@@ -568,10 +568,17 @@ autopilot_load_endpoints_env() {
           fi
         fi
         [ "$have" -eq 1 ] || continue
-        if [ -z "${!k+x}" ]; then
-          export "$k=$val"
-          _AUTOPILOT_LOADED_ACC="${_AUTOPILOT_LOADED_ACC:+$_AUTOPILOT_LOADED_ACC }$k"
+        local presence_only=0
+        if _autopilot_endpoints_named_key "$k" && [ -z "${_managed_names[$_AE_NAMED_NAME]+x}" ]; then
+          presence_only=1
         fi
+        if [ "$presence_only" -eq 1 ]; then
+          [ -z "${!k+x}" ] || continue
+        else
+          [ -z "${!k:-}" ] || continue
+        fi
+        export "$k=$val"
+        _AUTOPILOT_LOADED_ACC="${_AUTOPILOT_LOADED_ACC:+$_AUTOPILOT_LOADED_ACC }$k"
       done < <(printf '%s\n' "${!_all[@]}" | LC_ALL=C sort)
     fi
     AUTOPILOT_ENDPOINTS_LOADED="$_AUTOPILOT_LOADED_ACC"

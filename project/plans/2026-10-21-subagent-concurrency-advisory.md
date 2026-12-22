@@ -1,11 +1,11 @@
 # Plan — subagent concurrency advisory (BL-0271 item 4)
 
-> Status: frozen (awaiting owner go/no-go). Origin: BL-0271 item 4. Owner reply to pending card d-26439c63: do not build yet; systematic inventory, then a plan, then hetero loop review, then decide.
-> 稽核（2026-11-21，PM 01M7XQRV）：P0 已完成，P1–P3 延到 3.0.0 之後由 owner 決定（PM 裁 5B）。追蹤：BL-0271，負責人 autopilot lane，再檢視日為 3.0.0 發版當天。證據：d-26439c63；d-02c60498；8eee6eac0。
+> Status: frozen (awaiting owner go/no-go). Origin: BL-0271 item 4. Owner reply to pending card card-40: do not build yet; systematic inventory, then a plan, then hetero loop review, then decide.
+> 稽核（2026-11-21，PM 01M7XQRV）：P0 已完成，P1–P3 延到 3.0.0 之後由 owner 決定（PM 裁 5B）。追蹤：BL-0271，負責人 autopilot lane，再檢視日為 3.0.0 發版當天。證據：card-40；card-11；8eee6eac0。
 
 ## 0. Context / thesis
 
-llm-playground's token-discipline rule 4 says lightweight subagents use a cheap model at low effort, at most 3 at the same time. Autopilot already counts how many subagents were dispatched. It does not know how many are running. The tokmech foreman judged that guessing liveness from transcript mtime is unreliable, because a parked subagent writes nothing for a long time. This plan inventories the running signals that already exist, and specifies an advisory (never a deny) that reads the agent-activity stamp only after a Phase 0 live spike settles the hook facts marked UNVERIFIED below. Nothing in this document is implemented.
+eval-repo's token-discipline rule 4 says lightweight subagents use a cheap model at low effort, at most 3 at the same time. Autopilot already counts how many subagents were dispatched. It does not know how many are running. The tokmech foreman judged that guessing liveness from transcript mtime is unreliable, because a parked subagent writes nothing for a long time. This plan inventories the running signals that already exist, and specifies an advisory (never a deny) that reads the agent-activity stamp only after a Phase 0 live spike settles the hook facts marked UNVERIFIED below. Nothing in this document is implemented.
 
 Facts below are either read from this repo on 2026-10-21 (method `read-code`, with file and line) or taken from an official URL (method `official URL`). Anything the code and the docs do not settle stays on the UNVERIFIED list. No rate, card, or hook behaviour beyond that inventory is introduced.
 

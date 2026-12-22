@@ -3,7 +3,7 @@
 > **Status:** R2 SHIP-AS-IS — ready to implement the conformance tool; runtime redesign remains unauthorized
 > **Owner:** Board (`cookys`); depth-0 owns the final architecture decision
 > **Branch:** `docs/2026-08-23-coding-harness-consolidation-decision`
-> **Scope:** Autopilot coding only. CodeForge/Mnemos remain unchanged at the transcript/context boundary. Fuchikoma, Hangar, hangar-bridge, and fleet design are out of scope.
+> **Scope:** Autopilot coding only. usage-repo/memory-repo remain unchanged at the transcript/context boundary. agent-repo, infra-repo, hangar-bridge, and fleet design are out of scope.
 > **Authority:** this plan authorizes a deterministic conformance tool and tests only. It does not authorize a daemon, RPC service, bridge architecture, standalone Pi/DSH runtime, or host-default migration.
 
 ---
@@ -395,7 +395,7 @@ R2 confirmed:
 - daemon, socket, service manager, RPC, or bridge protocol;
 - standalone Autopilot CLI/TUI migration;
 - Pi/DSH primary-runtime implementation or comparison;
-- Mnemos, CodeForge, Fuchikoma, Hangar, hangar-bridge, or model-dyno redesign;
+- memory-repo, usage-repo, agent-repo, infra-repo, hangar-bridge, or model-dyno redesign;
 - new routing/qualification policy;
 - rewriting skills into code for style;
 - removing current host support;

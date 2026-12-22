@@ -133,7 +133,7 @@ roster effort remains metadata and is validated separately from the agy executio
 
 #### agy gotchas on a dispatch host
 
-Peer report (hangar, 2026-10-23, bundle docs/hangar-harvest-2026-10 ea8b40a95). The bullets below are the peer's
+Peer report (infra-repo, 2026-10-23, bundle docs/hangar-harvest-2026-10 ea8b40a95). The bullets below are the peer's
 observations; the parts checked on this repo or on a host are marked "checked".
 
 - **Do not keep a behavioural persona in `~/.gemini/GEMINI.md`.** Observed on agy 1.0.12 (2026-06-25;

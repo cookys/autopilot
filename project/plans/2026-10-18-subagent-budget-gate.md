@@ -2,12 +2,12 @@
 
 > Status: shipped（已出貨）。依 2026-11-21 稽核（PM 01M7XQRV）與下一行稽核證據更正；原狀態：active · Owner: cookys · Branch: lane/budget · Frame: L, one deliverable
 > 稽核（2026-11-21，PM 01M7XQRV）：已完成。已實作，計畫檔頭狀態過時（建議改標已出貨或歸檔）。證據：c2a21424a；hooks/subagent-budget.js。
-> Decisions: panel cards d-5b4415c1 (build the hook) and d-bdd886cb (lane key, escalation, thresholds), 2026-10-18.
+> Decisions: panel cards card-31 (build the hook) and card-32 (lane key, escalation, thresholds), 2026-10-18.
 > Proposal page: https://claude.ai/artifact/B3YBhb2FqpEVJ8Jd6mLN7g
 
 ## 0. Context / thesis
 
-<host> `revival.3d` (2026-10-16 → 10-17) ran 104 sonnet subagents in a session with no session-mode level:
+<host> `game-repo-2` (2026-10-16 → 10-17) ran 104 sonnet subagents in a session with no session-mode level:
 8758 API turns, about $715 at API prices for sonnet against $56 for the opus depth-0. Lanes were re-dispatched
 again and again (bootux about 11 times, loaderef about 10). Nothing in autopilot counted that:
 
@@ -172,7 +172,7 @@ What guarantees failure:
 
 ## 8. Open questions
 
-None; the owner settled lane key, escalation and thresholds on d-bdd886cb.
+None; the owner settled lane key, escalation and thresholds on card-32.
 
 ## Review log
 

@@ -11,7 +11,7 @@ dispatch 可觀測性／review-loop roster 演進線的接續：v2.32.22–v2.32
   - v2.32.28 foreman live sensing（watch-foreman.js＋front-door § Live sensing 儀式；與並行 depth-0-economics 撞號後重編）
   - v2.32.29 `autopilot status` CLI（quota/runs/roster）
   - v2.32.30 quota 來源類別分組（subscription/metered-endpoint/provider-config/local）
-- 另一台機器（twgs-dev 線）並行出貨了 opencode-v2 與 depth-0-economics（v2.32.27）；合流調和已完成。
+- 另一台機器（host-y 線）並行出貨了 opencode-v2 與 depth-0-economics（v2.32.27）；合流調和已完成。
 
 ## 已決事項(不重議)
 - codex 額度**分池**：{gpt-5.5, gpt-5.6-sol} 共池（exhausted，reset ~2026-07-20 03:07 台北）；{gpt-5.3-codex-spark} 獨立且可用 — 判定一律逐模型極小探針，絕不跨模型外推。

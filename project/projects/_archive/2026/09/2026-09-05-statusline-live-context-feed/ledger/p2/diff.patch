@@ -765,7 +765,7 @@ index 00000000..18105b2b
 @@ -0,0 +1,220 @@
 +'use strict';
 +
-+// scripts/lib/live-state-dir.js — Node twin of codeforge's src/live.rs (P1). Resolves the
++// scripts/lib/live-state-dir.js — Node twin of usage-repo's src/live.rs (P1). Resolves the
 +// RAM-backed base directory the statusline live files live under, sanitises session ids the
 +// same way the writer does, reads a live file with schema/freshness checks, and classifies a
 +// model id into a "family" for guarded-model comparisons.
@@ -915,7 +915,7 @@ index 00000000..18105b2b
 +}
 +
 +/**
-+ * Sanitise a raw session id the same way the writer (codeforge src/live.rs) does: replace
++ * Sanitise a raw session id the same way the writer (usage-repo src/live.rs) does: replace
 + * every Unicode scalar value not in [A-Za-z0-9_-] with one '_', keep the first 64 scalars,
 + * empty input ⇒ 'unknown'.
 + */
@@ -1266,7 +1266,7 @@ index 00000000..18105b2b
 @@ -0,0 +1,220 @@
 +'use strict';
 +
-+// scripts/lib/live-state-dir.js — Node twin of codeforge's src/live.rs (P1). Resolves the
++// scripts/lib/live-state-dir.js — Node twin of usage-repo's src/live.rs (P1). Resolves the
 +// RAM-backed base directory the statusline live files live under, sanitises session ids the
 +// same way the writer does, reads a live file with schema/freshness checks, and classifies a
 +// model id into a "family" for guarded-model comparisons.
@@ -1416,7 +1416,7 @@ index 00000000..18105b2b
 +}
 +
 +/**
-+ * Sanitise a raw session id the same way the writer (codeforge src/live.rs) does: replace
++ * Sanitise a raw session id the same way the writer (usage-repo src/live.rs) does: replace
 + * every Unicode scalar value not in [A-Za-z0-9_-] with one '_', keep the first 64 scalars,
 + * empty input ⇒ 'unknown'.
 + */

@@ -4,7 +4,7 @@ Status: implemented on `feat/implementer-ladder` (not merged).
 
 ## Background
 
-revival.3d cost split: implementer work should use the cheapest engine that is sufficient for the
+game-repo-2 cost split: implementer work should use the cheapest engine that is sufficient for the
 unit's determinacy. Repair that stays red climbs one rung. Today the roster has a single
 `implementer_engine` and repair re-dispatches the same tuple.
 
@@ -33,4 +33,4 @@ Source: `project/backlog/BACKLOG.md` 2026-08-28 foreman cost item 2.
 ## Out of scope
 
 - Foreman polling / Workflow conversion (backlog item 1).
-- Changing revival.3d's live `review-loop-config.md`.
+- Changing game-repo-2's live `review-loop-config.md`.

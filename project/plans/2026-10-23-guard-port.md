@@ -139,7 +139,7 @@ Script-gated: the differential test, `check-hook-inventory.js --check`, the P2 h
 
 ## 7. Out of scope
 
-- P4 `progress.json` and the work-round projection stay parked per owner ruling d-585003b0 (no consumer until radar asks).
+- P4 `progress.json` and the work-round projection stay parked per owner ruling card-23 (no consumer until radar asks).
 - Withdrawn P3 items (wake-events, idle-observe, declare-idle).
 - Changing what any guard decides or removing any logical guard coverage (later units may consolidate physical command registrations in `hooks/hooks.json`); Codex and OpenCode hook paths.
 - Any code or hook change in this unit: it is docs-only.

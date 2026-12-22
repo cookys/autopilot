@@ -12,7 +12,7 @@ Added from the termtest g1 review:
 
 ## BL-0422 band "waiting for you N" in the top menu row
 - The count is global, not per card, so it belongs in the top menu row. Precondition: it fits 80 columns without truncation.
-- Source: codeforge fleet 01M6SZVASD (2026-11-07); for now it sits in the main window title.
+- Source: usage-repo fleet 01M6SZVASD (2026-11-07); for now it sits in the main window title.
 
 ## BL-0423 panel multi-card claim runs serially
 - With several cards sent at once, claims run in order, each retrying up to about 30 s (AUTOPILOT_CLAIM_RETRIES x 10 s); a dead courier stalls the whole batch.

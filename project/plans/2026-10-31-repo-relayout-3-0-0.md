@@ -5,8 +5,8 @@
 
 依據：盤點報告（develop @ 05704640d）。數字出處以【盤點】標示，來源是 scratchpad/layout/ 下的 docs-、repo-、code-inventory.md；各階段的產生器會用實際掃描重算引用數，不依賴盤點快照。
 owner 裁定：
-- d-172f3336：趁 3.0.0 全面重排。
-- d-b6360a39：repo 已公開，請 depth-0 提出最好的作法。
+- card-45：趁 3.0.0 全面重排。
+- card-46：repo 已公開，請 depth-0 提出最好的作法。
 - 長期規則：不留相容墊片，breaking 就乾淨改名，先發 `3.0.0-alpha.N` 讓 owner 測；版號凍結在 3.0.0。
 
 ## 0. 開源現況與處置
@@ -234,7 +234,7 @@ platforms/ 鏡像產物
 
 審查紀錄：四席 plan review（astra 主審）兩代，第一代 14 條、第二代 15 條全部採納；第二代修補見文末 D 節，衝突時以 D 節為準。
 
-**依據**：owner d-f7e0e290 選 C，d-2c21f2e7 照定稿開工（layout/plan.md），衝突時以本修訂為準。四家 hetero 討論（histdisc/）：一致反對原地改寫；採用「只在 release tag 匯出、白名單、先掃描、記錄來源 sha、縮短空窗、release note 寫明收不回」。
+**依據**：owner card-47 選 C，card-48 照定稿開工（layout/plan.md），衝突時以本修訂為準。四家 hetero 討論（histdisc/）：一致反對原地改寫；採用「只在 release tag 匯出、白名單、先掃描、記錄來源 sha、縮短空窗、release note 寫明收不回」。
 
 ## C1 角色
 - **開發 repo**：`cookys/autopilot` 改名為 `autopilot-dev` 並轉私有，歷史全部保留，ADR-0001 照舊用原 sha。
@@ -427,7 +427,7 @@ platforms/ 鏡像產物
      - `hooks/tests/mission-terminal-rollover.test.sh`、`mission-retire-on-integration.test.sh`（fixture 內含 hook-multiplexer-benchmark 與 next-touch 的歷史文字）。
      - `hooks/tests/check-guidance-eval.test.sh`、`sealed-zero-diff-validator-parity.test.sh`、`uncalled-script-labels.test.sh`、`implementation-campaign-dogfood.test.sh`、`doc-drift-gate.test.sh`、`paid-batch-auth-stop.test.sh`、`session-marker-write-target.test.sh`（提到上述腳本或檔名，逐一判斷是否受影響）。
    - `next-touch-validation.js`、`validate-next-touch-*.js` 列為死碼退役候選，在 §3 處理「只剩測試引用」的腳本時一併評估。
-   - owner 裁決（d-6cc94c50，2026-10-31）：d0gate v2 的預註冊在 P4 合併後才蓋章，pin 記錄搬家後的位元組。
+   - owner 裁決（card-49，2026-10-31）：d0gate v2 的預註冊在 P4 合併後才蓋章，pin 記錄搬家後的位元組。
    - d0gate v2 U2 在 P4 之前停在乾淨點，不算 P4 前必須清空的進行中工作。
    - 現有 d0gate rail digest 已不符（57d04ce6 對 29dfe2ef），屬於基準紅（第 1 點）。
 4. **SECURITY.md 與 D8 修正（O7、O8、O11）**：
@@ -489,18 +489,18 @@ platforms/ 鏡像產物
 24. **evidence 子樹不改寫，並在每個 refs 階段結尾做總檢查**：路徑底下有 `evidence/` 這一段的精確鍵（`EVIDENCE_RE`）在 P1 一律不改寫，不論 layout-map 怎麼寫，因為 evidence 在 P2 才搬。從搬走的檔出發、指向沒搬的 evidence 檔的相對連結仍要改基準（連結本身要繼續有效），所以連結規則不套這條。另外每個 refs 階段結束時，這個階段寫進文字的每一個路徑（精確鍵、GitHub 連結、相對連結的新目標）都必須是樹裡存在的檔，否則階段失敗、exit 2、驅動層還原。
 25. **content 階段的兩句說明**：`docs/README.md` 加一句「evidence 目錄（`evidence/`、各 `_archive/**/evidence/`）在 P1 仍留在 docs/，P2 才搬」；合併後 HANDOFF 的作者位址一行維持 D10.11 的遮罩，同一行補上位址的格式（形如 `<id>+<user>@users.noreply.github.com`，用 git log 查 owner 的提交），由 `annotateHandoffAddress` 在遮罩之後寫入。不寫 `git log -1`：最近一次提交的作者可能是錯的身分。
 26. **sandbox 與 fixture 的身分一律一種處理**：登錄表的 `path(key)` 回本專案的位置。仿本專案結構的 sandbox（複製 profiles、skills 與一個專案目錄，`profile-guided-dispositions` 早就這樣寫：註解『the sandbox mimics THIS repo』，路徑向登錄表問）與以 `REPO_ROOT` 指向的 mktemp 專案樹，都把工作紀錄建在登錄表說的位置，因此 P1 之後是 `project/…`；讀取者不改。content 階段用必須恰好命中一次的字面替換改兩支測試：`check-escalation-coverage` 的 fixture 改向登錄表問 `projects_dir`／`projects_archive_dir`；`qualification-scorecard-tools` 的 r75 sandbox 與其來源改 `project/projects/_archive/…`。被審的 repo 是另一個 fixture 時（`review-packet`、`review-runner`），拿 `defaultDenyList(<被審 repo>)`，不拿本專案常數 `DEFAULT_PACKET_DENY_LIST`（可執行的清單 `src/runners/review-packet.js` 本身已是登錄表驅動，沒有字串被改寫，是測試拿錯清單）。曾考慮把 `check-escalation-coverage.js` 與 `build-profile-payload.js` 改成 `pathFor(root)`，驗證時與 `profile-guided-dispositions` 既有的 sandbox 慣例衝突而撤回；讀取者對非本專案根目錄的行為屬登錄表遷移的後續，掃描見 `scan-table-readers.md`。
-27. **hermetic 副本補回密封 mission graph 還在用的舊名**：D9.5 的現行 mission graph（位元組不變）把 `docs/BACKLOG.md` 列為 node 的輸出路徑，enforce 模式的 session-mode 在沒有執行期狀態可以替它背書的副本裡，會因輸出檔不存在而拒絕（`OUTPUT_MISSING_CREATE_AUTH`）。所有以 `REPO_ROOT="$TEST_TMP/hermetic-repo"`（或 `$TMP`）建立 hermetic 副本的 hooks/tests 套件（`session-mode`、`dispatch-author-session-mode`、`status-finish-followup`、`context-window`、`dispatch-author-claude-native`、`mission-routing-admission`），加上 `autopilot-cli` 的 `copy_hermetic_repo`，因此補一份 `docs/BACKLOG.md`（content 階段一條規則 `seedHermeticCopies`，不是逐支補），做法同 D10.13 的 dispatch-hetero fixture（密封 graph 用舊名，fixture 兩個名字都放）。這是測試的處置；真實 repo 的處置 owner 已裁定選項 C（卡 d-0d8b3b31）：由 routesucc lane 把 mission routing 改指向 successor graph，執行期的 legacy 重綁在合併後做。
+27. **hermetic 副本補回密封 mission graph 還在用的舊名**：D9.5 的現行 mission graph（位元組不變）把 `docs/BACKLOG.md` 列為 node 的輸出路徑，enforce 模式的 session-mode 在沒有執行期狀態可以替它背書的副本裡，會因輸出檔不存在而拒絕（`OUTPUT_MISSING_CREATE_AUTH`）。所有以 `REPO_ROOT="$TEST_TMP/hermetic-repo"`（或 `$TMP`）建立 hermetic 副本的 hooks/tests 套件（`session-mode`、`dispatch-author-session-mode`、`status-finish-followup`、`context-window`、`dispatch-author-claude-native`、`mission-routing-admission`），加上 `autopilot-cli` 的 `copy_hermetic_repo`，因此補一份 `docs/BACKLOG.md`（content 階段一條規則 `seedHermeticCopies`，不是逐支補），做法同 D10.13 的 dispatch-hetero fixture（密封 graph 用舊名，fixture 兩個名字都放）。這是測試的處置；真實 repo 的處置 owner 已裁定選項 C（卡 card-50）：由 routesucc lane 把 mission routing 改指向 successor graph，執行期的 legacy 重綁在合併後做。
 
 ---
 # E 修訂（PM 裁定 2026-11-05；與上文衝突時以本節為準，上文各節不改）
 
 來源：PM 以 fleet 訊息於 2026-11-05 裁定（`pm--claude`）；E1(a) 另引 operator 規則「不要用託管 CI 一樣都走本機」（`CLAUDE.md` Process rules：「No hosted CI (operator): suites and the merge gate run locally; never add a hosted workflow」）。方向提案見 `project/plans/2026-11-05-rolekit-direction.md`。
-版號依 operator 決策卡 d-c76529c3（2026-11-05，PM 轉達）：角色套件工作照 3.0.0 現行 bump 規則走 3.0.0.x，不升 3.1。
+版號依 operator 決策卡 card-51（2026-11-05，PM 轉達）：角色套件工作照 3.0.0 現行 bump 規則走 3.0.0.x，不升 3.1。
 
 ## E1 三項修訂
 **(a) P3 不新增 `.github/workflows/test.yml`**（取代 §3 P3 第三條，原文在 `:100`）
 - 來源：operator 規則（上述）加 PM 裁定 2026-11-05。
-- P3 改成：`tests/run.sh` 仍是唯一入口；驗證在本機跑。合併前只跑 fast tier：`node scripts/affected-suites.js --base <develop> --head <merge-sha> --fast --run`（改動檔自己的測試、兩跳 require/source 且紀錄時長低於 60 秒的測試、always-run；平行）。選到一半以上不再升成合併前全套（PM ruling 2026-11-21 on task 01M7XRRV，operator 11-21，superseding d-a62f4abc；見 `skills/quality-pipeline/references/test-policy.md`）。全套受影響結果改到 push 後背景跑 `scripts/post-merge-suite.sh --merged <merge-sha> --base <develop-before> --notify <lane address>`；發版 tag 前的全套不變。付費路徑照現行哨兵擋掉。不新增任何託管 workflow；C 章與 §7 提到「進 CI」的 fixture，一律理解為本機執行。
+- P3 改成：`tests/run.sh` 仍是唯一入口；驗證在本機跑。合併前只跑 fast tier：`node scripts/affected-suites.js --base <develop> --head <merge-sha> --fast --run`（改動檔自己的測試、兩跳 require/source 且紀錄時長低於 60 秒的測試、always-run；平行）。選到一半以上不再升成合併前全套（PM ruling 2026-11-21 on task 01M7XRRV，operator 11-21，superseding card-20；見 `skills/quality-pipeline/references/test-policy.md`）。全套受影響結果改到 push 後背景跑 `scripts/post-merge-suite.sh --merged <merge-sha> --base <develop-before> --notify <lane address>`；發版 tag 前的全套不變。付費路徑照現行哨兵擋掉。不新增任何託管 workflow；C 章與 §7 提到「進 CI」的 fixture，一律理解為本機執行。
 
 **(b) 保留頂層 `roles/`（角色套件，3.0.0.x 的工作）**
 - 來源：PM 裁定 2026-11-05。這裡只保留位置，內容與是否出貨由 `project/plans/2026-11-05-rolekit-direction.md` 決定；本修訂不建立 `roles/`。

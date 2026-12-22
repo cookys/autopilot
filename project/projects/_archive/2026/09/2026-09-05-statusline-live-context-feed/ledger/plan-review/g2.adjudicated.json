@@ -111,7 +111,7 @@
       "rubric_id": "R4",
       "class": "decision-now",
       "severity": "blocking",
-      "affected_surface": "codeforge subagent writer, live-file schema, freshness, and P1 acceptance",
+      "affected_surface": "usage-repo subagent writer, live-file schema, freshness, and P1 acceptance",
       "claim": "The plan gives mutually exclusive instructions for whether subagent data is written to a separate tasks file or merged into the main live file.",
       "evidence": "Section 2.5 requires two files with one writer each. The file-structure map instead says subagent_statusline.rs merges into the same live file using read-modify-write. P1.3 restores the separate tasks file, while P1.5 says the previously named main file carries a tasks row. Section 6 again says no shared file or read-modify-write exists.",
       "evidence_reference": "§2.5; §3 file-structure map; P1.3; P1.5; §6",
@@ -188,7 +188,7 @@
       "severity": "blocking",
       "affected_surface": "two-repository version-skew behavior",
       "claim": "The stated older-codeforge skew behavior is not old behavior because the new default-on gate still emits warnings without a live file.",
-      "evidence": "Section 6 says older codeforge produces no live file and therefore old behavior. Section 2.6 identifies depth0-delegate-gate as a new default-on source of stderr, and P3.1 explicitly says an absent live file still warns while merely disabling blocking.",
+      "evidence": "Section 6 says older usage-repo produces no live file and therefore old behavior. Section 2.6 identifies depth0-delegate-gate as a new default-on source of stderr, and P3.1 explicitly says an absent live file still warns while merely disabling blocking.",
       "evidence_reference": "§2.6 compatibility impact; P3.1; §6 two-repo skew",
       "repair": "To satisfy the frozen skew contract, make depth0-delegate-gate a no-op when the main live file is absent or stale, while retaining default-on warn and explicit block behavior when a fresh file exists. Add tests for both repository-skew directions.",
       "blocks_next_slice_or_immediate_integrity": true,
@@ -205,7 +205,7 @@
       "duplicate_reports": [],
       "disposition": "accepted_blocker",
       "fingerprint": "ceb90705df8ec5251bf94470af5c7283a40df3318a1db8302daf27d3c7e2bad1",
-      "disposition_rationale": "Wording contradiction accepted and folded: section 6 skew text now states that an older codeforge leaves context-budget and foreman-guard on old behaviour while depth0-delegate-gate stays in warn and never blocks, with tests in both skew directions. The repair (make the gate a no-op without a live file) is refuted: the owner asked for a gate on depth-0 self-research in plain sessions where no live file may exist; section 2.6 already declares the nudge as new default-on behaviour, so the frozen compatibility contract is the declared one, not silence."
+      "disposition_rationale": "Wording contradiction accepted and folded: section 6 skew text now states that an older usage-repo leaves context-budget and foreman-guard on old behaviour while depth0-delegate-gate stays in warn and never blocks, with tests in both skew directions. The repair (make the gate a no-op without a live file) is refuted: the owner asked for a gate on depth-0 self-research in plain sessions where no live file may exist; section 2.6 already declares the nudge as new default-on behaviour, so the frozen compatibility contract is the declared one, not silence."
     }
   ],
   "backlog_candidates": [],

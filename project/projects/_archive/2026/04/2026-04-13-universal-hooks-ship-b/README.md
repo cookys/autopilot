@@ -19,7 +19,7 @@
 > 6. Zero breaking change — existing autopilot users unaffected after upgrade
 > **Scope boundary**:
 > - IN: 14 hooks, shared secret-patterns module, hooks.json registration, settings.example.json, project-config-template/hooks.json, hooks/README.md, README updates, version bump, CHANGELOG
-> - OUT: Unit tests (no Node test framework convention), Windows support (Unix/Node.js assumed), Ship A agent/quality-pipeline changes, TWGameProject-specific hooks
+> - OUT: Unit tests (no Node test framework convention), Windows support (Unix/Node.js assumed), Ship A agent/quality-pipeline changes, GameProject-specific hooks
 > - OUT: Automated test suite (manual testing in P4 only)
 
 ## Scope Completeness Audit (L-1.5)

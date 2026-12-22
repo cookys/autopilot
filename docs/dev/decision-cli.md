@@ -1,6 +1,6 @@
 # `autopilot decision` - the decision-card API
 
-`autopilot decision list|show|answer --json` lets a program list the operator's open decision cards and answer one. It is the **shared card API** for the fleet console web page (calls it with execFile, no shell) and the ux-v7 merged TUI (codeforge). The JSON carries no console-specific field: a reader must not need to know which front end asked. Identity gating (who may answer) is fleet's job; this CLI records `--source` and `--device` verbatim and decides nothing about identity.
+`autopilot decision list|show|answer --json` lets a program list the operator's open decision cards and answer one. It is the **shared card API** for the fleet console web page (calls it with execFile, no shell) and the ux-v7 merged TUI (usage-repo). The JSON carries no console-specific field: a reader must not need to know which front end asked. Identity gating (who may answer) is fleet's job; this CLI records `--source` and `--device` verbatim and decides nothing about identity.
 
 Code: `src/decision/cli.js` (argv, exit codes), `scripts/lib/decision-answer.js` (list/view shape, `answerCard`). Test: `hooks/tests/decision-cli.test.sh`.
 

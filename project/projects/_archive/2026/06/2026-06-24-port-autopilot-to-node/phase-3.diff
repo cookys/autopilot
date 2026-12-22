@@ -528,6 +528,6 @@ index 3ae75c4..10ece6c 100644
  CLI-surface-vs-docs, roadmap-consistency, etc.). Autopilot ships a generic baseline at
 -[`scripts/doc-drift-gate.py`](../../scripts/doc-drift-gate.py) (links + fences over a
 +[`scripts/doc-drift-gate.js`](../../scripts/doc-drift-gate.js) (links + fences over a
- configurable doc set) you can adopt and extend; the codeforge repo's `scripts/check-doc-drift.py`
+ configurable doc set) you can adopt and extend; the usage-repo repo's `scripts/check-doc-drift.py`
  is a 5-check reference that adds the project-specific classes on top. Wire your gate into CI +
  the `quality-pipeline` doc step.

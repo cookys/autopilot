@@ -1,6 +1,6 @@
-# P1 brief — codeforge writes the live context files
+# P1 brief — usage-repo writes the live context files
 
-Repo: `$HOME/projects/codeforge` (Rust, bin `codeforge`, currently on `main`, clean). Work in a worktree:
+Repo: `$HOME/projects/codeforge` (Rust, bin `usage-repo`, currently on `main`, clean). Work in a worktree:
 `git -C $HOME/projects/codeforge worktree add $HOME/projects/codeforge-wt-live -b feat/live-context-file main`
 and do everything inside `$HOME/projects/codeforge-wt-live`. Commit there; do NOT merge, do NOT touch `main`,
 do NOT run `cargo install`, do NOT edit `~/.claude/settings.json`.
@@ -10,11 +10,11 @@ Real payloads to build fixtures from: `$HOME/projects/autopilot/docs/projects/20
 
 ## Global Constraints (verbatim from plan §2.5 — do not paraphrase)
 
-- Rust side: no new crate beyond what codeforge already pulls (serde_json, chrono, tempfile are present).
+- Rust side: no new crate beyond what usage-repo already pulls (serde_json, chrono, tempfile are present).
 - Live-dir resolution order is fixed: `$AUTOPILOT_LIVE_DIR` → `$XDG_RUNTIME_DIR/autopilot` → `/dev/shm/autopilot-<uid>` → `/tmp/autopilot-<uid>`. **Every** candidate, the override included, is accepted ONLY if `findmnt -T <dir> -o FSTYPE -n` prints `tmpfs` or `ramfs`; if `findmnt` is absent, fall back to longest-prefix match in `/proc/mounts`; if neither works the candidate is rejected. When every candidate is rejected, use `~/.autopilot` as the base and print exactly one warning line per process. Never assume a path is RAM. A rejected override is skipped, not fatal.
 - Base-dir contract: the resolver returns a BASE; every consumer appends its own purpose segment (`context/`). Probe the candidate's nearest existing ancestor when the dir does not exist yet, then `create_dir_all` with mode 0700.
 - Two live files, one writer each, no merge: `<base>/context/<sid>.json` (main status line) and `<base>/context/<sid>.tasks.json` (subagent status line). Mode 0600, same-directory temp + rename. Each carries its own `written_at`. Neither writer reads the other's file.
-- `<sid>` sanitiser is normative: take the stdin `session_id` string; replace every Unicode scalar value not in `[A-Za-z0-9_-]` with one `_` (per scalar); then keep the first 64 scalars; empty input ⇒ `unknown`. Must pass the shared vector file you create at `$HOME/projects/autopilot/hooks/tests/fixtures/session-id-vectors.json` (array of `{input, expected}`: plain uuid, `a/b:c d`, CJK `會議123`, emoji, empty string, a 70-char string). Copy the same file into `tests/fixtures/` of codeforge and test against it.
+- `<sid>` sanitiser is normative: take the stdin `session_id` string; replace every Unicode scalar value not in `[A-Za-z0-9_-]` with one `_` (per scalar); then keep the first 64 scalars; empty input ⇒ `unknown`. Must pass the shared vector file you create at `$HOME/projects/autopilot/hooks/tests/fixtures/session-id-vectors.json` (array of `{input, expected}`: plain uuid, `a/b:c d`, CJK `會議123`, emoji, empty string, a 70-char string). Copy the same file into `tests/fixtures/` of usage-repo and test against it.
 - Schemas (`schema_version: 1`):
   main: `{"schema_version":1,"session_id":"<raw session_id>","written_at":"<RFC3339 UTC>","cc_version":"<version>","model":{"id":…,"display_name":…},"context_window":{"context_window_size":…,"used_percentage":…,"total_input_tokens":…,"current_usage":{…}}}`
   tasks: `{"schema_version":1,"session_id":"<raw>","written_at":"<RFC3339 UTC>","tasks":[{"id","type","status","description","label","startTime","model","cwd","contextWindowSize","tokenCount"}]}` — copy each field only when present in stdin (`name` too if present); never invent values.

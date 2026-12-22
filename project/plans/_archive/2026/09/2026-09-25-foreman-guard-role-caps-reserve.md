@@ -6,7 +6,7 @@
 
 ## 0. Context / thesis
 `hooks/foreman-guard.js` (v2.35.15) caps every l4–l6 subagent at 40 Bash calls. The cap was sized for resident foremen,
-but it also hits depth-2 workers and reviewers. The hangar session on openclaw reported about 15 mid-item cutoffs:
+but it also hits depth-2 workers and reviewers. The infra-repo session on openclaw reported about 15 mid-item cutoffs:
 - some workers were cut off right before `git commit`;
 - some reviewers were cut off mid-e2e and left sandboxes that held test credentials.
 

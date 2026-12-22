@@ -102,7 +102,7 @@ The hub key is `(namespace, provider, alias, writer_courier)`.
   `host_role`: a short bounded pattern (or enum once the role list is fixed,
   F1).
 - The JSON form of the message is exactly autopilot's spelling
-  (`utilization`, `resets_at`, `observed_at`). codeforge's `pct` stays in its
+  (`utilization`, `resets_at`, `observed_at`). usage-repo's `pct` stays in its
   own adapter; the hub never learns it.
 
 ## 3. Who writes and reads
@@ -111,9 +111,9 @@ The hub key is `(namespace, provider, alias, writer_courier)`.
   its own rows (fleet design principle 5). The courier's reporter is the single
   hub writer. No plugin or wrapper carries a hub URL.
 - Local mirror writers (autopilot's side, stated so both documents agree): the
-  **reporter** writes the mirror; its statusline adapter converts the codeforge
+  **reporter** writes the mirror; its statusline adapter converts the usage-repo
   snapshot and writes the mirror row first, whether or not the hub is
-  reachable, then pushes. codeforge's statusline path does not write the
+  reachable, then pushes. usage-repo's statusline path does not write the
   mirror. The only local-row writers are the wrapper (passive capture, probe)
   and the reporter.
 - A record whose body names a different courier or namespace is refused
@@ -179,7 +179,7 @@ Per-host rows; no merge at the hub.
 - The view returns every live row for `(provider, alias)`: the
   `fleet.quota/1` record plus `writer_courier`, `host_role`,
   `observed_at_hub` and `skewed`. The reader applies autopilot's per-window
-  newest-wins merge. codeforge gets the host list it needs for `host_role`
+  newest-wins merge. usage-repo gets the host list it needs for `host_role`
   directly.
 - Mirror shape (autopilot §22.2, stated so both documents agree): one file
   per `(provider, alias)` holding that view as a list of rows. The local
@@ -281,7 +281,7 @@ An old courier simply never subscribes.
 
 ## 11. Open questions for the plan review
 
-- F1 (autopilot Q9): should `host_role` be an enum from hangar's host
+- F1 (autopilot Q9): should `host_role` be an enum from infra-repo's host
   inventory (then the hub can check it) or a free bounded string? Open.
 - F2: does any reader need cross-namespace quota at all, or can the read side
   be namespace-only for the first version?

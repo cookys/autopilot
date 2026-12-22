@@ -1,4 +1,4 @@
-# P1 — codeforge live context files (2026-09-05)
+# P1 — usage-repo live context files (2026-09-05)
 
 - Hands: sonnet, worktree `codeforge-wt-live`, branch `feat/live-context-file`, commit `2c578a6` (13 files, +1053/−5). Report: `report.json`.
 - Depth-0 re-derivation: `cargo test` 857 passed / 0 failed (run by depth-0 in the worktree); `cargo clippy -D warnings` clean per report.
@@ -11,4 +11,4 @@
   `sanitize_session_id_matches_shared_vectors`, fixture tests for both writers.
 - Hetero seat: MiniMax-M3 via cc-shim (effort high, 15m) on `diff.patch` + `spec.md` → **SHIP-AS-IS**, non-empty NO-FINDING-PROOF
   (checked/evidence/conclusion present). Artifact: `review-minimax.json`.
-- Integration: merged `--no-ff` into codeforge `main`, worktree removed, `cargo install --path .` on <host>.
+- Integration: merged `--no-ff` into usage-repo `main`, worktree removed, `cargo install --path .` on <host>.

@@ -25,7 +25,7 @@
       "fingerprint": "ceb90705df8ec5251bf94470af5c7283a40df3318a1db8302daf27d3c7e2bad1",
       "candidate_blocker": true,
       "disposition": "accepted_blocker",
-      "rationale": "Wording contradiction accepted and folded: section 6 skew text now states that an older codeforge leaves context-budget and foreman-guard on old behaviour while depth0-delegate-gate stays in warn and never blocks, with tests in both skew directions. The repair (make the gate a no-op without a live file) is refuted: the owner asked for a gate on depth-0 self-research in plain sessions where no live file may exist; section 2.6 already declares the nudge as new default-on behaviour, so the frozen compatibility contract is the declared one, not silence."
+      "rationale": "Wording contradiction accepted and folded: section 6 skew text now states that an older usage-repo leaves context-budget and foreman-guard on old behaviour while depth0-delegate-gate stays in warn and never blocks, with tests in both skew directions. The repair (make the gate a no-op without a live file) is refuted: the owner asked for a gate on depth-0 self-research in plain sessions where no live file may exist; section 2.6 already declares the nudge as new default-on behaviour, so the frozen compatibility contract is the declared one, not silence."
     }
   ]
 }

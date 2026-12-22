@@ -8,7 +8,7 @@
 
 ## Background
 
-Mnemos D0-R's prior fixed 30-minute OpenAI verification-author process ended with
+memory-repo D0-R's prior fixed 30-minute OpenAI verification-author process ended with
 exit 124 and an empty captured stdout. A same-tuple diagnostic canary later proved
 that Codex emits its final answer on stdout, emits CLI chrome on stderr, and can
 write the last assistant message to `--output-last-message`. The immutable v4.1
@@ -77,7 +77,7 @@ consumer, and non-Codex behavior.
 | Version sync verification | Yes — enumerate every tracked `2.32.53` occurrence before bump and run canonical sync checks afterward. |
 | Migration notes | No breaking migration. New Codex checks are fail-closed and internal; document operational failure classes in the release note. |
 | Dependent consumers | Yes — engine/result readers, detach path, strict-contract fields, strict-roster fields, Codex packaged payload, installed Codex cache. |
-| Credit / attribution | No external OSS or third-party design is absorbed. The source is the internally reviewed Mnemos v4.1 process design. |
+| Credit / attribution | No external OSS or third-party design is absorbed. The source is the internally reviewed memory-repo v4.1 process design. |
 | Dogfood target | Yes — current Codex installation, supported reinstall, fresh identity/path resolution, three-way SHA proof. |
 | Security / privacy | Yes — permissions, symlink/hardlink/path collision attacks, stderr separation, metadata allowlist, redaction and retention. |
 | Process lifecycle | Yes — exit-first ordering, signal/deadline classification, TERM-ignoring child/grandchild reap, no late-flush recovery. |
@@ -95,7 +95,7 @@ In scope:
 
 Out of scope:
 
-- Any Mnemos product/config/ledger mutation.
+- Any memory-repo product/config/ledger mutation.
 - Track B activation or any OpenAI D0-R verification-author attempt.
 - Changing the frozen future author tuple, prompt, family separation, red oracle,
   Google implementation lock, or terminal three-family review rules.

@@ -1,8 +1,8 @@
 # Plan — BL-0372 measurement: are the claude `--output-format json` and `stream-json --verbose` results byte-identical?
-> Status: scheduled. Tasks 0–3 merged in 05a70bf82; Tasks 4–5 go-live 2026-11-22. Task 4 live run pending check of cards d-74c79fc4 / d-2a19fdb5. Tracked by the PM as bl-ap-sj45. Backlog row: BL-0372 (`project/backlog/bl-ap-streamjson-result-bytes.md`). Owner: PM program. Size: S (instrument and measurement; no change to dispatch behaviour). Frame: baseline autopilot develop `a44ea9a6a`; this plan was written by reading the repo only, no claude call was made. Upstream: `project/plans/2026-11-03-g40-agent-lane-quota.md` section 5.1 (C1/C2/C3), section 18.6, section 19.4 step E7, and N9 in section 14.
-> 稽核（2026-11-21，PM 01M7XQRV）：仍要做。Task 4-5 live 量測；前置：卡片 d-74c79fc4 / d-2a19fdb5 與 2026-11-22 go-live；建議執行者 autopilot lane。證據：05a70bf82（Task 0-3 已併）。上線日：板頭「Tasks 4–5 go-live 2026-11-22. Task 4 live run pending check of cards d-74c79fc4 / d-2a19fdb5」（L3）。
+> Status: scheduled. Tasks 0–3 merged in 05a70bf82; Tasks 4–5 go-live 2026-11-22. Task 4 live run pending check of cards card-7 / card-8. Tracked by the PM as bl-ap-sj45. Backlog row: BL-0372 (`project/backlog/bl-ap-streamjson-result-bytes.md`). Owner: PM program. Size: S (instrument and measurement; no change to dispatch behaviour). Frame: baseline autopilot develop `a44ea9a6a`; this plan was written by reading the repo only, no claude call was made. Upstream: `project/plans/2026-11-03-g40-agent-lane-quota.md` section 5.1 (C1/C2/C3), section 18.6, section 19.4 step E7, and N9 in section 14.
+> 稽核（2026-11-21，PM 01M7XQRV）：仍要做。Task 4-5 live 量測；前置：卡片 card-7 / card-8 與 2026-11-22 go-live；建議執行者 autopilot lane。證據：05a70bf82（Task 0-3 已併）。上線日：板頭「Tasks 4–5 go-live 2026-11-22. Task 4 live run pending check of cards card-7 / card-8」（L3）。
 >
-> 2026-11-20 schedule (PM 01M7V31A): status scheduled; Tasks 4-5 go-live 2026-11-22; Task 4 live run pending check of cards d-74c79fc4 / d-2a19fdb5.
+> 2026-11-20 schedule (PM 01M7V31A): status scheduled; Tasks 4-5 go-live 2026-11-22; Task 4 live run pending check of cards card-7 / card-8.
 
 ## 0. Context / thesis
 
@@ -16,7 +16,7 @@
 
 These decisions are final. The body below has been updated so that every place that was "pending" now states the decision.
 
-- **D1 / D2 (live calls).** No operator card is needed: the operator authorised live tests on all subscription accounts today. Use a default registered Claude alias with haiku, **56 calls**; skip when utilization is >= 0.80. D2 is agreed: add **2 real error-path calls** (58 in total). Exclude codepower. A credential is recorded by path only, never by value.
+- **D1 / D2 (live calls).** No operator card is needed: the operator authorised live tests on all subscription accounts today. Use a default registered Claude alias with haiku, **56 calls**; skip when utilization is >= 0.80. D2 is agreed: add **2 real error-path calls** (58 in total). Exclude band-repo. A credential is recorded by path only, never by value.
 - **D3 (shipping form of C2).** C2 ships behind a config flag whose default is json. The flag is switched to stream-json only after both measurement layers PASS: layer 1 is the fields; layer 2 is the bytes after masking volatile fields, plus stderr and the exit code. Any FAIL means C3, and the flag stays off.
 - **D5 (scope of the json callers).** `frozen_legacy` runners (frozen under G37) are not included. An eval path is included only if it is on the live spawn-site list (`scripts/lib/claude-spawn-sites.json`); every other one is excluded, with a one-line reason (section 1.1).
 
@@ -25,14 +25,14 @@ These decisions are final. The body below has been updated so that every place t
   2. J2/J3 are measured and recorded only, never switched (C2 does not touch that path); the result must state this explicitly.
   3. Error-path calls triggered by a non-existent model name are acceptable.
   4. **D4:** J7 (`--bare`, API-key billing) is out of scope; the operator's authorisation covers subscription accounts only. Switching J7 later needs its own measurement and its own approval. **D6:** register `purpose=streamjson-measure` in the wrapper allow-list; this is the small develop change inside the measurement task (Task 2).
-  5. Amended 2026-11-20 schedule (PM 01M7V31A): Task 4 live run pending check of cards d-74c79fc4 / d-2a19fdb5. Tasks 4–5 are scheduled, go-live 2026-11-22. This supersedes the 2026-11-04 sentence that parked Tasks 4 and 5 on an operator card because this host has no account registry. The hands lane for Tasks 0–3 makes zero claude model calls.
+  5. Amended 2026-11-20 schedule (PM 01M7V31A): Task 4 live run pending check of cards card-7 / card-8. Tasks 4–5 are scheduled, go-live 2026-11-22. This supersedes the 2026-11-04 sentence that parked Tasks 4 and 5 on an operator card because this host has no account registry. The hands lane for Tasks 0–3 makes zero claude model calls.
   6. **Amended 2026-11-04 (PM ruling, amendment to D3): one declared additive key.** The stream result line ends with one extra key, `model_usage_since_last_result`, that the json envelope lacks (found on the fake endpoint, CLI 2.1.318). It does not by itself send the result to C3. Layer 2 already masks declared volatile fields; it now also removes declared ADDITIVE keys, and the plan declares exactly this one. After the exact (byte-level, never re-serialised) removal of that key from the stream side, the two sides must be byte-identical for a PASS; any other difference, including a second extra key, is a FAIL. What makes this safe is layer 1: every real consumer (including J8's grep on `"session_id"` and J9's `json.loads`) runs on the stream-derived line WITH the extra key, because that is the line C2 ships; all of them must pass. C2's output keeps the key: no stripping, no re-serialising. The additive-key list in code holds only the key named here, and a negative control proves a second undeclared key fails layer 2.
   7. **P4 is in scope** (PM approved): 5 J/S pairs plus 1 control pair for the J8/J9 shape, about 70 calls in total. **D6** needs no change: `PURPOSE_RE` already accepts `streamjson-measure` and there is no separate allow-list (checked in Task 2).
 
 ## Global Constraints (copied verbatim into every dispatch)
 - Node >= 20.10, built-ins only; JSON handling in Node, not shell (CLAUDE.md language rule).
 - No credential is read, printed, copied or moved by the measurement script or by the hands lane; only the alias name and the `token_path` path are recorded, never a value. No token, email, organisation id, host name or user name in any record, log, fixture, evidence or doc.
-- Never use the codepower account.
+- Never use the band-repo account.
 - Every new or changed check ships with a negative control shown red before green (CLAUDE.md rule; `references/evidence-discipline.md`).
 - The measurement script imports the converter from `scripts/lib/claude-stream-envelope.js`; no test may carry a second, hand-written rebuilder.
 - No version bump (the version is held at 3.0.0).
@@ -176,7 +176,7 @@ If Z2 confirms same-object serialisation, the matrix drops to 3 pairs plus 1 con
 ### 4.3 Account and quota rules (written into the script, not only the document)
 
 - Always go through `node scripts/claude-account.js run --alias <A> --purpose streamjson-measure --stdin <prompt> --stdout <f> --stderr <f> -- claude ...` (the purpose must first be confirmed to be accepted by `checkPurpose`; if it is not, it must be registered in the wrapper first, a smallest change listed in the Input of Task 2). The wrapper reads the token; the measurement script and this lane **do not read, print or move any credential**; only the alias name and the path `token_path` are recorded, never a value.
-- **Alias (D1, decided):** a default registered Claude alias, using haiku. No operator card is needed because the operator authorised live tests on all subscription accounts on 2026-11-04. **The codepower weekly account must not be used**: the script rejects by a name pattern (the pattern comes from a parameter and no account name is hard-coded in the repo; any alias whose name contains `codepower` is rejected by default).
+- **Alias (D1, decided):** a default registered Claude alias, using haiku. No operator card is needed because the operator authorised live tests on all subscription accounts on 2026-11-04. **The band-repo weekly account must not be used**: the script rejects by a name pattern (the pattern comes from a parameter and no account name is hard-coded in the repo; any alias whose name contains `band-repo` is rejected by default).
 - **Quota floor (D1, decided):** before the run and every 10 calls, read the quota mirror (`readQuota` in `scripts/lib/account-quota.js`); if any window has utilization >= 0.80, or `unknown` for more than 6 hours, pause with the exit code `skipped_near_cap` and leave a resume file (`resume.json`, section 5). **Do not retry 429**; on a 429 stop the whole batch at once.
 - Do not run on an alias in use (from section 19.3 of the G40 plan, the first two items: no wrapper audit record in the last 5.5 hours, and the operator confirms nobody is using it).
 
@@ -193,7 +193,7 @@ The success-path measurement cannot cover the `is_error:true` envelope, `api_err
 
 Subcommands:
 - `plan --profiles P1a,P1b,P2,P3 --pairs 5 --control-pairs 2 [--json]`: print the run matrix and argv only (zero calls), including the argv difference assertion.
-- `run --alias <A> --profile <P> --pairs N --control-pairs M --out <dir> [--deny-alias-pattern codepower] [--max-util 0.80] [--resume]`: real calls (may only be run by a session the operator named); the quota is checked before every call and the files are written right after; `--resume` reads `resume.json` and skips the runs already done.
+- `run --alias <A> --profile <P> --pairs N --control-pairs M --out <dir> [--deny-alias-pattern band-repo] [--max-util 0.80] [--resume]`: real calls (may only be run by a session the operator named); the quota is checked before every call and the files are written right after; `--resume` reads `resume.json` and skips the runs already done.
 - `analyze --in <dir> --out <report.json> [--md <report.md>]`: reads files only, zero calls, produces the verdict.
 - `selftest`: the zero-call negative-control suite (section 6); exit non-zero if any of them did not turn red.
 - Exit codes: 0 PASS; 1 FAIL (a field / consumer / stderr / exit-code difference); 2 usage error; 3 a negative control did not turn red (the instrument is broken); 4 `skipped_near_cap`; 5 aborted by 429 or an auth failure.
@@ -270,7 +270,7 @@ All live in `selftest` (and `scripts/lib/claude-stream-envelope.test.js`); each 
 | R8 | change the exit code to a different one | exit-code comparison red |
 | R9 | change the A-level field `num_turns` on the S arm | layer 2 red (shows the A-level fields are not let through by the masking rules by mistake) |
 | R10 | change a B-level field (`duration_ms`) | **must not turn red** (positive control: masking lets through only declared fields); also, changing one **undeclared field** must turn red |
-| R11 | the alias name of `run` contains `codepower` | `run` exits non-zero with zero calls (claude-shim call count = 0) |
+| R11 | the alias name of `run` contains `band-repo` | `run` exits non-zero with zero calls (claude-shim call count = 0) |
 | R12 | the quota mirror shows utilization 0.85 | `run` exits with code 4 and zero calls |
 | R13 | the NODE block marker of hetero is renamed (on a fixture copy) | extraction fails, the script exits 3 (the instrument must not silently become empty) |
 
@@ -282,7 +282,7 @@ All live in `selftest` (and `scripts/lib/claude-stream-envelope.test.js`); each 
 - **Input**: the files under `evidence/**` that contain `total_cost_usd` (`2026-09-26-hook-channel-probe/v5/turn1.json` and others); G40 plan section 19.4 E7; the 2.1.309 strings-check comment in `dispatch-hetero.sh`; `claude --version`; `scripts/lib/claude-spawn-sites.json`.
 - **Output**: `z-report.md`: a comparison table of compactness / trailing newline / key order for json and stream; the conclusion on the binary's serialisation path (same object / uncertain); Z3 feasibility (feasible / not feasible + reason); the recommended N (5 or 3); the D5 in/out list with a one-line reason per site.
 - **Acceptance**: every conclusion carries a file path or command output; "uncertain" must be written as such, a guess must not stand as a conclusion; there is no claude call (self-check against the shell history; if Z3 starts a claude process against the fake endpoint, mark that it is a local call at zero quota).
-- **Boundaries**: do not read or print credentials; do not change the repo; do not touch the codepower account; do not install any package.
+- **Boundaries**: do not read or print credentials; do not change the repo; do not touch the band-repo account; do not install any package.
 
 ### Task 1: `scripts/lib/claude-stream-envelope.js` plus unit tests (before the measurement)
 - **Goal**: provide the measured conversion `streamToEnvelope` and make R1 to R6 turn red at the unit level.
@@ -314,7 +314,7 @@ All live in `selftest` (and `scripts/lib/claude-stream-envelope.test.js`); each 
 - **Input**: Tasks 0, 1, 2 and 3 are done; the quota rules of section 4.3 (utilization >= 0.80 skips); the idle precondition of G40 plan section 19.3; `claude --version`.
 - **Output**: the raw files under `<out>/` and `resume.json`.
 - **Acceptance**: the 58 calls (56 matrix + 2 error path; or the number reduced by Task 0 plus 2) all complete, or stop explicitly with `skipped_near_cap` / 429 and can be resumed; `meta.json` contains only the alias name and the token path (no value).
-- **Boundaries**: do not use the codepower weekly account; do not use an alias in use; do not retry 429; do not change the repo; do not move, copy or read credential files; stop at once if `claude --version` changes in the middle.
+- **Boundaries**: do not use the band-repo weekly account; do not use an alias in use; do not retry 429; do not change the repo; do not move, copy or read credential files; stop at once if `claude --version` changes in the middle.
 
 ### Task 5: analysis, evidence, closing the decision
 - **Goal**: produce `report.json` / `report.md`, give PASS / FAIL / INCONCLUSIVE, and update the C2 status in BL-0372 and the G40 plan.

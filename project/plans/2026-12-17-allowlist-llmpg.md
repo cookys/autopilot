@@ -1,4 +1,4 @@
-# seat-tool-allowlist 加 hangar llmpg-tree-stage.sh
+# seat-tool-allowlist 加 infra-repo llmpg-tree-stage.sh
 
 Fleet-Task: 01MA228Q411ZJ0BMEEM892BWBP
 

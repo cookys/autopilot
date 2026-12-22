@@ -2,8 +2,8 @@
 
 ## 指定資料摘要
 
-- `evidence/2026-10-06-tui-band/README.md`：記錄先完成 TUI 再驗收的決策、單行 band、ⓘ 圖例、主題色規則，以及 codeforge 獨立產品與共用風格指南的分工。
-- `e8a13e95d`：依 codeforge ux-v7 實作 O4 shell；進度列置於主視窗內，待決頁包含卡片列表、逐卡進度及 0/7/8/9 快捷列。
+- `evidence/2026-10-06-tui-band/README.md`：記錄先完成 TUI 再驗收的決策、單行 band、ⓘ 圖例、主題色規則，以及 usage-repo 獨立產品與共用風格指南的分工。
+- `e8a13e95d`：依 usage-repo ux-v7 實作 O4 shell；進度列置於主視窗內，待決頁包含卡片列表、逐卡進度及 0/7/8/9 快捷列。
 
 ## 文件清單
 
@@ -33,7 +33,7 @@
 | `evidence/2026-11-17-pane-bottom-anchor/README.md` | 2026-11-17 | `dc70945fe` | 記錄 pane 底部定位及版面案例的修復證據。 |
 | `evidence/2026-11-18-pane-batch1/chrome-report.md` | 2026-11-18 | `4b168ba7c` | 記錄 pane 外框與導覽列的第二輪 UX 工作。 |
 | `evidence/2026-11-18-pane-batch1/round2-finish-report.md` | 2026-11-18 | `200296e90` | 記錄 pane 第二輪收尾與版面修正。 |
-| `mods/live/design.md` | 2026-11-23 | `c71103976` | 說明 O4 band shell 版面、規則及 codeforge ux-v7 來源。 |
+| `mods/live/design.md` | 2026-11-23 | `c71103976` | 說明 O4 band shell 版面、規則及 usage-repo ux-v7 來源。 |
 | `mods/live/docs/v74/SPLIT.md` | 2026-11-20 | `702c937e6` | 將 ux-v7.4 終端畫面設計分解為實作工作。 |
 | `mods/live/docs/v74/fixture.md` | 2026-11-23 | `c71103976` | 定義 v7.3 截圖與設計稿共用的示意資料。 |
 | `mods/live/docs/w1-host-row.md` | 2026-11-18 | `98cf58d03` | 釐清 pane 正文列與 host 外框的邊界及量測方式。 |

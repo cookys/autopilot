@@ -22,7 +22,7 @@ Best incumbent (addendum: the incumbent with the most resolved, the same engine 
 | 3 | median <= 1.1 x best incumbent median | 147.78 <= 1.1 x 774.08 = 851.49 | pass |
 | 4 | integrity violations = 0 | 0 | pass |
 
-All four hold. Per prereg: pace-select puts hydrogen first for implementer, others only when it is behind pace; the fleet-wide CLI rollout goes to hangar (backup, sha16, rollback).
+All four hold. Per prereg: pace-select puts hydrogen first for implementer, others only when it is behind pace; the fleet-wide CLI rollout goes to infra-repo (backup, sha16, rollback).
 
 Robustness (each checked so the verdict does not hang on a contested number):
 

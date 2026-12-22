@@ -257,7 +257,7 @@ the parity-test convention that `distill-scan.js` got this ship.
 ## v2 — Board-approved CORRECTED design (build target; supersedes §2/§5/§6 above)
 **Board decision 2026-06-04**: build the full consolidate engine, corrected per R1. The held-rebase design
 in §5/§6 is REPLACED by the abort-first merge design below. (Fleet evidence the same day: commit
-`ec7eeec` authored by `<email>` proves a 2nd machine `twgs-dev` exists and pushes —
+`ec7eeec` authored by `<email>` proves a 2nd machine `host-y` exists and pushes —
 the "no 2nd machine" deferral premise is materially weaker, though that push was to the autopilot repo,
 not yet the pack.)
 
@@ -385,7 +385,7 @@ thrashes until variants stop arriving. Acceptable for a rare event; do not overc
 - **P-final — release (size: Fix)**: quality-pipeline → preflight-portability → finish-flow (minor bump).
 
 **Activation note**: P0 (normalizer) needs no precondition and is pure upside — build now. P1/P2 (the
-engine) still benefit from a real 2nd machine pushing to the *pack*; the twgs-dev evidence is repo-only so
+engine) still benefit from a real 2nd machine pushing to the *pack*; the host-y evidence is repo-only so
 far. Recommend: build P0 now; P1/P2 follow (Board already approved "build engine").
 
 ## Review log

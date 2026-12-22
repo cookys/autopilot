@@ -248,6 +248,28 @@ trap 'refill_json_cleanup' EXIT
 # mktemp inside those subshells would leave REFILL_JSON_DIR empty here, skip
 # EXIT cleanup, and drop crash diagnostics written under the lost path.
 refill_json_ensure || { echo "refill-sweep: mktemp failed" >&2; exit 1; }
+# One `task show` read per ticket per sweep: the raw stdout and rc are cached by
+# ticket id here, shared by the digest census, queue eligibility and progress probe
+# (and across seats). A failed read is cached too, so `show_unreadable` stays decided
+# from the same answer.
+REFILL_TASK_SHOW_DIR="$REFILL_JSON_DIR/task-show"
+task_show_cached() { # <id> -> raw `task show` stdout; returns the cached fleet rc
+  local id="$1" out_file="" rc_file="" rc=0 out=""
+  mkdir -p "$REFILL_TASK_SHOW_DIR" 2>/dev/null || return 1
+  out_file="$REFILL_TASK_SHOW_DIR/$id.out"
+  rc_file="$REFILL_TASK_SHOW_DIR/$id.rc"
+  if [ -f "$rc_file" ]; then
+    rc="$(cat "$rc_file" 2>/dev/null)"
+    case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
+    cat "$out_file" 2>/dev/null || true
+    return "$rc"
+  fi
+  out="$(timeout 20 "$FLEET" task show "$id" --json 2>/dev/null)" || rc=$?
+  printf '%s' "$out" > "$out_file" 2>/dev/null || true
+  printf '%s' "$rc" > "$rc_file" 2>/dev/null || true
+  printf '%s' "$out"
+  return "$rc"
+}
 BOARD_JS="${REFILL_SWEEP_BOARD_JS:-$SELF_DIR/local-dispatch-board.js}"
 CHECK_MERGED_JS="${REFILL_SWEEP_CHECK_MERGED_JS:-$SELF_DIR/check-fleet-task-merged.js}"
 # The script a non-dry-run round starts, one detached process per candidate. Tests and
@@ -1332,7 +1354,7 @@ while IFS= read -r id; do
   [ -n "$id" ] || continue
   digest_total=$((digest_total + 1))
   task_rc=0
-  task_json="$(timeout 20 "$FLEET" task show "$id" --json 2>/dev/null)" || task_rc=$?
+  task_json="$(task_show_cached "$id")" || task_rc=$?
   # PM 01MAAARC6R: one unreadable ticket is named and SKIPPED, never the sweep — the abort left
   # every seat without a dispatchable list (hangar seat 01MA9YAXT5). The lock still counts in
   # digest_total: the ticket IS held, only its assignee is unknown, and the machine census must
@@ -1488,7 +1510,7 @@ progress_running() { # <id> -> progress | "" (one fleet read per ticket per swee
       return 0
     fi
   done < "$REFILL_SWEEP_PROGRESS_SEEN_FILE" 2>/dev/null
-  out="$(timeout 20 "$FLEET" task show "$1" --json 2>/dev/null)" || out=""
+  out="$(task_show_cached "$1")" || out=""
   progress_file="$(refill_json_spill "progress-$1" "$out")" || progress_file=""
   if [ -n "$progress_file" ]; then
     verdict="$(refill_node_retry node -e "$RUNNING_PROGRESS_NODE" "$progress_file" "$RUNNING_WINDOW_SECS")" || progress_rc=$?
@@ -1580,17 +1602,48 @@ seat_queue_rows() {
       // through refill-optin.js (argv[6]); `fleet task show` / `fleet task
       // approvals` are fetched here, only for rows passing every other judgment.
       const { spawnSync } = require("child_process");
+      const fs = require("fs");
+      const path = require("path");
+      const showCacheDir = process.argv[8] || "";
+      const knownRunning = new Set();
+      try {
+        for (const line of fs.readFileSync(process.argv[9] || "", "utf8").split("\n")) {
+          const id = line.split("\t")[0];
+          if (id) knownRunning.add(id);
+        }
+      } catch {}
       let optinList = new Map();
       try {
         const optinMod = require(process.argv[6]);
         optinList = optinMod.readRefillOkList(optinMod.refillOkFilePath()).map;
       } catch {}
+      // One cached `task show` read per ticket per sweep: the cache files are
+      // shared with the shell task_show_cached (digest census / progress probe).
+      // A cached non-zero rc is kept too, so a failed read stays show_unreadable.
       const showFor = (id) => {
-        const r = spawnSync(process.argv[7], ["task", "show", id, "--json"], { encoding: "utf8", timeout: 20000 });
-        if (r.status !== 0 || !r.stdout) return null;
-        const start = r.stdout.indexOf("{"); const end = r.stdout.lastIndexOf("}");
+        const outPath = path.join(showCacheDir, id + ".out");
+        const rcPath = path.join(showCacheDir, id + ".rc");
+        let status, stdout = "";
+        if (showCacheDir && fs.existsSync(rcPath)) {
+          try { status = Number(fs.readFileSync(rcPath, "utf8").trim()); } catch { status = 1; }
+          if (!Number.isInteger(status)) status = 1;
+          try { stdout = fs.readFileSync(outPath, "utf8"); } catch { stdout = ""; }
+        } else {
+          const r = spawnSync(process.argv[7], ["task", "show", id, "--json"], { encoding: "utf8", timeout: 20000 });
+          status = typeof r.status === "number" ? r.status : 1;
+          stdout = r.stdout || "";
+          if (showCacheDir) {
+            try {
+              fs.mkdirSync(showCacheDir, { recursive: true });
+              fs.writeFileSync(outPath, stdout);
+              fs.writeFileSync(rcPath, String(status));
+            } catch {}
+          }
+        }
+        if (status !== 0 || !stdout) return null;
+        const start = stdout.indexOf("{"); const end = stdout.lastIndexOf("}");
         if (start === -1 || end <= start) return null;
-        try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
+        try { const j = JSON.parse(stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
       };
       const approvalsFor = (id) => {
         const r = spawnSync(process.argv[7], ["task", "approvals", id, "--json"], { encoding: "utf8", timeout: 20000 });
@@ -1632,7 +1685,11 @@ seat_queue_rows() {
         // exclusions: a row in a state that is neither waiting nor open/queued is
         // silently dropped (state_not_pickable is a round-side name, not a reasons
         // entry), and a row that is not an object is not a row.
-        const verdict = eligibilityVerdict(r, { ...optinCtx, refillSeat, selfOpenedSkipMinutes });
+        // A ticket already known running (manifest/worktree) is skipped as running
+        // later; it needs no task show body/live_service read here.
+        const verdict = eligibilityVerdict(r, knownRunning.has(id)
+          ? { optin: { list: optinList }, refillSeat, selfOpenedSkipMinutes }
+          : { ...optinCtx, refillSeat, selfOpenedSkipMinutes });
         if (!verdict.ok) {
           if (verdict.reason !== "state_not_pickable") reasons.push({ id, reason: verdict.reason });
           continue;
@@ -1651,7 +1708,7 @@ seat_queue_rows() {
         process.stdout.write(c.id + "\t" + rev + "\t" + c.title + "\n");
       }
       process.stderr.write(JSON.stringify(reasons));
-  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "${2:-}" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" || rows_rc=$?
+  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "${2:-}" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "$REFILL_TASK_SHOW_DIR" "$REFILL_SWEEP_LIVE_FILE" || rows_rc=$?
   if [ "$rows_rc" -ne 0 ]; then
     : > "$REFILL_SWEEP_REASONS_FILE" 2>/dev/null || true
     return "$rows_rc"

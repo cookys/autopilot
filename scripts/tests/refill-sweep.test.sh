@@ -356,7 +356,7 @@ assert_contains "$out" '"why":"progress"' 'case11: progress ticket skipped as ru
 # Count occurrences rather than lines because each seat emits one JSON row.
 assert_eq "$(printf '%s\n' "$out" | grep -o '"why":"progress"' | wc -l | tr -d ' ')" '6' 'case11: both seats skip three progress tickets'
 assert_eq "$(printf '%s\n' "$out" | grep -o '"progress":3' | wc -l | tr -d ' ')" '2' 'case11: both seats count three in running_source'
-assert_eq "$(wc -l < "$FAKE_DIR/show-reads" | tr -d ' ')" '19' 'case11: manifest short-circuit and verdict cache limit fleet reads'
+assert_eq "$(wc -l < "$FAKE_DIR/show-reads" | tr -d ' ')" '3' 'case11: manifest short-circuit and verdict cache limit fleet reads'
 rm -f "$RUNS/r-mfst.manifest.json"
 # Restore the single-seat map the cases below (and the lock-contention case) expect.
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
@@ -498,7 +498,7 @@ make_locks 0
 board_live 0
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_eq "$(wc -l < "$FAKE_DIR/child-reads" | tr -d ' ')" '1' 'case14b: empty child list is read once per sweep'
-assert_eq "$(wc -l < "$FAKE_DIR/show-reads" | tr -d ' ')" '9' 'case14b: every eligible ticket still probes progress once'
+assert_eq "$(wc -l < "$FAKE_DIR/show-reads" | tr -d ' ')" '3' 'case14b: every eligible ticket still probes progress once'
 # Restore the original stubs for the cases below.
 cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash

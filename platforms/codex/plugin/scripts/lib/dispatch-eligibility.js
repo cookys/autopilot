@@ -110,12 +110,12 @@ function eligibilityVerdict(row, ctx) {
       return { ok: false, reason: 'no_refill_optin' }
     }
     let effRow = row
+    let shown = null
     // The queue row carries only the title; body / done_when live in `task
     // show`. A marked row always reads `task show` when the caller provides
     // it, so the live_service and approval judgments see the full row; an
     // unreadable or unparseable show refuses as show_unreadable.
     if (c.optin.show) {
-      let shown = null
       try { shown = c.optin.show(row) } catch { shown = null }
       if (!shown || typeof shown !== 'object' || Array.isArray(shown)) {
         return { ok: false, reason: 'show_unreadable' }
@@ -129,7 +129,9 @@ function eligibilityVerdict(row, ctx) {
         return { ok: false, reason: 'has_go_approval' }
       }
     }
-    if (isLiveService(effRow)) return { ok: false, reason: 'live_service' }
+    // Check the queue row and `task show` separately: an empty-string or null
+    // field on the queue row must not hide a live_service body from `show`.
+    if (isLiveService(row) || (shown && isLiveService(shown))) return { ok: false, reason: 'live_service' }
   }
   return { ok: true }
 }

@@ -173,6 +173,11 @@ test('live_service: title/body/done_when keyword refuses even when opted in; nev
   assert.equal(eligibilityVerdict(row({ refill_ok: false, body: '重啟' }), ctx).reason, 'no_refill_optin', 'opt-in is checked before live_service')
 })
 
+test('live_service checks the queue row and task show separately (empty row field cannot hide show body)', () => {
+  const ctx = { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ body: '需要重啟線上服務' }) } }
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '' }), ctx).reason, 'live_service')
+})
+
 test('manual bypasses opt-in, approvals and live_service', () => {
   assert.equal(eligibilityVerdict(row({ refill_ok: false, body: '重啟' }),
     { ...CTX, manual: true, approvals: () => ({ status: 'ok', approvals: [{ by: 'pm' }] }) }).ok, true)

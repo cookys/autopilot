@@ -15,7 +15,15 @@ run_loop() { # owner_pid timeout_s
   ( SELF_DIR="$TMP/bin" LEDGER=x RUN_ID=x STAGE=x DETACH_GEN=1 DETACH_NONCE=n DETACH_SELF_PID="$1" HEARTBEAT_SECS=1
     eval "$FN"; heartbeat_loop ) &
   local pid=$!
-  local rc=0; timeout "$2" tail --pid="$pid" -f /dev/null || rc=$?
+  local rc=0 deadline=$((SECONDS+$2)) fd
+  coproc _NSLEEP { sleep 86400; } || return 1
+  fd=${_NSLEEP[0]}
+  while :; do
+    kill -0 "$pid" 2>/dev/null || break
+    [ $((deadline - SECONDS)) -gt 0 ] || { rc=1; break; }
+    read -t 1 -u "$fd" _ || true
+  done
+  exec {fd}<&-; kill "$COPROC_PID" 2>/dev/null; wait "$COPROC_PID" 2>/dev/null
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
   return "$rc"
 }

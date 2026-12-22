@@ -13994,9 +13994,28 @@ _runner_tree_live_pids() {
   return 2
 }
 
-# Block until that tree is empty or 30s elapse. pidfd wait (python3) or tail --pid
-# for a live pid (never a sleep-poll loop); a failed discovery query backs off
-# 0.2s and retries until the cap. Cap reached: return so git status / the dirty path still run.
+# Block until pid dies or cap seconds elapse. Non-spinning wait: a coproc holds
+# an open, never-written fd so `read -t 1` blocks on it (timeout path only, no
+# new external command), and `kill -0` checks liveness between naps. This is the
+# fallback when no python3 pidfd wait is available: some hosts ship a uutils
+# `tail` whose pid-watching `-f /dev/null` form spins at ~1 CPU per process. Returns 0
+# when pid is gone, 1 when the cap is reached. The coproc writer is killed and
+# its fd closed on every exit path.
+_wait_pid_no_spin() {
+  local pid=$1 cap=$2 deadline
+  deadline=$((SECONDS+cap))
+  coproc _NSLEEP { sleep 86400; } || return 1
+  local fd=${_NSLEEP[0]} spid=$COPROC_PID
+  while :; do
+    kill -0 "$pid" 2>/dev/null || { exec {fd}<&-; kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; return 0; }
+    [ $((deadline - SECONDS)) -gt 0 ] || { exec {fd}<&-; kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; return 1; }
+    read -t 1 -u "$fd" _ || true
+  done
+}
+
+# Block until that tree is empty or 30s elapse. pidfd wait (python3) or, without
+# python3, a non-spinning read/kill -0 wait (_wait_pid_no_spin); a failed discovery
+# query backs off 0.2s and retries until the cap. Cap reached: return so git status / the dirty path still run.
 _wait_runner_tree_empty() {
   local cap=30 deadline remain pids prc pid waited
   deadline=$((SECONDS + cap))
@@ -14050,7 +14069,7 @@ PY
       remain=$((deadline - SECONDS))
       [ "$remain" -gt 0 ] || return 0
       pid="${pids%% *}"
-      timeout "$remain" tail --pid="$pid" -f /dev/null >/dev/null 2>&1 || true
+      _wait_pid_no_spin "$pid" "$remain" || true
     fi
   done
 }

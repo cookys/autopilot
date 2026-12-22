@@ -41,21 +41,28 @@ function waitFor(predicate, { timeoutMs = 5000, intervalMs = 50 } = {}) {
   }
 }
 
-// Common fixture: transcript + fleet stub (assignee seat, state STATE env) + dispatch stub
-// that appends one line to CALLS. Returns {dir, transcript, calls, env, run, count}.
+// Common fixture: transcript + fleet stub (assignee from the ASSIGNEE env the test sets,
+// state "running", a non-JSON warning line printed first) + dispatch stub that appends one
+// line to CALLS. Returns {dir, transcript, calls, env, run, count}. The config path points
+// at a nonexistent file in the temp dir: tests never read the host's config.
 function fixture(extraFleet = '') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-hook-'));
   const transcript = path.join(dir, 'transcript');
   const calls = path.join(dir, 'calls');
   const fleet = path.join(dir, 'fleet');
   const redo = path.join(dir, 'redo.js');
-  fs.writeFileSync(fleet, `#!/bin/sh\n${extraFleet || 'printf \'{"task":{"assignee":"seat","state":"running"}}\\n\''}\n`, { mode: 0o755 });
+  const defaultFleet = [
+    '#!/bin/sh',
+    "printf 'warning: fleet stub diagnostic\\n'",
+    'printf \'{"task":{"assignee":"%s","state":"running"}}\\n\' "$ASSIGNEE"',
+  ].join('\n') + '\n';
+  fs.writeFileSync(fleet, extraFleet || defaultFleet, { mode: 0o755 });
   // The stub prints the same JSON shape as scripts/redo-dispatch.js: the hook parses the
   // dispatch stdout for the pid, and the recorded arg list is the only observation point
   // for which ticket the dispatch ran on.
   fs.writeFileSync(redo, "require('fs').appendFileSync(process.env.CALLS, JSON.stringify(process.argv.slice(2))+'\\n'); console.log(JSON.stringify({pid:123}));\n");
   fs.writeFileSync(transcript, '');
-  const env = { ...process.env, AUTOPILOT_STATE_DIR: dir, AUTOPILOT_FLEET_ADDRESS: 'team/host/seat', FLEET_BIN: fleet, REDO_DISPATCH: redo, CALLS: calls, ASSIGNEE: 'team/host/seat' };
+  const env = { ...process.env, AUTOPILOT_STATE_DIR: dir, AUTOPILOT_FLEET_ADDRESS: 'team/host/seat', FLEET_BIN: fleet, REDO_DISPATCH: redo, CALLS: calls, ASSIGNEE: 'team/host/seat', AUTOPILOT_CONFIG_FILE: path.join(dir, 'no-such-config.json') };
   delete env.AUTOPILOT_REDO_ON_REJECT;
   const run = (extra = {}, runEnv = env) => { const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: transcript, cwd: dir, ...extra }), env: runEnv, encoding: 'utf8' }); assert.equal(r.status, 0); assert.equal(r.stdout, ''); };
   const count = () => fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).length : 0;
@@ -87,13 +94,18 @@ test('genuine structured reopen notice dispatches once per ten minutes', () => {
     const audit = path.join(f.dir, 'redo-on-reject-audit.jsonl');
     const rows = fs.readFileSync(audit, 'utf8').trim().split('\n').map(JSON.parse);
     assert.equal(rows.length, 1); assert.equal(rows[0].task, task); assert.equal(rows[0].marker, 'reopen_notice'); assert.equal(rows[0].pid, 123);
-    // Ten-minute dedup: an ordinary message never counts as a redo trigger.
-    append(`退回 ${task}`); run(); assert.equal(count(), 1);
+    // Ten-minute dedup: a SECOND genuine notice (fresh message id, same ticket) within
+    // ten minutes must not dispatch again. Ordinary chat never reaches dedup, so the
+    // second notice has to be a real one; the first run's skipped-set was cleared when
+    // the scan offset advanced, so only the stamp can block it.
+    fs.appendFileSync(transcript, noticeRow(task, { note: 'still reopened' }));
+    run(); assert.equal(count(), 1, 'second genuine notice within ten minutes dispatched');
     const seatHash = crypto.createHash('sha256').update('seat').digest('hex').slice(0, 12);
     const stamp = path.join(f.dir, `redo-on-reject-${seatHash}-${task}.stamp`);
+    assert.ok(fs.existsSync(stamp), 'dispatch left no dedup stamp');
     const old = new Date(Date.now() - 601000); fs.utimesSync(stamp, old, old);
-    run(); assert.equal(count(), 1);
-    fs.appendFileSync(transcript, noticeRow(task)); run(); assert.equal(count(), 2);
+    run(); assert.equal(count(), 1, 'aging the stamp alone dispatched without a new notice');
+    fs.appendFileSync(transcript, noticeRow(task, { note: 'reopened again after the window' })); run(); assert.equal(count(), 2);
   } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
 });
 
@@ -119,6 +131,14 @@ test('negative controls: near-notice text does not trigger the hook', () => {
       JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="other" message_id="reopen-${task}-1797893992375">${noticeBody(task)}</channel>` } }),
       // exact notice but as an assistant row
       JSON.stringify({ timestamp: new Date().toISOString(), type: 'assistant', message: { content: `<channel source="fleet" message_id="reopen-${task}-1797893992375">${noticeBody(task)}</channel>` } }),
+      // lead-in text before a complete quoted notice: the envelope is not the whole text
+      JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `轉貼一下剛剛的通知：\n<channel source="fleet" message_id="reopen-${task}-1797893992375">${noticeBody(task)}</channel>` } }),
+      // a genuine-looking notice followed by trailing chat
+      JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet" message_id="reopen-${task}-1797893992375">${noticeBody(task)}</channel>\n上面那則我先看了` } }),
+      // two quoted notices inside one chat message: neither is the whole text
+      JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `對照兩則通知：\n<channel source="fleet" message_id="reopen-${task}-1797893992375">${noticeBody(task)}</channel>\n<channel source="fleet" message_id="reopen-${task}-1797893992999">${noticeBody(task)}</channel>` } }),
+      // one envelope whose body embeds a second channel marker (opening or closing)
+      JSON.stringify({ timestamp: new Date().toISOString(), type: 'user', message: { content: `<channel source="fleet" message_id="reopen-${task}-1797893992375">${noticeBody(task, 'see <channel source="fleet"> nested')}</channel>` } }),
     ];
     for (const row of cases) {
       const d = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-neg-'));
@@ -145,20 +165,22 @@ test('negative control: reverting to marker+id scanning re-triggers ordinary cha
   // 26-char id) must dispatch on the ordinary messages the real hook rejects. If the copy
   // does NOT dispatch, the test cannot discriminate and fails.
   const src = fs.readFileSync(hook, 'utf8');
-  // Revert the trigger: replace the whole structured slot-matching block (from the msgId
-  // line through the pending.push line) with the pre-fix marker+id body scan. Anchors are
-  // the hook's own literal lines; a miss fails loudly.
-  const from = "        const msgId = (block[1].match(/\\bmessage_id=(?:\"([^\"]*)\"|'([^']*)')/) || [])[1] || (block[1].match(/\\bmessage_id=(?:\"([^\"]*)\"|'([^']*)')/) || [])[2] || '';";
-  const endAnchor = "        if (!seen.has(task)) { seen.add(task); pending.push({ task, marker: 'reopen_notice' }); }";
-  assert.ok(src.includes(from), 'message_id anchor not found in hook source');
+  // Revert the trigger: replace the whole anchored-envelope block (from the envelope
+  // match through the pending.push line) with the pre-fix unanchored marker+id body scan.
+  // Anchors are the hook's own literal lines; a miss fails loudly.
+  const from = "      const envelope = /^<channel\\b([^>]*)>([\\s\\S]*)<\\/channel>$/.exec(text.trim());";
+  const endAnchor = "      if (!seen.has(task)) { seen.add(task); pending.push({ task, marker: 'reopen_notice' }); }";
+  assert.ok(src.includes(from), 'envelope anchor not found in hook source');
   assert.ok(src.includes(endAnchor), 'pending.push anchor not found in hook source');
   const start = src.indexOf(from);
   const end = src.indexOf(endAnchor, start) + endAnchor.length;
   assert.ok(start >= 0 && end > start, 'trigger block boundaries not found');
-  const to = "        const low = block[2].toLowerCase();\n" +
+  const to = "      for (const block of text.matchAll(/<channel\\b([^>]*)>([\\s\\S]*?)<\\/channel>/g)) {\n" +
+    "        const low = block[2].toLowerCase();\n" +
     "        if (!OLD_MARKERS.some((m) => low.includes(m)) || !OLD_TASK.test(block[2])) continue;\n" +
     "        const found = block[2].match(OLD_TASK)[0].toUpperCase();\n" +
-    "        if (!seen.has(found)) { seen.add(found); pending.push({ task: found, marker: 'reopen_notice' }); }";
+    "        if (!seen.has(found)) { seen.add(found); pending.push({ task: found, marker: 'reopen_notice' }); }\n" +
+    "      }";
   // NOTE: the .replace must apply to the WHOLE rebuilt source, not just the tail slice
   // (method chaining binds tighter than +). Build first, then replace.
   const rebuilt = src.slice(0, start) + to + src.slice(end);
@@ -376,6 +398,64 @@ test('FLEET_SEAT alone identifies the assigned seat', () => {
   } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
 });
 
+test('assignee is not this seat: a real notice does not dispatch, and each seat keeps its own read position', () => {
+  const f = fixture();
+  try {
+    const { dir, transcript, env, run, count } = f;
+    const offsetFor = (seat) => {
+      const hash = crypto.createHash('sha256').update(transcript).digest('hex');
+      const seatHash = crypto.createHash('sha256').update(seat).digest('hex').slice(0, 12);
+      return path.join(dir, `redo-on-reject-${hash}-${seatHash}.offset`);
+    };
+    // The notice is for seatA. Run as seatA: dispatches, and seatA's own offset advances.
+    fs.appendFileSync(transcript, noticeRow(task));
+    env.AUTOPILOT_FLEET_ADDRESS = 'team/host/seatA';
+    env.ASSIGNEE = 'team/host/seatA';
+    run();
+    assert.equal(count(), 1, 'owning seat did not dispatch');
+    assert.equal(Number(fs.readFileSync(offsetFor('seatA'), 'utf8')), fs.statSync(transcript).size);
+    // The same notice, read as seatB (assignee is still seatA): no dispatch, and seatB's
+    // own offset advances past the notice it just consumed — without touching seatA's.
+    fs.rmSync(f.calls, { force: true });
+    env.AUTOPILOT_FLEET_ADDRESS = 'team/host/seatB';
+    run();
+    assert.equal(count(), 0, 'notice for another seat dispatched');
+    assert.equal(Number(fs.readFileSync(offsetFor('seatB'), 'utf8')), fs.statSync(transcript).size);
+    assert.equal(Number(fs.readFileSync(offsetFor('seatA'), 'utf8')), fs.statSync(transcript).size);
+    // seatB re-runs with no new notice: its offset is already past it, nothing re-dispatches.
+    run();
+    assert.equal(count(), 0, 'seatB re-read the notice it already consumed');
+    // Task reassigned to seatB and a fresh notice arrives: seatB dispatches from its own
+    // read position.
+    env.ASSIGNEE = 'team/host/seatB';
+    fs.appendFileSync(transcript, noticeRow(task, { note: 'reassigned to seatB' }));
+    run();
+    assert.equal(count(), 1, 'reassigned seat did not dispatch');
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('subagent trigger is ignored; the same notice dispatches for the main seat', () => {
+  const f = fixture();
+  try {
+    const { transcript, env, count } = f;
+    fs.appendFileSync(transcript, noticeRow(task));
+    // Subagent (agent_id present) reads the same transcript first: the hook must return
+    // before any scan or dispatch — no calls, and no offset file, so the main seat's
+    // later read still sees the notice.
+    const sub = spawnSync(process.execPath, [hook], {
+      input: JSON.stringify({ transcript_path: transcript, cwd: f.dir, agent_id: 'agent-123' }),
+      env, encoding: 'utf8',
+    });
+    assert.equal(sub.status, 0);
+    assert.equal(count(), 0, 'subagent trigger dispatched');
+    assert.equal(fs.readdirSync(f.dir).filter((n) => n.endsWith('.offset')).length, 0,
+      'subagent trigger advanced the scan offset');
+    // Main seat, no agent_id: the same notice now dispatches exactly once.
+    f.run();
+    assert.equal(count(), 1, 'main seat did not dispatch the notice the subagent ignored');
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
 test('queued fleet attachment dispatches once and ignores queue removal', () => {
   const f = fixture();
   try {
@@ -388,7 +468,10 @@ test('queued fleet attachment dispatches once and ignores queue removal', () => 
     fs.appendFileSync(f.transcript, row);
     const result = spawnSync(process.execPath, [hook], { input: JSON.stringify({ transcript_path: f.transcript, cwd: f.dir }), env: f.env, encoding: 'utf8' });
     assert.equal(result.status, 0);
-    assert.equal(fs.readFileSync(f.calls, 'utf8').split('\n')[0].includes(task), true);
+    // Total dispatches, not just the first line: the queue-operation remove must not
+    // re-arm the queued notice, and the queued_command itself dispatches exactly once.
+    assert.equal(f.count(), 1, 'queued notice dispatched other than once');
+    assert.ok(JSON.parse(fs.readFileSync(f.calls, 'utf8').trim().split('\n')[0]).includes(task));
     const hash = crypto.createHash('sha256').update(f.transcript).digest('hex');
     const seatHash = crypto.createHash('sha256').update('seat').digest('hex').slice(0, 12);
     assert.equal(Number(fs.readFileSync(path.join(f.dir, `redo-on-reject-${hash}-${seatHash}.offset`), 'utf8')), fs.statSync(f.transcript).size);

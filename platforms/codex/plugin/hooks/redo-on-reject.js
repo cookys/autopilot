@@ -38,7 +38,9 @@ function switchedOff() {
 // (courier task_wiring notify_reopen): channel tag message_id="reopen-<TASK>-<ms>" AND a body
 // that starts "[fleet task <TASK>] reopened by the requester:". Both id slots must name the
 // same ticket; the body is never scanned for ids (a human chat mentioning 退回 or quoting a
-// notice no longer triggers — ticket 01MAENGGG0APPDYKH2Y2QA0P0P).
+// notice no longer triggers — ticket 01MAENGGG0APPDYKH2Y2QA0P0P). The text, trimmed, must be
+// exactly one such envelope from first to last: a quoted notice inside chat, or a body carrying
+// another channel marker, is not a notice.
 const TASK_ID = '[0-9A-HJKMNP-TV-Z]{26}';
 const REOPEN_MSG_ID = new RegExp(`^reopen-(${TASK_ID})-\\d+$`, 'i');
 const REOPEN_HEADER = new RegExp(`^\\s*\\[fleet task (${TASK_ID})\\] reopened by the requester:`);
@@ -68,18 +70,24 @@ function run() {
     const texts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter(x => x && x.type === 'text').map(x => x.text) : [];
     for (const text of texts) {
       if (typeof text !== 'string') continue;
-      for (const block of text.matchAll(/<channel\b([^>]*)>([\s\S]*?)<\/channel>/g)) {
-        if (!/\bsource=["']fleet["']/.test(block[1])) continue;
-        const msgId = (block[1].match(/\bmessage_id=(?:"([^"]*)"|'([^']*)')/) || [])[1] || (block[1].match(/\bmessage_id=(?:"([^"]*)"|'([^']*)')/) || [])[2] || '';
-        const tagMatch = msgId.match(REOPEN_MSG_ID);
-        if (!tagMatch) continue;
-        const header = block[2].match(REOPEN_HEADER);
-        // The tag's ticket and the body header's ticket must agree: a quoted or forwarded body
-        // under a different message id is not a notice.
-        if (!header || header[1].toUpperCase() !== tagMatch[1].toUpperCase()) continue;
-        const task = tagMatch[1].toUpperCase();
-        if (!seen.has(task)) { seen.add(task); pending.push({ task, marker: 'reopen_notice' }); }
-      }
+      // Anchor the envelope: after trimming, the WHOLE text must be exactly one
+      // <channel …>…</channel> and nothing else. An unanchored scan finds a quoted notice
+      // inside chat (lead-in text, a second envelope, trailing words) and treats it as a
+      // real notice; the body must likewise carry no further channel marker.
+      const envelope = /^<channel\b([^>]*)>([\s\S]*)<\/channel>$/.exec(text.trim());
+      if (!envelope) continue;
+      if (/<channel\b|<\/channel>/.test(envelope[2])) continue;
+      const block = envelope;
+      if (!/\bsource=["']fleet["']/.test(block[1])) continue;
+      const msgId = (block[1].match(/\bmessage_id=(?:"([^"]*)"|'([^']*)')/) || [])[1] || (block[1].match(/\bmessage_id=(?:"([^"]*)"|'([^']*)')/) || [])[2] || '';
+      const tagMatch = msgId.match(REOPEN_MSG_ID);
+      if (!tagMatch) continue;
+      const header = block[2].match(REOPEN_HEADER);
+      // The tag's ticket and the body header's ticket must agree: a quoted or forwarded body
+      // under a different message id is not a notice.
+      if (!header || header[1].toUpperCase() !== tagMatch[1].toUpperCase()) continue;
+      const task = tagMatch[1].toUpperCase();
+      if (!seen.has(task)) { seen.add(task); pending.push({ task, marker: 'reopen_notice' }); }
     }
   });
   fs.mkdirSync(state, { recursive: true, mode: 0o700 });

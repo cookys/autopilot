@@ -193,4 +193,34 @@ assert_file_absent "$SENTINEL" "hetero: stub runner never invoked"
 assert_contains "$HT_OUT" "outbound_secret: token_prefix" "hetero: reason names the category"
 assert_not_contains "$HT_OUT" "$GHP" "hetero: token text not in output"
 
+# --- url_credentials placeholder exemption ---
+# URLs are assembled at runtime so the source carries no complete credential URL.
+U_SCHEME="htt""ps"
+U_DSLASH="://"
+U_COLON=":"
+U_AT="@"
+U_DOLLAR='$'
+U_BADPW="s3cr""et-value"
+
+run_scan urlcred-ph-percent "${U_SCHEME}${U_DSLASH}alice${U_COLON}%s${U_AT}example.test/x"
+assert_eq "0" "$SCAN_RC" "urlcred: %s placeholder password is exempt"
+run_scan urlcred-ph-empty-braces "${U_SCHEME}${U_DSLASH}alice${U_COLON}{}${U_AT}example.test/x"
+assert_eq "0" "$SCAN_RC" "urlcred: {} placeholder password is exempt"
+run_scan urlcred-ph-brace-ident "${U_SCHEME}${U_DSLASH}alice${U_COLON}{token}${U_AT}example.test/x"
+assert_eq "0" "$SCAN_RC" "urlcred: {ident} placeholder password is exempt"
+run_scan urlcred-ph-dollar-brace "${U_SCHEME}${U_DSLASH}alice${U_COLON}${U_DOLLAR}{token}${U_AT}example.test/x"
+assert_eq "0" "$SCAN_RC" "urlcred: dollar-brace placeholder password is exempt"
+run_scan urlcred-ph-dollar-upper "${U_SCHEME}${U_DSLASH}alice${U_COLON}${U_DOLLAR}TOKEN_2${U_AT}example.test/x"
+assert_eq "0" "$SCAN_RC" "urlcred: uppercase dollar placeholder password is exempt"
+run_scan urlcred-ph-socks5h "socks5h${U_DSLASH}%s${U_COLON}%s${U_AT}%s"
+assert_eq "0" "$SCAN_RC" "urlcred: socks5h with all placeholder segments is exempt"
+
+check_hit urlcred-dollar-lower "${U_SCHEME}${U_DSLASH}alice${U_COLON}${U_DOLLAR}token${U_AT}example.test/x" url_credentials ""
+check_hit urlcred-dollar-mixed "${U_SCHEME}${U_DSLASH}alice${U_COLON}${U_DOLLAR}Token${U_AT}example.test/x" url_credentials ""
+check_hit urlcred-prefix-cling "${U_SCHEME}${U_DSLASH}alice${U_COLON}pre%s${U_AT}example.test/x" url_credentials ""
+check_hit urlcred-suffix-cling "${U_SCHEME}${U_DSLASH}alice${U_COLON}%ssuf${U_AT}example.test/x" url_credentials ""
+check_hit urlcred-user-placeholder "${U_SCHEME}${U_DSLASH}%s${U_COLON}${U_BADPW}${U_AT}example.test/x" url_credentials "$U_BADPW"
+check_hit urlcred-extra-at "${U_SCHEME}${U_DSLASH}alice${U_COLON}%s${U_AT}${U_BADPW}${U_AT}example.test/x" url_credentials ""
+check_hit urlcred-comma-pair "${U_SCHEME}${U_DSLASH}alice${U_COLON}%s${U_AT}first.test,${U_SCHEME}${U_DSLASH}bob${U_COLON}${U_BADPW}${U_AT}second.test/x" url_credentials ""
+
 finalize_test

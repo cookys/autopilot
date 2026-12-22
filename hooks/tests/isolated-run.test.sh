@@ -210,7 +210,8 @@ assert_file_exists "$SIBLING/keep.txt" "sibling directory next to the private /t
 timeout 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
 _TERM_PID=$!
 sleep 0.5
-kill -TERM "$_TERM_PID" 2>/dev/null; wait "$_TERM_PID" 2>/dev/null || true
+kill -TERM "$_TERM_PID" 2>/dev/null; wait "$_TERM_PID" 2>/dev/null; _TERM_RC=$?
+assert_exit_code "$_TERM_RC" 143 "TERM-killed run exits 143"
 _term_leftover=""
 for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do
   _term_leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
@@ -218,6 +219,22 @@ for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do
   sleep 0.25
 done
 if [ -z "$_term_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "TERM-killed run leaked its private /tmp dir: $_term_leftover"; fi
+
+# Same for INT, signalled directly at the script's own PID (the test
+# process itself may run with INT ignored, so the signal must not go
+# through the test process's disposition).
+timeout 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
+_INT_PID=$!
+sleep 0.5
+kill -INT "$_INT_PID" 2>/dev/null; wait "$_INT_PID" 2>/dev/null; _INT_RC=$?
+assert_exit_code "$_INT_RC" 130 "INT-killed run exits 130"
+_int_leftover=""
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  _int_leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
+  [ -z "$_int_leftover" ] && break
+  sleep 0.25
+done
+if [ -z "$_int_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "INT-killed run leaked its private /tmp dir: $_int_leftover"; fi
 
 # --- Environment --------------------------------------------------------------
 OUT="$(DBUS_SESSION_BUS_ADDRESS=unix:path=/nope TMUX=/tmp/tmux-1,2,0 TMUX_PANE=%3 \
@@ -438,51 +455,91 @@ assert_exit_code "$RC" 2 "--ro naming the home exits 2"
 OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" --rw "$FAKE_HOME" -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "--rw naming the home exits 2"
 
-# Negative control (home mask): drop the empty-tmpfs-over-home loop from a
-# copy; the login-material check must go red (the home shows through).
-HOME_MUTANT="$REPO_ROOT/scripts/isolated-run-nohomemask-mutant.sh"
-cp "$ISO" "$HOME_MUTANT"
-# Remove only the homes-mask loop (the three-line `for _h in
-# "${_iso_homes[@]}"; do` block that adds --tmpfs per home), keeping the
-# rest of the assembly intact. The loop sits after the hide-roots loop,
-# before the outside-TMPDIR cover. Find it by its first line and drop
-# exactly that line plus the next two; assert the copy differs and lost
-# exactly three lines, then bash -n.
-HOME_MUTANT="$REPO_ROOT/scripts/isolated-run-nohomemask-mutant.sh"
-cp "$ISO" "$HOME_MUTANT"
-# The loop is found by its first line AND the exact next two lines
-# (the --tmpfs append and `done`); another `for _h in "${_iso_homes[@]}"`
-# loop exists in the login-name helper, so the first line alone is not
-# enough. Delete only the three lines when all three match.
-awk '
-  /^for _h in "\$\{_iso_homes\[@\]\}"; do$/ {
-    ok1 = (getline nxt) > 0
-    ok2 = ok1 && (getline dl) > 0
-    if (ok2 && nxt ~ /^  _iso_args\+=\(--tmpfs "\$_h"\)$/ && dl == "done") next
-    print
-    if (ok1) print nxt
-    if (ok2) print dl
-    next
-  }
-  { print }
-' "$HOME_MUTANT" > "$HOME_MUTANT.tmp" && mv "$HOME_MUTANT.tmp" "$HOME_MUTANT"
-if cmp -s "$ISO" "$HOME_MUTANT"; then
-  fail "home-mask negative-control mutant did not change the script (anchor drifted)"
-else
-  _hm_diff_lines="$(diff "$ISO" "$HOME_MUTANT" | grep -c '^< ')"
-  if [ "$_hm_diff_lines" -eq 3 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "home-mask mutant removed $_hm_diff_lines lines, expected exactly 3"; fi
-  bash -n "$HOME_MUTANT" || fail "home-mask mutant fails bash -n"
-  timeout 30 bash "$HOME_MUTANT" --workdir "$FAKE_WORK" -- true >/dev/null 2>&1
-  assert_exit_code "$?" 0 "home-mask mutant still runs (exit 0)"
-  OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$HOME_MUTANT" --workdir "$FAKE_WORK" -- sh -c \
-    'test -f "$1/.ssh/id_fixture" && echo ssh-visible || echo ssh-hidden' _ "$FAKE_HOME" 2>&1)"
-  case "$OUT" in
-    *ssh-visible*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-    *) fail "negative control: without the home tmpfs mask, .ssh was still hidden" ;;
+# Negative control (home mask): drop the empty-tmpfs-over-home loop AND the
+# tool bind-back loop from a copy; the login-material check must go red
+# (the home shows through). The tool bind-back loop goes too: without the
+# mask the real account home's .rustup symlink target is bound back by that
+# loop and the bind fails, so the mutant would die before the probe.
+# The probe runs with TMPDIR unset and AUTOPILOT_ISO_TMP_PARENT pointing at
+# a dedicated parent, and the fake home lives in a dedicated directory
+# outside /tmp (and outside any TMPDIR), so the private-/tmp cover cannot
+# hide the fake home by accident. When no writable directory outside /tmp
+# exists the case is skipped with a note and not counted as a pass.
+HM_BASE=""
+_HM_TMP_REAL="$(cd "$TEST_TMP" 2>/dev/null && pwd -P || true)"
+case "$_HM_TMP_REAL" in
+  /tmp|/tmp/*) ;;
+  *) HM_BASE="$TEST_TMP/hm" ;;
+esac
+if [ -z "$HM_BASE" ]; then
+  HM_BASE="$(mktemp -d "$REPO_ROOT/.hm-home-XXXXXX" 2>/dev/null || true)"
+  [ -n "$HM_BASE" ] && [ -d "$HM_BASE" ] || HM_BASE=""
+  case "$HM_BASE" in
+    /tmp|/tmp/*) HM_BASE="" ;;
   esac
 fi
-rm -f -- "$HOME_MUTANT"
-assert_file_absent "$HOME_MUTANT" "home-mask negative-control mutant removed"
+if [ -z "$HM_BASE" ]; then
+  echo "SKIP [isolated-run] home-mask negative control: no writable directory outside /tmp; not counted as a pass"
+else
+  HM_HOME="$HM_BASE/home"; HM_WORK="$HM_BASE/work"; HM_PARENT="$HM_BASE/parent"
+  mkdir -p "$HM_HOME/.ssh" "$HM_WORK" "$HM_PARENT"
+  printf 'login\n' > "$HM_HOME/.ssh/id_fixture"
+  HOME_MUTANT="$REPO_ROOT/scripts/isolated-run-nohomemask-mutant.sh"
+  cp "$ISO" "$HOME_MUTANT"
+  # The home-mask loop is found by its first line AND the exact next two
+  # lines (the --tmpfs append and `done`); another `for _h in "${_iso_homes[@]}"`
+  # loop exists in the login-name helper, so the first line alone is not
+  # enough. The tool bind-back loop is found the same way (its append line
+  # names --ro-bind, unlike the PATH-tool dedup loop). Delete only the
+  # three lines of each when all three match.
+  awk '
+    /^for _h in "\$\{_iso_homes\[@\]\}"; do$/ {
+      ok1 = (getline nxt) > 0
+      ok2 = ok1 && (getline dl) > 0
+      if (ok2 && nxt ~ /^  _iso_args\+=\(--tmpfs "\$_h"\)$/ && dl == "done") next
+      print
+      if (ok1) print nxt
+      if (ok2) print dl
+      next
+    }
+    /^for \(\( _i = 0; _i < \$\{#_iso_home_bind_pairs\[@\]\}; _i \+= 2 \)\); do$/ {
+      ok1 = (getline nxt) > 0
+      ok2 = ok1 && (getline dl) > 0
+      if (ok2 && nxt ~ /^  _iso_args\+=\(--ro-bind "\$\{_iso_home_bind_pairs\[_i\]\}" "\$\{_iso_home_bind_pairs\[_i\+1\]\}"\)$/ && dl == "done") next
+      print
+      if (ok1) print nxt
+      if (ok2) print dl
+      next
+    }
+    { print }
+  ' "$HOME_MUTANT" > "$HOME_MUTANT.tmp" && mv "$HOME_MUTANT.tmp" "$HOME_MUTANT"
+  if cmp -s "$ISO" "$HOME_MUTANT"; then
+    fail "home-mask negative-control mutant did not change the script (anchor drifted)"
+  else
+    _hm_diff_lines="$(diff "$ISO" "$HOME_MUTANT" | grep -c '^< ')"
+    if [ "$_hm_diff_lines" -eq 6 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "home-mask mutant removed $_hm_diff_lines lines, expected exactly 6"; fi
+    bash -n "$HOME_MUTANT" || fail "home-mask mutant fails bash -n"
+    timeout 30 bash "$HOME_MUTANT" --workdir "$HM_WORK" -- true >/dev/null 2>&1
+    assert_exit_code "$?" 0 "home-mask mutant still runs (exit 0)"
+    # Same setting for both: no TMPDIR, private /tmp under HM_PARENT, fake
+    # home outside /tmp. The real script must hide .ssh; the mutant must
+    # show it.
+    OUT="$(env -u TMPDIR HOME="$HM_HOME" AUTOPILOT_ISO_TMP_PARENT="$HM_PARENT" \
+      timeout 30 bash "$ISO" --workdir "$HM_WORK" -- sh -c \
+      'test -f "$1/.ssh/id_fixture" && echo ssh-visible || echo ssh-hidden' _ "$HM_HOME" 2>&1)"
+    assert_contains "$OUT" "ssh-hidden" "home mask hides .ssh (normal script, no TMPDIR)"
+    OUT="$(env -u TMPDIR HOME="$HM_HOME" AUTOPILOT_ISO_TMP_PARENT="$HM_PARENT" \
+      timeout 30 bash "$HOME_MUTANT" --workdir "$HM_WORK" -- sh -c \
+      'test -f "$1/.ssh/id_fixture" && echo ssh-visible || echo ssh-hidden' _ "$HM_HOME" 2>&1)"
+    case "$OUT" in
+      *ssh-visible*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+      *) fail "negative control: without the home tmpfs mask, .ssh was still hidden" ;;
+    esac
+  fi
+  rm -f -- "$HOME_MUTANT"
+  assert_file_absent "$HOME_MUTANT" "home-mask negative-control mutant removed"
+  rm -rf -- "$HM_BASE"
+fi
 
 # Workdir under TMPDIR (outside /tmp): the cover-first order puts the
 # workdir back on top of the empty TMPDIR, so it stays writable and the

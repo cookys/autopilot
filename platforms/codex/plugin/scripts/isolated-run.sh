@@ -594,5 +594,65 @@ _iso_args+=(--)
 
 # --die-with-parent makes bwrap kill the command when this script dies, so
 # children started inside do not outlive the outer run.
-"${_iso_args[@]}" "$@"
-exit $?
+#
+# Run bwrap in the background and wait on it: a foreground bwrap makes bash
+# die on TERM/INT/HUP before the EXIT cleanup trap can run, leaking the
+# private /tmp while children are still writing. Background jobs default
+# stdin to /dev/null, so stdin is tied back explicitly. A trapped signal
+# interrupts wait; the handler forwards the same signal to the bwrap PID
+# only (never the process group, and only a numeric PID greater than 1),
+# then this waits up to 3 seconds for it to die before KILL, and the EXIT
+# trap cleans the private /tmp. A normal exit keeps bwrap's status; a
+# child killed by a signal already reports 128 + signal number from wait.
+_iso_bwrap_pid=""
+_iso_signal=""
+_iso_forward_signal() {
+  _iso_signal="$1"
+  case "${_iso_bwrap_pid:-}" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  [ "$_iso_bwrap_pid" -gt 1 ] || return 0
+  kill -s "$1" "$_iso_bwrap_pid" 2>/dev/null || true
+}
+trap '_iso_forward_signal TERM' TERM
+trap '_iso_forward_signal INT' INT
+trap '_iso_forward_signal HUP' HUP
+# Save stdin on a private fd first: reopening /dev/stdin fails when fd 0 is
+# closed, and a background job's stdin defaults to /dev/null. The subshell
+# resets INT before exec: bash starts background jobs with SIGINT ignored,
+# and a forwarded INT must reach bwrap with its default disposition.
+if [ -e /proc/self/fd/0 ]; then
+  exec 9<&0
+  ( trap - INT; exec "${_iso_args[@]}" "$@" ) <&9 &
+  exec 9<&-
+else
+  ( trap - INT; exec "${_iso_args[@]}" "$@" ) &
+fi
+_iso_bwrap_pid=$!
+wait "$_iso_bwrap_pid"; _iso_rc=$?
+if [ -n "$_iso_signal" ]; then
+  _iso_poll=0
+  while [ "$_iso_poll" -lt 30 ]; do
+    kill -0 "$_iso_bwrap_pid" 2>/dev/null || break
+    # A zombie is dead but not yet reaped by wait; count it as exited.
+    if [ -r "/proc/$_iso_bwrap_pid/stat" ] \
+       && [ "$(awk '{print $3}' "/proc/$_iso_bwrap_pid/stat" 2>/dev/null)" = "Z" ]; then
+      break
+    fi
+    sleep 0.1
+    _iso_poll=$((_iso_poll + 1))
+  done
+  wait "$_iso_bwrap_pid" 2>/dev/null || true
+  if kill -0 "$_iso_bwrap_pid" 2>/dev/null; then
+    kill -KILL "$_iso_bwrap_pid" 2>/dev/null || true
+    wait "$_iso_bwrap_pid" 2>/dev/null || true
+  fi
+  case "$_iso_signal" in
+    TERM) _iso_num=15 ;;
+    INT) _iso_num=2 ;;
+    HUP) _iso_num=1 ;;
+    *) _iso_num=0 ;;
+  esac
+  exit $((128 + _iso_num))
+fi
+exit "$_iso_rc"

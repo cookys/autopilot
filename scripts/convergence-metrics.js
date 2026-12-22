@@ -57,7 +57,7 @@
  *      when reconcile fails (unreadable fleet) the metric is null and skipped.reconcile is set.
  *      ticket-reconcile rejects bare member names, so a --seat without a slash is a member
  *      name and is qualified to ns/courier/member from the fleet's own roster — the same path
- *      the same path as usage-week-collect.js: `fleet peers --json` parsed by
+ *      as usage-week-collect.js: `fleet peers --json` parsed by
  *      lib/fleet-peers.js (the courier comes from the roster row, never guessed; --peers-json
  *      FILE stands in for the fleet call). Zero or several matching rows, an unreadable
  *      roster, or a row without a courier leave it unqualifiable: the metric is null and
@@ -572,7 +572,7 @@ function reopenCount(tasksJsonPath, skipped, cutoffMs = -Infinity, untilMs = Inf
 // ---- metric 4: handin ready ------------------------------------------------------------------
 
 // The seat roster for qualification: `fleet peers --json` (the same read as usage-week-collect.js:
-// and usage-week-collect.js: lib/fleet-read.js fleetBin, lib/fleet-peers.js parsePeers), or the
+// lib/fleet-read.js fleetBin, lib/fleet-peers.js parsePeers), or the
 // --peers-json file when given (offline use, tests). Unreadable in any shape -> null.
 function peersRoster(opts, env) {
   if (opts.peersJson) {

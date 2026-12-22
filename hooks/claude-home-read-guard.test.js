@@ -585,6 +585,29 @@ test('plain-name find without a starting directory uses cwd and the original rul
   denied(call('Bash', { command: "find . -name '*'" }, {}, homesRoot));
 });
 
+test('plain-name find: unquoted glob raw args are not plain patterns', () => {
+  const homesRoot = path.join(temp, 'homes');
+  const protectedCfg = path.join(home, '.claude');
+  // Shell expands an unquoted glob in the current directory before find runs.
+  for (const cwdDir of [protectedCfg, homesRoot]) {
+    for (const command of ['find /tmp -name *', 'find /tmp -iname a?']) {
+      denied(call('Bash', { command }, {}, cwdDir));
+    }
+    for (const command of ["find /tmp -name '*.md'", "find /tmp -iname '*.md'"]) {
+      allowed(call('Bash', { command }, {}, cwdDir));
+    }
+  }
+  assert.equal(isPlainNameFind(['/tmp', '-name', '*'], ['/tmp', '-name', '*']), false);
+  assert.equal(isPlainNameFind(['/tmp', '-iname', 'a?'], ['/tmp', '-iname', 'a?']), false);
+  assert.equal(isPlainNameFind(['/tmp', '-name', '[ab]'], ['/tmp', '-name', '[ab]']), false);
+  assert.equal(isPlainNameFind(['/tmp', '-name', '*.md'], ['/tmp', '-name', "'*.md'"]), true);
+  // Unquoted brace expansion, tilde, and variables are already outside the plain pattern grammar.
+  for (const raw of ['{a,b}', '~', '$PAT']) {
+    assert.equal(isPlainNameFind(['/tmp', '-name', raw], ['/tmp', '-name', raw]), false, raw);
+    assert.equal(isPlainNameFind([raw, '-name', 'x'], [raw, '-name', 'x']), false, raw);
+  }
+});
+
 test('seat-launch dry run permits the proc glob inside the script', (t) => {
   const bin = path.join(cwd, 'bin');
   fs.mkdirSync(bin);

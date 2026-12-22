@@ -400,7 +400,22 @@ function plainRawArgMatches(raw, tok) {
     if (/["']/.test(inner)) return false;
     return inner === tok;
   }
+  // An unquoted glob word is expanded by the shell in the current directory before find runs;
+  // it is not a plain name pattern, so fall back to the original rules.
+  if (/[*?\[]/.test(raw)) return false;
   return raw === tok;
+}
+function rawHasUnquotedGlob(raw) {
+  if (typeof raw !== 'string') return false;
+  let q = '';
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (c === '\\' && q !== "'") { i++; continue; }
+    if (q) { if (c === q) q = ''; continue; }
+    if (c === "'" || c === '"') { q = c; continue; }
+    if (c === '*' || c === '?' || c === '[') return true;
+  }
+  return false;
 }
 function isPlainNameFind(args, rawArgs = null) {
   if (!Array.isArray(args)) return false;
@@ -2211,7 +2226,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         let pendingPattern = false;
         for (let i = 0; i < args.length; i++) {
           const a = args[i];
-          if (pendingPattern) { pendingPattern = false; if (!a.startsWith('-')) { patterns.push(a); continue; } }
+          if (pendingPattern) { pendingPattern = false; if (!a.startsWith('-')) {
+            // An unquoted glob operand is expanded by the shell in the current directory before find runs;
+            // judge it as a path word, not as a find pattern filter.
+            if (rawHasUnquotedGlob(rawFindArgs && rawFindArgs[i])) pathArgs.push(a);
+            else patterns.push(a);
+            continue;
+          } }
           if (a === '-D') { i++; continue; }
           if (/^-(?:[HLP]+|O[0-9]+)$/.test(a)) continue;
           if (['-exec', '-execdir', '-ok', '-okdir'].includes(a)) {

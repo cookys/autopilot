@@ -1466,6 +1466,7 @@ function dispatchSeat(
   sequenceAttempt = attempt,
   repoRoot,
   dispatchBrief,
+  fleetTask = '',
 ) {
   // Operator gate (01M7E2A1, d-1dfcf757): restricted cloud seats need a clean brief in a fresh sandbox
   // before anything spawns (fail closed; the run then exits 2, see finish()).
@@ -1547,6 +1548,7 @@ function dispatchSeat(
     '--effort', target.effort,
     '--timeout', `${target.timeoutSeconds}s`,
   ];
+  if (fleetTask) args.push('--fleet-task', fleetTask);
   if (target.endpoint !== 'default') args.push('--endpoint', target.endpoint);
   if (target.runner === 'codex') args.push('--repo-root', repoRoot);
   const childCwd = target.runner === 'codex' ? repoRoot : tempDir;
@@ -1702,6 +1704,7 @@ function reviewSeat({
   selectedTargets,
   deadlineMs,
   clockNow,
+  fleetTask = '',
 }) {
   const attempts = [];
   const seenLocators = new Set();
@@ -1806,6 +1809,7 @@ function reviewSeat({
       selected.id === seat.id ? attempt : 1,
       repoRoot,
       dispatchPrompt,
+      fleetTask,
     );
     const attemptDurationMs = Date.now() - dispatchStartedMs;
     const normalized = normalizePlanReviewPayload({
@@ -3095,6 +3099,7 @@ function main() {
           selectedTargets,
           deadlineMs,
           clockNow: clock.now,
+          fleetTask: /^[0-9A-HJKMNP-TV-Z]{26}$/.test(opts.fleetTask || '') ? opts.fleetTask : '',
         });
         panel.seatSettle(seat.id, seatReview.exhausted
           ? {

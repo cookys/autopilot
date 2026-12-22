@@ -108,6 +108,7 @@ assert.equal(git('show','broker-a:broker-created.txt'),'hello');
 assert.match(git('log','-1','--format=%s','broker-a'),/dispatch-hetero\(kimi\)/);
 const response=JSON.parse(fs.readFileSync(result.agent_log+'.kimi-broker.json'));
 assert.deepEqual(Object.keys(response).sort(),['billing_confirmed','billing_line','diff','log','reason','run_id','verdict']);
+assert.equal('usage' in response, false); // broker response without usage stays usage-free
 assert.match(fs.readFileSync(path.join(root,'group-calls'),'utf8'),/group/);
 console.log('PASS (a) request, shared standalone clone, patch commit, broker metadata, cleanup');
 NODE

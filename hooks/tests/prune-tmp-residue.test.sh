@@ -239,12 +239,12 @@ test_log_preflight_failure_does_not_break_dispatch() {
   local wire_tmp="$TEST_TMP/log-bad-dispatch-tmp"
   local err="$TEST_TMP/log-bad-dispatch.err"
   local victim="$TEST_TMP/log-bad-dispatch-victim"
-  mkdir -p "$home/.autopilot" "$home/.local/state/autopilot" "$wire_tmp"
+  mkdir -p "$home/.autopilot" "$home/.local/state/autopilot" "$wire_tmp" "$wire_tmp/accounts"
   printf '{"residue":{"tmp_prune":true}}\n' > "$home/.autopilot/config.json"
   : > "$victim"
   ln -s "$victim" "$home/.local/state/autopilot/tmp-prune.log"
   mk_aged "$wire_tmp/dispatch-review-log-badlog"
-  env -i PATH="$PATH" HOME="$home" TMPDIR="$wire_tmp" \
+  env -i PATH="$PATH" HOME="$home" TMPDIR="$wire_tmp" AUTOPILOT_ACCOUNTS_DIR="$wire_tmp/accounts" \
     bash "$REPO_ROOT/scripts/dispatch-review.sh" >/dev/null 2>"$err"
   assert_exit_code $? 2 "dispatch still reaches its normal usage exit despite log failure"
   assert_file_exists "$wire_tmp/dispatch-review-log-badlog" \
@@ -255,11 +255,11 @@ test_log_preflight_failure_does_not_break_dispatch() {
   local home2="$TEST_TMP/log-bad-dispatch-home2"
   local wire_tmp2="$TEST_TMP/log-bad-dispatch-tmp2"
   local err2="$TEST_TMP/log-bad-dispatch2.err"
-  mkdir -p "$home2/.autopilot" "$home2/.local/state/autopilot" "$wire_tmp2"
+  mkdir -p "$home2/.autopilot" "$home2/.local/state/autopilot" "$wire_tmp2" "$wire_tmp2/accounts"
   printf '{"residue":{"tmp_prune":true}}\n' > "$home2/.autopilot/config.json"
   chmod 500 "$home2/.local/state/autopilot"
   mk_aged "$wire_tmp2/dispatch-review-log-badlog2"
-  env -i PATH="$PATH" HOME="$home2" TMPDIR="$wire_tmp2" \
+  env -i PATH="$PATH" HOME="$home2" TMPDIR="$wire_tmp2" AUTOPILOT_ACCOUNTS_DIR="$wire_tmp2/accounts" \
     bash "$REPO_ROOT/scripts/dispatch-review.sh" >/dev/null 2>"$err2"
   assert_exit_code $? 2 "dispatch still reaches its normal usage exit with an unwritable log dir"
   assert_file_exists "$wire_tmp2/dispatch-review-log-badlog2" \
@@ -386,11 +386,11 @@ test_negative_control_gate_removed
 test_review_wiring() {
   local wire_tmp="$TEST_TMP/wire-review"
   local wire_home="$TEST_TMP/wire-review-home"
-  mkdir -p "$wire_tmp" "$wire_home"
+  mkdir -p "$wire_tmp" "$wire_home" "$wire_tmp/accounts"
   mk_aged "$wire_tmp/dispatch-review-log-aged"
   : > "$wire_tmp/dispatch-review-log-fresh"
   env -i PATH="$PATH" HOME="$wire_home" XDG_STATE_HOME="$wire_home/state" \
-    TMPDIR="$wire_tmp" AUTOPILOT_RESIDUE_TMP_PRUNE=1 \
+    TMPDIR="$wire_tmp" AUTOPILOT_ACCOUNTS_DIR="$wire_tmp/accounts" AUTOPILOT_RESIDUE_TMP_PRUNE=1 \
     bash "$REPO_ROOT/scripts/dispatch-review.sh" >/dev/null 2>&1
   assert_file_absent "$wire_tmp/dispatch-review-log-aged" "review startup pruned aged log"
   assert_file_exists "$wire_tmp/dispatch-review-log-fresh" "review startup kept fresh log"
@@ -403,12 +403,12 @@ test_review_wiring
 test_hetero_wiring() {
   local wire_tmp="$TEST_TMP/wire-hetero"
   local wire_home="$TEST_TMP/wire-hetero-home"
-  mkdir -p "$wire_tmp" "$wire_home"
+  mkdir -p "$wire_tmp" "$wire_home" "$wire_tmp/accounts"
   mk_aged "$wire_tmp/hetero-feat-x-log-aged"
   mk_aged "$wire_tmp/pi-rpc-session-aged/"
   : > "$wire_tmp/hetero-feat-x-log-fresh"
   env -i PATH="$PATH" HOME="$wire_home" XDG_STATE_HOME="$wire_home/state" \
-    TMPDIR="$wire_tmp" AUTOPILOT_RESIDUE_TMP_PRUNE=1 \
+    TMPDIR="$wire_tmp" AUTOPILOT_ACCOUNTS_DIR="$wire_tmp/accounts" AUTOPILOT_RESIDUE_TMP_PRUNE=1 \
     bash "$REPO_ROOT/scripts/dispatch-hetero.sh" >/dev/null 2>&1
   assert_file_absent "$wire_tmp/hetero-feat-x-log-aged" "hetero startup pruned aged log"
   assert_file_absent "$wire_tmp/pi-rpc-session-aged" "hetero startup pruned aged pi session"
@@ -420,10 +420,10 @@ test_hetero_wiring
 test_wiring_env_disable() {
   local wire_tmp="$TEST_TMP/wire-disable"
   local wire_home="$TEST_TMP/wire-disable-home"
-  mkdir -p "$wire_tmp" "$wire_home"
+  mkdir -p "$wire_tmp" "$wire_home" "$wire_tmp/accounts"
   mk_aged "$wire_tmp/dispatch-author-log-aged"
   env -i PATH="$PATH" HOME="$wire_home" XDG_STATE_HOME="$wire_home/state" \
-    TMPDIR="$wire_tmp" AUTOPILOT_RESIDUE_TMP_PRUNE=1 AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 \
+    TMPDIR="$wire_tmp" AUTOPILOT_ACCOUNTS_DIR="$wire_tmp/accounts" AUTOPILOT_RESIDUE_TMP_PRUNE=1 AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 \
     bash "$REPO_ROOT/scripts/dispatch-author.sh" >/dev/null 2>&1
   assert_file_exists "$wire_tmp/dispatch-author-log-aged" "retention=0 disables startup prune"
 }
@@ -446,9 +446,9 @@ test_explore_wiring
 test_wiring_default_off_keeps() {
   local wire_tmp="$TEST_TMP/wire-default-off"
   local empty_home="$TEST_TMP/empty-home"
-  mkdir -p "$wire_tmp" "$empty_home"
+  mkdir -p "$wire_tmp" "$empty_home" "$wire_tmp/accounts"
   mk_aged "$wire_tmp/dispatch-review-log-aged"
-  env -i PATH="$PATH" HOME="$empty_home" TMPDIR="$wire_tmp" \
+  env -i PATH="$PATH" HOME="$empty_home" TMPDIR="$wire_tmp" AUTOPILOT_ACCOUNTS_DIR="$wire_tmp/accounts" \
     bash "$REPO_ROOT/scripts/dispatch-review.sh" >/dev/null 2>&1
   assert_file_exists "$wire_tmp/dispatch-review-log-aged" \
     "dispatch startup keeps aged residue by default"

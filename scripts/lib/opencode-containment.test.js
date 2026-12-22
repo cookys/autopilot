@@ -151,7 +151,10 @@ process.stdout.write(JSON.stringify({ type: 'text', part: { text: out } }) + '\\
 `, { mode: 0o755 });
 
 fs.mkdirSync(path.join(tmp, '.local', 'share', 'opencode'), { recursive: true });
-fs.writeFileSync(path.join(tmp, '.local', 'share', 'opencode', 'auth.json'), 'SECRET-AUTH');
+// Fake api-key-only login (the host's real auth.json is also api-only). A copy
+// must carry it verbatim modulo the JSON re-serialisation below.
+const FAKE_AUTH_API = JSON.stringify({ 'opencode-go': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' } });
+fs.writeFileSync(path.join(tmp, '.local', 'share', 'opencode', 'auth.json'), FAKE_AUTH_API);
 fs.mkdirSync(path.join(tmp, '.config', 'opencode', 'agent'), { recursive: true });
 fs.writeFileSync(path.join(tmp, '.config', 'opencode', 'agent', 'locked.md'), '---\npermission: allow\n---\n');
 
@@ -244,7 +247,7 @@ function runProvider(extraEnv) {
   eq(captured.env.OPENCODE_CLI_CONFIG_CONTENT, undefined, 'provider v1: ambient OPENCODE_CLI_CONFIG_CONTENT removed');
   ok(captured.env.HOME !== tmp && captured.env.HOME.startsWith(os.tmpdir()), 'seat runs under a temp HOME, not the ambient one');
   eq(captured.configDirEntries, [], 'XDG_CONFIG_HOME is empty (no ~/.config/opencode agents/MCP/plugins)');
-  eq(captured.auth, 'SECRET-AUTH', 'only auth.json was carried over');
+  eq(captured.auth, FAKE_AUTH_API + '\n', 'only auth.json was carried over (api-only login, re-serialised)');
   ok(!a.some((x) => String(x).includes('precision code reviewer')), 'prompt not on argv');
 }
 
@@ -563,6 +566,93 @@ const OCJS = path.join(__dirname, 'opencode-containment.js');
   const { r } = tamperedReview('2.0.32', (t) => t.replace("if (adaptor === 'v2' && isUnavailableToolCall(part)) continue;", "if (adaptor === 'v2') continue;"),
     TOOL_STREAM('{"type":"tool_use","part":{"tool":"shell","state":{"status":"completed"}}}'));
   ok(!/containment breach/.test(r.stdout), 'negative-control self-check: a v2 audit that forgives everything would pass a completed tool');
+}
+
+// ── auth.json copy gate: api only; oauth refuses, unused oauth is dropped ──
+// Fake login values only (FAKE-*-NOT-REAL). No credential byte may appear in
+// any error message. The original's sha256 must be identical after every case.
+{
+  const mkData = (name, content) => {
+    const d = path.join(tmp, name, 'opencode');
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'auth.json'), content);
+    return path.join(tmp, name);
+  };
+  const sha = (f) => require('crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+  const throws = (fn, re) => { let msg = null; try { fn(); } catch (e) { msg = e.message; } ok(msg && re.test(msg), `refused: ${msg}`); return msg; };
+  const readCopy = (root) => fs.readFileSync(path.join(root, 'home', '.local', 'share', 'opencode', 'auth.json'), 'utf8');
+
+  // api-only: the copy carries exactly the api entries.
+  {
+    const d = mkData('oc-api', JSON.stringify({ 'opencode-go': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' } }));
+    const before = sha(path.join(d, 'opencode', 'auth.json'));
+    oc.prepareHome(path.join(tmp, 'oc-api-root'), d, 'opencode-go/muse');
+    eq(JSON.parse(readCopy(path.join(tmp, 'oc-api-root'))), { 'opencode-go': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' } }, 'api-only login copies correctly');
+    eq(sha(path.join(d, 'opencode', 'auth.json')), before, 'api-only: original unchanged');
+  }
+  // needed provider is oauth: refuse before writing any copy.
+  {
+    const d = mkData('oc-need-oauth', JSON.stringify({ 'opencode-go': { type: 'oauth', access: 'FAKE-OAUTH-ACCESS-NOT-REAL' }, 'anthropic': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' } }));
+    const before = sha(path.join(d, 'opencode', 'auth.json'));
+    throws(() => oc.prepareHome(path.join(tmp, 'oc-need-oauth-root'), d, 'opencode-go/muse'), /oauth login and is the model provider/);
+    ok(!fs.existsSync(path.join(tmp, 'oc-need-oauth-root', 'home', '.local', 'share', 'opencode', 'auth.json')), 'needed oauth: no copy written');
+    eq(sha(path.join(d, 'opencode', 'auth.json')), before, 'needed oauth: original unchanged');
+  }
+  // both kinds, needed one is api: runs; the oauth entry is dropped from the copy.
+  {
+    const d = mkData('oc-mixed', JSON.stringify({ 'opencode-go': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' }, 'anthropic': { type: 'oauth', access: 'FAKE-OAUTH-ACCESS-NOT-REAL' } }));
+    const before = sha(path.join(d, 'opencode', 'auth.json'));
+    oc.prepareHome(path.join(tmp, 'oc-mixed-root'), d, 'opencode-go/muse');
+    eq(JSON.parse(readCopy(path.join(tmp, 'oc-mixed-root'))), { 'opencode-go': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' } }, 'mixed: copy keeps only the api entry');
+    eq(sha(path.join(d, 'opencode', 'auth.json')), before, 'mixed: original unchanged');
+  }
+  // no model to tell the provider apart, and oauth is present: refuse.
+  {
+    const d = mkData('oc-nomodel', JSON.stringify({ 'anthropic': { type: 'oauth', access: 'FAKE-OAUTH-ACCESS-NOT-REAL' } }));
+    throws(() => oc.prepareHome(path.join(tmp, 'oc-nomodel-root'), d), /no provider can be determined/);
+  }
+  // no model, api only: still copies.
+  {
+    const d = mkData('oc-nomodel-api', JSON.stringify({ 'opencode-go': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' } }));
+    oc.prepareHome(path.join(tmp, 'oc-nomodel-api-root'), d);
+    ok(fs.existsSync(path.join(tmp, 'oc-nomodel-api-root', 'home', '.local', 'share', 'opencode', 'auth.json')), 'api-only copies without a model');
+  }
+  // broken JSON, unknown type, missing type: refuse, no credential bytes in the message.
+  {
+    const d = mkData('oc-broken', '{not json FAKE-OAUTH-ACCESS-NOT-REAL');
+    const msg = throws(() => oc.prepareHome(path.join(tmp, 'oc-broken-root'), d, 'p/m'), /not valid JSON/);
+    ok(!/FAKE-/.test(msg || ''), 'broken JSON refusal prints no credential bytes');
+  }
+  {
+    const d = mkData('oc-unknown', JSON.stringify({ p: { type: 'weird', key: 'FAKE-API-KEY-NOT-REAL' } }));
+    const msg = throws(() => oc.prepareHome(path.join(tmp, 'oc-unknown-root'), d, 'p/m'), /unrecognised type/);
+    ok(!/FAKE-/.test(msg || ''), 'unknown-type refusal prints no credential bytes');
+  }
+  {
+    const d = mkData('oc-missing-type', JSON.stringify({ p: { key: 'FAKE-API-KEY-NOT-REAL' } }));
+    throws(() => oc.prepareHome(path.join(tmp, 'oc-missing-type-root'), d, 'p/m'), /unrecognised type/);
+  }
+  // github-copilot oauth: no refresh path in its public source, copies as before.
+  {
+    const d = mkData('oc-copilot', JSON.stringify({ 'github-copilot': { type: 'oauth', token: 'FAKE-COPILOT-TOKEN-NOT-REAL' } }));
+    oc.prepareHome(path.join(tmp, 'oc-copilot-root'), d, 'github-copilot/gpt');
+    eq(JSON.parse(readCopy(path.join(tmp, 'oc-copilot-root'))), { 'github-copilot': { type: 'oauth', token: 'FAKE-COPILOT-TOKEN-NOT-REAL' } }, 'github-copilot oauth copies as before');
+  }
+  // missing source: no copy, no throw (opencode reports the missing login).
+  {
+    const d = path.join(tmp, 'oc-missing'); fs.mkdirSync(path.join(d, 'opencode'), { recursive: true });
+    oc.prepareHome(path.join(tmp, 'oc-missing-root'), d, 'p/m');
+    ok(!fs.existsSync(path.join(tmp, 'oc-missing-root', 'home', '.local', 'share', 'opencode', 'auth.json')), 'missing source: no copy, no throw');
+  }
+  // buildPlan review (v1) refuses before writing the plan: the needed oauth gate
+  // fires inside prepareHome, so no argv/env is ever produced.
+  {
+    const d = mkData('oc-plan-oauth', JSON.stringify({ 'opencode-go': { type: 'oauth', access: 'FAKE-OAUTH-ACCESS-NOT-REAL' } }));
+    let msg = null;
+    try { oc.buildPlan({ bin: stub, model: 'opencode-go/x', profile: 'review', root: path.join(tmp, 'oc-plan-root'), versionString: '1.19.2', baseEnv: { PATH: process.env.PATH, HOME: tmp }, dataRoot: d }); } catch (e) { msg = e.message; }
+    ok(msg && /oauth login and is the model provider/.test(msg), `buildPlan review refuses a needed oauth login (${msg})`);
+    ok(!fs.existsSync(path.join(tmp, 'oc-plan-root', 'home', '.local', 'share', 'opencode', 'auth.json')), 'buildPlan refusal wrote no copy');
+  }
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });

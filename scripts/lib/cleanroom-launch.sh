@@ -617,14 +617,21 @@ copy_runner_credentials() {
   local cd="$CRED_DIR" f
   if [ "$RUNNER" = "kimi" ]; then
     cd="${cd:-${HOME:-}/.kimi-code}"
+    # Account login (credentials/ or oauth/ present) holds a refreshable
+    # credential that the seat engine could rotate against the original.
+    # Refuse before copying anything: no copy, no engine. config.toml-only
+    # (no credentials/ or oauth/) carries no login state and copies as before.
+    if [ -e "$cd/credentials" ] || [ -e "$cd/oauth" ]; then
+      runner_fail "kimi 帳號登入的副本可能弄失效正本，隔離環境暫不支援（見 docs/dev/login-copies.md）"
+    fi
     mkdir -p "$SEAT_ROOT/home/.kimi-code"
     chmod 0700 "$SEAT_ROOT/home/.kimi-code"
-    for f in config.toml credentials oauth device_id; do
+    for f in config.toml device_id; do
       if [ -e "$cd/$f" ]; then
         cp -R "$cd/$f" "$SEAT_ROOT/home/.kimi-code/$f"
       fi
     done
-    [ -e "$SEAT_ROOT/home/.kimi-code/credentials" ] || [ -e "$SEAT_ROOT/home/.kimi-code/oauth" ] \
+    [ -e "$SEAT_ROOT/home/.kimi-code/config.toml" ] \
       || runner_fail "no kimi credential under $cd"
     chmod -R go-rwx "$SEAT_ROOT/home/.kimi-code"
   else

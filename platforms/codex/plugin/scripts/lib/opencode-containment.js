@@ -122,9 +122,60 @@ function lockedEnv(base) {
   return env;
 }
 
+// opencode auth.json entries are keyed by provider. Only `type: "api"` (a plain
+// API key) may travel into a disposable copy; an `oauth` entry may rotate in the
+// seat and strand the original. `github-copilot` oauth is the one exception: its
+// public source shows no refresh path, so it copies as before. Every other shape
+// (unparseable, non-object, unknown/missing type) fails closed. Messages name only
+// provider ids, field names and types — never credential values.
+// Returns { ok: true, filtered } when the copy may proceed (filtered = the auth
+// object with every oauth entry dropped except github-copilot's), else
+// { ok: false, reason }.
+function filterAuthForCopy(parsed, model) {
+  const fail = (reason) => ({ ok: false, reason });
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return fail(`opencode auth.json is not a JSON object: field "type" is unreadable — refusing to copy (see docs/dev/login-copies.md)`);
+  }
+  const providerOf = (m) => {
+    const s = String(m || '');
+    const slash = s.indexOf('/');
+    return slash > 0 ? s.slice(0, slash) : '';
+  };
+  const entries = Object.entries(parsed);
+  for (const [provider, entry] of entries) {
+    const t = entry && typeof entry === 'object' ? entry.type : undefined;
+    if (t !== 'api' && t !== 'oauth') {
+      return fail(`opencode auth.json provider "${provider}" has unrecognised type ${JSON.stringify(t ?? null)} (field "type") — refusing to copy (see docs/dev/login-copies.md)`);
+    }
+  }
+  const needed = providerOf(model);
+  const filtered = {};
+  let sawOauth = false;
+  for (const [provider, entry] of entries) {
+    if (entry.type === 'oauth') {
+      sawOauth = true;
+      if (provider === 'github-copilot') { filtered[provider] = entry; continue; }
+      if (!needed) {
+        return fail(`opencode auth.json has oauth provider "${provider}" and no provider can be determined from the model — refusing to copy (see docs/dev/login-copies.md)`);
+      }
+      if (provider === needed) {
+        return fail(`opencode auth.json provider "${provider}" uses oauth login and is the model provider — refusing to copy (see docs/dev/login-copies.md)`);
+      }
+      continue; // oauth provider not needed: keep the original, drop it from the copy
+    }
+    filtered[provider] = entry;
+  }
+  if (needed && !filtered[needed] && sawOauth) {
+    return fail(`opencode auth.json provider "${needed}" is not an api entry in the copy — refusing to copy (see docs/dev/login-copies.md)`);
+  }
+  return { ok: true, filtered };
+}
+
 // Clean HOME/XDG tree under <root>/home holding only auth.json copied from dataRoot
 // (dataRoot = the XDG data dir that holds opencode/auth.json). Returns the env overrides.
-function prepareHome(root, dataRoot) {
+// `model` (provider/model) decides which provider the seat needs; without it, any
+// oauth entry refuses. A missing source is left absent (opencode reports it) as before.
+function prepareHome(root, dataRoot, model) {
   const home = path.join(root, 'home');
   const dataDir = path.join(home, '.local', 'share', 'opencode');
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -132,7 +183,19 @@ function prepareHome(root, dataRoot) {
   fs.mkdirSync(path.join(home, '.local', 'state'), { recursive: true });
   fs.mkdirSync(path.join(home, '.cache'), { recursive: true });
   const src = path.join(dataRoot || path.join(os.homedir(), '.local', 'share'), 'opencode', 'auth.json');
-  try { fs.copyFileSync(src, path.join(dataDir, 'auth.json')); fs.chmodSync(path.join(dataDir, 'auth.json'), 0o600); } catch { /* no credential: opencode will report it */ }
+  let raw;
+  try { raw = fs.readFileSync(src, 'utf8'); } catch { /* no credential: opencode will report it */ }
+  if (raw !== undefined) {
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch {
+      throw new Error(`opencode auth.json at ${src} is not valid JSON — refusing to copy (see docs/dev/login-copies.md)`);
+    }
+    const verdict = filterAuthForCopy(parsed, model);
+    if (!verdict.ok) throw new Error(verdict.reason);
+    const dst = path.join(dataDir, 'auth.json');
+    fs.writeFileSync(dst, JSON.stringify(verdict.filtered) + '\n', { mode: 0o600 });
+    fs.chmodSync(dst, 0o600);
+  }
   return {
     HOME: home,
     XDG_CONFIG_HOME: path.join(home, '.config'),
@@ -428,7 +491,7 @@ function buildPlan({ bin, model, effort, profile, root, cwd, baseEnv, versionStr
       if (!root) throw new Error('review profile needs a root');
       const work = path.join(root, 'work');
       fs.mkdirSync(work, { recursive: true });
-      const home = prepareHome(root, dataRoot || (base.XDG_DATA_HOME || path.join(base.HOME || os.homedir(), '.local', 'share')));
+      const home = prepareHome(root, dataRoot || (base.XDG_DATA_HOME || path.join(base.HOME || os.homedir(), '.local', 'share')), model);
       plan.args = lockedArgs({ model, variant, dir: work });
       plan.env = { set: { ...home, OPENCODE_CONFIG_CONTENT: CONFIG_JSON }, unset: [...CLEARED_ENV] };
       plan.cwd = work;
@@ -492,7 +555,7 @@ const nulSplit = (s) => (s === '' ? [] : s.replace(/\0$/, '').split('\0'));
 module.exports = {
   AGENT_NAME, CLEARED_ENV, CONFIG, CONFIG_JSON, CONFIG_V2, CONFIG_V2_JSON, lockedArgs, lockedArgsV2, lockedEnv, prepareHome,
   prepareHomeV2, insideGitWorktree, assertLocked, assertLockedV2, extractText, auditEvents, detectAdaptor,
-  buildPlan, assertPlan, applyEnv, envOperands, parseEnvOperands, variantFor,
+  buildPlan, assertPlan, applyEnv, envOperands, parseEnvOperands, variantFor, filterAuthForCopy,
   isolateImplementPluginInstall, checkoutPluginInstallAllowed, CHECKOUT_PLUGIN_INSTALL_SEAM,
 };
 
@@ -534,7 +597,10 @@ if (require.main === module) {
     const breach = assertLocked({ args: process.argv.slice(3), env: process.env });
     if (breach) { process.stderr.write(`opencode containment: ${breach}\n`); process.exit(1); }
   } else if (cmd === 'prepare-home' && process.argv[3]) {
-    const e = prepareHome(process.argv[3], process.env.XDG_DATA_HOME || path.join(process.env.HOME || os.homedir(), '.local', 'share'));
+    let e;
+    try {
+      e = prepareHome(process.argv[3], process.env.XDG_DATA_HOME || path.join(process.env.HOME || os.homedir(), '.local', 'share'), opt('--model'));
+    } catch (err) { fail(err.message); }
     process.stdout.write(`${Object.entries(e).map(([k, v]) => `${k}=${v}`).join('\n')}\n`);
   } else if (cmd === 'audit' && process.argv[3]) {
     const b = auditEvents(fs.readFileSync(process.argv[3], 'utf8'), process.argv[4] === 'v2' ? 'v2' : 'v1');

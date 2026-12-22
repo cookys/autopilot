@@ -15,6 +15,9 @@ assert_file_exists "$LIB" "prune-tmp-residue.sh exists"
 # use a dedicated subdir so assertions can't collide with other scratch).
 PRUNE_TMP="$TEST_TMP/prune-tmp"
 mkdir -p "$PRUNE_TMP"
+# Never pass the real HOME to prune_call: the receipt log now lives under HOME.
+CALL_HOME="$TEST_TMP/call-home"
+mkdir -p "$CALL_HOME"
 
 mk_aged() { # mk_aged <path> [days]
   local p="$1" d="${2:-10}"
@@ -27,10 +30,7 @@ mk_aged() { # mk_aged <path> [days]
 prune_call_lib() {
   local lib="$1" home="$2" tmp="$3" days="$4" pat="$5"
   shift 5
-  local -a extra=("$@") has_log=0 e
-  for e in "${extra[@]}"; do case "$e" in ORPHAN_LOG=*) has_log=1 ;; esac; done
-  [ "$has_log" = 1 ] || extra+=("ORPHAN_LOG=$TEST_TMP/orphan-prune.log")
-  env -i PATH="$PATH" HOME="$home" TMPDIR="$tmp" "${extra[@]}" \
+  env -i PATH="$PATH" HOME="$home" TMPDIR="$tmp" "$@" \
     bash -c '. "$1"; shift; prune_tmp_residue "$@"' _ "$lib" "$days" "$pat"
 }
 prune_call() { prune_call_lib "$LIB" "$@"; }
@@ -44,6 +44,8 @@ test_default_off_keeps_aged() {
   assert_exit_code $? 0 "default off: prune returns 0"
   assert_file_exists "$PRUNE_TMP/dispatch-review-log-default-off" \
     "default off: aged matching residue stays with empty HOME and no env"
+  assert_file_absent "$empty_home/.local/state/autopilot/tmp-prune.log" \
+    "default off: no private log created"
 }
 test_default_off_keeps_aged
 
@@ -57,6 +59,8 @@ test_corrupt_config_keeps_aged() {
   assert_exit_code $? 0 "corrupt config: prune returns 0"
   assert_file_exists "$PRUNE_TMP/dispatch-review-log-corrupt" \
     "corrupt config: aged residue stays"
+  assert_file_absent "$corrupt_home/.local/state/autopilot/tmp-prune.log" \
+    "corrupt config: no private log created"
   local unreadable_home="$TEST_TMP/unreadable-home"
   mkdir -p "$unreadable_home/.autopilot/config.json"
   mk_aged "$PRUNE_TMP/dispatch-review-log-unreadable"
@@ -64,14 +68,44 @@ test_corrupt_config_keeps_aged() {
   assert_exit_code $? 0 "unreadable config: prune returns 0"
   assert_file_exists "$PRUNE_TMP/dispatch-review-log-unreadable" \
     "unreadable config: aged residue stays"
+  assert_file_absent "$unreadable_home/.local/state/autopilot/tmp-prune.log" \
+    "unreadable config: no private log created"
 }
 test_corrupt_config_keeps_aged
+
+# --- t0c: missing config / swapped HOME: no delete, no log created ------------
+test_missing_config_and_swapped_home_no_log() {
+  local missing_home="$TEST_TMP/missing-config-home"
+  mkdir -p "$missing_home"
+  mk_aged "$PRUNE_TMP/dispatch-review-log-missing-config"
+  prune_call "$missing_home" "$PRUNE_TMP" 3 'dispatch-review-log-*'
+  assert_exit_code $? 0 "missing config: prune returns 0"
+  assert_file_exists "$PRUNE_TMP/dispatch-review-log-missing-config" \
+    "missing config: aged residue stays"
+  assert_file_absent "$missing_home/.local/state/autopilot/tmp-prune.log" \
+    "missing config: no log created"
+
+  local orig_home="$TEST_TMP/home-swapped-from"
+  local swapped_home="$TEST_TMP/home-swapped-to"
+  mkdir -p "$orig_home/.autopilot" "$swapped_home"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$orig_home/.autopilot/config.json"
+  mk_aged "$PRUNE_TMP/dispatch-review-log-swapped-home"
+  prune_call "$swapped_home" "$PRUNE_TMP" 3 'dispatch-review-log-*'
+  assert_exit_code $? 0 "HOME swapped: prune returns 0"
+  assert_file_exists "$PRUNE_TMP/dispatch-review-log-swapped-home" \
+    "HOME swapped: aged residue stays (original config not used)"
+  assert_file_absent "$swapped_home/.local/state/autopilot/tmp-prune.log" \
+    "HOME swapped: no log created under new HOME"
+  assert_file_absent "$orig_home/.local/state/autopilot/tmp-prune.log" \
+    "HOME swapped: no log created under original HOME"
+}
+test_missing_config_and_swapped_home_no_log
 
 # --- t1: aged file matching pattern deleted when explicitly enabled -----------
 test_aged_deleted_fresh_kept() {
   mk_aged "$PRUNE_TMP/dispatch-review-log-old"
   : > "$PRUNE_TMP/dispatch-review-log-new"
-  prune_call "$HOME" "$PRUNE_TMP" 3 'dispatch-review-log-*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
+  prune_call "$CALL_HOME" "$PRUNE_TMP" 3 'dispatch-review-log-*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
   assert_exit_code $? 0 "prune returns 0"
   assert_file_absent "$PRUNE_TMP/dispatch-review-log-old" "aged residue pruned"
   assert_file_exists "$PRUNE_TMP/dispatch-review-log-new" "fresh residue kept"
@@ -83,44 +117,158 @@ test_aged_dir_removed() {
   mk_aged "$PRUNE_TMP/pi-rpc-session-old/"
   : > "$PRUNE_TMP/pi-rpc-session-old/events.jsonl"
   touch -d "10 days ago" "$PRUNE_TMP/pi-rpc-session-old"
-  prune_call "$HOME" "$PRUNE_TMP" 3 'pi-rpc-session-*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
+  prune_call "$CALL_HOME" "$PRUNE_TMP" 3 'pi-rpc-session-*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
   assert_file_absent "$PRUNE_TMP/pi-rpc-session-old" "aged session dir pruned"
 }
 test_aged_dir_removed
 
-# --- t2b: config true deletes and appends the receipt to the orphan log -------
+# --- t2b: enabled + writable log: deletes and appends one line to private log --
 test_config_true_deletes_and_logs() {
   local cfg_home="$TEST_TMP/config-on-home"
-  local log="$TEST_TMP/orphan-config-on.log"
+  local log="$cfg_home/.local/state/autopilot/tmp-prune.log"
   mkdir -p "$cfg_home/.autopilot"
   printf '{"residue":{"tmp_prune":true}}\n' > "$cfg_home/.autopilot/config.json"
   mk_aged "$PRUNE_TMP/dispatch-review-log-config-on"
-  prune_call "$cfg_home" "$PRUNE_TMP" 3 'dispatch-review-log-*' ORPHAN_LOG="$log"
+  prune_call "$cfg_home" "$PRUNE_TMP" 3 'dispatch-review-log-*'
   assert_exit_code $? 0 "config true: prune returns 0"
   assert_file_absent "$PRUNE_TMP/dispatch-review-log-config-on" \
     "config true: aged residue pruned"
-  assert_file_exists "$log" "config true: deletion appended to orphan log"
+  assert_file_exists "$log" "config true: receipt written to private state log"
+  assert_eq "$(stat -c %a "$cfg_home/.local/state/autopilot")" "700" \
+    "config true: log directory created with umask 077"
+  assert_eq "$(stat -c %a "$log")" "600" \
+    "config true: log file created with umask 077"
+  assert_eq "$(wc -l < "$log" | tr -d ' ')" "1" \
+    "config true: log has exactly one receipt line"
   assert_contains "$(cat "$log" 2>/dev/null)" 'dispatch-review-log-config-on' \
     "config true: log receipt names the deleted item"
+  mk_aged "$PRUNE_TMP/dispatch-review-log-config-on-2"
+  prune_call "$cfg_home" "$PRUNE_TMP" 3 'dispatch-review-log-*'
+  assert_eq "$(wc -l < "$log" | tr -d ' ')" "2" \
+    "config true: another deletion adds exactly one log line"
 }
 test_config_true_deletes_and_logs
 
-# --- t2d: no ORPHAN_LOG => state dir's autopilot-orphan-worktrees.log --------
+# --- t2d: ORPHAN_LOG is ignored; XDG_STATE_HOME private log is used ----------
 test_log_defaults_to_orphan_state_dir() {
   local cfg_home="$TEST_TMP/config-on-statedir-home"
-  local state="$TEST_TMP/orphan-state"
+  local state="$TEST_TMP/xdg-state"
+  local legacy="$TEST_TMP/legacy-orphan.log"
+  local orphan_state="$TEST_TMP/legacy-orphan-state"
   mkdir -p "$cfg_home/.autopilot"
   printf '{"residue":{"tmp_prune":true}}\n' > "$cfg_home/.autopilot/config.json"
   mk_aged "$PRUNE_TMP/dispatch-review-log-statedir"
   prune_call "$cfg_home" "$PRUNE_TMP" 3 'dispatch-review-log-*' \
-    ORPHAN_LOG= AUTOPILOT_ORPHAN_STATE_DIR="$state"
-  assert_exit_code $? 0 "state dir log: prune returns 0"
-  assert_file_exists "$state/autopilot-orphan-worktrees.log" \
-    "state dir log: receipt lands in the dispatch orphan log path"
-  assert_contains "$(cat "$state/autopilot-orphan-worktrees.log" 2>/dev/null)" \
-    'dispatch-review-log-statedir' "state dir log: receipt names the deleted item"
+    ORPHAN_LOG="$legacy" AUTOPILOT_ORPHAN_STATE_DIR="$orphan_state" XDG_STATE_HOME="$state"
+  assert_exit_code $? 0 "xdg state log: prune returns 0"
+  assert_file_exists "$state/autopilot/tmp-prune.log" \
+    "xdg state log: receipt lands in XDG_STATE_HOME/autopilot/tmp-prune.log"
+  assert_contains "$(cat "$state/autopilot/tmp-prune.log" 2>/dev/null)" \
+    'dispatch-review-log-statedir' "xdg state log: receipt names the deleted item"
+  assert_file_absent "$legacy" "xdg state log: ORPHAN_LOG is not written"
+  assert_file_absent "$orphan_state/autopilot-orphan-worktrees.log" \
+    "xdg state log: legacy orphan state log is not written"
 }
 test_log_defaults_to_orphan_state_dir
+
+# --- t2e: log dir unwritable / log symlink / non-regular: no delete, rc 0 -----
+test_log_preflight_refuses_bad_targets() {
+  local err1="$TEST_TMP/log-unwritable.err"
+  local home1="$TEST_TMP/log-unwritable-home"
+  mkdir -p "$home1/.autopilot" "$home1/.local/state/autopilot"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home1/.autopilot/config.json"
+  chmod 500 "$home1/.local/state/autopilot"
+  mk_aged "$PRUNE_TMP/dispatch-review-log-unwritable-dir"
+  prune_call "$home1" "$PRUNE_TMP" 3 'dispatch-review-log-*' 2>"$err1"
+  assert_exit_code $? 0 "unwritable log dir: prune returns 0"
+  assert_file_exists "$PRUNE_TMP/dispatch-review-log-unwritable-dir" \
+    "unwritable log dir: nothing deleted"
+  assert_contains "$(cat "$err1" 2>/dev/null)" 'not writable' \
+    "unwritable log dir: one stderr reason line"
+  chmod 700 "$home1/.local/state/autopilot"
+
+  local err2="$TEST_TMP/log-symlink.err"
+  local home2="$TEST_TMP/log-symlink-home"
+  local victim="$TEST_TMP/log-symlink-victim"
+  mkdir -p "$home2/.autopilot" "$home2/.local/state/autopilot"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home2/.autopilot/config.json"
+  : > "$victim"
+  ln -s "$victim" "$home2/.local/state/autopilot/tmp-prune.log"
+  mk_aged "$PRUNE_TMP/dispatch-review-log-log-symlink"
+  prune_call "$home2" "$PRUNE_TMP" 3 'dispatch-review-log-*' 2>"$err2"
+  assert_exit_code $? 0 "symlink log file: prune returns 0"
+  assert_file_exists "$PRUNE_TMP/dispatch-review-log-log-symlink" \
+    "symlink log file: nothing deleted"
+  assert_eq "$(cat "$victim")" "" "symlink log file: target not written"
+  assert_contains "$(cat "$err2" 2>/dev/null)" 'refusing log file' \
+    "symlink log file: one stderr reason line"
+
+  local err3="$TEST_TMP/log-dir-symlink.err"
+  local home3="$TEST_TMP/log-dir-symlink-home"
+  local target3="$TEST_TMP/log-dir-symlink-target"
+  mkdir -p "$home3/.autopilot" "$home3/.local/state" "$target3"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home3/.autopilot/config.json"
+  ln -s "$target3" "$home3/.local/state/autopilot"
+  mk_aged "$PRUNE_TMP/dispatch-review-log-dir-symlink"
+  prune_call "$home3" "$PRUNE_TMP" 3 'dispatch-review-log-*' 2>"$err3"
+  assert_exit_code $? 0 "symlink log dir: prune returns 0"
+  assert_file_exists "$PRUNE_TMP/dispatch-review-log-dir-symlink" \
+    "symlink log dir: nothing deleted"
+  assert_file_absent "$target3/tmp-prune.log" \
+    "symlink log dir: target log not created"
+  assert_contains "$(cat "$err3" 2>/dev/null)" 'refusing log dir' \
+    "symlink log dir: one stderr reason line"
+
+  local err4="$TEST_TMP/log-not-regular.err"
+  local home4="$TEST_TMP/log-not-regular-home"
+  mkdir -p "$home4/.autopilot" "$home4/.local/state/autopilot/tmp-prune.log"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home4/.autopilot/config.json"
+  mk_aged "$PRUNE_TMP/dispatch-review-log-not-regular"
+  prune_call "$home4" "$PRUNE_TMP" 3 'dispatch-review-log-*' 2>"$err4"
+  assert_exit_code $? 0 "non-regular log: prune returns 0"
+  assert_file_exists "$PRUNE_TMP/dispatch-review-log-not-regular" \
+    "non-regular log: nothing deleted"
+  assert_contains "$(cat "$err4" 2>/dev/null)" 'refusing log file' \
+    "non-regular log: one stderr reason line"
+}
+test_log_preflight_refuses_bad_targets
+
+# --- t2f: log preflight failure does not break dispatch startup --------------
+test_log_preflight_failure_does_not_break_dispatch() {
+  local home="$TEST_TMP/log-bad-dispatch-home"
+  local wire_tmp="$TEST_TMP/log-bad-dispatch-tmp"
+  local err="$TEST_TMP/log-bad-dispatch.err"
+  local victim="$TEST_TMP/log-bad-dispatch-victim"
+  mkdir -p "$home/.autopilot" "$home/.local/state/autopilot" "$wire_tmp"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home/.autopilot/config.json"
+  : > "$victim"
+  ln -s "$victim" "$home/.local/state/autopilot/tmp-prune.log"
+  mk_aged "$wire_tmp/dispatch-review-log-badlog"
+  env -i PATH="$PATH" HOME="$home" TMPDIR="$wire_tmp" \
+    bash "$REPO_ROOT/scripts/dispatch-review.sh" >/dev/null 2>"$err"
+  assert_exit_code $? 2 "dispatch still reaches its normal usage exit despite log failure"
+  assert_file_exists "$wire_tmp/dispatch-review-log-badlog" \
+    "dispatch continues and leaves residue when the log is unusable"
+  assert_contains "$(cat "$err" 2>/dev/null)" 'refusing log file' \
+    "dispatch stderr carries the prune reason"
+
+  local home2="$TEST_TMP/log-bad-dispatch-home2"
+  local wire_tmp2="$TEST_TMP/log-bad-dispatch-tmp2"
+  local err2="$TEST_TMP/log-bad-dispatch2.err"
+  mkdir -p "$home2/.autopilot" "$home2/.local/state/autopilot" "$wire_tmp2"
+  printf '{"residue":{"tmp_prune":true}}\n' > "$home2/.autopilot/config.json"
+  chmod 500 "$home2/.local/state/autopilot"
+  mk_aged "$wire_tmp2/dispatch-review-log-badlog2"
+  env -i PATH="$PATH" HOME="$home2" TMPDIR="$wire_tmp2" \
+    bash "$REPO_ROOT/scripts/dispatch-review.sh" >/dev/null 2>"$err2"
+  assert_exit_code $? 2 "dispatch still reaches its normal usage exit with an unwritable log dir"
+  assert_file_exists "$wire_tmp2/dispatch-review-log-badlog2" \
+    "dispatch continues and leaves residue when the log dir is unwritable"
+  assert_contains "$(cat "$err2" 2>/dev/null)" 'not writable' \
+    "dispatch stderr carries the unwritable log dir reason"
+  chmod 700 "$home2/.local/state/autopilot"
+}
+test_log_preflight_failure_does_not_break_dispatch
 
 # --- t2c: env 0 beats config true ---------------------------------------------
 test_env_zero_overrides_config_true() {
@@ -138,7 +286,7 @@ test_env_zero_overrides_config_true
 # --- t3: days=0 disables (no-op) ----------------------------------------------
 test_zero_days_noop() {
   mk_aged "$PRUNE_TMP/dispatch-author-log-old"
-  prune_call "$HOME" "$PRUNE_TMP" 0 'dispatch-author-log-*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
+  prune_call "$CALL_HOME" "$PRUNE_TMP" 0 'dispatch-author-log-*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
   assert_exit_code $? 0 "days=0 returns 0"
   assert_file_exists "$PRUNE_TMP/dispatch-author-log-old" "days=0 deletes nothing"
 }
@@ -146,7 +294,7 @@ test_zero_days_noop
 
 # --- t4: garbage days disables (no-op, still exit 0) --------------------------
 test_garbage_days_noop() {
-  prune_call "$HOME" "$PRUNE_TMP" banana 'dispatch-author-log-*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
+  prune_call "$CALL_HOME" "$PRUNE_TMP" banana 'dispatch-author-log-*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
   assert_exit_code $? 0 "garbage days returns 0"
   assert_file_exists "$PRUNE_TMP/dispatch-author-log-old" "garbage days deletes nothing"
 }
@@ -156,7 +304,7 @@ test_garbage_days_noop
 test_slash_pattern_refused() {
   mkdir -p "$PRUNE_TMP/sub"
   mk_aged "$PRUNE_TMP/sub/victim"
-  prune_call "$HOME" "$PRUNE_TMP" 3 'sub/vic*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
+  prune_call "$CALL_HOME" "$PRUNE_TMP" 3 'sub/vic*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
   assert_exit_code $? 0 "slash pattern returns 0"
   assert_file_exists "$PRUNE_TMP/sub/victim" "slash pattern deletes nothing"
 }
@@ -169,7 +317,7 @@ test_marked_worktree_never_pruned() {
   mk_aged "$PRUNE_TMP/hetero-feat-log-parser-abc123/" 10
   : > "$PRUNE_TMP/hetero-feat-log-parser-abc123/.autopilot-worktree"
   touch -d "10 days ago" "$PRUNE_TMP/hetero-feat-log-parser-abc123"
-  prune_call "$HOME" "$PRUNE_TMP" 3 'hetero-*-log-*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
+  prune_call "$CALL_HOME" "$PRUNE_TMP" 3 'hetero-*-log-*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
   assert_file_exists "$PRUNE_TMP/hetero-feat-log-parser-abc123/.autopilot-worktree" \
     "aged MARKED dir survives a colliding pattern"
 }
@@ -177,7 +325,7 @@ test_marked_worktree_never_pruned
 
 # --- t6: absent TMPDIR is a silent no-op --------------------------------------
 test_absent_tmpdir_noop() {
-  prune_call "$HOME" "$PRUNE_TMP/does-not-exist" 3 'dispatch-review-log-*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
+  prune_call "$CALL_HOME" "$PRUNE_TMP/does-not-exist" 3 'dispatch-review-log-*' AUTOPILOT_RESIDUE_TMP_PRUNE=1
   assert_exit_code $? 0 "absent TMPDIR returns 0"
 }
 test_absent_tmpdir_noop
@@ -201,7 +349,7 @@ test_negative_control_default_true() {
   mkdir -p "$empty_home"
   mk_aged "$PRUNE_TMP/dispatch-review-log-mut-default"
   prune_call_lib "$mut/lib/prune-tmp-residue.sh" "$empty_home" "$PRUNE_TMP" 3 \
-    'dispatch-review-log-*' ORPHAN_LOG="$TEST_TMP/orphan-mut-default.log"
+    'dispatch-review-log-*'
   assert_file_absent "$PRUNE_TMP/dispatch-review-log-mut-default" \
     "negative control: mutant default true removes aged residue (t0 would be red)"
 }
@@ -226,7 +374,7 @@ test_negative_control_gate_removed() {
   mkdir -p "$empty_home"
   mk_aged "$PRUNE_TMP/dispatch-review-log-mut-gate"
   prune_call_lib "$mut/lib/prune-tmp-residue.sh" "$empty_home" "$PRUNE_TMP" 3 \
-    'dispatch-review-log-*' ORPHAN_LOG="$TEST_TMP/orphan-mut-gate.log"
+    'dispatch-review-log-*'
   assert_file_absent "$PRUNE_TMP/dispatch-review-log-mut-gate" \
     "negative control: removing the tmp_prune judgment removes aged residue (t0 would be red)"
 }
@@ -237,23 +385,31 @@ test_negative_control_gate_removed
 # prune call sits before arg parsing, best-effort.
 test_review_wiring() {
   local wire_tmp="$TEST_TMP/wire-review"
-  mkdir -p "$wire_tmp"
+  local wire_home="$TEST_TMP/wire-review-home"
+  mkdir -p "$wire_tmp" "$wire_home"
   mk_aged "$wire_tmp/dispatch-review-log-aged"
   : > "$wire_tmp/dispatch-review-log-fresh"
-  TMPDIR="$wire_tmp" AUTOPILOT_RESIDUE_TMP_PRUNE=1 bash "$REPO_ROOT/scripts/dispatch-review.sh" >/dev/null 2>&1
+  env -i PATH="$PATH" HOME="$wire_home" XDG_STATE_HOME="$wire_home/state" \
+    TMPDIR="$wire_tmp" AUTOPILOT_RESIDUE_TMP_PRUNE=1 \
+    bash "$REPO_ROOT/scripts/dispatch-review.sh" >/dev/null 2>&1
   assert_file_absent "$wire_tmp/dispatch-review-log-aged" "review startup pruned aged log"
   assert_file_exists "$wire_tmp/dispatch-review-log-fresh" "review startup kept fresh log"
+  assert_file_exists "$wire_home/state/autopilot/tmp-prune.log" \
+    "review startup wrote receipt to private state log"
 }
 test_review_wiring
 
 # --- t8: wiring — dispatch-hetero.sh prunes hetero logs + pi-rpc sessions -----
 test_hetero_wiring() {
   local wire_tmp="$TEST_TMP/wire-hetero"
-  mkdir -p "$wire_tmp"
+  local wire_home="$TEST_TMP/wire-hetero-home"
+  mkdir -p "$wire_tmp" "$wire_home"
   mk_aged "$wire_tmp/hetero-feat-x-log-aged"
   mk_aged "$wire_tmp/pi-rpc-session-aged/"
   : > "$wire_tmp/hetero-feat-x-log-fresh"
-  TMPDIR="$wire_tmp" AUTOPILOT_RESIDUE_TMP_PRUNE=1 bash "$REPO_ROOT/scripts/dispatch-hetero.sh" >/dev/null 2>&1
+  env -i PATH="$PATH" HOME="$wire_home" XDG_STATE_HOME="$wire_home/state" \
+    TMPDIR="$wire_tmp" AUTOPILOT_RESIDUE_TMP_PRUNE=1 \
+    bash "$REPO_ROOT/scripts/dispatch-hetero.sh" >/dev/null 2>&1
   assert_file_absent "$wire_tmp/hetero-feat-x-log-aged" "hetero startup pruned aged log"
   assert_file_absent "$wire_tmp/pi-rpc-session-aged" "hetero startup pruned aged pi session"
   assert_file_exists "$wire_tmp/hetero-feat-x-log-fresh" "hetero startup kept fresh log"
@@ -263,9 +419,11 @@ test_hetero_wiring
 # --- t9: wiring env kill-switch — AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 ----------
 test_wiring_env_disable() {
   local wire_tmp="$TEST_TMP/wire-disable"
-  mkdir -p "$wire_tmp"
+  local wire_home="$TEST_TMP/wire-disable-home"
+  mkdir -p "$wire_tmp" "$wire_home"
   mk_aged "$wire_tmp/dispatch-author-log-aged"
-  TMPDIR="$wire_tmp" AUTOPILOT_RESIDUE_TMP_PRUNE=1 AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 \
+  env -i PATH="$PATH" HOME="$wire_home" XDG_STATE_HOME="$wire_home/state" \
+    TMPDIR="$wire_tmp" AUTOPILOT_RESIDUE_TMP_PRUNE=1 AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 \
     bash "$REPO_ROOT/scripts/dispatch-author.sh" >/dev/null 2>&1
   assert_file_exists "$wire_tmp/dispatch-author-log-aged" "retention=0 disables startup prune"
 }
@@ -274,9 +432,12 @@ test_wiring_env_disable
 # --- t10: wiring — dispatch-explore.sh prunes its own aged residue ------------
 test_explore_wiring() {
   local wire_tmp="$TEST_TMP/wire-explore"
-  mkdir -p "$wire_tmp"
+  local wire_home="$TEST_TMP/wire-explore-home"
+  mkdir -p "$wire_tmp" "$wire_home"
   mk_aged "$wire_tmp/dispatch-explore-log-aged"
-  TMPDIR="$wire_tmp" AUTOPILOT_RESIDUE_TMP_PRUNE=1 bash "$REPO_ROOT/scripts/dispatch-explore.sh" >/dev/null 2>&1
+  env -i PATH="$PATH" HOME="$wire_home" XDG_STATE_HOME="$wire_home/state" \
+    TMPDIR="$wire_tmp" AUTOPILOT_RESIDUE_TMP_PRUNE=1 \
+    bash "$REPO_ROOT/scripts/dispatch-explore.sh" >/dev/null 2>&1
   assert_file_absent "$wire_tmp/dispatch-explore-log-aged" "explore startup pruned aged log"
 }
 test_explore_wiring
@@ -284,12 +445,15 @@ test_explore_wiring
 # --- t11: wiring default off — dispatch startup keeps aged residue ------------
 test_wiring_default_off_keeps() {
   local wire_tmp="$TEST_TMP/wire-default-off"
-  mkdir -p "$wire_tmp"
+  local empty_home="$TEST_TMP/empty-home"
+  mkdir -p "$wire_tmp" "$empty_home"
   mk_aged "$wire_tmp/dispatch-review-log-aged"
-  env -i PATH="$PATH" HOME="$TEST_TMP/empty-home" TMPDIR="$wire_tmp" \
+  env -i PATH="$PATH" HOME="$empty_home" TMPDIR="$wire_tmp" \
     bash "$REPO_ROOT/scripts/dispatch-review.sh" >/dev/null 2>&1
   assert_file_exists "$wire_tmp/dispatch-review-log-aged" \
     "dispatch startup keeps aged residue by default"
+  assert_file_absent "$empty_home/.local/state/autopilot/tmp-prune.log" \
+    "dispatch startup creates no log by default"
 }
 test_wiring_default_off_keeps
 

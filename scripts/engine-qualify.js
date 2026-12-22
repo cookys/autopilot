@@ -176,7 +176,7 @@ const EXPECTED_OWNER_CORPUS_VERSION = 'owner-intent-control-v1';
 const EXPECTED_OWNER_MANIFEST_HASH =
   'b7b4d6159d9b01a7be06a663d35d205379a8df18b7a87dfbcb9a796d33be07a6';
 const EXPECTED_OWNER_GENERATOR_HASH =
-  '697ac5ce60b9e9abd534313bd4fec72df34d113d34509e783efe724964a195a9';
+  'cc84931a439bf1655fd8837d032e0218097d2ad286b2bca577a3942ff1b4e86c';
 const QUALIFIER_PRODUCER = 'engine-qualify-v2';
 const SHA256 = /^[a-f0-9]{64}$/iu;
 const TOKEN = /^[A-Za-z0-9._:-]{1,128}$/u;

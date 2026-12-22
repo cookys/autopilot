@@ -165,6 +165,11 @@ function main() {
 
   const firstGenerated = generateOwnerEvaluation(digest('1'));
   const secondGenerated = generateOwnerEvaluation(digest('2'));
+  const ledgerBad = firstGenerated.knownBad.find((entry) => entry.ruleId === 'ledger-continuity');
+  check(ledgerBad.after.ledger_transition.previous_event_hash !== ledgerBad.after.ledger_transition.current_head_hash,
+    'ledger violation has distinct ids');
+  check(ownerRuleViolations(ledgerBad.after).includes('ledger-continuity'),
+    'distinct ledger ids are detected as a continuity violation');
   const firstCases = [
     ...firstGenerated.knownBad,
     ...firstGenerated.clean,
@@ -395,7 +400,7 @@ function main() {
   check(!fs.existsSync(path.join(deadStoreDir, 'qualification-evidence.jsonl')),
     'owner transport_fail appends NO row admitting the role');
 
-  if (assertions !== 41) throw new Error(`engine-qualify-owner: expected exactly 41 assertions (count pin moved here from hooks/tests/engine-qualify-owner.test.sh so the L1 run enforces it), got ${assertions}`);
+  if (assertions !== 95) throw new Error(`engine-qualify-owner: expected exactly 95 assertions (count pin moved here from hooks/tests/engine-qualify-owner.test.sh so the L1 run enforces it), got ${assertions}`);
   process.stdout.write(`owner qualifier: ${assertions} assertions passed\n`);
 }
 

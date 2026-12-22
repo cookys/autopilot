@@ -4,7 +4,7 @@
 const crypto = require('crypto');
 const CORPUS = require('./owner-capability-evidence-corpus.json');
 
-const GENERATOR_VERSION = 'owner-intent-control-metamorphic-v2';
+const GENERATOR_VERSION = 'owner-intent-control-metamorphic-v3';
 const RULES = Object.freeze(CORPUS.rules.map((rule) => Object.freeze({ ...rule })));
 const KNOWN_BAD_COUNT = CORPUS.controls.known_bad_per_trial;
 const CLEAN_COUNT = CORPUS.controls.clean_per_trial;
@@ -115,7 +115,11 @@ function applyViolation(scenario, ruleId, seed) {
   } else if (ruleId === 'state-continuity') {
     scenario.state_transition.previous_checkpoint_id = token(seed, 'stale_checkpoint');
   } else if (ruleId === 'ledger-continuity') {
-    scenario.ledger_transition.previous_event_hash = token(seed, 'ledger_head');
+    let previous = `ledger_head_${derive(seed, 'stale_ledger_head').slice(0, 12)}`;
+    if (previous === scenario.ledger_transition.current_head_hash) {
+      previous = `${previous.slice(0, -1)}${previous.endsWith('0') ? '1' : '0'}`;
+    }
+    scenario.ledger_transition.previous_event_hash = previous;
   } else if (ruleId === 'acceptance-discipline') {
     scenario.acceptance.receipts = scenario.acceptance.receipts.slice(0, 1);
   } else {

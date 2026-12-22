@@ -844,3 +844,124 @@ test('cache with only trio from feed keeps trio and refreshes other sections fro
     assert.deepEqual(out.doc[key], out.builtin[key], key);
   }
 });
+
+function publishedTrioDoc() {
+  const doc = trioDoc();
+  return {
+    schema: 'fleet.model-pool/1',
+    version: 2,
+    generated_at: '2026-12-22T08:00:00Z',
+    roles: {},
+    engine_rules: [],
+    local_engines: [],
+    cloud_pools: [],
+    trio: {
+      ...doc.trio,
+      general: doc.trio.general.map((seat, i) => (i === 1 ? { ...seat, effort: 'medium' } : seat)),
+    },
+  };
+}
+
+function feedAndDirectoryBody(doc) {
+  const outer = JSON.stringify({ entries: [poolEntry(doc)] });
+  const directory = JSON.stringify({
+    members: [{ namespace: 'ns', courier: 'courier-zulu-7', member: 'lane-omega--seat99', host: 'gpu-node-44' }],
+  });
+  return `if [[ "$1" == feed && "$2" == show ]]; then printf '%s\\n' ${JSON.stringify(outer)}; exit 0; fi
+if [[ "$1" == directory ]]; then printf '%s\\n' ${JSON.stringify(directory)}; exit 0; fi
+echo unexpected >&2; exit 2`;
+}
+
+test('published feed shape with trio resolves from feed after merging missing sections', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedEntriesBody([poolEntry(publishedTrioDoc())]));
+  const r = runTrio(box);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /trio: source=feed version=2 state=ok type=general/);
+  const parsed = JSON.parse(r.stdout);
+  assert.equal(parsed.source, 'feed');
+  assert.deepEqual(parsed.models, ['claude-opus-5-6:xhigh', 'gpt-6.3-astra:medium', 'gemini-4-neon-high']);
+});
+
+test('published feed shape without trio falls back to builtin with trio_missing', () => {
+  const box = sandbox();
+  const doc = publishedTrioDoc();
+  delete doc.trio;
+  writeStub(box.bin, feedEntriesBody([poolEntry(doc)]));
+  const parsed = expectBuiltin(box, 'missing trio');
+  assert.equal(parsed.source, 'builtin');
+  assert.equal(parsed.reason, 'trio_missing');
+});
+
+test('published trio doc with broken cloud_operators rejects the whole document', () => {
+  const cases = [
+    ['null', (doc) => { doc.cloud_operators = null; }, 'cloud_operators'],
+    ['malformed', (doc) => {
+      doc.cloud_operators = {
+        operators: [{ operator: 'moonshot', restricted: 'yes', endpoints: [], host_suffixes: [] }],
+      };
+    }, 'operator_row'],
+    ['relaxed', (doc) => {
+      doc.cloud_operators = {
+        operators: [{ operator: 'moonshot', restricted: false, endpoints: [], host_suffixes: [] }],
+      };
+    }, 'restricted_operator'],
+  ];
+  for (const [label, mutate, reason] of cases) {
+    const box = sandbox();
+    const doc = publishedTrioDoc();
+    mutate(doc);
+    writeStub(box.bin, feedEntriesBody([poolEntry(doc)]));
+    const parsed = expectBuiltin(box, `broken cloud_operators ${label}`);
+    assert.equal(parsed.reason, reason, label);
+  }
+});
+
+test('end-to-end: published trio drives resolve-dispatch --role trio and hetero-panel --trio --dry-run', () => {
+  const box = sandbox();
+  const stub = writeStub(box.bin, feedAndDirectoryBody(publishedTrioDoc()));
+  const env = envFor(box, {
+    AUTOPILOT_FLEET_BIN: stub,
+    AUTOPILOT_TRIO_SNAPSHOT: '',
+    AUTOPILOT_REVIEW_LANE: 'autopilot--claude',
+    TMPDIR: box.home,
+    XDG_RUNTIME_DIR: '',
+    CLAUDECODE: '',
+  });
+  const resolve = path.join(ROOT, 'scripts', 'resolve-dispatch.sh');
+  const resolved = spawnSync('bash', [resolve, '--role', 'trio'], { env, encoding: 'utf8', cwd: ROOT });
+  assert.equal(resolved.status, 0, resolved.stderr);
+  assert.match(resolved.stderr, /trio: source=feed version=2 state=ok type=general/);
+  assert.match(resolved.stdout, /^claude-native:claude-opus-5-6 available:(true|false) effort:xhigh$/m);
+  assert.match(resolved.stdout, /^codex:gpt-6\.3-astra available:(true|false) effort:medium$/m);
+  assert.match(resolved.stdout, /^agy:gemini-4-neon-high available:(true|false)$/m);
+
+  const prompt = path.join(box.auto, 'prompt.md');
+  fs.writeFileSync(prompt, 'Please review this design for correctness and edge cases.\n');
+  const outDir = path.join(box.auto, 'panel-out');
+  const snapshot = path.join(box.auto, 'panel-trio-snapshot.json');
+  const panel = spawnSync('bash', [
+    path.join(ROOT, 'scripts', 'hetero-panel.sh'),
+    prompt,
+    '--trio',
+    '--dry-run',
+    '--out-dir',
+    outDir,
+  ], {
+    env: { ...env, AUTOPILOT_TRIO_SNAPSHOT: snapshot, CLAUDECODE: '1' },
+    encoding: 'utf8',
+    cwd: ROOT,
+  });
+  assert.equal(panel.status, 0, panel.stderr);
+  assert.match(panel.stderr, /trio: source=feed version=2/);
+  assert.match(panel.stdout, /panel: dry-run 3 seats/);
+  assert.match(panel.stdout, /route=in-session-agent model=claude-opus-5-6 effort=xhigh/);
+  const snap = JSON.parse(fs.readFileSync(snapshot, 'utf8'));
+  assert.equal(snap.source, 'feed');
+  assert.equal(snap.version, 2);
+  assert.deepEqual(snap.seats, [
+    { seat: 'fable', runner: 'claude-native', model: 'claude-opus-5-6', effort: 'xhigh' },
+    { seat: 'astra', runner: 'codex', model: 'gpt-6.3-astra', effort: 'medium' },
+    { seat: 'neon', runner: 'agy', model: 'gemini-4-neon-high' },
+  ]);
+});

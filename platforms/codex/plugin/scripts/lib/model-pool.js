@@ -722,9 +722,12 @@ function selectTrioEntry(entries) {
 }
 
 function trioFromDoc(doc) {
-  const policy = validate(doc);
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { ok: false, why: 'not_object' };
+  if (!Object.prototype.hasOwnProperty.call(doc, 'trio')) return { ok: false, why: 'trio_missing' };
+  const assembled = assembleDoc(doc);
+  const policy = validate(assembled.doc);
   if (policy) return { ok: false, why: policy };
-  const block = validateTrioBlock(doc.trio);
+  const block = validateTrioBlock(assembled.doc.trio);
   if (typeof block === 'string') return { ok: false, why: block };
   return { ok: true, block, version: typeof doc.version === 'number' ? doc.version : null };
 }
@@ -904,6 +907,7 @@ module.exports = {
   loadModelPool,
   resetMemo,
   validate,
+  assembleDoc,
   builtinDoc,
   cachePath,
   stateDir,

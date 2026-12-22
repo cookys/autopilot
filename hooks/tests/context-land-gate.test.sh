@@ -165,7 +165,7 @@ cat > "$FAKE_FLEET" <<'SH'
 #!/usr/bin/env bash
 if [ "$1" = peers ]; then
   [ -n "${FAKE_PEERS_EMPTY:-}" ] && { echo '{"members":[]}'; exit 0; }
-  echo '{"members":[{"member":"hangar--claude","namespace":"cookys","courier":"old-court","state":"offline"},{"member":"hangar--claude","namespace":"cookys","courier":"cookys-ctl","state":"live"},{"member":"ops--claude","namespace":"cookys","courier":"cookys-ctl","state":"live"}]}'
+  echo '{"members":[{"member":"hangar--claude","namespace":"user","courier":"old-court","state":"offline"},{"member":"hangar--claude","namespace":"user","courier":"host-d","state":"live"},{"member":"ops--claude","namespace":"user","courier":"host-d","state":"live"}]}'
   exit 0
 fi
 printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
@@ -196,71 +196,71 @@ land_silent() {
   [ -z "$out" ] && [ "${calls:-0}" -eq 0 ] && [ "$(fires_done)" = done ] && ok "$label" || bad "$label out=$out calls=${calls:-0} fires=$(fires_done) log=$(cat "$FLEET_LOG" 2>/dev/null)"
 }
 
-land_silent "(j-t2-pm) T2 landed, PM seat: empty stdout, no dispatch" pm--claude "cookys/testhost/pm--claude" fire
+land_silent "(j-t2-pm) T2 landed, PM seat: empty stdout, no dispatch" pm--claude "user/testhost/pm--claude" fire
 land_silent "(j-t2-unresolved) T2 landed, unresolved seat: empty stdout, no dispatch" "" "" fire
-land_silent "(j-t2-worker) T2 landed, worker seat: empty stdout, no dispatch" ops--claude "cookys/cookys-ctl/ops--claude" fire
-land_silent "(j-t3-pm) T3 landed, PM seat: empty stdout, no dispatch" pm--claude "cookys/testhost/pm--claude" fire3
+land_silent "(j-t2-worker) T2 landed, worker seat: empty stdout, no dispatch" ops--claude "user/host-d/ops--claude" fire
+land_silent "(j-t3-pm) T3 landed, PM seat: empty stdout, no dispatch" pm--claude "user/testhost/pm--claude" fire3
 land_silent "(j-t3-unresolved) T3 landed, unresolved seat: empty stdout, no dispatch" "" "" fire3
-land_silent "(j-t3-worker) T3 landed, worker seat: empty stdout, no dispatch" ops--claude "cookys/cookys-ctl/ops--claude" fire3
+land_silent "(j-t3-worker) T3 landed, worker seat: empty stdout, no dispatch" ops--claude "user/host-d/ops--claude" fire3
 
 # (j1) worker T3, second Stop still silent and still no dispatch
 reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; write_handoff ops--claude
-out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
-out2="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="user/host-d/ops--claude" stop)"
+out2="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="user/host-d/ops--claude" stop)"
 calls="$(grep -c 'dispatch' "$FLEET_LOG" 2>/dev/null || true)"
 [ -z "$out" ] && [ -z "$out2" ] && [ "${calls:-0}" -eq 0 ] && ok "(j1) worker T3: both stops silent, zero dispatches" || bad "(j1) out=$out out2=$out2 calls=${calls:-0}"
 
 # (j2) PM T3: same silence (the old operator relay is gone)
 reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; write_handoff pm--claude
-out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="user/testhost/pm--claude" stop)"
 calls="$(grep -c 'dispatch' "$FLEET_LOG" 2>/dev/null || true)"
 [ -z "$out" ] && [ "${calls:-0}" -eq 0 ] && ! has "$out" "接續" && ok "(j2) PM T3 landed: silent, no relay line" || bad "(j2) calls=${calls:-0} out=$out"
 
 # (j3) fleet that exits 1 still gets no dispatch and no operator fallback
 reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; write_handoff ops--claude
-out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FAKE_FLEET_EXIT=1 FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FAKE_FLEET_EXIT=1 FLEET_ADDRESS="user/host-d/ops--claude" stop)"
 calls="$(grep -c 'dispatch' "$FLEET_LOG" 2>/dev/null || true)"
 [ -z "$out" ] && [ "${calls:-0}" -eq 0 ] && ok "(j3) fleet failure: silent, no fallback relay" || bad "(j3) calls=${calls:-0} out=$out"
 
 # (j5) hangar--claude seat is also silent (no dispatch to ops)
 reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; write_handoff hangar--claude
-out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/hangar--claude" stop)"
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="user/host-d/hangar--claude" stop)"
 calls="$(grep -c 'dispatch' "$FLEET_LOG" 2>/dev/null || true)"
 [ -z "$out" ] && [ "${calls:-0}" -eq 0 ] && ok "(j5) hangar seat landed T3: silent, no dispatch" || bad "(j5) calls=${calls:-0} out=$out"
 
 # (j6) ops seat, empty peer directory: still no dispatch and no relay
 reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; write_handoff ops--claude
-out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FAKE_PEERS_EMPTY=1 FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FAKE_PEERS_EMPTY=1 FLEET_ADDRESS="user/host-d/ops--claude" stop)"
 calls="$(grep -c 'dispatch' "$FLEET_LOG" 2>/dev/null || true)"
 [ -z "$out" ] && [ "${calls:-0}" -eq 0 ] && ok "(j6) empty directory: silent, no dispatch" || bad "(j6) calls=${calls:-0} out=$out"
 
 # (j7) FLEET_BIN unset and fleet present at $HOME/.local/bin: a landed T3 still does not call it
 reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; write_handoff ops--claude
 mkdir -p "$TMP/home/.local/bin" "$TMP/pathbin"; cp "$FAKE_FLEET" "$TMP/home/.local/bin/fleet"; ln -sf "$(command -v node)" "$TMP/pathbin/node"
-out="$(env -u FLEET_BIN PATH="$TMP/pathbin:/usr/bin:/bin" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" bash -c 'printf "%s" "$0" | node "$1" 2>/dev/null' "$STOP_PAYLOAD" "$GATE")"
+out="$(env -u FLEET_BIN PATH="$TMP/pathbin:/usr/bin:/bin" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="user/host-d/ops--claude" bash -c 'printf "%s" "$0" | node "$1" 2>/dev/null' "$STOP_PAYLOAD" "$GATE")"
 calls="$(grep -c 'dispatch' "$FLEET_LOG" 2>/dev/null || true)"
 [ -z "$out" ] && [ "${calls:-0}" -eq 0 ] && ok "(j7) landed T3 does not call ~/.local/bin/fleet" || bad "(j7) out=$out calls=${calls:-0}"
 rm -rf "$TMP/home/.local/bin/fleet"
 
 # (k) t2_hard_block default is false (capped at 2 blocks for PM seat); explicit true enables unlimited blocks
 reset; rm -f "$TMP/home/.autopilot/config.json"; use_context 160000; fire >/dev/null
-o1="$(FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
-o2="$(FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
-o3="$(FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
-o4="$(FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
+o1="$(FLEET_ADDRESS="user/testhost/pm--claude" stop)"
+o2="$(FLEET_ADDRESS="user/testhost/pm--claude" stop)"
+o3="$(FLEET_ADDRESS="user/testhost/pm--claude" stop)"
+o4="$(FLEET_ADDRESS="user/testhost/pm--claude" stop)"
 has "$o1" '"decision":"block"' && has "$o2" '"decision":"block"' && has "$o3" '"decision":"block"' && [ -z "$o4" ] && ok "(k1) PM seat with default t2_hard_block=false caps at 3 blocks" || bad "(k1) expected 3 blocks then allow: [$o1] [$o2] [$o3] [$o4]"
 
 reset; mkdir -p "$TMP/home/.autopilot"
 printf '{"context_budget":{"t2_hard_block":true}}\n' > "$TMP/home/.autopilot/config.json"
 use_context 160000; fire >/dev/null
-h1="$(FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
-h2="$(FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
-h3="$(FLEET_ADDRESS="cookys/testhost/pm--claude" stop)"
+h1="$(FLEET_ADDRESS="user/testhost/pm--claude" stop)"
+h2="$(FLEET_ADDRESS="user/testhost/pm--claude" stop)"
+h3="$(FLEET_ADDRESS="user/testhost/pm--claude" stop)"
 rm -f "$TMP/home/.autopilot/config.json"
 has "$h1" '"decision":"block"' && has "$h2" '"decision":"block"' && has "$h3" '"decision":"block"' && ok "(k2) PM seat with explicit t2_hard_block:true blocks 3+ times" || bad "(k2) expected 3 blocks: [$h1] [$h2] [$h3]"
 
 # (l) seat store gate: content, not mtime. The legacy file at a fresh mtime does not count for a fleet seat.
-PMA="cookys/testhost/pm--claude"
+PMA="user/testhost/pm--claude"
 reset; use_context 160000; fire >/dev/null; write_handoff   # legacy file only, no note
 o1="$(FLEET_ADDRESS="$PMA" stop)"
 has "$o1" '"decision":"block"' && has "$o1" 'handoff-note.js' && ok "(l1) fleet seat with only a fresh legacy file: still blocked, told to use handoff-note" || bad "(l1) $o1"
@@ -292,18 +292,18 @@ rm -f "$QUIET_RESUME"
 setctx() { node -e 'const f=process.argv[1],s=JSON.parse(require("fs").readFileSync(f,"utf8"));s.lastContext=+process.argv[2];require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE" "$1"; }
 ndisp() { if [ -f "$FLEET_LOG" ]; then grep -c 'dispatch' "$FLEET_LOG" || true; else echo 0; fi; }
 reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; setctx 210000; write_handoff ops--claude
-out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="user/host-d/ops--claude" stop)"
 [ "$(ndisp)" -eq 0 ] && [ -z "$out" ] && ok "(m1) ctx at/over the threshold + handoff: silent, no dispatch" || bad "(m1) dispatches=$(ndisp) out=$out"
 reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; setctx 21000; write_handoff ops--claude
-out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="user/host-d/ops--claude" stop)"
 [ "$(ndisp)" -eq 0 ] && [ -z "$out" ] && ok "(m2) low ctx + handoff: no dispatch, no block" || bad "(m2) dispatches=$(ndisp) out=$out"
 reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; setctx 21000
-out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="user/host-d/ops--claude" stop)"
 [ -z "$out" ] && ok "(m3) low ctx, no handoff: stale fire does not block the stop" || bad "(m3) out=$out"
 # (m4) first handoff after a restart (SessionStart resume on the same sid) -> no dispatch, even if ctx still reads high
 reset; rm -f "$FLEET_LOG"; use_context 160000; fire3 >/dev/null; setctx 210000; write_handoff ops--claude
 printf '{"session_id":"%s","cwd":"%s","source":"resume","hook_event_name":"SessionStart"}' "$SID" "$PROJ" | node "$REPO_ROOT/hooks/session-start.js" >/dev/null 2>&1
-out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="user/host-d/ops--claude" stop)"
 [ "$(ndisp)" -eq 0 ] && ok "(m4) first handoff after a restart: no dispatch" || bad "(m4) dispatches=$(ndisp) out=$out"
 
 # (n) T2 = effective compaction point x 0.85 (autoCompactWindow if set, else the model window); env T2 is unset here
@@ -395,7 +395,7 @@ reset; session_start startup; use_context 720000; rc="$(fire)"
 [ "$rc" = 2 ] && has "$(cat "$TMP/fire.err")" 'T3' && ok "(L6) T3 is not held back by the fresh grace" || bad "(L6) rc=$rc"
 # (L7) T2 only asks for the handoff: a landed T2 dispatches no restart and does not block
 reset; rm -f "$FLEET_LOG"; use_context 160000; fire >/dev/null; write_handoff ops--claude
-out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="cookys/cookys-ctl/ops--claude" stop)"
+out="$(FLEET_BIN="$FAKE_FLEET" FAKE_FLEET_LOG="$FLEET_LOG" FLEET_ADDRESS="user/host-d/ops--claude" stop)"
 [ "$(ndisp)" -eq 0 ] && [ -z "$out" ] && ok "(L7) landed T2: no restart dispatch" || bad "(L7) dispatches=$(ndisp) out=$out"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"

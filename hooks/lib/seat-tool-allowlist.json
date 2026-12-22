@@ -31,7 +31,6 @@
     "seat-move-wip-push.sh",
     "seat-never-block-audit.sh",
     "seat-new-session.sh",
-    "seat-nonce-verify.sh",
     "seat-org-readback.sh",
     "seat-pause-resume-due.sh",
     "seat-pool-prepare.sh",

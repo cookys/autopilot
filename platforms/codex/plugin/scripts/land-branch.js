@@ -68,6 +68,22 @@
 // Status: landed | merged_not_pushed | dirty_worktree | review_not_ship | conflict
 //   | new_red | check_failed | base_moved | push_failed | fetch_failed | checkout_failed
 //   | merge_failed | commit_failed | not_a_repo | usage | verify_not_green | review_head_moved
+//   | mechanism_gate_failed
+// mechanism_gate_failed: after `git merge --no-commit` has filled the index and
+// before any commit, the same check the pre-merge-commit hook runs
+// (scripts/check-phase-review-receipt.js --mech-gate, base = the pre-merge HEAD,
+// tip = `git write-tree` of the merged index, --message-file = the exact merge
+// message) refused a new mechanism with no Plan / Fix-of. The merge is aborted:
+// no commit, no push, the target branch is untouched, the work tree is clean.
+// Exit 1, uncounted (mergeFailCounted leaves it out, so no repair round is
+// spent), and not auto-retried by ticket-run (it matches neither its
+// conflict|merge_failed spend arm nor its other named terminals). The check's
+// own output rides in `detail`, truncated to the tail. A check that times out
+// or cannot run (spawn error) counts as failed, never as a pass. When the
+// checker is not in this repo (land-branch also runs in other repos), the gate
+// is skipped and the output says `mechanism_gate: skipped` on stderr (not a
+// failure); the status stays the merge outcome. `timeout` and `node` are
+// reached the way the hook reaches them.
 // After the merge commit, landing checks that fail for a mechanical reason are
 // auto-fixed in one independent commit, then the same checks re-run: still red
 // blocks as check_failed. Mechanical fixes: chmod +x on tracked
@@ -159,7 +175,11 @@
 //
 // Test-only (not for a real landing): LAND_BRANCH_SUITES_CMD is a JSON array of strings, the
 // argv that replaces the affected-suites command. LAND_BRANCH_CHECK_CMDS is a JSON array of
-// argv arrays that replaces the four landing checks.
+// argv arrays that replaces the four landing checks. LAND_BRANCH_MECH_GATE_CMD is a JSON
+// array of strings, the argv that replaces the new-mechanism gate child (the first element
+// is the checker, the rest are the fixed --mech-gate flags; base, tip and message file are
+// appended by land-branch). LAND_BRANCH_MECH_GATE_TIMEOUT_MS (positive integer) replaces
+// the 120 s gate timeout.
 
 const fs = require('fs');
 const os = require('os');
@@ -818,6 +838,9 @@ function headSha(git) {
 }
 
 // Counted merge failures. Every other non-landed status is uncounted.
+// mechanism_gate_failed stays uncounted on purpose: the gate refusal is a
+// content problem (no Plan / Fix-of), not a landing repair, so it must not
+// spend a fix round and ticket-run must not retry it.
 function mergeFailCounted(status) {
   switch (status) {
     case 'conflict':
@@ -914,6 +937,63 @@ function emit(logPath, git, result, code) {
   if (result.task) payload.task = result.task;
   process.stdout.write(`${JSON.stringify(payload)}\n`);
   process.exit(code);
+}
+
+// The new-mechanism gate, run against the staged merge before any commit:
+// the same checker the pre-merge-commit hook runs (scripts/check-phase-review-receipt.js
+// --mech-gate), base = the pre-merge HEAD, tip = `git write-tree` of the merged index,
+// --message-file = the exact merge message about to be committed. `git merge --no-commit`
+// plus a separate `git commit` never fires pre-merge-commit, so without this call a merge
+// carrying a new mechanism slips past the Plan / Fix-of rule. No rule is duplicated here:
+// the checker decides, and its own output is the detail. Returns
+// {outcome: 'pass'|'fail'|'skipped', detail?}: a non-zero exit, a spawn error, or a
+// timeout is a fail (fail closed); a repo without the checker is skipped, never a failure.
+function mechanismGate(logPath, baseSha, tipTree, messagePath) {
+  const checker = path.join('scripts', 'check-phase-review-receipt.js');
+  if (!fs.existsSync(checker)) {
+    fs.appendFileSync(logPath, 'mechanism gate: skipped (scripts/check-phase-review-receipt.js not present)\n');
+    process.stderr.write('mechanism_gate: skipped (scripts/check-phase-review-receipt.js not present)\n');
+    return { outcome: 'skipped' };
+  }
+  let argv = ['node', checker, '--mech-gate'];
+  const override = process.env.LAND_BRANCH_MECH_GATE_CMD;
+  if (override) {
+    let parsed;
+    try {
+      parsed = JSON.parse(override);
+    } catch (error) {
+      return { outcome: 'fail', detail: `LAND_BRANCH_MECH_GATE_CMD: ${error.message}` };
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0 || parsed.some((part) => typeof part !== 'string')) {
+      return { outcome: 'fail', detail: 'LAND_BRANCH_MECH_GATE_CMD must be a non-empty JSON array of strings' };
+    }
+    argv = [...parsed];
+  }
+  argv.push('--base', baseSha, '--tip', tipTree, '--message-file', messagePath);
+  const rawTimeout = Number(process.env.LAND_BRANCH_MECH_GATE_TIMEOUT_MS);
+  const timeoutMs = Number.isInteger(rawTimeout) && rawTimeout > 0 ? rawTimeout : 120000;
+  const result = spawnSync(argv[0], argv.slice(1), {
+    encoding: 'utf8',
+    timeout: timeoutMs,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  });
+  const stdout = result.stdout || '';
+  const stderr = result.stderr || '';
+  const status = result.status === null ? 1 : result.status;
+  const note = result.error ? ` ${result.error.message}` : '';
+  fs.appendFileSync(logPath, `$ ${argv.map(String).join(' ')}\n${stdout}${stderr}[rc=${status}${note}]\n`);
+  if (result.error) {
+    return { outcome: 'fail', detail: `mechanism gate could not run: ${result.error.message}` };
+  }
+  if (result.signal) {
+    return { outcome: 'fail', detail: `mechanism gate timed out or was signalled (${result.signal}); treating as failed` };
+  }
+  if (status !== 0) {
+    return { outcome: 'fail', detail: tail(`${stdout}${stderr}`) || `mechanism gate exited ${status}` };
+  }
+  return { outcome: 'pass' };
 }
 
 function main() {
@@ -1057,6 +1137,8 @@ function main() {
     fs.appendFileSync(log.logPath, `review receipt head_sha ${receiptSha} content-tree matches branch tip ${tipSha}; merging the tip\n`);
   }
 
+  const preMergeHead = headSha(git);
+  if (!preMergeHead) finish({ status: 'merge_failed', detail: 'HEAD unknown before the merge' }, 1);
   const merged = git(['merge', '--no-ff', '--no-commit', mergeTarget]);
   const inMerge = merging(git);
   let hippoOnlyConflict = false;
@@ -1085,6 +1167,18 @@ function main() {
   const messagePath = path.join(log.dir, 'message.txt');
   const messageText = commitMessage(opts.branch, opts.body, opts.review.model, opts.fleetTask, opts.reviewGeneration, opts.review.runner);
   fs.writeFileSync(messagePath, messageText);
+  // The pre-merge-commit hook never fires on the --no-commit + separate commit
+  // path, so run its new-mechanism check here, before the commit exists.
+  const gateTree = git(['write-tree']);
+  if (gateTree.status !== 0) {
+    if (merging(git)) git(['merge', '--abort']);
+    finish({ status: 'merge_failed', detail: `git write-tree failed before the mechanism gate: ${tail(gateTree.stderr || gateTree.stdout)}` }, 1);
+  }
+  const gate = mechanismGate(log.logPath, preMergeHead, gateTree.stdout.trim(), messagePath);
+  if (gate.outcome === 'fail') {
+    if (merging(git)) git(['merge', '--abort']);
+    finish({ status: 'mechanism_gate_failed', detail: gate.detail }, 1);
+  }
   const mergeMsgPath = git(['rev-parse', '--git-path', 'MERGE_MSG']);
   if (mergeMsgPath.status === 0 && mergeMsgPath.stdout.trim()) {
     fs.writeFileSync(path.resolve(mergeMsgPath.stdout.trim()), messageText);

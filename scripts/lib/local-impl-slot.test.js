@@ -132,10 +132,25 @@ for (const k of Object.keys(process.env)) if (k.startsWith('AUTOPILOT_ENDPOINT_'
 const NO_ENDPOINTS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'lis-noep-'));
 process.on('exit', () => { try { fs.rmSync(NO_ENDPOINTS_DIR, { recursive: true, force: true }); } catch { /* best effort */ } });
 
+// The host's real seat, lane and endpoints must never reach a test: copy process.env, drop
+// them, and only then apply what the test itself provides.
+function hostFreeEnv() {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('AUTOPILOT_ENDPOINT_')) delete env[k];
+  delete env.AUTOPILOT_LANE;
+  delete env.FLEET_SEAT;
+  delete env.AUTOPILOT_ENDPOINTS_ENV;
+  return env;
+}
+
 let rrSeq = 0;
 function readyEnv(extra = {}) {
   const env = {
-    ...process.env,
+    ...hostFreeEnv(),
+    // nor the host's home or model-pool feed (it can publish a live llmgw row)
+    HOME: NO_ENDPOINTS_DIR,
+    AUTOPILOT_HOME: NO_ENDPOINTS_DIR,
+    AUTOPILOT_FLEET_BIN: path.join(NO_ENDPOINTS_DIR, 'absent-fleet'),
     AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'http://127.0.0.1:9/v1',
     AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: 'fake-test-token',
     AUTOPILOT_CONFIG_FILE: path.join(os.tmpdir(), 'local-impl-slot-missing-config.json'),
@@ -569,6 +584,23 @@ function spawnProbe(tableFile, env, role) {
   return new Promise((resolve) => child.on("close", (code) => resolve({ code, out, err })));
 }
 
+// A throwaway fleet binary publishing an EMPTY local_engines list into a
+// throwaway AUTOPILOT_HOME, so a probe child never reads the host's real
+// model-pool feed or cache (which would activate the manifest branch and
+// rotate the preferred seat away).
+function emptyPoolEnv(dir, env) {
+  const docFile = path.join(dir, "pool-doc.json");
+  fs.writeFileSync(docFile, JSON.stringify({
+    schema: "fleet.model-pool/1", version: 1, generated_at: "2026-12-22T08:00:00Z",
+    roles: {}, engine_rules: [], local_engines: [],
+    role_pools: { implementer: { cloud: [], local: [{ runner: "cc-shim", model: "qwen4-a3b", hint: "empty list" }] } },
+  }));
+  const fleet = path.join(dir, "fleet");
+  fs.writeFileSync(fleet, `#!/usr/bin/env bash\nnode -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(JSON.stringify({entries:[{name:"fleet.model-pool",payload:JSON.stringify(d)}]}))' "${docFile}"\n`);
+  fs.chmodSync(fleet, 0o755);
+  return { ...env, AUTOPILOT_HOME: dir, AUTOPILOT_FLEET_BIN: fleet };
+}
+
 async function fakeHealthEndpoints(t) {
   const env = readyEnv();
   const servers = {};
@@ -722,7 +754,7 @@ test("--probe-only implementer prefers the table seat even when the preferred se
   t.after(() => fs.rmSync(rrDir, { recursive: true, force: true }));
   const rrFile = path.join(rrDir, "rr.json");
   fs.writeFileSync(rrFile, JSON.stringify({ family: "qwen4" }));
-  const env = readyEnv({ ...qwen4.env, ...qwen.env, AUTOPILOT_LOCAL_SLOT_RR_FILE: rrFile });
+  const env = emptyPoolEnv(rrDir, readyEnv({ ...qwen4.env, ...qwen.env, AUTOPILOT_LOCAL_SLOT_RR_FILE: rrFile }));
   const { file, dir } = fakeLocalFirstTable({ endpoints: ["qwen4_35b_local", "qwen_local"] });
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const got = await spawnProbe(file, env, "implementer");
@@ -836,6 +868,39 @@ test('--probe-only picks a token-backed endpoint and authenticates the health pr
   assert.equal(got.out.includes('fake-file-token'), false);
 });
 
+// Negative control: remove the deletions in hostFreeEnv() and this goes red (the probe
+// child inherits the parent's llmgw URL and contacts the fake server).
+test('--probe-only env does not inherit the parent llmgw endpoint or seat', async (t) => {
+  let hits = 0;
+  const server = http.createServer((req, res) => {
+    hits += 1;
+    res.writeHead(200).end(JSON.stringify({ data: [{ id: 'fake-model' }] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const parent = {
+    AUTOPILOT_ENDPOINT_LLMGW_URL: 'http://127.0.0.1:' + server.address().port + '/v1',
+    AUTOPILOT_ENDPOINT_LLMGW_MODEL: 'fake-model',
+    AUTOPILOT_ENDPOINT_LLMGW_TOKEN: '',
+    AUTOPILOT_ENDPOINT_LLMGW_TRANSPORT: 'plaintext-private',
+    FLEET_SEAT: 'seat-fake',
+  };
+  const saved = Object.fromEntries(Object.keys(parent).map((k) => [k, process.env[k]]));
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  Object.assign(process.env, parent);
+  const env = readyEnv();
+  const { file, dir } = fakeLocalFirstTable({ endpoints: ['llmgw'] });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  await spawnProbe(file, env, 'hands');
+  assert.equal(env.FLEET_SEAT, undefined);
+  assert.equal(hits, 0);
+});
+
 test('--probe-only exits 1 when no local endpoint is healthy', async (t) => {
   const env = readyEnv();
   const server = http.createServer((req, res) => res.writeHead(503).end('{}'));
@@ -847,7 +912,7 @@ test('--probe-only exits 1 when no local endpoint is healthy', async (t) => {
       [prefix+'MODEL']: name, [prefix+'TOKEN']: '', [prefix+'TRANSPORT']: 'plaintext-private' });
   }
   const { spawn } = require('child_process');
-  const child = spawn(process.execPath, [require('path').join(__dirname, 'local-impl-slot.js'), '--probe-only', '--role', 'hands'], { env: { ...process.env, ...env } });
+  const child = spawn(process.execPath, [require('path').join(__dirname, 'local-impl-slot.js'), '--probe-only', '--role', 'hands'], { env });
   let out = '';
   child.stdout.on('data', d => { out += d; });
   const code = await new Promise(resolve => child.on('close', resolve));

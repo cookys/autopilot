@@ -6171,6 +6171,12 @@ write_manifest() {
   if [ "${NO_CAMPAIGN:-0}" -eq 1 ] && [ -n "${MISSION_ENFORCEMENT_MODE_SEEN:-}" ]; then
     campaign_scope_fields=", \"campaign_scope\": \"none_declared\", \"enforcement_mode\": \"$(_flat_json_escape "$MISSION_ENFORCEMENT_MODE_SEEN")\""
   fi
+  # ctl-host detection (resolve_ctl_host_detection): verdict + source, present once
+  # resolved (env | fleet | no_fleet). Absent until the pre-worker check ran, so a
+  # manifest written before detection carries no claim about it.
+  if [ "${CTL_HOST_DETECTION_DONE:-0}" -eq 1 ]; then
+    campaign_scope_fields="$campaign_scope_fields, \"ctl_host\": $([ "${CTL_HOST_DETECTED:-0}" -eq 1 ] && printf true || printf false), \"ctl_host_source\": \"$(_flat_json_escape "${CTL_HOST_SOURCE:-}")\""
+  fi
   campaign_scope_fields="$campaign_scope_fields, \"mount_containment\": \"${MANIFEST_MOUNT_CONTAINMENT:-refused}\", \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}"
   campaign_scope_fields="$campaign_scope_fields, \"mirror_sync\": \"${MIRROR_SYNC:-skipped}\""
   # Compact tip_verify for the manifest. The result JSON keeps the command
@@ -7052,10 +7058,19 @@ _local_lane_from_seat() {
 # The implementer default sets RUNNER=local after pace, so both sites call this.
 # local_sandbox_endpoint_for_model <model>: prints the endpoint name whose
 # models/aliases list <model> (case-insensitive, first match in endpoints order);
-# prints nothing (exit 0) when <model> is empty, no endpoint lists it, or the
-# registry cannot be read/parsed — the caller falls back to qwen_local.
+# the published model pool is consulted FIRST — 名單有寫就用名單 (Fleet 01MAEC9WN3,
+# review round 2) — and the tracked registry only when no published row names
+# <model>. Prints nothing (exit 0) when <model> is empty, nothing
+# lists it, or the registries cannot be read — the caller falls back to qwen_local.
 local_sandbox_endpoint_for_model() {
-  node -e '
+  local _ep
+  [ -n "$1" ] || return 0
+  _ep="$(node "$SELF_DIR/lib/model-pool.js" pool-endpoint "$1" --field endpoint 2>/dev/null || true)"
+  if [ -n "$_ep" ]; then
+    printf '%s' "$_ep"
+    return 0
+  fi
+  _ep="$(node -e '
     const fs = require("fs");
     let doc;
     try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
@@ -7075,7 +7090,12 @@ local_sandbox_endpoint_for_model() {
       }
     }
     process.exit(0);
-  ' "$SELF_DIR/lib/local-sandbox-endpoints.json" "$1" 2>/dev/null || true
+  ' "$SELF_DIR/lib/local-sandbox-endpoints.json" "$1" 2>/dev/null || true)"
+  if [ -n "$_ep" ]; then
+    printf '%s' "$_ep"
+    return 0
+  fi
+  return 0
 }
 # routing_default_model / routing_default_endpoint — the qualified implementer seat this rail
 # defaults to (scripts/lib/routing-table.json roles.implementer.model / .endpoint), read through
@@ -7192,7 +7212,9 @@ resolve_local_lane() {
   if [[ ! "$LOCAL_LANE" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$LOCAL_LANE" == "." ]] || [[ "$LOCAL_LANE" == ".." ]]; then
     die_precondition "--runner local refuses AUTOPILOT_LANE that is empty, '.' or '..', or contains '/' or a character outside [A-Za-z0-9._-]"
   fi
-  # Endpoint-configured x-lane (llmgw gpu-eval) wins over the seat/lane name.
+  # Endpoint-configured x-lane header wins over the seat/lane name. The tracked
+  # registry carries no lane headers today: the llmgw exam lane (gpu-eval) is set by
+  # engine-qualify's exam path (Fleet 01MAEC9WN3); daily dispatch keeps the seat name.
   # The value is a lane name, not a credential.
   if [ -n "${ENDPOINT:-}" ] && declare -F local_sandbox_endpoint_header >/dev/null 2>&1; then
     _ep_lane="$(local_sandbox_endpoint_header "$ENDPOINT" "x-lane" 2>/dev/null || true)"
@@ -9607,21 +9629,113 @@ _verify_slot_release() {
 # courier segment is `ctl` or ends in `-ctl` (plan 2026-12-20-ctl-dispatch-offload.md
 # §0: ctl seats use the control-host courier). No OS hostname is compared. Tests fake the
 # determination by setting FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS.
-dispatch_host_is_ctl() {
-  local addr="" courier=""
-  addr="${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-}}"
-  addr="${addr%%@*}"
+#
+# Detection order, resolved once per dispatch by resolve_ctl_host_detection:
+#   1. FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS, when set to a full ns/courier/member
+#      address (source: env). A set-but-malformed value falls through to (2).
+#   2. `fleet whoami --json` (timeout 5, once per dispatch) — the courier field, or
+#      the courier segment of its address (source: fleet). A present-but-unreadable
+#      answer (non-zero exit, timeout, no courier) is fail-closed: die_precondition
+#      before any worker starts, never a silent local fallback.
+#   3. No fleet binary on PATH (source: no_fleet): one warning, local mode.
+# The verdict and source are stamped into the run manifest as ctl_host /
+# ctl_host_source (write_manifest); the cached detection crosses the detach
+# boundary via declare -p.
+CTL_HOST_DETECTION_DONE=0
+CTL_HOST_DETECTED=0
+CTL_HOST_SOURCE=""
+
+_courier_is_ctl() {
+  case "${1:-}" in ctl|*-ctl) return 0 ;; esac
+  return 1
+}
+
+_courier_from_address() { # ns/courier/member[@session] -> courier, empty when malformed
+  local addr="${1%%@*}"
   case "$addr" in
     */*/*)
-      courier="${addr#*/}"
+      local courier="${addr#*/}"
       courier="${courier%%/*}"
+      [ -n "$courier" ] && printf '%s' "$courier"
       ;;
-    *) return 1 ;;
   esac
+  return 0
+}
+
+_ctl_courier_from_whoami() { # whoami stdout -> courier on stdout, rc 1 when unreadable
+  local out="$1" courier="" _node_rc=0
+  if command -v node >/dev/null 2>&1; then
+    # Exit 2: the output WAS valid JSON (an object) but carried no usable courier
+    # and no complete ns/courier/member address — unreadable, never fall through
+    # to the plain-text fallback. A non-JSON answer (exit 0, no output) does.
+    courier="$(printf '%s' "$out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let j = null;
+  try { j = JSON.parse(s); } catch { j = null; }
+  if (j && typeof j === "object" && !Array.isArray(j)) {
+    const seg = /^[A-Za-z0-9._@-]+$/;
+    if (typeof j.courier === "string" && seg.test(j.courier)) { process.stdout.write(j.courier); return; }
+    if (typeof j.address === "string") {
+      const p = j.address.split("@")[0].split("/");
+      if (p.length === 3 && p.every((v) => seg.test(v))) { process.stdout.write(p[1]); return; }
+    }
+    process.exit(2);
+  }
+});' 2>/dev/null)"
+    _node_rc=$?
+    if [ "$_node_rc" -eq 2 ]; then return 1; fi
+    [ "$_node_rc" -eq 0 ] || courier=""
+  fi
+  if [ -n "$courier" ]; then printf '%s' "$courier"; return 0; fi
+  # Plain-text fallback: strict ns/courier/member only — every segment non-empty
+  # and alphanumerics plus . _ - @. An absolute path such as /run/fleet.sock is
+  # never a courier. A `courier: <name>` line must pass the same segment check.
+  courier="$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*courier:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -n 1)"
   case "$courier" in
-    ctl|*-ctl) return 0 ;;
+    ''|*[!A-Za-z0-9._@-]*) courier="" ;;
+    *) printf '%s' "$courier"; return 0 ;;
   esac
+  courier="$(printf '%s\n' "$out" | awk '{ for (i = 1; i <= NF; i++) { n = split($i, p, "/"); if (n == 3 && p[1] ~ /^[A-Za-z0-9._@-]+$/ && p[2] ~ /^[A-Za-z0-9._@-]+$/ && p[3] ~ /^[A-Za-z0-9._@-]+$/) { print p[2]; exit } } }')"
+  if [ -n "$courier" ]; then printf '%s' "$courier"; return 0; fi
   return 1
+}
+
+resolve_ctl_host_detection() {
+  [ "${CTL_HOST_DETECTION_DONE:-0}" -eq 1 ] && return 0
+  local addr="" courier="" bin="" out="" rc=0
+  addr="${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-}}"
+  courier="$(_courier_from_address "$addr")"
+  if [ -n "$courier" ]; then
+    CTL_HOST_DETECTION_DONE=1
+    CTL_HOST_SOURCE="env"
+    if _courier_is_ctl "$courier"; then CTL_HOST_DETECTED=1; else CTL_HOST_DETECTED=0; fi
+    return 0
+  fi
+  # offload_fleet_bin is defined later in this file; the check runs at
+  # ctl_require_gate_host_before_worker, after every definition is loaded.
+  bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
+  if ! command -v "$bin" >/dev/null 2>&1; then
+    CTL_HOST_DETECTION_DONE=1
+    CTL_HOST_SOURCE="no_fleet"
+    CTL_HOST_DETECTED=0
+    printf '%s\n' "dispatch-hetero: warn: fleet CLI (${bin}) not found; cannot ask which host this is — treating this host as non-ctl and running gates locally" >&2
+    return 0
+  fi
+  out="$(timeout 5 "$bin" whoami --json 2>/dev/null)" || rc=$?
+  if [ "$rc" -eq 0 ] && courier="$(_ctl_courier_from_whoami "$out")"; then
+    CTL_HOST_DETECTION_DONE=1
+    CTL_HOST_SOURCE="fleet"
+    if _courier_is_ctl "$courier"; then CTL_HOST_DETECTED=1; else CTL_HOST_DETECTED=0; fi
+    return 0
+  fi
+  die_precondition "cannot determine whether this host is ctl: fleet whoami --json (timeout 5s) returned no readable courier (rc=${rc}); hint: run \`fleet whoami --json\` and fix the fleet CLI / courier link, or set FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS to a full ns/courier/member address"
+}
+
+dispatch_host_is_ctl() {
+  resolve_ctl_host_detection
+  [ "${CTL_HOST_DETECTED:-0}" -eq 1 ]
 }
 
 # resolve_ctl_gate_host — --gate-host wins; otherwise the same resolver offload uses
@@ -13994,9 +14108,29 @@ _runner_tree_live_pids() {
   return 2
 }
 
-# Block until that tree is empty or 30s elapse. pidfd wait (python3) or tail --pid
-# for a live pid (never a sleep-poll loop); a failed discovery query backs off
-# 0.2s and retries until the cap. Cap reached: return so git status / the dirty path still run.
+# Block until pid dies or cap seconds elapse. Non-spinning wait: a read-write
+# anonymous pipe opened on an empty process substitution is a descriptor that
+# never carries data, so `read -t 1` blocks on it (timeout path only, no new
+# external command and no background process), and `kill -0` checks liveness
+# between naps. This is the fallback when no python3 pidfd wait is available:
+# some hosts ship a uutils `tail` whose pid-watching `-f /dev/null` form spins
+# at ~1 CPU per process. Returns 0 when pid is gone, 1 when the cap is reached,
+# and 1 when the descriptor cannot be opened. The descriptor is closed on
+# every exit path.
+_wait_pid_no_spin() {
+  local pid=$1 cap=$2 deadline fd
+  deadline=$((SECONDS+cap))
+  exec {fd}<> <(:) || return 1
+  while :; do
+    kill -0 "$pid" 2>/dev/null || { exec {fd}>&-; return 0; }
+    [ $((deadline - SECONDS)) -gt 0 ] || { exec {fd}>&-; return 1; }
+    read -t 1 -u "$fd" _ || true
+  done
+}
+
+# Block until that tree is empty or 30s elapse. pidfd wait (python3) or, without
+# python3, a non-spinning read/kill -0 wait (_wait_pid_no_spin); a failed discovery
+# query backs off 0.2s and retries until the cap. Cap reached: return so git status / the dirty path still run.
 _wait_runner_tree_empty() {
   local cap=30 deadline remain pids prc pid waited
   deadline=$((SECONDS + cap))
@@ -14050,7 +14184,7 @@ PY
       remain=$((deadline - SECONDS))
       [ "$remain" -gt 0 ] || return 0
       pid="${pids%% *}"
-      timeout "$remain" tail --pid="$pid" -f /dev/null >/dev/null 2>&1 || true
+      _wait_pid_no_spin "$pid" "$remain" || true
     fi
   done
 }
@@ -17836,6 +17970,9 @@ dispatch_detached_run() {
       MANIFEST_SCOPE_UNIT MANIFEST_MOUNT_CONTAINMENT WORKER_MOUNT_MODE WORKER_MOUNT_PREFIX MANIFEST_PID_RECORDED MANIFEST_ENDED_AT MANIFEST_ENDED_EPOCH MANIFEST_FINAL_STATUS \
       TIMEOUT_SOURCE TIMEOUT_SUPPLIED WORKER_TIMED_OUT IDLE_TIMEOUT IDLE_TIMEOUT_SUPPLIED IDLE_TIMEOUT_SOURCE HARD_TIMEOUT HARD_TIMEOUT_SUPPLIED HARD_TIMEOUT_SOURCE LOCAL_PROGRESS_DEFAULTS WATCHDOG_IDLE_S WATCHDOG_HARD_S WATCHDOG_SAMPLE_S WATCHDOG_SOFT_S WORKER_TIMEOUT_KIND KILLED_ELAPSED_S KILLED_LAST_PROGRESS_S COMMIT_QUIET_SECS COMMIT_QUIET_ENDED REPO_IDENTITY_FIELDS _REPO_IDENTITY_FIELDS_KEY CHILD_SESSION_ID SANDBOX_GATE_PATH RESUME_ON_TIMEOUT RESUME_COUNT RESUMED_FROM_RUN 2>/dev/null
     declare -p NO_VERIFY_TIP VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS WRITE_SCOPE_ARG WRITERESOLVE_DONE 2>/dev/null || true
+    # ctl-host detection resolved by the pre-worker check: the detached child's
+    # run_tip_verify must reuse the parent's verdict, never re-ask whoami.
+    declare -p CTL_HOST_DETECTION_DONE CTL_HOST_DETECTED CTL_HOST_SOURCE 2>/dev/null || true
     # Hands boundary gates (item (E)): the pre-hands main-checkout fingerprint MUST cross the
     # detach boundary as the parent measured it, and the push-blocking env with it.
     declare -p MAIN_CHECKOUT MAIN_CHECKOUT_BEFORE MAIN_CHECKOUT_BEFORE_PARTS HANDS_GIT_ENV HANDS_BOUNDARY_ERROR HANDS_BOUNDARY_CODE BOUNDARY_OBSERVED_FOREIGN BOUNDARY_REF_ADVANCE_IGNORED BOUNDARY_REF_ADVANCE_IGNORED_REFS 2>/dev/null || true

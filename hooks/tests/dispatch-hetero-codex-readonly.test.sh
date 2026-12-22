@@ -55,6 +55,10 @@ DONE_WHEN_BODY="1. [ ] 判準一
 FLEET_BIN="$TEST_TMP/fleet-bin"; mkdir -p "$FLEET_BIN"
 cat > "$FLEET_BIN/fleet" <<EOF
 #!/usr/bin/env bash
+if [ "\${1:-}" = "whoami" ]; then
+  printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
+fi
 if [ "\${1:-}" = "task" ] && [ "\${2:-}" = "show" ]; then
   [ "\${FLEET_STUB_SHOW_FAIL:-0}" = "1" ] && { echo "fleet: courier unreachable" >&2; exit 1; }
   [ "\${FLEET_STUB_SHOW_NOISY:-0}" = "1" ] && echo "fleet: cached view, courier sync pending" >&2

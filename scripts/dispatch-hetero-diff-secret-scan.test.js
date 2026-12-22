@@ -69,6 +69,7 @@ function initRepo(dir, env) {
 function railEnv(dir) {
   const env = { ...process.env };
   env.AUTOPILOT_TEST_CN_GATE_OFF = '1';
+  env.FLEET_ADDRESS = 'testns/build/lane--claude';
   env.AUTOPILOT_NONCLAUDE_HOME_DENY = '0';
   env.DISPATCH_QUIET = '1';
   env.AUTOPILOT_DISPATCH_ROLE = 'probe-diff-secret-scan-fixture';

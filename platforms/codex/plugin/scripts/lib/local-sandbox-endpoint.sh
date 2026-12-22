@@ -1,5 +1,7 @@
 # local_sandbox_endpoint_listed <name>
-# One list: scripts/lib/local-sandbox-endpoints.json (PM 01M748P8G8).
+# One list: scripts/lib/local-sandbox-endpoints.json (PM 01M748P8G8), plus the
+# published model pool: a fleet.model-pool local_engines.dispatch row is a local
+# endpoint the same way (Fleet 01MAEC9WN3) — bwrap forced, no per-account edit.
 # Exit 0 = listed, 1 = not listed, 2 = registry unreadable or malformed.
 # The name is the predicate, compared case-insensitively. resolve-endpoint.sh
 # uppercases the name into AUTOPILOT_ENDPOINT_<NAME>_*, so QWEN_LOCAL and
@@ -19,6 +21,13 @@ local_sandbox_endpoint_listed() {
     if (!Array.isArray(list) || list.some((x) => typeof x !== "string" || x.length === 0)) process.exit(2);
     process.exit(list.some((x) => x.toLowerCase() === name) ? 0 : 1);
   ' "$_here/local-sandbox-endpoints.json" "$1"
+  local _rc=$?
+  [ "$_rc" -eq 1 ] || return "$_rc"
+  # Not in the tracked file: the published pool decides. Endpoint-name matching is
+  # by the endpoint column only (an id/model/alias never makes an endpoint name
+  # listed). Unreadable/absent pool (fleet down, no cache, no row) stays
+  # not-listed — the pre-pool behavior.
+  node "$_here/model-pool.js" pool-endpoint "$1" --field endpoint --endpoint-only >/dev/null 2>&1
 }
 
 # local_sandbox_endpoint_header <name> <header>
@@ -52,7 +61,11 @@ local_sandbox_endpoint_header() {
 }
 
 # local_sandbox_endpoint_no_token <name>
-# Exit 0 when endpoints.<name>.no_token is true. Exit 1 otherwise.
+# Exit 0 when endpoints.<name>.no_token is true, or when the published model pool
+# lists <name> WITH a base_url (a pool dispatch row carries no credential fields
+# by validation — lane identity is the seat proof, like the tracked no_token
+# records; a row without a base_url grants nothing, Fleet 01MAEC9WN3 round 4).
+# Exit 1 otherwise.
 local_sandbox_endpoint_no_token() {
   local _here
   _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -68,7 +81,13 @@ local_sandbox_endpoint_no_token() {
       if (k.toLowerCase() === name && v && v.no_token === true) process.exit(0);
     }
     process.exit(1);
-  ' "$_here/local-sandbox-endpoints.json" "$1"
+  ' "$_here/local-sandbox-endpoints.json" "$1" && return 0
+  # A published row grants no-token only when it carries a base_url: the tokenless
+  # probe needs an address to reach, and a row without one has nothing to serve
+  # (Fleet 01MAEC9WN3 round 4). A failed lookup (no row, unreadable pool) denies too.
+  local _pool_base
+  _pool_base="$(node "$_here/model-pool.js" pool-endpoint "$1" --field base_url --endpoint-only 2>/dev/null)" || return 1
+  [ -n "$_pool_base" ]
 }
 
 # local_sandbox_worktree_parent

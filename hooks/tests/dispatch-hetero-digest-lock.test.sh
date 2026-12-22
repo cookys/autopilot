@@ -58,6 +58,9 @@ cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
 state="$FAKE_DIR/locks"
 me="${FAKE_MEMBER:-direct}"
+case "$1" in
+  whoami) printf '{"address":"ns/box/alpha","courier":"box"}\n'; exit 0 ;;
+esac
 case "$1 $2" in
   'lock acquire')
     name="$3"

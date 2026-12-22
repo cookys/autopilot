@@ -1292,7 +1292,7 @@ reap_sandbox_config_dir() {
   fi
   SANDBOX_ARGV=()
   if [ -n "${EXAM_KEY_PROXY_PID:-}" ]; then
-    kill "$EXAM_KEY_PROXY_PID" 2>/dev/null || true
+    opencode_seal_proxy_alive "$EXAM_KEY_PROXY_PID" && kill "$EXAM_KEY_PROXY_PID" 2>/dev/null || true
     wait "$EXAM_KEY_PROXY_PID" 2>/dev/null || true
     EXAM_KEY_PROXY_PID=""
   fi
@@ -4906,6 +4906,24 @@ opencode_seal_git_setup() {
     git read-tree "$head" >/dev/null 2>&1 || return 1
   printf 'gitdir: /opt/gitdir\n' > "$ptr" || return 1
   return 0
+}
+# opencode_seal_proxy_alive <pid>: kill -0 alone treats an unreaped zombie as alive,
+# so probe /proc state first and count Z/X as dead; unknown states stay alive (fail closed).
+opencode_seal_proxy_alive() {
+  local pid="${1:-}" stat_line rest state
+  [ -n "$pid" ] || return 1
+  if [ -r "/proc/$pid/stat" ]; then
+    IFS= read -r stat_line < "/proc/$pid/stat" 2>/dev/null || return 1
+    case "$stat_line" in
+      *") "*)
+        rest="${stat_line##*) }"
+        state="${rest%% *}"
+        case "$state" in Z*|X*) return 1 ;; esac
+        return 0 ;;
+      *) return 0 ;;
+    esac
+  fi
+  kill -0 "$pid" 2>/dev/null
 }
 opencode_seal_proxy_err_last() {
   local perr="$1" auth="$2" key="${OPENCODE_API_KEY:-}"
@@ -15794,7 +15812,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${SANDBOX:-off}" = "bwrap" ]; then
       if [ -n "${EXAM_KEY_PROXY_ENV_FAIL:-}" ] && [ -s "$EXAM_KEY_PROXY_ENV_FAIL" ]; then
         OPENCODE_SEAL_ENV_ERROR=1
-      elif [ -n "${EXAM_KEY_PROXY_PID:-}" ] && ! kill -0 "$EXAM_KEY_PROXY_PID" 2>/dev/null; then
+      elif [ -n "${EXAM_KEY_PROXY_PID:-}" ] && ! opencode_seal_proxy_alive "$EXAM_KEY_PROXY_PID"; then
         OPENCODE_SEAL_ENV_ERROR=1
       fi
     fi
@@ -16016,7 +16034,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     # sandbox-visible socket dir) and the proxy process liveness. Never proxy.err or worker output.
     if [ -n "${EXAM_KEY_PROXY_ENV_FAIL:-}" ] && [ -s "$EXAM_KEY_PROXY_ENV_FAIL" ]; then
       OPENCODE_SEAL_ENV_ERROR=1
-    elif [ -n "${EXAM_KEY_PROXY_PID:-}" ] && ! kill -0 "$EXAM_KEY_PROXY_PID" 2>/dev/null; then
+    elif [ -n "${EXAM_KEY_PROXY_PID:-}" ] && ! opencode_seal_proxy_alive "$EXAM_KEY_PROXY_PID"; then
       OPENCODE_SEAL_ENV_ERROR=1
     fi
   fi
@@ -16654,6 +16672,31 @@ fi
     fi
   fi
 fi
+}
+
+# A proxy-death round still owns the candidate edits already written to the worktree.
+# compute_artifacts normally captures them before classify_outcome; if a late write left
+# the tree dirty at the base commit after that pass, re-run the same gated capture so the
+# candidate commit is never lost when proxy death turns the outcome into engine_unavailable.
+exam_proxy_death_capture_commit() {
+  [ "${SANDBOX_ROOT:-host}" = "exam" ] || return 0
+  [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] || return 0
+  [ -n "${WT:-}" ] && [ -d "$WT" ] || return 0
+  [ -n "${DIFF_BASE_SHA:-}" ] || return 0
+  [ "${HEAD_SHA:-}" = "$DIFF_BASE_SHA" ] || return 0
+  [ -z "${SPARSE_VIOLATION:-}" ] || return 0
+  [ "${WRAPPER_SECRET_REJECTED:-0}" -eq 0 ] || return 0
+  [ "${WRAPPER_SCOPE_REJECTED:-0}" -eq 0 ] || return 0
+  [ "${STRICT_PRECOMMIT_REJECTED:-0}" -eq 0 ] || return 0
+  [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**' 2>/dev/null)" ] || return 0
+  compute_artifacts
+  if [ -n "${HEAD_SHA:-}" ] && [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ]; then
+    OUTCOME_COMMIT="$HEAD_SHA"
+    OUTCOME_FILES="$FILES"
+    OUTCOME_INS="$INS"
+    OUTCOME_DEL="$DEL"
+  fi
+  return 0
 }
 
 capture_scratch_files() {
@@ -18611,6 +18654,22 @@ detached_main() {
   mirror_sync
   compute_artifacts
   classify_outcome
+  exam_proxy_death_capture_commit
+  if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && { [ "${OUTCOME_STATUS:-}" != "committed" ] || [ "${SANDBOX_ROOT:-host}" = "exam" ]; }; then
+    if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${IS_OPENCODE:-0}" -ne 1 ]; then
+      CLASSIFIED_ERROR="exam_sandbox_unavailable"
+      OUTCOME_STATUS="engine_unavailable"
+      OUTCOME_ERR="engine unavailable (exam_sandbox_unavailable): exam sealed sandbox proxy failed"
+    else
+      CLASSIFIED_ERROR="opencode_seal_unavailable"
+      OUTCOME_STATUS="engine_unavailable"
+      OUTCOME_ERR="engine unavailable (opencode_seal_unavailable): opencode seal proxy failed"
+    fi
+    if [ -n "${OPENCODE_SEAL_PROXY_ERR:-}" ]; then
+      OUTCOME_ERR="$OUTCOME_ERR: $OPENCODE_SEAL_PROXY_ERR"
+    fi
+    OUTCOME_EXIT=1
+  fi
   # Detached child owns continuation WO terminalization; parent must not mark stale failed.
   # Closeout runs after this so a finalizer failure (keep outcome) is what gets recorded.
   if [ -n "${_CONT_WO_CLAIMED_ROOT:-}" ]; then
@@ -18834,7 +18893,7 @@ dispatch_detached_run() {
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
-    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
+    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
     declare -f token_seat_guard _reap_ccshim_env_dir 2>/dev/null || true
@@ -18849,9 +18908,9 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture \
+    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container opencode_seal_proxy_alive prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
-      capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
+      capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
@@ -19137,6 +19196,7 @@ trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
 mirror_sync
 compute_artifacts
 classify_outcome
+exam_proxy_death_capture_commit
 if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && { [ "${OUTCOME_STATUS:-}" != "committed" ] || [ "${SANDBOX_ROOT:-host}" = "exam" ]; }; then
   if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${IS_OPENCODE:-0}" -ne 1 ]; then
     CLASSIFIED_ERROR="exam_sandbox_unavailable"

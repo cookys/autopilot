@@ -721,6 +721,17 @@ EOS
     fail "$label: no host proxy found to kill"
   fi
   for i in $pids; do kill -TERM "$i" 2>/dev/null || true; done
+  i=0
+  while [ "$i" -lt 200 ]; do
+    local _live=0 _p _st
+    for _p in $pids; do
+      _st="$(ps -o stat= -p "$_p" 2>/dev/null | tr -d ' ')"
+      case "$_st" in ''|Z*|X*) ;; *) _live=1 ;; esac
+    done
+    [ "$_live" -eq 0 ] && break
+    sleep 0.02
+    i=$((i + 1))
+  done
   find "$WTPARENT" -maxdepth 3 -name "$ready" -delete 2>/dev/null || true
   i=0
   while kill -0 "$dpid" 2>/dev/null && [ "$i" -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
@@ -743,6 +754,10 @@ EOS
       "$label: sandbox auth value differs from the host value handed to the dispatcher"
   else
     fail "$label: death auth report missing (res: $res)"
+  fi
+  if [ -n "$death_wt" ]; then
+    assert_contains "$(git -C "$death_wt" show HEAD:exam-proxy-death-answer.txt 2>/dev/null || true)" 'edited' \
+      "$label: candidate edit is present in the committed tip"
   fi
   find "$WTPARENT" -maxdepth 3 -name "$ready" -delete 2>/dev/null || true
 }

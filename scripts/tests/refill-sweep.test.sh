@@ -702,7 +702,7 @@ rm -f "$MUT_ELIG"
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
 # Gateway capacity is independent of running state.
 board_live 8
-node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<8;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",waiting_on:"dependency",title:"running"}); for(let i=8;i<11;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"open",title:"open"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<8;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",waiting_on:"dependency",title:"running",refill_ok:true}); for(let i=8;i<11;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"open",title:"open",refill_ok:true}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
 make_locks 0
 out="$(bash "$SCRIPT" --seat alpha --dry-run --max-per-seat 3)"
 assert_contains "$out" '"running":8' 'running state consumes capacity'
@@ -714,7 +714,7 @@ assert_contains "$out" '"reason":"per_seat_cap"' 'running state blocks the fill'
 assert_file_absent "$FAKE_DIR/refill-called" 'full running state seat never dispatches'
 # One remaining gateway slot limits this round even with a higher override.
 board_live 7
-node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<7;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<7;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running",refill_ok:true}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
 out="$(bash "$SCRIPT" --seat alpha --dry-run --max-per-seat 3)"
 assert_contains "$out" '"max_start_per_round":1' 'round cap follows remaining seat capacity'
 board_live 0
@@ -737,7 +737,7 @@ assert_contains "$out" '"startable":3' 'missing map still counts candidates'
 assert_file_absent "$FAKE_DIR/refill-called" 'missing seat map never dispatches'
 # Stale running labels do not consume live capacity; unreadable board fails open.
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
-node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<15;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running"}); rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<15;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running",refill_ok:true}); rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate",refill_ok:true}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
 make_locks 0
 board_live 0
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
@@ -958,7 +958,7 @@ FLEET
 chmod +x "$FAKE_DIR/fleet"
 # The stuck case below expects the one-candidate queue (ticket A alone), the fixture the block
 # above replaced with the three-ticket one: restore it before handing back to the suite.
-node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<15;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running"}); rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<15;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running",refill_ok:true}); rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate",refill_ok:true}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
 board_live 0
 # The refill picker excludes a task after two identical failures; sweep must agree.
 printf '%s\n' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' > "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
@@ -1058,6 +1058,99 @@ FLEET
 chmod +x "$FAKE_DIR/fleet"
 # Restore the default open queue the later cases expect.
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
+# ---- segment (4): a >300KB unmarked queue exits early with one node child and no scan ----
+# Old argv delivery hit E2BIG on a real-sized queue and fell back to the full scan. The
+# fake fleet logs every call; the board and git wrappers log any scan. Empty list + no
+# refill_ok field => no marked ticket: no task show, no approvals, no lock/board/git scan.
+LQ_DIR="$TEST_TMP/large-queue"; mkdir -p "$LQ_DIR/gitbin"
+export AUTOPILOT_REFILL_OK_FILE="$LQ_DIR/refill-ok.tsv"
+rm -f "$AUTOPILOT_REFILL_OK_FILE"
+node -e '
+  const fs = require("fs");
+  const rows = [];
+  const title = "large queue row without any marker field ".repeat(5);
+  for (let i = 0; i < 2200; i++) {
+    const id = ("01" + String(i).padStart(24, "0")).slice(0, 26);
+    rows.push({ task_id: id, state: "open", priority: "P2", title, created_at: "2026-12-20T00:00:00Z" });
+  }
+  fs.writeFileSync(process.argv[1], JSON.stringify(rows));
+' "$LQ_DIR/queue"
+[ "$(wc -c < "$LQ_DIR/queue")" -gt 307200 ] || fail 'large queue: fixture is over 300KB'
+: > "$LQ_DIR/fleet-calls"; rm -f "$LQ_DIR/git-calls" "$LQ_DIR/board-calls"
+cat > "$LQ_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$LQ_DIR/fleet-calls"
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'task list') exit 1 ;;
+  'tasks --assignee') cat "$LQ_DIR/queue" ;;
+  'lock list') echo '[]' ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'peers --json') printf '[]\n' ;;
+  'task show') printf '{"title":"unexpected show"}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
+  *) exit 0 ;;
+esac
+FLEET
+chmod +x "$LQ_DIR/fleet"
+cat > "$LQ_DIR/board.js" <<'BOARD'
+const fs = require('fs');
+fs.appendFileSync(process.env.LQ_DIR + '/board-calls', 'called\n');
+process.stdout.write('{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}\n');
+BOARD
+cat > "$LQ_DIR/gitbin/git" <<GIT
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$LQ_DIR/git-calls"
+exec /usr/bin/git "\$@"
+GIT
+chmod +x "$LQ_DIR/gitbin/git"
+export LQ_DIR
+lq_run() { # <script> -> stdout, stderr to $LQ_DIR/stderr
+  PATH="$LQ_DIR/gitbin:$PATH" AUTOPILOT_FLEET_BIN="$LQ_DIR/fleet" \
+    REFILL_SWEEP_BOARD_JS="$LQ_DIR/board.js" REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" \
+    REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" \
+    bash "$1" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$LQ_DIR/stderr"
+}
+out="$(lq_run "$SCRIPT")"; lq_rc=$?
+assert_eq "$lq_rc" '0' 'large queue: exits 0'
+assert_contains "$out" '"no_scan":true' 'large queue: early-exit row says no scan'
+assert_contains "$out" '"reason":"no_refill_optin"' 'large queue: early-exit reason is no_refill_optin'
+assert_contains "$out" '"no_refill_optin_skipped":2200' 'large queue: every unmarked row is counted'
+assert_eq "$(grep -c 'task show' "$LQ_DIR/fleet-calls" 2>/dev/null || true)" '0' 'large queue: no task show on the early exit'
+assert_eq "$(grep -c 'task approvals' "$LQ_DIR/fleet-calls" 2>/dev/null || true)" '0' 'large queue: no approvals on the early exit'
+assert_eq "$(grep -c 'lock list' "$LQ_DIR/fleet-calls" 2>/dev/null || true)" '0' 'large queue: no lock census scan'
+assert_eq "$(grep -c 'child live' "$LQ_DIR/fleet-calls" 2>/dev/null || true)" '0' 'large queue: no child/progress scan'
+assert_file_absent "$LQ_DIR/board-calls" 'large queue: no board scan'
+assert_file_absent "$LQ_DIR/git-calls" 'large queue: no worktree/git scan'
+if [ -x /usr/bin/time ]; then
+  /usr/bin/time -f '%U %S' -o "$LQ_DIR/cpu" bash -c 'PATH="'"$LQ_DIR"'/gitbin:$PATH" AUTOPILOT_FLEET_BIN="'"$LQ_DIR"'/fleet" REFILL_SWEEP_BOARD_JS="'"$LQ_DIR"'/board.js" REFILL_SWEEP_CHECK_MERGED_JS="'"$FAKE_DIR"'/check.js" REFILL_SWEEP_REFILL_SH="'"$FAKE_DIR"'/refill" bash "'"$SCRIPT"'" --repo-root "'"$REPO_ROOT"'" --seat alpha --dry-run --json >/dev/null 2>/dev/null' || true
+  lq_cpu="$(awk '{print $1+$2}' "$LQ_DIR/cpu" 2>/dev/null || echo 9)"
+  awk -v v="$lq_cpu" 'BEGIN { exit (v < 2.0) ? 0 : 1 }' || fail "large queue: user+sys CPU ${lq_cpu}s is not under 2s"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
+# Negative control: neutralize the early exit — the full scan must run (lock/board/git).
+LQ_MUT="$LQ_DIR/mutant"; mkdir -p "$LQ_MUT"
+cp "$SCRIPT" "$LQ_MUT/refill-sweep.sh"
+ln -s "$REPO_ROOT/scripts/lib" "$LQ_MUT/lib"
+python3 -c "
+s = open('$LQ_MUT/refill-sweep.sh').read()
+old = 'if [ \"\$_prescan_rc\" -eq 10 ]; then'
+assert old in s
+s = s.replace(old, 'if false; then')
+open('$LQ_MUT/refill-sweep.sh', 'w').write(s)
+"
+: > "$LQ_DIR/fleet-calls"; rm -f "$LQ_DIR/git-calls" "$LQ_DIR/board-calls"
+mut_lq="$(lq_run "$LQ_MUT/refill-sweep.sh")"
+assert_not_contains "$mut_lq" '"no_scan":true' 'large queue NEG: removing the early exit does the full scan'
+mut_scan=0
+[ -s "$LQ_DIR/board-calls" ] && mut_scan=1
+[ -s "$LQ_DIR/git-calls" ] && mut_scan=1
+grep -q 'lock list' "$LQ_DIR/fleet-calls" 2>/dev/null && mut_scan=1
+assert_eq "$mut_scan" '1' 'large queue NEG: lock/board/git scan runs without the early exit'
+unset AUTOPILOT_REFILL_OK_FILE
+
 # Fleet discovery must work without a PATH entry, and lock warnings stay on stderr.
 mkdir -p "$HOME/.local/bin"
 cp "$FAKE_DIR/fleet" "$HOME/.local/bin/fleet"
@@ -1075,7 +1168,7 @@ assert_contains "$out" '"seat":"ns/box/alpha"' 'home fleet fallback and lock war
 # "already running". Old code let every child inherit fd 9, so a leftover child held the lock.
 LOCK_TEST_DIR="$TEST_TMP/lock-test"
 mkdir -p "$LOCK_TEST_DIR"
-printf '[]\n' > "$LOCK_TEST_DIR/queue"
+printf '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"marked","refill_ok":true}]\n' > "$LOCK_TEST_DIR/queue"
 LOCK_FLEET="$TEST_TMP/lock-fleet"
 cat > "$LOCK_FLEET" <<'FLEET'
 #!/usr/bin/env bash
@@ -1096,6 +1189,7 @@ case "$1 $2" in
     printf '\n' ;;
   'child live') printf '{"seats":[]}\n' ;;
   'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   'tasks --assignee') cat "$LOCK_TEST_DIR/queue" ;;
   *) exit 1 ;;
 esac

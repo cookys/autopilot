@@ -1,15 +1,18 @@
 'use strict'
 // refill-optin.js — the refill opt-in decision, shared by every automatic refill
 // entry (dispatch-refill.sh --target round, classic PICK, pinned --task,
-// refill-sweep.sh seat_queue_rows). PURE: no I/O; the caller reads the list file
+// refill-sweep.sh seat_queue_rows). The mark is read ONLY from the queue row's
+// `refill_ok` field and the local transitional list — never by calling
+// `fleet task show` per ticket (task show is only for a marked ticket's body /
+// live_service check). PURE: no I/O; the caller reads the list file
 // (readRefillOkList is the one file-touching helper, kept here so the format
 // lives in exactly one place) and fetches `fleet task show` / `fleet task
-// approvals` through ctx-supplied functions.
+// approvals` through ctx-supplied functions for marked rows only.
 //
 // ORDER (load-bearing, first match wins):
 //   1. row.refill_ok === true  → opt-in.  false → no (beats the list).
-//   2. row.refill_ok === null / absent → the local list: only an exact
-//      `yes` entry for this id opts in.
+//   2. row.refill_ok missing / null / empty string → the local list: only an
+//      exact `yes` entry for this id opts in.
 //   3. anything else (string "true", number, object) → no, and the list is
 //      NEVER consulted for such rows.
 // Reason for every no: no_refill_optin.
@@ -33,7 +36,7 @@ function isRefillOptedIn(row, list) {
   if (!row || typeof row !== 'object') return false
   const v = row.refill_ok
   if (typeof v === 'boolean') return v
-  if (v === null || v === undefined) {
+  if (v === null || v === undefined || v === '') {
     return !!(list && list.get(row.task_id || row.id) === 'yes')
   }
   return false // non-boolean (e.g. string "true"): never look at the list

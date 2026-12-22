@@ -18,11 +18,13 @@ test('boolean field wins outright', () => {
   assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: true }, new Map()), true)
 })
 
-test('null / absent field falls back to the exact list entry', () => {
+test('null / absent / empty field falls back to the exact list entry', () => {
   assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: null }, new Map([[ID, 'yes']])), true)
   assert.equal(isRefillOptedIn({ task_id: ID }, new Map([[ID, 'yes']])), true)
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: '' }, new Map([[ID, 'yes']])), true)
   assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: null }, new Map([[ID, 'no']])), false)
-  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: null }, new Map()), false)
+  assert.equal(isRefillOptedIn({ task_id: ID }, new Map()), false)
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: '' }, new Map()), false)
   assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: null }, null), false)
 })
 

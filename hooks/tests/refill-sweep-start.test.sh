@@ -75,6 +75,7 @@ case "$1 $2" in
   'lock list') cat "$FAKE_DIR/locked" 2>/dev/null || true ;;
   'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   'tasks --assignee') if [ "${TWO_SEATS:-0}" = 1 ]; then case "$3" in */beta|beta) cat "$FAKE_DIR/queue-beta" ;; *) cat "$FAKE_DIR/queue-alpha" ;; esac; else cat "$FAKE_DIR/queue"; fi ;;
   *) exit 1 ;;
 esac
@@ -124,7 +125,7 @@ CHECK
 export REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js"
 
 cat > "$FAKE_DIR/queue" <<'QUEUE'
-[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"first"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1","title":"second"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P2","title":"third"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","priority":"P2","title":"fourth"}]
+[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","refill_ok":true,"title":"first"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1","refill_ok":true,"title":"second"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P2","refill_ok":true,"title":"third"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","priority":"P2","refill_ok":true,"title":"fourth"}]
 QUEUE
 
 # The seat map names this repo for alpha; the merged check is the fake above (exit 0 = clear).
@@ -182,7 +183,7 @@ assert_eq "$(count_lines "$FAKE_CALLS")" '4' 'round3: total dispatches still fou
 # waiting_on and H never enters the candidates, but E and F still start this round — a single
 # waiting ticket must not idle the whole seat.
 cat > "$FAKE_DIR/queue" <<'QUEUE4'
-[{"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"open","priority":"P1","title":"fifth"},{"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","priority":"P1","title":"sixth"},{"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","priority":"P0","waiting_on":"release:hub@abc1234","title":"waiting typed"},{"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"task_accepted","priority":"P0","title":"accepted not open"}]
+[{"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"open","priority":"P1","refill_ok":true,"title":"fifth"},{"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","priority":"P1","refill_ok":true,"title":"sixth"},{"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","priority":"P0","waiting_on":"release:hub@abc1234","refill_ok":true,"title":"waiting typed"},{"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"task_accepted","priority":"P0","refill_ok":true,"title":"accepted not open"}]
 QUEUE4
 : > "$FAKE_CALLS"
 : > "$FAKE_DIR/locked"
@@ -218,7 +219,7 @@ assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$((
 # read String({}) as "[object Object]" and stranded every requeued ticket). The two plain tickets
 # still start: one parked ticket must never idle the seat.
 cat > "$FAKE_DIR/queue" <<'QUEUE5'
-[{"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"waiting","priority":"P0","title":"parked ticket"},{"task_id":"01KKKKKKKKKKKKKKKKKKKKKKKK","state":"open","priority":"P0","title":"長期用量收件 不可派"},{"task_id":"01ZZZZZZZZZZZZZZZZZZZZZZZZ","state":"queued","priority":"P0","title":"長期用量收件 不可派"},{"task_id":"01YYYYYYYYYYYYYYYYYYYYYYYY","state":"open","priority":"P1","waiting_on":{},"title":"requeued empty wait"},{"task_id":"01MMMMMMMMMMMMMMMMMMMMMMMM","state":"open","priority":"P1","title":"plain seventh"},{"task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","state":"open","priority":"P2","title":"plain eighth"}]
+[{"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"waiting","priority":"P0","refill_ok":true,"title":"parked ticket"},{"task_id":"01KKKKKKKKKKKKKKKKKKKKKKKK","state":"open","priority":"P0","refill_ok":true,"title":"長期用量收件 不可派"},{"task_id":"01ZZZZZZZZZZZZZZZZZZZZZZZZ","state":"queued","priority":"P0","refill_ok":true,"title":"長期用量收件 不可派"},{"task_id":"01YYYYYYYYYYYYYYYYYYYYYYYY","state":"open","priority":"P1","waiting_on":{},"refill_ok":true,"title":"requeued empty wait"},{"task_id":"01MMMMMMMMMMMMMMMMMMMMMMMM","state":"open","priority":"P1","refill_ok":true,"title":"plain seventh"},{"task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","state":"open","priority":"P2","refill_ok":true,"title":"plain eighth"}]
 QUEUE5
 : > "$FAKE_CALLS"
 : > "$FAKE_DIR/locked"
@@ -275,13 +276,13 @@ assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$((
 # marker class instead of collapsing all three. RED before GREEN. The replacement is EMPTY-safe:
 # the marker check is a standalone `if (notDispatchable(r)) ...` line, so the mutation forces its
 # condition to false and leaves the program syntactically whole.
-MUT5="$SCRIPT_DIR/.refill-sweep-mutant5.$$.sh"
-sed_mutant "$SCRIPT" "$MUT5" \
-  's/if (notDispatchable(r)) {/if (false) {/' \
+MUT5="$SCRIPT_DIR/lib/.dispatch-eligibility-mutant5.$$.js"
+sed_mutant "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUT5" \
+  's/if (notDispatchable(row)) return/if (false) return/' \
   || fail 'negative control (round 5): mutation anchor missed'
 : > "$FAKE_CALLS"
 : > "$FAKE_DIR/locked"
-out_m5="$(bash "$MUT5" --repo-root "$REPO_ROOT" --json 2>/dev/null)"
+out_m5="$(REFILL_SWEEP_ELIGIBILITY_JS="$MUT5" bash "$SCRIPT" --repo-root "$REPO_ROOT" --json 2>/dev/null)"
 rc_m5=$?
 # The mutant must have PRODUCED a row: an empty output means the mutant itself broke (e.g. a
 # scratch copy that cannot resolve $SELF_DIR/lib/dispatch-skip.js), not that the marker class
@@ -345,8 +346,8 @@ assert_eq "$(count_lines "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl")" "$js
 # ---- seat-floor exclusion and controls: fresh state for each independent round ----
 export TWO_SEATS=1
 mkdir -p "$XDG_CONFIG_HOME/fleet"
-printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"alpha task"}]' > "$FAKE_DIR/queue-alpha"
-printf '%s\n' '[{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1","title":"beta task"}]' > "$FAKE_DIR/queue-beta"
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","refill_ok":true,"title":"alpha task"}]' > "$FAKE_DIR/queue-alpha"
+printf '%s\n' '[{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1","refill_ok":true,"title":"beta task"}]' > "$FAKE_DIR/queue-beta"
 run_floor_case() {
   local name="$1"; shift
   export AUTOPILOT_STATE_DIR="$TEST_TMP/floor-$name"

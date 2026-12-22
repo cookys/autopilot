@@ -107,6 +107,7 @@ case "$1 $2" in
   "lock list") printf '[]\n' ;;
   "child live") printf '{"seats":[]}\n' ;;
   "task show") printf '{"assignee":{"member":"alpha"}}\n' ;;
+  "task approvals") printf '{"approvals":[]}\n' ;;
   "tasks --assignee")
     seat="${3##*/}"
     cat "$FAKE/queue-$seat" 2>/dev/null || printf '[]\n'
@@ -151,7 +152,7 @@ def ids(prefix, n):
         # 26-char Crockford-ish id, digits and A only.
         tail = f"{i:02d}"
         tid = (prefix + tail).ljust(26, "A")[:26]
-        rows.append({"task_id": tid, "state": "open", "priority": "P1", "title": f"t{prefix}{i}", "revision": f"rev{prefix}{i}"})
+        rows.append({"task_id": tid, "state": "open", "priority": "P1", "title": f"t{prefix}{i}", "revision": f"rev{prefix}{i}", "refill_ok": True})
     return rows
 open(os.path.join(fake, "queue-alpha"), "w").write(json.dumps(ids("01AAAAA", 9)))
 open(os.path.join(fake, "queue-beta"), "w").write(json.dumps(ids("01BBBBB", 2)))

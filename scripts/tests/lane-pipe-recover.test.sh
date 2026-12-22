@@ -58,7 +58,7 @@ STUB
 chmod +x "$TEST_TMP/resolve" "$TEST_TMP/ticket-run" 
 
 install_fleet() { # <queue-json>
-  printf '%s\n' "$1" > "$TEST_TMP/queue.json"
+  printf '%s\n' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const rows=JSON.parse(s); for(const r of rows) { r.refill_ok=true; if (!r.title) r.title="test"; } process.stdout.write(JSON.stringify(rows))})' > "$TEST_TMP/queue.json"
   cat > "$AUTOPILOT_FLEET_BIN" <<EOF
 #!/usr/bin/env bash
 case "\$1 \$2" in
@@ -67,6 +67,7 @@ case "\$1 \$2" in
   'lock acquire') echo "acquired: \$3" ;;
   'lock release') echo "released: \$3" ;;
   'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 0 ;;
 esac
 EOF
@@ -262,7 +263,8 @@ case "$1 $2" in
   'whoami ') printf '  ns/box/alpha\n' ;;
   'lock list') printf '\n' ;;
   'child live') printf '{"seats":[]}\n' ;;
-  'tasks --assignee') printf '[]\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
+  'tasks --assignee') printf '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"marked","refill_ok":true}]\n' ;;
   *) exit 0 ;;
 esac
 FLEET

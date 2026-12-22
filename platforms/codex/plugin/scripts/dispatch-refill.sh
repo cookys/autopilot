@@ -344,93 +344,92 @@ fleet_approvals_row() {
 }
 
 # ---- early-exit pre-scan (Fleet-Task 01MAF6JC0RNHA6TMDY6MF16KK9, section 4) ----
-# One queue read + one list read: when NO row is opted in (and --task is not
-# pinned, or the pin itself is not opted in), the round ends here — no flock
-# work, no worktree / git / merged checks, no census beyond the line below.
+# One queue read + one list read, parsed and judged in ONE node child: the
+# mark is only the queue row's refill_ok field or the local transitional list;
+# a missing/empty field not on the list is unmarked (no per-ticket task show
+# to look for a mark). When NO row is opted in (and --task is not pinned, or
+# the pin itself is not opted in), the round ends here — no flock work, no
+# worktree / git / merged / approvals work, no census beyond the line below.
 # A queue read failure is an ERROR (exit 3), never "nothing opted in".
+refill_optin_prescan_judge() { # <pinned:0|1> <pinned-id> ; queue/show JSON on stdin
+  node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      const isPinned = process.argv[2] === "1";
+      let rows;
+      try {
+        const j = JSON.parse(s);
+        if (isPinned) {
+          const row = j && j.task && typeof j.task === "object" ? j.task : j;
+          const r = row && typeof row === "object" ? row : {};
+          if (r.task_id === undefined && r.id === undefined && process.argv[3]) r.task_id = process.argv[3];
+          rows = [r];
+        } else {
+          if (!Array.isArray(j)) process.exit(65);
+          rows = j;
+        }
+      } catch { process.exit(isPinned ? 0 : 65); }
+      let isRefillOptedIn, readRefillOkList, refillOkFilePath;
+      try {
+        ({ isRefillOptedIn, readRefillOkList, refillOkFilePath } = require(process.argv[1]));
+      } catch { process.exit(isPinned ? 0 : 1); }
+      const listRes = readRefillOkList(refillOkFilePath());
+      const list = listRes.map;
+      let marked = 0, skipped = 0;
+      for (const r of rows) {
+        if (!r || typeof r !== "object") continue;
+        const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
+        if (!isPinned && !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
+        if (isRefillOptedIn(r, list)) marked++; else skipped++;
+      }
+      if (marked === 0) {
+        process.stdout.write(skipped + "\t" + (listRes.status || "ok"));
+        process.exit(10);
+      }
+      process.exit(0);
+    });' "$REFILL_OPTIN_JS" "$1" "${2:-}"
+}
+
 refill_optin_prescan() {
-  local queue_json="" list_json="" q_rc=0
+  local queue_json="" q_rc=0 jrc=0 jout=""
   if [ -n "$TASK_PIN" ]; then
-    # The pin's own opt-in is decided by its show row; the list is consulted
-    # only when the show lacks the field.
-    list_json="$(node -e '
-      const { readRefillOkList, refillOkFilePath } = require(process.argv[1]);
-      const r = readRefillOkList(refillOkFilePath());
-      process.stdout.write(JSON.stringify({ status: r.status, entries: [...r.map.entries()] }));
-    ' "$REFILL_OPTIN_JS" 2>/dev/null)" || list_json=""
-    [ -n "$list_json" ] || return 0
+    # The pin's own show row supplies the queue-row field; the list is read by
+    # the same single judge child. Missing/empty field + no list entry is
+    # unmarked here (no fall-through to another show/approvals read).
     queue_json="$(fleet_show_row "$TASK_PIN")" || queue_json=""
     [ -n "$queue_json" ] || return 0
-    # Only a DEFINITE no here short-circuits: boolean false, or a non-boolean
-    # value. Missing/null falls through to the pinned gate, which consults
-    # the list and refuses with no_refill_optin (show unreadable → skip).
-    if ! printf '%s' "$queue_json" | node -e '
-      let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-        try {
-          const { isRefillOptedIn } = require(process.argv[1]);
-          const j = JSON.parse(s); const row = j && j.task && typeof j.task === "object" ? j.task : j;
-          if (row.refill_ok === undefined || row.refill_ok === null) process.exit(0);
-          const l = JSON.parse(process.argv[2]);
-          const list = new Map(l.entries || []);
-          process.exit(isRefillOptedIn(row, list) ? 0 : 1);
-        } catch { process.exit(0); }
-      });' "$REFILL_OPTIN_JS" "$list_json" 2>/dev/null; then
-      echo "refill: no opted-in tickets (no_refill_optin skipped=1); no scan performed" >&2
-      return 10
-    fi
+    jout="$(printf '%s' "$queue_json" | refill_optin_prescan_judge 1 "$TASK_PIN")" || jrc=$?
+    if [ "$jrc" -eq 10 ]; then printf '%s' "$jout"; return 10; fi
     return 0
   fi
   queue_json="$(timeout 20 "$FLEET" task list --assignee "$SEAT" --json 2>/dev/null)" || q_rc=$?
-  if [ "$q_rc" -ne 0 ] || ! printf '%s' "$queue_json" | node -e 'try { process.exit(Array.isArray(JSON.parse(require("fs").readFileSync(0, "utf8"))) ? 0 : 1); } catch { process.exit(1); }' 2>/dev/null; then
-    queue_json="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && q_rc=0 || q_rc=$?
+  if [ "$q_rc" -eq 0 ]; then
+    jrc=0; jout=""
+    jout="$(printf '%s' "$queue_json" | refill_optin_prescan_judge 0 "")" || jrc=$?
+    case "$jrc" in
+      0) return 0 ;;
+      10) printf '%s' "$jout"; return 10 ;;
+    esac
   fi
-  if [ "$q_rc" -ne 0 ] || ! printf '%s' "$queue_json" | node -e 'try { process.exit(Array.isArray(JSON.parse(require("fs").readFileSync(0, "utf8"))) ? 0 : 1); } catch { process.exit(1); }' 2>/dev/null; then
+  queue_json="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && q_rc=0 || q_rc=$?
+  if [ "$q_rc" -ne 0 ]; then
     echo "dispatch-refill: fleet queue unreadable (no JSON array); nothing dispatched" >&2
     return 3
   fi
-  list_json="$(node -e '
-    const { readRefillOkList, refillOkFilePath } = require(process.argv[1]);
-    const r = readRefillOkList(refillOkFilePath());
-    process.stdout.write(JSON.stringify({ status: r.status, entries: [...r.map.entries()] }));
-  ' "$REFILL_OPTIN_JS" 2>/dev/null)" || list_json=""
-  [ -n "$list_json" ] || return 3
-  local prescan_out
-  prescan_out="$(printf '%s' "$queue_json" | node -e '
-    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-      try {
-        const { isRefillOptedIn } = require(process.argv[1]);
-        const rows = JSON.parse(s); const l = JSON.parse(process.argv[2]);
-        const list = new Map(l.entries || []);
-        let marked = 0, skipped = 0, undecidable = 0;
-        for (const r of rows) {
-          if (!r || typeof r !== "object") continue;
-          const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
-          if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
-          if (r.refill_ok === null || r.refill_ok === undefined) {
-            // The mark may live in `task show` or the list: undecidable from
-            // the queue row alone, so the prescan must not claim "no marked".
-            if (isRefillOptedIn(r, list)) marked++; else undecidable++;
-            continue;
-          }
-          if (isRefillOptedIn(r, list)) marked++; else skipped++;
-        }
-        process.stdout.write(marked + "\t" + skipped + "\t" + undecidable);
-      } catch { process.exit(2); }
-    });' "$REFILL_OPTIN_JS" "$list_json" 2>/dev/null)" || return 3
-  local marked="${prescan_out%%$'\t'*}" rest skipped undecidable
-  rest="${prescan_out#*$'\t'}"
-  skipped="${rest%%$'\t'*}"
-  undecidable="${rest##*$'\t'}"
-  case "$marked" in ''|*[!0-9]*) return 3 ;; esac
-  case "$skipped" in ''|*[!0-9]*) skipped=0 ;; esac
-  case "$undecidable" in ''|*[!0-9]*) undecidable=0 ;; esac
-  if [ "$marked" -eq 0 ] && [ "$undecidable" -eq 0 ]; then
-    local st; st="$(printf '%s' "$list_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).status||"ok")}catch{process.stdout.write("unreadable")}});' 2>/dev/null)"
-    [ "$st" = "ok" ] || refill_optin_status_line "$st" ""
-    echo "refill: no opted-in tickets (no_refill_optin skipped=$skipped); no scan performed" >&2
-    return 10
-  fi
-  return 0
+  jrc=0; jout=""
+  jout="$(printf '%s' "$queue_json" | refill_optin_prescan_judge 0 "")" || jrc=$?
+  case "$jrc" in
+    0) return 0 ;;
+    10) printf '%s' "$jout"; return 10 ;;
+  esac
+  echo "dispatch-refill: fleet queue unreadable (no JSON array); nothing dispatched" >&2
+  return 3
+}
+
+refill_optin_prescan_exit() { # <skipped-status-tsv> — the early-exit message + clean exit
+  local skipped="${1%%$'\t'*}" st="${1#*$'\t'}"
+  [ "$st" = "ok" ] || refill_optin_status_line "$st" ""
+  echo "refill: no opted-in tickets (no_refill_optin skipped=${skipped:-0}); no scan performed" >&2
+  exit 0
 }
 CENSUS_JSONL="$STATE_DIR_T/refill-census.jsonl"
 # The water-level flock is PER-SEAT (<state>/refill-target-<sanitized-seat>.lock): the path is
@@ -1546,15 +1545,15 @@ refill_pick_skip_from_show() { # <show-json>
 # round reports it as queue_unreadable (exit 0, census row) — the prescan
 # must not pre-empt that contract.
 if [ "$MANUAL" -eq 0 ] && [ -z "$TARGET" ]; then
-  _prescan_rc=0
-  refill_optin_prescan || _prescan_rc=$?
-  if [ "$_prescan_rc" -eq 10 ]; then exit 0; fi
+  _prescan_rc=0; _prescan_out=""
+  _prescan_out="$(refill_optin_prescan)" || _prescan_rc=$?
+  if [ "$_prescan_rc" -eq 10 ]; then refill_optin_prescan_exit "$_prescan_out"; fi
   if [ "$_prescan_rc" -ne 0 ]; then exit 3; fi
 fi
 if [ "$MANUAL" -eq 0 ] && [ -n "$TARGET" ]; then
-  _prescan_rc=0
-  refill_optin_prescan || _prescan_rc=$?
-  if [ "$_prescan_rc" -eq 10 ]; then exit 0; fi
+  _prescan_rc=0; _prescan_out=""
+  _prescan_out="$(refill_optin_prescan)" || _prescan_rc=$?
+  if [ "$_prescan_rc" -eq 10 ]; then refill_optin_prescan_exit "$_prescan_out"; fi
   # rc 3 (queue unreadable) falls through to the --target round's own
   # queue_unreadable handling.
 fi

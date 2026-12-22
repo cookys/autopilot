@@ -97,21 +97,19 @@ function eligibilityVerdict(row, ctx) {
   // ---- auto-refill opt-in (Fleet-Task 01MAF6JC0RNHA6TMDY6MF16KK9) ---------------------------------
   // Runs LAST: only a row that passes every other judgment is charged with
   // these. Manual (--task + --manual) callers pass ctx.manual and skip all
-  // three. c.optin is { list, show } — show(row) returns the `fleet task show`
-  // row when the list row lacks the refill_ok field (the caller owns the I/O
-  // and passes a function returning null when the show is unreadable; null
-  // then falls through to the list). ctx.approvals(row) returns
-  // { status: 'ok', approvals: [...] } or { status: 'unreadable' }.
+  // three. The mark is decided ONLY from the queue row's refill_ok field and
+  // the local list (refill-optin.js); task show is never consulted to find a
+  // mark. c.optin is { list, show, fetchBody } — show(row) returns the
+  // `fleet task show` row when a MARKED row still needs its body for the
+  // live_service check (the caller owns the I/O; null = unreadable).
+  // ctx.approvals(row) returns { status: 'ok', approvals: [...] } or
+  // { status: 'unreadable' }. Unmarked rows make no show/approvals calls.
   if (!c.manual) {
     if (!c.optin) return { ok: false, reason: 'no_refill_optin' } // fail closed: no opt-in evidence
-    let effRow = row
-    if (c.optin.show && (row.refill_ok === null || row.refill_ok === undefined)) {
-      const shown = c.optin.show(row)
-      if (shown && typeof shown === 'object') effRow = shown
-    }
-    if (!isRefillOptedIn(effRow, c.optin ? c.optin.list : null)) {
+    if (!isRefillOptedIn(row, c.optin.list)) {
       return { ok: false, reason: 'no_refill_optin' }
     }
+    let effRow = row
     // The queue row carries only the title; body / done_when live in `task
     // show`. A marked row whose body has not been read yet must still be
     // charged with the live_service and approval judgments on the full text.

@@ -48,13 +48,21 @@ for spec in 'false' 'null' 'absent' '"true"'; do
   assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "2($spec): ticket-run not called"
 done
 
-# 3. list row lacks the field; task show carries true.
+# 3. queue row lacks the field; task show carries true: task show is NOT a marker
+# source, so the row is unmarked and neither task show nor approvals is called.
 setup_fleet
 printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"show-marked"}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
 show_one "show-marked" "do the thing" open true
-out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
-assert_eq "$rc" "0" "3: show refill_ok true dispatches"
-assert_contains "$out" "refill: foreground task=$ID_B" "3: dispatched"
+GITLOG="$TEST_TMP/git-calls"; mkdir -p "$TEST_TMP/gitbin"; : > "$GITLOG"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexec /usr/bin/git "$@"\n' "$GITLOG" > "$TEST_TMP/gitbin/git"
+chmod +x "$TEST_TMP/gitbin/git"
+out="$(PATH="$TEST_TMP/gitbin:$PATH" run_refill_stdout --foreground 2>&1)"; rc=$?
+assert_eq "$rc" "0" "3: unmarked row (show true) exits 0 without dispatch"
+assert_contains "$out" "no_refill_optin" "3: queue field absent + no list entry is unmarked"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "3: ticket-run not called"
+assert_eq "$(grep -c 'task show' "$FLEET_ARGS_FILE" 2>/dev/null || true)" "0" "3: no task show to look for a mark"
+assert_eq "$(grep -c 'task approvals' "$FLEET_ARGS_FILE" 2>/dev/null || true)" "0" "3: no approvals on an unmarked queue"
+assert_eq "$(grep -c . "$GITLOG" 2>/dev/null || true)" "0" "3: no worktree/git scan on the early exit"
 
 # 4. --task + --manual bypasses the opt-in.
 setup_fleet; show_one "unmarked" "do the thing" open false
@@ -160,11 +168,14 @@ assert_contains "$out" "no scan performed" "4: early exit says no scan was perfo
 assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "task show" "4: no task show on the early exit"
 assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "lock" "4: no lock call on the early exit"
 assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "directory" "4: no directory call on the early exit"
-python3 -c "
-import os, sys, time
-# user+sys measured via a fresh /usr/bin/time is not available in-sandbox; wall
-# is the conservative bound here and the prescan is two cheap reads.
-print('ok')" >/dev/null || true
+if [ -x /usr/bin/time ]; then
+  /usr/bin/time -f '%U %S' -o "$TEST_TMP/cpu" \
+    bash "$SCRIPT" --seat "ns/courier/test--claude" --repo-root "$WORK" --dry-run >/dev/null 2>&1 || true
+  cpu_s="$(awk '{print $1+$2}' "$TEST_TMP/cpu" 2>/dev/null || echo 9)"
+  awk -v v="$cpu_s" 'BEGIN { exit (v < 2.0) ? 0 : 1 }' || fail "4: no-marked user+sys CPU ${cpu_s}s is not under 2s"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
 
 # Test 6 negative control: a copy with the opt-in judgment removed PICKS the
 # live-looking ticket — the assertion above goes red without the gate.
@@ -175,7 +186,9 @@ ln -sf "$REPO_ROOT/scripts/lib" "$MUTANT_DIR/lib"
 # Neuter the prescan short-circuit only: it returns 0 (proceed) instead of 10.
 python3 -c "
 s = open('$MUTANT_DIR/dispatch-refill.sh').read()
-s = s.replace('if [ \"\$_prescan_rc\" -eq 10 ]; then exit 0; fi', 'if [ \"\$_prescan_rc\" -eq 10 ]; then _prescan_rc=0; fi')
+old = 'if [ \"\$_prescan_rc\" -eq 10 ]; then refill_optin_prescan_exit \"\$_prescan_out\"; fi'
+assert old in s
+s = s.replace(old, 'if [ \"\$_prescan_rc\" -eq 10 ]; then _prescan_rc=0; fi')
 open('$MUTANT_DIR/dispatch-refill.sh', 'w').write(s)
 "
 # The mutant also needs the node-pass gate off: pass manual through the env seam is

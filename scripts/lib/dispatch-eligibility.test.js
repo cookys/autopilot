@@ -105,11 +105,25 @@ test('opt-in: false beats a list yes; null + list yes passes; null + list no / m
   assert.equal(eligibilityVerdict(row({ refill_ok: null }), absent).reason, 'no_refill_optin')
 })
 
-test('opt-in: list row missing the field, task show carries true', () => {
-  const ctx = { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ ...row({}), refill_ok: true }) } }
-  assert.equal(eligibilityVerdict(row({}), ctx).ok, true)
-  const unreadable = { ...OPTIN_CTX, optin: { list: new Map(), show: () => null } }
-  assert.equal(eligibilityVerdict(row({}), unreadable).reason, 'no_refill_optin')
+test('opt-in: a row missing the field is unmarked even when task show carries true (no show/approvals calls)', () => {
+  let shows = 0
+  let approvals = 0
+  const ctx = {
+    ...OPTIN_CTX,
+    optin: { list: new Map(), show: () => { shows++; return { ...row({}), refill_ok: true } } },
+    approvals: () => { approvals++; return { status: 'ok', approvals: [] } },
+  }
+  assert.equal(eligibilityVerdict(row({}), ctx).reason, 'no_refill_optin')
+  assert.equal(shows, 0, 'unmarked rows never call task show to look for a mark')
+  assert.equal(approvals, 0, 'unmarked rows never call approvals')
+  // A marked row still reads the body through show for the live_service check.
+  let bodyShows = 0
+  const marked = {
+    ...OPTIN_CTX,
+    optin: { list: new Map(), show: () => { bodyShows++; return { ...row({}), refill_ok: true, body: 'ok' } } },
+  }
+  assert.equal(eligibilityVerdict(row({ refill_ok: true }), marked).ok, true)
+  assert.equal(bodyShows, 1, 'marked row reads its body once for the live_service check')
 })
 
 test('opt-in runs after every other class and only when opted in', () => {
@@ -118,7 +132,7 @@ test('opt-in runs after every other class and only when opted in', () => {
 })
 
 test('go approvals: any record refuses; unreadable refuses; no record passes', () => {
-  const base = { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ ...row({}), refill_ok: true }) } }
+  const base = { ...OPTIN_CTX, optin: { list: new Map([[ID_ROW, 'yes']]), show: () => ({ ...row({}), refill_ok: true }) } }
   assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'ok', approvals: [{ by: 'pm' }] }) }).reason, 'has_go_approval')
   assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'unreadable' }) }).reason, 'approvals_unreadable')
   assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'ok', approvals: [] }) }).ok, true)

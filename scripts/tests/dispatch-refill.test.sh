@@ -341,8 +341,8 @@ PIN_NONE="01P1NN0NESEAT0000000000001"
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo '[{"task_id":"$PIN_OTHER","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","priority":"P0","title":"pinned-other"}]' ;;
- 'task list') echo '[{"task_id":"$PIN_OTHER","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","priority":"P0","title":"pinned-other"}]' ;;
+ 'tasks --assignee') echo '[{"task_id":"$PIN_OTHER","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","priority":"P0","title":"pinned-other","refill_ok":true}]' ;;
+ 'task list') echo '[{"task_id":"$PIN_OTHER","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","priority":"P0","title":"pinned-other","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
   'task show') echo '{"title":"pinned-other","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","waiting_on":null,"refill_ok":true}' ;;
@@ -363,8 +363,8 @@ assert_file_absent "$HOME/taskargs" 'pinseat: other-seat ticket does not reach t
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo '[{"task_id":"$PIN_SELF","state":"open","to":"alpha","assignee":"alpha","priority":"P0","title":"pinned-self"}]' ;;
- 'task list') echo '[{"task_id":"$PIN_SELF","state":"open","to":"alpha","assignee":"alpha","priority":"P0","title":"pinned-self"}]' ;;
+ 'tasks --assignee') echo '[{"task_id":"$PIN_SELF","state":"open","to":"alpha","assignee":"alpha","priority":"P0","title":"pinned-self","refill_ok":true}]' ;;
+ 'task list') echo '[{"task_id":"$PIN_SELF","state":"open","to":"alpha","assignee":"alpha","priority":"P0","title":"pinned-self","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
   'task show') echo '{"title":"pinned-self","state":"open","to":"alpha","assignee":"alpha","refill_ok":true}' ;;
@@ -387,8 +387,8 @@ assert_contains "$(cat "$HOME/args" 2>/dev/null)" "--fleet-task $PIN_SELF" 'pins
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed"}]' ;;
- 'task list') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed"}]' ;;
+ 'tasks --assignee') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed","refill_ok":true}]' ;;
+ 'task list') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
   'task show') echo '{"title":"unnamed","state":"open","refill_ok":true}' ;;
@@ -408,8 +408,8 @@ assert_contains "$(cat "$HOME/args" 2>/dev/null)" "--fleet-task $PIN_NONE" 'pins
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed"}]' ;;
- 'task list') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed"}]' ;;
+ 'tasks --assignee') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed","refill_ok":true}]' ;;
+ 'task list') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
   'task show') echo '{"title":"unnamed","state":"open","refill_ok":true}' ;;

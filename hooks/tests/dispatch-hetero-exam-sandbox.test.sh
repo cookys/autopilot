@@ -42,6 +42,15 @@ mkdir -p "$WTPARENT"
 PROMPT="$TEST_WORK/prompt.txt"
 printf 'edit answer.txt\n' > "$PROMPT"
 
+# On failure the dispatch refusal reason must be visible: the LAST JSON line on
+# stdout carries an error field; the message shows it plus the stderr tail —
+# the same contract as dispatch-hetero-opencode-seal.test.sh's seal_error_tail.
+seal_error_tail() {
+  local err_file="${1:-/dev/null}" err
+  err="$(printf '%s\n' "${OUT:-}" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const ls=s.trim().split("\n").filter(Boolean);for(let i=ls.length-1;i>=0;i--){try{const o=JSON.parse(ls[i]);if(o&&typeof o==="object"&&("error" in o)){process.stdout.write(String(o.error||"(empty error field)"));return}}catch{}}process.stdout.write("(no dispatch JSON on stdout)")})' 2>/dev/null)"
+  printf 'dispatch_error=%s | stderr_tail=%.600s' "$err" "$(tr '\n' ' ' <"$err_file" 2>/dev/null)"
+}
+
 # ── refusal: login-bound engines never start (works without bwrap) ────────────
 REFUSED_MARK="$TEST_WORK/codex-called"
 FAKE_CODEX="$TEST_WORK/codex"
@@ -79,7 +88,7 @@ RC=0
 OUT="$(cd "$SBX" && PATH="$FAILBIN:$PATH" "$SCRIPT" --no-verify-tip --sandbox-root exam --runner opencode \
   --model opencode-go/muse-spark-1.3-contributor --opencode-bin "$FAKE_OC_FAIL" --prompt-file "$PROMPT" \
   --context-window off --branch feat/exam-bwrapfail --worktree-parent "$WTPARENT" 2>"$TEST_TMP/bwrapfail.err")" || RC=$?
-assert_neq "$RC" "0" "bwrap failure under exam root exits nonzero"
+assert_neq "$RC" "0" "bwrap failure under exam root exits nonzero ($(seal_error_tail "$TEST_TMP/bwrapfail.err"))"
 if [ -e "$START_MARK" ]; then fail "engine started despite bwrap failure"; else assert_eq "0" "0" "sandbox failure does not start the engine"; fi
 
 # ── round-4 whitelist: a fake-home node is STAGED, never mounted from the ─────
@@ -166,7 +175,7 @@ OUT="$(cd "$LAUNCH_ROOT/repo" && env -u REPO_ROOT \
   --model opencode-go/muse-spark-1.3-contributor --opencode-bin "$LAUNCH_ROOT/bin/opencode" \
   --prompt-file "$LAUNCH_ROOT/prompt.txt" --context-window off --branch feat/launch-host \
   --sandbox off --worktree-parent "$LAUNCH_ROOT/wts" 2>"$TEST_TMP/launch.err")" || RC=$?
-assert_eq "$RC" "0" "host opencode run without exam flag exits 0 (stderr $(tail -c 300 "$TEST_TMP/launch.err"))"
+assert_eq "$RC" "0" "host opencode run without exam flag exits 0 (stderr $(tail -c 300 "$TEST_TMP/launch.err")) ($(seal_error_tail "$TEST_TMP/launch.err"))"
 LAUNCH_WT="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s.trim().split("\n").filter(Boolean).pop());process.stdout.write(o.worktree||"")}catch{}})')"
 if [ -f "$LAUNCH_LAUNCH_ARGV" ]; then
   EXPECTED_LAUNCH_ARGV="$(printf 'run\n--dir\n%s\n--pure\n-m\nopencode-go/muse-spark-1.3-contributor\n--format\njson' "$LAUNCH_WT")"
@@ -201,6 +210,147 @@ assert_contains "$OUT$(cat "$TEST_TMP/pair.err")" 'AUTOPILOT_ENDPOINT_EXAMLAN_TO
 assert_not_contains "$OUT$(cat "$TEST_TMP/pair.err")" "$OTHER_CLOUD_MARKER" \
   "dispatch refusal does not echo the unrelated cloud marker"
 if [ -e "$PAIR_CALLED" ]; then fail "named endpoint missing key still started the engine"; else assert_eq "0" "0" "named endpoint missing key never starts the engine"; fi
+
+# ── sealed setup unit block (no bwrap needed) ───────────────────────────────
+# The version probe runs BEFORE the formal sandbox exists (no SANDBOX_TMP,
+# EXAM_KEY_PROXY_SOCK_DIR or WT yet): its own mktemp scratch must be admitted
+# for its own calls only, an over-long proxy socket path must relocate to a
+# SHORT root (never the ambient TMPDIR), the node-mounts cache must not reuse a
+# deleted probe stage, and every failure must name what was rejected. The seal
+# functions are extracted from the dispatcher source so the test pins the
+# shipped code, not a copy.
+SEAL_FNS="$TEST_WORK/seal-fns.sh"
+awk '/^opencode_seal_auth_path\(\) \{$/{p=1} p{print} /^# sandbox_setup: make the per-dispatch scratch dir/{exit}' "$SCRIPT" > "$SEAL_FNS"
+if [ ! -s "$SEAL_FNS" ] || ! grep -q '^ccshim_exam_seal_setup()' "$SEAL_FNS"; then
+  fail "seal function extraction is stale (opencode_seal_auth_path..ccshim_exam_seal_setup not found in dispatch-hetero.sh)"
+  finalize_test
+fi
+cat > "$TEST_WORK/seal-unit-driver.sh" <<'EOS'
+#!/usr/bin/env bash
+# <mode> <seal-fns> <base> <short-root> <scripts-dir>
+#   mount-ok : probe-scratch admission semantics of opencode_seal_mount_ok
+#   cache    : the node-mounts cache must not reuse a deleted probe stage
+#   relocate : full ccshim_exam_seal_setup with a long ambient TMPDIR
+set -u
+mode="$1" seal_fns="$2" base="$3" short_root="$4"
+OPENCODE_SEAL_BASE_MOUNTS=(); OPENCODE_SEAL_NODE_MOUNTS=(); OPENCODE_SEAL_NODE_STAGE=""
+OPENCODE_SEAL=0; OPENCODE_SEAL_ENV_ERROR=0; OPENCODE_SEAL_MOUNT_ERR=""; OPENCODE_SEAL_PROXY_ERR=""
+SELF_DIR="$5"
+source "$seal_fns"
+unset SANDBOX_TMP EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_DIR WT
+if [ "$mode" = "relocate" ]; then
+  mkdir -p "$base/repo" "$short_root" "$base/tmp"
+  git -C "$base/repo" init -q -b develop
+  git -C "$base/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+  git -C "$base/repo" worktree add -q "$base/wt" -b "feat/seal-unit-$$" 2>/dev/null
+  WT="$base/wt"; export WT
+  long="$base/tmp/$(printf '%070s' '' | tr ' ' 'l')"
+  mkdir -p "$long"
+  export TMPDIR="$long" OPENCODE_SEAL_TMP_ROOT="$short_root" AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1
+  export EXAM_KEY_PROXY_UPSTREAM="http://127.0.0.1:1" ANTHROPIC_BASE_URL="http://127.0.0.1:1"
+  export ANTHROPIC_AUTH_TOKEN="fake-seal-unit-token-$$"
+  echo "decision: $(opencode_seal_short_sock_root)"
+  if ccshim_exam_seal_setup; then
+    sock="$EXAM_KEY_PROXY_SOCK_DIR/proxy.sock"
+    printf 'SETUP_OK sock_len=%s dir=%s perms=%s\n' "${#sock}" "$EXAM_KEY_PROXY_SOCK_DIR" "$(stat -c %a "$EXAM_KEY_PROXY_SOCK_DIR")"
+    kill "$EXAM_KEY_PROXY_PID" 2>/dev/null
+    rm -rf -- "$SANDBOX_TMP" "$EXAM_KEY_PROXY_DIR" "$EXAM_KEY_PROXY_SOCK_DIR"
+    exit 0
+  fi
+  printf 'SETUP_FAIL: %s\n' "${OPENCODE_SEAL_PROXY_ERR:-no diagnostic}"
+  exit 1
+fi
+VTMP="$base/probe-vtmp"; mkdir -p "$VTMP/home" "$VTMP/etc" "$VTMP/staged"
+OTHER="$base/other-exam"; mkdir -p "$OTHER"
+if [ "$mode" = "mount-ok" ]; then
+  opencode_seal_mount_ok "$VTMP/home" 2>/dev/null && { echo "FAIL accepted without current-exam"; exit 1; }
+  opencode_seal_mount_ok "$VTMP/home" "$VTMP" 2>/dev/null || { echo "FAIL rejected with own dir: $OPENCODE_SEAL_MOUNT_ERR"; exit 1; }
+  opencode_seal_mount_ok "$VTMP/home" "$OTHER" 2>/dev/null && { echo "FAIL accepted with a foreign dir"; exit 1; }
+  opencode_seal_mount_ok "$VTMP/home" 2>/dev/null && { echo "FAIL the extra dir leaked into later calls"; exit 1; }
+  echo "MOUNT_OK"
+  exit 0
+fi
+if [ "$mode" = "cache" ]; then
+  opencode_seal_ensure_node_mounts "$VTMP/staged" || { echo "FAIL probe-stage ensure: $OPENCODE_SEAL_MOUNT_ERR"; exit 1; }
+  rm -rf -- "$VTMP"
+  SANDBOX_TMP="$base/examseal"; mkdir -p "$SANDBOX_TMP"
+  opencode_seal_ensure_node_mounts || { echo "FAIL setup-stage ensure: $OPENCODE_SEAL_MOUNT_ERR"; exit 1; }
+  [ "$OPENCODE_SEAL_NODE_STAGE" = "$SANDBOX_TMP/staged" ] || { echo "FAIL cache stage is $OPENCODE_SEAL_NODE_STAGE"; exit 1; }
+  for m in "${OPENCODE_SEAL_NODE_MOUNTS[@]}"; do
+    case "$m" in "$base/probe-vtmp"/*) echo "FAIL mount source under the deleted probe stage: $m"; exit 1 ;; esac
+  done
+  echo "CACHE_OK"
+  exit 0
+fi
+echo "FAIL unknown mode $mode"; exit 2
+EOS
+chmod +x "$TEST_WORK/seal-unit-driver.sh"
+
+MO_OUT="$(bash "$TEST_WORK/seal-unit-driver.sh" mount-ok "$SEAL_FNS" "$TEST_WORK/unit-mo" "" "$REPO_ROOT/scripts" 2>&1)"
+assert_contains "$MO_OUT" "MOUNT_OK" \
+  "version-probe scratch: refused with no flag, admitted with its own dir only, foreign dir and later calls still refused (got: $MO_OUT)"
+
+CA_OUT="$(bash "$TEST_WORK/seal-unit-driver.sh" cache "$SEAL_FNS" "$TEST_WORK/unit-ca" "" "$REPO_ROOT/scripts" 2>&1)"
+assert_contains "$CA_OUT" "CACHE_OK" \
+  "node-mounts cache: a deleted probe stage is never reused by the formal sandbox (got: $CA_OUT)"
+
+UNIT_DEEP="$TEST_WORK/deep-root"
+for _u in 1 2 3 4 5 6; do UNIT_DEEP="$UNIT_DEEP/deeply-nested-exam-tmp-segment-for-socket-length"; done
+mkdir -p "$UNIT_DEEP"
+REL_OUT="$(bash "$TEST_WORK/seal-unit-driver.sh" relocate "$SEAL_FNS" "$TEST_WORK/unit-rel" "$UNIT_DEEP" "$REPO_ROOT/scripts" 2>&1)"
+# A root over the cap must NOT capture the relocated socket: the decision is
+# the short /tmp root. Where /tmp is writable (every real host) the whole
+# sealed setup then succeeds with the socket under the cap; where it is not,
+# the decision line is the pinned contract.
+if _tw="$(mktemp -d /tmp/qrp-exam-writable-XXXXXX 2>/dev/null)" && [ -n "$_tw" ]; then
+  rmdir "$_tw"
+  assert_contains "$REL_OUT" "SETUP_OK" \
+    "long TMPDIR: exam seal setup succeeds with a deep seal root (out: $(printf '%s' "$REL_OUT" | head -c 300))"
+  REL_LEN="$(printf '%s\n' "$REL_OUT" | sed -n 's/.*sock_len=\([0-9]*\).*/\1/p' | head -1)"
+  if [ -n "$REL_LEN" ] && [ "$REL_LEN" -le 107 ]; then
+    assert_eq "0" "0" "relocated proxy socket path stays under the 107-char cap (len $REL_LEN)"
+  else
+    fail "relocated proxy socket path over the cap (sock_len ${REL_LEN:-missing}): $REL_OUT"
+  fi
+  REL_DIR="$(printf '%s\n' "$REL_OUT" | sed -n 's/.*dir=\([^ ]*\).*/\1/p' | head -1)"
+  if [ -n "$REL_DIR" ]; then
+    case "$REL_DIR" in
+      "$UNIT_DEEP"/*) fail "relocated socket dir stayed under the too-long seal root: $REL_OUT" ;;
+      *) assert_eq "0" "0" "relocated socket dir escaped the too-long seal root ($REL_DIR)" ;;
+    esac
+  else
+    fail "relocated socket dir missing from driver output: $REL_OUT"
+  fi
+  assert_contains "$REL_OUT" "perms=700" "relocated socket dir is private (0700)"
+else
+  assert_contains "$REL_OUT" "decision: /tmp" \
+    "deep seal root: the relocation decision is the short /tmp root, never the ambient TMPDIR (out: $(printf '%s' "$REL_OUT" | head -c 300))"
+fi
+
+# Negative control (evidence-discipline: red before green): with the fix
+# reverted, the relocation followed the ambient TMPDIR and stayed over the cap.
+sed 's|mktemp -d "$sock_short_root/qrp-exam-sock-XXXXXX"|mktemp -d -t qrp-exam-sock-XXXXXX|' \
+  "$SEAL_FNS" > "$TEST_WORK/seal-fns-reverted.sh"
+REL_REV="$(bash "$TEST_WORK/seal-unit-driver.sh" relocate "$TEST_WORK/seal-fns-reverted.sh" "$TEST_WORK/unit-rev" "$UNIT_DEEP" "$REPO_ROOT/scripts" 2>&1)"
+assert_contains "$REL_REV" "SETUP_FAIL" \
+  "reverted fix is red: relocation under the ambient TMPDIR keeps the socket path over the cap (out: $(printf '%s' "$REL_REV" | head -c 300))"
+
+# A test-only OPENCODE_SEAL_TMP_ROOT that keeps the socket path under the cap
+# captures the relocated dir; a root over the cap must not.
+UNIT_SHORT_ROOT="$(mktemp -d /tmp/ocseal-unit-XXXXXX 2>/dev/null)" || UNIT_SHORT_ROOT=""
+if [ -z "$UNIT_SHORT_ROOT" ]; then UNIT_SHORT_ROOT="$(mktemp -d "$TEST_WORK/ocseal-unit-XXXXXX")"; fi
+REL2_OUT="$(bash "$TEST_WORK/seal-unit-driver.sh" relocate "$SEAL_FNS" "$TEST_WORK/unit-rel2" "$UNIT_SHORT_ROOT" "$REPO_ROOT/scripts" 2>&1)"
+if [ "${#UNIT_SHORT_ROOT}" -le 75 ]; then
+  assert_contains "$REL2_OUT" "SETUP_OK" \
+    "cap-fitting test root: exam seal setup succeeds (out: $(printf '%s' "$REL2_OUT" | head -c 300))"
+  assert_contains "$REL2_OUT" "dir=$UNIT_SHORT_ROOT/" \
+    "a cap-fitting test root captures the relocated socket dir (got: $(printf '%s' "$REL2_OUT" | head -c 300))"
+else
+  assert_contains "$REL2_OUT" "decision: /tmp" \
+    "test root over the cap: the relocation escapes to the short default root (out: $(printf '%s' "$REL2_OUT" | head -c 300))"
+fi
+rm -rf "$UNIT_SHORT_ROOT" 2>/dev/null || true
+
 
 # ── live sealed cases (need bwrap --unshare-net) ─────────────────────────────
 # Capability probe, two steps:
@@ -364,7 +514,7 @@ OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode \
   --model opencode-go/muse-spark-1.3-contributor --opencode-bin "$STUB" \
   --prompt-file "$PROMPT" --context-window off --branch feat/exam-oc \
   --sandbox-root exam --sandbox bwrap --worktree-parent "$WTPARENT" 2>"$TEST_TMP/exam-oc.err")" || RC=$?
-assert_eq "$RC" "0" "exam opencode run succeeds (stderr $(tail -c 300 "$TEST_TMP/exam-oc.err"))"
+assert_eq "$RC" "0" "exam opencode run succeeds (stderr $(tail -c 300 "$TEST_TMP/exam-oc.err")) ($(seal_error_tail "$TEST_TMP/exam-oc.err"))"
 assert_contains "$OUT" 'sealed-read-netless-keyproxy-v1' "result names the sealed sandbox"
 WT="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})' )"
 REPORT="$WT/exam-report.txt"
@@ -390,7 +540,7 @@ OUT="$(cd "$SBX" && PATH="$NODE_HOME/.local/bin:$PATH" "$SCRIPT" --no-verify-tip
   --model opencode-go/muse-spark-1.3-contributor --opencode-bin "$STUB" \
   --prompt-file "$PROMPT" --context-window off --branch feat/exam-nodehome \
   --sandbox-root exam --sandbox bwrap --worktree-parent "$WTPARENT" 2>"$TEST_TMP/exam-nodehome.err")" || RC=$?
-assert_eq "$RC" "0" "exam opencode with node in fake HOME .local/bin succeeds (stderr $(tail -c 300 "$TEST_TMP/exam-nodehome.err"))"
+assert_eq "$RC" "0" "exam opencode with node in fake HOME .local/bin succeeds (stderr $(tail -c 300 "$TEST_TMP/exam-nodehome.err")) ($(seal_error_tail "$TEST_TMP/exam-nodehome.err"))"
 WT_NODE="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})')"
 REPORT_NODE="$WT_NODE/exam-report.txt"
 if [ ! -f "$REPORT_NODE" ]; then fail "node-home exam report missing"; fi

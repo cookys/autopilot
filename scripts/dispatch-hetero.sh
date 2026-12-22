@@ -4520,18 +4520,56 @@ opencode_seal_auth_path() {
 # scratch dir, socket dir, worktree). Everything else is refused — no skip, no
 # downgrade. Sources are staged copies or exam dirs only, so no --src-exec and
 # no protected-path list any more.
+# Optional 2nd param <extra-exam>: ONE more directory allowed for THIS call
+# only, passed as an extra --current-exam (never a global, never a loosened
+# whitelist). The version probe runs before SANDBOX_TMP/EXAM_KEY_PROXY_SOCK_DIR/
+# WT exist, so it passes its own mktemp scratch root to admit its own staged
+# copies; later calls without the argument keep refusing that root.
 opencode_seal_mount_ok() {
-  local src="$1" out
+  local src="$1" extra_exam="${2:-}" out
   [ -n "$src" ] || return 1
   local -a _args=(mount-ok --src "$src")
   [ -n "${SANDBOX_TMP:-}" ] && _args+=(--current-exam "$SANDBOX_TMP")
   [ -n "${EXAM_KEY_PROXY_SOCK_DIR:-}" ] && _args+=(--current-exam "$EXAM_KEY_PROXY_SOCK_DIR")
   [ -n "${WT:-}" ] && _args+=(--current-exam "$WT")
+  [ -n "$extra_exam" ] && _args+=(--current-exam "$extra_exam")
   if out="$(node "$SELF_DIR/lib/exam-sandbox.js" "${_args[@]}" 2>&1 >/dev/null)"; then
     return 0
   fi
   OPENCODE_SEAL_MOUNT_ERR="$out"
   return 1
+}
+# opencode_seal_step_fail <label> [<reason>]: the one failure reporter for the
+# sealed setups. Records WHY a step failed (the mount bridge's own diagnostic
+# when the caller has none) in OPENCODE_SEAL_PROXY_ERR — the dispatch result
+# JSON's error field carries it — and emits one stderr line naming the refused
+# source and the step. Labels and diagnostics are paths and steps only; never
+# a key value.
+opencode_seal_step_fail() {
+  local label="$1" reason="${2:-}"
+  [ -n "$reason" ] || reason="${OPENCODE_SEAL_MOUNT_ERR:-}"
+  reason="$(printf '%s' "$reason" | tr '\n' ' ' | sed 's/   */ /g' | head -c 300)"
+  [ -n "$reason" ] || reason="no diagnostic"
+  OPENCODE_SEAL_PROXY_ERR="${label}: ${reason}"
+  printf 'seal setup: %s\n' "$OPENCODE_SEAL_PROXY_ERR" >&2
+}
+# opencode_seal_short_sock_root: the SHORT root the proxy socket relocates to
+# when the exam's own temp path is over the 107-char socket cap — /tmp, or the
+# test-only OPENCODE_SEAL_TMP_ROOT when the test seams are on AND that root
+# keeps the relocated socket path under the cap (a deep test root must not
+# capture the relocated socket: the whitelist suite pins it outside its deep
+# root). Never the ambient TMPDIR — a long TMPDIR is exactly what pushed the
+# path over the cap (host-measured 122 > 107), so relocation that followed it
+# stayed just as long.
+opencode_seal_short_sock_root() {
+  local root="/tmp"
+  # 32 = "/qrp-exam-sock-XXXXXX/proxy.sock": the mktemp suffix chars replace the
+  # six X's one for one, so root + 32 is the exact socket path length.
+  if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${OPENCODE_SEAL_TMP_ROOT:-}" ] \
+    && [ "$(( ${#OPENCODE_SEAL_TMP_ROOT} + 32 ))" -le 107 ]; then
+    root="$OPENCODE_SEAL_TMP_ROOT"
+  fi
+  printf '%s' "$root"
 }
 # ONE source for the common sealed mount set: preflight, version query and worker setup all use it.
 # Whitelist mount set from lib/exam-sandbox.js (system roots + /usr/share language dirs + host
@@ -4616,23 +4654,36 @@ opencode_seal_preflight() {
 }
 opencode_seal_version_probe() {
   local oc_real bwrap_bin vtmp out staged_oc
-  oc_real="$(opencode_seal_resolve_exec "$OPENCODE_BIN")" || return 1
-  opencode_seal_base_mount_args || return 1
-  bwrap_bin="$(command -v bwrap)" || return 1
-  vtmp="$(mktemp -d -t dispatch-hetero-ocver-XXXXXX)" || return 1
+  # Every failure point prints ONE stderr line (the caller surfaces it verbatim
+  # as the dispatch precondition message): which step failed and which source
+  # was rejected. Paths and steps only — never a key value.
+  oc_real="$(opencode_seal_resolve_exec "$OPENCODE_BIN")" \
+    || { printf 'opencode seal version probe: engine binary not resolvable: %s\n' "$OPENCODE_BIN" >&2; return 1; }
+  opencode_seal_base_mount_args \
+    || { printf 'opencode seal version probe: a base mount source is outside the exam allowlist: %s\n' "${OPENCODE_SEAL_MOUNT_ERR:-no diagnostic}" >&2; return 1; }
+  bwrap_bin="$(command -v bwrap)" \
+    || { printf 'opencode seal version probe: bwrap not found on PATH\n' >&2; return 1; }
+  vtmp="$(mktemp -d -t dispatch-hetero-ocver-XXXXXX)" \
+    || { printf 'opencode seal version probe: probe scratch dir creation failed\n' >&2; return 1; }
   mkdir -p "$vtmp/home/.config" "$vtmp/home/.local/share" "$vtmp/home/.local/state" "$vtmp/home/.cache" \
-    || { rm -rf -- "$vtmp"; return 1; }
+    || { rm -rf -- "$vtmp"; printf 'opencode seal version probe: probe scratch layout failed in %s\n' "$vtmp" >&2; return 1; }
   # Round 4 whitelist: the engine enters only as a staged copy; /etc is the
   # prepared per-file copy. The host engine path is never mounted.
   staged_oc="$(node "$SELF_DIR/lib/exam-sandbox.js" stage-runtime --bin "$oc_real" \
-    --stage-dir "$vtmp/staged" --name opencode 2>/dev/null)" \
-    || { rm -rf -- "$vtmp"; return 1; }
-  node "$SELF_DIR/lib/exam-sandbox.js" prepare-etc --etc-dir "$vtmp/etc" >/dev/null 2>&1 \
-    || { rm -rf -- "$vtmp"; return 1; }
-  opencode_seal_ensure_node_mounts "$vtmp/staged" || { rm -rf -- "$vtmp"; return 1; }
-  opencode_seal_mount_ok "$vtmp/home" || { rm -rf -- "$vtmp"; return 1; }
-  opencode_seal_mount_ok "$staged_oc" || { rm -rf -- "$vtmp"; return 1; }
-  opencode_seal_mount_ok "$vtmp/etc" || { rm -rf -- "$vtmp"; return 1; }
+    --stage-dir "$vtmp/staged" --name opencode)" \
+    || { rm -rf -- "$vtmp"; printf 'opencode seal version probe: staging the engine copy from %s failed\n' "$oc_real" >&2; return 1; }
+  node "$SELF_DIR/lib/exam-sandbox.js" prepare-etc --etc-dir "$vtmp/etc" >/dev/null \
+    || { rm -rf -- "$vtmp"; printf 'opencode seal version probe: preparing the sandbox /etc in %s failed\n' "$vtmp/etc" >&2; return 1; }
+  opencode_seal_ensure_node_mounts "$vtmp/staged" \
+    || { rm -rf -- "$vtmp"; printf 'opencode seal version probe: node runtime staging failed: %s\n' "${OPENCODE_SEAL_MOUNT_ERR:-no diagnostic}" >&2; return 1; }
+  # The probe's own scratch root is the one extra allowed dir for THESE calls:
+  # SANDBOX_TMP/EXAM_KEY_PROXY_SOCK_DIR/WT do not exist yet this early.
+  opencode_seal_mount_ok "$vtmp/home" "$vtmp" \
+    || { rm -rf -- "$vtmp"; printf 'opencode seal version probe: mount source rejected (%s): %s\n' "$vtmp/home" "${OPENCODE_SEAL_MOUNT_ERR:-no diagnostic}" >&2; return 1; }
+  opencode_seal_mount_ok "$staged_oc" "$vtmp" \
+    || { rm -rf -- "$vtmp"; printf 'opencode seal version probe: mount source rejected (%s): %s\n' "$staged_oc" "${OPENCODE_SEAL_MOUNT_ERR:-no diagnostic}" >&2; return 1; }
+  opencode_seal_mount_ok "$vtmp/etc" "$vtmp" \
+    || { rm -rf -- "$vtmp"; printf 'opencode seal version probe: mount source rejected (%s): %s\n' "$vtmp/etc" "${OPENCODE_SEAL_MOUNT_ERR:-no diagnostic}" >&2; return 1; }
   out="$(env -i "$bwrap_bin" --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net \
     "${OPENCODE_SEAL_BASE_MOUNTS[@]}" \
     --ro-bind "$vtmp/etc" /etc \
@@ -4648,7 +4699,8 @@ opencode_seal_version_probe() {
     --setenv XDG_CACHE_HOME /sandbox/home/.cache \
     --setenv TMPDIR /tmp \
     --setenv LANG C.UTF-8 \
-    --chdir /tmp -- /opt/opencode/opencode --version)" || { rm -rf -- "$vtmp"; return 1; }
+    --chdir /tmp -- /opt/opencode/opencode --version)" \
+    || { rm -rf -- "$vtmp"; printf 'opencode seal version probe: the sealed --version run failed\n' >&2; return 1; }
   rm -rf -- "$vtmp"
   printf '%s' "$out"
   return 0
@@ -4709,39 +4761,50 @@ opencode_seal_setup() {
   if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${OPENCODE_SEAL_TMP_ROOT:-}" ]; then
     seal_tmp_root="$OPENCODE_SEAL_TMP_ROOT"
   fi
-  SANDBOX_TMP="$(mktemp -d -t dispatch-hetero-ocseal-XXXXXX)" || return 1
+  SANDBOX_TMP="$(mktemp -d -t dispatch-hetero-ocseal-XXXXXX)" \
+    || { opencode_seal_step_fail "exam scratch dir creation failed"; return 1; }
   if ! seal_dir_real="$(realpath "$SANDBOX_TMP")"; then
     rm -rf -- "$SANDBOX_TMP"
     SANDBOX_TMP=""
+    opencode_seal_step_fail "exam scratch dir at ${SANDBOX_TMP:-} could not be resolved"
     return 1
   fi
   SANDBOX_TMP="$seal_dir_real"
   SANDBOX_TMP_PATH="$SANDBOX_TMP"
   SANDBOX_WT_PATH="$WT"
-  EXAM_KEY_PROXY_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-ocseal-state-XXXXXX)" || return 1
+  EXAM_KEY_PROXY_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-ocseal-state-XXXXXX)" \
+    || { opencode_seal_step_fail "proxy state dir creation failed under $seal_tmp_root"; return 1; }
   if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
     rm -rf -- "$EXAM_KEY_PROXY_DIR"
     EXAM_KEY_PROXY_DIR=""
+    opencode_seal_step_fail "proxy state dir at ${EXAM_KEY_PROXY_DIR:-} could not be secured (0700)"
     return 1
   fi
   EXAM_KEY_PROXY_DIR="$seal_dir_real"
   EXAM_KEY_PROXY_ENV_FAIL="$EXAM_KEY_PROXY_DIR/env-fail"
   local sock fake perr
-  EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-ocseal-sock-XXXXXX)" || return 1
+  EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-ocseal-sock-XXXXXX)" \
+    || { opencode_seal_step_fail "proxy socket dir creation failed under $seal_tmp_root"; return 1; }
   if ! chmod 0700 "$EXAM_KEY_PROXY_SOCK_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_SOCK_DIR")"; then
     rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
     EXAM_KEY_PROXY_SOCK_DIR=""
+    opencode_seal_step_fail "proxy socket dir at ${EXAM_KEY_PROXY_SOCK_DIR:-} could not be secured (0700)"
     return 1
   fi
   EXAM_KEY_PROXY_SOCK_DIR="$seal_dir_real"
   sock="$EXAM_KEY_PROXY_SOCK_DIR/proxy.sock"
   # A too-long temp path must not push the socket path past the system limit:
-  # the socket moves to a private dir under the short /tmp root instead.
+  # the socket moves to a private dir under a SHORT root instead — never the
+  # ambient TMPDIR, which is what made the relocated path just as long.
   if [ "${#sock}" -gt 107 ]; then
-    EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; mktemp -d -t qrp-exam-sock-XXXXXX)" || return 1
+    local sock_short_root
+    sock_short_root="$(opencode_seal_short_sock_root)"
+    EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; mktemp -d "$sock_short_root/qrp-exam-sock-XXXXXX")" \
+      || { opencode_seal_step_fail "relocated socket dir creation failed under $sock_short_root"; return 1; }
     if ! chmod 0700 "$EXAM_KEY_PROXY_SOCK_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_SOCK_DIR")"; then
       rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
       EXAM_KEY_PROXY_SOCK_DIR=""
+      opencode_seal_step_fail "relocated socket dir at ${EXAM_KEY_PROXY_SOCK_DIR:-} could not be secured (0700)"
       return 1
     fi
     EXAM_KEY_PROXY_SOCK_DIR="$seal_dir_real"
@@ -4757,13 +4820,14 @@ opencode_seal_setup() {
   perr="$EXAM_KEY_PROXY_DIR/proxy.err"
   mkdir -p -m 0700 \
     "$SANDBOX_TMP/home/.config" "$SANDBOX_TMP/home/.local/share" \
-    "$SANDBOX_TMP/home/.local/state" "$SANDBOX_TMP/home/.cache" || return 1
+    "$SANDBOX_TMP/home/.local/state" "$SANDBOX_TMP/home/.cache" \
+    || { opencode_seal_step_fail "fake home layout in $SANDBOX_TMP/home could not be created"; return 1; }
   local auth="" key_env=()
   if [ -n "${OPENCODE_API_KEY:-}" ]; then
     key_env=(env -u OPENCODE_API_KEY EXAM_KEY_PROXY_KEY_STDIN=1)
   else
     auth="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json"
-    [ -f "$auth" ] || return 1
+    [ -f "$auth" ] || { opencode_seal_step_fail "no opencode login file at $auth (set OPENCODE_API_KEY or log in)"; return 1; }
     key_env=(env -u OPENCODE_API_KEY)
   fi
   if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${EXAM_KEY_PROXY_UPSTREAM:-}" ]; then
@@ -4791,29 +4855,38 @@ opencode_seal_setup() {
   fi
   local fake_key oc_real seal_git seal_git_ptr cfg staged_oc staged_bridge
   fake_key="$(cat "$fake")"
-  opencode_seal_mount_ok "$EXAM_KEY_PROXY_SOCK_DIR" || return 1
-  opencode_seal_base_mount_args || return 1
-  opencode_seal_ensure_node_mounts || { OPENCODE_SEAL_PROXY_ERR="${OPENCODE_SEAL_MOUNT_ERR:-node runtime mount refused}"; return 1; }
+  opencode_seal_mount_ok "$EXAM_KEY_PROXY_SOCK_DIR" \
+    || { opencode_seal_step_fail "mount source rejected ($EXAM_KEY_PROXY_SOCK_DIR)"; return 1; }
+  opencode_seal_base_mount_args \
+    || { opencode_seal_step_fail "a base mount source is outside the exam allowlist"; return 1; }
+  opencode_seal_ensure_node_mounts \
+    || { opencode_seal_step_fail "node runtime mount refused" "${OPENCODE_SEAL_MOUNT_ERR:-node runtime mount refused}"; return 1; }
   # Round 4 whitelist: engine and bridge enter only as staged copies in this
   # exam's private scratch dir; /etc is the prepared per-file copy.
-  oc_real="$(opencode_seal_resolve_exec "$OPENCODE_BIN")" || return 1
+  oc_real="$(opencode_seal_resolve_exec "$OPENCODE_BIN")" \
+    || { opencode_seal_step_fail "engine binary not resolvable: $OPENCODE_BIN"; return 1; }
   staged_oc="$(node "$SELF_DIR/lib/exam-sandbox.js" stage-runtime --bin "$oc_real" \
-    --stage-dir "$SANDBOX_TMP/staged" --name opencode 2>/dev/null)" || return 1
+    --stage-dir "$SANDBOX_TMP/staged" --name opencode)" \
+    || { opencode_seal_step_fail "staging the engine copy from $oc_real failed"; return 1; }
   staged_bridge="$(node "$SELF_DIR/lib/exam-sandbox.js" stage-runtime --bin "$SELF_DIR/lib/exam-key-proxy.js" \
-    --stage-dir "$SANDBOX_TMP/staged" --name exam-key-proxy.js 2>/dev/null)" || return 1
-  node "$SELF_DIR/lib/exam-sandbox.js" prepare-etc --etc-dir "$SANDBOX_TMP/etc" >/dev/null 2>&1 || return 1
-  opencode_seal_mount_ok "$staged_oc" || return 1
-  opencode_seal_mount_ok "$staged_bridge" || return 1
-  opencode_seal_mount_ok "$SANDBOX_TMP/etc" || return 1
-  opencode_seal_mount_ok "$SANDBOX_TMP/home" || return 1
-  opencode_seal_mount_ok "$WT" || return 1
-  [ -f "$WT/.git" ] || return 1
+    --stage-dir "$SANDBOX_TMP/staged" --name exam-key-proxy.js)" \
+    || { opencode_seal_step_fail "staging the bridge copy failed"; return 1; }
+  node "$SELF_DIR/lib/exam-sandbox.js" prepare-etc --etc-dir "$SANDBOX_TMP/etc" >/dev/null \
+    || { opencode_seal_step_fail "preparing the sandbox /etc in $SANDBOX_TMP/etc failed"; return 1; }
+  opencode_seal_mount_ok "$staged_oc" || { opencode_seal_step_fail "mount source rejected ($staged_oc)"; return 1; }
+  opencode_seal_mount_ok "$staged_bridge" || { opencode_seal_step_fail "mount source rejected ($staged_bridge)"; return 1; }
+  opencode_seal_mount_ok "$SANDBOX_TMP/etc" || { opencode_seal_step_fail "mount source rejected ($SANDBOX_TMP/etc)"; return 1; }
+  opencode_seal_mount_ok "$SANDBOX_TMP/home" || { opencode_seal_step_fail "mount source rejected ($SANDBOX_TMP/home)"; return 1; }
+  opencode_seal_mount_ok "$WT" || { opencode_seal_step_fail "mount source rejected ($WT)"; return 1; }
+  [ -f "$WT/.git" ] || { opencode_seal_step_fail "$WT has no .git pointer"; return 1; }
   seal_git="$SANDBOX_TMP/git"
   seal_git_ptr="$SANDBOX_TMP/git.pointer"
-  opencode_seal_git_setup "$WT" "$seal_git" "$seal_git_ptr" || return 1
-  opencode_seal_mount_ok "$seal_git" || return 1
-  opencode_seal_mount_ok "$seal_git_ptr" || return 1
-  cfg="$(node -e 'process.stdout.write(JSON.stringify({provider:{"opencode-go":{options:{baseURL:"http://127.0.0.1:41999/v1",apiKey:process.argv[1]}}}}))' "$fake_key")" || return 1
+  opencode_seal_git_setup "$WT" "$seal_git" "$seal_git_ptr" \
+    || { opencode_seal_step_fail "sealed git dir for $WT could not be prepared"; return 1; }
+  opencode_seal_mount_ok "$seal_git" || { opencode_seal_step_fail "mount source rejected ($seal_git)"; return 1; }
+  opencode_seal_mount_ok "$seal_git_ptr" || { opencode_seal_step_fail "mount source rejected ($seal_git_ptr)"; return 1; }
+  cfg="$(node -e 'process.stdout.write(JSON.stringify({provider:{"opencode-go":{options:{baseURL:"http://127.0.0.1:41999/v1",apiKey:process.argv[1]}}}}))' "$fake_key")" \
+    || { opencode_seal_step_fail "building the sandbox endpoint config failed"; return 1; }
   SANDBOX_ARGV=(bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net
     "${OPENCODE_SEAL_BASE_MOUNTS[@]}"
     --ro-bind "$SANDBOX_TMP/etc" /etc
@@ -4871,38 +4944,49 @@ ccshim_exam_seal_setup() {
   if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${OPENCODE_SEAL_TMP_ROOT:-}" ]; then
     seal_tmp_root="$OPENCODE_SEAL_TMP_ROOT"
   fi
-  SANDBOX_TMP="$(mktemp -d -t dispatch-hetero-examseal-XXXXXX)" || return 1
+  SANDBOX_TMP="$(mktemp -d -t dispatch-hetero-examseal-XXXXXX)" \
+    || { opencode_seal_step_fail "exam scratch dir creation failed"; return 1; }
   if ! seal_dir_real="$(realpath "$SANDBOX_TMP")"; then
     rm -rf -- "$SANDBOX_TMP"
     SANDBOX_TMP=""
+    opencode_seal_step_fail "exam scratch dir at ${SANDBOX_TMP:-} could not be resolved"
     return 1
   fi
   SANDBOX_TMP="$seal_dir_real"
   SANDBOX_TMP_PATH="$SANDBOX_TMP"
   SANDBOX_WT_PATH="$WT"
-  EXAM_KEY_PROXY_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-examseal-state-XXXXXX)" || return 1
+  EXAM_KEY_PROXY_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-examseal-state-XXXXXX)" \
+    || { opencode_seal_step_fail "proxy state dir creation failed under $seal_tmp_root"; return 1; }
   if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
     rm -rf -- "$EXAM_KEY_PROXY_DIR"
     EXAM_KEY_PROXY_DIR=""
+    opencode_seal_step_fail "proxy state dir at ${EXAM_KEY_PROXY_DIR:-} could not be secured (0700)"
     return 1
   fi
   EXAM_KEY_PROXY_DIR="$seal_dir_real"
   EXAM_KEY_PROXY_ENV_FAIL="$EXAM_KEY_PROXY_DIR/env-fail"
-  EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-examseal-sock-XXXXXX)" || return 1
+  EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-examseal-sock-XXXXXX)" \
+    || { opencode_seal_step_fail "proxy socket dir creation failed under $seal_tmp_root"; return 1; }
   if ! chmod 0700 "$EXAM_KEY_PROXY_SOCK_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_SOCK_DIR")"; then
     rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
     EXAM_KEY_PROXY_SOCK_DIR=""
+    opencode_seal_step_fail "proxy socket dir at ${EXAM_KEY_PROXY_SOCK_DIR:-} could not be secured (0700)"
     return 1
   fi
   EXAM_KEY_PROXY_SOCK_DIR="$seal_dir_real"
   local sock="$EXAM_KEY_PROXY_SOCK_DIR/proxy.sock"
   # A too-long temp path must not push the socket path past the system limit:
-  # the socket moves to a private dir under the short /tmp root instead.
+  # the socket moves to a private dir under a SHORT root instead — never the
+  # ambient TMPDIR, which is what made the relocated path just as long.
   if [ "${#sock}" -gt 107 ]; then
-    EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; mktemp -d -t qrp-exam-sock-XXXXXX)" || return 1
+    local sock_short_root
+    sock_short_root="$(opencode_seal_short_sock_root)"
+    EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; mktemp -d "$sock_short_root/qrp-exam-sock-XXXXXX")" \
+      || { opencode_seal_step_fail "relocated socket dir creation failed under $sock_short_root"; return 1; }
     if ! chmod 0700 "$EXAM_KEY_PROXY_SOCK_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_SOCK_DIR")"; then
       rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
       EXAM_KEY_PROXY_SOCK_DIR=""
+      opencode_seal_step_fail "relocated socket dir at ${EXAM_KEY_PROXY_SOCK_DIR:-} could not be secured (0700)"
       return 1
     fi
     EXAM_KEY_PROXY_SOCK_DIR="$seal_dir_real"
@@ -4919,7 +5003,8 @@ ccshim_exam_seal_setup() {
   mkdir -p -m 0700 \
     "$SANDBOX_TMP/home/.config" "$SANDBOX_TMP/home/.local/share" \
     "$SANDBOX_TMP/home/.local/state" "$SANDBOX_TMP/home/.cache" \
-    "$SANDBOX_TMP/home/.claude" "$SANDBOX_TMP/claude-config" "$SANDBOX_TMP/tmp" || return 1
+    "$SANDBOX_TMP/home/.claude" "$SANDBOX_TMP/claude-config" "$SANDBOX_TMP/tmp" \
+    || { opencode_seal_step_fail "fake home layout in $SANDBOX_TMP could not be created"; return 1; }
   local upstream="${ANTHROPIC_BASE_URL:-}"
   if [ -z "$upstream" ]; then
     OPENCODE_SEAL_ENV_ERROR=1
@@ -4970,30 +5055,38 @@ ccshim_exam_seal_setup() {
   fi
   EXAM_KEY_PROXY_FAKE_KEY="$(cat "$fake")"
   local claude_real seal_git seal_git_ptr staged_claude staged_bridge
-  opencode_seal_mount_ok "$EXAM_KEY_PROXY_SOCK_DIR" || return 1
-  opencode_seal_base_mount_args || return 1
-  opencode_seal_ensure_node_mounts || { OPENCODE_SEAL_PROXY_ERR="${OPENCODE_SEAL_MOUNT_ERR:-node runtime mount refused}"; return 1; }
+  opencode_seal_mount_ok "$EXAM_KEY_PROXY_SOCK_DIR" \
+    || { opencode_seal_step_fail "mount source rejected ($EXAM_KEY_PROXY_SOCK_DIR)"; return 1; }
+  opencode_seal_base_mount_args \
+    || { opencode_seal_step_fail "a base mount source is outside the exam allowlist"; return 1; }
+  opencode_seal_ensure_node_mounts \
+    || { opencode_seal_step_fail "node runtime mount refused" "${OPENCODE_SEAL_MOUNT_ERR:-node runtime mount refused}"; return 1; }
   # Round 4 whitelist: engine and bridge enter only as staged copies in this
   # exam's private scratch dir; /etc is the prepared per-file copy. The host
   # claude path is never mounted.
-  claude_real="$(opencode_seal_resolve_exec claude)" || return 1
+  claude_real="$(opencode_seal_resolve_exec claude)" \
+    || { opencode_seal_step_fail "claude binary not resolvable on PATH"; return 1; }
   staged_claude="$(node "$SELF_DIR/lib/exam-sandbox.js" stage-runtime --bin "$claude_real" \
-    --stage-dir "$SANDBOX_TMP/staged" --name claude 2>/dev/null)" || return 1
+    --stage-dir "$SANDBOX_TMP/staged" --name claude)" \
+    || { opencode_seal_step_fail "staging the engine copy from $claude_real failed"; return 1; }
   staged_bridge="$(node "$SELF_DIR/lib/exam-sandbox.js" stage-runtime --bin "$SELF_DIR/lib/exam-key-proxy.js" \
-    --stage-dir "$SANDBOX_TMP/staged" --name exam-key-proxy.js 2>/dev/null)" || return 1
-  node "$SELF_DIR/lib/exam-sandbox.js" prepare-etc --etc-dir "$SANDBOX_TMP/etc" >/dev/null 2>&1 || return 1
-  opencode_seal_mount_ok "$staged_claude" || return 1
-  opencode_seal_mount_ok "$staged_bridge" || return 1
-  opencode_seal_mount_ok "$SANDBOX_TMP/etc" || return 1
-  opencode_seal_mount_ok "$SANDBOX_TMP/home" || return 1
-  opencode_seal_mount_ok "$SANDBOX_TMP" || return 1
-  opencode_seal_mount_ok "$WT" || return 1
-  [ -f "$WT/.git" ] || return 1
+    --stage-dir "$SANDBOX_TMP/staged" --name exam-key-proxy.js)" \
+    || { opencode_seal_step_fail "staging the bridge copy failed"; return 1; }
+  node "$SELF_DIR/lib/exam-sandbox.js" prepare-etc --etc-dir "$SANDBOX_TMP/etc" >/dev/null \
+    || { opencode_seal_step_fail "preparing the sandbox /etc in $SANDBOX_TMP/etc failed"; return 1; }
+  opencode_seal_mount_ok "$staged_claude" || { opencode_seal_step_fail "mount source rejected ($staged_claude)"; return 1; }
+  opencode_seal_mount_ok "$staged_bridge" || { opencode_seal_step_fail "mount source rejected ($staged_bridge)"; return 1; }
+  opencode_seal_mount_ok "$SANDBOX_TMP/etc" || { opencode_seal_step_fail "mount source rejected ($SANDBOX_TMP/etc)"; return 1; }
+  opencode_seal_mount_ok "$SANDBOX_TMP/home" || { opencode_seal_step_fail "mount source rejected ($SANDBOX_TMP/home)"; return 1; }
+  opencode_seal_mount_ok "$SANDBOX_TMP" || { opencode_seal_step_fail "mount source rejected ($SANDBOX_TMP)"; return 1; }
+  opencode_seal_mount_ok "$WT" || { opencode_seal_step_fail "mount source rejected ($WT)"; return 1; }
+  [ -f "$WT/.git" ] || { opencode_seal_step_fail "$WT has no .git pointer"; return 1; }
   seal_git="$SANDBOX_TMP/git"
   seal_git_ptr="$SANDBOX_TMP/git.pointer"
-  opencode_seal_git_setup "$WT" "$seal_git" "$seal_git_ptr" || return 1
-  opencode_seal_mount_ok "$seal_git" || return 1
-  opencode_seal_mount_ok "$seal_git_ptr" || return 1
+  opencode_seal_git_setup "$WT" "$seal_git" "$seal_git_ptr" \
+    || { opencode_seal_step_fail "sealed git dir for $WT could not be prepared"; return 1; }
+  opencode_seal_mount_ok "$seal_git" || { opencode_seal_step_fail "mount source rejected ($seal_git)"; return 1; }
+  opencode_seal_mount_ok "$seal_git_ptr" || { opencode_seal_step_fail "mount source rejected ($seal_git_ptr)"; return 1; }
   SANDBOX_ARGV=(bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net
     "${OPENCODE_SEAL_BASE_MOUNTS[@]}"
     --ro-bind "$SANDBOX_TMP/etc" /etc

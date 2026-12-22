@@ -178,6 +178,15 @@ _deep="$DEEP_ROOT"
 for _i in 1 2 3 4 5 6; do _deep="$_deep/deeply-nested-exam-tmp-segment-for-socket-length"; done
 mkdir -p "$_deep"
 
+# On failure the dispatch refusal reason must be visible: the LAST JSON line on
+# stdout carries an error field; the message shows it plus the stderr tail —
+# the same contract as dispatch-hetero-opencode-seal.test.sh's seal_error_tail.
+seal_error_tail() {
+  local err_file="${1:-/dev/null}" err
+  err="$(printf '%s\n' "${OUT:-}" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const ls=s.trim().split("\n").filter(Boolean);for(let i=ls.length-1;i>=0;i--){try{const o=JSON.parse(ls[i]);if(o&&typeof o==="object"&&("error" in o)){process.stdout.write(String(o.error||"(empty error field)"));return}}catch{}}process.stdout.write("(no dispatch JSON on stdout)")})' 2>/dev/null)"
+  printf 'dispatch_error=%s | stderr_tail=%.600s' "$err" "$(tr '\n' ' ' <"$err_file" 2>/dev/null)"
+}
+
 RC=0
 OUT="$(cd "$SBX" && env \
   AUTOPILOT_TEST_CN_GATE_OFF=1 \
@@ -192,7 +201,7 @@ OUT="$(cd "$SBX" && env \
   --model fake-model-exact --prompt-file "$PROMPT" \
   --branch feat/whitelist-probe --sandbox-root exam --sandbox bwrap \
   --worktree-parent "$WTPARENT" 2>"$TEST_TMP/probe.err")" || RC=$?
-assert_eq "$RC" "0" "cc-shim whitelist probe exam succeeds with a deep temp root (stderr $(tail -c 300 "$TEST_TMP/probe.err" 2>/dev/null))"
+assert_eq "$RC" "0" "cc-shim whitelist probe exam succeeds with a deep temp root (stderr $(tail -c 300 "$TEST_TMP/probe.err" 2>/dev/null); $(seal_error_tail "$TEST_TMP/probe.err"))"
 WT="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})')"
 REPORT="$WT/$PROBE_REPORT_NAME"
 if [ ! -f "$REPORT" ]; then

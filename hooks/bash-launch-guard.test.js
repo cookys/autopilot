@@ -265,10 +265,10 @@ for (const cmd of MSG2) {
     assert.doesNotMatch(r.ctx, /zsh-expansion/);
   });
 }
-test('a REAL detached rail inside a substitution is still denied', () => {
+test('a REAL pkill self-match inside a substitution is still denied', () => {
   assert.strictEqual(run('echo "$(pkill -f myworker)"').deny, true);
 });
-test('nested $( $( ) ) with a real detached rail inside is still denied', () => {
+test('nested $( $( ) ) with a real pkill self-match inside is still denied', () => {
   assert.strictEqual(run('echo "$(echo $(pkill -f myworker))"').deny, true);
   assert.strictEqual(run('echo "$(echo "$(printf \'(\'; pkill -f myworker)")"').deny, true);
 });

@@ -13636,7 +13636,6 @@
       "default": null,
       "readers": [
         "scripts/lib/model-pool.js",
-        "scripts/resolve-dispatch.sh",
         "scripts/hetero-panel.sh",
         "scripts/ticket-run.sh",
         "scripts/dispatch-panel.js"

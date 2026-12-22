@@ -1980,6 +1980,28 @@ function shellListItems(src) {
   endItem('');
   return items;
 }
+function redirectScriptDecision(segment, here, depth, deadline) {
+  const cwd = here.cwd || process.cwd();
+  const cands = String(segment).split(/[\s<>|&;()'"`\\$]+/).filter(Boolean);
+  if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
+    const hit = textWriteDecision(segment, here); if (hit) return hit;
+  }
+  const shells = new Set([...SHELLS, 'dash']);
+  const isShell = (w, i) => shells.has(path.basename(w)) || (i === 0 && (w === 'source' || w === '.'));
+  if (!cands.some(isShell)) return null;
+  const toks = [...String(segment).matchAll(/[^\s<>|&;()'"`\\$]+/g)];
+  if (toks.filter((m, i) => isShell(m[0], i)).every((m) => /^\s+-n(?:\s|$)/.test(segment.slice(m.index + m[0].length)))) return null;
+  for (let i = 0; i < cands.length; i++) {
+    if (isShell(cands[i], i)) continue;
+    const p = expand(cands[i], cwd);
+    let st; try { st = fs.statSync(p); } catch { continue; }
+    if (!st.isFile() || hangarBinSeatTool(p) || rootSbinHelperSkip(p, cwd)) continue;
+    const content = readBounded(p); if (content === null) continue;
+    const hit = bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, depth + 1, deadline);
+    if (hit) return hit;
+  }
+  return null;
+}
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
   if (depth === 0) { cmdDotglob = false; fnDefsAtDepth0 = null; }
@@ -2145,6 +2167,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       }
     }
     const here = { ...payload, cwd };
+    if (/[<>]/.test(segment)) {
+      const hit = redirectScriptDecision(segment, here, depth, deadline);
+      if (hit) return hit;
+    }
     // Interpreter -c/-e bodies and ssh remote commands: a body that names the path and writes.
     if (INTERPRETERS.has(cmd) || cmd === 'ssh') { const hit = textWriteDecision(ws.slice(1).join(' '), here); if (hit) return hit; }
     // Script bodies arriving on stdin (here-doc or pipe): judge the whole command text.

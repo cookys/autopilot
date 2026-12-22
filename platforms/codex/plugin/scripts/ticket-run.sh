@@ -3680,6 +3680,9 @@ if [ -n "$KNOWN_RED" ] && [ "$merge_ok" -eq 1 ]; then
       new_red) LAND_TERMINAL="red" ;;
       push_failed) LAND_TERMINAL="push_failed" ;;
       review_head_moved) LAND_TERMINAL="review_head_moved" ;;
+      # mechanism_gate_failed (new mechanism without Plan / Fix-of) deliberately
+      # falls to the catch-all merge_failed terminal with NO fixcap spend below:
+      # the content needs a Plan or a Fix-of, not a repair round.
       conflict|merge_failed) LAND_TERMINAL="merge_failed" ;;
       *) LAND_TERMINAL="merge_failed" ;;
     esac

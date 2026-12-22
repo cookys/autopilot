@@ -132,7 +132,7 @@ test('resolve-dispatch --role implementer --engine qwen4 --emit-command includes
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen4-cmd-'));
   try {
     const brief = path.join(dir, 'brief.md');
-    fs.writeFileSync(brief, 'Lane: 308\nRole: implementer\nTask: test\n');
+    fs.writeFileSync(brief, 'Lane: private-demo\nRole: implementer\nTask: test\n');
     const res = runResolve([
       '--role', 'implementer',
       '--engine', 'qwen4',
@@ -177,8 +177,8 @@ test('negative control: removing the qwen4-35b-a3b row from routing-table.json m
 });
 
 test('private & infra lanes + host facts in brief are allowed for local qwen4_35b_local only; other CN engines stay barred', () => {
-  // 1. data-class-policy check-lane: private (308), infra (hangar), unregistered ("") allow local qwen4
-  for (const lane of ['308', 'hangar', '']) {
+  // 1. data-class-policy check-lane: unregistered private (private-demo), infra (hangar), unregistered ("") allow local qwen4
+  for (const lane of ['private-demo', 'hangar', '']) {
     const args = [DATA_CLASS_JS, 'check-lane', '--engine', 'qwen4-35b-a3b', '--endpoint', 'qwen4_35b_local'];
     if (lane) args.push('--lane', lane);
     const r = spawnSync(process.execPath, args, {
@@ -187,12 +187,12 @@ test('private & infra lanes + host facts in brief are allowed for local qwen4_35
     });
     assert.equal(r.status, 0, `check-lane lane=${lane || '(empty)'} stderr=${r.stderr}`);
   }
-  // Cloud qwen (no endpoint or cloud endpoint) and other CN engines stay refused on private lane 308
+  // Cloud qwen (no endpoint or cloud endpoint) and other CN engines stay refused on private lane private-demo
   for (const bad of [
-    ['--lane', '308', '--engine', 'qwen4-35b-a3b'],
-    ['--lane', '308', '--engine', 'qwen4-35b-a3b', '--endpoint', 'qwen'],
-    ['--lane', '308', '--engine', 'kimi'],
-    ['--lane', '308', '--engine', 'MiniMax-M3.1-Flash', '--endpoint', 'minimax'],
+    ['--lane', 'private-demo', '--engine', 'qwen4-35b-a3b'],
+    ['--lane', 'private-demo', '--engine', 'qwen4-35b-a3b', '--endpoint', 'qwen'],
+    ['--lane', 'private-demo', '--engine', 'kimi'],
+    ['--lane', 'private-demo', '--engine', 'MiniMax-M3.1-Flash', '--endpoint', 'minimax'],
   ]) {
     const r = spawnSync(process.execPath, [DATA_CLASS_JS, 'check-lane', ...bad], {
       env: { ...process.env, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' },
@@ -204,30 +204,30 @@ test('private & infra lanes + host facts in brief are allowed for local qwen4_35
   const tr = runResolve(['--role', 'implementer', '--engine', 'qwen4', '--data-class', 'transcript']);
   assert.equal(tr.status, 3, `transcript must still refuse local qwen4, got ${tr.status}`);
 
-  // 2. pool-mech-route private-model-ok & resolve-dispatch on private lane 308
+  // 2. pool-mech-route private-model-ok & resolve-dispatch on private lane private-demo
   const okPm = spawnSync(process.execPath, [
-    POOL_ROUTE_JS, 'private-model-ok', '--model', 'qwen4-35b-a3b', '--endpoint', 'qwen4_35b_local', '--lane', '308',
+    POOL_ROUTE_JS, 'private-model-ok', '--model', 'qwen4-35b-a3b', '--endpoint', 'qwen4_35b_local', '--lane', 'private-demo',
   ], { encoding: 'utf8' });
-  assert.equal(okPm.status, 0, 'private-model-ok allows local qwen4_35b_local on lane 308');
+  assert.equal(okPm.status, 0, 'private-model-ok allows local qwen4_35b_local on lane private-demo');
 
   const badPmNoEp = spawnSync(process.execPath, [
-    POOL_ROUTE_JS, 'private-model-ok', '--model', 'qwen4-35b-a3b', '--lane', '308',
+    POOL_ROUTE_JS, 'private-model-ok', '--model', 'qwen4-35b-a3b', '--lane', 'private-demo',
   ], { encoding: 'utf8' });
-  assert.equal(badPmNoEp.status, 1, 'private-model-ok still refuses cloud qwen4 without local endpoint on lane 308');
+  assert.equal(badPmNoEp.status, 1, 'private-model-ok still refuses cloud qwen4 without local endpoint on lane private-demo');
 
   const badPmMinimax = spawnSync(process.execPath, [
-    POOL_ROUTE_JS, 'private-model-ok', '--model', 'MiniMax-M3.1-Flash', '--endpoint', 'minimax', '--lane', '308',
+    POOL_ROUTE_JS, 'private-model-ok', '--model', 'MiniMax-M3.1-Flash', '--endpoint', 'minimax', '--lane', 'private-demo',
   ], { encoding: 'utf8' });
-  assert.equal(badPmMinimax.status, 1, 'private-model-ok still refuses minimax on lane 308');
+  assert.equal(badPmMinimax.status, 1, 'private-model-ok still refuses minimax on lane private-demo');
 
-  const rdPriv = runResolve(['--role', 'implementer', '--engine', 'qwen4'], { AUTOPILOT_LANE: '308' });
-  assert.equal(rdPriv.status, 0, `resolve-dispatch on lane 308 failed: ${rdPriv.stderr}`);
+  const rdPriv = runResolve(['--role', 'implementer', '--engine', 'qwen4'], { AUTOPILOT_LANE: 'private-demo' });
+  assert.equal(rdPriv.status, 0, `resolve-dispatch on lane private-demo failed: ${rdPriv.stderr}`);
 
-  // 3. launch-decision on private lane 308 routes as hetero (not claude subagent) with endpoint + bwrap
+  // 3. launch-decision on private lane private-demo routes as hetero (not claude subagent) with endpoint + bwrap
   const launchRes = spawnSync(process.execPath, [
     LAUNCH_JS, '--json', rdPriv.stdout.trim(), '--branch', 'feat/priv-qwen4',
   ], {
-    env: { ...process.env, AUTOPILOT_LANE: '308' },
+    env: { ...process.env, AUTOPILOT_LANE: 'private-demo' },
     encoding: 'utf8',
   });
   assert.equal(launchRes.status, 0, `launch-decision failed: ${launchRes.stderr}`);
@@ -237,11 +237,11 @@ test('private & infra lanes + host facts in brief are allowed for local qwen4_35
   assert.ok(launched.argv.includes('--endpoint') && launched.argv.includes('qwen4_35b_local'));
   assert.ok(launched.argv.includes('--sandbox') && launched.argv.includes('bwrap'));
 
-  // Negative check on launch-decision: cloud qwen4 without qwen4_35b_local stays refused on lane 308
+  // Negative check on launch-decision: cloud qwen4 without qwen4_35b_local stays refused on lane private-demo
   const badLaunch = spawnSync(process.execPath, [
     LAUNCH_JS, '--json', JSON.stringify({ engine: 'qwen4', runner: 'cc-shim', model: 'qwen4-35b-a3b', endpoint: 'qwen' }),
   ], {
-    env: { ...process.env, AUTOPILOT_LANE: '308' },
+    env: { ...process.env, AUTOPILOT_LANE: 'private-demo' },
     encoding: 'utf8',
   });
   assert.equal(badLaunch.status, 3, 'cloud qwen endpoint must stay refused by launch-decision on private lane');
@@ -255,7 +255,7 @@ test('private & infra lanes + host facts in brief are allowed for local qwen4_35
     const brief = path.join(repoDir, 'brief.md');
     // Synthetic host-fact lines built dynamically so committed test source has no literal private IP
     const syntheticRfc1918 = ['10', '20', '30', '40'].join('.');
-    fs.writeFileSync(brief, `Lane: 308\nHost: node01.internal (${syntheticRfc1918})\nTask: fix private repo\n`);
+    fs.writeFileSync(brief, `Lane: private-demo\nHost: node01.internal (${syntheticRfc1918})\nTask: fix private repo\n`);
     const cfgPath = path.join(dir, 'config.json');
     fs.writeFileSync(cfgPath, '{}');
 

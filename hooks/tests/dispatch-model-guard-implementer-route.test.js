@@ -185,8 +185,8 @@ t('pool: all exhausted -> labelled sonnet fallback, no rail command', () => {
   assert.ok(!block.includes('--runner'), block);
 });
 t('pool: private lane excludes a restricted engine that has headroom', () => {
-  const block = routeFor({ kimi: 1, glm: 1, 'grok-cli': 97, 'codex A': 90, agy: 88 }, { lane: '308' });
-  assert.ok(/glm: data-class refuses glm-[\d.]+ on lane 308/.test(block), block);
+  const block = routeFor({ kimi: 1, glm: 1, 'grok-cli': 97, 'codex A': 90, agy: 88 }, { lane: 'private-demo' });
+  assert.ok(/glm: data-class refuses glm-[\d.]+ on lane private-demo/.test(block), block);
   assert.ok(/kimi: data-class refuses/.test(block), block);
   assert.ok(block.includes('sonnet (FALLBACK'), block);
 });

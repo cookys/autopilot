@@ -48,7 +48,7 @@ OUT="$(run_pool AUTOPILOT_ACCOUNT=singularaion bash "$SCRIPT" --role implementer
 assert_not_contains "$OUT" 'pool-route'          "(b) --tree table never pool-routed"
 
 # (c) private lane never resolves to kimi / Chinese-model engines
-for lane in 308 mple2 msn thinksmart alfred; do
+for lane in private-demo private-demo-2; do
   OUT="$(run_pool AUTOPILOT_ACCOUNT=singularaion AUTOPILOT_LANE=$lane bash "$SCRIPT" --role hands)"
   case "$OUT" in *'"engine":"agy"'*|*'"engine":"codex"'*) ok=1;; *) ok=0;; esac
   assert_eq "1" "$ok"                            "(c) private lane $lane mechanical -> codex/agy"
@@ -61,9 +61,9 @@ cat > "$OVERRIDE_FILE" <<'CFG'
 | hands | kimi-code/k3 | default |
 | fast-worker | glm-5.3 | default |
 CFG
-OUT="$(run_pool AUTOPILOT_LANE=308 bash "$SCRIPT" --role hands)"
+OUT="$(run_pool AUTOPILOT_LANE=private-demo bash "$SCRIPT" --role hands)"
 assert_not_contains "$OUT" "kimi"                "(c) private lane: override row naming kimi is refused"
-OUT="$(run_pool AUTOPILOT_LANE=alfred bash "$SCRIPT" --role fast-worker)"
+OUT="$(run_pool AUTOPILOT_LANE=private-demo bash "$SCRIPT" --role fast-worker)"
 assert_not_contains "$OUT" "glm"                 "(c) private lane: override row naming glm is refused"
 OUT="$(run_pool AUTOPILOT_LANE=autopilot bash "$SCRIPT" --role hands)"
 assert_contains "$OUT" "kimi-code/k3"            "(c) non-private lane keeps the override row"

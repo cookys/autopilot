@@ -29,7 +29,7 @@ assert_not_contains "$OUT" 'dispatch-hetero' "(b) no hetero argv"
 OUT="$(run_l bash "$H" --json '{"model":"sonnet","mode":"default","agent":"","engine":"claude","runner":"claude","source":"x"}')"
 assert_contains "$OUT" '"launch":"claude"'  "(b) engine claude -> claude"
 # (d) private lane: kimi runner refused
-EC=0; OUT="$(run_l AUTOPILOT_LANE=308 bash "$H" --json '{"model":"kimi-k3","mode":"default","agent":"","engine":"kimi","runner":"kimi","source":"x"}')" || EC=$?
+EC=0; OUT="$(run_l AUTOPILOT_LANE=private-demo bash "$H" --json '{"model":"kimi-k3","mode":"default","agent":"","engine":"kimi","runner":"kimi","source":"x"}')" || EC=$?
 assert_eq "3" "$EC" "(d) private lane + kimi runner refused (exit 3)"
 EC=0; OUT="$(run_l AUTOPILOT_LANE=autopilot bash "$H" --json '{"model":"kimi-k3","mode":"default","agent":"","engine":"kimi","runner":"kimi","source":"x"}')" || EC=$?
 assert_eq "0" "$EC" "(d) non-private lane + kimi allowed"
@@ -48,7 +48,7 @@ assert_contains "$OUT" '"launch":"claude"'  "(c) switch off -> claude"
 OUT="$(run_l bash "$H" --role hands)"
 assert_contains "$OUT" '"launch":"claude"'  "(c) non-pool seat -> claude"
 # (d) real resolve on private lane + singularaion: never kimi
-OUT="$(run_l AUTOPILOT_ACCOUNT=singularaion AUTOPILOT_LANE=308 bash "$H" --role hands)"
+OUT="$(run_l AUTOPILOT_ACCOUNT=singularaion AUTOPILOT_LANE=private-demo bash "$H" --role hands)"
 assert_not_contains "$OUT" 'kimi'           "(d) private lane real resolve never kimi"
 EC=0; run_l bash "$H" --role nosuchrole >/dev/null || EC=$?
 assert_eq "1" "$EC" "unknown role propagates exit 1"

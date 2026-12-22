@@ -45,25 +45,25 @@ test('meta row is registered like xai: non-restricted, private lanes allowed, mi
 test('private lane accepts muse via the registry; without the row it is refused again (negative control)', () => {
   for (const eng of ['muse-ember-1.1', 'meta/muse-ember-1.1']) {
     for (const ep of [[], ['--endpoint', 'meta']]) {
-      assert.equal(lane(['--lane', '308', '--engine', eng, ...ep]).status, 0, `${eng} ${ep.join(' ')}`);
+      assert.equal(lane(['--lane', 'private-demo', '--engine', eng, ...ep]).status, 0, `${eng} ${ep.join(' ')}`);
     }
   }
   const noRow = { AUTOPILOT_CLOUD_OPERATORS_PATH: operatorsWithout('meta') };
-  const r = lane(['--lane', '308', '--engine', 'muse-ember-1.1'], noRow);
+  const r = lane(['--lane', 'private-demo', '--engine', 'muse-ember-1.1'], noRow);
   assert.equal(r.status, 3);
-  assert.match(r.stderr, /private lane "308" refused muse-ember-1\.1 family=unknown/);
+  assert.match(r.stderr, /private lane "private-demo" refused muse-ember-1\.1 family=unknown/);
 });
 
 test('registration does not widen anything else: unknown vendors and Chinese clouds stay refused', () => {
-  assert.equal(lane(['--lane', '308', '--engine', 'newvendor-1']).status, 3);
-  assert.equal(lane(['--lane', '308', '--engine', 'muse-ember-1.1', '--endpoint', 'zhipu']).status, 3);
-  assert.equal(lane(['--lane', '308', '--engine', 'kimi']).status, 3);
+  assert.equal(lane(['--lane', 'private-demo', '--engine', 'newvendor-1']).status, 3);
+  assert.equal(lane(['--lane', 'private-demo', '--engine', 'muse-ember-1.1', '--endpoint', 'zhipu']).status, 3);
+  assert.equal(lane(['--lane', 'private-demo', '--engine', 'kimi']).status, 3);
   // transcripts never go to meta: the transcript allowlist is untouched
   const t = spawnSync(process.execPath, [POLICY_JS, 'check', '--engine', 'muse-ember-1.1', '--data-class', 'transcript'], { env: BASE_ENV, encoding: 'utf8' });
   assert.equal(t.status, 3);
 });
 
-test('exam lane is declared: qualification-exam is internal, and a missing lane fails the preflight (negative control)', () => {
+test('exam lane is declared: qualification-exam is internal; a dropped lane falls to private instead of failing the lane step', () => {
   const table = JSON.parse(fs.readFileSync(ROUTING, 'utf8'));
   assert.equal(table.lanes['qualification-exam'].data_class, 'internal');
   assert.equal(require('../lib/qualification-cn-precheck').EXAM_LANE, 'qualification-exam');
@@ -73,15 +73,84 @@ test('exam lane is declared: qualification-exam is internal, and a missing lane 
   assert.match(missing.stderr, /lane "\(missing\)"/);
   // lane declared + registered supplier: accepted
   assert.equal(lane(['--lane', 'qualification-exam', '--engine', 'muse-ember-1.1', '--endpoint', 'meta']).status, 0);
-  // drop the lane from a routing-table copy: preflight fails at step 1 and names the file to edit
+  // drop the lane from a routing-table copy: the lane step now passes as private (note names it), and a
+  // private-allowed engine still passes lane-gate; a Chinese-cloud engine is refused at lane-gate instead.
+  // Negative control: restoring the old lane-step failure makes both pre() calls below return step=lane.
   const dropped = { ...table, lanes: { ...table.lanes } };
   delete dropped.lanes['qualification-exam'];
   const file = path.join(tmp, 'routing-no-exam-lane.json');
   fs.writeFileSync(file, JSON.stringify(dropped));
-  const r = pre(['--model', 'muse-ember-1.1', '--endpoint', 'meta'], { AUTOPILOT_ROUTING_TABLE_PATH: file });
-  assert.equal(r.status, 3);
-  assert.match(r.stderr, /FAIL step=lane/);
-  assert.match(r.stderr, /routing-table\.json/);
+  const ok = pre(['--model', 'codex', '--endpoint', 'meta', '--base-url', 'https://api.meta.ai/v1'], { AUTOPILOT_ROUTING_TABLE_PATH: file });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(JSON.parse(ok.stdout).steps.find((s) => s.step === 'lane').note, /private \(unregistered, treated as private\)/);
+  const barred = pre(['--model', 'kimi'], { AUTOPILOT_ROUTING_TABLE_PATH: file });
+  assert.equal(barred.status, 3);
+  assert.match(barred.stderr, /FAIL step=lane-gate/);
+  // an unreadable lanes registry still fails the lane step
+  const bad = pre(['--model', 'codex'], { AUTOPILOT_ROUTING_TABLE_PATH: path.join(tmp, 'no-such-routing.json') });
+  assert.equal(bad.status, 3);
+  assert.match(bad.stderr, /FAIL step=lane/);
+});
+
+test('unregistered lanes behave exactly like registered private lanes (fake names, own registries)', () => {
+  // Restoring the old lane-step failure, or making unregistered lanes non-private, reds this:
+  // the verdict for each engine must be identical whether the fake name is registered private or absent.
+  const dc = require('../lib/data-class-policy');
+  const policy = dc.loadPolicy();
+  const registered = { 'private-demo': { data_class: 'private', origin: 'manual' } };
+  const unregistered = {};
+  const cases = [
+    ['claude', {}],
+    ['codex', {}],
+    ['gemini-4-carbon-high', {}],
+    ['grok-4.7', {}],
+    ['kimi', {}],
+    ['glm-5.4', {}],
+    ['glm-5.3-flash', { endpoint: 'glm_local' }],
+    ['MiniMax-M3.1-Flash', { endpoint: 'minimax' }],
+    ['deepseek-v4.1-flash', {}],
+  ];
+  for (const [engine, extra] of cases) {
+    const a = dc.checkLane({ lane: 'private-demo', engine, ...extra }, policy, registered);
+    const b = dc.checkLane({ lane: 'private-demo', engine, ...extra }, policy, unregistered);
+    assert.equal(b.ok, a.ok, `${engine} ${JSON.stringify(extra)}: registered=${a.ok} unregistered=${b.ok}`);
+  }
+  // Pin the actual shape, not just equality: allowed families pass, Chinese-cloud families refuse.
+  assert.equal(dc.checkLane({ lane: 'private-demo', engine: 'kimi' }, policy, unregistered).ok, false);
+  assert.equal(dc.checkLane({ lane: 'private-demo', engine: 'codex' }, policy, unregistered).ok, true);
+});
+
+test('preflight: unregistered or absent lane passes as private; Chinese-cloud engines fail at lane-gate, not lane', () => {
+  const { preflight } = require('../lib/supplier-preflight');
+  // Reverting the lane-step change (fail on a missing key) makes every case below return step=lane.
+  for (const args of [
+    { model: 'codex', lane: 'private-demo' },
+    { model: 'claude-opus-4-8', lane: 'private-demo' },
+    { model: 'codex', lane: '' },
+    { model: 'claude-opus-4-8', lane: '' },
+  ]) {
+    const r = preflight(args);
+    assert.equal(r.ok, true, JSON.stringify(args) + ' ' + r.reason);
+    assert.match(r.steps.find((s) => s.step === 'lane').note, /private \(unregistered, treated as private\)/, JSON.stringify(args));
+    assert.equal(r.steps.find((s) => s.step === 'lane-gate').note.split(' ')[0], 'private');
+  }
+  // A local GLM-5.3-Flash endpoint is judged by the local endpoint, not by lane registration.
+  assert.equal(preflight({ model: 'glm-5.3-flash', endpoint: 'glm_local', lane: 'private-demo' }).ok, true);
+  // Chinese-cloud engines are refused by the lane-gate step itself (the lane step passed).
+  for (const args of [
+    { model: 'kimi', lane: 'private-demo' },
+    { model: 'kimi', lane: '' },
+    { model: 'glm-5.4', endpoint: 'glm', baseUrl: 'https://bigmodel.cn/v1', lane: 'private-demo' },
+    { model: 'glm-5.4', endpoint: 'glm', baseUrl: 'https://bigmodel.cn/v1', lane: '' },
+  ]) {
+    const r = preflight(args);
+    assert.equal(r.ok, false, JSON.stringify(args));
+    assert.equal(r.step, 'lane-gate', JSON.stringify(args) + ' ' + r.reason);
+    assert.ok(r.steps.find((s) => s.step === 'lane').ok, 'lane step must pass for an unregistered lane');
+  }
+  // Negative control: a registered internal lane still lets the same Chinese-cloud engines through.
+  assert.equal(preflight({ model: 'kimi', lane: 'qualification-exam' }).ok, true);
+  assert.equal(preflight({ model: 'glm-5.4', endpoint: 'glm', baseUrl: 'https://bigmodel.cn/v1', lane: 'qualification-exam' }).ok, true);
 });
 
 test('preflight: registered supplier passes all four steps', () => {
@@ -168,7 +237,7 @@ test('engine-qualify exam prompt carries a Lane header for every engine (pin; re
   assert.ok(!dc.laneFromPromptFile(g));
 });
 
-test('review shell preflight: no resolvable lane (non-repo cwd) is not an exam lane and is not refused; an undeclared given lane still is', () => {
+test('review shell preflight: no resolvable lane (non-repo cwd) is not an exam lane and is not refused; a given unregistered lane falls to private, not step=lane', () => {
   const { spawnSync: sp } = require('node:child_process');
   const lib = path.join(ROOT, 'scripts', 'lib');
   const nonRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-nonrepo-'));
@@ -177,24 +246,30 @@ test('review shell preflight: no resolvable lane (non-repo cwd) is not an exam l
   try {
   const ok = run('');
   assert.match(ok.stdout, /rc=0 step=$/m, ok.stdout + ok.stderr);
-  // negative control: a lane that is given but not declared is still refused at step=lane
-  const bad = run('no-such-exam-lane');
-  assert.match(bad.stdout, /rc=3 step=lane/, bad.stdout + bad.stderr);
-  // negative control: the exam default (no --no-exam-lane) with a missing lane is still refused
+  // an unregistered given lane is private, not a lane-step failure: a Claude model passes through it
+  const priv = run('no-such-exam-lane');
+  assert.match(priv.stdout, /rc=0 step=$/m, priv.stdout + priv.stderr);
+  // negative control: the same unregistered lane still refuses a Chinese-cloud engine, at lane-gate not lane
+  const lib2 = require('../lib/supplier-preflight');
+  const barred = lib2.preflight({ model: 'kimi', lane: 'no-such-exam-lane' });
+  assert.equal(barred.ok, false);
+  assert.equal(barred.step, 'lane-gate');
+  assert.equal(lib2.preflight({ model: 'codex', lane: 'no-such-exam-lane' }).ok, true);
+  // negative control: an empty explicit lane is private too, so a Claude model passes
   const r = pre(['--model', 'claude-opus-4-8', '--lane', '']);
-  assert.equal(r.status, 3);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(JSON.parse(r.stdout).steps.find((s) => s.step === 'lane').note, /private \(unregistered, treated as private\)/);
   const skip = pre(['--model', 'claude-opus-4-8', '--no-exam-lane']);
   assert.equal(skip.status, 0, skip.stderr);
-  // regression: a given lane is always checked, whatever the flag order
+  // regression: a given lane is always checked (as private when unregistered), whatever the flag order
   for (const argv of [['--lane', 'no-such-exam-lane', '--no-exam-lane'], ['--no-exam-lane', '--lane', 'no-such-exam-lane']]) {
     const r2 = pre(['--model', 'claude-opus-4-8', ...argv]);
-    assert.equal(r2.status, 3, argv.join(' ') + r2.stderr);
-    assert.match(r2.stderr, /step=lane/);
+    assert.equal(r2.status, 0, argv.join(' ') + r2.stderr);
+    assert.equal(lib2.preflight({ model: 'kimi', skipLane: true, lane: 'no-such-exam-lane' }).step, 'lane-gate');
   }
   // regression: skipLane alone (lane omitted) skips the lane step
-  const lib2 = require('../lib/supplier-preflight');
   const sp1 = lib2.preflight({ model: 'claude-opus-4-8', skipLane: true });
   assert.ok(sp1.ok, sp1.reason);
-  assert.equal(lib2.preflight({ model: 'claude-opus-4-8', skipLane: true, lane: 'no-such-exam-lane' }).ok, false);
+  assert.equal(lib2.preflight({ model: 'claude-opus-4-8', skipLane: true, lane: 'no-such-exam-lane' }).ok, true);
   } finally { fs.rmSync(nonRepo, { recursive: true, force: true }); }
 });

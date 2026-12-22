@@ -3,7 +3,7 @@
 // Fleet task 01M9FSMFPJ5F2G05TFPEEAAZWP (Muse exam refused only after install + smoke, by the dispatch-time lane gate).
 //
 // Runs the same decisions the late gates make, before any spend:
-//   lane      the exam lane is declared in routing-table.json lanes (an undeclared lane is private, fail-closed);
+//   lane      the exam lane is read via data-class-policy laneEntry (unregistered or absent = private, not refused here);
 //   operator  the endpoint label / host is a row in cloud-operators.json (cn-model-dispatch-gate reads the same file);
 //   family    the model name resolves to a known family (static table, or a registry row with model_patterns);
 //   lane-gate data-class-policy check-lane accepts engine + endpoint on that lane (what dispatch-hetero will run).
@@ -69,7 +69,10 @@ function preflight({ model = '', endpoint = '', baseUrl = '', lane, skipLane = f
   const pass = (step, note) => steps.push({ step, ok: true, note });
 
   // skipLane: a non-exam caller (a review of an ordinary ticket) whose repo names no lane. Only an exam lane is
-  // checked here; a lane that IS given is still checked (declared or refused), and operator/family still run.
+  // checked here; a lane that IS given is still checked, and operator/family still run.
+  // An unregistered (or absent) lane is private by data-class-policy (laneEntry default), not a failure of this
+  // step: it passes here as private and the lane-gate step below still judges the engine against that same value.
+  // Only an unreadable lanes registry fails here.
   let lanes;
   const effectiveLane = lane !== undefined ? lane : (skipLane ? '' : EXAM_LANE);
   let key = String(effectiveLane || '').trim().toLowerCase();
@@ -78,11 +81,12 @@ function preflight({ model = '', endpoint = '', baseUrl = '', lane, skipLane = f
     pass('lane', 'skipped: not an exam lane');
   } else {
     try { lanes = dc.loadLanes(); } catch (e) { return fail('lane', e.message); }
-    if (!key || !Object.prototype.hasOwnProperty.call(lanes, key)) {
-      return fail('lane', `exam lane "${effectiveLane || '(missing)'}" is not declared, so it would default to private`,
-        'declare it under "lanes" in scripts/lib/routing-table.json with data_class internal|private|infra');
+    const entry = dc.laneEntry(key, lanes);
+    if (!entry.registered) {
+      pass('lane', `${key || '(missing)'}=private (unregistered, treated as private)`);
+    } else {
+      pass('lane', `${key}=${entry.data_class}`);
     }
-    pass('lane', `${key}=${dc.laneEntry(key, lanes).data_class}`);
   }
 
   const host = gate.hostOf(baseUrl);

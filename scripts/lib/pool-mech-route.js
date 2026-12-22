@@ -19,7 +19,7 @@
  *       Threshold: env AUTOPILOT_CLAUDE_LOAD_THRESHOLD, else routing-table.json load_route.threshold_pct (70);
  *       7D: env AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D, else load_route.threshold_7d_pct (80).
  *   node pool-mech-route.js private-model-ok --model <model> [--lane <lane>]
- *       exit 1 when <lane> is a private lane and <model> names a Chinese-model engine; else 0.
+ *       exit 1 when <lane> is a private lane (data-class-policy: registered private or unregistered) and <model> names a Chinese-model engine; else 0.
  *
  * Seat pool: AUTOPILOT_ACCOUNT when it matches ^[a-z0-9-]{1,24}$, else the <name> of
  * CLAUDE_CONFIG_DIR=<...>/.claude-profiles/<name>. Lane: --lane, else AUTOPILOT_LANE.
@@ -32,7 +32,7 @@
 const fs = require('fs');
 const { spawnSync } = require('child_process');
 const { poolMechRoute } = require('./routing-table');
-const { privateNameOk } = require('./data-class-policy');
+const { privateNameOk, laneEntry, loadLanes } = require('./data-class-policy');
 
 const NAME = /^[a-z0-9-]{1,24}$/;
 
@@ -49,8 +49,18 @@ function seatPool(env) {
   return m ? m[1] : null;
 }
 
+// A named lane is private when data-class-policy says so: registered private, or unregistered (the private
+// default). Internal/infra lanes stay non-private; an empty lane keeps the old behaviour (not private).
+// The routing-table config no longer carries a private-lane list. Unreadable registry -> not private, so
+// private-model-ok stays permissive the way the old missing-list behaviour was; the callers' 2>/dev/null
+// wrappers only ever see exit 0/1 here.
 function isPrivateLane(cfg, lane) {
-  return !!lane && cfg.private_lanes.includes(lane);
+  const key = String(lane || '').trim().toLowerCase();
+  if (!key) return false;
+  let lanes;
+  try { lanes = loadLanes(); } catch { return false; }
+  const entry = laneEntry(key, lanes);
+  return !entry.registered || entry.data_class === 'private';
 }
 
 function route(cfg, env, role, lane) {

@@ -63,7 +63,7 @@ test('no feed and no cache: builtin, private lane still refuses kimi', () => {
   const box = sandbox();
   writeStub(box.bin, 'echo courier-missing >&2; exit 1');
   const env = envFor(box);
-  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  const r = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(r.status, 3);
   assert.doesNotMatch(r.stderr, /model-pool: source=/);
   assert.equal(fs.existsSync(path.join(box.auto, 'model-pool.cache.json')), false);
@@ -73,17 +73,17 @@ test('feed example payload: opencode+kimi private code allowed; four refusals ho
   const box = sandbox();
   writeStub(box.bin, feedOkBody(exampleDoc()));
   const env = envFor(box);
-  const allow = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  const allow = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(allow.status, 0, allow.stderr);
   assert.doesNotMatch(allow.stderr, /model-pool: source=/);
   const cache = path.join(box.auto, 'model-pool.cache.json');
   assert.equal(fs.existsSync(cache), true);
   JSON.parse(fs.readFileSync(cache, 'utf8'));
 
-  assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env).status, 3, 'cursor+kimi refused');
-  assert.equal(check(['--lane', '308', '--engine', DEEPSEEK, '--runner', 'opencode'], env).status, 3, 'opencode deepseek private refused');
-  assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'transcript'], env).status, 3, 'transcript refused');
-  assert.equal(check(['--lane', '308', '--engine', UNLISTED, '--runner', 'opencode'], env).status, 3, 'unlisted id refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'cursor'], env).status, 3, 'cursor+kimi refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', DEEPSEEK, '--runner', 'opencode'], env).status, 3, 'opencode deepseek private refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'transcript'], env).status, 3, 'transcript refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', UNLISTED, '--runner', 'opencode'], env).status, 3, 'unlisted id refused');
 });
 
 test('bad feed format uses cache; without cache falls back to builtin', () => {
@@ -92,14 +92,14 @@ test('bad feed format uses cache; without cache falls back to builtin', () => {
   fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(cached));
   writeStub(box.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"name\\":\\"fleet.model-pool\\",\\"payload\\":\\"not-json\\"}]}"');
   const env = envFor(box);
-  const withCache = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  const withCache = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(withCache.status, 0, withCache.stderr);
   assert.match(withCache.stderr, /model-pool: warn/);
   assert.doesNotMatch(withCache.stderr, /model-pool: source=/);
 
   const box2 = sandbox();
   writeStub(box2.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"name\\":\\"fleet.model-pool\\",\\"payload\\":\\"not-json\\"}]}"');
-  const noCache = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], envFor(box2));
+  const noCache = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], envFor(box2));
   assert.equal(noCache.status, 3);
   assert.match(noCache.stderr, /model-pool: warn/);
   assert.doesNotMatch(noCache.stderr, /model-pool: source=/);
@@ -212,7 +212,7 @@ test('example feed: infra lane refuses opencode+kimi; private lane still allows'
   const env = envFor(box);
   const infra = check(['--lane', 'hangar', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(infra.status, 3, infra.stderr);
-  const priv = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  const priv = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(priv.status, 0, priv.stderr);
 });
 
@@ -222,7 +222,7 @@ test('negative control: dropping exceptions from the example turns the positive 
   doc.private_code_exceptions = [];
   writeStub(box.bin, feedOkBody(doc));
   const env = envFor(box);
-  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  const r = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(r.status, 3, 'without exceptions, opencode+kimi on a private lane is refused');
 });
 
@@ -242,7 +242,7 @@ test('timeout on fleet counts as unread', () => {
   const box = sandbox();
   writeStub(box.bin, 'sleep 30');
   const env = envFor(box, { AUTOPILOT_MODEL_POOL_FEED_TIMEOUT_MS: '200' });
-  const r = check(['--lane', '308', '--engine', 'codex'], env);
+  const r = check(['--lane', 'private-demo', '--engine', 'codex'], env);
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stderr, /model-pool: source=/);
   assert.doesNotMatch(r.stderr, /model-pool: warn/);
@@ -255,7 +255,7 @@ function tamperedCacheFallsBack(mutate, label) {
   fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(doc));
   writeStub(box.bin, 'echo courier-missing >&2; exit 1');
   const env = envFor(box);
-  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env);
+  const r = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'cursor'], env);
   assert.equal(r.status, 3, `${label}: cursor+kimi private lane still refused`);
   assert.match(r.stderr, /model-pool: warn/, `${label}: tampered cache rejected as a whole`);
   assert.doesNotMatch(r.stderr, /model-pool: source=/);
@@ -284,7 +284,7 @@ test('tampered feed: unrestricted moonshot row before restricted moonshot is rej
   assert.notEqual(modelPool.validate(doc), '', 'duplicate moonshot rows must reject the whole document');
   writeStub(box.bin, feedOkBody(doc));
   const env = envFor(box);
-  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env);
+  const r = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'cursor'], env);
   assert.equal(r.status, 3, r.stderr);
   assert.match(r.stderr, /model-pool: warn/, 'tampered feed rejected as a whole');
   assert.doesNotMatch(r.stderr, /model-pool: source=/);
@@ -308,7 +308,7 @@ test('tampered feed: moonshot endpoints moved onto an unrestricted operator is r
   assert.notEqual(modelPool.validate(doc), '', 'builtin moonshot endpoints/suffixes must not leave the restricted row');
   writeStub(box.bin, feedOkBody(doc));
   const env = envFor(box);
-  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env);
+  const r = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'cursor'], env);
   assert.equal(r.status, 3, r.stderr);
   assert.match(r.stderr, /model-pool: warn/, 'tampered feed rejected as a whole');
   assert.doesNotMatch(r.stderr, /model-pool: source=/);
@@ -369,9 +369,9 @@ test('private lane still refuses credentials and transcript', () => {
   const box = sandbox();
   writeStub(box.bin, feedOkBody(exampleDoc()));
   const env = envFor(box);
-  assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'credentials'], env).status, 3, 'credentials refused');
-  assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'transcript'], env).status, 3, 'transcript refused');
-  assert.equal(check(['--lane', '308', '--engine', 'codex', '--data-class', 'credentials'], env).status, 3, 'codex credentials refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'credentials'], env).status, 3, 'credentials refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'transcript'], env).status, 3, 'transcript refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', 'codex', '--data-class', 'credentials'], env).status, 3, 'codex credentials refused');
 });
 
 function combinedOutput(r) {
@@ -979,7 +979,7 @@ test('feed with only cloud_pools/engine_rules/local_engines/roles: no warn, sect
   assert.equal(out.role_allow_listed, true);
   assert.equal(out.role_allow_other, true);
   assert.equal(fs.existsSync(path.join(box.auto, 'model-pool.cache.json')), false, 'all-builtin feed does not write cache');
-  const refused = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  const refused = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(refused.status, 3, refused.stderr);
   assert.doesNotMatch(refused.stderr, /model-pool: warn/);
 });
@@ -1055,7 +1055,7 @@ test('cloud_operators null, malformed or relaxed rejects the whole feed with a w
     assert.equal(out.private_kimi, false, `${label}: feed private exceptions are not kept`);
     // A per-section substitution would keep the example feed's private exception and
     // allow opencode+kimi; whole-document rejection keeps the builtin refusal.
-    const refused = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+    const refused = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
     assert.equal(refused.status, 3, `${label}: ${refused.stderr}`);
     assert.match(refused.stderr, /model-pool: warn/, label);
   }

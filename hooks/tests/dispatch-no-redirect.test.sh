@@ -970,6 +970,12 @@ if (process.argv.some((a) => String(a).endsWith('/no-redirect-relay.js'))) {
   const note = (sig) => { try { if (marker) fs.writeFileSync(marker, sig + '\n'); } catch {} };
   origOn('SIGTERM', () => note('SIGTERM'));
   origOn('SIGINT', () => note('SIGINT'));
+  if (process.env.IGNORE_STOP_HOLD_PARENT_WATCH === '1') {
+    const origSetInterval = global.setInterval;
+    global.setInterval = function (fn, ms, ...args) {
+      return origSetInterval(fn, Math.max(Number(ms) || 0, 600000), ...args);
+    };
+  }
 }
 NODE
   cat > "$ignore_bin/node" <<EOF
@@ -983,18 +989,45 @@ exec "$REAL_NODE_BIN" "\$@"
 EOF
   chmod +x "$ignore_bin/node"
   export IGNORE_STOP_MARKER="$CASE_DIR/ignore-stop-marker"
-  rm -f "$IGNORE_STOP_MARKER"
-  local start_us end_us elapsed_us
+  timeout 10 rm -f "$IGNORE_STOP_MARKER"
+
+  local base_start_us base_end_us base_us base_rc base_json
+  base_start_us="$(now_us)"
+  DISPATCH_TIMEOUT_SECS=60 run_dispatch "$SCRIPT" feat/relay-ignore-stop
+  base_end_us="$(now_us)"
+  base_us=$((base_end_us - base_start_us))
+  base_rc="$LAST_RC"
+  base_json="$LAST_JSON"
+  assert_neq "0" "$base_rc" "ignore-stop baseline dispatch ends on the failure path"
+  assert_contains "$base_json" '"status": "failure"' "ignore-stop baseline dispatch reports failure"
+
+  reset_case follow '307#1'
+  timeout 10 rm -f "$IGNORE_STOP_MARKER"
+  local start_us end_us elapsed_us delta_us delta_sign delta_abs
   start_us="$(now_us)"
-  PATH="$ignore_bin:$PATH" DISPATCH_TIMEOUT_SECS=20 run_dispatch "$SCRIPT" feat/relay-ignore-stop
+  PATH="$ignore_bin:$PATH" DISPATCH_TIMEOUT_SECS=60 run_dispatch "$SCRIPT" feat/relay-ignore-stop
   end_us="$(now_us)"
   elapsed_us=$((end_us - start_us))
+  delta_us=$((elapsed_us - base_us))
+  delta_sign=""
+  delta_abs=$delta_us
+  if [ "$delta_us" -lt 0 ]; then delta_sign="-"; delta_abs=$((-delta_us)); fi
+  printf 'ignore-stop timing: baseline=%d.%03ds ignore=%d.%03ds delta=%s%d.%03ds\n' \
+    "$((base_us / 1000000))" "$(((base_us / 1000) % 1000))" \
+    "$((elapsed_us / 1000000))" "$(((elapsed_us / 1000) % 1000))" \
+    "$delta_sign" "$((delta_abs / 1000000))" "$(((delta_abs / 1000) % 1000))"
+
   assert_neq "0" "$LAST_RC" "ignore-stop dispatch ends on the failure path"
   assert_contains "$LAST_JSON" '"status": "failure"' "ignore-stop dispatch reports failure"
-  if [ "$elapsed_us" -lt 10000000 ]; then
+  if [ "$elapsed_us" -lt 60000000 ]; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   else
-    fail "ignore-stop dispatch took over 10s (${elapsed_us}us)"
+    fail "ignore-stop dispatch exceeded the 60s anti-hang cap (${elapsed_us}us)"
+  fi
+  if [ "$delta_us" -le 5000000 ]; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "ignore-stop added over 5s (baseline=${base_us}us ignore=${elapsed_us}us delta=${delta_us}us)"
   fi
   if [ -s "$IGNORE_STOP_MARKER" ]; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
@@ -1005,6 +1038,54 @@ EOF
   run_id="$(run_id_of "$LAST_JSON")"
   state="$(state_file_of_run "$run_id")"
   assert_relay_gone_for_state "$state" "ignore-stop end"
+
+  local mut_tree="$dir/mut-tree" mut_sed_rc=0
+  make_pre_tree "$mut_tree"
+  timeout 10 rm -f "$mut_tree/scripts/dispatch-hetero.sh"
+  sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$mut_tree/scripts/dispatch-hetero.sh" \
+    's/^          kill -KILL "\$pid" 2>\/dev\/null || true$/          :/' || mut_sed_rc=$?
+  if [ "$mut_sed_rc" != "0" ] \
+    || timeout 10 grep -qF 'kill -KILL "$pid"' "$mut_tree/scripts/dispatch-hetero.sh"; then
+    fail "ignore-stop reverse control: KILL-removal mutation was not applied"
+    return 0
+  fi
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+
+  reset_case follow '307#1'
+  timeout 10 rm -f "$IGNORE_STOP_MARKER"
+  local mut_rc mut_json mut_run_id mut_state mut_pid mut_cmd _w _st
+  PATH="$ignore_bin:$PATH" IGNORE_STOP_HOLD_PARENT_WATCH=1 DISPATCH_TIMEOUT_SECS=60 \
+    run_dispatch "$mut_tree/scripts/dispatch-hetero.sh" feat/relay-ignore-stop-killmut
+  mut_rc="$LAST_RC"
+  mut_json="$LAST_JSON"
+  assert_neq "0" "$mut_rc" "ignore-stop reverse control: mutant dispatch ends on the failure path"
+  mut_run_id="$(run_id_of "$mut_json")"
+  mut_state="$(state_file_of_run "$mut_run_id" || true)"
+  mut_pid="$(state_has_pid "$mut_state" || true)"
+  if [ -n "$mut_pid" ]; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "ignore-stop reverse control: mutant relay is gone; the gone assertion would not go red"
+  fi
+  if [ -n "$mut_pid" ]; then
+    mut_cmd=""
+    if [ -r "/proc/$mut_pid/cmdline" ]; then
+      mut_cmd="$(timeout 10 tr '\0' ' ' < "/proc/$mut_pid/cmdline" 2>/dev/null || true)"
+    fi
+    case "$mut_cmd" in
+      *no-redirect-relay.js*"--state $mut_state"*|*no-redirect-relay.js*"--state $mut_state "*)
+        timeout 10 kill -KILL "$mut_pid" 2>/dev/null || true
+        for _w in $(seq 1 50); do
+          _st="$(timeout 10 awk '{ s=$0; sub(/^.*\) /,"",s); print $1 }' "/proc/$mut_pid/stat" 2>/dev/null || true)"
+          case "$_st" in ""|Z|X|x) break ;; esac
+          sleep 0.1
+        done
+        ;;
+      *)
+        fail "ignore-stop reverse control: pid $mut_pid cmdline did not match relay ($mut_cmd)"
+        ;;
+    esac
+  fi
 }
 
 # ---- parallel runner ----

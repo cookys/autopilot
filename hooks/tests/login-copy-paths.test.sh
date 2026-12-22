@@ -260,6 +260,7 @@ grep -q "FAKE-NEW-REFRESH" "$SBX/.codex/auth.json" && fail "rotation: the new cr
 EXP_2H="$(node -e 'process.stdout.write(String(Math.floor((Date.now()+2*3600*1000)/1000)))')"
 EXP_30M="$(node -e 'process.stdout.write(String(Math.floor((Date.now()+1800*1000)/1000)))')"
 TRANSPORT_FNS="$TEST_TMP/transport-fns.sh"
+export TRANSPORT_FNS
 {
   extract_bash_fn "$REPO_ROOT/scripts/dispatch-author.sh" normalize_timeout_seconds
   extract_bash_fn "$REPO_ROOT/scripts/dispatch-author.sh" author_login_budget_seconds
@@ -276,7 +277,6 @@ run_transport() { # $1=access_token exp (Unix seconds) $2=flag env setup
     export HOME="$SBX" CODEX_HOME="$SBX/.codex" TMPDIR="$TEST_TMP"
     export FAKE_ENGINE_MARKER="$TEST_TMP/transport-ran"
     unset NONCLAUDE_HOME_DENY_CODEX_HOME AUTOPILOT_AUTHOR_IDLE_S AUTOPILOT_AUTHOR_HARD_S AUTOPILOT_AUTHOR_SAMPLE_S
-    NONCLAUDE_HOME_DENY_ACTIVE=1 NONCLAUDE_HOME_DENY_BWRAP_BIN=""
     WORKER_MOUNT_PREFIX=()
     # shellcheck disable=SC1091
     source "$REPO_ROOT/scripts/lib/nonclaude-home-deny.sh"
@@ -284,6 +284,7 @@ run_transport() { # $1=access_token exp (Unix seconds) $2=flag env setup
     source "$REPO_ROOT/scripts/lib/dispatch-author-codex-transport.sh"
     # shellcheck disable=SC1091
     source "$TRANSPORT_FNS"
+    NONCLAUDE_HOME_DENY_ACTIVE=1 NONCLAUDE_HOME_DENY_BWRAP_BIN=""
     AUTHOR_HARD_S=14400
     eval "$2"
     _trc=0
@@ -309,5 +310,71 @@ OUT="$(run_transport "$EXP_2H" 'HARD_TIMEOUT_SUPPLIED=1 HARD_TIMEOUT="14400" AUT
 assert_contains "$OUT" "RC=1" "transport: explicit --hard-timeout 14400 refuses a 2 h login"
 assert_contains "$OUT" "RUNNER_EXIT=2" "transport: explicit-cap refusal exits before the engine"
 assert_contains "$OUT" "RAN=no" "transport: fake engine never runs on an explicit-cap refusal"
+
+# ---------- 7. pgid adoption must never adopt the caller's own group ----------
+# codex_transport_run polls ps for the worker's pgid. Before setsid execs, the
+# worker still sits in the caller's group; adopting that number made cleanup
+# signal the caller itself (exit 143). The fixed loop skips a reading equal
+# to the caller's own pgid (BASHPID) and falls back to worker_pid when no
+# distinct group appears. Every case below runs under `setsid` in its own
+# process group, so even a regression kills only the throwaway runner.
+PGID_RUNNER="$TEST_TMP/pgid-runner.sh"
+cat > "$PGID_RUNNER" <<'RUNNER'
+#!/usr/bin/env bash
+set -u
+lib="$1" iters="$2"
+export HOME="$SBX_HOME" TMPDIR="$TEST_TMP"
+WORKER_MOUNT_PREFIX=()
+# shellcheck disable=SC1090
+. "$lib"
+fail=0
+i=1
+while [ "$i" -le "$iters" ]; do
+  _rc=0
+  codex_transport_run "$FAKE_ENGINE" "gpt-5.5" "low" "$PGID_PROMPT" \
+    "$PGID_OUT" "$PGID_ERR" "$PGID_SIDECAR" "60s" || _rc=$?
+  [ "$_rc" -eq 0 ] && [ "${RUNNER_EXIT:-}" = "0" ] || fail=1
+  i=$((i + 1))
+done
+exit "$fail"
+RUNNER
+chmod +x "$PGID_RUNNER"
+export TEST_TMP
+export SBX_HOME="$SBX" FAKE_ENGINE PGID_PROMPT="$TEST_TMP/transport-prompt.txt" \
+  PGID_OUT="$TEST_TMP/pgid.out" PGID_ERR="$TEST_TMP/pgid.err" PGID_SIDECAR="$TEST_TMP/pgid.sidecar"
+
+set +e
+setsid bash "$PGID_RUNNER" "$REPO_ROOT/scripts/lib/dispatch-author-codex-transport.sh" 10 > "$TEST_TMP/pgid.pos.log" 2>&1
+PGID_POS_RC=$?
+set -e
+assert_eq "$PGID_POS_RC" "0" "pgid: fake engine exiting immediately returns 0 ten times, caller alive"
+
+# Negative control: a broken copy with the caller-group guard disabled, plus a
+# setsid that delays 0.3 s before execing the real one, must kill its runner
+# (143). The same slow setsid against the fixed library must return 0.
+SLOW_BIN="$TEST_TMP/slow-bin"
+mkdir -p "$SLOW_BIN"
+printf '#!/bin/sh\nsleep 0.3\nexec %s "$@"\n' "$(command -v setsid)" > "$SLOW_BIN/setsid"
+chmod +x "$SLOW_BIN/setsid"
+PGID_MUT_DIR="$TEST_TMP/pgid-mutant"
+mkdir -p "$PGID_MUT_DIR"
+cp "$REPO_ROOT/scripts/lib/codex-no-fast.sh" "$PGID_MUT_DIR/"
+[ -f "$REPO_ROOT/scripts/lib/idle-watch.js" ] && cp "$REPO_ROOT/scripts/lib/idle-watch.js" "$PGID_MUT_DIR/" || true
+sed_mutant "$REPO_ROOT/scripts/lib/dispatch-author-codex-transport.sh" \
+  "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" \
+  's/if \[ -n "\$caller_pgid" \] && \[ "\$pgid" = "\$caller_pgid" \]; then/if false; then/'
+grep -q 'if false; then' "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" \
+  || fail "pgid: broken copy does not carry the disabled guard"
+grep -q '\[ "\$pgid" = "\$caller_pgid" \]' "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" \
+  && fail "pgid: broken copy still carries the caller-group guard"
+
+set +e
+PATH="$SLOW_BIN:$PATH" setsid bash "$PGID_RUNNER" "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" 1 > "$TEST_TMP/pgid.mut.log" 2>&1
+PGID_MUT_RC=$?
+PATH="$SLOW_BIN:$PATH" setsid bash "$PGID_RUNNER" "$REPO_ROOT/scripts/lib/dispatch-author-codex-transport.sh" 1 > "$TEST_TMP/pgid.slow.log" 2>&1
+PGID_SLOW_RC=$?
+set -e
+assert_eq "$PGID_MUT_RC" "143" "pgid: broken copy with slow setsid kills its runner (143)"
+assert_eq "$PGID_SLOW_RC" "0" "pgid: fixed library with slow setsid returns 0"
 
 finalize_test

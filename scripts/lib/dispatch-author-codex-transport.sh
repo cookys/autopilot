@@ -209,13 +209,14 @@ codex_transport_scan_fd_holders() {
   local stdout_path="$1"
   local stderr_path="$2"
   local sidecar_path="$3"
+  local caller_pid="${4:-$BASHPID}"
   # Single-process /proc walk. The previous shell loop forked stat(1) once per PID and
   # readlink(1) once per fd — ~5000 forks, measured 7.4-8.2s on a 543-process host — and it
   # runs on the NORMAL-exit path of essentially every codex dispatch, so it dominated both
   # production dispatch latency and the 318s test file. Cost is O(host process count), so it
   # got worse under a parallel test pool. Semantics are preserved one-for-one:
-  #   · skip pid 0, 1 and the scanning shell ($$, passed explicitly — dropping it would let
-  #     the scanner report ITSELF as a holder, since it owns the capture fds)
+  #   · skip pid 0, 1, the scanning shell ($BASHPID) and its direct children
+  #     (this node process, which inherits the capture fds from the shell)
   #   · own-uid only (explicit uid compare, as before — not merely "readdir succeeded")
   #   · skip zombies (they hold no fds and are not live for incomplete-tree)
   #   · match the Linux "path (deleted)" readlink form (orphan_deleted_fd_holder contract)
@@ -224,14 +225,17 @@ codex_transport_scan_fd_holders() {
   # field: a comm containing a space or paren shifted the old `awk '{print $3}'` onto the
   # wrong field, which could misread a live holder as a zombie and skip it — a containment
   # miss, so it is fixed here rather than faithfully reproduced.
+  local _self_children=""
+  _self_children="$(ps -o pid= --ppid "$BASHPID" 2>/dev/null | tr '\n' ' ' || true)"
   node -e '
     const fs = require("fs");
-    const [self, ...paths] = process.argv.slice(1);
+    const [self, childList, ...paths] = process.argv.slice(1);
+    const excluded = new Set(["0", "1", self, String(process.pid), ...(childList ? childList.split(/\s+/u).filter(Boolean) : [])]);
     const targets = new Set(paths.filter(Boolean).flatMap((p) => [p, `${p} (deleted)`]));
     const uid = process.getuid();
     const hits = new Set();
     for (const pid of fs.readdirSync("/proc")) {
-      if (!/^[0-9]+$/u.test(pid) || pid === "0" || pid === "1" || pid === self) continue;
+      if (!/^[0-9]+$/u.test(pid) || excluded.has(pid)) continue;
       try {
         if (fs.statSync(`/proc/${pid}`).uid !== uid) continue;
         const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -247,7 +251,7 @@ codex_transport_scan_fd_holders() {
       }
     }
     process.stdout.write([...hits].sort().map((p) => `${p}\n`).join(""));
-  ' "$$" "$stdout_path" "$stderr_path" "$sidecar_path"
+  ' "$caller_pid" "$_self_children" "$stdout_path" "$stderr_path" "$sidecar_path"
 }
 
 # Reap remaining members of the worker tree within a fixed cleanup budget (seconds).
@@ -388,6 +392,7 @@ codex_transport_cgroup_empty() {
 # Optional 9th: trusted_cwd — when set, child runs with that working directory
 # (plan-review repository-trust binding). Empty keeps ambient cwd.
 codex_transport_run() {
+  local _run_bashpid="$BASHPID"
   local bin="$1"
   local model="$2"
   local effort="$3"
@@ -553,12 +558,24 @@ codex_transport_run() {
   local worker_pid=$!
 
   local pgid="" i
+  # The caller's own group (BASHPID, not $$: $$ is the parent shell in a
+  # subshell). Until setsid execs, ps reports the worker in this group;
+  # adopting it would make cleanup signal the caller itself.
+  local caller_pgid
+  caller_pgid="$(ps -o pgid= -p "$BASHPID" 2>/dev/null | tr -d '[:space:]' || true)"
   # shellcheck disable=SC2034  # retry counter only; body uses sleep/break
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     pgid="$(ps -o pgid= -p "$worker_pid" 2>/dev/null | tr -d '[:space:]' || true)"
     case "$pgid" in
       ''|*[!0-9]*) ;;
-      *) break ;;
+      *)
+        # Still in the caller's group: setsid has not run yet; keep waiting.
+        if [ -n "$caller_pgid" ] && [ "$pgid" = "$caller_pgid" ]; then
+          pgid=""
+        else
+          break
+        fi
+        ;;
     esac
     # If the worker already exited, fall through to wait.
     kill -0 "$worker_pid" 2>/dev/null || break
@@ -722,7 +739,7 @@ codex_transport_run() {
   if ! codex_transport_pidset_has_live "$pidset" \
     && ! codex_transport_pgid_has_live "$pgid"; then
     holders="$(codex_transport_scan_fd_holders \
-      "$stdout_path" "$stderr_path" "$sidecar_path")"
+      "$stdout_path" "$stderr_path" "$sidecar_path" "$_run_bashpid")"
     pidset="$(codex_transport_merge_pidsets "$pidset" "$holders")"
   fi
   seed="$(codex_transport_merge_pidsets "$seen_set" "$holders")"

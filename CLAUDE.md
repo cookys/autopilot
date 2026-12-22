@@ -80,12 +80,13 @@ Bump with `scripts/sync-version.js` only. 3.0.0 final is the operator's "3.0.0.0
 
 ## Don't
 
-- Don't `cat` and retype a file or diff the user asks to see: call `mcp__autopilot__show` (`path` or `diff`); it shows the user only and returns one line. Read the file separately to analyze it.
+- Don't `cat`/retype a file/diff the user asks to see: call `mcp__autopilot__show` (`path`/`diff`), user-only, one line; Read the file to analyze.
 - Don't hardcode dispatch model/mode in skills; use `scripts/resolve-dispatch.sh`.
-- Don't write "manually check for TODO/FIXME" in docs; call `scripts/completeness-scan.sh`.
+- Don't write "manually check TODO/FIXME" in docs; call `scripts/completeness-scan.sh`.
 - Don't list forbidden phrases inline in review logic; call `scripts/check-redispatch-prompt.sh`.
-- Don't introduce new severity vocabulary — use the unified 4-tier above.
-- Don't add trust machinery (hash chains, ledgers, attestation) — verify by independent re-derivation ([ADR-0001](docs/dev/adr/0001-verification-over-attestation.md)).
-- Don't add a second canonical statement of "what the reviewer reads" — code-review.md Invocation § is canonical; reviewer.md Workflow §1 references it.
-- Don't put release notes in a Scripts-inventory row; `CHANGELOG.md` owns history (`scripts/CLAUDE.md`).
-- Don't claim cross-platform env vars or CLI subcommands unverified ([`references/multi-agent-portability.md`](references/multi-agent-portability.md) § "Corrected — previously mislabelled").
+- Don't introduce new severity vocabulary; use unified 4-tier above.
+- Don't add trust machinery (hash chains, ledgers, attestation): verify by independent re-derivation ([ADR-0001](docs/dev/adr/0001-verification-over-attestation.md)).
+- Don't restate what the reviewer reads: code-review.md Invocation § is canonical; reviewer.md Workflow §1 cites it.
+- Don't put release notes in Scripts-inventory; `CHANGELOG.md` owns history (`scripts/CLAUDE.md`).
+- Don't claim unverified cross-platform env vars/CLI subcommands ([doc](references/multi-agent-portability.md) § "Corrected — previously mislabelled").
+- Don't commit session transcripts, exam candidate conversations or raw review text to this repo (it is public); keep them under the host evidence dir and commit only counts, verdicts and a sha.

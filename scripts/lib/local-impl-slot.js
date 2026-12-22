@@ -619,6 +619,10 @@ function gatewayCapacity(eps, model) {
     && ep.models && typeof ep.models === 'object' && !Array.isArray(ep.models)
     && Object.prototype.hasOwnProperty.call(ep.models, model));
   if (!matched.length) return null;
+  // A matched backend without a usable state is no cap data at all (not
+  // unavailable): return null so the caller follows list order instead of
+  // skipping the candidate on a guess.
+  if (matched.some((ep) => typeof ep.state !== 'string' || !ep.state)) return null;
   const up = matched.filter((ep) => ep.state === 'up');
   if (!up.length) {
     const states = [...new Set(matched.map((ep) => (typeof ep.state === 'string' ? ep.state : 'unknown')))].join(',');
@@ -630,7 +634,7 @@ function gatewayCapacity(eps, model) {
   for (const ep of up) {
     if (!Number.isSafeInteger(ep.in_flight) || ep.in_flight < 0
       || !ep.cap || typeof ep.cap !== 'object' || Array.isArray(ep.cap)
-      || !Number.isSafeInteger(ep.cap.effective) || ep.cap.effective < 1
+      || !Number.isSafeInteger(ep.cap.effective) || ep.cap.effective < 0
       || !Number.isSafeInteger(ep.free_for_caller) || ep.free_for_caller < 0) return null;
     used += ep.in_flight;
     max += ep.cap.effective;

@@ -386,6 +386,32 @@ test('real gateway: both full -> not chosen, no crash, both reasons listed', asy
   } finally { gw.server.close(); }
 });
 
+test('real gateway: first backend without a state field is no cap data -> first candidate still chosen, not skipped', async () => {
+  const first = backend('glimmer-cuda', 'up', { inFlight: 1, cap: 39, free: 38, freeForCaller: 36,
+    models: { 'glimmer-1.5': 'Muse Glimmer 1.5 30B NVFP4' } });
+  delete first.state;
+  const second = backend('qwen4-35-a3b_A', 'up', { inFlight: 5, cap: 32, free: 27, freeForCaller: 25,
+    models: { 'qwen4-a3b': 'qwen4-a3b' } });
+  const gw = await realGateway([first, second]);
+  try {
+    const { got, err } = await decide(sandboxShared(gw.port));
+    assert.equal(got.choose, true, JSON.stringify(got));
+    assert.equal(got.endpoint, 'llmgw', 'a missing state is no cap data, so list order still picks the first candidate');
+    assert.doesNotMatch(got.skipped || '', /llmgw/, 'a missing state is not a skip reason');
+    assert.doesNotMatch(err, /skipped=.*llmgw/);
+  } finally { gw.server.close(); }
+});
+
+test('real gateway: cap.effective 0 with free_for_caller 0 is a valid full backend -> next candidate, full:0/0', async () => {
+  const gw = await sharedGateway({ inFlight: 0, cap: 0, freeForCaller: 0 });
+  try {
+    const { got } = await decide(sandboxShared(gw.port));
+    assert.equal(got.choose, true, JSON.stringify(got));
+    assert.equal(got.endpoint, 'qwen4_35b_local', 'cap 0 with free_for_caller 0 is full, not a malformed field');
+    assert.match(got.skipped || '', /llmgw=full:0\/0/);
+  } finally { gw.server.close(); }
+});
+
 test('legacy used/max shape still gates fullness', async () => {
   const llmgw = await capGateway('glimmer-1.5', { used: 10, max: 10 });
   const q4 = await capGateway('qwen4-a3b', { used: 2, max: 10 });

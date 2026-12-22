@@ -8,6 +8,7 @@
 #      silently (no output), while 0/1/negative/non-numeric print one refusal line and kill nothing.
 # Behavioral segments need real bubblewrap (user namespaces); static/argv and mutation
 # negative controls always run.
+TEST_START_SECONDS=$SECONDS
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
 install_cli_sentinels
@@ -384,17 +385,38 @@ if [ "$BWRAP_OK" -ne 1 ]; then
 fi
 
 marker_pids() { # marker_pids <marker>
-  local mark="$1" d cmd
-  for d in /proc/[0-9]*; do
-    [ -r "$d/cmdline" ] || continue
-    cmd="$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null || true)"
-    case "$cmd" in
-      *"$mark"*) printf '%s\n' "${d#/proc/}" ;;
-    esac
-  done
+  local mark="$1" pat out f pid
+  pat="$TEST_TMP/marker-pat.$$.$BASHPID.${RANDOM:-0}"
+  out="$TEST_TMP/marker-out.$$.$BASHPID.${RANDOM:-0}"
+  printf '%s\n' "$mark" > "$pat"
+  timeout 30 grep -lFas -f "$pat" -- /proc/[0-9]*/cmdline > "$out" 2>/dev/null || true
+  if [ -s "$out" ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      pid="${f#/proc/}"
+      pid="${pid%/cmdline}"
+      case "$pid" in ''|*[!0-9]*) continue ;; esac
+      case "$pid" in "$$"|"$BASHPID"|"$PPID") continue ;; esac
+      printf '%s\n' "$pid"
+    done < "$out"
+  fi
+  timeout 5 rm -f -- "$pat" "$out" 2>/dev/null || true
+}
+
+marker_pid_visible() { # marker_pid_visible <marker> <pid>
+  local mark="$1" pid="$2"
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  timeout 5 grep -qasF -- "$mark" "/proc/$pid/cmdline" 2>/dev/null
 }
 
 marker_visible() { [ -n "$(marker_pids "$1")" ]; }
+
+host_proc_count() {
+  local n
+  n="$(timeout 30 ls -d /proc/[0-9]* 2>/dev/null | timeout 10 wc -l)"
+  printf '%s\n' "${n//[[:space:]]/}"
+}
 
 MARKER_SLEEP_SECONDS=1800
 MARKER_PIDS_TO_CLEAN=()
@@ -427,14 +449,14 @@ start_marker_process() { # <marker> <pid-var>
 wait_marker_visible() { # <label> <marker> <pid>
   local label="$1" mark="$2" pid="$3" i
   for ((i = 0; i < 150; i++)); do
-    if marker_visible "$mark"; then
+    if marker_pid_visible "$mark" "$pid"; then
       return 0
     fi
     if ! kill -0 "$pid" 2>/dev/null; then
       fail "$label: 標記行程提早結束 (marker=$mark pid=$pid)"
       return 1
     fi
-    sleep 0.1
+    timeout 2 sleep 0.1
   done
   fail "$label: marker process not visible after 15s (marker=$mark pid=$pid)"
   return 1
@@ -442,7 +464,7 @@ wait_marker_visible() { # <label> <marker> <pid>
 
 require_marker_alive() { # <label> <marker> <pid>
   local label="$1" mark="$2" pid="$3"
-  if ! kill -0 "$pid" 2>/dev/null || ! marker_visible "$mark"; then
+  if ! kill -0 "$pid" 2>/dev/null || ! marker_pid_visible "$mark" "$pid"; then
     fail "$label: 標記行程提早結束 (marker=$mark pid=$pid)"
     return 1
   fi
@@ -456,14 +478,15 @@ make_author_probe() { # <script> <out-log>
   cat > "$f" <<EOF
 #!/usr/bin/env bash
 prompt="\$(cat || true)"
-procs=0; seen=0
-for d in /proc/[0-9]*; do
-  [ -d "\$d" ] || continue
-  procs=\$((procs + 1))
-  if [ -r "\$d/cmdline" ]; then
-    cmd="\$(tr '\\0' ' ' < "\$d/cmdline" 2>/dev/null || true)"
-    case "\$cmd" in *'$mark'*) seen=1 ;; esac
-  fi
+procs=\$(timeout 10 ls -d /proc/[0-9]* 2>/dev/null | timeout 5 wc -l)
+procs="\${procs//[[:space:]]/}"
+seen=0
+for f in \$(printf '%s\n' '$mark' | timeout 10 grep -lFas -f - -- /proc/[0-9]*/cmdline 2>/dev/null || true); do
+  p="\${f#/proc/}"; p="\${p%/cmdline}"
+  case "\$p" in ''|*[!0-9]*) continue ;; esac
+  [ "\$p" = "\$\$" ] && continue
+  seen=1
+  break
 done
 begin="\$(printf '%s\n' "\$prompt" | sed -n 's/^\\(<<<AUTOPILOT-AUTHOR-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')"
 end="\$(printf '%s\n' "\$prompt" | sed -n 's/^\\(<<<AUTOPILOT-END-[0-9a-f]\\{32\\}>>>\\)\$/\\1/p' | sed -n '1p')"
@@ -487,8 +510,7 @@ if [ "$BWRAP_OK" -eq 1 ]; then
   OUT_MARK="ap-pidns-out-$$-$(date +%s)"
   start_marker_process "$OUT_MARK" OUT_SLEEP_PID
   if wait_marker_visible "author local behavioral" "$OUT_MARK" "$OUT_SLEEP_PID"; then
-    HOST_PROCS=0
-    for d in /proc/[0-9]*; do [ -d "$d" ] && HOST_PROCS=$((HOST_PROCS + 1)); done
+    HOST_PROCS="$(host_proc_count)"
     AUTH_PROBE="$TEST_TMP/author-probe"
     make_author_probe "$AUTH_PROBE" "$OUT_MARK"
     AUTH_PROMPT="$TEST_TMP/author-prompt.txt"; printf 'Return a small result.\n' > "$AUTH_PROMPT"
@@ -551,21 +573,21 @@ if [ "$BWRAP_OK" -eq 1 ]; then
   CN_MARK="ap-cn-out-$$-$(date +%s)"
   start_marker_process "$CN_MARK" CN_SLEEP_PID
   if wait_marker_visible "claude-native behavioral" "$CN_MARK" "$CN_SLEEP_PID"; then
-    CN_HOST_PROCS=0
-    for d in /proc/[0-9]*; do [ -d "$d" ] && CN_HOST_PROCS=$((CN_HOST_PROCS + 1)); done
+    CN_HOST_PROCS="$(host_proc_count)"
     CN_REPORT="$TEST_TMP/cn-probe-report"
     CN_BIN2="$TEST_TMP/cn-bin2"; mkdir -p "$CN_BIN2"
     cat > "$CN_BIN2/claude" <<EOF
 #!/usr/bin/env bash
 cat >/dev/null
-procs=0; seen=0
-for d in /proc/[0-9]*; do
-  [ -d "\$d" ] || continue
-  procs=\$((procs + 1))
-  if [ -r "\$d/cmdline" ]; then
-    cmd="\$(tr '\\0' ' ' < "\$d/cmdline" 2>/dev/null || true)"
-    case "\$cmd" in *'$CN_MARK'*) seen=1 ;; esac
-  fi
+procs=\$(timeout 10 ls -d /proc/[0-9]* 2>/dev/null | timeout 5 wc -l)
+procs="\${procs//[[:space:]]/}"
+seen=0
+for f in \$(printf '%s\n' '$CN_MARK' | timeout 10 grep -lFas -f - -- /proc/[0-9]*/cmdline 2>/dev/null || true); do
+  p="\${f#/proc/}"; p="\${p%/cmdline}"
+  case "\$p" in ''|*[!0-9]*) continue ;; esac
+  [ "\$p" = "\$\$" ] && continue
+  seen=1
+  break
 done
 cfg_ok=0; [ -r "\$CLAUDE_CONFIG_DIR/.credentials.json" ] && cfg_ok=1
 h_ok=0; [ -r "$CN_HOME/.claude/sentinel" ] && h_ok=1
@@ -647,4 +669,6 @@ EOF
   cleanup_marker_processes
 fi
 
+TEST_TOTAL_SECONDS=$((SECONDS - TEST_START_SECONDS))
+printf 'dispatch-worker-pidns total seconds: %s\n' "$TEST_TOTAL_SECONDS"
 finalize_test

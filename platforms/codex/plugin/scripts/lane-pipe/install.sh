@@ -63,6 +63,7 @@ gateway_ready() (
   local_sandbox_endpoint_listed "$ENDPOINT" || exit 1
   source "$AP/scripts/load-endpoints-env.sh" || exit 1
   autopilot_load_endpoints_env || true
+  [ -n "${_AE_ERROR:-}" ] && return 2
   source "$AP/scripts/lib/endpoint-probe.sh" || exit 1
   AUTOPILOT_ENDPOINT_PREPROBE=on endpoint_preprobe "$ENDPOINT" "$MODEL" strict
   [[ $PROBE_DECISION == ok ]]

@@ -631,7 +631,9 @@ execute_sweep() {
 
   cd "$REPO_ROOT"
   # shellcheck disable=SC1091
-  source "$REPO_ROOT/scripts/load-endpoints-env.sh" && autopilot_load_endpoints_env || true
+  source "$REPO_ROOT/scripts/load-endpoints-env.sh" || true
+  autopilot_load_endpoints_env || true
+  if [ -n "${_AE_ERROR:-}" ]; then exit 2; fi
 
   PROGRESS="${PROGRESS_OVERRIDE:-$EVROOT/qualification-sweep-progress.txt}"
   mkdir -p "$(dirname "$PROGRESS")"

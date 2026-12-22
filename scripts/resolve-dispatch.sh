@@ -309,6 +309,10 @@ probe_rc=0
 if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 ]]; then
   probe="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --probe-only --role "$ROLE")" && probe_rc=0 || probe_rc=$?
 fi
+if [[ "$probe_rc" -eq 2 ]]; then
+  printf 'resolve-dispatch: endpoint policy refused; no dispatch\n' >&2
+  exit 2
+fi
 if [[ -n "$probe" ]]; then
   local_route=""
   if [[ "$probe_rc" -eq 0 ]] && local_route="$(node -e '

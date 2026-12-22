@@ -348,7 +348,7 @@ function probeSafeSurface({ tuple }) {
     return {
       status: 'blocked',
       evidence_class: 'safe-surface',
-      reason: 'endpoint_credentials_rejected',
+      reason: loaded.error || 'endpoint_credentials_rejected',
     };
   }
   const endpoint = spawnSync('bash', [ENDPOINT_RESOLVER, tuple.endpoint], {

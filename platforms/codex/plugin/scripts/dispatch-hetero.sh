@@ -1238,7 +1238,12 @@ export DISPATCH_CALLER_TMPDIR
 # a rejected/absent file is a no-op and the cc-shim precondition fires normally). Loaded BEFORE
 # any endpoint/env consumption. resolution contract stays AUTOPILOT_ENDPOINT_<NAME>_* env vars.
 # shellcheck source=/dev/null
-[ -r "$SELF_DIR/load-endpoints-env.sh" ] && . "$SELF_DIR/load-endpoints-env.sh" && autopilot_load_endpoints_env || true
+if [ -r "$SELF_DIR/load-endpoints-env.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$SELF_DIR/load-endpoints-env.sh" || true
+  autopilot_load_endpoints_env || true
+  if [ -n "${_AE_ERROR:-}" ]; then exit 2; fi
+fi
 # Startup retention prune of OUR OWN aged ${TMPDIR} residue (logs/prompt temps/pi
 # sessions — NEVER worktrees; those are lock/marker-gated in worktree-reap.sh /
 # dispatch-status.js --reap). Best-effort; AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 disables.

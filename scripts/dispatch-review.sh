@@ -232,7 +232,12 @@ ORIG_ARGS=("$@")
 # BEFORE any endpoint/env consumption. Contract stays AUTOPILOT_ENDPOINT_<NAME>_* env vars.
 _REVIEW_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck source=/dev/null
-[ -r "$_REVIEW_SELF_DIR/load-endpoints-env.sh" ] && . "$_REVIEW_SELF_DIR/load-endpoints-env.sh" && autopilot_load_endpoints_env || true
+if [ -r "$_REVIEW_SELF_DIR/load-endpoints-env.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$_REVIEW_SELF_DIR/load-endpoints-env.sh" || true
+  autopilot_load_endpoints_env || true
+  if [ -n "${_AE_ERROR:-}" ]; then exit 2; fi
+fi
 # shellcheck source=lib/repo-identity.sh
 # Fail-open: a missing helper only degrades the manifest to repo_identity null (telemetry sidecar).
 [ -r "$_REVIEW_SELF_DIR/lib/repo-identity.sh" ] && . "$_REVIEW_SELF_DIR/lib/repo-identity.sh" || true

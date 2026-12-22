@@ -71,8 +71,16 @@ endpoint_resolve_named() {
   endpoint_resolve_json=""; endpoint_resolve_rc=1; endpoint_resolve_file_token=""
   endpoint_resolve_error=""; endpoint_resolve_error_kind=""
 
-  local name="${1:-}" with_file_token=0
-  [ "${2:-}" = "--with-file-token" ] && with_file_token=1
+  local name="${1:-}" with_file_token=0 managed_root="" managed_uid=""
+  shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --with-file-token) with_file_token=1; shift ;;
+      --managed-root) [ $# -ge 2 ] || { endpoint_resolve_error="endpoint_resolve_named: --managed-root requires a value"; endpoint_resolve_error_kind="name_invalid"; return 2; }; managed_root="$2"; shift 2 ;;
+      --managed-uid) [ $# -ge 2 ] || { endpoint_resolve_error="endpoint_resolve_named: --managed-uid requires a value"; endpoint_resolve_error_kind="name_invalid"; return 2; }; managed_uid="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
 
   if [ -z "$name" ]; then
     endpoint_resolve_error="endpoint_resolve_named: endpoint name required"
@@ -99,11 +107,30 @@ endpoint_resolve_named() {
     return 1
   fi
 
-  # Step 2 — endpoints env (best-effort). A rejected base file loads nothing; the resolver then
-  # fails readiness normally and the caller reports it with the resolver's own metadata.
+  # Step 2 — endpoints env. The managed file outranks the legacy file; a managed refusal is
+  # fail-closed and must not be swallowed. A legacy rejection keeps its historical best-effort
+  # behavior (resolver then fails readiness normally).
   if [ -r "$self_dir/load-endpoints-env.sh" ]; then
     # shellcheck source=/dev/null
-    . "$self_dir/load-endpoints-env.sh" && autopilot_load_endpoints_env || true
+    . "$self_dir/load-endpoints-env.sh"
+    local _load_rc=0
+    case "${managed_root:+set}" in
+      set)
+        if [ -n "$managed_uid" ]; then
+          autopilot_load_endpoints_env "$managed_root" "$managed_uid" || _load_rc=$?
+        else
+          autopilot_load_endpoints_env "$managed_root" || _load_rc=$?
+        fi
+        ;;
+      *)
+        autopilot_load_endpoints_env || _load_rc=$?
+        ;;
+    esac
+    if [ "$_load_rc" -ne 0 ] && [ -n "${_AE_ERROR:-}" ]; then
+      endpoint_resolve_error="endpoint '$name' refused: ${_AE_ERROR} hint: obey the root-managed endpoint policy; remove conflicting URL/model/transport overrides (never print values)"
+      endpoint_resolve_error_kind="${_AE_ERROR}"
+      return 1
+    fi
   fi
 
   local name_uc="${name^^}"
@@ -137,7 +164,16 @@ endpoint_resolve_named() {
 
   # Step 4 — readiness = the resolver's EXIT CODE (0=ready), not a stdout grep. With a file token
   # the placeholder "present" pins token_present without the real value entering the child env.
-  if [ -n "$endpoint_resolve_file_token" ]; then
+  if [ -n "$managed_root" ]; then
+    # TEST-ONLY function-parameter injection: run the resolver's sourceable functions with the
+    # injected managed root/uid (never an env-var override on the production CLI path).
+    local _lib_cmd='dir="$1"; root="$2"; uid="$3"; name="$4"; export RESOLVE_ENDPOINT_FUNCS_ONLY=1; . "$dir/resolve-endpoint.sh"; endpoints_file_fallback "$root" "$uid" || true; resolve_single "$name"; rc=$?; emit_result_json; exit "$rc"'
+    if [ -n "$endpoint_resolve_file_token" ]; then
+      endpoint_resolve_json="$(env "${ns_token_var}=present" bash -c "$_lib_cmd" _ "$self_dir" "$managed_root" "${managed_uid:-0}" "$name" 2>/dev/null)"
+    else
+      endpoint_resolve_json="$(bash -c "$_lib_cmd" _ "$self_dir" "$managed_root" "${managed_uid:-0}" "$name" 2>/dev/null)"
+    fi
+  elif [ -n "$endpoint_resolve_file_token" ]; then
     endpoint_resolve_json="$(env "${ns_token_var}=present" "$resolver" "$name" 2>/dev/null)"
   else
     endpoint_resolve_json="$("$resolver" "$name" 2>/dev/null)"

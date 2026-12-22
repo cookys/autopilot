@@ -381,7 +381,12 @@ AUTHOR_INVOKED=0
 CONSULT_ORIG_RUNNER=""; CONSULT_ORIG_ENGINE=""; CONSULT_ORIG_ENDPOINT=""
 CONSULT_RUN_ID="consult-$(date +%s)-$$"
 if [ -n "$CONSULT_ENDPOINT" ]; then
-  [ -r "$SCRIPT_DIR/load-endpoints-env.sh" ] && . "$SCRIPT_DIR/load-endpoints-env.sh" && autopilot_load_endpoints_env || true
+  if [ -r "$SCRIPT_DIR/load-endpoints-env.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$SCRIPT_DIR/load-endpoints-env.sh" || true
+    autopilot_load_endpoints_env || true
+    if [ -n "${_AE_ERROR:-}" ]; then exit 2; fi
+  fi
   endpoint_preprobe "$CONSULT_ENDPOINT" "$CONSULT_ENGINE" pin
   SERVED_BY="$CONSULT_ENDPOINT"
   case "$PROBE_DECISION" in

@@ -38,7 +38,7 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const { URL } = require('url');
-const { loadEndpointsEnv } = require(path.join(__dirname, 'lib', 'load-endpoints-env'));
+const { loadEndpointsEnv, checkEndpointOverrides } = require(path.join(__dirname, 'lib', 'load-endpoints-env'));
 const cnGate = require(path.join(__dirname, 'lib', 'cn-model-dispatch-gate'));
 
 let sharedRedact = (text) => String(text);
@@ -683,6 +683,18 @@ async function main() {
     failPrecondition('--model is required');
   }
 
+  // Check command-line overrides against the authoritative managed file BEFORE loading env
+  // into process.env, so a refusal leaves the caller's environment untouched.
+  const overrideEndpoint = args.endpoint || process.env[FLEET_TASK_ENDPOINT_ENV] || '';
+  const overrideCheck = checkEndpointOverrides({
+    baseUrl: args.baseUrl,
+    model,
+    endpoint: overrideEndpoint,
+  });
+  if (overrideCheck.rejected) {
+    process.stderr.write(`endpoint_override_refused: ${(overrideCheck.keys || []).join(' ')}\n`);
+    failPrecondition(overrideCheck.error || overrideCheck.reason || 'endpoint_override_refused');
+  }
   // Declared lane and registered supplier, before credentials or any HTTP request.
   {
     const { preflight } = require('./lib/supplier-preflight');
@@ -729,11 +741,14 @@ async function main() {
   });
   if (!cn.allowed) failPrecondition(cn.line);
 
-  // Populate endpoint credential env from the canonical ~/.autopilot/endpoints.env before any
-  // token/base-url resolution. Best-effort: a rejected/absent file is a no-op and the normal
-  // "missing auth token" precondition fires. Usually dispatch-review.sh already loaded these
-  // via the shell twin, but direct invocation must honor the same one-credential-home contract.
-  loadEndpointsEnv();
+  // Populate endpoint credential env from the authoritative managed file or legacy
+  // ~/.autopilot/endpoints.env after the supplier and CN prechecks, before token/base-url
+  // resolution. Only a refusal caused by the authoritative file aborts; a rejected legacy
+  // file keeps its historical best-effort behavior (existing env credentials may continue).
+  const loadedEndpoints = loadEndpointsEnv();
+  if (loadedEndpoints && loadedEndpoints.rejected && loadedEndpoints.endpointSource === 'managed') {
+    failPrecondition(loadedEndpoints.error || loadedEndpoints.reason || 'endpoints_env_rejected');
+  }
 
   if (rawMode && !args.promptFile) {
     failPrecondition('--raw requires --prompt-file');

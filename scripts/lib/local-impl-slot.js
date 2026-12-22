@@ -137,7 +137,12 @@ function endpointFileMeta(env, endpoint) {
   const up = endpoint.toUpperCase();
   const copy = { ...env };
   const file = env.AUTOPILOT_ENDPOINTS_ENV || path.join(env.HOME || os.homedir(), '.autopilot', 'endpoints.env');
-  try { require('./load-endpoints-env').loadEndpointsEnv({ path: file, env: copy, warn: () => {} }); } catch { /* unreadable file: env only */ }
+  try {
+    const loaded = require('./load-endpoints-env').loadEndpointsEnv({ path: file, env: copy, warn: () => {} });
+    if (loaded && loaded.rejected && loaded.endpointSource === 'managed') {
+      return { model: '', transport: '', rejected: true, error: loaded.error || loaded.reason || 'endpoints_env_rejected' };
+    }
+  } catch { /* unreadable file: env only */ }
   return { model: copy[`AUTOPILOT_ENDPOINT_${up}_MODEL`] || '', transport: copy[`AUTOPILOT_ENDPOINT_${up}_TRANSPORT`] || '' };
 }
 
@@ -150,6 +155,7 @@ function endpointInfo(env, endpoint = 'qwen_local') {
   try {
     const o = JSON.parse(line);
     const meta = endpointFileMeta(env, endpoint);
+    if (meta.rejected) return { ready: false, baseUrl: '', tokenEnv: '', rejected: true, error: meta.error };
     return { model: meta.model || endpoint.replace(/_local$/, ''),
       health: !o.token_present && (o.transport_security === 'plaintext_private' ||
         (o.transport_security === 'loopback' && meta.transport === 'plaintext-private')),
@@ -657,9 +663,16 @@ async function main() {
     // does (autopilot_load_endpoints_env). resolve-endpoint.sh loads the file in its OWN child
     // and reports only token_present, never the value; without this load env[tokenEnv] is
     // undefined in the parent and a token-backed endpoint reads endpoint_not_ready (Fleet
-    // 01M9K9EM79). Best-effort: a rejected/absent file is a no-op, the probe falls back to
-    // the endpoint_not_ready contract. The value never leaves this process.
-    try { require('./load-endpoints-env').loadEndpointsEnv({ env: process.env, warn: () => {} }); } catch { /* unreadable file: env only */ }
+    // 01M9K9EM79). An absent file is a no-op; a managed refusal stops the probe (exit 2) so no
+    // dispatch proceeds with a caller-supplied override. The value never leaves this process.
+    try {
+      const loaded = require('./load-endpoints-env').loadEndpointsEnv({ env: process.env, warn: () => {} });
+      if (loaded && loaded.rejected && loaded.endpointSource === 'managed') {
+        process.stderr.write(`local-impl-slot: ${loaded.error || loaded.reason || 'endpoints_env_rejected'}\n`);
+        process.exitCode = 2;
+        return;
+      }
+    } catch { /* unreadable file: env only */ }
     const config = require('./routing-table').load().local_first;
     const roleArg = process.argv.indexOf('--role');
     const role = roleArg >= 0 ? process.argv[roleArg + 1] : undefined;

@@ -225,7 +225,9 @@ case "$RUNNER" in
     if [ "${AUTOPILOT_TOKEN_SEAT:-}" = "1" ] && [ "$ENDPOINT_SET" -eq 1 ] && [ "$ENDPOINT" != "@none" ] && [ -z "${ANTHROPIC_BASE_URL:-}" ]; then
       if [ -r "$SELF_DIR/load-endpoints-env.sh" ]; then
         # shellcheck source=load-endpoints-env.sh
-        . "$SELF_DIR/load-endpoints-env.sh" && autopilot_load_endpoints_env || true
+        . "$SELF_DIR/load-endpoints-env.sh" || true
+        autopilot_load_endpoints_env || true
+        if [ -n "${_AE_ERROR:-}" ]; then exit 2; fi
       fi
       if [ -r "$SELF_DIR/resolve-endpoint.sh" ]; then
         _pre_ep_json="$("$SELF_DIR/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)" || _pre_ep_json=""
@@ -396,7 +398,9 @@ if [ "$LIVE_SPEND" -eq 1 ] && [ "$BINARY_FOUND" -eq 1 ]; then
       && [ "$ENDPOINT_SET" -eq 1 ] && [ "$ENDPOINT" != "@none" ]; then
     if [ -r "$SELF_DIR/load-endpoints-env.sh" ]; then
       # shellcheck source=load-endpoints-env.sh
-      . "$SELF_DIR/load-endpoints-env.sh" && autopilot_load_endpoints_env || true
+      . "$SELF_DIR/load-endpoints-env.sh" || true
+      autopilot_load_endpoints_env || true
+      if [ -n "${_AE_ERROR:-}" ]; then exit 2; fi
     fi
     if [ ! -r "$SELF_DIR/resolve-endpoint.sh" ]; then
       PROBE_EXIT=1

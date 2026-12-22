@@ -387,7 +387,13 @@ function cmdTest(io, rest) {
   }
 
   // Load endpoints env first
-  loadEndpointsEnv({ env: io.env, cwd: io.cwd, warn: () => {} });
+  const loadedEnv = loadEndpointsEnv({ env: io.env, cwd: io.cwd, warn: () => {} });
+  if (loadedEnv.rejected && loadedEnv.endpointSource === 'managed') {
+    const code = loadedEnv.error || loadedEnv.reason || 'endpoints_env_rejected';
+    if (jsonMode) io.stdout.write(JSON.stringify({ outcome: 'refused', reason: code }) + '\n');
+    else io.stderr.write(`ERROR: ${code}\n`);
+    return { status: 2 };
+  }
 
   const upper = name.toUpperCase();
   const urlKey = `AUTOPILOT_ENDPOINT_${upper}_URL`;

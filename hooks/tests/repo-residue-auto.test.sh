@@ -540,7 +540,10 @@ mk_wt_at_tip dry-1; mk_marker "$TEST_TMP/wt-dry-1" dry-1 root-dry run-dry "reten
 # a MISSING-dir registration: the dry run lists the would-remove but leaves the registration alone
 mk_wt dry-gone; rm -rf "$TEST_TMP/wt-dry-gone"
 cp "$COMMON/autopilot-residue-auto.json" "$TEST_TMP/res-before.json"
-cp "$COMMON/autopilot-residue-removed.jsonl" "$TEST_TMP/jsonl-before.jsonl" 2>/dev/null || : > "$TEST_TMP/jsonl-before.jsonl"
+# The removal record lives on the EXISTING worktree-removals.jsonl (PM 01MAEKBCP6: no third log
+# file) through the shared durable writer the manual reap uses.
+LOGF="$HOME/.autopilot/autopilot/worktree-removals.jsonl"
+cp "$LOGF" "$TEST_TMP/jsonl-before.jsonl" 2>/dev/null || : > "$TEST_TMP/jsonl-before.jsonl"
 OUTDRY="$(node "$SCRIPT" reap --repo "$SBX" --auto --dry-run --json)"
 assert_eq "$(jx "$OUTDRY" 'j.dry_run')" "true" "dry run: reports dry_run"
 assert_eq "$(jx "$OUTDRY" 'j.removed.some(r=>r.kind==="worktree"&&r.path&&r.path.endsWith("/wt-dry-1"))')" "true" "dry run: the removable worktree is listed as would-remove"
@@ -551,39 +554,53 @@ assert_eq "$(jx "$OUTDRY" 'j.kept.some(k=>k.path&&k.path.endsWith("/wt-b-dirty")
 cmp -s "$COMMON/autopilot-residue-auto.json" "$TEST_TMP/res-before.json" && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "dry run: the result file is untouched"
 # the removal log predates this dry run (the base run above already removed worktrees): the dry
 # run must leave it BYTE-IDENTICAL, whether or not it existed before.
-if cmp -s "$COMMON/autopilot-residue-removed.jsonl" "$TEST_TMP/jsonl-before.jsonl"; then
+if cmp -s "$LOGF" "$TEST_TMP/jsonl-before.jsonl"; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 else
   fail "dry run: writes no removal log"
 fi
 [ -n "$(G worktree list --porcelain | grep 'wt-dry-gone')" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "dry run: leaves registrations in place"
 # the real run after it: wt-dry-1 goes, and the durable removal log records the deletion BEFORE
-# the fact — path, branch, full HEAD sha, matched mainline, that mainline's sha, removal time.
+# the fact — a decision row (phase decision, outcome pending) and after it a result row (phase
+# result, outcome removed) carrying who ran it, which program, path, branch, full HEAD, the
+# matched mainline, its sha and the verdict basis.
 OUTDR="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes)"
 [ ! -d "$TEST_TMP/wt-dry-1" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "dry run: the real run after it removes the would-remove worktree"
 node -e '
 const fs = require("fs");
 const rows = fs.readFileSync(process.argv[1], "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
-const w = rows.find((r) => (r.path || "").endsWith("/wt-dry-1"));
-const g = rows.find((r) => (r.reason || "").endsWith("missing_dir") && (r.path || "").endsWith("/wt-dry-gone"));
 const fail = (m) => { console.error(m); process.exit(1); };
-if (!w) fail("removal log: no row for wt-dry-1");
-if (w.branch !== "dry-1") fail(`removal log: branch ${w.branch}`);
-if (!/^[0-9a-f]{40}$/.test(w.head || "")) fail(`removal log: head ${w.head}`);
-if (w.mainline !== "origin/develop") fail(`removal log: mainline ${w.mainline}`);
-if (!/^[0-9a-f]{40}$/.test(w.mainline_sha || "")) fail(`removal log: mainline_sha ${w.mainline_sha}`);
-if (!w.removed_at || Number.isNaN(Date.parse(w.removed_at))) fail(`removal log: removed_at ${w.removed_at}`);
-if (!g) fail("removal log: no missing_dir row for wt-dry-gone");
-' "$COMMON/autopilot-residue-removed.jsonl" && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+const hex40 = (v) => /^[0-9a-f]{40}$/.test(v || "");
+const w = rows.filter((r) => (r.path || "").endsWith("/wt-dry-1"));
+const dec = w.find((r) => r.phase === "decision" && r.outcome === "pending");
+const res = w.find((r) => r.phase === "result" && r.outcome === "removed");
+const g = rows.filter((r) => (r.reason || "") === "missing_dir" && (r.path || "").endsWith("/wt-dry-gone"));
+if (!dec) fail("removal log: no pending decision row for wt-dry-1");
+if (!res) fail("removal log: no removed result row for wt-dry-1");
+for (const [tag, row] of [["decision", dec], ["result", res]]) {
+  if (row.branch !== "dry-1") fail(`removal log (${tag}): branch ${row.branch}`);
+  if (!hex40(row.tip)) fail(`removal log (${tag}): tip ${row.tip}`);
+  if (row.mainline !== "origin/develop") fail(`removal log (${tag}): mainline ${row.mainline}`);
+  if (!hex40(row.mainline_sha)) fail(`removal log (${tag}): mainline_sha ${row.mainline_sha}`);
+  if (!row.basis) fail(`removal log (${tag}): basis missing`);
+  if (!row.runner || !Number.isInteger(row.runner.pid)) fail(`removal log (${tag}): runner.pid missing`);
+  if (!row.program || !String(row.program.script || "").endsWith("repo-residue-sweep.js")) fail(`removal log (${tag}): program.script ${row.program && row.program.script}`);
+  if (!hex40(row.program.repo_commit)) fail(`removal log (${tag}): program.repo_commit ${row.program && row.program.repo_commit}`);
+  if (!row.ts || Number.isNaN(Date.parse(row.ts))) fail(`removal log (${tag}): ts ${row.ts}`);
+}
+if (!g.some((r) => r.phase === "decision") || !g.some((r) => r.phase === "result")) fail("removal log: no missing_dir decision+result rows for wt-dry-gone");
+' "$LOGF" && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 [ -z "$(G worktree list --porcelain | grep 'wt-dry-gone')" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "removal log: the real run removed the stale registration"
-# the append-fails control: an unreadable removal log keeps the worktree (the record precedes the
-# delete; a failed append must not delete).
+# the append-fails control: an unwritable removal log keeps the worktree (the decision record
+# precedes the delete; a failed write must not delete). The log path made a DIRECTORY is the
+# deterministic unwritable shape (a chmod keep-permission does not bind root).
 mk_wt_at_tip dry-2; mk_marker "$TEST_TMP/wt-dry-2" dry-2 root-dry2 run-dry2 "retention_reason=failure" "$EXPIRED"; mk_lock dry-2; mk_rec run-dry2 dry-2 "$TEST_TMP/wt-dry-2"
-mkdir -p "$COMMON/autopilot-residue-removed.jsonl"
+rm -f "$LOGF"; mkdir -p "$LOGF"
 OUTD2="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes)"
 [ -d "$TEST_TMP/wt-dry-2" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "removal log: a failed append must keep the worktree"
-assert_eq "$(jx "$OUTD2" 'j.kept.find(k=>k.path&&k.path.endsWith("/wt-dry-2")).why')" "removal_log_write_failed" "removal log: failed append keeps with removal_log_write_failed"
-rmdir "$COMMON/autopilot-residue-removed.jsonl"
+# a MARKED worktree's pre-delete record is its decision row: the failure surfaces as audit_write_failed
+assert_eq "$(jx "$OUTD2" 'j.kept.find(k=>k.path&&k.path.endsWith("/wt-dry-2")).why')" "audit_write_failed" "removal log: failed decision write keeps with audit_write_failed"
+rmdir "$LOGF"
 
 # ------------------------------------------------------------ ticket-aware reclaim (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ)
 # Release condition: the residue record's fleet task has a merge record AND no process uses the
@@ -644,7 +661,10 @@ mk_wt t-busy unintegrated
 mk_marker "$TEST_TMP/wt-t-busy" t-busy root-tb run-tb "retention_reason=failure" "$FUTURE"
 mk_lock t-busy; rec run-tb t-busy "$TEST_TMP/wt-t-busy" "$TK"
 ( cd "$TEST_TMP/wt-t-busy" && exec sleep 600 ) & T_BUSY_PID=$!
-mk_wt t-dirty unintegrated
+# at the develop tip so the ticket evidence covers its head: the release-condition gate
+# (integrated/lease/ticket) precedes the status leg, and this control must reach the DIRTY leg
+# with the ticket merged — proving dirt blocks a ticket-merged removal.
+mk_wt_at_tip t-dirty
 mk_marker "$TEST_TMP/wt-t-dirty" t-dirty root-td run-td "retention_reason=failure" "$FUTURE"
 mk_lock t-dirty; rec run-td t-dirty "$TEST_TMP/wt-t-dirty" "$TK"; echo x > "$TEST_TMP/wt-t-dirty/new.txt"
 mk_wt t-norec unintegrated
@@ -765,7 +785,9 @@ assert_eq "$(jx "$OUTTOFF" 'j.kept.find(k=>k.path&&k.path.endsWith("/wt-t-off"))
 MUTG="$TEST_TMP/mutg"; mkdir -p "$MUTG/scripts"; ln -s "$REPO_ROOT/src" "$MUTG/src"
 for f in "$REPO_ROOT"/scripts/*; do ln -s "$f" "$MUTG/scripts/$(basename "$f")"; done
 rm -f "$MUTG/scripts/repo-residue-sweep.js"
-sed -e 's/ || group\.busy)/)/' -e 's/ || groupNow\.busy)/)/' -e 's/ || groupFinal\.busy//' "$SCRIPT" > "$MUTG/scripts/repo-residue-sweep.js"
+# the group leg now also lives inside autoRemovalVerdict (scan and fresh passes): the mutant
+# disables it there too, or the control would keep for a leg it does not test
+sed -e 's/ || group\.busy)/)/' -e 's/ || groupNow\.busy)/)/' -e 's/ || groupFinal\.busy//' -e "s/if (group\.busy) return { ok: false/if (false) return { ok: false/g" "$SCRIPT" > "$MUTG/scripts/repo-residue-sweep.js"
 cmp -s "$SCRIPT" "$MUTG/scripts/repo-residue-sweep.js" && fail "ticket: g2(a) leg-disabled mutation did not apply"
 OUTGM="$(AUTOPILOT_RESIDUE_TICKET_RECLAIM=1 node "$MUTG/scripts/repo-residue-sweep.js" reap --repo "$SBX" --auto --yes)"
 [ ! -d "$TEST_TMP/wt-t-group" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: leg-disabled mutant should have removed wt-t-group (the leg is what keeps it)"
@@ -859,15 +881,18 @@ OLD4="$(old_commit 20 "$BASE")"; no_reflog_branch hands/coll "$OLD4"
 G update-ref "refs/archive/$(today)/hands/coll" "$BASE"
 OUT5="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes)"
 G rev-parse --verify -q refs/heads/hands/coll >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "branch with colliding archive ref must be kept"
-assert_eq "$(jx "$OUT5" 'j.kept.some(k=>k.branch==="hands/coll")')" "false" "default: collision is not attempted"
+# auto never archives (2026-12-22 rules): the colliding branch is KEPT and listed, not archived behind the scenes
+assert_eq "$(jx "$OUT5" 'j.kept.some(k=>k.branch==="hands/coll")')" "true" "default: collision is not attempted"
 assert_eq "$(jx "$OUT5" 'j.needs_human.find(e=>e.branch==="hands/coll").reason')" "delete_branches_off" "default: colliding branch is listed, not archived"
 assert_eq "$(jx "$OUT5" 'j.needs_human.find(e=>e.branch==="hands/coll").tip')" "$OLD4" "default: colliding branch is listed with its tip"
 assert_eq "$(G rev-parse "refs/archive/$(today)/hands/coll")" "$BASE" "default: existing archive ref not touched"
 OUT5D="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes --delete-branches)"
 G rev-parse --verify -q refs/heads/hands/coll >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "flag: branch with colliding archive ref must be kept"
-assert_eq "$(jx "$OUT5D" 'j.kept.find(k=>k.branch==="hands/coll").why')" "archive_ref_failed" "flag: archive ref collision"
+# auto never archives: the archive-collision shape cannot arise; the keep reason names the disabled path
+assert_eq "$(jx "$OUT5D" 'j.kept.find(k=>k.branch==="hands/coll").why')" "auto_archive_disabled" "flag: archive path disabled, branch kept and listed"
 assert_eq "$(G rev-parse "refs/archive/$(today)/hands/coll")" "$BASE" "flag: existing ref not overwritten"
-assert_contains "$(jx "$OUT5D" 'j.needs_human.find(e=>e.branch==="hands/coll").command')" "'' && git" "needs_human branch command is create-only"
+# auto never archives: the suggestion is a CAS branch delete, not an archive-then-delete create
+assert_contains "$(jx "$OUT5D" 'j.needs_human.find(e=>e.branch==="hands/coll").command')" "update-ref -d 'refs/heads/hands/coll'" "needs_human branch command is a CAS branch delete (no archive write)"
 
 # (4) archive refs older than residue.archive_remind_days (default 90) are listed, never deleted
 D100="$(date -u -d '-100 days' +%F)"; D30="$(date -u -d '-30 days' +%F)"

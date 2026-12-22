@@ -617,18 +617,31 @@ test('tmp phase: the SessionStart hook\'s detached REAL sweep carries the tmp_pr
   fs.mkdirSync(tmpRoot);
   fs.mkdirSync(xdg);
   const aged = new Date(Date.now() - 10 * 86400 * 1000);
-  const mk = (name) => { const d = path.join(tmpRoot, name); fs.mkdirSync(d); fs.utimesSync(d, aged, aged); return d; };
-  mk('dispatch-review-log-AGED');
+  // the automatic reaper's prune is --require-dead-owner now (2026-12-22 incident rules): age
+  // alone never deletes — a deletable dir needs an owner file naming a PROVABLY dead process,
+  // and an ownerless aged dir is kept. The fake proc root holds no pid: the owner is provably gone.
+  const procRoot = path.join(fx.root, 'proc');
+  fs.mkdirSync(procRoot);
+  const mk = (name, owner) => {
+    const d = path.join(tmpRoot, name);
+    fs.mkdirSync(d);
+    if (owner) fs.writeFileSync(path.join(d, '.autopilot-owner'), JSON.stringify(owner));
+    fs.utimesSync(d, aged, aged); // AFTER the owner write: writing inside the dir refreshes its mtime
+    return d;
+  };
+  mk('dispatch-review-log-AGED', { pid: 12345, start_time: 123 });
+  mk('dispatch-review-log-NOOWNER');
   mk('autopilot-dispatch-runs'); // live kind
   delete fx.env.AUTOPILOT_RESIDUE_AUTO_SWEEP; // the shipped sweep, not the stub
-  Object.assign(fx.env, { TMPDIR: tmpRoot, XDG_RUNTIME_DIR: xdg });
+  Object.assign(fx.env, { TMPDIR: tmpRoot, XDG_RUNTIME_DIR: xdg, AUTOPILOT_RESIDUE_PROC_ROOT: procRoot });
   const r = runHook(fx, { hook_event_name: 'SessionStart', session_id: SID, cwd: fx.repo });
   assert.strictEqual(r.status, 0);
   const resultFile = path.join(fx.common, 'autopilot-residue-auto.json');
   assert.ok(waitFor(() => fs.existsSync(resultFile) && fs.existsSync(path.join(xdg, 'autopilot-tmp-prune.stamp'))), 'sweep finished');
   const res = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
   assert.deepStrictEqual(res.tmp_prune.deleted, ['dispatch-review-log-AGED']);
-  assert.ok(!fs.existsSync(path.join(tmpRoot, 'dispatch-review-log-AGED')), 'aged scratch gone');
+  assert.ok(!fs.existsSync(path.join(tmpRoot, 'dispatch-review-log-AGED')), 'aged scratch with a dead owner gone');
+  assert.ok(fs.existsSync(path.join(tmpRoot, 'dispatch-review-log-NOOWNER')), 'aged scratch WITHOUT an owner file is kept (days alone never delete)');
   assert.ok(fs.existsSync(path.join(tmpRoot, 'autopilot-dispatch-runs')), 'aged live-kind dir kept');
 });
 

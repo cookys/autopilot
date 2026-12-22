@@ -1426,6 +1426,8 @@ ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"  # --allow-cloud-fal
 FELL_BACK_JSON="${AUTOPILOT_HETERO_FELL_BACK_JSON:-}"
 FELL_BACK_LOGGED=0
 SANDBOX_ARGV=()        # bwrap: the argv prefix run_worker puts in front of the worker
+CNATIVE_BWRAP_ARGV=()  # claude-native host isolation: bwrap prefix when --sandbox/deny are off (crosses detach)
+CNATIVE_BWRAP_ERR=""   # why CNATIVE_BWRAP_ARGV could not be built (fail-closed refusal)
 SANDBOX_DENIED="unknown"  # bwrap: EROFS lines seen in the worker output, else unknown
 WORKTREE_PARENT=""     # --worktree-parent: directory the new worktree is created under
 REPO_ROOT=""           # --repo-root: main repo to fetch committed candidate branch back into
@@ -9410,6 +9412,60 @@ if ! nonclaude_home_deny_prepare "$(current_runner_name)" "$MODEL" "${DISPATCH_R
   die_precondition "$NONCLAUDE_HOME_DENY_ERR"
 fi
 
+# claude-native host isolation: without --sandbox bwrap (and with the Claude-home deny
+# exempt for Claude runners) the native implementer used to run directly in the host PID
+# namespace. Build a bubblewrap prefix with its own PID namespace, private /dev/shm and an
+# empty /run/user, masked tmux socket dirs, a normally writable filesystem and
+# --die-with-parent. Claude's config dir and login files are left untouched (no overlay,
+# no CLAUDE_CONFIG_DIR/HOME rewrite) so the native login still works. Fail closed: never
+# fall back to running in the host PID namespace when bwrap cannot be set up.
+cnative_bwrap_setup() {
+  CNATIVE_BWRAP_ARGV=()
+  CNATIVE_BWRAP_ERR=""
+  if [ "${IS_CNATIVE:-0}" -ne 1 ] || [ "${SANDBOX:-off}" = "bwrap" ] \
+     || [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ]; then
+    return 0
+  fi
+  local bwrap_bin="" probe_err="" probe_rc=0
+  bwrap_bin="$(command -v bwrap 2>/dev/null || true)"
+  if [ -z "$bwrap_bin" ]; then
+    CNATIVE_BWRAP_ERR="claude-native bwrap unavailable: bwrap not found on PATH; refusing to run claude-native in the host PID namespace"
+    return 1
+  fi
+  probe_err="$("$bwrap_bin" --die-with-parent --unshare-pid --bind / / --dev-bind /dev /dev --proc /proc true 2>&1 >/dev/null)" \
+    || probe_rc=$?
+  if [ "$probe_rc" -ne 0 ]; then
+    CNATIVE_BWRAP_ERR="claude-native bwrap unavailable: bwrap --unshare-pid probe failed (rc=${probe_rc}): ${probe_err:-<no stderr>}; refusing to run claude-native in the host PID namespace"
+    return 1
+  fi
+  local -a tmux_args=()
+  local _ap_tmux_uid_dir="/tmp/tmux-$(id -u)"
+  if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${HETERO_TEST_TMUX_UID_DIR:-}" ]; then
+    _ap_tmux_uid_dir="$HETERO_TEST_TMUX_UID_DIR"
+  fi
+  [ -d "$_ap_tmux_uid_dir" ] && tmux_args+=(--tmpfs "$_ap_tmux_uid_dir")
+  if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
+    tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
+  fi
+  CNATIVE_BWRAP_ARGV=(
+    "$bwrap_bin"
+    --die-with-parent
+    --unshare-pid
+    --bind / /
+    --dev-bind /dev /dev
+    --proc /proc
+    --tmpfs /dev/shm
+    --tmpfs /run/user
+    "${tmux_args[@]+"${tmux_args[@]}"}"
+    --
+  )
+  return 0
+}
+if [ "${IS_CNATIVE:-0}" -eq 1 ] && [ "${SANDBOX:-off}" != "bwrap" ] \
+   && [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -ne 1 ]; then
+  cnative_bwrap_setup || die_precondition "${CNATIVE_BWRAP_ERR:-claude-native bwrap unavailable; refusing to run without a private PID namespace}"
+fi
+
 # lev-trgap1 gap 3: BASE is resolved in the repository it names, not wherever this
 # process happens to sit. --repo-root (the consuming clone) wins when given — a base
 # that exists only there (a local branch, a short sha of one of its commits) must
@@ -14053,17 +14109,17 @@ _watchdog_signal_worker() {
     local target="${WORKER_FALLBACK_PGID:-}"
     local selfpg=""
     selfpg="$(_self_pgid)" || selfpg=""
-    if [ -n "$target" ] && [ "$target" != "$$" ] \
-       && [ -n "$selfpg" ] && [ "$target" != "$selfpg" ]; then
-      if kill "-$sig" "-$target" 2>/dev/null; then
-        return 0
-      fi
+    worker_group_signal_target "$target" || return 1
+    if [ "$target" = "$$" ] || [ -z "$selfpg" ] || [ "$target" = "$selfpg" ]; then
       return 1
+    fi
+    if kill "-$sig" "-$target" 2>/dev/null; then
+      return 0
     fi
     return 1
   fi
   local target="${WORKER_SID:-}"
-  [ -n "$target" ] || return 1
+  worker_group_signal_target "$target" || return 1
   local selfpg=""
   selfpg="$(_self_pgid)" || selfpg=""
   if [ "$target" = "$$" ]; then
@@ -14241,7 +14297,8 @@ _arm_worker_watchdog() {
 # True (rc 0) when the agent CLI process has any live descendant (a running tool or test).
 # The agent CLI is rp, or rp's sole child when rp is a forking wrapper that stays alive
 # above the worker: `setsid --wait`, `sudo` (sudo_private_ns), `unshare` (mount isolation,
-# WORKER_MOUNT_PREFIX), `bwrap` (non-Claude home deny / --sandbox bwrap), `env -i` (worker
+# WORKER_MOUNT_PREFIX), `bwrap` (non-Claude home deny / --sandbox bwrap / claude-native
+# host isolation --unshare-pid wrapper), `env -i` (worker
 # env allowlist), or `strace` (grok ownproc boundary). Those wrappers must not count as
 # the worker's tools — otherwise commit-quiet never sees an idle grok stub (host red
 # 01MAAETYPNVC9Z66KGXJHH78Y5: on a bwrap host the deny/mount wrappers made an idle worker
@@ -14945,6 +15002,12 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     set -- "${SANDBOX_ARGV[@]}" "$@"
   elif [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_PREFIX[@]}" -gt 0 ]; then
     set -- "${NONCLAUDE_HOME_DENY_PREFIX[@]}" "$@"
+  elif [ "${#CNATIVE_BWRAP_ARGV[@]}" -gt 0 ]; then
+    set -- "${CNATIVE_BWRAP_ARGV[@]}" "$@"
+  elif [ "${IS_CNATIVE:-0}" -eq 1 ]; then
+    echo "claude-native bwrap: wrapper argv missing; refusing to run claude-native in the host PID namespace; worker not started" >"$LOG"
+    AGENT_EXIT=1
+    return 0
   fi
   # Mount isolation (01M7E4JC): outermost wrapper of the worker argv, so every branch below
   # (scope, setsid, plain) starts the worker inside the private mount namespace.
@@ -18355,7 +18418,7 @@ dispatch_detached_run() {
     # _AP_HOST_TMUX_TMPDIR: the caller's TMUX_TMPDIR saved before the top-level unset; the
     # detached child's sandbox_setup masks its tmux-<uid> dir on top of the read-only host /tmp.
     declare -p _AP_HOST_TMUX_TMPDIR 2>/dev/null || true
-    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR 2>/dev/null || true
+    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV CNATIVE_BWRAP_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR 2>/dev/null || true
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
     # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child
@@ -18429,7 +18492,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture \
+    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \

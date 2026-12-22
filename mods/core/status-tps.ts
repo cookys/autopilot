@@ -84,12 +84,13 @@ export function registerStatusTps(on: Parameters<Register>[0]): void {
             ev = { ...e, props: { ...e.props, text: placed + rest } }
           } else {
             const cols = viewportColumns(e)
-            // No usable gap: with the terminal width known, append at the end
-            // only when the appended text still fits; otherwise put the speed
-            // first so it is at least visible. Without a width, keep the old
-            // append-at-the-end behaviour.
-            const fits = cols !== null && displayWidth(first) + 1 + 1 + displayWidth(speed) <= cols
-            ev = { ...e, props: { ...e.props, text: (cols === null || fits ? first + RESET + ' · ' + speed : speed + ' · ' + first) + rest } }
+            // No usable gap: append at the end only when the terminal width
+            // is known and the whole appended string (' · ' + speed) still
+            // fits; otherwise put the speed first so it is at least visible.
+            // Without a width the tail append would be truncated away, so
+            // the speed leads there too.
+            const fits = cols !== null && displayWidth(first) + displayWidth(' · ' + speed) <= cols
+            ev = { ...e, props: { ...e.props, text: (fits ? first + RESET + ' · ' + speed : speed + ' · ' + first) + rest } }
           }
         }
       }

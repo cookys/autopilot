@@ -60,12 +60,15 @@ function world(on: On, steps: Step[]) {
   return { seen: () => seen }
 }
 
-async function mountStatusLine($: any, text: string | null, columns = 120) {
-  const mounted = await $.ui.mount({
+async function mountStatusLine($: any, text: string | null, columns: number | null = 120) {
+  // null columns: mount with no viewport at all, so the host reports no
+  // terminal width (the unknown-width case).
+  const arg: any = {
     plugin: 'autopilot', surface: 'terminal', component: 'StatusLine',
     props: { text, isManaged: false, isWorking: false },
-    viewport: { columns, rows: 40, isFullscreen: true },
-  })
+  }
+  if (columns !== null) arg.viewport = { columns, rows: 40, isFullscreen: true }
+  const mounted = await $.ui.mount(arg)
   await mounted.drawn()
   await mounted.unmount()
 }
@@ -76,7 +79,7 @@ async function runTurn($: any) {
   await stream.result
 }
 
-async function renderWith($: any, on: On, steps: Step[], text: string | null, columns = 120) {
+async function renderWith($: any, on: On, steps: Step[], text: string | null, columns: number | null = 120) {
   const w = world(on, steps)
   await runTurn($)
   await $.session.start({ surface: 'terminal', cwd: CWD })
@@ -168,4 +171,63 @@ test('status line speed: gap too short and tail append overflows, speed goes fir
   const input = 'Opus 5.6' + ' '.repeat(11) + 'v2.1.340'
   const out = await renderWith($, on, [tpsStep()], input, 25)
   expect(out).toBe('83 tok/s · ' + input)
+})
+
+// (1) The tail-append fit check must measure the whole appended string
+// (' · 83 tok/s' is 11 display cells, not 10): when the viewport width is
+// exactly the appended total, the tail append fits.
+test('status line speed: exact-fit viewport appends at the end', async ($, on) => {
+  const input = 'Opus 5.6' + ' '.repeat(11) + 'v2.1.340'
+  const exact = displayWidth(input) + displayWidth(' · 83 tok/s')
+  expect(await renderWith($, on, [tpsStep()], input, exact)).toBe(input + '\u001b[0m · 83 tok/s')
+})
+
+// (1) One cell short of the appended total and the speed leads the line
+// instead of being truncated off the end.
+test('status line speed: one cell short of the appended total leads', async ($, on) => {
+  const input = 'Opus 5.6' + ' '.repeat(11) + 'v2.1.340'
+  const exact = displayWidth(input) + displayWidth(' · 83 tok/s')
+  expect(await renderWith($, on, [tpsStep()], input, exact - 1)).toBe('83 tok/s · ' + input)
+})
+
+// (2) No usable gap and no terminal width: the speed leads the line, the
+// same shape as the known-width overflow case, instead of being appended
+// where the host would truncate it away.
+test('status line speed: unknown width and no usable gap puts the speed first', async ($, on) => {
+  const input = 'Opus 5.6' + ' '.repeat(11) + 'v2.1.340'
+  const out = await renderWith($, on, [tpsStep()], input, null)
+  expect(out).toBe('83 tok/s · ' + input)
+  expect(out?.startsWith('83 tok/s')).toBe(true)
+})
+
+// Real-shaped full-width line from the live seat: a 145-space run between
+// the left segment and the right segment (池名…). With the speed inside the
+// run, the speed stays visible, the line's display width is unchanged, and
+// everything after 池名 keeps its text and starting column.
+test('status line speed: 145-space run hides nothing and keeps the right segment put', async ($, on) => {
+  const left = '  Opus 5.6 ── ~/projects/autopilot —'
+  const right = '池名待確認 7d ▰▰▰▱▱▱ 59% 1d12h   ctx ▰▰▰▱▱▱ 53%   v2.1.340…'
+  const input = left + ' '.repeat(145) + right
+  const out = await renderWith($, on, [tpsStep({ tps: 134 })], input)
+  expect(out).toContain('134 tok/s')
+  expect(displayWidth(out!)).toBe(displayWidth(input))
+  const inCol = displayWidth(input.slice(0, input.indexOf('池名待確認')))
+  const outCol = displayWidth(out!.slice(0, out!.indexOf('池名待確認')))
+  expect(outCol).toBe(inCol)
+  expect(out?.slice(out!.indexOf('池名待確認'))).toBe(right)
+})
+
+// Same 145-space sample with a colour code after the path and one before
+// 池名: the speed still lands in the gap and the right segment stays put.
+test('status line speed: 145-space run with colour codes around the gap behaves the same', async ($, on) => {
+  const left = '  Opus 5.6 ── ~/projects/autopilot —\u001b[0m'
+  const right = '\u001b[33m池名待確認 7d ▰▰▰▱▱▱ 59% 1d12h   ctx ▰▰▰▱▱▱ 53%   v2.1.340…'
+  const input = left + ' '.repeat(145) + right
+  const out = await renderWith($, on, [tpsStep({ tps: 134 })], input)
+  expect(out).toContain('134 tok/s')
+  expect(displayWidth(out!)).toBe(displayWidth(input))
+  const inCol = displayWidth(input.slice(0, input.indexOf('池名待確認')))
+  const outCol = displayWidth(out!.slice(0, out!.indexOf('池名待確認')))
+  expect(outCol).toBe(inCol)
+  expect(out?.slice(out!.indexOf('池名待確認'))).toBe(right.slice(5))
 })

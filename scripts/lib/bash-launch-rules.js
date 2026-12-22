@@ -2,10 +2,6 @@
 
 // scripts/lib/bash-launch-rules.js — the ONE definition of the Bash-launch hazards that
 // hooks/depth0-delegate-gate.js checks on every Bash call (all depths, BL-0019):
-//   1. detach-no-wake (DENY)  — a trailing `&` or `setsid -f` (with or without nohup) starting a dispatch RAIL entrypoint
-//      (one of the explicit RAIL_NAMES list below — observers such as dispatch-status.js and *.test.* files are
-//      not rails, and never match the exact-name pattern) with nothing in the same command that wakes the session.
-//      Only the COMMAND-POSITION word counts: `grep dispatch-review.sh x &` is not a launch.
 //   2. pkill-self-match (DENY by default since BL-0148; knob off|warn|deny in the hook) — `pkill -f` / `pgrep -f` (also inside `$(…)`) whose pattern lacks the
 //      `[x]` self-exclusion trick, so the pattern matches the Bash tool's own command line.
 //   3. zsh-expansion (WARN, zsh only, never a deny) — a word starting with `=<char>` (zsh EQUALS
@@ -42,8 +38,6 @@ const { executableText } = require('./bash-wait-rules.js');
 const RAIL_NAMES = 'hetero|review|author|author-kimi|consult|discuss|explore|foreman|batch|anthropic-review|local-openai|plan-review|experience-critic|panel|from-scratch|research|vision-review|board-publish|closeout-table|gate-stats|precheck|readback|refill|ticket';
 // Any path (or none) in front of a listed rail file name counts: `cd scripts && bash dispatch-review.sh &`.
 const RAIL_PATH_RE = new RegExp(`(?:^|/)dispatch-(?:${RAIL_NAMES})\\.(?:sh|js)$`);
-const WAKE_HEADS = new Set(['wait']);
-const WAKE_SCRIPT_RE = /(?:^|\/)wait-dispatch-results(?:\.[a-z]+)?$/;
 const PREFIX_CMDS = new Set(['time', 'exec', 'command', 'sudo', 'nice', 'nohup', 'setsid', 'env', 'bash', 'sh', 'zsh', 'dash', 'node', 'stdbuf', 'timeout',
   'ionice', 'flock', 'chrt', 'taskset', 'xargs', 'parallel']);
 // Leading positional words a prefix command consumes before the real command: `flock FILE cmd`, `chrt PRIO cmd`,
@@ -430,180 +424,6 @@ function commandPosition(segText, opts = {}) {
 function isRail(head) {
   // `dispatch-<rail>.test.sh` never matches: the pattern needs the exact `<name>.sh|js` tail.
   return !!head && RAIL_PATH_RE.test(head);
-}
-
-// Only a bare `wait` or `wait $!` / `wait "$!"` is guaranteed to wait for the rail just launched
-// (`wait 999` waits for pid 999; redirections do not change that).
-function waitsForAll(rest, pidVar = null) {
-  const args = [];
-  for (let i = 0; i < rest.length; i += 1) {
-    const a = rest[i];
-    if (/^(?:\d*(?:>\||[<>]{1,2}&?)|&>>?)$/.test(a)) { i += 1; continue; } // bare operator (`>|` too): skip its target word too
-    if (/^(?:\d*[<>]|&>)/.test(a)) continue; // operator with the target attached
-    args.push(a);
-  }
-  if (args.length === 0) return true;
-  if (args.some((a) => a.startsWith('-'))) return false; // `wait -n` returns after ONE job
-  // `wait $P1 $P2` waits for every listed job, so it is enough that one of them is THIS launch's pid:
-  // `$!` itself, or `pid=$!` taken right after this launch.
-  const mine = pidVar ? new RegExp(`^"?\\$(?:${pidVar}|\\{${pidVar}\\})"?$`) : null;
-  return args.some((a) => /^"?\$!"?$/.test(a) || (mine && mine.test(a)));
-}
-
-// `pid=$!` straight after the launch at pos[idx] (same shell level, no other background launch in between).
-function bangVarAfter(pos, idx) {
-  const lvl = pos[idx].seg.lvl;
-  for (let k = idx + 1; k < pos.length; k += 1) {
-    const q = pos[k];
-    if (q.seg.lvl !== lvl) continue;
-    const m = /^([A-Za-z_]\w*)=("?)\$!\2$/.exec(q.seg.text);
-    if (m) return { name: m[1], at: k };
-    if (q.seg.bg || q.detach || q.bg) return null; // `$!` would name a later job
-  }
-  return null;
-}
-
-// Functions whose body runs a rail: name -> rail path. `f(){ rail x; }; f &` backgrounds the rail through f.
-const FUNC_DEF_RE = /^(?:function\s+([A-Za-z_][\w.:-]*)(?:\s*\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))\s*\{\s*(.*)$/;
-const PAREN_FUNC_DEF_RE = /^(?:function\s+([A-Za-z_][\w.:-]*)(?:\s*\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))\s*\(([\s\S]*)$/;
-function functionRails(pos) {
-  const map = new Map();
-  let open = null;
-  for (const p of pos) {
-    const t = p.seg.text;
-    const m = FUNC_DEF_RE.exec(t);
-    if (!open) {
-      // `f() ( rail x )`: the body is a subshell; the whole body sits in this one segment text.
-      const pm = PAREN_FUNC_DEF_RE.exec(t);
-      if (pm) {
-        const railIn = pm[3].replace(/\)\s*$/, '').split(/[;\n&|]+/).map((x) => commandPosition(x).head).find((h) => isRail(h));
-        if (railIn) map.set(pm[1] || pm[2], railIn);
-        continue;
-      }
-      if (!m) continue;
-      open = { name: m[1] || m[2], depth: 1, rail: null };
-      const h = commandPosition(m[3]).head;
-      if (isRail(h)) open.rail = h;
-      continue;
-    }
-    if (m || /^\{(?:\s|$)/.test(t)) open.depth += 1;
-    if (!open.rail && isRail(p.head)) open.rail = p.head;
-    if (/^\}(?:\s|$)/.test(t)) {
-      open.depth -= 1;
-      if (open.depth === 0) { if (open.rail) map.set(open.name, open.rail); open = null; }
-    }
-  }
-  return map;
-}
-
-// Does this detached rail launch carry every ledger arg its kind needs (stage rails: --ledger/--run-id/--stage,
-// fixed rails: --ledger/--run-id, each followed by a real value word)? Only then does the rail write the .exit file.
-// DISPATCH_DETACH=0 (detach switched off) keeps the rail inline: no .exit file, so it does not qualify.
-function writesExitFile(p) {
-  const m = /dispatch-([a-z-]+)\.(?:sh|js)$/.exec(p.head);
-  const kind = m ? LEDGER_RAILS[m[1]] : undefined;
-  if (!kind) return false;
-  if (/(?:^|\s)DISPATCH_DETACH=["']?(?:0|false|no|off)["']?(?:\s|$)/i.test(p.seg.text)) return false;
-  // foreman --resume re-enters a run inline (dispatch-foreman.sh detaches only when RESUME is 0): no .exit file.
-  if (kind === 'fixed' && p.rest.includes('--resume')) return false;
-  const have = (flag) => p.rest.some((w, i) => w === flag && i + 1 < p.rest.length
-    && p.rest[i + 1] !== '' && !p.rest[i + 1].startsWith('-') && !/^\d*[<>&|]/.test(p.rest[i + 1]));
-  return have('--ledger') && have('--run-id') && (kind === 'fixed' || have('--stage'));
-}
-
-// Rule 1. Returns { rule, why } or null.
-function detectDetachNoWake(cmd) {
-  const text = executableText(typeof cmd === 'string' ? cmd : '');
-  const segs = expandSegments(text);
-  const pos = segs.map((s) => ({ seg: s, ...commandPosition(s.text) }));
-  const funcRail = functionRails(pos);
-  // Wake-up only counts when the waiter script is itself a command word that runs AFTER the launch and in the
-  // foreground (a waiter before the launch, or itself backgrounded, waits for nothing), or — for a plain trailing
-  // `&` — a later `wait` in the SAME shell level (the script itself, one `( … )` subshell, or one `bash -c` / `$( )`
-  // body: `bash -c 'rail & wait'` is fine). A `wait` cannot see a job that was `setsid -f` forked or that lives in
-  // another shell level.
-  for (let idx = 0; idx < pos.length; idx += 1) {
-    const p = pos[idx];
-    if (!p.head || !(p.detach || p.bg || p.seg.bg)) continue;
-    const railHead = isRail(p.head) ? p.head : (funcRail.get(p.head) || null);
-    if (!railHead) continue;
-    if (pos.some((q, k) => k > idx && q.head && WAKE_SCRIPT_RE.test(q.head) && !q.seg.bg)) continue;
-    // A `setsid -f` rail launched with EVERY ledger arg its kind needs lands `<ledger>.results/<id>.<stage>.exit`;
-    // the NEXT call (an until-loop / Monitor on that file) is the wake-up, so this call needs no waiter.
-    if (p.detach && railHead === p.head && writesExitFile(p)) continue;
-    const shape = p.detach ? 'setsid-f' : 'amp';
-    const bv = shape === 'amp' ? bangVarAfter(pos, idx) : null;
-    if (shape === 'amp'
-      && pos.some((q, k) => k > idx && q.head === 'wait' && q.seg.lvl === p.seg.lvl && !q.seg.bg && !q.seg.pipe
-        && waitsForAll(q.rest, bv && k > bv.at ? bv.name : null))) continue;
-    const rm = /dispatch-([a-z-]+)\.(?:sh|js)$/.exec(railHead);
-    const fgRewrite = String(cmd || '')
-      .replace(/^\s*(?:nohup\s+|setsid\s+(?:--fork|-f)\s+|setsid\s+)+/, '')
-      .replace(/\s*&\s*$/, '')
-      .trim() || `${railHead} ...`;
-    return {
-      rule: 'detach-no-wake',
-      shape,
-      rail: rm ? rm[1] : null,
-      why: 'a dispatch rail entrypoint is launched in the background (trailing & / setsid -f) with nothing '
-        + 'that can wake the session when it finishes',
-      advice: launchAdvice(shape, rm ? rm[1] : null, !!p.seg.sub),
-      rewrite: fgRewrite,
-    };
-  }
-  return null;
-}
-
-// Rails that honour `--ledger/--run-id[/--stage]` and land `<ledger>.results/<run>.<stage>.exit`
-// (dispatch-detach.sh via review/author/foreman, in-process in hetero). The other rails never write it.
-const LEDGER_RAILS = { review: 'stage', author: 'stage', hetero: 'stage', foreman: 'fixed' };
-
-// Second long-job recipe (the harness memory guard often kills run_in_background jobs): detach the rail with every
-// ledger arg, then watch the .exit file from a separate call. The sleep runs in the shell, so it costs no tokens.
-const exitWatch = (key) => 'Or, when the harness may kill long background jobs: launch `setsid -f <rail> … ` with all its '
-  + 'ledger args as its OWN call (allowed: the .exit file is the wake-up source), then in a SECOND call use '
-  + `run_in_background: true with \`timeout <seconds> bash -c 'until [ -f <ledger>.results/${key}.exit ]; do sleep 30; done'\` `
-  + '(a depth-0 session may use the Monitor tool on that file instead; a subagent cannot, so it uses the until loop) — '
-  + 'one completion notification, no tokens spent while waiting. ALWAYS set the timeout: any failed pre-check, a killed '
-  + 'supervisor, foreman --resume and an exit 2 after the hetero detach write no .exit file, so an unbounded loop hangs '
-  + 'forever. Use a fresh run-id per launch (or `rm -f` the .exit first) so a stale file cannot end the wait early; the '
-  + 'stage name must not contain `.`. Do NOT grep a log '
-  + 'for a string such as `rc=` as the completion signal: test output can print the same string and be mistaken for '
-  + 'completion. Do not poll with short-interval ScheduleWakeup.';
-
-// Only options that literally work for this (shape, rail) pair — see the recipe tests.
-function launchAdvice(shape, rail, nested = false) {
-  const parts = ["Short job (any rail): run it in the foreground with the Bash tool's run_in_background: true "
-    + '(no nohup / setsid / &) — one completion notification.'];
-  if (shape === 'amp' && nested) {
-    parts.push('Or move the launch out of the `( )` / `$( )` / `bash -c` to the outermost shell, keep its `&` and put '
-      + '`wait` after it (a `wait` outside cannot see a job started inside).');
-  } else if (shape === 'amp') {
-    parts.push('Or keep the `&` and put `wait` after it in the same command (the call blocks until the rail exits, '
-      + 'bounded by the Bash tool timeout).');
-  } else {
-    parts.push('A bare `wait` does not wait for a `setsid -f` job.');
-  }
-  const kind = LEDGER_RAILS[rail];
-  if (kind === 'stage') {
-    parts.push('Long job: pass `--ledger <path> --run-id <id> --stage <name>` (all three — without them no .exit file '
-      + 'is written) and chain the waiter with `&&` in the SAME command: `setsid -f <rail> … && node '
-      + 'scripts/wait-dispatch-results.js --ledger <path> --expect <id>.<name> --timeout <seconds>` (bad rail args '
-      + 'exit before any .exit file exists, so set --timeout to the longest wait you accept) — run that whole '
-      + "command with `run_in_background: true` (it can outlast the Bash tool's 600 s foreground limit). "
-      + exitWatch('<id>.<name>'));
-  } else if (kind === 'fixed') {
-    parts.push('Long job: pass `--ledger <path> --run-id <id>` (the stage is fixed) and chain the waiter with `&&` in '
-      + 'the SAME command: `setsid -f <rail> … && node scripts/wait-dispatch-results.js --ledger <path> --expect '
-      + '<id>.foreman --timeout <seconds>` (bad rail args exit before any .exit file exists, so set --timeout to '
-      + 'the longest wait you accept) — run that whole command with `run_in_background: true` (it can outlast '
-      + "the Bash tool's 600 s foreground limit). "
-      + exitWatch('<id>.foreman'));
-  } else {
-    parts.push(`dispatch-${rail || '…'} never writes the .exit file wait-dispatch-results.js waits for, so only the `
-      + 'option(s) above work for it.');
-  }
-  return parts.join(' ');
 }
 
 const PGREP_VALUE_FLAGS = new Set(['u', 'U', 'g', 'G', 'P', 's', 't', 'F', 'd', 'r', 'O']);
@@ -2500,9 +2320,7 @@ module.exports = {
   isInsideSessionScratch,
   detectBareLs,
   globHasMatch,
-  launchAdvice,
   findSubstitutions,
-  detectDetachNoWake,
   detectPkillSelfMatch,
   patternMatchesSelf,
   detectZshExpansion,

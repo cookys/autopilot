@@ -46,12 +46,6 @@
  *
  * BASH-LAUNCH GUARD (BL-0019; applies at EVERY depth, subagents included, and runs before the
  * depth-0-only skip; scripts/lib/bash-launch-rules.js defines the rules):
- *   1. DENY  trailing `&` or `setsid -f` launching a dispatch rail entrypoint (see bash-launch-rules.js)
- *            with no wake-up in the same command (wait-dispatch-results / `wait`) — use the Bash
- *            tool's run_in_background. Non-rail detaches (`setsid nohup bash x.sh`) are untouched.
- *            Exception: a `setsid -f` review/author/hetero/foreman launch carrying every ledger arg
- *            (--ledger --run-id [--stage]) is allowed — its <ledger>.results/<id>.<stage>.exit file is
- *            the wake-up source for the next call (foreman --resume and DISPATCH_DETACH=0 excluded).
  *   2. DENY  (BL-0148; was WARN) `pkill -f` / `pgrep -f` whose pattern has no `[x]` self-exclusion bracket —
  *            the pattern matches the Bash tool's own command line, so the call can kill its own shell.
  *            Knob (independent of the gate mode): ~/.autopilot/config.json depth0_delegate_gate.pkill_self_match
@@ -110,9 +104,9 @@ const { record, callFields } = require('./_shared/hook-log');
 const { dedupe } = require('./_shared/hook-output.js');
 // Set where the payload is parsed so record sites (including ones not edited at the call) keep tool/recipient.
 let hookLogPayload = null;
-// Bash-launch hazards (BL-0019): detach-without-wake, pkill -f self-match, bare ls, recursive rm guards, zsh syntax.
+// Bash-launch hazards (BL-0019): pkill -f self-match, bare ls, recursive rm guards, zsh syntax.
 const {
-  detectDetachNoWake, detectPkillSelfMatch, detectZshExpansion, detectZshSyntax,
+  detectPkillSelfMatch, detectZshExpansion, detectZshSyntax,
   detectBareLs, detectRecursiveRmVar, detectSubagentRmOutsideScratch, detectRmSharedDir,
   detectSecretPrint, detectWrappedRm,
 } = require('../scripts/lib/bash-launch-rules.js');
@@ -338,8 +332,8 @@ function classify(tool, input) {
     hookLogPayload = payload;
     if (!payload || typeof payload !== 'object') process.exit(0);
     // BASH-LAUNCH GUARD (all depths — runs BEFORE the depth-0-only skip below). See header.
-    // Rule 1 denies here; rules 2/3 only collect warnings, which ride along with whatever the
-    // rest of this hook emits (the read counter and the wait advisory still run).
+    // Blocking rules deny here; advisory rules only collect warnings, which ride along with
+    // whatever the rest of this hook emits (the read counter and the wait advisory still run).
     const launchWarns = [];
     let rewrittenInput = null;
     if (payload.tool_name === 'Bash' && payload.tool_input && typeof payload.tool_input.command === 'string') {

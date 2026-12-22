@@ -102,7 +102,7 @@ LOCAL_LOG_PATH="$(manifest_field "$MF" log_path)"
 assert_contains "$(cat "$LOCAL_LOG_PATH")" 'engine-preflight:' 'a2: local-first preflight result reaches dispatch log'
 
 # (b) The separate implementer retreat ladder skips the paused local GLM row.
-PAUSED="$(node -e 'const fs=require("fs"),p=process.argv[1];fs.writeFileSync(p,JSON.stringify({schema:"capacity.engines/1",generated_at:new Date().toISOString(),engines:[{harness:"xl270d",model:"Qwen3.8-27B-QUASAR-NVFP4",availability:"暫停",suggest:"不派"}]}))' "$TEST_TMP/paused.json"; printf '[{"runner":"xl270d","model":"Qwen3.8-27B-QUASAR-NVFP4","endpoint":"glm_local"},{"runner":"grok","model":"grok-4.7"}]')"
+PAUSED="$(node -e 'const fs=require("fs"),p=process.argv[1];fs.writeFileSync(p,JSON.stringify({schema:"capacity.engines/1",generated_at:new Date().toISOString(),engines:[{harness:"host-c",model:"Qwen3.8-27B-QUASAR-NVFP4",availability:"暫停",suggest:"不派"}]}))' "$TEST_TMP/paused.json"; printf '[{"runner":"host-c","model":"Qwen3.8-27B-QUASAR-NVFP4","endpoint":"glm_local"},{"runner":"grok","model":"grok-4.7"}]')"
 OUT_PAUSED="$(AUTOPILOT_ENGINES_TABLE="$TEST_TMP/paused.json" AUTOPILOT_BURN_MORE="$BURN" node "$REPO_ROOT/scripts/lib/engine-preflight.js" --fallback-on-all-skipped --candidates-json "$PAUSED" 2>/dev/null)"
 assert_contains "$OUT_PAUSED" 'capacity:暫停/不派' 'b: paused local host is skipped'
 assert_contains "$OUT_PAUSED" '"runner":"grok"' 'b: next fallback rung selected'

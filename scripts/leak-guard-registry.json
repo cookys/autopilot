@@ -432,16 +432,6 @@
    "reason": "private-range address recorded in historical content; no identity"
   },
   {
-   "path": "evidence/_archive/plans/2026/08/2026-08-18-dev-flow-contract-card/phase0-probe-transcript.jsonl",
-   "category": "tmp_claude_path",
-   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
-  },
-  {
-   "path": "evidence/_archive/plans/2026/08/2026-08-18-dev-flow-contract-card/phase0-probe-transcript.jsonl",
-   "category": "run_user_path",
-   "reason": "run-user path recorded in historical content; no identity"
-  },
-  {
    "path": "platforms/codex/plugin/scripts/lib/fixtures/opencode-v2/t13-unavailable-tool-errors.ndjson",
    "category": "tmp_claude_path",
    "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"

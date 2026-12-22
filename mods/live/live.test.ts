@@ -4578,7 +4578,7 @@ test('Review tab: a ladder rung outside U0..U5 is clamped, never a negative repe
 
 // ---- wrapping (pure): long values wrap under the value column, nothing is clipped, nothing is wider than the pane ----
 test('wrapLines: a kv row wraps with a hanging indent of 12 cells, a long path breaks after a /, a token longer than the line is hard-broken, short lines are untouched', () => {
-  const long = '/home/ubuntu/.claude/plugins/cache/autopilot/autopilot/2.36.36/some/deep/dir'
+  const long = '/home/user01/.claude/plugins/cache/autopilot/autopilot/2.36.36/some/deep/dir'
   const lines = wrapLines([{ text: 'cache       ' + long, hang: 12, segs: [{ text: 'cache       ', dim: true }, { text: long }] }], 40)
   expect(lines.length).toBeGreaterThan(1)
   for (const l of lines) expect(displayWidth(l.text)).toBeLessThanOrEqual(40)
@@ -4669,8 +4669,8 @@ test('band phase: a task-sourced phase renders in the session locale, not the pr
 })
 
 test('hygiene tab: a long cache dir and a long worktree command wrap in full at 60 columns; the name loses only its tail', () => {
-  const dir = '/home/ubuntu/.claude/plugins/cache/autopilot/autopilot/2.36.36'
-  const target = '/home/ubuntu/projects/autopilot/.claude/worktrees/some-very-long-worktree-name-here-and-then-some-more-words'
+  const dir = '/home/user01/.claude/plugins/cache/autopilot/autopilot/2.36.36'
+  const target = '/home/user01/projects/autopilot/.claude/worktrees/some-very-long-worktree-name-here-and-then-some-more-words'
   const snap = {
     header: 'h', sections: NO_SECTIONS,
     detail: {

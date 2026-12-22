@@ -5,24 +5,24 @@ import { makeT } from './i18n'
 
 const tEn = makeT('en')
 const tZh = makeT('zh-TW')
-const seat = (member: string, project: string, state: string, courier = 'aimax395-team', namespace = 'cookys') => ({ member, project, state, courier, namespace, harness: 'claude', activity: 'idle' })
+const seat = (member: string, project: string, state: string, courier = 'host-e-team', namespace = 'user') => ({ member, project, state, courier, namespace, harness: 'claude', activity: 'idle' })
 const PEERS = JSON.stringify({ members: [
   seat('codeforge--claude', 'codeforge', 'live'),
   seat('autopilot--claude', 'autopilot', 'gone'),
-  seat('autopilot--codex', 'autopilot', 'live', 'cuda'),
+  seat('autopilot--codex', 'autopilot', 'live', 'host-f'),
   seat('cobra--claude', 'cobra', 'live'),
   seat('autopilot--claude', 'autopilot', 'gone'), // duplicate address
   { member: 'x' }, 'junk', null, 7,
 ] })
 const OWNERS = JSON.stringify({ owners: [
-  { project: 'codeforge', owner: 'cookys/aimax395-team/codeforge--claude', backup: 'cookys/cuda/cf--claude', lead: null, role: '操作員的鍛造間 CLI 面板與狀態列負責人，長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述' },
-  { project: 'codeforge-docs', owner: 'cookys/a/docs--claude', backup: null, lead: null, role: 'docs' },
-  { project: 'autopilot', owner: 'cookys/aimax395-team/autopilot--claude', backup: null, lead: null, role: 'plugin' },
+  { project: 'codeforge', owner: 'user/host-e-team/codeforge--claude', backup: 'user/host-f/cf--claude', lead: null, role: '操作員的鍛造間 CLI 面板與狀態列負責人，長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述長篇描述' },
+  { project: 'codeforge-docs', owner: 'user/a/docs--claude', backup: null, lead: null, role: 'docs' },
+  { project: 'autopilot', owner: 'user/host-e-team/autopilot--claude', backup: null, lead: null, role: 'plugin' },
   { project: 7, owner: 'bad' }, { project: 'noowner' }, 'junk',
 ] })
 
 test('parseSeats / parseOwners drop malformed rows and throw on a wrong envelope', () => {
-  expect(parseSeats(PEERS).map(s => s.address)).toEqual(['cookys/aimax395-team/codeforge--claude', 'cookys/aimax395-team/autopilot--claude', 'cookys/cuda/autopilot--codex', 'cookys/aimax395-team/cobra--claude', 'cookys/aimax395-team/autopilot--claude'])
+  expect(parseSeats(PEERS).map(s => s.address)).toEqual(['user/host-e-team/codeforge--claude', 'user/host-e-team/autopilot--claude', 'user/host-f/autopilot--codex', 'user/host-e-team/cobra--claude', 'user/host-e-team/autopilot--claude'])
   expect(parseOwners(OWNERS).map(o => o.project)).toEqual(['codeforge', 'codeforge-docs', 'autopilot'])
   expect(() => parseSeats('{"x":1}')).toThrow()
   expect(() => parseOwners('[]')).toThrow()
@@ -34,8 +34,8 @@ test('@@ matches member, project or courier; live first, then member; duplicates
   const all = seatSuggestions(seats, '')
   expect(all.map(s => s.label)).toEqual(['@@autopilot--codex', '@@cobra--claude', '@@codeforge--claude', '@@autopilot--claude'])
   expect(seatSuggestions(seats, 'CO').map(s => s.label)).toEqual(['@@autopilot--codex', '@@cobra--claude', '@@codeforge--claude']) // 'co' in cobra, codeforge, autopilot--codex (live all three; member order)
-  const cuda = seatSuggestions(seats, 'cuda')
-  expect(cuda).toEqual([{ text: 'cookys/cuda/autopilot--codex', label: '@@autopilot--codex', description: 'cuda · autopilot · live' }])
+  const onHostF = seatSuggestions(seats, 'host-f')
+  expect(onHostF).toEqual([{ text: 'user/host-f/autopilot--codex', label: '@@autopilot--codex', description: 'host-f · autopilot · live' }])
   expect(seatSuggestions(seats, 'zzz')).toEqual([])
   const many = Array.from({ length: 20 }, (_, i) => seat('m' + String(i).padStart(2, '0') + '--claude', 'p', 'live'))
   expect(seatSuggestions(parseSeats(JSON.stringify({ members: many })), 'm')).toHaveLength(8)
@@ -45,9 +45,9 @@ test('p# matches by prefix, exact first, a CJK role is cut by characters, backup
   const owners = parseOwners(OWNERS)
   const rows = ownerSuggestions(owners, 'p#codeforge', tEn)
   expect(rows.map(r => r.label)).toEqual(['p#codeforge', 'p#codeforge-docs'])
-  expect(rows[0].text).toBe('cookys/aimax395-team/codeforge--claude')
+  expect(rows[0].text).toBe('user/host-e-team/codeforge--claude')
   expect(rows[0].description?.startsWith('owner 操作員的鍛造間 CLI')).toBe(true)
-  expect(rows[0].description?.endsWith('… · cookys/cuda/cf--claude')).toBe(true)
+  expect(rows[0].description?.endsWith('… · user/host-f/cf--claude')).toBe(true)
   expect(Array.from(rows[0].description!.split(' · ')[0]).length).toBeLessThanOrEqual(6 + 1 + 60 + 1)
   expect(ownerSuggestions(owners, 'p#CODEFORGE-', tZh)[0].description).toBe('負責人 docs')
   expect(ownerSuggestions(owners, 'p#', tEn)).toHaveLength(3)

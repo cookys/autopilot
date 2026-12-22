@@ -5168,7 +5168,7 @@
       "class": "path_seam",
       "default": null,
       "readers": [
-        "scripts/lane-switch.js"
+        "scripts/profile-switch-advice.js"
       ],
       "doc": null,
       "relates": []

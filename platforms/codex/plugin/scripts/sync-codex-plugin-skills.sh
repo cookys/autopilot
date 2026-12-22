@@ -193,13 +193,12 @@ CODEX_EDIT_GATE_LIB_SOURCE="hooks/orchestrator-edit-gate-lib.js"
 CODEX_EDIT_GATE_LIB_DEST="hooks/orchestrator-edit-gate-lib.js"
 CODEX_DIRTY_TREE_SOURCE="hooks/dirty-protected-paths.js"
 CODEX_DIRTY_TREE_DEST="hooks/dirty-protected-paths.js"
-# Hook libs that mirrored scripts require as ../hooks/<name> (scripts/permission-prompt-watch.js needs the first two;
-# permission-block-lib.js lazily needs ask-decision.js; replay-stop-guard.js needs owner-question-guard.js;
+# Hook libs that mirrored scripts require as ../hooks/<name> (replay-stop-guard.js needs owner-question-guard.js;
 # scripts/pm-ask.js needs askpm-log.js).
 # Same-name mirrors only: this does not register additional Codex hooks.
 # scripts/lane-rule-landing-scan.js needs lane-rule-landing-guard.js.
 # owner-question-guard.js and askpm-log.js need transcript-reader-lib.js, which needs state-checkpoint-lib.js.
-CODEX_HOOK_LIBS=(transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js permission-block-lib.js ask-decision.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js pm-own-fault-gate.js stop-aggregator-lib.js lane-rule-landing-guard.js redo-on-reject.js gates-registry.tsv gates-nongate.txt)
+CODEX_HOOK_LIBS=(transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js pm-own-fault-gate.js stop-aggregator-lib.js lane-rule-landing-guard.js redo-on-reject.js gates-registry.tsv gates-nongate.txt)
 PLUGIN_MANIFEST="$PLUGIN/.codex-plugin/plugin.json"
 
 if [ ! -d "$SRC" ]; then

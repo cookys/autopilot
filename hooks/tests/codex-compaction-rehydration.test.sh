@@ -159,16 +159,21 @@ dispatch_attach() {
     --run-id root-mission-16-34 --stage implement
 }
 DISPATCH1="$(dispatch_attach "$MISLEADING_NARRATIVE")"
-assert_eq "$(jq -r .status <<<"$DISPATCH1")" "attached" "dispatch-hetero attaches existing attempt"
-assert_eq "$(jq -r .phase_cursor <<<"$DISPATCH1")" "16/34" "dispatch resumes phase 16/34"
-assert_eq "$(jq -r .root_run_id <<<"$DISPATCH1")" "root-mission-16-34" "dispatch keeps root"
-assert_eq "$(jq -r .duplicate_dispatch <<<"$DISPATCH1")" "0" "dispatch zero duplicate"
-assert_eq "$(jq -r .next_action <<<"$DISPATCH1")" \
+# Unpinned dispatch to the cloud fallback prints an `actual_engine:` line on
+# stdout before the result JSON; jq reads only the JSON part (from the first
+# line starting with '{'), leaving every assertion below unchanged.
+DISPATCH1_JSON="$(printf '%s\n' "$DISPATCH1" | awk '/^\{/ {f=1} f')"
+assert_eq "$(jq -r .status <<<"$DISPATCH1_JSON")" "attached" "dispatch-hetero attaches existing attempt"
+assert_eq "$(jq -r .phase_cursor <<<"$DISPATCH1_JSON")" "16/34" "dispatch resumes phase 16/34"
+assert_eq "$(jq -r .root_run_id <<<"$DISPATCH1_JSON")" "root-mission-16-34" "dispatch keeps root"
+assert_eq "$(jq -r .duplicate_dispatch <<<"$DISPATCH1_JSON")" "0" "dispatch zero duplicate"
+assert_eq "$(jq -r .next_action <<<"$DISPATCH1_JSON")" \
   "continue portfolio phase 16 of 34 (LSM P1 task-status aggregation)" "dispatch next_action from durable"
 assert_eq "0" "$(wc -l < "$TEST_TMP/runner-calls" | tr -d ' ')" "runner never invoked on attach"
 DISPATCH2="$(dispatch_attach "")"
-assert_eq "$(jq -r .status <<<"$DISPATCH2")" "attached" "second dispatch attaches"
-assert_eq "$(jq -r .duplicate_dispatch <<<"$DISPATCH2")" "0" "second dispatch zero duplicate"
+DISPATCH2_JSON="$(printf '%s\n' "$DISPATCH2" | awk '/^\{/ {f=1} f')"
+assert_eq "$(jq -r .status <<<"$DISPATCH2_JSON")" "attached" "second dispatch attaches"
+assert_eq "$(jq -r .duplicate_dispatch <<<"$DISPATCH2_JSON")" "0" "second dispatch zero duplicate"
 assert_eq "0" "$(wc -l < "$TEST_TMP/runner-calls" | tr -d ' ')" "runner still never invoked"
 AFTER_BRANCHES="$(git -C "$SBX" for-each-ref --format='%(refname)' refs/heads | sort | tr '\n' ' ')"
 AFTER_WTS="$(git -C "$SBX" worktree list --porcelain | wc -l | tr -d ' ')"

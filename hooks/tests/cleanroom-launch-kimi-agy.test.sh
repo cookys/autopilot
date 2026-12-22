@@ -319,9 +319,13 @@ cp "$REPO_ROOT/scripts/lib/json-emit.sh" "$BASEDIR/json-emit.sh"; cp "$REPO_ROOT
 cp "$REPO_ROOT/scripts/lib/codex-no-fast.sh" "$BASEDIR/"; cp "$REPO_ROOT/scripts/lib/agy-model-alias.sh" "$BASEDIR/"
 cp "$REPO_ROOT/scripts/lib/nonclaude-home-deny.sh" "$BASEDIR/"
 # The base launcher resolves login-copy.js from its own directory ($_SELF),
-# so HEAD's copy travels with the extracted launcher.
-git -C "$REPO_ROOT" show "HEAD:scripts/lib/login-copy.js" > "$BASEDIR/login-copy.js" 2>/dev/null \
-  || fail "cannot extract HEAD login-copy.js"
+# so HEAD's copy travels with the extracted launcher — when HEAD has one.
+# A HEAD predating login-copy.js has no copy to extract: the base launcher
+# then resolves nothing, and the comparison still runs (it fails only if the
+# new launcher behaves differently without a copy to read).
+if ! git -C "$REPO_ROOT" show "HEAD:scripts/lib/login-copy.js" > "$BASEDIR/login-copy.js" 2>/dev/null; then
+  rm -f "$BASEDIR/login-copy.js"
+fi
 chmod +x "$BASEDIR/cleanroom-launch.sh"
 BASE_L="$BASEDIR/cleanroom-launch.sh"
 

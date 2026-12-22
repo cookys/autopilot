@@ -407,4 +407,33 @@ rm -rf "$POOLN"
 # restore the file baseline for any later case
 export CLAUDE_CONFIG_DIR="$REAL"
 
+# o. login-copy refusal removes only the dir this run just created: a
+# pre-existing sibling claude-config-* (a previous run's leftover) must
+# survive, and the fresh one must be gone. Near-expiry source (1 min) with a
+# 3600 s budget refuses in single-shot and --exec alike; the child never runs.
+EXPIRY_SOON="$(node -e 'process.stdout.write(String(Date.now() + 60000))')"
+printf '{"claudeAiOauth":{"accessToken":"FAKE-ACCESS-NOT-REAL","refreshToken":"FAKE-REFRESH-NOT-REAL","expiresAt":%s}}\n' "$EXPIRY_SOON" > "$REAL/.credentials.json"
+chmod 600 "$REAL/.credentials.json"
+export CLAUDE_CONFIG_DIR="$REAL"
+reset_parent
+mkdir -p "$PARENT/claude-config-sibling"
+printf '%s\n' '{"fake":"FAKE-sibling"}' > "$PARENT/claude-config-sibling/.credentials.json"
+node "$SCRIPT" --parent "$PARENT" --hard-seconds 3600 >/dev/null 2>"$TEST_TMP/o.err"
+assert_eq "$?" "2" "o: single-shot refuses a near-expiry login"
+assert_eq "$(left)" "1" "o: single-shot refusal leaves only the pre-existing sibling"
+assert_file_exists "$PARENT/claude-config-sibling/.credentials.json" "o: single-shot refusal does not touch the sibling dir"
+assert_contains "$(cat "$TEST_TMP/o.err")" "到期" "o: single-shot refusal names the expiry time"
+reset_parent
+mkdir -p "$PARENT/claude-config-sibling"
+printf '%s\n' '{"fake":"FAKE-sibling"}' > "$PARENT/claude-config-sibling/.credentials.json"
+rm -f "$TEST_TMP/o-child-ran"
+printf '#!/bin/sh\nprintf ran > "%s"\n' "$TEST_TMP/o-child-ran" > "$TEST_TMP/o-child.sh"
+chmod +x "$TEST_TMP/o-child.sh"
+node "$SCRIPT" --parent "$PARENT" --hard-seconds 3600 --exec -- "$TEST_TMP/o-child.sh" >/dev/null 2>"$TEST_TMP/o-exec.err"
+assert_eq "$?" "2" "o: --exec refuses a near-expiry login"
+assert_file_absent "$TEST_TMP/o-child-ran" "o: --exec refusal never starts the child"
+assert_eq "$(left)" "1" "o: --exec refusal leaves only the pre-existing sibling"
+assert_file_exists "$PARENT/claude-config-sibling/.credentials.json" "o: --exec refusal does not touch the sibling dir"
+rm -rf "$PARENT"/claude-config-*
+
 finalize_test

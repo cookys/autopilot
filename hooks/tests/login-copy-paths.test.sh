@@ -249,4 +249,63 @@ assert_not_contains "$(cat "$TEST_TMP/rot-sent.log")" "FAKE-REFRESH" "rotation: 
 grep -q "FAKE-NEW-REFRESH" "$ROT_HOME/auth.json" || fail "rotation: fake engine did not rewrite the copy (probe vacuous)"
 grep -q "FAKE-NEW-REFRESH" "$SBX/.codex/auth.json" && fail "rotation: the new credential leaked into the original" || true
 
+# ---------- 6. codex author transport: login budget, not the raw hard cap ----------
+# dispatch-author-codex-transport.sh must gate the codex author launch on
+# author_login_budget_seconds (default 3600 s, explicit --hard-timeout wins),
+# not on AUTHOR_HARD_S (the 4 h resolved default). A login with 2 h left
+# passes with no explicit cap; 30 min left refuses; an explicit --hard-timeout
+# 14400 refuses the same 2 h login. The transport is driven directly with the
+# deny gate active and no bwrap binary, so build_prefix is a no-op and the
+# fake engine runs only when the gate admits the login.
+EXP_2H="$(node -e 'process.stdout.write(String(Math.floor((Date.now()+2*3600*1000)/1000)))')"
+EXP_30M="$(node -e 'process.stdout.write(String(Math.floor((Date.now()+1800*1000)/1000)))')"
+TRANSPORT_FNS="$TEST_TMP/transport-fns.sh"
+{
+  extract_bash_fn "$REPO_ROOT/scripts/dispatch-author.sh" normalize_timeout_seconds
+  extract_bash_fn "$REPO_ROOT/scripts/dispatch-author.sh" author_login_budget_seconds
+} > "$TRANSPORT_FNS"
+FAKE_ENGINE="$TEST_TMP/fake-codex-engine.sh"
+printf '%s\n' '#!/bin/sh' 'printf ran > "$FAKE_ENGINE_MARKER"' 'printf "FAKE-ENGINE-OUT"' > "$FAKE_ENGINE"
+chmod +x "$FAKE_ENGINE"
+printf 'prompt\n' > "$TEST_TMP/transport-prompt.txt"
+run_transport() { # $1=access_token exp (Unix seconds) $2=flag env setup
+  write_codex "$1"
+  rm -f "$TEST_TMP/transport-ran" "$TEST_TMP/transport.out" "$TEST_TMP/transport.err"
+  set +e
+  (
+    export HOME="$SBX" CODEX_HOME="$SBX/.codex" TMPDIR="$TEST_TMP"
+    export FAKE_ENGINE_MARKER="$TEST_TMP/transport-ran"
+    unset NONCLAUDE_HOME_DENY_CODEX_HOME AUTOPILOT_AUTHOR_IDLE_S AUTOPILOT_AUTHOR_HARD_S AUTOPILOT_AUTHOR_SAMPLE_S
+    NONCLAUDE_HOME_DENY_ACTIVE=1 NONCLAUDE_HOME_DENY_BWRAP_BIN=""
+    WORKER_MOUNT_PREFIX=()
+    # shellcheck disable=SC1091
+    source "$REPO_ROOT/scripts/lib/nonclaude-home-deny.sh"
+    # shellcheck disable=SC1091
+    source "$REPO_ROOT/scripts/lib/dispatch-author-codex-transport.sh"
+    # shellcheck disable=SC1091
+    source "$TRANSPORT_FNS"
+    AUTHOR_HARD_S=14400
+    eval "$2"
+    codex_transport_run "$FAKE_ENGINE" "gpt-5.5" "low" "$TEST_TMP/transport-prompt.txt" \
+      "$TEST_TMP/transport.out" "$TEST_TMP/transport.err" "$TEST_TMP/transport.sidecar" "60s"
+    printf 'RC=%s RUNNER_EXIT=%s\n' "$?" "${RUNNER_EXIT:-}"
+  ) > "$TEST_TMP/transport.log" 2> "$TEST_TMP/transport.err"
+  local rc=$?
+  set -e
+  printf 'RC=%s RUNNER_EXIT=%s RAN=%s\n' "$rc" \
+    "$(sed -n 's/^RC=[0-9]* RUNNER_EXIT=//p' "$TEST_TMP/transport.log" | head -n 1)" \
+    "$([ -e "$TEST_TMP/transport-ran" ] && printf yes || printf no)"
+}
+OUT="$(run_transport "$EXP_2H" 'HARD_TIMEOUT_SUPPLIED=0 HARD_TIMEOUT="" AUTOPILOT_AUTHOR_HARD_TIMEOUT=""')"
+assert_contains "$OUT" "RC=0" "transport: 2 h login passes with no explicit cap"
+assert_contains "$OUT" "RAN=yes" "transport: fake engine runs when the default budget admits the login"
+OUT="$(run_transport "$EXP_30M" 'HARD_TIMEOUT_SUPPLIED=0 HARD_TIMEOUT="" AUTOPILOT_AUTHOR_HARD_TIMEOUT=""')"
+assert_contains "$OUT" "RC=1" "transport: 30 min login is refused with no explicit cap"
+assert_contains "$OUT" "RUNNER_EXIT=2" "transport: 30 min refusal exits before the engine"
+assert_contains "$OUT" "RAN=no" "transport: fake engine never runs on a 30 min refusal"
+OUT="$(run_transport "$EXP_2H" 'HARD_TIMEOUT_SUPPLIED=1 HARD_TIMEOUT="14400" AUTOPILOT_AUTHOR_HARD_TIMEOUT=""')"
+assert_contains "$OUT" "RC=1" "transport: explicit --hard-timeout 14400 refuses a 2 h login"
+assert_contains "$OUT" "RUNNER_EXIT=2" "transport: explicit-cap refusal exits before the engine"
+assert_contains "$OUT" "RAN=no" "transport: fake engine never runs on an explicit-cap refusal"
+
 finalize_test

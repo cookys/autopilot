@@ -259,10 +259,14 @@ function buildSeed(onCreated) {
     if (src) {
       // Login copy via lib/login-copy.js: read-only source, refresh field
       // blanked, expiry gate against the hard deadline + 10 minutes. A
-      // refusal removes the half-built dir via the catch below.
+      // refusal removes the half-built dir created above before exiting —
+      // exactly that one directory, never any sibling claude-config-*.
       const dst = path.join(dir, '.credentials.json');
       const copied = makeLoginCopy({ kind: 'claude', src, dst, hardSeconds: seedHardSeconds });
-      if (!copied.ok) fail(loginCopyRefusal(copied));
+      if (!copied.ok) {
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+        fail(loginCopyRefusal(copied));
+      }
     }
     // Test-only (SEED_TEST_PAUSE_AFTER_WRITE_MS): block here, credentials copy on disk, so a test can signal the window.
     const pauseMs = Number(process.env.SEED_TEST_PAUSE_AFTER_WRITE_MS || 0);

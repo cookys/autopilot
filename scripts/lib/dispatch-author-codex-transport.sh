@@ -477,7 +477,17 @@ codex_transport_run() {
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ]; then
     _codex_sandbox_mode="danger-full-access"
     if declare -F nonclaude_home_deny_prepare_codex_home >/dev/null 2>&1; then
-      if ! nonclaude_home_deny_prepare_codex_home --hard-seconds "${AUTHOR_HARD_S:-14400}"; then
+      # Login budget, not the raw hard cap: with no explicit --hard-timeout the
+      # other author paths use author_login_budget_seconds (default 3600 s),
+      # so a login with 2 h left is admitted; an explicit cap is honoured
+      # through the same helper. Fall back to the raw hard cap only when the
+      # helper is not defined (a direct caller that never sourced dispatch-author).
+      local _login_budget
+      if declare -F author_login_budget_seconds >/dev/null 2>&1; then
+        _login_budget="$(author_login_budget_seconds 2>/dev/null)" || _login_budget=""
+      fi
+      case "${_login_budget:-}" in ''|*[!0-9]*) _login_budget="${AUTHOR_HARD_S:-14400}" ;; esac
+      if ! nonclaude_home_deny_prepare_codex_home --hard-seconds "$_login_budget"; then
         RUNNER_EXIT=2
         return 1
       fi

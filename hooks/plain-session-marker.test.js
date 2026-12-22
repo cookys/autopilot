@@ -228,8 +228,10 @@ function fleetStub(f) {
 
 function hetero(f, markerDir, extra = [], branch = 'feat/plain') {
   fs.writeFileSync(path.join(f.base, 'prompt.txt'), 'p\n');
+  const lockDir = path.join(f.base, 'ticket-locks');
+  fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
   return spawnSync(HETERO, ['--branch', branch, '--prompt-file', path.join(f.base, 'prompt.txt'), '--agy-bin', '/bin/true', ...extra], {
-    cwd: f.repo, encoding: 'utf8', env: { ...f.env, AUTOPILOT_SESSION_ID: '', AUTOPILOT_SESSION_MODE_DIR: markerDir, AUTOPILOT_FLEET_TASK: '01M8F07XTZQTASV1TWZYKN9P3D', FLEET_BIN: fleetStub(f) },
+    cwd: f.repo, encoding: 'utf8', env: { ...f.env, AUTOPILOT_SESSION_ID: '', AUTOPILOT_SESSION_MODE_DIR: markerDir, AUTOPILOT_FLEET_TASK: '01M8F07XTZQTASV1TWZYKN9P3D', FLEET_BIN: fleetStub(f), FLEET_ADDRESS: 'testns/build/lane--claude', AUTOPILOT_TICKET_LOCK_DIR: lockDir, AUTOPILOT_FAST_ROOT: 'off' },
   });
 }
 

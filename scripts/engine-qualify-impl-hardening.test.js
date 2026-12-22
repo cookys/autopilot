@@ -337,6 +337,10 @@ function liveRail(mode) {
   fs.mkdirSync(cap, { recursive: true });
   const railRuns = path.join(tempRoot, 'runs');
   fs.mkdirSync(railRuns, { recursive: true });
+  // The ticket-lock default lives under /tmp, which a read-only-/tmp sandbox
+  // cannot create; pin a 0700 dir under tempRoot (same as hooks/tests/lib.sh).
+  const ticketLocks = path.join(tempRoot, 'ticket-locks');
+  fs.mkdirSync(ticketLocks, { recursive: true, mode: 0o700 });
   const run = spawnSync('bash', [
     DISPATCH,
     '--runner', 'grok', '--model', 'grok-4.5', '--effort', 'high', '--grok-bin', bin,
@@ -350,9 +354,19 @@ function liveRail(mode) {
       HOME: tempRoot,
       TMPDIR: tempRoot,
       AUTOPILOT_DISPATCH_RUNS_DIR: railRuns,
+      AUTOPILOT_TICKET_LOCK_DIR: ticketLocks,
+      // HOME lives under TMPDIR (often /tmp or /fast/*/tmp), so resolve-repo-placement
+      // refuses the default /fast/<user> worktree parent; "off" keeps placement in-repo.
+      AUTOPILOT_FAST_ROOT: 'off',
+      // bwrap cannot nest in this sandbox (no unprivileged user namespaces);
+      // the deny sandbox is not the subject of these cases.
+      AUTOPILOT_NONCLAUDE_HOME_DENY: '0',
       AUTOPILOT_ACCOUNTS_DIR: path.join(tempRoot, 'no-accounts'), // G37: never consult the real registry
       FAKE_GROK_MODE: mode,
       AUTOPILOT_FLEET_TASK: '01M8F07CXPHRPDVC4JMFJDB8GM', // dispatch-hetero refuses a rail with no Fleet-Task id
+      // ctl-host detection: no fleet bin in this env, so without an address the
+      // rail would fall back to `fleet whoami` and refuse; pin a build host.
+      FLEET_ADDRESS: 'testns/build/lane--claude',
       AUTOPILOT_GROK_EFFORT_PROBE: '0',
       AUTOPILOT_DATA_CLASS_LANE_MODE: 'off', // unrelated to the lane gate: the fixture lane is unregistered, which reads as private
       AUTOPILOT_STRIKE_WRITER: 'off',

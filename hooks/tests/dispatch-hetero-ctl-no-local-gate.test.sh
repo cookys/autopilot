@@ -22,6 +22,10 @@ for _git_cfg_i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   unset "GIT_CONFIG_KEY_${_git_cfg_i}" "GIT_CONFIG_VALUE_${_git_cfg_i}"
 done
 unset _git_cfg_i
+# lib.sh now pins a default FLEET_ADDRESS for every suite; this suite tests the
+# detection itself, so drop BOTH address vars at the top and re-drop them before
+# every env-free (whoami) case — otherwise the default would short-circuit
+# detection and the whoami cases would stop exercising the whoami path.
 unset FLEET_TRAIN_BUILD_HOST FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
 # The ticket lock lives at /tmp/autopilot-ticket-locks-<uid> by default, which a
 # read-only /tmp host cannot create; pin it under TEST_TMP (same as the other

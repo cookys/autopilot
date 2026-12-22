@@ -144,6 +144,11 @@ function makeFixture(opts) {
     LANG: 'C', TMPDIR: tmpDir,
     HOME: realHome, // the caller's HOME on purpose: a correct builder must NOT hand this to the child
     XDG_RUNTIME_DIR: runtimeDir,
+    // ctl-host detection in dispatch-hetero.sh: with no address the rail asks
+    // `fleet whoami` and refuses when unreadable; pin a build-host address so a
+    // rail spawned from this fixture stays env-sourced (same value as
+    // hooks/tests/lib.sh's default).
+    FLEET_ADDRESS: 'testns/build/lane--claude',
     AUTOPILOT_ACCOUNTS_DIR: accountsDir, AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_STATE_DIR: stateDir,
     AUTOPILOT_CONFIG: configFile,
     AUTOPILOT_CODEFORGE_COLLECT: 'off',

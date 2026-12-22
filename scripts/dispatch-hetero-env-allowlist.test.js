@@ -134,6 +134,10 @@ function makeWorld(prefix, extraEnv = {}) {
     AUTOPILOT_RUNNER_HOME_FALLBACK: 'off',
     AUTOPILOT_GROK_EFFORT_PROBE: '0',
     AUTOPILOT_ENDPOINT_PREPROBE: 'off',
+    // Sandbox HOME under TMPDIR (often /tmp or /fast/*/tmp) makes resolve-repo-placement
+    // refuse the default /fast/<user> worktree parent; "off" keeps placement inside the
+    // fixture repo (same pin as dispatch-hetero-resume-on-timeout.test.js).
+    AUTOPILOT_FAST_ROOT: 'off',
     FLEET_ADDRESS: 'testns/build/lane--claude',
     AUTOPILOT_SESSION_MODE_DIR: path.join(root, 'session-mode'),
     ENGINE_CAPABILITY_DIR: path.join(root, 'cap-store'),
@@ -401,7 +405,10 @@ test('codex child receives ONLY allowlisted + codex vars; SECRET_X and foreign t
   assert.equal(got.OPENAI_API_KEY, 'fixture-openai-key');
   assert.ok(got.CODEX_HOME, 'CODEX_HOME should be set for codex');
 
-  const codexExtras = new Set(['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_KEY', 'CODEX_HOME']);
+  // TMP/TEMP: the rail itself sets them on the codex arm
+  // (dispatch-hetero.sh: TMPDIR="$7" TMP="$7" TEMP="$7", the private
+  // NONCLAUDE_HOME_DENY_TMPDIR) — rail-constructed, not leaked caller env.
+  const codexExtras = new Set(['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_KEY', 'CODEX_HOME', 'TMP', 'TEMP']);
   const unexpected = Object.keys(got).filter((k) => !isAllowedKey(k, codexExtras));
   assert.deepEqual(unexpected, [], `unexpected env vars leaked into codex child: ${unexpected.join(', ')}`);
 

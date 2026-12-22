@@ -62,6 +62,8 @@ function run(cmd, { shell = 'bash', extra = {}, env = {} } = {}) {
     ctx: (h && h.additionalContext) || '',
     reason: (h && h.permissionDecisionReason) || '',
     status: r.status,
+    stdout: r.stdout,
+    stderr: r.stderr,
   };
 }
 
@@ -351,14 +353,15 @@ test('oversized input: an active blocking rule still runs', () => {
 for (const [name, unit] of [['[a', '[a'], ['a=(', 'a=('], ['"((', '"(('], ['((', '(('], ['<(', '<(']]) {
   test(`rm-var preprocessing grows linearly on ${name} runs: 16x the input costs < 64x the time (load-proof)`, () => {
     const { detectRecursiveRmVar } = require('../scripts/lib/bash-launch-rules.js');
-    for (const prefix of ['echo rm ', 'echo rm ls ']) {
+    for (const prefix of ['echo rm -rf $D ', 'echo rm -rf $D ls ']) {
       const ratio = growthRatio((c) => detectRecursiveRmVar(c), (k) => `${prefix}${unit.repeat(k)}`, 1500);
       assert.ok(ratio < GROWTH_CEILING, `${prefix.trim()} ${name}: grew ${ratio.toFixed(1)}x for 16x input`);
     }
   });
   slowTest(`rm-var preprocessing stays fast on 25000 x ${name}`, () => {
     const { detectRecursiveRmVar } = require('../scripts/lib/bash-launch-rules.js');
-    for (const cmd of [`echo rm ${unit.repeat(25000)}`, `echo rm ls ${unit.repeat(25000)}`]) {
+    for (const prefix of ['echo rm -rf $D ', 'echo rm -rf $D ls ']) {
+      const cmd = `${prefix}${unit.repeat(25000)}`;
       const t0 = process.hrtime.bigint();
       detectRecursiveRmVar(cmd);
       const ms = Number(process.hrtime.bigint() - t0) / 1e6;
@@ -456,6 +459,116 @@ for (const cmd of RMVAR_PASS) {
     const r = run(cmd);
     assert.strictEqual(r.deny, false, r.reason);
     assert.doesNotMatch(r.ctx, /rm-var-target/);
+  });
+}
+
+const RM_PARSE_DENY = [
+  `rm -rf "$D"`,
+  `rm -rf "$D" -la /tmp`,
+  `cd /repo && rm -rf "$D"`,
+  `echo hi; rm -rf "$D" docs`,
+  `false || rm -rf "$D"`,
+  `cat x | rm -rf "$D"`,
+  `echo $(rm -rf "$D")`,
+  "echo `rm -rf $D`",
+  `FOO=1 rm -rf "$D"`,
+  `time rm -rf "$D"`,
+  `time -p rm -rf "$D"`,
+  `time -- rm -rf "$D"`,
+  `time -p -- rm -rf "$D"`,
+  `! rm -rf "$D"`,
+  `time ! rm -rf "$D"`,
+  `a=( "(" ); rm -rf "$D"`,
+  `a=( \\( ); rm -rf "$D"`,
+  `a=( ')' ); rm -rf "$D"`,
+  `a=( ")" ); rm -rf "$D"`,
+  `a=( $( echo ")" ) ); rm -rf "$D"`,
+  `a=(\n"(" \n)\nrm -rf "$D"`,
+  `a=( "a\\"b)" ); rm -rf "$D"`,
+  "a=( `echo \")\"` ); rm -rf \"$D\"",
+  `a=( "$(rm -rf $D)" )`,
+  `a=( x ) y=1; rm -rf "$D"`,
+  `opts=( -a ) F=1 rm -rf "$D"`,
+  `cat <(rm -rf "$D")`,
+  `echo "(("; rm -rf "$D"`,
+  `printf "%s" "(("; rm -rf "$D"`,
+  `echo '(('; rm -rf "$D"`,
+  `a=( "(()" ); rm -rf "$D"`,
+  `echo "a=(" ; rm -rf "$D"`,
+  `echo "x a=(" ; rm -rf "$D"`,
+  `grep "((" Makefile; rm -rf "$D"`,
+  `echo "(( "; rm -rf "$D"`,
+  `(( 1 + ; rm -rf "$D"`,
+  `echo '<(' ; rm -rf "$D"`,
+  `echo "\\$((" ; rm -rf "$D"`,
+  `echo "x" "((" ; rm -rf "$D"`,
+  `( rm -rf "$D" )`,
+  `( (rm -rf "$D") )`,
+  `(( rm -rf "$D" = 1 )); rm -rf "$D"`,
+  `echo $(( $(rm -rf "$D") + 1 ))`,
+  "echo $(( `rm -rf $D` + 1 ))",
+  `for (( i=0; i<1; i++ )); do rm -rf "$D"; done`,
+  "echo \"`echo \\`x\\`; rm -rf $D`\"",
+  "echo \"`echo \\`rm -rf $D\\``\"",
+  "echo `echo \\`x\\`; rm -rf $D`",
+  "a=( `echo \\`x\\`; rm -rf $D` )",
+  "echo \"`cat <(rm -rf $D)`\"",
+  `echo "$(rm -rf $D)"`,
+  `echo "a $(cat <(rm -rf $D)) b"`,
+  `cat <(rm -rf "$D") <(command rm -rf "$D")`,
+  `tee >(rm -rf "$D")`,
+  `coproc rm -rf "$D"`,
+  `coproc NAME { rm -rf "$D"; }`,
+  `a=( $(rm -rf "$D") )`,
+  "a=( `rm -rf $D` )",
+  `a=( x <(rm -rf "$D") )`,
+  `case $x in\n a) rm -rf "$D";;\nesac`,
+  `case $x in a|b) rm -rf "$D" ;; *) echo n ;; esac`,
+  `case $x in a) echo y;; b) rm -rf "$D";; esac`,
+  `case $x in a) rm -rf "$D";; esac`,
+  `if rm -rf "$D"; then echo y; fi`,
+  `rm -rf "$D" -la | head`,
+  `cat <(command rm -rf "$D")`,
+  "echo \"`command rm -rf $D`\"",
+  `a=( $(command rm -rf "$D") )`,
+];
+for (const cmd of RM_PARSE_DENY) {
+  test(`rm-parse denies: ${JSON.stringify(cmd)}`, () => {
+    const r = run(cmd);
+    assert.strictEqual(r.deny, true, r.reason);
+    assert.match(r.reason, /rm-var-target/);
+  });
+}
+
+const RM_PARSE_ALLOW = [
+  `(( rm -rf "$D" = 1 )); printf "%s\\n" "$ls"`,
+  `(( rm -rf "$D" > 0 ))`,
+  `(( (rm -rf "$D") ))`,
+  `x=$(( rm -rf "$D" + 1 )); echo $x`,
+  `for (( rm -rf "$D"=0; rm -rf "$D"<3; rm -rf "$D"++ )); do :; done`,
+  `echo $(( rm -rf "$D" + 1 ))`,
+  "echo \"\\`rm -rf $D\\`\"",
+  "echo \\`rm -rf $D\\`",
+  `a=( \\)\nrm -rf "$D"\n)`,
+  `a=( ')'\nrm -rf "$D"\n)`,
+  `a=( "x)"\nrm -rf "$D"\n)`,
+  `a=( '$(rm -rf "$D")' )`,
+  `a[${'x'.repeat(300)}]=( rm -rf "$D" )`,
+  `a[${'x'.repeat(300)}]=(\nrm -rf "$D"\n)`,
+  `declare -a v[${'x'.repeat(300)}]=( rm -rf "$D" )`,
+  `echo "<(rm -rf $D)"`,
+  `printf "%s\\n" "<(rm -rf $D)"`,
+  `echo "x >(rm -rf $D) y"`,
+  `echo \\<\\(rm -rf "$D"\\)`,
+  `echo '<(rm -rf "$D")'`,
+  `commands=( rm -rf "$D" -la )`,
+  `commands=(\nrm -rf "$D"\n)`,
+  `declare -a c=( rm -rf "$D" x )`,
+];
+for (const cmd of RM_PARSE_ALLOW) {
+  test(`rm-parse allows: ${JSON.stringify(cmd)}`, () => {
+    const r = run(cmd);
+    assert.strictEqual(r.deny, false, r.reason);
   });
 }
 
@@ -1456,13 +1569,17 @@ test('rewrite of a long command emits no note', () => {
 });
 
 test('removed launch rules allow pkill, bare ls, and busy loop with empty output', () => {
-  for (const cmd of ['pkill -f foo', 'ls -la', 'while :; do :; done']) {
-    assert.strictEqual(run(cmd).deny, false, cmd);
-    const r = run(cmd, { extra: { agent_id: 'a1' } });
-    assert.strictEqual(r.deny, false, cmd);
-    assert.strictEqual(r.ctx, '', cmd);
-    assert.strictEqual(r.reason, '', cmd);
-    assert.strictEqual(r.status, 0, cmd);
+  for (const cmd of ['pkill -f foo', 'ls -la', 'while true; do : >/dev/null; done']) {
+    for (const extra of [{}, { agent_id: 'a1' }]) {
+      const r = run(cmd, { extra });
+      assert.strictEqual(r.deny, false, cmd);
+      assert.strictEqual(r.stdout, '', cmd);
+      assert.strictEqual(r.stderr, '', cmd);
+      assert.strictEqual(r.updatedInput, null, cmd);
+      assert.strictEqual(r.ctx, '', cmd);
+      assert.strictEqual(r.reason, '', cmd);
+      assert.strictEqual(r.status, 0, cmd);
+    }
   }
 });
 

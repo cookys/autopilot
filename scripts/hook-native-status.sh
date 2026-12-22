@@ -35,7 +35,7 @@ node_bin=${FLEET_HOOK_NODE_BIN:-node}
 "$node_bin" -e '
 const fs = require("fs");
 const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-const DIRECT = /^q="\$\{FLEET_HOOKQ_BIN:-[^"]*\/fleet-hookq\}";[\s\S]*wrapper-duties\/1[\s\S]*\|\s*"\$q"\s+([A-Za-z0-9_-]+)(?=[\s;])/;
+const DIRECT = /^q="\$\{FLEET_HOOKQ_BIN:-[^"]*\/fleet-hookq\}";[\s\S]*\[\s*"\$\(timeout -k 0\.2 0\.5 "\$q" --capabilities <\/dev\/null 2>\/dev\/null\)"\s*=\s*wrapper-duties\/1\s*\][\s\S]*\|\s*timeout -k 0\.2 1\.8 "\$q"\s+([A-Za-z0-9_-]+)(?=[\s;])/;
 const seen = new Map();
 for (const [event, groups] of Object.entries(manifest.hooks || {})) {
   for (const g of groups || []) for (const h of g.hooks || []) {

@@ -10,7 +10,11 @@
 #   3. client absent / non-executable / empty / no capability declaration / crash,
 #      AUTOPILOT_HOOKQ=0 and FLEET_HOOK_OFF=1 all fall back to the wrapper and block (rc 2);
 #   4. negative control: removing only the crash fallback tail from a temp copy of the
-#      command turns the crash case red (rc != 2).
+#      command turns the crash case red (rc != 2);
+#   5. a client that hangs on --capabilities or on the hook call is cut by the inner
+#      timeout and falls back to the wrapper inside the 4.5s budget (rc 2 with the real
+#      wrapper, wrapper stub sees the right name/stdin for all three no-op rows), plus a
+#      negative control that removes the formal-call timeout and turns the second case red.
 . "$(dirname "$0")/lib.sh"
 
 HOOKS_JSON="$REPO_ROOT/hooks/hooks.json"
@@ -141,6 +145,25 @@ fi
 kill -KILL $$
 SH
 chmod 755 "$CRASH_HOOKQ"
+CAP_HANG_HOOKQ="$TEST_TMP/bin/cap-hang-hookq"
+cat > "$CAP_HANG_HOOKQ" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--capabilities" ]; then
+  exec sleep 10
+fi
+exit "${FAKE_RC:-2}"
+SH
+chmod 755 "$CAP_HANG_HOOKQ"
+EXEC_HANG_HOOKQ="$TEST_TMP/bin/exec-hang-hookq"
+cat > "$EXEC_HANG_HOOKQ" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--capabilities" ]; then
+  printf '%s\n' "wrapper-duties/1"
+  exit 0
+fi
+exec sleep 10
+SH
+chmod 755 "$EXEC_HANG_HOOKQ"
 
 run_fallback() { # <label> <hookq-bin> [env NAME=VALUE...]
   local label="$1" hookq_bin="$2"
@@ -179,7 +202,7 @@ MUT_CMD="$MUT_DIR/cmd.sh"
 timeout 20 node - "$BASH_CMD_FILE" "$MUT_CMD" <<'JS'
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const tail = '; export AUTOPILOT_HOOKQ=0; printf %s "$i" | sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ';
+const tail = '; export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; printf %s "$i" | sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ';
 const at = src.lastIndexOf(tail);
 if (at < 0) process.exit(1);
 const mutated = src.slice(0, at);
@@ -198,5 +221,85 @@ env -u AUTOPILOT_HOOKQ -u FLEET_HOOK_OFF \
   FLEET_HOOK_BIN="$TEST_TMP/bin/no-such-fleet-hook" FLEET_HOOKQ_BIN="$CRASH_HOOKQ" \
   timeout 20 sh "$MUT_CMD" < "$BLOCK_PAYLOAD" > "$MUT_DIR/out" 2> "$MUT_DIR/err" || mrc=$?
 assert_neq "$mrc" "2" "negative control: crash without the fallback tail no longer blocks"
+
+# 5. Hung client deadlines: the inner timeouts cut each call and fall back to the wrapper
+# inside the shared 2.7s budget, under the real 5s outer timeout.
+run_hang_real() { # <label> <hookq-bin>
+  local label="$1" hookq_bin="$2"
+  local rc=0 start_ns end_ns elapsed_ms
+  start_ns=$(date +%s%N)
+  env -u AUTOPILOT_HOOKQ -u FLEET_HOOK_OFF -u FLEET_HOOK_RUN_BUDGET_MS \
+    HOME="$HOME" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" TMPDIR="$TMPDIR" \
+    XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_STATE_HOME="$XDG_STATE_HOME" \
+    AUTOPILOT_LIVE_DIR="$AUTOPILOT_LIVE_DIR" AUTOPILOT_SESSION_MODE_DIR="$AUTOPILOT_SESSION_MODE_DIR" \
+    AUTOPILOT_GUARD_STATS=off AUTOPILOT_HOOK_LOG=off AUTOPILOT_GATE_EVENTS=off \
+    AUTOPILOT_BASH_TEST_TIMEOUT_NOW="$AUTOPILOT_BASH_TEST_TIMEOUT_NOW" \
+    FLEET_HOOK_BIN="$TEST_TMP/bin/no-such-fleet-hook" FLEET_HOOKQ_BIN="$hookq_bin" \
+    timeout -k 1 5 sh "$BASH_CMD_FILE" < "$BLOCK_PAYLOAD" \
+    > "$TEST_TMP/hang.out" 2> "$TEST_TMP/hang.err" || rc=$?
+  end_ns=$(date +%s%N)
+  elapsed_ms=$(( (end_ns - start_ns) / 1000000 ))
+  assert_eq "$rc" "2" "$label falls back to the wrapper and blocks with 2"
+  assert_eq "$((elapsed_ms < 4500))" "1" "$label total elapsed ${elapsed_ms}ms < 4500ms"
+}
+
+run_hang_real "capabilities hang" "$CAP_HANG_HOOKQ"
+run_hang_real "execution hang" "$EXEC_HANG_HOOKQ"
+
+run_hang_stub() { # <label> <hookq-bin> <command-file>
+  local label="$1" hookq_bin="$2" cmdfile="$3"
+  local dir="$TEST_TMP/hang-stub" rc=0 start_ns end_ns elapsed_ms
+  mkdir -p "$dir"
+  rm -f "$dir/calls" "$dir/stdin"
+  start_ns=$(date +%s%N)
+  env -u AUTOPILOT_HOOKQ -u FLEET_HOOK_OFF -u FLEET_HOOK_RUN_BUDGET_MS \
+    HOME="$HOME" CLAUDE_PLUGIN_ROOT="$TEST_TMP/plugin" TMPDIR="$TMPDIR" \
+    XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_STATE_HOME="$XDG_STATE_HOME" \
+    FLEET_HOOKQ_BIN="$hookq_bin" \
+    WRAPPER_CALLS="$dir/calls" WRAPPER_STDIN="$dir/stdin" \
+    timeout -k 1 5 sh "$cmdfile" < "$BLOCK_PAYLOAD" \
+    > "$dir/out" 2> "$dir/err" || rc=$?
+  end_ns=$(date +%s%N)
+  elapsed_ms=$(( (end_ns - start_ns) / 1000000 ))
+  assert_eq "$rc" "99" "$label reaches the wrapper stub"
+  assert_eq "$(cat "$dir/calls" 2>/dev/null)" "no-op-rerun-guard" "$label wrapper stub receives the hook name"
+  cmp -s "$BLOCK_PAYLOAD" "$dir/stdin"
+  assert_eq "$?" "0" "$label wrapper stub receives the original stdin bytes"
+  assert_eq "$((elapsed_ms < 4500))" "1" "$label total elapsed ${elapsed_ms}ms < 4500ms"
+}
+
+while IFS=$'\t' read -r event stem timeout cmdfile; do
+  [ "$stem" = "no-op-rerun-guard" ] || continue
+  run_hang_stub "$event capabilities hang" "$CAP_HANG_HOOKQ" "$cmdfile"
+  run_hang_stub "$event execution hang" "$EXEC_HANG_HOOKQ" "$cmdfile"
+done < "$DIRECT_DIR/entries.tsv"
+
+# Negative control: remove only the formal-call timeout in a temp copy; the execution-hang
+# case must no longer return 2 (the outer 5s timeout cuts it instead).
+MUT_TIMEOUT_CMD="$MUT_DIR/cmd-no-exec-timeout.sh"
+timeout 20 node - "$BASH_CMD_FILE" "$MUT_TIMEOUT_CMD" <<'JS'
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const from = 'printf %s "$i" | timeout -k 0.2 1.8 "$q" ';
+const to = 'printf %s "$i" | "$q" ';
+const at = src.indexOf(from);
+if (at < 0 || src.indexOf(from, at + from.length) !== -1) process.exit(1);
+const mutated = src.slice(0, at) + to + src.slice(at + from.length);
+if (!mutated || mutated === src) process.exit(1);
+fs.writeFileSync(process.argv[3], mutated);
+JS
+assert_eq "$?" "0" "execution-timeout mutation applied only in the temp directory"
+
+mrc=0
+env -u AUTOPILOT_HOOKQ -u FLEET_HOOK_OFF -u FLEET_HOOK_RUN_BUDGET_MS \
+  HOME="$HOME" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" TMPDIR="$TMPDIR" \
+  XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_STATE_HOME="$XDG_STATE_HOME" \
+  AUTOPILOT_LIVE_DIR="$AUTOPILOT_LIVE_DIR" AUTOPILOT_SESSION_MODE_DIR="$AUTOPILOT_SESSION_MODE_DIR" \
+  AUTOPILOT_GUARD_STATS=off AUTOPILOT_HOOK_LOG=off AUTOPILOT_GATE_EVENTS=off \
+  AUTOPILOT_BASH_TEST_TIMEOUT_NOW="$AUTOPILOT_BASH_TEST_TIMEOUT_NOW" \
+  FLEET_HOOK_BIN="$TEST_TMP/bin/no-such-fleet-hook" FLEET_HOOKQ_BIN="$EXEC_HANG_HOOKQ" \
+  timeout -k 1 5 sh "$MUT_TIMEOUT_CMD" < "$BLOCK_PAYLOAD" \
+  > "$MUT_DIR/timeout.out" 2> "$MUT_DIR/timeout.err" || mrc=$?
+assert_neq "$mrc" "2" "negative control: execution hang without the formal timeout no longer returns 2"
 
 finalize_test

@@ -1509,6 +1509,372 @@ test('restore commands shell-quote paths with spaces, quotes, dollars and backti
     'the restore wrote to the exact literal path');
 });
 
+// --- 18. orphan backup final checks ---------------------------------------------------------------
+
+function setupFinalWalkFixture(label) {
+  const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  const sub = path.join(d, 'sub');
+  fs.mkdirSync(sub);
+  fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+  fs.writeFileSync(path.join(sub, 'b.txt'), 'y\n');
+  age(f.root);
+  return { f, d, sub };
+}
+
+function runWithFinalWalkAdds(tool, f, d, sub, mode) {
+  const targets = new Map([
+    [path.resolve(d), 'late-root.txt'],
+    [path.resolve(sub), 'late-sub.txt'],
+  ]);
+  const added = new Set();
+  const origReaddir = fs.readdirSync;
+  let active = false;
+  fs.readdirSync = function patchedReaddir(p, ...rest) {
+    const res = origReaddir.call(fs, p, ...rest);
+    if (active) {
+      const abs = path.resolve(String(p));
+      if (targets.has(abs) && !added.has(abs)) {
+        added.add(abs);
+        fs.writeFileSync(path.join(abs, targets.get(abs)), 'added during final walk\n');
+      }
+    }
+    return res;
+  };
+  try {
+    const res = tool.run(['--root', f.root, '--archive-dir', f.out, mode], {
+      procRoot: f.proc,
+      beforeRecheck() { active = true; },
+    });
+    return { res, added };
+  } finally {
+    fs.readdirSync = origReaddir;
+  }
+}
+
+function withManifestCloseFailure(manifestPath, fn) {
+  const origOpen = fs.openSync;
+  const origClose = fs.closeSync;
+  const manifestFds = new Set();
+  fs.openSync = function patchedOpen(p, ...rest) {
+    const fd = origOpen.call(fs, p, ...rest);
+    if (String(p) === manifestPath) manifestFds.add(fd);
+    return fd;
+  };
+  fs.closeSync = function patchedClose(fd) {
+    if (manifestFds.has(fd)) {
+      manifestFds.delete(fd);
+      origClose.call(fs, fd);
+      const err = new Error('simulated manifest close failure');
+      err.code = 'EIO';
+      throw err;
+    }
+    return origClose.call(fs, fd);
+  };
+  try {
+    return fn();
+  } finally {
+    fs.openSync = origOpen;
+    fs.closeSync = origClose;
+  }
+}
+
+test('a file added during the final walk in the root and a subdirectory is detected (--apply and --backup-only)', () => {
+  for (const mode of ['--apply', '--backup-only']) {
+    const { f, d, sub } = setupFinalWalkFixture(`final-walk-meta-${mode.slice(2)}`);
+    const { res, added } = runWithFinalWalkAdds({ run }, f, d, sub, mode);
+    const row = res.rows[0];
+
+    assert.equal(added.size, 2, `${mode}: both mid-walk additions fired`);
+    assert.equal(row.result, mode === '--apply' ? 'kept' : 'failed',
+      `${mode}: a mid-walk change must not report success (got ${row.result}:${row.why})`);
+    assert.equal(row.why, 'changed_during_pack', `${mode}: the reason names the final-walk change`);
+    assert.equal(fs.existsSync(d), true, `${mode}: the original survived`);
+    assert.equal(fs.readFileSync(path.join(d, 'late-root.txt'), 'utf8'), 'added during final walk\n',
+      `${mode}: the root addition survived`);
+    assert.equal(fs.readFileSync(path.join(sub, 'late-sub.txt'), 'utf8'), 'added during final walk\n',
+      `${mode}: the subdirectory addition survived`);
+    const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+    assert.deepEqual(archives, [], `${mode}: the new archive was discarded`);
+  }
+});
+
+test('NEGATIVE CONTROL: removing the final directory metadata recheck turns the mid-walk case red', () => {
+  const a = setupFinalWalkFixture('nc-final-meta-real');
+  const real = runWithFinalWalkAdds({ run }, a.f, a.d, a.sub, '--apply');
+  assert.equal(real.res.rows[0].result, 'kept', 'shipped tool keeps the mid-walk change');
+  assert.equal(real.res.rows[0].why, 'changed_during_pack');
+
+  const mod = mutant('nc-final-meta', (src) => src.replace(
+    'const dirChanged = collectDirMetadataChanges(root, dirMetas, addIssue);',
+    'const dirChanged = [];',
+  ));
+  const b = setupFinalWalkFixture('nc-final-meta-mut');
+  const mut = runWithFinalWalkAdds(mod, b.f, b.d, b.sub, '--apply');
+  assert.equal(mut.res.rows[0].result, 'archived',
+    'without the directory metadata recheck the same mid-walk change is not seen — the case goes red');
+  assert.equal(fs.existsSync(b.d), false, 'mutant removed the directory despite the mid-walk additions');
+});
+
+test('default build names exclude only real directories: node_modules as a file or symlink is backed up and verified', () => {
+  for (const kind of ['file', 'symlink', 'dir']) {
+    const f = fixture(`build-name-${kind}`, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    let target = null;
+    if (kind === 'dir') {
+      fs.mkdirSync(path.join(d, 'node_modules'));
+      fs.writeFileSync(path.join(d, 'node_modules', 'pkg.js'), 'cache\n');
+    } else if (kind === 'file') {
+      fs.writeFileSync(path.join(d, 'node_modules'), 'regular file content\n');
+    } else {
+      target = path.join(f.base, 'external-node-modules-target');
+      fs.writeFileSync(target, 'symlink target\n');
+      fs.symlinkSync(target, path.join(d, 'node_modules'));
+    }
+    fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+    age(f.root);
+
+    const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+    const row = res.rows[0];
+    assert.equal(row.result, 'archived', `${kind}: archived (why=${row.why})`);
+    const listed = spawnSync('tar', ['-tzf', row.archive], { encoding: 'utf8' }).stdout.split('\n');
+
+    if (kind === 'dir') {
+      assert.equal(listed.includes('node_modules'), false, 'a real node_modules directory is still excluded');
+      assert.ok(row.excluded.some((e) => e.path === 'node_modules' && e.bytes > 0),
+        'the excluded directory is recorded with its bytes');
+    } else {
+      assert.ok(listed.includes('node_modules'), `${kind}: node_modules is archived as itself`);
+      assert.equal(row.excluded.some((e) => e.path === 'node_modules'), false,
+        `${kind}: a non-directory node_modules is not recorded as excluded`);
+      const restored = tmpdir(`build-name-restore-${kind}`);
+      const ex = spawnSync('tar', ['-xzf', row.archive, '-C', restored], { encoding: 'utf8' });
+      assert.equal(ex.status, 0, `${kind}: archive extracted cleanly: ${ex.stderr}`);
+      if (kind === 'file') {
+        assert.equal(fs.readFileSync(path.join(restored, 'node_modules'), 'utf8'), 'regular file content\n',
+          'a same-named regular file round-trips through the archive');
+      } else {
+        assert.equal(fs.readlinkSync(path.join(restored, 'node_modules')), target,
+          'a same-named symlink round-trips as a symlink with the same target');
+      }
+    }
+  }
+});
+
+test('an excluded build item whose type changes before the final walk is treated as changed', () => {
+  for (const mode of ['--apply', '--backup-only']) {
+    for (const toKind of ['file', 'symlink']) {
+      const f = fixture(`excluded-type-${mode.slice(2)}-${toKind}`, { classes: { 'wt-orphan': 'orphan' } });
+      const d = f.dirs['wt-orphan'];
+      fs.mkdirSync(path.join(d, 'node_modules'));
+      fs.writeFileSync(path.join(d, 'node_modules', 'pkg.js'), 'cache\n');
+      fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+      age(f.root);
+      let swapped = false;
+
+      const res = run(['--root', f.root, '--archive-dir', f.out, mode], {
+        procRoot: f.proc,
+        beforeRecheck() {
+          if (swapped) return;
+          swapped = true;
+          fs.rmSync(path.join(d, 'node_modules'), { recursive: true, force: true });
+          if (toKind === 'file') fs.writeFileSync(path.join(d, 'node_modules'), 'now a regular file\n');
+          else fs.symlinkSync('/etc/hostname', path.join(d, 'node_modules'));
+        },
+      });
+      const row = res.rows[0];
+
+      assert.equal(swapped, true, `${mode}/${toKind}: the type swap fired`);
+      assert.equal(row.result, mode === '--apply' ? 'kept' : 'failed',
+        `${mode}/${toKind}: a changed excluded type must not report success (got ${row.result}:${row.why})`);
+      assert.equal(row.why, 'changed_during_pack', `${mode}/${toKind}: the reason names the changed item`);
+      assert.equal(fs.existsSync(d), true, `${mode}/${toKind}: the original directory survived`);
+      assert.equal(fs.existsSync(path.join(d, 'node_modules')), true, `${mode}/${toKind}: the replacement survived`);
+      const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+      assert.deepEqual(archives, [], `${mode}/${toKind}: the new archive was discarded`);
+    }
+  }
+});
+
+test('NEGATIVE CONTROL: excluding every same-named build entry turns the node_modules file case red', () => {
+  const setup = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    fs.writeFileSync(path.join(d, 'node_modules'), 'regular file content\n');
+    fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+    age(f.root);
+    return f;
+  };
+  const mod = mutant('nc-build-name-type', (src) => src
+    .replace('BUILD_NAMES.has(name) && d.isDirectory()', 'BUILD_NAMES.has(name)')
+    .replace('if (!declared.has(rel) && !st.isDirectory()) {', 'if (false) {'));
+
+  const fReal = setup('nc-build-name-real');
+  const realRes = run(['--root', fReal.root, '--archive-dir', fReal.out, '--apply'], { procRoot: fReal.proc });
+  const realListed = spawnSync('tar', ['-tzf', realRes.rows[0].archive], { encoding: 'utf8' }).stdout.split('\n');
+  assert.ok(realListed.includes('node_modules'), 'shipped tool archives a regular file named node_modules');
+
+  const fMut = setup('nc-build-name-mut');
+  const mutRes = mod.run(['--root', fMut.root, '--archive-dir', fMut.out, '--apply'], { procRoot: fMut.proc });
+  const mutListed = spawnSync('tar', ['-tzf', mutRes.rows[0].archive], { encoding: 'utf8' }).stdout.split('\n');
+  assert.equal(mutRes.rows[0].result, 'archived');
+  assert.equal(mutListed.includes('node_modules'), false,
+    'mutant excludes the regular file by name — the case goes red without the directory-type rule');
+});
+
+test('NEGATIVE CONTROL: removing the excluded-type recheck turns the type-change case red', () => {
+  const setup = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    fs.mkdirSync(path.join(d, 'node_modules'));
+    fs.writeFileSync(path.join(d, 'node_modules', 'pkg.js'), 'cache\n');
+    fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+    age(f.root);
+    return f;
+  };
+  const swap = (f) => {
+    fs.rmSync(path.join(f.dirs['wt-orphan'], 'node_modules'), { recursive: true, force: true });
+    fs.symlinkSync('/etc/hostname', path.join(f.dirs['wt-orphan'], 'node_modules'));
+  };
+
+  const fReal = setup('nc-excl-type-real');
+  const realRes = run(['--root', fReal.root, '--archive-dir', fReal.out, '--apply'], {
+    procRoot: fReal.proc, beforeRecheck: () => swap(fReal),
+  });
+  assert.equal(realRes.rows[0].result, 'kept', 'shipped tool keeps a changed excluded item');
+  assert.equal(realRes.rows[0].why, 'changed_during_pack');
+
+  const mod = mutant('nc-excl-type', (src) => src.replace(
+    'const exclCheck = excludedTypeChange(dir, exclusions);',
+    'const exclCheck = { changed: false };',
+  ));
+  const fMut = setup('nc-excl-type-mut');
+  const mutRes = mod.run(['--root', fMut.root, '--archive-dir', fMut.out, '--apply'], {
+    procRoot: fMut.proc, beforeRecheck: () => swap(fMut),
+  });
+  assert.equal(mutRes.rows[0].result, 'archived',
+    'without the excluded-type recheck the changed type is not seen — the case goes red');
+  assert.equal(fs.existsSync(fMut.dirs['wt-orphan']), false, 'mutant deleted the changed original');
+});
+
+test('a non-UTF-8 filename fails and keeps the orphan even beside its replacement-character twin', () => {
+  const setup = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+    const sep = Buffer.from(path.sep);
+    const badDir = Buffer.concat([Buffer.from(d), sep, Buffer.from([0x62, 0x61, 0x64, 0x2d, 0xff])]);
+    const twinDir = Buffer.concat([Buffer.from(d), sep, Buffer.from('bad-\uFFFD', 'utf8')]);
+    fs.mkdirSync(badDir);
+    fs.mkdirSync(twinDir);
+    const inside = Buffer.concat([badDir, sep, Buffer.from('inside.txt')]);
+    fs.writeFileSync(inside, 'must not be lost\n');
+    age(f.root);
+    return { f, d, badDir, twinDir, inside };
+  };
+
+  for (const mode of ['--apply', '--backup-only']) {
+    const { f, d, badDir, twinDir, inside } = setup(`nonutf8-name-${mode.slice(2)}`);
+    const res = run(['--root', f.root, '--archive-dir', f.out, mode], { procRoot: f.proc });
+    const row = res.rows[0];
+
+    assert.equal(row.result, 'failed',
+      `${mode}: an unrepresentable filename must fail the orphan (got ${row.result}:${row.why})`);
+    assert.equal(row.why, 'filename_unrepresentable', `${mode}: the reason names the filename`);
+    assert.ok(row.issues.some((i) => i.reason === 'filename_unrepresentable'),
+      `${mode}: the issue records the unrepresentable filename`);
+    assert.equal(fs.existsSync(d), true, `${mode}: the orphan directory survived`);
+    assert.equal(fs.existsSync(inside), true, `${mode}: the entry inside the invalid-named directory survived`);
+    assert.equal(fs.existsSync(badDir), true, `${mode}: the invalid-named directory survived`);
+    assert.equal(fs.existsSync(twinDir), true, `${mode}: the replacement-character twin survived`);
+    const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+    assert.deepEqual(archives, [], `${mode}: no archive was published`);
+  }
+});
+
+test('NEGATIVE CONTROL: accepting non-UTF-8 names turns the unrepresentable-filename case red', () => {
+  const setup = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+    const sep = Buffer.from(path.sep);
+    const badDir = Buffer.concat([Buffer.from(d), sep, Buffer.from([0x62, 0x61, 0x64, 0x2d, 0xff])]);
+    const twinDir = Buffer.concat([Buffer.from(d), sep, Buffer.from('bad-\uFFFD', 'utf8')]);
+    fs.mkdirSync(badDir);
+    fs.mkdirSync(twinDir);
+    const inside = Buffer.concat([badDir, sep, Buffer.from('inside.txt')]);
+    fs.writeFileSync(inside, 'must not be lost\n');
+    age(f.root);
+    return { f, d, inside };
+  };
+
+  const fReal = setup('nc-nonutf8-real');
+  const realRes = run(['--root', fReal.f.root, '--archive-dir', fReal.f.out, '--apply'], { procRoot: fReal.f.proc });
+  assert.equal(realRes.rows[0].result, 'failed', 'shipped tool fails the unrepresentable filename');
+  assert.equal(realRes.rows[0].why, 'filename_unrepresentable');
+  assert.equal(fs.existsSync(fReal.inside), true, 'shipped tool keeps the invalid-named entry');
+
+  const mod = mutant('nc-nonutf8', (src) => src.replace(
+    "return Buffer.from(name, 'utf8').equals(buf) ? name : null;",
+    'return name;',
+  ));
+  const fMut = setup('nc-nonutf8-mut');
+  const mutRes = mod.run(['--root', fMut.f.root, '--archive-dir', fMut.f.out, '--apply'], { procRoot: fMut.f.proc });
+  assert.equal(mutRes.rows[0].result, 'archived',
+    'without the byte round-trip check the invalid name collapses and is archived — the case goes red');
+  assert.equal(fs.existsSync(fMut.inside), false, 'mutant deleted the invalid-named entry');
+});
+
+test('a manifest close error fails the write and never deletes the original (--apply and --backup-only)', () => {
+  for (const mode of ['--apply', '--backup-only']) {
+    const f = fixture(`manifest-close-${mode.slice(2)}`, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+    age(f.root);
+    const manifestPath = path.join(f.out, 'manifest.jsonl');
+
+    const res = withManifestCloseFailure(manifestPath,
+      () => run(['--root', f.root, '--archive-dir', f.out, mode], { procRoot: f.proc }));
+    const row = res.rows[0];
+
+    assert.equal(row.result, 'failed',
+      `${mode}: a manifest close error must not report success (got ${row.result}:${row.why})`);
+    assert.equal(row.why, 'manifest_write_failed', `${mode}: the reason routes through the manifest failure path`);
+    assert.equal(fs.existsSync(d), true, `${mode}: the original directory survived`);
+    assert.equal(fs.readFileSync(path.join(d, 'a.txt'), 'utf8'), 'x\n', `${mode}: the original content is intact`);
+    const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+    assert.deepEqual(archives, [], `${mode}: no archive was published`);
+  }
+});
+
+test('NEGATIVE CONTROL: swallowing the manifest close error turns the close-failure case red', () => {
+  const setup = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+    age(f.root);
+    return f;
+  };
+
+  const fReal = setup('nc-manifest-close-real');
+  const realRes = withManifestCloseFailure(path.join(fReal.out, 'manifest.jsonl'),
+    () => run(['--root', fReal.root, '--archive-dir', fReal.out, '--apply'], { procRoot: fReal.proc }));
+  assert.equal(realRes.rows[0].result, 'failed', 'shipped tool fails on the manifest close error');
+  assert.equal(realRes.rows[0].why, 'manifest_write_failed');
+  assert.equal(fs.existsSync(fReal.dirs['wt-orphan']), true, 'shipped tool keeps the original');
+
+  const mod = mutant('nc-manifest-close', (src) => src.replace(
+    '  try {\n    fs.closeSync(fd);\n  } catch (e) {\n    if (!failure) failure = e;\n  }\n  if (failure) throw failure;',
+    '  try {\n    fs.closeSync(fd);\n  } catch { /* swallowed */ }\n  if (failure) throw failure;',
+  ));
+  const fMut = setup('nc-manifest-close-mut');
+  const mutRes = withManifestCloseFailure(path.join(fMut.out, 'manifest.jsonl'),
+    () => mod.run(['--root', fMut.root, '--archive-dir', fMut.out, '--apply'], { procRoot: fMut.proc }));
+  assert.equal(mutRes.rows[0].result, 'archived',
+    'mutant swallows the close error and reports success — the case goes red');
+  assert.equal(fs.existsSync(fMut.dirs['wt-orphan']), false, 'mutant deleted the original after swallowing close');
+});
+
 test.after(() => {
   for (const f of mutants) { try { fs.rmSync(f, { force: true }); } catch { /* gone */ } }
   for (const d of tmpRoots) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* gone */ } }

@@ -26,18 +26,19 @@
  *   a. no process cwd inside (lib/worktree-removal-log.js findLivePids). An unreadable process
  *      table answers null, which is treated as in use, never as free.
  *   b. a non-blocking flock on <dir>/.autopilot-worktree.lock is obtainable.
- *   c. the walk found only readable files, directories and symlinks; an unreadable entry or an
- *      unsupported entry (socket, fifo, device) keeps the directory. The same walk supplies the
- *      newest mtime for the age gate, so excluded build directories are not counted and there is
- *      no entry cap.
+ *   c. the walk found only readable files, directories and symlinks; an unreadable entry, an
+ *      unsupported entry (socket, fifo, device), or a filename whose bytes do not round-trip
+ *      through UTF-8 keeps the directory. The same walk supplies the newest mtime for the age gate,
+ *      so excluded build directories are not counted and there is no entry cap.
  *   d. nothing under <dir> was modified in the last --min-age-hours (default 6, floor 1).
  *   e. packed to <archive-dir>/<name>.tar.gz, or when that exists to a fresh timestamped
  *      <name>.<YYYYMMDDTHHMMSSZ>.tar.gz (with a sequence suffix on collision); an existing archive
  *      is never overwritten. Excluded are only rebuildable build outputs: the per-repo
  *      declaration `.autopilot/build-artifacts.json` (lib/build-artifacts.js) plus the build
- *      directory names from lib/worktree-activity.js SKIP_DIRS. Excluded names and their bytes
- *      are recorded; an unreadable excluded tree keeps the directory. `.git` and `.scratch` are
- *      not exclusions. Symlinks are stored as symlinks; nothing is followed.
+ *      directory names from lib/worktree-activity.js SKIP_DIRS, which exclude only a real directory
+ *      (a same-named file or symlink is archived and verified normally). Excluded names and their
+ *      bytes are recorded; an unreadable excluded tree keeps the directory. `.git` and `.scratch`
+ *      are not exclusions. Symlinks are stored as symlinks; nothing is followed.
  *   f. read-back: every file path, size and sha256 in the archive equals the original, link
  *      targets equal (raw bytes compared as hex), and the counts are equal. Any difference deletes
  *      the archive, keeps the directory, and records failure. The verified archive's sha256 is
@@ -47,11 +48,14 @@
  *      discards the published archive and keeps the directory.
  *   h. a JSON line result=archived_pending_delete (archive path, sha256 and restore command) is
  *      appended to <archive-dir>/manifest.jsonl. The manifest is opened without following
- *      symlinks and must be a single-link regular file; any open/stat/write failure reports a
- *      failed result, keeps the directory, and discards the new archive.
+ *      symlinks and must be a single-link regular file; any open/stat/write/close failure reports
+ *      a failed result, keeps the directory, and discards the new archive.
  *   i. the original's listing (path, size, mtime, content digest, link target) is re-read and must
  *      equal the pre-pack listing; a difference discards the new archive, keeps the directory and
- *      records failure. Live cwds and the lock are re-read here too.
+ *      records failure. The final walk also re-reads every visited directory's (including root)
+ *      mtime, ctime and inode against the values captured before listing it, and checks that each
+ *      excluded item still has its original type; either mismatch counts as changed_during_pack.
+ *      Live cwds and the lock are re-read here too.
  *   j. immediately after that comparison, with no other work in between, that one first-level
  *      directory is removed. Only that directory; no symlink is followed.
  *   k. a second JSON line with the final result is appended to manifest.jsonl; a write failure is
@@ -62,10 +66,11 @@
  * and final original re-walk for each orphan, but never deletes and never writes inside the
  * original directory: no lock file is created (an existing lock may be probed). Because it only
  * reads, live processes and fresh mtimes do not skip a directory; the pre/post walk listing
- * (including per-file sha256 and hex-encoded link targets) must still be identical or the backup
- * is discarded and recorded as failed. Every run makes a fresh archive under a new name; an old
- * backup record is never reused. A manifest line for backed_up carries name, repo, branch, base_sha,
- * path, mtime, files, bytes, excluded, archive, archive_sha256, restore, result and in_use
+ * (including per-file sha256 and hex-encoded link targets), each visited directory's mtime, ctime
+ * and inode, and each excluded item's type must still be identical or the backup is discarded and
+ * recorded as failed. Every run makes a fresh archive under a new name; an old backup record is
+ * never reused. A manifest line for backed_up carries name, repo, branch, base_sha, path, mtime,
+ * files, bytes, excluded, archive, archive_sha256, restore, result and in_use
  * (true/false/null from the process-cwd check).
  *
  * --only <name> may repeat. It restricts the first-level entries processed (listing, --backup-only
@@ -211,9 +216,41 @@ function entryDetail(st) {
   return 'other';
 }
 
+function statKind(st) {
+  if (st.isSymbolicLink()) return 'link';
+  if (st.isDirectory()) return 'dir';
+  if (st.isFile()) return 'file';
+  return entryDetail(st);
+}
+
+// A filename is safe to manipulate only when its raw bytes round-trip through JS UTF-8. Invalid
+// bytes would otherwise collapse onto U+FFFD and make two distinct entries indistinguishable.
+function decodeEntryName(buf) {
+  const name = buf.toString('utf8');
+  return Buffer.from(name, 'utf8').equals(buf) ? name : null;
+}
+
+function collectDirMetadataChanges(root, dirMetas, addIssue) {
+  const changed = [];
+  for (const meta of dirMetas) {
+    const abs = meta.rel ? path.join(root, meta.rel) : root;
+    let st;
+    try { st = fs.lstatSync(abs); } catch (e) {
+      addIssue(meta.rel, 'unreadable_entry', `lstat:${e.code || 'ERR'}`);
+      continue;
+    }
+    if (!st.isDirectory() || st.mtimeMs !== meta.mtimeMs
+        || st.ctimeMs !== meta.ctimeMs || st.ino !== meta.ino) {
+      changed.push(meta.rel || '.');
+    }
+  }
+  return changed;
+}
+
 function walkTree(root, excludeRel = new Set()) {
   const entries = [];
   const issues = [];
+  const dirMetas = [];
   const addIssue = (rel, reason, detail) => issues.push({
     rel: rel || '.', path: rel || '.', reason, detail,
   });
@@ -246,17 +283,32 @@ function walkTree(root, excludeRel = new Set()) {
     }
     if (rel) entries.push({ rel, kind, size: st.size, mtimeMs: st.mtimeMs, sha256: sha, linkTarget });
     if (kind !== 'dir') continue;
-    let names;
-    try { names = fs.readdirSync(abs); } catch (e) {
+    dirMetas.push({ rel, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino });
+    let rawNames;
+    try { rawNames = fs.readdirSync(abs, { encoding: 'buffer' }); } catch (e) {
       addIssue(rel, 'unreadable_entry', `readdir:${e.code || 'ERR'}`);
       continue;
     }
-    for (const n of names.sort()) stack.push(path.join(abs, n));
+    const names = [];
+    for (const buf of rawNames) {
+      const name = decodeEntryName(buf);
+      if (name === null) {
+        const display = buf.toString('utf8');
+        const childRel = rel ? `${rel}/${display}` : display;
+        addIssue(childRel, 'filename_unrepresentable', `name:${buf.toString('hex')}`);
+        continue;
+      }
+      names.push(name);
+    }
+    names.sort();
+    for (const n of names) stack.push(path.join(abs, n));
   }
+  const dirChanged = collectDirMetadataChanges(root, dirMetas, addIssue);
   // Deterministic order, so a listing diff never depends on readdir order.
   entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   issues.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   Object.defineProperty(entries, 'issues', { value: issues, enumerable: false });
+  Object.defineProperty(entries, 'dirChanged', { value: dirChanged, enumerable: false });
   return entries;
 }
 
@@ -269,39 +321,65 @@ function walkTree(root, excludeRel = new Set()) {
  */
 function buildExclusions(dir) {
   const rels = new Map();
+  const kinds = new Map();
+  const declared = new Set();
   const issues = [];
   const addIssue = (rel, reason, detail) => issues.push({
     rel, path: rel, reason, detail,
   });
-  const add = (rel) => { if (rel && !rels.has(rel)) rels.set(rel, 0); };
+  const addDeclared = (rel) => {
+    if (!rel) return;
+    declared.add(rel);
+    if (!rels.has(rel)) rels.set(rel, 0);
+  };
   const decl = loadDeclaration(dir);
   for (const p of Array.isArray(decl.paths) ? decl.paths : []) {
     const clean = String(p).replace(/\\/g, '/').replace(/\/+$/, '');
     if (!clean || clean.startsWith('/')) continue;
     if (clean.split('/').includes('..')) continue;
-    add(clean);
+    addDeclared(clean);
   }
   let names;
-  try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return attachIssues(rels, issues); }
-  for (const n of names) if (BUILD_NAMES.has(n.name)) add(n.name);
+  try { names = fs.readdirSync(dir, { withFileTypes: true, encoding: 'buffer' }); } catch (e) {
+    addIssue('.', 'unreadable_entry', `readdir:${e.code || 'ERR'}`);
+    return attachIssues(rels, issues, kinds);
+  }
+  for (const d of names) {
+    const raw = Buffer.isBuffer(d.name) ? d.name : Buffer.from(String(d.name), 'utf8');
+    const name = decodeEntryName(raw);
+    if (name === null) {
+      addIssue(raw.toString('utf8'), 'filename_unrepresentable', `name:${raw.toString('hex')}`);
+      continue;
+    }
+    // Default build names exclude only a real directory, never a file or symlink of the same name.
+    if (BUILD_NAMES.has(name) && d.isDirectory() && !rels.has(name)) rels.set(name, 0);
+  }
   for (const rel of [...rels.keys()]) {
     let st;
     try { st = fs.lstatSync(path.join(dir, rel)); } catch (e) {
       rels.delete(rel);
+      kinds.delete(rel);
       if (e.code === 'ENOENT' || e.code === 'ENOTDIR') continue;
       addIssue(rel, 'unreadable_entry', `lstat:${e.code || 'ERR'}`);
       continue;
     }
+    if (!declared.has(rel) && !st.isDirectory()) {
+      rels.delete(rel);
+      kinds.delete(rel);
+      continue;
+    }
+    kinds.set(rel, statKind(st));
     if (st.isSymbolicLink()) { rels.set(rel, st.size); continue; } // a link is not the build output it points at
     if (!st.isFile() && !st.isDirectory()) addIssue(rel, 'unsupported_entry', entryDetail(st));
     rels.set(rel, st.isDirectory() ? treeBytes(path.join(dir, rel), rel, issues) : st.size);
   }
-  return attachIssues(rels, issues);
+  return attachIssues(rels, issues, kinds);
 }
 
-function attachIssues(map, issues) {
+function attachIssues(map, issues, kinds) {
   issues.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   Object.defineProperty(map, 'issues', { value: issues, enumerable: false });
+  if (kinds) Object.defineProperty(map, 'kinds', { value: kinds, enumerable: false });
   return map;
 }
 
@@ -317,13 +395,37 @@ function treeBytes(p, rel, issues) {
     }
     return st.size;
   }
-  let total = 0; let names;
-  try { names = fs.readdirSync(p); } catch (e) {
+  let total = 0; let rawNames;
+  try { rawNames = fs.readdirSync(p, { encoding: 'buffer' }); } catch (e) {
     issues.push({ rel, path: rel, reason: 'unreadable_entry', detail: `readdir:${e.code || 'ERR'}` });
     return 0;
   }
+  const names = [];
+  for (const buf of rawNames) {
+    const name = decodeEntryName(buf);
+    if (name === null) {
+      const display = buf.toString('utf8');
+      issues.push({ rel: `${rel}/${display}`, path: `${rel}/${display}`, reason: 'filename_unrepresentable', detail: `name:${buf.toString('hex')}` });
+      continue;
+    }
+    names.push(name);
+  }
+  names.sort();
   for (const n of names) total += treeBytes(path.join(p, n), `${rel}/${n}`, issues);
   return total;
+}
+
+function excludedTypeChange(dir, exclusions) {
+  const kinds = (exclusions && exclusions.kinds) || new Map();
+  for (const [rel, kind] of kinds) {
+    let st;
+    try { st = fs.lstatSync(path.join(dir, rel)); } catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return { changed: true, rel };
+      return { issue: { rel, path: rel, reason: 'unreadable_entry', detail: `lstat:${e.code || 'ERR'}` } };
+    }
+    if (statKind(st) !== kind) return { changed: true, rel };
+  }
+  return { changed: false };
 }
 
 // --- archive -------------------------------------------------------------------------------------
@@ -366,6 +468,7 @@ function appendManifestLine(archiveDir, entry) {
   const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT
     | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   const fd = fs.openSync(manifestPath, flags, 0o644);
+  let failure = null;
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile() || st.nlink !== 1) {
@@ -376,9 +479,15 @@ function appendManifestLine(archiveDir, entry) {
     const buf = Buffer.from(`${JSON.stringify(entry)}\n`);
     let off = 0;
     while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
-  } finally {
-    try { fs.closeSync(fd); } catch { /* already closed */ }
+  } catch (e) {
+    failure = e;
   }
+  try {
+    fs.closeSync(fd);
+  } catch (e) {
+    if (!failure) failure = e;
+  }
+  if (failure) throw failure;
 }
 
 let verifyStageParent = null;
@@ -573,9 +682,16 @@ function applyOne(dir, row, opts, ctx) {
   const issues = [...(exclusions.issues || []), ...(packed.issues || [])];
   if (issues.length) {
     out.issues = issues;
-    const chosen = issues.find((i) => i.reason === 'unreadable_entry') || issues[0];
+    const chosen = issues.find((i) => i.reason === 'filename_unrepresentable')
+      || issues.find((i) => i.reason === 'unreadable_entry') || issues[0];
+    if (chosen.reason === 'filename_unrepresentable') {
+      out.result = 'failed';
+      out.why = chosen.reason;
+      return out;
+    }
     return keep(chosen.reason);
   }
+  if (packed.dirChanged && packed.dirChanged.length) return keep('changed_during_pack');
 
   // d. old enough, using the last mtime the walk already saw (excluded build dirs absent, no cap),
   // plus the directory's own mtime so a just-touched directory is not archived.
@@ -675,14 +791,30 @@ function applyOne(dir, row, opts, ctx) {
   const recheck = walkTree(dir, excludeRel);
   if (recheck.issues && recheck.issues.length) {
     out.issues = recheck.issues;
-    const chosen = recheck.issues.find((i) => i.reason === 'unreadable_entry') || recheck.issues[0];
+    const chosen = recheck.issues.find((i) => i.reason === 'filename_unrepresentable')
+      || recheck.issues.find((i) => i.reason === 'unreadable_entry') || recheck.issues[0];
     discard(published);
     out.archive = null;
     out.archive_sha256 = null;
     out.restore = null;
+    if (chosen.reason === 'filename_unrepresentable') {
+      out.result = 'failed';
+      out.why = chosen.reason;
+      return out;
+    }
     return keep(chosen.reason);
   }
-  if (listingSignature(recheck) !== listingSignature(packed)) {
+  const exclCheck = excludedTypeChange(dir, exclusions);
+  if (exclCheck.issue) {
+    out.issues = [...(recheck.issues || []), exclCheck.issue];
+    discard(published);
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+    return keep(exclCheck.issue.reason);
+  }
+  if (exclCheck.changed || (recheck.dirChanged && recheck.dirChanged.length)
+      || listingSignature(recheck) !== listingSignature(packed)) {
     discard(published);
     out.archive = null;
     out.archive_sha256 = null;
@@ -765,9 +897,11 @@ function backupOne(dir, row, opts, ctx) {
   const issues = [...(exclusions.issues || []), ...(packed.issues || [])];
   if (issues.length) {
     out.issues = issues;
-    const chosen = issues.find((i) => i.reason === 'unreadable_entry') || issues[0];
+    const chosen = issues.find((i) => i.reason === 'filename_unrepresentable')
+      || issues.find((i) => i.reason === 'unreadable_entry') || issues[0];
     return fail(chosen.reason);
   }
+  if (packed.dirChanged && packed.dirChanged.length) return fail('changed_during_pack');
   out.files = packed.filter((e) => e.kind === 'file' || e.kind === 'link').length;
   out.bytes = packed.reduce((sum, e) => (e.kind === 'dir' ? sum : sum + e.size), 0);
   out.excluded = [...exclusions.entries()].map(([rel, bytes]) => ({ path: rel, bytes }));
@@ -823,14 +957,25 @@ function backupOne(dir, row, opts, ctx) {
   const recheck = walkTree(dir, excludeRel);
   if (recheck.issues && recheck.issues.length) {
     out.issues = recheck.issues;
-    const chosen = recheck.issues.find((i) => i.reason === 'unreadable_entry') || recheck.issues[0];
+    const chosen = recheck.issues.find((i) => i.reason === 'filename_unrepresentable')
+      || recheck.issues.find((i) => i.reason === 'unreadable_entry') || recheck.issues[0];
     discard(published);
     out.archive = null;
     out.archive_sha256 = null;
     out.restore = null;
     return fail(chosen.reason);
   }
-  if (listingSignature(recheck) !== listingSignature(packed)) {
+  const exclCheck = excludedTypeChange(dir, exclusions);
+  if (exclCheck.issue) {
+    out.issues = [...(recheck.issues || []), exclCheck.issue];
+    discard(published);
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+    return fail(exclCheck.issue.reason);
+  }
+  if (exclCheck.changed || (recheck.dirChanged && recheck.dirChanged.length)
+      || listingSignature(recheck) !== listingSignature(packed)) {
     discard(published);
     out.archive = null;
     out.archive_sha256 = null;

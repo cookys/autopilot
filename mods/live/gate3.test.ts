@@ -164,7 +164,7 @@ test('gate3 item 2 (R2/C1 pending-first): short body with pending cards puts com
   expect(out.map(text).join('\n')).not.toContain('到待決頁')
   const nBody = out.slice(1, 6).map(text)
   expect(nBody[0]).toBe('')
-  expect(nBody[1]).toBe('→ 待決 3 張（最舊 1 天）：是否先切流到備援節點再重啟語音線服務')
+  expect(nBody[1]).toBe('→ 待決 3 張（最新 10 分）：q3')
   expect(nBody[2]).toBe('✗ 艦隊 離線 1 線（復原線）· 主機 2/3（離線 1）')
   expect(nBody[3]).toBe('✗ 額度 紅 1（trinity） · 資料過期 180 分· ? 未知 1（personal）')
   expect(nBody[4]).toBe('額度浪費 ⏶1') // X2: include hidden category/severity.

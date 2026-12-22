@@ -80,6 +80,14 @@ async function host($, on, maxRows = 34) {
 
   await draw()
   await key('2')
+  {
+    const tree = await draw()
+    const row = walk(tree).find(n => n.type === 'Button' && /^card:0$/.test(String(n.props?.key)))
+    expect(row !== undefined, 'card row is clickable').toBe(true)
+    await band.press({ key: row.props.key })
+    await clock.advance(50)
+    await draw()
+  }
   return { draw, key, close: async () => { await band.unmount(); await $.session.end({ reason: 'exit' }) } }
 }
 

@@ -13,15 +13,15 @@ import { DECIDE_UNDO_MS, NO_DECIDE, TRACE_STALE_MIN, TRACE_STALE_MS, bandWords, 
 import type { DecideState, DurableAwaiting, LiveDecision, Seg } from '../model'
 import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
-import { pickedTone, wrapPlain } from '../ui'
+import { clock, pickedTone, wrapPlain } from '../ui'
 import { DECIDE_TAB_KEY, type KeyAction } from './keys'
 import type { Page, PageCtx } from './frame'
-import { TINY_FRAME_ROWS, actionRows as frameActionRows, decideFullWidth, narrowAmbiguous } from './layout'
+import { TINY_FRAME_ROWS, actionRows as frameActionRows, decideFullWidth, decideListMode, narrowAmbiguous } from './layout'
 import { brokenRow, pendingMissingReason, pendingSourceMissing, wrapRow, WRAP_HANG } from './rows'
 import type { Row } from './rows'
 import { DECIDE_COL_SEP_W, DECIDE_COMPACT_MAX_ROWS, DECIDE_DUAL_MIN_COLS, DECIDE_HYSTERESIS, DECIDE_MIN_COL_W, DECIDE_THREE_LEFT_W, DECIDE_THREE_MIN_COLS, STRIP_SPLIT_COLS, decideColumnWidths, decideLayoutMode } from './layout'
 import type { DecideLayoutMode } from './layout'
-import { PICK_KEYS, pickIndex, pickKeys } from '../v74/contract'
+import { PICK_KEYS, isCardExpired, pickIndex, pickKeys, sortDecideCards } from '../v74/contract'
 import type { AskRow } from '../v74/feeds'
 import { askBlockRows } from '../askband'
 import { fixedWindow, keyed, keyedGrow, thumbOf } from '../scrollmath'
@@ -63,7 +63,7 @@ const idOf = (it: Item): string => (it.kind === 'own' ? it.d.id ?? '' : it.c.id)
 // every card of this page: the seat's own decision cards, then the console cards it does not hold
 function modelOf(ctx: PageCtx): Model {
   const v74 = v74Cards(ctx)
-  if (v74 !== null) return { all: v74.map((c): Item => ({ kind: 'own', d: cardToLive(c) })), steps: [], far: [] }
+  if (v74 !== null) return { all: sortDecideCards(v74, ctx.nowMs).map((c): Item => ({ kind: 'own', d: cardToLive(c) })), steps: [], far: [] }
   const pending = ctx.live === null ? [] : ctx.live.pending
   const own = pending.filter(d => !isStepCard(d))
   const held = new Set(own.map(d => d.id))
@@ -76,10 +76,10 @@ function modelOf(ctx: PageCtx): Model {
       far.push({ id: /\bd-[0-9a-z-]+/.exec(it.text)?.[0] ?? it.id, title: it.title, seat: line?.lead_display ?? '' })
     }
   }
-  // N1: priority order, then the longest wait first: the seat's own cards (answerable here) before the console cards, each group oldest first, so the default focus is the card
-  // that has waited longest (the one 現況 names as 最舊 when it is a console card); a card with no open time keeps its place after the dated ones of its group
+  // N1: priority order, then the newest card first: the seat's own cards (answerable here) before the console cards, each group newest first, so the default focus is the newest card
+  // that has not expired (the one 現況 names as 最新 when it is a console card); a card with no open time keeps its place after the dated ones of its group
   const byAge = <X>(list: X[], at: (x: X) => number | null): X[] =>
-    list.map((x, i) => ({ x, i, at: at(x) })).sort((a, b) => (a.at === null ? (b.at === null ? a.i - b.i : 1) : b.at === null ? -1 : a.at - b.at || a.i - b.i)).map(e => e.x)
+    sortDecideCards(list.map(x => { const ms = at(x); return { x, ...(ms !== null && Number.isFinite(ms) ? { openedAtMs: ms } : {}) } }), ctx.nowMs).map(e => e.x)
   const all: Item[] = [...byAge(own, d => openedMs(d, ctx)).map((d): Item => ({ kind: 'own', d })), ...byAge(cons, c => c.opened_at_ms).map((c): Item => ({ kind: 'con', c }))]
   return { all, steps: pending.filter(isStepCard), far }
 }
@@ -126,22 +126,36 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
   // B120: s/y no longer open a preview. A leftover armed flag is cleared by the next key, then that key does its own work. submit itself sends.
   if (nav.armed === true && key.kind !== 'submit' && key.kind !== 'confirm') return decideReduce({ ...nav, armed: false, snap: undefined, stale: false }, key, ctx, nowMs)
   if (key.kind === 'style') return same({ style: (nav.style ?? 'D') === 'D' ? 'C' : 'D', bgOpen: false, detailOffset: 0 })
-  const compactMode = (ctx.maxRows ?? ctx.size.rows) < DECIDE_COMPACT_MAX_ROWS
+  const listMode = decideListMode({ effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: nav.compactExpanded, cardCount: m.all.length })
+  if (key.kind === 'list') return same({ compactExpanded: false, bgOpen: false, detailOffset: 0 })
   if (key.kind === 'expand') {
     if (nav.bgOpen) return same({ bgOpen: false, detailOffset: 0 })
-    if (compactMode && nav.compactExpanded === true) return same({ compactExpanded: false, detailOffset: 0 })
-    if (compactMode && nav.compactExpanded !== true) return same({ compactExpanded: true, detailOffset: 0 })
+    if (listMode) return same({ compactExpanded: true, bgOpen: false, detailOffset: 0 })
+    const fromList = v74Cards(ctx) !== null && m.all.length >= 2 && nav.compactExpanded === true
+    const bgMore = (): boolean => {
+      if (d === null || !d.background) return false
+      const bgLines = d.background.split('\n')
+      const bgLabelW = displayWidth('  ' + ctx.t('v74.d.bg') + '  ')
+      return bgLines.length > 1 || displayWidth(bgLines[0]) > ctx.size.cols - bgLabelW
+    }
+    if (fromList) return bgMore() ? same({ bgOpen: true, detailOffset: 0 }) : same({ compactExpanded: false, detailOffset: 0 })
     if (d === null) return same({})
-    if (!d.background) return same({})
-    const bgRaw = d.background
-    const bgLines = bgRaw.split('\n')
-    const bgLabelW = displayWidth('  ' + ctx.t('v74.d.bg') + '  ')
-    const hasMoreBg = bgLines.length > 1 || displayWidth(bgLines[0]) > ctx.size.cols - bgLabelW
-    return hasMoreBg ? same({ bgOpen: true, detailOffset: 0 }) : same({})
+    if (!bgMore()) return same({})
+    return same({ bgOpen: true, detailOffset: 0 })
   }
   if (v74Cards(ctx) !== null && key.kind === 'move') return same({ cursor: Math.min(Math.max(0, m.all.length - 1), Math.max(0, cursor + key.by)), opt: null, detailOffset: 0, bgOpen: false })
-  if (v74Cards(ctx) !== null && key.kind === 'cursor') return same({ cursor: Math.min(Math.max(0, m.all.length - 1), Math.max(0, key.at)), opt: null, detailOffset: 0, bgOpen: false, ...(compactMode ? { compactExpanded: true } : {}) })
-  if (v74Cards(ctx) !== null && compactMode && key.kind === 'fold') return same({ compactExpanded: nav.compactExpanded !== true, detailOffset: 0, bgOpen: false })
+  if (v74Cards(ctx) !== null && key.kind === 'cursor') return same({ cursor: Math.min(Math.max(0, m.all.length - 1), Math.max(0, key.at)), opt: null, detailOffset: 0, bgOpen: false, ...(listMode ? { compactExpanded: true } : {}) })
+  if (v74Cards(ctx) !== null && (listMode || nav.compactExpanded === true) && key.kind === 'fold') return same({ compactExpanded: nav.compactExpanded !== true, detailOffset: 0, bgOpen: false })
+  if (v74Cards(ctx) !== null && listMode && (key.kind === 'pick' || key.kind === 'note')) return same({})
+  if (v74Cards(ctx) !== null && listMode && key.kind === 'undo') {
+    const heldId = (id: string | null): string | null => (id !== null && nav.hold?.[id] !== undefined && nowMs - nav.hold[id] < DECIDE_UNDO_MS ? id : null)
+    const own = m.all.flatMap(it => (it.kind === 'own' && it.d.id !== null ? [it.d.id] : []))
+    const id = heldId(d !== null ? d.id : null) ?? own.find(x => heldId(x) !== null) ?? null
+    if (id === null) return same({})
+    const hold = { ...(nav.hold ?? {}) }
+    delete hold[id]
+    return { nav: { ...nav, cursor, hold }, effect: { kind: 'undo', id } }
+  }
   if (v74Cards(ctx) !== null && key.kind === 'confirm') return same({}) // y is not a key anymore (B120); confirm does nothing
   if (v74Cards(ctx) !== null && key.kind === 'submit') { // Enter / the send row: every answered open card enters the undo window in one press
     const ready = m.all.flatMap(it => (it.kind === 'own' && it.d.id !== null && nav.hold?.[it.d.id] === undefined && !(nav.sent[it.d.id] !== undefined && nav.fixing?.[it.d.id] === undefined) ? [it.d] : []))
@@ -241,7 +255,7 @@ function awaitingCardRows(c: DurableAwaiting, ctx: PageCtx): Row[] {
 // The rows as the frame will draw them: a reading page's body wraps at min(80, cols) with a hanging indent (frame.ts layout), so a
 // page that cuts its own content counts the wrapped rows, not the rows it returned.
 function frameWrap(rows: Row[], ctx: PageCtx): Row[] {
-  const width = decideFullWidth({ boxed: ctx.v74 !== undefined && ctx.box === true, effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: ctx.decide?.compactExpanded === true, bodyCols: ctx.bodyColumns ?? ctx.size.cols, layoutMode: ctx.decide?.layoutMode ?? null, styleC: ctx.decide?.style === 'C' }) ? ctx.size.cols : Math.min(80, ctx.size.cols)
+  const width = decideFullWidth({ boxed: ctx.v74 !== undefined && ctx.box === true, effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: ctx.decide?.compactExpanded, cardCount: ctx.v74?.decide?.length ?? 0, bodyCols: ctx.bodyColumns ?? ctx.size.cols, layoutMode: ctx.decide?.layoutMode ?? null, styleC: ctx.decide?.style === 'C' }) ? ctx.size.cols : Math.min(80, ctx.size.cols)
   return rows.flatMap(x => {
     const lead = /^ */.exec(x.map(sg => sg.text).join(''))?.[0].length ?? 0
     return wrapRow(x, width, Math.max(WRAP_HANG, Math.min(lead, Math.max(0, width - 4))))
@@ -627,6 +641,9 @@ function v74CardAgeText(c: DecideCard, ctx: PageCtx): string {
   return age === '' ? '' : ctx.t('trace.card_age', { age })
 }
 
+const v74ExpiredText = (c: DecideCard, ctx: PageCtx): string => (isCardExpired(c, ctx.nowMs) ? ' ' + DOT + ' ' + ctx.t('v74.d.expired') : '')
+const v74ListBackSegs = (ctx: PageCtx): Seg[] => [seg('  '), seg(ctx.t('v74.d.back_list'), { press: 'decide:list', color: PALETTE.action })]
+
 function v74StaleBanners(ctx: PageCtx): Row[] {
   const { t, nowMs, size, live } = ctx
   const cols = Math.max(8, size.cols)
@@ -659,7 +676,7 @@ function v74Card(c: DecideCard, i: number, selected: boolean, nav: DecideNav, ct
   const title = seg(c.title, selected ? { here: true } : {})
   const box = ctx.box === true
   const cardAge = v74CardAgeText(c, ctx)
-  const ageTail: Seg[] = cardAge === '' ? [] : [dimSeg(' ' + DOT + ' ' + cardAge)]
+  const ageTail: Seg[] = [...(cardAge === '' ? [] : [dimSeg(' ' + DOT + ' ' + cardAge)]), ...(isCardExpired(c, ctx.nowMs) ? [dimSeg(' ' + DOT + ' ' + t('v74.d.expired'))] : [])]
   // The band frame has no host Pane. Each card head is a Button keyed card:N so the host's spatial up/down
   // (a focused Button consumes arrows; they never become ui.scroll while the frame is shorter than the viewport)
   // lands on the next card and ui.focus reports that key. Only the selected ▸ takes autoFocus.
@@ -839,7 +856,7 @@ function renderBoxC(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   const cols = ctx.size.cols
   const c = cards[cursor]
   const cardAge = v74CardAgeText(c, ctx)
-  const ageSuffix = cardAge === '' ? '' : ' ' + DOT + ' ' + cardAge
+  const ageSuffix = (cardAge === '' ? '' : ' ' + DOT + ' ' + cardAge) + v74ExpiredText(c, ctx)
   const innerRows = Math.max(1, ctx.size.rows - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - 1)
   const effActions = innerRows <= 2 ? [] : actions
   const room = Math.max(1, innerRows - effActions.length - topBanners.length)
@@ -943,16 +960,18 @@ function renderBoxC(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   return { body: [...topBanners, ...body.rows], actions: effActions }
 }
 
-// Compact 1-row-per-card list for maxRows < 10 (PM 01M837ZECP): pressing a card expands it.
+// Compact 1-row-per-card list for the list layer: the newest open card first, one row per card; clicking a row or pressing e opens that card.
 function renderBoxCompactList(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = []): { body: Row[]; actions: Row[] } {
   const { t } = ctx
   const cols = ctx.size.cols
   const room = Math.max(1, ctx.size.rows - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - 1 - actions.length - topBanners.length)
   const hasHead = room >= 2
-  const listCap = hasHead ? room - 1 : room
+  const afterHead = hasHead ? room - 1 : room
+  const needHint = cards.length > afterHead
+  const listCap = needHint ? Math.max(0, afterHead - 1) : afterHead
   const maxOff = Math.max(0, cards.length - listCap)
-  const offset = Math.max(0, Math.min(maxOff, cursor < listCap ? 0 : cursor - listCap + 1))
-  const shown = cards.slice(offset, offset + listCap)
+  const offset = listCap <= 0 ? 0 : Math.max(0, Math.min(maxOff, cursor < listCap ? 0 : cursor - listCap + 1))
+  const shown = listCap <= 0 ? [] : cards.slice(offset, offset + listCap)
   const body: Row[] = [...topBanners]
   if (hasHead) {
     body.push(truncateSegs([dimSeg(t('v74.d.compact_hint', { k: cursor + 1, n: cards.length }))], cols))
@@ -962,17 +981,31 @@ function renderBoxCompactList(ctx: PageCtx, cards: DecideCard[], nav: DecideNav,
     const isCur = idx === cursor
     const p = nav.picks[item.id]
     const hasRec = item.options.some(o => o.recommended)
+    const expired = isCardExpired(item, ctx.nowMs)
     const mark = isCur ? CURSOR_MARK + ' ' : '  '
     const num = String(idx + 1).padStart(2, '0') + ' '
-    const suffix = (hasRec ? ' ' + GLYPHS.structure.recommend : '') + (p !== undefined ? ' ' + GLYPHS.structure.answer + pickLetter(item, p) : ' ' + GLYPHS.state.pending)
-    const titleRoom = Math.max(4, cols - displayWidth(mark + num + suffix))
+    const time = typeof item.openedAtMs === 'number' && Number.isFinite(item.openedAtMs) ? clock(item.openedAtMs, ctx.nowMs) + ' ' : ''
+    const suffix = (expired ? ' ' + t('v74.d.expired') : '')
+      + (hasRec ? ' ' + GLYPHS.structure.recommend : '')
+      + (p !== undefined ? ' ' + GLYPHS.structure.answer + pickLetter(item, p) : ' ' + GLYPHS.state.pending)
+    const titleRoom = Math.max(4, cols - displayWidth(mark + num + time + suffix))
     const title = truncateToWidth(item.title, titleRoom)
-    const pad = ' '.repeat(Math.max(0, cols - displayWidth(mark + num + title + suffix)))
+    const pad = ' '.repeat(Math.max(0, cols - displayWidth(mark + num + time + title + suffix)))
+    const press = 'card:' + idx
     const row: Row = isCur
-      ? [seg(CURSOR_MARK, { color: PALETTE.here }), seg(' ' + num + title, { here: true, press: 'card:' + idx }), dimSeg(pad + suffix)]
-      : [seg(mark + num + title, { press: 'card:' + idx }), dimSeg(pad + suffix)]
+      ? [seg(CURSOR_MARK, { color: PALETTE.here, press }), seg(' ' + num + time + title, { here: true, press }), { text: pad + suffix, dim: true, press }]
+      : [seg(mark + num + time + title, { press }), { text: pad + suffix, dim: true, press }]
     body.push(padRowTo(row, cols))
   })
+  if (needHint) {
+    const above = offset
+    const below = Math.max(0, cards.length - offset - shown.length)
+    const hint = [
+      above > 0 ? GLYPHS.structure.up + ' 上面還有 ' + above + ' 張' : '',
+      below > 0 ? GLYPHS.structure.behind + ' 下面還有 ' + below + ' 張' : '',
+    ].filter(Boolean).join(' ')
+    if (hint !== '') body.push(truncateSegs([dimSeg(hint)], cols))
+  }
   return { body, actions }
 }
 function padRowTo(row: Row, width: number): Row {
@@ -1010,7 +1043,7 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   const cols = ctx.size.cols
   const c = cards[cursor]
   const cardAge = v74CardAgeText(c, ctx)
-  const ageSuffix = cardAge === '' ? '' : ' ' + DOT + ' ' + cardAge
+  const ageSuffix = (cardAge === '' ? '' : ' ' + DOT + ' ' + cardAge) + v74ExpiredText(c, ctx)
   const room = Math.max(1, ctx.size.rows - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - 1 - actions.length - topBanners.length)
   const picked = nav.picks[c.id]
   const held = nav.hold?.[c.id] !== undefined
@@ -1206,10 +1239,8 @@ function renderBoxV74(ctx: DecideCtx, cards: DecideCard[], nav: DecideNav, curso
   const bodyCols = ctx.bodyColumns ?? ctx.size.cols
   const effMaxRows = ctx.maxRows ?? ctx.size.rows
   const mode = decideLayoutMode(bodyCols, nav.layoutMode ?? null)
-  if (effMaxRows < DECIDE_COMPACT_MAX_ROWS) {
-    return nav.compactExpanded === true
-      ? renderBoxC(ctx, cards, nav, cursor, actions, topBanners)
-      : renderBoxCompactList(ctx, cards, nav, cursor, actions, topBanners)
+  if (decideListMode({ effMaxRows, compactExpanded: nav.compactExpanded, cardCount: cards.length })) {
+    return renderBoxCompactList(ctx, cards, nav, cursor, actions, topBanners)
   }
   const singleCol = mode === 'single' || (nav.style ?? 'D') === 'C'
   if (singleCol) {
@@ -1235,9 +1266,9 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
   const { t } = ctx
   const cols = ctx.size.cols
   const v = ctx.v74 as NonNullable<PageCtx['v74']>
-  const cards = v.decide
+  const rawCards = v.decide
   const staleBanners = v74StaleBanners(ctx)
-  if (cards === null) {
+  if (rawCards === null) {
     const decideErr = (v as V74DecideTrace).decideError?.trim() || (v as V74DecideTrace).errors?.decide?.trim() || ''
     const noSrcBody = decideErr !== ''
       ? brokenRows(GLYPHS.state.failed + ' ' + decideErr + '（fleet decision list）', Math.max(8, cols))
@@ -1246,20 +1277,23 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
     const noSrcActions: Row[] = ctx.box === true ? [] : [[seg(t('shell.on_band'))]]
     return { body: [...staleBanners, ...noSrcBody], actions: noSrcActions }
   }
-  if (cards.length === 0) return { body: [...staleBanners, [seg(GLYPHS.state.pending + ' '), dimSeg(t('v74.d.empty'))]], actions: [] }
+  if (rawCards.length === 0) return { body: [...staleBanners, [seg(GLYPHS.state.pending + ' '), dimSeg(t('v74.d.empty'))]], actions: [] }
+  const cards = sortDecideCards(rawCards, ctx.nowMs)
   const dn = ctx.decide
   const nav: DecideNav = { ...NO_NAV, ...(dn ?? {}), cursor: dn?.cursor ?? v.nav.cursor, picks: dn?.picks ?? v.nav.picks, notes: dn?.notes ?? v.nav.notes, textMode: dn?.textMode ?? v.nav.noteMode }
   const cursor = Math.max(0, Math.min(cards.length - 1, nav.cursor))
+  const showBack = cards.length >= 2 && nav.compactExpanded === true
   const ready = cards.filter(c => decideLine(cardToLive(c), nav) !== null && nav.hold?.[c.id] === undefined).length
   const left = cards.length - ready
   // `s` sends the picked cards only: say how many go and how many stay (nothing after the `·` when none stay)
   const sendText = t('v74.d.send_all', { n: ready }) + (left > 0 ? ' ' + DOT + ' ' + t('v74.d.unpicked', { n: left }) : '')
-  const actions: Row[] = [[seg(sendText, { press: 'submit', color: PALETTE.action })]]
+  const sendRow: Row = [seg(sendText, { press: 'submit', color: PALETTE.action }), ...(showBack ? v74ListBackSegs(ctx) : [])]
+  const actions: Row[] = [sendRow]
   if (ctx.box === true) {
     const m = ctx.v74?.sendResult
     const resultRow: Row[] = m === undefined || m === null ? [] : [[dimSeg(GLYPHS.state.done + ' ' + t('v74.d.result', { n: m.n, left: m.left }))] as Row]
     // B120: one press sends (hold + u). The s/y preview list is gone.
-    const sendRows: Row[] = [[seg(sendText, { press: 'submit', color: PALETTE.action })]]
+    const sendRows: Row[] = [sendRow]
     return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners)
   }
   const head = ruleTo(GLYPHS.structure.open + ' ' + t('v74.d.head', { n: cards.length, k: cursor + 1 }), cols)

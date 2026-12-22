@@ -15,7 +15,7 @@ import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
 import { PAGES } from './index'
 import { ageUnit } from './now'
-import { DECIDE_COMPACT_MAX_ROWS, PAGE_KEYS, STRIP_SPLIT_COLS, TINY_FRAME_ROWS, V74_STRIP_ORDER, actionRows, decideFullWidth, decideLayoutMode } from './layout'
+import { PAGE_KEYS, STRIP_SPLIT_COLS, TINY_FRAME_ROWS, V74_STRIP_ORDER, actionRows, decideFullWidth, decideLayoutMode, decideListMode } from './layout'
 import type { DecideLayoutMode } from './layout'
 import { V74_KEY } from '../v74/contract'
 import { WRAP_HANG, brokenRow, decisionCount, poolsNeedLook, sourceMissing, staleBadge, unknownPoolCount, wrapRow } from './rows'
@@ -121,7 +121,7 @@ const cardless = (page: Page, ctx: PageCtx): boolean => (page.id === 'decide' ||
 const armed = (page: Page, ctx: PageCtx): boolean => page.id === 'decide' && ctx.decide?.armed === true && !cardless(page, ctx)
 const bgOpen = (page: Page, ctx: PageCtx): boolean => page.id === 'decide' && ctx.decide?.bgOpen === true && !cardless(page, ctx)
 const compactDecide = (page: Page, ctx: PageCtx): boolean =>
-  page.id === 'decide' && ctx.v74 !== undefined && ctx.box === true && (ctx.maxRows ?? ctx.size.rows) < DECIDE_COMPACT_MAX_ROWS && ctx.decide?.compactExpanded !== true && !cardless(page, ctx)
+  page.id === 'decide' && ctx.v74 !== undefined && ctx.box === true && decideListMode({ effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: ctx.decide?.compactExpanded, cardCount: (ctx.v74.decide ?? []).length }) && !cardless(page, ctx)
 const styleC = (page: Page, ctx: PageCtx): boolean => page.id === 'decide' && ctx.decide?.style === 'C' && !cardless(page, ctx)
 export const frameHintText = (page: Page, ctx: PageCtx): string => armed(page, ctx) ? ctx.t('v74.b.border.armed') : bgOpen(page, ctx) ? ctx.t('v74.b.border.decide_bg', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : compactDecide(page, ctx) ? ctx.t('v74.b.border.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : styleC(page, ctx) ? ctx.t('v74.b.border.decide_c', { keys: keysWord(ctx) }) : ctx.t(cardless(page, ctx) ? 'v74.b.border.cardless' : V74_BORDER_KEY[page.id] ?? 'v74.b.border.default', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) })
 export const frameHintShort = (page: Page, ctx: PageCtx): string => armed(page, ctx) ? ctx.t('v74.b.short.armed') : bgOpen(page, ctx) ? ctx.t('v74.b.short.decide_bg', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : compactDecide(page, ctx) ? ctx.t('v74.b.short.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : styleC(page, ctx) ? ctx.t('v74.b.short.decide_c') : ctx.t(cardless(page, ctx) ? 'v74.b.short.scroll' : V74_SHORT_KEY[page.id] ?? 'v74.b.short.scroll', { ud: GLYPHS.structure.up + GLYPHS.structure.behind })
@@ -226,7 +226,7 @@ export function frameRows(page: Page, ctx: PageCtx, opts: FrameOpts = {}): Row[]
     // Dual-column decide (renderBoxD) and compact list (renderBoxCompactList) already lay out to exact ctx.size.cols; wrapping at 80 splits rows in half and hides bottom scroll hints.
     const bodyCols = ctx.bodyColumns ?? ctx.size.cols
     const effMaxRows = ctx.maxRows ?? ctx.size.rows
-    const fullWidthDecide = page.id === 'decide' && decideFullWidth({ boxed: ctx.v74 !== undefined && ctx.box === true, effMaxRows, compactExpanded: ctx.decide?.compactExpanded === true, bodyCols, layoutMode: ctx.decide?.layoutMode ?? null, styleC: styleC(page, ctx) })
+    const fullWidthDecide = page.id === 'decide' && decideFullWidth({ boxed: ctx.v74 !== undefined && ctx.box === true, effMaxRows, compactExpanded: ctx.decide?.compactExpanded, cardCount: (ctx.v74?.decide ?? []).length, bodyCols, layoutMode: ctx.decide?.layoutMode ?? null, styleC: styleC(page, ctx) })
     const body = r.body.filter(x => read || x.some(s => s.text.trim() !== '')).flatMap(x => {
       if (opts.topAnchor === true && x.map(s => s.text).join('').trimStart().startsWith(GLYPHS.structure.open + ' ') && x.map(s => s.text).join('').trimEnd().endsWith(GLYPHS.structure.rule)) { // only section rules (they end in ─); a ▾ legend row is text
         const row = x.map(s => ({ ...s }))

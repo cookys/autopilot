@@ -45,7 +45,7 @@ import type { T } from './i18n'
 import { atom, read, update } from 'claude-code'
 import { readSteps, getLiveBaseSeen, setLiveBaseSeen, registerCore, startCore, resetCoreStart, ensureCoreStart, stopCoreTimer } from '../core/register'
 import { GLYPHS } from '../tux/glyphs.ts'
-import { DISMISS_PRESS, drawSeg, forgeBar, firstLocalAttachTarget, isTruecolorValue, setTruecolor, forgeFit, LOOK_PRESS, SHOW_PRESS, showTarget, stateOf } from './ui'
+import { DISMISS_PRESS, drawSeg, forgeBar, firstLocalAttachTarget, isTruecolorValue, setTruecolor, forgeFit, LOOK_PRESS, SHOW_PRESS, showTarget, stateOf, clock as uiClock } from './ui'
 import type { ForgeSegment } from './ui'
 import { cardSentenceOf } from './cardtitle'
 import { NO_BATCH, actionable, answerPlan, answerOf, batchSync, cardKey, draftOf, focusRepair, inputsFor, noteKey, optKey, submitSuccessor } from './decidebatch'
@@ -103,13 +103,13 @@ import { wideHelp } from './wide/help'
 import type { KeyAction } from './pages/keys'
 import { decideReduce, NO_NAV, v74Pool, isMergedLayout } from './pages/decide'
 import type { DecideNav } from './pages/decide'
-import { DECIDE_COMPACT_MAX_ROWS, decideLayoutMode } from './pages/layout'
+import { decideLayoutMode, decideListMode } from './pages/layout'
 import type { DecideLayoutMode } from './pages/layout'
 import { SEATS_TIMEOUT_MS, seatQuota, v74PmCounts } from './pages/now'
 import { PAGES, EXTRA_PAGES } from './pages/index'
 import { ASKS_LIST_TAIL, cutTitle, makeAsksFeed, makeAwaitingFeed, makeDecideFeed, makeKReviewFeed, makePmFeed, KR_LIST_TAIL, mergeDecideCards } from './v74/feeds'
 import { askBandRows, openAskRows, MAX_OPEN_ITEMS } from './askband'
-import { offerTodo, pickIndex, pickKeys, PICK_KEYS, V74_PAGES } from './v74/contract'
+import { isCardExpired, offerTodo, pickIndex, pickKeys, PICK_KEYS, sortDecideCards, V74_PAGES } from './v74/contract'
 import type { CardNav, DecideCard, PmStatus, TodoCard, V74Ctx } from './v74/contract'
 import { v74Keylog } from './v74/keylog'
 import { frameHeight } from './pages/frame'
@@ -255,17 +255,20 @@ export function v74BareBandSlots(own: string, fleet: { stuck: number; running: n
     { id: 'decide', segs: [{ text: t('v74.b.decide_word'), dim: true, tag: 'chip' }, { text: ' ', tag: 'chip' }, { text: String(decideN), tag: 'chip' }] },
   ]
 }
-function mergedDecide(): DecideCard[] | null {
+function mergedDecide(nowMs: number): DecideCard[] | null {
   const merged = mergeDecideCards(decideFeed.cards(), durableOpenCards)
-  if (merged === null || durableClosedIds.size === 0) return merged
-  return merged.filter(c => !durableClosedIds.has(c.id))
+  if (merged === null) return null
+  const open = durableClosedIds.size === 0 ? merged : merged.filter(c => !durableClosedIds.has(c.id))
+  return sortDecideCards(open, nowMs)
 }
 function liveToDecideCard(d: LiveDecision): DecideCard | null {
   if (d.id === null || d.id === '') return null
+  const opened = d.opened_at === null ? NaN : Date.parse(d.opened_at)
   return {
     id: d.id, title: d.title ?? (d.question !== '' ? cutTitle(d.question) : d.id.slice(0, 8)), question: d.question, background: d.background,
     options: d.options.map(o => ({ label: o.label, detail: o.description, recommended: d.recommendation === o.label })),
     ...(d.operator_steps !== undefined && d.operator_steps.length > 0 ? { operator_steps: d.operator_steps } : {}),
+    ...(Number.isFinite(opened) ? { openedAtMs: opened } : {}),
   }
 }
 const NO_V74_NAV: CardNav = { cursor: 0, picks: {}, notes: {}, noteMode: false }
@@ -326,8 +329,10 @@ async function krDecideArgv($: EngineInterface, cmd: 'approve' | 'reject', key: 
 const V74_TODO: TodoCard[] | null = null // the todo source (fleet todo --json) is not wired: decision cards do not offer `待辦` (offerTodo) until it is
 async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> {
   const nav = await read($, V74_NAV)
+  const nowMs = await $.clock.now()
   // The host Pane's 待決 tab stays the retired pointer. Only the band box merges the card store.
-  const decide = offerTodo(withStore ? mergedDecide() : decideFeed.cards(), V74_TODO)
+  const feed = decideFeed.cards()
+  const decide = offerTodo(withStore ? mergedDecide(nowMs) : feed === null ? null : sortDecideCards(feed, nowMs), V74_TODO)
   // An unfetched list must not re-anchor. A card still in the list keeps the cursor on its id; a null anchor or a card that was answered adopts the id at the clamped index and leaves that index.
   if (withStore && decideFeed.cards() !== null) {
     const ids = decide.map(c => c.id)
@@ -339,7 +344,7 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
       // store was not read: keep anchor, cursor and draft
     } else {
       if (cursorCardId !== null) {
-        decideLocal = { ...decideLocal, textMode: false, textBuf: '', opt: NO_NAV.opt, armed: false, detailOffset: 0 }
+        decideLocal = { ...decideLocal, textMode: false, textBuf: '', opt: NO_NAV.opt, armed: false, detailOffset: 0, compactExpanded: false }
         noteArmed = false
       }
       cursorCardId = ids.length === 0 ? null : ids[Math.max(0, Math.min(decideLocal.cursor, ids.length - 1))]
@@ -485,7 +490,7 @@ function navSnapshot(): SavedNav {
     textBuf: decideLocal.textBuf,
     opt: decideLocal.opt,
     bgOpen: decideLocal.bgOpen,
-    compactExpanded: decideLocal.compactExpanded,
+    compactExpanded: decideLocal.compactExpanded === true,
     tab: decideLocal.tab, // Fleet 01M9X56WY2: 待決/我問 tab (the 我問 cursor/expand ride along so a reload keeps both)
     askCursor: askPaneCursor,
     askExpanded: askPaneExpanded,
@@ -1185,7 +1190,7 @@ async function buildSnapshotInto($: EngineInterface, nowMs: number, t: T, next: 
     if (cj.model !== null) campaignJobs.push(cj.model)
   }
   const jobModel: JobModel | null = fresh.length > 0
-    ? mergeJobModels(primaryFresh && primaryJob !== null ? primaryJob.model : null, campaignJobs)
+    ? mergeJobModels(primaryFresh && primaryJob !== null ? primaryJob.model : null, campaignJobs, nowMs)
     : baseJob.model
   const env: Json = fresh.length > 0
     ? mergeEnvelopes(found.envelope, fresh.filter(f => f !== baseFind).map(f => f.found.envelope as Json))
@@ -1271,7 +1276,7 @@ async function buildSnapshotInto($: EngineInterface, nowMs: number, t: T, next: 
   }
   const dismissed = (await read($, DECIDE).catch(() => NO_DECIDE)).dismissed ?? {}
   const baseDecisions = jobModel === null || !jobModel.needs_decision ? [] : jobModel.decisions
-  const mergedPending = mergeDurableDecisions(baseDecisions, durable, dismissed)
+  const mergedPending = mergeDurableDecisions(baseDecisions, durable, dismissed, nowMs)
   const effectiveJobModel: JobModel | null = mergedPending.length > 0
     ? (jobModel === null
         ? { acceptance: 'unknown', gates: [], needs_decision: true, conclusion: null, decisions: mergedPending, progress: null, phase: null, sources_manifest: null }
@@ -1545,7 +1550,7 @@ async function decidePress($: EngineInterface, id: string): Promise<void> {
       await update($, DECIDE, s => applyPick(s, m[1], k))
     } else if (id === 'submit') await holdDecide($)
     else if (id.startsWith('undo:')) await undoDecide($, id.slice(5))
-    else if (id.startsWith('fix:')) await reopen(undoDeps($), id.slice(4))
+    else if (id.startsWith('fix:')) await reopen(undoDeps($, await $.clock.now()), id.slice(4))
     else if (id.startsWith(DISMISS_PRESS + 'done:')) await dismissCard($, id.slice((DISMISS_PRESS + 'done:').length), true, '做完了')
     else if (id.startsWith(DISMISS_PRESS + 'cancel:')) await cancelDismissConfirmation($, id.slice((DISMISS_PRESS + 'cancel:').length))
     else if (id.startsWith(DISMISS_PRESS)) await requestDismissConfirmation($, id.slice(DISMISS_PRESS.length))
@@ -1749,11 +1754,11 @@ const claimWith = ($: EngineInterface): ClaimCard => async (card, answer) => {
   return { ok: r.ok, answer_id: typeof r.answer_id === 'string' && r.answer_id !== '' ? r.answer_id : null, reason: typeof r.reason === 'string' ? r.reason : null }
 }
 let holdTimer: { cancel: () => void } | undefined
-const undoDeps = ($: EngineInterface): UndoDeps => ({
+const undoDeps = ($: EngineInterface, nowMs: number): UndoDeps => ({
   now: () => $.clock.now(),
   read: () => read($, DECIDE),
   update: fn => update($, DECIDE, fn),
-  pool: st => actionable(v74Pool(snapshot === null ? [] : snapshot.pending.filter(d => !isStepCard(d)), mergedDecide()), decideBatch.order.length > 0 ? decideBatch : bandBatch, st), // a reopened card the session already closed is kept in whichever batch is open
+  pool: st => actionable(v74Pool(snapshot === null ? [] : snapshot.pending.filter(d => !isStepCard(d)), mergedDecide(nowMs)), decideBatch.order.length > 0 ? decideBatch : bandBatch, st), // a reopened card the session already closed is kept in whichever batch is open
   claim: claimCard ?? claimWith($),
   onClaimFailed: (id, reason) => {
     void $.clock.now().then(ts => appendSendLog((p) => $.fs.read(p), (p, t) => $.fs.write(p, t), getLiveBaseSeen(), { ts, event: 'claim_failed', ids: [id], reason })).catch(() => undefined)
@@ -1766,7 +1771,7 @@ function startHoldTimer($: EngineInterface): void {
   if (holdTimer === undefined) holdTimer = $.clock.every(DECIDE_TICK_MS, () => { void holdTick($).catch(() => undefined) }) // a bad tick must never take the session down
 }
 async function holdDecide($: EngineInterface): Promise<void> {
-  if ((await holdSend(undoDeps($))).length > 0) startHoldTimer($)
+  if ((await holdSend(undoDeps($, await $.clock.now()))).length > 0) startHoldTimer($)
 }
 // s on the v7.4 list writes the answer into the card store immediately. The model prompt is not
 // part of this step: a turn that never answers (weekly limit) must not keep the card on the open list.
@@ -1794,7 +1799,7 @@ async function commitV74Send($: EngineInterface, st: DecideState, feed: readonly
   await update($, DECIDE, s => ({ ...s, sent: next.sent }))
 }
 async function undoDecide($: EngineInterface, id: string): Promise<void> {
-  await undoHold(undoDeps($), id)
+  await undoHold(undoDeps($, await $.clock.now()), id)
   await stopHoldTimerIfIdle($)
 }
 let ticking = false // a clock jump fires many ticks at once: one runs, the rest are skipped (the next 1 s tick sees any change)
@@ -1802,7 +1807,7 @@ async function holdTick($: EngineInterface): Promise<void> {
   if (ticking) return
   ticking = true
   try {
-    const r = await tickHold(undoDeps($), ids => sendDecide($, ids))
+    const r = await tickHold(undoDeps($, await $.clock.now()), ids => sendDecide($, ids))
     if (r.idle) await stopHoldTimerIfIdle($)
     await $.ui.invalidate('ui.render') // awaited so the caller's catch owns a refused redraw
   } finally { ticking = false }
@@ -1814,7 +1819,7 @@ async function sendDecide($: EngineInterface, only: ReadonlySet<string>, preset?
   // [待決回覆] line and does not wait for the turn. A refused post keeps the store write.
   if (preset !== undefined) { void post(preset).catch((err: unknown) => $.ui.toast(t('decide.send_failed', { reason: (err instanceof Error ? err.message : String(err ?? '-')).replace(/[\r\n]+/g, ' ').slice(0, 120) }))); return }
   const ids = await sendNow({
-    ...undoDeps($),
+    ...undoDeps($, await $.clock.now()),
     post,
     onSendFailed: (reason, failedIds) => {
       const oneLine = reason.replace(/[\r\n]+/g, ' ').trim()
@@ -2063,12 +2068,12 @@ let widePaneCtxOpen = false
 let wideSummaries: (string | null)[] = Array.from({ length: 9 }, () => null) // the last wide band draw's per-page summaries (P5b)
 let wideHist: { title: string; rows: string[] } | null = null // the shown page's history block from the last wide band draw
 const quotaOf = (kind: string): QuotaWindow | undefined => quota.find(w => w.kind === kind)
-function widePaneModel(): PaneModel {
+function widePaneModel(nowMs: number): PaneModel {
   const page = Math.max(1, (V74_PAGES as readonly string[]).indexOf(panePage) + 1)
   const mark = (sid: string): 'running' | 'failed' | 'waiting' => (sid === 'failed' ? 'failed' : sid === 'running' ? 'running' : 'waiting')
   const rows = consoleSnap?.lines != null ? fleetRowsOf(consoleSnap.lines) : null
   const counts = consoleSnap !== null ? consoleFleetCounts(consoleSnap, tr) : null
-  const cards = mergedDecide()
+  const cards = mergedDecide(nowMs)
   const none = (n: number): (string | null)[] => Array.from({ length: n }, () => null) // no source for a page's summary yet: the pane says 無
   const summaries = wideSummaries.slice(0, 9).concat(none(Math.max(0, 9 - wideSummaries.length)))
   if (cards !== null) summaries[1] = `${cards.length} 張要你選`
@@ -2144,6 +2149,11 @@ export function v74KeysHeldNext(was: boolean, ev: V74KeysEvent): boolean {
   return v74KeysHeldAfter(was, ev.named, ev.origin)
 }
 const bandElement = (named: string | undefined): boolean => named !== undefined && /^(tab:|card:|letter:|hotkey:|opt:|v74-note$)/.test(named)
+function resetPaneDecideState(): void {
+  decideLocal = { ...decideLocal, cursor: NO_NAV.cursor, compactExpanded: false, detailOffset: 0 }
+  cursorCardId = null
+  anchorSeenInFleet = null
+}
 function markPaneOpen(): void {
   v74KeysHeld = false
   v74SendResult = null
@@ -2152,6 +2162,7 @@ function markPaneOpen(): void {
   paneOpened = true
   paneOpenAsked = true
   panePlacement = null
+  resetPaneDecideState()
 }
 function markPaneClosed(): void {
   wideHostOpen = false // the width switch stops adding the Pane's columns once it is gone
@@ -2162,6 +2173,7 @@ function markPaneClosed(): void {
   paneOpenAsked = false
   paneFocused = false
   panePlacement = null
+  resetPaneDecideState()
 }
 async function restorePaneFocus($: EngineInterface, reopen: boolean, key: string | null, epochAtMove: number): Promise<void> {
   await Promise.resolve()
@@ -2291,7 +2303,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       if (k.kind === 'text_save' && (!decideLocal.textMode || (cursorCardId !== null && v74.decide?.[decideLocal.cursor]?.id !== cursorCardId))) return
       // The focus path's cursor event names the card that already has the ▸. Applying it
       // after a move puts the cursor back. A later cursor event in the queue still runs.
-      const compactCollapsed = decideMaxRows < DECIDE_COMPACT_MAX_ROWS && decideLocal.compactExpanded !== true
+      const compactCollapsed = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: v74.decide?.length ?? 0 })
       if (k.kind === 'cursor' && k.at === decideLocal.cursor && !compactCollapsed) {
         void v74Keylog($, {
           handler: 'frameKey', component: 'AbovePrompt', key: 'cursor', event: 'cursor',
@@ -2308,7 +2320,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       // three honours of the merged column agree (without it the tab switch was dead at >= 160 cols with only open asks and no awaiting card).
       const r = decideReduce({ ...st, ...decideLocal, asks: asksFeed.rows() ?? [] }, k, ctx, nowMs)
       const prevTab = decideLocal.tab
-      decideLocal = { cursor: r.nav.cursor, folded: r.nav.folded, textMode: r.nav.textMode, textBuf: r.nav.textBuf, opt: r.nav.opt, detailOffset: r.nav.detailOffset, armed: r.nav.armed, snap: r.nav.snap, stale: r.nav.stale, style: r.nav.style, bgOpen: r.nav.bgOpen, compactExpanded: r.nav.compactExpanded, tab: r.nav.tab ?? 'card' } // Fleet 01M9X56WY2: 待決/我問 tab rides the reducer state
+      decideLocal = { cursor: r.nav.cursor, folded: r.nav.folded, textMode: r.nav.textMode, textBuf: r.nav.textBuf, opt: r.nav.opt, detailOffset: r.nav.detailOffset, armed: r.nav.armed, snap: r.nav.snap, stale: r.nav.stale, style: r.nav.style, bgOpen: r.nav.bgOpen, compactExpanded: r.nav.compactExpanded === true, tab: r.nav.tab ?? 'card' } // Fleet 01M9X56WY2: 待決/我問 tab rides the reducer state
       if (decideLocal.tab !== prevTab) askPaneExpanded = false
       if (v74.decide !== null && decideLocal.cursor !== cursorAtReduce) {
         const anchored = v74.decide[decideLocal.cursor]
@@ -2411,6 +2423,7 @@ async function framePress($: EngineInterface, id: string): Promise<void> {
       await holdDecide($)
     }
     else if (/^decide:detail:\d+$/.test(id)) { decideLocal = { ...decideLocal, detailOffset: Number(id.slice('decide:detail:'.length)) } }
+    else if (id === 'decide:list') { decideLocal = { ...decideLocal, compactExpanded: false, bgOpen: false, detailOffset: 0 } }
     else if (id === 'fleet:fold') { await frameKey($, { kind: 'fold' }); return } // use the same focus clamp as the fold key, including when a tall dock auto-unfolded the body
     else if (id === 'quota:open') { const expanded = !(pageView.quota?.expanded ?? false); pageView.quota = { ...(pageView.quota ?? { focus: 0, expanded: false }), expanded, folded: !expanded } }
     else if (id.startsWith('fleet:see:')) {
@@ -2516,7 +2529,7 @@ export async function startLive($: EngineInterface): Promise<void> {
       textBuf: savedNav.decide.textBuf,
       opt: savedNav.decide.opt as typeof decideLocal.opt,
       bgOpen: savedNav.decide.bgOpen,
-      compactExpanded: savedNav.decide.compactExpanded,
+      compactExpanded: savedNav.decide.compactExpanded === true,
       ...(savedNav.decide.detailOffset === undefined ? {} : { detailOffset: savedNav.decide.detailOffset }),
       tab: savedNav.decide.tab ?? 'card', // Fleet 01M9X56WY2: an older save has no tab -> 待決
     }
@@ -2739,6 +2752,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
     let forgeMore = false
     let bandPreset: { segs: Seg[]; width: number } | null = null
     const snap = snapshot
+    const bandNow = await $.clock.now()
     const fleetNow = await read($, FLEET)
     // X3: a bus snapshot owns every pane/band count. Preserve the existing
     // task-only band when no console snapshot has ever been available.
@@ -2751,13 +2765,13 @@ export function registerLive(on: Parameters<Register>[0]): void {
       const base = snap.band.slots
       const atV = base.findIndex(s => s.id === 'verdict')
       // v7.4 (design S1): `待決 N` after the fleet counts, N = the cards `fleet decision list` returned; a click opens the 待決 page
-      const decideN = v74 ? mergedDecide()?.length ?? 0 : 0
+      const decideN = v74 ? mergedDecide(bandNow)?.length ?? 0 : 0
       const decideSlot: Slot | null = decideN > 0 && !base.some(s => s.id === 'decide') ? { id: 'decide', segs: [{ text: t('v74.b.decide_word'), dim: true, tag: 'chip' }, { text: ' ', tag: 'chip' }, { text: String(decideN), tag: 'chip' }] } : null
       // r8 #12 (design S1): `艦隊 … │ 來源 <load source> ⚑ n │ 待決 N`. The hygiene slot moves up to sit right after the fleet counts and carries the 來源 label; v7.4 only.
       const hyg = v74 ? base.find(s => s.id === 'hygiene') ?? null : null
       const sourceSlot: Slot | null = hyg === null ? null : { ...hyg, segs: [{ text: t('v74.b.source_word'), dim: true, tag: 'chip' }, { text: ' ', tag: 'chip' }, ...hyg.segs] }
       // r8 #4: the band names the question of the card the 待決 page has at its cursor, not the first pending one
-      const feedCards = v74 ? mergedDecide() : null
+      const feedCards = v74 ? mergedDecide(bandNow) : null
       const cur = feedCards === null || feedCards.length === 0 ? null : feedCards[Math.max(0, Math.min(feedCards.length - 1, decideLocal.cursor))]
       const baseQ = cur === null ? base : base.map(s => s.id !== 'verdict' || !s.segs.some(x => x.tag === 'reason') ? s : { ...s, segs: s.segs.map(x => x.tag === 'reason' ? { ...x, text: cur.question } : x) })
       const rest = hyg === null ? baseQ : baseQ.filter(s => s.id !== 'hygiene')
@@ -2777,7 +2791,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
       bandPreset = { segs, width: fittedBandWidth(segs.reduce((n, s) => n + displayWidth(s.text), 0), null, false) }
     } else if (v74) {
       // No project (or no band slots): the status row still keeps 狀態, 艦隊, 來源, 待決 N, i and tok/s. Only the own-seat segment says there is no project.
-      const withFleet = v74BareBandSlots(snap?.text ?? t('band.waiting'), fleetCounts, mergedDecide()?.length ?? 0, t)
+      const withFleet = v74BareBandSlots(snap?.text ?? t('band.waiting'), fleetCounts, mergedDecide(bandNow)?.length ?? 0, t)
       const parts = rows >= 1 ? v74SpeedParts(steps, consoleOn ? null : petText) : null
       const roomFor = (_speedTab: boolean) => Math.max(1, columns - 4)
       let fitted = layoutBandLine(withFleet, roomFor(parts !== null), parts, V74_NARROW, false)
@@ -2800,7 +2814,6 @@ export function registerLive(on: Parameters<Register>[0]): void {
     const hidden: BarTabId[] = [...(usageOn ? [] : ['usage' as const]), ...(forgeMore ? ['forge' as const] : [])]
     const at = active === null ? -1 : hidden.indexOf(active)
     const moreTo: BarTabId | null = hidden.length === 0 ? null : at < 0 ? hidden[0] : (hidden[at + 1] ?? active)
-    const bandNow = await $.clock.now()
     const qSrc = consoleSnap?.sources.quota?.state
     // the band is two rows: row 2 is the tab row while the pane is closed. With the pane open the pane's own strip is the only tab row on screen (folds A4).
     let paneOpen = false
@@ -2840,15 +2853,19 @@ export function registerLive(on: Parameters<Register>[0]): void {
       decideCols = paneWidth(columns)
       const prevLayout = decideLayout
       decideLayout = decideLayoutMode(columns, decideLayout)
-      if (rows >= DECIDE_COMPACT_MAX_ROWS && decideLocal.compactExpanded === true) {
-        decideLocal = { ...decideLocal, compactExpanded: false }
-      }
       if (prevLayout === 'single' && decideLayout === 'dual') {
         decideLocal = { ...decideLocal, style: 'D', compactExpanded: false }
       }
       bandExpand = bandExpandOnResize(bandExpand, columns)
-      const decideCards = mergedDecide()
-      const curCard = decideCards !== null && decideCards.length > 0 ? decideCards[Math.max(0, Math.min(decideCards.length - 1, decideLocal.cursor))] : null
+      const decideCards = mergedDecide(bandNow)
+      const height = Math.max(0, rows - 1) // total band height = height + 1 = the whole host allocation (operator 2026-11-29: no 28-row cap; host maxRows is the cap)
+      const showBox = v74Open && height >= V74_FRAME_MIN
+      const listModeNow = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: decideCards?.length ?? 0 })
+      const cursorCard = decideCards !== null && decideCards.length > 0 ? decideCards[Math.max(0, Math.min(decideCards.length - 1, decideLocal.cursor))] : null
+      const firstOpenCard = decideCards !== null && decideCards.length > 0
+        ? decideCards.find(c => !isCardExpired(c, bandNow) && decideState.sent[c.id] === undefined) ?? decideCards[0]
+        : null
+      const curCard = showBox && (bandWide || !listModeNow) ? cursorCard : firstOpenCard
       const publishedMs = snap?.published_at != null && Number.isFinite(Date.parse(snap.published_at)) ? Date.parse(snap.published_at) : null
       const liveAgeMs = publishedMs !== null ? Math.max(0, bandNow - publishedMs) : null
       const liveStale = snap?.state === 'stale'
@@ -2872,8 +2889,6 @@ export function registerLive(on: Parameters<Register>[0]): void {
         ? t('band.onerow.remind_prefix') + curCard.question
         : snap?.band?.reason ?? (liveStale && snap?.text ? snap.text : null)
       const remState = liveStale ? 'stale' : dataStateOf(decideAgeMs, false, false)
-      const height = Math.max(0, rows - 1) // total band height = height + 1 = the whole host allocation (operator 2026-11-29: no 28-row cap; host maxRows is the cap)
-      const showBox = v74Open && height >= V74_FRAME_MIN
       const oneRowInput: OneRowInput = {
         reminder: { text: remText, cardId: curCard?.id ?? null, state: remState, hasRec: curCard?.options.some(o => o.recommended) ?? false },
         line: {
@@ -2902,8 +2917,13 @@ export function registerLive(on: Parameters<Register>[0]): void {
         let stepTitle = ''
         let hints = ''
         const cursorAt = decideCards === null ? 0 : Math.max(0, Math.min(decideCards.length - 1, decideLocal.cursor))
+        const wideCardTitle = (c: DecideCard): string => {
+          const when = typeof c.openedAtMs === 'number' && Number.isFinite(c.openedAtMs) ? ' · ' + uiClock(c.openedAtMs, bandNow) : ''
+          const expired = isCardExpired(c, bandNow) ? ' · ' + t('v74.d.expired') : ''
+          return cardSentenceOf(c) + when + expired
+        }
         const wideCards: WideCard[] = [
-          ...(decideCards ?? []).map(c => ({ id: c.id, title: cardSentenceOf(c), question: c.question, background: c.background, options: c.options })),
+          ...(decideCards ?? []).map(c => ({ id: c.id, title: wideCardTitle(c), question: c.question, background: c.background, options: c.options })),
           // answered cards that wait on the operator's own step: listed and counted (the cursor only walks the open cards, decideReduce is unchanged)
           ...durableAwaiting.map(a => ({ id: a.id, title: cardSentenceOf(a), question: a.question, background: null, options: [], awaiting: { steps: a.operator_steps } })),
         ]
@@ -3441,7 +3461,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     folded, boxRows !== null ? null : e.props.scroll ?? null,
     { state: decideState, batch: decideBatch, now: decideNow, inputs: decideInputs, onPress: (id: string) => { void decidePress($, id) }, onNote: (key: string, value: string) => { void decideNote($, key, value) }, onKeep: (key: string, value: string) => { void decideKeep($, key, value) } },
     decideScroll, fleet, null,
-    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }),  view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
+    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }),  view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(frameNow), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
   )
   if (boxRows === null) await probePane($, e as never, tree)
   return tree

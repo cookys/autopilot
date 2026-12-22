@@ -43,9 +43,11 @@ export function mergeDecideCards(list: readonly DecideCard[] | null, store: read
   if (list === null && store.length === 0) return null
   const storeTitles = new Map<string, string>()
   const storeSteps = new Map<string, string[]>()
+  const storeOpened = new Map<string, number>()
   for (const c of store) {
     if (c.id !== '' && c.title !== '') storeTitles.set(c.id, c.title)
     if (c.id !== '' && c.operator_steps !== undefined && c.operator_steps.length > 0) storeSteps.set(c.id, c.operator_steps)
+    if (c.id !== '' && typeof c.openedAtMs === 'number' && Number.isFinite(c.openedAtMs)) storeOpened.set(c.id, c.openedAtMs)
   }
   const seen = new Set<string>()
   const out: DecideCard[] = []
@@ -54,15 +56,16 @@ export function mergeDecideCards(list: readonly DecideCard[] | null, store: read
     seen.add(c.id)
     const title = adoptStore ? storeTitles.get(c.id) : undefined
     const steps = adoptStore && (c.operator_steps === undefined || c.operator_steps.length === 0) ? storeSteps.get(c.id) : undefined
-    if (title === undefined && steps === undefined) { out.push(c); return }
-    out.push({ ...c, ...(title !== undefined && title !== c.title ? { title } : {}), ...(steps !== undefined ? { operator_steps: steps } : {}) })
+    const opened = adoptStore ? storeOpened.get(c.id) : undefined
+    if (title === undefined && steps === undefined && opened === undefined) { out.push(c); return }
+    out.push({ ...c, ...(title !== undefined && title !== c.title ? { title } : {}), ...(steps !== undefined ? { operator_steps: steps } : {}), ...(opened !== undefined ? { openedAtMs: opened } : {}) })
   }
   for (const c of list ?? []) push(c, true)
   for (const c of store) push(c, false)
   return out
 }
 
-export function parseDecideList(json: string): DecideCard[] | null {
+export function parseDecideList(json: string, nowMs?: number): DecideCard[] | null {
   let o: unknown
   try { o = JSON.parse(json) } catch { return null }
   if (typeof o !== 'object' || o === null || Array.isArray(o)) return null
@@ -72,7 +75,8 @@ export function parseDecideList(json: string): DecideCard[] | null {
   const out: DecideCard[] = []
   for (const row of rec.cards) {
     if (typeof row !== 'object' || row === null) continue
-    const c = (row as { card?: unknown }).card
+    const rr = row as { card?: unknown; published_age_ms?: unknown }
+    const c = rr.card
     if (typeof c !== 'object' || c === null) continue
     const card = c as Record<string, unknown>
     const id = typeof card.card_id === 'string' ? card.card_id : ''
@@ -113,7 +117,16 @@ export function parseDecideList(json: string): DecideCard[] | null {
     if (options.length === 0) continue
     // PM 01M8KBE3: the list entry may carry the card's operator steps; when absent, mergeDecideCards adopts them from the durable store.
     const steps = Array.isArray(card.operator_steps) ? (card.operator_steps as unknown[]).filter((s): s is string => typeof s === 'string' && s.trim() !== '') : undefined
-    out.push({ id, title, question, background, options, ...(steps !== undefined && steps.length > 0 ? { operator_steps: steps } : {}) })
+    const ageRaw = typeof rr.published_age_ms === 'string' && rr.published_age_ms.trim() !== '' ? Number(rr.published_age_ms) : NaN
+    const openedAtMs = nowMs !== undefined && Number.isFinite(nowMs) && Number.isFinite(ageRaw) ? nowMs - ageRaw : undefined
+    const expiresRaw = typeof card.expires_at === 'string' ? Date.parse(card.expires_at) : NaN
+    const expiresAtMs = Number.isFinite(expiresRaw) ? expiresRaw : undefined
+    out.push({
+      id, title, question, background, options,
+      ...(steps !== undefined && steps.length > 0 ? { operator_steps: steps } : {}),
+      ...(openedAtMs !== undefined ? { openedAtMs } : {}),
+      ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+    })
   }
   return out
 }
@@ -282,7 +295,7 @@ export function makeDecideFeed(ttlMs = V74_FEED_TTL_MS): DecideFeed {
       try {
         const r = await run(DECIDE_LIST_ARGV)
         if (r.exitCode !== 0) throw new Error(exitError(r.stderr, r.exitCode))
-        const parsed = parseDecideList(r.stdout)
+        const parsed = parseDecideList(r.stdout, nowMs)
         if (parsed === null) throw new Error('invalid decision list json')
         cards = parsed
         fetchedMs = nowMs

@@ -82,7 +82,8 @@ export function parseSavedNav(raw: unknown): SavedNav | null {
   if (o.decide === null || typeof o.decide !== 'object') return null
   const dec = o.decide as Record<string, unknown>
   if (typeof dec.cursor !== 'number' || typeof dec.folded !== 'boolean' || typeof dec.textMode !== 'boolean' || typeof dec.textBuf !== 'string') return null
-  if (!('opt' in dec) || typeof dec.bgOpen !== 'boolean' || typeof dec.compactExpanded !== 'boolean') return null
+  if (!('opt' in dec) || typeof dec.bgOpen !== 'boolean') return null
+  if (dec.compactExpanded !== undefined && typeof dec.compactExpanded !== 'boolean') return null
   let detailOffset: number | undefined
   if (dec.detailOffset !== undefined) {
     if (typeof dec.detailOffset !== 'number') return null
@@ -138,7 +139,7 @@ export function parseSavedNav(raw: unknown): SavedNav | null {
       opt: dec.opt,
       ...(detailOffset === undefined ? {} : { detailOffset }),
       bgOpen: dec.bgOpen,
-      compactExpanded: dec.compactExpanded,
+      compactExpanded: dec.compactExpanded === true,
       ...(tab === undefined ? {} : { tab }),
       ...(askCursor === undefined ? {} : { askCursor }),
       ...(askExpanded === undefined ? {} : { askExpanded }),

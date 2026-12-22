@@ -66,7 +66,7 @@ const feed = async (): Promise<void> => { seatQuota.reset(); await seatQuota.ref
 
 // the content rows of the mockup, row for row (the header and the mockup's top-anchored padding are the frame's; ✖ is the pane's ✗ glyph, ◈ the ⊘ stalled one)
 const GOLD_160 = [
-  '→ 待決 3 張卡等你（最舊 40 分）：q',
+  '→ 待決 3 張卡等你（最新 40 分）：q',
   '── 全艦隊 ────────────────────────────────────────────',
   '  產線 51 ｜ ⊘ 卡住 5  ◉ 執行 6  ⋯ 等待 40 ｜ 主機 17/18 在線',
   // N2 (codeforge B49-B54): 現況 has no row action, so no row carries the ▸ focus mark
@@ -87,7 +87,7 @@ const GOLD_160 = [
 ]
 const GOLD_120 = GOLD_160
 const GOLD_80 = [
-  '→ 待決 3 張卡等你（最舊 40 分）：q',
+  '→ 待決 3 張卡等你（最新 40 分）：q',
   '── 全艦隊 ──',
   '產線 51 ⊘5 ◉6 ⋯40 · 主機 17/18',
   ' ✗ capacity 卡住 2 時：等待沒寫等誰',
@@ -295,10 +295,9 @@ test('now R2: shortBody (<= 4 rows) combines Button + pending summary first, dro
   const shortRendered = nowPage.render({ ...(ctxOf(80, 7, c, liveNoRes) as object), shortBody: true } as never)
   expect(shortRendered.actions).toEqual([])
   expect(shortRendered.body[0][0].press).toBe('tab:2:decide')
-  expect(text(shortRendered.body[0]).startsWith('→ 待決 3 張（最舊 1 天）：合併主幹前')).toBe(true)
-  expect(text(shortRendered.body[0]).endsWith('…')).toBe(true)
+  expect(text(shortRendered.body[0])).toBe('→ 待決 3 張（最新 30 分）：q3')
   const framed6 = frameRows(nowPage, ctxOf(80, 7, c, liveNoRes)).map(text).slice(1, 5)
-  expect(framed6[0]).toContain('→ 待決 3 張（最舊 1 天）：')
+  expect(framed6[0]).toContain('→ 待決 3 張（最新 30 分）：')
   expect(framed6[1]).toBe('✗ 艦隊 離線 1 線（復原線）· 主機 17/18（離線 1）')
   expect(framed6[2]).toBe('✗ 額度 紅 1（trinity） · 資料過期 180 分· ? 未知 1（personal）')
   expect(framed6[3]).toBe('額度浪費 ⏶1') // X2: include hidden category/severity.
@@ -357,7 +356,7 @@ test('now C1: short 現況 summarises each class once (pending -> fleet -> quota
   expect(rowBoxes.map(flatNode).join('\n')).not.toContain('到待決頁')
   const pendingBtn = nodes.find(n => n.kind === 'Button' && /^a:\d+:decide$/.test(String(n.props.key ?? '')))
   expect(pendingBtn, 'pending row is a Button').toBeDefined()
-  expect(flatNode(pendingBtn).startsWith('→ 待決 3 張（最舊 45 分）：是否先將第二批')).toBe(true)
+  expect(flatNode(pendingBtn).startsWith('→ 待決 3 張（最新 5 分）：q3')).toBe(true)
   expect(flatNode(pendingBtn).trim().length).toBeGreaterThan(0)
   pendingBtn!.props.onPress()
   expect(opened).toEqual(['decide'])
@@ -369,7 +368,7 @@ test('now C1: short 現況 summarises each class once (pending -> fleet -> quota
   expect(zh7.length).toBe(8)
   expect(zh7.join('\n')).not.toContain('到待決頁')
   expect(zh7.slice(1, 3)).toEqual(['', ''])
-  expect(zh7[3]).toContain('→ 待決 3 張（最舊 45 分）：')
+  expect(zh7[3]).toContain('→ 待決 3 張（最新 5 分）：')
   expect(zh7[4]).toBe('✗ 艦隊 離線 1 線（復原線）· 卡住 1 線（遊戲線）· 主機 17/18（離線 1）')
   expect(zh7[5]).toBe('✗ 額度 紅 2（F 池、trinity） · 資料過期 180 分')
   expect(zh7[7]).toMatch(/1 現/)
@@ -378,7 +377,7 @@ test('now C1: short 現況 summarises each class once (pending -> fleet -> quota
   const en7 = frameRows(nowPage, { ...(ctxOf(80, 8, c1Snap, liveNoRes) as object), t: makeT('en') } as never, { pages: PAGES }).map(text)
   expect(en7.length).toBe(8)
   expect(en7.join('\n')).not.toContain('Open the pending page')
-  expect(en7[3]).toContain('→ Pending 3 (oldest 45m)：')
+  expect(en7[3]).toContain('→ Pending 3 (newest 5m)：')
   expect(displayWidth(en7[4])).toBeLessThanOrEqual(80)
   expect(en7[4]).toBe('✗ Fleet offline 1 lines (復原線) · stuck 1 lines (遊…) · hosts 17/18 (1 offline)')
   expect(en7[5]).toBe('✗ quota red 2 (F 池, trinity) · Data expired 180 min')
@@ -490,7 +489,7 @@ test('now C1 acceptance: at 80x24 inline (4 body rows) with pending + 2 offline 
     expect(rows.filter(r => r.startsWith('→ 待決 ')).length).toBe(1)
     expect(rows.filter(r => r.includes('艦隊')).length).toBe(1)
     expect(rows.filter(r => r.includes('額度')).length).toBe(1)
-    expect(rows[0]).toContain('→ 待決 3 張（最舊 1 天）：')
+    expect(rows[0]).toContain('→ 待決 3 張（最新 10 分）：')
     expect(rows[1]).toBe('✗ 艦隊 離線 2 線（甲、乙）· 主機 4/6（離線 2）')
     expect(rows[2]).toBe('✗ 額度 紅 2（C、D）· ? 未知 3（F、…）')
     for (const r of rows) expect(displayWidth(r)).toBeLessThanOrEqual(80)

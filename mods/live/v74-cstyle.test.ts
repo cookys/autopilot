@@ -118,9 +118,18 @@ async function host($, on, opts: { cols?: number; rows?: number; store?: Map<str
     await clock.advance(50)
     return await draw()
   }
+  const openFirst = async () => {
+    const tree = await draw()
+    const row = walk(tree).find(n => n.type === 'Button' && /^card:0$/.test(String(n.props?.key)))
+    if (row === undefined) return tree
+    await band.press({ key: row.props.key })
+    await clock.advance(50)
+    return await draw()
+  }
 
   await draw()
   await key('2')
+  await openFirst()
   return {
     draw,
     key,
@@ -133,6 +142,7 @@ async function host($, on, opts: { cols?: number; rows?: number; store?: Map<str
       await $.command.run({ command: 'live-pane', args: '' })
       await draw()
       await key('2')
+      await openFirst()
     },
     close: async () => { await band.unmount(); await $.session.end({ reason: 'exit' }) },
   }

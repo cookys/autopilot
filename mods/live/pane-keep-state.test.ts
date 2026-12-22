@@ -72,13 +72,30 @@ async function host($: any, on: any, maxRows = 34, asksJson: string | null = nul
     return await band.drawn()
   }
   const settle = async () => { await clock.advance(50) }
+  const openCursor = async () => {
+    const tree = await draw()
+    const row = walk(tree).find(n => n.type === 'Button' && /^card:/.test(String(n.props?.key)) && text(n).includes('‣'))
+    if (row === undefined) return tree
+    await band.press({ key: row.props.key })
+    await settle()
+    return await draw()
+  }
   const key = async (letter: string) => {
     const tree = await draw()
     const button = walk(tree).find(n => n.type === 'Button' && n.props?.hotkey === letter)
     expect(button !== undefined, 'registered hotkey ' + letter).toBe(true)
     await band.press({ key: button.props.key })
     await settle()
-    return await draw()
+    let next = await draw()
+    if (letter === '2') {
+      const row = walk(next).find(n => n.type === 'Button' && /^card:/.test(String(n.props?.key)) && text(n).includes('‣'))
+      if (row !== undefined) {
+        await band.press({ key: row.props.key })
+        await settle()
+        next = await draw()
+      }
+    }
+    return next
   }
   const type = async (value: string) => {
     await draw()
@@ -97,7 +114,7 @@ async function host($: any, on: any, maxRows = 34, asksJson: string | null = nul
   const close = async () => { await drop(); await $.session.end({ reason: 'exit' }) }
   await draw()
   const mounted = async () => { await draw(); return band }
-  return { ids, store, mounted, gate, draw, key, type, noteValue, title, shown, tick, reload, restart, close }
+  return { ids, store, mounted, gate, draw, key, openCursor, type, noteValue, title, shown, tick, reload, restart, close }
 }
 
 // tab 2 (待決, not 'now'), cursor on card 3
@@ -220,6 +237,10 @@ async function typingOnCard2(h: Awaited<ReturnType<typeof host>>) {
 const answerElsewhere = async (h: Awaited<ReturnType<typeof host>>) => { h.ids.splice(h.ids.indexOf('keep-2'), 1); await h.tick(31_000); await h.tick() }
 const noDraft = async (h: Awaited<ReturnType<typeof host>>) => {
   expect(await h.noteValue()).toBeUndefined()
+  const listShown = await h.shown()
+  expect(listShown).toContain('Title keep-3')
+  expect(listShown).not.toContain('only for keep-2')
+  await h.openCursor()
   const shown = await h.shown()
   expect(shown).toContain('Question for keep-3?')
   expect(shown).not.toContain('only for keep-2')

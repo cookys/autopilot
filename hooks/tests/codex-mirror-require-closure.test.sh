@@ -45,7 +45,6 @@ const missing = [];
 const OPTIONAL = new Set([
   "scripts/dispatch-tree.js -> ../hooks/cost-tracker-lib.js", // try { require(...) } catch { /* mirror without hooks/ */ }
   "src/status/card-visibility.js -> ../../hooks/runs-watch-autostart", // inside a try block that falls through when the hook is absent
-  "hooks/lib/lease-lib.js -> ../subagent-fleet-task.js", // try { require(...) } catch { return null; } — subagent-fleet-task.js is not a CODEX_HOOK_LIB
 ]);
 const seen = new Set();
 function resolve(base) {

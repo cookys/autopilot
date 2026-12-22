@@ -6,7 +6,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { main } = require('./profile-switch-advice.js');
+const { main, switchAdvice } = require('./profile-switch-advice.js');
 const { SCHEMA, quotaDir } = require('./lib/account-quota.js');
 const { claudeAccount } = require('./lib/account-alias.js');
 const { writeManifest } = require('./lib/lane-manifest.js');
@@ -74,6 +74,13 @@ function runAdvice(fx, { argv = [], nowMs = BASE_NOW, runCalls = [], runImpl } =
     runCalls.push({ bin, args, opts });
     // The executed program (bin, or a script passed to node) must never be a switch
     // command; the recommendation text itself carries the switch-pool command for the PM to run.
+    // The fleet executable is `fleet` (bare or under a path): args[0] 'seat' or
+    // args[1] 'switch-pool' is a switch-pool invocation and must fail, while
+    // `fleet send` stays allowed.
+    const isFleet = /^(?:.*\/)?fleet$/.test(String(bin || ''));
+    if (isFleet && (args && args[0] === 'seat' || args && args[1] === 'switch-pool')) {
+      assert.fail(`runner must never invoke fleet seat switch-pool: ${bin} ${(args || []).join(' ')}`);
+    }
     const exe = [bin, bin === 'node' || /\/node$/.test(bin) ? (args || [])[0] : ''].join(' ');
     assert.ok(!exe.includes('switch-pool'), `runner must never invoke switch-pool: ${exe}`);
     if (typeof runImpl === 'function') return runImpl(bin, args, opts);
@@ -426,4 +433,60 @@ test('i: corrupt state file (garbage JSON or empty) warns once on stderr and con
   } finally {
     fxD.cleanup();
   }
+});
+
+test('j: switchAdvice orders home before missing seat, trims seat, and never prints switch-pool for home', () => {
+  // Missing seat + pool target: the missing-seat guidance, with the placeholder form.
+  const noSeatPool = switchAdvice({ lane: 'l1' }, 'work');
+  assert.match(noSeatPool, /缺少 seat 欄/);
+  assert.match(noSeatPool, /switch-pool <席位位址> --to work/);
+  // Missing seat + home target: home wins — manual handling only, no switch-pool command.
+  const noSeatHome = switchAdvice({ lane: 'l1' }, 'home');
+  assert.match(noSeatHome, /人工處理/);
+  assert.ok(!/fleet seat switch-pool/.test(noSeatHome), `home target must not print a switch-pool command:\n${noSeatHome}`);
+  // Whitespace-only seat counts as missing.
+  const blankSeat = switchAdvice({ lane: 'l1', seat: '   ' }, 'work');
+  assert.match(blankSeat, /缺少 seat 欄/);
+  // A padded seat is trimmed before it lands in the printed command.
+  const padded = switchAdvice({ lane: 'l1', seat: '  l1--claude  ' }, 'work');
+  assert.ok(padded.includes('指令：fleet seat switch-pool l1--claude --to work --reason <PM 訊息 id>'), `padded seat must be trimmed:\n${padded}`);
+  // A seat present + home target: still manual handling only.
+  const seatHome = switchAdvice({ lane: 'l1', seat: 'l1--claude' }, 'home');
+  assert.match(seatHome, /人工處理/);
+  assert.ok(!/fleet seat switch-pool/.test(seatHome), `home target must not print a switch-pool command:\n${seatHome}`);
+});
+
+test('k: reverse control — a fake runner receiving fleet seat switch-pool fails the runner guard', () => {
+  // Rebuild runAdvice's guard against a fake runner that tries the forbidden call,
+  // plus the allowed fleet send, and pin both directions.
+  const guardedRun = (bin, args) => {
+    const isFleet = /^(?:.*\/)?fleet$/.test(String(bin || ''));
+    if (isFleet && (args && args[0] === 'seat' || args && args[1] === 'switch-pool')) {
+      assert.fail(`runner must never invoke fleet seat switch-pool: ${bin} ${(args || []).join(' ')}`);
+    }
+    return { status: 0, stdout: 'sent\n', stderr: '' };
+  };
+  assert.throws(
+    () => guardedRun('fleet', ['seat', 'switch-pool', 'l1--claude', '--to', 'work']),
+    /runner must never invoke fleet seat switch-pool/,
+    'bare fleet seat switch-pool must trip the guard',
+  );
+  assert.throws(
+    () => guardedRun('/usr/local/bin/fleet', ['seat', 'switch-pool', 'l1--claude', '--to', 'work']),
+    /runner must never invoke fleet seat switch-pool/,
+    'path-qualified fleet seat switch-pool must trip the guard',
+  );
+  assert.throws(
+    () => guardedRun('fleet', ['--verbose', 'switch-pool']),
+    /runner must never invoke fleet seat switch-pool/,
+    'args[1] switch-pool must trip the guard even without args[0] seat',
+  );
+  assert.doesNotThrow(
+    () => guardedRun('fleet', ['send', 'autopilot/courier/pm', '[建議] …']),
+    'fleet send must still pass',
+  );
+  assert.doesNotThrow(
+    () => guardedRun('node', ['scripts/some-tool.js']),
+    'a node invocation must still pass',
+  );
 });

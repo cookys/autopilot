@@ -365,12 +365,15 @@ function saveState(f, stateFile, state) {
 // no pool directory, so `fleet seat switch-pool` cannot do it: say it needs
 // manual handling and print no command.
 function switchAdvice(laneRec, profile) {
-  const seat = laneRec && typeof laneRec.seat === 'string' && laneRec.seat ? laneRec.seat : null;
-  if (!seat) {
-    return `車道紀錄缺少 seat 欄，無法組成切換指令：請先補上車道紀錄的 seat（fleet 席位位址），再手動以 \`fleet seat switch-pool <席位位址> --to ${profile} --reason <文字>\` 切換。`;
-  }
+  // `home` has no pool directory, so `fleet seat switch-pool` cannot do it:
+  // say it needs manual handling and print no command. Checked before the
+  // seat lookup so a home target never falls through to a switch-pool hint.
   if (profile === 'home') {
     return `目標是 home（沒有池目錄），switch-pool 做不到：請人工處理切換到 home（不要用 switch-pool 指令）。`;
+  }
+  const seat = laneRec && typeof laneRec.seat === 'string' ? laneRec.seat.trim() : '';
+  if (!seat) {
+    return `車道紀錄缺少 seat 欄，無法組成切換指令：請先補上車道紀錄的 seat（fleet 席位位址），再手動以 \`fleet seat switch-pool <席位位址> --to ${profile} --reason <文字>\` 切換。`;
   }
   return `指令：fleet seat switch-pool ${seat} --to ${profile} --reason ${ORDER_PLACEHOLDER}`;
 }

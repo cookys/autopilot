@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/context-budget.js (.fires recovery persistence), hooks/context-land-gate.js (locked ENOENT recovery, deferClear background window/timeout/stale-snapshot cleanup, closed-fire timeout guard, single-line fail-open spool contract), hooks/lib/deferred-clear.js and hooks/lib/seat-auto-restart.js plus their platforms/codex/plugin/hooks/lib mirrors (background timeout dispatch, ended_at stamp removal, .fires sync), and regression tests in hooks/context-land-gate.test.js and hooks/tests/context-store-auto-restart.test.sh; evidence=codex mirrors match root libs byte-for-byte (identical blob hashes 3d431263e7 and 0624dea63f), recovery reads actual hook-written .fires without inferring fires from handoffs or relaxing note-freshness/closed-fire gates, background deferral computes elapsed time from persisted backgroundSince/clearDeferLast against rc.maxS and clears stale snapshots on human-idle paths, and each behavior has a negative-control test that fails if reverted; conclusion=all ARS5 correctness, security, mirror-parity, and gate-preservation requirements are satisfied with no in-scope MUST-FIX defects remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-VahIEA",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-VahIEA",
       "error": null,
       "usage": {
         "total_tokens": 40793,

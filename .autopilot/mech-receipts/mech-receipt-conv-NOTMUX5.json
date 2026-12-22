@@ -22,7 +22,7 @@
         "🔵 [notmux-listing-probe] CUT/FOLLOW-UP The stub discards directory listings, so the fixed probe's marker-absence assertion is vacuous and the mutant's marker-presence assertion cannot succeed. Record whether the suite-owned marker exists in the probe output. This is a test observation defect excluded by the review cutoff.\nclass: discarded-probe-output\nclass_sites: [\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:409\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:450\",\"hooks/tests/dispatch-hetero-sandbox-notmux.test.sh:485\"]"
       ],
       "no_finding_proof": "checked=environment removal, conditional socket-directory overlays, detached-state preservation, override gates, mirror consistency and regression controls; evidence=the diff saves TMUX_TMPDIR before unsetting the trio, serializes the saved value, checks directory existence in all three production branches, gates overrides and shows matching blob IDs for all three mirror pairs; conclusion=static review identified test-only issues classified as follow-ups under the frozen cutoff and no demonstrated blocking product regression",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-0OIyes",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-0OIyes",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

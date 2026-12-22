@@ -2,7 +2,7 @@
 
 Fleet-Task: 01MA5P35TD47ZYS64P6YQDVNYV
 
-本文件是提案（trio 共識 synthesis 的 Merged top-5 第 5 名），供 trio 審查定案後實作；不代表功能已存在、已部署或已驗證。來源：`/fast/seats-twgame/scripts-trio/synthesis.md`（2026-12-19，3/3 席）、`scripts/lane-pipe/` 現行檔頭、fleet 席私有腳本目錄盤點（`/fast/seats-twgame/tmp/qwen30/`、`fleet-hetero-clone/tools/`）。行號以本 checkout（lane/lanepipeplan @ 5d1ce1dfe8）為準。
+本文件是提案（trio 共識 synthesis 的 Merged top-5 第 5 名），供 trio 審查定案後實作；不代表功能已存在、已部署或已驗證。來源：`/fast/seats-user/scripts-trio/synthesis.md`（2026-12-19，3/3 席）、`scripts/lane-pipe/` 現行檔頭、fleet 席私有腳本目錄盤點（`/fast/seats-user/tmp/qwen30/`、`fleet-hetero-clone/tools/`）。行號以本 checkout（lane/lanepipeplan @ 5d1ce1dfe8）為準。
 
 ## 1. 現況與對應表
 

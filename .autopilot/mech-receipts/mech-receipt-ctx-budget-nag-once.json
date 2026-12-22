@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/context-budget.js (resetBelowTiers, remindTierKey, consumeRemind, applyRemind) and hooks/tests/context-budget-nag-once.test.sh (cases a and e); evidence=remindTierKey keys T2 decisions below finite landTiers.t2 under soft to align with landFire.soft while keeping T2 in the one-liner text and falling back safely when landTiers is absent, resetBelowTiers clears nag.soft alongside landFire.soft below cfg.softTrigger, case a checks write_note and advances context by +25000 per iteration to exercise handoff silencing, and case e verifies soft-band full checklist, flat silence, +25000 T2 one-liner, post-handoff silence across 5x +25000 steps, and soft-keyed log entries; conclusion=the change is correct, safe, and complete with no in-scope MUST-FIX defects remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-096HDE",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-096HDE",
       "error": null,
       "usage": {
         "total_tokens": 13256,

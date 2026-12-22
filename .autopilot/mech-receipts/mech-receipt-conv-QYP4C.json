@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=exit-status classification, retired-verb negative control, existing assertions and Codex mirror consistency; evidence=both library copies identically restrict killed to 129–192 and preserve 0 and 124 handling, tests add 128 and 255 error cases, and the negative control includes the sibling resolver and requires a recorded courier rejection alongside zero accepted events; conclusion=the supplied diff addresses the identified failures without weakening existing gates, and no reachable in-scope product defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Ni17Di",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-Ni17Di",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

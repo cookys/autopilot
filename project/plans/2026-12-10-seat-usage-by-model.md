@@ -22,4 +22,4 @@ scope:
 ```
 
 ## Review log
-- 本機 Qwen4 實作；grok-4.7 medium 審一輪 SHIP-AS-IS，0 條（/fast/seats-twgame/tmp/gates/p0nc/a-rv.out）。
+- 本機 Qwen4 實作；grok-4.7 medium 審一輪 SHIP-AS-IS，0 條（/fast/seats-user/tmp/gates/p0nc/a-rv.out）。

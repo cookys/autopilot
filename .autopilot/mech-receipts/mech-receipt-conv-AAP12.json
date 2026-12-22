@@ -20,7 +20,7 @@
         "🔵 [starttime-same-tick] CUT/FOLLOW-UP The dispatcher and command-substitution child can start within the same kernel clock tick, so reverting the PID capture fix can still pass both identity assertions. Trace the PID supplied to starttime to make the negative control deterministic. This affects test strength only.\nclass: nondeterministic-negative-control\nclass_sites: [\"scripts/lane-pipe/test/pipe.sh:248\",\"scripts/lane-pipe/test/pipe.sh:256\"]"
       ],
       "no_finding_proof": "checked=legacy and null-start admission, dispatcher identity publication, recorded-start comparison, finished-run exclusion and regression fixtures; evidence=live retains a responding PID when the recorded start is absent, publication captures BASHPID before command substitution, and numeric identity comparison and rc exclusion remain intact; conclusion=the incremental production changes address both admission defects without weakening the existing gates, and the remaining concern is limited to negative-control determinism.",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-dYkew4",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-dYkew4",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

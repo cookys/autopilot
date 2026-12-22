@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=README.md and README.zh-TW.md hook counts, docs/dev/hook-harness-matrix.md table structure and ordering, docs/guide/settings-reference.md table entries, scripts/lib/config-keys.json and platforms/codex/plugin/scripts/lib/config-keys.json JSON validity/schema/parity, and hooks/tests/*.test.sh executable mode changes; evidence=hook counts sum cleanly to 98 (75 default-on + 23 opt-in) across all updated EN and zh-TW README sites, both config-keys.json copies share identical blob hash c44834d555 with valid JSON across all 40 added entries, all 12 user-audience config keys match their corresponding 12 rows in docs/guide/settings-reference.md in name/default/summary, all markdown tables preserve column counts and sorting, and no secrets or personal hostnames appear in the diff; conclusion=all documentation, config registry, and test-script mode updates are internally consistent and no in-scope MUST-FIX defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-MXLoyz",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-MXLoyz",
       "error": null,
       "usage": {
         "total_tokens": 27749,

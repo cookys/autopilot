@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/dispatch-closeout-table.test.js:54 git fixture user.email configuration for git compatibility, argument safety, and completeness; evidence=g(['config', 'user.email', 'fixture']) supplies a static non-empty argv string that git accepts for commit identities without requiring an '@' sign, matching adjacent user.name='fixture' with no injection or PII exposure; conclusion=no concrete correctness, security, or completeness failure exists in the diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-AwRuoj",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-AwRuoj",
       "error": null,
       "usage": {
         "total_tokens": 3817,

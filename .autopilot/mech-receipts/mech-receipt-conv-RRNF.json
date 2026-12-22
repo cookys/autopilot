@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=both dispatch-strike.js copies, both write_manifest and record_task_fail_line sites in dispatch-hetero.sh, both fleet-readonly-broker.js allowlists, the strike negative-control test, and the fleet-readonly deny cases; evidence=isFleetReadonly continues before records.push and the new test expects strikes 0 with rounds [] for two fleet_readonly no_op manifests and strikes 2 when a fleet_readonly no_op sits between two failures (the test comment states that removing that continue yields strikes 2 and a tail of 3); write_manifest adds one fleet_readonly %s and one true/false argument immediately before target_precommit; the fail-line guard returns only when FLEET_READONLY is 1 and the kind is no_op; all 17 TASKS_FLAGS match the previous long-flag shape and the deny loop expects exit 2 for tasks --hub-raw, tasks --all=x, and tasks --assignee bob; mirror pairs keep identical index hashes 8f2bfa0fd4..563925a6d3, 68cf6da676..84c7ead7fc, and 333a2e6d5c..dc94f6039c; conclusion=counts are taken from the manifest flag, both negative controls go red if the matching fix is removed, the mirrors match, and the tasks gate stays an enumeration inside the previous flag pattern, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-rJIEP3",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-rJIEP3",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

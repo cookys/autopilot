@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=指定的兩行註解及 Codex 鏡像同步;evidence=兩份 dispatch-hetero.sh 第 1940 行註解一致,位於抑制收尾判斷前,完整說明續派失敗造成收尾遺失及兩種人工補救方式;conclusion=指定註解符合 PM 裁定且不改變執行行為,未見範圍內必修缺陷",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SuL0rU",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-SuL0rU",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

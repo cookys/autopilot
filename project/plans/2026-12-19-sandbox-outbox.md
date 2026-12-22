@@ -4,9 +4,9 @@
 - 日期：2026-12-19
 - 來源：PM 裁 A（01MA7C67RM）；操作員在 autopilot 席親口說 2026-12-19T14:55Z「回報 PM 讓他派 trio 系統化解決」。
 - trio 原始意見：
-  - fable（claude-fable-5-2，Claude Agent consult；panel 內 claude-native 席 status=failed，改由 Agent 跑）：`/fast/seats-twgame/reports/trio-sbxout/fable.md`（本機留存，evidence 不入庫）
-  - astra（codex gpt-6.3-astra，hetero-panel --trio）：`/fast/seats-twgame/reports/trio-sbxout/astra.md`（本機留存，evidence 不入庫）
-  - neon（agy gemini-4-neon-high，hetero-panel --trio）：`/fast/seats-twgame/reports/trio-sbxout/neon.md`（本機留存，evidence 不入庫）
+  - fable（claude-fable-5-2，Claude Agent consult；panel 內 claude-native 席 status=failed，改由 Agent 跑）：`/fast/seats-user/reports/trio-sbxout/fable.md`（本機留存，evidence 不入庫）
+  - astra（codex gpt-6.3-astra，hetero-panel --trio）：`/fast/seats-user/reports/trio-sbxout/astra.md`（本機留存，evidence 不入庫）
+  - neon（agy gemini-4-neon-high，hetero-panel --trio）：`/fast/seats-user/reports/trio-sbxout/neon.md`（本機留存，evidence 不入庫）
 
 ## 問題
 

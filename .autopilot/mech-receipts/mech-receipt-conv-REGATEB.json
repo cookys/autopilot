@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=trusted gate selection, documented command, negative control, existing gate assertions and Codex mirror; evidence=the command resolves the gate through $AP, the candidate stub exits 0 while the trusted stub requires the expected working directory to return 1, the test asserts REGATE-RED rc=1, existing assertions remain intact and both mirrors match; conclusion=the supplied diff establishes the intended gate selection and exposes no reachable product failure requiring correction",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-0eyXqh",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-0eyXqh",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

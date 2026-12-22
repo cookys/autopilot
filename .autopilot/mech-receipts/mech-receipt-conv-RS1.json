@@ -20,7 +20,7 @@
         "{\"claim\":\"🟠 [running-state-cap] MUST-FIX the new capacity calculation excludes running-state rows that previously counted toward the per-seat cap. With eight running rows and a zero or unreadable gateway, the sweep can dispatch another task, weakening an existing gate. Include the existing running count when calculating capacity.\",\"class\":\"weakened-per-seat-cap\",\"class_sites\":[\"scripts/refill-sweep.sh:492\",\"platforms/codex/plugin/scripts/refill-sweep.sh:492\"]}"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-i9JFzP",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-i9JFzP",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

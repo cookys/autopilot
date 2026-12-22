@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/dispatch-model-guard.js claude-worker-agent-block (allow roles/types, block/log/off, call before implementerRoute), hooks/gate-modes.json, both routing-table.json copies (roles, implementer_engines, tree, cp implementation row), both routing-table.js sandbox returns, resolve-dispatch and qwen registration tests; evidence=implementer, empty Role, and Task foreman deny with both hetero pass lines, reviewer and autopilot:probe do not deny, strip-function negative drops the deny, implementer-route tests set the gate off, and unset implementer/tree/foreman/reviewer assertions match the JSON (Qwen4-35B-A3B, cc-shim, qwen4_35b_local, bwrap, qwen-local fallback, grok-4.7 low); conclusion=the gate and route defaults match the stated spec and tests, and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-fYPZf8",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-fYPZf8",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

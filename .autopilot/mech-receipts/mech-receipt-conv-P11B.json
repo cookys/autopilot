@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/pm-own-fault-gate.js, platforms/codex/plugin/hooks/pm-own-fault-gate.js, and hooks/tests/pm-own-fault-gate.test.js for gate preservation, mirror parity, actionable guidance accuracy, and negative-control test coverage; evidence=both hook files share identical pre/post blob hashes (aa94967a65..99facd346f) and only expand the block reason string with the three passing paths (fleet MCP dispatch, git commit of rules, writing under knowledge/plans/) matching the existing test matrix on line 38 without altering decision or gating conditions, while the new assert.match on blocked.reason fails if the message change is reverted; conclusion=all review criteria are satisfied and no concrete correctness, security, or completeness defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-yiUCs6",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-yiUCs6",
       "error": null,
       "usage": {
         "total_tokens": 5826,

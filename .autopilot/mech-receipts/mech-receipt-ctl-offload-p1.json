@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=environment and config type validation, unset exceptions, config read errors, regression tests and Codex mirror; evidence=both resolvers reject non-strings before address validation, preserve null and trimmed-empty strings as unset, and treat only ENOENT as missing. Added tests assert hard errors for valid-address arrays and empty arrays in both input paths. The mirrored implementation matches the source; conclusion=the requested coercion fix and regression coverage are present with no in-scope MUST-FIX remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-KCuzVo",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-KCuzVo",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

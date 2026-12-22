@@ -21,7 +21,7 @@
         "🟠 [no-comment-suppresses-wait] MUST-FIX `AUTOPILOT_TICKET_RUN_NO_COMMENT=1` also suppresses the release wait, leaving a successfully merged ticket without the state needed for rollout readback. Suppress the comment separately while retaining the progress update.\nclass: suppressed-release-wait\nclass_sites: [\"scripts/ticket-run.sh:529\", \"platforms/codex/plugin/scripts/ticket-run.sh:529\"]"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Rvihb8",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-Rvihb8",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

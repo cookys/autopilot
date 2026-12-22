@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=whole-command expansion detection, flag recognition, audit-target scrubbing, PM and worker decisions, regression assertions, Codex mirror parity; evidence=both flag consumers apply commandHasExpansion before processing flags, only single-quoted characters are exempt, and the regression cases distinguish the previous segment-based behavior from the new whole-command behavior. Source and mirror diffs match. Static review only; conclusion=the PMF6 pipe and sibling-command cases are addressed without weakening existing gates, and no reachable MUST-FIX defect is evident in the supplied changes",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-x5LmL1",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-x5LmL1",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

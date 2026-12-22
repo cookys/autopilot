@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=foreman-sleep and foreman-liveness-poll in hooks/gate-modes.json, docs/dev/gate-modes.md, and the updated hooks/gate-mode.test.js case; scripts/seat-usage-by-model.js arg parsing, UTC bucketing, main-vs-sub lane split (subagents dir or isSidechain), usage summation, TSV/JSON output, missing-dir and bad-line handling; scripts/seat-usage-by-model.test.js fixtures and scripts/scripts-inventory.md contract line; evidence=block→log is applied in both the JSON map and the doc table, and the test requires status 0, no stdout permissionDecision deny, and both gate names in the log; the scanner counts only finite allow-listed usage numbers, skips unreadable files and bad JSON, exits 0 on a missing projects dir and 2 on bad args, flattens tab/newline in seat and model, and the fixture tests lock sort (cache_read+output), 24h vs 1h windows, lane separation, hour/day bucket shape, empty output, and that MARKER in message.content is absent from stdout and stderr; conclusion=the mode flip and the usage report match the header/inventory contract and the new tests, and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-O4zqvG",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-O4zqvG",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

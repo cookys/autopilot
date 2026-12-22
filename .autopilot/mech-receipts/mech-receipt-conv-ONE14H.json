@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=debug fixture removal, state JSON parsing, first-attempt and resend status assertions, log-path separation; evidence=step_field now receives file contents, first-round assertions retain rc=1 and ok, and round-two assertions independently require rc=1 and ok_r2; conclusion=the diff strengthens regression checks without changing production behavior or relaxing existing gates, leaving no reachable product defect",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-as105B",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-as105B",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

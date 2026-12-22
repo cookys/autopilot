@@ -73,7 +73,7 @@ scope:
 
 ## Review log
 - R0 作者：neon。
-- trio 第 2 輪（panel opsplan-trio-g2，審的是第二個 commit）：fable NEEDS-FIX（一項 🟠）、agy/neon NEEDS-FIX（兩項 🟠）、astra 缺席（codex 額度用完）。依 PM/協調席指示不再跑第 3 輪，三項 🟠 已改文字，逐條對照見 /fast/seats-twgame/tmp/gates/m6batch/ops-trio.md。
-- trio 第 1 輪（panel opsplan-trio-g1）：fable VERDICT NEEDS-FIX（六項 🟠：出處完整 ID、鏡像與登記驗收、SKILL.md 來源、預設路徑、資料來源、Review log 空白）；agy/neon SHIP-AS-IS；astra 缺席，codex 額度用完（2026-12-11 重置）。全文：/fast/seats-twgame/tmp/gates/m6batch/ops-trio.md。
+- trio 第 2 輪（panel opsplan-trio-g2，審的是第二個 commit）：fable NEEDS-FIX（一項 🟠）、agy/neon NEEDS-FIX（兩項 🟠）、astra 缺席（codex 額度用完）。依 PM/協調席指示不再跑第 3 輪，三項 🟠 已改文字，逐條對照見 /fast/seats-user/tmp/gates/m6batch/ops-trio.md。
+- trio 第 1 輪（panel opsplan-trio-g1）：fable VERDICT NEEDS-FIX（六項 🟠：出處完整 ID、鏡像與登記驗收、SKILL.md 來源、預設路徑、資料來源、Review log 空白）；agy/neon SHIP-AS-IS；astra 缺席，codex 額度用完（2026-12-11 重置）。全文：/fast/seats-user/tmp/gates/m6batch/ops-trio.md。
 - 第 1 輪修正：上列六項已改計畫文字（§0、§2.6、§4、§5、§6、本節），不動實作。
 - 兩支腳本的單席實作審查：agy/neon 皆 SHIP-AS-IS（審查 JSON 在 gates/m6batch/usagerpt.review.json、opasks.review.json）。

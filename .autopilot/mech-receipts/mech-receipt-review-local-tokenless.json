@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=cc-shim tokenless gating, guard skip, auth precondition, and child env in scripts/dispatch-author.sh, scripts/dispatch-review.sh, and the matching platforms/codex copies, plus the review endpoint-retreat reset and hooks/tests/dispatch-local-tokenless.test.sh; evidence=CCSHIM_TOKENLESS is set only for runner cc-shim when the resolved bearer is empty, JSON token_present is false, and transport is loopback or plaintext_private, the seat guard runs unless that flag is 1 with both ENDPOINT and ANTHROPIC_BASE_URL set, launch unsets CLAUDE_CODE_OAUTH_TOKEN, CLAUDE_CODE_OAUTH_REFRESH_TOKEN, and CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR and sets ANTHROPIC_AUTH_TOKEN=local-no-auth, review retreat clears the flag before re-checking, and the test requires review --runner local and author --endpoint qwen_local to see BASE_URL=http://127.0.0.1:9 with OAUTH=unset and AUTH=local-no-auth while public https and endpoint-less cc-shim stay refused with the stub absent; conclusion=the exemption matches the token-seat contract and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-3RGHVR",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-3RGHVR",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

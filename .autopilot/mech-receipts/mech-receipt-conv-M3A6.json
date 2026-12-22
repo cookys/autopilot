@@ -20,7 +20,7 @@
         "🟠 [n2-split-items-omitted] MUST-FIX hooks/tests/readback-handin-format.test.sh defines SPLIT_ITEMS and includes it in the N2 pristine restore loop (line 237, which asserts \"where the guard-stripped mutant said true (split-items.json)\"), but omits \"$SPLIT_ITEMS\" from the N2 mutant loop (line 225) and the (3c) fixture loop (line 169), so the red-before-green negative control never runs on split-items.json while claiming the mutant flipped it; add \"$SPLIT_ITEMS\" to the for-loop fixture lists at lines 169 and 225\nclass: incomplete-negative-control\nclass_sites: [\"hooks/tests/readback-handin-format.test.sh:169\", \"hooks/tests/readback-handin-format.test.sh:225\"]"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-PU8LR1",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-PU8LR1",
       "error": null,
       "usage": {
         "total_tokens": 37219,

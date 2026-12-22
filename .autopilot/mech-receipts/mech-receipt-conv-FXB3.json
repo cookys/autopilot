@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/tests/bench-window-yield.test.sh (heredoc escaping, PATH stub symlink, test-only AUTOPILOT_NONCLAUDE_HOME_DENY override, exact 12-word argv and negative-control assertions, C_TABLE routing-table pin), scripts/seat-config-set.js and platforms/codex/plugin/scripts/seat-config-set.js (srcMode calculation, backup chmodSync, mirror parity), and scripts/seat-config-set.test.js (copyFileSync shim negative control and temp cleanup); evidence=both seat-config-set.js mirrors have identical git blob hashes (38c715d03a..f1d8109897), srcMode is derived from fs.statSync(config).mode & 0o777 rather than hardcoded, the test shim degrades copyFileSync to unmoded writeFileSync so reverting chmodSync fails the 0o600 mode check, and bench-window-yield.test.sh correctly escapes \\$*/\\$@/\\\\n in its unquoted heredoc while asserting exact stub argv and rejecting parent dispatch flags without weakening any production gate; conclusion=the FXB3 convergence requirements are met and no concrete in-scope MUST-FIX defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-TIcq2h",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-TIcq2h",
       "error": null,
       "usage": {
         "total_tokens": 22492,

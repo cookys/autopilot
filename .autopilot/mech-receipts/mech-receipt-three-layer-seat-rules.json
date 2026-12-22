@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=manifest schema and L1/L2/L3 rule files (references/seat-rules/**), loader/allowlist/role-resolution/path-containment/measurement module (scripts/lib/seat-rule-layers.js), CLI render/measure/check/pilot commands (scripts/seat-rule-layers.js), SessionStart opt-in wiring and compaction recovery preservation (hooks/session-start.js, src/hooks/handlers/session-start.js), config-keys and inventory docs (scripts/lib/config-keys.json, docs/scripts-inventory.md, docs/dev/scripts-index.md), and unit/integration/negative-control tests (scripts/tests/seat-rule-layers.test.js); evidence=all L1/L2 required_anchors are present and forbidden_anchors are absent within 1,200 B budgets, default-off allowlist with AUTOPILOT_RULE_LAYERS=0 kill switch leaves non-allowlisted SessionStart output byte-identical, fail-open try/catch protects SessionStart, resolveContainedPath blocks repo-root escapes across L1/L2/L3, rendered prefix has no volatile paths/timestamps/session IDs for byte-stability, compaction recovery is preserved in both composeWithRecoveryObject and composeSessionStartContext, and 9 negative controls verify each guard fails when mutated; conclusion=all frozen spec requirements for three-layer rules, single-seat opt-in canary isolation, governance CLI, and test coverage are met with no in-scope MUST-FIX defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-o5LLJx",
+      "raw_log": "/fast/seats-user/tmp/tmpdir/dispatch-review-log-o5LLJx",
       "error": null,
       "usage": {
         "total_tokens": 50939,

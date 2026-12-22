@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=qwen-local cc-shim default effort, explicit --effort override, non-qwen effort gate, last API Error selection, token redaction on the failure summary/stderr/manifest, manifest JSON insertion, and the scripts/ plus platforms/codex/plugin/ dispatch-author.sh mirrors; evidence=EFFORT_EXPLICIT=0 and RUNNER=cc-shim set CLAUDE_EFFORT_ARG=medium only in the qwen-local case, an explicit effort still assigns CLAUDE_EFFORT_ARG from EFFORT, every other model leaves it empty, die_runner_failed keeps the last ^API Error: NNN line and applies [A-Za-z0-9_+\\/=-]{24,} before the 200-char slice on both that line and the excerpt, json_escape inserts it as backend_error, and both script diffs are the same four hunks; the new test requires --effort medium, the 500 line rather than the 400 line, absence of the 32-char token, explicit low, and no --effort for other-model, so reverting those branches fails the asserts; conclusion=QLE matches the fixture, the mirrors match, explicit-effort and non-qwen gates stay closed, and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-0ACuX7",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-0ACuX7",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

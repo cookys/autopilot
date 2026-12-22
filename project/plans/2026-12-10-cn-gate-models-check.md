@@ -12,4 +12,4 @@ scope:
 ```
 
 ## Review log
-- 審查：grok 4.7 medium（實作者為本機）或 neon（實作者為 grok），SHIP-AS-IS（/fast/seats-twgame/tmp/gates/par6/f7zk.rv）。
+- 審查：grok 4.7 medium（實作者為本機）或 neon（實作者為 grok），SHIP-AS-IS（/fast/seats-user/tmp/gates/par6/f7zk.rv）。

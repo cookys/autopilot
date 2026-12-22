@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=_digest_lock_release ownership parsing and guard in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh, plus hooks/tests/dispatch-hetero-digest-release.test.sh; evidence=both dispatch-hetero.sh copies carry identical changes (2537d1a013..038def8d4d), row.mine===false fails closed before any holder fallback, row.mine===true emits the sentinel \"mine:\" while the legacy fallback prefixes \"holder:\" so no holder string can spoof mine ownership, NDJSON fallback ignores non-object lines and fails closed on empty/malformed input, and the executable test exercises all five terminal states, foreign and same-seat mine:false non-release, and a pre-fix negative control; conclusion=lock ownership verification and release are correct, fail-closed, and synchronized across both scripts with no in-scope defects remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-z4Bw65",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-z4Bw65",
       "error": null,
       "usage": {
         "total_tokens": 14107,

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=intent-write failure binding in scripts/dispatch-hetero.sh and the codex mirror; recover() rec.planned_path handoff and the closeout path sentinel before fail; activate $$ stored in WT_REG_ACTIVATE_PID and _wt_reg_closeout --owner-pid sent as release --pid; _wt_reg_record_existing get-only skip; evidence=worktree_intent_write clears WORKTREE_INTENT_RECORD at entry and sets it only after a successful mv, so the post-call copy stores empty on a registry-on intent failure and set -u does not abort (case6 rc 0, no wtf-p6-1 file, seed kept); recover passes the first rec.planned_path as closeout's worktree and a registry-path mismatch returns path_sentinel_mismatch before fail (case7 revision unchanged); release argv uses that shell pid (case8a registry pid equals the dispatch shell pid, case8c action released while the process.pid mutant gets rc 22); a reuse get miss prints one stderr line and writes no row (case9 state root is only wtf-p9-1:retained); dispatch-wt-finalize 122 assertions rc=0; conclusion=all four prior MUST-FIX items are resolved in this delta and no in-scope failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-EaQ2Yh",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-EaQ2Yh",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

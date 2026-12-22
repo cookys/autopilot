@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/config-keys.json, platforms/codex/plugin/scripts/lib/config-keys.json, docs/guide/settings-reference.md, and AUTOPILOT_GATE_OWNER_SEATS reads plus unresolved-owner ticket path in both gate-prune.js copies; evidence=both registries add the same env key with audience user, default unset, reader scripts/gate-prune.js, and a one-sentence summary mapping owner_repo to full seat addresses for delete-code tickets and reporting owner_unresolved with no ticket when unresolved; settings-reference adds the matching unset row and the default-owner fleet-identity fallback; ownerSeat returns null and main records kind owner_unresolved without createTicket, and the owner-resolution test expects opened=[] with that kind; .scratch is not in the diff; g4 keeps every other gate-prune surface on the prior ship; conclusion=the required registration is present, mirrored, and documented, an unresolved owner opens no ticket, and no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ouyqWe",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ouyqWe",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

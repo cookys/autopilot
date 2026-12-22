@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=conflict resolution, recorded suite evidence, moved-base verification, ancestry checks, test isolation and Codex mirror parity; evidence=both scripts share postimage 0f96a7767f, rerun available suites after absorption, reject stale evidence absent an explicit opt-out, and recheck ancestry before pushing. Tests retain failing-command controls and reject incomplete evidence; conclusion=static review identifies no reachable product regression or weakened gate in the supplied delta",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-gk7TSN",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-gk7TSN",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

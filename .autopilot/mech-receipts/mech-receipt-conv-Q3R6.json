@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=R5 evidence validation, R1/R2/R5 failure audits, regression assertions and Codex mirror parity; evidence=both implementations require a nonblank string in either evidence field and record unknown on failed state changes, while the added assertions distinguish both fixes from their previous behavior; conclusion=the changed branches preserve successful operation semantics and existing gates, with no reachable in-scope product defect identified",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-mewfjI",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-mewfjI",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -6,7 +6,7 @@
 
 ## 0. 資料與方法
 
-- 14 天 block 計數：來源一 `gbs-local.json`（gate-block-stats，本席）；來源二本席 transcript 副本（`/fast/seats-twgame/tmp/hookcut/tx/*.jsonl`，18 檔）以臨時 node 腳本歸類（scratch，未進 repo）。歸類法：`tool_result.is_error` 為真且文字含各 hook 專屬特徵訊息，按 `tool_use_id` 去重；每支上限 40 筆人工判讀、其餘按規則外推；分真攔截（擋下規則真正要擋的違規）／誤擋（原指令無害、改寫後同一件事照樣完成，gbs `retried_ok` 即改寫成功訊號）。
+- 14 天 block 計數：來源一 `gbs-local.json`（gate-block-stats，本席）；來源二本席 transcript 副本（`/fast/seats-user/tmp/hookcut/tx/*.jsonl`，18 檔）以臨時 node 腳本歸類（scratch，未進 repo）。歸類法：`tool_result.is_error` 為真且文字含各 hook 專屬特徵訊息，按 `tool_use_id` 去重；每支上限 40 筆人工判讀、其餘按規則外推；分真攔截（擋下規則真正要擋的違規）／誤擋（原指令無害、改寫後同一件事照樣完成，gbs `retried_ok` 即改寫成功訊號）。
 - 兩源窗不完全重合（差 −6%～+21%）；表列兩源，判讀比例以 transcript 為基準。
 - CPU 秒為控制主機 10 分鐘窗讀數（PM 提供）。本機 `local-guard-stats.jsonl*`（5.75 小時、5.2 萬次呼叫）僅用相對佔比與每呼叫成本（五支 0.145–0.26 秒/呼叫，皆 node 行程＋模組載入）；本機最差窗 TOTAL 888.5 秒，前五名排序與控制主機一致（另 depth0-delegate-gate 佔 14%）。
 - registry：五支皆無真事故（incident 欄空），2026-12-19 登記、2027-01-02 到期；全表有真事故編號者為 `model-dyno-render-row-gate` 與 `check-merge-review`（後者 2026-12-21 登記 01MAC41PBTWFJYBJ4SAQ2R9Q6Y）。

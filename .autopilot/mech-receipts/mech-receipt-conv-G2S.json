@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=parseArgs gates and repeatable --results-dir/--no-ack/--ack/--runs-dir; multi-dir snapshot and default ack write; readout sourceOf plus live totals; countDuplicates overlap clusters; overdue 3/1/2 gate; both script copies; evidence=sourceOf maps r1.foreman, p.seat-0, h1.impl to foreman=1 panel=1 hetero=1 with 總數=3, intervals [100,200]∩[150,250] plus disjoint [300,400] and skipped broken JSON yield 重複派工=1, overdue expectations stay 3 then 1 then 2, ack write is `ackEnabled && digest` so a missing result gets no receipt and --no-ack leaves overdue 1, expect/timeout/poll checks stay and readout now also rejects --no-ack, both files share index e9a7b9fc0a..470b7629b8; conclusion=G2S counts come from the result dirs and manifest windows, the mirror matches, existing overdue gates are intact, and the diff has no in-scope correctness, security, or completeness failure",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-I97xC2",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-I97xC2",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

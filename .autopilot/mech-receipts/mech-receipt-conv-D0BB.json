@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=recorded commit validation, post-merge suite revalidation, regression tests and Codex mirror; evidence=both implementations require 40 hexadecimal characters and direct tip equality, rerun configured suites after base absorption and reject unavailable required evidence. Added tests assert rejection of hexadecimal tags, abbreviated commits and combined-tree failures for both evidence sources. Static review only; conclusion=the changes preserve existing gates and address the specified reachable failures consistently across both copies. No in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-56Hhfj",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-56Hhfj",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

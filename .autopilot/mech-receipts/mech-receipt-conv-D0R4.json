@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=stamped Minor preservation, blocking coverage precedence at and below the cap, and the collected admission reason; evidence=the added assertions inspect actual decision results, require coverage_class at the cap and no_reachable_scenario below it, and verify the incoming stamp before checking finalization outputs; conclusion=the new assertions distinguish admission from cap precedence and strengthen regression coverage without relaxing existing gates. Static review identified no blocking defect",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-iGiDxk",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-iGiDxk",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

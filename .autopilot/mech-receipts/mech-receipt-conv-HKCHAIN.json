@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=PreToolUse routing, guard preservation, fallback assertions, inventory parsing and Codex mirrors; evidence=both manifests preserve --pre and all 14 ordered members, both inventory parsers unwrap before parsing, and the test reads the live manifest and checks four routing outcomes including denial and fallback payload preservation. Reverting the routing change fails the hookq invocation assertion; conclusion=static inspection found no concrete in-scope regression or weakened existing gate. Tests were not executed per instruction.",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-bF6VTW",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-bF6VTW",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

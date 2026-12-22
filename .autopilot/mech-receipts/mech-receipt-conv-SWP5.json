@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/dispatch-refill.sh, scripts/refill-sweep.sh, scripts/systemd/autopilot-refill-sweep.{service,timer}, all four platforms/codex/plugin/scripts mirrors, hooks/tests/dispatch-refill.test.sh, and scripts/tests/refill-sweep.test.sh; evidence=all four primary/codex mirror pairs share identical git blob hashes (3d8d0910af, 3e388d2263, a9425da745, 2c59481957); refill-sweep.sh computes live seat running counts from fleet lock list and fleet task show assignee members rather than hardcoded values or lock holders, fails closed on unreadable directory/lock/task inputs and invalid integer caps, closes FD 9 (9>&-) before invoking dispatch-refill.sh so detached children cannot retain the sweep flock, keeps --slots bounded by MACHINE_CAP rather than remaining headroom, reports undecidable merged checks without mislabeling them as claim_held, and systemd units enforce KillMode=process, OnActiveSec=1min, and OnUnitInactiveSec=3min; dispatch-refill.sh validates positive integer --slots/AUTOPILOT_REFILL_SLOTS and preserves existing lock/merged gates; negative-control assertions in refill-sweep.test.sh (cases 1-7) and dispatch-refill.test.sh (case 13) directly exercise each fix and turn red if reverted; conclusion=all SWP5 convergence requirements, mirror parity, fail-closed gates, and negative controls are satisfied with no MUST-FIX defects remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-kFnd8L",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-kFnd8L",
       "error": null,
       "usage": {
         "total_tokens": 42982,

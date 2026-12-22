@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/orphan-worktree-dirs.js, scripts/repo-residue-sweep.js, their platforms/codex/plugin/scripts mirrors, docs/dev/scripts-index.md, docs/scripts-inventory.md, and hooks/tests/repo-residue-sweep.test.sh; evidence=both script and plugin copies share identical blob hashes (33498a214e and 9589226ae9), CLI arg validation restricts --orphan-root/--orphan-min-age-days to scan and non-auto reap and rejects negative/non-finite ages or --orphan-min-age-days without --orphan-root, evaluateOrphanDir fails closed via lstatSync on dir and .git, resolves relative gitdir targets against fs.realpathSync(dir), treats only ENOENT/ENOTDIR from statSync as missing, walks mtimes iteratively with lstatSync without following symlinks (failing closed to unreadable_tree), reapOrphanWorktreeDirs re-verifies orphan status and age and emits an audit line before fs.rmSync, targeted --worktree reap skips orphan reaping via onlyWt.length === 0, and tests cover old/new orphans, live healthy worktree negative control, audit output, and symlinked orphan-root with both existing and missing relative gitdir targets; conclusion=the orphan_worktree_dir contract is satisfied across code, plugin mirror, docs, and tests with no concrete in-scope MUST-FIX defects remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-IjDKF6",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-IjDKF6",
       "error": null,
       "usage": {
         "total_tokens": 31162,

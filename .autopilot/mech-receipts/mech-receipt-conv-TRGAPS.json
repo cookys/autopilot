@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=known_red failure-line matching regex, pre-push worktree detection ordering, partial-backup collision retry/restore path across both scripts/ticket-run.sh and platforms/codex/plugin/scripts/ticket-run.sh, and the split-brain remote regression test in hooks/tests/ticket-run.test.sh; evidence=both ticket-run.sh mirrors remain byte-identical (b46af38070..cc55d3afda), the failure regex adds anchored node --test spec (✖) and TAP (not ok) lines without breaking existing FAIL/FAILED matching, worktree list failure now sets merge_ok=0 before the push gate and is witnessed against $BARE without --no-push in hooks/tests/ticket-run.test.sh, and BACKED_UP_PATHS records only completed mkdir+cp+rm backups while gating both the ff-only retry on RESTORE_OK=1 and array expansion on ${#BACKED_UP_PATHS[@]} -gt 0 so partial/truncated backups never clobber intact operator files; conclusion=all changes in the delta are correct, complete, and no in-scope defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-2UgKJn",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-2UgKJn",
       "error": null,
       "usage": {
         "total_tokens": 19298,

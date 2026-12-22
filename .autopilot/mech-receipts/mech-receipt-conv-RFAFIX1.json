@@ -21,7 +21,7 @@
         "🔵 [lease-dotdot-assertion] CUT/FOLLOW-UP The lease value .. would produce refill-adapter/...lock, so checking $AUTOPILOT_STATE_DIR/.lock cannot detect that write. Check the actual derived path. The exit-code assertion already verifies rejection, making this test hardening only.\nclass: incorrect-test-path\nclass_sites: [\"scripts/tests/refill-adapter.test.sh:199\"]"
       ],
       "no_finding_proof": "checked=pinned refusals, queue behavior, foreground failure recording, input validation, JSONL framing, child cleanup, stderr preservation and Codex mirrors; evidence=both pinned refusals exit 1, ledger arguments match their destructuring order, normalized zero timeouts are rejected, telemetry failures end the child and clear the marker, and production changes match their mirrors; conclusion=static review found no reachable product failure introduced by this diff, and the remaining findings concern test strength only",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-rdqzz9",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-rdqzz9",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -21,7 +21,7 @@
         "🟠 [failed-commit-reason] MUST-FIX when dispatch exits nonzero but prints `status: \"committed\"`, the attempt is correctly marked as a failure, but `reasonOf` still receives the original result and records `committed` as the failure reason. Derive the reason from the effective failure status and the available error details.\nclass: inconsistent-failure-reason\nclass_sites: [\"scripts/redo-dispatch.js:127\", \"scripts/redo-dispatch.js:131\", \"platforms/codex/plugin/scripts/redo-dispatch.js:127\", \"platforms/codex/plugin/scripts/redo-dispatch.js:131\"]"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-u1TC5r",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-u1TC5r",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

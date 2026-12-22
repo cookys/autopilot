@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=emit_result category fallback and JSON escaping, die_runner_failed timeout/engine_exit classification, explicit outbound_secret and codex transport category sites, mirror parity between scripts/dispatch-author.sh and platforms/codex/plugin/scripts/dispatch-author.sh, and hooks/tests/dispatch-author.test.sh category and usage-row assertions; evidence=both script copies match identically (index ee781dabc6..05c79b0d43), error_category is computed dynamically from status/exit-code/classify-error and escaped via json_escape while omitted on authored results, existing exit codes and transport/secret gates are preserved, and the added test exercises real script runs for engine_exit (exit 42), timeout (exit 124), and authored negative control against both stdout JSON and dispatch-usage JSONL rows; conclusion=all ERRCAT3 acceptance surfaces in the diff are satisfied with mirror parity and no concrete in-scope MUST-FIX defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-YdW3Ez",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-YdW3Ez",
       "error": null,
       "usage": {
         "total_tokens": 24960,

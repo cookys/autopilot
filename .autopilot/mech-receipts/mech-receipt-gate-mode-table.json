@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=judgeTmux skip and recordGate off short-circuit in hooks/lib/gate-mode.js and platforms/codex/plugin/hooks/lib/gate-mode.js, tmux emitDeny path in hooks/depth0-delegate-gate.js, new cases in hooks/gate-mode.test.js, subagent-refill row in docs/gate-modes.md; evidence=exact -c/-f/-T tokens bump the same n skip already used for -L/-S and the new assertions require block for tmux -f x kill-server, tmux -c cmd kill-session, and tmux -T 256 kill-server while -L/-S kill-server stay unblocked; emitDeny now passes the full reason through withPassLine and the spawn test requires the last reason line to match ^會過的那一行指令：; recordGate returns null before mkdir/append when gateMode is off, and the off-probe test requires no log file until one later log-mode write; both gate-mode copies carry the same hunks; conclusion=the review fixes for the deny-line, spaced tmux option arguments, and off-mode logging are in place and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-tUj7FW",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-tUj7FW",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

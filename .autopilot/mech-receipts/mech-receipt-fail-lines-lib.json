@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/task-attempts.js:178 option-value validation and hooks/tests/task-fail-lines.test.sh:191,245-246 dynamic UTC timestamp generation and empty-argument test coverage; evidence=!next || !next.trim() || next.startsWith('--') rejects undefined, empty, whitespace-only, and flag-prefixed values without breaking non-empty strings such as \"0\", date -u +%Y-%m-%dT%H:%M:%S.000Z produces a POSIX-portable UTC ISO-8601 timestamp safely inside the --since 24h window, and the new --task \"\" test asserts exit code 2 matching the validation change; conclusion=the diff is correct, portable, and complete with no in-scope MUST-FIX defects remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-isqLwG",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-isqLwG",
       "error": null,
       "usage": {
         "total_tokens": 4836,

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=Kimi broker worktree defaults, explicit parent precedence, reuse handling, precondition ordering, regression assertions and Codex mirror; evidence=both dispatch scripts contain identical guarded brokerConfig(\"kimi\").workRoot resolution and directory checks, preserve existing availability gates, and case n checks committed results against runtime-resolved default and explicit paths; conclusion=no reachable product failure or weakened existing gate is evident in the supplied diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-OcNjjm",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-OcNjjm",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

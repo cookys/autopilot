@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=classifier acceptance, token selection, error sanitization, negative controls and mirror consistency; evidence=both implementations require exact trimmed yes/no answers, reject malformed output with a fixed single-line error, and preserve existing failure gates. Added assertions cover notice, yes prefixes, multiline output and both valid answers. The previous prefix logic would fail the negative controls; conclusion=the incremental diff closes the identified failure paths without weakening existing gates, and no reachable MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-3LNEAR",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-3LNEAR",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

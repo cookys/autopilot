@@ -21,7 +21,7 @@
         "🔵 [store-reader-environment] CUT/FOLLOW-UP The store negative control inherits AUTOPILOT_HANDOFF_READER. A parent setting of legacy can route both negatives through the legacy branch and leave the store guard untested. Explicitly select store mode in the first negative control. This concerns negative-control strength only.\nclass: inherited-reader-mode\nclass_sites: [\"hooks/lib/seat-auto-restart.test.js:413\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:413\"]"
       ],
       "no_finding_proof": "checked=resume invocation, resolved-seat negative controls, existing assertions and Codex mirror parity; evidence=the failure test retains the seat-resume assertion and adds an observed PM-resume invocation, both empty-handoff cases inspect actual event-file absence, and the supplied mirrored changes match; conclusion=the diff changes tests only, preserves existing gates and exposes no reachable product failure under the frozen review criteria",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-7Oxirm",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-7Oxirm",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

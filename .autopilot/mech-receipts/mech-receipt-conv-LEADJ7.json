@@ -27,7 +27,7 @@
         "🟠 [fleet-output-cap] MUST-FIX A valid 2 MiB fleet task listing exceeds spawnSync's default 1 MiB output buffer and makes collection fail. An oversized individual task can instead be skipped while collection reports success, biasing the replay sample. Configure sufficient capture capacity for both fleet calls and explicitly surface buffer exhaustion.\nclass: fleet-output-truncation\nclass_sites: [\"scripts/lead-judge-replay.js:609\",\"platforms/codex/plugin/scripts/lead-judge-replay.js:609\"]"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8Cmoss",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-8Cmoss",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

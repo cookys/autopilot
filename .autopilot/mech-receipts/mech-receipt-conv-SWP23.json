@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/refill-sweep.sh, platforms/codex/plugin/scripts/refill-sweep.sh, and scripts/tests/refill-sweep.test.sh covering SWP23 round-cap calculation, queue eligibility, peer-cwd fallback, fail-closed dispatch gates, and mirror parity; evidence=both script mirrors share identical blob hashes (5ca7ce4965..7e095f33e7), max_start_per_round is derived dynamically from clamp(PER_SEAT - running, 0, MAX_PER_SEAT) with default MAX_PER_SEAT=2 and verified at 2/1/0 in tests, fleet peers --json fallback enforces the same absolute-path and git rev-parse --git-dir gate before setting REPO_ROOT and fails closed with no_seat_map (0 dispatches) when unmapped while still reporting startable count, and existing queue/cap/repo rejection gates remain intact with matching test coverage; conclusion=all SWP23 requirements and mirror/gate invariants are satisfied with no concrete in-scope failure remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-xJ9wNx",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-xJ9wNx",
       "error": null,
       "usage": {
         "total_tokens": 36783,

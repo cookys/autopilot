@@ -20,7 +20,7 @@
         "🔵 [test-relative-script-path] CUT/FOLLOW-UP hooks/tests/dispatch-refill-redrive.test.sh invokes `node scripts/refill-completion-redrive.js` via a CWD-relative path instead of `\"$REPO_ROOT/scripts/refill-completion-redrive.js\"`, which only fails if the now-executable test is run from a working directory outside the repo root; excluded as optional test-script portability polish rather than a product defect\nclass: cwd-relative-test-path\nclass_sites: [\"hooks/tests/dispatch-refill-redrive.test.sh:65\", \"hooks/tests/dispatch-refill-redrive.test.sh:70\"]"
       ],
       "no_finding_proof": "checked=candidate filtering in scripts/refill-completion-redrive.js and platforms/codex/plugin/scripts/refill-completion-redrive.js and test cases redrive1/1b/2/3 in hooks/tests/dispatch-refill-redrive.test.sh; evidence=both script copies are identical, skip merged/superseded/merge-receipt rows, skip clean repaired tips via repairedTips while still allowing real failures on repaired tips to re-drive once, and the test delta pins repaired-tip failure re-drive, reservation refusal on an unsuperseded stuck row, and a bash-n-validated dispatching negative-control mutant; conclusion=no reachable product defect or MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-G5kxYH",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-G5kxYH",
       "error": null,
       "usage": {
         "total_tokens": 16977,

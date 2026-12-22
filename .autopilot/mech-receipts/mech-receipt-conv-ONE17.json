@@ -20,7 +20,7 @@
         "🔵 [nul-launch-wait] CUT/FOLLOW-UP Case 11e can reach its absence assertions with an empty argument file if the polling loop expires after the launch log appears. Assert that the record threshold was reached before checking flags. This is test timing hardening, excluded from the current product gate.\nclass: unchecked-test-timeout\nclass_sites: [\"scripts/tests/dispatch-ticket.test.sh:1430\"]"
       ],
       "no_finding_proof": "checked=decoded NUL handling, valid field preservation, empty-record fallback, negative-control fixture and Codex mirror parity; evidence=both decoders check all three stringified fields before joining, emit three empty records on embedded NUL, and retain the existing join for valid fields. The fixture supplies a literal JSON Unicode escape that would shift ep into the endpoint slot with the previous decoder; conclusion=the reachable field-shifting defect is corrected in both copies without relaxing existing gates, and no in-scope product MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ZBpfD5",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ZBpfD5",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

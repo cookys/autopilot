@@ -21,7 +21,7 @@
         "🟠 [fallback-denylist-stop] MUST-FIX scripts/redo-dispatch.js:84 and its mirror platforms/codex/plugin/scripts/redo-dispatch.js:84 stop retrying whenever result.status is not in ['failure', 'verify_failed'] and never validate that parsed JSON contains a string status, so any other non-committed outcome from dispatch-hetero.sh (e.g. 'timeout' from --timeout 1800, 'error', 'no_commit', or JSON missing status) skips the qwen-local fallback and reports attempt 1 as final; validate typeof result.status === 'string' inside the try block (falling back to status 'failure' if missing), break only when result.status === 'committed' in both mirror files, and add a regression test in hooks/tests/redo-dispatch.test.js confirming fallback triggers on a non-committed status and on JSON without status\nclass: denylist-fallback-stop\nclass_sites: [\"scripts/redo-dispatch.js:84\", \"platforms/codex/plugin/scripts/redo-dispatch.js:84\"]"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-co1bh0",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-co1bh0",
       "error": null,
       "usage": {
         "total_tokens": 29795,

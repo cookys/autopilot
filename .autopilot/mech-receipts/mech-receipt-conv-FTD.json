@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=all four diffed files (scripts/lib/routing-table.js, scripts/lib/routing-table.json, platforms/codex/plugin/scripts/lib/routing-table.js, platforms/codex/plugin/scripts/lib/routing-table.json) for JSON/JS syntax, foreman model/runner/effort consistency across roles/implementer_engines/task matrix/fallback, mirror parity, and gate preservation; evidence=pre/post git blob hashes match identically between primary and codex-plugin mirrors (d4eac2c6f4..3140c2f204 for routing-table.js and 0cf9b41179..8d8154b1d1 for routing-table.json), all foreman references consistently switch from grok-4.7/grok/low to gpt-6.1-terra/codex/medium (line 127 fallback in routing-table.js and lines 7, 17, 351 in routing-table.json), JSON/JS syntax is valid, and no sandbox/provenance/safety gates are weakened; conclusion=all changed routing entries and mirror files are internally consistent and valid with no in-scope MUST-FIX defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-i3njBs",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-i3njBs",
       "error": null,
       "usage": {
         "total_tokens": 9976,

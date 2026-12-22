@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/recent-readback.js and the identical codex mirror, recent-readback.test.js acceptance cases, fleet recent.rs select/select_page/render_held plus recent-store.ts append/query; evidence=cross-page test returns ID(7) and ID(10) once as in_context with the original texts and issues --since/--before; the 49-row case with since_found true and cursor_evicted false asserts gaps [{from:11,to:11}] while the seq-30 FYI stays in_context and non-FYI items omit bodies; the 9KB body is cut to 8192 bytes with truncated and original_bytes 9216; a null original yields original_unavailable and no item; full_content is stored complete before original() and the new test expects the capped body instead of original_unavailable; --held reads h.held and evicted is p.evicted===true; CLI pages are oldest-first, --before uses the oldest id, and CLI JSON keeps full_content; conclusion=the §6 1A readback cases and the prior inline full_content failure are met in both copies, with tests that fail on the old note() path, so no reachable MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-XFi42F",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-XFi42F",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

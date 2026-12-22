@@ -12,4 +12,4 @@ scope:
 ```
 
 ## Review log
-- 審查：neon SHIP-AS-IS（/fast/seats-twgame/tmp/followup/B-g2.rv2）。
+- 審查：neon SHIP-AS-IS（/fast/seats-user/tmp/followup/B-g2.rv2）。

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=G4 parser and flags in scripts/convergence-readout.js and platforms/codex/plugin/scripts/convergence-readout.js, scripts/convergence-g4.test.js, and the scripts-index plus scripts-inventory entries; evidence=both readout blobs stay identical (cb1cda340d..7b1b11964b), g4Readout computes downgrade and conflict only when observations is a safe integer > 0 and count is a safe integer with 0 <= count <= observations, and unlock seconds only when that sample gate passes and seconds is finite and >= 0, otherwise 未驗, --g4-only writes that line and returns 0 before run() so fleet is not called, and the normal path still sets exit solely from S4/S8 growth; the new test expects status 1 on empty fleet JSON, status 0 with 未驗 for --g4-only against a missing fleet binary, and 0/3.5/1 flipping to 未驗 for zero samples, negative seconds, count > observations, and a removed events file, so reverting the branch fails; conclusion=readings come from the snapshot, the mirrors match, the existing S4/S8 gate is unchanged, and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-RbB6nR",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-RbB6nR",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

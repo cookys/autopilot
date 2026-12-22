@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=CLI and environment reuse activation, resolved-tip guards, delta accounting, negative control, existing gates and Codex mirror; evidence=both activation paths retain the resolved and nonempty tip checks, the regression fixture verifies actual branch contents and per-attempt counts, the mutant requires dirty status with an uncommitted edit, and both script diffs are identical; conclusion=the change restores consistent per-attempt accounting while preserving the existing gate conditions, with no concrete MUST-FIX identified in the supplied diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-h1WPMw",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-h1WPMw",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

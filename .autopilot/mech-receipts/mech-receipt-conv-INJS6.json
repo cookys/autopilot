@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=both resume count paths, external pointer preservation, total fallback, regression assertions and Codex mirror; evidence=complete counts replace only the numeric prefix, incomplete counts preserve the full pointer line and derive the fallback total from 在途, the added assertions distinguish both previous failures, and both implementation diffs match; conclusion=the supplied changes preserve pointers and derive counts from available data without weakening existing gates, with no reachable in-scope product failure identified",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-nvQSi3",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-nvQSi3",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

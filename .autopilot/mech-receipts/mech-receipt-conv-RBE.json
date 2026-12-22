@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/endpoint-resolve.sh and platforms/codex/plugin/scripts/lib/endpoint-resolve.sh; dispatch-author.sh and dispatch-readback.sh in both trees; readback-loop.js --token-file in both trees; hooks/tests/dispatch-readback-endpoint.test.sh (bearer, N1 mutant, N2 hint) and the anthropic-compatible file-token case in dispatch-author-token-preflight.test.sh evidence=cc-shim alone passes --with-file-token and the resolver child receives only the literal present while the value stays in a shell variable then a umask-077 scratch file; anthropic-compatible calls the resolver bare so a _TOKEN_FILE cannot set token_present; readback returns precondition_failed on a missing lib, a non-zero endpoint_resolve_named, or endpoint_resolve_rc!=0 before call-model; N1's sed forces the file-token injection condition false and requires rc!=0, precondition_failed, and an empty request log; N2 requires a hint: line naming AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TOKEN_FILE and rejects fixture-token; the four code hunks match across scripts/ and the codex plugin mirror conclusion=readback and author share one live resolver path, readiness comes from the resolver exit and the token file rather than a fixed ready flag, the negative controls fail when that file-token step is removed, mirrors match, and the existing fail-closed gates stay in place",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ylEqPV",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ylEqPV",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

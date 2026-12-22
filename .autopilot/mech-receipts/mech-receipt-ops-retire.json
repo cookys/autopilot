@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=INFRA_SEAT_MEMBERS in hooks/subagent-budget.js and the three infra-seat loops in hooks/tests/subagent-budget.test.sh; evidence=ops--claude, ops-2--claude, and capacity--claude are deleted from the set while pm--claude and hangar--claude stay, and the same three seats are dropped from the warn, remind, and per-ticket assertion loops so those assertions run for hangar; spec records subagent-budget.test.sh rc=0; conclusion=retirement matches 01MA44YBFS and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-KqLvVk",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-KqLvVk",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

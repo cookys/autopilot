@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=entry split (mods/register.ts, mods/register-pm.ts), PM exporter and tests (scripts/pm-plugin-source.sh, scripts/pm-plugin-source.test.js), claude-spawn-sites registration and mirror (scripts/lib/claude-spawn-sites.json, platforms/codex/plugin/scripts/lib/claude-spawn-sites.json), core/viewer/roundtable/live test suites and runners, docs/plan/profile-link comments, and all platforms/codex/plugin mirrors; evidence=mods/register.ts loads only core and viewer with LOADED_UI_MODULES=[] while mods/register-pm.ts loads core/viewer/live/roundtable, scripts/pm-plugin-source.sh exports outside the checkout, rewrites only the staged hooks/hooks.json to ../mods/register-pm.ts, runs claude plugin validate under env -i with throwaway HOME/CLAUDE_CONFIG_DIR/TMPDIR, and is registered as out_of_scope in both scripts/lib/claude-spawn-sites.json and its platforms/codex/plugin mirror with matching JSON entries, entry-load/entry-worker/entry-pm/pm-plugin-source tests cover all required assertions, and no files under mods/live/{pages,wide}, askband.ts, navstate.ts, or repo hooks/hooks.json were modified; conclusion=all frozen specification requirements and the round-3 spawn-site registration are satisfied with no MUST-FIX defects remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-udM4BF",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-udM4BF",
       "error": null,
       "usage": {
         "total_tokens": 28634,

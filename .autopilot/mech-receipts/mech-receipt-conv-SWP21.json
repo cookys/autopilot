@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=seat_queue_rows exclusions, sweep_seat state_running capacity accounting and JSON telemetry in scripts/refill-sweep.sh and platforms/codex/plugin/scripts/refill-sweep.sh, plus added tests in scripts/tests/refill-sweep.test.sh; evidence=both mirrors have identical git hashes (815107056a..5ca7ce4965) and hunks, all 7 queue exclusion reasons and state_running/per_seat_cap/max_start_per_round counts are derived from live queue_json and runtime variables with ULID validation and lock_ids/pre_sources deduplication, existing gates (ULID, state allowlist, waiting_on, per_seat_cap) are unrelaxed, and the new tests assert every exclusion reason, startable count, capacity telemetry, and zero dispatches when running rows fill the seat so reverting any change fails; conclusion=all SWP21 convergence, mirror-parity, negative-control, and safety criteria are met with no MUST-FIX remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-JhgBYZ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-JhgBYZ",
       "error": null,
       "usage": {
         "total_tokens": 21177,

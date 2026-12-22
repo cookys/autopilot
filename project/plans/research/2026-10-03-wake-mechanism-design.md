@@ -61,7 +61,7 @@ Interface: `deliver(batch: Event[], ctx) -> { status: "delivered"|"queued"|"refu
 
 ### 2.1 Interpretations of "dom-depth-0" considered
 1. A designated/dominant depth-0 session on the same host (e.g. the owner's main orchestrator) -> `wake-other-local`.
-2. A depth-0 on another host (e.g. cuda/gentoo courier) -> `wake-remote` via fleet address.
+2. A depth-0 on another host (e.g. host-f/host-g courier) -> `wake-remote` via fleet address.
 3. The depth-0 that owns the dispatch (the session that launched the foremen; wake goes to its origin, not to "whoever is dominant") -> routing key `origin_session`; resolves to 1 or 2.
 4. A typo/shorthand for "dom0 / domain-0" style privileged controller (a role, not a host) -> same as 1/2 once a registry maps role -> address.
 5. A built-in daemon depth-0 -> `wake-builtin`.

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=fleet-wide digest counting, machine-cap precedence, configuration validation, negative controls and Codex mirror parity; evidence=both scripts increment digest_total from active lock IDs before assignee filtering, preserve existing rejection reasons and check the machine cap before the seat cap. Tests assert machine_cap at 92 locks and at one beta-owned lock with alpha running zero. Both script diffs match; conclusion=the supplied changes restore measured fleet-wide cap reporting without weakening existing gates, and no reachable in-scope product defect was identified",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-wF4xzK",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-wF4xzK",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

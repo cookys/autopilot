@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/tests/campaign-dispatch-projection.test.sh (unquoted stub heredoc, PROJECTION_ACTION_FILE plumbing under env -i, AUTOPILOT_NONCLAUDE_HOME_DENY=0 negative-control anchor, bwrap probe/SKIP ordering) and mirrored scripts/seat-config-set.js + platforms/codex/plugin/scripts/seat-config-set.js (backup mode pinning and cp -p rollback); evidence=all deferred variables, subshells, and line continuations in <<STUB are properly escaped while baking PROJECTION_ACTION_FILE alongside STUB, the POSIX ERE grep anchor does not self-match and runs ahead of the bwrap SKIP so re-adding the export fails on any host, and both seat-config-set.js mirrors have identical blob hashes f1d8109897..27ffca481b with dynamic fs.statSync(config).mode & 0o777 chmod and cp -p rollback; conclusion=all FXP3 requirements (live-computed readings, revert-red negative control, mirror consistency, no gate relaxation) are met and no concrete MUST-FIX defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-qT5qAX",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-qT5qAX",
       "error": null,
       "usage": {
         "total_tokens": 27797,

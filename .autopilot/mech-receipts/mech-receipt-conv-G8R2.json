@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=lease-reclaim-guard mode/check/logWouldReclaim/liveBgOf, canonicalRunnerId in both lease-lib copies, reclaim-stats readRecords/reopenCounts/report in both script copies, config-keys and settings/hook-gate docs, negative-control tests; evidence=mode() stays deny unless the value is exactly warn or off, and the new test asserts unset, empty, on, DENY, deny, and garbage deny while warn/off do not; logging is caught and cannot change the verdict; claude: and claude- collapse to one hyphen id before the jsonl row and before reopen grouping, with fixtures expecting 3 runners and 2 reopens; non-finite at_ms is dropped so it cannot count as a later runner; stats only read, and the mtime test locks that; both lease-lib, config-keys, and reclaim-stats mirrors carry the same change; the catalog default moves from on to deny while unknown values still deny; conclusion=counts are derived from state, reverting the guard or canonical id fails the new assertions, mirrors match, and the action-guard is not relaxed, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ydstFR",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ydstFR",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

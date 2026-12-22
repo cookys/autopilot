@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=both argument parsers, Codex mirrors, negative controls and existing gates; evidence=all eight value options check argument count before shift 2 and exit 2 with option-specific stderr when trailing, both mirrors match their source changes, and timeout-backed tests distinguish exit 2 from a stalled parser without weakening existing assertions; conclusion=the reachable argument-loop failure is eliminated while valid argument handling is preserved, with no remaining in-scope MUST-FIX",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-9sCOcW",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-9sCOcW",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

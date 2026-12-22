@@ -12,4 +12,4 @@ scope:
 ```
 
 ## Review log
-- 審查：grok-4.7 (cursor) SHIP-AS-IS（/fast/seats-twgame/tmp/ap-lane/review-dirtyprot-rv4/review.json）。
+- 審查：grok-4.7 (cursor) SHIP-AS-IS（/fast/seats-user/tmp/ap-lane/review-dirtyprot-rv4/review.json）。

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=CRLF header boundaries, unterminated Lane values, existing validation, regression assertions and Codex mirror parity; evidence=both scripts identically strip exactly one trailing CR only after a successful LF-terminated read, normalize before blank-line detection and retain EOF-adjacent CR for rejection. Added tests assert header Lane precedence and exit 2 with precondition_failed; conclusion=the changed parser satisfies both edge cases without weakening existing validation, and static review identified no reachable in-scope product failure",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-320erg",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-320erg",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=rootSbinHelperSkip demanded-uid selection and bashDecision body-scan gate versus later operand checks; evidence=unset or blank AUTOPILOT_CLAUDE_HOME_ROOT_UID assigns uid 0, a /^\\d+$/ env value still overrides, and a non-numeric value returns false; the qualifying path sets skipBodyScan and passes null to readBounded without continuing the segment, so python3 plus a config-dir operand still reaches the existing operand checks; g2-1 allows a uid-0 fixture with getuid pinned to 1002 and no uid env, and its mutant that demands process.getuid() expects deny; g2-2 denies the config-dir operand, allows the same helper without it, and its continue-mutant expects allow; spec states tip pass; conclusion=both g2 MUST-FIX items are resolved, the delta adds no reachable ownership or operand bypass, and no in-scope failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-bjrDjn",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-bjrDjn",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=repo-hygiene skill entry, SessionStart injection and fleet ticket when needs_human_count>0, prior must-fix 1 (SessionStart must not wait on fleet), prior must-fix 2 (O_EXCL dedupe and unknown hub state must not open a second ticket); evidence=skills/repo-hygiene/SKILL.md and the codex copy add the scan/preserve/reap entry and docs/guide/skills.md lists it while published counts move 32 to 33; needsHumanNotice writes one additionalContext line from lastResult and tests require the repo, count, scan command, and repo-hygiene, with zero, absent, and foreign schema injecting nothing; spawnTicketChild is detached with stdio ignore and unref, fleet spawnSync stays in the ticket child, and the NEG inline mutant blocks on a delayed list while the hook path does not call openNeedsHumanTicket; openNeedsHumanTicket O_EXCL-claims before fleet, treats ticketStillOpen null as not closed via !== false, releases the claim only for an explicit closed list or a failed open, and tests cover one open, no reopen while listed, reopen on [], garbage JSON, non-zero exit, and two concurrent SessionStarts; conclusion=both prior MUST-FIX items are fixed in the delta and the skill entry plus needs_human injection and ticket match the spec, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-BMGeF8",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-BMGeF8",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

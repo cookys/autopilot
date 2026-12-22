@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=openChildTask env gate and the child-ticket tests (lifecycle, unset/=0, closeSession); evidence=the gate returns null unless AUTOPILOT_SUBAGENT_CHILD_TASK is exactly '1', lifecycle and closeSession pass that opt-in, and the negative cases cover an absent var and '=0' while still returning null and not blocking launch; conclusion=default-off matches the stated contract and every test that assumed default-on was updated, so no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-l1EbTW",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-l1EbTW",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

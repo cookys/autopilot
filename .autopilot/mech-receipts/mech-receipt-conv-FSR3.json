@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=baseEnv environment isolation and override precedence; evidence=the added deletion clears inherited AUTOPILOT_GATE_ASSUME_BLOCK before explicit test overrides are applied, leaving existing gate settings and production code unchanged; conclusion=the change isolates the test environment without weakening production gates or introducing a reachable product failure",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-uxOXkW",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-uxOXkW",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

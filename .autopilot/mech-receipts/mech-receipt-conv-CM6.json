@@ -20,7 +20,7 @@
         "🔵 [git-filter-compatibility] CUT/FOLLOW-UP Git 2.34 rejects --since-as-filter, which would cause both history queries to skip their results. Confirm the supported Git minimum before adding a compatibility fallback. Older Git support is outside the supplied acceptance criteria.\nclass: git-version-compatibility\nclass_sites: [\"scripts/convergence-metrics.js:326\",\"scripts/convergence-metrics.js:441\",\"scripts/convergence-metrics.js:456\",\"platforms/codex/plugin/scripts/convergence-metrics.js:326\",\"platforms/codex/plugin/scripts/convergence-metrics.js:441\",\"platforms/codex/plugin/scripts/convergence-metrics.js:456\"]"
       ],
       "no_finding_proof": "checked=ticket trailer extraction, nonmonotonic history traversal, cutoff rounding, revert counting, regression fixture and mirror consistency; evidence=both queries use traversal-preserving date filtering, the cutoff rounds down, the fixture places an in-window revert behind 67,900,000 bytes of older subjects exceeding the previous 64 MiB buffer, and both production copies match; conclusion=the changed logic derives readings from Git history and preserves the existing gates, with no demonstrated in-scope product failure",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-exHQJY",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-exHQJY",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

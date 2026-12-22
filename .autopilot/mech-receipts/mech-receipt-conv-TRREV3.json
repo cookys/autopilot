@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=live and dry-run review resolution, endpoint isolation, negative controls, round-two fixture, executable modes and Codex mirror; evidence=both implementations preserve explicit models and clear inherited endpoints, regression assertions inspect actual arguments and terminal state, the mutation retains the guard, and the changing fixture produces a genuine delta; conclusion=the supplied diff addresses the targeted failures without weakening existing gates or introducing an identifiable in-scope regression",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-rOwUZB",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-rOwUZB",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

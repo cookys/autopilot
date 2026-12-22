@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=timeout retry cap, mutation sensitivity, existing gates, scratch cleanup and mirror scope; evidence=the probe invokes retry_timeout_once twice against seeded timeout state and independently counts logged dispatches for the intact and mutated scripts, expecting two and three respectively. Existing terminal and dispatch-count assertions remain intact. All deletions are confined to .tr-scratch; conclusion=removing the guard breaks the intact-count assertion, no existing gate is weakened, and no production or mirrored implementation changes require synchronization",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-kFC7Ui",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-kFC7Ui",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

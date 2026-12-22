@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=R5 classification, summary counters, backlog IDs, other ratio, regression assertions and Codex mirror; evidence=live running tickets receive in_progress, eligible pending states receive backlog, waiting fallback receives wait_peer, counters are initialized, output derives from classified rows with a zero-total guard, the five-row fixture expects one backlog and 20.00% other, and both implementation diffs match; conclusion=the changes preserve existing rule gates and no reachable in-scope product failure is evident",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-X0iIKY",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-X0iIKY",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=pipeline() receipt recovery in scripts/lane-pipe/queue-owner.sh and platforms/codex/plugin/scripts/lane-pipe/queue-owner.sh; rewt.sh local fetch in both trees; owner.sh external-repo case in both trees; evidence=acceptance owner.sh PASS, and restoring queue-owner.sh to develop yields rc=6 with FAIL lane repo branch impl/q-ext missing or not at the receipt commit; recovery reads the receipt worktree with rev-parse --verify only, fetches --no-tags by SHA into L, creates br there, and mirrors that local ref into H with a local refspec (no push); a missing commit or worktree throws; after rewt, HEAD must equal that sha or pipeline throws unverified worktree; an existing refs/heads/br is left in place and still fails that HEAD check when the tip differs; both mirrors match; conclusion=the external-repo commit is recovered onto the receipt sha, the supplied acceptance evidence passes, and no in-scope correctness, safety, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-wWWqvW",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-wWWqvW",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

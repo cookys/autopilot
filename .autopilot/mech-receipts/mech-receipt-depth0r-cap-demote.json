@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=collectRecheckBlockers cap skip in scripts/hetero-review-loop.js and the byte-identical platforms/codex/plugin/scripts/hetero-review-loop.js mirror; capDemoteDecision plus finalize's rewrite (only the generation being finalized, and only when that generation >= CODE_CAP); deriveReceiptState same-id supersede; tests (t) and (u); evidence=the skip is now `g >= repairRecheck.CODE_CAP && capDemoteDecision(f).demoted` followed by `active.delete(f.id)` before continue, so a pre-cap verified Major stays a recheck candidate while a later demoted same id drops the earlier verified Critical, matching finalize (CODE_CAP is 2, cap recheck is generation 2) and derive's later-occurrence replace/delete; undecidable findings still get `{ demoted: false }` and stay candidates; supplied run is hetero-review-loop.test.js 21/0 and check-phase-review-receipt-recheck green, and restoring hetero-review-loop.js to 5513adedb6 turns those two tests red; conclusion=both prior must-fixes hold on the recheck path, agree with finalize, fail closed when the demotion cannot be decided, and no in-scope failure remains in this delta",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-mLMHSg",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-mLMHSg",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

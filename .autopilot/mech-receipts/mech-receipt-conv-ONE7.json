@@ -22,7 +22,7 @@
         "🔵 [detached-record-wait] CUT/FOLLOW-UP The bounded wait runs after the assertions it should protect. A slow detached runner can cause intermittent failures. Move the wait before reading each launch record file in a subsequent test reliability change, since this does not affect production dispatch correctness.\nclass: premature-async-assertion\nclass_sites: [\"scripts/tests/dispatch-ticket.test.sh:311\",\"scripts/tests/dispatch-ticket.test.sh:439\",\"scripts/tests/dispatch-ticket.test.sh:467\",\"scripts/tests/dispatch-ticket.test.sh:497\"]"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-GgtJkl",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-GgtJkl",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

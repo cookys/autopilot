@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=per-sha summary plus latest copy in scripts/post-merge-suite.sh and platforms/codex/plugin/scripts/post-merge-suite.sh, completion notify and exits (GREEN / NEW red / BASE COMPARE FAILED), timeout still exiting 3 before that line, over-90 line sent first, help sed 2,38 through the Contract line, inventory row, and post-merge-suite.test.js all-green, over-90, back-to-back, and wide-cap cases; evidence=both scripts write $OUT/post-merge-${short}.json then cp it to post-merge.json, every finished non-timeout run fleet-sends one line and exits 0 only when that line is \"post-merge GREEN on <short>: N suite(s)\", the new back-to-back test keeps both per-sha files and asserts post-merge.json.merged is the second sha with one GREEN send each, and the spec's mainline run has hooks/tests/post-merge-suite.test.sh green while the 7 reds in scripts/post-merge-suite.test.js are the pre-existing develop timeout cases; conclusion=done_when holds (same OUT, two merged shas, both summaries, green notification, assertions fail if the write or the GREEN send is removed) and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-xYuD6k",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-xYuD6k",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=CC-shim 404 classification, passive capture regression assertions, existing endpoint classifications and Codex mirror; evidence=both scripts contain identical status, string-type and model-message guards, generic 404 falls through to accept(), and the new generic-route assertion rejects the previous unconditional classification; conclusion=the diff distinguishes the supplied model-specific and generic 404 cases without weakening existing assertions or introducing a demonstrable product failure",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Etj5OR",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-Etj5OR",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

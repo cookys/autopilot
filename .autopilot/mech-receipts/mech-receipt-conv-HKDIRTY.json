@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=delta vs reviewed head 77498dc8 on hooks/dirty-protected-paths.sh (cleanup + trap EXIT before mktemp), plus the unchanged capture/early-exit/fall-through unlink paths and the rest of the supplied diff as already-reviewed baseline; evidence=cleanup() is defined, replay= is set, and trap 'cleanup' EXIT INT TERM is installed before replay=$(mktemp ...); cleanup no-ops when replay is empty; opt-out/non-repo/clean-tree still exit 0 under the EXIT trap; fall-through still runs node without exec, rm -f \"$replay\", and propagates rc; rollback still execs node before any capture; spec-supplied mainline evidence is prefilter tests PASS 19 assertions and check-tmp-residue-registry with no finding for this file; conclusion=the in-scope delta matches the frozen spec, behavior is unchanged, supplied acceptance evidence passes, and no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-h8RJ4Y",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-h8RJ4Y",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

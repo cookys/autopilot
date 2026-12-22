@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=emit, die_precondition, and disk-guard refused/guard_unreadable ledger paths in both dispatch-hetero.sh copies; kind, optional prompt-file, empty-line, and list columns in both disk-refused-dispatches.js copies; fail-line detail fallback; detached env (_DR_RECORDED, RC_ALARM_LABEL, _DISPATCH_HETERO_SELF); shell and unit acceptance tests; evidence=mirror hunks match; rc 3 still records kind refused and calls die_precondition; die_precondition writes kind precondition_failed with the refusal first line only when _DR_RECORDED is unset and sets the flag only after a successful write; emit clears committed|attached|consumed|verify_timeout, skips a fleet-readonly no_op, and otherwise appends one best-effort row whose kind must match ^[a-z_]+$; the shell test reads the live jsonl and list output (exit 2, precondition_failed, reason text) and the unit tests cover snake_case kind, rejected kind with no row, optional prompt-file, and the new empty line; conclusion=NCR recording, dedup, success clear, mirror parity, and the existing disk-guard refusal gate all hold, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-kw7DWA",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-kw7DWA",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

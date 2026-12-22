@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/lib/own-fault-phrases.{js,json}, platforms/codex/plugin/hooks/lib/own-fault-phrases.{js,json}, and hooks/tests/pm-own-fault-gate.test.js against regex preservation, JSON/RegExp validity, mirror parity, dynamic assertions, and negative-control failure; evidence=all 16 original patterns and case-insensitive flags are preserved in identical order before the 9 new literal patterns, both JS (f6d6db2922) and JSON (5c889545d1) mirror blobs are byte-identical across hooks/lib and platforms/codex/plugin/hooks/lib, all 9 new phrases are mutually substring-disjoint from earlier entries and asserted dynamically via phrases.length and exact judge.judge(turn).phrase equality so reverting the JSON additions fails the test; conclusion=all review criteria are satisfied with no existing gate relaxed and no in-scope MUST-FIX defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-nLXxrM",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-nLXxrM",
       "error": null,
       "usage": {
         "total_tokens": 8754,

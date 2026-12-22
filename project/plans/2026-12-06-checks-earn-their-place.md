@@ -6,7 +6,7 @@ Fleet-Task: 01M8XFDC44ZM2Q405EXSPRGWT1。依 CLAUDE.md「每個檢查要說出�
 
 - 來源：本機 `~/.local/state/autopilot/guard-stats.jsonl`（串流讀，只取 hook/result/seconds/at；at 在 2026-11-22 之後）。block/warn 算擋下。另讀 `stop-aggregator-audit.jsonl`（Stop 成員逐筆）。
 - 「真問題」欄：stats 沒有「這次擋是否真的擋到錯」的標記，也沒有擋下事件與修正 commit 的連結。所以本表用代理量：近 14 天以該 hook 名為題的 `[fix]` commit 數。這數字是**誤報／缺陷修正**，不是真擋下。**真擋下數無法機械得出**；要得到需在 block 事件寫 reason 與 task id（建議另開單）。
-- 本機是非 PM 席（seats-twgame）。PM 專用 hook（pm-*）在這裡全是早退放行，0 擋不代表 PM 席也 0。要刪 PM 專用項，須先取 PM 席的 guard-stats。
+- 本機是非 PM 席（seats-user）。PM 專用 hook（pm-*）在這裡全是早退放行，0 擋不代表 PM 席也 0。要刪 PM 專用項，須先取 PM 席的 guard-stats。
 - Stop 彙整器本機只有 owner-question-guard 49 擋、context-land-gate 15 擋；pm-backlog-stop-gate 在本機 0 擋（非 PM 席不受閘）。
 - 14 天 git 共 2786 個 commit，其中 60 個 `[fix]`。
 

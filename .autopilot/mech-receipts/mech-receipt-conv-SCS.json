@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/seat-config-set.js (dotted --set/--remove-from parse, __proto__/prototype/constructor rejection, lexical plus realpath .claude refusal, preview-before-write, COPYFILE_EXCL backup, wx temp plus rename, sha16 of actual buffers, shell-quoted rollback) and scripts/seat-config-set.test.js plus both doc mirrors; evidence=preview returns before backup and the test keeps the original bytes with only config.json in the directory; before_sha16/after_sha16 hash the read buffer and the written buffer while the test recomputes sha256 from those bytes rather than literals; a second identical --apply prints unchanged and does not add a backup; --remove-from drops every strict match to [\"two\"]; removing the Refusing .claude gate makes the blocked path fail /Refusing .claude/ (ENOENT or a write); no existing gate file is edited; conclusion=the frozen acceptance surfaces hold and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-3ifPxg",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-3ifPxg",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

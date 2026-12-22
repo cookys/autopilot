@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=both changed review paths, their generated mirror, and the fake reviewer and implementer test changes; evidence=both review paths retain the pass comment and add review_rc on failure, the mirror matches, and the new test asserts the rc=2 terminal and ticket comment; conclusion=no concrete in-scope failure is established by the supplied diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ppgqbX",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ppgqbX",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

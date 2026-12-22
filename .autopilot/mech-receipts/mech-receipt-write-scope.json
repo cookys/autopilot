@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/write-scope.js (parseScopeFromBrief, stagedPaths, outsideScope, check and scope CLI), scripts/dispatch-hetero.sh (CLI --write-scope, run_wrapper_write_scope_check, fail-closed handling for unreadable brief and checker errors, emit, write_manifest, classify_outcome, task_fail_line_mode, dispatch_detached_run serialization), scripts/lib/dispatch-residue.js, evals/impl-eval-grader.js, scripts/engine-qualify.js, src/runners/implementer.js, platforms/codex/plugin/ mirror parity across all six mirrored files, docs/scripts-inventory.md, docs/dev/scripts-index.md, scripts/lib/write-scope.test.js, and scripts/dispatch-hetero-diff-secret-scan.test.js; evidence=write-scope.js uses spawnSync with env-stripped git diff --cached --name-only -z --no-renames and exits 1 on violations and 2 on IO/git/usage failures, dispatch-hetero.sh invokes run_wrapper_write_scope_check adjacent to run_wrapper_diff_secret_scan and fails closed on both non-zero brief scope resolution (including unreadable PROMPT_FILE) and non-zero check exits while propagating scope_violation across JSON output, manifest, residue retention, detached serialization, implementer/grader status sets, and byte-identical codex plugin mirrors (matching git blob hashes), with unit, integration, fail-closed, and negative-control tests covering each path; conclusion=all specification requirements and prior g1/g2 findings are satisfied and no concrete in-scope MUST-FIX defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-H1OaLB",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-H1OaLB",
       "error": null,
       "usage": {
         "total_tokens": 46163,

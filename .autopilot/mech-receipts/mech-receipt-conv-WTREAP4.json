@@ -21,7 +21,7 @@
         "🔵 [close-fixture-leak] CUT/FOLLOW-UP The injected close failure throws without releasing the real descriptor. Close tracked descriptors during cleanup to prevent leakage. This affects the test fixture only.\nclass: test-descriptor-leak\nclass_sites: [\"hooks/residue-auto-reap.test.js:438\",\"hooks/residue-auto-reap.test.js:448\"]"
       ],
       "no_finding_proof": "checked=nonblocking manifest opens, descriptor identity, regular-file filtering, close-error isolation, skip accounting, regression tests and Codex mirror; evidence=both production copies have identical changes, O_NONBLOCK is used where available, fstat and reads retain the same descriptor, and failed closes suppress the affected manifest without double-counting prior failures; conclusion=the supplied diff addresses both reachable production failures while preserving existing validation, and the remaining observations concern test infrastructure only",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-FhFBib",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-FhFBib",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

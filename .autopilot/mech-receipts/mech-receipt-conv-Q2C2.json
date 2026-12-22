@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/intake-stats.js, its codex mirror platforms/codex/plugin/scripts/intake-stats.js, scripts/intake-stats.test.js, docs/dev/scripts-index.md, docs/scripts-inventory.md, and the synced codex mirror files (pm-resume.test.js, hetero-dispatch.md, engine-qualified-table.js, seat-config-set.js); evidence=scripts/intake-stats.js and platforms/codex/plugin/scripts/intake-stats.js share identical blob hash be04e9887b, compute all ratios and hot_auto_merged dynamically from fleet tasks --json --envelope without shell invocation, fail closed (exit 3) when envelope is missing or complete !== true, slice each [intake] line only to its own newline, exclude untimed lines and all-untimed tickets from bounded --since windows while reporting no_timestamp, and all five negative controls in scripts/intake-stats.test.js (cases 5, 6, 7, 8, 9) would fail red if their corresponding guards were reverted; conclusion=all Q2C2 convergence, live-computation, negative-control, mirror-parity, and gate-preservation requirements are satisfied with no in-scope MUST-FIX defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-q47LTL",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-q47LTL",
       "error": null,
       "usage": {
         "total_tokens": 44366,

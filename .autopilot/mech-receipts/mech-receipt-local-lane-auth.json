@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=classifyLocalUnavailable precedence in scripts/lib/local-unavailable-reason.js, mirrored copy in platforms/codex/plugin/scripts/lib/local-unavailable-reason.js, and regression test in hooks/tests/dispatch-hetero-local-lane-auth.test.sh; evidence=both mirrored JS files have identical blob hashes before (71c5b67739) and after (600b679e2a), the added anchored /^5\\d\\d$/.test(status) guard only changes behavior when an explicit 5xx HTTP status coincides with a stale 429 quota line in raw logs without affecting 429 or empty-status paths, and the test invokes REASON_JS with --status 503 against the verified quota-log.txt fixture asserting engine_down; conclusion=correctness, mirror parity, security, and test coverage are satisfied with no in-scope MUST-FIX remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-CSKaJN",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-CSKaJN",
       "error": null,
       "usage": {
         "total_tokens": 5232,

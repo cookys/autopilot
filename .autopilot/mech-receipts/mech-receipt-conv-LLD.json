@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=dispatch_detached_run setsid snapshot in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh (LOCAL_LANE/LOCAL_LANE_GATEWAY declare -p, the six declare -f names, mirror equality, existing gates); evidence=both files share index bafd844b2b..95d5b81201 and the same two additive hunks; declare -p and declare -f serialize the live parent values and function bodies beside the existing snapshot lines, with the same 2>/dev/null || true idiom as token_seat_guard and the neighboring declare -p batches; no predicate, sandbox flag, or failure gate is widened; dropping either added line leaves the cited local cc-shim child on unset LOCAL_LANE under set -u or on command-not-found for those six names; conclusion=the LLD convergence step is met on both mirrors from current state, existing gates stay intact, and no in-scope correctness or security failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-HkTtLV",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-HkTtLV",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

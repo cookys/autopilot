@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/context-land-gate.js 的 assessLanding 與 deferClear,hooks/session-start.js,hooks/rolling-input-record.js,hooks/lib/rolling-input.js,hooks/lib/deferred-clear.js 及對應 platforms/codex/plugin 鏡像,hooks/hooks.json 與 baselines/claude-hooks.json,profiles/hook-classes.json 與 profile-catalog.json,scripts/hook-fleet-spawn-allowlist.json,scripts/lib/config-keys.json,plugin.json/.claude-plugin/*.json/README.md/README.zh-TW.md/CLAUDE.md/hooks/README.md/docs/dev/hook-harness-matrix.md 與 hooks/tests/rolling-input.test.sh; evidence=context-land-gate.js 原封不動保留 develop（片 3b）之 assessLanding 與 requestAfterHandoff 重試流程,並完整接入片 3a（含 g1–g4 修正）之 deferClear 與 spawn 匯入;hooks/lib/rolling-input.js（dd9639d09a）,hooks/lib/deferred-clear.js（005c22c5ea）,hook-classes.json（798b313ff5）,profile-catalog.json（b1249bc1ed）,hook-fleet-spawn-allowlist.json（a58ba58460）,config-keys.json（248eea5da6）之根目錄與 codex 鏡像 blob 雜湊完全一致且同時保留 develop 既定項目（含片 7 config-keys 項目與既有 hook/allowlist 項目）與片 3a 新增項目;所有版本號皆維持 develop 的 3.0.0-alpha.14,所有 hook 計數一致由 92（69 default-on,23 opt-in）遞增為 93（70 default-on,23 opt-in）,全差異無衝突殘留或語法錯誤; conclusion=cherry-pick 衝突解法完整保留片 3a 與新 develop（片 3b,7）雙方邏輯,計數與版號,無任何 MUST-FIX 缺陷",
-      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-1CuroC",
+      "raw_log": "/fast/seats-user/tmp/tmpdir/dispatch-review-log-1CuroC",
       "error": null,
       "usage": {
         "total_tokens": 48724,

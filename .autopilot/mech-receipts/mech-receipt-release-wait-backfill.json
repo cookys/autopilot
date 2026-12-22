@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=classification order a–e, release token, envelope/JSON slice, apply argv and exits, spawn argument boundaries, inventory contract, and tests (1)–(5) in both identical script copies; evidence=HANDOFF_STATES, `release:` prefix, readback regex, `--merges --grep Fleet-Task:` plus `sha.slice(0,12)`, and trailing-slash/`.git` component parsing match the header and the `release:widget@<sha12>` fixture; `complete !== true` exits 3; apply uses the 8000 ms progress argv and exits 1 only when `apply_failed > 0`; fleet and git go through `spawnSync` argv arrays; both blobs are `9eb325f519`; conclusion=the header contract, inventory row, and five acceptance tests agree, so no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-CqvMcj",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-CqvMcj",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -1,4 +1,4 @@
-# kimi 包裝搬遷到 lane-launch（PM 01MA5Y4G43：kimi 包裝搬遷，比照 01M9G8VWFX；拒派讀數 /fast/seats-twgame/reports/kimi-refuse-hangar-c051e82150.txt rc=2）
+# kimi 包裝搬遷到 lane-launch（PM 01MA5Y4G43：kimi 包裝搬遷，比照 01M9G8VWFX；拒派讀數 /fast/seats-user/reports/kimi-refuse-hangar-c051e82150.txt rc=2）
 
 Fleet-Task: 01MA5N8HHNY3RAA59AJC8Q92BC
 

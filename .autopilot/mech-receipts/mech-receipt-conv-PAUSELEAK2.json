@@ -20,7 +20,7 @@
         "🔵 [accepted-clear-test-title] CUT/FOLLOW-UP The renamed test claims a same-trip resume, but its accepted-clear assertion correctly excludes resume. Rename it to reflect deferred resume. This affects test readability only.\nclass: misleading-test-title\nclass_sites: [\"hooks/lib/seat-auto-restart.test.js:348\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.test.js:348\"]"
       ],
       "no_finding_proof": "checked=handoff cleanup, accepted-clear ownership, boundary exclusion, SessionStart directory failure, retry expectations and Codex mirrors; evidence=cleanup now depends on handoff and clear acceptance independently of pause outcome, resolved seats resume despite directory resolution failure, regression assertions exercise both failure paths, and mirrored changes match; conclusion=no reachable in-scope product failure or weakened existing gate is evident in the supplied diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-AqUS4G",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-AqUS4G",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

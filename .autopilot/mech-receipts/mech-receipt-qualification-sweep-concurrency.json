@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/qualification-sweep.sh (CLI --concurrency validation, embedded Node roster parsing, plan_sweep, execute_sweep, run_seat), scripts/engine-qualify.js (runImplCasesParallel Atomics.wait timeout), platforms/codex/plugin/scripts/ mirrors, and hooks/tests/qualification-sweep.test.sh (4 concurrency cases); evidence=CLI --concurrency validates positive integers >= 1 with exit 2 and overrides per-seat roster concurrency (validated as integer >= 1 with exit 1) in both plan_sweep and execute_sweep/run_seat, both platforms/codex/plugin/scripts/ mirrors match scripts/ byte-for-byte (blob hashes 121efd4c9e and 32b8dffd0c), runImplCasesParallel bounds Atomics.wait with poolTimeoutMs and throws on timed-out, and hooks/tests/qualification-sweep.test.sh adds all 4 required concurrency cases with no out-of-scope changes or security/injection issues; conclusion=all specification requirements are satisfied across implementation, mirrors, and tests and no concrete in-scope failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-XpmDbX",
+      "raw_log": "/fast/seats-user/tmp/tmpdir/dispatch-review-log-XpmDbX",
       "error": null,
       "usage": {
         "total_tokens": 20141,

@@ -24,4 +24,4 @@ scope:
 ```
 
 ## Review log
-- neon g1（grok g2 交件）FIX-THEN-SHIP preflight-test-env-shadow；本席 XS 修；neon g3 SHIP-AS-IS（/fast/seats-twgame/tmp/gates/f9006/g3.rv）。
+- neon g1（grok g2 交件）FIX-THEN-SHIP preflight-test-env-shadow；本席 XS 修；neon g3 SHIP-AS-IS（/fast/seats-user/tmp/gates/f9006/g3.rv）。

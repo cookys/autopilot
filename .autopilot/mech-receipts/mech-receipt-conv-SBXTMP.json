@@ -21,7 +21,7 @@
         "🔵 [inherited-repo-negative-control] CUT/FOLLOW-UP The claimed red-on-revert case also passes against the supplied baseline because its existing containment predicate rejects the inherited in-repo TMPDIR. Use a writable external inherited directory and assert selection of the pinned fast-root parent to distinguish candidate order. Negative-control strength is excluded from blocking this round.\nclass: ineffective-negative-control\nclass_sites: [\"hooks/tests/dispatch-hetero-local-default.test.sh:1095\",\"hooks/tests/dispatch-hetero-local-default.test.sh:1117\",\"hooks/tests/dispatch-hetero-local-default.test.sh:1122\"]"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-K0Wlji",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-K0Wlji",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

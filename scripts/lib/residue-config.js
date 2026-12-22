@@ -11,10 +11,14 @@
 // version-controlled project JSON config in this repo, so there is no project tier.
 // A malformed value never throws; it falls back to the lower tier's value.
 //
-// tmp_prune: the daily host-wide temp-root prune that rides on `reap --auto` (scripts/lib/tmp-residue.js prune).
+// tmp_prune: opt-in daily host-wide temp-root prune that rides on `reap --auto` (scripts/lib/tmp-residue.js prune).
+// Default false: only residue.tmp_prune=true in config.json or AUTOPILOT_RESIDUE_TMP_PRUNE=1 turns it on; a
+// missing/unreadable/malformed config, a non-boolean value or any other env value stays false.
+// auto_reap: opt-in automatic worktree/tmp reaping (`reap --auto`). Default false: only
+// residue.auto_reap=true in config.json or AUTOPILOT_RESIDUE_AUTO_REAP=1 turns it on; same fallback rules.
 // delete_branches: opt in to deleting branches (reap --auto, reap --yes, close-session). Default false:
 // the sweep still reaps worktrees and tmp, and lists the branches it would have deleted.
-// Defaults: { auto_reap: true, tmp_prune: true, delete_branches: false, lease_hours: 72, archive_branch_days: 14, archive_remind_days: 90, branch_prefixes: [] }.
+// Defaults: { auto_reap: false, tmp_prune: false, delete_branches: false, lease_hours: 72, archive_branch_days: 14, archive_remind_days: 90, branch_prefixes: [] }.
 // archive_remind_days: a refs/archive/<date>/... ref older than this is only LISTED in needs_human (never deleted).
 //
 // Consumers: scripts/repo-residue-sweep.js (auto mode), scripts/lib/worktree-reap.sh
@@ -25,7 +29,7 @@ const os = require('os');
 const path = require('path');
 const { configPath } = require('./config-path.js');
 
-const DEFAULTS = Object.freeze({ auto_reap: true, tmp_prune: true, delete_branches: false, lease_hours: 72, archive_branch_days: 14, archive_remind_days: 90, branch_prefixes: Object.freeze([]) });
+const DEFAULTS = Object.freeze({ auto_reap: false, tmp_prune: false, delete_branches: false, lease_hours: 72, archive_branch_days: 14, archive_remind_days: 90, branch_prefixes: Object.freeze([]) });
 
 function posNum(v) { return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null; }
 function envNum(v) { if (v === undefined || v === '') return null; const n = Number(v); return posNum(n); }

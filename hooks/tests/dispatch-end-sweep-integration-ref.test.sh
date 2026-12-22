@@ -22,6 +22,7 @@ unset GIT_CONFIG_PARAMETERS __es_i 2>/dev/null || true
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.autopilot"
 unset AUTOPILOT_RESIDUE_AUTO_REAP AUTOPILOT_RESIDUE_LEASE_HOURS AUTOPILOT_RESIDUE_DELETE_BRANCHES
+export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
 
 SWEEP="$REPO_ROOT/scripts/repo-residue-sweep.js"
 DISPATCH="$REPO_ROOT/scripts/dispatch-hetero.sh"

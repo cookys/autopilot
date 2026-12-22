@@ -11,6 +11,7 @@ unset GIT_ALLOW_PROTOCOL
 export GIT_CONFIG_COUNT=0
 enable_legacy_scorecard_test_projection
 scrub_session_env
+export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
 
 ALL_SLEEPS=()
 LIVE_SLEEP_PID=""

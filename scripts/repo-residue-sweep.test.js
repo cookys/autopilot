@@ -876,9 +876,9 @@ function runAutoReap(repo, root, hookFile, hookEnv) {
     AUTOPILOT_CONFIG_FILE: configFile,
     AUTOPILOT_RESIDUE_DELETE_BRANCHES: '0',
     AUTOPILOT_RESIDUE_TICKET_RECLAIM: '0',
+    AUTOPILOT_RESIDUE_AUTO_REAP: '1', // explicit opt-in: auto reap is off by default
     ...(hookEnv || {}),
   };
-  delete env.AUTOPILOT_RESIDUE_AUTO_REAP;
   if (!env.AUTOPILOT_FLEET_BIN) env.AUTOPILOT_FLEET_BIN = fakeFleet(root, '{"members":[],"hosts":[]}');
   if (!env.AUTOPILOT_RESIDUE_PROC_ROOT) env.AUTOPILOT_RESIDUE_PROC_ROOT = fakeProc(root);
   const args = [];
@@ -1393,6 +1393,7 @@ for (const name of ['llm-playground-2', 'sandbox-probe-fix', 'llm-playground-3',
         AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root),
         AUTOPILOT_RESIDUE_RECENT_HOURS: '24',
         AUTOPILOT_RESIDUE_DELETE_BRANCHES: '0',
+        AUTOPILOT_RESIDUE_AUTO_REAP: '1', // explicit opt-in: auto reap is off by default
       };
       fs.mkdirSync(env.HOME, { recursive: true });
       const auto = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--auto', '--yes', '--integration-ref', 'develop'], { encoding: 'utf8', env });
@@ -1437,11 +1438,11 @@ function autoEnvFor(root, extra = {}) {
     AUTOPILOT_CONFIG_FILE: configFile,
     AUTOPILOT_RESIDUE_DELETE_BRANCHES: '0',
     AUTOPILOT_RESIDUE_TICKET_RECLAIM: '0',
+    AUTOPILOT_RESIDUE_AUTO_REAP: '1', // explicit opt-in: auto reap is off by default
     AUTOPILOT_FLEET_BIN: fleet,
     AUTOPILOT_RESIDUE_PROC_ROOT: proc,
     ...extra,
   };
-  delete env.AUTOPILOT_RESIDUE_AUTO_REAP;
   return env;
 }
 

@@ -2570,7 +2570,7 @@
       "kind": "config_key",
       "audience": "user",
       "group": "residue",
-      "default": true,
+      "default": false,
       "readers": [
         "scripts/lib/residue-config.js"
       ],
@@ -2579,7 +2579,7 @@
         "AUTOPILOT_RESIDUE_AUTO_REAP",
         "hooks.<stem>"
       ],
-      "summary": "Automatic reaping of finished dispatch worktrees. Does not delete branches (see residue.delete_branches).",
+      "summary": "Opt-in automatic reaping of finished dispatch worktrees (default false; set true to enable). Does not delete branches (see residue.delete_branches).",
       "type": "boolean"
     },
     {
@@ -2649,7 +2649,7 @@
       "kind": "config_key",
       "audience": "user",
       "group": "residue",
-      "default": true,
+      "default": false,
       "readers": [
         "scripts/lib/residue-config.js"
       ],
@@ -2657,7 +2657,7 @@
       "relates": [
         "AUTOPILOT_RESIDUE_TMP_PRUNE"
       ],
-      "summary": "Daily host-wide prune of autopilot temp roots, riding on the automatic reap.",
+      "summary": "Opt-in daily host-wide prune of autopilot temp roots, riding on the automatic reap (default false; set true to enable).",
       "type": "boolean"
     },
     {

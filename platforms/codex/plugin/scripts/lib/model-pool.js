@@ -389,8 +389,15 @@ function classifyFeedPayload(state, rawPayload) {
   if (String(normalized).toLowerCase() === 'no_source' || payloadEmpty(rawPayload)) {
     return { kind: 'no_source', state: normalized };
   }
-  const parsed = parsePayload(rawPayload);
-  if (!parsed) return { kind: 'bad_feed_json', state: normalized };
+  let parsed;
+  if (typeof rawPayload === 'string') {
+    try { parsed = JSON.parse(rawPayload); } catch { return { kind: 'bad_feed_json', state: normalized }; }
+  } else if (rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) {
+    parsed = rawPayload;
+  } else {
+    return { kind: 'bad_feed_json', state: normalized };
+  }
+  if (parsed === null || parsed === '') return { kind: 'no_source', state: normalized };
   if (typeof parsed !== 'object' || Array.isArray(parsed)) return { kind: 'not_object', state: normalized };
   if (Object.keys(parsed).length === 0) return { kind: 'no_source', state: normalized };
   return { kind: 'ok', state: normalized, payload: parsed };
@@ -831,22 +838,30 @@ function selectTrioEntry(entries) {
   const named = (entries || []).filter((row) => row && String(row.name || '') === FEED_NAME);
   if (!named.length) return { why: 'missing' };
   const usable = [];
-  let fallbackWhy = 'missing';
+  let hasFormat = false;
   let formatWhy = '';
+  let hasNoSource = false;
   for (const row of named) {
     const state = row.state == null || String(row.state).trim() === '' ? 'ok' : String(row.state).trim();
     const classified = classifyFeedPayload(state, row.payload);
     if (!TRIO_USABLE_STATES.has(state) || classified.kind !== 'ok') {
-      if (classified.kind === 'bad_feed_json' || classified.kind === 'not_object') formatWhy = classified.kind;
-      else if (state === 'absent' || state === 'no_source') fallbackWhy = state;
-      else if (classified.kind !== 'ok') fallbackWhy = classified.kind;
+      if (classified.kind === 'bad_feed_json' || classified.kind === 'not_object') {
+        hasFormat = true;
+        if (!formatWhy || classified.kind === 'bad_feed_json') formatWhy = classified.kind;
+      } else if (classified.kind === 'no_source') {
+        hasNoSource = true;
+      }
       continue;
     }
     const payload = classified.payload;
     const stamp = Date.parse(String(row.generated_at || payload.generated_at || '')) || 0;
     usable.push({ state, payload, at: stamp });
   }
-  if (!usable.length) return { why: formatWhy || fallbackWhy };
+  if (!usable.length) {
+    if (hasFormat) return { why: formatWhy || 'bad_feed_json' };
+    if (hasNoSource) return { why: 'no_source' };
+    return { why: 'absent' };
+  }
   usable.sort((a, b) => a.at - b.at);
   const pick = usable[usable.length - 1];
   return { entry: { state: pick.state, payload: pick.payload } };

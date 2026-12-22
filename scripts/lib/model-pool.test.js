@@ -863,7 +863,7 @@ test('malformed trio feed with valid cache falls back to builtin as bad_feed_jso
   assert.match(malformed.stderr, /trio: source=builtin reason=bad_feed_json/);
   assert.doesNotMatch(malformed.stderr, /沿用上一份/);
 
-  for (const payload of ['', null, {}]) {
+  for (const payload of ['', null, {}, 'null', '""', '{}']) {
     writeStub(box.bin, feedEntriesBody([{ name: 'fleet.model-pool', state: 'ok', payload }]));
     const empty = runTrio(box);
     assert.equal(empty.status, 0, `${JSON.stringify(payload)}: ${empty.stderr}`);
@@ -913,6 +913,33 @@ test('trio duplicate named entries keep a format error over an empty sibling in 
   assert.equal(emptyOut.stale, true);
   assert.deepEqual(emptyOut.models, ['claude-opus-5-6:xhigh', 'gpt-6.3-astra:high', 'gemini-4-neon-high']);
   assert.match(bothEmpty.stderr, /沿用上一份/);
+});
+
+test('trio empty payload with ok and absent states reuses stale cache in either order', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedEntriesBody([poolEntry(trioDoc())]));
+  const first = runLoadModelPool(box);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).source, 'feed');
+  const cacheFile = path.join(box.auto, 'model-pool.cache.json');
+  const past = new Date(Date.now() - 120000);
+  fs.utimesSync(cacheFile, past, past);
+
+  const okEmpty = { name: 'fleet.model-pool', state: 'ok', payload: '' };
+  const absentEmpty = { name: 'fleet.model-pool', state: 'absent', payload: '' };
+  for (const entries of [[okEmpty, absentEmpty], [absentEmpty, okEmpty]]) {
+    writeStub(box.bin, feedEntriesBody(entries));
+    const r = runTrio(box);
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.source, 'cache');
+    assert.equal(out.reason, 'no_source');
+    assert.equal(out.state, 'stale');
+    assert.equal(out.stale, true);
+    assert.deepEqual(out.models, ['claude-opus-5-6:xhigh', 'gpt-6.3-astra:high', 'gemini-4-neon-high']);
+    assert.match(r.stderr, /沿用上一份/);
+    assert.match(r.stderr, /trio: source=cache version=2 state=stale age=\d+s type=general/);
+  }
 });
 
 test('no_source feed rejects a cached transcript widened to openai and falls back Claude only', () => {

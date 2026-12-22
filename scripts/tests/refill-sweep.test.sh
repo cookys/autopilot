@@ -1173,6 +1173,107 @@ grep -q 'lock list' "$LQ_DIR/fleet-calls" 2>/dev/null && old_scan=1
 assert_eq "$old_scan" '1' 'large queue OLD NEG: argv E2BIG falls back to the full scan'
 unset AUTOPILOT_REFILL_OK_FILE
 
+# ---- opt-in absent: a row with no refill_ok field and no list entry is not a candidate ----
+# A small queue with one ticket that carries no refill_ok field and is not in the local
+# transitional list: --dry-run must keep it out of the candidates and never dispatch it.
+# Negative controls mutate copies of the script and its lib (never the originals), like the
+# large-queue OLD NEG above: A treats an absent field as marked; B drops the mark check so
+# every row passes. Each control must put the ticket into the candidates, so the positive
+# assertion above would fail.
+OPTIN_TICKET=01MAF66Q4AGGJJN8P9SA8T8MFG
+OPTIN_DIR="$TEST_TMP/optin-absent"
+mkdir -p "$OPTIN_DIR"
+rm -f "$OPTIN_DIR/refill-ok.tsv"
+make_locks 0
+board_live 0
+printf '%s\n' "[{\"task_id\":\"$OPTIN_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"no opt-in field ticket\"}]" > "$FAKE_DIR/queue"
+optin_run() { # <script> -> stdout
+  AUTOPILOT_REFILL_OK_FILE="$OPTIN_DIR/refill-ok.tsv" \
+    REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" \
+    REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" \
+    REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" \
+    bash "$1" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$OPTIN_DIR/stderr"
+}
+optin_copy() { # <dir> — scratch copy of the sweep script + the lib files it reads
+  mkdir -p "$1/lib"
+  cp "$SCRIPT" "$1/refill-sweep.sh"
+  cp "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$1/lib/dispatch-eligibility.js"
+  cp "$REPO_ROOT/scripts/lib/dispatch-skip.js" "$1/lib/dispatch-skip.js"
+  cp "$REPO_ROOT/scripts/lib/refill-pick-skip.js" "$1/lib/refill-pick-skip.js"
+  cp "$REPO_ROOT/scripts/lib/refill-optin.js" "$1/lib/refill-optin.js"
+  cp "$REPO_ROOT/scripts/lib/refill-defaults.json" "$1/lib/refill-defaults.json"
+  cp "$REPO_ROOT/scripts/lib/state-dir.js" "$1/lib/state-dir.js"
+}
+out="$(optin_run "$SCRIPT")"; optin_rc=$?
+assert_eq "$optin_rc" '0' 'optin-absent: dry run exits 0'
+assert_contains "$out" '"no_refill_optin_skipped":1' 'optin-absent: the unmarked ticket is counted skipped'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$OPTIN_TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'optin-absent: a ticket with no refill_ok field stays out of the candidates'
+fi
+assert_file_absent "$FAKE_DIR/refill-called" 'optin-absent: the unmarked ticket is never dispatched'
+# Control A: absent field treated as marked.
+MUT_OPTIN_A="$OPTIN_DIR/mutant-a"
+optin_copy "$MUT_OPTIN_A"
+python3 - "$MUT_OPTIN_A/lib/refill-optin.js" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "  if (v === null || v === undefined || v === '') {\n    return !!(list && list.get(row.task_id || row.id) === 'yes')\n  }"
+new = "  if (v === null || v === undefined || v === '') {\n    return true\n  }"
+assert old in s
+s = s.replace(old, new)
+open(p, 'w').write(s)
+PY
+if cmp -s "$REPO_ROOT/scripts/lib/refill-optin.js" "$MUT_OPTIN_A/lib/refill-optin.js"; then
+  fail 'optin-absent mutant A: opt-in copy identical to the real module (mutation anchor missed)'
+else
+  out_mut_a="$(optin_run "$MUT_OPTIN_A/refill-sweep.sh")"
+  assert_contains "$out_mut_a" '"startable":1' 'optin-absent mutant A: absent field treated as marked reaches the candidates'
+  if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out_mut_a" "$OPTIN_TICKET"; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail 'optin-absent mutant A: the absent-field ticket is dispatched when absence is treated as marked'
+  fi
+fi
+# Control B: the mark check is removed entirely so every row passes (script prescan + lib).
+MUT_OPTIN_B="$OPTIN_DIR/mutant-b"
+optin_copy "$MUT_OPTIN_B"
+python3 - "$MUT_OPTIN_B/refill-sweep.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "      if (isRefillOptedIn(r, list)) marked++; else skipped++;"
+new = "      marked++;"
+assert old in s
+s = s.replace(old, new)
+open(p, 'w').write(s)
+PY
+python3 - "$MUT_OPTIN_B/lib/dispatch-eligibility.js" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "    if (!isRefillOptedIn(row, c.optin.list)) {\n      return { ok: false, reason: 'no_refill_optin' }\n    }"
+new = "    if (false) {\n      return { ok: false, reason: 'no_refill_optin' }\n    }"
+assert old in s
+s = s.replace(old, new)
+open(p, 'w').write(s)
+PY
+if cmp -s "$SCRIPT" "$MUT_OPTIN_B/refill-sweep.sh" || cmp -s "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUT_OPTIN_B/lib/dispatch-eligibility.js"; then
+  fail 'optin-absent mutant B: copy identical to the original (mutation anchor missed)'
+else
+  out_mut_b="$(optin_run "$MUT_OPTIN_B/refill-sweep.sh")"
+  assert_contains "$out_mut_b" '"startable":1' 'optin-absent mutant B: every row passes without the mark check'
+  if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out_mut_b" "$OPTIN_TICKET"; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail 'optin-absent mutant B: the unmarked ticket is dispatched once the mark check is gone'
+  fi
+fi
+# Restore the default open queue the later cases expect.
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
+
 # Fleet discovery must work without a PATH entry, and lock warnings stay on stderr.
 mkdir -p "$HOME/.local/bin"
 cp "$FAKE_DIR/fleet" "$HOME/.local/bin/fleet"

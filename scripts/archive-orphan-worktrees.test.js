@@ -864,6 +864,29 @@ test('an --archive-dir symlink into --root is refused with exit 2 and writes or 
   assert.equal(fs.existsSync(path.join(f.out, 'manifest.jsonl')), false, 'nothing was written');
 });
 
+test('an --archive-dir symlink into a dotdot-prefixed orphan directory is refused with exit 2 and writes or deletes nothing', () => {
+  const f = fixture('symlink-dotdot-name', { classes: { '..wt': 'orphan' } });
+  const d = f.dirs['..wt'];
+  const inner = path.join(d, 'node_modules');
+  fs.mkdirSync(inner, { recursive: true });
+  fs.writeFileSync(path.join(inner, 'pkg.txt'), 'keep\n');
+  fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+  fs.symlinkSync(inner, f.out);
+  age(f.root);
+  const beforeRoot = listing(f.root);
+  const beforeTarget = listing(inner);
+
+  const r = spawnSync(process.execPath,
+    [TOOL, '--root', f.root, '--archive-dir', f.out, '--apply'], { encoding: 'utf8' });
+
+  assert.equal(r.status, 2, `exit code is 2 (stderr: ${r.stderr})`);
+  assert.match(r.stderr, /must not be inside --root/, 'the refusal names the containment');
+  assert.equal(listing(f.root), beforeRoot, '--root is unchanged');
+  assert.equal(listing(inner), beforeTarget, 'the symlink target is unchanged');
+  assert.equal(fs.existsSync(d), true, 'the orphan directory survived');
+  assert.equal(fs.existsSync(path.join(f.out, 'manifest.jsonl')), false, 'nothing was written');
+});
+
 test('a same-length, same-mtime content swap during packing keeps the directory', () => {
   const f = fixture('swap-mtime', { classes: { 'wt-orphan': 'orphan' } });
   const d = f.dirs['wt-orphan'];

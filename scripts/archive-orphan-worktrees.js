@@ -387,7 +387,8 @@ function isVolatile(dir) {
 
 function insideOf(child, parent) {
   const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  const outside = rel === '..' || rel.startsWith(`..${path.sep}`);
+  return !outside && !path.isAbsolute(rel);
 }
 
 function nearestExisting(p) {

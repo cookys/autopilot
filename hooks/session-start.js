@@ -807,6 +807,47 @@ function slimCheckpoint(text) {
   return out.replace(/\s+$/, '');
 }
 
+// Slim pointer lines (clear / startup only, when the volatile blocks were parked): the first turn after a
+// /clear is often a background notification, not a user prompt, so the parked resume block would never
+// surface. Three lines ride directly instead: the seat's latest handoff path, the 未結 / 在途 counts parsed
+// from the resume block already read this run (never fabricated: an unparseable count is 沒讀到, never 0),
+// and a pointer to run fleet pm resume for the full list. The parked block itself is untouched.
+function latestHandoffPath(payload, env) {
+  try {
+    const seat = require('./lib/pm-resume.js').resolveSeat(payload, env);
+    if (!seat || !seat.member) return null;
+    const hread = require('../scripts/lib/handoff-read.js');
+    const member = hread.seatOfAddress(seat.member);
+    if (!member) return null;
+    const store = require('../scripts/lib/handoff-store.js');
+    const dir = store.resolveDir(member, seat.address, env);
+    const name = store.readPointer(dir, 'LATEST') || store.handoffFiles(dir).pop();
+    if (!name) return null;
+    const file = path.join(dir, name);
+    return fs.existsSync(file) ? file : null;
+  } catch { return null; }
+}
+
+function parseResumeCounts(text) {
+  const src = String(text || '');
+  const open = /未結\s+(\d+)/.exec(src);
+  let inflight = null;
+  const arr = /在途\s*(\[[\s\S]*?\])/.exec(src);
+  if (arr) {
+    try { inflight = JSON.parse(arr[1]).filter((e) => e && e.status === 'running').length; }
+    catch { inflight = (arr[1].match(/"status"\s*:\s*"running"/g) || []).length; }
+  }
+  return { open: open ? Number(open[1]) : null, inflight };
+}
+
+function clearPointerLines({ source, moveVolatile, resumeBlock, payload, env }) {
+  if (!moveVolatile || (source !== 'clear' && source !== 'startup')) return '';
+  const { open, inflight } = parseResumeCounts(resumeBlock);
+  const num = (n) => (n === null ? '沒讀到' : `${n} 張`);
+  const handoff = latestHandoffPath(payload, env);
+  return `交接檔：${handoff || '沒讀到'}\n未結 ${num(open)}、在途 ${num(inflight)}\n動手前先跑 fleet pm resume，看完整在途單。`;
+}
+
 function run() {
   try {
     const homeDir = os.homedir();
@@ -1108,6 +1149,8 @@ function run() {
     // and delivered once with the first UserPromptSubmit (advisory-relay). Compaction keeps its blocks here: recovery cannot wait.
     const slim = slimPrefixActive(payload, homeDir);
     let moveVolatile = slim && source !== 'compact';
+    // The pointer lines below parse the resume block as read, before the park clears it.
+    const resumeTextForPointer = resumeBlock;
     let parked = '';
     if (moveVolatile) {
       const parts = [volatileBaseLines(cwd), intentHint, handoffInjected, disableWarning, budgetWarning ? `\n\n${budgetWarning}` : '', updateNotice ? `\n\n${updateNotice}` : '', resumeBlock];
@@ -1217,8 +1260,9 @@ function run() {
         require('../scripts/lib/compaction-handoff.js').recordCoverage({ sessionId: payload.session_id, text });
       } catch { /* measurement only */ }
     }
+    const pointerLines = clearPointerLines({ source, moveVolatile, resumeBlock: resumeTextForPointer, payload, env: process.env });
     const output = buildSessionStartOutput({
-      context: budget.text,
+      context: pointerLines ? `${budget.text}\n${pointerLines}` : budget.text,
       claudePluginRoot: process.env.CLAUDE_PLUGIN_ROOT,
     });
     process.stdout.write(JSON.stringify(output, null, 2).replace(/\r\n/g, '\n') + '\n');

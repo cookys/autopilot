@@ -68,6 +68,7 @@
 const fs = require('fs');
 const path = require('path');
 const { resolveFleetSeat } = require('../_shared/fleet-seat.js');
+const { whoamiSession, bin: fleetBin } = require('../../scripts/lib/fleet-task.js');
 const { resolveLiveDir } = require('../../scripts/lib/live-state-dir.js');
 
 const NAMESPACE = 'autopilot';
@@ -345,11 +346,38 @@ function isPmSeat() {
   return resolveFleetSeat({}) === 'pm';
 }
 
-// The actor of an audit row: this seat's fleet address (host suffix stripped), or 'unknown'.
-function actorAddress(env) {
+// A fleet address without its @host suffix and surrounding whitespace.
+function cleanAddress(v) {
+  return String(v || '').trim().replace(/@.*$/, '');
+}
+
+// The actor of an audit row: this seat's fleet address, taken from the first source that has a
+// value: (1) FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS; (2) whoamiSession for the session id
+// (CLAUDE_CODE_SESSION_ID, else the caller-supplied session id), with the @host suffix stripped;
+// (3) when that address is the CLI's own `fleet-cli` identity, its first two segments plus
+// FLEET_SEAT (the CLI identity is not a seat); (4) otherwise 'unknown'. Every lookup is wrapped:
+// a failed/timed-out/throwing whoami only yields 'unknown' and never blocks the audit or bypass.
+function actorAddress(env, sessionId) {
   const e = env || process.env;
-  const raw = String((e && (e.FLEET_ADDRESS || e.AUTOPILOT_FLEET_ADDRESS)) || '').trim();
-  return raw.replace(/@.*$/, '') || 'unknown';
+  const raw = cleanAddress(e && (e.FLEET_ADDRESS || e.AUTOPILOT_FLEET_ADDRESS));
+  if (raw) return raw;
+  const sid = String((e && e.CLAUDE_CODE_SESSION_ID) || sessionId || '').trim();
+  if (!sid) return 'unknown';
+  let addr = '';
+  try {
+    const res = whoamiSession(sid, { timeoutMs: 1500, env: e, binPath: fleetBin(e) });
+    if (res && res.ok && res.address) addr = cleanAddress(res.address);
+  } catch {
+    addr = '';
+  }
+  if (!addr) return 'unknown';
+  const parts = addr.split('/');
+  if (parts[parts.length - 1] === 'fleet-cli') {
+    const seat = cleanAddress(e && e.FLEET_SEAT);
+    if (!seat || parts.length < 3) return 'unknown';
+    return `${parts[0]}/${parts[1]}/${seat}`;
+  }
+  return addr;
 }
 
 // The audit target: the 26-char Crockford task id, else a fleet seat address, extracted from the
@@ -439,14 +467,14 @@ function auditFile(env) {
 // Append one JSON audit line for a bypass and return the file written (null when the write
 // failed). record: {op, target, skipped, reason}. Best-effort: never throws — a failed audit
 // must never break a guard.
-function audit(record, env) {
+function audit(record, env, sessionId) {
   try {
     const e = env || process.env;
     const r = record && typeof record === 'object' ? record : {};
     const row = {
       namespace: NAMESPACE,
       atMs: Date.now(),
-      actor: actorAddress(e),
+      actor: actorAddress(e, r.sessionId || r.session_id || sessionId),
       target: typeof r.target === 'string' && r.target ? r.target : null,
       op: typeof r.op === 'string' ? r.op : '',
       skipped: Array.isArray(r.skipped) ? r.skipped.map((s) => String(s)) : [],
@@ -461,4 +489,4 @@ function audit(record, env) {
   }
 }
 
-module.exports = { decision, forceReason, targetOf, isPmSeat, audit, auditFile, NOT_PM_TAG, NAMESPACE, MAX_REASON };
+module.exports = { decision, forceReason, targetOf, isPmSeat, actorAddress, audit, auditFile, NOT_PM_TAG, NAMESPACE, MAX_REASON };

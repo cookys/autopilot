@@ -528,6 +528,130 @@ test('lib: audit writes one fleet-shaped line under the live-state base and a re
   }
 });
 
+function writeFakeFleet(home, { addr, exitCode = 0, sleepSec = 0 } = {}) {
+  const fleet = path.join(home, 'fleet');
+  const calls = path.join(home, 'fleet-calls.log');
+  fs.writeFileSync(calls, '');
+  let body = `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(calls)}\n`;
+  if (sleepSec) body += `exec sleep ${sleepSec}\n`;
+  else if (addr !== undefined) body += `printf '%s\\n' ${JSON.stringify(addr)}\n`;
+  body += `exit ${exitCode}\n`;
+  fs.writeFileSync(fleet, body, { mode: 0o755 });
+  return { fleet, calls };
+}
+
+function actorEnv(home, fleet, extra = {}) {
+  return {
+    PATH: process.env.PATH,
+    HOME: home,
+    XDG_STATE_HOME: path.join(home, 'state'),
+    AUTOPILOT_LIVE_DIR: path.join(home, 'live'),
+    FLEET_BIN: fleet,
+    AUTOPILOT_IDENTITY_CACHE: '0',
+    ...extra,
+  };
+}
+
+function lastAuditRow(home) {
+  const file = path.join(home, 'live', 'pm-force-audit.jsonl');
+  const rows = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  return rows[rows.length - 1];
+}
+
+test('lib: audit actor resolves from whoamiSession when no address env is set', () => {
+  const home = mkScratch('pm-force-actor-whoami-');
+  try {
+    const { fleet, calls } = writeFakeFleet(home, { addr: 'ns/ctl/pm--claude@abc' });
+    const env = actorEnv(home, fleet, { CLAUDE_CODE_SESSION_ID: 'sess-actor-whoami' });
+    pmForce.audit({ op: 'Bash', skipped: [], reason: 'r' }, env);
+    assert.equal(lastAuditRow(home).actor, 'ns/ctl/pm--claude');
+    assert.match(fs.readFileSync(calls, 'utf8'), /whoami --session sess-actor-whoami/);
+  } finally {
+    rmScratch(home);
+  }
+});
+
+test('lib: audit actor replaces a fleet-cli whoami address with FLEET_SEAT, else unknown', () => {
+  const home = mkScratch('pm-force-actor-seat-');
+  try {
+    const { fleet } = writeFakeFleet(home, { addr: 'ns/ctl/fleet-cli' });
+    const withSeat = actorEnv(home, fleet, { CLAUDE_CODE_SESSION_ID: 'sess-actor-seat-1', FLEET_SEAT: 'pm--claude' });
+    pmForce.audit({ op: 'Bash', skipped: [], reason: 'r' }, withSeat);
+    assert.equal(lastAuditRow(home).actor, 'ns/ctl/pm--claude');
+    const noSeat = actorEnv(home, fleet, { CLAUDE_CODE_SESSION_ID: 'sess-actor-seat-2' });
+    pmForce.audit({ op: 'Bash', skipped: [], reason: 'r' }, noSeat);
+    assert.equal(lastAuditRow(home).actor, 'unknown');
+  } finally {
+    rmScratch(home);
+  }
+});
+
+test('lib: whoami failure or timeout leaves actor unknown and still writes the audit row', () => {
+  const failHome = mkScratch('pm-force-actor-fail-');
+  try {
+    const { fleet } = writeFakeFleet(failHome, { exitCode: 3 });
+    const env = actorEnv(failHome, fleet, { CLAUDE_CODE_SESSION_ID: 'sess-actor-fail' });
+    const file = pmForce.audit({ op: 'Bash', target: ID26, skipped: [], reason: 'r' }, env);
+    assert.equal(file, path.join(failHome, 'live', 'pm-force-audit.jsonl'));
+    const row = lastAuditRow(failHome);
+    assert.equal(row.actor, 'unknown');
+    assert.equal(row.target, ID26);
+  } finally {
+    rmScratch(failHome);
+  }
+  const timeoutHome = mkScratch('pm-force-actor-timeout-');
+  try {
+    const { fleet } = writeFakeFleet(timeoutHome, { addr: 'ns/ctl/pm--claude', sleepSec: 5 });
+    const env = actorEnv(timeoutHome, fleet, { CLAUDE_CODE_SESSION_ID: 'sess-actor-timeout' });
+    const file = pmForce.audit({ op: 'Bash', target: ID26, skipped: [], reason: 'r' }, env);
+    assert.equal(file, path.join(timeoutHome, 'live', 'pm-force-audit.jsonl'));
+    const row = lastAuditRow(timeoutHome);
+    assert.equal(row.actor, 'unknown');
+    assert.equal(row.target, ID26);
+  } finally {
+    rmScratch(timeoutHome);
+  }
+});
+
+test('lib: an address env skips the whoami lookup entirely', () => {
+  const home = mkScratch('pm-force-actor-env-');
+  try {
+    const { fleet, calls } = writeFakeFleet(home, { addr: 'ns/ctl/should-not-be-used' });
+    const env = actorEnv(home, fleet, {
+      FLEET_ADDRESS: 'ns/ctl/pm--claude@host',
+      CLAUDE_CODE_SESSION_ID: 'sess-actor-env',
+    });
+    pmForce.audit({ op: 'Bash', skipped: [], reason: 'r' }, env);
+    assert.equal(lastAuditRow(home).actor, 'ns/ctl/pm--claude');
+    assert.equal(fs.readFileSync(calls, 'utf8'), '');
+  } finally {
+    rmScratch(home);
+  }
+});
+
+test('lib negative control: removing the whoami lookup makes the session actor case fail', () => {
+  const home = mkScratch('pm-force-actor-mutant-');
+  const srcPath = path.join(__dirname, 'pm-force.js');
+  const mutantPath = path.join(__dirname, `.pm-force-mutant-${process.pid}-${Date.now()}.js`);
+  try {
+    const src = fs.readFileSync(srcPath, 'utf8');
+    const needle = '    const res = whoamiSession(sid, { timeoutMs: 1500, env: e, binPath: fleetBin(e) });';
+    const mutated = src.replace(needle, '    const res = { ok: false, address: null };');
+    assert.notEqual(mutated, src, 'mutation anchor must hit');
+    fs.writeFileSync(mutantPath, mutated);
+    const mutant = require(mutantPath);
+    const { fleet } = writeFakeFleet(home, { addr: 'ns/ctl/pm--claude@abc' });
+    const env = actorEnv(home, fleet, { CLAUDE_CODE_SESSION_ID: 'sess-actor-mutant' });
+    const realFile = pmForce.audit({ op: 'Bash', skipped: [], reason: 'r' }, env);
+    assert.equal(JSON.parse(fs.readFileSync(realFile, 'utf8').trim()).actor, 'ns/ctl/pm--claude');
+    mutant.audit({ op: 'Bash', skipped: [], reason: 'r' }, env);
+    assert.equal(lastAuditRow(home).actor, 'unknown');
+  } finally {
+    rmScratch(home);
+    fs.rmSync(mutantPath, { force: true });
+  }
+});
+
 test('structural: exactly the three guard hooks call lib/pm-force.js (red-line guards do not)', () => {
   const target = path.join(HOOKS, 'lib', 'pm-force.js');
   const callers = new Set();

@@ -927,6 +927,7 @@ function main() {
           target: pf.target,
           skipped: ['pm-intake-c'],
           reason: pf.reason,
+          session_id: obj.session_id,
         }, process.env);
         process.stderr.write(`pm-intake-c: pm-force 放行（${pf.reason}），已寫稽核。\n`);
         return;

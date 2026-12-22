@@ -29,15 +29,11 @@ function rmAll() { for (const d of made.splice(0)) fs.rmSync(d, { recursive: tru
 test.after(rmAll);
 process.on('exit', rmAll);
 
-// Rules 1-3 fixtures use `ls` as filler; rule 4 would deny them first, so it is off unless `lsDefault` (rule 4 tests).
-function run(cmd, { shell = 'bash', extra = {}, env = {}, lsDefault = false } = {}) {
+function run(cmd, { shell = 'bash', extra = {}, env = {} } = {}) {
   const home = mk('blg-home-');
   const live = mk('blg-live-');
   // An ambient knob must not leak in: only the `env` argument may set it.
   const baseEnv = { ...process.env };
-  delete baseEnv.AUTOPILOT_BASH_GUARD_PKILL_MODE;
-  delete baseEnv.AUTOPILOT_BASH_GUARD_LS_MODE;
-  delete baseEnv.AUTOPILOT_BASH_GUARD_BUSY_LOOP_MODE;
   delete baseEnv.AUTOPILOT_BASH_GUARD_RMVAR_MODE;
   delete baseEnv.AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE;
   delete baseEnv.AUTOPILOT_BASH_GUARD_SHARED_RM_MODE;
@@ -53,7 +49,7 @@ function run(cmd, { shell = 'bash', extra = {}, env = {}, lsDefault = false } = 
     }),
     encoding: 'utf8',
     env: {
-      ...baseEnv, HOME: home, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_BASH_GUARD_SHELL: shell, ...(lsDefault ? {} : { AUTOPILOT_BASH_GUARD_LS_MODE: 'off' }), ...env,
+      ...baseEnv, HOME: home, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_BASH_GUARD_SHELL: shell, ...env,
     },
   });
   let out = null;
@@ -66,111 +62,10 @@ function run(cmd, { shell = 'bash', extra = {}, env = {}, lsDefault = false } = 
     ctx: (h && h.additionalContext) || '',
     reason: (h && h.permissionDecisionReason) || '',
     status: r.status,
+    stdout: r.stdout,
+    stderr: r.stderr,
   };
 }
-
-// ---- Rule 2: pkill/pgrep -f without [x] => DENY by default (BL-0148; was warn-only BL-0019) ----
-// Cases are data, run through the real hook; the command text never reaches a live Bash tool call.
-const PK_DENY = [
-  'until ! pgrep -f "selftest-s1-winb.sh all" >/dev/null; do sleep 20; done',
-  'until ! pgrep -f "selftest-stub-s0c.sh nospace2" >/dev/null; do sleep 15; done; sleep 5',
-  'pkill -f dispatch-review', 'pkill -f vllm', 'sudo pkill -f -9 vllm', 'sudo pkill -9 -f foo',
-  'pgrep -af "s1-winb-runner" | head', 'pgrep -fa "my server"',
-  'n=$(pgrep -fc stub_server)', 'echo "count: $(pgrep -fc runner)"',
-  'x; /usr/bin/pgrep --full foo',
-  'while true; do\npgrep -f foo || break; sleep 5; done',
-  'test -n "`pgrep -f bar`"', 'kill $(pgrep -f myserver)', 'echo `pgrep -f foo`',
-  'pgrep -u me -f foo', 'pkill -u me -f "my server"',
-  "cat > f <<'EOF'\ndata\nEOF\npkill -f vllm",
-  "pkill -f 'vllm serve'",
-  'git commit -m "see `pgrep -f x`"',
-  // BL-0153: shapes that really match the shell running the call
-  "bash <<'EOF'\npgrep -f foo\nEOF", "cat <<'EOF' | bash\npkill -f foo\nEOF",
-  "cat > /tmp/x.sh <<'EOF'\npgrep -f foo\nEOF\nbash /tmp/x.sh", "cat > x.sh <<'EOF'\npkill -f foo\nEOF\nchmod +x x.sh\n./x.sh",
-  'P=foo; pgrep -f "$P"', 'P=foo\npkill -f ${P}', 'a=fo; b=o; pgrep -f "$a$b"; echo foo',
-  'echo 1 | xargs pkill -f foo', 'eval "pkill -f foo"', "eval 'pgrep -f foo'", 'watch pgrep -f foo', "watch -n 2 'pgrep -f foo'",
-  '\\pkill -f foo', "'pkill' -f foo", 'command pkill -f foo',
-  "pgrep -f '[f]oo'; echo foo", // the bracket guards one occurrence, the other still matches
-  'pkill -f -HUP foo', 'pgrep -f -d , foo', 'pgrep -if FOO; echo foo',
-];
-for (const cmd of PK_DENY) {
-  test(`rule2 denies: ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true);
-    assert.match(r.reason, /pkill-self-match/);
-  });
-}
-const PK_ALLOW = [
-  "pkill -f '[d]ispatch-review'", 'pgrep -f "[f]oo bar"', 'pkill node', 'pkill -x node', 'echo "pkill -f foo"', 'pkill -f "$PAT"',
-  'pgrep -u me -f "[f]oo"', 'pkill -P 1 -fa "[f]oo"', 'pgrep -f --uid me "[f]oo"',
-  'pgrep -f "[s]elftest-s1-winb.sh all"', 'pgrep -x las', 'pgrep -c -x las', 'kill -0 "$(cat out/runner.pid)"',
-  'grep -n pgrep doc/x.md', 'echo "never use pkill -f"',
-  'git commit -qm "hooks: deny self-matching pgrep -f / pkill -f in Bash"', "git commit -m 'x: pgrep -f foo is bad'",
-  'grep -c "pgrep -f" notes.md', 'echo unbalanced "quote',
-  "cat >> notes.md <<'EOF'\nany literal `pgrep -f X` hits the wrapper shell\nEOF\ngrep -c x notes.md",
-  'cat > f <<EOF\npkill -f vllm\nEOF',
-  "echo 'use `pgrep -f x` never'",
-  "pgrep -f '[s]elftest'",
-  // BL-0153 look-alikes: patterns that cannot match this call's own text
-  "pkill -f '[fF]oo'", "pgrep -f '^x'", "pgrep -f 'x\\.py'", "pgrep -f -d , '[f]oo'", "pgrep -d , -f '^zzz'", 'pgrep -f "foo$"',
-  'a=fo; b=o; pgrep -f "$a$b"', 'P=[f]oo; pgrep -f "$P"', 'kill "$(cat x.pid)"', 'pgrep -x foo', 'pgrep -fx "[f]oo"',
-  'echo "pkill -f foo" | cat', 'echo "eval pkill -f foo"', 'grep -n "watch pgrep -f" notes.md', 'echo "\\pkill -f foo"',
-  "cat > x.sh <<'EOF'\npgrep -f foo\nEOF\ncat x.sh", // written, never run: data
-  "cat <<'EOF' | grep pgrep\npgrep -f foo\nEOF",
-  'eval "pkill -x foo"', "watch -n 2 'pgrep -fa [f]oo'", 'pkill -f "[v]llm"; true',
-];
-for (const cmd of PK_ALLOW) {
-  test(`rule2 allows: ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, false);
-    assert.doesNotMatch(r.ctx, /pkill-self-match/);
-  });
-}
-test('rule2 deny message names the alternatives', () => {
-  const r = run('pkill -f foo');
-  assert.match(r.reason, /pidfile/);
-  assert.match(r.reason, /PID/);
-  assert.match(r.reason, /variable/);
-  assert.match(r.reason, /AUTOPILOT_BASH_GUARD_PKILL_MODE/);
-});
-// Knob: env AUTOPILOT_BASH_GUARD_PKILL_MODE or ~/.autopilot/config.json depth0_delegate_gate.pkill_self_match.
-test('rule2 knob warn: back to advisory (the old BL-0019 behaviour)', () => {
-  const r = run('pgrep -f foo', { env: { AUTOPILOT_BASH_GUARD_PKILL_MODE: 'warn' } });
-  assert.strictEqual(r.deny, false);
-  assert.match(r.ctx, /pkill-self-match/);
-});
-test('rule2 knob off: silent', () => {
-  const r = run('pgrep -f foo', { env: { AUTOPILOT_BASH_GUARD_PKILL_MODE: 'off' } });
-  assert.strictEqual(r.deny, false);
-  assert.doesNotMatch(r.ctx, /pkill-self-match/);
-});
-test('rule2 knob deny: explicit deny', () => {
-  assert.strictEqual(run('pgrep -f foo', { env: { AUTOPILOT_BASH_GUARD_PKILL_MODE: 'deny' } }).deny, true);
-});
-test('rule2 knob garbage falls back to the deny default', () => {
-  assert.strictEqual(run('pgrep -f foo', { env: { AUTOPILOT_BASH_GUARD_PKILL_MODE: 'bogus' } }).deny, true);
-});
-test('rule2 knob via config.json', () => {
-  const home = mk('blg-cfg-');
-  fs.mkdirSync(path.join(home, '.autopilot'));
-  fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify({ depth0_delegate_gate: { pkill_self_match: 'warn' } }));
-  const env = { ...process.env, HOME: home, AUTOPILOT_CONFIG_FILE: path.join(home, '.autopilot', 'config.json'), AUTOPILOT_LIVE_DIR: mk('blg-live-'), AUTOPILOT_BASH_GUARD_SHELL: 'bash' };
-  delete env.AUTOPILOT_BASH_GUARD_PKILL_MODE;
-  const r = spawnSync('node', [HOOK], {
-    input: JSON.stringify({ tool_name: 'Bash', session_id: 'blg', cwd: home, tool_input: { command: 'pgrep -f foo' } }),
-    encoding: 'utf8',
-    env,
-  });
-  const out = JSON.parse(r.stdout);
-  assert.strictEqual(out.hookSpecificOutput.permissionDecision, undefined);
-  assert.match(out.hookSpecificOutput.additionalContext, /pkill-self-match/);
-});
-test('rule2 denies in warn and block gate modes alike; gate mode off silences it', () => {
-  for (const mode of ['warn', 'block']) {
-    assert.strictEqual(run('pkill -f foo', { env: { AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE: mode } }).deny, true);
-  }
-  assert.strictEqual(run('pkill -f foo', { env: { AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE: 'off' } }).deny, false);
-});
 
 // ---- Rule 3: zsh only, warn or auto-rewrite ----
 for (const cmd of ['git config a =b', 'echo foo ==x', 'curl https://x.test/a?b=1', 'ls /nonexistent-dir-blg/*.zzz', 'grep -r foo --include=*.zzz .']) {
@@ -195,20 +90,15 @@ test('heredoc in substitution is data (rule 3, zsh)', () => {
 });
 
 test('mode off silences the guard', () => {
-  assert.strictEqual(run('pkill -f myworker').deny, true);
-  const r = run('pkill -f myworker', { env: { AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE: 'off' } });
+  assert.strictEqual(run('rm -rf "$D"').deny, true);
+  const r = run('rm -rf "$D"', { env: { AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE: 'off' } });
   assert.strictEqual(r.deny, false);
 });
 
-test('pkill warning (knob warn) merges with the wait advisory (no early return)', () => {
-  const r = run('pkill -f foo; tail -f /tmp/x.log', { env: { AUTOPILOT_BASH_GUARD_PKILL_MODE: 'warn' } });
-  assert.match(r.ctx, /pkill-self-match/);
+test('rm-var warning (knob warn) merges with the wait advisory (no early return)', () => {
+  const r = run('rm -rf "$D"; tail -f /tmp/x.log', { env: { AUTOPILOT_BASH_GUARD_RMVAR_MODE: 'warn' } });
+  assert.match(r.ctx, /rm-var-target/);
   assert.match(r.ctx, /foreground wait/);
-});
-
-test('rule2 also applies at subagent depth (agent_id present): deny, and warn under the knob', () => {
-  assert.strictEqual(run('pkill -f foo', { extra: { agent_id: 'a1' } }).deny, true);
-  assert.match(run('pkill -f foo', { extra: { agent_id: 'a1' }, env: { AUTOPILOT_BASH_GUARD_PKILL_MODE: 'warn' } }).ctx, /pkill-self-match/);
 });
 
 // ---- Rule 10: zsh-only syntax is rejected before Claude Code's parser prompt ----
@@ -251,12 +141,12 @@ for (const cmd of ['echo ${e}', 'bash -c \'x=${(L)e}\'', "bash -c 'echo ${(L)e}'
 
 // ---- `$(…)` with parens / backticks / nesting in a heredoc body (commit & PR messages) ----
 const MSG2 = [
-  "git commit -m \"$(cat <<'EOF'\nfix: avoid `pkill -f myworker` (note)\nEOF\n)\"",
-  "git commit -m \"$(cat <<'EOF'\nsubject\n\npkill -f myworker (see (a) and (b))\nEOF\n)\"",
-  "git commit -m \"$(cat <<'EOF'\nunbalanced ( paren and ) another ) )\n`pkill -f myworker`\nEOF\n)\"",
-  "git commit -m \"$(cat <<'EOF'\nopen ( only\n$(pkill -f myworker)\nEOF\n)\"",
-  "gh pr create --body \"$(cat <<'EOF'\n- item (one)\n- `pkill -f myworker`\nEOF\n)\"",
-  "git commit -m \"$(cat <<-'EOF'\n\tpkill -f myworker (y\n\tEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nfix: avoid `rm -rf $D` (note)\nEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nsubject\n\nrm -rf $D (see (a) and (b))\nEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nunbalanced ( paren and ) another ) )\n`rm -rf $D`\nEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nopen ( only\n$(rm -rf $D)\nEOF\n)\"",
+  "gh pr create --body \"$(cat <<'EOF'\n- item (one)\n- `rm -rf $D`\nEOF\n)\"",
+  "git commit -m \"$(cat <<-'EOF'\n\trm -rf $D (y\n\tEOF\n)\"",
 ];
 for (const cmd of MSG2) {
   test(`parens/backticks in a heredoc inside $(…) are data: ${JSON.stringify(cmd).slice(0, 60)}`, () => {
@@ -265,18 +155,20 @@ for (const cmd of MSG2) {
     assert.doesNotMatch(r.ctx, /zsh-expansion/);
   });
 }
-test('a REAL pkill self-match inside a substitution is still denied', () => {
-  assert.strictEqual(run('echo "$(pkill -f myworker)"').deny, true);
+test('a REAL rm-var match inside a substitution is still denied', () => {
+  const r = run('echo "$(rm -rf $D)"');
+  assert.strictEqual(r.deny, true);
+  assert.match(r.reason, /rm-var-target/);
 });
-test('nested $( $( ) ) with a real pkill self-match inside is still denied', () => {
-  assert.strictEqual(run('echo "$(echo $(pkill -f myworker))"').deny, true);
-  assert.strictEqual(run('echo "$(echo "$(printf \'(\'; pkill -f myworker)")"').deny, true);
+test('nested $( $( ) ) with a real rm-var match inside is still denied', () => {
+  assert.strictEqual(run('echo "$(echo $(rm -rf $D))"').deny, true);
+  assert.strictEqual(run('echo "$(echo "$(printf \'(\'; rm -rf $D)")"').deny, true);
 });
 test('nested $( $( ) ) around a heredoc is data', () => {
-  assert.strictEqual(run("echo \"$(echo \"$(cat <<'EOF'\npkill -f myworker & (y\nEOF\n)\")\")\"").deny, false);
+  assert.strictEqual(run("echo \"$(echo \"$(cat <<'EOF'\nrm -rf $D & (y\nEOF\n)\")\")\"").deny, false);
 });
 test('a quoted paren inside $(…) does not end it early', () => {
-  assert.strictEqual(run("echo \"$(printf ')' ; pkill -f myworker)\"").deny, true);
+  assert.strictEqual(run("echo \"$(printf ')' ; rm -rf $D)\"").deny, true);
 });
 const { findSubstitutions } = require('../scripts/lib/bash-launch-rules.js');
 test('findSubstitutions: depth-aware, skips quotes and heredocs', () => {
@@ -289,7 +181,7 @@ test('findSubstitutions: depth-aware, skips quotes and heredocs', () => {
 // Cost-bound tests come in two forms. The default form is load-proof: it compares the time at size n with
 // the time at 16n (best of several runs, same process), so a loaded host scales both sides alike. Linear work
 // gives a ratio near 16, quadratic work near 256; the ceiling is 64. The absolute wall-clock ceilings
-// (100 ms per hook call, 150 ms per rule4 call) stay available as an opt-in variant: BLG_SLOW_TIMING=1.
+// (100 ms per hook call, 150 ms per rm-var preprocessing call) stay available as an opt-in variant: BLG_SLOW_TIMING=1.
 const SLOW_TIMING = process.env.BLG_SLOW_TIMING === '1';
 const slowTest = (name, fn) => (SLOW_TIMING ? test(`@slow ${name}`, fn) : test.skip(`@slow ${name} (set BLG_SLOW_TIMING=1)`, () => {}));
 function bestMs(fn, reps = 9, iters = 1) {
@@ -360,7 +252,7 @@ test('crafted quadratic input (`[a` x 25000): costs within 3x of a small one, zs
   const cost = bestWall(`ls ${bomb}`);
   assert.ok(cost < 3 * base + 20, `${cost.toFixed(0)} ms for 25000 units vs ${base.toFixed(0)} ms for 100`);
   assert.doesNotMatch(r.ctx, /zsh-expansion/);
-  assert.strictEqual(run(`ls ${bomb}; pkill -f myworker`, { shell: 'zsh' }).deny, true);
+  assert.strictEqual(run(`ls ${bomb}; rm -rf "$D"`, { shell: 'zsh' }).deny, true);
 });
 slowTest('crafted quadratic input (`[a` x 25000): still fast (< 100 ms)', () => {
   const { ms } = wallMs(`ls ${'[a'.repeat(25000)}`);
@@ -454,294 +346,29 @@ slowTest('segments() stays linear-ish: `} & ` x 4000 and a 64 KB input are each 
   }
 });
 test('oversized input: an active blocking rule still runs', () => {
-  assert.strictEqual(run(`${'a;'.repeat(9000)} pkill -f myworker`).deny, true);
-  assert.strictEqual(run(`${'a;'.repeat(9000)} pkill -f [m]yworker`).deny, false);
+  assert.strictEqual(run(`${'a;'.repeat(9000)} rm -rf "$D"`).deny, true);
+  assert.strictEqual(run(`${'a;'.repeat(9000)} rm -rf /tmp/blg-literal-dir`).deny, false);
 });
-// ---- BL-0153 review: ReDoS guard. A catastrophic pattern must be unjudgeable (never run) and return fast. ----
-{
-  const { detectPkillSelfMatch } = require('../scripts/lib/bash-launch-rules.js');
-  for (const pat of ['(.*)*x$', '(a+)+b', '(a|aa)+c', 'x'.repeat(400)]) {
-    test(`rule2 ReDoS guard returns fast: ${pat.slice(0, 12)}`, () => {
-      const t0 = Date.now();
-      detectPkillSelfMatch(`pgrep -f '${pat}'`);
-      assert.ok(Date.now() - t0 < 500, `took ${Date.now() - t0} ms`);
-    });
-  }
-  const { patternMatchesSelf } = require('../scripts/lib/bash-launch-rules.js');
-  for (const pat of ['((a+))+c', '((a|aa))+c', '(?:(a+))+c', '(.*)*x$', '(a+)+b']) {
-    test(`patternMatchesSelf is unjudgeable and fast: ${pat}`, () => {
-      const t0 = Date.now();
-      const r = patternMatchesSelf(pat, 'pgrep -f x', new Map(), {});
-      assert.ok(Date.now() - t0 < 500, `took ${Date.now() - t0} ms`);
-      assert.strictEqual(r, null);
-    });
-  }
-  test('patternMatchesSelf still judges ordinary groups', () => {
-    assert.strictEqual(patternMatchesSelf('(foo)+bar', 'pgrep -f foobar', new Map(), {}), true);
-    assert.strictEqual(patternMatchesSelf('(foo)+bar', 'pgrep -f x', new Map(), {}), false);
-    assert.strictEqual(patternMatchesSelf('(foo|bar)x', 'pgrep -f barx', new Map(), {}), true);
-    assert.strictEqual(patternMatchesSelf('[(]a+[)]+', 'pgrep -f x', new Map(), {}), false);
-  });
-  test('rule2 ReDoS pattern takes the null (unjudgeable) path and falls back to the old stance', () => {
-    assert.strictEqual(detectPkillSelfMatch("pgrep -f '(.*)*x$'"), null); // `$` => assumed fine
-    assert.strictEqual(detectPkillSelfMatch("pgrep -f '(a+)+[b]'"), null); // bracket => assumed fine
-    assert.strictEqual(detectPkillSelfMatch("pgrep -f '(a+)+b'").rule, 'pkill-self-match'); // plain => denied, regex never run
-  });
-}
-
-// ---- Rule 4 (BL-0300): bare `ls` in command position => deny ----
-const BARE_LS_REWRITE_CASES = [
-  ['ls', 'command ls'],
-  ['ls -la src', 'command ls -la src'],
-  ['cd x && ls | head', 'cd x && command ls | head'],
-  ['ls && ls -la', 'command ls && command ls -la'],
-  ['ls a; ls b', 'command ls a; command ls b'],
-  ['echo "ls"; command ls; /bin/ls; ls', 'echo "ls"; command ls; /bin/ls; command ls'],
-  [`ls ${'a'.repeat(650)}`, `command ls ${'a'.repeat(650)}`],
-];
-for (const [cmd, expected] of BARE_LS_REWRITE_CASES) {
-  test(`rule4 auto-rewrites without a permission decision: ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd, { lsDefault: true });
-    assert.strictEqual(r.decision, ''); // a rewrite never answers the permission prompt
-    assert.strictEqual(r.updatedInput && r.updatedInput.command, expected);
-    assert.strictEqual(r.ctx, '');
-  });
-}
-test('rule4 rewrite in warn message', () => {
-  const r = run('ls a; ls b', { lsDefault: true, env: { AUTOPILOT_BASH_GUARD_LS_MODE: 'warn' } });
-  assert.strictEqual(r.deny, false);
-  assert.ok(r.ctx.includes('改寫後的指令（直接照抄）：command ls a; command ls b'), r.ctx);
-});
-test('rule4 omits unsafe rewrite after preprocessing', () => {
-  const { detectBareLs } = require('../scripts/lib/bash-launch-rules.js');
-  for (const cmd of ['ls $(ls)', "cat <<'EOF'\nls\nEOF\nls"]) {
-    assert.strictEqual(detectBareLs(cmd).rewrite, null);
-    assert.doesNotMatch(run(cmd, { lsDefault: true }).reason, /改寫後的指令/);
-  }
-});
-for (const cmd of ['echo "ls"', 'grep ls file', 'command ls', '/bin/ls', "cat <<'EOF'\nls\nEOF"]) {
-  test(`rule4 allows without rewrite: ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd, { lsDefault: true });
-    assert.strictEqual(r.deny, false);
-  });
-}
-
-const BARE_LS_DENY = [
-  'ls',
-  'ls -la /tmp',
-  'cd /repo && ls',
-  'echo hi; ls docs',
-  'false || ls',
-  'cat x | ls',
-  'echo $(ls)',
-  'echo `ls`',
-  'FOO=1 ls',
-  'time ls',
-  'time -p ls',
-  'time -- ls',
-  'time -p -- ls',
-  '! ls',
-  'time ! ls',
-  // array bodies: parentheses inside quotes or after a backslash are data (verified with a harmless alias in real bash)
-  'a=( "(" ); ls',
-  'a=( \\( ); ls',
-  "a=( ')' ); ls",
-  'a=( ")" ); ls',
-  'a=( $( echo ")" ) ); ls',
-  'a=(\n"(" \n)\nls',
-  'a=( "a\\"b)" ); ls',
-  'a=( `echo ")"` ); ls',
-  'a=( "$(ls)" )', // a command substitution inside double quotes runs
-  'a=( x ) y=1; ls', // a scalar assignment after an array one must not be read as another array
-  'opts=( -a ) F=1 ls',
-  'a[1]=( x ) ls',
-  'cat <(ls)',
-  // quoted openers are text: the ls after them still runs (verified with a harmless alias in real bash)
-  'echo "(("; ls',
-  'printf "%s" "(("; ls',
-  "echo '(('; ls",
-  'a=( "(()" ); ls',
-  'echo "a=(" ; ls',
-  'echo "x a=(" ; ls',
-  'grep "((" Makefile; ls',
-  'echo "(( "; ls',
-  // unterminated openers: bash itself rejects the line, but the guard never drops the tail it cannot judge
-  '(( 1 + ; ls',
-  "echo '<(' ; ls",
-  'echo "\\$((" ; ls',
-  'echo "x" "((" ; ls',
-  '( ls )', // a subshell, even when nested with a space between the parentheses
-  '( (ls) )',
-  '(( ls = 1 )); ls',
-  'echo $(( $(ls) + 1 ))',
-  'echo $(( `ls` + 1 ))',
-  'for (( i=0; i<1; i++ )); do ls; done',
-  'echo "`echo \\`x\\`; ls`"', // an escaped backtick inside a backtick body is a nested substitution, not the end
-  'echo "`echo \\`ls\\``"',
-  'echo `echo \\`x\\`; ls`',
-  'a=( `echo \\`x\\`; ls` )',
-  'echo "`cat <(ls)`"',
-  'echo "$(ls)"',
-  'echo "a $(cat <(ls)) b"',
-  'cat <(ls) <(command ls)',
-  'tee >(ls)',
-  'coproc ls',
-  'coproc NAME { ls; }',
-  'a=( $(ls) )',
-  'a=( `ls` )',
-  'a=( x <(ls) )',
-  '> /tmp/x ls',
-  '2>/dev/null ls',
-  '<f ls',
-  '>>x ls',
-  '&>x ls',
-  '2> /dev/null ls -la',
-  'FOO=1 >x ls',
-  'case $x in\n a) ls;;\nesac',
-  'case $x in a|b) ls ;; *) echo n ;; esac',
-  'case $x in a) echo y;; b) ls;; esac',
-  'case $x in a) ls;; esac',
-  'if ls; then echo y; fi',
-  'ls -la | head',
-];
-// Bare ls is auto-rewritten to `command ls` when that is mechanically safe; nested contexts
-// ($(ls), `ls`, <(ls), a=( ... ), (( ... ))) offer no safe rewrite and stay denied.
-// The denied count is pinned so a case silently flipping either way turns this red.
-const BARE_LS_NO_REWRITE_COUNT = 32;
-let bareLsDenied = 0;
-for (const cmd of BARE_LS_DENY) {
-  const r0 = run(cmd, { lsDefault: true });
-  if (r0.deny) {
-    bareLsDenied += 1;
-    test(`rule4 denies bare ls (no safe rewrite): ${JSON.stringify(cmd)}`, () => {
-      assert.strictEqual(r0.deny, true);
-      assert.match(r0.reason, /bare-ls/);
-      assert.match(r0.reason, /command ls/);
-      assert.match(r0.reason, /AUTOPILOT_BASH_GUARD_LS_MODE/);
-    });
-    continue;
-  }
-  test(`rule4 auto-rewrites bare ls: ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd, { lsDefault: true });
-    assert.strictEqual(r.deny, false);
-    assert.strictEqual(r.decision, ''); // a rewrite never answers the permission prompt
-    assert.ok(r.updatedInput && r.updatedInput.command, `expected updatedInput.command for ${cmd}`);
-    assert.notStrictEqual(r.updatedInput.command, cmd);
-    assert.strictEqual(r.ctx, '');
-    const recheck = run(r.updatedInput.command, { lsDefault: true });
-    assert.strictEqual(recheck.deny, false);
-    assert.doesNotMatch(recheck.ctx, /bare-ls/);
-  });
-}
-test('rule4 bare-ls no-safe-rewrite set is pinned', () => {
-  assert.strictEqual(bareLsDenied, BARE_LS_NO_REWRITE_COUNT);
-});
-const BARE_LS_ALLOW = [
-  'command ls',
-  'command ls -la',
-  'exec ls', // builtins/commands take ls as an argument: bash expands aliases only in command position
-  'nice ls',
-  'env ls',
-  'sudo ls',
-  'nohup ls',
-  'builtin ls',
-  'xargs ls',
-  'time -p command ls',
-  'cat <(command ls)',
-  '(( ls = 1 )); printf "%s\\n" "$ls"', // arithmetic: ls is a variable
-  '(( ls > 0 ))',
-  '(( (ls) ))',
-  'x=$(( ls + 1 )); echo $x',
-  'for (( ls=0; ls<3; ls++ )); do :; done',
-  'echo $(( ls + 1 ))',
-  'echo "\\`ls\\`"', // escaped backticks in double quotes are literal text
-  'echo \\`ls\\`',
-  'echo "`command ls`"',
-  'a=( \\)\nls\n)', // `\)` is data, so the ls below is an array element
-  "a=( ')'\nls\n)",
-  'a=( "x)"\nls\n)',
-  "a=( '$(ls)' )", // single quotes are literal
-  `a[${'x'.repeat(300)}]=( ls )`, // long subscript: the array target is recognised by a forward scan, not a fixed look-back
-  `a[${'x'.repeat(300)}]=(\nls\n)`,
-  `declare -a v[${'x'.repeat(300)}]=( ls )`,
-  'coproc foo ls', // bash runs `foo` with argument ls (foo: command not found): ls is never executed as a command
-  'echo "<(ls)"', // no process substitution inside double quotes
-  'printf "%s\\n" "<(ls)"',
-  'echo "x >(ls) y"',
-  'echo \\<\\(ls\\)',
-  "echo '<(ls)'",
-  'coproc command ls',
-  'coproc NAME { command ls; }',
-  'a=( $(command ls) )',
-  'commands=( ls -la )', // array assignment: words, not a command
-  'commands=(\nls\n)',
-  'declare -a c=( ls x )',
-  'ls () { echo ok; }', // function definition
-  'ls() { echo ok; }',
-  '> /tmp/x command ls',
-  'case $x in a) command ls;; esac',
-  'case $x in ls) echo y;; esac', // ls as a pattern
-  '\\ls',
-  '/bin/ls',
-  '/usr/bin/ls -la',
-  "'ls'",
-  'cat ls.txt',
-  'grep ls file',
-  'echo ls',
-  'echo "ls -la"',
-  "echo 'a; ls'",
-  'lsof -i :80',
-  'lsblk',
-  'git ls-files',
-  'git ls-files | wc -l',
-  'for x in ls; do echo $x; done',
-  'cat <<EOF\nls\nEOF',
-  "bash -c 'ls'",
-  'echo x && command ls | head',
-];
-for (const cmd of BARE_LS_ALLOW) {
-  test(`rule4 allows: ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd, { lsDefault: true });
-    assert.strictEqual(r.deny, false);
-    assert.doesNotMatch(r.ctx, /bare-ls/);
-  });
-}
-test('rule4 knob: env warn advises without denying, off is silent, garbage denies', () => {
-  const w = run('ls', { lsDefault: true, env: { AUTOPILOT_BASH_GUARD_LS_MODE: 'warn' } });
-  assert.strictEqual(w.deny, false);
-  assert.match(w.ctx, /bare-ls/);
-  const o = run('ls', { lsDefault: true, env: { AUTOPILOT_BASH_GUARD_LS_MODE: 'off' } });
-  assert.strictEqual(o.deny, false);
-  assert.doesNotMatch(o.ctx, /bare-ls/);
-  assert.strictEqual(run('ls $(ls)', { lsDefault: true, env: { AUTOPILOT_BASH_GUARD_LS_MODE: 'bogus' } }).deny, true);
-});
-
 // Cost bound: the hook runs on every Bash call, so crafted unclosed `[a` / `a=(` runs must stay linear.
 for (const [name, unit] of [['[a', '[a'], ['a=(', 'a=('], ['"((', '"(('], ['((', '(('], ['<(', '<(']]) {
-  test(`rule4 grows linearly on ${name} runs: 16x the input costs < 64x the time (load-proof)`, () => {
-    const { detectBareLs } = require('../scripts/lib/bash-launch-rules.js');
-    for (const prefix of ['echo ', 'echo ls ']) {
-      const ratio = growthRatio((c) => detectBareLs(c), (k) => `${prefix}${unit.repeat(k)}`, 1500);
+  test(`rm-var preprocessing grows linearly on ${name} runs: 16x the input costs < 64x the time (load-proof)`, () => {
+    const { detectRecursiveRmVar } = require('../scripts/lib/bash-launch-rules.js');
+    for (const prefix of ['echo rm -rf $D ', 'echo rm -rf $D ls ']) {
+      const ratio = growthRatio((c) => detectRecursiveRmVar(c), (k) => `${prefix}${unit.repeat(k)}`, 1500);
       assert.ok(ratio < GROWTH_CEILING, `${prefix.trim()} ${name}: grew ${ratio.toFixed(1)}x for 16x input`);
     }
   });
-  slowTest(`rule4 stays fast on 25000 x ${name}`, () => {
-    const { detectBareLs } = require('../scripts/lib/bash-launch-rules.js');
-    for (const cmd of [`echo ${unit.repeat(25000)}`, `echo ls ${unit.repeat(25000)}`]) {
+  slowTest(`rm-var preprocessing stays fast on 25000 x ${name}`, () => {
+    const { detectRecursiveRmVar } = require('../scripts/lib/bash-launch-rules.js');
+    for (const prefix of ['echo rm -rf $D ', 'echo rm -rf $D ls ']) {
+      const cmd = `${prefix}${unit.repeat(25000)}`;
       const t0 = process.hrtime.bigint();
-      detectBareLs(cmd);
+      detectRecursiveRmVar(cmd);
       const ms = Number(process.hrtime.bigint() - t0) / 1e6;
       assert.ok(ms < 150, `${ms} ms for ${cmd.slice(0, 12)}`);
     }
   });
 }
-
-test('rule4 fails open (no throw) on deeply nested quote/substitution input', () => {
-  const { detectBareLs } = require('../scripts/lib/bash-launch-rules.js');
-  for (const unit of ['a=( "$(', 'x="$(', '"`', '"((', "'((", '"<(', '"a=(']) {
-    assert.doesNotThrow(() => detectBareLs(`echo ls ${unit.repeat(25000)}`));
-  }
-});
 
 // ---- Rule 5: recursive rm with an expanding target => deny (every depth) ----
 const RMVAR_DENY = [
@@ -832,6 +459,116 @@ for (const cmd of RMVAR_PASS) {
     const r = run(cmd);
     assert.strictEqual(r.deny, false, r.reason);
     assert.doesNotMatch(r.ctx, /rm-var-target/);
+  });
+}
+
+const RM_PARSE_DENY = [
+  `rm -rf "$D"`,
+  `rm -rf "$D" -la /tmp`,
+  `cd /repo && rm -rf "$D"`,
+  `echo hi; rm -rf "$D" docs`,
+  `false || rm -rf "$D"`,
+  `cat x | rm -rf "$D"`,
+  `echo $(rm -rf "$D")`,
+  "echo `rm -rf $D`",
+  `FOO=1 rm -rf "$D"`,
+  `time rm -rf "$D"`,
+  `time -p rm -rf "$D"`,
+  `time -- rm -rf "$D"`,
+  `time -p -- rm -rf "$D"`,
+  `! rm -rf "$D"`,
+  `time ! rm -rf "$D"`,
+  `a=( "(" ); rm -rf "$D"`,
+  `a=( \\( ); rm -rf "$D"`,
+  `a=( ')' ); rm -rf "$D"`,
+  `a=( ")" ); rm -rf "$D"`,
+  `a=( $( echo ")" ) ); rm -rf "$D"`,
+  `a=(\n"(" \n)\nrm -rf "$D"`,
+  `a=( "a\\"b)" ); rm -rf "$D"`,
+  "a=( `echo \")\"` ); rm -rf \"$D\"",
+  `a=( "$(rm -rf $D)" )`,
+  `a=( x ) y=1; rm -rf "$D"`,
+  `opts=( -a ) F=1 rm -rf "$D"`,
+  `cat <(rm -rf "$D")`,
+  `echo "(("; rm -rf "$D"`,
+  `printf "%s" "(("; rm -rf "$D"`,
+  `echo '(('; rm -rf "$D"`,
+  `a=( "(()" ); rm -rf "$D"`,
+  `echo "a=(" ; rm -rf "$D"`,
+  `echo "x a=(" ; rm -rf "$D"`,
+  `grep "((" Makefile; rm -rf "$D"`,
+  `echo "(( "; rm -rf "$D"`,
+  `(( 1 + ; rm -rf "$D"`,
+  `echo '<(' ; rm -rf "$D"`,
+  `echo "\\$((" ; rm -rf "$D"`,
+  `echo "x" "((" ; rm -rf "$D"`,
+  `( rm -rf "$D" )`,
+  `( (rm -rf "$D") )`,
+  `(( rm -rf "$D" = 1 )); rm -rf "$D"`,
+  `echo $(( $(rm -rf "$D") + 1 ))`,
+  "echo $(( `rm -rf $D` + 1 ))",
+  `for (( i=0; i<1; i++ )); do rm -rf "$D"; done`,
+  "echo \"`echo \\`x\\`; rm -rf $D`\"",
+  "echo \"`echo \\`rm -rf $D\\``\"",
+  "echo `echo \\`x\\`; rm -rf $D`",
+  "a=( `echo \\`x\\`; rm -rf $D` )",
+  "echo \"`cat <(rm -rf $D)`\"",
+  `echo "$(rm -rf $D)"`,
+  `echo "a $(cat <(rm -rf $D)) b"`,
+  `cat <(rm -rf "$D") <(command rm -rf "$D")`,
+  `tee >(rm -rf "$D")`,
+  `coproc rm -rf "$D"`,
+  `coproc NAME { rm -rf "$D"; }`,
+  `a=( $(rm -rf "$D") )`,
+  "a=( `rm -rf $D` )",
+  `a=( x <(rm -rf "$D") )`,
+  `case $x in\n a) rm -rf "$D";;\nesac`,
+  `case $x in a|b) rm -rf "$D" ;; *) echo n ;; esac`,
+  `case $x in a) echo y;; b) rm -rf "$D";; esac`,
+  `case $x in a) rm -rf "$D";; esac`,
+  `if rm -rf "$D"; then echo y; fi`,
+  `rm -rf "$D" -la | head`,
+  `cat <(command rm -rf "$D")`,
+  "echo \"`command rm -rf $D`\"",
+  `a=( $(command rm -rf "$D") )`,
+];
+for (const cmd of RM_PARSE_DENY) {
+  test(`rm-parse denies: ${JSON.stringify(cmd)}`, () => {
+    const r = run(cmd);
+    assert.strictEqual(r.deny, true, r.reason);
+    assert.match(r.reason, /rm-var-target/);
+  });
+}
+
+const RM_PARSE_ALLOW = [
+  `(( rm -rf "$D" = 1 )); printf "%s\\n" "$ls"`,
+  `(( rm -rf "$D" > 0 ))`,
+  `(( (rm -rf "$D") ))`,
+  `x=$(( rm -rf "$D" + 1 )); echo $x`,
+  `for (( rm -rf "$D"=0; rm -rf "$D"<3; rm -rf "$D"++ )); do :; done`,
+  `echo $(( rm -rf "$D" + 1 ))`,
+  "echo \"\\`rm -rf $D\\`\"",
+  "echo \\`rm -rf $D\\`",
+  `a=( \\)\nrm -rf "$D"\n)`,
+  `a=( ')'\nrm -rf "$D"\n)`,
+  `a=( "x)"\nrm -rf "$D"\n)`,
+  `a=( '$(rm -rf "$D")' )`,
+  `a[${'x'.repeat(300)}]=( rm -rf "$D" )`,
+  `a[${'x'.repeat(300)}]=(\nrm -rf "$D"\n)`,
+  `declare -a v[${'x'.repeat(300)}]=( rm -rf "$D" )`,
+  `echo "<(rm -rf $D)"`,
+  `printf "%s\\n" "<(rm -rf $D)"`,
+  `echo "x >(rm -rf $D) y"`,
+  `echo \\<\\(rm -rf "$D"\\)`,
+  `echo '<(rm -rf "$D")'`,
+  `commands=( rm -rf "$D" -la )`,
+  `commands=(\nrm -rf "$D"\n)`,
+  `declare -a c=( rm -rf "$D" x )`,
+];
+for (const cmd of RM_PARSE_ALLOW) {
+  test(`rm-parse allows: ${JSON.stringify(cmd)}`, () => {
+    const r = run(cmd);
+    assert.strictEqual(r.deny, false, r.reason);
   });
 }
 
@@ -1754,29 +1491,6 @@ test('rule9 fails open (no throw) on deeply nested quote/substitution input', ()
   }
 });
 
-test('busy-loop denies the incident and empty-body loops', () => {
-  for (const cmd of ["until grep -q '' /dev/null; do :; done", 'until grep -q x f; do :; done', 'while true; do true; done', 'while false; do ; done', "bash -c 'until false; do :; done'", 'sh -c "until false; do :; done"', 'until grep -q "" /dev/null; do echo x; done']) {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true, cmd);
-    assert.match(r.reason, /busy-loop/);
-  }
-});
-
-test('busy-loop applies to subagent sessions', () => {
-  assert.match(run('while true; do :; done', { extra: { agent_id: 'child' } }).reason, /busy-loop/);
-});
-
-test('busy-loop allows sleeping loops and quoted mentions, and honors mode', () => {
-  for (const cmd of ['until test -f f; do sleep 5; done', 'echo "do :; done"']) {
-    assert.strictEqual(run(cmd).deny, false, cmd);
-  }
-  const cmd = "until grep -q '' /dev/null; do :; done";
-  const warn = run(cmd, { env: { AUTOPILOT_BASH_GUARD_BUSY_LOOP_MODE: 'warn' } });
-  assert.strictEqual(warn.deny, false);
-  assert.match(warn.ctx, /busy-loop/);
-  assert.strictEqual(run(cmd, { env: { AUTOPILOT_BASH_GUARD_BUSY_LOOP_MODE: 'off' } }).deny, false);
-});
-
 // ---- P2: paste-ready rewrite line in deny/warn messages ----
 function extractRewrite(text) {
   const m = /\n改寫後的指令（直接照抄）：([^\n]+)$/.exec(text);
@@ -1784,14 +1498,6 @@ function extractRewrite(text) {
 }
 
 test('P2 paste-ready rewrites: every changed rule emits a copyable rewrite that passes the guard', () => {
-  // 2. pkill-self-match
-  {
-    const r = run('pkill -f myworker');
-    assert.strictEqual(r.deny, true);
-    const rw = extractRewrite(r.reason);
-    assert.ok(rw, `missing rewrite in: ${r.reason}`);
-    assert.strictEqual(run(rw).deny, false, `rewrite still denied: ${rw}`);
-  }
   // 3. zsh-expansion (auto-rewrite)
   {
     const r = run('echo *.zzq_nonexistent_p2', { shell: 'zsh' });
@@ -1845,15 +1551,6 @@ test('P2 paste-ready rewrites: every changed rule emits a copyable rewrite that 
   }
 });
 
-test('auto-rewrite: bare-ls returns updatedInput.command and additionalContext, no permission decision', () => {
-  const r = run('ls -la', { lsDefault: true });
-  assert.strictEqual(r.deny, false);
-  assert.strictEqual(r.decision, ''); // a rewrite never answers the permission prompt
-  assert.ok(r.updatedInput, 'expected updatedInput');
-  assert.strictEqual(r.updatedInput.command, 'command ls -la');
-  assert.strictEqual(r.ctx, '');
-});
-
 test('auto-rewrite: unquoted no-match glob under zsh returns updatedInput.command, no permission decision', () => {
   const r = run('echo *.nonexistent_ext_xyz', { shell: 'zsh' });
   assert.strictEqual(r.deny, false);
@@ -1871,15 +1568,19 @@ test('rewrite of a long command emits no note', () => {
   assert.strictEqual(r.updatedInput && r.updatedInput.command, "echo '*.nonexistent_ext_xyz'" + longTail);
 });
 
-test('bare-ls deny stays a deny and the message is under 150 characters', () => {
-  const r = run('ls $(ls)', { lsDefault: true });
-  assert.strictEqual(r.deny, true);
-  assert.match(r.reason, /bare-ls/);
-  assert.match(r.reason, /command ls/);
-  assert.ok([...r.reason].length <= 150, `reason length ${[...r.reason].length}: ${r.reason}`);
-  const ok = run('echo ok', { lsDefault: true });
-  assert.strictEqual(ok.deny, false);
-  assert.strictEqual(ok.ctx, '');
+test('removed launch rules allow pkill, bare ls, and busy loop with empty output', () => {
+  for (const cmd of ['pkill -f foo', 'ls -la', 'while true; do : >/dev/null; done']) {
+    for (const extra of [{}, { agent_id: 'a1' }]) {
+      const r = run(cmd, { extra });
+      assert.strictEqual(r.deny, false, cmd);
+      assert.strictEqual(r.stdout, '', cmd);
+      assert.strictEqual(r.stderr, '', cmd);
+      assert.strictEqual(r.updatedInput, null, cmd);
+      assert.strictEqual(r.ctx, '', cmd);
+      assert.strictEqual(r.reason, '', cmd);
+      assert.strictEqual(r.status, 0, cmd);
+    }
+  }
 });
 
 test('E class: rm-var still denies when bash-launch-guard is off (rm rules ignore the mode table)', () => {

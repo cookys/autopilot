@@ -19,6 +19,9 @@
 //      from doc rejects the cache. Older raw-document caches remain readable (their
 //      present sections count as feed).
 //   4. feed miss / timeout / empty entries / no named item / bad format → cache
+//      state=no_source or an empty named payload is not a format error: a valid cache
+//      is reused and marked stale with its age (warning "沿用上一份" once per process);
+//      without a valid cache the fallback reason is no_source.
 //   5. cache unusable → builtin (the three repo JSON files + empty exceptions + builtin
 //      role pools + builtin trio from routing-table.json)
 //
@@ -139,6 +142,7 @@ const BUILTIN_ROLE_POOLS = Object.freeze({
 let memo = null;
 let sourceTracePrinted = false;
 let degradeWarnPrinted = false;
+let staleWarnPrinted = false;
 
 function warn(line) {
   try { process.stderr.write(`${line}\n`); } catch { /* advisory */ }
@@ -160,8 +164,14 @@ function warnDegrade(line) {
   warn(line);
 }
 
+function warnStale(line) {
+  if (staleWarnPrinted) return;
+  staleWarnPrinted = true;
+  warn(line);
+}
+
 function feedWasReadButBad(feed) {
-  return Boolean(feed && !feed.ok && feed.why && feed.why !== 'timeout' && feed.why !== 'unreadable' && feed.why !== 'missing');
+  return Boolean(feed && !feed.ok && feed.why && feed.why !== 'timeout' && feed.why !== 'unreadable' && feed.why !== 'missing' && feed.why !== 'no_source');
 }
 
 function stateDir(env = process.env) {
@@ -374,7 +384,8 @@ function findNamedFeedEntry(stdout) {
   if (outer.entries.length === 0) return { kind: 'missing' };
   const entry = outer.entries.find((row) => row && String(row.name || '') === FEED_NAME);
   if (!entry) return { kind: 'missing' };
-  return { kind: 'entry', payload: entry.payload };
+  const state = entry.state == null || String(entry.state).trim() === '' ? 'ok' : String(entry.state).trim();
+  return { kind: 'entry', payload: entry.payload, state };
 }
 
 function parseFeedStdout(stdout) {
@@ -401,13 +412,21 @@ function fetchFeed(env = process.env) {
   if (r.error || r.status !== 0) return { ok: false, doc: null, why: r.error && r.error.code === 'ETIMEDOUT' ? 'timeout' : 'unreadable' };
   const found = findNamedFeedEntry(r.stdout);
   if (found.kind === 'missing') return { ok: false, doc: null, why: 'missing' };
-  const parsed = found.kind === 'entry' ? parsePayload(found.payload) : null;
-  if (!parsed) return { ok: false, doc: null, why: 'bad_feed_json' };
-  if (typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, doc: null, why: 'not_object' };
+  if (found.kind !== 'entry') return { ok: false, doc: null, why: 'bad_feed_json' };
+  const rawPayload = found.payload;
+  const payloadEmpty = rawPayload == null
+    || (typeof rawPayload === 'string' && rawPayload.trim() === '')
+    || (typeof rawPayload === 'object' && !Array.isArray(rawPayload) && Object.keys(rawPayload).length === 0);
+  const noSource = String(found.state || '').toLowerCase() === 'no_source' || payloadEmpty;
+  if (noSource) return { ok: false, doc: null, why: 'no_source', state: found.state };
+  const parsed = parsePayload(rawPayload);
+  if (!parsed) return { ok: false, doc: null, why: 'bad_feed_json', state: found.state };
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, doc: null, why: 'not_object', state: found.state };
+  if (Object.keys(parsed).length === 0) return { ok: false, doc: null, why: 'no_source', state: found.state };
   const assembled = assembleDoc(parsed);
   const why = validate(assembled.doc);
-  if (why) return { ok: false, doc: null, why };
-  return { ok: true, doc: assembled.doc, section_sources: assembled.section_sources, feed_sections: assembled.feed_sections, why: '' };
+  if (why) return { ok: false, doc: null, why, state: found.state };
+  return { ok: true, doc: assembled.doc, section_sources: assembled.section_sources, feed_sections: assembled.feed_sections, why: '', state: found.state };
 }
 
 function unpackCache(raw) {
@@ -437,16 +456,35 @@ function unpackCache(raw) {
   return { doc: assembled.doc, section_sources: assembled.section_sources, feed_sections: assembled.feed_sections, legacy: true };
 }
 
+function cacheAgeMs(mtimeMs) {
+  return Number.isFinite(mtimeMs) ? Math.max(0, Date.now() - mtimeMs) : null;
+}
+
+function ageSeconds(ms) {
+  return Number.isFinite(ms) ? Math.max(0, Math.round(ms / 1000)) : null;
+}
+
 function loadCache(env = process.env) {
   const file = cachePath(env);
   if (!fs.existsSync(file)) return { ok: false, doc: null, why: 'missing' };
+  let mtimeMs = null;
+  try { mtimeMs = fs.statSync(file).mtimeMs; } catch { mtimeMs = null; }
   const raw = readJsonFile(file);
   if (!raw) return { ok: false, doc: null, why: 'unreadable' };
   const unpacked = unpackCache(raw);
   if (!unpacked) return { ok: false, doc: null, why: 'unreadable' };
   const why = validate(unpacked.doc);
   if (why) return { ok: false, doc: null, why };
-  return { ok: true, doc: unpacked.doc, section_sources: unpacked.section_sources, feed_sections: unpacked.feed_sections, why: '' };
+  const ageMs = cacheAgeMs(mtimeMs);
+  return {
+    ok: true,
+    doc: unpacked.doc,
+    section_sources: unpacked.section_sources,
+    feed_sections: unpacked.feed_sections,
+    why: '',
+    cache_age_ms: ageMs,
+    cache_age_seconds: ageSeconds(ageMs),
+  };
 }
 
 function cacheBroken(cache) {
@@ -458,7 +496,7 @@ function memoKey(env) {
 }
 
 /**
- * @returns {{ doc: object, source: 'feed'|'cache'|'builtin', section_sources: object, cache_path: string }}
+ * @returns {{ doc: object, source: 'feed'|'cache'|'builtin', section_sources: object, cache_path: string, reason: string, stale: boolean, cache_age_ms: number|null, cache_age_seconds: number|null }}
  */
 function loadModelPool(opts = {}) {
   const env = opts.env || process.env;
@@ -481,13 +519,31 @@ function loadModelPool(opts = {}) {
       } catch (e) {
         warn(`model-pool: cache write failed (${e.code || e.message})`);
       }
-      const result = { doc: feed.doc, source: 'feed', section_sources: feed.section_sources, cache_path: cachePath(env) };
+      const result = {
+        doc: feed.doc,
+        source: 'feed',
+        section_sources: feed.section_sources,
+        cache_path: cachePath(env),
+        reason: '',
+        stale: false,
+        cache_age_ms: null,
+        cache_age_seconds: null,
+      };
       traceSource('feed', env);
       memo = { key, result };
       return result;
     }
     // Feed carried none of the sections this program uses: all decisions stay builtin.
-    const result = { doc: builtinDoc(), source: 'builtin', section_sources: feed.section_sources, cache_path: cachePath(env) };
+    const result = {
+      doc: builtinDoc(),
+      source: 'builtin',
+      section_sources: feed.section_sources,
+      cache_path: cachePath(env),
+      reason: '',
+      stale: false,
+      cache_age_ms: null,
+      cache_age_seconds: null,
+    };
     traceSource('builtin', env);
     memo = { key, result };
     return result;
@@ -495,12 +551,58 @@ function loadModelPool(opts = {}) {
 
   const cache = loadCache(env);
   if (cache.ok) {
+    if (feed.why === 'no_source') {
+      const ageS = cache.cache_age_seconds;
+      warnStale(`model-pool: warn feed no_source; 沿用上一份 cache${ageS == null ? '' : ` age=${ageS}s`}`);
+      const source = cache.feed_sections > 0 ? 'cache' : 'builtin';
+      const result = {
+        doc: cache.doc,
+        source,
+        section_sources: cache.section_sources,
+        cache_path: cachePath(env),
+        reason: 'no_source',
+        stale: true,
+        cache_age_ms: cache.cache_age_ms,
+        cache_age_seconds: cache.cache_age_seconds,
+      };
+      traceSource(source, env);
+      memo = { key, result };
+      return result;
+    }
     if (feedWasReadButBad(feed)) {
       warnDegrade(`model-pool: warn feed format invalid (${feed.why}); using cache`);
     }
     const source = cache.feed_sections > 0 ? 'cache' : 'builtin';
-    const result = { doc: cache.doc, source, section_sources: cache.section_sources, cache_path: cachePath(env) };
+    const result = {
+      doc: cache.doc,
+      source,
+      section_sources: cache.section_sources,
+      cache_path: cachePath(env),
+      reason: feed.why || '',
+      stale: false,
+      cache_age_ms: null,
+      cache_age_seconds: null,
+    };
     traceSource(source, env);
+    memo = { key, result };
+    return result;
+  }
+
+  if (feed.why === 'no_source') {
+    if (cacheBroken(cache)) {
+      warnDegrade(`model-pool: warn feed no_source; cache unusable (${cache.why}); falling back to builtin`);
+    }
+    const result = {
+      doc: builtinDoc(),
+      source: 'builtin',
+      section_sources: allBuiltinSources(),
+      cache_path: cachePath(env),
+      reason: 'no_source',
+      stale: false,
+      cache_age_ms: null,
+      cache_age_seconds: null,
+    };
+    traceSource('builtin', env);
     memo = { key, result };
     return result;
   }
@@ -512,7 +614,16 @@ function loadModelPool(opts = {}) {
     warnDegrade(`model-pool: warn ${bits.join('; ')}; falling back to builtin`);
   }
 
-  const result = { doc: builtinDoc(), source: 'builtin', section_sources: allBuiltinSources(), cache_path: cachePath(env) };
+  const result = {
+    doc: builtinDoc(),
+    source: 'builtin',
+    section_sources: allBuiltinSources(),
+    cache_path: cachePath(env),
+    reason: feed.why || '',
+    stale: false,
+    cache_age_ms: null,
+    cache_age_seconds: null,
+  };
   traceSource('builtin', env);
   memo = { key, result };
   return result;
@@ -709,9 +820,12 @@ function selectTrioEntry(entries) {
   for (const row of named) {
     const state = row.state == null || String(row.state).trim() === '' ? 'ok' : String(row.state).trim();
     const payload = parsePayload(row.payload);
-    if (!TRIO_USABLE_STATES.has(state) || !payload) {
+    const payloadEmpty = row.payload == null
+      || (typeof row.payload === 'string' && row.payload.trim() === '')
+      || (payload && typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload).length === 0);
+    if (!TRIO_USABLE_STATES.has(state) || !payload || payloadEmpty) {
       if (state === 'absent' || state === 'no_source') fallbackWhy = state;
-      else if (!payload) fallbackWhy = 'no_source';
+      else if (!payload || payloadEmpty) fallbackWhy = 'no_source';
       continue;
     }
     const stamp = Date.parse(String(row.generated_at || payload.generated_at || '')) || 0;
@@ -741,9 +855,10 @@ function builtinTrioResult(reason) {
 }
 
 function printTrioSource(result) {
-  if (result.source === 'feed') {
+  if (result.source === 'feed' || result.source === 'cache') {
     const version = result.version == null ? 'unset' : String(result.version);
-    warn(`trio: source=feed version=${version} state=${result.state} type=${result.type}`);
+    const age = result.source === 'cache' && result.cache_age_seconds != null ? ` age=${result.cache_age_seconds}s` : '';
+    warn(`trio: source=${result.source} version=${version} state=${result.state}${age} type=${result.type}`);
     return;
   }
   warn(`trio: source=builtin reason=${result.reason || 'unavailable'}`);
@@ -754,13 +869,17 @@ function trioSnapshotResult(doc) {
   const checked = validateTrioGroup(doc.seats);
   if (typeof checked === 'string') return checked;
   const type = doc.type === 'hard' ? 'hard' : 'general';
+  const source = doc.source === 'feed' || doc.source === 'cache' ? doc.source : 'builtin';
   return {
-    source: doc.source === 'feed' ? 'feed' : 'builtin',
+    source,
     reason: doc.reason || '',
-    state: doc.state || (doc.source === 'feed' ? 'ok' : ''),
+    state: doc.state || (source === 'feed' ? 'ok' : ''),
     version: typeof doc.version === 'number' ? doc.version : null,
     type,
     seats: checked.seats,
+    stale: doc.stale === true,
+    cache_age_ms: typeof doc.cache_age_ms === 'number' ? doc.cache_age_ms : null,
+    cache_age_seconds: typeof doc.cache_age_seconds === 'number' ? doc.cache_age_seconds : null,
   };
 }
 
@@ -791,6 +910,9 @@ function writeTrioSnapshot(file, result) {
     reason: result.reason || '',
     seats: result.seats,
   };
+  if (result.stale === true) body.stale = true;
+  if (typeof result.cache_age_ms === 'number') body.cache_age_ms = result.cache_age_ms;
+  if (typeof result.cache_age_seconds === 'number') body.cache_age_seconds = result.cache_age_seconds;
   atomicWrite(file, `${JSON.stringify(body, null, 2)}\n`);
 }
 
@@ -800,9 +922,10 @@ function trioTypeOf(env = process.env, explicit) {
 }
 
 /**
- * Trio does not read model-pool.cache.json. A bad trio fails closed to the
- * routing-table builtin; a bad policy document does too. Snapshot, when the
- * env path is already a file, is revalidated and wins over a live feed.
+ * A feed state=no_source or empty trio payload reuses a valid cached feed trio,
+ * marked stale with its age; every other miss or bad document fails closed to the
+ * routing-table builtin. Snapshot, when the env path is already a file, is
+ * revalidated and wins over a live feed.
  */
 function loadTrio(opts = {}) {
   const env = opts.env || process.env;
@@ -829,6 +952,33 @@ function loadTrio(opts = {}) {
   }
   const selected = selectTrioEntry(feed.entries);
   if (!selected.entry) {
+    if (selected.why === 'no_source') {
+      const cache = loadCache(env);
+      if (cache.ok && cache.section_sources.trio === 'feed') {
+        const block = validateTrioBlock(cache.doc.trio);
+        if (typeof block !== 'string') {
+          const ageS = cache.cache_age_seconds;
+          warnStale(`model-pool: warn feed no_source; 沿用上一份 cache${ageS == null ? '' : ` age=${ageS}s`}`);
+          const seats = type === 'hard' ? block.hard : block.general;
+          const result = {
+            source: 'cache',
+            reason: 'no_source',
+            state: 'stale',
+            version: typeof cache.doc.version === 'number' ? cache.doc.version : null,
+            type,
+            seats,
+            stale: true,
+            cache_age_ms: cache.cache_age_ms,
+            cache_age_seconds: cache.cache_age_seconds,
+          };
+          if (snap && snap.missing) {
+            try { writeTrioSnapshot(snap.file, result); } catch { /* advisory */ }
+          }
+          printTrioSource(result);
+          return result;
+        }
+      }
+    }
     const result = builtinTrioResult(selected.why || 'missing');
     if (snap && snap.missing && result.seats) {
       try { writeTrioSnapshot(snap.file, result); } catch { /* advisory */ }
@@ -921,6 +1071,7 @@ module.exports = {
   dataClassPolicy,
   repoAllowlistFamilies,
   parseFeedStdout,
+  findNamedFeedEntry,
   loadTrio,
   readTrioSnapshot,
   validateTrioGroup,

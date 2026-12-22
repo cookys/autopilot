@@ -356,6 +356,12 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
     return { ok: true, data_class: 'private', family: famOf(names[0]), reason: '' };
   }
 
+  // Restore the develop exception for an internal lane whose origin is the local GLM-5.3-Flash
+  // endpoint. It applies only without a transcript data class; transcript is refused first above.
+  if (dataClass !== 'transcript' && info.origin === 'local-glm-5.3-flash' && names.length && names.every(isLocalGlm53)) {
+    return { ok: true, data_class: 'internal', family: 'zhipu', reason: '' };
+  }
+
   // internal (public) lane: operator 2026-11-25 "private data stays off Chinese models, nothing else is restricted".
   // The transcript allowlist applies only when the task reads transcripts (dataClass === 'transcript').
   if (dataClass !== 'transcript') {

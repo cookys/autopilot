@@ -9,6 +9,10 @@ git config --global user.name wlb
 git config --global user.email wlb@test
 
 CONTROLLER="$REPO_ROOT/scripts/reap-dispatch-worktrees.sh"
+PROC_BENIGN="$TEST_TMP/proc-benign"
+mkdir -p "$PROC_BENIGN/1"
+printf 'node\0benign\0' > "$PROC_BENIGN/1/cmdline"
+ln -s / "$PROC_BENIGN/1/cwd"
 REPO="$TEST_TMP/repo"
 ROOT_ID="wlb-p2-root"
 
@@ -139,7 +143,7 @@ CHECK_OUT="$TEST_TMP/check.json"
 CHECK_RC=$?
 assert_exit_code "$CHECK_RC" "1" "check fails while exact owned worktrees remain"
 
-"$CONTROLLER" reap --repo "$REPO" --root-run-id "$ROOT_ID" > /dev/null 2>&1
+"$CONTROLLER" reap --test-proc-root "$PROC_BENIGN" --repo "$REPO" --root-run-id "$ROOT_ID" > /dev/null 2>&1
 assert_exit_code "$?" "2" "reap requires explicit --yes"
 
 REAP_OUT="$TEST_TMP/reap.json"
@@ -147,7 +151,7 @@ AUTOPILOT_TEST_WORKTREE_REAP_RACE_PATH="$RACE_WT" \
 AUTOPILOT_TEST_WORKTREE_REAP_LOCK_RACE_PATH="$LOCK_RACE_WT" \
 AUTOPILOT_TEST_WORKTREE_REAP_MARKER_RACE_PATH="$MARKER_RACE_WT" \
 AUTOPILOT_TEST_MODE=1 \
-  "$CONTROLLER" reap --repo "$REPO" --root-run-id "$ROOT_ID" --yes > "$REAP_OUT"
+  "$CONTROLLER" reap --test-proc-root "$PROC_BENIGN" --repo "$REPO" --root-run-id "$ROOT_ID" --yes > "$REAP_OUT"
 REAP_RC=$?
 assert_exit_code "$REAP_RC" "0" "reap completes with preserve-first result"
 node - "$REAP_OUT" "$CLEAN_WT" "$RACE_WT" <<'NODE'
@@ -238,7 +242,7 @@ const value = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 if (value.owned_worktree_count !== 1 || value.owned[0].path !== process.argv[3]) process.exit(1);
 NODE
 assert_exit_code "$?" "0" "NUL porcelain preserves an exact control-character path"
-"$CONTROLLER" reap --repo "$LINKED_REPO" --root-run-id "$ROOT_ID" --yes \
+"$CONTROLLER" reap --test-proc-root "$PROC_BENIGN" --repo "$LINKED_REPO" --root-run-id "$ROOT_ID" --yes \
   > "$TEST_TMP/linked-root-reap.json"
 assert_exit_code "$?" "0" "newline worktree path is journaled and reaped"
 node - "$TEST_TMP/linked-root-reap.json" "$LINKED_WT" <<'NODE'
@@ -289,7 +293,7 @@ TORN_KEY="$(
 )"
 AUTOPILOT_TEST_MODE=1 \
 AUTOPILOT_TEST_LIFECYCLE_KILL_AFTER_AUTHORITY="$TORN_KEY" \
-  "$CONTROLLER" reap --repo "$TORN_REPO" --root-run-id "$TORN_ROOT" --yes \
+  "$CONTROLLER" reap --test-proc-root "$PROC_BENIGN" --repo "$TORN_REPO" --root-run-id "$TORN_ROOT" --yes \
   > "$TEST_TMP/torn-first-reap.json"
 assert_exit_code "$?" "0" "anchor-first kill is reported preserve-first"
 assert_file_exists "$TORN_WT/.git" \
@@ -299,7 +303,7 @@ assert_file_exists "$TORN_WT/.git" \
 assert_exit_code "$?" "0" "fresh scan repairs registry forward from monotonic anchor"
 assert_contains "$(cat "$TEST_TMP/torn-recovery-scan.json")" '"branch":"hetero/p2-torn"' \
   "recovered scan retains exact branch evidence"
-"$CONTROLLER" reap --repo "$TORN_REPO" --root-run-id "$TORN_ROOT" --yes \
+"$CONTROLLER" reap --test-proc-root "$PROC_BENIGN" --repo "$TORN_REPO" --root-run-id "$TORN_ROOT" --yes \
   > "$TEST_TMP/torn-final-reap.json"
 assert_exit_code "$?" "0" "reap converges after torn commitment repair"
 assert_file_absent "$TORN_WT/.git" "recovered transaction eventually removes worktree"
@@ -332,7 +336,7 @@ git -C "$MIRROR_REPO" worktree add -q -b hetero/p2-mirror-intent \
 } > "$MIRROR_WT/.autopilot-worktree"
 : > "$MIRROR_WT/.autopilot-worktree.lock"
 AUTOPILOT_TEST_MODE=1 AUTOPILOT_TEST_LIFECYCLE_KILL_AFTER_MIRROR=1 \
-  "$CONTROLLER" reap --repo "$MIRROR_REPO" \
+  "$CONTROLLER" reap --test-proc-root "$PROC_BENIGN" --repo "$MIRROR_REPO" \
     --root-run-id "$MIRROR_ROOT" --yes >/dev/null 2>&1
 assert_exit_code "$?" "137" \
   "real kill after mirror publication leaves a write-ahead intent"
@@ -342,7 +346,7 @@ assert_file_exists "$MIRROR_WT/.git" \
   >/dev/null
 assert_exit_code "$?" "0" \
   "scan rolls back only the intent-bound uncommitted mirror"
-"$CONTROLLER" reap --repo "$MIRROR_REPO" --root-run-id "$MIRROR_ROOT" --yes \
+"$CONTROLLER" reap --test-proc-root "$PROC_BENIGN" --repo "$MIRROR_REPO" --root-run-id "$MIRROR_ROOT" --yes \
   >/dev/null
 assert_exit_code "$?" "0" "mirror crash recovery remains reappable"
 assert_file_absent "$MIRROR_WT/.git" \
@@ -362,7 +366,7 @@ GC_LEDGER="$GC_COMMON/autopilot/implementation-campaign.jsonl"
 bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$GC_LEDGER" >/dev/null
 bash "$REPO_ROOT/scripts/run-ledger.sh" stage-acquire --ledger "$GC_LEDGER" \
   --run-id "reap-gc-scan" --stage implement --pid $$ >/dev/null
-"$CONTROLLER" reap --repo "$GC_REPO" --root-run-id "lease-gc-path-root" --yes \
+"$CONTROLLER" reap --test-proc-root "$PROC_BENIGN" --repo "$GC_REPO" --root-run-id "lease-gc-path-root" --yes \
   > "$TEST_TMP/lease-gc-path-reap.json"
 assert_exit_code "$?" "0" "reap with sandbox campaign ledger succeeds"
 assert_eq "$(jq -r '.lease_gc.scanned' < "$TEST_TMP/lease-gc-path-reap.json")" "1" \
@@ -396,7 +400,7 @@ UNMERGED_TIP="$(git -C "$UNMERGED_WT" rev-parse HEAD)"
   printf 'schema=2\n'
 } > "$UNMERGED_WT/.autopilot-worktree"
 : > "$UNMERGED_WT/.autopilot-worktree.lock"
-"$CONTROLLER" reap --repo "$UNMERGED_REPO" --root-run-id "$UNMERGED_ROOT" --yes \
+"$CONTROLLER" reap --test-proc-root "$PROC_BENIGN" --repo "$UNMERGED_REPO" --root-run-id "$UNMERGED_ROOT" --yes \
   > "$TEST_TMP/unmerged-rule-reap.json"
 assert_exit_code "$?" "0" "safe-delete gate reap exits 0"
 node - "$TEST_TMP/unmerged-rule-reap.json" "$UNMERGED_WT" <<'NODE'

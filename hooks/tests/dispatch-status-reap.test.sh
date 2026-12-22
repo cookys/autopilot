@@ -16,6 +16,10 @@ git config --global user.email t@t
 STATUS_JS="$REPO_ROOT/scripts/dispatch-status.js"
 RUNS="$TEST_TMP/runs"
 mkdir -p "$RUNS"
+PROC_BENIGN="$TEST_TMP/proc-benign"
+mkdir -p "$PROC_BENIGN/1"
+printf 'node\0benign\0' > "$PROC_BENIGN/1/cmdline"
+ln -s / "$PROC_BENIGN/1/cwd"
 
 NOW=$(date +%s)
 OLD=$((NOW - 30 * 86400))
@@ -25,7 +29,7 @@ mk_manifest() { # mk_manifest <file> <json>
 }
 
 run_reap() { # run_reap [extra args...] -> __RUN_STDOUT/__RUN_EXIT
-  __RUN_STDOUT=$(node "$STATUS_JS" --reap --dir "$RUNS" --days 7 "$@" 2>"$TEST_TMP/reap.err")
+  __RUN_STDOUT=$(node "$STATUS_JS" --reap --dir "$RUNS" --days 7 --test-proc-root "$PROC_BENIGN" "$@" 2>"$TEST_TMP/reap.err")
   __RUN_EXIT=$?
   __RUN_STDERR=$(cat "$TEST_TMP/reap.err")
 }
@@ -200,11 +204,12 @@ PROC_DIR="$TEST_TMP/proc-unreadable"
 mkdir -p "$PROC_DIR/77"
 printf 'EACCES\n' > "$PROC_DIR/77/cwd.err"
 printf 'node\0test\0' > "$PROC_DIR/77/cmdline"
-PROC_RESULT=$(AUTOPILOT_SAFE_DELETE_PROC_ROOT="$PROC_DIR" node "$STATUS_JS" --reap --dir "$RUNS" --days 7 2>"$TEST_TMP/proc-reap.err")
+PROC_RESULT=$(AUTOPILOT_SAFE_DELETE_PROC_ROOT="$PROC_BENIGN" node "$STATUS_JS" --reap --dir "$RUNS" --days 7 --test-proc-root "$PROC_DIR" 2>"$TEST_TMP/proc-reap.err")
 assert_exit_code "$?" 0 "unavailable process table reap exit 0"
 WT_PROC="$WT_PROC" PROC_RESULT="$PROC_RESULT" node -e '
   const result = JSON.parse(process.env.PROC_RESULT);
   if (!result.kept_worktrees.some(x => x.path === process.env.WT_PROC && Array.isArray(x.reasons) && x.reasons.includes("use_unknown"))) process.exit(1);
+  if (!(result.blocked_only_by_unreadable >= 1)) process.exit(2);
 '
 assert_exit_code "$?" 0 "unavailable process table reported"
 assert_file_exists "$WT_PROC/some-artifact.txt" "unavailable process table keeps worktree"

@@ -523,9 +523,10 @@ test('CLI judge emits one autopilot.safe-delete/1 JSON and does not delete', (t)
   const r = spawnSync(process.execPath, [
     path.join(__dirname, 'safe-delete.js'),
     'judge', '--repo', fx.repo, '--worktree', wt, '--branch', 'feat/cli', '--json',
+    '--test-proc-root', proc,
   ], {
     encoding: 'utf8',
-    env: { ...ENV, AUTOPILOT_SAFE_DELETE_PROC_ROOT: proc },
+    env: { ...ENV },
     timeout: 30000,
   });
   assert.equal(r.status, 0, r.stderr);
@@ -868,4 +869,295 @@ exec "$REAL_GIT" "$@"
     assert.equal(sealed.deletable, false, JSON.stringify(sealed));
     assert.ok(sealed.reasons.includes('status_unknown'), JSON.stringify(sealed));
   }
+});
+
+
+function mutantSafeDelete(t, name, from, to, all = false) {
+  const source = fs.readFileSync(path.join(__dirname, 'safe-delete.js'), 'utf8');
+  const gitEnvPath = path.resolve(__dirname, '..', '..', 'src', 'status', 'git-env.js');
+  const baseSource = source.replace(
+    "require('../../src/status/git-env')",
+    `require(${JSON.stringify(gitEnvPath)})`,
+  );
+  assert.ok(baseSource.includes(from), `mutant ${name}: anchor not found`);
+  const dir = mkdirT(t, `mutant-${name}`);
+  const file = path.join(dir, 'safe-delete.js');
+  const mutated = all ? baseSource.replaceAll(from, to) : baseSource.replace(from, to);
+  fs.writeFileSync(file, mutated);
+  delete require.cache[require.resolve(file)];
+  return require(file);
+}
+
+test('round3: deletion queries remote before taking the lock and revalidating local state', (t) => {
+  const fx = fixture(t, 'r3-stale', { ignore: ['data/'] });
+  const wt = addWorktree(fx, 'r3-stale', 'feat/r3-stale');
+  const payload = path.join(wt, 'data', 'payload.bin');
+  const done = path.join(fx.base, 'r3-stale-done');
+  const wrapper = installGitWrapper(t, 'r3-stale', `
+"$REAL_GIT" "$@"
+rc=$?
+is_ls=0; has_develop=0
+for a in "$@"; do
+  [ "$a" = "ls-remote" ] && is_ls=1
+  [ "$a" = "refs/heads/develop" ] && has_develop=1
+done
+if [ "$is_ls" = 1 ] && [ "$has_develop" = 1 ] && [ ! -e ${shQuote(done)} ]; then
+  : > ${shQuote(done)}
+  mkdir -p ${shQuote(path.join(wt, 'data'))}
+  printf 'late ignored\\n' > ${shQuote(payload)}
+fi
+exit $rc
+`);
+  const res = withPathPrefix(wrapper, () => SD.deleteWorktree({
+    path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)),
+  }));
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('dirty_ignored'), JSON.stringify(res));
+  assert.equal(fs.existsSync(payload), true);
+  assert.equal(fs.existsSync(wt), true);
+
+  const fx2 = fixture(t, 'r3-stale-mut', { ignore: ['data/'] });
+  const wt2 = addWorktree(fx2, 'r3-stale-mut', 'feat/r3-stale-mut');
+  const payload2 = path.join(wt2, 'data', 'payload.bin');
+  const done2 = path.join(fx2.base, 'r3-stale-mut-done');
+  const wrapper2 = installGitWrapper(t, 'r3-stale-mut', `
+"$REAL_GIT" "$@"
+rc=$?
+is_ls=0; has_develop=0
+for a in "$@"; do
+  [ "$a" = "ls-remote" ] && is_ls=1
+  [ "$a" = "refs/heads/develop" ] && has_develop=1
+done
+if [ "$is_ls" = 1 ] && [ "$has_develop" = 1 ] && [ ! -e ${shQuote(done2)} ]; then
+  : > ${shQuote(done2)}
+  mkdir -p ${shQuote(path.join(wt2, 'data'))}
+  printf 'late ignored\\n' > ${shQuote(payload2)}
+fi
+exit $rc
+`);
+  const mutant = mutantSafeDelete(t, 'r3-stale', '  getRemoteTrunk(structure.owner, freshCtx);', '');
+  const res2 = withPathPrefix(wrapper2, () => mutant.deleteWorktree({
+    path: wt2, repo: fx2.repo, ctx: ctxFor(emptyProc(fx2.base)),
+  }));
+  assert.equal(res2.removed, true, JSON.stringify(res2));
+});
+
+test('round3: build-junk exemptions stay anchored to declared directories and require directories', (t) => {
+  const fx = fixture(t, 'r3-junk', { ignore: ['out/', 'customer/out/', 'target', 'secret.txt'] });
+  fs.mkdirSync(path.join(fx.repo, '.autopilot'));
+  fs.writeFileSync(path.join(fx.repo, '.autopilot', 'build-artifacts.json'), '{"paths":["out"]}\n');
+  git(fx.repo, ['add', '.autopilot/build-artifacts.json']);
+  git(fx.repo, ['commit', '-qm', 'declare out']);
+  git(fx.repo, ['push', '-q', 'origin', 'develop']);
+  const wt = addWorktree(fx, 'r3-junk', 'feat/r3-junk', { from: 'develop' });
+  fs.mkdirSync(path.join(wt, 'customer', 'out'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'customer', 'out', 'records.db'), 'precious\n');
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('dirty_ignored'), JSON.stringify(j));
+
+  fs.writeFileSync(path.join(wt, 'target'), 'regular ignored file\n');
+  const j2 = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(j2.deletable, false, JSON.stringify(j2));
+  assert.ok(j2.reasons.includes('dirty_ignored'), JSON.stringify(j2));
+
+  const wtGitDir = git(wt, ['rev-parse', '--absolute-git-dir']);
+  fs.writeFileSync(path.join(wtGitDir, 'autopilot-build-junk-exclude'), 'secret.txt\n');
+  fs.writeFileSync(path.join(wt, 'secret.txt'), 'not a build directory\n');
+  fs.rmSync(path.join(wt, 'customer'), { recursive: true, force: true });
+  const j3 = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(j3.deletable, false, JSON.stringify(j3));
+  assert.ok(j3.reasons.includes('dirty_ignored'), JSON.stringify(j3));
+  fs.rmSync(path.join(wtGitDir, 'autopilot-build-junk-exclude'));
+  fs.rmSync(path.join(wt, 'secret.txt'));
+  fs.mkdirSync(path.join(wt, 'customer', 'out'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'customer', 'out', 'records.db'), 'precious\n');
+  fs.rmSync(path.join(wt, 'target'));
+
+  const mutant = mutantSafeDelete(t, 'r3-junk',
+    'out.push(`/${segments.join(\'/\')}/`);',
+    'out.push(`${segments.join(\'/\')}/`);');
+  const jm = mutant.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(jm.deletable, true, JSON.stringify(jm));
+});
+
+test('round3: process root is not taken from the environment', (t) => {
+  const fx = fixture(t, 'r3-procenv');
+  const benign = emptyProc(fx.base);
+  const saved = process.env.AUTOPILOT_SAFE_DELETE_PROC_ROOT;
+  try {
+    process.env.AUTOPILOT_SAFE_DELETE_PROC_ROOT = benign;
+    assert.equal(SD.createContext().procRoot, '/proc');
+    assert.equal(SD.createContext({ procRoot: benign }).procRoot, benign);
+  } finally {
+    if (saved === undefined) delete process.env.AUTOPILOT_SAFE_DELETE_PROC_ROOT;
+    else process.env.AUTOPILOT_SAFE_DELETE_PROC_ROOT = saved;
+  }
+  const mutant = mutantSafeDelete(t, 'r3-procenv',
+    "procRoot: opts.procRoot || '/proc',",
+    "procRoot: opts.procRoot || process.env.AUTOPILOT_SAFE_DELETE_PROC_ROOT || '/proc',");
+  process.env.AUTOPILOT_SAFE_DELETE_PROC_ROOT = benign;
+  try {
+    assert.equal(mutant.createContext().procRoot, benign);
+  } finally {
+    if (saved === undefined) delete process.env.AUTOPILOT_SAFE_DELETE_PROC_ROOT;
+    else process.env.AUTOPILOT_SAFE_DELETE_PROC_ROOT = saved;
+  }
+});
+
+test('round3: local replacement objects do not manufacture ancestry', (t) => {
+  const fx = fixture(t, 'r3-replace');
+  const wt = addWorktree(fx, 'r3-replace', 'feat/r3-replace');
+  commitFile(fx.repo, 'develop-move.txt', 'dev\n', 'develop moves');
+  git(fx.repo, ['push', '-q', 'origin', 'develop']);
+  const devTip = git(fx.repo, ['rev-parse', 'develop']);
+  const topicTip = commitFile(wt, 'topic.txt', 'topic\n', 'topic unmerged');
+  git(fx.repo, ['worktree', 'remove', '--force', wt]);
+  git(fx.repo, ['replace', '--graft', devTip, topicTip]);
+  const ctx = ctxFor(emptyProc(fx.base));
+  const j = SD.judgeBranch({ repo: fx.repo, branch: 'feat/r3-replace', ctx });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('not_merged'), JSON.stringify(j));
+  const mutant = mutantSafeDelete(t, 'r3-replace',
+    "  env.GIT_NO_REPLACE_OBJECTS = '1';\n  env.GIT_GRAFT_FILE = '/dev/null';",
+    '');
+  const jm = mutant.judgeBranch({ repo: fx.repo, branch: 'feat/r3-replace', ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(jm.deletable, true, JSON.stringify(jm));
+});
+
+test('round3: branch deletion refuses a repository discovered through an enclosing repo', (t) => {
+  const fx = fixture(t, 'r3-ancestor');
+  git(fx.repo, ['branch', 'feat/outer', fx.baseSha]);
+  const nested = path.join(fx.repo, 'nested', 'lost-clone');
+  fs.mkdirSync(nested, { recursive: true });
+  const ctx = ctxFor(emptyProc(fx.base));
+  const j = SD.judgeBranch({ repo: nested, branch: 'feat/outer', ctx });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('git_metadata_missing'), JSON.stringify(j));
+  const del = SD.deleteBranch({ repo: nested, branch: 'feat/outer', ctx });
+  assert.equal(del.removed, false, JSON.stringify(del));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/outer']), fx.baseSha);
+
+  const mutant = mutantSafeDelete(t, 'r3-ancestor',
+    "  const top = git(repo, ['rev-parse', '--show-toplevel']);\n"
+    + "  if (top.status === 0 && top.stdout && samePath(top.stdout, repo)) return true;\n"
+    + "  const bare = git(repo, ['rev-parse', '--is-bare-repository']);\n"
+    + "  if (bare.status === 0 && bare.stdout === 'true') {\n"
+    + "    const gd = git(repo, ['rev-parse', '--path-format=absolute', '--git-dir']);\n"
+    + "    if (gd.status === 0 && gd.stdout && samePath(gd.stdout, repo)) return true;\n"
+    + "  }\n"
+    + "  return false;",
+    "  return git(repo, ['rev-parse', '--git-dir']).status === 0;");
+  const dm = mutant.deleteBranch({ repo: nested, branch: 'feat/outer', ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(dm.removed, true, JSON.stringify(dm));
+  assert.notEqual(
+    git(fx.repo, ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/outer'], { allowFail: true }).status,
+    0,
+  );
+});
+
+test('round3: detached bisect and rebase worktrees keep their branch', (t) => {
+  const fx = fixture(t, 'r3-op');
+  const wtB = addWorktree(fx, 'r3-bisect', 'feat/r3-bisect');
+  const gitDirB = git(wtB, ['rev-parse', '--absolute-git-dir']);
+  git(wtB, ['checkout', '-q', '--detach', fx.baseSha]);
+  fs.writeFileSync(path.join(gitDirB, 'BISECT_START'), 'feat/r3-bisect\n');
+  const wtR = addWorktree(fx, 'r3-rebase', 'feat/r3-rebase');
+  const gitDirR = git(wtR, ['rev-parse', '--absolute-git-dir']);
+  git(wtR, ['checkout', '-q', '--detach', fx.baseSha]);
+  fs.mkdirSync(path.join(gitDirR, 'rebase-merge'), { recursive: true });
+  fs.writeFileSync(path.join(gitDirR, 'rebase-merge', 'head-name'), 'refs/heads/feat/r3-rebase\n');
+  const ctx = ctxFor(emptyProc(fx.base));
+  for (const branch of ['feat/r3-bisect', 'feat/r3-rebase']) {
+    const j = SD.judgeBranch({ repo: fx.repo, branch, ctx });
+    assert.equal(j.deletable, false, `${branch}: ${JSON.stringify(j)}`);
+    assert.ok(j.reasons.includes('checked_out'), `${branch}: ${JSON.stringify(j)}`);
+    const del = SD.deleteBranch({ repo: fx.repo, branch, ctx });
+    assert.equal(del.removed, false, `${branch}: ${JSON.stringify(del)}`);
+  }
+  const mutant = mutantSafeDelete(t, 'r3-op',
+    '} else if (list.some((item) => item.branch === branch) || branchHeldByOperation(list, branch)) {',
+    '} else if (list.some((item) => item.branch === branch)) {');
+  const jm = mutant.judgeBranch({ repo: fx.repo, branch: 'feat/r3-bisect', ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(jm.deletable, true, JSON.stringify(jm));
+});
+
+test('round3: a held lock keeps a newly created lock file in place', (t) => {
+  const fx = fixture(t, 'r3-heldlock');
+  const wt = addWorktree(fx, 'r3-heldlock', 'feat/r3-heldlock');
+  const lock = path.join(wt, '.autopilot-worktree.lock');
+  assert.equal(fs.existsSync(lock), false);
+  const lockBin = mkdirT(t, 'r3-flock-bin');
+  const flockFile = path.join(lockBin, 'flock');
+  fs.writeFileSync(flockFile, '#!/bin/sh\nexit 75\n');
+  fs.chmodSync(flockFile, 0o755);
+  const res = withPathPrefix(lockBin, () => SD.deleteWorktree({
+    path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)),
+  }));
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.equal(fs.existsSync(lock), true);
+  assert.equal(fs.existsSync(wt), true);
+
+  const fx2 = fixture(t, 'r3-heldlock-mut');
+  const wt2 = addWorktree(fx2, 'r3-heldlock-mut', 'feat/r3-heldlock-mut');
+  const lock2 = path.join(wt2, '.autopilot-worktree.lock');
+  const mutant = mutantSafeDelete(t, 'r3-heldlock',
+    '  if (held.state === \'held\') {\n',
+    '  if (held.state === \'held\') {\n    try { fs.unlinkSync(lockPath); } catch {}\n');
+  withPathPrefix(lockBin, () => mutant.deleteWorktree({
+    path: wt2, repo: fx2.repo, ctx: ctxFor(emptyProc(fx2.base)),
+  }));
+  assert.equal(fs.existsSync(lock2), false);
+});
+
+test('round3: undecodable index path fails closed as status_unknown', (t) => {
+  const fx = fixture(t, 'r3-lossy');
+  const wt = addWorktree(fx, 'r3-lossy', 'feat/r3-lossy');
+  const badName = Buffer.concat([Buffer.from('bad-'), Buffer.from([0xff])]);
+  const badPath = Buffer.concat([Buffer.from(wt + '/'), badName]);
+  fs.writeFileSync(badPath, 'v1\n');
+  git(wt, ['add', '-A']);
+  git(wt, ['commit', '-qm', 'invalid utf8 name']);
+  git(fx.repo, ['merge', '-q', '--no-ff', 'feat/r3-lossy', '-m', 'merge lossy']);
+  git(fx.repo, ['push', '-q', 'origin', 'develop']);
+  const listed = spawnSync('git', ['-C', wt, 'ls-files', '-z'], { encoding: null, env: ENV });
+  assert.equal(listed.status, 0);
+  const entries = [];
+  let start = 0;
+  for (let i = 0; i < listed.stdout.length; i += 1) {
+    if (listed.stdout[i] === 0) {
+      entries.push(listed.stdout.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  const badEntry = entries.find((entry) => entry.includes(0xff));
+  assert.ok(badEntry, 'fixture requires an invalid UTF-8 tracked filename');
+  const updated = spawnSync('git', ['-C', wt, 'update-index', '--assume-unchanged', '-z', '--stdin'], {
+    input: Buffer.concat([badEntry, Buffer.from([0])]),
+    env: ENV,
+  });
+  assert.equal(updated.status, 0);
+  fs.writeFileSync(badPath, 'modified\n');
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('status_unknown'), JSON.stringify(j));
+  const mutant = mutantSafeDelete(t, 'r3-lossy',
+    "    if (rel.includes('\\uFFFD')) return { unknown: true };\n",
+    '');
+  const jm = mutant.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(jm.deletable, true, JSON.stringify(jm));
+});
+
+test('round3: a literal "(deleted)" directory name still matches live processes', (t) => {
+  const fx = fixture(t, 'r3-literal');
+  const wt = addWorktree(fx, 'lane (deleted)', 'feat/r3-literal');
+  const proc = fakeProc(fx.base, 'r3-literal', [{ pid: 7001, cwd: wt }]);
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(proc) });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('in_use'), JSON.stringify(j));
+  const mutant = mutantSafeDelete(t, 'r3-literal',
+    '  return stripped !== raw ? [raw, stripped] : [raw];',
+    '  return stripped !== raw ? [stripped] : [raw];');
+  const jm = mutant.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(proc) });
+  assert.equal(jm.deletable, true, JSON.stringify(jm));
 });

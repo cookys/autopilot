@@ -46,7 +46,7 @@ function run(argv, inj) {
     process.stderr.write('usage: reap-scratch-checkouts.js --root DIR --repo MAIN [--keep a,b] [--warn-gb N] [--apply] [--json]\n');
     throw new UsageError();
   }
-  const opt = { keep: new Set(), warnGb: 20, apply: false, json: false };
+  const opt = { keep: new Set(), warnGb: 20, apply: false, json: false, testProcRoot: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => { if (i + 1 >= argv.length) usage(); return argv[++i]; };
@@ -56,6 +56,7 @@ function run(argv, inj) {
     else if (a === '--warn-gb') { opt.warnGb = Number(val()); if (!Number.isFinite(opt.warnGb)) usage(); }
     else if (a === '--apply') opt.apply = true;
     else if (a === '--json') opt.json = true;
+    else if (a === '--test-proc-root') opt.testProcRoot = val();
     else usage();
   }
   if (!opt.root || !opt.repo) usage();
@@ -71,7 +72,7 @@ function run(argv, inj) {
     try { return Number(execFileSync('du', ['-sk', p], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\t')[0]) || 0; } catch { return 0; }
   }
   function makeCtx() {
-    const procRoot = inj.procDir || process.env.AUTOPILOT_SAFE_DELETE_PROC_ROOT || '/proc';
+    const procRoot = inj.procDir || opt.testProcRoot || '/proc';
     return safeDelete.createContext({ procRoot });
   }
   function emitAudit(entry) {
@@ -187,6 +188,9 @@ function run(argv, inj) {
     reapable: reapRows.length,
     reapable_gb: Number(gb(reapRows.reduce((s, r) => s + r.kb, 0)).toFixed(2)),
     total_gb: Number(gb(totalKb).toFixed(2)),
+    blocked_only_by_unreadable: rows.filter((r) => !r.removed && Array.isArray(r.reasons)
+      && r.reasons.length > 0
+      && r.reasons.every((reason) => reason === 'use_unknown')).length,
     warn_gb: opt.warnGb,
     over_cap: gb(totalKb) > opt.warnGb,
     applied: opt.apply,
@@ -196,7 +200,11 @@ function run(argv, inj) {
     apply_command: 'node scripts/reap-scratch-checkouts.js --root ' + root + ' --repo ' + main + ' --apply',
   };
   if (opt.json) {
-    process.stdout.write(JSON.stringify({ summary, entries: rows }, null, 2) + '\n');
+    process.stdout.write(JSON.stringify({
+      summary,
+      entries: rows,
+      blocked_only_by_unreadable: summary.blocked_only_by_unreadable,
+    }, null, 2) + '\n');
   } else {
     for (const r of rows) {
       process.stdout.write([r.removed ? 'REMOVED' : r.cls, gb(r.kb).toFixed(2) + 'GB', r.kind, r.name, r.reason].join('\t') + '\n');

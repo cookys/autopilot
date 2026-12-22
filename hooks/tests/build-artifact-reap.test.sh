@@ -14,6 +14,10 @@ GUARD="$REPO_ROOT/scripts/lib/disk-guard.js"
 CONTROLLER="$REPO_ROOT/scripts/reap-dispatch-worktrees.sh"
 export XDG_STATE_HOME="$TEST_TMP/state"
 AUDIT="$XDG_STATE_HOME/autopilot/build-artifact-reap.jsonl"
+PROC_BENIGN="$TEST_TMP/proc-benign"
+mkdir -p "$PROC_BENIGN/1"
+printf 'node\0benign\0' > "$PROC_BENIGN/1/cmdline"
+ln -s / "$PROC_BENIGN/1/cwd"
 
 GIT=(git -c user.email=bar@test -c user.name=bar)
 make_repo() { # dir
@@ -175,7 +179,7 @@ git -C "$DR" worktree add -q -b wlb/bar-clean "$TEST_TMP/dr-clean" develop
 } > "$TEST_TMP/dr-clean/.autopilot-worktree"
 : > "$TEST_TMP/dr-clean/.autopilot-worktree.lock"
 build "$TEST_TMP/dr-clean"
-"$CONTROLLER" reap --repo "$DR" --root-run-id "bar-root" --yes > "$TEST_TMP/dr.json" 2>&1
+"$CONTROLLER" reap --repo "$DR" --root-run-id "bar-root" --test-proc-root "$PROC_BENIGN" --yes > "$TEST_TMP/dr.json" 2>&1
 assert_file_absent "$TEST_TMP/dr-clean" "dispatch reap removed the worktree holding build output"
 assert_contains "$(grep -F "$TEST_TMP/dr-clean" "$AUDIT" | tail -1)" '"bytes":5242880' "dispatch reap ran the build-artifact reap first (audit line)"
 
@@ -200,7 +204,7 @@ build "$TEST_TMP/dr-dirty"
 mkdir -p "$TEST_TMP/dr-dirty/data"
 printf 'user data\n' > "$TEST_TMP/dr-dirty/data/payload.bin"
 AUDIT_BEFORE="$(wc -l < "$AUDIT" 2>/dev/null || echo 0)"
-"$CONTROLLER" reap --repo "$DR2" --root-run-id "bar-dirty-root" --yes > "$TEST_TMP/dr-dirty.json" 2>&1
+"$CONTROLLER" reap --repo "$DR2" --root-run-id "bar-dirty-root" --test-proc-root "$PROC_BENIGN" --yes > "$TEST_TMP/dr-dirty.json" 2>&1
 assert_exit_code "$?" "0" "dirty dispatch reap exits 0"
 assert_file_exists "$TEST_TMP/dr-dirty" "dirty worktree kept"
 assert_file_exists "$TEST_TMP/dr-dirty/courier/target/debug/artifact.bin" "artifact not pre-cleaned for blocked tree"
@@ -214,5 +218,37 @@ if (!value.safe_delete_kept.some(x => x.path === process.env.DR2_WT
     && Array.isArray(x.reasons) && x.reasons.includes("dirty_ignored"))) process.exit(2);
 NODE
 assert_exit_code "$?" "0" "blocked tree lists dirty_ignored reasons"
+
+# ---- dispatch reap keeps a tree when the injected process table has an unreadable pid ----
+DR3="$TEST_TMP/dispatch-unreadable"; make_repo "$DR3"
+DR3_ORIGIN="$TEST_TMP/dispatch-unreadable-origin.git"
+git init -q --bare "$DR3_ORIGIN"
+git -C "$DR3_ORIGIN" symbolic-ref HEAD refs/heads/develop
+git -C "$DR3" remote add origin "$DR3_ORIGIN"
+git -C "$DR3" -c protocol.file.allow=always push -q -u origin develop
+DR3_BASE="$(git -C "$DR3" rev-parse HEAD)"
+git -C "$DR3" worktree add -q -b wlb/bar-unreadable "$TEST_TMP/dr-unreadable" develop
+{
+  printf 'created_at=%s\n' "$(date +%s)"; printf 'branch=%s\n' "wlb/bar-unreadable"
+  printf 'base_sha=%s\n' "$DR3_BASE"; printf 'run_id=%s\n' "bar-unreadable"
+  printf 'root_run_id=%s\n' "bar-unreadable-root"; printf 'loop_id=%s\n' "bar-unreadable-loop"; printf 'schema=%s\n' 2
+} > "$TEST_TMP/dr-unreadable/.autopilot-worktree"
+: > "$TEST_TMP/dr-unreadable/.autopilot-worktree.lock"
+PROC_UNREADABLE="$TEST_TMP/proc-unreadable"
+mkdir -p "$PROC_UNREADABLE/77"
+printf 'EACCES\n' > "$PROC_UNREADABLE/77/cwd.err"
+printf 'node\0test\0' > "$PROC_UNREADABLE/77/cmdline"
+"$CONTROLLER" reap --repo "$DR3" --root-run-id "bar-unreadable-root" --test-proc-root "$PROC_UNREADABLE" --yes > "$TEST_TMP/dr-unreadable.json" 2>&1
+assert_exit_code "$?" "0" "unreadable process reap exits 0"
+assert_file_exists "$TEST_TMP/dr-unreadable" "unreadable process keeps worktree"
+node - "$TEST_TMP/dr-unreadable.json" "$TEST_TMP/dr-unreadable" <<'NODE'
+const fs = require("fs");
+const value = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+if (value.reaped.length !== 0) process.exit(1);
+if (!value.safe_delete_kept.some(x => x.path === process.argv[3]
+    && Array.isArray(x.reasons) && x.reasons.includes("use_unknown"))) process.exit(2);
+if (value.blocked_only_by_unreadable !== 1) process.exit(3);
+NODE
+assert_exit_code "$?" "0" "unreadable process reported use_unknown and counted"
 
 finalize_test

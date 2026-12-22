@@ -11,6 +11,10 @@ git config --global user.email t@t
 
 REAPER="$REPO_ROOT/scripts/reap-scratch-checkouts.js"
 CLOSEOUT="$REPO_ROOT/scripts/scratch-closeout.sh"
+BENIGN="$TEST_TMP/proc-benign"
+mkdir -p "$BENIGN/1"
+printf 'node\0benign\0' > "$BENIGN/1/cmdline"
+ln -s / "$BENIGN/1/cwd"
 
 new_fixture() { # <dir>: main repo with worktrees in <dir>/scratch
   local d="$1" orphan
@@ -42,7 +46,7 @@ new_fixture() { # <dir>: main repo with worktrees in <dir>/scratch
 class_of() { printf '%s\n' "$1" | awk -F'\t' -v n="$2" '$4==n {print $1}'; }
 
 T="$TEST_TMP/fx1"; new_fixture "$T"
-OUT=$(node "$REAPER" --root "$T/scratch" --repo "$T/main" --keep kept < /dev/null)
+OUT=$(node "$REAPER" --root "$T/scratch" --repo "$T/main" --keep kept --test-proc-root "$BENIGN" < /dev/null)
 assert_eq "$(class_of "$OUT" merged)" REAP "clean merged worktree is REAP"
 assert_eq "$(class_of "$OUT" ignored)" KEEP "ignored-only data dir is dirty_ignored and kept"
 assert_eq "$(class_of "$OUT" dirty)" KEEP "dirty tracked file is kept"
@@ -54,7 +58,7 @@ assert_eq "$(class_of "$OUT" plain)" SKIP "plain dir is reported only"
 assert_contains "$OUT" "not_merged" "reason names not_merged for the unreachable commit"
 assert_file_exists "$T/scratch/merged/f.txt" "dry-run removes nothing"
 
-node "$REAPER" --root "$T/scratch" --repo "$T/main" --keep kept --apply < /dev/null > /dev/null
+node "$REAPER" --root "$T/scratch" --repo "$T/main" --keep kept --apply --test-proc-root "$BENIGN" < /dev/null > /dev/null
 assert_file_absent "$T/scratch/merged" "--apply removed the REAP worktree"
 assert_file_exists "$T/scratch/ignored" "--apply kept the ignored-only data dir"
 for n in dirty untracked unreach kept aclone plain; do assert_file_exists "$T/scratch/$n" "--apply left $n"; done
@@ -63,24 +67,23 @@ assert_eq "$?" 0 "branch ref remains after the worktree is removed"
 
 # live process cwd
 T2="$TEST_TMP/fx2"; new_fixture "$T2"
-( cd "$T2/scratch/merged" && exec sleep 30 ) < /dev/null > /dev/null 2>&1 &
-SLP=$!
-sleep 0.5
-OUT=$(node "$REAPER" --root "$T2/scratch" --repo "$T2/main" < /dev/null)
+mkdir -p "$T2/proc/1" "$T2/proc/4242"
+printf 'node\0benign\0' > "$T2/proc/1/cmdline"; ln -s / "$T2/proc/1/cwd"
+ln -s "$T2/scratch/merged" "$T2/proc/4242/cwd"; printf 'node\0live\0' > "$T2/proc/4242/cmdline"
+OUT=$(node "$REAPER" --root "$T2/scratch" --repo "$T2/main" --test-proc-root "$T2/proc" < /dev/null)
 assert_eq "$(class_of "$OUT" merged)" KEEP "worktree with a live process cwd is not reaped"
 assert_contains "$OUT" "in_use" "reason names the live process use"
-kill "$SLP" 2> /dev/null; wait "$SLP" 2> /dev/null
 
 # --warn-gb
 T3="$TEST_TMP/fx3"; new_fixture "$T3"
-OUT=$(node "$REAPER" --root "$T3/scratch" --repo "$T3/main" --warn-gb 0 < /dev/null)
+OUT=$(node "$REAPER" --root "$T3/scratch" --repo "$T3/main" --warn-gb 0 --test-proc-root "$BENIGN" < /dev/null)
 assert_contains "$OUT" "WARNING" "warning above the cap"
-OUT=$(node "$REAPER" --root "$T3/scratch" --repo "$T3/main" --warn-gb 1000 < /dev/null)
+OUT=$(node "$REAPER" --root "$T3/scratch" --repo "$T3/main" --warn-gb 1000 --test-proc-root "$BENIGN" < /dev/null)
 assert_not_contains "$OUT" "WARNING" "no warning below the cap"
 
 # closeout helper: calls the reaper with --apply; a dirty worktree survives
 T4="$TEST_TMP/fx4"; new_fixture "$T4"
-OUT=$(bash "$CLOSEOUT" --root "$T4/scratch" --repo "$T4/main" --keep kept < /dev/null)
+OUT=$(bash "$CLOSEOUT" --root "$T4/scratch" --repo "$T4/main" --keep kept --test-proc-root "$BENIGN" < /dev/null)
 assert_file_absent "$T4/scratch/merged" "closeout helper applied the reap"
 assert_file_exists "$T4/scratch/dirty" "dirty worktree survives the closeout helper"
 assert_file_exists "$T4/scratch/kept" "--keep lane survives the closeout helper"
@@ -100,7 +103,7 @@ node "$MUT" --root "$T5/scratch" --repo "$T5/main" --apply < /dev/null > /dev/nu
 if [ -d "$T5/scratch/unreach" ]; then fail "negative control: mutant did not reap the unreachable worktree (test cannot detect the break)"
 else __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); fi
 T6="$TEST_TMP/fx6"; new_fixture "$T6"
-node "$REAPER" --root "$T6/scratch" --repo "$T6/main" --apply < /dev/null > /dev/null
+node "$REAPER" --root "$T6/scratch" --repo "$T6/main" --apply --test-proc-root "$BENIGN" < /dev/null > /dev/null
 assert_file_exists "$T6/scratch/unreach" "real script keeps the unreachable worktree (green side of the control)"
 
 # test-only entry point: the module's run(argv, inj) takes the proc reader and the between-classify-and-apply callback
@@ -129,10 +132,15 @@ assert_file_exists "$T7/scratch/ignored" "ignored-only data dir remains kept"
 T8="$TEST_TMP/fx8"; new_fixture "$T8"; mkdir -p "$T8/proc/77" "$T8/proc/78"
 printf 'EACCES\n' > "$T8/proc/77/cwd.err"
 printf 'ENOENT\n' > "$T8/proc/78/cwd.err"
-OUT=$(INJ_NOPRIV=1 INJ_PROC="$T8/proc" node "$INJ" --root "$T8/scratch" --repo "$T8/main" --apply 2>&1 < /dev/null)
+OUT=$(INJ_NOPRIV=1 INJ_PROC="$T8/proc" node "$INJ" --root "$T8/scratch" --repo "$T8/main" --apply --json 2>&1 < /dev/null)
 assert_exit_code "$?" 0 "unreadable cwd keeps everything and exits 0"
 assert_file_exists "$T8/scratch/merged" "unreadable cwd removed nothing"
 assert_contains "$OUT" "use_unknown" "unreadable cwd reports use_unknown"
+OUT="$OUT" node -e '
+  const value = JSON.parse(process.env.OUT);
+  if (!(value.summary.blocked_only_by_unreadable >= 1)) process.exit(1);
+'
+assert_exit_code "$?" 0 "unreadable cwd counted in blocked_only_by_unreadable"
 T9="$TEST_TMP/fx9"; new_fixture "$T9"; mkdir -p "$T9/proc/77"; printf 'EPERM\n' > "$T9/proc/77/cwd.err"
 chmod 700 "$T9"
 OUT=$(INJ_PROC="$T9/proc" node "$INJ" --root "$T9/scratch" --repo "$T9/main" --apply < /dev/null)
@@ -175,14 +183,13 @@ done
 
 # g3: the CLI ignores the removed env seams; a live cwd still protects
 T11="$TEST_TMP/fx11"; new_fixture "$T11"; mkdir -p "$T11/emptyproc"; printf 'exit 0\n' > "$T11/nohook.sh"
-( cd "$T11/scratch/merged" && exec sleep 30 ) < /dev/null > /dev/null 2>&1 &
-SLP=$!
-sleep 0.5
-REAP_SCRATCH_PROC="$T11/emptyproc" REAP_SCRATCH_HOOK_AFTER_CLASSIFY="$T11/nohook.sh" REAP_SCRATCH_ASSUME_NO_PRIVATE_ANCESTOR=1 node "$REAPER" --root "$T11/scratch" --repo "$T11/main" --apply < /dev/null > /dev/null
-assert_file_exists "$T11/scratch/merged" "CLI ignores REAP_SCRATCH_PROC: live cwd still protects"
-kill "$SLP" 2> /dev/null; wait "$SLP" 2> /dev/null
+mkdir -p "$T11/proc/1" "$T11/proc/4242"
+printf 'node\0benign\0' > "$T11/proc/1/cmdline"; ln -s / "$T11/proc/1/cwd"
+ln -s "$T11/scratch/merged" "$T11/proc/4242/cwd"; printf 'node\0live\0' > "$T11/proc/4242/cmdline"
+AUTOPILOT_SAFE_DELETE_PROC_ROOT="$T11/emptyproc" REAP_SCRATCH_PROC="$T11/emptyproc" REAP_SCRATCH_HOOK_AFTER_CLASSIFY="$T11/nohook.sh" REAP_SCRATCH_ASSUME_NO_PRIVATE_ANCESTOR=1 node "$REAPER" --root "$T11/scratch" --repo "$T11/main" --apply --test-proc-root "$T11/proc" < /dev/null > /dev/null
+assert_file_exists "$T11/scratch/merged" "CLI ignores REAP_SCRATCH_PROC and env proc root: live cwd still protects"
 T12="$TEST_TMP/fx12"; new_fixture "$T12"; printf 'touch "%s/hook-ran"\n' "$T12" > "$T12/hook.sh"
-REAP_SCRATCH_HOOK_AFTER_CLASSIFY="$T12/hook.sh" node "$REAPER" --root "$T12/scratch" --repo "$T12/main" --apply < /dev/null > /dev/null
+REAP_SCRATCH_HOOK_AFTER_CLASSIFY="$T12/hook.sh" node "$REAPER" --root "$T12/scratch" --repo "$T12/main" --apply --test-proc-root "$BENIGN" < /dev/null > /dev/null
 assert_file_absent "$T12/hook-ran" "CLI never runs REAP_SCRATCH_HOOK_AFTER_CLASSIFY"
 
 finalize_test

@@ -856,7 +856,7 @@ function worktreeOwnerRepo(wt) {
   }
 }
 
-function reapRuns(dir, days, dryRun) {
+function reapRuns(dir, days, dryRun, opts = {}) {
   const out = {
     schema: 1,
     dry_run: !!dryRun,
@@ -866,6 +866,7 @@ function reapRuns(dir, days, dryRun) {
     reaped_manifests: [],
     reaped_worktrees: [],
     kept_worktrees: [],
+    blocked_only_by_unreadable: 0,
     skipped_live: 0,
     skipped_fresh: 0,
     errors: [],
@@ -876,7 +877,7 @@ function reapRuns(dir, days, dryRun) {
   } catch (_e) { /* absent dir → empty result */ }
   const nowS = Math.floor(Date.now() / 1000);
   const maxAgeS = days * 86400;
-  const ctx = safeDelete.createContext();
+  const ctx = safeDelete.createContext(opts.testProcRoot ? { procRoot: opts.testProcRoot } : {});
   for (const f of entries) {
     const file = path.join(dir, f);
     out.scanned += 1;
@@ -997,6 +998,9 @@ function reapRuns(dir, days, dryRun) {
       }
     }
   }
+  out.blocked_only_by_unreadable = out.kept_worktrees.filter((x) => Array.isArray(x.reasons)
+    && x.reasons.length > 0
+    && x.reasons.every((r) => r === 'use_unknown')).length;
   return out;
 }
 
@@ -1061,6 +1065,7 @@ function main(argv) {
     else if (a === '--reap') { args.reap = true; }
     else if (a === '--days') { args.days = Number(argv[++i]); }
     else if (a === '--dry-run') { args.dryRun = true; }
+    else if (a === '--test-proc-root') { args.testProcRoot = argv[++i]; }
     else if (a === '--help' || a === '-h') { args.help = true; }
     else { process.stderr.write(`unknown argument: ${a}\n`); return 2; }
   }
@@ -1110,7 +1115,7 @@ function main(argv) {
     }
     const ens = ensuredManifestDir(args.dir);
     if (ens.error) return unusableRunsDir(ens.error);
-    const out = reapRuns(ens.dir, args.days, args.dryRun);
+    const out = reapRuns(ens.dir, args.days, args.dryRun, { testProcRoot: args.testProcRoot });
     process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
     return 0;
   }

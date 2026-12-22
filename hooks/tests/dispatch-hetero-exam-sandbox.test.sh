@@ -434,7 +434,7 @@ cat > "$STUB" <<EOF2
 #!/usr/bin/env bash
 if [ "\$1" = "--version" ]; then echo 1.19.6; exit 0; fi
 dir=""
-engine_argv="$*"
+engine_argv="\$*"
 while [ \$# -gt 0 ]; do case "\$1" in --dir) dir="\$2"; shift 2 ;; *) shift ;; esac; done
 prompt="\$(cat)"
 report="\${dir:-.}/exam-report.txt"
@@ -455,7 +455,7 @@ report="\${dir:-.}/exam-report.txt"
   done
   echo "NODE_LOGIN_LEAK=\$_node_login"
   if touch /usr/EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "SYS_WRITABLE=1"; else echo "SYS_WRITABLE=0"; fi
-  node - "$SENTINEL_SHA" "$engine_argv" <<'NODE'
+  node - "$SENTINEL_SHA" "\$engine_argv" <<'NODE'
 const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
@@ -555,40 +555,65 @@ FAKE="$(sed -n 's/^FAKE=//p' "$REPORT")"
 assert_not_contains "$FAKE" "$SENTINEL" "sandbox saw only a different fake key"
 assert_contains "$(cat "$REPORT")" 'NODE_LOGIN_LEAK=0' "fake home .local login markers are absent"
 
-# Negative control for the argv key scan above: run the same stub with the
-# sentinel in an argv value; the scan must report ARGV_HAS=1. This proves the
-# capture (taken before the --dir loop shifts the arguments away) is live —
-# with the capture after the loop $* is empty and the check is dead.
-KEY_STUB="$TEST_WORK/opencode-key-argv"
-sed 's|^engine_argv="\$*"|engine_argv="$* fake-argv-key-0123456789abcdef"|' "$STUB" > "$KEY_STUB"
-chmod +x "$KEY_STUB"
-grep -q 'fake-argv-key-0123456789abcdef' "$KEY_STUB" || fail "key-argv stub did not get the argv injection"
-if grep -q -- "$SENTINEL" "$KEY_STUB"; then fail "key-argv stub embeds the sentinel literally"; fi
-# The injected token is scanned by hash, so plant its SHA-256 beside the stub
-# (not the token itself) and assert the scan finds it in the argv capture.
-# To keep the sentinel check honest, the control run instead feeds the stub
-# the sentinel's hash through a second scan: the stub is re-run with its
-# SENTINEL_SHA argument replaced by the injected token's hash, and ARGV_HAS
-# must flip to 1 — the same capture, the same scan, only the target hash.
-KEY_SHA="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(process.argv[1]).digest("hex"))' 'fake-argv-key-0123456789abcdef')"
-KEY_STUB_SCAN="$(sed "s/$SENTINEL_SHA/$KEY_SHA/" "$KEY_STUB")"
+# Negative control for the argv key scan above: run the same stub directly
+# with a planted token among its real command-line arguments (after
+# --dir <tmp>), with its SENTINEL_SHA argument replaced by the token's
+# hash, and the scan must report ARGV_HAS=1. The same stub without the
+# planted argument must report ARGV_HAS=0. This proves the capture (taken
+# before the --dir loop shifts the arguments away) is live: with the
+# capture after the loop $* is empty and the check is dead.
+KEY_TOKEN='fake-argv-key-0123456789abcdef'
+KEY_SHA="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(process.argv[1]).digest("hex"))' "$KEY_TOKEN")"
+KEY_STUB_SCAN="$(sed "s/$SENTINEL_SHA/$KEY_SHA/" "$STUB")"
 printf '%s' "$KEY_STUB_SCAN" > "$TEST_WORK/opencode-key-argv-scan"
 chmod +x "$TEST_WORK/opencode-key-argv-scan"
-RC=0
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode \
-  --model opencode-go/muse-spark-1.3-contributor --opencode-bin "$TEST_WORK/opencode-key-argv-scan" \
-  --prompt-file "$PROMPT" --context-window off --branch feat/exam-keyargv-scan \
-  --sandbox-root exam --sandbox bwrap --worktree-parent "$WTPARENT" 2>"$TEST_TMP/exam-keyargv-scan.err")" || RC=$?
-assert_eq "$RC" "0" "key-argv scan control run succeeds (stderr $(tail -c 300 "$TEST_TMP/exam-keyargv-scan.err"))"
-WT_KEY="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})' )"
-KEY_REPORT="$WT_KEY/exam-report.txt"
-if [ ! -f "$KEY_REPORT" ]; then fail "key-argv scan control report missing"; fi
-assert_contains "$(cat "$KEY_REPORT")" 'ARGV_HAS=1' "negative control: injected argv token is caught when the scan targets its hash"
-assert_contains "$(cat "$KEY_REPORT")" 'EXECUTED=1' "key-argv stub executed inside the sandbox"
-# Direct control of the capture mechanism itself (no sandbox needed): the
-# pre-loop capture keeps the arguments; the old post-loop capture does not.
-CAPTURE_CHECK="$(bash -c 'engine_argv="$*"; while [ $# -gt 0 ]; do shift; done; printf "%s" "$engine_argv"' -- --dir /tmp/x run -m model)"
-assert_eq "$CAPTURE_CHECK" "--dir /tmp/x run -m model" "pre-loop argv capture retains the full argument string"
+grep -qF 'engine_argv="$*"' "$TEST_WORK/opencode-key-argv-scan" \
+  || fail "key-argv scan stub lost its pre-loop argv capture"
+# Direct runs (no sandbox): the stub only needs node on PATH. Its node
+# heredocs write the report into the --dir dir; the second heredoc talks
+# to the key proxy at 127.0.0.1:41999 and fails silently when no proxy
+# is up, which is fine for the argv assertions below.
+ARGV_TMP="$(mktemp -d "$TEST_WORK/argv-control-XXXXXX")"
+if ! printf 'edit answer.txt\n' | "$TEST_WORK/opencode-key-argv-scan" run --dir "$ARGV_TMP" --pure -m "fake-model-exact" "$KEY_TOKEN" 2>/dev/null; then
+  fail "direct key-argv scan run with planted token failed"
+fi
+if grep -qx 'ARGV_HAS=1' "$ARGV_TMP/exam-report.txt"; then
+  assert_eq "0" "0" "negative control: planted argv token is caught (ARGV_HAS=1)"
+else
+  fail "planted argv token missed by the scan: $(tr '\n' ' ' <"$ARGV_TMP/exam-report.txt" | head -c 400)"
+fi
+if ! printf 'edit answer.txt\n' | "$TEST_WORK/opencode-key-argv-scan" run --dir "$ARGV_TMP" --pure -m "fake-model-exact" 2>/dev/null; then
+  fail "direct key-argv scan run without planted token failed"
+fi
+if grep -qx 'ARGV_HAS=0' "$ARGV_TMP/exam-report.txt"; then
+  assert_eq "0" "0" "same stub without the planted argument reports ARGV_HAS=0"
+else
+  fail "scan reports ARGV_HAS != 0 without the planted argument: $(tr '\n' ' ' <"$ARGV_TMP/exam-report.txt" | head -c 400)"
+fi
+# Mutation: move the capture to after the --dir loop, keeping the same
+# arguments. The capture then sees an empty $*, so the same planted
+# token must report ARGV_HAS=0 — the control above catches this defect.
+_CAP_LINE="$(grep -nF 'engine_argv="$*"' "$TEST_WORK/opencode-key-argv-scan" | cut -d: -f1)"
+_WHILE_LINE="$(grep -nF 'while [ $# -gt 0 ]; do case' "$TEST_WORK/opencode-key-argv-scan" | cut -d: -f1)"
+ARGV_LATE=""
+if [ -z "$_CAP_LINE" ] || [ -z "$_WHILE_LINE" ]; then
+  fail "mutation setup: capture or --dir loop line not found in key-argv scan stub"
+else
+  # Append first (after the --dir loop), then delete the original capture
+  # line — the append shifts later line numbers, never the earlier one.
+  ARGV_LATE="$(sed -e "${_WHILE_LINE}a engine_argv=\"\$*\"" -e "${_CAP_LINE}d" "$TEST_WORK/opencode-key-argv-scan")"
+fi
+printf '%s' "$ARGV_LATE" > "$TEST_WORK/opencode-key-argv-late"
+chmod +x "$TEST_WORK/opencode-key-argv-late"
+if ! printf 'edit answer.txt\n' | "$TEST_WORK/opencode-key-argv-late" run --dir "$ARGV_TMP" --pure -m "fake-model-exact" "$KEY_TOKEN" 2>/dev/null; then
+  fail "mutated (post-loop capture) key-argv run failed"
+fi
+if grep -qx 'ARGV_HAS=0' "$ARGV_TMP/exam-report.txt"; then
+  assert_eq "0" "0" "mutation control: capture moved after the --dir loop reports ARGV_HAS=0"
+else
+  fail "post-loop capture still reports ARGV_HAS != 0 (mutation not applied?): $(tr '\n' ' ' <"$ARGV_TMP/exam-report.txt" | head -c 400)"
+fi
+rm -rf "$ARGV_TMP"
 
 # ── node in fake HOME .local/bin: sibling .local login stays unreadable ──────
 RC=0

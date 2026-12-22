@@ -322,7 +322,9 @@ unset CLAUDE_CONFIG_DIR
 # dispatch refuse (AUTOPILOT_TOKEN_SEAT=1 without a token). A suite that tests the guard sets it itself.
 unset AUTOPILOT_TOKEN_SEAT
 seed_fake_claude_credentials() {
-  mkdir -p "$1" && printf '{"claudeAiOauth":{"accessToken":"fake-test-token"}}\n' > "$1/.credentials.json"
+  # expiresAt: epoch ms a few days out (dispatch's login-copy gate refuses a
+  # file without a readable expiry), computed at run time — never hardcoded.
+  mkdir -p "$1" && printf '{"claudeAiOauth":{"accessToken":"fake-test-token","expiresAt":%s}}\n' "$(( $(date +%s) * 1000 + 3 * 86400000 ))" > "$1/.credentials.json"
 }
 HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_ROOT="$(cd "$HOOKS_DIR/.." && pwd)"

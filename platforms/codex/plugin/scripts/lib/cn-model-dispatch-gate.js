@@ -434,17 +434,18 @@ function check(opts = {}) {
     const epName = String(endpoint).trim();
     const resolved = resolveEndpoint(epName, env);
     const resolvedUrl = resolved && typeof resolved.base_url === 'string' ? resolved.base_url : '';
-    // The address the host actually points this name at: a host-config override
-    // (env var or endpoints env file) wins — the resolver gives the published
-    // list priority and can never show the override. This is the address the
-    // loopback judgment below must see.
-    const override = publishedLocal.hostOverrideUrl(epName, env);
-    const effectiveUrl = (override && typeof override.url === 'string' && override.url.trim())
-      ? override.url.trim() : resolvedUrl;
+    // BOTH addresses the loopback judgment must see: the resolver's answer (the
+    // published list has priority, so this is the address a row publishes) and
+    // the host-config override (env var or endpoints env file) — the address the
+    // host can point the name at. Either one being loopback with a restricted
+    // name is refused; an override to a private address must not mask a loopback
+    // list address. Host extraction is published-local's parseBaseUrl, so
+    // bracketed IPv6 literals parse like every other judgment here.
+    const overrideUrl = (publishedLocal.hostOverrideUrl(epName, env) || {}).url || '';
+    const addresses = [publishedLocal.parseBaseUrl(resolvedUrl), publishedLocal.parseBaseUrl(overrideUrl)].filter(Boolean);
     const rows = publishedLocal.publishedRows(epName, { env });
     if (rows.length && !publishedLocal.isInCodeLocalEndpoint(epName)) {
-      const host = hostOf(effectiveUrl);
-      if (host && publishedLocal.isLoopbackHost(host)
+      if (addresses.some((a) => publishedLocal.isLoopbackHost(a.host))
         && (publishedLocal.endpointRestrictedHit(epName, model, { env }) || BARRED_FAMILIES.includes(familyOf('', model, epName)))) {
         return { allowed: false, family, cls: 'restricted_operator_loopback', line: refusalLine(family, 'restricted_operator_loopback') };
       }

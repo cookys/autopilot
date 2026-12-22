@@ -421,4 +421,82 @@ assert_contains "$SEP18" '"bareString":true' "restricted hit: a bare string stil
 assert_contains "$SEP18" '"emptyList":false' "restricted hit: an empty list is not a hit"
 assert_contains "$SEP18" '"unknownName":false' "restricted hit: unknown names are not a hit"
 
+# ---------------------------------------------------------------- negative 19: BOTH addresses are judged
+# The loopback judgment and the shared judgment each see the host override AND
+# the resolver's answer (the published list has priority there). An override
+# that points the name at a private address must not mask a loopback LIST
+# address: the row stays loopback, so the restricted name is still refused and
+# the shared judgment still refuses the name-only caller. Addresses are built
+# with ip4, never written as literals. Reverse control (recorded in the commit
+# message): with the fix removed (override-only judgment) the refusals below
+# turn red — the old code released them.
+OVERWRITE_PRIVATE="$(ip4 192 168 57 9)"
+OVERWRITE_PRIVATE_URL="http://$OVERWRITE_PRIVATE:9000"
+# (a) the shared judgment: loopback row + override to a private address, name-only
+write_doc "$(nova_doc "http://127.0.0.1:$GW_PORT")"
+node -e 'const p=require(process.argv[1]); process.stdout.write(String(p.isPublishedLocalEndpoint("new_gw","",{})));' "$LIB/published-local.js" > "$TEST_TMP/ov19a"
+assert_eq "$(cat "$TEST_TMP/ov19a")" "true" "loopback row alone: the shared judgment stays local with the test var"
+export AUTOPILOT_ENDPOINT_NEW_GW_URL="$OVERWRITE_PRIVATE_URL"
+node -e 'const p=require(process.argv[1]); process.stdout.write(String(p.isPublishedLocalEndpoint("new_gw","",{})));' "$LIB/published-local.js" > "$TEST_TMP/ov19b"
+assert_eq "$(cat "$TEST_TMP/ov19b")" "false" "override to a private address + loopback row: the shared judgment refuses"
+# (b) cn-gate: loopback row + restricted model + env override to a private address
+write_doc "$(private_restricted_doc "http://127.0.0.1:$GW_PORT")"
+node "$LIB/cn-model-dispatch-gate.js" check --runner cc-shim --model qwen5-next --endpoint new_gw >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 2 "loopback row + restricted model + env override to private: cn-gate refuses"
+# (c) the same through the endpoints config file (mode 600, the strictness
+# resolve-endpoint.sh itself enforces)
+ENDPOINTS_FILE_19="$TEST_TMP/endpoints-19.env"
+printf 'AUTOPILOT_ENDPOINT_NEW_GW_URL=%s\n' "$OVERWRITE_PRIVATE_URL" > "$ENDPOINTS_FILE_19"
+chmod 600 "$ENDPOINTS_FILE_19"
+unset AUTOPILOT_ENDPOINT_NEW_GW_URL
+export AUTOPILOT_ENDPOINTS_ENV="$ENDPOINTS_FILE_19"
+node "$LIB/cn-model-dispatch-gate.js" check --runner cc-shim --model qwen5-next --endpoint new_gw >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 2 "loopback row + restricted model + config-file override to private: cn-gate refuses"
+node -e 'const p=require(process.argv[1]); process.stdout.write(String(p.isPublishedLocalEndpoint("new_gw","",{})));' "$LIB/published-local.js" > "$TEST_TMP/ov19c"
+assert_eq "$(cat "$TEST_TMP/ov19c")" "false" "config-file override to a private address + loopback row: the shared judgment refuses"
+export AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/no-endpoints.env"
+# (d) an override to a PRIVATE address with a private row stays allowed: the
+# judgment refuses the loopback/list mismatch, not private overrides per se.
+write_doc "$(nova_doc "http://$OVERWRITE_PRIVATE:9000")"
+export AUTOPILOT_ENDPOINT_NEW_GW_URL="$OVERWRITE_PRIVATE_URL"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine nova-1 --endpoint new_gw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 0 "private override + private row: check-lane still allows"
+node "$LIB/cn-model-dispatch-gate.js" check --runner cc-shim --model nova-1 --endpoint new_gw >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 0 "private override + private row: cn-gate still allows"
+unset AUTOPILOT_ENDPOINT_NEW_GW_URL
+# (e) isInCodePublishedLocalModel judges BOTH addresses too. The loopback
+# source is checked WITHOUT the sandbox proof in the env the function sees (the
+# suite's own proof must not mask the judgment): the old override-only code
+# released the name on the private override alone; the fixed code sees the
+# loopback resolved address and refuses. Reverse control (recorded in the
+# commit message): with the fix removed this assertion turns red.
+INCODE_LOOP="$(ip4 127 0 0 7)"
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["kestrel-2","glimmer-1.5"]}},"engine_rules":[],"local_engines":[{"id":"glimmer-1.5","model":"glimmer-1.5","state":"ok","max_concurrency":39,"free":12,"dispatch":{"endpoint":"llmgw","base_url":"http://127.0.0.1:'$GW_PORT'","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}},{"id":"kestrel-2","model":"kestrel-2","state":"ok","max_concurrency":39,"free":12,"dispatch":{"endpoint":"llmgw","base_url":"http://'$INCODE_LOOP':9000","rank":3,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"kestrel-2","hint":"published"}]}}}'
+export AUTOPILOT_ENDPOINT_LLMGW_URL="http://$(ip4 10 77 0 1):9000"
+node -e '
+const p=require(process.argv[1]);
+const e={...process.env}; delete e.AUTOPILOT_TEST_POOL_LOOPBACK;
+process.stdout.write(String(p.isInCodePublishedLocalModel("llmgw","kestrel-2",{env:e})));
+' "$LIB/published-local.js" > "$TEST_TMP/ov19d"
+assert_eq "$(cat "$TEST_TMP/ov19d")" "false" "in-code model: private override + loopback resolved address without the proof is not released"
+# With the proof the same pair stays released: the judgment refuses loopback
+# WITHOUT proof, never loopback with it.
+node -e '
+const p=require(process.argv[1]);
+process.stdout.write(String(p.isInCodePublishedLocalModel("llmgw","kestrel-2",{})));
+' "$LIB/published-local.js" > "$TEST_TMP/ov19d2"
+assert_eq "$(cat "$TEST_TMP/ov19d2")" "true" "in-code model: private override + loopback resolved address with the proof stays released"
+unset AUTOPILOT_ENDPOINT_LLMGW_URL
+# The override pointing somewhere the LIST does not describe stays refused
+# (the dispatch would send there): a public override on a private row.
+write_doc "$(nova_doc "http://127.0.0.1:$GW_PORT")"
+export AUTOPILOT_ENDPOINT_NEW_GW_URL="http://$(ip4 8 8 8 8):9000"
+node -e 'const p=require(process.argv[1]); process.stdout.write(String(p.isPublishedLocalEndpoint("new_gw","",{})));' "$LIB/published-local.js" > "$TEST_TMP/ov19e"
+assert_eq "$(cat "$TEST_TMP/ov19e")" "false" "public override + private row: the shared judgment refuses (unchanged)"
+unset AUTOPILOT_ENDPOINT_NEW_GW_URL
+# No address on any source: the judgment fails closed.
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["glimmer-1.5"]}},"engine_rules":[],"local_engines":[],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"glimmer-1.5","hint":"published"}]}}}'
+node -e 'const p=require(process.argv[1]); process.stdout.write(String(p.isPublishedLocalEndpoint("no_such_ep_gw","",{})));' "$LIB/published-local.js" > "$TEST_TMP/ov19f"
+assert_eq "$(cat "$TEST_TMP/ov19f")" "false" "no published row and no address: the shared judgment fails closed"
+
 finalize_test

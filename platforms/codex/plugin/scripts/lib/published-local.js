@@ -11,11 +11,14 @@
 //     model-pool's per-row format checks (localEngines drops bad rows);
 //   - the address the dispatch would actually send to is an IP literal (hostnames
 //     are never local) in a private range or, with the test-sandbox rules below,
-//     the loopback range. That address is the caller's resolved base_url when one
-//     is supplied, and otherwise THIS module resolves the endpoint itself through
-//     resolve-endpoint.sh (the same path cn-model-dispatch-gate runs: published
-//     list first, then AUTOPILOT_ENDPOINT_<NAME>_URL in the env or the endpoints
-//     env file). A resolution that fails or yields no address fails closed;
+//     the loopback range. BOTH addresses are judged: the host-config override
+//     (AUTOPILOT_ENDPOINT_<NAME>_URL in the env or the endpoints env file) AND
+//     the address resolve-endpoint.sh returns (the resolver takes the published
+//     list first). When the caller supplies its own resolved base_url, that
+//     address is judged too. Either address that is loopback is judged by the
+//     loopback rules below; an override pointing somewhere the list does not
+//     describe stays refused. A resolution that fails or yields no address on
+//     any of the sources fails closed;
 //   - when the caller supplies the resolved address, its host and port must match
 //     one of the endpoint's published rows exactly.
 // Private ranges: 10/8, 172.16/12, 192.168/16, IPv6 fc00::/7. Loopback
@@ -291,17 +294,20 @@ function endpointRestrictedHit(endpoint, model, opts = {}) {
   return false;
 }
 
-// The shared judgment. `resolvedBaseUrl` is the address the dispatch would send
-// when the caller supplies a usable one; when it supplies none (name-only
-// callers pass ''), THIS judgment finds it itself: a host-config override
-// (AUTOPILOT_ENDPOINT_<NAME>_URL in the process env or the endpoints env file)
-// names where the host actually points the endpoint and wins, otherwise the
+// The shared judgment. `resolvedBaseUrl` is an address the dispatch could send
+// to when the caller supplies one (it is judged with the same rules). The
+// judgment ALWAYS looks at BOTH host-config sources on its own, never at one
+// alone: the override (AUTOPILOT_ENDPOINT_<NAME>_URL in the process env or the
+// endpoints env file) names where the host can point the endpoint, and the
 // endpoint resolves through resolve-endpoint.sh — the same path
-// cn-model-dispatch-gate runs. Either way the verdict looks at the address the
-// dispatch would actually send, never at the list's spelling alone: an
-// address that matches no published row's host and port is not the published
-// local seat, and a resolution that fails or yields no address fails closed
-// (false): an unresolved endpoint is never released as local.
+// cn-model-dispatch-gate runs, published list first. Either address that is
+// loopback is judged by the loopback rules (the test-sandbox proof, never a
+// restricted name), so an override to a private address cannot mask a loopback
+// list address; an override pointing somewhere the list does not describe stays
+// refused (the dispatch sends to the override, which the rows never describe).
+// A source that resolves to no usable address is not judged by itself; when
+// NO source yields an address the judgment fails closed (false): an unresolved
+// endpoint is never released as local.
 function isPublishedLocalEndpoint(endpoint, resolvedBaseUrl, opts = {}) {
   const env = (opts && opts.env) || process.env;
   // In-code endpoint names (local-sandbox-endpoints.json) keep their existing
@@ -310,40 +316,58 @@ function isPublishedLocalEndpoint(endpoint, resolvedBaseUrl, opts = {}) {
   if (isInCodeLocalEndpoint(endpoint)) return false;
   const rows = publishedRows(endpoint, opts);
   if (!rows.length) return false;
-  // The address the dispatch would send: a host-config override wins (the
-  // resolver gives the published list priority, so it can never show a
-  // public override); then the caller's resolved URL; then our own resolution.
-  let address = typeof resolvedBaseUrl === 'string' ? resolvedBaseUrl.trim() : '';
-  if (!address) {
-    const override = hostOverrideUrl(endpoint, env);
-    if (override && typeof override.url === 'string' && override.url.trim()) {
-      address = override.url.trim();
+  // Every address source, each parsed with parseBaseUrl (bracketed IPv6 host
+  // included); null when the source yields no usable address.
+  const callerAddress = typeof resolvedBaseUrl === 'string' ? resolvedBaseUrl.trim() : '';
+  const callerUrl = callerAddress ? parseBaseUrl(callerAddress) : null;
+  const override = hostOverrideUrl(endpoint, env);
+  const overrideUrl = override && typeof override.url === 'string' && override.url.trim()
+    ? parseBaseUrl(override.url.trim()) : null;
+  const resolvedUrl = parseBaseUrl(resolveEndpointAddress(endpoint, env) || '');
+  // The override is the address the host ACTUALLY sends to when it is set, so
+  // it must match a published row's host and port exactly: a host override that
+  // points the name somewhere the list does not describe is not the published
+  // local seat. The resolver's answer is the list's own address (roster
+  // priority), so it needs no match check.
+  if (overrideUrl) {
+    let matched = false;
+    for (const row of rows) {
+      if (!row.base_url) continue;
+      const rowUrl = parseBaseUrl(row.base_url);
+      if (!rowUrl) continue;
+      if (hostKey(overrideUrl.host) === hostKey(rowUrl.host) && overrideUrl.port === rowUrl.port) { matched = true; break; }
     }
+    if (!matched) return false;
   }
-  if (!address) address = resolveEndpointAddress(endpoint, env) || '';
-  if (!address) return false;
-  const resolved = parseBaseUrl(address);
-  if (!resolved) return false;
-  // The resolved address must match a published row of this endpoint exactly
-  // (host and port): a host override that points the name somewhere the list
-  // does not describe is not the published local seat.
-  let matched = false;
-  for (const row of rows) {
-    if (!row.base_url) continue;
-    const rowUrl = parseBaseUrl(row.base_url);
-    if (!rowUrl) continue;
-    if (hostKey(resolved.host) === hostKey(rowUrl.host) && resolved.port === rowUrl.port) { matched = true; break; }
-  }
-  if (!matched) return false;
-  const cls = classifyHost(resolved.host);
-  if (cls === 'reject') return false;
-  if (cls === 'loopback') {
-    // Loopback only: a restricted name anywhere on the endpoint (any row's
-    // identity, or any name the caller carries) is never local, even with the
-    // test-sandbox proof. A private (non-loopback) address is not restricted
-    // here — the address, not the name, decides that seat.
+  const clsOf = (url) => (url ? classifyHost(url.host) : '');
+  const callerCls = clsOf(callerUrl);
+  const overrideCls = clsOf(overrideUrl);
+  const resolvedCls = clsOf(resolvedUrl);
+  // Fail closed when no source yielded an address at all.
+  if (!callerCls && !overrideCls && !resolvedCls) return false;
+  // A public (reject) address on any source is never local.
+  if (callerCls === 'reject' || overrideCls === 'reject' || resolvedCls === 'reject') return false;
+  // Loopback on ANY source is judged by the loopback rules: the test-sandbox
+  // proof, and never a restricted name anywhere on the endpoint (any row's
+  // identity, or any name the caller carries) — even with the proof. A
+  // private (non-loopback) address is not restricted here — the address, not
+  // the name, decides that seat.
+  if (callerCls === 'loopback' || overrideCls === 'loopback' || resolvedCls === 'loopback') {
     if (endpointRestrictedHit(endpoint, opts && opts.model, opts)) return false;
     if (!isTestSandbox(env)) return false;
+  }
+  // A caller-supplied address must still match a published row of this endpoint
+  // exactly (host and port): the dispatch would send there, not to the listed
+  // seat.
+  if (callerUrl) {
+    let matched = false;
+    for (const row of rows) {
+      if (!row.base_url) continue;
+      const rowUrl = parseBaseUrl(row.base_url);
+      if (!rowUrl) continue;
+      if (hostKey(callerUrl.host) === hostKey(rowUrl.host) && callerUrl.port === rowUrl.port) { matched = true; break; }
+    }
+    if (!matched) return false;
   }
   return true;
 }
@@ -355,16 +379,14 @@ function isPublishedLocalEndpoint(endpoint, resolvedBaseUrl, opts = {}) {
 //   - <endpoint> is an in-code local endpoint name;
 //   - some validated local_engines row (all rows, not just the first) has
 //     dispatch.endpoint equal to it AND model, id or alias equal to the name;
-//   - the ACTUAL address the dispatch would send is private (loopback only
-//     under the test-sandbox proof, via isTestSandbox). That address is
-//     resolved exactly like the shared judgment: the host-config override
-//     (AUTOPILOT_ENDPOINT_<NAME>_URL in the process env or in the endpoints env
-//     file) wins; otherwise the endpoint resolves through resolve-endpoint.sh,
-//     which takes the published list's address first and falls back to host
-//     config. A resolution that fails or yields nothing is not local; a public
-//     or unusable override never releases the name. This judgment does NOT
-//     require the resolved address to equal the row's base_url (an in-code
-//     endpoint's address may legitimately come from host config alone).
+//   - BOTH host-config addresses are judged (the shared judgment's rule, same
+//     parseBaseUrl parsing): the host-config override (AUTOPILOT_ENDPOINT_<NAME>_URL
+//     in the process env or in the endpoints env file) AND the address
+//     resolveEndpointAddress returns (resolve-endpoint.sh, published list first).
+//     A source that resolves to nothing, is public, or is loopback without the
+//     test-sandbox proof fails the name; so does having neither address. This
+//     judgment does NOT require an address to equal the row's base_url (an
+//     in-code endpoint's address may legitimately come from host config alone).
 //   - neither the name nor the row hits a restricted family.
 function isInCodePublishedLocalModel(endpoint, model, opts = {}) {
   const env = (opts && opts.env) || process.env;
@@ -376,20 +398,20 @@ function isInCodePublishedLocalModel(endpoint, model, opts = {}) {
   if (!rows.length) return false;
   // The model name itself must not name a restricted family either.
   if (RESTRICTED_KEYWORDS.test(needle) || RESTRICTED_FAMILIES.includes(familyOfEngine(needle))) return false;
-  // The actual address first: a public or unresolvable one fails every row.
+  // The actual addresses first: BOTH the override and the resolver's answer are
+  // judged. A source that resolves to nothing usable is not judged by itself;
+  // with neither address there is nothing to release the name on.
   const override = hostOverrideUrl(name, env);
-  let address;
-  if (override) {
-    address = override.url;
-  } else {
-    address = resolveEndpointAddress(name, env) || '';
+  const overrideUrl = override && typeof override.url === 'string' && override.url.trim()
+    ? parseBaseUrl(override.url.trim()) : null;
+  const resolvedUrl = parseBaseUrl(resolveEndpointAddress(name, env) || '');
+  if (!overrideUrl && !resolvedUrl) return false;
+  for (const url of [overrideUrl, resolvedUrl]) {
+    if (!url) continue;
+    const cls = classifyHost(url.host);
+    if (cls === 'reject') return false;
+    if (cls === 'loopback' && !isTestSandbox(env)) return false;
   }
-  if (!address) return false;
-  const addressUrl = parseBaseUrl(address);
-  if (!addressUrl) return false;
-  const addressCls = classifyHost(addressUrl.host);
-  if (addressCls === 'reject') return false;
-  if (addressCls === 'loopback' && !isTestSandbox(env)) return false;
   for (const row of rows) {
     const rowName = String(row.model || '').toLowerCase() === needle
       || String(row.id || '').toLowerCase() === needle

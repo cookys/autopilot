@@ -227,6 +227,7 @@ if grep -Fxq 'changed' "$wt_dirty/tracked.txt"; then :; else fail "(a) dirty: mo
 if git -C "$dirty_repo" show-ref --verify --quiet "refs/heads/$dirty_branch"; then :; else fail "(a) dirty: old branch was deleted"; fi
 if [[ "$out_dirty" == *"\"branch\":\"$dirty_branch-2\""* ]]; then :; else fail "(a) dirty: expected $dirty_branch-2, got $out_dirty"; fi
 if log_has_both "$removal_log" "$wt_dirty" "$id_dirty"; then :; else fail "(a) dirty: removal log missing path+ticket"; fi
+if grep -F "$wt_dirty" "$removal_log" 2>/dev/null | grep -Fq '"branch":"feat/0stqq30c"'; then :; else fail "(a) dirty: removal log branch is not the left-behind branch feat/0stqq30c"; fi
 
 # (b) only an untracked file
 id_untracked=01M9RGEMT45SDZMXAA0STQQ31C

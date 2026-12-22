@@ -562,7 +562,7 @@ if git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then
         printf 'dispatch-ticket: keeping worktree %s (ticket %s, reason %s); using %s\n' \
           "$wt_path" "$TICKET" "$leftover_reason" "$branch" >&2
         if [ "$DRY_RUN" -eq 0 ]; then
-          _wt_log_removal "dispatch-ticket.sh" "$wt_path" "$branch" \
+          _wt_log_removal "dispatch-ticket.sh" "$wt_path" "$original_branch" \
             "leftover_kept:$TICKET:$leftover_reason" "" "skipped"
         fi
       elif [ "$DRY_RUN" -eq 1 ]; then
@@ -580,7 +580,7 @@ if git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then
               branch="$(_dt_suffixed_branch "$original_branch")"
               printf 'dispatch-ticket: could not remove worktree %s (ticket %s, reason remove_failed); using %s\n' \
                 "$wt_path" "$TICKET" "$branch" >&2
-              _wt_log_removal "dispatch-ticket.sh" "$wt_path" "$branch" \
+              _wt_log_removal "dispatch-ticket.sh" "$wt_path" "$original_branch" \
                 "leftover_kept:$TICKET:remove_failed" "" "failed"
             fi ;;
           *)

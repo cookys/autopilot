@@ -31,9 +31,9 @@ export AUTOPILOT_CARD_PREGATE=off
 # A suite that runs the real rail from a sandbox HOME must not depend on the host
 # having a fleet identity, so pin a build-host (non-ctl) address by default. This
 # is the ONE definition: hooks/tests/lib/dispatch-hetero-prelude.sh sources this
-# file and relies on it instead of exporting its own copy. An address the caller
-# already set is kept (saved here, because the FLEET_* scrub below would drop it).
-__LIB_FLEET_ADDRESS="${FLEET_ADDRESS:-}"
+# file and relies on it instead of exporting its own copy. A caller's real seat
+# address must never leak into a suite: the scrub below drops every inherited
+# address and always pins the fake build-host one.
 
 set -uo pipefail   # NOT -e — we want to handle assertion failures explicitly
 
@@ -226,10 +226,12 @@ fi
 # sentinel `fleet` first on PATH and no inherited fleet identity; a suite with its own stub sets AUTOPILOT_FLEET_BIN/FLEET_BIN after this line.
 # Any send/dispatch that lands on the sentinel is recorded and fails finalize_test.
 for __v in $(compgen -e | grep '^FLEET_' || true); do unset "$__v"; done; unset __v
-# The scrub above drops the saved caller's FLEET_ADDRESS too; restore it (or the
-# default pinned at the top of this file) so ctl detection stays env-sourced.
-export FLEET_ADDRESS="${__LIB_FLEET_ADDRESS:-testns/build/lane--claude}"
-unset __LIB_FLEET_ADDRESS
+# AUTOPILOT_FLEET_ADDRESS is the same ctl-detection fallback but does not match the
+# FLEET_* prefix, so scrub it too: a caller's real seat must not reach a suite.
+unset AUTOPILOT_FLEET_ADDRESS
+# Always pin the fake build-host address (non-ctl), never the caller's seat, so
+# ctl detection stays env-sourced and suite results do not depend on the host.
+export FLEET_ADDRESS="testns/build/lane--claude"
 FLEET_SENTINEL_DIR="$TEST_TMP/.fleet-sentinel"; mkdir -p "$FLEET_SENTINEL_DIR"
 # Digest lock state lives next to the sentinel so dispatch-hetero's digest:<ticket>
 # acquire stays inside TEST_TMP. A host session that exported AUTOPILOT_FLEET_BIN at

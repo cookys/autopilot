@@ -533,6 +533,15 @@ assert_contains "$OUT" "cannot determine whether this host is ctl" "plain-text c
 assert_eq "$(count_lines "$BATS_COUNT")" "0" "plain-text courier /run/fleet.sock: local bats count is 0"
 assert_eq "$(count_lines "$REMOTE_COUNT")" "0" "plain-text courier /run/fleet.sock: remote runner was not invoked"
 
+# --- (p) lib.sh must not inherit the caller's seat address ---
+# A real seat running a suite exports FLEET_ADDRESS (and AUTOPILOT_FLEET_ADDRESS);
+# after sourcing lib.sh the suite must see the fake build-host address, never the
+# caller's prod/ctl seat. Negative control: saving and restoring the caller's
+# FLEET_ADDRESS makes the value below prod/ctl/seat--claude and fails this check.
+_inherited_addr="$(FLEET_ADDRESS="prod/ctl/seat--claude" AUTOPILOT_FLEET_ADDRESS="prod/ctl/seat--claude" \
+  bash -c '. "$1" >/dev/null 2>&1; printf "%s|%s" "$FLEET_ADDRESS" "${AUTOPILOT_FLEET_ADDRESS-<unset>}"' _ "$HOOKS_DIR/tests/lib.sh")"
+assert_eq "$_inherited_addr" "testns/build/lane--claude|<unset>" "lib.sh replaces a caller's seat address with the fake build-host one and unsets AUTOPILOT_FLEET_ADDRESS"
+
 # restore the default gate config so a later re-run of this file stays deterministic
 restore_gate_config
 

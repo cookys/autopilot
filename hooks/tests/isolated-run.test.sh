@@ -153,9 +153,16 @@ fi
 kill -TERM "$OUTER_SLEEP" 2>/dev/null; wait "$OUTER_SLEEP" 2>/dev/null || true
 
 # --- die-with-parent: killing the outer script kills inner children ---------
-ISO_PID_FILE="$TEST_TMP/iso-child-pid"
+# The pid file is written inside and read outside, so it lives in a
+# dedicated workdir passed with --workdir: on a host whose TMPDIR is not
+# under /tmp, the test tmp root is hidden inside (an empty tmpfs over an
+# outside-/tmp TMPDIR). The workdir is a sibling of $HOME, neither
+# containing the other.
+ISO_WORK="$TEST_TMP/iso-work"
+mkdir -p "$ISO_WORK"
+ISO_PID_FILE="$ISO_WORK/iso-child-pid"
 OUTER_LOG="$TEST_TMP/iso-outer.log"
-timeout 30 bash "$ISO" -- sh -c 'sleep 60 & echo $! > "$1"; wait' _ "$ISO_PID_FILE" >"$OUTER_LOG" 2>&1 &
+timeout 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 60 & echo $! > "$1"; wait' _ "$ISO_PID_FILE" >"$OUTER_LOG" 2>&1 &
 WRAPPER_PID=$!
 for _i in 1 2 3 4 5 6 7 8 9 10; do
   [ -s "$ISO_PID_FILE" ] && break
@@ -175,16 +182,42 @@ if [ -s "$ISO_PID_FILE" ]; then
 fi
 
 # --- Private /tmp -------------------------------------------------------------
+# Run from the dedicated workdir, not the test tmp root: on a host whose
+# TMPDIR is not under /tmp, the private-/tmp parent check below would
+# otherwise see $TEST_TMP itself hidden inside.
+ISO_HOME="$TEST_TMP/iso-home"
+mkdir -p "$ISO_HOME"
 SIBLING="$ISO_PARENT/sibling-keep"
 mkdir -p "$SIBLING"; printf 'keep\n' > "$SIBLING/keep.txt"
-OUT="$(timeout 30 bash "$ISO" -- sh -c 'printf x > /tmp/iso-private-probe.txt; echo "tmp_is_private=$(test -f /tmp/iso-private-probe.txt && echo yes)"' 2>&1)"; RC=$?
+OUT="$(HOME="$ISO_HOME" timeout 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'printf x > /tmp/iso-private-probe.txt; echo "tmp_is_private=$(test -f /tmp/iso-private-probe.txt && echo yes)"' 2>&1)"; RC=$?
 assert_exit_code "$RC" 0 "private /tmp write rc"
 assert_contains "$OUT" "tmp_is_private=yes" "private /tmp is writable inside"
 assert_file_absent "$TEST_TMP/iso-private-probe.txt" "private /tmp write is not visible outside (repo tmp)"
-# The allocated dir under the parent must be gone after the run.
-_leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
+# The allocated dir under the parent must be gone after the run. The
+# preceding case kills the outer timeout with TERM, so allow up to 3
+# seconds for the cleanup trap to finish before calling it a leak.
+_leftover=""
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  _leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
+  [ -z "$_leftover" ] && break
+  sleep 0.25
+done
 if [ -z "$_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "private /tmp dir leaked: $_leftover"; fi
 assert_file_exists "$SIBLING/keep.txt" "sibling directory next to the private /tmp is untouched"
+
+# A run killed with TERM must still clean up its private /tmp dir: the
+# cleanup trap runs on the outer script's exit.
+timeout 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
+_TERM_PID=$!
+sleep 0.5
+kill -TERM "$_TERM_PID" 2>/dev/null; wait "$_TERM_PID" 2>/dev/null || true
+_term_leftover=""
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  _term_leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
+  [ -z "$_term_leftover" ] && break
+  sleep 0.25
+done
+if [ -z "$_term_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "TERM-killed run leaked its private /tmp dir: $_term_leftover"; fi
 
 # --- Environment --------------------------------------------------------------
 OUT="$(DBUS_SESSION_BUS_ADDRESS=unix:path=/nope TMUX=/tmp/tmux-1,2,0 TMUX_PANE=%3 \
@@ -223,23 +256,49 @@ case "$OUT" in
   *) fail "spoofed AUTOPILOT_ISOLATED: no pidns reported: $OUT" ;;
 esac
 
+# Drop --unshare-pid from a copy of the script: remove the word together
+# with one following space when the line holds other parameters (the
+# probe line), and delete the line outright when it holds only the word
+# (the _iso_args array entry, which has no trailing space). Comment lines
+# are left untouched.
+drop_unshare_pid() {
+  local _f="$1"
+  awk '
+    /^[[:space:]]*#/ { print; next }
+    {
+      orig = $0
+      while (match($0, /--unshare-pid( |$)/)) {
+        $0 = substr($0, 1, RSTART - 1) substr($0, RSTART + RLENGTH)
+      }
+      if ($0 == orig) { print; next }
+      if ($0 ~ /^[[:space:]]*$/) next
+      print
+    }
+  ' "$_f" > "$_f.tmp" && mv "$_f.tmp" "$_f"
+}
+
 # --- Negative control: drop --unshare-pid, invisibility must go red ----------
 # The mutant lives next to the real script (same directory) and is deleted
 # only after the check, by its full path. If the mutant still hides the
 # outer sleep, the pid-namespace isolation is not what provides the hiding.
-# Only the flag token is removed (the probe line and the _iso_args entry
+# Only the flag word is removed (the probe line and the _iso_args entry
 # stay syntactically valid); bash -n and an exit-0 run prove the mutant is
 # a real script, not a syntax error. Detection uses `ps -eo pid=` output:
 # leading whitespace is stripped and the line is compared whole, so a pid
 # at the start of a line counts too.
 MUTANT="$REPO_ROOT/scripts/isolated-run-nopidns-mutant.sh"
 cp "$ISO" "$MUTANT"
-sed -i 's/--unshare-pid //g' "$MUTANT"
+drop_unshare_pid "$MUTANT"
+if grep -v '^[[:space:]]*#' "$MUTANT" | grep -q -- '--unshare-pid'; then
+  fail "negative-control mutant still contains --unshare-pid outside comments"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
 if cmp -s "$ISO" "$MUTANT"; then
   fail "negative-control mutant did not change the script (anchor drifted)"
 else
   bash -n "$MUTANT" || fail "negative-control mutant fails bash -n"
-  timeout 30 bash "$MUTANT" --workdir "$TEST_TMP" -- true >/dev/null 2>&1
+  timeout 30 bash "$MUTANT" --workdir "$ISO_WORK" -- true >/dev/null 2>&1
   assert_exit_code "$?" 0 "negative-control mutant still runs (exit 0)"
   sleep 30 & MUT_SLEEP=$!
   MOUT="$(timeout 30 bash "$MUTANT" -- sh -c 'ps -eo pid= 2>/dev/null || ls /proc' 2>/dev/null || true)"
@@ -276,15 +335,22 @@ printf 'tool\n' > "$FAKE_HOME/.local/bin/fixture-tool"
 printf 'lib\n' > "$FAKE_HOME/.local/lib/fixture-lib"
 printf 'global\n' > "$FAKE_SIBLING/only-here.txt"
 
-# Home mutations are blocked and the outside file is untouched.
+# Home mutations are blocked and the outside file is untouched. Inside,
+# the home is an empty writable tmpfs, so creation attempts succeed
+# there — the assertion is on the outside: the original file still
+# exists, unchanged, and no new file appears. The raw output is printed
+# on failure so a red here names what the inside actually saw.
 OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'rm -f "$1/secret.txt" 2>/dev/null; printf "changed\n" > "$1/secret.txt" 2>/dev/null; printf "new\n" > "$1/new.txt" 2>/dev/null; printf "del=%s mod=%s add=%s\n" \
     "$(test -e "$1/secret.txt" && echo present || echo absent)" \
     "$(grep -q changed "$1/secret.txt" 2>/dev/null && echo changed || echo unchanged)" \
     "$(test -e "$1/new.txt" && echo present || echo absent)"' _ "$FAKE_HOME" 2>&1)"
-assert_contains "$OUT" "del=absent mod=unchanged add=absent" "fake home is invisible/unwritable inside"
-assert_contains "$(cat "$FAKE_HOME/secret.txt")" "precious" "outside fake-home file content unchanged"
-assert_file_absent "$FAKE_HOME/new.txt" "no new file leaked into the fake home"
+if [ -f "$FAKE_HOME/secret.txt" ] && [ "$(cat "$FAKE_HOME/secret.txt")" = "precious" ] \
+  && [ ! -e "$FAKE_HOME/new.txt" ]; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "fake home mutation leaked outside (inside output: $OUT)"
+fi
 
 # Login material and config dirs are absent inside (existence only).
 OUT="$(HOME="$FAKE_HOME" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
@@ -342,11 +408,11 @@ assert_contains "$OUT" "mktemp-ok" "mktemp succeeds in TMPDIR subdir under /tmp"
 # original contents hidden and undeletable.
 OUT_TMP="$TEST_TMP/outside-tmpdir"; mkdir -p "$OUT_TMP"; printf 'keepme\n' > "$OUT_TMP/keep.txt"
 OUT="$(HOME="$FAKE_HOME" TMPDIR="$OUT_TMP" timeout 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
-  'printf "v=%s\n" "$TMPDIR"; test -f "$1/keep.txt" && echo keep-visible || echo keep-hidden; rm -f "$1/keep.txt" 2>/dev/null && echo rm-ok || echo rm-blocked' _ "$OUT_TMP" 2>&1)"
+  'printf "v=%s\n" "$TMPDIR"; test -f "$1/keep.txt" && echo keep-visible || echo keep-hidden' _ "$OUT_TMP" 2>&1)"
 assert_contains "$OUT" "v=$OUT_TMP" "TMPDIR value unchanged (outside /tmp)"
 assert_contains "$OUT" "keep-hidden" "original TMPDIR contents hidden inside"
-assert_contains "$OUT" "rm-blocked" "original TMPDIR file cannot be deleted inside"
 assert_file_exists "$OUT_TMP/keep.txt" "outside TMPDIR file intact after run"
+assert_contains "$(cat "$OUT_TMP/keep.txt")" "keepme" "outside TMPDIR file content unchanged after run"
 
 # Tools run inside.
 for _tool in node git bash; do
@@ -376,13 +442,35 @@ assert_exit_code "$RC" 2 "--rw naming the home exits 2"
 # copy; the login-material check must go red (the home shows through).
 HOME_MUTANT="$REPO_ROOT/scripts/isolated-run-nohomemask-mutant.sh"
 cp "$ISO" "$HOME_MUTANT"
-# Remove only the homes-mask loop (the `for _h ... done` block), keeping the
-# rest of the assembly intact. The mask loop now sits between the hide-roots
-# loop and the `# 2. Tool paths` restore section.
-perl -0pi -e 's/\nfor _h in "\$\{_iso_homes\[@\]\}"; do\n  _iso_args\+=\(--tmpfs "\$_h"\)\ndone\n\n# 2\. Tool paths/\n# 2. Tool paths (mutant: home mask removed)/s' "$HOME_MUTANT" 2>/dev/null || true
+# Remove only the homes-mask loop (the three-line `for _h in
+# "${_iso_homes[@]}"; do` block that adds --tmpfs per home), keeping the
+# rest of the assembly intact. The loop sits after the hide-roots loop,
+# before the outside-TMPDIR cover. Find it by its first line and drop
+# exactly that line plus the next two; assert the copy differs and lost
+# exactly three lines, then bash -n.
+HOME_MUTANT="$REPO_ROOT/scripts/isolated-run-nohomemask-mutant.sh"
+cp "$ISO" "$HOME_MUTANT"
+# The loop is found by its first line AND the exact next two lines
+# (the --tmpfs append and `done`); another `for _h in "${_iso_homes[@]}"`
+# loop exists in the login-name helper, so the first line alone is not
+# enough. Delete only the three lines when all three match.
+awk '
+  /^for _h in "\$\{_iso_homes\[@\]\}"; do$/ {
+    ok1 = (getline nxt) > 0
+    ok2 = ok1 && (getline dl) > 0
+    if (ok2 && nxt ~ /^  _iso_args\+=\(--tmpfs "\$_h"\)$/ && dl == "done") next
+    print
+    if (ok1) print nxt
+    if (ok2) print dl
+    next
+  }
+  { print }
+' "$HOME_MUTANT" > "$HOME_MUTANT.tmp" && mv "$HOME_MUTANT.tmp" "$HOME_MUTANT"
 if cmp -s "$ISO" "$HOME_MUTANT"; then
   fail "home-mask negative-control mutant did not change the script (anchor drifted)"
 else
+  _hm_diff_lines="$(diff "$ISO" "$HOME_MUTANT" | grep -c '^< ')"
+  if [ "$_hm_diff_lines" -eq 3 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "home-mask mutant removed $_hm_diff_lines lines, expected exactly 3"; fi
   bash -n "$HOME_MUTANT" || fail "home-mask mutant fails bash -n"
   timeout 30 bash "$HOME_MUTANT" --workdir "$FAKE_WORK" -- true >/dev/null 2>&1
   assert_exit_code "$?" 0 "home-mask mutant still runs (exit 0)"
@@ -460,7 +548,12 @@ assert_contains "$OUT" "cwd=$FAKE_WORK/deep/sub" "cwd inside the workdir is pres
 # comparison — a pid at the start of a line counts too.
 MUTANT2="$REPO_ROOT/scripts/isolated-run-nopidns2-mutant.sh"
 cp "$ISO" "$MUTANT2"
-sed -i 's/--unshare-pid //g' "$MUTANT2"
+drop_unshare_pid "$MUTANT2"
+if grep -v '^[[:space:]]*#' "$MUTANT2" | grep -q -- '--unshare-pid'; then
+  fail "pidns negative-control mutant still contains --unshare-pid outside comments"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
 if cmp -s "$ISO" "$MUTANT2"; then
   fail "pidns negative-control mutant did not change the script (anchor drifted)"
 else

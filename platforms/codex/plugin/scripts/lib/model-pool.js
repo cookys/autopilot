@@ -5,16 +5,27 @@
 // Load order:
 //   1. timeout `fleet feed show fleet.model-pool --json` → parse stdout only; take the
 //      entries[] item whose name is fleet.model-pool and read its payload (JSON string)
-//   2. on success, atomic write ${AUTOPILOT_HOME:-$HOME/.autopilot}/model-pool.cache.json
-//   3. feed miss / timeout / empty entries / no named item / bad format → cache
-//   4. cache unusable → builtin (the three repo JSON files + empty exceptions + builtin role pools)
+//   2. per section, assemble the document: cloud_operators, data_class_policy,
+//      cn_repo_allowlist_families, private_code_exceptions, role_pools and trio come from
+//      the feed when that key is present, otherwise from the builtin section; unknown keys
+//      are ignored. The assembled document is then validated as a whole with the same rules
+//      (a missing section can never be laxer than builtin). A section that is present but
+//      null or malformed rejects the whole feed (no per-section substitution).
+//   3. when at least one section came from the feed, atomic write
+//      ${AUTOPILOT_HOME:-$HOME/.autopilot}/model-pool.cache.json as
+//      { cache_schema: 'model-pool-cache/2', section_sources, doc }. Older raw-document
+//      caches remain readable (their present sections count as feed).
+//   4. feed miss / timeout / empty entries / no named item / bad format → cache
+//   5. cache unusable → builtin (the three repo JSON files + empty exceptions + builtin
+//      role pools + builtin trio from routing-table.json)
 //
-// A bad document is rejected as a whole (never applied in part). The source line
-// (`model-pool: source=feed|cache|builtin`) is silent unless AUTOPILOT_MODEL_POOL_TRACE=1,
-// and then at most once per process. Empty entries, or no item named fleet.model-pool,
-// count as a missing feed (cache then builtin) and print no warn. A payload that was
-// actually read but failed format/validate, or a cache file that exists but is unusable,
-// prints one warn line per process.
+// Every result carries `section_sources` ({ section: 'feed'|'builtin' }). When no section
+// came from the feed, `source` stays 'builtin' even though the feed was read. The source
+// line (`model-pool: source=feed|cache|builtin`) is silent unless AUTOPILOT_MODEL_POOL_TRACE=1,
+// and then at most once per process. Empty entries, no item named fleet.model-pool, or a
+// feed that only carries sections this program does not use count as a missing feed and
+// print no warn. A payload that was actually read but failed format/validate, or a cache
+// file that exists but is unusable, prints one warn line per process.
 //
 // Node >= 20.10, built-ins only.
 
@@ -27,7 +38,20 @@ const { familyOfEngine } = require('./stage-write');
 const SCHEMA = 'fleet.model-pool/1';
 const FEED_NAME = 'fleet.model-pool';
 const CACHE_NAME = 'model-pool.cache.json';
+const CACHE_FORMAT = 'model-pool-cache/2';
 const DEFAULT_TIMEOUT_MS = 8000;
+
+// The sections this program consumes. Each is merged independently from the feed, with
+// the builtin section filling an absent key. Any present key is validated with the full
+// document, so null/malformed values reject the whole feed.
+const SECTION_KEYS = Object.freeze([
+  'cloud_operators',
+  'data_class_policy',
+  'cn_repo_allowlist_families',
+  'private_code_exceptions',
+  'role_pools',
+  'trio',
+]);
 
 const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
 const POLICY_PATH = path.join(__dirname, 'data-class-policy.json');
@@ -272,21 +296,34 @@ function validate(doc) {
       }
     }
   }
+  if (Object.prototype.hasOwnProperty.call(doc, 'trio')) {
+    const block = validateTrioBlock(doc.trio);
+    if (typeof block === 'string') return block;
+  }
   return '';
 }
 
+function builtinSection(key) {
+  switch (key) {
+    case 'cloud_operators': return readJsonFile(OPERATORS_PATH);
+    case 'data_class_policy': return readJsonFile(POLICY_PATH);
+    case 'cn_repo_allowlist_families': return readJsonFile(FAMILIES_PATH);
+    case 'private_code_exceptions': return [];
+    case 'role_pools': return JSON.parse(JSON.stringify(BUILTIN_ROLE_POOLS));
+    case 'trio': {
+      const seats = builtinTrioSeats();
+      return seats ? { general: seats } : undefined;
+    }
+    default: return undefined;
+  }
+}
+
 function builtinDoc() {
-  const cloud_operators = readJsonFile(OPERATORS_PATH);
-  const data_class_policy = readJsonFile(POLICY_PATH);
-  const cn_repo_allowlist_families = readJsonFile(FAMILIES_PATH);
-  const doc = {
-    schema: SCHEMA,
-    cloud_operators,
-    data_class_policy,
-    cn_repo_allowlist_families,
-    private_code_exceptions: [],
-    role_pools: JSON.parse(JSON.stringify(BUILTIN_ROLE_POOLS)),
-  };
+  const doc = { schema: SCHEMA };
+  for (const key of SECTION_KEYS) {
+    const value = builtinSection(key);
+    if (value !== undefined) doc[key] = value;
+  }
   const why = validate(doc);
   if (why) {
     const err = new Error(`model-pool: builtin document invalid (${why})`);
@@ -294,6 +331,26 @@ function builtinDoc() {
     throw err;
   }
   return doc;
+}
+
+// Merge one source document (feed payload or legacy raw cache) with builtin sections.
+// Present keys win (and are later validated in full); absent keys fall back per section.
+function assembleDoc(sourceDoc) {
+  const doc = { ...sourceDoc };
+  const section_sources = {};
+  let feed_sections = 0;
+  for (const key of SECTION_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(sourceDoc, key)) {
+      section_sources[key] = 'feed';
+      feed_sections += 1;
+    } else {
+      const value = builtinSection(key);
+      if (value === undefined) delete doc[key];
+      else doc[key] = value;
+      section_sources[key] = 'builtin';
+    }
+  }
+  return { doc, section_sources, feed_sections };
 }
 
 function parsePayload(raw) {
@@ -341,19 +398,42 @@ function fetchFeed(env = process.env) {
   if (found.kind === 'missing') return { ok: false, doc: null, why: 'missing' };
   const parsed = found.kind === 'entry' ? parsePayload(found.payload) : null;
   if (!parsed) return { ok: false, doc: null, why: 'bad_feed_json' };
-  const why = validate(parsed);
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, doc: null, why: 'not_object' };
+  const assembled = assembleDoc(parsed);
+  const why = validate(assembled.doc);
   if (why) return { ok: false, doc: null, why };
-  return { ok: true, doc: parsed, why: '' };
+  return { ok: true, doc: assembled.doc, section_sources: assembled.section_sources, feed_sections: assembled.feed_sections, why: '' };
+}
+
+function unpackCache(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (raw.cache_schema === CACHE_FORMAT) {
+    if (!raw.doc || typeof raw.doc !== 'object' || Array.isArray(raw.doc)) return null;
+    const src = raw.section_sources;
+    if (!src || typeof src !== 'object' || Array.isArray(src)) return null;
+    const section_sources = {};
+    for (const key of SECTION_KEYS) {
+      if (src[key] !== 'feed' && src[key] !== 'builtin') return null;
+      section_sources[key] = src[key];
+    }
+    return { doc: raw.doc, section_sources, feed_sections: SECTION_KEYS.filter((key) => section_sources[key] === 'feed').length, legacy: false };
+  }
+  // Legacy cache: a raw document from an older writer. Present sections came from the
+  // feed; absent ones are filled from builtin exactly like a partial feed payload.
+  const assembled = assembleDoc(raw);
+  return { doc: assembled.doc, section_sources: assembled.section_sources, feed_sections: assembled.feed_sections, legacy: true };
 }
 
 function loadCache(env = process.env) {
   const file = cachePath(env);
   if (!fs.existsSync(file)) return { ok: false, doc: null, why: 'missing' };
-  const doc = readJsonFile(file);
-  if (!doc) return { ok: false, doc: null, why: 'unreadable' };
-  const why = validate(doc);
+  const raw = readJsonFile(file);
+  if (!raw) return { ok: false, doc: null, why: 'unreadable' };
+  const unpacked = unpackCache(raw);
+  if (!unpacked) return { ok: false, doc: null, why: 'unreadable' };
+  const why = validate(unpacked.doc);
   if (why) return { ok: false, doc: null, why };
-  return { ok: true, doc, why: '' };
+  return { ok: true, doc: unpacked.doc, section_sources: unpacked.section_sources, feed_sections: unpacked.feed_sections, why: '' };
 }
 
 function cacheBroken(cache) {
@@ -365,7 +445,7 @@ function memoKey(env) {
 }
 
 /**
- * @returns {{ doc: object, source: 'feed'|'cache'|'builtin', cache_path: string }}
+ * @returns {{ doc: object, source: 'feed'|'cache'|'builtin', section_sources: object, cache_path: string }}
  */
 function loadModelPool(opts = {}) {
   const env = opts.env || process.env;
@@ -377,13 +457,21 @@ function loadModelPool(opts = {}) {
 
   const feed = fetchFeed(env);
   if (feed.ok) {
-    try {
-      atomicWrite(cachePath(env), `${JSON.stringify(feed.doc, null, 2)}\n`);
-    } catch (e) {
-      warn(`model-pool: cache write failed (${e.code || e.message})`);
+    if (feed.feed_sections > 0) {
+      try {
+        const body = { cache_schema: CACHE_FORMAT, section_sources: feed.section_sources, doc: feed.doc };
+        atomicWrite(cachePath(env), `${JSON.stringify(body, null, 2)}\n`);
+      } catch (e) {
+        warn(`model-pool: cache write failed (${e.code || e.message})`);
+      }
+      const result = { doc: feed.doc, source: 'feed', section_sources: feed.section_sources, cache_path: cachePath(env) };
+      traceSource('feed', env);
+      memo = { key, result };
+      return result;
     }
-    const result = { doc: feed.doc, source: 'feed', cache_path: cachePath(env) };
-    traceSource('feed', env);
+    // Feed carried none of the sections this program uses: all decisions stay builtin.
+    const result = { doc: builtinDoc(), source: 'builtin', section_sources: feed.section_sources, cache_path: cachePath(env) };
+    traceSource('builtin', env);
     memo = { key, result };
     return result;
   }
@@ -393,8 +481,9 @@ function loadModelPool(opts = {}) {
     if (feedWasReadButBad(feed)) {
       warnDegrade(`model-pool: warn feed format invalid (${feed.why}); using cache`);
     }
-    const result = { doc: cache.doc, source: 'cache', cache_path: cachePath(env) };
-    traceSource('cache', env);
+    const source = cache.feed_sections > 0 ? 'cache' : 'builtin';
+    const result = { doc: cache.doc, source, section_sources: cache.section_sources, cache_path: cachePath(env) };
+    traceSource(source, env);
     memo = { key, result };
     return result;
   }
@@ -406,10 +495,16 @@ function loadModelPool(opts = {}) {
     warnDegrade(`model-pool: warn ${bits.join('; ')}; falling back to builtin`);
   }
 
-  const result = { doc: builtinDoc(), source: 'builtin', cache_path: cachePath(env) };
+  const result = { doc: builtinDoc(), source: 'builtin', section_sources: allBuiltinSources(), cache_path: cachePath(env) };
   traceSource('builtin', env);
   memo = { key, result };
   return result;
+}
+
+function allBuiltinSources() {
+  const section_sources = {};
+  for (const key of SECTION_KEYS) section_sources[key] = 'builtin';
+  return section_sources;
 }
 
 function resetMemo() {

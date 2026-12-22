@@ -1402,6 +1402,7 @@ SCAFFOLD_PROMPT_FILE=""       # tier-envelope temp; init early for trap reap
 AGY_ENVELOPE=""       # private native JSON stdout; never exposed as agent_log
 CCSHIM_ENVELOPE=""    # private claude -p --output-format json stdout; result text is what reaches LOG
 _NO_REDIRECT_RELAY_PID=""       # cc-shim named-endpoint loopback relay child pid
+_NO_REDIRECT_RELAY_PARENT=""    # BASHPID of the shell that started the relay (ppid guard)
 _NO_REDIRECT_RELAY_START=""     # /proc starttime of the relay child we started (pid-reuse guard)
 _NO_REDIRECT_RELAY_READY_FILE="" # relay stdout ready-line temp, removed after reading
 _NO_REDIRECT_RELAY_STATE_FILE="" # relay state file (redirect_refused lines)
@@ -2400,8 +2401,11 @@ lane_after_run_hook() {
 }
 
 # cc-shim named-endpoint no-redirect relay helpers. The relay is a direct child
-# of this shell for the lifetime of one worker; only the pid we started, whose
-# /proc starttime still matches and whose parent is still $$, is ever signalled.
+# of the shell that started it for the lifetime of one worker; only the pid we
+# started, whose recorded parent pid (BASHPID, not $$) and /proc starttime still
+# match and which is a live integer pid > 1, is ever signalled. Stopping is
+# bounded: TERM, wait at most 2s (within the 3s cap), re-check identity, KILL,
+# wait bounded again.
 _proc_stat_start_ppid() {
   local pid="$1" line
   [ -r "/proc/$pid/stat" ] || return 1
@@ -2409,20 +2413,59 @@ _proc_stat_start_ppid() {
   printf '%s' "$line" | awk '{ s=$0; sub(/^.*\) /,"",s); split(s,a," "); print a[20], a[2] }'
 }
 
+_proc_pid_live() {
+  local pid="${1:-}" line
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$pid" -gt 1 ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  [ -r "/proc/$pid/stat" ] || return 1
+  line="$(cat "/proc/$pid/stat" 2>/dev/null)" || return 1
+  line="${line##*) }"
+  case "${line%% *}" in Z|X|x) return 1 ;; esac
+  return 0
+}
+
+_no_redirect_relay_identity_ok() {
+  local pid="$1" parent="$2" start="$3" fields cur_start cur_ppid
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$pid" -gt 1 ] || return 1
+  [ -n "$parent" ] || [ -n "$start" ] || return 1
+  fields="$(_proc_stat_start_ppid "$pid" 2>/dev/null)" || return 1
+  [ -n "$fields" ] || return 1
+  cur_start="${fields%% *}"
+  cur_ppid="${fields##* }"
+  [ -n "$cur_ppid" ] || return 1
+  if [ -n "$parent" ]; then [ "$cur_ppid" = "$parent" ] || return 1; fi
+  if [ -n "$start" ]; then [ "$cur_start" = "$start" ] || return 1; fi
+  return 0
+}
+
 no_redirect_relay_stop() {
   local pid="${_NO_REDIRECT_RELAY_PID:-}"
   if [ -n "$pid" ]; then
-    local start="${_NO_REDIRECT_RELAY_START:-}" fields cur_start cur_ppid
-    if [ -n "$start" ] && fields="$(_proc_stat_start_ppid "$pid" 2>/dev/null)"; then
-      cur_start="${fields%% *}"
-      cur_ppid="${fields##* }"
-      if [ "$cur_start" = "$start" ] && [ "$cur_ppid" = "$$" ]; then
-        kill "$pid" 2>/dev/null || true
+    local parent="${_NO_REDIRECT_RELAY_PARENT:-}" start="${_NO_REDIRECT_RELAY_START:-}" _i
+    if _no_redirect_relay_identity_ok "$pid" "$parent" "$start"; then
+      if _proc_pid_live "$pid"; then
+        kill -TERM "$pid" 2>/dev/null || true
+        for _i in $(seq 1 20); do
+          _proc_pid_live "$pid" || break
+          sleep 0.1
+        done
+      fi
+      if _proc_pid_live "$pid"; then
+        if _no_redirect_relay_identity_ok "$pid" "$parent" "$start"; then
+          kill -KILL "$pid" 2>/dev/null || true
+        fi
+        for _i in $(seq 1 20); do
+          _proc_pid_live "$pid" || break
+          sleep 0.1
+        done
       fi
     fi
-    wait "$pid" 2>/dev/null || true
+    if ! _proc_pid_live "$pid"; then
+      wait "$pid" 2>/dev/null || true
+    fi
   fi
   _NO_REDIRECT_RELAY_PID=""
+  _NO_REDIRECT_RELAY_PARENT=""
   _NO_REDIRECT_RELAY_START=""
   if [ -n "${_NO_REDIRECT_RELAY_READY_FILE:-}" ]; then
     rm -f -- "$_NO_REDIRECT_RELAY_READY_FILE" 2>/dev/null || true
@@ -2464,6 +2507,7 @@ no_redirect_relay_start() {
   ready_file="$(mktemp -t dispatch-hetero-relay-ready-XXXXXX 2>/dev/null)" || return 1
   _NO_REDIRECT_RELAY_READY_FILE="$ready_file"
   _NO_REDIRECT_RELAY_STATE_FILE="$state_file"
+  _NO_REDIRECT_RELAY_PARENT="$BASHPID"
   AUTOPILOT_NO_REDIRECT_UPSTREAM_URL="$upstream" node "$relay_js" --state "$state_file" > "$ready_file" 2>/dev/null &
   _NO_REDIRECT_RELAY_PID=$!
   local fields
@@ -18544,7 +18588,7 @@ dispatch_detached_run() {
     declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_node_prefix opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
-    declare -f token_seat_guard _reap_ccshim_env_dir no_redirect_relay_start no_redirect_relay_stop no_redirect_relay_finish _proc_stat_start_ppid 2>/dev/null || true
+    declare -f token_seat_guard _reap_ccshim_env_dir no_redirect_relay_start no_redirect_relay_stop no_redirect_relay_finish _proc_stat_start_ppid _proc_pid_live _no_redirect_relay_identity_ok 2>/dev/null || true
     # Same class for the local/cc-shim child (fleet 01M9P56FG0XV72KH8MPW7R43WS): the worker spawn,
     # the end-sweep integration ref, the no-op classifier and the strict-contract JSON reader are all
     # called from inside the detached child; a missing name degrades them to "command not found".

@@ -184,14 +184,21 @@ async function main() {
   });
   server.on('error', () => process.exit(1));
 
-  const procStart = (pid) => {
+  const procFields = (pid) => {
     try {
       const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-      const rest = stat.replace(/^.*\) /, '');
-      return rest.split(' ')[19] || null;
+      return stat.replace(/^.*\) /, '').split(' ');
     } catch {
       return null;
     }
+  };
+  const procStart = (pid) => {
+    const fields = procFields(pid);
+    return fields ? (fields[19] || null) : null;
+  };
+  const procState = (pid) => {
+    const fields = procFields(pid);
+    return fields ? (fields[0] || null) : null;
   };
   const parentPid = process.ppid;
   const parentStart = parentPid > 1 ? procStart(parentPid) : null;
@@ -202,6 +209,11 @@ async function main() {
   };
   const parentWatch = setInterval(() => {
     if (parentPid <= 1) { shutdown(); return; }
+    // A dead parent leaves us reparented; its pid may still exist as a zombie,
+    // so compare our live ppid first before trusting the starttime probe.
+    if (process.ppid !== parentPid) { shutdown(); return; }
+    const state = procState(parentPid);
+    if (state === null || state === 'Z' || state === 'X' || state === 'x') { shutdown(); return; }
     if (parentStart) {
       const current = procStart(parentPid);
       if (current === null || current !== parentStart) shutdown();

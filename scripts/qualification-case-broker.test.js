@@ -282,11 +282,11 @@ async function main() {
     ['{"token":12345}', ['12345']],
     ['Cookie: a=1; b=SECRETVAL', ['SECRETVAL', 'a=1']],
     ['Authorization: token abcSECRET', ['abcSECRET']],
-    ['proxy https://bob:<email>/x', ['bob', 'hunter2']],
+    ['proxy https://' + 'bob:' + 'fakepw' + '@' + 'proxy.invalid/x', ['bob', 'fakepw']],
     ['gh ghp_abc123', ['ghp_abc123']],
     ['gh gho_abc123', ['gho_abc123']],
     ['pat github_pat_11AB', ['github_pat_11AB']],
-    ['slack <redacted-secret>', ['<redacted-secret>']],
+    ['slack ' + 'xoxb' + '-' + '123-abc', ['xoxb' + '-' + '123-abc']],
     ['aws AKIAABCD1234', ['AKIAABCD1234']],
     ['gcp AIzaSyShort', ['AIzaSyShort']],
     ['run --api-key abc123 now', ['abc123']],
@@ -409,7 +409,67 @@ async function main() {
       'absent finish_reason stays omitted on the broker response');
   }
 
-  if (assertions !== 104) throw new Error(`qualification-case-broker: expected exactly 104 assertions (count pin moved here from hooks/tests/qualification-case-broker.test.sh so the L1 run enforces it), got ${assertions}`);
+  // broker → provider local_gateway_hosts propagation (QRP_ENDPOINT support):
+  // the broker reads gate.listedGatewayHosts() on its side (HOME/config visible)
+  // and passes the comma-joined list as AUTOPILOT_LOCAL_GATEWAY_HOSTS; a provider
+  // started under the scrubbed HOME still sees the configured hostname and the
+  // CN gate allows the listed local endpoint name bound to that hostname.
+  {
+    const gwScript = path.join(tempRoot, 'fake-provider-local-gateway.js');
+    fs.writeFileSync(gwScript, [
+      "'use strict';",
+      "const fs = require('fs');",
+      `const gate = require(${JSON.stringify(path.join(__dirname, 'lib', 'cn-model-dispatch-gate'))});`,
+      "let source = '';",
+      "process.stdin.setEncoding('utf8');",
+      "process.stdin.on('data', (chunk) => { source += chunk; });",
+      "process.stdin.on('end', () => {",
+      "  const listed = String(process.env.AUTOPILOT_LOCAL_GATEWAY_HOSTS || '').split(',').filter(Boolean);",
+      "  const verdict = gate.check({",
+      "    runner: 'qrp-http', model: 'glm-5.4', endpoint: 'glm_local',",
+      "    cwd: process.env.HOME, files: [],",
+      "    env: { ...process.env, AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://gateway.listed.test:8080' },",
+      "  });",
+      "  fs.appendFileSync(process.env.FAKE_BROKER_LOG, `${JSON.stringify({ listed, allowed: verdict.allowed, cls: verdict.cls || '' })}\n`);",
+      "  if (!listed.includes('gateway.listed.test') || !verdict.allowed) {",
+      "    process.stderr.write('local gateway host list was not propagated to the provider');",
+      "    process.exit(1);",
+      "  }",
+      "  JSON.parse(source);",
+      "  process.stdout.write(JSON.stringify({",
+      "    schema_version: 1,",
+      "    provider: process.env.FAKE_BROKER_PROVIDER,",
+      "    model: process.env.FAKE_BROKER_MODEL,",
+      "    output: JSON.stringify({ verdict: 'pass', findings: [] }),",
+      "  }));",
+      "});",
+      '',
+    ].join('\n'));
+    const cfg = path.join(tempRoot, 'broker-local-gateway-config.json');
+    fs.writeFileSync(cfg, JSON.stringify({ local_gateway_hosts: ['gateway.listed.test'] }));
+    const savedConfig = process.env.AUTOPILOT_CONFIG;
+    const savedHosts = process.env.AUTOPILOT_LOCAL_GATEWAY_HOSTS;
+    process.env.AUTOPILOT_CONFIG = cfg;
+    delete process.env.AUTOPILOT_LOCAL_GATEWAY_HOSTS;
+    try {
+      process.env.FAKE_BROKER_MODE = 'pass';
+      const gwResult = await runBrokerCase(brokerOptions(gwScript, {
+        providerEnvironment: ['FAKE_BROKER_LOG', 'FAKE_BROKER_MODEL', 'FAKE_BROKER_PROVIDER'],
+        timeoutMs: 10_000,
+      }), firstDiff);
+      equal(gwResult.status, 'ok', 'provider sees broker-propagated local_gateway_hosts and gate allows');
+      const gwLogs = fs.readFileSync(logPath, 'utf8').trim().split('\n').map(JSON.parse);
+      const gwLast = gwLogs[gwLogs.length - 1];
+      check(Array.isArray(gwLast.listed) && gwLast.listed.includes('gateway.listed.test'),
+        'broker passes configured local_gateway_hosts as AUTOPILOT_LOCAL_GATEWAY_HOSTS');
+      equal(gwLast.allowed, true, 'listed local gateway hostname allows the local endpoint name');
+    } finally {
+      if (savedConfig === undefined) delete process.env.AUTOPILOT_CONFIG; else process.env.AUTOPILOT_CONFIG = savedConfig;
+      if (savedHosts === undefined) delete process.env.AUTOPILOT_LOCAL_GATEWAY_HOSTS; else process.env.AUTOPILOT_LOCAL_GATEWAY_HOSTS = savedHosts;
+    }
+  }
+
+  if (assertions !== 107) throw new Error(`qualification-case-broker: expected exactly 107 assertions (count pin moved here from hooks/tests/qualification-case-broker.test.sh so the L1 run enforces it), got ${assertions}`);
   process.stdout.write(`qualification case broker: ${assertions} assertions passed\n`);
 }
 

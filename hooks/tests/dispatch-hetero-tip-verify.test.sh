@@ -553,6 +553,49 @@ assert_contains "$SAME_MF" '"accepted":true' "same red manifest records accepted
 assert_contains "$SAME_MF" '"new_reds":[]' "same red manifest new_reds empty"
 assert_contains "$SAME_MF" 'shared_red' "same red manifest records both sets"
 
+# Baseline root normalisation: node --test prints names rooted at each run's own worktree,
+# so the same red would differ by root. Each side strips only its own run root.
+# Standalone: run the file preamble through run_case + the FARM setup near line 394 + this block.
+ROOT_SAME_CMD='printf "FAIL: $PWD/scripts/qualification-case-broker.test.js\n"; exit 1'
+run_case tv-base-root-same --verify-cmd "$ROOT_SAME_CMD"
+assert_eq "$EXIT" "0" "same red with different run roots exits 0"
+assert_eq "$(jget "$J" status)" "committed" "same red with different run roots committed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "true" "root-normalised red accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["scripts/qualification-case-broker.test.js"]' "tip_reds records repo-relative name"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" '["scripts/qualification-case-broker.test.js"]' "base_reds records repo-relative name"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "root-normalised new_reds empty"
+
+# ANSI-coloured absolute red paths: the colour code ends in `m` right before the
+# root, so the root only matches after colour codes are stripped.
+ROOT_ANSI_CMD='printf "FAIL: \033[31m$PWD/scripts/qualification-case-broker.test.js\033[0m\n"; exit 1'
+run_case tv-base-root-ansi --verify-cmd "$ROOT_ANSI_CMD"
+assert_eq "$EXIT" "0" "ANSI-coloured red with different run roots exits 0"
+assert_eq "$(jget "$J" status)" "committed" "ANSI-coloured red with different run roots committed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "true" "ANSI-coloured root-normalised red accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "ANSI-coloured root-normalised new_reds empty"
+
+ROOT_EXTRA_CMD='printf "FAIL: $PWD/scripts/qualification-case-broker.test.js\n"; if test -f ok.txt; then printf "FAIL: $PWD/scripts/extra-red.test.js\n"; fi; exit 1'
+run_case tv-base-root-extra --verify-cmd "$ROOT_EXTRA_CMD"
+assert_eq "$EXIT" "3" "extra red with different run roots exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "extra red with different run roots verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "extra root-normalised red not accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["scripts/extra-red.test.js"]' "new_reds names only the extra red as a relative path"
+
+# Negative control: drop the root-stripping step and the first root case goes red.
+rm -f "$FARM/scripts/dispatch-hetero.sh"
+sed_mutant "$SCRIPT" "$FARM/scripts/dispatch-hetero.sh" \
+  's/^function stripRunRoot(text, root) {/function stripRunRoot(text, root) { return String(text);/' \
+  || fail "root mutant: sed did not change the helper"
+chmod +x "$FARM/scripts/dispatch-hetero.sh"
+SAVED_SCRIPT_ROOT="$SCRIPT"; SCRIPT="$FARM/scripts/dispatch-hetero.sh"
+run_case tv-base-root-neg --verify-cmd "$ROOT_SAME_CMD"
+SCRIPT="$SAVED_SCRIPT_ROOT"
+if [ "$(jget "$J" tip_verify.commands.0.baseline.accepted)" = "true" ]; then
+  fail "root negative control: unnormalised roots still accepted (assertion did not go red)"
+fi
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "root negative control: unnormalised roots are not accepted"
+assert_neq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "root negative control: unnormalised roots produce a new red"
+
 run_case tv-base-new --verify-cmd 'printf "FAIL: shared_red\n"; if test -f ok.txt; then printf "FAIL: new_one\n"; fi; exit 1'
 assert_eq "$EXIT" "3" "new red on top of the base red exits 3"
 assert_eq "$(jget "$J" status)" "verify_failed" "new red is verify_failed"
@@ -701,6 +744,45 @@ T1="$(date +%s)"
 [ $((T1 - T0)) -ge 6 ] || fail "slot negative control: old single-slot wait was not slow (assertion did not go red)"
 kill "$H0" "$H1" 2>/dev/null; wait "$H0" "$H1" 2>/dev/null || true
 
+# Two originally failing suites: a PASS summary still counts as a completed suite.
+FIXED_CMD='printf "FAIL [a] old_a\nFAIL [a] 0 passed, 1 failed\n"; if test -f ok.txt; then printf "PASS [b] 1 assertions\n"; else printf "FAIL [b] old_b\nFAIL [b] 0 passed, 1 failed\n"; fi; exit 1'
+run_case tv-base-fixed --verify-cmd "$FIXED_CMD"
+assert_eq "$EXIT" "0" "fixed suite exits 0"
+assert_eq "$(jget "$J" status)" "committed" "fixed suite committed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" '["[a] old_a","[b] old_b"]' "fixed suite base reds"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.note)" '基線原本 2 紅' "fixed suite note"
+FIXED_MF="$(manifest_baseline)"
+assert_contains "$FIXED_MF" '基線原本 2 紅' "fixed suite manifest note"
+assert_contains "$FIXED_MF" '"rc":1' "fixed suite manifest tip rc"
+assert_contains "$FIXED_MF" '"base_rc":1' "fixed suite manifest base rc"
+assert_contains "$FIXED_MF" '"unnamed":[]' "fixed suite manifest unnamed"
+
+run_case tv-base-identical-summaries --verify-cmd 'printf "FAIL [a] old_a\nFAIL [a] 0 passed, 1 failed\nFAIL [b] old_b\nFAIL [b] 0 passed, 1 failed\n"; exit 1'
+assert_eq "$(jget "$J" status)" "committed" "identical summaries committed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.note)" '基線原本 2 紅' "identical summaries note"
+assert_contains "$(manifest_baseline)" '基線原本 2 紅' "identical summaries manifest note"
+
+run_case tv-base-summary-new --verify-cmd 'printf "FAIL [a] old_a\nFAIL [a] 0 passed, 1 failed\n"; if test -f ok.txt; then printf "FAIL [b] new_b\nFAIL [b] 0 passed, 1 failed\n"; else printf "PASS [b] 1 assertions\n"; fi; exit 1'
+assert_eq "$(jget "$J" status)" "verify_failed" "new summary red rejected"
+
+run_case tv-base-summary-missing --verify-cmd 'printf "FAIL [a] old_a\nFAIL [a] 0 passed, 1 failed\n"; if test ! -f ok.txt; then printf "FAIL [b] old_b\nFAIL [b] 0 passed, 1 failed\n"; fi; exit 1'
+assert_eq "$(jget "$J" status)" "verify_failed" "missing summary rejected"
+assert_contains "$(manifest_baseline)" 'summary lines fewer' "missing summary manifest unnamed"
+
+# The mutant lives beside the real script so its relative dependencies are unchanged.
+(
+  MUTANT_FAILS=${#__TEST_FAIL_MSGS[@]}
+  MUTANT="$(mktemp "$REPO_ROOT/scripts/.dispatch-hetero-mutant.XXXXXX")"
+  trap 'rm -f "$MUTANT"' EXIT
+  node -e 'const fs=require("fs"); const p=process.argv[1]; let s=fs.readFileSync(p,"utf8"); const line=s.split("\n").find(x=>x.includes("if (/^PASS ") && x.includes("lines += 1")); if (!line) process.exit(1); fs.writeFileSync(process.argv[2],s.replace(line+"\n",""));' "$SCRIPT" "$MUTANT" || { fail "cannot create summary mutant"; exit 1; }
+  chmod +x "$MUTANT"
+  SCRIPT="$MUTANT"
+  run_case tv-base-fixed-mutant --verify-cmd "$FIXED_CMD"
+  assert_eq "$(jget "$J" status)" "verify_failed" "summary mutant rejects fixed suite"
+  assert_contains "$(jget "$J" tip_verify.commands.0.baseline.unnamed)" 'summary lines fewer' "summary mutant exposes missing count"
+  [ "${#__TEST_FAIL_MSGS[@]}" -eq "$MUTANT_FAILS" ]
+) || fail "summary mutant negative control"
+
 # A suite summary (`N passed, M failed`), including after `FAIL [suite] `, is not an id.
 # A changed pass count with the same named failure stays accepted.
 run_case tv-base-summary --verify-cmd 'printf "FAIL [s] old\n"; if test -f ok.txt; then printf "FAIL [s] 5 passed, 1 failed\n"; else printf "FAIL [s] 3 passed, 1 failed\n"; fi; exit 1'
@@ -732,6 +814,7 @@ assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" "[]" "base sig
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["tip_red"]' "base signal new_reds are the tip reds"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "base signal is not accepted"
 assert_neq "$(jget "$J" tip_verify.commands.0.baseline.error)" "" "base signal records an error"
+assert_contains "$(manifest_baseline)" '"error":' "base signal manifest records error"
 
 # A `#N` inside a FAIL [suite] name is part of the id. Stripping every ` #...`
 # collapses `parameter #1` and `parameter #2` into one id and accepts a new red.

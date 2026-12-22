@@ -620,13 +620,15 @@
 # or unbound variable), syntax error, Aborted, Killed, or out of memory.
 # Each signature drops volatile numbers (line, pid, address, duration) and absolute temp or worktree paths; a line
 # already parsed as a failing-case id is not a signature. Summary lines are
-# `N passed, M failed`, including after `FAIL [suite] `. A changed pass
+# `N passed, M failed`, including after `FAIL [suite] `, or
+# `PASS [suite] N assertions` (zero failed). A changed pass
 # count alone stays accepted. The baseline object adds "unnamed": short
 # reason strings, empty when none. Otherwise, including no parsable ids
 # or any error creating or running the base, the command stays a failure.
 # An accepted command counts as passed for tip_verify status and keeps its
 # real rc and tail. Each compared command records
-# "baseline": {base, base_rc, tip_reds, base_reds, new_reds, accepted, unnamed}.
+# "baseline": {base, base_rc, tip_reds, base_reds, new_reds, accepted, unnamed, note?}.
+# Accepted baselines include note `基線原本 N 紅`, counting base_reds.
 # When the base worktree cannot be created, or the base run does not exit
 # normally, baseline is still recorded with base_rc null, base_reds [],
 # new_reds equal to tip_reds, accepted false, and a short error string.
@@ -652,8 +654,9 @@
 # "tip_verify" (the object's status pass|fail|timeout, the string
 # no_source|skipped_by_flag, or null when this path never computed one),
 # "tip_verify_source" (flag|brief|repo_config, else null), and
-# "tip_verify_baseline" (array of {cmd, tip_reds, base_reds, new_reds,
-# accepted} for each compared command, or null when nothing was compared).
+# "tip_verify_baseline" (array of {cmd, rc, base_rc, tip_reds, base_reds,
+# new_reds, accepted, unnamed, note?, error?} for each compared command,
+# or null when nothing was compared). Values come from masked result JSON.
 # Source is null for no_source, skipped_by_flag, and when tip verify was
 # not computed. Command tails stay in the result JSON.
 
@@ -5855,6 +5858,11 @@ write_manifest() {
             if (!b || typeof b !== "object") continue;
             rows.push({
               cmd: String(c.cmd == null ? "" : c.cmd),
+              rc: c.rc,
+              base_rc: b.base_rc,
+              unnamed: Array.isArray(b.unnamed) ? b.unnamed : [],
+              ...(typeof b.error === "string" ? { error: b.error } : {}),
+              ...(typeof b.note === "string" ? { note: b.note } : {}),
               tip_reds: Array.isArray(b.tip_reds) ? b.tip_reds : [],
               base_reds: Array.isArray(b.base_reds) ? b.base_reds : [],
               new_reds: Array.isArray(b.new_reds) ? b.new_reds : [],
@@ -9537,6 +9545,7 @@ function summaryStats(text) {
   for (const raw of stripAnsi(text).split("\n")) {
     let body = raw.replace(/\r$/, "").trim();
     if (!body) continue;
+    if (/^PASS \[[^\]]+\]\s+\d+ assertions\s*$/.test(body)) { lines += 1; continue; }
     const pref = /^FAIL \[([^\]]+)\]\s*(.*)$/.exec(body);
     if (pref) body = pref[2].trim();
     const m = /^(\d+) passed, (\d+) failed\b/.exec(body);
@@ -9590,8 +9599,41 @@ function ensureBaseWt() {
   baseWt = dest;
   return baseWt;
 }
+function replaceExactRoot(text, root) {
+  const r = String(root || "").replace(/\/+$/, "");
+  if (!r) return text;
+  let out = "";
+  let i = 0;
+  while (i <= text.length) {
+    const at = text.indexOf(r, i);
+    if (at < 0) { out += text.slice(i); break; }
+    const before = at > 0 ? text[at - 1] : "";
+    const after = text[at + r.length];
+    const beforeOk = !before || !/[A-Za-z0-9._-]/.test(before);
+    const afterOk = after === undefined || after === "/" || !/[A-Za-z0-9._-]/.test(after);
+    if (beforeOk && afterOk) {
+      out += text.slice(i, at);
+      i = at + r.length + (after === "/" ? 1 : 0);
+    } else {
+      out += text.slice(i, at + r.length);
+      i = at + r.length;
+    }
+  }
+  return out;
+}
+function stripRunRoot(text, root) {
+  let s = stripAnsi(String(text));
+  if (!root) return s;
+  const roots = [String(root)];
+  try {
+    const real = fs.realpathSync(String(root));
+    if (real && real !== String(root)) roots.push(String(real));
+  } catch (e) { /* run root may already be gone */ }
+  for (const r of roots.sort((a, b) => b.length - a.length)) s = replaceExactRoot(s, r);
+  return s;
+}
 function refusedBaseline(tipResult, error) {
-  const tipReds = parseIds(combinedText(tipResult && tipResult.stdout, tipResult && tipResult.stderr));
+  const tipReds = parseIds(stripRunRoot(combinedText(tipResult && tipResult.stdout, tipResult && tipResult.stderr), worktree));
   return {
     base: baseSha,
     base_rc: null,
@@ -9644,8 +9686,8 @@ function compareOnBase(cmd, tipResult, tipRc) {
   }
   const baseRc = normalExit(baseResult);
   if (baseRc === null) return refusedBaseline(tipResult, "base run did not exit normally");
-  const tipText = combinedText(tipResult.stdout, tipResult.stderr);
-  const baseText = combinedText(baseResult.stdout, baseResult.stderr);
+  const tipText = stripRunRoot(combinedText(tipResult.stdout, tipResult.stderr), worktree);
+  const baseText = stripRunRoot(combinedText(baseResult.stdout, baseResult.stderr), cwd);
   const tipReds = parseIds(tipText);
   const baseReds = parseIds(baseText);
   const newReds = multisetDiff(tipReds, baseReds);
@@ -9657,14 +9699,16 @@ function compareOnBase(cmd, tipResult, tipRc) {
   const baseSum = summaryStats(baseText);
   if (tipSum.lines < baseSum.lines) unnamed.push("summary lines fewer");
   if (tipSum.failed > baseSum.failed) unnamed.push("summary failed up");
+  const accepted = tipReds.length > 0 && baseRc === tipRc && newReds.length === 0 && unnamed.length === 0;
   return {
     base: baseSha,
     base_rc: baseRc,
     tip_reds: tipReds,
     base_reds: baseReds,
     new_reds: newReds,
-    accepted: tipReds.length > 0 && baseRc === tipRc && newReds.length === 0 && unnamed.length === 0,
+    accepted,
     unnamed,
+    ...(accepted ? { note: `基線原本 ${baseReds.length} 紅` } : {}),
   };
 }
 const commands = [];
@@ -9695,6 +9739,7 @@ function maskBaseline(b) {
   const out = Object.assign({}, b);
   for (const k of ["tip_reds", "base_reds", "new_reds", "unnamed"]) if (k in out) out[k] = maskList(out[k]);
   if (typeof out.error === "string") out.error = maskOut(out.error);
+  if (typeof out.note === "string") out.note = maskOut(out.note);
   return out;
 }
 function tailForEvidence(out, err, fallbackTail) {

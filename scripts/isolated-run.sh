@@ -25,22 +25,39 @@
 #     $CARGO_HOME — or, when $CARGO_HOME is unset, of each home's .cargo;
 #     only those two subdirectories, never the rest of .cargo, so
 #     credentials-prefixed files stay hidden — plus $CARGO_TARGET_DIR, the
-#     npm cache directory), /dev, the
+#     npm cache directory), the bwrap-created minimal /dev with a private
+#     writable /dev/shm, the
 #     private /tmp, and each --rw path. A cache whose original path is a
 #     symlink to a different real directory is bound writable at both the
 #     real path and the original path (the original over the empty home
 #     when it lies under one), deduplicated by (source, destination) pair;
 #     home and login checks apply to both the original and the real path.
+#     A cache that is .cargo itself, or equals/contains/sits inside a home
+#     executable directory (.local/bin, .cargo/bin, .npm-global, .nvm) or
+#     config directory, or resolves to a home/login directory, is skipped
+#     with one explanation line instead of mounted. The npm cache location
+#     is queried from / so a workdir .npmrc cannot redirect it.
 #     The workdir, caches and --rw mounts
-#     are writable binds; /dev is a dev-bind. A workdir, git directory, or
-#     cache resolving to a home directory itself, an ancestor of one, the
-#     root, or a known login directory is refused with exit 2, before
-#     anything runs. Git object stores borrowed through
-#     objects/info/alternates in the common dir are bound read-only
-#     (recursively, up to five levels, deduplicated).
+#     are writable binds. A workdir or git directory resolving to a home
+#     directory itself, an ancestor of one, the root, or a known login
+#     directory is refused with exit 2, before anything runs. Git metadata
+#     must be real: git-dir has a HEAD file, git-common-dir has objects and
+#     refs directories, else exit 2. Git object stores borrowed through
+#     objects/info/alternates in the common dir are checked against the
+#     home/login rule and must look like real object directories (pack,
+#     info, or a two-hex-digit directory), recursively up to five levels,
+#     deduplicated; unqualified entries are skipped with one explanation line.
+#   - Host service channels are covered inside: /run/fleet, /run/dbus, and
+#     the docker socket's directory (when any of them exists), each TMUX_TMPDIR
+#     directory outside /tmp, plus AUTOPILOT_ISO_TEST_HIDE_CHANNELS (colon-
+#     separated extra directories, test seam). TMUX_TMPDIR is unset inside.
 #   - /tmp is private: a fresh directory is allocated under
 #     $AUTOPILOT_ISO_TMP_PARENT, else $TMPDIR, else the system temp dir, and
 #     bound over /tmp. It is removed on exit, and only that exact path.
+#     Before deletion, directories under the private /tmp get u+rwx without
+#     following symlinks or leaving that tree, so read-only dirs cannot
+#     block cleanup. A $TMPDIR that is relative, is /, or contains a ..
+#     segment is refused with exit 2 before any directory is created.
 #     A $TMPDIR inside /tmp is recreated at the same path inside the private
 #     /tmp (the leading /tmp is stripped before joining), so $TMPDIR itself
 #     is never changed and is writable inside. A $TMPDIR outside /tmp gets
@@ -60,7 +77,7 @@
 #     directory). No login material, config directories, or $CARGO_HOME
 #     credentials files are ever bound back. A tool path that is a symlink
 #     to a target outside the home gets the real target bound back
-#     read-only too. --ro adds more read-only paths.
+#     read-only too; an unresolved/broken tool symlink is skipped. --ro adds more read-only paths.
 #     --ro refuses only a home directory itself, one of its ancestors, the
 #     root, or a known login directory; other existing paths under a home
 #     may be bound read-only. --rw keeps refusing paths under a home unless
@@ -75,8 +92,8 @@
 #   - The initial directory inside is the current directory when it lies
 #     under the workdir, else the workdir itself.
 #   - Network is shared, including LAN access.
-#   - /run/user is an empty tmpfs; DBUS_SESSION_BUS_ADDRESS, TMUX and
-#     TMUX_PANE are unset. Every other environment variable passes through.
+#   - /run/user is an empty tmpfs; DBUS_SESSION_BUS_ADDRESS, TMUX,
+#     TMUX_PANE and TMUX_TMPDIR are unset. Every other environment variable passes through.
 #   - AUTOPILOT_ISOLATED=1 is set inside.
 #   - Nested calls: when already inside, the command runs directly, without
 #     a second wrap. The check is not env-only: the outer run drops a unique
@@ -125,6 +142,35 @@ while [ $# -gt 0 ]; do
 done
 if [ "$#" -eq 0 ]; then
   _iso_usage
+  exit 2
+fi
+
+# --- TMPDIR validation (before any directory is created) ---------------------
+# A relative path, a path containing a `..` component, or the root itself
+# would let the private /tmp parent escape the intended scratch area. Refuse
+# with exit 2 before traps or mktemp run.
+_iso_tmpdir_is_bad() {
+  [ -n "${TMPDIR:-}" ] || return 1
+  case "$TMPDIR" in
+    /*) ;;
+    *) return 0 ;;
+  esac
+  [ "$TMPDIR" = "/" ] && return 0
+  [ -z "${TMPDIR//\//}" ] && return 0
+  local _rest="$TMPDIR" _seg
+  while [ -n "$_rest" ]; do
+    _seg="${_rest%%/*}"
+    [ "$_seg" = ".." ] && return 0
+    case "$_rest" in
+      */*) _rest="${_rest#*/}" ;;
+      *) _rest="" ;;
+    esac
+  done
+  return 1
+}
+if _iso_tmpdir_is_bad; then
+  printf '%s: refusing TMPDIR %s: must be an absolute path other than / and must not contain a .. segment\n' \
+    "$_iso_prog" "${TMPDIR:-}" >&2
   exit 2
 fi
 
@@ -239,6 +285,29 @@ _iso_refuse_homeish() {
   fi
   return 1
 }
+# 0 when $1 is .cargo itself, or equals/contains/sits inside a home's
+# executable directories (.local/bin, .cargo/bin, .npm-global, .nvm) or a
+# config directory. Used to keep writable binds away from them.
+_iso_is_sensitive_home_dir() {
+  local _p="${1:-}" _h _rel _base
+  [ -n "$_p" ] || return 1
+  _p="${_p%/}"
+  [ -n "$_p" ] || _p="/"
+  for _h in "${_iso_homes[@]}"; do
+    case "$_p" in
+      "$_h"/*) _rel="${_p#"$_h"/}" ;;
+      *) continue ;;
+    esac
+    [ "$_rel" = ".cargo" ] && return 0
+    for _base in .local/bin .cargo/bin .npm-global .nvm \
+      .claude .codex .config .ssh .aws .gnupg .kube .docker .mozilla .thunderbird .terraform.d; do
+      if _iso_under "$_p" "$_h/$_base" || _iso_under "$_h/$_base" "$_p"; then
+        return 0
+      fi
+    done
+  done
+  return 1
+}
 # Workdir: a home itself, an ancestor of one, the root, or login-adjacent
 # would re-expose the whole home writable — refuse before anything runs.
 if _iso_refuse_homeish "$_iso_workdir" "$_iso_workdir"; then exit 2; fi
@@ -246,25 +315,73 @@ if _iso_refuse_homeish "$_iso_workdir" "$_iso_workdir"; then exit 2; fi
 # --- Git metadata directories (resolved to real paths) -----------------------
 # The git dir of the workdir and the shared common dir, so `git commit`
 # writes to the right place in both a normal repo and a linked worktree.
+# Both are validated as real git metadata before they can affect the mount
+# scope: a workdir written by an earlier run must not be able to point the
+# writable git bind at an arbitrary directory through a crafted HEAD or
+# commondir file. Invalid metadata is refused with exit 2.
 _iso_git_dirs=()
+_iso_common=""
 if git -C "$_iso_workdir" rev-parse --git-dir >/dev/null 2>&1; then
-  for _iso_kind in --git-dir --git-common-dir; do
-    _iso_g="$(git -C "$_iso_workdir" rev-parse "$_iso_kind" 2>/dev/null || true)"
-    case "$_iso_g" in /*) ;; *) _iso_g="$_iso_workdir/$_iso_g" ;; esac
-    _iso_gr="$(_iso_realpath "$_iso_g" 2>/dev/null || true)"
-    if [ -n "$_iso_gr" ] && [ -d "$_iso_gr" ]; then
-      if _iso_refuse_homeish "$_iso_g" "$_iso_gr"; then exit 2; fi
-      _iso_dup=0
-      for _iso_have in "${_iso_git_dirs[@]}"; do [ "$_iso_have" = "$_iso_gr" ] && _iso_dup=1; done
-      [ "$_iso_dup" -eq 0 ] && _iso_git_dirs+=("$_iso_gr")
+  _iso_gitdir_raw="$(git -C "$_iso_workdir" rev-parse --git-dir 2>/dev/null || true)"
+  _iso_commondir_raw="$(git -C "$_iso_workdir" rev-parse --git-common-dir 2>/dev/null || true)"
+  case "$_iso_gitdir_raw" in
+    '') _iso_gitdir_real="" ;;
+    /*) _iso_gitdir_real="$(_iso_realpath "$_iso_gitdir_raw" 2>/dev/null || true)" ;;
+    *) _iso_gitdir_real="$(_iso_realpath "$_iso_workdir/$_iso_gitdir_raw" 2>/dev/null || true)" ;;
+  esac
+  case "$_iso_commondir_raw" in
+    '') _iso_commondir_real="" ;;
+    /*) _iso_commondir_real="$(_iso_realpath "$_iso_commondir_raw" 2>/dev/null || true)" ;;
+    *) _iso_commondir_real="$(_iso_realpath "$_iso_workdir/$_iso_commondir_raw" 2>/dev/null || true)" ;;
+  esac
+  if [ -z "$_iso_gitdir_real" ] || [ ! -d "$_iso_gitdir_real" ] || [ ! -f "$_iso_gitdir_real/HEAD" ]; then
+    printf '%s: refusing git metadata in %s: git-dir is not a real git directory (missing HEAD)\n' \
+      "$_iso_prog" "$_iso_workdir" >&2
+    exit 2
+  fi
+  if [ -z "$_iso_commondir_real" ] || [ ! -d "$_iso_commondir_real" ] \
+    || [ ! -d "$_iso_commondir_real/objects" ] || [ ! -d "$_iso_commondir_real/refs" ]; then
+    printf '%s: refusing git metadata in %s: git-common-dir is not a real git directory (missing objects or refs)\n' \
+      "$_iso_prog" "$_iso_workdir" >&2
+    exit 2
+  fi
+  _iso_common="$_iso_commondir_real"
+  for _iso_g in "$_iso_gitdir_real" "$_iso_commondir_real"; do
+    if _iso_refuse_homeish "$_iso_g" "$_iso_g"; then exit 2; fi
+    if _iso_is_sensitive_home_dir "$_iso_g"; then
+      printf '%s: refusing git metadata %s: lies in a home executable or config directory\n' \
+        "$_iso_prog" "$_iso_g" >&2
+      exit 2
     fi
+    _iso_dup=0
+    for _iso_have in "${_iso_git_dirs[@]}"; do [ "$_iso_have" = "$_iso_g" ] && _iso_dup=1; done
+    [ "$_iso_dup" -eq 0 ] && _iso_git_dirs+=("$_iso_g")
   done
+elif command -v git >/dev/null 2>&1 && { [ -e "$_iso_workdir/.git" ] || [ -L "$_iso_workdir/.git" ]; }; then
+  printf '%s: refusing git metadata in %s: .git exists but git-dir and git-common-dir are not valid\n' \
+    "$_iso_prog" "$_iso_workdir" >&2
+  exit 2
 fi
 
 # --- Alternates: object stores borrowed through objects/info/alternates -----
-# Each existing object directory listed in the common dir's alternates file
-# is bound read-only, recursively (an alternate may itself borrow from
-# another), up to five levels deep, deduplicated.
+# Each object directory listed in the common dir's alternates file is bound
+# read-only, recursively (an alternate may itself borrow from another), up to
+# five levels deep, deduplicated. The alternates file lives in the workdir,
+# which an earlier command could have modified, so every target must pass
+# the home/login check, look like a real git object directory, and is
+# skipped with one explanation line otherwise.
+_iso_is_object_dir() {
+  local _d="$1" _e
+  [ -d "$_d/pack" ] && return 0
+  [ -d "$_d/info" ] && return 0
+  for _e in "$_d"/*; do
+    [ -d "$_e" ] || continue
+    case "${_e##*/}" in
+      [0-9a-fA-F][0-9a-fA-F]) return 0 ;;
+    esac
+  done
+  return 1
+}
 _iso_alternates=() _iso_alt_expanded=()
 _iso_add_alternate() {
   # $1: candidate object directory (absolute or relative to $2), $2: base dir
@@ -272,7 +389,20 @@ _iso_add_alternate() {
   local _cand="$1" _base="$2" _depth="$3" _r _entry _seen
   case "$_cand" in /*) ;; *) _cand="$_base/$_cand" ;; esac
   _r="$(_iso_realpath "$_cand" 2>/dev/null || true)"
-  [ -n "$_r" ] && [ -d "$_r" ] || return 0
+  if [ -z "$_r" ] || [ ! -d "$_r" ]; then
+    printf '%s: ignoring alternate %s: not an existing directory\n' "$_iso_prog" "$_cand" >&2
+    return 0
+  fi
+  if _iso_is_homeish "$_r"; then
+    printf '%s: ignoring alternate %s: resolves to the root, a home directory, or a login directory\n' \
+      "$_iso_prog" "$_cand" >&2
+    return 0
+  fi
+  if ! _iso_is_object_dir "$_r"; then
+    printf '%s: ignoring alternate %s: not a git object directory (no pack, info, or two-hex-digit directory)\n' \
+      "$_iso_prog" "$_cand" >&2
+    return 0
+  fi
   _seen=0
   for _iso_have in "${_iso_alternates[@]}"; do [ "$_iso_have" = "$_r" ] && _seen=1; done
   [ "$_seen" -eq 0 ] && _iso_alternates+=("$_r")
@@ -285,18 +415,11 @@ _iso_add_alternate() {
     _iso_add_alternate "$_entry" "$_r" "$((_depth + 1))"
   done < "$_r/info/alternates"
 }
-if [ -n "${_iso_git_dirs[*]:-}" ]; then
-  _iso_common="${_iso_git_dirs[0]}"
-  for _iso_gd in "${_iso_git_dirs[@]}"; do
-    [ -f "$_iso_gd/commondir" ] && continue
-    _iso_common="$_iso_gd"; break
-  done
-  if [ -f "$_iso_common/objects/info/alternates" ]; then
-    while IFS= read -r _iso_alt || [ -n "$_iso_alt" ]; do
-      case "$_iso_alt" in ''|'#'*) continue ;; esac
-      _iso_add_alternate "$_iso_alt" "$_iso_common/objects" 1
-    done < "$_iso_common/objects/info/alternates"
-  fi
+if [ -n "$_iso_common" ] && [ -f "$_iso_common/objects/info/alternates" ]; then
+  while IFS= read -r _iso_alt || [ -n "$_iso_alt" ]; do
+    case "$_iso_alt" in ''|'#'*) continue ;; esac
+    _iso_add_alternate "$_iso_alt" "$_iso_common/objects" 1
+  done < "$_iso_common/objects/info/alternates"
 fi
 
 # --- Validate --ro/--rw: absolute, existing, and not home/login-adjacent. ---
@@ -346,6 +469,45 @@ for _p in "${_iso_hide[@]}"; do
   fi
 done
 
+# --- Host service channels ----------------------------------------------------
+# A read-only bind still allows connecting to host sockets, so service
+# directories (and the directory holding the docker socket) are covered with
+# an empty tmpfs inside: existing only. The test seam appends directories.
+_iso_hide_channels=()
+_iso_add_channel_dir() {
+  local _p="$1" _r
+  [ -n "$_p" ] || return 0
+  _r="$(_iso_realpath "$_p" 2>/dev/null || true)"
+  [ -n "$_r" ] && [ -d "$_r" ] || return 0
+  _iso_is_homeish "$_r" && return 0
+  for _iso_have in "${_iso_hide_channels[@]}"; do [ "$_iso_have" = "$_r" ] && return 0; done
+  _iso_hide_channels+=("$_r")
+}
+if [ -e /run/fleet ] || [ -e /run/dbus ] || [ -e /run/docker.sock ] || [ -e /var/run/docker.sock ]; then
+  if [ -d /run ]; then _iso_add_channel_dir /run; fi
+  if [ -d /var/run ]; then
+    _iso_vr_real="$(_iso_realpath /var/run 2>/dev/null || true)"
+    _iso_r_real="$(_iso_realpath /run 2>/dev/null || true)"
+    [ "$_iso_vr_real" = "$_iso_r_real" ] || _iso_add_channel_dir /var/run
+  fi
+fi
+if [ -n "${TMUX_TMPDIR:-}" ]; then
+  _iso_tmux_real="$(_iso_realpath "$TMUX_TMPDIR" 2>/dev/null || true)"
+  if [ -n "$_iso_tmux_real" ] && [ -d "$_iso_tmux_real" ]; then
+    case "$_iso_tmux_real" in
+      /tmp|/tmp/*) ;;
+      *) _iso_add_channel_dir "$_iso_tmux_real" ;;
+    esac
+  fi
+fi
+if [ -n "${AUTOPILOT_ISO_TEST_HIDE_CHANNELS:-}" ]; then
+  IFS=: read -ra _iso_test_channels <<< "$AUTOPILOT_ISO_TEST_HIDE_CHANNELS"
+  for _p in "${_iso_test_channels[@]}"; do
+    [ -n "$_p" ] && _iso_add_channel_dir "$_p"
+  done
+  unset _iso_test_channels
+fi
+
 # --- Writable compile caches (existing only) ----------------------------------
 # _iso_caches holds (source, destination) pairs: normally a cache's real
 # path bound at itself. When the original path is a symlink to a different
@@ -354,16 +516,26 @@ done
 # after the empty-home mask. Dedup is on the pair, not the source alone,
 # so one source can serve two destinations.
 _iso_caches=()
+# A cache directory may never be .cargo itself, nor equal to, contain, or sit
+# inside a home's executable directories (.local/bin, .cargo/bin,
+# .npm-global, .nvm) or config directories. Such a cache is skipped with an
+# explanation instead of mounted writable.
 _iso_add_cache() {
   # $1: original path as supplied (may be a symlink).
   [ -n "${1:-}" ] || return 0
   _iso_cr="$(_iso_realpath "$1" 2>/dev/null || true)"
   [ -n "$_iso_cr" ] && [ -d "$_iso_cr" ] || return 0
-  # Home/login refusal applies to both the original and the real path:
-  # the original may name a login directory whose target lives elsewhere,
-  # and a real target under a home is refused the same way.
-  if _iso_refuse_homeish "$1" "$_iso_cr"; then exit 2; fi
-  if _iso_refuse_homeish "$1" "$1"; then exit 2; fi
+  _iso_cache_orig="${1%/}"
+  [ -n "$_iso_cache_orig" ] || _iso_cache_orig="$1"
+  # Home/login, config, executable, and .cargo-as-a-whole targets are not
+  # mounted writable. The refusal is non-fatal: the script still runs, just
+  # without that cache, and says why on stderr.
+  if _iso_is_homeish "$_iso_cr" || _iso_is_homeish "$_iso_cache_orig" \
+    || _iso_is_sensitive_home_dir "$_iso_cr" || _iso_is_sensitive_home_dir "$_iso_cache_orig"; then
+    printf '%s: not mounting cache %s: resolves to a home/login, config, executable, or .cargo directory\n' \
+      "$_iso_prog" "$1" >&2
+    return 0
+  fi
   for _iso_dst in "$_iso_cr" "$1"; do
     case "$_iso_dst" in /*) ;; *) continue ;; esac
     _iso_dup=0
@@ -389,7 +561,9 @@ fi
 _iso_add_cache "${CARGO_TARGET_DIR:-}"
 _iso_add_cache "${NPM_CONFIG_CACHE:-}"
 if [ -z "${NPM_CONFIG_CACHE:-}" ] && command -v npm >/dev/null 2>&1; then
-  _iso_npm_cache="$(npm config get cache 2>/dev/null || true)"
+  # Query from / so a .npmrc in the workdir (which an earlier command could
+  # have written) cannot redirect the writable cache mount.
+  _iso_npm_cache="$( ( cd / && npm config get cache 2>/dev/null ) || true )"
   [ -n "$_iso_npm_cache" ] && [ "$_iso_npm_cache" != "undefined" ] && _iso_add_cache "$_iso_npm_cache"
 fi
 
@@ -403,14 +577,21 @@ _iso_tool_rel=(
 # exists in that home. A symlink whose real target lies outside the home
 # contributes the target itself (bound at the same home-relative dest).
 _iso_home_bind_pairs=()
+# A path whose symlink chain resolves to something that does not exist must
+# be skipped, or bwrap fails the whole namespace on a missing bind source.
+_iso_exists_resolved() {
+  [ -n "${1:-}" ] || return 1
+  [ -e "$1" ] || return 1
+  return 0
+}
 for _h in "${_iso_homes[@]}"; do
   for _rel in "${_iso_tool_rel[@]}"; do
     _src="$_h/$_rel"
-    [ -e "$_src" ] || [ -L "$_src" ] || continue
+    _iso_exists_resolved "$_src" || continue
     _dst="$_h/$_rel"
     if [ -L "$_src" ]; then
       _tgt="$(_iso_realpath "$_src" 2>/dev/null || true)"
-      [ -n "$_tgt" ] || continue
+      _iso_exists_resolved "$_tgt" || continue
       _iso_home_bind_pairs+=("$_tgt" "$_dst")
       _iso_under "$_tgt" "$_h" || _iso_home_bind_pairs+=("$_tgt" "$_tgt")
     else
@@ -428,7 +609,7 @@ for _tool in "${_iso_path_tools[@]}"; do
   _tool_path="$(command -v "$_tool" 2>/dev/null || true)"
   [ -n "$_tool_path" ] || continue
   _tool_real="$(_iso_realpath "$_tool_path" 2>/dev/null || true)"
-  [ -n "$_tool_real" ] || continue
+  _iso_exists_resolved "$_tool_real" || continue
   for _h in "${_iso_homes[@]}"; do
     if _iso_under "$_tool_real" "$_h"; then
       _tool_dir="${_tool_real%/*}"
@@ -547,6 +728,21 @@ _iso_forward_signal() {
 trap '_iso_forward_signal TERM' TERM
 trap '_iso_forward_signal INT' INT
 trap '_iso_forward_signal HUP' HUP
+# Before deleting the private /tmp, restore write permission on its
+# directories (never following symlinks and never leaving that tree), so a
+# read-only directory created by the inner command cannot block cleanup.
+_iso_chmod_tree() {
+  local _dir="$1" _entry
+  [ -d "$_dir" ] || return 0
+  [ -L "$_dir" ] && return 0
+  chmod u+rwx -- "$_dir" 2>/dev/null || true
+  for _entry in "$_dir"/* "$_dir"/.[!.]* "$_dir"/..?*; do
+    [ -L "$_entry" ] && continue
+    [ -d "$_entry" ] || continue
+    _iso_chmod_tree "$_entry"
+  done
+  return 0
+}
 _iso_cleanup() {
   # Ignore TERM/INT/HUP for the whole cleanup so a signal arriving while
   # deleting cannot re-enter the forwarding handler and recurse into
@@ -567,6 +763,7 @@ _iso_cleanup() {
   if [ -n "${_iso_tmp:-}" ] && [ -d "$_iso_tmp" ]; then
     case "$_iso_tmp" in
       */autopilot-iso-tmp-*)
+        _iso_chmod_tree "$_iso_tmp"
         # Retry deletion a few times on transient failure, then say so on
         # stderr instead of silently leaving a private dir behind. Total
         # cleanup stays bounded to about two seconds: at most five
@@ -638,7 +835,7 @@ fi
 # Probe: if bwrap cannot start a namespace at all (kernel/AppArmor policy),
 # fail closed with 97 instead of running unwrapped or surfacing a raw error.
 if ! "$_bwrap" --unshare-user --unshare-pid --unshare-ipc --share-net \
-    --die-with-parent --ro-bind / / --dev-bind /dev /dev --proc /proc -- true >/dev/null 2>&1; then
+    --die-with-parent --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm -- true >/dev/null 2>&1; then
   printf '%s: bwrap cannot create a namespace on this host; refusing to run without isolation\n' "$_iso_prog" >&2
   exit 97
 fi
@@ -652,15 +849,20 @@ _iso_args=(
   --share-net
   --die-with-parent
   --ro-bind / /
-  --dev-bind /dev /dev
+  --dev /dev
   --proc /proc
+  --tmpfs /dev/shm
   --bind "$_iso_tmp" /tmp
 )
 
-# 1. Cover first: hide roots, the empty homes, and — before anything is
-# restored — a TMPDIR outside /tmp, so a workdir, git directory, cache,
-# --ro or --rw under it is put back on top of the empty directory.
+# 1. Cover first: hide roots, host service channels, the empty homes, and —
+# before anything is restored — a TMPDIR outside /tmp, so a workdir, git
+# directory, cache, --ro or --rw under it is put back on top of the empty
+# directory.
 for _h in "${_iso_hide_real[@]}"; do
+  _iso_args+=(--tmpfs "$_h")
+done
+for _h in "${_iso_hide_channels[@]}"; do
   _iso_args+=(--tmpfs "$_h")
 done
 for _h in "${_iso_homes[@]}"; do
@@ -705,6 +907,7 @@ _iso_args+=(
   --unsetenv DBUS_SESSION_BUS_ADDRESS
   --unsetenv TMUX
   --unsetenv TMUX_PANE
+  --unsetenv TMUX_TMPDIR
   --setenv AUTOPILOT_ISOLATED 1
   --setenv AUTOPILOT_ISO_MARKER "/tmp/${_iso_marker_file##*/}"
   --setenv AUTOPILOT_ISO_TOKEN "$_iso_token"

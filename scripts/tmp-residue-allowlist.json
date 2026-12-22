@@ -965,6 +965,31 @@
     "reason": "Passes the inherited TMPDIR value through unchanged into the namespace; allocates nothing."
    },
    {
+    "file": "scripts/isolated-run.sh",
+    "match": "[ -n \"${TMPDIR:-}\" ] || return 1",
+    "reason": "TMPDIR validation probe; reads the inherited value only, allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "[ \"$TMPDIR\" = \"/\" ] && return 0",
+    "reason": "TMPDIR validation rejects the root; reads the inherited value only, allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "[ -z \"${TMPDIR//",
+    "reason": "TMPDIR validation rejects a slash-only path; reads the inherited value only, allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "local _rest=\"$TMPDIR\" _seg",
+    "reason": "TMPDIR validation scans path segments; reads the inherited value only, allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "\"${TMPDIR:-}\" >&2",
+    "reason": "TMPDIR validation failure message; allocates nothing."
+   },
+   {
     "file": "src/engine/autopilot-engine.js",
     "match": "sharedLocalSandboxWorktreeParent(os.tmpdir())",
     "reason": "This line only passes the candidate temp directory to scripts/lib/local-sandbox-parent.js and configures nothing itself; the directory prefix autopilot-local-sbx-* is already registered in scripts/lib/tmp-residue-registry.json."

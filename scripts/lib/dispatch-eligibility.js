@@ -1,0 +1,115 @@
+'use strict'
+// dispatch-eligibility.js — the ONE "which tickets may this refill pick" verdict.
+//
+// Three entries copied this decision and drifted (Fleet-Task 01MAEPGTMH2X3VW7339X0SN4PX):
+//   - scripts/dispatch-refill.sh, the --target water-level round filter
+//   - scripts/dispatch-refill.sh, the classic queue PICK filter
+//   - scripts/refill-sweep.sh, seat_queue_rows()
+// Each now calls eligibilityVerdict() below and prints / records whatever it returns, so
+// the ORDER is defined exactly once and no copy can reintroduce a different one. The
+// verdict composes the two earlier shared helpers instead of re-implementing them:
+// dispatch-skip.js (state_waiting / not_dispatchable / waiting_on / pinned_to_other_seat)
+// and refill-pick-skip.js (size_requires_plan / self_opened_recent).
+//
+// THE ORDER (one place, load-bearing: a row matching several classes is named by the
+// FIRST that applies, on every entry):
+//   1. state_waiting        state is `waiting`.
+//   2. state_not_pickable   state is neither `open` nor `queued`. The sweep stays SILENT
+//                           for this class (its reasons list only names true exclusions
+//                           of pickable rows); the round names it on stderr.
+//   3. not_dispatchable     the 不可派 marker (dispatch-skip.js marked()).
+//   4. waiting_on           a typed wait on a NON-queued row only — a queued ticket's wait
+//                           was already cleared by task_requeue, so `queued` stays pickable.
+//   5. queue_claimed        a `queued` row the queue has already claimed.
+//   6. pinned_to_other_seat the ticket's to/assignee names another seat.
+//   7. no_title / escalation_template / wait_expired / last_fail — title & history classes.
+//   8. pickSkip             refill-pick-skip.js: size_requires_plan, then self_opened_recent.
+// Callers keep the two history classes that sit ABOVE this verdict — stuck_repeat_failure
+// (the failures ledger) and the id/excluded pre-filters — because they are not properties
+// of the row alone.
+//
+// Return shape: { ok: true } when pickable, otherwise { ok: false, reason, ...extra }.
+// `extra` carries exactly what the callers' output formats need: `state` for
+// state_not_pickable, `size` for size_requires_plan, `ageMin` for self_opened_recent,
+// and `skip` (the raw refillPickSkip object) for formatters that render from it.
+// dispatch-eligibility.js is PURE: no I/O, no state, no clock read except the nowMs the
+// caller passes through for the self-opened window. The caller owns the fail-closed
+// policy: when this module cannot be loaded, the entry refuses the queue, never
+// re-admits every ticket.
+
+const path = require('path')
+
+// A scratch copy of this file under a temp dir (the parity test's negative controls)
+// must still find its siblings: search ancestors of __dirname for scripts/lib, then
+// fall back to the caller's cwd. The shipped copy always resolves at __dirname.
+function findLibDir(start) {
+  if (require('fs').existsSync(path.join(start, 'dispatch-skip.js'))) return start
+  let dir = start
+  for (let i = 0; i < 10; i++) {
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+    if (require('fs').existsSync(path.join(dir, 'scripts', 'lib', 'dispatch-skip.js'))) {
+      return path.join(dir, 'scripts', 'lib')
+    }
+  }
+  return path.join(process.cwd(), 'scripts', 'lib')
+}
+const libDir = findLibDir(__dirname)
+const { hasWait, notDispatchable, pinnedToOtherSeat } = require(path.join(libDir, 'dispatch-skip.js'))
+const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
+
+function rowTitleReason(r) {
+  const title = String(r.title || '').trim()
+  const last = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null
+  if (!title || title.startsWith('--')) return 'no_title'
+  if (title.startsWith('Escalation:')) return 'escalation_template'
+  if (r.wait_opened_at_ms != null) return 'wait_expired'
+  if (String(last?.text || '').startsWith('[fail:')) return 'last_fail'
+  return null
+}
+
+function eligibilityVerdict(row, ctx) {
+  if (!row || typeof row !== 'object') return { ok: true }
+  const c = ctx || {}
+  const state = String(row.state || '')
+  if (state === 'waiting') return { ok: false, reason: 'state_waiting' }
+  if (state !== 'open' && state !== 'queued') {
+    return { ok: false, reason: 'state_not_pickable', state }
+  }
+  if (notDispatchable(row)) return { ok: false, reason: 'not_dispatchable' }
+  if (state !== 'queued' && hasWait(row.waiting_on)) return { ok: false, reason: 'waiting_on' }
+  if (state === 'queued' && row.queue_claimed) return { ok: false, reason: 'queue_claimed' }
+  if (pinnedToOtherSeat(row, c.refillSeat)) return { ok: false, reason: 'pinned_to_other_seat' }
+  const titleReason = rowTitleReason(row)
+  if (titleReason) return { ok: false, reason: titleReason }
+  const skip = refillPickSkip(row, c.refillSeat, c.selfOpenedSkipMinutes, c.nowMs)
+  if (skip) {
+    return {
+      ok: false,
+      reason: skip.reason,
+      skip,
+      ...(skip.size !== undefined ? { size: skip.size } : {}),
+      ...(skip.ageMin !== undefined ? { ageMin: skip.ageMin } : {}),
+    }
+  }
+  return { ok: true }
+}
+
+// The stderr line the dispatch-refill entries print for one verdict. The sweep does not
+// use this: it records {id, reason} pairs on stderr and renders its own JSON.
+function formatSkipLine(id, verdict) {
+  if (!verdict || verdict.ok) return ''
+  switch (verdict.reason) {
+    case 'state_not_pickable':
+      return `refill: skip task=${id} reason=state_not_pickable state=${verdict.state || 'unknown'}`
+    case 'size_requires_plan':
+      return `refill: skip task=${id} reason=size_requires_plan size=${verdict.size}`
+    case 'self_opened_recent':
+      return `refill: skip task=${id} reason=self_opened_recent age_min=${verdict.ageMin}`
+    default:
+      return `refill: skip task=${id} reason=${verdict.reason}`
+  }
+}
+
+module.exports = { eligibilityVerdict, formatSkipLine }

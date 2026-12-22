@@ -11,7 +11,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const READ_COMMANDS = new Set('cat head tail less more grep egrep rg ugrep ag find fd jq sed awk ls stat tree du tar zip xxd od strings diff python python3 node ruby perl sqlite3 base64 file wc sha256sum'.split(' '));
-const BYTE_READ_COMMANDS = new Set('sha256sum cat grep git wc od cut diff'.split(' '));
 const WRITE_COMMANDS = new Set('cp mv rsync install ln tee truncate touch mkdir rm rmdir chmod chown'.split(' '));
 const INTERPRETERS = new Set('python python3 node ruby perl'.split(' '));
 const SHELLS = new Set(['bash', 'sh', 'zsh']);
@@ -37,7 +36,7 @@ function hangarBinSeatTool(resolved) {
   return path.basename(binDir) === 'bin' && path.basename(path.dirname(binDir)) === 'hangar';
 }
 // Words in an interpreter body / stdin script that mean the named path is being written, not just read.
-const WRITE_HINT = /(?:\bopen\s*\(|\bwrite|appendFile|createWriteStream|\bunlink|\brename|\bcopyFile|\bshutil\.|\bos\.(?:remove|replace)|\bsed\s+(?:-\w*i|--in-place)|\btee\b|\bcp\b|\bmv\b|>|\binstall\b|\bln\b|\btruncate\b|\bdd\b|\brsync\b|\bperl\s+-\w*i|\.dump\b|\bsave\b)/;
+const WRITE_HINT = /(?:\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]|\bwrite|appendFile|createWriteStream|\bunlink|\brename|\bcopyFile|\bshutil\.|\bos\.(?:remove|replace)|\bsed\s+(?:-\w*i|--in-place)|\btee\b|\bcp\b|\bmv\b|>|\binstall\b|\bln\b|\btruncate\b|\bdd\b|\brsync\b|\bperl\s+-\w*i|\.dump\b|\bsave\b)/;
 // hooks-read grants (d-194fa034) cover only commands that cannot write: no sed/awk/perl/python/node -i, no find -delete/-exec, no fd -x, no xxd -r, no tree -o, rg/ugrep/ag --pre, file -C.
 const HOOKS_READ_SAFE = new Set('cat head tail grep egrep jq ls stat du diff strings wc'.split(' '));   // only commands with no output-file, exec or compile flag (review: tree -o, rg --pre, file -C wrote)
 
@@ -1627,12 +1626,6 @@ function scriptOperand(cmd, raw, args) {
   if (typeof raw === 'string' && raw.includes('/')) return raw;
   return null;
 }
-function pipedReadContent(segment, cwd) {
-  const ws = words(segment), parsed = unwrapCommand(ws);
-  if (!ws.length || !BYTE_READ_COMMANDS.has(parsed.cmd)) return null;
-  const found = classifyOperands(parsed.cmd, ws.slice(parsed.commandIndex + 1)).paths.filter((p) => p && !p.startsWith('-') && !/^(?:\d*[<>])/.test(p)).map((p) => readBounded(expand(p, cwd))).filter((c) => c !== null);
-  return found.length ? found.join('\n') : null;
-}
 function consumesStdin(cmd, args) {
   if (cmd === 'ssh') return true;
   // Only a `-` / `-s` BEFORE the first operand reads the script from stdin; after a script path it is that script's own argument.
@@ -1653,9 +1646,9 @@ function stdinBodyText(command, segment, previous) {
 }
 // Heredoc bodies are data to the outer command, but an unquoted body still runs $(...) and backticks.
 // Judge those substitutions as their own commands. Quoted delimiters are included: fail closed.
-function heredocRecords(command) {
+function heredocBodies(command) {
   const src = String(command || '');
-  const records = [];
+  const bodies = [];
   let i = 0;
   let quote = '';
   let escaped = false;
@@ -1671,13 +1664,11 @@ function heredocRecords(command) {
       if (stripTabs) j += 1;
       while (j < src.length && (src[j] === ' ' || src[j] === '\t')) j += 1;
       let delim = '';
-      let quoted = false;
       if (src[j] === "'" || src[j] === '"') {
         const q = src[j];
         const end = src.indexOf(q, j + 1);
         if (end < 0) { i = j + 1; continue; }
         delim = src.slice(j + 1, end);
-        quoted = true;
         j = end + 1;
       } else {
         const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(j));
@@ -1689,68 +1680,20 @@ function heredocRecords(command) {
       if (nl < 0) { i = j; continue; }
       const lines = src.slice(nl + 1).split('\n');
       const body = [];
-      let off = nl + 1;
-      let end = src.length;
+      let consumed = 0;
       for (const line of lines) {
+        consumed += line.length + 1;
         const got = stripTabs ? line.replace(/^\t+/, '') : line;
-        if (got.trim() === delim) { end = off + line.length + 1; break; }
+        if (got.trim() === delim) break;
         body.push(line);
-        off += line.length + 1;
       }
-      records.push({ body: body.join('\n'), at: i, lineStart: src.lastIndexOf('\n', i - 1) + 1, headerEnd: nl, bodyStart: nl + 1, maskEnd: Math.min(off, src.length), bodyEnd: Math.min(end, src.length), quoted });
-      i = end;
+      bodies.push(body.join('\n'));
+      i = nl + 1 + consumed;
       continue;
     }
     i += 1;
   }
-  return records;
-}
-// A quoted-delimiter heredoc written by cat/tee to a file is literal data, not commands, when nothing pipes it on
-// and the same command never executes/sources/chmods that file afterwards.
-function safeHeredocMask(src, startCwd) {
-  const ranges = [];
-  for (const h of heredocRecords(src)) {
-    if (!h.quoted) continue;
-    const line = src.slice(h.lineStart, h.headerEnd), parts = splitCommandsWithSeps(line);
-    const hdr = parts.length ? parts[parts.length - 1].text : line;
-    if (/(^|[^|])\|(?!\|)/.test(hdr)) continue;
-    const ws = words(hdr), parsed = unwrapCommand(ws);
-    if (parsed.cmd !== 'cat' && parsed.cmd !== 'tee') continue;
-    const args = ws.slice(parsed.commandIndex + 1), targets = [];
-    for (let k = 0; k < args.length; k++) {
-      const a = args[k], m = /^(?:&>>?|\d*>[>|]?)(.+)$/.exec(a);
-      if (['>', '>>', '>|', '&>', '&>>', '1>', '1>>', '2>', '2>>'].includes(a)) { if (args[k + 1]) targets.push(args[++k]); }
-      else if (m) targets.push(m[1]);
-      else if (parsed.cmd === 'tee' && !a.startsWith('-') && !/^(?:\d*[<>]|<<)/.test(a)) targets.push(a);
-    }
-    if (!targets.length) continue;
-    const vars = new Map();
-    const resolve = (tok, cwd) => { let s = String(unquote(tok)); for (let n = 0; n < 4; n++) s = s.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, k) => vars.has(k) ? vars.get(k) : m); return expand(s, cwd); };
-    let pm; const preRe = /(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=("([^"]*)"|'([^']*)'|[^\s;&|()]+)/g;
-    while ((pm = preRe.exec(src.slice(0, h.at))) !== null) vars.set(pm[1], resolve(pm[3] ?? pm[4] ?? pm[5], startCwd));
-    const targetSet = new Set(targets.map((t) => resolve(t, startCwd)));
-    let cwd = startCwd, dangerous = false;
-    for (const p of splitCommandsWithSeps(src.slice(h.bodyEnd))) {
-      const w = words(p.text), rest = []; if (!w.length) continue;
-      for (const tok of w) {
-        const eq = tok.indexOf('=');
-        if (eq > 0 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(tok.slice(0, eq))) {
-          const val = resolve(tok.slice(eq + 1), cwd);
-          if (targetSet.has(val)) vars.set(tok.slice(0, eq), val); else vars.delete(tok.slice(0, eq));
-        } else rest.push(tok);
-      }
-      if (!rest.length) continue;
-      const u = unwrapCommand(rest), uArgs = rest.slice(u.commandIndex + 1);
-      if (u.cmd === 'cd') { if (uArgs[0]) cwd = resolve(uArgs[0], cwd); continue; }
-      const execs = u.cmd === 'source' || u.cmd === '.' || u.cmd === 'chmod' || SHELLS.has(u.cmd) || INTERPRETERS.has(u.cmd);
-      for (const c of execs ? [u.raw, ...uArgs] : (/[/$]/.test(u.raw || '') ? [u.raw] : [])) if (c && targetSet.has(resolve(c, cwd))) dangerous = true;
-      if (dangerous) break;
-    }
-    if (!dangerous) ranges.push([h.bodyStart, h.maskEnd]);
-  }
-  if (!ranges.length) return src; let out = src;
-  for (const [s, e] of ranges) out = out.slice(0, s) + out.slice(s, e).replace(/[^\n]/g, ' ') + out.slice(e);
-  return out;
+  return bodies;
 }
 // Each substitution as { text, start, end }: start is the index of the opener (`$(...`, a backtick, `<(...`) and
 // end the index just past the closer, so the capture site can be located PER substitution (grok review
@@ -1967,7 +1910,6 @@ function shellListItems(src) {
   return items;
 }
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
-  command = safeHeredocMask(command, payload.cwd || process.cwd());
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
   if (depth === 0) { cmdDotglob = false; fnDefsAtDepth0 = null; }
   if (dotglobOn(command)) cmdDotglob = true;
@@ -2028,8 +1970,8 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       const hit = bashDecision(sub.text, payload, depth + 1, deadline, true);
       if (hit) return hit;
     }
-    for (const h of heredocRecords(command)) {
-      for (const sub of commandSubstitutions(h.body)) {
+    for (const body of heredocBodies(command)) {
+      for (const sub of commandSubstitutions(body)) {
         const hit = bashDecision(sub.text, payload, depth + 1, deadline);
         if (hit) return hit;
       }
@@ -2135,13 +2077,6 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     // Inside a script FILE (depth > 0) judge only this here-doc body or the producer piped into it, not the whole file text.
     if (consumesStdin(cmd, ws.slice(1)) && (/<</.test(depth ? segment : command) || segments.length > 1)) {
       const text = depth ? stdinBodyText(command, segment, segments[si - 1]) : command;
-      if ((SHELLS.has(cmd) || INTERPRETERS.has(cmd)) && si > 0 && parts[si - 1].sep === '|' && depth < 3) {
-        const content = pipedReadContent(segments[si - 1], cwd);
-        const hit = content !== null && (SHELLS.has(cmd)
-          ? bashDecision(content, { ...here, scriptPath: 'stdin' }, depth + 1, deadline)
-          : textWriteDecision(content, here, { jsComments: cmd === 'node' }));
-        if (hit) return hit;
-      }
       const hit = textWriteDecision(text, here); if (hit) return hit;
     }
     // A script file that runs: scan its content (first 256 KB) with the same rules; an unreadable path is not blocked here.

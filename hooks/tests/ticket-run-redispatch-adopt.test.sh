@@ -1,4 +1,3 @@
-# fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/scripts/ticket-run.sh"
 . "$(dirname "$0")/lib/ticket-run-prelude.sh"
@@ -35,7 +34,10 @@ commit_on_worktree() { # <worktree-dir> <branch-or-empty> <base-ref> <filename> 
 case "$SCENARIO" in
   A)
     if [ "$N" -eq 1 ]; then
-      commit_on_worktree "$T/wt-old-a" "" "$B" old.txt "old-commit" || exit 2
+      git -C "$R" worktree add -q "$T/wt-old-a" "$B" || exit 2
+      printf '%s\n' "old-commit" > "$T/wt-old-a/old.txt"
+      git -C "$T/wt-old-a" add old.txt
+      git -C "$T/wt-old-a" commit -qm "old-commit: $TICKET_RUN_FLEET"
       OLD="$(git -C "$T/wt-old-a" rev-parse HEAD)"
       printf '%s\n' "$OLD" > "$D/old-sha"
       printf '{"status":"failure","timed_out":true,"timeout_kind":"idle","candidate_ref":"%s","commit":"%s","worktree":"%s","error":"idle timeout"}\n' "$OLD" "$OLD" "$T/wt-old-a"
@@ -49,7 +51,10 @@ case "$SCENARIO" in
     ;;
   B)
     if [ "$N" -eq 1 ]; then
-      commit_on_worktree "$T/wt-old-b" "" "$B" old.txt "old-commit" || exit 2
+      git -C "$R" worktree add -q "$T/wt-old-b" "$B" || exit 2
+      printf '%s\n' "old-commit" > "$T/wt-old-b/old.txt"
+      git -C "$T/wt-old-b" add old.txt
+      git -C "$T/wt-old-b" commit -qm "old-commit: $TICKET_RUN_FLEET"
       OLD="$(git -C "$T/wt-old-b" rev-parse HEAD)"
       printf '%s\n' "$OLD" > "$D/old-sha"
       printf '{"status":"failure","timed_out":true,"timeout_kind":"idle","candidate_ref":"%s","commit":"%s","worktree":"%s","error":"idle timeout"}\n' "$OLD" "$OLD" "$T/wt-old-b"
@@ -99,6 +104,7 @@ assert_eq "$TICKET_RC" "0" "A: timeout re-dispatch run exits 0"
 assert_eq "$(sed -n '2p' "$TEST_TMP/fake-args.txt.reuse" 2>/dev/null)" "1" "A: the re-dispatch enables branch reuse"
 assert_eq "$(review_head_from_args)" "$NEW_A" "A: review head is the re-dispatch commit"
 assert_eq "$(git -C "$WORK" rev-parse refs/heads/feat/ticket)" "$NEW_A" "A: the original branch moved to the re-dispatch commit"
+assert_eq "$(git -C "$TEST_TMP/wt-old-a" symbolic-ref HEAD 2>/dev/null)" "refs/heads/feat/ticket" "A: the old worktree still has the original branch checked out"
 
 # ---- B. re-dispatch commit not a descendant of the branch tip escalates, no review ----
 make_repo redispatch_b
@@ -115,6 +121,8 @@ assert_eq "$(jfield "$TICKET_OUT" terminal)" "escalated" "B: non-descendant re-d
 assert_eq "$(detail_field "$TICKET_OUT" reason)" "implementer commit is not a descendant of the reviewed head" "B: escalation reason says the commit is not a descendant"
 assert_eq "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "0" "B: review was never called"
 assert_eq "$(git -C "$WORK" rev-parse refs/heads/feat/ticket)" "$OLD_B" "B: the original branch tip did not move"
+assert_eq "$(git -C "$TEST_TMP/wt-old-b" symbolic-ref HEAD 2>/dev/null)" "refs/heads/feat/ticket" "B: the old worktree still has the original branch checked out"
+assert_not_contains "$TICKET_ERR" "command not found" "B: ticket-run stderr contains no command-not-found error"
 
 # ---- C. no_op then engine-swapped re-dispatch commit is the reviewed head ----
 make_repo redispatch_c

@@ -2468,12 +2468,6 @@ adopt_round_commit() {
   fi
   return 0
 }
-# A round-1 timeout/no_op re-dispatch may commit on a suffixed candidate ref while
-# $BRANCH still names the attempt's old tip; adopt the re-dispatched commit before
-# review/tests/merge read the branch tip.
-if [ "$FROM_BRANCH" -ne 1 ] && [ "${IMPL_PROCEEDS:-0}" -eq 1 ]; then
-  adopt_round_commit
-fi
 make_diff_file() { # <log> — sets DIFF_FILE from base...tip; returns 1 on git failure
   BASE_SHA="$(git_t rev-parse "${BASE:-}" 2>/dev/null)" || return 1
   DIFF_FILE="$(mktemp -t ticket-run-diff-XXXXXX.diff)"
@@ -2871,6 +2865,12 @@ if [ -z "$REVIEW_RUNNER" ]; then
   finish "needs_fix" 1 "$(node -e '
     process.stdout.write(JSON.stringify({detail:{reason:"review seat unresolved: resolve-dispatch gave no reviewer runner/model"}}));
   ')"
+fi
+# A round-1 timeout/no_op re-dispatch may commit on a suffixed candidate ref while
+# $BRANCH still names the attempt's old tip; adopt the re-dispatched commit before
+# review/tests/merge read the branch tip.
+if [ "$FROM_BRANCH" -ne 1 ] && [ "${IMPL_PROCEEDS:-0}" -eq 1 ]; then
+  adopt_round_commit
 fi
 if ! resolve_tip; then
   REVIEW_LOG="$(mktemp -t ticket-run-review-XXXXXX.log)"

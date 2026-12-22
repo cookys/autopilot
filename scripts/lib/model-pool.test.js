@@ -701,7 +701,7 @@ function runLoadModelPool(box, extraEnv = {}) {
   return spawnSync(process.execPath, ['-e', script], { env: envFor(box, extraEnv), encoding: 'utf8' });
 }
 
-function assertAllBuiltin(out) {
+function assertAllBuiltin(out, { localEnginesFeed = false } = {}) {
   const expected = {
     cloud_operators: 'builtin',
     data_class_policy: 'builtin',
@@ -709,6 +709,7 @@ function assertAllBuiltin(out) {
     private_code_exceptions: 'builtin',
     role_pools: 'builtin',
     trio: 'builtin',
+    local_engines: localEnginesFeed ? 'feed' : 'builtin',
   };
   assert.deepEqual(out.section_sources, expected);
   for (const key of Object.keys(expected)) assert.deepEqual(out.doc[key], out.builtin[key], key);
@@ -966,6 +967,8 @@ test('no_source feed rejects a cached transcript widened to openai and falls bac
 });
 
 test('feed with only cloud_pools/engine_rules/local_engines/roles: no warn, sections and decisions match builtin', () => {
+  // local_engines is a consumed section since Fleet 01MAEC9WN3: a feed carrying it is
+  // source=feed (cached), while a feed with none of the consumed sections stays builtin.
   const box = sandbox();
   writeStub(box.bin, feedOkBody(minimalFeedDoc()));
   const env = envFor(box);
@@ -973,15 +976,27 @@ test('feed with only cloud_pools/engine_rules/local_engines/roles: no warn, sect
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stderr, /model-pool: warn/);
   const out = JSON.parse(r.stdout);
-  assert.equal(out.source, 'builtin');
-  assertAllBuiltin(out);
+  assert.equal(out.source, 'feed');
+  assertAllBuiltin(out, { localEnginesFeed: true });
   assert.equal(out.private_kimi, false);
   assert.equal(out.role_allow_listed, true);
   assert.equal(out.role_allow_other, true);
-  assert.equal(fs.existsSync(path.join(box.auto, 'model-pool.cache.json')), false, 'all-builtin feed does not write cache');
+  assert.equal(fs.existsSync(path.join(box.auto, 'model-pool.cache.json')), true, 'feed-sourced local_engines is cached');
   const refused = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(refused.status, 3, refused.stderr);
   assert.doesNotMatch(refused.stderr, /model-pool: warn/);
+
+  const bareBox = sandbox();
+  const bare = minimalFeedDoc();
+  delete bare.local_engines;
+  writeStub(bareBox.bin, feedOkBody(bare));
+  const bareRun = runLoadModelPool(bareBox);
+  assert.equal(bareRun.status, 0, bareRun.stderr);
+  assert.doesNotMatch(bareRun.stderr, /model-pool: warn/);
+  const bareOut = JSON.parse(bareRun.stdout);
+  assert.equal(bareOut.source, 'builtin', 'feed with no consumed section stays builtin');
+  assertAllBuiltin(bareOut);
+  assert.equal(fs.existsSync(path.join(bareBox.auto, 'model-pool.cache.json')), false, 'all-builtin feed does not write cache');
 });
 
 test('feed adding only trio or only role_pools uses that section and builtin for the rest', () => {
@@ -1135,6 +1150,7 @@ test('negative: cache builtin sections with stale values refresh from current bu
       private_code_exceptions: 'builtin',
       role_pools: 'builtin',
       trio: 'builtin',
+      local_engines: 'builtin',
     },
     doc: old,
   };

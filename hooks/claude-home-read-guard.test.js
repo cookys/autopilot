@@ -2565,3 +2565,25 @@ test('deny message names the trigger word and hints when only heredoc text trigg
   assert.equal(call('Bash', { command: 'echo hi > out.txt' }), null);
   assert.equal(call('Bash', { command: 'echo hi > out.txt' }), null);
 });
+
+test('deny hint only follows stripped text and handles commit/heredoc spellings', () => {
+  const script = path.join(cwd, 'tool.sh');
+  fs.writeFileSync(script, `#!/bin/sh\ngrep -r x ${home}/.claude\n`, { mode: 0o755 });
+  const hint = '這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）';
+  const drift = call('Bash', { command: 'fleet-drift --md-only' });
+  denied(drift);
+  const driftMsg = drift.hookSpecificOutput.permissionDecisionReason;
+  assert.ok(!driftMsg.includes(hint), driftMsg);
+  const am = call('Bash', { command: "git commit -am '`./tool.sh`'" });
+  denied(am);
+  const amMsg = am.hookSpecificOutput.permissionDecisionReason;
+  assert.ok(amMsg.includes(hint), amMsg);
+  const multi = call('Bash', { command: 'git -C . commit -m "x" -m \'`./tool.sh`\'' });
+  denied(multi);
+  const multiMsg = multi.hookSpecificOutput.permissionDecisionReason;
+  assert.ok(multiMsg.includes(hint), multiMsg);
+  const heredoc = call('Bash', { command: `cat > b.md <<'EOF'\ng\nEOF\ngrep -r x ${home}/.claude` });
+  denied(heredoc);
+  const heredocMsg = heredoc.hookSpecificOutput.permissionDecisionReason;
+  assert.ok(!heredocMsg.includes(hint), heredocMsg);
+});

@@ -2344,11 +2344,11 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   return null;
 }
 function denyExtra(payload, hit) { try {
-  const raw = deniedTrigger.get(hit); let extra = raw === undefined ? '' : ` 觸發字：${String(raw).replace(/\r?\n/g, ' ').slice(0, 80)}`;
-  if (payload.tool_name !== 'Bash') return extra;
-  let s = (payload.tool_input || {}).command || ''; for (const b of heredocBodies(s)) if (b) s = s.split(b).join('');
-  s = s.replace(/(\bgit\s+commit\b[^\n]*?)\s+-m\s*(?:"(?:[^"\\]|\\.)*"|'[^']*')/g, '$1');
-  return !bashDecision(s, payload) ? `${extra} 這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）` : extra;
+  const raw = deniedTrigger.get(hit); let extra = raw === undefined ? '' : ` 觸發字：${String(raw).replace(/\r?\n/g, ' ').slice(0, 80)}`; if (payload.tool_name !== 'Bash') return extra;
+  const orig = (payload.tool_input || {}).command || ''; let s = orig;
+  for (const b of heredocBodies(s)) if (b) s = s.replace(`\n${b}`, '\n');
+  if (/\bgit\b[^\n;&|]*\bcommit\b/.test(s)) s = s.replace(/\s-[A-Za-z]*m\s*(?:"(?:[^"\\]|\\.)*"|'[^']*')/g, '');
+  return s === orig || bashDecision(s, payload) ? extra : `${extra} 這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）`;
 } catch { return ''; } }
 function deny(p, extra = '') {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason:

@@ -1606,31 +1606,17 @@ function rootSbinHelperSkip(scriptPath, cwd) {
   return true;
 }
 function firstOperand(args) { for (const a of args) if (!a.startsWith('-')) return a; return null; }
-// Syntax-only form is exact: the check flag first, then one operand that is not an option.
+// Syntax-only form: one exact check flag first, then one filename operand, and nothing else.
 function syntaxCheckOnly(cmd, args) {
-  const flag = SHELLS.has(cmd) ? '-n' : cmd === 'node' ? (args[0] === '--check' || args[0] === '-c' ? args[0] : null) : null;
-  if (!flag || args[0] !== flag) return false;
-  return typeof args[1] === 'string' && !/^[-+]/.test(args[1]);
+  const flag = SHELLS.has(cmd) ? args[0] === '-n' : cmd === 'node' && (args[0] === '--check' || args[0] === '-c');
+  return args.length === 2 && flag && typeof args[1] === 'string' && !/^[-+]/.test(args[1]);
 }
-// The script file a command runs, or null (also for -c / -e bodies and syntax-only checks).
+// The script file a command runs, or null (also for -c / -e bodies).
 function scriptOperand(cmd, raw, args) {
+  if (syntaxCheckOnly(cmd, args)) return null;
   if (cmd === 'source' || cmd === '.') return args[0] || null;
-  if (SHELLS.has(cmd)) {
-    if (args.some((a) => /^-[A-Za-z]*c/.test(a) || a === '--command') || syntaxCheckOnly(cmd, args)) return null;
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i];
-      if (a === '--') return args[i + 1] || null;
-      if (['-o', '+o', '-O', '+O', '--rcfile', '--init-file'].includes(a)) { i++; continue; }
-      if (a.startsWith('+') && a.length > 1) return a.slice(1);
-      if (!a.startsWith('-')) return a;
-    }
-    return null;
-  }
-  if (INTERPRETERS.has(cmd)) {
-    if (args.some((a) => cmd === 'node' ? /^-[A-Za-z]*[eEm]$/.test(a) : /^-[A-Za-z]*[ceEm]$/.test(a)) || syntaxCheckOnly(cmd, args)) return null;
-    const first = firstOperand(args);
-    return cmd === 'node' && typeof first === 'string' && first.startsWith('+') && first.length > 1 ? first.slice(1) : first;
-  }
+  if (SHELLS.has(cmd)) return args.some((a) => /^-[A-Za-z]*c/.test(a) || a === '--command') ? null : firstOperand(args);
+  if (INTERPRETERS.has(cmd)) return args.some((a) => /^-[A-Za-z]*[ceEm]$/.test(a)) ? null : firstOperand(args);
   if (typeof raw === 'string' && raw.includes('/')) return raw;
   return null;
 }

@@ -41,11 +41,13 @@
  *   f. read-back: every file path, size and sha256 in the archive equals the original, link
  *      targets equal, and the counts are equal. Any difference deletes the archive, keeps the
  *      directory, and records failure.
- *   g. the original's listing (path, size, mtime) is re-read and must equal the pre-pack listing;
- *      a difference keeps the directory and deletes the archive. Live cwds are re-read here too.
+ *   g. the original's listing (path, size, mtime, content digest, link target) is re-read and must
+ *      equal the pre-pack listing; a difference keeps the directory and deletes the archive. Live
+ *      cwds are re-read here too.
  *   h. a JSON line result=archived_pending_delete (archive path, sha256 and restore command) is
- *      appended to <archive-dir>/manifest.jsonl. If that write fails the directory is kept and
- *      the new archive is discarded.
+ *      appended to <archive-dir>/manifest.jsonl. The manifest is opened without following
+ *      symlinks and must be a single-link regular file; any open/stat/write failure keeps the
+ *      directory and discards the new archive.
  *   i. that one first-level directory is removed. Only that directory; no symlink is followed.
  *   j. a second JSON line with the final result is appended to manifest.jsonl; a write failure is
  *      reported as a failed result, never swallowed.
@@ -58,14 +60,17 @@
  * identical or the backup is discarded and recorded as failed. A manifest line for backed_up
  * carries name, repo, branch, base_sha, path, mtime, files, bytes, excluded, archive,
  * archive_sha256, restore, result and in_use (true/false/null from the process-cwd check). When an
- * existing result=backed_up record for the directory still has its archive present with a matching
- * sha256 and the current tree matches that backup file by file, the run reports already_backed_up
- * and writes nothing; otherwise it makes a fresh archive under a new name.
+ * existing result=backed_up record for this exact directory path still has its archive present as
+ * a non-symlink regular file directly under --archive-dir with a matching sha256, and a fresh walk
+ * of the original still matches that backup file by file, the run reports already_backed_up and
+ * writes nothing; otherwise it makes a fresh archive under a new name (or fails if the re-walk is
+ * unreadable or changed).
  *
  * --only <name> may repeat. It restricts the first-level entries processed (listing, --backup-only
  * and --apply alike) to the named directories. A name with a slash, an empty name, `.` or `..` is a
- * usage error; a name absent under --root is a usage error listing the missing names, and nothing
- * is done in either case.
+ * usage error; a name absent under --root is a usage error listing the missing names; a name that
+ * is not a real first-level directory (a file or a symlink) is also a usage error, and nothing is
+ * done in any case.
  *
  * --archive-dir must not be on tmpfs or ramfs (or on a filesystem whose type cannot be read) and
  * must not be inside --root. Before anything is written, free space there must cover the pending
@@ -219,9 +224,13 @@ function walkTree(root, excludeRel = new Set()) {
       addIssue(rel, 'unreadable_entry', `lstat:${e.code || 'ERR'}`);
       continue;
     }
-    let kind = 'file'; let sha = null;
-    if (st.isSymbolicLink()) kind = 'link';
-    else if (st.isDirectory()) kind = 'dir';
+    let kind = 'file'; let sha = null; let linkTarget = null;
+    if (st.isSymbolicLink()) {
+      kind = 'link';
+      try { linkTarget = fs.readlinkSync(abs); } catch (e) {
+        addIssue(rel, 'unreadable_entry', `readlink:${e.code || 'ERR'}`);
+      }
+    } else if (st.isDirectory()) kind = 'dir';
     else if (!st.isFile()) {
       kind = 'other';
       addIssue(rel, 'unsupported_entry', entryDetail(st));
@@ -232,7 +241,7 @@ function walkTree(root, excludeRel = new Set()) {
         addIssue(rel, 'unreadable_entry', `read:${e.code || 'ERR'}`);
       }
     }
-    if (rel) entries.push({ rel, kind, size: st.size, mtimeMs: st.mtimeMs, sha256: sha });
+    if (rel) entries.push({ rel, kind, size: st.size, mtimeMs: st.mtimeMs, sha256: sha, linkTarget });
     if (kind !== 'dir') continue;
     let names;
     try { names = fs.readdirSync(abs); } catch (e) {
@@ -341,13 +350,44 @@ function packTree(dir, entries, archivePath) {
   return { ok: true };
 }
 
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
+function restoreCommand(dir, archivePath) {
+  return `mkdir -p ${shellQuote(dir)} && tar -xzf ${shellQuote(archivePath)} -C ${shellQuote(dir)}`;
+}
+
+function appendManifestLine(archiveDir, entry) {
+  const manifestPath = path.join(archiveDir, MANIFEST);
+  const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT
+    | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  const fd = fs.openSync(manifestPath, flags, 0o644);
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1) {
+      const err = new Error('manifest_must_be_sole_regular_file');
+      err.code = !st.isFile() ? 'ENOTREG' : 'EMULTILINK';
+      throw err;
+    }
+    const buf = Buffer.from(`${JSON.stringify(entry)}\n`);
+    let off = 0;
+    while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
+  } finally {
+    try { fs.closeSync(fd); } catch { /* already closed */ }
+  }
+}
+
+let verifyStageParent = null;
+
 /**
  * Extract `archivePath` and compare it with the original walk. Files must match on path, size and
- * sha256; links must match on target; the file/link counts must be equal; the directory path set
- * must be equal (directory mtimes are expected to differ after extraction).
+ * sha256; links must match on the recorded target; the file/link counts must be equal; the
+ * directory path set must be equal (directory mtimes are expected to differ after extraction).
  */
 function verifyArchive(archivePath, originalDir, expected) {
-  const stage = fs.mkdtempSync(path.join(path.dirname(archivePath), '.aow-verify-'));
+  const stageBase = verifyStageParent || path.dirname(archivePath);
+  const stage = fs.mkdtempSync(path.join(stageBase, '.aow-verify-'));
   try {
     const unt = spawnSync('tar', ['-xzf', archivePath, '-C', stage], { encoding: 'utf8' });
     if (unt.error || unt.status !== 0) return { ok: false, why: 'extract_failed' };
@@ -365,10 +405,10 @@ function verifyArchive(archivePath, originalDir, expected) {
       if (!g) return { ok: false, why: `missing_in_archive:${w.rel}` };
       if (g.kind !== w.kind) return { ok: false, why: `kind_mismatch:${w.rel}` };
       if (w.kind === 'link') {
-        let a; let b;
+        let a;
         try { a = fs.readlinkSync(path.join(stage, w.rel)); } catch { return { ok: false, why: `link_unreadable:${w.rel}` }; }
-        try { b = fs.readlinkSync(path.join(originalDir, w.rel)); } catch { return { ok: false, why: `original_link_gone:${w.rel}` }; }
-        if (a !== b) return { ok: false, why: `link_target_mismatch:${w.rel}` };
+        if (w.linkTarget == null) return { ok: false, why: `original_unreadable:${w.rel}` };
+        if (a !== w.linkTarget) return { ok: false, why: `link_target_mismatch:${w.rel}` };
         continue;
       }
       if (g.size !== w.size) return { ok: false, why: `size_mismatch:${w.rel}` };
@@ -382,7 +422,7 @@ function verifyArchive(archivePath, originalDir, expected) {
 }
 
 function listingSignature(entries) {
-  return entries.map((e) => `${e.rel}|${e.kind}|${e.size}|${Math.round(e.mtimeMs)}|${e.sha256 || ''}`).join('\n');
+  return entries.map((e) => `${e.rel}|${e.kind}|${e.size}|${Math.round(e.mtimeMs)}|${e.sha256 || ''}|${e.kind === 'link' ? (e.linkTarget || '') : ''}`).join('\n');
 }
 
 // --- pre-flight ----------------------------------------------------------------------------------
@@ -508,9 +548,6 @@ function applyOne(dir, row, opts, ctx) {
   const out = { ...row, archive: null, archive_sha256: null, excluded: [], result: 'kept', why: null, restore: null, issues: Array.isArray(row.issues) ? row.issues : [] };
   const keep = (why) => { out.result = 'kept'; out.why = why; return out; };
   const discard = (p) => { try { fs.rmSync(p, { force: true }); } catch { /* nothing written */ } };
-  const appendManifest = (entry) => {
-    fs.appendFileSync(path.join(opts.archiveDir, MANIFEST), `${JSON.stringify(entry)}\n`);
-  };
 
   // a. no process cwd inside. null means the table could not be read: in use.
   const live = findLivePids(dir, { procRoot: ctx.procRoot });
@@ -547,6 +584,7 @@ function applyOne(dir, row, opts, ctx) {
   let archivePath = pickArchivePath(opts.archiveDir, row.name);
   const staged = `${archivePath}.${process.pid}.${Date.now()}.tmp`;
   discard(staged);
+  if (ctx.inj && typeof ctx.inj.beforePack === 'function') ctx.inj.beforePack(dir);
   const pack = packTree(dir, packed, staged);
   if (!pack.ok) { discard(staged); return keep(pack.why); }
 
@@ -598,12 +636,12 @@ function applyOne(dir, row, opts, ctx) {
   // Bytes from the walk that was already done, not a second pass over the tree.
   out.bytes = packed.reduce((sum, e) => (e.kind === 'dir' ? sum : sum + e.size), 0);
   out.excluded = [...exclusions.entries()].map(([rel, bytes]) => ({ path: rel, bytes }));
-  out.restore = `mkdir -p ${JSON.stringify(dir)} && tar -xzf ${JSON.stringify(archivePath)} -C ${JSON.stringify(dir)}`;
+  out.restore = restoreCommand(dir, archivePath);
 
   // h. the pending-delete line must be durable before the delete; if it cannot be written the
   // directory is kept and the new archive is discarded.
   const pending = manifestRow({ ...out, result: 'archived_pending_delete', why: 'pending_delete' });
-  try { appendManifest(pending); } catch {
+  try { appendManifestLine(opts.archiveDir, pending); } catch {
     discard(published);
     out.archive = null;
     out.archive_sha256 = null;
@@ -626,7 +664,7 @@ function applyOne(dir, row, opts, ctx) {
 
   // j. final result line; a failed write is never swallowed or reported as success.
   try {
-    appendManifest(manifestRow(out));
+    appendManifestLine(opts.archiveDir, manifestRow(out));
   } catch {
     out.result = 'failed';
     out.why = 'manifest_write_failed';
@@ -645,6 +683,15 @@ function readBackedUpRecords(archiveDir, name) {
     if (rec && rec.name === name && rec.result === 'backed_up') records.push(rec);
   }
   return records;
+}
+
+function isDirectRegularFile(archiveDir, candidate) {
+  if (typeof candidate !== 'string' || !candidate) return false;
+  const abs = path.resolve(candidate);
+  if (path.dirname(abs) !== path.resolve(archiveDir)) return false;
+  let st;
+  try { st = fs.lstatSync(abs); } catch { return false; }
+  return st.isFile() && !st.isSymbolicLink();
 }
 
 function backupManifestRow(r) {
@@ -705,23 +752,33 @@ function backupOne(dir, row, opts, ctx) {
   out.bytes = packed.reduce((sum, e) => (e.kind === 'dir' ? sum : sum + e.size), 0);
   out.excluded = [...exclusions.entries()].map(([rel, bytes]) => ({ path: rel, bytes }));
 
-  // Already backed up: an existing record whose archive is intact AND whose contents match the
-  // current tree file by file. Anything else makes a fresh archive below.
+  // Already backed up: an existing record for THIS path whose archive is a direct regular file
+  // under --archive-dir, intact, AND whose contents match the current tree after a fresh walk.
+  // Anything else makes a fresh archive below.
   const records = readBackedUpRecords(opts.archiveDir, row.name);
   for (let i = records.length - 1; i >= 0; i--) {
     const rec = records[i];
     if (!rec.archive || !rec.archive_sha256) continue;
-    let st;
-    try { st = fs.statSync(rec.archive); } catch { continue; }
-    if (!st.isFile()) continue;
+    if (rec.path !== dir) continue;
+    if (!isDirectRegularFile(opts.archiveDir, rec.archive)) continue;
     let digest;
     try { digest = sha256File(rec.archive); } catch { continue; }
     if (digest !== rec.archive_sha256) continue;
     const match = verifyArchive(rec.archive, dir, packed);
     if (!match.ok) continue;
+    if (ctx.inj && typeof ctx.inj.beforeReuse === 'function') ctx.inj.beforeReuse(dir);
+    const reuseWalk = walkTree(dir, excludeRel);
+    if (reuseWalk.issues && reuseWalk.issues.length) {
+      out.issues = reuseWalk.issues;
+      const chosen = reuseWalk.issues.find((i) => i.reason === 'unreadable_entry') || reuseWalk.issues[0];
+      return fail(chosen.reason);
+    }
+    if (listingSignature(reuseWalk) !== listingSignature(packed)) {
+      return fail('changed_before_reuse');
+    }
     out.archive = rec.archive;
     out.archive_sha256 = rec.archive_sha256;
-    out.restore = rec.restore || `mkdir -p ${JSON.stringify(dir)} && tar -xzf ${JSON.stringify(rec.archive)} -C ${JSON.stringify(dir)}`;
+    out.restore = rec.restore || restoreCommand(dir, rec.archive);
     out.result = 'already_backed_up';
     out.why = 'already_backed_up';
     return out;
@@ -731,6 +788,7 @@ function backupOne(dir, row, opts, ctx) {
   let archivePath = pickArchivePath(opts.archiveDir, row.name);
   const staged = `${archivePath}.${process.pid}.${Date.now()}.tmp`;
   discard(staged);
+  if (ctx.inj && typeof ctx.inj.beforePack === 'function') ctx.inj.beforePack(dir);
   const pack = packTree(dir, packed, staged);
   if (!pack.ok) { discard(staged); return fail(pack.why); }
   const verified = verifyArchive(staged, dir, packed);
@@ -770,12 +828,12 @@ function backupOne(dir, row, opts, ctx) {
   discard(staged);
   out.archive = published;
   out.archive_sha256 = sha256File(published);
-  out.restore = `mkdir -p ${JSON.stringify(dir)} && tar -xzf ${JSON.stringify(published)} -C ${JSON.stringify(dir)}`;
+  out.restore = restoreCommand(dir, published);
   out.result = 'backed_up';
   out.why = 'backed_up';
 
   try {
-    fs.appendFileSync(path.join(opts.archiveDir, MANIFEST), `${JSON.stringify(backupManifestRow(out))}\n`);
+    appendManifestLine(opts.archiveDir, backupManifestRow(out));
   } catch {
     discard(published);
     out.archive = null;
@@ -805,6 +863,15 @@ function run(argv, inj = {}) {
     const missing = [...new Set(opts.only.filter((n) => !allNames.includes(n)))];
     if (missing.length) {
       throw new UsageError(`--only: no such first-level directory under --root: ${missing.join(', ')}. ${USAGE}`);
+    }
+    const notDirs = [...new Set(opts.only.filter((n) => {
+      try {
+        const st = fs.lstatSync(path.join(opts.root, n));
+        return st.isSymbolicLink() || !st.isDirectory();
+      } catch { return true; }
+    }))];
+    if (notDirs.length) {
+      throw new UsageError(`--only: not a first-level directory under --root: ${notDirs.join(', ')}. ${USAGE}`);
     }
   }
   const selectedNames = opts.only.length
@@ -874,19 +941,25 @@ function run(argv, inj = {}) {
 
   const ctx = { nowMs, minAgeMs: opts.minAgeHours * 3600000, procRoot: inj.procRoot, inj };
   const processed = [];
-  for (const row of selected) {
-    // One directory's failure must not stop the next one.
-    try {
-      const done = opts.backupOnly
-        ? backupOne(path.join(opts.root, row.name), row, opts, ctx)
-        : applyOne(path.join(opts.root, row.name), row, opts, ctx);
-      rows.splice(rows.indexOf(row), 1, done);
-      processed.push(done);
-    } catch (e) {
-      const failed = { ...row, archive: null, archive_sha256: null, excluded: [], result: 'failed', why: `error:${e && e.code ? e.code : 'ERR'}`, restore: null };
-      rows.splice(rows.indexOf(row), 1, failed);
-      processed.push(failed);
+  const prevStageParent = verifyStageParent;
+  verifyStageParent = opts.archiveDir;
+  try {
+    for (const row of selected) {
+      // One directory's failure must not stop the next one.
+      try {
+        const done = opts.backupOnly
+          ? backupOne(path.join(opts.root, row.name), row, opts, ctx)
+          : applyOne(path.join(opts.root, row.name), row, opts, ctx);
+        rows.splice(rows.indexOf(row), 1, done);
+        processed.push(done);
+      } catch (e) {
+        const failed = { ...row, archive: null, archive_sha256: null, excluded: [], result: 'failed', why: `error:${e && e.code ? e.code : 'ERR'}`, restore: null };
+        rows.splice(rows.indexOf(row), 1, failed);
+        processed.push(failed);
+      }
     }
+  } finally {
+    verifyStageParent = prevStageParent;
   }
 
   return { rows, manifest: processed.length ? path.join(opts.archiveDir, MANIFEST) : null };

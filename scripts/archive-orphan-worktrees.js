@@ -48,14 +48,15 @@
  *      discards the published archive and keeps the directory.
  *   h. a JSON line result=archived_pending_delete (archive path, sha256 and restore command) is
  *      appended to <archive-dir>/manifest.jsonl. The manifest is opened without following
- *      symlinks and must be a single-link regular file; any open/stat/write/close failure reports
- *      a failed result, keeps the directory, and discards the new archive.
+ *      symlinks and must be a single-link regular file; any open/stat/write/close failure rolls
+ *      back the appended bytes under serialized writer lock, reports a failed result, keeps the
+ *      directory, and discards the new archive.
  *   i. the original's listing (path, size, mtime, content digest, link target) is re-read and must
  *      equal the pre-pack listing; a difference discards the new archive, keeps the directory and
- *      records failure. The final walk also re-reads every visited directory's (including root)
- *      mtime, ctime and inode against the values captured before listing it, and checks that each
- *      excluded item still has its original type; either mismatch counts as changed_during_pack.
- *      Live cwds and the lock are re-read here too.
+ *      records failure. Every walk records each item's (file, directory and symlink) size, inode,
+ *      mtime and ctime before reading it and re-stats all of them after the walk; any difference
+ *      or re-stat failure counts as changed_during_pack. The final walk also checks that each
+ *      excluded item still has its original type. Live cwds and the lock are re-read here too.
  *   j. immediately after that comparison, with no other work in between, that one first-level
  *      directory is removed. Only that directory; no symlink is followed.
  *   k. a second JSON line with the final result is appended to manifest.jsonl; a write failure is
@@ -66,8 +67,8 @@
  * and final original re-walk for each orphan, but never deletes and never writes inside the
  * original directory: no lock file is created (an existing lock may be probed). Because it only
  * reads, live processes and fresh mtimes do not skip a directory; the pre/post walk listing
- * (including per-file sha256 and hex-encoded link targets), each visited directory's mtime, ctime
- * and inode, and each excluded item's type must still be identical or the backup is discarded and
+ * (including per-file sha256 and hex-encoded link targets), every item's size, inode, mtime and
+ * ctime, and each excluded item's type must still be identical or the backup is discarded and
  * recorded as failed. Every run makes a fresh archive under a new name; an old backup record is
  * never reused. A manifest line for backed_up carries name, repo, branch, base_sha, path, mtime,
  * files, bytes, excluded, archive, archive_sha256, restore, result and in_use
@@ -77,7 +78,9 @@
  * and --apply alike) to the named directories. A name with a slash, an empty name, `.` or `..` is a
  * usage error; a name absent under --root is a usage error listing the missing names; a name that
  * is not a real first-level directory (a file or a symlink) is also a usage error, and nothing is
- * done in any case.
+ * done in any case. First-level --root entries are read as raw bytes and must round-trip through
+ * UTF-8; an unrepresentable entry is reported as a failed row without ever being aliased to its
+ * replacement-character twin.
  *
  * --archive-dir must not be on tmpfs or ramfs (or on a filesystem whose type cannot be read) and
  * must not be inside --root. Before anything is written, free space there must cover the pending
@@ -109,6 +112,7 @@ const { spawnSync } = require('child_process');
 const { findLivePids, probeWorktreeLock } = require('./lib/worktree-removal-log.js');
 const { loadDeclaration } = require('./lib/build-artifacts.js');
 const { SKIP_DIRS } = require('./lib/worktree-activity.js');
+const { acquireLock, releaseLock } = require('./lib/jsonl-store.js');
 
 const USAGE = 'usage: archive-orphan-worktrees.js --root <dir> --archive-dir <dir> '
   + '[--apply | --backup-only] [--only <name>]... [--limit N] [--min-age-hours N] [--json]';
@@ -130,39 +134,58 @@ const BUILD_NAMES = new Set([...[...SKIP_DIRS].filter((n) => n !== '.git'), '.ta
 // unreadable or unparseable pointer stays `unknown` instead of quietly becoming `registered`.
 function readGitdir(dir) {
   let txt;
-  try { txt = fs.readFileSync(path.join(dir, '.git'), 'utf8'); } catch { return { target: null, why: 'gitdir_unreadable' }; }
+  try { txt = fs.readFileSync(path.join(dir, '.git'), 'utf8'); } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return { target: null, why: 'gitdir_absent', readError: false };
+    return { target: null, why: 'gitdir_unreadable', readError: true };
+  }
   const m = /^gitdir:\s*(.+?)\s*$/m.exec(txt);
-  return m ? { target: m[1], why: null } : { target: null, why: 'gitdir_unparseable' };
+  return m ? { target: m[1], why: null, readError: false } : { target: null, why: 'gitdir_unparseable', readError: false };
 }
 
 // Resolve the target against the REAL dir: a symlinked root or ancestor would otherwise let `..`
 // collapse lexically and call a live admin directory missing.
 function resolveTarget(dir, target) {
   let real;
-  try { real = fs.realpathSync(dir); } catch { return null; }
-  return path.resolve(real, target);
+  try { real = fs.realpathSync(dir); } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return { resolved: null, absent: true, code: e.code };
+    return { resolved: null, absent: false, code: e.code || 'ERR' };
+  }
+  return { resolved: path.resolve(real, target), absent: false, code: null };
 }
 
-// True when the path is absent (or its parent is not a directory), which is the only thing that
-// makes an admin directory "gone". EACCES/EIO are NOT gone: an unreadable target is unknown.
-function isGone(p) {
-  try { fs.statSync(p); return false; } catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR'; }
+// True only when the path is genuinely absent (or its parent is not a directory) — the only thing
+// that makes an admin directory "gone". EACCES/EIO are NOT gone: an unreadable target is unknown.
+function targetState(p) {
+  try { fs.statSync(p); return { gone: false, error: null }; } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return { gone: true, error: null };
+    return { gone: false, error: e };
+  }
 }
 
 function classify(dir) {
   let dst; let gst;
-  try { dst = fs.lstatSync(dir); } catch (e) { return { cls: 'unknown', why: `unreadable_dir:${e.code || 'ERR'}` }; }
-  if (dst.isSymbolicLink() || !dst.isDirectory()) return { cls: 'unknown', why: 'not_a_real_dir' };
-  try { gst = fs.lstatSync(path.join(dir, '.git')); } catch { return { cls: 'unknown', why: 'no_git_entry' }; }
-  if (gst.isSymbolicLink()) return { cls: 'unknown', why: 'git_is_symlink' };
-  if (gst.isDirectory()) return { cls: 'registered', why: 'git_is_a_directory' };
-  if (!gst.isFile()) return { cls: 'unknown', why: 'git_is_not_a_file' };
-  const { target, why } = readGitdir(dir);
-  if (!target) return { cls: 'unknown', why };
-  const resolved = resolveTarget(dir, target);
-  if (!resolved) return { cls: 'unknown', why: 'dir_unresolvable' };
-  if (!isGone(resolved)) return { cls: 'registered', why: 'gitdir_present' };
-  return { cls: 'orphan', why: 'gitdir_missing', gitdir: resolved };
+  try { dst = fs.lstatSync(dir); } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return { cls: 'unknown', why: 'dir_absent', readError: false };
+    return { cls: 'unknown', why: `unreadable_dir:${e.code || 'ERR'}`, readError: true };
+  }
+  if (dst.isSymbolicLink() || !dst.isDirectory()) return { cls: 'unknown', why: 'not_a_real_dir', readError: false };
+  try { gst = fs.lstatSync(path.join(dir, '.git')); } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return { cls: 'unknown', why: 'no_git_entry', readError: false };
+    return { cls: 'unknown', why: `git_entry_unreadable:${e.code || 'ERR'}`, readError: true };
+  }
+  if (gst.isSymbolicLink()) return { cls: 'unknown', why: 'git_is_symlink', readError: false };
+  if (gst.isDirectory()) return { cls: 'registered', why: 'git_is_a_directory', readError: false };
+  if (!gst.isFile()) return { cls: 'unknown', why: 'git_is_not_a_file', readError: false };
+  const g = readGitdir(dir);
+  if (!g.target) return { cls: 'unknown', why: g.why, readError: g.readError };
+  const resolved = resolveTarget(dir, g.target);
+  if (!resolved.resolved) {
+    return { cls: 'unknown', why: resolved.absent ? 'dir_unresolvable' : `dir_unresolvable:${resolved.code}`, readError: !resolved.absent };
+  }
+  const st = targetState(resolved.resolved);
+  if (st.error) return { cls: 'unknown', why: `gitdir_unreadable:${st.error.code || 'ERR'}`, readError: true };
+  if (!st.gone) return { cls: 'registered', why: 'gitdir_present', readError: false };
+  return { cls: 'orphan', why: 'gitdir_missing', gitdir: resolved.resolved, readError: false };
 }
 
 // `<parent>/.git/worktrees/<name>` -> `<parent>`. Anything else is not a recognisable repo path.
@@ -176,15 +199,21 @@ function repoFromGitdir(target) {
 // reporting, so a partial or odd marker yields null fields rather than a failure.
 function readMarker(dir) {
   const kv = {};
+  const issues = [];
   let text;
-  try { text = fs.readFileSync(path.join(dir, MARKER), 'utf8'); } catch { return kv; }
+  try { text = fs.readFileSync(path.join(dir, MARKER), 'utf8'); } catch (e) {
+    if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') {
+      issues.push({ rel: MARKER, path: MARKER, reason: 'unreadable_entry', detail: `read:${e.code || 'ERR'}` });
+    }
+    return { kv, issues };
+  }
   for (const line of text.split('\n')) {
     const i = line.indexOf('=');
     if (i <= 0) continue;
     const key = line.slice(0, i).trim();
     if (key && !(key in kv)) kv[key] = line.slice(i + 1);
   }
-  return kv;
+  return { kv, issues };
 }
 
 // --- filesystem walk -----------------------------------------------------------------------------
@@ -239,8 +268,8 @@ function collectDirMetadataChanges(root, dirMetas, addIssue) {
       addIssue(meta.rel, 'unreadable_entry', `lstat:${e.code || 'ERR'}`);
       continue;
     }
-    if (!st.isDirectory() || st.mtimeMs !== meta.mtimeMs
-        || st.ctimeMs !== meta.ctimeMs || st.ino !== meta.ino) {
+    if (statKind(st) !== meta.kind || st.size !== meta.size || st.ino !== meta.ino
+        || st.mtimeMs !== meta.mtimeMs || st.ctimeMs !== meta.ctimeMs) {
       changed.push(meta.rel || '.');
     }
   }
@@ -251,6 +280,7 @@ function walkTree(root, excludeRel = new Set()) {
   const entries = [];
   const issues = [];
   const dirMetas = [];
+  let rootMeta = null;
   const addIssue = (rel, reason, detail) => issues.push({
     rel: rel || '.', path: rel || '.', reason, detail,
   });
@@ -264,6 +294,16 @@ function walkTree(root, excludeRel = new Set()) {
       addIssue(rel, 'unreadable_entry', `lstat:${e.code || 'ERR'}`);
       continue;
     }
+    const meta = {
+      rel,
+      kind: statKind(st),
+      size: st.size,
+      ino: st.ino,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+    };
+    dirMetas.push(meta);
+    if (!rel) rootMeta = meta;
     let kind = 'file'; let sha = null; let linkTarget = null;
     if (st.isSymbolicLink()) {
       kind = 'link';
@@ -283,7 +323,6 @@ function walkTree(root, excludeRel = new Set()) {
     }
     if (rel) entries.push({ rel, kind, size: st.size, mtimeMs: st.mtimeMs, sha256: sha, linkTarget });
     if (kind !== 'dir') continue;
-    dirMetas.push({ rel, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino });
     let rawNames;
     try { rawNames = fs.readdirSync(abs, { encoding: 'buffer' }); } catch (e) {
       addIssue(rel, 'unreadable_entry', `readdir:${e.code || 'ERR'}`);
@@ -309,6 +348,7 @@ function walkTree(root, excludeRel = new Set()) {
   issues.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   Object.defineProperty(entries, 'issues', { value: issues, enumerable: false });
   Object.defineProperty(entries, 'dirChanged', { value: dirChanged, enumerable: false });
+  Object.defineProperty(entries, 'rootMeta', { value: rootMeta, enumerable: false });
   return entries;
 }
 
@@ -463,11 +503,10 @@ function restoreCommand(dir, archivePath) {
   return `mkdir -p ${shellQuote(dir)} && tar -xzf ${shellQuote(archivePath)} -C ${shellQuote(dir)}`;
 }
 
-function appendManifestLine(archiveDir, entry) {
-  const manifestPath = path.join(archiveDir, MANIFEST);
-  const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT
+function rollbackManifestAppend(manifestPath, baseSize) {
+  const flags = fs.constants.O_WRONLY
     | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-  const fd = fs.openSync(manifestPath, flags, 0o644);
+  const fd = fs.openSync(manifestPath, flags);
   let failure = null;
   try {
     const st = fs.fstatSync(fd);
@@ -476,9 +515,7 @@ function appendManifestLine(archiveDir, entry) {
       err.code = !st.isFile() ? 'ENOTREG' : 'EMULTILINK';
       throw err;
     }
-    const buf = Buffer.from(`${JSON.stringify(entry)}\n`);
-    let off = 0;
-    while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
+    if (st.size > baseSize) fs.ftruncateSync(fd, baseSize);
   } catch (e) {
     failure = e;
   }
@@ -488,6 +525,56 @@ function appendManifestLine(archiveDir, entry) {
     if (!failure) failure = e;
   }
   if (failure) throw failure;
+}
+
+function appendManifestLine(archiveDir, entry) {
+  const manifestPath = path.join(archiveDir, MANIFEST);
+  const lockFile = path.join(archiveDir, `.${MANIFEST}.lock`);
+  acquireLock({ storeDir: archiveDir, lockFile, name: 'archive manifest' });
+  try {
+    const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT
+      | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+    const fd = fs.openSync(manifestPath, flags, 0o644);
+    let failure = null;
+    let baseSize = null;
+    let wrote = false;
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || st.nlink !== 1) {
+        const err = new Error('manifest_must_be_sole_regular_file');
+        err.code = !st.isFile() ? 'ENOTREG' : 'EMULTILINK';
+        throw err;
+      }
+      baseSize = st.size;
+      const buf = Buffer.from(`${JSON.stringify(entry)}\n`);
+      let off = 0;
+      while (off < buf.length) {
+        const n = fs.writeSync(fd, buf, off, buf.length - off);
+        if (!(n > 0)) {
+          const err = new Error('manifest_write_stalled');
+          err.code = 'EIO';
+          throw err;
+        }
+        wrote = true;
+        off += n;
+      }
+    } catch (e) {
+      failure = e;
+    }
+    try {
+      fs.closeSync(fd);
+    } catch (e) {
+      if (!failure) failure = e;
+    }
+    if (failure && wrote && baseSize != null) {
+      try { rollbackManifestAppend(manifestPath, baseSize); } catch (rollbackError) {
+        if (!failure.rollbackError) failure.rollbackError = rollbackError;
+      }
+    }
+    if (failure) throw failure;
+  } finally {
+    releaseLock(lockFile);
+  }
 }
 
 let verifyStageParent = null;
@@ -505,11 +592,18 @@ function verifyArchive(archivePath, originalDir, expected) {
     try { archiveSha = sha256File(archivePath); } catch { return { ok: false, why: 'archive_unreadable' }; }
     const unt = spawnSync('tar', ['-xzf', archivePath, '-C', stage], { encoding: 'utf8' });
     if (unt.error || unt.status !== 0) return { ok: false, why: 'extract_failed' };
+    const extracted = walkTree(stage);
+    if (extracted.issues && extracted.issues.length) {
+      return { ok: false, why: `extract_unreadable:${extracted.issues[0].reason}` };
+    }
+    if (extracted.dirChanged && extracted.dirChanged.length) {
+      return { ok: false, why: 'extract_changed_during_walk' };
+    }
     const want = expected.filter((e) => e.kind === 'file' || e.kind === 'link');
-    const got = walkTree(stage).filter((e) => e.kind === 'file' || e.kind === 'link');
+    const got = extracted.filter((e) => e.kind === 'file' || e.kind === 'link');
     if (got.length !== want.length) return { ok: false, why: `count_mismatch:${got.length}!=${want.length}` };
     const wantDirs = new Set(expected.filter((e) => e.kind === 'dir').map((e) => e.rel));
-    const gotDirs = new Set(walkTree(stage).filter((e) => e.kind === 'dir').map((e) => e.rel));
+    const gotDirs = new Set(extracted.filter((e) => e.kind === 'dir').map((e) => e.rel));
     if (wantDirs.size !== gotDirs.size || [...wantDirs].some((d) => !gotDirs.has(d))) {
       return { ok: false, why: 'directory_set_mismatch' };
     }
@@ -567,10 +661,14 @@ function insideOf(child, parent) {
 
 function nearestExisting(p) {
   let cur = path.resolve(p);
+  let lastError = null;
   for (;;) {
-    try { fs.statSync(cur); return cur; } catch { /* keep walking up */ }
+    try { fs.statSync(cur); return cur; } catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+      lastError = e;
+    }
     const up = path.dirname(cur);
-    if (up === cur) return path.resolve(p);
+    if (up === cur) throw lastError;
     cur = up;
   }
 }
@@ -578,8 +676,7 @@ function nearestExisting(p) {
 function realpathForContainment(p) {
   const abs = path.resolve(p);
   const existing = nearestExisting(abs);
-  let real;
-  try { real = fs.realpathSync(existing); } catch { return abs; }
+  const real = fs.realpathSync(existing);
   const tail = path.relative(existing, abs);
   return tail ? path.join(real, tail) : real;
 }
@@ -647,7 +744,12 @@ function utcStamp(now = new Date()) {
 }
 
 function pickArchivePath(archiveDir, name) {
-  const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
+  const exists = (p) => {
+    try { fs.lstatSync(p); return true; } catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return false;
+      throw e;
+    }
+  };
   const base = path.join(archiveDir, `${name}.tar.gz`);
   if (!exists(base)) return base;
   const stamp = utcStamp();
@@ -658,6 +760,11 @@ function pickArchivePath(archiveDir, name) {
     seq += 1;
   }
   return candidate;
+}
+
+function chooseIssue(issues) {
+  return issues.find((i) => i.reason === 'filename_unrepresentable')
+    || issues.find((i) => i.reason === 'unreadable_entry') || issues[0];
 }
 
 function applyOne(dir, row, opts, ctx) {
@@ -674,7 +781,18 @@ function applyOne(dir, row, opts, ctx) {
   const lock = probeWorktreeLock(dir);
   if (lock !== 'free') return keep(`lock_${lock}`);
 
-  // c. one walk supplies exclusions, entry issues and freshness. An unreadable or unsupported
+  // c. an initial enumeration issue must not be forgotten just because the fresh walk succeeds.
+  if (out.issues.length) {
+    const chosen = chooseIssue(out.issues);
+    if (chosen.reason === 'filename_unrepresentable') {
+      out.result = 'failed';
+      out.why = chosen.reason;
+      return out;
+    }
+    return keep(chosen.reason);
+  }
+
+  // c2. one walk supplies exclusions, entry issues and freshness. An unreadable or unsupported
   // entry always keeps the directory.
   const exclusions = buildExclusions(dir);
   const excludeRel = new Set(exclusions.keys());
@@ -682,8 +800,7 @@ function applyOne(dir, row, opts, ctx) {
   const issues = [...(exclusions.issues || []), ...(packed.issues || [])];
   if (issues.length) {
     out.issues = issues;
-    const chosen = issues.find((i) => i.reason === 'filename_unrepresentable')
-      || issues.find((i) => i.reason === 'unreadable_entry') || issues[0];
+    const chosen = chooseIssue(issues);
     if (chosen.reason === 'filename_unrepresentable') {
       out.result = 'failed';
       out.why = chosen.reason;
@@ -695,11 +812,12 @@ function applyOne(dir, row, opts, ctx) {
 
   // d. old enough, using the last mtime the walk already saw (excluded build dirs absent, no cap),
   // plus the directory's own mtime so a just-touched directory is not archived.
-  let freshMtime = mtimeOf(dir);
+  if (!packed.rootMeta) return keep('unreadable_entry');
+  let freshMtime = packed.rootMeta.mtimeMs;
   for (const e of packed) {
     if (e.mtimeMs > freshMtime) freshMtime = e.mtimeMs;
   }
-  if (freshMtime > 0 && ctx.nowMs - freshMtime < ctx.minAgeMs) {
+  if (ctx.nowMs - freshMtime < ctx.minAgeMs) {
     return keep(`too_new:${Math.max(1, Math.round((ctx.nowMs - freshMtime) / 60000))}min`);
   }
 
@@ -791,8 +909,7 @@ function applyOne(dir, row, opts, ctx) {
   const recheck = walkTree(dir, excludeRel);
   if (recheck.issues && recheck.issues.length) {
     out.issues = recheck.issues;
-    const chosen = recheck.issues.find((i) => i.reason === 'filename_unrepresentable')
-      || recheck.issues.find((i) => i.reason === 'unreadable_entry') || recheck.issues[0];
+    const chosen = chooseIssue(recheck.issues);
     discard(published);
     out.archive = null;
     out.archive_sha256 = null;
@@ -889,6 +1006,9 @@ function backupOne(dir, row, opts, ctx) {
   const live = findLivePids(dir, { procRoot: ctx.procRoot });
   out.in_use = live === null ? null : live.length > 0;
 
+  // An initial enumeration issue must not be forgotten just because the fresh walk succeeds.
+  if (out.issues.length) return fail(chooseIssue(out.issues).reason);
+
   // One walk supplies exclusions, entry issues and digests. An unreadable or unsupported entry
   // still fails the backup, exactly as it keeps the directory under --apply.
   const exclusions = buildExclusions(dir);
@@ -897,9 +1017,7 @@ function backupOne(dir, row, opts, ctx) {
   const issues = [...(exclusions.issues || []), ...(packed.issues || [])];
   if (issues.length) {
     out.issues = issues;
-    const chosen = issues.find((i) => i.reason === 'filename_unrepresentable')
-      || issues.find((i) => i.reason === 'unreadable_entry') || issues[0];
-    return fail(chosen.reason);
+    return fail(chooseIssue(issues).reason);
   }
   if (packed.dirChanged && packed.dirChanged.length) return fail('changed_during_pack');
   out.files = packed.filter((e) => e.kind === 'file' || e.kind === 'link').length;
@@ -957,8 +1075,7 @@ function backupOne(dir, row, opts, ctx) {
   const recheck = walkTree(dir, excludeRel);
   if (recheck.issues && recheck.issues.length) {
     out.issues = recheck.issues;
-    const chosen = recheck.issues.find((i) => i.reason === 'filename_unrepresentable')
-      || recheck.issues.find((i) => i.reason === 'unreadable_entry') || recheck.issues[0];
+    const chosen = chooseIssue(recheck.issues);
     discard(published);
     out.archive = null;
     out.archive_sha256 = null;
@@ -1002,6 +1119,7 @@ function backupOne(dir, row, opts, ctx) {
 function run(argv, inj = {}) {
   const opts = parseArgs(argv);
   const nowMs = inj.nowMs || Date.now();
+  const actionMode = opts.apply || opts.backupOnly;
 
   let rootSt;
   try { rootSt = fs.lstatSync(opts.root); } catch (e) {
@@ -1011,7 +1129,17 @@ function run(argv, inj = {}) {
     throw new UsageError(`--root must be a real directory: ${opts.root}. ${USAGE}`);
   }
 
-  const allNames = fs.readdirSync(opts.root).sort();
+  let rawRootNames;
+  try { rawRootNames = fs.readdirSync(opts.root, { encoding: 'buffer' }); }
+  catch (e) { throw new UsageError(`--root is not readable: ${opts.root} (${e.code || 'ERR'}). ${USAGE}`); }
+  const allNames = [];
+  const unrepresentable = [];
+  for (const buf of rawRootNames) {
+    const name = decodeEntryName(buf);
+    if (name === null) unrepresentable.push(buf);
+    else allNames.push(name);
+  }
+  allNames.sort();
   if (opts.only.length) {
     const missing = [...new Set(opts.only.filter((n) => !allNames.includes(n)))];
     if (missing.length) {
@@ -1021,7 +1149,9 @@ function run(argv, inj = {}) {
       try {
         const st = fs.lstatSync(path.join(opts.root, n));
         return st.isSymbolicLink() || !st.isDirectory();
-      } catch { return true; }
+      } catch (e) {
+        return true;
+      }
     }))];
     if (notDirs.length) {
       throw new UsageError(`--only: not a first-level directory under --root: ${notDirs.join(', ')}. ${USAGE}`);
@@ -1031,46 +1161,90 @@ function run(argv, inj = {}) {
     ? allNames.filter((n) => opts.only.includes(n))
     : allNames;
 
-  const rootReal = fs.realpathSync(opts.root);
-  const archiveReal = realpathForContainment(opts.archiveDir);
+  let rootReal;
+  try { rootReal = fs.realpathSync(opts.root); } catch (e) {
+    throw new UsageError(`refused: --root could not be resolved (${e.code || 'ERR'}): ${opts.root}. ${USAGE}`);
+  }
+  let archiveExisting;
+  let archiveReal;
+  try {
+    archiveExisting = nearestExisting(opts.archiveDir);
+    archiveReal = realpathForContainment(opts.archiveDir);
+  } catch (e) {
+    throw new UsageError(`refused: --archive-dir could not be resolved (${e.code || 'ERR'}): ${opts.archiveDir}. ${USAGE}`);
+  }
   if (insideOf(archiveReal, rootReal)) {
     throw new UsageError(`--archive-dir must not be inside --root (${opts.archiveDir}). ${USAGE}`);
   }
   if (insideOf(rootReal, archiveReal)) {
     throw new UsageError(`--root must not be inside --archive-dir (${opts.root}). ${USAGE}`);
   }
-  if (isVolatile(nearestExisting(opts.archiveDir))) {
+  if (isVolatile(archiveExisting)) {
     throw new UsageError(`--archive-dir is on tmpfs or ramfs (${opts.archiveDir}); an archive there is not a backup. ${USAGE}`);
   }
 
   const rows = [];
   for (const name of selectedNames) {
     const dir = path.join(opts.root, name);
-    const c = classify(dir);
-    const marker = readMarker(dir);
-    const excl = buildExclusions(dir);
-    const excludeRel = new Set(excl.keys());
-    // One walk, hashed once: pendingBytes would otherwise re-walk and re-hash the whole tree.
-    const entries = walkTree(dir, excludeRel);
-    const issues = [...(excl.issues || []), ...(entries.issues || [])];
-    let bytes = 0;
-    for (const e of entries) if (e.kind !== 'dir') bytes += e.size;
-    const issueReason = issues.length
-      ? (issues.find((i) => i.reason === 'unreadable_entry') || issues[0]).reason
-      : null;
+    try {
+      const c = classify(dir);
+      const marker = readMarker(dir);
+      const excl = buildExclusions(dir);
+      const excludeRel = new Set(excl.keys());
+      // One walk, hashed once: pendingBytes would otherwise re-walk and re-hash the whole tree.
+      const entries = walkTree(dir, excludeRel);
+      const issues = [...(marker.issues || []), ...(excl.issues || []), ...(entries.issues || [])];
+      let bytes = 0;
+      for (const e of entries) if (e.kind !== 'dir') bytes += e.size;
+      const issueReason = issues.length ? chooseIssue(issues).reason : null;
+      const mtimeMs = entries.rootMeta ? entries.rootMeta.mtimeMs : null;
+      rows.push({
+        name,
+        class: c.cls,
+        repo: repoFromGitdir(c.gitdir),
+        branch: marker.kv.branch || null,
+        base_sha: marker.kv.base_sha || null,
+        files: entries.filter((e) => e.kind === 'file' || e.kind === 'link').length,
+        bytes,
+        mtime: mtimeMs == null ? null : new Date(mtimeMs).toISOString(),
+        result: actionMode && c.readError ? 'failed' : (c.cls === 'orphan' ? 'listed' : 'untouched'),
+        why: issueReason || c.why,
+        gitdir: c.gitdir || null,
+        issues,
+      });
+    } catch (e) {
+      rows.push({
+        name,
+        class: 'unknown',
+        repo: null,
+        branch: null,
+        base_sha: null,
+        files: 0,
+        bytes: 0,
+        mtime: null,
+        result: 'failed',
+        why: `error:${e && e.code ? e.code : 'ERR'}`,
+        gitdir: null,
+        issues: [],
+      });
+    }
+  }
+  for (const buf of unrepresentable) {
+    const display = buf.toString('utf8');
+    const issue = { rel: display, path: display, reason: 'filename_unrepresentable', detail: `name:${buf.toString('hex')}` };
     rows.push({
-      name,
-      class: c.cls,
-      repo: repoFromGitdir(c.gitdir),
-      branch: marker.branch || null,
-      base_sha: marker.base_sha || null,
-      files: entries.filter((e) => e.kind === 'file' || e.kind === 'link').length,
-      bytes,
-      mtime: new Date(mtimeOf(dir)).toISOString(),
-      result: c.cls === 'orphan' ? 'listed' : 'untouched',
-      why: issueReason || c.why,
-      gitdir: c.gitdir || null,
-      issues,
+      name: display,
+      class: 'unknown',
+      repo: null,
+      branch: null,
+      base_sha: null,
+      files: 0,
+      bytes: 0,
+      mtime: null,
+      result: 'failed',
+      why: 'filename_unrepresentable',
+      gitdir: null,
+      issues: [issue],
     });
   }
 
@@ -1119,7 +1293,7 @@ function run(argv, inj = {}) {
 }
 
 function mtimeOf(dir) {
-  try { return fs.lstatSync(dir).mtimeMs; } catch { return 0; }
+  return fs.lstatSync(dir).mtimeMs;
 }
 
 function manifestRow(r) {

@@ -1832,6 +1832,9 @@ test('a manifest close error fails the write and never deletes the original (--a
     fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
     age(f.root);
     const manifestPath = path.join(f.out, 'manifest.jsonl');
+    fs.mkdirSync(f.out, { recursive: true });
+    const prior = `${JSON.stringify({ prior: true })}\n`;
+    fs.writeFileSync(manifestPath, prior);
 
     const res = withManifestCloseFailure(manifestPath,
       () => run(['--root', f.root, '--archive-dir', f.out, mode], { procRoot: f.proc }));
@@ -1844,6 +1847,12 @@ test('a manifest close error fails the write and never deletes the original (--a
     assert.equal(fs.readFileSync(path.join(d, 'a.txt'), 'utf8'), 'x\n', `${mode}: the original content is intact`);
     const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
     assert.deepEqual(archives, [], `${mode}: no archive was published`);
+    assert.equal(fs.readFileSync(manifestPath, 'utf8'), prior,
+      `${mode}: the failed append is rolled back and earlier records survive`);
+    assert.deepEqual(manifestLines(f.out).map((l) => l.prior), [true],
+      `${mode}: no phantom backed_up or pending record remains in the manifest`);
+    assert.equal(fs.existsSync(path.join(f.out, '.manifest.jsonl.lock')), false,
+      `${mode}: the manifest writer lock was released`);
   }
 });
 
@@ -1864,8 +1873,8 @@ test('NEGATIVE CONTROL: swallowing the manifest close error turns the close-fail
   assert.equal(fs.existsSync(fReal.dirs['wt-orphan']), true, 'shipped tool keeps the original');
 
   const mod = mutant('nc-manifest-close', (src) => src.replace(
-    '  try {\n    fs.closeSync(fd);\n  } catch (e) {\n    if (!failure) failure = e;\n  }\n  if (failure) throw failure;',
-    '  try {\n    fs.closeSync(fd);\n  } catch { /* swallowed */ }\n  if (failure) throw failure;',
+    "    try {\n      fs.closeSync(fd);\n    } catch (e) {\n      if (!failure) failure = e;\n    }\n    if (failure && wrote && baseSize != null) {",
+    "    try {\n      fs.closeSync(fd);\n    } catch { /* swallowed */ }\n    if (failure && wrote && baseSize != null) {",
   ));
   const fMut = setup('nc-manifest-close-mut');
   const mutRes = withManifestCloseFailure(path.join(fMut.out, 'manifest.jsonl'),
@@ -1873,6 +1882,504 @@ test('NEGATIVE CONTROL: swallowing the manifest close error turns the close-fail
   assert.equal(mutRes.rows[0].result, 'archived',
     'mutant swallows the close error and reports success — the case goes red');
   assert.equal(fs.existsSync(fMut.dirs['wt-orphan']), false, 'mutant deleted the original after swallowing close');
+});
+
+test('NEGATIVE CONTROL: skipping the manifest rollback leaves a phantom backed_up record', () => {
+  const setup = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x\n');
+    age(f.root);
+    fs.mkdirSync(f.out, { recursive: true });
+    fs.writeFileSync(path.join(f.out, 'manifest.jsonl'), `${JSON.stringify({ prior: true })}\n`);
+    return f;
+  };
+
+  const fReal = setup('nc-manifest-rollback-real');
+  const realRes = withManifestCloseFailure(path.join(fReal.out, 'manifest.jsonl'),
+    () => run(['--root', fReal.root, '--archive-dir', fReal.out, '--backup-only'], { procRoot: fReal.proc }));
+  assert.equal(realRes.rows[0].result, 'failed');
+  assert.deepEqual(manifestLines(fReal.out).map((l) => l.prior), [true],
+    'shipped tool rolls the failed record back');
+
+  const mod = mutant('nc-manifest-rollback', (src) => src.replace(
+    'if (failure && wrote && baseSize != null) {',
+    'if (false && failure && wrote && baseSize != null) {',
+  ));
+  const fMut = setup('nc-manifest-rollback-mut');
+  const mutRes = withManifestCloseFailure(path.join(fMut.out, 'manifest.jsonl'),
+    () => mod.run(['--root', fMut.root, '--archive-dir', fMut.out, '--backup-only'], { procRoot: fMut.proc }));
+  assert.equal(mutRes.rows[0].result, 'failed');
+  const phantom = manifestLines(fMut.out).filter((l) => l.result === 'backed_up');
+  assert.equal(phantom.length, 1,
+    'without rollback the manifest advertises a deleted archive as backed up — the case goes red');
+});
+
+// --- 19. orphan backup uniform recheck fixes ---------------------------------------------------------
+
+function runWithFinalFileAppend(tool, f, d, log, large, mode) {
+  let fired = false;
+  let active = false;
+  const origOpen = fs.openSync;
+  fs.openSync = function patchedOpen(p, ...rest) {
+    const fd = origOpen.call(fs, p, ...rest);
+    if (active && !fired && path.resolve(String(p)) === path.resolve(large)) {
+      fired = true;
+      fs.appendFileSync(log, 'late append\n');
+    }
+    return fd;
+  };
+  try {
+    const res = tool.run(['--root', f.root, '--archive-dir', f.out, mode], {
+      procRoot: f.proc,
+      beforeRecheck() { active = true; },
+    });
+    return { res, fired };
+  } finally {
+    fs.openSync = origOpen;
+  }
+}
+
+function setupFinalFileAppend(label) {
+  const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  const log = path.join(d, 'z-log.txt');
+  const large = path.join(d, 'a-large.bin');
+  fs.writeFileSync(log, 'initial log\n');
+  fs.writeFileSync(large, Buffer.alloc(512 * 1024, 0x41));
+  age(f.root);
+  return { f, d, log, large };
+}
+
+test('a file appended during the final walk after hashing is rejected (--apply and --backup-only)', () => {
+  for (const mode of ['--apply', '--backup-only']) {
+    const { f, d, log, large } = setupFinalFileAppend(`final-file-${mode.slice(2)}`);
+    const { res, fired } = runWithFinalFileAppend({ run }, f, d, log, large, mode);
+    const row = res.rows[0];
+
+    assert.equal(fired, true, `${mode}: the late append fired during the final walk`);
+    assert.equal(row.result, mode === '--apply' ? 'kept' : 'failed',
+      `${mode}: a post-hash append must not succeed (got ${row.result}:${row.why})`);
+    assert.equal(row.why, 'changed_during_pack', `${mode}: the file metadata sweep catches the append`);
+    assert.equal(fs.existsSync(d), true, `${mode}: the original survived`);
+    assert.match(fs.readFileSync(log, 'utf8'), /late append/, `${mode}: the append is still in the original`);
+    const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+    assert.deepEqual(archives, [], `${mode}: no archive was published`);
+  }
+});
+
+test('NEGATIVE CONTROL: skipping regular-file metadata in the walk sweep turns the post-hash append red', () => {
+  const shipped = setupFinalFileAppend('nc-final-file-real');
+  const real = runWithFinalFileAppend({ run }, shipped.f, shipped.d, shipped.log, shipped.large, '--apply');
+  assert.equal(real.res.rows[0].result, 'kept', 'shipped tool keeps the appended original');
+  assert.equal(real.res.rows[0].why, 'changed_during_pack');
+
+  const mod = mutant('nc-final-file-meta', (src) => src
+    .replace(
+      'if (statKind(st) !== meta.kind || st.size !== meta.size || st.ino !== meta.ino',
+      'if (meta.kind !== "dir" ? false : (statKind(st) !== meta.kind || st.size !== meta.size || st.ino !== meta.ino',
+    )
+    .replace(
+      '|| st.mtimeMs !== meta.mtimeMs || st.ctimeMs !== meta.ctimeMs) {',
+      '|| st.mtimeMs !== meta.mtimeMs || st.ctimeMs !== meta.ctimeMs)) {',
+    ));
+  const mutated = setupFinalFileAppend('nc-final-file-mut');
+  const mut = runWithFinalFileAppend(mod, mutated.f, mutated.d, mutated.log, mutated.large, '--apply');
+  assert.equal(mut.res.rows[0].result, 'archived',
+    'without regular-file metadata comparison the append escapes and the case goes red');
+  assert.equal(fs.existsSync(mutated.d), false, 'mutant deleted the unarchived append');
+});
+
+function setupContainmentEio(label) {
+  const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  const inner = path.join(d, 'node_modules');
+  fs.mkdirSync(inner, { recursive: true });
+  fs.writeFileSync(path.join(inner, 'pkg.txt'), 'keep\n');
+  fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+  fs.symlinkSync(inner, f.out);
+  age(f.root);
+  return { f, d, inner };
+}
+
+function runWithContainmentEio(tool, f) {
+  const origStat = fs.statSync;
+  let fired = false;
+  fs.statSync = function patchedStat(p, ...rest) {
+    if (path.resolve(String(p)) === path.resolve(f.out)) {
+      fired = true;
+      const err = new Error('simulated EIO');
+      err.code = 'EIO';
+      throw err;
+    }
+    return origStat.call(fs, p, ...rest);
+  };
+  try {
+    let res = null;
+    let error = null;
+    try {
+      res = tool.run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+    } catch (e) { error = e; }
+    return { res, error, fired };
+  } finally {
+    fs.statSync = origStat;
+  }
+}
+
+test('a transient EIO while resolving --archive-dir containment refuses before any write or delete', () => {
+  const { f, d, inner } = setupContainmentEio('contain-eio');
+  const beforeRoot = listing(f.root);
+  const beforeInner = listing(inner);
+
+  const { res, error, fired } = runWithContainmentEio({ run }, f);
+  assert.equal(fired, true, 'the containment resolution EIO fired');
+  assert.ok(error, 'the resolution failure refuses the run');
+  assert.match(error.message, /could not be resolved/, 'the refusal names the resolution failure');
+  assert.equal(res, null, 'nothing was processed');
+  assert.equal(listing(f.root), beforeRoot, '--root is unchanged');
+  assert.equal(listing(inner), beforeInner, 'the symlink target is unchanged');
+  assert.equal(fs.existsSync(d), true, 'the orphan survived');
+  assert.equal(fs.existsSync(path.join(f.out, 'manifest.jsonl')), false, 'nothing was written');
+});
+
+test('NEGATIVE CONTROL: lexical containment fallback on stat errors turns the EIO containment case red', () => {
+  const mod = mutant('nc-contain-eio', (src) => src
+    .replace(
+      "      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;\n      lastError = e;",
+      '      lastError = e;',
+    )
+    .replace(
+      '  const real = fs.realpathSync(existing);',
+      '  let real;\n  try { real = fs.realpathSync(existing); } catch { return abs; }',
+    ));
+  const { f, d, inner } = setupContainmentEio('nc-contain-eio-mut');
+  const { res, error } = runWithContainmentEio(mod, f);
+  assert.equal(error, null, 'the mutant does not refuse on the resolution error');
+  assert.ok(res, 'the mutant proceeds into the orphan');
+  assert.equal(fs.existsSync(d), false,
+    'with the lexical fallback the archive escapes into the excluded directory and the orphan is deleted — the case goes red');
+  assert.equal(fs.existsSync(inner), false, 'mutant deleted the excluded backup directory too');
+});
+
+function setupRootNonUtf8(label) {
+  const f = fixture(label, { classes: {} });
+  const sep = Buffer.from(path.sep);
+  const badDir = Buffer.concat([Buffer.from(f.root), sep, Buffer.from([0x62, 0x61, 0x64, 0x2d, 0xff])]);
+  const twinDir = Buffer.concat([Buffer.from(f.root), sep, Buffer.from('bad-\uFFFD', 'utf8')]);
+  fs.mkdirSync(badDir);
+  fs.mkdirSync(twinDir);
+  fs.writeFileSync(Buffer.concat([badDir, sep, Buffer.from('.git')]),
+    `gitdir: ${path.join(f.base, 'gone', '.git', 'worktrees', 'bad')}\n`);
+  fs.writeFileSync(Buffer.concat([badDir, sep, Buffer.from('orphan.txt')]), 'must not be lost\n');
+  age(f.root);
+  return { f, badDir, twinDir };
+}
+
+test('an unrepresentable first-level root entry is failed and never aliases a representable twin', () => {
+  for (const mode of ['--apply', '--backup-only']) {
+    const { f, badDir, twinDir } = setupRootNonUtf8(`root-nonutf8-${mode.slice(2)}`);
+    const res = run(['--root', f.root, '--archive-dir', f.out, mode], { procRoot: f.proc });
+    const failed = res.rows.filter((r) => r.result === 'failed');
+
+    assert.equal(failed.length, 1, `${mode}: the unrepresentable root entry is reported as failed`);
+    assert.equal(failed[0].why, 'filename_unrepresentable', `${mode}: the reason names the filename`);
+    assert.ok(failed[0].issues.some((i) => i.reason === 'filename_unrepresentable'),
+      `${mode}: the issue carries the raw name`);
+    assert.equal(fs.existsSync(badDir), true, `${mode}: the invalid-named orphan survived`);
+    assert.equal(fs.readFileSync(Buffer.concat([badDir, Buffer.from(path.sep), Buffer.from('orphan.txt')]), 'utf8'),
+      'must not be lost\n', `${mode}: the invalid-named orphan content survived`);
+    assert.equal(fs.existsSync(twinDir), true, `${mode}: the representable twin survived`);
+    const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+    assert.deepEqual(archives, [], `${mode}: no archive was published`);
+  }
+});
+
+test('NEGATIVE CONTROL: decoding root entries as UTF-8 turns the unrepresentable-root-entry case red', () => {
+  const mod = mutant('nc-root-nonutf8', (src) => src.replace(
+    /  let rawRootNames;\n[\s\S]*?  allNames\.sort\(\);/,
+    '  const allNames = fs.readdirSync(opts.root).sort();\n  const unrepresentable = [];',
+  ));
+  const { f, badDir } = setupRootNonUtf8('nc-root-nonutf8-mut');
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--backup-only'], { procRoot: f.proc });
+  assert.equal(res.rows.some((r) => r.result === 'failed'), false,
+    'without buffer round-trip validation the orphan alias is skipped with no failure — the case goes red');
+  assert.equal(fs.existsSync(badDir), true, 'the unrepresentable orphan is not backed up');
+});
+
+function setupInitialWalkEio(label) {
+  const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  const a = path.join(d, 'a.txt');
+  fs.writeFileSync(a, 'payload\n');
+  age(f.root);
+  return { f, d, a };
+}
+
+function runWithInitialWalkEio(tool, f, a, mode) {
+  const origOpen = fs.openSync;
+  let fired = false;
+  fs.openSync = function patchedOpen(p, ...rest) {
+    if (!fired && path.resolve(String(p)) === path.resolve(a)) {
+      fired = true;
+      const err = new Error('simulated EIO');
+      err.code = 'EIO';
+      throw err;
+    }
+    return origOpen.call(fs, p, ...rest);
+  };
+  try {
+    const res = tool.run(['--root', f.root, '--archive-dir', f.out, mode], { procRoot: f.proc });
+    return { res, fired };
+  } finally {
+    fs.openSync = origOpen;
+  }
+}
+
+test('an initial source-walk issue rejects the orphan even when the fresh walk reads cleanly', () => {
+  for (const mode of ['--apply', '--backup-only']) {
+    const { f, d, a } = setupInitialWalkEio(`initial-walk-${mode.slice(2)}`);
+    const { res, fired } = runWithInitialWalkEio({ run }, f, a, mode);
+    const row = res.rows[0];
+
+    assert.equal(fired, true, `${mode}: the initial walk error fired`);
+    assert.equal(row.result, mode === '--apply' ? 'kept' : 'failed',
+      `${mode}: the recorded initial issue must reject the orphan (got ${row.result}:${row.why})`);
+    assert.equal(row.why, 'unreadable_entry', `${mode}: the reason is the initial walk issue`);
+    assert.ok(row.issues.some((i) => i.reason === 'unreadable_entry'),
+      `${mode}: the initial issue remains on the row`);
+    assert.equal(fs.existsSync(d), true, `${mode}: the orphan survived`);
+    assert.equal(fs.existsSync(a), true, `${mode}: the file survived`);
+    const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+    assert.deepEqual(archives, [], `${mode}: no archive was published`);
+  }
+});
+
+test('NEGATIVE CONTROL: dropping the initial-walk issue check turns the initial-walk case red', () => {
+  const mod = mutant('nc-initial-walk', (src) => src
+    .replace('  if (out.issues.length) {\n', '  if (false && out.issues.length) {\n')
+    .replace('  if (out.issues.length) return fail(chooseIssue(out.issues).reason);\n',
+      '  if (false && out.issues.length) return fail(chooseIssue(out.issues).reason);\n'));
+  const { f, d, a } = setupInitialWalkEio('nc-initial-walk-mut');
+  const { res } = runWithInitialWalkEio(mod, f, a, '--apply');
+  assert.equal(res.rows[0].result, 'archived',
+    'without the initial-walk issue check the transient error is forgotten — the case goes red');
+  assert.equal(fs.existsSync(d), false, 'mutant deleted the orphan despite the initial read error');
+});
+
+test('an extraction-walk issue fails verification instead of being filtered out', () => {
+  const f = fixture('extract-issue', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.mkdirSync(path.join(d, 'empty'));
+  fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+  age(f.root);
+  const origReaddir = fs.readdirSync;
+  let fired = 0;
+  fs.readdirSync = function patchedReaddir(p, ...rest) {
+    const abs = path.resolve(String(p));
+    if (abs.includes('.aow-verify-') && path.basename(abs) === 'empty') {
+      fired += 1;
+      const err = new Error('simulated EIO');
+      err.code = 'EIO';
+      throw err;
+    }
+    return origReaddir.call(fs, p, ...rest);
+  };
+  let res;
+  try {
+    res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+  } finally {
+    fs.readdirSync = origReaddir;
+  }
+  const row = res.rows[0];
+
+  assert.ok(fired >= 1, 'the extraction walk hit the simulated EIO');
+  assert.equal(row.result, 'kept', `an extraction-walk issue must fail verification (why=${row.why})`);
+  assert.match(row.why, /verify_failed:extract_unreadable/, 'the reason names the extraction walk issue');
+  assert.equal(fs.existsSync(d), true, 'the orphan survived');
+  const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+  assert.deepEqual(archives, [], 'no archive was published');
+});
+
+test('NEGATIVE CONTROL: ignoring extraction-walk issues turns the extraction-issue case red', () => {
+  const setup = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    fs.mkdirSync(path.join(d, 'empty'));
+    fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+    age(f.root);
+    return { f, d };
+  };
+  const runWith = (tool, f) => {
+    const origReaddir = fs.readdirSync;
+    let fired = 0;
+    fs.readdirSync = function patchedReaddir(p, ...rest) {
+      const abs = path.resolve(String(p));
+      if (abs.includes('.aow-verify-') && path.basename(abs) === 'empty') {
+        fired += 1;
+        const err = new Error('simulated EIO');
+        err.code = 'EIO';
+        throw err;
+      }
+      return origReaddir.call(fs, p, ...rest);
+    };
+    try {
+      const res = tool.run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+      return { res, fired };
+    } finally {
+      fs.readdirSync = origReaddir;
+    }
+  };
+
+  const real = setup('nc-extract-issue-real');
+  const realRun = runWith({ run }, real.f);
+  assert.equal(realRun.res.rows[0].result, 'kept', 'shipped tool keeps the directory');
+  assert.match(realRun.res.rows[0].why, /verify_failed:extract_unreadable/);
+
+  const mod = mutant('nc-extract-issue', (src) => src.replace(
+    'if (extracted.issues && extracted.issues.length) {',
+    'if (false && extracted.issues && extracted.issues.length) {',
+  ));
+  const mut = setup('nc-extract-issue-mut');
+  const mutRun = runWith(mod, mut.f);
+  assert.equal(mutRun.res.rows[0].result, 'archived',
+    'without the extraction-walk issue check the EIO is filtered away — the case goes red');
+  assert.equal(fs.existsSync(mut.d), false, 'mutant deleted the orphan despite the extraction EIO');
+});
+
+test('a transient EIO on the age-gate lstat never treats the root mtime as zero', () => {
+  const f = fixture('mtime-eio', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'old\n');
+  age(f.root);
+  const now = new Date();
+  fs.utimesSync(d, now, now);
+  const origLstat = fs.lstatSync;
+  let dirCalls = 0;
+  let fired = false;
+  fs.lstatSync = function patchedLstat(p, ...rest) {
+    if (path.resolve(String(p)) === path.resolve(d)) {
+      dirCalls += 1;
+      if (dirCalls === 7) {
+        fired = true;
+        const err = new Error('simulated EIO');
+        err.code = 'EIO';
+        throw err;
+      }
+    }
+    return origLstat.call(fs, p, ...rest);
+  };
+  let res;
+  try {
+    res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+  } finally {
+    fs.lstatSync = origLstat;
+  }
+  const row = res.rows[0];
+
+  assert.equal(fired, false, 'the age gate reused the captured root timestamp instead of a fallible lstat');
+  assert.equal(row.result, 'kept',
+    `a recently modified root must be kept (got ${row.result}:${row.why})`);
+  assert.match(row.why, /too_new/, 'the reason names the age gate');
+  assert.equal(fs.existsSync(d), true, 'the orphan survived');
+  const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+  assert.deepEqual(archives, [], 'no archive was published');
+});
+
+test('NEGATIVE CONTROL: reverting to mtimeOf zero fallback turns the age-gate EIO case red', () => {
+  const setup = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    fs.writeFileSync(path.join(d, 'a.txt'), 'old\n');
+    age(f.root);
+    const now = new Date();
+    fs.utimesSync(d, now, now);
+    return { f, d };
+  };
+  const runWith = (tool, f, d) => {
+    const origLstat = fs.lstatSync;
+    let dirCalls = 0;
+    let fired = false;
+    fs.lstatSync = function patchedLstat(p, ...rest) {
+      if (path.resolve(String(p)) === path.resolve(d)) {
+        dirCalls += 1;
+        if (dirCalls === 7) {
+          fired = true;
+          const err = new Error('simulated EIO');
+          err.code = 'EIO';
+          throw err;
+        }
+      }
+      return origLstat.call(fs, p, ...rest);
+    };
+    try {
+      const res = tool.run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+      return { res, fired };
+    } finally {
+      fs.lstatSync = origLstat;
+    }
+  };
+
+  const mod = mutant('nc-mtime-fallback', (src) => src.replace(
+    '  let freshMtime = packed.rootMeta.mtimeMs;',
+    '  let freshMtime = (() => { try { return fs.lstatSync(dir).mtimeMs; } catch { return 0; } })();',
+  ));
+  const { f, d } = setup('nc-mtime-fallback-mut');
+  const { res } = runWith(mod, f, d);
+  assert.equal(res.rows[0].result, 'archived',
+    'with the zero fallback the unknown root timestamp passes the age gate — the case goes red');
+  assert.equal(fs.existsSync(d), false, 'mutant deleted the recently modified root');
+});
+
+test('a classification read error marks an explicitly requested backup row failed', (t) => {
+  if (typeof process.geteuid === 'function' && process.geteuid() === 0) {
+    t.skip('running as root: chmod 000 does not make .git unreadable');
+    return;
+  }
+  const f = fixture('classify-eacces', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  const git = path.join(d, '.git');
+  fs.writeFileSync(path.join(d, 'a.txt'), 'payload\n');
+  age(f.root);
+  fs.chmodSync(git, 0o000);
+  try {
+    const res = run(['--root', f.root, '--archive-dir', f.out, '--backup-only', '--only', 'wt-orphan'], { procRoot: f.proc });
+    const row = res.rows[0];
+    assert.equal(row.result, 'failed',
+      `a classification read error must not exit as untouched success (got ${row.result}:${row.why})`);
+    assert.match(row.why, /unreadable/, 'the reason names the read error');
+    assert.equal(fs.existsSync(d), true, 'the orphan survived');
+    assert.equal(fs.existsSync(git), true, '.git survived');
+    const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+    assert.deepEqual(archives, [], 'no archive was published');
+  } finally {
+    try { fs.chmodSync(git, 0o644); } catch { /* already gone */ }
+  }
+});
+
+test('NEGATIVE CONTROL: masking a classification read error as ordinary unknown turns the case red', (t) => {
+  if (typeof process.geteuid === 'function' && process.geteuid() === 0) {
+    t.skip('running as root: chmod 000 does not make .git unreadable');
+    return;
+  }
+  const mod = mutant('nc-classify-eacces', (src) => src.replace(
+    "return { target: null, why: 'gitdir_unreadable', readError: true };",
+    "return { target: null, why: 'gitdir_unreadable', readError: false };",
+  ));
+  const f = fixture('nc-classify-eacces-mut', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  const git = path.join(d, '.git');
+  fs.writeFileSync(path.join(d, 'a.txt'), 'payload\n');
+  age(f.root);
+  fs.chmodSync(git, 0o000);
+  try {
+    const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--backup-only', '--only', 'wt-orphan'], {
+      procRoot: f.proc,
+    });
+    assert.notEqual(res.rows[0].result, 'failed',
+      'masking the read error as ordinary unknown reports success — the case goes red');
+    assert.equal(fs.existsSync(d), true, 'the unread orphan was skipped');
+  } finally {
+    try { fs.chmodSync(git, 0o644); } catch { /* already gone */ }
+  }
 });
 
 test.after(() => {

@@ -33,6 +33,7 @@ repo="."
 root_run_id=""
 target_path=""
 expected_tip=""
+test_proc_root=""
 yes=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -40,6 +41,7 @@ while [ "$#" -gt 0 ]; do
     --root-run-id) [ "$#" -ge 2 ] || usage; root_run_id="$2"; shift 2 ;;
     --path) [ "$#" -ge 2 ] || usage; target_path="$2"; shift 2 ;;
     --expected-tip) [ "$#" -ge 2 ] || usage; expected_tip="$2"; shift 2 ;;
+    --test-proc-root) [ "$#" -ge 2 ] || usage; test_proc_root="$2"; shift 2 ;;
     --yes) [ "$command_name" = "reap" ] || usage; yes=1; shift ;;
     --help|-h) usage 0 ;;
     *) usage ;;
@@ -67,6 +69,8 @@ git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 \
   || die_env "not a git repository: $repo"
 
 self_dir="$(cd "$(dirname "$0")" && pwd)"
+declare -a _sd_proc_args=()
+if [ -n "$test_proc_root" ]; then _sd_proc_args=(--test-proc-root "$test_proc_root"); fi
 # shellcheck source=lib/json-emit.sh
 . "$self_dir/lib/json-emit.sh"
 # shellcheck source=lib/worktree-reap.sh
@@ -98,7 +102,7 @@ fi
 
 declare -a owned_items=() clean_items=() dirty_items=() live_items=()
 declare -a unsupported_items=() malformed_items=() legacy_items=()
-declare -a status_unsupported_items=() pending_items=() raced_items=() reaped_items=()
+declare -a status_unsupported_items=() pending_items=() raced_items=() reaped_items=() safe_delete_kept_items=()
 declare -a inventory_record_items=()
 declare -A snapshot_head=() snapshot_branch=()
 declare -a snapshot_paths=()
@@ -568,6 +572,15 @@ append_item() {
   target+=("$value")
 }
 
+blocked_only_by_unreadable=0
+append_safe_delete_kept() {
+  local value="$1"
+  append_item safe_delete_kept_items "$value"
+  if printf '%s' "$value" | jq -e '(.reasons | type) == "array" and (.reasons | length) > 0 and ([.reasons[] | select(. != "use_unknown")] | length) == 0' >/dev/null 2>&1; then
+    blocked_only_by_unreadable=$((blocked_only_by_unreadable + 1))
+  fi
+}
+
 emit_array() {
   local array_name="$1" first=1 value
   local -n source="$array_name"
@@ -988,6 +1001,21 @@ observed_owned_count=0
 remaining_owned_count=0
 target_journaled=0
 
+# One shared initial safe-delete judgment for every snapshot candidate: the
+# process table is scanned once and reused for classification/audit evidence.
+# Actual deletion attempts still run a fresh target judgment below.
+declare -a _sd_initial_args=()
+_sd_initial_json=""
+if [ "$command_name" = "reap" ]; then
+  for _sd_path in "${snapshot_paths[@]}"; do
+    [ -e "$_sd_path/.autopilot-worktree" ] || [ -L "$_sd_path/.autopilot-worktree" ] || continue
+    _sd_initial_args+=(--worktree "$_sd_path")
+  done
+  if [ "${#_sd_initial_args[@]}" -gt 0 ]; then
+    _sd_initial_json="$(node "$self_dir/lib/safe-delete.js" judge --repo "$repo" "${_sd_initial_args[@]}" "${_sd_proc_args[@]}" --json 2>/dev/null || true)"
+  fi
+fi
+
 for path in "${snapshot_paths[@]}"; do
   marker="$path/.autopilot-worktree"
   [ -e "$marker" ] || [ -L "$marker" ] || continue
@@ -1166,30 +1194,72 @@ for path in "${snapshot_paths[@]}"; do
     _WT_PROBE_FD=""
     continue
   fi
+  # safe-delete rule: classify from the shared initial snapshot first (no
+  # per-candidate judge process); rejected candidates are reported and kept.
+  # An actual deletion goes through the shared JS deletion entry (ordered remote,
+  # lifetime lock, process scan, local recheck, remove).
+  if [ -z "$raced_reason" ]; then
+    if [ -n "$probe_fd" ]; then
+      exec {probe_fd}>&- || true
+    fi
+    _WT_PROBE_FD=""
+    probe_fd=""
+    _sd_initial=""
+    if [ -n "$_sd_initial_json" ]; then
+      _sd_initial="$(printf '%s' "$_sd_initial_json" | jq -c --arg path "$path" '.worktrees[]? | select(.path == $path)' 2>/dev/null || true)"
+    fi
+    _sd_reasons=""
+    if [ -n "$_sd_initial" ]; then
+      _sd_reasons="$(printf '%s' "$_sd_initial" | jq -r 'if .deletable == true then "ok" else ((.reasons // []) | if length == 0 then "safe_delete_unknown" else join(",") end) end' 2>/dev/null || true)"
+    fi
+    [ -n "$_sd_reasons" ] || _sd_reasons="safe_delete_judge_failed"
+    if [ "$_sd_reasons" != "ok" ]; then
+      _sd_item="$(printf '%s' "$_sd_initial" | jq -c --arg path "$path" --arg branch "$branch" --arg tip "$tip" '. + {path:$path,branch:$branch,tip:(.head // $tip),state:"kept",reason:"safe_delete_blocked",reasons:(.reasons // []),unmerged:(.unmerged // {total:0,commits:[]})}' 2>/dev/null || true)"
+      [ -n "$_sd_item" ] || _sd_item="$(printf '{"path":"%s","branch":"%s","tip":"%s","state":"kept","reason":"safe_delete_blocked","reasons":["%s"]}' "$(json_escape "$path")" "$(json_escape "$branch")" "$(json_escape "$tip")" "$(json_escape "$_sd_reasons")")"
+      append_item owned_items "$_sd_item"
+      append_safe_delete_kept "$_sd_item"
+      remaining_owned_count=$((remaining_owned_count + 1))
+      _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "$_sd_reasons" "free" "skipped"
+      continue
+    fi
+  fi
   if [ -z "$raced_reason" ]; then
     persist_branch_inventory "$path" "$branch" "$tip" "$marker_digest" \
       || raced_reason="inventory_persist_failed"
   fi
 
-  # Build output the repo declares (.autopilot/build-artifacts.json) goes first, whatever the merge
-  # status; best-effort, a failure here never blocks the removal.
-  [ -n "$raced_reason" ] \
-    || node "$(dirname "${BASH_SOURCE[0]}")/reap-build-artifacts.js" reap --worktree "$path" >/dev/null 2>&1 || true
-  if [ -z "$raced_reason" ] && git_common worktree remove "$path" >/dev/null 2>&1; then
-    _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "dead_clean_exact" "held_by_us" "removed"
-    reaped_item="$(worktree_object "$path" "$branch" "$tip" "reaped" "dead_clean_exact")"
-    append_item reaped_items "$reaped_item"
-    append_item inventory_record_items "$(printf \
-      '{"path":"%s","branch":"%s","tip":"%s","record":"%s"}' \
-      "$(json_escape "$path")" "$(json_escape "$branch")" "$(json_escape "$tip")" \
-      "$(json_escape "$_INVENTORY_RECORD_PATH")")"
-  else
-    [ -n "$raced_reason" ] || raced_reason="remove_failed"
-    if [ "$raced_reason" = "remove_failed" ]; then
-      _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "$raced_reason" "held_by_us" "failed"
+  if [ -z "$raced_reason" ]; then
+    _sd_delete_json="$(node "$self_dir/lib/safe-delete.js" delete --repo "$repo" --worktree "$path" \
+      --expect-head "$tip" --expect-branch "$branch" --expect-marker-sha256 "$marker_digest" \
+      "${_sd_proc_args[@]}" --json 2>/dev/null || true)"
+    _sd_deleted="$(printf '%s' "$_sd_delete_json" | jq -c '.worktrees[0]' 2>/dev/null || true)"
+    if [ -n "$_sd_deleted" ] && [ "$(printf '%s' "$_sd_deleted" | jq -r '.removed == true' 2>/dev/null || true)" = "true" ]; then
+      _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "dead_clean_exact" "held_by_us" "removed"
+      reaped_item="$(worktree_object "$path" "$branch" "$tip" "reaped" "dead_clean_exact")"
+      append_item reaped_items "$reaped_item"
+      append_item inventory_record_items "$(printf \
+        '{"path":"%s","branch":"%s","tip":"%s","record":"%s"}' \
+        "$(json_escape "$path")" "$(json_escape "$branch")" "$(json_escape "$tip")" \
+        "$(json_escape "$_INVENTORY_RECORD_PATH")")"
+    elif [ -n "$_sd_deleted" ] && [ "$(printf '%s' "$_sd_deleted" | jq -r '.deletable == false' 2>/dev/null || true)" = "true" ]; then
+      _sd_reasons="$(printf '%s' "$_sd_deleted" | jq -r '((.reasons // []) | if length == 0 then "safe_delete_unknown" else join(",") end)' 2>/dev/null || true)"
+      [ -n "$_sd_reasons" ] || _sd_reasons="safe_delete_unknown"
+      _sd_item="$(printf '%s' "$_sd_deleted" | jq -c --arg path "$path" --arg branch "$branch" --arg tip "$tip" '. + {path:$path,branch:$branch,tip:(.head // $tip),state:"kept",reason:"safe_delete_blocked",reasons:(.reasons // []),unmerged:(.unmerged // {total:0,commits:[]})}' 2>/dev/null || true)"
+      [ -n "$_sd_item" ] || _sd_item="$(printf '{"path":"%s","branch":"%s","tip":"%s","state":"kept","reason":"safe_delete_blocked","reasons":["%s"]}' "$(json_escape "$path")" "$(json_escape "$branch")" "$(json_escape "$tip")" "$(json_escape "$_sd_reasons")")"
+      append_item owned_items "$_sd_item"
+      append_safe_delete_kept "$_sd_item"
+      remaining_owned_count=$((remaining_owned_count + 1))
+      _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "$_sd_reasons" "free" "skipped"
     else
-      _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "$raced_reason" "held_by_us" "skipped"
+      raced_reason="remove_failed"
+      _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "$raced_reason" "held_by_us" "failed"
+      item="$(worktree_object "$path" "$branch" "$tip" "raced" "$raced_reason")"
+      append_item owned_items "$item"
+      append_item raced_items "$item"
+      remaining_owned_count=$((remaining_owned_count + 1))
     fi
+  else
+    _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "$raced_reason" "held_by_us" "skipped"
     item="$(worktree_object "$path" "$branch" "$tip" "raced" "$raced_reason")"
     append_item owned_items "$item"
     append_item raced_items "$item"
@@ -1217,6 +1287,8 @@ printf ',"legacy":'; emit_array legacy_items
 printf ',"pending_creation":'; emit_array pending_items
 printf ',"raced":'; emit_array raced_items
 printf ',"reaped":'; emit_array reaped_items
+printf ',"safe_delete_kept":'; emit_array safe_delete_kept_items
+printf ',"blocked_only_by_unreadable":%s' "$blocked_only_by_unreadable"
 printf ',"branch_inventory":'; emit_array reaped_items
 printf ',"branch_inventory_records":'; emit_array inventory_record_items
 printf ',"journal_branch_inventory":%s' "$_JOURNAL_BRANCH_INVENTORY"

@@ -7,11 +7,17 @@
 #   4. Lock gaps in dispatch-hetero.sh: lifetime flock taken BEFORE .autopilot-worktree marker publication, and preserved
 #      across setsid detach so detached_main holds the lock even after parent SIGKILL until the round's last write.
 . "$(dirname "$0")/lib.sh"
+unset GIT_ALLOW_PROTOCOL
+export GIT_CONFIG_COUNT=0
 enable_legacy_scorecard_test_projection
 scrub_session_env
 
 ALL_SLEEPS=()
 LIVE_SLEEP_PID=""
+BENIGN="$TEST_TMP/proc-benign"
+mkdir -p "$BENIGN/1"
+printf 'node\0benign\0' > "$BENIGN/1/cmdline"
+ln -s / "$BENIGN/1/cwd"
 
 start_live_sleep() { # <dir> -> sets LIVE_SLEEP_PID
   local dir="$1" target_real
@@ -43,6 +49,15 @@ init_fixture_repo() { # <repo_dir>
   common="$(git -C "$r" rev-parse --path-format=absolute --git-common-dir)"
   mkdir -p "$common/info"
   printf '%s\n' ".autopilot-worktree" ".autopilot-worktree.lock" >> "$common/info/exclude"
+}
+
+add_origin_merged() { # <repo_dir>: local bare origin with develop pushed
+  local r="$1"
+  local bare="${r}.origin.git"
+  git init -q --bare "$bare"
+  git -C "$bare" symbolic-ref HEAD refs/heads/develop
+  git -C "$r" remote add origin "$bare"
+  git -C "$r" -c protocol.file.allow=always push -q -u origin develop
 }
 
 write_schema2_marker() { # <wt> <branch> <base_sha> <root_run_id> <run_id> [expired_keep]
@@ -276,6 +291,7 @@ assert_audit_removal_rows "$XDG_AUTO_RM" "repo-residue-sweep.js" "$WT_AUTO" "het
 R_RDW="$TEST_TMP/rrdw-repo"
 WT_RDW="$TEST_TMP/rrdw-wt"
 init_fixture_repo "$R_RDW"
+add_origin_merged "$R_RDW"
 BASE_RDW="$(git -C "$R_RDW" rev-parse HEAD)"
 git -C "$R_RDW" worktree add -q -b hetero/rdw-live "$WT_RDW" develop
 write_schema2_marker "$WT_RDW" "hetero/rdw-live" "$BASE_RDW" "rdw-root" "rdw-run" 0
@@ -292,7 +308,7 @@ stop_live_sleep "$SLP_RDW"
 
 XDG_RDW_RM="$TEST_TMP/xdg-rdw-rm"
 XDG_RUNTIME_DIR="$XDG_RDW_RM" bash "$REPO_ROOT/scripts/reap-dispatch-worktrees.sh" reap \
-  --repo "$R_RDW" --root-run-id "rdw-root" --yes < /dev/null > /dev/null
+  --repo "$R_RDW" --root-run-id "rdw-root" --test-proc-root "$BENIGN" --yes < /dev/null > /dev/null
 assert_file_absent "$WT_RDW" "3b: reap-dispatch-worktrees.sh removes dead clean worktree"
 assert_audit_line "$XDG_RDW_RM" 1 0 "reap-dispatch-worktrees.sh" "$WT_RDW" "hetero/rdw-live" "removed" 0 \
   "3b: reap-dispatch-worktrees.sh writes 1 removed JSONL line"
@@ -416,6 +432,7 @@ R_SCR="$TEST_TMP/rscr-main"
 SCR_ROOT="$TEST_TMP/rscr-scratch"
 mkdir -p "$SCR_ROOT"
 init_fixture_repo "$R_SCR"
+add_origin_merged "$R_SCR"
 WT_SCR="$SCR_ROOT/merged-lane"
 git -C "$R_SCR" worktree add -q -b feat/scr-live "$WT_SCR" develop
 
@@ -431,7 +448,7 @@ stop_live_sleep "$SLP_SCR"
 
 XDG_SCR_RM="$TEST_TMP/xdg-scr-rm"
 XDG_RUNTIME_DIR="$XDG_SCR_RM" node "$REPO_ROOT/scripts/reap-scratch-checkouts.js" \
-  --root "$SCR_ROOT" --repo "$R_SCR" --apply < /dev/null > /dev/null
+  --root "$SCR_ROOT" --repo "$R_SCR" --apply --test-proc-root "$BENIGN" < /dev/null > /dev/null
 assert_file_absent "$WT_SCR" "3e: reap-scratch-checkouts.js --apply removes dead clean worktree"
 assert_audit_line "$XDG_SCR_RM" 1 0 "reap-scratch-checkouts.js" "$WT_SCR" "feat/scr-live" "removed" 0 \
   "3e: reap-scratch-checkouts.js writes 1 removed JSONL line"
@@ -442,6 +459,7 @@ WT_DS="$TEST_TMP/rds-wt"
 DS_DIR="$TEST_TMP/rds-manifests"
 mkdir -p "$DS_DIR"
 init_fixture_repo "$R_DS"
+add_origin_merged "$R_DS"
 BASE_DS="$(git -C "$R_DS" rev-parse HEAD)"
 git -C "$R_DS" worktree add -q -b feat/ds-live "$WT_DS" develop
 write_schema2_marker "$WT_DS" "feat/ds-live" "$BASE_DS" "ds-root" "ds-run" 0
@@ -467,7 +485,7 @@ assert_audit_line "$XDG_DS_SKIP" 1 0 "dispatch-status.js" "$WT_DS" "feat/ds-live
 stop_live_sleep "$SLP_DS"
 
 XDG_DS_RM="$TEST_TMP/xdg-ds-rm"
-XDG_RUNTIME_DIR="$XDG_DS_RM" node "$REPO_ROOT/scripts/dispatch-status.js" --reap --days 1 --dir "$DS_DIR" < /dev/null > /dev/null
+XDG_RUNTIME_DIR="$XDG_DS_RM" node "$REPO_ROOT/scripts/dispatch-status.js" --reap --days 1 --dir "$DS_DIR" --test-proc-root "$BENIGN" < /dev/null > /dev/null
 assert_file_absent "$WT_DS" "3f: dispatch-status.js --reap removes dead aged worktree"
 assert_audit_line "$XDG_DS_RM" 1 0 "dispatch-status.js" "$WT_DS" "feat/ds-live" "removed" 0 \
   "3f: dispatch-status.js --reap writes 1 removed JSONL line"

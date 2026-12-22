@@ -12,7 +12,6 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('child_process');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 
 const GIT = [
@@ -52,9 +51,9 @@ function registeredWorktrees(repo) {
 }
 
 test('deleted masked worktree registration: git worktree prune drops a worktree hidden behind the sandbox tmpfs', () => {
-  const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-sandbox-prune-repo-'));
+  const repoRoot = fs.mkdtempSync(path.join('/tmp', 'local-sandbox-prune-repo-'));
   const maskedRoot = fs.mkdtempSync(path.join('/dev/shm', 'local-sandbox-prune-masked-'));
-  const visibleRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-sandbox-prune-visible-'));
+  const visibleRoot = fs.mkdtempSync(path.join('/tmp', 'local-sandbox-prune-visible-'));
   const repo = path.join(repoRoot, 'repo');
   const maskedWt = path.join(maskedRoot, 'wt');
   const visibleWt = path.join(visibleRoot, 'wt');

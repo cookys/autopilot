@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fake-wt-registry.sh — test double for hangar/bin/wt-registry.sh (H01 contract; reference R:
-# /fast/seats-twgame/tmp/ap-lane/wta-ref/wt-registry.real.sh). It is NOT the real registry, but
+# /fast/seats-user/tmp/ap-lane/wta-ref/wt-registry.real.sh). It is NOT the real registry, but
 # it implements R's OBSERVABLE contract so the A01/A02 wiring can be tested end to end without
 # the hangar merge:
 #

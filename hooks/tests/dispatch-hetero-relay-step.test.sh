@@ -29,6 +29,7 @@
 # assertion is what makes the shipped placement green. The mutant lives in scripts/ itself
 # (the dispatcher resolves lib/*.sh from its own directory) and is deleted by an EXIT trap.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \
   AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT \
@@ -45,7 +46,16 @@ export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/ticket-locks"; mkdir -p "$AUTOPILOT_
 # on a host with a real fleet binary the fixture ids answer not_found and every dispatch would
 # die precondition_failed before any case runs. Same stub the sibling end-to-end suites use.
 FLEET_STUB="$TEST_TMP/fleet-open"
-printf '#!/usr/bin/env bash\nprintf '"'"'{"status":"open"}\\n'"'"'\nexit 0\n' > "$FLEET_STUB"; chmod +x "$FLEET_STUB"
+cat > "$FLEET_STUB" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "whoami" ]; then
+  printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
+fi
+printf '%s\n' '{"status":"open"}'
+exit 0
+EOF
+chmod +x "$FLEET_STUB"
 export FLEET_BIN="$FLEET_STUB" AUTOPILOT_FLEET_BIN="$FLEET_STUB"
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
@@ -246,6 +256,7 @@ cat > "$DIGEST_FLEET_STUB" <<'SH'
 # exits 1: the pm-check open-state probe stays on its fail-open path, exactly like the (a)-(e)
 # open-state stub the runner exports.
 case "$1 ${2:-}" in
+  'whoami '|'whoami --json') printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}' ;;
   'lock acquire') printf 'acquired: %s holder=other ttl=86400s\n' "${3:-}" ;;
   'lock list')
     printf '{"name":"digest:%s","holder":"other-seat","state":"ACTIVE","mine":false}\n' "${DIGEST_HELD_TASK:-}"

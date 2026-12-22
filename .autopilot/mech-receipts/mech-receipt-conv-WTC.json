@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=selfTranscriptDir CLAUDE_CONFIG_DIR branch and ~/.claude fallback; new --self fixture path, slug, child env, and turns_total assertion; production gate/redline code left untouched evidence=configDir is process.env.CLAUDE_CONFIG_DIR or homedir/.claude, then projects/projectSlug; the only jsonl is one assistant record at profile/projects/<path.resolve slug>/own.jsonl while HOME is tmpDir, so the pre-change homedir/.claude path has no file and turns_total===1 goes red if the branch is removed; expected 1 matches that single record; the diff does not edit redline, seat, or other gate logic conclusion=the WTC path is taken from the live config dir, the new test is a revert-red control, the slug and default layout stay aligned with the old resolver, and no existing gate is widened",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-BoEiP6",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-BoEiP6",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

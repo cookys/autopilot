@@ -28,6 +28,7 @@
 # No real CLI, no courier, no user config or credential read.
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatches carry no Size/Role/Scope
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 
 export AUTOPILOT_STRIKE_WRITER=off
@@ -66,6 +67,10 @@ FLEET_LOG="$TEST_TMP/fleet-calls.log"
 cat > "$FLEET_BIN/fleet" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$FLEET_LOG"
+if [ "\${1:-}" = "whoami" ]; then
+  printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
+fi
 if [ "\${1:-}" = "task" ] && [ "\${2:-}" = "show" ]; then
   [ "\${FLEET_STUB_SHOW_FAIL:-0}" = "1" ] && { echo "fleet: courier unreachable" >&2; exit 1; }
   [ "\${FLEET_STUB_SHOW_NOISY:-0}" = "1" ] && echo "fleet: cached view, courier sync pending" >&2

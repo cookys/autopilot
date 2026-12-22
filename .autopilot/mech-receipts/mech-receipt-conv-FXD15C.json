@@ -20,7 +20,7 @@
         "🔵 [criterion-coverage] CUT/FOLLOW-UP The fixture runs and advice baseline use --no-criterion, so they verify provenance without exercising criterion enforcement. Add criterion-enabled assertions separately. This is test coverage only, with no demonstrated product failure.\nclass: criterion-coverage\nclass_sites: [\"scripts/fixinv/test_D15.py:412\",\"scripts/fixinv/test_D15.py:434\",\"scripts/fixinv/test_D15.py:440\",\"platforms/codex/plugin/scripts/fixinv/test_D15.py:412\",\"platforms/codex/plugin/scripts/fixinv/test_D15.py:434\",\"platforms/codex/plugin/scripts/fixinv/test_D15.py:440\"]"
       ],
       "no_finding_proof": "checked=per-seat advice formatting, provenance isolation, reading freshness, existing product gates and Codex mirror parity; evidence=both production copies apply _one_line to report-derived advice, the regression asserts contiguous normalized output, fixture tests isolate their respective provenance inputs, and both diff pairs match; conclusion=no reachable product failure or production gate relaxation is evident in the supplied diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-GFwOgg",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-GFwOgg",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

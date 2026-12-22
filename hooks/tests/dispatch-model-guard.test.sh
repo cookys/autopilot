@@ -677,13 +677,13 @@ AUTOPILOT_PACE_FILE="$PACE_STALE_GEN" run_hook dispatch-model-guard.js "$PAYLOAD
 assert_eq 0 "$__RUN_EXIT" "overloaded-claude-mechanical-stale-gen-exit"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-mechanical-stale-gen-allows"
 
-# Private lane (default 308) + overloaded Claude pool -> never suggests non-Claude engines
-PAYLOAD_MECH_308='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: implementer\nLane: 308\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
-AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOAD_MECH_308"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-private-lane-308-blocks"
-assert_not_contains "$__RUN_STDOUT" "agy" "overloaded-claude-private-lane-308-no-agy"
-assert_not_contains "$__RUN_STDOUT" "minimax" "overloaded-claude-private-lane-308-no-minimax"
-assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-private-lane-308-names-overload"
+# Private lane (unregistered private-demo) + overloaded Claude pool -> never suggests non-Claude engines
+PAYLOAD_MECH_PRIVATE_DEMO='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: implementer\nLane: private-demo\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" run_hook dispatch-model-guard.js "$PAYLOAD_MECH_PRIVATE_DEMO"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-private-lane-private-demo-blocks"
+assert_not_contains "$__RUN_STDOUT" "agy" "overloaded-claude-private-lane-private-demo-no-agy"
+assert_not_contains "$__RUN_STDOUT" "minimax" "overloaded-claude-private-lane-private-demo-no-minimax"
+assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-private-lane-private-demo-names-overload"
 
 # Non-private lane (autopilot) + overloaded Claude pool -> unchanged behavior (suggests agy)
 PAYLOAD_MECH_AUTOPILOT='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: implementer\nLane: autopilot\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -692,7 +692,7 @@ assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude
 assert_contains "$__RUN_STDOUT" "agy" "overloaded-claude-nonprivate-lane-suggests-agy"
 
 # Empty AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES -> falls back to current logic
-AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES="" run_hook dispatch-model-guard.js "$PAYLOAD_MECH_308"
+AUTOPILOT_PACE_FILE="$PACE_OVERLOADED" AUTOPILOT_DISPATCH_MODEL_GUARD_PRIVATE_LANES="" run_hook dispatch-model-guard.js "$PAYLOAD_MECH_PRIVATE_DEMO"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "overloaded-claude-empty-private-lanes-blocks"
 assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-empty-private-lanes-names-overload"
 

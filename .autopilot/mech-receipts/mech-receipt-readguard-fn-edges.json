@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=shellFunctionDefs function-keyword backward separator scan in hooks/claude-home-read-guard.js and the new newline fn-edge tests in hooks/claude-home-read-guard.test.js, plus the spec allow/deny probes; evidence=the backward walk now matches only [ \\t], so j stays on a preceding newline and /[\\n;&|()]/ accepts it (true\\nfunction fn {…} is collected; the old \\s walk consumed that newline and dropped the def), while echo function fn still stops on the letter o and registers no def; the new tests deny `true\\nfunction fn { cat <cfg>; }\\ncat $(fn)` and the newline find body piped to xargs cat, and allow `echo function fn`; spec reports probe3 11/11, probe4 7/7, probe5 6/6, probe6 3/3 and guard tests 88/0; function-after-then stays spec-excluded; conclusion=function-nl-sep is fixed, the mid-command non-definition rule and the recorded allow probes still hold, and no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-II93r6",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-II93r6",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

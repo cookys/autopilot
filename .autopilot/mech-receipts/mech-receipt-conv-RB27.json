@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/dispatch-readback.sh, scripts/lib/readback-loop.js, their platforms/codex/plugin/scripts mirrors, and scripts/tests/readback-loop-thinking.test.js; evidence=both mirror pairs share identical git blob hashes (ee740f4d7f..3b89cf2c3d and 3d6fab7f01..f7e10d29bb), qwen-local request parameters (max_tokens 8192, output_config.effort medium, timeoutMs 300000) preserve existing defaults and AUTOPILOT_READBACK_MAX_TOKENS precedence for all other models, truncation diagnostics compute budget dynamically via resolveMaxTokens(process.env, arg(argv, 'model')), HTTP non-2xx details redact the active token and credential patterns before 1024-char slicing and propagate safely through dispatch-readback.sh, and the test suite covers qwen-local limits, redaction including the 1024-char boundary, and an N2 source-mutating negative control asserting HTTP 400 failure on revert; conclusion=all in-scope correctness, security, mirror-consistency, and non-regression requirements are met with no MUST-FIX remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-cAY26G",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-cAY26G",
       "error": null,
       "usage": {
         "total_tokens": 18475,

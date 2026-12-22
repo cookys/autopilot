@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/dispatch-ticket.sh and its platforms/codex mirror, the needs_spec role/branch routing, the pre-launch precheck block and guard_try_cmd, scripts/tests/dispatch-ticket.test.sh cases 1-4, hooks/tests/dispatch-ticket.test.sh, and the docs/scripts-inventory.md row; evidence=both script copies carry the identical blob hash (0fa693b2b0..41007ecabf) so the mirror is consistent; the role, branch and resolver --role are derived from needs_spec at runtime and the model id comes from resolve-dispatch rather than being hardcoded; case 2 asserts role=foreman, Role: foreman, the leading header, the resolver log containing --role foreman and a branch computed as BRANCH_NODW from the ID, and the negative-control comment names the foreman-routing block and the precheck block, so removing either turns those assertions red; the precheck refuses with exit 5, blocked: and try: before any detach and case 4 asserts a single fake call for three guard shapes; the existing launch arguments and earlier-run reading are unchanged and the precheck only adds a gate; conclusion=the spec is met, the only oddities are cosmetic (a duplicated `timeout 60 timeout 60` in test case 4 and the lost trailing newline in the two test files), so no MUST-FIX remains.",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-wP2S4C",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-wP2S4C",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

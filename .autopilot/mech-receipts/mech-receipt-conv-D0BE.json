@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=initial live suite execution, post-absorb rerun, Codex mirror and both regression cases; evidence=both execution paths inspect every matching summary against the observed failure count before applying the known-red allowance, both mirrors contain identical changes, and both regression cases assert rejection and no candidate push when the later summary reports two failures against one named failure; conclusion=the demonstrated bypass is closed without weakening existing gates and no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-QY5nbZ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-QY5nbZ",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

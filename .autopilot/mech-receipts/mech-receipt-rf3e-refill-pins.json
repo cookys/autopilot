@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/dispatch-refill.sh and platforms/codex/plugin/scripts/dispatch-refill.sh section 3c (candidate vs else), the disabled case arm, and hooks/tests/dispatch-refill-pins.test.sh cases J, K, and the gate-free mutant; evidence=the step-3 engine block, including engine_req_of, sits only inside `if [ \"${classify_action:-}\" = \"candidate\" ]`, and the else branch is the prior cn-model-dispatch-gate that exits with `refill: none reason=no_local_engine` (pinned task: exit 1 with the local-engine message); an empty AUTOPILOT_REFILL_CLASSIFY skips classification so the else branch runs, and action=disabled is a no-op arm so classify_action stays disabled and takes that same branch; cases J and K dispatch the local seat once for a body line 引擎需求：cursor and record no `--engine` on the resolver; the JK mutant rewrites the gate to `if true` and the negative control requires `--engine cursor`; supplied mainline result is dispatch-refill-pins rc=0; conclusion=unset and disabled keep the local-only path with reason=no_local_engine and the new engine block stays off those paths, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-JeJMub",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-JeJMub",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

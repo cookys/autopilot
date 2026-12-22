@@ -347,13 +347,42 @@ case "${FAKE_SCENARIO:-exact}" in
     fi
     exit 0
     ;;
+  # 背景寫入者改成事件同步而不是睡半秒：主機行程多時，派工程式查一次
+  # 子行程要約 1.6 秒，sleep 0.5 的寫入者查到時早已寫完離開，抓不到它。
+  # 改為等前端行程真的結束才寫入，並留著直到被派工程式清掉（60 秒上限自盡）。
   late_flush)
     write_sidecar_exact
+    frontend_pid="$BASHPID"
     (
       trap '' TERM
       printf '%s\n' "$BASHPID" > "$FAKE_LATE_PID_FILE"
-      sleep 0.5
+      polls=0
+      while kill -0 "$frontend_pid" 2>/dev/null; do
+        sleep 0.05
+        polls=$((polls + 1))
+        [ "$polls" -ge 200 ] && break
+      done
       printf '%s' "$CANDIDATE_BYTES"
+      for _ in $(seq 1 1200); do sleep 0.05; done
+      exit 0
+    ) &
+    exit 0
+    ;;
+  # 寫入者在前端結束後立刻寫下多一個位元的內容就離開：證明寫入者已不在場時，
+  # 內容比對（stdout 與完整結果須逐字相同）仍會拒收。
+  late_flush_gone)
+    write_sidecar_exact
+    frontend_pid="$BASHPID"
+    (
+      printf '%s\n' "$BASHPID" > "$FAKE_LATE_PID_FILE"
+      polls=0
+      while kill -0 "$frontend_pid" 2>/dev/null; do
+        sleep 0.05
+        polls=$((polls + 1))
+        [ "$polls" -ge 200 ] && break
+      done
+      printf '%sX' "$CANDIDATE_BYTES"
+      exit 0
     ) &
     exit 0
     ;;
@@ -817,6 +846,10 @@ if ! poll_until 3 all_recorded_processes_dead; then
 else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 fi
+
+# Writer already gone by the time the tree is checked: content comparison must still block.
+run_dispatch late_flush_gone --runner codex --model gpt-5.5 --effort xhigh
+assert_rejected "late flush gone: writer exited, content mismatch still rejected"
 
 # ---------------------------------------------------------------------------
 # TERM-ignoring parent/child/grandchild: deadline must return after bounded reap

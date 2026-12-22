@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=both changed seed-commit commands and the surrounding setup shown in the diff; evidence=the mirrored changes are identical, retain the local Git identity and hook override, and do not alter a visible gate; conclusion=no concrete in-scope failure is apparent in the supplied diff, though negative-control test results were not supplied",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SAR5hA",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-SAR5hA",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

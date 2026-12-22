@@ -12,12 +12,23 @@ SCRIPT="$REPO_ROOT/scripts/repo-residue-sweep.js"
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.autopilot"
 unset AUTOPILOT_RESIDUE_AUTO_REAP AUTOPILOT_RESIDUE_RECENT_HOURS AUTOPILOT_RESIDUE_DELETE_BRANCHES
 export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
+# Hermetic seat table: the auto run must not depend on the host's fleet daemon (a sandbox host
+# without a live courier answers `fleet peers --json` with a non-JSON error line and every judged
+# worktree would keep for `seat_table_unavailable`). The fake prints an EMPTY member table.
+FAKE_BIN="$TEST_TMP/bin"; mkdir -p "$FAKE_BIN"
+printf '#!/bin/sh\necho '\''{"members":[]}'\''\n' > "$FAKE_BIN/fleet"
+chmod +x "$FAKE_BIN/fleet"
+export AUTOPILOT_FLEET_BIN="$FAKE_BIN/fleet"
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"
 G() { git -C "$SBX" -c user.email=t@t -c user.name=t "$@"; }
 jx() { printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const v=eval(process.argv[1]);process.stdout.write(typeof v==="string"?v:JSON.stringify(v));})' "$2"; }
 
 G init -q -b develop
 G config core.logAllRefUpdates true
+# The shared verdict (2026-12-22 incident rules) judges origin ancestry on every automatic
+# removal: the fixture repo is its own origin, so the round-start fetch draws
+# refs/remotes/origin/develop and the integrated tips (at BASE == the develop tip) pass it.
+G remote add origin "$SBX"
 echo a > "$SBX/a.txt"; G add a.txt; G commit -q -m base
 BASE="$(G rev-parse HEAD)"
 
@@ -191,13 +202,20 @@ PATH="$WRAP:$PATH" node "$SCRIPT" reap --repo "$SBX" --auto --yes --json >/dev/n
 [ ! -d "$TEST_TMP/wt-nm-noforce" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "no-force: clean unmarked worktree must still be removed"
 grep -F -- '--force' "$TEST_TMP/git-argv.log" | grep -q 'worktree' && fail "no-force: unmarked removal must not invoke worktree remove --force" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 
-# negative control: drop the (b) clean gate; dirt after classification must make the dirty-keep assertion go red
+# negative control: drop the (b) clean gate; dirt after classification must make the dirty-keep assertion go red.
+# The shared verdict (2026-12-22 incident rules) is collapsed in the same mutant: its cleanliness
+# leg would otherwise catch the late dirt first (kept 'unmerged_content') and the
+# removal-time re-check the control exists to exercise would never be reached.
 MUT="$TEST_TMP/mut-clean"; mkdir -p "$MUT/scripts"; ln -s "$REPO_ROOT/src" "$MUT/src"
 for f in "$REPO_ROOT"/scripts/*; do ln -s "$f" "$MUT/scripts/$(basename "$f")"; done
 rm -f "$MUT/scripts/repo-residue-sweep.js"
+# One sed command per call (lib.sh rule): first copies src→dest, the second mutates the copy in place.
 sed_mutant "$SCRIPT" "$MUT/scripts/repo-residue-sweep.js" \
   's/^function noMarkerWorktreeClean(worktree) {$/function noMarkerWorktreeClean(worktree) { return { state: "clean" }; \/\/ MUTANT: (b) clean gate removed/' \
   || fail "clean-gate mutation did not apply"
+sed_mutate "$MUT/scripts/repo-residue-sweep.js" \
+  's/^function autoRemovalVerdict(mainPath, row, ctx) {$/function autoRemovalVerdict(mainPath, row, ctx) { return { ok: true, code: "auto_verdict_ok", basis: {} }; \/\/ MUTANT: shared verdict collapsed/' \
+  || fail "verdict-collapse mutation did not apply"
 MSBX="$TEST_TMP/mut-repo"; mkdir -p "$MSBX"
 M() { git -C "$MSBX" -c user.email=t@t -c user.name=t "$@"; }
 M init -q -b develop
@@ -238,6 +256,9 @@ sed_mutant "$SCRIPT" "$MUT2/scripts/repo-residue-sweep.js" \
 FSBX="$TEST_TMP/mut-force-repo"; mkdir -p "$FSBX"
 F() { git -C "$FSBX" -c user.email=t@t -c user.name=t "$@"; }
 F init -q -b develop
+# the shared verdict deletes nothing without a fetchable remote mainline: the fixture repo is its
+# own origin, so the round-start fetch draws origin/develop and the at-the-tip worktree passes
+F remote add origin "$FSBX"
 echo a > "$FSBX/a.txt"; F add a.txt; F commit -q -m base
 FBASE="$(F rev-parse HEAD)"
 F worktree add -q "$TEST_TMP/wt-mut-force" -b mut-force "$FBASE" 2>/dev/null
@@ -256,5 +277,39 @@ chmod +x "$WRAP/git"
 PATH="$WRAP:$PATH" node "$MUT2/scripts/repo-residue-sweep.js" reap --repo "$FSBX" --auto --yes --json >/dev/null
 [ -f "$TEST_TMP/force-seen" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "negative control: --force mutant must be observed as an attempted unsafe removal"
 [ -d "$TEST_TMP/wt-mut-force" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "negative control: intercepting --force must not require destroying the worktree"
+
+# vhookcut3 (PM 01MAEKBCP6): unmarked, DETACHED, clean, HEAD three unmerged commits ahead of the
+# REMOTE mainline — the shared verdict's origin-ancestry leg keeps it. A separate bare remote is
+# what makes "integrated locally, absent remotely" expressible: local develop carries the three
+# commits, origin/develop does not, and the round's own fetch cannot close that gap.
+V="$TEST_TMP/vhook"; VR="$TEST_TMP/vhook-remote.git"
+git init -q --bare -b develop "$VR"
+git init -q -b develop "$V"
+VG() { git -C "$V" -c user.email=t@t -c user.name=t "$@"; }
+VG remote add origin "$VR"
+echo v > "$V/v.txt"; VG add v.txt; VG commit -q -m vbase
+# the sandbox ships an EMPTY GIT_ALLOW_PROTOCOL, which makes git refuse the file transport before
+# any -c protocol.*.allow is read: the fixture's own push over a local path needs it re-allowed
+GIT_ALLOW_PROTOCOL=file VG push -q origin develop
+for i in 1 2 3; do echo "$i" > "$V/v$i.txt"; VG add "v$i.txt"; VG commit -q -m "vhookcut3-ahead$i"; done
+VG worktree add -q --detach "$TEST_TMP/wt-vhookcut3" develop
+age_wt "$TEST_TMP/wt-vhookcut3"
+# --integration-ref develop is explicit (the push above already drew origin/develop, the default):
+# the run also proves an explicit integration ref does NOT relax the verdict's origin-ancestry leg
+OUTV="$(node "$SCRIPT" reap --repo "$V" --auto --yes --integration-ref develop --json)"; RCV=$?
+assert_eq "$RCV" "0" "vhookcut3: the keep is not an error"
+[ -d "$TEST_TMP/wt-vhookcut3" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "vhookcut3: detached HEAD three unmerged commits ahead of the remote mainline must stay"
+assert_eq "$(jx "$OUTV" 'j.kept.find(k=>k.path&&k.path.endsWith("/wt-vhookcut3")).why')" "head_not_on_remote_mainline" "vhookcut3: kept by the origin-ancestry leg"
+
+# the removal record precedes the delete (PM 01MAEKBCP6): an UNWRITABLE removal log keeps the
+# unmarked worktree and says so. The log path made a DIRECTORY is the deterministic unwritable
+# shape (a chmod keep-permission does not bind a root-run sandbox).
+mk_wt nm-logfail
+age_wt "$TEST_TMP/wt-nm-logfail" nm-logfail
+rm -f "$HOME/.autopilot/autopilot/worktree-removals.jsonl"; mkdir -p "$HOME/.autopilot/autopilot/worktree-removals.jsonl"
+OUTLF="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes --json)"
+[ -d "$TEST_TMP/wt-nm-logfail" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "removal log: a failed append must keep the unmarked worktree"
+assert_eq "$(jx "$OUTLF" 'j.kept.find(k=>k.path&&k.path.endsWith("/wt-nm-logfail")).why')" "removal_log_write_failed" "removal log: failed append keeps with removal_log_write_failed"
+rmdir "$HOME/.autopilot/autopilot/worktree-removals.jsonl"
 
 finalize_test

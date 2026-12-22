@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=mergedBranchSkipsRecent in scripts/repo-residue-sweep.js and platforms/codex/plugin/scripts/repo-residue-sweep.js plus the added regression case in hooks/tests/residue-recent-activity.test.sh; evidence=both script copies carry identical blob hashes (c0bdf5511d..46a208f993) adding --first-parent to git rev-list --merges --parents so traversal follows only the integration branch mainline while still printing all parents of each mainline merge commit, and the test constructs a side-branch sync merge of a develop commit merged --no-ff back to integration and asserts a fresh worktree at that develop commit stays live without disrupting subsequent test fixtures; conclusion=the change cleanly prevents side-branch sync commits from misclassifying integration-branch worktrees as merged tips and no in-scope defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ZHWvUT",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ZHWvUT",
       "error": null,
       "usage": {
         "total_tokens": 6972,

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=SANDBOX_ARGV in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh; both NONCLAUDE_HOME_DENY_PREFIX arms in scripts/lib/nonclaude-home-deny.sh and the plugin mirror; orphan spawn, ORPHAN_PAT pgrep, and the no---unshare-pid control in hooks/tests/dispatch-hetero-bwrap-pidns.test.sh; evidence=argv is bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc with --proc kept, and each deny arm places --unshare-pid on the next line after --die-with-parent; spawn_marker_orphan runs exec -a \"$ORPHAN_MARK\" /usr/bin/sleep 300 so argv[0] is the marker; the host judge is pgrep -f \"$ORPHAN_PAT\" (last character classed, so the pattern text cannot self-match); an empty NEG_SEEN on the shared-namespace control SKIPs; spec records mainline rc=0 with 11 assertions and only the behavioral increment is the 11th after 10 static passes, so that control saw the orphan and the --unshare-pid probe saw zero; conclusion=the prior blind zero-count is closed because a miss on the shared-namespace orphan cannot pass, and the delta has no remaining in-scope correctness, security, or completeness failure",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-vL52S4",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-vL52S4",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

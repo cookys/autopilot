@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=CLI roster-source validation, qualified-seat forwarding, bare-seat qualification, negative controls, and Codex mirror parity; evidence=empty and absent trailing roster paths exit 2 before computation, slash-qualified addresses retain their host suffix, bare names retain roster lookup, the added tests assert forwarded addresses and CLI rejection, and both production diffs are identical; conclusion=the specified failure cases are corrected without weakening existing gates or introducing a demonstrated product regression",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8cfU4N",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-8cfU4N",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

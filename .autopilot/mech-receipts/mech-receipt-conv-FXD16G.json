@@ -20,7 +20,7 @@
         "🔵 [d16-spawn-lower-bound] CUT/FOLLOW-UP The mirrored spawn checks now accept fewer calls than expected, so a missing probe can escape these assertions. Restore exact counts for deterministic cases in the canonical test and regenerate the mirror. This is test coverage only, excluded from the current convergence gate.\nclass: weakened-spawn-assertion\nclass_sites: [\"platforms/codex/plugin/scripts/fixinv/test_D16.py:274\",\"platforms/codex/plugin/scripts/fixinv/test_D16.py:277\"]"
       ],
       "no_finding_proof": "checked=per-run measurement, ambiguity handling, negative control and mirror parity; evidence=both readers derive counts from recorded runs inside the AmbiguousEvidence handler, the injected [2,2,1,2] regression asserts exit 2 with the expected diagnostic and no traceback, and both file pairs have identical resulting Git blob hashes; conclusion=the changed reader handles inconsistent evidence correctly and the remaining test coverage concern is nonblocking under the frozen scope",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-R7qifO",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-R7qifO",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

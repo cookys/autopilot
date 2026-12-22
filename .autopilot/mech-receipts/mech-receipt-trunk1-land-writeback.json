@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/land-branch.js (extractFleetTask, writeTaskComment, appendLandRecord, writebackMergeResult, reapAfterLand, emit, main push/no-push paths), scripts/land-branch.test.js (all 7 tests and temp-HOME/PATH isolation), skills/finish-flow/SKILL.md, skills/dev-flow/references/hetero-loops.md, docs/scripts-inventory.md, docs/dev/scripts-index.md, and file-mode headers; evidence=extractFleetTask scopes git log strictly to HEAD^1..HEAD^2, both writebackMergeResult call sites derive target via mergeTargetBranch(opts.baseRef, opts.remote) and pass space-free cleanup statuses (partial:not-pushed, partial:skipped-keep-branch, partial:skipped-protected, partial:reap-failed, ok), writebackMergeResult checks both fleetResult.ok and recordResult.ok, land-branch.test.js runs under a temp HOME with fake fleet prepended to PATH (including a no-FLEET_BIN PATH-resolution test, a non-ID --fleet-task trailer-extraction test, a HEAD^1 targetTask negative control, fleet-failure and local-record-failure negative controls, and a no-push cleanup test), SKILL.md replaces manual merge steps with land-branch.js JSON output reading, and no existing file permissions changed; conclusion=all five round-1 MUST-FIX items and all original spec requirements are satisfied with no concrete in-scope failure remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-xr66DS",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-xr66DS",
       "error": null,
       "usage": {
         "total_tokens": 32918,

@@ -10,6 +10,7 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 # RED (second commit, base 499b0ce4f): 26 passed, 12 failed (hetero cc-shim, probe cc-shim and claude-native lacked --strict-mcp-config; probe lacked FLEET_*; qualification-review-provider claude child had no FLEET_*).
 # RED (third pass, base 3b7d283b0): 39 passed, 15 failed (probe-todo-tools-pin, run-eval-batch, probe-skill-frontmatter-portability lacked --strict-mcp-config and FLEET_*; run-skill-opt run_loop env had no FLEET_*). profile-context-isolation.test.sh also red at 3b7d283b0: child claude env "||" instead of ephemeral|profile-parent-1|profile-run.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 export AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1
 eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
 

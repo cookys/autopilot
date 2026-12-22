@@ -6,6 +6,7 @@
 # (costs.jsonl -> cost reader), and a regex scan of every written jsonl/manifest for token- or email-like strings.
 # RED on the base: manifests had no fleet_task/pool/commit, cost rows no run_id/fleet_task/lane, readers dropped them.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"

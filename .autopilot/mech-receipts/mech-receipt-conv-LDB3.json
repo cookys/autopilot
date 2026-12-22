@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/local-dispatch-board.js, platforms/codex/plugin/scripts/local-dispatch-board.js, scripts/local-dispatch-board.test.js, docs/scripts-inventory.md across LDB3 convergence surfaces (fleet+gateway merge order and TOTAL propagation, stream overflow and mid-body socket reset settling, multi-identity same-seat accumulation, map source precedence/errors, id-formula resolution, ambient env test isolation, mirror parity, and existing test gates); evidence=both script copies match at identical git blob hash 5dde54daf8, main() runs mergeFleet before mergeGateway and copies computed gw_* sums onto merged.total while preserving the pre-merge total anchor for dispatch-board-fleet.test.sh negative controls, fetchGatewayJson rejects immediately before res.destroy() on >1 MiB bodies and attaches res.on('error') for mid-body resets, mergeGateway accumulates multiple identities per seat, run()/runAsync() clear LOCAL_GATEWAY_*_URL by default with regression tests (m)-(p) covering each fix, and existing plain/JSON assertions remain intact with stricter reason-line coverage; conclusion=all in-scope correctness, resilience, mirror consistency, and non-regression requirements are satisfied with no MUST-FIX remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-oOGSPG",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-oOGSPG",
       "error": null,
       "usage": {
         "total_tokens": 54269,

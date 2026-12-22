@@ -48,7 +48,7 @@ OUT="$(run_pool AUTOPILOT_ACCOUNT=singularaion bash "$SCRIPT" --role implementer
 assert_not_contains "$OUT" 'pool-route'          "(b) --tree table never pool-routed"
 
 # (c) private lane never resolves to kimi / Chinese-model engines
-for lane in 308 mple2 msn thinksmart alfred; do
+for lane in private-demo private-demo-2; do
   OUT="$(run_pool AUTOPILOT_ACCOUNT=singularaion AUTOPILOT_LANE=$lane bash "$SCRIPT" --role hands)"
   case "$OUT" in *'"engine":"agy"'*|*'"engine":"codex"'*) ok=1;; *) ok=0;; esac
   assert_eq "1" "$ok"                            "(c) private lane $lane mechanical -> codex/agy"
@@ -61,9 +61,9 @@ cat > "$OVERRIDE_FILE" <<'CFG'
 | hands | kimi-code/k3 | default |
 | fast-worker | glm-5.3 | default |
 CFG
-OUT="$(run_pool AUTOPILOT_LANE=308 bash "$SCRIPT" --role hands)"
+OUT="$(run_pool AUTOPILOT_LANE=private-demo bash "$SCRIPT" --role hands)"
 assert_not_contains "$OUT" "kimi"                "(c) private lane: override row naming kimi is refused"
-OUT="$(run_pool AUTOPILOT_LANE=alfred bash "$SCRIPT" --role fast-worker)"
+OUT="$(run_pool AUTOPILOT_LANE=private-demo bash "$SCRIPT" --role fast-worker)"
 assert_not_contains "$OUT" "glm"                 "(c) private lane: override row naming glm is refused"
 OUT="$(run_pool AUTOPILOT_LANE=autopilot bash "$SCRIPT" --role hands)"
 assert_contains "$OUT" "kimi-code/k3"            "(c) non-private lane keeps the override row"
@@ -79,15 +79,19 @@ echo '{"enabled":false}' > "$TEST_TMP/off.json"
 OUT="$(run_pool AUTOPILOT_ACCOUNT=singularaion AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/off.json" bash "$SCRIPT" --role hands)"
 assert_eq "$BASE_HANDS" "$OUT"                   "(d) config enabled:false: identical to unrouted output"
 
-# (e) the routed output still passes through the data-class gate (finish_ok)
+# (e) the routed output still passes through the data-class gate (finish_ok); transcript is Claude only
 OUT="$(run_pool AUTOPILOT_ACCOUNT=singularaion bash "$SCRIPT" --role hands --data-class transcript)"; EC=$?
-assert_eq "0" "$EC"                              "(e) routed + allowed data class: exit 0"
-assert_contains "$OUT" '"source":"pool-route"'   "(e) routed + allowed data class: still routed"
+assert_eq "3" "$EC"                              "(e) routed non-Claude + transcript: gate refuses (exit 3)"
+assert_contains "$OUT" "only Claude allowed"     "(e) routed transcript refusal says only Claude"
+assert_not_contains "$OUT" '"engine"'            "(e) refused routed output prints no JSON"
+OUT="$(run_pool AUTOPILOT_ACCOUNT=singularaion bash "$SCRIPT" --role planner --data-class transcript)"; EC=$?
+assert_eq "0" "$EC"                              "(e) Claude + transcript: exit 0"
+assert_contains "$OUT" '"model":"sonnet"'        "(e) Claude transcript still resolves"
 OUT="$(run_pool AUTOPILOT_ACCOUNT=singularaion bash "$SCRIPT" --role hands --data-class bogus)"; EC=$?
 assert_eq "3" "$EC"                              "(e) routed + unknown data class: refused exit 3"
 assert_not_contains "$OUT" '"engine"'            "(e) refused routed output prints no JSON"
 cat > "$TEST_TMP/cn-route.json" <<'CFG'
-{"enabled":true,"pools":["singularaion"],"roles":["hands"],"engines":[{"engine":"kimi","pool":"kimi","runner":"kimi","model":"kimi-code/k3"}],"private_lanes":[],"private_allowed_engines":["codex","agy","claude"],"private_barred_model_pattern":"kimi"}
+{"enabled":true,"pools":["singularaion"],"roles":["hands"],"engines":[{"engine":"kimi","pool":"kimi","runner":"kimi","model":"kimi-code/k3"}],"private_allowed_engines":["codex","agy","claude"],"private_barred_model_pattern":"kimi"}
 CFG
 OUT="$(run_pool AUTOPILOT_ACCOUNT=singularaion AUTOPILOT_POOL_MECH_ROUTE_CONFIG="$TEST_TMP/cn-route.json" bash "$SCRIPT" --role hands --data-class transcript)"; EC=$?
 assert_eq "3" "$EC"                              "(e) routed Chinese-model engine + transcript: gate refuses (exit 3)"
@@ -178,10 +182,11 @@ assert_contains "$OUT" '"source":"project"'        "(e) project row still wins u
 assert_contains "$OUT" '"model":"haiku"'           "(e) project row model kept"
 unset OVERRIDE_FILE
 
-# (f) data-class gate still applies to the routed engine
+# (f) data-class gate still applies to the routed engine; transcript is Claude only
 OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer --data-class transcript)"; EC=$?
-assert_eq "0" "$EC"                                "(f) grok + transcript (xai allowed): exit 0"
-assert_contains "$OUT" '"engine":"grok"'           "(f) still routed"
+assert_eq "3" "$EC"                                "(f) routed grok + transcript (non-Claude): exit 3"
+assert_contains "$OUT" "only Claude allowed"      "(f) grok transcript refusal says only Claude"
+assert_not_contains "$OUT" '"engine"'             "(f) refused routed output prints no JSON"
 OUT="$(run_pool AUTOPILOT_ACCOUNT=poola AUTOPILOT_QUOTA_JSON_FILE="$HIGH" bash "$SCRIPT" --role implementer --data-class bogus)"; EC=$?
 assert_eq "3" "$EC"                                "(f) routed + unknown data class: exit 3"
 assert_not_contains "$OUT" '"engine"'              "(f) refused routed output prints no JSON"

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=sandbox×fleet-readonly×runner gate matrix, both codex argv sites plus detached declare -p, stdout-only ticket prefetch and prompt prepend before the outbound scan, temp reap, mirror blobs, and the new green/red/keep controls; evidence=off+fleet-readonly still dies with the old bwrap message while read-only refuses non-codex and a missing pair flag before any worktree, and the bwrap runner check is unchanged; CODEX_RO_SANDBOX_ARG is (--sandbox read-only) only on that branch and the write bypass otherwise, expanded at both run_worker sites via ${8+\"$8\"} ${9+\"$9\"} and forwarded with declare -p; task show is $(timeout …) with no 2>&1, done-when discards stderr and a non-zero exit does not fail the dispatch, and the ticket file is prepended to PROMPT_FILE before outbound-secret-scan.js; both temps are removed in cleanup and abort_dispatch; both script copies land on blob f59d8c007a; the test computes worktree counts from git porcelain and goes red if the bypass remains, if stderr is merged into the ticket, or if the three refusals stop exiting 2; conclusion=the frozen CRO contract (pair flag, CLI read-only argv, stdout-only prefetch, fail-closed refusals, preserved bwrap and write-bypass gates, identical mirrors, negative controls that fail if the fix is reverted) is met and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ZalUeg",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ZalUeg",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

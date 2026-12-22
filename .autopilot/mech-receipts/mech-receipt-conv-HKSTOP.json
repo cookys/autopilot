@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=bench 腳本,Codex 鏡像,兩份腳本索引及全部差異中的殘留引用; evidence=交付差異未包含 bench-stop-aggregator.sh,其鏡像或索引列,bench-stop-agg 與 bench-seat 僅為測試識別值,未提供 sync-all 執行結果; conclusion=就所附差異,無 bench 腳本出貨或懸空引用,符合本輪限定審查範圍",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ar1DwM",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ar1DwM",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

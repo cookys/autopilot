@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=G1 qualification-row and manifest counting, malformed-input refusal, read-only state, main flag gating, and the scripts/ vs platforms/codex/plugin/scripts/ mirror; evidence=fixture trace gives failures 1 (reviewer failed row skipped) and unqualified 1 (only the bad implementer manifest; good seat admitted), exit 0, and no state write, while non-array {} returns exit 2 without a zero failure line; both js hunks match and run() plus the g4 early return stay in place unless --qualified-file is set; conclusion=counts come from the files, removing the branch or reporting a fake zero fails the new tests, the mirror matches, and no existing gate is widened",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-hOXJgK",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-hOXJgK",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

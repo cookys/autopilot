@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=CLI argument defaults and mappings, conflict test isolation, documentation and Codex mirror consistency; evidence=both CLI option sets survive conflict resolution, the absorption test derives its remote SHA from Git and asserts failure with an unchanged remote and clean worktree, the recorder test retains its separate fixture, and both mirrored file pairs have identical resulting blob hashes; conclusion=the supplied diff resolves the conflicts without weakening existing gates or introducing a reachable product failure",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-JwAgVv",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-JwAgVv",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -79,9 +79,9 @@ test('no Lane: header in an autopilot checkout is an internal lane, not private'
   assert.doesNotMatch(runLane('autopilot'), /private lane/);
   assert.doesNotMatch(runLane('elsewhere', { AUTOPILOT_LANE: 'autopilot' }), /private lane/);
 });
-test('negative control: an unregistered repo directory and the 308 lane stay Claude-only', () => {
+test('negative control: an unregistered repo directory and the private-demo lane stay Claude-only', () => {
   assert.match(runLane('some-unregistered-repo'), /private lane \(some-unregistered-repo\)/);
-  assert.match(runLane('308'), /private lane \(308\)/);
+  assert.match(runLane('private-demo'), /private lane \(private-demo\)/);
 });
 
 test('one exhausted pool plus an uncertain real reading allows and records both pools', () => {

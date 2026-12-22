@@ -2,7 +2,9 @@
 // data-class-policy.js — allowlist for transcript content (AR layer 2, fleet task 01M7DJQ5SMD4FETKXVYW38P1HD).
 //
 // scripts/lib/data-class-policy.json is the only policy. transcript.mode is "allow";
-// families outside that list are refused, including unknown and any new vendor.
+// transcript is Claude only (families: anthropic); families outside that list are refused,
+// including unknown and any new vendor. Published pool bytes cannot widen it: model-pool
+// caps transcript.families at anthropic. Private-lane PRIVATE_ALLOWED_FAMILIES is separate.
 // deny_families is the second lock (zhipu, moonshot, minimax, alibaba, deepseek, meituan, qoder).
 // It must cover cn-model-dispatch-gate BARRED_FAMILIES — that array stays the cloud-dispatch
 // list; this file is the transcript list, and loadPolicy() refuses a policy that drops a barred id.
@@ -142,7 +144,8 @@ function classify(name, policy, cls) {
   const why = [];
   if (!allowOk) why.push('not in allowlist');
   if (denied) why.push('deny list');
-  return { ok: false, family, name, why: why.join('; ') || 'refused' };
+  const detail = why.join('; ') || 'refused';
+  return { ok: false, family, name, why: cls === 'transcript' ? `${detail}; only Claude allowed` : detail };
 }
 
 function verdict(engine, endpoint, cls, policy) {
@@ -160,7 +163,8 @@ function verdict(engine, endpoint, cls, policy) {
     probes.push({ kind: 'endpoint', name: ep, model: endpointModelName(ep) });
   }
   if (!probes.length) {
-    return { ok: false, family: 'unknown', reason: `data-class ${c}: refused (no engine) family=unknown (not in allowlist)` };
+    const tail = c === 'transcript' ? '; only Claude allowed' : '';
+    return { ok: false, family: 'unknown', reason: `data-class ${c}: refused (no engine) family=unknown (not in allowlist${tail})` };
   }
   let last = null;
   for (const p of probes) {
@@ -180,7 +184,8 @@ function checkNames(names, endpoint, cls, policy) {
     if (n && !list.includes(n)) list.push(n);
   }
   if (!list.length && !endpoint) {
-    return { ok: false, family: 'unknown', reason: `data-class ${cls}: refused (no engine) family=unknown (not in allowlist)` };
+    const tail = cls === 'transcript' ? '; only Claude allowed' : '';
+    return { ok: false, family: 'unknown', reason: `data-class ${cls}: refused (no engine) family=unknown (not in allowlist${tail})` };
   }
   let last = null;
   for (const n of list) {
@@ -191,8 +196,8 @@ function checkNames(names, endpoint, cls, policy) {
   return last;
 }
 
-function loadLanes() {
-  const overridePath = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH;
+function loadLanes(env = process.env) {
+  const overridePath = (env || process.env).AUTOPILOT_DATA_CLASS_LANES_PATH;
   if (!overridePath) {
     try {
       return routingTable.lanes();
@@ -232,6 +237,22 @@ function laneEntry(lane, lanesMap) {
     origin: (entry && entry.origin) || '',
     registered: true,
   };
+}
+
+// A named lane is private when it is registered private or unregistered (the private default).
+// Unreadable or corrupt lanes registry: a named lane fails closed to private (never permissive);
+// an empty lane name keeps the old behaviour (not private). lanesMap may be a pre-loaded registry
+// (callers that already read it); when omitted the registry is loaded here. `env` (default
+// process.env) selects the registry override; a pre-loaded lanesMap wins over it.
+function laneIsPrivate(lane, lanesMap, env = process.env) {
+  const key = String(lane || '').trim().toLowerCase();
+  if (!key) return false;
+  let lanes = lanesMap;
+  if (lanes === undefined) {
+    try { lanes = loadLanes(env); } catch { return true; }
+  }
+  const entry = laneEntry(key, lanes);
+  return !entry.registered || entry.data_class === 'private';
 }
 
 const PRIVATE_ALLOWED_FAMILIES = ['anthropic', 'openai', 'google', 'xai'];
@@ -304,10 +325,8 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
     };
   }
   if (dataClass === 'transcript') {
-    if (!(info.origin === 'local-glm-5.3-flash' && names.length && names.every(isLocalGlm53) && info.data_class === 'internal')) {
-      const tv = checkNames(names, endpoint || '', 'transcript', policy);
-      if (!tv.ok) return { ok: false, data_class: info.data_class, family: tv.family, reason: tv.reason };
-    }
+    const tv = checkNames(names, endpoint || '', 'transcript', policy);
+    if (!tv.ok) return { ok: false, data_class: info.data_class, family: tv.family, reason: tv.reason };
   }
 
   // Restricted = private lanes plus infrastructure lanes (PM ledger a2c3593e: host facts stay off cloud Chinese models).
@@ -353,6 +372,12 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
     return { ok: true, data_class: 'private', family: famOf(names[0]), reason: '' };
   }
 
+  // Restore the develop exception for an internal lane whose origin is the local GLM-5.3-Flash
+  // endpoint. It applies only without a transcript data class; transcript is refused first above.
+  if (dataClass !== 'transcript' && info.origin === 'local-glm-5.3-flash' && names.length && names.every(isLocalGlm53)) {
+    return { ok: true, data_class: 'internal', family: 'zhipu', reason: '' };
+  }
+
   // internal (public) lane: operator 2026-11-25 "private data stays off Chinese models, nothing else is restricted".
   // The transcript allowlist applies only when the task reads transcripts (dataClass === 'transcript').
   if (dataClass !== 'transcript') {
@@ -367,9 +392,6 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
       };
     }
     return { ok: true, data_class: 'internal', family: famOf(names[0]), reason: '' };
-  }
-  if (info.origin === 'local-glm-5.3-flash' && names.length && names.every(isLocalGlm53)) {
-    return { ok: true, data_class: 'internal', family: 'zhipu', reason: '' };
   }
   const v = checkNames(names, endpoint || '', 'transcript', policy);
   return { ok: v.ok, data_class: 'internal', family: v.family, reason: v.reason };
@@ -513,6 +535,14 @@ function take(argv, i) {
   return next;
 }
 
+// When the repo side decides, say so plainly: the verdict names the repo's data class and the
+// --repo-dir it came from. A bare private/infra label would blame the brief Lane, which may not exist.
+function repoBlockedReason(reason, repoDir, dataClass) {
+  const m = String(reason || '').match(/^data-class-lane: (.*)$/);
+  const detail = m ? m[1] : String(reason || '');
+  return `data-class-lane: repo (${repoDir}) is ${dataClass || 'private'}: ${detail}`;
+}
+
 function main(argv) {
   if (argv.length === 0 || argv[0] === '-h' || argv[0] === '--help') {
     process.stdout.write('usage: data-class-policy.js check --engine E [--model M] [--endpoint EP] --data-class NAME\n');
@@ -555,11 +585,41 @@ function main(argv) {
     }
   }
   if (cmd === 'check-lane') {
-    if (!lane && promptFile) lane = laneFromPromptFile(promptFile);
-    if (!lane && repoDir) lane = laneFromRepo(repoDir);
-    const v = checkLane({ lane, engine, model, endpoint, dataClass: cls, runner }, loadPolicy(), loadLanes());
+    const briefLane = lane || (promptFile ? laneFromPromptFile(promptFile) : '');
+    // With --repo-dir the repo-inferred lane (laneFromRepo) counts too: the stricter of the
+    // brief Lane and the repo wins, and an uninferable repo (no remote, unknown remote) is
+    // private — it must not be outvoted by an internal brief Lane. A --lane-only call keeps
+    // the old single-source behaviour.
+    const repoLane = repoDir ? laneFromRepo(repoDir) : undefined;
+    let effective = briefLane;
+    let repoBlocked = false;
+    let repoDataClass = '';
+    if (repoLane !== undefined) {
+      if (!briefLane) {
+        // No brief Lane to outvote the repo: the repo-inferred seat is the only evidence, so it
+        // decides alone (an uninferable repo gives '' and fails closed as private). An empty
+        // brief Lane used to be treated as private and overrode the repo's internal seat.
+        effective = repoLane;
+        repoBlocked = true;
+        repoDataClass = laneEntry(repoLane, loadLanes()).data_class;
+      } else {
+        const briefInfo = laneEntry(briefLane, loadLanes());
+        const repoInfo = laneEntry(repoLane, loadLanes());
+        const restricted = (e) => e.data_class === 'private' || e.data_class === 'infra';
+        // The stricter side wins: repo private/infra over brief internal; brief private/infra
+        // keeps the brief verdict; both internal keeps the brief verdict.
+        if (restricted(repoInfo) && !restricted(briefInfo)) {
+          effective = repoLane;
+          repoBlocked = true;
+          repoDataClass = repoInfo.data_class;
+        } else {
+          effective = briefLane;
+        }
+      }
+    }
+    const v = checkLane({ lane: effective, engine, model, endpoint, dataClass: cls, runner }, loadPolicy(), loadLanes());
     if (!v.ok) {
-      process.stderr.write(`${v.reason}\n`);
+      process.stderr.write(`${repoBlocked ? repoBlockedReason(v.reason, repoDir, repoDataClass) : v.reason}\n`);
       return 3;
     }
     return 0;
@@ -579,7 +639,7 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { famOf, registryFamily, laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
+module.exports = { famOf, registryFamily, laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, laneIsPrivate, checkLane, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
 
 if (require.main === module) {
   try {

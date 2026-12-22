@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=local_sandbox_endpoint_for_model and apply_runner_local in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh; the new no-endpoint qwen4-a3b and qwen-local cases in hooks/tests/dispatch-hetero-part5.test.sh; the umbrella refusal text evidence=the model is a node argv (argv[1] is the registry path, argv[2] is the model) and is not interpolated into JS; empty, unreadable, or unmatched input exits 0 and the caller sets qwen_local; a supplied --endpoint still uses the listed-name refusal; the qwen4 case asserts manifest endpoint qwen4_35b_local and the qwen-local case asserts qwen_local; both script copies carry the same lookup; the umbrella edit only lengthens the refusal string and stays inside double quotes conclusion=model-based local endpoint selection matches the stated contract and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-6muOgs",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-6muOgs",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

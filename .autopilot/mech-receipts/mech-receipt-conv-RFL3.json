@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=empty child-list caching, Git ref disambiguation, running-ticket exclusions, regression assertions and Codex mirror parity; evidence=the read flag records empty results, both Git refs are fully qualified, both additional running signals append their ticket IDs to fill_exclude, cases 13–14b exercise these changes, and both production diffs match; conclusion=static review identified no reachable in-scope product failure or weakened existing gate",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-iCuKoc",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-iCuKoc",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

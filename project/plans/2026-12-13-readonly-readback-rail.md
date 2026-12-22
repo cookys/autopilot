@@ -14,7 +14,7 @@ Frame：只寫計畫，本次不改任何腳本、hook 或文件（除了這一�
 | review rail 的姿勢 | `scripts/dispatch-review.sh:1-33` | 唯讀 sibling rail 的立場理由：輸入當 TEXT 內嵌進 prompt、空／壞輸出 fail-closed（`no_verdict` 絕不當成放過） |
 | 代跑協定 | `project/plans/2026-12-13-foreman-grok-backend.md` §2（已合 develop） | 「模型只出結構化決策、rail 照白名單代跑命令、結果回餵下一回合」；argv 用字串陣列不經 shell；白名單外 `decision_rejected` 回餵不算失敗 |
 | 本機席註冊 | `scripts/lib/local-sandbox-endpoints.json` | `qwen4_35b_local`（models 含 `qwen4-a3b`）已登記；本機守門只認這份名冊 |
-| x-lane 規則 | `references/hetero-dispatch.md:955` | 經 llm-gw 只有 `local` 路徑帶 x-lane；手寫 cc-shim 不帶會 401——新 rail 必須沿用 `--runner local` 的解析路徑 |
+| x-lane 規則 | `references/hetero-dispatch.md:955` | 經 `<gateway>` 只有 `local` 路徑帶 x-lane；手寫 cc-shim 不帶會 401——新 rail 必須沿用 `--runner local` 的解析路徑 |
 | fleet 讀命令 | `fleet task show <id> --json`、`fleet task done-when <id> show`、`fleet task accept <id> --check` | 全部唯讀、有現成 CLI；`accept --check` 的 `check: would_accept / would_refuse reason=<code>` 可當 done_when 核對的機械讀數 |
 
 ## 2. 形狀：新 rail `scripts/dispatch-readback.sh`（不選 hetero 新模式）

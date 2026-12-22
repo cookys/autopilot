@@ -1,11 +1,11 @@
 /**
- * permission-block-lib — the BLOCKED_ON_PERMISSION leg shared by hooks/awaiting-owner.js (Notification permission_prompt)
- * and scripts/permission-prompt-watch.js (pane-text fallback). Not a hook (`-lib.js` suffix). Built-ins + repo libs only.
+ * permission-block-lib — the BLOCKED_ON_PERMISSION leg shared by hooks/awaiting-owner.js (Notification permission_prompt).
+ * Not a hook (`-lib.js` suffix). Built-ins + repo libs only.
  *
  * A session stopped at a Claude Code permission dialog (even under bypass: "Dangerous rm operation on statically-unresolvable
  * target") waits for the operator's own answer. DETECTION ONLY: nothing here sends keys, answers a prompt or approves anything.
- * The state is carried by the session's attention entry (state: "BLOCKED_ON_PERMISSION", pane_id, cwd, summary = the command)
- * and by the watcher state record. A permission dialog is NOT an owner decision card: nothing here opens one.
+ * The state is carried by the session's attention entry (state: "BLOCKED_ON_PERMISSION", pane_id, cwd, summary = the command).
+ * A permission dialog is NOT an owner decision card: nothing here opens one.
  * Legacy cards opened by an older version (origin permission_prompt) are closed when the prompt ends: through the stored
  * pointer when the entry/state still carries decision_id, or — when the pointer is lost — on this session's Stop /
  * UserPromptSubmit / SessionEnd if no permission dialog is pending (closeOrphanCards).

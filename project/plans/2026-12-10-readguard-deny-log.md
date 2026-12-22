@@ -23,4 +23,4 @@ scope:
 ```
 
 ## Review log
-- grok-4.7 medium 一輪 SHIP-AS-IS，0 條（/fast/seats-twgame/tmp/gates/rgdl-rv.out）。
+- grok-4.7 medium 一輪 SHIP-AS-IS，0 條（/fast/seats-user/tmp/gates/rgdl-rv.out）。

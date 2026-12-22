@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=g1 umask-leaks, symlink-dir-bypass, hardlink-comment-preread, comment-dropped, comment-clip-chars, dest-not-under-state-root, no-secret-scan, and test-quote-break in both dispatch-hetero.sh copies, both outbox-collect.sh copies, hooks/tests/sandbox-outbox.test.sh, docs/scripts-inventory.md, and both config-keys.json; evidence=leaf mkdir is a subshell so case A still sees UMASK=0022, collect tests -L before -d and rejects file and directory symlinks whole, comments.jsonl is cj_ok only after regular/not-symlink/nlink=1 and is read only after the reject pass (hardlink-cj keeps the file, posts nothing, and does not echo line text), bad JSON and CR/LF/TAB dispatch_id set comments_failed_leaf and skip rm while a decoded text newline stays one quoted fleet argv, the clip is LC_ALL=C dd bs=1 count=3900 with COMMENT_MAX_BYTES=3900, default dest is state-root/collected/ticket and the inventory plus config-key notes match, leaf_secret_scan runs before copy and post and the scanner prints file:line:category never the secret (PEM and ghp_ + 36 alnum match the runtime-built fixtures), argv_for uses printf with a double-quoted OUTBOX format inside the single-quoted bash -c, and the mirrors are the same blobs 977952a84b, 97d801b7de, and 708d6b30b2; conclusion=the g1 fixes hold in both mirrors and no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ffh3HL",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ffh3HL",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

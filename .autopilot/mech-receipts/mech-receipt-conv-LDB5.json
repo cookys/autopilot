@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/local-dispatch-board.js, platforms/codex/plugin/scripts/local-dispatch-board.js, and scripts/local-dispatch-board.test.js across BACKEND_GROUPS/groupBackends, decodeIdentity/mergeGateway lane:<member> join and unregistered separation, main JSON/plain output, mirror parity, and negative-control test coverage; evidence=both script mirrors share identical git blob hashes (5dde54daf8..e6d7ccc8e2), backend counts and unregistered totals are dynamically accumulated from input fixtures rather than hardcoded, reverting any of the three production fixes breaks tests (m), (n), (d)/(k)/(l), or the new unregistered/no-id tests, and updated tests (d)/(e)/(k)/(l) preserve or tighten assertions without relaxing existing gates; conclusion=all LDB5 acceptance requirements and review-focus invariants are met with no in-scope MUST-FIX defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-fBpJdA",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-fBpJdA",
       "error": null,
       "usage": {
         "total_tokens": 34044,

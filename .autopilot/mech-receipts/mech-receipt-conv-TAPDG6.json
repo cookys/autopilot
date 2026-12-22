@@ -22,7 +22,7 @@
         "🔵 [setgid-readiness] CUT/FOLLOW-UP The fixed cumulative threshold of five starts and the early-exit assertion accepting any status except precondition_failed weaken the contention proof. Measure the initial start count and require an expected successful outcome. This is test timing and assertion strength only.\nclass: weak-contention-proof\nclass_sites: [\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:314\",\"hooks/tests/dispatch-hetero-ticket-lock.test.sh:328\"]"
       ],
       "no_finding_proof": "checked=lock-directory creation and reuse, effective ownership, symlink rejection, permission normalization, stat fallback, generated mirror and regression controls; evidence=both production copies have identical changes and invoke shared validation after mkdir, retain GNU and BSD stat forms, accept 0700 and 2700, and reject 2750 through the final exact mode comparison; conclusion=static inspection establishes no concrete reachable product failure in the supplied increment, and the remaining test issues are explicitly nonblocking under the frozen scope",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8pbxEe",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-8pbxEe",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

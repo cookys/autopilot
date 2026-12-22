@@ -22,6 +22,11 @@ for _git_cfg_i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   unset "GIT_CONFIG_KEY_${_git_cfg_i}" "GIT_CONFIG_VALUE_${_git_cfg_i}"
 done
 unset _git_cfg_i
+# lib.sh scrubs inherited address vars and does not set one by default; this suite
+# tests detection itself, so keep both address vars empty at the top and before
+# every env-free (whoami) case — a set address would short-circuit detection and
+# the whoami cases would stop exercising the whoami path. Cases that need an
+# address export it explicitly.
 unset FLEET_TRAIN_BUILD_HOST FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
 # The ticket lock lives at /tmp/autopilot-ticket-locks-<uid> by default, which a
 # read-only /tmp host cannot create; pin it under TEST_TMP (same as the other
@@ -39,6 +44,10 @@ mkdir -p "$EMPTY_SESSION_MODE_DIR"
 export AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR"
 unset AUTOPILOT_TIP_VERIFY_REQUIRE AUTOPILOT_TIP_VERIFY_GRACE_FILE AUTOPILOT_DISPATCH_TIP_VERIFY
 export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+# The run manifest lands under $AUTOPILOT_DISPATCH_RUNS_DIR (the ctl-detection
+# verdict + source are stamped there); point it at the test sandbox.
+export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"
+mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
 export AUTOPILOT_FLEET_TASK=01M8F07G74HH0N19TG1BPQPE59
 export DISPATCH_DETACH=0
 
@@ -114,7 +123,11 @@ reset_counts() {
   : > "$BUILD_BATS_COUNT"
   rm -f "$BUILD_MARKER"
   rm -f "$FLEET_STATE/task-text.txt" "$FLEET_STATE/progress.txt" \
-    "$FLEET_STATE/comments.jsonl" "$FLEET_STATE/intake.log" "$FLEET_STATE/intake.rc"
+    "$FLEET_STATE/comments.jsonl" "$FLEET_STATE/intake.log" "$FLEET_STATE/intake.rc" \
+    "$FLEET_STATE/whoami.log" "$FLEET_STATE/detect-whoami.log"
+  # Each case owns the runs dir, so a manifest assertion reads THIS case's file.
+  rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"/*.manifest.json
+  unset FAKE_FLEET_WHOAMI_COURIER FAKE_FLEET_WHOAMI_MODE FAKE_FLEET_WHOAMI_LOG FAKE_FLEET_DETECT_LOG
 }
 
 SBX="$TEST_TMP/repo"
@@ -139,7 +152,8 @@ git clone -q "$SBX_REMOTE" "$SBX_BUILD"
 
 VERIFY_MARKER="$TEST_TMP/verify-ran"
 mkdir -p "$SBX/.claude"
-cat > "$SBX/.claude/quality-gate-config.md" <<EOF
+restore_gate_config() {
+  cat > "$SBX/.claude/quality-gate-config.md" <<EOF
 ## Test Command
 \`\`\`bash
 bats "$TEST_TMP/dummy.bats"
@@ -147,6 +161,8 @@ printf 'gate\n' | xargs -P16 echo
 touch "$VERIFY_MARKER"
 \`\`\`
 EOF
+}
+restore_gate_config
 
 STUB="$TEST_TMP/agy-ctl-gate"
 cat > "$STUB" <<'EOF'
@@ -196,6 +212,28 @@ STATE="${FAKE_FLEET_STATE:?}"
 cmd="${1:-}"
 shift || true
 case "$cmd" in
+  whoami)
+    # Env-free ctl detection asks whoami --json for the courier; FAKE_FLEET_WHOAMI_COURIER
+    # (unset = the build-host courier) names this host. Logged so a case can prove
+    # whether whoami was asked at all.
+    printf '%s\n' "whoami $*" >> "${FAKE_FLEET_WHOAMI_LOG:-$STATE/whoami.log}"
+    # Only the ctl-detection ask (--json, no --session) counts toward the
+    # exactly-once assertion; other subsystems ask whoami too.
+    if [ "${1:-}" = "--json" ]; then
+      printf '1\n' >> "${FAKE_FLEET_DETECT_LOG:-$STATE/detect-whoami.log}"
+    fi
+    case "${FAKE_FLEET_WHOAMI_MODE:-}" in
+      hang) sleep 10 ;;
+      garbage) printf 'not json\n'; exit 0 ;;
+      fail) exit 1 ;;
+      json_error) printf '%s\n' '{"error":"cannot open /run/fleet.sock"}'; exit 0 ;;
+      text_error) printf '%s\n' 'error: missing /etc/fleet'; exit 0 ;;
+      text_courier) printf 'courier: %s\n' "${FAKE_FLEET_WHOAMI_COURIER:-build}"; exit 0 ;;
+    esac
+    printf '{"address":"testns/%s/lane--claude","courier":"%s"}\n' \
+      "${FAKE_FLEET_WHOAMI_COURIER:-build}" "${FAKE_FLEET_WHOAMI_COURIER:-build}"
+    exit 0
+    ;;
   dispatch)
     printf '1\n' >> "${FAKE_FLEET_COUNT:?}"
     printf '%s\n' "$*" >> "${FAKE_FLEET_DISPATCH_LOG:?}"
@@ -354,14 +392,162 @@ assert_neq "$EXIT" "0" "ctl: a decoy [ctl-gate] rc=0 in the task body must not p
 assert_contains "$(cat "$FLEET_STATE/comments.jsonl" 2>/dev/null)" "[ctl-gate] rc=1" "the real intake posted the true verdict [ctl-gate] rc=1"
 assert_eq "$(count_lines "$REMOTE_COUNT")" "1" "decoy-verdict case: exactly one remote dispatch"
 
+# --- (h) env-free ctl detection via fleet whoami ---
+# No FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS: whoami --json names a -ctl courier, so
+# the gate goes remote and local bats/xargs stay 0. Negative control for the
+# env-only detection (dropping the whoami ask makes this case run gates locally).
+reset_counts
+restore_gate_config
+rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
+export FAKE_FLEET_WHOAMI_COURIER="test-ctl"
+export FLEET_BIN="$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+run_case ctl-gate-whoami-ctl --gate-host "testns/build/lane--claude"
+assert_eq "$EXIT" "0" "whoami -ctl courier exits 0"
+assert_eq "$(count_lines "$BATS_COUNT")" "0" "whoami -ctl: local bats count is 0"
+assert_eq "$(count_lines "$XARGS_COUNT")" "0" "whoami -ctl: local xargs count is 0"
+assert_neq "$(count_lines "$REMOTE_COUNT")" "0" "whoami -ctl: remote runner was invoked"
+assert_file_absent "$VERIFY_MARKER" "whoami -ctl: local verify command never ran"
+assert_file_exists "$FLEET_STATE/detect-whoami.log" "whoami -ctl: ctl detection asked whoami"
+assert_eq "$(count_lines "$FLEET_STATE/detect-whoami.log")" "1" "whoami -ctl: ctl detection asked whoami exactly once"
+# The verdict and its source are stamped into this dispatch's manifest.
+_manifest_whoami="$(ls "$AUTOPILOT_DISPATCH_RUNS_DIR"/*.manifest.json 2>/dev/null | tail -n 1)"
+assert_file_exists "$_manifest_whoami" "whoami -ctl: a run manifest was written"
+assert_contains "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.ctl_host===true?"ctl_host=true":"ctl_host="+j.ctl_host)' "$_manifest_whoami")" "ctl_host=true" "whoami -ctl: manifest records ctl_host true"
+assert_contains "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write("ctl_host_source="+j.ctl_host_source)' "$_manifest_whoami")" "ctl_host_source=fleet" "whoami -ctl: manifest records source fleet"
+
+# --- (i) env-free non-ctl via whoami: gates run locally, as before ---
+reset_counts
+restore_gate_config
+rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_TRAIN_BUILD_HOST
+export FAKE_FLEET_WHOAMI_COURIER="build"
+export FLEET_BIN="$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+run_case nonctl-gate-local-whoami
+assert_eq "$EXIT" "0" "whoami build courier exits 0"
+assert_neq "$(count_lines "$BATS_COUNT")" "0" "whoami build: local bats ran"
+assert_neq "$(count_lines "$XARGS_COUNT")" "0" "whoami build: local xargs ran"
+assert_eq "$(count_lines "$REMOTE_COUNT")" "0" "whoami build: remote runner was not invoked"
+assert_file_exists "$VERIFY_MARKER" "whoami build: local verify command ran"
+_manifest_build="$(ls "$AUTOPILOT_DISPATCH_RUNS_DIR"/*.manifest.json 2>/dev/null | tail -n 1)"
+assert_contains "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.ctl_host===false?"ctl_host=false":"ctl_host="+j.ctl_host)' "$_manifest_build")" "ctl_host=false" "whoami build: manifest records ctl_host false"
+assert_contains "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write("ctl_host_source="+j.ctl_host_source)' "$_manifest_build")" "ctl_host_source=fleet" "whoami build: manifest records source fleet"
+
+# --- (j) env-free, whoami unreadable: stop before the worker, local gates stay 0 ---
+for _whoami_bad in hang garbage fail json_error text_error; do
+  reset_counts
+  rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+  unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
+  export FAKE_FLEET_WHOAMI_MODE="$_whoami_bad"
+  export FLEET_BIN="$FAKE_FLEET"
+  export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+  run_case ctl-detect-whoami-$_whoami_bad
+  assert_neq "$EXIT" "0" "whoami $_whoami_bad: exits non-zero before the worker"
+  assert_contains "$OUT" "cannot determine whether this host is ctl" "whoami $_whoami_bad: refusal names the cause"
+  assert_contains "$OUT" "FLEET_ADDRESS" "whoami $_whoami_bad: refusal carries the env remedy"
+  assert_eq "$(count_lines "$BATS_COUNT")" "0" "whoami $_whoami_bad: local bats count is 0"
+  assert_eq "$(count_lines "$REMOTE_COUNT")" "0" "whoami $_whoami_bad: remote runner was not invoked"
+done
+unset _whoami_bad
+
+# --- (k) no fleet binary: warn once, run locally ---
+reset_counts
+rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_TRAIN_BUILD_HOST
+export FLEET_BIN="/nonexistent/fleet-not-for-tests"
+unset AUTOPILOT_FLEET_BIN
+run_case nonctl-gate-local-no-fleet
+assert_eq "$EXIT" "0" "no fleet binary exits 0"
+assert_contains "$OUT" "warn: fleet CLI" "no fleet binary: warns on stderr"
+assert_contains "$OUT" "running gates locally" "no fleet binary: warning names local mode"
+assert_neq "$(count_lines "$BATS_COUNT")" "0" "no fleet binary: local bats ran"
+assert_file_exists "$VERIFY_MARKER" "no fleet binary: local verify command ran"
+_manifest_nofleet="$(ls "$AUTOPILOT_DISPATCH_RUNS_DIR"/*.manifest.json 2>/dev/null | tail -n 1)"
+assert_contains "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.ctl_host===false?"ctl_host=false":"ctl_host="+j.ctl_host)' "$_manifest_nofleet")" "ctl_host=false" "no fleet binary: manifest records ctl_host false"
+assert_contains "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write("ctl_host_source="+j.ctl_host_source)' "$_manifest_nofleet")" "ctl_host_source=no_fleet" "no fleet binary: manifest records source no_fleet"
+
+# --- (l) env set: whoami is never called ---
+reset_counts
+rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+export FLEET_ADDRESS="testns/buildhost/lane--claude"
+export FLEET_BIN="$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+run_case env-set-no-whoami
+assert_eq "$EXIT" "0" "env-set exits 0"
+# Only the bare `whoami --json` ask is ctl detection; other subsystems may ask
+# whoami too, but a set env address must never reach detection's ask.
+assert_file_absent "$FLEET_STATE/detect-whoami.log" "env-set: ctl detection never asks whoami"
+_manifest_env="$(ls "$AUTOPILOT_DISPATCH_RUNS_DIR"/*.manifest.json 2>/dev/null | tail -n 1)"
+assert_contains "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.ctl_host===false?"ctl_host=false":"ctl_host="+j.ctl_host)' "$_manifest_env")" "ctl_host=false" "env-set: manifest records ctl_host false"
+assert_contains "$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write("ctl_host_source="+j.ctl_host_source)' "$_manifest_env")" "ctl_host_source=env" "env-set: manifest records source env"
+
+# --- (m) plain-text whoami fallback: `courier: <name>` line ---
+# The fake fleet prints ONLY plain text (no JSON), so _ctl_courier_from_whoami
+# falls through to the `courier:` sed + case segment check. The segment check
+# once spelled the class [!A-Za-z0-9._-@], whose -@ is a reversed range: any
+# name with '-', '_' or '@' was rejected as unreadable.
+reset_counts
+restore_gate_config
+rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
+export FAKE_FLEET_WHOAMI_MODE="text_courier"
+export FAKE_FLEET_WHOAMI_COURIER="host-ctl"
+export FLEET_BIN="$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+run_case text-courier-ctl --gate-host "testns/build/lane--claude"
+assert_eq "$EXIT" "0" "plain-text courier host-ctl exits 0"
+assert_eq "$(count_lines "$BATS_COUNT")" "0" "plain-text host-ctl: local bats count is 0"
+assert_eq "$(count_lines "$XARGS_COUNT")" "0" "plain-text host-ctl: local xargs count is 0"
+assert_neq "$(count_lines "$REMOTE_COUNT")" "0" "plain-text host-ctl: remote runner was invoked"
+assert_file_absent "$VERIFY_MARKER" "plain-text host-ctl: local verify command never ran"
+
+# --- (n) plain-text whoami fallback: non-ctl name with '_' runs gates locally ---
+reset_counts
+restore_gate_config
+rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_TRAIN_BUILD_HOST
+export FAKE_FLEET_WHOAMI_MODE="text_courier"
+export FAKE_FLEET_WHOAMI_COURIER="build-host_1"
+export FLEET_BIN="$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+run_case text-courier-nonctl
+assert_eq "$EXIT" "0" "plain-text courier build-host_1 exits 0"
+assert_neq "$(count_lines "$BATS_COUNT")" "0" "plain-text build-host_1: local bats ran"
+assert_neq "$(count_lines "$XARGS_COUNT")" "0" "plain-text build-host_1: local xargs ran"
+assert_eq "$(count_lines "$REMOTE_COUNT")" "0" "plain-text build-host_1: remote runner was not invoked"
+assert_file_exists "$VERIFY_MARKER" "plain-text build-host_1: local verify command ran"
+
+# --- (o) plain-text whoami fallback: a path is unreadable → fail closed ---
+reset_counts
+restore_gate_config
+rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
+export FAKE_FLEET_WHOAMI_MODE="text_courier"
+export FAKE_FLEET_WHOAMI_COURIER="/run/fleet.sock"
+export FLEET_BIN="$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+run_case text-courier-path
+assert_neq "$EXIT" "0" "plain-text courier /run/fleet.sock exits non-zero"
+assert_contains "$OUT" "cannot determine whether this host is ctl" "plain-text courier /run/fleet.sock: refusal names the cause"
+assert_eq "$(count_lines "$BATS_COUNT")" "0" "plain-text courier /run/fleet.sock: local bats count is 0"
+assert_eq "$(count_lines "$REMOTE_COUNT")" "0" "plain-text courier /run/fleet.sock: remote runner was not invoked"
+
+# --- (p) lib.sh must not inherit the caller's seat address; pin_fake_build_host opts in ---
+# A real seat running a suite exports FLEET_ADDRESS (and AUTOPILOT_FLEET_ADDRESS);
+# sourcing lib.sh must scrub both so the caller's prod/ctl seat never leaks in, and
+# calling pin_fake_build_host after it must then export the fake build-host address.
+# Negative control: restoring the caller's FLEET_ADDRESS makes the first value below
+# prod/ctl/seat--claude and fails this check.
+_inherited_addr="$(FLEET_ADDRESS="prod/ctl/seat--claude" AUTOPILOT_FLEET_ADDRESS="prod/ctl/seat--claude" \
+  bash -c '. "$1" >/dev/null 2>&1; printf "%s|%s" "${FLEET_ADDRESS-<unset>}" "${AUTOPILOT_FLEET_ADDRESS-<unset>}"' _ "$HOOKS_DIR/tests/lib.sh")"
+assert_eq "$_inherited_addr" "<unset>|<unset>" "lib.sh scrubs a caller's seat address so both address vars are empty"
+_pinned_addr="$(FLEET_ADDRESS="prod/ctl/seat--claude" AUTOPILOT_FLEET_ADDRESS="prod/ctl/seat--claude" \
+  bash -c '. "$1" >/dev/null 2>&1; pin_fake_build_host; printf "%s|%s" "$FLEET_ADDRESS" "${AUTOPILOT_FLEET_ADDRESS-<unset>}"' _ "$HOOKS_DIR/tests/lib.sh")"
+assert_eq "$_pinned_addr" "testns/build/lane--claude|<unset>" "pin_fake_build_host exports the fake build-host address and leaves AUTOPILOT_FLEET_ADDRESS unset"
+
 # restore the default gate config so a later re-run of this file stays deterministic
-cat > "$SBX/.claude/quality-gate-config.md" <<EOF
-## Test Command
-\`\`\`bash
-bats "$TEST_TMP/dummy.bats"
-printf 'gate\n' | xargs -P16 echo
-touch "$VERIFY_MARKER"
-\`\`\`
-EOF
+restore_gate_config
 
 finalize_test

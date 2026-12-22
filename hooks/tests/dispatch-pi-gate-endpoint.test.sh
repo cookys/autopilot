@@ -4,6 +4,7 @@ unset AUTOPILOT_TOKEN_SEAT AUTOPILOT_TEST_CN_GATE_OFF
 # CN gate endpoint for runner pi: provider (minimax), not the runner name "pi" (unknown endpoint row).
 # Real gate stays on; node stub only logs its argv. No live pi.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 GATE_LOG="$TEST_TMP/gate.log"
 mkdir -p "$TEST_TMP/bin"

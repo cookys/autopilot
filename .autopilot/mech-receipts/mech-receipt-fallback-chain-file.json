@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/route-fallback.js and platforms/codex/plugin/scripts/lib/route-fallback.js (former CHAINS literal and chainForBrief) plus both fallback-chain.js BUILTIN_CP_CHAINS exports; evidence=both route-fallback copies delete the CP object literal and import BUILTIN_CP_CHAINS from ./fallback-chain.js, and chainForBrief now uses loadFallbackChain().chains[facts.typeId]; the only CP literal is BUILTIN_CP_CHAINS, which loadFallbackChain merges under the operator file; conclusion=the unwired second CHAINS list is gone at both class sites, a fallback-chain.json edit is served by that single loader, and no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-kJzL4V",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-kJzL4V",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

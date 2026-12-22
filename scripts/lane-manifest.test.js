@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Tests for scripts/lib/lane-manifest.js — the lane record store for lane-switch.
+ * Tests for scripts/lib/lane-manifest.js — the lane record store.
  * Run: node --test scripts/lane-manifest.test.js
  *
  * Every read/write lands under an mkdtemp base; defaultBase() is only asserted

@@ -4,6 +4,7 @@
 # with a message that points at the replacement (repo-residue-sweep.js reap --auto --yes),
 # never silently ignored; the surviving teardown seam must keep working.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 install_cli_sentinels
 export TMPDIR="$TEST_TMP/tmp"

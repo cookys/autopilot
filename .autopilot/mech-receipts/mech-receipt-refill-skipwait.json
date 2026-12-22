@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/dispatch-skip.js (and the plugin copy) for state_waiting, title/field not_dispatchable, and hasWait; both refill-sweep.sh seat filters and both queue-owner.sh schedule() gates; empty-revision TSV split; mutant placement and EXIT cleanup in refill-sweep-start.test.sh and owner.sh; caseX/round5/owner negative controls; evidence=waiting is named before the marker and a typed wait, {} null and blank are not waits, open and queued rows both take the marker while only queued rows skip hasWait, unreadable fleet task show blocks that row and continues, start-test and owner mutants are dotfiles beside the real script and removed on EXIT, and the spec records owner.sh, refill-sweep-start, and refill-sweep.test.sh rc=0 with the same five pre-existing reds; conclusion=the shared predicate and both dispatch entries meet the frozen skip rules and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-MOOdK8",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-MOOdK8",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

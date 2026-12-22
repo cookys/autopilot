@@ -3,6 +3,7 @@
 # suite-timeout-secs: 240
 # Hermetic broker transport + dispatch commit + observed-quota integration.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 unset AUTOPILOT_KIMI_LOCAL_ALLOW
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH
@@ -108,6 +109,7 @@ assert.equal(git('show','broker-a:broker-created.txt'),'hello');
 assert.match(git('log','-1','--format=%s','broker-a'),/dispatch-hetero\(kimi\)/);
 const response=JSON.parse(fs.readFileSync(result.agent_log+'.kimi-broker.json'));
 assert.deepEqual(Object.keys(response).sort(),['billing_confirmed','billing_line','diff','log','reason','run_id','verdict']);
+assert.equal('usage' in response, false); // broker response without usage stays usage-free
 assert.match(fs.readFileSync(path.join(root,'group-calls'),'utf8'),/group/);
 console.log('PASS (a) request, shared standalone clone, patch commit, broker metadata, cleanup');
 NODE

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=umbrella gate and task_fail_line_mode in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh; stage-event stub, fail-count assert, readonly assert, and retained non-readonly asserts in hooks/tests/dispatch-hetero.test.sh; evidence=both mirrors share the same skip arm (umbrella_task|already_merged) and the same conjunctive refuse (ALLOW_UMBRELLA!=1 and FLEET_READONLY!=1); non-readonly still calls _pf_refuse umbrella_task and the test still expects exit 3, reason umbrella_task, the child-task hint, and zero feat/pf-umbrella branches; the fail reading is grep -c of the live PF_SE_LOG, and reverting either hunk fails that count or assert_not_contains on umbrella_task; conclusion=ROU is a narrow readonly exemption, existing refusal gates and asserts stay, mirrors match, and no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Znbout",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-Znbout",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

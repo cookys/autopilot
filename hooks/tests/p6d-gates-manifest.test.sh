@@ -6,6 +6,7 @@
 #     (`git add -A`) refuses to CREATE the commit when staged paths escape the
 #     contract allowlist (the exact P6D broad-staging shape).
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 enable_legacy_scorecard_test_projection
 
 CDJ="$REPO_ROOT/scripts/check-disjointness.sh"

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=dynamic broker group resolution and probe path in scripts/lib/cursor-broker-client.js, direct-vs-wrapper worker dispatch in scripts/dispatch-hetero.sh, git failure diagnostics in scripts/lib/cursor-broker-run.js, mirror parity under platforms/codex/plugin/scripts/, and negative-control unit/process tests in scripts/lib/cursor-broker-run.test.js; evidence=brokerGroup resolves the group from env override then stat -c %G -- <socket> with lanegit fallback, dispatch-hetero.sh fails closed via die_precondition on resolution failure and preserves explicit wrapper overrides while bypassing sg only when id -Gn already matches the resolved group via grep -Fxq --, all three mirrored scripts have identical git blob hashes across scripts/ and platforms/codex/plugin/scripts/ (862e74f313, 40a91f55bf, 15e6ada37b), and cursor-broker-run.test.js directly exercises resolveBrokerGroup precedence and single-line git failure rc/stderr formatting; conclusion=the KBR2 changes compute group state dynamically without relaxing existing gates or breaking mirror parity, and no concrete in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-P0NUiZ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-P0NUiZ",
       "error": null,
       "usage": {
         "total_tokens": 29347,

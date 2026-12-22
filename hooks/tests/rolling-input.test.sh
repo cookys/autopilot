@@ -85,7 +85,7 @@ cfg() { printf '{"context_budget":{"auto_restart":true,"auto_restart_exclude":[]
 RECORD="$REPO_ROOT/hooks/rolling-input-record.js"
 SESSION_START="$REPO_ROOT/hooks/session-start.js"
 ROLL="$TMP/ast/rolling/ops--claude.jsonl"
-export FLEET_ADDRESS="cookys/cookys-ctl/ops--claude"
+export FLEET_ADDRESS="user/host-d/ops--claude"
 submit() { printf '%s' "{\"session_id\":\"$SID\",\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":$(node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$1")}" | node "$RECORD"; }
 nrows() { [ -f "$ROLL" ] && grep -c . "$ROLL" || echo 0; }
 
@@ -226,7 +226,7 @@ rm -rf "$TMP/ast"; unset FLEET_ADDRESS
 submit 'stable-key-prompt' >/dev/null
 ss="$(printf '%s' "{\"session_id\":\"another-session-id\",\"source\":\"clear\",\"cwd\":\"$PROJ\",\"hook_event_name\":\"SessionStart\"}" | CLAUDE_PLUGIN_ROOT="$REPO_ROOT" node "$SESSION_START" 2>/dev/null)"
 has "$ss" 'stable-key-prompt' && ok "(m4) no fleet seat: prompt reloads under a different session id" || bad "(m4) ${ss:0:300}"
-export FLEET_ADDRESS="cookys/cookys-ctl/ops--claude"
+export FLEET_ADDRESS="user/host-d/ops--claude"
 
 # (m5) parallel appends lose nothing; (m6) dir 0700, no tmp/lock left
 rm -rf "$TMP/ast"; cfg '"rolling_keep":50'

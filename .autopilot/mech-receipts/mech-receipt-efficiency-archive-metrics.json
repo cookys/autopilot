@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=parseArgs --recur/--date guards in scripts/efficiency-archive.js and platforms/codex/plugin/scripts/efficiency-archive.js, recurBack leftover month-file rewrite, and the two new tests; evidence=undefined, empty, and dash-prefixed values throw inside parseArgs (around line 95) before recurBack (around line 204); remaining rows are written as found.lines.join('\\n')+'\\n' or '' when none remain, matching the test expectation b.join('\\t')+'\\n'; both script copies carry the same hunk (21ec2af986..6e6c596092); the new tests require exit non-zero and an unchanged items length for ['--recur'], ['--recur', id, '--date'], and ['--date', '--now', timestamp]; conclusion=the flag guard and trailing-newline rewrite satisfy the tested acceptance cases, with no in-scope correctness, security, or completeness failure",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-1ZitD8",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-1ZitD8",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

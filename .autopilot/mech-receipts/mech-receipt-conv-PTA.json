@@ -25,7 +25,7 @@
         "🔵 [retry-artifact-collection] CUT/FOLLOW-UP `ccshim_keep_transcript` and `codeforge_collect_claude_dir` only run after the initial cc-shim launch and not after a successful retry scratch run; optional follow-up because core authored output and `cleanup()` scratch removal still work\nclass: retry-skips-artifact-collection\nclass_sites: [\"scripts/dispatch-author.sh:2446\", \"platforms/codex/plugin/scripts/dispatch-author.sh:2445\"]"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-QnwlUS",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-QnwlUS",
       "error": null,
       "usage": {
         "total_tokens": 67384,

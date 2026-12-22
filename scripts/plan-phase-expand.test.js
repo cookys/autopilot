@@ -11,8 +11,8 @@ const { validateJsonSchema, readJson } = require('./validate-json-schema.js');
 
 const schema = readJson(path.join(__dirname, '..', 'schemas', 'plan-phases.schema.json'), 'plan-phases.schema');
 const cli = path.join(__dirname, 'plan-phase-expand.js');
-const OWNER = 'cookys/aimax395-team/autopilot--claude';
-const FLEET = 'cookys/aimax395-team/fleet--claude';
+const OWNER = 'user/host-e-team/autopilot--claude';
+const FLEET = 'user/host-e-team/fleet--claude';
 
 function gitEnv() {
   const env = Object.assign({}, process.env);
@@ -318,9 +318,9 @@ test('v1 owners come only from a legacy owner table outside the markers', () => 
   ].join('\n');
   const directoryDoc = {
     members: [
-      { namespace: 'cookys', courier: 'aimax395-team', member: 'fleet--claude' },
-      { namespace: 'cookys', courier: 'aimax395-team', member: 'autopilot--claude' },
-      { namespace: 'cookys', courier: 'aimax395-team', member: 'fleet--claude#hidden' }
+      { namespace: 'user', courier: 'host-e-team', member: 'fleet--claude' },
+      { namespace: 'user', courier: 'host-e-team', member: 'autopilot--claude' },
+      { namespace: 'user', courier: 'host-e-team', member: 'fleet--claude#hidden' }
     ]
   };
   withRepo(rel, content, (dir, sha) => {
@@ -364,7 +364,7 @@ test('v1 without a legacy owner row has no owner problem', () => {
   const content = v1Doc([v1Row({ id: 'P0', title: 'Solo', size: 'M' })]);
   withRepo(rel, content, (dir, sha) => {
     const directory = writeJson(dir, 'directory.json', {
-      members: [{ namespace: 'cookys', courier: 'aimax395-team', member: 'autopilot--claude' }]
+      members: [{ namespace: 'user', courier: 'host-e-team', member: 'autopilot--claude' }]
     });
     const result = run(dir, sha, rel, ['--directory', directory]);
     assert.equal(result.status, 0);
@@ -397,7 +397,7 @@ test('v1 check-tasks: null owner_text matches any live task, owned matches assig
   ].join('\n');
   withRepo(rel, content, (dir, sha) => {
     const directory = writeJson(dir, 'directory.json', {
-      members: [{ namespace: 'cookys', courier: 'aimax395-team', member: 'autopilot--claude' }]
+      members: [{ namespace: 'user', courier: 'host-e-team', member: 'autopilot--claude' }]
     });
     const empty = writeJson(dir, 'empty.json', { tasks: [] });
     const red = run(dir, sha, rel, ['--directory', directory, '--check-tasks', empty, '--plan-id', 'task-plan']);
@@ -417,8 +417,8 @@ test('v1 check-tasks: null owner_text matches any live task, owned matches assig
     assert.deepEqual(red.doc.notes, []);
     const ready = writeJson(dir, 'ready.json', {
       tasks: [
-        { task_id: 'BARE', state: 'open', assignee_addr: 'cookys/other/member', schedule: { plan_ref: 'task-plan', step: 'P0' } },
-        { task_id: 'OWN-SHORT', state: 'open', assignee: 'aimax395-team/autopilot--claude', schedule: { plan_ref: 'task-plan', step: 'P1' } },
+        { task_id: 'BARE', state: 'open', assignee_addr: 'user/other/member', schedule: { plan_ref: 'task-plan', step: 'P0' } },
+        { task_id: 'OWN-SHORT', state: 'open', assignee: 'host-e-team/autopilot--claude', schedule: { plan_ref: 'task-plan', step: 'P1' } },
         { task_id: 'DEAD', state: 'cancelled', assignee_addr: OWNER, cancel_note: 'blocked by P0 verdict', schedule: { plan_ref: 'task-plan', step: 'P1' } },
         { task_id: 'OTHER-PLAN', state: 'open', schedule: { plan_ref: 'other', step: 'P4' } },
         { task_id: 'BLANK', state: 'done', schedule: { plan_ref: 'task-plan', step: 'P4' } }
@@ -445,13 +445,13 @@ test('v1 owned phase ignores a mismatched assignee_addr', () => {
   ].join('\n');
   withRepo(rel, content, (dir, sha) => {
     const directory = writeJson(dir, 'directory.json', {
-      members: [{ namespace: 'cookys', courier: 'aimax395-team', member: 'autopilot--claude' }]
+      members: [{ namespace: 'user', courier: 'host-e-team', member: 'autopilot--claude' }]
     });
     const tasks = writeJson(dir, 'tasks.json', [{
       task_id: 'T1',
       state: 'open',
-      assignee: 'aimax395-team/autopilot--claude',
-      assignee_addr: 'cookys/other/member',
+      assignee: 'host-e-team/autopilot--claude',
+      assignee_addr: 'user/other/member',
       schedule: { plan_ref: 'rg-plan', step: 'P0' }
     }]);
     const result = run(dir, sha, rel, ['--directory', directory, '--check-tasks', tasks, '--plan-id', 'rg-plan']);
@@ -493,9 +493,9 @@ test('legacy table is red for P5 then green, and escaped pipes stay in the cell'
   ].join('\n');
   const directoryDoc = {
     members: [
-      { namespace: 'cookys', courier: 'aimax395-team', member: 'fleet--claude' },
-      { namespace: 'cookys', courier: 'aimax395-team', member: 'autopilot--claude' },
-      { namespace: 'cookys', courier: 'aimax395-team', member: 'fleet--claude#hidden' }
+      { namespace: 'user', courier: 'host-e-team', member: 'fleet--claude' },
+      { namespace: 'user', courier: 'host-e-team', member: 'autopilot--claude' },
+      { namespace: 'user', courier: 'host-e-team', member: 'fleet--claude#hidden' }
     ]
   };
   withRepo(rel, content, (dir, sha) => {
@@ -546,8 +546,8 @@ test('ambiguous legacy owner is unresolved', () => {
   withRepo(rel, content, (dir, sha) => {
     const directory = writeJson(dir, 'directory.json', {
       members: [
-        { namespace: 'cookys', courier: 'a', member: 'autopilot--claude' },
-        { namespace: 'cookys', courier: 'b', member: 'autopilot--grok' }
+        { namespace: 'user', courier: 'a', member: 'autopilot--claude' },
+        { namespace: 'user', courier: 'b', member: 'autopilot--grok' }
       ]
     });
     const result = run(dir, sha, rel, ['--directory', directory]);
@@ -571,8 +571,8 @@ test('legacy duplicate id is phase_block_invalid', () => {
   withRepo(rel, content, (dir, sha) => {
     const directory = writeJson(dir, 'directory.json', {
       members: [
-        { namespace: 'cookys', courier: 'aimax395-team', member: 'fleet--claude' },
-        { namespace: 'cookys', courier: 'aimax395-team', member: 'autopilot--claude' }
+        { namespace: 'user', courier: 'host-e-team', member: 'fleet--claude' },
+        { namespace: 'user', courier: 'host-e-team', member: 'autopilot--claude' }
       ]
     });
     const result = run(dir, sha, rel, ['--directory', directory]);

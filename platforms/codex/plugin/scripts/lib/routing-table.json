@@ -17,7 +17,7 @@
     "qwen4-35b-a3b": { "key": "qwen4", "aliases": ["qwen4", "qwen4-35b", "qwen4-35b-a3b", "qwen4-a3b", "qwen4_35b_local"], "role": "implementer", "foreman": "gpt-6.1-terra", "runner": "cc-shim", "endpoint": "qwen4_35b_local", "sandbox": "bwrap", "model": "qwen4-a3b", "family": "alibaba", "local": true, "counts_toward_claude_subagent_cap": false, "max_running_source": "endpoint_max_running", "provenance": "qualification failed (security_canary); admitted by operator a-59c02a0d via PM 01M9ECQMN4; revoke = remove this row; endpoint qwen4_35b_local 在建置主機經閘道（URL 同 qwen_local，hangar 01M9MBMGRB）" },
     "cursor-grok-4.7-low": { "key": "cursor", "aliases": ["cursor", "cursor-grok", "cursor-grok-4.7-low", "grok-4.7-low"], "role": "implementer", "runner": "cursor", "model": "grok-4.7-low", "family": "xai", "local": false, "counts_toward_claude_subagent_cap": false, "provenance": "refill local-a3b engine_unavailable retreat; resolve-dispatch --engine cursor" },
     "opencode-deepseek-v4.1-flash": { "key": "deepseek-flash", "aliases": ["deepseek-flash", "opencode-deepseek", "opencode-go/deepseek-v4.1-flash"], "role": "implementer", "runner": "opencode", "model": "opencode-go/deepseek-v4.1-flash", "family": "deepseek", "local": false, "counts_toward_claude_subagent_cap": false, "zdr_until": "2026-12-31", "provenance": "PM d-68d55b35 / 01MAB99DBBBFBZPG5Y497S8F39: cloud fallback after local implementer failure, fleet and autopilot code-only repos only" },
-    "glimmer-1.5": { "key": "glimmer-1.5", "aliases": ["glimmer-1.5", "muse-glimmer-1.5", "glimmer-1.5-gw"], "role": "implementer", "runner": "local", "endpoint": "llmgw", "sandbox": "bwrap", "model": "glimmer-1.5", "family": "meta", "local": true, "counts_toward_claude_subagent_cap": false, "max_running_source": "endpoint_max_running", "url_env": "AUTOPILOT_ENDPOINT_LLMGW_URL", "model_env": "AUTOPILOT_ENDPOINT_LLMGW_MODEL", "provenance": "gpu-lead 01MAC3914AHBHSPDR3QZWADZG0: LAN llm-gw Glimmer 1.5; gateway serving" }
+    "glimmer-1.5": { "key": "glimmer-1.5", "aliases": ["glimmer-1.5", "muse-glimmer-1.5", "glimmer-1.5-gw"], "role": "implementer", "runner": "local", "endpoint": "llmgw", "sandbox": "bwrap", "model": "glimmer-1.5", "family": "meta", "local": true, "counts_toward_claude_subagent_cap": false, "max_running_source": "endpoint_max_running", "url_env": "AUTOPILOT_ENDPOINT_LLMGW_URL", "model_env": "AUTOPILOT_ENDPOINT_LLMGW_MODEL", "provenance": "gpu-lead 01MAC3914AHBHSPDR3QZWADZG0: LAN <gateway> Glimmer 1.5; gateway serving" }
   },
   "trio": [
     { "name": "fable", "runner": "claude-native", "model": "claude-fable-5-2" },
@@ -33,36 +33,11 @@
     "synthesizer": { "model": "haiku", "mode": "plan", "agent": "" }
   },
   "seat_preference": [
-    "glm-5.3",
     "haiku",
     "sonnet",
-    "grok-4.7",
-    "gemini-4-carbon-high",
-    "gemini-4-neon-high",
-    "gemini-4-hydrogen-high",
-    "gpt-6-astra"
+    "opus"
   ],
   "lanes": {
-    "308": {
-      "data_class": "private",
-      "origin": "manual",
-      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
-    },
-    "mple2": {
-      "data_class": "private",
-      "origin": "manual",
-      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
-    },
-    "msn": {
-      "data_class": "private",
-      "origin": "manual",
-      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
-    },
-    "thinksmart": {
-      "data_class": "private",
-      "origin": "manual",
-      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
-    },
     "autopilot-glm": {
       "data_class": "internal",
       "origin": "local-glm-5.3-flash",
@@ -123,11 +98,6 @@
       "origin": "manual",
       "note": "Infrastructure lane (PM ledger a2c3593e): host facts stay off cloud Chinese models; local backends allowed."
     },
-    "mnemos": {
-      "data_class": "private",
-      "origin": "manual",
-      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
-    },
     "fleet-glm2": {
       "data_class": "internal",
       "origin": "manual",
@@ -163,15 +133,20 @@
       "origin": "manual",
       "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
     },
-    "alfred": {
-      "data_class": "private",
-      "origin": "manual",
-      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
-    },
     "lab": {
       "data_class": "internal",
       "origin": "manual",
       "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "gpu-lead": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "PM ruling 01MAER6BDR"
+    },
+    "llm-playground-ink": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "PM ruling 01MAER6BDR"
     }
   },
   "pace": {
@@ -312,7 +287,7 @@
           "end": "12:45"
         },
         "available_dates_file": "~/.config/autopilot/ds-seam-days.txt",
-        "available_dates_why": "Recovery line borrows xl270d; DS reviewer only on days with a GPU-line seam on xl270d (gpu-lead 01M7GBWM/01M7GBY5, PM 01M7GBWF). gpu-lead maintains log/xl270d-seam-days.txt in its repo and hangar syncs it to this path. Delete this key when the recovery line ends to restore the plain 09:00-12:45 window.",
+        "available_dates_why": "Recovery line borrows host-c; DS reviewer only on days with a GPU-line seam on host-c (gpu-lead 01M7GBWM/01M7GBY5, PM 01M7GBWF). gpu-lead maintains log/host-c-seam-days.txt in its repo and hangar syncs it to this path. Delete this key when the recovery line ends to restore the plain 09:00-12:45 window.",
         "verified_by": "scorecard event 35: reviewer qualified 42/42, false_pass_critical 0, evidence b678ae36, emit-row 6d0bc54e (PM 01M7EETN)"
       },
       "deepseek-flash": {
@@ -361,7 +336,6 @@
         { "engine": "codex", "pool": "codex B", "runner": "codex", "model": "gpt-6.1-sol" }
       ]
     },
-    "private_lanes": ["308", "mple2", "msn", "thinksmart", "alfred", "mnemos"],
     "private_allowed_engines": ["codex", "agy", "grok", "claude"],
     "private_barred_model_pattern": "kimi|moonshot|glm|zhipu|qwen|deepseek|minimax|qoder|yi-|baichuan|ernie|doubao"
   },

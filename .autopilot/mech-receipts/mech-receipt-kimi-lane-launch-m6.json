@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=plan yaml scope and INDEX row; kimi_repo_gate versus lock, base fetch, and dispatch; hangar, autopilot, and negative-control tests; codex mirror blobs; evidence=scope lists the same 15 diff paths including project/plans/2026-12-19-kimi-lane-launch.md, INDEX adds kimi-lane-launch and keeps lane-pipe-cutover, the gate is new line 226 and `kimi_repo_gate \"$ENGINE\" || exit 2` is line 242 before the task-lock hunk at 329, the fetch hunk at 427, and attempt_loop dispatch, with one allowlist stderr line and rc 2, the fallback recheck returns before dispatch, tests require hangar rc=2 with no args.txt and an empty briefs dir, autopilot rc=0 with args.txt, and a sed mutant that drops both calls dispatches hangar, and scripts/* matches platforms/codex/plugin/* blobs 10408259c0, 679837c7fd, and 37288e8db3; conclusion=the in-tree merge conditions are met and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-NuGlvB",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-NuGlvB",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

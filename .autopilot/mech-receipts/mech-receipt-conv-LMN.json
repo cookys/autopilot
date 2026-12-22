@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/local-model-names.js and platforms/codex/plugin/scripts/lib/local-model-names.js (load, namesOf, roster scope, family hint, rc 0/2), both dispatch-author.sh gates, hooks/tests/local-model-names.test.sh sections 1–4, hooks/tests/dispatch-author.test.sh local assertions, docs index/inventory rows; evidence=both checkers are blob 16e28f9d09 and both gate hunks are blob 411b5219f4; accepted names are computed from local-sandbox-endpoints.json endpoint_meta.expected_models plus endpoints expected_models/models/aliases with case-insensitive match and no hardcoded roster; non-roster endpoints return ok with empty stderr so cloud cc-shim is unchanged; local/cc-shim calls the checker with quoted ENDPOINT/MODEL and die_precondition on any non-zero status (fail closed) before the cursor block; the negative-control anchor is exactly the one gate invocation and replaces it with true, so withdrawing it drops \"not a name of local endpoint\" while section 3 still requires rc 2, precondition_failed, the glm_local hint, and an absent stub marker; existing author tests still assert local exit 0 and --endpoint other exit 2/precondition_failed, with only the fixture model moved from mini to roster-legal qwen-local; the new path reads no credential env and opens no network; conclusion=LMN convergence, live roster readings, red-on-withdrawn-fix control, mirror equality, and the existing gates all hold, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-B2K33X",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-B2K33X",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

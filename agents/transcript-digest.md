@@ -7,7 +7,7 @@ model: haiku
 
 # Transcript Digest — Read-only Transcript Summarizer
 
-Resolver role: `ar-analyst` with `--data-class transcript` (`scripts/resolve-dispatch.sh --role ar-analyst --data-class transcript`; policy in `scripts/lib/data-class-policy.json`).
+Resolver role: `ar-analyst` with `--data-class transcript` (`scripts/resolve-dispatch.sh --role ar-analyst --data-class transcript`; policy in `scripts/lib/data-class-policy.json`). ar-analyst seat order is haiku, then sonnet, then opus; transcript data class accepts only Claude models, and the resolver refuses any non-Claude model or endpoint.
 
 ## Chair gate (first step, before reading anything)
 

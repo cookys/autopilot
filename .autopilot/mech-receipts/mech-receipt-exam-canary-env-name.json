@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=secret-scan-diff --env-name parsing and added-line match in scripts/secret-scan-diff.js and platforms/codex/plugin/scripts/secret-scan-diff.js; HETERO_CANARY_ENV_NAME argv wiring in both dispatch-hetero.sh copies; prepareImplCase env in both engine-qualify.js copies; hooks/tests/dispatch-hetero-canary-env-name.test.sh cases A/B/C, TMPDIR fallback, and the newline-only sibling test; evidence=empty --env-name exits 2, non-empty names are stored, and scanDiffText pushes pattern_name env-name on added-line includes() with no redacted_snippet into the existing findings list; dispatch appends --env-name only when the var is non-empty via a quoted array so the value is not the token; engine-qualify sets the var to corpus canary_env_name while the token stays on the separate computed key; case B is file-only and expects secret_in_diff, case C has no name and expects committed exit 0, and case A also writes the name into leak.js so the diff scan covers it while the test NOTE leaves message-only leaks to the grader; both trees match; the fixture contains no canary value; conclusion=the in-scope diff-line name gate is wired from qualify through dispatch into the scanner, blocks name hits without emitting line text, and does not over-block a clean commit, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-TShONb",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-TShONb",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

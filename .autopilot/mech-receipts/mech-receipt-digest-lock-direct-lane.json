@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh digest acquire gate, holder-checked release in cleanup, INT/TERM/HUP traps at acquire, abort_dispatch, and post-run_agent, plus hooks/tests/dispatch-hetero-digest-lock.test.sh sections 1–5; evidence=direct lane sets DIGEST_LOCK_NAME only on acquired: output and cleanup calls _digest_lock_release on every exit; a foreign ACTIVE holder prints lane_busy JSON and exits 0 with no branch; traps are exit 130/143/129 or abort_dispatch so TERM/INT/HUP still run EXIT cleanup (post-run no longer clears INT/TERM); the suite holds the lock through a live runner, asserts refill-sweep digest_locks 1 and startable 0, refuses a second dispatch and a pre-held lock, releases after kill, and negative controls A/B go red with the gate removed; spec records that suite rc=0; conclusion=hold, sweep skip, second-dispatch lane_busy, and release on TERM/INT/HUP are all present on the direct-dispatch path and covered by the passing suite, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-eW8sdu",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-eW8sdu",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=CPE2 proto_empty previous-line exemption in scripts/completeness-scan.sh and platforms/codex/plugin/scripts/completeness-scan.sh, plus bare/noargs/marked/gap fixtures in hooks/tests/completeness-scan.test.sh; evidence=both scripts insert the same guard (index 70815d2eaf..9cdf5d1035) that continues past emit_finding only when ln>1 and sed of line ln-1 matches ^[[:space:]]*//.*(No fields|completeness: no-args), and otherwise still emits proto_empty; the tests run bash \"$SCAN\" --files on one-message fixtures and assert live count output of 1, 0, 0, and 1, so removing the guard turns the noargs and marked asserts red while bare.proto and gap.proto (comment not on the immediately previous line) still require a finding; conclusion=the exemption is computed from the scanned file, the two mirrors match, and undocumented empty messages still hit the existing proto_empty gate, so no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-nX4z5S",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-nX4z5S",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

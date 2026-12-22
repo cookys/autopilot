@@ -88,6 +88,7 @@ function urlCred() {
 function railEnv(dir, extra) {
   const env = { ...process.env, ...extra };
   env.AUTOPILOT_TEST_CN_GATE_OFF = '1';
+  env.FLEET_ADDRESS = 'testns/build/lane--claude';
   env.DISPATCH_QUIET = '1';
   env.AUTOPILOT_DISPATCH_ROLE = 'probe-outbound-scan-fixture'; // exempt from the Fleet-Task gate; this suite tests the scan
   env.DISPATCH_DETACH = '0';

@@ -1065,7 +1065,7 @@ test('(m) live gateway shape: backends carry id and model, not name; all three g
   const { groupBackends, gatewayLine } = require('./local-dispatch-board');
   const g = groupBackends([
     { id: 'flashnext', model: 'flashnext', in_use: 0 },
-    { id: 'c4140-local', model: 'qwen-local', in_use: 2 },
+    { id: 'host-b-local', model: 'qwen-local', in_use: 2 },
     { id: 'glm-hostb', model: 'GLM-5.3-Flash', in_use: 3 },
     { id: 'qwen4-35-a3b_A', model: 'qwen4-a3b', in_use: 1 },
     { id: 'qwen4-35-a3b_B', model: 'qwen4-a3b', in_use: 1 },

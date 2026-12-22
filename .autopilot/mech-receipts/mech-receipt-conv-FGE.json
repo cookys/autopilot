@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=emit() in hooks/tests/dispatch-foreman.test.sh; envelope parse in scripts/lib/foreman-backend.sh and platforms/codex/plugin/scripts/lib/foreman-backend.sh; grok prompt in scripts/dispatch-foreman.sh and platforms/codex/plugin/scripts/dispatch-foreman.sh; decision gate immediately after the parse; evidence=emit builds the decision from argv and chooses raw text vs a ```json fence with Number(turn)%2, and the shell node -e script stays single-quoted so backticks are literal; parser uses a string result or else text, trims, unwraps one anchored fence, then JSON.parse; a raw newline+``` cannot occur inside valid JSON so the non-greedy fence does not split a real decision; schema/turn/actions/next checks are unchanged context; both script trees carry the same prompt and parser hunks; restoring JSON.parse(envelope.result) cannot read text, so the updated emit fails; conclusion=readings come from the live turn, the negative control goes red if the parse fix is removed, mirrors match, and existing decision gates are not relaxed, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-mSyiH2",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-mSyiH2",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

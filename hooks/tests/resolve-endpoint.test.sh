@@ -2,6 +2,7 @@
 # Tests for scripts/resolve-endpoint.sh + the additive --endpoint / --token-env
 # credential wiring in dispatch-hetero.sh / dispatch-review.sh / dispatch-anthropic-review.js.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 R="$REPO_ROOT/scripts/resolve-endpoint.sh"
 DH="$REPO_ROOT/scripts/dispatch-hetero.sh"

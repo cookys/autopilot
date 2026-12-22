@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=dispatch-hetero.sh gitfile guard/pinning, agent-event-emit.sh progress watcher, write-scope.js --git-dir pinning, gitfile-intact.js verification, dispatch-residue.js closeout, repo-residue-sweep.js classification/reap, scripts vs platforms/codex/plugin/scripts mirror parity, and negative-control tests; evidence=wt_gitfile_check is re-enabled and compares realpath-resolved root .git against WT_GITFILE_EXPECTED before worktree git operations (setup, progress loop, capture_scratch_files, classify_outcome), _wt_safe_run/_wt_git/write-scope.js pin GIT_DIR/GIT_WORK_TREE and disable hooksPath/fsmonitor, dispatch-residue.js and repo-residue-sweep.js validate expectedGitdir+gitfileIntact before running git against worktrees and remove tampered registered worktrees via fs.rmSync+prune while keeping unregistered paths, all 6 mirrored production files share identical blob hashes across scripts/ and platforms/codex/plugin/scripts/, and added tests cover fsmonitor non-execution, unregistered path preservation, missing/dangling-symlink .git, and repointed gitfile rejection; conclusion=the RAILNG6 gitfile boundary hardening is complete, mirror-consistent, backed by negative controls, and leaves no in-scope MUST-FIX defect",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-fdodaK",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-fdodaK",
       "error": null,
       "usage": {
         "total_tokens": 49853,

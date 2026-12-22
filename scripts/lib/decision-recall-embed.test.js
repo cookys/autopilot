@@ -56,8 +56,12 @@ function recallAsync(q, env, cards = CARDS) {
 
 test('threshold constant is pinned', () => { assert.equal(emb.EMBED_THRESHOLD, 0.65); assert.equal(emb.DIMS, 1024); });
 
-test('default URL is the gateway by name (not IP)', () => {
-  assert.equal(emb.DEFAULT_URL, 'http://llm-gw.cookys.org:8780/v1/embeddings');
+test('no URL configured: keyword scores and one note that names the setting', async () => {
+  const { env } = mkEnv('');
+  const r = await recallAsync(FOUR[0], env);
+  assert.equal(emb.embedUrl(env), null);
+  assert.equal(r.notes.length, 1);
+  assert.match(r.notes[0], /decision_recall_embed_url/);
 });
 
 test('requests carry x-lane: decision-recall for gateway accounting', async () => {

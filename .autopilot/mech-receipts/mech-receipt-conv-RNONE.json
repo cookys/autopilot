@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=token-backed probing, lease-branch ordering, refill reason reporting, regression tests, and mirrored changes; evidence=the probe loads the endpoint environment and sends both authentication headers, the lease branch remains first, the report extracts the structured reason, and the added assertions would fail if those changes were reverted; both implementation mirrors match in the supplied diff; tests were inspected but not run; conclusion=no concrete in-scope failure remains in the supplied diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-aTO43x",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-aTO43x",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

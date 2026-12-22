@@ -27,6 +27,9 @@
 // seat_source (row field, additive): "env" | "session" | "upstream_assignee", null when the seat is unknown.
 // upstream.task_id: --upstream-task-id, AUTOPILOT_UPSTREAM_TASK_ID, AUTOPILOT_FLEET_TASK, then the `Fleet-Task: <ULID>` line of
 // the brief file; null when none. requester.member defaults to the seat.
+// fleet_task (row field): the same id as upstream.task_id (an explicit fleet_task wins, e.g. the Agent/Task hooks);
+// null when neither source knows it. Cost-by-task readers key on fleet_task, so a finished row must carry it on
+// the same row as its tokens, never only on the done rows the hooks write.
 //
 // Rules: unknown is null, never 0; no token or credential value is ever copied (the row is built from a fixed
 // field whitelist, error text and logs are not copied); usage is never estimated (usage_source says where it
@@ -179,7 +182,9 @@ function normalizeRow(i) {
     per_request_tokens: normalizePerRequestTokens(x.per_request_tokens),
     size: normalizeSize(x.size),
     entry: str(x.entry),
-    fleet_task: str(x.fleet_task),
+    // Same task id as upstream.task_id: rail rows arrive with only upstream_task_id set, hook rows with only
+    // fleet_task set. The explicit value wins; neither source known means null, never a guess.
+    fleet_task: str(x.fleet_task) || str(x.upstream_task_id),
   };
 }
 

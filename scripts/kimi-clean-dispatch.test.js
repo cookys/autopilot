@@ -108,10 +108,16 @@ async function refused(w, args, extraEnv, pattern) {
   assert.deepEqual(fs.readdirSync(w.work), [], 'nothing in the shared work root');
 }
 
-test('private lanes are refused at entry: 308 mple2 msn thinksmart alfred, and an unregistered lane', () => world(async (w) => {
-  for (const lane of ['308', 'mple2', 'msn', 'thinksmart', 'alfred', 'no-such-lane', 'ALFRED']) {
+test('private lanes are refused at entry: a registered private lane, an unregistered lane, and the infra lanes', () => world(async (w) => {
+  // The six formerly listed private lanes are now unregistered, so they refuse the same way as any other
+  // unregistered name (fake names here; the shape is what is pinned, not the list).
+  for (const lane of ['private-demo', 'no-such-lane', 'PRIVATE-DEMO', 'hangar']) {
     await refused(w, w.good().map((x, i, a) => (a[i - 1] === '--lane' ? lane : x)), {}, /kimi_clean_refused private_lane/);
   }
+  // Negative control: a registered private lane still refuses, via a lanes override file.
+  const lanes = path.join(w.root, 'lanes.json');
+  fs.writeFileSync(lanes, JSON.stringify({ lanes: { 'private-demo': { data_class: 'private', origin: 'test' } } }));
+  await refused(w, w.good().map((x, i, a) => (a[i - 1] === '--lane' ? 'private-demo' : x)), { AUTOPILOT_DATA_CLASS_LANES_PATH: lanes }, /kimi_clean_refused private_lane/);
 }));
 
 test('a non-mechanical role, a missing private-data attestation and a gate switched off are refused', () => world(async (w) => {
@@ -178,11 +184,21 @@ test('from-scratch: the source-repo shingle check still blocks (gate not skipped
 }));
 
 test('from-scratch negative: private lanes are refused first, even one matching the allowlist pattern', () => world(async (w) => {
-  for (const lane of ['308', 'mple2', 'msn', 'thinksmart', 'alfred', 'ALFRED']) await refused(w, scratchArgs(w, { '--lane': lane }), ON, /kimi_clean_refused private_lane/);
+  // An unregistered non-race name is private by default and fails the scratch-pattern check, so it refuses
+  // as lane_not_scratch; a registered-private name refuses as private_lane before the pattern check.
+  for (const lane of ['private-demo', 'no-such-lane', 'PRIVATE-DEMO']) await refused(w, scratchArgs(w, { '--lane': lane }), ON, /kimi_clean_refused lane_not_scratch/);
   const lanes = path.join(w.root, 'lanes.json');
   fs.writeFileSync(lanes, JSON.stringify({ lanes: { 'aaa-race-secret': { data_class: 'private', origin: 'test' } } }));
   await refused(w, scratchArgs(w, { '--lane': 'aaa-race-secret' }), { ...ON, AUTOPILOT_DATA_CLASS_LANES_PATH: lanes }, /kimi_clean_refused private_lane/);
 }));
+// An unregistered lane that matches the scratch pattern is still admitted (the preserved use); proven at
+// entry-check level, because a full dispatch needs a usable sandbox parent this sandbox cannot provide.
+test('from-scratch: an unregistered race-pattern lane passes the entry checks; registered private refuses first', () => {
+  const mod = require('./kimi-clean-dispatch.js');
+  const a = { engine: 'kimi', lane: 'aaa-race-demo', role: 'implementer', tier: 'T0', 'from-scratch': true, 'no-private-data': true };
+  assert.doesNotThrow(() => mod.entryChecks(a, { ...ON }));
+  assert.throws(() => mod.entryChecks({ ...a, lane: 'private-demo' }, { ...ON }), /lane_not_scratch/);
+});
 
 test('from-scratch negative: a non-race lane with implementer is refused; the old entry still refuses implementer', () => world(async (w) => {
   await refused(w, scratchArgs(w, { '--lane': 'autopilot' }), ON, /kimi_clean_refused lane_not_scratch/);
@@ -319,7 +335,12 @@ test('pi-minimax negative: without --from-scratch, non-race lane, private lanes,
   const f = fakePi(w);
   await piRefused(w, f, piArgs(w, f).filter((x) => x !== '--from-scratch'), {}, /engine_needs_scratch/);
   await piRefused(w, f, piArgs(w, f, { '--lane': 'autopilot' }), {}, /lane_not_scratch/);
-  for (const lane of ['308', 'mple2', 'msn', 'thinksmart', 'alfred']) await piRefused(w, f, piArgs(w, f, { '--lane': lane }), {}, /private_lane/);
+  // Unregistered non-race names refuse as lane_not_scratch; a registered-private race-shaped name
+  // refuses as private_lane before the pattern check.
+  for (const lane of ['private-demo', 'PRIVATE-DEMO']) await piRefused(w, f, piArgs(w, f, { '--lane': lane }), {}, /lane_not_scratch/);
+  const lanes = path.join(w.root, 'lanes.json');
+  fs.writeFileSync(lanes, JSON.stringify({ lanes: { 'aaa-race-secret': { data_class: 'private', origin: 'test' } } }));
+  await piRefused(w, f, piArgs(w, f, { '--lane': 'aaa-race-secret' }), { ...f.env, AUTOPILOT_DATA_CLASS_LANES_PATH: lanes }, /private_lane/);
   await piRefused(w, f, piArgs(w, f, { '--lane': 'no-such-lane' }), {}, /lane_not_scratch/);
   await piRefused(w, f, piArgs(w, f), { AUTOPILOT_KIMI_SCRATCH: '' }, /scratch_disabled/);
   await piRefused(w, f, piArgs(w, f), { AUTOPILOT_TEST_CN_GATE_OFF: '1' }, /gate_off/);

@@ -7,11 +7,20 @@
 # path itself carries glob metacharacters: the scan must match literal paths, never fnmatch patterns.
 export TMPDIR="${TMPDIR:-/tmp}"
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH GIT_ALLOW_PROTOCOL
 export AUTOPILOT_TEST_CN_GATE_OFF=1
 CF_FLEET="$TEST_TMP/fleet-open"
-printf '#!/bin/sh\necho "{\\"status\\":\\"open\\"}"\n' > "$CF_FLEET"; chmod +x "$CF_FLEET"
+cat > "$CF_FLEET" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "whoami" ]; then
+  echo '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
+fi
+echo '{"status":"open"}'
+EOF
+chmod +x "$CF_FLEET"
 export FLEET_BIN="$CF_FLEET" AUTOPILOT_FLEET_TASK=01MA0G102VV51F1DJ7234K4GNC
 export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/locks"
 export DISPATCH_QUIET=1 AUTOPILOT_GROK_EFFORT_PROBE=0

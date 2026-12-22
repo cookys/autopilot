@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=all six required fixes in both script copies and the negative-control test; evidence=parent initialization precedes spills, EXIT cleanup covers the directory, grouped attempts truncate captured output and publish only successful stdout, pinned diagnostics replay only on success, all three fatal paths record status and crash details, all four accumulators update only on success, and the mutant requires valid Bash, exactly one shim invocation and failed recovery assertions; conclusion=static inspection confirms all six specified corrections with no remaining in-scope MUST-FIX",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-XhZmxB",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-XhZmxB",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

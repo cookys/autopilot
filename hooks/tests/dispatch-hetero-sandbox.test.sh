@@ -67,6 +67,7 @@ if ! { [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ]; } \
   unset __tt_tmp_base __tt_usable_base
 fi
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
 

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=.gitignore and docs/scripts-inventory.md conflict resolutions; evidence=both sandbox exclusions remain, conflict markers are removed, and the consolidated ticket-run entry retains retry limits, fail-closed review behavior, merge gates and receipt attachment; conclusion=no executable behavior or existing gate changed, and no reachable product failure remains in the reviewed diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-AhDIzx",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-AhDIzx",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

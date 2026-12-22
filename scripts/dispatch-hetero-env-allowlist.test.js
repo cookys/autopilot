@@ -54,6 +54,7 @@ const BASE_ALLOW = new Set([
   'TZ',
   'TERM',
   'AUTOPILOT_EVIDENCE_NOTES',
+  'AUTOPILOT_HOT_HOSTS',
   'GIT_AUTHOR_NAME',
   'GIT_AUTHOR_EMAIL',
   'GIT_COMMITTER_NAME',
@@ -134,6 +135,11 @@ function makeWorld(prefix, extraEnv = {}) {
     AUTOPILOT_RUNNER_HOME_FALLBACK: 'off',
     AUTOPILOT_GROK_EFFORT_PROBE: '0',
     AUTOPILOT_ENDPOINT_PREPROBE: 'off',
+    // Sandbox HOME under TMPDIR (often /tmp or /fast/*/tmp) makes resolve-repo-placement
+    // refuse the default /fast/<user> worktree parent; "off" keeps placement inside the
+    // fixture repo (same pin as dispatch-hetero-resume-on-timeout.test.js).
+    AUTOPILOT_FAST_ROOT: 'off',
+    FLEET_ADDRESS: 'testns/build/lane--claude',
     AUTOPILOT_SESSION_MODE_DIR: path.join(root, 'session-mode'),
     ENGINE_CAPABILITY_DIR: path.join(root, 'cap-store'),
     DISPATCH_QUIET: '1',
@@ -339,6 +345,20 @@ test('cc-shim child receives ONLY allowlisted + cc-shim endpoint vars; SECRET_X 
   }
 });
 
+test('config hot_hosts reaches the child as AUTOPILOT_HOT_HOSTS (the child HOME need not have the config)', { timeout: 60000 }, () => {
+  const w = makeWorld('env-allow-hot-', { ANTHROPIC_BASE_URL: 'http://127.0.0.1:9/anthropic', ANTHROPIC_AUTH_TOKEN: '[REDACTED]' });
+  delete w.env.AUTOPILOT_HOT_HOSTS;
+  delete w.env.AUTOPILOT_CONFIG_FILE;
+  fs.mkdirSync(path.join(w.home, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(w.home, '.autopilot', 'config.json'), JSON.stringify({ hot_hosts: ['host-e', 'host-f'] }));
+  const dumpFile = path.join(w.cap, 'hot-env.json');
+  writeDumpStub(path.join(w.bin, 'claude'), dumpFile, 'claude');
+
+  const r = runDispatch(HETERO, w, ['--runner', 'cc-shim', '--pin-reason', 'test fixture', '--model', 'MiniMax-M3', '--branch', 'feat/env-hot']);
+  assert.ok(fs.existsSync(dumpFile), `cc-shim stub did not run:\n${r.out}`);
+  assert.equal(JSON.parse(fs.readFileSync(dumpFile, 'utf8')).AUTOPILOT_HOT_HOSTS, 'host-e,host-f');
+});
+
 test('grok child receives ONLY allowlisted + grok vars; SECRET_X and foreign tokens are dropped', { timeout: 60000 }, () => {
   const w = makeWorld('env-allow-grok-', {
     XAI_API_KEY: 'fixture-xai-key',
@@ -400,7 +420,10 @@ test('codex child receives ONLY allowlisted + codex vars; SECRET_X and foreign t
   assert.equal(got.OPENAI_API_KEY, 'fixture-openai-key');
   assert.ok(got.CODEX_HOME, 'CODEX_HOME should be set for codex');
 
-  const codexExtras = new Set(['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_KEY', 'CODEX_HOME']);
+  // TMP/TEMP: the rail itself sets them on the codex arm
+  // (dispatch-hetero.sh: TMPDIR="$7" TMP="$7" TEMP="$7", the private
+  // NONCLAUDE_HOME_DENY_TMPDIR) — rail-constructed, not leaked caller env.
+  const codexExtras = new Set(['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_KEY', 'CODEX_HOME', 'TMP', 'TEMP']);
   const unexpected = Object.keys(got).filter((k) => !isAllowedKey(k, codexExtras));
   assert.deepEqual(unexpected, [], `unexpected env vars leaked into codex child: ${unexpected.join(', ')}`);
 

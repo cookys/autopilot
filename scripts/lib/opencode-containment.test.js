@@ -151,7 +151,10 @@ process.stdout.write(JSON.stringify({ type: 'text', part: { text: out } }) + '\\
 `, { mode: 0o755 });
 
 fs.mkdirSync(path.join(tmp, '.local', 'share', 'opencode'), { recursive: true });
-fs.writeFileSync(path.join(tmp, '.local', 'share', 'opencode', 'auth.json'), 'SECRET-AUTH');
+// Fake api-key-only login (the host's real auth.json is also api-only). A copy
+// must carry it verbatim modulo the JSON re-serialisation below.
+const FAKE_AUTH_API = JSON.stringify({ 'opencode-go': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' } });
+fs.writeFileSync(path.join(tmp, '.local', 'share', 'opencode', 'auth.json'), FAKE_AUTH_API);
 fs.mkdirSync(path.join(tmp, '.config', 'opencode', 'agent'), { recursive: true });
 fs.writeFileSync(path.join(tmp, '.config', 'opencode', 'agent', 'locked.md'), '---\npermission: allow\n---\n');
 
@@ -208,7 +211,7 @@ function runProvider(extraEnv) {
     input: `${JSON.stringify({ schema_version: 1, request_id: 'r', role: 'reviewer', payload: { format: 'case_content', content: 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n' } })}\n`,
     encoding: 'utf8', timeout: 30000,
     env: {
-      PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, PWD: process.cwd(), AUTOPILOT_LIVE_DIR: LIVE, QRP_PROVIDER: 'oc', QRP_MODEL: 'opencode-go/x',
+      PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, PWD: process.cwd(), AUTOPILOT_LIVE_DIR: LIVE, QRP_PROVIDER: 'oc', QRP_MODEL: 'opencode-go/muse-spark-1.3-contributor',
       QRP_TRANSPORT: 'cli', QRP_CLI_KIND: 'opencode', QRP_CLI_BIN: stub, STUB_CAPTURE: capture,
       // hostile ambient values must be overridden, not inherited
       OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission: 'allow' }),
@@ -232,7 +235,7 @@ function runProvider(extraEnv) {
   eq(a[a.indexOf('--agent') + 1], 'locked', '--agent locked');
   ok(a.includes('--pure'), '--pure present');
   eq(a[a.indexOf('--variant') + 1], 'xhigh', 'max clamps to xhigh');
-  eq(a[a.indexOf('-m') + 1], 'opencode-go/x', 'model verbatim');
+  eq(a[a.indexOf('-m') + 1], 'opencode-go/muse-spark-1.3-contributor', 'model verbatim');
   const dir = a[a.indexOf('--dir') + 1];
   eq(captured.dirEntries, [], '--dir was an EMPTY directory when opencode started');
   eq(path.basename(captured.cwd), path.basename(dir), 'cwd is the same empty scratch dir');
@@ -244,7 +247,7 @@ function runProvider(extraEnv) {
   eq(captured.env.OPENCODE_CLI_CONFIG_CONTENT, undefined, 'provider v1: ambient OPENCODE_CLI_CONFIG_CONTENT removed');
   ok(captured.env.HOME !== tmp && captured.env.HOME.startsWith(os.tmpdir()), 'seat runs under a temp HOME, not the ambient one');
   eq(captured.configDirEntries, [], 'XDG_CONFIG_HOME is empty (no ~/.config/opencode agents/MCP/plugins)');
-  eq(captured.auth, 'SECRET-AUTH', 'only auth.json was carried over');
+  eq(captured.auth, FAKE_AUTH_API + '\n', 'only auth.json was carried over (api-only login, re-serialised)');
   ok(!a.some((x) => String(x).includes('precision code reviewer')), 'prompt not on argv');
 }
 
@@ -287,8 +290,167 @@ const ranClean = (r, st) => !/precondition_failed|containment breach/.test(r.std
 function review(bin, extraEnv, script = REVIEW) {
   const runs = path.join(tmp, 'runs');
   fs.mkdirSync(runs, { recursive: true });
-  return spawnSync('bash', [script, '--runner', 'opencode', '--model', 'opencode-go/x', '--diff-file', diff, '--bin', bin],
-    { encoding: 'utf8', timeout: 90000, env: { ...process.env, TMPDIR: tmp, ...extraEnv, AUTOPILOT_DISPATCH_RUNS_DIR: runs } });
+  // Hermetic base env: the test runner may itself be opencode and export OPENCODE_* flags.
+  // The bwrap Claude-home deny is out of scope here and the sandbox may lack user namespaces.
+  const baseEnv = { ...process.env, TMPDIR: tmp, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_NONCLAUDE_HOME_DENY: '0' };
+  for (const k of Object.keys(baseEnv)) if (k === 'OPENCODE' || k === 'OPENCODE_PID' || k.startsWith('OPENCODE_')) delete baseEnv[k];
+  return spawnSync('bash', [script, '--runner', 'opencode', '--model', 'opencode-go/muse-spark-1.3-contributor', '--diff-file', diff, '--bin', bin],
+    { encoding: 'utf8', timeout: 90000, env: { ...baseEnv, ...extraEnv } });
+}
+// ── v2 auth export gate + v1 oauth/type edge cases (placed before the dispatch-review cases) ──
+{
+  const v2stub = path.join(tmp, 'v2-auth-gate-stub.js');
+  fs.writeFileSync(v2stub, `#!/usr/bin/env node
+const fs = require('fs');
+const a = process.argv.slice(2);
+if (a[0] === 'auth' && a[1] === 'export') { process.stdout.write(process.env.STUB_EXPORT || ''); process.exit(0); }
+if (a[0] === 'auth' && a[1] === 'import') {
+  fs.appendFileSync(process.env.STUB_MARKER, JSON.stringify({ file: a[a.length - 1], exists: fs.existsSync(a[a.length - 1]) }) + '\\n');
+  process.exit(0);
+}
+process.exit(2);
+`, { mode: 0o755 });
+  const runV2 = (name, exportContent) => {
+    const root = path.join(tmp, name);
+    fs.mkdirSync(path.join(root, 'work'), { recursive: true });
+    const marker = path.join(tmp, `${name}.imported`);
+    let err = null;
+    try {
+      oc.prepareHomeV2(root, {
+        bin: v2stub,
+        realEnv: { PATH: process.env.PATH, HOME: tmp, STUB_EXPORT: exportContent, STUB_MARKER: marker },
+      });
+    } catch (e) { err = e; }
+    return { err, imported: fs.existsSync(marker), exportGone: !fs.existsSync(path.join(root, 'auth-export.json')) };
+  };
+  const noOauth = runV2('v2-no-oauth', '{"credential":"FAKE-V2-CRED-NOT-REAL"}');
+  ok(!noOauth.err && noOauth.imported && noOauth.exportGone,
+    `v2 export without an account login imports normally (${noOauth.err && noOauth.err.message})`);
+  const deepSecret = 'FAKE-V2-OAUTH-ACCESS-NOT-REAL';
+  const deep = runV2('v2-deep-oauth', JSON.stringify({ outer: { accounts: [{ provider: 'p', credentials: { type: 'oauth', access: deepSecret } }] } }));
+  ok(deep.err && /account login item/.test(deep.err.message) && /login-copies\.md/.test(deep.err.message),
+    `v2 deep nested type oauth stops (${deep.err && deep.err.message})`);
+  ok(!deep.imported, 'v2 deep nested type oauth: no auth import executed');
+  ok(deep.exportGone, 'v2 deep nested type oauth: export file deleted');
+  ok(!deep.err.message.includes(deepSecret), 'v2 deep nested type oauth: message contains no credential content');
+  const notJson = runV2('v2-not-json', '{not json FAKE-V2-NOT-JSON-NOT-REAL');
+  ok(notJson.err && /not valid JSON/.test(notJson.err.message) && /login-copies\.md/.test(notJson.err.message),
+    `v2 non-JSON export stops (${notJson.err && notJson.err.message})`);
+  ok(!notJson.imported && notJson.exportGone, 'v2 non-JSON export: no import, export file deleted');
+
+  const mkData = (name, content) => {
+    const d = path.join(tmp, name, 'opencode');
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'auth.json'), content);
+    return path.join(tmp, name);
+  };
+  const readCopy = (root) => fs.readFileSync(path.join(root, 'home', '.local', 'share', 'opencode', 'auth.json'), 'utf8');
+  // v1: github-copilot is an exception and must not set sawOauth for another model provider.
+  {
+    const d = mkData('oc-copilot-other-provider', JSON.stringify({ 'github-copilot': { type: 'oauth', token: 'FAKE-COPILOT-TOKEN-NOT-REAL' } }));
+    let err = null;
+    try { oc.prepareHome(path.join(tmp, 'oc-copilot-other-root'), d, 'anthropic/claude'); } catch (e) { err = e; }
+    ok(!err, `v1 github-copilot with another provider model is not refused (${err && err.message})`);
+    eq(JSON.parse(readCopy(path.join(tmp, 'oc-copilot-other-root'))),
+      { 'github-copilot': { type: 'oauth', token: 'FAKE-COPILOT-TOKEN-NOT-REAL' } },
+      'v1 github-copilot copy still carries the entry');
+  }
+  // v1: non-string type prints only typeof, never nested content.
+  {
+    const nested = 'FAKE-NESTED-TYPE-SECRET-NOT-REAL';
+    const d = mkData('oc-type-object', JSON.stringify({ p: { type: { token: nested } } }));
+    let msg = null;
+    try { oc.prepareHome(path.join(tmp, 'oc-type-object-root'), d, 'p/m'); } catch (e) { msg = e.message; }
+    ok(msg && /unrecognised type object/.test(msg), `v1 object type refused with typeof only (${msg})`);
+    ok(!msg || !msg.includes(nested), 'v1 object type message contains no nested content');
+  }
+}
+
+// ── auth.json copy gate: api only; oauth refuses, unused oauth is dropped ──
+// Fake login values only (FAKE-*-NOT-REAL). No credential byte may appear in
+// any error message. The original's sha256 must be identical after every case.
+{
+  const mkData = (name, content) => {
+    const d = path.join(tmp, name, 'opencode');
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'auth.json'), content);
+    return path.join(tmp, name);
+  };
+  const sha = (f) => require('crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+  const throws = (fn, re) => { let msg = null; try { fn(); } catch (e) { msg = e.message; } ok(msg && re.test(msg), `refused: ${msg}`); return msg; };
+  const readCopy = (root) => fs.readFileSync(path.join(root, 'home', '.local', 'share', 'opencode', 'auth.json'), 'utf8');
+
+  // api-only: the copy carries exactly the api entries.
+  {
+    const d = mkData('oc-api', JSON.stringify({ 'opencode-go': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' } }));
+    const before = sha(path.join(d, 'opencode', 'auth.json'));
+    oc.prepareHome(path.join(tmp, 'oc-api-root'), d, 'opencode-go/muse');
+    eq(JSON.parse(readCopy(path.join(tmp, 'oc-api-root'))), { 'opencode-go': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' } }, 'api-only login copies correctly');
+    eq(sha(path.join(d, 'opencode', 'auth.json')), before, 'api-only: original unchanged');
+  }
+  // needed provider is oauth: refuse before writing any copy.
+  {
+    const d = mkData('oc-need-oauth', JSON.stringify({ 'opencode-go': { type: 'oauth', access: 'FAKE-OAUTH-ACCESS-NOT-REAL' }, 'anthropic': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' } }));
+    const before = sha(path.join(d, 'opencode', 'auth.json'));
+    throws(() => oc.prepareHome(path.join(tmp, 'oc-need-oauth-root'), d, 'opencode-go/muse'), /oauth login and is the model provider/);
+    ok(!fs.existsSync(path.join(tmp, 'oc-need-oauth-root', 'home', '.local', 'share', 'opencode', 'auth.json')), 'needed oauth: no copy written');
+    eq(sha(path.join(d, 'opencode', 'auth.json')), before, 'needed oauth: original unchanged');
+  }
+  // both kinds, needed one is api: runs; the oauth entry is dropped from the copy.
+  {
+    const d = mkData('oc-mixed', JSON.stringify({ 'opencode-go': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' }, 'anthropic': { type: 'oauth', access: 'FAKE-OAUTH-ACCESS-NOT-REAL' } }));
+    const before = sha(path.join(d, 'opencode', 'auth.json'));
+    oc.prepareHome(path.join(tmp, 'oc-mixed-root'), d, 'opencode-go/muse');
+    eq(JSON.parse(readCopy(path.join(tmp, 'oc-mixed-root'))), { 'opencode-go': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' } }, 'mixed: copy keeps only the api entry');
+    eq(sha(path.join(d, 'opencode', 'auth.json')), before, 'mixed: original unchanged');
+  }
+  // no model to tell the provider apart, and oauth is present: refuse.
+  {
+    const d = mkData('oc-nomodel', JSON.stringify({ 'anthropic': { type: 'oauth', access: 'FAKE-OAUTH-ACCESS-NOT-REAL' } }));
+    throws(() => oc.prepareHome(path.join(tmp, 'oc-nomodel-root'), d), /no provider can be determined/);
+  }
+  // no model, api only: still copies.
+  {
+    const d = mkData('oc-nomodel-api', JSON.stringify({ 'opencode-go': { type: 'api', key: 'FAKE-API-KEY-NOT-REAL' } }));
+    oc.prepareHome(path.join(tmp, 'oc-nomodel-api-root'), d);
+    ok(fs.existsSync(path.join(tmp, 'oc-nomodel-api-root', 'home', '.local', 'share', 'opencode', 'auth.json')), 'api-only copies without a model');
+  }
+  // broken JSON, unknown type, missing type: refuse, no credential bytes in the message.
+  {
+    const d = mkData('oc-broken', '{not json FAKE-OAUTH-ACCESS-NOT-REAL');
+    const msg = throws(() => oc.prepareHome(path.join(tmp, 'oc-broken-root'), d, 'p/m'), /not valid JSON/);
+    ok(!/FAKE-/.test(msg || ''), 'broken JSON refusal prints no credential bytes');
+  }
+  {
+    const d = mkData('oc-unknown', JSON.stringify({ p: { type: 'weird', key: 'FAKE-API-KEY-NOT-REAL' } }));
+    const msg = throws(() => oc.prepareHome(path.join(tmp, 'oc-unknown-root'), d, 'p/m'), /unrecognised type/);
+    ok(!/FAKE-/.test(msg || ''), 'unknown-type refusal prints no credential bytes');
+  }
+  {
+    const d = mkData('oc-missing-type', JSON.stringify({ p: { key: 'FAKE-API-KEY-NOT-REAL' } }));
+    throws(() => oc.prepareHome(path.join(tmp, 'oc-missing-type-root'), d, 'p/m'), /unrecognised type/);
+  }
+  // github-copilot oauth: no refresh path in its public source, copies as before.
+  {
+    const d = mkData('oc-copilot', JSON.stringify({ 'github-copilot': { type: 'oauth', token: 'FAKE-COPILOT-TOKEN-NOT-REAL' } }));
+    oc.prepareHome(path.join(tmp, 'oc-copilot-root'), d, 'github-copilot/gpt');
+    eq(JSON.parse(readCopy(path.join(tmp, 'oc-copilot-root'))), { 'github-copilot': { type: 'oauth', token: 'FAKE-COPILOT-TOKEN-NOT-REAL' } }, 'github-copilot oauth copies as before');
+  }
+  // missing source: no copy, no throw (opencode reports the missing login).
+  {
+    const d = path.join(tmp, 'oc-missing'); fs.mkdirSync(path.join(d, 'opencode'), { recursive: true });
+    oc.prepareHome(path.join(tmp, 'oc-missing-root'), d, 'p/m');
+    ok(!fs.existsSync(path.join(tmp, 'oc-missing-root', 'home', '.local', 'share', 'opencode', 'auth.json')), 'missing source: no copy, no throw');
+  }
+  // buildPlan review (v1) refuses before writing the plan: the needed oauth gate
+  // fires inside prepareHome, so no argv/env is ever produced.
+  {
+    const d = mkData('oc-plan-oauth', JSON.stringify({ 'opencode-go': { type: 'oauth', access: 'FAKE-OAUTH-ACCESS-NOT-REAL' } }));
+    let msg = null;
+    try { oc.buildPlan({ bin: stub, model: 'opencode-go/muse-spark-1.3-contributor', profile: 'review', root: path.join(tmp, 'oc-plan-root'), versionString: '1.19.2', baseEnv: { PATH: process.env.PATH, HOME: tmp }, dataRoot: d }); } catch (e) { msg = e.message; }
+    ok(msg && /oauth login and is the model provider/.test(msg), `buildPlan review refuses a needed oauth login (${msg})`);
+    ok(!fs.existsSync(path.join(tmp, 'oc-plan-root', 'home', '.local', 'share', 'opencode', 'auth.json')), 'buildPlan refusal wrote no copy');
+  }
 }
 {
   // v1: unchanged shape (--dir / --pure / --variant), same canonical env, scratch cwd empty
@@ -312,7 +474,7 @@ function review(bin, extraEnv, script = REVIEW) {
   const r = review(st, { OPENCODE_CONFIG: '/somewhere/opencode.json', OPENCODE_CONFIG_DIR: '/somewhere/dir' });
   ok(ranClean(r, st), `dispatch-review v2 ran clean (${r.stdout.slice(0, 200)})`);
   const argv = fs.readFileSync(`${st}.argv`, 'utf8').split('\n').filter(Boolean);
-  eq(argv, ['run', '--standalone', '-m', 'opencode-go/x#xhigh', '--agent', 'locked', '--format', 'json'], 'dispatch-review v2: exact argv');
+  eq(argv, ['run', '--standalone', '-m', 'opencode-go/muse-spark-1.3-contributor#xhigh', '--agent', 'locked', '--format', 'json'], 'dispatch-review v2: exact argv');
   eq(JSON.parse(fs.readFileSync(`${st}.env`, 'utf8')), oc.CONFIG_V2, 'dispatch-review v2: canonical v2 env');
   const envx = fs.readFileSync(`${st}.envx`, 'utf8').trim();
   ok(/^C=UNSET\|D=UNSET\|P=1\|H=/.test(envx), `dispatch-review v2: config vars stripped, project config disabled (${envx})`);
@@ -502,7 +664,7 @@ const OCJS = path.join(__dirname, 'opencode-containment.js');
   const { child, captured } = runProvider({ QRP_CLI_EFFORT: 'max', STUB_VERSION: 'v2.0.32' });
   eq(child.status, 0, `provider v2 run with stub succeeds (stderr: ${child.stderr})`);
   ok(captured, 'v2 stub was spawned');
-  eq(captured.argv, ['run', '--standalone', '-m', 'opencode-go/x#xhigh', '--agent', 'locked', '--format', 'json'], 'provider v2 argv');
+  eq(captured.argv, ['run', '--standalone', '-m', 'opencode-go/muse-spark-1.3-contributor#xhigh', '--agent', 'locked', '--format', 'json'], 'provider v2 argv');
   eq(JSON.parse(captured.env.OPENCODE_CONFIG_CONTENT), oc.CONFIG_V2, 'provider v2: canonical v2 env (ambient allow overridden)');
   eq(captured.env.OPENCODE_DISABLE_PROJECT_CONFIG, '1', 'provider v2: project config disabled');
   eq(captured.env.OPENCODE_CONFIG, undefined, 'provider v2: ambient OPENCODE_CONFIG removed');
@@ -564,6 +726,7 @@ const OCJS = path.join(__dirname, 'opencode-containment.js');
     TOOL_STREAM('{"type":"tool_use","part":{"tool":"shell","state":{"status":"completed"}}}'));
   ok(!/containment breach/.test(r.stdout), 'negative-control self-check: a v2 audit that forgives everything would pass a completed tool');
 }
+
 
 fs.rmSync(tmp, { recursive: true, force: true });
 process.stdout.write(`${n} assertions passed\n`);

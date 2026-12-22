@@ -9,6 +9,7 @@
 # dispatch_detached_run()'s state serialization turns the detached grok commit RED
 # (wrapper commit fails closed with no commit instead of committing with repo identity).
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 
 TEST_NAME="dispatch-hetero-grok-identity"

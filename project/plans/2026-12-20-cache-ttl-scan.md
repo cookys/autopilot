@@ -12,4 +12,4 @@ scope:
 ```
 
 ## Review log
-- 審查：astra g2 SHIP-AS-IS（/fast/seats-twgame/tmp/ap-lane/review-g8-l7-fx1-rv/review.json）。
+- 審查：astra g2 SHIP-AS-IS（/fast/seats-user/tmp/ap-lane/review-g8-l7-fx1-rv/review.json）。

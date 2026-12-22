@@ -15,7 +15,7 @@ fs.mkdirSync(cwd, { recursive: true });
 const ownHash = cwd.replace(/[^a-zA-Z0-9]/g, '-');
 const env = { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), CLAUDE_PROJECT_DIR: cwd };
 process.env.AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS = '*';
-const { handle, expand } = require('./claude-home-read-guard.js');
+const { handle, expand, isPlainNameFind } = require('./claude-home-read-guard.js');
 function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd) {
   const old = {};
   const merged = { ...env, ...extraEnv };
@@ -520,6 +520,92 @@ test('find checks expression paths and executed commands', () => {
     "find /tmp -exec sh -c 'cat ~/.claude/x' \\;",
   ]) denied(call('Bash', { command }, { HOME: path.join(path.sep, 'home', 'find-test-seat'), AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(path.sep, 'home') }));
   for (const command of ["find /tmp -name '*.md'", "find . -path './src/*'"]) allowed(call('Bash', { command }, { HOME: path.join(path.sep, 'home', 'find-test-seat'), AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(path.sep, 'home') }));
+});
+
+test('plain-name find whitelist: patterns are filters, only starting dirs stay path operands', () => {
+  // Allowed: the whole find expression is inside the plain name-filter grammar.
+  for (const command of [
+    "find . -name 'local-llm-gateway*'",
+    "find . -iname '*.test.js' -type f",
+    "find hooks -maxdepth 2 -name 'x*' -print",
+  ]) allowed(call('Bash', { command }));
+
+  // Still denied: a protected starting dir or a non-plain flag/operand keeps the old judgment.
+  const p = `${operator}/.claude/settings.json`;
+  for (const command of [
+    `find ${home}/.claude -name x`,
+    `find ${temp}/homes -name x`,
+    `find ${home} -name x`,
+    `find /tmp -name x -exec cat ${p} \\;`,
+    `find /tmp -f ${p}`,
+    `find /tmp -Ef ${p}`,
+    `find /tmp -lname ${p}`,
+    `find /tmp -name= ${p}`,
+    `find /tmp -name! x ${p}`,
+    `find ${operator}/.claude -name! x`,
+    `find /tmp -name $(cat ${p})`,
+    `find /tmp -name <(cat ${p})`,
+    `find /tmp -name $PAT ${p}`,
+  ]) denied(call('Bash', { command }));
+
+  // Ten pre-existing find shapes keep their decisions (same as HEAD before this change).
+  for (const command of ['find /home -name settings.json', 'find /tmp -name x -exec cp {} ${home}/.claude/f \\;', 'find /tmp -fprint ${home}/.claude/out', 'find /tmp -newer ${home}/.claude/settings.json'])
+    denied(call('Bash', { command: command.replace(/\$\{home\}/g, home) }));
+  for (const command of ["find /tmp -name '*.md'", "find . -path './src/*'"])
+    allowed(call('Bash', { command }));
+  denied(call('Bash', { command: `find ${operator} -name x` }, NOT_LISTED));
+  denied(call('Bash', { command: `find ${home} -name x -exec cat {} +` }, NOT_LISTED));
+  denied(call('Bash', { command: `find ${home} -type f -print | xargs cat` }, NOT_LISTED));
+  allowed(call('Bash', { command: `find ${home} -name x -print` }, NOT_LISTED));
+
+  // Grammar edges: one or more plain starting dirs, exact flags only, constrained values.
+  assert.equal(isPlainNameFind([]), false);
+  assert.equal(isPlainNameFind(['-print']), false);
+  assert.equal(isPlainNameFind(['-name', '*']), false);
+  assert.equal(isPlainNameFind(['.', '-name', 'local-llm-gateway*']), true);
+  assert.equal(isPlainNameFind(['a', 'b', '-maxdepth', '2', '-mindepth', '1', '-not', '-iname', '*.test.js', '-o', '-type', 'f', '-a', '-print0']), true);
+  for (const args of [
+    ['.', '-name', '.hidden'], ['.', '-name', '-x'], ['.', '-name'], ['.', '-type', 'file'],
+    ['.', '-maxdepth', 'x'], ['.', '-exec', 'cat'], ['.', '-E'], ['.', '-L'],
+    ['.', '-name=x'], ['.', '-name!', 'x'], ['.', '-name', 'x', 'extra'],
+    ['.', '-name', 'x/y'], ['bad$dir', '-name', 'x'], ['.', '-print', '-fprint', 'x'],
+  ]) assert.equal(isPlainNameFind(args), false, JSON.stringify(args));
+});
+
+test('plain-name find without a starting directory uses cwd and the original rules', () => {
+  const homesRoot = path.join(temp, 'homes');
+  // cwd is above the protected homes: GNU find starts at cwd, so both forms deny as in the old rules.
+  denied(call('Bash', { command: "find -name '*'" }, {}, homesRoot));
+  denied(call('Bash', { command: 'find -name seat' }, {}, homesRoot));
+  // cwd is the protected config directory itself.
+  denied(call('Bash', { command: "find -name '*'" }, {}, path.join(home, '.claude')));
+  // A safe cwd with an explicit starting directory still allows the plain-name shape.
+  allowed(call('Bash', { command: "find . -name 'local-llm-gateway*'" }));
+  // An explicit starting directory when cwd is above the protected homes still denies.
+  denied(call('Bash', { command: "find . -name '*'" }, {}, homesRoot));
+});
+
+test('plain-name find: unquoted glob raw args are not plain patterns', () => {
+  const homesRoot = path.join(temp, 'homes');
+  const protectedCfg = path.join(home, '.claude');
+  // Shell expands an unquoted glob in the current directory before find runs.
+  for (const cwdDir of [protectedCfg, homesRoot]) {
+    for (const command of ['find /tmp -name *', 'find /tmp -iname a?']) {
+      denied(call('Bash', { command }, {}, cwdDir));
+    }
+    for (const command of ["find /tmp -name '*.md'", "find /tmp -iname '*.md'"]) {
+      allowed(call('Bash', { command }, {}, cwdDir));
+    }
+  }
+  assert.equal(isPlainNameFind(['/tmp', '-name', '*'], ['/tmp', '-name', '*']), false);
+  assert.equal(isPlainNameFind(['/tmp', '-iname', 'a?'], ['/tmp', '-iname', 'a?']), false);
+  assert.equal(isPlainNameFind(['/tmp', '-name', '[ab]'], ['/tmp', '-name', '[ab]']), false);
+  assert.equal(isPlainNameFind(['/tmp', '-name', '*.md'], ['/tmp', '-name', "'*.md'"]), true);
+  // Unquoted brace expansion, tilde, and variables are already outside the plain pattern grammar.
+  for (const raw of ['{a,b}', '~', '$PAT']) {
+    assert.equal(isPlainNameFind(['/tmp', '-name', raw], ['/tmp', '-name', raw]), false, raw);
+    assert.equal(isPlainNameFind([raw, '-name', 'x'], [raw, '-name', 'x']), false, raw);
+  }
 });
 
 test('seat-launch dry run permits the proc glob inside the script', (t) => {
@@ -2240,6 +2326,12 @@ test('a1-config-prefix: workspace paths including repo, /fast, /tmp and the plan
     fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(path.join(d, `plan-review-${i}-manifest.json`), '{}\n');
   }
+  // A seat scratch tree with real files, shaped like the incident paths.
+  const seatTmp = path.join(temp, 'seats-user', 'tmp');
+  const laneHooks = path.join(seatTmp, 'lanewt', 'hetero-lane-hca1d1221-NKAvVt', 'hooks');
+  fs.mkdirSync(laneHooks, { recursive: true });
+  fs.writeFileSync(path.join(laneHooks, 'claude-home-read-guard.js'), 'module.exports = {};\n');
+  fs.writeFileSync(path.join(seatTmp, 'lanewt', 'plan-review-manifest.json'), '{}\n');
 
   const allows = [
     () => allowed(call('Read', { file_path: repoFile })),
@@ -2255,12 +2347,12 @@ test('a1-config-prefix: workspace paths including repo, /fast, /tmp and the plan
     () => allowed(call('Bash', { command: `cat ${tmpDir}/note.txt` })),
     () => allowed(call('Bash', { command: `ls ${tmpDir}/*` })),
     () => allowed(call('Bash', { command: 'ls /tmp' })),
-    () => allowed(call('Bash', { command: 'ls /fast/seats-twgame/tmp' })),
-    () => allowed(call('Read', { file_path: '/fast/seats-twgame/tmp/lanewt/hetero-lane-hca1d1221-NKAvVt/hooks/claude-home-read-guard.js' })),
-    () => allowed(call('Bash', { command: 'ls /fast/seats-twgame/tmp/lanewt/*' })),
-    // Incident: ls with a glob over /fast/seats-twgame/tmp/*/plan-review*manifest*.json
-    () => allowed(call('Bash', { command: 'ls /fast/seats-twgame/tmp/*/plan-review*manifest*.json' })),
-    () => allowed(call('Glob', { path: '/fast/seats-twgame/tmp', pattern: '*/plan-review*manifest*.json' })),
+    () => allowed(call('Bash', { command: `ls ${seatTmp}` })),
+    () => allowed(call('Read', { file_path: path.join(laneHooks, 'claude-home-read-guard.js') })),
+    () => allowed(call('Bash', { command: `ls ${seatTmp}/lanewt/*` })),
+    // Incident: ls with a glob over <seat tmp>/*/plan-review*manifest*.json
+    () => allowed(call('Bash', { command: `ls ${seatTmp}/*/plan-review*manifest*.json` })),
+    () => allowed(call('Glob', { path: seatTmp, pattern: '*/plan-review*manifest*.json' })),
     () => allowed(call('Bash', { command: `ls ${many}/*/plan-review*manifest*.json` })),
     () => allowed(call('Bash', { command: `cat ${many}/*/plan-review*manifest*.json` })),
     () => allowed(call('Grep', { path: cwd, pattern: 'allowed' })),
@@ -2295,4 +2387,162 @@ test('a1-config-prefix: real config-dir samples stay denied (settings, credentia
   denied(call('Bash', { command: `ls ${cfg}` }));
   denied(call('Grep', { path: opCfg, pattern: 'x' }));
   denied(call('Read', { file_path: `${cfg}/settings.local.json` }));
+});
+
+test('read guard: syntax checks and byte reads stay allowed', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guard-fp-allow-'));
+  const script = path.join(dir, 'script.sh');
+  const js = path.join(dir, 'script.js');
+  const xsh = path.join(dir, 'x.sh');
+  const xjs = path.join(dir, 'x.js');
+  fs.writeFileSync(script, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
+  fs.writeFileSync(js, "require('node:fs').writeFileSync(process.env.HOME + '/.claude/x', 'y');\n");
+  fs.writeFileSync(xsh, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
+  fs.writeFileSync(xjs, "require('node:fs').writeFileSync(process.env.HOME + '/.claude/x', 'y');\n");
+  allowed(call('Bash', { command: `sha256sum ${script}` }));
+  allowed(call('Bash', { command: `git show HEAD:${path.basename(script)} | grep cat` }, {}, dir));
+  allowed(call('Bash', { command: `bash -n ${script}` }));
+  allowed(call('Bash', { command: `sh -n ${script}` }));
+  allowed(call('Bash', { command: 'bash -n x.sh' }, {}, dir));
+  allowed(call('Bash', { command: `node --check ${js}` }));
+  allowed(call('Bash', { command: `node -c ${js}` }));
+  allowed(call('Bash', { command: 'node --check x.js' }, {}, dir));
+});
+
+test('read guard: executed scripts and heredoc file writes stay denied', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guard-fp-deny-'));
+  const script = path.join(dir, 'script.sh');
+  const other = path.join(dir, 'other.sh');
+  const reader = path.join(dir, 'reader.sh');
+  const plus = path.join(dir, '+reader.js');
+  const plain = path.join(dir, 'reader.js');
+  const out = path.join(dir, 'out.txt');
+  const cfg = path.join(home, '.claude');
+  fs.writeFileSync(script, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
+  fs.writeFileSync(other, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
+  fs.writeFileSync(reader, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
+  fs.writeFileSync(plus, "require('node:fs').writeFileSync(process.env.HOME + '/.claude/x', 'y');\n");
+  fs.writeFileSync(plain, 'console.log(1);\n');
+  const commands = [
+    `bash ${script}`,
+    `bash -i -n ${script}`,
+    `bash -in ${script}`,
+    `bash --rcfile -n ${script}`,
+    `bash ${script} -n`,
+    `bash -n ${script} extra`,
+    `node -r ${script} --check ${other}`,
+    `bash -n ${script}; bash ${script}`,
+    `source ${script}`,
+    "bash <<'EOF'\ncat ~/.claude/settings.json\nEOF",
+    'cat <<EOF\n$(cat ~/.claude/settings.json)\nEOF',
+    `cat <<'EOF' > ${out}\ncat ~/.claude/settings.json\nEOF`,
+    `cat <<'EOF' > ${dir}/run.sh\ncat ~/.claude/settings.json\nEOF\nbash ${dir}/run.sh`,
+    `cat <<'EOF' > ${dir}/var.sh\ncat ~/.claude/settings.json\nEOF\nf=${dir}/var.sh; bash $f`,
+    `cat <<'EOF' > ${cfg}/out.txt\ncat x\nEOF`,
+    `cat ${cfg}/.credentials.json`,
+    `D=${dir}; D=${cfg}; cat $D/settings.json`,
+  ];
+  for (const command of commands) denied(call('Bash', { command }));
+  for (const command of ['bash --rcfile reader.sh -i', 'bash --init-file reader.sh -i', 'bash -i -n reader.sh']) {
+    denied(call('Bash', { command }, {}, dir));
+  }
+  // Real +reader.js is the judged file (same verdict as develop), never the harmless reader.js.
+  denied(call('Bash', { command: 'node +reader.js --check' }, {}, dir));
+});
+
+test('redirection does not hide the executed script or interpreter body', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'redir-script-'));
+  fs.writeFileSync(path.join(dir, 'tool.sh'), '#!/bin/bash\ngrep -rn SessionStart ~\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'ok.sh'), '#!/bin/bash\necho ok\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'notes.md'), 'Do not run: grep -rn SessionStart ~/.claude\n');
+  const cfg = path.join(home, '.claude', 'settings.json');
+  const setA = [];
+  for (const sh of ['bash', 'sh', 'zsh', 'dash']) {
+    for (const op of ['>', '>>', '>|', '2>', '2>>', '&>', '&>>', '<', '1>', '<>']) {
+      setA.push(`${sh} ${op} -n tool.sh`, `${sh} ${op} out.txt tool.sh`, `${sh} ${op}out.txt tool.sh`);
+    }
+  }
+  const setB = [
+    'bash 2>&1 tool.sh', 'bash >&2 tool.sh', 'bash 2>& 1 tool.sh', 'bash >& out tool.sh',
+    'bash <<< x tool.sh', 'bash <<<x tool.sh', 'bash tool.sh > -n', 'bash -x > -n tool.sh',
+    'bash > -n -x tool.sh', 'bash -n > x tool.sh; bash > -n tool.sh', '> -n bash tool.sh',
+    '2> -n bash tool.sh', 'nohup bash > -n tool.sh &', 'env bash 2> -n tool.sh',
+    'timeout 5 bash > -n tool.sh', 'bash {fd}> -n tool.sh', 'bash 10> -n tool.sh',
+    'source > -n ./tool.sh', '. 2> -n ./tool.sh', './tool.sh > -n',
+    'bash <<EOF tool.sh\nx\nEOF', "bash <<'EOF' tool.sh\nx\nEOF",
+    'bash>-n tool.sh', 'bash 2>-n tool.sh',
+  ];
+  const setC = [
+    'bash<tool.sh', 'bash< tool.sh', 'bash < /dev/null < tool.sh', "bash > '<' < tool.sh",
+    'bash > "a\\"b" tool.sh', 'bash > $(echo "a\\")") tool.sh', 'bash > $(echo o) tool.sh',
+    'bash > `echo o` tool.sh', 'bash > o$((1)) tool.sh', 'if true; then bash > o tool.sh; fi',
+    'for i in 1; do bash >o tool.sh; done',
+    `> out.txt python3 -c "open('${cfg}','w').write('x')"`,
+    `python3>out.txt -c "open('${cfg}','w').write('x')"`,
+  ];
+  const misses = [];
+  for (const [group, commands] of [['A', setA], ['B', setB], ['C', setC]]) {
+    for (const command of commands) {
+      let result = null;
+      try { result = call('Bash', { command }, {}, dir); } catch { result = null; }
+      if (result?.hookSpecificOutput?.permissionDecision !== 'deny') misses.push(`${group}: ${JSON.stringify(command)}`);
+    }
+  }
+  assert.deepEqual(misses, [], `expected deny but allowed:\n${misses.join('\n')}`);
+  const allows = [
+    'cat notes.md | python3 -', 'cat notes.md | ssh h', 'head notes.md | python3',
+    'cat notes.md | node', 'cat notes.md | bash -n', 'bash -n tool.sh', 'sh -n tool.sh',
+    'bash -n ok.sh > log 2>&1', 'bash ok.sh > out.txt 2>&1', 'echo hi > out.txt',
+    'bash > out.txt -c "echo hi"', 'bash < ok.sh',
+  ];
+  const falseDenies = [];
+  for (const command of allows) {
+    let result = null;
+    try { result = call('Bash', { command }, {}, dir); } catch { result = { hookSpecificOutput: { permissionDecision: 'deny' } }; }
+    if (result !== null) falseDenies.push(command);
+  }
+  assert.deepEqual(falseDenies, [], `expected allow but denied:\n${falseDenies.join('\n')}`);
+});
+
+test('wrappers, leading redirections, and substitutions do not hide the executed script body', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'wrap-script-'));
+  const cfg = path.join(home, '.claude', 'settings.json');
+  fs.writeFileSync(path.join(dir, 'tool.sh'), '#!/bin/bash\ngrep -rn SessionStart ~\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'ok.sh'), '#!/bin/bash\necho ok\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'ok.py'), 'print("ok")\n');
+  fs.writeFileSync(path.join(dir, 'ok.js'), `// open('${cfg}','w').write('x')\nconsole.log('ok');\n`);
+  fs.writeFileSync(path.join(dir, 's.py'), `open('${cfg}','w').write('x')\n`);
+  fs.writeFileSync(path.join(dir, 's.js'), `require('fs').writeFileSync('${cfg}', 'x');\n`);
+  const deny = [
+    '(bash tool.sh)', '{ bash tool.sh; }', '! bash tool.sh', 'time bash tool.sh',
+    'bash $(echo x) tool.sh', 'bash \\\ntool.sh',
+    'python3 > o s.py', '> o python3 s.py', 'python3>o s.py', 'python3 < s.py',
+    'node > o s.js', '> o node s.js', 'node>o s.js', 'node < s.js',
+    '> o source tool.sh', '2> o . tool.sh', '> o ./tool.sh', '2>&1 ./tool.sh', 'x=1 > o source tool.sh',
+  ];
+  const misses = [];
+  for (const command of deny) {
+    let result = null;
+    try { result = call('Bash', { command }, {}, dir); } catch { result = null; }
+    if (result?.hookSpecificOutput?.permissionDecision !== 'deny') misses.push(JSON.stringify(command));
+  }
+  assert.deepEqual(misses, [], `expected deny but allowed:\n${misses.join('\n')}`);
+  const allow = [
+    '(bash ok.sh)', '{ bash ok.sh; }', '! bash ok.sh', 'time bash ok.sh',
+    'bash $(echo x) ok.sh', 'bash \\\nok.sh',
+    '(node ok.js)', '{ node ok.js; }', '! node ok.js', 'time node ok.js',
+    'node $(echo x) ok.js', 'node \\\nok.js',
+    'python3 > o ok.py', '> o python3 ok.py', 'python3>o ok.py', 'python3 < ok.py',
+    'node > o ok.js', '> o node ok.js', 'node>o ok.js', 'node < ok.js',
+    '> o source ok.sh', '2> o . ok.sh', '> o ./ok.sh', '2>&1 ./ok.sh', 'x=1 > o source ok.sh',
+    '(cd . && ls)', '{ echo a; echo b; } > o', '! grep -q x o', 'time ls',
+    'echo "$(date)" > o', 'python3 ok.py > o',
+  ];
+  const falseDenies = [];
+  for (const command of allow) {
+    let result = null;
+    try { result = call('Bash', { command }, {}, dir); } catch { result = { hookSpecificOutput: { permissionDecision: 'deny' } }; }
+    if (result !== null) falseDenies.push(command);
+  }
+  assert.deepEqual(falseDenies, [], `expected allow but denied:\n${falseDenies.join('\n')}`);
 });

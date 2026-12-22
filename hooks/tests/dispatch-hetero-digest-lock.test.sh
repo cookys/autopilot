@@ -20,6 +20,7 @@
 # fleet is the only fleet the suite ever sees (AUTOPILOT_FLEET_BIN), so nothing reaches the
 # real hub.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_DISPATCH_DEPTH GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 AUTOPILOT_GROK_EFFORT_PROBE=0 WORKER_MOUNT_FORCE_MODE=no_root
@@ -58,6 +59,9 @@ cat > "$FAKE_DIR/fleet" <<'FLEET'
 #!/usr/bin/env bash
 state="$FAKE_DIR/locks"
 me="${FAKE_MEMBER:-direct}"
+case "$1" in
+  whoami) printf '{"address":"ns/box/alpha","courier":"box"}\n'; exit 0 ;;
+esac
 case "$1 $2" in
   'lock acquire')
     name="$3"

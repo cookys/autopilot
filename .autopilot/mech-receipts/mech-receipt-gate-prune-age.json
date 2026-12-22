@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=config registry, Codex mirror, settings reference and change scope; evidence=both registries contain identical user-facing gate_prune.owner_seats entries with the requested summary, the guide adds the corresponding row and already documents AUTOPILOT_GATE_OWNER_SEATS, and no executable code changed; conclusion=the supplied diff satisfies the registration requirements with no in-scope MUST-FIX identified",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-onglD1",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-onglD1",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

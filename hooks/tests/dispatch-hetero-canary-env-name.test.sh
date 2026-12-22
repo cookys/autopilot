@@ -35,6 +35,7 @@ if ! { [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ]; } \
   unset __tt_tmp_base
 fi
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 install_cli_sentinels
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \

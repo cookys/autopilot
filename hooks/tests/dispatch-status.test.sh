@@ -13,6 +13,7 @@
 #     final JSON keeps run_id out while carrying the required usage field
 #   - AUTOPILOT_DISPATCH_MANIFEST=0 escape hatch
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 STATUS_JS="$REPO_ROOT/scripts/dispatch-status.js"
 HETERO="$REPO_ROOT/scripts/dispatch-hetero.sh"

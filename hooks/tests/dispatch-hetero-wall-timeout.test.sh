@@ -10,6 +10,7 @@
 #
 # Wall-clock watchdog for dispatch-hetero.sh run_worker().
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 # Hosts without unprivileged user namespaces cannot run the bwrap Claude-home deny
 # sandbox (489214c616); the suite's grok/cursor workers would die precondition_failed.

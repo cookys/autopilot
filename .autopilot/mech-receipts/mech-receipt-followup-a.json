@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/askpm-remind.js Stop 1 handle() path and header comment, hooks/askpm-remind.test.js Stop 1/Stop 2 assertions, and all three updated askpm-remind entries in hooks/README.md; evidence=Stop 1 now guards and calls writeReply(env, pendingReply, { ask_id: askId, session_id: gate.ask.session_id }) right after appending the reminded row so non-blocking systemMessage turns do not lose the reply while relying on writeReply deduplication if Stop 2 still runs, hooks/askpm-remind.test.js asserts the single reply row's text, lines, and ask_id immediately after Stop 1 prior to the Stop 2 block, and hooks/README.md lines 133, 289, and 533 accurately match the implementation; conclusion=the change is complete, safe, and consistent across code, tests, and docs with no in-scope MUST-FIX defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-RL7Ngi",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-RL7Ngi",
       "error": null,
       "usage": {
         "total_tokens": 10138,

@@ -294,3 +294,211 @@ test('step without verify and with --evidence closes as done', () => {
     s.cleanup();
   }
 });
+
+function scopeFileOf(s, id) {
+  const dir = path.join(s.repo, '.git', 'autopilot', 'decisions');
+  for (const name of fs.readdirSync(dir).filter((n) => n.endsWith('.json'))) {
+    const file = path.join(dir, name);
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if ((doc.decisions || []).some((e) => e.id === id)) return file;
+  }
+  throw new Error(`scope file not found for ${id}`);
+}
+
+test('step card without awaiting_operator or operator_steps waits for evidence after done answer', () => {
+  const s = scratch();
+  try {
+    const id = openStep(s);
+    const question = '請在本機裝好 wrapper 並確認服務起來';
+    const answer = s.run(['close', '--id', id, '--answer', 'done', '--cwd', s.repo]);
+    assert.equal(answer.status, 0, answer.stderr + answer.stdout);
+    let card = s.card(id);
+    assert.equal(card.status, 'awaiting_operator_action');
+    assert.equal(card.awaiting_operator, question);
+    assert.equal(card.answer, 'done');
+    assert.equal(card.closed_at, undefined);
+
+    const shown = s.run(['show', '--id', id, '--cwd', s.repo]);
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.match(shown.stdout, new RegExp(`awaiting_operator: ${question}`));
+
+    const bare = s.run(['done', '--id', id, '--cwd', s.repo]);
+    assert.equal(bare.status, 2, 'step awaiting card without evidence must not close');
+    assert.match(bare.stderr, /要附機器證據/);
+    assert.equal(s.card(id).status, 'awaiting_operator_action');
+
+    const done = s.run(['done', '--id', id, '--evidence', 'wrapper.log rc=0 service=active', '--cwd', s.repo]);
+    assert.equal(done.status, 0, done.stderr + done.stdout);
+    card = s.card(id);
+    assert.equal(card.status, 'closed');
+    assert.equal(card.evidence, 'wrapper.log rc=0 service=active');
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('awaitingTextFor treats blank explicit text as not given: step card still waits for evidence', () => {
+  const od = require('../scripts/open-decision.js');
+  // Step card with no operator_steps, answered done, explicit step text of three
+  // spaces: blank is not given, so the question becomes the step and the card
+  // must stay awaiting_operator_action instead of skipping the evidence wait.
+  assert.equal(od.awaitingTextFor({ kind: 'step', question: '請在本機裝好 wrapper 並確認服務起來' }, '   '), '請在本機裝好 wrapper 並確認服務起來');
+  // Stored steps still win over a blank explicit.
+  assert.equal(od.awaitingTextFor({ kind: 'step', question: '問題', operator_steps: ['  刷卡  ', ''] }, '   '), '刷卡');
+  // Other kinds unchanged: blank explicit with no stored steps gives null.
+  assert.equal(od.awaitingTextFor({ kind: 'decide', question: '要不要？' }, '   '), null);
+  // A real explicit still wins.
+  assert.equal(od.awaitingTextFor({ kind: 'step', question: '問題' }, '確認服務正常'), '確認服務正常');
+});
+
+// A blank explicit --awaiting-operator is refused by the CLI before awaitingTextFor runs
+// (open-decision.js line 1703), so the blank-is-not-given fallthrough that the test above
+// checks directly is unreachable through `close`. This pins the real contract at that entry:
+// the card is left untouched. It cannot go red on an awaitingTextFor change, and says so.
+test('close refuses a blank --awaiting-operator instead of guessing the step text (CLI entry: awaitingTextFor is not reached)', () => {
+  const s = scratch();
+  try {
+    const id = openStep(s);
+    const closed = s.run(['close', '--id', id, '--answer', 'done', '--awaiting-operator', '   ', '--cwd', s.repo]);
+    assert.notEqual(closed.status, 0, 'a blank --awaiting-operator must be refused, not accepted');
+    assert.match(closed.stderr, /--awaiting-operator needs the step the operator must do/);
+    const card = s.card(id);
+    assert.equal(card.status, 'open', 'the card must not move on a refused close');
+    assert.equal(card.answer, undefined);
+    assert.equal(card.awaiting_operator, undefined);
+    assert.equal(card.answered_at, undefined);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('panel answer and executor delivery use the same step awaiting transition', () => {
+  const od = require('../scripts/open-decision.js');
+  const s = scratch();
+  try {
+    const opened = od.openDecision({ cwd: s.repo, root: null, session: null, question: '面板完成的步驟', options: null, kind: 'step' });
+    assert.equal(opened.status, 'ok', opened.message);
+    const panel = od.closePanelAnswer(opened.file, opened.id, `${opened.id} → done`);
+    assert.equal(panel.status, 'awaiting', JSON.stringify(panel));
+    let card = s.card(opened.id);
+    assert.equal(card.status, 'awaiting_operator_action');
+    assert.equal(card.awaiting_operator, '面板完成的步驟');
+
+    const id = openStep(s);
+    const file = scopeFileOf(s, id);
+    const delivered = od.deliverAnswer(file, id, { answer: { option: null, free_text: 'done' }, answer_id: 'A'.repeat(24) }, () => ({ ok: true, message_id: 'msg-step-1' }));
+    assert.equal(delivered.status, 'sent', JSON.stringify(delivered));
+    card = s.card(id);
+    assert.equal(card.status, 'awaiting_operator_action');
+    assert.equal(card.awaiting_operator, '請在本機裝好 wrapper 並確認服務起來');
+    assert.equal(card.answers[0].sent_message_id, 'msg-step-1');
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('open step without verification method warns but still opens with exit 0', () => {
+  const s = scratch();
+  try {
+    const bare = s.run([
+      'open', '--category', 'goal', '--kind', 'step', '--cwd', s.repo,
+      '--executor', 'ns/courier/member',
+      '--question', '沒有驗證方式的步驟',
+    ]);
+    assert.equal(bare.status, 0, bare.stderr);
+    const id = bare.stdout.trim();
+    assert.match(id, /^d-[0-9a-f]{8}$/);
+    assert.match(bare.stderr, /--verify/);
+    assert.match(bare.stderr, /驗證/);
+    assert.equal(s.card(id).verify, undefined);
+    assert.equal(s.card(id).verify_text, undefined);
+
+    const verified = s.run([
+      'open', '--category', 'goal', '--kind', 'step', '--cwd', s.repo,
+      '--executor', 'ns/courier/member',
+      '--question', '有驗證方式的步驟',
+      '--verify', 'printf "ok\\n"',
+    ]);
+    assert.equal(verified.status, 0, verified.stderr);
+    assert.doesNotMatch(verified.stderr, /沒有給驗證方式/);
+
+    const described = s.run([
+      'open', '--category', 'goal', '--kind', 'step', '--cwd', s.repo,
+      '--executor', 'ns/courier/member',
+      '--question', '有文字驗證的步驟',
+      '--verification', '看到服務狀態 active',
+    ]);
+    assert.equal(described.status, 0, described.stderr);
+    assert.doesNotMatch(described.stderr, /沒有給驗證方式/);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('show uses the question as the step for an awaiting card without an awaiting_operator field', () => {
+  const s = scratch();
+  try {
+    const id = openStep(s);
+    const file = scopeFileOf(s, id);
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const hit = doc.decisions.find((e) => e.id === id);
+    hit.status = 'awaiting_operator_action';
+    hit.answered_at = new Date().toISOString();
+    hit.answer = 'done';
+    delete hit.awaiting_operator;
+    fs.writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`);
+    const shown = s.run(['show', '--id', id, '--cwd', s.repo]);
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.match(shown.stdout, /awaiting_operator: 請在本機裝好 wrapper 並確認服務起來/);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('decline answer and decide/go/remind cards keep their existing answer behavior', () => {
+  const s = scratch();
+  try {
+    const step = openStep(s);
+    const declined = s.run(['close', '--id', step, '--answer', '晚點', '--cwd', s.repo]);
+    assert.equal(declined.status, 0, declined.stderr);
+    const declinedCard = s.card(step);
+    assert.equal(declinedCard.status, 'open');
+    assert.equal(declinedCard.last_answer, '晚點');
+    assert.equal(declinedCard.awaiting_operator, undefined);
+    assert.equal(declinedCard.answer, undefined);
+
+    const decide = s.run([
+      'open', '--category', 'goal', '--cwd', s.repo, '--executor', 'ns/courier/member',
+      '--question', '要改設定嗎？', '--option', '改::改', '--option', '不改::不改',
+      '--recommendation', '改', '--not-authorized', 'irreversible', '--title', '要改設定嗎',
+    ]);
+    assert.equal(decide.status, 0, decide.stderr);
+    const decideId = decide.stdout.trim();
+    const decideAnswer = s.run(['close', '--id', decideId, '--answer', '改', '--cwd', s.repo]);
+    assert.equal(decideAnswer.status, 0, decideAnswer.stderr);
+    assert.equal(s.card(decideId).status, 'pending_dispatch');
+
+    const go = s.run([
+      'open', '--category', 'goal', '--kind', 'go', '--cwd', s.repo, '--executor', 'ns/courier/member',
+      '--question', '照計畫執行', '--free-text',
+    ]);
+    assert.equal(go.status, 0, go.stderr);
+    const goId = go.stdout.trim();
+    const goAnswer = s.run(['close', '--id', goId, '--answer', '照做', '--cwd', s.repo]);
+    assert.equal(goAnswer.status, 0, goAnswer.stderr);
+    assert.equal(s.card(goId).status, 'pending_dispatch');
+
+    const remind = s.run([
+      'open', '--category', 'goal', '--kind', 'remind', '--cwd', s.repo, '--executor', 'ns/courier/member',
+      '--question', '喝水提醒',
+    ]);
+    assert.equal(remind.status, 0, remind.stderr);
+    const remindId = remind.stdout.trim();
+    const remindDone = s.run(['done', '--id', remindId, '--cwd', s.repo]);
+    assert.equal(remindDone.status, 0, remindDone.stderr);
+    assert.equal(s.card(remindId).status, 'closed');
+    assert.equal(s.card(remindId).answer, 'done');
+  } finally {
+    s.cleanup();
+  }
+});

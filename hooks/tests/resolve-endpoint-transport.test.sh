@@ -11,6 +11,7 @@
 #      -> dispatch-hetero.sh prints a NOTE and does not refuse the name
 
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 RESOLVE_SH="$REPO_ROOT/scripts/resolve-endpoint.sh"
 DISPATCH_SH="$REPO_ROOT/scripts/dispatch-hetero.sh"

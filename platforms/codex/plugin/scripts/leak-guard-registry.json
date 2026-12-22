@@ -107,21 +107,6 @@
    "reason": "privacy test: a placeholder .invalid e-mail sentinel is asserted never to appear in output or state"
   },
   {
-   "path": "scripts/lib/lane-switch-transcript.js",
-   "category": "home_path",
-   "reason": "synthetic cwd-key example (one-letter placeholder user, no real account) in the 2026-11-13 batch merges; the file itself now uses a neutral path"
-  },
-  {
-   "path": "scripts/lib/lane-switch-transcript.test.js",
-   "category": "home_path",
-   "reason": "synthetic cwd-key example (one-letter placeholder user, no real account) in the 2026-11-13 batch merges; the file itself now uses a neutral path"
-  },
-  {
-   "path": "platforms/codex/plugin/scripts/lib/lane-switch-transcript.js",
-   "category": "home_path",
-   "reason": "synthetic cwd-key example (one-letter placeholder user, no real account) in the 2026-11-13 batch merges; the file itself now uses a neutral path"
-  },
-  {
    "path": "hooks/dispatch-model-guard-mechanical-reroute.test.js",
    "category": "host",
    "reason": "test fixture: internal host labels as fleet seat addresses, subject under test"
@@ -312,11 +297,6 @@
    "reason": "合成測試 fixture:虛構決策卡問句裡的機器標籤,非真實拓撲(機隊公開 repo 去識別化規則的測試素材)"
   },
   {
-   "path": "scripts/lib/decision-recall-embed.test.js",
-   "category": "host",
-   "reason": "合成測試 fixture:虛構決策卡問句裡的機器標籤,非真實拓撲(機隊公開 repo 去識別化規則的測試素材)"
-  },
-  {
    "path": "scripts/lib/decision-recall.test.js",
    "category": "host",
    "reason": "合成測試 fixture:虛構決策卡問句裡的機器標籤,非真實拓撲(機隊公開 repo 去識別化規則的測試素材)"
@@ -440,16 +420,6 @@
    "path": "evidence/2026-10-13-dispatch-tree/d0-rerun-2026-10-15b/d0-result.json",
    "category": "private_ip",
    "reason": "private-range address recorded in historical content; no identity"
-  },
-  {
-   "path": "evidence/_archive/plans/2026/08/2026-08-18-dev-flow-contract-card/phase0-probe-transcript.jsonl",
-   "category": "tmp_claude_path",
-   "reason": "uid-scoped scratch path (no identity); kept as recorded or fixture content"
-  },
-  {
-   "path": "evidence/_archive/plans/2026/08/2026-08-18-dev-flow-contract-card/phase0-probe-transcript.jsonl",
-   "category": "run_user_path",
-   "reason": "run-user path recorded in historical content; no identity"
   },
   {
    "path": "platforms/codex/plugin/scripts/lib/fixtures/opencode-v2/t13-unavailable-tool-errors.ndjson",
@@ -687,57 +657,7 @@
    "reason": "bench-window test: a made-up RFC1918 gateway stands in for a remote local-model host (CN gate admits only RFC1918 gateways)"
   },
   {
-   "path": "docs/guide/settings-reference.md",
-   "category": "host",
-   "reason": "機隊 PM 位址，功能值"
-  },
-  {
-   "path": "hooks/subagent-refill.js",
-   "category": "host",
-   "reason": "機隊 PM 位址，功能值"
-  },
-  {
-   "path": "hooks/subagent-refill.test.js",
-   "category": "host",
-   "reason": "機隊 PM 位址，功能值"
-  },
-  {
    "path": "hooks/tests/context-land-gate.test.sh",
-   "category": "host",
-   "reason": "機隊 PM 位址，功能值"
-  },
-  {
-   "path": "platforms/codex/plugin/scripts/lib/config-keys.json",
-   "category": "host",
-   "reason": "機隊 PM 位址，功能值"
-  },
-  {
-   "path": "platforms/codex/plugin/scripts/list-lane-cards.js",
-   "category": "host",
-   "reason": "機隊 PM 位址，功能值"
-  },
-  {
-   "path": "platforms/codex/plugin/scripts/open-decision.js",
-   "category": "host",
-   "reason": "機隊 PM 位址，功能值"
-  },
-  {
-   "path": "scripts/lib/config-keys.json",
-   "category": "host",
-   "reason": "機隊 PM 位址，功能值"
-  },
-  {
-   "path": "scripts/list-lane-cards.js",
-   "category": "host",
-   "reason": "機隊 PM 位址，功能值"
-  },
-  {
-   "path": "scripts/open-decision.js",
-   "category": "host",
-   "reason": "機隊 PM 位址，功能值"
-  },
-  {
-   "path": "tests/open-decision-pm-forward-target.test.js",
    "category": "host",
    "reason": "機隊 PM 位址，功能值"
   },

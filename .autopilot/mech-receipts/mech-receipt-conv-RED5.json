@@ -20,7 +20,7 @@
         "{\"claim\":\"🟠 [qualifier-skip-too-broad] MUST-FIX the new guard skips the qualifier assertions whenever the probe fails and the sysctl is 1, even when the failure is unrelated to namespace restrictions. For example, if bwrap is absent from PATH but /usr/bin/bwrap is usable, the qualifier could run while the test silently skips its rejection check. Probe the same binary used by the qualifier and skip only when the failure establishes the named host restriction.\",\"class\":\"overbroad-test-skip\",\"class_sites\":[\"hooks/tests/codex-plugin-package.test.sh:351\",\"hooks/tests/codex-plugin-package.test.sh:352\"]}"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-g26Mbc",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-g26Mbc",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

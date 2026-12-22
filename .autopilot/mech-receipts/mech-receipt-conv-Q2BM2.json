@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/ticket-run.sh and its mirror platforms/codex/plugin/scripts/ticket-run.sh, scripts/lib/fleet-task.js and its mirror platforms/codex/plugin/scripts/lib/fleet-task.js, scripts/lib/fleet-task.test.js, hooks/tests/ticket-run.test.sh, and docs/scripts-inventory.md across Q2b ladder cap, dynamic [intake] readings, negative controls, mirror parity, security, and gate preservation; evidence=both mirrors have identical git blob hashes (5b1f2e80e8 and ef23b69ceb), MAX_ROUNDS=2 caps implementer dispatches at two with a verified sed mutant negative control in case 4d (plus no_verdict, fix_nofindings, no_next_engine, round-2 failure, comment-failure, and hot=1 readback tests), all [intake] fields (head/hot/review/readback/next) and JSON rounds are derived from live execution state with unknown gate_run/load/train kept as \"-\", argv arrays and process.argv prevent command/JS injection, and merge still requires REVIEW_RC=0 + SHIP-AS-IS, green suites, and non-hot judgement; conclusion=the Q2b convergence specification is satisfied with no in-scope correctness, security, or completeness defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-RXfxRx",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-RXfxRx",
       "error": null,
       "usage": {
         "total_tokens": 62275,

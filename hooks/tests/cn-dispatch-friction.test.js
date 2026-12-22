@@ -75,7 +75,7 @@ test('gate: brief with no Lane in an autopilot repo passes for a cloud CN engine
 });
 
 test('gate: an explicit private Lane header beats the inferred lane (not loosened)', () => {
-  const priv = brief('priv.md', 'Lane: 308\nTask: x\n');
+  const priv = brief('priv.md', 'Lane: private-demo\nTask: x\n');
   assert.strictEqual(gate(['--prompt-file', priv, '--repo-dir', ap, '--engine', 'minimax', '--endpoint', 'minimax']).status, 3);
 });
 

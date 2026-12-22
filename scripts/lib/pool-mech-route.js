@@ -19,7 +19,7 @@
  *       Threshold: env AUTOPILOT_CLAUDE_LOAD_THRESHOLD, else routing-table.json load_route.threshold_pct (70);
  *       7D: env AUTOPILOT_CLAUDE_LOAD_THRESHOLD_7D, else load_route.threshold_7d_pct (80).
  *   node pool-mech-route.js private-model-ok --model <model> [--lane <lane>]
- *       exit 1 when <lane> is a private lane and <model> names a Chinese-model engine; else 0.
+ *       exit 1 when <lane> is a private lane (data-class-policy: registered private or unregistered) and <model> names a Chinese-model engine; else 0.
  *
  * Seat pool: AUTOPILOT_ACCOUNT when it matches ^[a-z0-9-]{1,24}$, else the <name> of
  * CLAUDE_CONFIG_DIR=<...>/.claude-profiles/<name>. Lane: --lane, else AUTOPILOT_LANE.
@@ -32,7 +32,7 @@
 const fs = require('fs');
 const { spawnSync } = require('child_process');
 const { poolMechRoute } = require('./routing-table');
-const { privateNameOk } = require('./data-class-policy');
+const { privateNameOk, laneIsPrivate } = require('./data-class-policy');
 
 const NAME = /^[a-z0-9-]{1,24}$/;
 
@@ -49,8 +49,13 @@ function seatPool(env) {
   return m ? m[1] : null;
 }
 
-function isPrivateLane(cfg, lane) {
-  return !!lane && cfg.private_lanes.includes(lane);
+// A named lane is private when data-class-policy says so: registered private, or unregistered (the
+// private default); an unreadable or corrupt registry fails closed to private. Internal/infra lanes
+// stay non-private; an empty lane keeps the old behaviour (not private). Shared with
+// launch-decision.js via data-class-policy.laneIsPrivate; the callers' 2>/dev/null wrappers only
+// ever see exit 0/1 here. `env` (default process.env) selects the registry override.
+function isPrivateLane(cfg, lane, env = process.env) {
+  return laneIsPrivate(lane, undefined, env);
 }
 
 function route(cfg, env, role, lane) {
@@ -58,7 +63,7 @@ function route(cfg, env, role, lane) {
   const pool = seatPool(env);
   if (!pool || !cfg.pools.includes(pool) || !cfg.roles.includes(role)) return null;
   const skip = new Set((env.AUTOPILOT_MECH_ROUTE_EXCLUDE || '').split(',').map((s) => s.trim()).filter(Boolean));
-  const priv = isPrivateLane(cfg, lane);
+  const priv = isPrivateLane(cfg, lane, env);
   const pick = cfg.engines.find((e) => !skip.has(e.engine) && !skip.has(e.pool)
     && (!priv || cfg.private_allowed_engines.includes(e.engine)));
   if (!pick) return null;
@@ -128,7 +133,7 @@ function loadRoute(cfg, env, role, lane, rows) {
   if (!lr.roles.includes(role) || !rows) return null;
   if (!overLoad(lr, env, rows, seatPool(env))) return null;
   const skip = new Set((env.AUTOPILOT_MECH_ROUTE_EXCLUDE || '').split(',').map((s) => s.trim()).filter(Boolean));
-  const priv = isPrivateLane(cfg, lane);
+  const priv = isPrivateLane(cfg, lane, env);
   const pick = lr.engines.find((e) => !skip.has(e.engine) && !skip.has(e.pool)
     && (!priv || cfg.private_allowed_engines.includes(e.engine)));
   if (!pick) return null;
@@ -159,7 +164,7 @@ function main() {
   } else if (cmd === 'private-model-ok') {
     const m = arg('--model') || '';
     const ep = arg('--endpoint') || '';
-    const bad = isPrivateLane(cfg, lane) && new RegExp(cfg.private_barred_model_pattern, 'i').test(m) && !privateNameOk(m, ep);
+    const bad = isPrivateLane(cfg, lane, env) && new RegExp(cfg.private_barred_model_pattern, 'i').test(m) && !privateNameOk(m, ep);
     process.exit(bad ? 1 : 0);
   } else {
     process.stderr.write('usage: pool-mech-route.js route|private-model-ok ...\n');

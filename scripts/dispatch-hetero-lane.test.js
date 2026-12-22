@@ -201,7 +201,7 @@ function makeWorld(prefix, grokOpts = {}) {
     'const a = process.argv.slice(2);',
     "if (a[0] === 'task' && a[1] === 'show') { process.stdout.write(JSON.stringify({ id: a[2], status: 'open', title: 'fixture ticket' }) + '\\n'); process.exit(0); }",
     "if (a[0] === 'tasks' && a.includes('--all') && a.includes('--json')) { process.stdout.write('[]\\n'); process.exit(0); }",
-    "if (a[0] === 'whoami') { process.stdout.write('{}\\n'); process.exit(0); }",
+    "if (a[0] === 'whoami') { process.stdout.write(JSON.stringify({ address: 'testns/build/lane--claude', courier: 'build' }) + '\\n'); process.exit(0); }",
     "if (a[0] === 'lock' && a[1] === 'acquire') { process.stdout.write('acquired: holder=lane-test\\n'); process.exit(0); }",
     'process.exit(0);',
     '',

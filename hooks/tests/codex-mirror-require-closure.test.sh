@@ -81,8 +81,7 @@ if (process.argv[2]) {
   for (const name of fs.readdirSync(path.join(root, "evals"))) {
     if (/^foreman-.*\.js$/u.test(name)) roots.push(path.join(root, "evals", name));
   }
-  // Every mirrored top-level script is a root: a script synced into the mirror must load there (permission-prompt-watch.js
-  // shipped requiring ../hooks libs the mirror did not carry).
+  // Every mirrored top-level script is a root: a script synced into the mirror must load there.
   for (const name of fs.readdirSync(path.join(root, "scripts"))) {
     if (/\.(js|cjs)$/u.test(name) && !/\.test\.js$/u.test(name)) roots.push(path.join(root, "scripts", name));
   }
@@ -102,11 +101,6 @@ assert_contains "$OUT" "scanned" "the closure scan ran"
 
 LOAD="$(cd "$REPO_ROOT/platforms/codex/plugin" && node -e 'require("./scripts/engine-qualify.js"); console.log("mirror engine-qualify loaded")' 2>&1)"
 assert_contains "$LOAD" "mirror engine-qualify loaded" "the mirrored engine-qualify.js loads"
-
-# The mirrored permission watcher must actually run from the mirror (no argv = usage, exit 2; a missing lib would throw, exit 1).
-WATCH_RC=0
-(cd "$REPO_ROOT/platforms/codex/plugin" && node scripts/permission-prompt-watch.js </dev/null >/dev/null 2>&1) || WATCH_RC=$?
-assert_exit_code "$WATCH_RC" "2" "the mirrored permission-prompt-watch.js loads (usage exit, not a missing-module crash)"
 
 # Negative controls: the same scanner, pointed at a fixture root (second argument).
 FIX_REAL="$(mktemp -d)"

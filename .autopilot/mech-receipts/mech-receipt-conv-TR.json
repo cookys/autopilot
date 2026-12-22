@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=codex sibling TMPDIR mktemp plus cleanup case; both run_worker exec sites (first and same-tier retry) and the sandbox bind; codex-only git rm before run_strict_staged_precheck; codex-only DIRTY pathspec versus the unchanged non-codex status; mirrored dispatch-hetero.sh and nonclaude-home-deny.sh; secret-scan dispatch() defaults and the two new tests; evidence=both mirrors stay identical (index a5255b7313..8d1619038d and 52913ad522..77e5c33781); TMPDIR/TMP/TEMP are quoted \"$7\" at both execs; mktemp \"${WT}.autopilot-nonclaude-deny-tmp-XXXXXX\" matches the added *.autopilot-nonclaude-deny-tmp-* arm; non-codex DIRTY and staged precheck are untouched; runner default grok keeps model grok-4.5; the negative control deletes only the rm line and requires .tmp-run in the live diff-tree or boundary_rejected; the positive path reads TMPDIR from the tmpdir-observed blob and scratch-only requires status no_op; conclusion=TR convergence, live readings, negative control, mirror identity, and the existing non-codex/precheck gates hold, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-F9lIRH",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-F9lIRH",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

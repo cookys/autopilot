@@ -28,8 +28,9 @@
  *   node scripts/open-decision.js close --id <id> --panel-done|--panel-dismiss --closed-key <key-or-button>
  *   node scripts/open-decision.js close --id <id> --answer <text> [--executor <address>] [--asker <address>] [--awaiting-operator <step>] [--reask-after <4h|30m|1d>]
  *                                       (with an executor: prints the dispatch JSON and parks the card in pending_dispatch; nothing is sent.
- *                                        a card opened with operator_steps, answered with anything but a decline, goes to awaiting_operator_action
- *                                        instead, the same as --awaiting-operator; an explicit --awaiting-operator wins. A decline answer stays open.)
+ *                                        any --kind step card, and a card opened with operator_steps, answered with anything but a decline, goes to
+ *                                        awaiting_operator_action instead, the same as --awaiting-operator; an explicit --awaiting-operator wins.
+ *                                        A step card with neither field uses its question text as awaiting_operator. A decline answer stays open.)
  *   node scripts/open-decision.js close --id <id> --dispatched <task_id>   (pending_dispatch -> closed, once the caller really dispatched; the task is read with `fleet task show`: unreadable, not the full id, or cancelled -> exit 2, card unchanged)
  *   node scripts/open-decision.js close --id <id> --dispatched-msg <message_id>   (pending_dispatch -> closed, closed_via 'fleet_message', when delivered via plain fleet send)
  *   node scripts/open-decision.js close --id <id> --item <answer item id> [--disposition <value>] [--ref <v>] [--evidence <v>]
@@ -71,6 +72,7 @@
  * still accepted with a stderr warning, and the other classes are refused (a gate that cannot verify must not wave them through).
  * --kind <decide|go|remind|step|look> (optional): the card's kind, stored as `kind` on the entry (`decide|go` = decision cards with options/reply under 要你決定;
  * `step` = an operator step under 要你做或看, no options or --not-authorized needed, --executor REQUIRED, --question is the step text, --attach allowed;
+ * open without --verify (or --verification) prints a stderr reminder that done will require --evidence (the card still opens, exit code unchanged);
  * `look` = a persistent 給你看 viewer item under 要你做或看, optional --look-target JSON). Absent = unspecified; entries without it read as before.
  * Any other value -> exit 7, nothing is written.
  * --attach <path-or-URL> (repeatable on `open`): stored on the entry in array `attachments`; rendered on the decision pane as a clickable file or Link.
@@ -108,7 +110,7 @@
  * pending_dispatch_at (ISO UTC, set when status becomes pending_dispatch: patrol's "answered but not dispatched for 30 minutes" reads status + this),
  * dispatched_task_id (set by close --dispatched), dispatched_msg_id (set by close --dispatched-msg), closed_via ('fleet_message' when `close --dispatched-msg` closes it; 'done_without_dispatch' when `done --note` closes a pending_dispatch card),
  * done_note (trimmed `--note` text recorded by `done`), executor and asker (fleet addresses, set at `open --executor/--asker` or at close),
- * awaiting_operator (the step the operator must do), backfilled (true on a record made by backfill), operator_steps (string[], optional, set by `open --operator-step`),
+ * awaiting_operator (the step the operator must do; on display of an awaiting_operator_action card without it, its question text is shown instead), backfilled (true on a record made by backfill), operator_steps (string[], optional, set by `open --operator-step`),
  * last_answer + reask_at (optional; a decline answer stays status open, last_answer is that text, reask_at is when to ask again),
  * kind (decide | go | remind | step | look; absent = decision),
  * due_at (ISO UTC; absent = no date; see "Dated cards"),
@@ -121,7 +123,7 @@
  * `fleet dispatch`, which signs as fleet-cli; FLEET_AS_CLI and FLEET_FYI are stripped). Success: status closed + dispatched_message_id + dispatched_via "send"; one receipt line.
  * Failure (non-zero exit, output that is not {"ok":true,"message_id":...}): the card stays pending_dispatch with dispatch_error + dispatch_attempts, never closed.
  * The card keeps every verified answer in `answers` (append-only, each with sent_message_id/sent_at); one message per answer, oldest unsent first, the card closes after the last
- * (or, when it has operator_steps and the answer is not a decline, lands on awaiting_operator_action instead of closed; a decline stays open with reask_at and is not sent).
+ * (or, when it is --kind step or has operator_steps and the answer is not a decline, lands on awaiting_operator_action instead of closed; a decline stays open with reask_at and is not sent).
  * A replayed answer_id changes nothing. `redeliver` retries those cards with the same function. An answer with a sent_message_id is never sent again. `close --answer` below is the older, caller-dispatches path.
  * close --answer <text> [--executor A] [--asker B] (PM ruling 01M6RV0Y02, overridden for panel answers by PM 01M6ZXJYTQ (2026-11-09): this `close --answer` path sends no dispatch and no fyi; the one thing it sends is the card notice below): records the answer verbatim and
  * prints ONE JSON on stdout: { ok, id, status, answer, pending_dispatch_at, dispatch: { to, task }, fyi: { to, text } | null, then }. The CALLER dispatches
@@ -140,8 +142,8 @@
  * --awaiting-operator <step> (the CALLER decides, nothing is guessed): the answer is recorded but the card goes to awaiting_operator_action instead of
  * closed (with an executor the same dispatch JSON is printed, its task saying the operator still has a step); the panel shows it differently from a
  * question; `close` on such a card is refused (exit 2); `done --id <id> [--note <evidence>]` ends it. The same transition happens with no flag when the card has
- * operator_steps and the answer is not a decline: awaiting_operator becomes those steps joined by newlines. An explicit --awaiting-operator
- * replaces that text. A decline (DECLINE_ANSWERS: 現在不方便, 晚點, 稍後, 今天不行, not now, later) does not close and does not await: status stays
+ * operator_steps or is --kind step and the answer is not a decline: awaiting_operator becomes those steps joined by newlines, or for a step
+ * card with neither field its question text. An explicit --awaiting-operator replaces that text. A decline (DECLINE_ANSWERS: 現在不方便, 晚點, 稍後, 今天不行, not now, later) does not close and does not await: status stays
  * open, last_answer is the text, reask_at defaults to now + 4h (`close --reask-after <4h|30m|1d>` overrides). `show` prints reask_at, and a card
  * whose reask_at is already past is listed first with the marker "re-ask due".
  * `open --not-authorized` whose boundary id (the token before the first `:`, lowercased, same parse as checkNotAuthorized) is credential, presence
@@ -226,13 +228,22 @@ function joinedOperatorSteps(entry) {
   const steps = entry.operator_steps.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
   return steps.length ? steps.join('\n') : null;
 }
-// Explicit --awaiting-operator wins. Otherwise the steps stored at open. null = do not auto-await.
+// Explicit --awaiting-operator wins. A blank explicit counts as not given, so a --kind step card
+// still falls through to the steps stored at open, then its question. Otherwise the steps stored
+// at open. A --kind step card always waits for the operator's machine evidence after a non-decline
+// answer: with neither field, its question is the step. null = do not auto-await.
 function awaitingTextFor(entry, explicit) {
   if (explicit !== undefined && explicit !== null) {
     const t = String(explicit).trim();
-    return t || null;
+    if (t) return t;
   }
-  return joinedOperatorSteps(entry);
+  const steps = joinedOperatorSteps(entry);
+  if (steps) return steps;
+  if (entry && entry.kind === 'step') {
+    const question = typeof entry.question === 'string' ? entry.question.trim() : '';
+    if (question) return question;
+  }
+  return null;
 }
 function notAuthorizedBoundaryId(raw) {
   const value = typeof raw === 'string' ? raw.trim() : '';
@@ -834,10 +845,11 @@ function showText(entries, { all = false, nowMs = Date.now() } = {}) {
     if (e.title) out.push(`    title: ${e.title}`);
     if (e.category) out.push(`    category: ${e.category}`);
     if (e.status && e.status !== 'open') out.push(`    status: ${e.status}`);
-    if (e.awaiting_operator) {
-      const parts = String(e.awaiting_operator).split('\n').filter((s) => s.length > 0);
+    const awaitingStep = e.awaiting_operator || (cardState(e) === 'awaiting_operator_action' && typeof e.question === 'string' ? e.question.trim() : '');
+    if (awaitingStep) {
+      const parts = String(awaitingStep).split('\n').filter((s) => s.length > 0);
       if (parts.length > 1) parts.forEach((s, k) => out.push(`    step ${k + 1}: ${s}`));
-      else out.push(`    awaiting_operator: ${e.awaiting_operator}`);
+      else out.push(`    awaiting_operator: ${awaitingStep}`);
     }
     if (e.verify_text) out.push(`    verify_text: ${e.verify_text}`);
     if (e.answer) out.push(`    answer: ${e.answer}`);
@@ -1873,7 +1885,6 @@ function main(argv) {
     if (rc.hits.length) process.stderr.write(`open-decision: audit: --not-answered-before "${nab}"; similar answered: ${rc.hits.map((h) => `${h.card_id || h.ref}${h.answer_id ? `/${h.answer_id}` : ''}`).join(', ')}\n`);
     return null;
   };
-  const pmSeat = process.env.AUTOPILOT_PM_SEAT || 'cookys/cookys-ctl/pm--claude';
   if (isForwardingSeat(ex)) {
     const message = ['[操作員決定]', `question: ${questionText}`, `background: ${backgroundText || ''}`,
       `options: ${options ? options.map((o) => `${o.label}::${o.description}`).join(' | ') : ''}`,
@@ -1885,6 +1896,9 @@ function main(argv) {
       process.stdout.write('dry-run: ok（會轉送 PM；沒有寫入、沒有送出任何東西）\n');
       return 0;
     }
+    const { pmAddress, MISSING } = require('./lib/pm-address.js');
+    const pmSeat = pmAddress();
+    if (!pmSeat) { process.stderr.write(`open-decision: forwarding to PM failed: ${MISSING}\n`); return 8; }
     const sent = sendFleet(pmSeat, message);
     if (!sent.ok) { process.stderr.write(`open-decision: forwarding to PM failed: ${sent.error}\n`); return 8; }
     process.stdout.write(`${JSON.stringify({ forwarded_to_pm: true, message_id: sent.message_id, hint: 'set your fleet task to waiting_on_operator <message_id>' })}\n`);
@@ -1953,6 +1967,9 @@ function main(argv) {
         tail = `${reason}; comment ${comment.status === 0 ? 'left for the assignee' : `failed: ${(comment.stderr || '').trim() || `exit code ${comment.status}`}`}`;
       }
       process.stderr.write(`open-decision: waiting task ${id}: ${tail}\n`);
+    }
+    if (args.kind === 'step' && !(typeof ex.verify === 'string' && ex.verify.trim()) && !(typeof ex.verification === 'string' && ex.verification.trim())) {
+      process.stderr.write(`open-decision: warning: --kind step 沒有給驗證方式（--verify <指令或說明> 或 --verification <說明>）；done 時將要求 --evidence <路徑或命令輸出摘要>\n`);
     }
     notifyPm('open', { card_id: r.id, question: args.question, state: 'open', ...(ex.title !== undefined ? { title: ex.title } : {}) });
     process.stdout.write(args.json ? `${JSON.stringify({ ok: true, id: r.id, file: r.file, scope_key: r.scope_key })}\n` : `${r.id}\n`);

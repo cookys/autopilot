@@ -38,14 +38,18 @@
 #   --slots N    the GLOBAL cap, digest-slot:1..N (default: $AUTOPILOT_REFILL_SLOTS, else 8).
 #   --dry-run    pick and claim, print the ticket-run command, dispatch nothing, release.
 #
-# QUEUE READ (flag confirmed against the shipped fleet CLI; the task contract names
-# `fleet task list --assignee-self --json`, which the shipped CLI does not have):
-#   1. try `fleet task list --assignee-self --json` (the contract flag);
+# QUEUE READ (the same order and forms the sweep reads — refill-sweep.sh's seat queue read;
+# the task contract names `fleet task list --assignee <seat> --json`, which the shipped CLI
+# does not have, so both entries fall back to the shipped form on the same snapshot):
+#   1. try `fleet task list --assignee <seat> --json` (the contract flag);
 #   2. else `fleet tasks --assignee <seat> --json` (the shipped form; `fleet tasks --help`:
 #      "--assignee  the tasks whose assignee is this seat ... the CLI follows every page");
 #   no JSON array on stdout at all → exit 3, dispatch nothing (never dispatch on a guess).
 #
-# PICK: state open, waiting_on empty, and no commit carrying
+#   PICK: the ONE shared eligibility verdict (scripts/lib/dispatch-eligibility.js, order:
+#   state_waiting, state_not_pickable, 不可派 marker, typed wait on non-queued rows only —
+#   an emptied wait object is not a wait, queue claim, seat pin, title classes, pick skips),
+#   no commit carrying
 #   `Fleet-Task: <id>` already on origin/develop (check-fleet-task-merged.js --json, the same
 #   checker dispatch-hetero.sh's pre-flight runs; a checker failure skips the candidate —
 #   fail closed). Order: priority P0 first (unknown priorities after), then created_at oldest.
@@ -83,6 +87,10 @@
 #   skip with `reason=self_opened_recent age_min=<n>`. Another seat's ticket is unaffected.
 #   Pinned: refused with the same reason= line. Both (4) and (5) live in
 #   scripts/lib/refill-pick-skip.js so queue PICK and pinned admission cannot drift.
+#   Queue pickability — state, 不可派 marker, typed wait, queue claim, seat pin, title
+#   classes, then (4) and (5) — is the ONE shared verdict in
+#   scripts/lib/dispatch-eligibility.js, read by the --target round, the classic PICK and
+#   refill-sweep.sh's seat_queue_rows, so the order cannot drift between entries.
 #
 # PINNED ELIGIBILITY (--task, plan v6 機制 5 / v3 修訂 4): the same state rule runs against the
 #   pinned ticket's OWN `fleet task show <id> --json` row before any claim. The refillable states
@@ -244,6 +252,7 @@ LOCAL_START_CAP=4
 # Queue PICK defaults (self-opened skip window). The minute count lives in the data file,
 # never as a literal in this script.
 REFILL_DEFAULTS_JSON="$SELF_DIR/lib/refill-defaults.json"
+REFILL_ELIGIBILITY_JS="${DISPATCH_REFILL_ELIGIBILITY_JS:-$SELF_DIR/lib/dispatch-eligibility.js}"
 # ---- target water-level mode (--target N, lane-pipe-cutover u1) ------------------------------------------
 # The queue-owner quota state machine is absorbed here: every auto-refill entry (refill-sweep,
 # the finished-row AUTOPILOT_AUTO_REFILL hook, a manual run) goes through ONE `--target N` round.
@@ -1426,9 +1435,9 @@ if [ -n "$TARGET" ]; then
         target_reason="pick_skip_unreadable"
         ;;
     esac
-  elif list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
+  elif list_out="$(timeout 20 "$FLEET" task list --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
     target_queue="$list_out"
-  elif list_out="$(timeout 20 "$FLEET" task list --assignee-self --json 2>/dev/null)" && json_is_array "$list_out"; then
+  elif list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
     target_queue="$list_out"
   fi
   if [ -z "$target_queue" ] && [ "$TARGET_PINNED" -eq 0 ]; then
@@ -1447,17 +1456,17 @@ if [ -n "$TARGET" ]; then
             try { const r = JSON.parse(line); if (r.task && r.reason) { const a = failures.get(r.task) || []; a.push(r.reason); failures.set(r.task, a.slice(-2)); } } catch {}
           }
         } catch {}
-        let pinnedToOtherSeat = null;
-        let seatMember = null;
+        let eligibilityVerdict = null;
+        let formatSkipLine = null;
         try {
-          const skipMod = require(process.argv[3]);
-          pinnedToOtherSeat = skipMod.pinnedToOtherSeat;
-          seatMember = skipMod.seatMember;
-          if (typeof pinnedToOtherSeat !== "function") pinnedToOtherSeat = null;
-          if (typeof seatMember !== "function") seatMember = null;
-        } catch { pinnedToOtherSeat = null; seatMember = null; }
-        if (!pinnedToOtherSeat || !seatMember) {
-          process.stderr.write("dispatch-refill: seat guard (dispatch-skip.js) unavailable; queue not dispatched\n");
+          const eligMod = require(process.argv[3]);
+          eligibilityVerdict = eligMod.eligibilityVerdict;
+          formatSkipLine = eligMod.formatSkipLine;
+          if (typeof eligibilityVerdict !== "function") eligibilityVerdict = null;
+          if (typeof formatSkipLine !== "function") formatSkipLine = null;
+        } catch { eligibilityVerdict = null; formatSkipLine = null; }
+        if (!eligibilityVerdict || !formatSkipLine) {
+          process.stderr.write("dispatch-refill: eligibility verdict (dispatch-eligibility.js) unavailable; queue not dispatched\n");
           process.exit(2);
         }
         const refillSeat = process.argv[4] || "";
@@ -1470,17 +1479,6 @@ if [ -n "$TARGET" ]; then
           process.stderr.write("dispatch-refill: refill defaults unreadable; queue not dispatched\n");
           process.exit(2);
         }
-        let refillPickSkip = null;
-        let formatSkipLine = null;
-        try {
-          const pick = require(process.argv[6]);
-          refillPickSkip = pick.refillPickSkip;
-          formatSkipLine = pick.formatSkipLine;
-        } catch {}
-        if (typeof refillPickSkip !== "function" || typeof formatSkipLine !== "function") {
-          process.stderr.write("dispatch-refill: pick skip (refill-pick-skip.js) unavailable; queue not dispatched\n");
-          process.exit(2);
-        }
         const out = [];
         for (const r of rows) {
           if (!r || typeof r !== "object") continue;
@@ -1491,17 +1489,15 @@ if [ -n "$TARGET" ]; then
             process.stderr.write(`refill: skip task=${id} reason=stuck_repeat_failure:${history[1]}\n`);
             continue;
           }
-          const state = String(r.state || "");
-          if (state !== "open") continue;
-          const waiting = r.waiting_on;
-          if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") continue;
-          if (pinnedToOtherSeat(r, refillSeat)) {
-            process.stderr.write(`refill: skip task=${id} reason=pinned_to_other_seat\n`);
-            continue;
-          }
-          const skip = refillPickSkip(r, refillSeat, selfOpenedSkipMinutes);
-          if (skip) {
-            process.stderr.write(formatSkipLine(id, skip) + "\n");
+          // The ONE eligibility verdict, shared with refill-sweep.sh and the classic
+          // PICK below (scripts/lib/dispatch-eligibility.js): state_waiting, then
+          // state_not_pickable, the 不可派 marker, the typed wait (non-queued rows
+          // only — hasWait reads an EMPTIED wait object as no wait), the queue claim,
+          // the seat pin, the title classes, then the pick skips. Every exclusion
+          // names its condition on stderr — no silent skips.
+          const verdict = eligibilityVerdict(r, { refillSeat, selfOpenedSkipMinutes });
+          if (!verdict.ok) {
+            process.stderr.write(formatSkipLine(id, verdict) + "\n");
             continue;
           }
           const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
@@ -1510,7 +1506,7 @@ if [ -n "$TARGET" ]; then
         }
         out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
         for (const c of out) process.stdout.write(c.id + "\n");
-      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "$SEAT" "$REFILL_DEFAULTS_JSON" "$SELF_DIR/lib/refill-pick-skip.js")"
+      });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON")"
     if [ $? -ne 0 ]; then
       target_reason="queue_unparseable"
     fi
@@ -1798,9 +1794,9 @@ json_is_array() {
 }
 
 queue_json=""
-if list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
+if list_out="$(timeout 20 "$FLEET" task list --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
   queue_json="$list_out"
-elif list_out="$(timeout 20 "$FLEET" task list --assignee-self --json 2>/dev/null)" && json_is_array "$list_out"; then
+elif list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
   queue_json="$list_out"
 else
   echo "dispatch-refill: fleet queue unreadable (no JSON array); nothing dispatched" >&2
@@ -1824,20 +1820,19 @@ candidates="$(printf '%s' "$queue_json" | node -e '
         try { const r = JSON.parse(line); if (r.task && r.reason) { const a = failures.get(r.task) || []; a.push(r.reason); failures.set(r.task, a.slice(-2)); } } catch {}
       }
     } catch {}
-    let pinnedToOtherSeat = null;
-    let seatMember = null;
+    let eligibilityVerdict = null;
+    let formatSkipLine = null;
     try {
-      const skipMod = require(process.argv[3]);
-      pinnedToOtherSeat = skipMod.pinnedToOtherSeat;
-      seatMember = skipMod.seatMember;
-      if (typeof pinnedToOtherSeat !== "function") pinnedToOtherSeat = null;
-      if (typeof seatMember !== "function") seatMember = null;
-    } catch { pinnedToOtherSeat = null; seatMember = null; }
-    if (!pinnedToOtherSeat || !seatMember) {
-      // The seat guard could not be loaded: the queue pin state is undecidable, and an
-      // undecidable guard must not make ANY ticket eligible (fail closed, 01MA8AQTAHF2576FVR06953AYX:
-      // a missing module used to silently re-admit every other seat pinned ticket).
-      process.stderr.write("dispatch-refill: seat guard (dispatch-skip.js) unavailable; queue not dispatched\n");
+      const eligMod = require(process.argv[3]);
+      eligibilityVerdict = eligMod.eligibilityVerdict;
+      formatSkipLine = eligMod.formatSkipLine;
+      if (typeof eligibilityVerdict !== "function") eligibilityVerdict = null;
+      if (typeof formatSkipLine !== "function") formatSkipLine = null;
+    } catch { eligibilityVerdict = null; formatSkipLine = null; }
+    if (!eligibilityVerdict || !formatSkipLine) {
+      // The eligibility verdict could not be loaded: pickability is undecidable,
+      // and an undecidable verdict must not make ANY ticket eligible (fail closed).
+      process.stderr.write("dispatch-refill: eligibility verdict (dispatch-eligibility.js) unavailable; queue not dispatched\n");
       process.exit(2);
     }
     const refillSeat = process.argv[4] || "";
@@ -1848,17 +1843,6 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     } catch {}
     if (!Number.isFinite(selfOpenedSkipMinutes) || selfOpenedSkipMinutes < 0) {
       process.stderr.write("dispatch-refill: refill defaults unreadable; queue not dispatched\n");
-      process.exit(2);
-    }
-    let refillPickSkip = null;
-    let formatSkipLine = null;
-    try {
-      const pick = require(process.argv[6]);
-      refillPickSkip = pick.refillPickSkip;
-      formatSkipLine = pick.formatSkipLine;
-    } catch {}
-    if (typeof refillPickSkip !== "function" || typeof formatSkipLine !== "function") {
-      process.stderr.write("dispatch-refill: pick skip (refill-pick-skip.js) unavailable; queue not dispatched\n");
       process.exit(2);
     }
 
@@ -1872,19 +1856,13 @@ candidates="$(printf '%s' "$queue_json" | node -e '
         process.stderr.write(`refill: skip task=${id} reason=stuck_repeat_failure:${history[1]}\n`);
         continue;
       }
-      const state = String(r.state || "");
-      // Only `open` is pickable: task_accepted/accepted mean the assignee already owns it
-      // (re-picking would double-dispatch), result_reported means handed in.
-      if (state !== "open") continue;
-      const waiting = r.waiting_on;
-      if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") continue;
-      if (pinnedToOtherSeat(r, refillSeat)) {
-        process.stderr.write(`refill: skip task=${id} reason=pinned_to_other_seat\n`);
-        continue;
-      }
-      const skip = refillPickSkip(r, refillSeat, selfOpenedSkipMinutes);
-      if (skip) {
-        process.stderr.write(formatSkipLine(id, skip) + "\n");
+      // The ONE eligibility verdict, shared with the --target round and
+      // refill-sweep.sh (scripts/lib/dispatch-eligibility.js): state_waiting, then
+      // state_not_pickable, the 不可派 marker, the typed wait (non-queued rows only),
+      // the queue claim, the seat pin, the title classes, then the pick skips.
+      const verdict = eligibilityVerdict(r, { refillSeat, selfOpenedSkipMinutes });
+      if (!verdict.ok) {
+        process.stderr.write(formatSkipLine(id, verdict) + "\n");
         continue;
       }
       const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
@@ -1893,7 +1871,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     }
     out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const c of out) process.stdout.write(c.id + "\t" + c.title + "\n");
-  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "$SEAT" "$REFILL_DEFAULTS_JSON" "$SELF_DIR/lib/refill-pick-skip.js")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
+  });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON")" || { echo "dispatch-refill: queue rows unparseable; nothing dispatched" >&2; exit 3; }
 
 # ---- 3. pick ----------------------------------------------------------------------------------------
 # First candidate whose Fleet-Task trailer is NOT yet on origin/develop. A checker failure

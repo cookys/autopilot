@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=revHasNoNewCommits, noNewCommits, and applyCloseout in both scripts/lib/dispatch-residue.js and platforms/codex/plugin/scripts/lib/dispatch-residue.js plus the three added regression tests in scripts/lib/dispatch-residue.test.js; evidence=both dispatch-residue.js copies have identical diffs (4e51fd6045..2912003b0f), baseSha is resolved and validated with rev-parse --verify before short-circuiting on empty tip, existing worktrees fail closed unless both worktree HEAD^{commit} and any non-empty tip resolve to base or an ancestor of base via merge-base, git resolution errors fail closed to false, optional worktree parameter preserves backward compatibility, and the added tests directly exercise empty tip with new HEAD commits, stale recorded_tip equal to base with new HEAD commits, and invalid base-sha; conclusion=all three closeout worktree-preservation edge cases are handled fail-closed with parity across both copies and no in-scope defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-IyuJcZ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-IyuJcZ",
       "error": null,
       "usage": {
         "total_tokens": 11926,

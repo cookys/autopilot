@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=M1A2 admission-time demotion in scripts/lib/finding-class.js and scripts/hetero-review-loop.js, mirror parity with platforms/codex/plugin/scripts/{hetero-review-loop.js,lib/finding-class.js}, end-to-end negative-control tests (i) and (j) in scripts/hetero-review-loop.test.js, and synced plugin artifacts (pm-resume.test.js, hetero-dispatch.md, engine-qualified-table.js, seat-config-set.js); evidence=demoteNoScenario demotes Critical/Major without a non-empty string failure_scenario to Minor with demoted_to_note=true and demotion_reason='no_reachable_scenario' while preserving blocking findings with attached failure_scenario, handleCollect resolves default Major before demotion so omitted and non-canonical severities cannot slip through as unattached blockers, both mirrored script blobs match identically (d1ef47d5f9 and fe567d3f07), existing class/class_sites validation gates remain intact, all measurements are computed dynamically from runtime outputs, and tests (i)/(j) assert receipt verdicts, hands-brief absence/presence, and findings.json fields that flip red if admission wiring or severity-default ordering is reverted; conclusion=all M1A2 convergence requirements, mirror consistency, negative-control coverage, and safety checks in the diff are satisfied with no MUST-FIX defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-CJJcJ3",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-CJJcJ3",
       "error": null,
       "usage": {
         "total_tokens": 26660,

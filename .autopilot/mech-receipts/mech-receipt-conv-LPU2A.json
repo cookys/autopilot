@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=from-branch receipt seed and same-family repair refusal on scripts/ticket-run.sh and platforms/codex/plugin/scripts/ticket-run.sh; exhausted-budget wait on red-gate, known-red, and conflict/merge_failed terminals; dispatch-skip escalation identity and both script-tree mirrors; evidence=--from-branch now reads TICKET_RUN_IMPL_RECEIPT/LANE_IMPL_JSON, prefers resolved_runner then runner plus model, fills IMPL_ACTUAL_* and IMPL_SEATS_RIDDEN before the walk, and escalate_finish writes needs_review_escalation when no different-family seat remains; after an already-full budget, fixcap_gate_spent/fixcap_landing_spent may refuse the spend but fixcap_write_wait still runs; official after-run hook mode keeps LANE_IMPL_JSON in the child env and dispatch-hetero impl.json carries runner/model; mainline ticket-run-fixcap.test.sh 65 assertions PASS including from-branch-delivered-family and exhausted-budget-wait; conclusion=both prior MUST-FIX items are closed on the official --from-branch and exhausted-budget paths, mirrors match, and no in-scope failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-hS4dcy",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-hS4dcy",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

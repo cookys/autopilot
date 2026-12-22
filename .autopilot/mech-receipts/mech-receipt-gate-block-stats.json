@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=extractGate shape-4 post-tool-chain fallthrough, readdir failure exit and stderr path redaction, inventory shape contract, and both new tests; evidence=shape 4 sets a basename only when it is not exactly post-tool-chain so the prefix table and chain label still run, while other hook basenames are unchanged. The readdir catch exits 3 for every errno and writes only A-Z characters from e.code, never e.path or e.message. The unreadable-dir test requires status 3 and rejects stderr containing locked-dir-xyz, and mode 000 is a real denial for a non-root uid (skipped only when getuid is 0). The extractGate test requires the secret-print prefix to win through a post-tool-chain.js wrapper and an unmatched chain message to remain post-tool-chain. The inventory text now says six shapes, matching header shapes 1, 2, 4, 5, 6, and 3.; conclusion=fallthrough, path redaction, exit status, and the documented shape count match the tests and the stated contract, so no in-scope correctness or security failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-J6ySR3",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-J6ySR3",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

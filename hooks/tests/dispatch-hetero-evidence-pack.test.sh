@@ -2,6 +2,7 @@
 unset AUTOPILOT_TOKEN_SEAT
 # Evidence pack integration test for dispatch-hetero.sh (stub grok runner).
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 
 TEST_NAME="dispatch-hetero-evidence-pack"

@@ -11,6 +11,7 @@
 # (observed window 121600). The regression this file protects against is an
 # oversized payload reaching a small-window engine silently.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 SOURCE_ROOT="$REPO_ROOT"
 # The suite sandbox exports protocol.*.allow=never via GIT_CONFIG_KEY_* and an

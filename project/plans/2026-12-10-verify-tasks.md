@@ -23,4 +23,4 @@ scope:
 
 ## Review log
 - 實作：grok-4.7 low。
-- 審查：gemini-4-neon-high，g1、g2 判 FIX-THEN-SHIP；g2 的必修由本席 XS 修，delta 判 SHIP-AS-IS（/fast/seats-twgame/tmp/gates/verify/rv3.out）。
+- 審查：gemini-4-neon-high，g1、g2 判 FIX-THEN-SHIP；g2 的必修由本席 XS 修，delta 判 SHIP-AS-IS（/fast/seats-user/tmp/gates/verify/rv3.out）。

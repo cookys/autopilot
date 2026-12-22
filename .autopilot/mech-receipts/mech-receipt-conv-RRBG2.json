@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=checkArgv allowlist (fleet id pin, git -C rewrite, ref charset, log -n 1..50, sha256sum/readfile realpath jail and lexical `.`/`..` reject including link/../file), checkFamily/familyOfModel, projectTask whitelist, validateVerdict readback-verdict/1 including typed keep_waiting, READBACK_MUTANT negative control, and the two readback-gate.js mirrors; evidence=both new gate files are blob e5ce6760c8 and match the header contract, refusal tests assert not_in_allowlist/bad_ref/path_not_in_repo/task_id_mismatch/bad_log_count, the mutant injects an allow-all return before those checks so those assertions throw, projectTask drops body/comments/item extras and non-hex sha keys, prior dispatch-rail entries stay on the index line; conclusion=the §3–§6 decision library matches its stated gates and acceptance tests, and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-dOy2jD",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-dOy2jD",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

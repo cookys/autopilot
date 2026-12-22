@@ -4,6 +4,7 @@
 # actually execute (the stub writes EXECUTED=1) or this test fails red, never skips.
 export AUTOPILOT_TEST_CN_GATE_OFF=1
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 SENTINEL="SENTINEL-REAL-not-a-real-key-test"

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=case 44's four sed anchors in hooks/tests/ticket-run-routing.test.sh (direct no-head if, receipt-vs-tip elif, MERGE_TARGET, known-red pre-handoff if) against the ticket-run.sh guards; evidence=regex dollar before ` ]]; then` is `\\$` on both ifs, elif uses `\\$BRANCH_TIP_SHA` and `\\$RECEIVED_HEAD_SHA` in the case-42 shape, MERGE_TARGET uses `\\$RECEIVED_HEAD_SHA` with the final `$` left as the EOL anchor after the closing quote, indents 4/6/8/2 match those four source lines, the `${REVIEW_HEAD_SHA_ECHO:-}` dollar sits before `{` so BRE keeps it literal and the anchor still matches, cmp still rejects an identical mutant, and tip verification passed; conclusion=the blank-receipt negative control can rewrite those guards into a branch-name merge, case44-sed-dollar is resolved, and no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-SvqEJA",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-SvqEJA",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

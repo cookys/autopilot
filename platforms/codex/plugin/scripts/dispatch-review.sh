@@ -2522,7 +2522,7 @@ if [[ "$RUNNER" = "codex" ]]; then
   _codex_sandbox_mode="read-only"
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ]; then
     _codex_sandbox_mode="danger-full-access"
-    if ! nonclaude_home_deny_prepare_codex_home \
+    if ! nonclaude_home_deny_prepare_codex_home --hard-seconds "$(( $(timeout_to_ms "$TIMEOUT") / 1000 ))" \
        || ! nonclaude_home_deny_build_prefix --codex-home "$NONCLAUDE_HOME_DENY_CODEX_HOME"; then
       die_precondition "${NONCLAUDE_HOME_DENY_ERR:-failed to prepare isolated codex sandbox}"
     fi
@@ -3127,7 +3127,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   esac
   if [ "$_ACCT_ACTIVE" -eq 0 ]; then
     # One line of the seed's own stderr. Never a token: the seeder does not print credential bytes.
-    _SEED_ERR="$(node "$_REVIEW_SELF_DIR/lib/seed-claude-config.js" --check 2>&1)" \
+    _SEED_ERR="$(node "$_REVIEW_SELF_DIR/lib/seed-claude-config.js" --check --hard-seconds "$(( $(timeout_to_ms "$TIMEOUT") / 1000 ))" 2>&1)" \
       || die_precondition "claude-native refused: could not seed a credentials-only config dir (${_SEED_ERR//$'\n'/ }); the child is never given the real claude config dir"
   fi
   CNATIVE_CWD="$(mktemp -d -t dispatch-review-cnativecwd-XXXXXX)"
@@ -3147,7 +3147,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   else
   # --collect-err-fd 3 and the 3>&2 below stay together: fd 3 is this script's stderr,
   # saved before stdout/stderr go to the verdict capture. The child must not inherit it.
-  node "$_REVIEW_SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --exec --collect-err-fd 3 -- \
+  node "$_REVIEW_SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --hard-seconds "$(( $(timeout_to_ms "$TIMEOUT") / 1000 ))" --exec --collect-err-fd 3 -- \
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
       _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$ROLE_KIT_TOOLS" ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} 3>&2 > "$RAW_LOG" 2>&1
   fi

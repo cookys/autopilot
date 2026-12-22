@@ -108,7 +108,7 @@
 #     "resolved_runner": "cc-shim", "endpoint": "<the local endpoint that lists --model>",   # only when --runner local
 #     "model": "...",
 #     "status": "authored|empty_output|precondition_failed|runner_failed|containment_breach|truncated|quota_exhausted|rate_limited",
-#     "raw_log": "<path>",
+#     "raw_log": "<path under the dispatch-runs directory>/author-logs/dispatch-author-log-XXXXXX",
 #     "error": "...",
 #     "selection_source": "explicit_cli|strict_roster",
 #     "selection_path": "<path>|null",
@@ -177,6 +177,12 @@ ORIG_ARGS=("$@")
 # absent/rejected file = no-op → the cc-shim precondition fires normally). Loaded BEFORE any
 # env consumption. Contract stays AUTOPILOT_ENDPOINT_<NAME>_* env vars.
 _AUTHOR_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# A child may run under another HOME and cannot read config.json: hand it the hot-host list by env.
+if [ -z "${AUTOPILOT_HOT_HOSTS+x}" ] && [ -r "$_AUTHOR_SELF_DIR/affected-suites.js" ] && command -v node >/dev/null 2>&1; then
+  _hot_hosts="$(node "$_AUTHOR_SELF_DIR/affected-suites.js" --print-hot-hosts 2>/dev/null || true)"
+  if [ -n "$_hot_hosts" ]; then export AUTOPILOT_HOT_HOSTS="$_hot_hosts"; fi
+  unset _hot_hosts
+fi
 # shellcheck source=lib/repo-identity.sh
 # Fail-open: a missing helper only degrades the manifest to repo_identity null (telemetry sidecar).
 [ -r "$_AUTHOR_SELF_DIR/lib/repo-identity.sh" ] && . "$_AUTHOR_SELF_DIR/lib/repo-identity.sh" || true
@@ -191,6 +197,10 @@ UPSTREAM_ERROR_SELF_DIR="$_AUTHOR_SELF_DIR"
 # shellcheck source=lib/codeforge-collect.sh
 # Best-effort: a missing helper skips usage collect; it never changes the author result.
 [ -r "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" ] && . "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" || true
+# Unset or plain-/tmp TMPDIR defaults to the host's configured fast scratch disk (lib/fast-tmp.sh:
+# $AUTOPILOT_FAST_ROOT, ~/.config/autopilot/fast-root, else /fast/<user>/tmp) so dispatch temp files
+# never pile up on /tmp. A caller's non-/tmp TMPDIR is kept; no fast root means unchanged.
+[ -r "$_AUTHOR_SELF_DIR/lib/fast-tmp.sh" ] && . "$_AUTHOR_SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 # A TMPDIR that is set but missing is made before anything below uses it (BL-0336); a failure prints its reason and the run carries on.
 if declare -F runs_tmpdir_ensure >/dev/null 2>&1; then runs_tmpdir_ensure || true; fi
 # shellcheck source=/dev/null
@@ -470,6 +480,16 @@ if (/^\d+\s*m$/.test(v)) {
   process.stdout.write(String(m * 60));
   process.exit(0);
 }
+if (/^\d+\s*h$/.test(v)) {
+  const h = parseInt(v, 10);
+  process.stdout.write(String(h * 3600));
+  process.exit(0);
+}
+if (/^\d+\s*d$/.test(v)) {
+  const d = parseInt(v, 10);
+  process.stdout.write(String(d * 86400));
+  process.exit(0);
+}
 process.exit(2);
 ' "$1"
 }
@@ -516,6 +536,34 @@ author_resolve_watch_limits() {
   export AUTOPILOT_AUTHOR_IDLE_S="$AUTHOR_IDLE_S"
   export AUTOPILOT_AUTHOR_HARD_S="$AUTHOR_HARD_S"
   export AUTOPILOT_AUTHOR_SAMPLE_S="$AUTHOR_SAMPLE_S"
+}
+
+# Login budget for the login-copy expiry gate, in seconds: the total wall time
+# this run can actually reach. On this rail --timeout is the IDLE limit ("how
+# long with no output before we stop"), never a bound on total duration, so it
+# must not shorten the budget — a near-expiry login admitted on the idle figure
+# would be killed mid-run when the wall clock passes the login's exp. The only
+# total-duration bound is the hard cap. With an explicit cap
+# (--hard-timeout / AUTOPILOT_AUTHOR_HARD_TIMEOUT) the budget is that cap.
+# With only the 4 h default the budget is 3600 s: these authoring dispatches
+# finish well inside an hour in practice, demanding 4 h of remaining login
+# life would refuse most healthy logins, and the seat copy's refresh
+# credential is blanked by the login copy, so an overrun fails this one
+# dispatch only — the original login is never touched. Prints one integer and
+# returns 0; returns 1 only when an explicit cap spec fails to parse (callers
+# fall back to 14400).
+author_login_budget_seconds() {
+  local spec=""
+  if [ "${HARD_TIMEOUT_SUPPLIED:-0}" -eq 1 ] && [ -n "${HARD_TIMEOUT:-}" ]; then
+    spec="$HARD_TIMEOUT"
+  elif [ -n "${AUTOPILOT_AUTHOR_HARD_TIMEOUT:-}" ]; then
+    spec="$AUTOPILOT_AUTHOR_HARD_TIMEOUT"
+  fi
+  if [ -n "$spec" ]; then
+    normalize_timeout_seconds "$spec" 2>/dev/null
+    return
+  fi
+  printf '3600'
 }
 
 # Rebuild per launch: extra --watch paths differ, and RAW_LOG may have been retargeted.
@@ -1725,7 +1773,53 @@ timeout_to_ms() {
   return 1
 }
 
-RAW_LOG="$(mktemp -t dispatch-author-log-XXXXXX)"
+# Author logs live under the existing dispatch-runs directory in author-logs/ and are capped to
+# the newest 200 named files when residue.tmp_prune is on (same gate as prune_tmp_residue);
+# only this rail's own dispatch-author-log-XXXXXX format is ever pruned, and default off.
+AUTHOR_LOG_DIR=""
+prune_author_logs() {
+  local dir="$1" name keep=200 cfg enabled
+  [ -d "$dir" ] || return 0
+  cfg="$_AUTHOR_SELF_DIR/lib/residue-config.js"
+  [ -f "$cfg" ] || return 0
+  command -v node >/dev/null 2>&1 || return 0
+  enabled="$(node "$cfg" --field tmp_prune 2>/dev/null)" || return 0
+  [ "$enabled" = "true" ] || return 0
+  while IFS= read -r name; do
+    case "$name" in ''|*/*) continue ;; esac
+    [[ "$name" =~ ^dispatch-author-log-[A-Za-z0-9]{6}$ ]] || continue
+    rm -f -- "${dir%/}/$name" 2>/dev/null || true
+  done < <(
+    find "$dir" -mindepth 1 -maxdepth 1 -type f -name 'dispatch-author-log-??????' -printf '%T@\t%f\n' 2>/dev/null \
+      | LC_ALL=C sort -t $'\t' -k1,1nr -k2,2r \
+      | tail -n +$((keep + 1)) \
+      | cut -f2-
+  )
+}
+RAW_LOG=""
+_author_runs_dir=""
+if declare -F runs_dir_ensure >/dev/null 2>&1 && runs_dir_ensure; then
+  _author_runs_dir="${RUNS_DIR_ENSURED%/}"
+elif [ -n "${AUTOPILOT_DISPATCH_RUNS_DIR:-}" ] && [ ! -L "$AUTOPILOT_DISPATCH_RUNS_DIR" ] \
+     && { [ -d "$AUTOPILOT_DISPATCH_RUNS_DIR" ] || [ ! -e "$AUTOPILOT_DISPATCH_RUNS_DIR" ]; } \
+     && mkdir -p -- "$AUTOPILOT_DISPATCH_RUNS_DIR" 2>/dev/null; then
+  # Explicit caller-selected runs dir (the resolver path itself): usable as the log location even
+  # when the strict manifest-directory check refuses an ancestor it did not create (e.g. sandbox).
+  _author_runs_dir="${AUTOPILOT_DISPATCH_RUNS_DIR%/}"
+fi
+if [ -n "$_author_runs_dir" ]; then
+  _author_log_dir="${_author_runs_dir}/author-logs"
+  if mkdir -p -- "$_author_log_dir" 2>/dev/null && [ -d "$_author_log_dir" ] && [ ! -L "$_author_log_dir" ] && [ -w "$_author_log_dir" ]; then
+    AUTHOR_LOG_DIR="$_author_log_dir"
+    RAW_LOG="$(mktemp "$AUTHOR_LOG_DIR/dispatch-author-log-XXXXXX" 2>/dev/null || true)"
+    [ -n "$RAW_LOG" ] && prune_author_logs "$AUTHOR_LOG_DIR"
+  fi
+  unset _author_log_dir
+fi
+unset _author_runs_dir
+if [ -z "${RAW_LOG:-}" ]; then
+  RAW_LOG="$(mktemp -t dispatch-author-log-XXXXXX)" || { echo "dispatch-author: could not create the raw log" >&2; exit 2; }
+fi
 
 # ── mid-run observability ────────────────────────────────────────────────────
 # Until v2.34.21 this rail was fire-and-forget: the run's identity surfaced only in
@@ -2327,7 +2421,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   esac
   if [ "$CNATIVE_ACCOUNT" = "0" ]; then
   # One line of the seed's own stderr. Never a token: the seeder does not print credential bytes.
-  _SEED_ERR="$(node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --check 2>&1)" \
+  _SEED_ERR="$(node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --check --hard-seconds "$(author_login_budget_seconds 2>/dev/null || echo 14400)" 2>&1)" \
     || die_precondition "claude-native refused: could not seed a credentials-only config dir (${_SEED_ERR//$'\n'/ }); the child is never given the real claude config dir"
   fi
   CNATIVE_CWD="$(mktemp -d -t dispatch-author.XXXXXX)"
@@ -2356,7 +2450,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   else
   # --collect-err-fd 3 and the 3>&2 below stay together: fd 3 is this script's stderr,
   # saved before stdout/stderr go to the verdict capture. The child must not inherit it.
-  node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --exec --collect-err-fd 3 -- \
+  node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --hard-seconds "$(author_login_budget_seconds 2>/dev/null || echo 14400)" --exec --collect-err-fd 3 -- \
   "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
     _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$ROLE_KIT_TOOLS" ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} 3>&2 > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
     RUNNER_EXIT=$?

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=initial and retry acquisitions, absolute deadline boundary, deferred telemetry, regression test and Codex mirror; evidence=both acquisition paths share the deadline guard, equality preserves the final probe, overdue entry skips before reading rows, and the regression test checks actual fleet arguments and event records against the late-acquisition scenario. Both production diffs match; conclusion=the requested late-probe fix preserves the deadline boundary and existing gates with no reachable in-scope defect identified.",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-kXmsB0",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-kXmsB0",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

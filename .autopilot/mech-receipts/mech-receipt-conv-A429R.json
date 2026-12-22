@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/upstream-error.sh, scripts/dispatch-author.sh, scripts/dispatch-hetero.sh, their platforms/codex/plugin/scripts mirrors, and hooks/tests/dispatch-author-upstream-429.test.sh across correctness, credential redaction, mirror parity, fail-closed gates, and negative controls; evidence=all three mirrored file pairs have byte-identical git blobs (ee781dabc6, 251de43a51, 0e90e7f312), TITLE_CHROME is skipped only by exact match while HTTP status and quota_exhausted/rate_limited/other classes are derived dynamically from captures with redaction before output, die_runner_failed/empty-output/missing-frame paths fail closed with non-zero exits (6 or 3) while preserving legacy handling for non-quota/non-rate errors, dispatch-hetero.sh only adds a clarifying comment, and the test suite exercises rc=1 quota 429, rc=0 frameless quota 429, rate-limit-only 429, key masking, chrome-only negative control, and both classifier copies against a 9-case classification matrix that fails if the fix is reverted; conclusion=all A429R requirements and gates are satisfied and no concrete in-scope MUST-FIX defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Ccsz6P",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-Ccsz6P",
       "error": null,
       "usage": {
         "total_tokens": 35630,

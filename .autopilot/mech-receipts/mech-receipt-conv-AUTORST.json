@@ -20,7 +20,7 @@
         "{\"claim\":\"🟠 [background-gate-relaxed] MUST-FIX running shell, command, and monitor tasks no longer defer a handoff solely because of their type. This relaxes the existing background-work gate and can clear a session while its work is still running, contrary to the supplied constraint. Continue treating these tasks as bound unless there is evidence that the particular task is detached and safe to leave running.\",\"class\":\"background-gate-relaxation\",\"class_sites\":[\"hooks/lib/seat-auto-restart.js:73\",\"hooks/lib/seat-auto-restart.js:78\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.js:73\",\"platforms/codex/plugin/hooks/lib/seat-auto-restart.js:78\"]}"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-oYDytn",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-oYDytn",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

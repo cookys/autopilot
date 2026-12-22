@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/refill-replay.sh, platforms/codex/plugin/scripts/refill-replay.sh, scripts/tests/refill-replay.test.sh, scripts/tests/fixtures/refill-flood-20261213/sweep.jsonl, .gitignore, docs/dev/scripts-index.md, and docs/scripts-inventory.md against SWP20 convergence criteria (live-computed metrics, negative control isolation, mirror parity, sandbox isolation, and gate preservation); evidence=all verdict fields are derived at runtime from dispatch.log, skips.log, state/refill-sweep-failures.jsonl, seat-map.tsv, and executed_rounds rather than hardcoded; REFILL_REPLAY_NO_PICKED=1 strips --exclude in dispatch-proxy, drains each dispatch cleanly, and closes completed tasks between sweeps so refill-replay.test.sh verifies duplicate_dispatches>0 and FAIL on the negative control while PASS with 0 duplicates and stuck_repeat_failure:replay_precondition_failed on the positive replay; scripts/refill-replay.sh and platforms/codex/plugin/scripts/refill-replay.sh share identical blob hash 8f823c6758; sandbox env overrides and core.hooksPath=/dev/null keep execution hermetic; no existing gate or production script was relaxed; conclusion=all SWP20 acceptance criteria are satisfied and no concrete in-scope MUST-FIX defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-y2d0sE",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-y2d0sE",
       "error": null,
       "usage": {
         "total_tokens": 46750,

@@ -12,6 +12,7 @@
 #
 # Uses ONLY a mktemp sandbox HOME; never touches real ~/.claude.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 REAL_CODEX_BIN="$(command -v codex 2>/dev/null || true)"
 install_cli_sentinels
 

@@ -86,7 +86,7 @@
 #              ladder reads the result. A second no_verdict stays fail-closed (needs_fix).
 #              depth0-E (3): codex refuses a workspace it does not trust and /run/user is
 #              judged untrusted, so when the process cwd is not under /fast the review runs
-#              from a detached worktree added under /fast/seats-twgame/tmp/lanewt (removed on
+#              from a detached worktree added under $TMPDIR/lanewt (removed on
 #              exit; a failure degrades to the current cwd and never blocks the review).
 #   3. tests   in a detached worktree added at the branch tip (never at repo-root:
 #              untracked repo-root files that the branch also carries make a checkout
@@ -2556,7 +2556,7 @@ review_seat_args() { # prints --runner/--model/--endpoint/--effort/--timeout for
 # not trust, and /run/user (where XDG_RUNTIME_DIR usually points, and where dispatch-hetero
 # places local worktrees) is judged untrusted, so a review dispatched from there comes back
 # status=no_verdict with no verdict text at all. depth0-E: when the cwd is not under /fast,
-# the review runs from a worktree added under /fast/seats-twgame/tmp/lanewt instead.
+# the review runs from a worktree added under $TMPDIR/lanewt instead.
 # Sets REVIEW_CWD to the directory to run from and returns 0; returns 1 when the cwd
 # already is under /fast (run as-is) or when no fast root / worktree can be made (degrade:
 # review from here, never block the review on a placement nicety).
@@ -3034,9 +3034,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   # Round 2 goes to the SAME branch, which round 1 already created: the rail's
   # already-exists precondition is lifted via AUTOPILOT_HETERO_REUSE_BRANCH=1.
   IMPL_RUNNER_KEEP="$IMPL_RUNNER" ; IMPL_MODEL_KEEP="$IMPL_MODEL" ; IMPL_ENDPOINT_KEEP="$IMPL_ENDPOINT"
-  IMPL_RUNNER="$NEXT_RUNNER" ; IMPL_MODEL="$NEXT_MODEL" ; IMPL_ENDPOINT=""
-  IMPL_ARGS_R2=()
-  [ -n "$NEXT_ENDPOINT" ] && IMPL_ARGS_R2+=(--endpoint "$NEXT_ENDPOINT")
+  IMPL_RUNNER="$NEXT_RUNNER" ; IMPL_MODEL="$NEXT_MODEL" ; IMPL_ENDPOINT="$NEXT_ENDPOINT"
   # The rail's own pre-probe/retreat machinery may re-exec onto another rung; carry the
   # round-1 seat so the record says where the second round actually started from.
   ROUNDS="$((ROUNDS + 1))"
@@ -3064,7 +3062,7 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   # on load).
   FIXCAP_SPENT_ROUND=""
   fixcap_spend review "${HEAD_SHA:-}"
-  AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2" "${IMPL_ARGS_R2[@]}"
+  AUTOPILOT_HETERO_REUSE_BRANCH=1 run_impl "$BRIEF2"
   record_step "impl_r$ROUNDS" "$IMPL_STEP_STATUS" "$COMMIT" "$IMPL_LOG" "$IMPL_STARTED" "$IMPL_ENDED"
   # This repair round's seat is now ridden too (same reasoning as the round-1 row above).
   # Captured BEFORE the seat bindings are restored to round 1's below, so the row names the
@@ -3680,6 +3678,9 @@ if [ -n "$KNOWN_RED" ] && [ "$merge_ok" -eq 1 ]; then
       new_red) LAND_TERMINAL="red" ;;
       push_failed) LAND_TERMINAL="push_failed" ;;
       review_head_moved) LAND_TERMINAL="review_head_moved" ;;
+      # mechanism_gate_failed (new mechanism without Plan / Fix-of) deliberately
+      # falls to the catch-all merge_failed terminal with NO fixcap spend below:
+      # the content needs a Plan or a Fix-of, not a repair round.
       conflict|merge_failed) LAND_TERMINAL="merge_failed" ;;
       *) LAND_TERMINAL="merge_failed" ;;
     esac

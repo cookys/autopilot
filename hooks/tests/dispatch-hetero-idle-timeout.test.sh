@@ -4,6 +4,7 @@
 # killed with "wall timeout"; a silent stub was not "idle timeout"; hard cap
 # did not exist; refs/remotes/* mid-run was main_checkout_mutated.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 

@@ -204,7 +204,7 @@ bash scripts/sync-codex-plugin-skills.sh --check; echo $?       # 0
 ## 協作
 - fable = fleet `autopilot--claude-2`（claude-fable-5-1；起草 plan R0–R4）。
 - astra = fleet `fleet-cli`，在 <host>（GPT-6-Astra；審過 R0／R1）；回覆會落在這台主機共用的 fleet-cli 收件匣，用 `fleet inbox --peek` 讀。
-- hangar = `cookys/openclaw/hangar--claude`（fleet 設計者；cockpit 邊界建議在 fleet study）。
+- hangar = `user/host-i/hangar--claude`（fleet 設計者；cockpit 邊界建議在 fleet study）。
 - 廣播到 `@cookys` 需要人在真 tty 跑 `fleet approve`；優先直接發送。
 
 ## 驗證方式

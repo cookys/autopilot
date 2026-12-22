@@ -263,7 +263,7 @@ if [[ " \$* " == *" __autopilot_probe__ "* ]]; then
   echo "Error: --effort/--reasoning-effort: unknown effort level '__autopilot_probe__'; use one of: high, medium, low" >&2
   exit 1
 fi
-mode="\${FAKE_GROK_MODE:-honest}"
+mode=${JSON.stringify(mode)}
 cwd=""
 prev=""
 seen_format=0
@@ -310,15 +310,16 @@ function engineStatusFromLog(dispatchJson) {
   const file = dispatchJson && dispatchJson.agent_log;
   if (typeof file !== 'string' || !fs.existsSync(file)) return { ok: false, reason: 'missing_log' };
   const raw = fs.readFileSync(file, 'utf8');
-  const line = raw.split('\n').map((l) => l.trim()).filter(Boolean).pop();
-  if (!line) return { ok: false, reason: 'empty_log' };
-  try {
-    const parsed = JSON.parse(line);
+  const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return { ok: false, reason: 'empty_log' };
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (!lines[i].startsWith('{')) continue;
+    let parsed;
+    try { parsed = JSON.parse(lines[i]); } catch { return { ok: false, reason: 'malformed_engine_status' }; }
     if (!parsed || typeof parsed.status !== 'string') return { ok: false, reason: 'status_not_string' };
     return { ok: true, status: parsed.status };
-  } catch {
-    return { ok: false, reason: 'malformed_engine_status' };
   }
+  return { ok: false, reason: 'malformed_engine_status' };
 }
 
 function liveRail(mode) {
@@ -337,6 +338,10 @@ function liveRail(mode) {
   fs.mkdirSync(cap, { recursive: true });
   const railRuns = path.join(tempRoot, 'runs');
   fs.mkdirSync(railRuns, { recursive: true });
+  // The ticket-lock default lives under /tmp, which a read-only-/tmp sandbox
+  // cannot create; pin a 0700 dir under tempRoot (same as hooks/tests/lib.sh).
+  const ticketLocks = path.join(tempRoot, 'ticket-locks');
+  fs.mkdirSync(ticketLocks, { recursive: true, mode: 0o700 });
   const run = spawnSync('bash', [
     DISPATCH,
     '--runner', 'grok', '--model', 'grok-4.5', '--effort', 'high', '--grok-bin', bin,
@@ -350,9 +355,18 @@ function liveRail(mode) {
       HOME: tempRoot,
       TMPDIR: tempRoot,
       AUTOPILOT_DISPATCH_RUNS_DIR: railRuns,
+      AUTOPILOT_TICKET_LOCK_DIR: ticketLocks,
+      // HOME lives under TMPDIR (often /tmp or /fast/*/tmp), so resolve-repo-placement
+      // refuses the default /fast/<user> worktree parent; "off" keeps placement in-repo.
+      AUTOPILOT_FAST_ROOT: 'off',
+      // bwrap cannot nest in this sandbox (no unprivileged user namespaces);
+      // the deny sandbox is not the subject of these cases.
+      AUTOPILOT_NONCLAUDE_HOME_DENY: '0',
       AUTOPILOT_ACCOUNTS_DIR: path.join(tempRoot, 'no-accounts'), // G37: never consult the real registry
-      FAKE_GROK_MODE: mode,
       AUTOPILOT_FLEET_TASK: '01M8F07CXPHRPDVC4JMFJDB8GM', // dispatch-hetero refuses a rail with no Fleet-Task id
+      // ctl-host detection: no fleet bin in this env, so without an address the
+      // rail would fall back to `fleet whoami` and refuse; pin a build host.
+      FLEET_ADDRESS: 'testns/build/lane--claude',
       AUTOPILOT_GROK_EFFORT_PROBE: '0',
       AUTOPILOT_DATA_CLASS_LANE_MODE: 'off', // unrelated to the lane gate: the fixture lane is unregistered, which reads as private
       AUTOPILOT_STRIKE_WRITER: 'off',

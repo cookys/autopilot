@@ -21,4 +21,4 @@ scope:
 ```
 
 ## Review log
-- g1 grok FIX-THEN-SHIP，已於 fc30eb8be 修；g2 grok-4.7 SHIP-AS-IS，0 條（/fast/seats-twgame/tmp/gates/rgsp-rv2.out）。
+- g1 grok FIX-THEN-SHIP，已於 fc30eb8be 修；g2 grok-4.7 SHIP-AS-IS，0 條（/fast/seats-user/tmp/gates/rgsp-rv2.out）。

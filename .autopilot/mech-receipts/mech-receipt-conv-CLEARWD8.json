@@ -20,7 +20,7 @@
         "🔵 [retry-control-timing] CUT/FOLLOW-UP Scheduling delays can push the 300 ms retry past the holder’s 380 ms publication point, allowing the old implementation to pass the negative control. Synchronize publication with observed retry contention in a future test improvement. This affects test sensitivity only.\nclass: timing-dependent-control\nclass_sites: [\"scripts/lib/handoff-clear-watchdog.test.js:581\",\"scripts/lib/handoff-clear-watchdog.test.js:588\"]"
       ],
       "no_finding_proof": "checked=bounded lock acquisition, retry termination, journal rereads, timeout fallback, regression assertions and Codex mirror; evidence=both trips invoke runBounded with fresh deadlines, contention checks standDown, locked execution rereads the journal, a second failure terminates as resume-failed, and both production diffs match. The regression asserts supersession, exactly two courier calls and no successful resume events; conclusion=the retry bypass is closed while preserving bounded fail-open behavior and the single-retry limit. No reachable product regression was identified in the supplied diff.",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-OQHvoX",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-OQHvoX",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

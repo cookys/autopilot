@@ -23,4 +23,4 @@ scope:
 ```
 
 ## Review log
-- grok-4.7 一輪 SHIP-AS-IS，0 條（/fast/seats-twgame/tmp/gates/foreman/t5.rev.json）。
+- grok-4.7 一輪 SHIP-AS-IS，0 條（/fast/seats-user/tmp/gates/foreman/t5.rev.json）。

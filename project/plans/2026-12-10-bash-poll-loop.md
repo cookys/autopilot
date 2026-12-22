@@ -19,4 +19,4 @@ scope:
 ```
 
 ## Review log
-grok-4.7 low 實作三輪；grok-4.7 medium 審查：g1、g2、g3 都判 FIX-THEN-SHIP，依 PM 裁定 A 停在 g3（/fast/seats-twgame/tmp/gates/p0nc/c3-rv.out）。
+grok-4.7 low 實作三輪；grok-4.7 medium 審查：g1、g2、g3 都判 FIX-THEN-SHIP，依 PM 裁定 A 停在 g3（/fast/seats-user/tmp/gates/p0nc/c3-rv.out）。

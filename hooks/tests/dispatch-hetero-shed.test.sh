@@ -187,16 +187,13 @@ PINNED_MF="$(printf '%s\n' "$PINNED_RESULT" | sed -n '2p')"
 "$REAL_NODE" -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(o.runner!=="grok"||o.model!=="grok-4.7"||o.shed!==null)process.exit(1)' "$PINNED_MF" || fail 'explicit runner manifest records normal runner/model'
 assert_eq "" "$(cat "$TEST_TMP/slot-calls")" 'explicit runner takes no local slot or lease'
 
-# When shed selects local but the stub slot response has no free lease, it falls through to codex.
-# The kill switch pins the pre-12-09 fall-through for this case: the operator's current default
-# (local slots full -> cloud minimax, covered end-to-end by dispatch-hetero-local-busy-minimax
-# .test.sh) would switch it to cc-shim, and this suite's resolve-endpoint stub answers every
-# endpoint with an empty exit 0 that the dispatch-level resolution cannot parse.
+# When shed selects local but the stub slot response has no free lease, it goes to the grok seat
+# (PM ruling, Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47: leaving local is grok, never cloud MiniMax).
 : > "$TEST_TMP/slot-calls"
 export SHED_TEST_TARGET=local SHED_TEST_SLOT_RESULT='{"choose":false,"reason":"no_free_slot","detail":"stub_no_free_slot","local_lease":{"status":null},"local_slots":{"free":0}}'
 RUNS="$TEST_TMP/runs-local-no-slot"
 mkdir -p "$RUNS"
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK=0 AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" \
   --branch feat/local-no-slot --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/local-no-slot.err")"
 EXIT=$?
@@ -204,8 +201,8 @@ assert_eq 0 "$EXIT" 'local shed target without a free slot falls back successful
 JSON="$(printf '%s\n' "$OUT" | "$REAL_NODE" -e 'let s="";process.stdin.on("data",x=>s+=x).on("end",()=>{const o=s.trim().split(/\r?\n/).filter(x=>x.startsWith("{")).map(JSON.parse).pop();process.stdout.write(JSON.stringify(o||{}))})')"
 MF="$(node -e 'const fs=require("fs"),p=process.argv[1]; const f=fs.readdirSync(p).find(x=>x.endsWith(".manifest.json")); process.stdout.write(f?`${p}/${f}`:"")' "$RUNS")"
 assert_file_exists "$MF" 'local no-slot manifest written'
-"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]);if(o.runner!=="codex"||o.shed?.target!=="local")process.exit(1)' "$JSON" || fail 'local shed target without slot runs on codex'
-"$REAL_NODE" -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(o.runner!=="codex"||o.shed?.target!=="local")process.exit(1)' "$MF" || fail 'local no-slot manifest records codex and local shed target'
+"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]);if(o.runner!=="grok"||o.shed?.target!=="local")process.exit(1)' "$JSON" || fail 'local shed target without slot runs on grok'
+"$REAL_NODE" -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(o.runner!=="grok"||o.shed?.target!=="local")process.exit(1)' "$MF" || fail 'local no-slot manifest records grok and local shed target'
 assert_contains "$(cat "$TEST_TMP/slot-calls")" 'local-impl-slot.js' 'local shed target queries the stub slot'
 unset SHED_TEST_REAL_NODE SHED_TEST_REAL_BASH
 # Cloud shed target without the opt-in flag fails closed.

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=_candidate_mainline_ref named-remote resolution in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh; publish_candidate_branch ancestry call; test 2b unfetched-remote negative control; spec-supplied cross-repo-guard 27 assertions PASS and sync --check 0; evidence=named remote only probes refs/remotes/${remote}/develop then main then HEAD and returns 1 with no HEAD fallback; publish passes the remote into _candidate_ancestry_ok and returns 1 on unresolved mainline; test 2b adds orphan pointing at unrelated B with no refs/remotes/orphan/*, asserts rc 1, cross_repo_no_common_ancestor, cannot resolve a mainline, and that B gained neither refs/heads/feat/x nor the candidate object — a remaining HEAD fallback would merge-base against local A HEAD and push, so the control would fail; conclusion=g2 publish-mainline-fail-open is closed and the negative control is effective, so no MUST-FIX remains in this round's scope",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-sRZNJv",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-sRZNJv",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=plannedFixOf Fleet-Task match in scripts/lib/new-mechanism-gate.js and platforms/codex/plugin/scripts/lib/new-mechanism-gate.js, plus fix_of_planned tests 2d and 2e in scripts/lib/new-mechanism-gate.test.js; evidence=both copies keep only capture group 1 of /^Fleet-Task:[ \\t]*([0-9A-HJKMNP-TV-Z]{26})\\b/m; test 2d writes Fleet-Task: 01MA0PRANNEDTASK0000000001 · 01MA0PRANNEDTASK0000000002（PM note） and expects code 0 reason fix_of_planned; test 2e puts that Fix-of id only after the middle dot and expects code 1 with reason other than fix_of_planned; the diff has those three files and no plan file; conclusion=the leading-ULID rule and both required cases hold, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ppSkT5",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ppSkT5",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=both documentation indexes and conflict resolution; evidence=both files remove merge markers and retain all four D15 and D22 reader and test entries with consistent paths, while preserving the inventory descriptions and existing gates; conclusion=the documentation is reconciled without introducing a reachable product failure or weakening acceptance criteria",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-8wAOYQ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-8wAOYQ",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

@@ -49,7 +49,7 @@
 // external:/person:/card:/resource:, a missing or ended target) stays startable. A failed tasks
 // read fail-opens this Stop with one advisory line. Stop also allows, with one advisory line,
 // when the seat is `stale: true`, when `capped === 'budget'`, when every startable_tasks row is
-// budget_capped, or when this seat's courier is cookys-ctl and every remaining row is build/test.
+// budget_capped, or when this seat's courier is the control-host courier and every remaining row is build/test.
 // Without a `startable_tasks` array, legacyStartable keeps the integer / tasks --all filter
 // and writes one advisory line. A fleet error, an 8s timeout, or a parse failure allows the Stop
 // and writes one advisory line.
@@ -1361,9 +1361,19 @@ function advisory(why) {
   try { process.stderr.write(`subagent-refill: stop-fill 放行（${why}）\n`); } catch { /* ignore */ }
 }
 
+// The control host is the courier of the PM seat from this host's settings:
+// AUTOPILOT_PM_SEAT, else `pm_seat` in ~/.autopilot/config.json, else
+// `decision_pm_seat` in the fleet decisions.toml (scripts/lib/pm-address.js).
+// No setting: not the control host, and the exclusion is not applied.
 function onCtlHost(address) {
-  const parts = String(address || '').split('/');
-  return parts.length >= 2 && parts[parts.length - 2] === 'cookys-ctl';
+  const courier = (a) => String(a || '').split('/').slice(-2, -1)[0] || '';
+  const own = courier(address);
+  let pm = null;
+  if (own) {
+    try { pm = require('../scripts/lib/pm-address.js').pmAddress(process.env); } catch { pm = null; }
+  }
+  if (own && !pm) advisory('讀不到 PM 席位設定（AUTOPILOT_PM_SEAT、config.json 的 pm_seat、decisions.toml 的 decision_pm_seat），不套用控制主機的 build/test 排除');
+  return Boolean(pm && courier(pm) === own);
 }
 
 function isBuildTestRow(row) {
@@ -1791,7 +1801,7 @@ function onUserPrompt(payload) {
   }
   const startable = nameableStartable(seat, payload.session_id);
   let named = hub.ok ? dropHubHeld(startable, hub.rows, address) : dropLocalTerminal(startable);
-  if (onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
+  if (named.some(isBuildTestRow) && onCtlHost(address)) named = named.filter((row) => !isBuildTestRow(row));
   named = orderByPriority(named, hub.ok ? hub.rows : null);
   const ft = fillTarget(named.length, named.filter((row) => row.priority === 'P0').length, running);
   if (running > ft.target) { digestNudge(payload.session_id, shrinkAdvice(ft, running), ['shrink', String(ft.target)], false); return; }
@@ -2116,7 +2126,7 @@ function main() {
   }
 }
 
-module.exports = { runFloor, startBudget, unknownWindowText, childTaskDir }; // tests
+module.exports = { runFloor, startBudget, unknownWindowText, childTaskDir, onCtlHost }; // tests
 
 if (require.main === module) {
   try {

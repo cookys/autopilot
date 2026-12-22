@@ -3,6 +3,12 @@
 
 require('./lib/test-git-env');
 
+// The sandbox ships an ambient EMPTY GIT_ALLOW_PROTOCOL, which makes git refuse every transport
+// before any protocol.*.allow config is read (hooks/tests/lib.sh unsets the same injected set for
+// the bash suites). Every fixture remote in this file is a local bare repo, so allow exactly the
+// file scheme for every child git, including the sweep subprocesses under test.
+process.env.GIT_ALLOW_PROTOCOL = 'file';
+
 const assert = require('node:assert/strict');
 const { spawnSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -60,8 +66,11 @@ function fakeProc(dir) {
 }
 
 function runReap(repo, args, configFile) {
+  const home = path.join(path.dirname(configFile), 'home');
+  fs.mkdirSync(home, { recursive: true });
   const env = {
     ...process.env,
+    HOME: home, // sandbox HOME: the removal record must land here, never in live ~/.autopilot
     AUTOPILOT_RESIDUE_RECENT_HOURS: '0',
     AUTOPILOT_CONFIG_FILE: configFile,
     AUTOPILOT_FLEET_BIN: fakeFleet(path.dirname(configFile), '{"members":[],"hosts":[]}'),
@@ -134,6 +143,65 @@ test('superseded predecessor is archived and reaped after successor merges', () 
     assert.equal(after.status, 0, after.stderr);
     assert.equal(fs.existsSync(wt), false, after.stdout);
     assert.equal(git(remote, ['rev-parse', 'refs/heads/archive/lane/old']), old);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('manual reap writes decision before delete and exactly one result, and refuses when the record is unwritable (autoreapc1222 item 5)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-manual-log-'));
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const configFile = writeConfig(root, {});
+  const logFile = path.join(home, '.autopilot', 'autopilot', 'worktree-removals.jsonl');
+  try {
+    const repo = makeRepo(root);
+    const remote = path.join(root, 'manual-remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    git(repo, ['fetch', '-q', 'origin']);
+    const wt = addWorktree(repo, root, 'lane/manual-log');
+    const run = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', '--worktree', wt], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, HOME: home, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: configFile,
+        AUTOPILOT_FLEET_BIN: fakeFleet(root, '{"members":[],"hosts":[]}'), AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root),
+      },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.existsSync(wt), false);
+    const rows = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const dec = rows.filter((r) => r.path === wt && r.phase === 'decision' && r.outcome === 'pending' && r.decision === 'remove');
+    const res = rows.filter((r) => r.path === wt && r.phase === 'result' && r.outcome === 'removed');
+    assert.equal(dec.length, 1, `exactly one manual decision row: ${JSON.stringify(rows)}`);
+    assert.equal(res.length, 1, `exactly one manual result row: ${JSON.stringify(rows)}`);
+    assert.ok(rows.indexOf(res[0]) > rows.indexOf(dec[0]), 'the result row follows the decision row');
+    assert.ok(Number.isInteger(dec[0].runner.pid) && dec[0].program.script.endsWith('repo-residue-sweep.js'), 'decision carries runner + program');
+    for (const [tag, row] of [['decision', dec[0]], ['result', res[0]]]) {
+      assert.ok(Number.isInteger(row.runner.pid), `${tag} runner.pid non-null: ${JSON.stringify(row.runner)}`);
+      assert.ok(typeof row.program.script === 'string' && row.program.script.endsWith('repo-residue-sweep.js'), `${tag} program.script non-null: ${JSON.stringify(row.program)}`);
+      assert.ok(row.mainline, `${tag} mainline non-null: ${JSON.stringify(row.mainline)}`);
+      assert.ok(row.mainline_sha, `${tag} mainline_sha non-null: ${JSON.stringify(row.mainline_sha)}`);
+      assert.ok(row.basis, `${tag} basis non-null: ${JSON.stringify(row.basis)}`);
+      assert.ok(row.tip, `${tag} tip non-null: ${JSON.stringify(row.tip)}`);
+    }
+    assert.equal(dec[0].basis, 'clean_integrated');
+    assert.equal(res[0].basis, 'clean_integrated');
+    // Unwritable record (log path is a directory): no delete, kept with removal_log_write_failed.
+    const wt2 = addWorktree(repo, root, 'lane/manual-log2');
+    fs.rmSync(logFile, { force: true });
+    fs.mkdirSync(logFile, { recursive: true });
+    const run2 = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', '--worktree', wt2], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, HOME: home, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: configFile,
+        AUTOPILOT_FLEET_BIN: fakeFleet(root, '{"members":[],"hosts":[]}'), AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root),
+      },
+    });
+    assert.equal(run2.status, 1, run2.stderr); // a kept clean-integrated worktree is a reap leftover (exit 1), not a crash
+    assert.equal(fs.existsSync(wt2), true, 'an unwritable removal record keeps the worktree');
+    assert.ok(JSON.parse(run2.stdout).actions.worktrees_kept.some((k) => k.path === wt2 && k.why === 'removal_log_write_failed'), JSON.stringify(JSON.parse(run2.stdout).actions.worktrees_kept));
+    fs.rmdirSync(logFile);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -1039,6 +1107,8 @@ test('auto reap keeps a worktree whose marker re-read fails at the last step (le
       assert.ok(decision, `[${mode}] the pending decision row was written before the keep decision`);
       assert.ok(result, `[${mode}] the pending decision row is closed with a skipped result, rows: ${JSON.stringify(mine)}`);
       assert.ok(mine.indexOf(result) > mine.indexOf(decision), `[${mode}] the result row follows the decision row`);
+      assert.ok(Number.isInteger(result.runner.pid) && result.program.script.endsWith('repo-residue-sweep.js'), `[${mode}] skipped result carries runner.pid + program.script`);
+      assert.ok(result.mainline && result.mainline_sha && result.basis && result.tip, `[${mode}] skipped result carries mainline/mainline_sha/basis/tip: ${JSON.stringify(result)}`);
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -1070,6 +1140,8 @@ test('auto reap removes a worktree whose marker is absent at the last re-read (l
     const result = mine.find((r) => r.phase === 'result' && r.outcome === 'removed');
     assert.ok(decision && result, `the durable decision/result pair is written, rows: ${JSON.stringify(mine)}`);
     assert.ok(mine.indexOf(result) > mine.indexOf(decision), 'the result row follows the decision row');
+    assert.ok(Number.isInteger(result.runner.pid) && result.program.script.endsWith('repo-residue-sweep.js'), 'removed result carries runner.pid + program.script');
+    assert.ok(result.mainline && result.mainline_sha && result.basis && result.tip, `removed result carries mainline/mainline_sha/basis/tip: ${JSON.stringify(result)}`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -1104,6 +1176,8 @@ test('auto reap keeps a worktree whose marker confirming lstat fails with a non-
     assert.ok(decision, 'the pending decision row was written before the keep decision');
     assert.ok(result, `the pending decision row is closed with a skipped result, rows: ${JSON.stringify(mine)}`);
     assert.ok(mine.indexOf(result) > mine.indexOf(decision), 'the result row follows the decision row');
+    assert.ok(Number.isInteger(result.runner.pid) && result.program.script.endsWith('repo-residue-sweep.js'), 'skipped result carries runner.pid + program.script');
+    assert.ok(result.mainline && result.mainline_sha && result.basis && result.tip, `skipped result carries mainline/mainline_sha/basis/tip: ${JSON.stringify(result)}`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -1145,6 +1219,101 @@ test('auto reap keeps the worktree when this uid cannot read one pid cwd and ano
     assert.equal(fs.existsSync(wt), true);
     fs.chmodSync(hidden, 0o755);
   } finally { try { fs.chmodSync(path.join(root, 'proc', '7'), 0o755); } catch { /* gone */ } fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('auto reap writes exactly one durable result row when the removal itself fails (autoreapc1222 item 5)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-single-result-'));
+  try {
+    const repo = makeAutoRepo(root);
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const wt = path.join(root, 'single-result-wt');
+    git(repo, ['worktree', 'add', '-q', '-b', 'b-single-result', wt, base]);
+    writeMarker(wt, 'b-single-result', base, 'run-single-result', Math.floor(Date.now() / 1000) - 100);
+    fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
+    writeResidueRecord(repo, 'run-single-result', wt);
+    // Hold the lifetime lock from a child process during the removal attempt so flock -n
+    // fails (75): the keep branch must close the pending decision with exactly ONE durable
+    // result row, not the old duplicate compensation + result pair.
+    const hook = path.join(root, 'hook-hold-lock.js');
+    fs.writeFileSync(hook, `'use strict';
+const cp = require('child_process');
+const fs = require('fs');
+const orig = cp.spawnSync;
+const wrapped = function (cmd, args, opts) {
+  if (cmd === 'flock' && Array.isArray(args) && args[0] === '-n' && args.includes('-E') && String(args[3] || '').endsWith('.autopilot-worktree.lock')) {
+    const lock = args[3];
+    const holder = cp.spawn('flock', ['-x', lock, 'sleep', '30'], { detached: true, stdio: 'ignore' });
+    holder.unref();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); // let the holder take the lock first
+    const probe = orig('flock', ['-n', '-E', '75', lock, 'true'], { encoding: 'utf8' });
+    if (probe.status === 0) { // holder did not take it yet: wait longer and retry once
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    }
+    setTimeout(() => { try { process.kill(holder.pid, 'SIGKILL'); } catch { /* gone */ } }, 8000);
+    return orig.apply(this, arguments);
+  }
+  return orig.apply(this, arguments);
+};
+cp.spawnSync = wrapped;
+`);
+    const { report } = runAutoReap(repo, root, hook, {});
+    const kept = report.kept.find((k) => k.path === wt);
+    assert.ok(kept, JSON.stringify(report));
+    assert.match(kept.why, /lock held \(live\) at removal time/);
+    assert.equal(fs.existsSync(wt), true);
+    const home = path.join(root, 'home');
+    const rows = auditRowsOf(home);
+    const dec = rows.filter((r) => r.path === wt && r.phase === 'decision');
+    const res = rows.filter((r) => r.path === wt && r.phase === 'result');
+    assert.equal(dec.length, 1, `exactly one decision row: ${JSON.stringify(rows)}`);
+    assert.equal(res.length, 1, `exactly one result row for one failure: ${JSON.stringify(rows)}`);
+    assert.equal(res[0].outcome, 'remove_failed', JSON.stringify(res[0]));
+    assert.ok(Number.isInteger(res[0].runner.pid), `result row carries runner.pid: ${JSON.stringify(res[0].runner)}`);
+    assert.ok(typeof res[0].program.script === 'string' && res[0].program.script.endsWith('repo-residue-sweep.js'), `result row carries program.script: ${JSON.stringify(res[0].program)}`);
+    assert.ok(res[0].mainline, `result row carries mainline: ${JSON.stringify(res[0].mainline)}`);
+    assert.ok(res[0].mainline_sha, `result row carries mainline_sha: ${JSON.stringify(res[0].mainline_sha)}`);
+    assert.ok(res[0].basis, `result row carries basis: ${JSON.stringify(res[0].basis)}`);
+    assert.ok(res[0].tip, `result row carries tip: ${JSON.stringify(res[0].tip)}`);
+    assert.ok(res[0].reason, 'result row carries the failure reason');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('auto reap keeps a worktree whose HEAD moved after the scan (head_changed)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-head-changed-'));
+  try {
+    const repo = makeAutoRepo(root);
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const wt = path.join(root, 'head-changed-wt');
+    git(repo, ['worktree', 'add', '-q', '-b', 'b-head-changed', wt, base]);
+    writeMarker(wt, 'b-head-changed', base, 'run-head-changed', Math.floor(Date.now() / 1000) - 100);
+    fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
+    writeResidueRecord(repo, 'run-head-changed', wt);
+    const other = git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit-tree', base + '^{tree}', '-p', base, '-m', 'other-tip']);
+    // The hook fires only on the fresh verdict's rev-parse (the second HEAD read of this
+    // worktree's path): before the fix, the new HEAD was accepted when it was on the mainline.
+    const hook = path.join(root, 'hook-head-changed.js');
+    fs.writeFileSync(hook, `'use strict';
+const cp = require('child_process');
+const orig = cp.spawnSync;
+let n = 0;
+cp.spawnSync = function (cmd, args, opts) {
+  const r = orig.apply(this, arguments);
+  if (cmd === 'git' && Array.isArray(args) && args.includes('rev-parse') && args[args.length - 1] === 'HEAD') {
+    const ci = args.indexOf('-C');
+    if (ci !== -1 && args[ci + 1] === process.env.FX_WT) {
+      n += 1;
+      if (n === 1) { r.stdout = process.env.FX_OTHER + '\\n'; r.status = 0; }
+    }
+  }
+  return r;
+};
+`);
+    const { report } = runAutoReap(repo, root, hook, { FX_WT: wt, FX_OTHER: other });
+    const kept = report.kept.find((k) => k.path === wt);
+    assert.ok(kept, JSON.stringify(report));
+    assert.equal(kept.why, 'head_changed', JSON.stringify(report.kept));
+    assert.equal(fs.existsSync(wt), true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('auto reap still removes a clean integrated worktree when the only unreadable cwd is a same-uid systemd helper', () => {
@@ -1677,5 +1846,265 @@ exec "$REAL_GIT" "$@"
     assert.deepEqual(statusPaths.slice().sort(), [candA, candB].sort(), `status ran only for the two dirty candidate worktrees: ${JSON.stringify(statusPaths)}`);
     const total = git(repo, ['worktree', 'list', '--porcelain']).split('\n').filter((l) => l.startsWith('worktree ')).length;
     assert.ok(total > 2, `fixture has more worktrees than candidates (${total})`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// ------------------------------------------------------------------ autoreapc1222 cleanliness + provenance (bare remote)
+// Temp repo + bare remote fixtures: every keep case below has a delete counterpart proving the
+// assertion is not vacuous.
+function makeBareAutoFixture(root, opts = {}) {
+  fs.mkdirSync(root, { recursive: true });
+  const remote = path.join(root, 'remote.git');
+  fs.mkdirSync(remote);
+  const remoteBranch = opts.remoteBranch || 'develop';
+  git(remote, ['init', '--bare', '-q', '-b', remoteBranch]);
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo);
+  git(repo, ['init', '-q', '-b', 'develop']);
+  git(repo, ['remote', 'add', 'origin', remote]);
+  git(repo, ['config', 'autopilot.identityRemote', 'origin']);
+  git(repo, ['config', 'autopilot.identityRemoteUrl', remote]);
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  git(repo, ['add', 'a.txt']);
+  git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base']);
+  const base = git(repo, ['rev-parse', 'HEAD']);
+  if (opts.push !== false) git(repo, ['push', '-q', 'origin', `HEAD:refs/heads/${remoteBranch}`]);
+  fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '.autopilot-worktree\n.autopilot-worktree.lock\n');
+  return { repo, remote, base, root };
+}
+function addExcludeRule(repo, line) {
+  fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), `${line}\n`);
+}
+function markedExpiredCandidate(fixture, name, opts = {}) {
+  const wt = path.join(fixture.root, `${name}-wt`);
+  const branch = `b-${name}`;
+  git(fixture.repo, ['worktree', 'add', '-q', '-b', branch, wt, opts.ref || fixture.base]);
+  writeMarker(wt, branch, opts.base || fixture.base, `run-${name}`, Math.floor(Date.now() / 1000) - 100);
+  fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
+  writeResidueRecord(fixture.repo, `run-${name}`, wt);
+  return { wt, branch };
+}
+function unmarkedAutoCandidate(fixture, name, opts = {}) {
+  const wt = path.join(fixture.root, `${name}-wt`);
+  const branch = `b-${name}`;
+  git(fixture.repo, ['worktree', 'add', '-q', '-b', branch, wt, opts.ref || fixture.base]);
+  fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
+  return { wt, branch };
+}
+function preLockHook(root, fileName, matchExpr, actionCode) {
+  const file = path.join(root, fileName);
+  fs.writeFileSync(file, `'use strict';
+const cp = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const orig = cp.spawnSync;
+cp.spawnSync = function (cmd, args) {
+  if (cmd === 'flock' && Array.isArray(args) && args[0] === '-n' && args[1] === '-E' && args[2] === '75' && typeof args[3] === 'string' && args[3].endsWith('.autopilot-worktree.lock')) {
+    const wt = path.dirname(args[3]);
+    if (${matchExpr}) {
+      ${actionCode}
+    }
+  }
+  return orig.apply(this, arguments);
+};
+`);
+  return file;
+}
+
+test('autoreapc1222: ignore *.env with build/secret.env and an untracked build/ keeps; whole ignored build/ deletes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-clean-env-'));
+  try {
+    const keepFixture = makeBareAutoFixture(path.join(root, 'keep'));
+    addExcludeRule(keepFixture.repo, '*.env');
+    const keepCand = markedExpiredCandidate(keepFixture, 'env-file');
+    fs.mkdirSync(path.join(keepCand.wt, 'build'));
+    fs.writeFileSync(path.join(keepCand.wt, 'build', 'secret.env'), 'SECRET=1\n');
+    const keepRun = runAutoReap(keepFixture.repo, keepFixture.root, null, {});
+    const kept = keepRun.report.kept.find((k) => k.kind === 'worktree' && k.path === keepCand.wt);
+    assert.ok(kept, `ignored file under build/ must keep the tree: ${JSON.stringify(keepRun.report.kept)}`);
+    assert.equal(kept.why, 'unmerged_content', JSON.stringify(kept));
+    assert.equal(fs.existsSync(keepCand.wt), true);
+
+    const delFixture = makeBareAutoFixture(path.join(root, 'del'));
+    addExcludeRule(delFixture.repo, 'build/');
+    const delCand = markedExpiredCandidate(delFixture, 'build-dir');
+    fs.mkdirSync(path.join(delCand.wt, 'build'));
+    fs.writeFileSync(path.join(delCand.wt, 'build', 'secret.env'), 'SECRET=1\n');
+    const delRun = runAutoReap(delFixture.repo, delFixture.root, null, {});
+    assert.ok(delRun.report.removed.some((r) => r.kind === 'worktree' && r.path === delCand.wt), `whole ignored build/ may be removed: ${JSON.stringify(delRun.report.kept)}`);
+    assert.equal(fs.existsSync(delCand.wt), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('autoreapc1222: untracked node_modules keeps; a whole ignored node_modules/ deletes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-clean-nm-'));
+  try {
+    const keepFixture = makeBareAutoFixture(path.join(root, 'keep'));
+    const keepCand = markedExpiredCandidate(keepFixture, 'nm-untracked');
+    fs.mkdirSync(path.join(keepCand.wt, 'node_modules', 'pkg'), { recursive: true });
+    fs.writeFileSync(path.join(keepCand.wt, 'node_modules', 'pkg', 'index.js'), 'x\n');
+    const keepRun = runAutoReap(keepFixture.repo, keepFixture.root, null, {});
+    const kept = keepRun.report.kept.find((k) => k.kind === 'worktree' && k.path === keepCand.wt);
+    assert.ok(kept, `untracked node_modules must keep: ${JSON.stringify(keepRun.report.kept)}`);
+    assert.equal(fs.existsSync(keepCand.wt), true);
+
+    const delFixture = makeBareAutoFixture(path.join(root, 'del'));
+    addExcludeRule(delFixture.repo, 'node_modules/');
+    const delCand = markedExpiredCandidate(delFixture, 'nm-ignored');
+    fs.mkdirSync(path.join(delCand.wt, 'node_modules', 'pkg'), { recursive: true });
+    fs.writeFileSync(path.join(delCand.wt, 'node_modules', 'pkg', 'index.js'), 'x\n');
+    const delRun = runAutoReap(delFixture.repo, delFixture.root, null, {});
+    assert.ok(delRun.report.removed.some((r) => r.kind === 'worktree' && r.path === delCand.wt), `whole ignored node_modules/ may be removed: ${JSON.stringify(delRun.report.kept)}`);
+    assert.equal(fs.existsSync(delCand.wt), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('autoreapc1222: ignored .env appearing before the marker lock keeps, while the clean sibling is removed', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-lock-env-marker-'));
+  try {
+    const fixture = makeBareAutoFixture(path.join(root, 'case'));
+    addExcludeRule(fixture.repo, '*.env');
+    const late = markedExpiredCandidate(fixture, 'mk-lock-env');
+    const ok = markedExpiredCandidate(fixture, 'mk-lock-ok');
+    const hook = preLockHook(fixture.root, 'hook-ignored-env.js',
+      'wt === process.env.FX_LATE_WT',
+      "fs.writeFileSync(path.join(wt, '.env'), 'LATE=1\\n');");
+    const run = runAutoReap(fixture.repo, fixture.root, hook, { FX_LATE_WT: late.wt });
+    const kept = run.report.kept.find((k) => k.kind === 'worktree' && k.path === late.wt);
+    assert.ok(kept, `in-lock ignored .env must keep the marked tree: ${JSON.stringify(run.report.kept)}`);
+    assert.equal(kept.why, 'became dirty before removal', JSON.stringify(kept));
+    assert.equal(fs.existsSync(late.wt), true);
+    assert.ok(run.report.removed.some((r) => r.kind === 'worktree' && r.path === ok.wt), `clean sibling must still be removed: ${JSON.stringify(run.report.kept)}`);
+    assert.equal(fs.existsSync(ok.wt), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('autoreapc1222: ignored .env appearing before the unmarked lock keeps, while the clean sibling is removed', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-lock-env-nomarker-'));
+  try {
+    const fixture = makeBareAutoFixture(path.join(root, 'case'));
+    addExcludeRule(fixture.repo, '*.env');
+    const late = unmarkedAutoCandidate(fixture, 'nm-lock-env');
+    const moved = unmarkedAutoCandidate(fixture, 'nm-lock-move');
+    const ok = unmarkedAutoCandidate(fixture, 'nm-lock-ok');
+    const hook = preLockHook(fixture.root, 'hook-ignored-env.js',
+      '(wt === process.env.FX_LATE_WT) || (wt === process.env.FX_MOVE_WT)',
+      "if (wt === process.env.FX_LATE_WT) fs.writeFileSync(path.join(wt, '.env'), 'LATE=1\\n');\n      if (wt === process.env.FX_MOVE_WT) orig('git', ['-C', wt, '-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'moved'], { encoding: 'utf8' });");
+    const run = runAutoReap(fixture.repo, fixture.root, hook, {
+      FX_LATE_WT: late.wt,
+      FX_MOVE_WT: moved.wt,
+      AUTOPILOT_RESIDUE_RECENT_HOURS: '24',
+    });
+    const kept = run.report.kept.find((k) => k.kind === 'worktree' && k.path === late.wt);
+    assert.ok(kept, `in-lock ignored .env must keep the unmarked tree: ${JSON.stringify(run.report.kept)}`);
+    assert.equal(kept.why, 'became dirty', JSON.stringify(kept));
+    assert.equal(fs.existsSync(late.wt), true);
+    const keptMove = run.report.kept.find((k) => k.kind === 'worktree' && k.path === moved.wt);
+    assert.ok(keptMove, `in-lock HEAD move must keep the unmarked tree: ${JSON.stringify(run.report.kept)}`);
+    assert.equal(keptMove.why, 'head_changed', JSON.stringify(keptMove));
+    assert.equal(fs.existsSync(moved.wt), true);
+    assert.ok(run.report.removed.some((r) => r.kind === 'worktree' && r.path === ok.wt), `clean unmarked sibling must still be removed: ${JSON.stringify(run.report.kept)}`);
+    assert.equal(fs.existsSync(ok.wt), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('autoreapc1222: in-lock late untracked file and late HEAD move both keep while the clean sibling is removed', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-lock-late-state-'));
+  try {
+    const fixture = makeBareAutoFixture(path.join(root, 'case'));
+    const lateFile = markedExpiredCandidate(fixture, 'mk-late-file');
+    const moved = markedExpiredCandidate(fixture, 'mk-head-moved');
+    const ok = markedExpiredCandidate(fixture, 'mk-late-ok');
+    const hook = preLockHook(fixture.root, 'hook-late-state.js',
+      '(wt === process.env.FX_LATE_WT) || (wt === process.env.FX_MOVE_WT)',
+      "if (wt === process.env.FX_LATE_WT) fs.writeFileSync(path.join(wt, 'late.txt'), 'late\\n');\n      if (wt === process.env.FX_MOVE_WT) orig('git', ['-C', wt, '-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'moved'], { encoding: 'utf8' });");
+    const run = runAutoReap(fixture.repo, fixture.root, hook, {
+      FX_LATE_WT: lateFile.wt,
+      FX_MOVE_WT: moved.wt,
+    });
+    const keptFile = run.report.kept.find((k) => k.kind === 'worktree' && k.path === lateFile.wt);
+    assert.ok(keptFile, `late untracked file must keep: ${JSON.stringify(run.report.kept)}`);
+    assert.equal(keptFile.why, 'became dirty before removal', JSON.stringify(keptFile));
+    assert.equal(fs.existsSync(lateFile.wt), true);
+    const keptMove = run.report.kept.find((k) => k.kind === 'worktree' && k.path === moved.wt);
+    assert.ok(keptMove, `late HEAD move must keep: ${JSON.stringify(run.report.kept)}`);
+    assert.equal(keptMove.why, 'head_changed', JSON.stringify(keptMove));
+    assert.equal(fs.existsSync(moved.wt), true);
+    assert.ok(run.report.removed.some((r) => r.kind === 'worktree' && r.path === ok.wt), `clean sibling must still be removed: ${JSON.stringify(run.report.kept)}`);
+    assert.equal(fs.existsSync(ok.wt), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('autoreapc1222: origin with no develop/main/master or a failing fetch keeps, while the healthy remote deletes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-origin-state-'));
+  try {
+    const missingDir = (fixture, name) => {
+      const wt = path.join(fixture.root, `${name}-wt`);
+      git(fixture.repo, ['worktree', 'add', '-q', '-b', `b-${name}`, wt, fixture.base]);
+      fs.rmSync(wt, { recursive: true, force: true });
+      return wt;
+    };
+    const noMain = makeBareAutoFixture(path.join(root, 'no-mainline'), { remoteBranch: 'trunk' });
+    const noMainWt = missingDir(noMain, 'no-mainline');
+    const noMainRun = runAutoReap(noMain.repo, noMain.root, null, {});
+    const keptNoMain = noMainRun.report.kept.find((k) => k.kind === 'worktree' && k.path === noMainWt);
+    assert.ok(keptNoMain, `no remote mainline must keep: ${JSON.stringify(noMainRun.report.kept)}`);
+    assert.equal(keptNoMain.why, 'no_remote_mainline', JSON.stringify(keptNoMain));
+    assert.equal(noMainRun.report.removed.some((r) => r.kind === 'worktree' && r.path === noMainWt), false);
+
+    const fetchFail = makeBareAutoFixture(path.join(root, 'fetch-fail'));
+    const fetchFailWt = missingDir(fetchFail, 'fetch-fail');
+    fs.rmSync(fetchFail.remote, { recursive: true, force: true });
+    const fetchFailRun = runAutoReap(fetchFail.repo, fetchFail.root, null, {});
+    const keptFetchFail = fetchFailRun.report.kept.find((k) => k.kind === 'worktree' && k.path === fetchFailWt);
+    assert.ok(keptFetchFail, `failing fetch must keep: ${JSON.stringify(fetchFailRun.report.kept)}`);
+    assert.equal(keptFetchFail.why, 'fetch_failed', JSON.stringify(keptFetchFail));
+    assert.equal(fetchFailRun.report.removed.some((r) => r.kind === 'worktree' && r.path === fetchFailWt), false);
+
+    const control = makeBareAutoFixture(path.join(root, 'healthy'));
+    const controlWt = missingDir(control, 'healthy');
+    const controlRun = runAutoReap(control.repo, control.root, null, {});
+    assert.ok(controlRun.report.removed.some((r) => r.kind === 'worktree' && r.path === controlWt), `healthy remote control must delete: ${JSON.stringify(controlRun.report.kept)}`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('autoreapc1222: merge-base exit 128 keeps a missing-dir registration as origin_unverifiable, while real merge-base drops it', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mergebench-128-'));
+  try {
+    const setup = (dir) => {
+      const fixture = makeBareAutoFixture(dir);
+      fs.writeFileSync(path.join(fixture.repo, 'b.txt'), 'b\n');
+      git(fixture.repo, ['add', 'b.txt']);
+      git(fixture.repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'second']);
+      git(fixture.repo, ['push', '-q', 'origin', 'develop']);
+      const wt = path.join(fixture.root, 'mb-wt');
+      git(fixture.repo, ['worktree', 'add', '-q', '-b', 'b-mb', wt, fixture.base]);
+      fs.rmSync(wt, { recursive: true, force: true });
+      return { fixture, wt };
+    };
+    const bad = setup(path.join(root, 'bad'));
+    const bin = gitWrapper(bad.fixture.root, `
+is_mb=0
+for a in "$@"; do
+  [ "$a" = "merge-base" ] && is_mb=1
+done
+if [ "$is_mb" = 1 ]; then
+  echo "injected merge-base failure" >&2
+  exit 128
+fi
+exec "$REAL_GIT" "$@"
+`);
+    const badRun = runAutoReap(bad.fixture.repo, bad.fixture.root, null, { PATH: `${bin}:${process.env.PATH}` });
+    const kept = badRun.report.kept.find((k) => k.kind === 'worktree' && k.path === bad.wt);
+    assert.ok(kept, `merge-base 128 must keep the registration: ${JSON.stringify(badRun.report.kept)}`);
+    assert.equal(kept.why, 'origin_unverifiable', JSON.stringify(kept));
+    const stillListed = git(bad.fixture.repo, ['worktree', 'list', '--porcelain']).split('\n').some((l) => l.startsWith('worktree ') && path.resolve(l.slice(9)) === path.resolve(bad.wt));
+    assert.equal(stillListed, true, 'the kept registration remains listed');
+
+    const good = setup(path.join(root, 'good'));
+    const goodRun = runAutoReap(good.fixture.repo, good.fixture.root, null, {});
+    assert.ok(goodRun.report.removed.some((r) => r.kind === 'worktree' && r.path === good.wt && r.reason === 'missing_dir'), `real merge-base control must remove the registration: ${JSON.stringify(goodRun.report.kept)}`);
+    const goodListed = git(good.fixture.repo, ['worktree', 'list', '--porcelain']).split('\n').some((l) => l.startsWith('worktree ') && path.resolve(l.slice(9)) === path.resolve(good.wt));
+    assert.equal(goodListed, false, 'the control registration was dropped');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

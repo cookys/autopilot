@@ -2,7 +2,7 @@
 
 ## 目標與邊界
 
-交付可設定的單次實作 lane，保留 dispatcher 既有呼叫契約，並由既有 ticket-run 收尾。本文件是提案，不代表功能已存在。來源：`/fast/seats-twgame/tmp/ap-lane/lanekit-x/lanekit/` 的五支 launcher、NOTES、after-run、pipe4、repipe、merge-hp、rb-terra、sandbox-note；以及 `/fast/seats-twgame/tmp/ap-lane/launch-*.sh`、`lane-local.sh`。現有實作依據是 `scripts/dispatch-hetero.sh`、`scripts/ticket-run.sh`、`scripts/resolve-dispatch.sh` 和 `scripts/lane-pipe/`。
+交付可設定的單次實作 lane，保留 dispatcher 既有呼叫契約，並由既有 ticket-run 收尾。本文件是提案，不代表功能已存在。來源：`/fast/seats-user/tmp/ap-lane/lanekit-x/lanekit/` 的五支 launcher、NOTES、after-run、pipe4、repipe、merge-hp、rb-terra、sandbox-note；以及 `/fast/seats-user/tmp/ap-lane/launch-*.sh`、`lane-local.sh`。現有實作依據是 `scripts/dispatch-hetero.sh`、`scripts/ticket-run.sh`、`scripts/resolve-dispatch.sh` 和 `scripts/lane-pipe/`。
 
 呼叫方向為 fleet `lane-pipe/launch.sh` → 通用 `lane-launch.sh` → dispatcher；`queue-owner.sh` 是 fleet 唯一 queue/admission owner，呼叫 fleet launch，通用層不反向呼叫它。queue-owner 持 ticket admission 至 run 終結；lane-launch 每次嘗試持對應 engine 容量鎖，收尾後釋放再取 fallback 鎖，不巢狀持有兩引擎鎖。hangar registry 的 revision/generation 資源狀態不充當容量鎖。通用層只在同一 run 內順序 fallback；fleet 補位只在 run 終結後開新 run，不與 fallback 並行。通用層負責設定驗證、啟動、結果分類、事件記錄、容量限制、可替換的收尾介面及分支交接；`scripts/lane-pipe/queue-owner.sh` 保留 queue-owner 本體，並重用既有 admission 與 branch recovery，避免第二個排程器。fleet 層負責 child start/end adapter、wt-merge、hot-path receipts、班車、umbrella-watch、補位及其專屬 gate；不把 fleet 路徑或命令編進通用層。`rb-terra` 的 done_when 判斷及 review 專用 launcher 不由本次實作啟動器取代。
 

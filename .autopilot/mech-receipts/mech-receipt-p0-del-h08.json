@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=兩份 tmp-prefix-allowlist.json 與 gate-block-stats.js 的衝突解法; evidence=兩份白名單同步移除雙方互留的測試項目,統計表同步移除對應前綴,保留相鄰項目及原有結構; conclusion=解法符合雙方互補刪除,未見復活已刪 hook 或遺失 develop 新增功能的具體證據",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-qzEQ72",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-qzEQ72",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

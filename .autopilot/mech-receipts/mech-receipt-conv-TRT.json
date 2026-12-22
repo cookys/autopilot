@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/ticket-run.sh and platforms/codex/plugin/scripts/ticket-run.sh (set_tokens_field, impl/review usage extract, write_state) and hooks/tests/ticket-run.test.sh (terminal tokens.main assert, 2b verbatim/mid-run/--out, 2c absent usage); evidence=both shell hunks match: usage is JSON.parsed, only a non-array object is stored, missing or non-object usage becomes null, tokens.main stays null, and tokens is attached on every write_state while verdict and exit gates are unchanged; committed_usage/ship_usage fixtures supply input_tokens 5, output_tokens 2, and input_tokens 7, and the asserts read those keys back from stdout, the --out file, and the mid-run snapshot (local set, review and main still null); the absent-usage run expects JSON null for local and review, so a removed copy fails the 5/2/7 asserts; conclusion=counts come from the rail result, mirrors match, existing gates stay intact, and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-aAuh6U",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-aAuh6U",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

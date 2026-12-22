@@ -21,7 +21,7 @@
         "🔴 [function-kw-body-dropped] MUST-FIX `function name { … }` is skipped and never stored, so the body is not judged at the call. `function fn { find … -path '<cfg>' -print; }; fn | xargs cat` and `function fn { cat ~/.claude/settings.json; }; fn` execute the read and the guard allows them. shellFunctionDefs only accepts `name()`, while definesShellFunctions is true for `function name` and that segment is continued before path checks. Impact: this delta drops an existing content-read deny for the form its comments claim to handle. Smallest fix: parse `function name` with optional `()` into the same def map before skipping, and add a deny test for `fn | xargs cat`.\nclass: function-kw-body-dropped\nclass_sites: [\"hooks/claude-home-read-guard.js:1669\", \"hooks/claude-home-read-guard.js:1699\", \"hooks/claude-home-read-guard.js:1874\"]"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-KAukAJ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-KAukAJ",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

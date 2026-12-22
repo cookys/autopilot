@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/model-pool.js (feed->cache->builtin load order, atomic cache write, timeout, stderr source logging, whole-document validate() with duplicate-operator rejection and builtin restricted-operator endpoint/host_suffix floor), scripts/lib/data-class-policy.js (hard-closed classes, private-only exceptionAllows excluding infra lanes, endpoint/model binding), scripts/lib/cn-model-dispatch-gate.js (runner-to-operator binding, preserved brief/PII/serial/outbound scans), scripts/dispatch-hetero.sh, scripts/resolve-dispatch.sh, scripts/model-pool.js, scripts/lib/fallback-chain.js, scripts/lib/supplier-preflight.js, config/fleet.model-pool.example.json (10 opencode-go models, no duplicate operators, role_pools with hints), platforms/codex/plugin mirrors, config-keys.json, plan/docs, and sandboxed tests in scripts/lib/model-pool.test.js and hooks/tests/data-class-gate.test.js; evidence=all 3 round-3 fixes are present in the diff and mirrored byte-for-byte under platforms/codex/plugin (info.data_class === 'private' gate on exceptionAllows, duplicate_operator and builtinRestrictedFloor superset/unrestricted-overlap checks in validate(), deduplicated example payload), and supplied test evidence passes (model-pool 17/0, data-class-gate 17/0, fallback-chain 7/0, sync-all green); conclusion=all specification requirements and security invariants are satisfied with no MUST-FIX defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-L0aekx",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-L0aekx",
       "error": null,
       "usage": {
         "total_tokens": 62692,

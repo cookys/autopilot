@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=runReadonly maxBuffer and r.error handling in scripts/efficiency-metrics.js and platforms/codex/plugin/scripts/efficiency-metrics.js, readCtlCourierRestartsPerDay's readable flag, and both new tests in scripts/efficiency-metrics.test.js; evidence=MAX_BUFFER is 1 GiB and is only a cap (not a preallocation), the new test writes ~5.00 MB (74899 lines) so status 0 plus full restart count fails if the 1 MB default remains, r.error now returns status 1 with empty stdout so ENOBUFS/ENOENT/timeout cannot be parsed as a partial journal, and courier readability requires both the probe and the full read to exit 0; conclusion=oversized or failed journal reads fail closed instead of silently undercounting, and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-aPMvi8",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-aPMvi8",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

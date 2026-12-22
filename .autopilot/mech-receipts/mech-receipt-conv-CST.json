@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=cc-shim file-token load and child launch in scripts/dispatch-author.sh and platforms/codex/plugin/scripts/dispatch-author.sh; resolveTokenFromFile in both load-endpoints-env.js copies; hooks/tests/dispatch-author-token-preflight.test.sh (mode 600, mode 644, env precedence, real resolver, leak asserts); evidence=mask 0o7177 is setuid|setgid|sticky|owner-exec|group|other so 0600 is accepted and 0644 is rejected on the opened fd before any read, O_NOFOLLOW is set, and perm/unreadable exits call die_precondition; the secret is captured from node stdout into an unexported shell var, the resolver subprocess is given only TOKEN=present, and cc-shim re-exports ANTHROPIC_AUTH_TOKEN for the fork then export -n after $! so the bearer is not an env argv; both trees carry the same hunks; the 644 case expects rc 2, precondition_failed, and no file-fixture-secret, and the env case exits 10 unless the value is env-fixture; the no-token token_present=false denial is unchanged; conclusion=file credentials stay fail-closed, the existing missing-token gate is not relaxed, the secret stays off world-readable cmdline, and the mirrors match, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-aFXfOT",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-aFXfOT",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

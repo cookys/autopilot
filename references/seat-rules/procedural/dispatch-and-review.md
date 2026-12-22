@@ -28,6 +28,15 @@ Model-Reason: <why>
 - 判讀失敗測試僅以 runner 的 Summary 區段（`❌ N / M test files FAILED:`）或單檔 `PASS` 行為準，禁止對 log 做 `grep FAIL`。
 - GitHub Actions `run:` 步驟預設無 `pipefail`，含管線測試命令須顯式指定 `shell: bash` 或 `set -o pipefail`。
 
+### 工頭怎麼等、何時回報
+
+工頭指帶背景工作的子代理。主線不適用：主線照舊結束回合，用 `fleet watch` 等。
+
+1. 只有四種情況才收尾回報：交件、被擋、要主線裁定、有期限會趕不上。其餘不單獨收尾。同一時間到的背景通知一次處理完，回報合成一則。
+2. 沒有別的事可做、只能等背景行程時，用一次前景阻塞指令等：`timeout 590 waitpid <pid>`（util-linux 內建，不耗 CPU；工具逾時設 600000 毫秒）。逾時（rc=124）就先處理手上其他事，再等一次。同時等多個用 `timeout 590 waitpid -c 1 <pid> <pid>`，有一個結束就回來。背景指令不給 pid 時，不要用 `pgrep` 猜，照這一行啟動：`(nohup bash -c '(<指令>); echo $? > <rc 檔>' > <紀錄檔> 2>&1 < /dev/null & echo $! > <pid 檔>)`。這樣啟動的工作沒有完成通知，只能用 `waitpid` 等。
+3. `waitpid` 回 rc=1 且訊息是 `No such process`，才算行程已經結束，可以去讀結果。其他 rc=1（pid 檔是空的、權限不足、核心不支援等）是等待失敗：查原因，不可以去讀結果。等多個時，只要有一個早已結束就立刻回 rc=1，其他可能還在跑：讀完它的結果，從清單拿掉，再等其餘的。rc=0 或已經結束都不代表成功，成敗看 rc 檔或結果內容。
+4. 不可用 `sleep` 或 `until` 迴圈、`tail --pid`、`tail -f /dev/null` 硬等。主機沒有 `waitpid` 時，改用工具內建的背景執行（會通知），不要用上面的 `nohup` 寫法，然後結束回合等通知。
+
 ## 3. 派工鐵軌與審查規範指標
 
 - 異質派工選型表與鐵軌：`references/hetero-dispatch.md`（`scripts/dispatch-{consult,explore,review,batch,foreman,author,hetero}.sh`、`dispatch-{discuss,plan-review}.js`）

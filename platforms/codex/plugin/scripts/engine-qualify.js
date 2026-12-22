@@ -3807,6 +3807,14 @@ function parseExplicitConcurrency(value) {
 
 function implEndpointMaxRunning(binding, options) {
   if (!binding || typeof binding.name !== 'string' || binding.name.length === 0) return 1;
+  // Published pool first: a local_engines.dispatch row's max_concurrency replaces the
+  // in-code endpoint table (Fleet 01MAEC9WN3), the same rule every dispatch path applies.
+  // The shared model-pool lookup gets this caller's env and matches the endpoint
+  // column only — an endpoint NAME lookup never rides an id/model/alias (review round 2).
+  try {
+    const hit = require('./lib/model-pool').poolEndpoint(binding.name, { env: process.env, matches: 'endpoint' });
+    if (hit && Number.isSafeInteger(hit.max_concurrency) && hit.max_concurrency >= 1) return hit.max_concurrency;
+  } catch { /* no readable pool: the endpoint file decides */ }
   const { listed } = readLocalEndpointRegistry(options);
   const map = listed && listed.endpoint_max_running;
   if (!map || typeof map !== 'object' || Array.isArray(map)) return 1;
@@ -4789,6 +4797,12 @@ function prepareImplCase({
       // blocks a different URL from ~/.autopilot/endpoints.env. TOKEN is copied
       // only when present and is never logged.
       Object.assign(env, implEndpointEnv(options.endpointBinding));
+      // The exam lane moved out of local-sandbox-endpoints.json (Fleet 01MAEC9WN3):
+      // the qualification path pins x-lane gpu-eval here; daily dispatch carries the
+      // dispatch seat's own name. resolve_local_lane reads AUTOPILOT_LANE first.
+      if (String(options.endpointBinding.name || '').trim().toLowerCase() === 'llmgw') {
+        env.AUTOPILOT_LANE = 'gpu-eval';
+      }
     }
     return { caseRoot, repoDir, caseTmpDir, worktreeParent, baseSha, argv, env };
   } catch (error) {

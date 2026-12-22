@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=s4Ids dispatch skip, DISPATCH_RECORD and dispatched(), S4_RULE wording, unchanged S8/plan-parent/Plan-Phase gates, both readout mirrors, K4/K5 fixtures; evidence=scripts/convergence-readout.js and platforms/codex/plugin/scripts/convergence-readout.js share index ffb939db0f..5d7bd31c27 and the same hunk, s4Ids still scans tasks and additionally skips a row whose comment text matches hetero-\\d+-\\d+-[0-9a-f]+ or literal [已派], underPlan/hasMarker/PLAN_TITLE/S8_RULE are unchanged, and the test adds blank-progress plan children K4 and K5 while leaving the expected id list untouched; conclusion=S4D is derived from current comment rows, the mirrors match, existing gates stay in place, and removing the dispatched skip puts K4 and K5 back into the computed S4 ids against that same expectation",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Y4JOUG",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-Y4JOUG",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

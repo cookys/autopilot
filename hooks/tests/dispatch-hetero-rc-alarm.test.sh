@@ -2,6 +2,7 @@
 #!/usr/bin/env bash
 # Optional rc-alarm dispatch integration; all runner and fleet programs are local stubs.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 unset AUTOPILOT_RC_ALARM_LABEL AUTOPILOT_RC_ALARM_OWNER
 TEST_NAME=dispatch-hetero-rc-alarm
@@ -36,7 +37,9 @@ chmod +x "$TEST_TMP/bin/grok"
 FLEET_CALLS="$TEST_TMP/fleet-calls"; export FLEET_CALLS
 cat > "$TEST_TMP/bin/fleet" <<'SH'
 #!/usr/bin/env node
-const fs=require('fs'), args=process.argv.slice(2); if(args[0]==='send') fs.appendFileSync(process.env.FLEET_CALLS, JSON.stringify(args)+'\n');
+const fs=require('fs'), args=process.argv.slice(2);
+if (args[0]==='whoami') { process.stdout.write('{"address":"testns/build/lane--claude","courier":"build"}\n'); }
+if(args[0]==='send') fs.appendFileSync(process.env.FLEET_CALLS, JSON.stringify(args)+'\n');
 SH
 chmod +x "$TEST_TMP/bin/fleet"
 export FLEET_BIN="$TEST_TMP/bin/fleet" PATH="$TEST_TMP/bin:$PATH"

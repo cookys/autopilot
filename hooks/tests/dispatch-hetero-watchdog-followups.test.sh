@@ -23,6 +23,7 @@
 #
 # Follow-ups 1/9: no-setsid / no-job-control degrade + set +m scoping.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 export AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1   # HETERO_TEST_* seams in dispatch-hetero.sh are inert without it
 
@@ -47,6 +48,63 @@ done
 unset _git_cfg_i
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
+REAL_NODE="$(command -v node)"
+# Hosts whose user namespace maps root to overflow uid 65534 make runtime-paths.js
+# refuse every private dir; answer only its CLI so manifest writes still exercise the
+# real dispatch path. The shim creates/chmods only a private dir under TEST_TMP;
+# anything else is forwarded unchanged to the real node (no mkdir, no chmod).
+write_overflow_shim() {
+  local dest="$1"
+  cat > "$dest" <<EOF
+#!/usr/bin/env bash
+test_tmp="$TEST_TMP"
+real_node="$REAL_NODE"
+in_test_tmp() {
+  case "\$1" in
+    "\$test_tmp"/*)
+      case "/\$1/" in
+        */../*) return 1 ;;
+      esac
+      return 0 ;;
+  esac
+  return 1
+}
+case "\${1:-}" in
+  */runtime-paths.js)
+    case "\${2:-}" in
+      runs-dir)
+        d="\${AUTOPILOT_DISPATCH_RUNS_DIR:-\${TMPDIR:-/tmp}/autopilot-dispatch-runs}"
+        in_test_tmp "\$d" || exec "\$real_node" "\$@"
+        if [ "\${3:-}" = "--ensure" ]; then mkdir -p "\$d" && chmod 700 "\$d" 2>/dev/null || true; fi
+        printf '%s\n' "\$d"; exit 0 ;;
+      rail-runs-dir)
+        d="\${AUTOPILOT_DISPATCH_RUNS_DIR:-\${TMPDIR:-/tmp}/autopilot-dispatch-runs}"
+        in_test_tmp "\$d" || exec "\$real_node" "\$@"
+        printf '%s\n' "\$d"; exit 0 ;;
+      tmpdir)
+        d="\${TMPDIR:-/tmp}"
+        in_test_tmp "\$d" || exec "\$real_node" "\$@"
+        if [ "\${3:-}" = "--ensure" ]; then mkdir -p "\$d" && chmod 700 "\$d" 2>/dev/null || true; fi
+        printf '%s\n' "\$d"; exit 0 ;;
+    esac ;;
+esac
+exec "\$real_node" "\$@"
+EOF
+  chmod +x "$dest"
+}
+OVERFLOW_TRUST=0
+if ! "$REAL_NODE" -e '
+  const rp = require(process.argv[1]);
+  const env = Object.assign({}, process.env, { AUTOPILOT_DISPATCH_RUNS_DIR: process.argv[2] });
+  process.exit(rp.evaluateRunsDir(env).decision === "refuse" ? 1 : 0);
+' "$REPO_ROOT/scripts/lib/runtime-paths.js" "$TEST_TMP/runs-probe" 2>/dev/null; then
+  OVERFLOW_TRUST=1
+fi
+if [ "$OVERFLOW_TRUST" = 1 ]; then
+  mkdir -p "$TEST_TMP/node-overflow-bin"
+  write_overflow_shim "$TEST_TMP/node-overflow-bin/node"
+  export PATH="$TEST_TMP/node-overflow-bin:$PATH"
+fi
 export AUTOPILOT_GROK_EFFORT_PROBE=0
 
 DEFAULT_CAP_ISOLATION_DIR="$TEST_TMP/engine-capability-default"
@@ -771,6 +829,15 @@ EOF
 assert_r8_detached_reaps_worker_session_descendants() {
   local hide="$TEST_TMP/hide-cgroup-r8"
   hide_cgroup_dir "$hide"
+  # Host strace -f follows the fixture's background sleeper and holds the worker
+  # open before teardown; bypass tracing so this case exercises descendant reaping.
+  cat > "$hide/strace" <<'EOF'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+[ "${1:-}" = "--" ] && shift
+exec "$@"
+EOF
+  chmod +x "$hide/strace"
   local stub="$TEST_TMP/grok-r8-d" pidfile="$TEST_TMP/r8-d.pid"
   local runs="$TEST_TMP/runs-r8-d" ledger="$TEST_TMP/r8-d/ledger.jsonl"
   local result="${ledger}.results/wdog-r8-d.implement.result.json"
@@ -1205,6 +1272,439 @@ assert_r11_test_knobs_inert_without_switch() {
   [ -n "$json" ] || { fail "assert_r11 switch: missing JSON: $out"; return; }
   assert_eq "$(json_get "$json" timeout_enforced)" "true" "knobs ignored without switch: timeout_enforced stays true"
 }
+
+# runner tree teardown (Fleet-Task 01MAAETYPNVC9Z66KGXJHH78Y5):
+# one timeout-bounded session query on Linux, no procfs -> empty/0, and unknown
+# (timeout / signal / error message) -> rc 2 so the wait side retries until cap.
+rt_now_ms() { date +%s%3N; }
+
+rt_load_functions() {
+  set +e
+  unset SCOPE_UNIT WORKER_FALLBACK_PGID WORKER_SID WORKER_RP WORKER_RP_START HETERO_TEST_PROC_ROOT
+  eval "$(sed -n '/^_runner_tree_live_pids() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^_wait_runner_tree_empty() {/,/^}$/p' "$SCRIPT")"
+}
+
+# Overflow shim: an external directory (outside TEST_TMP) is forwarded to the
+# real node command unchanged; no mkdir/chmod runs on it. Negative control: an
+# unconditional chmod 700 changes the external dir's 0777 to 0700, so the
+# before/after mode assertion fails. A private dir under TEST_TMP is still
+# created and tightened to 0700 by the shim.
+assert_overflow_shim_external_dir_mode_unchanged() {
+  local bin="$TEST_TMP/overflow-perm-bin" ext ext_before ext_after
+  local priv priv_mode
+  mkdir -p "$bin"
+  write_overflow_shim "$bin/node"
+  ext="$(mktemp -d "$(dirname "$TEST_TMP")/overflow-ext-XXXXXX")" || {
+    fail "overflow shim: cannot create external dir"
+    return
+  }
+  chmod 777 "$ext"
+  ext_before="$(stat -c '%a' "$ext" 2>/dev/null || stat -f '%Lp' "$ext")"
+  PATH="$bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$ext" \
+    node "$REPO_ROOT/scripts/lib/runtime-paths.js" runs-dir --ensure >/dev/null 2>&1 || true
+  PATH="$bin:$PATH" TMPDIR="$ext" \
+    node "$REPO_ROOT/scripts/lib/runtime-paths.js" tmpdir --ensure >/dev/null 2>&1 || true
+  ext_after="$(stat -c '%a' "$ext" 2>/dev/null || stat -f '%Lp' "$ext")"
+  assert_eq "$ext_after" "$ext_before" "overflow shim: external dir permissions unchanged"
+  rm -rf "$ext"
+  priv="$TEST_TMP/overflow-perm-private/nested"
+  PATH="$bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$priv" \
+    node "$REPO_ROOT/scripts/lib/runtime-paths.js" runs-dir --ensure >/dev/null 2>&1 || true
+  if [ ! -d "$priv" ]; then
+    fail "overflow shim: private dir under TEST_TMP was not created"
+    return
+  fi
+  priv_mode="$(stat -c '%a' "$priv" 2>/dev/null || stat -f '%Lp' "$priv")"
+  assert_eq "$priv_mode" "700" "overflow shim: private dir under TEST_TMP mode 0700"
+}
+
+# Live child: stays up until the test creates its release file (25s escape cap),
+# so a slow ps on a busy host cannot miss it; session filter excludes another
+# session. Liveness is captured the moment the wait returns, before the release
+# file and child exit are awaited, so an early return with the child still alive
+# fails even when a slow query pushed elapsed past 1s. Negative control: an
+# implementation that treats non-empty as empty returns in well under 1s (elapsed
+# lower bound fails), dropping the session filter lists the outsider (not-listed
+# assertion fails), and an early return after one slow query fails the recorded
+# liveness assertion.
+assert_runner_tree_waits_for_live_child() {
+  rt_load_functions
+  local childfile="$TEST_TMP/rt-child.pid" otherfile="$TEST_TMP/rt-other.pid"
+  local releasefile="$TEST_TMP/rt-child.release"
+  rm -f "$releasefile"
+  : > "$childfile"; : > "$otherfile"
+  setsid bash -c '
+    release="$1"; pidfile="$2"
+    echo $$ > "$pidfile"
+    deadline=$((SECONDS + 25))
+    while [ ! -e "$release" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
+  ' bash "$releasefile" "$childfile" &
+  local l1=$!
+  setsid bash -c 'sleep 30 & echo $! > "$1"' bash "$otherfile" &
+  local l2=$!
+  if ! poll_until 5 test -s "$childfile"; then reap_pid "$l1"; reap_pid "$l2"; fail "runner tree: child pidfile empty"; return; fi
+  if ! poll_until 5 test -s "$otherfile"; then reap_pid "$l1"; reap_pid "$l2"; fail "runner tree: outsider pidfile empty"; return; fi
+  wait "$l2" 2>/dev/null || true
+  local child outsider sid other_sid live rc start elapsed
+  child="$(tr -d '[:space:]' < "$childfile")"
+  outsider="$(tr -d '[:space:]' < "$otherfile")"
+  [ -n "$child" ] && [ -n "$outsider" ] || { fail "runner tree: empty pid"; return; }
+  sid="$(ps -o sid= -p "$child" 2>/dev/null | tr -d '[:space:]')"
+  other_sid="$(ps -o sid= -p "$outsider" 2>/dev/null | tr -d '[:space:]')"
+  if [ -z "$sid" ] || [ -z "$other_sid" ] || [ "$sid" = "$other_sid" ]; then
+    reap_pid "$child"; reap_pid "$outsider"
+    fail "runner tree: fixture sids not distinct (child='$sid' other='$other_sid')"
+    return
+  fi
+  WORKER_SID="$sid"
+  live="$(_runner_tree_live_pids)"; rc=$?
+  assert_eq "$rc" "0" "runner tree live: query rc"
+  if ! printf '%s\n' "$live" | grep -qx "$child"; then
+    fail "runner tree live: same-session background child $child not listed (live='$live')"
+  fi
+  if printf '%s\n' "$live" | grep -qx "$outsider"; then
+    fail "runner tree live: other-session pid $outsider listed (live='$live')"
+  fi
+  ( sleep 1.5; : > "$releasefile" ) &
+  local releaser=$!
+  start="$(rt_now_ms)"
+  _wait_runner_tree_empty
+  elapsed=$(( $(rt_now_ms) - start ))
+  local child_stat child_alive_at_return
+  child_stat="$(ps -o stat= -p "$child" 2>/dev/null | tr -d '[:space:]')"
+  case "$child_stat" in
+    ''|Z*) child_alive_at_return=0 ;;
+    *) child_alive_at_return=1 ;;
+  esac
+  wait "$releaser" 2>/dev/null || true
+  if [ "$elapsed" -lt 1000 ]; then
+    fail "runner tree live: wait returned in ${elapsed}ms before live child exited"
+  fi
+  if [ "$elapsed" -gt 10000 ]; then
+    fail "runner tree live: wait took ${elapsed}ms for a 1.5s release"
+  fi
+  wait "$l1" 2>/dev/null || true
+  live="$(_runner_tree_live_pids)"
+  if printf '%s\n' "$live" | grep -qx "$child"; then
+    fail "runner tree live: child $child still listed after wait (live='$live')"
+  fi
+  if [ "$child_alive_at_return" != 0 ]; then
+    fail "runner tree live: child $child was alive when wait returned (stat='$child_stat', elapsed=${elapsed}ms)"
+  fi
+  reap_pid "$child"
+  reap_pid "$outsider"
+  unset WORKER_SID
+}
+
+# No processes: query and wait return immediately (<=2s).
+# Negative control: the same parser returns a line when ps rc0 prints a live
+# pid, so an always-empty implementation cannot pass this case.
+assert_runner_tree_no_processes_fast() {
+  rt_load_functions
+  local outfile="$TEST_TMP/rt-empty.out" out rc start elapsed
+  : > "$outfile"
+  WORKER_SID="999999999"
+  start="$(rt_now_ms)"
+  _runner_tree_live_pids > "$outfile"; rc=$?
+  elapsed=$(( $(rt_now_ms) - start ))
+  out="$(cat "$outfile")"
+  assert_eq "$rc" "0" "runner tree empty: query rc"
+  assert_eq "$out" "" "runner tree empty: query lists nothing"
+  if [ "$elapsed" -ge 2000 ]; then
+    fail "runner tree empty: query took ${elapsed}ms"
+  fi
+  start="$(rt_now_ms)"
+  _wait_runner_tree_empty
+  elapsed=$(( $(rt_now_ms) - start ))
+  if [ "$elapsed" -ge 2000 ]; then
+    fail "runner tree empty: wait took ${elapsed}ms"
+  fi
+  local stubdir="$TEST_TMP/rt-ps-live" saved="$PATH"
+  mkdir -p "$stubdir"
+  cat > "$stubdir/ps" <<'EOF'
+#!/usr/bin/env bash
+printf '424244 S\n'
+exit 0
+EOF
+  chmod +x "$stubdir/ps"
+  PATH="$stubdir:$PATH"
+  out="$(_runner_tree_live_pids)"; rc=$?
+  PATH="$saved"
+  assert_eq "$rc" "0" "runner tree empty negative control: rc"
+  assert_contains "$out" "424244" "runner tree empty negative control: parser returns live pid"
+  unset WORKER_SID
+}
+
+# Hanging ps: each query is timeout-bounded, unknown is retried, total <= ~30s.
+# Negative control: treating unknown as empty exits after one query (~5s, one
+# call), so both the elapsed lower bound and the retry count turn red.
+assert_runner_tree_hanging_ps_retries_until_cap() {
+  rt_load_functions
+  local stubdir="$TEST_TMP/rt-ps-hang" countfile="$TEST_TMP/rt-ps-hang.calls"
+  mkdir -p "$stubdir"; : > "$countfile"
+  cat > "$stubdir/ps" <<STUB
+#!/usr/bin/env bash
+printf 'call\n' >> "$countfile"
+exec sleep 60
+STUB
+  chmod +x "$stubdir/ps"
+  WORKER_SID="12345"
+  local saved="$PATH" out rc start elapsed calls dl
+  PATH="$stubdir:$PATH"
+  dl=$((SECONDS + 1))
+  out="$(_runner_tree_live_pids "$dl" 2>/dev/null)"; rc=$?
+  PATH="$saved"
+  assert_eq "$rc" "2" "runner tree hang: timeout is unknown (rc 2)"
+  assert_eq "$out" "" "runner tree hang: timeout emits no pids"
+  : > "$countfile"
+  start="$(rt_now_ms)"
+  PATH="$stubdir:$PATH" _wait_runner_tree_empty
+  elapsed=$(( $(rt_now_ms) - start ))
+  PATH="$saved"
+  calls="$(wc -l < "$countfile" | tr -d '[:space:]')"
+  if [ "$elapsed" -lt 25000 ]; then
+    fail "runner tree hang: wait returned after ${elapsed}ms (unknown treated as empty?)"
+  fi
+  if [ "$elapsed" -gt 35000 ]; then
+    fail "runner tree hang: wait exceeded cap (${elapsed}ms)"
+  fi
+  if [ "$calls" -lt 2 ]; then
+    fail "runner tree hang: ps was not retried (calls=$calls)"
+  fi
+  unset WORKER_SID
+}
+
+# ps that ignores TERM is hard-killed at the deadline, still unknown (rc 2)
+# within 4s. Negative control: without -s KILL the outer 4s wrapper times it
+# out (rc 124/137 and elapsed >= 4s), so both checks turn red.
+assert_runner_tree_ps_term_ignored_hard_killed() {
+  rt_load_functions
+  local stubdir="$TEST_TMP/rt-ps-term" pidfile="$TEST_TMP/rt-ps-term.pid"
+  mkdir -p "$stubdir"; : > "$pidfile"
+  cat > "$stubdir/ps" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$\$" > "$pidfile"
+trap '' TERM
+exec sleep 60
+STUB
+  chmod +x "$stubdir/ps"
+  WORKER_SID="12345"
+  local saved="$PATH" out rc start elapsed pp
+  export -f _runner_tree_live_pids
+  PATH="$stubdir:$PATH"
+  start="$(rt_now_ms)"
+  out="$(WORKER_SID="$WORKER_SID" timeout -k 1s 4s bash -c '_runner_tree_live_pids $((SECONDS + 2))' 2>/dev/null)"; rc=$?
+  elapsed=$(( $(rt_now_ms) - start ))
+  PATH="$saved"
+  export -n _runner_tree_live_pids 2>/dev/null || true
+  pp="$(tr -d '[:space:]' < "$pidfile" 2>/dev/null || true)"
+  [ -n "$pp" ] && kill -9 "$pp" 2>/dev/null || true
+  assert_eq "$rc" "2" "runner tree TERM-ignoring ps: hard-killed timeout is unknown (rc 2)"
+  assert_eq "$out" "" "runner tree TERM-ignoring ps: emits no pids"
+  if [ "$elapsed" -ge 4000 ]; then
+    fail "runner tree TERM-ignoring ps: returned after ${elapsed}ms (deadline 2s, bound 4s)"
+  fi
+  unset WORKER_SID
+}
+
+# ps error message is unknown (rc 2), not empty; silent rc 1 is empty (rc 0).
+# Negative control: the silent-empty case returns 0, so rc 2 really comes from
+# the error message; and the wait side staying alive >0.6s proves it does not
+# turn rc 2 into an immediate empty return.
+assert_runner_tree_ps_error_is_unknown() {
+  rt_load_functions
+  local errdir="$TEST_TMP/rt-ps-err" okdir="$TEST_TMP/rt-ps-silent" sigdir="$TEST_TMP/rt-ps-sig"
+  mkdir -p "$errdir" "$okdir" "$sigdir"
+  cat > "$errdir/ps" <<'EOF'
+#!/usr/bin/env bash
+echo "ps: simulated failure" >&2
+exit 1
+EOF
+  cat > "$okdir/ps" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  cat > "$sigdir/ps" <<'EOF'
+#!/usr/bin/env bash
+kill -TERM $$
+EOF
+  chmod +x "$errdir/ps" "$okdir/ps" "$sigdir/ps"
+  WORKER_SID="12345"
+  local saved="$PATH" out rc wp
+  PATH="$errdir:$PATH"
+  out="$(_runner_tree_live_pids 2>/dev/null)"; rc=$?
+  PATH="$saved"
+  assert_eq "$rc" "2" "runner tree ps error: treated as unknown"
+  assert_eq "$out" "" "runner tree ps error: emits no pids"
+  PATH="$okdir:$PATH"
+  out="$(_runner_tree_live_pids 2>/dev/null)"; rc=$?
+  PATH="$saved"
+  assert_eq "$rc" "0" "runner tree silent ps rc1: empty"
+  assert_eq "$out" "" "runner tree silent ps rc1: emits no pids"
+  PATH="$sigdir:$PATH"
+  out="$(_runner_tree_live_pids 2>/dev/null)"; rc=$?
+  PATH="$saved"
+  assert_eq "$rc" "2" "runner tree ps signal: treated as unknown"
+  assert_eq "$out" "" "runner tree ps signal: emits no pids"
+  ( PATH="$errdir:$PATH" _wait_runner_tree_empty ) >/dev/null 2>&1 &
+  wp=$!
+  sleep 0.6
+  if ! kill -0 "$wp" 2>/dev/null; then
+    fail "runner tree ps error: wait treated unknown as empty"
+  fi
+  kill -TERM "$wp" 2>/dev/null || true
+  wait "$wp" 2>/dev/null || true
+  unset WORKER_SID
+}
+
+# No proc filesystem (simulated by seam): directory existence decides, not OS
+# name; query and wait return empty immediately without calling ps.
+# Negative control: pointing the seam at an existing dir invokes ps and lists
+# its pid, so an always-skip implementation fails.
+assert_runner_tree_no_procfs_seam_empty() {
+  rt_load_functions
+  local stubdir="$TEST_TMP/rt-ps-proc" countfile="$TEST_TMP/rt-ps-proc.calls"
+  mkdir -p "$stubdir"; : > "$countfile"
+  cat > "$stubdir/ps" <<STUB
+#!/usr/bin/env bash
+printf 'call\n' >> "$countfile"
+printf '424244 S\n'
+exit 0
+STUB
+  chmod +x "$stubdir/ps"
+  local missing="$TEST_TMP/rt-proc-missing" existing="$TEST_TMP/rt-proc-existing"
+  rm -rf "$missing"; mkdir -p "$existing"
+  WORKER_SID="12345"
+  HETERO_TEST_PROC_ROOT="$missing"
+  local saved="$PATH" out rc start elapsed
+  start="$(rt_now_ms)"
+  PATH="$stubdir:$PATH"
+  out="$(_runner_tree_live_pids)"; rc=$?
+  PATH="$saved"
+  elapsed=$(( $(rt_now_ms) - start ))
+  assert_eq "$rc" "0" "runner tree no-procfs: query rc"
+  assert_eq "$out" "" "runner tree no-procfs: query empty"
+  if [ -s "$countfile" ]; then fail "runner tree no-procfs: ps was called"; fi
+  if [ "$elapsed" -ge 2000 ]; then fail "runner tree no-procfs: query took ${elapsed}ms"; fi
+  start="$(rt_now_ms)"
+  PATH="$stubdir:$PATH" _wait_runner_tree_empty
+  elapsed=$(( $(rt_now_ms) - start ))
+  PATH="$saved"
+  if [ -s "$countfile" ]; then fail "runner tree no-procfs: wait called ps"; fi
+  if [ "$elapsed" -ge 2000 ]; then fail "runner tree no-procfs: wait took ${elapsed}ms"; fi
+  HETERO_TEST_PROC_ROOT="$existing"
+  PATH="$stubdir:$PATH"
+  out="$(_runner_tree_live_pids)"; rc=$?
+  PATH="$saved"
+  assert_eq "$rc" "0" "runner tree proc-exists negative control: rc"
+  assert_contains "$out" "424244" "runner tree proc-exists negative control: lists ps pid"
+  if [ ! -s "$countfile" ]; then fail "runner tree proc-exists negative control: ps not called"; fi
+  unset HETERO_TEST_PROC_ROOT WORKER_SID
+}
+
+# Self and zombies are not counted; live non-zombie pids in the same output are.
+# Negative control: live pids are present, so the filter is not empty-by-default;
+# dropping the self/zombie filters prints them and turns the exact checks red.
+assert_runner_tree_ignores_self_and_zombies() {
+  rt_load_functions
+  local stubdir="$TEST_TMP/rt-ps-selfz" self_pid="$$"
+  local live1=$((self_pid + 100001)) live2=$((self_pid + 100002))
+  local zombie1=$((self_pid + 100003)) zombie2=$((self_pid + 100004))
+  mkdir -p "$stubdir"
+  cat > "$stubdir/ps" <<STUB
+#!/usr/bin/env bash
+printf '%s S\n' "$self_pid"
+printf '%s Z\n' "$zombie1"
+printf '%s Z+\n' "$zombie2"
+printf '%s S\n' "$live1"
+printf '%s D\n' "$live2"
+exit 0
+STUB
+  chmod +x "$stubdir/ps"
+  WORKER_SID="12345"
+  local saved="$PATH" out rc
+  PATH="$stubdir:$PATH"
+  out="$(_runner_tree_live_pids)"; rc=$?
+  PATH="$saved"
+  assert_eq "$rc" "0" "runner tree self/zombie: rc"
+  if printf '%s\n' "$out" | grep -qx "$self_pid"; then fail "runner tree self/zombie: self $self_pid listed (out='$out')"; fi
+  if printf '%s\n' "$out" | grep -qx "$zombie1" || printf '%s\n' "$out" | grep -qx "$zombie2"; then
+    fail "runner tree self/zombie: zombie listed (out='$out')"
+  fi
+  if ! printf '%s\n' "$out" | grep -qx "$live1" || ! printf '%s\n' "$out" | grep -qx "$live2"; then
+    fail "runner tree self/zombie: live pids missing (out='$out')"
+  fi
+  unset WORKER_SID
+}
+
+# ps is called a fixed number of times regardless of how many processes share
+# the session (one -s query per call, never one per pid).
+assert_runner_tree_ps_call_count_fixed() {
+  rt_load_functions
+  local real_ps
+  real_ps="$(command -v ps)"
+  case "$real_ps" in /*) ;; *) real_ps="/usr/bin/ps" ;; esac
+  local stubdir="$TEST_TMP/rt-ps-count" countfile="$TEST_TMP/rt-ps-count.log"
+  mkdir -p "$stubdir"
+  cat > "$stubdir/ps" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$countfile"
+exec "$real_ps" "\$@"
+STUB
+  chmod +x "$stubdir/ps"
+  : > "$countfile"
+  local onefile="$TEST_TMP/rt-one.pids" manyfile="$TEST_TMP/rt-many.pids"
+  : > "$onefile"; : > "$manyfile"
+  setsid bash -c 'sleep 30 & echo $! > "$1"; wait' bash "$onefile" &
+  local lone=$!
+  setsid bash -c 'i=0; while [ "$i" -lt 12 ]; do sleep 30 & echo $! >> "$1"; i=$((i + 1)); done; wait' bash "$manyfile" &
+  local lmany=$!
+  if ! poll_until 5 test -s "$onefile"; then reap_pid "$lone"; reap_pid "$lmany"; fail "runner tree count: one pidfile empty"; return; fi
+  if ! poll_until 10 bash -c '[ "$(wc -l < "$1")" -ge 12 ]' bash "$manyfile"; then
+    reap_pid "$lone"; reap_pid "$lmany"; fail "runner tree count: many pidfile short"; return
+  fi
+  local one_child many_child one_sid many_sid
+  one_child="$(tr -d '[:space:]' < "$onefile")"
+  IFS= read -r many_child < "$manyfile"
+  one_sid="$("$real_ps" -o sid= -p "$one_child" 2>/dev/null | tr -d '[:space:]')"
+  many_sid="$("$real_ps" -o sid= -p "$many_child" 2>/dev/null | tr -d '[:space:]')"
+  local saved="$PATH" out1 out2 rc1 rc2 n1 n2 p
+  : > "$countfile"
+  WORKER_SID="$one_sid"
+  PATH="$stubdir:$PATH"
+  out1="$(_runner_tree_live_pids)"; rc1=$?
+  n1="$(wc -l < "$countfile" | tr -d '[:space:]')"
+  : > "$countfile"
+  WORKER_SID="$many_sid"
+  out2="$(_runner_tree_live_pids)"; rc2=$?
+  n2="$(wc -l < "$countfile" | tr -d '[:space:]')"
+  PATH="$saved"
+  for p in $(cat "$onefile" "$manyfile"); do reap_pid "$p"; done
+  reap_pid "$lone"
+  reap_pid "$lmany"
+  assert_eq "$rc1" "0" "runner tree count: one-process query rc"
+  assert_eq "$rc2" "0" "runner tree count: many-process query rc"
+  assert_eq "$n1" "1" "runner tree count: one-process call is one ps query"
+  assert_eq "$n2" "1" "runner tree count: many-process call is one ps query"
+  if ! printf '%s\n' "$out1" | grep -qx "$one_child"; then
+    fail "runner tree count: one-process child $one_child missing (out='$out1')"
+  fi
+  if ! printf '%s\n' "$out2" | grep -qx "$many_child"; then
+    fail "runner tree count: many-process child $many_child missing (out='$out2')"
+  fi
+  unset WORKER_SID
+}
+
+assert_runner_tree_waits_for_live_child
+assert_overflow_shim_external_dir_mode_unchanged
+assert_runner_tree_no_processes_fast
+assert_runner_tree_hanging_ps_retries_until_cap
+assert_runner_tree_ps_term_ignored_hard_killed
+assert_runner_tree_ps_error_is_unknown
+assert_runner_tree_no_procfs_seam_empty
+assert_runner_tree_ignores_self_and_zombies
+assert_runner_tree_ps_call_count_fixed
 
 assert_r11_nosetsid_sleeper_tagged_and_cancel_reaps
 assert_r11_watchdog_clears_sp_after_wait

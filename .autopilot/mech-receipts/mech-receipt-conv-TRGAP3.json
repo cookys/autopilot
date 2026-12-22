@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=default-base fetch, first dispatch, retry deadline, regression assertions and Codex mirrors; evidence=both fetch paths explicitly update origin/develop, lane_retried starts at zero and activates after lane_busy, the jumped-clock test asserts one dispatch against zero for the mutant, and both mirrored scripts have matching blob hashes; conclusion=the first probe is guaranteed, retry deadline enforcement remains intact, and no reachable product failure is evident in the supplied diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-BOzGEE",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-BOzGEE",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

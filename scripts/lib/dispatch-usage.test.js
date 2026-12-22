@@ -501,3 +501,117 @@ test('size: only XS|S|M|L|XL reaches the row, anything else is null; CLI --size 
   assert.strictEqual(sizeOfRun([], { AUTOPILOT_DISPATCH_SIZE: 'M', AUTOPILOT_TASK_SIZE: 'S' }, 7), 'M');
   assert.strictEqual(sizeOfRun(['--size', ''], { AUTOPILOT_TASK_SIZE: 'M' }, 8), null);
 });
+
+// ---- fleet_task on the same row as tokens (usageid1222) ---------------------------------------------------
+// The four rails (implementer, reviewer, author, plan-review) all write through runAppend, which resolved the
+// task id into upstream.task_id but never into fleet_task: rows with tokens carried fleet_task null, and the only
+// fleet_task rows were the hook-written done rows without tokens. normalizeRow now mirrors upstream_task_id into
+// fleet_task (explicit fleet_task wins, as the hooks pass it directly).
+const FT_TASK = '01MAEPGP85TKCD7WFZ6F7AC359';
+
+test('fleet_task mirrors upstream_task_id on a finished row that also carries tokens', () => {
+  const r = rowOf(
+    { runner: 'grok', model: 'm', status: 'committed', usage: { input_tokens: 11, output_tokens: 13 } },
+    { upstream_task_id: FT_TASK },
+  );
+  assert.strictEqual(r.fleet_task, FT_TASK);
+  assert.strictEqual(r.upstream.task_id, FT_TASK);
+  assert.strictEqual(r.usage.input_tokens, 11);
+  assert.strictEqual(r.usage.output_tokens, 13);
+  assert.strictEqual(r.usage_source, 'provider_response');
+  assert.strictEqual(U.validateRow(r), null);
+});
+
+test('fleet_task precedence: an explicit fleet_task wins over upstream_task_id; neither known stays null', () => {
+  const explicit = rowOf({ runner: 'grok', model: 'm' }, { fleet_task: 'explicit-1', upstream_task_id: 'upstream-2' });
+  assert.strictEqual(explicit.fleet_task, 'explicit-1');
+  const none = rowOf({ runner: 'grok', model: 'm' }, {});
+  assert.strictEqual(none.fleet_task, null);
+  assert.strictEqual(none.upstream.task_id, null);
+  assert.strictEqual(U.validateRow(none), null);
+});
+
+test('no token report from the engine: usage stays null (never 0) and usage_source stays none, fleet_task still present', () => {
+  const r = rowOf({ runner: 'grok', model: 'm', status: 'committed', usage: null }, { upstream_task_id: FT_TASK });
+  assert.strictEqual(r.fleet_task, FT_TASK);
+  assert.strictEqual(r.usage_source, 'none');
+  for (const k of U.USAGE_KEYS) assert.strictEqual(r.usage[k], null, k);
+  assert.strictEqual(U.validateRow(r), null);
+  // A result that carries no usage key at all behaves the same.
+  const absent = rowOf({ runner: 'grok', model: 'm', status: 'committed' }, { upstream_task_id: FT_TASK });
+  assert.strictEqual(absent.fleet_task, FT_TASK);
+  assert.strictEqual(absent.usage_source, 'none');
+  assert.strictEqual(absent.usage.input_tokens, null);
+});
+
+// Fake dispatch: the CLI append path, one case per rail role, into a tempdir state dir only.
+function fakeDispatch(role, envExtra, briefText) {
+  const dir = mk();
+  const live = path.join(dir, 'live');
+  fs.mkdirSync(live, { mode: 0o700 });
+  const resFile = path.join(dir, 'res.json');
+  fs.writeFileSync(resFile, JSON.stringify({
+    runner: 'grok', model: 'm', status: 'committed', run_id: `fake-${role}`,
+    usage: { input_tokens: 21, output_tokens: 29 },
+  }));
+  const args = ['append', '--from-result', resFile, '--role', role, '--ended-at', '1793000000', '--wall-secs', '7'];
+  if (briefText !== undefined) {
+    const brief = path.join(dir, 'brief.md');
+    fs.writeFileSync(brief, briefText);
+    args.push('--brief-file', brief);
+  }
+  const e = Object.assign({}, process.env, {
+    AUTOPILOT_STATE_DIR: live, FLEET_BIN: '/nonexistent/fleet', AUTOPILOT_IDENTITY_CACHE: '0', DISPATCH_QUIET: '1',
+    AUTOPILOT_DISPATCH_BOARD_PUBLISH: 'off',
+  }, envExtra);
+  for (const k of ['FLEET_ADDRESS', 'AUTOPILOT_FLEET_ADDRESS', 'FLEET_MEMBER', 'FLEET_SEAT', 'AUTOPILOT_FLEET_TASK', 'AUTOPILOT_UPSTREAM_TASK_ID', 'AUTOPILOT_REQUESTER_MEMBER']) {
+    if (!(k in (envExtra || {}))) delete e[k];
+  }
+  delete e.AUTOPILOT_DISPATCH_USAGE;
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'dispatch-usage.js'), ...args], { env: e, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const row = JSON.parse(fs.readFileSync(path.join(live, 'dispatch-usage-202610.jsonl'), 'utf8').trim());
+  assert.strictEqual(U.validateRow(row), null);
+  return row;
+}
+
+test('fake dispatch, implementer: one row carries the fleet task id and input/output tokens together', () => {
+  const row = fakeDispatch('implementer', { AUTOPILOT_FLEET_TASK: FT_TASK });
+  assert.strictEqual(row.role, 'implementer');
+  assert.strictEqual(row.fleet_task, FT_TASK);
+  assert.strictEqual(row.upstream.task_id, FT_TASK);
+  assert.strictEqual(row.usage.input_tokens, 21);
+  assert.strictEqual(row.usage.output_tokens, 29);
+});
+
+test('fake dispatch, reviewer: task id from the brief Fleet-Task line, tokens on the same row', () => {
+  const row = fakeDispatch('reviewer', {}, `brief\nFleet-Task: ${FT_TASK}\n`);
+  assert.strictEqual(row.role, 'reviewer');
+  assert.strictEqual(row.fleet_task, FT_TASK);
+  assert.strictEqual(row.usage.input_tokens, 21);
+  assert.strictEqual(row.usage.output_tokens, 29);
+});
+
+test('fake dispatch, author: task id from AUTOPILOT_UPSTREAM_TASK_ID, tokens on the same row', () => {
+  const row = fakeDispatch('author', { AUTOPILOT_UPSTREAM_TASK_ID: FT_TASK });
+  assert.strictEqual(row.role, 'author');
+  assert.strictEqual(row.fleet_task, FT_TASK);
+  assert.strictEqual(row.usage.input_tokens, 21);
+  assert.strictEqual(row.usage.output_tokens, 29);
+});
+
+test('fake dispatch, plan-review: task id from AUTOPILOT_FLEET_TASK, tokens on the same row', () => {
+  const row = fakeDispatch('plan-review', { AUTOPILOT_FLEET_TASK: FT_TASK });
+  assert.strictEqual(row.role, 'plan-review');
+  assert.strictEqual(row.fleet_task, FT_TASK);
+  assert.strictEqual(row.usage.input_tokens, 21);
+  assert.strictEqual(row.usage.output_tokens, 29);
+});
+
+test('fake dispatch with no task id anywhere: row still written, fleet_task null, tokens present', () => {
+  const row = fakeDispatch('implementer', {});
+  assert.strictEqual(row.fleet_task, null);
+  assert.strictEqual(row.upstream.task_id, null);
+  assert.strictEqual(row.usage.input_tokens, 21);
+  assert.strictEqual(row.usage.output_tokens, 29);
+});

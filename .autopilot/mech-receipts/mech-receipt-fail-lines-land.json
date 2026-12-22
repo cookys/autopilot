@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=failEventId and mergeCommitCreated gating in scripts/land-branch.js and platforms/codex/plugin/scripts/land-branch.js, plus the fail_stale_head regression test in hooks/tests/land-branch.test.sh; evidence=mergeCommitCreated starts false and is set to true only after git commit exits 0 so pre-commit failures (including conflict and commit_failed) cannot reuse a pre-existing HEAD^2 merge SHA on develop, both script copies remain byte-identical (57f1037f0d..5284101e51), and the added test exercises a prior --no-ff merge on develop followed by a conflicting branch and asserts the recorded event differs from PRIOR_MERGE and matches ^<branch-tip>-[0-9]+$; conclusion=the bug is fixed cleanly across both copies with direct test coverage and no in-scope correctness, security, or completeness defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-DwTPde",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-DwTPde",
       "error": null,
       "usage": {
         "total_tokens": 6118,

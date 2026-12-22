@@ -3,8 +3,8 @@
 //   makeBackend({ env, keyword }) -> similarity(queryText, candidateTexts[], ctx{notes}) -> number[]
 // Scores are on decision-recall's THRESHOLD scale (0.4 = hit): cosine >= EMBED_THRESHOLD maps to the cosine itself,
 // below it maps linearly under 0.4, so embedding and keyword scores can be mixed in one ranking.
-// Endpoint (gateway llm-gw.cookys.org:8780, x-lane 記帳; fallback 回退: 直連 http://<private-ip>:8078/v1/embeddings): POST {model:"bge-m3", input:[...]} -> data[].embedding (1024 dims).
-// Config: decision_recall_embed_url (env AUTOPILOT_DECISION_RECALL_EMBED_URL overrides); AUTOPILOT_DECISION_RECALL_EMBED=off -> keywords.
+// Endpoint (the fleet gateway, x-lane 記帳): POST {model:"bge-m3", input:[...]} -> data[].embedding (1024 dims).
+// Config: decision_recall_embed_url (env AUTOPILOT_DECISION_RECALL_EMBED_URL overrides); neither set -> keywords plus one note; AUTOPILOT_DECISION_RECALL_EMBED=off -> keywords.
 // The HTTP call is made synchronously through a spawnSync'd node child (no shell). Total budget TOTAL_BUDGET_MS including indexing.
 // Vector cache: $XDG_RUNTIME_DIR (else os.tmpdir())/autopilot/decision-recall-embed.json, key = sha256(text)[0:16], 0600, tmp + rename.
 // Any failure -> keyword scores and one note "embedding 不可用: <reason>，改用關鍵字" (never throws).
@@ -14,7 +14,6 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const DEFAULT_URL = 'http://llm-gw.cookys.org:8780/v1/embeddings';
 const LANE_HEADER = { 'x-lane': 'decision-recall' }; // gateway 用量記帳鍵（lane:decision-recall）；值不可含冒號
 const MODEL = 'bge-m3';
 const DIMS = 1024;
@@ -47,8 +46,8 @@ function embedUrl(env) {
   try {
     const cfg = JSON.parse(fs.readFileSync(require('./config-path.js').configPath({ env }), 'utf8'));
     if (typeof cfg.decision_recall_embed_url === 'string' && cfg.decision_recall_embed_url) return cfg.decision_recall_embed_url;
-  } catch (_e) { /* no config: default */ }
-  return DEFAULT_URL;
+  } catch (_e) { /* no config */ }
+  return null;
 }
 
 function cachePath(env) {
@@ -121,6 +120,7 @@ function makeBackend({ env, keyword }) {
     const left = () => TOTAL_BUDGET_MS - (Date.now() - t0);
     try {
       const url = embedUrl(env);
+      if (!url) throw new Error('沒有設定 decision_recall_embed_url');
       const file = cachePath(env);
       const cache = loadCache(file);
       const texts = candidates.map((c) => String(c).slice(0, MAX_TEXT_CHARS));
@@ -165,4 +165,4 @@ function makeBackend({ env, keyword }) {
   };
 }
 
-module.exports = { makeBackend, embedBatch, cosine, toScale, enabled, embedUrl, cachePath, keyOf, DEFAULT_URL, DIMS, BATCH, EMBED_THRESHOLD, TOTAL_BUDGET_MS, CALL_TIMEOUT_MS };
+module.exports = { makeBackend, embedBatch, cosine, toScale, enabled, embedUrl, cachePath, keyOf, DIMS, BATCH, EMBED_THRESHOLD, TOTAL_BUDGET_MS, CALL_TIMEOUT_MS };

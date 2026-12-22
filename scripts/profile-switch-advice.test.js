@@ -6,7 +6,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { main } = require('./profile-switch-advice.js');
+const { main, switchAdvice } = require('./profile-switch-advice.js');
 const { SCHEMA, quotaDir } = require('./lib/account-quota.js');
 const { claudeAccount } = require('./lib/account-alias.js');
 const { writeManifest } = require('./lib/lane-manifest.js');
@@ -72,10 +72,17 @@ function runAdvice(fx, { argv = [], nowMs = BASE_NOW, runCalls = [], runImpl } =
   const err = [];
   const run = (bin, args, opts) => {
     runCalls.push({ bin, args, opts });
-    // The executed program (bin, or a script passed to node) must never be lane-switch; the
-    // recommendation text itself carries the lane-switch command for the PM to run.
+    // The executed program (bin, or a script passed to node) must never be a switch
+    // command; the recommendation text itself carries the switch-pool command for the PM to run.
+    // The fleet executable is `fleet` (bare or under a path): args[0] 'seat' or
+    // args[1] 'switch-pool' is a switch-pool invocation and must fail, while
+    // `fleet send` stays allowed.
+    const isFleet = /^(?:.*\/)?fleet$/.test(String(bin || ''));
+    if (isFleet && (args && args[0] === 'seat' || args && args[1] === 'switch-pool')) {
+      assert.fail(`runner must never invoke fleet seat switch-pool: ${bin} ${(args || []).join(' ')}`);
+    }
     const exe = [bin, bin === 'node' || /\/node$/.test(bin) ? (args || [])[0] : ''].join(' ');
-    assert.ok(!exe.includes('lane-switch'), `runner must never invoke lane-switch: ${exe}`);
+    assert.ok(!exe.includes('switch-pool'), `runner must never invoke switch-pool: ${exe}`);
     if (typeof runImpl === 'function') return runImpl(bin, args, opts);
     return { status: 0, stdout: 'sent\n', stderr: '' };
   };
@@ -92,7 +99,7 @@ function runAdvice(fx, { argv = [], nowMs = BASE_NOW, runCalls = [], runImpl } =
   return { code, out: out.join('\n'), err: err.join('\n'), runCalls };
 }
 
-test('a: pool at 0.90 with target at 0.40 emits one [建議] move-out with lane-switch command', () => {
+test('a: pool at 0.90 with target at 0.40 emits one [建議] move-out with switch-pool command', () => {
   const fx = makeFx(['home', 'work']);
   try {
     addLane(fx, 'l1', 'home');
@@ -113,8 +120,8 @@ test('a: pool at 0.90 with target at 0.40 emits one [建議] move-out with lane-
     assert.match(r.out, /\+08/);
     assert.ok(!/\d{4}-\d{2}-\d{2}T.*Z/.test(r.out), 'Taipei output must not contain UTC Z timestamps');
     assert.ok(
-      r.out.includes('node scripts/lane-switch.js --lane l1 --profile work --order <PM 訊息 id>'),
-      `expected exact lane-switch command in:\n${r.out}`,
+      r.out.includes('指令：fleet seat switch-pool l1--claude --to work --reason <PM 訊息 id>'),
+      `expected exact switch-pool command in:\n${r.out}`,
     );
 
     // Verify Rule 6: readings appended via jsonl-store without sensitive fields
@@ -146,7 +153,7 @@ test('b: burn-rate 2 h apart (0.60 -> 0.75, resets_at 10 h away) triggers move-o
     assert.strictEqual(r2.out.split('\n')[0], '[建議]');
     assert.match(r2.out, /來源：home/);
     assert.match(r2.out, /預估/);
-    assert.ok(r2.out.includes('node scripts/lane-switch.js --lane l1 --profile work --order <PM 訊息 id>'));
+    assert.ok(r2.out.includes('指令：fleet seat switch-pool l1--claude --to work --reason <PM 訊息 id>'));
   } finally {
     fx2h.cleanup();
   }
@@ -191,7 +198,7 @@ test('c: no usable reading (absent or stale > 6 h) produces no output and exits 
   }
 });
 
-test('d: no target under 0.70 prints [建議] saying no target and prints no lane-switch command', () => {
+test('d: no target under 0.70 prints [建議] saying no target and prints no switch-pool command', () => {
   const fx = makeFx(['home', 'work', 'backup']);
   try {
     addLane(fx, 'l1', 'home');
@@ -204,7 +211,7 @@ test('d: no target under 0.70 prints [建議] saying no target and prints no lan
     assert.strictEqual(r.code, 0);
     assert.strictEqual(r.out.split('\n')[0], '[建議]');
     assert.match(r.out, /無可用目標訂閱池/);
-    assert.ok(!/lane-switch\.js/.test(r.out), `must not print lane-switch command when no target exists:\n${r.out}`);
+    assert.ok(!/switch-pool/.test(r.out), `must not print switch-pool command when no target exists:\n${r.out}`);
   } finally {
     fx.cleanup();
   }
@@ -251,7 +258,7 @@ test('f: origin pool reset (resets_at passed or later window < 0.70) recommends 
     writeSnap(fx1, 'home', { writtenAtMs: BASE_NOW, pct: 0.92, resetsAtSec: reset1Sec });
     writeSnap(fx1, 'work', { writtenAtMs: BASE_NOW, pct: 0.25, resetsAtSec: reset1Sec + 48 * 3600 });
     const rOut = runAdvice(fx1, { nowMs: BASE_NOW });
-    assert.match(rOut.out, /--profile work/);
+    assert.match(rOut.out, /--to work/);
 
     // Simulate PM executed switch to work
     addLane(fx1, 'l1', 'work');
@@ -267,7 +274,8 @@ test('f: origin pool reset (resets_at passed or later window < 0.70) recommends 
     assert.match(rBack.out, /來源：work/);
     assert.match(rBack.out, /目標：home/);
     assert.match(rBack.out, /原訂閱池已重置/);
-    assert.ok(rBack.out.includes('node scripts/lane-switch.js --lane l1 --profile home --order <PM 訊息 id>'));
+    assert.match(rBack.out, /switch-pool 做不到.*人工處理/);
+    assert.ok(!/指令：fleet seat switch-pool/.test(rBack.out), `home target must not print a switch-pool command:\n${rBack.out}`);
   } finally {
     fx1.cleanup();
   }
@@ -288,13 +296,14 @@ test('f: origin pool reset (resets_at passed or later window < 0.70) recommends 
     assert.strictEqual(rBack.code, 0);
     assert.strictEqual(rBack.out.split('\n')[0], '[建議]');
     assert.match(rBack.out, /目標：home/);
-    assert.ok(rBack.out.includes('node scripts/lane-switch.js --lane l1 --profile home --order <PM 訊息 id>'));
+    assert.match(rBack.out, /switch-pool 做不到.*人工處理/);
+    assert.ok(!/指令：fleet seat switch-pool/.test(rBack.out), `home target must not print a switch-pool command:\n${rBack.out}`);
   } finally {
     fx2.cleanup();
   }
 });
 
-test('g: --send-to calls fleet send once and runner is never called with lane-switch', () => {
+test('g: --send-to calls fleet send once and runner is never called with switch-pool', () => {
   const fx = makeFx(['home', 'work']);
   try {
     addLane(fx, 'l1', 'home');
@@ -311,9 +320,10 @@ test('g: --send-to calls fleet send once and runner is never called with lane-sw
     assert.strictEqual(call.args[0], 'send');
     assert.strictEqual(call.args[1], 'autopilot/courier/pm');
     assert.strictEqual(call.args[2].split('\n')[0], '[建議]');
-    assert.ok(call.args[2].includes('node scripts/lane-switch.js --lane l1 --profile work --order <PM 訊息 id>'));
-    assert.ok(r.runCalls.every((c) => !c.bin.includes('lane-switch') && !c.args.some((a) => String(a).includes('lane-switch.js --lane') && c.bin !== 'fleet')));
-    assert.ok(r.runCalls.every((c) => !c.bin.includes('lane-switch')));
+    assert.ok(call.args[2].includes('指令：fleet seat switch-pool l1--claude --to work --reason <PM 訊息 id>'));
+    // The runner is used only for `fleet send`; it must never execute switch-pool itself.
+    assert.ok(r.runCalls.every((c) => c.bin !== 'fleet' || c.args[0] !== 'seat'));
+    assert.ok(r.runCalls.every((c) => !c.bin.includes('switch-pool')));
   } finally {
     fx.cleanup();
   }
@@ -332,11 +342,11 @@ test('h: a failed send mid-batch keeps the cooldown of lanes already sent and re
     const r1 = runAdvice(fx, { argv: ['--send-to', 'autopilot/courier/pm'], runImpl: failSecond });
     assert.strictEqual(r1.code, 1);
     assert.strictEqual(r1.runCalls.length, 2);
-    const sentLane = r1.runCalls[0].args[2].includes('--lane l1 ') ? 'l1' : 'l2';
+    const sentLane = r1.runCalls[0].args[2].includes('switch-pool l1--claude') ? 'l1' : 'l2';
     const r2 = runAdvice(fx, { argv: ['--send-to', 'autopilot/courier/pm'], nowMs: BASE_NOW + 60 * 1000 });
     assert.strictEqual(r2.code, 0);
     assert.strictEqual(r2.runCalls.length, 1, 'only the lane whose send failed is retried');
-    assert.ok(!r2.runCalls[0].args[2].includes(`--lane ${sentLane} `), 'the lane already sent stays in cooldown');
+    assert.ok(!r2.runCalls[0].args[2].includes(`switch-pool ${sentLane}--claude`), 'the lane already sent stays in cooldown');
   } finally {
     fx.cleanup();
   }
@@ -423,4 +433,60 @@ test('i: corrupt state file (garbage JSON or empty) warns once on stderr and con
   } finally {
     fxD.cleanup();
   }
+});
+
+test('j: switchAdvice orders home before missing seat, trims seat, and never prints switch-pool for home', () => {
+  // Missing seat + pool target: the missing-seat guidance, with the placeholder form.
+  const noSeatPool = switchAdvice({ lane: 'l1' }, 'work');
+  assert.match(noSeatPool, /缺少 seat 欄/);
+  assert.match(noSeatPool, /switch-pool <席位位址> --to work/);
+  // Missing seat + home target: home wins — manual handling only, no switch-pool command.
+  const noSeatHome = switchAdvice({ lane: 'l1' }, 'home');
+  assert.match(noSeatHome, /人工處理/);
+  assert.ok(!/fleet seat switch-pool/.test(noSeatHome), `home target must not print a switch-pool command:\n${noSeatHome}`);
+  // Whitespace-only seat counts as missing.
+  const blankSeat = switchAdvice({ lane: 'l1', seat: '   ' }, 'work');
+  assert.match(blankSeat, /缺少 seat 欄/);
+  // A padded seat is trimmed before it lands in the printed command.
+  const padded = switchAdvice({ lane: 'l1', seat: '  l1--claude  ' }, 'work');
+  assert.ok(padded.includes('指令：fleet seat switch-pool l1--claude --to work --reason <PM 訊息 id>'), `padded seat must be trimmed:\n${padded}`);
+  // A seat present + home target: still manual handling only.
+  const seatHome = switchAdvice({ lane: 'l1', seat: 'l1--claude' }, 'home');
+  assert.match(seatHome, /人工處理/);
+  assert.ok(!/fleet seat switch-pool/.test(seatHome), `home target must not print a switch-pool command:\n${seatHome}`);
+});
+
+test('k: reverse control — a fake runner receiving fleet seat switch-pool fails the runner guard', () => {
+  // Rebuild runAdvice's guard against a fake runner that tries the forbidden call,
+  // plus the allowed fleet send, and pin both directions.
+  const guardedRun = (bin, args) => {
+    const isFleet = /^(?:.*\/)?fleet$/.test(String(bin || ''));
+    if (isFleet && (args && args[0] === 'seat' || args && args[1] === 'switch-pool')) {
+      assert.fail(`runner must never invoke fleet seat switch-pool: ${bin} ${(args || []).join(' ')}`);
+    }
+    return { status: 0, stdout: 'sent\n', stderr: '' };
+  };
+  assert.throws(
+    () => guardedRun('fleet', ['seat', 'switch-pool', 'l1--claude', '--to', 'work']),
+    /runner must never invoke fleet seat switch-pool/,
+    'bare fleet seat switch-pool must trip the guard',
+  );
+  assert.throws(
+    () => guardedRun('/usr/local/bin/fleet', ['seat', 'switch-pool', 'l1--claude', '--to', 'work']),
+    /runner must never invoke fleet seat switch-pool/,
+    'path-qualified fleet seat switch-pool must trip the guard',
+  );
+  assert.throws(
+    () => guardedRun('fleet', ['--verbose', 'switch-pool']),
+    /runner must never invoke fleet seat switch-pool/,
+    'args[1] switch-pool must trip the guard even without args[0] seat',
+  );
+  assert.doesNotThrow(
+    () => guardedRun('fleet', ['send', 'autopilot/courier/pm', '[建議] …']),
+    'fleet send must still pass',
+  );
+  assert.doesNotThrow(
+    () => guardedRun('node', ['scripts/some-tool.js']),
+    'a node invocation must still pass',
+  );
 });

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/engine-qualified-table.js projection, CLI, overwrite guard, and exit path; scripts/engine-qualified-table.test.js mapping oracle, store immutability, same-path refusal, empty stdout, and G1 readout counts; docs/dev/scripts-index.md and docs/scripts-inventory.md; diff scope against existing gates evidence=JSONL rows map in order to runner, model=engine, role, and admission_status||status||no_record; same path.resolve or same dev+ino throws before write; tests lock those bytes, reject --out equal to the store, expect [] for an empty file, and match readout 正式路徑資格測試失敗數：1 and 未合格引擎正式派工數：1 from the temp store plus one manifest; both docs name the script, and the inventory names --store, --out, and the test; the diff only adds the script, its test, and those index lines conclusion=G1T counts come from the live scorecard through convergence-readout, reverting projection or the overwrite guard fails the new tests, the docs match the CLI, and no existing gate is weakened, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-ozeHQU",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-ozeHQU",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

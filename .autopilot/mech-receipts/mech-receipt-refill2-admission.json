@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=detached renewal argv and live-wrapper pid refresh in both dispatch-refill.sh copies; foreground and wrapper EXIT/TERM traps (default failure rc, renewal and worker kill, stop when the parent pid is gone); LOCAL_START_CAP census versus the digest-slot walk; admission cases A–E and the local-cap case evidence=the renewal printf passes LEASE_TTL_SECS into node as ttl and $_lr_parent as pid, and a pre-loop write stores wrapper $$; wrapper rc=1 and foreground fg_rc=1 are set before the traps, cleanup kills the renewal and the setsid worker, and the loop exits before renewing once the parent pid is gone; LOCAL_START_CAP=4 runs under the admission flock, excludes the ticket just taken, and the slot walk still stops at SLOTS (default 8); spec reports hooks/tests/dispatch-refill-admission.test.sh and dispatch-refill-branch.test.sh green, with the two scripts/tests/dispatch-refill.test.sh failures unchanged from develop conclusion=the three prior MUST-FIX items are fixed in both script copies and covered by those green admission tests, and no new in-scope failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-3hJ9Mf",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-3hJ9Mf",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

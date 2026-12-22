@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=redispatch_cloud_default_busy deny/opt-in, hetero_endpoint_cloud_fallback deny/opt-in, pace_cloud_fallback deny/opt-in, shed cloud deny/opt-in, finish_ok actual_engine JSON fields, and both platforms/codex mirrors; evidence=no-flag redispatch and pace call exit 1 after an engine_unavailable: line while the not-applicable guards still return 1, hetero deny still returns 1 on the path whose test already expects rc 1 and now asserts that prefix, opt-in hetero/redispatch/shed/pace printf actual_engine: before exec or the result JSON, finish_ok reads o.runner and o.model from the same $json object (resolve-dispatch-role-defaults 7/7, including the haiku actual_engine prefix and engine_unavailable deny), shed run showed actual_engine: codex/, forbidden gate files are untouched; conclusion=the three MUST-FIX items are met and no in-scope fail-open or mismatched engine line remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-wiaprh",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-wiaprh",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

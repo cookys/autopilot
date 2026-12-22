@@ -20,7 +20,7 @@
         "🔵 [upper-subject-coverage] CUT/FOLLOW-UP The new test names 上則 but directly exercises only 前一則 and the closing bracket. Add an 上則 assertion in a future coverage pass. The regex already accepts it, so this does not block shipment.\nclass: incomplete-test-coverage\nclass_sites: [\"scripts/lead-judge-replay.test.js:1109\"]"
       ],
       "no_finding_proof": "checked=correction-target boundaries, correction-marker requirement, regression assertions and Codex mirror; evidence=both regex changes identically add 前一則, 上則 and escaped closing bracket, preserve the marker requirement and ordinary-compound exclusions, and the two new assertions exercise boundaries absent from the previous regex; conclusion=the requested correction forms are recognized without weakening the existing marker gate, and no reachable product failure remains in the supplied diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-1HHC67",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-1HHC67",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

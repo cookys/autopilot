@@ -1602,3 +1602,36 @@ test('config-keys.json: subagent-refill knob notes match current rules (no legac
   assert.match(byName.get('AUTOPILOT_SUBAGENT_REFILL').note, /subagent-refill-hint/);
   assert.match(byName.get('AUTOPILOT_STOP_FILL').note, /never blocks/i);
 });
+
+test('control host: courier from AUTOPILOT_PM_SEAT / config.json pm_seat / decisions.toml; another courier or no setting is not the control host', () => {
+  const { onCtlHost } = require('./subagent-refill.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'refill-ctl-'));
+  const toml = path.join(root, 'decisions.toml');
+  const config = path.join(root, 'config.json');
+  const saved = {
+    AUTOPILOT_PM_SEAT_CONFIG: process.env.AUTOPILOT_PM_SEAT_CONFIG,
+    AUTOPILOT_CONFIG_FILE: process.env.AUTOPILOT_CONFIG_FILE,
+    AUTOPILOT_PM_SEAT: process.env.AUTOPILOT_PM_SEAT,
+  };
+  process.env.AUTOPILOT_PM_SEAT_CONFIG = toml;
+  process.env.AUTOPILOT_CONFIG_FILE = config;
+  delete process.env.AUTOPILOT_PM_SEAT;
+  try {
+    assert.equal(onCtlHost('ns/control/a--claude'), false, 'no setting anywhere');
+    fs.writeFileSync(toml, 'decision_pm_seat = "ns/control/pm--claude"\n');
+    assert.equal(onCtlHost('ns/control/a--claude'), true, 'decisions.toml fallback');
+    assert.equal(onCtlHost('ns/other/a--claude'), false);
+    assert.equal(onCtlHost(''), false);
+    fs.writeFileSync(config, JSON.stringify({ pm_seat: 'ns/fromconfig/pm--claude' }));
+    assert.equal(onCtlHost('ns/fromconfig/a--claude'), true, 'config.json pm_seat beats decisions.toml');
+    assert.equal(onCtlHost('ns/control/a--claude'), false, 'config.json pm_seat replaced the toml courier');
+    process.env.AUTOPILOT_PM_SEAT = 'ns/fromenv/pm--claude';
+    assert.equal(onCtlHost('ns/fromenv/a--claude'), true, 'env wins over config.json');
+    assert.equal(onCtlHost('ns/fromconfig/a--claude'), false, 'env replaced the config.json courier');
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

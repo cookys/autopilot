@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=importEvidence argv/identity/evidence validation and append path in scripts/engine-qualified-table.js; dry-run, --apply, replay, and live table readback in scripts/engine-qualified-table.test.js; inventory CLI sentence in docs/scripts-inventory.md; non-import main() usage gate left intact evidence=status is copied from evidence.state into admission_status (fixture degraded/degraded/qualified, file asserts the same three values); dry-run writes stdout length 3 and does not create the store because apply defaults false and the write is guarded by apply && rows.length; replay builds seen from source_event_id and skips event_id so the second --apply stays at 3 lines; table --store then reads [0].admission_status degraded from that file; usage text matches --evidence/--identity/--store/--apply; qc-evidence, verdict-check, and the existing --store/--out parser are unmodified conclusion=G1I readout is computed from the imported store, the new test fails if import, state passthrough, or dedupe is removed, docs match the CLI, and no existing gate is widened, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-dYlMqN",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-dYlMqN",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

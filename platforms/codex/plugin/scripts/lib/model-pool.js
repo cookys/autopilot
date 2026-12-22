@@ -6,11 +6,12 @@
 //   1. timeout `fleet feed show fleet.model-pool --json` → parse stdout only; take the
 //      entries[] item whose name is fleet.model-pool and read its payload (JSON string)
 //   2. per section, assemble the document: cloud_operators, data_class_policy,
-//      cn_repo_allowlist_families, private_code_exceptions, role_pools and trio come from
-//      the feed when that key is present, otherwise from the builtin section; unknown keys
-//      are ignored. The assembled document is then validated as a whole with the same rules
-//      (a missing section can never be laxer than builtin). A section that is present but
-//      null or malformed rejects the whole feed (no per-section substitution).
+//      cn_repo_allowlist_families, private_code_exceptions, role_pools, trio and
+//      local_engines come from the feed when that key is present, otherwise from the
+//      builtin section; unknown keys are ignored. The assembled document is then
+//      validated as a whole with the same rules (a missing section can never be laxer
+//      than builtin). A section that is present but null or malformed rejects the whole
+//      feed (no per-section substitution).
 //   3. when at least one section came from the feed, atomic write
 //      ${AUTOPILOT_HOME:-$HOME/.autopilot}/model-pool.cache.json as
 //      { cache_schema: 'model-pool-cache/2', section_sources, doc }. The cached doc
@@ -19,6 +20,9 @@
 //      from doc rejects the cache. Older raw-document caches remain readable (their
 //      present sections count as feed).
 //   4. feed miss / timeout / empty entries / no named item / bad format → cache
+//      state=no_source or an empty named payload is not a format error: a valid cache
+//      is reused and marked stale with its age (warning "沿用上一份" once per process);
+//      without a valid cache the fallback reason is no_source.
 //   5. cache unusable → builtin (the three repo JSON files + empty exceptions + builtin
 //      role pools + builtin trio from routing-table.json)
 //
@@ -33,6 +37,7 @@
 // Node >= 20.10, built-ins only.
 
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -54,7 +59,15 @@ const SECTION_KEYS = Object.freeze([
   'private_code_exceptions',
   'role_pools',
   'trio',
+  'local_engines',
 ]);
+
+// fleet.model-pool/1 local_engines[].dispatch — the published local-engine row
+// (Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47). endpoint is a resolve-endpoint name
+// (env-var safe); base_url, when present, must be an http(s) URL at an IP literal
+// in a private range or the loopback range, with no userinfo, query or fragment.
+const LOCAL_ENGINE_ENDPOINT_RE = /^[A-Za-z0-9_]+$/;
+const LOCAL_ENGINE_SECRET_FIELD_RE = /token|key|secret|authorization/i;
 
 const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
 const POLICY_PATH = path.join(__dirname, 'data-class-policy.json');
@@ -74,7 +87,9 @@ const HARD_CLOSED_CLASSES = Object.freeze([
   'seat_ui',
 ]);
 
-const HARD_TRANSCRIPT_FAMILIES = Object.freeze(['anthropic', 'openai', 'google', 'xai']);
+// Transcript content is Claude only. A feed cannot widen this hard cap; published pool
+// bytes may only narrow it (empty or anthropic).
+const HARD_TRANSCRIPT_FAMILIES = Object.freeze(['anthropic']);
 const HARD_DENY_FAMILIES = Object.freeze(['moonshot', 'zhipu', 'alibaba', 'deepseek', 'minimax', 'qoder', 'meituan']);
 const HARD_DENY_NAMES = Object.freeze(['glm', 'zhipu', 'kimi', 'moonshot', 'minimax', 'abab', 'qwen', 'deepseek', 'longcat', 'qoder']);
 const HARD_RESTRICTED_OPERATORS = Object.freeze(['moonshot', 'zhipu', 'alibaba_dashscope', 'deepseek', 'opencode', 'minimax', 'qoder']);
@@ -137,6 +152,7 @@ const BUILTIN_ROLE_POOLS = Object.freeze({
 let memo = null;
 let sourceTracePrinted = false;
 let degradeWarnPrinted = false;
+let staleWarnPrinted = false;
 
 function warn(line) {
   try { process.stderr.write(`${line}\n`); } catch { /* advisory */ }
@@ -158,8 +174,14 @@ function warnDegrade(line) {
   warn(line);
 }
 
+function warnStale(line) {
+  if (staleWarnPrinted) return;
+  staleWarnPrinted = true;
+  warn(line);
+}
+
 function feedWasReadButBad(feed) {
-  return Boolean(feed && !feed.ok && feed.why && feed.why !== 'timeout' && feed.why !== 'unreadable' && feed.why !== 'missing');
+  return Boolean(feed && !feed.ok && feed.why && feed.why !== 'timeout' && feed.why !== 'unreadable' && feed.why !== 'missing' && feed.why !== 'no_source');
 }
 
 function stateDir(env = process.env) {
@@ -207,6 +229,44 @@ function builtinRestrictedFloor() {
     for (const s of row.host_suffixes) suffixes.add(String(s).toLowerCase());
   }
   return { byName, endpoints, suffixes };
+}
+
+// Names a published local_engines row may NOT take: the cloud providers and cloud
+// endpoints this repo already routes to. Derived from the existing tables — the
+// operator/endpoint inventory (cloud-operators.json) and the builtin role pools'
+// cloud runners — never hand-written here (Fleet 01MAEC9WN3 review round 2).
+let cloudNameCache = null;
+function cloudNameSet() {
+  if (cloudNameCache) return cloudNameCache;
+  const names = new Set();
+  const inv = readJsonFile(OPERATORS_PATH);
+  if (inv && Array.isArray(inv.operators)) {
+    for (const op of inv.operators) {
+      if (!op || typeof op !== 'object') continue;
+      if (isNonEmptyString(op.operator)) names.add(op.operator.trim().toLowerCase());
+      if (Array.isArray(op.endpoints)) {
+        for (const e of op.endpoints) {
+          if (isNonEmptyString(e)) names.add(String(e).trim().toLowerCase());
+        }
+      }
+    }
+  }
+  for (const pool of Object.values(BUILTIN_ROLE_POOLS)) {
+    for (const row of pool.cloud || []) {
+      if (row && isNonEmptyString(row.runner)) names.add(String(row.runner).trim().toLowerCase());
+    }
+  }
+  names.delete('');
+  cloudNameCache = names;
+  return names;
+}
+
+// True when any of the row's identifying fields (id, endpoint, model, aliases)
+// equals a known cloud provider or cloud endpoint name.
+function rowCloudNamed(row) {
+  const names = cloudNameSet();
+  const candidates = [row.id, row.model, row.dispatch && row.dispatch.endpoint, ...(Array.isArray(row.dispatch && row.dispatch.aliases) ? row.dispatch.aliases : [])];
+  return candidates.some((v) => typeof v === 'string' && names.has(v.trim().toLowerCase()));
 }
 
 function validate(doc) {
@@ -299,6 +359,12 @@ function validate(doc) {
       }
     }
   }
+  // Structural floor only: the list must be an array. A row that is null or not a
+  // plain object is dropped at read time (one warning each) and the rest of the
+  // list stays usable — a single bad row never invalidates the whole list.
+  if (doc.local_engines != null) {
+    if (!Array.isArray(doc.local_engines)) return 'local_engines';
+  }
   if (Object.prototype.hasOwnProperty.call(doc, 'trio')) {
     const block = validateTrioBlock(doc.trio);
     if (typeof block === 'string') return block;
@@ -313,6 +379,7 @@ function builtinSection(key) {
     case 'cn_repo_allowlist_families': return readJsonFile(FAMILIES_PATH);
     case 'private_code_exceptions': return [];
     case 'role_pools': return JSON.parse(JSON.stringify(BUILTIN_ROLE_POOLS));
+    case 'local_engines': return [];
     case 'trio': {
       const seats = builtinTrioSeats();
       return seats ? { general: seats } : undefined;
@@ -363,6 +430,34 @@ function parsePayload(raw) {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
+// Shared by the model-pool loader and trio entry selection: an explicit no_source
+// state or an empty payload (null, blank string, empty object) is no_source; a
+// non-empty payload that fails to parse is a format error (bad_feed_json).
+function payloadEmpty(raw) {
+  return raw == null
+    || (typeof raw === 'string' && raw.trim() === '')
+    || (typeof raw === 'object' && !Array.isArray(raw) && Object.keys(raw).length === 0);
+}
+
+function classifyFeedPayload(state, rawPayload) {
+  const normalized = state == null || String(state).trim() === '' ? 'ok' : String(state).trim();
+  if (String(normalized).toLowerCase() === 'no_source' || payloadEmpty(rawPayload)) {
+    return { kind: 'no_source', state: normalized };
+  }
+  let parsed;
+  if (typeof rawPayload === 'string') {
+    try { parsed = JSON.parse(rawPayload); } catch { return { kind: 'bad_feed_json', state: normalized }; }
+  } else if (rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) {
+    parsed = rawPayload;
+  } else {
+    return { kind: 'bad_feed_json', state: normalized };
+  }
+  if (parsed === null || parsed === '') return { kind: 'no_source', state: normalized };
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return { kind: 'not_object', state: normalized };
+  if (Object.keys(parsed).length === 0) return { kind: 'no_source', state: normalized };
+  return { kind: 'ok', state: normalized, payload: parsed };
+}
+
 function findNamedFeedEntry(stdout) {
   let outer;
   try { outer = JSON.parse(String(stdout || '')); } catch { return { kind: 'unparsed' }; }
@@ -372,7 +467,8 @@ function findNamedFeedEntry(stdout) {
   if (outer.entries.length === 0) return { kind: 'missing' };
   const entry = outer.entries.find((row) => row && String(row.name || '') === FEED_NAME);
   if (!entry) return { kind: 'missing' };
-  return { kind: 'entry', payload: entry.payload };
+  const state = entry.state == null || String(entry.state).trim() === '' ? 'ok' : String(entry.state).trim();
+  return { kind: 'entry', payload: entry.payload, state };
 }
 
 function parseFeedStdout(stdout) {
@@ -399,13 +495,15 @@ function fetchFeed(env = process.env) {
   if (r.error || r.status !== 0) return { ok: false, doc: null, why: r.error && r.error.code === 'ETIMEDOUT' ? 'timeout' : 'unreadable' };
   const found = findNamedFeedEntry(r.stdout);
   if (found.kind === 'missing') return { ok: false, doc: null, why: 'missing' };
-  const parsed = found.kind === 'entry' ? parsePayload(found.payload) : null;
-  if (!parsed) return { ok: false, doc: null, why: 'bad_feed_json' };
-  if (typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, doc: null, why: 'not_object' };
+  if (found.kind !== 'entry') return { ok: false, doc: null, why: 'bad_feed_json' };
+  const classified = classifyFeedPayload(found.state, found.payload);
+  if (classified.kind === 'no_source') return { ok: false, doc: null, why: 'no_source', state: found.state };
+  if (classified.kind !== 'ok') return { ok: false, doc: null, why: classified.kind, state: found.state };
+  const parsed = classified.payload;
   const assembled = assembleDoc(parsed);
   const why = validate(assembled.doc);
-  if (why) return { ok: false, doc: null, why };
-  return { ok: true, doc: assembled.doc, section_sources: assembled.section_sources, feed_sections: assembled.feed_sections, why: '' };
+  if (why) return { ok: false, doc: null, why, state: found.state };
+  return { ok: true, doc: assembled.doc, section_sources: assembled.section_sources, feed_sections: assembled.feed_sections, why: '', state: found.state };
 }
 
 function unpackCache(raw) {
@@ -417,9 +515,12 @@ function unpackCache(raw) {
     const doc = { ...raw.doc };
     const section_sources = {};
     for (const key of SECTION_KEYS) {
-      if (src[key] !== 'feed' && src[key] !== 'builtin') return null;
-      section_sources[key] = src[key];
-      if (src[key] === 'builtin') {
+      // Caches written before local_engines became a section carry no entry for it:
+      // a missing key reads as builtin so an older cache stays usable (Fleet 01MAEC9WN3).
+      const kind = src[key] == null && key === 'local_engines' ? 'builtin' : src[key];
+      if (kind !== 'feed' && kind !== 'builtin') return null;
+      section_sources[key] = kind;
+      if (kind === 'builtin') {
         const value = builtinSection(key);
         if (value === undefined) delete doc[key];
         else doc[key] = value;
@@ -435,16 +536,35 @@ function unpackCache(raw) {
   return { doc: assembled.doc, section_sources: assembled.section_sources, feed_sections: assembled.feed_sections, legacy: true };
 }
 
+function cacheAgeMs(mtimeMs) {
+  return Number.isFinite(mtimeMs) ? Math.max(0, Date.now() - mtimeMs) : null;
+}
+
+function ageSeconds(ms) {
+  return Number.isFinite(ms) ? Math.max(0, Math.round(ms / 1000)) : null;
+}
+
 function loadCache(env = process.env) {
   const file = cachePath(env);
   if (!fs.existsSync(file)) return { ok: false, doc: null, why: 'missing' };
+  let mtimeMs = null;
+  try { mtimeMs = fs.statSync(file).mtimeMs; } catch { mtimeMs = null; }
   const raw = readJsonFile(file);
   if (!raw) return { ok: false, doc: null, why: 'unreadable' };
   const unpacked = unpackCache(raw);
   if (!unpacked) return { ok: false, doc: null, why: 'unreadable' };
   const why = validate(unpacked.doc);
   if (why) return { ok: false, doc: null, why };
-  return { ok: true, doc: unpacked.doc, section_sources: unpacked.section_sources, feed_sections: unpacked.feed_sections, why: '' };
+  const ageMs = cacheAgeMs(mtimeMs);
+  return {
+    ok: true,
+    doc: unpacked.doc,
+    section_sources: unpacked.section_sources,
+    feed_sections: unpacked.feed_sections,
+    why: '',
+    cache_age_ms: ageMs,
+    cache_age_seconds: ageSeconds(ageMs),
+  };
 }
 
 function cacheBroken(cache) {
@@ -456,7 +576,7 @@ function memoKey(env) {
 }
 
 /**
- * @returns {{ doc: object, source: 'feed'|'cache'|'builtin', section_sources: object, cache_path: string }}
+ * @returns {{ doc: object, source: 'feed'|'cache'|'builtin', section_sources: object, cache_path: string, reason: string, stale: boolean, cache_age_ms: number|null, cache_age_seconds: number|null }}
  */
 function loadModelPool(opts = {}) {
   const env = opts.env || process.env;
@@ -479,13 +599,31 @@ function loadModelPool(opts = {}) {
       } catch (e) {
         warn(`model-pool: cache write failed (${e.code || e.message})`);
       }
-      const result = { doc: feed.doc, source: 'feed', section_sources: feed.section_sources, cache_path: cachePath(env) };
+      const result = {
+        doc: feed.doc,
+        source: 'feed',
+        section_sources: feed.section_sources,
+        cache_path: cachePath(env),
+        reason: '',
+        stale: false,
+        cache_age_ms: null,
+        cache_age_seconds: null,
+      };
       traceSource('feed', env);
       memo = { key, result };
       return result;
     }
     // Feed carried none of the sections this program uses: all decisions stay builtin.
-    const result = { doc: builtinDoc(), source: 'builtin', section_sources: feed.section_sources, cache_path: cachePath(env) };
+    const result = {
+      doc: builtinDoc(),
+      source: 'builtin',
+      section_sources: feed.section_sources,
+      cache_path: cachePath(env),
+      reason: '',
+      stale: false,
+      cache_age_ms: null,
+      cache_age_seconds: null,
+    };
     traceSource('builtin', env);
     memo = { key, result };
     return result;
@@ -493,12 +631,58 @@ function loadModelPool(opts = {}) {
 
   const cache = loadCache(env);
   if (cache.ok) {
+    if (feed.why === 'no_source') {
+      const ageS = cache.cache_age_seconds;
+      warnStale(`model-pool: warn feed no_source; 沿用上一份 cache${ageS == null ? '' : ` age=${ageS}s`}`);
+      const source = cache.feed_sections > 0 ? 'cache' : 'builtin';
+      const result = {
+        doc: cache.doc,
+        source,
+        section_sources: cache.section_sources,
+        cache_path: cachePath(env),
+        reason: 'no_source',
+        stale: true,
+        cache_age_ms: cache.cache_age_ms,
+        cache_age_seconds: cache.cache_age_seconds,
+      };
+      traceSource(source, env);
+      memo = { key, result };
+      return result;
+    }
     if (feedWasReadButBad(feed)) {
       warnDegrade(`model-pool: warn feed format invalid (${feed.why}); using cache`);
     }
     const source = cache.feed_sections > 0 ? 'cache' : 'builtin';
-    const result = { doc: cache.doc, source, section_sources: cache.section_sources, cache_path: cachePath(env) };
+    const result = {
+      doc: cache.doc,
+      source,
+      section_sources: cache.section_sources,
+      cache_path: cachePath(env),
+      reason: feed.why || '',
+      stale: false,
+      cache_age_ms: null,
+      cache_age_seconds: null,
+    };
     traceSource(source, env);
+    memo = { key, result };
+    return result;
+  }
+
+  if (feed.why === 'no_source') {
+    if (cacheBroken(cache)) {
+      warnDegrade(`model-pool: warn feed no_source; cache unusable (${cache.why}); falling back to builtin`);
+    }
+    const result = {
+      doc: builtinDoc(),
+      source: 'builtin',
+      section_sources: allBuiltinSources(),
+      cache_path: cachePath(env),
+      reason: 'no_source',
+      stale: false,
+      cache_age_ms: null,
+      cache_age_seconds: null,
+    };
+    traceSource('builtin', env);
     memo = { key, result };
     return result;
   }
@@ -510,7 +694,16 @@ function loadModelPool(opts = {}) {
     warnDegrade(`model-pool: warn ${bits.join('; ')}; falling back to builtin`);
   }
 
-  const result = { doc: builtinDoc(), source: 'builtin', section_sources: allBuiltinSources(), cache_path: cachePath(env) };
+  const result = {
+    doc: builtinDoc(),
+    source: 'builtin',
+    section_sources: allBuiltinSources(),
+    cache_path: cachePath(env),
+    reason: feed.why || '',
+    stale: false,
+    cache_age_ms: null,
+    cache_age_seconds: null,
+  };
   traceSource('builtin', env);
   memo = { key, result };
   return result;
@@ -570,6 +763,219 @@ function dataClassPolicy(opts = {}) {
 function repoAllowlistFamilies(opts = {}) {
   const listed = loadModelPool(opts).doc.cn_repo_allowlist_families.repo_allowlist_families;
   return Array.isArray(listed) ? listed.map(String) : [];
+}
+
+// --- local_engines[].dispatch (Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47) --------
+// One published list drives every seat: base_url, concurrency cap, rank order and
+// role scope come from the feed; a row that fails validation is dropped alone (one
+// warning line, same list still valid) and a row carrying a token-like field is
+// dropped outright — published dispatch bytes never carry credentials.
+
+const rowWarnPrinted = new Set();
+
+function warnRowOnce(line, key) {
+  if (rowWarnPrinted.has(key)) return;
+  rowWarnPrinted.add(key);
+  warn(line);
+}
+
+function canonicalIpv4Host(host) {
+  if (!/^[0-9]{1,3}(\.[0-9]{1,3}){3}$/.test(host)) return false;
+  for (const part of host.split('.')) {
+    if (part.length > 1 && part.startsWith('0')) return false; // WHATWG reads a leading 0 as octal
+    if (Number(part) > 255) return false;
+  }
+  return true;
+}
+
+// Published-list address floor: RFC1918 (10/8, 172.16/12, 192.168/16) and the
+// 127/8 loopback only. Link-local (169.254/16) is NOT published-list material —
+// an autoconf address moves with the NIC and is not an operator-pinned seat.
+function ipv4Private(host) {
+  if (!canonicalIpv4Host(host)) return false;
+  const [a, b] = host.split('.').map(Number);
+  if (a === 10 || a === 127) return true; // RFC1918 10/8, loopback 127/8
+  if (a === 192 && b === 168) return true; // RFC1918 192.168/16
+  return a === 172 && b >= 16 && b <= 31; // RFC1918 172.16/12
+}
+
+// IPv6: lowercase first (a published list may use any case), then net.isIPv6 as
+// the shape check. Accepted: ::1 and the ULA fc00::/7 (mask 0xfe00). Everything
+// else — link-local fe80::/10, multicast, global unicast, malformed — is dropped.
+function ipv6Private(host) {
+  const lowered = String(host || '').trim().toLowerCase();
+  if (!net.isIPv6(lowered)) return false;
+  if (lowered === '::1') return true; // loopback
+  const first = lowered.split(':')[0];
+  const n = parseInt(first, 16);
+  return (n & 0xfe00) === 0xfc00; // fc00::/7 ULA
+}
+
+// base_url shape: scheme http(s), an IP literal host (private range or loopback),
+// optional port and path; no userinfo, no query, no fragment, no whitespace.
+function poolBaseUrlReason(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') return 'base_url_missing';
+  if (/\s/.test(raw)) return 'base_url_whitespace';
+  if (raw.includes('?')) return 'base_url_query';
+  if (raw.includes('#')) return 'base_url_fragment';
+  const m = /^(https?):\/\/([^/]+)(\/.*)?$/.exec(raw);
+  if (!m) return 'base_url_shape';
+  const authority = m[2];
+  if (authority.includes('@')) return 'base_url_userinfo';
+  let host = authority;
+  let port = '';
+  if (authority.startsWith('[')) {
+    const bracket = /^(\[[0-9a-fA-F:]+\])(:(\d{1,5}))?$/.exec(authority);
+    if (!bracket) return 'base_url_host';
+    host = bracket[1].slice(1, -1);
+    port = bracket[3] || '';
+  } else {
+    const withPort = /^(.*):(\d{1,5})$/.exec(authority);
+    if (withPort) {
+      host = withPort[1];
+      port = withPort[2];
+    }
+    // A colon left in the host part after the port suffix is stripped means bare
+    // (unbracketed) IPv6 — with or without a port suffix — and is never a valid
+    // URL host (Fleet 01MAEC9WN3 round 4: http://fd00::a, http://fc00::).
+    if (host.includes(':')) return 'base_url_host';
+  }
+  if (port && !(Number(port) >= 1 && Number(port) <= 65535)) return 'base_url_port';
+  // The private-range checks never mix: the IPv6 judgement only sees a bracketed
+  // host, the IPv4 one only an unbracketed host (Fleet 01MAEC9WN3 round 4).
+  const privateHost = authority.startsWith('[') ? ipv6Private(host) : ipv4Private(host);
+  if (!privateHost) return 'base_url_not_private';
+  return '';
+}
+
+function localEngineRowProblem(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return 'row_shape';
+  if (!isNonEmptyString(row.id)) return 'id';
+  if (!isNonEmptyString(row.model)) return 'model';
+  // The list never replaces a cloud provider or cloud endpoint: a row whose id,
+  // endpoint, model or alias names one is dropped outright (review round 2).
+  if (rowCloudNamed(row)) return 'cloud_name';
+  if (row.max_concurrency != null
+    && (!Number.isSafeInteger(row.max_concurrency) || row.max_concurrency < 1)) return 'max_concurrency';
+  if (row.dispatch == null) return ''; // published without dispatch: simply not a dispatch candidate
+  const d = row.dispatch;
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return 'dispatch_shape';
+  if (!LOCAL_ENGINE_ENDPOINT_RE.test(String(d.endpoint || ''))) return 'endpoint';
+  if (d.base_url != null) {
+    const why = poolBaseUrlReason(d.base_url);
+    if (why) return why;
+  }
+  if (typeof d.rank !== 'number' || !Number.isFinite(d.rank)) return 'rank';
+  if (!isStringArray(d.roles) || d.roles.length === 0 || !d.roles.every(isNonEmptyString)) return 'roles';
+  if (d.family != null && !isNonEmptyString(d.family)) return 'family';
+  if (d.aliases != null && !isStringArray(d.aliases)) return 'aliases';
+  return '';
+}
+
+// Recursive: a token-like key at ANY depth (nested objects and arrays, including
+// inside dispatch) disqualifies the row — published dispatch bytes never carry
+// credentials, wherever they are parked (review round 2).
+function rowHasSecretField(row) {
+  const stack = [row];
+  while (stack.length) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== 'object') continue;
+    if (Array.isArray(cur)) {
+      stack.push(...cur);
+      continue;
+    }
+    for (const [key, value] of Object.entries(cur)) {
+      if (LOCAL_ENGINE_SECRET_FIELD_RE.test(String(key))) return true;
+      if (value && typeof value === 'object') stack.push(value);
+    }
+  }
+  return false;
+}
+
+/**
+ * Published local engines dispatchable for <role>, rank ascending (stable on ties).
+ * Per-row validation: a bad row is dropped with one warning; the rest of the list
+ * stays valid. `skipped` names every dropped row and why. The feed's state/free
+ * columns are publish-time values and are carried through but never gate here.
+ */
+function localEngines(role, opts = {}) {
+  const loaded = loadModelPool(opts);
+  const rows = Array.isArray(loaded.doc.local_engines) ? loaded.doc.local_engines : [];
+  const list = [];
+  const skipped = [];
+  const wantRole = String(role || '').trim().toLowerCase();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    let problem = localEngineRowProblem(row);
+    if (!problem && rowHasSecretField(row)) problem = 'secret_field';
+    if (problem) {
+      skipped.push({ index: i, id: row && row.id, why: problem });
+      warnRowOnce(`model-pool: local_engines row ${i} (${(row && row.id) || 'unnamed'}) dropped: ${problem}`, `i${i}:${problem}`);
+      continue;
+    }
+    if (!row.dispatch) continue;
+    if (wantRole && !row.dispatch.roles.map((r) => r.toLowerCase()).includes(wantRole)) continue;
+    list.push({
+      id: row.id,
+      model: row.model,
+      endpoint: row.dispatch.endpoint,
+      base_url: typeof row.dispatch.base_url === 'string' ? row.dispatch.base_url : '',
+      rank: row.dispatch.rank,
+      roles: [...row.dispatch.roles],
+      family: row.dispatch.family || '',
+      aliases: Array.isArray(row.dispatch.aliases) ? [...row.dispatch.aliases] : [],
+      max_concurrency: Number.isSafeInteger(row.max_concurrency) ? row.max_concurrency : null,
+      state: row.state == null ? '' : row.state,
+      free: row.free == null ? null : row.free,
+    });
+  }
+  list.sort((a, b) => a.rank - b.rank);
+  return {
+    source: loaded.source,
+    version: typeof loaded.doc.version === 'number' ? loaded.doc.version : null,
+    list,
+    skipped,
+  };
+}
+
+/**
+ * role_pools-gated view of localEngines: a published engine is dispatchable for a
+ * role only when that role's pool lists the model — the LOCAL side only; a model
+ * listed solely under a role's cloud pool never makes a local engine a candidate.
+ * Nothing listed → nothing selected.
+ */
+function dispatchCandidates(role, opts = {}) {
+  const result = localEngines(role, opts);
+  const loaded = loadModelPool(opts);
+  const key = String(role || '').trim();
+  const pool = key && loaded.doc.role_pools ? loaded.doc.role_pools[key] : null;
+  const listed = new Set();
+  if (pool) {
+    for (const row of (Array.isArray(pool.local) ? pool.local : [])) {
+      if (row && typeof row.model === 'string') listed.add(row.model);
+    }
+  }
+  const list = pool ? result.list.filter((row) => listed.has(row.model)) : [];
+  const skipped = pool ? result.skipped : [...result.skipped, { id: '', why: `role_pools has no ${key} pool` }];
+  return { source: result.source, version: result.version, list, skipped };
+}
+
+/**
+ * The published row serving <name>. By default endpoint, id, model or alias match;
+ * with opts.matches === 'endpoint' only the endpoint column matches — an endpoint
+ * NAME lookup never rides an id/model/alias (review round 2). Role-agnostic:
+ * endpoint resolution never filters by role. Returns null when nothing matches.
+ */
+function poolEndpoint(name, opts = {}) {
+  const needle = String(name || '').trim().toLowerCase();
+  if (!needle) return null;
+  const endpointOnly = opts.matches === 'endpoint';
+  const { source, version, list } = localEngines('', opts);
+  const hit = list.find((row) => String(row.endpoint).toLowerCase() === needle
+    || (!endpointOnly && (String(row.id).toLowerCase() === needle
+      || String(row.model).toLowerCase() === needle
+      || row.aliases.some((a) => String(a).toLowerCase() === needle))));
+  return hit ? { ...hit, pool_source: source, pool_version: version } : null;
 }
 
 const TRIO_SEAT_ORDER = Object.freeze(['fable', 'astra', 'neon']);
@@ -703,19 +1109,30 @@ function selectTrioEntry(entries) {
   const named = (entries || []).filter((row) => row && String(row.name || '') === FEED_NAME);
   if (!named.length) return { why: 'missing' };
   const usable = [];
-  let fallbackWhy = 'missing';
+  let hasFormat = false;
+  let formatWhy = '';
+  let hasNoSource = false;
   for (const row of named) {
     const state = row.state == null || String(row.state).trim() === '' ? 'ok' : String(row.state).trim();
-    const payload = parsePayload(row.payload);
-    if (!TRIO_USABLE_STATES.has(state) || !payload) {
-      if (state === 'absent' || state === 'no_source') fallbackWhy = state;
-      else if (!payload) fallbackWhy = 'no_source';
+    const classified = classifyFeedPayload(state, row.payload);
+    if (!TRIO_USABLE_STATES.has(state) || classified.kind !== 'ok') {
+      if (classified.kind === 'bad_feed_json' || classified.kind === 'not_object') {
+        hasFormat = true;
+        if (!formatWhy || classified.kind === 'bad_feed_json') formatWhy = classified.kind;
+      } else if (classified.kind === 'no_source') {
+        hasNoSource = true;
+      }
       continue;
     }
+    const payload = classified.payload;
     const stamp = Date.parse(String(row.generated_at || payload.generated_at || '')) || 0;
     usable.push({ state, payload, at: stamp });
   }
-  if (!usable.length) return { why: fallbackWhy };
+  if (!usable.length) {
+    if (hasFormat) return { why: formatWhy || 'bad_feed_json' };
+    if (hasNoSource) return { why: 'no_source' };
+    return { why: 'absent' };
+  }
   usable.sort((a, b) => a.at - b.at);
   const pick = usable[usable.length - 1];
   return { entry: { state: pick.state, payload: pick.payload } };
@@ -739,9 +1156,10 @@ function builtinTrioResult(reason) {
 }
 
 function printTrioSource(result) {
-  if (result.source === 'feed') {
+  if (result.source === 'feed' || result.source === 'cache') {
     const version = result.version == null ? 'unset' : String(result.version);
-    warn(`trio: source=feed version=${version} state=${result.state} type=${result.type}`);
+    const age = result.source === 'cache' && result.cache_age_seconds != null ? ` age=${result.cache_age_seconds}s` : '';
+    warn(`trio: source=${result.source} version=${version} state=${result.state}${age} type=${result.type}`);
     return;
   }
   warn(`trio: source=builtin reason=${result.reason || 'unavailable'}`);
@@ -752,13 +1170,17 @@ function trioSnapshotResult(doc) {
   const checked = validateTrioGroup(doc.seats);
   if (typeof checked === 'string') return checked;
   const type = doc.type === 'hard' ? 'hard' : 'general';
+  const source = doc.source === 'feed' || doc.source === 'cache' ? doc.source : 'builtin';
   return {
-    source: doc.source === 'feed' ? 'feed' : 'builtin',
+    source,
     reason: doc.reason || '',
-    state: doc.state || (doc.source === 'feed' ? 'ok' : ''),
+    state: doc.state || (source === 'feed' ? 'ok' : ''),
     version: typeof doc.version === 'number' ? doc.version : null,
     type,
     seats: checked.seats,
+    stale: doc.stale === true,
+    cache_age_ms: typeof doc.cache_age_ms === 'number' ? doc.cache_age_ms : null,
+    cache_age_seconds: typeof doc.cache_age_seconds === 'number' ? doc.cache_age_seconds : null,
   };
 }
 
@@ -789,6 +1211,9 @@ function writeTrioSnapshot(file, result) {
     reason: result.reason || '',
     seats: result.seats,
   };
+  if (result.stale === true) body.stale = true;
+  if (typeof result.cache_age_ms === 'number') body.cache_age_ms = result.cache_age_ms;
+  if (typeof result.cache_age_seconds === 'number') body.cache_age_seconds = result.cache_age_seconds;
   atomicWrite(file, `${JSON.stringify(body, null, 2)}\n`);
 }
 
@@ -798,9 +1223,10 @@ function trioTypeOf(env = process.env, explicit) {
 }
 
 /**
- * Trio does not read model-pool.cache.json. A bad trio fails closed to the
- * routing-table builtin; a bad policy document does too. Snapshot, when the
- * env path is already a file, is revalidated and wins over a live feed.
+ * A feed state=no_source or empty trio payload reuses a valid cached feed trio,
+ * marked stale with its age; every other miss or bad document fails closed to the
+ * routing-table builtin. Snapshot, when the env path is already a file, is
+ * revalidated and wins over a live feed.
  */
 function loadTrio(opts = {}) {
   const env = opts.env || process.env;
@@ -827,6 +1253,33 @@ function loadTrio(opts = {}) {
   }
   const selected = selectTrioEntry(feed.entries);
   if (!selected.entry) {
+    if (selected.why === 'no_source') {
+      const cache = loadCache(env);
+      if (cache.ok && cache.section_sources.trio === 'feed') {
+        const block = validateTrioBlock(cache.doc.trio);
+        if (typeof block !== 'string') {
+          const ageS = cache.cache_age_seconds;
+          warnStale(`model-pool: warn feed no_source; 沿用上一份 cache${ageS == null ? '' : ` age=${ageS}s`}`);
+          const seats = type === 'hard' ? block.hard : block.general;
+          const result = {
+            source: 'cache',
+            reason: 'no_source',
+            state: 'stale',
+            version: typeof cache.doc.version === 'number' ? cache.doc.version : null,
+            type,
+            seats,
+            stale: true,
+            cache_age_ms: cache.cache_age_ms,
+            cache_age_seconds: cache.cache_age_seconds,
+          };
+          if (snap && snap.missing) {
+            try { writeTrioSnapshot(snap.file, result); } catch { /* advisory */ }
+          }
+          printTrioSource(result);
+          return result;
+        }
+      }
+    }
     const result = builtinTrioResult(selected.why || 'missing');
     if (snap && snap.missing && result.seats) {
       try { writeTrioSnapshot(snap.file, result); } catch { /* advisory */ }
@@ -918,7 +1371,12 @@ module.exports = {
   cloudOperators,
   dataClassPolicy,
   repoAllowlistFamilies,
+  localEngines,
+  dispatchCandidates,
+  poolEndpoint,
+  poolBaseUrlReason,
   parseFeedStdout,
+  findNamedFeedEntry,
   loadTrio,
   readTrioSnapshot,
   validateTrioGroup,
@@ -939,6 +1397,28 @@ if (require.main === module) {
     if (!loaded.seats) process.exit(3);
     for (const seat of loaded.seats) {
       process.stdout.write(`${seat.runner}\t${seat.model}\t${seat.effort || ''}\n`);
+    }
+  } else if (argv[0] === 'local-engines') {
+    // One shared read entry for the bash rails (dispatch-hetero.sh, resolve-endpoint.sh):
+    // the published local engines for a role, rank ascending, with skip reasons.
+    const role = argv[1] || '';
+    const result = localEngines(role);
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+  } else if (argv[0] === 'pool-endpoint') {
+    const name = argv[1] || '';
+    let field = '';
+    let endpointOnly = false;
+    for (let i = 2; i < argv.length; i += 1) {
+      if (argv[i] === '--field') field = argv[i + 1] || '';
+      if (argv[i] === '--endpoint-only') endpointOnly = true;
+    }
+    const hit = poolEndpoint(name, { matches: endpointOnly ? 'endpoint' : 'any' });
+    if (!hit) process.exit(1);
+    if (field) {
+      const value = hit[field];
+      process.stdout.write(`${value == null ? '' : String(value)}\n`);
+    } else {
+      process.stdout.write(`${JSON.stringify(hit)}\n`);
     }
   } else {
     const loaded = loadModelPool({ fresh: true });

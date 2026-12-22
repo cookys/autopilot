@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=local-engine dispatch gate and failure-history skipping/recording in scripts/dispatch-refill.sh, seat-to-repo fail-closed mapping, run_cap/exclude deduplication, and fleet discovery in scripts/refill-sweep.sh, --impl-endpoint propagation and round-2 isolation in scripts/ticket-run.sh, systemd PATH configuration, mirror parity across platforms/codex/plugin/scripts/, and negative-control test coverage in scripts/tests/dispatch-refill.test.sh, scripts/tests/refill-sweep.test.sh, and hooks/tests/dispatch-refill.test.sh; evidence=all four mirrored runtime files have identical post-image blob hashes (e8092b4166, 7c8f6fa13e, 72f8105b97, 4b0d0d6ad3), every fail-closed gate (no_local_engine for cloud runner and cloud endpoint, stuck_repeat_failure, no_seat_map, no_repo_mapping, repo_not_git, --exclude deduplication, home fleet fallback, structured failure recording, and run_impl --endpoint forwarding) is computed dynamically from current state and covered by assertions that fail if the corresponding fix is reverted, and no existing safety gate is relaxed; conclusion=SWP10 requirements are met with mirror consistency and no in-scope MUST-FIX defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-24lSNZ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-24lSNZ",
       "error": null,
       "usage": {
         "total_tokens": 66959,

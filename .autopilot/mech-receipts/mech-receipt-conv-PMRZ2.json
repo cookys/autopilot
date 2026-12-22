@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/lib/pm-resume.js digestResume filter and summarize Map merge, platforms/codex/plugin/hooks/lib/pm-resume.js mirror parity, and hooks/tests/pm-resume-digest-empty.test.js negative controls; evidence=empty sections are filtered before render/summarize while header-only IN_FLIGHT/UNANSWERED/UNSEEN/未回 lines are retained with collision-free \\0-prefixed Map keys, merged counts are computed dynamically from rows.length, both pm-resume.js copies share identical index hashes (744844535c..3a530ff096), maxChars capping is untouched, and reverting the fix fails the test assertions on 0 張 sections, duplicate COUNTS/RESOURCES headers, and dropped IN_FLIGHT IDs; conclusion=all PMRZ2 review criteria are satisfied with no correctness, security, or completeness defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-5EI7wa",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-5EI7wa",
       "error": null,
       "usage": {
         "total_tokens": 11740,

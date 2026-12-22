@@ -23,7 +23,7 @@
         "🟠 [symlink-apply-replaces-link] MUST-FIX --apply renames the temp file onto the given config path after realpath is used only for the .claude check, so a symlinked config is replaced by a regular file, the link target keeps the old bytes, and the tool still prints success. After the check, read, back up, and rename using that realpath.\nclass: symlink-apply-replaces-link\nclass_sites: [\"platforms/codex/plugin/scripts/seat-config-set.js:46\", \"platforms/codex/plugin/scripts/seat-config-set.js:78\"]"
       ],
       "no_finding_proof": null,
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-6Mwu11",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-6Mwu11",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

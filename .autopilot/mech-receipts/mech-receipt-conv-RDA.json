@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=railRunsDir/fastRoot in both runtime-paths.js copies, disk-refused resolveRunsDir precedence, wait-dispatch-results default runs dir, rail-runs-dir CLI, neg mutations, and the three new acceptance tests; evidence=AUTOPILOT_DISPATCH_RUNS_DIR returns runsDir before any fast-tmp rewrite, only \"\"|/tmp|/tmp/ consult fastRoot, explicit TMPDIR returns unchanged, off/unwritable/mkdir failure degrade to runsDir, resolveRunsDir still prefers the runs-dir env then MANIFEST_DIR_PATH, both codex mirrors share preimage hashes 9d4f85355c/8bd5e493d5/470b7629b8 and the same patch, rail-runs-dir --ensure exits 2 before ensureTmpdir, and the neg cases (fastRoot replaced by null; explicit-TMPDIR guard replaced by if(false)) each break the named railRunsDir test while ensure/evaluate trust logic is untouched; conclusion=RDA alignment, a computed readout, red-on-revert coverage, mirror parity, and the existing gates all hold, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-aVlBQN",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-aVlBQN",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

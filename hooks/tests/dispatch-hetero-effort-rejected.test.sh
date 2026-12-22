@@ -10,11 +10,20 @@
 #      yields nothing (fake file in a temp dir, content fake-value), and never prints it.
 #   3. cc-shim on qwen_local sends medium by default and preserves an explicit low effort.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 export AUTOPILOT_TEST_CN_GATE_OFF=1
 # Case-1 hygiene: same sandbox as cloud-fallback.test.sh — stub fleet (never the real one), no
 # real endpoints file, pre-probe off so the worker runs against a dead endpoint URL.
 CF_FLEET="$TEST_TMP/fleet-open"
-printf '#!/bin/sh\necho "{\\"status\\":\\"open\\"}"\n' > "$CF_FLEET"; chmod +x "$CF_FLEET"
+cat > "$CF_FLEET" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "whoami" ]; then
+  echo '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
+fi
+echo '{"status":"open"}'
+EOF
+chmod +x "$CF_FLEET"
 export FLEET_BIN="$CF_FLEET" AUTOPILOT_FLEET_TASK=01M8F07G74HH0N19TG1BPQPE59
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \
   AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT \

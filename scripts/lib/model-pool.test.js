@@ -63,7 +63,7 @@ test('no feed and no cache: builtin, private lane still refuses kimi', () => {
   const box = sandbox();
   writeStub(box.bin, 'echo courier-missing >&2; exit 1');
   const env = envFor(box);
-  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  const r = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(r.status, 3);
   assert.doesNotMatch(r.stderr, /model-pool: source=/);
   assert.equal(fs.existsSync(path.join(box.auto, 'model-pool.cache.json')), false);
@@ -73,17 +73,17 @@ test('feed example payload: opencode+kimi private code allowed; four refusals ho
   const box = sandbox();
   writeStub(box.bin, feedOkBody(exampleDoc()));
   const env = envFor(box);
-  const allow = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  const allow = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(allow.status, 0, allow.stderr);
   assert.doesNotMatch(allow.stderr, /model-pool: source=/);
   const cache = path.join(box.auto, 'model-pool.cache.json');
   assert.equal(fs.existsSync(cache), true);
   JSON.parse(fs.readFileSync(cache, 'utf8'));
 
-  assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env).status, 3, 'cursor+kimi refused');
-  assert.equal(check(['--lane', '308', '--engine', DEEPSEEK, '--runner', 'opencode'], env).status, 3, 'opencode deepseek private refused');
-  assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'transcript'], env).status, 3, 'transcript refused');
-  assert.equal(check(['--lane', '308', '--engine', UNLISTED, '--runner', 'opencode'], env).status, 3, 'unlisted id refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'cursor'], env).status, 3, 'cursor+kimi refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', DEEPSEEK, '--runner', 'opencode'], env).status, 3, 'opencode deepseek private refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'transcript'], env).status, 3, 'transcript refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', UNLISTED, '--runner', 'opencode'], env).status, 3, 'unlisted id refused');
 });
 
 test('bad feed format uses cache; without cache falls back to builtin', () => {
@@ -92,14 +92,14 @@ test('bad feed format uses cache; without cache falls back to builtin', () => {
   fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(cached));
   writeStub(box.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"name\\":\\"fleet.model-pool\\",\\"payload\\":\\"not-json\\"}]}"');
   const env = envFor(box);
-  const withCache = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  const withCache = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(withCache.status, 0, withCache.stderr);
   assert.match(withCache.stderr, /model-pool: warn/);
   assert.doesNotMatch(withCache.stderr, /model-pool: source=/);
 
   const box2 = sandbox();
   writeStub(box2.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"name\\":\\"fleet.model-pool\\",\\"payload\\":\\"not-json\\"}]}"');
-  const noCache = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], envFor(box2));
+  const noCache = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], envFor(box2));
   assert.equal(noCache.status, 3);
   assert.match(noCache.stderr, /model-pool: warn/);
   assert.doesNotMatch(noCache.stderr, /model-pool: source=/);
@@ -117,13 +117,102 @@ test('feed that opens transcript for moonshot is still refused', () => {
   assert.equal(cred.status, 3, cred.stderr);
 });
 
+test('transcript hard cap is anthropic only; published anthropic-only policy allows only Claude', () => {
+  assert.deepEqual(modelPool.HARD_TRANSCRIPT_FAMILIES, ['anthropic']);
+  const doc = exampleDoc();
+  assert.deepEqual(doc.data_class_policy.transcript.families, ['anthropic']);
+  assert.equal(modelPool.validate(doc), '', 'anthropic-only published policy passes validation');
+  const box = sandbox();
+  writeStub(box.bin, feedOkBody(doc));
+  const env = envFor(box);
+  for (const m of ['haiku', 'sonnet', 'opus']) {
+    const r = check(['--lane', 'autopilot', '--engine', m, '--data-class', 'transcript'], env);
+    assert.equal(r.status, 0, `${m} transcript allowed: ${r.stderr}`);
+  }
+  for (const [m, fam] of [
+    ['grok-4.7', 'xai'],
+    ['gemini-4-carbon-high', 'google'],
+    ['gpt-6-astra', 'openai'],
+    ['kimi-k2', 'moonshot'],
+    ['glm-5.3', 'zhipu'],
+  ]) {
+    const r = check(['--lane', 'autopilot', '--engine', m, '--data-class', 'transcript'], env);
+    assert.equal(r.status, 3, `${m} transcript refused`);
+    assert.match(r.stderr, new RegExp(`family=${fam}`));
+    assert.match(r.stderr, /only Claude allowed/);
+  }
+  const qwen = check(['--lane', 'autopilot', '--engine', 'haiku', '--endpoint', 'qwen_local', '--data-class', 'transcript'], env);
+  assert.equal(qwen.status, 3, 'local qwen endpoint refused on transcript');
+  assert.match(qwen.stderr, /model=qwen/);
+  assert.match(qwen.stderr, /only Claude allowed/);
+  const localGlm = check(['--lane', 'autopilot-glm', '--engine', 'glm-5.3-flash', '--data-class', 'transcript'], env);
+  assert.equal(localGlm.status, 3, 'local GLM lane bypass is gone for transcript');
+  assert.match(localGlm.stderr, /only Claude allowed/);
+});
+
+test('autopilot-glm local glm-5.3-flash is allowed without a data class and refused for transcript', () => {
+  const box = sandbox();
+  writeStub(box.bin, 'exit 1');
+  const env = envFor(box);
+  const plain = check(['--lane', 'autopilot-glm', '--engine', 'glm-5.3-flash'], env);
+  assert.equal(plain.status, 0, `local GLM lane without data class allowed: ${plain.stderr}`);
+  const plainModel = check(['--lane', 'autopilot-glm', '--model', 'glm-5.3-flash'], env);
+  assert.equal(plainModel.status, 0, `local GLM model without data class allowed: ${plainModel.stderr}`);
+  const transcript = check(['--lane', 'autopilot-glm', '--engine', 'glm-5.3-flash', '--data-class', 'transcript'], env);
+  assert.equal(transcript.status, 3, 'local GLM lane + transcript refused');
+  assert.match(transcript.stderr, /only Claude allowed/);
+});
+
+test('published feed widening transcript to openai/google/xai is rejected and stays Claude only', () => {
+  for (const extra of ['openai', 'google', 'xai']) {
+    const doc = exampleDoc();
+    doc.data_class_policy.transcript.families = ['anthropic', extra];
+    assert.equal(modelPool.validate(doc), 'transcript_families_cap', `adding ${extra} must fail validation`);
+  }
+  const box = sandbox();
+  const doc = exampleDoc();
+  doc.data_class_policy.transcript.families = ['anthropic', 'openai', 'google', 'xai'];
+  writeStub(box.bin, feedOkBody(doc));
+  const env = envFor(box);
+  assert.equal(check(['--lane', 'autopilot', '--engine', 'haiku', '--data-class', 'transcript'], env).status, 0, 'fallback still allows Claude');
+  for (const m of ['grok-4.7', 'gemini-4-carbon-high', 'gpt-6-astra']) {
+    const r = check(['--lane', 'autopilot', '--engine', m, '--data-class', 'transcript'], env);
+    assert.equal(r.status, 3, `wide feed must not allow ${m}`);
+    assert.match(r.stderr, /only Claude allowed/);
+    assert.match(r.stderr, /model-pool: warn/);
+  }
+});
+
+test('unreadable published pool refuses non-Claude transcript and falls back to Claude-only builtin', () => {
+  const cases = [
+    ['bad feed json', (box) => { writeStub(box.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"name\\":\\"fleet.model-pool\\",\\"payload\\":\\"not-json\\"}]}"'); }],
+    ['missing feed', (box) => { writeStub(box.bin, 'echo missing >&2; exit 1'); }],
+    ['corrupt cache and missing feed', (box) => {
+      fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), '{not-json');
+      writeStub(box.bin, 'echo missing >&2; exit 1');
+    }],
+  ];
+  for (const [label, setup] of cases) {
+    const box = sandbox();
+    setup(box);
+    const env = envFor(box);
+    const claude = check(['--lane', 'autopilot', '--engine', 'haiku', '--data-class', 'transcript'], env);
+    assert.equal(claude.status, 0, `${label}: builtin Claude allowed: ${claude.stderr}`);
+    for (const m of ['grok-4.7', 'gemini-4-carbon-high', 'gpt-6-astra']) {
+      const r = check(['--lane', 'autopilot', '--engine', m, '--data-class', 'transcript'], env);
+      assert.equal(r.status, 3, `${label}: ${m} refused`);
+      assert.match(r.stderr, /only Claude allowed/, label);
+    }
+  }
+});
+
 test('example feed: infra lane refuses opencode+kimi; private lane still allows', () => {
   const box = sandbox();
   writeStub(box.bin, feedOkBody(exampleDoc()));
   const env = envFor(box);
   const infra = check(['--lane', 'hangar', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(infra.status, 3, infra.stderr);
-  const priv = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  const priv = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(priv.status, 0, priv.stderr);
 });
 
@@ -133,7 +222,7 @@ test('negative control: dropping exceptions from the example turns the positive 
   doc.private_code_exceptions = [];
   writeStub(box.bin, feedOkBody(doc));
   const env = envFor(box);
-  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  const r = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(r.status, 3, 'without exceptions, opencode+kimi on a private lane is refused');
 });
 
@@ -153,7 +242,7 @@ test('timeout on fleet counts as unread', () => {
   const box = sandbox();
   writeStub(box.bin, 'sleep 30');
   const env = envFor(box, { AUTOPILOT_MODEL_POOL_FEED_TIMEOUT_MS: '200' });
-  const r = check(['--lane', '308', '--engine', 'codex'], env);
+  const r = check(['--lane', 'private-demo', '--engine', 'codex'], env);
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stderr, /model-pool: source=/);
   assert.doesNotMatch(r.stderr, /model-pool: warn/);
@@ -166,7 +255,7 @@ function tamperedCacheFallsBack(mutate, label) {
   fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(doc));
   writeStub(box.bin, 'echo courier-missing >&2; exit 1');
   const env = envFor(box);
-  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env);
+  const r = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'cursor'], env);
   assert.equal(r.status, 3, `${label}: cursor+kimi private lane still refused`);
   assert.match(r.stderr, /model-pool: warn/, `${label}: tampered cache rejected as a whole`);
   assert.doesNotMatch(r.stderr, /model-pool: source=/);
@@ -195,7 +284,7 @@ test('tampered feed: unrestricted moonshot row before restricted moonshot is rej
   assert.notEqual(modelPool.validate(doc), '', 'duplicate moonshot rows must reject the whole document');
   writeStub(box.bin, feedOkBody(doc));
   const env = envFor(box);
-  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env);
+  const r = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'cursor'], env);
   assert.equal(r.status, 3, r.stderr);
   assert.match(r.stderr, /model-pool: warn/, 'tampered feed rejected as a whole');
   assert.doesNotMatch(r.stderr, /model-pool: source=/);
@@ -219,7 +308,7 @@ test('tampered feed: moonshot endpoints moved onto an unrestricted operator is r
   assert.notEqual(modelPool.validate(doc), '', 'builtin moonshot endpoints/suffixes must not leave the restricted row');
   writeStub(box.bin, feedOkBody(doc));
   const env = envFor(box);
-  const r = check(['--lane', '308', '--engine', KIMI, '--runner', 'cursor'], env);
+  const r = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'cursor'], env);
   assert.equal(r.status, 3, r.stderr);
   assert.match(r.stderr, /model-pool: warn/, 'tampered feed rejected as a whole');
   assert.doesNotMatch(r.stderr, /model-pool: source=/);
@@ -247,6 +336,23 @@ test('tampered cache: transcript allowing moonshot falls back and refuses cursor
   }, 'transcript moonshot');
 });
 
+test('tampered cache: transcript widened to openai/google/xai falls back and stays Claude only', () => {
+  for (const extra of ['openai', 'google', 'xai']) {
+    const box = sandbox();
+    const doc = exampleDoc();
+    doc.data_class_policy.transcript.families = ['anthropic', extra];
+    fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(doc));
+    writeStub(box.bin, 'echo missing >&2; exit 1');
+    const env = envFor(box);
+    const claude = check(['--lane', 'autopilot', '--engine', 'opus', '--data-class', 'transcript'], env);
+    assert.equal(claude.status, 0, `${extra}: Claude still allowed`);
+    const r = check(['--lane', 'autopilot', '--engine', 'gpt-6-astra', '--data-class', 'transcript'], env);
+    assert.equal(r.status, 3, `${extra}: widened cache refused`);
+    assert.match(r.stderr, /model-pool: warn/, `${extra}: cache rejected as a whole`);
+    assert.match(r.stderr, /only Claude allowed/, `${extra}: only-Claude reason`);
+  }
+});
+
 test('tampered cache: unknown extra data class falls back and refuses cursor+kimi', () => {
   tamperedCacheFallsBack((doc) => {
     doc.data_class_policy.secrets = { mode: 'allow', families: ['anthropic'] };
@@ -263,9 +369,9 @@ test('private lane still refuses credentials and transcript', () => {
   const box = sandbox();
   writeStub(box.bin, feedOkBody(exampleDoc()));
   const env = envFor(box);
-  assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'credentials'], env).status, 3, 'credentials refused');
-  assert.equal(check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'transcript'], env).status, 3, 'transcript refused');
-  assert.equal(check(['--lane', '308', '--engine', 'codex', '--data-class', 'credentials'], env).status, 3, 'codex credentials refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'credentials'], env).status, 3, 'credentials refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode', '--data-class', 'transcript'], env).status, 3, 'transcript refused');
+  assert.equal(check(['--lane', 'private-demo', '--engine', 'codex', '--data-class', 'credentials'], env).status, 3, 'codex credentials refused');
 });
 
 function combinedOutput(r) {
@@ -418,7 +524,7 @@ function runTrio(box, extraEnv = {}) {
   const script = `
     const { loadTrio } = require(${JSON.stringify(path.join(ROOT, 'scripts', 'lib', 'model-pool.js'))});
     const r = loadTrio();
-    process.stdout.write(JSON.stringify({ source: r.source, reason: r.reason, state: r.state, type: r.type, version: r.version, models: (r.seats || []).map(s => s.model + (s.effort ? ':' + s.effort : '')) }));
+    process.stdout.write(JSON.stringify({ source: r.source, reason: r.reason, state: r.state, stale: r.stale === true, cache_age_ms: r.cache_age_ms, cache_age_seconds: r.cache_age_seconds, type: r.type, version: r.version, models: (r.seats || []).map(s => s.model + (s.effort ? ':' + s.effort : '')) }));
   `;
   return spawnSync(process.execPath, ['-e', script], { env: envFor(box, extraEnv), encoding: 'utf8' });
 }
@@ -580,6 +686,10 @@ function runLoadModelPool(box, extraEnv = {}) {
     const b = mp.builtinDoc();
     process.stdout.write(JSON.stringify({
       source: r.source,
+      reason: r.reason,
+      stale: r.stale === true,
+      cache_age_ms: r.cache_age_ms,
+      cache_age_seconds: r.cache_age_seconds,
       section_sources: r.section_sources,
       doc: r.doc,
       builtin: b,
@@ -591,7 +701,7 @@ function runLoadModelPool(box, extraEnv = {}) {
   return spawnSync(process.execPath, ['-e', script], { env: envFor(box, extraEnv), encoding: 'utf8' });
 }
 
-function assertAllBuiltin(out) {
+function assertAllBuiltin(out, { localEnginesFeed = false } = {}) {
   const expected = {
     cloud_operators: 'builtin',
     data_class_policy: 'builtin',
@@ -599,12 +709,266 @@ function assertAllBuiltin(out) {
     private_code_exceptions: 'builtin',
     role_pools: 'builtin',
     trio: 'builtin',
+    local_engines: localEnginesFeed ? 'feed' : 'builtin',
   };
   assert.deepEqual(out.section_sources, expected);
   for (const key of Object.keys(expected)) assert.deepEqual(out.doc[key], out.builtin[key], key);
 }
 
+function noSourceEntry() {
+  return { name: 'fleet.model-pool', state: 'no_source', payload: '' };
+}
+
+test('no_source feed reuses valid cache as stale with age and warns 沿用上一份 once per process', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedOkBody(exampleDoc()));
+  const first = runLoadModelPool(box);
+  assert.equal(first.status, 0, first.stderr);
+  const firstOut = JSON.parse(first.stdout);
+  assert.equal(firstOut.source, 'feed');
+  assert.equal(firstOut.stale, false);
+  const cacheFile = path.join(box.auto, 'model-pool.cache.json');
+  const past = new Date(Date.now() - 120000);
+  fs.utimesSync(cacheFile, past, past);
+
+  writeStub(box.bin, feedEntriesBody([noSourceEntry()]));
+  const r = runLoadModelPool(box);
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.source, 'cache');
+  assert.equal(out.stale, true);
+  assert.equal(out.reason, 'no_source');
+  assert.ok(out.cache_age_ms >= 100000, `cache age ms=${out.cache_age_ms}`);
+  assert.ok(out.cache_age_seconds >= 100, `cache age seconds=${out.cache_age_seconds}`);
+  assert.match(r.stderr, /model-pool: warn/);
+  assert.match(r.stderr, /沿用上一份/);
+  assert.match(r.stderr, /age=\d+s/);
+
+  writeStub(box.bin, feedEntriesBody([{ name: 'fleet.model-pool', state: 'ok', payload: '' }]));
+  const empty = runLoadModelPool(box);
+  assert.equal(empty.status, 0, empty.stderr);
+  const emptyOut = JSON.parse(empty.stdout);
+  assert.equal(emptyOut.source, 'cache');
+  assert.equal(emptyOut.stale, true);
+  assert.equal(emptyOut.reason, 'no_source');
+  assert.match(empty.stderr, /沿用上一份/);
+
+  const show = spawnSync(process.execPath, [SHOW_JS, 'show', '--role', 'implementer'], { env: envFor(box), encoding: 'utf8' });
+  assert.equal(show.status, 0, show.stderr);
+  assert.match(show.stdout, /^source cache stale age=\d+s reason=no_source$/m);
+  assert.match(show.stderr, /沿用上一份/);
+
+  const twiceScript = `
+    const mp = require(${JSON.stringify(path.join(ROOT, 'scripts', 'lib', 'model-pool.js'))});
+    mp.loadModelPool({ fresh: true });
+    mp.loadModelPool({ fresh: true });
+  `;
+  const twice = spawnSync(process.execPath, ['-e', twiceScript], { env: envFor(box), encoding: 'utf8' });
+  assert.equal(twice.status, 0, twice.stderr);
+  assert.equal(countMatches(twice.stderr, /沿用上一份/g), 1, 'the stale-cache warning prints once per process');
+});
+
+test('no_source feed without a cache falls back to builtin with reason no_source', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedEntriesBody([noSourceEntry()]));
+  const r = runLoadModelPool(box);
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.source, 'builtin');
+  assert.equal(out.reason, 'no_source');
+  assert.equal(out.stale, false);
+  assertAllBuiltin(out);
+  assert.doesNotMatch(r.stderr, /沿用上一份/);
+  const trio = runTrio(box);
+  assert.equal(trio.status, 0, trio.stderr);
+  const parsed = JSON.parse(trio.stdout);
+  assert.equal(parsed.source, 'builtin');
+  assert.equal(parsed.reason, 'no_source');
+  assert.match(trio.stderr, /trio: source=builtin reason=no_source/);
+});
+
+test('truly broken feed JSON still reports a format error and is not stale', () => {
+  const box = sandbox();
+  fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(exampleDoc()));
+  writeStub(box.bin, feedEntriesBody([{ name: 'fleet.model-pool', state: 'ok', payload: 'not-json' }]));
+  const cached = runLoadModelPool(box);
+  assert.equal(cached.status, 0, cached.stderr);
+  const cachedOut = JSON.parse(cached.stdout);
+  assert.equal(cachedOut.source, 'cache');
+  assert.equal(cachedOut.stale, false);
+  assert.equal(cachedOut.reason, 'bad_feed_json');
+  assert.match(cached.stderr, /feed format invalid \(bad_feed_json\)/);
+  assert.doesNotMatch(cached.stderr, /沿用上一份/);
+
+  const box2 = sandbox();
+  writeStub(box2.bin, feedEntriesBody([{ name: 'fleet.model-pool', state: 'ok', payload: 'not-json' }]));
+  const noCache = runLoadModelPool(box2);
+  assert.equal(noCache.status, 0, noCache.stderr);
+  const noCacheOut = JSON.parse(noCache.stdout);
+  assert.equal(noCacheOut.source, 'builtin');
+  assert.equal(noCacheOut.reason, 'bad_feed_json');
+  assert.match(noCache.stderr, /feed format invalid \(bad_feed_json\)/);
+  assert.doesNotMatch(noCache.stderr, /沿用上一份/);
+});
+
+test('no_source feed reuses a cached trio and both trio surfaces show the old copy', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedEntriesBody([poolEntry(trioDoc())]));
+  const first = runLoadModelPool(box);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).source, 'feed');
+  const cacheFile = path.join(box.auto, 'model-pool.cache.json');
+  const past = new Date(Date.now() - 120000);
+  fs.utimesSync(cacheFile, past, past);
+
+  writeStub(box.bin, feedEntriesBody([noSourceEntry()]));
+  const r = runTrio(box);
+  assert.equal(r.status, 0, r.stderr);
+  const parsed = JSON.parse(r.stdout);
+  assert.equal(parsed.source, 'cache');
+  assert.equal(parsed.reason, 'no_source');
+  assert.equal(parsed.state, 'stale');
+  assert.equal(parsed.stale, true);
+  assert.ok(parsed.cache_age_ms >= 100000, `cache age ms=${parsed.cache_age_ms}`);
+  assert.ok(parsed.cache_age_seconds >= 100, `cache age seconds=${parsed.cache_age_seconds}`);
+  assert.deepEqual(parsed.models, ['claude-opus-5-6:xhigh', 'gpt-6.3-astra:high', 'gemini-4-neon-high']);
+  assert.match(r.stderr, /沿用上一份/);
+  assert.match(r.stderr, /trio: source=cache version=2 state=stale age=\d+s type=general/);
+
+  const resolved = spawnSync('bash', [path.join(ROOT, 'scripts', 'resolve-dispatch.sh'), '--role', 'trio'], { env: envFor(box), encoding: 'utf8' });
+  assert.equal(resolved.status, 0, resolved.stderr);
+  assert.match(resolved.stderr, /trio: source=cache version=2 state=stale age=\d+s type=general/);
+  assert.match(resolved.stdout, /^claude-native:claude-opus-5-6 available:(true|false) effort:xhigh$/m);
+  assert.match(resolved.stdout, /^codex:gpt-6\.3-astra available:(true|false) effort:high$/m);
+  assert.match(resolved.stdout, /^agy:gemini-4-neon-high available:(true|false)$/m);
+});
+
+test('malformed trio feed with valid cache falls back to builtin as bad_feed_json; empty payload still reuses stale cache', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedEntriesBody([poolEntry(trioDoc())]));
+  const first = runLoadModelPool(box);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).source, 'feed');
+  const cacheFile = path.join(box.auto, 'model-pool.cache.json');
+  const past = new Date(Date.now() - 120000);
+  fs.utimesSync(cacheFile, past, past);
+
+  writeStub(box.bin, feedEntriesBody([{ name: 'fleet.model-pool', state: 'ok', payload: 'not-json' }]));
+  const malformed = runTrio(box);
+  assert.equal(malformed.status, 0, malformed.stderr);
+  const malformedOut = JSON.parse(malformed.stdout);
+  assert.equal(malformedOut.source, 'builtin');
+  assert.equal(malformedOut.reason, 'bad_feed_json');
+  assert.equal(malformedOut.stale, false);
+  assert.deepEqual(malformedOut.models, ['claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon-high']);
+  assert.match(malformed.stderr, /trio: source=builtin reason=bad_feed_json/);
+  assert.doesNotMatch(malformed.stderr, /沿用上一份/);
+
+  for (const payload of ['', null, {}, 'null', '""', '{}']) {
+    writeStub(box.bin, feedEntriesBody([{ name: 'fleet.model-pool', state: 'ok', payload }]));
+    const empty = runTrio(box);
+    assert.equal(empty.status, 0, `${JSON.stringify(payload)}: ${empty.stderr}`);
+    const emptyOut = JSON.parse(empty.stdout);
+    assert.equal(emptyOut.source, 'cache', JSON.stringify(payload));
+    assert.equal(emptyOut.reason, 'no_source', JSON.stringify(payload));
+    assert.equal(emptyOut.state, 'stale', JSON.stringify(payload));
+    assert.equal(emptyOut.stale, true, JSON.stringify(payload));
+    assert.deepEqual(emptyOut.models, ['claude-opus-5-6:xhigh', 'gpt-6.3-astra:high', 'gemini-4-neon-high'], JSON.stringify(payload));
+    assert.match(empty.stderr, /沿用上一份/, JSON.stringify(payload));
+    assert.match(empty.stderr, /trio: source=cache version=2 state=stale age=\d+s type=general/, JSON.stringify(payload));
+  }
+});
+
+test('trio duplicate named entries keep a format error over an empty sibling in either order', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedEntriesBody([poolEntry(trioDoc())]));
+  const first = runLoadModelPool(box);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).source, 'feed');
+  const cacheFile = path.join(box.auto, 'model-pool.cache.json');
+  const past = new Date(Date.now() - 120000);
+  fs.utimesSync(cacheFile, past, past);
+
+  const malformed = { name: 'fleet.model-pool', state: 'ok', payload: 'not-json' };
+  const empty = { name: 'fleet.model-pool', state: 'ok', payload: '' };
+  for (const entries of [[malformed, empty], [empty, malformed]]) {
+    writeStub(box.bin, feedEntriesBody(entries));
+    const r = runTrio(box);
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.source, 'builtin');
+    assert.equal(out.reason, 'bad_feed_json');
+    assert.equal(out.stale, false);
+    assert.deepEqual(out.models, ['claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon-high']);
+    assert.match(r.stderr, /trio: source=builtin reason=bad_feed_json/);
+    assert.doesNotMatch(r.stderr, /沿用上一份/);
+  }
+
+  writeStub(box.bin, feedEntriesBody([empty, { ...empty }]));
+  const bothEmpty = runTrio(box);
+  assert.equal(bothEmpty.status, 0, bothEmpty.stderr);
+  const emptyOut = JSON.parse(bothEmpty.stdout);
+  assert.equal(emptyOut.source, 'cache');
+  assert.equal(emptyOut.reason, 'no_source');
+  assert.equal(emptyOut.state, 'stale');
+  assert.equal(emptyOut.stale, true);
+  assert.deepEqual(emptyOut.models, ['claude-opus-5-6:xhigh', 'gpt-6.3-astra:high', 'gemini-4-neon-high']);
+  assert.match(bothEmpty.stderr, /沿用上一份/);
+});
+
+test('trio empty payload with ok and absent states reuses stale cache in either order', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedEntriesBody([poolEntry(trioDoc())]));
+  const first = runLoadModelPool(box);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).source, 'feed');
+  const cacheFile = path.join(box.auto, 'model-pool.cache.json');
+  const past = new Date(Date.now() - 120000);
+  fs.utimesSync(cacheFile, past, past);
+
+  const okEmpty = { name: 'fleet.model-pool', state: 'ok', payload: '' };
+  const absentEmpty = { name: 'fleet.model-pool', state: 'absent', payload: '' };
+  for (const entries of [[okEmpty, absentEmpty], [absentEmpty, okEmpty]]) {
+    writeStub(box.bin, feedEntriesBody(entries));
+    const r = runTrio(box);
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.source, 'cache');
+    assert.equal(out.reason, 'no_source');
+    assert.equal(out.state, 'stale');
+    assert.equal(out.stale, true);
+    assert.deepEqual(out.models, ['claude-opus-5-6:xhigh', 'gpt-6.3-astra:high', 'gemini-4-neon-high']);
+    assert.match(r.stderr, /沿用上一份/);
+    assert.match(r.stderr, /trio: source=cache version=2 state=stale age=\d+s type=general/);
+  }
+});
+
+test('no_source feed rejects a cached transcript widened to openai and falls back Claude only', () => {
+  const box = sandbox();
+  const doc = exampleDoc();
+  doc.data_class_policy.transcript.families = ['anthropic', 'openai'];
+  fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(doc));
+  writeStub(box.bin, feedEntriesBody([noSourceEntry()]));
+  const env = envFor(box);
+  const gpt = check(['--lane', 'autopilot', '--engine', 'gpt-6-astra', '--data-class', 'transcript'], env);
+  assert.equal(gpt.status, 3, 'widened cached transcript still refuses openai');
+  assert.match(gpt.stderr, /only Claude allowed/);
+  assert.match(gpt.stderr, /model-pool: warn/);
+  const claude = check(['--lane', 'autopilot', '--engine', 'opus', '--data-class', 'transcript'], env);
+  assert.equal(claude.status, 0, claude.stderr);
+  const r = runLoadModelPool(box);
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.source, 'builtin');
+  assert.equal(out.reason, 'no_source');
+  assert.equal(out.stale, false);
+  assertAllBuiltin(out);
+  assert.match(r.stderr, /cache unusable/);
+});
+
 test('feed with only cloud_pools/engine_rules/local_engines/roles: no warn, sections and decisions match builtin', () => {
+  // local_engines is a consumed section since Fleet 01MAEC9WN3: a feed carrying it is
+  // source=feed (cached), while a feed with none of the consumed sections stays builtin.
   const box = sandbox();
   writeStub(box.bin, feedOkBody(minimalFeedDoc()));
   const env = envFor(box);
@@ -612,15 +976,27 @@ test('feed with only cloud_pools/engine_rules/local_engines/roles: no warn, sect
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stderr, /model-pool: warn/);
   const out = JSON.parse(r.stdout);
-  assert.equal(out.source, 'builtin');
-  assertAllBuiltin(out);
+  assert.equal(out.source, 'feed');
+  assertAllBuiltin(out, { localEnginesFeed: true });
   assert.equal(out.private_kimi, false);
   assert.equal(out.role_allow_listed, true);
   assert.equal(out.role_allow_other, true);
-  assert.equal(fs.existsSync(path.join(box.auto, 'model-pool.cache.json')), false, 'all-builtin feed does not write cache');
-  const refused = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  assert.equal(fs.existsSync(path.join(box.auto, 'model-pool.cache.json')), true, 'feed-sourced local_engines is cached');
+  const refused = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
   assert.equal(refused.status, 3, refused.stderr);
   assert.doesNotMatch(refused.stderr, /model-pool: warn/);
+
+  const bareBox = sandbox();
+  const bare = minimalFeedDoc();
+  delete bare.local_engines;
+  writeStub(bareBox.bin, feedOkBody(bare));
+  const bareRun = runLoadModelPool(bareBox);
+  assert.equal(bareRun.status, 0, bareRun.stderr);
+  assert.doesNotMatch(bareRun.stderr, /model-pool: warn/);
+  const bareOut = JSON.parse(bareRun.stdout);
+  assert.equal(bareOut.source, 'builtin', 'feed with no consumed section stays builtin');
+  assertAllBuiltin(bareOut);
+  assert.equal(fs.existsSync(path.join(bareBox.auto, 'model-pool.cache.json')), false, 'all-builtin feed does not write cache');
 });
 
 test('feed adding only trio or only role_pools uses that section and builtin for the rest', () => {
@@ -694,7 +1070,7 @@ test('cloud_operators null, malformed or relaxed rejects the whole feed with a w
     assert.equal(out.private_kimi, false, `${label}: feed private exceptions are not kept`);
     // A per-section substitution would keep the example feed's private exception and
     // allow opencode+kimi; whole-document rejection keeps the builtin refusal.
-    const refused = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+    const refused = check(['--lane', 'private-demo', '--engine', KIMI, '--runner', 'opencode'], env);
     assert.equal(refused.status, 3, `${label}: ${refused.stderr}`);
     assert.match(refused.stderr, /model-pool: warn/, label);
   }
@@ -774,6 +1150,7 @@ test('negative: cache builtin sections with stale values refresh from current bu
       private_code_exceptions: 'builtin',
       role_pools: 'builtin',
       trio: 'builtin',
+      local_engines: 'builtin',
     },
     doc: old,
   };

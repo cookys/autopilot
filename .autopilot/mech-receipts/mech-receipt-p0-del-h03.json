@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hook registrations, environment whitelist, inventory documentation, policy baselines and Codex mirrors; evidence=both deleted hooks remain unregistered, conflicting whitelist entries are removed, inventories consistently report 71 default-on plus 23 opt-in hooks, and mirrored catalog hashes agree; conclusion=the supplied conflict resolutions preserve both deletion sets without introducing blocking behavior or removing unrelated assertions",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-22Ixtg",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-22Ixtg",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

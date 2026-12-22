@@ -24,14 +24,17 @@ BASE_SHA=53ddc02f
 
 # ---------- fixtures ----------
 STUBS="$TEST_TMP/stubs"
-mkdir -p "$STUBS/nodedir/bin" "$STUBS/nodedir/lib/kimi" "$STUBS/credkimi/credentials" "$STUBS/credkimi/oauth" \
-  "$STUBS/credagy" "$STUBS/hostrepo"
+mkdir -p "$STUBS/nodedir/bin" "$STUBS/nodedir/lib/kimi" "$STUBS/credacct/credentials" \
+  "$STUBS/credacct/oauth" "$STUBS/credapi" "$STUBS/credagy" "$STUBS/hostrepo"
 printf '#!/bin/sh\necho "stub-node $*"\n' > "$STUBS/nodedir/bin/node"
 chmod +x "$STUBS/nodedir/bin/node"
 printf '// stub entry\n' > "$STUBS/nodedir/lib/kimi/main.mjs"
-printf 'tok\n' > "$STUBS/credkimi/credentials/token"
-printf 'tok\n' > "$STUBS/credkimi/oauth/state"
-printf 'model="x"\n' > "$STUBS/credkimi/config.toml"
+printf 'FAKE-KIMI-CRED-NOT-REAL\n' > "$STUBS/credacct/credentials/token"
+printf 'FAKE-KIMI-OAUTH-NOT-REAL\n' > "$STUBS/credacct/oauth/state"
+printf 'model="x"\n' > "$STUBS/credacct/config.toml"
+# config.toml-only (no credentials/ or oauth/): no login state, still copies.
+printf 'model="x"\n' > "$STUBS/credapi/config.toml"
+printf 'device\n' > "$STUBS/credapi/device_id"
 printf 'agy-secret-token\n' > "$STUBS/credagy/antigravity-oauth-token"
 printf 'iid\n' > "$STUBS/credagy/installation_id"
 printf '{}\n' > "$STUBS/credagy/settings.json"
@@ -85,7 +88,9 @@ for R in kimi agy; do
     assert_not_contains "$A" "$STUBS/cred$R" "$R preflight argv has no credential dir bind"
     assert_not_contains "$A" "$STUBS/hostrepo" "$R preflight argv has no repo path"
     assert_not_contains "$A" "$STUBS/prompt.txt" "$R preflight argv has no prompt/packet bind"
-    assert_not_contains "$A" "$HOME" "$R preflight argv has no real HOME path"
+    # The seat HOME is bound to the sandbox HOME ($HOME expands to the
+    # disposable $HOOK_HOME, never the uid's real passwd home).
+    assert_not_contains "$A" "$AUTOPILOT_TEST_REAL_HOME" "$R preflight argv has no real HOME path"
     # no `--ro-bind / /` pair
     if args_lines "$CAP/args.bin" | awk 'prev=="--ro-bind"&&$0=="/"{getline n; if(n=="/")f=1} {prev=$0} END{exit f?0:1}'; then
       fail "$R preflight argv contains --ro-bind / /"
@@ -171,7 +176,7 @@ assert_not_contains "$(args_lines "$TEST_TMP/pf-elf2/args.bin")" "/opt/node" "ki
 set +e
 run_fake "$TEST_TMP/l-elf" 0 "$LAUNCHER" --profile kimi --prompt-file "$STUBS/prompt.txt" \
   --out "$TEST_TMP/l-elf.out" --err "$TEST_TMP/l-elf.err" --timeout 20s --model kimi-code/k3 \
-  --bin "$STUBS/kimielf/bin/kimi" --cred-dir "$STUBS/credkimi" > "$TEST_TMP/l-elf.json"
+  --bin "$STUBS/kimielf/bin/kimi" --cred-dir "$STUBS/credapi" > "$TEST_TMP/l-elf.json"
 assert_eq "0" "$?" "kimi ELF launch with fake bwrap exits 0"
 set -e
 I="$(cat "$TEST_TMP/l-elf/inner.txt")"
@@ -179,7 +184,7 @@ assert_contains "$I" "/opt/kimibin" "kimi ELF inner argv execs /opt/kimibin"
 assert_not_contains "$I" "/opt/node" "kimi ELF inner argv has no node"
 assert_contains "$I" "--agent-file" "kimi ELF inner argv keeps the tool-less agent"
 assert_not_contains "$I" "PROMPT-BODY" "kimi ELF prompt text is not in host-visible argv"
-assert_not_contains "$(args_lines "$TEST_TMP/l-elf/args.bin")" "$STUBS/credkimi" "kimi ELF launch argv never names the credential source"
+assert_not_contains "$(args_lines "$TEST_TMP/l-elf/args.bin")" "$STUBS/credapi" "kimi ELF launch argv never names the credential source"
 # Node layout PATH/argv unchanged
 set +e
 run_fake "$TEST_TMP/pf-node" 0 "$LAUNCHER" --preflight --profile kimi "${DENY_ARGS[@]}" \
@@ -192,7 +197,7 @@ assert_contains "$(args_lines "$TEST_TMP/pf-node/args.bin")" "/opt/node/bin:/usr
 set +e
 run_fake "$TEST_TMP/l-kimi" 0 "$LAUNCHER" --profile kimi --prompt-file "$STUBS/prompt.txt" \
   --out "$TEST_TMP/l-kimi.out" --err "$TEST_TMP/l-kimi.err" --timeout 20s --model kimi-code/k3 \
-  --bin "$STUBS/nodedir/lib/kimi/main.mjs" --node-dir "$STUBS/nodedir" --cred-dir "$STUBS/credkimi" \
+  --bin "$STUBS/nodedir/lib/kimi/main.mjs" --node-dir "$STUBS/nodedir" --cred-dir "$STUBS/credapi" \
   --seat-root "$TEST_TMP/seat-l-kimi" --keep-seat > "$TEST_TMP/l-kimi.json"
 RC=$?
 set -e
@@ -200,17 +205,40 @@ assert_eq "0" "$RC" "kimi launch with fake bwrap exits 0"
 A="$(args_lines "$TEST_TMP/l-kimi/args.bin")"
 assert_contains "$A" "/opt/node" "kimi launch binds the node dir at /opt/node"
 assert_contains "$A" "--hostname" "kimi launch argv has --hostname"
-assert_not_contains "$A" "$STUBS/credkimi" "kimi launch argv never names the credential source"
+assert_not_contains "$A" "$STUBS/credapi" "kimi launch argv never names the credential source"
 assert_not_contains "$A" "$STUBS/hostrepo" "kimi launch argv has no repo path"
 I="$(cat "$TEST_TMP/l-kimi/inner.txt")"
 assert_contains "$I" "-m" "kimi inner argv has -m"
 assert_contains "$I" "kimi-code/k3" "kimi inner argv has the model"
 assert_contains "$I" "--agent-file" "kimi inner argv selects the tool-less agent file"
 assert_not_contains "$I" "PROMPT-BODY" "kimi prompt text is not in host-visible argv"
-assert_file_exists "$TEST_TMP/seat-l-kimi/home/.kimi-code/credentials/token" "kimi credential copied on launch path"
-assert_file_exists "$TEST_TMP/seat-l-kimi/home/.kimi-code/config.toml" "kimi config copied on launch path"
+assert_file_exists "$TEST_TMP/seat-l-kimi/home/.kimi-code/config.toml" "kimi config.toml-only login copies on launch path"
+assert_file_exists "$TEST_TMP/seat-l-kimi/home/.kimi-code/device_id" "kimi device_id copies with a config.toml-only login"
+assert_file_absent "$TEST_TMP/seat-l-kimi/home/.kimi-code/credentials" "config.toml-only seat has no credentials dir"
+assert_file_absent "$TEST_TMP/seat-l-kimi/home/.kimi-code/oauth" "config.toml-only seat has no oauth dir"
 assert_contains "$(cat "$TEST_TMP/l-kimi.json")" '"seat_root_removed": false' "kept seat reported for the audit"
 rm -rf "$TEST_TMP/seat-l-kimi"
+
+# kimi account login (credentials/ or oauth/ present): refuse BEFORE the engine starts.
+# The fake bwrap must never be invoked and the original stays byte-identical.
+ACCT_BEFORE="$(sha256sum "$STUBS/credacct/credentials/token" "$STUBS/credacct/oauth/state" "$STUBS/credacct/config.toml" | sha256sum)"
+set +e
+run_fake "$TEST_TMP/l-acct" 0 "$LAUNCHER" --profile kimi --prompt-file "$STUBS/prompt.txt" \
+  --out "$TEST_TMP/l-acct.out" --err "$TEST_TMP/l-acct.err" --timeout 20s --model kimi-code/k3 \
+  --bin "$STUBS/nodedir/lib/kimi/main.mjs" --node-dir "$STUBS/nodedir" --cred-dir "$STUBS/credacct" \
+  --seat-root "$TEST_TMP/seat-l-acct" --keep-seat > "$TEST_TMP/l-acct.json" 2> "$TEST_TMP/l-acct.launch-err"
+ACCT_RC=$?
+set -e
+assert_neq "0" "$ACCT_RC" "kimi account login refuses the launch"
+assert_contains "$(cat "$TEST_TMP/l-acct.launch-err")" "隔離環境暫不支援" "kimi account-login refusal names the isolation gap"
+assert_contains "$(cat "$TEST_TMP/l-acct.launch-err")" "docs/dev/login-copies.md" "kimi account-login refusal points at login-copies.md"
+assert_file_absent "$TEST_TMP/l-acct/args.bin" "kimi account login never reaches bwrap (engine not started)"
+assert_file_absent "$TEST_TMP/seat-l-acct/home/.kimi-code" "kimi account login copies nothing into the seat"
+assert_not_contains "$(cat "$TEST_TMP/l-acct.launch-err")" "FAKE-KIMI-CRED" "kimi account-login refusal prints no credential bytes"
+assert_not_contains "$(cat "$TEST_TMP/l-acct.launch-err")" "FAKE-KIMI-OAUTH" "kimi account-login refusal prints no oauth bytes"
+[ "$(sha256sum "$STUBS/credacct/credentials/token" "$STUBS/credacct/oauth/state" "$STUBS/credacct/config.toml" | sha256sum)" = "$ACCT_BEFORE" ] \
+  || fail "kimi account login changed the original credential files"
+rm -rf "$TEST_TMP/seat-l-acct"
 
 # kimi effort: --clearenv drops everything, so the effort must be re-set INSIDE the seat or the
 # seat's copied config.toml default_effort (max) silently wins over the seat's declared tier.
@@ -218,7 +246,7 @@ assert_not_contains "$A" "KIMI_MODEL_THINKING_EFFORT" "kimi launch without --kim
 set +e
 run_fake "$TEST_TMP/l-kimi-eff" 0 "$LAUNCHER" --profile kimi --prompt-file "$STUBS/prompt.txt" \
   --out "$TEST_TMP/l-kimi-eff.out" --err "$TEST_TMP/l-kimi-eff.err" --timeout 20s --model kimi-code/k3 --kimi-effort high \
-  --bin "$STUBS/nodedir/lib/kimi/main.mjs" --node-dir "$STUBS/nodedir" --cred-dir "$STUBS/credkimi" \
+  --bin "$STUBS/nodedir/lib/kimi/main.mjs" --node-dir "$STUBS/nodedir" --cred-dir "$STUBS/credapi" \
   --seat-root "$TEST_TMP/seat-l-kimi-eff" > "$TEST_TMP/l-kimi-eff.json"
 assert_eq "0" "$?" "kimi launch with --kimi-effort high exits 0"
 set -e
@@ -227,7 +255,7 @@ rm -rf "$TEST_TMP/seat-l-kimi-eff"
 set +e
 run_fake "$TEST_TMP/l-kimi-bad" 0 "$LAUNCHER" --profile kimi --prompt-file "$STUBS/prompt.txt" \
   --out "$TEST_TMP/l-kimi-bad.out" --err "$TEST_TMP/l-kimi-bad.err" --timeout 20s --model kimi-code/k3 --kimi-effort medium \
-  --bin "$STUBS/nodedir/lib/kimi/main.mjs" --node-dir "$STUBS/nodedir" --cred-dir "$STUBS/credkimi" \
+  --bin "$STUBS/nodedir/lib/kimi/main.mjs" --node-dir "$STUBS/nodedir" --cred-dir "$STUBS/credapi" \
   --seat-root "$TEST_TMP/seat-l-kimi-bad" > "$TEST_TMP/l-kimi-bad.json" 2> "$TEST_TMP/l-kimi-bad.err2"
 BAD_RC=$?
 set -e
@@ -303,12 +331,27 @@ assert_eq "3" "$RC" "agy over-ceiling prompt exits 3"
 assert_contains "$(cat "$TEST_TMP/l-agy-ceil.err")" "agy_stdin_ceiling" "agy over-ceiling prompt names agy_stdin_ceiling"
 assert_file_absent "$TEST_TMP/l-agy-ceil/args.bin" "agy over-ceiling prompt never reaches bwrap"
 
-# ---------- Part A: codex profile byte-identical to base ----------
+# ---------- Part A: codex profile byte-identical to HEAD ----------
+# The oracle is HEAD's launcher, not a pinned old SHA: the leak redaction
+# (9f85bd3fe9) replaced the literal original seat path with $HOME, so a
+# byte-identical comparison against 53ddc02f is red on HEAD itself. The
+# login-copy gate changes only what lands in the seat, never the bwrap argv
+# or the inner argv.
 BASEDIR="$TEST_TMP/base-launcher/lib"
 mkdir -p "$BASEDIR"
-git -C "$REPO_ROOT" show "$BASE_SHA:scripts/lib/cleanroom-launch.sh" > "$BASEDIR/cleanroom-launch.sh" 2>/dev/null \
-  || fail "cannot extract base launcher at $BASE_SHA (need full history)"
+git -C "$REPO_ROOT" show "HEAD:scripts/lib/cleanroom-launch.sh" > "$BASEDIR/cleanroom-launch.sh" 2>/dev/null \
+  || fail "cannot extract HEAD launcher"
 cp "$REPO_ROOT/scripts/lib/json-emit.sh" "$BASEDIR/json-emit.sh"; cp "$REPO_ROOT/scripts/lib/agy-timeout.sh" "$BASEDIR/"
+cp "$REPO_ROOT/scripts/lib/codex-no-fast.sh" "$BASEDIR/"; cp "$REPO_ROOT/scripts/lib/agy-model-alias.sh" "$BASEDIR/"
+cp "$REPO_ROOT/scripts/lib/nonclaude-home-deny.sh" "$BASEDIR/"
+# The base launcher resolves login-copy.js from its own directory ($_SELF),
+# so HEAD's copy travels with the extracted launcher — when HEAD has one.
+# A HEAD predating login-copy.js has no copy to extract: the base launcher
+# then resolves nothing, and the comparison still runs (it fails only if the
+# new launcher behaves differently without a copy to read).
+if ! git -C "$REPO_ROOT" show "HEAD:scripts/lib/login-copy.js" > "$BASEDIR/login-copy.js" 2>/dev/null; then
+  rm -f "$BASEDIR/login-copy.js"
+fi
 chmod +x "$BASEDIR/cleanroom-launch.sh"
 BASE_L="$BASEDIR/cleanroom-launch.sh"
 
@@ -317,7 +360,18 @@ codex_capture() { # launcher tag rc mode -> writes $TEST_TMP/cx-<tag>/{args.bin,
   rm -rf "$seat" "$cap"; mkdir -p "$cap"
   local bd="$TEST_TMP/cx-bin"; mkdir -p "$bd"; printf 'x\n' > "$bd/codex"
   local pk="$TEST_TMP/cx-pkt"; mkdir -p "$pk/tree"; printf 'pkt\n' > "$pk/tree/f"
-  printf 'p\n' > "$TEST_TMP/cx-prompt"; printf '{}\n' > "$TEST_TMP/cx-auth"
+  printf 'p\n' > "$TEST_TMP/cx-prompt"
+  # Both sides get the SAME real-format login file (access_token is a JWT
+  # carrying exp, built at runtime, never a hardcoded token): a launcher
+  # without the expiry gate copies the file verbatim and admits any format,
+  # the gated launcher admits this shape, so the base-vs-new comparison stays
+  # about bwrap/inner argv only — whether the lane is committed or not.
+  node -e '
+    const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp:32503680000})}.FAKE-SIGNATURE-NOT-REAL`;
+    require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+      tokens: { id_token: "FAKE-ID-NOT-REAL", access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL", account_id: "FAKE-ACCOUNT-NOT-REAL" } }) + "\n", { mode: 0o600 });
+  ' "$TEST_TMP/cx-auth"
   set +e
   if [ "$mode" = pf ]; then
     FAKE_BWRAP_CAPTURE="$cap" FAKE_BWRAP_RC="$rc" "$l" --preflight --deny-path "$STUBS/hostrepo" \
@@ -363,6 +417,7 @@ fi
 # negative control: a credential bind injected into the preflight argv fails the assertion helper
 CRED_MUT="$TEST_TMP/credmut/lib"; mkdir -p "$CRED_MUT"
 cp "$REPO_ROOT/scripts/lib/json-emit.sh" "$CRED_MUT/json-emit.sh"; cp "$REPO_ROOT/scripts/lib/agy-containment.js" "$CRED_MUT/"; cp "$REPO_ROOT/scripts/lib/agy-timeout.sh" "$CRED_MUT/"
+cp "$REPO_ROOT/scripts/lib/codex-no-fast.sh" "$CRED_MUT/"; cp "$REPO_ROOT/scripts/lib/agy-model-alias.sh" "$CRED_MUT/"; cp "$REPO_ROOT/scripts/lib/nonclaude-home-deny.sh" "$CRED_MUT/"
 sed_mutant "$LAUNCHER" "$CRED_MUT/cleanroom-launch.sh" 's#^    write_runner_probe$#    write_runner_probe; CRED_DIR="'"$STUBS/credagy"'"; copy_runner_credentials#'
 chmod +x "$CRED_MUT/cleanroom-launch.sh"
 set +e
@@ -412,7 +467,7 @@ export TEST_ENV_LEAK_CANARY=leak-me
 for R in kimi agy; do
   OUT="$TEST_TMP/rb-$R.out"
   if [ "$R" = kimi ]; then
-    EXTRA=(--bin "$STUBS/rb/nodedir/lib/kimi/main.mjs" --node-dir "$STUBS/rb/nodedir" --cred-dir "$STUBS/credkimi")
+    EXTRA=(--bin "$STUBS/rb/nodedir/lib/kimi/main.mjs" --node-dir "$STUBS/rb/nodedir" --cred-dir "$STUBS/credapi")
   else
     EXTRA=(--bin "$STUBS/rb/agy" --effort low --cred-dir "$STUBS/credagy")
   fi

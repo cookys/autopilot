@@ -283,9 +283,45 @@ fi
 
 guards+=(no-op-rerun-guard)
 for hook in "${guards[@]}"; do
-  if grep -qF "\"command\": \"sh \${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh $hook\"" "$REPO_ROOT/hooks/hooks.json" &&
-     [ -f "$REPO_ROOT/hooks/$hook.js" ]; then
-    ok "$hook registration and script"
+  if timeout 10 node - "$REPO_ROOT/hooks/hooks.json" "$hook" <<'EOF'
+const h = require(process.argv[2]);
+const hook = process.argv[3];
+const commands = [];
+(function visit(v) {
+  if (Array.isArray(v)) v.forEach(visit);
+  else if (v && typeof v === 'object') {
+    if (typeof v.command === 'string') commands.push(v.command);
+    Object.values(v).forEach(visit);
+  }
+})(h);
+function wrappersExact(command, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const expected = new RegExp('(^|[\\s;&|({])sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');
+  const all = command.match(/fleet-hook-run\.sh/g) || [];
+  const good = command.match(expected) || [];
+  return all.length > 0 && all.length === good.length;
+}
+const matched = commands.filter((c) => c.includes('fleet-hookq') && c.includes('fleet-hook-run.sh ' + hook));
+const longer = matched[0] && matched[0].replace('sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh', 'bash ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh');
+const ok = matched.some((c) => wrappersExact(c, hook)) &&
+  !!longer && longer !== matched[0] && !wrappersExact(longer, hook);
+const dollarSh = matched[0] && matched[0].replace(
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+);
+const computedSh = matched[0] && matched[0].replace(
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $(printf ba)sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+);
+process.exit(ok && !!dollarSh && dollarSh !== matched[0] && !wrappersExact(dollarSh, hook) &&
+  !!computedSh && computedSh !== matched[0] && !wrappersExact(computedSh, hook) ? 0 : 1);
+EOF
+  then
+    if [ -f "$REPO_ROOT/hooks/$hook.js" ]; then
+      ok "$hook registration and script"
+    else
+      no "$hook registration and script"
+    fi
   else
     no "$hook registration and script"
   fi
@@ -413,13 +449,51 @@ function visit(value) {
   }
 }
 visit(manifest);
+assert.equal(commands.filter((c) => c.includes('fleet-hookq')).length, 4, 'exactly four direct fleet-hookq registrations');
+function wrappersExact(command, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const expected = new RegExp('(^|[\\s;&|({])sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');
+  const all = command.match(/fleet-hook-run\.sh/g) || [];
+  const good = command.match(expected) || [];
+  return all.length > 0 && all.length === good.length;
+}
 for (const name of [
   'bash-test-timeout-guard',
+  'no-op-rerun-guard',
 ]) {
-  const command = 'sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ' + name;
-  assert.ok(commands.includes(command), `missing ${name}`);
-  assert.equal(unwrapHookCommand(command), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/' + name + '.js');
+  const matching = commands.filter((c) => c.includes('fleet-hookq') && c.includes(name));
+  assert.ok(matching.length > 0, `missing ${name}`);
+  for (const command of matching) {
+    assert.ok(wrappersExact(command, name), `wrapper path must be exactly sh \${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ${name}`);
+    assert.equal(unwrapHookCommand(command), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/' + name + '.js');
+  }
 }
+const noopRegistration = commands.find((c) => c.includes('fleet-hookq') && c.includes('no-op-rerun-guard'));
+assert.ok(noopRegistration, 'missing no-op-rerun-guard registration for negative control');
+const mutatedNoop = noopRegistration.replace(
+  '${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+  '${CLAUDE_PLUGIN_ROOT}/missing/fleet-hook-run.sh',
+);
+assert.notEqual(mutatedNoop, noopRegistration, 'negative control mutation must change the no-op-rerun-guard command');
+assert.equal(wrappersExact(mutatedNoop, 'no-op-rerun-guard'), false, 'negative control: missing wrapper path must be rejected');
+const longerNoop = noopRegistration.replace(
+  'sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+  'bash ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+);
+assert.notEqual(longerNoop, noopRegistration, 'negative control mutation must replace sh with a longer filename');
+assert.equal(wrappersExact(longerNoop, 'no-op-rerun-guard'), false, 'negative control: a longer filename ending in sh must be rejected');
+const dollarShNoop = noopRegistration.replace(
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+);
+assert.notEqual(dollarShNoop, noopRegistration, 'negative control mutation must replace the capability-path exec sh with exec $sh');
+assert.equal(wrappersExact(dollarShNoop, 'no-op-rerun-guard'), false, 'negative control: capability fallback via $sh must be rejected');
+const computedShNoop = noopRegistration.replace(
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $(printf ba)sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+);
+assert.notEqual(computedShNoop, noopRegistration, 'negative control mutation must replace the capability-path exec sh with exec $(printf ba)sh');
+assert.equal(wrappersExact(computedShNoop, 'no-op-rerun-guard'), false, 'negative control: capability fallback via $(printf ba)sh must be rejected');
 assert.equal(
   unwrapHookCommand('sh "x/hooks/fleet-hook-run.sh" foo extra'),
   'node "x/hooks/foo.js" extra'

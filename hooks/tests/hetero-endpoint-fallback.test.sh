@@ -7,6 +7,7 @@
 # reconciliation counts fell_back apart from ordinary dispatches.
 # No real network: 127.0.0.1 only. No real runner: stub codex, bwrap, and claude on PATH.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \
   AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT \
   AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH REVIEW_LOOP_CONFIG_OVERRIDE \

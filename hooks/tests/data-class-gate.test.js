@@ -39,10 +39,12 @@ test('private lane refuses cloud Chinese models, allows Claude / OpenAI / Google
   for (const e of PRIV_ALLOWED) assert.strictEqual(check(['--lane', 'priv', '--engine', e]).status, 0, `private lane must allow ${e}`);
 });
 
-test('308 acceptance (real registry): codex allowed, z.ai refused, local GLM allowed', () => {
+test('unregistered lane acceptance (real registry): codex allowed, z.ai refused, local GLM allowed', () => {
   const real = { ...process.env, HOME, AUTOPILOT_HOME, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' };
   delete real.AUTOPILOT_DATA_CLASS_LANES_PATH;
-  for (const lane of ['308', 'mple2', 'msn', 'thinksmart', 'alfred']) {
+  // Fake names only: unregistered lanes are private by default, so the same verdicts hold for any
+  // name absent from the registry.
+  for (const lane of ['private-demo', 'private-demo-2']) {
     assert.strictEqual(check(['--lane', lane, '--engine', 'codex', '--model', 'gpt-6.1-sol'], real).status, 0, `${lane} via codex`);
     assert.strictEqual(check(['--lane', lane, '--engine', 'glm-5.4', '--endpoint', 'glm-zai'], real).status, 3, `${lane} via z.ai`);
     assert.strictEqual(check(['--lane', lane, '--engine', 'glm-5.3-flash', '--endpoint', 'local-glm'], real).status, 0, `${lane} via local GLM`);
@@ -160,7 +162,7 @@ const REAL_LANE_ENV = (() => {
 })();
 const DS = 'opencode-go/deepseek-v4.1-flash';
 const CODE_LANES = ['autopilot', 'fleet', 'autopilot--claude', 'fleet--claude'];
-const BARRED_LANES = ['308', 'hangar', 'mnemos', 'nobody'];
+const BARRED_LANES = ['private-demo', 'hangar', 'nobody'];
 
 test('deepseek code on fleet/autopilot seat lanes is allowed, same as kimi and minimax', () => {
   for (const lane of CODE_LANES) {
@@ -185,6 +187,108 @@ test('deepseek stays refused on lanes that also refuse kimi and minimax', () => 
     assert.strictEqual(check(['--lane', lane, '--engine', 'kimi'], REAL_LANE_ENV).status, 3, `${lane} kimi`);
     assert.strictEqual(check(['--lane', lane, '--engine', 'minimax'], REAL_LANE_ENV).status, 3, `${lane} minimax`);
   }
+});
+
+// check-lane with --prompt-file and --repo-dir: the brief Lane and the repo-inferred lane
+// (laneFromRepo) both count, the stricter wins, and an uninferable repo (no remote / unknown
+// remote) is private. Fake remotes only in throwaway repos; AUTOPILOT_CONFIG_FILE is an empty
+// JSON, so originPins falls back to the defaults and no host config is read.
+const EMPTY_CONFIG = path.join(tmp, 'empty-config.json');
+fs.writeFileSync(EMPTY_CONFIG, '{}');
+const REPO_ENV = { ...REAL_LANE_ENV, AUTOPILOT_CONFIG_FILE: EMPTY_CONFIG };
+
+function gitIn(dir, ...args) {
+  return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+}
+function mkRepo(name, remoteUrl) {
+  const dir = path.join(tmp, name);
+  fs.mkdirSync(dir, { recursive: true });
+  assert.strictEqual(gitIn(dir, 'init', '-q').status, 0, `${name}: git init`);
+  if (remoteUrl !== null) {
+    assert.strictEqual(gitIn(dir, 'remote', 'add', 'origin', remoteUrl).status, 0, `${name}: remote add`);
+  }
+  return dir;
+}
+function briefFile(name, lane) {
+  const f = path.join(tmp, name);
+  fs.writeFileSync(f, `Lane: ${lane}\nEngine: sonnet\n\nbody\n`);
+  return f;
+}
+
+test('repo side blocks a cloud Chinese model when the brief Lane is internal (unknown remote)', () => {
+  const repo = mkRepo('repo-unknown-remote', 'https://github.com/example/private-project.git');
+  const b = briefFile('brief-autopilot-unknown-repo.md', 'autopilot');
+  const r = check(['--prompt-file', b, '--repo-dir', repo, '--engine', 'kimi'], REPO_ENV);
+  assert.strictEqual(r.status, 3, 'unknown remote must fail closed to private');
+  assert.match(r.stderr, /repo/, 'refusal must name the repo side');
+  assert.strictEqual(check(['--prompt-file', b, '--repo-dir', repo, '--engine', 'codex'], REPO_ENV).status, 0, 'codex allowed');
+  assert.strictEqual(check(['--prompt-file', b, '--repo-dir', repo, '--engine', 'grok-4.7'], REPO_ENV).status, 0, 'grok allowed');
+  assert.strictEqual(check(['--prompt-file', b, '--repo-dir', repo, '--engine', 'glm-5.3-flash', '--endpoint', 'local-glm'], REPO_ENV).status, 0, 'local GLM allowed');
+});
+
+test('repo side blocks a cloud Chinese model when the brief Lane is internal (no remote)', () => {
+  const repo = mkRepo('repo-no-remote', null);
+  const b = briefFile('brief-autopilot-noremote.md', 'autopilot');
+  const r = check(['--prompt-file', b, '--repo-dir', repo, '--engine', 'kimi'], REPO_ENV);
+  assert.strictEqual(r.status, 3, 'a repo with no remote must fail closed to private');
+  assert.match(r.stderr, /repo/, 'refusal must name the repo side');
+  assert.strictEqual(check(['--prompt-file', b, '--repo-dir', repo, '--engine', 'codex'], REPO_ENV).status, 0, 'codex allowed');
+  assert.strictEqual(check(['--prompt-file', b, '--repo-dir', repo, '--engine', 'grok-4.7'], REPO_ENV).status, 0, 'grok allowed');
+  assert.strictEqual(check(['--prompt-file', b, '--repo-dir', repo, '--engine', 'glm-5.3-flash', '--endpoint', 'local-glm'], REPO_ENV).status, 0, 'local GLM allowed');
+});
+
+test('autopilot repo (clone and linked worktree) keeps the brief Lane verdict', () => {
+  const repo = mkRepo('repo-autopilot', 'https://github.com/cookys/autopilot.git');
+  fs.writeFileSync(path.join(repo, 'README'), 'test\n');
+  assert.strictEqual(gitIn(repo, 'add', 'README').status, 0);
+  assert.strictEqual(gitIn(repo, '-c', 'user.name=test', '-c', 'user.email=test@test', 'commit', '-qm', 'init').status, 0);
+  const wt = path.join(tmp, 'repo-autopilot-wt');
+  assert.strictEqual(gitIn(repo, 'worktree', 'add', '-q', wt).status, 0, 'worktree add');
+  const b = briefFile('brief-autopilot-aprepo.md', 'autopilot');
+  for (const dir of [repo, wt]) {
+    assert.strictEqual(check(['--prompt-file', b, '--repo-dir', dir, '--engine', 'kimi'], REPO_ENV).status, 0, `${dir}: autopilot repo allows kimi`);
+  }
+});
+
+test('an unregistered brief Lane is still refused on an autopilot repo', () => {
+  const repo = mkRepo('repo-autopilot-2', 'https://github.com/cookys/autopilot.git');
+  const b = briefFile('brief-unregistered-aprepo.md', 'private-demo');
+  assert.strictEqual(check(['--prompt-file', b, '--repo-dir', repo, '--engine', 'kimi'], REPO_ENV).status, 3, 'unregistered Lane stays private on an autopilot repo');
+  assert.strictEqual(check(['--prompt-file', b, '--repo-dir', repo, '--engine', 'codex'], REPO_ENV).status, 0);
+});
+
+test('only --repo-dir (no --lane, no --prompt-file): autopilot clone and worktree allow cloud Chinese models', () => {
+  const repo = mkRepo('repo-autopilot-only-repo-dir', 'https://github.com/cookys/autopilot.git');
+  fs.writeFileSync(path.join(repo, 'README'), 'test\n');
+  assert.strictEqual(gitIn(repo, 'add', 'README').status, 0);
+  assert.strictEqual(gitIn(repo, '-c', 'user.name=test', '-c', 'user.email=test@test', 'commit', '-qm', 'init').status, 0);
+  const wt = path.join(tmp, 'repo-autopilot-only-repo-dir-wt');
+  assert.strictEqual(gitIn(repo, 'worktree', 'add', '-q', wt).status, 0, 'worktree add');
+  for (const dir of [repo, wt]) {
+    assert.strictEqual(check(['--repo-dir', dir, '--engine', 'kimi'], REPO_ENV).status, 0, `${dir}: autopilot repo allows kimi with no brief Lane`);
+    assert.strictEqual(check(['--repo-dir', dir, '--engine', DS], REPO_ENV).status, 0, `${dir}: deepseek code`);
+  }
+});
+
+test('--prompt-file without a Lane line: an autopilot repo decides alone', () => {
+  const repo = mkRepo('repo-autopilot-no-lane-brief', 'https://github.com/cookys/autopilot.git');
+  const f = path.join(tmp, 'brief-no-lane.md');
+  fs.writeFileSync(f, 'Engine: sonnet\nRole: inventory\nSize: S\n\nbody\n');
+  assert.strictEqual(check(['--prompt-file', f, '--repo-dir', repo, '--engine', 'kimi'], REPO_ENV).status, 0, 'no Lane line: repo decides');
+  assert.strictEqual(check(['--prompt-file', f, '--repo-dir', repo, '--engine', DS], REPO_ENV).status, 0, 'no Lane line: deepseek code');
+});
+
+test('only --repo-dir: an unrecognized repo is refused and the error names the repo decision', () => {
+  const repo = mkRepo('repo-unknown-only-repo-dir', 'https://github.com/example/private-project.git');
+  const r = check(['--repo-dir', repo, '--engine', 'kimi'], REPO_ENV);
+  assert.strictEqual(r.status, 3, 'unrecognized repo must fail closed');
+  assert.match(r.stderr, /repo/, 'refusal must name the repo side');
+  assert.match(r.stderr, /private/, 'repo data class must be stated');
+  assert.strictEqual(check(['--repo-dir', repo, '--engine', 'codex'], REPO_ENV).status, 0, 'codex allowed');
+  const noRemote = mkRepo('repo-noremote-only-repo-dir', null);
+  const r2 = check(['--repo-dir', noRemote, '--engine', 'kimi'], REPO_ENV);
+  assert.strictEqual(r2.status, 3, 'a repo with no remote must fail closed');
+  assert.match(r2.stderr, /repo/, 'refusal must name the repo side');
 });
 
 test('negative control: dropping the seat-lane registry rows turns the deepseek code positive red', () => {

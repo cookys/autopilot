@@ -23,4 +23,4 @@ scope:
 ```
 
 ## Review log
-- neon g1 SHIP-AS-IS（/fast/seats-twgame/tmp/gates/gwzx/g1.rv）。
+- neon g1 SHIP-AS-IS（/fast/seats-user/tmp/gates/gwzx/g1.rv）。

@@ -13,6 +13,9 @@ const SEL = path.join(__dirname, 'affected-suites.js');
 const SINGLE = path.join(__dirname, 'check-single-home.sh');
 const REAL_TASKSET = ['/usr/bin/taskset', '/bin/taskset'].find((p) => fs.existsSync(p));
 
+// written to the sandbox config, so the file-based (no env override) refusal stays covered
+const LISTED_HOT_HOST = 'host-e';
+
 function sandbox() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cpu-aff-'));
   const bin = path.join(home, 'bin');
@@ -20,8 +23,10 @@ function sandbox() {
   const log = path.join(home, 'taskset-argv');
   // The shim records argv, then passes through to the real taskset.
   fs.writeFileSync(path.join(bin, 'taskset'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nexec ${REAL_TASKSET} "$@"\n`, { mode: 0o755 });
+  fs.mkdirSync(path.join(home, '.autopilot'));
+  fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify({ hot_hosts: [LISTED_HOT_HOST] }));
   const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
-  for (const k of ['NODE_TEST_CONTEXT', 'NODE_TEST_WORKER_ID', 'AUTOPILOT_HOT_HOSTS', 'AUTOPILOT_HOSTNAME', 'AUTOPILOT_ALLOW_LONG_SUITE', 'AUTOPILOT_SUITE_CPUS', 'AUTOPILOT_TEST_JOBS']) delete env[k];
+  for (const k of ['NODE_TEST_CONTEXT', 'NODE_TEST_WORKER_ID', 'AUTOPILOT_CONFIG_FILE', 'AUTOPILOT_HOT_HOSTS', 'AUTOPILOT_HOSTNAME', 'AUTOPILOT_ALLOW_LONG_SUITE', 'AUTOPILOT_SUITE_CPUS', 'AUTOPILOT_TEST_JOBS']) delete env[k];
   return { home, log, env };
 }
 
@@ -40,10 +45,10 @@ test('no taskset on a non-hot host by default; a hot host pins 4 CPUs, AUTOPILOT
   const dir = makeRepo(); const sb = sandbox();
   try {
     // a big dev host keeps every core: pinning there only slows the merge gate
-    let r = run(dir, { ...sb.env, AUTOPILOT_HOSTNAME: 'devbox', AUTOPILOT_HOT_HOSTS: 'aimax395' });
+    let r = run(dir, { ...sb.env, AUTOPILOT_HOSTNAME: 'devbox', AUTOPILOT_HOT_HOSTS: 'host-e' });
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     assert.ok(!fs.existsSync(sb.log), 'non-hot host must not taskset');
-    r = run(dir, { ...sb.env, AUTOPILOT_HOSTNAME: 'aimax395', AUTOPILOT_HOT_HOSTS: 'aimax395' }, '--fast');
+    r = run(dir, { ...sb.env, AUTOPILOT_HOSTNAME: 'host-e', AUTOPILOT_HOT_HOSTS: 'host-e' }, '--fast');
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     const first = fs.readFileSync(sb.log, 'utf8').trim().split('\n');
     assert.ok(first.every((l) => /^-c \d+(,\d+){0,3} /.test(l)), first.join('|'));
@@ -57,7 +62,7 @@ test('no taskset on a non-hot host by default; a hot host pins 4 CPUs, AUTOPILOT
 test('hot host refuses a long run, lets --fast through; env list, bypass and non-hot host behave', () => {
   const dir = makeRepo(); const sb = sandbox();
   try {
-    const hot = { ...sb.env, AUTOPILOT_HOSTNAME: 'aimax395' };
+    const hot = { ...sb.env, AUTOPILOT_HOSTNAME: LISTED_HOT_HOST };
     let r = run(dir, hot);
     assert.strictEqual(r.status, 2, r.stdout + r.stderr);
     assert.match(r.stderr, /hot-host list/);
@@ -79,6 +84,25 @@ function allowedFile(sb, list) {
   fs.writeFileSync(f, `Name:\tx\nCpus_allowed_list:\t${list}\nMems_allowed:\t1\n`);
   return f;
 }
+
+test('no hot-host list at all prints one note on a long --run; a set list (even empty) or --fast does not', () => {
+  const sb = sandbox();
+  const dir = makeRepo();
+  try {
+    const note = /no hot-host list set/;
+    fs.rmSync(path.join(sb.home, '.autopilot', 'config.json'));
+    const unset = { ...sb.env, AUTOPILOT_HOSTNAME: 'devbox' };
+    let r = run(dir, unset);
+    assert.equal((r.stderr.match(/no hot-host list set/g) || []).length, 1, r.stderr);
+    r = run(dir, unset, '--fast');
+    assert.doesNotMatch(r.stderr, note);
+    r = run(dir, { ...unset, AUTOPILOT_HOT_HOSTS: '' });
+    assert.doesNotMatch(r.stderr, note);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(sb.home, { recursive: true, force: true });
+  }
+});
 
 test('taskset binds the first N CPUs of an injected Cpus_allowed_list (not 0-3); unparsable or missing list means no taskset', { skip: !REAL_TASKSET && 'no taskset' }, () => {
   const dir = makeRepo(); const sb = sandbox();

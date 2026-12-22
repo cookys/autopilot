@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hooks/lib/pm-own-fault-judge.js, hooks/pm-own-fault-gate.js, scripts/pm-own-fault-scan.js, their platforms/codex/plugin mirrors, hooks/tests/pm-own-fault-gate.test.js, and both script docs; evidence=all three codex mirrors match their source blobs identically (8dec3d1f13, aa94967a65, 979afd725f), readTail validates positive safe integer maxBytes, closes fd in finally, handles partial reads and drops truncated leading line cleanly when start > 0 while returning full content when size <= maxBytes, judge preserves has_mechanism (dispatch || planWrite || (commit && rulesWrite)) without relaxing existing gate conditions, pm-own-fault-scan.js validates CLI arguments and computes total_turns and hits dynamically from parsed turns, and the added unit test verifies bounded tail retention, excerpt, and tool_calls so reverting the fix turns the test red; conclusion=all P11T convergence requirements, mirror parity, dynamic counts, and gate preservation checks are satisfied with no in-scope MUST-FIX remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-WbjUV1",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-WbjUV1",
       "error": null,
       "usage": {
         "total_tokens": 21041,

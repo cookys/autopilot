@@ -162,6 +162,7 @@ MUTK="$MUTKDIR/seed-default-back.js"
 cp "$SCRIPT" "$MUTK"
 cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTKDIR/"
 cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTKDIR/" 2>/dev/null || true
+cp "$REPO_ROOT/scripts/lib/login-copy.js" "$MUTKDIR/"
 sed_mutate "$MUTK" 's/^  return list;$/  list.push({ source: "default", file: path.join(home, ".claude", ".credentials.json") });\n  return list;/'
 node "$MUTK" --check >/dev/null 2>"$TEST_TMP/k-nc.err"
 assert_eq "$?" "0" "k-nc: the re-added-default mutant seeds from the HOME symlink (the fail-closed assertion above would be red on it)"
@@ -227,6 +228,7 @@ MUTL="$MUTLDIR/seed-default-back.js"
 cp "$SCRIPT" "$MUTL"
 cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTLDIR/"
 cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTLDIR/" 2>/dev/null || true
+cp "$REPO_ROOT/scripts/lib/login-copy.js" "$MUTLDIR/"
 sed_mutate "$MUTL" 's/^  return list;$/  list.push({ source: "default", file: path.join(home, ".claude", ".credentials.json") });\n  return list;/'
 reset_parent
 node "$MUTL" --parent "$PARENT" >/dev/null 2>"$TEST_TMP/l-nc.err"
@@ -317,6 +319,7 @@ cp "$REPO_ROOT/scripts/lib/personal-data-patterns.js" "$MUTHDIR/"
 cp "$REPO_ROOT/scripts/lib/outbound-secret-scan.js" "$MUTHDIR/" 2>/dev/null || true
 cp "$REPO_ROOT/scripts/lib/local-sandbox-roster.js" "$MUTHDIR/" 2>/dev/null || true
 cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTHDIR/" 2>/dev/null || true
+cp "$REPO_ROOT/scripts/lib/login-copy.js" "$MUTHDIR/"
 sed_mutate "$MUTH" 's/path.join(poolsDir({ env, home }), poolName, /path.join(home, ".claude-pools", poolName, /'
 rm -f "$TEST_TMP/helper-child-sha"
 JSONHNC="$(node "$MUTH" --parent "$PARENT" --json-source 2>/dev/null)"
@@ -334,6 +337,7 @@ MUT="$MUTDIR/seed-noclean.js"
 cp "$SCRIPT" "$MUT"
 cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTDIR/"
 cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTDIR/" 2>/dev/null || true
+cp "$REPO_ROOT/scripts/lib/login-copy.js" "$MUTDIR/"
 sed_mutate "$MUT" 's/fs\.rmSync(/(()=>{})(/'
 reset_parent
 node "$MUT" --exec --parent "$PARENT" -- true >/dev/null
@@ -376,6 +380,7 @@ MUTM="$MUTMDIR/seed-default-back-m.js"
 cp "$SCRIPT" "$MUTM"
 cp "$REPO_ROOT/scripts/lib/token-seat.js" "$MUTMDIR/"
 cp "$REPO_ROOT/scripts/lib/config-path.js" "$MUTMDIR/" 2>/dev/null || true
+cp "$REPO_ROOT/scripts/lib/login-copy.js" "$MUTMDIR/"
 sed_mutate "$MUTM" 's/^  return list;$/  list.push({ source: "default", file: path.join(home, ".claude", ".credentials.json") });\n  return list;/'
 reset_parent
 SHOTMNC="$(CLAUDE_CODE_OAUTH_TOKEN=fake-token-for-test node "$MUTM" --parent "$PARENT" 2>/dev/null)"
@@ -401,5 +406,34 @@ rm -rf "$(printf '%s' "$JSONN" | node -e 'let s="";process.stdin.on("data",d=>s+
 rm -rf "$POOLN"
 # restore the file baseline for any later case
 export CLAUDE_CONFIG_DIR="$REAL"
+
+# o. login-copy refusal removes only the dir this run just created: a
+# pre-existing sibling claude-config-* (a previous run's leftover) must
+# survive, and the fresh one must be gone. Near-expiry source (1 min) with a
+# 3600 s budget refuses in single-shot and --exec alike; the child never runs.
+EXPIRY_SOON="$(node -e 'process.stdout.write(String(Date.now() + 60000))')"
+printf '{"claudeAiOauth":{"accessToken":"FAKE-ACCESS-NOT-REAL","refreshToken":"FAKE-REFRESH-NOT-REAL","expiresAt":%s}}\n' "$EXPIRY_SOON" > "$REAL/.credentials.json"
+chmod 600 "$REAL/.credentials.json"
+export CLAUDE_CONFIG_DIR="$REAL"
+reset_parent
+mkdir -p "$PARENT/claude-config-sibling"
+printf '%s\n' '{"fake":"FAKE-sibling"}' > "$PARENT/claude-config-sibling/.credentials.json"
+node "$SCRIPT" --parent "$PARENT" --hard-seconds 3600 >/dev/null 2>"$TEST_TMP/o.err"
+assert_eq "$?" "2" "o: single-shot refuses a near-expiry login"
+assert_eq "$(left)" "1" "o: single-shot refusal leaves only the pre-existing sibling"
+assert_file_exists "$PARENT/claude-config-sibling/.credentials.json" "o: single-shot refusal does not touch the sibling dir"
+assert_contains "$(cat "$TEST_TMP/o.err")" "到期" "o: single-shot refusal names the expiry time"
+reset_parent
+mkdir -p "$PARENT/claude-config-sibling"
+printf '%s\n' '{"fake":"FAKE-sibling"}' > "$PARENT/claude-config-sibling/.credentials.json"
+rm -f "$TEST_TMP/o-child-ran"
+printf '#!/bin/sh\nprintf ran > "%s"\n' "$TEST_TMP/o-child-ran" > "$TEST_TMP/o-child.sh"
+chmod +x "$TEST_TMP/o-child.sh"
+node "$SCRIPT" --parent "$PARENT" --hard-seconds 3600 --exec -- "$TEST_TMP/o-child.sh" >/dev/null 2>"$TEST_TMP/o-exec.err"
+assert_eq "$?" "2" "o: --exec refuses a near-expiry login"
+assert_file_absent "$TEST_TMP/o-child-ran" "o: --exec refusal never starts the child"
+assert_eq "$(left)" "1" "o: --exec refusal leaves only the pre-existing sibling"
+assert_file_exists "$PARENT/claude-config-sibling/.credentials.json" "o: --exec refusal does not touch the sibling dir"
+rm -rf "$PARENT"/claude-config-*
 
 finalize_test

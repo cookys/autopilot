@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=wt_gitfile_check, _wt_safe_run, _wt_git, inline Node railGitArgs/railGitEnv git calls, all 11 gate/helper _wt_safe_run call sites, classify_outcome boundary handling, dispatch_detached_run declare -f export, scripts/platforms mirror parity, hooks/tests/dispatch-hetero-nested-git.test.sh, and scripts/dispatch-hetero-nested-git.test.js; evidence=scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh have identical git blob hashes (251de43a51..24f6890389), wt_gitfile_check uses BSD-compatible case-insensitive find with -mindepth 2 -iname .git -prune -print and fails closed on traversal error, _wt_safe_run preserves existing GIT_CONFIG_COUNT dynamically and disables system config, core.hooksPath, and core.fsmonitor across _wt_git and child gate scripts and is exported in dispatch_detached_run, and both tests fail if the nested_git guard is reverted or uses GNU-only -quit; conclusion=all in-scope correctness, security, mirror-parity, and negative-control requirements are satisfied with no MUST-FIX defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-odschu",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-odschu",
       "error": null,
       "usage": {
         "total_tokens": 32476,

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=S4 marker plus empty first_progress_at, S8 merged object plus empty next_step, grow/shrink/baseline exit codes, state write versus leave-untouched, single stdout line, fleet temp-file spawn and AUTOPILOT_FLEET_BIN failure, default state path, inventory contract; evidence=countS4/countS8/hasMarker/isBlank/run/parseTasks/loadFromFleet match the script header, tests assert first-run exit 1 with state {s4:1,s8:1}, S4 growth exit 0, unchanged and S8 shrink exit 1, bad JSON and fleet exit 3 keep state bytes and print one 讀取失敗 line, comment/title markers yield S4=2 and stage shape yields S8=2, default path is $HOME/.autopilot/state/convergence-readout.json, spawn uses an argv array with fixed tasks --all --json --open-only and O_EXCL 0600 temps, and both script copies are the same blob; conclusion=the frozen readout contract holds and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-dJQoBJ",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-dJQoBJ",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

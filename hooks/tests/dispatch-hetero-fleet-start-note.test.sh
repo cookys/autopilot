@@ -9,6 +9,7 @@
 # live hub refuses (next_step_required / ticket not running) and `>/dev/null 2>&1 || true`
 # hid — so patrols saw no progress. The stub never sees a `task comment`, so (a) is red.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \
   AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT \
@@ -39,6 +40,10 @@ cat > "$FLEET_STUB" <<'EOF'
 #!/usr/bin/env bash
 if [ -n "${FLEET_CALL_LOG:-}" ]; then
   { for a in "$@"; do printf '%s\x1f' "$a"; done; printf '\n'; } >> "$FLEET_CALL_LOG"
+fi
+if [ "${1:-}" = "whoami" ]; then
+  printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
 fi
 if [ "${1:-}" = "task" ] && [ "${2:-}" = "comment" ] && [ "${FLEET_STUB_FAIL_COMMENT:-0}" = "1" ]; then
   printf 'next_step_required\n' >&2

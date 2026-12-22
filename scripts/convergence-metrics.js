@@ -57,14 +57,14 @@
  *      when reconcile fails (unreadable fleet) the metric is null and skipped.reconcile is set.
  *      ticket-reconcile rejects bare member names, so a --seat without a slash is a member
  *      name and is qualified to ns/courier/member from the fleet's own roster — the same path
- *      lane-switch-preflight.js and usage-week-collect.js use: `fleet peers --json` parsed by
+ *      as usage-week-collect.js: `fleet peers --json` parsed by
  *      lib/fleet-peers.js (the courier comes from the roster row, never guessed; --peers-json
  *      FILE stands in for the fleet call). Zero or several matching rows, an unreadable
  *      roster, or a row without a courier leave it unqualifiable: the metric is null and
  *      skipped.reconcile_reason is `seat_not_qualified` (never a silent skip).
  *
  * --runs-dir resolution: --runs-dir flag, else $AUTOPILOT_DISPATCH_RUNS_DIR, else
- *   /fast/seats-twgame/tmp/autopilot-dispatch-runs, else lib/runtime-paths.js runsDir().
+ *   `dispatch_runs_dir` in ~/.autopilot/config.json, else lib/runtime-paths.js runsDir().
  * --repo resolution: --repo flag, else cwd. --seat has no default; metric 4 is null without it.
  * --window: --since/--until (ISO with timezone) decide the window and override --days (a
  *   --since without --until runs to now); both missing falls back to the last --days days.
@@ -94,7 +94,6 @@ const DAY_MS = 86400e3;
 const GIT_TIMEOUT_MS = 30000;
 const RECONCILE_TIMEOUT_MS = 120000;
 const PEERS_TIMEOUT_MS = 15000;
-const DEFAULT_RUNS_DIR_FALLBACK = '/fast/seats-twgame/tmp/autopilot-dispatch-runs';
 
 const DEFINITIONS = {
   review_rounds_p90: 'per-ticket review rounds = max(distinct review-manifest head shas with a parsed verdict (SHIP-AS-IS / FIX-THEN-SHIP; no_verdict runs did not reach a verdict and never consumed a round), in-window review-family steps (step started_at within the window; step without started_at falls back to its own file mtime) in the dispatch-ticket-<id>.json job file, git merge commits carrying Fleet-Task: <id>); p90 = nearest-rank ceil(0.9*n)',
@@ -167,7 +166,8 @@ function resolveRunsDir(opts, env) {
   if (opts.runsDir) return opts.runsDir;
   if (env.AUTOPILOT_DISPATCH_RUNS_DIR) return env.AUTOPILOT_DISPATCH_RUNS_DIR;
   try {
-    if (fs.existsSync(DEFAULT_RUNS_DIR_FALLBACK)) return DEFAULT_RUNS_DIR_FALLBACK;
+    const cfg = JSON.parse(fs.readFileSync(require('./lib/config-path.js').configPath({ env }), 'utf8'));
+    if (typeof cfg.dispatch_runs_dir === 'string' && fs.existsSync(cfg.dispatch_runs_dir)) return cfg.dispatch_runs_dir;
   } catch { /* fall through */ }
   try {
     // eslint-disable-next-line global-require
@@ -571,8 +571,8 @@ function reopenCount(tasksJsonPath, skipped, cutoffMs = -Infinity, untilMs = Inf
 
 // ---- metric 4: handin ready ------------------------------------------------------------------
 
-// The seat roster for qualification: `fleet peers --json` (the same read as lane-switch-preflight.js
-// and usage-week-collect.js: lib/fleet-read.js fleetBin, lib/fleet-peers.js parsePeers), or the
+// The seat roster for qualification: `fleet peers --json` (the same read as usage-week-collect.js:
+// lib/fleet-read.js fleetBin, lib/fleet-peers.js parsePeers), or the
 // --peers-json file when given (offline use, tests). Unreadable in any shape -> null.
 function peersRoster(opts, env) {
   if (opts.peersJson) {

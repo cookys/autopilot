@@ -14,6 +14,7 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 #      failure, and disabling the agy-only $HOME/.gemini bind fails when agy touches $HOME/.gemini.
 # Skipped when bwrap is missing or cannot create a user namespace on this host.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 if ! command -v bwrap >/dev/null 2>&1; then
   echo "SKIP [hetero-fallback-sandbox-agy] bwrap not installed on host"

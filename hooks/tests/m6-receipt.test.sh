@@ -35,6 +35,18 @@ node -e '
   process.exit(ok ? 0 : 1);' "$OUT/mech-receipt-demo.json" "$TIP" "$PLAN_SHA" "$PM"
 assert_eq "$?" "0" "positive: receipt fields match the gate precedent"
 
+# a review JSON and a note that carry host names and private paths are written with placeholders
+printf '{"strong":["testhost-a"],"contextual":[]}' > "$TEST_TMP/hosts.json"
+SEAT_ROOT="/fast/seats-demo1"; home_root=/home; HOME_DIR="$home_root/demouser"
+printf '{"runner":"grok","model":"grok-4.7","status":"reviewed","verdict":"SHIP-AS-IS","findings":"ran on testhost-a","findings_list":[{"path":"%s/a.js"}],"raw_log":"%s/tmp/review-log","head_sha":"%s"}\n' "$HOME_DIR" "$SEAT_ROOT" "$TIP" > "$TEST_TMP/review-names.json"
+POUT="$TEST_TMP/out-names"
+po=$(AUTOPILOT_LEAK_GUARD_HOSTS="$TEST_TMP/hosts.json" "$SCRIPT" --repo-root "$R" --out-dir "$POUT" --plan "docs/plan.md@$PLAN_SHA" --id demo --impl-branch feat --review-json "$TEST_TMP/review-names.json" --pm-msg "$PM" --note "see $SEAT_ROOT/x on testhost-a" 2>&1)
+assert_eq "$?" "0" "names: exit 0 ($po)"
+written="$(cat "$POUT/mech-receipt-demo.json" "$POUT/trio-demo.json")"
+for word in testhost-a "$SEAT_ROOT" "$HOME_DIR"; do assert_not_contains "$written" "$word" "names: receipt does not carry $word"; done
+assert_contains "$written" "/fast/seats-user/tmp/review-log" "names: the log path keeps its tail"
+assert_contains "$written" "$TIP" "names: the head sha is unchanged"
+
 # the receipt it writes passes the real gate
 printf 'Plan: autopilot:docs/plan.md@%s#demo\n' "$PLAN_SHA" > "$TEST_TMP/msg.txt"
 (cd "$R" && node -e '

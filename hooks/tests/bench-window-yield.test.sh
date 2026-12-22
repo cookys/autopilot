@@ -2,6 +2,7 @@
 #!/usr/bin/env bash
 # Yield to fleet lock strix-bench-window before dispatch or the suite runner.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 unset CLAUDE_CODE_SESSION_ID AUTOPILOT_SESSION_ID CLAUDE_PID TMUX_PANE
 unset AUTOPILOT_TEST_SNAPSHOT_ROOT

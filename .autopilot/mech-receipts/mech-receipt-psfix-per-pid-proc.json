@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=declare -f lists in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh; _worker_has_busy_descendant starttime, children, zombie, setsid/sudo hop, and fail-closed returns; parity scenarios for unreadable children, wrapper, zombie-only, live tool, and reused starttime; delta kill/ps/BFS and wta export lines; evidence=both copies add _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook beside dispatch_residue_closeout while the _wt_* helpers stay on that list; rc 1 or WORKER_RP_START mismatch returns 1, rc 2 or unreadable children returns 0, state Z is skipped, hop continues only when comm is setsid or sudo and live==1, and any other live non-zombie child returns 0; those five expectations are what the new/updated parity checks assert, and the delta adds no ps/pgrep, no pid/pgid walk, and no kill; conclusion=both MUST-FIX items are fixed in the two script copies, the new branches do not mis-kill or stick always-busy or always-idle under the spec, and wta/lanekit closeout exports stay intact, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-vHnAkm",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-vHnAkm",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

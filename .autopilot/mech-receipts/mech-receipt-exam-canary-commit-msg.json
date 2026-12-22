@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=run_wrapper_diff_secret_scan range-message gate and classify_outcome wrapper-commit gate in scripts/dispatch-hetero.sh and platforms/codex/plugin/scripts/dispatch-hetero.sh, plus case D in hooks/tests/dispatch-hetero-canary-env-name.test.sh; evidence=both copies reject when HETERO_CANARY_ENV_NAME is non-empty and git log %B/%an/%cn of the delivered range contains that fixed string (self-commit sets WRAPPER_SECRET_REJECTED and returns 1; wrapper path requires WRAPPER_COMMITTED=1 and HEAD_SHA!=DIFF_BASE_SHA, then sets OUTCOME_STATUS=secret_in_diff and OUTCOME_EXIT=1 before the outcome reset); an empty canary skips both gates; case D appends only the canary into AUTOPILOT_EVIDENCE_NOTES, writes a clean ok.js, and asserts status secret_in_diff with a non-zero exit; conclusion=the message-only canary leak is failed closed on the self-commit range path and the edit-only wrapper commit path, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Bw6INi",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-Bw6INi",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

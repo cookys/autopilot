@@ -77,8 +77,15 @@ function fx(name = 'plain') {
   for (const args of [['init', '-q', '-b', 'develop'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init']]) {
     assert.strictEqual(spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).status, 0);
   }
+  const fakeEngines = path.join(base, 'fake-engines');
+  const fakeEngineLog = path.join(base, 'fake-engine-calls.log');
+  fs.mkdirSync(fakeEngines, { recursive: true });
+  for (const name of ['grok', 'codex', 'agy', 'opencode', 'claude']) {
+    fs.writeFileSync(path.join(fakeEngines, name),
+      `#!/bin/sh\nprintf '%s\\n' "${name} $*" >> "${fakeEngineLog}"\nexit 0\n`, { mode: 0o755 });
+  }
   const env = {
-    PATH: process.env.PATH,
+    PATH: `${fakeEngines}:${process.env.PATH}`,
     LANG: 'C',
     HOME: home,
     CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
@@ -90,7 +97,7 @@ function fx(name = 'plain') {
     AUTOPILOT_RUNS_WATCH_AUTOSTART: '0',
     AUTOPILOT_SESSION_ID: 'smp-session',
   };
-  return { base, repo, markers, home, live, env, marker: path.join(markers, 'smp-session.json') };
+  return { base, repo, markers, home, live, env, fakeEngines, fakeEngineLog, marker: path.join(markers, 'smp-session.json') };
 }
 test.after(() => { for (const b of bases) fs.rmSync(b, { recursive: true, force: true }); });
 
@@ -228,8 +235,12 @@ function fleetStub(f) {
 
 function hetero(f, markerDir, extra = [], branch = 'feat/plain') {
   fs.writeFileSync(path.join(f.base, 'prompt.txt'), 'p\n');
-  return spawnSync(HETERO, ['--branch', branch, '--prompt-file', path.join(f.base, 'prompt.txt'), '--agy-bin', '/bin/true', ...extra], {
-    cwd: f.repo, encoding: 'utf8', env: { ...f.env, AUTOPILOT_SESSION_ID: '', AUTOPILOT_SESSION_MODE_DIR: markerDir, AUTOPILOT_FLEET_TASK: '01M8F07XTZQTASV1TWZYKN9P3D', FLEET_BIN: fleetStub(f) },
+  const lockDir = path.join(f.base, 'ticket-locks');
+  fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+  const capabilityDir = path.join(f.base, 'capability');
+  fs.mkdirSync(capabilityDir, { recursive: true, mode: 0o700 });
+  return spawnSync(HETERO, ['--branch', branch, '--prompt-file', path.join(f.base, 'prompt.txt'), '--agy-bin', '/bin/true', '--runner', 'agy', '--pin-reason', 'plain-session-marker-test', ...extra], {
+    cwd: f.repo, encoding: 'utf8', env: { ...f.env, AUTOPILOT_SESSION_ID: '', AUTOPILOT_SESSION_MODE_DIR: markerDir, AUTOPILOT_FLEET_TASK: '01M8F07XTZQTASV1TWZYKN9P3D', FLEET_BIN: fleetStub(f), FLEET_ADDRESS: 'testns/build/lane--claude', AUTOPILOT_TICKET_LOCK_DIR: lockDir, AUTOPILOT_FAST_ROOT: 'off', AUTOPILOT_NONCLAUDE_HOME_DENY: '0', ENGINE_CAPABILITY_DIR: capabilityDir },
   });
 }
 
@@ -246,8 +257,49 @@ test('dispatch-hetero classifier: a plain marker is skipped as if absent; the ru
   const p = hetero(f, plainDir, [], 'feat/plain-marker');
   assert.doesNotMatch(p.stdout + p.stderr, /session-mode marker is invalid|marker level is invalid/);
   assert.strictEqual(p.status, a.status, 'plain marker must not change the exit code versus no marker');
-  const err = (r) => { try { return JSON.parse(r.stdout).error; } catch (_e) { return r.stdout; } };
-  assert.strictEqual(err(p), err(a));
+  const err = (r) => {
+    const lines = String(r.stdout || '').split('\n');
+    while (lines.length && (/^\s*$/.test(lines[0]) || /^actual_engine:/.test(lines[0]))) lines.shift();
+    const parsed = JSON.parse(lines.join('\n').trim());
+    const branch = parsed.branch == null ? null : parsed.branch;
+    const worktree = parsed.worktree == null ? null : parsed.worktree;
+    const agentLog = parsed.agent_log == null ? null : parsed.agent_log;
+    const fixed = (text) => {
+      let out = String(text == null ? '' : text);
+      if (worktree) out = out.split(worktree).join('<worktree>');
+      if (agentLog) out = out.split(agentLog).join('<log>');
+      if (branch) out = out.split(branch).join('<branch>');
+      return out;
+    };
+    return {
+      status: parsed.status,
+      error: parsed.error == null ? null : fixed(parsed.error),
+      branch: branch == null ? null : '<branch>',
+      worktree: worktree == null ? null : '<worktree>',
+      agent_log: agentLog == null ? null : '<log>',
+    };
+  };
+  const ep = err(p);
+  const ea = err(a);
+  assert.strictEqual(ep.status, ea.status, 'plain marker must not change the status versus no marker');
+  assert.strictEqual(ep.error, ea.error, 'plain marker must not change the error versus no marker');
+  assert.deepStrictEqual(ep, ea);
+});
+
+test('dispatch-hetero fake-engine record proves no real engine was executed', () => {
+  const f = fx();
+  const absentDir = path.join(f.base, 'empty'); fs.mkdirSync(absentDir);
+  for (const name of ['grok', 'codex', 'agy', 'opencode', 'claude']) {
+    assert.ok(fs.existsSync(path.join(f.fakeEngines, name)), `fake ${name} on PATH`);
+  }
+  assert.strictEqual(spawnSync(path.join(f.fakeEngines, 'grok'), [], { encoding: 'utf8' }).status, 0);
+  assert.match(fs.readFileSync(f.fakeEngineLog, 'utf8'), /^grok/);
+  fs.rmSync(f.fakeEngineLog, { force: true });
+  const r = hetero(f, absentDir);
+  const calls = fs.existsSync(f.fakeEngineLog) ? fs.readFileSync(f.fakeEngineLog, 'utf8') : '';
+  assert.strictEqual(calls, '', 'no fake or real engine was executed');
+  const parsed = JSON.parse(String(r.stdout).split('\n').find((l) => l.trim().startsWith('{')) || '{}');
+  assert.strictEqual(parsed.runner, 'agy');
 });
 
 test('dispatch-hetero classifier: an expired or other-repo plain marker is skipped too; l5 in the same dir still blocks', () => {

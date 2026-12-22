@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/lib/per-request-tokens.js, scripts/dispatch-hetero.sh, scripts/lib/dispatch-usage.js, scripts/implementer-ctx-stats.js, their platforms/codex/plugin/scripts mirrors, all three test files, CHANGELOG.md, and docs/scripts-inventory.md; evidence=per-request-tokens.js enforces SESSION_RE/MODEL_RE/<synthetic> skip/6-key whitelist/non-negative-int-or-null without zero-filling/dedup-by-message.id/5000-row cap/exit-0 CLI, dispatch-hetero.sh collects before _reap_ccshim_env_dir and appends per_request_tokens only when IS_CCSHIM=1 with array validation while keeping non-cc-shim printf output byte-identical, dispatch-usage.js preserves SCHEMA and re-whitelists and validates six-key elements, implementer-ctx-stats.js adds per_request_receipt/per_request_receipt_missing/renderMd section without altering per_run/per_request/per_task, mirrors share identical blob hashes, and unit tests cover all required positive and negative controls (a-f, leak/null-not-zero, receipt stats); conclusion=all frozen specification requirements are satisfied with no correctness, security, or completeness defect remaining",
-      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-7MkeK7",
+      "raw_log": "/fast/seats-user/tmp/tmpdir/dispatch-review-log-7MkeK7",
       "error": null,
       "usage": {
         "total_tokens": 42319,

@@ -12,4 +12,4 @@ scope:
 ```
 
 ## Review log
-- 審查：grok g3 SHIP-AS-IS（/fast/seats-twgame/tmp/ap-lane/review-xr-rv/review.json）。
+- 審查：grok g3 SHIP-AS-IS（/fast/seats-user/tmp/ap-lane/review-xr-rv/review.json）。

@@ -37,3 +37,7 @@ on it — it carries zero discriminating power for the non-inferiority claim, an
 FULL-vs-OFF sensitivity is unobservable headless (tool absent). Recorded as an unmeasured
 surface next to multi-turn/Mission-mode. Task set d1/d2/d4 keep their F1/F3 markers;
 family count drops 6 → 5; V2 validity threshold rescales accordingly (see plan §4 revision).
+
+Moved out of the repo:
+- `phase0-probe-transcript.jsonl` sha256 3a9b7205812a1413203699ffb63510e4c7a12aa738113346c4ead58605096236
+- `phase0-smoke-transcript.jsonl` sha256 2c3982e5e09f98fe1a2e30405bd491e9ca7749e3f2e7a4d06b72a7b8cfd2ba91

@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=file-only bearer delivery in dispatch-hetero.sh and dispatch-review.sh (both scripts/ and platforms/codex/plugin mirrors), insecure TOKEN_FILE rejection and non-disclosure tests, cc-shim export bracket, tokenless retreat gate; evidence=file token is read only when AUTOPILOT_ENDPOINT_${ENDPOINT^^}_TOKEN is empty and _FILE is set, ENDPOINT is limited to [A-Za-z0-9_], node gets the endpoint as argv and writes a string token to stdout or exits into die_precondition without printing it, ANTHROPIC_AUTH_TOKEN is then export -n, and review re-exports it only around the backgrounded cc-shim exec before export -n again; chmod 644 cases require precondition_failed and forbid fixture-file-bearer, success cases require the child to see fixture-file-bearer (token-received touch / stub exit 98), so dropping the read or the mode failure fails those asserts; hetero indexes 8d1619038d..161e3cf035 match and review indexes 47caea0a65..56019277c1 match; the retreat tokenless check still requires -z ANTHROPIC_AUTH_TOKEN and a non-empty env token still wins over the file; conclusion=delivery, fail-closed permissions, non-disclosure, mirror parity, and the existing tokenless/export gates hold, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-sEWl67",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-sEWl67",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

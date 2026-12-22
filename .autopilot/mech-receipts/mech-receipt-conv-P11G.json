@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=block, log, off, mechanism bypass, audit persistence, regression assertions, README and Codex mirror; evidence=both hook copies contain identical changes, blocked records use the live judge result and blocked:true, log records preserve their existing schema, and the new assertions read actual persisted rows and fail if block recording is removed; conclusion=the diff preserves existing gate decisions and fail-open logging behavior while covering the missing audit records, with no in-scope MUST-FIX identified by static review",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-HWVESW",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-HWVESW",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

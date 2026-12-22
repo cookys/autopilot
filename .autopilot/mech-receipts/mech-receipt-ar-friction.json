@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/ar-friction.js (extractMain, rollupMain, mechanical, gateName, spawnCapture, callModel, textForbidden, listSeatFiles, summaryText), scripts/ar-friction.test.js, scripts/lib/ar-friction-fixtures.js, scripts/lib/claude-spawn-sites.json, scripts/lib/tmp-residue-registry.json, docs/guide/ar-friction.md, docs/scripts-inventory.md, docs/dev/scripts-index.md; evidence=extractMain returns exit 4 without writing --out or stdout whenever rawDesc or desc fails textForbidden (verified by --out and stdout leak tests), spawnCapture attaches child.stdin.on('error', () => {}) to handle EPIPE and sets utf8 stdout decoding with a 1_000_000 overflow SIGKILL guard and stderr draining (verified by /bin/true stdin-close, split-UTF-8, and 1.1MB overflow tests), gateName runs redactText and strips paths and 63-char-label hostnames before re-checking textForbidden (verified by credential, relative-path, and long-hostname tests), seat/transcript discovery rejects symlinks and uses sandbox HOME or AR_FRICTION_TRANSCRIPT_ROOT, and haiku-only model calls route through account-rail with 0700/0600 temp cleanup and fallback to empty desc on failure; conclusion=all frozen specification requirements and all four prior-round MUST-FIX items are met and no in-scope blocking defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/tmpdir/dispatch-review-log-SDE1E0",
+      "raw_log": "/fast/seats-user/tmp/tmpdir/dispatch-review-log-SDE1E0",
       "error": null,
       "usage": {
         "total_tokens": 50641,

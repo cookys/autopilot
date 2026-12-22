@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=delivery secret scanning, strict dual-range validation, changed-path collection, regression fixtures and Codex mirror; evidence=both scripts scan the content range regardless of wrapper commits or unchanged retry tips, validate both distinct ranges, retain per-attempt budgets and collect both path sets. Cases (f) and (g) assert inherited-secret rejection. Case (h) verifies the reverted path against actual Git diffs and includes a cumulative-only negative control. Both production diffs match; conclusion=the supplied changes preserve existing gates and address the specified retry cases with no reachable in-scope product failure identified by static review",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-sMyRko",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-sMyRko",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

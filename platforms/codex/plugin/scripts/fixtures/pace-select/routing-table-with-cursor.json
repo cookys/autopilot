@@ -31,26 +31,6 @@
     "gpt-6-astra"
   ],
   "lanes": {
-    "308": {
-      "data_class": "private",
-      "origin": "manual",
-      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
-    },
-    "mple2": {
-      "data_class": "private",
-      "origin": "manual",
-      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
-    },
-    "msn": {
-      "data_class": "private",
-      "origin": "manual",
-      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
-    },
-    "thinksmart": {
-      "data_class": "private",
-      "origin": "manual",
-      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
-    },
     "autopilot-glm": {
       "data_class": "internal",
       "origin": "local-glm-5.3-flash",
@@ -96,11 +76,6 @@
       "origin": "manual",
       "note": "Infrastructure lane (PM ledger a2c3593e): host facts stay off cloud Chinese models; local backends allowed."
     },
-    "mnemos": {
-      "data_class": "private",
-      "origin": "manual",
-      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
-    },
     "fleet-glm2": {
       "data_class": "internal",
       "origin": "manual",
@@ -136,15 +111,20 @@
       "origin": "manual",
       "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
     },
-    "alfred": {
-      "data_class": "private",
-      "origin": "manual",
-      "note": "Private lane (PM ruling 01M8P6KWST, S9 M1): Claude, OpenAI, Google, xAI and local self-hosted models allowed; cloud Chinese models (z.ai, kimi, minimax, deepseek, cloud qwen) barred."
-    },
     "lab": {
       "data_class": "internal",
       "origin": "manual",
       "note": "Program repo lane (PM authority row); registered so the lane gate does not refuse ordinary dispatch."
+    },
+    "gpu-lead": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "PM ruling 01MAER6BDR"
+    },
+    "llm-playground-ink": {
+      "data_class": "internal",
+      "origin": "manual",
+      "note": "PM ruling 01MAER6BDR"
     }
   },
   "pace": {
@@ -299,7 +279,7 @@
           "end": "12:45"
         },
         "available_dates_file": "~/.config/autopilot/ds-seam-days.txt",
-        "available_dates_why": "Recovery line borrows xl270d; DS reviewer only on days with a GPU-line seam on xl270d (gpu-lead 01M7GBWM/01M7GBY5, PM 01M7GBWF). gpu-lead maintains log/xl270d-seam-days.txt in its repo and hangar syncs it to this path. Delete this key when the recovery line ends to restore the plain 09:00-12:45 window.",
+        "available_dates_why": "Recovery line borrows host-c; DS reviewer only on days with a GPU-line seam on host-c (gpu-lead 01M7GBWM/01M7GBY5, PM 01M7GBWF). gpu-lead maintains log/host-c-seam-days.txt in its repo and hangar syncs it to this path. Delete this key when the recovery line ends to restore the plain 09:00-12:45 window.",
         "verified_by": "scorecard event 35: reviewer qualified 42/42, false_pass_critical 0, evidence b678ae36, emit-row 6d0bc54e (PM 01M7EETN)"
       }
     },
@@ -336,7 +316,6 @@
         { "engine": "codex", "pool": "codex B", "runner": "codex", "model": "gpt-6.1-sol" }
       ]
     },
-    "private_lanes": ["308", "mple2", "msn", "thinksmart", "alfred", "mnemos"],
     "private_allowed_engines": ["codex", "agy", "grok", "claude"],
     "private_barred_model_pattern": "kimi|moonshot|glm|zhipu|qwen|deepseek|minimax|qoder|yi-|baichuan|ernie|doubao"
   },

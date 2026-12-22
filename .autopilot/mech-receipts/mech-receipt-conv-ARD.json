@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=hasRunningBackgroundWork live count and fail-closed terminal statuses; dispatch order versus the skip-backoff return, fingerprint, and spawn; context-land-gate retry and clearDefer handoff; task-boundary KEEP; deferred-clear stand-down; codex mirrors of the lib and tests; new negative tests; security of task ids and stamp paths; evidence=count is ids.size over payload.background_tasks whose status is not completed/failed/killed/stopped/cancelled/error plus same-session agent stamps with no ended_at, and the defer return is after the existing skip-backoff return and before fingerprintPath/spawn so no cooldown stamp or argv is produced; tests require deferred, count 1, deferred true, empty argv, and no autorestart stamp while running, then requested after status completed or ended_at, so reverting the defer return goes red and a hardcoded defer also goes red; deferred is on the land-gate retry list and the boundary KEEP list, both deferred-clear copies delete clearDefer only for outcome deferred, and the codex hunks for deferred-clear.js, seat-auto-restart.js, and seat-auto-restart.test.js match hooks/lib; ids are not copied into restart args and stamp paths go through sanitizeSessionId; conclusion=live readings, red-on-revert coverage, mirror parity, and the earlier backoff/include/cooldown returns still gate the actual restart, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-dwaCY9",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-dwaCY9",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

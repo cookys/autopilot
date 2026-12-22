@@ -543,6 +543,7 @@ begin=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$
 end=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' | head -n1)
 body="BASE:$ANTHROPIC_BASE_URL
 TOKEN:$ANTHROPIC_AUTH_TOKEN
+HOT:$AUTOPILOT_HOT_HOSTS
 dummy response"
 if [ -n "$begin" ] && [ -n "$end" ]; then
   printf '%s\n%s\n%s\n' "$begin" "$body" "$end"
@@ -562,6 +563,13 @@ RAW_LOG_PATH="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).
 assert_file_exists "$RAW_LOG_PATH" "cc-shim raw_log exists"
 assert_contains "$(cat "$RAW_LOG_PATH")" "BASE:http://127.0.0.1:9999" "cc-shim stub received ANTHROPIC_BASE_URL"
 assert_contains "$(cat "$RAW_LOG_PATH")" "TOKEN:fake-token-value-12345" "cc-shim stub received ANTHROPIC_AUTH_TOKEN"
+
+# The child's HOME is a scratch dir: config hot_hosts must reach it as AUTOPILOT_HOT_HOSTS.
+HOT_CFG="$TEST_TMP/hot-config.json"
+printf '{"hot_hosts":["host-e","host-f"]}\n' > "$HOT_CFG"
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN AUTOPILOT_HOT_HOSTS; AUTOPILOT_CONFIG_FILE="$HOT_CFG" DISPATCH_QUIET=1 "$SCRIPT" --runner cc-shim --model mini --prompt-file "$PROMPT" --bin "$STUB_CC_ENV_DUMP" --endpoint TESTEP 2>&1)"
+RAW_LOG_PATH="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('raw_log', ''))" <<<"$OUT")"
+assert_contains "$(cat "$RAW_LOG_PATH")" "HOT:host-e,host-f" "cc-shim child received the config hot-host list"
 
 # Unknown endpoint name -> precondition_failed exit 2
 OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner cc-shim --model mini --prompt-file "$PROMPT" --bin "$STUB_CC_ENV_DUMP" --endpoint UNKNOWN_EP 2>&1)"

@@ -7,6 +7,7 @@
 #       a bare `git worktree add <wt> <branch>` is refused; the attach must release the owned
 #       checkout (detach the holder — never delete it) before attaching.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
@@ -33,7 +34,7 @@ export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"
 # ticket-lock dir (the rail derives it from the uid alone, never TMPDIR — the default
 # /tmp/autopilot-ticket-locks-<uid> stays untouched on the host; this suite shares one private
 # dir instead).
-T_ROOT="/fast/seats-twgame/tmp/tmpdir/dispatch-hetero-sandbox-mKSqmf/scratch/keep-troot"
+T_ROOT="$TEST_TMP/keep-troot"
 mkdir -p "$T_ROOT"
 echo "KEPT T_ROOT=$T_ROOT" >&2
 export TMPDIR="$T_ROOT/tmp"; mkdir -p "$TMPDIR"

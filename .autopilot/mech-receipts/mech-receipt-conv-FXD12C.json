@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=D12 scratch repository setup, Codex mirror consistency, and existing gate preservation; evidence=both files identically change only the repository-local Git email to t@t, with assertions, negative controls, and subprocess error checking unchanged; conclusion=the fixture identity change preserves Git setup and introduces no reachable product failure or gate relaxation",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-k30oYF",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-k30oYF",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

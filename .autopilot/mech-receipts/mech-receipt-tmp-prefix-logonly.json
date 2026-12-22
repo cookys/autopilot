@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/check-tmp-prefix.js main --log-only return and appendLog; scripts/sync-manifest.json check command; scripts/preflight-release.sh check_tmp_prefix_gate plus run_check; scripts/lib/config-keys.json reader next to risk-counter.js; scripts/check-tmp-prefix.test.js plain vs --log-only; evidence=with findings or stale entries main returns logOnly?0:1 so --log-only stays 0 and a bare run stays 1; appendLog runs only under --log-only and writes {ts,count,findings file:line,head} under AUTOPILOT_STATE_DIR/tmp-prefix-log.jsonl (else $HOME/.local/state/autopilot); sync-manifest check and preflight gate both invoke node check-tmp-prefix.js --log-only; the new test sets AUTOPILOT_STATE_DIR, expects plain status 1 and no jsonl, then --log-only status 0 with one record (count 1, findings scripts/a.sh:1, ts, head); conclusion=entry mode cannot turn unprefixed calls into rc 1 or FAILED, the log path is env-isolated and registered, and standalone execution still returns rc 1, so no in-scope MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-9gj9xi",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-9gj9xi",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

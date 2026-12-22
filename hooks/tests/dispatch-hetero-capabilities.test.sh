@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # P2: refuse a dispatch before the worktree when the selected runner mode lacks a needed capability.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 export AUTOPILOT_GROK_PROBE=off
 export AUTOPILOT_DISPATCH_USAGE=off
@@ -16,6 +17,10 @@ mkdir -p "$HOME"
 FLEET_STUB="$TEST_TMP/fleet-stub"
 cat > "$FLEET_STUB" <<'EOF'
 #!/usr/bin/env bash
+if [ "${1:-}" = "whoami" ]; then
+  printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
+fi
 printf '%s\n' '{"status":"open"}'
 exit 0
 EOF

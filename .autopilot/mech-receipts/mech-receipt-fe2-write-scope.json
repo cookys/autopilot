@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=classify_outcome self-commit range gate and its WRAPPER_COMMITTED/WRAPPER_SCOPE_REJECTED precedence in both dispatch-hetero.sh copies; write-scope.js parseScopeFromBrief (canonical SCOPE vs bare Scope, PATH_TOKEN_RE prose boundary, canonical-wins, line-initial), diffPaths base..head fail-closed git contract, and CLI --base/--head pairing in both copies; scope=absent log-and-skip path plus detached declare -p/-f export; evidence=out-of-scope self-commit test requires status scope_violation naming ok.txt and keeping the commit, bare Scope in-scope self-commit requires status committed, negative control with the range elif removed requires the same ok.txt commit to pass, absent brief requires status committed plus a scope=absent log line and never scope_violation, unit tests pin trailing-period/prose/both-wordings/indented/diffPaths/CLI range; supplied counts tip 18 pass 15 vs base 14 pass 11 with the same 3 pre-existing reds (4 new tests, no new red); conclusion=self-committed base..HEAD paths are actually enforced, both Scope wordings and the prose-to-null boundary match the frozen contract, and scope=absent is recorded as not-checked rather than an in-scope clearance or a refusal, so no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-UMzhtP",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-UMzhtP",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

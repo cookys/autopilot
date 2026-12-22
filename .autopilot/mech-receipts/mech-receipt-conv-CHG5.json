@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=oneshotExemptionDecision prefix stripping, pre-unwrap segWords capture and depth===0 guard in bashDecision, and positive/negative test cases in hooks/claude-home-read-guard.test.js; evidence=oneshotExemptionDecision only strips a single exact leading ['sudo','-n'] pair with an empty-array guard before path.isAbsolute, bashDecision captures segWords prior to unwrapCommand and restricts exemption evaluation to depth===0 so all changes strictly tighten the existing gate, and the new negative controls (sudo -u other -n, sudo -n relative path, sudo -n bash -c) directly fail if the pre-unwrap or depth===0 restrictions are reverted while oneshot-allow updates audit count from 3 to 2 to match the two remaining allowed invocations; conclusion=the change is correct, secure, strictly tighter than baseline, and has no remaining MUST-FIX defects",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-QBzd7W",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-QBzd7W",
       "error": null,
       "usage": {
         "total_tokens": 9484,

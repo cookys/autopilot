@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=queue fallback and exit 3, waiting_on/merged pick, slot cap and ttl, held-vs-unusable lock rc including 124, claim-walk recheck, EXIT-trap release on mktemp/mkdir/detach failure, detach poll before disarm, ticket-run argv and brief header, hetero finish hook, negative controls 5–11, and the scripts vs plugin mirror; evidence=both dispatch-refill.sh blobs are 41b28fac45 and both hetero hunks are 02f9721e3a; case 9 reads timeout N from candidate_is_startable and requires green wall time in [N, N+2] while the stripped-timeout mutant is killed at N-8; cases 5–8 and 10–11 each sed one gate (waiting_on, merged recheck, EXIT trap, fleet claim, mkdir/detach, held grep) and assert the reverted outcome; lock_acquire returns 2 on rc 124 before the held grep, and a non-held hub error exits 1 with nothing dispatched; the hetero hook is backgrounded, disowned, and gated on AUTOPILOT_AUTO_REFILL=1 so the finished-row exit path stays unchanged; conclusion=the frozen refill contract holds on the inspected paths and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-AFOVVE",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-AFOVVE",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

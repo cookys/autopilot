@@ -1,6 +1,7 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 enable_legacy_scorecard_test_projection
 

@@ -31,7 +31,7 @@ autopilot decision answer <id> (--option <label> | --free-text <text>) [--note <
 
 ## Answering
 
-`answerCard` is the only writer. It checks the input, then takes the same courier claim as `open-decision.js close --option` (`fleet decision claim`; a host without it uses a local answer id), then calls open-decision.js `deliverAnswer` - the function the live pane's answer reaches through `hooks/advisory-relay.js` (the pane types a `[待決回覆]` prompt, the hook verifies it and calls `deliverAnswer`; the CLI has no session prompt, so it calls `deliverAnswer` directly). That parks the answer on the card and sends the `[操作員答覆] <id>` message to the executor with `fleet send`, then closes the card (or moves it to awaiting_operator_action when the card has operator steps; a decline answer such as "晚點" keeps it open with a re-ask time). One audit row is appended to `<git-common-dir>/autopilot/decisions/answers-audit.jsonl`:
+`answerCard` is the only writer. It checks the input, then takes the same courier claim as `open-decision.js close --option` (`fleet decision claim`; a host without it uses a local answer id), then calls open-decision.js `deliverAnswer` - the function the live pane's answer reaches through `hooks/advisory-relay.js` (the pane types a `[待決回覆]` prompt, the hook verifies it and calls `deliverAnswer`; the CLI has no session prompt, so it calls `deliverAnswer` directly). That parks the answer on the card and sends the `[操作員答覆] <id>` message to the executor with `fleet send`, then closes the card (or moves it to awaiting_operator_action when the card is `--kind step` or has operator steps; a step card with neither uses its question text as the step; a decline answer such as "晚點" keeps it open with a re-ask time). One audit row is appended to `<git-common-dir>/autopilot/decisions/answers-audit.jsonl`:
 
 ```
 {"at":"<ISO>","card_id":"d-..","option":"<label>" | "free_text_len":N,"note_len":N,"source":"console","device":"web-1"}
@@ -45,7 +45,7 @@ Nothing is written on any refusal. A failed delivery (fleet send fails, courier 
 
 | exit | `code` | when |
 |---|---|---|
-| 0 | - | ok (`{schema, ok:true, card_id, state, answer_id, message_id, executor}`; `state` is the card's stored state re-read after delivery: `awaiting_operator_action` for a card with operator steps, `open` after a decline, else `closed`) |
+| 0 | - | ok (`{schema, ok:true, card_id, state, answer_id, message_id, executor}`; `state` is the card's stored state re-read after delivery: `awaiting_operator_action` for a `--kind step` card or a card with operator steps, `open` after a decline, else `closed`) |
 | 2 | `usage` | bad argv, `--source` not console/pane, `--device` not `^[A-Za-z0-9._:@-]{1,128}$`, neither/both of `--option`/`--free-text` |
 | 4 | `not_found` | no such card |
 | 5 | `closed` | card not open (closed, awaiting, pending: a duplicate answer), or already claimed on the courier |

@@ -172,6 +172,11 @@ elif [ "$PREFLIGHT" -eq 0 ]; then
   [ -f "$PROMPT_FILE" ] || usage_die "prompt file not found: $PROMPT_FILE"
   [ -d "$BIN_DIR" ] || usage_die "bin dir not found: $BIN_DIR"
   [ -f "$AUTH_FILE" ] || usage_die "auth file not found: $AUTH_FILE"
+  # --timeout is the seat's hard deadline; the login-copy expiry gate adds
+  # its own 10-minute margin on top of it.
+  if ! _cr_timeout_s="$(node -e 'const m=/^([0-9]+)(ms|s|m|h)?$/.exec(process.argv[1]||""); if(!m) process.exit(1); const v=Number(m[1]); process.stdout.write(String(m[2]==="h"?v*3600:m[2]==="m"?v*60:m[2]==="ms"?Math.round(v/1000):v))' "$TIMEOUT" 2>/dev/null)"; then
+    usage_die "unsupported --timeout: $TIMEOUT"
+  fi
   # One copy of the symlink refusal lives in nonclaude-home-deny.sh. -f follows
   # links, so a symlink to a regular file would otherwise pass and be copied.
   # shellcheck source=nonclaude-home-deny.sh
@@ -612,14 +617,21 @@ copy_runner_credentials() {
   local cd="$CRED_DIR" f
   if [ "$RUNNER" = "kimi" ]; then
     cd="${cd:-${HOME:-}/.kimi-code}"
+    # Account login (credentials/ or oauth/ present) holds a refreshable
+    # credential that the seat engine could rotate against the original.
+    # Refuse before copying anything: no copy, no engine. config.toml-only
+    # (no credentials/ or oauth/) carries no login state and copies as before.
+    if [ -e "$cd/credentials" ] || [ -e "$cd/oauth" ]; then
+      runner_fail "kimi 帳號登入的副本可能弄失效正本，隔離環境暫不支援（見 docs/dev/login-copies.md）"
+    fi
     mkdir -p "$SEAT_ROOT/home/.kimi-code"
     chmod 0700 "$SEAT_ROOT/home/.kimi-code"
-    for f in config.toml credentials oauth device_id; do
+    for f in config.toml device_id; do
       if [ -e "$cd/$f" ]; then
         cp -R "$cd/$f" "$SEAT_ROOT/home/.kimi-code/$f"
       fi
     done
-    [ -e "$SEAT_ROOT/home/.kimi-code/credentials" ] || [ -e "$SEAT_ROOT/home/.kimi-code/oauth" ] \
+    [ -e "$SEAT_ROOT/home/.kimi-code/config.toml" ] \
       || runner_fail "no kimi credential under $cd"
     chmod -R go-rwx "$SEAT_ROOT/home/.kimi-code"
   else
@@ -763,8 +775,12 @@ if [ "$PREFLIGHT" -eq 1 ]; then
   exit 0
 fi
 
-cp "$AUTH_FILE" "$SEAT_ROOT/home/.codex/auth.json"
-chmod 0600 "$SEAT_ROOT/home/.codex/auth.json"
+# The login copy is made by lib/login-copy.js only: read-only original,
+# refresh blanked, expiry gate against this seat's --timeout + 10 minutes.
+# Never a bare cp — a live refresh credential in the seat copy would rotate
+# against the original and strand the account when the seat is deleted.
+node "$_SELF/login-copy.js" --kind codex --src "$AUTH_FILE" --dst "$SEAT_ROOT/home/.codex/auth.json" --hard-seconds "$_cr_timeout_s" \
+  || { printf 'cleanroom-launch: login copy refused (see login-copy message above); engine not started\n' >&2; exit 2; }
 _cnf_why="$(codex_no_fast_reason "$MODEL")"
 if [ -n "$_cnf_why" ]; then
   printf 'codex fast mode is refused: %s\n' "$_cnf_why" >&2

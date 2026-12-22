@@ -641,40 +641,43 @@ assert_not_contains "$out_nonpick" '"reason":"not_dispatchable"' 'caseX: accepte
 assert_not_contains "$out_nonpick" '"reason":"waiting_on"' 'caseX: accepted wait has no skip reason'
 # Restore the caseX fixture for both mutants.
 printf '%s\n' "[{\"task_id\":\"$X_WAITING\",\"state\":\"waiting\",\"priority\":\"P0\",\"title\":\"parked\"},{\"task_id\":\"$X_INTAKE\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"},{\"task_id\":\"$X_REQUEUED\",\"state\":\"open\",\"waiting_on\":{},\"priority\":\"P1\",\"title\":\"requeued empty wait\"},{\"task_id\":\"$X_QUEUED_MARKED\",\"state\":\"queued\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"}]" > "$FAKE_DIR/queue"
-# Negative control A: the state check is the only thing naming the waiting ticket. Remove it and
-# the ticket falls through to the pickable-state guard, unnamed.
-MUT_X="$(dirname "$SCRIPT")/.refill-sweep-mutant-x.$$.sh"
-trap 'rm -f "$MUT_X"; cleanup_test_tmp' EXIT
-sed 's|if (state === "waiting") { reasons.push({ id, reason: "state_waiting" }); continue; }|if (false) continue;|' "$SCRIPT" > "$MUT_X"
-if cmp -s "$SCRIPT" "$MUT_X"; then
-  fail 'caseX: state mutant identical to the real script (mutation anchor missed)'
+# Negative controls A and B now break the SHARED module (scripts/lib/dispatch-eligibility.js)
+# in a scratch copy and point the sweep at it via REFILL_SWEEP_ELIGIBILITY_JS: the sweep's
+# own text carries no check anymore, so the mutant must live in the module both entries
+# read. Each mutant must still produce nonempty valid JSON.
+ELIG_JS="$REPO_ROOT/scripts/lib/dispatch-eligibility.js"
+MUT_ELIG="$TEST_TMP/dispatch-eligibility-mutant.js"
+trap 'cleanup_test_tmp' EXIT
+# A: the state check is the only thing naming the waiting ticket. Remove it and the
+# ticket falls through unnamed (its state is not open/queued, so it is still dropped,
+# but silently — the reasons list loses state_waiting).
+sed_mutant "$ELIG_JS" "$MUT_ELIG" "s|if (state === 'waiting') return { ok: false, reason: 'state_waiting' }|if (false) return { ok: false, reason: 'state_waiting' }|"
+if cmp -s "$ELIG_JS" "$MUT_ELIG"; then
+  fail 'caseX: state mutant identical to the real module (mutation anchor missed)'
 else
-  chmod +x "$MUT_X"
-  out_mut="$(REFILL_SWEEP_TEST_SCRIPT="$MUT_X" bash "$MUT_X" --seat alpha --dry-run)"
+  out_mut="$(REFILL_SWEEP_ELIGIBILITY_JS="$MUT_ELIG" bash "$SCRIPT" --seat alpha --dry-run)"
   if [ -n "$out_mut" ] && node -e 'JSON.parse(process.argv[1])' "$out_mut"; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   else
-    fail 'caseX mutant: output must be nonempty valid JSON'
+    fail 'caseX mutant A: output must be nonempty valid JSON'
   fi
   assert_not_contains "$out_mut" '"reason":"state_waiting"' 'caseX mutant A: the waiting ticket is no longer named'
+  assert_contains "$out_mut" '"startable":1' 'caseX mutant A: startable count unchanged (the ticket is dropped silently)'
 fi
-rm -f "$MUT_X"
-# Negative control B: the marker check is the only thing keeping the intake ticket out. Remove it
-# and the ticket reaches the candidates. The mutation replaces the condition with `false`: the old
-# shape replaced a ternary middle branch with `:` and left `: hasWait(...) : null` — a SyntaxError
-# that crashed the whole row pass instead of flipping one class.
-sed 's|if (notDispatchable(r)) {|if (false) {|' "$SCRIPT" > "$MUT_X"
-if cmp -s "$SCRIPT" "$MUT_X"; then
-  fail 'caseX: marker mutant identical to the real script (mutation anchor missed)'
+# B: the marker check is the only thing keeping the intake tickets out. Remove it and
+# both marked tickets reach the candidates (the open one and the queued one).
+sed_mutant "$ELIG_JS" "$MUT_ELIG" "s|if (notDispatchable(row)) return { ok: false, reason: 'not_dispatchable' }|if (false) return { ok: false, reason: 'not_dispatchable' }|"
+if cmp -s "$ELIG_JS" "$MUT_ELIG"; then
+  fail 'caseX: marker mutant identical to the real module (mutation anchor missed)'
 else
-  chmod +x "$MUT_X"
-  out_mut="$(REFILL_SWEEP_TEST_SCRIPT="$MUT_X" bash "$MUT_X" --seat alpha --dry-run)"
+  out_mut="$(REFILL_SWEEP_ELIGIBILITY_JS="$MUT_ELIG" bash "$SCRIPT" --seat alpha --dry-run)"
   if [ -n "$out_mut" ] && node -e 'JSON.parse(process.argv[1])' "$out_mut"; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   else
-    fail 'caseX mutant: output must be nonempty valid JSON'
+    fail 'caseX mutant B: output must be nonempty valid JSON'
   fi
   assert_not_contains "$out_mut" '"reason":"not_dispatchable"' 'caseX mutant B: the intake ticket is no longer named'
+  assert_contains "$out_mut" '"startable":3' 'caseX mutant B: both marked tickets reach the candidates (1 -> 3)'
   if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out_mut" "$X_QUEUED_MARKED"; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   else
@@ -686,7 +689,7 @@ else
     fail 'caseX mutant B: the intake ticket reaches the candidates once the marker check is gone'
   fi
 fi
-rm -f "$MUT_X"
+rm -f "$MUT_ELIG"
 # Restore the default open queue the later gateway cases expect.
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
 # Gateway capacity is independent of running state.

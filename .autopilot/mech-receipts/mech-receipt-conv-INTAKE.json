@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=scripts/offload-intake.test.sh make_repo git identity fixture, throwaway commit/HEAD sha used as payload base_sha, happy-path/wrong-kind/unknown-repo assertions, leak-guard email-pattern surface; evidence=user.email is now placeholder-id (not an address-shaped fixture); make_repo still sets user.name intake-test, commits base.txt, and returns rev-parse HEAD; the test never reads author email; payload A/C bind to SHA_KNOWN and unknown-repo decline still keys off that sha; spec reports main-line offload-intake.test.sh PASS and leak-guard clean; conclusion=the one-line fixture swap does not change test semantics or adapter behavior, prior b287504 SHIP-AS-IS adapter surface is unchanged, and no MUST-FIX remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-gKRt5G",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-gKRt5G",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

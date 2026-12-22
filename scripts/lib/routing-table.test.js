@@ -18,8 +18,23 @@ const { implementerEngine } = require('./routing-table.js');
 const URL_ENV = 'AUTOPILOT_ENDPOINT_LLMGW_URL';
 const SET_URL = 'http://127.0.0.1:8080/v1';
 
+// The published model pool is read through the caller's env (AUTOPILOT_FLEET_BIN,
+// AUTOPILOT_HOME/HOME for the cache). Without isolation, a host that publishes a
+// real manifest changes these results (a pool row's base_url overrides the env
+// URL). Every env here points at its own throwaway state dir and a fleet bin
+// that cannot answer, so the pool contributes nothing (Fleet 01MAEC9WN3 round 4).
+function poolIsolatedEnv(extra = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-pool-iso-'));
+  return {
+    ...process.env,
+    AUTOPILOT_FLEET_BIN: path.join(home, 'no-such-fleet'),
+    AUTOPILOT_HOME: home,
+    ...extra,
+  };
+}
+
 function envWithUrl() {
-  return { ...process.env, [URL_ENV]: SET_URL };
+  return poolIsolatedEnv({ [URL_ENV]: SET_URL });
 }
 
 function withPendingFixture(fn) {
@@ -66,7 +81,7 @@ test('non-explicit pending fixture stays unselected', () => withPendingFixture((
 }));
 
 test('glimmer-1.5 with url_env unset is endpoint_unset only when explicit', () => {
-  const env = { ...process.env };
+  const env = poolIsolatedEnv();
   delete env.AUTOPILOT_ENDPOINT_LLMGW_URL;
   const explicit = implementerEngine('glimmer-1.5', { role: 'implementer', explicit: true, env });
   assert.ok(explicit);
@@ -124,7 +139,7 @@ test('negative control: restoring the explicit status bypass makes pending_serve
         env: { ${JSON.stringify(URL_ENV)}: ${JSON.stringify(SET_URL)} },
       });
       process.stdout.write(JSON.stringify(got));
-    `], { encoding: 'utf8' });
+    `], { encoding: 'utf8', env: poolIsolatedEnv() });
     assert.equal(probe.status, 0, probe.stderr);
     const got = JSON.parse(probe.stdout);
     assert.notEqual(got && got.ready, false, 'without the fix, explicit pending_serve must not report not ready');

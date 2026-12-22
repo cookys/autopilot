@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=classify_outcome clean no_op branch at scripts/dispatch-hetero.sh:10992-10998 and the identical mirror platforms/codex/plugin/scripts/dispatch-hetero.sh:10992-10998, including the following else (timeout/nonzero, nothing committed); evidence=both hunks match (same preimage 7ba7260097); OUTCOME_EXIT is set to 1 then the quoted test [ \"${FLEET_READONLY:-0}\" -ne 1 ] || OUTCOME_EXIT=0 sets 0 only when the value is numerically 1 (unset/empty defaults to 0 and leaves 1); the override sits inside the agent-exit-0 no_op fi and does not touch the else; deleting that line restores readonly no_op to exit 1; conclusion=readonly no_op is success, the existing non-readonly and failure gates stay exit 1, the mirrors match, and no in-scope correctness, security, or completeness failure remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-Ybi29a",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-Ybi29a",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

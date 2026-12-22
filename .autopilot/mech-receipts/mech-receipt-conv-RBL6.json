@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=waitsOnLiveRelease in scripts/lib/readback-gate.js and platforms/codex/plugin/scripts/lib/readback-gate.js plus the added tests in scripts/tests/readback-gate.test.js; evidence=both library copies share identical git blob hashes (5302679257..ca34facbed), the original exact-match check live.some((r) => r.ref === wait.trim()) is preserved so no existing gate is relaxed, typeof r.ref === 'string' and Boolean(m) safely handle missing or malformed LIVE refs without throwing, the component and shorter-length SHA prefix matching uses linear-time non-backtracking regexes, and the two new tests cover external:/resource: prefixes, shorter SHA prefixes, different-component pass-through, and malformed/missing LIVE refs; conclusion=the diff meets the specification with mirror parity and no concrete correctness, security, or completeness defect remains",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-miyTI1",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-miyTI1",
       "error": null,
       "usage": {
         "total_tokens": 13356,

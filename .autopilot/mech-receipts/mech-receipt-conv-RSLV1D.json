@@ -18,7 +18,7 @@
       "findings": "none",
       "findings_list": [],
       "no_finding_proof": "checked=preferred-model selection, roster validation, fallback selection, regression assertions and Codex mirror; evidence=both implementations preserve the configured model exemption and route substituted IDs through fallbackGuard. The added regression test asserts rejection diagnostics and selection of the healthy qwen_local fallback with its expected model. Static review only; conclusion=the changed guard addresses the demonstrated substitution failure without weakening existing fallback validation, and no reachable product defect remains in the supplied diff",
-      "raw_log": "/fast/seats-twgame/tmp/dispatch-review-log-bzF09c",
+      "raw_log": "/fast/seats-user/tmp/dispatch-review-log-bzF09c",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",

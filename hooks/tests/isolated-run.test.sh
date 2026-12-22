@@ -107,6 +107,120 @@ OUT="$(timeout 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
   timeout 30 bash "$ISO" --workdir "$R3_HOME/.config/app" -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "--workdir under a first-level login directory exits 2"
 
+# --- Cleanup must not scan the host's process table (round 10) -------------
+# The old EXIT cleanup ran _iso_tmp_has_processes, one readlink per
+# /proc/[0-9]*/cwd, before deleting the private /tmp: on a host with
+# thousands of processes the cleanup took minutes and an outer timeout's
+# TERM could not stop it, because TERM re-entered the same cleanup. bwrap
+# has its own PID namespace and is waited on, so no process scan is
+# needed. These timing cases therefore run BEFORE the namespace probe:
+# the probe-failure path still allocates a private /tmp, then exits 97
+# through the cleanup trap, and the refusal path never allocates one.
+# A normal `true` run (exit 0 on a namespace-capable host, 97 when the
+# probe fails) and a rejected --workdir run (exit 2) must each finish
+# end-to-end in under 10 seconds. Every command is prefixed with timeout.
+_iso_r10_work="$TEST_TMP/r10-work"; mkdir -p "$_iso_r10_work"
+_iso_r10_parent="$TEST_TMP/r10-iso-parent"; mkdir -p "$_iso_r10_parent"
+_iso_r10_start=$(timeout 10 date +%s%N)
+timeout 30 env AUTOPILOT_ISO_TMP_PARENT="$_iso_r10_parent" \
+  timeout 30 bash "$ISO" --workdir "$_iso_r10_work" -- true >/dev/null 2>&1
+_iso_r10_rc=$?
+_iso_r10_elapsed=$(timeout 10 awk -v s="$_iso_r10_start" -v e="$(timeout 10 date +%s%N)" \
+  'BEGIN{printf "%.2f", (e-s)/1e9}')
+case "$_iso_r10_rc" in
+  0|97) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+  *) fail "round 10: normal run exits $_iso_r10_rc, expected 0 (or 97 without namespaces)" ;;
+esac
+timeout 10 awk -v e="$_iso_r10_elapsed" 'BEGIN{exit !(e < 10)}' \
+  && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) \
+  || fail "round 10: normal run took ${_iso_r10_elapsed}s, expected < 10s"
+timeout 10 find "$_iso_r10_parent" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | grep -q . \
+  && fail "round 10: normal run leaked a private /tmp dir" \
+  || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+_iso_r10_start=$(timeout 10 date +%s%N)
+timeout 30 bash "$ISO" --workdir "$TEST_TMP/r10-no-such-dir" -- true >/dev/null 2>&1
+_iso_r10_rc=$?
+_iso_r10_elapsed=$(timeout 10 awk -v s="$_iso_r10_start" -v e="$(timeout 10 date +%s%N)" \
+  'BEGIN{printf "%.2f", (e-s)/1e9}')
+assert_exit_code "$_iso_r10_rc" 2 "round 10: rejected --workdir exits 2"
+timeout 10 awk -v e="$_iso_r10_elapsed" 'BEGIN{exit !(e < 10)}' \
+  && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) \
+  || fail "round 10: rejected --workdir took ${_iso_r10_elapsed}s, expected < 10s"
+
+# Negative control for the timing case: re-add the per-process scan to a
+# copy of the script, then put a fake readlink first on PATH that sleeps
+# 0.05s on every call, with 300 filler processes alive. The scan then
+# takes ~300 * 0.05s (~15s, well past the 10s budget) even on an empty
+# host, while the fixed script is unaffected (it never calls readlink on
+# /proc/*/cwd). If the mutant still finishes under 10s, the timing case
+# is not actually detecting the scan.
+R10_FAKE_BIN="$TEST_TMP/r10-bin"; mkdir -p "$R10_FAKE_BIN"
+cat > "$R10_FAKE_BIN/readlink" <<'R10EOF'
+#!/bin/sh
+# Fake readlink: 0.05s per call, then delegate to the real one.
+timeout 10 sleep 0.05
+exec /usr/bin/readlink "$@"
+R10EOF
+chmod +x "$R10_FAKE_BIN/readlink"
+R10_MUTANT="$REPO_ROOT/scripts/isolated-run-procscan-mutant-$_MUTANT_SUFFIX.sh"
+cp "$ISO" "$R10_MUTANT"
+# Re-insert the old _iso_tmp_has_processes definition right before
+# _iso_cleanup and restore the scan inside the retry loop. The awk guard
+# fires only when both anchors are still present; a missed anchor leaves
+# the mutant identical and the cmp check below fails loudly.
+awk '
+  /^_iso_cleanup\(\) \{/ && !inserted {
+    print "_iso_tmp_has_processes() {"
+    print "  local _p _cwd"
+    print "  for _p in /proc/[0-9]*; do"
+    print "    [ \"$_p\" = \"/proc/$$\" ] && continue"
+    print "    _cwd=\"$(readlink \"$_p/cwd\" 2>/dev/null || true)\""
+    print "    case \"$_cwd\" in"
+    print "      \"$_iso_tmp\"|\"$_iso_tmp\"/*) return 0 ;;"
+    print "    esac"
+    print "  done"
+    print "  return 1"
+    print "}"
+    inserted = 1
+  }
+  /rm -rf -- "\$_iso_tmp" 2>\/dev\/null \|\| true/ && !scanned {
+    print "          if _iso_tmp_has_processes; then sleep 0.2; fi"
+    scanned = 1
+  }
+  { print }
+' "$R10_MUTANT" > "$R10_MUTANT.tmp" && mv "$R10_MUTANT.tmp" "$R10_MUTANT"
+if cmp -s "$ISO" "$R10_MUTANT"; then
+  fail "round 10: process-scan mutant did not change the script (anchor drifted)"
+else
+  bash -n "$R10_MUTANT" || fail "round 10: process-scan mutant fails bash -n"
+  # 300 filler processes; kill them all via a dedicated process group so
+  # no filler survives the suite.
+  setsid bash -c 'for _i in $(seq 1 300); do timeout 30 sleep 30 & done; wait' >/dev/null 2>&1 &
+  _R10_FILLER_PGID=$!
+  # Wait until the fillers are actually alive before timing the mutant.
+  _r10_ready=0
+  for _i in $(seq 1 50); do
+    if [ "$(timeout 10 bash -c 'ls -d /proc/[0-9]* 2>/dev/null | wc -l')" -ge 300 ]; then _r10_ready=1; break; fi
+    timeout 10 sleep 0.1
+  done
+  if [ "$_r10_ready" -eq 0 ]; then
+    fail "round 10: filler processes never reached 300 (got $(timeout 10 bash -c 'ls -d /proc/[0-9]* 2>/dev/null | wc -l'))"
+  else
+    _r10_start=$(timeout 10 date +%s%N)
+    timeout 30 env PATH="$R10_FAKE_BIN:$PATH" AUTOPILOT_ISO_TMP_PARENT="$_iso_r10_parent" \
+      timeout 30 bash "$R10_MUTANT" --workdir "$_iso_r10_work" -- true >/dev/null 2>&1
+    _r10_elapsed=$(timeout 10 awk -v s="$_r10_start" -v e="$(timeout 10 date +%s%N)" \
+      'BEGIN{printf "%.2f", (e-s)/1e9}')
+    timeout 10 awk -v e="$_r10_elapsed" 'BEGIN{exit !(e >= 10)}' \
+      && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) \
+      || fail "negative control: process-scan mutant finished in ${_r10_elapsed}s (expected >= 10s under slow readlink)"
+  fi
+  timeout 10 kill -KILL -"$_R10_FILLER_PGID" 2>/dev/null || true
+  timeout 10 wait "$_R10_FILLER_PGID" 2>/dev/null || true
+fi
+rm -f -- "$R10_MUTANT"
+assert_file_absent "$R10_MUTANT" "round 10: process-scan mutant removed"
+
 # --- Host namespace probe ----------------------------------------------------
 if ! command -v bwrap >/dev/null 2>&1 \
   || ! bwrap --unshare-user --unshare-pid --unshare-ipc --share-net \

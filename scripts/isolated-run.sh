@@ -504,34 +504,31 @@ _iso_forward_signal() {
 trap '_iso_forward_signal TERM' TERM
 trap '_iso_forward_signal INT' INT
 trap '_iso_forward_signal HUP' HUP
-_iso_tmp_has_processes() {
-  # True when some other process still has its working directory inside
-  # the private /tmp (host /proc sees namespace children too).
-  local _p _cwd
-  for _p in /proc/[0-9]*; do
-    [ "$_p" = "/proc/$$" ] && continue
-    _cwd="$(readlink "$_p/cwd" 2>/dev/null || true)"
-    case "$_cwd" in
-      "$_iso_tmp"|"$_iso_tmp"/*) return 0 ;;
-    esac
-  done
-  return 1
-}
 _iso_cleanup() {
+  # Ignore TERM/INT/HUP for the whole cleanup so a signal arriving while
+  # deleting cannot re-enter the forwarding handler and recurse into
+  # cleanup again. bwrap has its own PID namespace and is waited on, so
+  # once it is gone (or KILLed and waited on below) no process inside can
+  # still be running; there is no need to scan the host's /proc for
+  # processes with a cwd in the private /tmp.
+  trap '' TERM INT HUP
+  if [ -n "${_iso_bwrap_pid:-}" ] && kill -0 "$_iso_bwrap_pid" 2>/dev/null; then
+    kill -KILL "$_iso_bwrap_pid" 2>/dev/null || true
+    wait "$_iso_bwrap_pid" 2>/dev/null || true
+  fi
   if [ -n "${_iso_tmp:-}" ] && [ -d "$_iso_tmp" ]; then
     case "$_iso_tmp" in
       */autopilot-iso-tmp-*)
-        # Wait for processes still inside before deleting, retry a few
-        # times on transient deletion failure, and say so on stderr
-        # instead of silently leaving a private dir behind.
+        # Retry deletion a few times on transient failure, then say so on
+        # stderr instead of silently leaving a private dir behind. Total
+        # cleanup stays bounded to about two seconds: at most five
+        # attempts, 0.2s apart.
         _iso_try=0
-        while [ "$_iso_try" -lt 5 ] && [ -d "$_iso_tmp" ]; do
-          if _iso_tmp_has_processes; then
-            sleep 0.2
-          else
-            rm -rf -- "$_iso_tmp" 2>/dev/null || true
-            [ -d "$_iso_tmp" ] && sleep 0.2
-          fi
+        _iso_cleanup_start=$SECONDS
+        while [ "$_iso_try" -lt 5 ] && [ -d "$_iso_tmp" ] \
+          && [ $((SECONDS - _iso_cleanup_start)) -lt 2 ]; do
+          rm -rf -- "$_iso_tmp" 2>/dev/null || true
+          if [ -d "$_iso_tmp" ] && [ "$_iso_try" -lt 4 ]; then sleep 0.2; fi
           _iso_try=$((_iso_try + 1))
         done
         if [ -d "$_iso_tmp" ]; then

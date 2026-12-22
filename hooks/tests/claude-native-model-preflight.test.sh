@@ -10,7 +10,9 @@ pin_fake_build_host
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.claude"
 REAL="$TEST_TMP/real-claude-config"; mkdir -p "$REAL"
-printf '{"claudeAiOauth":{"accessToken":"stub"}}\n' > "$REAL/.credentials.json"
+# expiresAt: epoch ms a few days out (the dispatch login-copy gate refuses a
+# file without a readable expiry), computed at run time — never hardcoded.
+printf '{"claudeAiOauth":{"accessToken":"stub","expiresAt":%s}}\n' "$(( $(date +%s) * 1000 + 3 * 86400000 ))" > "$REAL/.credentials.json"
 export CLAUDE_CONFIG_DIR="$REAL" TMPDIR="$TEST_TMP/tmproot"; mkdir -p "$TMPDIR"
 export AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID

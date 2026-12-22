@@ -147,7 +147,17 @@ assert_eq "1" "$ERR_LINES" "blind cleanroom without deny bwrap prints one stderr
 assert_contains "$(cat "$BLIND_ERR")" "nonclaude_home_deny_bwrap_unavailable" "blind cleanroom without deny bwrap names the deny bwrap failure"
 
 # 3. auth.json symlink into the claude home must not be copied. A regular file still is.
-printf 'fake-regular-auth\n' > "$SBX_HOME/.codex/auth.json"
+# The regular file must be OAuth-shaped: nonclaude_home_deny_prepare_codex_home runs the
+# login-copy gate (lib/login-copy.js), which reads the access_token JWT `exp` (Unix
+# seconds) and refuses an unreadable one. Built at runtime (three segments, middle =
+# base64url-encoded exp far in the future); the marker lives in the signature segment
+# so the byte-survival assertion below still proves the copy happened.
+node -e '
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp:32503680000})}.fake-regular-auth`;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+    tokens: { access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL" } }) + "\n", { mode: 0o600 });
+' "$SBX_HOME/.codex/auth.json"
 REG="$(
   export HOME="$SBX_HOME" CODEX_HOME="$SBX_HOME/.codex"
   # shellcheck disable=SC1091

@@ -47,6 +47,21 @@ for word in testhost-a "$SEAT_ROOT" "$HOME_DIR"; do assert_not_contains "$writte
 assert_contains "$written" "/fast/seats-user/tmp/review-log" "names: the log path keeps its tail"
 assert_contains "$written" "$TIP" "names: the head sha is unchanged"
 
+# seat addresses, decision card ids and listed internal repo names are written as placeholders too
+printf '{"strong":["testhost-a"],"contextual":[],"repos":["secretrepo"]}' > "$TEST_TMP/hosts-int.json"
+ADDR="cookys/testhost-b/secretrepo--claude"; CARD="d-0123abcd"
+printf '{"runner":"grok","model":"grok-4.7","status":"reviewed","verdict":"SHIP-AS-IS","findings":"%s asked on %s; secretrepo agreed; scripts/secretrepo-collect.sh ok","head_sha":"%s"}\n' "$ADDR" "$CARD" "$TIP" > "$TEST_TMP/review-int.json"
+IOUT="$TEST_TMP/out-int"
+io=$(AUTOPILOT_LEAK_GUARD_HOSTS="$TEST_TMP/hosts-int.json" "$SCRIPT" --repo-root "$R" --out-dir "$IOUT" --plan "docs/plan.md@$PLAN_SHA" --id demo --impl-branch feat --review-json "$TEST_TMP/review-int.json" --pm-msg "$PM" --note "secretrepo note $CARD from $ADDR" 2>&1)
+assert_eq "$?" "0" "internal: exit 0 ($io)"
+internal_hits() { grep -cE 'cookys/testhost|d-0123abcd|(^|[^/])secretrepo($|[^-])' "$@"; }
+assert_eq "$(internal_hits "$TEST_TMP/review-int.json")" "1" "internal: negative control, the unscrubbed input is detected"
+assert_eq "$(cat "$IOUT/mech-receipt-demo.json" "$IOUT/trio-demo.json" | internal_hits)" "0" "internal: receipt carries no address, card id or repo name"
+assert_contains "$(cat "$IOUT/mech-receipt-demo.json")" "scripts/secretrepo-collect.sh" "internal: a code path keeps its name"
+
+role_kept=$(AUTOPILOT_LEAK_GUARD_HOSTS="$TEST_TMP/hosts-int.json" node -e 'process.stdout.write(require(process.argv[1]).scrubInternal("cookys/role/pm--claude cookys/testhost-b/pm--claude"))' "$REPO_ROOT/scripts/lib/personal-data-patterns.js")
+assert_eq "$role_kept" "cookys/role/pm--claude user/<host>/pm--claude" "internal: a role address stays, a host address is replaced"
+
 # the receipt it writes passes the real gate
 printf 'Plan: autopilot:docs/plan.md@%s#demo\n' "$PLAN_SHA" > "$TEST_TMP/msg.txt"
 (cd "$R" && node -e '

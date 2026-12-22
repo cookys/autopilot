@@ -16,7 +16,7 @@
    - `src/status/runs-watch.js:167` `unexpiredMarkers` 與 `:433` `markerFilesOf`：watcher 每 10 秒（`DEFAULT_INTERVAL_S = 10`，`:69`）`readdirSync` 整個目錄並對每個檔 `readFileSync` + `JSON.parse`。2,615 個檔就是每 10 秒 2,615 次讀取加解析。
    - `scripts/dispatch-author.sh:764`：舊實作 `for marker in "$marker_dir"/*.json` 對每個 marker 各開一個 `node -e` 行程。N 個殘留檔 = N 次 node 啟動，每次 dispatch 一回。
    - 清掃只掛在「寫入」（`scripts/session-mode.js:747` `writeMarkerFile`、`:1603`），每次最多 500 個，過期超過 24 小時才刪，所以死檔最長活 48 小時。
-   - hangar 另有每日輪換與清理（repo 外），代表 repo 自己沒有生命週期。
+   - infra-repo 另有每日輪換與清理（repo 外），代表 repo 自己沒有生命週期。
 
 結論：失敗的根因不是「用檔案存狀態」，而是檔案有生，沒有死（沒有 SessionEnd 刪除），而且還有幾個讀者掃整個目錄。
 
@@ -60,7 +60,7 @@ marker 沒有 seat 欄位；seat 身分是 fleet 的事（見 3(b)）。
 | 解決哪個失敗 | 只解 mod 側。hook 本來就是 O(1)（`readSessionRecord(sid)`）。watcher、`dispatch-author.sh` 的掃全目錄照舊；檔案照舊累積 | 檔案消失，累積問題消失 | 累積（刪除）；掃全目錄的成本因 N 變小而消失；mod 輪詢是否消失取決於 fs watch |
 | 為什麼不夠或可行 | `$.state` 只在 mod 行程內；寫入者（`set`、`stage-advance`）是別的行程，mod 還是得讀檔。hook 已經這樣做 | fleet 只知道「這席是誰」，不知道 `level`、`stage`、`campaign_roots`；非 fleet 的 session（codex、本機手開）沒有 courier；hook 要多依賴 fleet 服務，離線就失效（違反 fail-open）。`directory` 欄位未證實 | 刪除與清掃可行（有先例）；fs watch 未證實，且 mod 本來就有 5 秒 tick 在做配額與任務，單拔 marker 這一項省不下什麼 |
 | 改動檔案 | `mods/live/register.ts` | `session-mode.js`、全部 7 類讀者、fleet 整合、hook 的離線降級 | 新 hook、`session-mode.js`、`runs-watch.js`、`dispatch-author.sh` |
-| 遷移 | 小 | 大：改所有讀者，且需 fleet 側（hangar／fleet lane）新增欄位，超出本 repo 授權 | 中 |
+| 遷移 | 小 | 大：改所有讀者，且需 fleet 側（infra-repo／fleet lane）新增欄位，超出本 repo 授權 | 中 |
 | 風險 | 低；效益低 | 高：把 hook 的可用性綁到 fleet；欄位語意不對（level 不是身分） | 中：SessionEnd 可能不觸發（crash、kill -9），所以 TTL 清掃要留；resume 失根（見 7） |
 | 相依平台能力 | `$.state` 已證實 | fleet directory 欄位未證實 | SessionEnd hook 已證實；fs watch 未證實 |
 
@@ -122,7 +122,7 @@ B／C／D 依賴 A 匯出的 `unlinkIfStillExpired`、`sweepExpiredMarkers` 與 
 
 退役接受測試：同 push 的 diff 必須刪除／改寫上列舊入口；`git grep` 全 repo 檢查舊逐 marker `node -e` pattern、watcher 啟動／每小時 sweep 呼叫與重複 `unexpiredMarkers`／`markerFilesOf` 定義均為零結果（以明確 pattern 清單執行，排除本計畫中的歷史描述）；呼叫圖／測試須確認沒有 caller 仍使用舊入口或舊 helper。負控制：在隔離 fixture 還原任一舊 caller／啟動 sweep 時 grep 或測試必須紅。不存在雙跑期間，驗收同一 commit 同時包含新入口與舊路徑刪除／改寫。
 
-一次性清理既有殘留：實作者在驗收時跑 `node scripts/session-mode.js sweep --max 0 --grace-ms 0`（不設上限、冪等，輸出 `removed === 0` 才算收斂），回報 before／after 數量。這是機械步驟，已腳本化，不手動逐檔刪。repo 外的 hangar 每日輪換與清理在 repo 清掃驗收後由 PM 轉 hangar lane 退役；其修改不屬本 repo 工作。發版不 bump 版號（版號凍結在 3.0.0-alpha；見 `hold-version-at-3-0-0`）。Done = used 探針仍以沙箱 HOME 驗證殘留清掃與 gate 的 fail-open 語意。
+一次性清理既有殘留：實作者在驗收時跑 `node scripts/session-mode.js sweep --max 0 --grace-ms 0`（不設上限、冪等，輸出 `removed === 0` 才算收斂），回報 before／after 數量。這是機械步驟，已腳本化，不手動逐檔刪。repo 外的 infra-repo 每日輪換與清理在 repo 清掃驗收後由 PM 轉 infra-repo lane 退役；其修改不屬本 repo 工作。發版不 bump 版號（版號凍結在 3.0.0-alpha；見 `hold-version-at-3-0-0`）。Done = used 探針仍以沙箱 HOME 驗證殘留清掃與 gate 的 fail-open 語意。
 
 ## 7. 測試（先紅後綠；每個新檢查附負控制）
 
@@ -176,7 +176,7 @@ B／C／D 依賴 A 匯出的 `unlinkIfStillExpired`、`sweepExpiredMarkers` 與 
 - 不改 marker 的欄位 schema，不動 `readSessionRoot` 的「turn 檔證明還活著」判斷。
 - 不降低 marker 的 24 小時 TTL（`expires_at` 算法不動），也不改 fail-open 語意；讀者端以寬限 0 刪除任何已過期 marker，包含已過期的 campaign marker；未過期的 campaign marker 仍保留（見 5.A）。
 - 不改 mod 的 5 秒 tick 與 watcher 的 10 秒 tick。
-- 不動 hangar（只轉給 hangar lane 退役它那份每日清理）。
+- 不動 infra-repo（只轉給 infra-repo lane 退役它那份每日清理）。
 - 不 bump 版號、不做 hosted CI。
 
 ## 9. 風險與未證實假設
@@ -206,4 +206,4 @@ B／C／D 依賴 A 匯出的 `unlinkIfStillExpired`、`sweepExpiredMarkers` 與 
 
 - 計畫凍結後先開 A 的 worktree 與 fleet 子單，A 合併後再同時開 B／C／D 三個（共四張子單）（單號由 PM／實作 lane 開，寫回本單 01M7YVR04S7M46JNCTRGR68C47）。
 - 實作引擎：本地 27B 或 codex；優先級 P1。審查走 hetero，不走 sonnet。每塊做完立刻審，不等全部。
-- 上線：target live date 2026-11-22（Taipei）；合併 develop 後依 PM pin 流程固定 SHA，記錄 pinned SHA，並在 live 執行 reverse probe；hangar 退役項在 PM 給 go 後轉出。
+- 上線：target live date 2026-11-22（Taipei）；合併 develop 後依 PM pin 流程固定 SHA，記錄 pinned SHA，並在 live 執行 reverse probe；infra-repo 退役項在 PM 給 go 後轉出。

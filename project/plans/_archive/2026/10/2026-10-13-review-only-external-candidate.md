@@ -1,6 +1,6 @@
 # Plan — review-only entry: a host-admitted final panel over an externally produced candidate range
 
-> Status: ✅ Merged to develop as 6926ef6f (P1 8a650a95, P3 0d6fcc2a, P2 a0492a74, P4 doc 5c30895f + f0cc1196, P5 6926ef6f) — ships with 3.0.0; cuda replied 2026-10-15 (fleet message 01M4XVC8KH3WHGGKZ00AYN2K6K to cookys/<host>/chatgpt-tunnel-host--claude); deferred follow-ups BL-0146, BL-0154, BL-0155 in BACKLOG. Was: ruled, size L — Q1′ ruled 2026-10-14 (caller chooses at disposition, §10); P1 (merge 8a650a95), P3 (merge 0d6fcc2a), P2 (merge of lane/review-candidate-p2b) and P5 (merge of lane/review-candidate-p5) shipped 2026-10-14; P4 doc merged (`docs/guide/review-candidate.md`, merges of lane/review-candidate-p4-doc and -p4-doc2) and accepted 2026-10-14 by a doc-only agent run to a ready receipt (its operator pin step substituted with already-pinned seats); the cuda reply sent** · Owner: depth-0 · Source: BACKLOG BL-0090 (peer-reported, cuda/chatgpt-tunnel, fleet 2026-10-03; owner approved 2026-10-13) · Pointer: `docs/backlog/review-only-adoption-of-external-candidate.md` · Version: stays on the 3.0.0 line (no bump) · Code read at `459dd869`.
+> Status: ✅ Merged to develop as 6926ef6f (P1 8a650a95, P3 0d6fcc2a, P2 a0492a74, P4 doc 5c30895f + f0cc1196, P5 6926ef6f) — ships with 3.0.0; host-g replied 2026-10-15 (fleet message 01M4XVC8KH3WHGGKZ00AYN2K6K to user/<host>/tunnel-repo-host--claude); deferred follow-ups BL-0146, BL-0154, BL-0155 in BACKLOG. Was: ruled, size L — Q1′ ruled 2026-10-14 (caller chooses at disposition, §10); P1 (merge 8a650a95), P3 (merge 0d6fcc2a), P2 (merge of lane/review-candidate-p2b) and P5 (merge of lane/review-candidate-p5) shipped 2026-10-14; P4 doc merged (`docs/guide/review-candidate.md`, merges of lane/review-candidate-p4-doc and -p4-doc2) and accepted 2026-10-14 by a doc-only agent run to a ready receipt (its operator pin step substituted with already-pinned seats); the host-g reply sent** · Owner: depth-0 · Source: BACKLOG BL-0090 (peer-reported, host-g/chatgpt-tunnel, fleet 2026-10-03; owner approved 2026-10-13) · Pointer: `docs/backlog/review-only-adoption-of-external-candidate.md` · Version: stays on the 3.0.0 line (no bump) · Code read at `459dd869`.
 
 ## 1. Why
 
@@ -145,10 +145,10 @@ Before any spend, intake re-derives the range with read-only probes (D9): the br
 
 ### P4 — External operator handoff (depends on P1, plus P2/P3 when shipped)
 - Goal: an external operator runs a review-only campaign from our docs alone.
-- Scope: a usage doc under `docs/` (contract section, seal, endpoints, reading the receipt); BL-0090 row and pointer; fleet reply to cuda.
+- Scope: a usage doc under `docs/` (contract section, seal, endpoints, reading the receipt); BL-0090 row and pointer; fleet reply to host-g.
 - Input: U1 findings; a P1 live-run log.
 - Output: doc; BL-0090 closed or narrowed.
-- Evidence (2026-10-15): reply to the reporter sent over fleet to `cookys/<host>/chatgpt-tunnel-host--claude`, message_id `01M4XVC8KH3WHGGKZ00AYN2K6K` (shipped; entry point and `docs/guide/review-candidate.md`; `return` re-reviews the whole range; BL-0146 trigger condition). BL-0090 row closed; follow-ups BL-0146/0154/0155 point at `docs/guide/review-candidate.md`.
+- Evidence (2026-10-15): reply to the reporter sent over fleet to `user/<host>/tunnel-repo-host--claude`, message_id `01M4XVC8KH3WHGGKZ00AYN2K6K` (shipped; entry point and `docs/guide/review-candidate.md`; `return` re-reviews the whole range; BL-0146 trigger condition). BL-0090 row closed; follow-ups BL-0146/0154/0155 point at `docs/guide/review-candidate.md`.
 - Acceptance: a fresh session that has not seen this plan follows the doc in a scratch repo to a ready receipt (recorded).
 - Boundaries: no `skills/` edits.
 
@@ -159,7 +159,7 @@ Before any spend, intake re-derives the range with read-only probes (D9): the br
 - Acceptance: RO13 (`repair`); RO1 still 0 writer calls in the review-only campaign; the seeded contract passes `implementation-campaign-check.js`; control: a seeded contract whose base is not the reviewed head is refused.
 - Boundaries: no change to `git_candidate`, writer fence or repair-lineage code.
 
-Order: P1 → P2 → P4 is the critical path, because the park only becomes usable once P2 ships. P3 runs in parallel with P2 after P1, and P5 runs after P2. P4 ships the `return`/`end` doc and the cuda reply. P5 adds a doc section when it lands. Each phase ships on its own branch (`lane/review-candidate-p<N>`) with one merge commit, which is its rollback point.
+Order: P1 → P2 → P4 is the critical path, because the park only becomes usable once P2 ships. P3 runs in parallel with P2 after P1, and P5 runs after P2. P4 ships the `return`/`end` doc and the host-g reply. P5 adds a doc section when it lands. Each phase ships on its own branch (`lane/review-candidate-p<N>`) with one merge commit, which is its rollback point.
 
 ## 7. Test strategy
 
@@ -175,7 +175,7 @@ Order: P1 → P2 → P4 is the critical path, because the park only becomes usab
 | The reducer requires implementation events before verification (U2) | M | H | First P1 task reads `reduceCampaignState`; if adoption needs an event it is a new named event, never a replayed implementation event |
 | Adopted record reaches writer-only paths (repair, lineage cleanup, reaping) | M | H | Refusing adapter + RO1 control; P1 lists a verdict for every `git_candidate` consumer in its PR |
 | A review-only receipt is read as this repo's merge gate | L | M | It is a campaign receipt, not a `QC-Verdict` source; the usage doc says so |
-| Peer needs differ from the D15 list | M | M | Ask cuda before P1 (U7); drop properties they do not need |
+| Peer needs differ from the D15 list | M | M | Ask host-g before P1 (U7); drop properties they do not need |
 | `final-panel-park` lands mid-P1 and changes the findings path | M | M | Q1 first; rebase P1 on it; RO8 pins the chosen behavior |
 | P1 probes an unused implementer seat at l4 (spend, possible false block) | H | L | Accepted for P1 with this rationale; P3 removes it |
 | Live run leaves ledger rows or worktrees in a real repo | M | M | RO10 only in a throwaway repo; checked with `scripts/repo-residue-sweep.js` |
@@ -221,7 +221,7 @@ Order: P1 → P2 → P4 is the critical path, because the park only becomes usab
 | U7 | Answered 2026-10-13, see §12 | — |
 | U8 | Moot after the Q1′ ruling (2026-10-14): `end` is an explicit disposition choice | — |
 
-## 12. Reporter answers (cuda chatgpt-tunnel, fleet 2026-10-13)
+## 12. Reporter answers (host-g tunnel-repo, fleet 2026-10-13)
 
 Their case: candidates are written outside autopilot by grok, agy or codex; the in-engine reviewer often returns no verdict on large diffs, so their depth-0 runs three `dispatch-review.sh` seats by hand as the final review. They want that inside a managed flow with a receipt.
 

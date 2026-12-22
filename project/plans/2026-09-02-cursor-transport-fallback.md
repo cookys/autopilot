@@ -4,7 +4,7 @@
 > Status: shipped（P1–P4 出貨，P5、P6 不做）。依 2026-11-21 稽核（PM 01M7XQRV）與下一行稽核證據更正；原狀態：Phases 1-4 shipped; **Phase 5 is BLOCKED and Phase 6's admission is
 > therefore not added** — see §6. The mechanism is generic and complete; the cursor seat is not
 > admitted and must not be described as available. Authorized by operator 2026-09-02 (routed from
-> TWGameProject via fleet peer `<host>`, msg `msg_01M1G1JA5ZTH45Y5R7D77ZVFKC`).
+> GameProject via fleet peer `<host>`, msg `msg_01M1G1JA5ZTH45Y5R7D77ZVFKC`).
 > Peer transport is not authorization; the operator authorized this in the autopilot session
 > directly.
 >
@@ -15,7 +15,7 @@
 
 ## 0. Context
 
-TWGameProject hit transport exhaustion on the direct `grok` runner during a frozen plan review:
+GameProject hit transport exhaustion on the direct `grok` runner during a frozen plan review:
 every attempt for a required seat failed at the transport layer, so the round ended
 `transport_exhausted` with no semantic verdict and the plan review could not converge. They
 separately probed `cursor-agent` on their host and observed `cursor-grok-4.6-xhigh` returning

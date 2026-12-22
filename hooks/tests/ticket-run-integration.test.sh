@@ -198,7 +198,7 @@ assert_eq "needs_fix" "$(jfield "$TICKET_OUT" terminal)" "stdout terminal matche
 assert_eq "failed" "$(step_field "$TICKET_OUT" review status)" "review step status failed on git error"
 
 # ---- 10. stderr JSON must not override the stdout verdict ----
-make_repo stderr_json
+make_repo stderr_verdict
 printf 'committed\n' > "$MODE_DIR/hetero"
 printf 'stderr_verdict\n' > "$MODE_DIR/review"
 printf 'pass\n' > "$MODE_DIR/suites"

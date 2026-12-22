@@ -1,4 +1,4 @@
-# 量測鎖只擋 Strix、本機優先派工（g3 + A3 + B3 整合）
+# 量測鎖只擋 host-s、本機優先派工（g3 + A3 + B3 整合）
 
 Fleet-Task: 01M9FN8RNCS1G86JVQXT54X2QB（g3）· 01M9FJKVD9B8ZT8DAR7DMARCKK（整合）
 
@@ -6,7 +6,7 @@ Fleet-Task: 01M9FN8RNCS1G86JVQXT54X2QB（g3）· 01M9FJKVD9B8ZT8DAR7DMARCKK（�
 
 問題：
 
-1. 量測鎖（strix-bench-window）目前對 local 和 auto 派工一律生效，建置主機自己的本機模型也被擋。量測鎖只該擋會用到 Strix 的派工。
+1. 量測鎖（strix-bench-window）目前對 local 和 auto 派工一律生效，建置主機自己的本機模型也被擋。量測鎖只該擋會用到 host-s 的派工。
 2. 本機優先派工：不指定 runner 時應先走本機端點；本機不可達才退雲端，不因量測鎖誤擋。
 
 做法：

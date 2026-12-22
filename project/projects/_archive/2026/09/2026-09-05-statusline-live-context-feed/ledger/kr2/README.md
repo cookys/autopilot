@@ -1,7 +1,7 @@
 # KR2 receipt — one real l4-marker run where foreman-guard read the subagent's own row (2026-09-05)
 
 Setup: `session-mode.js set --level l4` for this repo (TTL 1 h), `~/.autopilot/config.json` `context_budget.t2` temporarily 1000
-(backup restored afterwards, marker cleared; verified `active: false`). Live files written by the installed codeforge
+(backup restored afterwards, marker cleared; verified `active: false`). Live files written by the installed usage-repo
 (`/run/user/<uid>/autopilot/context/<sid>.tasks.json`). Probe: one sonnet subagent attempting three Bash calls.
 
 Verbatim denials the probe received (relayed by the probe, three attempts):

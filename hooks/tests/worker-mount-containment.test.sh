@@ -426,7 +426,12 @@ eq "private_ns" "$(manifest_field mount_containment)" "hetero manifest records p
 assert_contains "$(cat "$TEST_TMP/unshare.argv" 2>/dev/null)" "--propagation private" "worker was launched through the unshare prefix"
 
 echo "== rail: author, every runner launch path (refuse blocks, private_ns wraps) =="
-AHOME="$TEST_TMP/ahome"; mkdir -p "$AHOME/.claude"; echo '{}' > "$AHOME/.claude/.credentials.json"
+# The claude-native runner seeds a credentials-only config dir from the seat's pool config dir
+# (seed-claude-config.js); there is no default $HOME/.claude tier, and lib.sh unsets CLAUDE_CONFIG_DIR,
+# so the fake must be pointed at explicitly. A claudeAiOauth-shaped file must also carry a readable
+# expiresAt (login-copy.js refuses one with no expiry), so it gets one a few days out.
+AHOME="$TEST_TMP/ahome"; mkdir -p "$AHOME/.claude"
+printf '{"claudeAiOauth":{"accessToken":"fake-test-token","expiresAt":%s}}\n' "$(( $(date +%s) + 3 * 86400 ))000" > "$AHOME/.claude/.credentials.json"
 echo "author brief" > "$TEST_TMP/aprompt.txt"
 ASTUB="$TEST_TMP/author-stub"
 cat > "$ASTUB" <<'EOF2'
@@ -442,7 +447,7 @@ author_run() { # <tag> <env words...> -- <runner args...>
   local tag="$1"; shift
   local -a envs=(); while [ "$1" != "--" ]; do envs+=("$1"); shift; done; shift
   A_RUNS="$TEST_TMP/runs-a-$tag"; A_MARK="$TEST_TMP/mark-a-$tag"; mkdir -p "$A_RUNS"; rm -f "$A_MARK"
-  env HOME="$AHOME" AUTOPILOT_DISPATCH_RUNS_DIR="$A_RUNS" MNT_MARK="$A_MARK" DISPATCH_QUIET=1 DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_TEST_CN_GATE_OFF=1 \
+  env HOME="$AHOME" CLAUDE_CONFIG_DIR="$AHOME/.claude" AUTOPILOT_DISPATCH_RUNS_DIR="$A_RUNS" MNT_MARK="$A_MARK" DISPATCH_QUIET=1 DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_TEST_CN_GATE_OFF=1 \
     ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_AUTH_TOKEN=test-token-0123456789 "${envs[@]}" \
     bash "$REPO_ROOT/scripts/dispatch-author.sh" "$@" --prompt-file "$TEST_TMP/aprompt.txt" --timeout 30s \
     >"$TEST_TMP/a-$tag.out" 2>"$TEST_TMP/a-$tag.err" < /dev/null

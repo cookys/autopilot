@@ -420,6 +420,17 @@ _wt_is_clean() {
   return 1
 }
 
+# _wt_has_leftovers <worktree>
+# 0 = keep the worktree; prints the reason(s) to stdout. 1 = clean, safe to remove.
+# Any node/check failure is treated as "keep" (prints status_unknown).
+_wt_has_leftovers() {
+  local out
+  if out="$(node -e 'const s=require(process.argv[1]);process.stdout.write(s.checkClean(process.argv[2],s.createContext()).reasons.join(","))' "$_WT_REAP_LIB_DIR/safe-delete.js" "$1" 2>/dev/null)" && [ -z "$out" ]; then
+    return 1
+  fi
+  printf '%s' "${out:-status_unknown}"
+}
+
 # --- _wt_is_live --------------------------------------------------------------
 # Atomic ownership probe via flock -n on $WT/.autopilot-worktree.lock.
 # Side effect on "owned" (dead owner): sets _WT_PROBE_FD to the held probe fd

@@ -2,7 +2,7 @@
 
 > Source plan: doc/plans/2026-12-01-band-fleet-cache.md
 
-R1: 只動 mods/live（codeforge lane 唯一歸屬），不改 fleet CLI。
+R1: 只動 mods/live（usage-repo lane 唯一歸屬），不改 fleet CLI。
 R2: 真的呼叫 fleet 時，argv 前加 `nice -n 10`。
 R3: 快取放 `$XDG_RUNTIME_DIR/autopilot-band-fleet/`（缺 → `/tmp/autopilot-band-fleet-<uid>`），dir 0700。
 R4: band 畫面行為不改（R1–R7 不涉及）；失敗路徑永不 throw（同 repo feed 慣例）。

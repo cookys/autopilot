@@ -49,12 +49,20 @@ export function decideColumnWidths(availCols: number, wantLeft?: number): { left
   return { leftW, rightW, sepW }
 }
 
-// The full-width decide layouts (dual column, compact list) lay out to exact cols; the frame does not wrap them at 80, and a page that
-// wraps its own rows the way the frame will (decide.ts frameWrap) must not either. Lives here so frame.ts and decide.ts share it.
-export function decideFullWidth(a: { boxed: boolean; effMaxRows: number; compactExpanded: boolean; bodyCols: number; layoutMode: DecideLayoutMode | null; styleC: boolean }): boolean {
+// The list layer needs 2+ cards (a lone card opens straight in full) and is on when the height is short (the original compact rule),
+// or when the page is explicitly left on the list (compactExpanded === false). A pure caller that omits compactExpanded keeps the old tall-page card view.
+export function decideListMode(a: { effMaxRows: number; compactExpanded?: boolean; cardCount: number; wide?: boolean }): boolean {
+  if (a.wide === true || a.cardCount < 2) return false
+  return (a.effMaxRows < DECIDE_COMPACT_MAX_ROWS && a.compactExpanded !== true) || a.compactExpanded === false
+}
+
+// The full-width decide layouts (single-column short card, dual column, compact list) lay out to exact cols; the frame does not wrap them at 80,
+// and a page that wraps its own rows the way the frame will (decide.ts frameWrap) must not either. Lives here so frame.ts and decide.ts share it.
+export function decideFullWidth(a: { boxed: boolean; effMaxRows: number; compactExpanded?: boolean; cardCount: number; bodyCols: number; layoutMode: DecideLayoutMode | null; styleC: boolean; wide?: boolean }): boolean {
   return a.boxed && (
-    (a.effMaxRows < DECIDE_COMPACT_MAX_ROWS && !a.compactExpanded) ||
-    (a.effMaxRows >= DECIDE_COMPACT_MAX_ROWS && decideLayoutMode(a.bodyCols, a.layoutMode) === 'dual' && !a.styleC)
+    a.effMaxRows < DECIDE_COMPACT_MAX_ROWS ||
+    decideListMode({ effMaxRows: a.effMaxRows, compactExpanded: a.compactExpanded, cardCount: a.cardCount, wide: a.wide }) ||
+    (decideLayoutMode(a.bodyCols, a.layoutMode) === 'dual' && !a.styleC)
   )
 }
 

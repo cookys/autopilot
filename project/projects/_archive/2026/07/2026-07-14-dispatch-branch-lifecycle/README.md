@@ -6,7 +6,7 @@
 
 ## OKR
 
-**Objective**: 把「merge-back + branch/worktree GC 由 depth-0 負責」從純 prose 責任降級為 deterministic 工具 + gate，讓 TWGameProject 式殘骸（70 條 branch + 46-commit 整合候選懸空）成為結構上不可能靜默發生的事。
+**Objective**: 把「merge-back + branch/worktree GC 由 depth-0 負責」從純 prose 責任降級為 deterministic 工具 + gate，讓 GameProject 式殘骸（70 條 branch + 46-commit 整合候選懸空）成為結構上不可能靜默發生的事。
 
 **Key Results**:
 1. **KR1 — session-end gate**: finish-flow / front-door 收尾時存在一個 deterministic 檢查：dispatch-owned 整合候選 branch（`ceo-integration-candidate-*` 等）存在且 ahead>0 ⇒ 擋 clean exit、要求 merge/保留記 handoff/丟棄三選一明確裁決。
@@ -24,7 +24,7 @@
 | Version | IN | PATCH（新 script + gate 為 shipped-code 行為） |
 | Codex payload | IN | 觸及 `skills/finish-flow` / `skills/ceo-agent/references` ⇒ `sync-codex-plugin-skills.sh`（pre-commit gate 會抓） |
 | Consumers | IN | /l4-/l6 front-door prose 引用新工具 |
-| TWGameProject 殘骸執行 | OUT | 使用者 2026-07-14 裁決全部擱置；本專案只出工具，不對該 repo 動手 |
+| GameProject 殘骸執行 | OUT | 使用者 2026-07-14 裁決全部擱置；本專案只出工具，不對該 repo 動手 |
 | codex-native spawn_agent 納管 | OUT | 獨立 BACKLOG 條目 |
 | E1 manifest 合規 gate | OUT | 獨立 BACKLOG 條目 |
 | Migration / API | N/A | 無 |

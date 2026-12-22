@@ -487,8 +487,16 @@ test('80x24 mounted AbovePrompt opens Decide page via digit hotkey 2 at maxRows=
   expect(text6).toContain('待決')
   await b6Open.unmount()
 
-  // At 80x24 with maxRows=12: Decide page stays open and shows card question and options.
+  // At 80x24 with maxRows=12: Decide page stays open; clicking the first card row opens it in full.
   const b12 = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'AbovePrompt', props: { bodyColumns: 75, maxRows: 12, view: { agentId: undefined } }, viewport: { columns: 80, rows: 24, isFullscreen: true } })
+  const list12 = await b12.drawn() as Node
+  expect(countRows(list12)).toBeLessThanOrEqual(12)
+  const listText12 = text(list12)
+  expect(listText12).toContain('01 是否要將 shared-tui')
+  const firstRow = walk(list12).find(n => n.type === 'Button' && /^card:0$/.test(String(n.props?.key ?? '')))
+  expect(firstRow, 'first card row is clickable').toBeDefined()
+  await b12.press({ key: firstRow!.props.key })
+  await clock.advance(50)
   const open12 = await b12.drawn() as Node
   expect(countRows(open12)).toBeLessThanOrEqual(12)
   const text12 = text(open12)

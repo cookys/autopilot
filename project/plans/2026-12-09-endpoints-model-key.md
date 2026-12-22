@@ -4,7 +4,7 @@ Fleet-Task: 01M99NQP8Z2JJ1959P3G58A98J · PM 裁定 A：01M9BN0Z0NG6YMFF24TAXG30
 
 ## endpoints-model-key
 
-問題：hangar 在建置主機佈好 glm_local（無 token、loopback、transport plaintext-private），`local-impl-slot --probe-only --role hands` 仍是 choose:false。
+問題：infra-repo 在建置主機佈好 glm_local（無 token、loopback、transport plaintext-private），`local-impl-slot --probe-only --role hands` 仍是 choose:false。
 
 1. 載入器（`load-endpoints-env.sh` 和 `.js`）的白名單只收 `_URL`、`_TOKEN`、`_TRANSPORT`，`AUTOPILOT_ENDPOINT_<NAME>_MODEL` 被丟掉。服務實際回報的 id 不是家族名 `glm`，所以健康探測判 model_missing。
 2. `local-impl-slot.js` 的 `endpointInfo` 從呼叫端的 env 讀 `_MODEL` 和 `_TRANSPORT`，但 endpoints.env 只在 `resolve-endpoint.sh` 的子行程裡載入，檔案裡的這兩個鍵它讀不到。loopback 端點因此永遠不符合健康探測的條件。
@@ -28,7 +28,7 @@ Fleet-Task: 01M99NQP8Z2JJ1959P3G58A98J · PM 裁定 A：01M9BN0Z0NG6YMFF24TAXG30
     - 沒有 token 的 plaintext-private 本地端點，doctor exit 0；
     - TLS 網址沒有 token，仍然 exit 1，訊息寫 half-set。
   - 兩者在修正前都是紅的（負控制已跑過）。
-- 上線：換版後，hangar 在建置主機的 endpoints.env 補上 `_MODEL`，讀回 `--probe-only --role hands` 要是 choose:true；再派一張真單，讀回確認它走本地完成。
+- 上線：換版後，infra-repo 在建置主機的 endpoints.env 補上 `_MODEL`，讀回 `--probe-only --role hands` 要是 choose:true；再派一張真單，讀回確認它走本地完成。
 
 回滾：revert 合併 commit。
 

@@ -6812,11 +6812,11 @@ write_manifest() {
     fi
   fi
   {
-    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "base_input": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "usage": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "fleet_readonly": %s, "target_precommit": %s%s }\n' \
+    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "base_input": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "seat": %s, "seat_source": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "usage": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "fleet_readonly": %s, "target_precommit": %s%s }\n' \
       "$(_flat_json_escape "$DISPATCH_RUN_ID")" "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" \
       "${BASE_SHA:-}" "$(_flat_json_escape "$BASE_INPUT")" "$(_flat_json_escape "${WT:-}")" "$(_flat_json_escape "${WT:-}/.autopilot-worktree.lock")" "$(_flat_json_escape "${LOG:-}")" \
       "$log_format" "$duplex_json" "$pid_json" "$scope_json" "${MANIFEST_CONTAINMENT:-plain}" \
-      "$DISPATCH_STARTED_AT" "${DISPATCH_STARTED_EPOCH:-null}" "$(_flat_json_escape "${PROMPT_FILE:-}")" "$prompt_sha_json" "${DISPATCH_LANE_JSON:-null}" "${SCAFFOLD_TIER_EFFECTIVE:-off}" \
+      "$DISPATCH_STARTED_AT" "${DISPATCH_STARTED_EPOCH:-null}" "$(_flat_json_escape "${PROMPT_FILE:-}")" "$prompt_sha_json" "${DISPATCH_LANE_JSON:-null}" "${DISPATCH_SEAT_JSON:-null}" "${DISPATCH_SEAT_SOURCE:-null}" "${SCAFFOLD_TIER_EFFECTIVE:-off}" \
       "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$usage_manifest_json" "$tip_verify_json" "$tip_verify_source_json" "$tip_verify_baseline_json" "$parent_json" "$root_json" "$depth_json" \
       "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}" "${DISPATCH_SIZE_VALUE:-}")" \
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
@@ -7611,8 +7611,20 @@ _sanitize_lane_name() {
   case "$clean" in ''|.|..) return 1 ;; esac
   printf '%s' "$clean"
 }
+# _local_lane_from_seat_env — the bare seat name from the fleet seat env vars,
+# through the shared dispatch-lane pick. Empty when no env var names a seat.
+_local_lane_from_seat_env() {
+  declare -F _dispatch_seat_pick >/dev/null 2>&1 || return 0
+  local pick; pick="$(_dispatch_seat_pick)"
+  printf '%s' "${pick#* }"
+  return 0
+}
 _local_lane_from_seat() {
   local bin="" raw="" member="" clean="" sid=""
+  # Env-named seats win over whoami: the caller already knows who it is, and
+  # whoami's CLI identity (fleet-cli) must never shadow a real env seat.
+  clean="$(_local_lane_from_seat_env)"
+  [ -n "$clean" ] && { printf '%s' "$clean"; return 0; }
   if [ -n "${FLEET_BIN:-}" ] && [ -x "${FLEET_BIN}" ]; then bin="$FLEET_BIN"
   elif [ -n "${AUTOPILOT_FLEET_BIN:-}" ] && [ -x "${AUTOPILOT_FLEET_BIN}" ]; then bin="$AUTOPILOT_FLEET_BIN"
   elif command -v fleet >/dev/null 2>&1; then bin="$(command -v fleet)"
@@ -8382,6 +8394,15 @@ _HETERO_AEE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
 DISPATCH_LANE_JSON=null # read from the original brief before it is repacked; crosses the detach boundary via declare -p
 declare -F dispatch_lane_json >/dev/null 2>&1 && DISPATCH_LANE_JSON="$(dispatch_lane_json "$PROMPT_FILE")"
+# Seat identity (Fleet-Task 01MAEC9WN3): env seat vars first, then the brief Lane line,
+# else null. lane above stays the data-class source (AUTOPILOT_LANE / brief); seat never
+# feeds it. Both cross the detach boundary via declare -p (see the detach list below).
+DISPATCH_SEAT_JSON=null
+DISPATCH_SEAT_SOURCE=null
+if declare -F dispatch_seat_json >/dev/null 2>&1; then
+  DISPATCH_SEAT_JSON="$(dispatch_seat_json "$PROMPT_FILE")"
+  DISPATCH_SEAT_SOURCE="$(dispatch_seat_source "$PROMPT_FILE")"
+fi
 DISPATCH_BRIEF_HEADER_JSON=null # same: parsed from the original brief, before PROMPT_FILE is repacked
 declare -F dispatch_brief_header_json >/dev/null 2>&1 && DISPATCH_BRIEF_HEADER_JSON="$(dispatch_brief_header_json "$PROMPT_FILE")"
 DISPATCH_SIZE_VALUE=""
@@ -8434,6 +8455,7 @@ pace_cloud_fallback() {
 # recorded in the result JSON (fell_back) and on stdout (actual_engine line). A grok seat that
 # cannot be used (binary missing, CN gate, data class) ends the run: engine_unavailable, exit 1.
 local_busy_grok_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
+  [ -z "${PACE_ROLE:-}" ] || return 1
   case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
   local _reason="$1" _detail="${2:-}"
   local _fb_runner="grok" _fb_model="grok-4.7" _fb_why="" _fb_msg=""
@@ -18801,7 +18823,7 @@ dispatch_detached_run() {
       ORPHAN_LOG OUTCOME_ORPHAN WT_LOCK_FD LINEAGE_PARENT LINEAGE_ROOT LINEAGE_JOB_ROOT WORKTREE_ROOT_RUN_ID LINEAGE_DEPTH HETERO_FLEET_TASK_ID FLEET_TASK_ARG \
       _DR_RECORDED RC_ALARM_LABEL _DISPATCH_HETERO_SELF \
       STRICT_SCOPE_ALLOW_PATHS STRICT_SCOPE_DENY_PATHS STRICT_SCOPE_GENERATED_MIRROR_ALLOW_PATHS STRICT_SCOPE_MAX_FILES STRICT_SCOPE_MAX_DIFF_LINES STRICT_OUTPUT_PATHS STRICT_REQUIRED_CHANGE_PATHS STRICT_POSTCHECK_OK STRICT_POSTCHECK_STATUS STRICT_POSTCHECK_ERROR \
-      DISPATCH_RUN_ID DISPATCH_STARTED_EPOCH MANIFEST_DIR_PATH MANIFEST_FILE MANIFEST_CONTAINMENT DISPATCH_LANE_JSON DISPATCH_BRIEF_HEADER_JSON DISPATCH_SIZE_VALUE DISPATCH_POOL_JSON_CACHE \
+      DISPATCH_RUN_ID DISPATCH_STARTED_EPOCH MANIFEST_DIR_PATH MANIFEST_FILE MANIFEST_CONTAINMENT DISPATCH_LANE_JSON DISPATCH_SEAT_JSON DISPATCH_SEAT_SOURCE DISPATCH_BRIEF_HEADER_JSON DISPATCH_SIZE_VALUE DISPATCH_POOL_JSON_CACHE \
       DISPATCH_WRITE_MODE_MISMATCH_JSON WRITE_MODE_WARNED DISPATCH_WRITE_MODE_MISMATCH_WARNED \
       LOCAL_HEALTH_LEASE_JSON LOCAL_LEASE_ID LOCAL_LEASE_URL LOCAL_LEASE_TOKEN_ENV LOCAL_LEASE_STATUS LOCAL_LEASE_GRANTED LOCAL_LEASE_RELEASED LOCAL_LEASE_RELEASE_ATTEMPTED LOCAL_LEASE_DETAIL LOCAL_LEASE_HEARTBEATS LOCAL_LEASE_HEARTBEAT_PID LOCAL_LEASE_HEARTBEAT_FILE \
       MANIFEST_SCOPE_UNIT MANIFEST_MOUNT_CONTAINMENT WORKER_MOUNT_MODE WORKER_MOUNT_PREFIX MANIFEST_PID_RECORDED MANIFEST_ENDED_AT MANIFEST_ENDED_EPOCH MANIFEST_FINAL_STATUS \
@@ -18909,8 +18931,13 @@ dispatch_detached_run() {
     declare -f _wt_reg_cli _wt_reg_probe _wt_reg_create _wt_reg_activate _wt_reg_record_existing _wt_reg_closeout 2>/dev/null || true
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
+<<<<<<< HEAD
     declare -f dispatch_lane_json dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
     declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container opencode_seal_proxy_alive prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture \
+=======
+    declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
+    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture \
+>>>>>>> 082b5239b3136abe21d32a77a59cd35ae662e1c0
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \

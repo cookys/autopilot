@@ -3,7 +3,7 @@
 Fleet-Task: 01M9G3SFBCJG61587YJ0Y7DG53（PM 裁定訊息 01M9G3MW7MKA8N5TMMD654KADF）
 
 ## 問題
-hangar seat-lifecycle.sh 的 tilde 展開慣用法被 read-guard 誤擋；原 regex 判斷太寬或太窄，容易被刻意組合繞過。
+infra-repo seat-lifecycle.sh 的 tilde 展開慣用法被 read-guard 誤擋；原 regex 判斷太寬或太窄，容易被刻意組合繞過。
 
 ## 做法
 hooks/claude-home-read-guard.js 以 shell 清單結構（and-or 清單、if 區塊、行尾運算子續行）判斷放行，只認兩種結構化形狀；其餘仍擋。

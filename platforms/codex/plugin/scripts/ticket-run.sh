@@ -1909,6 +1909,8 @@ fi
 # escalated: one [intake] step=handin line on the task and no further automatic dispatch.
 run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispatch
   local prompt_file="$1"; shift
+  IMPL_REDISPATCH=0
+  [ "${AUTOPILOT_HETERO_REUSE_BRANCH:-}" = "1" ] && IMPL_REDISPATCH=1
   IMPL_LOG="$(mktemp -t ticket-run-impl-XXXXXX.log)"
   IMPL_STARTED="$(now_iso)"
   local impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"
@@ -2416,10 +2418,14 @@ resolve_tip() {
 # $BRANCH onto it. Later review, tests and merge then read this sha. A commit that
 # does not resolve, is not a descendant, or cannot fast-forward ends the run.
 adopt_round_commit() {
-  [ "${ROUNDS:-0}" -ge 2 ] || return 0
+  [ "${ROUNDS:-0}" -ge 2 ] || [ "${IMPL_REDISPATCH:-0}" -eq 1 ] || return 0
   [ -n "${COMMIT:-}" ] || return 0
   local prev resolved tip wt_list line cur checked_out ff_out
-  prev="${HEAD_SHA:-}"
+  if [ "${ROUNDS:-0}" -lt 2 ]; then
+    prev="$(git_t rev-parse --verify --quiet "refs/heads/${BRANCH}^{commit}" 2>/dev/null)" || prev=""
+  else
+    prev="${HEAD_SHA:-}"
+  fi
   resolved="$(git_t rev-parse --verify --quiet "${COMMIT}^{commit}" 2>/dev/null)" || resolved=""
   if [[ ! "$resolved" =~ ^[0-9a-f]{40}$ ]]; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
@@ -2860,6 +2866,12 @@ if [ -z "$REVIEW_RUNNER" ]; then
     process.stdout.write(JSON.stringify({detail:{reason:"review seat unresolved: resolve-dispatch gave no reviewer runner/model"}}));
   ')"
 fi
+# A round-1 timeout/no_op re-dispatch may commit on a suffixed candidate ref while
+# $BRANCH still names the attempt's old tip; adopt the re-dispatched commit before
+# review/tests/merge read the branch tip.
+if [ "$FROM_BRANCH" -ne 1 ] && [ "${IMPL_PROCEEDS:-0}" -eq 1 ]; then
+  adopt_round_commit
+fi
 if ! resolve_tip; then
   REVIEW_LOG="$(mktemp -t ticket-run-review-XXXXXX.log)"
   fail_review_git '{"detail":"branch tip not resolvable at repo-root"}'
@@ -2879,6 +2891,12 @@ if ! make_diff_file "$REVIEW_LOG"; then
   fail_review_git "$(node -e '
     process.stdout.write(JSON.stringify({detail:{reason:"git diff failed"}}));
   ')"
+fi
+# An empty diff (0 files) is never sent for review: stop as an escalation before the
+# reviewer, tests or merge run.
+if [ ! -s "${DIFF_FILE:-}" ]; then
+  record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  escalate_finish '{"detail":{"reason":"review diff is empty (0 files)"}}'
 fi
 REVIEW_STDOUT="$(mktemp -t ticket-run-review-XXXXXX.out)"
 review_with_retry "$REVIEW_LOG" "$REVIEW_STDOUT"
@@ -3148,9 +3166,14 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   fi
   # Empty delta after FIX-THEN-SHIP (or a round that stood as IMPL_NOOP_EQUIVALENT):
   # nothing changed over the reviewed head, so do not send it for review and do not merge.
-  if [ ! -s "${DIFF_FILE:-}" ] && { [ "$VERDICT" = "FIX-THEN-SHIP" ] || [ "${IMPL_NOOP_EQUIVALENT:-0}" -eq 1 ]; }; then
+  # Any other empty diff stops the same way before review.
+  if [ ! -s "${DIFF_FILE:-}" ]; then
+    record_step "review_r$ROUNDS" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
-    escalate_finish '{"detail":{"reason":"round delivered no change over the reviewed head"}}'
+    if { [ "$VERDICT" = "FIX-THEN-SHIP" ] || [ "${IMPL_NOOP_EQUIVALENT:-0}" -eq 1 ]; }; then
+      escalate_finish '{"detail":{"reason":"round delivered no change over the reviewed head"}}'
+    fi
+    escalate_finish '{"detail":{"reason":"review diff is empty (0 files)"}}'
   fi
   REVIEW_STDOUT_R2="$(mktemp -t ticket-run-review-r2-XXXXXX.out)"
   review_with_retry "$REVIEW_LOG_R2" "$REVIEW_STDOUT_R2"

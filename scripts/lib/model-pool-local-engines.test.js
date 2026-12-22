@@ -133,6 +133,19 @@ function runEndpointSh(box, name, extra = {}) {
 function startGateway(model, status = 200, opts = {}) {
   const requireLane = opts.requireLane ?? model === 'glimmer-1.5';
   const server = http.createServer((req, res) => {
+    // The capacity probe reads /v1/local/slots before the health probe; like
+    // the real gateway it 401s without x-lane. `record` pins the HEALTH probe
+    // (/v1/models) only, so capacity probing does not double-count the lane.
+    if (req.url.startsWith('/v1/local/slots')) {
+      if (status !== 200 || opts.ignoreLane || (requireLane && !req.headers['x-lane'])) {
+        res.writeHead(status === 200 ? 401 : status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ used: 0, max: 100 }));
+      return;
+    }
     if (opts.record) opts.record.push(req.headers['x-lane']);
     if (status !== 200) {
       res.writeHead(status, { 'content-type': 'application/json' });

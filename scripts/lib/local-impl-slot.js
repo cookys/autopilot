@@ -554,6 +554,124 @@ function rotateByPrevious(items, prevFamily, getFamily) {
   return [...items.slice(idx + 1), ...items.slice(0, idx + 1)];
 }
 
+// Capacity probe for the published list (Fleet-Task 01MAEC9WN3; gateway shape
+// 01MAFQ6N7): one live /v1/local/slots read per candidate, taken BEFORE any
+// health probe, so a full or unavailable first-ranked row drops out before its
+// health probe runs. The gateway's live answer carries `used` (in-flight) and
+// `max` (concurrency cap); when it does not, the cap falls back to the
+// published row's max_concurrency, then the registry's max_running. The real
+// gateway shape instead lists `endpoints` per backend: `model` picks the
+// backends whose `models` object keys it (candidates may share one gateway and
+// backend ids differ from endpoint names), used/max sum in_flight /
+// cap.effective over `up` backends only, and fullness is the free_for_caller
+// sum (0 = full even while in_flight stays below the cap); a model with no
+// `up` backend is unavailable. Publish-time `free`/`state` never gate here —
+// only this probe counts. Returns { used, max, error? }: 401, unreachable,
+// timeout and 5xx keep the health probe's reason format on `error` so the
+// candidate is skipped before any health probe; a direct server without a
+// slot endpoint (404, malformed or non-slot body) is no cap data, not a
+// failure.
+async function probeCandidateCapacity(info, endpoint, env = process.env, model) {
+  const base = info && info.baseUrl ? slotsUrl({}, env, info.baseUrl) : '';
+  if (!base) return { used: null, max: null };
+  // With AUTOPILOT_LOCAL_SLOTS_URL set the probe is skipped entirely — that
+  // gateway is not a health candidate and decide()'s slots path owns it. Without
+  // it the probe is the candidate's own /v1/local/slots read with its lane header.
+  if (Object.prototype.hasOwnProperty.call(env, 'AUTOPILOT_LOCAL_SLOTS_URL')) return { used: null, max: null };
+  const res = await httpGet(base, HTTP_TIMEOUT_MS, '', probeLaneValue(endpoint, env));
+  if (res.error) return { used: null, max: null, error: res.error };
+  if (res.status === 404) return { used: null, max: null };
+  if (res.status !== 200) return { used: null, max: null, error: `http_${res.status}` };
+  let doc;
+  try { doc = JSON.parse(res.body); } catch { return { used: null, max: null }; }
+  const cap = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : null);
+  const max = (n) => (Number.isSafeInteger(n) && n >= 1 ? n : null);
+  if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
+    if (Number.isSafeInteger(doc.used) || Number.isSafeInteger(doc.max)) {
+      return { used: cap(doc.used), max: max(doc.max) };
+    }
+    // Gateway-shaped: pick the first endpoint entry matching this endpoint's
+    // base (or the first entry when only one is listed).
+    const eps = Array.isArray(doc.endpoints) ? doc.endpoints : null;
+    if (eps && eps.length) {
+      const hit = eps.find((ep) => ep && typeof ep === 'object'
+        && (ep.base_url === info.baseUrl || ep.id === endpoint)) || (eps.length === 1 ? eps[0] : null);
+      if (hit && (Number.isSafeInteger(hit.used) || Number.isSafeInteger(hit.max))) {
+        return { used: cap(hit.used), max: max(hit.max) };
+      }
+      if (typeof model === 'string' && model) {
+        const gw = gatewayCapacity(eps, model);
+        if (gw) return gw;
+      }
+    }
+  }
+  return { used: null, max: null };
+}
+
+// Aggregate one model over the real gateway's `endpoints` array: backends whose
+// `models` object has this model as a key, `up` only for the numbers, every
+// matched backend (any state) for availability. Returns { used, max, error }
+// when the shape is recognized — fullness is free_for_caller summing to 0, no
+// `up` backend is unavailable — and null when the model matches nothing or a
+// field has the wrong type (no cap data, never a skip).
+function gatewayCapacity(eps, model) {
+  const matched = eps.filter((ep) => ep && typeof ep === 'object'
+    && ep.models && typeof ep.models === 'object' && !Array.isArray(ep.models)
+    && Object.prototype.hasOwnProperty.call(ep.models, model));
+  if (!matched.length) return null;
+  // A matched backend without a usable state is no cap data at all (not
+  // unavailable): return null so the caller follows list order instead of
+  // skipping the candidate on a guess.
+  if (matched.some((ep) => typeof ep.state !== 'string' || !ep.state)) return null;
+  const up = matched.filter((ep) => ep.state === 'up');
+  if (!up.length) {
+    const states = [...new Set(matched.map((ep) => (typeof ep.state === 'string' ? ep.state : 'unknown')))].join(',');
+    return { used: null, max: null, error: `unavailable:state=${states}` };
+  }
+  let used = 0;
+  let max = 0;
+  let freeForCaller = 0;
+  for (const ep of up) {
+    if (!Number.isSafeInteger(ep.in_flight) || ep.in_flight < 0
+      || !ep.cap || typeof ep.cap !== 'object' || Array.isArray(ep.cap)
+      || !Number.isSafeInteger(ep.cap.effective) || ep.cap.effective < 0
+      || !Number.isSafeInteger(ep.free_for_caller) || ep.free_for_caller < 0) return null;
+    used += ep.in_flight;
+    max += ep.cap.effective;
+    freeForCaller += ep.free_for_caller;
+  }
+  if (freeForCaller === 0) return { used, max, error: 'full' };
+  return { used, max };
+}
+
+function candidateCap(env, endpoint, row) {
+  if (row && Number.isSafeInteger(row.max_concurrency) && row.max_concurrency >= 1) return row.max_concurrency;
+  try {
+    const roster = require('./local-sandbox-roster');
+    const doc = roster.load();
+    const v = doc ? roster.maxRunning(doc, endpoint) : null;
+    if (Number.isSafeInteger(v) && v >= 1) return v;
+  } catch { /* no registry: no cap data */ }
+  return null;
+}
+
+// Candidate order follows the published list (Fleet-Task 01MAFQ6N7): the
+// first candidate that is not full and not unavailable wins, in list order —
+// no utilization re-ranking. A full or unavailable probe result drops its
+// candidate out of the ordering; the caller records it as skipped instead of
+// probing it. Returns { ordered, skipped } where skipped is
+// [{ endpoint, used, max, error }] in list order.
+function filterFullSteps(steps, caps) {
+  const ordered = [];
+  const skipped = [];
+  for (const step of steps) {
+    const c = caps.get(step.endpoint) || null;
+    if (c && c.error) skipped.push({ endpoint: step.endpoint, used: c.used, max: c.max, error: c.error });
+    else ordered.push(step);
+  }
+  return { ordered, skipped };
+}
+
 async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig, guard) {
   const rrFile = endpoints.length > 1 ? roundRobinFile(env) : null;
   const ordered = rrFile ? rotateByPrevious(endpoints, previousFamily(rrFile), endpointFamily) : endpoints;
@@ -689,6 +807,10 @@ async function decide(opts = {}) {
   if (!cmd && !explicitSlotsUrl) {
     // Same seat selection as --probe-only, only while a published list has rows: without
     // one, the lease/health flow below stays as it was. An explicit endpoint list wins.
+    // When a published list is present, the published path owns the probe
+    // (selectByPool reads the feed itself); the env-driven health flow below
+    // only runs when no published rows exist, so decide() and --probe-only
+    // never disagree about which engine is first.
     let poolMiss = '';
     if (!(Array.isArray(opts.endpoints) && opts.endpoints.length)) {
       const picked = await selectByPool({ env, role: 'implementer', publishedOnly: true });
@@ -756,8 +878,8 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
     for (const row of cand.list) {
       if (publishedKnown[row.endpoint]) continue;
       // Published state/free are publish-time values and never gate here; only the
-      // endpoint, rank and model travel into the probe order.
-      publishedOrder.push({ endpoint: row.endpoint, rank: row.rank, model: row.model });
+      // endpoint, rank, model and cap travel into the probe order.
+      publishedOrder.push({ endpoint: row.endpoint, rank: row.rank, model: row.model, max_concurrency: row.max_concurrency });
       const info = endpointInfo(env, row.endpoint);
       if (row.model) info.model = row.model;
       publishedKnown[row.endpoint] = info;
@@ -776,6 +898,7 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
   const manifestActive = publishedRanked.length > 0;
   const publishedSet = new Set(publishedRanked);
   const inCodeRest = pool.filter((ep) => !publishedSet.has(ep));
+  let capacity = [];
   // The empty-list branch probes preferred first, then the rest of the pool.
   const fullPool = [...publishedRanked, ...inCodeRest];
   // A fallback seat is only chosen when cc-shim recognizes the served model id
@@ -842,7 +965,7 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
         ? preferredGuard(endpoint, model)
         : fallbackGuard ? fallbackGuard(endpoint, model) : null);
     const priorFailures = [];
-    const steps = [];
+    let steps = [];
     for (const row of publishedOrder) {
       // No published free/state gate: those columns are publish-time values and
       // may be stale. Capacity is decided only by the live probe and the local
@@ -854,11 +977,52 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
       // it: the manifest branch must not silently drop the role row's seat.
       steps.push({ endpoint: preferred, guard: seatGuard });
     }
+    // List-order selection (Fleet-Task 01MAFQ6N7): probe each published
+    // candidate's live capacity once, in list order. A full candidate
+    // (free_for_caller summed to 0, or used >= max) or an unavailable one
+    // (no `up` backend) is skipped with its counts recorded; the first
+    // remaining candidate in list order is probed. The stderr line names
+    // every candidate's used/max so the choice is auditable.
+    const caps = new Map();
+    const capacityRows = [];
+    // A failed capacity probe (401, unreachable, timeout, 5xx) skips its
+    // candidate before any health probe and keeps the reason in the live format;
+    // unsupported (404/non-slot) is no cap data and never a skip reason. A
+    // model with no `up` backend is unavailable and also skips its candidate.
+    const capacityErrors = new Map();
+    for (const step of steps) {
+      const info = knownInfo[step.endpoint] || endpointInfo(env, step.endpoint);
+      const live = await probeCandidateCapacity(info, step.endpoint, env, info.model);
+      const row = publishedOrder.find((r) => r.endpoint === step.endpoint);
+      const cap = live && Number.isSafeInteger(live.max) ? live.max : candidateCap(env, step.endpoint, row);
+      // Fullness rides on `error` so the filter drops the candidate while
+      // keeping its real used/max on the record and in the stderr line. A
+      // gateway answer without `error` but used >= max is full by the same
+      // rule, so normalize it here instead of re-deriving it downstream. The
+      // gateway's own `error` (full / unavailable) takes precedence: a
+      // draining backend has no `up` backend, so its used is null, and a
+      // free_for_caller 0 answer is already full before any ratio check.
+      const error = live && live.error
+        ? live.error
+        : (live && Number.isSafeInteger(live.used) && Number.isSafeInteger(cap) && live.used >= cap ? 'full' : null);
+      caps.set(step.endpoint, {
+        used: live && Number.isSafeInteger(live.used) ? live.used : null,
+        max: cap,
+        ...(error ? { error } : {}),
+      });
+      if (error) capacityErrors.set(step.endpoint, `${step.endpoint}=${error === 'full' ? `full:${caps.get(step.endpoint).used}/${caps.get(step.endpoint).max}` : error}`);
+      capacityRows.push(`${step.endpoint}:used=${caps.get(step.endpoint).used ?? 'unknown'}/max=${cap ?? 'unknown'}`);
+    }
+    process.stderr.write(`local-impl-slot: capacity ${capacityRows.join(' ')}\n`);
+    capacity = [...capacityRows.map((_, i) => ({ endpoint: steps[i].endpoint, used: caps.get(steps[i].endpoint).used, max: caps.get(steps[i].endpoint).max }))];
+    steps = steps.filter((step) => !capacityErrors.has(step.endpoint));
+    const { ordered } = filterFullSteps(steps, caps);
+    for (const err of capacityErrors.values()) priorFailures.push(err);
     // The remaining in-code endpoints keep the original multi-endpoint call,
     // whose round-robin rotation still applies within that last group.
     const rest = inCodeRest.filter((candidate) => candidate !== preferred);
     let manifestResult = null;
-    for (const step of steps) {
+    for (const step of ordered) {
       const attempt = await chooseEndpoint(env, [step.endpoint],
         { [step.endpoint]: knownInfo[step.endpoint] }, undefined, step.guard);
       if (attempt.choose) {
@@ -876,9 +1040,18 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
       if (rest.length) {
         const restResult = await chooseEndpoint(env, rest, knownInfo, undefined, seatGuard);
         if (restResult.choose) manifestResult = restResult;
-        else if (!manifestResult) manifestResult = restResult;
-        else if (restResult.detail) priorFailures.push(restResult.detail);
+        else {
+          if (!manifestResult) manifestResult = restResult;
+          if (restResult.detail) priorFailures.push(restResult.detail);
+        }
       }
+    }
+    if (!manifestResult) {
+      // Every candidate was skipped before any health probe could produce a
+      // result (all full, capacity 401/unreachable/timeout/5xx, or no `up`
+      // backend) and there is no in-code rest: keep chooseEndpoint's not-chosen shape so the priorFailures
+      // block below can still name every skipped candidate instead of throwing.
+      manifestResult = { choose: false, reason: 'no_free_slot', detail: 'endpoint_not_ready', local_slots: null };
     }
     if (priorFailures.length) {
       const skippedNote = priorFailures.join(';');
@@ -892,7 +1065,7 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
     }
     result = manifestResult;
   }
-  return { result, poolDoc, publishedOrder };
+  return { result, poolDoc, publishedOrder, capacity };
 }
 
 function modelPoolLine(result, poolDoc, publishedOrder) {
@@ -901,6 +1074,14 @@ function modelPoolLine(result, poolDoc, publishedOrder) {
     + ` published=${publishedOrder.map((r) => r.endpoint).join(',') || 'none'}`
     + ` chose=${result.choose ? `${result.endpoint}/${result.model}` : 'none'}`
     + `${skipNote ? ` skipped=${skipNote}` : ''}\n`;
+}
+
+// Append each candidate's live used/max to the model-pool line so the stderr
+// record names why the choice was made (Fleet-Task 01MAEC9WN3). Only called
+// when the capacity probe ran; without it the line is byte-identical to before.
+function modelPoolCapacityLine(result, poolDoc, publishedOrder, capacity) {
+  if (!capacity || !capacity.length) return '';
+  return `local-impl-slot: model-pool capacity ${capacity.map((c) => `${c.endpoint}:used=${c.used ?? 'unknown'}/max=${c.max ?? 'unknown'}`).join(' ')} chose=${result.choose ? result.endpoint : 'none'}\n`;
 }
 
 async function main() {
@@ -937,7 +1118,7 @@ async function main() {
         return;
       }
     }
-    const { result, poolDoc, publishedOrder } = await selectByPool({ env: process.env, role: roleArg >= 0 ? role : undefined });
+    const { result, poolDoc, publishedOrder, capacity } = await selectByPool({ env: process.env, role: roleArg >= 0 ? role : undefined });
     if (poolDoc) {
       // Source of the selection is visible: list version, what was chosen, and why each
       // earlier candidate was skipped (detail / preferred_detail name every probe failure).
@@ -948,6 +1129,7 @@ async function main() {
         skipped: poolDoc.skipped,
       };
       process.stderr.write(modelPoolLine(result, poolDoc, publishedOrder));
+      process.stderr.write(modelPoolCapacityLine(result, poolDoc, publishedOrder, capacity));
     }
     console.log(JSON.stringify(result));
     // Not chosen exits 1, so resolve-dispatch keeps pool and load routing for this role.

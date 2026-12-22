@@ -2,7 +2,7 @@
 
 **Status**: design (round 1), 2026-09-13. **Owner ruling 2026-09-13: round 2 builds Shape B** —
 the motive is Claude quota, and Shape A does not move spend. No rail is built by this document.
-**Requested by**: `308-db` (2026-09-13) and, independently, `chatgpt-tunnel-host` (2026-09-12).
+**Requested by**: `308-db` (2026-09-13) and, independently, `tunnel-repo-host` (2026-09-12).
 **Owner ruling**: build the rail rather than bypass it; this round delivers the design.
 **Evidence**: `evidence/2026-09-13-non-claude-foreman/kimi-probes/` — every kimi
 claim below is a captured file there (P1–P5c). Anything not measured is marked **未驗證**.
@@ -50,7 +50,7 @@ The last two rows are the ones a model name cannot satisfy on its own; they belo
 | Large context via file | **Yes.** A 300 KB file read through the `Read` tool returned the trailing nonce | P5b |
 | stdin prompt | **No.** `-p -` is taken literally | P5c |
 | `--output-format stream-json` | **Yes**, and it is the only auditable format: every tool call and result is a line | P1 |
-| `--auto` / `-y` combined with `-p` | **未驗證 here** — peer chatgpt-tunnel-host reports the CLI refuses the combination but bare `-p` already executes shell non-interactively; P1 corroborates the second half |
+| `--auto` / `-y` combined with `-p` | **未驗證 here** — peer tunnel-repo-host reports the CLI refuses the combination but bare `-p` already executes shell non-interactively; P1 corroborates the second half |
 | Wait-tool cap, 10-minute reopen | **未驗證** — peer report only |
 | Behaviour at the 40-tool-call cap when nobody enforces it | **未驗證** — there is no cap; kimi will keep going |
 
@@ -110,7 +110,7 @@ translates stream events to `run-ledger.sh` records so `watch-foreman.js` works 
 
 ### The split, applied
 
-Two of chatgpt-tunnel-host's four root causes were general and are already handled or queued
+Two of tunnel-repo-host's four root causes were general and are already handled or queued
 outside any foreman rail: (E) main-checkout boundary → **shipped v2.36.32**; (D) candidate-commit
 identification → `dispatch-hetero(<engine>): edits on …` subject, now asserted by the content gate's
 range checks. (A) output-path namespace collision and (B) exit-file contract remain general

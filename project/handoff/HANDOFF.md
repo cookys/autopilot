@@ -185,7 +185,7 @@ bash scripts/sync-codex-plugin-skills.sh --check; echo $?       # 0
 - 未知的 seat 子目錄要有 14 天下限且無 lock 才能清。
 - mods 放進 autopilot 本體，只是 Claude Code 專屬的增強層，永遠不是唯一路徑；既有 hook 與腳本照舊保留。desktop（Code tab）優雅降級。
 - wake 是開關，預設只通知，優先度低。
-- cockpit／radar／gantt／排程／quota 不是 autopilot：由獨立的唯讀 fleet 成員負責（可能是 fuchikoma，名稱待定）；autopilot 只發佈 `autopilot.progress/1`。
+- cockpit／radar／gantt／排程／quota 不是 autopilot：由獨立的唯讀 fleet 成員負責（可能是 agent-repo，名稱待定）；autopilot 只發佈 `autopilot.progress/1`。
 - 第一個 mod = MINOR 2.37.0。
 - D3 已定案：一個 job 一個執行根。
 - D1 已定案：原圖與 bundle 留 `~/.autopilot/review/<project_key>/`，git 只收 compare-record 與 ≤200 KB 預覽。
@@ -204,7 +204,7 @@ bash scripts/sync-codex-plugin-skills.sh --check; echo $?       # 0
 ## 協作
 - fable = fleet `autopilot--claude-2`（claude-fable-5-1；起草 plan R0–R4）。
 - astra = fleet `fleet-cli`，在 <host>（GPT-6-Astra；審過 R0／R1）；回覆會落在這台主機共用的 fleet-cli 收件匣，用 `fleet inbox --peek` 讀。
-- hangar = `user/host-i/hangar--claude`（fleet 設計者；cockpit 邊界建議在 fleet study）。
+- infra-repo = `user/host-i/infra-repo--claude`（fleet 設計者；cockpit 邊界建議在 fleet study）。
 - 廣播到 `@cookys` 需要人在真 tty 跑 `fleet approve`；優先直接發送。
 
 ## 驗證方式

@@ -66,7 +66,7 @@ Levels describe quota visibility supported by the supplied evidence, not session
 - 5. window kinds and resets_at: `rolling_5h` and `weekly`, mapped from `five_hour` and `seven_day`; `resetsAt` is supported for both per operator evidence. Only the weekly window was present in the supplied live event. -- SRC: operator-brief; claude.txt, ### LIVE call 1 (claude -p ok --model haiku --output-format stream-json --verbose --tools "" --no-session-persistence): rate_limit_event line
 - 6. starts_window: UNKNOWN — no idle-account experiment; accounts were active or at limit. -- SRC: operator-brief
 - 7. credential location: `~/.claude/.credentials.json`, observed mode `600`. -- SRC: operator-brief
-- 8. token validity period: `setup-token` validity is 1 year per operator evidence from codeforge `98c7a8b`; the current browser-login credential’s validity is UNKNOWN — no expiry evidence supplied for that credential. -- SRC: operator-brief; claude.txt, ### LIVE(zero-token) claude auth status
+- 8. token validity period: `setup-token` validity is 1 year per operator evidence from usage-repo `98c7a8b`; the current browser-login credential’s validity is UNKNOWN — no expiry evidence supplied for that credential. -- SRC: operator-brief; claude.txt, ### LIVE(zero-token) claude auth status
 - 9. visibility level: L3: window utilization and reset timestamps are available. Cheapest extraction: consume an existing normal `rate_limit_event`, manifest source `passive`; use the Haiku command only when a fresh probe is needed, with source `probe`. -- SRC: operator-brief; claude.txt, ### LIVE call 1 (claude -p ok --model haiku --output-format stream-json --verbose --tools "" --no-session-persistence): rate_limit_event line
 
 ## minimax

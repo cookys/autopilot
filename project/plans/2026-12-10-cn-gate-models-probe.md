@@ -12,7 +12,7 @@ CN 守門只看本機端點名稱和位址形狀就放行。閘道聚合口可�
 - 登記值只收 GPU 線實測：glm_local=GLM-5.3-Flash-NVFP4，qwen4_35b_local=Qwen4-35B-A3B（別名 qwen4-35b），qwen_local=Qwen3.8-27B-QUASAR-NVFP4；qwen_local 並行上限 4（入口 proxy 4 連線）。
 
 ## 不做
-不用家族字串比對；不改其他守門規則；不碰 live 端點設定或憑證（端點改指引擎本體由 hangar 做）。
+不用家族字串比對；不改其他守門規則；不碰 live 端點設定或憑證（端點改指引擎本體由 infra-repo 做）。
 
 ## 驗收
 - 測試：雲端 id（qwen-max、glm-4-plus）冒充 → mismatch；未登記名 → unverified；base_url 無 /v1 仍探到；被改權限的快取檔被忽略；三個登記 id 各自放行。負對照：子字串比對復原時 f11 紅；拿掉 qwen_local 登記時 f14 紅。

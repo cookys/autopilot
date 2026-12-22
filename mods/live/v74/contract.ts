@@ -53,7 +53,28 @@ export function fleetLines(s: PmStatus): FleetLine[] {
 // ---- decision cards (待決 S3) and todo cards (待辦 S9) ----
 import type { DurableAwaiting } from '../model'
 export type CardOption = { label: string; detail: string; recommended: boolean }
-export type DecideCard = { id: string; title: string; question: string; background: string | null; options: CardOption[]; operator_steps?: string[] } // operator_steps: PM 01M8KBE3 — the durable record's steps, shown on the card before the answer
+export type DecideCard = { id: string; title: string; question: string; background: string | null; options: CardOption[]; operator_steps?: string[]; openedAtMs?: number; expiresAtMs?: number } // operator_steps: PM 01M8KBE3 — the durable record's steps, shown on the card before the answer
+export const isCardExpired = (c: { expiresAtMs?: number }, nowMs: number): boolean =>
+  typeof c.expiresAtMs === 'number' && Number.isFinite(c.expiresAtMs) && c.expiresAtMs <= nowMs
+// One order for every card list: open cards first, expired cards after; inside a group the newest open time first,
+// cards without an open time last, and equal (or missing) times keep their input order.
+export function sortDecideCards<T extends { openedAtMs?: number; expiresAtMs?: number }>(cards: readonly T[], nowMs: number): T[] {
+  const opened = (c: T): number | null => (typeof c.openedAtMs === 'number' && Number.isFinite(c.openedAtMs) ? c.openedAtMs : null)
+  return cards
+    .map((c, i) => ({ c, i }))
+    .sort((a, b) => {
+      const ea = isCardExpired(a.c, nowMs) ? 1 : 0
+      const eb = isCardExpired(b.c, nowMs) ? 1 : 0
+      if (ea !== eb) return ea - eb
+      const ta = opened(a.c)
+      const tb = opened(b.c)
+      if (ta !== null && tb !== null && ta !== tb) return tb - ta
+      if (ta === null && tb !== null) return 1
+      if (ta !== null && tb === null) return -1
+      return a.i - b.i
+    })
+    .map(x => x.c)
+}
 export type TodoCard = { id: string; title: string; dueMs: number | null; question: string; options: CardOption[] } // source not live: fixtures/v74/todo.json
 // The decision list names the set-aside answer `待辦` (option c) in its own option list. It only works when a todo source exists to take the card, so a draw with no todo source drops it (r11 #1): no row, and `c` picks nothing.
 export const isTodoOption = (o: CardOption): boolean => ['待辦', 'todo'].includes(o.label.trim().toLowerCase())

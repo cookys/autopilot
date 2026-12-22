@@ -54,7 +54,7 @@
 - **`ledger.sh`**
 - **dispatch 家族**：`dispatch-hetero.sh`、`dispatch-author.sh`、`dispatch-panel.js`、`dispatch-consult.sh`
 
-*後續波次（不在首波）*：hangar 相關腳本列為第二波，待首波流程穩定後再納入。
+*後續波次（不在首波）*：infra-repo 相關腳本列為第二波，待首波流程穩定後再納入。
 
 ### 3.2 受試者與考場規格
 
@@ -108,7 +108,7 @@
 ## 7. Out of scope
 
 - 本計畫不實作 `scripts/tool-exam.js` 程式碼（僅規劃）。
-- 不納入 hangar 腳本於首波考試（列為後續波次）。
+- 不納入 infra-repo 腳本於首波考試（列為後續波次）。
 - 不建立 hosted CI（本 repo 無 hosted CI，重考掛鉤於 `scripts/affected-suites.js`）。
 - 不分析真實 session transcript（歸 `docs/plans/2026-11-21-wasted-turns.md`）。
 

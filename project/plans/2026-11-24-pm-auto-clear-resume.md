@@ -16,7 +16,7 @@
 | 零件 | 現況與位置 | 與做法二的關係 |
 |---|---|---|
 | Context 量測與門檻觸發 | [`hooks/context-budget.js`](../../hooks/context-budget.js)（PostToolUse，讀 transcript `message.usage` 與 live 檔，支援 T1/T2/T3 與 `landFire` 狀態檔） | 已有真實 token 量測與 `landFire` 記錄；但註解明寫 `/clear is a USER action`，目前只做 stderr 提醒 |
-| Stop 交接閘 | [`hooks/context-land-gate.js`](../../hooks/context-land-gate.js)（Stop hook，比對 `landFire` 與 handoff mtime） | 對非 PM 席自動 `fleet dispatch` 給 hangar；對 `pm` 席目前只組 `read <path> 接續` 要模型轉交操作員（L133–L145） |
+| Stop 交接閘 | [`hooks/context-land-gate.js`](../../hooks/context-land-gate.js)（Stop hook，比對 `landFire` 與 handoff mtime） | 對非 PM 席自動 `fleet dispatch` 給 infra-repo；對 `pm` 席目前只組 `read <path> 接續` 要模型轉交操作員（L133–L145） |
 | Handoff 格式與寫入流程 | [`skills/handoff/SKILL.md`](../../skills/handoff/SKILL.md)（Write Mode / Resume Mode） | 定義了 `目標 / 現況 / 已決事項 / 下一步 / 驗證方式 / Read-order / 陷阱` 與 `$XDG_RUNTIME_DIR/autopilot/handoff/<sid>.md` 路徑；目前無「操作員最近的話」欄位 |
 | 旁側大腦與狀態拉回 | `fleet pm resume`（見 [synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md) §一，已有 26 次真實使用） | 可拉回旁側大腦狀態，但 CLI 旗標與 `/clear` 後自動呼叫接線方式「待查」 |
 
@@ -55,7 +55,7 @@ PM 席在長對話接近 200k tokens 時，依賴操作員手動 `/clear` 與貼
 
 ## 2.6 Change-policy decisions
 
-- **Compatibility impact**: `internal-only` — 僅影響 PM 席（`pm--claude`）在啟用做法二開關時的 context 達標處置；非 PM 席維持既有 `context-land-gate` 派單給 hangar 的行為。
+- **Compatibility impact**: `internal-only` — 僅影響 PM 席（`pm--claude`）在啟用做法二開關時的 context 達標處置；非 PM 席維持既有 `context-land-gate` 派單給 infra-repo 的行為。
 - **Dependency decision**: `none` — 沿用既有 Node.js 標準庫、`hooks/context-budget.js`、`hooks/context-land-gate.js` 與 `fleet` CLI，不新增外部套件。
 
 ---
@@ -148,7 +148,7 @@ PM 席在長對話接近 200k tokens 時，依賴操作員手動 `/clear` 與貼
 ## 7. Out of scope
 
 - 預載縮減（查清 72.7k 與縮掉 15–25k）的實作本體（屬另一條線，但影響 KR4 是否能過 95k）。
-- 非 PM 席的自動 `/clear`（非 PM 席維持 `context-land-gate` 派單給 hangar）。
+- 非 PM 席的自動 `/clear`（非 PM 席維持 `context-land-gate` 派單給 infra-repo）。
 - 雙席拆分（L6）或定時換 session（已於 [synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md) §五否決）。
 
 ---

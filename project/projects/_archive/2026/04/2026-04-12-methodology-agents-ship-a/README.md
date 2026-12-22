@@ -62,7 +62,7 @@ The content below is a **historical record**, not a live tracking document. The 
 | **L-5.3** | Merge to develop | `git merge --no-ff` | `14276bb` (merge commit) |
 | **L-5.4** | Post-Merge Review | Critical files verified on develop | (no code change) |
 | **L-5.5** | Archive plan | Plan doc status → "✅ Shipped in v2.4.0" | `fa3009e` |
-| **L-5.6** | L Session End | autopilot:learn captured 2 memory lessons to TWGameProject auto-memory; feature branch deleted | (no code change) |
+| **L-5.6** | L Session End | autopilot:learn captured 2 memory lessons to GameProject auto-memory; feature branch deleted | (no code change) |
 
 ## Review Loop History
 

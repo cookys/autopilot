@@ -18,7 +18,7 @@ demote:  any real escape → class drops a tier
 ```
 
 The class tiers + thresholds are **state**, owned by the consuming program repo
-(fuchikoma: `docs/ladder/state.json`). This harness reads/writes that state file; it does
+(agent-repo: `docs/ladder/state.json`). This harness reads/writes that state file; it does
 not hold policy itself.
 
 ## What one cycle does
@@ -84,7 +84,7 @@ fix escape to cookys audit — recorded, class held at T0.)
 
 ### Mechanical oracle in-cycle: `--gate-cmd` (2026-09-03)
 
-Five fuchikoma doc-sync cycles (2026-09-02) showed the two escape shapes have different
+Five agent-repo doc-sync cycles (2026-09-02) showed the two escape shapes have different
 oracles: a claim **inside** the diff that contradicts its cited evidence is caught by the LLM
 verifier (it saw both); a claim that points **outside** the diff (a version literal that moved
 after the diff was written, a count, a path) is structurally invisible to it — `gpt-5.6-sol`
@@ -104,7 +104,7 @@ gate and runs it **alongside** the verifier:
   cost a second full `dispatch-review` to become actionable.
 - `gate_verdict` is `n/a` when no gate is given — the LLM-only behaviour is unchanged, and
   a class whose cycles all say `n/a` is telling you its oracle is still the weak one.
-- The gate is the consumer repo's: fuchikoma's is a 4-line version/count comparison against
+- The gate is the consumer repo's: agent-repo's is a 4-line version/count comparison against
   the sibling repos' sources of truth; a code class would pass its test command here.
 
 ### Sampling is not evadable (H1)
@@ -143,7 +143,7 @@ export QC_METRIC_STORE="$HOME/projects/llm-playground/qc-metrics/events.jsonl"
 scripts/ladder-run.sh \
   --task-class doc-sync \
   --change-id fuchikoma-portfolio-autopilot-version-2026-07-02 \
-  --repo fuchikoma \
+  --repo agent-repo \
   --base-sha "$BASE" --head-sha "$HEAD" \
   --diff-file /tmp/change.diff \
   --state-file "$HOME/projects/fuchikoma/docs/ladder/state.json" \

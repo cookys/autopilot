@@ -386,6 +386,11 @@ function buildPlanMarkdown({ id, repo, fleetTask, briefSha256, implEngine, files
   const acceptance = pickSection(brief.sections, [/^驗收/i, /^acceptance/i, /^測試/i, /^verify/i], '相關測試通過，並通過異質審查（SHIP-AS-IS）與 M6 閘門檢查。');
   const rollback = pickSection(brief.sections, [/^撤銷/i, /^rollback/i, /^revert/i], '撤銷：revert 該分支合併 commit。');
 
+  // The plan is committed to a public repo: brief text gets the same placeholders as the receipt.
+  // Only the narrative is scrubbed; the scope block is read back by the gate and stays verbatim.
+  const { redact, scrubInternal } = require('./lib/personal-data-patterns');
+  const scrub = (t) => redact(scrubInternal(t)).text.replace(/\/fast\/seats-[A-Za-z0-9_-]+/g, '/fast/seats-user');
+
   const lines = [
     `# ${id}（工頭自動產生 M6 計畫）`,
     '',
@@ -396,19 +401,19 @@ function buildPlanMarkdown({ id, repo, fleetTask, briefSha256, implEngine, files
     `Impl-Engine: ${implEngine}`,
     '',
     '## 問題',
-    problem,
+    scrub(problem),
     '',
     '## 做法',
-    approach,
+    scrub(approach),
     '',
     '## 不做',
-    nonGoals,
+    scrub(nonGoals),
     '',
     '## 驗收',
-    acceptance,
+    scrub(acceptance),
     '',
     '## 撤銷',
-    rollback,
+    scrub(rollback),
     '',
     '```yaml',
     'scope:',

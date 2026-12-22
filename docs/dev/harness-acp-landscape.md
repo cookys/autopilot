@@ -155,7 +155,7 @@ opencode ACP 試驗開：單一非關鍵席位、旗標預設關；先驗 token�
 | autocompact | Claude Code 的機制，但觸發點是我們自己設的 | `autoCompactWindow` 233000／333000，交接 t2 150K／250K，見 `docs/guide/settings-reference.md` 與 `docs/plans/2026-11-21-wasted-turns.md` §2.1；頻繁壓縮與我們自設的低門檻有關（假設，待量測驗證） | 可調整門檻 |
 | fleet MCP channel 只在以 channels 旗標啟動的 Claude Code session 收得到通知 | Claude Code 的機制（出處：fleet MCP server 說明） | fleet MCP server 說明 | 屬 Claude Code channels 機制限制 |
 
-- **事實（fleet lane transcript 抽樣，2026-11-23，content-free 類別計數，單一 836 MB session 檔）**：`bash-footgun-guard` rule 3 約 1839 次、`context-budget` T2 約 2005 次、`bash-launch-guard`（bare-ls）約 345 次、（rm-shared-dir）約 146 次、（pkill-self-match）約 140 次、`depth0-delegate-gate` 約 290 次、`foreman-guard` sleep-rule 警告約 227 次、`secret-print` 約 174 次；hangar 席 7 天窗 18432 回合中 `hook_block` 779 回合，名稱以 `bash-launch-guard`、`bash-footgun-guard` 與 `dispatch-model-guard` 為主。
+- **事實（fleet lane transcript 抽樣，2026-11-23，content-free 類別計數，單一 836 MB session 檔）**：`bash-footgun-guard` rule 3 約 1839 次、`context-budget` T2 約 2005 次、`bash-launch-guard`（bare-ls）約 345 次、（rm-shared-dir）約 146 次、（pkill-self-match）約 140 次、`depth0-delegate-gate` 約 290 次、`foreman-guard` sleep-rule 警告約 227 次、`secret-print` 約 174 次；infra-repo 席 7 天窗 18432 回合中 `hook_block` 779 回合，名稱以 `bash-launch-guard`、`bash-footgun-guard` 與 `dispatch-model-guard` 為主。
 - **判斷**：窗口內被擋的訊息絕大多數來自自家 hook，不是 Claude Code 本身的安全機制。
 
 ### 8.3 換 harness 會失去什麼

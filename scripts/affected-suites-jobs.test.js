@@ -814,25 +814,33 @@ test('a suite that chmods its TMPDIR to 0500 still leaves no asj.* behind (negat
   } finally { forceRemoveTree(parent); }
 });
 
-test('TERM without --entry-timeout stops the entry process group, confirms it ended, then removes asj.*', async (t) => {
+test('TERM without --entry-timeout stops the entry process group, confirms it ended, then removes only the asj.* it created', async (t) => {
   const parent = shortAsjParent();
   if (!parent) { t.skip(SKIP_NO_SAFE_DIR); return; }
-  const files = { 'hooks/tests/hang.test.sh': suite('sleep 1000 >/dev/null 2>&1 & echo $! > "$PWD/child.pid"; echo $$ > "$PWD/leader.pid"; wait') };
+  const files = { 'hooks/tests/hang.test.sh': suite('printf "%s\\n%s\\n%s\\n%s\\n" "$TMPDIR" "${XDG_RUNTIME_DIR-}" "${HOME-}" "${AUTOPILOT_HOME-}" > "$PWD/seen-env.txt"; sleep 1000 >/dev/null 2>&1 & echo $! > "$PWD/child.pid"; echo $$ > "$PWD/leader.pid"; wait') };
   const r = makeRepo(files);
   const { spawn } = require('child_process');
+  const foreign = path.join(parent, 'asj.foreign-keep');
   try {
+    fs.mkdirSync(foreign, { mode: 0o700 });
     const env = { ...process.env, HOME: TEST_HOME, AUTOPILOT_TEST_DURATIONS_FILE: tmpTsv(), AUTOPILOT_ASJ_DIR: parent };
     delete env.NODE_TEST_CONTEXT; delete env.NODE_TEST_WORKER_ID;
     const c = spawn('node', [SEL, '--root', r.dir, '--run', '--files', 'scripts/seed.js', '--jobs', '2'], { stdio: 'ignore', env });
+    const seenFile = path.join(r.dir, 'seen-env.txt');
     const deadline = Date.now() + 20000;
     while (Date.now() < deadline) {
       const hasPid = fs.existsSync(path.join(r.dir, 'child.pid')) && fs.existsSync(path.join(r.dir, 'leader.pid'));
-      const hasAsj = fs.readdirSync(parent).some((n) => n.startsWith('asj.'));
-      if (hasPid && hasAsj) break;
+      if (hasPid && fs.existsSync(seenFile)) break;
       await new Promise((x) => setTimeout(x, 50));
     }
     assert.ok(fs.existsSync(path.join(r.dir, 'child.pid')) && fs.existsSync(path.join(r.dir, 'leader.pid')), 'suite started');
-    assert.ok(fs.readdirSync(parent).some((n) => n.startsWith('asj.')), 'an asj.* dir exists mid-run');
+    const seen = fs.readFileSync(seenFile, 'utf8').split('\n');
+    const ownTmp = seen[0];
+    const ownXdg = seen[1];
+    const ownHome = seen[2];
+    const ownAp = seen[3];
+    assert.ok(ownTmp.startsWith(`${parent}/asj.`), `suite TMPDIR must be this run's asj.* under ${parent}: ${ownTmp}`);
+    assert.ok(fs.existsSync(ownTmp), 'this run\'s TMPDIR exists mid-run');
     await new Promise((x) => setTimeout(x, 100));
     const childPid = Number(fs.readFileSync(path.join(r.dir, 'child.pid'), 'utf8').trim());
     const leaderPid = Number(fs.readFileSync(path.join(r.dir, 'leader.pid'), 'utf8').trim());
@@ -844,7 +852,15 @@ test('TERM without --entry-timeout stops the entry process group, confirms it en
     while (Date.now() < goneDeadline && (fs.existsSync(`/proc/${childPid}`) || fs.existsSync(`/proc/${leaderPid}`))) await new Promise((x) => setTimeout(x, 50));
     assert.strictEqual(fs.existsSync(`/proc/${childPid}`), false, 'suite child must not outlive TERM');
     assert.strictEqual(fs.existsSync(`/proc/${leaderPid}`), false, 'suite leader must not outlive TERM');
-    assert.deepStrictEqual(fs.readdirSync(parent).filter((n) => n.startsWith('asj.')), []);
+    assert.strictEqual(fs.existsSync(ownTmp), false, 'this run\'s TMPDIR is removed on TERM');
+    if (ownXdg && ownXdg !== env.XDG_RUNTIME_DIR) {
+      assert.strictEqual(fs.existsSync(ownXdg), false, 'this run\'s private XDG_RUNTIME_DIR is removed on TERM');
+      assert.strictEqual(fs.existsSync(path.dirname(ownXdg)), false, 'this run\'s private XDG base is removed on TERM');
+    }
+    if (ownHome && ownHome !== env.HOME) assert.strictEqual(fs.existsSync(ownHome), false, 'this run\'s private HOME is removed on TERM');
+    if (ownAp) assert.strictEqual(fs.existsSync(ownAp), false, 'this run\'s private AUTOPILOT_HOME is removed on TERM');
+    assert.strictEqual(fs.existsSync(foreign), true, 'another owner\'s asj.* directory is never deleted');
+    assert.deepStrictEqual(fs.readdirSync(parent).filter((n) => n.startsWith('asj.')), ['asj.foreign-keep']);
   } finally {
     forceRemoveTree(parent);
     r.cleanup();

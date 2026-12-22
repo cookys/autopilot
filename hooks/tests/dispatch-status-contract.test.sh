@@ -18,6 +18,16 @@ cat > "$M/t-legacy.manifest.json" <<EOF
 {"schema":1,"run_id":"t-legacy","role":"implementer","runner":"codex","model":"m","log":"$TEST_TMP/log1.txt","worktree":"","lock":"","pid":0}
 EOF
 
+# A pre-seat manifest (no seat / seat_source keys at all) must read exactly like
+# the legacy one: absence is not an error and never a fabricated value.
+cat > "$M/t-preseat.manifest.json" <<EOF
+{"schema":1,"run_id":"t-preseat","role":"implementer","runner":"codex","model":"m","log":"$TEST_TMP/log1.txt","worktree":"","lock":"","pid":0,"lane":"brief-lane"}
+EOF
+preseat_out=$(node "$REPO_ROOT/scripts/dispatch-status.js" --run t-preseat --dir "$M" 2>&1)
+preseat_rc=$?
+assert_eq 0 "$preseat_rc" "pre-seat manifest (no seat/seat_source) exits 0"
+assert_contains "$preseat_out" '"run_id":"t-preseat"' "pre-seat manifest still reports its run_id"
+
 if [ ! -f "$TEST_TMP/log1.txt" ]; then
   fail "setup failed: log1.txt was not created"
 fi
@@ -30,10 +40,10 @@ if [ ! -f "$M/t-legacy.manifest.json" ]; then
   fail "setup failed: legacy manifest was not created"
 fi
 
-strict_out=$(AUTOPILOT_DISPATCH_RUNS_DIR="$M" node "$REPO_ROOT/scripts/dispatch-status.js" --run t-strict 2>&1)
+strict_out=$(node "$REPO_ROOT/scripts/dispatch-status.js" --run t-strict --dir "$M" 2>&1)
 strict_rc=$?
 
-legacy_out=$(AUTOPILOT_DISPATCH_RUNS_DIR="$M" node "$REPO_ROOT/scripts/dispatch-status.js" --run t-legacy 2>&1)
+legacy_out=$(node "$REPO_ROOT/scripts/dispatch-status.js" --run t-legacy --dir "$M" 2>&1)
 legacy_rc=$?
 
 assert_eq 0 "$strict_rc" "strict dispatch-status.js exit code"

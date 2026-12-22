@@ -3,7 +3,7 @@
 > Status: superseded (PM ruling 01M7V36W) | Owner: PM (the PM session) | Author: hands lane `g37plan` | Branch: `hands/g37plan/1` (base `2893b37b0`) | Frame: plan only; implementers are dispatched after review.
 > 稽核（2026-11-21，PM 01M7XQRV）：已被取代。由 lane-switch（scripts/lane-switch.js）與 profile-switch-advice 取代，該板頭已寫 PM ruling 01M7V36W。證據：板頭「superseded (PM ruling 01M7V36W)」；9bcde4483。
 >
-> 2026-11-20 schedule (PM 01M7V31A): status superseded — superseded by hangar's pool-switch script plus capacity's rebalance (operator standing go, reuses tokens already on the host); PM ruling 01M7V36W.
+> 2026-11-20 schedule (PM 01M7V31A): status superseded — superseded by infra-repo's pool-switch script plus capacity's rebalance (operator standing go, reuses tokens already on the host); PM ruling 01M7V36W.
 
 ## 0. Context / thesis
 
@@ -11,7 +11,7 @@ The operator's Claude subscription accounts hit the 5-hour or 7-day limit. Today
 
 Prior decisions this plan builds on (not re-opened here):
 - Config dir location `~/.config/autopilot/accounts/<alias>/claude`, same alias names on every host, registry holds no secret (PM scope item 1).
-- codeforge G36 already ships the alias grammar `^[a-z0-9-]{1,24}$` and reads `AUTOPILOT_ACCOUNT` (codeforge `src/usage/alias.rs:12-26`; comment there: "set by autopilot's account-pinned dispatch, G37"). G36 attributes usage per config dir, hence one alias = one config dir.
+- usage-repo G36 already ships the alias grammar `^[a-z0-9-]{1,24}$` and reads `AUTOPILOT_ACCOUNT` (usage-repo `src/usage/alias.rs:12-26`; comment there: "set by autopilot's account-pinned dispatch, G37"). G36 attributes usage per config dir, hence one alias = one config dir.
 - ADR-0001: verification over attestation. The audit log (scope item 5) is an operational record of which alias ran, not a trust chain. No hash chains or receipts.
 - Memory traps that shape the design: [claude-cli-config-dir-reset-trap] (never hand a child the real `~/.claude`), [paid-batch-credential-copy-expires] (a one-shot copy of `.credentials.json` stops refreshing after ~3 h; a long-lived token avoids this class entirely).
 
@@ -31,7 +31,7 @@ Goal: a quota-aware, fail-closed account layer under every `claude` spawn that u
 ## 2.5 Global Constraints (copied verbatim into every dispatch)
 
 - Node >= 20.10, built-ins only, for EVERY new script, including the `claude` test shim (a Node script with a node shebang placed first on PATH) and the rails test (`node:test` plus `child_process`). No new `.sh` file is added.
-- Alias grammar is exactly `^[a-z0-9-]{1,24}$`. Aliases of the shapes `acct-<8 lowercase hex>` and `codex-<8 lowercase hex>` are reserved (codeforge fallback names, `alias.rs:51-55`) and are refused at registration.
+- Alias grammar is exactly `^[a-z0-9-]{1,24}$`. Aliases of the shapes `acct-<8 lowercase hex>` and `codex-<8 lowercase hex>` are reserved (usage-repo fallback names, `alias.rs:51-55`) and are refused at registration.
 - The token is passed to a child only through the child's environment variable `CLAUDE_CODE_OAUTH_TOKEN`. It is never placed in argv, a shell variable of a bash rail, a log, an audit line, a JSON receipt, or a tmux command line.
 - Path contract (frozen in P0): the "real home" is the passwd entry (`os.userInfo().homedir`, injectable in tests), NEVER `$HOME`. Account dirs MAY live under the real home (default `~/.config/autopilot/accounts/`). A child never gets `HOME` equal to the real home, never gets a `CLAUDE_CONFIG_DIR`/`HOME` whose `realpath` is the real `~/.claude` (or lies inside it), and never a link at the alias dir, `claude/` or `home/`.
 - Every child env carries explicit absolute locators: `AUTOPILOT_ACCOUNTS_DIR`, `AUTOPILOT_LIVE_DIR` (resolved by the parent via `live-state-dir.js`), `AUTOPILOT_STATE_DIR`, `AUTOPILOT_CONFIG` (path of `~/.autopilot/config.json`), and `XDG_RUNTIME_DIR`, so a re-opened lane's nested dispatch and the G36 snapshots resolve the same directories as the operator side.
@@ -54,7 +54,7 @@ Goal: a quota-aware, fail-closed account layer under every `claude` spawn that u
 
 New files:
 - `scripts/lib/account-registry.js` — load/validate registry, alias grammar, reserved names, token-file permission checks, paths. Pure functions plus a thin CLI (`list`, `check`).
-- `scripts/lib/account-quota.js` — read codeforge quota snapshots (read-only), alias-to-snapshot matching, headroom and tight classification.
+- `scripts/lib/account-quota.js` — read usage-repo quota snapshots (read-only), alias-to-snapshot matching, headroom and tight classification.
 - `scripts/lib/account-cooldown.js` — local 429 cooldown state (per alias), live-state dir.
 - `scripts/lib/account-pick.js` — pick algorithm (pure) over registry + quota + cooldown + exclude list.
 - `scripts/lib/account-env.js` — build the child env (allowlist, scrub list, token injection), pure and testable.
@@ -129,13 +129,13 @@ Rails already classify structured errors (`dispatch-hetero.sh:4261-4311`, `4813-
 
 ### 4.3 G36 quota snapshots (read-only investigation of `~/projects/codeforge`, HEAD `806903b`)
 
-- Written by: the codeforge statusline on every run that sees `rate_limits` in its stdin JSON (`src/cli/statusline.rs:299-320`, input read at `:401-408`: `rate_limits.five_hour.used_percentage`, `.resets_at`, same for `seven_day`; percentage is divided by 100 before storing). Throttled to once per 30 s unless a percentage changes (`src/usage/quota.rs` `WRITE_EVERY_MS`).
+- Written by: the usage-repo statusline on every run that sees `rate_limits` in its stdin JSON (`src/cli/statusline.rs:299-320`, input read at `:401-408`: `rate_limits.five_hour.used_percentage`, `.resets_at`, same for `seven_day`; percentage is divided by 100 before storing). Throttled to once per 30 s unless a percentage changes (`src/usage/quota.rs` `WRITE_EVERY_MS`).
 - Path: `<live_base>/codeforge/usage/quota/<alias>.json`. `<live_base>` = `$AUTOPILOT_LIVE_DIR`, else `$XDG_RUNTIME_DIR/autopilot`, else `/dev/shm/autopilot-<uid>`, else `/tmp/autopilot-<uid>` (first RAM-backed), else `~/.autopilot` (`src/live.rs:46-98`). The Node twin already exists: `scripts/lib/live-state-dir.js` `resolveLiveDir()`. Snapshot dir on this host would be `$XDG_RUNTIME_DIR/autopilot/codeforge/usage/quota/` (not present at investigation time: no snapshot written yet).
 - Format (schema `codeforge.quota/1`, spec `codeforge/doc/plans/2026-11-03-usage-collector.md` Phase 1): JSON keys exactly `schema, alias, root, written_at_ms, five_hour, seven_day`. `five_hour`/`seven_day` are `{pct, resets_at}` or `null`. `pct` is a fraction 0.0-1.5 (`quota.rs` `window_from` accepts `0.0..=1.5`), `resets_at` is unix seconds, `written_at_ms` unix milliseconds. `root` = first 8 hex of sha256 of the canonical config-dir path bytes (`alias.rs:29-33`), or null. Files are 0600 in a 0700 dir; reader limits: first 16 name-sorted `*.json`, <= 4 KiB, no symlinks, file stem must equal the body `alias`.
 - Staleness rules to mirror: a window whose `resets_at` has passed is unknown; a snapshot older than 6 h is dropped (`MAX_AGE_MS`).
 - Alias to snapshot mapping: key is the alias in the file name. The alias is the writer's `AUTOPILOT_ACCOUNT` if valid, else `acct-<hash8(config dir)>` (`alias.rs:49-55`). So a lane started with both `AUTOPILOT_ACCOUNT=<alias>` and `CLAUDE_CONFIG_DIR=<alias dir>` writes `<alias>.json` with `root == hash8(<alias dir>)`. Our picker requires both to match (`snapshot.alias == alias` and, when `root` is non-null, `root == hash8(canonical alias config dir)`); a mismatch is reported as `snapshot_root_mismatch` and the snapshot is ignored.
 - Key limitation: the statusline runs only in interactive sessions, not under `claude -p`. A headless-only alias gets no snapshot, and a snapshot is at most as fresh as the last interactive render. Therefore "no snapshot" and "stale snapshot" are first-class states in the picker (section 5.3), and the local 429 cooldown (5.4) carries the headless signal.
-- G36 is read-only for this plan: no codeforge change.
+- G36 is read-only for this plan: no usage-repo change.
 
 ## 5. Design
 
@@ -227,7 +227,7 @@ File: `$XDG_STATE_HOME/autopilot/accounts-audit.jsonl` (default `~/.local/state/
 node scripts/lane-reopen.js --alias <A> --cwd <dir> [--session <tmux-session>] [--window <name>] [--dry-run] -- [claude args…]
 node scripts/lane-reopen.js --pick --cwd <dir> …
 ```
-Behaviour: validates the alias (5.1), then asks tmux for a new window running the command line `node <abs>/scripts/claude-account.js exec --alias <A> --purpose lane -- claude <args>` in `--cwd`. The tmux command line carries the alias only; the token is read inside `exec` and exists only in the `claude` child's environment (`tmux new-window -e` would put it in the tmux client argv, so it is not used). Output: one line `reopened alias=<A> window=<session>:<name>`; `--dry-run` prints the exact command line (alias only) and exits 0. It does not kill the old lane; the PM does that after confirming the new one is up (kept separate on purpose: the PM can decide when). Lane config dir is the alias's persistent `claude/` so G36 attributes usage to the alias. `AUTOPILOT_ACCOUNT` is set by `exec`, giving the codeforge statusline the alias it needs (4.3), and `root` matches automatically.
+Behaviour: validates the alias (5.1), then asks tmux for a new window running the command line `node <abs>/scripts/claude-account.js exec --alias <A> --purpose lane -- claude <args>` in `--cwd`. The tmux command line carries the alias only; the token is read inside `exec` and exists only in the `claude` child's environment (`tmux new-window -e` would put it in the tmux client argv, so it is not used). Output: one line `reopened alias=<A> window=<session>:<name>`; `--dry-run` prints the exact command line (alias only) and exits 0. It does not kill the old lane; the PM does that after confirming the new one is up (kept separate on purpose: the PM can decide when). Lane config dir is the alias's persistent `claude/` so G36 attributes usage to the alias. `AUTOPILOT_ACCOUNT` is set by `exec`, giving the usage-repo statusline the alias it needs (4.3), and `root` matches automatically.
 Interactive first-run state (theme, onboarding, trust dialog) for a fresh alias config dir: the memory note on interactive drivability says the scratch dir needs `hasCompletedOnboarding`, `lastOnboardingVersion`, `oauthAccount`, `theme`, `bypassPermissionsModeAccepted` copied into `.claude.json`. For an alias dir this is a one-time operator step (O5) done by running the lane once by hand; the tool does not copy from the real `~/.claude.json`. Whether a token-only interactive session still stops at onboarding is Spike S5 (O5 observes it).
 
 ### 5.8 Configuration
@@ -260,7 +260,7 @@ Interactive first-run state (theme, onboarding, trust dialog) for a fresh alias 
 | N16 | `max_attempts` | config 2, three aliases all 429: exactly 2 spawns, exit 4, third untried; red-first: loop without the bound. |
 | N3b | `--alias` as a path input | `run --alias '../x'`, `--alias` of a disabled row, `--alias` of an unregistered dir that exists on disk -> exit 2, spawn counter 0; `--alias` of a cooling row -> exit 3. Red-first: skip the enabled-row lookup. |
 | N13b | probe error is not absence | accounts dir `chmod 000` (and a dangling-symlink registry) with a decoy ambient credential in the fixture home: exit 2, spawn counter 0, decoy never read. Red-first: treat the error as absent. |
-| N18 | nested dispatch | from inside an env built by `exec` (shim as the inner claude), a nested rail resolves the same registry and picks an alias; a codeforge-shaped snapshot written under the child's `AUTOPILOT_LIVE_DIR` is found by the operator-side picker. Red-first: drop the locators from the allowlist; the inner call sees no registry and the test fails. |
+| N18 | nested dispatch | from inside an env built by `exec` (shim as the inner claude), a nested rail resolves the same registry and picks an alias; a usage-repo-shaped snapshot written under the child's `AUTOPILOT_LIVE_DIR` is found by the operator-side picker. Red-first: drop the locators from the allowlist; the inner call sees no registry and the test fails. |
 | N19 | error envelope, exit 0 | shim returns `is_error:true` with child exit 0 -> wrapper exits 5. Red-first: trust the child exit code. |
 | N20 | auth-stop caller | an auth-stop caller (`run-eval-batch.sh` path) via the shim with a 401 -> exit 6. Red-first: map 401 to `other_failure`. |
 | N5c | status leak | `status` never prints token file content; red-first: a mutation printing it is caught by the tempdir scan. |
@@ -268,7 +268,7 @@ Interactive first-run state (theme, onboarding, trust dialog) for a fresh alias 
 
 ## 7. Test strategy
 
-- Unit (Node `node:test`, no network): registry, quota reader (fixtures copied from codeforge's documented shape, with a `written_at_ms` boundary table), pick, env, audit, cooldown. Pure functions get `now`, `env`, `fs`-like arguments injected (the codeforge lesson: no process-env seams that race).
+- Unit (Node `node:test`, no network): registry, quota reader (fixtures copied from usage-repo's documented shape, with a `written_at_ms` boundary table), pick, env, audit, cooldown. Pure functions get `now`, `env`, `fs`-like arguments injected (the usage-repo lesson: no process-env seams that race).
 - Integration: `scripts/claude-account.test.js` with `claude-shim.js` that records `argv`, selected env names (never values), the token's sha256-first-8 (so tests can assert which token was presented without printing it), and replies from a script of canned envelopes (`ok`, `429`, `401`, hang).
 - Rail tests: `scripts/account-rails.test.js` runs each wired caller in a tempdir git repo with the shim first on PATH and a fake registry; asserts which alias/token fingerprint reached the shim. Uses the existing dispatch test harness patterns (`hooks/tests/` dispatch-review/author/hetero suites); mutation check per rail (remove the wiring, test must fail).
 - The suite uses the Node shim only. `selftest` (without `--real-binary`) runs against the shim. The real-binary 401 observation (F5) is an opt-in spike transcript run by hand (`selftest --real-binary`, O6), excluded from `affected-suites.js` and `validate.sh`, and its transcript goes into the P8 note.
@@ -332,7 +332,7 @@ Expected: `600 <you> …/token`. Repeat for `<B>` with the other account. Record
 
 O4. Validate the registry: `node scripts/claude-account.js env-check --alias <A>` and `--alias <B>`. Expected each: `ok alias=<A> mode=0600 config_dir=…/<A>/claude credentials_present=no`. Then `node scripts/claude-account.js status`. Expected: one line per alias with `class=unknown` (no snapshot yet) and no token text.
 
-O5. First interactive start per alias (one-time onboarding of its config dir): `node scripts/lane-reopen.js --alias <A> --cwd ~/projects/autopilot --dry-run` (prints an alias-only command), then without `--dry-run` inside tmux. Expected: a new tmux window with `claude` running as account `<A>`; complete the theme/trust prompts once; type `/status`; the statusline row shows alias `<A>` if codeforge is active. Note whether it asked for login (Spike S5).
+O5. First interactive start per alias (one-time onboarding of its config dir): `node scripts/lane-reopen.js --alias <A> --cwd ~/projects/autopilot --dry-run` (prints an alias-only command), then without `--dry-run` inside tmux. Expected: a new tmux window with `claude` running as account `<A>`; complete the theme/trust prompts once; type `/status`; the statusline row shows alias `<A>` if usage-repo is active. Note whether it asked for login (Spike S5).
 
 O6. Opt-in spike transcript (not part of any suite): fake-token no-fallback proof against your real login (spends nothing):
 ```
@@ -342,7 +342,7 @@ Expected: exit 0 and the line `selftest: fake token -> 401, ambient login not us
 
 O7. Real headless call per alias: `node scripts/claude-account.js run --alias <A> --purpose operator-check --stdout /tmp/g37-a.json -- claude -p "say OK" --model haiku --output-format json --tools "" --strict-mcp-config`, same for `<B>`. Expected: exit 0, `/tmp/g37-a.json` has `"is_error":false`; `node scripts/claude-account.js status` then shows an audit line per call (alias only).
 
-O8. Picker check: `node scripts/claude-account.js pick --purpose operator-check`. Expected: prints the alias with more headroom when codeforge snapshots exist (`ls /run/user/$(id -u)/autopilot/codeforge/usage/quota/`), else the lower `priority` number with `class=unknown`.
+O8. Picker check: `node scripts/claude-account.js pick --purpose operator-check`. Expected: prints the alias with more headroom when usage-repo snapshots exist (`ls /run/user/$(id -u)/autopilot/codeforge/usage/quota/`), else the lower `priority` number with `class=unknown`.
 
 O9. Limit simulation (no real exhaustion needed): `node scripts/claude-account.js selftest --simulate-429 <A>` (runs through the S3 proxy recipe). Expected: `A rate_limited -> B ok`, and `node scripts/claude-account.js status` shows `<A>` cooling down.
 
@@ -366,7 +366,7 @@ What would guarantee failure:
 
 11. Residual (accepted): the `exec` path (interactive lane) hands the token to `claude` by inheritance, so lane subprocesses, hooks and tools can read it from their environment. Same exposure class as today's `.credentials.json`; no scrub applies there. Controlled by N11 and the static hook check.
 
-Inversion check: "what if the token expires mid-batch" -> 401 -> exit 6 STOP_AUTH with the alias name -> the batch stops loudly (existing `auth-stop` behaviour), operator re-runs O3 for that alias. "What if the registry file is deleted" -> legacy path, intentionally (explicit rollback). "What if codeforge changes the snapshot schema" -> `codeforge.quota/1` is checked; an unknown schema makes all snapshots `unknown` with an audited with outcome `quota_schema_unsupported` (N15), never a crash.
+Inversion check: "what if the token expires mid-batch" -> 401 -> exit 6 STOP_AUTH with the alias name -> the batch stops loudly (existing `auth-stop` behaviour), operator re-runs O3 for that alias. "What if the registry file is deleted" -> legacy path, intentionally (explicit rollback). "What if usage-repo changes the snapshot schema" -> `codeforge.quota/1` is checked; an unknown schema makes all snapshots `unknown` with an audited with outcome `quota_schema_unsupported` (N15), never a crash.
 
 ## 11. Out of scope
 
@@ -374,7 +374,7 @@ Inversion check: "what if the token expires mid-batch" -> 401 -> exit 6 STOP_AUT
 - Codex, Kimi, agy and other non-Claude runners; cc-shim third-party endpoints; `--bare` API-key paths (group B).
 - Automatic movement of a running interactive lane (the PM triggers `lane-reopen.js`; no auto-kill).
 - Creating tokens (only the operator runs `setup-token`), reading or copying `.credentials.json`, rotating or revoking tokens.
-- Fleet-wide aggregation of headroom across hosts (waits for codeforge fleet kv).
+- Fleet-wide aggregation of headroom across hosts (waits for usage-repo fleet kv).
 - Per-token usage attribution inside one config dir.
 
 ## 12. Open questions
@@ -382,7 +382,7 @@ Inversion check: "what if the token expires mid-batch" -> 401 -> exit 6 STOP_AUT
 OQ1 (Board): when every alias is `tight`, fail closed (`accounts.refuse_all_tight=true`) or still try the least tight? Proposed default: try, because 90% is not exhausted. Needs PM/operator choice.
 OQ2: should headless runs refresh headroom (needs S4: a stream-json rate-limit event) or is the interactive statusline plus the 429 cooldown enough? Proposed: enough for v1.
 OQ3: `priority` tie-break and the registry's `enabled` flag: is a per-purpose pin needed (for example, exams always on `main`)? Proposed: no in v1; `--alias` already pins per call.
-OQ4: should the alias be carried into dispatch result JSON (`alias` field) for the PM's view? It is not secret and codeforge uses it, but it widens dispatch result schemas (`check-contract-schema.js`). Proposed: audit only in v1.
+OQ4: should the alias be carried into dispatch result JSON (`alias` field) for the PM's view? It is not secret and usage-repo uses it, but it widens dispatch result schemas (`check-contract-schema.js`). Proposed: audit only in v1.
 OQ5: cooldown default 30 min vs using the 5-hour window's `resets_at` when only a 429 (no snapshot) is known. Proposed: 30 min, then the next call retries and re-learns.
 OQ6 (Board, not engineering): whether routing across multiple subscription accounts is acceptable under the provider's usage terms.
 OQ7: the evidence recipes (group B5) keep their own staging; add an alias option later?

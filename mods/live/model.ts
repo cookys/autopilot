@@ -22,6 +22,7 @@ import { ratioLevel, floorPercent, BAND_CONTRACT } from './band-contract.ts'
 import { cleanLookTarget } from './look-target.ts'
 import type { LookTarget } from './look-target.ts'
 import { normalizeAbs, gitdirOfGitFile, commonDirOfGitdir } from '../core/git-path.ts'
+import { sortDecideCards } from './v74/contract.ts'
 export { normalizeAbs, gitdirOfGitFile, commonDirOfGitdir }
 export { BAND_CONTRACT }
 export type { LookTarget }
@@ -119,7 +120,7 @@ export type LiveSnapshot = {
   header: string
   // the context figure of the global header (`22%`, `—`); the two spend figures come from `detail.spend` (undefined = a snapshot built without it)
   metrics?: { ctx: string }
-  // what is awaited from the human, from the job model's decisions list, oldest first ([] = nothing awaited)
+  // what is awaited from the human, from the job model's decisions list, newest first ([] = nothing awaited)
   pending: LiveDecision[]
   // answered cards that still need the operator's own step (status awaiting_operator_action); drawn apart from `pending`, never counted as a question
   awaiting?: LiveAwaiting[]
@@ -576,7 +577,12 @@ const isFrozenProgress = (p: JobProgress | null): p is JobProgress => p !== null
 // primary = the marker root's job model (or null), campaigns = the campaign roots' job models, oldest -> newest (absent ones left out).
 // Acceptance, gates and sources come from the primary (else the newest campaign); a decision awaited under ANY root is awaited;
 // progress = the newest campaign's frozen progress, phase = the newest campaign's phase, each falling back to the base's own.
-export function mergeJobModels(primary: JobModel | null, campaigns: JobModel[]): JobModel | null {
+const sortLiveDecisions = (list: readonly LiveDecision[], nowMs: number): LiveDecision[] =>
+  sortDecideCards(list.map(d => {
+    const ms = d.opened_at === null ? NaN : Date.parse(d.opened_at)
+    return { d, ...(Number.isFinite(ms) ? { openedAtMs: ms } : {}) }
+  }), nowMs).map(x => x.d)
+export function mergeJobModels(primary: JobModel | null, campaigns: JobModel[], nowMs = 0): JobModel | null {
   const newestFirst = [...campaigns].reverse()
   const base: JobModel | null = primary !== null ? primary : (newestFirst[0] ?? null)
   if (base === null) return null
@@ -588,7 +594,7 @@ export function mergeJobModels(primary: JobModel | null, campaigns: JobModel[]):
     ...base,
     needs_decision: asking !== undefined,
     // One id shows once per kind. A step/look copy of the same id is kept beside the decision so the shell can mark that one list row 要你做.
-    decisions: all.flatMap(m => m.decisions).filter((d, i, a) => d.id === null || a.findIndex(x => x.id === d.id && isStepCard(x) === isStepCard(d)) === i).sort((a, b) => (Date.parse(a.opened_at ?? '') || 0) - (Date.parse(b.opened_at ?? '') || 0)),
+    decisions: sortLiveDecisions(all.flatMap(m => m.decisions).filter((d, i, a) => d.id === null || a.findIndex(x => x.id === d.id && isStepCard(x) === isStepCard(d)) === i), nowMs),
     awaiting_operator: all.flatMap(m => m.awaiting_operator ?? []).filter((d, i, a) => d.id === null || a.findIndex(x => x.id === d.id) === i),
     pending_dispatch: all.flatMap(m => m.pending_dispatch ?? []).filter((d, i, a) => d.id === null || a.findIndex(x => x.id === d.id) === i),
     conclusion: asking !== undefined ? asking.conclusion : base.conclusion,
@@ -1157,7 +1163,7 @@ export function readDurableDecisionFiles(texts: readonly string[], want: { proje
   return { open: openOrdered.map(x => x.card), closedIds, awaiting }
 }
 
-export function mergeDurableDecisions(base: readonly LiveDecision[], durable: { open: readonly LiveDecision[]; closedIds: ReadonlySet<string> }, dismissed: Readonly<Record<string, number>> = {}): LiveDecision[] {
+export function mergeDurableDecisions(base: readonly LiveDecision[], durable: { open: readonly LiveDecision[]; closedIds: ReadonlySet<string> }, dismissed: Readonly<Record<string, number>> = {}, nowMs = 0): LiveDecision[] {
   const isGone = (d: LiveDecision): boolean => d.id !== null && (durable.closedIds.has(d.id) || dismissed[d.id] !== undefined)
   const byId = new Map<string, LiveDecision>()
   for (const d of durable.open) if (d.id !== null) byId.set(d.id, d)
@@ -1178,7 +1184,7 @@ export function mergeDurableDecisions(base: readonly LiveDecision[], durable: { 
     if (d.id !== null) seen.add(d.id)
     out.push(d)
   }
-  return out
+  return sortLiveDecisions(out, nowMs)
 }
 
 // Axis words follow the review page's chip mapping (plan A12).

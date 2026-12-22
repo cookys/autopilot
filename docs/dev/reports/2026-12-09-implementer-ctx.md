@@ -65,7 +65,7 @@ cache_hit 的算法：sonnet 為 cache_read / (input + cache_read + cache_creati
 
 ## 缺的資料與該由誰補
 
-- 本機 glm / 27b 每請求 token：需由閘道持有席（hangar ops-2 或 GPU 組長）提供請求紀錄的 token 數欄。本席未讀閘道紀錄。
+- 本機 glm / 27b 每請求 token：需由閘道持有席（infra-repo ops-2 或 GPU 組長）提供請求紀錄的 token 數欄。本席未讀閘道紀錄。
 - grok、astra、codex-terra、neon 的 per-run usage 與 num_turns：派工層沒有把 usage 寫進帳本；需 dispatch 維護者在 runner 結束時彙整 token 與輪數寫進 dispatch-usage。neon 有 usage 但缺 num_turns。
 - 所有非 sonnet 引擎的 reasoning/thinking token：帳本欄位 `reasoning_tokens` 全為 null，需 runner 填。
 - 本機 27b：本週沒有 implementer 派工，需有派工後再量。

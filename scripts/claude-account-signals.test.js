@@ -154,7 +154,7 @@ function reviewWorld(mode) {
   if (mode === 'legacy') fs.rmSync(w.fx.regFile);
   const cfg = path.join(w.fx.root, 'realcfg');
   fs.mkdirSync(cfg, { recursive: true });
-  fs.writeFileSync(path.join(cfg, '.credentials.json'), '{"claudeAiOauth":{"accessToken":"FAKE-stub"}}');
+  fs.writeFileSync(path.join(cfg, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'FAKE-stub', expiresAt: Date.now() + 3 * 86400 * 1000 } }));
   const diff = path.join(w.fx.root, 'd.diff');
   fs.writeFileSync(diff, 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n');
   const extra = { CLAUDE_CONFIG_DIR: cfg, AUTOPILOT_SETTLE_MS: '0', DISPATCH_QUIET: '1', AUTOPILOT_STRIKE_WRITER: 'off', ENGINE_CAPABILITY_DIR: path.join(w.fx.root, 'cap'), CALIBRATION_DATA_DIR: path.join(w.fx.root, 'cal') };

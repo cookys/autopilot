@@ -453,6 +453,31 @@ if [ "$(id -u)" != "0" ]; then
 fi
 chmod 700 "$LIBREPO/.git/autopilot-worktree-creation"
 
+# ======================================================================= 18 leftover worktrees kept
+# A completed run whose worktree still holds uncommitted or untracked leftovers is kept without
+# --keep; the worktree and its leftovers stay, and the removal audit records the skipped keep.
+XDG_RUNTIME_DIR="$TEST_TMP/xdg-foreman"; mkdir -p "$XDG_RUNTIME_DIR"; export XDG_RUNTIME_DIR
+FLOG="$XDG_RUNTIME_DIR/autopilot/worktree-removals.jsonl"
+STUB_SCRIPT="$TEST_TMP/leftover-tracked.sh"; printf 'echo "# leftover" >> .gitignore\n' > "$STUB_SCRIPT"
+run_foreman script r18d
+assert_eq "$RC" "0" "18(d): leftover tracked → exit 0"
+assert_eq "$(field "$OUT" status)" "completed" "18(d): status completed"
+WT18D="$(field "$OUT" worktree)"
+[ -d "$WT18D" ] || fail "18(d): worktree with modified tracked file was removed"
+grep -Fq '# leftover' "$WT18D/.gitignore" 2>/dev/null || fail "18(d): tracked modification is gone"
+[ -f "$FLOG" ] && grep -Fq "$WT18D" "$FLOG" || fail "18(d): removal log missing worktree path"
+grep -Fq '"outcome":"skipped"' "$FLOG" 2>/dev/null || fail "18(d): log has no skipped outcome"
+
+STUB_SCRIPT="$TEST_TMP/leftover-untracked.sh"; printf 'echo stray > foreman-stray.txt\n' > "$STUB_SCRIPT"
+run_foreman script r18e
+assert_eq "$RC" "0" "18(e): leftover untracked → exit 0"
+assert_eq "$(field "$OUT" status)" "completed" "18(e): status completed"
+WT18E="$(field "$OUT" worktree)"
+[ -d "$WT18E" ] || fail "18(e): worktree with untracked file was removed"
+[ -f "$WT18E/foreman-stray.txt" ] || fail "18(e): untracked file is gone"
+[ -f "$FLOG" ] && grep -Fq "$WT18E" "$FLOG" || fail "18(e): removal log missing worktree path"
+unset XDG_RUNTIME_DIR
+
 # --- cleanup: retained worktrees + branches in the sandbox --------------------------------
 git -C "$SBX" worktree list --porcelain | awk '/^worktree /{print $2}' | grep -v "^$SBX$" | while read -r wt; do
   git -C "$SBX" worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"

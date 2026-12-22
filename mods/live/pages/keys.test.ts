@@ -139,3 +139,10 @@ test('R6: routed letters resolve against the card and ambiguous labels stay posi
   expect(pickKeys([{ label: 'first' }, { label: 'second' }])).toEqual(['a', 'b'])
   expect(pickKeys([{ label: 'A first' }, { label: 'A second' }])).toEqual(['a', 'b'])
 })
+
+test('keys: Esc with one card does not return to the list; two cards (or unknown count) still do', () => {
+  const base = { page: 'decide', paneFocus: true, focusedButton: false, textMode: false, compactExpanded: true }
+  expect(routeKey('Escape', { ...base, cardCount: 1 })).toEqual({ kind: 'close' })
+  expect(routeKey('Escape', { ...base, cardCount: 2 })).toEqual({ kind: 'list' })
+  expect(routeKey('Escape', base)).toEqual({ kind: 'list' })
+})

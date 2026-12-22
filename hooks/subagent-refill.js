@@ -1370,7 +1370,15 @@ function onCtlHost(address) {
   const own = courier(address);
   let pm = null;
   if (own) {
-    try { pm = require('../scripts/lib/pm-address.js').pmAddress(process.env); } catch { pm = null; }
+    // Only the keys pmAddress actually reads (never the whole process.env: it holds the account token):
+    // pm-address.js reads AUTOPILOT_PM_SEAT; its config-path.js configPath reads AUTOPILOT_CONFIG_FILE;
+    // its pm-seat.js pmCurrentSeat/configPath reads AUTOPILOT_PM_SEAT_CONFIG and HOME.
+    try { pm = require('../scripts/lib/pm-address.js').pmAddress({
+      AUTOPILOT_PM_SEAT: process.env.AUTOPILOT_PM_SEAT,
+      AUTOPILOT_CONFIG_FILE: process.env.AUTOPILOT_CONFIG_FILE,
+      AUTOPILOT_PM_SEAT_CONFIG: process.env.AUTOPILOT_PM_SEAT_CONFIG,
+      HOME: process.env.HOME,
+    }); } catch { pm = null; }
   }
   if (own && !pm) advisory('讀不到 PM 席位設定（AUTOPILOT_PM_SEAT、config.json 的 pm_seat、decisions.toml 的 decision_pm_seat），不套用控制主機的 build/test 排除');
   return Boolean(pm && courier(pm) === own);

@@ -12,7 +12,7 @@
 >
 > **Success criteria**: (1) every required positive/negative transport fixture passes, including a TERM-ignoring child/grandchild no-survivor proof; (2) `bash -n`, unannotated ShellCheck, all targeted tests, and `hooks/tests/run.sh` exit 0; (3) package sync checks exit 0; (4) fresh supported reinstall proves canonical source SHA = generated package SHA = active installed-cache SHA; (5) independent multi-family review has no verified Critical/Major and no missing verdict.
 >
-> **Scope boundary**: Track A only. It may change Autopilot canonical source/tests/docs/version/package and perform a supported Codex reinstall. It may not mutate Mnemos, append its ledger, dispatch the frozen D0-R author prompt, activate Track B, change the author/implementer families, skip the red oracle, or treat diagnostic channels as oracle content.
+> **Scope boundary**: Track A only. It may change Autopilot canonical source/tests/docs/version/package and perform a supported Codex reinstall. It may not mutate memory-repo, append its ledger, dispatch the frozen D0-R author prompt, activate Track B, change the author/implementer families, skip the red oracle, or treat diagnostic channels as oracle content.
 
 ## L-1.5 scope coverage
 
@@ -26,7 +26,7 @@
 | Install/dogfood | Supported Codex reinstall; fresh plugin identity/path; three-way SHA proof. |
 | Security/privacy | 0700/0600, exclusive regular files, owner/link checks, path attacks, redaction, retention, stderr isolation. |
 | Compatibility | Strict roster, strict contract, detach/result/error consumers, and non-Codex runners. |
-| Explicit exclusions | Mnemos repo/config/ledger, Track B/author attempt, oracle/Google gates, routing-policy promotion. |
+| Explicit exclusions | memory-repo repo/config/ledger, Track B/author attempt, oracle/Google gates, routing-policy promotion. |
 
 ## Phase tracking
 

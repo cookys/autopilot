@@ -183,7 +183,7 @@
       "rubric_id": "R5",
       "class": "decision-now",
       "severity": "blocking",
-      "affected_surface": "§2.5 freshness schema, both codeforge writers, all live-file readers",
+      "affected_surface": "§2.5 freshness schema, both usage-repo writers, all live-file readers",
       "claim": "A single record-level written_at cannot represent freshness for fields updated independently by two processes.",
       "evidence": "A subagent-statusline tick can refresh written_at while preserving stale model and context data, and a main status-line tick can refresh written_at while preserving stale tasks. Readers would then treat stale gate inputs as fresh for the full 120-second window.",
       "evidence_reference": "§2.5 live-file schema and Freshness; P1.2; P1.3; §6 status-line-staleness and two-writer risks",

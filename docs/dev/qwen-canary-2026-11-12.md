@@ -4,7 +4,7 @@ Window: ended 2026-11-12 12:00 Taipei (UTC+8).
 
 ## Scope
 
-The hippo, codeforge and autopilot lanes dispatched the local Qwen3.8-27B-QUASAR-NVFP4 seat (`qwen_local` on the local GPU host) as implementer via:
+The hippo, usage-repo and autopilot lanes dispatched the local Qwen3.8-27B-QUASAR-NVFP4 seat (`qwen_local` on the local GPU host) as implementer via:
 
 `scripts/dispatch-hetero.sh --runner cc-shim --endpoint qwen_local --sandbox bwrap --worktree-parent`
 
@@ -33,7 +33,7 @@ The two lane logs match the dispatch manifests, 8 qwen dispatches in total:
 - The fix was re-reviewed and returned SHIP-AS-IS.
 - bwrap blocked 5 writes to `/tmp` on the first run (mktemp in the deploy test scripts). No write landed outside the worktree.
 
-### codeforge (3 committed, plus 3 non-committed outcomes)
+### usage-repo (3 committed, plus 3 non-committed outcomes)
 
 - Committed: 2 SHIP-AS-IS in the first round, and 1 FIX-THEN-SHIP for spawn without PATH resolution. That one was fixed in one round, then returned SHIP-AS-IS.
 - 1 `boundary_rejected`. The orchestrator rebased another branch during the round, so the cause was not qwen. The candidate was still reviewed SHIP-AS-IS and merged.

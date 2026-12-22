@@ -77,7 +77,18 @@ printf '{"oauth":"%s"}\n' "$CANARY_CLAUDE_JSON" > "$SBX_HOME/.claude.json"
 printf '{"oauth_bak":"%s"}\n' "$CANARY_CLAUDE_JSON_BAK" > "$SBX_HOME/.claude.json.bak.1"
 printf '{"gemini":"ok"}\n' > "$SBX_HOME/.gemini/settings.json"
 printf '{"models":[{"slug":"gpt-5.5"}]}\n' > "$SBX_HOME/.codex/models_cache.json"
-printf '{"tokens":{"access_token":"fake-codex-auth"}}\n' > "$SBX_HOME/.codex/auth.json"
+# OAuth-shaped on purpose: the deny copy of auth.json runs the login-copy gate
+# (scripts/lib/login-copy.js), which reads the access_token JWT `exp` (Unix
+# seconds) and refuses an unreadable one. Built at runtime (three segments,
+# middle = base64url-encoded exp a few days out); the marker lives in the
+# signature segment so it stays obviously fake. Never a hardcoded token.
+node -e '
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const exp = Math.floor(Date.now() / 1000) + 3 * 86400;
+  const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp})}.fake-codex-auth`;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+    tokens: { access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL" } }) + "\n", { mode: 0o600 });
+' "$SBX_HOME/.codex/auth.json"
 printf 'model = "gpt-5.5"\n' > "$SBX_HOME/.codex/config.toml"
 
 export HOME="$SBX_HOME"

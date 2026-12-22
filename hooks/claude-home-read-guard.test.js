@@ -897,6 +897,28 @@ test('find pattern operands are judged when a content action consumes them; name
   denied(call('Bash', { command: `cat ${pidGlob.replace('[0-9]', String(process.pid))}/.claude/settings.json` }, procEnv));
 });
 
+test('find -lname/-ilname/-wholename/-iwholename star patterns are filters, not paths', () => {
+  // Star-led target patterns are filters: a standalone name-only walk under the seat home is allowed.
+  const cfgDir = path.join(home, '.claude');
+  const pattern = '*rollout-train/fleet-*';
+  for (const flag of ['-lname', '-ilname', '-wholename', '-iwholename']) {
+    allowed(call('Bash', { command: `find .local .config -maxdepth 4 -type l ${flag} "${pattern}" -printf '%p -> %l\\n'` }, {}, home));
+  }
+  // Deny: a content consumer re-judges the star-led pattern as a path.
+  const cfgPattern = '*/.claude/settings.json';
+  for (const command of [
+    `find . -lname "${cfgPattern}" -print | xargs cat`,
+    `find . -lname "${cfgPattern}" -exec cat {} +`,
+  ]) denied(call('Bash', { command }, {}, home));
+  // Deny: a protected starting directory (plain and -L) keeps its decision.
+  for (const command of [
+    `find ${cfgDir} -lname "${pattern}" -printf '%p\\n'`,
+    `find -L ${cfgDir} -lname "${pattern}" -printf '%p\\n'`,
+  ]) denied(call('Bash', { command }));
+  // Deny: an unquoted star value is shell-expanded in the current (protected config) directory.
+  denied(call('Bash', { command: `find . -lname ${pattern} -printf '%p\\n'` }, {}, cfgDir));
+});
+
 // Probe sweep for 01MA2PNGPK87CS0JBGD2CXVKJ3 (the 8 lines of rg-probe2.js, in the probe's order).
 // Three separate causes had to be fixed for the four ALLOW lines to hold on a real host:
 //   1. composition was judged on the WHOLE command text, so a script full of unrelated pipelines made its own
@@ -2545,4 +2567,78 @@ test('wrappers, leading redirections, and substitutions do not hide the executed
     if (result !== null) falseDenies.push(command);
   }
   assert.deepEqual(falseDenies, [], `expected allow but denied:\n${falseDenies.join('\n')}`);
+});
+
+test('deny message names the trigger word and hints when only heredoc text triggered', () => {
+  const script = path.join(cwd, 'tool.sh');
+  fs.writeFileSync(script, `#!/bin/sh\ngrep -r x ${home}/.claude\n`, { mode: 0o755 });
+  const direct = call('Bash', { command: `grep -r x ${home}/.claude` });
+  denied(direct);
+  const directMsg = direct.hookSpecificOutput.permissionDecisionReason;
+  assert.match(directMsg, /觸發字：/);
+  assert.ok(directMsg.includes(`${home}/.claude`), directMsg);
+  assert.ok(!directMsg.includes('這段是文字內容的話，請用 Write 工具寫成檔案'), directMsg);
+  const heredoc = call('Bash', { command: "cat > b.md <<'EOF'\n`./tool.sh`\nEOF" });
+  denied(heredoc);
+  const heredocMsg = heredoc.hookSpecificOutput.permissionDecisionReason;
+  assert.match(heredocMsg, /觸發字：/);
+  assert.ok(heredocMsg.includes(`${home}/.claude`), heredocMsg);
+  assert.ok(heredocMsg.includes('這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）'), heredocMsg);
+  assert.equal(call('Bash', { command: 'echo hi > out.txt' }), null);
+  assert.equal(call('Bash', { command: 'echo hi > out.txt' }), null);
+});
+
+test('deny message names the root path as trigger word for recursive root searches', () => {
+  const res = call('Bash', { command: 'find / -name x' });
+  denied(res);
+  const msg = res.hookSpecificOutput.permissionDecisionReason;
+  assert.match(msg, /觸發字：\//);
+});
+
+test('deny hint only follows stripped text and handles commit/heredoc spellings', () => {
+  const script = path.join(cwd, 'tool.sh');
+  fs.writeFileSync(script, `#!/bin/sh\ngrep -r x ${home}/.claude\n`, { mode: 0o755 });
+  const hint = '這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）';
+  const drift = call('Bash', { command: 'fleet-drift --md-only' });
+  denied(drift);
+  const driftMsg = drift.hookSpecificOutput.permissionDecisionReason;
+  assert.ok(!driftMsg.includes(hint), driftMsg);
+  const am = call('Bash', { command: "git commit -am '`./tool.sh`'" });
+  denied(am);
+  const amMsg = am.hookSpecificOutput.permissionDecisionReason;
+  assert.ok(amMsg.includes(hint), amMsg);
+  const multi = call('Bash', { command: 'git -C . commit -m "x" -m \'`./tool.sh`\'' });
+  denied(multi);
+  const multiMsg = multi.hookSpecificOutput.permissionDecisionReason;
+  assert.ok(multiMsg.includes(hint), multiMsg);
+  const heredoc = call('Bash', { command: `cat > b.md <<'EOF'\ng\nEOF\ngrep -r x ${home}/.claude` });
+  denied(heredoc);
+  const heredocMsg = heredoc.hookSpecificOutput.permissionDecisionReason;
+  assert.ok(!heredocMsg.includes(hint), heredocMsg);
+});
+
+test('deny message omits hint for very long commands and returns quickly', () => {
+  const hint = '這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）';
+  const command = `grep -r x ${home}/.claude # ${'git '.repeat(60000)}`;
+  const started = Date.now();
+  const res = call('Bash', { command });
+  const elapsed = Date.now() - started;
+  denied(res);
+  const msg = res.hookSpecificOutput.permissionDecisionReason;
+  assert.match(msg, /觸發字：/);
+  assert.ok(!msg.includes(hint), msg);
+  assert.ok(elapsed < 5000, `deny took ${elapsed}ms`);
+});
+
+test('deny message omits hint for heredoc file writes over 16384 chars', () => {
+  const hint = '這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）';
+  const script = path.join(cwd, 'tool.sh');
+  fs.writeFileSync(script, `#!/bin/sh\ngrep -r x ${home}/.claude\n`, { mode: 0o755 });
+  const filler = Array.from({ length: 1200 }, (_, i) => `filler line ${i} xxxxxxxxxxxxxxxxxxxx`).join('\n');
+  const command = `cat > b.md <<'EOF'\n\`./tool.sh\`\n${filler}\nEOF`;
+  assert.ok(command.length > 16384);
+  const res = call('Bash', { command });
+  denied(res);
+  const msg = res.hookSpecificOutput.permissionDecisionReason;
+  assert.ok(!msg.includes(hint), msg);
 });

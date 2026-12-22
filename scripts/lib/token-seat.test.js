@@ -223,7 +223,7 @@ test('seed-claude-config --exec passes the parent token and refuses a declared s
   const parent = path.join(s.root, 'seeds');
   fs.mkdirSync(parent);
   const cred = path.join(s.cfg, '.credentials.json');
-  fs.writeFileSync(cred, '{"claudeAiOauth":{"accessToken":"stub"}}\n');
+  fs.writeFileSync(cred, JSON.stringify({ claudeAiOauth: { accessToken: 'stub', expiresAt: Date.now() + 3 * 86400 * 1000 } }) + '\n');
   const run = (extra) => spawnSync(process.execPath, [seed, '--exec', '--parent', parent, '--', s.stub], { env: baseEnv(s, extra), encoding: 'utf8' });
 
   reset(s);
@@ -240,7 +240,7 @@ test('seed-claude-config --exec passes the parent token and refuses a declared s
   assert.ok(!fs.existsSync(s.invoked));
   assert.ok(!/source credentials missing/.test(missing.stderr));
 
-  fs.writeFileSync(cred, '{"claudeAiOauth":{"accessToken":"stub"}}\n');
+  fs.writeFileSync(cred, JSON.stringify({ claudeAiOauth: { accessToken: 'stub', expiresAt: Date.now() + 3 * 86400 * 1000 } }) + '\n');
   reset(s);
   const ordinary = run({});
   assert.equal(ordinary.status, 0, ordinary.stderr);
@@ -296,7 +296,7 @@ test('benchmark runOnce passes the token; a declared seat returns 78 before spaw
   const s = scratch();
   const bench = loadExtra('scripts/benchmark-hook-latency.js', 'runOnce');
   const cred = path.join(s.root, 'cred.json');
-  fs.writeFileSync(cred, '{"claudeAiOauth":{"accessToken":"stub"}}\n');
+  fs.writeFileSync(cred, JSON.stringify({ claudeAiOauth: { accessToken: 'stub', expiresAt: Date.now() + 3 * 86400 * 1000 } }) + '\n');
   const ctx = { root: s.root, checkout: s.root, workDir: s.root, credentials: cred, account: false, claudeBin: s.stub, model: 'claude-sonnet-5-5' };
   reset(s);
   withProcessEnv({ CLAUDE_CODE_OAUTH_TOKEN: TOKEN, AUTOPILOT_TOKEN_SEAT: undefined, HOME: s.home, CLAUDE_CONFIG_DIR: s.cfg, AUTOPILOT_ACCOUNTS_DIR: path.join(s.root, 'no-accounts') }, () => {

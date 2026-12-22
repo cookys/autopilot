@@ -40,9 +40,9 @@
 
 ## 5. 不碰
 
-- 遊戲 VM lane 權限提示路徑（hangar 擷取、PM 不開卡決定 allow/deny）。repo 中 autopilot 在權限提示上的碼：`hooks/awaiting-owner.js:225-235`、`hooks/permission-block-lib.js:48-60`、`scripts/permission-prompt-watch.js`（`permission-block-lib.js:2-3`）——不改，範圍外；hangar 是否呼叫未查證。
+- 遊戲 VM lane 權限提示路徑（infra-repo 擷取、PM 不開卡決定 allow/deny）。repo 中 autopilot 在權限提示上的碼：`hooks/awaiting-owner.js:225-235`、`hooks/permission-block-lib.js:48-60`、`scripts/permission-prompt-watch.js`（`permission-block-lib.js:2-3`）——不改，範圍外；infra-repo 是否呼叫未查證。
 - hub answer log（`GET /v1/answers/log`）。
-- fleet 程式碼；hangar 程式碼與 mode 檔推送。
+- fleet 程式碼；infra-repo 程式碼與 mode 檔推送。
 - `hooks/menu-card.js`、PM 面板 `mods/live/`、`fleet approve`、`checkNotAuthorized`。
 - 答覆遞送（relay、redeliver、ACK、patrol，SYNTHESIS §4 第 5–6 項）另案。
 

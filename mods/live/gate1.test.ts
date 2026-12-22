@@ -33,13 +33,13 @@ test('gate G1 (gate 2 layout): exactly H rows, the row above the strip has conte
   expect(screen(nowPage, 80, 24, snap()).slice(1, -1).filter(l => l.trim() !== '').length).toBeGreaterThanOrEqual(3)
 })
 
-test('gate G2: 現況 at 80 columns: pending count + oldest card title, then stuck lines, then every red pool in full', () => {
+test('gate G2: 現況 at 80 columns: pending count + newest non-expired card title, then stuck lines, then every red pool in full', () => {
   const c = snap()
   const out = screen(nowPage, 80, 30, c)
-  const oldest = [...(c.cards ?? [])].sort((a, b) => a.opened_at_ms - b.opened_at_ms)[0]
+  const newest = [...(c.cards ?? [])].sort((a, b) => b.opened_at_ms - a.opened_at_ms)[0]
   const first = out.slice(1).find(l => l.trim() !== '') as string
   expect(first, 'the first content row is the pending count').toContain('待決')
-  expect(first, 'and carries the oldest card title').toContain(oldest.question.slice(0, 6))
+  expect(first, 'and carries the newest card title').toContain(newest.question.slice(0, 6))
   const iStuck = out.findIndex(l => l.includes('復原線 離線（'))
   const names = ['trinity', 'twgame', 'personal', 'team']
   const at = names.map(n => out.findIndex(l => l.includes(n) && l.includes('池') === false || l.includes(n)))
@@ -96,7 +96,7 @@ test('gate G6: a stale reason is wrapped, never cut with an ellipsis', () => {
     expect(out.join('').replace(/\s+/g, ''), 'the whole reason is on screen').toContain('statusline沒在跑')
   }
   const now = screen(nowPage, 60, 40, snap())
-  expect(now.filter(l => !l.includes('還有')).some(l => l.endsWith('…'))).toBe(false)
+  expect(now.filter(l => !l.includes('還有') && !l.startsWith('→ 待決')).some(l => l.endsWith('…'))).toBe(false)
 })
 
 test('gate G7: when the strip does not fit every entry 1-8, 9, 0 stays, names shorten first (2 rows under 66 columns)', () => {

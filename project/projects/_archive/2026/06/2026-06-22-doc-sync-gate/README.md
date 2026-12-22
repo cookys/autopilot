@@ -22,7 +22,7 @@
 
 ## Origin
 
-codeforge built a 5-check deterministic gate (`scripts/check-doc-drift.py`) + ran the
+usage-repo built a 5-check deterministic gate (`scripts/check-doc-drift.py`) + ran the
 LLM sweep 7 times, proving loop-to-zero does not converge (non-deterministic finders +
 fixes-introduce-errors; a latent AI-commentary error sat undetected through rounds 1–6).
 Conclusion: an LLM sweep is a DISCOVERY tool, not a gate; reliability comes from

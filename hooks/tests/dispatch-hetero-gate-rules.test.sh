@@ -18,7 +18,7 @@ export AUTOPILOT_LIVE_DIR="$TEST_TMP/live"; mkdir -p "$AUTOPILOT_LIVE_DIR"; chmo
 GD="$AUTOPILOT_LIVE_DIR/per-turn-gate"
 export AUTOPILOT_CONFIG_FILE="$TEST_TMP/hookcfg.json"; echo '{}' >"$AUTOPILOT_CONFIG_FILE"
 # claude-native needs the owner's one-time confirmation and real-looking credentials
-export CLAUDE_CONFIG_DIR="$TEST_TMP/real-claude"; mkdir -p "$CLAUDE_CONFIG_DIR"; echo '{"claudeAiOauth":{"accessToken":"stub"}}' >"$CLAUDE_CONFIG_DIR/.credentials.json"
+export CLAUDE_CONFIG_DIR="$TEST_TMP/real-claude"; mkdir -p "$CLAUDE_CONFIG_DIR"; echo "{\"claudeAiOauth\":{\"accessToken\":\"stub\",\"expiresAt\":$(( $(date +%s) * 1000 + 3 * 86400000 ))}}" >"$CLAUDE_CONFIG_DIR/.credentials.json"
 unset AUTOPILOT_CONFIG_FILE_SAVE
 node "$REPO_ROOT/scripts/run-approval.js" confirm-claude-native >/dev/null 2>&1
 export ANTHROPIC_BASE_URL="http://127.0.0.1:9/x" ANTHROPIC_AUTH_TOKEN="stub"

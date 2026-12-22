@@ -108,7 +108,12 @@ function scanText(text, allow = new Set()) {
     const n = i + 1;
     for (const m of eachMatch(RE_PEM, line)) add(n, 'pem_key', m[0]);
     for (const m of eachMatch(RE_BEARER, line)) add(n, 'bearer_token', m[0]);
-    for (const m of eachMatch(RE_URL_CRED, line)) add(n, 'url_credentials', m[0]);
+    for (const m of eachMatch(RE_URL_CRED, line)) {
+      const [, , pass, host] = /:\/\/([^\s/:@]+):([^\s/@]+)@([^\s/]+)$/i.exec(m[0]);
+      const placeholder = /^(?:%s|\{\}|\{[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Z_][A-Z0-9_]*)$/.test(pass);
+      if (placeholder && !host.includes('@') && !line.startsWith('//', m.index + m[0].length)) continue;
+      add(n, 'url_credentials', m[0]);
+    }
     for (const { pattern } of secrets.patterns) {
       for (const m of eachMatch(pattern, line)) add(n, 'token_prefix', m[0]);
     }

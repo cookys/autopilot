@@ -2,7 +2,7 @@
 
 ## 0. Context / thesis
 
-ops 在 openclaw 連續 10 分鐘、每秒取樣：各 claude 席的 band host 各自 spawn fleet CLI，共 412 支短命程序（`pm status` 160、`tasks --tree` 120、`console --json` 89、其他 43），最重一支 94% CPU／130 MB。PM 01M8RD8EV1 裁定、hangar 依 lane-ownership 轉 codeforge（fleet 單 01M8RDFZQ02TYRQG3YZ7Y0MSZ7）：在 mods/live 的 band host 加主機層共用快取，不改 fleet CLI。
+ops 在 openclaw 連續 10 分鐘、每秒取樣：各 claude 席的 band host 各自 spawn fleet CLI，共 412 支短命程序（`pm status` 160、`tasks --tree` 120、`console --json` 89、其他 43），最重一支 94% CPU／130 MB。PM 01M8RD8EV1 裁定、infra-repo 依 lane-ownership 轉 usage-repo（fleet 單 01M8RDFZQ02TYRQG3YZ7Y0MSZ7）：在 mods/live 的 band host 加主機層共用快取，不改 fleet CLI。
 
 ## 1. Problem
 
@@ -17,7 +17,7 @@ band host 在每個 claude 席各自每 tick（5 s）spawn `fleet pm status --js
 
 ## 2.5 Global Constraints
 
-- 只動 mods/live（codeforge lane 唯一歸屬），不改 fleet CLI。
+- 只動 mods/live（usage-repo lane 唯一歸屬），不改 fleet CLI。
 - 真的呼叫 fleet 時，argv 前加 `nice -n 10`。
 - 快取放 `$XDG_RUNTIME_DIR/autopilot-band-fleet/`（缺 → `/tmp/autopilot-band-fleet-<uid>`），dir 0700。
 - band 畫面行為不改（R1–R7 不涉及）；失敗路徑永不 throw（同 repo feed 慣例）。
@@ -30,7 +30,7 @@ band host 在每個 claude 席各自每 tick（5 s）spawn `fleet pm status --js
 ## 3. File-structure map
 
 - `mods/live/fleetcache.ts`（新）：主機層共用快取。TTL 內讀快取零 spawn；過期單飛 `flock -n <dir>/<key>.lock nice -n 10 <argv...>`（贏家原子寫快取、輸家 `flock -w 8` 有界等待後讀任何年齡的快取）；快取損壞視同 miss 自癒（下次 refresh 原子覆寫）、目錄不可用降級直跑原 argv。依賴全注入（run/readText/writeText/unlink/stat/clock/envGet），erasable syntax，繪圖期間不 spawn。
-- `mods/live/register.ts`（改）：`pm status`／`tasks --tree`／`console --json` 三個 feed runner 換共用快取 runner（key：`pm-status`／`tasks-tree`／`console`）。seatQuota 走 codeforge CLI，不動。
+- `mods/live/register.ts`（改）：`pm status`／`tasks --tree`／`console --json` 三個 feed runner 換共用快取 runner（key：`pm-status`／`tasks-tree`／`console`）。seatQuota 走 usage-repo CLI，不動。
 - `mods/live/fleetcache.test.ts`（新）：行為釘選。
 
 ## 4. Phases
@@ -56,7 +56,7 @@ band host 在每個 claude 席各自每 tick（5 s）spawn `fleet pm status --js
 
 ## 7. Out of scope
 
-- 不改 fleet CLI 本身；不動 seatQuota（codeforge CLI）；不做跨主機共享；不做資料變更的內容級偵測（TTL 即有效期限）；不動 band 畫面。
+- 不改 fleet CLI 本身；不動 seatQuota（usage-repo CLI）；不做跨主機共享；不做資料變更的內容級偵測（TTL 即有效期限）；不動 band 畫面。
 
 ## 8. Open questions
 
@@ -64,4 +64,4 @@ band host 在每個 claude 席各自每 tick（5 s）spawn `fleet pm status --js
 
 ## Review log
 
-- R0 author：codeforge 席（本檔）；manifest：plan_review rail 派單後回填。
+- R0 author：usage-repo 席（本檔）；manifest：plan_review rail 派單後回填。

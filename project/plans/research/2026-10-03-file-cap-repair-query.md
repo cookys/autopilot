@@ -1,4 +1,4 @@
-> Investigation of a peer-reported repair-at-file-cap failure (cuda, second occurrence).
+> Investigation of a peer-reported repair-at-file-cap failure (host-g, second occurrence).
 > Status: fixed in v2.36.114.
 
 # changed-file budget vs same-scope repair (v2.36.113, origin/develop)

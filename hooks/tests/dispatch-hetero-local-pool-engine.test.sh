@@ -8,7 +8,7 @@ install_cli_sentinels
 TEST_NAME="dispatch-hetero-local-pool-engine"
 SCRIPT="${DISPATCH_HETERO_SCRIPT:-$REPO_ROOT/scripts/dispatch-hetero.sh}"
 # Nothing from the host's endpoints, seat, lane or home may reach the dispatch.
-for __v in $(compgen -e | grep -E '^(AUTOPILOT_ENDPOINT_|AUTOPILOT_LOCAL_|AUTOPILOT_LANE$)' || true); do unset "$__v"; done; unset __v
+for __v in $(compgen -e | grep -E '^(AUTOPILOT_ENDPOINT_|AUTOPILOT_LOCAL_|AUTOPILOT_LANE$|FLEET_ADDRESS$|AUTOPILOT_FLEET_ADDRESS$|FLEET_MEMBER$|FLEET_SEAT$)' || true); do unset "$__v"; done; unset __v
 export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home/.autopilot"
 mkdir -p "$AUTOPILOT_HOME" "$TEST_TMP/bin" "$TEST_TMP/session-mode" "$TEST_TMP/capabilities"
 export AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/no-endpoints.env" AUTOPILOT_FAST_ROOT=off
@@ -60,7 +60,7 @@ case "\$1 \$2" in
 esac
 EOF_FLEET
 chmod +x "$FLEET"
-export AUTOPILOT_FLEET_BIN="$FLEET" FLEET_BIN="$FLEET" FLEET_ADDRESS="testns/build/lane--claude"
+export AUTOPILOT_FLEET_BIN="$FLEET" FLEET_BIN="$FLEET"
 export AUTOPILOT_FLEET_TASK=01M99NQP8Z2JJ1959P3G58A98J
 
 cat > "$TEST_TMP/bin/claude" <<'EOF_CLAUDE'
@@ -112,11 +112,27 @@ run_case() {
 manifest_get() { node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const v=process.argv[2].split(".").reduce((a,k)=>a==null?a:a[k],o); process.stdout.write(v==null?"":String(v))' "$CASE_MANIFEST" "$1" 2>/dev/null; }
 
 # (1) llmgw answers: the unpinned dispatch records glimmer-1.5 on llmgw.
-run_case pool --grok-bin "$TEST_TMP/bin/grok"
+# Only this case needs the seat address for the ctl-host check and its seat assertions.
+FLEET_ADDRESS="testns/build/lane--claude" run_case pool --grok-bin "$TEST_TMP/bin/grok"
 assert_eq "$CASE_EXIT" 0 'unpinned dispatch on the published engine exits 0'
 assert_eq "$(manifest_get model)" glimmer-1.5 'manifest records the published model'
 assert_eq "$(manifest_get endpoint)" llmgw 'manifest records the llmgw endpoint'
 assert_not_contains "$CASE_OUT$CASE_ERR" MiniMax 'no MiniMax on the local path'
+# The brief has no Lane line, so the seat comes from FLEET_ADDRESS (the full
+# ns/courier/member address set above): manifest seat is the member, and the
+# gateway saw x-lane=member (without it the 401 rule would have failed the run).
+assert_eq "$(manifest_get seat)" lane--claude 'manifest seat derives from FLEET_ADDRESS'
+assert_eq "$(manifest_get seat_source)" FLEET_ADDRESS 'manifest seat_source names FLEET_ADDRESS'
+assert_eq "$(manifest_get lane)" '' 'manifest lane stays empty without AUTOPILOT_LANE or a brief Lane line'
+
+# (1b) nothing names the seat: seat/seat_source are null, dispatch still completes.
+printf 'ok\n' > "$MODE_FILE"
+unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER FLEET_SEAT
+run_case no-seat --grok-bin "$TEST_TMP/bin/grok"
+assert_eq "$CASE_EXIT" 0 'no seat source: dispatch still exits 0'
+assert_eq "$(node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(o.seat===null?"<null>":"<set>")' "$CASE_MANIFEST")" '<null>' 'no seat source: manifest seat is null'
+assert_eq "$(node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(o.seat_source===null?"<null>":"<set>")' "$CASE_MANIFEST")" '<null>' 'no seat source: manifest seat_source is null'
+assert_eq "$(manifest_get model)" glimmer-1.5 'no seat source: published engine still chosen (x-lane falls back to autopilot)'
 
 # (2) every local candidate full: grok, with the reasons printed.
 printf 'full\n' > "$MODE_FILE"

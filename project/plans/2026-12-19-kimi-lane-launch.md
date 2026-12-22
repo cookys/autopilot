@@ -19,7 +19,7 @@ scope:
 | (c) brief 不准帶主機事實、憑證、畫面、transcript：受限雲端須乾淨 brief 且在新建非 repo 沙箱 | `scripts/dispatch-hetero.sh:6635`（呼叫 CN gate `check`，含 `--prompt-file`）；判定在 `scripts/lib/cn-model-dispatch-gate.js:138`（`scanBrief`）、`:157`（`parseBrief`）、`:367`（`check`） |
 
 ## 驗證
-`scripts/test-lane-launch.sh` 案例 kimi-repo：hangar 樣 repo 被拒（rc 2、無 dispatch、無 brief 副本）；autopilot 樣 repo 放行；負對照（拿掉 `kimi_repo_gate`）hangar 樣 repo 被派出＝紅。皆用樁，不呼叫 kimi 雲端。
+`scripts/test-lane-launch.sh` 案例 kimi-repo：infra-repo 樣 repo 被拒（rc 2、無 dispatch、無 brief 副本）；autopilot 樣 repo 放行；負對照（拿掉 `kimi_repo_gate`）infra-repo 樣 repo 被派出＝紅。皆用樁，不呼叫 kimi 雲端。
 
 ## Review log
 - 審查：lane/kimilane4 head 877560bb06 SHIP；本單新增 repo 閘門待審。

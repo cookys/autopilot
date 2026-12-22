@@ -13,7 +13,7 @@
 | 里程碑 | 目標 | 驗收基準 | 預計完成 |
 |---|---|---|---|
 | M1 | 重開防呆、自動轉送與對應回歸測試（T1、T2、T5a） | 已答卡重開被擋並回顯原答案；答覆帶請求 id 自動轉送；T5a（重開防呆與 `from_request` 轉送案例）全綠 | 2026-11-25 |
-| M2 | 故障分診、分診／狀態機回歸與介面交付（T3、T4、T5b） | 「看不見／送不到」分診上線；T5b（分診、`verify_failed` 狀態機與可見性事故案例）全綠；未送達 119 介面需求交付 hangar／fleet 線 | 2026-11-26 |
+| M2 | 故障分診、分診／狀態機回歸與介面交付（T3、T4、T5b） | 「看不見／送不到」分診上線；T5b（分診、`verify_failed` 狀態機與可見性事故案例）全綠；未送達 119 介面需求交付 infra-repo／fleet 線 | 2026-11-26 |
 
 ---
 
@@ -28,13 +28,13 @@
 3. **「看不見」和「送不到」分開診斷，並查清未送達 119 的分型**
    - **看不見（面板／作用域層）**：`src/status/card-visibility.js`、`src/status/decision-input.js`、`src/status/scope-key.js` 與 `BL-0337` 跨 repo marker 漂移（[open-decision.js](../../scripts/open-decision.js#L48-L51)）。
    - **送不到（派送／courier 層）**：`deliverAnswer`、`scripts/lib/fleet-decision.js`、`hooks/advisory-relay.js`、`redeliver`（[open-decision.js](../../scripts/open-decision.js#L22)）。
-   - **未送達 119 分型（hangar／fleet 線介面需求，本 repo 不實作對方端）**：要求 hangar／fleet 端對 119 筆「回覆未送達」（[synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md#L24)）提供結構化分型回執（欄位：`card_id`、`answer_id`、`failure_class` 列舉如 `courier_unreachable` / `verify_failed` / `target_offline` / `scope_mismatch`、`http_or_exit_code`、`timestamp`），供本端診斷工具消費。
+   - **未送達 119 分型（infra-repo／fleet 線介面需求，本 repo 不實作對方端）**：要求 infra-repo／fleet 端對 119 筆「回覆未送達」（[synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md#L24)）提供結構化分型回執（欄位：`card_id`、`answer_id`、`failure_class` 列舉如 `courier_unreachable` / `verify_failed` / `target_offline` / `scope_mismatch`、`http_or_exit_code`、`timestamp`），供本端診斷工具消費。
 
 ---
 
 ## 三、不做什麼
 
-- 不在本單實作 hangar／fleet 端修復（只交付 119 分型介面需求）。
+- 不在本單實作 infra-repo／fleet 端修復（只交付 119 分型介面需求）。
 - 不新增常駐守護進程或定時輪詢（沿用 `open-decision.js` 無 daemon 原則，[open-decision.js](../../scripts/open-decision.js#L77)）。
 - 不修改 L6 雙席或卡片語意／分類規則（[synthesis.md](../../evidence/2026-11-24-pm-mech-judgment/synthesis.md#L132)）。
 - 不放寬 `--not-authorized`、DOA 邊界或 `--target` 生產環境拒絕閘（[open-decision.js](../../scripts/open-decision.js#L53-L60)）。
@@ -48,7 +48,7 @@
 | T1 | 已答卡拒絕重開＋回顯原答案 | S | M1 | 序列 1（T1→T2→T3 依序合併，合併前 rebase） | `scripts/open-decision.js`（開卡去重區） |
 | T2 | 答覆帶 `from_request` 自動轉送 | S | M1 | 序列 2（依序接在 T1 後合併，合併前 rebase） | `scripts/open-decision.js`（`deliverAnswer` 轉送區）、`scripts/request-decision.js` |
 | T3 | 「看不見」vs「送不到」分診腳本／診斷輸出 | S | M2 | 序列 3（依序接在 T2 後合併，合併前 rebase） | `scripts/open-decision.js`（診斷子命令）、`src/status/card-visibility.js` |
-| T4 | 未送達 119 分型介面規格文件（交 hangar／fleet） | XS | M2 | 獨立（不改 `open-decision.js`） | `docs/` 介面規格（不改對方 repo） |
+| T4 | 未送達 119 分型介面規格文件（交 infra-repo／fleet） | XS | M2 | 獨立（不改 `open-decision.js`） | `docs/` 介面規格（不改對方 repo） |
 | T5a | 重開防呆與 `from_request` 轉送回歸測試 | S | M1 | 依賴 T1、T2 | `tests/`（對應測試檔，路徑依實作選定） |
 | T5b | 分診、`verify_failed` 狀態機與可見性事故回歸測試 | S | M2 | 依賴 T3 | `tests/`（對應測試檔，路徑依實作選定） |
 
@@ -61,7 +61,7 @@
 | T1 | 對已 `closed` 卡以相同問題重開，指令失敗且回顯原 `id`、`answer`、`closed_at` | 刻意傳入既有的 `--not-duplicate-of`（`open-decision.js` L11、L156；只用來放行「未決的相似卡」並要附 `--not-duplicate-reason`）試圖繞過已答卡檢查 → 仍必須被擋；已答卡只能走 `--supersede <card id>` 並寫理由 |
 | T2 | 帶 `from_request` 的卡經面板核實答覆並主派送成功後，自動轉送 `from_request_addr`，成功時記 `forward_status=sent` 與 `forward_message_id`；無 `from_request` 的卡記 `skipped_no_requester` | 刻意把 `from_request_addr` 設成不存在的位址 → `forward_status=failed`、`forward_error` 有值、`forward_attempts` 遞增，卡片仍是 `closed`／`dispatched`，不得靜默吞掉；`forward <card id>` 重試入口在位址修正後轉為 `sent` |
 | T3 | 模擬「面板無顯示但資料存在」與「`fleet send` 失敗」，分診明確輸出不同故障類別 | 刻意讓 `card-visibility` 與 `deliverAnswer` 同時異常 → 必須各自報錯，不可合併為單一模糊錯誤 |
-| T4 | hangar／fleet 介面需求含 119 分型欄位、列舉與對照範例；驗證器落在 T3：診斷工具讀入回執時檢查欄位，缺欄回報 `malformed` 類別 | 缺 `failure_class` 或 `card_id` 的回執 → T3 診斷工具必須回報 `malformed`，不可當成有效分型 |
+| T4 | infra-repo／fleet 介面需求含 119 分型欄位、列舉與對照範例；驗證器落在 T3：診斷工具讀入回執時檢查欄位，缺欄回報 `malformed` 類別 | 缺 `failure_class` 或 `card_id` 的回執 → T3 診斷工具必須回報 `malformed`，不可當成有效分型 |
 | T5a | 4 張重問卡與 `from_request` 轉送案例在測試套件全綠 | 刻意拿掉 T1 防呆或偽造 `from_request`／略過 `message_id` 檢查 → 測試必須轉紅（失敗） |
 | T5b | 5 張 `verify_failed`、分診輸出與可見性事故案例在測試套件全綠 | 刻意模擬 `verify` exit 7／非 `{ok:true}` 回應或「面板兩度顯示沒有待決卡」情境 → 狀態機必須轉紅且不得誤標 `closed` |
 
@@ -83,5 +83,5 @@
 | 風險 | 影響 | 緩解方式 |
 |---|---|---|
 | 已答卡去重過嚴誤擋合理後續追問 | 操作員無法開新卡 | v1 僅比對正規化後「標題或問題字串＋`executor`＋`category`」，誤擋時可用 `--supersede <card id>` 並寫理由放行 |
-| hangar／fleet 119 分型尚未上線 | 歷史 119 筆無法自動回溯 | T4 先交付介面契約；本端先對新增未送達強制寫入 `dispatch_error` |
+| infra-repo／fleet 119 分型尚未上線 | 歷史 119 筆無法自動回溯 | T4 先交付介面契約；本端先對新增未送達強制寫入 `dispatch_error` |
 | 原始 4＋5 案例 fixture 缺具體 ID | 測試可能只測到合成資料 | T5 開工前 1 個工作日內由 `autopilot--claude` 自 `askpm.jsonl` 與卡片狀態檔抽取；逾期未取得即降為合成 fixture 並明講「未以真實案例驗證」 |

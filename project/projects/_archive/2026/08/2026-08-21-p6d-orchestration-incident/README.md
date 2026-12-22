@@ -3,7 +3,7 @@
 > Date: 2026-08-21
 > Status: RECORDED; corrective engineering deferred to the linked BACKLOG entry
 > Affected controller: Codex depth 0
-> Affected consumer repository: `TWGameProject`
+> Affected consumer repository: `GameProject`
 > User impact: delayed P6D delivery, noisy status reporting, and unnecessary Mission/governance churn
 
 ## Executive summary

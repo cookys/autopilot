@@ -77,7 +77,7 @@
 //   1. ORIGIN ANCESTRY: the round starts with ONE `git fetch` of origin (time-capped; writes only
 //      remote-tracking refs, never local branches); on success every candidate's HEAD must be an
 //      ANCESTOR of refs/remotes/origin/develop|main|master (whichever exist), by
-//      `merge-base --is-ancestor`. Patch-identical content, squash re-lands, archive pushes,
+//      `merge-base --is-ancestor`. Patch-identical content, squash re-lands, archive refs,
 //      merge/ticket records and local branches containing the commit do NOT count. No origin,
 //      a failed fetch, no remote mainline, or a git answer that cannot be given: NOTHING in the
 //      repo is deleted (codes no_origin, fetch_failed, no_remote_mainline,
@@ -649,8 +649,24 @@ function archiveSuperseded(repo, row, integrationSha) {
   const successor = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${marker.superseded_by}^{commit}`]);
   const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${row.branch}^{commit}`]);
   if (!successor.ok || isAncestor(repo, successor.out, integrationSha) !== true || !tip.ok || tip.out !== row.head) return { ok: false, why: 'successor or predecessor changed' };
-  const push = git(repo, ['push', 'origin', `${row.head}:refs/heads/archive/${row.branch}`]);
-  return push.ok ? { ok: true } : { ok: false, why: `archive push failed: ${push.err.trim() || push.status}` };
+  const baseRef = `refs/archive/${utcDate(Date.now())}/${row.branch}`;
+  const pointsToHead = (ref) => {
+    const r = git(repo, ['rev-parse', '--verify', '--quiet', ref]);
+    return r.ok && r.out.trim() === row.head;
+  };
+  let ref = baseRef;
+  const existing = git(repo, ['rev-parse', '--verify', '--quiet', baseRef]);
+  if (existing.ok) {
+    if (existing.out.trim() === row.head) return { ok: true, ref: baseRef };
+    ref = `${baseRef}-${row.head.slice(0, 12)}`;
+  }
+  const created = git(repo, ['update-ref', ref, row.head, '']);
+  if (!created.ok) {
+    if (pointsToHead(ref)) return { ok: true, ref };
+    return { ok: false, why: `archive ref failed: ${created.err.trim() || created.status}` };
+  }
+  if (!pointsToHead(ref)) return { ok: false, why: `archive ref verify failed: ${ref}` };
+  return { ok: true, ref };
 }
 
 function classifyWorktrees(repo, mainPath, integrationSha, deadline = null) {
@@ -1881,7 +1897,7 @@ function headOutsideVerdictSweep(repo, tip, developSha, ev) {
 //
 // 1. ORIGIN ANCESTRY — the round fetched origin once (fetchOriginState); HEAD must be an ancestor
 //    of refs/remotes/origin/develop|main|master (whichever exist), by merge-base --is-ancestor.
-//    Patch-identical, squash re-lands, archive pushes, merge/ticket records and local branches
+//    Patch-identical, squash re-lands, archive refs, merge/ticket records and local branches
 //    containing the commit do NOT count. No origin / failed fetch / no remote mainline / git
 //    cannot answer: NOTHING in the repo is deleted, each with its own reason code. --integration-ref
 //    never relaxes this.

@@ -4764,9 +4764,9 @@ opencode_seal_setup() {
   SANDBOX_TMP="$(mktemp -d -t dispatch-hetero-ocseal-XXXXXX)" \
     || { opencode_seal_step_fail "exam scratch dir creation failed"; return 1; }
   if ! seal_dir_real="$(realpath "$SANDBOX_TMP")"; then
+    opencode_seal_step_fail "exam scratch dir at ${SANDBOX_TMP:-} could not be resolved"
     rm -rf -- "$SANDBOX_TMP"
     SANDBOX_TMP=""
-    opencode_seal_step_fail "exam scratch dir at ${SANDBOX_TMP:-} could not be resolved"
     return 1
   fi
   SANDBOX_TMP="$seal_dir_real"
@@ -4775,9 +4775,9 @@ opencode_seal_setup() {
   EXAM_KEY_PROXY_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-ocseal-state-XXXXXX)" \
     || { opencode_seal_step_fail "proxy state dir creation failed under $seal_tmp_root"; return 1; }
   if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
+    opencode_seal_step_fail "proxy state dir at ${EXAM_KEY_PROXY_DIR:-} could not be secured (0700)"
     rm -rf -- "$EXAM_KEY_PROXY_DIR"
     EXAM_KEY_PROXY_DIR=""
-    opencode_seal_step_fail "proxy state dir at ${EXAM_KEY_PROXY_DIR:-} could not be secured (0700)"
     return 1
   fi
   EXAM_KEY_PROXY_DIR="$seal_dir_real"
@@ -4786,9 +4786,9 @@ opencode_seal_setup() {
   EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-ocseal-sock-XXXXXX)" \
     || { opencode_seal_step_fail "proxy socket dir creation failed under $seal_tmp_root"; return 1; }
   if ! chmod 0700 "$EXAM_KEY_PROXY_SOCK_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_SOCK_DIR")"; then
+    opencode_seal_step_fail "proxy socket dir at ${EXAM_KEY_PROXY_SOCK_DIR:-} could not be secured (0700)"
     rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
     EXAM_KEY_PROXY_SOCK_DIR=""
-    opencode_seal_step_fail "proxy socket dir at ${EXAM_KEY_PROXY_SOCK_DIR:-} could not be secured (0700)"
     return 1
   fi
   EXAM_KEY_PROXY_SOCK_DIR="$seal_dir_real"
@@ -4799,12 +4799,12 @@ opencode_seal_setup() {
   if [ "${#sock}" -gt 107 ]; then
     local sock_short_root
     sock_short_root="$(opencode_seal_short_sock_root)"
-    EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; mktemp -d "$sock_short_root/qrp-exam-sock-XXXXXX")" \
+    EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; TMPDIR="$sock_short_root" mktemp -d -t qrp-exam-sock-XXXXXX)" \
       || { opencode_seal_step_fail "relocated socket dir creation failed under $sock_short_root"; return 1; }
     if ! chmod 0700 "$EXAM_KEY_PROXY_SOCK_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_SOCK_DIR")"; then
+      opencode_seal_step_fail "relocated socket dir at ${EXAM_KEY_PROXY_SOCK_DIR:-} could not be secured (0700)"
       rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
       EXAM_KEY_PROXY_SOCK_DIR=""
-      opencode_seal_step_fail "relocated socket dir at ${EXAM_KEY_PROXY_SOCK_DIR:-} could not be secured (0700)"
       return 1
     fi
     EXAM_KEY_PROXY_SOCK_DIR="$seal_dir_real"
@@ -4947,9 +4947,9 @@ ccshim_exam_seal_setup() {
   SANDBOX_TMP="$(mktemp -d -t dispatch-hetero-examseal-XXXXXX)" \
     || { opencode_seal_step_fail "exam scratch dir creation failed"; return 1; }
   if ! seal_dir_real="$(realpath "$SANDBOX_TMP")"; then
+    opencode_seal_step_fail "exam scratch dir at ${SANDBOX_TMP:-} could not be resolved"
     rm -rf -- "$SANDBOX_TMP"
     SANDBOX_TMP=""
-    opencode_seal_step_fail "exam scratch dir at ${SANDBOX_TMP:-} could not be resolved"
     return 1
   fi
   SANDBOX_TMP="$seal_dir_real"
@@ -4958,9 +4958,9 @@ ccshim_exam_seal_setup() {
   EXAM_KEY_PROXY_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-examseal-state-XXXXXX)" \
     || { opencode_seal_step_fail "proxy state dir creation failed under $seal_tmp_root"; return 1; }
   if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
+    opencode_seal_step_fail "proxy state dir at ${EXAM_KEY_PROXY_DIR:-} could not be secured (0700)"
     rm -rf -- "$EXAM_KEY_PROXY_DIR"
     EXAM_KEY_PROXY_DIR=""
-    opencode_seal_step_fail "proxy state dir at ${EXAM_KEY_PROXY_DIR:-} could not be secured (0700)"
     return 1
   fi
   EXAM_KEY_PROXY_DIR="$seal_dir_real"
@@ -4968,9 +4968,9 @@ ccshim_exam_seal_setup() {
   EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-examseal-sock-XXXXXX)" \
     || { opencode_seal_step_fail "proxy socket dir creation failed under $seal_tmp_root"; return 1; }
   if ! chmod 0700 "$EXAM_KEY_PROXY_SOCK_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_SOCK_DIR")"; then
+    opencode_seal_step_fail "proxy socket dir at ${EXAM_KEY_PROXY_SOCK_DIR:-} could not be secured (0700)"
     rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
     EXAM_KEY_PROXY_SOCK_DIR=""
-    opencode_seal_step_fail "proxy socket dir at ${EXAM_KEY_PROXY_SOCK_DIR:-} could not be secured (0700)"
     return 1
   fi
   EXAM_KEY_PROXY_SOCK_DIR="$seal_dir_real"
@@ -4981,12 +4981,12 @@ ccshim_exam_seal_setup() {
   if [ "${#sock}" -gt 107 ]; then
     local sock_short_root
     sock_short_root="$(opencode_seal_short_sock_root)"
-    EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; mktemp -d "$sock_short_root/qrp-exam-sock-XXXXXX")" \
+    EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; TMPDIR="$sock_short_root" mktemp -d -t qrp-exam-sock-XXXXXX)" \
       || { opencode_seal_step_fail "relocated socket dir creation failed under $sock_short_root"; return 1; }
     if ! chmod 0700 "$EXAM_KEY_PROXY_SOCK_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_SOCK_DIR")"; then
+      opencode_seal_step_fail "relocated socket dir at ${EXAM_KEY_PROXY_SOCK_DIR:-} could not be secured (0700)"
       rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
       EXAM_KEY_PROXY_SOCK_DIR=""
-      opencode_seal_step_fail "relocated socket dir at ${EXAM_KEY_PROXY_SOCK_DIR:-} could not be secured (0700)"
       return 1
     fi
     EXAM_KEY_PROXY_SOCK_DIR="$seal_dir_real"

@@ -618,6 +618,11 @@ else
 fi
 printf '%s' "$ARGV_LATE" > "$TEST_WORK/opencode-key-argv-late"
 chmod +x "$TEST_WORK/opencode-key-argv-late"
+if cmp -s "$TEST_WORK/opencode-key-argv-scan" "$TEST_WORK/opencode-key-argv-late"; then
+  fail "key-argv mutation did not apply (mutated stub identical to original)"
+else
+  assert_eq "0" "0" "key-argv mutation applied (mutated stub differs from original)"
+fi
 if ! printf 'edit answer.txt\n' | "$TEST_WORK/opencode-key-argv-late" run --dir "$ARGV_TMP" --pure -m "fake-model-exact" "$KEY_TOKEN" 2>/dev/null; then
   fail "mutated (post-loop capture) key-argv run failed"
 fi

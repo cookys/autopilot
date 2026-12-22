@@ -101,8 +101,8 @@
   },
   {
     "file": "lib/pm-force.js",
-    "sites": 1,
-    "reason": "pm-force shared lib (pm-terminal-call-guard, pm-intake-b/c): resolveFleetSeat (identity-cached whoami, only when no fleet address env; zero spawns on a fleet seat) for the PM seat test"
+    "sites": 2,
+    "reason": "pm-force shared lib (pm-terminal-call-guard, pm-intake-b/c): resolveFleetSeat (identity-cached whoami, only when no fleet address env; zero spawns on a fleet seat) for the PM seat test; the second site is the audit actor lookup, whoami with a 1.5s cap, run only when a PM force bypass is being recorded and no fleet address env is set; seat test plus actor lookup stay at 2 per tool call"
   },
   {
     "file": "lib/pm-seat.js",

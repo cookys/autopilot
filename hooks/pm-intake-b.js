@@ -416,7 +416,7 @@ function main() {
         const fc = forceCallFromTranscript(obj);
         const pf = pmForce.decision(fc ? fc.toolName : '', fc ? fc.toolInput : {}, process.env);
         if (pf.bypass) {
-          pmForce.audit({ op: pf.op, target: pf.target, skipped: ['pm-intake-b'], reason: pf.reason }, process.env);
+          pmForce.audit({ op: pf.op, target: pf.target, skipped: ['pm-intake-b'], reason: pf.reason, session_id: obj.session_id }, process.env);
           process.stderr.write(`pm-intake-b: pm-force 放行（${pf.reason}），已寫稽核。\n`);
           return;
         }

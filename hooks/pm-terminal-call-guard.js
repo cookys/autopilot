@@ -767,6 +767,7 @@ function main() {
       target: pf.target,
       skipped: ['pm-terminal-call-guard'],
       reason: pf.reason,
+      session_id: input.session_id,
     }, env);
     process.stderr.write(`pm-terminal-call-guard: pm-force 放行（${pf.reason}），已寫稽核。\n`);
     return;

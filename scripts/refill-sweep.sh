@@ -257,10 +257,10 @@ REFILL_SH="${REFILL_SWEEP_REFILL_SH:-$SELF_DIR/dispatch-refill.sh}"
 # it before starting and refuses to spawn when the store is unreadable, the executor
 # is still alive (lease expiry does not matter), or liveness cannot be confirmed.
 CLAIM_SH="${REFILL_SWEEP_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
-# The SAME pick-skip module and defaults the water-level round reads (dispatch-refill.sh), so
-# one snapshot cannot be startable here and skipped there on size_requires_plan /
-# self_opened_recent (Fleet-Task 01MAEPGTMH2X3VW7339X0SN4PX).
-REFILL_PICK_SKIP_JS="$SELF_DIR/lib/refill-pick-skip.js"
+# The eligibility verdict the sweep and both dispatch-refill entries read
+# (scripts/lib/dispatch-eligibility.js, Fleet-Task 01MAEPGTMH2X3VW7339X0SN4PX),
+# so one snapshot cannot be startable here and skipped there.
+REFILL_ELIGIBILITY_JS="${REFILL_SWEEP_ELIGIBILITY_JS:-$SELF_DIR/lib/dispatch-eligibility.js}"
 REFILL_DEFAULTS_JSON="$SELF_DIR/lib/refill-defaults.json"
 RESIDENT=0
 [ "${REFILL_SWEEP_RESIDENT:-0}" = "1" ] && RESIDENT=1
@@ -1554,29 +1554,18 @@ seat_queue_rows() {
   refill_node_retry --stderr-file "$reasons_err" node -e '
     let rows; try { rows = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { process.exit(1); }
       if (!Array.isArray(rows)) process.exit(1);
-      // ONE definition of "must not be auto-dispatched", shared with lane-pipe/queue-owner.sh
-      // (scripts/lib/dispatch-skip.js). A copy here would have fixed this entry and left the
-      // owner disagreeing about the same ticket. The pick skips (size_requires_plan /
-      // self_opened_recent) come from the SAME module the water-level round reads
-      // (scripts/lib/refill-pick-skip.js, Fleet-Task 01MAEPGTMH2X3VW7339X0SN4PX): one snapshot
-      // must not be startable here and skipped there on those two classes. node -e argv:
-      // [node, ...args], so argv[1] is the queue JSON file, argv[2] the failures ledger,
-      // argv[3] the dispatch-skip module, argv[4] the refill seat, argv[5] the pick-skip
-      // module, argv[6] the refill defaults JSON.
-      const { hasWait, notDispatchable, pinnedToOtherSeat } = require(process.argv[3]);
+      // The pickability verdict is the ONE shared one (scripts/lib/dispatch-eligibility.js,
+      // Fleet-Task 01MAEPGTMH2X3VW7339X0SN4PX): state, 不可派 marker, typed wait (queued
+      // rows exempt), queue claim, seat pin, title classes, then the refill pick skips.
+      // Both dispatch-refill.sh entries read the same module, so one snapshot cannot be
+      // startable here and skipped there. node -e argv: [node, ...args], so argv[1] is the
+      // queue JSON file, argv[2] the failures ledger, argv[3] the eligibility module,
+      // argv[4] the refill seat, argv[5] the refill defaults JSON.
+      const { eligibilityVerdict } = require(process.argv[3]);
       const refillSeat = process.argv[4] || "";
-      let refillPickSkip = null;
-      try {
-        const mod = require(process.argv[5]);
-        if (typeof mod.refillPickSkip !== "function") throw new Error("missing");
-        refillPickSkip = mod.refillPickSkip;
-      } catch {
-        process.stderr.write("refill-sweep: pick skip (refill-pick-skip.js) unavailable; seat queue not dispatched\n");
-        process.exit(2);
-      }
       let selfOpenedSkipMinutes = NaN;
       try {
-        const defs = JSON.parse(require("fs").readFileSync(process.argv[6], "utf8"));
+        const defs = JSON.parse(require("fs").readFileSync(process.argv[5], "utf8"));
         selfOpenedSkipMinutes = Number(defs.self_opened_skip_minutes);
       } catch {}
       if (!Number.isFinite(selfOpenedSkipMinutes) || selfOpenedSkipMinutes < 0) {
@@ -1596,56 +1585,19 @@ seat_queue_rows() {
         if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
         const history = failures.get(id) || [];
         if (history.length === 2 && history[0] === history[1]) { reasons.push({id, reason: "stuck_repeat_failure"}); continue; }
-        const state = String(r.state || "");
-        // The 不可派 classes, from the ONE shared predicate (scripts/lib/dispatch-skip.js),
-        // where appropriate so an operator can tell "parked" apart from
-        // "already owned" in the reason list: state_waiting (state is `waiting`),
-        // not_dispatchable (an explicit 不可派 marker: intake/long-running ticket, no
-        // implementation content) and waiting_on (a typed wait). Order matters: a parked row
-        // that ALSO carries the marker is named state_waiting. The marker is checked for BOTH
-        // open and queued rows — requeue clears the wait, it does not un-mark — while the wait
-        // class applies to non-queued rows only: task_requeue already cleared a requeued
-        // ticket wait and an unclaimed queued ticket is still pickable. fleet stores
-        // waiting_on as an object, so String({}) reads as "[object Object]": the retired
-        // String() shape read an EMPTIED wait as present and stranded every requeued ticket;
-        // the shared predicate reads a wait only when its value is demonstrably non-empty.
-        // (No apostrophes in this comment: the program is single-quoted in the shell.)
-        if (state === "waiting") { reasons.push({ id, reason: "state_waiting" }); continue; }
-        if (state !== "open" && state !== "queued") continue;
-        if (notDispatchable(r)) { reasons.push({ id, reason: "not_dispatchable" }); continue; }
-        if (state !== "queued" && hasWait(r.waiting_on)) { reasons.push({ id, reason: "waiting_on" }); continue; }
-        // `open` and `queued` are pickable: task_requeue returns a ticket to `queued`, so a
-        // filter that only accepts `open` never re-enters such a ticket into the seat candidates.
-        // task_accepted/accepted mean the assignee already owns it (re-picking would
-        // double-dispatch), result_reported means handed in.
-        // A queued ticket the queue has already claimed is on another lane: picking it would
-        // double-dispatch, so name it and skip. Open tickets carry no claim, and an unclaimed
-        // queued ticket falls through to the same title/marker checks as an open one.
-        if (state === "queued" && r.queue_claimed) { reasons.push({ id, reason: "queue_claimed" }); continue; }
-        // A ticket whose to/assignee names another seat is not this refill seat work.
-        // Skip with pinned_to_other_seat; never reassign it to a different engine.
-        if (pinnedToOtherSeat(r, refillSeat)) { reasons.push({ id, reason: "pinned_to_other_seat" }); continue; }
-        const title = String(r.title || "").trim();
-        const last = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null;
-        const reason = !title || title.startsWith("--") ? "no_title"
-          : title.startsWith("Escalation:") ? "escalation_template"
-          : r.wait_opened_at_ms != null ? "wait_expired"
-          : String(last?.text || "").startsWith("[fail:") ? "last_fail"
-          : "";
-        if (reason) { reasons.push({ id, reason }); continue; }
-        // The SAME pick skips the water-level round applies (size_requires_plan /
-        // self_opened_recent, scripts/lib/refill-pick-skip.js): without them an L/XL ticket
-        // or a freshly-opened ticket of this seat counted startable here while the round
-        // skipped it — the divergent-count shape Fleet-Task 01MAEPGTMH2X3VW7339X0SN4PX fixed.
-        // The skip reason is the same vocabulary the round prints (no suffix fields here;
-        // the reasons list is {id, reason} only).
-        // (No apostrophes in this comment: the program is single-quoted in the shell.)
-        const pickSkip = refillPickSkip(r, refillSeat, selfOpenedSkipMinutes);
-        if (pickSkip) { reasons.push({ id, reason: pickSkip.reason }); continue; }
-        // fleet stores waiting_on as an object; String({}) is "[object Object]", so the old
-        // String()-based check treated an emptied wait as present and stranded requeued tickets.
-        // The wait shape now comes from the shared module (hasWait above), so this entry and
-        // lane-pipe/queue-owner.sh cannot drift apart on what counts as a wait.
+        // The ONE eligibility verdict, shared with both dispatch-refill.sh entries
+        // (scripts/lib/dispatch-eligibility.js): state_waiting first, then the pickable
+        // states, the 不可派 marker, the typed wait (non-queued rows only — task_requeue
+        // already cleared a requeued ticket wait), the queue claim, the seat pin, the
+        // title/history classes, then the pick skips. The sweep records only true
+        // exclusions: a row in a state that is neither waiting nor open/queued is
+        // silently dropped (state_not_pickable is a round-side name, not a reasons
+        // entry), and a row that is not an object is not a row.
+        const verdict = eligibilityVerdict(r, { refillSeat, selfOpenedSkipMinutes });
+        if (!verdict.ok) {
+          if (verdict.reason !== "state_not_pickable") reasons.push({ id, reason: verdict.reason });
+          continue;
+        }
         const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
         const created = Date.parse(String(r.created_at || ""));
         // task.version is the fleet admit dedup key (free text), NOT a revision: only the
@@ -1660,7 +1612,7 @@ seat_queue_rows() {
         process.stdout.write(c.id + "\t" + rev + "\t" + c.title + "\n");
       }
       process.stderr.write(JSON.stringify(reasons));
-  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "${2:-}" "$REFILL_PICK_SKIP_JS" "$REFILL_DEFAULTS_JSON" || rows_rc=$?
+  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "${2:-}" "$REFILL_DEFAULTS_JSON" || rows_rc=$?
   if [ "$rows_rc" -ne 0 ]; then
     : > "$REFILL_SWEEP_REASONS_FILE" 2>/dev/null || true
     return "$rows_rc"

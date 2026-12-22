@@ -4,7 +4,7 @@
 # fleet snapshot, and every exclusion must name its condition (Fleet-Task
 # 01MAEPGTMH2X3VW7339X0SN4PX: the 12-22 readback had the water level reading 0 while the sweep
 # read 6 for the same seat).
-#   one snapshot, eight tickets, one of each divergence class the readback exposed:
+#   one snapshot, nine tickets, one of each divergence class the readback exposed:
 #     A open plain                      -> startable on both sides
 #     B queued (requeue shape)          -> startable on both (the round used to accept only open)
 #     C open with an EMPTIED wait {}    -> startable on both (the retired String() shape read
@@ -15,13 +15,16 @@
 #     G size L                          -> named size_requires_plan on both (the sweep used to
 #                                          count it startable; the round read the pick skips)
 #     H pinned to another seat          -> named pinned_to_other_seat on both
+#     I size L AND typed wait           -> named waiting_on on both: the shared order puts the
+#                                          typed wait before the pick skips, so the L size is
+#                                          not the reported reason on either side
 #   both runs are READ-ONLY: the sweep --dry-run --json inventories only, the round --dry-run
 #   claims and dispatches nothing. Both are pointed at the same fake fleet (AUTOPILOT_FLEET_BIN),
 #   the same sandboxed HOME/state, the same empty runs dir and the same throwaway git repo.
-#   negative control: mutants that restore ONE side's pre-fix shape (the round back to
-#   open-only + String()-wait, the sweep back to no pick skips) must make the parity assertion
-#   RED on this same snapshot. Each mutant is asserted to have produced a row (non-empty
-#   output), so a broken mutant can never masquerade as a green control.
+#   negative control: break the SHARED module (a scratch copy of dispatch-eligibility.js)
+#   and point ONE entry at it — the other entry, still on the real module, keeps the count
+#   while the broken one drifts by an exact, asserted amount. Each mutant is asserted to have
+#   produced a row (non-empty output), so a broken mutant can never masquerade as a green control.
 # 流水線執行負對照。
 . "$(dirname "$0")/../../hooks/tests/lib.sh"
 
@@ -29,12 +32,14 @@ SWEEP="$REPO_ROOT/scripts/refill-sweep.sh"
 REFILL="$REPO_ROOT/scripts/dispatch-refill.sh"
 assert_file_exists "$SWEEP" 'refill-sweep.sh ships'
 assert_file_exists "$REFILL" 'dispatch-refill.sh ships'
-# The mutants are dot-files BESIDE the real scripts: both programs resolve their shared
-# predicate modules ($SELF_DIR/lib/...) relative to their own location, so a scratch copy in
-# TEST_TMP would die on the missing lib instead of isolating the one class.
-MUT_ROUND="$REPO_ROOT/scripts/.refill-parity-mutant-round.$$.sh"
-MUT_SWEEP="$REPO_ROOT/scripts/.refill-parity-mutant-sweep.$$.sh"
-trap 'rm -f "$MUT_ROUND" "$MUT_SWEEP"; cleanup_test_tmp' EXIT
+# The mutants are scratch copies of the SHARED module under $TEST_TMP: each entry resolves
+# it through an env override (REFILL_SWEEP_ELIGIBILITY_JS / DISPATCH_REFILL_ELIGIBILITY_JS),
+# so breaking the copy breaks only the entry pointed at it and the other entry keeps the
+# real count — the drift is attributable to the shared order, not to a re-typed copy.
+ELIG="$REPO_ROOT/scripts/lib/dispatch-eligibility.js"
+MUT_ELIG_ROUND="$TEST_TMP/dispatch-eligibility-mutant-round.js"
+MUT_ELIG_SWEEP="$TEST_TMP/dispatch-eligibility-mutant-sweep.js"
+trap 'cleanup_test_tmp' EXIT
 
 # ---- isolation: sandboxed HOME/state/TMPDIR, empty runs dir, fake fleet -------------------------------
 export HOME="$TEST_TMP/home" AUTOPILOT_HOME="$TEST_TMP/home" AUTOPILOT_STATE_DIR="$TEST_TMP/home/state" TMPDIR="$TEST_TMP"
@@ -53,7 +58,8 @@ cat > "$TEST_TMP/fake/queue.json" <<'QUEUE'
  {"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"waiting","priority":"P3","title":"parked","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
  {"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","priority":"P4","title":"長期用量收件 不可派","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
  {"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","priority":"P2","title":"big ticket","size":"L","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
- {"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"open","priority":"P2","title":"another seat's","to":"other--seat","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"}
+ {"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"open","priority":"P2","title":"another seat's","to":"other--seat","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
+ {"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"open","priority":"P2","title":"big and waiting","size":"L","waiting_on":{"kind":"task","target":"01BBBBBBBBBBBBBBBBBBBBBBBB"},"created_at":"2026-12-20T00:00:00Z","requester":"someone--else"}
 ]
 QUEUE
 
@@ -121,52 +127,47 @@ assert_eq "$round_eligible" '3' 'parity: the water-level round counts the same t
 assert_eq "$sweep_startable" "$round_eligible" 'parity: same seat, same snapshot, same startable count'
 
 # Every exclusion names its condition on BOTH sides (the task's output clause: 輸出寫明差在哪個條件).
-assert_eq "$(reason_ids "$row")" "$(printf '01DDDDDDDDDDDDDDDDDDDDDDDD:waiting_on\n01EEEEEEEEEEEEEEEEEEEEEEEE:state_waiting\n01FFFFFFFFFFFFFFFFFFFFFFFF:not_dispatchable\n01GGGGGGGGGGGGGGGGGGGGGGGG:size_requires_plan\n01HHHHHHHHHHHHHHHHHHHHHHHH:pinned_to_other_seat')" 'parity: the sweep names every excluded ticket and its condition'
+assert_eq "$(reason_ids "$row")" "$(printf '01DDDDDDDDDDDDDDDDDDDDDDDD:waiting_on\n01EEEEEEEEEEEEEEEEEEEEEEEE:state_waiting\n01FFFFFFFFFFFFFFFFFFFFFFFF:not_dispatchable\n01GGGGGGGGGGGGGGGGGGGGGGGG:size_requires_plan\n01HHHHHHHHHHHHHHHHHHHHHHHH:pinned_to_other_seat\n01JJJJJJJJJJJJJJJJJJJJJJJJ:waiting_on')" 'parity: the sweep names every excluded ticket and its condition'
 for pair in \
   '01DDDDDDDDDDDDDDDDDDDDDDDD waiting_on' \
   '01EEEEEEEEEEEEEEEEEEEEEEEE state_waiting' \
   '01FFFFFFFFFFFFFFFFFFFFFFFF not_dispatchable' \
   '01GGGGGGGGGGGGGGGGGGGGGGGG size_requires_plan' \
-  '01HHHHHHHHHHHHHHHHHHHHHHHH pinned_to_other_seat'; do
+  '01HHHHHHHHHHHHHHHHHHHHHHHH pinned_to_other_seat' \
+  '01JJJJJJJJJJJJJJJJJJJJJJJJ waiting_on'; do
   set -- $pair
   assert_contains "$out" "skip task=$1 reason=$2" "parity: the round names $1 as $2"
 done
+# I (size L AND typed wait) must NOT be named size_requires_plan on either side: the
+# shared order reports the typed wait first, so the two sides agree on the reason too.
+assert_not_contains "$out" '01JJJJJJJJJJJJJJJJJJJJJJJJ: size_requires_plan' 'parity: I is not reported as size on the round side'
 # The three startable tickets are the SAME three on both sides.
 assert_contains "$out" 'task=01AAAAAAAAAAAAAAAAAAAAAAAA' 'parity: the plain open ticket is startable on the round side'
 assert_contains "$out" 'task=01BBBBBBBBBBBBBBBBBBBBBBBB' 'parity: the requeued (queued) ticket is startable on the round side'
 assert_contains "$out" 'task=01CCCCCCCCCCCCCCCCCCCCCCCC' 'parity: the emptied-wait ticket is startable on the round side'
 
-# ---- negative control 1: the round's pre-fix filter shape (open-only + String()-wait) ------------------------
-# Restore the retired shape in a copy of the round: only `open` is pickable and the wait test is
-# the retired String() one. On this snapshot B (queued) drops out and C (emptied wait {}) is
-# misread as waiting, so the round counts 1 while the sweep counts 3 — the parity assertion goes
-# red. The mutant must still produce a row. (Both sed commands apply to the target-round filter
-# ONLY; the classic path's copy carries different indentation and is left alone — this test runs
-# the --target round.)
-sed_mutant "$REFILL" "$MUT_ROUND" 's|if (state === "waiting") {|if (state === "open" \|\| state === "queued") { process.stderr.write(`refill: skip task=${id} reason=state_not_pickable\\n`); continue; }|'
-sed_mutate "$MUT_ROUND" 's|^      if (state !== "open" \&\& state !== "queued") {|      if (state !== "open") {|'
-sed_mutate "$MUT_ROUND" 's|^      if (state !== "queued" \&\& hasWait(r.waiting_on)) {|      if (r.waiting_on !== null \&\& r.waiting_on !== undefined \&\& String(r.waiting_on).trim() !== "") {|'
-mut_row_out="$(round_out "$MUT_ROUND")"
-[ -n "$mut_row_out" ] || fail 'parity-NC1: the broken mutant produced no output (a broken mutant must never masquerade as green)'
-mut_round_eligible="$(printf '%s\n' "$mut_row_out" | grep -m1 -o 'eligible=[0-9]*' | cut -d= -f2)"
-if [ "$mut_round_eligible" = "$sweep_startable" ]; then
-  fail 'parity-NC1: RED — the open-only/String()-wait mutant still matches the sweep count (the filter is not load-bearing)'
-else
-  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-fi
-rm -f "$MUT_ROUND"
-# ---- negative control 2: the sweep's pre-fix shape (no pick skips: size_requires_plan / self_opened_recent) ----
-# Strip the pick-skip call from a copy of the sweep: G (size L) counts startable again (4) while
-# the round still excludes it (3) — the parity assertion goes red. The mutant must still produce a row.
-sed_mutant "$SWEEP" "$MUT_SWEEP" 's|const pickSkip = refillPickSkip(r, refillSeat, selfOpenedSkipMinutes);|const pickSkip = null;|'
-mut_sweep_row="$(sweep_row "$MUT_SWEEP")"
-[ -n "$mut_sweep_row" ] || fail 'parity-NC2: the broken mutant produced no row (a broken mutant must never masquerade as green)'
-mut_sweep_startable="$(field_of "$mut_sweep_row" startable)"
-if [ "$mut_sweep_startable" = "$round_eligible" ]; then
-  fail 'parity-NC2: RED — the no-pick-skips mutant still matches the round count (the pick skips are not load-bearing)'
-else
-  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-fi
-rm -f "$MUT_SWEEP"
+# ---- negative control 1: break the shared module's wait class for the ROUND only ------------
+# The round reads a scratch copy of dispatch-eligibility.js with the waiting_on check
+# disabled. On this snapshot D becomes eligible there while the sweep (real module)
+# still excludes it, so the round counts 4 while the sweep counts 3 — the parity
+# assertion goes red by exactly one. J (size L AND typed wait) is now named by the
+# pick skip instead: the shared order is load-bearing, so disabling one class exposes
+# the next one, not a startable ticket. The mutant must still produce output.
+sed_mutant "$ELIG" "$MUT_ELIG_ROUND" "s|if (state !== 'queued' && hasWait(row.waiting_on)) return { ok: false, reason: 'waiting_on' }|if (false) return { ok: false, reason: 'waiting_on' }|"
+mut_out="$(DISPATCH_REFILL_ELIGIBILITY_JS="$MUT_ELIG_ROUND" round_out "$REFILL")"
+[ -n "$mut_out" ] || fail 'parity-NC1: the broken mutant produced no output (a broken mutant must never masquerade as green)'
+mut_round_eligible="$(printf '%s\n' "$mut_out" | grep -m1 -o 'eligible=[0-9]*' | cut -d= -f2)"
+assert_eq "$mut_round_eligible" '4' 'parity-NC1: disabling waiting_on admits exactly D on the round side (3 -> 4)'
+assert_contains "$mut_out" 'task=01DDDDDDDDDDDDDDDDDDDDDDDD' 'parity-NC1: the mutant round admits the typed-wait ticket'
+assert_contains "$mut_out" 'skip task=01JJJJJJJJJJJJJJJJJJJJJJJJ reason=size_requires_plan size=L' 'parity-NC1: the mutant round now names J by the next class (size), proving the order is shared'
+# ---- negative control 2: break the shared module's pick skips for the SWEEP only ------------
+# The sweep reads a scratch copy with the size/self-opened check disabled. On this
+# snapshot G (size L) counts startable there while the round (real module) still
+# excludes it, so the sweep counts 4 while the round counts 3 — the parity assertion
+# goes red by exactly one. The mutant must still produce a row.
+sed_mutant "$ELIG" "$MUT_ELIG_SWEEP" 's|const skip = refillPickSkip(row, c.refillSeat, c.selfOpenedSkipMinutes, c.nowMs)|const skip = null // mutant: pick skips disabled|'
+mut_row="$(REFILL_SWEEP_ELIGIBILITY_JS="$MUT_ELIG_SWEEP" sweep_row "$SWEEP")"
+[ -n "$mut_row" ] || fail 'parity-NC2: the broken mutant produced no row (a broken mutant must never masquerade as green)'
+assert_eq "$(field_of "$mut_row" startable)" '4' 'parity-NC2: disabling the pick skips admits exactly G on the sweep side (3 -> 4)'
 
 finalize_test

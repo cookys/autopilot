@@ -84,9 +84,20 @@ function baseDoc(rows) {
   };
 }
 
+// The host's real seat, lane and endpoints must never reach a test: copy process.env, drop
+// them, and only then apply what the test itself provides.
+function hostFreeEnv() {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('AUTOPILOT_ENDPOINT_')) delete env[k];
+  delete env.AUTOPILOT_LANE;
+  delete env.FLEET_SEAT;
+  delete env.AUTOPILOT_ENDPOINTS_ENV;
+  return env;
+}
+
 function baseEnv(box, extra = {}) {
   return {
-    ...process.env,
+    ...hostFreeEnv(),
     HOME: box.home,
     AUTOPILOT_HOME: box.auto,
     AUTOPILOT_FLEET_BIN: path.join(box.bin, 'fleet'),

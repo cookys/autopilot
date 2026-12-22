@@ -194,6 +194,7 @@ function operationBranchNames(gitDir) {
 }
 
 function findWorktreeAdminDir(commonDir, worktreePath) {
+  if (!path.isAbsolute(worktreePath)) return { state: 'unknown' };
   if (!commonDir) return { state: 'unknown' };
   const root = path.join(path.resolve(worktreePath), '.git');
   let names;
@@ -223,6 +224,8 @@ function branchHeldByOperation(list, branch, commonDir) {
   let unknown = false;
   for (const item of list) {
     if (!item || !item.path) continue;
+    // git 2.48+ prints absolute paths here; a relative path is not resolved, the branch is kept.
+    if (!path.isAbsolute(item.path)) { unknown = true; continue; }
     const prunableMissing = item.prunable === true && isAbsentPath(item.path);
     let gitDir = null;
     if (prunableMissing) {

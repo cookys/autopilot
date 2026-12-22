@@ -1631,3 +1631,48 @@ test('round5: delete rejects --branch with any expect flag before deleting', (t)
     0,
   );
 });
+
+test('round6: relative prunable worktree path keeps a branch held by BISECT_START', (t) => {
+  const fx = fixture(t, 'r6-relpath');
+  const branch = 'feat/r6-relpath';
+  const wt = addWorktree(fx, 'r6-relpath', branch);
+  const gitDir = git(wt, ['rev-parse', '--absolute-git-dir']);
+  fs.writeFileSync(path.join(gitDir, 'BISECT_START'), `${branch}\n`);
+  fs.rmSync(wt, { recursive: true, force: true });
+  const relative = `relative-${path.basename(fx.base)}`;
+  assert.equal(path.isAbsolute(relative), false);
+  assert.equal(fs.existsSync(path.resolve(relative)), false);
+  const wrapper = installGitWrapper(t, 'r6-relpath', `
+is_worktree=0; is_list=0; is_porcelain=0
+for a in "$@"; do
+  [ "$a" = "worktree" ] && is_worktree=1
+  [ "$a" = "list" ] && is_list=1
+  [ "$a" = "--porcelain" ] && is_porcelain=1
+done
+if [ "$is_worktree" = 1 ] && [ "$is_list" = 1 ] && [ "$is_porcelain" = 1 ]; then
+  printf 'worktree %s\\000' ${shQuote(relative)}
+  printf 'HEAD %s\\000' ${shQuote(fx.baseSha)}
+  printf 'detached\\000'
+  printf 'prunable gitdir file points to non-existent location\\000'
+  printf '\\000'
+  exit 0
+fi
+exec "$REAL_GIT" "$@"
+`);
+  const ctx = ctxFor(emptyProc(fx.base));
+  const j = withPathPrefix(wrapper, () => SD.judgeBranch({ repo: fx.repo, branch, ctx }));
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('status_unknown'), JSON.stringify(j));
+  const del = withPathPrefix(wrapper, () => SD.deleteBranch({ repo: fx.repo, branch, ctx }));
+  assert.equal(del.removed, false, JSON.stringify(del));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', `refs/heads/${branch}`]), fx.baseSha);
+
+  const mutant = mutantSafeDeleteMutations(t, 'r6-relpath', [
+    ["  if (!path.isAbsolute(worktreePath)) return { state: 'unknown' };\n", ''],
+    ['    if (!path.isAbsolute(item.path)) { unknown = true; continue; }\n', ''],
+  ]);
+  const jm = withPathPrefix(wrapper, () => mutant.judgeBranch({
+    repo: fx.repo, branch, ctx: ctxFor(emptyProc(fx.base)),
+  }));
+  assert.equal(jm.deletable, true, JSON.stringify(jm));
+});

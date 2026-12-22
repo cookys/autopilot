@@ -558,9 +558,10 @@ test('plain-name find whitelist: patterns are filters, only starting dirs stay p
   denied(call('Bash', { command: `find ${home} -type f -print | xargs cat` }, NOT_LISTED));
   allowed(call('Bash', { command: `find ${home} -name x -print` }, NOT_LISTED));
 
-  // Grammar edges: zero or more plain starting dirs, exact flags only, constrained values.
-  assert.equal(isPlainNameFind([]), true);
-  assert.equal(isPlainNameFind(['-print']), true);
+  // Grammar edges: one or more plain starting dirs, exact flags only, constrained values.
+  assert.equal(isPlainNameFind([]), false);
+  assert.equal(isPlainNameFind(['-print']), false);
+  assert.equal(isPlainNameFind(['-name', '*']), false);
   assert.equal(isPlainNameFind(['.', '-name', 'local-llm-gateway*']), true);
   assert.equal(isPlainNameFind(['a', 'b', '-maxdepth', '2', '-mindepth', '1', '-not', '-iname', '*.test.js', '-o', '-type', 'f', '-a', '-print0']), true);
   for (const args of [
@@ -569,6 +570,19 @@ test('plain-name find whitelist: patterns are filters, only starting dirs stay p
     ['.', '-name=x'], ['.', '-name!', 'x'], ['.', '-name', 'x', 'extra'],
     ['.', '-name', 'x/y'], ['bad$dir', '-name', 'x'], ['.', '-print', '-fprint', 'x'],
   ]) assert.equal(isPlainNameFind(args), false, JSON.stringify(args));
+});
+
+test('plain-name find without a starting directory uses cwd and the original rules', () => {
+  const homesRoot = path.join(temp, 'homes');
+  // cwd is above the protected homes: GNU find starts at cwd, so both forms deny as in the old rules.
+  denied(call('Bash', { command: "find -name '*'" }, {}, homesRoot));
+  denied(call('Bash', { command: 'find -name seat' }, {}, homesRoot));
+  // cwd is the protected config directory itself.
+  denied(call('Bash', { command: "find -name '*'" }, {}, path.join(home, '.claude')));
+  // A safe cwd with an explicit starting directory still allows the plain-name shape.
+  allowed(call('Bash', { command: "find . -name 'local-llm-gateway*'" }));
+  // An explicit starting directory when cwd is above the protected homes still denies.
+  denied(call('Bash', { command: "find . -name '*'" }, {}, homesRoot));
 });
 
 test('seat-launch dry run permits the proc glob inside the script', (t) => {

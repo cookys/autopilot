@@ -413,6 +413,9 @@ function isPlainNameFind(args, rawArgs = null) {
     if (!PLAIN_FIND_DIR_RE.test(args[i])) return false;
     i++;
   }
+  // GNU find with no starting directory starts at the current directory; do not take the
+  // patterns-only path when the starting-directory list would be empty.
+  if (i === 0) return false;
   while (i < args.length) {
     const a = args[i];
     if (['-print', '-print0', '-not', '-o', '-a'].includes(a)) { i++; continue; }
@@ -2083,6 +2086,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     ws = ws.slice(parsed.commandIndex);
     const rawFindArgs = cmd === 'find' ? rawWords(segment).slice(kw + parsed.commandIndex + 1) : null;
     const plainNameFind = cmd === 'find' && isPlainNameFind(ws.slice(1), rawFindArgs);
+    const findStartsAtCwd = cmd === 'find' && !(ws[1] && !ws[1].startsWith('-') && !['!', '(', ')'].includes(ws[1]));
     if (cmd === 'cd') {
       const target = ws[1] === '--' ? ws[2] : ws[1];
       const hasRedir = ws.some((t) => /^(?:&>>?|\d*>[>|]?|\d*<)/.test(t));
@@ -2191,7 +2195,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       if (cmd === 'find' && plainNameFind) {
         pathArgs = plainNameFindDirs(ws.slice(1));
       } else if (cmd === 'find') {
-        pathArgs = [];
+        pathArgs = findStartsAtCwd ? ['.'] : [];
         const args = ws.slice(1);
         // Pattern operands (-path/-name/-regex/...) are matched against entry names, never opened as paths: find
         // does not read the pattern text. The old walk judged the pattern as a path operand, which was the misfire
@@ -2267,7 +2271,9 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     if (recursive && !excluded) {
       const recursivePaths = cmd === 'find' && plainNameFind
         ? plainNameFindDirs(ws.slice(1))
-        : classifyOperands(cmd, ws.slice(1)).paths;
+        : cmd === 'find' && findStartsAtCwd
+          ? ['.', ...classifyOperands(cmd, ws.slice(1)).paths]
+          : classifyOperands(cmd, ws.slice(1)).paths;
       for (const arg of recursivePaths) {
         if (arg.startsWith('-')) continue;
         const p = expand(arg, cwd);

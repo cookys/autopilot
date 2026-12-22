@@ -897,6 +897,28 @@ test('find pattern operands are judged when a content action consumes them; name
   denied(call('Bash', { command: `cat ${pidGlob.replace('[0-9]', String(process.pid))}/.claude/settings.json` }, procEnv));
 });
 
+test('find -lname/-ilname/-wholename/-iwholename star patterns are filters, not paths', () => {
+  // Star-led target patterns are filters: a standalone name-only walk under the seat home is allowed.
+  const cfgDir = path.join(home, '.claude');
+  const pattern = '*rollout-train/fleet-*';
+  for (const flag of ['-lname', '-ilname', '-wholename', '-iwholename']) {
+    allowed(call('Bash', { command: `find .local .config -maxdepth 4 -type l ${flag} "${pattern}" -printf '%p -> %l\\n'` }, {}, home));
+  }
+  // Deny: a content consumer re-judges the star-led pattern as a path.
+  const cfgPattern = '*/.claude/settings.json';
+  for (const command of [
+    `find . -lname "${cfgPattern}" -print | xargs cat`,
+    `find . -lname "${cfgPattern}" -exec cat {} +`,
+  ]) denied(call('Bash', { command }, {}, home));
+  // Deny: a protected starting directory (plain and -L) keeps its decision.
+  for (const command of [
+    `find ${cfgDir} -lname "${pattern}" -printf '%p\\n'`,
+    `find -L ${cfgDir} -lname "${pattern}" -printf '%p\\n'`,
+  ]) denied(call('Bash', { command }));
+  // Deny: an unquoted star value is shell-expanded in the current (protected config) directory.
+  denied(call('Bash', { command: `find . -lname ${pattern} -printf '%p\\n'` }, {}, cfgDir));
+});
+
 // Probe sweep for 01MA2PNGPK87CS0JBGD2CXVKJ3 (the 8 lines of rg-probe2.js, in the probe's order).
 // Three separate causes had to be fixed for the four ALLOW lines to hold on a real host:
 //   1. composition was judged on the WHOLE command text, so a script full of unrelated pipelines made its own

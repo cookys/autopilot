@@ -21,6 +21,18 @@ const ROLES = ['implementer', 'reviewer', 'owner', 'verification_author', 'consu
 const LAN_URL = 'http://10.0.0.8:8080/v1';
 const TOKEN = 'glimmer-exam-token-must-not-leak';
 
+// The endpoint resolution reads the published model pool through this process's
+// env (resolve-endpoint.sh + poolEndpoint both inherit it). On a host that
+// publishes a real manifest a pool row for llmgw would override the env URL and
+// the token verdict, so every --endpoint case pins the pool to its own state:
+// a fleet bin that cannot answer and a state dir with no cache — the pool
+// contributes nothing (Fleet 01MAEC9WN3 round 4).
+function isolatePublishedPool(env, dir) {
+  env.AUTOPILOT_FLEET_BIN = path.join(dir, 'no-such-fleet');
+  env.AUTOPILOT_HOME = path.join(dir, 'pool-state');
+  return env;
+}
+
 function scratchRoot() {
   const root = process.env.TMPDIR || path.join(ROOT, '.scratch');
   fs.mkdirSync(root, { recursive: true });
@@ -115,8 +127,11 @@ test('engine-qualify --endpoint forwards LLMGW URL and TRANSPORT into the dispat
     'AUTOPILOT_QUALIFY_SEED',
     'AUTOPILOT_FLEET_TASK',
     'AUTOPILOT_ENDPOINTS_ENV',
+    'AUTOPILOT_FLEET_BIN',
+    'AUTOPILOT_HOME',
   ];
   for (const k of keys) saved[k] = process.env[k];
+  isolatePublishedPool(process.env, dir);
   process.env.AUTOPILOT_ENDPOINT_LLMGW_URL = LAN_URL;
   process.env.AUTOPILOT_ENDPOINT_LLMGW_TRANSPORT = 'plaintext-private';
   process.env.AUTOPILOT_ENDPOINT_LLMGW_TOKEN = TOKEN;
@@ -156,8 +171,11 @@ test('negative control: without --endpoint the LLMGW vars stay out of the dispat
     'AUTOPILOT_QUALIFY_SEED',
     'AUTOPILOT_FLEET_TASK',
     'AUTOPILOT_ENDPOINTS_ENV',
+    'AUTOPILOT_FLEET_BIN',
+    'AUTOPILOT_HOME',
   ];
   for (const k of keys) saved[k] = process.env[k];
+  isolatePublishedPool(process.env, dir);
   process.env.AUTOPILOT_ENDPOINT_LLMGW_URL = LAN_URL;
   process.env.AUTOPILOT_ENDPOINT_LLMGW_TRANSPORT = 'plaintext-private';
   process.env.AUTOPILOT_ENDPOINT_LLMGW_TOKEN = TOKEN;
@@ -194,8 +212,11 @@ test('no-token plaintext LLMGW endpoint still reaches dispatch when --endpoint i
     'AUTOPILOT_QUALIFY_SEED',
     'AUTOPILOT_FLEET_TASK',
     'AUTOPILOT_ENDPOINTS_ENV',
+    'AUTOPILOT_FLEET_BIN',
+    'AUTOPILOT_HOME',
   ];
   for (const k of keys) saved[k] = process.env[k];
+  isolatePublishedPool(process.env, dir);
   process.env.AUTOPILOT_ENDPOINT_LLMGW_URL = LAN_URL;
   process.env.AUTOPILOT_ENDPOINT_LLMGW_TRANSPORT = 'plaintext-private';
   delete process.env.AUTOPILOT_ENDPOINT_LLMGW_TOKEN;
@@ -233,6 +254,7 @@ const { runImplQualification } = require(${JSON.stringify(QUALIFY)});
 runImplQualification(${JSON.stringify(options)});
 `);
   const env = { ...process.env };
+  isolatePublishedPool(env, dir);
   env.AUTOPILOT_ENDPOINT_EXAMLAN_URL = LAN_URL;
   env.AUTOPILOT_ENDPOINT_EXAMLAN_TRANSPORT = 'plaintext-private';
   delete env.AUTOPILOT_ENDPOINT_EXAMLAN_TOKEN;

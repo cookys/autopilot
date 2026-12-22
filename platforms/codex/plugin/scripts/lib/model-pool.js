@@ -834,13 +834,17 @@ function poolBaseUrlReason(raw) {
     if (withPort) {
       host = withPort[1];
       port = withPort[2];
-      if (host.includes(':')) return 'base_url_host'; // bare (unbracketed) IPv6 is not a valid URL host
-    } else {
-      host = authority;
     }
+    // A colon left in the host part after the port suffix is stripped means bare
+    // (unbracketed) IPv6 — with or without a port suffix — and is never a valid
+    // URL host (Fleet 01MAEC9WN3 round 4: http://fd00::a, http://fc00::).
+    if (host.includes(':')) return 'base_url_host';
   }
   if (port && !(Number(port) >= 1 && Number(port) <= 65535)) return 'base_url_port';
-  if (!ipv4Private(host) && !ipv6Private(host)) return 'base_url_not_private';
+  // The private-range checks never mix: the IPv6 judgement only sees a bracketed
+  // host, the IPv4 one only an unbracketed host (Fleet 01MAEC9WN3 round 4).
+  const privateHost = authority.startsWith('[') ? ipv6Private(host) : ipv4Private(host);
+  if (!privateHost) return 'base_url_not_private';
   return '';
 }
 

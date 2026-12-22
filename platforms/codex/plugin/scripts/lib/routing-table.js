@@ -116,23 +116,25 @@ function readNamedEnv(env, name) {
 }
 
 // The published local engine row (fleet.model-pool/1 local_engines[].dispatch) that
-// serves this engine — matched by endpoint, id, model or alias. Lazy require: the
-// model-pool reader owns the feed/cache/builtin load order (Fleet 01MAEC9WN3).
-// The caller's env flows through, so a caller with a sandboxed env reads the same
-// list every other rail in that env reads (review round 2).
+// serves this engine. Lazy require: the model-pool reader owns the feed/cache/builtin
+// load order (Fleet 01MAEC9WN3). Matching is delegated to model-pool's poolEndpoint —
+// no second matcher here — so an ENDPOINT-name lookup finds a newly published engine
+// whose id/model/alias differ (Fleet 01MAEC9WN3 round 4). The caller's env flows
+// through, so a caller with a sandboxed env reads the same list every other rail in
+// that env reads (review round 2).
 function poolRowFor(needleName, endpoint, env) {
   let mp;
   try { mp = require('./model-pool'); } catch { return null; }
-  const needle = String(needleName || '').trim().toLowerCase();
-  const ep = String(endpoint || '').trim().toLowerCase();
+  const ep = String(endpoint || '').trim();
+  const needle = String(needleName || '').trim();
   if (!needle && !ep) return null;
-  let loaded;
-  try { loaded = mp.localEngines('', { env: env || process.env }); } catch { return null; }
-  const hit = loaded.list.find((row) => (ep && String(row.endpoint).toLowerCase() === ep)
-    || (needle && (String(row.id).toLowerCase() === needle
-      || String(row.model).toLowerCase() === needle
-      || row.aliases.some((a) => String(a).toLowerCase() === needle))));
-  return hit ? { row: hit, pool_source: loaded.source, pool_version: loaded.version } : null;
+  let hit = null;
+  try {
+    hit = (ep && mp.poolEndpoint(ep, { env: env || process.env, matches: 'endpoint' }))
+      || (needle && mp.poolEndpoint(needle, { env: env || process.env }))
+      || null;
+  } catch { return null; }
+  return hit ? { row: hit, pool_source: hit.pool_source, pool_version: hit.pool_version } : null;
 }
 
 // A published engine the routing table does not carry: synthesized from the pool row,

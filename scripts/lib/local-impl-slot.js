@@ -552,6 +552,10 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig, 
       }
       if (rrFile) recordFamily(rrFile, family);
       return { choose: true, family, endpoint, model: result.model,
+        // Provenance: candidates probed BEFORE this choice stay on the record even
+        // when the call succeeds — the published list probes the preferred seat last,
+        // so a chosen manifest row can follow real probe failures (Fleet 01MAEC9WN3).
+        ...(failures.length ? { skipped: failures.join(';') } : {}),
         local_lease: { id: null, granted: false, mode: token ? 'token_reachability' : 'health', status: result.status,
           heartbeats: 0, released: false, detail: null } };
     }
@@ -691,24 +695,27 @@ async function main() {
         return;
       }
     }
-    // Candidate order (Fleet 01M9TH43500T3NVNW7517GKB3V):
-    // 1. The routing table's role row endpoint (roles[role].endpoint, e.g. implementer ->
-    //    qwen4_35b_local) is the preferred seat and is probed FIRST, alone: the fallback pool
-    //    is only consulted when the preferred seat is unreachable. Probing it as a separate
-    //    single-endpoint call keeps the round-robin state (rotateByPrevious, only active for
-    //    multi-endpoint lists) from rotating a fallback seat ahead of the preferred one.
-    // 2. The config candidates are the fallback pool, in endpoints order: a role with
+    // Candidate order (Fleet 01M9TH43500T3NVNW7517GKB3V; priority re-fixed in round 4,
+    // 01MAEC9WN3: 名單有寫就用名單，名單沒列到的程式內端點（含 preferred）排後面；
+    // 名單是空的才維持 preferred 優先):
+    // 1. With a published list, the list governs: its rows are probed first in rank
+    //    order, and the in-code candidates it does not name — including the routing
+    //    table's role row endpoint (roles[role].endpoint) — follow.
+    // 2. With no list (or an empty one), the role row endpoint is the preferred seat
+    //    and is probed FIRST, alone: the fallback pool is only consulted when the
+    //    preferred seat is unreachable. Probing it as a separate single-endpoint call
+    //    keeps the round-robin state (rotateByPrevious, only active for multi-endpoint
+    //    lists) from rotating a fallback seat ahead of the preferred one.
+    // 3. The config candidates are the fallback pool, in endpoints order: a role with
     //    role_endpoints considers only the intersection of its list with config.endpoints;
-    //    without an entry every endpoint stays a candidate. An empty intersection falls back
-    //    to every endpoint rather than probing nothing.
+    //    without an entry every endpoint stays a candidate. An empty intersection falls
+    //    back to every endpoint rather than probing nothing.
     const allEndpoints = Array.isArray(config?.endpoints) && config.endpoints.length ? config.endpoints : DEFAULT_HEALTH_ENDPOINTS;
     const roleEndpoints = roleArg >= 0 && config?.role_endpoints && Array.isArray(config.role_endpoints[role]) ? config.role_endpoints[role] : null;
     const configCandidates = roleEndpoints ? allEndpoints.filter((ep) => roleEndpoints.includes(ep)) : allEndpoints;
     const pool = configCandidates.length ? configCandidates : allEndpoints;
-    // Published local engines (fleet.model-pool/1 local_engines[].dispatch) rank after
-    // the preferred seat and ABOVE the in-code table, in rank order (Fleet 01MAEC9WN3;
-    // priority fixed in review round 2: 名單有寫就用名單，名單沒列到的程式內端點排後面).
-    // Full/unreachable is the gateway's live answer plus the local concurrency count;
+    // Published local engines (fleet.model-pool/1 local_engines[].dispatch). Full/-
+    // unreachable is the gateway's live answer plus the local concurrency count;
     // the published state/free columns are carry-through values and never gate here.
     let poolDoc = null;
     const publishedKnown = {};
@@ -727,10 +734,13 @@ async function main() {
     const table = require('./routing-table').load();
     const roleRow = roleArg >= 0 && table?.roles && typeof table.roles[role] === 'object' ? table.roles[role] : null;
     const preferred = roleRow && typeof roleRow.endpoint === 'string' && roleRow.endpoint ? roleRow.endpoint : null;
-    // The published list leads (dispatchCandidates already returns it rank-ascending,
-    // smaller rank first); in-code endpoints the list does not name follow.
-    const publishedRanked = publishedOrder.map((r) => r.endpoint).filter((ep) => ep !== preferred);
-    const inCodeRest = pool.filter((ep) => !publishedRanked.includes(ep));
+    // The published list leads while it has rows (dispatchCandidates already returns it
+    // rank-ascending, smaller rank first); in-code endpoints it does not name — the
+    // preferred seat included — follow in in-code order.
+    const publishedRanked = publishedOrder.map((r) => r.endpoint);
+    const manifestActive = publishedRanked.length > 0;
+    const publishedSet = new Set(publishedRanked);
+    const inCodeRest = pool.filter((ep) => !publishedSet.has(ep));
     const fullPool = [...publishedRanked, ...inCodeRest];
     // A fallback seat is only chosen when cc-shim recognizes the served model id
     // (local-model-names.js roster over local-sandbox-endpoints.json — the same check
@@ -753,12 +763,13 @@ async function main() {
         };
       } catch { /* unreadable roster: the guard is skipped, the id passes through */ }
     }
-    let result;
+    // The table row names both the endpoint and its qualified model id; the row's model
+    // overrides the env-derived id so the probe emits the gateway's qualified name when
+    // it serves it (probeLocalHealth keeps the first served id when the id is renamed).
+    let preferredInfo = null;
+    let preferredGuard = null;
     if (preferred) {
-      // The table row names both the endpoint and its qualified model id; the row's model
-      // overrides the env-derived id so the probe emits the gateway's qualified name when
-      // it serves it (probeLocalHealth keeps the first served id when the id is renamed).
-      const preferredInfo = endpointInfo(process.env, preferred);
+      preferredInfo = endpointInfo(process.env, preferred);
       const configuredModel = typeof roleRow.model === 'string' && roleRow.model ? roleRow.model : preferredInfo.model;
       if (typeof roleRow.model === 'string' && roleRow.model) preferredInfo.model = roleRow.model;
       // The qualified id passes through unguarded (the routing table's own model); any
@@ -766,10 +777,14 @@ async function main() {
       // serves — and the roster must judge it like a fallback seat's id, otherwise the
       // preferred probe accepts it and skips a healthy fallback, exposing dispatch to
       // [claude-code:unrecognized_model].
-      const preferredGuard = fallbackGuard
+      preferredGuard = fallbackGuard
         ? (endpoint, model) => (model === configuredModel ? null : fallbackGuard(endpoint, model))
         : null;
-      // Single-endpoint call: no rotation, no lease branch (probe context has no leaseConfig).
+    }
+    let result;
+    if (preferred && !manifestActive) {
+      // Empty list: the preferred seat is probed FIRST, alone. Single-endpoint call:
+      // no rotation, no lease branch (probe context has no leaseConfig).
       result = await chooseEndpoint(process.env, [preferred], { [preferred]: preferredInfo }, undefined, preferredGuard);
       if (!result.choose && fullPool.length) {
         const preferredDetail = result.detail || '';
@@ -778,7 +793,18 @@ async function main() {
         else result = { ...result, detail: `${preferredDetail || 'endpoint_not_ready'};fallback:${poolResult.detail || 'no_choice'}` };
       }
     } else {
-      result = await chooseEndpoint(process.env, fullPool, publishedKnown, undefined, fallbackGuard);
+      // Published list leads: one ordered call over the whole pool, manifest rank
+      // first. A seat the list names keeps the published model (publishedKnown); the
+      // preferred seat keeps its qualified-model pass-through, every other seat the
+      // roster gate.
+      const knownInfo = preferred && !publishedKnown[preferred]
+        ? { ...publishedKnown, [preferred]: preferredInfo }
+        : publishedKnown;
+      const seatGuard = (endpoint, model) => (
+        endpoint === preferred && preferredGuard
+          ? preferredGuard(endpoint, model)
+          : fallbackGuard ? fallbackGuard(endpoint, model) : null);
+      result = await chooseEndpoint(process.env, fullPool, knownInfo, undefined, seatGuard);
     }
     if (poolDoc) {
       // Source of the selection is visible: list version, what was chosen, and why each
@@ -789,7 +815,7 @@ async function main() {
         published: publishedOrder,
         skipped: poolDoc.skipped,
       };
-      const skipNote = result.detail || result.preferred_detail || '';
+      const skipNote = result.detail || result.preferred_detail || result.skipped || '';
       process.stderr.write(`local-impl-slot: model-pool source=${poolDoc.source} version=${poolDoc.version == null ? 'unset' : poolDoc.version}`
         + ` published=${publishedOrder.map((r) => r.endpoint).join(',') || 'none'}`
         + ` chose=${result.choose ? `${result.endpoint}/${result.model}` : 'none'}`

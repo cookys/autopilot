@@ -62,8 +62,9 @@ local_sandbox_endpoint_header() {
 
 # local_sandbox_endpoint_no_token <name>
 # Exit 0 when endpoints.<name>.no_token is true, or when the published model pool
-# lists <name> (a pool dispatch row carries no credential fields by validation —
-# lane identity is the seat proof, like the tracked no_token records).
+# lists <name> WITH a base_url (a pool dispatch row carries no credential fields
+# by validation — lane identity is the seat proof, like the tracked no_token
+# records; a row without a base_url grants nothing, Fleet 01MAEC9WN3 round 4).
 # Exit 1 otherwise.
 local_sandbox_endpoint_no_token() {
   local _here
@@ -81,7 +82,12 @@ local_sandbox_endpoint_no_token() {
     }
     process.exit(1);
   ' "$_here/local-sandbox-endpoints.json" "$1" && return 0
-  node "$_here/model-pool.js" pool-endpoint "$1" --field endpoint --endpoint-only >/dev/null 2>&1
+  # A published row grants no-token only when it carries a base_url: the tokenless
+  # probe needs an address to reach, and a row without one has nothing to serve
+  # (Fleet 01MAEC9WN3 round 4). A failed lookup (no row, unreadable pool) denies too.
+  local _pool_base
+  _pool_base="$(node "$_here/model-pool.js" pool-endpoint "$1" --field base_url --endpoint-only 2>/dev/null)" || return 1
+  [ -n "$_pool_base" ]
 }
 
 # local_sandbox_worktree_parent

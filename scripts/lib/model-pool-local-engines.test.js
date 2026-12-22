@@ -234,7 +234,13 @@ test('drops rows with a hostname, credentials, query, fragment or a secret field
 test('rank rotation: a3b full or unreachable selects the published engine; all failing goes to cloud fallback', async () => {
   const box = sandbox();
   const gw = await startGateway('glimmer-1.5');
-  const rows = [glimmerRow({ base_url: url(ip(127, 0, 0, 1), gw.port) })];
+  // A dead rank-5 row leads the published order: whichever seat is chosen after it
+  // (round 4 probes the preferred seat LAST), its skipped probe stays on the record.
+  const rows = [
+    { id: 'glimmer-2', model: 'glimmer-2', state: 'ok', max_concurrency: 5, free: 1,
+      dispatch: { endpoint: 'hyperion_gw', base_url: url(ip(10, 255, 255, 1), 1), rank: 5, roles: ['implementer'], family: 'meta', aliases: [] } },
+    glimmerRow({ base_url: url(ip(127, 0, 0, 1), gw.port) }),
+  ];
   writeFleetStub(box, writeDoc(box, baseDoc(rows)));
   // Async spawn: the fake gateway lives in THIS process, and a sync wait would block
   // its event loop, so the probe child could never get an answer.
@@ -603,4 +609,112 @@ test('a null row among published engines is dropped alone; the good rows stay us
   const hit = runCli(box, ['pool-endpoint', 'llmgw']);
   assert.equal(hit.status, 0, hit.stderr);
   assert.equal(JSON.parse(hit.stdout).base_url, url(ip(192, 168, 9, 10), 8780), 'resolution works despite the null row');
+});
+
+// ---------------------------------------------------------------------------
+// Review round 4 (Fleet 01MAEC9WN3ZTB4RSVJZH0F7F47): manifest rank governs the
+// whole probe order, bare unbracketed IPv6 hosts are rejected, a pool row
+// without base_url grants no no-token, and endpoint-name lookup goes through
+// model-pool's poolEndpoint. Each case is red when its fix is reverted.
+
+test('a published manifest outranks a healthy preferred seat; an empty manifest restores preferred-first', async () => {
+  const box = sandbox();
+  const gwA3b = await startGateway('qwen4-a3b'); // the routing table's preferred seat, healthy
+  const gwGlim = await startGateway('glimmer-1.5'); // the published row, healthy
+  writeFleetStub(box, writeDoc(box, baseDoc([glimmerRow({ base_url: url(ip(127, 0, 0, 1), gwGlim.port) })])));
+  const run = () => new Promise((resolve) => {
+    const child = spawn(process.execPath, [SLOT_JS, '--probe-only', '--role', 'implementer'], {
+      env: baseEnv(box, {
+        AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL: url(ip(127, 0, 0, 1), gwA3b.port),
+        AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TRANSPORT: 'plaintext-private',
+        AUTOPILOT_LOCAL_SLOT_RR_FILE: path.join(box.auto, 'rr.json'),
+      }),
+      encoding: 'utf8',
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('exit', () => resolve({ stdout, stderr }));
+  });
+  try {
+    const withList = await run();
+    const got = JSON.parse(withList.stdout);
+    assert.equal(got.choose, true, `${withList.stdout} ${withList.stderr}`);
+    assert.equal(got.endpoint, 'llmgw', 'the manifest rank order is probed before the healthy preferred seat');
+    // Negative control for the same fix: an EMPTY manifest keeps preferred-first.
+    fs.writeFileSync(path.join(box.auto, 'pool-doc.json'), JSON.stringify(baseDoc([])));
+    const emptyList = await run();
+    const got2 = JSON.parse(emptyList.stdout);
+    assert.equal(got2.choose, true, emptyList.stderr);
+    assert.equal(got2.endpoint, 'qwen4_35b_local', 'with no list the preferred seat is probed first');
+  } finally {
+    gwA3b.server.close();
+    gwGlim.server.close();
+  }
+});
+
+test('rows whose base_url is bare unbracketed IPv6 are dropped; the bracketed form of the same host passes', () => {
+  const box = sandbox();
+  const rows = [
+    { id: 'bare-no-port', model: 'm1', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_bare1', base_url: 'http://fd00::a', rank: 1, roles: ['implementer'], family: 'meta', aliases: [] } },
+    { id: 'bare-trailing-colon', model: 'm2', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_bare2', base_url: 'http://fc00::', rank: 2, roles: ['implementer'], family: 'meta', aliases: [] } },
+    { id: 'bracketed-twin', model: 'm3', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_brack', base_url: bracketed('fd00::a', 9000), rank: 3, roles: ['implementer'], family: 'meta', aliases: [] } },
+    glimmerRow(),
+  ];
+  writeFleetStub(box, writeDoc(box, baseDoc(rows)));
+  const cli = runCli(box, ['local-engines', 'implementer']);
+  const out = JSON.parse(cli.stdout);
+  assert.deepEqual(
+    out.skipped.map((s) => `${s.id}:${s.why}`).sort(),
+    ['bare-no-port:base_url_host', 'bare-trailing-colon:base_url_host'],
+    'each bare unbracketed IPv6 row is dropped with its reason');
+  assert.deepEqual(out.list.map((r) => r.id), ['bracketed-twin', 'glimmer-1.5'],
+    'the bracketed form of the same address survives — the IPv6 check applies to bracketed hosts only');
+});
+
+test('no-token: a pool row without base_url grants nothing; a failed lookup denies too', () => {
+  const box = sandbox();
+  const rows = [
+    // base_url is optional in a dispatch row (untracked endpoint name): the row is
+    // listed, but with no address to reach it must not hand out the tokenless lane.
+    { id: 'glimmer-2', model: 'glimmer-2', state: 'ok', max_concurrency: 3,
+      dispatch: { endpoint: 'no_base_gw', rank: 1, roles: ['implementer'], family: 'meta', aliases: [] } },
+    { id: 'with-base', model: 'glimmer-1.5', state: 'ok', max_concurrency: 3,
+      dispatch: { endpoint: 'hyperion_gw', base_url: url(ip(10, 1, 2, 3), 9000), rank: 2, roles: ['implementer'], family: 'meta', aliases: [] } },
+  ];
+  writeFleetStub(box, writeDoc(box, baseDoc(rows)));
+  const noToken = (env, name) => spawnSync('bash', ['-c',
+    `source ${JSON.stringify(ENDPOINT_SH_LIB)}; local_sandbox_endpoint_no_token ${name}`],
+    { env, encoding: 'utf8' });
+  assert.equal(noToken(baseEnv(box), 'no_base_gw').status, 1,
+    'a published row without base_url does not grant no-token');
+  assert.equal(noToken(baseEnv(box), 'hyperion_gw').status, 0,
+    'a published row with base_url still grants no-token');
+  // Negative control: a failed pool lookup (no row at all) denies as well.
+  const bare = sandbox();
+  writeFleetStub(bare, null);
+  assert.equal(noToken(baseEnv(bare), 'no_base_gw').status, 1,
+    'no readable pool means no no-token');
+});
+
+test('routing-table resolves a published engine by ENDPOINT name alone (poolEndpoint, no second matcher)', () => {
+  const box = sandbox();
+  // The row's endpoint name matches no id/model/alias column — only the endpoint
+  // column — so an endpoint-name lookup must still find the new engine.
+  const row = {
+    id: 'glimmer-2', model: 'glimmer-2', state: 'ok', max_concurrency: 5, free: 1,
+    dispatch: { endpoint: 'hyperion_gw', base_url: url(ip(10, 1, 2, 3), 9000), rank: 10, roles: ['implementer'], family: 'meta', aliases: [] },
+  };
+  writeFleetStub(box, writeDoc(box, baseDoc([row])));
+  const eng = runRoutingTable(box, ['implementer-engine', 'hyperion_gw']);
+  assert.equal(eng.status, 0, `endpoint-name lookup must find the published engine (${eng.stderr})`);
+  const got = JSON.parse(eng.stdout);
+  assert.equal(got.endpoint, 'hyperion_gw');
+  assert.equal(got.engine, 'glimmer-2');
+  assert.equal(got.sandbox, 'bwrap');
+  assert.equal(got.max_running, 5);
 });

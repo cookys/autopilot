@@ -44,7 +44,7 @@ NODE
 run_author() {
   # residue gate is per-phase explicit: never inherit the host's switch.
   local tmp_prune="${1:-}"
-  env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN \
+  env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u AUTOPILOT_RESIDUE_TMP_PRUNE \
     ${tmp_prune:+AUTOPILOT_RESIDUE_TMP_PRUNE="$tmp_prune"} \
     WORKER_MOUNT_FORCE_MODE=no_root AUTOPILOT_DISPATCH_MANIFEST=0 \
     AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=10 \

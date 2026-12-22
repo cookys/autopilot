@@ -14,6 +14,18 @@ const RESOLVE = path.join(ROOT, 'scripts', 'resolve-endpoint.sh');
 const ACCOUNT = os.userInfo().username;
 const MYUID = process.getuid();
 
+function gitEnvClean() {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) {
+    if (/^GIT_/.test(k)) delete env[k];
+  }
+  return env;
+}
+function gitIn(dir, args) {
+  return spawnSync('git', ['-C', dir, ...args], { env: gitEnvClean(), encoding: 'utf8', timeout: 15000 });
+}
+const REPO_HEAD_BEFORE = gitIn(ROOT, ['rev-parse', 'HEAD']).stdout.trim();
+
 const FAKE_GW_TOKEN = 'FAKE-NODE-MANAGED-TOKEN-3f91a2';
 const FAKE_LEGACY_TOKEN = 'FAKE-NODE-LEGACY-TOKEN-8c02d4';
 const FAKE_ENV_TOKEN = 'FAKE-NODE-OVERRIDE-TOKEN-5e77b1';
@@ -57,7 +69,10 @@ function makeFixture(name, opts = {}) {
   const gwUrl = opts.gwUrl || 'https://gateway.managed.invalid/anthropic';
   const directUrl = opts.directUrl || 'https://direct.legacy.invalid/anthropic';
   if (opts.legacy !== false) {
-    fs.writeFileSync(legacy, `AUTOPILOT_ENDPOINT_GLM_URL=${directUrl}\nAUTOPILOT_ENDPOINT_GLM_TOKEN=${FAKE_LEGACY_TOKEN}\n`, { mode: 0o600 });
+    const legacyBody = opts.legacyBody !== undefined
+      ? opts.legacyBody
+      : `AUTOPILOT_ENDPOINT_GLM_URL=${directUrl}\nAUTOPILOT_ENDPOINT_GLM_TOKEN=${FAKE_LEGACY_TOKEN}\n`;
+    fs.writeFileSync(legacy, legacyBody, { mode: 0o600 });
     fs.chmodSync(legacy, 0o600);
   }
   if (opts.managed !== false) {
@@ -95,6 +110,21 @@ function resolveCli(fx, extraEnv = {}, args = [], uid = MYUID) {
     timeout: 15000,
   });
   return r;
+}
+
+function resolveNamedCli(fx, name, extraEnv = {}, uid = MYUID) {
+  const env = {
+    PATH: process.env.PATH,
+    HOME: path.join(fx.dir, 'home'),
+    AUTOPILOT_ENDPOINTS_ENV: fx.legacy,
+    ...extraEnv,
+  };
+  const script = 'dir="$1"; root="$2"; uid="$3"; name="$4"; export RESOLVE_ENDPOINT_FUNCS_ONLY=1; . "$dir/resolve-endpoint.sh"; endpoints_file_fallback "$root" "$uid" || true; resolve_single "$name"; rc=$?; emit_result_json; exit "$rc"';
+  return spawnSync('bash', ['-c', script, '_', path.dirname(RESOLVE), fx.root, String(uid), name], {
+    env,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
 }
 
 function startServer() {
@@ -176,8 +206,8 @@ test('managed overrides via env/overlay/--base-url refused before any request (f
     assert.strictEqual(r.rejected, true);
     assert.strictEqual(r.reason, 'endpoint_override_refused');
     assert.strictEqual(r.error, 'endpoint_override_refused');
-    assert.strictEqual(env.AUTOPILOT_ENDPOINT_GLM_URL, undefined);
-    assert.ok(!env.AUTOPILOT_ENDPOINT_GLM_TOKEN);
+    assert.strictEqual(env.AUTOPILOT_ENDPOINT_GLM_URL, direct.url, 'refusal leaves caller env URL unchanged');
+    assert.strictEqual(env.AUTOPILOT_ENDPOINT_GLM_TOKEN, FAKE_ENV_TOKEN, 'refusal leaves caller env token unchanged');
     const diag = warns.join('\n');
     assert.match(diag, /endpoint_override_refused/);
     for (const v of [gw.url, direct.url, FAKE_ENV_TOKEN, FAKE_LEGACY_TOKEN, FAKE_GW_TOKEN]) {
@@ -199,6 +229,8 @@ test('managed overrides via env/overlay/--base-url refused before any request (f
     });
     assert.strictEqual(r2.rejected, true);
     assert.strictEqual(r2.reason, 'endpoint_override_refused');
+    assert.strictEqual(env2.AUTOPILOT_ENDPOINT_GLM_MODEL, 'direct-model', 'refusal leaves model env unchanged');
+    assert.strictEqual(env2.AUTOPILOT_ENDPOINT_GLM_TRANSPORT, 'plaintext-private', 'refusal leaves transport env unchanged');
 
     // --base-url / model override check (dispatch caller seam)
     const ov = loader.checkEndpointOverrides(
@@ -219,8 +251,8 @@ test('managed overrides via env/overlay/--base-url refused before any request (f
     // overlay override for this repo's key
     const repo = path.join(fx.dir, 'repo');
     fs.mkdirSync(repo, { recursive: true });
-    spawnSync('git', ['init', '-q'], { cwd: repo, timeout: 15000 });
-    spawnSync('git', ['remote', 'add', 'origin', 'https://example.com/managed.git'], { cwd: repo, timeout: 15000 });
+    gitIn(repo, ['init', '-q']);
+    gitIn(repo, ['remote', 'add', 'origin', 'https://example.com/managed.git']);
     const key = loader.repoKey(repo);
     assert.ok(key, 'repo key resolved');
     const baseDir = path.join(fx.dir, 'overlay-base');
@@ -344,6 +376,117 @@ test('token overrides remain allowed and are never printed', () => {
   assert.ok(!diag.includes(FAKE_LEGACY_TOKEN));
 });
 
+test('transition: managed qwen_local + legacy minimax/token coexist; overrides only managed endpoint', async () => {
+  const gw = await startServer();
+  const direct = await startServer();
+  try {
+    const fx = makeFixture('transition', {
+      gwUrl: gw.url,
+      directUrl: direct.url,
+      managedBody: `AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=${gw.url}\n`,
+      legacyBody: `AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=${direct.url}\n`
+        + `AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=${FAKE_LEGACY_TOKEN}\n`
+        + 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_MODEL=legacy-model\n'
+        + 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT=plaintext-private\n'
+        + `AUTOPILOT_ENDPOINT_MINIMAX_URL=${gw.url}\n`
+        + `AUTOPILOT_ENDPOINT_MINIMAX_TOKEN=${FAKE_LEGACY_TOKEN}\n`,
+    });
+    const warns = [];
+    const env = {};
+    const r = loader.loadEndpointsEnv({
+      path: fx.legacy, env, managedRoot: fx.root, managedUid: MYUID, warn: (m) => warns.push(m),
+    });
+    assert.strictEqual(r.rejected, false);
+    assert.strictEqual(r.endpointSource, 'managed');
+    assert.strictEqual(env.AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL, gw.url, 'managed qwen URL wins');
+    assert.strictEqual(env.AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN, FAKE_LEGACY_TOKEN, 'qwen token inherited from legacy');
+    assert.strictEqual(env.AUTOPILOT_ENDPOINT_QWEN_LOCAL_MODEL, undefined, 'legacy protected MODEL not adopted');
+    assert.strictEqual(env.AUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT, undefined, 'legacy protected TRANSPORT not adopted');
+    assert.strictEqual(env.AUTOPILOT_ENDPOINT_MINIMAX_URL, gw.url, 'legacy minimax URL loaded');
+    assert.strictEqual(env.AUTOPILOT_ENDPOINT_MINIMAX_TOKEN, FAKE_LEGACY_TOKEN, 'legacy minimax token loaded');
+    assert.deepStrictEqual(r.legacyOnly, ['minimax']);
+    assert.deepStrictEqual(r.legacy_only, ['minimax']);
+    assert.ok(r.drift.includes('AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL'));
+    assert.ok(r.drift.includes('AUTOPILOT_ENDPOINT_QWEN_LOCAL_MODEL'));
+    assert.ok(r.drift.includes('AUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT'));
+    assert.ok(!r.drift.includes('AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN'));
+    const diag = warns.join('\n');
+    for (const v of [gw.url, direct.url, FAKE_LEGACY_TOKEN, FAKE_GW_TOKEN]) {
+      assert.ok(!diag.includes(v), `transition diagnostics leaked ${v}`);
+    }
+
+    const q = resolveNamedCli(fx, 'qwen_local');
+    assert.strictEqual(q.status, 0, q.stderr);
+    const qDoc = JSON.parse(q.stdout);
+    assert.strictEqual(qDoc.endpoint_source, 'managed');
+    assert.strictEqual(qDoc.base_url, gw.url);
+    assert.strictEqual(qDoc.token_present, true);
+    assert.deepStrictEqual(qDoc.legacy_only, ['minimax']);
+    assert.ok(qDoc.drift.includes('AUTOPILOT_ENDPOINT_QWEN_LOCAL_MODEL'));
+    const m = resolveNamedCli(fx, 'minimax');
+    assert.strictEqual(m.status, 0, m.stderr);
+    const mDoc = JSON.parse(m.stdout);
+    assert.strictEqual(mDoc.base_url, gw.url);
+    assert.strictEqual(mDoc.token_present, true);
+    assert.deepStrictEqual(mDoc.legacy_only, ['minimax']);
+
+    // env override of another (legacy-only) endpoint is not refused
+    const env2 = { AUTOPILOT_ENDPOINT_MINIMAX_URL: direct.url };
+    const r2 = loader.loadEndpointsEnv({
+      path: fx.legacy, env: env2, managedRoot: fx.root, managedUid: MYUID, warn: () => {},
+    });
+    assert.strictEqual(r2.rejected, false, 'env minimax URL does not cause refusal');
+    assert.strictEqual(env2.AUTOPILOT_ENDPOINT_MINIMAX_URL, direct.url);
+    assert.strictEqual(env2.AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL, gw.url);
+    assert.strictEqual(env2.AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN, FAKE_LEGACY_TOKEN);
+    assert.deepStrictEqual(r2.legacyOnly, ['minimax']);
+
+    // env override of managed endpoint refuses and leaves caller env untouched
+    const env3 = {
+      AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: direct.url,
+      AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: FAKE_ENV_TOKEN,
+    };
+    const before3 = { ...env3 };
+    const r3 = loader.loadEndpointsEnv({
+      path: fx.legacy, env: env3, managedRoot: fx.root, managedUid: MYUID, warn: () => {},
+    });
+    assert.strictEqual(r3.rejected, true);
+    assert.strictEqual(r3.reason, 'endpoint_override_refused');
+    assert.deepStrictEqual(env3, before3, 'refusal leaves caller env unchanged');
+    assert.deepStrictEqual(r3.legacyOnly, ['minimax']);
+    const res3 = resolveNamedCli(fx, 'qwen_local', { AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: direct.url });
+    assert.notStrictEqual(res3.status, 0, 'resolver refuses qwen override');
+    assert.strictEqual(gw.hits, 0, 'fake gateway got 0 requests');
+    assert.strictEqual(direct.hits, 0, 'fake direct got 0 requests');
+  } finally {
+    await gw.close();
+    await direct.close();
+  }
+});
+
+test('negative control: dropping legacy read makes the transition minimax case red', () => {
+  const fx = makeFixture('transition-mutant', {
+    managedBody: 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=https://gw.transition.invalid\n',
+    legacyBody: 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=legtok\n'
+      + 'AUTOPILOT_ENDPOINT_MINIMAX_URL=https://mm.transition.invalid\n'
+      + 'AUTOPILOT_ENDPOINT_MINIMAX_TOKEN=mmtok\n',
+  });
+  const src = fs.readFileSync(path.join(__dirname, 'load-endpoints-env.js'), 'utf8');
+  const needle = 'const legacy = legacyEntriesForDrift(base) || {};';
+  assert.ok(src.includes(needle));
+  const mutant = src.replace(needle, 'const legacy = {};');
+  const mutPath = path.join(fx.dir, 'load-endpoints-env.transition-mutant.js');
+  fs.writeFileSync(mutPath, mutant);
+  const mut = require(mutPath);
+  const env = {};
+  const r = mut.loadEndpointsEnv({
+    path: fx.legacy, env, managedRoot: fx.root, managedUid: MYUID, warn: () => {},
+  });
+  assert.strictEqual(r.rejected, false);
+  assert.strictEqual(env.AUTOPILOT_ENDPOINT_MINIMAX_URL, undefined, 'NEG: minimax disappears without legacy read');
+  assert.strictEqual(env.AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN, undefined, 'NEG: qwen token fallback disappears');
+});
+
 test('negative control: removing managed gate rejection makes invalid managed file load', () => {
   const fx = makeFixture('mutant', { managedMode: 0o666 });
   const src = fs.readFileSync(path.join(__dirname, 'load-endpoints-env.js'), 'utf8');
@@ -362,4 +505,8 @@ test('negative control: removing managed gate rejection makes invalid managed fi
   });
   assert.strictEqual(r.rejected, false, 'NEG: mutant accepts the invalid managed file');
   assert.strictEqual(env.AUTOPILOT_ENDPOINT_GLM_URL, fx.gwUrl);
+});
+
+test('repo HEAD unchanged by these tests', () => {
+  assert.strictEqual(gitIn(ROOT, ['rev-parse', 'HEAD']).stdout.trim(), REPO_HEAD_BEFORE);
 });

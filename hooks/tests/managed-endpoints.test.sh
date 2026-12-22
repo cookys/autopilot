@@ -9,6 +9,7 @@ RESOLVE="$REPO_ROOT/scripts/resolve-endpoint.sh"
 WORK="$TEST_TMP/managed-endpoints"
 ACCOUNT="$(id -un)"
 MYUID="$(id -u)"
+REPO_HEAD_BEFORE="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 GW_PID=""; DIRECT_PID=""
 
 cleanup() {
@@ -89,12 +90,37 @@ load_sh() { # <script> <root> <uid> <envfile> [env assignments...]
     echo "TOKEN=[${AUTOPILOT_ENDPOINT_GLM_TOKEN:-}]"
     echo "MODEL=[${AUTOPILOT_ENDPOINT_GLM_MODEL:-}]"
     echo "TRANSPORT=[${AUTOPILOT_ENDPOINT_GLM_TRANSPORT:-}]"
+    echo "Q_URL=[${AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL:-}]"
+    echo "Q_TOKEN=[${AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN:-}]"
+    echo "Q_MODEL=[${AUTOPILOT_ENDPOINT_QWEN_LOCAL_MODEL:-}]"
+    echo "Q_TRANSPORT=[${AUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT:-}]"
+    echo "MM_URL=[${AUTOPILOT_ENDPOINT_MINIMAX_URL:-}]"
+    echo "MM_TOKEN=[${AUTOPILOT_ENDPOINT_MINIMAX_TOKEN:-}]"
     exit "$rc"
   ' 2>&1
 }
 
-probe_dispatch() { # <root> <uid> <envfile> <cwd> [env assignments...]
-  local root="$1" uid="$2" envfile="$3" cwd="$4"; shift 4
+load_sh_state() { # <script> <root> <uid> <envfile> <expected-token> [env assignments...]
+  local script="$1" root="$2" uid="$3" envfile="$4" expected="$5"; shift 5
+  env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$envfile" "$@" bash -c '
+    . "'"$script"'" || exit 99
+    autopilot_load_endpoints_env "'"$root"'" "'"$uid"'"
+    rc=$?
+    echo "RC=$rc"
+    echo "ERR=${_AE_ERROR:-}"
+    echo "URL=[${AUTOPILOT_ENDPOINT_GLM_URL:-}]"
+    echo "TOKEN_KEPT=$([ "${AUTOPILOT_ENDPOINT_GLM_TOKEN:-}" = "'"$expected"'" ] && echo yes || echo no)"
+    echo "MODEL=[${AUTOPILOT_ENDPOINT_GLM_MODEL:-}]"
+    echo "TRANSPORT=[${AUTOPILOT_ENDPOINT_GLM_TRANSPORT:-}]"
+    echo "Q_URL=[${AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL:-}]"
+    echo "Q_TOKEN=[${AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN:-}]"
+    echo "LEGACY=[${_AE_LEGACY_ONLY:-}]"
+    exit "$rc"
+  ' 2>"$WORK/state.err"
+}
+
+probe_resolve_named() { # <root> <uid> <envfile> <cwd> <name> [env assignments...]
+  local root="$1" uid="$2" envfile="$3" cwd="$4" name="$5"; shift 5
   local rc=0
   ( cd "$cwd" && env -i PATH="$BIN:$PATH" HOME="$WORK/home" AUTOPILOT_CONFIG_FILE="$WORK/cfg.json" \
       AUTOPILOT_ENDPOINTS_ENV="$envfile" "$@" bash -c '
@@ -106,7 +132,7 @@ probe_dispatch() { # <root> <uid> <envfile> <cwd> [env assignments...]
           resolve_single "$name"; rc=$?
           emit_result_json
           exit "$rc"
-        '"'"' _ "'"$REPO_ROOT/scripts"'" "'"$root"'" "'"$uid"'" glm 2>"'"$WORK/last.err"'")"
+        '"'"' _ "'"$REPO_ROOT/scripts"'" "'"$root"'" "'"$uid"'" "'"$name"'" 2>"'"$WORK/last.err"'")"
         rc=$?
         printf "%s" "$out" > "'"$WORK/last.out"'"
         exit "$rc"
@@ -121,6 +147,11 @@ probe_dispatch() { # <root> <uid> <envfile> <cwd> [env assignments...]
     ' "$WORK/last.out" >/dev/null 2>&1 || true
   fi
   return "$rc"
+}
+
+probe_dispatch() { # <root> <uid> <envfile> <cwd> [env assignments...]
+  local root="$1" uid="$2" envfile="$3" cwd="$4"; shift 4
+  probe_resolve_named "$root" "$uid" "$envfile" "$cwd" glm "$@"
 }
 
 hits() { local f="$WORK/$1.hits"; if [ -f "$f" ]; then cat "$f"; else printf '0'; fi; }
@@ -162,24 +193,25 @@ assert_eq "0" "$(hits direct)" "dispatch never hit the fake direct server"
 
 # ── 2. env / overlay / model+transport overrides refused before any request ──
 BEFORE_GW="$(hits gateway)"; BEFORE_D="$(hits direct)"
-out="$(load_sh "$SH" "$F1/root" "$MYUID" "$F1/legacy.env" AUTOPILOT_ENDPOINT_GLM_URL="$FAKE_DIRECT_URL" AUTOPILOT_ENDPOINT_GLM_TOKEN="$FAKE_ENV_TOKEN")"; rc=$?
+out="$(load_sh_state "$SH" "$F1/root" "$MYUID" "$F1/legacy.env" "$FAKE_ENV_TOKEN" AUTOPILOT_ENDPOINT_GLM_URL="$FAKE_DIRECT_URL" AUTOPILOT_ENDPOINT_GLM_TOKEN="$FAKE_ENV_TOKEN")"; rc=$?
 assert_exit_code "$rc" 1 "env URL override: loader refuses"
 assert_contains "$out" 'ERR=endpoint_override_refused' "env URL override: error code"
-assert_contains "$out" 'endpoint_override_refused' "env URL override: refusal line"
-assert_contains "$out" 'URL=[]' "env URL override: env cleared (no direct fallback)"
-assert_not_contains "$out" "$FAKE_DIRECT_URL" "env URL override: no URL value printed"
-assert_not_contains "$out" "$FAKE_ENV_TOKEN" "env URL override: no token value printed"
+assert_contains "$out" "URL=[$FAKE_DIRECT_URL]" "env URL override: caller env URL unchanged"
+assert_contains "$out" 'TOKEN_KEPT=yes' "env URL override: caller env token unchanged"
+assert_not_contains "$(cat "$WORK/state.err")" "$FAKE_DIRECT_URL" "env URL override: no URL value printed"
+assert_not_contains "$(cat "$WORK/state.err")" "$FAKE_ENV_TOKEN" "env URL override: no token value printed"
 probe_dispatch "$F1/root" "$MYUID" "$F1/legacy.env" "$WORK" AUTOPILOT_ENDPOINT_GLM_URL="$FAKE_DIRECT_URL" >/dev/null; rc=$?
 assert_exit_code "$rc" 1 "env URL override: resolve refuses"
 assert_contains "$(cat "$WORK/last.err")" 'endpoint_override_refused' "env URL override: resolve prints error code"
 assert_eq "$BEFORE_GW" "$(hits gateway)" "env URL override: gateway received 0 additional requests"
 assert_eq "$BEFORE_D" "$(hits direct)" "env URL override: direct server received 0 requests"
 
-out="$(load_sh "$SH" "$F1/root" "$MYUID" "$F1/legacy.env" AUTOPILOT_ENDPOINT_GLM_MODEL=direct-model AUTOPILOT_ENDPOINT_GLM_TRANSPORT=plaintext-private)"; rc=$?
+out="$(load_sh_state "$SH" "$F1/root" "$MYUID" "$F1/legacy.env" "" AUTOPILOT_ENDPOINT_GLM_MODEL=direct-model AUTOPILOT_ENDPOINT_GLM_TRANSPORT=plaintext-private)"; rc=$?
 assert_exit_code "$rc" 1 "env model/transport override: loader refuses"
 assert_contains "$out" 'ERR=endpoint_override_refused' "env model/transport override: error code"
-assert_contains "$out" 'endpoint_override_refused' "env model/transport override: prints code"
-assert_not_contains "$out" "$FAKE_DIRECT_URL" "env model/transport override: no URL value printed"
+assert_contains "$out" 'MODEL=[direct-model]' "env model/transport override: caller env model unchanged"
+assert_contains "$out" 'TRANSPORT=[plaintext-private]' "env model/transport override: caller env transport unchanged"
+assert_not_contains "$(cat "$WORK/state.err")" "$FAKE_DIRECT_URL" "env model/transport override: no URL value printed"
 
 # overlay override for the repo's key
 OV_REPO="$WORK/ovrepo"; mkdir -p "$OV_REPO"
@@ -288,4 +320,68 @@ mut_out="$(load_sh "$WORK/mut/load-endpoints-env.sh" "$F_W/root" "$MYUID" "$F_W/
 assert_exit_code "$mut_rc" 0 "NEG: without gate rejection the writable managed file loads"
 assert_contains "$mut_out" "URL=[$FAKE_GW_URL]" "NEG: mutant returns managed value instead of refusing"
 
+# ── 7. transition period: managed qwen_local + legacy minimax/token coexist ──
+make_transition_fixture() {
+  local name="$1"
+  local d="$WORK/$name"
+  rm -rf "$d"
+  mkdir -p "$d/root/$ACCOUNT" "$d/home/.autopilot"
+  printf 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=%s\n' "$FAKE_GW_URL" > "$d/root/$ACCOUNT/endpoints.env"
+  chmod 600 "$d/root/$ACCOUNT/endpoints.env"
+  printf 'AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=%s\nAUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=%s\nAUTOPILOT_ENDPOINT_QWEN_LOCAL_MODEL=legacy-model\nAUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT=plaintext-private\nAUTOPILOT_ENDPOINT_MINIMAX_URL=%s\nAUTOPILOT_ENDPOINT_MINIMAX_TOKEN=%s\n' \
+    "$FAKE_DIRECT_URL" "$FAKE_LEGACY_TOKEN" "$FAKE_GW_URL" "$FAKE_LEGACY_TOKEN" > "$d/legacy.env"
+  chmod 600 "$d/legacy.env"
+  lock_fixture "$d"
+  printf '%s' "$d"
+}
+FT="$(make_transition_fixture transition)"
+out="$(load_sh "$SH" "$FT/root" "$MYUID" "$FT/legacy.env")"; rc=$?
+assert_exit_code "$rc" 0 "transition: loader succeeds"
+assert_contains "$out" "Q_URL=[$FAKE_GW_URL]" "transition: managed qwen URL wins"
+assert_contains "$out" "Q_TOKEN=[$FAKE_LEGACY_TOKEN]" "transition: qwen token inherited from legacy"
+assert_contains "$out" 'Q_MODEL=[]' "transition: legacy-only protected MODEL not adopted"
+assert_contains "$out" 'Q_TRANSPORT=[]' "transition: legacy-only protected TRANSPORT not adopted"
+assert_contains "$out" "MM_URL=[$FAKE_GW_URL]" "transition: legacy minimax URL still loaded"
+assert_contains "$out" "MM_TOKEN=[$FAKE_LEGACY_TOKEN]" "transition: legacy minimax token still loaded"
+probe_resolve_named "$FT/root" "$MYUID" "$FT/legacy.env" "$WORK" qwen_local >/dev/null; rc=$?
+assert_exit_code "$rc" 0 "transition: qwen_local resolves"
+assert_contains "$(cat "$WORK/last.out")" '"base_url":"'"$FAKE_GW_URL"'"' "transition: qwen_local uses managed URL"
+assert_contains "$(cat "$WORK/last.out")" '"token_present":true' "transition: qwen_local token present from legacy"
+assert_contains "$(cat "$WORK/last.out")" '"legacy_only":["minimax"]' "transition: legacy_only lists minimax only"
+assert_contains "$(cat "$WORK/last.out")" '"AUTOPILOT_ENDPOINT_QWEN_LOCAL_MODEL"' "transition: protected legacy key reported as drift"
+probe_resolve_named "$FT/root" "$MYUID" "$FT/legacy.env" "$WORK" minimax >/dev/null; rc=$?
+assert_exit_code "$rc" 0 "transition: minimax still usable"
+assert_contains "$(cat "$WORK/last.out")" '"base_url":"'"$FAKE_GW_URL"'"' "transition: minimax uses legacy URL"
+assert_contains "$(cat "$WORK/last.out")" '"token_present":true' "transition: minimax token from legacy"
+
+# env override of another (legacy-only) endpoint does not refuse
+out="$(load_sh "$SH" "$FT/root" "$MYUID" "$FT/legacy.env" AUTOPILOT_ENDPOINT_MINIMAX_URL="$FAKE_DIRECT_URL")"; rc=$?
+assert_exit_code "$rc" 0 "env minimax override: not refused"
+assert_contains "$out" 'ERR=' "env minimax override: no error"
+assert_contains "$out" "MM_URL=[$FAKE_DIRECT_URL]" "env minimax override: env value wins"
+assert_contains "$out" "Q_URL=[$FAKE_GW_URL]" "env minimax override: managed qwen unchanged"
+
+# env override of managed endpoint refuses before any request; caller env unchanged
+BEFORE_GW="$(hits gateway)"; BEFORE_D="$(hits direct)"
+out="$(load_sh_state "$SH" "$FT/root" "$MYUID" "$FT/legacy.env" "" AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="$FAKE_DIRECT_URL")"; rc=$?
+assert_exit_code "$rc" 1 "env qwen override: refused"
+assert_contains "$out" 'ERR=endpoint_override_refused' "env qwen override: error code"
+assert_contains "$out" "Q_URL=[$FAKE_DIRECT_URL]" "env qwen override: caller env unchanged"
+assert_contains "$out" 'Q_TOKEN=[]' "env qwen override: no values filled on refusal"
+probe_resolve_named "$FT/root" "$MYUID" "$FT/legacy.env" "$WORK" qwen_local AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="$FAKE_DIRECT_URL" >/dev/null; rc=$?
+assert_exit_code "$rc" 1 "env qwen override: resolve refuses"
+assert_contains "$(cat "$WORK/last.err")" 'endpoint_override_refused' "env qwen override: resolve reports refusal"
+assert_eq "$BEFORE_GW" "$(hits gateway)" "env qwen override: fake gateway got 0 requests"
+assert_eq "$BEFORE_D" "$(hits direct)" "env qwen override: fake direct got 0 requests"
+
+# ── 8. negative control: dropping legacy read makes the transition case red ──
+mkdir -p "$WORK/mut2"
+sed_mutant "$SH" "$WORK/mut2/load-endpoints-env.sh" \
+  's|_autopilot_endpoints_legacy_map_for_drift "$base" _l|_l=()|' \
+  || fail "transition negative control mutation did not apply"
+mut_out="$(load_sh "$WORK/mut2/load-endpoints-env.sh" "$FT/root" "$MYUID" "$FT/legacy.env")"; mut_rc=$?
+assert_exit_code "$mut_rc" 0 "NEG transition: mutant still loads"
+assert_contains "$mut_out" 'MM_URL=[]' "NEG transition: without legacy read minimax disappears (red)"
+
+assert_eq "$REPO_HEAD_BEFORE" "$(git -C "$REPO_ROOT" rev-parse HEAD)" "tests did not move this repo's HEAD"
 finalize_test

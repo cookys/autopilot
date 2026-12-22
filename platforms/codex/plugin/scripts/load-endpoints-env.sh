@@ -65,6 +65,31 @@ _autopilot_endpoints_key_protected() {
   return 1
 }
 
+# _autopilot_endpoints_named_key <key> — classify AUTOPILOT_ENDPOINT_<NAME>_<SUFFIX>.
+# Sets _AE_NAMED_NAME (uppercase) and _AE_NAMED_SUFFIX; returns 0 for a named endpoint key.
+_autopilot_endpoints_named_key() {
+  local key="$1" base suffix
+  case "$key" in
+    AUTOPILOT_ENDPOINT_*_TOKEN_FILE) suffix="_TOKEN_FILE" ;;
+    AUTOPILOT_ENDPOINT_*_URL) suffix="_URL" ;;
+    AUTOPILOT_ENDPOINT_*_TOKEN) suffix="_TOKEN" ;;
+    AUTOPILOT_ENDPOINT_*_TRANSPORT) suffix="_TRANSPORT" ;;
+    AUTOPILOT_ENDPOINT_*_MODEL) suffix="_MODEL" ;;
+    *) return 1 ;;
+  esac
+  base="${key#AUTOPILOT_ENDPOINT_}"
+  base="${base%"$suffix"}"
+  [[ "$base" =~ ^[A-Za-z0-9_]+$ ]] || return 1
+  _AE_NAMED_NAME="${base^^}"
+  _AE_NAMED_SUFFIX="$suffix"
+  return 0
+}
+
+_autopilot_endpoints_named_protected_suffix() {
+  case "$1" in _URL|_MODEL|_TRANSPORT) return 0 ;; esac
+  return 1
+}
+
 # _autopilot_dir_writable_by_me <dir> — 0 when this account can write <dir> via owner/group/other
 # bits. Evaluated manually (not `[ -w ]`) so it behaves the same under root test runs as Node.
 _autopilot_dir_writable_by_me() {
@@ -136,16 +161,6 @@ _autopilot_managed_gate_ok() {
     dir="$parent"
   done
   return 0
-}
-
-# Remove every allowlisted endpoint key from the current environment (used on a managed
-# refusal so an ignored return code cannot continue with an attacker-supplied override).
-_autopilot_endpoints_clear_env() {
-  local _k
-  while IFS= read -r _k; do
-    [ -n "$_k" ] || continue
-    if _autopilot_endpoints_key_allowed "$_k"; then unset "$_k" 2>/dev/null || true; fi
-  done < <(compgen -v 2>/dev/null || true)
 }
 
 # Allowlisted credential var NAMES. Anything not matching is silently ignored by the parser.
@@ -320,9 +335,9 @@ _autopilot_endpoints_load_file() {
 # autopilot_load_endpoints_env — populate the endpoint credential env from the authoritative
 # managed file when present; otherwise from the by-user BASE file and (opt-in) per-repo OVERLAY.
 # Test-only parameters inject the managed root / required owner uid (production uses constants).
-# Sets _AE_SOURCE (managed|legacy), _AE_DRIFT (space-separated drift keys), _AE_DRIFT_KEYS (array)
-# and _AE_ERROR (empty on success; a code when refused by managed policy). Returns 0 on
-# success/no-op, 1 on a rejection.
+# Sets _AE_SOURCE (managed|legacy), _AE_DRIFT (space-separated drift keys), _AE_DRIFT_KEYS (array),
+# _AE_LEGACY_ONLY (space-separated legacy-only endpoint names) and _AE_ERROR (empty on success;
+# a code when refused by managed policy). Returns 0 on success/no-op, 1 on a rejection.
 autopilot_load_endpoints_env() {
   set +x
   local managed_root="${1:-$(_autopilot_managed_root_default)}"
@@ -332,55 +347,29 @@ autopilot_load_endpoints_env() {
   local base="${AUTOPILOT_ENDPOINTS_ENV:-${HOME:-}/.autopilot/endpoints.env}"
   local managed_file
   AUTOPILOT_ENDPOINTS_LOADED=""; _AUTOPILOT_LOADED_ACC=""
-  _AE_SOURCE="legacy"; _AE_DRIFT=""; _AE_ERROR=""; _AE_REFUSAL_REASON=""; _AE_DRIFT_KEYS=()
+  _AE_SOURCE="legacy"; _AE_DRIFT=""; _AE_LEGACY_ONLY=""; _AE_ERROR=""; _AE_REFUSAL_REASON=""; _AE_DRIFT_KEYS=()
   managed_file="$(_autopilot_managed_endpoints_file "$managed_root" "$managed_account")"
 
-  # Managed file present (valid or not) takes over completely — no fallback to the legacy file.
+  # Managed file present (valid or not) takes over the endpoints it defines; the legacy file is
+  # still read for legacy-only endpoints and token fallback (transition period).
   if [ -L "$managed_file" ] || [ -e "$managed_file" ]; then
     _AE_SOURCE="managed"
     if ! _autopilot_managed_gate_ok "$managed_file" "$managed_root" "$managed_uid"; then
       _AE_ERROR="managed_endpoints_refused"
       _AE_REFUSAL_REASON="${_AE_MANAGED_REFUSE_REASON:-managed_unqualified}"
-      _autopilot_endpoints_clear_env
       return 1
     fi
-    local -A _m=() _l=() _ov=()
-    local k
+    local -A _m=() _l=() _ov=() _managed_names=() _legacy_names=() _drift_set=()
+    local k name
     _autopilot_endpoints_parse_map "$managed_file" _m
     _autopilot_endpoints_legacy_map_for_drift "$base" _l
 
-    # Drift: same key present on both sides with different values. Report key + sha256[:8]
-    # only, never the values; authoritative value wins.
-    local -a drift=()
-    if [ "${#_m[@]}" -gt 0 ]; then
-      while IFS= read -r k; do
-        [ -n "$k" ] || continue
-        if [ "${_l[$k]+x}" = x ] && [ "${_m[$k]}" != "${_l[$k]}" ]; then
-          drift+=("$k")
-        fi
-      done < <(printf '%s\n' "${!_m[@]}" | LC_ALL=C sort)
-    fi
-    _AE_DRIFT_KEYS=("${drift[@]}")
-    local joined=""
-    for k in "${_AE_DRIFT_KEYS[@]+"${_AE_DRIFT_KEYS[@]}"}"; do
-      joined="${joined:+$joined }$k"
-      printf 'load-endpoints-env: DRIFT %s managed=%s legacy=%s\n' \
-        "$k" "$(_autopilot_sha256_8 "${_m[$k]}")" "$(_autopilot_sha256_8 "${_l[$k]}")" >&2
+    for k in "${!_m[@]}"; do
+      if _autopilot_endpoints_named_key "$k"; then
+        _managed_names["$_AE_NAMED_NAME"]=1
+      fi
     done
-    _AE_DRIFT="$joined"
 
-    # Environment overrides of protected keys must equal the managed value.
-    local -a refused=()
-    while IFS= read -r k; do
-      [ -n "$k" ] || continue
-      _autopilot_endpoints_key_protected "$k" || continue
-      local cur="${!k-}"
-      [ -n "$cur" ] || continue
-      if [ "$cur" != "${_m[$k]:-}" ]; then refused+=("$k"); fi
-    done < <(compgen -v 2>/dev/null | LC_ALL=C sort -u || true)
-
-    # Opt-in per-repo overlay (legacy location) is still parsed, but protected keys that differ
-    # from the managed file are refused; token keys remain overridable (exempt).
     local overlaydir; overlaydir="$(dirname "$base")/endpoints.d"
     if [ -d "$overlaydir" ]; then
       local repo_key overlayfile
@@ -394,11 +383,93 @@ autopilot_load_endpoints_env() {
         fi
       fi
     fi
+
+    for k in "${!_l[@]}" "${!_ov[@]}"; do
+      if _autopilot_endpoints_named_key "$k"; then
+        name="$_AE_NAMED_NAME"
+        if [ -z "${_managed_names[$name]+x}" ]; then
+          _legacy_names["${name,,}"]=1
+        fi
+      fi
+    done
+
+    # Drift: same key present on both sides with different values, or a protected key the
+    # legacy file carries for a managed endpoint but the managed file does not write.
+    for k in "${!_m[@]}"; do
+      if [ "${_l[$k]+x}" = x ] && [ "${_m[$k]}" != "${_l[$k]}" ]; then
+        _drift_set["$k"]=1
+      fi
+    done
+    for k in "${!_l[@]}"; do
+      if _autopilot_endpoints_named_key "$k"; then
+        name="$_AE_NAMED_NAME"
+        if [ -n "${_managed_names[$name]+x}" ] && [ "${_m[$k]+x}" != x ] && _autopilot_endpoints_key_protected "$k"; then
+          _drift_set["$k"]=1
+        fi
+      fi
+    done
+    local -a drift=()
+    if [ "${#_drift_set[@]}" -gt 0 ]; then
+      while IFS= read -r k; do
+        [ -n "$k" ] || continue
+        drift+=("$k")
+      done < <(printf '%s\n' "${!_drift_set[@]}" | LC_ALL=C sort)
+    fi
+    _AE_DRIFT_KEYS=("${drift[@]}")
+    local joined=""
+    for k in "${_AE_DRIFT_KEYS[@]+"${_AE_DRIFT_KEYS[@]}"}"; do
+      joined="${joined:+$joined }$k"
+      if [ "${_m[$k]+x}" = x ] && [ "${_l[$k]+x}" = x ]; then
+        printf 'load-endpoints-env: DRIFT %s managed=%s legacy=%s\n' \
+          "$k" "$(_autopilot_sha256_8 "${_m[$k]}")" "$(_autopilot_sha256_8 "${_l[$k]}")" >&2
+      else
+        printf 'load-endpoints-env: DRIFT %s managed=absent legacy=%s\n' \
+          "$k" "$(_autopilot_sha256_8 "${_l[$k]}")" >&2
+      fi
+    done
+    _AE_DRIFT="$joined"
+
+    local legacy_only="" lname
+    if [ "${#_legacy_names[@]}" -gt 0 ]; then
+      while IFS= read -r lname; do
+        [ -n "$lname" ] || continue
+        legacy_only="${legacy_only:+$legacy_only }$lname"
+      done < <(printf '%s\n' "${!_legacy_names[@]}" | LC_ALL=C sort)
+    fi
+    _AE_LEGACY_ONLY="$legacy_only"
+
+    # Environment overrides of protected keys are refused only for managed endpoints (and for
+    # non-named keys the managed file writes). Other endpoints keep legacy behavior.
+    local -a refused=()
+    while IFS= read -r k; do
+      [ -n "$k" ] || continue
+      _autopilot_endpoints_key_protected "$k" || continue
+      local cur="${!k-}"
+      [ -n "$cur" ] || continue
+      if _autopilot_endpoints_named_key "$k"; then
+        name="$_AE_NAMED_NAME"
+        if [ -n "${_managed_names[$name]+x}" ] && [ "$cur" != "${_m[$k]-}" ]; then
+          refused+=("$k")
+        fi
+      else
+        if [ "${_m[$k]+x}" = x ] && [ "$cur" != "${_m[$k]}" ]; then refused+=("$k"); fi
+      fi
+    done < <(compgen -v 2>/dev/null | LC_ALL=C sort -u || true)
+
+    # Opt-in per-repo overlay (legacy location): protected keys for managed endpoints (or
+    # managed non-named keys) that differ are refused; other endpoints keep legacy behavior.
     if [ "${#_ov[@]}" -gt 0 ]; then
       while IFS= read -r k; do
         [ -n "$k" ] || continue
         _autopilot_endpoints_key_protected "$k" || continue
-        if [ "${_ov[$k]}" != "${_m[$k]:-}" ]; then refused+=("$k"); fi
+        if _autopilot_endpoints_named_key "$k"; then
+          name="$_AE_NAMED_NAME"
+          if [ -n "${_managed_names[$name]+x}" ] && [ "${_ov[$k]}" != "${_m[$k]-}" ]; then
+            refused+=("$k")
+          fi
+        else
+          if [ "${_m[$k]+x}" = x ] && [ "${_ov[$k]}" != "${_m[$k]}" ]; then refused+=("$k"); fi
+        fi
       done < <(printf '%s\n' "${!_ov[@]}" | LC_ALL=C sort)
     fi
     if [ "${#refused[@]}" -gt 0 ]; then
@@ -408,28 +479,36 @@ autopilot_load_endpoints_env() {
       _AE_ERROR="endpoint_override_refused"
       _AE_REFUSAL_REASON="$refused_list"
       printf 'load-endpoints-env: endpoint_override_refused: %s\n' "$refused_list" >&2
-      _autopilot_endpoints_clear_env
       return 1
     fi
 
-    # Apply overlay (token keys may win) then managed values (fill gaps; env keeps precedence).
-    if [ "${#_ov[@]}" -gt 0 ]; then
+    # Apply values without touching existing env vars (env wins; fill gaps only).
+    # Managed keys are authoritative; managed-endpoint token keys fall back to overlay then
+    # legacy; legacy-only endpoints and non-managed keys keep the old overlay > base order.
+    local -A _all=()
+    for k in "${!_m[@]}" "${!_ov[@]}" "${!_l[@]}"; do _all["$k"]=1; done
+    if [ "${#_all[@]}" -gt 0 ]; then
       while IFS= read -r k; do
         [ -n "$k" ] || continue
+        local val="" have=0
+        if [ "${_m[$k]+x}" = x ]; then
+          val="${_m[$k]}"; have=1
+        elif _autopilot_endpoints_named_key "$k" && [ -n "${_managed_names[$_AE_NAMED_NAME]+x}" ]; then
+          _autopilot_endpoints_named_protected_suffix "$_AE_NAMED_SUFFIX" && continue
+          if [ "${_ov[$k]+x}" = x ]; then val="${_ov[$k]}"; have=1
+          elif [ "${_l[$k]+x}" = x ]; then val="${_l[$k]}"; have=1
+          fi
+        else
+          if [ "${_ov[$k]+x}" = x ]; then val="${_ov[$k]}"; have=1
+          elif [ "${_l[$k]+x}" = x ]; then val="${_l[$k]}"; have=1
+          fi
+        fi
+        [ "$have" -eq 1 ] || continue
         if [ -z "${!k:-}" ]; then
-          export "$k=${_ov[$k]}"
+          export "$k=$val"
           _AUTOPILOT_LOADED_ACC="${_AUTOPILOT_LOADED_ACC:+$_AUTOPILOT_LOADED_ACC }$k"
         fi
-      done < <(printf '%s\n' "${!_ov[@]}" | LC_ALL=C sort)
-    fi
-    if [ "${#_m[@]}" -gt 0 ]; then
-      while IFS= read -r k; do
-        [ -n "$k" ] || continue
-        if [ -z "${!k:-}" ]; then
-          export "$k=${_m[$k]}"
-          _AUTOPILOT_LOADED_ACC="${_AUTOPILOT_LOADED_ACC:+$_AUTOPILOT_LOADED_ACC }$k"
-        fi
-      done < <(printf '%s\n' "${!_m[@]}" | LC_ALL=C sort)
+      done < <(printf '%s\n' "${!_all[@]}" | LC_ALL=C sort)
     fi
     AUTOPILOT_ENDPOINTS_LOADED="$_AUTOPILOT_LOADED_ACC"
     return 0

@@ -104,7 +104,7 @@ RESULT_NAME=""; RESULT_BASE_URL=""; RESULT_BASE_URL_SOURCE=""; RESULT_TOKEN_ENV=
 RESULT_TOKEN_PRESENT="false"; RESULT_URL_SAFE="false"; RESULT_READY="false"
 RESULT_SOURCE=""; RESULT_MISSING=(); RESULT_TRANSPORT=""
 RESULT_TOKEN_SOURCE=""; RESULT_TOKEN_FILE_ERROR=""
-ENDPOINT_SOURCE="legacy"; ENDPOINT_DRIFT=(); ENDPOINT_REFUSED=0; ENDPOINT_REFUSAL_CODE=""
+ENDPOINT_SOURCE="legacy"; ENDPOINT_DRIFT=(); ENDPOINT_LEGACY_ONLY=(); ENDPOINT_REFUSED=0; ENDPOINT_REFUSAL_CODE=""
 
 # _ipv4_octets_ok <a.b.c.d> -> 0 iff every octet is CANONICAL decimal 0..255. Zero-padded
 # octets are REJECTED, not normalized: WHATWG URL parsing (Node, browsers, curl) reads a
@@ -229,21 +229,26 @@ endpoints_file_fallback() {
   local managed_uid="${2:-$(_autopilot_managed_uid_default)}"
   local managed_account="${3:-$(_autopilot_managed_account_name)}"
   local managed_file
-  ENDPOINT_SOURCE="legacy"; ENDPOINT_DRIFT=(); ENDPOINT_REFUSED=0; ENDPOINT_REFUSAL_CODE=""
+  ENDPOINT_SOURCE="legacy"; ENDPOINT_DRIFT=(); ENDPOINT_LEGACY_ONLY=(); ENDPOINT_REFUSED=0; ENDPOINT_REFUSAL_CODE=""
   managed_file="$(_autopilot_managed_endpoints_file "$managed_root" "$managed_account")"
   if [ -L "$managed_file" ] || [ -e "$managed_file" ]; then
     ENDPOINT_SOURCE="managed"
     if autopilot_load_endpoints_env "$managed_root" "$managed_uid" "$managed_account"; then
-      local _drift_keys="${_AE_DRIFT:-}"
+      local _drift_keys="${_AE_DRIFT:-}" _legacy_keys="${_AE_LEGACY_ONLY:-}"
       ENDPOINT_DRIFT=()
       if [ -n "$_drift_keys" ]; then
         IFS=' ' read -r -a ENDPOINT_DRIFT <<< "$_drift_keys"
+      fi
+      ENDPOINT_LEGACY_ONLY=()
+      if [ -n "$_legacy_keys" ]; then
+        IFS=' ' read -r -a ENDPOINT_LEGACY_ONLY <<< "$_legacy_keys"
       fi
       return 0
     fi
     ENDPOINT_REFUSED=1
     ENDPOINT_REFUSAL_CODE="${_AE_ERROR:-managed_endpoints_refused}"
     ENDPOINT_DRIFT=()
+    ENDPOINT_LEGACY_ONLY=()
     return 1
   fi
   local f="${AUTOPILOT_ENDPOINTS_ENV:-${HOME:-}/.autopilot/endpoints.env}"
@@ -383,13 +388,16 @@ resolve_single() {
 }
 
 emit_result_json() {
-  local drift_json
+  local drift_json legacy_only_json=""
   drift_json="$(json_array ${ENDPOINT_DRIFT[@]+"${ENDPOINT_DRIFT[@]}"})"
-  printf '{"name":"%s","base_url":"%s","base_url_source":"%s","token_env":"%s","token_present":%s,"token_source":"%s","token_file_error":"%s","url_safe":%s,"transport_security":"%s","ready":%s,"missing":%s,"source":"%s","endpoint_source":"%s","drift":%s}\n' \
+  if [ "$ENDPOINT_SOURCE" = "managed" ]; then
+    legacy_only_json=",\"legacy_only\":$(json_array ${ENDPOINT_LEGACY_ONLY[@]+"${ENDPOINT_LEGACY_ONLY[@]}"})"
+  fi
+  printf '{"name":"%s","base_url":"%s","base_url_source":"%s","token_env":"%s","token_present":%s,"token_source":"%s","token_file_error":"%s","url_safe":%s,"transport_security":"%s","ready":%s,"missing":%s,"source":"%s","endpoint_source":"%s","drift":%s%s}\n' \
     "$(json_escape "$RESULT_NAME")" "$(json_escape "$RESULT_BASE_URL")" "$(json_escape "$RESULT_BASE_URL_SOURCE")" \
     "$(json_escape "$RESULT_TOKEN_ENV")" "$RESULT_TOKEN_PRESENT" "$RESULT_TOKEN_SOURCE" "$RESULT_TOKEN_FILE_ERROR" "$RESULT_URL_SAFE" "$(json_escape "$RESULT_TRANSPORT")" "$RESULT_READY" \
     "$(json_array "${RESULT_MISSING[@]}")" "$(json_escape "$RESULT_SOURCE")" \
-    "$(json_escape "$ENDPOINT_SOURCE")" "$drift_json"
+    "$(json_escape "$ENDPOINT_SOURCE")" "$drift_json" "$legacy_only_json"
 }
 
 # Library mode: resolve-review-loop.sh sources the host classifiers and returns
@@ -443,10 +451,14 @@ SEEN["minimax"]=1
 
 declare -a ready_json=()
 list_drift_json="$(json_array ${ENDPOINT_DRIFT[@]+"${ENDPOINT_DRIFT[@]}"})"
+list_legacy_only_json=""
+if [ "$ENDPOINT_SOURCE" = "managed" ]; then
+  list_legacy_only_json=",\"legacy_only\":$(json_array ${ENDPOINT_LEGACY_ONLY[@]+"${ENDPOINT_LEGACY_ONLY[@]}"})"
+fi
 while IFS= read -r nm; do
   [ -z "$nm" ] && continue
   if resolve_single "$nm"; then
-    ready_json+=("{\"name\":\"$(json_escape "$RESULT_NAME")\",\"base_url\":\"$(json_escape "$RESULT_BASE_URL")\",\"transport_security\":\"$(json_escape "$RESULT_TRANSPORT")\",\"source\":\"$(json_escape "$RESULT_SOURCE")\",\"endpoint_source\":\"$(json_escape "$ENDPOINT_SOURCE")\",\"drift\":$list_drift_json}")
+    ready_json+=("{\"name\":\"$(json_escape "$RESULT_NAME")\",\"base_url\":\"$(json_escape "$RESULT_BASE_URL")\",\"transport_security\":\"$(json_escape "$RESULT_TRANSPORT")\",\"source\":\"$(json_escape "$RESULT_SOURCE")\",\"endpoint_source\":\"$(json_escape "$ENDPOINT_SOURCE")\",\"drift\":$list_drift_json$list_legacy_only_json}")
   fi
 done < <(printf '%s\n' "${!SEEN[@]}" | sort)
 

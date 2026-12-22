@@ -94,6 +94,16 @@ function keyProtected(key) {
   return /^AUTOPILOT_ENDPOINT_[A-Za-z0-9_]+_(URL|MODEL|TRANSPORT)$/.test(key);
 }
 
+function namedKeyInfo(key) {
+  const m = /^AUTOPILOT_ENDPOINT_([A-Za-z0-9_]+)_(TOKEN_FILE|URL|TOKEN|TRANSPORT|MODEL)$/.exec(key);
+  if (!m) return null;
+  return { name: m[1].toUpperCase(), suffix: m[2] };
+}
+
+function namedProtectedSuffix(suffix) {
+  return suffix === 'URL' || suffix === 'MODEL' || suffix === 'TRANSPORT';
+}
+
 function parseEntriesText(content) {
   const entries = {};
   for (const raw of content.split('\n')) {
@@ -236,12 +246,6 @@ function sha256_8(value) {
   return crypto.createHash('sha256').update(String(value), 'utf8').digest('hex').slice(0, 8);
 }
 
-function clearAllowedEnv(env) {
-  for (const key of Object.keys(env)) {
-    if (keyAllowed(key)) delete env[key];
-  }
-}
-
 function floorWarnReason(reason, detail, file) {
   const why = detail ? ` (${detail})` : '';
   return `load-endpoints-env: refusing managed endpoints file: ${reason}${why}: ${file}`;
@@ -284,10 +288,9 @@ function loadEndpointsEnv(opts) {
     const gate = checkManagedFile(managedFile, managedRoot, managedUid);
     if (!gate.ok) {
       warn(floorWarnReason(gate.reason, gate.detail, managedFile));
-      clearAllowedEnv(env);
       return {
         loaded, rejected: true, reason: gate.reason, error: 'managed_endpoints_refused',
-        endpointSource: 'managed', drift: [],
+        endpointSource: 'managed', drift: [], legacyOnly: [], legacy_only: [],
       };
     }
     let managed;
@@ -295,29 +298,12 @@ function loadEndpointsEnv(opts) {
       managed = parseEntriesText(fs.readFileSync(managedFile, 'utf8'));
     } catch (_err) {
       warn(floorWarnReason('managed_read_error', '', managedFile));
-      clearAllowedEnv(env);
       return {
         loaded, rejected: true, reason: 'managed_read_error', error: 'managed_endpoints_refused',
-        endpointSource: 'managed', drift: [],
+        endpointSource: 'managed', drift: [], legacyOnly: [], legacy_only: [],
       };
     }
     const legacy = legacyEntriesForDrift(base) || {};
-    const drift = Object.keys(managed)
-      .filter((k) => Object.prototype.hasOwnProperty.call(legacy, k) && managed[k] !== legacy[k])
-      .sort();
-    for (const k of drift) {
-      warn(`load-endpoints-env: DRIFT ${k} managed=${sha256_8(managed[k])} legacy=${sha256_8(legacy[k])}`);
-    }
-
-    const refused = [];
-    for (const k of Object.keys(env)) {
-      if (!keyAllowed(k) || !keyProtected(k)) continue;
-      const cur = env[k];
-      if (!cur) continue;
-      const mval = Object.prototype.hasOwnProperty.call(managed, k) ? managed[k] : '';
-      if (cur !== mval) refused.push(k);
-    }
-
     const overlaydir = path.join(path.dirname(base), 'endpoints.d');
     let overlayEntries = {};
     let overlayDirExists = false;
@@ -330,25 +316,93 @@ function loadEndpointsEnv(opts) {
         if (!ov.rejected) overlayEntries = ov.entries;
       }
     }
+
+    const managedNames = new Set();
+    for (const k of Object.keys(managed)) {
+      const ni = namedKeyInfo(k);
+      if (ni) managedNames.add(ni.name);
+    }
+    const legacyNames = new Set();
+    for (const k of [...Object.keys(legacy), ...Object.keys(overlayEntries)]) {
+      const ni = namedKeyInfo(k);
+      if (ni && !managedNames.has(ni.name)) legacyNames.add(ni.name.toLowerCase());
+    }
+    const legacyOnly = [...legacyNames].sort();
+
+    const driftSet = new Set();
+    for (const k of Object.keys(managed)) {
+      if (Object.prototype.hasOwnProperty.call(legacy, k) && managed[k] !== legacy[k]) driftSet.add(k);
+    }
+    for (const k of Object.keys(legacy)) {
+      const ni = namedKeyInfo(k);
+      if (ni && managedNames.has(ni.name)
+          && !Object.prototype.hasOwnProperty.call(managed, k)
+          && keyProtected(k)) driftSet.add(k);
+    }
+    const drift = [...driftSet].sort();
+    for (const k of drift) {
+      if (Object.prototype.hasOwnProperty.call(managed, k) && Object.prototype.hasOwnProperty.call(legacy, k)) {
+        warn(`load-endpoints-env: DRIFT ${k} managed=${sha256_8(managed[k])} legacy=${sha256_8(legacy[k])}`);
+      } else {
+        warn(`load-endpoints-env: DRIFT ${k} managed=absent legacy=${sha256_8(legacy[k])}`);
+      }
+    }
+
+    const refused = [];
+    for (const k of Object.keys(env)) {
+      if (!keyAllowed(k) || !keyProtected(k)) continue;
+      const cur = env[k];
+      if (!cur) continue;
+      const ni = namedKeyInfo(k);
+      if (ni) {
+        if (managedNames.has(ni.name)
+            && cur !== (Object.prototype.hasOwnProperty.call(managed, k) ? managed[k] : '')) refused.push(k);
+      } else if (Object.prototype.hasOwnProperty.call(managed, k) && cur !== managed[k]) {
+        refused.push(k);
+      }
+    }
     for (const k of Object.keys(overlayEntries)) {
       if (!keyProtected(k)) continue;
-      const mval = Object.prototype.hasOwnProperty.call(managed, k) ? managed[k] : '';
-      if (overlayEntries[k] !== mval) refused.push(k);
+      const ni = namedKeyInfo(k);
+      if (ni) {
+        if (managedNames.has(ni.name)
+            && overlayEntries[k] !== (Object.prototype.hasOwnProperty.call(managed, k) ? managed[k] : '')) refused.push(k);
+      } else if (Object.prototype.hasOwnProperty.call(managed, k) && overlayEntries[k] !== managed[k]) {
+        refused.push(k);
+      }
     }
 
     if (refused.length) {
       const keys = [...new Set(refused)].sort();
       warn(`load-endpoints-env: endpoint_override_refused: ${keys.join(' ')}`);
-      clearAllowedEnv(env);
       return {
         loaded, rejected: true, reason: 'endpoint_override_refused', error: 'endpoint_override_refused',
-        endpointSource: 'managed', drift,
+        endpointSource: 'managed', drift, legacyOnly, legacy_only: legacyOnly,
       };
     }
 
-    fillSorted(overlayEntries);
-    fillSorted(managed);
-    return { loaded, rejected: false, endpointSource: 'managed', drift };
+    const allKeys = new Set([...Object.keys(managed), ...Object.keys(overlayEntries), ...Object.keys(legacy)]);
+    for (const k of [...allKeys].sort()) {
+      let val;
+      let have = false;
+      if (Object.prototype.hasOwnProperty.call(managed, k)) {
+        val = managed[k]; have = true;
+      } else {
+        const ni = namedKeyInfo(k);
+        if (ni && managedNames.has(ni.name)) {
+          if (namedProtectedSuffix(ni.suffix)) continue;
+          if (Object.prototype.hasOwnProperty.call(overlayEntries, k)) { val = overlayEntries[k]; have = true; }
+          else if (Object.prototype.hasOwnProperty.call(legacy, k)) { val = legacy[k]; have = true; }
+        } else if (Object.prototype.hasOwnProperty.call(overlayEntries, k)) {
+          val = overlayEntries[k]; have = true;
+        } else if (Object.prototype.hasOwnProperty.call(legacy, k)) {
+          val = legacy[k]; have = true;
+        }
+      }
+      if (!have) continue;
+      if (!env[k]) { env[k] = val; loaded.push(k); }
+    }
+    return { loaded, rejected: false, endpointSource: 'managed', drift, legacyOnly, legacy_only: legacyOnly };
   }
 
   // --- No managed file (transition period): legacy behavior unchanged. ---
@@ -357,7 +411,7 @@ function loadEndpointsEnv(opts) {
   // even a valid overlay), so `rejected:true` guarantees no secret entered `env` (panel finding).
   const b = parseEndpointsFile(base, { warn });
   if (b.rejected) {
-    return { loaded, rejected: true, reason: b.reason, endpointSource: 'legacy', drift: [] };
+    return { loaded, rejected: true, reason: b.reason, endpointSource: 'legacy', drift: [], legacyOnly: [], legacy_only: [] };
   }
 
   // Opt-in per-repo overlay — only if the endpoints.d/ dir exists (else a pure no-op). Loaded
@@ -376,7 +430,7 @@ function loadEndpointsEnv(opts) {
 
   // Base values (already gated above).
   fill(b.entries);
-  return { loaded, rejected: false, endpointSource: 'legacy', drift: [] };
+  return { loaded, rejected: false, endpointSource: 'legacy', drift: [], legacyOnly: [], legacy_only: [] };
 }
 
 // Return the file token only to the caller; never print the value here.
@@ -440,10 +494,14 @@ function checkEndpointOverrides(spec, opts) {
     const candidate = norm(spec.baseUrl);
     const ep = String(spec.endpoint || '').toUpperCase();
     const exactKey = ep && /^[A-Z0-9_]+$/.test(ep) ? `AUTOPILOT_ENDPOINT_${ep}_URL` : '';
+    const epManaged = ep && /^[A-Z0-9_]+$/.test(ep)
+      && Object.keys(entries).some((k) => { const ni = namedKeyInfo(k); return ni && ni.name === ep; });
     if (exactKey && Object.prototype.hasOwnProperty.call(entries, exactKey)) {
       if (norm(entries[exactKey]) !== candidate) refused.push(exactKey);
-    } else if (!urlKeys.some((k) => norm(entries[k]) === candidate)) {
-      refused.push(exactKey || 'ANTHROPIC_BASE_URL');
+    } else if (!ep || epManaged) {
+      if (!urlKeys.some((k) => norm(entries[k]) === candidate)) {
+        refused.push(exactKey || 'ANTHROPIC_BASE_URL');
+      }
     }
   }
 

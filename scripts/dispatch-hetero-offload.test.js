@@ -437,6 +437,11 @@ if (args[0] === 'fetch') {
   }
   process.exit(1);
 }
+if (args[0] === 'whoami') {
+  log('whoami ' + args.slice(1).join(' '));
+  process.stdout.write(JSON.stringify({ address: 'testns/build/lane--claude', courier: 'build' }) + '\\n');
+  process.exit(0);
+}
 log('unknown ' + args.join(' '));
 process.exit(0);
 `;

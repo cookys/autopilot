@@ -31,6 +31,10 @@ chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 FLEET_STUB="$TEST_TMP/fleet-stub"
 cat > "$FLEET_STUB" <<'EOF'
 #!/usr/bin/env bash
+if [ "${1:-}" = "whoami" ]; then
+  printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
+fi
 printf '%s\n' '{"status":"open"}'
 exit 0
 EOF

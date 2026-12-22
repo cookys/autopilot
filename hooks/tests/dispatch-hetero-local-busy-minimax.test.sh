@@ -14,7 +14,15 @@ install_cli_sentinels
 # Every dispatch needs an open Fleet-Task (the precondition fails first otherwise).
 # Give the suite one through a stub fleet, never the real fleet.
 LBM_FLEET="$TEST_TMP/lbm-fleet-open"
-printf '#!/bin/sh\necho "{\\"status\\":\\"open\\"}"\n' > "$LBM_FLEET"; chmod +x "$LBM_FLEET"
+cat > "$LBM_FLEET" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "whoami" ]; then
+  echo '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
+fi
+echo '{"status":"open"}'
+EOF
+chmod +x "$LBM_FLEET"
 export FLEET_BIN="$LBM_FLEET" AUTOPILOT_FLEET_TASK=01M99NQP8Z2JJ1959P3G58A98J
 TEST_NAME="dispatch-hetero-local-busy-minimax"
 SCRIPT="${DISPATCH_HETERO_SCRIPT:-$REPO_ROOT/scripts/dispatch-hetero.sh}"

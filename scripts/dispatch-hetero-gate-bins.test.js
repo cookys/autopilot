@@ -294,6 +294,7 @@ test('a fake runner: the emitted result JSON parses and carries sandbox_gate_bin
       'ENGINE_CAPABILITY_FILE', 'AUTOPILOT_RESUME_COUNT', 'AUTOPILOT_RESUMED_FROM_RUN',
       'AUTOPILOT_RESUME_REDISPATCH', 'LOCAL_BUSY_REDISPATCH', 'AUTOPILOT_HETERO_FELL_BACK',
     ]) delete env[key];
+    env.FLEET_ADDRESS = 'testns/build/lane--claude';
     const r = cp.spawnSync('bash', [
       rail,
       '--runner', 'grok', '--pin-reason', 'test fixture', '--model', 'grok-4.5',

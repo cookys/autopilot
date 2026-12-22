@@ -134,6 +134,7 @@ function makeWorld(prefix, extraEnv = {}) {
     AUTOPILOT_RUNNER_HOME_FALLBACK: 'off',
     AUTOPILOT_GROK_EFFORT_PROBE: '0',
     AUTOPILOT_ENDPOINT_PREPROBE: 'off',
+    FLEET_ADDRESS: 'testns/build/lane--claude',
     AUTOPILOT_SESSION_MODE_DIR: path.join(root, 'session-mode'),
     ENGINE_CAPABILITY_DIR: path.join(root, 'cap-store'),
     DISPATCH_QUIET: '1',

@@ -37,6 +37,10 @@ last_json() { printf '%s\n' "$1" | grep '^{' | tail -n 1; }
 STUB_FLEET="$TEST_TMP/stub-fleet"
 cat > "$STUB_FLEET" <<'EOF'
 #!/usr/bin/env bash
+if [ "${1:-}" = "whoami" ]; then
+  printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}'
+  exit 0
+fi
 if [ "${1:-}" = "event" ] && [ "${2:-}" = "emit" ]; then
   cat >> "${STUB_FLEET_LOG:?}"
 elif [ "${1:-}" = "event" ] && [ "${2:-}" = "child" ]; then

@@ -11,6 +11,9 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_DISPATCH_DEPTH AUTOPILOT_UPSTREAM_TASK_ID 2>/dev/null || true
 # T5 preflight must not call the real fleet. A missing bin fail-opens the umbrella check.
 export AUTOPILOT_FLEET_BIN="${TEST_TMP}/no-such-autopilot-fleet"
+# ctl-host detection (resolve_ctl_host_detection) would otherwise ask the missing
+# bin and warn per dispatch; pin the build-host address so detection is env-sourced.
+export FLEET_ADDRESS="testns/build/lane--claude"
 # Harness GIT_CONFIG_COUNT protocol.*=never overrides repo-level protocol.file.allow
 # and makes 22b/22m control pushes fail closed (exit 128 / helper never invoked).
 unset GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL

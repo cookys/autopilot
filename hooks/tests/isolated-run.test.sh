@@ -83,6 +83,118 @@ unset AUTOPILOT_ISO_TMP_PARENT AUTOPILOT_ISOLATED AUTOPILOT_ISO_MARKER \
 
 if [ ! -x "$ISO" ]; then fail "isolated-run.sh missing or not executable: $ISO"; finalize_test; fi
 
+# --- Round 15: signal-case launcher ------------------------------------------
+# This host's timeout is uutils timeout: as a background job it ignores INT,
+# and on TERM it returns 124 itself instead of the script's exit code. Signal
+# cases therefore must not put `timeout` around the script under test. This
+# small python3 launcher resets INT/TERM to the default disposition before
+# starting the script, waits up to 10s for the inner command to write a start
+# file (explicit no-start failure otherwise), sends the requested signal
+# directly to the script PID, waits up to 20s (force-killing the script and
+# reporting status=stuck when it hangs), and prints:
+#   rc=<shell-style rc> elapsed=<seconds after the signal> status=ok|no-start|stuck
+ISO_SIGNAL_LAUNCHER="$TEST_TMP/iso-signal-launcher.py"
+cat > "$ISO_SIGNAL_LAUNCHER" <<'PY'
+import os
+import signal
+import subprocess
+import sys
+import time
+
+
+def main():
+    if len(sys.argv) < 4:
+        print("rc=2 elapsed=0.000 status=usage", flush=True)
+        return 0
+    sig_name = sys.argv[1].upper()
+    start_path = sys.argv[2]
+    cmd = sys.argv[3:]
+    sig = getattr(signal, "SIG" + sig_name, None)
+    if not isinstance(sig, int):
+        print("rc=2 elapsed=0.000 status=bad-signal", flush=True)
+        return 0
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
+    start_deadline = time.monotonic() + 10.0
+    started = False
+    while time.monotonic() < start_deadline:
+        if os.path.exists(start_path):
+            started = True
+            break
+        if proc.poll() is not None:
+            break
+        time.sleep(0.02)
+    if not started:
+        if proc.poll() is None:
+            proc.kill()
+        try:
+            proc.wait(timeout=5.0)
+        except Exception:
+            pass
+        rc = proc.returncode
+        shell_rc = 128 + (-rc) if rc is not None and rc < 0 else (rc if rc is not None else 1)
+        print("rc=%d elapsed=0.000 status=no-start" % shell_rc, flush=True)
+        return 0
+    t0 = time.monotonic()
+    try:
+        os.kill(proc.pid, sig)
+    except ProcessLookupError:
+        pass
+    status = "ok"
+    try:
+        proc.wait(timeout=20.0)
+    except subprocess.TimeoutExpired:
+        status = "stuck"
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            pass
+    elapsed = time.monotonic() - t0
+    rc = proc.returncode
+    shell_rc = 128 + (-rc) if rc is not None and rc < 0 else (rc if rc is not None else 1)
+    print("rc=%d elapsed=%.3f status=%s" % (shell_rc, elapsed, status), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+PY
+# Parse the launcher's single result line into _ISO_SIG_RC / _ISO_SIG_ELAPSED /
+# _ISO_SIG_STATUS. Missing fields stay empty so the caller's assertions fail.
+_iso_signal_result() {
+  local _out="$1" _line
+  _ISO_SIG_RC=""
+  _ISO_SIG_ELAPSED=""
+  _ISO_SIG_STATUS=""
+  while IFS= read -r _line; do
+    case "$_line" in
+      rc=*\ elapsed=*\ status=*)
+        _ISO_SIG_RC="${_line#rc=}"; _ISO_SIG_RC="${_ISO_SIG_RC%% *}"
+        _ISO_SIG_ELAPSED="${_line#*elapsed=}"; _ISO_SIG_ELAPSED="${_ISO_SIG_ELAPSED%% *}"
+        _ISO_SIG_STATUS="${_line##*status=}"
+        ;;
+    esac
+  done <<EOF
+$_out
+EOF
+}
+# 0 while <pid> is a live, non-zombie process; a zombie or reaped PID is gone.
+_iso_live_pid() {
+  local _pid="${1:-}" _stat _rest _state
+  case "$_pid" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$_pid" -gt 1 ] 2>/dev/null || return 1
+  kill -0 "$_pid" 2>/dev/null || return 1
+  read -r _stat 2>/dev/null < "/proc/$_pid/stat" || return 1
+  _rest="${_stat##*) }"
+  _state="${_rest%% *}"
+  [ -n "$_state" ] && [ "$_state" != "Z" ]
+}
+
 # --- Usage: no command -> exit 2 + usage line -------------------------------
 OUT="$(timeout -k 5 30 bash "$ISO" 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "no command exits 2"
@@ -459,7 +571,7 @@ assert_file_absent "$R14_GIT_MUTANT" "round 14: bad-git mutant removed"
 R14_ALT_HOME_OBJ="$R3_HOME/.ssh/r14-objects"
 timeout -k 5 10 mkdir -p "$R14_ALT_HOME_OBJ/pack" "$R14_ALT_HOME_OBJ/info"
 printf 'login\n' > "$R14_ALT_HOME_OBJ/fake-login-file"
-R14_ALT_NONOBJ="$TEST_TMP/r14-alt-nonobject"
+R14_ALT_NONOBJ="$R3_HOME/ordinary-nonobject"
 timeout -k 5 10 mkdir -p "$R14_ALT_NONOBJ"
 printf 'marker\n' > "$R14_ALT_NONOBJ/marker.txt"
 R14_ALT_REPO="$TEST_TMP/r14-alt-repo"
@@ -631,42 +743,58 @@ assert_file_exists "$SIBLING/keep.txt" "sibling directory next to the private /t
 # Mutant names carry a per-run random suffix so two suites running at
 # once never overwrite each other; cleanup removes only this run's file.
 # A run killed with TERM must still clean up its private /tmp dir: the
-# cleanup trap runs on the outer script's exit. The script is started via
-# python3 with SIGINT/SIGTERM reset to the default disposition, so an
-# ignored signal inherited from the test's background environment does
-# not reach the script as ignored.
-timeout -k 5 30 python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGTERM, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
-  bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
-_TERM_PID=$!
-_ISO_OWN_PIDS+=("$_TERM_PID")
-_iso_poll 20 0.1 bash -c 'kill -0 "$1" 2>/dev/null' _ "$_TERM_PID"
-kill -TERM "$_TERM_PID" 2>/dev/null; wait "$_TERM_PID" 2>/dev/null; _TERM_RC=$?
-_ISO_OWN_PIDS=()
-assert_exit_code "$_TERM_RC" 143 "TERM-killed run exits 143"
+# cleanup trap runs on the script's exit. The signal goes through the
+# python3 launcher (timeout is not wrapped around the script: uutils timeout
+# ignores INT in the background and returns 124 itself on TERM), which resets
+# INT/TERM to the default disposition, waits for the inner command's start
+# file, sends TERM directly to the script PID, and prints its exit code and
+# elapsed seconds for the assertions below.
+R15_TERM_PARENT="$TEST_TMP/r15-term-parent"
+timeout -k 5 10 mkdir -p "$R15_TERM_PARENT"
+R15_TERM_START="$ISO_WORK/r15-term-start"
+timeout -k 5 10 rm -f -- "$R15_TERM_START"
+OUT="$(AUTOPILOT_ISO_TMP_PARENT="$R15_TERM_PARENT" \
+  python3 "$ISO_SIGNAL_LAUNCHER" TERM "$R15_TERM_START" \
+  bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'printf started > "$1"; sleep 30' _ "$R15_TERM_START" 2>&1)"
+_iso_signal_result "$OUT"
+assert_eq "${_ISO_SIG_STATUS:-missing}" "ok" "TERM-killed run status is ok (not no-start/stuck)"
+assert_exit_code "${_ISO_SIG_RC:-}" 143 "TERM-killed run exits 143"
+if timeout -k 5 10 awk -v e="${_ISO_SIG_ELAPSED:-x}" 'BEGIN{exit !(e ~ /^[0-9]+(\.[0-9]+)?$/ && e >= 0 && e < 5)}'; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "TERM-killed run finished after ${_ISO_SIG_ELAPSED:-unknown}s, expected < 5s"
+fi
 # TERM/INT cleanup: the check waits up to 5 seconds for the cleanup trap
 # (which waits for inner processes and retries deletion) instead of
 # flagging a transient residue as a leak.
 _term_leftover=""
-_iso_poll 20 0.25 bash -c 'test -z "$(find "$1" -maxdepth 1 -name "autopilot-iso-tmp-*" -print 2>/dev/null | head -n 1)"' _ "$ISO_PARENT"
-_term_leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
+_iso_poll 20 0.25 bash -c 'test -z "$(find "$1" -maxdepth 1 -name "autopilot-iso-tmp-*" -print 2>/dev/null | head -n 1)"' _ "$R15_TERM_PARENT"
+_term_leftover="$(find "$R15_TERM_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
 if [ -z "$_term_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "TERM-killed run leaked its private /tmp dir: $_term_leftover"; fi
 
-# Same for INT, signalled directly at the script's own PID (the test
-# process itself may run with INT ignored, so the signal must not go
-# through the test process's disposition). As in the TERM case, python3
-# resets SIGINT/SIGTERM to the default disposition before exec'ing the
-# script.
-timeout -k 5 30 python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGTERM, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
-  bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 30' >/dev/null 2>&1 &
-_INT_PID=$!
-_ISO_OWN_PIDS+=("$_INT_PID")
-_iso_poll 20 0.1 bash -c 'kill -0 "$1" 2>/dev/null' _ "$_INT_PID"
-kill -INT "$_INT_PID" 2>/dev/null; wait "$_INT_PID" 2>/dev/null; _INT_RC=$?
-_ISO_OWN_PIDS=()
-assert_exit_code "$_INT_RC" 130 "INT-killed run exits 130"
+# Same for INT, signalled directly at the script's own PID by the launcher
+# (the test process itself may run with INT ignored, so the signal must not
+# go through the test process's disposition). As in the TERM case, the
+# launcher resets SIGINT/SIGTERM to the default disposition before starting
+# the script and waits for the start file before signalling it.
+R15_INT_PARENT="$TEST_TMP/r15-int-parent"
+timeout -k 5 10 mkdir -p "$R15_INT_PARENT"
+R15_INT_START="$ISO_WORK/r15-int-start"
+timeout -k 5 10 rm -f -- "$R15_INT_START"
+OUT="$(AUTOPILOT_ISO_TMP_PARENT="$R15_INT_PARENT" \
+  python3 "$ISO_SIGNAL_LAUNCHER" INT "$R15_INT_START" \
+  bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'printf started > "$1"; sleep 30' _ "$R15_INT_START" 2>&1)"
+_iso_signal_result "$OUT"
+assert_eq "${_ISO_SIG_STATUS:-missing}" "ok" "INT-killed run status is ok (not no-start/stuck)"
+assert_exit_code "${_ISO_SIG_RC:-}" 130 "INT-killed run exits 130"
+if timeout -k 5 10 awk -v e="${_ISO_SIG_ELAPSED:-x}" 'BEGIN{exit !(e ~ /^[0-9]+(\.[0-9]+)?$/ && e >= 0 && e < 5)}'; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "INT-killed run finished after ${_ISO_SIG_ELAPSED:-unknown}s, expected < 5s"
+fi
 _int_leftover=""
-_iso_poll 20 0.25 bash -c 'test -z "$(find "$1" -maxdepth 1 -name "autopilot-iso-tmp-*" -print 2>/dev/null | head -n 1)"' _ "$ISO_PARENT"
-_int_leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
+_iso_poll 20 0.25 bash -c 'test -z "$(find "$1" -maxdepth 1 -name "autopilot-iso-tmp-*" -print 2>/dev/null | head -n 1)"' _ "$R15_INT_PARENT"
+_int_leftover="$(find "$R15_INT_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
 if [ -z "$_int_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "INT-killed run leaked its private /tmp dir: $_int_leftover"; fi
 
 # --- Environment --------------------------------------------------------------
@@ -1159,18 +1287,20 @@ assert_contains "$(cat "$SYMLINK_REAL/new.txt" 2>/dev/null)" "new" "write throug
 # If the forwarded TERM does not kill bwrap, the script must KILL it after
 # the 3-second poll and only then wait; waiting before KILL blocks forever
 # on a bwrap that ignores the forwarded signal. The real bwrap exits on
-# TERM, so the reproduction uses a copy of the script whose forwarded
-# signal is neutralised to `kill -s 0` (a no-op) plus a TERM-ignoring
-# inner command: the copy stands in for a bwrap that survives TERM.
-# Fake bwrap here execs the inner command, so the script's bwrap PID is
+# TERM, so the reproduction uses a copy of the script whose forwarding call
+# in _iso_forward_signal is neutralised to `:` (KILL still works) plus a
+# TERM-ignoring inner command: the copy stands in for a bwrap that survives
+# TERM. Fake bwrap here execs the inner command, so the script's bwrap PID is
 # the inner command itself. The mutant must exit within 6 seconds of the
 # TERM with 143, the inner process must be gone, and no private /tmp dir
 # may be left behind. A guard that the mutation changed exactly one line
-# keeps anchor drift from silently passing.
+# keeps anchor drift from silently passing. Each target version gets its own
+# private /tmp parent and workdir, so a leftover from one cannot count for the
+# next.
 R8_FAKE_BIN="$TEST_TMP/r8-bin"
 R8_WORK="$TEST_TMP/r8-work"
 R8_PARENT="$TEST_TMP/r8-iso-parent"
-mkdir -p "$R8_FAKE_BIN" "$R8_WORK" "$R8_PARENT"
+timeout -k 5 10 mkdir -p "$R8_FAKE_BIN" "$R8_WORK" "$R8_PARENT"
 printf '%s\n' '#!/usr/bin/env bash' \
   'while [ $# -gt 0 ]; do' \
   '  if [ "$1" = "--" ]; then shift; exec "$@"; fi' \
@@ -1180,10 +1310,11 @@ printf '%s\n' '#!/usr/bin/env bash' \
 chmod +x "$R8_FAKE_BIN/bwrap"
 R8_MUTANT="$REPO_ROOT/scripts/isolated-run-signal0-mutant-$_MUTANT_SUFFIX.sh"
 cp "$ISO" "$R8_MUTANT"
-# Neutralise the forward through the single signal helper (round 11): the
-# helper's kill becomes a signal-0 probe, so the TERM-ignoring inner
-# command survives the forwarded signal while KILL still reaches it.
-sed -i 's|kill -s "\$1" "\$2"|kill -s 0 "$2"|' "$R8_MUTANT"
+# Neutralise only the forward call inside _iso_forward_signal: forwarding
+# becomes a no-op so the TERM-ignoring inner command survives the forwarded
+# signal, while _iso_signal_pid KILL still reaches it. The diff guard below
+# requires exactly one changed line.
+sed -i 's#^  _iso_signal_pid "\$1" "\$_iso_bwrap_pid" || true$#  :#' "$R8_MUTANT"
 if cmp -s "$ISO" "$R8_MUTANT"; then
   fail "forced-termination mutant did not change the script (anchor drifted)"
 else
@@ -1200,55 +1331,66 @@ else
     *) fail "forced-termination mutant exited $_r8_rc, expected 0 (124/137 = timeout-killed, the >= 10s red result)" ;;
   esac
   # The TERM-ignoring inner command keeps the script's bwrap PID alive
-  # past the 3-second poll in both the mutant and the real script.
+  # past the 3-second poll in both the mutant and the real script. The
+  # launcher waits for the inner command's start file, then sends TERM
+  # directly to the script PID and reports rc/elapsed/status.
+  _r8_idx=0
   for _r8_target in "$R8_MUTANT" "$ISO"; do
-    rm -f "$R8_WORK/pid"
-    # The script gets a 3-second grace poll before KILL, so the outer
-    # timeout needs a kill delay longer than that: timeout -k 10 40.
-    env -u TMPDIR PATH="$R8_FAKE_BIN:$PATH" AUTOPILOT_ISO_TMP_PARENT="$R8_PARENT" \
-      timeout -k 10 40 bash "$_r8_target" --workdir "$R8_WORK" -- \
-      sh -c 'trap "" TERM; echo $$ > "$1/pid"; while :; do sleep 1; done' _ "$R8_WORK" \
-      >/dev/null 2>&1 &
-    _r8_pid=$!
-    _ISO_OWN_PIDS+=("$_r8_pid")
-    _iso_poll 20 0.1 test -s "$R8_WORK/pid"
-    _r8_start=$(date +%s%N)
-    kill -TERM "$_r8_pid" 2>/dev/null || true
-    _iso_poll 60 0.1 bash -c '! kill -0 "$1" 2>/dev/null' _ "$_r8_pid"
-    if kill -0 "$_r8_pid" 2>/dev/null; then
-      fail "forced termination: $_r8_target still alive 6s after TERM (inner ignores forwarded signal)"
-      # _r8_pid is this test's own child (recorded above), so a plain
-      # kill of it is safe; timeout cannot wait for a process it did
-      # not start.
-      kill -KILL "$_r8_pid" 2>/dev/null || true
-      wait "$_r8_pid" 2>/dev/null || true
-      _r8_rc="hung"
+    _r8_idx=$((_r8_idx + 1))
+    _r8_parent="$R8_PARENT/target-$_r8_idx"
+    _r8_work="$R8_WORK/target-$_r8_idx"
+    timeout -k 5 10 mkdir -p "$_r8_parent" "$_r8_work"
+    _r8_start="$_r8_work/start"
+    _r8_pidfile="$_r8_work/pid"
+    timeout -k 5 10 rm -f -- "$_r8_start" "$_r8_pidfile"
+    OUT_R8="$(env -u TMPDIR PATH="$R8_FAKE_BIN:$PATH" AUTOPILOT_ISO_TMP_PARENT="$_r8_parent" \
+      python3 "$ISO_SIGNAL_LAUNCHER" TERM "$_r8_start" \
+      bash "$_r8_target" --workdir "$_r8_work" -- \
+      sh -c 'trap "" TERM; echo $$ > "$1/pid"; printf started > "$1/start"; while :; do sleep 1; done' _ "$_r8_work" 2>&1)"
+    _iso_signal_result "$OUT_R8"
+    if [ "${_ISO_SIG_STATUS:-missing}" = "ok" ]; then
+      __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
     else
-      wait "$_r8_pid"; _r8_rc=$?
-      _r8_elapsed=$(awk -v s="$_r8_start" -v e="$(date +%s%N)" 'BEGIN{printf "%.2f", (e-s)/1e9}')
-      # The 3-second poll must have run before KILL: a sub-second exit
-      # means the poll was skipped, not that KILL worked.
-      awk -v e="$_r8_elapsed" 'BEGIN{exit !(e >= 2.5 && e < 6)}' \
-        && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) \
-        || fail "forced termination: $_r8_target exited after ${_r8_elapsed}s, expected the 3s poll then KILL"
+      fail "forced termination: $_r8_target status=${_ISO_SIG_STATUS:-missing} (卡住/stuck or never started)"
+    fi
+    _r8_rc="${_ISO_SIG_RC:-}"
+    _r8_elapsed="${_ISO_SIG_ELAPSED:-}"
+    # The 3-second poll must have run before KILL: a sub-second exit
+    # means the poll was skipped, not that KILL worked.
+    if timeout -k 5 10 awk -v e="${_r8_elapsed:-x}" 'BEGIN{exit !(e ~ /^[0-9]+(\.[0-9]+)?$/ && e >= 2.5 && e < 6)}'; then
+      __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+    else
+      fail "forced termination: $_r8_target exited after ${_r8_elapsed:-unknown}s, expected the 3s poll then KILL"
     fi
     assert_exit_code "$_r8_rc" 143 "forced termination: $_r8_target exits 143 after TERM"
-    _r8_inner="$(timeout -k 5 10 cat "$R8_WORK/pid" 2>/dev/null || true)"
-    # The inner PID belongs to the script under test, not to this shell,
-    # so only reap it when it is still this test's own child; a number
-    # recycled onto some other process is never signalled.
-    if [ -n "$_r8_inner" ] && _iso_own_live "$_r8_inner"; then
-      fail "forced termination: inner process $_r8_inner survived KILL"
-      kill -KILL "$_r8_inner" 2>/dev/null || true
-      wait "$_r8_inner" 2>/dev/null || true
-    elif [ -n "$_r8_inner" ] && kill -0 "$_r8_inner" 2>/dev/null && ! _iso_own_live "$_r8_inner"; then
-      fail "forced termination: inner process $_r8_inner survived KILL (not reaped: not this test's child)"
+    _r8_inner="$(timeout -k 5 10 cat "$_r8_pidfile" 2>/dev/null || true)"
+    if [ -z "$_r8_inner" ]; then
+      fail "forced termination: $_r8_target did not record its inner PID"
     else
-      __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+      _r8_gone=0
+      for (( _i = 0; _i < 20; _i++ )); do
+        _iso_live_pid "$_r8_inner" || { _r8_gone=1; break; }
+        timeout -k 5 10 sleep 0.1
+      done
+      if [ "$_r8_gone" -eq 1 ]; then
+        __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+      else
+        _r8_cmd="$(timeout -k 5 10 sh -c 'tr "\000" " " < "/proc/$1/cmdline" 2>/dev/null' _ "$_r8_inner" || true)"
+        case "$_r8_cmd" in
+          *"$_r8_work"*)
+            fail "forced termination: inner process $_r8_inner survived KILL"
+            # Only the recorded PID may be killed, and only after its
+            # command line proves it belongs to this workdir.
+            kill -KILL "$_r8_inner" 2>/dev/null || true
+            ;;
+          *)
+            __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+            ;;
+        esac
+      fi
     fi
-    _r8_leftover="$(find "$R8_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
+    _r8_leftover="$(timeout -k 5 10 find "$_r8_parent" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
     if [ -z "$_r8_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "forced termination: $_r8_target leaked private /tmp dir: $_r8_leftover"; fi
-    _ISO_OWN_PIDS=()
   done
 fi
 rm -f -- "$R8_MUTANT"
@@ -1276,9 +1418,9 @@ if [ -z "$R14_PTY_NAME" ]; then
   fail "round 14: could not create a host pty fixture"
 else
   OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
-    'if [ -e "$1" ]; then echo pty-visible; else echo pty-hidden; fi; printf "pts_count=%s\n" "$(ls -A /dev/pts 2>/dev/null | wc -l)"' _ "$R14_PTY_NAME" 2>&1)"
+    'if [ -e "$1" ]; then echo pty-visible; else echo pty-hidden; fi; printf "pts_count=%s\n" "$(ls -A /dev/pts 2>/dev/null | grep -vx ptmx | wc -l)"' _ "$R14_PTY_NAME" 2>&1)"
   assert_contains "$OUT" "pty-hidden" "round 14: host terminal is not visible in /dev/pts"
-  assert_contains "$OUT" "pts_count=0" "round 14: /dev/pts lists no host terminals inside"
+  assert_contains "$OUT" "pts_count=0" "round 14: /dev/pts lists no host terminals inside (ptmx excluded)"
 fi
 kill -TERM "$R14_PTY_PID" 2>/dev/null; wait "$R14_PTY_PID" 2>/dev/null || true
 _ISO_OWN_PIDS=()
@@ -1410,6 +1552,25 @@ else
 fi
 timeout -k 5 10 rm -f -- "$R14_ALT_NS_MUTANT"
 assert_file_absent "$R14_ALT_NS_MUTANT" "round 14: alternate-behavior mutant removed"
+# Reverse verification for the object-dir check alone: removing only
+# `_iso_is_object_dir` must expose the ordinary non-object alternate under
+# the fake home (the home mask hides it when the check is present).
+R14_ALT_OBJ_MUTANT="$REPO_ROOT/scripts/isolated-run-badobjalt-mutant-$_MUTANT_SUFFIX.sh"
+timeout -k 5 10 cp "$ISO" "$R14_ALT_OBJ_MUTANT"
+timeout -k 5 10 sed -i 's/^  if ! _iso_is_object_dir "\$_r"; then$/  if false; then/' "$R14_ALT_OBJ_MUTANT"
+if cmp -s "$ISO" "$R14_ALT_OBJ_MUTANT"; then
+  fail "round 14: non-object-alternate mutant did not change the script (anchor drifted)"
+else
+  timeout -k 5 10 bash -n "$R14_ALT_OBJ_MUTANT" || fail "round 14: non-object-alternate mutant fails bash -n"
+  OUT_MUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$R14_ALT_OBJ_MUTANT" --workdir "$R14_ALT_REPO" -- sh -c \
+    'test -e "$1/marker.txt" && echo nonobj-visible || echo nonobj-hidden' _ "$R14_ALT_NONOBJ" 2>&1 || true)"
+  case "$OUT_MUT" in
+    *nonobj-visible*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+    *) fail "negative control: without the object-dir check the ordinary alternate under the home was still hidden" ;;
+  esac
+fi
+timeout -k 5 10 rm -f -- "$R14_ALT_OBJ_MUTANT"
+assert_file_absent "$R14_ALT_OBJ_MUTANT" "round 14: non-object-alternate mutant removed"
 
 # Malicious .npmrc in the workdir cannot redirect the npm cache mount into a
 # home executable directory; the query runs from /.
@@ -1418,7 +1579,7 @@ timeout -k 5 10 mkdir -p "$R14_NPM_WORK" "$FAKE_HOME/.npm-global"
 printf 'cache=%s\n' "$FAKE_HOME/.npm-global" > "$R14_NPM_WORK/.npmrc"
 printf 'executable-fixture\n' > "$FAKE_HOME/.npm-global/r14-exe"
 timeout -k 5 10 rm -f -- "$FAKE_HOME/.npm-global/r14-evil"
-OUT="$(env -u NPM_CONFIG_CACHE -u npm_config_cache -u CARGO_HOME HOME="$FAKE_HOME" \
+OUT="$(cd "$R14_NPM_WORK" && env -u NPM_CONFIG_CACHE -u npm_config_cache -u CARGO_HOME HOME="$FAKE_HOME" \
   timeout -k 5 30 bash "$ISO" --workdir "$R14_NPM_WORK" -- sh -c \
   'printf evil > "$1/r14-evil" 2>/dev/null && echo exe-writable || echo exe-readonly' _ "$FAKE_HOME/.npm-global" 2>&1)"; RC=$?
 assert_exit_code "$RC" 0 "round 14: malicious .npmrc workdir runs inside"
@@ -1429,7 +1590,7 @@ R14_NPM_REDIRECT="$TEST_TMP/r14-npm-redirect"
 timeout -k 5 10 mkdir -p "$R14_NPM_MUT_WORK" "$R14_NPM_REDIRECT"
 printf 'cache=%s\n' "$R14_NPM_REDIRECT" > "$R14_NPM_MUT_WORK/.npmrc"
 timeout -k 5 10 rm -f -- "$R14_NPM_REDIRECT/r14-evil"
-OUT="$(env -u NPM_CONFIG_CACHE -u npm_config_cache -u CARGO_HOME HOME="$FAKE_HOME" \
+OUT="$(cd "$R14_NPM_MUT_WORK" && env -u NPM_CONFIG_CACHE -u npm_config_cache -u CARGO_HOME HOME="$FAKE_HOME" \
   timeout -k 5 30 bash "$ISO" --workdir "$R14_NPM_MUT_WORK" -- sh -c \
   'printf evil > "$1/r14-evil" 2>/dev/null && echo redirect-writable || echo redirect-readonly' _ "$R14_NPM_REDIRECT" 2>&1)"; RC=$?
 assert_exit_code "$RC" 0 "round 14: .npmrc redirect workdir runs inside"
@@ -1443,7 +1604,7 @@ if cmp -s "$ISO" "$R14_NPM_MUTANT"; then
 else
   timeout -k 5 10 bash -n "$R14_NPM_MUTANT" || fail "round 14: npm-cwd mutant fails bash -n"
   timeout -k 5 10 rm -f -- "$R14_NPM_REDIRECT/r14-evil"
-  OUT_MUT="$(env -u NPM_CONFIG_CACHE -u npm_config_cache -u CARGO_HOME HOME="$FAKE_HOME" \
+  OUT_MUT="$(cd "$R14_NPM_MUT_WORK" && env -u NPM_CONFIG_CACHE -u npm_config_cache -u CARGO_HOME HOME="$FAKE_HOME" \
     timeout -k 5 30 bash "$R14_NPM_MUTANT" --workdir "$R14_NPM_MUT_WORK" -- sh -c \
     'printf evil > "$1/r14-evil" 2>/dev/null && echo redirect-writable || echo redirect-readonly' _ "$R14_NPM_REDIRECT" 2>&1 || true)"
   case "$OUT_MUT" in
@@ -1542,10 +1703,131 @@ fi
 timeout -k 5 10 rm -f -- "$R14_RO_MUTANT"
 assert_file_absent "$R14_RO_MUTANT" "round 14: read-only-cleanup mutant removed"
 
+# --- Round 15: /run covered whole, resolv.conf target restored --------------
+R15_WORK="$TEST_TMP/r15-run-work"
+timeout -k 5 10 mkdir -p "$R15_WORK"
+cat > "$R15_WORK/r15_scan_sockets.py" <<'PY'
+import os
+import socket
+import stat
+
+bad = []
+seen = set()
+for root in ("/run", "/var/run", "/tmp", "/dev/shm"):
+    if not os.path.isdir(root):
+        continue
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            p = os.path.join(dirpath, name)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if not stat.S_ISSOCK(st.st_mode):
+                continue
+            rp = os.path.realpath(p)
+            if rp in seen:
+                continue
+            seen.add(rp)
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(0.5)
+            try:
+                s.connect(p)
+                bad.append(p)
+            except OSError:
+                pass
+            finally:
+                s.close()
+if bad:
+    print("connectable=" + ",".join(bad))
+else:
+    print("connectable=none")
+PY
+R15_RESOLV_REAL="$(timeout -k 5 10 readlink -f /etc/resolv.conf 2>/dev/null || true)"
+R15_RESOLV_IS_RUN_FILE=0
+if [ -n "$R15_RESOLV_REAL" ] && [ -f "$R15_RESOLV_REAL" ] && [ ! -L "$R15_RESOLV_REAL" ]; then
+  case "$R15_RESOLV_REAL" in
+    /run/*) R15_RESOLV_IS_RUN_FILE=1 ;;
+  esac
+fi
+R15_RUN_EXPECTED="$TEST_TMP/r15-run-expected"
+: > "$R15_RUN_EXPECTED"
+if [ "$R15_RESOLV_IS_RUN_FILE" -eq 1 ]; then
+  _r15_cur="$R15_RESOLV_REAL"
+  _r15_lines=""
+  while [ -n "$_r15_cur" ] && [ "$_r15_cur" != "/run" ] && [ "$_r15_cur" != "/" ]; do
+    _r15_lines="${_r15_cur}"$'\n'"${_r15_lines}"
+    _r15_cur="${_r15_cur%/*}"
+  done
+  printf '%s' "$_r15_lines" | timeout -k 5 10 sort > "$R15_RUN_EXPECTED"
+fi
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$R15_WORK" -- sh -c \
+  'if cat /etc/resolv.conf > "$1/resolv.inside" 2>/dev/null; then echo resolv-read-ok; else echo resolv-read-missing; fi; \
+   if getent hosts localhost >/dev/null 2>&1; then echo getent-localhost-ok; else echo getent-localhost-fail; fi; \
+   find /run -mindepth 1 -print 2>/dev/null | LC_ALL=C sort > "$1/run-list"; \
+   python3 "$1/r15_scan_sockets.py" > "$1/socket-scan" 2>&1' _ "$R15_WORK" 2>&1)"; RC=$?
+assert_exit_code "$RC" 0 "round 15: /run + resolv.conf probe runs inside"
+assert_contains "$OUT" "resolv-read-ok" "round 15: /etc/resolv.conf is readable inside"
+if [ "$R15_RESOLV_IS_RUN_FILE" -eq 1 ]; then
+  if timeout -k 5 10 cmp -s /etc/resolv.conf "$R15_WORK/resolv.inside"; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "round 15: /etc/resolv.conf content inside differs from outside"
+  fi
+else
+  echo "SKIP [isolated-run] round 15: /etc/resolv.conf is not a /run regular file; content equality not applicable"
+fi
+assert_contains "$OUT" "getent-localhost-ok" "round 15: getent hosts localhost succeeds inside"
+if timeout -k 5 10 cmp -s "$R15_RUN_EXPECTED" "$R15_WORK/run-list"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "round 15: /run contains unexpected entries: $(tr '\n' ' ' < "$R15_WORK/run-list" 2>/dev/null)"
+fi
+if timeout -k 5 10 grep -qx 'connectable=none' "$R15_WORK/socket-scan" 2>/dev/null; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "round 15: a connectable unix socket is reachable inside: $(tr '\n' ' ' < "$R15_WORK/socket-scan" 2>/dev/null)"
+fi
+# Negative control: removing the single ro-bind restore line must make the
+# resolv.conf readability assertion above go red (no /run file inside).
+if [ "$R15_RESOLV_IS_RUN_FILE" -eq 1 ]; then
+  R15_RESOLV_MUTANT="$REPO_ROOT/scripts/isolated-run-r15-resolv-mutant-$_MUTANT_SUFFIX.sh"
+  timeout -k 5 10 cp "$ISO" "$R15_RESOLV_MUTANT"
+  timeout -k 5 10 sed -i 's#^  _iso_args+=(--ro-bind "\$_iso_resolv_src" "\$_iso_resolv_src")$#  :#' "$R15_RESOLV_MUTANT"
+  if cmp -s "$ISO" "$R15_RESOLV_MUTANT"; then
+    fail "round 15: resolv-restore mutant did not change the script (anchor drifted)"
+  else
+    timeout -k 5 10 bash -n "$R15_RESOLV_MUTANT" || fail "round 15: resolv-restore mutant fails bash -n"
+    OUT_MUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$R15_RESOLV_MUTANT" --workdir "$R15_WORK" -- sh -c \
+      'cat /etc/resolv.conf >/dev/null 2>&1 && echo resolv-read-ok || echo resolv-read-missing' 2>&1 || true)"
+    case "$OUT_MUT" in
+      *resolv-read-ok*) fail "negative control: without the resolv restore line /etc/resolv.conf was still readable inside" ;;
+      *) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+    esac
+  fi
+  timeout -k 5 10 rm -f -- "$R15_RESOLV_MUTANT"
+  assert_file_absent "$R15_RESOLV_MUTANT" "round 15: resolv-restore mutant removed"
+else
+  echo "SKIP [isolated-run] round 15: resolv-restore negative control skipped (no /run resolv target)"
+fi
+
 # --- Still required: cargo runs inside ---------------------------------------
+# Use the real home (not FAKE_HOME): rustup cannot find its default toolchain
+# under the fake home even outside isolation. Only `cargo --version` runs and
+# writes nothing; when the same command already fails with the real home,
+# print why and skip.
 if command -v cargo >/dev/null 2>&1; then
-  HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- cargo --version >/dev/null 2>&1
-  assert_exit_code "$?" 0 "cargo executes inside"
+  if [ -z "${AUTOPILOT_TEST_REAL_HOME:-}" ]; then
+    echo "SKIP [isolated-run] cargo --version: AUTOPILOT_TEST_REAL_HOME is unset"
+  else
+    _r14_cargo_out="$(HOME="$AUTOPILOT_TEST_REAL_HOME" timeout -k 5 30 cargo --version 2>&1)"; _r14_cargo_rc=$?
+    if [ "$_r14_cargo_rc" -ne 0 ]; then
+      echo "SKIP [isolated-run] cargo --version fails outside isolation with the real home (rc $_r14_cargo_rc): $_r14_cargo_out"
+    else
+      HOME="$AUTOPILOT_TEST_REAL_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- cargo --version >/dev/null 2>&1
+      assert_exit_code "$?" 0 "cargo executes inside"
+    fi
+  fi
 fi
 
 finalize_test

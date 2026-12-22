@@ -47,10 +47,14 @@
 #     home/login rule and must look like real object directories (pack,
 #     info, or a two-hex-digit directory), recursively up to five levels,
 #     deduplicated; unqualified entries are skipped with one explanation line.
-#   - Host service channels are covered inside: /run/fleet, /run/dbus, and
-#     the docker socket's directory (when any of them exists), each TMUX_TMPDIR
-#     directory outside /tmp, plus AUTOPILOT_ISO_TEST_HIDE_CHANNELS (colon-
-#     separated extra directories, test seam). TMUX_TMPDIR is unset inside.
+#   - Host service channels are covered inside: the whole /run is mounted as
+#     an empty tmpfs, so /run/fleet, /run/dbus, the docker socket and every
+#     other path under /run are absent. If /etc/resolv.conf's real target is
+#     a regular file under /run, only that one file is bound back read-only
+#     at its real path (with its parent directories); anything else stays
+#     hidden. Each TMUX_TMPDIR directory outside /tmp, plus
+#     AUTOPILOT_ISO_TEST_HIDE_CHANNELS (colon-separated extra directories,
+#     test seam), is covered too. TMUX_TMPDIR is unset inside.
 #   - /tmp is private: a fresh directory is allocated under
 #     $AUTOPILOT_ISO_TMP_PARENT, else $TMPDIR, else the system temp dir, and
 #     bound over /tmp. It is removed on exit, and only that exact path.
@@ -92,8 +96,9 @@
 #   - The initial directory inside is the current directory when it lies
 #     under the workdir, else the workdir itself.
 #   - Network is shared, including LAN access.
-#   - /run/user is an empty tmpfs; DBUS_SESSION_BUS_ADDRESS, TMUX,
-#     TMUX_PANE and TMUX_TMPDIR are unset. Every other environment variable passes through.
+#   - DBUS_SESSION_BUS_ADDRESS, TMUX, TMUX_PANE and TMUX_TMPDIR are unset
+#     (and /run/user is absent because all of /run is covered). Every other
+#     environment variable passes through.
 #   - AUTOPILOT_ISOLATED=1 is set inside.
 #   - Nested calls: when already inside, the command runs directly, without
 #     a second wrap. The check is not env-only: the outer run drops a unique
@@ -196,6 +201,18 @@ _iso_under() {
   esac
   return 1
 }
+
+# --- /etc/resolv.conf restore candidate --------------------------------------
+# /run is covered whole, which breaks a resolv.conf symlink into /run. Only
+# when /etc/resolv.conf resolves to an existing regular file under /run does
+# this script bind that single file back read-only at its real path; a missing
+# target, a non-regular target, or a target outside /run is left alone.
+_iso_resolv_src=""
+_iso_resolv_real="$(_iso_realpath /etc/resolv.conf 2>/dev/null || true)"
+if [ -n "$_iso_resolv_real" ] && [ -f "$_iso_resolv_real" ] && [ ! -L "$_iso_resolv_real" ] \
+  && _iso_under "$_iso_resolv_real" /run; then
+  _iso_resolv_src="$_iso_resolv_real"
+fi
 
 # --- Workdir: --workdir, else git work tree root, else current directory -----
 _iso_workdir_pwd="$(pwd -P 2>/dev/null || pwd)"
@@ -484,7 +501,6 @@ _iso_add_channel_dir() {
   _iso_hide_channels+=("$_r")
 }
 if [ -e /run/fleet ] || [ -e /run/dbus ] || [ -e /run/docker.sock ] || [ -e /var/run/docker.sock ]; then
-  if [ -d /run ]; then _iso_add_channel_dir /run; fi
   if [ -d /var/run ]; then
     _iso_vr_real="$(_iso_realpath /var/run 2>/dev/null || true)"
     _iso_r_real="$(_iso_realpath /run 2>/dev/null || true)"
@@ -854,6 +870,9 @@ _iso_args=(
   --tmpfs /dev/shm
   --bind "$_iso_tmp" /tmp
 )
+if [ -d /run ]; then
+  _iso_args+=(--tmpfs /run)
+fi
 
 # 1. Cover first: hide roots, host service channels, the empty homes, and —
 # before anything is restored — a TMPDIR outside /tmp, so a workdir, git
@@ -899,10 +918,26 @@ done
 for _a in "${_iso_alternates[@]}"; do
   _iso_args+=(--ro-bind "$_a" "$_a")
 done
-
-if [ -d /run/user ]; then
-  _iso_args+=(--tmpfs /run/user)
+if [ -n "${_iso_resolv_src:-}" ]; then
+  # Recreate only the parents of the real resolv.conf target under the empty
+  # /run, then bind that single file read-only at its real path.
+  _iso_resolv_dir="${_iso_resolv_src%/*}"
+  _iso_resolv_dirs=()
+  _iso_d="$_iso_resolv_dir"
+  while [ -n "$_iso_d" ] && [ "$_iso_d" != "/run" ] && [ "$_iso_d" != "/" ]; do
+    case "$_iso_d" in
+      /run/*) ;;
+      *) break ;;
+    esac
+    _iso_resolv_dirs=("$_iso_d" "${_iso_resolv_dirs[@]}")
+    _iso_d="${_iso_d%/*}"
+  done
+  for _iso_d in "${_iso_resolv_dirs[@]}"; do
+    _iso_args+=(--dir "$_iso_d")
+  done
+  _iso_args+=(--ro-bind "$_iso_resolv_src" "$_iso_resolv_src")
 fi
+
 _iso_args+=(
   --unsetenv DBUS_SESSION_BUS_ADDRESS
   --unsetenv TMUX

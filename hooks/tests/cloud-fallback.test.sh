@@ -530,7 +530,17 @@ console.log(`first_wt_kept=${/feat\/cf-real\]/.test(git('worktree', 'list')) ? '
 console.log(`impl_status=${impl.status}`);
 NODE
 mkdir -p "$TEST_TMP/real-bin" "$TEST_TMP/real-cap/codex-home"
-printf '{}\n' > "$TEST_TMP/real-cap/codex-home/auth.json"
+# The cloud-fallback rung is a codex dispatch, whose pre-start login-copy gate
+# (scripts/lib/login-copy.js) reads the access_token JWT `exp` (Unix seconds) and
+# refuses an unreadable one. Built at runtime (three segments, middle = base64url-
+# encoded exp a few days out); never a hardcoded token string.
+node -e '
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const exp = Math.floor(Date.now() / 1000) + 3 * 86400;
+  const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp})}.FAKE-SIGNATURE-NOT-REAL`;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+    tokens: { access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL" } }) + "\n", { mode: 0o600 });
+' "$TEST_TMP/real-cap/codex-home/auth.json"
 cat > "$TEST_TMP/real-bin/claude" <<'EOF'
 #!/usr/bin/env bash
 node -e 'process.stdout.write(JSON.stringify({type:"result",is_error:true,api_error_status:null,terminal_reason:"api_error",result:"API Error: Unable to connect to API (ECONNREFUSED)"})+"\n")'

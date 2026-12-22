@@ -7590,10 +7590,12 @@ fi
 # mine:true) into the two cases the acquire answer cannot tell apart:
 #   rc 0 — proceed: no self-held row, no live foreign run, or the runs dir is
 #          unreadable (degrade; never invent a refusal from a missing read).
-#   rc 1 — refuse: a *.manifest.json in the runs dir names this ticket, a
+#   rc 10 — refuse: a *.manifest.json in the runs dir names this ticket, a
 #          different run_id, is non-terminal (ended_at and final_status both
 #          empty) and its pid is alive (kill -0, EPERM = alive — the same
 #          liveness judgment dispatch-refill.sh's live_running_run uses).
+#          10, not 1: a node error also exits 1, and the caller must never
+#          read a broken check as a busy lock.
 #          DIGEST_SELF_BUSY_RUN / _PID / _HOLDER are set for the refusal.
 # The lock list itself is parsed with the same tolerant scan the refusal
 # branch below uses (JSONL rows or one array), then the runs-dir scan is
@@ -7645,17 +7647,23 @@ digest_self_held_check() {
       const rid = typeof m.run_id === "string" && m.run_id ? m.run_id : n.replace(/\.manifest\.json$/, "");
       if (rid === self) continue;
       process.stdout.write(rid + "\t" + pid + "\t" + one(selfHeld.holder));
-      process.exit(1);
+      process.exit(10);
     }
     process.exit(0);
   ' "$_dsh_list" "$_dsh_ticket" "$_dsh_self" "$_dsh_dir" 2>/dev/null)"
   _dsh_rc=$?
-  if [ "$_dsh_rc" -eq 1 ]; then
+  if [ "$_dsh_rc" -eq 10 ]; then
     DIGEST_SELF_BUSY_RUN="${_dsh_out%%$'\t'*}"
     _dsh_rest="${_dsh_out#*$'\t'}"
     DIGEST_SELF_BUSY_PID="${_dsh_rest%%$'\t'*}"
     DIGEST_SELF_BUSY_HOLDER="${_dsh_rest#*$'\t'}"
     [ "$DIGEST_SELF_BUSY_PID" = "$_dsh_rest" ] && DIGEST_SELF_BUSY_PID=""
+    # A busy verdict with no holder identity (empty/malformed stdout) is a
+    # broken check, not a refusal: fail closed to the generic rc 1 path.
+    if [ -z "$DIGEST_SELF_BUSY_RUN" ] || [ -z "$DIGEST_SELF_BUSY_PID" ]; then
+      DIGEST_SELF_BUSY_RUN="" DIGEST_SELF_BUSY_PID="" DIGEST_SELF_BUSY_HOLDER=""
+      _dsh_rc=1
+    fi
   fi
   return "$_dsh_rc"
 }
@@ -7695,13 +7703,15 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
     # manifest names a DIFFERENT run_id that is still live (non-terminal, pid alive —
     # the liveness judgment live_running_run in dispatch-refill.sh already uses)
     # refuses; a same-run_id record, a dead pid, or no record falls through.
-    # digest_self_held_check rc 0 = proceed; rc 1 = refuse (names run_id/pid); rc 2 =
-    # list unreadable — degrade like the acquire-failure path below. An unreadable
-    # runs dir is NOT rc 1: that check must never invent a refusal from a missing read.
+    # digest_self_held_check rc 0 = proceed; rc 10 = refuse (names run_id/pid);
+    # any other non-zero = a broken check (node error exits 1 too) — fall
+    # through to the acquire, like the acquire-failure path below. An
+    # unreadable runs dir is NOT rc 10: that check must never invent a
+    # refusal from a missing read.
     _digest_pre="$(timeout 20 "$_digest_fleet" lock list --json 2>/dev/null)" || _digest_pre=""
     digest_self_held_check "$_digest_pre" "$FLEET_TASK_RESOLVED" "$DISPATCH_RUN_ID" \
       "${MANIFEST_DIR_PATH:-${AUTOPILOT_DISPATCH_RUNS_DIR:-}}" ; _digest_pre_rc=$?
-    if [ "$_digest_pre_rc" -eq 1 ]; then
+    if [ "$_digest_pre_rc" -eq 10 ] && [ -n "$DIGEST_SELF_BUSY_RUN" ] && [ -n "$DIGEST_SELF_BUSY_PID" ]; then
       echo "digest-lock: digest:${FLEET_TASK_RESOLVED} already held by this seat's live run ${DIGEST_SELF_BUSY_RUN} (pid ${DIGEST_SELF_BUSY_PID}); refusing to start a second dispatch" >&2
       printf '{"status":"lane_busy","task":"%s","digest_holder":"%s","holder_run_id":"%s","holder_pid":%s}\n' \
         "$FLEET_TASK_RESOLVED" "$(_flat_json_escape "${DIGEST_SELF_BUSY_HOLDER:-self}")" "$(_flat_json_escape "$DIGEST_SELF_BUSY_RUN")" "${DIGEST_SELF_BUSY_PID:-null}"

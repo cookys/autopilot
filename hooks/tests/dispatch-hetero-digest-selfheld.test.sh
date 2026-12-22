@@ -13,8 +13,12 @@
 #      -> proceeds (the re-exec refresh path);
 #   3. same seat, different run_id, holder's pid GONE
 #      -> proceeds: the stale/legacy lock is taken over by the acquire;
+#      reverse probe: a copy whose liveness judgment is pinned always-alive
+#      refuses the same dead-pid fixture;
 #   4. --allow-parallel
 #      -> proceeds regardless (the whole digest block stays gated off);
+#      reverse probe: the same live-holder fixture without --allow-parallel
+#      refuses;
 #   5. negative control (evidence-discipline §58): a mutated copy with the pre-acquire
 #      check removed lets case 1 start the runner beside the live same-seat lock — red.
 # Scratch under the worktree's .t/; the fake fleet is the only fleet ever seen
@@ -28,7 +32,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYST
 T_ROOT="$REPO_ROOT/.t/dispatch-hetero-digest-selfheld.$$"
 mkdir -p "$T_ROOT"
 mut_a="$REPO_ROOT/scripts/.dispatch-hetero-no-selfheld-a.$$.sh"
-trap 'rm -f "$mut_a"; rm -rf "$T_ROOT"' EXIT
+mut_b="$REPO_ROOT/scripts/.dispatch-hetero-always-alive-b.$$.sh"
+trap 'rm -f "$mut_a" "$mut_b"; rm -rf "$T_ROOT"' EXIT
 export TMPDIR="$T_ROOT/tmp"; mkdir -p "$TMPDIR"
 export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/orphans"; mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"; chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
 export XDG_RUNTIME_DIR="$T_ROOT/runtime"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
@@ -120,6 +125,28 @@ assert_started() { # <label> <seconds>
     || { echo "FAIL $1: lane never reached the runner" >&2; return 1; }
 }
 
+assert_lock_listed() { # <label> — the fake fleet's lock list must name digest:$TASK
+  FAKE_MEMBER=direct "$FAKE_DIR/fleet" lock list --json 2>/dev/null | grep -q '"name":"digest:'"$TASK"'"' \
+    || { echo "FAIL $1: digest:$TASK not in the fake fleet lock list" >&2; FAKE_MEMBER=direct "$FAKE_DIR/fleet" lock list --json >&2 2>/dev/null || true; return 1; }
+}
+
+# Mutate a copy of dispatch-hetero.sh with the node -e block's liveness
+# judgment pinned to always-alive: `if (!alive(pid)) continue;` becomes a
+# tautology. The copy asserts exactly one hit before writing, so a drifted
+# source fails loudly instead of silently testing the unmutated script.
+make_always_alive_copy() { # <dst>
+  node -e '
+    const fs = require("fs");
+    const [src, dst, from, to] = process.argv.slice(1);
+    const text = fs.readFileSync(src, "utf8");
+    if (text.split(from).length - 1 !== 1) { console.error("control: pattern count " + (text.split(from).length - 1)); process.exit(1); }
+    fs.writeFileSync(dst, text.replace(from, to));
+  ' "$REPO_ROOT/scripts/dispatch-hetero.sh" "$1" 'if (!alive(pid)) continue;' 'if (false) continue;' \
+    || { echo 'FAIL control: always-alive mutation not found' >&2; exit 1; }
+  [ -s "$1" ] && cmp -s "$REPO_ROOT/scripts/dispatch-hetero.sh" "$1" && { echo 'FAIL control: always-alive copy is identical to the source' >&2; exit 1; }
+  grep -q 'if (false) continue;' "$1" || { echo 'FAIL control: always-alive copy lacks the mutated line' >&2; exit 1; }
+}
+
 # Fixture: a fake holder process (sleep 30) whose manifest claims the ticket for
 # $1 as run $2 with $3 as its pid field. The pid is chosen by the caller.
 write_holder_manifest() { # <run-id> <pid>
@@ -178,6 +205,12 @@ rm -f "$RUNS_DIR/holder-run-1.manifest.json"
 # Use a just-reaped child for a pid that is certainly gone.
 sleep 0.1 & DEAD_PID=$!; wait "$DEAD_PID" 2>/dev/null || true
 write_holder_manifest holder-run-3 "$DEAD_PID"
+# Case 2 released the lock on exit, so re-hold it with the fake fleet and
+# assert the pre-hold landed before dispatching — without this the pre-acquire
+# check sees no self-held row and case 3 tests nothing.
+FAKE_MEMBER=direct "$FAKE_DIR/fleet" lock acquire "digest:$TASK" --ttl 86400 >/dev/null \
+  || { echo 'FAIL fixture: case 3 pre-hold failed' >&2; exit 1; }
+assert_lock_listed 'case 3' || exit 1
 mkdir -m 700 "$T_ROOT/locks-3"
 run_case feat/selfheld3 third-run-3 "$T_ROOT/locks-3" \
   > "$TEST_TMP/selfheld3.out" 2> "$TEST_TMP/selfheld3.err" &
@@ -186,9 +219,43 @@ assert_started 'case 3' 60 || { cat "$TEST_TMP/selfheld3.out" "$TEST_TMP/selfhel
 echo 'case 3 ok: dead holder pid taken over'
 kill "$SELF3" 2>/dev/null || true; wait "$SELF3" 2>/dev/null || true
 git -C "$TEST_TMP/repo" branch -D feat/selfheld3 >/dev/null 2>&1 || true
+# Reverse probe: with the liveness judgment pinned to always-alive, the same
+# dead-pid fixture must now REFUSE — the runner must never start.
+make_always_alive_copy "$mut_b"
+: > "$DL_STARTED_FILE"
+mkdir -m 700 "$T_ROOT/locks-3b"
+(cd "$TEST_TMP/repo" && exec env AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" \
+  AUTOPILOT_FLEET_TASK="$TASK" AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-3b" \
+  timeout 60 bash "$mut_b" --no-verify-tip --runner grok \
+  --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
+  --branch feat/selfheld3b --run-id third-run-3b --prompt-file "$TEST_TMP/prompt" --timeout 50s) \
+  > "$TEST_TMP/selfheld3b.out" 2> "$TEST_TMP/selfheld3b.err"
+[ $? -eq 0 ] || { echo 'FAIL case 3 reverse: always-alive copy did not exit 0' >&2; cat "$TEST_TMP/selfheld3b.out" "$TEST_TMP/selfheld3b.err" >&2; exit 1; }
+node -e '
+  const fs = require("fs");
+  const rows = fs.readFileSync(process.argv[1], "utf8").trim().split("\n");
+  const x = JSON.parse(rows[0]);
+  if (rows.length !== 1 || x.status !== "lane_busy" || x.task !== process.argv[2] ||
+      x.holder_run_id !== "holder-run-3" || Number(x.holder_pid) !== Number(process.argv[3])) process.exit(1);
+' "$TEST_TMP/selfheld3b.out" "$TASK" "$DEAD_PID" \
+  || { echo 'FAIL case 3 reverse: always-alive copy did not refuse naming holder-run-3 and the dead pid' >&2; cat "$TEST_TMP/selfheld3b.out" "$TEST_TMP/selfheld3b.err" >&2; exit 1; }
+[ "$(grep -c '^started' "$DL_STARTED_FILE" || true)" = "0" ] \
+  || { echo 'FAIL case 3 reverse: always-alive copy started a runner' >&2; exit 1; }
+if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/selfheld3b; then
+  echo 'FAIL case 3 reverse: always-alive copy created its branch' >&2; exit 1
+fi
+echo 'case 3 reverse ok: always-alive copy refuses the dead holder'
+rm -f "$mut_b"
 
 # ---- 4. --allow-parallel -> proceed regardless of the live same-seat holder ------------------
+# Fresh live holder: the case-1 sleep is long dead, so start a new one, write
+# its manifest, re-acquire the digest lock, and assert both before dispatching.
+sleep 30 & HOLDER_PID=$!
+kill -0 "$HOLDER_PID" 2>/dev/null || { echo 'FAIL fixture: case 4 holder not alive' >&2; exit 1; }
 write_holder_manifest holder-run-1 "$HOLDER_PID"
+FAKE_MEMBER=direct "$FAKE_DIR/fleet" lock acquire "digest:$TASK" --ttl 86400 >/dev/null \
+  || { echo 'FAIL fixture: case 4 pre-hold failed' >&2; exit 1; }
+assert_lock_listed 'case 4' || exit 1
 mkdir -m 700 "$T_ROOT/locks-4"
 run_case feat/selfheld4 fourth-run-4 "$T_ROOT/locks-4" --allow-parallel \
   > "$TEST_TMP/selfheld4.out" 2> "$TEST_TMP/selfheld4.err" &
@@ -197,6 +264,31 @@ assert_started 'case 4' 60 || { cat "$TEST_TMP/selfheld4.out" "$TEST_TMP/selfhel
 echo 'case 4 ok: --allow-parallel bypassed the digest check'
 kill "$SELF4" 2>/dev/null || true; wait "$SELF4" 2>/dev/null || true
 git -C "$TEST_TMP/repo" branch -D feat/selfheld4 >/dev/null 2>&1 || true
+# Reverse probe: the same live-holder fixture WITHOUT --allow-parallel must
+# REFUSE — no runner, no branch, exit 0 with the holder named.
+: > "$DL_STARTED_FILE"
+mkdir -m 700 "$T_ROOT/locks-4b"
+(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
+  AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-4b" \
+  timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok \
+  --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
+  --branch feat/selfheld4b --run-id fourth-run-4b --prompt-file "$TEST_TMP/prompt" --timeout 50s) \
+  > "$TEST_TMP/selfheld4b.out" 2> "$TEST_TMP/selfheld4b.err"
+[ $? -eq 0 ] || { echo 'FAIL case 4 reverse: dispatch without --allow-parallel did not exit 0' >&2; cat "$TEST_TMP/selfheld4b.out" "$TEST_TMP/selfheld4b.err" >&2; exit 1; }
+node -e '
+  const fs = require("fs");
+  const rows = fs.readFileSync(process.argv[1], "utf8").trim().split("\n");
+  const x = JSON.parse(rows[0]);
+  if (rows.length !== 1 || x.status !== "lane_busy" || x.task !== process.argv[2] ||
+      x.holder_run_id !== "holder-run-1" || Number(x.holder_pid) !== Number(process.argv[3])) process.exit(1);
+' "$TEST_TMP/selfheld4b.out" "$TASK" "$HOLDER_PID" \
+  || { echo 'FAIL case 4 reverse: dispatch without --allow-parallel did not refuse naming holder-run-1 and pid' >&2; cat "$TEST_TMP/selfheld4b.out" "$TEST_TMP/selfheld4b.err" >&2; exit 1; }
+[ "$(grep -c '^started' "$DL_STARTED_FILE" || true)" = "0" ] \
+  || { echo 'FAIL case 4 reverse: dispatch without --allow-parallel started a runner' >&2; exit 1; }
+if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/selfheld4b; then
+  echo 'FAIL case 4 reverse: dispatch without --allow-parallel created its branch' >&2; exit 1
+fi
+echo 'case 4 reverse ok: without --allow-parallel the live holder refuses'
 kill "$HOLDER_PID" 2>/dev/null || true; wait "$HOLDER_PID" 2>/dev/null || true
 
 # ---- 5. negative control: without the pre-acquire check, case 1 goes red ---------------------
@@ -208,7 +300,7 @@ node -e '
   const text = fs.readFileSync(src, "utf8");
   if (text.split(from).length - 1 !== 1) { console.error("control: pattern count " + (text.split(from).length - 1)); process.exit(1); }
   fs.writeFileSync(dst, text.replace(from, to));
-' "$REPO_ROOT/scripts/dispatch-hetero.sh" "$mut_a" 'if [ "$_digest_pre_rc" -eq 1 ]; then' 'if [ "$_digest_pre_rc" -eq 99 ]; then' \
+' "$REPO_ROOT/scripts/dispatch-hetero.sh" "$mut_a" 'if [ "$_digest_pre_rc" -eq 10 ]' 'if [ "$_digest_pre_rc" -eq 99 ]' \
   || { echo 'FAIL control: refusal-branch mutation not found' >&2; exit 1; }
 sleep 30 & HOLDER_PID=$!
 write_holder_manifest holder-run-1 "$HOLDER_PID"

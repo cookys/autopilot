@@ -359,9 +359,10 @@ assert_eq "$PGID_POS_RC" "0" "pgid: fake engine exiting immediately returns 0 te
 # poll on a busy host and the poll loop would fall back to worker_pid instead.
 # If the gate never trips (library change), the shim still execs after a
 # generous 5 s ceiling so the test fails on the assertion, not by hanging.
+REAL_SETSID="$(command -v setsid)"
 SLOW_BIN="$TEST_TMP/slow-bin"
 mkdir -p "$SLOW_BIN"
-printf '#!/bin/sh\ndelay_file="${PGID_SLOW_DELAY:-}"\ni=0\nwhile [ -n "$delay_file" ] && [ ! -e "$delay_file" ] && [ "$i" -lt 250 ]; do sleep 0.02; i=$((i + 1)); done\nexec %s "$@"\n' "$(command -v setsid)" > "$SLOW_BIN/setsid"
+printf '#!/bin/sh\ndelay_file="${PGID_SLOW_DELAY:-}"\ni=0\nwhile [ -n "$delay_file" ] && [ ! -e "$delay_file" ] && [ "$i" -lt 250 ]; do sleep 0.02; i=$((i + 1)); done\nexec %s "$@"\n' "$REAL_SETSID" > "$SLOW_BIN/setsid"
 chmod +x "$SLOW_BIN/setsid"
 # Poll-loop gate: the poll loop drops a marker file the first time it sees
 # the worker still in the caller's group (the `pgid=""` reset). The slow
@@ -401,20 +402,22 @@ grep -q 'PGID_SLOW_DELAY' "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" \
   || fail "pgid: gated mutant copy lacks the first-poll marker"
 grep -q 'if false; then' "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" \
   || fail "pgid: broken copy does not carry the disabled guard"
-# The guard's exact comparison is gone (the gate's own
-# `[ "$pgid" = "${caller_pgid:-}" ]` marker is a different, gated line).
+# The guard's exact comparison is gone. The gate's own marker write
+# (`[ -n "${PGID_SLOW_DELAY:-}" ] && : > "$PGID_SLOW_DELAY" || true`) is a
+# different, gated line with no pgid comparison.
 grep -q 'if \[ -n "\$caller_pgid" \] && \[ "\$pgid" = "\$caller_pgid" \]; then' \
   "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" \
   && fail "pgid: broken copy still carries the caller-group guard"
 
 # Each run gets a fresh gate file; the shim waits for it (or its ceiling).
-export PGID_SLOW_DELAY="$TEST_TMP/pgid-gate"
-rm -f "$PGID_SLOW_DELAY"
+# Only the inner setsid (launched by the transport) sees the fake one: the
+# outer setsid is the real one, and PGID_SLOW_DELAY is passed only inside it.
+rm -f "$TEST_TMP/pgid-gate"
 set +e
-PATH="$SLOW_BIN:$PATH" setsid bash "$PGID_RUNNER" "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" 1 > "$TEST_TMP/pgid.mut.log" 2>&1
+"$REAL_SETSID" env PATH="$SLOW_BIN:$PATH" PGID_SLOW_DELAY="$TEST_TMP/pgid-gate" bash "$PGID_RUNNER" "$PGID_MUT_DIR/dispatch-author-codex-transport.sh" 1 > "$TEST_TMP/pgid.mut.log" 2>&1
 PGID_MUT_RC=$?
-rm -f "$PGID_SLOW_DELAY"
-PATH="$SLOW_BIN:$PATH" setsid bash "$PGID_RUNNER" "$PGID_DELAY_DIR/dispatch-author-codex-transport.sh" 1 > "$TEST_TMP/pgid.slow.log" 2>&1
+rm -f "$TEST_TMP/pgid-gate"
+"$REAL_SETSID" env PATH="$SLOW_BIN:$PATH" PGID_SLOW_DELAY="$TEST_TMP/pgid-gate" bash "$PGID_RUNNER" "$PGID_DELAY_DIR/dispatch-author-codex-transport.sh" 1 > "$TEST_TMP/pgid.slow.log" 2>&1
 PGID_SLOW_RC=$?
 set -e
 assert_eq "$PGID_MUT_RC" "143" "pgid: broken copy with slow setsid kills its runner (143)"

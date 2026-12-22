@@ -42,6 +42,8 @@ const recColor = (ctx: PageCtx): typeof PALETTE.attention => (ctx.lightBg === tr
 // DecideState (model.ts) carries picks, notes, sent and hold (the 10 s undo window, by card id); the rest is this page's own: which card shows in full, whether the others are folded, the note mode and its buffer, the focused option beyond a)–e)
 export type DecideNav = DecideState & { cursor: number; folded: boolean; textMode: boolean; textBuf: string; opt: number | null; detailOffset?: number; armed?: boolean; snap?: string; stale?: boolean; style?: 'D' | 'C'; bgOpen?: boolean; layoutMode?: DecideLayoutMode | null; compactExpanded?: boolean; asks?: AskRow[]; askCursor?: number; askExpanded?: boolean; tab?: 'card' | 'ask' }
 export const NO_NAV: DecideNav = { ...NO_DECIDE, cursor: 0, folded: false, textMode: false, textBuf: '', opt: null }
+// Returning to the list layer clears the focused card's open-card state everywhere (the reducer and the register callers share it).
+export const LIST_LAYER_CLEAR = { compactExpanded: false, bgOpen: false, textMode: false, textBuf: '', armed: false } as const
 export type DecideCtx = PageCtx & { decide?: DecideNav }
 export type DecideEffect = { kind: 'send'; id: string; line: string } | { kind: 'undo'; id: string } | { kind: 'fill'; text: string } | { kind: 'copy_url'; url: string } | null
 
@@ -127,7 +129,7 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
   if (nav.armed === true && key.kind !== 'submit' && key.kind !== 'confirm') return decideReduce({ ...nav, armed: false, snap: undefined, stale: false }, key, ctx, nowMs)
   if (key.kind === 'style') return same({ style: (nav.style ?? 'D') === 'D' ? 'C' : 'D', bgOpen: false, detailOffset: 0 })
   const listMode = decideListMode({ effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: nav.compactExpanded, cardCount: m.all.length })
-  if (key.kind === 'list') return same({ compactExpanded: false, bgOpen: false, detailOffset: 0 })
+  if (key.kind === 'list') return same({ ...LIST_LAYER_CLEAR, detailOffset: 0 })
   if (key.kind === 'expand') {
     if (nav.bgOpen) return same({ bgOpen: false, detailOffset: 0 })
     if (listMode) return same({ compactExpanded: true, bgOpen: false, detailOffset: 0 })
@@ -969,7 +971,7 @@ function renderBoxCompactList(ctx: PageCtx, cards: DecideCard[], nav: DecideNav,
   // Too short for the hint row, two cards and a "more below" row: drop the hint row, keep at least two cards.
   if (hasHead && room < 4 && cards.length > room - 1) hasHead = false
   const afterHead = hasHead ? room - 1 : room
-  const needHint = hasHead ? cards.length > afterHead : cards.length > 2
+  const needHint = cards.length > afterHead
   let listCap = needHint ? Math.max(0, afterHead - 1) : afterHead
   let showHint = needHint
   if (!hasHead && needHint && listCap < Math.min(2, cards.length)) {
@@ -1289,7 +1291,7 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
   const dn = ctx.decide
   const nav: DecideNav = { ...NO_NAV, ...(dn ?? {}), cursor: dn?.cursor ?? v.nav.cursor, picks: dn?.picks ?? v.nav.picks, notes: dn?.notes ?? v.nav.notes, textMode: dn?.textMode ?? v.nav.noteMode }
   const cursor = Math.max(0, Math.min(cards.length - 1, nav.cursor))
-  const showBack = cards.length >= 2 && nav.compactExpanded === true
+  const showBack = cards.length >= 2 && nav.compactExpanded === true && !nav.textMode
   const ready = cards.filter(c => decideLine(cardToLive(c), nav) !== null && nav.hold?.[c.id] === undefined).length
   const left = cards.length - ready
   // `s` sends the picked cards only: say how many go and how many stay (nothing after the `·` when none stay)

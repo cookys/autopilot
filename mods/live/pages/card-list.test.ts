@@ -2,6 +2,7 @@
 import { test, expect } from 'claude-code/testing'
 import { decidePage, decideReduce, NO_NAV } from './decide'
 import { routeKey } from './keys'
+import { v74CurCard } from '../register'
 import { frameHintText } from './frame'
 import { makeT } from '../i18n'
 import { sortDecideCards } from '../v74/contract'
@@ -178,4 +179,37 @@ test('card-list: a short list drops the open hint row to keep two cards and name
   const tall = decidePage.render(ctxOf({ rows: 30, cols: 100 })).body.map(text)
   expect(tall.some(l => l.includes('e 或點列打開卡片'))).toBe(true)
   expect(tall.filter(l => /^\s*(?:‣\s+)?\d\d /.test(l)).length).toBe(7)
+})
+
+test('card-list: returning to the list clears the focused card state (bg, note mode, buffer, armed)', () => {
+  const listCtx = ctxOf()
+  const open = { ...NO_NAV, compactExpanded: true, bgOpen: true, textMode: true, textBuf: '虛構草稿', armed: true }
+  const back = decideReduce(open, { kind: 'list' }, { ...(listCtx as object), decide: open } as never, NOW)
+  expect(back.nav.compactExpanded).toBe(false)
+  expect(back.nav.bgOpen).toBe(false)
+  expect(back.nav.textMode).toBe(false)
+  expect(back.nav.textBuf).toBe('')
+  expect(back.nav.armed).toBe(false)
+})
+
+test('card-list: the back-to-list button is hidden while the note input is active', () => {
+  const typing = ctxOf({ nav: { compactExpanded: true, textMode: true, textBuf: '虛構草稿' } })
+  const { actions } = decidePage.render(typing)
+  expect(allText(actions)).not.toContain('回清單')
+})
+
+test('card-list: three cards with three list rows draw all three without a hidden hint', () => {
+  const three = [makeCard(6, 2 * HOUR), makeCard(5, 3 * HOUR), makeCard(4, 4 * HOUR)]
+  const { body } = decidePage.render(ctxOf({ cards: three, rows: 7, cols: 100, nav: { compactExpanded: false } }))
+  const full = allText(body)
+  for (const n of [6, 5, 4]) expect(full).toContain('虛構主題' + n)
+  expect(full).not.toContain('下面還有')
+})
+
+test('card-list: only the decide page reminder follows the cursor; other pages keep the first open card', () => {
+  const first = { id: 'd-first', question: '虛構第一張' } as DecideCard
+  const cursor = { id: 'd-cursor', question: '虛構游標那張' } as DecideCard
+  expect(v74CurCard('now', true, true, false, cursor, first)).toBe(first)
+  expect(v74CurCard('spend', true, true, false, cursor, first)).toBe(first)
+  expect(v74CurCard('decide', true, true, false, cursor, first)).toBe(cursor)
 })

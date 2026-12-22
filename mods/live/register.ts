@@ -101,7 +101,7 @@ import { wideTodo } from './wide/todo'
 import { ctxPctOf, untilText } from './wide/data'
 import { wideHelp } from './wide/help'
 import type { KeyAction } from './pages/keys'
-import { decideReduce, NO_NAV, v74Pool, isMergedLayout } from './pages/decide'
+import { decideReduce, LIST_LAYER_CLEAR, NO_NAV, v74Pool, isMergedLayout } from './pages/decide'
 import type { DecideNav } from './pages/decide'
 import { decideLayoutMode, decideListMode } from './pages/layout'
 import type { DecideLayoutMode } from './pages/layout'
@@ -255,6 +255,9 @@ export function v74BareBandSlots(own: string, fleet: { stuck: number; running: n
     { id: 'decide', segs: [{ text: t('v74.b.decide_word'), dim: true, tag: 'chip' }, { text: ' ', tag: 'chip' }, { text: String(decideN), tag: 'chip' }] },
   ]
 }
+export function v74CurCard(page: string, showBox: boolean, wide: boolean, listMode: boolean, cursorCard: DecideCard | null, firstOpenCard: DecideCard | null): DecideCard | null {
+  return page === 'decide' && showBox && (wide || !listMode) ? cursorCard : firstOpenCard
+}
 function mergedDecide(nowMs: number): DecideCard[] | null {
   const merged = mergeDecideCards(decideFeed.cards(), durableOpenCards)
   if (merged === null) return null
@@ -344,8 +347,8 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
       // store was not read: keep anchor, cursor and draft
     } else {
       if (cursorCardId !== null) {
-        decideLocal = { ...decideLocal, textMode: false, textBuf: '', opt: NO_NAV.opt, armed: false, detailOffset: 0, compactExpanded: false }
-        noteArmed = false
+        clearCardLayer()
+        decideLocal = { ...decideLocal, opt: NO_NAV.opt, detailOffset: 0 }
       }
       cursorCardId = ids.length === 0 ? null : ids[Math.max(0, Math.min(decideLocal.cursor, ids.length - 1))]
       if (cursorCardId !== null && fleetCards !== null && fleetCards.some(c => c.id === cursorCardId)) anchorSeenInFleet = cursorCardId
@@ -2150,7 +2153,8 @@ export function v74KeysHeldNext(was: boolean, ev: V74KeysEvent): boolean {
 }
 const bandElement = (named: string | undefined): boolean => named !== undefined && /^(tab:|card:|letter:|hotkey:|opt:|v74-note$)/.test(named)
 function resetPaneDecideState(): void {
-  decideLocal = { ...decideLocal, cursor: NO_NAV.cursor, compactExpanded: false, detailOffset: 0 }
+  clearCardLayer()
+  decideLocal = { ...decideLocal, cursor: NO_NAV.cursor, detailOffset: 0 }
   cursorCardId = null
   anchorSeenInFleet = null
 }
@@ -2211,6 +2215,10 @@ function syncPanePlacement($: EngineInterface, placement: 'dock' | 'inline' | un
 // A key of the framed page (a visible hotkey Button or routeKey, pane.tsx). 待決 goes through decideReduce; fleet, quota and spend keep a focus row and a fold.
 const ABOVE_PROMPT = 'above-prompt' // the band site's instance id; $.ui.focus only lands on an element drawn under that request
 let noteArmed = false
+function clearCardLayer(): void {
+  decideLocal = { ...decideLocal, ...LIST_LAYER_CLEAR }
+  noteArmed = false
+}
 async function armNote($: EngineInterface): Promise<void> {
   await Promise.resolve()
   await Promise.resolve()
@@ -2426,7 +2434,7 @@ async function framePress($: EngineInterface, id: string): Promise<void> {
       await holdDecide($)
     }
     else if (/^decide:detail:\d+$/.test(id)) { decideLocal = { ...decideLocal, detailOffset: Number(id.slice('decide:detail:'.length)) } }
-    else if (id === 'decide:list') { decideLocal = { ...decideLocal, compactExpanded: false, bgOpen: false, detailOffset: 0 } }
+    else if (id === 'decide:list') { clearCardLayer(); decideLocal = { ...decideLocal, detailOffset: 0 } }
     else if (id === 'fleet:fold') { await frameKey($, { kind: 'fold' }); return } // use the same focus clamp as the fold key, including when a tall dock auto-unfolded the body
     else if (id === 'quota:open') { const expanded = !(pageView.quota?.expanded ?? false); pageView.quota = { ...(pageView.quota ?? { focus: 0, expanded: false }), expanded, folded: !expanded } }
     else if (id.startsWith('fleet:see:')) {
@@ -2856,8 +2864,9 @@ export function registerLive(on: Parameters<Register>[0]): void {
       decideCols = paneWidth(columns)
       const prevLayout = decideLayout
       decideLayout = decideLayoutMode(columns, decideLayout)
-      if (prevLayout === 'single' && decideLayout === 'dual') {
-        decideLocal = { ...decideLocal, style: 'D', compactExpanded: false }
+      if (prevLayout !== null && prevLayout !== decideLayout) {
+        clearCardLayer()
+        if (decideLayout === 'dual') decideLocal = { ...decideLocal, style: 'D' }
       }
       bandExpand = bandExpandOnResize(bandExpand, columns)
       const decideCards = mergedDecide(bandNow)
@@ -2868,7 +2877,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
       const firstOpenCard = decideCards !== null && decideCards.length > 0
         ? decideCards.find(c => !isCardExpired(c, bandNow) && decideState.sent[c.id] === undefined) ?? decideCards[0]
         : null
-      const curCard = showBox && (bandWide || !listModeNow) ? cursorCard : firstOpenCard
+      const curCard = v74CurCard(panePage, showBox, bandWide, listModeNow, cursorCard, firstOpenCard)
       const publishedMs = snap?.published_at != null && Number.isFinite(Date.parse(snap.published_at)) ? Date.parse(snap.published_at) : null
       const liveAgeMs = publishedMs !== null ? Math.max(0, bandNow - publishedMs) : null
       const liveStale = snap?.state === 'stale'

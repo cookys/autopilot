@@ -1417,3 +1417,264 @@ for (const name of ['llm-playground-2', 'sandbox-probe-fix', 'llm-playground-3',
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 }
+
+
+// ------------------------------------------------------------------ reap --auto incremental + deadline + progress (Fleet-Task 01MAD8ATMHYSSD190CVFN15M78)
+function autoEnvFor(root, extra = {}) {
+  const configFile = writeConfig(root, {});
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const fleet = Object.prototype.hasOwnProperty.call(extra, 'AUTOPILOT_FLEET_BIN')
+    ? extra.AUTOPILOT_FLEET_BIN
+    : fakeFleet(root, '{"members":[],"hosts":[]}');
+  const proc = Object.prototype.hasOwnProperty.call(extra, 'AUTOPILOT_RESIDUE_PROC_ROOT')
+    ? extra.AUTOPILOT_RESIDUE_PROC_ROOT
+    : fakeProc(root);
+  const env = {
+    ...process.env,
+    HOME: home,
+    AUTOPILOT_RESIDUE_RECENT_HOURS: '0',
+    AUTOPILOT_CONFIG_FILE: configFile,
+    AUTOPILOT_RESIDUE_DELETE_BRANCHES: '0',
+    AUTOPILOT_RESIDUE_TICKET_RECLAIM: '0',
+    AUTOPILOT_FLEET_BIN: fleet,
+    AUTOPILOT_RESIDUE_PROC_ROOT: proc,
+    ...extra,
+  };
+  delete env.AUTOPILOT_RESIDUE_AUTO_REAP;
+  return env;
+}
+
+function runAutoSpawn(repo, root, args = [], extra = {}) {
+  const env = autoEnvFor(root, extra);
+  return spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--auto', '--yes', '--integration-ref', 'develop', ...args], {
+    encoding: 'utf8', env, timeout: 120000,
+  });
+}
+
+function markedWorktree(repo, root, name, base, opts = {}) {
+  const wt = path.join(root, name);
+  const branch = opts.branch || `b-${name}`;
+  git(repo, ['worktree', 'add', '-q', '-b', branch, wt, opts.ref || base]);
+  const runId = opts.runId || `run-${name}`;
+  const expiresAt = opts.expiresAt !== undefined ? opts.expiresAt : Math.floor(Date.now() / 1000) + 100000;
+  writeMarker(wt, branch, base, runId, expiresAt);
+  fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
+  writeResidueRecord(repo, runId, wt);
+  return wt;
+}
+
+function gitWrapper(root, body) {
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(realGit, 'test needs real git');
+  const q = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
+  const file = path.join(bin, 'git');
+  fs.writeFileSync(file, `#!/bin/sh\nREAL_GIT=${q(realGit)}\n${body}\n`);
+  fs.chmodSync(file, 0o755);
+  return bin;
+}
+
+test('reap --auto --deadline-ms: short deadline is rc 0 with deferred and already deletes candidates judged before it', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-deadline-'));
+  try {
+    const repo = makeAutoRepo(root);
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const wts = ['c1', 'c2', 'c3', 'c4'].map((n) => markedWorktree(repo, root, `wt-${n}`, base));
+    const bin = gitWrapper(root, `
+is_status=0
+for a in "$@"; do [ "$a" = status ] && is_status=1; done
+if [ "$is_status" = 1 ]; then sleep 1; fi
+exec "$REAL_GIT" "$@"
+`);
+    const run = runAutoSpawn(repo, root, ['--deadline-ms', '2500'], { PATH: `${bin}:${process.env.PATH}` });
+    assert.equal(run.status, 0, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.processed, 1, `one item processed before the deadline: ${JSON.stringify({ processed: report.processed, deferred: report.deferred })}`);
+    assert.equal(report.deferred, 3, JSON.stringify({ processed: report.processed, deferred: report.deferred }));
+    assert.equal(fs.existsSync(wts[0]), false, 'the candidate judged and deleted before the deadline is gone');
+    for (const w of wts.slice(1)) assert.equal(fs.existsSync(w), true, `deferred worktree ${w} stays`);
+    const common = git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const resultFile = path.join(common, 'autopilot-residue-auto.json');
+    assert.equal(JSON.parse(fs.readFileSync(resultFile, 'utf8')).deferred, 3, 'result file records the deferred count too');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('reap --auto progress: second round processes the previous round deferred (unchecked) worktrees first', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-progress-'));
+  try {
+    const repo = makeAutoRepo(root);
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const names = ['p-a', 'p-b', 'p-c'];
+    const wts = names.map((n) => {
+      const wt = markedWorktree(repo, root, `wt-${n}`, base);
+      fs.writeFileSync(path.join(wt, 'dirty.txt'), 'dirty\n');
+      return wt;
+    });
+    const log = path.join(root, 'status.log');
+    const gate = path.join(root, 'slow-gate');
+    fs.writeFileSync(gate, '1');
+    const slowWt = wts[0];
+    const q = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
+    const bin = gitWrapper(root, `
+is_status=0
+path=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = "-C" ] && path="$a"
+  [ "$a" = status ] && is_status=1
+  prev="$a"
+done
+if [ "$is_status" = 1 ]; then
+  printf '%s\\n' "$path" >> ${q(log)}
+  if [ "$path" = ${q(slowWt)} ] && [ -f ${q(gate)} ]; then sleep 1.5; fi
+fi
+exec "$REAL_GIT" "$@"
+`);
+    const extra = { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RESIDUE_RECENT_HOURS: '24' };
+    const first = runAutoSpawn(repo, root, ['--deadline-ms', '1200'], extra);
+    assert.equal(first.status, 0, first.stderr);
+    const r1 = JSON.parse(first.stdout);
+    assert.equal(r1.processed, 1, `first round processes one slow worktree: ${JSON.stringify({ processed: r1.processed, deferred: r1.deferred })}`);
+    assert.equal(r1.deferred, 2, JSON.stringify({ processed: r1.processed, deferred: r1.deferred }));
+    const common = git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const resultFile = path.join(common, 'autopilot-residue-auto.json');
+    const r1File = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+    assert.ok(Array.isArray(r1File.worktree_checks), 'progress record lives in the existing auto result file');
+    assert.equal(r1File.worktree_checks.length, 1, JSON.stringify(r1File.worktree_checks));
+    assert.equal(r1File.worktree_checks[0].path, wts[0]);
+    assert.equal(r1File.worktree_checks[0].head, git(wts[0], ['rev-parse', 'HEAD']));
+    assert.ok(typeof r1File.worktree_checks[0].checked_at === 'string');
+    fs.rmSync(gate, { force: true });
+    fs.writeFileSync(log, '');
+    const second = runAutoSpawn(repo, root, ['--deadline-ms', '60000'], extra);
+    assert.equal(second.status, 0, second.stderr);
+    const r2 = JSON.parse(second.stdout);
+    assert.equal(r2.deferred, 0, JSON.stringify({ processed: r2.processed, deferred: r2.deferred }));
+    const order = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
+    assert.deepEqual(order.slice(0, 3), [wts[1], wts[2], wts[0]], `deferred (unchecked) worktrees go first, then the checked one: ${JSON.stringify(order)}`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('reap --auto safety: dirty, unmerged, in-use, git-locked and seat-cwd worktrees are kept under short and long deadlines', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-safety-deadline-'));
+  let sleeper = null;
+  try {
+    const repo = makeAutoRepo(root);
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const dirty = integratedWt(repo, root, 'safe-dirty');
+    fs.writeFileSync(path.join(dirty, 'dirt.txt'), 'dirt\n');
+    const unmerged = integratedWt(repo, root, 'safe-unmerged');
+    git(unmerged, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'ahead']);
+    const busy = integratedWt(repo, root, 'safe-busy');
+    const locked = integratedWt(repo, root, 'safe-locked');
+    git(repo, ['worktree', 'lock', locked]);
+    const seat = integratedWt(repo, root, 'safe-seat');
+    const proc = fakeProc(root);
+    const pidDir = path.join(proc, '77');
+    fs.mkdirSync(pidDir, { recursive: true });
+    const uid = process.getuid();
+    fs.writeFileSync(path.join(pidDir, 'status'), `Name:\tsleep\nState:\tS (sleeping)\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`);
+    fs.symlinkSync(busy, path.join(pidDir, 'cwd'));
+    const fleet = seatFleet(root, [{ member: 'seat-safe', cwd: seat, host: 'h' }]);
+    const extra = {
+      AUTOPILOT_RESIDUE_RECENT_HOURS: '24',
+      AUTOPILOT_RESIDUE_PROC_ROOT: proc,
+      AUTOPILOT_FLEET_BIN: fleet,
+    };
+    const shortRun = runAutoSpawn(repo, root, ['--deadline-ms', '1'], extra);
+    assert.equal(shortRun.status, 0, shortRun.stderr);
+    assert.ok(JSON.parse(shortRun.stdout).deferred > 0, 'short deadline defers items');
+    for (const w of [dirty, unmerged, busy, locked, seat]) assert.equal(fs.existsSync(w), true, `short deadline keeps ${w}`);
+    const longRun = runAutoSpawn(repo, root, ['--deadline-ms', '60000'], extra);
+    assert.equal(longRun.status, 0, longRun.stderr);
+    const report = JSON.parse(longRun.stdout);
+    assert.equal(report.removed.filter((r) => r.kind === 'worktree').length, 0, JSON.stringify(report.removed));
+    for (const w of [dirty, unmerged, busy, locked, seat]) assert.equal(fs.existsSync(w), true, `long deadline keeps ${w}`);
+    const keptByPath = new Map(report.kept.filter((k) => k.kind === 'worktree').map((k) => [k.path, k]));
+    assert.ok(keptByPath.has(dirty));
+    assert.ok(keptByPath.has(unmerged));
+    assert.equal(keptByPath.get(locked).why, 'git_locked');
+    assert.equal(keptByPath.get(seat).why, 'seat_cwd');
+    assert.ok(keptByPath.get(busy).why && keptByPath.get(busy).why.startsWith('process'));
+  } finally {
+    if (sleeper && sleeper.pid) { try { process.kill(sleeper.pid, 'SIGKILL'); } catch { /* gone */ } }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('reap --auto progress: a corrupt result/progress file does not affect the result', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-corrupt-progress-'));
+  try {
+    const repo = makeAutoRepo(root);
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const candidate = markedWorktree(repo, root, 'wt-corrupt-cand', base);
+    const dirty = integratedWt(repo, root, 'corrupt-dirty');
+    fs.writeFileSync(path.join(dirty, 'dirt.txt'), 'dirt\n');
+    const common = git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const resultFile = path.join(common, 'autopilot-residue-auto.json');
+    fs.writeFileSync(resultFile, '{ not json');
+    const first = runAutoSpawn(repo, root, ['--deadline-ms', '60000'], { AUTOPILOT_RESIDUE_RECENT_HOURS: '24' });
+    assert.equal(first.status, 0, first.stderr);
+    const r1 = JSON.parse(first.stdout);
+    assert.ok(r1.removed.some((r) => r.kind === 'worktree' && r.path === candidate), JSON.stringify(r1.removed));
+    assert.equal(fs.existsSync(candidate), false);
+    assert.equal(fs.existsSync(dirty), true);
+    const parsed = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+    assert.equal(parsed.schema, 'autopilot.residue-auto/1');
+    assert.ok(Array.isArray(parsed.worktree_checks));
+    // A valid JSON file with a malformed progress entry is also ignored as an ordering hint.
+    fs.writeFileSync(resultFile, JSON.stringify({ schema: 'autopilot.residue-auto/1', worktree_checks: [{ path: 42, head: null }, { path: dirty, head: 7 }] }));
+    const candidate2 = markedWorktree(repo, root, 'wt-corrupt-cand2', base);
+    const second = runAutoSpawn(repo, root, ['--deadline-ms', '60000'], { AUTOPILOT_RESIDUE_RECENT_HOURS: '24' });
+    assert.equal(second.status, 0, second.stderr);
+    const r2 = JSON.parse(second.stdout);
+    assert.ok(r2.removed.some((r) => r.kind === 'worktree' && r.path === candidate2), JSON.stringify(r2.removed));
+    assert.equal(fs.existsSync(candidate2), false);
+    assert.equal(fs.existsSync(dirty), true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('reap --auto runs git status only for candidates, not for every worktree', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-status-count-'));
+  try {
+    const repo = makeAutoRepo(root);
+    const candA = integratedWt(repo, root, 'cnt-cand-a');
+    fs.writeFileSync(path.join(candA, 'dirt.txt'), 'a\n');
+    const candB = integratedWt(repo, root, 'cnt-cand-b');
+    fs.writeFileSync(path.join(candB, 'dirt.txt'), 'b\n');
+    const unintegrated = integratedWt(repo, root, 'cnt-unintegrated');
+    git(unintegrated, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'ahead']);
+    const locked = integratedWt(repo, root, 'cnt-locked');
+    git(repo, ['worktree', 'lock', locked]);
+    const seat = integratedWt(repo, root, 'cnt-seat');
+    const missing = integratedWt(repo, root, 'cnt-missing');
+    fs.rmSync(missing, { recursive: true, force: true });
+    const log = path.join(root, 'status.log');
+    const q = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
+    const bin = gitWrapper(root, `
+is_status=0
+path=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = "-C" ] && path="$a"
+  [ "$a" = status ] && is_status=1
+  prev="$a"
+done
+if [ "$is_status" = 1 ]; then printf '%s\\n' "$path" >> ${q(log)}; fi
+exec "$REAL_GIT" "$@"
+`);
+    const fleet = seatFleet(root, [{ member: 'seat-cnt', cwd: seat, host: 'h' }]);
+    const run = runAutoSpawn(repo, root, ['--deadline-ms', '60000'], {
+      PATH: `${bin}:${process.env.PATH}`,
+      AUTOPILOT_RESIDUE_RECENT_HOURS: '24',
+      AUTOPILOT_FLEET_BIN: fleet,
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const statusPaths = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
+    assert.deepEqual(statusPaths.slice().sort(), [candA, candB].sort(), `status ran only for the two dirty candidate worktrees: ${JSON.stringify(statusPaths)}`);
+    const total = git(repo, ['worktree', 'list', '--porcelain']).split('\n').filter((l) => l.startsWith('worktree ')).length;
+    assert.ok(total > 2, `fixture has more worktrees than candidates (${total})`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

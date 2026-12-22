@@ -658,6 +658,7 @@ module.exports = {
   readProcCwds,
   classifyProc,
   loadSeatTable,
+  seatHit,
   removalHold,
   readProcSnapshot,
   livePidsIn,

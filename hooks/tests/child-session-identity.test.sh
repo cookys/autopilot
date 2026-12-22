@@ -1,5 +1,31 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
+# TMPDIR hygiene: lib.sh creates TEST_TMP under $TMPDIR, and the dispatch rails
+# refuse a runs dir whose parents are not owned by this user or root. A sandbox
+# TMPDIR under a nobody-owned ancestor (e.g. /fast) therefore fails every dispatch
+# before any manifest is written — even when TMPDIR itself is writable. Fall back
+# to a writable per-user runtime dir only when the TMPDIR chain is unusable;
+# a normal writable /tmp or an owned TMPDIR is untouched.
+__tt_bad_tmp() {
+  [ -n "${TMPDIR:-}" ] || return 1
+  [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ] || return 0
+  local __tt_p="$TMPDIR" __tt_uid __tt_owner
+  __tt_uid="$(id -u)"
+  while [ -n "$__tt_p" ] && [ "$__tt_p" != "/" ]; do
+    __tt_owner="$(stat -c '%u' "$__tt_p" 2>/dev/null)" || return 0
+    { [ "$__tt_owner" = "$__tt_uid" ] || [ "$__tt_owner" = 0 ]; } || return 0
+    __tt_p="${__tt_p%/*}"
+  done
+  return 1
+}
+if __tt_bad_tmp; then
+  __tt_tmp_base="${XDG_RUNTIME_DIR:-}"
+  { [ -n "$__tt_tmp_base" ] && [ -d "$__tt_tmp_base" ] && [ -w "$__tt_tmp_base" ]; } || __tt_tmp_base="/run/user/$(id -u)"
+  { [ -d "$__tt_tmp_base" ] && [ -w "$__tt_tmp_base" ]; } || __tt_tmp_base="/dev/shm"
+  mkdir -p "$__tt_tmp_base/autopilot-test-tmp" && export TMPDIR="$__tt_tmp_base/autopilot-test-tmp"
+  unset __tt_tmp_base
+fi
+unset -f __tt_bad_tmp
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
 # Live-pane plan 7.1 identity hand-off 3 -- every rail that starts a `claude` child (author: cc-shim and
 # claude-native; review: cc-shim and claude-native; hetero: cc-shim) mints the child's session id, passes it
@@ -31,14 +57,19 @@ AUTHOR="$REPO_ROOT/scripts/dispatch-author.sh"
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"; $GIT -C "$SBX" init -q; $GIT -C "$SBX" commit -q --allow-empty -m base
 
-# Stub claude: appends argv (one per line) and the parent variable to $STUB_LOG, answers with a plain line.
+# Stub claude: appends argv (one per line) and the parent variable to the log file
+# named in .stub-log-path, next to the stub. The rails spawn workers under env -i
+# plus a fixed allowlist, so STUB_LOG no longer reaches the stub; the test writes
+# the per-case log path into that file before each dispatch instead.
 BINDIR="$TEST_TMP/bin"; mkdir -p "$BINDIR"
 cat > "$BINDIR/claude" <<'EOS'
 #!/usr/bin/env bash
+_stub_log_path="$(cat "$(dirname "$0")/.stub-log-path" 2>/dev/null)" || exit 1
+[ -n "$_stub_log_path" ] || exit 1
 {
   printf 'ARGV:'; printf ' %s' "$@"; printf '\n'
   printf 'PARENT:%s\n' "${AUTOPILOT_PARENT_SESSION_ID-<unset>}"
-} >> "${STUB_LOG:?}"
+} >> "$_stub_log_path"
 cat >/dev/null
 echo "ok"
 exit 0
@@ -54,9 +85,12 @@ UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 run_case() { # <name> <runs> <log> <parent-or-empty> <cmd...>
   local name="$1" runs="$2" log="$3" parent="$4"; shift 4
   mkdir -p "$runs"; : > "$log"
+  # The stub reads its log path from $BINDIR/.stub-log-path (see above), not from
+  # the environment; point it at this case's log before dispatching.
+  printf '%s\n' "$log" > "$BINDIR/.stub-log-path"
   local -a envs=()
   [ -n "$parent" ] && envs=(CLAUDE_CODE_SESSION_ID="$parent")
-  ( cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT AUTOPILOT_DISPATCH_RUNS_DIR="$runs" STUB_LOG="$log" \
+  ( cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
       ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_AUTH_TOKEN=test PATH="$BINDIR:$PATH" ${envs[@]+"${envs[@]}"} \
       "$@" >/dev/null 2>&1 ) || true
 }
@@ -102,7 +136,9 @@ done
 LEDGER="$TEST_TMP/detach-ledger.jsonl"
 bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDGER" >/dev/null
 DRUNS="$TEST_TMP/runs-detached"; DLOG="$TEST_TMP/log-detached"; mkdir -p "$DRUNS"; : > "$DLOG"
-( cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT AUTOPILOT_DISPATCH_RUNS_DIR="$DRUNS" STUB_LOG="$DLOG" DISPATCH_DETACH=1 \
+# The stub reads its log path from $BINDIR/.stub-log-path, not the environment.
+printf '%s\n' "$DLOG" > "$BINDIR/.stub-log-path"
+( cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT AUTOPILOT_DISPATCH_RUNS_DIR="$DRUNS" DISPATCH_DETACH=1 \
     ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_AUTH_TOKEN=test PATH="$BINDIR:$PATH" CLAUDE_CODE_SESSION_ID="$PARENT" \
     "$HETERO" --no-verify-tip --runner cc-shim --model MiniMax-M3 --effort high --branch feat/csid-det --prompt-file "$PROMPT" \
     --ledger "$LEDGER" --run-id det-1 --stage implement >/dev/null 2>&1 ) || true

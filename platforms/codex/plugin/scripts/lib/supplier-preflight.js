@@ -56,7 +56,11 @@ function rowTemplate({ model, endpoint, host }) {
   return `  ${JSON.stringify(row)}`;
 }
 
-function isLocalName(endpoint) {
+// Name-only locality of <endpoint>. `model` is the model id this preflight
+// carries (a name, or the list of names it dispatches); it rides into the
+// shared judgment so a restricted family name is seen there, each name judged
+// on its own rather than joined with the others into one string.
+function isLocalName(endpoint, model) {
   const k = String(endpoint || '').trim().toLowerCase();
   if (!k) return false;
   if (gate.localEndpoints().some((n) => String(n).toLowerCase() === k)) return true;
@@ -65,16 +69,16 @@ function isLocalName(endpoint) {
   // shared judgment resolves the endpoint (published list, then host config),
   // so a host override to a public address is NOT judged local here; a name
   // that resolves to nothing is not local either.
-  return publishedLocal.isPublishedLocalEndpoint(k, '', { env: process.env });
+  return publishedLocal.isPublishedLocalEndpoint(k, '', { env: process.env, model: model || '' });
 }
 function isLocalUrlHost(host) {
   return !!host && (gate.isLocalHost(host, process.env) || gate.isRosterLanHost(host));
 }
 
-function isPublishedLocal(endpoint, baseUrl) {
+function isPublishedLocal(endpoint, baseUrl, model) {
   const name = String(endpoint || '').trim();
   if (!name || name.includes('://')) return false;
-  return publishedLocal.isPublishedLocalEndpoint(name, baseUrl || '', { env: process.env });
+  return publishedLocal.isPublishedLocalEndpoint(name, baseUrl || '', { env: process.env, model: model || '' });
 }
 
 // The locality judgment of one preflight call. A preflight that is GIVEN an
@@ -83,14 +87,14 @@ function isPublishedLocal(endpoint, baseUrl) {
 // that baseUrl alone against the published rows — the name-only short-circuit
 // must not release the call when the given address disagrees with the list.
 // Every other caller (no baseUrl, no name, in-code name) keeps the old flow.
-function isLocalEndpointFor(endpoint, baseUrl) {
+function isLocalEndpointFor(endpoint, baseUrl, model) {
   const name = String(endpoint || '').trim();
   const given = String(baseUrl || '').trim();
   if (name && given && !name.includes('://') && !gate.localEndpoints().some((n) => String(n).toLowerCase() === name.toLowerCase())
     && !publishedLocal.isInCodeLocalEndpoint(name) && publishedLocal.publishedRows(name, { env: process.env }).length) {
-    return isPublishedLocal(name, given);
+    return isPublishedLocal(name, given, model);
   }
-  return isLocalName(endpoint) || isLocalUrlHost(gate.hostOf(baseUrl)) || isPublishedLocal(endpoint, baseUrl);
+  return isLocalName(endpoint, model) || isLocalUrlHost(gate.hostOf(baseUrl)) || isPublishedLocal(endpoint, baseUrl, model);
 }
 
 function preflight({ model = '', endpoint = '', baseUrl = '', lane, skipLane = false } = {}) {
@@ -120,7 +124,7 @@ function preflight({ model = '', endpoint = '', baseUrl = '', lane, skipLane = f
   }
 
   const host = gate.hostOf(baseUrl);
-  const local = isLocalEndpointFor(endpoint, baseUrl);
+  const local = isLocalEndpointFor(endpoint, baseUrl, model);
   if (!endpoint && !host) {
     pass('operator', 'skipped: no remote endpoint declared');
   } else if (local) {

@@ -361,4 +361,64 @@ node "$LIB/data-class-policy.js" check-lane --lane priv --engine nova-1 --endpoi
 assert_eq "$RC" 3 "loopback + restricted second row: check-lane refuses the general engine too"
 unset AUTOPILOT_ENDPOINT_NEW_GW_URL
 
+# ---------------------------------------------------------------- negative 17: restricted name is judged on LOOPBACK only
+# A restricted family name on a published new endpoint is refused on loopback
+# and allowed on a private (non-loopback) address: the address decides that
+# seat, the name does not. Reverse control (recorded in the commit message):
+# moving the restricted check back ahead of the address judgment turns the
+# private-release assertions below red.
+PRIVATE_IP="$(ip4 10 20 30 40)"
+private_restricted_doc() { # <base_url>: one restricted-model row on new_gw
+  printf '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["qwen5-next"]}},"engine_rules":[],"local_engines":[{"id":"qwen5-next","model":"qwen5-next","state":"ok","max_concurrency":3,"free":2,"dispatch":{"endpoint":"new_gw","base_url":"%s","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"qwen5-next","hint":"published"}]}}}' "$1"
+}
+# The pool's own address floor keeps a private-range row; the shared judgment
+# sees that same row, so a private address releases a restricted name.
+write_doc "$(private_restricted_doc "http://$PRIVATE_IP:9000")"
+node "$LIB/cn-model-dispatch-gate.js" check --runner cc-shim --model qwen5-next --endpoint new_gw >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 0 "private (non-loopback) address + restricted model name: cn-gate allows"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine qwen5-next --endpoint new_gw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 0 "private (non-loopback) address + restricted model name: check-lane allows"
+node -e 'const s=require(process.argv[1]); process.stdout.write(String(s.isLocalEndpointFor("new_gw","")));' "$LIB/supplier-preflight.js" > "$TEST_TMP/pf17.private"
+assert_contains "$(cat "$TEST_TMP/pf17.private")" "true" "private (non-loopback) address + restricted model name: supplier-preflight judges local"
+
+# Loopback: the same restricted name stays refused, with the test var set.
+write_doc "$(private_restricted_doc "http://127.0.0.1:$GW_PORT")"
+export AUTOPILOT_ENDPOINT_NEW_GW_URL="http://127.0.0.1:$GW_PORT"
+node "$LIB/cn-model-dispatch-gate.js" check --runner cc-shim --model qwen5-next --endpoint new_gw >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 2 "loopback (test var set) + restricted model name: cn-gate refuses"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine nova-1 --model qwen5-next --endpoint new_gw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "loopback (test var set) + general engine and restricted model: check-lane refuses"
+node -e 'const s=require(process.argv[1]); process.stdout.write(String(s.isLocalEndpointFor("new_gw","","qwen5-next")));' "$LIB/supplier-preflight.js" > "$TEST_TMP/pf17.loop"
+assert_contains "$(cat "$TEST_TMP/pf17.loop")" "false" "loopback (test var set) + restricted model: supplier-preflight does not judge local"
+unset AUTOPILOT_ENDPOINT_NEW_GW_URL
+
+# ---------------------------------------------------------------- negative 18: each name is judged on its own, never joined
+# data-class-policy used to hand the shared judgment `names.join(' ')`, one
+# string for every name in the dispatch. A name judged inside a longer string
+# is judged by the whole string, so a general name earlier in it could carry a
+# restricted name later in it. endpointRestrictedHit now takes the list and
+# judges each entry separately.
+node -e 'const p=require(process.argv[1]);
+const mk=(env)=>({env});
+const feed={entries:[{name:"fleet.model-pool",payload:JSON.stringify({schema:"fleet.model-pool/1",version:9,generated_at:"2026-12-23T08:00:00Z",roles:{implementer:{cloud:[],local:["nova-1"]}},engine_rules:[],local_engines:[{id:"nova-1",model:"nova-1",state:"ok",max_concurrency:3,free:2,dispatch:{endpoint:"sep_gw",base_url:"http://127.0.0.1:9000",rank:5,roles:["implementer"],family:"meta",aliases:[]}}],role_pools:{implementer:{cloud:[],local:[]}}})}]};
+require("fs").writeFileSync(process.argv[2], JSON.stringify(feed));
+const out={
+  generalOnly: p.endpointRestrictedHit("sep_gw", ["nova-1"], {}),
+  restrictedLater: p.endpointRestrictedHit("sep_gw", ["nova-1","qwen5-next"], {}),
+  restrictedFirst: p.endpointRestrictedHit("sep_gw", ["qwen5-next","nova-1"], {}),
+  joinedString: p.endpointRestrictedHit("sep_gw", "nova-1 qwen5-next", {}),
+  bareString: p.endpointRestrictedHit("sep_gw", "qwen5-next", {}),
+  emptyList: p.endpointRestrictedHit("sep_gw", [], {}),
+  unknownName: p.endpointRestrictedHit("sep_gw", ["nova-1","kestrel-2"], {}),
+};
+process.stdout.write(JSON.stringify(out));' "$LIB/published-local.js" "$FEED_FILE" > "$TEST_TMP/sep18.json"
+SEP18="$(cat "$TEST_TMP/sep18.json")"
+assert_contains "$SEP18" '"generalOnly":false' "restricted hit: a list of general names is not a hit"
+assert_contains "$SEP18" '"restrictedLater":true' "restricted hit: a restricted name later in the list is a hit"
+assert_contains "$SEP18" '"restrictedFirst":true' "restricted hit: a restricted name first in the list is a hit"
+assert_contains "$SEP18" '"joinedString":true' "restricted hit: a joined string still hits (unchanged)"
+assert_contains "$SEP18" '"bareString":true' "restricted hit: a bare string still hits (unchanged)"
+assert_contains "$SEP18" '"emptyList":false' "restricted hit: an empty list is not a hit"
+assert_contains "$SEP18" '"unknownName":false' "restricted hit: unknown names are not a hit"
+
 finalize_test

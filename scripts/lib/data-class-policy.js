@@ -266,8 +266,9 @@ function isLocalEndpointName(endpoint, model) {
   // (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): with no address of its own here,
   // the shared judgment resolves the endpoint itself (published list, then host
   // config) and judges the address it would actually send to; a loopback row
-  // needs the test-sandbox proof, and every row of the endpoint plus the model
-  // name being judged is scanned for a restricted family name.
+  // needs the test-sandbox proof, and every row of the endpoint plus every name
+  // being judged is scanned for a restricted family name — each name on its own,
+  // never joined into one string.
   return publishedLocal.isPublishedLocalEndpoint(k, '', { env: process.env, model: model || '' });
 }
 
@@ -366,8 +367,8 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
         reason: `data-class-lane: restricted lane "${lane || '(missing)'}" refused (no engine)`,
       };
     }
-    const localEp = isLocalEndpointName(endpoint, names.join(' '));
-    const publishedEp = Boolean(endpoint) && publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env: process.env, model: names.join(' ') });
+    const localEp = isLocalEndpointName(endpoint, names);
+    const publishedEp = Boolean(endpoint) && publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env: process.env, model: names });
     const excepted = info.data_class === 'private' && exceptionAllows(runner, names, dataClass);
     // The endpoint receives the prompt whatever the model is called, so it is judged too.
     if (endpoint && !localEp) {
@@ -417,7 +418,7 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
     // Known families (incl. glm, kimi, minimax) pass; an unknown name (a bare runner, a typo) stays refused.
     // A published local endpoint (shared judgment) with a local runner passes
     // an unknown model name the same way — it is local hardware, not a typo.
-    const publishedEp = Boolean(endpoint) && publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env: process.env, model: names.join(' ') });
+    const publishedEp = Boolean(endpoint) && publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env: process.env, model: names });
     const bad = names.find((n) => famOf(n) === 'unknown' && !isLocalGlm53(n)
       && !(publishedEp && publishedLocal.isLocalRunner(runner))
       && !(isInCodePublishedLocalModel(endpoint, n) && publishedLocal.isLocalRunner(runner)));

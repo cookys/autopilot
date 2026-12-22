@@ -21,9 +21,10 @@
 // Private ranges: 10/8, 172.16/12, 192.168/16, IPv6 fc00::/7. Loopback
 // (127/8, ::1) is local only in a test sandbox (AUTOPILOT_TEST_POOL_LOOPBACK=1
 // and HOME different from the user's real home), and never for restricted
-// Chinese-family names on any row of the endpoint or on the dispatched model
-// name. In-code endpoint names keep their existing behaviour and are not judged
-// here.
+// Chinese-family names on any row of the endpoint or on any dispatched model
+// name; a restricted name on a private (non-loopback) address stays local by
+// the address alone. In-code endpoint names keep their existing behaviour and
+// are not judged here.
 //
 // Address judgment looks at the PARSED address, never the spelling: decimal
 // integers, hex, leading-zero (octal) and short dotted forms, 169.254/16 and
@@ -271,15 +272,22 @@ function publishedRow(endpoint, opts = {}) {
   return publishedRows(endpoint, opts)[0] || null;
 }
 
-// True when ANY identifying field of ANY row of <endpoint> — or the model name
-// the dispatch carries — names a restricted Chinese family. A restricted name
-// on loopback is never released by the test-sandbox allowance.
+// True when ANY identifying field of ANY row of <endpoint> — or any of the
+// names the dispatch carries — names a restricted Chinese family. <model> is a
+// name or a list of names, each judged on its own: joining them into one string
+// would let a general name earlier in the list hide a restricted name later in
+// it. A restricted name on loopback is never released by the test-sandbox
+// allowance; on a private (non-loopback) address the restriction is not this
+// judgment's business.
 function endpointRestrictedHit(endpoint, model, opts = {}) {
   for (const row of publishedRows(endpoint, opts)) {
     if (restrictedNameHit(row)) return true;
   }
-  const needle = String(model || '').trim();
-  if (needle && (RESTRICTED_KEYWORDS.test(needle) || RESTRICTED_FAMILIES.includes(familyOfEngine(needle)))) return true;
+  const names = Array.isArray(model) ? model : [model];
+  for (const raw of names) {
+    const needle = String(raw || '').trim();
+    if (needle && (RESTRICTED_KEYWORDS.test(needle) || RESTRICTED_FAMILIES.includes(familyOfEngine(needle)))) return true;
+  }
   return false;
 }
 
@@ -302,9 +310,6 @@ function isPublishedLocalEndpoint(endpoint, resolvedBaseUrl, opts = {}) {
   if (isInCodeLocalEndpoint(endpoint)) return false;
   const rows = publishedRows(endpoint, opts);
   if (!rows.length) return false;
-  // A restricted name anywhere on the endpoint (any row's identity, or the
-  // model name the caller carries) is never local, whatever the address.
-  if (endpointRestrictedHit(endpoint, opts && opts.model, opts)) return false;
   // The address the dispatch would send: a host-config override wins (the
   // resolver gives the published list priority, so it can never show a
   // public override); then the caller's resolved URL; then our own resolution.
@@ -332,7 +337,14 @@ function isPublishedLocalEndpoint(endpoint, resolvedBaseUrl, opts = {}) {
   if (!matched) return false;
   const cls = classifyHost(resolved.host);
   if (cls === 'reject') return false;
-  if (cls === 'loopback' && !isTestSandbox(env)) return false;
+  if (cls === 'loopback') {
+    // Loopback only: a restricted name anywhere on the endpoint (any row's
+    // identity, or any name the caller carries) is never local, even with the
+    // test-sandbox proof. A private (non-loopback) address is not restricted
+    // here — the address, not the name, decides that seat.
+    if (endpointRestrictedHit(endpoint, opts && opts.model, opts)) return false;
+    if (!isTestSandbox(env)) return false;
+  }
   return true;
 }
 

@@ -308,6 +308,19 @@ async function main() {
         'a symlink pointing outside the tree is kept as a link, not followed');
       throws(() => sandbox.stageRuntimeFile({ src: outside, stageDir: path.join(tempRoot, 'stage-c'), name: 'credentials' }),
         'a login-like staged name is refused');
+      // Login-filename refusal must fire on its own, not because the file is
+      // non-executable: an EXECUTABLE file named credentials is still refused
+      // with the login-file reason.
+      const loginExec = path.join(tempRoot, 'login-exec', 'credentials');
+      fs.mkdirSync(path.dirname(loginExec), { recursive: true });
+      fs.writeFileSync(loginExec, 'login-bytes', { mode: 0o755 });
+      assert.throws(() => sandbox.stageRuntimeFile({ src: loginExec, stageDir: path.join(tempRoot, 'stage-d'), name: 'credentials' }),
+        /looks like a login file/, 'an executable file named credentials is refused for its login filename');
+      const execControl = path.join(tempRoot, 'exec-control', 'engine');
+      fs.mkdirSync(path.dirname(execControl), { recursive: true });
+      fs.writeFileSync(execControl, 'engine-bytes', { mode: 0o755 });
+      eq(sandbox.stageRuntimeFile({ src: execControl, stageDir: path.join(tempRoot, 'stage-e'), name: 'engine' }),
+        path.join(tempRoot, 'stage-e', 'engine'), 'an executable file with a plain name still stages');
     }
 
     // The prepared /etc: generated passwd/group, empty resolv.conf, host
@@ -352,6 +365,60 @@ async function main() {
       ok(built.copied.includes('hosts') && built.copied.includes('ld.so.cache'), 'copied lists the kept entries');
       ok(!built.copied.includes('localtime') && !built.copied.includes('nsswitch.conf'), 'copied omits skipped entries');
       ok(fs.existsSync(path.join(built.dir, 'passwd')), 'generated passwd survives bad links');
+    }
+
+    // prepareEtcDir: real-path check on EVERY item (a symlinked parent hides
+    // the real target), plus ancestor-cycle guards. A link to `.` or `..`
+    // inside ssl/certs, two dirs pointing at each other, and ssl itself
+    // pointing outside the allowlist (with a certs dir on the far side) must
+    // all be skipped without recursing forever or dragging same-level items
+    // across the allowlist.
+    {
+      const realRoot = fs.realpathSync(tempRoot);
+      const fakeEtc2 = path.join(realRoot, 'fake-etc2');
+      const outsideDir = path.join(realRoot, 'outside-dir');
+      fs.mkdirSync(path.join(fakeEtc2, 'ssl', 'certs'), { recursive: true });
+      fs.mkdirSync(path.join(outsideDir, 'certs'), { recursive: true });
+      fs.writeFileSync(path.join(fakeEtc2, 'ssl', 'certs', 'good.crt'), 'good-cert');
+      fs.writeFileSync(path.join(fakeEtc2, 'ssl', 'certs', 'sibling.crt'), 'sibling-cert');
+      fs.symlinkSync('.', path.join(fakeEtc2, 'ssl', 'certs', 'self-link'));
+      fs.symlinkSync('..', path.join(fakeEtc2, 'ssl', 'certs', 'parent-link'));
+      fs.writeFileSync(path.join(outsideDir, 'certs', 'outside.crt'), 'outside-cert');
+      const built2 = sandbox.prepareEtcDir(path.join(realRoot, 'etc-fake2'), {
+        etcRoot: fakeEtc2,
+        allowedRoots: [fakeEtc2],
+      });
+      ok(fs.existsSync(path.join(built2.dir, 'ssl', 'certs', 'good.crt')), 'cert inside ssl/certs is copied');
+      ok(!fs.existsSync(path.join(built2.dir, 'ssl', 'certs', 'self-link')), 'link to . inside ssl/certs is skipped');
+      ok(!fs.existsSync(path.join(built2.dir, 'ssl', 'certs', 'parent-link')), 'link to .. inside ssl/certs is skipped');
+      ok(!fs.existsSync(path.join(built2.dir, 'ssl', 'certs', 'self-link', 'good.crt')), 'self link does not re-copy siblings');
+      ok(!fs.existsSync(path.join(built2.dir, 'ssl', 'certs', 'parent-link', 'certs')), 'parent link does not re-copy the parent tree');
+      ok(!fs.existsSync(path.join(built2.dir, 'outside.crt')), 'outside file never enters through ssl/certs');
+
+      const pairEtc = path.join(realRoot, 'fake-etc-pair');
+      fs.mkdirSync(path.join(pairEtc, 'ld.so.conf.d'), { recursive: true });
+      fs.mkdirSync(path.join(pairEtc, 'alternatives'), { recursive: true });
+      fs.writeFileSync(path.join(pairEtc, 'ld.so.conf.d', 'conf'), 'conf-bytes');
+      fs.symlinkSync(path.join(pairEtc, 'alternatives'), path.join(pairEtc, 'ld.so.conf.d', 'to-alt'));
+      fs.symlinkSync(path.join(pairEtc, 'ld.so.conf.d'), path.join(pairEtc, 'alternatives', 'to-conf'));
+      const builtPair = sandbox.prepareEtcDir(path.join(realRoot, 'etc-fake-pair'), {
+        etcRoot: pairEtc,
+        allowedRoots: [pairEtc],
+      });
+      ok(fs.existsSync(path.join(builtPair.dir, 'ld.so.conf.d', 'conf')), 'mutual-link pair keeps the real file');
+      ok(!fs.existsSync(path.join(builtPair.dir, 'ld.so.conf.d', 'to-alt', 'to-conf')), 'mutually pointing dirs do not recurse forever');
+      ok(!fs.existsSync(path.join(builtPair.dir, 'alternatives', 'to-conf', 'to-alt')), 'mutual links do not re-enter the first dir');
+
+      const sslEtc = path.join(realRoot, 'fake-etc-ssl-out');
+      fs.mkdirSync(sslEtc, { recursive: true });
+      fs.symlinkSync(outsideDir, path.join(sslEtc, 'ssl'));
+      const builtSsl = sandbox.prepareEtcDir(path.join(realRoot, 'etc-fake-ssl-out'), {
+        etcRoot: sslEtc,
+        allowedRoots: [sslEtc],
+      });
+      ok(!fs.existsSync(path.join(builtSsl.dir, 'ssl', 'certs', 'outside.crt')), 'ssl symlink to outside the allowlist carries nothing in');
+      ok(!fs.existsSync(path.join(builtSsl.dir, 'ssl')), 'ssl symlink to outside the allowlist is not copied');
+      ok(!builtSsl.copied.includes('ssl/certs'), 'copied omits the out-of-allowlist ssl tree');
     }
 
     // Host proxy anthropic service: strips the fake key, injects the real bearer host-side.

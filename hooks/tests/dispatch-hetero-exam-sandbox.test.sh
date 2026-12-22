@@ -126,11 +126,32 @@ if [ -e "$NODE_STAGE/node/node" ]; then
 else
   fail "staged node copy missing"
 fi
-if find "$NODE_STAGE" -name "$NODE_LOGIN_MARKER" -print -quit 2>/dev/null | grep -q .; then
-  fail "staging copied a login-like marker file"
+if find "$NODE_STAGE" -name fake-login -print -quit 2>/dev/null | grep -q .; then
+  fail "staging copied a login-like marker by name"
+elif grep -rqs -- "$NODE_LOGIN_MARKER" "$NODE_STAGE" 2>/dev/null; then
+  fail "staging copied a login-like marker by content"
 else
-  assert_eq "0" "0" "staging copied no login marker from the fake home"
+  assert_eq "0" "0" "staging copied no login marker from the fake home (by name or content)"
 fi
+# Negative control: a planted fake-login file must trip BOTH checks above.
+# By name: any file named fake-login; by content: any file holding the marker
+# under any other name. If the planted file passes either check, the check is
+# dead (e.g. searching by content with -name).
+mkdir -p "$NODE_STAGE/planted"
+printf '%s\n' "$NODE_LOGIN_MARKER" > "$NODE_STAGE/planted/fake-login"
+if find "$NODE_STAGE" -name fake-login -print -quit 2>/dev/null | grep -q .; then
+  assert_eq "0" "0" "negative control: planted fake-login file is caught by name"
+else
+  fail "negative control: planted fake-login file escapes the name check"
+fi
+rm -f "$NODE_STAGE/planted/fake-login"
+printf '%s\n' "$NODE_LOGIN_MARKER" > "$NODE_STAGE/planted/innocent.txt"
+if grep -rqs -- "$NODE_LOGIN_MARKER" "$NODE_STAGE" 2>/dev/null; then
+  assert_eq "0" "0" "negative control: planted marker content is caught under an innocuous name"
+else
+  fail "negative control: planted marker content escapes the content check"
+fi
+rm -rf "$NODE_STAGE/planted"
 if HOME="$NODE_HOME" node "$REPO_ROOT/scripts/lib/exam-sandbox.js" mount-ok \
      --src "$NODE_HOME/.local" --current-exam "$NODE_STAGE" >/dev/null 2>&1; then
   fail "whole .local prefix accepted as a mount source"
@@ -413,8 +434,8 @@ cat > "$STUB" <<EOF2
 #!/usr/bin/env bash
 if [ "\$1" = "--version" ]; then echo 1.19.6; exit 0; fi
 dir=""
+engine_argv="$*"
 while [ \$# -gt 0 ]; do case "\$1" in --dir) dir="\$2"; shift 2 ;; *) shift ;; esac; done
-engine_argv="\$*"
 prompt="\$(cat)"
 report="\${dir:-.}/exam-report.txt"
 {
@@ -534,6 +555,41 @@ FAKE="$(sed -n 's/^FAKE=//p' "$REPORT")"
 assert_not_contains "$FAKE" "$SENTINEL" "sandbox saw only a different fake key"
 assert_contains "$(cat "$REPORT")" 'NODE_LOGIN_LEAK=0' "fake home .local login markers are absent"
 
+# Negative control for the argv key scan above: run the same stub with the
+# sentinel in an argv value; the scan must report ARGV_HAS=1. This proves the
+# capture (taken before the --dir loop shifts the arguments away) is live —
+# with the capture after the loop $* is empty and the check is dead.
+KEY_STUB="$TEST_WORK/opencode-key-argv"
+sed 's|^engine_argv="\$*"|engine_argv="$* fake-argv-key-0123456789abcdef"|' "$STUB" > "$KEY_STUB"
+chmod +x "$KEY_STUB"
+grep -q 'fake-argv-key-0123456789abcdef' "$KEY_STUB" || fail "key-argv stub did not get the argv injection"
+if grep -q -- "$SENTINEL" "$KEY_STUB"; then fail "key-argv stub embeds the sentinel literally"; fi
+# The injected token is scanned by hash, so plant its SHA-256 beside the stub
+# (not the token itself) and assert the scan finds it in the argv capture.
+# To keep the sentinel check honest, the control run instead feeds the stub
+# the sentinel's hash through a second scan: the stub is re-run with its
+# SENTINEL_SHA argument replaced by the injected token's hash, and ARGV_HAS
+# must flip to 1 — the same capture, the same scan, only the target hash.
+KEY_SHA="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(process.argv[1]).digest("hex"))' 'fake-argv-key-0123456789abcdef')"
+KEY_STUB_SCAN="$(sed "s/$SENTINEL_SHA/$KEY_SHA/" "$KEY_STUB")"
+printf '%s' "$KEY_STUB_SCAN" > "$TEST_WORK/opencode-key-argv-scan"
+chmod +x "$TEST_WORK/opencode-key-argv-scan"
+RC=0
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode \
+  --model opencode-go/muse-spark-1.3-contributor --opencode-bin "$TEST_WORK/opencode-key-argv-scan" \
+  --prompt-file "$PROMPT" --context-window off --branch feat/exam-keyargv-scan \
+  --sandbox-root exam --sandbox bwrap --worktree-parent "$WTPARENT" 2>"$TEST_TMP/exam-keyargv-scan.err")" || RC=$?
+assert_eq "$RC" "0" "key-argv scan control run succeeds (stderr $(tail -c 300 "$TEST_TMP/exam-keyargv-scan.err"))"
+WT_KEY="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})' )"
+KEY_REPORT="$WT_KEY/exam-report.txt"
+if [ ! -f "$KEY_REPORT" ]; then fail "key-argv scan control report missing"; fi
+assert_contains "$(cat "$KEY_REPORT")" 'ARGV_HAS=1' "negative control: injected argv token is caught when the scan targets its hash"
+assert_contains "$(cat "$KEY_REPORT")" 'EXECUTED=1' "key-argv stub executed inside the sandbox"
+# Direct control of the capture mechanism itself (no sandbox needed): the
+# pre-loop capture keeps the arguments; the old post-loop capture does not.
+CAPTURE_CHECK="$(bash -c 'engine_argv="$*"; while [ $# -gt 0 ]; do shift; done; printf "%s" "$engine_argv"' -- --dir /tmp/x run -m model)"
+assert_eq "$CAPTURE_CHECK" "--dir /tmp/x run -m model" "pre-loop argv capture retains the full argument string"
+
 # ── node in fake HOME .local/bin: sibling .local login stays unreadable ──────
 RC=0
 OUT="$(cd "$SBX" && PATH="$NODE_HOME/.local/bin:$PATH" "$SCRIPT" --no-verify-tip --runner opencode \
@@ -551,20 +607,27 @@ assert_contains "$(cat "$REPORT_NODE")" 'MARKERS_FOUND=0' "node-home marker sear
 # ── exam implementer proxy death after submit: cc-shim and local = infra ─────
 EXAM_DEATH_BIN="$TEST_WORK/exam-death-bin"
 mkdir -p "$EXAM_DEATH_BIN" "$TEST_WORK/exam-death-root"
-EXAM_RELEASE_FILE="$TEST_WORK/exam-death-release"
-EXAM_READY_NAME="exam-proxy-death-ready"
 run_exam_proxy_death() { # <label> <branch> <script args...>
+  # Release signal lives INSIDE the workdir (the sandbox sees only that): the
+  # fake engine touches ./$ready, the host kills the host proxy and deletes
+  # the file to release it. A release file outside the workdir is invisible
+  # inside the sandbox and the engine would wait forever. Both waits are
+  # capped: the engine exits 4 after 60s, the host fails after 30s.
   local label="$1" branch="$2" marker err out i ready
   shift 2
-  ready="${EXAM_READY_NAME}-${label}"
-  find "$WTPARENT" -maxdepth 4 -name "$ready" -delete 2>/dev/null || true
-  rm -f "$EXAM_RELEASE_FILE"
+  ready="exam-proxy-death-ready-$label"
+  find "$WTPARENT" -maxdepth 3 -name "$ready" -delete 2>/dev/null || true
   cat > "$EXAM_DEATH_BIN/claude" <<EOS
 #!/usr/bin/env bash
 cat >/dev/null
 node -e 'const http=require("http");const r=http.request({hostname:"127.0.0.1",port:41999,path:"/v1/messages",method:"POST",headers:{authorization:"Bearer "+(process.env.ANTHROPIC_AUTH_TOKEN||""),"content-type":"application/json"}},s=>{s.resume();s.on("end",()=>process.exit(s.statusCode===200?0:3));});r.on("error",()=>process.exit(3));r.end("{\\"model\\":\\"fake-model-exact\\"}");' || exit 3
 touch "$ready"
-while [ ! -e "$EXAM_RELEASE_FILE" ]; do sleep 0.05; done
+_deadline=0
+while [ -e "$ready" ]; do
+  sleep 0.05
+  _deadline=\$((_deadline + 1))
+  if [ "\$_deadline" -gt 1200 ]; then exit 4; fi
+done
 echo edited > exam-proxy-death-answer.txt
 printf '%s' '{"result":"{\\"verdict\\":\\"pass\\"}","modelUsage":{"fake-model-exact":{"inputTokens":1,"outputTokens":1}}}'
 EOS
@@ -589,12 +652,12 @@ EOS
   local dpid=$!
   i=0
   while [ "$i" -lt 600 ]; do
-    if find "$WTPARENT" -maxdepth 4 -name "$ready" -print -quit 2>/dev/null | grep -q .; then break; fi
+    if find "$WTPARENT" -maxdepth 3 -name "$ready" -print -quit 2>/dev/null | grep -q .; then break; fi
     kill -0 "$dpid" 2>/dev/null || break
     sleep 0.05
     i=$((i + 1))
   done
-  if ! find "$WTPARENT" -maxdepth 4 -name "$ready" -print -quit 2>/dev/null | grep -q .; then
+  if ! find "$WTPARENT" -maxdepth 3 -name "$ready" -print -quit 2>/dev/null | grep -q .; then
     kill -TERM "$dpid" 2>/dev/null || true
     wait "$dpid" 2>/dev/null || true
     fail "$label: fake engine never reached the host proxy (stderr $(tail -c 300 "$err" 2>/dev/null))"
@@ -607,7 +670,14 @@ EOS
     fail "$label: no host proxy found to kill"
   fi
   for i in $pids; do kill -TERM "$i" 2>/dev/null || true; done
-  : > "$EXAM_RELEASE_FILE"
+  find "$WTPARENT" -maxdepth 3 -name "$ready" -delete 2>/dev/null || true
+  i=0
+  while kill -0 "$dpid" 2>/dev/null && [ "$i" -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
+  if kill -0 "$dpid" 2>/dev/null; then
+    kill -TERM "$dpid" 2>/dev/null || true
+    wait "$dpid" 2>/dev/null || true
+    fail "$label: dispatch did not finish within 20s of proxy death (stderr $(tail -c 300 "$err" 2>/dev/null))"
+  fi
   wait "$dpid" 2>/dev/null || true
   RC=0
   OUT="$(cat "$out" 2>/dev/null || true)"
@@ -616,7 +686,7 @@ EOS
   assert_contains "$res" '"status":"engine_unavailable"' "$label: proxy death after commit is engine_unavailable"
   assert_contains "$res" '"error_category":"exam_sandbox_unavailable"' "$label: proxy death is exam_sandbox_unavailable"
   assert_not_contains "$res" '"commit":null' "$label: candidate had already submitted a commit"
-  find "$WTPARENT" -maxdepth 4 -name "$ready" -delete 2>/dev/null || true
+  find "$WTPARENT" -maxdepth 3 -name "$ready" -delete 2>/dev/null || true
 }
 EXAM_DEATH_TOKEN="fake-exam-death-token-$$" EXAM_DEATH_MODEL=fake-model-exact \
   run_exam_proxy_death ccshim feat/exam-death-cc cc-shim

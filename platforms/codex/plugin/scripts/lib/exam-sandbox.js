@@ -296,11 +296,15 @@ function assertMountSourceAllowed(src, opts = {}) {
 // prepareEtcDir builds the sandbox's whole /etc host-side: generated minimal
 // passwd/group (never the host's), an empty resolv.conf (network is unshared),
 // and per-file copies of the host entries the runtime needs. Entries are
-// walked item by item: a symlink is followed only when its resolved target
-// sits inside /etc or an allowed system root, and only then is the target's
-// content dereferenced into the copy. A dangling or unreadable link, or one
-// pointing outside the allowlist, is skipped — one bad entry never stops the
-// rest, and nothing outside the allowlist can be carried in. opts.etcRoot /
+// walked item by item: every item is resolved to its real path FIRST (a path
+// through a symlinked parent resolves to the real target), and the copy is
+// skipped unless that real path sits inside /etc or an allowed system root.
+// Descent carries the real paths of the directories currently being walked:
+// a target already in that set, or an ancestor of one of them, is skipped, so
+// links to `.`, `..`, a parent, or a mutually-pointing sibling never recurse
+// forever or drag in a same-level item outside the walk. A dangling or
+// unreadable item is skipped — one bad entry never stops the rest, and
+// nothing outside the allowlist can be carried in. opts.etcRoot /
 // opts.allowedRoots override the host roots (tests use fake dirs).
 function prepareEtcDir(destDir, opts = {}) {
   fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
@@ -328,29 +332,33 @@ function prepareEtcDir(destDir, opts = {}) {
   const allowed = (opts.allowedRoots || [etcRoot, ...allowedSystemRoots(), ...legacyRealDirRoots()])
     .map(realPathOr).filter(Boolean);
   const inAllowed = (real) => allowed.some((root) => real === root || real.startsWith(`${root}${path.sep}`));
-  // Copy one entry, dereferencing symlinks only inside the allowlist. Returns
-  // false (skip) on any missing, dangling, unreadable or out-of-allowlist item.
-  const copyEntry = (src, dest) => {
+  // Copy one entry, resolving its real path before anything else. Returns
+  // false (skip) on any missing, dangling, unreadable, out-of-allowlist or
+  // ancestor-cycling item. `ancestors` holds the real paths of the
+  // directories currently being walked (including the one this call belongs
+  // to, once descended); a target already in it, or an ancestor of a member,
+  // is skipped so a link to `.`/`..`/a parent, or two dirs pointing at each
+  // other, can neither recurse forever nor pull in same-level siblings.
+  const copyEntry = (src, dest, ancestors = []) => {
+    let real;
+    try { real = fs.realpathSync(src); } catch { return false; }
+    if (!inAllowed(real)) return false;
+    if (ancestors.includes(real) || ancestors.some((a) => a.startsWith(`${real}${path.sep}`))) return false;
     let lst;
-    try { lst = fs.lstatSync(src); } catch { return false; }
-    if (lst.isSymbolicLink()) {
-      let real;
-      try { real = fs.realpathSync(src); } catch { return false; }
-      if (!inAllowed(real)) return false;
-      return copyEntry(real, dest);
-    }
+    try { lst = fs.statSync(real); } catch { return false; }
     if (lst.isFile()) {
       try {
         fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.copyFileSync(src, dest);
+        fs.copyFileSync(real, dest);
         return true;
       } catch { return false; }
     }
     if (lst.isDirectory()) {
       let entries;
-      try { entries = fs.readdirSync(src, { withFileTypes: true }); } catch { return false; }
+      try { entries = fs.readdirSync(real, { withFileTypes: true }); } catch { return false; }
       try { fs.mkdirSync(dest, { recursive: true }); } catch { return false; }
-      for (const ent of entries) copyEntry(path.join(src, ent.name), path.join(dest, ent.name));
+      const childAncestors = [...ancestors, real];
+      for (const ent of entries) copyEntry(path.join(real, ent.name), path.join(dest, ent.name), childAncestors);
       return true;
     }
     return false;

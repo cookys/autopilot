@@ -1559,6 +1559,29 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
     proxy.child.on('exit', () => {
       if (!cleanupDone) proxyDied = true;
     });
+    // Shared proxy-death judgment: the proxy is dead if its exit was already
+    // observed, its child record already carries an exit code or signal, a
+    // signal-0 probe gets ESRCH, or /proc/<pid>/stat shows a zombie/dead
+    // state (Z/X). Judged only while cleanup has not run — a proxy we stopped
+    // ourselves in finish() never counts as a death.
+    const PROXY_DEATH_ERROR = 'exam sandbox unavailable: the host key proxy exited during the exam; the answer is void (infrastructure failure)';
+    const isProxyDead = () => {
+      if (cleanupDone) return false;
+      if (proxyDied) return true;
+      const child = proxy && proxy.child;
+      if (!child || child.pid == null) return false;
+      if (child.exitCode !== null || child.signalCode !== null) return true;
+      try { process.kill(child.pid, 0); } catch (error) {
+        if (error && error.code === 'ESRCH') return true;
+        return false; // EPERM: alive, just not signalable by us
+      }
+      try {
+        const stat = fs.readFileSync(`/proc/${child.pid}/stat`, 'utf8');
+        const state = stat.slice(stat.lastIndexOf(') ') + 2).split(' ')[0];
+        if (state === 'Z' || state === 'X') return true;
+      } catch { /* no /proc entry: the signal-0 probe above already decided */ }
+      return false;
+    };
     // Non-secret test-fixture knobs only. Credential variables (OPENCODE_API_KEY,
     // ANTHROPIC_AUTH_TOKEN, QRP_AUTH_TOKEN, ...) and host paths never cross.
     for (const name of [
@@ -1630,14 +1653,18 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
     let claudeResolvedModel = null;
     let claudeCliUsage = null;
     const settleFromExit = (status, signal) => {
-      // Proxy death is judged FIRST, before timeout / exit status / model
+      // Settled cases are already decided: never re-judge them. Then the
+      // proxy-death judgment runs first, before timeout / exit status / model
       // handling: a proxy that died mid-exam voids the answer as an
-      // infrastructure failure, never as a model answer or a violation.
-      // proxyDied is only set while cleanup has not run, so the proxy we stop
-      // ourselves in finish() never counts. The child status is read here
-      // too: even when the child also failed, the dead proxy is the cause.
-      if (proxyDied) {
-        finish(new Error('exam sandbox unavailable: the host key proxy exited during the exam; the answer is void (infrastructure failure)'));
+      // infrastructure failure, never as a model answer or a violation —
+      // including when the exit event has not arrived yet but the proxy child
+      // is already gone. isProxyDead() only counts while cleanup has not run,
+      // so the proxy we stop ourselves in finish() never counts. The child
+      // status is read here too: even when the child also failed, the dead
+      // proxy is the cause.
+      if (settled) return;
+      if (isProxyDead()) {
+        finish(new Error(PROXY_DEATH_ERROR));
         return;
       }
       if (timedOut) {
@@ -1691,10 +1718,13 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
       if (exitRecord) return;
       timedOut = true;
       try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } }
-      graceTimer = setTimeout(
-        () => finish(new Error(`${kind} CLI timed out after ${timeoutMs}ms`)),
-        500,
-      );
+      // The post-timeout grace timer judges proxy death first too: a proxy
+      // that died while the engine hung is an infrastructure failure, not a
+      // timeout — and never a model answer.
+      graceTimer = setTimeout(() => {
+        if (isProxyDead()) finish(new Error(PROXY_DEATH_ERROR));
+        else finish(new Error(`${kind} CLI timed out after ${timeoutMs}ms`));
+      }, 500);
     }, timeoutMs);
     child.once('error', (error) => finish(new Error(`could not spawn ${kind} (${bin}): ${error.message}`)));
     let stdoutBytes = 0;

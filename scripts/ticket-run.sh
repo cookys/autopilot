@@ -2397,18 +2397,71 @@ resolve_tip() {
   [[ "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 1
   return 0
 }
+# Round 2+: the rail may commit on a suffixed candidate ref (lane/x-AbC) and leave
+# $BRANCH at the previously reviewed head. When the implementer JSON names COMMIT,
+# resolve it in repo-root, require it to descend from that head, and fast-forward
+# $BRANCH onto it. Later review, tests and merge then read this sha. A commit that
+# does not resolve, is not a descendant, or cannot fast-forward ends the run.
+adopt_round_commit() {
+  [ "${ROUNDS:-0}" -ge 2 ] || return 0
+  [ -n "${COMMIT:-}" ] || return 0
+  local prev resolved tip wt_list line cur checked_out ff_out
+  prev="${HEAD_SHA:-}"
+  resolved="$(git_t rev-parse --verify --quiet "${COMMIT}^{commit}" 2>/dev/null)" || resolved=""
+  if [[ ! "$resolved" =~ ^[0-9a-f]{40}$ ]]; then
+    LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+    escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"implementer commit does not resolve at repo-root",commit:process.argv[1]||null}}))' "$COMMIT")"
+  fi
+  if [[ ! "$prev" =~ ^[0-9a-f]{40}$ ]] || ! git_t merge-base --is-ancestor "$prev" "$resolved" >/dev/null 2>&1; then
+    LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+    escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"implementer commit is not a descendant of the reviewed head",commit:process.argv[1]||null,reviewed_head:process.argv[2]||null}}))' "$resolved" "$prev")"
+  fi
+  tip="$(git_t rev-parse --verify --quiet "refs/heads/${BRANCH}^{commit}" 2>/dev/null)" || tip=""
+  [ "$tip" = "$resolved" ] && return 0
+  wt_list="$(git_t worktree list --porcelain 2>/dev/null)" || wt_list=""
+  cur="" ; checked_out=""
+  while IFS= read -r line; do
+    case "$line" in
+      worktree\ *) cur="${line#worktree }" ;;
+      "branch refs/heads/${BRANCH}") checked_out="$cur" ;;
+    esac
+  done <<< "$wt_list"
+  if [ -n "$checked_out" ]; then
+    # The branch is checked out: merge --ff-only moves ref, index and work tree together
+    # (same rule as the develop fast-forward below). update-ref would move the ref only.
+    if ! ff_out="$(timeout "$TIMEOUT_GIT" git -C "$checked_out" merge --ff-only "$resolved" 2>&1)"; then
+      printf '%s\n' "$ff_out" >&2
+      LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+      escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"fast-forward of the branch onto the implementer commit failed",commit:process.argv[1]||null}}))' "$resolved")"
+    fi
+  else
+    # Not checked out anywhere: move the ref only when the current tip is a
+    # fast-forward ancestor of the implementer commit. update-ref's oldvalue
+    # alone does not refuse a sibling (or an empty tip) and would drop it.
+    if ! { [ -n "$tip" ] && git_t merge-base --is-ancestor "$tip" "$resolved" >/dev/null 2>&1; }; then
+      LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+      escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"fast-forward of the branch onto the implementer commit failed",commit:process.argv[1]||null}}))' "$resolved")"
+    fi
+    if ! git_t update-ref "refs/heads/${BRANCH}" "$resolved" "$tip" >/dev/null 2>&1; then
+      LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+      escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"fast-forward of the branch onto the implementer commit failed",commit:process.argv[1]||null}}))' "$resolved")"
+    fi
+  fi
+  return 0
+}
 make_diff_file() { # <log> — sets DIFF_FILE from base...tip; returns 1 on git failure
   BASE_SHA="$(git_t rev-parse "${BASE:-}" 2>/dev/null)" || return 1
   DIFF_FILE="$(mktemp -t ticket-run-diff-XXXXXX.diff)"
   git_t diff "${BASE_SHA}...${HEAD_SHA:-}" >"$DIFF_FILE" 2>>"$1" || return 1
   return 0
 }
-# Gap 4 (round-2 delta review): round 2 reviews ONLY what round 2 changed — the tip moved
-# since round 1's reviewed head — instead of the whole base...tip. The findings handed back
-# in round 1 name fixes; re-judging round-1's already-reviewed code spends the reviewer on
-# code it already saw. The round-2 call site passes the round-1 reviewed head. An EMPTY
-# delta (round 2 delivered no new commit content) is a valid review input, not a failure:
-# the reviewer sees an empty diff and judges it. A real git failure returns 1.
+# Gap 4 (round-2 delta review): a repair round reviews ONLY what that round changed — the
+# tip moved since the PREVIOUS round's reviewed head — instead of the whole base...tip and
+# instead of always diffing against round 1. The findings handed back name fixes;
+# re-judging already-reviewed code spends the reviewer on code it already saw. The call
+# site passes the previous reviewed head. An EMPTY delta is not a review input: the caller
+# escalates (the previous verdict was FIX-THEN-SHIP, or this round is IMPL_NOOP_EQUIVALENT,
+# and nothing changed). A real git failure returns 1.
 make_diff_file_delta() { # <diff-base-ref> <log> — sets DIFF_FILE from <diff-base>...tip
   local diff_base="$1"
   DIFF_BASE_SHA="$(git_t rev-parse "${diff_base:-}" 2>/dev/null)" || return 1
@@ -3011,6 +3064,13 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
       process.stdout.write(JSON.stringify({detail:{impl_rc:Number(rc),impl_status:status||null,tip_verify:tipVerify||null,commit:commit||null,impl_log:log,impl_reason:reason||null,reason:"round-2 implementer failed"}}));
     ' "$IMPL_RC" "$IMPL_STATUS" "$TIP_VERIFY" "$COMMIT" "$IMPL_LOG" "$IMPL_REASON")"
   fi
+  # HEAD_SHA is still the previous round's reviewed head (resolve_tip has not run).
+  # A successful implementer commit may sit on a suffixed candidate ref; adopt it onto
+  # $BRANCH before review, tests and merge read the tip. Includes the commit a
+  # retry_timeout / retry_noop dispatch just reported.
+  if [ "$IMPL_PROCEEDS" -eq 1 ]; then
+    adopt_round_commit
+  fi
   # Review the new tip.
   if ! resolve_tip; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
@@ -3024,23 +3084,25 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_open_row "$HEAD_SHA"; fi
   if [ "$COMPLETION_ENABLED" -eq 1 ]; then completion_review_intent "$HEAD_SHA"; fi
   REVIEW_LOG_R2="$(mktemp -t ticket-run-review-r2-XXXXXX.log)"
-  # Gap 4: round 2 reviews only the delta since round 1's reviewed head, not base...tip.
-  # Round 1's head is the sha recorded on the round-1 review step (read from the in-memory
-  # step log — the same records record_step flushes into --out); resolve it back to a
-  # commit so the diff is a real object range. No round-1 head (a --from-branch run with
-  # no recorded round-1 review) => fall back to base...tip, the pre-Gap-4 behaviour,
-  # honest but broader. An empty delta is NOT a failure (see make_diff_file_delta below).
+  # Gap 4: this round reviews only the delta since the PREVIOUS round's reviewed head,
+  # not base...tip and not always round 1. That head is the sha on the latest review
+  # step (step "review", or "review_rN" for a later repair — read from the in-memory
+  # step log, the same records record_step flushes into --out); resolve it back to a
+  # commit so the diff is a real object range. No previous head (a --from-branch run
+  # with no recorded review) => fall back to base...tip, the pre-Gap-4 behaviour,
+  # honest but broader. An empty delta is NOT sent for review (see below).
   ROUND1_HEAD=""
   ROUND1_HEAD_SHA=""
   if [ "$ROUNDS" -gt 1 ]; then
-    # Round 1's head is the sha recorded on the round-1 review step (read from the in-memory
-    # step log — the same records record_step flushes into --out); resolve it back to a
-    # commit so the diff is a real object range.
     ROUND1_HEAD="$(node -e '
       try {
         const steps = JSON.parse(process.argv[1]);
-        const r1 = steps.find((s) => s.step === "review");
-        process.stdout.write(r1 && typeof r1.sha === "string" ? r1.sha : "");
+        let sha = "";
+        for (const s of steps) {
+          if (!s || typeof s.step !== "string" || typeof s.sha !== "string" || !s.sha) continue;
+          if (s.step === "review" || /^review_r\d+$/.test(s.step)) sha = s.sha;
+        }
+        process.stdout.write(sha);
       } catch { process.stdout.write(""); }
     ' "$STEPS_JSON" 2>/dev/null)" || ROUND1_HEAD=""
     if [ -n "$ROUND1_HEAD" ]; then
@@ -3052,11 +3114,8 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   # the same pack (the re-send is the SAME round, same scope).
   review_pack_write "$MAX_ROUNDS" "$ROUNDS"
   if [ -n "$ROUND1_HEAD_SHA" ]; then
-    # Delta since round 1's reviewed head. An EMPTY delta (round 2 committed nothing new —
-    # e.g. the implementer re-delivered identical content) is not a git failure: there is
-    # nothing new to re-grade, so the reviewer sees an empty diff and judges it (typically
-    # ships, since round 1's findings are addressed by the unchanged code). A REAL git
-    # failure (unresolvable sha, broken range) escalates — never a silent full re-review.
+    # Delta since the previous round's reviewed head. A REAL git failure (unresolvable
+    # sha, broken range) escalates — never a silent full re-review.
     if ! make_diff_file_delta "$ROUND1_HEAD_SHA" "$REVIEW_LOG_R2"; then
       LAST_REVIEW="$(review_receipt_path "$VERDICT")"
       escalate_finish '{"detail":{"reason":"round-2 git diff failed"}}'
@@ -3064,6 +3123,12 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   elif ! make_diff_file "$REVIEW_LOG_R2"; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
     escalate_finish '{"detail":{"reason":"round-2 git diff failed"}}'
+  fi
+  # Empty delta after FIX-THEN-SHIP (or a round that stood as IMPL_NOOP_EQUIVALENT):
+  # nothing changed over the reviewed head, so do not send it for review and do not merge.
+  if [ ! -s "${DIFF_FILE:-}" ] && { [ "$VERDICT" = "FIX-THEN-SHIP" ] || [ "${IMPL_NOOP_EQUIVALENT:-0}" -eq 1 ]; }; then
+    LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+    escalate_finish '{"detail":{"reason":"round delivered no change over the reviewed head"}}'
   fi
   REVIEW_STDOUT_R2="$(mktemp -t ticket-run-review-r2-XXXXXX.out)"
   review_with_retry "$REVIEW_LOG_R2" "$REVIEW_STDOUT_R2"

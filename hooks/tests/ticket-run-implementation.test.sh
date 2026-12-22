@@ -478,4 +478,69 @@ else
 fi
 
 
+# ---- 4l. round 2 commit on a suffixed candidate ref is what review and merge see ----
+make_repo cand_r2
+printf 'candidate_r2\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/candidate-sha"
+R2_DIFF_SNAP="$TEST_TMP/review-cand-diff.snap"
+export TICKET_RUN_R2_DIFF_SNAPSHOT="$R2_DIFF_SNAP"
+run_ticket "$WORK" "$TEST_TMP/state-cand-r2.json" --impl-runner cc-shim --impl-model qwen4-a3b
+unset TICKET_RUN_R2_DIFF_SNAPSHOT
+CAND_SHA="$(tr -d ' \n' < "$MODE_DIR/candidate-sha")"
+assert_eq "$TICKET_RC" "0" "candidate ref: round 2 exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "candidate ref: terminal merged"
+assert_eq "2" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "candidate ref: review ran twice"
+R2_HEAD="$(grep -- '--diff-file' "$TEST_TMP/fake-args.txt" | tail -n 1 | sed -n 's/.*--head-sha \([^ ]*\).*/\1/p')"
+assert_eq "$CAND_SHA" "$R2_HEAD" "candidate ref: round-2 review head is the candidate commit"
+assert_file_exists "$R2_DIFF_SNAP" "candidate ref: round-2 diff was captured"
+assert_contains "$(cat "$R2_DIFF_SNAP")" "cand.txt" "candidate ref: round-2 diff is not empty"
+assert_eq "$CAND_SHA" "$(git -C "$WORK" rev-parse refs/heads/feat/ticket)" "candidate ref: branch fast-forwarded to the candidate commit"
+assert_eq "0" "$(git -C "$WORK" merge-base --is-ancestor "$CAND_SHA" develop; echo $?)" "candidate ref: merge contains the candidate commit"
+rm -f "$R2_DIFF_SNAP"
+
+# ---- 4l2. a commit already on the branch and absent from the new history is not dropped ----
+make_repo nonff_r2
+printf 'nonff_r2\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+rm -f "$MODE_DIR/side-sha"
+run_ticket "$WORK" "$TEST_TMP/state-nonff-r2.json" --impl-runner cc-shim --impl-model qwen4-a3b
+SIDE_SHA="$(tr -d ' \n' < "$MODE_DIR/side-sha")"
+assert_eq "$TICKET_RC" "3" "nonff adopt: exits 3"
+assert_eq "$(jfield "$TICKET_OUT" terminal)" "escalated" "nonff adopt: terminal escalated"
+assert_eq "$(detail_field "$TICKET_OUT" reason)" "fast-forward of the branch onto the implementer commit failed" "nonff adopt: reason names the fast-forward failure"
+assert_eq "$(git -C "$WORK" rev-parse refs/heads/feat/ticket)" "$SIDE_SHA" "nonff adopt: the branch still points at the prior commit"
+
+# ---- 4l3. an adopt escalation records the previous review receipt path ----
+make_repo bad_commit_r2
+printf 'bad_commit_r2\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+run_ticket "$WORK" "$TEST_TMP/state-bad-commit-r2.json" --impl-runner cc-shim --impl-model qwen4-a3b
+R1_REVIEW_LOG="$(step_field "$TICKET_OUT" review log)"
+assert_eq "$TICKET_RC" "3" "bad commit adopt: exits 3"
+assert_eq "$(jfield "$TICKET_OUT" terminal)" "escalated" "bad commit adopt: terminal escalated"
+assert_eq "$(detail_field "$TICKET_OUT" reason)" "implementer commit does not resolve at repo-root" "bad commit adopt: reason names the unresolvable commit"
+assert_contains "$(fleet_log)" "step=handin" "bad commit adopt: handin line is written"
+assert_contains "$(fleet_log)" "review=${R1_REVIEW_LOG}:FIX-THEN-SHIP" "bad commit adopt: handin carries the round-1 review receipt path"
+
+# ---- 4m. round 2 with no new content does not review again and does not merge ----
+make_repo r2_empty
+printf 'r2_same_head\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+rm -f "$MODE_DIR/review-calls"
+run_ticket "$WORK" "$TEST_TMP/state-r2-empty.json" --impl-runner cc-shim --impl-model qwen4-a3b
+assert_eq "$TICKET_RC" "3" "empty delta: exits 3"
+assert_eq "escalated" "$(jfield "$TICKET_OUT" terminal)" "empty delta: terminal escalated"
+assert_eq "round delivered no change over the reviewed head" "$(detail_field "$TICKET_OUT" reason)" "empty delta: reason names no change"
+assert_eq "1" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "empty delta: review was not called a second time"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "empty delta: merge skipped"
+
 finalize_test

@@ -473,6 +473,9 @@ run_ticket "$WORK" "$TEST_TMP/state-timeout-both.json" --impl-runner cc-shim --i
 assert_eq "0" "$TICKET_RC" "both rounds recover from their own timeout"
 assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "both timeout retries merge"
 assert_eq "4" "$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)" "each round retries exactly once"
+TRBR_R1_SHA="$(git -C "$WORK" rev-list --reverse develop --grep="^re-dispatch: $FLEET_ID\$" 2>/dev/null | sed -n '1p')"
+TRBR_R2_SHA="$(git -C "$WORK" rev-list --reverse develop --grep="^re-dispatch: $FLEET_ID\$" 2>/dev/null | sed -n '2p')"
+assert_eq "0" "$(git -C "$WORK" merge-base --is-ancestor "$TRBR_R1_SHA" "$TRBR_R2_SHA" 2>/dev/null; echo $?)" "round 2's commit descends from round 1's reviewed commit"
 
 make_repo timeout_r2_cover
 printf 'timeout_r2_then_commit\n' > "$MODE_DIR/hetero"
@@ -492,6 +495,10 @@ assert_contains "$FAKE_ARGS_TR2C" "--runner grok --model grok-4.7" "the round-2 
 # the retry round runs on the ROUND-2 brief (the active brief), not round 1's
 assert_eq "1" "$(sed -n '3p' "$TEST_TMP/fake-args.txt.reuse" 2>/dev/null)" "the round-2 timeout retry reuses the branch"
 assert_eq "ok" "$(step_field "$TICKET_OUT" impl_timeout_retry status)" "the round-2 timeout retry round is recorded as ok"
+TR2C_R1_SHA="$(git -C "$WORK" log develop --format=%H --grep="^r1: $FLEET_ID\$" -1 2>/dev/null)"
+TR2C_REDISPATCH_SHA="$(git -C "$WORK" log develop --format=%H --grep="^re-dispatch: $FLEET_ID\$" -1 2>/dev/null)"
+assert_eq "0" "$(git -C "$WORK" merge-base --is-ancestor "$TR2C_R1_SHA" "$TR2C_REDISPATCH_SHA" 2>/dev/null; echo $?)" "round 2's commit descends from round 1's reviewed commit"
+assert_eq "0" "$(git -C "$WORK" merge-base --is-ancestor "$TR2C_REDISPATCH_SHA" develop 2>/dev/null; echo $?)" "develop contains the re-dispatch commit after the merge"
 
 # ---- 4j. depth0-E (3): an untrusted cwd is placed under a fast root before review ----
 make_repo review_cwd

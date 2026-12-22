@@ -560,26 +560,23 @@ function rotateByPrevious(items, prevFamily, getFamily) {
 // `used` (in-flight) and `max` (concurrency cap); when it does not, the cap
 // falls back to the published row's max_concurrency, then the registry's
 // max_running. Publish-time `free`/`state` never gate here — only this probe
-// counts. Returns { used, max, error? }: a failed probe (401, unreachable,
-// timeout, malformed) keeps the live reason on `error` in the same
-// http_<code> / unreachable / timeout / malformed format the health probe
-// uses, so a candidate the capacity probe already rejected still names its
-// reason even when a freer candidate is chosen before its health probe runs.
+// counts. Returns { used, max, error? }: 401, unreachable, timeout and 5xx keep
+// the health probe's reason format on `error` so the candidate is skipped before
+// any health probe; a direct server without a slot endpoint (404, malformed or
+// non-slot body) is no cap data, not a failure.
 async function probeCandidateCapacity(info, endpoint, env = process.env) {
   const base = info && info.baseUrl ? slotsUrl({}, env, info.baseUrl) : '';
   if (!base) return { used: null, max: null };
-  // The capacity probe must not change the health probe's round-robin or
-  // failure bookkeeping. With a dedicated env override (AUTOPILOT_LOCAL_SLOTS_URL
-  // set to the slot-query server) the probe is skipped entirely — the gateway
-  // that answers it is not a health candidate, and decide()'s slots path owns
-  // it. Without the override the probe is the candidate's own /v1/local/slots
-  // read, sent with the same lane header as its health probe.
+  // With AUTOPILOT_LOCAL_SLOTS_URL set the probe is skipped entirely — that
+  // gateway is not a health candidate and decide()'s slots path owns it. Without
+  // it the probe is the candidate's own /v1/local/slots read with its lane header.
   if (Object.prototype.hasOwnProperty.call(env, 'AUTOPILOT_LOCAL_SLOTS_URL')) return { used: null, max: null };
   const res = await httpGet(base, HTTP_TIMEOUT_MS, '', probeLaneValue(endpoint, env));
   if (res.error) return { used: null, max: null, error: res.error };
+  if (res.status === 404) return { used: null, max: null };
   if (res.status !== 200) return { used: null, max: null, error: `http_${res.status}` };
   let doc;
-  try { doc = JSON.parse(res.body); } catch { return { used: null, max: null, error: 'malformed' }; }
+  try { doc = JSON.parse(res.body); } catch { return { used: null, max: null }; }
   const cap = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : null);
   const max = (n) => (Number.isSafeInteger(n) && n >= 1 ? n : null);
   if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
@@ -597,7 +594,7 @@ async function probeCandidateCapacity(info, endpoint, env = process.env) {
       }
     }
   }
-  return { used: null, max: null, error: 'malformed' };
+  return { used: null, max: null };
 }
 
 function candidateCap(env, endpoint, row) {
@@ -936,7 +933,7 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
         ? preferredGuard(endpoint, model)
         : fallbackGuard ? fallbackGuard(endpoint, model) : null);
     const priorFailures = [];
-    const steps = [];
+    let steps = [];
     for (const row of publishedOrder) {
       // No published free/state gate: those columns are publish-time values and
       // may be stale. Capacity is decided only by the live probe and the local
@@ -955,11 +952,9 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
     // names every candidate's used/max so the choice is auditable.
     const caps = new Map();
     const capacityRows = [];
-    // A failed capacity probe (503, 401, unreachable, timeout) already names the
-    // candidate's live state in the health probe's reason format. Record it
-    // up front so it survives a freer candidate being chosen before this one
-    // gets its health probe; the health failure below de-duplicates on the
-    // endpoint, so a probed candidate is never named twice.
+    // A failed capacity probe (401, unreachable, timeout, 5xx) skips its
+    // candidate before any health probe and keeps the reason in the live format;
+    // unsupported (404/non-slot) is no cap data and never a skip reason.
     const capacityErrors = new Map();
     for (const step of steps) {
       const info = knownInfo[step.endpoint] || endpointInfo(env, step.endpoint);
@@ -971,8 +966,9 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
       capacityRows.push(`${step.endpoint}:used=${caps.get(step.endpoint).used ?? 'unknown'}/max=${cap ?? 'unknown'}`);
     }
     process.stderr.write(`local-impl-slot: capacity ${capacityRows.join(' ')}\n`);
-    const { ordered, full } = orderStepsByCapacity(steps, caps);
     capacity = [...capacityRows.map((_, i) => ({ endpoint: steps[i].endpoint, used: caps.get(steps[i].endpoint).used, max: caps.get(steps[i].endpoint).max }))];
+    steps = steps.filter((step) => !capacityErrors.has(step.endpoint));
+    const { ordered, full } = orderStepsByCapacity(steps, caps);
     for (const f of full) priorFailures.push(`${f.endpoint}=full:${f.used}/${f.max}`);
     for (const err of capacityErrors.values()) priorFailures.push(err);
     // The remaining in-code endpoints keep the original multi-endpoint call,
@@ -986,10 +982,7 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
         manifestResult = attempt;
         break;
       }
-      // Health failure: only record it when the capacity probe did not already
-      // name this endpoint — the detail may bundle several endpoints, so keep
-      // the whole detail when it does not start with this endpoint's name.
-      if (!capacityErrors.has(step.endpoint)) priorFailures.push(attempt.detail || 'endpoint_not_ready');
+      priorFailures.push(attempt.detail || 'endpoint_not_ready');
       manifestResult = attempt;
     }
     if (!manifestResult || !manifestResult.choose) {
@@ -1000,8 +993,10 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
       if (rest.length) {
         const restResult = await chooseEndpoint(env, rest, knownInfo, undefined, seatGuard);
         if (restResult.choose) manifestResult = restResult;
-        else if (!manifestResult) manifestResult = restResult;
-        else if (restResult.detail) priorFailures.push(restResult.detail);
+        else {
+          if (!manifestResult) manifestResult = restResult;
+          if (restResult.detail) priorFailures.push(restResult.detail);
+        }
       }
     }
     if (priorFailures.length) {

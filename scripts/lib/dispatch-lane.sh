@@ -21,13 +21,17 @@ dispatch_lane_json() {
   return 0
 }
 
-# dispatch_seat_raw  prints the raw seat value (unvalidated), first non-empty of
-# $FLEET_ADDRESS, $AUTOPILOT_FLEET_ADDRESS, $FLEET_MEMBER, $FLEET_SEAT — the same order
-# the worktree-registry wiring (AUTOPILOT_WT_REGISTRY_SEAT in dispatch-hetero.sh) uses.
-# A full ns/courier/member address stays whole here; deriving the bare seat name from it
-# is _local_lane_from_seat's job, never this function's.
-dispatch_seat_raw() {
-  printf '%s' "${FLEET_ADDRESS:-${AUTOPILOT_FLEET_ADDRESS:-${FLEET_MEMBER:-${FLEET_SEAT:-}}}}"
+# _dispatch_seat_pick  prints "<var> <seat>" for the first non-empty of $FLEET_ADDRESS,
+# $AUTOPILOT_FLEET_ADDRESS, $FLEET_MEMBER, $FLEET_SEAT whose dispatch_seat_name is
+# non-empty; prints nothing when none does.
+_dispatch_seat_pick() {
+  local _seat_var _seat_name
+  for _seat_var in FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER FLEET_SEAT; do
+    if [ -n "${!_seat_var:-}" ]; then
+      _seat_name="$(dispatch_seat_name "${!_seat_var}")"
+      [ -n "$_seat_name" ] && { printf '%s %s' "$_seat_var" "$_seat_name"; return 0; }
+    fi
+  done
   return 0
 }
 
@@ -45,51 +49,25 @@ dispatch_seat_name() {
 }
 
 # dispatch_seat_json [prompt-file]  prints a JSON string or null. Source order:
-# $FLEET_ADDRESS, $AUTOPILOT_FLEET_ADDRESS, $FLEET_MEMBER, $FLEET_SEAT (each
-# through dispatch_seat_name), else the `Lane:` field of the first 8 brief
-# lines, else null. An env value that derives to nothing falls through to the
-# NEXT env var (not straight to the brief), then to the brief, then to null —
-# a seat the shell cannot name is never invented. The brief value keeps
-# dispatch_lane_json's strict slug rule; the env-first / brief-fallback split
-# keeps an invalid env value from blocking a readable brief lane.
+# the shared env pick, else the `Lane:` field of the first 8 brief lines (with
+# AUTOPILOT_LANE cleared so the env lane never masquerades as a seat), else null.
 # Pure bash, no node, never fails.
 dispatch_seat_json() {
-  local name
-  for _seat_var in FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER FLEET_SEAT; do
-    if [ -n "${!_seat_var:-}" ]; then
-      name="$(dispatch_seat_name "${!_seat_var}")"
-      [ -n "$name" ] && { printf '"%s"' "$name"; return 0; }
-    fi
-  done
-  local lane_json; lane_json="$(dispatch_lane_json "${1:-}")"
+  local pick lane_json
+  pick="$(_dispatch_seat_pick)"
+  if [ -n "$pick" ]; then printf '"%s"' "${pick#* }"; return 0; fi
+  lane_json="$(AUTOPILOT_LANE= dispatch_lane_json "${1:-}")"
   if [ "$lane_json" != "null" ]; then printf '%s' "$lane_json"; else printf 'null'; fi
   return 0
 }
 
 # dispatch_seat_source [prompt-file]  prints a JSON string or null naming which
-# source dispatch_seat_json would use: "FLEET_ADDRESS" | "AUTOPILOT_FLEET_ADDRESS" |
-# "FLEET_MEMBER" | "FLEET_SEAT" | "brief" | null. Same derivation drop as
-# dispatch_seat_json: an env value that derives to nothing falls through exactly
-# like an unset one.
+# source dispatch_seat_json would use: the env var name | "brief" | null.
 dispatch_seat_source() {
-  local name
-  if [ -n "${FLEET_ADDRESS:-}" ]; then
-    name="$(dispatch_seat_name "$FLEET_ADDRESS")"
-    [ -n "$name" ] && { printf '"FLEET_ADDRESS"'; return 0; }
-  fi
-  if [ -n "${AUTOPILOT_FLEET_ADDRESS:-}" ]; then
-    name="$(dispatch_seat_name "$AUTOPILOT_FLEET_ADDRESS")"
-    [ -n "$name" ] && { printf '"AUTOPILOT_FLEET_ADDRESS"'; return 0; }
-  fi
-  if [ -n "${FLEET_MEMBER:-}" ]; then
-    name="$(dispatch_seat_name "$FLEET_MEMBER")"
-    [ -n "$name" ] && { printf '"FLEET_MEMBER"'; return 0; }
-  fi
-  if [ -n "${FLEET_SEAT:-}" ]; then
-    name="$(dispatch_seat_name "$FLEET_SEAT")"
-    [ -n "$name" ] && { printf '"FLEET_SEAT"'; return 0; }
-  fi
-  if [ "$(dispatch_lane_json "${1:-}")" != "null" ]; then printf '"brief"'; return 0; fi
+  local pick
+  pick="$(_dispatch_seat_pick)"
+  if [ -n "$pick" ]; then printf '"%s"' "${pick%% *}"; return 0; fi
+  if [ "$(AUTOPILOT_LANE= dispatch_lane_json "${1:-}")" != "null" ]; then printf '"brief"'; return 0; fi
   printf 'null'
   return 0
 }

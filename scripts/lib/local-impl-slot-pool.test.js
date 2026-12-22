@@ -171,6 +171,28 @@ function capGateway(model, slots) {
   return new Promise((r) => server.listen(0, LOOP, () => r({ server, port: server.address().port })));
 }
 
+// A published-row gateway whose /v1/local/slots answer is independent of its
+// /v1/models answer, counting health probes so a skipped row cannot hide one.
+function splitGateway(model, slotsStatus) {
+  let modelHits = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url.startsWith('/v1/local/slots')) {
+      res.writeHead(slotsStatus, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(slotsStatus === 200 ? { used: 0, max: 10 } : { error: 'no' }));
+      return;
+    }
+    if (!req.headers['x-lane']) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+      return;
+    }
+    modelHits++;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: model }] }));
+  });
+  return new Promise((r) => server.listen(0, LOOP, () => r({ server, port: server.address().port, modelHits: () => modelHits })));
+}
+
 function sandboxTwo(p1, p2) {
   const root = keep(fs.mkdtempSync(path.join(os.tmpdir(), 'lisp-two-')));
   const doc = {
@@ -238,6 +260,32 @@ test('capacity: published free/state never gate (first row free 0, still chosen)
     assert.equal(got.choose, true, JSON.stringify(got));
     assert.equal(got.endpoint, 'llmgw', 'publish-time free does not block a live-free row');
   } finally { llmgw.server.close(); q4.server.close(); }
+});
+
+test('capacity: a 401 slot probe skips the candidate before any health probe', async () => {
+  const bad = await splitGateway('glimmer-1.5', 401);
+  const q4 = await splitGateway('qwen4-a3b', 404);
+  try {
+    const { got, err } = await decide(sandboxTwo(bad.port, q4.port));
+    assert.equal(got.choose, true, JSON.stringify(got));
+    assert.equal(got.endpoint, 'qwen4_35b_local', 'the 401 candidate cannot be chosen');
+    assert.equal(bad.modelHits(), 0, 'a capacity 401 skips the health probe');
+    assert.match(got.skipped || '', /llmgw=http_401/);
+    assert.match(err, /skipped=.*llmgw=http_401/);
+    assert.doesNotMatch(got.skipped || '', /qwen4_35b_local/, 'the chosen endpoint is not a skip reason');
+  } finally { bad.server.close(); q4.server.close(); }
+});
+
+test('capacity: a 404 slot probe is no cap data, chosen in list order and not skipped', async () => {
+  const gw = await splitGateway('glimmer-1.5', 404);
+  try {
+    const { got, err } = await decide(sandbox(gw.port));
+    assert.equal(got.choose, true, JSON.stringify(got));
+    assert.equal(got.endpoint, 'llmgw', '404 is no cap data, so list order still picks llmgw');
+    assert.doesNotMatch(got.skipped || '', /llmgw/, '404 is not a skip reason');
+    assert.doesNotMatch(err, /skipped=.*llmgw/);
+    assert.ok(gw.modelHits() > 0, 'the 404 row is still health-probed');
+  } finally { gw.server.close(); }
 });
 
 test('capacity negative control: removing the sort restores first-ranked-wins', async () => {

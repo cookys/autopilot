@@ -147,6 +147,66 @@ make_always_alive_copy() { # <dst>
   grep -q 'if (false) continue;' "$1" || { echo 'FAIL control: always-alive copy lacks the mutated line' >&2; exit 1; }
 }
 
+# Print the descendants of <pid>, parents before children (BFS over ps).
+# Taken BEFORE signalling: a setsid-escaped worker stays a descendant until
+# its parent dies, so the set must be collected while the tree is intact.
+descendants_of() { # <pid>
+  ps -eo pid=,ppid= 2>/dev/null | awk -v root="$1" '
+    { pid[$1] = 1; parent[$1] = $2 }
+    END {
+      seen[root] = 1; n = 1; q[1] = root
+      for (i = 1; i <= n; i++)
+        for (p in pid)
+          if (parent[p] == q[i] && !(p in seen)) { seen[p] = 1; n++; q[n] = p }
+      for (i = 2; i <= n; i++) print q[i]
+    }'
+}
+
+# 0 if any of <pid...> is alive (exists and is not a zombie).
+_tree_alive() { # <pid...>
+  local t st
+  for t in "$@"; do
+    st="$(ps -o stat= -p "$t" 2>/dev/null | tr -d ' ')"
+    [ -n "$st" ] && case "$st" in Z*) ;; *) return 0 ;; esac
+  done
+  return 1
+}
+
+# Stop a background dispatch (a `timeout` wrapper from run_case, or the same
+# `( ... ) &` shape) together with its whole descendant tree, wait (bounded)
+# until every process is really gone, then drop this run's manifest from the
+# scratch runs dir so the next case's pre-acquire scan cannot mistake it for
+# a live holder. TERM first, KILL after a bounded grace; still alive after
+# the KILL grace => FAIL. Returns 0 only when the tree is dead and the
+# manifest is gone.
+stop_dispatch_tree() { # <label> <pid> <run-id>
+  local label="$1" pid="$2" run_id="$3" sig t d pgid i
+  case "$pid" in ''|*[!0-9]*) echo "FAIL $label: no dispatch pid to stop" >&2; return 1 ;; esac
+  for sig in TERM KILL; do
+    local -a targets=("$pid")
+    while IFS= read -r d; do [ -n "$d" ] && targets+=("$d"); done < <(descendants_of "$pid")
+    for t in "${targets[@]}"; do [ "$t" != "$$" ] && kill -"$sig" "$t" 2>/dev/null || true; done
+    # A leader that is its own process-group leader takes the group too.
+    pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')"
+    if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then kill -"$sig" -- "-$pid" 2>/dev/null || true; fi
+    # Bounded wait for the whole tree to disappear; re-scan each round so a
+    # child forked mid-teardown is caught too.
+    for ((i = 0; i < 40; i++)); do
+      _tree_alive "${targets[@]}" || { [ -z "$(descendants_of "$pid")" ] && break; }
+      sleep 0.1
+    done
+    _tree_alive "${targets[@]}" && { [ "$sig" = "KILL" ] && { echo "FAIL $label: dispatch tree (pid $pid) still alive after KILL" >&2; return 1; }; continue; }
+    [ -z "$(descendants_of "$pid")" ] || { [ "$sig" = "KILL" ] && { echo "FAIL $label: dispatch tree (pid $pid) still alive after KILL" >&2; return 1; }; continue; }
+    break
+  done
+  wait "$pid" 2>/dev/null || true
+  rm -f "$RUNS_DIR/$run_id.manifest.json" "$RUNS_DIR/$run_id.manifest.json.tmp."* 2>/dev/null || true
+  if [ -e "$RUNS_DIR/$run_id.manifest.json" ]; then
+    echo "FAIL $label: manifest for $run_id still present after teardown" >&2; return 1
+  fi
+  return 0
+}
+
 # Fixture: a fake holder process (sleep 30) whose manifest claims the ticket for
 # $1 as run $2 with $3 as its pid field. The pid is chosen by the caller.
 write_holder_manifest() { # <run-id> <pid>
@@ -192,7 +252,7 @@ run_case feat/selfheld2 holder-run-1 "$T_ROOT/locks-2" \
 SELF2=$!
 assert_started 'case 2' 60 || { cat "$TEST_TMP/selfheld2.out" "$TEST_TMP/selfheld2.err" >&2; kill "$SELF2" 2>/dev/null || true; exit 1; }
 echo 'case 2 ok: same run_id continuation refreshed its own lock'
-kill "$SELF2" 2>/dev/null || true; wait "$SELF2" 2>/dev/null || true
+stop_dispatch_tree 'case 2' "$SELF2" holder-run-1 || exit 1
 git -C "$TEST_TMP/repo" branch -D feat/selfheld2 >/dev/null 2>&1 || true
 
 # ---- 3. same seat, different run_id, holder pid GONE -> proceed (takeover) -------------------
@@ -217,10 +277,16 @@ run_case feat/selfheld3 third-run-3 "$T_ROOT/locks-3" \
 SELF3=$!
 assert_started 'case 3' 60 || { cat "$TEST_TMP/selfheld3.out" "$TEST_TMP/selfheld3.err" >&2; kill "$SELF3" 2>/dev/null || true; exit 1; }
 echo 'case 3 ok: dead holder pid taken over'
-kill "$SELF3" 2>/dev/null || true; wait "$SELF3" 2>/dev/null || true
+stop_dispatch_tree 'case 3' "$SELF3" third-run-3 || exit 1
 git -C "$TEST_TMP/repo" branch -D feat/selfheld3 >/dev/null 2>&1 || true
 # Reverse probe: with the liveness judgment pinned to always-alive, the same
 # dead-pid fixture must now REFUSE — the runner must never start.
+# Case 3's teardown may have released the digest lock, so re-acquire it and
+# assert it landed before the reverse probe — without this the always-alive
+# copy sees no self-held row and the probe tests nothing.
+FAKE_MEMBER=direct "$FAKE_DIR/fleet" lock acquire "digest:$TASK" --ttl 86400 >/dev/null \
+  || { echo 'FAIL fixture: case 3 reverse pre-hold failed' >&2; exit 1; }
+assert_lock_listed 'case 3 reverse' || exit 1
 make_always_alive_copy "$mut_b"
 : > "$DL_STARTED_FILE"
 mkdir -m 700 "$T_ROOT/locks-3b"
@@ -245,6 +311,7 @@ if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/selfheld3b;
   echo 'FAIL case 3 reverse: always-alive copy created its branch' >&2; exit 1
 fi
 echo 'case 3 reverse ok: always-alive copy refuses the dead holder'
+rm -f "$RUNS_DIR/holder-run-3.manifest.json"
 rm -f "$mut_b"
 
 # ---- 4. --allow-parallel -> proceed regardless of the live same-seat holder ------------------
@@ -262,10 +329,36 @@ run_case feat/selfheld4 fourth-run-4 "$T_ROOT/locks-4" --allow-parallel \
 SELF4=$!
 assert_started 'case 4' 60 || { cat "$TEST_TMP/selfheld4.out" "$TEST_TMP/selfheld4.err" >&2; kill "$SELF4" 2>/dev/null || true; exit 1; }
 echo 'case 4 ok: --allow-parallel bypassed the digest check'
-kill "$SELF4" 2>/dev/null || true; wait "$SELF4" 2>/dev/null || true
+stop_dispatch_tree 'case 4' "$SELF4" fourth-run-4 || exit 1
 git -C "$TEST_TMP/repo" branch -D feat/selfheld4 >/dev/null 2>&1 || true
 # Reverse probe: the same live-holder fixture WITHOUT --allow-parallel must
-# REFUSE — no runner, no branch, exit 0 with the holder named.
+# REFUSE — no runner, no branch, exit 0 with the holder named. Re-acquire the
+# digest lock (case 4's teardown may have released it) and pin the fixture
+# before dispatching: the lock must be listed, the holder process must be
+# alive, and the runs dir must hold ONLY holder-run-1's manifest for this
+# ticket — a leftover live fourth-run-4 manifest would be named instead.
+FAKE_MEMBER=direct "$FAKE_DIR/fleet" lock acquire "digest:$TASK" --ttl 86400 >/dev/null \
+  || { echo 'FAIL fixture: case 4 reverse pre-hold failed' >&2; exit 1; }
+assert_lock_listed 'case 4 reverse' || exit 1
+kill -0 "$HOLDER_PID" 2>/dev/null || { echo 'FAIL fixture: case 4 reverse holder not alive' >&2; exit 1; }
+node -e '
+  const fs = require("fs"), path = require("path");
+  const [dir, task, wantRun, wantPid] = process.argv.slice(1);
+  let names;
+  try { names = fs.readdirSync(dir); } catch (e) { console.error("runs dir unreadable: " + e.message); process.exit(1); }
+  const mine = [];
+  for (const n of names) {
+    if (!n.endsWith(".manifest.json")) continue;
+    let m; try { m = JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")); } catch { continue; }
+    if (m && m.fleet_task === task) mine.push({ file: n, run_id: m.run_id, pid: m.pid, ended_at: m.ended_at, final_status: m.final_status });
+  }
+  if (mine.length !== 1 || mine[0].run_id !== wantRun || Number(mine[0].pid) !== Number(wantPid) ||
+      mine[0].ended_at !== null || mine[0].final_status !== null) {
+    console.error("expected only holder-run-1 live manifest, got: " + JSON.stringify(mine));
+    process.exit(1);
+  }
+' "$RUNS_DIR" "$TASK" holder-run-1 "$HOLDER_PID" \
+  || { echo 'FAIL fixture: case 4 reverse runs dir is not exactly holder-run-1' >&2; exit 1; }
 : > "$DL_STARTED_FILE"
 mkdir -m 700 "$T_ROOT/locks-4b"
 (cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \

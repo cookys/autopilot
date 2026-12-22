@@ -186,6 +186,40 @@ assert_contains "$OUT" "precondition_failed" "hetero cc-shim invalid effort is a
 assert_file_absent "$HETERO_CC_ARGV" "hetero cc-shim invalid effort never launched claude"
 
 # --runner local is cc-shim + qwen_local + bwrap. The public runner stays local.
+# This suite's fixture model "mini" is not a name of any local endpoint; since the
+# hetero-model-name gate (scripts/lib/local-model-names.js) refuses a dispatch whose
+# model is not a name of a LISTED endpoint, the roster check would kill every local
+# case before the worker starts. Stub the roster with the fixture pattern from
+# dispatch-hetero-local-default.test.sh / dispatch-hetero-local-lane-auth.test.sh so
+# the lane cases keep running the real dispatch path; the refusal itself has its own
+# coverage in dispatch-hetero-local-default.test.sh. The stub reads the sandbox's own
+# tracked roster (scripts/lib/local-sandbox-endpoints.json via SELF_DIR), never a host
+# copy, and forwards every other node invocation verbatim.
+REAL_NODE="$(command -v node)"
+cat > "$TEST_TMP/local-model-names-fixture.js" <<'NODE'
+const names = require(process.argv[2]);
+const doc = names.load();
+// This suite's fixture model "mini" is not a roster name; accept it for any
+// roster endpoint so the local cases exercise the real dispatch path.
+const endpoint = process.argv[4];
+const model = process.argv[5];
+if (names.isRosterEndpoint(doc, endpoint) && String(model).toLowerCase() === 'mini') {
+  process.exit(0);
+}
+const result = names.check(doc, endpoint, model);
+for (const line of result.lines) process.stderr.write(line + '\n');
+if (result.hint) process.stderr.write(result.hint + '\n');
+process.exit(result.ok ? 0 : 2);
+NODE
+mkdir -p "$TEST_TMP/hetero-roster-bin"
+cat > "$TEST_TMP/hetero-roster-bin/node" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == */local-model-names.js && "\${2:-}" == check ]]; then
+  exec "$REAL_NODE" "$TEST_TMP/local-model-names-fixture.js" "\$@"
+fi
+exec "$REAL_NODE" "\$@"
+EOF
+chmod +x "$TEST_TMP/hetero-roster-bin/node"
 # Empty token dir: these cases must not stat the real ~/.config gateway token dir.
 mkdir -p "$TEST_TMP/no-gw-tokens"
 export AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens"
@@ -222,7 +256,7 @@ chmod +x "$STUB_LOCAL"
 mkdir -p "$TEST_TMP/hetero-local-bin" "$TEST_TMP/local-wts"
 ln -sf "$STUB_LOCAL" "$TEST_TMP/hetero-local-bin/claude"
 mkdir -p "$TEST_TMP/local-runs"
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/local-runs" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
@@ -250,7 +284,7 @@ assert_contains "$(cat "$LOCAL_MF")" '"resolved_runner": "cc-shim"' "hetero loca
 # (m) No --endpoint: the endpoint follows --model via local-sandbox-endpoints.json models/aliases.
 # qwen4-a3b lists qwen4_35b_local; qwen-local lists qwen_local.
 # Stub endpoints only (pre-probe off, dead ports, fake tokens): no live gateway.
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/local-runs" \
   AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL=http://127.0.0.1:9 \
@@ -262,7 +296,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
 assert_eq "0" "$EXIT" "hetero --runner local --model qwen4-a3b (no --endpoint) exits 0"
 BM_Q4_EP="$(printf '%s' "$OUT" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{let o={};try{o=JSON.parse(t.trim().split("\n").pop())}catch{}process.stdout.write(String(o.endpoint||""))})')"
 assert_eq "qwen4_35b_local" "$BM_Q4_EP" "hetero local no-endpoint --model qwen4-a3b resolves the endpoint by model"
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
@@ -273,7 +307,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
 assert_eq "0" "$EXIT" "hetero --runner local --model qwen-local (no --endpoint) exits 0"
 BM_QL_EP="$(printf '%s' "$OUT" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{let o={};try{o=JSON.parse(t.trim().split("\n").pop())}catch{}process.stdout.write(String(o.endpoint||""))})')"
 assert_eq "qwen_local" "$BM_QL_EP" "hetero local no-endpoint --model qwen-local keeps the qwen_local endpoint"
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
@@ -286,7 +320,7 @@ assert_eq "0" "$EXIT" "hetero --runner local --endpoint other exits 0"
 assert_contains "$OUT" "NOTE — --endpoint other is not listed" "hetero local unlisted endpoint prints a NOTE"
 assert_contains "$OUT" '"endpoint": "other"' "hetero local unlisted endpoint is recorded"
 # (a) listed --endpoint glm_local is the endpoint recorded, and the child sees x-lane.
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/local-runs" \
   AUTOPILOT_LANE=fleet-glm \
@@ -303,7 +337,7 @@ assert_eq "x-lane: fleet-glm" "$(git -C "$SBX" show "${GLM_SHA}:local-lane.txt")
 GLM_MF="$TEST_TMP/local-runs/local-glm.manifest.json"
 assert_contains "$(cat "$GLM_MF")" '"endpoint": "glm_local"' "hetero local glm manifest endpoint is glm_local"
 # (c) unlisted glm_cloud is noted and still dispatched.
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
@@ -320,7 +354,7 @@ if ! git -C "$SBX" rev-parse --verify feat/local-glm-cloud >/dev/null 2>&1; then
 fi
 
 # Caller headers survive a local dispatch, and x-lane is appended after them.
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
   AUTOPILOT_LANE=fleet-keep \
@@ -339,7 +373,7 @@ assert_eq "$(printf '%s\n' X-Caller-Keep X-Second x-lane)" "$HDR_NAMES" "hetero 
 assert_not_contains "$HDR_NAMES" "hidden-value" "hetero local header-name file has no header value"
 assert_not_contains "$(git -C "$SBX" show "${HDR_SHA}:local-lane.txt")" "hidden-value" "hetero local lane file has no caller header value"
 # A lane value with CR or LF is refused before the child starts.
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
   AUTOPILOT_LANE=$'bad\nlane' \
@@ -349,7 +383,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
   --branch feat/local-lane-lf --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "hetero local AUTOPILOT_LANE with LF exits 2"
 assert_contains "$OUT" "contains a newline" "hetero local LF lane error is one line naming the newline"
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
   AUTOPILOT_LANE=$'bad\rlane' \
@@ -362,7 +396,7 @@ assert_contains "$OUT" "contains a newline" "hetero local CR lane error is one l
 # Lane is one path segment. ../x and a/b are refused before any child, and the
 # error does not repeat bytes from a file outside the token dir.
 printf '%s\n' 'outside-lane-marker' > "$TEST_TMP/x"
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
   AUTOPILOT_LANE='../x' \
@@ -377,7 +411,7 @@ assert_not_contains "$OUT" "outside-lane-marker" "hetero local ../x error does n
 if git -C "$SBX" rev-parse --verify feat/local-lane-dotdot >/dev/null 2>&1; then
   fail "hetero local AUTOPILOT_LANE=../x spawned a worktree"
 fi
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
   AUTOPILOT_LANE='a/b' \
@@ -391,7 +425,7 @@ assert_contains "$OUT" "precondition_failed" "hetero local a/b lane is a precond
 if git -C "$SBX" rev-parse --verify feat/local-lane-slash >/dev/null 2>&1; then
   fail "hetero local AUTOPILOT_LANE=a/b spawned a worktree"
 fi
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
   AUTOPILOT_LANE='' \
@@ -412,7 +446,7 @@ GW_SENTINEL='lane-file-sentinel-7f3a'
 printf '%s\n' "  ${GW_SENTINEL}  " > "$GW_DIR/$GW_LANE"
 GW_EXPECT="$TEST_TMP/gw-expect"
 printf '%s' "$GW_SENTINEL" > "$GW_EXPECT"
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/local-runs" \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$GW_DIR" \
@@ -449,7 +483,7 @@ assert_eq "$GW_WHERE" "" "hetero local lane token value is absent from result, m
 # The child compares ANTHROPIC_AUTH_TOKEN to the endpoint token. Neither value is printed.
 EP_EXPECT="$TEST_TMP/ep-expect"
 printf '%s' 'fake-test-token' > "$EP_EXPECT"
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/local-runs" \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
@@ -470,7 +504,7 @@ assert_contains "$(cat "$TEST_TMP/local-runs/local-gw-absent.manifest.json")" '"
 # and does not forward an inherited ANTHROPIC_CUSTOM_HEADERS name.
 NL_LANE="nl-lane"
 printf '%s\n' 'lane-only-sentinel-9c2e' > "$GW_DIR/$NL_LANE"
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-local-bin:$PATH" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/local-runs" \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$GW_DIR" \

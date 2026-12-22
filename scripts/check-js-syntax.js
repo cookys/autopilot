@@ -178,8 +178,7 @@ function parsesInProcess(relPath) {
     return false;
   }
   if (source.startsWith('#!')) {
-    const nl = source.indexOf('\n');
-    source = nl === -1 ? '' : source.slice(nl);
+    source = source.replace(/^#![^\r\n\u2028\u2029]*/, '');
   }
   try {
     vm.compileFunction(

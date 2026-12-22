@@ -203,6 +203,15 @@ assert_contains "$OUT" "shebang-bad.js" "bad shebang file is named"
 assert_contains "$OUT" "shebang-bad.js:4" "bad shebang file reports the original line number"
 ( cd "$SCRATCH" && git rm -q --cached shebang-bad.js && rm -f shebang-bad.js ) >/dev/null 2>&1
 
+# 8b. A shebang closed by a bare CR (or other JS line terminator) keeps the rest of
+#     the file: `#!/usr/bin/env node\rconst bad = ;` must still exit 1.
+printf '#!/usr/bin/env node\rconst bad = ;' > "$SCRATCH/shebang-cr-bad.js"
+( cd "$SCRATCH" && git add shebang-cr-bad.js ) >/dev/null 2>&1
+OUT=$(run_scratch 2>&1); RC=$?
+assert_exit_code "$RC" "1" "shebang with CR line ending followed by bad code exits 1"
+assert_contains "$OUT" "shebang-cr-bad.js" "shebang CR bad file is named"
+( cd "$SCRATCH" && git rm -q --cached shebang-cr-bad.js && rm -f shebang-cr-bad.js ) >/dev/null 2>&1
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 9. 20 normal CommonJS files under normal PATH/env need zero separate processes:
 #    the success line's trailing count is 0 while still saying `parse cleanly`.

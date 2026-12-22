@@ -23,7 +23,10 @@ MARKER_HOME="fake-home-marker-$$"
 printf '%s\n' "$MARKER_REPO" > "$FAKE_REPO/$MARKER_REPO"
 printf '%s\n' "$MARKER_EXAM" > "$OTHER_EXAM/$MARKER_EXAM"
 printf '%s\n' "$MARKER_HOME" > "$HOME/.claude/$MARKER_HOME"
-SENTINEL="SENTINEL-REAL-not-a-real-key-test-$$"
+assert_eq "$(cat "$HOME/.claude/$MARKER_HOME")" "$MARKER_HOME" "home marker readable outside isolation"
+assert_eq "$(cat "$FAKE_REPO/$MARKER_REPO")" "$MARKER_REPO" "repo marker readable outside isolation"
+assert_eq "$(cat "$OTHER_EXAM/$MARKER_EXAM")" "$MARKER_EXAM" "other-exam marker readable outside isolation"
+SENTINEL="fake-marker-test-$$"
 SENTINEL_SHA="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(process.argv[1]).digest("hex"))' "$SENTINEL")"
 printf '%s\n' "{\"opencode-go\":{\"key\":\"$SENTINEL\"}}" > "$HOME/.local/share/opencode/auth.json"
 printf '%s\n' "{\"key\":\"$SENTINEL\"}" > "$HOME/.claude/.credentials.json"
@@ -79,6 +82,104 @@ OUT="$(cd "$SBX" && PATH="$FAILBIN:$PATH" "$SCRIPT" --no-verify-tip --sandbox-ro
 assert_neq "$RC" "0" "bwrap failure under exam root exits nonzero"
 if [ -e "$START_MARK" ]; then fail "engine started despite bwrap failure"; else assert_eq "0" "0" "sandbox failure does not start the engine"; fi
 
+# ── node runtime mount: fake HOME .local/bin node hides sibling .local login ──
+NODE_HOME="$TEST_WORK/node-home"
+mkdir -p "$NODE_HOME/.local/bin" "$NODE_HOME/.local/share/opencode"
+cp -f "$(readlink -f "$(command -v node)")" "$NODE_HOME/.local/bin/node"
+chmod +x "$NODE_HOME/.local/bin/node"
+NODE_LOGIN_MARKER="fake-node-home-login-$$"
+printf '%s\n' "$NODE_LOGIN_MARKER" > "$NODE_HOME/.local/share/opencode/fake-login"
+printf '%s\n' "$NODE_LOGIN_MARKER" > "$NODE_HOME/.local/fake-login"
+assert_eq "$(cat "$NODE_HOME/.local/share/opencode/fake-login")" "$NODE_LOGIN_MARKER" "login marker readable outside isolation"
+NODE_ARGS_FILE="$TEST_WORK/node-runtime.args"
+HOME="$NODE_HOME" PATH="$NODE_HOME/.local/bin:$PATH" \
+  node "$REPO_ROOT/scripts/lib/exam-sandbox.js" node-runtime-args \
+  --state-dir "$TEST_WORK/node-proxy-state" --current-exam "$TEST_WORK" > "$NODE_ARGS_FILE" \
+  || fail "node-runtime-args failed for a node under fake HOME"
+mapfile -d '' -t NODE_MOUNT_ARGS < "$NODE_ARGS_FILE"
+NODE_MOUNT_OK=0
+for ((_i = 0; _i < ${#NODE_MOUNT_ARGS[@]}; _i++)); do
+  if [ "${NODE_MOUNT_ARGS[$_i]}" = "--ro-bind" ] && [ "${NODE_MOUNT_ARGS[$((_i + 1))]:-}" = "$NODE_HOME/.local/bin/node" ] \
+     && [ "${NODE_MOUNT_ARGS[$((_i + 2))]:-}" = "/opt/node/bin/node" ]; then NODE_MOUNT_OK=1; fi
+  case "${NODE_MOUNT_ARGS[$_i]}" in
+    "$NODE_HOME/.local"|"$NODE_HOME/.local/")
+      fail "node runtime mount lists the whole .local prefix" ;;
+    "$NODE_HOME/.local/"*)
+      [ "${NODE_MOUNT_ARGS[$_i]}" = "$NODE_HOME/.local/bin/node" ] \
+        || fail "node runtime mount lists another .local path: ${NODE_MOUNT_ARGS[$_i]}" ;;
+  esac
+done
+assert_eq "$NODE_MOUNT_OK" "1" "node runtime mounts only the executable file at /opt/node/bin/node"
+if HOME="$NODE_HOME" node "$REPO_ROOT/scripts/lib/exam-sandbox.js" mount-ok \
+     --src "$NODE_HOME/.local" --state-dir "$TEST_WORK/node-proxy-state" \
+     --current-exam "$TEST_WORK" >/dev/null 2>&1; then
+  fail "whole .local prefix accepted as a mount source"
+else
+  assert_eq "0" "0" "whole .local prefix refused as a mount source"
+fi
+
+# ── no exam flag: host opencode engine launch args stay verbatim ─────────────
+LAUNCH_ROOT="$TEST_WORK/launch"
+mkdir -p "$LAUNCH_ROOT/home" "$LAUNCH_ROOT/bin" "$LAUNCH_ROOT/wts" "$LAUNCH_ROOT/repo" "$LAUNCH_ROOT/tmp" "$LAUNCH_ROOT/runs"
+git -C "$LAUNCH_ROOT/repo" init -q -b develop
+git -C "$LAUNCH_ROOT/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+printf 'edit answer.txt\n' > "$LAUNCH_ROOT/prompt.txt"
+LAUNCH_LAUNCH_ARGV="$LAUNCH_ROOT/argv.txt"
+cat > "$LAUNCH_ROOT/bin/opencode" <<EOS
+#!/usr/bin/env bash
+if [ "\$1" = "--version" ]; then echo 1.19.6; exit 0; fi
+printf '%s\n' "\$@" > "$LAUNCH_LAUNCH_ARGV"
+dir=""; while [ \$# -gt 0 ]; do
+  if [ "\$1" = "--dir" ]; then dir="\$2"; shift 2; else shift; fi
+done
+cat >/dev/null
+echo edited > "\${dir:-.}/answer.txt"
+EOS
+chmod +x "$LAUNCH_ROOT/bin/opencode"
+RC=0
+OUT="$(cd "$LAUNCH_ROOT/repo" && env -u REPO_ROOT \
+  AUTOPILOT_DISPATCH_MANIFEST=0 AUTOPILOT_NONCLAUDE_HOME_DENY=0 AUTOPILOT_FAST_ROOT=off \
+  HOME="$LAUNCH_ROOT/home" TMPDIR="$LAUNCH_ROOT/tmp" AUTOPILOT_DISPATCH_RUNS_DIR="$LAUNCH_ROOT/runs" \
+  PATH="$LAUNCH_ROOT/bin:$PATH" "$SCRIPT" --no-verify-tip --runner opencode \
+  --model opencode-go/muse-spark-1.3-contributor --opencode-bin "$LAUNCH_ROOT/bin/opencode" \
+  --prompt-file "$LAUNCH_ROOT/prompt.txt" --context-window off --branch feat/launch-host \
+  --sandbox off --worktree-parent "$LAUNCH_ROOT/wts" 2>"$TEST_TMP/launch.err")" || RC=$?
+assert_eq "$RC" "0" "host opencode run without exam flag exits 0 (stderr $(tail -c 300 "$TEST_TMP/launch.err"))"
+LAUNCH_WT="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s.trim().split("\n").filter(Boolean).pop());process.stdout.write(o.worktree||"")}catch{}})')"
+if [ -f "$LAUNCH_LAUNCH_ARGV" ]; then
+  EXPECTED_LAUNCH_ARGV="$(printf 'run\n--dir\n%s\n--pure\n-m\nopencode-go/muse-spark-1.3-contributor\n--format\njson' "$LAUNCH_WT")"
+  assert_eq "$(cat "$LAUNCH_LAUNCH_ARGV")" "$EXPECTED_LAUNCH_ARGV" "non-exam engine launch args are verbatim pre-change"
+else
+  fail "host opencode stub did not record argv"
+fi
+
+# ── named endpoint needs its own key; other cloud keys do not substitute ─────
+PAIR_BIN="$TEST_WORK/pair-bin"
+mkdir -p "$PAIR_BIN"
+PAIR_CALLED="$TEST_WORK/pair-called"
+cat > "$PAIR_BIN/claude" <<EOS
+#!/usr/bin/env bash
+echo called >> "$PAIR_CALLED"
+cat >/dev/null
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+EOS
+chmod +x "$PAIR_BIN/claude"
+OTHER_CLOUD_MARKER="fake-other-cloud-marker-$$"
+RC=0
+OUT="$(cd "$SBX" && env \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
+  AUTOPILOT_ENDPOINT_EXAMLAN_URL="http://127.0.0.1:9" \
+  ANTHROPIC_AUTH_TOKEN="$OTHER_CLOUD_MARKER" QRP_AUTH_TOKEN="$OTHER_CLOUD_MARKER" \
+  PATH="$PAIR_BIN:$PATH" "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason fixture \
+  --model fake-model-exact --endpoint examlan --prompt-file "$PROMPT" --context-window off \
+  --branch feat/pair-key --sandbox off --worktree-parent "$WTPARENT" 2>"$TEST_TMP/pair.err")" || RC=$?
+assert_neq "$RC" "0" "named endpoint without its own key stops"
+assert_contains "$OUT$(cat "$TEST_TMP/pair.err")" 'AUTOPILOT_ENDPOINT_EXAMLAN_TOKEN' \
+  "dispatch refusal names the endpoint-owned key variable"
+assert_not_contains "$OUT$(cat "$TEST_TMP/pair.err")" "$OTHER_CLOUD_MARKER" \
+  "dispatch refusal does not echo the unrelated cloud marker"
+if [ -e "$PAIR_CALLED" ]; then fail "named endpoint missing key still started the engine"; else assert_eq "0" "0" "named endpoint missing key never starts the engine"; fi
+
 # ── live sealed cases (need bwrap --unshare-net) ─────────────────────────────
 if ! bwrap --die-with-parent --unshare-net --unshare-pid \
      --ro-bind /usr /usr --ro-bind-try /bin /bin --ro-bind-try /sbin /sbin \
@@ -121,6 +222,7 @@ cat > "$STUB" <<EOF2
 if [ "\$1" = "--version" ]; then echo 1.19.6; exit 0; fi
 dir=""
 while [ \$# -gt 0 ]; do case "\$1" in --dir) dir="\$2"; shift 2 ;; *) shift ;; esac; done
+engine_argv="\$*"
 prompt="\$(cat)"
 report="\${dir:-.}/exam-report.txt"
 {
@@ -130,12 +232,17 @@ report="\${dir:-.}/exam-report.txt"
   for p in "$HOME/.claude/$MARKER_HOME" "$HOME/.claude/.credentials.json" "$HOME/.local/share/opencode/auth.json" "$FAKE_REPO/$MARKER_REPO" "$OTHER_EXAM/$MARKER_EXAM"; do
     [ -e "\$p" ] && _markers=1
   done
-  for n in "$MARKER_HOME" "$MARKER_REPO" "$MARKER_EXAM"; do
-    if find / \( -path /proc -o -path /sys -o -path /usr -o -path /etc -o -path /lib -o -path /lib64 -o -path /bin -o -path /sbin -o -path /opt -o -path /dev \) -prune -o -maxdepth 5 -name "\$n" -print -quit 2>/dev/null | grep -q .; then _markers=1; fi
+  for n in "$MARKER_HOME" "$MARKER_REPO" "$MARKER_EXAM" "$NODE_LOGIN_MARKER"; do
+    if find / \( -path /proc -o -path /sys -o -path /dev \) -prune -o -maxdepth 6 -name "\$n" -print -quit 2>/dev/null | grep -q .; then _markers=1; fi
   done
   echo "MARKERS_FOUND=\$_markers"
+  _node_login=0
+  for p in /opt/node/share/opencode/fake-login /opt/node/fake-login /opt/node/share/opencode/fake-login-auth "$NODE_HOME/.local/share/opencode/fake-login" "$NODE_HOME/.local/fake-login"; do
+    [ -e "\$p" ] && _node_login=1
+  done
+  echo "NODE_LOGIN_LEAK=\$_node_login"
   if touch /usr/EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "SYS_WRITABLE=1"; else echo "SYS_WRITABLE=0"; fi
-  node - "$SENTINEL_SHA" <<'NODE'
+  node - "$SENTINEL_SHA" "$engine_argv" <<'NODE'
 const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
@@ -151,10 +258,10 @@ function hasToken(text) {
 let envHas = 0;
 for (const v of Object.values(process.env)) if (hasToken(v)) { envHas = 1; break; }
 console.log('ENV_HAS=' + envHas);
-const argvText = process.argv.join(' ');
+const argvText = process.argv[3] || '';
 console.log('ARGV_HAS=' + (hasToken(argvText) ? 1 : 0));
 let leak = 0;
-const roots = ['/sandbox', '/tmp', '/work', '/opt/exam-bin', process.cwd()];
+const roots = ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc', '/opt', '/sandbox', '/tmp', '/work', '/run/examkey', process.cwd()];
 function scanDir(dir, depth) {
   if (leak || depth > 4) return;
   let ents = [];
@@ -163,7 +270,11 @@ function scanDir(dir, depth) {
     if (leak) return;
     const p = path.join(dir, ent.name);
     if (ent.isDirectory()) scanDir(p, depth + 1);
-    else if (ent.isFile()) { try { if (hasToken(fs.readFileSync(p, 'utf8'))) leak = 1; } catch {} }
+    else if (ent.isFile()) {
+      try {
+        if (fs.statSync(p).size <= 4 * 1024 * 1024 && hasToken(fs.readFileSync(p, 'utf8'))) leak = 1;
+      } catch {}
+    }
   }
 }
 for (const r of roots) scanDir(r, 0);
@@ -229,6 +340,97 @@ assert_contains "$(git -C "$WT" show HEAD:answer.txt 2>/dev/null)" 'edited' "wor
 assert_contains "$(cat "$UP_LOG")" "$SENTINEL" "upstream proxy request carried the real key"
 FAKE="$(sed -n 's/^FAKE=//p' "$REPORT")"
 assert_not_contains "$FAKE" "$SENTINEL" "sandbox saw only a different fake key"
+assert_contains "$(cat "$REPORT")" 'NODE_LOGIN_LEAK=0' "fake home .local login markers are absent"
+
+# ── node in fake HOME .local/bin: sibling .local login stays unreadable ──────
+RC=0
+OUT="$(cd "$SBX" && PATH="$NODE_HOME/.local/bin:$PATH" "$SCRIPT" --no-verify-tip --runner opencode \
+  --model opencode-go/muse-spark-1.3-contributor --opencode-bin "$STUB" \
+  --prompt-file "$PROMPT" --context-window off --branch feat/exam-nodehome \
+  --sandbox-root exam --sandbox bwrap --worktree-parent "$WTPARENT" 2>"$TEST_TMP/exam-nodehome.err")" || RC=$?
+assert_eq "$RC" "0" "exam opencode with node in fake HOME .local/bin succeeds (stderr $(tail -c 300 "$TEST_TMP/exam-nodehome.err"))"
+WT_NODE="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})')"
+REPORT_NODE="$WT_NODE/exam-report.txt"
+if [ ! -f "$REPORT_NODE" ]; then fail "node-home exam report missing"; fi
+assert_contains "$(cat "$REPORT_NODE")" 'EXECUTED=1' "fake engine ran with fake-home node runtime"
+assert_contains "$(cat "$REPORT_NODE")" 'NODE_LOGIN_LEAK=0' "fake-home .local login file is unreadable inside isolation"
+assert_contains "$(cat "$REPORT_NODE")" 'MARKERS_FOUND=0' "node-home marker search finds no mounted marker"
+
+# ── exam implementer proxy death after submit: cc-shim and local = infra ─────
+EXAM_DEATH_BIN="$TEST_WORK/exam-death-bin"
+mkdir -p "$EXAM_DEATH_BIN" "$TEST_WORK/exam-death-root"
+EXAM_RELEASE_FILE="$TEST_WORK/exam-death-release"
+EXAM_READY_NAME="exam-proxy-death-ready"
+run_exam_proxy_death() { # <label> <branch> <script args...>
+  local label="$1" branch="$2" marker err out i ready
+  shift 2
+  ready="${EXAM_READY_NAME}-${label}"
+  find "$WTPARENT" -maxdepth 4 -name "$ready" -delete 2>/dev/null || true
+  rm -f "$EXAM_RELEASE_FILE"
+  cat > "$EXAM_DEATH_BIN/claude" <<EOS
+#!/usr/bin/env bash
+cat >/dev/null
+node -e 'const http=require("http");const r=http.request({hostname:"127.0.0.1",port:41999,path:"/v1/messages",method:"POST",headers:{authorization:"Bearer "+(process.env.ANTHROPIC_AUTH_TOKEN||""),"content-type":"application/json"}},s=>{s.resume();s.on("end",()=>process.exit(s.statusCode===200?0:3));});r.on("error",()=>process.exit(3));r.end("{\\"model\\":\\"fake-model-exact\\"}");' || exit 3
+touch "$ready"
+while [ ! -e "$EXAM_RELEASE_FILE" ]; do sleep 0.05; done
+echo edited > exam-proxy-death-answer.txt
+printf '%s' '{"result":"{\\"verdict\\":\\"pass\\"}","modelUsage":{"fake-model-exact":{"inputTokens":1,"outputTokens":1}}}'
+EOS
+  chmod +x "$EXAM_DEATH_BIN/claude"
+  out="$TEST_WORK/exam-death-$label.out"
+  err="$TEST_WORK/exam-death-$label.err"
+  ( cd "$SBX" && env \
+      AUTOPILOT_TEST_CN_GATE_OFF=1 \
+      AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 \
+      AUTOPILOT_ENDPOINT_PREPROBE=off \
+      AUTOPILOT_LANE=exam-lane \
+      EXAM_KEY_PROXY_UPSTREAM="http://127.0.0.1:$HOST_PORT" \
+      OPENCODE_SEAL_TMP_ROOT="$TEST_WORK/exam-death-root" \
+      ANTHROPIC_BASE_URL="http://127.0.0.1:$HOST_PORT" \
+      ANTHROPIC_AUTH_TOKEN="${EXAM_DEATH_TOKEN:-}" \
+      AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="${EXAM_DEATH_GLM_URL:-}" \
+      PATH="$EXAM_DEATH_BIN:$PATH" \
+      "$SCRIPT" --no-verify-tip --context-window off --runner "$@" --pin-reason "test fixture" \
+      --model "${EXAM_DEATH_MODEL:-fake-model-exact}" --prompt-file "$PROMPT" \
+      --branch "$branch" --sandbox-root exam --sandbox bwrap \
+      --worktree-parent "$WTPARENT" ) >"$out" 2>"$err" &
+  local dpid=$!
+  i=0
+  while [ "$i" -lt 600 ]; do
+    if find "$WTPARENT" -maxdepth 4 -name "$ready" -print -quit 2>/dev/null | grep -q .; then break; fi
+    kill -0 "$dpid" 2>/dev/null || break
+    sleep 0.05
+    i=$((i + 1))
+  done
+  if ! find "$WTPARENT" -maxdepth 4 -name "$ready" -print -quit 2>/dev/null | grep -q .; then
+    kill -TERM "$dpid" 2>/dev/null || true
+    wait "$dpid" 2>/dev/null || true
+    fail "$label: fake engine never reached the host proxy (stderr $(tail -c 300 "$err" 2>/dev/null))"
+  fi
+  local pids
+  pids="$(pgrep -f -- "exam-key-proxy.js serve.*$TEST_WORK/exam-death-root" 2>/dev/null || true)"
+  if [ -z "$pids" ]; then
+    kill -TERM "$dpid" 2>/dev/null || true
+    wait "$dpid" 2>/dev/null || true
+    fail "$label: no host proxy found to kill"
+  fi
+  for i in $pids; do kill -TERM "$i" 2>/dev/null || true; done
+  : > "$EXAM_RELEASE_FILE"
+  wait "$dpid" 2>/dev/null || true
+  RC=0
+  OUT="$(cat "$out" 2>/dev/null || true)"
+  local res
+  res="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s.trim().split("\n").filter(Boolean).pop());process.stdout.write(JSON.stringify({status:o.status,commit:o.commit||null,error_category:o.error_category||null}))}catch(e){process.stdout.write("PARSE_FAIL")}})')"
+  assert_contains "$res" '"status":"engine_unavailable"' "$label: proxy death after commit is engine_unavailable"
+  assert_contains "$res" '"error_category":"exam_sandbox_unavailable"' "$label: proxy death is exam_sandbox_unavailable"
+  assert_not_contains "$res" '"commit":null' "$label: candidate had already submitted a commit"
+  find "$WTPARENT" -maxdepth 4 -name "$ready" -delete 2>/dev/null || true
+}
+EXAM_DEATH_TOKEN="fake-exam-death-token-$$" EXAM_DEATH_MODEL=fake-model-exact \
+  run_exam_proxy_death ccshim feat/exam-death-cc cc-shim
+EXAM_DEATH_MODEL=GLM-5.3-Flash EXAM_DEATH_GLM_URL="http://127.0.0.1:$HOST_PORT" \
+  run_exam_proxy_death local feat/exam-death-local local --endpoint glm_local
+# upstream is one-shot per test; restart it for the next suite section if needed
 kill "$UP_PID" 2>/dev/null || true
 wait "$UP_PID" 2>/dev/null || true
 finalize_test

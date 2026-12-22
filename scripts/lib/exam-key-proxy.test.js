@@ -11,7 +11,7 @@ const zlib = require('zlib');
 const { spawn } = require('child_process');
 
 const proxyJs = path.join(__dirname, 'exam-key-proxy.js');
-const REAL = 'SENTINEL-REAL-not-a-real-key-test';
+const REAL = 'fake-marker-proxy-test';
 let n = 0;
 const eq = (a, b, m) => { n += 1; assert.strictEqual(a, b, m); };
 const ok = (v, m) => { n += 1; assert.ok(v, m); };

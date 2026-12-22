@@ -1435,20 +1435,23 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
   const path = require('path');
   const { spawn } = require('child_process');
   const examSandbox = require('./lib/exam-sandbox');
-  const eligibility = examSandbox.cliEligibility(kind, { env: process.env });
+  const eligibility = examSandbox.cliEligibility(kind, { env: process.env, model });
   if (!eligibility.eligible) throw new Error(eligibility.message);
   const bwrapPath = examSandbox.resolveBwrap(process.env);
   examSandbox.verifyBwrap(bwrapPath);
   const engineReal = examSandbox.resolveExecutable(bin, process.env);
   if (!engineReal) throw new Error(`exam sandbox unavailable: could not find ${kind} binary: ${bin}`);
-  const nodePrefix = examSandbox.resolveNodePrefix();
-  if (!nodePrefix) throw new Error('exam sandbox unavailable: node prefix not found');
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qrp-exam-'));
   fs.chmodSync(rootDir, 0o700);
   const homeDir = path.join(rootDir, 'home');
   const workDir = path.join(rootDir, 'work');
   fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
+  const mountOpts = {
+    env: process.env,
+    stateDirs: [path.join(rootDir, 'proxy', 'state')],
+    currentExamDirs: [rootDir],
+  };
   const homeEnv = examSandbox.makeFakeHome(homeDir);
   let proxy = null;
   let adaptor = 'v1';
@@ -1465,6 +1468,7 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
   try {
     let engineArgs;
     let env;
+    const nodeRuntime = examSandbox.nodeRuntimeMounts(mountOpts);
     const basePath = '/opt/exam-bin:/opt/node/bin:/opt/node:/usr/local/bin:/usr/bin:/bin';
     if (kind === 'opencode') {
       if (!eligibility.keyFromStdin && !eligibility.authFile) {
@@ -1478,7 +1482,7 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
         env: process.env,
       });
       const versionString = examSandbox.probeVersionInSandbox({
-        bwrapPath, nodePrefix, engineReal, engineName: 'opencode', baseDir: rootDir,
+        bwrapPath, nodeRuntime, engineReal, engineName: 'opencode', baseDir: rootDir, mountOpts,
       });
       adaptor = opencodeContainment.detectAdaptor(engineReal, { versionString }).adaptor;
       const variant = !effort || effort === 'default' ? '' : (effort === 'max' ? 'xhigh' : effort);
@@ -1548,7 +1552,8 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
     }
     const bwrapArgs = examSandbox.buildSealedBwrapArgs({
       bwrapPath,
-      nodePrefix,
+      nodeRuntime,
+      ...mountOpts,
       engineReal,
       engineName: kind,
       homeDir,
@@ -1728,7 +1733,7 @@ async function main() {
   }
   const cliKind = process.env.QRP_CLI_KIND;
   if (transport === 'cli' && CLI_KINDS.includes(cliKind || '')) {
-    const examGate = require('./lib/exam-sandbox').cliEligibility(cliKind, { env: process.env });
+    const examGate = require('./lib/exam-sandbox').cliEligibility(cliKind, { env: process.env, model });
     if (!examGate.eligible) fail(examGate.message);
   }
   if (transport === 'cli' && cliKind === 'kimi' && require('./lib/kimi-local-stop').isStopped()) {

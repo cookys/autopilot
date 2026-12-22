@@ -82,6 +82,64 @@ async function main() {
       ok(r.stderr.includes('這個引擎目前不能在隔離下考'), 'login-only claude refusal names the isolation rule');
       ok(!fs.existsSync(counter), 'login-only claude stub was never called');
     }
+    {
+      const dir = fs.mkdtempSync(path.join(tempRoot, 'refuse-opencode-provider-'));
+      const counter = path.join(dir, 'called');
+      const bin = path.join(dir, 'stub');
+      fs.writeFileSync(bin, `#!/usr/bin/env bash\necho called >> ${JSON.stringify(counter)}\nexit 0\n`, { mode: 0o755 });
+      const r = runProvider({
+        HOME: dir,
+        TMPDIR: dir,
+        QRP_TRANSPORT: 'cli',
+        QRP_CLI_KIND: 'opencode',
+        QRP_CLI_BIN: bin,
+        QRP_MODEL: 'other-vendor/some-model',
+      }, request());
+      eq(r.status, 1, 'opencode with a non-opencode-go provider exits 1');
+      ok(r.stderr.includes('opencode-go'), 'opencode provider refusal names opencode-go');
+      ok(!fs.existsSync(counter), 'opencode provider refusal never starts the engine or proxy');
+    }
+    {
+      // Named endpoint without its own key, while other cloud credentials exist:
+      // stop before proxy/engine and never forward the unrelated cloud key.
+      const dir = fs.mkdtempSync(path.join(tempRoot, 'endpoint-pair-'));
+      const counter = path.join(dir, 'called');
+      const bin = path.join(dir, 'stub');
+      fs.writeFileSync(bin, `#!/usr/bin/env bash\necho called >> ${JSON.stringify(counter)}\nexit 0\n`, { mode: 0o755 });
+      const otherCloudMarker = `fake-other-cloud-marker-${require('crypto').randomBytes(4).toString('hex')}`;
+      const hits = [];
+      const upstream = http.createServer((req, res) => {
+        hits.push(req.headers.authorization || req.headers['x-api-key'] || '');
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+      await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+      const url = `http://127.0.0.1:${upstream.address().port}`;
+      let r;
+      try {
+        r = runProvider({
+          HOME: dir,
+          TMPDIR: dir,
+          QRP_TRANSPORT: 'cli',
+          QRP_CLI_KIND: 'claude',
+          QRP_CLI_BIN: bin,
+          QRP_ENDPOINT: 'qwen_local',
+          ANTHROPIC_BASE_URL: url,
+          QRP_BASE_URL: url,
+          QRP_AUTH_TOKEN: otherCloudMarker,
+          ANTHROPIC_AUTH_TOKEN: otherCloudMarker,
+        }, request());
+      } finally {
+        await new Promise((resolve) => upstream.close(resolve));
+      }
+      eq(r.status, 1, 'named endpoint without its own key exits 1');
+      ok(r.stderr.includes('AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN'),
+        'refusal names the endpoint-owned key variable');
+      ok(!r.stderr.includes(otherCloudMarker) && !r.stdout.includes(otherCloudMarker),
+        'unrelated cloud key is not echoed');
+      eq(hits.length, 0, 'no upstream request is made without the endpoint-owned key');
+      ok(!fs.existsSync(counter), 'stub engine is never started');
+    }
 
     if (!bwrapWorks()) {
       console.log(`SKIP qualification-review-provider live sandbox: bwrap --unshare-net unavailable`);
@@ -100,7 +158,7 @@ async function main() {
     fs.writeFileSync(path.join(fakeRepo, 'marker-repo'), 'x');
     fs.writeFileSync(path.join(otherExam, 'marker-exam'), 'x');
     fs.writeFileSync(path.join(fakeHome, '.claude', '.credentials.json'), '{"key":"login-secret"}');
-    const sentinel = 'SENTINEL-REAL-provider-exam-key';
+    const sentinel = 'fake-marker-provider-exam';
     const sentinelSha = require('crypto').createHash('sha256').update(sentinel).digest('hex');
     const portFile = path.join(dir, 'port');
     const upLog = path.join(dir, 'upstream.log');

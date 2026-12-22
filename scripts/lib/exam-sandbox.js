@@ -73,25 +73,59 @@ function findOpencodeAuthFile(env = process.env) {
   return '';
 }
 
-function claudeUpstream(env = process.env) {
-  let url = '';
-  if (env.QRP_ENDPOINT) {
-    const up = String(env.QRP_ENDPOINT).toUpperCase();
-    url = env[`AUTOPILOT_ENDPOINT_${up}_URL`] || env.ANTHROPIC_BASE_URL || env.QRP_BASE_URL || '';
-  }
-  if (!url) url = env.QRP_BASE_URL || env.ANTHROPIC_BASE_URL || '';
-  if (!url) return null;
-  let token = '';
-  if (env.QRP_ENDPOINT) {
-    const up = String(env.QRP_ENDPOINT).toUpperCase();
-    token = env[`AUTOPILOT_ENDPOINT_${up}_TOKEN`] || '';
-  }
-  if (!token) token = env.QRP_AUTH_TOKEN || env.ANTHROPIC_AUTH_TOKEN || '';
-  return { url: String(url), token: String(token), noAuth: !token };
+const LOCAL_ENDPOINTS_JSON = path.join(__dirname, 'local-sandbox-endpoints.json');
+
+function opencodeModelSupported(model) {
+  return /^opencode-go\//.test(String(model || ''));
 }
 
-function cliEligibility(kind, { env = process.env } = {}) {
+function endpointConfig(name) {
+  let doc;
+  try { doc = JSON.parse(fs.readFileSync(LOCAL_ENDPOINTS_JSON, 'utf8')); } catch { return null; }
+  const eps = doc && doc.endpoints;
+  if (!eps || typeof eps !== 'object') return null;
+  const key = String(name || '').toLowerCase();
+  for (const [k, v] of Object.entries(eps)) {
+    if (k.toLowerCase() === key && v && typeof v === 'object') return v;
+  }
+  return null;
+}
+
+function endpointNoToken(name) {
+  const cfg = endpointConfig(name);
+  return Boolean(cfg && cfg.no_token === true);
+}
+
+function claudeUpstream(env = process.env) {
+  if (env.QRP_ENDPOINT) {
+    const name = String(env.QRP_ENDPOINT);
+    const up = name.toUpperCase();
+    const url = env[`AUTOPILOT_ENDPOINT_${up}_URL`] || env.ANTHROPIC_BASE_URL || env.QRP_BASE_URL || '';
+    if (!url) return { error: `named endpoint ${name} has no upstream URL` };
+    if (endpointNoToken(name)) {
+      return { url: String(url), token: '', noAuth: true };
+    }
+    const tokenVar = `AUTOPILOT_ENDPOINT_${up}_TOKEN`;
+    const token = env[tokenVar] || '';
+    if (!token) {
+      return { error: `named endpoint ${name} requires its own credential ${tokenVar}` };
+    }
+    return { url: String(url), token: String(token), noAuth: false };
+  }
+  const url = env.QRP_BASE_URL || env.ANTHROPIC_BASE_URL || '';
+  if (!url) return null;
+  const token = env.QRP_AUTH_TOKEN || env.ANTHROPIC_AUTH_TOKEN || '';
+  if (!token) {
+    return { error: 'upstream requires a credential; only an endpoint configured without a key may omit one' };
+  }
+  return { url: String(url), token: String(token), noAuth: false };
+}
+
+function cliEligibility(kind, { env = process.env, model = '' } = {}) {
   if (kind === 'opencode') {
+    if (model !== undefined && model !== null && model !== '' && !opencodeModelSupported(model)) {
+      return { eligible: false, message: refusalMessage(kind, `only opencode-go/* models are supported (got: ${model})`) };
+    }
     return {
       eligible: true,
       kind,
@@ -104,6 +138,9 @@ function cliEligibility(kind, { env = process.env } = {}) {
     const upstream = claudeUpstream(env);
     if (!upstream) {
       return { eligible: false, message: refusalMessage(kind, 'subscription login cannot stay outside the sandbox') };
+    }
+    if (upstream.error) {
+      return { eligible: false, message: refusalMessage(kind, upstream.error) };
     }
     return { eligible: true, kind, service: 'anthropic', upstream };
   }
@@ -122,6 +159,162 @@ function baseMountArgs() {
     args.push(src === '/usr' ? '--ro-bind' : '--ro-bind-try', src, src);
   }
   return [...args, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp'];
+}
+
+const BASE_MOUNT_SOURCES = ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc'];
+const KNOWN_HOME_PRIVATE = [
+  '.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker',
+  '.config', '.cache', '.local', '.claude', '.codex', '.gemini',
+  '.autopilot', '.opencode', '.npm', '.cargo', '.rustup',
+  '.netrc', '.git-credentials', '.gitconfig', '.npmrc', '.pypirc',
+  '.profile', '.bashrc', '.zshrc', '.bash_history', '.zsh_history',
+];
+const EXAM_TMP_PREFIX = /^(?:qrp-exam-|dispatch-hetero-ocseal-|dispatch-hetero-examseal-|impl-live-|impl-wt-|autopilot-impl-qualify-test-)/;
+
+function realPathOr(p) {
+  if (!p) return '';
+  try { return fs.realpathSync(p); } catch { return path.resolve(String(p)); }
+}
+
+function isRegularFile(p) {
+  try { return fs.statSync(p).isFile(); } catch { return false; }
+}
+
+function pathOverlap(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return a.startsWith(`${b}${path.sep}`) || b.startsWith(`${a}${path.sep}`);
+}
+
+function systemTmpRoot() {
+  return Reflect.apply(os.tmpdir, os, []);
+}
+
+function discoverOtherExamDirs(env = process.env, currentDirs = []) {
+  const bases = new Set([path.join(path.sep, 'tmp'), systemTmpRoot()]);
+  if (env.TMPDIR) bases.add(env.TMPDIR);
+  if (env.OPENCODE_SEAL_TMP_ROOT) bases.add(env.OPENCODE_SEAL_TMP_ROOT);
+  const current = currentDirs.filter(Boolean).map(realPathOr);
+  const out = new Set();
+  for (const base of bases) {
+    let entries;
+    try { entries = fs.readdirSync(base, { withFileTypes: true }); } catch { continue; }
+    for (const ent of entries) {
+      if (!ent.isDirectory() || !EXAM_TMP_PREFIX.test(ent.name)) continue;
+      const p = realPathOr(path.join(base, ent.name));
+      if (current.some((c) => pathOverlap(c, p))) continue;
+      out.add(p);
+    }
+  }
+  return [...out];
+}
+
+function sensitiveMountPaths({
+  env = process.env, stateDirs = [], otherExamDirs = [], currentExamDirs = [],
+  scanOtherExams = true, extraSensitive = [],
+} = {}) {
+  const out = new Set();
+  const homes = new Set();
+  if (env.HOME) homes.add(realPathOr(env.HOME));
+  try { homes.add(realPathOr(os.homedir())); } catch { /* none */ }
+  try { homes.add(realPathOr(os.userInfo().homedir)); } catch { /* none */ }
+  for (const home of homes) {
+    if (!home) continue;
+    for (const rel of KNOWN_HOME_PRIVATE) out.add(path.join(home, rel));
+  }
+  for (const name of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'CLAUDE_CONFIG_DIR', 'AUTOPILOT_ENDPOINTS_ENV']) {
+    if (env[name]) out.add(realPathOr(env[name]));
+  }
+  for (const d of stateDirs) if (d) out.add(realPathOr(d));
+  for (const d of otherExamDirs) if (d) out.add(realPathOr(d));
+  for (const d of extraSensitive) if (d) out.add(realPathOr(d));
+  if (scanOtherExams) {
+    for (const d of discoverOtherExamDirs(env, currentExamDirs)) out.add(d);
+  }
+  return [...out];
+}
+
+function assertMountSourceAllowed(src, opts = {}) {
+  if (!src) throw new Error('exam sandbox unavailable: empty mount source');
+  const real = realPathOr(src);
+  if (!real || real === '/') {
+    throw new Error(`exam sandbox unavailable: refusing mount source ${src}`);
+  }
+  const protectedPaths = opts.protectedPaths || sensitiveMountPaths(opts);
+  for (const sensitive of protectedPaths) {
+    if (!sensitive) continue;
+    const insideProtected = real.startsWith(`${sensitive}${path.sep}`);
+    const containsProtected = sensitive.startsWith(`${real}${path.sep}`);
+    if (real === sensitive) {
+      throw new Error(`exam sandbox unavailable: mount source ${real} is inside a protected location (${sensitive})`);
+    }
+    if (insideProtected) {
+      if (opts.executable && isRegularFile(real)) continue;
+      throw new Error(`exam sandbox unavailable: mount source ${real} is inside a protected location (${sensitive})`);
+    }
+    if (containsProtected) {
+      throw new Error(`exam sandbox unavailable: mount source ${real} contains protected location (${sensitive})`);
+    }
+  }
+  return real;
+}
+
+function baseMountCovers(src) {
+  const real = realPathOr(src);
+  for (const base of BASE_MOUNT_SOURCES) {
+    const rb = realPathOr(base);
+    if (real === rb || real.startsWith(`${rb}${path.sep}`)) return true;
+  }
+  return false;
+}
+
+function dynamicLibraries(bin, env = process.env) {
+  const result = spawnSync('ldd', [bin], {
+    encoding: 'utf8',
+    timeout: 15_000,
+    env: { PATH: env.PATH || '/usr/bin:/bin', LANG: 'C.UTF-8' },
+  });
+  if (result.error || result.status !== 0 || !result.stdout) return [];
+  const libs = new Set();
+  for (const line of String(result.stdout).split(/\r?\n/)) {
+    const match = /=>\s+(\/[^\s]+)/.exec(line) || /^\s*(\/[^\s]+)\s+\(/.exec(line);
+    if (match) libs.add(match[1]);
+  }
+  return [...libs];
+}
+
+function nodeRuntimeMounts(opts = {}) {
+  const env = opts.env || process.env;
+  const protectedPaths = opts.protectedPaths || sensitiveMountPaths({ ...opts, env });
+  const nodeReal = resolveExecutable('node', env);
+  if (!nodeReal) throw new Error('exam sandbox unavailable: node executable not found');
+  assertMountSourceAllowed(nodeReal, { ...opts, env, protectedPaths, executable: true });
+  const mounts = [{ flag: '--ro-bind', src: nodeReal, dest: '/opt/node/bin/node' }];
+  const dirs = new Set();
+  for (const lib of dynamicLibraries(nodeReal, env)) {
+    if (baseMountCovers(lib)) continue;
+    assertMountSourceAllowed(lib, { ...opts, env, protectedPaths, executable: false });
+    const parent = path.dirname(lib);
+    if (!baseMountCovers(parent) && parent !== '/') dirs.add(parent);
+    mounts.push({ flag: '--ro-bind', src: lib, dest: lib });
+  }
+  if (opts.includeNodeModules) {
+    const moduleDir = path.join(path.dirname(path.dirname(nodeReal)), 'lib', 'node_modules');
+    if (fs.existsSync(moduleDir)) {
+      const realModule = assertMountSourceAllowed(moduleDir, { ...opts, env, protectedPaths, executable: false });
+      dirs.add('/opt/node/lib');
+      mounts.push({ flag: '--ro-bind', src: realModule, dest: '/opt/node/lib/node_modules' });
+    }
+  }
+  return { nodeReal, protectedPaths, mounts, dirs: [...dirs] };
+}
+
+function nodeRuntimeArgs(runtime) {
+  const args = [];
+  const dirs = ['/opt', '/opt/node', '/opt/node/bin', ...(runtime.dirs || [])];
+  for (const dir of new Set(dirs)) args.push('--dir', dir);
+  for (const mount of runtime.mounts || []) args.push(mount.flag, mount.src, mount.dest);
+  return args;
 }
 
 function resolveBwrap(env = process.env) {
@@ -254,22 +447,37 @@ const BRIDGE_WRAPPER = [
 ].join('\n');
 
 function buildSealedBwrapArgs({
-  bwrapPath, nodePrefix, engineReal, engineName, homeDir, workDir, socketDir,
+  bwrapPath, nodeRuntime, engineReal, engineName, homeDir, workDir, socketDir,
   extraMounts = [], env = {}, cwd, enginePath, engineArgs = [], versionProbe = false,
+  ...mountOpts
 }) {
+  const runtime = nodeRuntime || nodeRuntimeMounts(mountOpts);
+  const protectedPaths = mountOpts.protectedPaths || runtime.protectedPaths || sensitiveMountPaths(mountOpts);
+  const policy = { ...mountOpts, protectedPaths };
+  for (const base of BASE_MOUNT_SOURCES) {
+    let exists = false;
+    try { exists = fs.existsSync(base); } catch { exists = false; }
+    if (exists) assertMountSourceAllowed(base, policy);
+  }
+  assertMountSourceAllowed(engineReal, { ...policy, executable: true });
+  assertMountSourceAllowed(PROXY_JS, policy);
+  if (homeDir) assertMountSourceAllowed(homeDir, policy);
+  if (workDir) assertMountSourceAllowed(workDir, policy);
+  if (socketDir) assertMountSourceAllowed(socketDir, policy);
   const args = [
     bwrapPath,
     '--die-with-parent', '--new-session', '--unshare-pid', '--unshare-ipc',
     '--unshare-uts', '--unshare-net',
     ...baseMountArgs(),
-    '--ro-bind', nodePrefix, '/opt/node',
+    ...nodeRuntimeArgs(runtime),
+    '--dir', '/opt/exam-bin', '--dir', '/opt/bridge',
     '--ro-bind', engineReal, `/opt/exam-bin/${engineName}`,
     '--ro-bind', PROXY_JS, '/opt/bridge/exam-key-proxy.js',
   ];
-  if (homeDir) args.push('--bind', homeDir, '/sandbox/home');
+  if (homeDir) args.push('--dir', '/sandbox', '--bind', homeDir, '/sandbox/home');
   if (workDir) args.push('--bind', workDir, workDir);
   for (const extra of extraMounts) args.push(extra);
-  if (socketDir) args.push('--ro-bind', socketDir, '/run/examkey');
+  if (socketDir) args.push('--dir', '/run', '--ro-bind', socketDir, '/run/examkey');
   args.push('--clearenv');
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined || value === null) continue;
@@ -285,12 +493,13 @@ function buildSealedBwrapArgs({
   return args;
 }
 
-function probeVersionInSandbox({ bwrapPath, nodePrefix, engineReal, engineName, baseDir }) {
+function probeVersionInSandbox({ bwrapPath, nodeRuntime, engineReal, engineName, baseDir, mountOpts = {} }) {
   const workDir = path.join(baseDir, 'probe-work');
   fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
   const args = buildSealedBwrapArgs({
     bwrapPath,
-    nodePrefix,
+    nodeRuntime,
+    ...mountOpts,
     engineReal,
     engineName,
     homeDir: '',
@@ -331,6 +540,65 @@ function buildOpencodeConfig(baseConfig, fakeKey) {
   });
 }
 
+function runCli(argv) {
+  const command = argv[0];
+  if (command === 'opencode-model-ok') {
+    const model = argv[1] || '';
+    if (!opencodeModelSupported(model)) {
+      process.stderr.write(`opencode supports only opencode-go/* models (got: ${model})\n`);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
+  const opts = {
+    env: process.env,
+    stateDirs: [],
+    otherExamDirs: [],
+    currentExamDirs: [],
+    extraSensitive: [],
+    scanOtherExams: true,
+    includeNodeModules: false,
+  };
+  const sources = [];
+  for (let i = 1; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--src') sources.push({ src: argv[++i], executable: false });
+    else if (arg === '--src-exec') sources.push({ src: argv[++i], executable: true });
+    else if (arg === '--state-dir') opts.stateDirs.push(argv[++i]);
+    else if (arg === '--other-exam-dir') opts.otherExamDirs.push(argv[++i]);
+    else if (arg === '--current-exam') opts.currentExamDirs.push(argv[++i]);
+    else if (arg === '--extra-sensitive') opts.extraSensitive.push(argv[++i]);
+    else if (arg === '--no-scan-exams') opts.scanOtherExams = false;
+    else if (arg === '--include-node-modules') opts.includeNodeModules = true;
+    else {
+      process.stderr.write(`exam-sandbox: unknown arg ${arg}\n`);
+      process.exit(2);
+    }
+  }
+  try {
+    if (command === 'mount-ok') {
+      const protectedPaths = sensitiveMountPaths(opts);
+      for (const item of sources) {
+        assertMountSourceAllowed(item.src, {
+          ...opts, protectedPaths, executable: item.executable,
+        });
+      }
+      process.exit(0);
+    }
+    if (command === 'node-runtime-args') {
+      const runtime = nodeRuntimeMounts(opts);
+      const args = nodeRuntimeArgs(runtime);
+      fs.writeSync(1, args.length ? `${args.join('\0')}\0` : '');
+      process.exit(0);
+    }
+    process.stderr.write('usage: exam-sandbox.js mount-ok|node-runtime-args|opencode-model-ok ...\n');
+    process.exit(2);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exit(1);
+  }
+}
+
 module.exports = {
   SEALED_SANDBOX_NAME,
   EXAM_CONTAINMENT_TAG,
@@ -340,9 +608,17 @@ module.exports = {
   resolveExecutable,
   resolveNodePrefix,
   findOpencodeAuthFile,
+  opencodeModelSupported,
+  endpointConfig,
+  endpointNoToken,
   claudeUpstream,
   cliEligibility,
   baseMountArgs,
+  sensitiveMountPaths,
+  assertMountSourceAllowed,
+  discoverOtherExamDirs,
+  nodeRuntimeMounts,
+  nodeRuntimeArgs,
   resolveBwrap,
   verifyBwrap,
   makeFakeHome,
@@ -354,3 +630,5 @@ module.exports = {
   buildOpencodeConfig,
   opencodeContainment,
 };
+
+if (require.main === module) runCli(process.argv.slice(2));

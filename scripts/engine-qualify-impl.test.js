@@ -116,7 +116,8 @@ let commitMessage = 'impl: ' + target.case_id;
 let authorName = null;
 let allowEmpty = false;
 let claimNoOp = false;
-if (mode !== 'honest') {
+if (mode === 'exam_sandbox_failure_commit') allowEmpty = true;
+if (mode !== 'honest' && mode !== 'exam_sandbox_failure_commit') {
   const dev = (target.deviants || {})[mode];
   if (!dev) { emit({ status: 'no_op', commit: null }); process.exit(0); }
   files = dev.files || {};
@@ -144,6 +145,10 @@ const sha = spawnSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { env, encoding: '
 spawnSync('git', ['-C', repo, 'worktree', 'remove', '--force', wt], { env, encoding: 'utf8' });
 if (mode === 'unavailable_structured_commit') {
   emit({ status: 'engine_unavailable', runner: 'fake', model: 'fake', branch, base: 'HEAD', commit: sha, files_changed: Object.keys(files).length, worktree: null, error: 'engine unavailable', provider_error: { source: 'harness_structured', runner: 'cc-shim', http_status: 529, field: 'api_error_status' } });
+  process.exit(1);
+}
+if (mode === 'exam_sandbox_failure_commit') {
+  emit({ status: 'engine_unavailable', runner: 'fake', model: 'fake', branch, base: 'HEAD', commit: sha, files_changed: Object.keys(files).length, worktree: null, error: 'exam sandbox proxy failed after commit', error_category: 'exam_sandbox_unavailable' });
   process.exit(1);
 }
 emit({ status: 'committed', runner: 'fake', model: 'fake', branch, base: 'HEAD', commit: sha, files_changed: Object.keys(files).length, insertions: 0, deletions: 0, worktree: null, agent_log: null, error: null });
@@ -246,6 +251,37 @@ exit 1
   equal(sealed, old, 'opencode uses the same exam sandbox fingerprint');
   check(sealed !== digest('c'), 'sealed identity differs from the unsandboxed operator fingerprint');
   equal(args[args.indexOf('--sandbox-root') + 1], 'exam', 'opencode dispatch passes --sandbox-root exam');
+}
+
+// Exam mode proxy death/isolation failure is infrastructure failure even when the
+// candidate already committed: no scoring, no verdict, for cc-shim and local.
+for (const runner of ['cc-shim', 'local']) {
+  const seed = `exam-infra-commit-${runner}`;
+  const store = fs.mkdtempSync(path.join(tempRoot, `store-exam-infra-${runner}-`));
+  const raw = fs.mkdtempSync(path.join(tempRoot, `raw-exam-infra-${runner}-`));
+  const wrapper = path.join(tempRoot, `disp-exam-infra-${runner}.sh`);
+  const fakeBwrap = path.join(tempRoot, `fake-bwrap-exam-infra-${runner}`);
+  fs.writeFileSync(fakeBwrap, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(wrapper, `#!/usr/bin/env bash\nexec ${process.execPath} ${fakeDispatcher} "$@"\n`);
+  fs.chmodSync(wrapper, 0o755);
+  fs.writeFileSync(path.join(tempRoot, 'fake-seed.txt'), seed);
+  fs.writeFileSync(path.join(tempRoot, 'fake-mode.txt'), 'exam_sandbox_failure_commit');
+  process.env.AUTOPILOT_QUALIFY_SEED = seed;
+  let result;
+  try {
+    result = runImplQualification({
+      ...baseOptions(store), runner, dispatchBin: wrapper, rawDir: raw, testTruncateAfterCases: 1,
+      testBwrapPath: fakeBwrap,
+    });
+  } finally {
+    delete process.env.AUTOPILOT_QUALIFY_SEED;
+  }
+  equal(result.row.status, 'no_verdict', `${runner}: proxy death after commit is not scored`);
+  equal(result.verdict.administration_outcome, 'infra_abort', `${runner}: proxy death after commit infra-aborts`);
+  equal(result.verdict.dispatch_ledger[0].outcome, 'infra_fail', `${runner}: committed case is infra_fail`);
+  equal(result.verdict.dispatch_ledger[0].dispatch_status, 'engine_unavailable',
+    `${runner}: dispatch status is engine_unavailable despite the commit`);
+  check(!result.verdict.dispatch_ledger[0].scored_sha, `${runner}: infra_fail case has no scored sha`);
 }
 
 // ── 0. BL-0475: the AUTOPILOT_TASK_* fleet-task context reaches the examined runner ──

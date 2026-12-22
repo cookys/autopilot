@@ -4507,31 +4507,32 @@ EXAM_KEY_PROXY_FAKE_KEY=""
 EXAM_SEAL_HOME=""
 OPENCODE_SEAL_ENV_ERROR=0
 OPENCODE_SEAL_PROXY_ERR=""
+OPENCODE_SEAL_MOUNT_ERR=""
 OPENCODE_SEAL_BASE_MOUNTS=()
+OPENCODE_SEAL_NODE_MOUNTS=()
 opencode_seal_auth_path() {
   local home="${1:-${HOME:-}}"
   if [ -n "${XDG_DATA_HOME:-}" ]; then printf '%s' "$XDG_DATA_HOME/opencode/auth.json"; else printf '%s' "$home/.local/share/opencode/auth.json"; fi
 }
+# Shared mount-source judgment with qualification-review-provider.js (lib/exam-sandbox.js).
 opencode_seal_mount_ok() {
-  local src="$1" real home auth xdgdata xdgcfg s
+  local src="$1" exec_mode="${2:-}" out
   [ -n "$src" ] || return 1
-  real="$(readlink -f -- "$src" 2>/dev/null || true)"
-  [ -n "$real" ] || real="$src"
-  [ "$real" = "/" ] && return 1
-  home="${HOME:-}"
-  if [ -n "$home" ]; then home="$(readlink -f -- "$home" 2>/dev/null || printf '%s' "$home")"; fi
-  auth="$(opencode_seal_auth_path "$home")"
-  auth="$(readlink -f -- "$auth" 2>/dev/null || printf '%s' "$auth")"
-  xdgdata="${XDG_DATA_HOME:-}"
-  if [ -n "$xdgdata" ]; then xdgdata="$(readlink -f -- "$xdgdata" 2>/dev/null || printf '%s' "$xdgdata")"; fi
-  xdgcfg="${XDG_CONFIG_HOME:-}"
-  if [ -n "$xdgcfg" ]; then xdgcfg="$(readlink -f -- "$xdgcfg" 2>/dev/null || printf '%s' "$xdgcfg")"; fi
-  for s in "$home" "$home/.local" "$home/.config" "$home/.local/share" "$home/.local/share/opencode" "$home/.local/state" "$home/.cache" "$auth" "$xdgdata" "$xdgcfg"; do
-    [ -n "$s" ] || continue
-    [ "$real" = "$s" ] && return 1
-    case "$s" in "$real"/*) return 1 ;; esac
-  done
-  return 0
+  local -a _args=(mount-ok)
+  if [ "$exec_mode" = "exec" ] || [ "$exec_mode" = "--executable" ]; then
+    _args+=(--src-exec "$src")
+  else
+    _args+=(--src "$src")
+  fi
+  [ -n "${EXAM_KEY_PROXY_DIR:-}" ] && _args+=(--state-dir "$EXAM_KEY_PROXY_DIR")
+  [ -n "${EXAM_KEY_PROXY_SOCK_DIR:-}" ] && _args+=(--current-exam "$EXAM_KEY_PROXY_SOCK_DIR")
+  [ -n "${SANDBOX_TMP:-}" ] && _args+=(--current-exam "$SANDBOX_TMP")
+  [ -n "${WT:-}" ] && _args+=(--current-exam "$WT")
+  if out="$(node "$SELF_DIR/lib/exam-sandbox.js" "${_args[@]}" 2>&1 >/dev/null)"; then
+    return 0
+  fi
+  OPENCODE_SEAL_MOUNT_ERR="$out"
+  return 1
 }
 # ONE source for the common sealed mount set: preflight, version query and worker setup all use it.
 opencode_seal_base_mount_args() {
@@ -4564,16 +4565,26 @@ opencode_seal_resolve_exec() {
   [ -f "$resolved" ] && [ -x "$resolved" ] || return 1
   printf '%s' "$resolved"
 }
-opencode_seal_node_prefix() {
-  local node_real node_dir
-  command -v node >/dev/null 2>&1 || return 1
-  node_real="$(readlink -f -- "$(command -v node)" 2>/dev/null)" || return 1
-  node_dir="$(dirname "$node_real")"
-  if [ "$(basename "$node_dir")" = "bin" ]; then
-    printf '%s' "$(dirname "$node_dir")"
-  else
-    printf '%s' "$node_dir"
+# Narrow node runtime mount list (executable + needed dynamic libraries, never the
+# install prefix); the same checked list is reused by version probe and answer runs.
+opencode_seal_ensure_node_mounts() {
+  if [ "${#OPENCODE_SEAL_NODE_MOUNTS[@]}" -gt 0 ]; then return 0; fi
+  local nm err
+  nm="$(mktemp -t dispatch-hetero-node-mounts-XXXXXX)" || return 1
+  err="${nm}.err"
+  local -a _args=(node-runtime-args)
+  [ -n "${EXAM_KEY_PROXY_DIR:-}" ] && _args+=(--state-dir "$EXAM_KEY_PROXY_DIR")
+  [ -n "${EXAM_KEY_PROXY_SOCK_DIR:-}" ] && _args+=(--current-exam "$EXAM_KEY_PROXY_SOCK_DIR")
+  [ -n "${SANDBOX_TMP:-}" ] && _args+=(--current-exam "$SANDBOX_TMP")
+  [ -n "${WT:-}" ] && _args+=(--current-exam "$WT")
+  if ! node "$SELF_DIR/lib/exam-sandbox.js" "${_args[@]}" >"$nm" 2>"$err"; then
+    OPENCODE_SEAL_MOUNT_ERR="$(tr '\n' ' ' < "$err" 2>/dev/null | head -c 300)"
+    rm -f -- "$nm" "$err"
+    return 1
   fi
+  mapfile -d '' -t OPENCODE_SEAL_NODE_MOUNTS < "$nm"
+  rm -f -- "$nm" "$err"
+  [ "${#OPENCODE_SEAL_NODE_MOUNTS[@]}" -gt 0 ]
 }
 opencode_seal_preflight() {
   SANDBOX_PREFLIGHT_ERROR=""
@@ -4595,21 +4606,21 @@ opencode_seal_preflight() {
   return 0
 }
 opencode_seal_version_probe() {
-  local oc_real node_prefix bwrap_bin vtmp out
+  local oc_real bwrap_bin vtmp out
   oc_real="$(opencode_seal_resolve_exec "$OPENCODE_BIN")" || return 1
-  node_prefix="$(opencode_seal_node_prefix)" || return 1
-  opencode_seal_mount_ok "$node_prefix" || return 1
-  opencode_seal_mount_ok "$oc_real" || return 1
+  opencode_seal_mount_ok "$oc_real" exec || return 1
   opencode_seal_base_mount_args || return 1
+  opencode_seal_ensure_node_mounts || return 1
   bwrap_bin="$(command -v bwrap)" || return 1
   vtmp="$(mktemp -d -t dispatch-hetero-ocver-XXXXXX)" || return 1
   mkdir -p "$vtmp/home/.config" "$vtmp/home/.local/share" "$vtmp/home/.local/state" "$vtmp/home/.cache" \
     || { rm -rf -- "$vtmp"; return 1; }
+  opencode_seal_mount_ok "$vtmp/home" || { rm -rf -- "$vtmp"; return 1; }
   out="$(env -i "$bwrap_bin" --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net \
     "${OPENCODE_SEAL_BASE_MOUNTS[@]}" \
-    --ro-bind "$node_prefix" /opt/node \
-    --ro-bind "$oc_real" /opt/opencode/opencode \
-    --bind "$vtmp/home" /sandbox/home \
+    "${OPENCODE_SEAL_NODE_MOUNTS[@]}" \
+    --dir /opt/opencode --ro-bind "$oc_real" /opt/opencode/opencode \
+    --dir /sandbox --bind "$vtmp/home" /sandbox/home \
     --clearenv \
     --setenv PATH /opt/node/bin:/opt/node:/usr/bin:/bin \
     --setenv HOME /sandbox/home \
@@ -4670,6 +4681,7 @@ opencode_seal_state_under() {
   [ "$src" = "/" ] && return 0
   [ "$state" = "$src" ] && return 0
   case "$state" in "$src"/*) return 0 ;; esac
+  case "$src" in "$state"/*) return 0 ;; esac
   return 1
 }
 opencode_seal_setup() {
@@ -4747,14 +4759,13 @@ opencode_seal_setup() {
     [ -n "$OPENCODE_SEAL_PROXY_ERR" ] || OPENCODE_SEAL_PROXY_ERR="proxy did not start"
     return 1
   fi
-  local fake_key node_prefix oc_real seal_git seal_git_ptr cfg
+  local fake_key oc_real seal_git seal_git_ptr cfg
   fake_key="$(cat "$fake")"
   opencode_seal_mount_ok "$EXAM_KEY_PROXY_SOCK_DIR" || return 1
   opencode_seal_base_mount_args || return 1
-  node_prefix="$(opencode_seal_node_prefix)" || return 1
-  opencode_seal_mount_ok "$node_prefix" || return 1
+  opencode_seal_ensure_node_mounts || { OPENCODE_SEAL_PROXY_ERR="${OPENCODE_SEAL_MOUNT_ERR:-node runtime mount refused}"; return 1; }
   oc_real="$(opencode_seal_resolve_exec "$OPENCODE_BIN")" || return 1
-  opencode_seal_mount_ok "$oc_real" || return 1
+  opencode_seal_mount_ok "$oc_real" exec || return 1
   opencode_seal_mount_ok "$SELF_DIR/lib/exam-key-proxy.js" || return 1
   opencode_seal_mount_ok "$SANDBOX_TMP/home" || return 1
   opencode_seal_mount_ok "$WT" || return 1
@@ -4767,14 +4778,14 @@ opencode_seal_setup() {
   cfg="$(node -e 'process.stdout.write(JSON.stringify({provider:{"opencode-go":{options:{baseURL:"http://127.0.0.1:41999/v1",apiKey:process.argv[1]}}}}))' "$fake_key")" || return 1
   SANDBOX_ARGV=(bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net
     "${OPENCODE_SEAL_BASE_MOUNTS[@]}"
-    --ro-bind "$node_prefix" /opt/node
-    --ro-bind "$oc_real" /opt/opencode/opencode
-    --ro-bind "$SELF_DIR/lib/exam-key-proxy.js" /opt/bridge/exam-key-proxy.js
-    --bind "$SANDBOX_TMP/home" /sandbox/home
+    "${OPENCODE_SEAL_NODE_MOUNTS[@]}"
+    --dir /opt/opencode --ro-bind "$oc_real" /opt/opencode/opencode
+    --dir /opt/bridge --ro-bind "$SELF_DIR/lib/exam-key-proxy.js" /opt/bridge/exam-key-proxy.js
+    --dir /sandbox --bind "$SANDBOX_TMP/home" /sandbox/home
     --bind "$WT" "$WT"
-    --ro-bind "$seal_git" /opt/gitdir
+    --dir /opt/gitdir --ro-bind "$seal_git" /opt/gitdir
     --ro-bind "$seal_git_ptr" "$WT/.git"
-    --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey)
+    --dir /run --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey)
   SANDBOX_ARGV+=(--clearenv
     --setenv PATH /opt/node/bin:/opt/node:/usr/bin:/bin
     --setenv HOME /sandbox/home
@@ -4865,8 +4876,18 @@ ccshim_exam_seal_setup() {
     return 1
   fi
   local no_auth=0
-  if [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ] || [ -z "${ANTHROPIC_AUTH_TOKEN:-}" ]; then
+  if [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ]; then
+    if [ -n "${ENDPOINT:-}" ] && ! local_sandbox_endpoint_no_token "$ENDPOINT"; then
+      OPENCODE_SEAL_ENV_ERROR=1
+      OPENCODE_SEAL_PROXY_ERR="endpoint '${ENDPOINT}' does not declare no_token; its own key is required"
+      return 1
+    fi
     no_auth=1
+  fi
+  if [ "$no_auth" -eq 0 ] && [ -z "${ANTHROPIC_AUTH_TOKEN:-}" ]; then
+    OPENCODE_SEAL_ENV_ERROR=1
+    OPENCODE_SEAL_PROXY_ERR="cc-shim exam seal requires the endpoint's own key (${ENDPOINT:+AUTOPILOT_ENDPOINT_${ENDPOINT^^}_TOKEN}) before starting the proxy"
+    return 1
   fi
   local key_env=(env -u OPENCODE_API_KEY -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY)
   if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ]; then
@@ -4897,13 +4918,12 @@ ccshim_exam_seal_setup() {
     return 1
   fi
   EXAM_KEY_PROXY_FAKE_KEY="$(cat "$fake")"
-  local node_prefix claude_real seal_git seal_git_ptr
+  local claude_real seal_git seal_git_ptr
   opencode_seal_mount_ok "$EXAM_KEY_PROXY_SOCK_DIR" || return 1
   opencode_seal_base_mount_args || return 1
-  node_prefix="$(opencode_seal_node_prefix)" || return 1
-  opencode_seal_mount_ok "$node_prefix" || return 1
+  opencode_seal_ensure_node_mounts || { OPENCODE_SEAL_PROXY_ERR="${OPENCODE_SEAL_MOUNT_ERR:-node runtime mount refused}"; return 1; }
   claude_real="$(opencode_seal_resolve_exec claude)" || return 1
-  opencode_seal_mount_ok "$claude_real" || return 1
+  opencode_seal_mount_ok "$claude_real" exec || return 1
   opencode_seal_mount_ok "$SELF_DIR/lib/exam-key-proxy.js" || return 1
   opencode_seal_mount_ok "$SANDBOX_TMP/home" || return 1
   opencode_seal_mount_ok "$SANDBOX_TMP" || return 1
@@ -4916,15 +4936,15 @@ ccshim_exam_seal_setup() {
   opencode_seal_mount_ok "$seal_git_ptr" || return 1
   SANDBOX_ARGV=(bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net
     "${OPENCODE_SEAL_BASE_MOUNTS[@]}"
-    --ro-bind "$node_prefix" /opt/node
-    --ro-bind "$claude_real" /opt/exam-bin/claude
-    --ro-bind "$SELF_DIR/lib/exam-key-proxy.js" /opt/bridge/exam-key-proxy.js
+    "${OPENCODE_SEAL_NODE_MOUNTS[@]}"
+    --dir /opt/exam-bin --ro-bind "$claude_real" /opt/exam-bin/claude
+    --dir /opt/bridge --ro-bind "$SELF_DIR/lib/exam-key-proxy.js" /opt/bridge/exam-key-proxy.js
     --bind "$SANDBOX_TMP" "$SANDBOX_TMP"
-    --bind "$SANDBOX_TMP/home" /sandbox/home
+    --dir /sandbox --bind "$SANDBOX_TMP/home" /sandbox/home
     --bind "$WT" "$WT"
-    --ro-bind "$seal_git" /opt/gitdir
+    --dir /opt/gitdir --ro-bind "$seal_git" /opt/gitdir
     --ro-bind "$seal_git_ptr" "$WT/.git"
-    --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey)
+    --dir /run --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey)
   SANDBOX_ARGV+=(--clearenv
     --setenv PATH /opt/exam-bin:/opt/node/bin:/opt/node:/usr/local/bin:/usr/bin:/bin
     --setenv HOME /sandbox/home
@@ -7132,19 +7152,15 @@ set_runner_flags() {
     bwrap)
       if [ "$SANDBOX_ROOT" = "exam" ]; then
         if [ "$IS_OPENCODE" -eq 1 ]; then
-          case "$MODEL" in
-            opencode-go/*) ;;
-            *) die_precondition "--sandbox bwrap for opencode supports only opencode-go/* (got: ${MODEL:-})" ;;
-          esac
+          node "$SELF_DIR/lib/exam-sandbox.js" opencode-model-ok "$MODEL" >/dev/null 2>&1 \
+            || die_precondition "--sandbox bwrap for opencode supports only opencode-go/* (got: ${MODEL:-})"
         fi
         opencode_seal_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
       # opencode uses the sealed key-proxy profile. cc-shim keeps the read-only-root profile.
       # The one cloud fallback re-exec keeps the caller's bwrap. Any other runner still refuses it.
       elif [ "$IS_OPENCODE" -eq 1 ]; then
-        case "$MODEL" in
-          opencode-go/*) ;;
-          *) die_precondition "--sandbox bwrap for opencode supports only opencode-go/* (got: ${MODEL:-})" ;;
-        esac
+        node "$SELF_DIR/lib/exam-sandbox.js" opencode-model-ok "$MODEL" >/dev/null 2>&1 \
+          || die_precondition "--sandbox bwrap for opencode supports only opencode-go/* (got: ${MODEL:-})"
         opencode_seal_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
       elif [ "$IS_CCSHIM" -ne 1 ] && [ "${AUTOPILOT_HETERO_FELL_BACK:-}" != "1" ]; then
         die_precondition "--sandbox bwrap applies only to --runner cc-shim (got runner: $RUNNER)"
@@ -8812,8 +8828,30 @@ if [ -n "$ENDPOINT" ]; then
   _ep_url="$(printf '%s' "$_ep_json" | sed -n 's/.*"base_url":"\([^"]*\)".*/\1/p')"
   BENCH_EP_URL="$_ep_url"
   _ep_tokenv="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"
+  _ep_source="$(printf '%s' "$_ep_json" | sed -n 's/.*"source":"\([^"]*\)".*/\1/p')"
   # fail closed if extraction yielded nothing — never silently fall through to ambient env (R6)
   { [ -n "$_ep_url" ] && [ -n "$_ep_tokenv" ]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
+  _ep_no_token=0
+  if local_sandbox_endpoint_no_token "$ENDPOINT"; then _ep_no_token=1; fi
+  _ep_expected_token_var=""
+  if [[ "$ENDPOINT" =~ ^[A-Za-z0-9_]+$ ]]; then
+    _ep_expected_token_var="AUTOPILOT_ENDPOINT_${ENDPOINT^^}_TOKEN"
+  fi
+  if [ "$_ep_no_token" -eq 0 ]; then
+    case "$_ep_source" in
+      autopilot-namespace)
+        [ "$_ep_tokenv" = "$_ep_expected_token_var" ] \
+          || die_precondition "endpoint '$ENDPOINT' resolved token_env '${_ep_tokenv}', not its own ${_ep_expected_token_var}; refusing an unpaired credential"
+        ;;
+      provider-native)
+        [ "${ENDPOINT,,}" = "minimax" ] && [ "$_ep_tokenv" = "MINIMAX_API_KEY" ] \
+          || die_precondition "endpoint '$ENDPOINT' resolved an unpaired credential variable '${_ep_tokenv}'; refusing"
+        ;;
+      *)
+        die_precondition "endpoint '$ENDPOINT' resolved credentials from '${_ep_source}' (token_env '${_ep_tokenv}'); refusing to fall back to another cloud key"
+        ;;
+    esac
+  fi
   case "$_ep_url" in
     */v1|*/v1/)
       _ep_url="${_ep_url%/}"
@@ -8831,7 +8869,13 @@ if [ -n "$ENDPOINT" ]; then
       _cc_file_token="$(node -e 'const r=require(process.argv[1]).resolveTokenFromFile(process.argv[2],process.env); if(typeof r === "string") process.stdout.write(r); else process.exit(r.error === "missing" ? 2 : 3)' "$SELF_DIR/lib/load-endpoints-env.js" "$ENDPOINT")" || die_precondition "權杖檔權限過寬／讀不到或缺權杖"
     fi
   fi
-  ANTHROPIC_AUTH_TOKEN="${!_ep_tokenv:-$_cc_file_token}"
+  if [ "$_ep_no_token" -eq 1 ]; then
+    ANTHROPIC_AUTH_TOKEN=""
+  else
+    ANTHROPIC_AUTH_TOKEN="${!_ep_tokenv:-$_cc_file_token}"
+    [ -n "$ANTHROPIC_AUTH_TOKEN" ] \
+      || die_precondition "endpoint '$ENDPOINT' requires its own key variable ${_ep_tokenv}; refusing to fall back to other cloud credentials"
+  fi
   export -n ANTHROPIC_AUTH_TOKEN
   # Lane gateway: the host is on the same local_gateway_hosts list the CN gate reads.
   # The child must not carry the personal token; the placeholder is applied at the env file.
@@ -8871,19 +8915,15 @@ if [ -n "$ENDPOINT" ]; then
       fi
       unset _gw_lane _gw_dir _gw_file
     fi
-    # Tokenless: a private-range plaintext endpoint, or a loopback one (127.0.0.1, ::1); the local
-    # health-probe services carry no bearer (01M99NQP8Z, glm_local resolves as loopback).
     if [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ]; then
       # Registry no_token: the worker must not carry a bearer even if one arrived by env.
       unset ANTHROPIC_AUTH_TOKEN
-    elif [[ -z "$ANTHROPIC_AUTH_TOKEN" && "$_ep_json" == *'"token_present":false,'* \
-          && ( "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ) ]]; then
-      CCSHIM_TOKENLESS=1
     fi
-  elif local_sandbox_endpoint_no_token "$ENDPOINT" && [ -z "$ANTHROPIC_AUTH_TOKEN" ] && [[ "$_ep_json" == *'"token_present":false,'* ]] \
-          && [[ "$_ep_json" == *'"transport_security":"plaintext_private"'* || "$_ep_json" == *'"transport_security":"loopback"'* ]]; then
-    # Tokenless when the registry record says no_token (local-sandbox-endpoints.json endpoints.*.no_token).
+  elif [ "$_ep_no_token" -eq 1 ]; then
+    # Tokenless only when the endpoint's configuration explicitly says so
+    # (local-sandbox-endpoints.json endpoints.*.no_token).
     CCSHIM_TOKENLESS=1
+    unset ANTHROPIC_AUTH_TOKEN
   fi
   # The resolver's own stderr was discarded above (2>/dev/null keeps stdout the JSON contract);
   # re-surface the one disclosure that must never be silent at dispatch time. NOT gated on
@@ -18396,7 +18436,7 @@ trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
 mirror_sync
 compute_artifacts
 classify_outcome
-if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && [ "${OUTCOME_STATUS:-}" != "committed" ]; then
+if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && { [ "${OUTCOME_STATUS:-}" != "committed" ] || [ "${SANDBOX_ROOT:-host}" = "exam" ]; }; then
   if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${IS_OPENCODE:-0}" -ne 1 ]; then
     CLASSIFIED_ERROR="exam_sandbox_unavailable"
     OUTCOME_STATUS="engine_unavailable"

@@ -1497,6 +1497,13 @@
    "reason": "Scratch dir of one offload-intake run (gate worktree or dispatch prompt/result); cleanup() rmSync's it on every return path and on process exit, age-reaped after a hard kill."
   },
   {
+   "pattern": ".aow-verify-*",
+   "kind": "scratch",
+   "owner": "scripts/archive-orphan-worktrees.js",
+   "retention_days": 1,
+   "reason": "Read-back extraction stage of one archive verification next to the archive; removed in the finally of verifyArchive, age-reaped after a hard kill."
+  },
+  {
    "pattern": "opencode-plugin-home-*",
    "kind": "scratch",
    "owner": "scripts/lib/opencode-containment.js",

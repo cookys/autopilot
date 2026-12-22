@@ -225,7 +225,7 @@ export function frameRows(page: Page, ctx: PageCtx, opts: FrameOpts = {}): Row[]
   const droppedDecideAct = first.actions.some(x => x.some(s => s.press === 'tab:2:decide'))
   const layout = (r: { body: Row[]; actions: Row[] }, short = false) => {
     const read = page.id === 'decide' || page.id === 'todo' || page.id === 'help'
-    // Dual-column decide (renderBoxD) and compact list (renderBoxCompactList) already lay out to exact ctx.size.cols; wrapping at 80 splits rows in half and hides bottom scroll hints.
+    // Dual-column decide (renderBoxD), short single-column card (renderBoxC) and compact list (renderBoxCompactList) already lay out to exact ctx.size.cols; wrapping at 80 splits rows in half and hides bottom scroll hints.
     const bodyCols = ctx.bodyColumns ?? ctx.size.cols
     const effMaxRows = ctx.maxRows ?? ctx.size.rows
     const fullWidthDecide = page.id === 'decide' && decideFullWidth({ boxed: ctx.v74 !== undefined && ctx.box === true, effMaxRows, compactExpanded: ctx.decide?.compactExpanded, cardCount: (ctx.v74?.decide ?? []).length, bodyCols, layoutMode: ctx.decide?.layoutMode ?? null, styleC: styleC(page, ctx) })

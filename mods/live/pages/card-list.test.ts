@@ -139,6 +139,28 @@ test('card-list: list mode ignores pick and note, j moves the cursor, Enter send
   expect(undone.nav.hold).toEqual({})
 })
 
+test('card-list: at short height (maxRows 7..9) a 100-col opened card still shows the question and both options', () => {
+  for (const rows of [7, 8, 9]) {
+    const { body } = decidePage.render(ctxOf({ rows, cols: 100, nav: { compactExpanded: true } }))
+    const full = allText(body)
+    expect(full, 'maxRows ' + rows + ': question').toContain('虛構問題7？')
+    expect(full, 'maxRows ' + rows + ': option a').toContain('虛構選項甲7')
+    expect(full, 'maxRows ' + rows + ': option b').toContain('虛構選項乙7')
+  }
+})
+
+test('card-list: at short height (maxRows 7..9) a 100-col single card opens straight to its question and both options', () => {
+  for (const rows of [7, 8, 9]) {
+    const { body, actions } = decidePage.render(ctxOf({ cards: [makeCard(7, 1 * HOUR)], rows, cols: 100 }))
+    const full = allText(body)
+    expect(full, 'maxRows ' + rows + ': question').toContain('虛構問題7？')
+    expect(full, 'maxRows ' + rows + ': option a').toContain('虛構選項甲7')
+    expect(full, 'maxRows ' + rows + ': option b').toContain('虛構選項乙7')
+    expect(full, 'maxRows ' + rows + ': no list layer').not.toContain('e 或點列打開卡片')
+    expect(allText(actions), 'maxRows ' + rows + ': no back-to-list action').not.toContain('回清單')
+  }
+})
+
 test('card-list: a short list names the cards hidden above and below, never dropping them silently', () => {
   const { body } = decidePage.render(ctxOf({ rows: 8, nav: { cursor: 4 } }))
   const full = allText(body)

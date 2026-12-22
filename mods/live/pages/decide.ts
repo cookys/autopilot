@@ -1249,7 +1249,7 @@ function renderBoxV74(ctx: DecideCtx, cards: DecideCard[], nav: DecideNav, curso
   if (decideListMode({ effMaxRows, compactExpanded: nav.compactExpanded, cardCount: cards.length })) {
     return renderBoxCompactList(ctx, cards, nav, cursor, actions, topBanners)
   }
-  const singleCol = mode === 'single' || (nav.style ?? 'D') === 'C'
+  const singleCol = effMaxRows < DECIDE_COMPACT_MAX_ROWS || mode === 'single' || (nav.style ?? 'D') === 'C'
   if (singleCol) {
     return renderBoxC(ctx, cards, nav, cursor, actions, topBanners)
   }

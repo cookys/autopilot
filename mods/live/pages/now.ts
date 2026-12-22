@@ -8,7 +8,7 @@ import type { LiveSnapshot, QcView, Seg } from '../model'
 import { DEFAULT_VALID_FOR_S, TRACE_STALE_MIN, TRACE_STALE_MS, displayWidth, isStepCard, liveAgeMs, truncateToWidth } from '../model'
 import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
-import { fleetLines, type PmStatus } from '../v74/contract'
+import { fleetLines, sortDecideCards, type PmStatus } from '../v74/contract'
 import { ROLE_WARNING, isUnknownPool, normalizedPools, poolKey, poolLabel, rankPools, worstPool } from './quota-pick'
 import type { Verdict } from './quota-pick'
 import { STRIP_SPLIT_COLS } from './layout'
@@ -367,23 +367,36 @@ function recentRows(live: LiveSnapshot, wide: boolean, cols: number): Row[] {
   return groups.map(g => [plain((wide ? '  ' : '') + truncateToWidth(firstLine(g.prompt), Math.max(8, cols - padW)))])
 }
 
-// oldest open decision card across console.cards and this seat's live.pending (excluding step/look items)
+// newest open decision card across console.cards and this seat's live.pending that has not expired (excluding step/look items)
 function oldestDecision(ctx: PageCtx): { question: string; openedMs: number | null } | null {
   const { console: con, live, nowMs } = ctx
-  const entries: { id: string; question: string; openedMs: number | null }[] = []
+  const expiresAt = (o: unknown): number | undefined => {
+    const r = o as { expiresAtMs?: unknown; expires_at?: unknown }
+    if (typeof r.expiresAtMs === 'number' && Number.isFinite(r.expiresAtMs)) return r.expiresAtMs
+    if (typeof r.expires_at === 'string') { const ms = Date.parse(r.expires_at); if (Number.isFinite(ms)) return ms }
+    return undefined
+  }
+  const entries: { id: string; question: string; openedMs: number | null; expiresAtMs?: number }[] = []
   const seen = new Set<string>()
   for (const c of con?.cards ?? []) {
     seen.add(c.id)
-    entries.push({ id: c.id, question: c.question, openedMs: c.opened_at_ms })
+    const exp = expiresAt(c)
+    entries.push({ id: c.id, question: c.question, openedMs: c.opened_at_ms, ...(exp === undefined ? {} : { expiresAtMs: exp }) })
   }
   for (const d of (live?.pending ?? []).filter(x => !isStepCard(x))) {
     if (d.id !== null && seen.has(d.id)) continue
     const openedMs = d.age_s !== null ? nowMs - d.age_s * 1000 : d.opened_at !== null ? (Date.parse(d.opened_at) || null) : null
-    entries.push({ id: d.id ?? '', question: d.question, openedMs })
+    const exp = expiresAt(d)
+    entries.push({ id: d.id ?? '', question: d.question, openedMs, ...(exp === undefined ? {} : { expiresAtMs: exp }) })
   }
   if (entries.length === 0) return null
-  const dated = entries.filter((x): x is { id: string; question: string; openedMs: number } => x.openedMs !== null).sort((a, b) => a.openedMs - b.openedMs)
-  return dated[0] ?? entries[0]
+  const sorted = sortDecideCards(entries.map(e => ({
+    e,
+    ...(e.openedMs !== null && Number.isFinite(e.openedMs) ? { openedAtMs: e.openedMs } : {}),
+    ...(e.expiresAtMs !== undefined ? { expiresAtMs: e.expiresAtMs } : {}),
+  })), nowMs)
+  const first = sorted[0].e
+  return { question: first.question, openedMs: first.openedMs }
 }
 
 // combined pending Button + summary row (R2, R8, R11): single-row `…` cut on title when fresh; `✗` + short reason when seat pending snapshot is stale
@@ -1072,7 +1085,7 @@ function render(ctx: PageCtx): { body: Row[]; actions: Row[] } {
 
   const body: Row[] = []
   const categories = new Map<Row, string>()
-  // 1. the pending count and the oldest card's title come first (G2, R2, R8); the [2] jump stays in the action area
+  // 1. the pending count and the newest card's title come first (G2, R2, R8); the [2] jump stays in the action area
   const pRow = pendingRowOf(ctx, decisions, false)
   // N3: a pending reason kept whole wraps at a clause boundary with the 2-cell hanging indent, so no orphan word sits under the status-glyph column
   if (pRow !== null) body.push(...(pendingSourceMissing(ctx) || (live !== null && live.state !== 'ok') ? wrapRow(pRow, size.cols, WRAP_HANG) : [pRow]))

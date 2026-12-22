@@ -7,12 +7,12 @@ import { PET_KEY, PICK_KEYS, V74_KEY, V74_PAGES } from '../v74/contract'
 export const ASK_PAGE_KEY = 't'
 export const DECIDE_TAB_KEY = ASK_PAGE_KEY // kept so older imports still resolve; routeKey no longer emits decide_tab
 
-export type KeyState = { page: string; paneFocus: boolean; focusedButton: boolean; textMode: boolean; armed?: boolean; bgOpen?: boolean; compactExpanded?: boolean; wide?: boolean; askFocus?: boolean; askExpanded?: boolean; merged?: boolean }
+export type KeyState = { page: string; paneFocus: boolean; focusedButton: boolean; textMode: boolean; armed?: boolean; bgOpen?: boolean; compactExpanded?: boolean; cardCount?: number; wide?: boolean; askFocus?: boolean; askExpanded?: boolean; merged?: boolean }
 export type KeyAction =
   | { kind: 'page'; to: string } | { kind: 'close' } | { kind: 'pass' } | { kind: 'button' } | { kind: 'submit' } | { kind: 'confirm' } | { kind: 'disarm' }
   | { kind: 'pick'; index: number } | { kind: 'text'; ch: string } | { kind: 'text_save' } | { kind: 'text_cancel' }
   | { kind: 'note' } | { kind: 'undo' } | { kind: 'prev' } | { kind: 'next' } | { kind: 'fill' }
-  | { kind: 'move'; by: 1 | -1 } | { kind: 'cursor'; at: number } | { kind: 'fold' } | { kind: 'open' } | { kind: 'none' }
+  | { kind: 'move'; by: 1 | -1 } | { kind: 'cursor'; at: number } | { kind: 'fold' } | { kind: 'open' } | { kind: 'none' } | { kind: 'list' }
   | { kind: 'scroll'; by: 1 | -1; page: boolean } | { kind: 'style' } | { kind: 'expand' } | { kind: 'toggle_expand' } | { kind: 'toggle_ctx' } | { kind: 'copy_url' }
   | { kind: 'ask_move'; by: 1 | -1 } | { kind: 'ask_expand' } | { kind: 'decide_tab' }
   | { kind: 'kreview'; verdict: 'approved' | 'rejected' } // 審查 候選教訓: a approves, x rejects the focused candidate (fleet 01M8ARXSD4)
@@ -32,7 +32,7 @@ export function routeKey(key: string, st: KeyState): KeyAction {
   if (st.textMode) return key === 'Enter' ? { kind: 'text_save' } : key === 'Escape' ? { kind: 'text_cancel' } : { kind: 'text', ch: key }
   // 我問 is its own page: j/k / Enter / Esc drive the ask list there, never as an inner 待決 tab.
   const askOn = st.page === 'ask'
-  if (key === 'Escape') return askOn && st.askExpanded === true ? { kind: 'ask_expand' } : st.page === 'decide' && (st.bgOpen === true || st.compactExpanded === true) ? { kind: 'expand' } : st.armed === true && st.page === 'decide' ? { kind: 'disarm' } : { kind: 'close' }
+  if (key === 'Escape') return askOn && st.askExpanded === true ? { kind: 'ask_expand' } : st.page === 'decide' && st.bgOpen === true ? { kind: 'expand' } : st.page === 'decide' && st.wide !== true && st.compactExpanded === true && (st.cardCount === undefined || st.cardCount >= 2) ? { kind: 'list' } : st.armed === true && st.page === 'decide' ? { kind: 'disarm' } : { kind: 'close' }
   if (key === 'Tab' && st.wide === true) { const at = (V74_PAGES as readonly string[]).indexOf(st.page); return { kind: 'page', to: V74_PAGES[(at + 1) % V74_PAGES.length] } } // console v5 wide band: Tab cycles 1 -> 9 -> 1
   if (key === 'e' && st.wide === true && st.page !== 'decide') return { kind: 'toggle_ctx' } // console v5 wide pane: e opens / folds the context (來龍去脈); 待決 keeps its own e
   if (key === 'w') return { kind: 'toggle_expand' }
@@ -43,6 +43,8 @@ export function routeKey(key: string, st: KeyState): KeyAction {
     if (key === 'ArrowUp' || key === 'k') return { kind: 'ask_move', by: -1 }
     if (key === 'ArrowDown' || key === 'j') return { kind: 'ask_move', by: 1 }
   }
+  // l returns from the single-card view to the list layer (two or more cards); in text mode l is text (returned above).
+  if (key === 'l' && st.page === 'decide' && st.wide !== true && st.compactExpanded === true && (st.cardCount === undefined || st.cardCount >= 2)) return { kind: 'list' }
   // Removed on 待決 (PM 01M8M8EV / B120): p/n and h/l duplicated j/k, v was the single-card toggle, s/y/x were the two-step preview. p stays the pet page key on every other page.
   if (st.page === 'decide' && (key === 'p' || key === 'n' || key === 'v' || key === 's' || key === 'y' || key === 'x' || key === 'h' || key === 'l')) return { kind: 'none' }
   if (st.page === 'decide') {

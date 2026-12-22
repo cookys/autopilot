@@ -47,11 +47,52 @@ done
 unset _git_cfg_i
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
+REAL_NODE="$(command -v node)"
 # Hosts whose user namespace maps root to overflow uid 65534 make runtime-paths.js
 # refuse every private dir; answer only its CLI so manifest writes still exercise the
-# real dispatch path. Every other node invocation stays real.
+# real dispatch path. The shim creates/chmods only a private dir under TEST_TMP;
+# anything else is forwarded unchanged to the real node (no mkdir, no chmod).
+write_overflow_shim() {
+  local dest="$1"
+  cat > "$dest" <<EOF
+#!/usr/bin/env bash
+test_tmp="$TEST_TMP"
+real_node="$REAL_NODE"
+in_test_tmp() {
+  case "\$1" in
+    "\$test_tmp"/*)
+      case "/\$1/" in
+        */../*) return 1 ;;
+      esac
+      return 0 ;;
+  esac
+  return 1
+}
+case "\${1:-}" in
+  */runtime-paths.js)
+    case "\${2:-}" in
+      runs-dir)
+        d="\${AUTOPILOT_DISPATCH_RUNS_DIR:-\${TMPDIR:-/tmp}/autopilot-dispatch-runs}"
+        in_test_tmp "\$d" || exec "\$real_node" "\$@"
+        if [ "\${3:-}" = "--ensure" ]; then mkdir -p "\$d" && chmod 700 "\$d" 2>/dev/null || true; fi
+        printf '%s\n' "\$d"; exit 0 ;;
+      rail-runs-dir)
+        d="\${AUTOPILOT_DISPATCH_RUNS_DIR:-\${TMPDIR:-/tmp}/autopilot-dispatch-runs}"
+        in_test_tmp "\$d" || exec "\$real_node" "\$@"
+        printf '%s\n' "\$d"; exit 0 ;;
+      tmpdir)
+        d="\${TMPDIR:-/tmp}"
+        in_test_tmp "\$d" || exec "\$real_node" "\$@"
+        if [ "\${3:-}" = "--ensure" ]; then mkdir -p "\$d" && chmod 700 "\$d" 2>/dev/null || true; fi
+        printf '%s\n' "\$d"; exit 0 ;;
+    esac ;;
+esac
+exec "\$real_node" "\$@"
+EOF
+  chmod +x "$dest"
+}
 OVERFLOW_TRUST=0
-if ! "$(command -v node)" -e '
+if ! "$REAL_NODE" -e '
   const rp = require(process.argv[1]);
   const env = Object.assign({}, process.env, { AUTOPILOT_DISPATCH_RUNS_DIR: process.argv[2] });
   process.exit(rp.evaluateRunsDir(env).decision === "refuse" ? 1 : 0);
@@ -60,27 +101,7 @@ if ! "$(command -v node)" -e '
 fi
 if [ "$OVERFLOW_TRUST" = 1 ]; then
   mkdir -p "$TEST_TMP/node-overflow-bin"
-  REAL_NODE="$(command -v node)"
-  cat > "$TEST_TMP/node-overflow-bin/node" <<EOF
-#!/usr/bin/env bash
-case "\${1:-}" in
-  */runtime-paths.js)
-    case "\${2:-}" in
-      runs-dir)
-        d="\${AUTOPILOT_DISPATCH_RUNS_DIR:-\${TMPDIR:-/tmp}/autopilot-dispatch-runs}"
-        if [ "\${3:-}" = "--ensure" ]; then mkdir -p "\$d" && chmod 700 "\$d" 2>/dev/null || true; fi
-        printf '%s\n' "\$d"; exit 0 ;;
-      rail-runs-dir)
-        printf '%s\n' "\${AUTOPILOT_DISPATCH_RUNS_DIR:-\${TMPDIR:-/tmp}/autopilot-dispatch-runs}"; exit 0 ;;
-      tmpdir)
-        d="\${TMPDIR:-/tmp}"
-        if [ "\${3:-}" = "--ensure" ]; then mkdir -p "\$d" && chmod 700 "\$d" 2>/dev/null || true; fi
-        printf '%s\n' "\$d"; exit 0 ;;
-    esac ;;
-esac
-exec "$REAL_NODE" "\$@"
-EOF
-  chmod +x "$TEST_TMP/node-overflow-bin/node"
+  write_overflow_shim "$TEST_TMP/node-overflow-bin/node"
   export PATH="$TEST_TMP/node-overflow-bin:$PATH"
 fi
 export AUTOPILOT_GROK_EFFORT_PROBE=0
@@ -1263,11 +1284,49 @@ rt_load_functions() {
   eval "$(sed -n '/^_wait_runner_tree_empty() {/,/^}$/p' "$SCRIPT")"
 }
 
+# Overflow shim: an external directory (outside TEST_TMP) is forwarded to the
+# real node command unchanged; no mkdir/chmod runs on it. Negative control: an
+# unconditional chmod 700 changes the external dir's 0777 to 0700, so the
+# before/after mode assertion fails. A private dir under TEST_TMP is still
+# created and tightened to 0700 by the shim.
+assert_overflow_shim_external_dir_mode_unchanged() {
+  local bin="$TEST_TMP/overflow-perm-bin" ext ext_before ext_after
+  local priv priv_mode
+  mkdir -p "$bin"
+  write_overflow_shim "$bin/node"
+  ext="$(mktemp -d "$(dirname "$TEST_TMP")/overflow-ext-XXXXXX")" || {
+    fail "overflow shim: cannot create external dir"
+    return
+  }
+  chmod 777 "$ext"
+  ext_before="$(stat -c '%a' "$ext" 2>/dev/null || stat -f '%Lp' "$ext")"
+  PATH="$bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$ext" \
+    node "$REPO_ROOT/scripts/lib/runtime-paths.js" runs-dir --ensure >/dev/null 2>&1 || true
+  PATH="$bin:$PATH" TMPDIR="$ext" \
+    node "$REPO_ROOT/scripts/lib/runtime-paths.js" tmpdir --ensure >/dev/null 2>&1 || true
+  ext_after="$(stat -c '%a' "$ext" 2>/dev/null || stat -f '%Lp' "$ext")"
+  assert_eq "$ext_after" "$ext_before" "overflow shim: external dir permissions unchanged"
+  rm -rf "$ext"
+  priv="$TEST_TMP/overflow-perm-private/nested"
+  PATH="$bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$priv" \
+    node "$REPO_ROOT/scripts/lib/runtime-paths.js" runs-dir --ensure >/dev/null 2>&1 || true
+  if [ ! -d "$priv" ]; then
+    fail "overflow shim: private dir under TEST_TMP was not created"
+    return
+  fi
+  priv_mode="$(stat -c '%a' "$priv" 2>/dev/null || stat -f '%Lp' "$priv")"
+  assert_eq "$priv_mode" "700" "overflow shim: private dir under TEST_TMP mode 0700"
+}
+
 # Live child: stays up until the test creates its release file (25s escape cap),
 # so a slow ps on a busy host cannot miss it; session filter excludes another
-# session. Negative control: an implementation that treats non-empty as empty
-# returns in well under 1s (elapsed lower bound fails), and dropping the session
-# filter lists the outsider (not-listed assertion fails).
+# session. Liveness is captured the moment the wait returns, before the release
+# file and child exit are awaited, so an early return with the child still alive
+# fails even when a slow query pushed elapsed past 1s. Negative control: an
+# implementation that treats non-empty as empty returns in well under 1s (elapsed
+# lower bound fails), dropping the session filter lists the outsider (not-listed
+# assertion fails), and an early return after one slow query fails the recorded
+# liveness assertion.
 assert_runner_tree_waits_for_live_child() {
   rt_load_functions
   local childfile="$TEST_TMP/rt-child.pid" otherfile="$TEST_TMP/rt-other.pid"
@@ -1311,6 +1370,12 @@ assert_runner_tree_waits_for_live_child() {
   start="$(rt_now_ms)"
   _wait_runner_tree_empty
   elapsed=$(( $(rt_now_ms) - start ))
+  local child_stat child_alive_at_return
+  child_stat="$(ps -o stat= -p "$child" 2>/dev/null | tr -d '[:space:]')"
+  case "$child_stat" in
+    ''|Z*) child_alive_at_return=0 ;;
+    *) child_alive_at_return=1 ;;
+  esac
   wait "$releaser" 2>/dev/null || true
   if [ "$elapsed" -lt 1000 ]; then
     fail "runner tree live: wait returned in ${elapsed}ms before live child exited"
@@ -1323,12 +1388,9 @@ assert_runner_tree_waits_for_live_child() {
   if printf '%s\n' "$live" | grep -qx "$child"; then
     fail "runner tree live: child $child still listed after wait (live='$live')"
   fi
-  local child_stat
-  child_stat="$(ps -o stat= -p "$child" 2>/dev/null | tr -d '[:space:]')"
-  case "$child_stat" in
-    ''|Z*) ;;
-    *) fail "runner tree live: child $child still alive after wait (stat='$child_stat')" ;;
-  esac
+  if [ "$child_alive_at_return" != 0 ]; then
+    fail "runner tree live: child $child was alive when wait returned (stat='$child_stat', elapsed=${elapsed}ms)"
+  fi
   reap_pid "$child"
   reap_pid "$outsider"
   unset WORKER_SID
@@ -1634,6 +1696,7 @@ STUB
 }
 
 assert_runner_tree_waits_for_live_child
+assert_overflow_shim_external_dir_mode_unchanged
 assert_runner_tree_no_processes_fast
 assert_runner_tree_hanging_ps_retries_until_cap
 assert_runner_tree_ps_term_ignored_hard_killed

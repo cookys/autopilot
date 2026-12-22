@@ -25,27 +25,38 @@
  *   a. no process cwd inside (lib/worktree-removal-log.js findLivePids). An unreadable process
  *      table answers null, which is treated as in use, never as free.
  *   b. a non-blocking flock on <dir>/.autopilot-worktree.lock is obtainable.
- *   c. nothing under <dir> was modified in the last --min-age-hours (default 6, floor 1), read by
- *      lib/worktree-activity.js newestMtime. A truncated walk under-reports freshness, so it keeps.
- *   d. packed to <archive-dir>/<name>.tar.gz. Excluded are only rebuildable build outputs: the
- *      per-repo declaration `.autopilot/build-artifacts.json` (lib/build-artifacts.js) plus the
- *      build directory names from lib/worktree-activity.js SKIP_DIRS. Excluded names and their
- *      bytes are recorded. Symlinks are stored as symlinks; nothing is followed.
- *   e. read-back: every file path, size and sha256 in the archive equals the original, link
+ *   c. the walk found only readable files, directories and symlinks; an unreadable entry or an
+ *      unsupported entry (socket, fifo, device) keeps the directory. The same walk supplies the
+ *      newest mtime for the age gate, so excluded build directories are not counted and there is
+ *      no entry cap.
+ *   d. nothing under <dir> was modified in the last --min-age-hours (default 6, floor 1).
+ *   e. packed to <archive-dir>/<name>.tar.gz, or when that exists to a fresh timestamped
+ *      <name>.<YYYYMMDDTHHMMSSZ>.tar.gz (with a sequence suffix on collision); an existing archive
+ *      is never overwritten. Excluded are only rebuildable build outputs: the per-repo
+ *      declaration `.autopilot/build-artifacts.json` (lib/build-artifacts.js) plus the build
+ *      directory names from lib/worktree-activity.js SKIP_DIRS. Excluded names and their bytes
+ *      are recorded; an unreadable excluded tree keeps the directory. `.git` and `.scratch` are
+ *      not exclusions. Symlinks are stored as symlinks; nothing is followed.
+ *   f. read-back: every file path, size and sha256 in the archive equals the original, link
  *      targets equal, and the counts are equal. Any difference deletes the archive, keeps the
  *      directory, and records failure.
- *   f. the original's listing (path, size, mtime) is re-read and must equal the pre-pack listing;
+ *   g. the original's listing (path, size, mtime) is re-read and must equal the pre-pack listing;
  *      a difference keeps the directory and deletes the archive. Live cwds are re-read here too.
- *   g. that one first-level directory is removed. Only that directory; no symlink is followed.
- *   h. one JSON line per processed orphan appended to <archive-dir>/manifest.jsonl.
+ *   h. a JSON line result=archived_pending_delete (archive path, sha256 and restore command) is
+ *      appended to <archive-dir>/manifest.jsonl. If that write fails the directory is kept and
+ *      the new archive is discarded.
+ *   i. that one first-level directory is removed. Only that directory; no symlink is followed.
+ *   j. a second JSON line with the final result is appended to manifest.jsonl; a write failure is
+ *      reported as a failed result, never swallowed.
  *
- * --archive-dir must not be on tmpfs or ramfs and must not be inside --root. Before anything is
- * written, free space there must cover the pending orphan bytes plus 20%, or the run is refused.
+ * --archive-dir must not be on tmpfs or ramfs (or on a filesystem whose type cannot be read) and
+ * must not be inside --root. Before anything is written, free space there must cover the pending
+ * orphan bytes plus 20%, or the run is refused.
  *
- * Re-running is safe by construction: an existing archive is never accepted as evidence. The pack
- * is written to a staging file and verified; the previous archive for that name is replaced only
- * after the new one verifies, so a failed re-verification leaves both the old archive and the
- * original directory intact.
+ * Re-running is safe by construction: an existing archive is never accepted as evidence and is
+ * never overwritten. The pack is written to a staging file and verified, then published under a
+ * fresh name; the original directory is removed only after the pending-delete manifest line is
+ * written.
  *
  * Never wired into a hook or a schedule. Manual only.
  *
@@ -66,7 +77,7 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { findLivePids, probeWorktreeLock } = require('./lib/worktree-removal-log.js');
 const { loadDeclaration } = require('./lib/build-artifacts.js');
-const { newestMtime, SKIP_DIRS } = require('./lib/worktree-activity.js');
+const { SKIP_DIRS } = require('./lib/worktree-activity.js');
 
 const USAGE = 'usage: archive-orphan-worktrees.js --root <dir> --archive-dir <dir> '
   + '[--apply] [--limit N] [--min-age-hours N] [--json]';
@@ -74,13 +85,13 @@ const USAGE = 'usage: archive-orphan-worktrees.js --root <dir> --archive-dir <di
 const DEFAULT_MIN_AGE_HOURS = 6;
 const MIN_AGE_FLOOR_HOURS = 1;
 const SPACE_HEADROOM = 1.2;
-const VOLATILE_MAGIC = new Set([0x01021994 /* tmpfs */, 0x52654c66 /* ramfs */]);
+const VOLATILE_MAGIC = new Set([0x01021994 /* tmpfs */, 0x858458f6 /* ramfs */]);
 const MARKER = '.autopilot-worktree';
 const MANIFEST = 'manifest.jsonl';
 // Build directories that are always rebuildable: the repo's own definition (worktree-activity
-// SKIP_DIRS) plus this repo's own build and scratch output. `.git` is here because an orphan's
-// .git is a pointer file that must never end up in the archive.
-const BUILD_NAMES = new Set([...SKIP_DIRS, '.git', '.target-local', '.scratch']);
+// SKIP_DIRS, minus `.git` because the pointer file is needed to restore) plus this repo's own
+// local target output. `.scratch` holds work content and is never excluded either.
+const BUILD_NAMES = new Set([...[...SKIP_DIRS].filter((n) => n !== '.git'), '.target-local']);
 
 // --- classification ------------------------------------------------------------------------------
 
@@ -166,28 +177,56 @@ function sha256File(p) {
  * followed. `rel` is relative to root with `/` separators; the root itself is not an entry.
  * Excluded relative paths are pruned before descending, so node_modules is never walked.
  */
+function entryDetail(st) {
+  if (st.isFIFO()) return 'fifo';
+  if (st.isSocket()) return 'socket';
+  if (st.isCharacterDevice()) return 'char_device';
+  if (st.isBlockDevice()) return 'block_device';
+  return 'other';
+}
+
 function walkTree(root, excludeRel = new Set()) {
   const entries = [];
+  const issues = [];
+  const addIssue = (rel, reason, detail) => issues.push({
+    rel: rel || '.', path: rel || '.', reason, detail,
+  });
   const stack = [root];
   while (stack.length) {
     const abs = stack.pop();
     const rel = path.relative(root, abs);
     if (rel && excludeRel.has(rel)) continue;
     let st;
-    try { st = fs.lstatSync(abs); } catch { continue; }
+    try { st = fs.lstatSync(abs); } catch (e) {
+      addIssue(rel, 'unreadable_entry', `lstat:${e.code || 'ERR'}`);
+      continue;
+    }
     let kind = 'file'; let sha = null;
     if (st.isSymbolicLink()) kind = 'link';
     else if (st.isDirectory()) kind = 'dir';
-    else if (!st.isFile()) kind = 'other';
-    if (kind === 'file') { try { sha = sha256File(abs); } catch { sha = null; } }
+    else if (!st.isFile()) {
+      kind = 'other';
+      addIssue(rel, 'unsupported_entry', entryDetail(st));
+    }
+    if (kind === 'file') {
+      try { sha = sha256File(abs); } catch (e) {
+        sha = null;
+        addIssue(rel, 'unreadable_entry', `read:${e.code || 'ERR'}`);
+      }
+    }
     if (rel) entries.push({ rel, kind, size: st.size, mtimeMs: st.mtimeMs, sha256: sha });
     if (kind !== 'dir') continue;
     let names;
-    try { names = fs.readdirSync(abs); } catch { continue; }
+    try { names = fs.readdirSync(abs); } catch (e) {
+      addIssue(rel, 'unreadable_entry', `readdir:${e.code || 'ERR'}`);
+      continue;
+    }
     for (const n of names.sort()) stack.push(path.join(abs, n));
   }
   // Deterministic order, so a listing diff never depends on readdir order.
   entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  issues.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  Object.defineProperty(entries, 'issues', { value: issues, enumerable: false });
   return entries;
 }
 
@@ -200,6 +239,10 @@ function walkTree(root, excludeRel = new Set()) {
  */
 function buildExclusions(dir) {
   const rels = new Map();
+  const issues = [];
+  const addIssue = (rel, reason, detail) => issues.push({
+    rel, path: rel, reason, detail,
+  });
   const add = (rel) => { if (rel && !rels.has(rel)) rels.set(rel, 0); };
   const decl = loadDeclaration(dir);
   for (const p of Array.isArray(decl.paths) ? decl.paths : []) {
@@ -209,24 +252,46 @@ function buildExclusions(dir) {
     add(clean);
   }
   let names;
-  try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return rels; }
+  try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return attachIssues(rels, issues); }
   for (const n of names) if (BUILD_NAMES.has(n.name)) add(n.name);
   for (const rel of [...rels.keys()]) {
     let st;
-    try { st = fs.lstatSync(path.join(dir, rel)); } catch { rels.delete(rel); continue; }
+    try { st = fs.lstatSync(path.join(dir, rel)); } catch (e) {
+      addIssue(rel, 'unreadable_entry', `lstat:${e.code || 'ERR'}`);
+      rels.delete(rel);
+      continue;
+    }
     if (st.isSymbolicLink()) { rels.set(rel, st.size); continue; } // a link is not the build output it points at
-    rels.set(rel, st.isDirectory() ? treeBytes(path.join(dir, rel)) : st.size);
+    if (!st.isFile() && !st.isDirectory()) addIssue(rel, 'unsupported_entry', entryDetail(st));
+    rels.set(rel, st.isDirectory() ? treeBytes(path.join(dir, rel), rel, issues) : st.size);
   }
-  return rels;
+  return attachIssues(rels, issues);
 }
 
-function treeBytes(p) {
+function attachIssues(map, issues) {
+  issues.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  Object.defineProperty(map, 'issues', { value: issues, enumerable: false });
+  return map;
+}
+
+function treeBytes(p, rel, issues) {
   let st;
-  try { st = fs.lstatSync(p); } catch { return 0; }
-  if (!st.isDirectory()) return st.size;
+  try { st = fs.lstatSync(p); } catch (e) {
+    issues.push({ rel, path: rel, reason: 'unreadable_entry', detail: `lstat:${e.code || 'ERR'}` });
+    return 0;
+  }
+  if (!st.isDirectory()) {
+    if (!st.isFile() && !st.isSymbolicLink()) {
+      issues.push({ rel, path: rel, reason: 'unsupported_entry', detail: entryDetail(st) });
+    }
+    return st.size;
+  }
   let total = 0; let names;
-  try { names = fs.readdirSync(p); } catch { return 0; }
-  for (const n of names) total += treeBytes(path.join(p, n));
+  try { names = fs.readdirSync(p); } catch (e) {
+    issues.push({ rel, path: rel, reason: 'unreadable_entry', detail: `readdir:${e.code || 'ERR'}` });
+    return 0;
+  }
+  for (const n of names) total += treeBytes(path.join(p, n), `${rel}/${n}`, issues);
   return total;
 }
 
@@ -315,7 +380,7 @@ function freeBytes(dir) {
 
 function isVolatile(dir) {
   let st;
-  try { st = fs.statfsSync(fs.realpathSync(dir)); } catch { return false; }
+  try { st = fs.statfsSync(fs.realpathSync(dir)); } catch { return true; }
   return VOLATILE_MAGIC.has(st.type >>> 0);
 }
 
@@ -379,10 +444,30 @@ function parseArgs(argv) {
 
 // --- per-directory apply -------------------------------------------------------------------------
 
+function utcStamp(now = new Date()) {
+  return `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z`;
+}
+
+function pickArchivePath(archiveDir, name) {
+  const base = path.join(archiveDir, `${name}.tar.gz`);
+  if (!fs.existsSync(base)) return base;
+  const stamp = utcStamp();
+  let candidate = path.join(archiveDir, `${name}.${stamp}.tar.gz`);
+  let seq = 1;
+  while (fs.existsSync(candidate)) {
+    candidate = path.join(archiveDir, `${name}.${stamp}-${seq}.tar.gz`);
+    seq += 1;
+  }
+  return candidate;
+}
+
 function applyOne(dir, row, opts, ctx) {
-  const out = { ...row, archive: null, archive_sha256: null, excluded: [], result: 'kept', why: null, restore: null };
+  const out = { ...row, archive: null, archive_sha256: null, excluded: [], result: 'kept', why: null, restore: null, issues: Array.isArray(row.issues) ? row.issues : [] };
   const keep = (why) => { out.result = 'kept'; out.why = why; return out; };
   const discard = (p) => { try { fs.rmSync(p, { force: true }); } catch { /* nothing written */ } };
+  const appendManifest = (entry) => {
+    fs.appendFileSync(path.join(opts.archiveDir, MANIFEST), `${JSON.stringify(entry)}\n`);
+  };
 
   // a. no process cwd inside. null means the table could not be read: in use.
   const live = findLivePids(dir, { procRoot: ctx.procRoot });
@@ -393,28 +478,39 @@ function applyOne(dir, row, opts, ctx) {
   const lock = probeWorktreeLock(dir);
   if (lock !== 'free') return keep(`lock_${lock}`);
 
-  // c. old enough. A truncated walk under-reports freshness, so it keeps.
-  const fresh = newestMtime(dir, ctx.mtimeOpts);
-  if (fresh.truncated) return keep('mtime_walk_truncated');
-  if (fresh.mtime !== null && ctx.nowMs - fresh.mtime < ctx.minAgeMs) {
-    return keep(`too_new:${Math.max(1, Math.round((ctx.nowMs - fresh.mtime) / 60000))}min`);
-  }
-
-  // d. pack, excluding rebuildable build output.
+  // c. one walk supplies exclusions, entry issues and freshness. An unreadable or unsupported
+  // entry always keeps the directory.
   const exclusions = buildExclusions(dir);
   const excludeRel = new Set(exclusions.keys());
   const packed = walkTree(dir, excludeRel);
-  const archivePath = path.join(opts.archiveDir, `${row.name}.tar.gz`);
+  const issues = [...(exclusions.issues || []), ...(packed.issues || [])];
+  if (issues.length) {
+    out.issues = issues;
+    const chosen = issues.find((i) => i.reason === 'unreadable_entry') || issues[0];
+    return keep(chosen.reason);
+  }
+
+  // d. old enough, using the last mtime the walk already saw (excluded build dirs absent, no cap).
+  let freshMtime = null;
+  for (const e of packed) {
+    if (freshMtime === null || e.mtimeMs > freshMtime) freshMtime = e.mtimeMs;
+  }
+  if (freshMtime !== null && ctx.nowMs - freshMtime < ctx.minAgeMs) {
+    return keep(`too_new:${Math.max(1, Math.round((ctx.nowMs - freshMtime) / 60000))}min`);
+  }
+
+  // e. pack, excluding rebuildable build output; never overwrite an existing archive.
+  const archivePath = pickArchivePath(opts.archiveDir, row.name);
   const staged = `${archivePath}.${process.pid}.${Date.now()}.tmp`;
   discard(staged);
   const pack = packTree(dir, packed, staged);
   if (!pack.ok) { discard(staged); return keep(pack.why); }
 
-  // e. read back and compare, path by path.
+  // f. read back and compare, path by path.
   const verified = verifyArchive(staged, dir, packed);
   if (!verified.ok) { discard(staged); return keep(`verify_failed:${verified.why}`); }
 
-  // f. the original must not have moved while the pack was being read, and no process may have
+  // g. the original must not have moved while the pack was being read, and no process may have
   // entered it since step a.
   if (listingSignature(walkTree(dir, excludeRel)) !== listingSignature(packed)) {
     discard(staged);
@@ -423,7 +519,7 @@ function applyOne(dir, row, opts, ctx) {
   const liveAgain = findLivePids(dir, { procRoot: ctx.procRoot });
   if (liveAgain === null || liveAgain.length > 0) { discard(staged); return keep('live_process_cwd_before_delete'); }
 
-  // g. the old archive is replaced only now, once the new one has verified.
+  // publish the verified archive under a fresh path; an existing file is never replaced.
   try { fs.renameSync(staged, archivePath); } catch (e) {
     discard(staged);
     return keep(`archive_move_failed:${e.code || 'ERR'}`);
@@ -436,17 +532,37 @@ function applyOne(dir, row, opts, ctx) {
   out.excluded = [...exclusions.entries()].map(([rel, bytes]) => ({ path: rel, bytes }));
   out.restore = `mkdir -p ${JSON.stringify(dir)} && tar -xzf ${JSON.stringify(archivePath)} -C ${JSON.stringify(dir)}`;
 
-  // The delete is last and touches exactly this first-level directory. rmSync does not follow a
-  // symlink it meets on the way down, so a link out of the tree is untouched.
+  // h. the pending-delete line must be durable before the delete; if it cannot be written the
+  // directory is kept and the new archive is discarded.
+  const pending = manifestRow({ ...out, result: 'archived_pending_delete', why: 'pending_delete' });
+  try { appendManifest(pending); } catch {
+    discard(archivePath);
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+    return keep('manifest_write_failed');
+  }
+
+  // i. the delete is last and touches exactly this first-level directory. rmSync does not follow
+  // a symlink it meets on the way down, so a link out of the tree is untouched.
   try {
     fs.rmSync(dir, { recursive: true, force: true });
   } catch (e) {
     out.result = 'failed';
     out.why = `delete_failed:${e.code || 'ERR'}`;
-    return out;
   }
-  out.result = 'archived';
-  out.why = 'backed_up_and_removed';
+  if (out.result !== 'failed') {
+    out.result = 'archived';
+    out.why = 'backed_up_and_removed';
+  }
+
+  // j. final result line; a failed write is never swallowed or reported as success.
+  try {
+    appendManifest(manifestRow(out));
+  } catch {
+    out.result = 'failed';
+    out.why = 'manifest_write_failed';
+  }
   return out;
 }
 
@@ -483,8 +599,12 @@ function run(argv, inj = {}) {
     const excludeRel = new Set(excl.keys());
     // One walk, hashed once: pendingBytes would otherwise re-walk and re-hash the whole tree.
     const entries = walkTree(dir, excludeRel);
+    const issues = [...(excl.issues || []), ...(entries.issues || [])];
     let bytes = 0;
     for (const e of entries) if (e.kind !== 'dir') bytes += e.size;
+    const issueReason = issues.length
+      ? (issues.find((i) => i.reason === 'unreadable_entry') || issues[0]).reason
+      : null;
     rows.push({
       name,
       class: c.cls,
@@ -495,8 +615,9 @@ function run(argv, inj = {}) {
       bytes,
       mtime: new Date(mtimeOf(dir)).toISOString(),
       result: c.cls === 'orphan' ? 'listed' : 'untouched',
-      why: c.why,
+      why: issueReason || c.why,
       gitdir: c.gitdir || null,
+      issues,
     });
   }
 
@@ -533,9 +654,6 @@ function run(argv, inj = {}) {
     }
   }
 
-  if (processed.length) {
-    try { fs.appendFileSync(path.join(opts.archiveDir, MANIFEST), `${processed.map(manifestRow).map((o) => JSON.stringify(o)).join('\n')}\n`); } catch { /* the manifest write must not change a verdict; the listing already reported it */ }
-  }
   return { rows, manifest: processed.length ? path.join(opts.archiveDir, MANIFEST) : null };
 }
 
@@ -558,6 +676,7 @@ function manifestRow(r) {
     why: r.why,
     at: new Date().toISOString(),
     restore: r.restore,
+    issues: Array.isArray(r.issues) ? r.issues : [],
   };
 }
 

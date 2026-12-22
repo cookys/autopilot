@@ -150,7 +150,7 @@ test('a row carries name, class, repo, branch, base_sha, counts, mtime and reaso
 
 // --- 2. the orphan happy path -------------------------------------------------------------------------
 
-test('orphan is backed up, verified, deleted, and one manifest line is written', () => {
+test('orphan is backed up, verified, deleted, and pending plus final manifest lines are written', () => {
   const f = fixture('apply', { classes: { 'wt-orphan': 'orphan' } });
   const d = f.dirs['wt-orphan'];
   fs.mkdirSync(path.join(d, 'src'));
@@ -168,12 +168,16 @@ test('orphan is backed up, verified, deleted, and one manifest line is written',
   assert.equal(fs.existsSync(path.join(f.out, 'wt-orphan.tar.gz')), true, 'the archive exists');
 
   const lines = manifestLines(f.out);
-  assert.equal(lines.length, 1, 'exactly one manifest line');
+  assert.equal(lines.length, 2, 'one pending-delete line and one final line');
   assert.equal(lines[0].name, 'wt-orphan');
-  assert.equal(lines[0].result, 'archived');
-  assert.equal(lines[0].archive_sha256, sha(path.join(f.out, 'wt-orphan.tar.gz')), 'the manifest pins the archive digest');
-  assert.ok(lines[0].restore.includes('tar -xzf'), 'the manifest carries a restore command');
-  assert.equal(lines[0].class, 'orphan');
+  assert.equal(lines[0].result, 'archived_pending_delete');
+  assert.equal(lines[0].archive_sha256, sha(path.join(f.out, 'wt-orphan.tar.gz')), 'the pending line pins the archive digest');
+  assert.ok(lines[0].restore.includes('tar -xzf'), 'the pending line carries a restore command');
+  assert.equal(lines[1].name, 'wt-orphan');
+  assert.equal(lines[1].result, 'archived');
+  assert.equal(lines[1].archive, lines[0].archive, 'both lines name the same archive');
+  assert.equal(lines[1].archive_sha256, lines[0].archive_sha256, 'both lines pin the same digest');
+  assert.equal(lines[1].class, 'orphan');
 });
 
 test('the restore command reproduces the original, including odd names, links and untracked files', () => {
@@ -185,6 +189,7 @@ test('the restore command reproduces the original, including odd names, links an
   fs.symlinkSync('/etc/hostname', path.join(d, 'link'));
   const odd = 'weird name\nwith newline.txt';
   fs.writeFileSync(path.join(d, odd), 'odd\n');
+  const gitPointer = fs.readFileSync(path.join(d, '.git'), 'utf8');
   age(f.root);
 
   run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
@@ -196,8 +201,10 @@ test('the restore command reproduces the original, including odd names, links an
   // Assert on the filesystem, not on a serialised listing: the odd filename contains a newline,
   // so any line-split view of a tree listing would break it in two.
   const entries = fs.readdirSync(d).sort();
-  assert.deepEqual(entries, ['link', 'src', 'untracked.txt', odd].sort(),
+  assert.deepEqual(entries, ['.git', 'link', 'src', 'untracked.txt', odd].sort(),
     `the restored tree holds exactly the original entries (got ${JSON.stringify(entries)})`);
+  assert.equal(fs.readFileSync(path.join(d, '.git'), 'utf8'), gitPointer,
+    'the .git pointer file survives restore byte-identical');
   assert.ok(fs.lstatSync(path.join(d, 'src')).isDirectory(), 'src is a directory');
   assert.ok(rows.some((l) => l === 'src/a.txt|file|8'), `src/a.txt is in the restored tree\n${restored}`);
   assert.ok(rows.some((l) => l === 'untracked.txt|file|10'), 'the untracked file is in the restored tree');
@@ -523,18 +530,217 @@ test('a re-run over an existing archive re-verifies instead of trusting it', () 
   fs.writeFileSync(path.join(d, 'a.txt'), 'second run content\n');
   fs.writeFileSync(path.join(d, 'extra.txt'), 'new\n');
   age(f.root);
-  const before = sha(path.join(f.out, 'wt-orphan.tar.gz'));
+  const baseArchive = path.join(f.out, 'wt-orphan.tar.gz');
+  const before = sha(baseArchive);
 
   const second = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
 
   assert.equal(second.rows[0].result, 'archived', `second run archived (why=${second.rows[0].why})`);
-  assert.notEqual(sha(path.join(f.out, 'wt-orphan.tar.gz')), before, 'the archive was rewritten from the current tree');
-  const listed = spawnSync('tar', ['-tzf', path.join(f.out, 'wt-orphan.tar.gz')], { encoding: 'utf8' }).stdout;
-  assert.ok(listed.includes('extra.txt'), 'the rewritten archive holds the CURRENT tree, not the old one');
-  assert.equal(manifestLines(f.out).length, 2, 'each run appends its own manifest line');
+  assert.equal(sha(baseArchive), before, 'the existing archive is left byte-identical');
+  const fresh = fs.readdirSync(f.out)
+    .filter((n) => /^wt-orphan\.\d{8}T\d{6}Z(?:-\d+)?\.tar\.gz$/.test(n));
+  assert.equal(fresh.length, 1, `one timestamped second archive (got ${JSON.stringify(fs.readdirSync(f.out))})`);
+  const freshArchive = path.join(f.out, fresh[0]);
+  assert.notEqual(freshArchive, baseArchive, 'the new archive has a different name');
+  const listed = spawnSync('tar', ['-tzf', freshArchive], { encoding: 'utf8' }).stdout;
+  assert.ok(listed.includes('extra.txt'), 'the new archive holds the CURRENT tree, not the old one');
+  assert.deepEqual(manifestLines(f.out).map((l) => l.result),
+    ['archived_pending_delete', 'archived', 'archived_pending_delete', 'archived'],
+    'each run appends its pending and final line');
 });
 
-// --- 10. negative control ------------------------------------------------------------------------------------
+// --- 10. unreadable and unsupported entries ------------------------------------------------------------
+
+test('a directory with an unreadable subdirectory is kept intact', (t) => {
+  if (typeof process.geteuid === 'function' && process.geteuid() === 0) {
+    t.skip('running as root: chmod 000 does not make the directory unreadable');
+    return;
+  }
+  const f = fixture('unreadable', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  const locked = path.join(d, 'locked');
+  fs.mkdirSync(locked);
+  fs.writeFileSync(path.join(locked, 'secret.txt'), 'keep\n');
+  age(f.root);
+  fs.chmodSync(locked, 0o000);
+  try {
+    const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+    const row = res.rows[0];
+    assert.equal(row.result, 'kept', 'an unreadable child keeps the directory');
+    assert.equal(row.why, 'unreadable_entry', 'the reason names the unreadable entry');
+    assert.ok(row.issues.some((i) => i.path === 'locked' && i.reason === 'unreadable_entry'),
+      'the issue records the path and reason');
+    assert.equal(fs.existsSync(d), true, 'the directory survived');
+    assert.equal(fs.existsSync(locked), true, 'the unreadable subdirectory survived');
+  } finally {
+    try { fs.chmodSync(locked, 0o755); } catch { /* already gone */ }
+  }
+  assert.equal(fs.readFileSync(path.join(locked, 'secret.txt'), 'utf8'), 'keep\n',
+    'the original content is unchanged');
+});
+
+test('an unreadable excluded build tree keeps the directory instead of reporting zero bytes', (t) => {
+  if (typeof process.geteuid === 'function' && process.geteuid() === 0) {
+    t.skip('running as root: chmod 000 does not make the directory unreadable');
+    return;
+  }
+  const f = fixture('treebytes', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  const locked = path.join(d, 'node_modules', 'locked');
+  fs.mkdirSync(locked, { recursive: true });
+  fs.writeFileSync(path.join(locked, 'huge.bin'), 'x'.repeat(4096));
+  fs.writeFileSync(path.join(d, 'real.txt'), 'keep\n');
+  age(f.root);
+  fs.chmodSync(locked, 0o000);
+  try {
+    const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+    const row = res.rows[0];
+    assert.equal(row.result, 'kept', 'treeBytes failure keeps the directory');
+    assert.equal(row.why, 'unreadable_entry', 'the reason is unreadable_entry');
+    assert.ok(row.issues.some((i) => i.path === 'node_modules/locked' && i.reason === 'unreadable_entry'),
+      'the unreadable excluded path is recorded');
+    assert.equal(fs.existsSync(d), true, 'the directory survived');
+  } finally {
+    try { fs.chmodSync(locked, 0o755); } catch { /* already gone */ }
+  }
+});
+
+test('a directory containing a fifo is kept as unsupported', () => {
+  const f = fixture('fifo', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+  const fifo = path.join(d, 'pipe');
+  const mk = spawnSync('mkfifo', [fifo]);
+  assert.equal(mk.status, 0, `mkfifo worked: ${mk.stderr}`);
+  age(f.root);
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+  const row = res.rows[0];
+  assert.equal(row.result, 'kept', 'a fifo keeps the directory');
+  assert.equal(row.why, 'unsupported_entry', 'the reason names the unsupported entry');
+  assert.ok(row.issues.some((i) => i.path === 'pipe' && i.reason === 'unsupported_entry'),
+    'the issue records the fifo path and reason');
+  assert.equal(fs.existsSync(d), true, 'the directory survived');
+  assert.equal(fs.lstatSync(fifo).isFIFO(), true, 'the fifo survived');
+});
+
+test('listing reports an unreadable or unsupported entry in the reason column and still lists it', () => {
+  const f = fixture('list-issue', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+  const fifo = path.join(d, 'pipe');
+  const mk = spawnSync('mkfifo', [fifo]);
+  assert.equal(mk.status, 0, `mkfifo worked: ${mk.stderr}`);
+  age(f.root);
+
+  const res = run(['--root', f.root, '--archive-dir', f.out]);
+  assert.equal(res.rows.length, 1, 'the directory is still listed');
+  assert.equal(res.rows[0].result, 'listed', 'listing still reports the orphan');
+  assert.equal(res.rows[0].why, 'unsupported_entry', 'the reason column carries the issue');
+  assert.equal(fs.existsSync(d), true, 'listing changed nothing');
+});
+
+// --- 11. preserved content, archive collisions and manifest durability --------------------------------
+
+test('.git pointer and .scratch content are archived and restored', () => {
+  const f = fixture('keep-dot', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.mkdirSync(path.join(d, '.scratch', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(d, '.scratch', 'sub', 'work.txt'), 'scratch work\n');
+  fs.writeFileSync(path.join(d, 'real.txt'), 'real\n');
+  const gitPointer = fs.readFileSync(path.join(d, '.git'), 'utf8');
+  age(f.root);
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+  assert.equal(res.rows[0].result, 'archived', `archived (why=${res.rows[0].why})`);
+
+  const archivePath = res.rows[0].archive;
+  const listed = spawnSync('tar', ['-tzf', archivePath], { encoding: 'utf8' }).stdout;
+  assert.ok(listed.split('\n').includes('.git'), '.git is in the archive');
+  assert.ok(listed.split('\n').includes('.scratch/sub/work.txt'), '.scratch file is in the archive');
+
+  const restore = manifestLines(f.out).find((l) => l.result === 'archived').restore;
+  const r = spawnSync('sh', ['-c', restore], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `restore ran clean: ${r.stderr}`);
+  assert.equal(fs.readFileSync(path.join(d, '.git'), 'utf8'), gitPointer,
+    'the restored .git pointer is identical');
+  assert.equal(fs.readFileSync(path.join(d, '.scratch', 'sub', 'work.txt'), 'utf8'), 'scratch work\n',
+    'the restored .scratch file is identical');
+});
+
+test('an existing same-name archive is never overwritten; a fresh UTC-timestamped archive is written', () => {
+  const f = fixture('collision', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'current\n');
+  fs.mkdirSync(f.out, { recursive: true });
+  const oldArchive = path.join(f.out, 'wt-orphan.tar.gz');
+  fs.writeFileSync(oldArchive, 'older complete backup\n');
+  const oldSha = sha(oldArchive);
+  age(f.root);
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+  assert.equal(res.rows[0].result, 'archived', `archived (why=${res.rows[0].why})`);
+  assert.equal(fs.readFileSync(oldArchive, 'utf8'), 'older complete backup\n',
+    'the existing archive is byte-identical');
+  assert.equal(sha(oldArchive), oldSha, 'the existing archive digest is unchanged');
+
+  const fresh = fs.readdirSync(f.out)
+    .filter((n) => /^wt-orphan\.\d{8}T\d{6}Z(?:-\d+)?\.tar\.gz$/.test(n));
+  assert.equal(fresh.length, 1, `one UTC timestamped archive was created (got ${JSON.stringify(fs.readdirSync(f.out))})`);
+  const freshArchive = path.join(f.out, fresh[0]);
+  assert.notEqual(freshArchive, oldArchive, 'the new archive has its own name');
+  assert.equal(res.rows[0].archive, freshArchive, 'the result names the new archive');
+  const listed = spawnSync('tar', ['-tzf', freshArchive], { encoding: 'utf8' }).stdout;
+  assert.ok(listed.includes('a.txt'), 'the new archive holds the current directory');
+});
+
+test('a manifest write failure keeps the directory and reports manifest_write_failed', () => {
+  const f = fixture('manifest-fail', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+  age(f.root);
+  const before = listing(d);
+  fs.mkdirSync(f.out, { recursive: true });
+  fs.mkdirSync(path.join(f.out, 'manifest.jsonl'));
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+  const row = res.rows[0];
+  assert.equal(row.result, 'kept', 'the directory is kept when the manifest cannot be written');
+  assert.equal(row.why, 'manifest_write_failed', 'the reason names the manifest write');
+  assert.equal(fs.existsSync(d), true, 'the directory survived');
+  assert.equal(listing(d), before, 'the directory content is unchanged');
+});
+
+test('the archived_pending_delete manifest line exists before the directory is deleted', () => {
+  const f = fixture('pending-before-delete', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+  age(f.root);
+
+  const rc = "const fsPre = require('fs');\n"
+    + "const preLines = fsPre.readFileSync(path.join(opts.archiveDir, MANIFEST), 'utf8')"
+    + ".trim().split('\\n').filter(Boolean).map((l) => JSON.parse(l));\n"
+    + "if (!preLines.some((l) => l.result === 'archived_pending_delete' && l.archive"
+    + " && l.archive_sha256 && typeof l.restore === 'string' && l.restore.includes('tar -xzf')))"
+    + " throw new Error('pending_delete line missing before delete');\n    ";
+  const mod = mutant('pending-before-delete', (src) => src.replace(
+    'fs.rmSync(dir, { recursive: true, force: true });',
+    rc + 'fs.rmSync(dir, { recursive: true, force: true });',
+  ));
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+  assert.equal(res.rows[0].result, 'archived', `archived (why=${res.rows[0].why})`);
+
+  const lines = manifestLines(f.out);
+  assert.equal(lines.length, 2, 'pending and final lines are both present');
+  assert.equal(lines[0].result, 'archived_pending_delete');
+  assert.ok(lines[0].archive, 'the pending line carries the archive path');
+  assert.ok(lines[0].archive_sha256, 'the pending line carries the sha256');
+  assert.ok(lines[0].restore.includes('tar -xzf'), 'the pending line carries the restore command');
+  assert.equal(lines[1].result, 'archived');
+  assert.equal(lines[1].archive, lines[0].archive, 'the final line names the same archive');
+});
+
+// --- 12. negative control ------------------------------------------------------------------------------------
 
 test('NEGATIVE CONTROL: removing the read-back verification turns the corrupt-archive case red', () => {
   // Same fixture, same corruption, two scripts. The shipped one keeps the original; a mutant

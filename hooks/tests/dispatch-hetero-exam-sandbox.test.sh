@@ -351,8 +351,13 @@ fi
 
 # Negative control (evidence-discipline: red before green): with the fix
 # reverted, the relocation followed the ambient TMPDIR and stayed over the cap.
-sed 's|mktemp -d "$sock_short_root/qrp-exam-sock-XXXXXX"|mktemp -d -t qrp-exam-sock-XXXXXX|' \
+sed 's|TMPDIR="$sock_short_root" mktemp -d -t qrp-exam-sock-XXXXXX|mktemp -d -t qrp-exam-sock-XXXXXX|g' \
   "$SEAL_FNS" > "$TEST_WORK/seal-fns-reverted.sh"
+if cmp -s "$SEAL_FNS" "$TEST_WORK/seal-fns-reverted.sh"; then
+  fail "reverted fix mutation did not apply (reverted file identical to original)"
+else
+  assert_eq "0" "0" "reverted fix mutation applied (reverted file differs from original)"
+fi
 REL_REV="$(bash "$TEST_WORK/seal-unit-driver.sh" relocate "$TEST_WORK/seal-fns-reverted.sh" "$TEST_WORK/unit-rev" "$UNIT_DEEP" "$REPO_ROOT/scripts" 2>&1)"
 assert_contains "$REL_REV" "SETUP_FAIL" \
   "reverted fix is red: relocation under the ambient TMPDIR keeps the socket path over the cap (out: $(printf '%s' "$REL_REV" | head -c 300))"

@@ -500,6 +500,73 @@ TR2C_REDISPATCH_SHA="$(git -C "$WORK" log develop --format=%H --grep="^re-dispat
 assert_eq "0" "$(git -C "$WORK" merge-base --is-ancestor "$TR2C_R1_SHA" "$TR2C_REDISPATCH_SHA" 2>/dev/null; echo $?)" "round 2's commit descends from round 1's reviewed commit"
 assert_eq "0" "$(git -C "$WORK" merge-base --is-ancestor "$TR2C_REDISPATCH_SHA" develop 2>/dev/null; echo $?)" "develop contains the re-dispatch commit after the merge"
 
+# ---- 4f2. round-2 timeout retry keeps the resolved endpoint --------------------------------
+# Fleet-Task 01MAF6D83B0C5EY5V68E21HYD1: round 2's first dispatch resolves a non-empty
+# endpoint. The first attempt is killed by the watchdog (timed_out:true, rc=1); the timeout
+# retry re-dispatches on the SAME branch. Both calls must carry exactly one --endpoint with
+# the same value — the retry used to lose the endpoint (it rode IMPL_ARGS_R2 only to the
+# first run_impl), so a local engine was refused as an unknown cloud endpoint.
+R2_EP_RESOLVE="$TEST_TMP/fake-resolve-r2-endpoint.sh"
+cat > "$R2_EP_RESOLVE" <<'R2EP'
+#!/usr/bin/env bash
+_role=""
+_prev=""
+for _a in "$@"; do
+  if [ "$_prev" = "--role" ]; then _role="$_a"; fi
+  _prev="$_a"
+done
+if [ "$_role" = trio ]; then
+  printf '%s\n' 'claude-native:claude-fable-5-2 available:true' 'codex:gpt-6.3-astra available:true' 'agy:gemini-4-neon-high available:true'
+  exit 0
+fi
+printf '%s\n' '{"runner":"grok","model":"grok-4.7","endpoint":"qwen4_35b_local"}'
+exit 0
+R2EP
+chmod +x "$R2_EP_RESOLVE"
+
+make_repo timeout_r2_endpoint
+printf 'timeout_r2_then_commit\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+: > "$TEST_TMP/fake-args.txt.reuse"
+: > "$FAKE_FLEET_LOG"
+: > "$TEST_TMP/resolve-calls.log"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/review-runners.log" "$TEST_TMP/resolve-review-count"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$R2_EP_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" \
+  TICKET_RUN_REVIEW="$FAKE_REVIEW" \
+  TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
+  TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" \
+  TICKET_RUN_BRANCH="feat/ticket" \
+  TICKET_RUN_FLEET="$FLEET_ID" \
+  TICKET_RUN_OUT="$TEST_TMP/state-timeout-r2-endpoint.json" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-timeout-r2-endpoint.json" --no-push \
+    --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+R2EP_RC=$?
+R2EP_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "0" "$R2EP_RC" "round-2 endpoint case exits 0 after the timeout retry succeeds"
+assert_eq "merged" "$(jfield "$R2EP_OUT" terminal)" "round-2 endpoint case merges after the timeout retry commits"
+assert_eq "3" "$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)" "round 1 + killed round 2 + successful round-2 retry = three dispatches"
+R2EP_CALL1="$(grep -- '--prompt-file' "$TEST_TMP/fake-args.txt" | sed -n '2p')"
+R2EP_CALL2="$(grep -- '--prompt-file' "$TEST_TMP/fake-args.txt" | sed -n '3p')"
+assert_eq "1" "$(printf '%s\n' "$R2EP_CALL1" | grep -o -- '--endpoint' | wc -l | tr -d ' ')" "killed round-2 dispatch carries exactly one --endpoint"
+assert_eq "1" "$(printf '%s\n' "$R2EP_CALL2" | grep -o -- '--endpoint' | wc -l | tr -d ' ')" "round-2 timeout retry carries exactly one --endpoint"
+R2EP_EP1="$(printf '%s\n' "$R2EP_CALL1" | sed -n 's/.*--endpoint \([^ ]*\).*/\1/p')"
+R2EP_EP2="$(printf '%s\n' "$R2EP_CALL2" | sed -n 's/.*--endpoint \([^ ]*\).*/\1/p')"
+assert_neq "" "$R2EP_EP1" "killed round-2 dispatch carries the resolved endpoint value"
+assert_eq "$R2EP_EP1" "$R2EP_EP2" "the round-2 timeout retry carries the same endpoint as the first dispatch"
+assert_eq "qwen4_35b_local" "$R2EP_EP2" "the round-2 timeout retry keeps the resolved endpoint"
+
 # ---- 4j. depth0-E (3): an untrusted cwd is placed under a fast root before review ----
 make_repo review_cwd
 printf 'committed\n' > "$MODE_DIR/hetero"

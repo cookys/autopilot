@@ -19,8 +19,10 @@
  *   orphan      `.git` is a regular file whose `gitdir:` target does not exist. The only class
  *               --apply touches.
  *   registered  the admin directory is still there. Never touched, --apply or not.
- *   unknown     no `.git`, `.git` is a directory or a symlink, or the gitdir line cannot be read
- *               or parsed. Never touched.
+ *   unknown     no `.git`, `.git` is a directory or a symlink, or the gitdir line cannot be read,
+ *               is not valid UTF-8, or cannot be parsed. Never touched. The target is kept verbatim
+ *               (only one trailing newline is removed) and existence is checked without lexical
+ *               `..` normalization.
  *
  * --apply, per orphan, in this order. Every failure keeps the directory and moves to the next:
  *   a. no process cwd inside (lib/worktree-removal-log.js findLivePids). An unreadable process
@@ -57,6 +59,10 @@
  *      mtime and ctime before reading it and re-stats all of them after the walk; any difference
  *      or re-stat failure counts as changed_during_pack. The final walk also checks that each
  *      excluded item still has its original type. Live cwds and the lock are re-read here too.
+ *      Before delete the directory must still classify as the same orphan with the same raw
+ *      pointer, the published archive must still have the inode, size, mtime and ctime it had when
+ *      verified, and --archive-dir must still be the recorded real path, dev and inode outside
+ *      --root; any read error or difference keeps the directory and records failure.
  *   j. immediately after that comparison, with no other work in between, that one first-level
  *      directory is removed. Only that directory; no symlink is followed.
  *   k. a second JSON line with the final result is appended to manifest.jsonl; a write failure is
@@ -69,8 +75,9 @@
  * reads, live processes and fresh mtimes do not skip a directory; the pre/post walk listing
  * (including per-file sha256 and hex-encoded link targets), every item's size, inode, mtime and
  * ctime, and each excluded item's type must still be identical or the backup is discarded and
- * recorded as failed. Every run makes a fresh archive under a new name; an old backup record is
- * never reused. A manifest line for backed_up carries name, repo, branch, base_sha, path, mtime,
+ * recorded as failed; the published archive's inode, size, mtime and ctime are also rechecked
+ * before its backed_up record is written. Every run makes a fresh archive under a new name; an
+ * old backup record is never reused. A manifest line for backed_up carries name, repo, branch, base_sha, path, mtime,
  * files, bytes, excluded, archive, archive_sha256, restore, result and in_use
  * (true/false/null from the process-cwd check).
  *
@@ -80,7 +87,9 @@
  * is not a real first-level directory (a file or a symlink) is also a usage error, and nothing is
  * done in any case. First-level --root entries are read as raw bytes and must round-trip through
  * UTF-8; an unrepresentable entry is reported as a failed row without ever being aliased to its
- * replacement-character twin.
+ * replacement-character twin, and a --only name equal to such an entry's decoded display name
+ * rejects the whole run before any row is processed. `--archive-dir` is resolved to its real path
+ * after creation and every later read/write uses that path.
  *
  * --archive-dir must not be on tmpfs or ramfs (or on a filesystem whose type cannot be read) and
  * must not be inside --root. Before anything is written, free space there must cover the pending
@@ -133,24 +142,34 @@ const BUILD_NAMES = new Set([...[...SKIP_DIRS].filter((n) => n !== '.git'), '.ta
 // The same gitdir read as lib/orphan-worktree-dirs.js, but reporting WHY it failed, so an
 // unreadable or unparseable pointer stays `unknown` instead of quietly becoming `registered`.
 function readGitdir(dir) {
-  let txt;
-  try { txt = fs.readFileSync(path.join(dir, '.git'), 'utf8'); } catch (e) {
+  let buf;
+  try { buf = fs.readFileSync(path.join(dir, '.git')); } catch (e) {
     if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return { target: null, why: 'gitdir_absent', readError: false };
     return { target: null, why: 'gitdir_unreadable', readError: true };
   }
-  const m = /^gitdir:\s*(.+?)\s*$/m.exec(txt);
-  return m ? { target: m[1], why: null, readError: false } : { target: null, why: 'gitdir_unparseable', readError: false };
+  const txt = buf.toString('utf8');
+  if (!Buffer.from(txt, 'utf8').equals(buf)) {
+    return { target: null, why: 'gitdir_unrepresentable', readError: false };
+  }
+  const body = txt.endsWith('\n') ? txt.slice(0, -1) : txt;
+  const prefix = /^gitdir:[ \t]?/.exec(body);
+  const target = prefix ? body.slice(prefix[0].length) : '';
+  return prefix && target && !target.includes('\n')
+    ? { target, raw: txt, why: null, readError: false }
+    : { target: null, why: 'gitdir_unparseable', readError: false };
 }
 
 // Resolve the target against the REAL dir: a symlinked root or ancestor would otherwise let `..`
-// collapse lexically and call a live admin directory missing.
+// collapse lexically and call a live admin directory missing. The target string is kept verbatim
+// (no lexical normalization) so the kernel resolves embedded `..` through any symlink it crosses.
 function resolveTarget(dir, target) {
   let real;
   try { real = fs.realpathSync(dir); } catch (e) {
     if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return { resolved: null, absent: true, code: e.code };
     return { resolved: null, absent: false, code: e.code || 'ERR' };
   }
-  return { resolved: path.resolve(real, target), absent: false, code: null };
+  const base = real.endsWith('/') ? real.slice(0, -1) : real;
+  return { resolved: path.isAbsolute(target) ? target : `${base}/${target}`, absent: false, code: null };
 }
 
 // True only when the path is genuinely absent (or its parent is not a directory) — the only thing
@@ -185,7 +204,7 @@ function classify(dir) {
   const st = targetState(resolved.resolved);
   if (st.error) return { cls: 'unknown', why: `gitdir_unreadable:${st.error.code || 'ERR'}`, readError: true };
   if (!st.gone) return { cls: 'registered', why: 'gitdir_present', readError: false };
-  return { cls: 'orphan', why: 'gitdir_missing', gitdir: resolved.resolved, readError: false };
+  return { cls: 'orphan', why: 'gitdir_missing', gitdir: resolved.resolved, gitRaw: g.raw, readError: false };
 }
 
 // `<parent>/.git/worktrees/<name>` -> `<parent>`. Anything else is not a recognisable repo path.
@@ -632,7 +651,14 @@ function verifyArchive(archivePath, originalDir, expected) {
 }
 
 function listingSignature(entries) {
-  return entries.map((e) => `${e.rel}|${e.kind}|${e.size}|${Math.round(e.mtimeMs)}|${e.sha256 || ''}|${e.kind === 'link' ? (e.linkTarget || '') : ''}`).join('\n');
+  return JSON.stringify(entries.map((e) => [
+    e.rel,
+    e.kind,
+    e.size,
+    Math.round(e.mtimeMs),
+    e.sha256 || '',
+    e.kind === 'link' ? (e.linkTarget || '') : '',
+  ]));
 }
 
 // --- pre-flight ----------------------------------------------------------------------------------
@@ -767,6 +793,31 @@ function chooseIssue(issues) {
     || issues.find((i) => i.reason === 'unreadable_entry') || issues[0];
 }
 
+function publishedIdentity(p) {
+  const st = fs.lstatSync(p);
+  return { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs };
+}
+
+function samePublishedIdentity(a, b) {
+  return a.ino === b.ino && a.size === b.size
+    && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
+
+function archiveDirFailure(ctx) {
+  try {
+    const real = fs.realpathSync(ctx.archiveDir.real);
+    if (real !== ctx.archiveDir.real) return 'archive_dir_changed';
+    const st = fs.lstatSync(real);
+    if (!st.isDirectory() || st.dev !== ctx.archiveDir.dev || st.ino !== ctx.archiveDir.ino) {
+      return 'archive_dir_changed';
+    }
+    if (insideOf(real, ctx.rootReal)) return 'archive_dir_inside_root';
+    return null;
+  } catch (e) {
+    return `archive_dir_unreadable:${e.code || 'ERR'}`;
+  }
+}
+
 function applyOne(dir, row, opts, ctx) {
   const out = { ...row, archive: null, archive_sha256: null, excluded: [], result: 'kept', why: null, restore: null, issues: Array.isArray(row.issues) ? row.issues : [] };
   const keep = (why) => { out.result = 'kept'; out.why = why; return out; };
@@ -864,6 +915,11 @@ function applyOne(dir, row, opts, ctx) {
     discard(published);
     return keep('published_sha256_mismatch');
   }
+  let publishedStat;
+  try { publishedStat = publishedIdentity(published); } catch (e) {
+    discard(published);
+    return keep(`archive_meta_unreadable:${e.code || 'ERR'}`);
+  }
   archivePath = published;
   out.archive = archivePath;
   out.archive_sha256 = publishedSha;
@@ -937,6 +993,50 @@ function applyOne(dir, row, opts, ctx) {
     out.archive_sha256 = null;
     out.restore = null;
     return keep('changed_during_pack');
+  }
+
+  const clearArchive = () => {
+    discard(published);
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+  };
+  const failBeforeDelete = (why) => {
+    clearArchive();
+    out.result = 'failed';
+    out.why = why;
+    return out;
+  };
+
+  // Final deletion rechecks: the directory must still be the same orphan, the published archive
+  // must still be the verified file, and the archive directory must still be the recorded real
+  // directory outside the scan root. Any read error or difference keeps the directory.
+  let orphanNow;
+  try { orphanNow = classify(dir); } catch (e) {
+    orphanNow = { cls: 'unknown', why: `orphan_recheck_error:${e.code || 'ERR'}`, gitdir: null, gitRaw: null };
+  }
+  if (orphanNow.cls !== 'orphan' || orphanNow.gitdir !== row.gitdir
+      || orphanNow.gitRaw !== row.gitRaw) {
+    const why = orphanNow.cls !== 'orphan'
+      ? `orphan_recheck_failed:${orphanNow.why || orphanNow.cls}`
+      : 'orphan_pointer_changed';
+    return failBeforeDelete(why);
+  }
+  let publishedNow;
+  try { publishedNow = publishedIdentity(published); } catch (e) {
+    return failBeforeDelete(`archive_unreadable_before_delete:${e.code || 'ERR'}`);
+  }
+  if (!samePublishedIdentity(publishedStat, publishedNow)) {
+    return failBeforeDelete('archive_changed_before_delete');
+  }
+  const archiveDirWhy = archiveDirFailure(ctx);
+  if (archiveDirWhy) {
+    out.result = 'failed';
+    out.why = archiveDirWhy;
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+    return out;
   }
 
   // j. immediately after that comparison, with no other work in between, remove exactly this
@@ -1065,6 +1165,11 @@ function backupOne(dir, row, opts, ctx) {
     discard(published);
     return fail('published_sha256_mismatch');
   }
+  let publishedStat;
+  try { publishedStat = publishedIdentity(published); } catch (e) {
+    discard(published);
+    return fail(`archive_meta_unreadable:${e.code || 'ERR'}`);
+  }
   out.archive = published;
   out.archive_sha256 = publishedSha;
   out.restore = restoreCommand(dir, published);
@@ -1098,6 +1203,22 @@ function backupOne(dir, row, opts, ctx) {
     out.archive_sha256 = null;
     out.restore = null;
     return fail('changed_during_pack');
+  }
+
+  let publishedNow;
+  try { publishedNow = publishedIdentity(published); } catch (e) {
+    discard(published);
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+    return fail(`archive_unreadable_before_record:${e.code || 'ERR'}`);
+  }
+  if (!samePublishedIdentity(publishedStat, publishedNow)) {
+    discard(published);
+    out.archive = null;
+    out.archive_sha256 = null;
+    out.restore = null;
+    return fail('archive_changed_before_record');
   }
 
   out.result = 'backed_up';
@@ -1141,6 +1262,12 @@ function run(argv, inj = {}) {
   }
   allNames.sort();
   if (opts.only.length) {
+    const aliasedOnly = [...new Set(
+      unrepresentable.map((buf) => buf.toString('utf8')).filter((n) => opts.only.includes(n)),
+    )];
+    if (aliasedOnly.length) {
+      throw new UsageError(`--only: name matches an unrepresentable first-level entry under --root: ${JSON.stringify(aliasedOnly)}. ${USAGE}`);
+    }
     const missing = [...new Set(opts.only.filter((n) => !allNames.includes(n)))];
     if (missing.length) {
       throw new UsageError(`--only: no such first-level directory under --root: ${missing.join(', ')}. ${USAGE}`);
@@ -1198,7 +1325,7 @@ function run(argv, inj = {}) {
       for (const e of entries) if (e.kind !== 'dir') bytes += e.size;
       const issueReason = issues.length ? chooseIssue(issues).reason : null;
       const mtimeMs = entries.rootMeta ? entries.rootMeta.mtimeMs : null;
-      rows.push({
+      const row = {
         name,
         class: c.cls,
         repo: repoFromGitdir(c.gitdir),
@@ -1211,7 +1338,9 @@ function run(argv, inj = {}) {
         why: issueReason || c.why,
         gitdir: c.gitdir || null,
         issues,
-      });
+      };
+      Object.defineProperty(row, 'gitRaw', { value: c.gitRaw, enumerable: false });
+      rows.push(row);
     } catch (e) {
       rows.push({
         name,
@@ -1259,6 +1388,18 @@ function run(argv, inj = {}) {
   const needBytes = selected.reduce((sum, r) => sum + (r.bytes || 0), 0);
   const need = Math.ceil(needBytes * SPACE_HEADROOM);
   try { fs.mkdirSync(opts.archiveDir, { recursive: true }); } catch { /* refused below if unwritable */ }
+  let archiveDirReal;
+  let archiveDirStat;
+  try {
+    archiveDirReal = fs.realpathSync(opts.archiveDir);
+    archiveDirStat = fs.lstatSync(archiveDirReal);
+  } catch (e) {
+    throw new UsageError(`refused: --archive-dir could not be resolved after creation (${e.code || 'ERR'}): ${opts.archiveDir}. ${USAGE}`);
+  }
+  if (!archiveDirStat.isDirectory()) {
+    throw new UsageError(`refused: --archive-dir is not a directory: ${opts.archiveDir}. ${USAGE}`);
+  }
+  opts.archiveDir = archiveDirReal;
   let free = 0;
   try { free = freeBytes(opts.archiveDir); } catch { free = 0; }
   if (selected.length && free < need) {
@@ -1266,7 +1407,14 @@ function run(argv, inj = {}) {
       + `(${needBytes} bytes plus 20%). ${USAGE}`);
   }
 
-  const ctx = { nowMs, minAgeMs: opts.minAgeHours * 3600000, procRoot: inj.procRoot, inj };
+  const ctx = {
+    nowMs,
+    minAgeMs: opts.minAgeHours * 3600000,
+    procRoot: inj.procRoot,
+    inj,
+    rootReal,
+    archiveDir: { real: archiveDirReal, dev: archiveDirStat.dev, ino: archiveDirStat.ino },
+  };
   const processed = [];
   const prevStageParent = verifyStageParent;
   verifyStageParent = opts.archiveDir;

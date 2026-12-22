@@ -2050,7 +2050,9 @@ test('NEGATIVE CONTROL: lexical containment fallback on stat errors turns the EI
     .replace(
       '  const real = fs.realpathSync(existing);',
       '  let real;\n  try { real = fs.realpathSync(existing); } catch { return abs; }',
-    ));
+    )
+    .replace('  const archiveDirWhy = archiveDirFailure(ctx);', '  const archiveDirWhy = null;')
+    .replace('    appendManifestLine(opts.archiveDir, manifestRow(out));', '    void 0;'));
   const { f, d, inner } = setupContainmentEio('nc-contain-eio-mut');
   const { res, error } = runWithContainmentEio(mod, f);
   assert.equal(error, null, 'the mutant does not refuse on the resolution error');
@@ -2380,6 +2382,361 @@ test('NEGATIVE CONTROL: masking a classification read error as ordinary unknown 
   } finally {
     try { fs.chmodSync(git, 0o644); } catch { /* already gone */ }
   }
+});
+
+
+// --- 20. final recheck before delete and pointer/filter hardening --------------------------------
+
+test('final delete recheck keeps the orphan when its gitdir target reappears before delete', () => {
+  const f = fixture('final-orphan-reappears', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+  age(f.root);
+  const before = treeSnapshot(d);
+  const target = path.join(f.base, 'gone', '.git', 'worktrees', 'wt-orphan');
+  let injected = false;
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], {
+    procRoot: f.proc,
+    beforeRecheck() {
+      if (injected) return;
+      injected = true;
+      fs.mkdirSync(target, { recursive: true });
+    },
+  });
+  const row = res.rows[0];
+
+  assert.equal(injected, true, 'the gitdir target reappeared after backup');
+  assert.equal(row.result, 'failed', `a reappeared gitdir target must fail the delete (got ${row.result}:${row.why})`);
+  assert.match(row.why, /^orphan_recheck_failed:gitdir_present$/, 'the reason names the orphan recheck');
+  assert.equal(fs.existsSync(d), true, 'the orphan directory survived');
+  assertTreeUnchanged(d, before);
+  const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+  assert.deepEqual(archives, [], 'the archive was discarded');
+});
+
+test('published archive metadata is rechecked before delete and before the backup-only record', () => {
+  for (const mode of ['--apply', '--backup-only']) {
+    const f = fixture(`published-meta-${mode.slice(2)}`, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+    age(f.root);
+    const before = treeSnapshot(d);
+    const archive = path.join(f.out, 'wt-orphan.tar.gz');
+    let injected = false;
+
+    const res = run(['--root', f.root, '--archive-dir', f.out, mode], {
+      procRoot: f.proc,
+      beforeRecheck() {
+        if (injected) return;
+        injected = true;
+        fs.appendFileSync(archive, 'tampered');
+      },
+    });
+    const row = res.rows[0];
+
+    assert.equal(injected, true, `${mode}: the published archive was changed after validation`);
+    assert.equal(row.result, 'failed', `${mode}: a changed backup must fail (got ${row.result}:${row.why})`);
+    assert.match(row.why, mode === '--apply' ? /^archive_changed_before_delete$/ : /^archive_changed_before_record$/,
+      `${mode}: the reason names the published-archive recheck`);
+    assert.equal(fs.existsSync(d), true, `${mode}: the original directory survived`);
+    assertTreeUnchanged(d, before);
+    const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+    assert.deepEqual(archives, [], `${mode}: the changed archive was discarded`);
+  }
+});
+
+test('gitdir existence uses the raw target string and preserves .. through symlinks', () => {
+  const f = fixture('gitdir-dotdot', { classes: {} });
+  const d = path.join(f.root, 'wt-orphan');
+  fs.mkdirSync(d);
+  const linkTarget = path.join(f.base, 'link-target');
+  fs.mkdirSync(linkTarget);
+  fs.symlinkSync(linkTarget, path.join(d, 'sym'));
+  const realTarget = path.join(f.base, 'admin-target');
+  const lexicalTarget = path.join(d, 'admin-target');
+  fs.writeFileSync(path.join(d, '.git'), `gitdir: ${d}/sym/../admin-target\n`);
+  fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+  age(f.root);
+  const before = treeSnapshot(d);
+  let injected = false;
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], {
+    procRoot: f.proc,
+    beforeRecheck() {
+      if (injected) return;
+      injected = true;
+      fs.mkdirSync(realTarget, { recursive: true });
+    },
+  });
+  const row = res.rows[0];
+
+  assert.equal(injected, true, 'the raw-path target appeared after backup');
+  assert.equal(fs.existsSync(lexicalTarget), false, 'the lexically normalized target stays absent');
+  assert.equal(row.result, 'failed', `a live raw gitdir target must fail the delete (got ${row.result}:${row.why})`);
+  assert.match(row.why, /^orphan_recheck_failed:/, 'the reason names the orphan recheck');
+  assert.equal(fs.existsSync(d), true, 'the orphan directory survived');
+  assertTreeUnchanged(d, before);
+  const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+  assert.deepEqual(archives, [], 'the archive was discarded');
+});
+
+test('final delete recheck keeps the orphan when the archive directory real path changes', () => {
+  const f = fixture('archive-dir-realpath', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+  age(f.root);
+  const before = treeSnapshot(d);
+  const moved = `${f.out}.moved`;
+  let injected = false;
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], {
+    procRoot: f.proc,
+    beforeRecheck() {
+      if (injected) return;
+      injected = true;
+      fs.renameSync(f.out, moved);
+      fs.symlinkSync(moved, f.out);
+    },
+  });
+  const row = res.rows[0];
+
+  assert.equal(injected, true, 'the archive directory real path changed after backup');
+  assert.equal(row.result, 'failed', `an archive-dir real-path change must fail the delete (got ${row.result}:${row.why})`);
+  assert.equal(row.why, 'archive_dir_changed', 'the reason names the archive-dir recheck');
+  assert.equal(fs.existsSync(d), true, 'the orphan directory survived');
+  assertTreeUnchanged(d, before);
+});
+
+test('--only rejects a name that matches the decoded display of an unrepresentable root entry', () => {
+  const f = fixture('only-aliases-nonutf8', { classes: {} });
+  const sep = Buffer.from(path.sep);
+  const badDir = Buffer.concat([Buffer.from(f.root), sep, Buffer.from([0x62, 0x61, 0x64, 0x2d, 0xff])]);
+  fs.mkdirSync(badDir);
+  const twin = path.join(f.root, 'bad-\uFFFD');
+  fs.mkdirSync(twin);
+  fs.writeFileSync(path.join(twin, '.git'), `gitdir: ${path.join(f.base, 'gone', '.git', 'worktrees', 'bad')}\n`);
+  fs.writeFileSync(path.join(twin, 'a.txt'), 'keep\n');
+  fs.writeFileSync(Buffer.concat([badDir, sep, Buffer.from('.git')]),
+    `gitdir: ${path.join(f.base, 'gone', '.git', 'worktrees', 'bad')}\n`);
+  fs.writeFileSync(Buffer.concat([badDir, sep, Buffer.from('a.txt')]), 'bad keep\n');
+  age(f.root);
+  const before = listing(f.root);
+
+  let err = null;
+  try {
+    run(['--root', f.root, '--archive-dir', f.out, '--apply', '--only', 'bad-\uFFFD'], { procRoot: f.proc });
+  } catch (e) { err = e; }
+
+  assert.ok(err, 'the whole run is rejected');
+  assert.match(err.message, /unrepresentable/, 'the refusal names the unrepresentable alias');
+  assert.equal(listing(f.root), before, 'no row was processed');
+  assert.equal(fs.existsSync(f.out), false, 'no archive directory was created');
+  assert.equal(fs.existsSync(twin), true, 'the representable twin survived');
+  assert.equal(fs.existsSync(badDir), true, 'the unrepresentable entry survived');
+});
+
+test('listing signature is structured JSON and catches a concatenation collision', () => {
+  const MTIME = 1600000000000;
+  const when = new Date(MTIME);
+  for (const mode of ['--apply', '--backup-only']) {
+    const f = fixture(`signature-collision-${mode.slice(2)}`, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    const fa = path.join(d, 'a');
+    const fb = path.join(d, 'b');
+    fs.writeFileSync(fa, '1');
+    fs.writeFileSync(fb, '2');
+    fs.utimesSync(fa, when, when);
+    fs.utimesSync(fb, when, when);
+    age(f.root);
+    fs.utimesSync(fa, when, when);
+    fs.utimesSync(fb, when, when);
+    const shaA = sha(fa);
+    const shaB = sha(fb);
+    let injectedSnapshot = null;
+
+    const res = run(['--root', f.root, '--archive-dir', f.out, mode], {
+      procRoot: f.proc,
+      beforeRecheck() {
+        if (injectedSnapshot) return;
+        fs.rmSync(fa);
+        fs.rmSync(fb);
+        const collided = path.join(d, `a|file|1|${MTIME}|${shaA}|\nb`);
+        fs.writeFileSync(collided, '2');
+        fs.utimesSync(collided, when, when);
+        injectedSnapshot = treeSnapshot(d);
+      },
+    });
+    const row = res.rows[0];
+
+    assert.ok(injectedSnapshot, `${mode}: the colliding entry was injected`);
+    assert.equal(row.why, 'changed_during_pack', `${mode}: the structured signature detects the collision`);
+    assert.equal(row.result, mode === '--apply' ? 'kept' : 'failed',
+      `${mode}: the colliding tree must not report success (got ${row.result})`);
+    assert.equal(fs.existsSync(d), true, `${mode}: the original directory survived`);
+    assertTreeUnchanged(d, injectedSnapshot);
+    const archives = fs.existsSync(f.out) ? fs.readdirSync(f.out).filter((n) => n.endsWith('.tar.gz')) : [];
+    assert.deepEqual(archives, [], `${mode}: the new archive was discarded`);
+  }
+});
+
+test('NEGATIVE CONTROL: dropping the final orphan recheck turns the reappeared-target case red', () => {
+  const setup = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'keep\n');
+    age(f.root);
+    return f;
+  };
+  const mod = mutant('nc-orphan-reappears', (src) => src.replace(
+    '  if (orphanNow.cls !== \'orphan\' || orphanNow.gitdir !== row.gitdir\n      || orphanNow.gitRaw !== row.gitRaw) {',
+    '  if (false) {',
+  ));
+  const f = setup('nc-orphan-reappears-mut');
+  const target = path.join(f.base, 'gone', '.git', 'worktrees', 'wt-orphan');
+  let injected = false;
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--apply'], {
+    procRoot: f.proc,
+    beforeRecheck() { if (!injected) { injected = true; fs.mkdirSync(target, { recursive: true }); } },
+  });
+  assert.equal(res.rows[0].result, 'archived', 'without the recheck the mutant deletes the directory — the case goes red');
+  assert.equal(fs.existsSync(f.dirs['wt-orphan']), false, 'mutant removed the orphan whose target reappeared');
+});
+
+test('NEGATIVE CONTROL: dropping the published metadata recheck turns the tampered-archive case red', () => {
+  const setup = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'keep\n');
+    age(f.root);
+    return f;
+  };
+  const mod = mutant('nc-published-meta', (src) => src.replace(
+    "  if (!samePublishedIdentity(publishedStat, publishedNow)) {\n    return failBeforeDelete('archive_changed_before_delete');\n  }",
+    '  if (false) { return failBeforeDelete(\'archive_changed_before_delete\'); }',
+  ));
+  const f = setup('nc-published-meta-mut');
+  const archive = path.join(f.out, 'wt-orphan.tar.gz');
+  let injected = false;
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--apply'], {
+    procRoot: f.proc,
+    beforeRecheck() { if (!injected) { injected = true; fs.appendFileSync(archive, 'tampered'); } },
+  });
+  assert.equal(res.rows[0].result, 'archived', 'without the metadata recheck the mutant deletes — the case goes red');
+  assert.equal(fs.existsSync(f.dirs['wt-orphan']), false, 'mutant removed the orphan despite the changed archive');
+});
+
+test('NEGATIVE CONTROL: lexical target normalization turns the dotdot-symlink case red', () => {
+  const setup = (label) => {
+    const f = fixture(label, { classes: {} });
+    const d = path.join(f.root, 'wt-orphan');
+    fs.mkdirSync(d);
+    const linkTarget = path.join(f.base, 'link-target');
+    fs.mkdirSync(linkTarget);
+    fs.symlinkSync(linkTarget, path.join(d, 'sym'));
+    fs.writeFileSync(path.join(d, '.git'), `gitdir: ${d}/sym/../admin-target\n`);
+    fs.writeFileSync(path.join(d, 'a.txt'), 'keep\n');
+    age(f.root);
+    return { f, d, realTarget: path.join(f.base, 'admin-target') };
+  };
+  const mod = mutant('nc-dotdot-raw', (src) => src.replace(
+    "  const base = real.endsWith('/') ? real.slice(0, -1) : real;\n  return { resolved: path.isAbsolute(target) ? target : `${base}/${target}`, absent: false, code: null };",
+    '  return { resolved: path.resolve(real, target), absent: false, code: null };',
+  ));
+  const { f, d, realTarget } = setup('nc-dotdot-raw-mut');
+  let injected = false;
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--apply'], {
+    procRoot: f.proc,
+    beforeRecheck() { if (!injected) { injected = true; fs.mkdirSync(realTarget, { recursive: true }); } },
+  });
+  assert.equal(res.rows[0].result, 'archived', 'with lexical normalization the live raw target is missed — the case goes red');
+  assert.equal(fs.existsSync(d), false, 'mutant removed the orphan with a live raw gitdir target');
+});
+
+test('NEGATIVE CONTROL: dropping the archive-dir identity recheck turns the realpath-swap case red', () => {
+  const setup = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'keep\n');
+    age(f.root);
+    return f;
+  };
+  const mod = mutant('nc-archive-dir-swap', (src) => src.replace(
+    '  const archiveDirWhy = archiveDirFailure(ctx);',
+    '  const archiveDirWhy = null;',
+  ));
+  const f = setup('nc-archive-dir-swap-mut');
+  const moved = `${f.out}.moved`;
+  let injected = false;
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--apply'], {
+    procRoot: f.proc,
+    beforeRecheck() {
+      if (!injected) { injected = true; fs.renameSync(f.out, moved); fs.symlinkSync(moved, f.out); }
+    },
+  });
+  assert.equal(res.rows[0].result, 'archived', 'without the archive-dir recheck the mutant deletes — the case goes red');
+  assert.equal(fs.existsSync(f.dirs['wt-orphan']), false, 'mutant removed the orphan after the archive dir changed');
+});
+
+test('NEGATIVE CONTROL: dropping the --only alias refusal turns the unrepresentable-alias case red', () => {
+  const setup = (label) => {
+    const f = fixture(label, { classes: {} });
+    const sep = Buffer.from(path.sep);
+    const badDir = Buffer.concat([Buffer.from(f.root), sep, Buffer.from([0x62, 0x61, 0x64, 0x2d, 0xff])]);
+    fs.mkdirSync(badDir);
+    const twin = path.join(f.root, 'bad-\uFFFD');
+    fs.mkdirSync(twin);
+    fs.writeFileSync(path.join(twin, '.git'), `gitdir: ${path.join(f.base, 'gone', '.git', 'worktrees', 'bad')}\n`);
+    fs.writeFileSync(path.join(twin, 'a.txt'), 'keep\n');
+    fs.writeFileSync(Buffer.concat([badDir, sep, Buffer.from('.git')]),
+      `gitdir: ${path.join(f.base, 'gone', '.git', 'worktrees', 'bad')}\n`);
+    fs.writeFileSync(Buffer.concat([badDir, sep, Buffer.from('a.txt')]), 'bad keep\n');
+    age(f.root);
+    return { f, twin };
+  };
+  const mod = mutant('nc-only-alias', (src) => src.replace(
+    '    if (aliasedOnly.length) {',
+    '    if (false) {',
+  ));
+  const { f, twin } = setup('nc-only-alias-mut');
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--apply', '--only', 'bad-\uFFFD'], { procRoot: f.proc });
+  assert.equal(res.rows.some((r) => r.result === 'archived' || r.result === 'kept'), true,
+    'without the alias refusal the run processes rows — the case goes red');
+  assert.equal(fs.existsSync(twin), false, 'mutant processed and removed the representable twin');
+});
+
+test('NEGATIVE CONTROL: separator concatenation turns the signature-collision case red', () => {
+  const MTIME = 1600000000000;
+  const when = new Date(MTIME);
+  const setup = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    const d = f.dirs['wt-orphan'];
+    const fa = path.join(d, 'a');
+    const fb = path.join(d, 'b');
+    fs.writeFileSync(fa, '1');
+    fs.writeFileSync(fb, '2');
+    age(f.root);
+    fs.utimesSync(fa, when, when);
+    fs.utimesSync(fb, when, when);
+    return { f, d, fa, fb, shaA: sha(fa), shaB: sha(fb) };
+  };
+  const mod = mutant('nc-signature-json', (src) => src.replace(
+    "function listingSignature(entries) {\n  return JSON.stringify(entries.map((e) => [\n    e.rel,\n    e.kind,\n    e.size,\n    Math.round(e.mtimeMs),\n    e.sha256 || '',\n    e.kind === 'link' ? (e.linkTarget || '') : '',\n  ]));\n}",
+    "function listingSignature(entries) {\n  return entries.map((e) => `${e.rel}|${e.kind}|${e.size}|${Math.round(e.mtimeMs)}|${e.sha256 || ''}|${e.kind === 'link' ? (e.linkTarget || '') : ''}`).join('\\n');\n}",
+  ));
+  const { f, d, fa, fb, shaA } = setup('nc-signature-json-mut');
+  let injected = false;
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--apply'], {
+    procRoot: f.proc,
+    beforeRecheck() {
+      if (injected) return;
+      injected = true;
+      fs.rmSync(fa);
+      fs.rmSync(fb);
+      const collided = path.join(d, `a|file|1|${MTIME}|${shaA}|\nb`);
+      fs.writeFileSync(collided, '2');
+      fs.utimesSync(collided, when, when);
+    },
+  });
+  assert.equal(res.rows[0].result, 'archived', 'with separator concatenation the colliding tree passes — the case goes red');
+  assert.equal(fs.existsSync(d), false, 'mutant removed the orphan with the colliding listing');
 });
 
 test.after(() => {

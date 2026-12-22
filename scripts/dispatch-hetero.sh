@@ -163,8 +163,8 @@
 #       [--fleet-readonly]                    # expose only read-only fleet commands through a host broker
 #                                             #   (bwrap only). Also the pair-flag for --sandbox read-only: a
 #                                             #   read-only readback that must not write.
-#       [--sandbox off|bwrap|read-only]        # off: no sandbox. bwrap: cc-shim only (any other runner is
-#                                              #   refused). read-only: --runner codex only, and only together
+#       [--sandbox off|bwrap|read-only]        # off: no sandbox. bwrap: cc-shim, or opencode (sealed
+#                                              #   key proxy; any other runner is refused). read-only: --runner codex only, and only together
 #                                              #   with --fleet-readonly (any other runner, or read-only without
 #                                              #   --fleet-readonly, is refused). read-only replaces the worker's
 #                                              #   write bypass with the codex CLI's own policy: the rail
@@ -1280,6 +1280,20 @@ reap_sandbox_config_dir() {
     SANDBOX_TMP_LOCAL=""
   fi
   SANDBOX_ARGV=()
+  if [ -n "${EXAM_KEY_PROXY_PID:-}" ]; then
+    kill "$EXAM_KEY_PROXY_PID" 2>/dev/null || true
+    wait "$EXAM_KEY_PROXY_PID" 2>/dev/null || true
+    EXAM_KEY_PROXY_PID=""
+  fi
+  if [ -n "${EXAM_KEY_PROXY_DIR:-}" ]; then
+    rm -rf -- "$EXAM_KEY_PROXY_DIR"
+    EXAM_KEY_PROXY_DIR=""
+  fi
+  if [ -n "${EXAM_KEY_PROXY_SOCK_DIR:-}" ]; then
+    rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
+    EXAM_KEY_PROXY_SOCK_DIR=""
+  fi
+  EXAM_KEY_PROXY_ENV_FAIL=""
   return 0
 }
 # digest:<ticket> fleet lock (Fleet-Task 01MA3KT48NYV9H48F120K2QM96): refill-sweep's skip list
@@ -4462,8 +4476,320 @@ sandbox_outbox_end_line() {
   [ -n "$p" ] && printf 'outbox=%s' "$p"
   return 0
 }
+# opencode --sandbox bwrap: sealed mount set (no `--ro-bind / /`), fake key inside, real key
+# only on the host proxy. Name recorded on the sandbox object: sealed-read-netless-keyproxy-v1.
+OPENCODE_SEAL=0
+EXAM_KEY_PROXY_PID=""
+EXAM_KEY_PROXY_DIR=""
+EXAM_KEY_PROXY_SOCK_DIR=""
+EXAM_KEY_PROXY_ENV_FAIL=""
+OPENCODE_SEAL_ENV_ERROR=0
+OPENCODE_SEAL_PROXY_ERR=""
+OPENCODE_SEAL_BASE_MOUNTS=()
+opencode_seal_auth_path() {
+  local home="${1:-${HOME:-}}"
+  if [ -n "${XDG_DATA_HOME:-}" ]; then printf '%s' "$XDG_DATA_HOME/opencode/auth.json"; else printf '%s' "$home/.local/share/opencode/auth.json"; fi
+}
+opencode_seal_mount_ok() {
+  local src="$1" real home auth xdgdata xdgcfg s
+  [ -n "$src" ] || return 1
+  real="$(readlink -f -- "$src" 2>/dev/null || true)"
+  [ -n "$real" ] || real="$src"
+  [ "$real" = "/" ] && return 1
+  home="${HOME:-}"
+  if [ -n "$home" ]; then home="$(readlink -f -- "$home" 2>/dev/null || printf '%s' "$home")"; fi
+  auth="$(opencode_seal_auth_path "$home")"
+  auth="$(readlink -f -- "$auth" 2>/dev/null || printf '%s' "$auth")"
+  xdgdata="${XDG_DATA_HOME:-}"
+  if [ -n "$xdgdata" ]; then xdgdata="$(readlink -f -- "$xdgdata" 2>/dev/null || printf '%s' "$xdgdata")"; fi
+  xdgcfg="${XDG_CONFIG_HOME:-}"
+  if [ -n "$xdgcfg" ]; then xdgcfg="$(readlink -f -- "$xdgcfg" 2>/dev/null || printf '%s' "$xdgcfg")"; fi
+  for s in "$home" "$home/.local" "$home/.config" "$home/.local/share" "$home/.local/share/opencode" "$home/.local/state" "$home/.cache" "$auth" "$xdgdata" "$xdgcfg"; do
+    [ -n "$s" ] || continue
+    [ "$real" = "$s" ] && return 1
+    case "$s" in "$real"/*) return 1 ;; esac
+  done
+  return 0
+}
+# ONE source for the common sealed mount set: preflight, version query and worker setup all use it.
+opencode_seal_base_mount_args() {
+  local s
+  OPENCODE_SEAL_BASE_MOUNTS=()
+  for s in /usr /bin /sbin /lib /lib64 /etc; do
+    if [ -e "$s" ]; then
+      opencode_seal_mount_ok "$s" || return 1
+    fi
+  done
+  OPENCODE_SEAL_BASE_MOUNTS=(
+    --ro-bind /usr /usr
+    --ro-bind-try /bin /bin --ro-bind-try /sbin /sbin
+    --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64
+    --ro-bind-try /etc /etc
+    --proc /proc --dev /dev --tmpfs /tmp
+  )
+  return 0
+}
+opencode_seal_resolve_exec() {
+  local bin="$1" resolved=""
+  [ -n "$bin" ] || return 1
+  case "$bin" in
+    */*) resolved="$bin" ;;
+    *) resolved="$(command -v -- "$bin" 2>/dev/null || true)" ;;
+  esac
+  [ -n "$resolved" ] || return 1
+  resolved="$(readlink -f -- "$resolved" 2>/dev/null || true)"
+  [ -n "$resolved" ] || return 1
+  [ -f "$resolved" ] && [ -x "$resolved" ] || return 1
+  printf '%s' "$resolved"
+}
+opencode_seal_node_prefix() {
+  local node_real node_dir
+  command -v node >/dev/null 2>&1 || return 1
+  node_real="$(readlink -f -- "$(command -v node)" 2>/dev/null)" || return 1
+  node_dir="$(dirname "$node_real")"
+  if [ "$(basename "$node_dir")" = "bin" ]; then
+    printf '%s' "$(dirname "$node_dir")"
+  else
+    printf '%s' "$node_dir"
+  fi
+}
+opencode_seal_preflight() {
+  SANDBOX_PREFLIGHT_ERROR=""
+  if ! command -v bwrap >/dev/null 2>&1; then
+    SANDBOX_PREFLIGHT_ERROR="--sandbox bwrap requested but bwrap is not on PATH; refusing to run without the sandbox (no silent downgrade)"
+    return 1
+  fi
+  if ! opencode_seal_base_mount_args; then
+    SANDBOX_PREFLIGHT_ERROR="--sandbox bwrap requested but a sandbox mount source is / or an ancestor of HOME/the credential path; refusing to run without the sandbox"
+    return 1
+  fi
+  local bwrap_bin
+  bwrap_bin="$(command -v bwrap)"
+  if ! env -i "$bwrap_bin" --die-with-parent --unshare-net --unshare-pid \
+       "${OPENCODE_SEAL_BASE_MOUNTS[@]}" --clearenv --setenv PATH /usr/bin:/bin -- true >/dev/null 2>&1; then
+    SANDBOX_PREFLIGHT_ERROR="--sandbox bwrap requested but bwrap --unshare-net cannot start; refusing to run without the sandbox (no silent downgrade)"
+    return 1
+  fi
+  return 0
+}
+opencode_seal_version_probe() {
+  local oc_real node_prefix bwrap_bin vtmp out
+  oc_real="$(opencode_seal_resolve_exec "$OPENCODE_BIN")" || return 1
+  node_prefix="$(opencode_seal_node_prefix)" || return 1
+  opencode_seal_mount_ok "$node_prefix" || return 1
+  opencode_seal_mount_ok "$oc_real" || return 1
+  opencode_seal_base_mount_args || return 1
+  bwrap_bin="$(command -v bwrap)" || return 1
+  vtmp="$(mktemp -d -t dispatch-hetero-ocver-XXXXXX)" || return 1
+  mkdir -p "$vtmp/home/.config" "$vtmp/home/.local/share" "$vtmp/home/.local/state" "$vtmp/home/.cache" \
+    || { rm -rf -- "$vtmp"; return 1; }
+  out="$(env -i "$bwrap_bin" --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net \
+    "${OPENCODE_SEAL_BASE_MOUNTS[@]}" \
+    --ro-bind "$node_prefix" /opt/node \
+    --ro-bind "$oc_real" /opt/opencode/opencode \
+    --bind "$vtmp/home" /sandbox/home \
+    --clearenv \
+    --setenv PATH /opt/node/bin:/opt/node:/usr/bin:/bin \
+    --setenv HOME /sandbox/home \
+    --setenv XDG_CONFIG_HOME /sandbox/home/.config \
+    --setenv XDG_DATA_HOME /sandbox/home/.local/share \
+    --setenv XDG_STATE_HOME /sandbox/home/.local/state \
+    --setenv XDG_CACHE_HOME /sandbox/home/.cache \
+    --setenv TMPDIR /tmp \
+    --setenv LANG C.UTF-8 \
+    --chdir /tmp -- /opt/opencode/opencode --version)" || { rm -rf -- "$vtmp"; return 1; }
+  rm -rf -- "$vtmp"
+  printf '%s' "$out"
+  return 0
+}
+opencode_seal_git_setup() {
+  local wt="$1" gitdir="$2" ptr="$3" head
+  local -a genv=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES)
+  [ -d "$wt" ] || return 1
+  head="$("${genv[@]}" git -C "$wt" rev-parse --verify HEAD 2>/dev/null)" || return 1
+  rm -rf -- "$gitdir" || return 1
+  mkdir -p -- "$gitdir/objects/pack" "$gitdir/refs" || return 1
+  printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tlogallrefupdates = false\n' > "$gitdir/config" || return 1
+  printf '%s\n' "$head" > "$gitdir/HEAD" || return 1
+  printf '%s\n' "$head" > "$gitdir/shallow" || return 1
+  "${genv[@]}" git -C "$wt" rev-list --objects --no-walk "$head" 2>/dev/null \
+    | "${genv[@]}" git -C "$wt" pack-objects "$gitdir/objects/pack/pack" >/dev/null 2>&1 || return 1
+  "${genv[@]}" GIT_DIR="$gitdir" GIT_WORK_TREE="$wt" GIT_INDEX_FILE="$gitdir/index" \
+    git read-tree "$head" >/dev/null 2>&1 || return 1
+  printf 'gitdir: /opt/gitdir\n' > "$ptr" || return 1
+  return 0
+}
+opencode_seal_proxy_err_last() {
+  local perr="$1" auth="$2" key="${OPENCODE_API_KEY:-}"
+  [ -s "$perr" ] || return 0
+  if [ -z "$key" ] && [ -n "$auth" ] && [ -r "$auth" ]; then
+    key="$(node -e 'const fs=require("fs");try{const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const e=d&&d["opencode-go"];const k=typeof e==="string"?e:(e&&(e.key||e.apiKey||e.token));if(typeof k==="string")process.stdout.write(k)}catch{}' "$auth" 2>/dev/null || true)"
+  fi
+  EXAM_KEY_PROXY_REDACT="$key" node -e 'const fs=require("fs");const lines=fs.readFileSync(process.argv[1],"utf8").split(/\r?\n/).map((l)=>l.trim()).filter(Boolean);let line=lines.length?lines[lines.length-1]:"";const k=process.env.EXAM_KEY_PROXY_REDACT||"";if(k)line=line.split(k).join("[redacted]");line=line.replace(/[\x00-\x1f\x7f]+/g," ").trim();process.stdout.write(line)' "$perr" 2>/dev/null || true
+}
+opencode_seal_add_bind() {
+  local src="$1" dest="$2" i
+  [ -f "$src" ] || return 1
+  opencode_seal_mount_ok "$src" || return 1
+  for i in "${!SANDBOX_ARGV[@]}"; do
+    if [ "${SANDBOX_ARGV[$i]}" = "--clearenv" ]; then
+      SANDBOX_ARGV=( "${SANDBOX_ARGV[@]:0:$i}" --ro-bind "$src" "$dest" "${SANDBOX_ARGV[@]:$i}" )
+      return 0
+    fi
+  done
+  return 1
+}
+# opencode_seal_state_under <state-dir> <bind-source>: true when the proxy state dir is the
+# bind source or sits inside it. Such a state dir would be visible (or writable) to the
+# sandboxed worker through that bind, letting it forge the host-side env-failure signal.
+opencode_seal_state_under() {
+  local state="$1" src="$2"
+  [ -n "$state" ] && [ -n "$src" ] || return 1
+  [ "$src" = "/" ] && return 0
+  [ "$state" = "$src" ] && return 0
+  case "$state" in "$src"/*) return 0 ;; esac
+  return 1
+}
+opencode_seal_setup() {
+  OPENCODE_SEAL=1
+  OPENCODE_SEAL_PROXY_ERR=""
+  local seal_dir_real
+  SANDBOX_TMP="$(mktemp -d -t dispatch-hetero-ocseal-XXXXXX)" || return 1
+  if ! seal_dir_real="$(realpath "$SANDBOX_TMP")"; then
+    rm -rf -- "$SANDBOX_TMP"
+    SANDBOX_TMP=""
+    return 1
+  fi
+  SANDBOX_TMP="$seal_dir_real"
+  SANDBOX_TMP_PATH="$SANDBOX_TMP"
+  SANDBOX_WT_PATH="$WT"
+  EXAM_KEY_PROXY_DIR="$(umask 077; mktemp -d "/tmp/dispatch-hetero-ocseal-state-XXXXXX")" || return 1
+  if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
+    rm -rf -- "$EXAM_KEY_PROXY_DIR"
+    EXAM_KEY_PROXY_DIR=""
+    return 1
+  fi
+  EXAM_KEY_PROXY_DIR="$seal_dir_real"
+  EXAM_KEY_PROXY_ENV_FAIL="$EXAM_KEY_PROXY_DIR/env-fail"
+  local sock fake perr
+  EXAM_KEY_PROXY_SOCK_DIR="$(umask 077; mktemp -d "/tmp/dispatch-hetero-ocseal-sock-XXXXXX")" || return 1
+  if ! chmod 0700 "$EXAM_KEY_PROXY_SOCK_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_SOCK_DIR")"; then
+    rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
+    EXAM_KEY_PROXY_SOCK_DIR=""
+    return 1
+  fi
+  EXAM_KEY_PROXY_SOCK_DIR="$seal_dir_real"
+  sock="$EXAM_KEY_PROXY_SOCK_DIR/proxy.sock"
+  if [ "${#sock}" -gt 107 ]; then
+    OPENCODE_SEAL_ENV_ERROR=1
+    OPENCODE_SEAL_PROXY_ERR="proxy socket path too long (${#sock} > 107): $sock"
+    printf 'opencode seal: %s\n' "$OPENCODE_SEAL_PROXY_ERR" >&2
+    return 1
+  fi
+  fake="$EXAM_KEY_PROXY_DIR/fake"
+  perr="$EXAM_KEY_PROXY_DIR/proxy.err"
+  mkdir -p -m 0700 \
+    "$SANDBOX_TMP/home/.config" "$SANDBOX_TMP/home/.local/share" \
+    "$SANDBOX_TMP/home/.local/state" "$SANDBOX_TMP/home/.cache" || return 1
+  local auth="" key_env=()
+  if [ -n "${OPENCODE_API_KEY:-}" ]; then
+    key_env=(env -u OPENCODE_API_KEY EXAM_KEY_PROXY_KEY_STDIN=1)
+  else
+    auth="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json"
+    [ -f "$auth" ] || return 1
+    key_env=(env -u OPENCODE_API_KEY)
+  fi
+  if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${EXAM_KEY_PROXY_UPSTREAM:-}" ]; then
+    key_env+=(AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 "EXAM_KEY_PROXY_UPSTREAM=$EXAM_KEY_PROXY_UPSTREAM")
+  fi
+  if [ -n "${OPENCODE_API_KEY:-}" ]; then
+    printf '%s' "$OPENCODE_API_KEY" | "${key_env[@]}" node "$SELF_DIR/lib/exam-key-proxy.js" serve --socket "$sock" --fake-out "$fake" \
+      --env-fail "$EXAM_KEY_PROXY_ENV_FAIL" >"$EXAM_KEY_PROXY_DIR/proxy.out" 2>"$perr" &
+  else
+    "${key_env[@]}" node "$SELF_DIR/lib/exam-key-proxy.js" serve --socket "$sock" --fake-out "$fake" --auth-file "$auth" \
+      --env-fail "$EXAM_KEY_PROXY_ENV_FAIL" >"$EXAM_KEY_PROXY_DIR/proxy.out" 2>"$perr" &
+  fi
+  EXAM_KEY_PROXY_PID=$!
+  local n
+  for n in {1..100}; do
+    [ -S "$sock" ] && [ -s "$fake" ] && break
+    kill -0 "$EXAM_KEY_PROXY_PID" 2>/dev/null || break
+    sleep 0.02
+  done
+  if [ ! -S "$sock" ] || [ ! -s "$fake" ]; then
+    OPENCODE_SEAL_ENV_ERROR=1
+    OPENCODE_SEAL_PROXY_ERR="$(opencode_seal_proxy_err_last "$perr" "$auth")"
+    [ -n "$OPENCODE_SEAL_PROXY_ERR" ] || OPENCODE_SEAL_PROXY_ERR="proxy did not start"
+    return 1
+  fi
+  local fake_key node_prefix oc_real seal_git seal_git_ptr cfg
+  fake_key="$(cat "$fake")"
+  opencode_seal_mount_ok "$EXAM_KEY_PROXY_SOCK_DIR" || return 1
+  opencode_seal_base_mount_args || return 1
+  node_prefix="$(opencode_seal_node_prefix)" || return 1
+  opencode_seal_mount_ok "$node_prefix" || return 1
+  oc_real="$(opencode_seal_resolve_exec "$OPENCODE_BIN")" || return 1
+  opencode_seal_mount_ok "$oc_real" || return 1
+  opencode_seal_mount_ok "$SELF_DIR/lib/exam-key-proxy.js" || return 1
+  opencode_seal_mount_ok "$SANDBOX_TMP/home" || return 1
+  opencode_seal_mount_ok "$WT" || return 1
+  [ -f "$WT/.git" ] || return 1
+  seal_git="$SANDBOX_TMP/git"
+  seal_git_ptr="$SANDBOX_TMP/git.pointer"
+  opencode_seal_git_setup "$WT" "$seal_git" "$seal_git_ptr" || return 1
+  opencode_seal_mount_ok "$seal_git" || return 1
+  opencode_seal_mount_ok "$seal_git_ptr" || return 1
+  cfg="$(node -e 'process.stdout.write(JSON.stringify({provider:{"opencode-go":{options:{baseURL:"http://127.0.0.1:41999/v1",apiKey:process.argv[1]}}}}))' "$fake_key")" || return 1
+  SANDBOX_ARGV=(bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net
+    "${OPENCODE_SEAL_BASE_MOUNTS[@]}"
+    --ro-bind "$node_prefix" /opt/node
+    --ro-bind "$oc_real" /opt/opencode/opencode
+    --ro-bind "$SELF_DIR/lib/exam-key-proxy.js" /opt/bridge/exam-key-proxy.js
+    --bind "$SANDBOX_TMP/home" /sandbox/home
+    --bind "$WT" "$WT"
+    --ro-bind "$seal_git" /opt/gitdir
+    --ro-bind "$seal_git_ptr" "$WT/.git"
+    --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey)
+  SANDBOX_ARGV+=(--clearenv
+    --setenv PATH /opt/node/bin:/opt/node:/usr/bin:/bin
+    --setenv HOME /sandbox/home
+    --setenv XDG_CONFIG_HOME /sandbox/home/.config
+    --setenv XDG_DATA_HOME /sandbox/home/.local/share
+    --setenv XDG_STATE_HOME /sandbox/home/.local/state
+    --setenv XDG_CACHE_HOME /sandbox/home/.cache
+    --setenv TMPDIR /tmp
+    --setenv LANG C.UTF-8
+    --setenv GIT_CONFIG_GLOBAL /dev/null
+    --setenv OPENCODE_CONFIG_CONTENT "$cfg"
+    --setenv OPENCODE_DISABLE_MODELS_FETCH 1
+    --setenv OPENCODE_DISABLE_AUTOUPDATE 1
+    --setenv OPENCODE_DISABLE_DEFAULT_PLUGINS 1
+    --setenv OPENCODE_DISABLE_LSP_DOWNLOAD 1
+    --chdir "$WT" --)
+  local _seal_i _seal_src _seal_src_real
+  for ((_seal_i = 0; _seal_i < ${#SANDBOX_ARGV[@]}; _seal_i++)); do
+    case "${SANDBOX_ARGV[$_seal_i]}" in
+      --bind|--ro-bind|--ro-bind-try|--dev-bind|--dev-bind-try)
+        _seal_src="${SANDBOX_ARGV[$((_seal_i + 1))]:-}"
+        [ -n "$_seal_src" ] || continue
+        _seal_src_real="$(realpath -m -- "$_seal_src" 2>/dev/null || printf '%s' "$_seal_src")"
+        if opencode_seal_state_under "$EXAM_KEY_PROXY_DIR" "$_seal_src_real"; then
+          OPENCODE_SEAL_ENV_ERROR=1
+          OPENCODE_SEAL_PROXY_ERR="proxy state dir is inside sandbox bind source $_seal_src_real: $EXAM_KEY_PROXY_DIR"
+          printf 'opencode seal: %s\n' "$OPENCODE_SEAL_PROXY_ERR" >&2
+          return 1
+        fi
+        ;;
+    esac
+  done
+  return 0
+}
 # sandbox_setup: make the per-dispatch scratch dir and the bwrap argv prefix (SANDBOX_ARGV).
 sandbox_setup() {
+  if [ "${IS_OPENCODE:-0}" -eq 1 ]; then
+    opencode_seal_setup
+    return $?
+  fi
   SANDBOX_TMP="$(mktemp -d -t dispatch-hetero-sandbox-XXXXXX)" || return 1
   SANDBOX_TMP="$(realpath "$SANDBOX_TMP")" || return 1
   SANDBOX_TMP_PATH="$SANDBOX_TMP"
@@ -5158,8 +5484,10 @@ sandbox_json() {
   if [ -n "${SANDBOX_OUTBOX_PATH:-${SANDBOX_OUTBOX:-}}" ]; then
     outbox_json="\"$(_flat_json_escape "${SANDBOX_OUTBOX_PATH:-${SANDBOX_OUTBOX:-}}")\""
   fi
-  printf '{"mode":"bwrap","writable":["%s","%s"],"outbox":%s,"denied_writes":%s}' \
-    "$(_flat_json_escape "${SANDBOX_WT_PATH:-${WT:-}}")" "$(_flat_json_escape "$tmp")" "$outbox_json" "$denied"
+  local name_json=""
+  [ "${OPENCODE_SEAL:-0}" = 1 ] && name_json=',"name":"sealed-read-netless-keyproxy-v1"'
+  printf '{"mode":"bwrap","writable":["%s","%s"],"outbox":%s,"denied_writes":%s%s}' \
+    "$(_flat_json_escape "${SANDBOX_WT_PATH:-${WT:-}}")" "$(_flat_json_escape "$tmp")" "$outbox_json" "$denied" "$name_json"
 }
 
 # The endpoint pre-probe (scripts/lib/endpoint-probe.sh) found the local endpoint down or busy BEFORE any
@@ -6593,11 +6921,19 @@ set_runner_flags() {
       [ "$FLEET_READONLY" -eq 1 ] && die_precondition "--fleet-readonly requires --sandbox bwrap"
       ;;
     bwrap)
+      # opencode uses the sealed key-proxy profile. cc-shim keeps the read-only-root profile.
       # The one cloud fallback re-exec keeps the caller's bwrap. Any other runner still refuses it.
-      if [ "$IS_CCSHIM" -ne 1 ] && [ "${AUTOPILOT_HETERO_FELL_BACK:-}" != "1" ]; then
+      if [ "$IS_OPENCODE" -eq 1 ]; then
+        case "$MODEL" in
+          opencode-go/*) ;;
+          *) die_precondition "--sandbox bwrap for opencode supports only opencode-go/* (got: ${MODEL:-})" ;;
+        esac
+        opencode_seal_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
+      elif [ "$IS_CCSHIM" -ne 1 ] && [ "${AUTOPILOT_HETERO_FELL_BACK:-}" != "1" ]; then
         die_precondition "--sandbox bwrap applies only to --runner cc-shim (got runner: $RUNNER)"
+      else
+        sandbox_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
       fi
-      sandbox_preflight || die_precondition "$SANDBOX_PREFLIGHT_ERROR"
       ;;
     read-only)
       # Codex's OWN read-only sandbox, and only codex: a read-only readback that must not
@@ -8295,12 +8631,25 @@ elif [ "$IS_GROK" -eq 1 ]; then
 elif [ "$IS_CURSOR" -eq 1 ]; then
   [ "$CURSOR_LOCAL" -eq 1 ] || command -v "${AUTOPILOT_CURSOR_GROUP_WRAPPER:-sg}" >/dev/null 2>&1 || die_precondition "cursor broker group wrapper not found"
 elif [ "$IS_OPENCODE" -eq 1 ]; then
-  command -v "$OPENCODE_BIN" >/dev/null 2>&1 || die_precondition "opencode binary not found: $OPENCODE_BIN (install OpenCode CLI or pass --opencode-bin)"
+  command -v -- "$OPENCODE_BIN" >/dev/null 2>&1 || die_precondition "opencode binary not found: $OPENCODE_BIN (install OpenCode CLI or pass --opencode-bin)"
+  if [ "$SANDBOX" = "bwrap" ] && [ -z "${OPENCODE_API_KEY:-}" ]; then
+    node "$SELF_DIR/lib/exam-key-proxy.js" preflight --home "$HOME" >/dev/null 2>&1 \
+      || die_precondition "opencode seal: no credential (OPENCODE_API_KEY or the opencode-go login entry); refusing before the worker"
+  fi
   # The ONE `--version` run of this call (lib/opencode-containment.js picks the v1 or v2 adaptor from
   # it; an unknown major refuses here, before any spend). Reused by the plan call at spawn time.
+  # In sandbox mode the version query runs under the SAME sealed mounts and empty environment, never
+  # outside the sandbox.
   _oc_verr="$(mktemp -t dispatch-hetero-opencode-verr-XXXXXX)"
-  OPENCODE_VER="$(node "$SELF_DIR/lib/opencode-containment.js" version --bin "$OPENCODE_BIN" 2>"$_oc_verr")" \
-    || { _oc_msg="$(cat "$_oc_verr")"; rm -f "$_oc_verr"; die_precondition "opencode version not usable: ${_oc_msg}"; }
+  if [ "$SANDBOX" = "bwrap" ]; then
+    _oc_raw="$(opencode_seal_version_probe 2>"$_oc_verr")" \
+      || { _oc_msg="$(cat "$_oc_verr")"; rm -f "$_oc_verr"; die_precondition "opencode version not usable: ${_oc_msg:-sealed version probe failed}"; }
+    OPENCODE_VER="$(node "$SELF_DIR/lib/opencode-containment.js" version --bin "$OPENCODE_BIN" --version-string "$_oc_raw" 2>"$_oc_verr")" \
+      || { _oc_msg="$(cat "$_oc_verr")"; rm -f "$_oc_verr"; die_precondition "opencode version not usable: ${_oc_msg}"; }
+  else
+    OPENCODE_VER="$(node "$SELF_DIR/lib/opencode-containment.js" version --bin "$OPENCODE_BIN" 2>"$_oc_verr")" \
+      || { _oc_msg="$(cat "$_oc_verr")"; rm -f "$_oc_verr"; die_precondition "opencode version not usable: ${_oc_msg}"; }
+  fi
   rm -f "$_oc_verr"
 elif [ "$IS_KIMI" -eq 1 ]; then
   if [ "$BIN_FLAG_KIMI" -eq 0 ]; then
@@ -13755,7 +14104,10 @@ worker_env_build() {
   elif [ "${IS_QODER:-0}" -eq 1 ]; then
     names+=(${WORKER_ENV_ALLOWLIST_QODER[@]+"${WORKER_ENV_ALLOWLIST_QODER[@]}"})
   elif [ "${IS_OPENCODE:-0}" -eq 1 ]; then
-    names+=(${WORKER_ENV_ALLOWLIST_OPENCODE[@]+"${WORKER_ENV_ALLOWLIST_OPENCODE[@]}"})
+    # Sealed sandbox: the real key stays on the host proxy (stdin), never in bwrap's environment.
+    if [ "${OPENCODE_SEAL:-0}" -ne 1 ]; then
+      names+=(${WORKER_ENV_ALLOWLIST_OPENCODE[@]+"${WORKER_ENV_ALLOWLIST_OPENCODE[@]}"})
+    fi
   elif [ "${IS_KIMI:-0}" -eq 1 ] && [ "${BIN_FLAG_KIMI:-0}" -eq 1 ]; then
     names+=(${WORKER_ENV_ALLOWLIST_KIMI_CLI[@]+"${WORKER_ENV_ALLOWLIST_KIMI_CLI[@]}"})
   elif [ "${IS_CURSOR:-0}" -eq 1 ] || [ "${IS_KIMI:-0}" -eq 1 ]; then
@@ -14441,6 +14793,10 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
   OPENCODE_PROMPT_FILE="$(mktemp -t dispatch-hetero-opencode-prompt-XXXXXX)"
   printf '%s' "${OPENCODE_EDIT_ONLY}$(cat "$PROMPT_FILE")" > "$OPENCODE_PROMPT_FILE"
   seal_runner_prompt_bytes "$OPENCODE_PROMPT_FILE"
+  if [ "${OPENCODE_SEAL:-0}" -eq 1 ]; then
+    opencode_seal_add_bind "$OPENCODE_PROMPT_FILE" /run/opencode-prompt \
+      || die_precondition "opencode seal: prompt file cannot be exposed read-only inside the sandbox"
+  fi
   EFFORT_SENT="$EFFORT"
   # argv/env come from lib/opencode-containment.js (`plan --profile implement`): v1 =
   # `run --dir <wt> --pure -m M --variant V --format json`; v2 (opencode 2.x removed those flags) =
@@ -14450,13 +14806,37 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
        --profile implement --cwd "$WT" --root "$OC_PLAN_DIR" --version-string "$OPENCODE_VER" --out "$OC_PLAN_DIR" >"$OC_PLAN_DIR/err" 2>&1; then
     mapfile -d '' -t OC_ARGV < "$OC_PLAN_DIR/argv.nul"
     mapfile -d '' -t OC_ENV < "$OC_PLAN_DIR/env.nul"
-    run_worker bash -c 'cd "$1" && in="$2" && shift 2 && exec "$@" < "$in"' \
-        _ "$WT" "$OPENCODE_PROMPT_FILE" ${OC_ENV[@]+env "${OC_ENV[@]}"} "$OPENCODE_BIN" "${OC_ARGV[@]}"
+    if [ "${OPENCODE_SEAL:-0}" -eq 1 ]; then
+      run_worker bash -c 'cd "$1" && shift 2 && in=/run/opencode-prompt
+        node /opt/bridge/exam-key-proxy.js bridge --socket /run/examkey/proxy.sock --port 41999 &
+        bp=$!
+        ok=0
+        for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+          kill -0 "$bp" 2>/dev/null || exit 2
+          if node -e "const n=require(\"net\");const s=n.connect(41999,\"127.0.0.1\",()=>{s.end();process.exit(0)});s.on(\"error\",()=>process.exit(1))"; then ok=1; break; fi
+          sleep 0.05
+        done
+        [ "$ok" = 1 ] || exit 2
+        exec "$@" < "$in"' \
+          _ "$WT" "$OPENCODE_PROMPT_FILE" /opt/opencode/opencode "${OC_ARGV[@]}"
+    else
+      run_worker bash -c 'cd "$1" && in="$2" && shift 2 && exec "$@" < "$in"' \
+          _ "$WT" "$OPENCODE_PROMPT_FILE" ${OC_ENV[@]+env "${OC_ENV[@]}"} "$OPENCODE_BIN" "${OC_ARGV[@]}"
+    fi
   else
     run_worker bash -c 'echo "opencode plan failed: $(cat "$1")" >&2; exit 2' _ "$OC_PLAN_DIR/err"
   fi
   rm -rf "$OC_PLAN_DIR"
   rm -f "$OPENCODE_PROMPT_FILE"
+  if [ "${OPENCODE_SEAL:-0}" -eq 1 ]; then
+    # Trusted classification only: the host-side signal file written by the proxy (outside the
+    # sandbox-visible socket dir) and the proxy process liveness. Never proxy.err or worker output.
+    if [ -n "${EXAM_KEY_PROXY_ENV_FAIL:-}" ] && [ -s "$EXAM_KEY_PROXY_ENV_FAIL" ]; then
+      OPENCODE_SEAL_ENV_ERROR=1
+    elif [ -n "${EXAM_KEY_PROXY_PID:-}" ] && ! kill -0 "$EXAM_KEY_PROXY_PID" 2>/dev/null; then
+      OPENCODE_SEAL_ENV_ERROR=1
+    fi
+  fi
 elif [ "$IS_KIMI" -eq 1 ] && [ "$BIN_FLAG_KIMI" -eq 1 ]; then
   # Explicit test seam only. Kimi Code CLI (Moonshot). Stage-0 spike 2026-09-11 (kimi 0.41.0), see
   # docs/plans/_archive/2026/09/2026-09-11-kimi-implementer-rail.md §0:
@@ -17081,7 +17461,7 @@ detached_main() {
   # The detached child never installs cleanup as its EXIT trap, so the non-bwrap local scratch dir
   # (holding the envelope/prompt copy the readers above just consumed) is reaped here.
   if [ -n "${_ep_prompt_tmp:-}" ]; then rm -f "$_ep_prompt_tmp" 2>/dev/null || true; fi
-  if [ -n "${SANDBOX_TMP_LOCAL:-}" ]; then reap_sandbox_config_dir || true; fi
+  if [ -n "${SANDBOX_TMP_LOCAL:-}" ] || [ -n "${SANDBOX_TMP:-}" ] || [ -n "${EXAM_KEY_PROXY_SOCK_DIR:-}" ]; then reap_sandbox_config_dir || true; fi
   [ -n "${SCRATCH_DIR:-}" ] && rm -rf -- "$SCRATCH_DIR"
   SCRATCH_DIR=""
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
@@ -17147,7 +17527,7 @@ dispatch_detached_run() {
     # _AP_HOST_TMUX_TMPDIR: the caller's TMUX_TMPDIR saved before the top-level unset; the
     # detached child's sandbox_setup masks its tmux-<uid> dir on top of the read-only host /tmp.
     declare -p _AP_HOST_TMUX_TMPDIR 2>/dev/null || true
-    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG 2>/dev/null || true
+    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR 2>/dev/null || true
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
     # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child
@@ -17193,7 +17573,7 @@ dispatch_detached_run() {
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
-    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir 2>/dev/null || true
+    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_node_prefix opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
     declare -f token_seat_guard _reap_ccshim_env_dir 2>/dev/null || true
@@ -17496,6 +17876,15 @@ trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP
 mirror_sync
 compute_artifacts
 classify_outcome
+if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && [ "${OUTCOME_STATUS:-}" != "committed" ]; then
+  CLASSIFIED_ERROR="endpoint_unreachable"
+  OUTCOME_STATUS="engine_unavailable"
+  OUTCOME_ERR="engine unavailable (endpoint_unreachable): opencode seal proxy failed"
+  if [ -n "${OPENCODE_SEAL_PROXY_ERR:-}" ]; then
+    OUTCOME_ERR="$OUTCOME_ERR: $OPENCODE_SEAL_PROXY_ERR"
+  fi
+  OUTCOME_EXIT=1
+fi
 # Terminal finalizer before success JSON — never emit success with a nonterminal claimed WO.
 # Closeout is after the finalizer so a downgraded failure is recorded, not "committed".
 _cont_finalizer_failed=0

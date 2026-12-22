@@ -1449,13 +1449,14 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
   fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
   const mountOpts = {
     env: process.env,
-    stateDirs: [path.join(rootDir, 'proxy', 'state')],
-    currentExamDirs: [rootDir],
+    examRoots: [rootDir],
+    stageDir: path.join(rootDir, 'staged'),
   };
   const homeEnv = examSandbox.makeFakeHome(homeDir);
   let proxy = null;
   let adaptor = 'v1';
   let cleanupDone = false;
+  let proxyDied = false;
   const cleanup = () => {
     if (cleanupDone) return;
     cleanupDone = true;
@@ -1468,8 +1469,22 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
   try {
     let engineArgs;
     let env;
+    // Round 4 whitelist: engine, bridge and node runtime enter the sandbox only
+    // as staged copies under this exam's private dir; /etc is a prepared
+    // per-file copy. The host install locations are never mounted.
+    const etcDir = examSandbox.prepareEtcDir(path.join(rootDir, 'etc')).dir;
+    const stagedEngine = examSandbox.stageRuntimeFile({
+      src: engineReal,
+      stageDir: path.join(mountOpts.stageDir, 'engine'),
+      name: kind,
+    });
+    const stagedBridge = examSandbox.stageRuntimeFile({
+      src: path.join(__dirname, 'lib', 'exam-key-proxy.js'),
+      stageDir: path.join(mountOpts.stageDir, 'bridge'),
+      name: 'exam-key-proxy.js',
+    });
     const nodeRuntime = examSandbox.nodeRuntimeMounts(mountOpts);
-    const basePath = '/opt/exam-bin:/opt/node/bin:/opt/node:/usr/local/bin:/usr/bin:/bin';
+    const basePath = '/opt/exam-bin:/opt/node/bin:/opt/node:/usr/bin:/bin';
     if (kind === 'opencode') {
       if (!eligibility.keyFromStdin && !eligibility.authFile) {
         throw new Error('exam sandbox unavailable: no opencode credential (OPENCODE_API_KEY or opencode-go login entry)');
@@ -1482,7 +1497,8 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
         env: process.env,
       });
       const versionString = examSandbox.probeVersionInSandbox({
-        bwrapPath, nodeRuntime, engineReal, engineName: 'opencode', baseDir: rootDir, mountOpts,
+        bwrapPath, nodeRuntime, engineSrc: stagedEngine, engineName: kind,
+        baseDir: rootDir, etcDir, bridgeSrc: stagedBridge, examRoots: mountOpts.examRoots,
       });
       adaptor = opencodeContainment.detectAdaptor(engineReal, { versionString }).adaptor;
       const variant = !effort || effort === 'default' ? '' : (effort === 'max' ? 'xhigh' : effort);
@@ -1536,6 +1552,13 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
     } else {
       throw new Error(examSandbox.refusalMessage(kind, 'no sealed exam transport'));
     }
+    mountOpts.examRoots.push(proxy.sockDir);
+    // The proxy is watched to the END of the exam, not only at startup: a proxy
+    // that dies mid-exam voids the answer as an infrastructure failure, even if
+    // the engine already handed one in.
+    proxy.child.on('exit', () => {
+      if (!cleanupDone) proxyDied = true;
+    });
     // Non-secret test-fixture knobs only. Credential variables (OPENCODE_API_KEY,
     // ANTHROPIC_AUTH_TOKEN, QRP_AUTH_TOKEN, ...) and host paths never cross.
     for (const name of [
@@ -1553,9 +1576,11 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
     const bwrapArgs = examSandbox.buildSealedBwrapArgs({
       bwrapPath,
       nodeRuntime,
-      ...mountOpts,
-      engineReal,
+      engineSrc: stagedEngine,
       engineName: kind,
+      bridgeSrc: stagedBridge,
+      etcDir,
+      examRoots: mountOpts.examRoots,
       homeDir,
       workDir,
       socketDir: proxy.sockDir,
@@ -1566,7 +1591,7 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
     });
     spawnBin = bwrapPath;
     spawnArgs = bwrapArgs.slice(1);
-    spawnEnv = { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' };
+    spawnEnv = { PATH: process.env.PATH || '/usr/bin:/bin' };
   } catch (error) {
     cleanup();
     throw error;
@@ -1638,6 +1663,13 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
         const detail = Buffer.concat(stderr).toString('utf8').slice(0, 300);
         const suffix = detail ? `: ${detail}` : '';
         finish(new Error(`${kind} CLI produced no output${suffix}`));
+        return;
+      }
+      // Proxy watched to the end (round 4): a proxy that died at any point
+      // during the exam voids the answer as an infrastructure failure, even
+      // though the engine already handed one in.
+      if (proxyDied) {
+        finish(new Error('exam sandbox unavailable: the host key proxy exited during the exam; the answer is void (infrastructure failure)'));
         return;
       }
       const stderrText = Buffer.concat(stderr).toString('utf8');

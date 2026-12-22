@@ -96,11 +96,22 @@ function endpointNoToken(name) {
   return Boolean(cfg && cfg.no_token === true);
 }
 
+// claudeUpstream resolves the ONE paired (url, key source) set the outer layer
+// hands to the exam. The pairs, in priority order:
+//   1. a named endpoint (QRP_ENDPOINT): URL and key come from the SAME endpoint
+//      record (AUTOPILOT_ENDPOINT_<N>_URL + AUTOPILOT_ENDPOINT_<N>_TOKEN), or
+//      the registry's explicit no_token;
+//   2. the exam-explicit pair QRP_BASE_URL + QRP_AUTH_TOKEN (QRP_TOKENLESS=1 is
+//      the explicit tokenless declaration);
+//   3. the ambient pair ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN.
+// Pairs are never stitched across sources: half a pair is an error. The
+// anthropic kind never reads OpenCode's login file — no key source and no
+// explicit tokenless choice is a refusal, not a fallback.
 function claudeUpstream(env = process.env) {
   if (env.QRP_ENDPOINT) {
     const name = String(env.QRP_ENDPOINT);
     const up = name.toUpperCase();
-    const url = env[`AUTOPILOT_ENDPOINT_${up}_URL`] || env.ANTHROPIC_BASE_URL || env.QRP_BASE_URL || '';
+    const url = env[`AUTOPILOT_ENDPOINT_${up}_URL`] || '';
     if (!url) return { error: `named endpoint ${name} has no upstream URL` };
     if (endpointNoToken(name)) {
       return { url: String(url), token: '', noAuth: true };
@@ -112,10 +123,23 @@ function claudeUpstream(env = process.env) {
     }
     return { url: String(url), token: String(token), noAuth: false };
   }
-  const url = env.QRP_BASE_URL || env.ANTHROPIC_BASE_URL || '';
+  const explicitUrl = env.QRP_BASE_URL || '';
+  const explicitToken = env.QRP_AUTH_TOKEN || '';
+  if (explicitUrl && !explicitToken) {
+    if (env.QRP_TOKENLESS === '1') return { url: String(explicitUrl), token: '', noAuth: true };
+    return { error: 'exam upstream QRP_BASE_URL is missing its paired key QRP_AUTH_TOKEN; refusing to stitch a key from another source' };
+  }
+  if (!explicitUrl && explicitToken) {
+    return { error: 'exam key QRP_AUTH_TOKEN has no paired QRP_BASE_URL; refusing to stitch a URL from another source' };
+  }
+  if (explicitUrl) {
+    return { url: String(explicitUrl), token: String(explicitToken), noAuth: false };
+  }
+  const url = env.ANTHROPIC_BASE_URL || '';
   if (!url) return null;
-  const token = env.QRP_AUTH_TOKEN || env.ANTHROPIC_AUTH_TOKEN || '';
+  const token = env.ANTHROPIC_AUTH_TOKEN || '';
   if (!token) {
+    if (env.QRP_TOKENLESS === '1') return { url: String(url), token: '', noAuth: true };
     return { error: 'upstream requires a credential; only an endpoint configured without a key may omit one' };
   }
   return { url: String(url), token: String(token), noAuth: false };
@@ -150,26 +174,60 @@ function cliEligibility(kind, { env = process.env, model = '' } = {}) {
   };
 }
 
-function baseMountArgs() {
+// Round 4 whitelist: the candidate sees ONLY these system roots (read-only),
+// a per-file /etc built host-side, the staged copies of the engine/language
+// executables, this exam's own work dir, empty home and the agent socket.
+// Everything else "does not exist" — there is no protected-path list and no
+// executable exception any more; a mount source outside the allowlist is a
+// hard error (no skip, no downgrade).
+const ALLOWED_SYSTEM_ROOTS = [
+  '/usr/bin', '/usr/sbin', '/usr/lib', '/usr/lib64', '/usr/lib32', '/usr/libexec', '/usr/include',
+];
+// /usr/share is NOT mounted wholesale: only the language-runtime directories
+// below (existing ones only). /usr/local, /usr/src, /opt, /srv, /var, /home,
+// /root and /run are never mounted.
+const ALLOWED_SHARE_SUBDIRS = [
+  'git-core', 'perl', 'python3', 'zoneinfo', 'ca-certificates', 'terminfo', 'locale', 'nodejs',
+];
+// /bin, /sbin, /lib, /lib64 follow the host: a host symlink is recreated as a
+// symlink inside the sandbox, a real host dir is bound read-only.
+const LEGACY_ROOT_NAMES = ['bin', 'sbin', 'lib', 'lib64'];
+// /etc is per-file only. passwd/group/resolv.conf are generated (minimal,
+// self-produced content, never the host's); the rest is copied from the host.
+const EXAM_ETC_HOST_ENTRIES = [
+  'hosts', 'nsswitch.conf', 'ld.so.cache', 'ld.so.conf', 'ld.so.conf.d',
+  'ssl/certs', 'alternatives', 'localtime',
+];
+// Filenames that look like a login file. When a staged engine/runtime install
+// tree contains one, staging STOPS with an error instead of copying it.
+const LOGIN_FILE_NAME_RE = /^(?:auth|auth\.json|auth\.yml|credentials|credentials\.json|credentials\.yml|\.credentials\.json|\.netrc|\.git-credentials|\.gitconfig|\.npmrc|\.pypirc|id_rsa|id_ed25519|id_ecdsa)$/i;
+
+function allowedSystemRoots() {
+  const out = [];
+  const push = (p) => {
+    try { if (fs.statSync(p).isDirectory()) out.push(p); } catch { /* absent */ }
+  };
+  for (const root of ALLOWED_SYSTEM_ROOTS) push(root);
+  for (const sub of ALLOWED_SHARE_SUBDIRS) push(path.join('/usr/share', sub));
+  return out;
+}
+
+function baseMountArgs({ etcDir } = {}) {
   const args = [];
-  for (const src of ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc']) {
-    let exists = false;
-    try { exists = fs.existsSync(src); } catch { exists = false; }
-    if (!exists) continue;
-    args.push(src === '/usr' ? '--ro-bind' : '--ro-bind-try', src, src);
+  for (const root of allowedSystemRoots()) args.push('--ro-bind', root, root);
+  if (etcDir) args.push('--ro-bind', etcDir, '/etc');
+  for (const name of LEGACY_ROOT_NAMES) {
+    const host = path.join(path.sep, name);
+    let st;
+    try { st = fs.lstatSync(host); } catch { continue; }
+    if (st.isSymbolicLink()) {
+      args.push('--symlink', fs.readlinkSync(host), host);
+    } else if (st.isDirectory()) {
+      args.push('--ro-bind-try', host, host);
+    }
   }
   return [...args, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp'];
 }
-
-const BASE_MOUNT_SOURCES = ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc'];
-const KNOWN_HOME_PRIVATE = [
-  '.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker',
-  '.config', '.cache', '.local', '.claude', '.codex', '.gemini',
-  '.autopilot', '.opencode', '.npm', '.cargo', '.rustup',
-  '.netrc', '.git-credentials', '.gitconfig', '.npmrc', '.pypirc',
-  '.profile', '.bashrc', '.zshrc', '.bash_history', '.zsh_history',
-];
-const EXAM_TMP_PREFIX = /^(?:qrp-exam-|dispatch-hetero-ocseal-|dispatch-hetero-examseal-|impl-live-|impl-wt-|autopilot-impl-qualify-test-)/;
 
 function realPathOr(p) {
   if (!p) return '';
@@ -180,92 +238,71 @@ function isRegularFile(p) {
   try { return fs.statSync(p).isFile(); } catch { return false; }
 }
 
-function pathOverlap(a, b) {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  return a.startsWith(`${b}${path.sep}`) || b.startsWith(`${a}${path.sep}`);
-}
-
 function systemTmpRoot() {
   return Reflect.apply(os.tmpdir, os, []);
 }
 
-function discoverOtherExamDirs(env = process.env, currentDirs = []) {
-  const bases = new Set([path.join(path.sep, 'tmp'), systemTmpRoot()]);
-  if (env.TMPDIR) bases.add(env.TMPDIR);
-  if (env.OPENCODE_SEAL_TMP_ROOT) bases.add(env.OPENCODE_SEAL_TMP_ROOT);
-  const current = currentDirs.filter(Boolean).map(realPathOr);
-  const out = new Set();
-  for (const base of bases) {
-    let entries;
-    try { entries = fs.readdirSync(base, { withFileTypes: true }); } catch { continue; }
-    for (const ent of entries) {
-      if (!ent.isDirectory() || !EXAM_TMP_PREFIX.test(ent.name)) continue;
-      const p = realPathOr(path.join(base, ent.name));
-      if (current.some((c) => pathOverlap(c, p))) continue;
-      out.add(p);
-    }
-  }
-  return [...out];
-}
-
-function sensitiveMountPaths({
-  env = process.env, stateDirs = [], otherExamDirs = [], currentExamDirs = [],
-  scanOtherExams = true, extraSensitive = [],
-} = {}) {
-  const out = new Set();
-  const homes = new Set();
-  if (env.HOME) homes.add(realPathOr(env.HOME));
-  try { homes.add(realPathOr(os.homedir())); } catch { /* none */ }
-  try { homes.add(realPathOr(os.userInfo().homedir)); } catch { /* none */ }
-  for (const home of homes) {
-    if (!home) continue;
-    for (const rel of KNOWN_HOME_PRIVATE) out.add(path.join(home, rel));
-  }
-  for (const name of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'CLAUDE_CONFIG_DIR', 'AUTOPILOT_ENDPOINTS_ENV']) {
-    if (env[name]) out.add(realPathOr(env[name]));
-  }
-  for (const d of stateDirs) if (d) out.add(realPathOr(d));
-  for (const d of otherExamDirs) if (d) out.add(realPathOr(d));
-  for (const d of extraSensitive) if (d) out.add(realPathOr(d));
-  if (scanOtherExams) {
-    for (const d of discoverOtherExamDirs(env, currentExamDirs)) out.add(d);
-  }
-  return [...out];
-}
-
+// assertMountSourceAllowed — the ONLY mount-source judgment (round 4 whitelist).
+// The source is resolved to its real path first; the real path must sit inside
+// an allowed system root or inside one of this exam's own dirs (examRoots).
+// Anything else — host home, another exam's dir, the repo, dispatch logs,
+// /usr/local, … — is a hard error. No skip, no downgrade, no executable
+// exception: executables enter only as staged copies under an exam dir.
 function assertMountSourceAllowed(src, opts = {}) {
   if (!src) throw new Error('exam sandbox unavailable: empty mount source');
   const real = realPathOr(src);
   if (!real || real === '/') {
     throw new Error(`exam sandbox unavailable: refusing mount source ${src}`);
   }
-  const protectedPaths = opts.protectedPaths || sensitiveMountPaths(opts);
-  for (const sensitive of protectedPaths) {
-    if (!sensitive) continue;
-    const insideProtected = real.startsWith(`${sensitive}${path.sep}`);
-    const containsProtected = sensitive.startsWith(`${real}${path.sep}`);
-    if (real === sensitive) {
-      throw new Error(`exam sandbox unavailable: mount source ${real} is inside a protected location (${sensitive})`);
-    }
-    if (insideProtected) {
-      if (opts.executable && isRegularFile(real)) continue;
-      throw new Error(`exam sandbox unavailable: mount source ${real} is inside a protected location (${sensitive})`);
-    }
-    if (containsProtected) {
-      throw new Error(`exam sandbox unavailable: mount source ${real} contains protected location (${sensitive})`);
-    }
+  for (const root of allowedSystemRoots()) {
+    if (real === root || real.startsWith(`${root}${path.sep}`)) return real;
   }
-  return real;
+  for (const root of (opts.examRoots || []).filter(Boolean).map(realPathOr)) {
+    if (real === root || real.startsWith(`${root}${path.sep}`)) return real;
+  }
+  throw new Error(`exam sandbox unavailable: mount source ${src} resolves to ${real}, outside the exam allowlist (allowed: system roots + this exam's own dirs)`);
 }
 
-function baseMountCovers(src) {
-  const real = realPathOr(src);
-  for (const base of BASE_MOUNT_SOURCES) {
-    const rb = realPathOr(base);
-    if (real === rb || real.startsWith(`${rb}${path.sep}`)) return true;
+// prepareEtcDir builds the sandbox's whole /etc host-side: generated minimal
+// passwd/group (never the host's), an empty resolv.conf (network is unshared),
+// and per-file copies of the host entries the runtime needs. Symlinks are
+// dereferenced so nothing inside /etc points outside the sandbox.
+function prepareEtcDir(destDir) {
+  fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  const gid = typeof process.getgid === 'function' ? process.getgid() : 0;
+  const passwd = [
+    'root:x:0:0:root:/:/bin/sh',
+    `exam:x:${uid}:${gid}::/:/bin/sh`,
+    'nobody:x:65534:65534::/:/bin/sh',
+    '',
+  ].join('\n');
+  const group = [
+    'root:x:0:',
+    `exam:x:${gid}:`,
+    'nogroup:x:65534:',
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(destDir, 'passwd'), passwd, { mode: 0o644 });
+  fs.writeFileSync(path.join(destDir, 'group'), group, { mode: 0o644 });
+  fs.writeFileSync(path.join(destDir, 'resolv.conf'), '', { mode: 0o644 });
+  const copied = [];
+  for (const entry of EXAM_ETC_HOST_ENTRIES) {
+    const src = path.join(path.sep, 'etc', entry);
+    let st;
+    try { st = fs.statSync(src); } catch { continue; }
+    const dest = path.join(destDir, entry);
+    if (st.isDirectory()) {
+      fs.cpSync(src, dest, { recursive: true, dereference: true, verbatimSymlinks: false });
+    } else if (st.isFile()) {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.cpSync(src, dest, { recursive: true, dereference: true, verbatimSymlinks: false });
+    } else {
+      continue;
+    }
+    copied.push(entry);
   }
-  return false;
+  return { dir: destDir, copied };
 }
 
 function dynamicLibraries(bin, env = process.env) {
@@ -283,30 +320,103 @@ function dynamicLibraries(bin, env = process.env) {
   return [...libs];
 }
 
+// stageRuntimeFile copies ONE executable file host-side into this exam's private
+// staging dir, from where it is bound read-only at a fixed sandbox location.
+// The copy never follows symlinks (the source is resolved first) and refuses a
+// login-like filename with an error instead of copying it.
+function stageRuntimeFile({ src, stageDir, name }) {
+  const real = realPathOr(src);
+  if (!real || !isRegularFile(real)) {
+    throw new Error(`exam sandbox unavailable: ${src} is not a regular file`);
+  }
+  try {
+    fs.accessSync(real, fs.constants.X_OK);
+  } catch {
+    throw new Error(`exam sandbox unavailable: ${real} is not executable`);
+  }
+  if (LOGIN_FILE_NAME_RE.test(path.basename(real))) {
+    throw new Error(`exam sandbox unavailable: ${real} looks like a login file (${path.basename(real)}); refusing to stage it`);
+  }
+  fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+  const dest = path.join(stageDir, name);
+  fs.copyFileSync(real, dest);
+  fs.chmodSync(dest, 0o555);
+  return dest;
+}
+
+function assertNoLoginFileNames(root) {
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const ent of entries) {
+      const p = path.join(dir, ent.name);
+      if (LOGIN_FILE_NAME_RE.test(ent.name)) {
+        throw new Error(`exam sandbox unavailable: ${p} looks like a login file (${ent.name}); refusing to stage the tree`);
+      }
+      if (ent.isDirectory()) stack.push(p);
+    }
+  }
+}
+
+// stageRuntimeTree copies a whole install directory (symlinks kept as links,
+// never followed out of the tree) after a login-file scan of its names.
+function stageRuntimeTree({ src, stageDir, name }) {
+  const real = realPathOr(src);
+  let st;
+  try { st = fs.statSync(real); } catch { /* absent */ }
+  if (!st || !st.isDirectory()) {
+    throw new Error(`exam sandbox unavailable: ${src} is not a directory`);
+  }
+  assertNoLoginFileNames(real);
+  fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+  const dest = path.join(stageDir, name);
+  fs.cpSync(real, dest, { recursive: true, dereference: false });
+  return dest;
+}
+
+// nodeRuntimeMounts stages the node executable and every dynamic library the
+// allowed system roots do not already cover, then returns the read-only bind
+// list. Nothing is mounted from its host location any more: the sandbox only
+// ever sees this exam's staged copies.
 function nodeRuntimeMounts(opts = {}) {
   const env = opts.env || process.env;
-  const protectedPaths = opts.protectedPaths || sensitiveMountPaths({ ...opts, env });
+  const stageDir = opts.stageDir;
+  if (!stageDir) throw new Error('exam sandbox unavailable: runtime staging dir required');
   const nodeReal = resolveExecutable('node', env);
   if (!nodeReal) throw new Error('exam sandbox unavailable: node executable not found');
-  assertMountSourceAllowed(nodeReal, { ...opts, env, protectedPaths, executable: true });
-  const mounts = [{ flag: '--ro-bind', src: nodeReal, dest: '/opt/node/bin/node' }];
+  const stagedNode = stageRuntimeFile({ src: nodeReal, stageDir: path.join(stageDir, 'node'), name: 'node' });
+  const mounts = [{ flag: '--ro-bind', src: stagedNode, dest: '/opt/node/bin/node' }];
   const dirs = new Set();
+  const systemRoots = allowedSystemRoots();
+  const covered = (p) => systemRoots.some((root) => p === root || p.startsWith(`${root}${path.sep}`));
+  let libIndex = 0;
   for (const lib of dynamicLibraries(nodeReal, env)) {
-    if (baseMountCovers(lib)) continue;
-    assertMountSourceAllowed(lib, { ...opts, env, protectedPaths, executable: false });
+    if (covered(realPathOr(lib))) continue;
+    const staged = stageRuntimeFile({
+      src: lib,
+      stageDir: path.join(stageDir, 'libs', `lib${libIndex}`),
+      name: path.basename(lib),
+    });
+    libIndex += 1;
     const parent = path.dirname(lib);
-    if (!baseMountCovers(parent) && parent !== '/') dirs.add(parent);
-    mounts.push({ flag: '--ro-bind', src: lib, dest: lib });
+    if (!covered(parent) && parent !== '/') dirs.add(parent);
+    mounts.push({ flag: '--ro-bind', src: staged, dest: lib });
   }
   if (opts.includeNodeModules) {
     const moduleDir = path.join(path.dirname(path.dirname(nodeReal)), 'lib', 'node_modules');
     if (fs.existsSync(moduleDir)) {
-      const realModule = assertMountSourceAllowed(moduleDir, { ...opts, env, protectedPaths, executable: false });
+      const stagedModules = stageRuntimeTree({
+        src: moduleDir,
+        stageDir: path.join(stageDir, 'modules'),
+        name: 'node_modules',
+      });
       dirs.add('/opt/node/lib');
-      mounts.push({ flag: '--ro-bind', src: realModule, dest: '/opt/node/lib/node_modules' });
+      mounts.push({ flag: '--ro-bind', src: stagedModules, dest: '/opt/node/lib/node_modules' });
     }
   }
-  return { nodeReal, protectedPaths, mounts, dirs: [...dirs] };
+  return { nodeReal, mounts, dirs: [...dirs] };
 }
 
 function nodeRuntimeArgs(runtime) {
@@ -324,15 +434,21 @@ function resolveBwrap(env = process.env) {
 
 function verifyBwrap(bwrapPath) {
   if (!bwrapPath) throw new Error('exam sandbox unavailable: bwrap not found on PATH');
-  const probe = spawnSync(bwrapPath, [
-    '--die-with-parent', '--unshare-net', '--unshare-pid',
-    ...baseMountArgs(),
-    '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--', 'true',
-  ], { encoding: 'utf8', timeout: 10_000 });
-  if (probe.error || probe.status !== 0) {
-    throw new Error(`exam sandbox unavailable: bwrap isolation probe failed: ${
-      probe.error ? probe.error.message : String(probe.stderr || '').trim()
-    }`);
+  const tmp = fs.mkdtempSync(path.join(systemTmpRoot(), 'qrp-exam-probe-'));
+  try {
+    const etcDir = prepareEtcDir(path.join(tmp, 'etc')).dir;
+    const probe = spawnSync(bwrapPath, [
+      '--die-with-parent', '--unshare-net', '--unshare-pid',
+      ...baseMountArgs({ etcDir }),
+      '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--', 'true',
+    ], { encoding: 'utf8', timeout: 10_000 });
+    if (probe.error || probe.status !== 0) {
+      throw new Error(`exam sandbox unavailable: bwrap isolation probe failed: ${
+        probe.error ? probe.error.message : String(probe.stderr || '').trim()
+      }`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
   return true;
 }
@@ -446,21 +562,22 @@ const BRIDGE_WRAPPER = [
   'exec "$@"',
 ].join('\n');
 
+// buildSealedBwrapArgs assembles the sealed exam bwrap argv. engineSrc,
+// bridgeSrc and the nodeRuntime mounts are STAGED copies under this exam's
+// private dirs; every mount source is re-checked against the allowlist here so
+// a future caller cannot bypass the whitelist by accident.
 function buildSealedBwrapArgs({
-  bwrapPath, nodeRuntime, engineReal, engineName, homeDir, workDir, socketDir,
-  extraMounts = [], env = {}, cwd, enginePath, engineArgs = [], versionProbe = false,
-  ...mountOpts
+  bwrapPath, nodeRuntime, engineSrc, engineName, bridgeSrc, etcDir, homeDir, workDir, socketDir,
+  examRoots = [], extraMounts = [], env = {}, cwd, enginePath, engineArgs = [], versionProbe = false,
 }) {
-  const runtime = nodeRuntime || nodeRuntimeMounts(mountOpts);
-  const protectedPaths = mountOpts.protectedPaths || runtime.protectedPaths || sensitiveMountPaths(mountOpts);
-  const policy = { ...mountOpts, protectedPaths };
-  for (const base of BASE_MOUNT_SOURCES) {
-    let exists = false;
-    try { exists = fs.existsSync(base); } catch { exists = false; }
-    if (exists) assertMountSourceAllowed(base, policy);
-  }
-  assertMountSourceAllowed(engineReal, { ...policy, executable: true });
-  assertMountSourceAllowed(PROXY_JS, policy);
+  if (!engineSrc) throw new Error('exam sandbox unavailable: staged engine required');
+  if (!bridgeSrc) throw new Error('exam sandbox unavailable: staged bridge required');
+  if (!etcDir) throw new Error('exam sandbox unavailable: prepared /etc required');
+  const policy = { examRoots };
+  for (const root of allowedSystemRoots()) assertMountSourceAllowed(root, policy);
+  assertMountSourceAllowed(etcDir, policy);
+  assertMountSourceAllowed(engineSrc, policy);
+  assertMountSourceAllowed(bridgeSrc, policy);
   if (homeDir) assertMountSourceAllowed(homeDir, policy);
   if (workDir) assertMountSourceAllowed(workDir, policy);
   if (socketDir) assertMountSourceAllowed(socketDir, policy);
@@ -468,11 +585,11 @@ function buildSealedBwrapArgs({
     bwrapPath,
     '--die-with-parent', '--new-session', '--unshare-pid', '--unshare-ipc',
     '--unshare-uts', '--unshare-net',
-    ...baseMountArgs(),
-    ...nodeRuntimeArgs(runtime),
+    ...baseMountArgs({ etcDir }),
+    ...nodeRuntimeArgs(nodeRuntime),
     '--dir', '/opt/exam-bin', '--dir', '/opt/bridge',
-    '--ro-bind', engineReal, `/opt/exam-bin/${engineName}`,
-    '--ro-bind', PROXY_JS, '/opt/bridge/exam-key-proxy.js',
+    '--ro-bind', engineSrc, `/opt/exam-bin/${engineName}`,
+    '--ro-bind', bridgeSrc, '/opt/bridge/exam-key-proxy.js',
   ];
   if (homeDir) args.push('--dir', '/sandbox', '--bind', homeDir, '/sandbox/home');
   if (workDir) args.push('--bind', workDir, workDir);
@@ -493,20 +610,22 @@ function buildSealedBwrapArgs({
   return args;
 }
 
-function probeVersionInSandbox({ bwrapPath, nodeRuntime, engineReal, engineName, baseDir, mountOpts = {} }) {
+function probeVersionInSandbox({ bwrapPath, nodeRuntime, engineSrc, engineName, baseDir, etcDir, bridgeSrc, examRoots = [] }) {
   const workDir = path.join(baseDir, 'probe-work');
   fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
   const args = buildSealedBwrapArgs({
     bwrapPath,
     nodeRuntime,
-    ...mountOpts,
-    engineReal,
+    engineSrc,
     engineName,
+    bridgeSrc,
+    etcDir,
+    examRoots,
     homeDir: '',
     workDir: '',
     socketDir: '',
     env: {
-      PATH: `/opt/exam-bin:/opt/node/bin:/opt/node:/usr/local/bin:/usr/bin:/bin`,
+      PATH: `/opt/exam-bin:/opt/node/bin:/opt/node:/usr/bin:/bin`,
       HOME: '/tmp',
       TMPDIR: '/tmp',
       LANG: 'C.UTF-8',
@@ -552,23 +671,22 @@ function runCli(argv) {
   }
   const opts = {
     env: process.env,
-    stateDirs: [],
-    otherExamDirs: [],
-    currentExamDirs: [],
-    extraSensitive: [],
-    scanOtherExams: true,
+    examRoots: [],
+    stageDir: '',
     includeNodeModules: false,
+    etcDir: '',
+    name: '',
+    bin: '',
   };
   const sources = [];
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--src') sources.push({ src: argv[++i], executable: false });
-    else if (arg === '--src-exec') sources.push({ src: argv[++i], executable: true });
-    else if (arg === '--state-dir') opts.stateDirs.push(argv[++i]);
-    else if (arg === '--other-exam-dir') opts.otherExamDirs.push(argv[++i]);
-    else if (arg === '--current-exam') opts.currentExamDirs.push(argv[++i]);
-    else if (arg === '--extra-sensitive') opts.extraSensitive.push(argv[++i]);
-    else if (arg === '--no-scan-exams') opts.scanOtherExams = false;
+    if (arg === '--src') sources.push(argv[++i]);
+    else if (arg === '--current-exam') opts.examRoots.push(argv[++i]);
+    else if (arg === '--stage-dir') opts.stageDir = argv[++i];
+    else if (arg === '--etc-dir') opts.etcDir = argv[++i];
+    else if (arg === '--name') opts.name = argv[++i];
+    else if (arg === '--bin') opts.bin = argv[++i];
     else if (arg === '--include-node-modules') opts.includeNodeModules = true;
     else {
       process.stderr.write(`exam-sandbox: unknown arg ${arg}\n`);
@@ -577,12 +695,11 @@ function runCli(argv) {
   }
   try {
     if (command === 'mount-ok') {
-      const protectedPaths = sensitiveMountPaths(opts);
-      for (const item of sources) {
-        assertMountSourceAllowed(item.src, {
-          ...opts, protectedPaths, executable: item.executable,
-        });
-      }
+      for (const item of sources) assertMountSourceAllowed(item, opts);
+      process.exit(0);
+    }
+    if (command === 'base-mount-args') {
+      fs.writeSync(1, `${baseMountArgs({ etcDir: opts.etcDir }).join('\0')}\0`);
       process.exit(0);
     }
     if (command === 'node-runtime-args') {
@@ -591,7 +708,27 @@ function runCli(argv) {
       fs.writeSync(1, args.length ? `${args.join('\0')}\0` : '');
       process.exit(0);
     }
-    process.stderr.write('usage: exam-sandbox.js mount-ok|node-runtime-args|opencode-model-ok ...\n');
+    if (command === 'stage-runtime') {
+      const staged = stageRuntimeFile({ src: opts.bin, stageDir: opts.stageDir, name: opts.name });
+      process.stdout.write(`${staged}\n`);
+      process.exit(0);
+    }
+    if (command === 'stage-tree') {
+      const staged = stageRuntimeTree({ src: opts.bin, stageDir: opts.stageDir, name: opts.name });
+      process.stdout.write(`${staged}\n`);
+      process.exit(0);
+    }
+    if (command === 'prepare-etc') {
+      const built = prepareEtcDir(opts.etcDir);
+      process.stdout.write(`${built.dir}\n`);
+      process.exit(0);
+    }
+    process.stderr.write('usage: exam-sandbox.js mount-ok|base-mount-args|node-runtime-args|stage-runtime|stage-tree|prepare-etc|opencode-model-ok ...\n'
+      + '  mount-ok --src <p> [--src <p>…] --current-exam <root> […]\n'
+      + '  base-mount-args [--etc-dir <dir>]\n  node-runtime-args --stage-dir <dir> [--include-node-modules]\n'
+      + '  stage-runtime --bin <path> --stage-dir <dir> --name <name>\n'
+      + '  stage-tree --src <dir> --stage-dir <dir> --name <name>\n'
+      + '  prepare-etc --etc-dir <dir>\n');
     process.exit(2);
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
@@ -613,10 +750,17 @@ module.exports = {
   endpointNoToken,
   claudeUpstream,
   cliEligibility,
+  ALLOWED_SYSTEM_ROOTS,
+  ALLOWED_SHARE_SUBDIRS,
+  LEGACY_ROOT_NAMES,
+  EXAM_ETC_HOST_ENTRIES,
+  LOGIN_FILE_NAME_RE,
+  allowedSystemRoots,
   baseMountArgs,
-  sensitiveMountPaths,
+  prepareEtcDir,
+  stageRuntimeFile,
+  stageRuntimeTree,
   assertMountSourceAllowed,
-  discoverOtherExamDirs,
   nodeRuntimeMounts,
   nodeRuntimeArgs,
   resolveBwrap,

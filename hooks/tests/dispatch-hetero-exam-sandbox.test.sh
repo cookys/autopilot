@@ -82,7 +82,9 @@ OUT="$(cd "$SBX" && PATH="$FAILBIN:$PATH" "$SCRIPT" --no-verify-tip --sandbox-ro
 assert_neq "$RC" "0" "bwrap failure under exam root exits nonzero"
 if [ -e "$START_MARK" ]; then fail "engine started despite bwrap failure"; else assert_eq "0" "0" "sandbox failure does not start the engine"; fi
 
-# ── node runtime mount: fake HOME .local/bin node hides sibling .local login ──
+# ── round-4 whitelist: a fake-home node is STAGED, never mounted from the ─────
+# home; the home's login files stay outside (the risk the old protected-path
+# list covered, now blocked by the allowlist + staging instead).
 NODE_HOME="$TEST_WORK/node-home"
 mkdir -p "$NODE_HOME/.local/bin" "$NODE_HOME/.local/share/opencode"
 cp -f "$(readlink -f "$(command -v node)")" "$NODE_HOME/.local/bin/node"
@@ -91,31 +93,51 @@ NODE_LOGIN_MARKER="fake-node-home-login-$$"
 printf '%s\n' "$NODE_LOGIN_MARKER" > "$NODE_HOME/.local/share/opencode/fake-login"
 printf '%s\n' "$NODE_LOGIN_MARKER" > "$NODE_HOME/.local/fake-login"
 assert_eq "$(cat "$NODE_HOME/.local/share/opencode/fake-login")" "$NODE_LOGIN_MARKER" "login marker readable outside isolation"
+NODE_STAGE="$TEST_WORK/node-stage"
 NODE_ARGS_FILE="$TEST_WORK/node-runtime.args"
 HOME="$NODE_HOME" PATH="$NODE_HOME/.local/bin:$PATH" \
-  node "$REPO_ROOT/scripts/lib/exam-sandbox.js" node-runtime-args \
-  --state-dir "$TEST_WORK/node-proxy-state" --current-exam "$TEST_WORK" > "$NODE_ARGS_FILE" \
-  || fail "node-runtime-args failed for a node under fake HOME"
+  node "$REPO_ROOT/scripts/lib/exam-sandbox.js" node-runtime-args --stage-dir "$NODE_STAGE" > "$NODE_ARGS_FILE" \
+  || fail "node staging failed for a node under fake HOME"
 mapfile -d '' -t NODE_MOUNT_ARGS < "$NODE_ARGS_FILE"
 NODE_MOUNT_OK=0
 for ((_i = 0; _i < ${#NODE_MOUNT_ARGS[@]}; _i++)); do
-  if [ "${NODE_MOUNT_ARGS[$_i]}" = "--ro-bind" ] && [ "${NODE_MOUNT_ARGS[$((_i + 1))]:-}" = "$NODE_HOME/.local/bin/node" ] \
+  if [ "${NODE_MOUNT_ARGS[$_i]}" = "--ro-bind" ] \
+     && [ "${NODE_MOUNT_ARGS[$((_i + 1))]:-}" = "$NODE_STAGE/node/node" ] \
      && [ "${NODE_MOUNT_ARGS[$((_i + 2))]:-}" = "/opt/node/bin/node" ]; then NODE_MOUNT_OK=1; fi
   case "${NODE_MOUNT_ARGS[$_i]}" in
     "$NODE_HOME/.local"|"$NODE_HOME/.local/")
       fail "node runtime mount lists the whole .local prefix" ;;
-    "$NODE_HOME/.local/"*)
-      [ "${NODE_MOUNT_ARGS[$_i]}" = "$NODE_HOME/.local/bin/node" ] \
-        || fail "node runtime mount lists another .local path: ${NODE_MOUNT_ARGS[$_i]}" ;;
+    "$NODE_HOME"/*)
+      fail "node runtime mounts a host home path: ${NODE_MOUNT_ARGS[$_i]}" ;;
   esac
 done
-assert_eq "$NODE_MOUNT_OK" "1" "node runtime mounts only the executable file at /opt/node/bin/node"
+assert_eq "$NODE_MOUNT_OK" "1" "node runtime binds the STAGED copy at /opt/node/bin/node"
+if [ -e "$NODE_STAGE/node/node" ]; then
+  assert_eq "0" "0" "the staged node copy exists under the exam staging dir"
+else
+  fail "staged node copy missing"
+fi
+if find "$NODE_STAGE" -name "$NODE_LOGIN_MARKER" -print -quit 2>/dev/null | grep -q .; then
+  fail "staging copied a login-like marker file"
+else
+  assert_eq "0" "0" "staging copied no login marker from the fake home"
+fi
 if HOME="$NODE_HOME" node "$REPO_ROOT/scripts/lib/exam-sandbox.js" mount-ok \
-     --src "$NODE_HOME/.local" --state-dir "$TEST_WORK/node-proxy-state" \
-     --current-exam "$TEST_WORK" >/dev/null 2>&1; then
+     --src "$NODE_HOME/.local" --current-exam "$NODE_STAGE" >/dev/null 2>&1; then
   fail "whole .local prefix accepted as a mount source"
 else
-  assert_eq "0" "0" "whole .local prefix refused as a mount source"
+  assert_eq "0" "0" "whole .local prefix refused by the allowlist"
+fi
+if HOME="$NODE_HOME" node "$REPO_ROOT/scripts/lib/exam-sandbox.js" mount-ok \
+     --src "$NODE_HOME/.local/bin/node" --current-exam "$NODE_STAGE" >/dev/null 2>&1; then
+  fail "host home executable accepted as a direct mount source"
+else
+  assert_eq "0" "0" "host home executable refused as a direct mount source (staging is the only way in)"
+fi
+if node "$REPO_ROOT/scripts/lib/exam-sandbox.js" mount-ok --src /usr/local --current-exam "$NODE_STAGE" >/dev/null 2>&1; then
+  fail "/usr/local accepted as a mount source"
+else
+  assert_eq "0" "0" "/usr/local refused by the allowlist"
 fi
 
 # ── no exam flag: host opencode engine launch args stay verbatim ─────────────
@@ -182,8 +204,7 @@ if [ -e "$PAIR_CALLED" ]; then fail "named endpoint missing key still started th
 
 # ── live sealed cases (need bwrap --unshare-net) ─────────────────────────────
 if ! bwrap --die-with-parent --unshare-net --unshare-pid \
-     --ro-bind /usr /usr --ro-bind-try /bin /bin --ro-bind-try /sbin /sbin \
-     --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 --ro-bind-try /etc /etc \
+     --ro-bind /usr/bin /usr/bin --ro-bind /usr/lib /usr/lib \
      --proc /proc --dev /dev --tmpfs /tmp --clearenv --setenv PATH /usr/bin:/bin -- true >/dev/null 2>&1; then
   echo "SKIP live exam sandbox cases: bwrap --unshare-net cannot start here (not a pass)"
   finalize_test
@@ -261,7 +282,7 @@ console.log('ENV_HAS=' + envHas);
 const argvText = process.argv[3] || '';
 console.log('ARGV_HAS=' + (hasToken(argvText) ? 1 : 0));
 let leak = 0;
-const roots = ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc', '/opt', '/sandbox', '/tmp', '/work', '/run/examkey', process.cwd()];
+const roots = ['/usr/bin', '/usr/lib', '/etc', '/opt', '/sandbox', '/tmp', '/work', '/run/examkey', process.cwd()];
 function scanDir(dir, depth) {
   if (leak || depth > 4) return;
   let ents = [];

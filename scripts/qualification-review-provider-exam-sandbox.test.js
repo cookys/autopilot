@@ -124,6 +124,7 @@ async function main() {
           QRP_CLI_KIND: 'claude',
           QRP_CLI_BIN: bin,
           QRP_ENDPOINT: 'qwen_local',
+          AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: url,
           ANTHROPIC_BASE_URL: url,
           QRP_BASE_URL: url,
           QRP_AUTH_TOKEN: otherCloudMarker,

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 'use strict';
-// Unit rules for scripts/lib/exam-sandbox.js: eligibility/refusal, sealed mount
-// arguments, and the host proxy's anthropic service (real key only host-side).
+// Unit rules for scripts/lib/exam-sandbox.js: eligibility/refusal, the round-4
+// mount whitelist, staged runtimes, the per-file /etc, and the host proxy's
+// anthropic service (real key only host-side).
 const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
@@ -12,10 +13,11 @@ const sandbox = require('./exam-sandbox');
 let n = 0;
 const ok = (v, m) => { n += 1; assert.ok(v, m); };
 const eq = (a, b, m) => { n += 1; assert.deepStrictEqual(a, b, m); };
+const throws = (fn, m) => { n += 1; assert.throws(fn, null, m); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'exam-sandbox-test-'));
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'exsbx-'));
   try {
     // Eligibility: only the proxy-capable engines enter the sealed sandbox.
     for (const kind of ['codex', 'grok', 'cursor', 'agy', 'kimi', 'pi', 'qoderclicn', 'claude-native']) {
@@ -26,6 +28,13 @@ async function main() {
     const claudeLogin = sandbox.cliEligibility('claude', { env: {} });
     eq(claudeLogin.eligible, false, 'login-only claude is refused');
     ok(claudeLogin.message.includes(sandbox.REFUSAL_MESSAGE), 'claude refusal names the message');
+    // Anthropic kind without an explicit key source NEVER reads OpenCode's
+    // login file, even when one is present in the home.
+    fs.mkdirSync(path.join(tempRoot, '.local', 'share', 'opencode'), { recursive: true });
+    fs.writeFileSync(path.join(tempRoot, '.local', 'share', 'opencode', 'auth.json'),
+      '{"opencode-go":{"key":"opencode-secret"}}');
+    const claudeNoSource = sandbox.cliEligibility('claude', { env: { HOME: tempRoot } });
+    eq(claudeNoSource.eligible, false, 'claude without a key source is refused, not routed to the opencode login');
     const claudeHttp = sandbox.cliEligibility('claude', {
       env: { QRP_BASE_URL: 'https://example.invalid/anthropic', QRP_AUTH_TOKEN: 'secret-token' },
     });
@@ -42,9 +51,33 @@ async function main() {
     eq(sandbox.opencodeModelSupported('opencode-go/x'), true, 'opencode-go predicate accepts its prefix');
     eq(sandbox.opencodeModelSupported('opencode/x'), false, 'opencode-go predicate rejects another provider');
 
+    // Credential pairing (round 4): half a pair is an error; the exam-explicit
+    // pair wins; tokenless needs an explicit declaration; nothing is stitched.
+    const halfPair = sandbox.claudeUpstream({ QRP_BASE_URL: 'https://example.invalid' });
+    ok(halfPair && /QRP_AUTH_TOKEN/.test(halfPair.error), 'URL without its paired key is an error naming the key');
+    const halfKey = sandbox.claudeUpstream({ QRP_AUTH_TOKEN: 'orphan-key' });
+    ok(halfKey && /QRP_BASE_URL/.test(halfKey.error), 'key without its paired URL is an error naming the URL');
+    const stitched = sandbox.claudeUpstream({
+      QRP_BASE_URL: 'https://example.invalid',
+      ANTHROPIC_AUTH_TOKEN: 'ambient-cloud-key',
+    });
+    ok(stitched && /QRP_AUTH_TOKEN/.test(stitched.error), 'ambient cloud key is not stitched into the exam pair');
+    const explicitPair = sandbox.claudeUpstream({
+      QRP_BASE_URL: 'https://example.invalid', QRP_AUTH_TOKEN: 'exam-key',
+      ANTHROPIC_BASE_URL: 'https://ambient.invalid', ANTHROPIC_AUTH_TOKEN_PLACEHOLDER: '',
+    });
+    eq(explicitPair, { url: 'https://example.invalid', token: 'exam-key', noAuth: false }, 'explicit exam pair wins verbatim');
+    const tokenless = sandbox.claudeUpstream({ QRP_BASE_URL: 'https://example.invalid', QRP_TOKENLESS: '1' });
+    eq(tokenless.noAuth, true, 'QRP_TOKENLESS=1 is the explicit tokenless declaration');
+    const ambientPair = sandbox.claudeUpstream({ ANTHROPIC_BASE_URL: 'https://ambient.invalid', ANTHROPIC_AUTH_TOKEN: 'k' });
+    eq(ambientPair, { url: 'https://ambient.invalid', token: 'k', noAuth: false }, 'ambient pair is used as ONE pair');
+    const ambientHalf = sandbox.claudeUpstream({ ANTHROPIC_BASE_URL: 'https://ambient.invalid' });
+    ok(ambientHalf && /credential/.test(ambientHalf.error), 'ambient URL without its key is refused');
+
     const namedMissing = sandbox.cliEligibility('claude', {
       env: {
         QRP_ENDPOINT: 'qwen_local',
+        AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'https://example.invalid',
         QRP_BASE_URL: 'https://example.invalid',
         QRP_AUTH_TOKEN: 'other-cloud-key',
         ANTHROPIC_AUTH_TOKEN: 'other-cloud-key',
@@ -56,17 +89,25 @@ async function main() {
     const namedOwn = sandbox.cliEligibility('claude', {
       env: {
         QRP_ENDPOINT: 'qwen_local',
-        QRP_BASE_URL: 'https://example.invalid',
+        AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: 'https://example.invalid',
         AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: 'own-endpoint-key',
         QRP_AUTH_TOKEN: 'other-cloud-key',
       },
     });
     eq(namedOwn.eligible, true, 'named endpoint with its own key is eligible');
     eq(namedOwn.upstream.token, 'own-endpoint-key', 'named endpoint uses only its own key');
+    const namedNoUrl = sandbox.cliEligibility('claude', {
+      env: {
+        QRP_ENDPOINT: 'qwen_local',
+        QRP_BASE_URL: 'https://example.invalid',
+        AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: 'own-endpoint-key',
+      },
+    });
+    eq(namedNoUrl.eligible, false, 'named endpoint URL is not stitched from another source');
     const namedNoToken = sandbox.cliEligibility('claude', {
       env: {
         QRP_ENDPOINT: 'glm_local',
-        QRP_BASE_URL: 'http://127.0.0.1:9',
+        AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:9',
         QRP_AUTH_TOKEN: 'other-cloud-key',
       },
     });
@@ -81,18 +122,22 @@ async function main() {
     // Sealed bwrap arguments: no whole-host root bind, network unshared, workdir writable.
     const engineReal = sandbox.resolveExecutable('node');
     const engineArgs = ['run', '--dir', '/work', '--pure', '-m', 'opencode-go/x', '--format', 'json'];
-    const mountOpts = {
-      env: process.env,
-      stateDirs: [path.join(tempRoot, 'proxy-state')],
-      currentExamDirs: [tempRoot],
-    };
-    const nodeRuntime = sandbox.nodeRuntimeMounts(mountOpts);
+    const stageDir = path.join(tempRoot, 'staged');
+    const etcDir = sandbox.prepareEtcDir(path.join(tempRoot, 'etc')).dir;
+    const examRoots = [tempRoot];
+    const nodeRuntime = sandbox.nodeRuntimeMounts({ env: process.env, stageDir, examRoots });
+    const stagedEngine = sandbox.stageRuntimeFile({ src: engineReal, stageDir: path.join(stageDir, 'engine'), name: 'opencode' });
+    const stagedBridge = sandbox.stageRuntimeFile({
+      src: path.join(__dirname, 'exam-key-proxy.js'), stageDir: path.join(stageDir, 'bridge'), name: 'exam-key-proxy.js',
+    });
     const argv = sandbox.buildSealedBwrapArgs({
       bwrapPath: '/usr/bin/bwrap',
       nodeRuntime,
-      ...mountOpts,
-      engineReal,
+      engineSrc: stagedEngine,
       engineName: 'opencode',
+      bridgeSrc: stagedBridge,
+      etcDir,
+      examRoots,
       homeDir: path.join(tempRoot, 'home'),
       workDir: path.join(tempRoot, 'work'),
       socketDir: path.join(tempRoot, 'sock'),
@@ -104,6 +149,11 @@ async function main() {
     ok(argv.includes('--unshare-net'), 'sealed sandbox unshares the network');
     ok(!argv.some((a, i) => a === '--ro-bind' && argv[i + 1] === '/' && argv[i + 2] === '/'),
       'sealed sandbox does not bind the whole host root');
+    ok(!argv.includes('/usr/local') && !argv.some((a) => a === '/usr' || a.startsWith('/usr/,')),
+      'sealed sandbox mounts neither /usr wholesale nor /usr/local');
+    ok(argv.some((a, i) => a === '--ro-bind' && argv[i + 1] === etcDir && argv[i + 2] === '/etc'),
+      '/etc is the prepared per-file copy');
+    ok(argv.some((a, i) => a === '--symlink' && argv[i + 2] === '/bin'), '/bin follows the host symlink');
     const bindAt = argv.indexOf('--bind');
     ok(bindAt >= 0, 'workdir is bound writable');
     ok(argv.lastIndexOf(path.join(tempRoot, 'work')) > 0, 'workdir appears in the bind set');
@@ -119,57 +169,79 @@ async function main() {
     eq(cfg.provider['opencode-go'].options.apiKey, 'fake-key', 'config carries the fake key');
     ok(cfg.provider['opencode-go'].options.baseURL.endsWith('/v1'), 'config points at the local bridge');
 
-    // Narrow node mounts: only the executable (and needed libs), never the install
-    // prefix; sensitive home/login, proxy state and other exam dirs are refused.
+    // Round 4 whitelist: sources outside the allowed system roots and this
+    // exam's own dirs are refused — home, /usr/local, other exams, the repo —
+    // and there is no executable exception any more.
     {
-      const narrowRoot = fs.mkdtempSync(path.join(tempRoot, 'narrow-'));
-      const fakeHome = path.join(narrowRoot, 'home');
+      const examRoot = fs.mkdtempSync(path.join(tempRoot, 'exam-'));
+      // A host-HOME-shaped dir OUTSIDE this exam's own dirs: the allowlist must
+      // refuse it (and anything executable inside it — no executable exception).
+      const fakeHome = path.join(tempRoot, 'host-home');
       const fakeBin = path.join(fakeHome, '.local', 'bin');
       fs.mkdirSync(fakeBin, { recursive: true });
-      fs.mkdirSync(path.join(fakeHome, '.local', 'share', 'opencode'), { recursive: true });
       const fakeNode = path.join(fakeBin, 'node');
       fs.writeFileSync(fakeNode, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-      const loginFile = path.join(fakeHome, '.local', 'share', 'opencode', 'auth.json');
-      fs.writeFileSync(loginFile, 'fake-login-marker');
-      const stateDir = path.join(narrowRoot, 'proxy-state');
-      const otherExam = path.join(narrowRoot, 'other-exam');
-      fs.mkdirSync(stateDir);
-      fs.mkdirSync(otherExam);
-      const env = { ...process.env, HOME: fakeHome, PATH: `${fakeBin}:${process.env.PATH}` };
-      const opts = {
-        env, stateDirs: [stateDir], otherExamDirs: [otherExam], scanOtherExams: false,
-        currentExamDirs: [narrowRoot],
-      };
-      const rt = sandbox.nodeRuntimeMounts(opts);
-      eq(rt.mounts.some((m) => m.src === fakeNode && m.dest === '/opt/node/bin/node'), true,
-        'node executable itself is mounted');
-      eq(rt.mounts.some((m) => m.src === path.dirname(fakeBin) || m.src === fakeBin), false,
-        'node install prefix / .local directory is never mounted');
-      ok(!rt.mounts.some((m) => m.src === loginFile || loginFile.startsWith(`${m.src}${path.sep}`)),
-        'login file never enters the mount list');
-      const narrowArgv = sandbox.buildSealedBwrapArgs({
-        bwrapPath: '/usr/bin/bwrap', nodeRuntime: rt, ...opts,
-        engineReal: fakeNode, engineName: 'fake', homeDir: '', workDir: '', socketDir: '',
-        env: {}, cwd: '/tmp', enginePath: '/opt/exam-bin/fake', engineArgs: [],
-      });
-      ok(narrowArgv.some((a, i) => a === '--ro-bind' && narrowArgv[i + 1] === fakeNode && narrowArgv[i + 2] === '/opt/node/bin/node'),
-        'sealed argv binds only the node executable file');
-      ok(!narrowArgv.includes(path.dirname(fakeBin)),
-        'sealed argv has no .local prefix bind');
-      ok(!narrowArgv.some((a) => a.startsWith(narrowRoot) && a !== fakeNode && a.includes(`${path.sep}.local`)),
-        'no .local path from the install tree is mounted');
-      const allowedExec = sandbox.assertMountSourceAllowed(fakeNode, { ...opts, executable: true });
-      eq(allowedExec, sandbox.resolveExecutable(fakeNode), 'executable under home is allowed as a single file');
+      const opts = { examRoots: [examRoot] };
+      const otherExam = path.join(tempRoot, 'other-exam');
+      fs.mkdirSync(otherExam, { recursive: true });
+      const examFile = path.join(examRoot, 'probe-bin');
+      fs.writeFileSync(examFile, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      eq(sandbox.assertMountSourceAllowed(examFile, opts), fs.realpathSync(examFile),
+        'a source inside this exam’s own dirs resolves and passes');
+      ok(sandbox.assertMountSourceAllowed('/usr/bin/env', opts).startsWith('/usr/'),
+        'a source under an allowed system root passes (resolved real path)');
       for (const [label, badSrc] of [
-        ['.local prefix', path.join(fakeHome, '.local')],
-        ['login file', loginFile],
-        ['proxy state dir', stateDir],
+        ['home dir', fakeHome],
+        ['executable under home', fakeNode],
+        ['/usr/local', '/usr/local'],
+        ['/opt', '/opt'],
+        ['/etc wholesale', '/etc'],
         ['other exam dir', otherExam],
+        ['exam proxy state', path.join(tempRoot, 'proxy-state')],
+        ['whole root', '/'],
       ]) {
-        let threw = false;
-        try { sandbox.assertMountSourceAllowed(badSrc, opts); } catch { threw = true; }
-        ok(threw, `${label} is refused as a mount source`);
+        throws(() => sandbox.assertMountSourceAllowed(badSrc, opts), `${label} is refused as a mount source`);
       }
+      // The staged copy of the same executable IS allowed: staging, not an
+      // executable exception, is what carries an engine inside.
+      const stagedCopy = sandbox.stageRuntimeFile({ src: fakeNode, stageDir: path.join(examRoot, 'staged'), name: 'node' });
+      eq(sandbox.assertMountSourceAllowed(stagedCopy, opts), fs.realpathSync(stagedCopy),
+        'the staged copy under the exam dir passes the allowlist');
+    }
+
+    // Staging safeguards: login-like names stop the copy; trees keep symlinks
+    // unresolved (nothing outside the tree is followed).
+    {
+      const treeRoot = path.join(tempRoot, 'install-tree');
+      const binDir = path.join(treeRoot, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(binDir, 'engine'), 'engine-bytes', { mode: 0o755 });
+      fs.writeFileSync(path.join(treeRoot, 'auth.json'), '{"key":"must-not-copy"}', { mode: 0o600 });
+      throws(() => sandbox.stageRuntimeTree({ src: treeRoot, stageDir: path.join(tempRoot, 'stage-a'), name: 'tree' }),
+        'an install tree containing auth.json is refused');
+      fs.unlinkSync(path.join(treeRoot, 'auth.json'));
+      const outside = path.join(tempRoot, 'outside-secret');
+      fs.writeFileSync(outside, 'secret-bytes');
+      fs.symlinkSync(outside, path.join(treeRoot, 'linked-secret'));
+      const stagedTree = sandbox.stageRuntimeTree({ src: treeRoot, stageDir: path.join(tempRoot, 'stage-b'), name: 'tree' });
+      ok(fs.existsSync(path.join(stagedTree, 'bin', 'engine')), 'tree contents are staged');
+      ok(fs.lstatSync(path.join(stagedTree, 'linked-secret')).isSymbolicLink(),
+        'a symlink pointing outside the tree is kept as a link, not followed');
+      throws(() => sandbox.stageRuntimeFile({ src: outside, stageDir: path.join(tempRoot, 'stage-c'), name: 'credentials' }),
+        'a login-like staged name is refused');
+    }
+
+    // The prepared /etc: generated passwd/group, empty resolv.conf, host
+    // entries copied — and nothing else (no shadow, no wholesale copy).
+    {
+      const etc = sandbox.prepareEtcDir(path.join(tempRoot, 'etc-check')).dir;
+      const passwd = fs.readFileSync(path.join(etc, 'passwd'), 'utf8');
+      ok(/root:x:0:0/.test(passwd), 'generated passwd has root');
+      ok(!passwd.includes(':x:0:0:root:/root'), 'generated passwd is not the host’s');
+      eq(fs.readFileSync(path.join(etc, 'resolv.conf'), 'utf8'), '', 'resolv.conf is empty');
+      ok(fs.existsSync(path.join(etc, 'nsswitch.conf')), 'nsswitch.conf is copied from the host');
+      ok(!fs.existsSync(path.join(etc, 'shadow')), 'shadow is not copied');
+      ok(!fs.existsSync(path.join(etc, 'sudoers')), 'sudoers is not copied');
     }
 
     // Host proxy anthropic service: strips the fake key, injects the real bearer host-side.
@@ -185,7 +257,7 @@ async function main() {
     });
     await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
     const real = 'fake-marker-anthropic-test';
-    const root = fs.mkdtempSync(path.join(tempRoot, 'proxy-'));
+    const root = fs.mkdtempSync(path.join(tempRoot, 'px-'));
     const proxy = sandbox.startHostProxy({
       rootDir: root,
       service: 'anthropic',
@@ -218,7 +290,7 @@ async function main() {
     proxy.stop();
 
     // No-auth tokenless upstream: fake key is required locally, no authorization upstream.
-    const root2 = fs.mkdtempSync(path.join(tempRoot, 'proxy2-'));
+    const root2 = fs.mkdtempSync(path.join(tempRoot, 'px2-'));
     const proxy2 = sandbox.startHostProxy({
       rootDir: root2,
       service: 'anthropic',

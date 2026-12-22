@@ -1909,6 +1909,8 @@ fi
 # escalated: one [intake] step=handin line on the task and no further automatic dispatch.
 run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispatch
   local prompt_file="$1"; shift
+  IMPL_REDISPATCH=0
+  [ "${AUTOPILOT_HETERO_REUSE_BRANCH:-}" = "1" ] && IMPL_REDISPATCH=1
   IMPL_LOG="$(mktemp -t ticket-run-impl-XXXXXX.log)"
   IMPL_STARTED="$(now_iso)"
   local impl_args=(--fleet-task "$FLEET_TASK" --branch "$BRANCH" --base "$BASE"
@@ -2416,10 +2418,14 @@ resolve_tip() {
 # $BRANCH onto it. Later review, tests and merge then read this sha. A commit that
 # does not resolve, is not a descendant, or cannot fast-forward ends the run.
 adopt_round_commit() {
-  [ "${ROUNDS:-0}" -ge 2 ] || return 0
+  [ "${ROUNDS:-0}" -ge 2 ] || [ "${IMPL_REDISPATCH:-0}" -eq 1 ] || return 0
   [ -n "${COMMIT:-}" ] || return 0
   local prev resolved tip wt_list line cur checked_out ff_out
-  prev="${HEAD_SHA:-}"
+  if [ "${ROUNDS:-0}" -lt 2 ]; then
+    prev="$(git_t rev-parse --verify --quiet "refs/heads/${BRANCH}^{commit}" 2>/dev/null)" || prev=""
+  else
+    prev="${HEAD_SHA:-}"
+  fi
   resolved="$(git_t rev-parse --verify --quiet "${COMMIT}^{commit}" 2>/dev/null)" || resolved=""
   if [[ ! "$resolved" =~ ^[0-9a-f]{40}$ ]]; then
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
@@ -2462,6 +2468,12 @@ adopt_round_commit() {
   fi
   return 0
 }
+# A round-1 timeout/no_op re-dispatch may commit on a suffixed candidate ref while
+# $BRANCH still names the attempt's old tip; adopt the re-dispatched commit before
+# review/tests/merge read the branch tip.
+if [ "$FROM_BRANCH" -ne 1 ] && [ "${IMPL_PROCEEDS:-0}" -eq 1 ]; then
+  adopt_round_commit
+fi
 make_diff_file() { # <log> — sets DIFF_FILE from base...tip; returns 1 on git failure
   BASE_SHA="$(git_t rev-parse "${BASE:-}" 2>/dev/null)" || return 1
   DIFF_FILE="$(mktemp -t ticket-run-diff-XXXXXX.diff)"

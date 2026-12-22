@@ -23,6 +23,11 @@
 #   (8) tool links outside        — not run (realpath must stay under the worktree)
 #   (9) negative control A        — mutant copy with the cleanup() call removed: (1) goes red
 #  (10) negative control B        — mutant copy with the content check removed: (7) goes red
+#  (11) closeout reached before the runner-tree check is defined — kept/not_ready, no noise
+#
+# The dispatches are independent (own repo, runs dir, count file) and run in the background
+# together: each one is fork-heavy and takes tens of seconds on a busy host. Assertions stay
+# in the main shell, after the wait.
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \
@@ -95,8 +100,6 @@ EOF
 chmod +x "$STUB_FAIL"
 STUB_MODIFY="$(mk_stub "$TEST_TMP/grok-modify" 'echo feature > feature.txt' 'echo "# tampered by the engine" >> deploy/target-release.sh')"
 STUB_SLOW="$(mk_stub "$TEST_TMP/grok-slow" 'sleep 5' 'echo ok > ok.txt')"
-# the outside-link stub replaces the tool with a symlink to an executable OUTSIDE the worktree
-STUB_SYMLINK="$(mk_stub "$TEST_TMP/grok-symlink" 'echo feature > feature.txt' "ln -sf '$TOOL_OUTSIDE' deploy/target-release.sh")"
 
 last_json() { printf '%s\n' "$1" | grep '^{' | tail -n 1; }
 jget() { node -e 'const o=JSON.parse(process.argv[1]);let v=o;for(const k of process.argv[2].split("."))v=v?.[k];process.stdout.write(v===undefined||v===null?"":String(v))' "$1" "$2"; }
@@ -118,6 +121,7 @@ setup_repo() {
     cp "$tool" "$dir/deploy/target-release.sh"
     chmod +x "$dir/deploy/target-release.sh"
   fi
+  echo base > "$dir/base.txt"
   git -C "$dir" add -A
   git -C "$dir" commit -q -m base
 }
@@ -142,6 +146,34 @@ run_inline() {
     --branch "$branch" --prompt-file "$PROMPT" "$@" 2>"$runs/dispatch.stderr")
 }
 
+# start <case> <cmd...> — run one dispatch in the background; stdout and rc land in files.
+# collect <case> — wait for it, then set OUT / RUN_RC / J.
+declare -A CASE_PID=()
+start() {
+  local c="$1"; shift
+  ( "$@" >"$TEST_TMP/$c.out"; echo "$?" >"$TEST_TMP/$c.rc" ) &
+  CASE_PID[$c]=$!
+}
+collect() {
+  wait "${CASE_PID[$1]}" 2>/dev/null || true
+  OUT="$(cat "$TEST_TMP/$1.out" 2>/dev/null)"
+  RUN_RC="$(cat "$TEST_TMP/$1.rc" 2>/dev/null)"
+  J="$(last_json "$OUT")"
+}
+
+# mutant_tree <dir> — a tree the rail can run from: every repo entry is a link, scripts/
+# is a real directory of links, and dispatch-hetero.sh is a real copy to be mutated.
+# (A lone copy cannot source scripts/lib and dies early, which would pass (9) vacuously.)
+mutant_tree() {
+  local dir="$1" e
+  mkdir -p "$dir/scripts"
+  for e in "$REPO_ROOT"/*; do [ "${e##*/}" = scripts ] || ln -s "$e" "$dir/${e##*/}"; done
+  for e in "$REPO_ROOT"/scripts/*; do
+    [ "${e##*/}" = dispatch-hetero.sh ] || ln -s "$e" "$dir/scripts/${e##*/}"
+  done
+  cp "$SCRIPT" "$dir/scripts/dispatch-hetero.sh"; chmod +x "$dir/scripts/dispatch-hetero.sh"
+}
+
 # =====================================================================
 # (1) inline success: the tool is called exactly once, with the FULL
 # worktree path; exit code and result are as without the tool.
@@ -149,16 +181,7 @@ run_inline() {
 R1="$TEST_TMP/c1"; setup_repo "$R1/repo" "$TOOL_OK"
 C1="$TEST_TMP/c1/count"; RUNS1="$TEST_TMP/c1/runs"; W1="$TEST_TMP/c1/wts"
 mkdir -p "$R1"
-OUT="$(run_inline "$SCRIPT" "$R1/repo" "$W1" "$STUB_OK" "$RUNS1" "$C1" feat-ok)"
-RUN_RC=$?
-J="$(last_json "$OUT")"
-assert_eq "$RUN_RC" "0" "(1) inline success exit code (same as without the tool)"
-assert_eq "$(jget "$J" status)" "committed" "(1) status committed"
-assert_eq "$(wc -l < "$C1" 2>/dev/null || echo 0)" "1" "(1) tool called exactly once"
-assert_eq "$(head -n 1 "$C1")" "$(jget "$J" path)" "(1) tool received the full worktree path"
-assert_eq "$(manifest_get "$RUNS1" target_release.tool)" "target-release" "(1) manifest target_release.tool"
-assert_eq "$(manifest_get "$RUNS1" target_release.result)" "removed" "(1) manifest verdict from the tool"
-assert_eq "$(manifest_get "$RUNS1" target_release.path)" "$(jget "$J" path)" "(1) manifest path is the full worktree path"
+start c1 run_inline "$SCRIPT" "$R1/repo" "$W1" "$STUB_OK" "$RUNS1" "$C1" feat-ok
 
 # =====================================================================
 # (2) inline engine failure: the sweep still runs exactly once; the exit
@@ -166,12 +189,7 @@ assert_eq "$(manifest_get "$RUNS1" target_release.path)" "$(jget "$J" path)" "(1
 # =====================================================================
 R2="$TEST_TMP/c2"; setup_repo "$R2/repo" "$TOOL_OK"
 C2="$TEST_TMP/c2/count"; RUNS2="$TEST_TMP/c2/runs"; W2="$TEST_TMP/c2/wts"; mkdir -p "$R2"
-OUT="$(run_inline "$SCRIPT" "$R2/repo" "$W2" "$STUB_FAIL" "$RUNS2" "$C2" feat-fail)"
-RUN_RC=$?
-J="$(last_json "$OUT")"
-assert_eq "$RUN_RC" "1" "(2) engine failure exit code (same as without the tool)"
-assert_eq "$(jget "$J" status)" "failure" "(2) status failure"
-assert_eq "$(wc -l < "$C2" 2>/dev/null || echo 0)" "1" "(2) tool called exactly once on failure"
+start c2 run_inline "$SCRIPT" "$R2/repo" "$W2" "$STUB_FAIL" "$RUNS2" "$C2" feat-fail
 
 # =====================================================================
 # (3) detached success: the detached CHILD is the real closer and makes
@@ -180,21 +198,94 @@ assert_eq "$(wc -l < "$C2" 2>/dev/null || echo 0)" "1" "(2) tool called exactly 
 R3="$TEST_TMP/c3"; setup_repo "$R3/repo" "$TOOL_OK"
 C3="$TEST_TMP/c3/count"; RUNS3="$TEST_TMP/c3/runs"; W3="$TEST_TMP/c3/wts"; mkdir -p "$R3" "$RUNS3" "$W3"
 LEDGER3="$TEST_TMP/c3/ledger.jsonl"; bash "$LEDGER_SH" init --ledger "$LEDGER3" >/dev/null
-(
-  cd "$R3/repo"
+run_detached3() {
+  cd "$R3/repo" || return 1
   DISPATCH_HEARTBEAT_SECS=1 TR_TEST_COUNT_FILE="$C3" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS3" \
   env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
   "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
     --grok-bin "$STUB_OK" --worktree-parent "$W3" --context-window off \
     --branch feat/detach --prompt-file "$PROMPT" --ledger "$LEDGER3" --run-id trd3 --stage implement \
     >"$RUNS3/wrapper.out" 2>"$RUNS3/wrapper.err"
-)
-RUN_RC=$?
-J="$(last_json "$(cat "$RUNS3/wrapper.out")")"
-assert_eq "$RUN_RC" "0" "(3) detached success exit code (same as without the tool)"
-assert_eq "$(jget "$J" status)" "committed" "(3) relayed status committed"
-assert_eq "$(wc -l < "$C3" 2>/dev/null || echo 0)" "1" "(3) exactly one call (child only, not child+parent)"
-assert_eq "$(manifest_get "$RUNS3" target_release.result)" "removed" "(3) manifest verdict from the child's run"
+}
+start c3 run_detached3
+
+# =====================================================================
+# (5) no tool in the worktree: not called, and the record carries no
+# error (result kept, reason tool_missing).
+# =====================================================================
+R5="$TEST_TMP/c5"; setup_repo "$R5/repo" "-"
+C5="$TEST_TMP/c5/count"; RUNS5="$TEST_TMP/c5/runs"; W5="$TEST_TMP/c5/wts"; mkdir -p "$R5"
+start c5 run_inline "$SCRIPT" "$R5/repo" "$W5" "$STUB_OK" "$RUNS5" "$C5" feat-notool
+
+# =====================================================================
+# (6) stuck tool: the seam var shortens the 60s timeout (only under
+# AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1); the dispatch finishes in time,
+# the exit code is unchanged, the record is result=error reason=timeout.
+# =====================================================================
+R6="$TEST_TMP/c6"; setup_repo "$R6/repo" "$TOOL_STUCK"
+C6="$TEST_TMP/c6/count"; RUNS6="$TEST_TMP/c6/runs"; W6="$TEST_TMP/c6/wts"; mkdir -p "$R6"
+AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 HETERO_TEST_TARGET_RELEASE_TIMEOUT=1 \
+  start c6 run_inline "$SCRIPT" "$R6/repo" "$W6" "$STUB_OK" "$RUNS6" "$C6" feat-stuck
+
+# =====================================================================
+# (7) engine modified the tool: on-disk bytes no longer match the base
+# commit's copy — not run, reason modified.
+# =====================================================================
+R7="$TEST_TMP/c7"; setup_repo "$R7/repo" "$TOOL_OK"
+C7="$TEST_TMP/c7/count"; RUNS7="$TEST_TMP/c7/runs"; W7="$TEST_TMP/c7/wts"; mkdir -p "$R7"
+start c7 run_inline "$SCRIPT" "$R7/repo" "$W7" "$STUB_MODIFY" "$RUNS7" "$C7" feat-modified
+
+# =====================================================================
+# (8) the tool is a symlink pointing outside the worktree: not run
+# (the real path must stay under the worktree). The link is in the base
+# commit: an engine-ADDED symlink is refused earlier by the content gate
+# (boundary_rejected, unsafe_commit_content) and would not test this.
+# =====================================================================
+R8="$TEST_TMP/c8"; setup_repo "$R8/repo" "-"
+mkdir -p "$R8/repo/deploy"; ln -s "$TOOL_OUTSIDE" "$R8/repo/deploy/target-release.sh"; chmod +x "$TOOL_OUTSIDE"
+git -C "$R8/repo" add -A; git -C "$R8/repo" commit -q -m link
+C8="$TEST_TMP/c8/count"; RUNS8="$TEST_TMP/c8/runs"; W8="$TEST_TMP/c8/wts"; mkdir -p "$R8"
+start c8 run_inline "$SCRIPT" "$R8/repo" "$W8" "$STUB_OK" "$RUNS8" "$C8" feat-symlink
+
+# =====================================================================
+# (9) negative control A: mutant copy with the cleanup() call removed.
+# Case (1)'s flow must then go red: the tool is never called.
+# =====================================================================
+mutant_tree "$TEST_TMP/mutant-a"; MUT_A="$TEST_TMP/mutant-a/scripts/dispatch-hetero.sh"
+node -e '
+const fs = require("fs");
+const f = process.argv[1];
+const s = fs.readFileSync(f, "utf8");
+const i = s.indexOf("  target_release_step || true");
+if (i < 0) { console.error("mutant A: call site not found"); process.exit(1); }
+fs.writeFileSync(f, s.slice(0, i) + s.slice(i).replace("  target_release_step || true\n", ""));
+' "$MUT_A" || fail "(9) mutant A was not produced"
+R9="$TEST_TMP/c9"; setup_repo "$R9/repo" "$TOOL_OK"
+C9="$TEST_TMP/c9/count"; RUNS9="$TEST_TMP/c9/runs"; W9="$TEST_TMP/c9/wts"; mkdir -p "$R9"
+start c9 run_inline "$MUT_A" "$R9/repo" "$W9" "$STUB_OK" "$RUNS9" "$C9" feat-negcall
+
+# =====================================================================
+# (10) negative control B: mutant copy with the base-commit content
+# check removed. Case (7)'s flow must then go red: the modified tool
+# runs anyway.
+# =====================================================================
+mutant_tree "$TEST_TMP/mutant-b"; MUT_B="$TEST_TMP/mutant-b/scripts/dispatch-hetero.sh"
+node -e '
+const fs = require("fs");
+const f = process.argv[1];
+let s = fs.readFileSync(f, "utf8");
+const block = [
+  "  if [ -z \"$file_hash\" ] || [ -z \"$base_hash\" ] || [ \"$file_hash\" != \"$base_hash\" ]; then",
+  "    _target_release_record kept modified \"$wt_real\"; return 0",
+  "  fi",
+].join("\n");
+if (!s.includes(block)) { console.error("mutant B: content-check block not found"); process.exit(1); }
+s = s.replace(block, "  : # content check removed by negative control B");
+fs.writeFileSync(f, s);
+' "$MUT_B" || fail "(10) mutant B was not produced"
+R10="$TEST_TMP/c10"; setup_repo "$R10/repo" "$TOOL_OK"
+C10="$TEST_TMP/c10/count"; RUNS10="$TEST_TMP/c10/runs"; W10="$TEST_TMP/c10/wts"; mkdir -p "$R10"
+start c10 run_inline "$MUT_B" "$R10/repo" "$W10" "$STUB_MODIFY" "$RUNS10" "$C10" feat-negcheck
 
 # =====================================================================
 # (4) detached mode, parent SIGTERM: the child survives, lands the
@@ -213,12 +304,12 @@ env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
   >"$RUNS4/wrapper.out" 2>"$RUNS4/wrapper.err" &
 WRAPPER_PID=$!
 cd "$_prev_pwd"
-poll_until 30 grep -q '"kind":"heartbeat"' "$LEDGER4" \
+poll_until 180 grep -q '"kind":"heartbeat"' "$LEDGER4" \
   || fail "(4) detached worker never heartbeated before SIGTERM (wrapper: $(tail -n 5 "$RUNS4/wrapper.err" 2>/dev/null | tr '\n' ' '))"
 kill -TERM "$WRAPPER_PID" 2>/dev/null || true
 wait "$WRAPPER_PID" 2>/dev/null || true
 RESULT4="${LEDGER4}.results/trd4.implement.result.json"
-if ! poll_until 30 test -f "$RESULT4"; then
+if ! poll_until 180 test -f "$RESULT4"; then
   fail "(4) detached child never landed its result after the parent TERM (child stderr: $(tail -n 5 "$RUNS4/wrapper.err" 2>/dev/null | tr '\n' ' '))"
 fi
 J="$(last_json "$(cat "$RESULT4")")"
@@ -227,107 +318,67 @@ assert_eq "$(wc -l < "$C4" 2>/dev/null || echo 0)" "1" "(4) the child made the o
 assert_eq "$(manifest_get "$RUNS4" target_release.result)" "removed" "(4) manifest verdict after the TERM interrupt"
 
 # =====================================================================
-# (5) no tool in the worktree: not called, and the record carries no
-# error (result kept, reason tool_missing).
+# Collect and assert.
 # =====================================================================
-R5="$TEST_TMP/c5"; setup_repo "$R5/repo" "-"
-C5="$TEST_TMP/c5/count"; RUNS5="$TEST_TMP/c5/runs"; W5="$TEST_TMP/c5/wts"; mkdir -p "$R5"
-OUT="$(run_inline "$SCRIPT" "$R5/repo" "$W5" "$STUB_OK" "$RUNS5" "$C5" feat-notool)"
-RUN_RC=$?
-J="$(last_json "$OUT")"
+collect c1
+assert_eq "$RUN_RC" "0" "(1) inline success exit code (same as without the tool)"
+assert_eq "$(jget "$J" status)" "committed" "(1) status committed"
+assert_eq "$(wc -l < "$C1" 2>/dev/null || echo 0)" "1" "(1) tool called exactly once"
+assert_eq "$(head -n 1 "$C1")" "$(jget "$J" path)" "(1) tool received the full worktree path"
+assert_eq "$(manifest_get "$RUNS1" target_release.tool)" "target-release" "(1) manifest target_release.tool"
+assert_eq "$(manifest_get "$RUNS1" target_release.result)" "removed" "(1) manifest verdict from the tool"
+assert_eq "$(manifest_get "$RUNS1" target_release.path)" "$(jget "$J" path)" "(1) manifest path is the full worktree path"
+collect c2
+assert_eq "$RUN_RC" "1" "(2) engine failure exit code (same as without the tool)"
+assert_eq "$(jget "$J" status)" "failure" "(2) status failure"
+assert_eq "$(wc -l < "$C2" 2>/dev/null || echo 0)" "1" "(2) tool called exactly once on failure"
+collect c3
+J="$(last_json "$(cat "$RUNS3/wrapper.out")")"
+assert_eq "$RUN_RC" "0" "(3) detached success exit code (same as without the tool)"
+assert_eq "$(jget "$J" status)" "committed" "(3) relayed status committed"
+assert_eq "$(wc -l < "$C3" 2>/dev/null || echo 0)" "1" "(3) exactly one call (child only, not child+parent)"
+assert_eq "$(manifest_get "$RUNS3" target_release.result)" "removed" "(3) manifest verdict from the child's run"
+collect c5
 assert_eq "$RUN_RC" "0" "(5) no-tool exit code (same as without the tool)"
 assert_eq "$(jget "$J" status)" "committed" "(5) status committed"
 [ ! -e "$C5" ] || fail "(5) the tool was called although the worktree carries no deploy/target-release.sh"
 assert_eq "$(manifest_get "$RUNS5" target_release.result)" "kept" "(5) record has no error (result kept)"
 assert_eq "$(manifest_get "$RUNS5" target_release.reason)" "tool_missing" "(5) skip reason recorded"
-
-# =====================================================================
-# (6) stuck tool: the seam var shortens the 60s timeout (only under
-# AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1); the dispatch finishes in time,
-# the exit code is unchanged, the record is result=error reason=timeout.
-# =====================================================================
-R6="$TEST_TMP/c6"; setup_repo "$R6/repo" "$TOOL_STUCK"
-C6="$TEST_TMP/c6/count"; RUNS6="$TEST_TMP/c6/runs"; W6="$TEST_TMP/c6/wts"; mkdir -p "$R6"
-OUT="$(AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 HETERO_TEST_TARGET_RELEASE_TIMEOUT=1 \
-  run_inline "$SCRIPT" "$R6/repo" "$W6" "$STUB_OK" "$RUNS6" "$C6" feat-stuck)"
-RUN_RC=$?
-J="$(last_json "$OUT")"
+collect c6
 assert_eq "$RUN_RC" "0" "(6) stuck tool: dispatch exit code unchanged"
 assert_eq "$(jget "$J" status)" "committed" "(6) status committed"
 assert_eq "$(wc -l < "$C6" 2>/dev/null || echo 0)" "0" "(6) the stuck tool never finished"
 assert_eq "$(manifest_get "$RUNS6" target_release.result)" "error" "(6) record is result=error"
 assert_eq "$(manifest_get "$RUNS6" target_release.reason)" "timeout" "(6) record reason is timeout"
-
-# =====================================================================
-# (7) engine modified the tool: on-disk bytes no longer match the base
-# commit's copy — not run, reason modified.
-# =====================================================================
-R7="$TEST_TMP/c7"; setup_repo "$R7/repo" "$TOOL_OK"
-C7="$TEST_TMP/c7/count"; RUNS7="$TEST_TMP/c7/runs"; W7="$TEST_TMP/c7/wts"; mkdir -p "$R7"
-OUT="$(run_inline "$SCRIPT" "$R7/repo" "$W7" "$STUB_MODIFY" "$RUNS7" "$C7" feat-modified)"
-RUN_RC=$?
-J="$(last_json "$OUT")"
+collect c7
 assert_eq "$RUN_RC" "0" "(7) modified-tool exit code (same as without the tool)"
 assert_eq "$(wc -l < "$C7" 2>/dev/null || echo 0)" "0" "(7) the engine-modified tool was not run"
 assert_eq "$(manifest_get "$RUNS7" target_release.result)" "kept" "(7) record has no error"
 assert_eq "$(manifest_get "$RUNS7" target_release.reason)" "modified" "(7) skip reason is modified"
-
-# =====================================================================
-# (8) the tool is a symlink pointing outside the worktree: not run
-# (the real path must stay under the worktree).
-# =====================================================================
-R8="$TEST_TMP/c8"; setup_repo "$R8/repo" "$TOOL_OK"
-C8="$TEST_TMP/c8/count"; RUNS8="$TEST_TMP/c8/runs"; W8="$TEST_TMP/c8/wts"; mkdir -p "$R8"
-OUT="$(run_inline "$SCRIPT" "$R8/repo" "$W8" "$STUB_SYMLINK" "$RUNS8" "$C8" feat-symlink)"
-RUN_RC=$?
-J="$(last_json "$OUT")"
+collect c8
 assert_eq "$RUN_RC" "0" "(8) outside-symlink exit code (same as without the tool)"
 assert_eq "$(wc -l < "$C8" 2>/dev/null || echo 0)" "0" "(8) the outside-pointing link was not run"
 assert_eq "$(manifest_get "$RUNS8" target_release.result)" "kept" "(8) record has no error"
 assert_eq "$(manifest_get "$RUNS8" target_release.reason)" "outside_worktree" "(8) skip reason is outside_worktree"
-
-# =====================================================================
-# (9) negative control A: mutant copy with the cleanup() call removed.
-# Case (1)'s flow must then go red: the tool is never called.
-# =====================================================================
-MUT_A="$TEST_TMP/mutant-nocall.sh"; cp "$SCRIPT" "$MUT_A"; chmod +x "$MUT_A"
-node -e '
-const fs = require("fs");
-const f = process.argv[1];
-const s = fs.readFileSync(f, "utf8");
-const i = s.indexOf("  target_release_step || true");
-if (i < 0) { console.error("mutant A: call site not found"); process.exit(1); }
-fs.writeFileSync(f, s.slice(0, i) + s.slice(i).replace("  target_release_step || true\n", ""));
-' "$MUT_A" || fail "(9) mutant A was not produced"
-R9="$TEST_TMP/c9"; setup_repo "$R9/repo" "$TOOL_OK"
-C9="$TEST_TMP/c9/count"; RUNS9="$TEST_TMP/c9/runs"; W9="$TEST_TMP/c9/wts"; mkdir -p "$R9"
-OUT="$(run_inline "$MUT_A" "$R9/repo" "$W9" "$STUB_OK" "$RUNS9" "$C9" feat-negcall)"
+collect c9
+# committed first: a mutant that dies early also never calls the tool.
+assert_eq "$(jget "$J" status)" "committed" "(9) NEG-CONTROL: the mutant still dispatches"
 assert_eq "$(wc -l < "$C9" 2>/dev/null || echo 0)" "0" \
   "(9) NEG-CONTROL: without the cleanup() call the tool is never invoked (red as expected)"
-
-# =====================================================================
-# (10) negative control B: mutant copy with the base-commit content
-# check removed. Case (7)'s flow must then go red: the modified tool
-# runs anyway.
-# =====================================================================
-MUT_B="$TEST_TMP/mutant-nocheck.sh"; cp "$SCRIPT" "$MUT_B"; chmod +x "$MUT_B"
-node -e '
-const fs = require("fs");
-const f = process.argv[1];
-let s = fs.readFileSync(f, "utf8");
-const block = [
-  "  if [ -z \"$file_hash\" ] || [ -z \"$base_hash\" ] || [ \"$file_hash\" != \"$base_hash\" ]; then",
-  "    _target_release_record kept modified \"$wt_real\"; return 0",
-  "  fi",
-].join("\n");
-if (!s.includes(block)) { console.error("mutant B: content-check block not found"); process.exit(1); }
-s = s.replace(block, "  : # content check removed by negative control B");
-fs.writeFileSync(f, s);
-' "$MUT_B" || fail "(10) mutant B was not produced"
-R10="$TEST_TMP/c10"; setup_repo "$R10/repo" "$TOOL_OK"
-C10="$TEST_TMP/c10/count"; RUNS10="$TEST_TMP/c10/runs"; W10="$TEST_TMP/c10/wts"; mkdir -p "$R10"
-OUT="$(run_inline "$MUT_B" "$R10/repo" "$W10" "$STUB_MODIFY" "$RUNS10" "$C10" feat-negcheck)"
+collect c10
 assert_eq "$(wc -l < "$C10" 2>/dev/null || echo 0)" "1" \
   "(10) NEG-CONTROL: without the content check the engine-modified tool runs (red as expected)"
+
+# =====================================================================
+# (11) an exit during startup reaches the closeout before
+# _runner_tree_live_pids is defined: kept / not_ready, nothing on stderr.
+# Driven on the two functions lifted from the rail (the signal window itself
+# cannot be hit deterministically).
+# =====================================================================
+EARLY="$TEST_TMP/early.sh"
+awk '/^(_target_release_record|target_release_step)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' "$SCRIPT" > "$EARLY"
+OUT="$(OUTCOME_WT="$R1/repo" bash -c 'set -uo pipefail; . "$1"; target_release_step; printf "%s" "$MANIFEST_TARGET_RELEASE_JSON"' bash "$EARLY" 2>"$TEST_TMP/early.err")"
+assert_eq "$(jget "$OUT" result)/$(jget "$OUT" reason)" "kept/not_ready" "(11) early closeout keeps the build output and says why"
+assert_eq "$(cat "$TEST_TMP/early.err")" "" "(11) early closeout prints nothing"
 
 finalize_test

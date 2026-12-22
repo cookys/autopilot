@@ -1859,7 +1859,8 @@ _target_release_record() {
   ' 2>/dev/null)" || rec=""
   [ -n "$rec" ] || rec="{\"tool\":\"target-release\",\"path\":\"$(printf '%s' "$p" | sed 's/\\/\\\\/g; s/"/\\"/g')\",\"result\":\"$r\",\"reason\":\"$(printf '%s' "$reason" | sed 's/\\/\\\\/g; s/"/\\"/g')\",\"bytes\":0}"
   MANIFEST_TARGET_RELEASE_JSON="$rec"
-  write_manifest >/dev/null 2>&1 || true
+  # An early exit can reach cleanup before write_manifest is defined (bash reads top to bottom).
+  if declare -F write_manifest >/dev/null 2>&1; then write_manifest >/dev/null 2>&1 || true; fi
   return 0
 }
 
@@ -1915,6 +1916,10 @@ target_release_step() {
   [ -f "$tool_real" ] || { _target_release_record kept not_regular "$wt_real"; return 0; }
   [ -x "$tool_real" ] || { _target_release_record kept not_executable "$wt_real"; return 0; }
   # Engine children all gone? Reuse the existing runner-tree check (one bounded ps query).
+  # A signal or refusal during startup reaches cleanup before that function is defined: the
+  # check cannot run, so the build output is kept.
+  declare -F _runner_tree_live_pids >/dev/null 2>&1 \
+    || { _target_release_record kept not_ready "$wt_real"; return 0; }
   prc=0
   pids="$(_runner_tree_live_pids)" || prc=$?
   if [ "$prc" -ne 0 ] || [ -n "${pids//[[:space:]]/}" ]; then
@@ -18058,6 +18063,14 @@ dispatch_detached_run() {
     # the settled record cross the setsid boundary so the child (the real closer) starts with
     # the parent's pre-spawn state and its manifest writes carry the same key.
     declare -p TARGET_RELEASE_DONE MANIFEST_TARGET_RELEASE_JSON 2>/dev/null || true
+    # write_manifest returns early without runs_dir_ensure (repo-identity.sh). The child sources
+    # this state file, not the lib, so the function and its memo cross here: the memo answers
+    # without re-resolving runtime-paths.js next to BASH_SOURCE (which would be the state file).
+    declare -p _RUNS_DIR_MEMO _RUNS_DIR_FAILED 2>/dev/null || true
+    declare -f runs_dir_ensure 2>/dev/null || true
+    # Variables write_manifest reads that nothing above carries: under set -u one missing name
+    # ends the child before it can write a result.
+    declare -p DISPATCH_STARTED_AT PINNED PIN_REASON PIN_REASON_SUPPLIED PROMPT_SHA256_SEALED MODEL_SUBSTITUTED_JSON STRIKE_WRITER_SUPPRESSED_SEAT 2>/dev/null || true
     # H01 registry wiring state + seam (plan 2026-12-18-wt-registry-a01-a02.md step 5): the
     # detached child runs the closeout (dispatch_residue_closeout -> _wt_reg_closeout), so the
     # seam env, the resource identity and the create/activate trace must cross the setsid

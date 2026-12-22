@@ -524,6 +524,7 @@ touch -d '10 days ago' "$CASE19_AGED_LOG"
 (
   export TMPDIR="$CASE19_TMP"
   export AUTOPILOT_TMP_LOG_RETENTION_DAYS=3
+  export AUTOPILOT_RESIDUE_TMP_PRUNE=1
   OUT="$(suite_residue_reap)"
   echo "$OUT" > "$CASE19_TMP/.out"
 )

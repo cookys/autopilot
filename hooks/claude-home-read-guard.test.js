@@ -2594,3 +2594,29 @@ test('deny hint only follows stripped text and handles commit/heredoc spellings'
   const heredocMsg = heredoc.hookSpecificOutput.permissionDecisionReason;
   assert.ok(!heredocMsg.includes(hint), heredocMsg);
 });
+
+test('deny message omits hint for very long commands and returns quickly', () => {
+  const hint = '這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）';
+  const command = `grep -r x ${home}/.claude # ${'git '.repeat(60000)}`;
+  const started = Date.now();
+  const res = call('Bash', { command });
+  const elapsed = Date.now() - started;
+  denied(res);
+  const msg = res.hookSpecificOutput.permissionDecisionReason;
+  assert.match(msg, /觸發字：/);
+  assert.ok(!msg.includes(hint), msg);
+  assert.ok(elapsed < 5000, `deny took ${elapsed}ms`);
+});
+
+test('deny message omits hint for heredoc file writes over 16384 chars', () => {
+  const hint = '這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）';
+  const script = path.join(cwd, 'tool.sh');
+  fs.writeFileSync(script, `#!/bin/sh\ngrep -r x ${home}/.claude\n`, { mode: 0o755 });
+  const filler = Array.from({ length: 1200 }, (_, i) => `filler line ${i} xxxxxxxxxxxxxxxxxxxx`).join('\n');
+  const command = `cat > b.md <<'EOF'\n\`./tool.sh\`\n${filler}\nEOF`;
+  assert.ok(command.length > 16384);
+  const res = call('Bash', { command });
+  denied(res);
+  const msg = res.hookSpecificOutput.permissionDecisionReason;
+  assert.ok(!msg.includes(hint), msg);
+});

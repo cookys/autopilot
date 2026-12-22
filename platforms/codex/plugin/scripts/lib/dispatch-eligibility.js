@@ -58,6 +58,7 @@ function findLibDir(start) {
 const libDir = findLibDir(__dirname)
 const { hasWait, notDispatchable, pinnedToOtherSeat } = require(path.join(libDir, 'dispatch-skip.js'))
 const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
+const { isRefillOptedIn, isLiveService } = require(path.join(libDir, 'refill-optin.js'))
 
 function rowTitleReason(r) {
   const title = String(r.title || '').trim()
@@ -92,6 +93,42 @@ function eligibilityVerdict(row, ctx) {
       ...(skip.size !== undefined ? { size: skip.size } : {}),
       ...(skip.ageMin !== undefined ? { ageMin: skip.ageMin } : {}),
     }
+  }
+  // ---- auto-refill opt-in (Fleet-Task 01MAF6JC0RNHA6TMDY6MF16KK9) ---------------------------------
+  // Runs LAST: only a row that passes every other judgment is charged with
+  // these. Manual (--task + --manual) callers pass ctx.manual and skip all
+  // three. c.optin is { list, show } — show(row) returns the `fleet task show`
+  // row when the list row lacks the refill_ok field (the caller owns the I/O
+  // and passes a function returning null when the show is unreadable; null
+  // then falls through to the list). ctx.approvals(row) returns
+  // { status: 'ok', approvals: [...] } or { status: 'unreadable' }.
+  if (!c.manual) {
+    if (!c.optin) return { ok: false, reason: 'no_refill_optin' } // fail closed: no opt-in evidence
+    let effRow = row
+    if (c.optin.show && (row.refill_ok === null || row.refill_ok === undefined)) {
+      const shown = c.optin.show(row)
+      if (shown && typeof shown === 'object') effRow = shown
+    }
+    if (!isRefillOptedIn(effRow, c.optin ? c.optin.list : null)) {
+      return { ok: false, reason: 'no_refill_optin' }
+    }
+    // The queue row carries only the title; body / done_when live in `task
+    // show`. A marked row whose body has not been read yet must still be
+    // charged with the live_service and approval judgments on the full text.
+    // Callers that only inventory (refill-sweep's seat_queue_rows) pass
+    // optin.fetchBody === false: the pinned round re-checks with the body.
+    if (c.optin.fetchBody !== false && c.optin.show && typeof effRow.body !== 'string' && typeof effRow.done_when !== 'string' && typeof effRow.doneWhen !== 'string') {
+      const shown = c.optin.show(row)
+      if (shown && typeof shown === 'object') effRow = { ...effRow, ...shown }
+    }
+    if (typeof c.approvals === 'function') {
+      const res = c.approvals(effRow)
+      if (!res || res.status !== 'ok') return { ok: false, reason: 'approvals_unreadable' }
+      if (Array.isArray(res.approvals) && res.approvals.length > 0) {
+        return { ok: false, reason: 'has_go_approval' }
+      }
+    }
+    if (isLiveService(effRow)) return { ok: false, reason: 'live_service' }
   }
   return { ok: true }
 }

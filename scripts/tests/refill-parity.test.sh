@@ -51,14 +51,14 @@ mkdir -p "$HOME" "$AUTOPILOT_STATE_DIR" "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS" "$
 # The shared snapshot: one moment of the fleet, every divergence class of the readback.
 cat > "$TEST_TMP/fake/queue.json" <<'QUEUE'
 [
- {"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"plain open ticket","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
- {"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"queued","priority":"P1","title":"requeued ticket","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
- {"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P2","title":"emptied wait","created_at":"2026-12-20T00:00:00Z","waiting_on":{},"requester":"someone--else"},
- {"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","priority":"P3","title":"blocked","created_at":"2026-12-20T00:00:00Z","waiting_on":{"kind":"task","target":"01BBBBBBBBBBBBBBBBBBBBBBBB"},"requester":"someone--else"},
- {"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"waiting","priority":"P3","title":"parked","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
- {"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","priority":"P4","title":"長期用量收件 不可派","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
- {"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","priority":"P2","title":"big ticket","size":"L","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
- {"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"open","priority":"P2","title":"another seat's","to":"other--seat","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
+ {"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"plain open ticket","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true},
+ {"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"queued","priority":"P1","title":"requeued ticket","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true},
+ {"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P2","title":"emptied wait","created_at":"2026-12-20T00:00:00Z","waiting_on":{},"requester":"someone--else","refill_ok":true},
+ {"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","priority":"P3","title":"blocked","created_at":"2026-12-20T00:00:00Z","waiting_on":{"kind":"task","target":"01BBBBBBBBBBBBBBBBBBBBBBBB"},"requester":"someone--else","refill_ok":true},
+ {"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"waiting","priority":"P3","title":"parked","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true},
+ {"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","priority":"P4","title":"長期用量收件 不可派","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true},
+ {"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","priority":"P2","title":"big ticket","size":"L","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true},
+ {"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"open","priority":"P2","title":"another seat's","to":"other--seat","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true},
  {"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"open","priority":"P2","title":"big and waiting","size":"L","waiting_on":{"kind":"task","target":"01BBBBBBBBBBBBBBBBBBBBBBBB"},"created_at":"2026-12-20T00:00:00Z","requester":"someone--else"}
 ]
 QUEUE
@@ -78,6 +78,7 @@ case "$1 $2" in
   'lock list') printf '[]\n' ;;
   'child live') printf '{"seats":[]}\n' ;;
   'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
 FLEET

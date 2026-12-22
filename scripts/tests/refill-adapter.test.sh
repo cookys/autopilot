@@ -139,6 +139,7 @@ assert_eq "$rc" '0' 'a valid lease dispatches and exits 0'
 assert_file_exists "$DISPATCH_CALLS" 'the leased ticket is dispatched'
 assert_contains "$(cat "$DISPATCH_CALLS")" "--task ${TASK}" 'dispatch-refill receives --task <same>'
 assert_contains "$(cat "$DISPATCH_CALLS")" '--foreground' 'dispatch-refill receives --foreground'
+assert_not_contains "$(cat "$DISPATCH_CALLS")" '--manual' 'the adapter never passes --manual: an automatic handoff stays opt-in-gated (01MAF6JC0RNHA6TMDY6MF16KK9)'
 start_ln="$(grep -nF 'child start' "$FAKE_CALLS" | head -n 1 | cut -d: -f1)"
 end_ln="$(grep -nF 'child end' "$FAKE_CALLS" | head -n 1 | cut -d: -f1)"
 [ -n "$start_ln" ] && [ -n "$end_ln" ] && [ "$start_ln" -lt "$end_ln" ] \

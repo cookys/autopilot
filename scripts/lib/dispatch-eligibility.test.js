@@ -9,7 +9,7 @@ const assert = require('node:assert')
 const test = require('node:test')
 const { eligibilityVerdict, formatSkipLine } = require('./dispatch-eligibility.js')
 
-const CTX = { refillSeat: 'ns/box/alpha', selfOpenedSkipMinutes: 60, nowMs: Date.parse('2026-12-22T00:00:00Z') }
+const CTX = { refillSeat: 'ns/box/alpha', selfOpenedSkipMinutes: 60, nowMs: Date.parse('2026-12-22T00:00:00Z'), manual: true } // manual: legacy rows predate refill_ok
 const row = (over) => ({ task_id: '01AAAAAAAAAAAAAAAAAAAAAAAA', state: 'open', priority: 'P2', title: 'plain', created_at: '2026-12-20T00:00:00Z', requester: 'someone--else', ...over })
 
 test('a plain open or queued ticket is pickable', () => {
@@ -80,4 +80,59 @@ test('formatSkipLine renders the round stderr vocabulary from one verdict', () =
   assert.equal(formatSkipLine('01A', { ok: false, reason: 'self_opened_recent', ageMin: 59 }),
     'refill: skip task=01A reason=self_opened_recent age_min=59')
   assert.equal(formatSkipLine('01A', { ok: true }), '')
+})
+
+// ---- auto-refill opt-in (01MAF6JC0RNHA6TMDY6MF16KK9) ----------------------------------------------
+const ID_ROW = '01AAAAAAAAAAAAAAAAAAAAAAAA'
+const OPTIN_CTX = { refillSeat: 'ns/box/alpha', selfOpenedSkipMinutes: 60, nowMs: Date.parse('2026-12-22T00:00:00Z'),
+  optin: { list: new Map([[ID_ROW, 'no']]), show: () => null },
+  approvals: () => ({ status: 'ok', approvals: [] }) }
+
+test('opt-in: refill_ok true passes, false / null / absent / string do not', () => {
+  assert.equal(eligibilityVerdict(row({ refill_ok: true }), OPTIN_CTX).ok, true)
+  assert.equal(eligibilityVerdict(row({ refill_ok: false }), OPTIN_CTX).reason, 'no_refill_optin')
+  assert.equal(eligibilityVerdict(row({ refill_ok: null }), OPTIN_CTX).reason, 'no_refill_optin')
+  assert.equal(eligibilityVerdict(row({}), OPTIN_CTX).reason, 'no_refill_optin')
+  assert.equal(eligibilityVerdict(row({ refill_ok: 'true' }), OPTIN_CTX).reason, 'no_refill_optin')
+})
+
+test('opt-in: false beats a list yes; null + list yes passes; null + list no / missing does not', () => {
+  const yes = { ...OPTIN_CTX, optin: { list: new Map([[ID_ROW, 'yes']]), show: () => null } }
+  assert.equal(eligibilityVerdict(row({ refill_ok: false }), yes).reason, 'no_refill_optin')
+  assert.equal(eligibilityVerdict(row({ refill_ok: null }), yes).ok, true)
+  assert.equal(eligibilityVerdict(row({ refill_ok: null }), OPTIN_CTX).reason, 'no_refill_optin')
+  const absent = { ...OPTIN_CTX, optin: { list: new Map(), show: () => null } }
+  assert.equal(eligibilityVerdict(row({ refill_ok: null }), absent).reason, 'no_refill_optin')
+})
+
+test('opt-in: list row missing the field, task show carries true', () => {
+  const ctx = { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ ...row({}), refill_ok: true }) } }
+  assert.equal(eligibilityVerdict(row({}), ctx).ok, true)
+  const unreadable = { ...OPTIN_CTX, optin: { list: new Map(), show: () => null } }
+  assert.equal(eligibilityVerdict(row({}), unreadable).reason, 'no_refill_optin')
+})
+
+test('opt-in runs after every other class and only when opted in', () => {
+  assert.equal(eligibilityVerdict(row({ state: 'waiting', refill_ok: false }), OPTIN_CTX).reason, 'state_waiting')
+  assert.equal(eligibilityVerdict(row({ size: 'L', refill_ok: false }), OPTIN_CTX).reason, 'size_requires_plan')
+})
+
+test('go approvals: any record refuses; unreadable refuses; no record passes', () => {
+  const base = { ...OPTIN_CTX, optin: { list: new Map(), show: () => ({ ...row({}), refill_ok: true }) } }
+  assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'ok', approvals: [{ by: 'pm' }] }) }).reason, 'has_go_approval')
+  assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'unreadable' }) }).reason, 'approvals_unreadable')
+  assert.equal(eligibilityVerdict(row({}), { ...base, approvals: () => ({ status: 'ok', approvals: [] }) }).ok, true)
+})
+
+test('live_service: title/body/done_when keyword refuses even when opted in; never admits', () => {
+  const ctx = { ...OPTIN_CTX, optin: { list: new Map(), show: () => null } }
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, body: '重啟後讀回' }), ctx).reason, 'live_service')
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, title: 'root 設定' }), ctx).reason, 'live_service')
+  assert.equal(eligibilityVerdict(row({ refill_ok: true, done_when: '線上寫入完成' }), ctx).reason, 'live_service')
+  assert.equal(eligibilityVerdict(row({ refill_ok: false, body: '重啟' }), ctx).reason, 'no_refill_optin', 'opt-in is checked before live_service')
+})
+
+test('manual bypasses opt-in, approvals and live_service', () => {
+  assert.equal(eligibilityVerdict(row({ refill_ok: false, body: '重啟' }),
+    { ...CTX, manual: true, approvals: () => ({ status: 'ok', approvals: [{ by: 'pm' }] }) }).ok, true)
 })

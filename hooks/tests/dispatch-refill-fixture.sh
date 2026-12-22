@@ -85,6 +85,8 @@ case "$1 ${2:-}" in
     mode queue; exit 0 ;;
   "task show")
     mode show_body; exit 0 ;;
+  "task approvals")
+    printf '%s\n' '{"approvals":[]}'; exit 0 ;;
   "task comment")
     exit 0 ;;
   "lock acquire")   # $1=lock $2=acquire $3=<name>  $4=--ttl  $5=<secs>
@@ -190,7 +192,7 @@ git -C "$WORK" push -q origin develop
 # ---- queue fixtures ----------------------------------------------------------------------------------
 # Row shape matches `fleet tasks --json` (task_id/state/waiting_on/priority/created_at/title).
 row() { # id state waiting_on priority created_at title — one JSON object line (no trailing comma)
-  printf '{"task_id":"%s","state":"%s","waiting_on":%s,"priority":"%s","created_at":"%s","title":"%s"}\n' \
+  printf '{"task_id":"%s","state":"%s","waiting_on":%s,"priority":"%s","created_at":"%s","title":"%s","refill_ok":true}\n' \
     "$1" "$2" "$3" "$4" "$5" "$6"
 }
 # The real `fleet tasks --json` prints a pretty-printed JSON ARRAY; the fixture matches that shape.
@@ -206,12 +208,12 @@ write_queue() { # $1 = output file
     # would sort first and win the pick. The pick must fall to ID_B.
     row "$ID_F" task_accepted null P0 2026-12-09T00:00:00Z "accepted, not open" | sed 's/$/,/'
     row "$ID_G" result_reported null P0 2026-12-09T01:00:00Z "handed in, not open" | sed 's/$/,/'
-    printf '{"task_id":"%s","state":"running","waiting_on":null,"priority":"P1","created_at":"2026-12-12T02:00:00Z","title":"child of the umbrella","parent_task_id":"%s"}\n' "$ID_E" "$ID_D"
+    printf '{"task_id":"%s","state":"running","waiting_on":null,"priority":"P1","created_at":"2026-12-12T02:00:00Z","title":"child of the umbrella","parent_task_id":"%s","refill_ok":true}\n' "$ID_E" "$ID_D"
     printf ']\n'
   } > "$1"
 }
 show_body() {
-  printf '{"title":"second priority","body":"do the thing"}\n'
+  printf '{"title":"second priority","body":"do the thing","state":"open","waiting_on":null,"refill_ok":true}\n'
 }
 
 setup_fleet() {

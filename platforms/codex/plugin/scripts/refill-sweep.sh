@@ -261,6 +261,7 @@ CLAIM_SH="${REFILL_SWEEP_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
 # (scripts/lib/dispatch-eligibility.js, Fleet-Task 01MAEPGTMH2X3VW7339X0SN4PX),
 # so one snapshot cannot be startable here and skipped there.
 REFILL_ELIGIBILITY_JS="${REFILL_SWEEP_ELIGIBILITY_JS:-$SELF_DIR/lib/dispatch-eligibility.js}"
+REFILL_OPTIN_JS="${REFILL_SWEEP_OPTIN_JS:-$SELF_DIR/lib/refill-optin.js}"
 REFILL_DEFAULTS_JSON="$SELF_DIR/lib/refill-defaults.json"
 RESIDENT=0
 [ "${REFILL_SWEEP_RESIDENT:-0}" = "1" ] && RESIDENT=1
@@ -1546,6 +1547,18 @@ auto_branch_running() { # <id> -> 0 when feat/auto-<id8> exists here with commit
 # title), a JSON array of {id, reason} on stream 2.
 # Stream 2 is empty only for a queue this could not read; the caller turns that into the
 # queue_unreadable reason rather than reporting a seat with no tickets.
+# refill_optin_list_json — {status, entries} for the opt-in list, read-only;
+# prints a status line to stderr when missing / unreadable / malformed.
+refill_optin_list_json() {
+  local j
+  j="$(node -e '
+    const { readRefillOkList, refillOkFilePath } = require(process.argv[1]);
+    const r = readRefillOkList(refillOkFilePath());
+    process.stdout.write(JSON.stringify({ status: r.status, entries: [...r.map.entries()] }));
+  ' "$REFILL_OPTIN_JS" 2>/dev/null)" || { printf '{"status":"unreadable","entries":[]}'; return 0; }
+  printf '%s' "$j"
+}
+
 seat_queue_rows() {
   local queue_file="" reasons_err="" rows_rc=0
   queue_file="$(refill_json_spill seat-queue "$1")" || return 1
@@ -1562,6 +1575,28 @@ seat_queue_rows() {
       // queue JSON file, argv[2] the failures ledger, argv[3] the eligibility module,
       // argv[4] the refill seat, argv[5] the refill defaults JSON.
       const { eligibilityVerdict } = require(process.argv[3]);
+      // Opt-in gate (01MAF6JC0RNHA6TMDY6MF16KK9): the list was read once by
+      // bash (argv[6]); `fleet task show` / `fleet task approvals` are
+      // fetched here, only for rows passing every other judgment.
+      const { spawnSync } = require("child_process");
+      const listJson = (() => { try { return JSON.parse(process.argv[6]); } catch { return { status: "unreadable", entries: [] }; } })();
+      const optinList = new Map(listJson.entries || []);
+      const showFor = (id) => {
+        const r = spawnSync(process.argv[7], ["task", "show", id, "--json"], { encoding: "utf8", timeout: 20000 });
+        if (r.status !== 0 || !r.stdout) return null;
+        const start = r.stdout.indexOf("{"); const end = r.stdout.lastIndexOf("}");
+        if (start === -1 || end <= start) return null;
+        try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
+      };
+      const approvalsFor = (id) => {
+        const r = spawnSync(process.argv[7], ["task", "approvals", id, "--json"], { encoding: "utf8", timeout: 20000 });
+        if (r.status !== 0 || !r.stdout) return { status: "unreadable" };
+        const start = r.stdout.indexOf("{"); const end = r.stdout.lastIndexOf("}");
+        if (start === -1 || end <= start) return { status: "unreadable" };
+        try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && Array.isArray(j.approvals) ? { status: "ok", approvals: j.approvals } : { status: "unreadable" }; }
+        catch { return { status: "unreadable" }; }
+      };
+      const optinCtx = { optin: { list: optinList, show: (row) => showFor(row.task_id || row.id), fetchBody: false }, approvals: (row) => approvalsFor(row.task_id || row.id) };
       const refillSeat = process.argv[4] || "";
       let selfOpenedSkipMinutes = NaN;
       try {
@@ -1593,7 +1628,7 @@ seat_queue_rows() {
         // exclusions: a row in a state that is neither waiting nor open/queued is
         // silently dropped (state_not_pickable is a round-side name, not a reasons
         // entry), and a row that is not an object is not a row.
-        const verdict = eligibilityVerdict(r, { refillSeat, selfOpenedSkipMinutes });
+        const verdict = eligibilityVerdict(r, { ...optinCtx, refillSeat, selfOpenedSkipMinutes });
         if (!verdict.ok) {
           if (verdict.reason !== "state_not_pickable") reasons.push({ id, reason: verdict.reason });
           continue;
@@ -1612,7 +1647,7 @@ seat_queue_rows() {
         process.stdout.write(c.id + "\t" + rev + "\t" + c.title + "\n");
       }
       process.stderr.write(JSON.stringify(reasons));
-  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "${2:-}" "$REFILL_DEFAULTS_JSON" || rows_rc=$?
+  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "${2:-}" "$REFILL_DEFAULTS_JSON" "$(refill_optin_list_json)" "$FLEET" || rows_rc=$?
   if [ "$rows_rc" -ne 0 ]; then
     : > "$REFILL_SWEEP_REASONS_FILE" 2>/dev/null || true
     return "$rows_rc"
@@ -1685,6 +1720,45 @@ rm -f "$board_err"
 
 # ---- 4. one seat ---------------------------------------------------------------------------------------------
 # Prints that seat's row as one JSON line on stdout. Inventories the seat, then reports it.
+# ---- segment (4) prescan: is there any marked ticket? ------------------------------------------------
+# One queue read + one list read. When no row is marked (and no row's mark is
+# decidable from its own field), the seat is done before any directory,
+# worktree, lock, or progress scan: the row still reports the skip count.
+# Queue unreadable -> return 1 (the caller records the seat error instead of
+# reading it as "no marked tickets").
+prescan_no_optin() { # <seat> <list-json> <marked-flag-var> <skipped-count-var> <list-status-var>
+  local seat="$1" list_json="$2" out
+  out="$(timeout 20 "$FLEET" task list --assignee "$seat" --json 2>/dev/null)" \
+    && printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.exit(Array.isArray(JSON.parse(s))?0:1)}catch{process.exit(1)}});' \
+    || out="$(timeout 20 "$FLEET" tasks --assignee "$seat" --json 2>/dev/null)" \
+    && printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.exit(Array.isArray(JSON.parse(s))?0:1)}catch{process.exit(1)}});' || return 1
+  # A queue read must not be silently read as "no marked tickets" when the
+  # fleet CLI is broken — that is the whole point of the prescan's return 1.
+  printf '%s' "$out" | node -e '
+    const { isRefillOptedIn } = require(process.argv[1]);
+    let rows; try { rows = JSON.parse(process.argv[2]); } catch { process.exit(1); }
+    if (!Array.isArray(rows)) process.exit(1);
+    const listJson = (() => { try { return JSON.parse(process.argv[3]); } catch { return { status: "unreadable", entries: [] }; } })();
+    const list = new Map(listJson.entries || []);
+    let marked = 0, skipped = 0, undecidable = 0;
+    for (const r of rows) {
+      if (!r || typeof r !== "object") continue;
+      if (r.refill_ok === true) { marked++; continue; }
+      if (r.refill_ok === false) { skipped++; continue; }
+      if (typeof r.refill_ok === "string" || (r.refill_ok !== null && typeof r.refill_ok !== "undefined" && typeof r.refill_ok !== "boolean")) { skipped++; continue; }
+      // null/absent: the mark may live in `task show` or the list — undecidable
+      // from the queue row alone, so the prescan must not claim "no marked".
+      if (r.refill_ok === null || r.refill_ok === undefined) {
+        if (isRefillOptedIn(r, list)) { marked++; continue; }
+        undecidable++;
+        continue;
+      }
+      skipped++;
+    }
+    process.stdout.write(JSON.stringify({ marked, skipped, undecidable, status: listJson.status || "ok" }));
+  ' "$REFILL_OPTIN_JS" "$out" "$list_json"
+}
+
 sweep_seat() { # <member>
   local member="$1"
   # Per-seat copy: the walk runs this function in the sweep's OWN shell (so the digest_total it
@@ -1704,6 +1778,28 @@ sweep_seat() { # <member>
   # whoami names this member's own address, so use it; otherwise the bare member, which
   # dispatch-refill.sh resolves through the member form of the list.
   seat="$(member_address "$member")"
+
+  # Segment (4): one queue read + one list read. No marked ticket -> the
+  # seat is done before board, directory, worktree, lock, or progress scans.
+  # A queue read failure falls through to the full seat walk, which records
+  # the seat error instead of reading the failure as "no marked tickets".
+  local _prescan_out="" _prescan_rc=0
+  _prescan_out="$(prescan_no_optin "$seat" "$(refill_optin_list_json)")" || _prescan_rc=$?
+  if [ "$_prescan_rc" -eq 0 ]; then
+    local _prescan_marked="" _prescan_skipped="" _prescan_status="" _prescan_undecidable=""
+    _prescan_marked="$(printf '%s' "$_prescan_out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(String(JSON.parse(s).marked??""))}catch{}});' 2>/dev/null)"
+    _prescan_skipped="$(printf '%s' "$_prescan_out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(String(JSON.parse(s).skipped??""))}catch{}});' 2>/dev/null)"
+    _prescan_undecidable="$(printf '%s' "$_prescan_out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(String(JSON.parse(s).undecidable??0))}catch{}});' 2>/dev/null)"
+    _prescan_status="$(printf '%s' "$_prescan_out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(String(JSON.parse(s).status||"ok"))}catch{}});' 2>/dev/null)"
+    if [ "${_prescan_marked:-0}" = "0" ] && [ "${_prescan_undecidable:-0}" = "0" ]; then
+      echo "refill-sweep: no opted-in tickets (no_refill_optin skipped=${_prescan_skipped:-0}); no scan performed" >&2
+      node -e '
+        const [at, seat, skipped, status] = process.argv.slice(1);
+        process.stdout.write(JSON.stringify({ at, seat, running: 0, started: 0, startable: 0, candidates: [], reasons: [{ id: "-", reason: "no_refill_optin" }], no_scan: true, no_refill_optin_skipped: Number(skipped) || 0, list_status: status || "ok" }) + "\n");' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seat" "${_prescan_skipped:-0}" "${_prescan_status:-ok}" 2>/dev/null
+      return 0
+    fi
+  fi
 
   local live=0 live_source=unreadable board_live="" board_live_rc=0 board_live_file=""
   board_live_file="$(refill_json_spill board "$board_json")" || board_live_file=""

@@ -168,7 +168,7 @@ no_classifier() { export AUTOPILOT_REFILL_CLASSIFY=""; }
 # record of the stub's calls / the fleet's invocations / the classifier's argv.
 setup_pins() { # <resolve-mode>
   setup_fleet
-  printf '{"title":"second priority","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+  printf '{"title":"second priority","body":"do the thing","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
   clear_lease_store
   printf '%s\n' "$1" > "$FLEET_MODE_DIR/resolve_mode"
   : > "$TICKET_RUN_ARGS_FILE"
@@ -317,7 +317,7 @@ assert_file_absent "$CLF_SEE" "caseI: the classifier was never called"
 # refused with reason=no_local_engine (the queue shape); this case proves the positive half —
 # the body's cursor line changes nothing on the unset path.
 setup_pins ""
-printf '{"title":"second priority","body":"do the thing\\n引擎需求：cursor","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+printf '{"title":"second priority","body":"do the thing\\n引擎需求：cursor","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 no_classifier
 RESOLVER_SEE_J="$TEST_TMP/resolver-see-j.txt"; : > "$RESOLVER_SEE_J"
 cat > "$DISPATCH_REFILL_RESOLVE_DISPATCH" <<EOF
@@ -337,7 +337,7 @@ assert_not_contains "$(cat "$RESOLVER_SEE_J" 2>/dev/null || true)" "--engine" "c
 # Same contract as J, on the disabled decision: the classifier answered, the answer is
 # `disabled`, and the path must be the pre-step-3 local-only gate — no body parse, local seat.
 setup_pins ""
-printf '{"title":"second priority","body":"do the thing\\n引擎需求：cursor","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+printf '{"title":"second priority","body":"do the thing\\n引擎需求：cursor","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 use_classifier "$CLF_DISABLED"
 RESOLVER_SEE_K="$TEST_TMP/resolver-see-k.txt"; : > "$RESOLVER_SEE_K"
 cat > "$DISPATCH_REFILL_RESOLVE_DISPATCH" <<EOF
@@ -428,7 +428,7 @@ cp "$MUT_GATE_FILE" "$MUT_GATE_RUN_DIR/scripts/dispatch-refill.sh"
 # seat. The gate-free mutant asks for the body's cursor engine and rides the answer; the real
 # script never asks (the body is not parsed on the unset/disabled paths).
 setup_pins ""
-printf '{"title":"second priority","body":"do the thing\\n引擎需求：cursor","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+printf '{"title":"second priority","body":"do the thing\\n引擎需求：cursor","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 no_classifier
 RESOLVER_SEE_JM="$TEST_TMP/resolver-see-jm.txt"; : > "$RESOLVER_SEE_JM"
 cat > "$DISPATCH_REFILL_RESOLVE_DISPATCH" <<EOF

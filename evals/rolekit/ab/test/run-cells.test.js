@@ -321,3 +321,86 @@ test('slot-cmd: a non-zero exit does not open a cell', async () => {
     assert.strictEqual(fs.readdirSync(path.join(fx.root, 'slot-out', 'work')).length, 0);
   } finally { rm(fx.root); }
 });
+
+test('classifyInfra: valid outcomes and timeouts ignore gateway stderr; structured connection failures are infra', () => {
+  const gwStderr = { stderr: 'gateway returned 403 Forbidden', stdout: '', timedOut: false, error: null };
+  for (const status of ['committed', 'no_op', 'verify_failed']) {
+    assert.strictEqual(rc.classifyInfra({
+      result: { status, error: null, timed_out: false },
+      spawn: gwStderr,
+      manifest: { final_status: status, timed_out: false, error: null },
+    }), null, `gateway stderr must not mark ${status} as infra`);
+  }
+  assert.strictEqual(rc.classifyInfra({ result: { status: 'failure', timed_out: true }, spawn: gwStderr, manifest: null }), null);
+  assert.strictEqual(rc.classifyInfra({ result: { status: 'failure' }, spawn: { ...gwStderr, timedOut: true }, manifest: null }), null);
+  assert.strictEqual(rc.classifyInfra({ result: { status: 'failure' }, spawn: gwStderr, manifest: { final_status: 'failure', timed_out: true } }), null);
+
+  assert.match(rc.classifyInfra({ result: null, spawn: gwStderr, manifest: null }) || '', /^gateway_refused/);
+  assert.strictEqual(rc.classifyInfra({ result: { status: 'failure', error: null }, spawn: gwStderr, manifest: null }), null, 'raw stderr is ignored when a structured result exists');
+
+  for (const error of ['connect ECONNREFUSED 127.0.0.1:8080', 'getaddrinfo ENOTFOUND host', 'dial tcp: connection refused', 'endpoint unreachable']) {
+    const r = rc.classifyInfra({
+      result: { status: 'failure', timed_out: false, error },
+      spawn: { stderr: '', stdout: '', timedOut: false, error: null },
+      manifest: { final_status: 'failure', timed_out: false, error },
+    });
+    assert.match(r || '', /^connection_failed/, `structured connection error must be infra: ${error}`);
+  }
+  assert.match(rc.classifyInfra({
+    result: { status: 'failure', reason: 'connect ECONNREFUSED 127.0.0.1:8080' },
+    spawn: { stderr: '', stdout: '', timedOut: false, error: null },
+    manifest: null,
+  }) || '', /^connection_failed/);
+  assert.match(rc.classifyInfra({
+    result: { status: 'failure', error: 'gateway returned 403 Forbidden' },
+    spawn: { stderr: '', stdout: '', timedOut: false, error: null },
+    manifest: null,
+  }) || '', /^gateway_refused/);
+  const de = new Error('spawn ENOENT'); de.code = 'ENOENT';
+  assert.match(rc.classifyInfra({ result: { status: 'committed' }, spawn: { error: de }, manifest: null }) || '', /^dispatch_unavailable/);
+});
+
+test('infra classification: committed cells with gateway stderr stay valid; structured connection errors are infra', async () => {
+  const fx = makeFixture({ topicIds: ['g1', 'g2'] });
+  try {
+    fx.setScenario({
+      cells: {
+        g1: { status: 'committed', stderr: 'gateway returned 403 Forbidden' },
+        g2: { status: 'failure', error: 'connect ECONNREFUSED 127.0.0.1:8080', stderr: 'gateway returned 403 Forbidden' },
+      },
+    });
+    await rc.runCells(fx.opts({ reps: 1, parallel: 1 }), fx.env);
+    const cells = fx.readCells();
+    for (const g of ['none', 'kit', 'placebo']) {
+      const ok = cellOf(cells, 'g1', g);
+      assert.strictEqual(ok.infra_failure, false);
+      assert.strictEqual(ok.final_status, 'committed');
+      assert.strictEqual(ok.passed, true);
+      assert.strictEqual(ok.kit_loaded, true);
+      const bad = cellOf(cells, 'g2', g);
+      assert.strictEqual(bad.infra_failure, true);
+      assert.match(bad.infra_reason || '', /^connection_failed/);
+      assert.strictEqual(bad.passed, false);
+    }
+  } finally { rm(fx.root); }
+});
+
+test('missing manifest marks all three arms invalid with kit_loaded false; present manifests stay valid', async () => {
+  const fx = makeFixture({ topicIds: ['m1', 'm2'] });
+  try {
+    fx.setScenario({ cells: { m1: { status: 'failure', noManifest: true, error: null } } });
+    await rc.runCells(fx.opts({ reps: 1, parallel: 1 }), fx.env);
+    const cells = fx.readCells();
+    for (const g of ['none', 'kit', 'placebo']) {
+      const c = cellOf(cells, 'm1', g);
+      assert.strictEqual(c.invalid, true, `missing manifest must invalidate ${g}`);
+      assert.strictEqual(c.invalid_reason, 'missing_kit_record');
+      assert.strictEqual(c.kit_loaded, false);
+      assert.strictEqual(c.infra_failure, false);
+      assert.strictEqual(c.passed, false);
+      const ok = cellOf(cells, 'm2', g);
+      assert.strictEqual(ok.invalid, false);
+      assert.strictEqual(ok.kit_loaded, true);
+    }
+  } finally { rm(fx.root); }
+});

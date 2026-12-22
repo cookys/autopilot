@@ -258,24 +258,35 @@ function lastJsonLine(text) {
 function classifyInfra({ result, spawn, manifest }) {
   const status = result && typeof result === 'object' ? result.status : null;
   const mstatus = manifest && typeof manifest === 'object' ? manifest.final_status : null;
-  const err = String(
-    (result && (result.error || result.reason)) ||
-    (manifest && manifest.error) ||
-    (spawn && spawn.stderr) || ''
-  ).trim();
+  const timedOut = !!(
+    (spawn && spawn.timedOut === true) ||
+    (result && typeof result === 'object' && result.timed_out === true) ||
+    (manifest && typeof manifest === 'object' && manifest.timed_out === true) ||
+    status === 'timeout' || status === 'timed_out' ||
+    mstatus === 'timeout' || mstatus === 'timed_out'
+  );
+  const structured = [
+    result && (result.error || result.reason),
+    manifest && (manifest.error || manifest.reason),
+  ].filter((x) => x !== undefined && x !== null && String(x).trim()).map((x) => String(x).trim()).join('\n');
+  const raw = !result && spawn ? [spawn.stderr, spawn.stdout].filter(Boolean).join('\n').trim() : '';
+  const err = structured || raw;
   const tail = (s) => (s ? `: ${s.slice(0, 300)}` : '');
   if (spawn && spawn.error) {
     const code = spawn.error.code || '';
     if (['ENOENT', 'EACCES', 'ENOTFOUND', 'ECONNREFUSED', 'ETIMEDOUT'].includes(code)) return `dispatch_unavailable${tail(spawn.error.message)}`;
   }
+  if (
+    status === 'committed' || mstatus === 'committed' ||
+    status === 'no_op' || mstatus === 'no_op' ||
+    status === 'verify_failed' || mstatus === 'verify_failed' ||
+    timedOut
+  ) return null;
   if (status === 'precondition_failed' || mstatus === 'precondition_failed') return `dispatch_precondition_failed${tail(err)}`;
   if (status === 'engine_unavailable' || mstatus === 'engine_unavailable') return `engine_unavailable${tail(err)}`;
   if (['gateway_refused', 'gateway_denied'].includes(status) || ['gateway_refused', 'gateway_denied'].includes(mstatus)) return `gateway_refused${tail(err)}`;
-  if (/gateway/i.test(err) && /(refus|denied|reject|unauthor|forbidden|\b401\b|\b403\b)/i.test(err)) return `gateway_refused${tail(err)}`;
-  if (!result && spawn && !spawn.timedOut) {
-    const text = `${spawn.stderr || ''} ${spawn.stdout || ''}`;
-    if (/(ECONNREFUSED|ENOTFOUND|ETIMEDOUT|connection refused|could not connect|unreachable|gateway)/i.test(text)) return `connection_failed${tail(text.trim())}`;
-  }
+  if (err && /gateway/i.test(err) && /(refus|denied|reject|unauthor|forbidden|\b401\b|\b403\b)/i.test(err)) return `gateway_refused${tail(err)}`;
+  if (err && /(ECONNREFUSED|ENOTFOUND|ETIMEDOUT|connection refused|could not connect|unreachable|gateway)/i.test(err)) return `connection_failed${tail(err)}`;
   return null;
 }
 
@@ -561,7 +572,11 @@ async function runAttempt(ctx, cell, topic) {
     else if (typeof rkRaw === 'string') rkSha = rkRaw;
     rec.role_kit = rkSha;
 
-    if (cell.group === 'none') {
+    if (!manifestRecord) {
+      rec.kit_loaded = false;
+      rec.invalid = true;
+      rec.invalid_reason = 'missing_kit_record';
+    } else if (cell.group === 'none') {
       if (rkRaw) {
         rec.kit_loaded = false;
         rec.invalid = true;
@@ -570,7 +585,7 @@ async function runAttempt(ctx, cell, topic) {
         rec.kit_loaded = true;
         rec.role_kit = null;
       }
-    } else if (!manifestRecord || !rkRaw) {
+    } else if (!rkRaw) {
       rec.kit_loaded = false;
       rec.invalid = true;
       rec.invalid_reason = 'missing_kit_record';

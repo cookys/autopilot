@@ -61,6 +61,7 @@ const status = scenario.status || 'committed';
 const fix = scenario.fix !== undefined ? scenario.fix : true;
 const corruptTests = scenario.corruptTests === true;
 const timedOut = scenario.timedOut === true;
+const noManifest = scenario.noManifest === true;
 const usage = scenario.usage !== undefined ? scenario.usage : { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
 let commit = null;
 if (status === 'committed') {
@@ -96,7 +97,7 @@ if (rk) {
   }
 }
 const runsDir = process.env.AUTOPILOT_DISPATCH_RUNS_DIR;
-if (runsDir) {
+if (runsDir && !noManifest) {
   fs.mkdirSync(runsDir, { recursive: true });
   const safe = runId.replace(/[^A-Za-z0-9._-]/g, '-');
   fs.writeFileSync(path.join(runsDir, safe + '.manifest.json'), JSON.stringify(manifest) + '\\n');
@@ -114,6 +115,7 @@ const result = {
   error: scenario.error !== undefined ? scenario.error : null,
 };
 process.stdout.write(JSON.stringify(result) + '\\n');
+if (scenario.stderr) process.stderr.write(String(scenario.stderr) + '\\n');
 process.exit(status === 'committed' ? 0 : 1);
 `;
 

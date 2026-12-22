@@ -82,18 +82,21 @@ test('PM advisory dedupe: second identical rewrite keeps updatedInput and drops 
     FLEET_BIN: '',
     CLAUDE_CODE_SESSION_ID: '',
     AUTOPILOT_ADVISORY_DEDUPE: '',
+    AUTOPILOT_BASH_GUARD_SHELL: 'zsh',
   };
-  const body = bashPayload('ls', { session_id: 'pm-dedupe-sess' });
+  const cmd = 'echo a*.zzq_nonexistent_dedupe';
+  const body = bashPayload(cmd, { session_id: 'pm-dedupe-sess', cwd: env.HOME });
+  const expected = "echo 'a*.zzq_nonexistent_dedupe'";
   const a = runHook(body, env);
   assert.equal(a.status, 0, a.stderr);
   const aj = JSON.parse(a.stdout);
-  assert.equal(aj.hookSpecificOutput.updatedInput.command, 'command ls');
+  assert.equal(aj.hookSpecificOutput.updatedInput.command, expected);
   assert.equal(aj.hookSpecificOutput.additionalContext, undefined);
   assert.equal(a.stderr, '');
   const b = runHook(body, env);
   assert.equal(b.status, 0, b.stderr);
   const bj = JSON.parse(b.stdout);
-  assert.equal(bj.hookSpecificOutput.updatedInput.command, 'command ls');
+  assert.equal(bj.hookSpecificOutput.updatedInput.command, expected);
   assert.equal(bj.hookSpecificOutput.additionalContext, undefined);
   assert.equal(b.stderr, '');
 });
@@ -516,19 +519,20 @@ test('rewrite alongside advisory lines still logs one bash-rewrite override (com
   const env = {
     ...freshEnv(),
     AUTOPILOT_HOOK_LOG: log,
-    AUTOPILOT_BASH_GUARD_LS_MODE: 'warn', // bare ls -> advisory line, not deny
-    AUTOPILOT_BASH_GUARD_SHELL: 'zsh',    // unmatched glob -> rewrittenInput
+    AUTOPILOT_BASH_GUARD_RMVAR_MODE: 'warn', // rm -rf "$D" -> advisory line, not deny
+    AUTOPILOT_BASH_GUARD_SHELL: 'zsh',       // unmatched glob -> rewrittenInput
   };
-  // bare ls (warn) + unmatched zsh glob (rewrite): launchWarns non-empty AND rewrittenInput set.
-  const r = runHook(bashPayload('echo a*.zzq'), env);
+  // rm-var (warn) + unmatched zsh glob (rewrite): launchWarns non-empty AND rewrittenInput set.
+  const cmd = 'rm -rf "$D"; echo a*.zzq_nonexistent_combined';
+  const r = runHook(bashPayload(cmd, { cwd: env.HOME }), env);
   assert.strictEqual(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
-  assert.strictEqual(out.hookSpecificOutput.updatedInput.command, "echo 'a*.zzq'");
-  assert.doesNotMatch(r.stderr, /bare-ls/);
+  assert.strictEqual(out.hookSpecificOutput.updatedInput.command, "rm -rf \"$D\"; echo 'a*.zzq_nonexistent_combined'");
+  assert.match(r.stderr, /rm-var-target/);
   const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const override = rows.filter((x) => x.rule === 'bash-rewrite' && x.outcome === 'override');
   assert.strictEqual(override.length, 1, `expected exactly one override row, got ${JSON.stringify(rows)}`);
   assert.strictEqual(override[0].decision, 'allow');
   assert.strictEqual(override[0].intercepted, true);
-  assert.ok(!rows.some((x) => x.rule === 'bash-launch-guard:bare-ls'));
+  assert.ok(rows.some((x) => x.rule === 'bash-launch-guard:rm-var-target' && x.decision === 'warn'));
 });

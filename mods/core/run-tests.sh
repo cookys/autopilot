@@ -16,7 +16,7 @@ mkdir -p "$tmp/.claude-plugin" "$tmp/hooks" "$tmp/mods"
 printf '%s\n' '{"name":"autopilot","version":"0.0.0","description":"throwaway wrapper for the core mod tests"}' > "$tmp/.claude-plugin/plugin.json"
 printf '%s\n' '{"modules":["../mods/core/register.ts"]}' > "$tmp/hooks/hooks.json"
 cp -r "$here" "$tmp/mods/core"
-rm -f "$tmp/mods/core/run-tests.sh" "$tmp/mods/core/entry-worker.test.ts" "$tmp/mods/core/entry-pm.test.ts" "$tmp/mods/core/entry-load.test.js"
+rm -f "$tmp/mods/core/run-tests.sh" "$tmp/mods/core/entry-worker.test.ts" "$tmp/mods/core/entry-pm.test.ts" "$tmp/mods/core/entry-load.test.js" "$tmp/mods/core/status-tps.test.ts"
 
 . "$here/../lib/real-claude-env.sh"
 mods_run_plugin_test "$tmp" "$@"
@@ -53,7 +53,7 @@ cp -r "$here/../tux" "$ptmp/mods/tux"
 cp -r "$here/../roundtable" "$ptmp/mods/roundtable"
 cp "$here/../register-pm.ts" "$ptmp/mods/register-pm.ts"
 cp "$here/../../scripts/publish-fleet-file.js" "$ptmp/scripts/"
-rm -f "$ptmp/mods/core/run-tests.sh" "$ptmp/mods/core/core.test.ts" "$ptmp/mods/core/show-look.test.ts" "$ptmp/mods/core/entry-worker.test.ts" "$ptmp/mods/core/"*.test.js
+rm -f "$ptmp/mods/core/run-tests.sh" "$ptmp/mods/core/core.test.ts" "$ptmp/mods/core/show-look.test.ts" "$ptmp/mods/core/entry-worker.test.ts" "$ptmp/mods/core/status-tps.test.ts" "$ptmp/mods/core/"*.test.js
 # Nested live tests (pages/, wide/) must not ride the PM entry wrapper; live's own suite runs those.
 find "$ptmp/mods/live" "$ptmp/mods/viewer" "$ptmp/mods/roundtable" -type f \( -name '*.test.ts' -o -name '*.test.js' -o -name 'run-tests.sh' \) -delete
 rm -f "$ptmp/mods/tux/"*.test.js

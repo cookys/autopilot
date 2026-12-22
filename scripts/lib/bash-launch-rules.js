@@ -2,13 +2,10 @@
 
 // scripts/lib/bash-launch-rules.js — the ONE definition of the Bash-launch hazards that
 // hooks/depth0-delegate-gate.js checks on every Bash call (all depths, BL-0019):
-//   2. pkill-self-match (DENY by default since BL-0148; knob off|warn|deny in the hook) — `pkill -f` / `pgrep -f` (also inside `$(…)`) whose pattern lacks the
-//      `[x]` self-exclusion trick, so the pattern matches the Bash tool's own command line.
 //   3. zsh-expansion (WARN, zsh only, never a deny) — a word starting with `=<char>` (zsh EQUALS
 //      expansion) or an unquoted glob that matches nothing (zsh `nomatch` aborts the whole line).
 //      Prefers silence: `**`, a partly-quoted word, a directory that cannot be read within the 50 ms budget,
 //      or oversized input ⇒ no warning.
-//   4. bare-ls (DENY by default, BL-0300; knob off|warn|deny) — a bare `ls` in command position.
 //   5. rm-var-target (DENY by default; knob off|warn|deny) — recursive `rm` with a runtime-expanding target.
 //   6. subagent-rm-outside-scratch (DENY by default; knob off|warn|deny) — subagent recursive `rm` with a literal target outside the session scratchpad.
 //   7. rm-shared-dir (WARN by default; knob off|warn|deny) — recursive `rm` targeting an existing group/world-writable or foreign-owned directory outside the session scratchpad.
@@ -252,6 +249,7 @@ function closeParen(s, i) { // i is just past `$(`; returns the index of the mat
     if (c === '"') { i = skipDq(s, i + 1); continue; }
     if (c === '`') { const j = findBacktickClose(s, i + 1); i = j < 0 ? s.length : j + 1; continue; }
     if (c === '#' && (i === 0 || /[\s;&|(]/.test(s[i - 1]))) { const j = s.indexOf('\n', i); i = j < 0 ? s.length : j; continue; }
+    if (c === '<' && s[i + 1] === '<' && s[i + 2] === '<') { i += 3; continue; }
     if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<' && s[i + 2] !== '(') {
       const hm = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_]\w*))/.exec(s.slice(i, i + 200));
       if (hm) { pending.push({ tag: hm[2] !== undefined ? hm[2] : (hm[3] !== undefined ? hm[3] : hm[4]), dash: hm[1] === '-' }); i += hm[0].length; continue; }
@@ -372,19 +370,31 @@ const unq = (w) => w.replace(/^['"]|['"]$/g, '');
 // their flags). Returns { head, detach, rest }: head is the first real command word, detach is true when
 // `setsid -f` / `--fork` (a real background fork) was stripped. A bare `nohup X` or `setsid X` runs in the
 // FOREGROUND (the tool call waits for it) and is not a detach; only a trailing `&` or `setsid -f` is.
+// A command-position redirection word: `>`, `>>`, `>|`, `2>`, `&>`, `&>>`, `<`, `<<<`, `<<`,
+// `<<-`, `>&`, `<&`, `<>`, optionally followed directly by its target word. Returns null when
+// the word is not a redirection, else { target: true } when the operator stands alone and the
+// NEXT word is its file (not the command).
+const CMD_REDIR_RE = /^(?:&>>|&>|(?:\d+|&)?(?:<<<|<<-|<<|>>|>\||>&|<&|<>|>|<))(.*)$/s;
+function commandRedirect(raw) {
+  const m = CMD_REDIR_RE.exec(raw);
+  return m ? { target: m[1] === '' } : null;
+}
 function commandPosition(segText, opts = {}) {
-  const w = opts.words || tokens(segText).map((t) => opts.decode ? dequote(t.raw) : unq(t.raw));
+  const toks = opts.words ? null : tokens(segText);
+  const w = opts.words || toks.map((t) => opts.decode ? dequote(t.raw) : unq(t.raw));
+  const rw = opts.words ? w : toks.map((t) => opts.decode ? dequote(t.raw) : t.masked);
   let detach = false;
   let armStart = false;
   let bg = false; // `coproc`: always asynchronous, but a plain background job (`wait` does see it)
   let i = 0;
   while (i < w.length) {
     const a = w[i];
-    if (opts.decode && REDIR_RE.test(a)) {
-      if (REDIR_RE.exec(a)[1] === '') i += 1;
+    const redir = commandRedirect(rw[i]);
+    if (redir) {
+      if (redir.target) i += 1;
       i += 1; continue;
     }
-    if (/^[A-Za-z_]\w*=/.test(a) || KEYWORDS.has(a)) { i += 1; continue; }
+    if (/^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(a) || KEYWORDS.has(a)) { i += 1; continue; }
     if (a === 'coproc') {
       bg = true; i += 1;
       if (/^[A-Za-z_]\w*$/.test(w[i] || '') && w[i + 1] === '{') i += 1; // `coproc NAME { … }`
@@ -424,51 +434,6 @@ function commandPosition(segText, opts = {}) {
 function isRail(head) {
   // `dispatch-<rail>.test.sh` never matches: the pattern needs the exact `<name>.sh|js` tail.
   return !!head && RAIL_PATH_RE.test(head);
-}
-
-const PGREP_VALUE_FLAGS = new Set(['u', 'U', 'g', 'G', 'P', 's', 't', 'F', 'd', 'r', 'O']);
-const PGREP_LONG_VALUE = new Set(['--euid', '--uid', '--group', '--pgroup', '--parent', '--session', '--terminal', '--pidfile', '--signal',
-  '--delimiter', '--runstates', '--older', '--ns', '--nslist', '--env']);
-const POSIX_CLASS = { alpha: 'a-zA-Z', digit: '0-9', alnum: 'a-zA-Z0-9', upper: 'A-Z', lower: 'a-z', space: '\\s', blank: ' \\t' };
-// APPROXIMATION of what the Bash tool's own shell shows in /proc/<pid>/cmdline. Observed real shape:
-// `/usr/bin/zsh -c source …snapshot… && eval '<call>' < /dev/null && pwd -P >| …` — the shell path varies by host and the call
-// sits inside single quotes (each `'` becomes `'"'"'`). The load-bearing premise is only that the call text appears verbatim
-// in the cmdline; the prefix just keeps `^`-anchored patterns from matching the call's first word.
-const SELF_CMDLINE_PREFIX = "/usr/bin/zsh -c source /tmp/shell-snapshot.sh && eval '";
-const PATTERN_MAX_LEN = 300; // longer patterns are not judged (null)
-// Nested quantifiers / quantified alternation can backtrack exponentially in a JS RegExp: never run those.
-// Scan the pattern: a `)` followed by `* + {` whose matching group (by depth, skipping `\x` escapes and `[...]` classes)
-// holds a quantifier or `|` is catastrophic-prone, however many parens wrap it.
-function scanRegex(pat, onOpen, onClose) {
-  for (let i = 0; i < pat.length; i += 1) {
-    const c = pat[i];
-    if (c === '\\') { i += 1; continue; }
-    if (c === '[') { // character class: `]` right after `[` / `[^` is literal
-      let j = i + 1;
-      if (pat[j] === '^') j += 1;
-      if (pat[j] === ']') j += 1;
-      while (j < pat.length && pat[j] !== ']') j += pat[j] === '\\' ? 2 : 1;
-      i = j; continue;
-    }
-    if (c === '(') onOpen(i);
-    else if (c === ')') onClose(i);
-  }
-}
-function hasQuantOrAlt(s) {
-  let found = false;
-  let depthFree = s.replace(/\\./g, '').replace(/\[(?:\^?\]|\^)?[^\]]*\]/g, '');
-  if (/[*+{|]/.test(depthFree)) found = true;
-  return found;
-}
-function redosShaped(pat) {
-  const stack = [];
-  let bad = false;
-  scanRegex(pat, (i) => stack.push(i), (i) => {
-    const start = stack.pop();
-    if (start === undefined || bad) return;
-    if (/[*+{]/.test(pat[i + 1] || '') && hasQuantOrAlt(pat.slice(start + 1, i))) bad = true;
-  });
-  return bad;
 }
 
 // Shell word -> the string the command receives (quotes removed, `\x` unescaped). Variables stay as `$name`.
@@ -565,97 +530,6 @@ function runHeredocBodiesMeta(raw, segs) {
     i = j;
   }
   return out;
-}
-
-// Would `pgrep -f <pattern>` match this very call's shell? Test the pattern (ERE ~ JS RegExp) against the text the
-// shell's cmdline carries. null = cannot tell (unresolved variable, unparsable regex): the caller falls back.
-function patternMatchesSelf(pattern, raw, vars, flags) {
-  let pat = pattern;
-  if (/\$[A-Za-z_{]/.test(pat)) {
-    pat = pat.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (all, a, b) => (vars.has(a || b) ? vars.get(a || b) : all));
-    if (/\$[A-Za-z_{(]/.test(pat)) return null; // an unknown variable / substitution: unknowable
-  }
-  if (/\$\(|`/.test(pat)) return null;
-  if (pat.length > PATTERN_MAX_LEN || redosShaped(pat)) return null; // unjudgeable: ReDoS guard
-  pat = pat.replace(/\[:([a-z]+):\]/g, (all, n) => POSIX_CLASS[n] || all);
-  if (flags.exact) pat = `^(?:${pat})$`;
-  try { return new RegExp(pat, flags.icase ? 'i' : '').test(SELF_CMDLINE_PREFIX + raw.replace(/'/g, `'"'"'`)); } catch { return null; }
-}
-
-// Rule 2. Returns { rule, why, pattern } or null.
-// A pattern is a self-match when it really matches the call's own command line (so `[fF]oo`, `^x`, `x\.py` are
-// fine and `P=foo; pgrep -f "$P"` is not); the shapes scanned include heredoc scripts the call runs, `eval` /
-// `watch` bodies, `\pkill` and `xargs pkill`.
-function detectPkillSelfMatch(cmd) {
-  const raw = typeof cmd === 'string' ? cmd : '';
-  const top = expandSegments(executableText(raw));
-  const vars = literalAssignments(top);
-  const scripts = [top];
-  for (const body of runHeredocBodies(raw, top)) scripts.push(expandSegments(executableText(body)));
-  for (let si = 0; si < scripts.length && si < 8; si += 1) {
-    for (const seg of scripts[si]) {
-      const { head, rest } = commandPosition(seg.text);
-      if (!head) continue;
-      const name = dequote(head).replace(/^.*\//, '');
-      if (name === 'eval' || name === 'watch') {
-        // the words after `eval` / `watch [-n N …]` are a script
-        let k = 0;
-        if (name === 'watch') while (k < rest.length && /^-/.test(rest[k])) k += (rest[k] === '-n' || rest[k] === '--interval') ? 2 : 1;
-        const bodyText = dequote(rest.slice(k).join(' '));
-        if (bodyText) scripts.push(expandSegments(executableText(bodyText)));
-        continue;
-      }
-      if (name !== 'pkill' && name !== 'pgrep') continue;
-      const flags = { icase: false, exact: false };
-      let full = false;
-      for (const a of rest) {
-        if (a === '--full') full = true;
-        else if (a === '--ignore-case') flags.icase = true;
-        else if (a === '--exact') flags.exact = true;
-        else if (/^-[a-zA-Z]+$/.test(a) && !/^-[A-Z]{2,}$/.test(a)) {
-          if (a.includes('f')) full = true;
-          if (a.includes('i')) flags.icase = true;
-          if (a.includes('x')) flags.exact = true;
-        }
-      }
-      if (!full) continue;
-      // The pattern is the first non-option word after the command; recover quoted multi-word patterns.
-      // Options that take a value (`-u me`, `-P 1`, `-d ,`, `--uid me`) skip that value, so it is never the pattern.
-      const toks = tokens(seg.text).map((t) => t.raw);
-      const hi = toks.findIndex((t) => dequote(t).replace(/^.*\//, '') === name);
-      let word;
-      for (let i = hi + 1; i < toks.length; i++) {
-        const t = toks[i];
-        if (/^--[a-z-]+$/.test(t)) { if (PGREP_LONG_VALUE.has(t)) i += 1; continue; }
-        if (/^-[a-zA-Z0-9]+$/.test(t)) {
-          const signal = /^-[A-Z]{2,}[0-9]*$/.test(t) || /^-[0-9]/.test(t); // `-HUP`, `-9`: a signal, takes no value
-          if (!signal && PGREP_VALUE_FLAGS.has(t[t.length - 1])) i += 1;
-          continue;
-        }
-        if (t.startsWith('-')) continue;
-        word = t; break;
-      }
-      if (word === undefined) continue;
-      const pattern = dequote(word);
-      const hit = patternMatchesSelf(pattern, raw, vars, flags);
-      if (hit === false) continue;
-      // Unjudgeable (unknown $VAR, unparsable regex): keep the old stance — a `[x]` bracket or a `$` means "assume fine".
-      if (hit === null && (/\[[^\]\s]\]/.test(pattern) || /\$/.test(pattern))) continue;
-      const bracketed = /^[A-Za-z0-9]/.test(pattern) ? `[${pattern[0]}]${pattern.slice(1)}` : null;
-      const pkRewrite = bracketed ? raw.replace(word, `'${bracketed}'`) : 'kill "$(cat x.pid)"';
-      return {
-        rule: 'pkill-self-match',
-        pattern,
-        why: `${name} -f pattern "${pattern}" also matches this Bash call's own command line (the shell running it), `
-          + 'so it can match and kill its own shell. Instead: read the PID from a pidfile (`kill "$(cat x.pid)"`), '
-          + 'use the PID directly, or assemble the pattern in a variable from pieces so the whole literal never appears '
-          + 'in the same command (`a=fo; b=o; pgrep -f "$a$b"`; an unresolvable `$VAR` pattern is not flagged), or bracket one '
-          + "character (`'[f]oo'`)",
-        rewrite: pkRewrite,
-      };
-    }
-  }
-  return null;
 }
 
 const GLOB_MAX_CHECKS = 3;
@@ -821,11 +695,11 @@ function detectZshSyntax(cmd) {
 
 
 
-// Array assignment bodies (`a=( ls -la )`, spanning lines) hold words, not commands: blank them out, but keep the
-// command substitutions inside (`a=( $(ls) )`, backticks, `<(…)` already rewritten to `$(`).
+// Array assignment bodies (spanning lines) hold words, not commands: blank them out, but keep the
+// command substitutions inside (`a=( $(…) )`, backticks, `<(…)` already rewritten to `$(`).
 // One linear pass, no regex backtracking and no fixed look-back: a small state machine recognises the target
 // `NAME`, `NAME+`, `NAME[subscript]` (any length) at a word start, and enters the body only on `=(`.
-// ---- Quote-aware preprocessing for detectBareLs -------------------------------------------------------------------
+// Quote-aware preprocessing shared by the rm rules.
 // ONE linear scan decides, for every character, whether it is live shell syntax:
 //   0 live (command position syntax)   1 inside double quotes (data, but `$(` and backticks still run)
 //   2 literal (single-quoted, or escaped by a backslash)
@@ -979,70 +853,6 @@ function stripArrayAssigns(text) {
 
 const REDIR_RE = /^(?:\d+|&)?(?:>>|>\||>&|&>|>|<&|<)(.*)$/;
 
-function detectBareLs(cmd) {
-  try { return detectBareLsUnguarded(cmd); } catch { return null; } // pathological nesting overflows the stack: fail open
-}
-function detectBareLsUnguarded(cmd) {
-  const rawCmd = typeof cmd === 'string' ? cmd : '';
-  const exec = executableText(rawCmd);
-  if (!exec.includes('ls')) return null; // cheap exit first: this hook runs on every Bash call
-  // `<(…)` / `>(…)` process substitution runs its body as a command list, exactly like `$(…)`.
-  const text = stripArrayAssigns(stripArithmetic(rewriteProcSubst(exec)));
-  if (!/\bls\b/.test(text)) return null;
-  let safeOffsets = text === `${rawCmd}\n`;
-  const offsets = [];
-  let found = false;
-  for (const seg of expandSegments(text)) {
-    if (seg.sh) continue;
-    let afterTime = false; // `time` is a reserved word: its options (`-p`, `--`) are skipped with it, the command after still gets alias expansion
-    const tokenInfo = tokens(seg.text);
-    const toks = tokenInfo.map((t) => t.raw);
-    for (let i = 0; i < toks.length; i += 1) {
-      const raw = toks[i];
-      if (afterTime && (raw === '-p' || raw === '--')) continue;
-      if (raw === 'time') { afterTime = true; continue; }
-      if (/^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(raw) || KEYWORDS.has(raw)) continue;
-      // `coproc [NAME {] cmd`: coproc is a reserved word, the command after it is alias-expanded.
-      if (raw === 'coproc') { if (/^[A-Za-z_]\w*$/.test(toks[i + 1] || '') && toks[i + 2] === '{') i += 1; continue; }
-      // A leading redirection (`> f ls`, `2>/dev/null ls`, `<f ls`) does not end command position; a bare operator takes the next word as its target.
-      const rd = REDIR_RE.exec(raw);
-      if (rd) { if (rd[1] === '') i += 1; continue; }
-      // `case x in a|b) ls`: skip the head and each arm label, the word after the label is a command.
-      if (raw === 'case') { const k = toks.indexOf('in', i + 1); if (k < 0) break; i = k; continue; }
-      if (/^\(?[^()\s]*\)$/.test(raw)) continue;
-      // `ls () { … }` defines a function named ls; it is not a call.
-      if (raw === 'ls' && /^\(/.test(toks[i + 1] || '')) break;
-      if (raw === 'ls') {
-        found = true;
-        if (safeOffsets) {
-          const absIdx = seg.start + tokenInfo[i].start;
-          if (seg.sourceDepth === 0 && rawCmd.slice(absIdx, absIdx + 2) === 'ls') offsets.push(absIdx);
-          else safeOffsets = false;
-        }
-        break;
-      }
-      break;
-    }
-  }
-  if (!found) return null;
-  let rewrite = null;
-  if (safeOffsets && offsets.length > 0) {
-    const unique = Array.from(new Set(offsets)).sort((a, b) => a - b);
-    let out = '';
-    let last = 0;
-    for (const off of unique) {
-      out += rawCmd.slice(last, off) + 'command ';
-      last = off;
-    }
-    rewrite = out + rawCmd.slice(last);
-  }
-  return {
-    rule: 'bare-ls',
-    why: '裸 ls 會跑別名而卡住。改用 command ls、/bin/ls，或 Glob/Read。',
-    rewrite,
-  };
-}
-
 // Rule 5 (rm-var-target): a recursive `rm` (-r -R -rf -fr -Rf --recursive, flags before or after the targets, any
 // prefix command such as sudo/env/nice) with a target word that expands at run time: `$VAR`, `${VAR}`, `$(…)`,
 // a backtick. The deletion then depends on state the reader of the command cannot see. Rules run on EXECUTABLE
@@ -1061,9 +871,7 @@ function detectRecursiveRmVar(cmd) {
 // A redirection word: `>`, `>>`, `2>`, `&>`, `<`, `<<<`, `>&2`, `2>&1`, `>"$LOG"`. Returns null when the word is not one,
 // else { target: true } when the operator stands alone and the NEXT word is its file (not an rm target).
 function redirectWord(raw) {
-  const m = /^(?:\d*|&)(?:>>|>\||>&|<&|<<<|<<|>|<|&>)(.*)$/s.exec(raw) || /^&>>(.*)$/s.exec(raw);
-  if (!m) return null;
-  return { target: m[1] === '' };
+  return commandRedirect(raw);
 }
 function rmSegmentTargets(seg) {
   const { head, rest } = commandPosition(seg.text);
@@ -1100,7 +908,7 @@ function detectRecursiveRmVarUnguarded(cmd) {
   const prep = (e) => expandSegments(stripArrayAssigns(stripArithmetic(rewriteProcSubst(e))));
   const top = prep(exec);
   const vars = literalAssignments(top);
-  // Like rule 2: heredoc bodies the call RUNS (`bash <<EOF`) and the words after `eval` are scripts of their own.
+  // Heredoc bodies the call RUNS (`bash <<EOF`) and the words after `eval` are scripts of their own.
   const scripts = [top];
   for (const body of runHeredocBodies(raw, top)) scripts.push(prep(executableText(body)));
   for (let si = 0; si < scripts.length && si < 8; si += 1) {
@@ -1827,9 +1635,9 @@ function shellWords(segText) {
 function stripRedirWords(wordObjs) {
   const out = [];
   for (let i = 0; i < wordObjs.length; i += 1) {
-    const r = /^(?:\d*|&)(?:>>|>\||>&|<&|<<<|<<|>|<|&>)(.*)$/s.exec(wordObjs[i].raw);
+    const r = commandRedirect(wordObjs[i].raw);
     if (r) {
-      if (r[1] === '') i += 1;
+      if (r.target) i += 1;
       continue;
     }
     out.push(wordObjs[i].val);
@@ -2002,6 +1810,7 @@ function lexScriptAndHeredocs(raw) {
       i = nl;
       continue;
     }
+    if (c === '<' && s[i + 1] === '<' && s[i + 2] === '<') { exec += '<<<'; curCode.line += '<<<'; i += 3; wordStart = false; continue; }
     if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<' && s[i + 2] !== '(') {
       const hm = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z0-9_.-]+))/.exec(s.slice(i, i + 200));
       if (hm) {
@@ -2318,11 +2127,8 @@ module.exports = {
   detectSubagentRmOutsideScratch,
   detectRmSharedDir,
   isInsideSessionScratch,
-  detectBareLs,
   globHasMatch,
   findSubstitutions,
-  detectPkillSelfMatch,
-  patternMatchesSelf,
   detectZshExpansion,
   detectZshSyntax,
   segments,

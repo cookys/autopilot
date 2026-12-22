@@ -12,6 +12,7 @@
 // detectLoadSource({ claudeDir, repoDir, sessionPid?, behindUpstream? }) -> {
 //   plugin_version, source: "dev" | "cache:<semver>" | "unknown", source_basis,
 //   marketplace: "directory" | "github" | … | "missing", marketplace_path, marketplace_is_dev,
+//   settings_marketplace, settings_marketplace_path,
 //   dev_link_ok, behind_upstream: int|null, flags: [...],
 //   stale_cache_dirs: [{ dir, in_use_pids: [...], alive: [...] }] }
 // source_basis says HOW source was decided: "session_pid" (the caller's claude pid is listed in a cache dir's .in_use,
@@ -22,6 +23,7 @@
 //
 // CLI (used by dev-setup.sh; the output formats are the shell's contract):
 //   node load-source.js marketplace-desc --claude-dir D [--name autopilot]   -> `directory <path>` | `<kind>` | `missing`
+//   node load-source.js marketplace-settings-desc --claude-dir D [--name autopilot] -> same format from settings.json
 //   node load-source.js stale-dirs --cache-base B                            -> one line per semver dir: `<name>\t<pids>\t<live>` (space-joined)
 //   node load-source.js detect --claude-dir D --repo-dir R [--session-pid N] -> the JSON above
 
@@ -40,14 +42,34 @@ function isAlive(pid) {
   try { process.kill(Number(pid), 0); return true; } catch (_error) { return false; }
 }
 
-// { kind: "directory"|<other>|"missing", path: string|null } from known_marketplaces.json
-function marketplaceSource(claudeDir, name = MARKETPLACE) {
-  const known = readJson(path.join(claudeDir, 'plugins', 'known_marketplaces.json'));
-  const entry = known && typeof known === 'object' ? known[name] : null;
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { kind: 'missing', path: null };
+// { kind: "directory"|<other>|"missing", path: string|null, repo: string|null }
+function sourceOf(root, name = MARKETPLACE) {
+  const entry = root && typeof root === 'object' && !Array.isArray(root) ? root[name] : null;
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { kind: 'missing', path: null, repo: null };
   const src = entry.source && typeof entry.source === 'object' ? entry.source : {};
   const kind = src.source === undefined || src.source === null ? 'unknown' : String(src.source);
-  return { kind, path: kind === 'directory' ? String(src.path === undefined ? '' : src.path) : null };
+  return {
+    kind,
+    path: kind === 'directory' ? String(src.path === undefined ? '' : src.path) : null,
+    repo: kind === 'github' ? String(src.repo === undefined ? '' : src.repo) : null,
+  };
+}
+
+function knownMarketplaceSource(claudeDir, name = MARKETPLACE) {
+  return sourceOf(readJson(path.join(claudeDir, 'plugins', 'known_marketplaces.json')), name);
+}
+
+// { kind: "directory"|<other>|"missing", path: string|null } from known_marketplaces.json
+function marketplaceSource(claudeDir, name = MARKETPLACE) {
+  const { kind, path: p } = knownMarketplaceSource(claudeDir, name);
+  return { kind, path: p };
+}
+
+// Only extraKnownMarketplaces[name].source is kept; the rest of settings.json is never returned.
+function marketplaceSettingsSource(claudeDir, name = MARKETPLACE) {
+  const settings = readJson(path.join(claudeDir, 'settings.json'));
+  const extra = settings && typeof settings === 'object' && !Array.isArray(settings) ? settings.extraKnownMarketplaces : null;
+  return sourceOf(extra, name);
 }
 
 // semver-named dirs under the cache base, each with the pids its .in_use lists
@@ -81,7 +103,24 @@ function behindUpstreamOf(repoDir) {
 
 function detectLoadSource({ claudeDir, repoDir, sessionPid = null, behindUpstream } = {}) {
   const cacheBase = path.join(claudeDir, 'plugins', 'cache', MARKETPLACE, PLUGIN);
-  const mkt = marketplaceSource(claudeDir);
+  const mktDetail = knownMarketplaceSource(claudeDir);
+  const mkt = { kind: mktDetail.kind, path: mktDetail.path };
+  const settingsMkt = marketplaceSettingsSource(claudeDir);
+  const settingsPresent = settingsMkt.kind !== 'missing';
+  const sameMarketplaceSource = (() => {
+    if (!settingsPresent) return true;
+    if (mktDetail.kind !== settingsMkt.kind) return false;
+    if (mktDetail.kind === 'directory') {
+      const knownPath = mktDetail.path || '';
+      const settingsPath = settingsMkt.path || '';
+      const knownReal = real(knownPath);
+      const settingsReal = real(settingsPath);
+      if (knownReal !== null || settingsReal !== null) return knownReal !== null && knownReal === settingsReal;
+      return knownPath === settingsPath;
+    }
+    if (mktDetail.kind === 'github') return (mktDetail.repo || '') === (settingsMkt.repo || '');
+    return true;
+  })();
   const repoReal = real(repoDir);
   const devLink = path.join(cacheBase, 'dev');
   const devLinkOk = (() => { try { return fs.lstatSync(devLink).isSymbolicLink() && real(devLink) === repoReal; } catch (_error) { return false; } })();
@@ -107,10 +146,13 @@ function detectLoadSource({ claudeDir, repoDir, sessionPid = null, behindUpstrea
   if (!devLinkOk) flags.push('dev_link_missing_or_stale');
   if (dirs.length > 0) flags.push('stale_cache_dirs');
   if (source.startsWith('cache:')) flags.push('loaded_from_cache');
+  if (settingsPresent && !sameMarketplaceSource) flags.push('marketplace_settings_mismatch');
 
   return {
     plugin_version: pluginVersion(repoDir), source, source_basis: basis,
-    marketplace: mkt.kind, marketplace_path: mkt.path, marketplace_is_dev: marketplaceIsDev, dev_link_ok: devLinkOk,
+    marketplace: mkt.kind, marketplace_path: mkt.path, marketplace_is_dev: marketplaceIsDev,
+    settings_marketplace: settingsMkt.kind, settings_marketplace_path: settingsMkt.path,
+    dev_link_ok: devLinkOk,
     behind_upstream: behindUpstream === undefined ? behindUpstreamOf(repoDir) : behindUpstream,
     flags, stale_cache_dirs: stale,
   };
@@ -124,6 +166,11 @@ function main(argv) {
     process.stdout.write(`${s.kind === 'directory' ? `directory ${s.path}` : s.kind}\n`);
     return 0;
   }
+  if (cmd === 'marketplace-settings-desc') {
+    const s = marketplaceSettingsSource(arg('claude-dir'), arg('name') || MARKETPLACE);
+    process.stdout.write(`${s.kind === 'directory' ? `directory ${s.path}` : s.kind}\n`);
+    return 0;
+  }
   if (cmd === 'stale-dirs') {
     for (const d of listVersionDirs(arg('cache-base'))) process.stdout.write(`${d.name}\t${d.in_use_pids.join(' ')}\t${d.alive.join(' ')}\n`);
     return 0;
@@ -132,9 +179,9 @@ function main(argv) {
     process.stdout.write(`${JSON.stringify(detectLoadSource({ claudeDir: arg('claude-dir'), repoDir: arg('repo-dir'), sessionPid: arg('session-pid') || null }), null, 2)}\n`);
     return 0;
   }
-  process.stderr.write('usage: load-source.js marketplace-desc|stale-dirs|detect (see header)\n');
+  process.stderr.write('usage: load-source.js marketplace-desc|marketplace-settings-desc|stale-dirs|detect (see header)\n');
   return 2;
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { detectLoadSource, marketplaceSource, listVersionDirs, behindUpstreamOf };
+module.exports = { detectLoadSource, marketplaceSource, marketplaceSettingsSource, listVersionDirs, behindUpstreamOf };

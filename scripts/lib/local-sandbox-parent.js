@@ -4,12 +4,21 @@
 // (scripts/lib/local-sandbox-endpoint.sh) and src/engine/autopilot-engine.js
 // both call localSandboxWorktreeParent. Node built-ins only.
 //
-// The argument is the temp directory (${TMPDIR:-/tmp} from the shell,
-// os.tmpdir() from the engine). A relative path, or a realpath failure,
-// uses /tmp and does not walk. Otherwise the walk is on the real path:
-// lstat of each ancestor's .git; a hit uses /tmp. The candidate is
-// <base>/autopilot-local-sbx-<uid>. mkdir mode 0700 (EEXIST is fine),
-// then one lstat: a real directory, this uid, mode 0700. Anything else
+// Candidate order (first qualified base wins):
+//   a. config key local_sandbox_parent (env AUTOPILOT_LOCAL_SANDBOX_PARENT wins);
+//      an absolute path is required. A configured but unusable value throws;
+//      it never silently falls back to another candidate.
+//   b. the passed temp directory (${TMPDIR:-/tmp} from the shell, os.tmpdir()
+//      from the engine).
+//   c. /tmp.
+//   d. /var/tmp.
+// A candidate is qualified when realpath resolves, it has no .git ancestor,
+// its filesystem is not tmpfs or ramfs (fs.statfsSync type; injectable through
+// the second argument's statfs property), and it is not under /run/user or
+// /dev/shm (paths the bwrap sandbox masks). When every candidate fails the
+// error lists each candidate with its reason and names the key to set. The
+// candidate is <base>/autopilot-local-sbx-<uid>. mkdir mode 0700 (EEXIST is
+// fine), then one lstat: a real directory, this uid, mode 0700. Anything else
 // throws. The caller refuses the dispatch.
 //
 // CLI: node scripts/lib/local-sandbox-parent.js <temp-dir>
@@ -17,6 +26,13 @@
 
 const fs = require('fs');
 const path = require('path');
+const { configPath } = require('./config-path.js');
+
+const CONFIG_KEY = 'local_sandbox_parent';
+const ENV_KEY = 'AUTOPILOT_LOCAL_SANDBOX_PARENT';
+const TMPFS_MAGIC = 0x01021994;
+const RAMFS_MAGIC = 0x858458f6;
+const MASKED_PATHS = ['/run/user', '/dev/shm'];
 
 function tempBaseHasGitAncestor(start) {
   if (typeof start !== 'string' || !path.isAbsolute(start)) {
@@ -62,24 +78,135 @@ function ensureMode0700Owned(dir) {
   return dir;
 }
 
-function sandboxBase(raw) {
-  if (typeof raw !== 'string' || !path.isAbsolute(raw)) return '/tmp';
+function hasValue(raw) {
+  return raw !== undefined && raw !== null && !(typeof raw === 'string' && raw.trim() === '');
+}
+
+function isUnderPath(root, target) {
+  const rel = path.relative(root, target);
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+
+function isSandboxMaskedPath(target) {
+  const abs = path.resolve(target);
+  return MASKED_PATHS.some((masked) => isUnderPath(path.resolve(masked), abs));
+}
+
+function configuredLocalSandboxParent(env, home) {
+  if (hasValue(env[ENV_KEY])) {
+    return { source: `environment ${ENV_KEY}`, value: env[ENV_KEY] };
+  }
+  let file;
+  let cfg;
+  try {
+    file = configPath({ env, home });
+    cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (_error) {
+    return null;
+  }
+  if (cfg && typeof cfg === 'object' && !Array.isArray(cfg) && hasValue(cfg.local_sandbox_parent)) {
+    return { source: `config key ${CONFIG_KEY} in ${file}`, value: cfg.local_sandbox_parent };
+  }
+  return null;
+}
+
+function evaluateCandidate(raw, opts) {
+  const o = opts || {};
+  if (typeof raw !== 'string' || raw === '') {
+    return { ok: false, reason: 'not set' };
+  }
+  if (!path.isAbsolute(raw)) {
+    return { ok: false, reason: `not an absolute path: ${JSON.stringify(raw)}` };
+  }
+  if (isSandboxMaskedPath(raw)) {
+    return { ok: false, reason: `under a sandbox-masked path (/run/user or /dev/shm): ${raw}` };
+  }
   let real;
   try {
     real = fs.realpathSync(raw);
-  } catch (_error) {
-    return '/tmp';
+  } catch (error) {
+    const why = error && (error.code || error.message) ? (error.code || error.message) : error;
+    return { ok: false, reason: `realpath failed (${why}): ${raw}` };
   }
-  if (typeof real !== 'string' || !path.isAbsolute(real)) return '/tmp';
-  if (tempBaseHasGitAncestor(real)) return '/tmp';
-  return real;
+  if (typeof real !== 'string' || !path.isAbsolute(real)) {
+    return { ok: false, reason: `realpath is not an absolute path: ${raw}` };
+  }
+  if (isSandboxMaskedPath(real)) {
+    return { ok: false, reason: `under a sandbox-masked path (/run/user or /dev/shm): ${real}` };
+  }
+  let hasGit;
+  try {
+    hasGit = tempBaseHasGitAncestor(real);
+  } catch (error) {
+    return { ok: false, reason: `cannot inspect ancestors: ${error && error.message ? error.message : error}` };
+  }
+  if (hasGit) {
+    return { ok: false, reason: `has a .git ancestor: ${real}` };
+  }
+  const statfs = typeof o.statfs === 'function' ? o.statfs : fs.statfsSync;
+  let st;
+  try {
+    st = statfs(real);
+  } catch (error) {
+    const why = error && (error.code || error.message) ? (error.code || error.message) : error;
+    return { ok: false, reason: `statfs failed (${why}): ${real}` };
+  }
+  if (!st || st.type === undefined || st.type === null) {
+    return { ok: false, reason: `statfs returned no filesystem type: ${real}` };
+  }
+  const type = typeof st.type === 'bigint' ? Number(st.type) : st.type;
+  if (type === TMPFS_MAGIC || type === RAMFS_MAGIC) {
+    const label = type === TMPFS_MAGIC ? 'tmpfs' : 'ramfs';
+    return { ok: false, reason: `filesystem is ${label}: ${real}` };
+  }
+  return { ok: true, base: real };
 }
 
-function localSandboxWorktreeParent(raw) {
+function sandboxBase(raw, opts) {
+  const o = typeof opts === 'function' ? { statfs: opts } : (opts || {});
+  const env = o.env || process.env;
+  const home = o.home;
+  const configured = configuredLocalSandboxParent(env, home);
+  if (configured) {
+    const verdict = evaluateCandidate(configured.value, o);
+    if (!verdict.ok) {
+      throw new Error(
+        `local sandbox parent from ${configured.source} is not usable: ${verdict.reason}; `
+        + `set ${CONFIG_KEY} (or ${ENV_KEY}) to an absolute path whose realpath resolves, `
+        + 'with no .git ancestor, not on tmpfs or ramfs, and not under /run/user or /dev/shm',
+      );
+    }
+    return verdict.base;
+  }
+  const reasons = [`${CONFIG_KEY} (${ENV_KEY}) not set`];
+  const candidates = [
+    { label: `temp directory ${JSON.stringify(raw)}`, value: raw },
+    { label: '/tmp', value: '/tmp' },
+    { label: '/var/tmp', value: '/var/tmp' },
+  ];
+  for (const candidate of candidates) {
+    const verdict = evaluateCandidate(candidate.value, o);
+    if (verdict.ok) return verdict.base;
+    reasons.push(`${candidate.label}: ${verdict.reason}`);
+  }
+  let where = '';
+  try {
+    where = ` in ${configPath({ env, home })}`;
+  } catch (_error) {
+    where = '';
+  }
+  throw new Error(
+    `no usable local sandbox parent: ${reasons.join('; ')}; `
+    + `set ${CONFIG_KEY}${where} (or ${ENV_KEY}) to an absolute path whose realpath resolves, `
+    + 'with no .git ancestor, not on tmpfs or ramfs, and not under /run/user or /dev/shm',
+  );
+}
+
+function localSandboxWorktreeParent(raw, opts) {
   if (typeof process.getuid !== 'function') {
     throw new Error('local sandbox worktree parent requires process.getuid()');
   }
-  const parent = path.join(sandboxBase(raw), 'autopilot-local-sbx-' + process.getuid());
+  const parent = path.join(sandboxBase(raw, opts), 'autopilot-local-sbx-' + process.getuid());
   return ensureMode0700Owned(parent);
 }
 
@@ -98,8 +225,14 @@ function main() {
 }
 
 module.exports = {
+  CONFIG_KEY,
+  ENV_KEY,
+  TMPFS_MAGIC,
+  RAMFS_MAGIC,
   tempBaseHasGitAncestor,
   ensureMode0700Owned,
+  evaluateCandidate,
+  sandboxBase,
   localSandboxWorktreeParent,
 };
 

@@ -1002,10 +1002,12 @@ per-user quota (usrquota) and silently broke every harness Bash call on the mach
   blocks in `.githooks/pre-commit` (staged files) and `scripts/preflight-release.sh` (whole repo).
 - **Manifest reaper** (`dispatch-status.js --reap [--days N] [--dry-run]`, default 7 days):
   scans the runs dir; a LIVE run (flock/pid/scope probe) is never touched regardless of age;
-  not-live manifests older than `--days` are deleted; a failure-kept worktree is removed ONLY
-  on a DEFINITIVE dead lock verdict + the `.autopilot-worktree` marker + a free worktree lock
-  (the marker + dead-lock eligibility contract), then the owner repo gets `git worktree
-  prune`. Unmarked dirs and unparseable manifests are never deleted. Worktree residue is reclaimed by
+  not-live manifests older than `--days` are deleted; a failure-kept worktree is removed only
+  when `scripts/lib/safe-delete.js` judges it merged to remote `origin` develop/main
+  (ancestor only), clean (root lifetime files and build-junk dirs exempt), and unused
+  (lock free, no process cwd/exe/fd/maps inside), re-judged before `git worktree remove`
+  without `--force`; kept worktrees are listed with reasons and an existing git worktree
+  keeps its manifest for retry. Unparseable manifests are never deleted. Worktree residue is reclaimed by
   `repo-residue-sweep.js reap --auto --yes` (SessionStart hook); `dispatch-hetero.sh --gc` was removed at 3.0.0.
 
 ## `--runner local`

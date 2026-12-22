@@ -46,13 +46,6 @@
  *
  * BASH-LAUNCH GUARD (BL-0019; applies at EVERY depth, subagents included, and runs before the
  * depth-0-only skip; scripts/lib/bash-launch-rules.js defines the rules):
- *   2. DENY  (BL-0148; was WARN) `pkill -f` / `pgrep -f` whose pattern has no `[x]` self-exclusion bracket —
- *            the pattern matches the Bash tool's own command line, so the call can kill its own shell.
- *            Knob (independent of the gate mode): ~/.autopilot/config.json depth0_delegate_gate.pkill_self_match
- *            or env AUTOPILOT_BASH_GUARD_PKILL_MODE = off|warn|deny (default deny; garbage ⇒ deny). Only the
- *            Bash TOOL call text is judged — scripts that use pgrep -f internally are never run through this hook.
- *   2b. DENY (BL-0300) a bare `ls` in command position (alias/function wrapper hangs the call); `command ls`, `/bin/ls`
- *            pass. Knob: depth0_delegate_gate.bare_ls or env AUTOPILOT_BASH_GUARD_LS_MODE = off|warn|deny (default deny).
  *   2c. DENY a recursive rm (-r/-R/-rf/-fr/--recursive) whose target word expands at run time ($VAR, ${VAR}, $(…),
  *            backtick); literal targets, non-recursive rm and quoted data pass. Knob: depth0_delegate_gate.rm_var_target
  *            or env AUTOPILOT_BASH_GUARD_RMVAR_MODE = off|warn|deny (default deny). Runs at every depth, subagents included.
@@ -104,10 +97,10 @@ const { record, callFields } = require('./_shared/hook-log');
 const { dedupe } = require('./_shared/hook-output.js');
 // Set where the payload is parsed so record sites (including ones not edited at the call) keep tool/recipient.
 let hookLogPayload = null;
-// Bash-launch hazards (BL-0019): pkill -f self-match, bare ls, recursive rm guards, zsh syntax.
+// Bash-launch hazards (BL-0019): recursive rm guards, zsh syntax, secret-print.
 const {
-  detectPkillSelfMatch, detectZshExpansion, detectZshSyntax,
-  detectBareLs, detectRecursiveRmVar, detectSubagentRmOutsideScratch, detectRmSharedDir,
+  detectZshExpansion, detectZshSyntax,
+  detectRecursiveRmVar, detectSubagentRmOutsideScratch, detectRmSharedDir,
   detectSecretPrint, detectWrappedRm,
 } = require('../scripts/lib/bash-launch-rules.js');
 
@@ -123,35 +116,6 @@ const WAIT_MIN_SLEEP_SECONDS = 20;
 // Executable-text prefixes (post-strip, trimmed) that make a Bash call read-class.
 const BASH_READ_PREFIXES = ['grep ', 'rg ', 'find ', 'cat ', 'sed -n', 'head ', 'tail '];
 
-// Mask quoted data while retaining empty strings used as grep patterns. Shell -c
-// bodies are scanned separately because they are executable scripts.
-function detectBusyLoop(cmd, depth = 0) {
-  if (depth > 5) return false;
-  const text = executableText(cmd);
-  let masked = '';
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '\\' && i + 1 < text.length) { masked += '  '; i++; continue; }
-    if (c !== "'" && c !== '"') { masked += c; continue; }
-    let end = i + 1;
-    while (end < text.length && text[end] !== c) {
-      if (c === '"' && text[end] === '\\') end++;
-      end++;
-    }
-    const body = text.slice(i + 1, end);
-    if (/(?:^|[;&|\s])(?:bash|sh)\s+-c\s*$/.test(masked) && detectBusyLoop(body, depth + 1)) return true;
-    masked += body === '' ? c + c : ' '.repeat(end - i + 1);
-    i = end;
-  }
-  const loop = /\b(while|until)\b([\s\S]*?)(?:;|\n)\s*do\b([\s\S]*?)\bdone\b/g;
-  let m;
-  while ((m = loop.exec(masked))) {
-    if (/^\s*(?:(?::|true)\s*;?)?\s*;?\s*$/.test(m[3])) return true;
-    if (m[1] === 'until' && /(?:^|[\s;&])grep\s+-q\s+(?:''|"")\s+\/dev\/null(?:\s|$)/.test(m[2]) && !/\bsleep\s+\d/.test(m[3])) return true;
-  }
-  return false;
-}
-
 function isBashReadClass(cmd) {
   const text = executableText(typeof cmd === 'string' ? cmd : '').trim();
   return BASH_READ_PREFIXES.some((p) => text.startsWith(p));
@@ -160,9 +124,6 @@ function isBashReadClass(cmd) {
 function loadConfig() {
   const cfg = {
     mode: 'warn',
-    pkillMode: 'deny',
-    lsMode: 'deny',
-    busyLoopMode: 'deny',
     rmVarMode: 'deny',
     subagentRmMode: 'deny',
     sharedRmMode: 'warn',
@@ -180,9 +141,6 @@ function loadConfig() {
       const g = j && j.depth0_delegate_gate;
       if (g && typeof g === 'object') {
         if (['off', 'warn', 'block'].includes(g.mode)) cfg.mode = g.mode;
-        if (['off', 'warn', 'deny'].includes(g.pkill_self_match)) cfg.pkillMode = g.pkill_self_match;
-        if (['off', 'warn', 'deny'].includes(g.bare_ls)) cfg.lsMode = g.bare_ls;
-        if (['off', 'warn', 'deny'].includes(g.busy_loop)) cfg.busyLoopMode = g.busy_loop;
         if (['off', 'warn', 'deny'].includes(g.rm_var_target)) cfg.rmVarMode = g.rm_var_target;
         if (['off', 'warn', 'deny'].includes(g.subagent_rm)) cfg.subagentRmMode = g.subagent_rm;
         if (['off', 'warn', 'deny'].includes(g.shared_rm)) cfg.sharedRmMode = g.shared_rm;
@@ -203,12 +161,6 @@ function loadConfig() {
     cfg.mode = ['off', 'warn', 'block'].includes(envMode) ? envMode : 'warn';
   }
   // Env wins over config; unset/empty leaves config alone, a garbage value maps to the rule's safe default.
-  const envPk = process.env.AUTOPILOT_BASH_GUARD_PKILL_MODE;
-  if (envPk !== undefined && envPk !== '') cfg.pkillMode = ['off', 'warn', 'deny'].includes(envPk) ? envPk : 'deny';
-  const envBusy = process.env.AUTOPILOT_BASH_GUARD_BUSY_LOOP_MODE;
-  if (envBusy !== undefined && envBusy !== '') cfg.busyLoopMode = ['off', 'warn', 'deny'].includes(envBusy) ? envBusy : 'deny';
-  const envLs = process.env.AUTOPILOT_BASH_GUARD_LS_MODE;
-  if (envLs !== undefined && envLs !== '') cfg.lsMode = ['off', 'warn', 'deny'].includes(envLs) ? envLs : 'deny';
   const envRv = process.env.AUTOPILOT_BASH_GUARD_RMVAR_MODE;
   if (envRv !== undefined && envRv !== '') cfg.rmVarMode = ['off', 'warn', 'deny'].includes(envRv) ? envRv : 'deny';
   const envSr = process.env.AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE;

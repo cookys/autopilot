@@ -1,15 +1,25 @@
 #!/usr/bin/env bash
 # Tests for dispatch-status.js --reap — the manifest reaper (BACKLOG 2026-07-13 (b)):
 # scan ${TMPDIR}/autopilot-dispatch-runs manifests, liveness-probe (flock/pid/scope,
-# same contract as --run), and reap dead+aged manifests plus their worktrees —
-# worktree removal ONLY behind the .autopilot-worktree marker + free lock, mirroring
-# lib/worktree-reap.sh gc semantics. Report-only rails untouched: a LIVE run is
-# never reaped regardless of age.
+# same contract as --run), and reap dead+aged manifests plus their worktrees.
+# Worktree removal now goes through scripts/lib/safe-delete.js: merged to remote origin
+# develop/main, clean, and unused; kept trees are listed with reasons. Report-only rails
+# untouched: a LIVE run is never reaped regardless of age.
 . "$(dirname "$0")/lib.sh"
+unset GIT_ALLOW_PROTOCOL
+export GIT_CONFIG_COUNT=0
+export GIT_CONFIG_GLOBAL="$TEST_TMP/gitconfig"
+git config --global protocol.file.allow always
+git config --global user.name Test
+git config --global user.email t@t
 
 STATUS_JS="$REPO_ROOT/scripts/dispatch-status.js"
 RUNS="$TEST_TMP/runs"
 mkdir -p "$RUNS"
+PROC_BENIGN="$TEST_TMP/proc-benign"
+mkdir -p "$PROC_BENIGN/1"
+printf 'node\0benign\0' > "$PROC_BENIGN/1/cmdline"
+ln -s / "$PROC_BENIGN/1/cwd"
 
 NOW=$(date +%s)
 OLD=$((NOW - 30 * 86400))
@@ -19,20 +29,24 @@ mk_manifest() { # mk_manifest <file> <json>
 }
 
 run_reap() { # run_reap [extra args...] -> __RUN_STDOUT/__RUN_EXIT
-  __RUN_STDOUT=$(node "$STATUS_JS" --reap --dir "$RUNS" --days 7 "$@" 2>"$TEST_TMP/reap.err")
+  __RUN_STDOUT=$(node "$STATUS_JS" --reap --dir "$RUNS" --days 7 --test-proc-root "$PROC_BENIGN" "$@" 2>"$TEST_TMP/reap.err")
   __RUN_EXIT=$?
   __RUN_STDERR=$(cat "$TEST_TMP/reap.err")
 }
 
 # Real linked worktrees with saved history.
 REPO="$TEST_TMP/repo"
-git init -q "$REPO"
+ORIGIN="$TEST_TMP/origin.git"
+git init -q --bare "$ORIGIN"
+git -C "$ORIGIN" symbolic-ref HEAD refs/heads/develop
+git init -q -b develop "$REPO"
 git -C "$REPO" config user.name Test
 git -C "$REPO" config user.email t@t
 printf 'saved\n' > "$REPO/some-artifact.txt"
 git -C "$REPO" add some-artifact.txt
 git -C "$REPO" commit -qm base
-git -C "$REPO" update-ref refs/remotes/origin/develop HEAD
+git -C "$REPO" remote add origin "$ORIGIN"
+git -C "$REPO" push -q -u origin develop
 make_wt() {
   git -C "$REPO" worktree add -q -b "$1" "$2" HEAD
   printf 'created_at=%s\nschema=1\n' "$OLD" > "$2/.autopilot-worktree"
@@ -105,8 +119,8 @@ mk_manifest "runF.manifest.json" "{\"schema\":1,\"run_id\":\"runF\",\"role\":\"i
     for (const k of ["reaped_worktrees", "kept_worktrees"]) {
       if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) process.exit(1);
     }
-    for (const [p, why] of [[process.env.WT_UNMERGED,"unmerged"], [process.env.WT_DIRTY,"dirty"], [process.env.WT_UNKNOWN,"state_unknown"]]) {
-      if (!b.kept_worktrees.some(x => x.path === p && x.why === why)) process.exit(1);
+    for (const [p, why] of [[process.env.WT_UNMERGED,"not_merged"], [process.env.WT_DIRTY,"dirty"], [process.env.WT_UNKNOWN,"parent_repo_missing"]]) {
+      if (!b.kept_worktrees.some(x => x.path === p && Array.isArray(x.reasons) && x.reasons.includes(why))) process.exit(1);
     }
   '
   assert_exit_code "$?" 0 "dry-run matches real results and reports reasons"
@@ -182,25 +196,20 @@ if [ "$(id -u)" -ne 0 ]; then
   test_wt_removal_failure_keeps_manifest
 fi
 
-# Replace the module in the require cache only for this process; production has no seam.
+# A fake process table with an unreadable pid: the safe-delete rule treats it as use_unknown.
 WT_PROC="$TEST_TMP/wt-proc"
 make_wt proc "$WT_PROC"
 add_wt_manifest proc "$WT_PROC"
-PROC_RESULT=$(STATUS_JS="$STATUS_JS" RUNS="$RUNS" node -e '
-  const mod = require.resolve(process.env.STATUS_JS.replace(/dispatch-status\.js$/, "lib/worktree-removal-log.js"));
-  const actual = require(mod);
-  require.cache[mod].exports = { ...actual, findLivePids: () => null };
-  process.argv = [process.argv[0], process.env.STATUS_JS, "--reap", "--dir", process.env.RUNS, "--days", "7"];
-  const Module = require("module"), fs = require("fs");
-  const m = new Module(process.env.STATUS_JS, module);
-  m.filename = process.env.STATUS_JS;
-  m.paths = Module._nodeModulePaths(require("path").dirname(m.filename));
-  m._compile(fs.readFileSync(m.filename, "utf8").replace("require.main === module", "true"), m.filename);
-')
+PROC_DIR="$TEST_TMP/proc-unreadable"
+mkdir -p "$PROC_DIR/77"
+printf 'EACCES\n' > "$PROC_DIR/77/cwd.err"
+printf 'node\0test\0' > "$PROC_DIR/77/cmdline"
+PROC_RESULT=$(AUTOPILOT_SAFE_DELETE_PROC_ROOT="$PROC_BENIGN" node "$STATUS_JS" --reap --dir "$RUNS" --days 7 --test-proc-root "$PROC_DIR" 2>"$TEST_TMP/proc-reap.err")
 assert_exit_code "$?" 0 "unavailable process table reap exit 0"
 WT_PROC="$WT_PROC" PROC_RESULT="$PROC_RESULT" node -e '
   const result = JSON.parse(process.env.PROC_RESULT);
-  if (!result.kept_worktrees.some(x => x.path === process.env.WT_PROC && x.why === "proc_unavailable")) process.exit(1);
+  if (!result.kept_worktrees.some(x => x.path === process.env.WT_PROC && Array.isArray(x.reasons) && x.reasons.includes("use_unknown"))) process.exit(1);
+  if (!(result.blocked_only_by_unreadable >= 1)) process.exit(2);
 '
 assert_exit_code "$?" 0 "unavailable process table reported"
 assert_file_exists "$WT_PROC/some-artifact.txt" "unavailable process table keeps worktree"
@@ -226,9 +235,9 @@ run_reap
 assert_exit_code "$__RUN_EXIT" 0 "nested non-worktree reap exit 0"
 WT_NESTED="$WT_NESTED" REAP_RESULT="$__RUN_STDOUT" node -e '
   const result = JSON.parse(process.env.REAP_RESULT);
-  if (!result.kept_worktrees.some(x => x.path === process.env.WT_NESTED && x.why === "state_unknown")) process.exit(1);
+  if (!result.kept_worktrees.some(x => x.path === process.env.WT_NESTED && Array.isArray(x.reasons) && x.reasons.includes("git_metadata_missing"))) process.exit(1);
 '
-assert_exit_code "$?" 0 "nested non-worktree reported state_unknown"
+assert_exit_code "$?" 0 "nested non-worktree reported git_metadata_missing"
 assert_file_exists "$WT_NESTED" "nested directory kept"
 assert_file_exists "$WT_NESTED/untracked" "nested unsaved file kept"
 rm -f "$RUNS/nested.manifest.json"
@@ -245,5 +254,70 @@ assert_contains "$__RUN_STDOUT" '"errors"' "errors key present"
 __RUN_STDOUT=$(node "$STATUS_JS" --reap --dir "$TEST_TMP/absent-runs" --days 7 2>&1)
 assert_exit_code $? 0 "absent dir exit 0"
 assert_contains "$__RUN_STDOUT" '"scanned": 0' "absent dir scanned 0"
+
+
+# --- manifest retention is independent of the shared deletion judgment -----------
+WT_UNMARKED_DIRTY="$TEST_TMP/wt-unmarked-dirty"
+git -C "$REPO" worktree add -q -b unmarked-dirty "$WT_UNMARKED_DIRTY" HEAD
+printf 'unsaved\n' > "$WT_UNMARKED_DIRTY/untracked"
+mk_manifest "unmarkeddirty.manifest.json" "{\"schema\":1,\"run_id\":\"unmarkeddirty\",\"worktree\":\"$WT_UNMARKED_DIRTY\",\"started_epoch\":$OLD,\"ended_at\":\"x\",\"ended_epoch\":$OLD}"
+run_reap
+assert_exit_code "$__RUN_EXIT" 0 "unmarked dirty checkpoint reap exit 0"
+assert_file_absent "$RUNS/unmarkeddirty.manifest.json" "unmarked dirty checkout manifest still retires"
+assert_file_exists "$WT_UNMARKED_DIRTY/untracked" "unmarked dirty checkout kept untouched"
+rm -f "$RUNS/unmarkeddirty.manifest.json"
+
+WT_NOGIT="$TEST_TMP/wt-nogit-meta"
+mkdir -p "$WT_NOGIT"
+printf 'created_at=%s\nschema=1\n' "$OLD" > "$WT_NOGIT/.autopilot-worktree"
+: > "$WT_NOGIT/.autopilot-worktree.lock"
+printf 'keep\n' > "$WT_NOGIT/precious"
+mk_manifest "nogitmeta.manifest.json" "{\"schema\":1,\"run_id\":\"nogitmeta\",\"worktree\":\"$WT_NOGIT\",\"started_epoch\":$OLD,\"ended_at\":\"x\",\"ended_epoch\":$OLD}"
+run_reap
+assert_exit_code "$__RUN_EXIT" 0 "marked free-lock no-git reap exit 0"
+assert_file_exists "$RUNS/nogitmeta.manifest.json" "marked free-lock no-git manifest retained for retry"
+assert_file_exists "$WT_NOGIT/precious" "marked free-lock no-git dir kept"
+WT_NOGIT="$WT_NOGIT" REAP_RESULT="$__RUN_STDOUT" node -e '
+  const r = JSON.parse(process.env.REAP_RESULT);
+  if (!r.kept_worktrees.some(x => x.path === process.env.WT_NOGIT
+      && Array.isArray(x.reasons) && x.reasons.includes("git_metadata_missing"))) process.exit(1);
+'
+assert_exit_code "$?" 0 "marked free-lock no-git reports git_metadata_missing"
+rm -f "$RUNS/nogitmeta.manifest.json"
+
+# --- failed deletion-time recheck is reported as a kept worktree with reasons ------
+WT_RECHECK="$TEST_TMP/wt-recheck"
+make_wt recheck "$WT_RECHECK"
+add_wt_manifest recheck "$WT_RECHECK"
+REAL_GIT="$(command -v git)"
+WRAPDIR="$TEST_TMP/recheck-bin"
+mkdir -p "$WRAPDIR"
+cat > "$WRAPDIR/git" <<EOF
+#!/bin/sh
+"$REAL_GIT" "\$@"
+rc=\$?
+trigger=0
+for a in "\$@"; do
+  case "\$a" in *refs/heads/develop*) trigger=1 ;; esac
+done
+if [ "\$trigger" = 1 ] && [ ! -e "$TEST_TMP/recheck-done" ]; then
+  : > "$TEST_TMP/recheck-done"
+  printf 'late unsaved\n' > "$WT_RECHECK/late.txt"
+fi
+exit \$rc
+EOF
+chmod +x "$WRAPDIR/git"
+RECHECK_RESULT=$(PATH="$WRAPDIR:$PATH" node "$STATUS_JS" --reap --dir "$RUNS" --days 7 2>"$TEST_TMP/recheck.err")
+assert_exit_code "$?" 0 "late dirty recheck reap exit 0"
+WT_RECHECK="$WT_RECHECK" RECHECK_RESULT="$RECHECK_RESULT" node -e '
+  const r = JSON.parse(process.env.RECHECK_RESULT);
+  const kept = r.kept_worktrees.find(x => x.path === process.env.WT_RECHECK);
+  if (!kept || !Array.isArray(kept.reasons) || !kept.reasons.includes("dirty")) process.exit(1);
+  if (r.errors.some(e => String(e.error || "").includes("worktree:"))) process.exit(2);
+'
+assert_exit_code "$?" 0 "late dirty recheck lists kept reasons, not remove_failed"
+assert_file_exists "$WT_RECHECK/late.txt" "late dirty worktree preserved"
+assert_file_exists "$RUNS/recheck.manifest.json" "late dirty manifest retained"
+rm -f "$RUNS/recheck.manifest.json"
 
 finalize_test

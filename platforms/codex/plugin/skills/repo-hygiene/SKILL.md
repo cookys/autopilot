@@ -54,7 +54,7 @@ never deletes branches without `--delete-branches` / `residue.delete_branches`.
 
 - [`scripts/reap-dispatch-branches.sh`](../../scripts/reap-dispatch-branches.sh) — preserve-first dispatch-branch scan/check/reap; deletes only contained branches (contract: `references/hetero-dispatch.md` § Managed root-run lifecycle).
 - [`scripts/reap-dispatch-worktrees.sh`](../../scripts/reap-dispatch-worktrees.sh) — fail-closed campaign worktree lifecycle controller and exact branch-inventory producer; never deletes branches.
-- [`scripts/reap-retained-hetero-worktrees.sh`](../../scripts/reap-retained-hetero-worktrees.sh) — removes retained `hetero-` / `dispatch-hetero` worktrees older than an age cap after an archive push readback (`--dry-run` by default).
+- [`scripts/reap-retained-hetero-worktrees.sh`](../../scripts/reap-retained-hetero-worktrees.sh) — RETIRED stub: points at `scripts/repo-residue-sweep.js` (safe-delete rule), exits 0, deletes nothing. Use the unified reaper instead.
 - [`scripts/reap-scratch-checkouts.js`](../../scripts/reap-scratch-checkouts.js) — lists (dry run) or `--apply` removes clean, merged worktrees piled up in a scratch dir; never auto-applied.
 - [`scripts/archive-orphan-worktrees.js`](../../scripts/archive-orphan-worktrees.js) — lists the worktree dirs under a scratch root whose `.git` points at a deleted parent gitdir, and with `--apply` backs one up, reads it back file by file, and only then deletes it. `repo-residue-sweep.js scan --orphan-root` lists the same class but never removes it; this is the tool that does, and it is manual only.
 - [`scripts/reap-build-artifacts.js`](../../scripts/reap-build-artifacts.js) — deletes build output a repo declares in `.autopilot/build-artifacts.json`; a disk-space sub-mode.

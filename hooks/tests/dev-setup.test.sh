@@ -223,6 +223,25 @@ assert_eq "$EXIT" "0" "doctor: github marketplace is a warning, not a failure"
 assert_contains "$OUT" "WARN claude     autopilot marketplace source is \"github\"" "doctor: github-sourced marketplace warns"
 assert_contains "$OUT" "fix: claude plugin marketplace add $REPO_ROOT" "doctor: warning names the fix command"
 
+# settings.json vs known_marketplaces.json source mismatch (2026-12-22): warn with both values, no rewrite, same exit.
+SAME_SET_HOME="$TEST_TMP/doctor-settings-same"
+doctor_home "$SAME_SET_HOME" directory
+printf '{"extraKnownMarketplaces":{"autopilot":{"source":{"source":"directory","path":"%s"}}}}\n' "$REPO_ROOT" > "$SAME_SET_HOME/.claude/settings.json"
+OUT="$(HOME="$SAME_SET_HOME" PATH="$CHECK_PATH" bash "$SCRIPT" --check --harness claude 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "0" "doctor: matching settings marketplace exits 0"
+assert_not_contains "$OUT" "marketplace source mismatch" "doctor: matching settings prints no mismatch warning"
+
+MISMATCH_HOME="$TEST_TMP/doctor-settings-mismatch"
+doctor_home "$MISMATCH_HOME" directory
+printf '{"extraKnownMarketplaces":{"autopilot":{"source":{"source":"github","repo":"cookys/autopilot"}}}}\n' > "$MISMATCH_HOME/.claude/settings.json"
+MISMATCH_SETTINGS_BEFORE="$(cat "$MISMATCH_HOME/.claude/settings.json")"
+OUT="$(HOME="$MISMATCH_HOME" PATH="$CHECK_PATH" bash "$SCRIPT" --check --harness claude 2>&1)"; EXIT=$?
+assert_eq "$EXIT" "0" "doctor: settings mismatch warns without failing"
+assert_contains "$OUT" "WARN claude     autopilot marketplace source mismatch: $MISMATCH_HOME/.claude/plugins/known_marketplaces.json is \"directory $REPO_ROOT\" but $MISMATCH_HOME/.claude/settings.json is \"github\"" "doctor: mismatch warning names both places and values"
+assert_contains "$OUT" "next start uses settings.json" "doctor: mismatch warning says settings.json wins next start"
+assert_contains "$OUT" "set both to the same source" "doctor: mismatch warning says to align both"
+assert_eq "$(cat "$MISMATCH_HOME/.claude/settings.json")" "$MISMATCH_SETTINGS_BEFORE" "doctor: mismatch check never rewrites settings.json"
+
 MISSING_HOME="$TEST_TMP/doctor-missing"
 doctor_home "$MISSING_HOME" none
 OUT="$(HOME="$MISSING_HOME" PATH="$CHECK_PATH" bash "$SCRIPT" --check --harness claude 2>&1)"

@@ -1835,48 +1835,6 @@
       ]
     },
     {
-      "name": "depth0_delegate_gate.pkill_self_match",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": "deny",
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_BASH_GUARD_PKILL_MODE"
-      ],
-      "summary": "What to do with a pkill/pgrep -f pattern that would match its own command line: \"deny\", \"warn\" or \"off\".",
-      "type": "enum",
-      "allowed": [
-        "deny",
-        "warn",
-        "off"
-      ]
-    },
-    {
-      "name": "depth0_delegate_gate.bare_ls",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": "deny",
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_BASH_GUARD_LS_MODE"
-      ],
-      "summary": "What to do with a bare ls in command position of a Bash call (an alias or function wrapper can hang it): \"deny\", \"warn\" or \"off\".",
-      "type": "enum",
-      "allowed": [
-        "deny",
-        "warn",
-        "off"
-      ]
-    },
-    {
       "name": "depth0_delegate_gate.rm_var_target",
       "kind": "config_key",
       "audience": "user",
@@ -7020,36 +6978,6 @@
       "summary": "Set to \"off\" to stop the awaiting-owner attention records the band shows."
     },
     {
-      "name": "AUTOPILOT_BASH_GUARD_PKILL_MODE",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "depth0_delegate_gate.pkill_self_match"
-      ],
-      "summary": "Environment override of depth0_delegate_gate.pkill_self_match; a garbage value maps to deny."
-    },
-    {
-      "name": "AUTOPILOT_BASH_GUARD_LS_MODE",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "depth0_delegate_gate.bare_ls"
-      ],
-      "summary": "Environment override of depth0_delegate_gate.bare_ls; a garbage value maps to deny."
-    },
-    {
       "name": "AUTOPILOT_BASH_GUARD_RMVAR_MODE",
       "kind": "env",
       "audience": "user",
@@ -11345,18 +11273,6 @@
       "relates": []
     },
     {
-      "name": "AUTOPILOT_BASH_GUARD_BUSY_LOOP_MODE",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
       "name": "AUTOPILOT_DISPATCH_WRAPPER",
       "kind": "env",
       "audience": "internal",
@@ -12425,19 +12341,6 @@
       "doc": null,
       "relates": [],
       "note": "Temp file ticket-run.sh writes the merge message into and exports into the git merge environment, so repo hooks see the same text git records; .githooks/pre-merge-commit's M6 gate reads it (unset: MERGE_MSG)."
-    },
-    {
-      "name": "AUTOPILOT_REAP_PROC_ROOT",
-      "kind": "env",
-      "audience": "internal",
-      "class": "test_seam",
-      "default": "/proc",
-      "readers": [
-        "scripts/reap-retained-hetero-worktrees.sh"
-      ],
-      "doc": null,
-      "relates": [],
-      "note": "Test seam that replaces /proc when reap-retained-hetero-worktrees.sh scans live-process cwds for the live_cwd protection; hooks/tests/reap-retained-hetero-worktrees.test.sh points it at a fake tree. Unset: real /proc."
     },
     {
       "name": "AUTOPILOT_RESOLVE_DISPATCH",
@@ -13685,6 +13588,37 @@
         "AUTOPILOT_TRIO_TYPE"
       ],
       "note": "Path of this run's trio snapshot. The first resolve writes it; later resolves revalidate and reuse it. ticket-run creates a new path per run. hetero-panel inherits a parent path or creates one. Not a second config source."
+    },
+    {
+      "name": "local_sandbox_parent",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "Dispatch, topology and endpoints",
+      "type": "string",
+      "default": null,
+      "readers": [
+        "scripts/lib/local-sandbox-parent.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_LOCAL_SANDBOX_PARENT"
+      ],
+      "summary": "Absolute base directory for the per-uid local-implementer sandbox worktree parent (autopilot-local-sbx-<uid>). The path must resolve, have no .git ancestor, not be on tmpfs or ramfs, and not sit under /run/user or /dev/shm. Unset tries the passed temp dir, then /tmp, then /var/tmp; a configured but unusable value refuses the dispatch instead of falling back."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_SANDBOX_PARENT",
+      "kind": "env",
+      "audience": "user",
+      "group": "Dispatch, topology and endpoints",
+      "default": null,
+      "readers": [
+        "scripts/lib/local-sandbox-parent.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "local_sandbox_parent"
+      ],
+      "summary": "Overrides local_sandbox_parent. Must be an absolute path meeting the same rules (realpath resolves, no .git ancestor, not tmpfs or ramfs, not under /run/user or /dev/shm); an invalid value refuses the dispatch instead of falling back."
     }
   ]
 }

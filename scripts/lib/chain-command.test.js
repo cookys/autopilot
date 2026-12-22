@@ -87,6 +87,13 @@ test('unwraps direct fleet-hookq registrations that keep the wrapper as fallback
   assert.equal(unwrapHookCommand(direct('no-op-rerun-guard')), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/no-op-rerun-guard.js');
   assert.equal(unwrapHookCommand(direct('guard', ' extra')), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.js extra');
   assert.equal(unwrapHookCommand('echo q="${FLEET_HOOKQ_BIN:-$HOME/x/fleet-hookq}"; "$q" guard'), 'echo q="${FLEET_HOOKQ_BIN:-$HOME/x/fleet-hookq}"; "$q" guard');
+  // negative control: a capability-mismatch fallback via $sh is not the literal sh wrapper; it must not unwrap
+  const dollarSh = direct('no-op-rerun-guard').replace(
+    '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh',
+    '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $sh',
+  );
+  assert.notEqual(dollarSh, direct('no-op-rerun-guard'), 'capability-path mutation must change the command');
+  assert.equal(unwrapHookCommand(dollarSh), dollarSh, 'negative control: capability fallback via $sh must not unwrap');
 });
 
 test('unwraps the pure-sh prefilters in front of their .js hooks', () => {

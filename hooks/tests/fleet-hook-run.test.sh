@@ -296,7 +296,7 @@ const commands = [];
 })(h);
 function wrappersExact(command, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const expected = new RegExp('(?<![A-Za-z0-9_./-])sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');
+  const expected = new RegExp('(^|[\\s;&|(){}])sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');
   const all = command.match(/fleet-hook-run\.sh/g) || [];
   const good = command.match(expected) || [];
   return all.length > 0 && all.length === good.length;
@@ -305,7 +305,11 @@ const matched = commands.filter((c) => c.includes('fleet-hookq') && c.includes('
 const longer = matched[0] && matched[0].replace('sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh', 'bash ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh');
 const ok = matched.some((c) => wrappersExact(c, hook)) &&
   !!longer && longer !== matched[0] && !wrappersExact(longer, hook);
-process.exit(ok ? 0 : 1);
+const dollarSh = matched[0] && matched[0].replace(
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+);
+process.exit(ok && !!dollarSh && dollarSh !== matched[0] && !wrappersExact(dollarSh, hook) ? 0 : 1);
 EOF
   then
     if [ -f "$REPO_ROOT/hooks/$hook.js" ]; then
@@ -443,7 +447,7 @@ visit(manifest);
 assert.equal(commands.filter((c) => c.includes('fleet-hookq')).length, 4, 'exactly four direct fleet-hookq registrations');
 function wrappersExact(command, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const expected = new RegExp('(?<![A-Za-z0-9_./-])sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');
+  const expected = new RegExp('(^|[\\s;&|(){}])sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');
   const all = command.match(/fleet-hook-run\.sh/g) || [];
   const good = command.match(expected) || [];
   return all.length > 0 && all.length === good.length;
@@ -473,6 +477,12 @@ const longerNoop = noopRegistration.replace(
 );
 assert.notEqual(longerNoop, noopRegistration, 'negative control mutation must replace sh with a longer filename');
 assert.equal(wrappersExact(longerNoop, 'no-op-rerun-guard'), false, 'negative control: a longer filename ending in sh must be rejected');
+const dollarShNoop = noopRegistration.replace(
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+);
+assert.notEqual(dollarShNoop, noopRegistration, 'negative control mutation must replace the capability-path exec sh with exec $sh');
+assert.equal(wrappersExact(dollarShNoop, 'no-op-rerun-guard'), false, 'negative control: capability fallback via $sh must be rejected');
 assert.equal(
   unwrapHookCommand('sh "x/hooks/fleet-hook-run.sh" foo extra'),
   'node "x/hooks/foo.js" extra'

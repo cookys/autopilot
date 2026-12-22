@@ -371,4 +371,31 @@ assert_eq "$(cat "$PROBE_DIR/budget" 2>/dev/null)" "1900" "probe timeout uses th
 run_probe_case "$CAP_PRINT_FAIL_HOOKQ" "$BASH_CMD_FILE"
 assert_eq "$(cat "$PROBE_DIR/budget" 2>/dev/null)" "1900" "probe crash uses the shortened time budget"
 
+# 8. The two Exact parsers require a positive token boundary before sh: the
+# capability-mismatch fallback via $sh must not be recognised as a direct
+# registration, while the registered command still is.
+timeout 20 node - "$BASH_CMD_FILE" "$REPO_ROOT/scripts/hook-native-status.sh" "$REPO_ROOT/scripts/lib/chain-command.js" <<'JS'
+const fs = require('fs');
+const path = require('path');
+const { unwrapHookCommand } = require(process.argv[4]);
+const registered = fs.readFileSync(process.argv[2], 'utf8');
+const mutated = registered.replace(
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
+);
+if (mutated === registered) process.exit(1);
+if (unwrapHookCommand(mutated) !== mutated) process.exit(2);
+// hook-native-status.sh embeds the same DIRECT rule; extract it and run it
+// against both commands so the two parsers cannot drift apart.
+const src = fs.readFileSync(process.argv[3], 'utf8');
+const m = src.match(/const DIRECT = (\/[\s\S]*?\/);/);
+if (!m) process.exit(3);
+const DIRECT = eval(m[1]);
+const hit = (cmd) => { const x = DIRECT.exec(cmd); return x ? x[1] : null; };
+if (hit(registered) !== 'bash-test-timeout-guard') process.exit(4);
+if (hit(mutated) !== null) process.exit(5);
+process.exit(0);
+JS
+assert_eq "$?" "0" "capability fallback via \$sh is not a direct registration in either parser"
+
 finalize_test

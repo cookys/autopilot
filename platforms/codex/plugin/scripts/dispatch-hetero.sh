@@ -9599,8 +9599,41 @@ function ensureBaseWt() {
   baseWt = dest;
   return baseWt;
 }
+function replaceExactRoot(text, root) {
+  const r = String(root || "").replace(/\/+$/, "");
+  if (!r) return text;
+  let out = "";
+  let i = 0;
+  while (i <= text.length) {
+    const at = text.indexOf(r, i);
+    if (at < 0) { out += text.slice(i); break; }
+    const before = at > 0 ? text[at - 1] : "";
+    const after = text[at + r.length];
+    const beforeOk = !before || !/[A-Za-z0-9._-]/.test(before);
+    const afterOk = after === undefined || after === "/" || !/[A-Za-z0-9._-]/.test(after);
+    if (beforeOk && afterOk) {
+      out += text.slice(i, at);
+      i = at + r.length + (after === "/" ? 1 : 0);
+    } else {
+      out += text.slice(i, at + r.length);
+      i = at + r.length;
+    }
+  }
+  return out;
+}
+function stripRunRoot(text, root) {
+  let s = String(text);
+  if (!root) return s;
+  const roots = [String(root)];
+  try {
+    const real = fs.realpathSync(String(root));
+    if (real && real !== String(root)) roots.push(String(real));
+  } catch (e) { /* run root may already be gone */ }
+  for (const r of roots.sort((a, b) => b.length - a.length)) s = replaceExactRoot(s, r);
+  return s;
+}
 function refusedBaseline(tipResult, error) {
-  const tipReds = parseIds(combinedText(tipResult && tipResult.stdout, tipResult && tipResult.stderr));
+  const tipReds = parseIds(stripRunRoot(combinedText(tipResult && tipResult.stdout, tipResult && tipResult.stderr), worktree));
   return {
     base: baseSha,
     base_rc: null,
@@ -9653,8 +9686,8 @@ function compareOnBase(cmd, tipResult, tipRc) {
   }
   const baseRc = normalExit(baseResult);
   if (baseRc === null) return refusedBaseline(tipResult, "base run did not exit normally");
-  const tipText = combinedText(tipResult.stdout, tipResult.stderr);
-  const baseText = combinedText(baseResult.stdout, baseResult.stderr);
+  const tipText = stripRunRoot(combinedText(tipResult.stdout, tipResult.stderr), worktree);
+  const baseText = stripRunRoot(combinedText(baseResult.stdout, baseResult.stderr), cwd);
   const tipReds = parseIds(tipText);
   const baseReds = parseIds(baseText);
   const newReds = multisetDiff(tipReds, baseReds);

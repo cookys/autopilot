@@ -553,6 +553,40 @@ assert_contains "$SAME_MF" '"accepted":true' "same red manifest records accepted
 assert_contains "$SAME_MF" '"new_reds":[]' "same red manifest new_reds empty"
 assert_contains "$SAME_MF" 'shared_red' "same red manifest records both sets"
 
+# Baseline root normalisation: node --test prints names rooted at each run's own worktree,
+# so the same red would differ by root. Each side strips only its own run root.
+# Standalone: run the file preamble through run_case + the FARM setup near line 394 + this block.
+ROOT_SAME_CMD='printf "FAIL: $PWD/scripts/qualification-case-broker.test.js\n"; exit 1'
+run_case tv-base-root-same --verify-cmd "$ROOT_SAME_CMD"
+assert_eq "$EXIT" "0" "same red with different run roots exits 0"
+assert_eq "$(jget "$J" status)" "committed" "same red with different run roots committed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "true" "root-normalised red accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["scripts/qualification-case-broker.test.js"]' "tip_reds records repo-relative name"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" '["scripts/qualification-case-broker.test.js"]' "base_reds records repo-relative name"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "root-normalised new_reds empty"
+
+ROOT_EXTRA_CMD='printf "FAIL: $PWD/scripts/qualification-case-broker.test.js\n"; if test -f ok.txt; then printf "FAIL: $PWD/scripts/extra-red.test.js\n"; fi; exit 1'
+run_case tv-base-root-extra --verify-cmd "$ROOT_EXTRA_CMD"
+assert_eq "$EXIT" "3" "extra red with different run roots exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "extra red with different run roots verify_failed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "extra root-normalised red not accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" '["scripts/extra-red.test.js"]' "new_reds names only the extra red as a relative path"
+
+# Negative control: drop the root-stripping step and the first root case goes red.
+rm -f "$FARM/scripts/dispatch-hetero.sh"
+sed_mutant "$SCRIPT" "$FARM/scripts/dispatch-hetero.sh" \
+  's/^function stripRunRoot(text, root) {/function stripRunRoot(text, root) { return String(text);/' \
+  || fail "root mutant: sed did not change the helper"
+chmod +x "$FARM/scripts/dispatch-hetero.sh"
+SAVED_SCRIPT_ROOT="$SCRIPT"; SCRIPT="$FARM/scripts/dispatch-hetero.sh"
+run_case tv-base-root-neg --verify-cmd "$ROOT_SAME_CMD"
+SCRIPT="$SAVED_SCRIPT_ROOT"
+if [ "$(jget "$J" tip_verify.commands.0.baseline.accepted)" = "true" ]; then
+  fail "root negative control: unnormalised roots still accepted (assertion did not go red)"
+fi
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "root negative control: unnormalised roots are not accepted"
+assert_neq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "root negative control: unnormalised roots produce a new red"
+
 run_case tv-base-new --verify-cmd 'printf "FAIL: shared_red\n"; if test -f ok.txt; then printf "FAIL: new_one\n"; fi; exit 1'
 assert_eq "$EXIT" "3" "new red on top of the base red exits 3"
 assert_eq "$(jget "$J" status)" "verify_failed" "new red is verify_failed"

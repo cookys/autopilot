@@ -30,6 +30,9 @@ UP_LOG="$TEST_TMP/upstream.log"
 MUT1=""
 MUT2=""
 MUT3=""
+MUT4=""
+SEAL_ROOT=""
+FOREIGN_SEAL_DIR=""
 
 # Local upstream. The proxy may reach it; the sandbox must not.
 node - "$UP_LOG" "$HOSTPORT_FILE" <<'NODE' &
@@ -63,6 +66,14 @@ cleanup_seal() {
   [ -n "${MUT1:-}" ] && rm -f -- "$MUT1"
   [ -n "${MUT2:-}" ] && rm -f -- "$MUT2"
   [ -n "${MUT3:-}" ] && rm -f -- "$MUT3"
+  [ -n "${MUT4:-}" ] && rm -f -- "$MUT4"
+  if [ -n "${SEAL_ROOT:-}" ]; then
+    for _seal_cleanup_pid in $(pgrep -f -- "exam-key-proxy.js serve --socket ${SEAL_ROOT}/dispatch-hetero-ocseal-sock-" 2>/dev/null || true); do
+      kill -KILL "$_seal_cleanup_pid" 2>/dev/null || true
+    done
+    rm -rf -- "$SEAL_ROOT"
+  fi
+  [ -n "${FOREIGN_SEAL_DIR:-}" ] && rm -rf -- "$FOREIGN_SEAL_DIR"
   cleanup_test_tmp
 }
 trap cleanup_seal EXIT
@@ -198,20 +209,27 @@ seal_pid_running() {
   return 0
 }
 
-# Host-wide seal residue: snapshot the pre-existing socket dirs and proxy processes so another
-# suite's leftovers (or its live run) do not count; only entries that appear during our runs do.
-snapshot_seal_objects() {
-  local tag="$1"
-  find /tmp -maxdepth 1 -mindepth 1 \( -name 'dispatch-hetero-ocseal-sock-*' -o -name 'dispatch-hetero-ocseal-state-*' \) -printf '%f\n' 2>/dev/null | sort > "$TEST_TMP/seal-socks.$tag"
-  pgrep -f -- 'exam-key-proxy.js serve --socket /tmp/dispatch-hetero-ocseal-sock-' 2>/dev/null | sort > "$TEST_TMP/seal-proxies.$tag" || true
+# This test's own seal residue: the dispatcher places the proxy socket and state dirs under
+# the per-run root (OPENCODE_SEAL_TMP_ROOT), so another copy's same-pattern objects in /tmp
+# are never attributed to this run. Only our root is inspected.
+seal_dir_residue() {
+  find "$SEAL_ROOT" -mindepth 1 -maxdepth 1 \
+    \( -name 'dispatch-hetero-ocseal-sock-*' -o -name 'dispatch-hetero-ocseal-state-*' \) \
+    -printf '%f\n' 2>/dev/null | sort
+}
+
+seal_proxy_residue() {
+  pgrep -f -- "exam-key-proxy.js serve --socket ${SEAL_ROOT}/dispatch-hetero-ocseal-sock-" 2>/dev/null | sort || true
 }
 
 assert_no_new_seal_objects() {
-  local label="$1" tag new_socks new_proxies
-  tag="$(printf '%s' "$label" | tr -c 'A-Za-z0-9_-' '-')"
-  snapshot_seal_objects "$tag"
-  new_socks="$(comm -13 "$TEST_TMP/seal-socks.base" "$TEST_TMP/seal-socks.$tag")"
-  new_proxies="$(comm -13 "$TEST_TMP/seal-proxies.base" "$TEST_TMP/seal-proxies.$tag")"
+  local label="$1" new_socks new_proxies
+  if [ ! -d "$SEAL_ROOT" ]; then
+    fail "$label: test seal root missing: $SEAL_ROOT"
+    return
+  fi
+  new_socks="$(seal_dir_residue)"
+  new_proxies="$(seal_proxy_residue)"
   if [ -n "$new_proxies" ]; then
     fail "$label: new proxy process remains: $(printf '%s' "$new_proxies" | tr '\n' ' ')"
   else
@@ -311,9 +329,17 @@ if ! bwrap --die-with-parent --unshare-net --unshare-pid \
   finalize_test
 fi
 
+SEAL_ROOT="$(umask 077; mktemp -d "/tmp/ocseal-$$-XXXXXX")" || fail "test seal root could not be created"
+SOCK_PATH_BUDGET="$SEAL_ROOT/dispatch-hetero-ocseal-sock-XXXXXX/proxy.sock"
+if [ "${#SOCK_PATH_BUDGET}" -le 107 ]; then
+  assert_eq "0" "0" "test seal root leaves room under the 108-byte socket path cap"
+else
+  fail "test seal root is too long for the socket path cap (${#SOCK_PATH_BUDGET} > 107): $SOCK_PATH_BUDGET"
+fi
+export OPENCODE_SEAL_TMP_ROOT="$SEAL_ROOT"
 export AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1
 export EXAM_KEY_PROXY_UPSTREAM="http://127.0.0.1:${HOST_PORT}"
-snapshot_seal_objects base
+FOREIGN_SEAL_DIR="$(mktemp -d "/tmp/dispatch-hetero-ocseal-state-foreign-XXXXXX")" || fail "foreign seal-pattern dir could not be created"
 : > "$UP_LOG"
 run_rail "$SCRIPT" feat/oc-seal
 assert_eq "$RC" "0" "sealed opencode exits 0 (stderr $(tail -c 300 "$TEST_TMP/stderr"))"
@@ -339,6 +365,11 @@ assert_contains "$(cat "$UP_LOG")" "$SENTINEL" "upstream received the real key"
 FAKE="$(sed -n 's/^FAKE=//p' "$REPORT")"
 assert_not_contains "$FAKE" "$SENTINEL" "stub saw only the fake key"
 assert_no_new_seal_objects "sealed run"
+if [ -d "$FOREIGN_SEAL_DIR" ]; then
+  assert_eq "0" "0" "unrelated same-pattern seal dir in /tmp does not affect the sealed run check"
+else
+  fail "unrelated same-pattern seal dir disappeared: $FOREIGN_SEAL_DIR"
+fi
 
 # Long TMPDIR: the proxy socket lives in its short /tmp dir, so a TMPDIR over 90 chars still works.
 LONG_TMPDIR="$TEST_TMP/tmp/$(printf '%070s' '' | tr ' ' 'l')"
@@ -474,7 +505,7 @@ if ! node - "$MUT3" <<'NODE'
 const fs = require('fs');
 const p = process.argv[2];
 let s = fs.readFileSync(p, 'utf8');
-const oldState = `  EXAM_KEY_PROXY_DIR="$(umask 077; mktemp -d "/tmp/dispatch-hetero-ocseal-state-XXXXXX")" || return 1
+const oldState = `  EXAM_KEY_PROXY_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-ocseal-state-XXXXXX)" || return 1
   if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
     rm -rf -- "$EXAM_KEY_PROXY_DIR"
     EXAM_KEY_PROXY_DIR=""
@@ -559,4 +590,71 @@ else
 fi
 rm -f -- "$MUT2"; MUT2=""
 assert_no_new_seal_objects "negative control 2"
+
+# Negative control 4: directory cleanup disabled. Leaving this run's socket/state dirs under
+# our root behind MUST be caught by the residue check (red); otherwise broken cleanup passes.
+MUT4="$(mktemp "$REPO_ROOT/scripts/dispatch-hetero.seal-mut4-XXXXXX.sh")"
+cp "$SCRIPT" "$MUT4"
+chmod +x "$MUT4"
+if ! node - "$MUT4" <<'NODE'
+const fs = require('fs');
+const p = process.argv[2];
+let s = fs.readFileSync(p, 'utf8');
+const oldCleanup = `  if [ -n "\${EXAM_KEY_PROXY_DIR:-}" ]; then
+    rm -rf -- "$EXAM_KEY_PROXY_DIR"
+    EXAM_KEY_PROXY_DIR=""
+  fi
+  if [ -n "\${EXAM_KEY_PROXY_SOCK_DIR:-}" ]; then
+    rm -rf -- "$EXAM_KEY_PROXY_SOCK_DIR"
+    EXAM_KEY_PROXY_SOCK_DIR=""
+  fi`;
+const newCleanup = `  if [ -n "\${EXAM_KEY_PROXY_DIR:-}" ]; then
+    : # negative control 4 skips directory cleanup
+    EXAM_KEY_PROXY_DIR=""
+  fi
+  if [ -n "\${EXAM_KEY_PROXY_SOCK_DIR:-}" ]; then
+    : # negative control 4 skips directory cleanup
+    EXAM_KEY_PROXY_SOCK_DIR=""
+  fi`;
+if (!s.includes(oldCleanup)) {
+  process.stderr.write('mutation 4 anchors missing\n');
+  process.exit(1);
+}
+s = s.replace(oldCleanup, newCleanup);
+fs.writeFileSync(p, s);
+NODE
+then
+  fail "negative control 4 mutation did not apply"
+fi
+: > "$UP_LOG"
+run_rail "$MUT4" feat/oc-mut4
+assert_eq "$RC" "0" "negative control 4 dispatcher exits 0 (stderr $(tail -c 300 "$TEST_TMP/stderr"))"
+MUT4_DIRS="$(seal_dir_residue)"
+if printf '%s\n' "$MUT4_DIRS" | grep -q '^dispatch-hetero-ocseal-state-' \
+   && printf '%s\n' "$MUT4_DIRS" | grep -q '^dispatch-hetero-ocseal-sock-'; then
+  assert_eq "0" "0" "negative control 4 disabled cleanup leaves socket/state dirs (red)"
+else
+  fail "negative control 4 did not leave detectable dirs (dirs=$(printf '%s' "$MUT4_DIRS" | tr '\n' ' '))"
+fi
+find "$SEAL_ROOT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+rm -f -- "$MUT4"; MUT4=""
+assert_no_new_seal_objects "negative control 4 residue cleaned"
+
+# Process residue detection: a matching proxy-shaped process under our root must be seen.
+PROBE_SOCK="$SEAL_ROOT/dispatch-hetero-ocseal-sock-probe/proxy.sock"
+node -e 'setInterval(() => {}, 1000)' exam-key-proxy.js serve --socket "$PROBE_SOCK" &
+PROBE_PID=$!
+_i=0
+while ! seal_proxy_residue | grep -qx "$PROBE_PID" && [ "$_i" -lt 100 ]; do
+  sleep 0.02
+  _i=$((_i + 1))
+done
+if seal_proxy_residue | grep -qx "$PROBE_PID"; then
+  assert_eq "0" "0" "residue check sees a matching proxy process under the test root"
+else
+  fail "residue check missed matching proxy process $PROBE_PID"
+fi
+kill -TERM "$PROBE_PID" 2>/dev/null || true
+wait "$PROBE_PID" 2>/dev/null || true
+assert_no_new_seal_objects "process probe cleaned"
 finalize_test

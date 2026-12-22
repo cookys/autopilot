@@ -6,6 +6,7 @@ TEST_NAME="dispatch-seat-pick"
 eq() { assert_eq "$2" "$1" "$3"; }
 # Nothing from the host's endpoints, seat names, lane or home may reach the resolver.
 for __v in $(compgen -e | grep -E '^(AUTOPILOT_ENDPOINT_|AUTOPILOT_LOCAL_|AUTOPILOT_LANE$|AUTOPILOT_FLEET_ADDRESS$|FLEET_ADDRESS$|FLEET_MEMBER$|FLEET_SEAT$|FLEET_BIN$|AUTOPILOT_FLEET_BIN$)' || true); do unset "$__v"; done; unset __v
+unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER FLEET_SEAT AUTOPILOT_LANE
 export HOME="$TEST_TMP/home" XDG_CONFIG_HOME="$TEST_TMP/xdg-config" XDG_STATE_HOME="$TEST_TMP/xdg-state" XDG_CACHE_HOME="$TEST_TMP/xdg-cache"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
 export AUTOPILOT_HOME="$HOME/.autopilot" AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/no-endpoints.env"

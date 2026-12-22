@@ -999,6 +999,13 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
         }
       }
     }
+    if (!manifestResult) {
+      // Every candidate was skipped before any health probe could produce a
+      // result (all full, capacity 401/unreachable/timeout/5xx) and there is no
+      // in-code rest: keep chooseEndpoint's not-chosen shape so the priorFailures
+      // block below can still name every skipped candidate instead of throwing.
+      manifestResult = { choose: false, reason: 'no_free_slot', detail: 'endpoint_not_ready', local_slots: null };
+    }
     if (priorFailures.length) {
       const skippedNote = priorFailures.join(';');
       if (manifestResult.choose) {

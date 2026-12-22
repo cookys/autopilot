@@ -23,11 +23,10 @@ export AUTOPILOT_GROK_EFFORT_PROBE=0 DISPATCH_QUIET=1
 # bwrap probe fails closed before any manifest is written; the sibling suites
 # (dispatch-hetero-local-pool-engine) disable it the same way.
 export AUTOPILOT_NONCLAUDE_HOME_DENY=0
-# ctl-host detection would otherwise call the lib.sh fleet sentinel and die
-# precondition_failed; pin a build-host address the way the prelude suites do.
-# The seat cases below override it per-rail through run_rail's env assignments.
-export FLEET_ADDRESS="testns/build/lane--claude"
-unset AUTOPILOT_LANE AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID \
+# Nothing from the host's seat, lane or run identity may decide this suite's
+# manifest fields; each case sets the seat env it needs.
+unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER FLEET_SEAT AUTOPILOT_LANE \
+  AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID \
   AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH 2>/dev/null || true
 
 HETERO="$REPO_ROOT/scripts/dispatch-hetero.sh"
@@ -72,8 +71,14 @@ run_rail() { # <rail> <brief> <runsdir> [env options/assignments...] -> prints m
   while [ "$#" -gt 0 ] && [ "$1" = "-u" ]; do unsets+=(-u "$2"); shift 2; done
   rest=("$@")
   mkdir -p "$runs"
+  # hetero resolves the control host before any worker starts; without a seat
+  # address it would call the lib.sh fleet sentinel and die precondition_failed.
+  # Give only hetero cases that test address; a case's own env assignments in
+  # rest follow and override it (the seat cases set their own seat or stub).
+  local ctl_env=()
+  if [ "$rail" = hetero ]; then ctl_env=(FLEET_ADDRESS=testns/build/lane--claude); fi
   case "$rail" in
-    hetero) ( cd "$SBX" && timeout 60 env "${unsets[@]}" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" "${rest[@]}" "$HETERO" --no-verify-tip --runner grok --model grok-4.5 --effort high \
+    hetero) ( cd "$SBX" && timeout 60 env "${unsets[@]}" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" "${ctl_env[@]}" "${rest[@]}" "$HETERO" --no-verify-tip --runner grok --model grok-4.5 --effort high \
               --grok-bin "$GROK_STUB" --branch "feat/lane-$RANDOM" --prompt-file "$pf" >/dev/null 2>&1 ) || true ;;
     author) ( cd "$SBX" && timeout 60 env "${unsets[@]}" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" "${rest[@]}" "$AUTHOR" --runner grok --model grok-4.5 \
               --prompt-file "$pf" --bin "$GROK_STUB" >/dev/null 2>&1 ) || true ;;

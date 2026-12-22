@@ -66,6 +66,25 @@ function decide(root, extra = {}, scripts = SCRIPTS) {
   });
 }
 
+function selectPool(root, extra = {}, scripts = SCRIPTS) {
+  const env = {
+    PATH: process.env.PATH, HOME: root, AUTOPILOT_HOME: path.join(root, '.autopilot'), TMPDIR: os.tmpdir(),
+    AUTOPILOT_FLEET_BIN: path.join(root, 'fleet'), AUTOPILOT_LOCAL_SLOT_RR_FILE: path.join(root, 'rr.json'),
+    ...extra,
+  };
+  const code = "require(process.argv[1]).selectByPool({ env: process.env, role: 'implementer' })"
+    + ".then((r) => process.stdout.write(JSON.stringify(r.result)))"
+    + ".catch((e) => { process.stderr.write(String((e && e.stack) || e)); process.exit(3); });";
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['-e', code, path.join(scripts, 'lib', 'local-impl-slot.js')], { env });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('exit', () => resolve({ got: JSON.parse(out), err }));
+  });
+}
+
 const localEnv = (name, port) => ({
   [`AUTOPILOT_ENDPOINT_${name}_URL`]: url(port),
   [`AUTOPILOT_ENDPOINT_${name}_TRANSPORT`]: 'plaintext-private',
@@ -109,6 +128,52 @@ test('llmgw 401 and nothing else answers: every candidate reason stays on the re
   } finally { bad.server.close(); full.server.close(); }
 });
 
+function sandboxAllPublished(pP4, pQwen) {
+  const root = keep(fs.mkdtempSync(path.join(os.tmpdir(), 'lisp-allpub-')));
+  const doc = {
+    schema: 'fleet.model-pool/1', version: 7, generated_at: '2026-12-22T08:00:00Z', roles: {}, engine_rules: [],
+    local_engines: [
+      { id: 'qwen4-a3b', model: 'qwen4-a3b', state: 'ok', max_concurrency: 10, free: 9,
+        dispatch: { endpoint: 'qwen4_35b_local', base_url: url(pP4), rank: 5, roles: ['implementer'], family: 'meta', aliases: [] } },
+      { id: 'qwen-local', model: 'qwen-local', state: 'ok', max_concurrency: 10, free: 9,
+        dispatch: { endpoint: 'qwen_local', base_url: url(pQwen), rank: 10, roles: ['implementer'], family: 'qwen', aliases: [] } },
+    ],
+    role_pools: { implementer: { cloud: [], local: [
+      { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'published' },
+      { runner: 'cc-shim', model: 'qwen-local', hint: 'published' },
+    ] } },
+  };
+  const feed = JSON.stringify({ entries: [{ name: 'fleet.model-pool', payload: JSON.stringify(doc) }] });
+  fs.writeFileSync(path.join(root, 'fleet'),
+    `#!/usr/bin/env bash\n[[ "$1 $2" == "feed show" ]] || exit 2\ncat <<'EOF'\n${feed}\nEOF\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(root, 'brief.txt'), 'please change one line\n');
+  return root;
+}
+
+test('all published candidates 401 with no other endpoint: not chosen, no crash, every reason listed', async () => {
+  const p4 = await gateway('qwen4-a3b', 401);
+  const qwen = await gateway('qwen-local', 401);
+  try {
+    const { got } = await selectPool(sandboxAllPublished(p4.port, qwen.port));
+    assert.equal(got.choose, false);
+    assert.equal(got.reason, 'no_free_slot');
+    assert.match(got.detail, /qwen4_35b_local=http_401/);
+    assert.match(got.detail, /qwen_local=http_401/);
+  } finally { p4.server.close(); qwen.server.close(); }
+});
+
+test('all published candidates full with no other endpoint: not chosen, no crash, every reason listed', async () => {
+  const p4 = await capGateway('qwen4-a3b', { used: 10, max: 10 }, { requireLane: false });
+  const qwen = await capGateway('qwen-local', { used: 10, max: 10 }, { requireLane: false });
+  try {
+    const { got } = await selectPool(sandboxAllPublished(p4.port, qwen.port));
+    assert.equal(got.choose, false);
+    assert.equal(got.reason, 'no_free_slot');
+    assert.match(got.detail, /qwen4_35b_local=full:10\/10/);
+    assert.match(got.detail, /qwen_local=full:10\/10/);
+  } finally { p4.server.close(); qwen.server.close(); }
+});
+
 test('list unreadable: the old order and result shape are unchanged', async () => {
   const q = await gateway('qwen', 200, { requireLane: false });
   const q4 = await gateway('qwen4-a3b', 200, { requireLane: false });
@@ -148,10 +213,10 @@ test('negative control: without the selectByPool call in decide(), llmgw is not 
 // A gateway serving both /v1/models and /v1/local/slots. `slots` is the live
 // capacity answer; without x-lane the slots path answers 401, like the real
 // gateway, so an unauthenticated capacity probe sees no free slots.
-function capGateway(model, slots) {
+function capGateway(model, slots, { requireLane = true } = {}) {
   const server = http.createServer((req, res) => {
     if (req.url.startsWith('/v1/local/slots')) {
-      if (!req.headers['x-lane']) {
+      if (requireLane && !req.headers['x-lane']) {
         res.writeHead(401, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'unauthorized' }));
         return;
@@ -160,7 +225,7 @@ function capGateway(model, slots) {
       res.end(JSON.stringify(slots));
       return;
     }
-    if (!req.headers['x-lane']) {
+    if (requireLane && !req.headers['x-lane']) {
       res.writeHead(401, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'unauthorized' }));
       return;

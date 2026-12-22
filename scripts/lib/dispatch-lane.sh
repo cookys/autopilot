@@ -21,6 +21,57 @@ dispatch_lane_json() {
   return 0
 }
 
+# _dispatch_seat_pick  prints "<var> <seat>" for the first non-empty of $FLEET_ADDRESS,
+# $AUTOPILOT_FLEET_ADDRESS, $FLEET_MEMBER, $FLEET_SEAT whose dispatch_seat_name is
+# non-empty; prints nothing when none does.
+_dispatch_seat_pick() {
+  local _seat_var _seat_name
+  for _seat_var in FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER FLEET_SEAT; do
+    if [ -n "${!_seat_var:-}" ]; then
+      _seat_name="$(dispatch_seat_name "${!_seat_var}")"
+      [ -n "$_seat_name" ] && { printf '%s %s' "$_seat_var" "$_seat_name"; return 0; }
+    fi
+  done
+  return 0
+}
+
+# dispatch_seat_name <raw>  prints the seat NAME derived from a raw seat value: the
+# last `/`-separated segment of a full ns/courier/member address (the member, which
+# is the seat name), sanitized to [A-Za-z0-9._-] only. Empty / '.' / '..' prints
+# nothing. This is the same derivation _local_lane_from_seat applies to whoami's
+# member, so a manifest `seat` and the x-lane derived from the same env value agree.
+dispatch_seat_name() {
+  local v="${1:-}"
+  v="${v##*/}"
+  v="$(printf '%s' "$v" | tr -cd 'A-Za-z0-9._-')"
+  case "$v" in ''|.|..) ;; *) printf '%s' "$v" ;; esac
+  return 0
+}
+
+# dispatch_seat_json [prompt-file]  prints a JSON string or null. Source order:
+# the shared env pick, else the `Lane:` field of the first 8 brief lines (with
+# AUTOPILOT_LANE cleared so the env lane never masquerades as a seat), else null.
+# Pure bash, no node, never fails.
+dispatch_seat_json() {
+  local pick lane_json
+  pick="$(_dispatch_seat_pick)"
+  if [ -n "$pick" ]; then printf '"%s"' "${pick#* }"; return 0; fi
+  lane_json="$(AUTOPILOT_LANE= dispatch_lane_json "${1:-}")"
+  if [ "$lane_json" != "null" ]; then printf '%s' "$lane_json"; else printf 'null'; fi
+  return 0
+}
+
+# dispatch_seat_source [prompt-file]  prints a JSON string or null naming which
+# source dispatch_seat_json would use: the env var name | "brief" | null.
+dispatch_seat_source() {
+  local pick
+  pick="$(_dispatch_seat_pick)"
+  if [ -n "$pick" ]; then printf '"%s"' "${pick%% *}"; return 0; fi
+  if [ "$(AUTOPILOT_LANE= dispatch_lane_json "${1:-}")" != "null" ]; then printf '"brief"'; return 0; fi
+  printf 'null'
+  return 0
+}
+
 # dispatch_fleet_task_json [prompt-file]  prints "<ULID>" or null. Source order: a `Fleet-Task: <ULID>` line (or `| Fleet-Task:`
 # header field) in the brief, else $AUTOPILOT_FLEET_TASK, else $AUTOPILOT_UPSTREAM_TASK_ID. Not a ULID -> null.
 dispatch_fleet_task_json() {

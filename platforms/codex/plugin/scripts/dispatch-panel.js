@@ -698,7 +698,7 @@ function rewriteInSessionSeatBrief(existing, model) {
   }
   if (inserts.length > 0) lines.splice(1, 0, ...inserts);
   let brief = lines.join('\n');
-  if (!/actual_model\s*:/.test(brief)) {
+  if (!brief.includes(SELF_REPORT_INSTRUCTION)) {
     const base = brief.endsWith('\n') ? brief : `${brief}\n`;
     brief = `${base}\n${SELF_REPORT_INSTRUCTION}\n`;
   }
@@ -708,19 +708,20 @@ function rewriteInSessionSeatBrief(existing, model) {
 function extractActualModelLine(text) {
   const raw = String(text == null ? '' : text);
   const lines = raw.split('\n');
-  let found = false;
-  let actual = '';
-  const kept = [];
-  for (const line of lines) {
-    const m = ACTUAL_MODEL_LINE_RE.exec(line);
-    if (m) {
-      found = true;
-      actual = m[1].trim();
-      continue;
+  let lastIdx = -1;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (lines[i].trim().length > 0) {
+      lastIdx = i;
+      break;
     }
-    kept.push(line);
   }
-  return { found, actual, cleaned: kept.join('\n') };
+  if (lastIdx < 0) return { found: false, actual: '', cleaned: raw };
+  const m = ACTUAL_MODEL_LINE_RE.exec(lines[lastIdx]);
+  if (!m) return { found: false, actual: '', cleaned: raw };
+  const actual = m[1].trim();
+  const kept = lines.slice();
+  kept.splice(lastIdx, 1);
+  return { found: true, actual, cleaned: kept.join('\n') };
 }
 
 function normalizeModelForCompare(value) {
@@ -962,6 +963,7 @@ async function runPanel(opts, outDir, promptPath) {
         seatMeta.push({
           index: i,
           barred: true,
+          useInSession: false,
           expectedModel: resolved.model,
           record: {
             seat: parsed.raw,
@@ -993,10 +995,11 @@ async function runPanel(opts, outDir, promptPath) {
         seatMeta.push({
           index: i,
           barred: false,
+          useInSession,
           expectedModel: resolved.model,
           record: {
             seat: parsed.raw,
-            status: useInSession ? 'dry-run' : 'dry-run',
+            status: 'dry-run',
             rc: 0,
             out_path: outPath,
             bytes: 0,
@@ -1010,7 +1013,7 @@ async function runPanel(opts, outDir, promptPath) {
       const outChunks = [];
       const errChunks = [];
       seatKeyMap.set(expectKey, { index: i, seat: parsed.raw, outPath, errChunks });
-      seatMeta.push({ index: i, barred: false, expectKey, seat: parsed.raw, expectedModel: resolved.model });
+      seatMeta.push({ index: i, barred: false, useInSession, expectKey, seat: parsed.raw, expectedModel: resolved.model });
 
       let child;
       if (useInSession) {
@@ -1140,7 +1143,7 @@ if (!land()) fs.watchFile(outPath, { interval: 100 }, () => { land(); });
 
     if (opts.dryRun) {
       const finalSeats = seatMeta.map((m) => {
-        reportSeatModel(m.record, m.expectedModel, false);
+        if (m.useInSession) reportSeatModel(m.record, m.expectedModel, false);
         return m.record;
       });
       const panelDoc = {
@@ -1211,7 +1214,9 @@ if (!land()) fs.watchFile(outPath, { interval: 100 }, () => { land(); });
       return JSON.parse(fs.readFileSync(rf, 'utf8'));
     });
     for (let i = 0; i < finalSeats.length; i += 1) {
-      reportSeatModel(finalSeats[i], seatMeta[i] && seatMeta[i].expectedModel, true);
+      if (seatMeta[i] && seatMeta[i].useInSession) {
+        reportSeatModel(finalSeats[i], seatMeta[i].expectedModel, true);
+      }
     }
 
     const readKeys = seatMeta.filter(m => !m.barred && !missingSet.has(m.expectKey)).map(m => m.expectKey);

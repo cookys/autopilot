@@ -1136,6 +1136,8 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
     // scanned entries, and wall-clock time stay strictly bounded and fail closed.
     const homeAnchored = walkAnchoredOnHomeOrConfig(cur, homes, cfgDirs);
     const disjoint = !homeAnchored && !cfgDirs.some((cfg) => cfg === cur || cfg.startsWith(curPrefix) || cur.startsWith(cfg + '/'));
+    const ownRecordDirs = ['.autopilot', '.local/state/autopilot'].map((d) => realOrLexical(path.join(targetOpts?.home || process.env.HOME || require('node:os').homedir(), d)));
+    const ownRecord = disjoint && !rest.includes('..') && ownRecordDirs.some((d) => cur === d || cur.startsWith(d + '/'));
     // A glob is not "maybe the config dir" just because it has `*`. The tight
     // write cap (fail closed past 256 matching names on the last glob segment,
     // or past 256 directory entries on an earlier wildcard segment) applies when
@@ -1144,7 +1146,7 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
     // An absolute prefix disjoint from every protected config dir uses the
     // disjoint read limits: one directory's size is not a deny, and a symlink
     // into the config dir is still denied by the walk below.
-    const writeAnchored = Boolean(targetOpts?.write) && (
+    const writeAnchored = Boolean(targetOpts?.write) && !ownRecord && (
       /claud/i.test(pat) ||
       /^\/(?:home|root)(?:\/|$)/.test(pat) ||
       homes.some((h) => pat === h || pat.startsWith(`${h}/`))
@@ -1152,7 +1154,7 @@ function globReachesConfig(pattern, root, homes, payload = null, targetOpts = un
     // a1-config-prefix: workspace reads (/fast, /tmp, repo) are not home-anchored, so a
     // large listing is walked under the hard readdir cap instead of being labelled a
     // config dir at 256 entries. Home/config walks keep the tight fail-closed caps.
-    const workspaceRead = !targetOpts?.write && !homeAnchored;
+    const workspaceRead = (!targetOpts?.write || ownRecord) && !homeAnchored;
     const bounded = Boolean(writeAnchored || (!workspaceRead && (!disjoint || rest.includes('**') || rest.includes('..'))));
     const budget = {
       bounded,

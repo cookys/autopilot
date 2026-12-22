@@ -29,18 +29,39 @@ const EXPECTED_PROVENANCE =
   'qualification failed (security_canary); admitted by operator a-59c02a0d via PM 01M9ECQMN4; revoke = remove this row';
 
 function runResolve(args, extraEnv = {}) {
-  return spawnSync('bash', [RESOLVE_SH, ...args], {
-    cwd: ROOT,
-    env: {
-      ...process.env,
-      AUTOPILOT_POOL_MECH_ROUTE: '0',
-      AUTOPILOT_LOCAL_FIRST: '0',
-      MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null/nonexistent',
-      ...extraEnv,
-    },
-    encoding: 'utf8',
-    timeout: 30000,
-  });
+  // Default to a throwaway AUTOPILOT_HOME with a fake fleet returning an EMPTY
+  // local_engines list, so resolve-dispatch never reads the host's real
+  // published model-pool feed or cache (which would override the in-code cap
+  // with max_running_source 'model_pool'). Callers that need a published row
+  // pass their own AUTOPILOT_HOME/AUTOPILOT_FLEET_BIN via extraEnv.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen4-resolve-'));
+  const docFile = path.join(dir, 'pool-doc.json');
+  fs.writeFileSync(docFile, JSON.stringify({
+    schema: 'fleet.model-pool/1', version: 1, generated_at: '2026-12-22T08:00:00Z',
+    roles: {}, engine_rules: [], local_engines: [],
+    role_pools: { implementer: { cloud: [], local: [{ runner: 'cc-shim', model: 'qwen4-a3b', hint: 'empty list' }] } },
+  }));
+  const fleet = path.join(dir, 'fleet');
+  fs.writeFileSync(fleet, `#!/usr/bin/env bash\nnode -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(JSON.stringify({entries:[{name:"fleet.model-pool",payload:JSON.stringify(d)}]}))' "${docFile}"\n`);
+  fs.chmodSync(fleet, 0o755);
+  try {
+    return spawnSync('bash', [RESOLVE_SH, ...args], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        AUTOPILOT_POOL_MECH_ROUTE: '0',
+        AUTOPILOT_LOCAL_FIRST: '0',
+        MODEL_ROUTING_CONFIG_OVERRIDE: '/dev/null/nonexistent',
+        AUTOPILOT_HOME: dir,
+        AUTOPILOT_FLEET_BIN: fleet,
+        ...extraEnv,
+      },
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 test('resolve-dispatch --role implementer --engine qwen4 resolves to cc-shim + qwen4_35b_local with foreman grok-4.7', () => {
@@ -123,6 +144,44 @@ test('resolve-dispatch --role implementer --engine qwen4 reads max_running dynam
     const got = JSON.parse(res.stdout.trim());
     assert.equal(got.max_running, 4);
     assert.equal(got.max_running_source, 'endpoint_max_running');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolve-dispatch --role implementer --engine qwen4 prefers a published qwen4_35b_local row (max_concurrency 7) over the in-code cap', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen4-pool-'));
+  try {
+    const tmpRouting = path.join(dir, 'routing-table.json');
+    const tmpEndpoints = path.join(dir, 'local-sandbox-endpoints.json');
+    fs.copyFileSync(ROUTING_JSON, tmpRouting);
+    const epDoc = JSON.parse(fs.readFileSync(ENDPOINTS_JSON, 'utf8'));
+    epDoc.endpoint_max_running = { ...epDoc.endpoint_max_running, qwen4_35b_local: 4 };
+    if (epDoc.endpoints && epDoc.endpoints.qwen4_35b_local) epDoc.endpoints.qwen4_35b_local.max_running = 4;
+    fs.writeFileSync(tmpEndpoints, JSON.stringify(epDoc, null, 2));
+    const docFile = path.join(dir, 'pool-doc.json');
+    fs.writeFileSync(docFile, JSON.stringify({
+      schema: 'fleet.model-pool/1', version: 3, generated_at: '2026-12-22T08:00:00Z',
+      roles: {}, engine_rules: [],
+      local_engines: [{
+        id: 'qwen4-a3b', model: 'qwen4-a3b', state: 'ok', max_concurrency: 7, free: 2,
+        dispatch: { endpoint: 'qwen4_35b_local', rank: 1, roles: ['implementer'], family: 'alibaba', aliases: [] },
+      }],
+      role_pools: { implementer: { cloud: [], local: [{ runner: 'cc-shim', model: 'qwen4-a3b', hint: 'published' }] } },
+    }));
+    const fleet = path.join(dir, 'fleet');
+    fs.writeFileSync(fleet, `#!/usr/bin/env bash\nnode -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(JSON.stringify({entries:[{name:"fleet.model-pool",payload:JSON.stringify(d)}]}))' "${docFile}"\n`);
+    fs.chmodSync(fleet, 0o755);
+
+    const res = runResolve(['--role', 'implementer', '--engine', 'qwen4'], {
+      AUTOPILOT_ROUTING_TABLE_PATH: tmpRouting,
+      AUTOPILOT_HOME: dir,
+      AUTOPILOT_FLEET_BIN: fleet,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const got = JSON.parse(res.stdout.trim());
+    assert.equal(got.max_running, 7, 'the published max_concurrency wins over the in-code cap 4');
+    assert.equal(got.max_running_source, 'model_pool');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

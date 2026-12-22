@@ -731,7 +731,9 @@ async function main() {
       poolDoc = { source: cand.source, version: cand.version, skipped: cand.skipped };
       for (const row of cand.list) {
         if (publishedKnown[row.endpoint]) continue;
-        publishedOrder.push({ endpoint: row.endpoint, rank: row.rank, model: row.model, free: row.free, state: row.state });
+        // Published state/free are publish-time values and never gate here; only the
+        // endpoint, rank and model travel into the probe order.
+        publishedOrder.push({ endpoint: row.endpoint, rank: row.rank, model: row.model });
         const info = endpointInfo(process.env, row.endpoint);
         if (row.model) info.model = row.model;
         publishedKnown[row.endpoint] = info;
@@ -815,12 +817,9 @@ async function main() {
       const priorFailures = [];
       const steps = [];
       for (const row of publishedOrder) {
-        if (typeof row.free === 'number' && row.free <= 0) {
-          // The published list already reports this seat at capacity: do not
-          // spend a probe on it, and keep the reason on the skipped record.
-          priorFailures.push(`${endpointFamily(row.endpoint)}=manifest_full`);
-          continue;
-        }
+        // No published free/state gate: those columns are publish-time values and
+        // may be stale. Capacity is decided only by the live probe and the local
+        // concurrency count, so every manifest row is probed in rank order.
         steps.push({ endpoint: row.endpoint, guard: seatGuard });
       }
       if (preferred && !publishedSet.has(preferred)) {
@@ -842,16 +841,17 @@ async function main() {
         priorFailures.push(attempt.detail || 'endpoint_not_ready');
         manifestResult = attempt;
       }
-      if (manifestResult && !manifestResult.choose) {
+      if (!manifestResult || !manifestResult.choose) {
+        // No step selected (every step failed, or there were no steps at all):
+        // probe the in-code rest whenever it is non-empty, so a role with no
+        // preferred seat and no manifest row for it still reaches the in-code
+        // endpoints instead of returning 'no available' unprobed.
         if (rest.length) {
           const restResult = await chooseEndpoint(process.env, rest, knownInfo, undefined, seatGuard);
-          manifestResult = restResult;
-          if (!restResult.choose) priorFailures.push(restResult.detail || 'endpoint_not_ready');
+          if (restResult.choose) manifestResult = restResult;
+          else if (!manifestResult) manifestResult = restResult;
+          else if (restResult.detail) priorFailures.push(restResult.detail);
         }
-      } else if (!manifestResult) {
-        // Every step was skipped without a probe (all manifest rows full):
-        // surface the accumulated reasons instead of a null result.
-        manifestResult = { choose: false, reason: 'no_free_slot', detail: priorFailures.join(';') || 'endpoint_not_ready', local_slots: null };
       }
       if (priorFailures.length) {
         const skippedNote = priorFailures.join(';');

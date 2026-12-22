@@ -403,17 +403,26 @@ function qwen4Row(port, free = 3) {
 }
 
 test('manifest rank 5 llmgw 503 falls through to qwen4_35b_local in the default config pool', async () => {
+  // The list names ONLY llmgw; qwen4_35b_local reaches the probe through the
+  // in-code endpoint env (its preferred seat), not through a second list row.
+  // Negative control: a list row for qwen4_35b_local in the doc would make
+  // this pass via the manifest branch instead of the preferred fall-through.
   const box = sandbox();
   const llmgwGw = await startGateway('glimmer-1.5', 503);
   const qwen4Gw = await startGateway('qwen4-a3b');
   try {
     writeFleetStub(box, writeDoc(box, manifestProbeDoc([
-      llmgwRow({ base_url: url(ip(127, 0, 0, 1), llmgwGw.port) }), qwen4Row(qwen4Gw.port),
+      llmgwRow({ base_url: url(ip(127, 0, 0, 1), llmgwGw.port) }),
     ], [
       { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
       { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
     ])));
-    const { stdout, stderr } = await runManifestProbe(box);
+    const { stdout, stderr } = await runManifestProbe(box, {
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL: url(ip(127, 0, 0, 1), qwen4Gw.port),
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_MODEL: 'qwen4-a3b',
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TOKEN: '',
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TRANSPORT: 'plaintext-private',
+    });
     const got = JSON.parse(stdout);
     assert.equal(got.choose, true, stderr);
     assert.equal(got.endpoint, 'qwen4_35b_local');
@@ -424,19 +433,25 @@ test('manifest rank 5 llmgw 503 falls through to qwen4_35b_local in the default 
 });
 
 test('manifest llmgw connection refused falls through to qwen4_35b_local within 5 seconds', async () => {
+  // List names only llmgw; qwen4_35b_local comes from the in-code endpoint env.
   const box = sandbox();
   const qwen4Gw = await startGateway('qwen4-a3b');
   try {
     const dead = await startGateway('glimmer-1.5'); const deadPort = dead.port;
     await new Promise((r) => dead.server.close(r));
     writeFleetStub(box, writeDoc(box, manifestProbeDoc([
-      llmgwRow({ base_url: url(ip(127, 0, 0, 1), deadPort) }), qwen4Row(qwen4Gw.port),
+      llmgwRow({ base_url: url(ip(127, 0, 0, 1), deadPort) }),
     ], [
       { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
       { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
     ])));
     const started = Date.now();
-    const { stdout, stderr } = await runManifestProbe(box);
+    const { stdout, stderr } = await runManifestProbe(box, {
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL: url(ip(127, 0, 0, 1), qwen4Gw.port),
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_MODEL: 'qwen4-a3b',
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TOKEN: '',
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TRANSPORT: 'plaintext-private',
+    });
     assert.ok(Date.now() - started < 5000, `elapsed ${Date.now() - started}`);
     const got = JSON.parse(stdout);
     assert.equal(got.choose, true, stderr);
@@ -446,19 +461,25 @@ test('manifest llmgw connection refused falls through to qwen4_35b_local within 
 });
 
 test('manifest llmgw accepting but never replying falls through to qwen4_35b_local within the probe cap', async () => {
+  // List names only llmgw; qwen4_35b_local comes from the in-code endpoint env.
   const box = sandbox();
   const hang = http.createServer(() => { /* accept, never answer */ });
   await new Promise((r) => hang.listen(0, ip(127, 0, 0, 1), r));
   const qwen4Gw = await startGateway('qwen4-a3b');
   try {
     writeFleetStub(box, writeDoc(box, manifestProbeDoc([
-      llmgwRow({ base_url: url(ip(127, 0, 0, 1), hang.address().port) }), qwen4Row(qwen4Gw.port),
+      llmgwRow({ base_url: url(ip(127, 0, 0, 1), hang.address().port) }),
     ], [
       { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
       { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
     ])));
     const started = Date.now();
-    const { stdout, stderr } = await runManifestProbe(box);
+    const { stdout, stderr } = await runManifestProbe(box, {
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL: url(ip(127, 0, 0, 1), qwen4Gw.port),
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_MODEL: 'qwen4-a3b',
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TOKEN: '',
+      AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TRANSPORT: 'plaintext-private',
+    });
     assert.ok(Date.now() - started < 10000, `elapsed ${Date.now() - started}`);
     const got = JSON.parse(stdout);
     assert.equal(got.choose, true, stderr);
@@ -487,22 +508,99 @@ test('shared rr file: three consecutive probes with both seats healthy always pi
   } finally { llmgwGw.server.close(); qwen4Gw.server.close(); }
 });
 
-test('manifest first row at capacity (free 0) falls through to the second row', async () => {
+test('manifest first row published free 0 but gateway healthy still chooses the first row', async () => {
+  // The published free column is a publish-time value and may be stale: a row
+  // published at free 0 whose gateway answers normally must still be probed
+  // and chosen. Negative control: restoring BOTH the `free: row.free` (and
+  // `state`) field in the publishedOrder.push in local-impl-slot.js AND the
+  // `if (typeof row.free === 'number' && row.free <= 0)` skip in the steps
+  // loop makes this red — llmgw is skipped as manifest_full and qwen4 wins.
   const box = sandbox();
   const llmgwGw = await startGateway('glimmer-1.5');
   const qwen4Gw = await startGateway('qwen4-a3b');
   try {
-    const full = { ...llmgwRow({ base_url: url(ip(127, 0, 0, 1), llmgwGw.port) }), free: 0 };
-    writeFleetStub(box, writeDoc(box, manifestProbeDoc([full, qwen4Row(qwen4Gw.port)], [
+    const stale = { ...llmgwRow({ base_url: url(ip(127, 0, 0, 1), llmgwGw.port) }), free: 0 };
+    writeFleetStub(box, writeDoc(box, manifestProbeDoc([stale, qwen4Row(qwen4Gw.port)], [
       { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
       { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
     ])));
     const { stdout, stderr } = await runManifestProbe(box);
     const got = JSON.parse(stdout);
     assert.equal(got.choose, true, stderr);
-    assert.equal(got.endpoint, 'qwen4_35b_local');
-    assert.match(got.skipped || '', /llmgw=manifest_full/);
+    assert.equal(got.endpoint, 'llmgw', 'live gateway answer governs over the stale published free 0');
+    assert.equal(got.model, 'glimmer-1.5');
+    assert.ok(!(got.skipped || '').includes('manifest_full'), 'no published-free skip is recorded');
   } finally { llmgwGw.server.close(); qwen4Gw.server.close(); }
+});
+
+test('manifest first row gateway at capacity (503) falls through to the second row with the skip reason visible', async () => {
+  // Live capacity is the gateway's answer, not the published free column: the
+  // first row is published with free > 0 (and also with a stale free 0 below)
+  // but its gateway answers 503, so the probe must fall through to the second
+  // row and keep the live reason on the record. Negative control: restoring
+  // the published free<=0 skip in local-impl-slot.js makes the stale-free
+  // variant red (the skip reads manifest_full instead of the live http_503),
+  // and stopping the per-step fall-through at the first failed step makes
+  // both variants red (choose=false).
+  const box = sandbox();
+  const llmgwGw = await startGateway('glimmer-1.5', 503);
+  const qwen4Gw = await startGateway('qwen4-a3b');
+  try {
+    for (const publishedFree of [3, 0]) {
+      const first = { ...llmgwRow({ base_url: url(ip(127, 0, 0, 1), llmgwGw.port) }), free: publishedFree };
+      writeFleetStub(box, writeDoc(box, manifestProbeDoc([first, qwen4Row(qwen4Gw.port)], [
+        { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
+        { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
+      ])));
+      const { stdout, stderr } = await runManifestProbe(box);
+      const got = JSON.parse(stdout);
+      assert.equal(got.choose, true, `published free ${publishedFree}: ${stderr}`);
+      assert.equal(got.endpoint, 'qwen4_35b_local', `published free ${publishedFree}`);
+      assert.match(got.skipped || '', /llmgw=http_503/, 'the live full answer is the skip reason');
+    }
+  } finally { llmgwGw.server.close(); qwen4Gw.server.close(); }
+});
+
+test('manifest listing only another role: a role with no preferred seat probes the in-code endpoints', async () => {
+  // The list names only a reviewer row; the implementer role has no preferred
+  // seat in the fixture table and no manifest row of its own. The probe must
+  // still fall through to the in-code endpoints (the config pool) instead of
+  // returning no-available without probing. Negative control: reverting the
+  // `if (!manifestResult || !manifestResult.choose)` rest probe in
+  // local-impl-slot.js back to `if (manifestResult && !manifestResult.choose)`
+  // makes this red — with no steps and no preferred, manifestResult stays
+  // null and rest is never probed.
+  const box = sandbox();
+  const gw = await startGateway('qwen-local');
+  const reviewerRow = { id: 'rev-gw', model: 'rev-gw', state: 'ok', max_concurrency: 3,
+    dispatch: { endpoint: 'rev_gw', base_url: url(ip(127, 0, 0, 1), 1), rank: 1, roles: ['reviewer'], family: 'meta', aliases: [] } };
+  const doc = baseDoc([reviewerRow]);
+  doc.role_pools.reviewer = { cloud: [], local: [{ runner: 'cc-shim', model: 'rev-gw', hint: 'reviewer seat' }] };
+  writeFleetStub(box, writeDoc(box, doc));
+  try {
+    const out = await new Promise((resolve) => {
+      const child = spawn(process.execPath, [SLOT_JS, '--probe-only', '--role', 'hands'], {
+        env: baseEnv(box, {
+          AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: url(ip(127, 0, 0, 1), gw.port),
+          AUTOPILOT_ENDPOINT_QWEN_LOCAL_MODEL: 'qwen-local',
+          AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN: '',
+          AUTOPILOT_ENDPOINT_QWEN_LOCAL_TRANSPORT: 'plaintext-private',
+          AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: url(ip(127, 0, 0, 1), 1),
+          AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: '',
+          AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT: 'plaintext-private',
+          AUTOPILOT_LOCAL_SLOT_RR_FILE: path.join(box.auto, 'rr.json'),
+        }),
+        encoding: 'utf8',
+      });
+      let stdout = ''; let stderr = '';
+      child.stdout.on('data', (d) => { stdout += d; });
+      child.stderr.on('data', (d) => { stderr += d; });
+      child.on('exit', () => resolve({ stdout, stderr }));
+    });
+    const got = JSON.parse(out.stdout);
+    assert.equal(got.choose, true, out.stderr);
+    assert.equal(got.endpoint, 'qwen_local', 'the in-code endpoint is probed even with no manifest row for the role');
+  } finally { gw.server.close(); }
 });
 
 test('daily dispatch lane is the seat name (no endpoint header); the exam path pins gpu-eval', () => {

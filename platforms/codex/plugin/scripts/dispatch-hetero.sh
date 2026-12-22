@@ -5086,7 +5086,8 @@ opencode_seal_setup() {
     --bind "$WT" "$WT"
     --dir /opt/gitdir --ro-bind "$seal_git" /opt/gitdir
     --ro-bind "$seal_git_ptr" "$WT/.git"
-    --dir /run --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey)
+    --dir /run --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey
+    --remount-ro /)
   SANDBOX_ARGV+=(--clearenv
     --setenv PATH /opt/node/bin:/opt/node:/usr/bin:/bin
     --setenv HOME /sandbox/home
@@ -5292,7 +5293,8 @@ ccshim_exam_seal_setup() {
     --bind "$WT" "$WT"
     --dir /opt/gitdir --ro-bind "$seal_git" /opt/gitdir
     --ro-bind "$seal_git_ptr" "$WT/.git"
-    --dir /run --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey)
+    --dir /run --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey
+    --remount-ro /)
   SANDBOX_ARGV+=(--clearenv
     --setenv PATH /opt/exam-bin:/opt/node/bin:/opt/node:/usr/bin:/bin
     --setenv HOME /sandbox/home

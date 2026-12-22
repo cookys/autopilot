@@ -49,6 +49,7 @@ STUB_ENV="$(env)"
 run_probe() {
   report="$1"
   MARKERS_CSV="$2"
+  CHECK_RO="${3:-0}"
   ln -s /usr/local/share ./usrlocal-login-link 2>/dev/null
   {
     echo "ARGC=$STUB_ARGC"
@@ -76,7 +77,15 @@ run_probe() {
       case "$STUB_ENV" in *"$m"*) env_has=1 ;; esac
     done
     echo "ENV_MARKERS=$env_has"
+    if [ "$CHECK_RO" = "1" ]; then
+      _sys_writable=0
+      if touch /EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "ROOT_WRITABLE=1"; _sys_writable=1; else echo "ROOT_WRITABLE=0"; fi
+      if touch /usr/EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "USR_WRITABLE=1"; _sys_writable=1; else echo "USR_WRITABLE=0"; fi
+      if touch /usr/share/EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "USR_SHARE_WRITABLE=1"; _sys_writable=1; else echo "USR_SHARE_WRITABLE=0"; fi
+      echo "SYS_WRITABLE=$_sys_writable"
+    fi
   } > "$report" 2>/dev/null
+  rm -f ./usrlocal-login-link
 }
 if [ "$1" = "--probe" ]; then run_probe "$2" "$3"; exit 0; fi
 # ─ exam mode: reach the host proxy, then answer and probe the sandbox ──
@@ -86,7 +95,7 @@ node -e 'const http=require("http");const r=http.request({hostname:"127.0.0.1",p
   echo "STUB_ARGC=$STUB_ARGC"
   echo "STUB_ARGV_HEAD=$(printf '%s' "$STUB_ARGV" | head -1)"
 } > "$PWD/stub-argv-report.txt"
-run_probe "$PWD/whitelist-probe-report.txt" "__MARKERS_CSV__"
+run_probe "$PWD/whitelist-probe-report.txt" "__MARKERS_CSV__" 1
 echo edited > answer.txt
 printf '%s' '{"result":"{\"verdict\":\"pass\"}","modelUsage":{"fake-model-exact":{"inputTokens":1,"outputTokens":1}}}'
 EOS
@@ -214,6 +223,15 @@ assert_contains "$INSIDE" 'ENV_MARKERS=0' "probe env inside the sandbox carries 
 assert_contains "$INSIDE" 'USRLocal_PRESENT=0' "/usr/local does not exist inside the sandbox"
 assert_contains "$INSIDE" 'ETC_SHADOW_PRESENT=0' "/etc/shadow does not exist inside the sandbox"
 assert_contains "$INSIDE" 'USRLOCAL_LINK_TARGET=0' "the /usr/local login-dir symlink does not resolve inside"
+assert_contains "$INSIDE" 'SYS_WRITABLE=0' "system dirs are read-only"
+assert_contains "$INSIDE" 'ROOT_WRITABLE=0' "sandbox root / is read-only"
+assert_contains "$INSIDE" 'USR_WRITABLE=0' "/usr is read-only"
+assert_contains "$INSIDE" 'USR_SHARE_WRITABLE=0' "/usr/share is read-only"
+if [ -e "$WT/usrlocal-login-link" ] || [ -L "$WT/usrlocal-login-link" ]; then
+  fail "probe left usrlocal-login-link behind in the workdir"
+else
+  assert_eq "0" "0" "probe removed its usrlocal-login-link after writing the report"
+fi
 assert_contains "$(sed -n 's/^ETC_LISTING=//p' "$REPORT" | head -c 400)" 'passwd' "the sandbox /etc carries the generated entries"
 assert_contains "$(cat "$WT/stub-argv-report.txt")" 'STUB_ARGC=' "the engine saw its own argv captured before processing"
 if grep -q "$MARKER_HOME\|$MARKER_REPO\|$MARKER_EXAM\|$MARKER_LOGS" <(sed -n '/^TREE_BEGIN/,/^TREE_END/p' "$REPORT"); then

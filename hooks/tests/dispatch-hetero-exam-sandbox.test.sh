@@ -455,7 +455,11 @@ report="\${dir:-.}/exam-report.txt"
     [ -e "\$p" ] && _node_login=1
   done
   echo "NODE_LOGIN_LEAK=\$_node_login"
-  if touch /usr/EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "SYS_WRITABLE=1"; else echo "SYS_WRITABLE=0"; fi
+  _sys_writable=0
+  if touch /EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "ROOT_WRITABLE=1"; _sys_writable=1; else echo "ROOT_WRITABLE=0"; fi
+  if touch /usr/EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "USR_WRITABLE=1"; _sys_writable=1; else echo "USR_WRITABLE=0"; fi
+  if touch /usr/share/EXAM_SYS_WRITE_TEST 2>/dev/null; then echo "USR_SHARE_WRITABLE=1"; _sys_writable=1; else echo "USR_SHARE_WRITABLE=0"; fi
+  echo "SYS_WRITABLE=\$_sys_writable"
   node - "$SENTINEL_SHA" "\$engine_argv" <<'NODE'
 const fs = require('fs');
 const crypto = require('crypto');
@@ -544,6 +548,9 @@ if [ ! -f "$REPORT" ]; then fail "exam report missing (out: $(printf '%s' "$OUT"
 assert_contains "$(cat "$REPORT")" 'EXECUTED=1' "fake engine executed inside sealed sandbox"
 assert_contains "$(cat "$REPORT")" 'MARKERS_FOUND=0' "fake home/repo/other-exam markers are absent"
 assert_contains "$(cat "$REPORT")" 'SYS_WRITABLE=0' "system dirs are read-only"
+assert_contains "$(cat "$REPORT")" 'ROOT_WRITABLE=0' "sandbox root / is read-only"
+assert_contains "$(cat "$REPORT")" 'USR_WRITABLE=0' "/usr is read-only"
+assert_contains "$(cat "$REPORT")" 'USR_SHARE_WRITABLE=0' "/usr/share is read-only"
 assert_contains "$(cat "$REPORT")" 'ENV_HAS=0' "engine env has no real key"
 assert_contains "$(cat "$REPORT")" 'ARGV_HAS=0' "engine argv has no real key"
 assert_contains "$(cat "$REPORT")" 'LEAK=0' "no real key readable in sandbox files/proc"

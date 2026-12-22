@@ -212,6 +212,22 @@ function allowedSystemRoots() {
   return out;
 }
 
+// The legacy roots that are REAL directories on this host (not symlinks into
+// /usr/*): baseMountArgs binds them read-only at their own path, so their
+// contents are already covered by the mount set and must not be re-staged.
+function legacyRealDirRoots() {
+  const out = [];
+  for (const name of LEGACY_ROOT_NAMES) {
+    const host = path.join(path.sep, name);
+    try { if (fs.lstatSync(host).isDirectory()) out.push(host); } catch { /* absent or symlink */ }
+  }
+  return out;
+}
+
+function isSystemCovered(p, roots) {
+  return (roots || []).some((root) => p === root || p.startsWith(`${root}${path.sep}`));
+}
+
 function baseMountArgs({ etcDir } = {}) {
   const args = [];
   for (const root of allowedSystemRoots()) args.push('--ro-bind', root, root);
@@ -279,9 +295,14 @@ function assertMountSourceAllowed(src, opts = {}) {
 
 // prepareEtcDir builds the sandbox's whole /etc host-side: generated minimal
 // passwd/group (never the host's), an empty resolv.conf (network is unshared),
-// and per-file copies of the host entries the runtime needs. Symlinks are
-// dereferenced so nothing inside /etc points outside the sandbox.
-function prepareEtcDir(destDir) {
+// and per-file copies of the host entries the runtime needs. Entries are
+// walked item by item: a symlink is followed only when its resolved target
+// sits inside /etc or an allowed system root, and only then is the target's
+// content dereferenced into the copy. A dangling or unreadable link, or one
+// pointing outside the allowlist, is skipped — one bad entry never stops the
+// rest, and nothing outside the allowlist can be carried in. opts.etcRoot /
+// opts.allowedRoots override the host roots (tests use fake dirs).
+function prepareEtcDir(destDir, opts = {}) {
   fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
   const gid = typeof process.getgid === 'function' ? process.getgid() : 0;
@@ -300,21 +321,43 @@ function prepareEtcDir(destDir) {
   fs.writeFileSync(path.join(destDir, 'passwd'), passwd, { mode: 0o644 });
   fs.writeFileSync(path.join(destDir, 'group'), group, { mode: 0o644 });
   fs.writeFileSync(path.join(destDir, 'resolv.conf'), '', { mode: 0o644 });
+  const etcRoot = opts.etcRoot || path.join(path.sep, 'etc');
+  // Allowed targets: /etc itself, the allowed system roots, and the legacy
+  // roots only where they are REAL directories (symlinked ones resolve into
+  // /usr/*, which the system roots already cover).
+  const allowed = (opts.allowedRoots || [etcRoot, ...allowedSystemRoots(), ...legacyRealDirRoots()])
+    .map(realPathOr).filter(Boolean);
+  const inAllowed = (real) => allowed.some((root) => real === root || real.startsWith(`${root}${path.sep}`));
+  // Copy one entry, dereferencing symlinks only inside the allowlist. Returns
+  // false (skip) on any missing, dangling, unreadable or out-of-allowlist item.
+  const copyEntry = (src, dest) => {
+    let lst;
+    try { lst = fs.lstatSync(src); } catch { return false; }
+    if (lst.isSymbolicLink()) {
+      let real;
+      try { real = fs.realpathSync(src); } catch { return false; }
+      if (!inAllowed(real)) return false;
+      return copyEntry(real, dest);
+    }
+    if (lst.isFile()) {
+      try {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(src, dest);
+        return true;
+      } catch { return false; }
+    }
+    if (lst.isDirectory()) {
+      let entries;
+      try { entries = fs.readdirSync(src, { withFileTypes: true }); } catch { return false; }
+      try { fs.mkdirSync(dest, { recursive: true }); } catch { return false; }
+      for (const ent of entries) copyEntry(path.join(src, ent.name), path.join(dest, ent.name));
+      return true;
+    }
+    return false;
+  };
   const copied = [];
   for (const entry of EXAM_ETC_HOST_ENTRIES) {
-    const src = path.join(path.sep, 'etc', entry);
-    let st;
-    try { st = fs.statSync(src); } catch { continue; }
-    const dest = path.join(destDir, entry);
-    if (st.isDirectory()) {
-      fs.cpSync(src, dest, { recursive: true, dereference: true, verbatimSymlinks: false });
-    } else if (st.isFile()) {
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.cpSync(src, dest, { recursive: true, dereference: true, verbatimSymlinks: false });
-    } else {
-      continue;
-    }
-    copied.push(entry);
+    if (copyEntry(path.join(etcRoot, entry), path.join(destDir, entry))) copied.push(entry);
   }
   return { dir: destDir, copied };
 }
@@ -334,19 +377,23 @@ function dynamicLibraries(bin, env = process.env) {
   return [...libs];
 }
 
-// stageRuntimeFile copies ONE executable file host-side into this exam's private
-// staging dir, from where it is bound read-only at a fixed sandbox location.
-// The copy never follows symlinks (the source is resolved first) and refuses a
-// login-like filename with an error instead of copying it.
-function stageRuntimeFile({ src, stageDir, name }) {
+// stageRuntimeFile copies ONE file host-side into this exam's private staging
+// dir, from where it is bound read-only at a fixed sandbox location. The copy
+// never follows symlinks (the source is resolved first) and refuses a
+// login-like filename with an error instead of copying it. Executables
+// (engines, the bridge, node) still need execute permission; shared libraries
+// (library: true) do not — they stage read-only.
+function stageRuntimeFile({ src, stageDir, name, library = false }) {
   const real = realPathOr(src);
   if (!real || !isRegularFile(real)) {
     throw new Error(`exam sandbox unavailable: ${src} is not a regular file`);
   }
-  try {
-    fs.accessSync(real, fs.constants.X_OK);
-  } catch {
-    throw new Error(`exam sandbox unavailable: ${real} is not executable`);
+  if (!library) {
+    try {
+      fs.accessSync(real, fs.constants.X_OK);
+    } catch {
+      throw new Error(`exam sandbox unavailable: ${real} is not executable`);
+    }
   }
   if (LOGIN_FILE_NAME_RE.test(path.basename(real))) {
     throw new Error(`exam sandbox unavailable: ${real} looks like a login file (${path.basename(real)}); refusing to stage it`);
@@ -354,7 +401,7 @@ function stageRuntimeFile({ src, stageDir, name }) {
   fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
   const dest = path.join(stageDir, name);
   fs.copyFileSync(real, dest);
-  fs.chmodSync(dest, 0o555);
+  fs.chmodSync(dest, library ? 0o444 : 0o555);
   return dest;
 }
 
@@ -403,8 +450,10 @@ function nodeRuntimeMounts(opts = {}) {
   const stagedNode = stageRuntimeFile({ src: nodeReal, stageDir: path.join(stageDir, 'node'), name: 'node' });
   const mounts = [{ flag: '--ro-bind', src: stagedNode, dest: '/opt/node/bin/node' }];
   const dirs = new Set();
-  const systemRoots = allowedSystemRoots();
-  const covered = (p) => systemRoots.some((root) => p === root || p.startsWith(`${root}${path.sep}`));
+  // A library under a real-dir /lib or /lib64 is already covered by the base
+  // mount set (bound read-only at its own path), like any /usr/* root.
+  const coveredRoots = [...allowedSystemRoots(), ...legacyRealDirRoots()];
+  const covered = (p) => isSystemCovered(p, coveredRoots);
   let libIndex = 0;
   for (const lib of dynamicLibraries(nodeReal, env)) {
     if (covered(realPathOr(lib))) continue;
@@ -412,6 +461,7 @@ function nodeRuntimeMounts(opts = {}) {
       src: lib,
       stageDir: path.join(stageDir, 'libs', `lib${libIndex}`),
       name: path.basename(lib),
+      library: true,
     });
     libIndex += 1;
     const parent = path.dirname(lib);
@@ -691,11 +741,15 @@ function runCli(argv) {
     etcDir: '',
     name: '',
     bin: '',
+    src: '',
   };
   const sources = [];
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--src') sources.push(argv[++i]);
+    if (arg === '--src') {
+      opts.src = argv[++i];
+      sources.push(opts.src);
+    }
     else if (arg === '--current-exam') opts.examRoots.push(argv[++i]);
     else if (arg === '--stage-dir') opts.stageDir = argv[++i];
     else if (arg === '--etc-dir') opts.etcDir = argv[++i];
@@ -728,7 +782,8 @@ function runCli(argv) {
       process.exit(0);
     }
     if (command === 'stage-tree') {
-      const staged = stageRuntimeTree({ src: opts.bin, stageDir: opts.stageDir, name: opts.name });
+      // --src is the documented spelling; --bin is kept as a compatible alias.
+      const staged = stageRuntimeTree({ src: opts.src || opts.bin, stageDir: opts.stageDir, name: opts.name });
       process.stdout.write(`${staged}\n`);
       process.exit(0);
     }
@@ -770,6 +825,8 @@ module.exports = {
   EXAM_ETC_HOST_ENTRIES,
   LOGIN_FILE_NAME_RE,
   allowedSystemRoots,
+  legacyRealDirRoots,
+  isSystemCovered,
   baseMountArgs,
   prepareEtcDir,
   stageRuntimeFile,

@@ -1630,6 +1630,16 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
     let claudeResolvedModel = null;
     let claudeCliUsage = null;
     const settleFromExit = (status, signal) => {
+      // Proxy death is judged FIRST, before timeout / exit status / model
+      // handling: a proxy that died mid-exam voids the answer as an
+      // infrastructure failure, never as a model answer or a violation.
+      // proxyDied is only set while cleanup has not run, so the proxy we stop
+      // ourselves in finish() never counts. The child status is read here
+      // too: even when the child also failed, the dead proxy is the cause.
+      if (proxyDied) {
+        finish(new Error('exam sandbox unavailable: the host key proxy exited during the exam; the answer is void (infrastructure failure)'));
+        return;
+      }
       if (timedOut) {
         finish(new Error(`${kind} CLI timed out after ${timeoutMs}ms`));
         return;
@@ -1663,13 +1673,6 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
         const detail = Buffer.concat(stderr).toString('utf8').slice(0, 300);
         const suffix = detail ? `: ${detail}` : '';
         finish(new Error(`${kind} CLI produced no output${suffix}`));
-        return;
-      }
-      // Proxy watched to the end (round 4): a proxy that died at any point
-      // during the exam voids the answer as an infrastructure failure, even
-      // though the engine already handed one in.
-      if (proxyDied) {
-        finish(new Error('exam sandbox unavailable: the host key proxy exited during the exam; the answer is void (infrastructure failure)'));
         return;
       }
       const stderrText = Buffer.concat(stderr).toString('utf8');

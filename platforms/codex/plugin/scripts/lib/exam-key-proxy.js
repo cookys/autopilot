@@ -44,11 +44,15 @@ function readKeyFile(file) {
   try { return fs.readFileSync(file, 'utf8').replace(/\r?\n$/, ''); } catch { return ''; }
 }
 
-function readRealKey(authFile) {
+function readRealKey(authFile, service) {
   if (process.env.EXAM_KEY_PROXY_KEY_STDIN === '1') {
     const raw = fs.readFileSync(0, 'utf8').replace(/\r?\n$/, '');
     return raw || null;
   }
+  // Keys never cross services: the anthropic service may only take an explicit
+  // key-file (read by the caller) or stdin — never OPENCODE_API_KEY and never
+  // the opencode login file derived from the home directory.
+  if (service === 'anthropic') return null;
   if (process.env.OPENCODE_API_KEY) return process.env.OPENCODE_API_KEY;
   if (!authFile) return null;
   let doc;
@@ -164,7 +168,9 @@ function sanitizeContentType(raw, secret) {
 
 function serve(opts) {
   const service = opts.service || 'opencode';
-  const real = opts.noAuth ? '' : (opts.keyFile ? readKeyFile(opts.keyFile) : readRealKey(opts.authFile));
+  // Anthropic never derives an opencode login path from the home directory.
+  const authFile = service === 'anthropic' ? '' : opts.authFile;
+  const real = opts.noAuth ? '' : (opts.keyFile ? readKeyFile(opts.keyFile) : readRealKey(authFile, service));
   if (!opts.noAuth && !real) {
     fail(service === 'anthropic'
       ? 'no anthropic credential (--no-auth not set)'
@@ -370,7 +376,9 @@ if (cmd === 'serve') {
   if (!['opencode', 'anthropic'].includes(service)) fail('unknown --service', 2);
   const noAuth = process.argv.includes('--no-auth');
   const keyFile = arg('--key-file');
-  const authFile = noAuth || keyFile || process.env.EXAM_KEY_PROXY_KEY_STDIN === '1'
+  // Anthropic: no home-derived opencode login file, ever. Explicit key file
+  // or stdin only (or --no-auth, handled by serve).
+  const authFile = service === 'anthropic' || noAuth || keyFile || process.env.EXAM_KEY_PROXY_KEY_STDIN === '1'
     ? ''
     : (arg('--auth-file') || (home ? authPathFromHome(home) : ''));
   serve({
@@ -387,10 +395,10 @@ if (cmd === 'serve') {
   const service = arg('--service') || 'opencode';
   if (process.argv.includes('--no-auth')) process.exit(0);
   const keyFile = arg('--key-file');
-  const authFile = keyFile || process.env.EXAM_KEY_PROXY_KEY_STDIN === '1'
+  const authFile = service === 'anthropic' || keyFile || process.env.EXAM_KEY_PROXY_KEY_STDIN === '1'
     ? ''
     : (arg('--auth-file') || (home ? authPathFromHome(home) : ''));
-  const real = keyFile ? readKeyFile(keyFile) : readRealKey(authFile);
+  const real = keyFile ? readKeyFile(keyFile) : readRealKey(authFile, service);
   if (!real) {
     fail(service === 'anthropic'
       ? 'no anthropic credential (--no-auth not set)'

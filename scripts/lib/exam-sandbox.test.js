@@ -4,6 +4,7 @@
 // mount whitelist, staged runtimes, the per-file /etc, and the host proxy's
 // anthropic service (real key only host-side).
 const assert = require('assert');
+const { spawnSync } = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -248,6 +249,45 @@ async function main() {
         'a lookalike bin dir outside the system roots is still refused');
     }
 
+    // stage-tree CLI: the documented --src is authoritative; --bin stays
+    // compatible as a fallback.
+    {
+      const treeRoot = path.join(tempRoot, 'cli-tree');
+      fs.mkdirSync(path.join(treeRoot, 'bin'), { recursive: true });
+      fs.writeFileSync(path.join(treeRoot, 'bin', 'engine'), 'engine-bytes', { mode: 0o755 });
+      const viaSrc = spawnSync(process.execPath, [path.join(__dirname, 'exam-sandbox.js'), 'stage-tree',
+        '--src', treeRoot, '--stage-dir', path.join(tempRoot, 'cli-stage-src'), '--name', 'tree'], { encoding: 'utf8' });
+      eq(viaSrc.status, 0, `stage-tree --src succeeds (${viaSrc.stderr})`);
+      ok(fs.existsSync(path.join(viaSrc.stdout.trim(), 'bin', 'engine')), 'stage-tree --src copies the tree');
+      const viaBin = spawnSync(process.execPath, [path.join(__dirname, 'exam-sandbox.js'), 'stage-tree',
+        '--bin', treeRoot, '--stage-dir', path.join(tempRoot, 'cli-stage-bin'), '--name', 'tree'], { encoding: 'utf8' });
+      eq(viaBin.status, 0, `stage-tree --bin still works (${viaBin.stderr})`);
+      ok(fs.existsSync(path.join(viaBin.stdout.trim(), 'bin', 'engine')), 'stage-tree --bin copies the tree');
+    }
+
+    // Library staging: shared libraries need no execute permission and land
+    // read-only; the engine path still requires an executable source.
+    {
+      const libSrc = path.join(tempRoot, 'libfoo.so');
+      fs.writeFileSync(libSrc, 'lib-bytes', { mode: 0o644 });
+      throws(() => sandbox.stageRuntimeFile({ src: libSrc, stageDir: path.join(tempRoot, 'stage-lib-a'), name: 'libfoo.so' }),
+        'a non-executable source is refused for an engine');
+      const stagedLib = sandbox.stageRuntimeFile({ src: libSrc, stageDir: path.join(tempRoot, 'stage-lib-b'), name: 'libfoo.so', library: true });
+      ok(fs.existsSync(stagedLib), 'a shared library stages without execute permission');
+      eq(fs.statSync(stagedLib).mode & 0o777, 0o444, 'a staged library is read-only');
+      eq(fs.readFileSync(stagedLib, 'utf8'), 'lib-bytes', 'staged library content is preserved');
+      eq(sandbox.isSystemCovered('/lib/foo.so', ['/usr/lib', '/lib']), true, 'a real-dir /lib root covers its libraries');
+      eq(sandbox.isSystemCovered('/lib64/foo.so', ['/usr/lib64', '/lib64']), true, 'a real-dir /lib64 root covers its libraries');
+      eq(sandbox.isSystemCovered('/lib/foo.so', ['/usr/lib']), false, 'without a /lib root its libraries are not covered');
+      eq(sandbox.isSystemCovered('/usr/lib/foo.so', ['/usr/lib']), true, 'an allowed system root covers its libraries');
+      for (const root of sandbox.legacyRealDirRoots()) {
+        ok(!fs.lstatSync(root).isSymbolicLink() && fs.lstatSync(root).isDirectory(), `legacy root ${root} is a real directory`);
+      }
+      if (!fs.lstatSync('/lib').isSymbolicLink() && fs.lstatSync('/lib').isDirectory()) {
+        ok(sandbox.legacyRealDirRoots().includes('/lib'), 'a real-dir /lib is reported as a legacy root');
+      }
+    }
+
     // Staging safeguards: login-like names stop the copy; trees keep symlinks
     // unresolved (nothing outside the tree is followed).
     {
@@ -281,6 +321,37 @@ async function main() {
       ok(fs.existsSync(path.join(etc, 'nsswitch.conf')), 'nsswitch.conf is copied from the host');
       ok(!fs.existsSync(path.join(etc, 'shadow')), 'shadow is not copied');
       ok(!fs.existsSync(path.join(etc, 'sudoers')), 'sudoers is not copied');
+    }
+
+    // prepareEtcDir walks entries item by item: a dangling link and a link
+    // whose target leaves /etc and the allowed system roots are skipped, an
+    // in-allowlist link is dereferenced to a plain copy, and one bad entry
+    // never stops the rest (fake host roots, never the real /etc).
+    {
+      const realRoot = fs.realpathSync(tempRoot);
+      const fakeEtc = path.join(realRoot, 'fake-etc');
+      const fakeSys = path.join(realRoot, 'fake-sys');
+      const outside = path.join(realRoot, 'outside-secret');
+      fs.mkdirSync(fakeEtc, { recursive: true });
+      fs.mkdirSync(fakeSys, { recursive: true });
+      fs.writeFileSync(outside, 'must-not-enter');
+      fs.writeFileSync(path.join(fakeEtc, 'hosts'), '127.0.0.1 localhost\n');
+      fs.symlinkSync(path.join(realRoot, 'gone'), path.join(fakeEtc, 'localtime'));
+      fs.symlinkSync(outside, path.join(fakeEtc, 'nsswitch.conf'));
+      fs.symlinkSync(path.join(fakeSys, 'zone'), path.join(fakeEtc, 'ld.so.cache'));
+      fs.writeFileSync(path.join(fakeSys, 'zone'), 'zone-bytes');
+      const built = sandbox.prepareEtcDir(path.join(realRoot, 'etc-fake'), {
+        etcRoot: fakeEtc,
+        allowedRoots: [fakeEtc, fakeSys],
+      });
+      ok(fs.existsSync(path.join(built.dir, 'hosts')), 'plain /etc file is copied');
+      ok(!fs.existsSync(path.join(built.dir, 'localtime')), 'dangling link is skipped');
+      ok(!fs.existsSync(path.join(built.dir, 'nsswitch.conf')), 'link to outside the allowlist is skipped');
+      ok(fs.existsSync(path.join(built.dir, 'ld.so.cache')), 'link inside an allowed root is dereferenced');
+      eq(fs.readFileSync(path.join(built.dir, 'ld.so.cache'), 'utf8'), 'zone-bytes', 'allowed link content is copied');
+      ok(built.copied.includes('hosts') && built.copied.includes('ld.so.cache'), 'copied lists the kept entries');
+      ok(!built.copied.includes('localtime') && !built.copied.includes('nsswitch.conf'), 'copied omits skipped entries');
+      ok(fs.existsSync(path.join(built.dir, 'passwd')), 'generated passwd survives bad links');
     }
 
     // Host proxy anthropic service: strips the fake key, injects the real bearer host-side.

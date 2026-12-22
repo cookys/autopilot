@@ -257,6 +257,11 @@ REFILL_SH="${REFILL_SWEEP_REFILL_SH:-$SELF_DIR/dispatch-refill.sh}"
 # it before starting and refuses to spawn when the store is unreadable, the executor
 # is still alive (lease expiry does not matter), or liveness cannot be confirmed.
 CLAIM_SH="${REFILL_SWEEP_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
+# The SAME pick-skip module and defaults the water-level round reads (dispatch-refill.sh), so
+# one snapshot cannot be startable here and skipped there on size_requires_plan /
+# self_opened_recent (Fleet-Task 01MAEPGTMH2X3VW7339X0SN4PX).
+REFILL_PICK_SKIP_JS="$SELF_DIR/lib/refill-pick-skip.js"
+REFILL_DEFAULTS_JSON="$SELF_DIR/lib/refill-defaults.json"
 RESIDENT=0
 [ "${REFILL_SWEEP_RESIDENT:-0}" = "1" ] && RESIDENT=1
 WAKE_SECS="${REFILL_SWEEP_WAKE_SECS:-0}"
@@ -1551,10 +1556,33 @@ seat_queue_rows() {
       if (!Array.isArray(rows)) process.exit(1);
       // ONE definition of "must not be auto-dispatched", shared with lane-pipe/queue-owner.sh
       // (scripts/lib/dispatch-skip.js). A copy here would have fixed this entry and left the
-      // owner disagreeing about the same ticket. node -e argv: [node, ...args], so argv[1] is
-      // the queue JSON file, argv[2] the failures ledger, argv[3] this module, argv[4] the refill seat.
+      // owner disagreeing about the same ticket. The pick skips (size_requires_plan /
+      // self_opened_recent) come from the SAME module the water-level round reads
+      // (scripts/lib/refill-pick-skip.js, Fleet-Task 01MAEPGTMH2X3VW7339X0SN4PX): one snapshot
+      // must not be startable here and skipped there on those two classes. node -e argv:
+      // [node, ...args], so argv[1] is the queue JSON file, argv[2] the failures ledger,
+      // argv[3] the dispatch-skip module, argv[4] the refill seat, argv[5] the pick-skip
+      // module, argv[6] the refill defaults JSON.
       const { hasWait, notDispatchable, pinnedToOtherSeat } = require(process.argv[3]);
       const refillSeat = process.argv[4] || "";
+      let refillPickSkip = null;
+      try {
+        const mod = require(process.argv[5]);
+        if (typeof mod.refillPickSkip !== "function") throw new Error("missing");
+        refillPickSkip = mod.refillPickSkip;
+      } catch {
+        process.stderr.write("refill-sweep: pick skip (refill-pick-skip.js) unavailable; seat queue not dispatched\n");
+        process.exit(2);
+      }
+      let selfOpenedSkipMinutes = NaN;
+      try {
+        const defs = JSON.parse(require("fs").readFileSync(process.argv[6], "utf8"));
+        selfOpenedSkipMinutes = Number(defs.self_opened_skip_minutes);
+      } catch {}
+      if (!Number.isFinite(selfOpenedSkipMinutes) || selfOpenedSkipMinutes < 0) {
+        process.stderr.write("refill-sweep: refill defaults unreadable; seat queue not dispatched\n");
+        process.exit(2);
+      }
       const PRIO = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4 };
       const cands = [], reasons = [], failures = new Map();
       try {
@@ -1605,6 +1633,15 @@ seat_queue_rows() {
           : String(last?.text || "").startsWith("[fail:") ? "last_fail"
           : "";
         if (reason) { reasons.push({ id, reason }); continue; }
+        // The SAME pick skips the water-level round applies (size_requires_plan /
+        // self_opened_recent, scripts/lib/refill-pick-skip.js): without them an L/XL ticket
+        // or a freshly-opened ticket of this seat counted startable here while the round
+        // skipped it — the divergent-count shape Fleet-Task 01MAEPGTMH2X3VW7339X0SN4PX fixed.
+        // The skip reason is the same vocabulary the round prints (no suffix fields here;
+        // the reasons list is {id, reason} only).
+        // (No apostrophes in this comment: the program is single-quoted in the shell.)
+        const pickSkip = refillPickSkip(r, refillSeat, selfOpenedSkipMinutes);
+        if (pickSkip) { reasons.push({ id, reason: pickSkip.reason }); continue; }
         // fleet stores waiting_on as an object; String({}) is "[object Object]", so the old
         // String()-based check treated an emptied wait as present and stranded requeued tickets.
         // The wait shape now comes from the shared module (hasWait above), so this entry and
@@ -1623,7 +1660,7 @@ seat_queue_rows() {
         process.stdout.write(c.id + "\t" + rev + "\t" + c.title + "\n");
       }
       process.stderr.write(JSON.stringify(reasons));
-  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "${2:-}" || rows_rc=$?
+  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$SELF_DIR/lib/dispatch-skip.js" "${2:-}" "$REFILL_PICK_SKIP_JS" "$REFILL_DEFAULTS_JSON" || rows_rc=$?
   if [ "$rows_rc" -ne 0 ]; then
     : > "$REFILL_SWEEP_REASONS_FILE" 2>/dev/null || true
     return "$rows_rc"

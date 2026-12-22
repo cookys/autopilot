@@ -38,14 +38,16 @@
 #   --slots N    the GLOBAL cap, digest-slot:1..N (default: $AUTOPILOT_REFILL_SLOTS, else 8).
 #   --dry-run    pick and claim, print the ticket-run command, dispatch nothing, release.
 #
-# QUEUE READ (flag confirmed against the shipped fleet CLI; the task contract names
-# `fleet task list --assignee-self --json`, which the shipped CLI does not have):
-#   1. try `fleet task list --assignee-self --json` (the contract flag);
+# QUEUE READ (the same order and forms the sweep reads — refill-sweep.sh's seat queue read;
+# the task contract names `fleet task list --assignee <seat> --json`, which the shipped CLI
+# does not have, so both entries fall back to the shipped form on the same snapshot):
+#   1. try `fleet task list --assignee <seat> --json` (the contract flag);
 #   2. else `fleet tasks --assignee <seat> --json` (the shipped form; `fleet tasks --help`:
 #      "--assignee  the tasks whose assignee is this seat ... the CLI follows every page");
 #   no JSON array on stdout at all → exit 3, dispatch nothing (never dispatch on a guess).
 #
-# PICK: state open, waiting_on empty, and no commit carrying
+# PICK: state open or queued, waiting_on empty (the shared hasWait — an emptied wait object is
+# not a wait), no 不可派 marker, and no commit carrying
 #   `Fleet-Task: <id>` already on origin/develop (check-fleet-task-merged.js --json, the same
 #   checker dispatch-hetero.sh's pre-flight runs; a checker failure skips the candidate —
 #   fail closed). Order: priority P0 first (unknown priorities after), then created_at oldest.
@@ -1426,9 +1428,9 @@ if [ -n "$TARGET" ]; then
         target_reason="pick_skip_unreadable"
         ;;
     esac
-  elif list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
+  elif list_out="$(timeout 20 "$FLEET" task list --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
     target_queue="$list_out"
-  elif list_out="$(timeout 20 "$FLEET" task list --assignee-self --json 2>/dev/null)" && json_is_array "$list_out"; then
+  elif list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
     target_queue="$list_out"
   fi
   if [ -z "$target_queue" ] && [ "$TARGET_PINNED" -eq 0 ]; then
@@ -1449,14 +1451,20 @@ if [ -n "$TARGET" ]; then
         } catch {}
         let pinnedToOtherSeat = null;
         let seatMember = null;
+        let hasWait = null;
+        let notDispatchable = null;
         try {
           const skipMod = require(process.argv[3]);
           pinnedToOtherSeat = skipMod.pinnedToOtherSeat;
           seatMember = skipMod.seatMember;
+          hasWait = skipMod.hasWait;
+          notDispatchable = skipMod.notDispatchable;
           if (typeof pinnedToOtherSeat !== "function") pinnedToOtherSeat = null;
           if (typeof seatMember !== "function") seatMember = null;
-        } catch { pinnedToOtherSeat = null; seatMember = null; }
-        if (!pinnedToOtherSeat || !seatMember) {
+          if (typeof hasWait !== "function") hasWait = null;
+          if (typeof notDispatchable !== "function") notDispatchable = null;
+        } catch { pinnedToOtherSeat = null; seatMember = null; hasWait = null; notDispatchable = null; }
+        if (!pinnedToOtherSeat || !seatMember || !hasWait || !notDispatchable) {
           process.stderr.write("dispatch-refill: seat guard (dispatch-skip.js) unavailable; queue not dispatched\n");
           process.exit(2);
         }
@@ -1492,11 +1500,49 @@ if [ -n "$TARGET" ]; then
             continue;
           }
           const state = String(r.state || "");
-          if (state !== "open") continue;
-          const waiting = r.waiting_on;
-          if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") continue;
+          // The seat_queue_rows order of refill-sweep.sh, class for class (Fleet-Task
+          // 01MAEPGTMH2X3VW7339X0SN4PX — the two refill entries must compute the SAME
+          // startable count on one snapshot): a `waiting` row is state_waiting; open and
+          // queued rows are pickable (task_requeue returns a ticket to `queued`); the
+          // 不可派 marker is checked for BOTH open and queued rows; a typed wait exempts
+          // only the wait class, so an unclaimed queued ticket stays pickable (the shared
+          // hasWait reads an EMPTIED wait object as no wait — the retired String() shape
+          // read String({}) as "[object Object]" and stranded requeued tickets); a claimed
+          // queued ticket is on another lane; then the seat pin, the title classes and the
+          // pick skips. Every exclusion names its condition on stderr — no silent skips.
+          if (state === "waiting") {
+            process.stderr.write(`refill: skip task=${id} reason=state_waiting\n`);
+            continue;
+          }
+          if (state !== "open" && state !== "queued") {
+            process.stderr.write(`refill: skip task=${id} reason=state_not_pickable state=${state || "unknown"}\n`);
+            continue;
+          }
+          if (notDispatchable(r)) {
+            process.stderr.write(`refill: skip task=${id} reason=not_dispatchable\n`);
+            continue;
+          }
+          if (state !== "queued" && hasWait(r.waiting_on)) {
+            process.stderr.write(`refill: skip task=${id} reason=waiting_on\n`);
+            continue;
+          }
+          if (state === "queued" && r.queue_claimed) {
+            process.stderr.write(`refill: skip task=${id} reason=queue_claimed\n`);
+            continue;
+          }
           if (pinnedToOtherSeat(r, refillSeat)) {
             process.stderr.write(`refill: skip task=${id} reason=pinned_to_other_seat\n`);
+            continue;
+          }
+          const title = String(r.title || "").trim();
+          const lastComment = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null;
+          const rowReason = !title || title.startsWith("--") ? "no_title"
+            : title.startsWith("Escalation:") ? "escalation_template"
+            : r.wait_opened_at_ms != null ? "wait_expired"
+            : String(lastComment?.text || "").startsWith("[fail:") ? "last_fail"
+            : "";
+          if (rowReason) {
+            process.stderr.write(`refill: skip task=${id} reason=${rowReason}\n`);
             continue;
           }
           const skip = refillPickSkip(r, refillSeat, selfOpenedSkipMinutes);
@@ -1798,9 +1844,9 @@ json_is_array() {
 }
 
 queue_json=""
-if list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
+if list_out="$(timeout 20 "$FLEET" task list --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
   queue_json="$list_out"
-elif list_out="$(timeout 20 "$FLEET" task list --assignee-self --json 2>/dev/null)" && json_is_array "$list_out"; then
+elif list_out="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" && json_is_array "$list_out"; then
   queue_json="$list_out"
 else
   echo "dispatch-refill: fleet queue unreadable (no JSON array); nothing dispatched" >&2
@@ -1826,14 +1872,20 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     } catch {}
     let pinnedToOtherSeat = null;
     let seatMember = null;
+    let hasWait = null;
+    let notDispatchable = null;
     try {
       const skipMod = require(process.argv[3]);
       pinnedToOtherSeat = skipMod.pinnedToOtherSeat;
       seatMember = skipMod.seatMember;
+      hasWait = skipMod.hasWait;
+      notDispatchable = skipMod.notDispatchable;
       if (typeof pinnedToOtherSeat !== "function") pinnedToOtherSeat = null;
       if (typeof seatMember !== "function") seatMember = null;
-    } catch { pinnedToOtherSeat = null; seatMember = null; }
-    if (!pinnedToOtherSeat || !seatMember) {
+      if (typeof hasWait !== "function") hasWait = null;
+      if (typeof notDispatchable !== "function") notDispatchable = null;
+    } catch { pinnedToOtherSeat = null; seatMember = null; hasWait = null; notDispatchable = null; }
+    if (!pinnedToOtherSeat || !seatMember || !hasWait || !notDispatchable) {
       // The seat guard could not be loaded: the queue pin state is undecidable, and an
       // undecidable guard must not make ANY ticket eligible (fail closed, 01MA8AQTAHF2576FVR06953AYX:
       // a missing module used to silently re-admit every other seat pinned ticket).
@@ -1873,13 +1925,44 @@ candidates="$(printf '%s' "$queue_json" | node -e '
         continue;
       }
       const state = String(r.state || "");
-      // Only `open` is pickable: task_accepted/accepted mean the assignee already owns it
-      // (re-picking would double-dispatch), result_reported means handed in.
-      if (state !== "open") continue;
-      const waiting = r.waiting_on;
-      if (waiting !== null && waiting !== undefined && String(waiting).trim() !== "") continue;
+      // The same shared-predicate order the water-level round filter runs (Fleet-Task
+      // 01MAEPGTMH2X3VW7339X0SN4PX): state_waiting for a `waiting` row, open and queued
+      // pickable (task_requeue returns a ticket to `queued`), the 不可派 marker for both,
+      // the typed wait exempting only non-queued rows (the shared hasWait reads an emptied
+      // wait object as no wait), a claimed queued ticket out, then the seat pin.
+      if (state === "waiting") {
+        process.stderr.write(`refill: skip task=${id} reason=state_waiting\n`);
+        continue;
+      }
+      if (state !== "open" && state !== "queued") {
+        process.stderr.write(`refill: skip task=${id} reason=state_not_pickable state=${state || "unknown"}\n`);
+        continue;
+      }
+      if (notDispatchable(r)) {
+        process.stderr.write(`refill: skip task=${id} reason=not_dispatchable\n`);
+        continue;
+      }
+      if (state !== "queued" && hasWait(r.waiting_on)) {
+        process.stderr.write(`refill: skip task=${id} reason=waiting_on\n`);
+        continue;
+      }
+      if (state === "queued" && r.queue_claimed) {
+        process.stderr.write(`refill: skip task=${id} reason=queue_claimed\n`);
+        continue;
+      }
       if (pinnedToOtherSeat(r, refillSeat)) {
         process.stderr.write(`refill: skip task=${id} reason=pinned_to_other_seat\n`);
+        continue;
+      }
+      const title = String(r.title || "").trim();
+      const lastComment = Array.isArray(r.comments) ? r.comments[r.comments.length - 1] : null;
+      const rowReason = !title || title.startsWith("--") ? "no_title"
+        : title.startsWith("Escalation:") ? "escalation_template"
+        : r.wait_opened_at_ms != null ? "wait_expired"
+        : String(lastComment?.text || "").startsWith("[fail:") ? "last_fail"
+        : "";
+      if (rowReason) {
+        process.stderr.write(`refill: skip task=${id} reason=${rowReason}\n`);
         continue;
       }
       const skip = refillPickSkip(r, refillSeat, selfOpenedSkipMinutes);

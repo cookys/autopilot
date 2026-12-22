@@ -150,10 +150,6 @@ function nearestPackageType(startDir) {
       for (const d of trail) packageTypeCache.set(d, type);
       return type;
     }
-    if (dir === REPO_ROOT) {
-      for (const d of trail) packageTypeCache.set(d, 'commonjs');
-      return 'commonjs';
-    }
     const parent = path.dirname(dir);
     if (parent === dir) {
       for (const d of trail) packageTypeCache.set(d, 'commonjs');

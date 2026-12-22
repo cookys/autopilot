@@ -241,4 +241,25 @@ assert_contains "$OUT" "parse cleanly" "20 CommonJS files success line keeps par
 assert_contains "$OUT" "（0 個另開行程）" "20 CommonJS files report zero spawned processes"
 ( cd "$SCRATCH" && git rm -q --cached -r twenty-cjs && rm -rf twenty-cjs ) >/dev/null 2>&1
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 10. Nearest-package.json lookup walks past the repo root to the filesystem
+#     root like Node: a parent directory of the repo with {"type":"module"}
+#     makes a repo .js with top-level `return 1;` fail (it would parse as a
+#     CommonJS function body if the walk stopped at the repo root).
+# ─────────────────────────────────────────────────────────────────────────────
+mkdir -p "$TEST_TMP/modparent/repo/scripts"
+printf '{"type":"module"}\n' > "$TEST_TMP/modparent/package.json"
+cp "$SCRIPT" "$TEST_TMP/modparent/repo/scripts/check-js-syntax.cjs"
+printf 'return 1;\n' > "$TEST_TMP/modparent/repo/escaping.js"
+(
+  cd "$TEST_TMP/modparent/repo"
+  git init -q
+  git config user.email t@t; git config user.name t
+  git add escaping.js
+) >/dev/null 2>&1
+OUT=$( cd "$TEST_TMP/modparent/repo" && node scripts/check-js-syntax.cjs 2>&1 ); RC=$?
+assert_exit_code "$RC" "1" "parent-of-repo type:module makes top-level return fail"
+assert_contains "$OUT" "escaping.js" "parent-of-repo module fixture names the bad file"
+rm -rf "$TEST_TMP/modparent"
+
 finalize_test

@@ -966,3 +966,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-21 | [pane-p3](../plans/2026-12-21-pane-p3.md) | active | — | [plan](../plans/2026-12-21-pane-p3.md) |
 | 2026-12-22 | [unregpriv1222](../plans/2026-12-22-unregpriv1222.md) | active | — | [plan](../plans/2026-12-22-unregpriv1222.md) |
 | 2026-12-22 | [logincopy1222](../plans/2026-12-22-logincopy1222.md) | active | — | [plan](../plans/2026-12-22-logincopy1222.md) |
+| 2026-12-22 | [panelprint1222](../plans/2026-12-22-panelprint1222.md) | active | — | [plan](../plans/2026-12-22-panelprint1222.md) |

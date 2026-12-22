@@ -913,6 +913,11 @@
    "file": "scripts/pm-plugin-source.sh",
    "match": "vhome=\"$(mktemp -d \"$stage_root/pm-validate-home.XXXXXX\")\"",
    "reason": "Isolated HOME for claude plugin validate; cleanup() (trap EXIT, installed earlier) rm -rf's \"$vhome\", and the script also rm -rf's it before leaving the validate block."
-  }
- ]
+   },
+   {
+    "file": "src/engine/autopilot-engine.js",
+    "match": "sharedLocalSandboxWorktreeParent(os.tmpdir())",
+    "reason": "This line only passes the candidate temp directory to scripts/lib/local-sandbox-parent.js and configures nothing itself; the directory prefix autopilot-local-sbx-* is already registered in scripts/lib/tmp-residue-registry.json."
+   }
+  ]
 }

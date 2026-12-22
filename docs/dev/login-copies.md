@@ -5,7 +5,7 @@
 
 | 引擎 | 交給隔離環境的方式 | 裡面會換憑證嗎 | 換了會弄壞正本嗎 | 依據 |
 |---|---|---|---|---|
-| codex | 副本：`auth.json` 經 `scripts/lib/login-copy.js`（kind codex）產生，refresh 欄位清空、到期檢查；放進私有 0700 目錄（派工）或座位 home（cleanroom） | 不會：副本的 `tokens.refresh_token` 是空字串，無可用的換新憑證 | 不會：正本只讀開啟，副本被刪除也不影響正本 | `scripts/lib/login-copy.js:48-71`、`scripts/dispatch-hetero.sh:13196`、`scripts/lib/nonclaude-home-deny.sh:83`、`scripts/lib/cleanroom-launch.sh:771` |
+| codex | 副本：`auth.json` 經 `scripts/lib/login-copy.js`（kind codex）產生，refresh 欄位清空、到期檢查；放進私有 0700 目錄（派工）或座位 home（cleanroom） | 不會：副本的 `tokens.refresh_token` 是空字串，無可用的換新憑證 | 不會：正本只讀開啟，副本被刪除也不影響正本 | `scripts/lib/login-copy.js` 的 `makeLoginCopy`、`scripts/dispatch-hetero.sh` 的 `prepare_managed_codex_home`、`scripts/lib/nonclaude-home-deny.sh` 的 `nonclaude_home_deny_prepare_codex_home`、`scripts/lib/cleanroom-launch.sh` 的 `runner_main` |
 | claude | 副本：`.credentials.json` 經 `scripts/lib/login-copy.js`（kind claude）產生，refresh 欄位清空、到期檢查；放進 0700 暫存目錄（`seed-claude-config.js`） | 不會：副本的 `claudeAiOauth.refreshToken` 是空字串 | 不會：正本只讀開啟 | `scripts/lib/login-copy.js:73-79`、`scripts/lib/seed-claude-config.js:24` |
 | agy | 副本：`cleanroom-launch.sh` 的 `copy_runner_credentials` 直接 `cp` `~/.gemini/antigravity-cli/` 的 `antigravity-oauth-token` 等檔案 | 不知道：token 檔案格式與是否會在座位內換新憑證未查證 | 不知道：未查證，行為未改 | `scripts/lib/cleanroom-launch.sh:611-640` |
 | grok | 直接使用正本：派工與審查都以宿主 HOME 執行 grok，不複製登入目錄 | 不知道：是否換憑證未查證（無副本可傷） | 不適用：沒有副本 | `scripts/dispatch-hetero.sh:8813`、`scripts/dispatch-review.sh:119` |

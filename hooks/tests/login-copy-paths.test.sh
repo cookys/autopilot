@@ -286,9 +286,11 @@ run_transport() { # $1=access_token exp (Unix seconds) $2=flag env setup
     source "$TRANSPORT_FNS"
     AUTHOR_HARD_S=14400
     eval "$2"
+    _trc=0
     codex_transport_run "$FAKE_ENGINE" "gpt-5.5" "low" "$TEST_TMP/transport-prompt.txt" \
-      "$TEST_TMP/transport.out" "$TEST_TMP/transport.err" "$TEST_TMP/transport.sidecar" "60s"
-    printf 'RC=%s RUNNER_EXIT=%s\n' "$?" "${RUNNER_EXIT:-}"
+      "$TEST_TMP/transport.out" "$TEST_TMP/transport.err" "$TEST_TMP/transport.sidecar" "60s" || _trc=$?
+    printf 'RC=%s RUNNER_EXIT=%s\n' "$_trc" "${RUNNER_EXIT:-}"
+    exit "$_trc"
   ) > "$TEST_TMP/transport.log" 2> "$TEST_TMP/transport.err"
   local rc=$?
   set -e

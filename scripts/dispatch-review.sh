@@ -253,7 +253,8 @@ fi
 # A TMPDIR that is set but missing is made before anything below uses it (BL-0336); a failure prints its reason and the run carries on.
 if declare -F runs_tmpdir_ensure >/dev/null 2>&1; then runs_tmpdir_ensure || true; fi
 # Startup retention prune of OUR OWN aged ${TMPDIR} residue (raw logs, prompt/out/err
-# temps, scratch cwds). Best-effort; AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 disables.
+# temps, scratch cwds). Best-effort; gated by residue.tmp_prune (default off);
+# AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 also disables.
 # shellcheck source=/dev/null
 [ -r "$_REVIEW_SELF_DIR/lib/prune-tmp-residue.sh" ] && . "$_REVIEW_SELF_DIR/lib/prune-tmp-residue.sh" \
   && prune_tmp_residue "${AUTOPILOT_TMP_LOG_RETENTION_DAYS:-3}" 'dispatch-review-*' || true

@@ -2579,7 +2579,7 @@
         "AUTOPILOT_RESIDUE_AUTO_REAP",
         "hooks.<stem>"
       ],
-      "summary": "Opt-in automatic reaping of finished dispatch worktrees (default false; set true to enable). Does not delete branches (see residue.delete_branches).",
+      "summary": "Opt-in automatic reaping of finished dispatch worktrees, including dispatch-hetero.sh's end-sweep child (default false; set true to enable). Does not delete branches (see residue.delete_branches).",
       "type": "boolean"
     },
     {
@@ -2657,7 +2657,7 @@
       "relates": [
         "AUTOPILOT_RESIDUE_TMP_PRUNE"
       ],
-      "summary": "Opt-in daily host-wide prune of autopilot temp roots, riding on the automatic reap (default false; set true to enable).",
+      "summary": "Opt-in daily host-wide prune of autopilot temp roots, riding on the automatic reap, and the dispatch startup prune-tmp-residue.sh (default false; set true to enable).",
       "type": "boolean"
     },
     {
@@ -5567,7 +5567,8 @@
       "class": "path_seam",
       "default": null,
       "readers": [
-        "scripts/dispatch-hetero.sh"
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/prune-tmp-residue.sh"
       ],
       "doc": null,
       "relates": []
@@ -8979,7 +8980,7 @@
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Days dispatch scripts keep their temp logs; 0 disables the prune."
+      "summary": "Days dispatch scripts keep their temp logs; 0 disables the prune. The prune still requires residue.tmp_prune=true or AUTOPILOT_RESIDUE_TMP_PRUNE=1."
     },
     {
       "name": "AUTOPILOT_TOPOLOGY_FILE",

@@ -70,7 +70,8 @@ _EXPLORE_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 declare -F child_session_pin >/dev/null 2>&1 && child_session_pin "$_EXPLORE_SELF_DIR" 2>/dev/null || true   # 3b: resolve P before the scrub
 unset AUTOPILOT_SESSION_ID
 # Startup retention prune of OUR OWN aged ${TMPDIR} residue (raw logs, prompt temps,
-# agy run scripts). Best-effort; AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 disables.
+# agy run scripts). Best-effort; gated by residue.tmp_prune (default off);
+# AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 also disables.
 # shellcheck source=/dev/null
 [ -r "$_EXPLORE_SELF_DIR/lib/prune-tmp-residue.sh" ] && . "$_EXPLORE_SELF_DIR/lib/prune-tmp-residue.sh" \
   && prune_tmp_residue "${AUTOPILOT_TMP_LOG_RETENTION_DAYS:-3}" 'dispatch-explore-*' || true

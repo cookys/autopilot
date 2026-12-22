@@ -67,7 +67,8 @@
 # _srr_other_live_run (previously a separate, unrelated 5s constant).
 #
 # DELIBERATELY NOT CHANGED: age-based pruning of plain hetero-*-log-* files
-# (via prune_tmp_residue below) stays on its own AUTOPILOT_TMP_LOG_RETENTION_DAYS
+# (via prune_tmp_residue below — gated by residue.tmp_prune, default off, so
+# suite residue pruning only happens when the operator opted in) stays on its own AUTOPILOT_TMP_LOG_RETENTION_DAYS
 # window — no lock exists on a bare log file by which liveness could be judged,
 # a live dispatch keeps appending to it (which keeps refreshing its mtime), and
 # the 3-day default is a deliberate, documented bounded trade (a depth-0 partial

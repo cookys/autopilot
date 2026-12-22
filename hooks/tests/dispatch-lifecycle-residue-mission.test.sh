@@ -205,7 +205,7 @@ assert_r93_prunetmpresidue_cove() {
   : > "$PRUNE_TMP/unregistered-scratch-aged"
   touch -d "10 days ago" "$PRUNE_TMP/unregistered-scratch-aged"
 
-  TMPDIR="$PRUNE_TMP" prune_tmp_residue 3 'some-caller-pattern'
+  AUTOPILOT_RESIDUE_TMP_PRUNE=1 TMPDIR="$PRUNE_TMP" prune_tmp_residue 3 'some-caller-pattern'
   assert_exit_code $? 0 "r93: prune returns 0"
   assert_file_absent "$PRUNE_TMP/qc-emit-aged" \
     "r93: aged qc-emit-* pruned via registered list even when caller omits it"

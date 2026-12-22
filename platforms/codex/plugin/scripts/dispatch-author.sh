@@ -201,7 +201,8 @@ if [ -r "$_AUTHOR_SELF_DIR/load-endpoints-env.sh" ]; then
   if [ -n "${_AE_ERROR:-}" ]; then exit 2; fi
 fi
 # Startup retention prune of OUR OWN aged ${TMPDIR} residue (raw logs, prompt temps,
-# scratch cwds). Best-effort; AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 disables.
+# scratch cwds). Best-effort; gated by residue.tmp_prune (default off);
+# AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 also disables.
 # shellcheck source=/dev/null
 [ -r "$_AUTHOR_SELF_DIR/lib/prune-tmp-residue.sh" ] && . "$_AUTHOR_SELF_DIR/lib/prune-tmp-residue.sh" \
   && prune_tmp_residue "${AUTOPILOT_TMP_LOG_RETENTION_DAYS:-3}" 'dispatch-author-*' || true

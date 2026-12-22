@@ -1247,7 +1247,8 @@ if [ -r "$SELF_DIR/load-endpoints-env.sh" ]; then
 fi
 # Startup retention prune of OUR OWN aged ${TMPDIR} residue (logs/prompt temps/pi
 # sessions — NEVER worktrees; those are lock/marker-gated in worktree-reap.sh /
-# dispatch-status.js --reap). Best-effort; AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 disables.
+# dispatch-status.js --reap). Best-effort; gated by residue.tmp_prune (default off);
+# AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 also disables.
 # shellcheck source=/dev/null
 [ -r "$SELF_DIR/lib/prune-tmp-residue.sh" ] && . "$SELF_DIR/lib/prune-tmp-residue.sh" \
   && prune_tmp_residue "${AUTOPILOT_TMP_LOG_RETENTION_DAYS:-3}" \
@@ -1804,28 +1805,34 @@ dispatch_residue_closeout() {
   fi
   # Reap expired hetero-clone worktrees without blocking or changing this exit.
   if [ "${AUTOPILOT_DISPATCH_END_SWEEP:-1}" != "0" ]; then
-    local sweep_integ; sweep_integ="$(_end_sweep_integration_ref "$repo" "$integ")"
-    echo "dispatch-hetero: end-sweep integration-ref=$sweep_integ" >>"${ORPHAN_LOG:-/dev/stderr}" 2>/dev/null || true
-    # Ticket-aware reclaim first: this run's own ticket, when it already has a merge record and
-    # nothing uses the worktree (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ). Idempotent, never blocks
-    # the sweep, never changes this exit; the repo-wide sweep below owns the rest. OFF by default
-    # (deleter-before-retirement fix): the same opt-in switch the repo-wide ticket release reads,
-    # AUTOPILOT_RESIDUE_TICKET_RECLAIM=1 — the automatic ticket remove stays off until asked for.
-    if [ -n "${HETERO_FLEET_TASK_ID:-}" ] && [ "${AUTOPILOT_RESIDUE_TICKET_RECLAIM:-0}" = "1" ]; then
+    local auto_reap=""
+    if command -v node >/dev/null 2>&1 && [ -f "$SELF_DIR/lib/residue-config.js" ]; then
+      auto_reap="$(node "$SELF_DIR/lib/residue-config.js" --field auto_reap 2>/dev/null)" || auto_reap=""
+    fi
+    if [ "$auto_reap" = "true" ]; then
+      local sweep_integ; sweep_integ="$(_end_sweep_integration_ref "$repo" "$integ")"
+      echo "dispatch-hetero: end-sweep integration-ref=$sweep_integ" >>"${ORPHAN_LOG:-/dev/stderr}" 2>/dev/null || true
+      # Ticket-aware reclaim first: this run's own ticket, when it already has a merge record and
+      # nothing uses the worktree (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ). Idempotent, never blocks
+      # the sweep, never changes this exit; the repo-wide sweep below owns the rest. OFF by default
+      # (deleter-before-retirement fix): the same opt-in switch the repo-wide ticket release reads,
+      # AUTOPILOT_RESIDUE_TICKET_RECLAIM=1 — the automatic ticket remove stays off until asked for.
+      if [ -n "${HETERO_FLEET_TASK_ID:-}" ] && [ "${AUTOPILOT_RESIDUE_TICKET_RECLAIM:-0}" = "1" ]; then
+        (
+          [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+          [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+          exec setsid timeout 60 node "$js" reclaim --repo "$repo" --fleet-task "$HETERO_FLEET_TASK_ID"
+        ) >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
+        true
+      fi
       (
         [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
         [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
-        exec setsid timeout 60 node "$js" reclaim --repo "$repo" --fleet-task "$HETERO_FLEET_TASK_ID"
+        exec setsid timeout 120 node "$SELF_DIR/repo-residue-sweep.js" reap --auto --yes --repo "$repo" \
+          --integration-ref "$sweep_integ"
       ) >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
       true
     fi
-    (
-      [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
-      [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
-      exec setsid timeout 120 node "$SELF_DIR/repo-residue-sweep.js" reap --auto --yes --repo "$repo" \
-        --integration-ref "$sweep_integ"
-    ) >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
-    true
   fi
   return 0
 }

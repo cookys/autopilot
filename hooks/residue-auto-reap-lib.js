@@ -52,10 +52,13 @@ function userConfig() {
   }
 }
 
-// Disable convention: the sweep is off unless explicitly enabled; absent / garbage leaves it off.
+// Disable convention: the sweep defaults off unless explicitly enabled; a missing/corrupt config or
+// wrong type leaves it off.
 //   hook-specific knobs: env AUTOPILOT_HOOK_RESIDUE_AUTO_REAP=0 | ~/.autopilot/config.json {"hooks":{"residue-auto-reap":false}}
 //   residue.auto_reap: decided by scripts/lib/residue-config.js, the same chain and env as the sweep
 //   (default false -> ~/.autopilot/config.json residue -> env AUTOPILOT_RESIDUE_AUTO_REAP=0|1).
+//   For residue.auto_reap, env values other than 0/1 are ignored and fall back to the config value;
+//   turning off an enabled config value requires AUTOPILOT_RESIDUE_AUTO_REAP=0.
 function disabled(env = process.env, cfg = userConfig(), home) {
   if (isOff(env.AUTOPILOT_HOOK_RESIDUE_AUTO_REAP)) return true;
   if (cfg.hooks && typeof cfg.hooks === 'object' && isOff(cfg.hooks[STEM])) return true;

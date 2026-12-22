@@ -13,8 +13,11 @@
 //      null or malformed rejects the whole feed (no per-section substitution).
 //   3. when at least one section came from the feed, atomic write
 //      ${AUTOPILOT_HOME:-$HOME/.autopilot}/model-pool.cache.json as
-//      { cache_schema: 'model-pool-cache/2', section_sources, doc }. Older raw-document
-//      caches remain readable (their present sections count as feed).
+//      { cache_schema: 'model-pool-cache/2', section_sources, doc }. The cached doc
+//      stores only feed-sourced sections; on read, builtin-sourced sections are
+//      refreshed from the current builtinSection and a feed-sourced section missing
+//      from doc rejects the cache. Older raw-document caches remain readable (their
+//      present sections count as feed).
 //   4. feed miss / timeout / empty entries / no named item / bad format → cache
 //   5. cache unusable → builtin (the three repo JSON files + empty exceptions + builtin
 //      role pools + builtin trio from routing-table.json)
@@ -411,12 +414,20 @@ function unpackCache(raw) {
     if (!raw.doc || typeof raw.doc !== 'object' || Array.isArray(raw.doc)) return null;
     const src = raw.section_sources;
     if (!src || typeof src !== 'object' || Array.isArray(src)) return null;
+    const doc = { ...raw.doc };
     const section_sources = {};
     for (const key of SECTION_KEYS) {
       if (src[key] !== 'feed' && src[key] !== 'builtin') return null;
       section_sources[key] = src[key];
+      if (src[key] === 'builtin') {
+        const value = builtinSection(key);
+        if (value === undefined) delete doc[key];
+        else doc[key] = value;
+      } else if (!Object.prototype.hasOwnProperty.call(raw.doc, key)) {
+        return null;
+      }
     }
-    return { doc: raw.doc, section_sources, feed_sections: SECTION_KEYS.filter((key) => section_sources[key] === 'feed').length, legacy: false };
+    return { doc, section_sources, feed_sections: SECTION_KEYS.filter((key) => section_sources[key] === 'feed').length, legacy: false };
   }
   // Legacy cache: a raw document from an older writer. Present sections came from the
   // feed; absent ones are filled from builtin exactly like a partial feed payload.
@@ -459,7 +470,11 @@ function loadModelPool(opts = {}) {
   if (feed.ok) {
     if (feed.feed_sections > 0) {
       try {
-        const body = { cache_schema: CACHE_FORMAT, section_sources: feed.section_sources, doc: feed.doc };
+        const cacheDoc = { ...feed.doc };
+        for (const key of SECTION_KEYS) {
+          if (feed.section_sources[key] !== 'feed') delete cacheDoc[key];
+        }
+        const body = { cache_schema: CACHE_FORMAT, section_sources: feed.section_sources, doc: cacheDoc };
         atomicWrite(cachePath(env), `${JSON.stringify(body, null, 2)}\n`);
       } catch (e) {
         warn(`model-pool: cache write failed (${e.code || e.message})`);

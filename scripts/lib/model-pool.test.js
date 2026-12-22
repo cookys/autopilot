@@ -754,3 +754,93 @@ test('cache round-trip preserves section_sources and legacy raw cache stays read
   assert.deepEqual(legacyOut.doc.role_pools, legacyDoc.role_pools);
   assert.deepEqual(legacyOut.doc.trio, legacyOut.builtin.trio);
 });
+
+test('negative: cache builtin sections with stale values refresh from current builtin', () => {
+  const box = sandbox();
+  const old = exampleDoc();
+  old.private_code_exceptions = [{ runner: 'opencode', models: [KIMI] }];
+  old.role_pools = {
+    implementer: {
+      cloud: [{ runner: 'grok', model: 'grok-old', hint: 'stale builtin role pool' }],
+      local: [],
+    },
+  };
+  const cache = {
+    cache_schema: 'model-pool-cache/2',
+    section_sources: {
+      cloud_operators: 'builtin',
+      data_class_policy: 'builtin',
+      cn_repo_allowlist_families: 'builtin',
+      private_code_exceptions: 'builtin',
+      role_pools: 'builtin',
+      trio: 'builtin',
+    },
+    doc: old,
+  };
+  fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(cache));
+  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  const r = runLoadModelPool(box);
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /model-pool: warn/);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.source, 'builtin');
+  assertAllBuiltin(out);
+  assert.equal(out.private_kimi, false, 'stale builtin private exception must not survive');
+  assert.equal(out.role_allow_other, true, 'stale builtin role pool must not survive');
+});
+
+test('negative: cache marked feed but missing key falls back to builtin with warn', () => {
+  const box = sandbox();
+  const doc = exampleDoc();
+  delete doc.trio;
+  const cache = {
+    cache_schema: 'model-pool-cache/2',
+    section_sources: {
+      cloud_operators: 'feed',
+      data_class_policy: 'feed',
+      cn_repo_allowlist_families: 'feed',
+      private_code_exceptions: 'feed',
+      role_pools: 'feed',
+      trio: 'feed',
+    },
+    doc,
+  };
+  fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(cache));
+  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  const r = runLoadModelPool(box);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /model-pool: warn/);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.source, 'builtin');
+  assertAllBuiltin(out);
+  assert.equal(out.private_kimi, false, 'feed cache must not survive when a feed section is missing');
+});
+
+test('cache with only trio from feed keeps trio and refreshes other sections from builtin', () => {
+  const box = sandbox();
+  const payload = minimalFeedDoc();
+  payload.trio = trioDoc().trio;
+  writeStub(box.bin, feedOkBody(payload));
+  const first = runLoadModelPool(box);
+  assert.equal(first.status, 0, first.stderr);
+  const cacheFile = path.join(box.auto, 'model-pool.cache.json');
+  const stored = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+  assert.equal(stored.cache_schema, 'model-pool-cache/2');
+  assert.equal(stored.section_sources.trio, 'feed');
+  assert.deepEqual(stored.doc.trio, payload.trio);
+  for (const key of ['cloud_operators', 'data_class_policy', 'cn_repo_allowlist_families', 'private_code_exceptions', 'role_pools']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(stored.doc, key), false, `builtin section ${key} must not be stored`);
+  }
+  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  const second = runLoadModelPool(box);
+  assert.equal(second.status, 0, second.stderr);
+  assert.doesNotMatch(second.stderr, /model-pool: warn/);
+  const out = JSON.parse(second.stdout);
+  assert.equal(out.source, 'cache');
+  assert.equal(out.section_sources.trio, 'feed');
+  assert.deepEqual(out.doc.trio, payload.trio);
+  for (const key of ['cloud_operators', 'data_class_policy', 'cn_repo_allowlist_families', 'private_code_exceptions', 'role_pools']) {
+    assert.equal(out.section_sources[key], 'builtin', key);
+    assert.deepEqual(out.doc[key], out.builtin[key], key);
+  }
+});

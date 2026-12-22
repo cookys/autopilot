@@ -1,13 +1,13 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
-# --role-kit <dir> on the Claude dispatch rails (dispatch-hetero worker, dispatch-review, dispatch-author; claude-native only).
+# --role-kit <dir> on the Claude dispatch rails (dispatch-hetero worker: claude-native and cc-shim/local; dispatch-review, dispatch-author: claude-native).
 # No model call: `claude` is a stub that records its argv (NUL separated) and answers like the rail expects; the account
 # layer cases use the Node claude shim of the G37 fixtures with FAKE tokens.
 #  (a) no kit -> argv has no --system-prompt/--plugin-dir and the review/author rails still send `--tools ""` (today's argv)
 #  (b) kit    -> argv carries --system-prompt with exactly role.md's bytes, --plugin-dir <kit>/plugin, --tools <list>;
 #               result JSON (and the hetero manifest) record path + sha256 of role.md and tools
 #  (c) each validation failure -> refused before any spawn (stub records no call), one-line reason
-#  (d) a runner other than claude-native -> "role-kit unsupported for runner <r>"
+#  (d) an unsupported runner -> "role-kit unsupported for runner <r>"
 #  (e) account-layer path: the same argv goes through claude-account.js run
 #  (f) negative controls: a rail copy that drops the argv, and one that skips the runner refusal, turn (b) / (d) red
 . "$(dirname "$0")/lib.sh"
@@ -28,11 +28,15 @@ node "$REPO_ROOT/scripts/run-approval.js" confirm-claude-native >/dev/null 2>&1
 # ---- stub claude: argv -> $ARGV_NUL (one file per call, appended count in $CALLS), then the rail-specific answer
 BIN="$TEST_TMP/bin"; mkdir -p "$BIN"
 ARGV_NUL="$TEST_TMP/argv.nul"; CALLS="$TEST_TMP/calls.log"
-cat > "$BIN/claude" <<'EOF'
+# Paths are baked into the stub as defaults because dispatch-hetero launches its worker under `env -i`
+# (cc-shim/local allowlist), where ambient KIT_* vars do not reach the child.
+cat > "$BIN/claude.tpl" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\0' "$@" > "$KIT_ARGV_NUL"
-echo call >> "$KIT_CALLS"
-{ env | sort; pwd; } > "$KIT_ARGV_NUL.env"
+_argv_nul="${KIT_ARGV_NUL:-__ARGV_NUL__}"
+_calls="${KIT_CALLS:-__CALLS__}"
+printf '%s\0' "$@" > "$_argv_nul"
+echo call >> "$_calls"
+{ env | sort; pwd; } > "$_argv_nul.env"
 case "${KIT_INNER:-}" in
   review) exec "$KIT_STUB_VERDICT" "$@" ;;
   author)
@@ -43,6 +47,8 @@ case "${KIT_INNER:-}" in
   *) cat >/dev/null; echo kit-edited > kit_out.txt; printf '{"type":"result","is_error":false,"result":"done"}\n' ;;
 esac
 EOF
+sed -e "s|__ARGV_NUL__|$ARGV_NUL|g" -e "s|__CALLS__|$CALLS|g" "$BIN/claude.tpl" > "$BIN/claude"
+rm -f "$BIN/claude.tpl"
 chmod +x "$BIN/claude"
 # the account-layer cases run with a fixture HOME, where the real fleet CLI cannot see the task: a stub answers "open"
 printf '#!/usr/bin/env bash\necho "{\\"status\\":\\"open\\"}"\n' > "$BIN/fleet"; chmod +x "$BIN/fleet"
@@ -74,7 +80,7 @@ run_rail() {
   case "$kind" in
     review) OUT="$(KIT_INNER=review "$script" --runner "${KIT_RUNNER:-claude-native}" --model haiku --diff-file "$DIFF" --bin "$BIN/claude" --timeout 30s --context-window off "$@" 2>&1 < /dev/null)" ;;
     author) OUT="$(KIT_INNER=author "$script" --runner "${KIT_RUNNER:-claude-native}" --model haiku --prompt-file "$AUTHOR_PROMPT" --bin "$BIN/claude" --timeout 30s --context-window off "$@" 2>&1 < /dev/null)" ;;
-    hetero) OUT="$(cd "$SBX" && KIT_INNER=hetero "$script" --no-verify-tip --runner "${KIT_RUNNER:-claude-native}" --model claude-sonnet-4-6 --effort low --prompt-file "$PROMPT" --context-window off --branch "feat/kit-$RANDOM" "$@" 2>&1 < /dev/null)" ;;
+    hetero) OUT="$(cd "$SBX" && KIT_INNER=hetero "$script" --no-verify-tip --runner "${KIT_RUNNER:-claude-native}" --model "${KIT_MODEL:-claude-sonnet-4-6}" --effort low --prompt-file "$PROMPT" --context-window off --branch "feat/kit-$RANDOM" "$@" 2>&1 < /dev/null)" ;;
   esac
   RC=$?
   NCALLS="$(grep -c call "$CALLS" 2>/dev/null || true)"; NCALLS="${NCALLS:-0}"
@@ -106,7 +112,7 @@ tools_arg() { node -e 'const a=require("fs").readFileSync(process.argv[1],"latin
 sha_of() { sha256sum "$1" | cut -d' ' -f1; }
 ROLE_SHA="$(sha_of "$KIT/role.md")"; TOOLS_SHA="$(sha_of "$KIT/tools")"
 KIT_REAL="$(cd "$KIT" && pwd -P)"
-json_has_kit() { # <json> -> "" when role_kit has path + both sha256 for the main kit
+json_has_kit() { # <json> [kit-real] [role-sha] [tools-sha] -> "" when role_kit has path + both sha256
   node -e '
     const t = process.argv[1]; const line = t.split("\n").filter((l) => l.startsWith("{")).pop();
     const o = JSON.parse(line); const k = o.role_kit; const bad = [];
@@ -115,7 +121,7 @@ json_has_kit() { # <json> -> "" when role_kit has path + both sha256 for the mai
       if (k.role_md_sha256 !== process.argv[3]) bad.push("role sha");
       if (k.tools_sha256 !== process.argv[4]) bad.push("tools sha");
     }
-    process.stdout.write(bad.join("; "));' "$1" "$KIT_REAL" "$ROLE_SHA" "$TOOLS_SHA"
+    process.stdout.write(bad.join("; "));' "$1" "${2:-$KIT_REAL}" "${3:-$ROLE_SHA}" "${4:-$TOOLS_SHA}"
 }
 
 for KIND in review author hetero; do
@@ -141,6 +147,7 @@ for KIND in review author hetero; do
   assert_eq "" "$(argv_check "$KIT_NOPLUG/role.md" "" "")" "(b2) $KIND: no --plugin-dir, tools none -> --tools \"\""
 
   # (c) validation failures: refused before any spawn, with a one-line reason
+  WT_BEFORE="$(git -C "$SBX" worktree list | wc -l)"
   declare -a CASES=(missing-dir no-role empty-role no-a9 big-role empty-tools bad-tools multi-tools plugin-file link-escape dangling)
   for C in "${CASES[@]}"; do
     K="$TEST_TMP/bad-$C"; mkkit "$K"; WHY=""
@@ -164,36 +171,48 @@ for KIND in review author hetero; do
     assert_contains "$OUT" "$WHY" "(c) $KIND/$C: reason names the cause [$WHY]"
   done
   if [ "$KIND" = hetero ]; then
-    assert_eq "1" "$(git -C "$SBX" worktree list | wc -l)" "(c) hetero: refusals created no worktree"
+    assert_eq "$WT_BEFORE" "$(git -C "$SBX" worktree list | wc -l)" "(c) hetero: refusals created no worktree"
   fi
 
-  # (d) other runners are refused, never ignored
-  for R in codex agy cc-shim opencode; do
+  # (d) other runners are refused, never ignored (cc-shim is supported on hetero, refused on review/author)
+  for R in codex agy opencode; do
     KIT_RUNNER="$R" run_rail "$SCRIPT_K" "$KIND" --role-kit "$KIT"
     assert_eq "2" "$RC" "(d) $KIND/$R: exits 2"
     assert_eq "0" "$NCALLS" "(d) $KIND/$R: nothing spawned"
     assert_contains "$OUT" "role-kit unsupported for runner $R" "(d) $KIND/$R: refused with the runner named"
   done
   KIT_RUNNER=""
+  if [ "$KIND" != hetero ]; then
+    KIT_RUNNER=cc-shim run_rail "$SCRIPT_K" "$KIND" --role-kit "$KIT"
+    assert_eq "2" "$RC" "(d) $KIND/cc-shim: exits 2"
+    assert_eq "0" "$NCALLS" "(d) $KIND/cc-shim: nothing spawned"
+    assert_contains "$OUT" "role-kit unsupported for runner cc-shim" "(d) $KIND/cc-shim: refused with the runner named"
+    KIT_RUNNER=""
+  fi
 done
 
-# Role eligibility: a debugger attaches; a reviewer skips and records the decision.
+# Role eligibility: a debugger attaches; an unsupported role is refused before any spawn (no role_kit_skipped field).
 AUTOPILOT_DISPATCH_ROLE=debugger run_rail "$HETERO" hetero --role-kit "$KIT"
 assert_eq "" "$(argv_check "$KIT/role.md" "Read,Grep" "$KIT_REAL/plugin")" "debugger attaches kit"
-AUTOPILOT_DISPATCH_ROLE=reviewer run_rail "$HETERO" hetero --role-kit "$KIT"
-assert_eq "" "$(no_kit_flags)" "reviewer skips kit"
-assert_contains "$OUT" "role-kit skipped: role reviewer not in {implementer,debugger}" "reviewer skip reported"
-RUN_ID="$(printf '%s' "$OUT" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p' | tail -1)"
-assert_contains "$(cat "$AUTOPILOT_DISPATCH_RUNS_DIR/$RUN_ID.manifest.json")" '"role_kit": null, "role_kit_skipped": "reviewer"' "reviewer skip recorded"
+for ROLE in reviewer author; do
+  WT_BEFORE="$(git -C "$SBX" worktree list | wc -l)"
+  AUTOPILOT_DISPATCH_ROLE="$ROLE" run_rail "$HETERO" hetero --role-kit "$KIT"
+  assert_eq "2" "$RC" "hetero unsupported role $ROLE: exits 2"
+  assert_eq "0" "$NCALLS" "hetero unsupported role $ROLE: nothing spawned"
+  assert_contains "$OUT" "role-kit unsupported for role $ROLE (supported roles: implementer, debugger)" "hetero unsupported role $ROLE: refused with role and supported list"
+  assert_not_contains "$OUT" "role_kit_skipped" "hetero unsupported role $ROLE: no role_kit_skipped field"
+  assert_eq "$WT_BEFORE" "$(git -C "$SBX" worktree list | wc -l)" "hetero unsupported role $ROLE: no new worktree"
+done
 
 for KIND in review author; do
-  AUTOPILOT_DISPATCH_ROLE="$([ "$KIND" = review ] && printf reviewer || printf author)" run_rail "$REPO_ROOT/scripts/dispatch-$KIND.sh" "$KIND" --role-kit "$KIT"
   ROLE="$([ "$KIND" = review ] && printf reviewer || printf author)"
-  assert_eq "" "$(no_kit_flags)" "$KIND skips kit for $ROLE"
-  assert_eq "[]" "$(tools_arg)" "$KIND retains empty tools for $ROLE"
-  assert_contains "$OUT" "role-kit skipped: role $ROLE not in {implementer,debugger}" "$KIND reports skip"
-  assert_contains "$OUT" "\"role_kit\": null, \"role_kit_skipped\": \"$ROLE\"" "$KIND records skip"
+  AUTOPILOT_DISPATCH_ROLE="$ROLE" run_rail "$REPO_ROOT/scripts/dispatch-$KIND.sh" "$KIND" --role-kit "$KIT"
+  assert_eq "2" "$RC" "$KIND unsupported role $ROLE: exits 2"
+  assert_eq "0" "$NCALLS" "$KIND unsupported role $ROLE: nothing spawned"
+  assert_contains "$OUT" "role-kit unsupported for role $ROLE (supported roles: implementer, debugger)" "$KIND unsupported role $ROLE: refused with role and supported list"
+  assert_not_contains "$OUT" "role_kit_skipped" "$KIND unsupported role $ROLE: no role_kit_skipped field"
 done
+AUTOPILOT_DISPATCH_ROLE=implementer
 
 # hetero manifest records the kit
 run_rail "$HETERO" hetero --role-kit "$KIT"
@@ -372,5 +391,109 @@ assert_contains "$REFDOC" "hooks and \`.mcp.json\` run" "(i) reference: plugin h
 assert_contains "$REFDOC" "role.md missing the A9 rule line" "(i) reference: names the A9 rule line refusal"
 assert_not_contains "$REFDOC" "holding only that role's skills" "(i) reference: the skills-only wording is gone"
 assert_eq "$REFDOC" "$(cat "$REPO_ROOT/platforms/codex/plugin/references/hetero-dispatch.md")" "(i) codex mirror of the reference is in sync"
+
+# (j) cc-shim and local on dispatch-hetero (implementer and placebo cards; no-kit unchanged; refusal; red control)
+export ANTHROPIC_BASE_URL="http://127.0.0.1:9/v1" ANTHROPIC_AUTH_TOKEN="t"
+export AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off
+export AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://127.0.0.1:9" AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="t"
+export WORKER_MOUNT_FORCE_MODE=no_root
+# pass-through bwrap shim (hosts that block user namespaces still exercise the rail's own sandbox checks)
+cat > "$BIN/bwrap" <<'BWRAP_SHIM'
+#!/usr/bin/env bash
+workdir=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --ro-bind|--bind|--dev-bind|--rbind|--setenv)
+      [ "$1" = "--setenv" ] && export "$2=$3"
+      shift 3 ;;
+    --dev|--proc|--tmpfs) shift 2 ;;
+    --chdir) workdir="$2"; shift 2 ;;
+    --unsetenv) unset "$2"; shift 2 ;;
+    --perms) shift 2 ;;
+    --die-with-parent|--new-session|--unshare-pid) shift 1 ;;
+    --) shift 1; break ;;
+    -*) shift 1 ;;
+    *) break ;;
+  esac
+done
+if [ -n "$workdir" ]; then cd "$workdir" || exit 9; fi
+exec "$@"
+BWRAP_SHIM
+chmod +x "$BIN/bwrap"
+
+REAL_KIT="$REPO_ROOT/evals/rolekit/kits/implementer"
+PLACEBO_KIT="$REPO_ROOT/evals/rolekit/placebo/implementer"
+REAL_KIT_REAL="$(cd "$REAL_KIT" && pwd -P)"; PLACEBO_KIT_REAL="$(cd "$PLACEBO_KIT" && pwd -P)"
+REAL_ROLE_SHA="$(sha_of "$REAL_KIT/role.md")"; REAL_TOOLS_SHA="$(sha_of "$REAL_KIT/tools")"; REAL_TOOLS="$(cat "$REAL_KIT/tools")"
+PLACEBO_ROLE_SHA="$(sha_of "$PLACEBO_KIT/role.md")"; PLACEBO_TOOLS_SHA="$(sha_of "$PLACEBO_KIT/tools")"; PLACEBO_TOOLS="$(cat "$PLACEBO_KIT/tools")"
+manifest_role_sha() { node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(o.role_kit&&o.role_kit.role_md_sha256||"<absent>")' "$1"; }
+manifest_has_no_kit() { node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.prototype.hasOwnProperty.call(o,"role_kit")?"role_kit present":"")' "$1"; }
+assert_neq "$REAL_ROLE_SHA" "$PLACEBO_ROLE_SHA" "(j) implementer and placebo role cards have different hashes"
+assert_eq "$REAL_TOOLS" "$PLACEBO_TOOLS" "(j) implementer and placebo tools are identical"
+
+# cc-shim with the real implementer card
+KIT_RUNNER=cc-shim run_rail "$HETERO" hetero --role-kit "$REAL_KIT"
+assert_eq "1" "$NCALLS" "(j) cc-shim implementer: one claude call (rc=$RC)"
+assert_eq "" "$(argv_check "$REAL_KIT/role.md" "$REAL_TOOLS" "$REAL_KIT_REAL/plugin")" "(j) cc-shim implementer: --system-prompt is role.md byte-for-byte"
+assert_eq "" "$(json_has_kit "$OUT" "$REAL_KIT_REAL" "$REAL_ROLE_SHA" "$REAL_TOOLS_SHA")" "(j) cc-shim implementer: result JSON role_kit"
+RUN_ID="$(printf '%s' "$OUT" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p' | tail -1)"
+MF="$AUTOPILOT_DISPATCH_RUNS_DIR/$RUN_ID.manifest.json"
+assert_file_exists "$MF" "(j) cc-shim implementer: manifest written"
+assert_eq "$REAL_ROLE_SHA" "$(manifest_role_sha "$MF")" "(j) cc-shim implementer: manifest role_kit.role_md_sha256"
+KIT_RUNNER=""
+
+# local (maps onto cc-shim) with the real implementer card
+KIT_RUNNER=local KIT_MODEL=qwen-local run_rail "$HETERO" hetero --role-kit "$REAL_KIT"
+assert_eq "1" "$NCALLS" "(j) local implementer: one claude call (rc=$RC)"
+assert_eq "" "$(argv_check "$REAL_KIT/role.md" "$REAL_TOOLS" "$REAL_KIT_REAL/plugin")" "(j) local implementer: --system-prompt is role.md byte-for-byte"
+assert_eq "" "$(json_has_kit "$OUT" "$REAL_KIT_REAL" "$REAL_ROLE_SHA" "$REAL_TOOLS_SHA")" "(j) local implementer: result JSON role_kit"
+RUN_ID="$(printf '%s' "$OUT" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p' | tail -1)"
+MF="$AUTOPILOT_DISPATCH_RUNS_DIR/$RUN_ID.manifest.json"
+assert_file_exists "$MF" "(j) local implementer: manifest written"
+assert_eq "$REAL_ROLE_SHA" "$(manifest_role_sha "$MF")" "(j) local implementer: manifest role_kit.role_md_sha256"
+KIT_RUNNER=""; KIT_MODEL=""
+
+# placebo card loads too and records a different hash
+KIT_RUNNER=cc-shim run_rail "$HETERO" hetero --role-kit "$PLACEBO_KIT"
+assert_eq "1" "$NCALLS" "(j) cc-shim placebo: one claude call (rc=$RC)"
+assert_eq "" "$(argv_check "$PLACEBO_KIT/role.md" "$PLACEBO_TOOLS" "$PLACEBO_KIT_REAL/plugin")" "(j) cc-shim placebo: --system-prompt is placebo role.md byte-for-byte"
+assert_eq "" "$(json_has_kit "$OUT" "$PLACEBO_KIT_REAL" "$PLACEBO_ROLE_SHA" "$PLACEBO_TOOLS_SHA")" "(j) cc-shim placebo: result JSON role_kit has placebo hash"
+RUN_ID="$(printf '%s' "$OUT" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p' | tail -1)"
+MF="$AUTOPILOT_DISPATCH_RUNS_DIR/$RUN_ID.manifest.json"
+assert_eq "$PLACEBO_ROLE_SHA" "$(manifest_role_sha "$MF")" "(j) cc-shim placebo: manifest role_kit.role_md_sha256 differs from implementer"
+KIT_RUNNER=""
+
+# no kit on cc-shim and local: no kit flags, no --tools, no role_kit field (argv/env unchanged)
+for R in cc-shim local; do
+  KIT_RUNNER="$R" KIT_MODEL="$([ "$R" = local ] && printf qwen-local)" run_rail "$HETERO" hetero
+  assert_eq "1" "$NCALLS" "(j) $R no kit: one claude call (rc=$RC)"
+  assert_eq "" "$(no_kit_flags)" "(j) $R no kit: no --system-prompt/--plugin-dir"
+  assert_eq "ABSENT" "$(tools_arg)" "(j) $R no kit: no --tools"
+  assert_not_contains "$OUT" '"role_kit"' "(j) $R no kit: result JSON has no role_kit"
+  RUN_ID="$(printf '%s' "$OUT" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p' | tail -1)"
+  MF="$AUTOPILOT_DISPATCH_RUNS_DIR/$RUN_ID.manifest.json"
+  assert_eq "" "$(manifest_has_no_kit "$MF")" "(j) $R no kit: manifest has no role_kit"
+done
+KIT_RUNNER=""; KIT_MODEL=""
+
+# unsupported runner on hetero: refused before spawn, no new worktree
+WT_BEFORE="$(git -C "$SBX" worktree list | wc -l)"
+KIT_RUNNER=codex run_rail "$HETERO" hetero --role-kit "$REAL_KIT"
+assert_eq "2" "$RC" "(j) hetero codex: exits 2"
+assert_eq "0" "$NCALLS" "(j) hetero codex: no engine call"
+assert_contains "$OUT" "role-kit unsupported for runner codex" "(j) hetero codex: refused with runner named"
+assert_eq "$WT_BEFORE" "$(git -C "$SBX" worktree list | wc -l)" "(j) hetero codex: no new worktree"
+KIT_RUNNER=""
+
+# negative control: dropping the cc-shim argv wiring turns the cc-shim kit case red
+MUT_CC="$TEST_TMP/mut-cc"; make_pre_tree "$MUT_CC"
+rm -f "$MUT_CC/scripts/dispatch-hetero.sh"; cp "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_CC/scripts/dispatch-hetero.sh"
+sed_mutate "$MUT_CC/scripts/dispatch-hetero.sh" 's/ --output-format json "\${@:15}"/ --output-format json/' >/dev/null
+KIT_RUNNER=cc-shim run_rail "$MUT_CC/scripts/dispatch-hetero.sh" hetero --role-kit "$REAL_KIT"
+RC_MUT="$RC"
+assert_eq "1" "$NCALLS" "(j) negative control: mutated rail still spawns the engine once"
+assert_eq "0" "$RC_MUT" "(j) negative control: mutated rail run succeeds"
+assert_neq "" "$(argv_check "$REAL_KIT/role.md" "$REAL_TOOLS" "$REAL_KIT_REAL/plugin")" "(j) negative control: dropping the cc-shim argv line makes the first case red"
+KIT_RUNNER=""
 
 finalize_test

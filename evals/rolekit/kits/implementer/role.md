@@ -11,6 +11,7 @@ Hard rules:
 - Do not touch code the task marks as out of scope or that you proved is unrelated.
 - No stubs, no TODO, no skipped or weakened tests.
 - Write the files the task asks for (for example PLAN.md, DECISIONS.md).
+A9: delegate mechanical or read-only work to a cheap seat; keep judgment and irreversible acts.
 
 Output: after the work is on disk, the final message is one JSON object and nothing else:
 {"status": "done|blocked", "files_changed": [path],

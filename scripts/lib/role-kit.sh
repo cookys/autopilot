@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # role-kit.sh - sourced helper for `--role-kit <dir>` on the Claude dispatch rails (dispatch-hetero,
-# dispatch-review, dispatch-author; claude-native only). Validation lives in role-kit.js; this wrapper turns a
-# valid kit into argv pieces. Layout and refusal list: references/hetero-dispatch.md "Role kit".
+# dispatch-review, dispatch-author). dispatch-hetero also supports cc-shim (including --runner local,
+# which maps onto cc-shim); dispatch-review and dispatch-author stay claude-native (author also kimi).
+# Validation lives in role-kit.js; this wrapper turns a valid kit into argv pieces. Layout and refusal
+# list: references/hetero-dispatch.md "Role kit".
 #
-#   role_kit_refuse_unless_claude_native <runner>   die_precondition unless the runner is claude-native
+#   role_kit_refuse_unless_claude_native <runner>     die_precondition unless the runner is claude-native
+#   role_kit_refuse_unless_claude_or_ccshim <runner>  same, plus cc-shim for dispatch-hetero
+#   role_kit_refuse_unsupported_role <role>          die_precondition unless the role is implementer|debugger
 #   role_kit_load <kit-dir>                         validate (die_precondition with a one-line reason on any
 #                                                   failure, before any spawn) and set:
 #     ROLE_KIT_ACTIVE=1
@@ -30,13 +34,20 @@ role_kit_role_allowed() {
   case "${1:-}" in implementer|debugger) return 0 ;; *) return 1 ;; esac
 }
 
-role_kit_skip() {
-  ROLE_KIT_SKIPPED_JSON="$(node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$1")"
-  printf 'role-kit skipped: role %s not in {implementer,debugger}\n' "$1" >&2
+role_kit_refuse_unsupported_role() {
+  role_kit_role_allowed "${1:-}" \
+    || die_precondition "role-kit unsupported for role ${1:-unknown} (supported roles: implementer, debugger)"
 }
 
 role_kit_refuse_unless_claude_native() {
   [ "${1:-}" = "claude-native" ] || die_precondition "role-kit unsupported for runner ${1:-unknown}"
+}
+
+role_kit_refuse_unless_claude_or_ccshim() {
+  case "${1:-}" in
+    claude-native|cc-shim) return 0 ;;
+  esac
+  die_precondition "role-kit unsupported for runner ${1:-unknown}"
 }
 
 role_kit_load() {

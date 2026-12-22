@@ -1097,6 +1097,7 @@ ENDPOINT_SUPPLIED=0
 CCSHIM_CONFIG_TMP=""
 CCSHIM_TOKENLESS=0
 LOCAL_RUNNER=0       # --runner local: public name stays local; the rail is cc-shim
+CCSHIM_LOCAL_LANE=0  # --runner cc-shim on a listed local endpoint: also send x-lane
 GATEWAY_TOKEN_SOURCE="" # local only: lane-file | endpoint | no_token. Never the token bytes.
 LOCAL_HEALTH_LEASE_JSON="" LOCAL_LEASE_ID="" LOCAL_LEASE_URL="" LOCAL_LEASE_TOKEN_ENV=""
 LOCAL_LEASE_STATUS="null" LOCAL_LEASE_GRANTED=0 LOCAL_LEASE_RELEASED=0 LOCAL_LEASE_RELEASE_ATTEMPTED=0 LOCAL_LEASE_DETAIL=""
@@ -6733,35 +6734,10 @@ local_default_model() {
   # die — the pre-probe below still checks the id the endpoint lists.
   printf '%s' "${2:-}"
 }
-apply_runner_local() {
-  if [ "$ENDPOINT_SUPPLIED" -eq 1 ]; then
-    _local_listed_rc=0
-    local_sandbox_endpoint_listed "$ENDPOINT" || _local_listed_rc=$?
-    if [ "$_local_listed_rc" -eq 2 ]; then
-      die_precondition "local implementer sandbox registry unreadable (scripts/lib/local-sandbox-endpoints.json); refusing --runner local"
-    fi
-    if [ "$_local_listed_rc" -ne 0 ]; then
-      echo "dispatch-hetero: NOTE — --endpoint ${ENDPOINT} is not listed in scripts/lib/local-sandbox-endpoints.json" >&2
-    fi
-  else
-    ENDPOINT="$(local_sandbox_endpoint_for_model "$MODEL")"
-    [ -n "$ENDPOINT" ] || ENDPOINT="qwen_local"
-  fi
-  if [ "$SANDBOX_SUPPLIED" -eq 1 ] && [ "$SANDBOX" != "bwrap" ]; then
-    die_precondition "--runner local conflicts with --sandbox ${SANDBOX} (local sets --sandbox bwrap; omit --sandbox or pass bwrap)"
-  fi
-  SANDBOX="bwrap"
-  LOCAL_RUNNER=1
-  RUNNER="cc-shim"
-  # Local implementer, no limit flags at all: the progress-based watchdog defaults
-  # (idle 5m / hard 40m / wall = hard) replace the 9m wall (01M9K9EM79K96S5PTNVZQ6WQER).
-  # An explicit --timeout/--idle-timeout/--hard-timeout keeps the caller's values, and
-  # any retreat off the local seat (pace/minimax/cloud-fallback) resets this.
-  if [ "${TIMEOUT_SUPPLIED:-0}" -eq 0 ] && [ "${IDLE_TIMEOUT_SUPPLIED:-0}" -eq 0 ] && [ "${HARD_TIMEOUT_SUPPLIED:-0}" -eq 0 ]; then
-    LOCAL_PROGRESS_DEFAULTS=1
-  else
-    LOCAL_PROGRESS_DEFAULTS=0
-  fi
+# resolve_local_lane — decide LOCAL_LANE for a local gateway seat and validate it.
+# Shared by --runner local and by --runner cc-shim on a listed local endpoint:
+# both send the same lane identity as x-lane.
+resolve_local_lane() {
   # One lane check, before the token-file lookup and the x-lane header.
   # Order: AUTOPILOT_LANE, then a `Lane: <slug>` line in the brief's header block
   # (the lines before the first blank one of --prompt-file), then the seat, then
@@ -6856,6 +6832,37 @@ apply_runner_local() {
     fi
     unset _ep_lane
   fi
+}
+apply_runner_local() {
+  if [ "$ENDPOINT_SUPPLIED" -eq 1 ]; then
+    _local_listed_rc=0
+    local_sandbox_endpoint_listed "$ENDPOINT" || _local_listed_rc=$?
+    if [ "$_local_listed_rc" -eq 2 ]; then
+      die_precondition "local implementer sandbox registry unreadable (scripts/lib/local-sandbox-endpoints.json); refusing --runner local"
+    fi
+    if [ "$_local_listed_rc" -ne 0 ]; then
+      echo "dispatch-hetero: NOTE — --endpoint ${ENDPOINT} is not listed in scripts/lib/local-sandbox-endpoints.json" >&2
+    fi
+  else
+    ENDPOINT="$(local_sandbox_endpoint_for_model "$MODEL")"
+    [ -n "$ENDPOINT" ] || ENDPOINT="qwen_local"
+  fi
+  if [ "$SANDBOX_SUPPLIED" -eq 1 ] && [ "$SANDBOX" != "bwrap" ]; then
+    die_precondition "--runner local conflicts with --sandbox ${SANDBOX} (local sets --sandbox bwrap; omit --sandbox or pass bwrap)"
+  fi
+  SANDBOX="bwrap"
+  LOCAL_RUNNER=1
+  RUNNER="cc-shim"
+  # Local implementer, no limit flags at all: the progress-based watchdog defaults
+  # (idle 5m / hard 40m / wall = hard) replace the 9m wall (01M9K9EM79K96S5PTNVZQ6WQER).
+  # An explicit --timeout/--idle-timeout/--hard-timeout keeps the caller's values, and
+  # any retreat off the local seat (pace/minimax/cloud-fallback) resets this.
+  if [ "${TIMEOUT_SUPPLIED:-0}" -eq 0 ] && [ "${IDLE_TIMEOUT_SUPPLIED:-0}" -eq 0 ] && [ "${HARD_TIMEOUT_SUPPLIED:-0}" -eq 0 ]; then
+    LOCAL_PROGRESS_DEFAULTS=1
+  else
+    LOCAL_PROGRESS_DEFAULTS=0
+  fi
+  resolve_local_lane
 }
 if [ "$RUNNER" = "local" ]; then
   apply_runner_local
@@ -7561,6 +7568,18 @@ if [ "$LOCAL_RUNNER" -eq 1 ] && [ "$MODEL_SUPPLIED" -eq 0 ]; then
     unset _local_default_model
   fi
   MODEL_IS_DEFAULT=0
+fi
+# --runner cc-shim on a listed local endpoint is a local gateway seat too: it
+# sends x-lane with the same lane value and validation as --runner local.
+# Unlisted (cloud) endpoints send no x-lane and keep the inherited header scrub.
+if [ "$RUNNER" = "cc-shim" ] && [ "${LOCAL_RUNNER:-0}" -ne 1 ] && [ -n "${ENDPOINT:-}" ]; then
+  _csl_rc=0
+  local_sandbox_endpoint_listed "$ENDPOINT" || _csl_rc=$?
+  if [ "$_csl_rc" -eq 0 ]; then
+    resolve_local_lane
+    CCSHIM_LOCAL_LANE=1
+  fi
+  unset _csl_rc
 fi
 # The reviewed run's actual seat (implicit local or the cloud seat this invocation
 # kept). Review entry points read these; a config default is not the run.
@@ -14118,16 +14137,21 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     # (first-party API, not the gateway).
     FLEET_TASK_HEADER="$(node "$SELF_DIR/lib/fleet-task-header.js" --rail dispatch-hetero ${ENDPOINT:+--endpoint "$ENDPOINT"})"
     # Local seats identify the lane to the fleet gateway. Caller headers stay,
-    # then the fleet line, then x-lane on its own line. The lane value is not printed.
-    if [ "${LOCAL_RUNNER:-0}" -eq 1 ]; then
+    # then the fleet line, then x-lane on its own line. A listed-endpoint cc-shim
+    # child keeps the inherited-header scrub and gets only the fleet line + x-lane.
+    # The lane value is not printed.
+    if [ "${LOCAL_RUNNER:-0}" -eq 1 ] || [ "${CCSHIM_LOCAL_LANE:-0}" -eq 1 ]; then
       _local_lane="$LOCAL_LANE"
-      _local_prior="${ANTHROPIC_CUSTOM_HEADERS-}"
-      while [ -n "$_local_prior" ]; do
-        case "$_local_prior" in
-          *$'\n'|*$'\r') _local_prior="${_local_prior%?}" ;;
-          *) break ;;
-        esac
-      done
+      _local_prior=""
+      if [ "${LOCAL_RUNNER:-0}" -eq 1 ]; then
+        _local_prior="${ANTHROPIC_CUSTOM_HEADERS-}"
+        while [ -n "$_local_prior" ]; do
+          case "$_local_prior" in
+            *$'\n'|*$'\r') _local_prior="${_local_prior%?}" ;;
+            *) break ;;
+          esac
+        done
+      fi
       if [ -n "$FLEET_TASK_HEADER" ]; then
         if [ -n "$_local_prior" ]; then
           _local_prior="${_local_prior}"$'\n'"${FLEET_TASK_HEADER}"
@@ -17106,8 +17130,9 @@ dispatch_detached_run() {
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
     # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child
-    # before the worker starts (fleet 01M9P56FG0XV72KH8MPW7R43WS).
-    declare -p LOCAL_LANE LOCAL_LANE_GATEWAY 2>/dev/null || true
+    # before the worker starts (fleet 01M9P56FG0XV72KH8MPW7R43WS). CCSHIM_LOCAL_LANE carries
+    # the listed-endpoint cc-shim x-lane flag the same way.
+    declare -p LOCAL_LANE LOCAL_LANE_GATEWAY CCSHIM_LOCAL_LANE 2>/dev/null || true
     declare -p ROLE_KIT_DIR ROLE_KIT_ACTIVE ROLE_KIT_TOOLS ROLE_KIT_EXTRA ROLE_KIT_ARGV ROLE_KIT_JSON 2>/dev/null || true
     declare -p ENGINE_CAPABILITY_DIR 2>/dev/null || true
     declare -p CAPABILITY_WRITE_GUARD CAPABILITY_WRITE_SUPPRESSED _CAPABILITY_WRITE_NOTE_DONE 2>/dev/null || true

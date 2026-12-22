@@ -23,9 +23,11 @@ local_sandbox_endpoint_listed() {
   ' "$_here/local-sandbox-endpoints.json" "$1"
   local _rc=$?
   [ "$_rc" -eq 1 ] || return "$_rc"
-  # Not in the tracked file: the published pool decides. Unreadable/absent pool
-  # (fleet down, no cache, no row) stays not-listed — the pre-pool behavior.
-  node "$_here/model-pool.js" pool-endpoint "$1" --field endpoint >/dev/null 2>&1
+  # Not in the tracked file: the published pool decides. Endpoint-name matching is
+  # by the endpoint column only (an id/model/alias never makes an endpoint name
+  # listed). Unreadable/absent pool (fleet down, no cache, no row) stays
+  # not-listed — the pre-pool behavior.
+  node "$_here/model-pool.js" pool-endpoint "$1" --field endpoint --endpoint-only >/dev/null 2>&1
 }
 
 # local_sandbox_endpoint_header <name> <header>
@@ -79,7 +81,7 @@ local_sandbox_endpoint_no_token() {
     }
     process.exit(1);
   ' "$_here/local-sandbox-endpoints.json" "$1" && return 0
-  node "$_here/model-pool.js" pool-endpoint "$1" --field endpoint >/dev/null 2>&1
+  node "$_here/model-pool.js" pool-endpoint "$1" --field endpoint --endpoint-only >/dev/null 2>&1
 }
 
 # local_sandbox_worktree_parent

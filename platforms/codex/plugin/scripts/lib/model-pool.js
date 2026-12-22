@@ -37,6 +37,7 @@
 // Node >= 20.10, built-ins only.
 
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -230,6 +231,44 @@ function builtinRestrictedFloor() {
   return { byName, endpoints, suffixes };
 }
 
+// Names a published local_engines row may NOT take: the cloud providers and cloud
+// endpoints this repo already routes to. Derived from the existing tables — the
+// operator/endpoint inventory (cloud-operators.json) and the builtin role pools'
+// cloud runners — never hand-written here (Fleet 01MAEC9WN3 review round 2).
+let cloudNameCache = null;
+function cloudNameSet() {
+  if (cloudNameCache) return cloudNameCache;
+  const names = new Set();
+  const inv = readJsonFile(OPERATORS_PATH);
+  if (inv && Array.isArray(inv.operators)) {
+    for (const op of inv.operators) {
+      if (!op || typeof op !== 'object') continue;
+      if (isNonEmptyString(op.operator)) names.add(op.operator.trim().toLowerCase());
+      if (Array.isArray(op.endpoints)) {
+        for (const e of op.endpoints) {
+          if (isNonEmptyString(e)) names.add(String(e).trim().toLowerCase());
+        }
+      }
+    }
+  }
+  for (const pool of Object.values(BUILTIN_ROLE_POOLS)) {
+    for (const row of pool.cloud || []) {
+      if (row && isNonEmptyString(row.runner)) names.add(String(row.runner).trim().toLowerCase());
+    }
+  }
+  names.delete('');
+  cloudNameCache = names;
+  return names;
+}
+
+// True when any of the row's identifying fields (id, endpoint, model, aliases)
+// equals a known cloud provider or cloud endpoint name.
+function rowCloudNamed(row) {
+  const names = cloudNameSet();
+  const candidates = [row.id, row.model, row.dispatch && row.dispatch.endpoint, ...(Array.isArray(row.dispatch && row.dispatch.aliases) ? row.dispatch.aliases : [])];
+  return candidates.some((v) => typeof v === 'string' && names.has(v.trim().toLowerCase()));
+}
+
 function validate(doc) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return 'not_object';
   if (doc.schema !== SCHEMA) return 'schema';
@@ -320,13 +359,11 @@ function validate(doc) {
       }
     }
   }
-  // Structural floor only: row-level dispatch problems drop the row at read time
-  // (one warning each) and must never invalidate the whole published list.
+  // Structural floor only: the list must be an array. A row that is null or not a
+  // plain object is dropped at read time (one warning each) and the rest of the
+  // list stays usable — a single bad row never invalidates the whole list.
   if (doc.local_engines != null) {
     if (!Array.isArray(doc.local_engines)) return 'local_engines';
-    for (const row of doc.local_engines) {
-      if (!row || typeof row !== 'object' || Array.isArray(row)) return 'local_engines_row';
-    }
   }
   if (Object.prototype.hasOwnProperty.call(doc, 'trio')) {
     const block = validateTrioBlock(doc.trio);
@@ -751,23 +788,27 @@ function canonicalIpv4Host(host) {
   return true;
 }
 
+// Published-list address floor: RFC1918 (10/8, 172.16/12, 192.168/16) and the
+// 127/8 loopback only. Link-local (169.254/16) is NOT published-list material —
+// an autoconf address moves with the NIC and is not an operator-pinned seat.
 function ipv4Private(host) {
   if (!canonicalIpv4Host(host)) return false;
   const [a, b] = host.split('.').map(Number);
   if (a === 10 || a === 127) return true; // RFC1918 10/8, loopback 127/8
-  if (a === 169 && b === 254) return true; // link-local
   if (a === 192 && b === 168) return true; // RFC1918 192.168/16
   return a === 172 && b >= 16 && b <= 31; // RFC1918 172.16/12
 }
 
+// IPv6: lowercase first (a published list may use any case), then net.isIPv6 as
+// the shape check. Accepted: ::1 and the ULA fc00::/7 (mask 0xfe00). Everything
+// else — link-local fe80::/10, multicast, global unicast, malformed — is dropped.
 function ipv6Private(host) {
-  if (!/^[0-9a-f:]+$/.test(host) || host.includes(':::')) return false;
-  if (host === '::1') return true; // loopback
-  const first = host.split(':')[0];
-  if (!/^[0-9a-f]{1,4}$/.test(first)) return false;
+  const lowered = String(host || '').trim().toLowerCase();
+  if (!net.isIPv6(lowered)) return false;
+  if (lowered === '::1') return true; // loopback
+  const first = lowered.split(':')[0];
   const n = parseInt(first, 16);
-  return (n & 0xfc00) === 0xfc00 // fc00::/7 ULA
-    || (n & 0xffc0) === 0xfe80; // fe80::/10 link-local
+  return (n & 0xfe00) === 0xfc00; // fc00::/7 ULA
 }
 
 // base_url shape: scheme http(s), an IP literal host (private range or loopback),
@@ -807,6 +848,9 @@ function localEngineRowProblem(row) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return 'row_shape';
   if (!isNonEmptyString(row.id)) return 'id';
   if (!isNonEmptyString(row.model)) return 'model';
+  // The list never replaces a cloud provider or cloud endpoint: a row whose id,
+  // endpoint, model or alias names one is dropped outright (review round 2).
+  if (rowCloudNamed(row)) return 'cloud_name';
   if (row.max_concurrency != null
     && (!Number.isSafeInteger(row.max_concurrency) || row.max_concurrency < 1)) return 'max_concurrency';
   if (row.dispatch == null) return ''; // published without dispatch: simply not a dispatch candidate
@@ -824,12 +868,24 @@ function localEngineRowProblem(row) {
   return '';
 }
 
+// Recursive: a token-like key at ANY depth (nested objects and arrays, including
+// inside dispatch) disqualifies the row — published dispatch bytes never carry
+// credentials, wherever they are parked (review round 2).
 function rowHasSecretField(row) {
-  const keys = [
-    ...Object.keys(row).filter((k) => k !== 'dispatch'),
-    ...Object.keys(row.dispatch || {}).map((k) => `dispatch.${k}`),
-  ];
-  return keys.some((k) => LOCAL_ENGINE_SECRET_FIELD_RE.test(k));
+  const stack = [row];
+  while (stack.length) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== 'object') continue;
+    if (Array.isArray(cur)) {
+      stack.push(...cur);
+      continue;
+    }
+    for (const [key, value] of Object.entries(cur)) {
+      if (LOCAL_ENGINE_SECRET_FIELD_RE.test(String(key))) return true;
+      if (value && typeof value === 'object') stack.push(value);
+    }
+  }
+  return false;
 }
 
 /**
@@ -880,7 +936,9 @@ function localEngines(role, opts = {}) {
 
 /**
  * role_pools-gated view of localEngines: a published engine is dispatchable for a
- * role only when that role's pool lists the model. Nothing listed → nothing selected.
+ * role only when that role's pool lists the model — the LOCAL side only; a model
+ * listed solely under a role's cloud pool never makes a local engine a candidate.
+ * Nothing listed → nothing selected.
  */
 function dispatchCandidates(role, opts = {}) {
   const result = localEngines(role, opts);
@@ -889,10 +947,8 @@ function dispatchCandidates(role, opts = {}) {
   const pool = key && loaded.doc.role_pools ? loaded.doc.role_pools[key] : null;
   const listed = new Set();
   if (pool) {
-    for (const side of ['local', 'cloud']) {
-      for (const row of (Array.isArray(pool[side]) ? pool[side] : [])) {
-        if (row && typeof row.model === 'string') listed.add(row.model);
-      }
+    for (const row of (Array.isArray(pool.local) ? pool.local : [])) {
+      if (row && typeof row.model === 'string') listed.add(row.model);
     }
   }
   const list = pool ? result.list.filter((row) => listed.has(row.model)) : [];
@@ -901,17 +957,20 @@ function dispatchCandidates(role, opts = {}) {
 }
 
 /**
- * The published row serving <name> (endpoint, id, model or alias). Role-agnostic:
+ * The published row serving <name>. By default endpoint, id, model or alias match;
+ * with opts.matches === 'endpoint' only the endpoint column matches — an endpoint
+ * NAME lookup never rides an id/model/alias (review round 2). Role-agnostic:
  * endpoint resolution never filters by role. Returns null when nothing matches.
  */
 function poolEndpoint(name, opts = {}) {
   const needle = String(name || '').trim().toLowerCase();
   if (!needle) return null;
+  const endpointOnly = opts.matches === 'endpoint';
   const { source, version, list } = localEngines('', opts);
   const hit = list.find((row) => String(row.endpoint).toLowerCase() === needle
-    || String(row.id).toLowerCase() === needle
-    || String(row.model).toLowerCase() === needle
-    || row.aliases.some((a) => String(a).toLowerCase() === needle));
+    || (!endpointOnly && (String(row.id).toLowerCase() === needle
+      || String(row.model).toLowerCase() === needle
+      || row.aliases.some((a) => String(a).toLowerCase() === needle))));
   return hit ? { ...hit, pool_source: source, pool_version: version } : null;
 }
 
@@ -1344,10 +1403,12 @@ if (require.main === module) {
   } else if (argv[0] === 'pool-endpoint') {
     const name = argv[1] || '';
     let field = '';
+    let endpointOnly = false;
     for (let i = 2; i < argv.length; i += 1) {
       if (argv[i] === '--field') field = argv[i + 1] || '';
+      if (argv[i] === '--endpoint-only') endpointOnly = true;
     }
-    const hit = poolEndpoint(name);
+    const hit = poolEndpoint(name, { matches: endpointOnly ? 'endpoint' : 'any' });
     if (!hit) process.exit(1);
     if (field) {
       const value = hit[field];

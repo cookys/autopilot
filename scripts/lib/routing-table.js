@@ -118,14 +118,16 @@ function readNamedEnv(env, name) {
 // The published local engine row (fleet.model-pool/1 local_engines[].dispatch) that
 // serves this engine — matched by endpoint, id, model or alias. Lazy require: the
 // model-pool reader owns the feed/cache/builtin load order (Fleet 01MAEC9WN3).
-function poolRowFor(needleName, endpoint) {
+// The caller's env flows through, so a caller with a sandboxed env reads the same
+// list every other rail in that env reads (review round 2).
+function poolRowFor(needleName, endpoint, env) {
   let mp;
   try { mp = require('./model-pool'); } catch { return null; }
   const needle = String(needleName || '').trim().toLowerCase();
   const ep = String(endpoint || '').trim().toLowerCase();
   if (!needle && !ep) return null;
   let loaded;
-  try { loaded = mp.localEngines(''); } catch { return null; }
+  try { loaded = mp.localEngines('', { env: env || process.env }); } catch { return null; }
   const hit = loaded.list.find((row) => (ep && String(row.endpoint).toLowerCase() === ep)
     || (needle && (String(row.id).toLowerCase() === needle
       || String(row.model).toLowerCase() === needle
@@ -136,13 +138,15 @@ function poolRowFor(needleName, endpoint) {
 // A published engine the routing table does not carry: synthesized from the pool row,
 // bwrap-sandboxed like every local seat. max_concurrency and base_url come from the list.
 function poolImplementerEngine(name, opts = {}) {
-  const hit = poolRowFor(name, '');
+  const hit = poolRowFor(name, '', opts.env);
   if (!hit) return null;
   const { row } = hit;
-  const entryRole = row.roles[0] || 'implementer';
-  if (opts.role && String(opts.role).trim().toLowerCase() !== String(entryRole).toLowerCase()) {
-    return null;
-  }
+  // The role gate reads the WHOLE roles array, not just the first entry (review
+  // round 2): a row published for ['reviewer', 'implementer'] serves either role.
+  const wanted = opts.role ? String(opts.role).trim().toLowerCase() : '';
+  if (wanted && !row.roles.some((r) => String(r).toLowerCase() === wanted)) return null;
+  const entryRole = (wanted && row.roles.find((r) => String(r).toLowerCase() === wanted))
+    || row.roles[0] || 'implementer';
   const foremanEntry = role('foreman');
   const out = {
     engine: row.id,
@@ -205,9 +209,10 @@ function implementerEngine(name, opts = {}) {
   }
   const urlEnv = typeof matched.url_env === 'string' ? matched.url_env.trim() : '';
   const baseUrl = readNamedEnv(env, urlEnv);
-  // Published list first: a local_engines row with max_concurrency (and, when the env
-  // leaves it unset, base_url) replaces the in-code endpoint table (Fleet 01MAEC9WN3).
-  const poolHit = poolRowFor(name, matched.endpoint);
+  // Published list first (review round 2): a local_engines row with base_url (and,
+  // in every dispatch path, max_concurrency) replaces the in-code endpoint table
+  // (Fleet 01MAEC9WN3); the env URL only applies when the row carries none.
+  const poolHit = poolRowFor(name, matched.endpoint, env);
   const poolRow = poolHit && poolHit.row;
   if (urlEnv && !baseUrl && !(poolRow && poolRow.base_url)) {
     return opts.explicit ? notReadyResult(matched, 'endpoint_unset') : null;
@@ -240,8 +245,8 @@ function implementerEngine(name, opts = {}) {
     provenance: matched.provenance || '',
   };
   if (engineStatus(matched)) out.serve_status = engineStatus(matched);
-  if (baseUrl) out.base_url = baseUrl;
-  else if (poolRow && poolRow.base_url) out.base_url = poolRow.base_url;
+  if (poolRow && poolRow.base_url) out.base_url = poolRow.base_url;
+  else if (baseUrl) out.base_url = baseUrl;
   return out;
 }
 

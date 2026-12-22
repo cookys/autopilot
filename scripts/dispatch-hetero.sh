@@ -7051,13 +7051,19 @@ _local_lane_from_seat() {
 # (LOCAL_RUNNER) for the result and the manifest.
 # The implementer default sets RUNNER=local after pace, so both sites call this.
 # local_sandbox_endpoint_for_model <model>: prints the endpoint name whose
-# local_sandbox_endpoint_for_model <model>: prints the endpoint name whose
 # models/aliases list <model> (case-insensitive, first match in endpoints order);
-# the published model pool is consulted when no tracked endpoint lists it
-# (Fleet 01MAEC9WN3). Prints nothing (exit 0) when <model> is empty, nothing
+# the published model pool is consulted FIRST — 名單有寫就用名單 (Fleet 01MAEC9WN3,
+# review round 2) — and the tracked registry only when no published row names
+# <model>. Prints nothing (exit 0) when <model> is empty, nothing
 # lists it, or the registries cannot be read — the caller falls back to qwen_local.
 local_sandbox_endpoint_for_model() {
   local _ep
+  [ -n "$1" ] || return 0
+  _ep="$(node "$SELF_DIR/lib/model-pool.js" pool-endpoint "$1" --field endpoint 2>/dev/null || true)"
+  if [ -n "$_ep" ]; then
+    printf '%s' "$_ep"
+    return 0
+  fi
   _ep="$(node -e '
     const fs = require("fs");
     let doc;
@@ -7083,8 +7089,7 @@ local_sandbox_endpoint_for_model() {
     printf '%s' "$_ep"
     return 0
   fi
-  [ -n "$1" ] || return 0
-  node "$SELF_DIR/lib/model-pool.js" pool-endpoint "$1" --field endpoint 2>/dev/null || true
+  return 0
 }
 # routing_default_model / routing_default_endpoint — the qualified implementer seat this rail
 # defaults to (scripts/lib/routing-table.json roles.implementer.model / .endpoint), read through

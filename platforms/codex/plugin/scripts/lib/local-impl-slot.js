@@ -706,7 +706,8 @@ async function main() {
     const configCandidates = roleEndpoints ? allEndpoints.filter((ep) => roleEndpoints.includes(ep)) : allEndpoints;
     const pool = configCandidates.length ? configCandidates : allEndpoints;
     // Published local engines (fleet.model-pool/1 local_engines[].dispatch) rank after
-    // the preferred seat and above the in-code table, in rank order (Fleet 01MAEC9WN3).
+    // the preferred seat and ABOVE the in-code table, in rank order (Fleet 01MAEC9WN3;
+    // priority fixed in review round 2: 名單有寫就用名單，名單沒列到的程式內端點排後面).
     // Full/unreachable is the gateway's live answer plus the local concurrency count;
     // the published state/free columns are carry-through values and never gate here.
     let poolDoc = null;
@@ -726,8 +727,11 @@ async function main() {
     const table = require('./routing-table').load();
     const roleRow = roleArg >= 0 && table?.roles && typeof table.roles[role] === 'object' ? table.roles[role] : null;
     const preferred = roleRow && typeof roleRow.endpoint === 'string' && roleRow.endpoint ? roleRow.endpoint : null;
-    const publishedExtra = publishedOrder.map((r) => r.endpoint).filter((ep) => !pool.includes(ep) && ep !== preferred);
-    const fullPool = [...pool, ...publishedExtra];
+    // The published list leads (dispatchCandidates already returns it rank-ascending,
+    // smaller rank first); in-code endpoints the list does not name follow.
+    const publishedRanked = publishedOrder.map((r) => r.endpoint).filter((ep) => ep !== preferred);
+    const inCodeRest = pool.filter((ep) => !publishedRanked.includes(ep));
+    const fullPool = [...publishedRanked, ...inCodeRest];
     // A fallback seat is only chosen when cc-shim recognizes the served model id
     // (local-model-names.js roster over local-sandbox-endpoints.json — the same check
     // dispatch-hetero runs before it dispatches). An unrecognized id is exactly the

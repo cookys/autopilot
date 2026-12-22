@@ -371,3 +371,236 @@ test('daily dispatch lane is the seat name (no endpoint header); the exam path p
   assert.match(qualify, /AUTOPILOT_LANE = 'gpu-eval'/, 'engine-qualify sets the exam lane');
   assert.match(qualify, /llmgw/, '…for the llmgw exam endpoint');
 });
+
+// ---------------------------------------------------------------------------
+// Review round 2 (Fleet 01MAEC9WN3ZTB4RSVJZH0F7F47): cloud-name floor, roster
+// priority, address checks, nested secret scan, concurrency precedence, whole
+// roles gate, and per-row list recovery. Every case is sandboxed with a fake
+// roster; no real service is contacted.
+
+function bracketed(host, port) { return `http://[${host}]:${port}`; }
+
+test('rows named like a cloud provider or cloud endpoint are dropped; cloud resolution is byte-identical to no list', () => {
+  const box = sandbox();
+  const rows = [
+    { id: 'mm-edge', model: 'mm-edge', state: 'ok', max_concurrency: 3,
+      dispatch: { endpoint: 'minimax', base_url: url(ip(10, 0, 0, 5), 9000), rank: 1, roles: ['implementer'], family: 'meta', aliases: [] } },
+    { id: 'glm-edge', model: 'glm-edge', state: 'ok', max_concurrency: 3,
+      dispatch: { endpoint: 'glm_edge', base_url: url(ip(10, 0, 0, 6), 9000), rank: 2, roles: ['implementer'], family: 'meta', aliases: ['glm'] } },
+    { id: 'runner-named', model: 'runner-named', state: 'ok', max_concurrency: 3,
+      dispatch: { endpoint: 'runner_edge', base_url: url(ip(10, 0, 0, 7), 9000), rank: 3, roles: ['implementer'], family: 'meta', aliases: ['codex'] } },
+    glimmerRow(),
+  ];
+  writeFleetStub(box, writeDoc(box, baseDoc(rows)));
+  const cli = runCli(box, ['local-engines', 'implementer']);
+  const out = JSON.parse(cli.stdout);
+  assert.deepEqual(out.list.map((r) => r.id), ['glimmer-1.5'], 'only the non-cloud row survives');
+  assert.deepEqual(
+    out.skipped.map((s) => `${s.id}:${s.why}`).sort(),
+    ['glm-edge:cloud_name', 'mm-edge:cloud_name', 'runner-named:cloud_name'],
+    'each cloud-named row is dropped with its reason');
+  assert.match(cli.stderr, /mm-edge.*cloud_name/, 'one warning line per dropped row');
+
+  // The listed check never fires for a cloud endpoint name, whatever the list carries.
+  const listed = spawnSync('bash', ['-c',
+    `source ${JSON.stringify(ENDPOINT_SH_LIB)}; local_sandbox_endpoint_listed minimax`],
+    { env: baseEnv(box), encoding: 'utf8' });
+  assert.equal(listed.status, 1, 'a cloud endpoint name is not listed via the pool');
+
+  // Cloud resolution with the list present is BYTE-IDENTICAL to resolution with
+  // no list at all: same JSON, and the cloud token is still required.
+  const bare = sandbox();
+  writeFleetStub(bare, null);
+  const withList = runEndpointSh(box, 'minimax');
+  const withoutList = runEndpointSh(bare, 'minimax');
+  assert.equal(withList.stdout, withoutList.stdout, 'identical resolution bytes with and without the list');
+  const resolved = JSON.parse(withList.stdout);
+  assert.equal(resolved.source, 'provider-native');
+  assert.equal(resolved.token_present, false, 'the cloud endpoint still requires its own token');
+  assert.ok(resolved.missing.includes('MINIMAX_API_KEY'), 'the token env is named as missing');
+});
+
+test('the roster address beats the env var; removing the row restores the env var', () => {
+  const box = sandbox();
+  const envUrl = url(ip(127, 0, 0, 1), 9999);
+  writeFleetStub(box, writeDoc(box, baseDoc([glimmerRow()])));
+  const env = baseEnv(box, { AUTOPILOT_ENDPOINT_LLMGW_URL: envUrl });
+  const withRow = spawnSync('bash', [ENDPOINT_SH, 'llmgw'], { env, encoding: 'utf8' });
+  assert.equal(withRow.status, 0, withRow.stderr);
+  const got = JSON.parse(withRow.stdout);
+  assert.equal(got.source, 'model-pool');
+  assert.equal(got.base_url, url(ip(192, 168, 9, 10), 8780), 'the published address wins over the env var');
+
+  // Negative control for 名單優先: with the row gone, the same env var resolves.
+  const box2 = sandbox();
+  writeFleetStub(box2, writeDoc(box2, baseDoc([])));
+  const env2 = baseEnv(box2, { AUTOPILOT_ENDPOINT_LLMGW_URL: envUrl });
+  const withoutRow = spawnSync('bash', [ENDPOINT_SH, 'llmgw'], { env: env2, encoding: 'utf8' });
+  assert.equal(withoutRow.status, 0, withoutRow.stderr);
+  const fell = JSON.parse(withoutRow.stdout);
+  assert.equal(fell.source, 'autopilot-namespace');
+  assert.equal(fell.base_url, envUrl, 'removing the row falls back to the env var');
+});
+
+test('roster base_url and the smaller max_concurrency replace the in-code table; engine-qualify gates on the smaller value', () => {
+  const box = sandbox();
+  // In-code llmgw cap is 39 (local-sandbox-endpoints.json); the list says 2.
+  const row = { ...glimmerRow(), max_concurrency: 2 };
+  writeFleetStub(box, writeDoc(box, baseDoc([row])));
+  const eng = runRoutingTable(box, ['implementer-engine', 'glimmer-1.5'], { AUTOPILOT_ENDPOINT_LLMGW_URL: url(ip(127, 0, 0, 1), 9999) });
+  assert.equal(eng.status, 0, eng.stderr);
+  const got = JSON.parse(eng.stdout);
+  assert.equal(got.max_running, 2, 'the published cap is the smaller value and it gates');
+  assert.equal(got.max_running_source, 'model_pool');
+  assert.equal(got.base_url, url(ip(192, 168, 9, 10), 8780), 'the published address wins over the env URL');
+
+  // The engine-qualify dispatch path reads the same smaller cap.
+  const eqScript = `const eq=require(${JSON.stringify(path.join(ROOT, 'scripts', 'engine-qualify.js'))});`
+    + `process.stdout.write(JSON.stringify(eq.resolveImplConcurrency({ endpointBinding: { name: 'llmgw' } })))`;
+  const eq = spawnSync(process.execPath, ['-e', eqScript], { env: baseEnv(box), encoding: 'utf8' });
+  assert.equal(eq.stdout.trim(), '2', `engine-qualify gates on the published cap (${eq.stderr})`);
+
+  // Without the published row both paths read the in-code table again.
+  const box2 = sandbox();
+  writeFleetStub(box2, writeDoc(box2, baseDoc([])));
+  const eng2 = runRoutingTable(box2, ['implementer-engine', 'glimmer-1.5'], { AUTOPILOT_ENDPOINT_LLMGW_URL: url(ip(127, 0, 0, 1), 9999) });
+  const got2 = JSON.parse(eng2.stdout);
+  assert.equal(got2.max_running, 39, 'the in-code cap applies when the list is silent');
+  assert.equal(got2.base_url, url(ip(127, 0, 0, 1), 9999), 'the env URL applies when the list is silent');
+  const eq2 = spawnSync(process.execPath, ['-e', eqScript], { env: baseEnv(box2), encoding: 'utf8' });
+  assert.equal(eq2.stdout.trim(), '39', 'engine-qualify falls back to the in-code cap');
+});
+
+test('published rank leads the probe order over the in-code order, both endpoints healthy', async () => {
+  const gwA = await startGateway('served-a');
+  const gwB = await startGateway('served-b');
+  const box = sandbox();
+  // In-code order (local_first.endpoints) is glm_local, qwen_local. The list ranks
+  // the reverse: qwen_local 5 before glm_local 10 — the smaller rank must win.
+  // Row models stay inside role_pools.implementer.local (glimmer-1.5 / glimmer-2).
+  const rows = [
+    { id: 'on-glm', model: 'glimmer-1.5', state: 'ok', max_concurrency: 4,
+      dispatch: { endpoint: 'glm_local', base_url: url(ip(127, 0, 0, 1), gwA.port), rank: 10, roles: ['implementer'], family: 'meta', aliases: [] } },
+    { id: 'on-qwen', model: 'glimmer-2', state: 'ok', max_concurrency: 4,
+      dispatch: { endpoint: 'qwen_local', base_url: url(ip(127, 0, 0, 1), gwB.port), rank: 5, roles: ['implementer'], family: 'meta', aliases: [] } },
+  ];
+  writeFleetStub(box, writeDoc(box, baseDoc(rows)));
+  const run = () => new Promise((resolve) => {
+    const child = spawn(process.execPath, [SLOT_JS, '--probe-only'], {
+      env: baseEnv(box, {
+        AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: url(ip(127, 0, 0, 1), gwA.port),
+        AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL: url(ip(127, 0, 0, 1), gwB.port),
+        AUTOPILOT_LOCAL_SLOT_RR_FILE: path.join(box.auto, 'rr.json'),
+      }),
+      encoding: 'utf8',
+    });
+    let stdout = ''; let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('exit', () => resolve({ stdout, stderr }));
+  });
+  try {
+    const out = await run();
+    const got = JSON.parse(out.stdout);
+    assert.equal(got.choose, true, `${out.stdout} ${out.stderr}`);
+    assert.equal(got.endpoint, 'qwen_local', 'rank 5 wins although the in-code table lists glm_local first');
+    // Mirror: reverse the ranks and the other endpoint leads (negative control).
+    fs.writeFileSync(path.join(box.auto, 'pool-doc.json'), JSON.stringify(baseDoc([
+      rows[0], { ...rows[1], dispatch: { ...rows[1].dispatch, rank: 25 } },
+    ])));
+    const out2 = await run();
+    const got2 = JSON.parse(out2.stdout);
+    assert.equal(got2.choose, true, out2.stderr);
+    assert.equal(got2.endpoint, 'glm_local', 'with the ranks reversed the other endpoint leads');
+  } finally {
+    gwA.server.close();
+    gwB.server.close();
+  }
+});
+
+test('address floor: link-local IPv4, multicast and malformed IPv6 drop; uppercase ULA and ::1 pass', () => {
+  const box = sandbox();
+  const rows = [
+    { id: 'link-local', model: 'm1', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_linklocal', base_url: url(ip(169, 254, 10, 20), 9000), rank: 1, roles: ['implementer'], family: 'meta', aliases: [] } },
+    { id: 'v6-multicast', model: 'm2', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_mcast', base_url: bracketed('ff02::1', 9000), rank: 2, roles: ['implementer'], family: 'meta', aliases: [] } },
+    { id: 'v6-malformed', model: 'm3', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_badv6', base_url: bracketed('12345::1', 9000), rank: 3, roles: ['implementer'], family: 'meta', aliases: [] } },
+    { id: 'ula-upper', model: 'm4', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_ula', base_url: bracketed('FD00:9::1', 9000), rank: 4, roles: ['implementer'], family: 'meta', aliases: [] } },
+    { id: 'loopback-v6', model: 'm5', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_v6loop', base_url: bracketed('::1', 9000), rank: 5, roles: ['implementer'], family: 'meta', aliases: [] } },
+    glimmerRow(),
+  ];
+  writeFleetStub(box, writeDoc(box, baseDoc(rows)));
+  const cli = runCli(box, ['local-engines', 'implementer']);
+  const out = JSON.parse(cli.stdout);
+  assert.deepEqual(
+    out.skipped.map((s) => `${s.id}:${s.why}`).sort(),
+    ['link-local:base_url_not_private', 'v6-malformed:base_url_not_private', 'v6-multicast:base_url_not_private'],
+    'each malformed or non-private address drops its row alone');
+  assert.deepEqual(out.list.map((r) => r.id), ['ula-upper', 'loopback-v6', 'glimmer-1.5'],
+    'the uppercase ULA and the IPv6 loopback survive');
+});
+
+test('a secret field nested inside dispatch objects drops the row', () => {
+  const box = sandbox();
+  const rows = [
+    { id: 'nested-secret', model: 'm1', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_nested', base_url: url(ip(10, 0, 0, 9), 9000), rank: 1, roles: ['implementer'], family: 'meta', aliases: [],
+        headers: { 'X-Lane': 'lane-a', Authorization: 'Bearer sandbox-placeholder-not-a-secret' } } },
+    { id: 'array-secret', model: 'm2', state: 'ok', max_concurrency: 1,
+      dispatch: { endpoint: 'ep_arr', base_url: url(ip(10, 0, 0, 8), 9000), rank: 2, roles: ['implementer'], family: 'meta', aliases: [],
+        steps: [{ name: 'a' }, { api_token: 'sandbox-placeholder-not-a-secret' }] } },
+    glimmerRow(),
+  ];
+  writeFleetStub(box, writeDoc(box, baseDoc(rows)));
+  const cli = runCli(box, ['local-engines', 'implementer']);
+  const out = JSON.parse(cli.stdout);
+  assert.deepEqual(out.list.map((r) => r.id), ['glimmer-1.5'], 'the clean row survives');
+  assert.deepEqual(
+    out.skipped.map((s) => `${s.id}:${s.why}`).sort(),
+    ['array-secret:secret_field', 'nested-secret:secret_field'],
+    'secret-looking keys are found at any nesting depth');
+});
+
+test('a row published for reviewer first and implementer second is selectable for implementer', () => {
+  const box = sandbox();
+  const row = {
+    id: 'dual-role', model: 'dual-role', state: 'ok', max_concurrency: 3,
+    dispatch: { endpoint: 'dual_gw', base_url: url(ip(10, 0, 0, 11), 9000), rank: 1, roles: ['reviewer', 'implementer'], family: 'meta', aliases: [] },
+  };
+  const doc = baseDoc([row]);
+  doc.role_pools.implementer.local.push({ runner: 'cc-shim', model: 'dual-role', hint: 'published' });
+  doc.role_pools.reviewer = { cloud: [], local: [{ runner: 'cc-shim', model: 'dual-role', hint: 'published' }] };
+  writeFleetStub(box, writeDoc(box, doc));
+  const script = `const mp=require(${JSON.stringify(MODEL_POOL_JS)});process.stdout.write(JSON.stringify(mp.dispatchCandidates('implementer',{env:process.env})))`;
+  const gated = spawnSync(process.execPath, ['-e', script], { env: baseEnv(box), encoding: 'utf8' });
+  const cand = JSON.parse(gated.stdout);
+  assert.deepEqual(cand.list.map((r) => r.id), ['dual-role'], 'the second role entry is selectable');
+
+  // The routing table path accepts the row for implementer (whole-roles gate).
+  const eng = runRoutingTable(box, ['implementer-engine', 'dual-role', '--role', 'implementer']);
+  assert.equal(eng.status, 0, eng.stderr);
+  assert.equal(JSON.parse(eng.stdout).endpoint, 'dual_gw');
+  // …and refuses it for a role the row does not carry.
+  const author = runRoutingTable(box, ['implementer-engine', 'dual-role', '--role', 'author']);
+  assert.equal(author.status, 1, 'a role outside the published roles list is refused');
+});
+
+test('a null row among published engines is dropped alone; the good rows stay usable', () => {
+  const box = sandbox();
+  writeFleetStub(box, writeDoc(box, baseDoc([null, glimmerRow()])));
+  const cli = runCli(box, ['local-engines', 'implementer']);
+  assert.equal(cli.status, 0, `the list itself stays valid (${cli.stderr})`);
+  const out = JSON.parse(cli.stdout);
+  assert.deepEqual(out.list.map((r) => r.id), ['glimmer-1.5'], 'the good row is served');
+  assert.equal(out.skipped.length, 1);
+  assert.equal(out.skipped[0].index, 0);
+  assert.equal(out.skipped[0].why, 'row_shape', 'the null row is dropped at read time');
+  assert.match(cli.stderr, /row 0 \(unnamed\) dropped: row_shape/, 'one warning line for the null row');
+  const hit = runCli(box, ['pool-endpoint', 'llmgw']);
+  assert.equal(hit.status, 0, hit.stderr);
+  assert.equal(JSON.parse(hit.stdout).base_url, url(ip(192, 168, 9, 10), 8780), 'resolution works despite the null row');
+});

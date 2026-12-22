@@ -21,11 +21,16 @@
 #
 # ATOMIC candidate resolution (a candidate = a url+token PAIR; bind BOTH from the
 # SAME candidate, never cross-combine a url from one with a token from another):
-#   1) autopilot-namespace — trigger: EITHER AUTOPILOT_ENDPOINT_<NAME>_URL OR _TOKEN
+#   1) published model pool — the fleet.model-pool local_engines row whose ENDPOINT
+#      column equals <name>, and only while its base_url is set. Top priority: the
+#      list is the operator's published seat. Cloud endpoint names never match
+#      (dropped from the list at validation), so a cloud endpoint resolves exactly
+#      as it does with no list.
+#   2) autopilot-namespace — trigger: EITHER AUTOPILOT_ENDPOINT_<NAME>_URL OR _TOKEN
 #      set. Binds both from the namespace; NO fallthrough (partial => ready:false).
-#   2) provider-native — trigger: name=="minimax" ONLY. url AUTOPILOT_MINIMAX_BASE_URL
+#   3) provider-native — trigger: name=="minimax" ONLY. url AUTOPILOT_MINIMAX_BASE_URL
 #      else default https://api.minimax.io/anthropic; token MINIMAX_API_KEY.
-#   3) generic-compatible — any other name: url ANTHROPIC_COMPATIBLE_BASE_URL,
+#   4) generic-compatible — any other name: url ANTHROPIC_COMPATIBLE_BASE_URL,
 #      token ANTHROPIC_COMPATIBLE_AUTH_TOKEN.
 #
 # TRANSPORT POLICY (url_safe). https:// is always acceptable. http:// is acceptable for
@@ -73,7 +78,7 @@ set +x
 ENV_NAME_RE='^[A-Za-z_][A-Za-z0-9_]*$'
 NAME_RE='^[A-Za-z0-9_]+$'
 
-usage() { sed -n '2,57p' "$0" | sed 's/^#\{0,1\} \{0,1\}//'; }
+usage() { sed -n '2,66p' "$0" | sed 's/^#\{0,1\} \{0,1\}//'; }
 
 # shellcheck source=lib/json-emit.sh
 . "$(dirname "${BASH_SOURCE[0]:-$0}")/lib/json-emit.sh"
@@ -95,13 +100,14 @@ json_array() {
 # fleet.model-pool feed (or its cache) lists <name> under local_engines[].dispatch,
 # else prints nothing. The read goes through scripts/lib/model-pool.js — the ONE
 # shared read function; routing-table.js and dispatch-hetero.sh use the same one.
-# Any failure (no fleet binary, feed down, no cache) yields no candidate and
-# resolution continues exactly as before the pool existed.
+# The match is by the endpoint column only: an endpoint NAME lookup never rides
+# an id, model or alias. Any failure (no fleet binary, feed down, no cache) yields
+# no candidate and resolution continues exactly as before the pool existed.
 pool_endpoint_base_url() {
   local _here
   _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   [ -n "$1" ] || return 1
-  node "$_here/lib/model-pool.js" pool-endpoint "$1" --field base_url 2>/dev/null || true
+  node "$_here/lib/model-pool.js" pool-endpoint "$1" --field base_url --endpoint-only 2>/dev/null || true
 }
 
 # token_is_present <ENV_VAR_NAME> -> exit 0 if the named var is set and non-empty.
@@ -331,22 +337,36 @@ resolve_single() {
 
   # Trigger detection uses PRESENCE (var is SET, even if empty) via ${!name+x} — NOT
   # non-empty. A user who exports AUTOPILOT_ENDPOINT_<NAME>_URL= (set but empty) clearly
-  # intends this endpoint; it must trigger candidate 1 and fail closed, NOT silently fall
-  # through to a generic/provider token (gpt-5.5 R2 — set-but-empty fall-through was fail-open).
+  # intends this endpoint; it must trigger the namespace candidate and fail closed, NOT
+  # silently fall through to a generic/provider token (gpt-5.5 R2 — set-but-empty
+  # fall-through was fail-open).
   local ns_url_set=0 ns_token_set=0
   [ -n "${!ns_url_var+x}" ] && ns_url_set=1
   [ -n "${!ns_token_var+x}" ] && ns_token_set=1
   [ -n "${!ns_token_file_var+x}" ] && ns_token_set=1
 
-  # candidate 1b lookup runs once, only when the account set no namespace var (the
-  # published list is the no-local-config path; an explicit env pair stays atomic).
+  # The published list has the top priority (review round 2): a roster row with a
+  # base_url wins over every env/file/in-code candidate; only when the list has no
+  # row for this name, or the row carries no base_url, does resolution fall back to
+  # the namespace env pair below. A cloud endpoint name never matches here — cloud
+  # names are dropped from the list at validation, so a cloud endpoint resolves
+  # exactly as it would with no list at all.
   local _pool_url=""
-  if [ "$ns_url_set" -eq 0 ] && [ "$ns_token_set" -eq 0 ]; then
-    _pool_url="$(pool_endpoint_base_url "$name_lc")"
-  fi
+  _pool_url="$(pool_endpoint_base_url "$name_lc")"
 
-  if [ "$ns_url_set" -eq 1 ] || [ "$ns_token_set" -eq 1 ]; then
-    # candidate 1: autopilot-namespace (atomic — no fallthrough)
+  if [ -n "$_pool_url" ]; then
+    # candidate 1: published model pool (fleet.model-pool/1 local_engines[].dispatch).
+    # One shared read function (scripts/lib/model-pool.js) feeds this, routing-table.js
+    # and dispatch-hetero.sh alike. A pool base_url is loopback/private by validation,
+    # and publishing it IS the plaintext-LAN consent (this source only).
+    source="model-pool"
+    token_env="$ns_token_var"
+    base_url="$_pool_url"
+    base_url_source="model-pool"
+    transport="plaintext-private"
+    if token_is_present "$token_env"; then token_present="true"; token_source="env"; fi
+  elif [ "$ns_url_set" -eq 1 ] || [ "$ns_token_set" -eq 1 ]; then
+    # candidate 2: autopilot-namespace (atomic — no fallthrough)
     source="autopilot-namespace"
     token_env="$ns_token_var"
     base_url="${!ns_url_var-}"
@@ -371,17 +391,6 @@ resolve_single() {
     # transport opt-in is a namespace-candidate property (there is no provider-native or
     # generic-compatible plaintext story — those are always public https).
     transport="${!ns_transport_var-}"
-  elif [ -n "$_pool_url" ]; then
-    # candidate 1b: published model pool (fleet.model-pool/1 local_engines[].dispatch).
-    # One shared read function (scripts/lib/model-pool.js) feeds this, routing-table.js
-    # and dispatch-hetero.sh alike. A pool base_url is loopback/private by validation,
-    # and publishing it IS the plaintext-LAN consent (this source only).
-    source="model-pool"
-    token_env="$ns_token_var"
-    base_url="$_pool_url"
-    base_url_source="model-pool"
-    transport="plaintext-private"
-    if token_is_present "$token_env"; then token_present="true"; token_source="env"; fi
   elif [ "$name_lc" = "minimax" ]; then
     # candidate 2: provider-native (minimax ONLY)
     source="provider-native"

@@ -3806,8 +3806,10 @@ function implEndpointMaxRunning(binding, options) {
   if (!binding || typeof binding.name !== 'string' || binding.name.length === 0) return 1;
   // Published pool first: a local_engines.dispatch row's max_concurrency replaces the
   // in-code endpoint table (Fleet 01MAEC9WN3), the same rule every dispatch path applies.
+  // The shared model-pool lookup gets this caller's env and matches the endpoint
+  // column only — an endpoint NAME lookup never rides an id/model/alias (review round 2).
   try {
-    const hit = require('./lib/model-pool').poolEndpoint(binding.name, {});
+    const hit = require('./lib/model-pool').poolEndpoint(binding.name, { env: process.env, matches: 'endpoint' });
     if (hit && Number.isSafeInteger(hit.max_concurrency) && hit.max_concurrency >= 1) return hit.max_concurrency;
   } catch { /* no readable pool: the endpoint file decides */ }
   const { listed } = readLocalEndpointRegistry(options);

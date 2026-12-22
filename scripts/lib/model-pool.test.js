@@ -117,6 +117,82 @@ test('feed that opens transcript for moonshot is still refused', () => {
   assert.equal(cred.status, 3, cred.stderr);
 });
 
+test('transcript hard cap is anthropic only; published anthropic-only policy allows only Claude', () => {
+  assert.deepEqual(modelPool.HARD_TRANSCRIPT_FAMILIES, ['anthropic']);
+  const doc = exampleDoc();
+  assert.deepEqual(doc.data_class_policy.transcript.families, ['anthropic']);
+  assert.equal(modelPool.validate(doc), '', 'anthropic-only published policy passes validation');
+  const box = sandbox();
+  writeStub(box.bin, feedOkBody(doc));
+  const env = envFor(box);
+  for (const m of ['haiku', 'sonnet', 'opus']) {
+    const r = check(['--lane', 'autopilot', '--engine', m, '--data-class', 'transcript'], env);
+    assert.equal(r.status, 0, `${m} transcript allowed: ${r.stderr}`);
+  }
+  for (const [m, fam] of [
+    ['grok-4.7', 'xai'],
+    ['gemini-4-carbon-high', 'google'],
+    ['gpt-6-astra', 'openai'],
+    ['kimi-k2', 'moonshot'],
+    ['glm-5.3', 'zhipu'],
+  ]) {
+    const r = check(['--lane', 'autopilot', '--engine', m, '--data-class', 'transcript'], env);
+    assert.equal(r.status, 3, `${m} transcript refused`);
+    assert.match(r.stderr, new RegExp(`family=${fam}`));
+    assert.match(r.stderr, /only Claude allowed/);
+  }
+  const qwen = check(['--lane', 'autopilot', '--engine', 'haiku', '--endpoint', 'qwen_local', '--data-class', 'transcript'], env);
+  assert.equal(qwen.status, 3, 'local qwen endpoint refused on transcript');
+  assert.match(qwen.stderr, /model=qwen/);
+  assert.match(qwen.stderr, /only Claude allowed/);
+  const localGlm = check(['--lane', 'autopilot-glm', '--engine', 'glm-5.3-flash', '--data-class', 'transcript'], env);
+  assert.equal(localGlm.status, 3, 'local GLM lane bypass is gone for transcript');
+  assert.match(localGlm.stderr, /only Claude allowed/);
+});
+
+test('published feed widening transcript to openai/google/xai is rejected and stays Claude only', () => {
+  for (const extra of ['openai', 'google', 'xai']) {
+    const doc = exampleDoc();
+    doc.data_class_policy.transcript.families = ['anthropic', extra];
+    assert.equal(modelPool.validate(doc), 'transcript_families_cap', `adding ${extra} must fail validation`);
+  }
+  const box = sandbox();
+  const doc = exampleDoc();
+  doc.data_class_policy.transcript.families = ['anthropic', 'openai', 'google', 'xai'];
+  writeStub(box.bin, feedOkBody(doc));
+  const env = envFor(box);
+  assert.equal(check(['--lane', 'autopilot', '--engine', 'haiku', '--data-class', 'transcript'], env).status, 0, 'fallback still allows Claude');
+  for (const m of ['grok-4.7', 'gemini-4-carbon-high', 'gpt-6-astra']) {
+    const r = check(['--lane', 'autopilot', '--engine', m, '--data-class', 'transcript'], env);
+    assert.equal(r.status, 3, `wide feed must not allow ${m}`);
+    assert.match(r.stderr, /only Claude allowed/);
+    assert.match(r.stderr, /model-pool: warn/);
+  }
+});
+
+test('unreadable published pool refuses non-Claude transcript and falls back to Claude-only builtin', () => {
+  const cases = [
+    ['bad feed json', (box) => { writeStub(box.bin, 'printf "%s\\n" "{\\"entries\\":[{\\"name\\":\\"fleet.model-pool\\",\\"payload\\":\\"not-json\\"}]}"'); }],
+    ['missing feed', (box) => { writeStub(box.bin, 'echo missing >&2; exit 1'); }],
+    ['corrupt cache and missing feed', (box) => {
+      fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), '{not-json');
+      writeStub(box.bin, 'echo missing >&2; exit 1');
+    }],
+  ];
+  for (const [label, setup] of cases) {
+    const box = sandbox();
+    setup(box);
+    const env = envFor(box);
+    const claude = check(['--lane', 'autopilot', '--engine', 'haiku', '--data-class', 'transcript'], env);
+    assert.equal(claude.status, 0, `${label}: builtin Claude allowed: ${claude.stderr}`);
+    for (const m of ['grok-4.7', 'gemini-4-carbon-high', 'gpt-6-astra']) {
+      const r = check(['--lane', 'autopilot', '--engine', m, '--data-class', 'transcript'], env);
+      assert.equal(r.status, 3, `${label}: ${m} refused`);
+      assert.match(r.stderr, /only Claude allowed/, label);
+    }
+  }
+});
+
 test('example feed: infra lane refuses opencode+kimi; private lane still allows', () => {
   const box = sandbox();
   writeStub(box.bin, feedOkBody(exampleDoc()));
@@ -245,6 +321,23 @@ test('tampered cache: transcript allowing moonshot falls back and refuses cursor
   tamperedCacheFallsBack((doc) => {
     doc.data_class_policy.transcript.families = [...doc.data_class_policy.transcript.families, 'moonshot'];
   }, 'transcript moonshot');
+});
+
+test('tampered cache: transcript widened to openai/google/xai falls back and stays Claude only', () => {
+  for (const extra of ['openai', 'google', 'xai']) {
+    const box = sandbox();
+    const doc = exampleDoc();
+    doc.data_class_policy.transcript.families = ['anthropic', extra];
+    fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(doc));
+    writeStub(box.bin, 'echo missing >&2; exit 1');
+    const env = envFor(box);
+    const claude = check(['--lane', 'autopilot', '--engine', 'opus', '--data-class', 'transcript'], env);
+    assert.equal(claude.status, 0, `${extra}: Claude still allowed`);
+    const r = check(['--lane', 'autopilot', '--engine', 'gpt-6-astra', '--data-class', 'transcript'], env);
+    assert.equal(r.status, 3, `${extra}: widened cache refused`);
+    assert.match(r.stderr, /model-pool: warn/, `${extra}: cache rejected as a whole`);
+    assert.match(r.stderr, /only Claude allowed/, `${extra}: only-Claude reason`);
+  }
 });
 
 test('tampered cache: unknown extra data class falls back and refuses cursor+kimi', () => {

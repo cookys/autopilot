@@ -74,7 +74,9 @@ const HARD_CLOSED_CLASSES = Object.freeze([
   'seat_ui',
 ]);
 
-const HARD_TRANSCRIPT_FAMILIES = Object.freeze(['anthropic', 'openai', 'google', 'xai']);
+// Transcript content is Claude only. A feed cannot widen this hard cap; published pool
+// bytes may only narrow it (empty or anthropic).
+const HARD_TRANSCRIPT_FAMILIES = Object.freeze(['anthropic']);
 const HARD_DENY_FAMILIES = Object.freeze(['moonshot', 'zhipu', 'alibaba', 'deepseek', 'minimax', 'qoder', 'meituan']);
 const HARD_DENY_NAMES = Object.freeze(['glm', 'zhipu', 'kimi', 'moonshot', 'minimax', 'abab', 'qwen', 'deepseek', 'longcat', 'qoder']);
 const HARD_RESTRICTED_OPERATORS = Object.freeze(['moonshot', 'zhipu', 'alibaba_dashscope', 'deepseek', 'opencode', 'minimax', 'qoder']);

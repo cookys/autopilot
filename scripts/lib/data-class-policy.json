@@ -1,7 +1,7 @@
 {
   "transcript": {
     "mode": "allow",
-    "families": ["anthropic", "openai", "google", "xai"]
+    "families": ["anthropic"]
   },
   "deny_families": ["zhipu", "moonshot", "minimax", "alibaba", "deepseek", "meituan", "qoder"],
   "deny_names": ["glm", "zhipu", "kimi", "moonshot", "minimax", "abab", "qwen", "deepseek", "longcat", "qoder"]

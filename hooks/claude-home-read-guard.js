@@ -384,6 +384,83 @@ function ownSeatConfigRead(p, write, namesOnly = false) {
   try { isDir = fs.statSync(p).isDirectory(); } catch { /* absent: treated as a file path */ }
   return isDir ? namesOnly : true;
 }
+// A find whose whole expression stays inside the plain name-filter grammar: only starting directories and
+// a small set of name/type/depth/print flags are allowed. Patterns are filters, never path operands.
+const PLAIN_FIND_DIR_RE = /^[A-Za-z0-9_.\-/]+$/;
+const PLAIN_FIND_PATTERN_RE = /^[A-Za-z0-9_*?.\-]+$/;
+function plainRawArgMatches(raw, tok) {
+  if (typeof raw !== 'string') return false;
+  // Any shell substitution/escape can hide the argument's real shape; fall back to the original rules.
+  if (/[$`\\]|<\(|>\(/.test(raw)) return false;
+  if (/["']/.test(raw)) {
+    if (raw.length < 3) return false;
+    const q = raw[0];
+    if ((q !== '"' && q !== "'") || raw[raw.length - 1] !== q) return false;
+    const inner = raw.slice(1, -1);
+    if (/["']/.test(inner)) return false;
+    return inner === tok;
+  }
+  // An unquoted glob word is expanded by the shell in the current directory before find runs;
+  // it is not a plain name pattern, so fall back to the original rules.
+  if (/[*?\[]/.test(raw)) return false;
+  return raw === tok;
+}
+function rawHasUnquotedGlob(raw) {
+  if (typeof raw !== 'string') return false;
+  let q = '';
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (c === '\\' && q !== "'") { i++; continue; }
+    if (q) { if (c === q) q = ''; continue; }
+    if (c === "'" || c === '"') { q = c; continue; }
+    if (c === '*' || c === '?' || c === '[') return true;
+  }
+  return false;
+}
+function isPlainNameFind(args, rawArgs = null) {
+  if (!Array.isArray(args)) return false;
+  if (rawArgs !== null && rawArgs !== undefined) {
+    if (!Array.isArray(rawArgs) || rawArgs.length !== args.length) return false;
+    for (let i = 0; i < args.length; i++) if (!plainRawArgMatches(rawArgs[i], args[i])) return false;
+  }
+  let i = 0;
+  while (i < args.length && !args[i].startsWith('-')) {
+    if (!PLAIN_FIND_DIR_RE.test(args[i])) return false;
+    i++;
+  }
+  // GNU find with no starting directory starts at the current directory; do not take the
+  // patterns-only path when the starting-directory list would be empty.
+  if (i === 0) return false;
+  while (i < args.length) {
+    const a = args[i];
+    if (['-print', '-print0', '-not', '-o', '-a'].includes(a)) { i++; continue; }
+    if (a === '-name' || a === '-iname') {
+      const pat = args[i + 1];
+      if (typeof pat !== 'string' || !PLAIN_FIND_PATTERN_RE.test(pat) || /^[.-]/.test(pat)) return false;
+      i += 2; continue;
+    }
+    if (a === '-type') {
+      const t = args[i + 1];
+      if (typeof t !== 'string' || !/^[A-Za-z]$/.test(t)) return false;
+      i += 2; continue;
+    }
+    if (a === '-maxdepth' || a === '-mindepth') {
+      const n = args[i + 1];
+      if (typeof n !== 'string' || !/^[0-9]+$/.test(n)) return false;
+      i += 2; continue;
+    }
+    return false;
+  }
+  return true;
+}
+function plainNameFindDirs(args) {
+  const dirs = [];
+  for (const a of args) {
+    if (a.startsWith('-') || !PLAIN_FIND_DIR_RE.test(a)) break;
+    dirs.push(a);
+  }
+  return dirs;
+}
 // find over the unlisted seat's own home that only prints names (no -exec/-ok/-fprint*, which could read content).
 function ownSeatHomeNamesOnly(p, ws) {
   if (ws.some((x) => /^-(?:exec|execdir|ok|okdir|fprint0?|fprintf|fls|delete)$/.test(x))) return false;
@@ -2022,6 +2099,9 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       continue;
     }
     ws = ws.slice(parsed.commandIndex);
+    const rawFindArgs = cmd === 'find' ? rawWords(segment).slice(kw + parsed.commandIndex + 1) : null;
+    const plainNameFind = cmd === 'find' && isPlainNameFind(ws.slice(1), rawFindArgs);
+    const findStartsAtCwd = cmd === 'find' && !(ws[1] && !ws[1].startsWith('-') && !['!', '(', ')'].includes(ws[1]));
     if (cmd === 'cd') {
       const target = ws[1] === '--' ? ws[2] : ws[1];
       const hasRedir = ws.some((t) => /^(?:&>>?|\d*>[>|]?|\d*<)/.test(t));
@@ -2127,8 +2207,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     const read = READ_COMMANDS.has(cmd); const write = WRITE_COMMANDS.has(cmd) || inPlace;
     if (read || write) {
       let pathArgs;
-      if (cmd === 'find') {
-        pathArgs = [];
+      if (cmd === 'find' && plainNameFind) {
+        pathArgs = plainNameFindDirs(ws.slice(1));
+      } else if (cmd === 'find') {
+        pathArgs = findStartsAtCwd ? ['.'] : [];
         const args = ws.slice(1);
         // Pattern operands (-path/-name/-regex/...) are matched against entry names, never opened as paths: find
         // does not read the pattern text. The old walk judged the pattern as a path operand, which was the misfire
@@ -2144,7 +2226,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         let pendingPattern = false;
         for (let i = 0; i < args.length; i++) {
           const a = args[i];
-          if (pendingPattern) { pendingPattern = false; if (!a.startsWith('-')) { patterns.push(a); continue; } }
+          if (pendingPattern) { pendingPattern = false; if (!a.startsWith('-')) {
+            // An unquoted glob operand is expanded by the shell in the current directory before find runs;
+            // judge it as a path word, not as a find pattern filter.
+            if (rawHasUnquotedGlob(rawFindArgs && rawFindArgs[i])) pathArgs.push(a);
+            else patterns.push(a);
+            continue;
+          } }
           if (a === '-D') { i++; continue; }
           if (/^-(?:[HLP]+|O[0-9]+)$/.test(a)) continue;
           if (['-exec', '-execdir', '-ok', '-okdir'].includes(a)) {
@@ -2202,7 +2290,12 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       }
     }
     if (recursive && !excluded) {
-      for (const arg of classifyOperands(cmd, ws.slice(1)).paths) {
+      const recursivePaths = cmd === 'find' && plainNameFind
+        ? plainNameFindDirs(ws.slice(1))
+        : cmd === 'find' && findStartsAtCwd
+          ? ['.', ...classifyOperands(cmd, ws.slice(1)).paths]
+          : classifyOperands(cmd, ws.slice(1)).paths;
+      for (const arg of recursivePaths) {
         if (arg.startsWith('-')) continue;
         const p = expand(arg, cwd);
         // A non-red-line seat account listing names (find without exec/ok/fprint) from its OWN home is allowed.
@@ -2257,4 +2350,4 @@ if (require.main === module) {
   try { const result = handle(JSON.parse(fs.readFileSync(0, 'utf8'))); if (result) process.stdout.write(JSON.stringify(result)); }
   catch (e) { process.stderr.write(`claude-home-read-guard: internal error; allowing (${e.message})\n`); }
 }
-module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision };
+module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision, isPlainNameFind };

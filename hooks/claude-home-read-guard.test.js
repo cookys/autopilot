@@ -15,7 +15,7 @@ fs.mkdirSync(cwd, { recursive: true });
 const ownHash = cwd.replace(/[^a-zA-Z0-9]/g, '-');
 const env = { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), CLAUDE_PROJECT_DIR: cwd };
 process.env.AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS = '*';
-const { handle, expand } = require('./claude-home-read-guard.js');
+const { handle, expand, isPlainNameFind } = require('./claude-home-read-guard.js');
 function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd) {
   const old = {};
   const merged = { ...env, ...extraEnv };
@@ -520,6 +520,92 @@ test('find checks expression paths and executed commands', () => {
     "find /tmp -exec sh -c 'cat ~/.claude/x' \\;",
   ]) denied(call('Bash', { command }, { HOME: path.join(path.sep, 'home', 'find-test-seat'), AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(path.sep, 'home') }));
   for (const command of ["find /tmp -name '*.md'", "find . -path './src/*'"]) allowed(call('Bash', { command }, { HOME: path.join(path.sep, 'home', 'find-test-seat'), AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(path.sep, 'home') }));
+});
+
+test('plain-name find whitelist: patterns are filters, only starting dirs stay path operands', () => {
+  // Allowed: the whole find expression is inside the plain name-filter grammar.
+  for (const command of [
+    "find . -name 'local-llm-gateway*'",
+    "find . -iname '*.test.js' -type f",
+    "find hooks -maxdepth 2 -name 'x*' -print",
+  ]) allowed(call('Bash', { command }));
+
+  // Still denied: a protected starting dir or a non-plain flag/operand keeps the old judgment.
+  const p = `${operator}/.claude/settings.json`;
+  for (const command of [
+    `find ${home}/.claude -name x`,
+    `find ${temp}/homes -name x`,
+    `find ${home} -name x`,
+    `find /tmp -name x -exec cat ${p} \\;`,
+    `find /tmp -f ${p}`,
+    `find /tmp -Ef ${p}`,
+    `find /tmp -lname ${p}`,
+    `find /tmp -name= ${p}`,
+    `find /tmp -name! x ${p}`,
+    `find ${operator}/.claude -name! x`,
+    `find /tmp -name $(cat ${p})`,
+    `find /tmp -name <(cat ${p})`,
+    `find /tmp -name $PAT ${p}`,
+  ]) denied(call('Bash', { command }));
+
+  // Ten pre-existing find shapes keep their decisions (same as HEAD before this change).
+  for (const command of ['find /home -name settings.json', 'find /tmp -name x -exec cp {} ${home}/.claude/f \\;', 'find /tmp -fprint ${home}/.claude/out', 'find /tmp -newer ${home}/.claude/settings.json'])
+    denied(call('Bash', { command: command.replace(/\$\{home\}/g, home) }));
+  for (const command of ["find /tmp -name '*.md'", "find . -path './src/*'"])
+    allowed(call('Bash', { command }));
+  denied(call('Bash', { command: `find ${operator} -name x` }, NOT_LISTED));
+  denied(call('Bash', { command: `find ${home} -name x -exec cat {} +` }, NOT_LISTED));
+  denied(call('Bash', { command: `find ${home} -type f -print | xargs cat` }, NOT_LISTED));
+  allowed(call('Bash', { command: `find ${home} -name x -print` }, NOT_LISTED));
+
+  // Grammar edges: one or more plain starting dirs, exact flags only, constrained values.
+  assert.equal(isPlainNameFind([]), false);
+  assert.equal(isPlainNameFind(['-print']), false);
+  assert.equal(isPlainNameFind(['-name', '*']), false);
+  assert.equal(isPlainNameFind(['.', '-name', 'local-llm-gateway*']), true);
+  assert.equal(isPlainNameFind(['a', 'b', '-maxdepth', '2', '-mindepth', '1', '-not', '-iname', '*.test.js', '-o', '-type', 'f', '-a', '-print0']), true);
+  for (const args of [
+    ['.', '-name', '.hidden'], ['.', '-name', '-x'], ['.', '-name'], ['.', '-type', 'file'],
+    ['.', '-maxdepth', 'x'], ['.', '-exec', 'cat'], ['.', '-E'], ['.', '-L'],
+    ['.', '-name=x'], ['.', '-name!', 'x'], ['.', '-name', 'x', 'extra'],
+    ['.', '-name', 'x/y'], ['bad$dir', '-name', 'x'], ['.', '-print', '-fprint', 'x'],
+  ]) assert.equal(isPlainNameFind(args), false, JSON.stringify(args));
+});
+
+test('plain-name find without a starting directory uses cwd and the original rules', () => {
+  const homesRoot = path.join(temp, 'homes');
+  // cwd is above the protected homes: GNU find starts at cwd, so both forms deny as in the old rules.
+  denied(call('Bash', { command: "find -name '*'" }, {}, homesRoot));
+  denied(call('Bash', { command: 'find -name seat' }, {}, homesRoot));
+  // cwd is the protected config directory itself.
+  denied(call('Bash', { command: "find -name '*'" }, {}, path.join(home, '.claude')));
+  // A safe cwd with an explicit starting directory still allows the plain-name shape.
+  allowed(call('Bash', { command: "find . -name 'local-llm-gateway*'" }));
+  // An explicit starting directory when cwd is above the protected homes still denies.
+  denied(call('Bash', { command: "find . -name '*'" }, {}, homesRoot));
+});
+
+test('plain-name find: unquoted glob raw args are not plain patterns', () => {
+  const homesRoot = path.join(temp, 'homes');
+  const protectedCfg = path.join(home, '.claude');
+  // Shell expands an unquoted glob in the current directory before find runs.
+  for (const cwdDir of [protectedCfg, homesRoot]) {
+    for (const command of ['find /tmp -name *', 'find /tmp -iname a?']) {
+      denied(call('Bash', { command }, {}, cwdDir));
+    }
+    for (const command of ["find /tmp -name '*.md'", "find /tmp -iname '*.md'"]) {
+      allowed(call('Bash', { command }, {}, cwdDir));
+    }
+  }
+  assert.equal(isPlainNameFind(['/tmp', '-name', '*'], ['/tmp', '-name', '*']), false);
+  assert.equal(isPlainNameFind(['/tmp', '-iname', 'a?'], ['/tmp', '-iname', 'a?']), false);
+  assert.equal(isPlainNameFind(['/tmp', '-name', '[ab]'], ['/tmp', '-name', '[ab]']), false);
+  assert.equal(isPlainNameFind(['/tmp', '-name', '*.md'], ['/tmp', '-name', "'*.md'"]), true);
+  // Unquoted brace expansion, tilde, and variables are already outside the plain pattern grammar.
+  for (const raw of ['{a,b}', '~', '$PAT']) {
+    assert.equal(isPlainNameFind(['/tmp', '-name', raw], ['/tmp', '-name', raw]), false, raw);
+    assert.equal(isPlainNameFind([raw, '-name', 'x'], [raw, '-name', 'x']), false, raw);
+  }
 });
 
 test('seat-launch dry run permits the proc glob inside the script', (t) => {

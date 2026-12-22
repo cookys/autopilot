@@ -18,6 +18,7 @@ const {
   roleAllows,
   composePool,
   validate,
+  assembleDoc,
   fleetFieldError,
   validateTrioBlock,
 } = require('./lib/model-pool');
@@ -187,7 +188,8 @@ function composeOrCheck(cmd, argv) {
       process.stderr.write(`model-pool: unreadable file (${e.message})\n`);
       return 1;
     }
-    const why = validate(doc);
+    const assembled = doc && typeof doc === 'object' && !Array.isArray(doc) ? assembleDoc(doc).doc : doc;
+    const why = validate(assembled);
     if (why) {
       process.stderr.write(`model-pool: validate ${why}\n`);
       return 1;

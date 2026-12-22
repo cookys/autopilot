@@ -560,3 +560,408 @@ test('readTrioSnapshot revalidates the whole group and treats invalid snapshots 
   }
   assert.equal(mp.readTrioSnapshot(path.join(box.auto, 'missing.json')), null);
 });
+
+function minimalFeedDoc() {
+  return {
+    schema: 'fleet.model-pool/1',
+    version: 2,
+    generated_at: '2026-12-22T08:00:00Z',
+    roles: {},
+    engine_rules: [],
+    cloud_pools: [],
+    local_engines: [],
+  };
+}
+
+function runLoadModelPool(box, extraEnv = {}) {
+  const script = `
+    const mp = require(${JSON.stringify(path.join(ROOT, 'scripts', 'lib', 'model-pool.js'))});
+    const r = mp.loadModelPool({ fresh: true });
+    const b = mp.builtinDoc();
+    process.stdout.write(JSON.stringify({
+      source: r.source,
+      section_sources: r.section_sources,
+      doc: r.doc,
+      builtin: b,
+      private_kimi: mp.privateCodeAllowed({ runner: 'opencode', model: ${JSON.stringify(KIMI)} }),
+      role_allow_listed: mp.roleAllows('implementer', 'grok', 'grok-4.7'),
+      role_allow_other: mp.roleAllows('implementer', 'codex', 'gpt-6.1-terra'),
+    }));
+  `;
+  return spawnSync(process.execPath, ['-e', script], { env: envFor(box, extraEnv), encoding: 'utf8' });
+}
+
+function assertAllBuiltin(out) {
+  const expected = {
+    cloud_operators: 'builtin',
+    data_class_policy: 'builtin',
+    cn_repo_allowlist_families: 'builtin',
+    private_code_exceptions: 'builtin',
+    role_pools: 'builtin',
+    trio: 'builtin',
+  };
+  assert.deepEqual(out.section_sources, expected);
+  for (const key of Object.keys(expected)) assert.deepEqual(out.doc[key], out.builtin[key], key);
+}
+
+test('feed with only cloud_pools/engine_rules/local_engines/roles: no warn, sections and decisions match builtin', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedOkBody(minimalFeedDoc()));
+  const env = envFor(box);
+  const r = runLoadModelPool(box);
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /model-pool: warn/);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.source, 'builtin');
+  assertAllBuiltin(out);
+  assert.equal(out.private_kimi, false);
+  assert.equal(out.role_allow_listed, true);
+  assert.equal(out.role_allow_other, true);
+  assert.equal(fs.existsSync(path.join(box.auto, 'model-pool.cache.json')), false, 'all-builtin feed does not write cache');
+  const refused = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+  assert.equal(refused.status, 3, refused.stderr);
+  assert.doesNotMatch(refused.stderr, /model-pool: warn/);
+});
+
+test('feed adding only trio or only role_pools uses that section and builtin for the rest', () => {
+  const trioBox = sandbox();
+  const trioPayload = minimalFeedDoc();
+  trioPayload.trio = trioDoc().trio;
+  writeStub(trioBox.bin, feedOkBody(trioPayload));
+  const trioRun = runLoadModelPool(trioBox);
+  assert.equal(trioRun.status, 0, trioRun.stderr);
+  assert.doesNotMatch(trioRun.stderr, /model-pool: warn/);
+  const trioOut = JSON.parse(trioRun.stdout);
+  assert.equal(trioOut.source, 'feed');
+  assert.equal(trioOut.section_sources.trio, 'feed');
+  assert.deepEqual(trioOut.doc.trio, trioPayload.trio);
+  for (const key of ['cloud_operators', 'data_class_policy', 'cn_repo_allowlist_families', 'private_code_exceptions', 'role_pools']) {
+    assert.equal(trioOut.section_sources[key], 'builtin', key);
+    assert.deepEqual(trioOut.doc[key], trioOut.builtin[key], key);
+  }
+
+  const poolBox = sandbox();
+  const customPools = {
+    implementer: {
+      cloud: [{ runner: 'grok', model: 'grok-4.7', hint: 'feed-only implementer row' }],
+      local: [],
+    },
+  };
+  const poolPayload = minimalFeedDoc();
+  poolPayload.role_pools = customPools;
+  writeStub(poolBox.bin, feedOkBody(poolPayload));
+  const poolRun = runLoadModelPool(poolBox);
+  assert.equal(poolRun.status, 0, poolRun.stderr);
+  assert.doesNotMatch(poolRun.stderr, /model-pool: warn/);
+  const poolOut = JSON.parse(poolRun.stdout);
+  assert.equal(poolOut.source, 'feed');
+  assert.equal(poolOut.section_sources.role_pools, 'feed');
+  assert.deepEqual(poolOut.doc.role_pools, customPools);
+  assert.equal(poolOut.role_allow_listed, true);
+  assert.equal(poolOut.role_allow_other, false);
+  for (const key of ['cloud_operators', 'data_class_policy', 'cn_repo_allowlist_families', 'private_code_exceptions', 'trio']) {
+    assert.equal(poolOut.section_sources[key], 'builtin', key);
+    assert.deepEqual(poolOut.doc[key], poolOut.builtin[key], key);
+  }
+});
+
+test('cloud_operators null, malformed or relaxed rejects the whole feed with a warn and keeps builtin decisions', () => {
+  const cases = [
+    ['null', (doc) => { doc.cloud_operators = null; }],
+    ['malformed', (doc) => {
+      doc.cloud_operators = {
+        operators: [{ operator: 'moonshot', restricted: 'yes', endpoints: [], host_suffixes: [] }],
+      };
+    }],
+    ['relaxed', (doc) => {
+      const moon = doc.cloud_operators.operators.find((o) => o.operator === 'moonshot');
+      moon.restricted = false;
+      moon.private_lane = true;
+    }],
+  ];
+  for (const [label, mutate] of cases) {
+    const box = sandbox();
+    const doc = exampleDoc();
+    mutate(doc);
+    writeStub(box.bin, feedOkBody(doc));
+    const env = envFor(box);
+    const r = runLoadModelPool(box);
+    assert.equal(r.status, 0, `${label}: ${r.stderr}`);
+    assert.match(r.stderr, /model-pool: warn/, `${label}: whole feed rejected with warn`);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.source, 'builtin', `${label}: falls back to builtin`);
+    assertAllBuiltin(out);
+    assert.equal(out.private_kimi, false, `${label}: feed private exceptions are not kept`);
+    // A per-section substitution would keep the example feed's private exception and
+    // allow opencode+kimi; whole-document rejection keeps the builtin refusal.
+    const refused = check(['--lane', '308', '--engine', KIMI, '--runner', 'opencode'], env);
+    assert.equal(refused.status, 3, `${label}: ${refused.stderr}`);
+    assert.match(refused.stderr, /model-pool: warn/, label);
+  }
+});
+
+test('feed with a wrong schema is rejected with a warn and builtin fallback', () => {
+  const box = sandbox();
+  const doc = minimalFeedDoc();
+  doc.schema = 'fleet.model-pool/999';
+  writeStub(box.bin, feedOkBody(doc));
+  const r = runLoadModelPool(box);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /model-pool: warn/);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.source, 'builtin');
+  assertAllBuiltin(out);
+});
+
+test('cache round-trip preserves section_sources and legacy raw cache stays readable', () => {
+  const box = sandbox();
+  const payload = minimalFeedDoc();
+  payload.trio = trioDoc().trio;
+  writeStub(box.bin, feedOkBody(payload));
+  const first = runLoadModelPool(box);
+  assert.equal(first.status, 0, first.stderr);
+  const firstOut = JSON.parse(first.stdout);
+  assert.equal(firstOut.source, 'feed');
+  assert.equal(firstOut.section_sources.trio, 'feed');
+  const cacheFile = path.join(box.auto, 'model-pool.cache.json');
+  const stored = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+  assert.equal(stored.cache_schema, 'model-pool-cache/2');
+  assert.equal(stored.section_sources.trio, 'feed');
+  assert.equal(stored.section_sources.cloud_operators, 'builtin');
+
+  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  const second = runLoadModelPool(box);
+  assert.equal(second.status, 0, second.stderr);
+  assert.doesNotMatch(second.stderr, /model-pool: warn/);
+  const secondOut = JSON.parse(second.stdout);
+  assert.equal(secondOut.source, 'cache');
+  assert.deepEqual(secondOut.section_sources, firstOut.section_sources);
+  assert.deepEqual(secondOut.doc.trio, payload.trio);
+
+  const legacyBox = sandbox();
+  const legacyDoc = exampleDoc();
+  fs.writeFileSync(path.join(legacyBox.auto, 'model-pool.cache.json'), JSON.stringify(legacyDoc));
+  writeStub(legacyBox.bin, 'echo courier-missing >&2; exit 1');
+  const legacyRun = runLoadModelPool(legacyBox);
+  assert.equal(legacyRun.status, 0, legacyRun.stderr);
+  assert.doesNotMatch(legacyRun.stderr, /model-pool: warn/);
+  const legacyOut = JSON.parse(legacyRun.stdout);
+  assert.equal(legacyOut.source, 'cache');
+  assert.equal(legacyOut.section_sources.cloud_operators, 'feed');
+  assert.equal(legacyOut.section_sources.role_pools, 'feed');
+  assert.equal(legacyOut.section_sources.trio, 'builtin');
+  assert.deepEqual(legacyOut.doc.cloud_operators, legacyDoc.cloud_operators);
+  assert.deepEqual(legacyOut.doc.role_pools, legacyDoc.role_pools);
+  assert.deepEqual(legacyOut.doc.trio, legacyOut.builtin.trio);
+});
+
+test('negative: cache builtin sections with stale values refresh from current builtin', () => {
+  const box = sandbox();
+  const old = exampleDoc();
+  old.private_code_exceptions = [{ runner: 'opencode', models: [KIMI] }];
+  old.role_pools = {
+    implementer: {
+      cloud: [{ runner: 'grok', model: 'grok-old', hint: 'stale builtin role pool' }],
+      local: [],
+    },
+  };
+  const cache = {
+    cache_schema: 'model-pool-cache/2',
+    section_sources: {
+      cloud_operators: 'builtin',
+      data_class_policy: 'builtin',
+      cn_repo_allowlist_families: 'builtin',
+      private_code_exceptions: 'builtin',
+      role_pools: 'builtin',
+      trio: 'builtin',
+    },
+    doc: old,
+  };
+  fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(cache));
+  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  const r = runLoadModelPool(box);
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /model-pool: warn/);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.source, 'builtin');
+  assertAllBuiltin(out);
+  assert.equal(out.private_kimi, false, 'stale builtin private exception must not survive');
+  assert.equal(out.role_allow_other, true, 'stale builtin role pool must not survive');
+});
+
+test('negative: cache marked feed but missing key falls back to builtin with warn', () => {
+  const box = sandbox();
+  const doc = exampleDoc();
+  delete doc.trio;
+  const cache = {
+    cache_schema: 'model-pool-cache/2',
+    section_sources: {
+      cloud_operators: 'feed',
+      data_class_policy: 'feed',
+      cn_repo_allowlist_families: 'feed',
+      private_code_exceptions: 'feed',
+      role_pools: 'feed',
+      trio: 'feed',
+    },
+    doc,
+  };
+  fs.writeFileSync(path.join(box.auto, 'model-pool.cache.json'), JSON.stringify(cache));
+  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  const r = runLoadModelPool(box);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /model-pool: warn/);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.source, 'builtin');
+  assertAllBuiltin(out);
+  assert.equal(out.private_kimi, false, 'feed cache must not survive when a feed section is missing');
+});
+
+test('cache with only trio from feed keeps trio and refreshes other sections from builtin', () => {
+  const box = sandbox();
+  const payload = minimalFeedDoc();
+  payload.trio = trioDoc().trio;
+  writeStub(box.bin, feedOkBody(payload));
+  const first = runLoadModelPool(box);
+  assert.equal(first.status, 0, first.stderr);
+  const cacheFile = path.join(box.auto, 'model-pool.cache.json');
+  const stored = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+  assert.equal(stored.cache_schema, 'model-pool-cache/2');
+  assert.equal(stored.section_sources.trio, 'feed');
+  assert.deepEqual(stored.doc.trio, payload.trio);
+  for (const key of ['cloud_operators', 'data_class_policy', 'cn_repo_allowlist_families', 'private_code_exceptions', 'role_pools']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(stored.doc, key), false, `builtin section ${key} must not be stored`);
+  }
+  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  const second = runLoadModelPool(box);
+  assert.equal(second.status, 0, second.stderr);
+  assert.doesNotMatch(second.stderr, /model-pool: warn/);
+  const out = JSON.parse(second.stdout);
+  assert.equal(out.source, 'cache');
+  assert.equal(out.section_sources.trio, 'feed');
+  assert.deepEqual(out.doc.trio, payload.trio);
+  for (const key of ['cloud_operators', 'data_class_policy', 'cn_repo_allowlist_families', 'private_code_exceptions', 'role_pools']) {
+    assert.equal(out.section_sources[key], 'builtin', key);
+    assert.deepEqual(out.doc[key], out.builtin[key], key);
+  }
+});
+
+function publishedTrioDoc() {
+  const doc = trioDoc();
+  return {
+    schema: 'fleet.model-pool/1',
+    version: 2,
+    generated_at: '2026-12-22T08:00:00Z',
+    roles: {},
+    engine_rules: [],
+    local_engines: [],
+    cloud_pools: [],
+    trio: {
+      ...doc.trio,
+      general: doc.trio.general.map((seat, i) => (i === 1 ? { ...seat, effort: 'medium' } : seat)),
+    },
+  };
+}
+
+function feedAndDirectoryBody(doc) {
+  const outer = JSON.stringify({ entries: [poolEntry(doc)] });
+  const directory = JSON.stringify({
+    members: [{ namespace: 'ns', courier: 'courier-zulu-7', member: 'lane-omega--seat99', host: 'gpu-node-44' }],
+  });
+  return `if [[ "$1" == feed && "$2" == show ]]; then printf '%s\\n' ${JSON.stringify(outer)}; exit 0; fi
+if [[ "$1" == directory ]]; then printf '%s\\n' ${JSON.stringify(directory)}; exit 0; fi
+echo unexpected >&2; exit 2`;
+}
+
+test('published feed shape with trio resolves from feed after merging missing sections', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedEntriesBody([poolEntry(publishedTrioDoc())]));
+  const r = runTrio(box);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /trio: source=feed version=2 state=ok type=general/);
+  const parsed = JSON.parse(r.stdout);
+  assert.equal(parsed.source, 'feed');
+  assert.deepEqual(parsed.models, ['claude-opus-5-6:xhigh', 'gpt-6.3-astra:medium', 'gemini-4-neon-high']);
+});
+
+test('published feed shape without trio falls back to builtin with trio_missing', () => {
+  const box = sandbox();
+  const doc = publishedTrioDoc();
+  delete doc.trio;
+  writeStub(box.bin, feedEntriesBody([poolEntry(doc)]));
+  const parsed = expectBuiltin(box, 'missing trio');
+  assert.equal(parsed.source, 'builtin');
+  assert.equal(parsed.reason, 'trio_missing');
+});
+
+test('published trio doc with broken cloud_operators rejects the whole document', () => {
+  const cases = [
+    ['null', (doc) => { doc.cloud_operators = null; }, 'cloud_operators'],
+    ['malformed', (doc) => {
+      doc.cloud_operators = {
+        operators: [{ operator: 'moonshot', restricted: 'yes', endpoints: [], host_suffixes: [] }],
+      };
+    }, 'operator_row'],
+    ['relaxed', (doc) => {
+      doc.cloud_operators = {
+        operators: [{ operator: 'moonshot', restricted: false, endpoints: [], host_suffixes: [] }],
+      };
+    }, 'restricted_operator'],
+  ];
+  for (const [label, mutate, reason] of cases) {
+    const box = sandbox();
+    const doc = publishedTrioDoc();
+    mutate(doc);
+    writeStub(box.bin, feedEntriesBody([poolEntry(doc)]));
+    const parsed = expectBuiltin(box, `broken cloud_operators ${label}`);
+    assert.equal(parsed.reason, reason, label);
+  }
+});
+
+test('end-to-end: published trio drives resolve-dispatch --role trio and hetero-panel --trio --dry-run', () => {
+  const box = sandbox();
+  const stub = writeStub(box.bin, feedAndDirectoryBody(publishedTrioDoc()));
+  const env = envFor(box, {
+    AUTOPILOT_FLEET_BIN: stub,
+    AUTOPILOT_TRIO_SNAPSHOT: '',
+    AUTOPILOT_REVIEW_LANE: 'autopilot--claude',
+    TMPDIR: box.home,
+    XDG_RUNTIME_DIR: '',
+    CLAUDECODE: '',
+  });
+  const resolve = path.join(ROOT, 'scripts', 'resolve-dispatch.sh');
+  const resolved = spawnSync('bash', [resolve, '--role', 'trio'], { env, encoding: 'utf8', cwd: ROOT });
+  assert.equal(resolved.status, 0, resolved.stderr);
+  assert.match(resolved.stderr, /trio: source=feed version=2 state=ok type=general/);
+  assert.match(resolved.stdout, /^claude-native:claude-opus-5-6 available:(true|false) effort:xhigh$/m);
+  assert.match(resolved.stdout, /^codex:gpt-6\.3-astra available:(true|false) effort:medium$/m);
+  assert.match(resolved.stdout, /^agy:gemini-4-neon-high available:(true|false)$/m);
+
+  const prompt = path.join(box.auto, 'prompt.md');
+  fs.writeFileSync(prompt, 'Please review this design for correctness and edge cases.\n');
+  const outDir = path.join(box.auto, 'panel-out');
+  const snapshot = path.join(box.auto, 'panel-trio-snapshot.json');
+  const panel = spawnSync('bash', [
+    path.join(ROOT, 'scripts', 'hetero-panel.sh'),
+    prompt,
+    '--trio',
+    '--dry-run',
+    '--out-dir',
+    outDir,
+  ], {
+    env: { ...env, AUTOPILOT_TRIO_SNAPSHOT: snapshot, CLAUDECODE: '1' },
+    encoding: 'utf8',
+    cwd: ROOT,
+  });
+  assert.equal(panel.status, 0, panel.stderr);
+  assert.match(panel.stderr, /trio: source=feed version=2/);
+  assert.match(panel.stdout, /panel: dry-run 3 seats/);
+  assert.match(panel.stdout, /route=in-session-agent model=claude-opus-5-6 effort=xhigh/);
+  const snap = JSON.parse(fs.readFileSync(snapshot, 'utf8'));
+  assert.equal(snap.source, 'feed');
+  assert.equal(snap.version, 2);
+  assert.deepEqual(snap.seats, [
+    { seat: 'fable', runner: 'claude-native', model: 'claude-opus-5-6', effort: 'xhigh' },
+    { seat: 'astra', runner: 'codex', model: 'gpt-6.3-astra', effort: 'medium' },
+    { seat: 'neon', runner: 'agy', model: 'gemini-4-neon-high' },
+  ]);
+});

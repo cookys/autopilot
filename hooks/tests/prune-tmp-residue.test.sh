@@ -558,6 +558,22 @@ test_parser_failure_prints_raw_receipt_stderr() {
 }
 test_parser_failure_prints_raw_receipt_stderr
 
+# --- t13a: parser failure does not stop a caller using errexit ----------------
+test_parser_failure_under_errexit() {
+  local home="$TEST_TMP/parse-errexit-home" tmp="$TEST_TMP/parse-errexit-tmp"
+  local err="$TEST_TMP/parse-errexit.err" out="$TEST_TMP/parse-errexit.out"
+  mkdir -p "$home" "$tmp"
+  mk_aged "$tmp/dispatch-review-log-parse-errexit"
+  env -i PATH="$STUB_NODE_DIR:$PATH" REAL_NODE="$REAL_NODE" HOME="$home" TMPDIR="$tmp" \
+    STUB_NODE_FAIL_PARSER=1 AUTOPILOT_RESIDUE_TMP_PRUNE=1 \
+    bash -e -c '. "$1"; prune_tmp_residue 3 "dispatch-review-log-*"; printf "continued\n"' _ "$LIB" >"$out" 2>"$err"
+  assert_exit_code $? 0 "errexit parser failure: caller returns 0"
+  assert_contains "$(cat "$err")" '"deleted"' "errexit parser failure: raw receipt on stderr"
+  assert_contains "$(cat "$err")" 'dispatch-review-log-parse-errexit' "errexit parser failure: receipt names deleted item"
+  assert_eq "$(cat "$out")" "continued" "errexit parser failure: caller continues"
+}
+test_parser_failure_under_errexit
+
 # --- t13b: unreadable receipt prints raw receipt to stderr --------------------
 test_unreadable_receipt_prints_raw_stderr() {
   local home="$TEST_TMP/badreceipt-home" tmp="$TEST_TMP/badreceipt-tmp"

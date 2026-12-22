@@ -110,16 +110,16 @@ prune_tmp_residue() {
   # open explicitly closes it; all receipt writes go through this one append fd.
   # Caller patterns equal to a registry pattern are already pruned; the rest are dropped here.
   local receipt prune_rc
-  receipt="$(node "$cli" prune --days "$days" 2>/dev/null {log_fd}>&-)"
-  prune_rc=$?
+  prune_rc=0
+  receipt="$(node "$cli" prune --days "$days" 2>/dev/null {log_fd}>&-)" || prune_rc=$?
   if [ "$prune_rc" -ne 0 ]; then
     [ -n "$receipt" ] && printf '%s\n' "$receipt" >&2
     exec {log_fd}>&-
     return 0
   fi
   local parsed parse_rc
-  parsed="$(node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{let r;try{r=JSON.parse(s)}catch(e){process.exit(2)}if(!r||!Array.isArray(r.deleted))process.exit(2);process.stdout.write(r.deleted.length>0?"deleted":"none")})' <<<"$receipt" {log_fd}>&- 2>/dev/null)"
-  parse_rc=$?
+  parse_rc=0
+  parsed="$(node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{let r;try{r=JSON.parse(s)}catch(e){process.exit(2)}if(!r||!Array.isArray(r.deleted))process.exit(2);process.stdout.write(r.deleted.length>0?"deleted":"none")})' <<<"$receipt" {log_fd}>&- 2>/dev/null)" || parse_rc=$?
   if [ "$parse_rc" -ne 0 ] || { [ "$parsed" != "deleted" ] && [ "$parsed" != "none" ]; }; then
     printf '%s\n' "$receipt" >&2
     exec {log_fd}>&-
@@ -127,7 +127,7 @@ prune_tmp_residue() {
   fi
   if [ "$parsed" = "deleted" ]; then
     local line
-    line="$(date -u +%Y-%m-%dT%H:%M:%SZ {log_fd}>&-) prune-tmp-residue: $receipt"
+    line="$(date -u +%Y-%m-%dT%H:%M:%SZ {log_fd}>&-) prune-tmp-residue: $receipt" || line="$receipt"
     if ! printf '%s\n' "$line" >&"$log_fd" 2>/dev/null \
        || [ -L "$log" ] || [ ! -f "$log" ] || [ ! -O "$log" ] \
        || ! [ "$log" -ef "/dev/fd/$log_fd" ]; then

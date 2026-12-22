@@ -477,7 +477,7 @@ codex_transport_run() {
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ]; then
     _codex_sandbox_mode="danger-full-access"
     if declare -F nonclaude_home_deny_prepare_codex_home >/dev/null 2>&1; then
-      if ! nonclaude_home_deny_prepare_codex_home; then
+      if ! nonclaude_home_deny_prepare_codex_home --hard-seconds "${AUTHOR_HARD_S:-14400}"; then
         RUNNER_EXIT=2
         return 1
       fi

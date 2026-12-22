@@ -90,8 +90,23 @@ function main() {
 
   const sourceAuth = path.join(os.homedir(), '.codex', 'auth.json');
   if (fs.existsSync(sourceAuth)) {
-    fs.copyFileSync(sourceAuth, path.join(codexHome, 'auth.json'));
-    fs.chmodSync(path.join(codexHome, 'auth.json'), 0o600);
+    // The probe runs a real codex against the copy and deletes the home
+    // afterwards, so the copy goes through the same login-copy guard as
+    // every dispatch path: read-only original, refresh blanked, expiry
+    // gated against the probe's own 120 s run bound. Never a bare
+    // copyFileSync — a live refresh credential would rotate against the
+    // original and strand the account when the probe home is removed.
+    const { makeLoginCopy } = require('./lib/login-copy');
+    const result = makeLoginCopy({
+      kind: 'codex',
+      src: sourceAuth,
+      dst: path.join(codexHome, 'auth.json'),
+      hardSeconds: 120,
+    });
+    if (!result.ok) {
+      cleanup();
+      throw new Error(`login copy refused (${result.reason}); probe not started`);
+    }
   }
 
   writeJson(path.join(marketplace, '.agents', 'plugins', 'marketplace.json'), {

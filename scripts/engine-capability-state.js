@@ -2157,11 +2157,33 @@ function classifyErrorContent(content) {
     return 'model_unsupported';
   }
 
+  // login_expired: the OAuth login inside the isolated copy died mid-run
+  // (refresh was blanked in the copy, so it cannot rotate). Distinct from
+  // auth_failed on purpose: re-dispatching the same account just fails
+  // again, so this class is deliberately absent from every
+  // _is_engine_unavailable / fallback / retryable set — the remedy is a
+  // host-side re-authentication, not another dispatch.
+  // Only engine-login-specific phrases belong here. Generic service prose
+  // ("session expired", "token has expired") appears in other services'
+  // errors and in the reviewed program's own text; it must fall through to
+  // auth_failed (the oauth-shaped spellings) or unknown, never this class.
+  if (
+    text.includes('login_expired') ||
+    text.includes('login expired') ||
+    text.includes('oauth token expired') ||
+    text.includes('oauth token has expired') ||
+    text.includes('oauth session expired') ||
+    text.includes('access token expired') ||
+    text.includes('refresh token expired')
+  ) {
+    return 'login_expired';
+  }
+
   // auth_failed: bad API key / auth error
   // BL-0441: real auth-failure phrases only; not "author"/"authority" or a 401 inside another number.
   if (
     text.includes('api key') ||
-    /auth_failed|auth failed|auth failure|auth error|authrequired|auth required|auth expired|invalid auth\b|missing auth\b|auth token expired|auth token is invalid|authorization failed|authorizationrequired|authorization required|failed to authenticate|not authenticated|unauthenticated|oauth token has expired|oauth session expired/.test(text) ||
+    /auth_failed|auth failed|auth failure|auth error|authrequired|auth required|auth expired|invalid auth\b|missing auth\b|auth token expired|auth token is invalid|authorization failed|authorizationrequired|authorization required|failed to authenticate|not authenticated|unauthenticated/.test(text) ||
     text.includes('authentication') ||
     text.includes('unauthorized') ||
     /\b401\b/.test(text) ||

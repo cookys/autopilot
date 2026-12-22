@@ -157,11 +157,35 @@ done
 [ "$auth_fp" = "0" ] && ok "8b: benign auth-shaped strings are not auth_failed" || bad "8b: auth_fp=$auth_fp"
 
 auth_fn=0
-for s in "auth_failed" "auth failed" "auth failure" "auth error" "authrequired" "auth required" "auth expired" "invalid auth" "missing auth" "auth token expired" "auth token is invalid" "authorization failed" "authorizationrequired" "authorization required" "failed to authenticate" "not authenticated" "unauthenticated" "oauth token has expired" "oauth session expired" "HTTP 401"; do
+for s in "auth_failed" "auth failed" "auth failure" "auth error" "authrequired" "auth required" "auth expired" "invalid auth" "missing auth" "auth token expired" "auth token is invalid" "authorization failed" "authorizationrequired" "authorization required" "failed to authenticate" "not authenticated" "unauthenticated" "HTTP 401"; do
   got=$(node "$CLI" classify-error --string "$s")
   if [ "$got" != "auth_failed" ]; then auth_fn=$((auth_fn+1)); bad "8b pos '$s' => $got"; fi
 done
 [ "$auth_fn" = "0" ] && ok "8b: real auth failures classify auth_failed" || bad "8b: auth_fn=$auth_fn"
+
+# 8c. Login expiry inside an isolated copy is login_expired, not auth_failed:
+# the refresh field was blanked in the copy, so re-dispatching the same
+# account cannot fix it. login_expired is deliberately absent from every
+# _is_engine_unavailable / fallback / retryable set.
+login_exp_fn=0
+for s in "oauth token has expired" "oauth session expired" "login_expired" "login expired" "access token expired" "refresh token expired"; do
+  got=$(node "$CLI" classify-error --string "$s")
+  if [ "$got" != "login_expired" ]; then login_exp_fn=$((login_exp_fn+1)); bad "8c pos '$s' => $got"; fi
+done
+[ "$login_exp_fn" = "0" ] && ok "8c: login-expiry phrases classify login_expired" || bad "8c: login_exp_fn=$login_exp_fn"
+# 8c-neg. Generic service prose is NOT engine login expiry: "session expired"
+# and "token has expired" appear in other services' errors and in reviewed
+# program text, so they must not be login_expired (same as before the
+# narrowing for generic text: unknown, not login_expired).
+login_exp_fp=0
+for s in "session expired" "token has expired" "the user session expired, please sign in again" "your session expired"; do
+  got=$(node "$CLI" classify-error --string "$s")
+  if [ "$got" = "login_expired" ]; then login_exp_fp=$((login_exp_fp+1)); bad "8c neg '$s' => $got"; fi
+done
+[ "$login_exp_fp" = "0" ] && ok "8c: generic expiry prose is not login_expired" || bad "8c: login_exp_fp=$login_exp_fp"
+for f in scripts/dispatch-hetero.sh scripts/dispatch-review.sh scripts/dispatch-author.sh scripts/lib/qc-panel-codex-fallback.js; do
+  if grep -q "login_expired" "$f"; then bad "8c: login_expired leaked into retry/fallback logic ($f)"; fi
+done
 
 # 9. (P6 F4) merged `current` exposes per-field native_observed_at — the native event's OWN
 #    time, NOT the aggregate observed_at (which follows the latest event of any field). A fresh

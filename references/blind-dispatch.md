@@ -441,9 +441,13 @@ through in this cut.
 
 **Intake probe (v2.36.63).** Campaign intake calls `defaultCleanroomProbe` once
 per distinct cleanroom runner (`spawnSync` of this launcher `--preflight`) and
-records a `cleanroom_probe` step. A near-expiry `auth.json` is not a preflight
-refusal; if a seat refresh invalidates the host credential: `codex login` on the
-host; the seat HOME is gone by construction.
+records a `cleanroom_probe` step. The launch path is not the preflight: it
+makes the seat `auth.json` through `scripts/lib/login-copy.js` (kind codex),
+which refuses a near-expiry credential before the engine starts (remaining
+lifetime under the launch timeout plus 10 minutes, or unreadable expiry) and
+blanks the refresh field in the copy, so a seat-side refresh cannot rotate or
+invalidate the host credential; the host `auth.json` is only read, never
+written. Preflight stays model-free and does not copy credentials.
 
 **Proven this cut / not proven.** Isolation is proven with the real `bwrap` and
 a hostile stub `codex` (`hooks/tests/cleanroom-launch.test.sh` under

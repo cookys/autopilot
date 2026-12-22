@@ -15,7 +15,16 @@ chmod 600 "$AUTOPILOT_ENDPOINTS_ENV"
 SBX_HOME="$TEST_TMP/sbx-home"
 mkdir -p "$SBX_HOME/.claude" "$SBX_HOME/real-codex"
 printf 'claude-home-secret-g5\n' > "$SBX_HOME/.claude/secret.txt"
-printf 'regular-auth-via-codex-dir-symlink\n' > "$SBX_HOME/real-codex/auth.json"
+# OAuth-shaped fake login: a JWT access_token whose exp is far in the future
+# (2999) so the login-copy gate admits it, blanks the refresh field, and the
+# marker survives in the signature segment so the assertion below still
+# proves the copy happened. Built at runtime; never a hardcoded token.
+node -e '
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp:32503680000})}.regular-auth-via-codex-dir-symlink`;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+    tokens: { id_token: "FAKE-ID-NOT-REAL", access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL", account_id: "FAKE-ACCOUNT-NOT-REAL" } }) + "\n", { mode: 0o600 });
+' "$SBX_HOME/real-codex/auth.json"
 ln -sfn "$SBX_HOME/real-codex" "$SBX_HOME/.codex"
 export HOME="$SBX_HOME"
 

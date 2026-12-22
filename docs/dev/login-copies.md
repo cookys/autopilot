@@ -1,0 +1,27 @@
+# 登入交給隔離環境（login copies into isolated environments）
+
+每個引擎的登入怎麼交給隔離環境、會不會在裡面換憑證、換了會不會弄壞正本。
+不知道就寫不知道；本頁只記已查證的事實，依據欄寫到檔案與行號。
+
+| 引擎 | 交給隔離環境的方式 | 裡面會換憑證嗎 | 換了會弄壞正本嗎 | 依據 |
+|---|---|---|---|---|
+| codex | 副本：`auth.json` 經 `scripts/lib/login-copy.js`（kind codex）產生，refresh 欄位清空、到期檢查；放進私有 0700 目錄（派工）或座位 home（cleanroom） | 不會：副本的 `tokens.refresh_token` 是空字串，無可用的換新憑證 | 不會：正本只讀開啟，副本被刪除也不影響正本 | `scripts/lib/login-copy.js:48-71`、`scripts/dispatch-hetero.sh:13196`、`scripts/lib/nonclaude-home-deny.sh:83`、`scripts/lib/cleanroom-launch.sh:771` |
+| claude | 副本：`.credentials.json` 經 `scripts/lib/login-copy.js`（kind claude）產生，refresh 欄位清空、到期檢查；放進 0700 暫存目錄（`seed-claude-config.js`） | 不會：副本的 `claudeAiOauth.refreshToken` 是空字串 | 不會：正本只讀開啟 | `scripts/lib/login-copy.js:73-79`、`scripts/lib/seed-claude-config.js:24` |
+| agy | 副本：`cleanroom-launch.sh` 的 `copy_runner_credentials` 直接 `cp` `~/.gemini/antigravity-cli/` 的 `antigravity-oauth-token` 等檔案 | 不知道：token 檔案格式與是否會在座位內換新憑證未查證 | 不知道：未查證，行為未改 | `scripts/lib/cleanroom-launch.sh:611-640` |
+| grok | 直接使用正本：派工與審查都以宿主 HOME 執行 grok，不複製登入目錄 | 不知道：是否換憑證未查證（無副本可傷） | 不適用：沒有副本 | `scripts/dispatch-hetero.sh:8813`、`scripts/dispatch-review.sh:119` |
+| cursor | 直接使用正本：broker 模式由 broker 執行；local 模式以宿主 HOME 執行 `cursor-agent` | 不知道：是否換憑證未查證（無副本可傷） | 不適用：沒有副本 | `scripts/dispatch-hetero.sh:121`、`scripts/dispatch-hetero.sh:1001` |
+| kimi | 副本（cleanroom）：`copy_runner_credentials` 直接 `cp -R` `~/.kimi-code/` 的 `config.toml`、`credentials`、`oauth`、`device_id`；非 cleanroom 直接使用正本 HOME（local CLI 或 broker） | 不知道：`credentials` / `oauth` 內是否有一次性換新憑證未查證 | 不知道：未查證，行為未改 | `scripts/lib/cleanroom-launch.sh:611-630`、`scripts/dispatch-hetero.sh:15082`、`scripts/dispatch-hetero.sh:15139` |
+| opencode | 副本：`opencode-containment.js` 在乾淨 HOME/XDG 樹下只放 `auth.json`（`prepare-home` 從資料目錄複製，0600） | 不知道：`auth.json` 是否含可換新的憑證未查證 | 不知道：未查證，行為未改 | `scripts/lib/opencode-containment.js:125-135` |
+| qoder | 直接使用正本：派工以 `--config-dir`（未設時用預設）執行 `qoderclicn`，不複製登入目錄 | 不知道：是否換憑證未查證（無副本可傷） | 不適用：沒有副本 | `scripts/dispatch-hetero.sh:998-999`、`scripts/dispatch-hetero.sh:14984` |
+
+## 規則
+
+- 有會過期憑證的副本一律經 `scripts/lib/login-copy.js` 產生（codex、claude）。
+  剩餘效期不到「這次派工的硬性時限 + 10 分鐘」、或讀不出到期時刻：不產生副本、
+  不啟動引擎，訊息只寫到期時刻與補救方式。
+- 副本權限 0600，放在呼叫端的私有目錄；正本只以唯讀開啟，不掛進沙箱、不寫回。
+- 只用 API 金鑰、沒有會過期憑證的登入檔照原樣複製。
+- 引擎在沙箱裡因憑證失效而失敗時，錯誤分類為 `login_expired`，不重試、不換同帳號
+  再派：`scripts/engine-capability-state.js` 的 `classifyErrorContent`。
+- agy、kimi、opencode 的換新憑證行為未查證：不猜、不改，待查證後再決定是否
+  接入 `login-copy.js`。

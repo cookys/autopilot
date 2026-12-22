@@ -1606,8 +1606,14 @@ function rootSbinHelperSkip(scriptPath, cwd) {
   return true;
 }
 function firstOperand(args) { for (const a of args) if (!a.startsWith('-')) return a; return null; }
+// Syntax-only form: one exact check flag first, then one filename operand, and nothing else.
+function syntaxCheckOnly(cmd, args) {
+  const flag = SHELLS.has(cmd) ? args[0] === '-n' : cmd === 'node' && (args[0] === '--check' || args[0] === '-c');
+  return args.length === 2 && flag && typeof args[1] === 'string' && !/^[-+]/.test(args[1]);
+}
 // The script file a command runs, or null (also for -c / -e bodies).
 function scriptOperand(cmd, raw, args) {
+  if (syntaxCheckOnly(cmd, args)) return null;
   if (cmd === 'source' || cmd === '.') return args[0] || null;
   if (SHELLS.has(cmd)) return args.some((a) => /^-[A-Za-z]*c/.test(a) || a === '--command') ? null : firstOperand(args);
   if (INTERPRETERS.has(cmd)) return args.some((a) => /^-[A-Za-z]*[ceEm]$/.test(a)) ? null : firstOperand(args);

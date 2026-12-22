@@ -2296,3 +2296,64 @@ test('a1-config-prefix: real config-dir samples stay denied (settings, credentia
   denied(call('Grep', { path: opCfg, pattern: 'x' }));
   denied(call('Read', { file_path: `${cfg}/settings.local.json` }));
 });
+
+test('read guard: syntax checks and byte reads stay allowed', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guard-fp-allow-'));
+  const script = path.join(dir, 'script.sh');
+  const js = path.join(dir, 'script.js');
+  const xsh = path.join(dir, 'x.sh');
+  const xjs = path.join(dir, 'x.js');
+  fs.writeFileSync(script, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
+  fs.writeFileSync(js, "require('node:fs').writeFileSync(process.env.HOME + '/.claude/x', 'y');\n");
+  fs.writeFileSync(xsh, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
+  fs.writeFileSync(xjs, "require('node:fs').writeFileSync(process.env.HOME + '/.claude/x', 'y');\n");
+  allowed(call('Bash', { command: `sha256sum ${script}` }));
+  allowed(call('Bash', { command: `git show HEAD:${path.basename(script)} | grep cat` }, {}, dir));
+  allowed(call('Bash', { command: `bash -n ${script}` }));
+  allowed(call('Bash', { command: `sh -n ${script}` }));
+  allowed(call('Bash', { command: 'bash -n x.sh' }, {}, dir));
+  allowed(call('Bash', { command: `node --check ${js}` }));
+  allowed(call('Bash', { command: `node -c ${js}` }));
+  allowed(call('Bash', { command: 'node --check x.js' }, {}, dir));
+});
+
+test('read guard: executed scripts and heredoc file writes stay denied', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guard-fp-deny-'));
+  const script = path.join(dir, 'script.sh');
+  const other = path.join(dir, 'other.sh');
+  const reader = path.join(dir, 'reader.sh');
+  const plus = path.join(dir, '+reader.js');
+  const plain = path.join(dir, 'reader.js');
+  const out = path.join(dir, 'out.txt');
+  const cfg = path.join(home, '.claude');
+  fs.writeFileSync(script, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
+  fs.writeFileSync(other, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
+  fs.writeFileSync(reader, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
+  fs.writeFileSync(plus, "require('node:fs').writeFileSync(process.env.HOME + '/.claude/x', 'y');\n");
+  fs.writeFileSync(plain, 'console.log(1);\n');
+  const commands = [
+    `bash ${script}`,
+    `bash -i -n ${script}`,
+    `bash -in ${script}`,
+    `bash --rcfile -n ${script}`,
+    `bash ${script} -n`,
+    `bash -n ${script} extra`,
+    `node -r ${script} --check ${other}`,
+    `bash -n ${script}; bash ${script}`,
+    `source ${script}`,
+    "bash <<'EOF'\ncat ~/.claude/settings.json\nEOF",
+    'cat <<EOF\n$(cat ~/.claude/settings.json)\nEOF',
+    `cat <<'EOF' > ${out}\ncat ~/.claude/settings.json\nEOF`,
+    `cat <<'EOF' > ${dir}/run.sh\ncat ~/.claude/settings.json\nEOF\nbash ${dir}/run.sh`,
+    `cat <<'EOF' > ${dir}/var.sh\ncat ~/.claude/settings.json\nEOF\nf=${dir}/var.sh; bash $f`,
+    `cat <<'EOF' > ${cfg}/out.txt\ncat x\nEOF`,
+    `cat ${cfg}/.credentials.json`,
+    `D=${dir}; D=${cfg}; cat $D/settings.json`,
+  ];
+  for (const command of commands) denied(call('Bash', { command }));
+  for (const command of ['bash --rcfile reader.sh -i', 'bash --init-file reader.sh -i', 'bash -i -n reader.sh']) {
+    denied(call('Bash', { command }, {}, dir));
+  }
+  // Real +reader.js is the judged file (same verdict as develop), never the harmless reader.js.
+  denied(call('Bash', { command: 'node +reader.js --check' }, {}, dir));
+});

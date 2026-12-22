@@ -2449,3 +2449,57 @@ test('read guard: executed scripts and heredoc file writes stay denied', () => {
   // Real +reader.js is the judged file (same verdict as develop), never the harmless reader.js.
   denied(call('Bash', { command: 'node +reader.js --check' }, {}, dir));
 });
+
+test('redirection does not hide the executed script or interpreter body', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'redir-script-'));
+  fs.writeFileSync(path.join(dir, 'tool.sh'), '#!/bin/bash\ngrep -rn SessionStart ~\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'ok.sh'), '#!/bin/bash\necho ok\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'notes.md'), 'Do not run: grep -rn SessionStart ~/.claude\n');
+  const cfg = path.join(home, '.claude', 'settings.json');
+  const setA = [];
+  for (const sh of ['bash', 'sh', 'zsh', 'dash']) {
+    for (const op of ['>', '>>', '>|', '2>', '2>>', '&>', '&>>', '<', '1>', '<>']) {
+      setA.push(`${sh} ${op} -n tool.sh`, `${sh} ${op} out.txt tool.sh`, `${sh} ${op}out.txt tool.sh`);
+    }
+  }
+  const setB = [
+    'bash 2>&1 tool.sh', 'bash >&2 tool.sh', 'bash 2>& 1 tool.sh', 'bash >& out tool.sh',
+    'bash <<< x tool.sh', 'bash <<<x tool.sh', 'bash tool.sh > -n', 'bash -x > -n tool.sh',
+    'bash > -n -x tool.sh', 'bash -n > x tool.sh; bash > -n tool.sh', '> -n bash tool.sh',
+    '2> -n bash tool.sh', 'nohup bash > -n tool.sh &', 'env bash 2> -n tool.sh',
+    'timeout 5 bash > -n tool.sh', 'bash {fd}> -n tool.sh', 'bash 10> -n tool.sh',
+    'source > -n ./tool.sh', '. 2> -n ./tool.sh', './tool.sh > -n',
+    'bash <<EOF tool.sh\nx\nEOF', "bash <<'EOF' tool.sh\nx\nEOF",
+    'bash>-n tool.sh', 'bash 2>-n tool.sh',
+  ];
+  const setC = [
+    'bash<tool.sh', 'bash< tool.sh', 'bash < /dev/null < tool.sh', "bash > '<' < tool.sh",
+    'bash > "a\\"b" tool.sh', 'bash > $(echo "a\\")") tool.sh', 'bash > $(echo o) tool.sh',
+    'bash > `echo o` tool.sh', 'bash > o$((1)) tool.sh', 'if true; then bash > o tool.sh; fi',
+    'for i in 1; do bash >o tool.sh; done',
+    `> out.txt python3 -c "open('${cfg}','w').write('x')"`,
+    `python3>out.txt -c "open('${cfg}','w').write('x')"`,
+  ];
+  const misses = [];
+  for (const [group, commands] of [['A', setA], ['B', setB], ['C', setC]]) {
+    for (const command of commands) {
+      let result = null;
+      try { result = call('Bash', { command }, {}, dir); } catch { result = null; }
+      if (result?.hookSpecificOutput?.permissionDecision !== 'deny') misses.push(`${group}: ${JSON.stringify(command)}`);
+    }
+  }
+  assert.deepEqual(misses, [], `expected deny but allowed:\n${misses.join('\n')}`);
+  const allows = [
+    'cat notes.md | python3 -', 'cat notes.md | ssh h', 'head notes.md | python3',
+    'cat notes.md | node', 'cat notes.md | bash -n', 'bash -n tool.sh', 'sh -n tool.sh',
+    'bash -n ok.sh > log 2>&1', 'bash ok.sh > out.txt 2>&1', 'echo hi > out.txt',
+    'bash > out.txt -c "echo hi"', 'bash < ok.sh',
+  ];
+  const falseDenies = [];
+  for (const command of allows) {
+    let result = null;
+    try { result = call('Bash', { command }, {}, dir); } catch { result = { hookSpecificOutput: { permissionDecision: 'deny' } }; }
+    if (result !== null) falseDenies.push(command);
+  }
+  assert.deepEqual(falseDenies, [], `expected allow but denied:\n${falseDenies.join('\n')}`);
+});

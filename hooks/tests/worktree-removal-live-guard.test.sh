@@ -7,6 +7,7 @@
 #   4. Lock gaps in dispatch-hetero.sh: lifetime flock taken BEFORE .autopilot-worktree marker publication, and preserved
 #      across setsid detach so detached_main holds the lock even after parent SIGKILL until the round's last write.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 unset GIT_ALLOW_PROTOCOL
 export GIT_CONFIG_COUNT=0
 enable_legacy_scorecard_test_projection

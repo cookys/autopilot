@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Local Kimi must never start, including version/help probes. Fake binaries only.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 unset AUTOPILOT_KIMI_LOCAL_ALLOW
 export AUTOPILOT_TEST_CN_GATE_OFF=1
 node - "$REPO_ROOT" "$TEST_TMP" <<'NODE'

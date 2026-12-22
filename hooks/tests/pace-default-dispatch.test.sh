@@ -2,6 +2,7 @@
 #!/usr/bin/env bash
 # Real rails with sentinel PATH: quota selection, caller pins and manifest evidence.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 # 517d70c68: every dispatch needs an open Fleet-Task (the precondition fails first as precondition_failed otherwise).
 # Give the suite one through a stub fleet, never the real fleet.
 PD_FLEET="$TEST_TMP/pd-fleet-open"

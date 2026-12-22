@@ -23,6 +23,7 @@
 # socket under /tmp/tmux-<uid>/<own-mark>/sock; the suite creates only its own files
 # there and removes only its own files. Other sessions' sockets are never touched.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"

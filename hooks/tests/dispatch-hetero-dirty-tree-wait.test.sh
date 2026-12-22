@@ -4,6 +4,7 @@
 # .local/state/ is never swept into the wrapper/WIP commit (fleet 01MA6R0SP4).
 # Negative control: the pre-fix rail scores (a) dirty and commits (b)'s state log.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \

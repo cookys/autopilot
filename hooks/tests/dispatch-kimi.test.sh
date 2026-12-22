@@ -11,6 +11,7 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 # gate sends oversized prompts through temporary part files. `-p` cannot combine with --auto/-y — no such flags are
 # passed. Only the binary is stubbed; the real dispatch-hetero.sh runs.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 # A host (or sandbox) that forbids non-privileged user namespaces makes the bwrap probe of the
 # non-Claude home deny sandbox (scripts/lib/nonclaude-home-deny.sh) fail, and every non-claude

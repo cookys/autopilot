@@ -7,6 +7,7 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 # Each rail writes a start row (status running, ended_at null) and then the finished row with the same run_id; rows()
 # below is the reader's view (last row per run_id), raw_rows() the file. Writer unit tests: scripts/lib/dispatch-usage.test.js.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR"

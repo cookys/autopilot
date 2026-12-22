@@ -10,6 +10,7 @@
 #   3. no `result` event -> the same typed failure
 #   4. negative controls: a stub fed a bare `--print`, or a `message.text` line, fails
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID \
   AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH 2>/dev/null || true
 unset GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL

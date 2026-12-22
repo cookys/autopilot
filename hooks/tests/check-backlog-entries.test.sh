@@ -3,6 +3,7 @@
 # check-backlog-entries.test.sh — red-first suite for the backlog-entry gate.
 
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 GATE="$REPO_ROOT/scripts/check-backlog-entries.js"
 

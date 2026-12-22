@@ -22,6 +22,11 @@ for _git_cfg_i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   unset "GIT_CONFIG_KEY_${_git_cfg_i}" "GIT_CONFIG_VALUE_${_git_cfg_i}"
 done
 unset _git_cfg_i
+# lib.sh scrubs inherited address vars and does not set one by default; this suite
+# tests detection itself, so keep both address vars empty at the top and before
+# every env-free (whoami) case — a set address would short-circuit detection and
+# the whoami cases would stop exercising the whoami path. Cases that need an
+# address export it explicitly.
 unset FLEET_TRAIN_BUILD_HOST FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS
 # The ticket lock lives at /tmp/autopilot-ticket-locks-<uid> by default, which a
 # read-only /tmp host cannot create; pin it under TEST_TMP (same as the other
@@ -528,6 +533,19 @@ assert_neq "$EXIT" "0" "plain-text courier /run/fleet.sock exits non-zero"
 assert_contains "$OUT" "cannot determine whether this host is ctl" "plain-text courier /run/fleet.sock: refusal names the cause"
 assert_eq "$(count_lines "$BATS_COUNT")" "0" "plain-text courier /run/fleet.sock: local bats count is 0"
 assert_eq "$(count_lines "$REMOTE_COUNT")" "0" "plain-text courier /run/fleet.sock: remote runner was not invoked"
+
+# --- (p) lib.sh must not inherit the caller's seat address; pin_fake_build_host opts in ---
+# A real seat running a suite exports FLEET_ADDRESS (and AUTOPILOT_FLEET_ADDRESS);
+# sourcing lib.sh must scrub both so the caller's prod/ctl seat never leaks in, and
+# calling pin_fake_build_host after it must then export the fake build-host address.
+# Negative control: restoring the caller's FLEET_ADDRESS makes the first value below
+# prod/ctl/seat--claude and fails this check.
+_inherited_addr="$(FLEET_ADDRESS="prod/ctl/seat--claude" AUTOPILOT_FLEET_ADDRESS="prod/ctl/seat--claude" \
+  bash -c '. "$1" >/dev/null 2>&1; printf "%s|%s" "${FLEET_ADDRESS-<unset>}" "${AUTOPILOT_FLEET_ADDRESS-<unset>}"' _ "$HOOKS_DIR/tests/lib.sh")"
+assert_eq "$_inherited_addr" "<unset>|<unset>" "lib.sh scrubs a caller's seat address so both address vars are empty"
+_pinned_addr="$(FLEET_ADDRESS="prod/ctl/seat--claude" AUTOPILOT_FLEET_ADDRESS="prod/ctl/seat--claude" \
+  bash -c '. "$1" >/dev/null 2>&1; pin_fake_build_host; printf "%s|%s" "$FLEET_ADDRESS" "${AUTOPILOT_FLEET_ADDRESS-<unset>}"' _ "$HOOKS_DIR/tests/lib.sh")"
+assert_eq "$_pinned_addr" "testns/build/lane--claude|<unset>" "pin_fake_build_host exports the fake build-host address and leaves AUTOPILOT_FLEET_ADDRESS unset"
 
 # restore the default gate config so a later re-run of this file stays deterministic
 restore_gate_config

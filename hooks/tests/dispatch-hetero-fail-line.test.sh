@@ -4,6 +4,7 @@
 # engine_unavailable, no call on committed, missing stage-event script keeps the exit
 # code, and AUTOPILOT_TASK_FAIL_WRITE=0 writes nothing.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \
   AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT \

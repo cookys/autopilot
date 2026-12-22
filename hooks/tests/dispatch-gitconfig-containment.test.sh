@@ -13,6 +13,7 @@
 # Denylist containment for shared .git/config (BL-0074).
 # The identity suite covers dispatch-hetero.sh only, so this suite does too.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 json_get() { echo "$1" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{const o=JSON.parse(d);const p=process.argv[1].split('.');let v=o;for(const k of p){v=v?.[k];}console.log(v===undefined?'':typeof v==='object'?JSON.stringify(v):String(v))}catch(e){console.log('')}})" "$2"; }
 

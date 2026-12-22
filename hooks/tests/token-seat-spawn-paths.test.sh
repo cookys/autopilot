@@ -6,6 +6,7 @@ export AUTOPILOT_KIMI_LOCAL_ALLOW=1  # Test-only: this suite uses fake Kimi bina
 # stub is never invoked. An ordinary seat (no flag) is unchanged.
 # The stub writes only the sha256. It never writes the token.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 # Default /tmp/autopilot-ticket-locks-<uid> is shared with every other suite that uses
 # lib.sh's synthetic AUTOPILOT_FLEET_TASK; a leftover flock there makes dispatch-hetero
 # answer lane_busy (exit 0) and the hetero cases never reach the token-seat guard.

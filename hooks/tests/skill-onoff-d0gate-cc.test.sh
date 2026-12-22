@@ -11,6 +11,7 @@
 #   (c) the cell CLAUDE_CONFIG_DIR points at the real dir -> the isolation check goes red
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 unset GIT_ALLOW_PROTOCOL
 export GIT_CONFIG_COUNT=0
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.claude"

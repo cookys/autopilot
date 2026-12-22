@@ -25,6 +25,14 @@ export AUTOPILOT_DATA_CLASS_LANE_MODE=off
 # Card pre-open gate (M1): always on in production; unrelated tests that open cards without --tier/--scope/--hangar-path skip it.
 export AUTOPILOT_CARD_PREGATE=off
 
+# ctl-host detection (resolve_ctl_host_detection in scripts/dispatch-hetero.sh) reads
+# FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS first and, when neither is set, asks
+# `fleet whoami --json` and refuses the dispatch when that answer is unreadable.
+# A suite that runs the real rail from a sandbox HOME must not depend on the host
+# having a fleet identity; such suites call pin_fake_build_host after sourcing
+# this file. A caller's real seat address must never leak into a suite: the scrub
+# below drops every inherited address.
+
 set -uo pipefail   # NOT -e — we want to handle assertion failures explicitly
 
 # Environment hygiene (see run.sh): git exports GIT_DIR etc. to hooks, and a
@@ -216,6 +224,15 @@ fi
 # sentinel `fleet` first on PATH and no inherited fleet identity; a suite with its own stub sets AUTOPILOT_FLEET_BIN/FLEET_BIN after this line.
 # Any send/dispatch that lands on the sentinel is recorded and fails finalize_test.
 for __v in $(compgen -e | grep '^FLEET_' || true); do unset "$__v"; done; unset __v
+# AUTOPILOT_FLEET_ADDRESS is the same ctl-detection fallback but does not match the
+# FLEET_* prefix, so scrub it too: a caller's real seat must not reach a suite.
+unset AUTOPILOT_FLEET_ADDRESS
+# Suites that run the real dispatch-hetero rail from a sandbox HOME call this so
+# ctl detection stays env-sourced. It is not exported by default: tests that assert
+# no seat identity leaked into the process (lib-fleet-sentinel.test.sh) must see none.
+pin_fake_build_host() {
+  export FLEET_ADDRESS="testns/build/lane--claude"
+}
 FLEET_SENTINEL_DIR="$TEST_TMP/.fleet-sentinel"; mkdir -p "$FLEET_SENTINEL_DIR"
 # Digest lock state lives next to the sentinel so dispatch-hetero's digest:<ticket>
 # acquire stays inside TEST_TMP. A host session that exported AUTOPILOT_FLEET_BIN at

@@ -11,6 +11,7 @@ if [ -d /dev/shm ] && [ -w /dev/shm ]; then
   export TMPDIR
 fi
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 SBX="$TEST_TMP/repo"

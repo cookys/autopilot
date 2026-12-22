@@ -2,6 +2,7 @@
 TEST_NAME="${TEST_NAME:-$(basename "$0" .test.sh)}"
 #   (d) timeout/non-zero + none  → QUESTION_SUSPECTED (status question_suspected, exit 1)
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 # pace-select's grok liveness probe would spawn the PATH `grok` (the sentinel above) from a dispatch that pins no pace; keep it off.
 export AUTOPILOT_GROK_PROBE=off
@@ -11,9 +12,9 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_DISPATCH_DEPTH AUTOPILOT_UPSTREAM_TASK_ID 2>/dev/null || true
 # T5 preflight must not call the real fleet. A missing bin fail-opens the umbrella check.
 export AUTOPILOT_FLEET_BIN="${TEST_TMP}/no-such-autopilot-fleet"
-# ctl-host detection (resolve_ctl_host_detection) would otherwise ask the missing
-# bin and warn per dispatch; pin the build-host address so detection is env-sourced.
-export FLEET_ADDRESS="testns/build/lane--claude"
+# ctl-host detection: pin_fake_build_host above sets the fake build-host FLEET_ADDRESS
+# (defined once in lib.sh); this suite only pins AUTOPILOT_FLEET_BIN above so no
+# whoami ask can reach a real fleet bin.
 # Harness GIT_CONFIG_COUNT protocol.*=never overrides repo-level protocol.file.allow
 # and makes 22b/22m control pushes fail closed (exit 128 / helper never invoked).
 unset GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL

@@ -13,6 +13,7 @@
 #   FAIL [manifest-repo-identity] hetero old git: source git_rev_parse_failed: expected 'git_rev_parse_failed', got '<absent>'
 #   FAIL [manifest-repo-identity] resolver: REPO_ROOT beats CONSUMING_REPO_ROOT: expected '0', got '1'
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
 
 # Isolation: fake HOME/config/live dirs; manifests only under TEST_TMP.

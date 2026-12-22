@@ -8,6 +8,7 @@ export AUTOPILOT_FOREMAN_ALLOW_KIMI=1  # 55a61b3b44: kimi foreman needs the flee
 # only when `sudo -n true` succeeds (otherwise it prints SKIP real-sudo-ns), touches only a scratch
 # dir under TEST_TMP, and umounts that dir from a trap. It never touches /sys or any host path.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 # Same shared /tmp ticket lock as other lib.sh suites; isolate so dispatch-hetero is not lane_busy.
 export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/.ticket-locks"
 mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"

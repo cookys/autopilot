@@ -5,6 +5,7 @@
 # A slug outside ^[a-z0-9][a-z0-9._-]{0,63}$ is null. Seam: run the rails end to end with a stub grok runner.
 # RED on the base (rails wrote no `lane` key): every mf_get below returned '<absent>'.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"

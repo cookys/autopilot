@@ -4,6 +4,7 @@
 # the locked per-root occupancy budget. All repositories and worktrees live
 # under TEST_TMP; no real provider or model is invoked.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 DISPATCH="$REPO_ROOT/scripts/dispatch-hetero.sh"
 WORKTREE_REAPER="$REPO_ROOT/scripts/reap-dispatch-worktrees.sh"

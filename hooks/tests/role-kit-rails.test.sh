@@ -11,6 +11,7 @@
 #  (e) account-layer path: the same argv goes through claude-account.js run
 #  (f) negative controls: a rail copy that drops the argv, and one that skips the runner refusal, turn (b) / (d) red
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 . "$(dirname "$0")/lib/dispatch-review-fixtures.sh"
 REVIEW="$REPO_ROOT/scripts/dispatch-review.sh"
 AUTHOR="$REPO_ROOT/scripts/dispatch-author.sh"

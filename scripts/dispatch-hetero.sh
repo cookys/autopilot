@@ -9622,7 +9622,7 @@ function replaceExactRoot(text, root) {
   return out;
 }
 function stripRunRoot(text, root) {
-  let s = String(text);
+  let s = stripAnsi(String(text));
   if (!root) return s;
   const roots = [String(root)];
   try {

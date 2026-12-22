@@ -565,6 +565,15 @@ assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["scripts/qual
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" '["scripts/qualification-case-broker.test.js"]' "base_reds records repo-relative name"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "root-normalised new_reds empty"
 
+# ANSI-coloured absolute red paths: the colour code ends in `m` right before the
+# root, so the root only matches after colour codes are stripped.
+ROOT_ANSI_CMD='printf "FAIL: \033[31m$PWD/scripts/qualification-case-broker.test.js\033[0m\n"; exit 1'
+run_case tv-base-root-ansi --verify-cmd "$ROOT_ANSI_CMD"
+assert_eq "$EXIT" "0" "ANSI-coloured red with different run roots exits 0"
+assert_eq "$(jget "$J" status)" "committed" "ANSI-coloured red with different run roots committed"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "true" "ANSI-coloured root-normalised red accepted"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "ANSI-coloured root-normalised new_reds empty"
+
 ROOT_EXTRA_CMD='printf "FAIL: $PWD/scripts/qualification-case-broker.test.js\n"; if test -f ok.txt; then printf "FAIL: $PWD/scripts/extra-red.test.js\n"; fi; exit 1'
 run_case tv-base-root-extra --verify-cmd "$ROOT_EXTRA_CMD"
 assert_eq "$EXIT" "3" "extra red with different run roots exits 3"

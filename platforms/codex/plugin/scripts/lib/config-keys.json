@@ -13667,6 +13667,19 @@
         "local_sandbox_parent"
       ],
       "summary": "Overrides local_sandbox_parent. Must be an absolute path meeting the same rules (realpath resolves, no .git ancestor, not tmpfs or ramfs, not under /run/user or /dev/shm); an invalid value refuses the dispatch instead of falling back."
+    },
+    {
+      "name": "AUTOPILOT_PANEL_PRINT_FLEET_BIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/panel-print.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test-only override of the fleet binary scripts/panel-print.js runs for the read-only decision list; tests point it at a fake serving fixture JSON. Production leaves it unset and runs fleet on PATH."
     }
   ]
 }

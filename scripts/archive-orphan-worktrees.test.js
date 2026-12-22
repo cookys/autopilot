@@ -1,0 +1,576 @@
+'use strict';
+
+// Fixture coverage for scripts/archive-orphan-worktrees.js.
+//
+// Every case runs in a temp dir under os.tmpdir(); nothing here reads or writes a real repo, a
+// real worktree or a real archive.
+//
+// The process table is injected through run(argv, {procRoot}) — the same seam
+// hooks/tests/reap-scratch-checkouts.test.sh uses. A fixture table holds one process whose cwd is
+// the fixture base, so the table is KNOWN and nobody is inside a candidate. This host really does
+// have /proc entries this user cannot read, so a real table would make the process leg keep
+// everything and the delete positive cases could never go green. The real-process case below keeps
+// injection off for exactly that reason, and asserts the tool keeps rather than deletes.
+//
+// Negative controls mutate a COPY of the script written next to it (so its relative requires still
+// resolve) and delete it on exit. The shipped file is never mutated.
+
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const test = require('node:test');
+const { spawn, spawnSync } = require('child_process');
+
+const TOOL = path.join(__dirname, 'archive-orphan-worktrees.js');
+const { run } = require(TOOL);
+
+const tmpRoots = [];
+const mutants = new Set();
+
+function tmpdir(label) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), `aow-${label}-`));
+  tmpRoots.push(d);
+  return d;
+}
+
+/**
+ * A fixture root with one directory per class plus a benign single-process table.
+ * `benignPid: false` leaves the table empty, which the tool reads as UNKNOWN — that is how the
+ * real-process case gets a table it can actually observe.
+ */
+function fixture(label, opts = {}) {
+  const base = tmpdir(label);
+  const root = path.join(base, 'root');
+  const out = path.join(base, 'archive');
+  fs.mkdirSync(root, { recursive: true });
+  const dirs = {};
+  for (const [name, kind] of Object.entries(opts.classes || {})) {
+    const d = path.join(root, name);
+    fs.mkdirSync(d, { recursive: true });
+    dirs[name] = d;
+    if (kind === 'orphan') {
+      // A gitdir target that does not exist: the parent repo is gone.
+      fs.writeFileSync(path.join(d, '.git'), `gitdir: ${path.join(base, 'gone', '.git', 'worktrees', name)}\n`);
+    } else if (kind === 'registered') {
+      fs.mkdirSync(path.join(d, '.git'));
+    }
+    // 'unknown' gets no .git at all.
+  }
+  const proc = path.join(base, 'proc');
+  fs.mkdirSync(proc, { recursive: true });
+  if (opts.benignPid !== false) {
+    fs.mkdirSync(path.join(proc, '4000'));
+    fs.symlinkSync(base, path.join(proc, '4000', 'cwd'));
+  }
+  return { base, root, out, proc, dirs };
+}
+
+// Backdate everything so the age gate passes. Must run LAST: anything touching mtimes afterwards
+// would silently turn a "too new" fixture into an old one.
+function age(dir, when = '10 hours ago') {
+  spawnSync('find', [dir, '-depth', '-exec', 'touch', '-h', '-d', when, '{}', '+'], { encoding: 'utf8' });
+}
+
+function listing(dir) {
+  if (!fs.existsSync(dir)) return null;
+  const out = [];
+  const walk = (d, rel) => {
+    for (const name of fs.readdirSync(d).sort()) {
+      const abs = path.join(d, name);
+      const r = rel ? `${rel}/${name}` : name;
+      const st = fs.lstatSync(abs);
+      out.push(`${r}|${st.isSymbolicLink() ? 'link' : st.isDirectory() ? 'dir' : 'file'}|${st.size}`);
+      if (st.isDirectory()) walk(abs, r);
+    }
+  };
+  walk(dir, '');
+  return out.join('\n');
+}
+
+function sha(p) {
+  return require('crypto').createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+}
+
+function manifestLines(out) {
+  const f = path.join(out, 'manifest.jsonl');
+  if (!fs.existsSync(f)) return [];
+  return fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+/** A mutated copy of the tool, loaded as its own module. The copy sits next to the original so
+ *  its `require('./lib/...')` paths still resolve; it is removed on exit. */
+function mutant(label, transform) {
+  const src = fs.readFileSync(TOOL, 'utf8');
+  const out = transform(src);
+  assert.notEqual(out, src, `mutation for ${label} did not change the source`);
+  const file = path.join(__dirname, `aow-mutant-${label}.js`);
+  fs.writeFileSync(file, out);
+  mutants.add(file);
+  delete require.cache[path.resolve(file)];
+  return require(file);
+}
+
+// --- 1. listing writes nothing -------------------------------------------------------------------------
+
+test('listing writes nothing to the filesystem', () => {
+  const f = fixture('list', { classes: { 'wt-orphan': 'orphan', 'wt-reg': 'registered', 'wt-unk': 'unknown' } });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'hello\n');
+  const beforeRoot = listing(f.root);
+  const beforeBase = listing(f.base);
+
+  const res = run(['--root', f.root, '--archive-dir', f.out]);
+
+  assert.equal(listing(f.root), beforeRoot, 'listing leaves --root byte-identical');
+  assert.equal(listing(f.base), beforeBase, 'listing creates nothing anywhere under the fixture');
+  assert.equal(fs.existsSync(f.out), false, 'listing does not create --archive-dir');
+  assert.deepEqual(res.rows.map((r) => r.class), ['orphan', 'registered', 'unknown'],
+    'the three classes are reported as orphan / registered / unknown');
+  assert.equal(res.rows[0].result, 'listed', 'an orphan is listed, not acted on');
+});
+
+test('a row carries name, class, repo, branch, base_sha, counts, mtime and reason', () => {
+  const f = fixture('rowshape', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'abc');
+  fs.writeFileSync(path.join(d, '.autopilot-worktree'), 'schema=2\nbranch=feat/readback\nbase_sha=abc1234def\n');
+
+  const row = run(['--root', f.root, '--archive-dir', f.out]).rows[0];
+
+  assert.equal(row.name, 'wt-orphan');
+  assert.equal(row.class, 'orphan');
+  assert.equal(row.branch, 'feat/readback', 'branch comes from .autopilot-worktree');
+  assert.equal(row.base_sha, 'abc1234def', 'base_sha comes from .autopilot-worktree');
+  assert.ok(row.bytes > 0);
+  assert.ok(!Number.isNaN(Date.parse(row.mtime)), 'mtime is an ISO timestamp');
+  assert.equal(row.why, 'gitdir_missing', 'the reason names the classification');
+  assert.equal(row.repo, path.join(f.base, 'gone'),
+    'repo is the parent repo the gitdir pointed at, with the /.git/worktrees/<name> suffix removed');
+});
+
+// --- 2. the orphan happy path -------------------------------------------------------------------------
+
+test('orphan is backed up, verified, deleted, and one manifest line is written', () => {
+  const f = fixture('apply', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.mkdirSync(path.join(d, 'src'));
+  fs.writeFileSync(path.join(d, 'src', 'a.txt'), 'tracked content\n');
+  fs.writeFileSync(path.join(d, 'untracked.txt'), 'never committed\n');
+  fs.symlinkSync('/etc/hostname', path.join(d, 'link'));
+  fs.writeFileSync(path.join(d, 'weird name\nwith newline.txt'), 'x\n');
+  age(f.root);
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+  const row = res.rows[0];
+
+  assert.equal(row.result, 'archived', `orphan archived (why=${row.why})`);
+  assert.equal(fs.existsSync(d), false, 'the orphan directory is gone');
+  assert.equal(fs.existsSync(path.join(f.out, 'wt-orphan.tar.gz')), true, 'the archive exists');
+
+  const lines = manifestLines(f.out);
+  assert.equal(lines.length, 1, 'exactly one manifest line');
+  assert.equal(lines[0].name, 'wt-orphan');
+  assert.equal(lines[0].result, 'archived');
+  assert.equal(lines[0].archive_sha256, sha(path.join(f.out, 'wt-orphan.tar.gz')), 'the manifest pins the archive digest');
+  assert.ok(lines[0].restore.includes('tar -xzf'), 'the manifest carries a restore command');
+  assert.equal(lines[0].class, 'orphan');
+});
+
+test('the restore command reproduces the original, including odd names, links and untracked files', () => {
+  const f = fixture('restore', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.mkdirSync(path.join(d, 'src'));
+  fs.writeFileSync(path.join(d, 'src', 'a.txt'), 'tracked\n');
+  fs.writeFileSync(path.join(d, 'untracked.txt'), 'untracked\n');
+  fs.symlinkSync('/etc/hostname', path.join(d, 'link'));
+  const odd = 'weird name\nwith newline.txt';
+  fs.writeFileSync(path.join(d, odd), 'odd\n');
+  age(f.root);
+
+  run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+  const r = spawnSync('sh', ['-c', manifestLines(f.out)[0].restore], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `restore ran clean: ${r.stderr}`);
+
+  const restored = listing(d);
+  const rows = restored.split('\n');
+  // Assert on the filesystem, not on a serialised listing: the odd filename contains a newline,
+  // so any line-split view of a tree listing would break it in two.
+  const entries = fs.readdirSync(d).sort();
+  assert.deepEqual(entries, ['link', 'src', 'untracked.txt', odd].sort(),
+    `the restored tree holds exactly the original entries (got ${JSON.stringify(entries)})`);
+  assert.ok(fs.lstatSync(path.join(d, 'src')).isDirectory(), 'src is a directory');
+  assert.ok(rows.some((l) => l === 'src/a.txt|file|8'), `src/a.txt is in the restored tree\n${restored}`);
+  assert.ok(rows.some((l) => l === 'untracked.txt|file|10'), 'the untracked file is in the restored tree');
+  assert.ok(rows.some((l) => l === 'link|link|13'), 'the link is in the restored tree');
+  assert.ok(rows.some((l) => l.endsWith(`|file|4`)), 'the odd-named file is in the restored tree');
+  assert.equal(fs.readlinkSync(path.join(d, 'link')), '/etc/hostname', 'the link is still a link, not a copy');
+  assert.equal(fs.readFileSync(path.join(d, 'untracked.txt'), 'utf8'), 'untracked\n', 'the untracked file survived');
+  assert.equal(fs.readFileSync(path.join(d, odd), 'utf8'), 'odd\n', 'the odd-named file survived');
+  assert.equal(fs.readFileSync(path.join(d, 'src', 'a.txt'), 'utf8'), 'tracked\n', 'the tracked file survived');
+});
+
+// --- 3. registered and unknown are untouched ----------------------------------------------------------
+
+test('registered and unknown directories are untouched by --apply', () => {
+  const f = fixture('untouched', { classes: { 'wt-reg': 'registered', 'wt-unk': 'unknown' } });
+  fs.writeFileSync(path.join(f.dirs['wt-reg'], 'a.txt'), 'r\n');
+  fs.writeFileSync(path.join(f.dirs['wt-unk'], 'b.txt'), 'u\n');
+  age(f.root);
+  const before = listing(f.root);
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+
+  assert.equal(listing(f.root), before, '--apply changed nothing');
+  assert.deepEqual(res.rows.map((r) => r.result), ['untouched', 'untouched'], 'neither class was processed');
+  assert.equal(fs.existsSync(path.join(f.out, 'wt-reg.tar.gz')), false, 'no archive for registered');
+  assert.equal(fs.existsSync(path.join(f.out, 'wt-unk.tar.gz')), false, 'no archive for unknown');
+});
+
+// --- 4. build output ----------------------------------------------------------------------------------
+
+test('rebuildable build output is kept out of the archive and recorded in the manifest', () => {
+  const f = fixture('build', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.mkdirSync(path.join(d, 'node_modules', 'pkg'), { recursive: true });
+  fs.writeFileSync(path.join(d, 'node_modules', 'pkg', 'index.js'), 'x'.repeat(4096));
+  fs.writeFileSync(path.join(d, 'real.txt'), 'keep me\n');
+  age(f.root);
+
+  run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+
+  const listed = spawnSync('tar', ['-tzf', path.join(f.out, 'wt-orphan.tar.gz')], { encoding: 'utf8' }).stdout;
+  assert.equal(listed.includes('node_modules'), false, 'node_modules is not in the archive');
+  assert.ok(listed.includes('real.txt'), 'the real file is still archived');
+
+  const row = manifestLines(f.out)[0];
+  const nm = row.excluded.find((e) => e.path === 'node_modules');
+  assert.ok(nm, 'the excluded directory is named in the record');
+  assert.ok(nm.bytes >= 4096, `its bytes are recorded (got ${nm && nm.bytes})`);
+});
+
+test('a repo-declared build path is excluded too', () => {
+  const f = fixture('declared', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.mkdirSync(path.join(d, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(d, '.autopilot', 'build-artifacts.json'), JSON.stringify({ paths: ['courier/target'] }));
+  fs.mkdirSync(path.join(d, 'courier', 'target'), { recursive: true });
+  fs.writeFileSync(path.join(d, 'courier', 'target', 'big.o'), 'y'.repeat(2048));
+  age(f.root);
+
+  run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+
+  const listed = spawnSync('tar', ['-tzf', path.join(f.out, 'wt-orphan.tar.gz')], { encoding: 'utf8' }).stdout;
+  assert.equal(listed.includes('courier/target'), false, 'the declared build path is not archived');
+  const row = manifestLines(f.out)[0];
+  assert.ok(row.excluded.some((e) => e.path === 'courier/target' && e.bytes >= 2048),
+    'the declared path and its bytes are recorded');
+});
+
+// --- 5. the three keep gates ----------------------------------------------------------------------------
+
+test('a directory with a process cwd inside is kept', () => {
+  const f = fixture('liveproc', { classes: { 'wt-orphan': 'orphan' } });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x\n');
+  age(f.root);
+  fs.mkdirSync(path.join(f.proc, '4242'));
+  fs.symlinkSync(f.dirs['wt-orphan'], path.join(f.proc, '4242', 'cwd'));
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+
+  assert.equal(res.rows[0].result, 'kept');
+  assert.match(res.rows[0].why, /live_process_cwd/, 'the reason names the live process');
+  assert.equal(fs.existsSync(f.dirs['wt-orphan']), true, 'the directory survived');
+});
+
+test('a real sleep process inside the directory keeps it (real process table, no injection)', () => {
+  const f = fixture('realsleep', { classes: { 'wt-orphan': 'orphan' }, benignPid: false });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x\n');
+  age(f.root);
+  const p = spawn('sleep', ['30'], { cwd: f.dirs['wt-orphan'], stdio: 'ignore' });
+  let res;
+  try {
+    // Wait for the kernel to publish the new cwd rather than assuming a fixed delay.
+    const deadline = Date.now() + 10000;
+    for (;;) {
+      res = run(['--root', f.root, '--archive-dir', f.out, '--apply']); // real /proc
+      if (res.rows[0].result === 'kept') break;
+      if (Date.now() > deadline) break;
+      spawnSync('sleep', ['0.3']);
+    }
+  } finally {
+    try { p.kill('SIGKILL'); } catch { /* already gone */ }
+  }
+
+  assert.equal(res.rows[0].result, 'kept', 'a real process cwd keeps the directory');
+  assert.match(res.rows[0].why, /live_process_cwd|process_table_unknown/, 'the reason is the process leg');
+  assert.equal(fs.existsSync(f.dirs['wt-orphan']), true, 'the directory survived');
+});
+
+test('an unreadable process cwd is unknown, so the directory is kept', () => {
+  const f = fixture('proc-eacc', { classes: { 'wt-orphan': 'orphan' }, benignPid: false });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x\n');
+  age(f.root);
+  // A pid whose cwd cannot be read: same uid, so the table is UNKNOWN, not empty.
+  fs.mkdirSync(path.join(f.proc, '4243'));
+  fs.writeFileSync(path.join(f.proc, '4243', 'cwd.err'), 'EACCES\n');
+  fs.writeFileSync(path.join(f.proc, '4243', 'status'),
+    `Name:\tsleep\nState:\tS (sleeping)\nUid:\t${process.getuid()}\t${process.getuid()}\t${process.getuid()}\t${process.getuid()}\n`
+    + `Gid:\t${process.getgid()}\t${process.getgid()}\t${process.getgid()}\t${process.getgid()}\n`);
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+
+  assert.equal(res.rows[0].result, 'kept', 'an unknown process table never authorises a delete');
+  assert.equal(res.rows[0].why, 'process_table_unknown');
+  assert.equal(fs.existsSync(f.dirs['wt-orphan']), true, 'the directory survived');
+});
+
+test('a held lifetime lock keeps the directory', () => {
+  const f = fixture('locked', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  const lockPath = path.join(d, '.autopilot-worktree.lock');
+  fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+  fs.writeFileSync(lockPath, '');
+  age(f.root);
+  const holder = spawn('flock', ['-n', lockPath, '-c', 'sleep 8'], { stdio: 'ignore' });
+  try {
+    // Wait until the lock is genuinely held instead of guessing a delay.
+    const deadline = Date.now() + 5000;
+    let held = false;
+    while (Date.now() < deadline && !held) {
+      held = spawnSync('flock', ['-n', lockPath, 'true']).status !== 0;
+      if (!held) spawnSync('sleep', ['0.2']);
+    }
+    assert.ok(held, 'the fixture lock is held before the run');
+    const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+    assert.equal(res.rows[0].result, 'kept', 'a held lock keeps the directory');
+    assert.match(res.rows[0].why, /^lock_/, 'the reason names the lock');
+    assert.equal(fs.existsSync(d), true, 'the directory survived');
+  } finally {
+    try { holder.kill('SIGKILL'); } catch { /* already gone */ }
+  }
+});
+
+test('a directory newer than the age gate is kept', () => {
+  const f = fixture('too-new', { classes: { 'wt-orphan': 'orphan' } });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x\n');
+  // No backdating: everything is moments old.
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+
+  assert.equal(res.rows[0].result, 'kept');
+  assert.match(res.rows[0].why, /too_new/, 'the reason names the age gate');
+  assert.equal(fs.existsSync(f.dirs['wt-orphan']), true, 'the directory survived');
+});
+
+test('--min-age-hours raises the gate and is floored at 1', () => {
+  const f = fixture('minage', { classes: { 'wt-orphan': 'orphan' } });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x\n');
+  age(f.root, '3 hours ago');
+
+  const a = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+  assert.equal(a.rows[0].result, 'kept', 'the 6-hour default rejects a 3-hour-old directory');
+
+  age(f.root, '3 hours ago');
+  const b = run(['--root', f.root, '--archive-dir', f.out, '--apply', '--min-age-hours', '1'], { procRoot: f.proc });
+  assert.equal(b.rows[0].result, 'archived', 'a 1-hour gate accepts it');
+
+  assert.throws(() => run(['--root', f.root, '--archive-dir', f.out, '--min-age-hours', '0.5']),
+    /--min-age-hours/, 'a floor below 1 hour is a usage error');
+});
+
+// --- 6. verification failures keep the original ---------------------------------------------------------
+
+// Corruption that a gzip reader must reject: a byte flipped inside the compressed stream. (Plain
+// appended bytes are NOT enough — gzip reports "trailing garbage ignored" and tar still extracts.)
+function corruptArchive(file) {
+  const buf = fs.readFileSync(file);
+  assert.ok(buf.length > 40, 'the archive is long enough to corrupt');
+  buf[Math.floor(buf.length / 2)] ^= 0xff;
+  fs.writeFileSync(file, buf);
+}
+
+test('a corrupted archive fails verification: the original is kept and nothing is published', () => {
+  const f = fixture('corrupt', { classes: { 'wt-orphan': 'orphan' } });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x\n');
+  age(f.root);
+  const before = listing(f.root);
+
+  // Inject after the pack, before the read-back.
+  const mod = mutant('corrupt', (src) => src.replace(
+    'const verified = verifyArchive(staged, dir, packed);',
+    'corruptArchive(staged);\n  const verified = verifyArchive(staged, dir, packed);',
+  ).replace('function listingSignature(', 'function corruptArchive(p) { const b = require("fs").readFileSync(p); b[Math.floor(b.length / 2)] ^= 0xff; require("fs").writeFileSync(p, b); }\nfunction listingSignature('));
+
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+
+  assert.equal(res.rows[0].result, 'kept', 'a corrupted archive keeps the original');
+  assert.match(res.rows[0].why, /verify_failed/, 'the reason is the read-back verification');
+  assert.equal(listing(f.root), before, 'the original is byte-identical');
+  assert.equal(fs.existsSync(path.join(f.out, 'wt-orphan.tar.gz')), false, 'no corrupt archive was published');
+});
+
+test('a file added to the original after packing keeps the directory', () => {
+  const f = fixture('raced', { classes: { 'wt-orphan': 'orphan' } });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x\n');
+  age(f.root);
+
+  // Inject: a new file appears between the pack and the re-read.
+  const mod = mutant('raced', (src) => src.replace(
+    'if (listingSignature(walkTree(dir, excludeRel)) !== listingSignature(packed)) {',
+    'require("fs").writeFileSync(require("path").join(dir, "late.txt"), "appeared during pack\\n");\n  if (listingSignature(walkTree(dir, excludeRel)) !== listingSignature(packed)) {',
+  ));
+
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+
+  assert.equal(res.rows[0].result, 'kept', 'a changed original keeps the directory');
+  assert.match(res.rows[0].why, /changed_during_pack/, 'the reason names the re-read');
+  assert.equal(fs.existsSync(f.dirs['wt-orphan']), true, 'the original survived');
+});
+
+test('a content swap of the same length is caught by the sha256 comparison', () => {
+  const f = fixture('swap', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'original content\n');
+  age(f.root);
+
+  // Inject: the archive is repacked from a directory whose file differs only in content, at the
+  // same length. Only a per-file digest can tell these apart.
+  const mod = mutant('swap', (src) => src.replace(
+    'const verified = verifyArchive(staged, dir, packed);',
+    'require("fs").writeFileSync(require("path").join(dir, "a.txt"), "REPLACED content\\n");\n  const verified = verifyArchive(staged, dir, packed);',
+  ));
+
+  const res = mod.run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+
+  assert.equal(res.rows[0].result, 'kept', 'a same-length content difference is caught');
+  assert.match(res.rows[0].why, /verify_failed|changed_during_pack/, 'the reason is the read-back or the re-read');
+});
+
+// --- 7. pre-flight refusals ------------------------------------------------------------------------------
+
+test('too little free space is refused before anything is written', () => {
+  const f = fixture('space', { classes: { 'wt-orphan': 'orphan' } });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x'.repeat(8192));
+  age(f.root);
+  const before = listing(f.root);
+
+  const prev = process.env.AUTOPILOT_ARCHIVE_ORPHAN_FREE_BYTES;
+  process.env.AUTOPILOT_ARCHIVE_ORPHAN_FREE_BYTES = '1';
+  let err;
+  try { run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc }); } catch (e) { err = e; } finally {
+    if (prev === undefined) delete process.env.AUTOPILOT_ARCHIVE_ORPHAN_FREE_BYTES;
+    else process.env.AUTOPILOT_ARCHIVE_ORPHAN_FREE_BYTES = prev;
+  }
+
+  assert.ok(err, 'the run refused');
+  assert.match(err.message, /refused/, 'the reason is the space figure');
+  assert.equal(listing(f.root), before, 'nothing was written');
+});
+
+test('an --archive-dir inside --root is refused before anything is written', () => {
+  const f = fixture('inside', { classes: { 'wt-orphan': 'orphan' } });
+  fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x\n');
+  age(f.root);
+  const before = listing(f.root);
+
+  let err;
+  try { run(['--root', f.root, '--archive-dir', path.join(f.root, 'nested')], { procRoot: f.proc }); } catch (e) { err = e; }
+
+  assert.ok(err, 'the run refused');
+  assert.match(err.message, /must not be inside --root/, 'the reason names the containment');
+  assert.equal(listing(f.root), before, 'nothing was written');
+});
+
+// --- 8. symlinks pointing out of the tree ------------------------------------------------------------------
+
+test('a symlink pointing outside the tree is archived as a link and its target is untouched', () => {
+  const f = fixture('outside-link', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  const outside = path.join(f.base, 'outside-target.txt');
+  fs.writeFileSync(outside, 'do not touch\n');
+  fs.symlinkSync(outside, path.join(d, 'escape'));
+  fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+  age(f.root);
+  const beforeOutside = sha(outside);
+
+  const res = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+  assert.equal(res.rows[0].result, 'archived', `archived (why=${res.rows[0].why})`);
+
+  assert.equal(fs.existsSync(outside), true, 'the file outside the tree still exists');
+  assert.equal(sha(outside), beforeOutside, 'the file outside the tree is unchanged');
+
+  const r = spawnSync('sh', ['-c', manifestLines(f.out)[0].restore], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `restore ran clean: ${r.stderr}`);
+  assert.ok(fs.lstatSync(path.join(d, 'escape')).isSymbolicLink(), 'the restored entry is a link, not a copy');
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'do not touch\n', 'the target is still the same file');
+});
+
+// --- 9. re-running is safe ----------------------------------------------------------------------------------
+
+test('a re-run over an existing archive re-verifies instead of trusting it', () => {
+  const f = fixture('rerun', { classes: { 'wt-orphan': 'orphan' } });
+  const d = f.dirs['wt-orphan'];
+  fs.writeFileSync(path.join(d, 'a.txt'), 'x\n');
+  age(f.root);
+
+  const first = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+  assert.equal(first.rows[0].result, 'archived');
+
+  // A second orphan appears under the SAME name, with different content. The tool must pack and
+  // verify afresh rather than accept the archive already sitting there.
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, '.git'), `gitdir: ${path.join(f.base, 'gone', '.git', 'worktrees', 'wt-orphan')}\n`);
+  fs.writeFileSync(path.join(d, 'a.txt'), 'second run content\n');
+  fs.writeFileSync(path.join(d, 'extra.txt'), 'new\n');
+  age(f.root);
+  const before = sha(path.join(f.out, 'wt-orphan.tar.gz'));
+
+  const second = run(['--root', f.root, '--archive-dir', f.out, '--apply'], { procRoot: f.proc });
+
+  assert.equal(second.rows[0].result, 'archived', `second run archived (why=${second.rows[0].why})`);
+  assert.notEqual(sha(path.join(f.out, 'wt-orphan.tar.gz')), before, 'the archive was rewritten from the current tree');
+  const listed = spawnSync('tar', ['-tzf', path.join(f.out, 'wt-orphan.tar.gz')], { encoding: 'utf8' }).stdout;
+  assert.ok(listed.includes('extra.txt'), 'the rewritten archive holds the CURRENT tree, not the old one');
+  assert.equal(manifestLines(f.out).length, 2, 'each run appends its own manifest line');
+});
+
+// --- 10. negative control ------------------------------------------------------------------------------------
+
+test('NEGATIVE CONTROL: removing the read-back verification turns the corrupt-archive case red', () => {
+  // Same fixture, same corruption, two scripts. The shipped one keeps the original; a mutant
+  // whose read-back leg is replaced by `{ ok: true }` deletes on an archive that does not hold
+  // the content. That difference IS the control: the corrupt case is only green because the
+  // verification leg exists.
+  const build = (label) => {
+    const f = fixture(label, { classes: { 'wt-orphan': 'orphan' } });
+    fs.writeFileSync(path.join(f.dirs['wt-orphan'], 'a.txt'), 'x\n');
+    age(f.root);
+    return f;
+  };
+  const CORRUPT_HELPER = 'function corruptNc(p) { const b = require("fs").readFileSync(p); '
+    + 'b[Math.floor(b.length / 2)] ^= 0xff; require("fs").writeFileSync(p, b); }\n';
+  const VERIFY_CALL = 'const verified = verifyArchive(staged, dir, packed);';
+
+  // Shipped tool, with corruption injected right before the read-back.
+  const fReal = build('nc-real');
+  const realMod = mutant('nc-real', (src) => src
+    .replace(VERIFY_CALL, `corruptNc(staged);\n  ${VERIFY_CALL}`)
+    .replace('function listingSignature(', `${CORRUPT_HELPER}function listingSignature(`));
+  const realRes = realMod.run(['--root', fReal.root, '--archive-dir', fReal.out, '--apply'], { procRoot: fReal.proc });
+
+  // Mutant: same corruption, but the verdict is forced to ok, so nothing is ever compared.
+  const fMut = build('nc-mut');
+  const mutMod = mutant('nc-mut', (src) => src
+    .replace(VERIFY_CALL, `corruptNc(staged);\n  const verified = { ok: true };`)
+    .replace('function listingSignature(', `${CORRUPT_HELPER}function listingSignature(`));
+  const mutRes = mutMod.run(['--root', fMut.root, '--archive-dir', fMut.out, '--apply'], { procRoot: fMut.proc });
+
+  assert.equal(realRes.rows[0].result, 'kept', 'shipped tool: corruption keeps the original');
+  assert.equal(mutRes.rows[0].result, 'archived',
+    'mutant: without the read-back verdict the same corruption deletes — the control goes red without it');
+});
+
+test.after(() => {
+  for (const f of mutants) { try { fs.rmSync(f, { force: true }); } catch { /* gone */ } }
+  for (const d of tmpRoots) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* gone */ } }
+});

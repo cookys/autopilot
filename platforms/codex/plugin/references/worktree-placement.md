@@ -87,6 +87,18 @@ node <plugin>/scripts/resolve-repo-placement.js main --from <any worktree of the
 git -C <main_checkout> pull --ff-only
 ```
 
+## Orphan worktree directories
+
+A scratch root can accumulate worktree dirs whose `.git` file points at a parent repo that was
+deleted. `git` cannot read them at all, so no git-based reaper ever sees them, and nothing on disk
+says whether their contents were committed. `repo-residue-sweep.js scan --orphan-root <dir>` lists
+that class (`lib/orphan-worktree-dirs.js`) and by design never removes it.
+
+To actually clear them, run [`scripts/archive-orphan-worktrees.js`](../scripts/archive-orphan-worktrees.js)
+manually: it lists the same class, and with `--apply` packs each orphan to a tar.gz, reads it back
+file by file, and deletes only what verified. It is not wired into any hook or schedule, because a
+delete that is wrong here destroys work that git can no longer describe.
+
 ## Not covered
 
 - A session in repo A dispatching a rail at repo B: no rule yet (BACKLOG row).

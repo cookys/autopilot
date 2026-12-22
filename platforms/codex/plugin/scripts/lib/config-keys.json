@@ -10766,6 +10766,19 @@
       "summary": "Test seam: path of a JSON file {\"free_pct\": N or [N, ...]} that replaces statfs in scripts/lib/disk-guard.js."
     },
     {
+      "name": "AUTOPILOT_ARCHIVE_ORPHAN_FREE_BYTES",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/archive-orphan-worktrees.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "summary": "Test seam: byte figure that replaces statfs free space for --archive-dir in scripts/archive-orphan-worktrees.js, so the pre-flight refusal can be exercised without filling a disk."
+    },
+    {
       "name": "AUTOPILOT_LEAK_GUARD_HOSTS",
       "kind": "env",
       "audience": "user",

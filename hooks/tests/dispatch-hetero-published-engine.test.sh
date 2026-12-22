@@ -499,4 +499,81 @@ write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23
 node -e 'const p=require(process.argv[1]); process.stdout.write(String(p.isPublishedLocalEndpoint("no_such_ep_gw","",{})));' "$LIB/published-local.js" > "$TEST_TMP/ov19f"
 assert_eq "$(cat "$TEST_TMP/ov19f")" "false" "no published row and no address: the shared judgment fails closed"
 
+# ---------------------------------------------------------------- end-to-end: real dispatch-hetero.sh, no --runner / --model / --endpoint
+# Everything above only ran selection (local-impl-slot --probe-only). This
+# segment actually runs scripts/dispatch-hetero.sh, copied from
+# dispatch-hetero-local-pool-engine.test.sh: stub claude / grok / codex, a test
+# git repo, a prompt file and a run_case helper. The fake gateway (already
+# answering 401 without x-lane and listing kestrel-2) is the only endpoint the
+# feed names, so no real cloud runner can be reached.
+# Earlier segments may have changed AUTOPILOT_ENDPOINTS_ENV,
+# AUTOPILOT_ENDPOINT_*_URL and LANES: reset to clean values before dispatching.
+for __v in $(compgen -e | grep -E '^(AUTOPILOT_ENDPOINT_|AUTOPILOT_LOCAL_|AUTOPILOT_LANE$|FLEET_SEAT$)' || true); do unset "$__v"; done; unset __v
+export AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/no-endpoints.env"
+unset AUTOPILOT_DATA_CLASS_LANES_PATH AUTOPILOT_DATA_CLASS_LANE_MODE LANES
+export AUTOPILOT_FLEET_TASK=01MAF5TRCK0CETR6Q0D2DNC9CF
+cat > "$TEST_TMP/bin/claude" <<'EOF_CLAUDE'
+#!/usr/bin/bash
+cat >/dev/null
+printf 'local fixture\n' > local-result.txt
+git add local-result.txt
+git -c user.email=t@t -c user.name=t commit -q -m 'stub local change'
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+EOF_CLAUDE
+cat > "$TEST_TMP/bin/grok" <<'EOF_GROK'
+#!/usr/bin/bash
+printf 'grok fixture\n' > grok-result.txt
+git add grok-result.txt
+git -c user.email=t@t -c user.name=t commit -q -m 'stub grok change'
+EOF_GROK
+cat > "$TEST_TMP/bin/codex" <<'EOF_CODEX'
+#!/usr/bin/bash
+case "$*" in *"--version"*) echo 'codex-cli 9.9.9 (test stub)' ;; esac
+exit 0
+EOF_CODEX
+chmod +x "$TEST_TMP/bin/claude" "$TEST_TMP/bin/grok" "$TEST_TMP/bin/codex"
+SBX="$TEST_TMP/repo"
+mkdir -p "$SBX"
+git -C "$SBX" init -q -b develop
+git -C "$SBX" config user.email t@t
+git -C "$SBX" config user.name t
+git -C "$SBX" commit -q --allow-empty -m base
+PROMPT="$TEST_TMP/prompt.txt"
+printf 'Fleet-Task: %s\nWork-Class: 文件\nTask-Shape: from-scratch\nPlease make a tiny change.\n' "$AUTOPILOT_FLEET_TASK" > "$PROMPT"
+# run_case <tag> [extra dispatch args...]
+run_case() {
+  local tag="$1"; shift
+  local runs="$TEST_TMP/runs-$tag"; mkdir -p "$runs"
+  CASE_EXIT=0
+  (cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+    "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" \
+    --branch "feat/pool-$tag" --prompt-file "$PROMPT" "$@") \
+    </dev/null >"$TEST_TMP/$tag.out" 2>"$TEST_TMP/$tag.err" || CASE_EXIT=$?
+  CASE_OUT="$(cat "$TEST_TMP/$tag.out")"
+  CASE_ERR="$(cat "$TEST_TMP/$tag.err")"
+  CASE_MANIFEST="$(ls "$runs"/*.manifest.json 2>/dev/null | head -n 1)"
+  if [ -n "${POOL_DEBUG:-}" ]; then
+    echo "=== $tag rc=$CASE_EXIT"; cat "$TEST_TMP/$tag.out"; tail -n 30 "$TEST_TMP/$tag.err"; [ -z "$CASE_MANIFEST" ] || cat "$CASE_MANIFEST"
+  fi
+}
+manifest_get() { node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const v=process.argv[2].split(".").reduce((a,k)=>a==null?a:a[k],o); process.stdout.write(v==null?"":String(v))' "$CASE_MANIFEST" "$1" 2>/dev/null; }
+
+# llmgw roster with kestrel-2 ranked ahead of glimmer-1.5: an unpinned dispatch
+# takes the published kestrel-2 through the whole rail.
+printf 'ok\n' > "$MODE_FILE"; : > "$HITS_FILE"
+write_doc "$(kestrel_doc "http://127.0.0.1:$GW_PORT")"
+run_case e2e-kestrel --grok-bin "$TEST_TMP/bin/grok"
+assert_eq "$CASE_EXIT" 0 'e2e: unpinned dispatch on published kestrel-2 exits 0'
+assert_eq "$(manifest_get runner)" local 'e2e: manifest records runner local'
+assert_eq "$(manifest_get model)" kestrel-2 'e2e: manifest records model kestrel-2'
+assert_eq "$(manifest_get endpoint)" llmgw 'e2e: manifest records endpoint llmgw'
+assert_contains "$(cat "$HITS_FILE")" "x-lane=autopilot" 'e2e: fake gateway saw x-lane for the kestrel-2 dispatch'
+
+# kestrel-2 row removed from the roster: the next unpinned dispatch must not
+# record kestrel-2.
+write_doc '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["glimmer-1.5"]}},"engine_rules":[],"local_engines":[{"id":"glimmer-1.5","model":"glimmer-1.5","state":"ok","max_concurrency":39,"free":12,"dispatch":{"endpoint":"llmgw","base_url":"http://127.0.0.1:'$GW_PORT'","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"glimmer-1.5","hint":"published"}]}}}'
+run_case e2e-glimmer --grok-bin "$TEST_TMP/bin/grok"
+assert_eq "$CASE_EXIT" 0 'e2e: unpinned dispatch after kestrel-2 row removed exits 0'
+assert_neq "$(manifest_get model)" kestrel-2 'e2e: row removed: manifest model is not kestrel-2'
+
 finalize_test

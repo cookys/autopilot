@@ -1,31 +1,5 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
-# TMPDIR hygiene: lib.sh creates TEST_TMP under $TMPDIR, and the dispatch rails
-# refuse a runs dir whose parents are not owned by this user or root. A sandbox
-# TMPDIR under a nobody-owned ancestor (e.g. /fast) therefore fails every dispatch
-# before any manifest is written — even when TMPDIR itself is writable. Fall back
-# to a writable per-user runtime dir only when the TMPDIR chain is unusable;
-# a normal writable /tmp or an owned TMPDIR is untouched.
-__tt_bad_tmp() {
-  [ -n "${TMPDIR:-}" ] || return 1
-  [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ] || return 0
-  local __tt_p="$TMPDIR" __tt_uid __tt_owner
-  __tt_uid="$(id -u)"
-  while [ -n "$__tt_p" ] && [ "$__tt_p" != "/" ]; do
-    __tt_owner="$(stat -c '%u' "$__tt_p" 2>/dev/null)" || return 0
-    { [ "$__tt_owner" = "$__tt_uid" ] || [ "$__tt_owner" = 0 ]; } || return 0
-    __tt_p="${__tt_p%/*}"
-  done
-  return 1
-}
-if __tt_bad_tmp; then
-  __tt_tmp_base="${XDG_RUNTIME_DIR:-}"
-  { [ -n "$__tt_tmp_base" ] && [ -d "$__tt_tmp_base" ] && [ -w "$__tt_tmp_base" ]; } || __tt_tmp_base="/run/user/$(id -u)"
-  { [ -d "$__tt_tmp_base" ] && [ -w "$__tt_tmp_base" ]; } || __tt_tmp_base="/dev/shm"
-  mkdir -p "$__tt_tmp_base/autopilot-test-tmp" && export TMPDIR="$__tt_tmp_base/autopilot-test-tmp"
-  unset __tt_tmp_base
-fi
-unset -f __tt_bad_tmp
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
 # Live-pane plan 7.1 identity hand-off 3 -- every rail that starts a `claude` child (author: cc-shim and
 # claude-native; review: cc-shim and claude-native; hetero: cc-shim) mints the child's session id, passes it

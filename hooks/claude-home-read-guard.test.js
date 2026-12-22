@@ -2314,12 +2314,21 @@ test('read guard: syntax checks and byte reads stay allowed', () => {
 test('read guard: executed scripts and heredoc file writes stay denied', () => {
   const dir = fs.mkdtempSync(path.join(temp, 'guard-fp-deny-'));
   const script = path.join(dir, 'script.sh');
+  const other = path.join(dir, 'other.sh');
   const out = path.join(dir, 'out.txt');
   const cfg = path.join(home, '.claude');
   fs.writeFileSync(script, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
+  fs.writeFileSync(other, '#!/bin/bash\ncat ~/.claude/.credentials.json\n', { mode: 0o755 });
   const commands = [
     `bash ${script}`,
+    `bash -i -n ${script}`,
+    `bash -in ${script}`,
+    `bash --rcfile -n ${script}`,
+    `bash -o errexit -n ${script}`,
     `bash ${script} -n`,
+    `node +${script} --check`,
+    `node --check +${script}`,
+    `node -r ${script} --check ${other}`,
     `bash -n ${script}; bash ${script}`,
     `source ${script}`,
     "bash <<'EOF'\ncat ~/.claude/settings.json\nEOF",

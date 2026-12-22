@@ -1606,23 +1606,31 @@ function rootSbinHelperSkip(scriptPath, cwd) {
   return true;
 }
 function firstOperand(args) { for (const a of args) if (!a.startsWith('-')) return a; return null; }
-// Syntax-only flags count only before the script operand: `bash -n f` / `node --check f` check without running.
+// Syntax-only form is exact: the check flag first, then one operand that is not an option.
 function syntaxCheckOnly(cmd, args) {
-  if (!(SHELLS.has(cmd) || cmd === 'node')) return false;
-  const pre = [];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]; if (a === '--') break;
-    if (a.startsWith('-') || a.startsWith('+')) { pre.push(a); if (/^[-+][oO]$/.test(a)) i++; continue; }
-    break;
-  }
-  const flag = cmd === 'node' ? /^(?:--check|-[A-Za-z]*c[A-Za-z]*)$/ : /^-[A-Za-z]*n[A-Za-z]*$/;
-  return pre.some((a) => flag.test(a));
+  const flag = SHELLS.has(cmd) ? '-n' : cmd === 'node' ? (args[0] === '--check' || args[0] === '-c' ? args[0] : null) : null;
+  if (!flag || args[0] !== flag) return false;
+  return typeof args[1] === 'string' && !/^[-+]/.test(args[1]);
 }
 // The script file a command runs, or null (also for -c / -e bodies and syntax-only checks).
 function scriptOperand(cmd, raw, args) {
   if (cmd === 'source' || cmd === '.') return args[0] || null;
-  if (SHELLS.has(cmd)) return args.some((a) => /^-[A-Za-z]*c/.test(a) || a === '--command') || syntaxCheckOnly(cmd, args) ? null : firstOperand(args);
-  if (INTERPRETERS.has(cmd)) return args.some((a) => cmd === 'node' ? /^-[A-Za-z]*[eEm]$/.test(a) : /^-[A-Za-z]*[ceEm]$/.test(a)) || syntaxCheckOnly(cmd, args) ? null : firstOperand(args);
+  if (SHELLS.has(cmd)) {
+    if (args.some((a) => /^-[A-Za-z]*c/.test(a) || a === '--command') || syntaxCheckOnly(cmd, args)) return null;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === '--') return args[i + 1] || null;
+      if (['-o', '+o', '-O', '+O', '--rcfile', '--init-file'].includes(a)) { i++; continue; }
+      if (a.startsWith('+') && a.length > 1) return a.slice(1);
+      if (!a.startsWith('-')) return a;
+    }
+    return null;
+  }
+  if (INTERPRETERS.has(cmd)) {
+    if (args.some((a) => cmd === 'node' ? /^-[A-Za-z]*[eEm]$/.test(a) : /^-[A-Za-z]*[ceEm]$/.test(a)) || syntaxCheckOnly(cmd, args)) return null;
+    const first = firstOperand(args);
+    return cmd === 'node' && typeof first === 'string' && first.startsWith('+') && first.length > 1 ? first.slice(1) : first;
+  }
   if (typeof raw === 'string' && raw.includes('/')) return raw;
   return null;
 }

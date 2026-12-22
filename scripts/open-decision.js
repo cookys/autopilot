@@ -159,7 +159,7 @@
  * Role gate: a team session that is not PM (lane or lead) does not open an owner card. The CLI and openDecision both
  * refuse before any write (exit 4, message names scripts/request-decision.js). --not-authorized irreversible, and the
  * bare alias --irreversible, are the one boundary that still opens; the CLI then tells the lane on stderr to send that
- * card id to the PM. Both flags may be given; one field is stored. origin permission_prompt is exempt.
+ * card id to the PM. Both flags may be given; one field is stored.
  * --from-request <r-id> stores from_request on the entry.
  *
  * `open` also ensures a watcher publishes the card (src/status/card-visibility.js: the autostart hook's start path, plus the plain session marker).
@@ -1986,9 +1986,8 @@ function applyIrreversibleAlias(args, extra) {
   return null;
 }
 
-// permission-prompt path and operator step/look items without a DOA boundary are out of scope of card routing; PM ruling 2026-11-12
-function roleGate({ not_authorized, origin, kind } = {}) {
-  if (origin === 'permission_prompt') return null;
+// operator step/look items without a DOA boundary are out of scope of card routing; PM ruling 2026-11-12
+function roleGate({ not_authorized, kind } = {}) {
   if (!text(not_authorized)) return null; // omitted --not-authorized is not a lane refusal
   let role = 'solo';
   try { role = require('./lib/team.js').resolve().role; } catch { role = 'lane'; }

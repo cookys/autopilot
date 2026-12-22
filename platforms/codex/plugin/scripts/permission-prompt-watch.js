@@ -9,15 +9,14 @@
  *       [--hold-s 10] [--state-dir <dir>] [--text-file <file>] [--now-ms <n>]
  *
  * Reads the pane with `tmux capture-pane -p -J` ONLY (or --text-file, for tests). It never sends keys and never answers a prompt.
- * A frame (scripts/lib/permission-prompt-detect.js) that stays the same for --hold-s seconds (default 10) opens ONE owner-panel
- * card (hooks/permission-block-lib.js, the same leg as the hook) in the repo at --cwd; the card closes when the frame is gone.
- * With --session, a session whose attention entry already says BLOCKED_ON_PERMISSION (the hook got there first) gets no second card.
- * The card opened here is closed with the session that opened it (the state record's), also when this run is given another --session.
- * When the pane cannot be read any more (pane or tmux server gone) the card this watcher opened is closed and the state dropped.
- * A card the hook opened for the same pane and cwd is reused, not doubled; the hook closes its own (a hook-owned card of a session
- * killed without SessionEnd stays until the owner closes it).
+ * A frame (scripts/lib/permission-prompt-detect.js) that stays the same for --hold-s seconds (default 10) reports ONE
+ * BLOCKED_ON_PERMISSION state; a permission dialog is NOT an owner decision card and opens none (hooks/permission-block-lib.js).
+ * State record: frame, command, pane, session, cwd (a legacy record may still carry a `card` pointer).
+ * A legacy `card` in the state record is closed with the session that opened it (the record's), also when this run is given
+ * another --session, when the frame is gone, when another dialog replaced it, or when the pane can no longer be read.
  * State: <state-dir>/<pane>-<hash of socket+pane>.json, default <live>/permwatch/.
- * stdout: one JSON line {verdict: "idle"|"pending"|"BLOCKED_ON_PERMISSION"|"cleared", ...}. Exit 0; 2 usage; 3 capture failed.
+ * stdout: one JSON line {verdict: "idle"|"pending"|"BLOCKED_ON_PERMISSION"|"cleared", ...}; on BLOCKED_ON_PERMISSION the card
+ * field is always null. Exit 0; 2 usage; 3 capture failed.
  */
 const fs = require('fs');
 const path = require('path');
@@ -47,12 +46,6 @@ function capture(o) {
   return r.stdout;
 }
 
-function hookGotThere(sessionId) {
-  const f = L.sessionFile({ session_id: sessionId }, 'attention');
-  const cur = f ? L.readJsonFile(f) : null;
-  return !!(cur && Array.isArray(cur.pending) && cur.pending.some((e) => e && e.state === block.STATE));
-}
-
 function main(argv) {
   const o = parse(argv);
   if (!o) { process.stderr.write('usage: permission-prompt-watch.js --pane <id> --cwd <dir> [--session <id>] [--socket <path>] [--hold-s N] [--state-dir D] [--text-file F] [--now-ms N]\n'); return 2; }
@@ -77,11 +70,8 @@ function main(argv) {
   const card = prev && prev.sig === r.state.sig ? prev.card : undefined;
   let next = { ...r.state, pane: o.pane, session, cwd: o.cwd, ...(card ? { card } : {}) }; // the state record carries frame, command, pane and session
   if (r.trigger) {
-    const opened = o.session && hookGotThere(o.session) ? null
-      : block.openBlockedCard({ cwd: o.cwd, sessionId: session, paneId: o.pane, socket: o.socket, summary: r.state.command });
-    if (opened) next = { ...next, card: opened };
     L.atomicWriteJson(file, next);
-    return out(block.STATE, { command: r.state.command, reason: r.state.reason, frame: r.state.frame, cwd: o.cwd, card: opened ? opened.id : null });
+    return out(block.STATE, { command: r.state.command, reason: r.state.reason, frame: r.state.frame, cwd: o.cwd, card: null });
   }
   L.atomicWriteJson(file, next);
   return out(next.fired ? block.STATE : 'pending', { held_s: Math.round((now - next.since_ms) / 1000) });

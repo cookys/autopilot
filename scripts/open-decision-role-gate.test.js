@@ -198,15 +198,16 @@ test('lane and lead irreversible passes and names the card for the PM', () => {
   }
 });
 
-test('lane permission-block card still opens', () => {
+test('lane: permission_prompt origin is no longer exempt and permission-block-lib opens no card', () => {
   withRole('lane', (s) => {
+    const before = snapshot(s.repo);
     const direct = libOpen({ cwd: s.repo, not_authorized: 'read_only', origin: 'permission_prompt' });
-    assert.equal(direct.status, 'ok', direct.message);
-    assert.equal(direct.code, undefined);
-    const { openBlockedCard } = require('../hooks/permission-block-lib.js');
-    const card = openBlockedCard({ cwd: s.repo, sessionId: 's', paneId: '%9', socket: '', summary: 'rm x' });
-    assert.ok(card && /^d-[0-9a-f]{8}$/.test(card.id));
-    const hit = entries(s.repo).find((e) => e.id === card.id);
-    assert.equal(hit.origin, 'permission_prompt');
+    assert.equal(direct.status, 'error', 'permission_prompt is not a role-gate exemption');
+    assert.equal(direct.code, 4);
+    assert.equal(snapshot(s.repo), before);
+    const pb = require('../hooks/permission-block-lib.js');
+    assert.equal(pb.openBlockedCard, undefined);
+    assert.equal(pb.findOpenCard, undefined);
+    assert.equal(entries(s.repo).length, 0);
   });
 });

@@ -29,11 +29,9 @@ export AUTOPILOT_CARD_PREGATE=off
 # FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS first and, when neither is set, asks
 # `fleet whoami --json` and refuses the dispatch when that answer is unreadable.
 # A suite that runs the real rail from a sandbox HOME must not depend on the host
-# having a fleet identity, so pin a build-host (non-ctl) address by default. This
-# is the ONE definition: hooks/tests/lib/dispatch-hetero-prelude.sh sources this
-# file and relies on it instead of exporting its own copy. A caller's real seat
-# address must never leak into a suite: the scrub below drops every inherited
-# address and always pins the fake build-host one.
+# having a fleet identity; such suites call pin_fake_build_host after sourcing
+# this file. A caller's real seat address must never leak into a suite: the scrub
+# below drops every inherited address.
 
 set -uo pipefail   # NOT -e — we want to handle assertion failures explicitly
 
@@ -229,9 +227,12 @@ for __v in $(compgen -e | grep '^FLEET_' || true); do unset "$__v"; done; unset 
 # AUTOPILOT_FLEET_ADDRESS is the same ctl-detection fallback but does not match the
 # FLEET_* prefix, so scrub it too: a caller's real seat must not reach a suite.
 unset AUTOPILOT_FLEET_ADDRESS
-# Always pin the fake build-host address (non-ctl), never the caller's seat, so
-# ctl detection stays env-sourced and suite results do not depend on the host.
-export FLEET_ADDRESS="testns/build/lane--claude"
+# Suites that run the real dispatch-hetero rail from a sandbox HOME call this so
+# ctl detection stays env-sourced. It is not exported by default: tests that assert
+# no seat identity leaked into the process (lib-fleet-sentinel.test.sh) must see none.
+pin_fake_build_host() {
+  export FLEET_ADDRESS="testns/build/lane--claude"
+}
 FLEET_SENTINEL_DIR="$TEST_TMP/.fleet-sentinel"; mkdir -p "$FLEET_SENTINEL_DIR"
 # Digest lock state lives next to the sentinel so dispatch-hetero's digest:<ticket>
 # acquire stays inside TEST_TMP. A host session that exported AUTOPILOT_FLEET_BIN at

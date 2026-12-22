@@ -5,6 +5,7 @@
 # with a stub runner under its own AUTOPILOT_DISPATCH_RUNS_DIR; an old manifest without the field is read
 # fine by dispatch-status.js --list and `autopilot status runs --json`.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
 
 # Isolation: fake HOME/config/live dirs; manifests only under TEST_TMP.

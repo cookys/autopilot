@@ -13,6 +13,7 @@
 #      - groups by size (XS..XL) and places null / missing / invalid size into 「未標」
 #      - explicit `size: null` on a new manifest stays in 「未標」 even when brief_header.size is present
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 eq() { assert_eq "$2" "$1" "$3"; }  # eq <expected> <actual> <msg>
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"

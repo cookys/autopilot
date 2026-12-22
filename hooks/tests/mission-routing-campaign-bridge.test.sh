@@ -5,6 +5,7 @@
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_SESSION_ID AUTOPILOT_SESSION_MODE_DIR CLAUDE_CODE_SESSION_ID
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 enable_legacy_scorecard_test_projection
 
 OUT="$(node - "$REPO_ROOT" "$TEST_TMP" <<'NODE'

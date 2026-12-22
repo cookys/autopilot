@@ -12,6 +12,7 @@
 #      An invalid value is refused with the agy never spawned.
 # Negative control: with agy_print_timeout made a pass-through, sections 1 and 2 go red.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID \
   AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH 2>/dev/null || true
 unset GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL

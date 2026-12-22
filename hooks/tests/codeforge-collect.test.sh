@@ -5,6 +5,7 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 # A recording fake `codeforge` is first on PATH. This file never invokes a real
 # codeforge or a real model. Unit cases restrict PATH to the fake plus /usr/bin:/bin.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 unset AUTOPILOT_CODEFORGE_COLLECT
 # Ambient host state must not decide these cases: a token-seat session refuses claude-native

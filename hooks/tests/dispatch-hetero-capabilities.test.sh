@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # P2: refuse a dispatch before the worktree when the selected runner mode lacks a needed capability.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 export AUTOPILOT_GROK_PROBE=off
 export AUTOPILOT_DISPATCH_USAGE=off

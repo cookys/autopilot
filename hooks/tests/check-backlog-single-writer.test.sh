@@ -5,6 +5,7 @@
 # new|reply|close` (which writes both) is green; a repo without a store is never blocked. Needs a hippo (see
 # require_hippo_or_skip); prints SKIP and exits 0 without it.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 require_hippo_or_skip check-backlog-single-writer
 . "$(dirname "$0")/lib/hippo-sandbox.sh"
 hs_setup

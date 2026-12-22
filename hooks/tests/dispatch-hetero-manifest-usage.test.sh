@@ -36,6 +36,7 @@ mkdir -p "$MU_TMPDIR" || { echo "FAIL: cannot create $MU_TMPDIR" >&2; exit 1; }
 export TMPDIR="$MU_TMPDIR"
 
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 
 # Chain lib.sh's EXIT trap: the scratch TMPDIR may live outside TEST_TMP (e.g. /dev/shm);

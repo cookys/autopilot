@@ -20,6 +20,7 @@
 #      WITHOUT --root behavior is unfiltered/untagged
 #  10. autopilot status runs --tree folds parent→child + synthetic (external) root
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 # This suite dispatches through the hetero wrapper, so it can reach
 # seat_strike_capture — and it DID, leaking 11 strike rows into the operator's

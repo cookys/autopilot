@@ -24,6 +24,7 @@ export AUTOPILOT_FOREMAN_ALLOW_KIMI=1  # 01M9K9EM79: kimi foreman gate — this 
 #  11  --ledger: durable result + exit files; wait-dispatch-results.js finds them
 #  12  a REAL nested dispatch-hetero.sh (agy stub) under the foreman env lands its commit
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 enable_legacy_scorecard_test_projection
 # Ambient harness git env must not poison the hermetic sandbox: the harness exports
 # GIT_CONFIG_COUNT/KEY/VALUE (protocol.*=never) and GIT_ALLOW_PROTOCOL, which override the

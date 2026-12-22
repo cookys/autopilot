@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 if ! command -v bwrap >/dev/null || ! bwrap --ro-bind / / -- true < /dev/null 2>/dev/null; then
   echo 'SKIP: bwrap is not usable on this host'
   exit 0

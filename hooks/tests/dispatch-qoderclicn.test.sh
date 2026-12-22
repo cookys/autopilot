@@ -4,6 +4,7 @@
 # Never invokes the real qoderclicn binary.
 export AUTOPILOT_TEST_CN_GATE_OFF=1
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \

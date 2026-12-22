@@ -23,6 +23,7 @@
 #
 # 全程只使用 mktemp 沙箱 HOME 與暫存 repo，絕不讀取真實 ~/.claude 或任何憑證。
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \

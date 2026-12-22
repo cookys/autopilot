@@ -7,6 +7,7 @@ unset AUTOPILOT_TOKEN_SEAT AUTOPILOT_SESSION_ID
 # Every fake token is built at runtime so no fixture in the repo looks like a real credential.
 # Nothing real is sent: runners are stubs that touch a sentinel when invoked.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 
 SCAN="$REPO_ROOT/scripts/lib/outbound-secret-scan.js"
 export AUTOPILOT_OUTBOUND_SCAN_ALLOW="$TEST_TMP/allow-none"   # absent file: empty allowlist

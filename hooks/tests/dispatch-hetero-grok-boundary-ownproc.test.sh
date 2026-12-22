@@ -5,6 +5,7 @@
 # main_checkout_mutated. The worker itself writing a main-checkout file is.
 # Negative control: GROK_BOUNDARY_SCOPE=allcheckout restores the old reject.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \

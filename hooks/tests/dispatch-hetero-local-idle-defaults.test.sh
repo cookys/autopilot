@@ -11,6 +11,7 @@
 # busy-redispatch reset deleted — each must turn a green case red before the suite reports PASS.
 # Sandbox HOME comes from lib.sh; stub claude / stub grok only, no live CLI, no HTTP endpoint.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \

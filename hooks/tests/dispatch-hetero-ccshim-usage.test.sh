@@ -7,6 +7,7 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 # plain worker log (which carries no token counts). Seam: a stub `claude` on PATH whose
 # stdout IS the envelope; own temp dirs; no real claude is started.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 # TMPDIR hygiene (same block as dispatch-hetero-canary-env-name.test.sh): lib.sh creates
 # TEST_TMP under $TMPDIR (mktemp -d -t). On a host whose /tmp is a read-only mount — or when

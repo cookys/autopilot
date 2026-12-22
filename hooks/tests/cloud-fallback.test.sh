@@ -8,6 +8,7 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 #   3. default ask stops; a failed fallback stops; no endpoint state survives a dispatch.
 # Every check has a sed_mutant negative control that must go red first.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 # 517d70c68: every dispatch needs an open Fleet-Task (the precondition fails first as precondition_failed otherwise).
 # Give the suite one through a stub fleet, never the real fleet.
 CF_FLEET="$TEST_TMP/cf-fleet-open"

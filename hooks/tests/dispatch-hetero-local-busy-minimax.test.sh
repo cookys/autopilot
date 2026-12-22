@@ -10,6 +10,7 @@
 # busy local seat without recording fell_back.
 # Stub claude / stub grok / stub slot probe only. No live CLI and no HTTP endpoint.
 . "$(dirname "$0")/lib.sh"
+pin_fake_build_host
 install_cli_sentinels
 # Every dispatch needs an open Fleet-Task (the precondition fails first otherwise).
 # Give the suite one through a stub fleet, never the real fleet.

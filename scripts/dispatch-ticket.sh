@@ -147,6 +147,7 @@
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+source "$SELF_DIR/lib/worktree-reap.sh"
 TICKET_RUN_SCRIPT="${DISPATCH_TICKET_TICKET_RUN:-$SELF_DIR/ticket-run.sh}"
 RESOLVE_SCRIPT="${DISPATCH_TICKET_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}"
 FLEET="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
@@ -517,37 +518,80 @@ if [ "$needs_spec" -eq 1 ]; then
   role="foreman"
   branch_prefix="foreman"
 fi
+# _dt_branch_worktree <branch> — path of the worktree that has <branch> checked out (empty if none)
+_dt_branch_worktree() {
+  local want="$1" line wt=""
+  while IFS= read -r line; do
+    case "$line" in
+      'worktree '*) wt="${line#worktree }" ;;
+      "branch refs/heads/$want") printf '%s' "$wt"; return 0 ;;
+    esac
+  done < <(git -C "$repo_root" worktree list --porcelain)
+  return 0
+}
+
+# _dt_suffixed_branch <original> — next free <original>-<n> (n >= 2)
+_dt_suffixed_branch() {
+  local original="$1" suffix=2
+  while git -C "$repo_root" show-ref --verify --quiet "refs/heads/$original-$suffix"; do
+    suffix=$((suffix + 1))
+  done
+  printf '%s-%s' "$original" "$suffix"
+}
+
 branch="${branch_prefix}/${id8}"
 if git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then
   ahead="$(git -C "$repo_root" rev-list --count "$base..$branch")" || exit 4
   if [ "$ahead" -eq 0 ]; then
-    # Review 01M9Z3G8XSX0VV6T8GFPF8JA4X: stdout carries only the machine-readable payload —
-    # the dry-run preview (step 5) or, in a live run, the one JSON line (step 7). The
-    # removal notice therefore goes to stderr in BOTH modes, and `git branch -D` runs with
-    # -q so git's own "Deleted branch" line cannot pollute stdout either.
-    printf 'dispatch-ticket: empty branch %s will be removed and reused\n' "$branch" >&2
-    if [ "$DRY_RUN" -eq 0 ]; then
-      wt_path=""
-      while IFS= read -r line; do
-        case "$line" in
-          'worktree '*) wt_path="${line#worktree }" ;;
-          "branch refs/heads/$branch")
-            wt_real="$(realpath -m -- "$wt_path")" || exit 4
-            case "$wt_real" in
-              */hetero-wt/*) git -C "$repo_root" worktree remove --force "$wt_path" || exit 4 ;;
-              *) echo "dispatch-ticket: refusing to remove worktree outside hetero-wt: $wt_path" >&2; exit 4 ;;
-            esac ;;
+    wt_path="$(_dt_branch_worktree "$branch")"
+    if [ -z "$wt_path" ]; then
+      # Review 01M9Z3G8XSX0VV6T8GFPF8JA4X: stdout carries only the machine-readable payload —
+      # the dry-run preview (step 5) or, in a live run, the one JSON line (step 7). The
+      # removal notice therefore goes to stderr in BOTH modes, and `git branch -D` runs with
+      # -q so git's own "Deleted branch" line cannot pollute stdout either.
+      printf 'dispatch-ticket: empty branch %s will be removed and reused\n' "$branch" >&2
+      if [ "$DRY_RUN" -eq 0 ]; then
+        git -C "$repo_root" branch -D -q "$branch" || exit 4
+      fi
+    else
+      wt_real="$(realpath -m -- "$wt_path")" || exit 4
+      leftover_reason=""
+      if leftover_reason="$(_wt_has_leftovers "$wt_path")"; then
+        original_branch="$branch"
+        branch="$(_dt_suffixed_branch "$original_branch")"
+        printf 'dispatch-ticket: keeping worktree %s (ticket %s, reason %s); using %s\n' \
+          "$wt_path" "$TICKET" "$leftover_reason" "$branch" >&2
+        if [ "$DRY_RUN" -eq 0 ]; then
+          _wt_log_removal "dispatch-ticket.sh" "$wt_path" "$branch" \
+            "leftover_kept:$TICKET:$leftover_reason" "" "skipped"
+        fi
+      elif [ "$DRY_RUN" -eq 1 ]; then
+        printf 'dispatch-ticket: empty branch %s will be removed and reused\n' "$branch" >&2
+      else
+        case "$wt_real" in
+          */hetero-wt/*)
+            if git -C "$repo_root" worktree remove "$wt_path"; then
+              printf 'dispatch-ticket: empty branch %s will be removed and reused\n' "$branch" >&2
+              _wt_log_removal "dispatch-ticket.sh" "$wt_path" "$branch" \
+                "empty_branch_removed:$TICKET" "" "removed"
+              git -C "$repo_root" branch -D -q "$branch" || exit 4
+            else
+              original_branch="$branch"
+              branch="$(_dt_suffixed_branch "$original_branch")"
+              printf 'dispatch-ticket: could not remove worktree %s (ticket %s, reason remove_failed); using %s\n' \
+                "$wt_path" "$TICKET" "$branch" >&2
+              _wt_log_removal "dispatch-ticket.sh" "$wt_path" "$branch" \
+                "leftover_kept:$TICKET:remove_failed" "" "failed"
+            fi ;;
+          *)
+            echo "dispatch-ticket: refusing to remove worktree outside hetero-wt: $wt_path" >&2
+            exit 4 ;;
         esac
-      done < <(git -C "$repo_root" worktree list --porcelain)
-      git -C "$repo_root" branch -D -q "$branch" || exit 4
+      fi
     fi
   else
     original_branch="$branch"
-    suffix=2
-    while git -C "$repo_root" show-ref --verify --quiet "refs/heads/$original_branch-$suffix"; do
-      suffix=$((suffix + 1))
-    done
-    branch="$original_branch-$suffix"
+    branch="$(_dt_suffixed_branch "$original_branch")"
     # Review 01M9Z3G8XSX0VV6T8GFPF8JA4X: the notice goes to stderr in both modes — stdout
     # stays the machine-readable payload (dry-run preview / live JSON line) only.
     echo "dispatch-ticket: branch $original_branch has commits; using $branch" >&2

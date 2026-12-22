@@ -5,7 +5,8 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 sandbox="$(mktemp -d "$root/.dispatch-ticket-test.XXXXXX")"
 trap 'rm -rf "$sandbox"' EXIT
 export HOME="$sandbox/home" TMPDIR="$sandbox/tmp"
-mkdir -p "$HOME" "$TMPDIR"
+export XDG_RUNTIME_DIR="$sandbox/xdg"
+mkdir -p "$HOME" "$TMPDIR" "$XDG_RUNTIME_DIR"
 export AUTOPILOT_FLEET_BIN="$sandbox/fleet" DISPATCH_TICKET_TICKET_RUN="$sandbox/runner" DISPATCH_TICKET_RESOLVE_DISPATCH="$sandbox/resolver"
 cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
 #!/usr/bin/env bash
@@ -154,6 +155,12 @@ fi
 [[ "$out_empty" == *"\"branch\":\"$empty_branch\""* ]]
 [ ! -e "$sandbox/hetero-wt/empty" ]
 ! git -C "$repo" show-ref --verify --quiet "refs/heads/$empty_branch"
+# Positive: the clean empty-branch worktree removal wrote a removed record.
+if grep -q '"outcome":"removed"' "$XDG_RUNTIME_DIR/autopilot/worktree-removals.jsonl" 2>/dev/null; then
+  :
+else
+  fail "clean empty-branch removal has no removed record in $XDG_RUNTIME_DIR/autopilot/worktree-removals.jsonl"
+fi
 
 # A branch with commits is preserved; occupied suffixes are skipped.
 id_commits=01M9RGEMT45SDZMXAA0STQQ23C
@@ -185,4 +192,68 @@ else
 fi
 [[ "$out_commits" == *"\"branch\":\"$committed_branch-3\""* ]]
 git -C "$repo" show-ref --verify --quiet "refs/heads/$committed_branch"
+
+# Leftover files: a worktree with uncommitted changes, an untracked file, or a
+# non-build-artifact ignored file is kept, its branch is left alone, and the
+# dispatch takes a suffixed branch name (with a skipped audit record).
+dirty_repo="$sandbox/dirty-repo"
+git init -q "$dirty_repo"
+printf 'tracked\n' > "$dirty_repo/tracked.txt"
+printf 'local.log\n' > "$dirty_repo/.gitignore"
+git -C "$dirty_repo" add tracked.txt .gitignore
+git -C "$dirty_repo" -c user.email=t@t -c user.name=t commit -q -m base
+git -C "$dirty_repo" update-ref refs/remotes/origin/develop HEAD
+removal_log="$XDG_RUNTIME_DIR/autopilot/worktree-removals.jsonl"
+log_has_both() { # <log> <substr1> <substr2>
+  [ -f "$1" ] || return 1
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      *"$2"*) case "$line" in *"$3"*) return 0 ;; esac ;;
+    esac
+  done < "$1"
+  return 1
+}
+
+# (a) tracked file modified but not committed
+id_dirty=01M9RGEMT45SDZMXAA0STQQ30C
+dirty_branch=feat/0stqq30c
+git -C "$dirty_repo" branch "$dirty_branch"
+wt_dirty="$sandbox/hetero-wt/dirty-a"
+git -C "$dirty_repo" worktree add -q "$wt_dirty" "$dirty_branch"
+printf 'changed\n' >> "$wt_dirty/tracked.txt"
+out_dirty="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_dirty" --repo-root "$dirty_repo" 2>"$sandbox/dirty-a.err")"
+if grep -Fxq 'changed' "$wt_dirty/tracked.txt"; then :; else fail "(a) dirty: modification was not kept"; fi
+if git -C "$dirty_repo" show-ref --verify --quiet "refs/heads/$dirty_branch"; then :; else fail "(a) dirty: old branch was deleted"; fi
+if [[ "$out_dirty" == *"\"branch\":\"$dirty_branch-2\""* ]]; then :; else fail "(a) dirty: expected $dirty_branch-2, got $out_dirty"; fi
+if log_has_both "$removal_log" "$wt_dirty" "$id_dirty"; then :; else fail "(a) dirty: removal log missing path+ticket"; fi
+
+# (b) only an untracked file
+id_untracked=01M9RGEMT45SDZMXAA0STQQ31C
+untracked_branch=feat/0stqq31c
+git -C "$dirty_repo" branch "$untracked_branch"
+wt_untracked="$sandbox/hetero-wt/untracked-b"
+git -C "$dirty_repo" worktree add -q "$wt_untracked" "$untracked_branch"
+printf 'stray\n' > "$wt_untracked/stray.txt"
+out_untracked="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_untracked" --repo-root "$dirty_repo" 2>"$sandbox/untracked-b.err")"
+if [ -f "$wt_untracked/stray.txt" ]; then :; else fail "(b) untracked: untracked file was not kept"; fi
+if git -C "$dirty_repo" show-ref --verify --quiet "refs/heads/$untracked_branch"; then :; else fail "(b) untracked: old branch was deleted"; fi
+if [[ "$out_untracked" == *"\"branch\":\"$untracked_branch-2\""* ]]; then :; else fail "(b) untracked: expected $untracked_branch-2, got $out_untracked"; fi
+if log_has_both "$removal_log" "$wt_untracked" "$id_untracked"; then :; else fail "(b) untracked: removal log missing path+ticket"; fi
+
+# (c) only a git-ignored file that is not a build artifact
+id_ignored=01M9RGEMT45SDZMXAA0STQQ32C
+ignored_branch=feat/0stqq32c
+git -C "$dirty_repo" branch "$ignored_branch"
+wt_ignored="$sandbox/hetero-wt/ignored-c"
+git -C "$dirty_repo" worktree add -q "$wt_ignored" "$ignored_branch"
+printf 'ignored\n' > "$wt_ignored/local.log"
+out_ignored="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_ignored" --repo-root "$dirty_repo" 2>"$sandbox/ignored-c.err")"
+if [ -f "$wt_ignored/local.log" ]; then :; else fail "(c) ignored: ignored file was not kept"; fi
+if git -C "$dirty_repo" show-ref --verify --quiet "refs/heads/$ignored_branch"; then :; else fail "(c) ignored: old branch was deleted"; fi
+if [[ "$out_ignored" == *"\"branch\":\"$ignored_branch-2\""* ]]; then :; else fail "(c) ignored: expected $ignored_branch-2, got $out_ignored"; fi
+if log_has_both "$removal_log" "$wt_ignored" "$id_ignored"; then :; else fail "(c) ignored: removal log missing path+ticket"; fi
+
+# Also assert a skipped record for the kept case above.
+if grep -q '"outcome":"skipped"' "$removal_log" 2>/dev/null; then :; else fail "(a-c) kept worktree has no skipped record"; fi
 finalize_test

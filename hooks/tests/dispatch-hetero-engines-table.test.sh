@@ -13,6 +13,13 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off
 export AUTOPILOT_LOCAL_SLOTS_CMD='printf %s '\''{"free":0,"draining":false}'\''' # Prevent inherited host endpoint dispatches in this suite.
 export DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0
 export AUTOPILOT_STRIKE_WRITER=off ENGINE_CAPABILITY_DIR="$TEST_TMP/capability"
+# Same probe as codex-effort-cap.test.sh: a host whose kernel forbids unprivileged
+# user namespaces fails the bwrap home-deny probe, and every non-Claude dispatch
+# would then die with exit 2 before the preflight assertions run. Disable the deny
+# sandbox ONLY when bwrap cannot start; the capacity-admission assertions still run.
+if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
+  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+fi
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/bin" "$ENGINE_CAPABILITY_DIR"
 
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
@@ -50,7 +57,7 @@ burn_table() {
 run_case() {
   local name="$1" table="$2" pace="$3"; shift 3
   local runs="$TEST_TMP/runs-$name"; mkdir -p "$runs"
-  OUT="$(cd "$SBX" && env AUTOPILOT_PACE_FILE="$pace" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" AUTOPILOT_ENGINES_TABLE="$table" AUTOPILOT_BURN_MORE="$TEST_TMP/burn.json" \
+  OUT="$(cd "$SBX" && env AUTOPILOT_LOCAL_FALLBACK_PRESET=null AUTOPILOT_PACE_FILE="$pace" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" AUTOPILOT_ENGINES_TABLE="$table" AUTOPILOT_BURN_MORE="$TEST_TMP/burn.json" \
     "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$TEST_TMP/bin/grok" --agy-bin "$TEST_TMP/bin/agy" \
     --branch "feat/table-$name" --prompt-file "$PROMPT" "$@" </dev/null 2>"$TEST_TMP/$name.err")"
   RC=$?
@@ -93,7 +100,7 @@ LOCAL_PACE_RUNS="$TEST_TMP/runs-local-first"; mkdir -p "$LOCAL_PACE_RUNS"
 : > "$RUNNER_CALLS"
 LOCAL_TABLE="$TEST_TMP/local-first-engines.json"
 fresh_table "$LOCAL_TABLE" '[{"harness":"agy","model":"gemini-4-hydrogen-low","availability":"已用完","suggest":"不派"},{"harness":"grok","model":"grok-4.7","availability":"可用","suggest":"派"}]'
-OUT="$( (export PATH="$TEST_TMP/bin:$PATH"; cd "$SBX" && env AUTOPILOT_PACE_FILE="$PACE" AUTOPILOT_DISPATCH_RUNS_DIR="$LOCAL_PACE_RUNS" AUTOPILOT_ENGINES_TABLE="$LOCAL_TABLE" AUTOPILOT_BURN_MORE="$BURN" \
+OUT="$( (export PATH="$TEST_TMP/bin:$PATH"; cd "$SBX" && env AUTOPILOT_LOCAL_FALLBACK_PRESET=null AUTOPILOT_PACE_FILE="$PACE" AUTOPILOT_DISPATCH_RUNS_DIR="$LOCAL_PACE_RUNS" AUTOPILOT_ENGINES_TABLE="$LOCAL_TABLE" AUTOPILOT_BURN_MORE="$BURN" \
   ANTHROPIC_COMPATIBLE_BASE_URL=https://example.invalid ANTHROPIC_COMPATIBLE_AUTH_TOKEN=test-token \
   "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$TEST_TMP/bin/grok" --agy-bin "$TEST_TMP/bin/agy" \
   --branch feat/table-local-first --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/local-first.err") )"

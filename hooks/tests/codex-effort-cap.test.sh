@@ -99,7 +99,9 @@ run_codex codex-explicit --runner codex --model gpt-5.3-codex-spark --effort xhi
 assert_contains "$(cat "$CODEX_ARGV")" 'model_reasoning_effort="xhigh"' 'case 2: explicit xhigh wins'
 
 # 3. Auto with no named model takes Codex from the pace fixture, then caps effort.
-run_codex codex-auto --runner auto
+# AUTOPILOT_LOCAL_FALLBACK_PRESET=null skips the implicit local probe (saturated local
+# engine would go straight to grok); this case exercises the pace-ranking path.
+AUTOPILOT_LOCAL_FALLBACK_PRESET=null run_codex codex-auto --runner auto
 assert_contains "$OUT" 'pace: chose codex' 'case 3: pace input selects codex'
 assert_contains "$(cat "$CODEX_ARGV")" 'model_reasoning_effort="low"' 'case 3: auto codex effort is low'
 

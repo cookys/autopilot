@@ -31,14 +31,19 @@ AUTHOR="$REPO_ROOT/scripts/dispatch-author.sh"
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"; $GIT -C "$SBX" init -q; $GIT -C "$SBX" commit -q --allow-empty -m base
 
-# Stub claude: appends argv (one per line) and the parent variable to $STUB_LOG, answers with a plain line.
+# Stub claude: appends argv (one per line) and the parent variable to the log file
+# named in .stub-log-path, next to the stub. The rails spawn workers under env -i
+# plus a fixed allowlist, so STUB_LOG no longer reaches the stub; the test writes
+# the per-case log path into that file before each dispatch instead.
 BINDIR="$TEST_TMP/bin"; mkdir -p "$BINDIR"
 cat > "$BINDIR/claude" <<'EOS'
 #!/usr/bin/env bash
+_stub_log_path="$(cat "$(dirname "$0")/.stub-log-path" 2>/dev/null)" || exit 1
+[ -n "$_stub_log_path" ] || exit 1
 {
   printf 'ARGV:'; printf ' %s' "$@"; printf '\n'
   printf 'PARENT:%s\n' "${AUTOPILOT_PARENT_SESSION_ID-<unset>}"
-} >> "${STUB_LOG:?}"
+} >> "$_stub_log_path"
 cat >/dev/null
 echo "ok"
 exit 0
@@ -54,9 +59,12 @@ UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 run_case() { # <name> <runs> <log> <parent-or-empty> <cmd...>
   local name="$1" runs="$2" log="$3" parent="$4"; shift 4
   mkdir -p "$runs"; : > "$log"
+  # The stub reads its log path from $BINDIR/.stub-log-path (see above), not from
+  # the environment; point it at this case's log before dispatching.
+  printf '%s\n' "$log" > "$BINDIR/.stub-log-path"
   local -a envs=()
   [ -n "$parent" ] && envs=(CLAUDE_CODE_SESSION_ID="$parent")
-  ( cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT AUTOPILOT_DISPATCH_RUNS_DIR="$runs" STUB_LOG="$log" \
+  ( cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
       ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_AUTH_TOKEN=test PATH="$BINDIR:$PATH" ${envs[@]+"${envs[@]}"} \
       "$@" >/dev/null 2>&1 ) || true
 }
@@ -102,7 +110,9 @@ done
 LEDGER="$TEST_TMP/detach-ledger.jsonl"
 bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDGER" >/dev/null
 DRUNS="$TEST_TMP/runs-detached"; DLOG="$TEST_TMP/log-detached"; mkdir -p "$DRUNS"; : > "$DLOG"
-( cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT AUTOPILOT_DISPATCH_RUNS_DIR="$DRUNS" STUB_LOG="$DLOG" DISPATCH_DETACH=1 \
+# The stub reads its log path from $BINDIR/.stub-log-path, not the environment.
+printf '%s\n' "$DLOG" > "$BINDIR/.stub-log-path"
+( cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT AUTOPILOT_DISPATCH_RUNS_DIR="$DRUNS" DISPATCH_DETACH=1 \
     ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_AUTH_TOKEN=test PATH="$BINDIR:$PATH" CLAUDE_CODE_SESSION_ID="$PARENT" \
     "$HETERO" --no-verify-tip --runner cc-shim --model MiniMax-M3 --effort high --branch feat/csid-det --prompt-file "$PROMPT" \
     --ledger "$LEDGER" --run-id det-1 --stage implement >/dev/null 2>&1 ) || true

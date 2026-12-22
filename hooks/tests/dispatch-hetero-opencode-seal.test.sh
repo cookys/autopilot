@@ -505,7 +505,7 @@ if ! node - "$MUT3" <<'NODE'
 const fs = require('fs');
 const p = process.argv[2];
 let s = fs.readFileSync(p, 'utf8');
-const oldState = `  EXAM_KEY_PROXY_DIR="$(umask 077; mktemp -d "$seal_tmp_root/dispatch-hetero-ocseal-state-XXXXXX")" || return 1
+const oldState = `  EXAM_KEY_PROXY_DIR="$(umask 077; TMPDIR="$seal_tmp_root" mktemp -d -t dispatch-hetero-ocseal-state-XXXXXX)" || return 1
   if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
     rm -rf -- "$EXAM_KEY_PROXY_DIR"
     EXAM_KEY_PROXY_DIR=""

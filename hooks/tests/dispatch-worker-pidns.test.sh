@@ -520,7 +520,7 @@ if [ "$BWRAP_OK" -eq 1 ]; then
     [ -n "$LOCAL_EP" ] && [ -n "$LOCAL_MODEL" ] || fail "routing-table implementer endpoint/model missing"
     AUTHOR_RUN() { # <script-path> <out-var-file>
       ( unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
-        env "$LOCAL_EP_VAR=http://127.0.0.1:9" "AUTOPILOT_ENDPOINT_${LOCAL_EP^^}_TOKEN=fake-test-token" \
+        timeout 30 env "$LOCAL_EP_VAR=http://127.0.0.1:9" "AUTOPILOT_ENDPOINT_${LOCAL_EP^^}_TOKEN=fake-test-token" \
           AUTOPILOT_TEST_CN_GATE_OFF=1 DISPATCH_QUIET=1 GOV="$1" PROMPT_F="$AUTH_PROMPT" MODEL_V="$LOCAL_MODEL" BIN_V="$AUTH_PROBE" \
           bash "$1" --runner local --model "$LOCAL_MODEL" --prompt-file "$AUTH_PROMPT" \
             --bin "$AUTH_PROBE" --context-window off 2>&1 )
@@ -539,7 +539,7 @@ if [ "$BWRAP_OK" -eq 1 ]; then
           else
             fail "author local sees host-sized process table (inside=$APROCS host=$HOST_PROCS)"
           fi
-          judge_isolated_log "$ARAW"
+          judge_isolated_log "$ARAW" || fail "author local isolation judgment failed (missing PROCS: or OUTSIDE_VISIBLE:0)"
         else
           fail "author local raw log missing: $AOUT"
         fi
@@ -548,22 +548,23 @@ if [ "$BWRAP_OK" -eq 1 ]; then
 
     # negative control: author script without --unshare-pid shares the host PID namespace
     AUTH_MUT_TREE="$TEST_TMP/author-mut-tree"
-    mkdir -p "$AUTH_MUT_TREE/scripts"
-    cp -a "$REPO_ROOT/scripts/." "$AUTH_MUT_TREE/scripts/"
+    timeout 30 mkdir -p "$AUTH_MUT_TREE/scripts"
+    timeout 30 cp -a "$REPO_ROOT/scripts/." "$AUTH_MUT_TREE/scripts/"
     sed_mutant "$AUTHOR" "$AUTH_MUT_TREE/scripts/dispatch-author.sh" 's/ --unshare-pid --die-with-parent/ --die-with-parent/' \
       || fail "author mutant tree sed failed"
     if require_marker_alive "negative control: author local mutant without --unshare-pid" "$OUT_MARK" "$OUT_SLEEP_PID"; then
-      MOUT="$(AUTHOR_RUN "$AUTH_MUT_TREE/scripts/dispatch-author.sh")"
+      MOUT="$(AUTHOR_RUN "$AUTH_MUT_TREE/scripts/dispatch-author.sh")"; MUT_RC=$?
       MRAW="$(printf '%s\n' "$MOUT" | grep '^{' | tail -1 | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).raw_log||"")}catch{}})' )"
-      if [ -z "$MRAW" ] || [ ! -r "$MRAW" ] || [ ! -s "$MRAW" ]; then
+      if [ "$MUT_RC" -ne 0 ] || [ -z "$MRAW" ] || [ ! -r "$MRAW" ] || [ ! -s "$MRAW" ] \
+         || ! grep -q '^PROCS:' "$MRAW" || ! grep -q '^OUTSIDE_VISIBLE:' "$MRAW"; then
         MUT_TAIL="$(printf '%s\n' "$MOUT" | tail -n 5 | tr '\n' ' ')"
-        fail "negative control: author local mutant without --unshare-pid did not run; last output: $MUT_TAIL"
+        fail "突變版沒跑起來: negative control author local mutant without --unshare-pid (rc=$MUT_RC); last 5 lines output: $MUT_TAIL"
       elif ! require_marker_alive "negative control: author local mutant without --unshare-pid" "$OUT_MARK" "$OUT_SLEEP_PID"; then
         :
-      elif judge_isolated_log "$MRAW"; then
-        fail "negative control: author local mutant without --unshare-pid was still judged isolated"
-      else
+      elif grep -q '^OUTSIDE_VISIBLE:1$' "$MRAW"; then
         __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+      else
+        fail "negative control: author local mutant without --unshare-pid did not report OUTSIDE_VISIBLE:1: $(tr '\n' ' ' < "$MRAW")"
       fi
     fi
   fi
@@ -600,9 +601,10 @@ EOF
     chmod +x "$CN_BIN2/claude"
     CN_RUN() { # <bin-dir> <branch> <extra args...>
       local bd="$1" br="$2"; shift 2
+      local rail="${CN_RAIL_SCRIPT:-$HETERO}"
       ( cd "$CN_SBX" && HOME="$CN_HOME" CLAUDE_CONFIG_DIR="$CN_REAL_CLAUDE" TMPDIR="$TEST_TMP" \
           PATH="$bd:$PATH" DISPATCH_QUIET=1 AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_HETERO_SAMPLE_S=1 \
-          "$HETERO" --no-verify-tip --runner claude-native --pin-reason "test fixture" \
+          timeout 30 "$rail" --no-verify-tip --runner claude-native --pin-reason "test fixture" \
             --model claude-sonnet-4-6 --effort low --prompt-file "$CN_PROMPT" \
             --context-window off --branch "$br" "$@" 2>&1 )
     }
@@ -626,6 +628,31 @@ EOF
         else
           fail "claude-native probe report missing: $COUT"
         fi
+      fi
+    fi
+
+    # negative control: claude-native script without --unshare-pid shares the host PID namespace
+    CN_MUT_TREE="$TEST_TMP/cn-mut-tree"
+    timeout 30 mkdir -p "$CN_MUT_TREE"
+    timeout 30 cp -a "$REPO_ROOT/scripts" "$CN_MUT_TREE/scripts"
+    for _d in hooks skills references platforms mods docs src; do
+      [ -e "$REPO_ROOT/$_d" ] && timeout 30 ln -s "$REPO_ROOT/$_d" "$CN_MUT_TREE/$_d"
+    done
+    sed_mutant "$HETERO" "$CN_MUT_TREE/scripts/dispatch-hetero.sh" '/^    --unshare-pid$/d' \
+      || fail "claude-native mutant tree sed failed"
+    if require_marker_alive "negative control: claude-native mutant without --unshare-pid" "$CN_MARK" "$CN_SLEEP_PID"; then
+      timeout 30 rm -f "$CN_REPORT"
+      CN_MUT_OUT="$(CN_RAIL_SCRIPT="$CN_MUT_TREE/scripts/dispatch-hetero.sh" CN_RUN "$CN_BIN2" "feat/cn-mut-pidns-$$")"; CN_MUT_RC=$?
+      if [ "$CN_MUT_RC" -ne 0 ] || [ ! -r "$CN_REPORT" ] || [ ! -s "$CN_REPORT" ] \
+         || ! grep -q '^PROCS=' "$CN_REPORT" || ! grep -q '^OUTSIDE_VISIBLE=' "$CN_REPORT"; then
+        CN_MUT_TAIL="$(printf '%s\n' "$CN_MUT_OUT" | tail -n 5 | tr '\n' ' ')"
+        fail "突變版沒跑起來: negative control claude-native mutant without --unshare-pid (rc=$CN_MUT_RC); last 5 lines output: $CN_MUT_TAIL"
+      elif ! require_marker_alive "negative control: claude-native mutant without --unshare-pid" "$CN_MARK" "$CN_SLEEP_PID"; then
+        :
+      elif grep -q '^OUTSIDE_VISIBLE=1$' "$CN_REPORT"; then
+        __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+      else
+        fail "negative control: claude-native mutant without --unshare-pid did not see OUTSIDE_VISIBLE=1: $(tr '\n' ' ' < "$CN_REPORT")"
       fi
     fi
 

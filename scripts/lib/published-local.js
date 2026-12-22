@@ -9,16 +9,21 @@
 //   - a fleet.model-pool local_engines row has dispatch.endpoint equal to the
 //     name (endpoint column only, never id/model/alias) and the row passed
 //     model-pool's per-row format checks (localEngines drops bad rows);
-//   - the row carries a base_url whose host is an IP literal (hostnames are
-//     never local) in a private range or, with the test-sandbox rules below,
-//     the loopback range;
-//   - when the caller supplies the resolved base_url (resolve-endpoint's
-//     answer), its host and port match the row's base_url exactly.
+//   - the address the dispatch would actually send to is an IP literal (hostnames
+//     are never local) in a private range or, with the test-sandbox rules below,
+//     the loopback range. That address is the caller's resolved base_url when one
+//     is supplied, and otherwise THIS module resolves the endpoint itself through
+//     resolve-endpoint.sh (the same path cn-model-dispatch-gate runs: published
+//     list first, then AUTOPILOT_ENDPOINT_<NAME>_URL in the env or the endpoints
+//     env file). A resolution that fails or yields no address fails closed;
+//   - when the caller supplies the resolved address, its host and port must match
+//     one of the endpoint's published rows exactly.
 // Private ranges: 10/8, 172.16/12, 192.168/16, IPv6 fc00::/7. Loopback
 // (127/8, ::1) is local only in a test sandbox (AUTOPILOT_TEST_POOL_LOOPBACK=1
 // and HOME different from the user's real home), and never for restricted
-// Chinese-family names. In-code endpoint names keep their existing behaviour
-// and are not judged here.
+// Chinese-family names on any row of the endpoint or on the dispatched model
+// name. In-code endpoint names keep their existing behaviour and are not judged
+// here.
 //
 // Address judgment looks at the PARSED address, never the spelling: decimal
 // integers, hex, leading-zero (octal) and short dotted forms, 169.254/16 and
@@ -37,6 +42,9 @@ const RESTRICTED_FAMILIES = Object.freeze(['moonshot', 'zhipu', 'alibaba', 'deep
 const RESTRICTED_KEYWORDS = /moonshot|zhipu|alibaba|deepseek|minimax|qoder/i;
 const LOCAL_RUNNERS = Object.freeze(['cc-shim', 'local']);
 const LANE_VALUE_RE = /^[A-Za-z0-9._-]+$/;
+// The endpoint names resolve-endpoint.sh accepts (its NAME_RE). A name outside
+// it resolves to nothing, so a caller would have to fail closed.
+const ENDPOINT_NAME_RE = /^[A-Za-z0-9_]+$/;
 
 function isLocalRunner(runner) {
   return LOCAL_RUNNERS.includes(String(runner || '').trim().toLowerCase());
@@ -193,43 +201,138 @@ function isInCodeLocalEndpoint(endpoint) {
   return Boolean(needle) && inCodeLocalEndpoints().some((n) => n.toLowerCase() === needle);
 }
 
-// The published row serving <endpoint> by the endpoint column only, or null.
-function publishedRow(endpoint, opts = {}) {
-  const needle = String(endpoint || '').trim().toLowerCase();
-  if (!needle) return null;
+// resolveEndpointAddress(name, env): the SAME endpoint resolution
+// cn-model-dispatch-gate.js runs (scripts/resolve-endpoint.sh in a child), so a
+// caller that has no address of its own still judges where the dispatch would
+// actually send. The child_process require is deferred to the first call:
+// cn-model-dispatch-gate requires this module at load, so a top-level require
+// back through it would cycle. Unusable name, failing spawn or unparseable
+// JSON all give null — the caller then fails closed.
+function resolveEndpointAddress(name, env) {
+  const endpoint = String(name || '').trim();
+  if (!ENDPOINT_NAME_RE.test(endpoint)) return null;
   try {
-    const { list } = modelPool.localEngines('', opts);
-    const hit = list.find((row) => String(row.endpoint).toLowerCase() === needle);
-    return hit || null;
+    const { spawnSync } = require('child_process');
+    const script = path.join(__dirname, '..', 'resolve-endpoint.sh');
+    const r = spawnSync('bash', [script, endpoint], {
+      cwd: process.cwd(),
+      env: { ...(env || process.env) },
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    if (!r || r.error) return null;
+    const line = String(r.stdout || '').split('\n').find((s) => s.startsWith('{'));
+    if (!line) return null;
+    const doc = JSON.parse(line);
+    return doc && typeof doc.base_url === 'string' ? doc.base_url : null;
   } catch {
     return null;
   }
 }
 
-// The shared judgment. `resolvedBaseUrl` (resolve-endpoint's base_url) is
-// compared against the row's base_url when supplied; name-only callers omit
-// it and get the row + address-class judgment.
+// The host-config sources an endpoint name can be pointed at: the process env
+// AUTOPILOT_ENDPOINT_<NAME>_URL, then the endpoints env file
+// (AUTOPILOT_ENDPOINTS_ENV, else <HOME>/.autopilot/endpoints.env — same file and
+// precedence resolve-endpoint.sh's own fallback uses, existing env wins).
+// Returns { url } when a host setting names the endpoint with a non-empty URL,
+// otherwise null. This is the address the host ACTUALLY sends to when it
+// dispatches that name, independent of what the published list says.
+function hostOverrideUrl(name, env) {
+  const up = String(name || '').trim().toUpperCase();
+  if (!up) return null;
+  const key = `AUTOPILOT_ENDPOINT_${up}_URL`;
+  const copy = { ...(env || process.env) };
+  const file = copy.AUTOPILOT_ENDPOINTS_ENV || path.join(copy.HOME || os.homedir(), '.autopilot', 'endpoints.env');
+  try {
+    require('./load-endpoints-env').loadEndpointsEnv({ path: file, env: copy, warn: () => {} });
+  } catch { /* unreadable file: env only */ }
+  const url = copy[key];
+  if (typeof url !== 'string' || url.trim() === '') return null;
+  return { url };
+}
+
+// The published rows serving <endpoint> by the endpoint column only (all of
+// them, rank order), or an empty list. A row for one endpoint can carry any
+// number of model ids; a name-only judgment must see every one, not just the
+// first.
+function publishedRows(endpoint, opts = {}) {
+  const needle = String(endpoint || '').trim().toLowerCase();
+  if (!needle) return [];
+  try {
+    const { list } = modelPool.localEngines('', opts);
+    return list.filter((row) => String(row.endpoint).toLowerCase() === needle);
+  } catch {
+    return [];
+  }
+}
+
+// The published row serving <endpoint> by the endpoint column only, or null.
+function publishedRow(endpoint, opts = {}) {
+  return publishedRows(endpoint, opts)[0] || null;
+}
+
+// True when ANY identifying field of ANY row of <endpoint> — or the model name
+// the dispatch carries — names a restricted Chinese family. A restricted name
+// on loopback is never released by the test-sandbox allowance.
+function endpointRestrictedHit(endpoint, model, opts = {}) {
+  for (const row of publishedRows(endpoint, opts)) {
+    if (restrictedNameHit(row)) return true;
+  }
+  const needle = String(model || '').trim();
+  if (needle && (RESTRICTED_KEYWORDS.test(needle) || RESTRICTED_FAMILIES.includes(familyOfEngine(needle)))) return true;
+  return false;
+}
+
+// The shared judgment. `resolvedBaseUrl` is the address the dispatch would send
+// when the caller supplies a usable one; when it supplies none (name-only
+// callers pass ''), THIS judgment finds it itself: a host-config override
+// (AUTOPILOT_ENDPOINT_<NAME>_URL in the process env or the endpoints env file)
+// names where the host actually points the endpoint and wins, otherwise the
+// endpoint resolves through resolve-endpoint.sh — the same path
+// cn-model-dispatch-gate runs. Either way the verdict looks at the address the
+// dispatch would actually send, never at the list's spelling alone: an
+// address that matches no published row's host and port is not the published
+// local seat, and a resolution that fails or yields no address fails closed
+// (false): an unresolved endpoint is never released as local.
 function isPublishedLocalEndpoint(endpoint, resolvedBaseUrl, opts = {}) {
   const env = (opts && opts.env) || process.env;
   // In-code endpoint names (local-sandbox-endpoints.json) keep their existing
   // behaviour everywhere: this shared judgment only judges published NEW
   // endpoint names, so an in-code name never rides a published row here.
   if (isInCodeLocalEndpoint(endpoint)) return false;
-  const row = publishedRow(endpoint, opts);
-  if (!row || !row.base_url) return false;
-  const rowUrl = parseBaseUrl(row.base_url);
-  if (!rowUrl) return false;
-  const cls = classifyHost(rowUrl.host);
+  const rows = publishedRows(endpoint, opts);
+  if (!rows.length) return false;
+  // A restricted name anywhere on the endpoint (any row's identity, or the
+  // model name the caller carries) is never local, whatever the address.
+  if (endpointRestrictedHit(endpoint, opts && opts.model, opts)) return false;
+  // The address the dispatch would send: a host-config override wins (the
+  // resolver gives the published list priority, so it can never show a
+  // public override); then the caller's resolved URL; then our own resolution.
+  let address = typeof resolvedBaseUrl === 'string' ? resolvedBaseUrl.trim() : '';
+  if (!address) {
+    const override = hostOverrideUrl(endpoint, env);
+    if (override && typeof override.url === 'string' && override.url.trim()) {
+      address = override.url.trim();
+    }
+  }
+  if (!address) address = resolveEndpointAddress(endpoint, env) || '';
+  if (!address) return false;
+  const resolved = parseBaseUrl(address);
+  if (!resolved) return false;
+  // The resolved address must match a published row of this endpoint exactly
+  // (host and port): a host override that points the name somewhere the list
+  // does not describe is not the published local seat.
+  let matched = false;
+  for (const row of rows) {
+    if (!row.base_url) continue;
+    const rowUrl = parseBaseUrl(row.base_url);
+    if (!rowUrl) continue;
+    if (hostKey(resolved.host) === hostKey(rowUrl.host) && resolved.port === rowUrl.port) { matched = true; break; }
+  }
+  if (!matched) return false;
+  const cls = classifyHost(resolved.host);
   if (cls === 'reject') return false;
-  if (cls === 'loopback') {
-    if (restrictedNameHit(row)) return false;
-    if (!isTestSandbox(env)) return false;
-  }
-  if (typeof resolvedBaseUrl === 'string' && resolvedBaseUrl.trim() !== '') {
-    const resolved = parseBaseUrl(resolvedBaseUrl);
-    if (!resolved) return false;
-    if (hostKey(resolved.host) !== hostKey(rowUrl.host) || resolved.port !== rowUrl.port) return false;
-  }
+  if (cls === 'loopback' && !isTestSandbox(env)) return false;
   return true;
 }
 
@@ -240,11 +343,16 @@ function isPublishedLocalEndpoint(endpoint, resolvedBaseUrl, opts = {}) {
 //   - <endpoint> is an in-code local endpoint name;
 //   - some validated local_engines row (all rows, not just the first) has
 //     dispatch.endpoint equal to it AND model, id or alias equal to the name;
-//   - that row's base_url host is private (loopback only under the
-//     test-sandbox proof, via isTestSandbox);
-//   - when AUTOPILOT_ENDPOINT_<NAME>_URL is set, its parsed host is private
-//     too (loopback only under the test-sandbox proof) — a public override
-//     never releases the name;
+//   - the ACTUAL address the dispatch would send is private (loopback only
+//     under the test-sandbox proof, via isTestSandbox). That address is
+//     resolved exactly like the shared judgment: the host-config override
+//     (AUTOPILOT_ENDPOINT_<NAME>_URL in the process env or in the endpoints env
+//     file) wins; otherwise the endpoint resolves through resolve-endpoint.sh,
+//     which takes the published list's address first and falls back to host
+//     config. A resolution that fails or yields nothing is not local; a public
+//     or unusable override never releases the name. This judgment does NOT
+//     require the resolved address to equal the row's base_url (an in-code
+//     endpoint's address may legitimately come from host config alone).
 //   - neither the name nor the row hits a restricted family.
 function isInCodePublishedLocalModel(endpoint, model, opts = {}) {
   const env = (opts && opts.env) || process.env;
@@ -252,39 +360,30 @@ function isInCodePublishedLocalModel(endpoint, model, opts = {}) {
   const needle = String(model || '').trim().toLowerCase();
   if (!name || !needle) return false;
   if (!isInCodeLocalEndpoint(name)) return false;
-  let list;
-  try {
-    list = modelPool.localEngines('', opts).list;
-  } catch {
-    return false;
+  const rows = publishedRows(name, opts);
+  if (!rows.length) return false;
+  // The model name itself must not name a restricted family either.
+  if (RESTRICTED_KEYWORDS.test(needle) || RESTRICTED_FAMILIES.includes(familyOfEngine(needle))) return false;
+  // The actual address first: a public or unresolvable one fails every row.
+  const override = hostOverrideUrl(name, env);
+  let address;
+  if (override) {
+    address = override.url;
+  } else {
+    address = resolveEndpointAddress(name, env) || '';
   }
-  if (!Array.isArray(list) || !list.length) return false;
-  // The env override is judged once, before any row: a public override fails
-  // every row of this endpoint.
-  const override = env[`AUTOPILOT_ENDPOINT_${name.toUpperCase()}_URL`];
-  let overrideClass = null;
-  if (typeof override === 'string' && override.trim() !== '') {
-    const parsed = parseBaseUrl(override);
-    if (!parsed) return false;
-    overrideClass = classifyHost(parsed.host);
-    if (overrideClass === 'reject') return false;
-    if (overrideClass === 'loopback' && !isTestSandbox(env)) return false;
-  }
-  for (const row of list) {
-    if (String(row.endpoint || '').toLowerCase() !== name.toLowerCase()) continue;
+  if (!address) return false;
+  const addressUrl = parseBaseUrl(address);
+  if (!addressUrl) return false;
+  const addressCls = classifyHost(addressUrl.host);
+  if (addressCls === 'reject') return false;
+  if (addressCls === 'loopback' && !isTestSandbox(env)) return false;
+  for (const row of rows) {
     const rowName = String(row.model || '').toLowerCase() === needle
       || String(row.id || '').toLowerCase() === needle
       || (Array.isArray(row.aliases) && row.aliases.some((a) => String(a).toLowerCase() === needle));
     if (!rowName) continue;
-    if (!row.base_url) continue;
-    const rowUrl = parseBaseUrl(row.base_url);
-    if (!rowUrl) continue;
-    const cls = classifyHost(rowUrl.host);
-    if (cls === 'reject') continue;
-    if (cls === 'loopback' && !isTestSandbox(env)) continue;
     if (restrictedNameHit(row)) continue;
-    // The model name itself must not name a restricted family either.
-    if (RESTRICTED_KEYWORDS.test(needle) || RESTRICTED_FAMILIES.includes(familyOfEngine(needle))) continue;
     return true;
   }
   return false;
@@ -315,6 +414,10 @@ module.exports = {
   isTestSandbox,
   isLocalRunner,
   publishedRow,
+  publishedRows,
+  endpointRestrictedHit,
+  resolveEndpointAddress,
+  hostOverrideUrl,
   isPublishedLocalEndpoint,
   isInCodePublishedLocalModel,
   seatLaneValue,

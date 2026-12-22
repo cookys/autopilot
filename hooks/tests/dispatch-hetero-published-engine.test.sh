@@ -282,4 +282,83 @@ node "$LIB/data-class-policy.js" check-lane --lane priv --engine kestrel-2 --end
 assert_eq "$RC" 3 "public AUTOPILOT_ENDPOINT_LLMGW_URL override + kestrel-2 refused"
 unset AUTOPILOT_ENDPOINT_LLMGW_URL
 
+# ---------------------------------------------------------------- negative 13: host-config override to a PUBLIC address
+# The published row is private, but the host points the name somewhere public:
+# the actual address wins everywhere — check-lane refuses, supplier-preflight
+# does not judge it local, and engine selection does not pick it. Same via the
+# endpoints config file (mode 600, regular file — the strictness
+# resolve-endpoint.sh itself enforces).
+write_doc "$(nova_doc "http://127.0.0.1:$GW_PORT")"
+export AUTOPILOT_ENDPOINT_NEW_GW_URL="http://$(ip4 8 8 8 8):9000"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine nova-1 --endpoint new_gw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "env override to public address: check-lane refuses a private roster row"
+node -e 'const s=require(process.argv[1]); process.stdout.write(String(s.isLocalEndpointFor("new_gw","")));' "$LIB/supplier-preflight.js" > "$TEST_TMP/pf13.env"
+assert_contains "$(cat "$TEST_TMP/pf13.env")" "false" "env override to public address: supplier-preflight not local"
+# Engine selection under the override: the published row is no longer a local
+# seat (the actual address is public), so its probe carries no x-lane seat
+# proof, and a selection that would mark it local is caught here — the fake
+# gateway records every request, so an x-lane-marked probe of new_gw while the
+# host points it public fails loudly.
+: > "$HITS_FILE"
+PROBE_OUT="$(probe)"; PROBE_RC=$?
+assert_not_contains "$(cat "$HITS_FILE")" "x-lane=autopilot" "env override to public address: engine selection marks new_gw local nowhere (no x-lane probe)"
+unset AUTOPILOT_ENDPOINT_NEW_GW_URL
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine nova-1 --endpoint new_gw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 0 "env override removed: the private row is allowed again"
+ENDPOINTS_FILE="$TEST_TMP/endpoints-13.env"
+printf 'AUTOPILOT_ENDPOINT_NEW_GW_URL=http://%s:9000\n' "$(ip4 8 8 8 8)" > "$ENDPOINTS_FILE"
+chmod 600 "$ENDPOINTS_FILE"
+export AUTOPILOT_ENDPOINTS_ENV="$ENDPOINTS_FILE"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine nova-1 --endpoint new_gw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "config file override to public address: check-lane refuses"
+node -e 'const s=require(process.argv[1]); process.stdout.write(String(s.isLocalEndpointFor("new_gw","")));' "$LIB/supplier-preflight.js" > "$TEST_TMP/pf13.file"
+assert_contains "$(cat "$TEST_TMP/pf13.file")" "false" "config file override to public address: supplier-preflight not local"
+: > "$HITS_FILE"
+PROBE_OUT="$(probe)"; PROBE_RC=$?
+assert_not_contains "$(cat "$HITS_FILE")" "x-lane=autopilot" "config file override to public address: engine selection marks new_gw local nowhere (no x-lane probe)"
+export AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/no-endpoints.env"
+
+# ---------------------------------------------------------------- negative 14: supplier-preflight given a public baseUrl
+# A preflight that is GIVEN a public baseUrl and names a rostered new endpoint
+# is judged by that baseUrl alone: not local, whatever the name would resolve
+# to on its own. The row's own private address does not release it.
+node -e 'const s=require(process.argv[1]); process.stdout.write(String(s.isLocalEndpointFor("new_gw",process.argv[2])));' "$LIB/supplier-preflight.js" "http://$(ip4 8 8 8 8):9000" > "$TEST_TMP/pf14"
+assert_contains "$(cat "$TEST_TMP/pf14")" "false" "supplier-preflight: public baseUrl + rostered new endpoint is not local"
+node -e 'const s=require(process.argv[1]); process.stdout.write(String(s.isLocalEndpointFor("new_gw",process.argv[2])));' "$LIB/supplier-preflight.js" "http://127.0.0.1:$GW_PORT" > "$TEST_TMP/pf14b"
+assert_contains "$(cat "$TEST_TMP/pf14b")" "true" "supplier-preflight: the row's own private baseUrl is still local"
+
+# ---------------------------------------------------------------- negative 15: llmgw + new model + config file points llmgw public
+# The in-code endpoint keeps its per-gate behaviour, but the ACTUAL address is
+# judged too: a config file that points llmgw at a public address refuses the
+# published new model name (isInCodePublishedLocalModel sees the override).
+write_doc "$(kestrel_doc "http://127.0.0.1:$GW_PORT")"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine kestrel-2 --endpoint llmgw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 0 "llmgw + kestrel-2 allowed without an override"
+LLMGW_FILE="$TEST_TMP/endpoints-15.env"
+printf 'AUTOPILOT_ENDPOINT_LLMGW_URL=http://%s:9000\n' "$(ip4 8 8 8 8)" > "$LLMGW_FILE"
+chmod 600 "$LLMGW_FILE"
+export AUTOPILOT_ENDPOINTS_ENV="$LLMGW_FILE"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine kestrel-2 --endpoint llmgw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "config file points llmgw public: the new model name is refused"
+export AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/no-endpoints.env"
+
+# ---------------------------------------------------------------- negative 16: loopback, first row general, later row or model name restricted
+# The test-sandbox allowance never releases a restricted family name on
+# loopback: cn-gate refuses BEFORE the shared release, scanning every row of
+# the endpoint AND the dispatched model name (a general first row must not
+# hide a restricted second one), and check-lane scans the same. The cn-gate
+# refusal is judged on the address the host actually points the name at: a
+# host-config override to the loopback gateway (the test-sandbox address), so
+# the resolver's roster-priority answer cannot hide it.
+restricted_doc() { # <base_url>: general first row + restricted second row on new_gw
+  printf '{"schema":"fleet.model-pool/1","version":9,"generated_at":"2026-12-23T08:00:00Z","roles":{"implementer":{"cloud":[],"local":["nova-1","qwen5-next"]}},"engine_rules":[],"local_engines":[{"id":"nova-1","model":"nova-1","state":"ok","max_concurrency":3,"free":2,"dispatch":{"endpoint":"new_gw","base_url":"%s","rank":5,"roles":["implementer"],"family":"meta","aliases":[]}},{"id":"qwen5-next","model":"qwen5-next","state":"ok","max_concurrency":3,"free":2,"dispatch":{"endpoint":"new_gw","base_url":"%s","rank":6,"roles":["implementer"],"family":"meta","aliases":[]}}],"role_pools":{"implementer":{"cloud":[],"local":[{"runner":"cc-shim","model":"nova-1","hint":"published"}]}}}' "$1" "$1"
+}
+write_doc "$(restricted_doc "http://127.0.0.1:$GW_PORT")"
+export AUTOPILOT_ENDPOINT_NEW_GW_URL="http://127.0.0.1:$GW_PORT"
+node "$LIB/cn-model-dispatch-gate.js" check --runner cc-shim --model qwen5-next --endpoint new_gw >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 2 "loopback + restricted second row: cn-gate refuses the restricted model name"
+node "$LIB/data-class-policy.js" check-lane --lane priv --engine nova-1 --endpoint new_gw --runner cc-shim >/dev/null 2>&1; RC=$?
+assert_eq "$RC" 3 "loopback + restricted second row: check-lane refuses the general engine too"
+unset AUTOPILOT_ENDPOINT_NEW_GW_URL
+
 finalize_test

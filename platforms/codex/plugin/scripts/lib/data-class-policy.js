@@ -258,14 +258,17 @@ function laneIsPrivate(lane, lanesMap, env = process.env) {
 
 const PRIVATE_ALLOWED_FAMILIES = ['anthropic', 'openai', 'google', 'xai'];
 
-function isLocalEndpointName(endpoint) {
+function isLocalEndpointName(endpoint, model) {
   const k = String(endpoint || '').trim().toLowerCase();
   if (!k) return false;
   if (localEndpoints().some((n) => String(n).toLowerCase() === k)) return true;
   // A published local_engines row counts too, under the shared judgment
-  // (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): name-only, no resolved address
-  // to compare here, so a loopback row needs the test-sandbox proof.
-  return publishedLocal.isPublishedLocalEndpoint(k, '', { env: process.env });
+  // (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): with no address of its own here,
+  // the shared judgment resolves the endpoint itself (published list, then host
+  // config) and judges the address it would actually send to; a loopback row
+  // needs the test-sandbox proof, and every row of the endpoint plus the model
+  // name being judged is scanned for a restricted family name.
+  return publishedLocal.isPublishedLocalEndpoint(k, '', { env: process.env, model: model || '' });
 }
 
 // Private lanes accept a GLM name as local only when it says so (local-glm, glm-5.3-flash); a bare "glm-5.3"
@@ -288,19 +291,19 @@ function isInCodePublishedLocalModel(endpoint, model) {
 }
 
 function privateNameOk(name, endpoint) {
-  if (privateFamilyOk(famOf(name)) || isLocalGlmExplicit(name) || isLocalEndpointName(name)) {
+  if (privateFamilyOk(famOf(name)) || isLocalGlmExplicit(name) || isLocalEndpointName(name, name)) {
     return true;
   }
   if (isInCodePublishedLocalModel(endpoint, name)) return true;
   const ep = String(endpoint || '').trim();
   if (!ep) return false;
-  if (isLocalEndpointName(ep)) {
+  if (isLocalEndpointName(ep, name)) {
     const roster = require('./local-sandbox-roster');
     const hit = roster.find(roster.load(), ep);
     if (hit && hit.rec.private_lane_ok === true) return true;
     // A published local endpoint is local self-hosted hardware by the shared
     // judgment; a published row without a base_url never counts.
-    if (publishedLocal.isPublishedLocalEndpoint(ep, '', { env: process.env })) return true;
+    if (publishedLocal.isPublishedLocalEndpoint(ep, '', { env: process.env, model: name })) return true;
   }
   return false;
 }
@@ -363,8 +366,8 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
         reason: `data-class-lane: restricted lane "${lane || '(missing)'}" refused (no engine)`,
       };
     }
-    const localEp = isLocalEndpointName(endpoint);
-    const publishedEp = Boolean(endpoint) && publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env: process.env });
+    const localEp = isLocalEndpointName(endpoint, names.join(' '));
+    const publishedEp = Boolean(endpoint) && publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env: process.env, model: names.join(' ') });
     const excepted = info.data_class === 'private' && exceptionAllows(runner, names, dataClass);
     // The endpoint receives the prompt whatever the model is called, so it is judged too.
     if (endpoint && !localEp) {
@@ -414,7 +417,7 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
     // Known families (incl. glm, kimi, minimax) pass; an unknown name (a bare runner, a typo) stays refused.
     // A published local endpoint (shared judgment) with a local runner passes
     // an unknown model name the same way — it is local hardware, not a typo.
-    const publishedEp = Boolean(endpoint) && publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env: process.env });
+    const publishedEp = Boolean(endpoint) && publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env: process.env, model: names.join(' ') });
     const bad = names.find((n) => famOf(n) === 'unknown' && !isLocalGlm53(n)
       && !(publishedEp && publishedLocal.isLocalRunner(runner))
       && !(isInCodePublishedLocalModel(endpoint, n) && publishedLocal.isLocalRunner(runner)));

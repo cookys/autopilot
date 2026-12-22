@@ -417,28 +417,41 @@ function check(opts = {}) {
   const family = familyOf(runner, model, endpoint);
   if (env.AUTOPILOT_TEST_CN_GATE_OFF === '1' || !BARRED_FAMILIES.includes(family)) return { allowed: true, family };
   // A published local engine (fleet.model-pool local_engines) counts as local
-  // under the shared judgment, before the in-code roster: the row must match
-  // by the endpoint column, carry a base_url, and the resolved address must
-  // match the row. Restricted names on loopback stay barred.
+  // under the shared judgment, before the in-code roster. Two things happen
+  // here BEFORE that release can fire, because the release must never be the
+  // only look at the address:
+  //   1. the loopback restricted-name refusal below runs FIRST: a published NEW
+  //      endpoint (not in the in-code roster) whose resolved address is loopback
+  //      and whose rows or this dispatch's model name hit a restricted family is
+  //      refused outright — the test-sandbox allowance never releases it, and it
+  //      must not fall through to the raw-loopback path below. Every row of the
+  //      endpoint is judged, not just the first, and so is the model name being
+  //      dispatched (a general first row must not hide a restricted second one);
+  //   2. the shared judgment then sees the resolved address and must match a
+  //      published row's host and port; an unresolved address is not released.
+  // A row that is not a published local endpoint falls through unchanged.
   if (String(endpoint || '').trim() && !String(endpoint).includes('://')) {
-    const resolved = resolveEndpoint(String(endpoint).trim(), env);
+    const epName = String(endpoint).trim();
+    const resolved = resolveEndpoint(epName, env);
     const resolvedUrl = resolved && typeof resolved.base_url === 'string' ? resolved.base_url : '';
-    if (publishedLocal.isPublishedLocalEndpoint(String(endpoint).trim(), resolvedUrl, { env })) {
-      process.stderr.write(`cn-gate: published local endpoint ${String(endpoint).trim()} allowed (gateway/local host)\n`);
-      return { allowed: true, family };
-    }
-    // A published NEW endpoint (not in the in-code roster) whose resolved
-    // address is loopback and whose model or row identity names a restricted
-    // family is refused outright — the test-sandbox allowance never releases
-    // it, and it must not fall through to the raw-loopback path below. A row
-    // that is not a published local endpoint falls through unchanged.
-    const row = publishedLocal.publishedRow(String(endpoint).trim(), { env });
-    if (row && !publishedLocal.isInCodeLocalEndpoint(String(endpoint).trim())) {
-      const host = hostOf(resolvedUrl);
+    // The address the host actually points this name at: a host-config override
+    // (env var or endpoints env file) wins — the resolver gives the published
+    // list priority and can never show the override. This is the address the
+    // loopback judgment below must see.
+    const override = publishedLocal.hostOverrideUrl(epName, env);
+    const effectiveUrl = (override && typeof override.url === 'string' && override.url.trim())
+      ? override.url.trim() : resolvedUrl;
+    const rows = publishedLocal.publishedRows(epName, { env });
+    if (rows.length && !publishedLocal.isInCodeLocalEndpoint(epName)) {
+      const host = hostOf(effectiveUrl);
       if (host && publishedLocal.isLoopbackHost(host)
-        && (publishedLocal.restrictedNameHit(row) || BARRED_FAMILIES.includes(familyOf('', model, String(endpoint).trim())))) {
+        && (publishedLocal.endpointRestrictedHit(epName, model, { env }) || BARRED_FAMILIES.includes(familyOf('', model, epName)))) {
         return { allowed: false, family, cls: 'restricted_operator_loopback', line: refusalLine(family, 'restricted_operator_loopback') };
       }
+    }
+    if (publishedLocal.isPublishedLocalEndpoint(epName, resolvedUrl, { env, model })) {
+      process.stderr.write(`cn-gate: published local endpoint ${epName} allowed (gateway/local host)\n`);
+      return { allowed: true, family };
     }
   }
   const locals = localEndpoints();

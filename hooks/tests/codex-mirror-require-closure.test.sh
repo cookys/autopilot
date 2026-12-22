@@ -45,6 +45,7 @@ const missing = [];
 const OPTIONAL = new Set([
   "scripts/dispatch-tree.js -> ../hooks/cost-tracker-lib.js", // try { require(...) } catch { /* mirror without hooks/ */ }
   "src/status/card-visibility.js -> ../../hooks/runs-watch-autostart", // inside a try block that falls through when the hook is absent
+  "hooks/lib/lease-lib.js -> ../subagent-fleet-task.js", // boundTaskId() wraps it in try/catch and returns null when absent; in the mirror only pm-seat.js requires lease-lib and only uses fleetStateDir, so boundTaskId is never called there
 ]);
 const seen = new Set();
 function resolve(base) {

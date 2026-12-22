@@ -86,7 +86,17 @@ CODEX="$TEST_TMP/codex-stub"
 write_codex "$CODEX"
 CTRL="$TEST_TMP/controller-codex-home"
 mkdir -p "$CTRL/plugins"
-printf '{}\n' > "$CTRL/auth.json"
+# The codex cases below run through dispatch-hetero's pre-start login-copy gate
+# (scripts/lib/login-copy.js), which reads the expiry from the access_token JWT
+# `exp` (Unix seconds) and refuses an unreadable one. Built at runtime (three
+# segments, middle = base64url-encoded exp a few days out); never a hardcoded token.
+node -e '
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const exp = Math.floor(Date.now() / 1000) + 3 * 86400;
+  const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp})}.FAKE-SIGNATURE-NOT-REAL`;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+    tokens: { access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL" } }) + "\n", { mode: 0o600 });
+' "$CTRL/auth.json"
 printf 'model = "controller-only"\n' > "$CTRL/config.toml"
 
 # 1. agy --agy-edit-only + shell → exit 6, names shell, no worktree

@@ -18,8 +18,18 @@ export AUTOPILOT_QUALIFIED_FILE="$TEST_TMP/missing-qualified.json"
 export AUTOPILOT_PACE_FILE="$REPO_ROOT/scripts/fixtures/pace-select/quota-default.json"
 export AUTOPILOT_GROK_PROBE=off
 # Preflight skips codex when ~/.codex/auth.json is missing. The test HOME is empty, so plant a fixture auth or the quota winner never runs.
+# The fixture must also satisfy the pre-start login-copy gate (scripts/lib/login-copy.js), which
+# reads the expiry from the access_token JWT `exp` (Unix seconds) and refuses an unreadable one.
+# Built at runtime (three segments, middle = base64url-encoded exp a few days out); never a
+# hardcoded token string.
 mkdir -p "$HOME/.codex"
-printf '{}\n' > "$HOME/.codex/auth.json"
+node -e '
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const exp = Math.floor(Date.now() / 1000) + 3 * 86400;
+  const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp})}.FAKE-SIGNATURE-NOT-REAL`;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+    tokens: { access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL" } }) + "\n", { mode: 0o600 });
+' "$HOME/.codex/auth.json"
 export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session"
 export DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1

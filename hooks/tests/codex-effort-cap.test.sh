@@ -23,8 +23,19 @@ export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session"
 export AUTOPILOT_QUALIFIED_FILE="$TEST_TMP/missing-qualified.json"
 fresh_pace_fixture "$REPO_ROOT/scripts/fixtures/pace-select/quota-default.json" "$TEST_TMP/quota-default.fresh.json"
 export AUTOPILOT_PACE_FILE="$TEST_TMP/quota-default.fresh.json"
-# engine-preflight skips codex without a non-empty auth file; a placeholder keeps the test independent of the host login
-mkdir -p "$TEST_TMP/codex-home"; echo '{}' > "$TEST_TMP/codex-home/auth.json"; export CODEX_HOME="$TEST_TMP/codex-home"
+# engine-preflight skips codex without a non-empty auth file; a placeholder keeps the test independent of the host login.
+# The pre-start login-copy gate (scripts/lib/login-copy.js) also reads the access_token JWT `exp`
+# (Unix seconds) and refuses an unreadable one, so the placeholder carries one — built at runtime
+# (three segments, middle = base64url-encoded exp a few days out), never a hardcoded token string.
+mkdir -p "$TEST_TMP/codex-home"
+node -e '
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const exp = Math.floor(Date.now() / 1000) + 3 * 86400;
+  const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp})}.FAKE-SIGNATURE-NOT-REAL`;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+    tokens: { access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL" } }) + "\n", { mode: 0o600 });
+' "$TEST_TMP/codex-home/auth.json"
+export CODEX_HOME="$TEST_TMP/codex-home"
 export DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 

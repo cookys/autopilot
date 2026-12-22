@@ -1412,6 +1412,39 @@ STUB
   unset WORKER_SID
 }
 
+# ps that ignores TERM is hard-killed at the deadline, still unknown (rc 2)
+# within 4s. Negative control: without -s KILL the outer 4s wrapper times it
+# out (rc 124/137 and elapsed >= 4s), so both checks turn red.
+assert_runner_tree_ps_term_ignored_hard_killed() {
+  rt_load_functions
+  local stubdir="$TEST_TMP/rt-ps-term" pidfile="$TEST_TMP/rt-ps-term.pid"
+  mkdir -p "$stubdir"; : > "$pidfile"
+  cat > "$stubdir/ps" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$\$" > "$pidfile"
+trap '' TERM
+exec sleep 60
+STUB
+  chmod +x "$stubdir/ps"
+  WORKER_SID="12345"
+  local saved="$PATH" out rc start elapsed pp
+  export -f _runner_tree_live_pids
+  PATH="$stubdir:$PATH"
+  start="$(rt_now_ms)"
+  out="$(WORKER_SID="$WORKER_SID" timeout -k 1s 4s bash -c '_runner_tree_live_pids $((SECONDS + 2))' 2>/dev/null)"; rc=$?
+  elapsed=$(( $(rt_now_ms) - start ))
+  PATH="$saved"
+  export -n _runner_tree_live_pids 2>/dev/null || true
+  pp="$(tr -d '[:space:]' < "$pidfile" 2>/dev/null || true)"
+  [ -n "$pp" ] && kill -9 "$pp" 2>/dev/null || true
+  assert_eq "$rc" "2" "runner tree TERM-ignoring ps: hard-killed timeout is unknown (rc 2)"
+  assert_eq "$out" "" "runner tree TERM-ignoring ps: emits no pids"
+  if [ "$elapsed" -ge 4000 ]; then
+    fail "runner tree TERM-ignoring ps: returned after ${elapsed}ms (deadline 2s, bound 4s)"
+  fi
+  unset WORKER_SID
+}
+
 # ps error message is unknown (rc 2), not empty; silent rc 1 is empty (rc 0).
 # Negative control: the silent-empty case returns 0, so rc 2 really comes from
 # the error message; and the wait side staying alive >0.6s proves it does not
@@ -1603,6 +1636,7 @@ STUB
 assert_runner_tree_waits_for_live_child
 assert_runner_tree_no_processes_fast
 assert_runner_tree_hanging_ps_retries_until_cap
+assert_runner_tree_ps_term_ignored_hard_killed
 assert_runner_tree_ps_error_is_unknown
 assert_runner_tree_no_procfs_seam_empty
 assert_runner_tree_ignores_self_and_zombies

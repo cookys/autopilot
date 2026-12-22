@@ -13963,7 +13963,7 @@ _runner_tree_live_pids() {
   fi
   [ "$tmo" -ge 1 ] || tmo=1
   errf="$(mktemp -t dispatch-hetero-pserr-XXXXXX 2>/dev/null)" || return 2
-  out="$(timeout "$tmo" ps -o pid=,stat= -s "$sid_want" 2>"$errf")"
+  out="$(timeout -s KILL "$tmo" ps -o pid=,stat= -s "$sid_want" 2>"$errf")"
   rc=$?
   err="$(<"$errf")"
   rm -f "$errf" 2>/dev/null || true

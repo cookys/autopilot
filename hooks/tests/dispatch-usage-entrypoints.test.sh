@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # dispatch_usage/1 through the four REAL entry scripts (dispatch-hetero / -review / -author / -plan-review),
 # each driven with a fake engine and a per-case temp state dir, so the task id and the tokens land on the
 # same ledger row through the entry's own propagation — not hand-set env around the writer. A sibling unit
@@ -6,13 +7,27 @@
 # dirs; the host ledger is never touched. Suite target: well under 120s.
 . "$(dirname "$0")/lib.sh"
 
+SHM_TMP="$(mktemp -d -p /dev/shm usage-entry-XXXXXX)"
+cleanup_usage_entry_tmp() {
+  local rc=$?
+  [ "$BASHPID" = "$__TEST_TOP_BASHPID" ] || return 0
+  kill "${BROKER_PID:-}" 2>/dev/null || true
+  cleanup_test_tmp
+  if [ -n "${SHM_TMP:-}" ]; then
+    chmod -R u+w "$SHM_TMP" 2>/dev/null || true
+    rm -rf "$SHM_TMP"
+  fi
+  return "$rc"
+}
+trap cleanup_usage_entry_tmp EXIT
+
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR"
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/engine-capability"; mkdir -p "$ENGINE_CAPABILITY_DIR"
 export DISPATCH_QUIET=1
-export TMPDIR="$(mktemp -d -p /dev/shm usage-entry-tmp-XXXXXX)"
-export AUTOPILOT_DISPATCH_RUNS_DIR="$(mktemp -d -p /dev/shm usage-entry-runs-XXXXXX)"
+export TMPDIR="$(mktemp -d -p "$SHM_TMP" tmp-XXXXXX)"
+export AUTOPILOT_DISPATCH_RUNS_DIR="$(mktemp -d -p "$SHM_TMP" runs-XXXXXX)"
 export ANTHROPIC_BASE_URL="http://127.0.0.1:9/v1" ANTHROPIC_AUTH_TOKEN="FAKE-entry-token-must-not-leak"
 # Fleet stub: the rails must never reach the real courier, and stage-event / child-event
 # callers use $FLEET_BIN (not PATH). task progress exits 0 (stage-event then keeps going);
@@ -38,15 +53,15 @@ export FT_TASK="01MAEPGP85TKCD7WFZ6F7AC359"
 
 eq() { assert_eq "$2" "$1" "$3"; }
 # One temp state dir per case; the ledger reader below takes the LAST row per run_id.
-fresh_state() { export AUTOPILOT_STATE_DIR="$(mktemp -d -p /dev/shm usage-entry-state-XXXXXX)"; }
+fresh_state() { export AUTOPILOT_STATE_DIR="$(mktemp -d -p "$SHM_TMP" state-XXXXXX)"; }
 last_rows() { cat "$AUTOPILOT_STATE_DIR"/dispatch-usage-*.jsonl 2>/dev/null | node -e '
   const last = new Map();
   for (const l of require("fs").readFileSync(0, "utf8").split("\n").filter(Boolean)) { const r = JSON.parse(l); last.set(r.run_id, l); }
   for (const l of last.values()) console.log(l);' ; }
 nrows() { last_rows | grep -c . || true; }
-# row_get <n> <js expression over r> -> value as a string ("null" for null)
+# row_get <n> <js expression over r> -> value as a string ("null" for explicit null, "undefined" for a missing field)
 row_get() {
-  last_rows | sed -n "${1}p" | node -e 'const r = JSON.parse(require("fs").readFileSync(0, "utf8")); const v = eval(process.argv[1]); process.stdout.write(v === null || v === undefined ? "null" : (typeof v === "object" ? JSON.stringify(v) : String(v)));' "$2"
+  last_rows | sed -n "${1}p" | node -e 'const r = JSON.parse(require("fs").readFileSync(0, "utf8")); const v = eval(process.argv[1]); process.stdout.write(v === undefined ? "undefined" : v === null ? "null" : (typeof v === "object" ? JSON.stringify(v) : String(v)));' "$2"
 }
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 
@@ -178,7 +193,7 @@ eq "agy" "$(row_get 1 r.runner)" "review entry: runner"
 # delegates to dispatch-author.sh with role plan-review. The fake broker answers with a framed log and a
 # usage object; markers are lifted from the wrapped request prompt.
 fresh_state
-SHORT="$(mktemp -d -p /dev/shm usage-entry-sock-XXXXXX)"
+SHORT="$(mktemp -d -p "$SHM_TMP" sock-XXXXXX)"
 export AUTOPILOT_KIMI_BROKER_SOCK="$SHORT/b.sock" AUTOPILOT_KIMI_BROKER_WORK_ROOT="$SHORT/work"
 mkdir -p "$AUTOPILOT_KIMI_BROKER_WORK_ROOT"
 cat > "$TEST_TMP/broker.js" <<'EOS'
@@ -209,7 +224,6 @@ EOS
 # process env at connection time, so a later export in this shell never reaches it.
 export BROKER_INNER_FILE="$TEST_TMP/broker-inner.txt"; printf '%s' 'ok' > "$BROKER_INNER_FILE"
 node "$TEST_TMP/broker.js" & BROKER_PID=$!
-trap 'kill $BROKER_PID 2>/dev/null || true; cleanup_test_tmp' EXIT
 for _ in $(seq 1 50); do [ -S "$AUTOPILOT_KIMI_BROKER_SOCK" ] && break; sleep 0.1; done
 [ -S "$AUTOPILOT_KIMI_BROKER_SOCK" ] || fail "kimi fake broker did not listen"
 
@@ -271,7 +285,7 @@ eq "311" "$(row_get 1 r.usage.input_tokens)" "plan-review entry: input_tokens on
 eq "97" "$(row_get 1 r.usage.output_tokens)" "plan-review entry: output_tokens on the task row"
 eq "plan-review" "$(row_get 1 r.role)" "plan-review entry: role"
 eq "kimi" "$(row_get 1 r.runner)" "plan-review entry: runner"
-kill $BROKER_PID 2>/dev/null || true; trap 'cleanup_test_tmp' EXIT
+kill $BROKER_PID 2>/dev/null || true; BROKER_PID=""
 
 # ---------------------------------------------------------------- no-usage paths (real ledger-write path)
 # (a) review codex fake: the rail emits an explicit "usage": null in its result JSON.

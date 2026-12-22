@@ -195,7 +195,8 @@ test('heredoc in substitution is data (rule 3, zsh)', () => {
 });
 
 test('mode off silences the guard', () => {
-  const r = run('nohup scripts/dispatch-review.sh x &', { env: { AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE: 'off' } });
+  assert.strictEqual(run('pkill -f myworker').deny, true);
+  const r = run('pkill -f myworker', { env: { AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE: 'off' } });
   assert.strictEqual(r.deny, false);
 });
 

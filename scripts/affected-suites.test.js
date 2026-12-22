@@ -1189,6 +1189,12 @@ test('negative control: without the new flags no attribution output, no base_rc,
 // ---- BL-0332: lazy require marker and pseudo-edges ----------------------------------------------
 // A mutant is the real selector with one rule switched off; it must select MORE than the real one
 // on the same fixture, which is what shows the case can go red.
+// A mutant copy lives outside scripts/, so every ./lib require must point back at the real
+// files. Rewrite them all by pattern, never a hand-kept list: a new lib require added to
+// affected-suites.js then cannot leave a copy crashing with MODULE_NOT_FOUND.
+function rebaseLibRequires(src, libDir) {
+  return src.replace(/require\((['"])\.\/lib\//g, (_m, q) => `require(${q}${libDir}/`);
+}
 function mutant(replacements) {
   let src = fs.readFileSync(path.join(__dirname, 'affected-suites.js'), 'utf8');
   for (const [from, to] of replacements) {
@@ -1198,10 +1204,7 @@ function mutant(replacements) {
   const md = fs.mkdtempSync(path.join(os.tmpdir(), 'affected-suites-mutant-'));
   MUTANT_DIRS.push(md);
   const f = path.join(md, 'affected-suites.js');
-  // the copy lives outside scripts/, so every ./lib require must point back at the real files
-  let fixed = src.replace("require('./lib/repo-layout.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'repo-layout.js'))})`);
-  fixed = fixed.replace("require('./lib/big-tmp.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'big-tmp.js'))})`);
-  fs.writeFileSync(f, fixed);
+  fs.writeFileSync(f, rebaseLibRequires(src, path.join(__dirname, 'lib')));
   return f;
 }
 const MUTANT_DIRS = [];
@@ -1984,14 +1987,19 @@ test('BL-0434 negative control: a runner whose skip detector returns nothing cou
     assert.ok(src.includes(anchor), 'mutation anchor drifted');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'affected-suites-skip-mut-'));
     const bin = path.join(dir, 'affected-suites.js');
-    const mutated = src.replace(anchor, 'function skipLinesOf(chunks) {\n  return [];\n')
-      .replace("require('./lib/repo-layout.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'repo-layout.js'))})`)
-      .replace("require('./lib/big-tmp.js')", `require(${JSON.stringify(path.join(__dirname, 'lib', 'big-tmp.js'))})`);
+    const mutated = rebaseLibRequires(src.replace(anchor, 'function skipLinesOf(chunks) {\n  return [];\n'), path.join(__dirname, 'lib'));
     assert.notStrictEqual(mutated, src);
     fs.writeFileSync(bin, mutated);
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
     delete env.NODE_TEST_WORKER_ID;
+    // Per-entry TMPDIRs go to asjParent: /fast/<user>/t when writable, else /tmp. On a read-only
+    // /tmp host both are unusable for mkdtemp, so point the selector at a writable short parent
+    // (/dev/shm) when one exists; without one the entry cannot run at all, so skip.
+    if (!env.AUTOPILOT_ASJ_DIR) {
+      try { fs.accessSync('/dev/shm', fs.constants.W_OK); env.AUTOPILOT_ASJ_DIR = '/dev/shm'; }
+      catch { /* no short writable parent */ }
+    }
     const p = spawnSync('node', [bin, '--root', r.dir, '--run', '--files', 'hooks/tests/vac.test.sh'], { encoding: 'utf8', env });
     assert.strictEqual(p.status, 0, p.stdout + p.stderr);
     assert.match(p.stdout, /summary: 1 run, 0 failed\n/);
@@ -2118,9 +2126,7 @@ test('real-tree golden: suite output matches origin/develop for twelve file sets
     const original = path.join(dir, 'affected-suites.js');
     const source = execFileSync('git', ['show', 'origin/develop:scripts/affected-suites.js'], { cwd: REAL_ROOT, encoding: 'utf8' });
     // the copy lives outside scripts/, so every ./lib require must point back at the real files
-    let fixed = source.replace("require('./lib/repo-layout.js')", `require(${JSON.stringify(path.join(REAL_ROOT, 'scripts/lib/repo-layout.js'))})`);
-    fixed = fixed.replace("require('./lib/big-tmp.js')", `require(${JSON.stringify(path.join(REAL_ROOT, 'scripts/lib/big-tmp.js'))})`);
-    fs.writeFileSync(original, fixed);
+    fs.writeFileSync(original, rebaseLibRequires(source, path.join(REAL_ROOT, 'scripts', 'lib')));
     const inputs = [
       ['scripts/lib/jsonl-store.js'], ['scripts/project-record.js'], ['hooks/tests/lib.sh'],
       ['skills/dev-flow/SKILL.md'], ['docs/dev/architecture.md'], ['scripts/lib/config-keys.json'],

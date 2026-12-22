@@ -2572,7 +2572,8 @@
       "group": "residue",
       "default": false,
       "readers": [
-        "scripts/lib/residue-config.js"
+        "scripts/lib/residue-config.js",
+        "scripts/affected-suites.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
@@ -2651,13 +2652,14 @@
       "group": "residue",
       "default": false,
       "readers": [
-        "scripts/lib/residue-config.js"
+        "scripts/lib/residue-config.js",
+        "scripts/dispatch-author.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
         "AUTOPILOT_RESIDUE_TMP_PRUNE"
       ],
-      "summary": "Opt-in daily host-wide prune of autopilot temp roots, riding on the automatic reap, and the dispatch startup prune-tmp-residue.sh (default false; set true to enable).",
+      "summary": "Opt-in daily host-wide prune of autopilot temp roots, riding on the automatic reap, and the dispatch startup prune-tmp-residue.sh and dispatch-author author-log cap (default false; set true to enable).",
       "type": "boolean"
     },
     {
@@ -3310,6 +3312,19 @@
       "doc": null,
       "relates": [],
       "note": "Test suite parallelism override for affected-suites --run. Default pool is 2. An explicit --jobs N wins. run.sh and suite-baseline keep their own cap of 6."
+    },
+    {
+      "name": "AUTOPILOT_ASJ_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/affected-suites.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Parent directory for affected-suites per-entry asj.* scratch dirs (default: /fast/<user>/t when writable, else /tmp; chosen parent plus asj.XXXXXX must fit 40 characters). Tests point it at a short scratch parent."
     },
     {
       "name": "AUTOPILOT_POST_MERGE_JOBS",
@@ -8498,9 +8513,10 @@
       "group": "residue",
       "default": null,
       "readers": [
+        "scripts/lib/residue-config.js",
+        "scripts/affected-suites.js",
         "hooks/residue-auto-reap-lib.js",
-        "hooks/residue-auto-reap.js",
-        "scripts/lib/residue-config.js"
+        "hooks/residue-auto-reap.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [

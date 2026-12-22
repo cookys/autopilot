@@ -108,7 +108,7 @@
 #     "resolved_runner": "cc-shim", "endpoint": "<the local endpoint that lists --model>",   # only when --runner local
 #     "model": "...",
 #     "status": "authored|empty_output|precondition_failed|runner_failed|containment_breach|truncated|quota_exhausted|rate_limited",
-#     "raw_log": "<path>",
+#     "raw_log": "<path under the dispatch-runs directory>/author-logs/dispatch-author-log-XXXXXX",
 #     "error": "...",
 #     "selection_source": "explicit_cli|strict_roster",
 #     "selection_path": "<path>|null",
@@ -191,6 +191,10 @@ UPSTREAM_ERROR_SELF_DIR="$_AUTHOR_SELF_DIR"
 # shellcheck source=lib/codeforge-collect.sh
 # Best-effort: a missing helper skips usage collect; it never changes the author result.
 [ -r "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" ] && . "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" || true
+# Unset or plain-/tmp TMPDIR defaults to the host's configured fast scratch disk (lib/fast-tmp.sh:
+# $AUTOPILOT_FAST_ROOT, ~/.config/autopilot/fast-root, else /fast/<user>/tmp) so dispatch temp files
+# never pile up on /tmp. A caller's non-/tmp TMPDIR is kept; no fast root means unchanged.
+[ -r "$_AUTHOR_SELF_DIR/lib/fast-tmp.sh" ] && . "$_AUTHOR_SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 # A TMPDIR that is set but missing is made before anything below uses it (BL-0336); a failure prints its reason and the run carries on.
 if declare -F runs_tmpdir_ensure >/dev/null 2>&1; then runs_tmpdir_ensure || true; fi
 # shellcheck source=/dev/null
@@ -1725,7 +1729,53 @@ timeout_to_ms() {
   return 1
 }
 
-RAW_LOG="$(mktemp -t dispatch-author-log-XXXXXX)"
+# Author logs live under the existing dispatch-runs directory in author-logs/ and are capped to
+# the newest 200 named files when residue.tmp_prune is on (same gate as prune_tmp_residue);
+# only this rail's own dispatch-author-log-XXXXXX format is ever pruned, and default off.
+AUTHOR_LOG_DIR=""
+prune_author_logs() {
+  local dir="$1" name keep=200 cfg enabled
+  [ -d "$dir" ] || return 0
+  cfg="$_AUTHOR_SELF_DIR/lib/residue-config.js"
+  [ -f "$cfg" ] || return 0
+  command -v node >/dev/null 2>&1 || return 0
+  enabled="$(node "$cfg" --field tmp_prune 2>/dev/null)" || return 0
+  [ "$enabled" = "true" ] || return 0
+  while IFS= read -r name; do
+    case "$name" in ''|*/*) continue ;; esac
+    [[ "$name" =~ ^dispatch-author-log-[A-Za-z0-9]{6}$ ]] || continue
+    rm -f -- "${dir%/}/$name" 2>/dev/null || true
+  done < <(
+    find "$dir" -mindepth 1 -maxdepth 1 -type f -name 'dispatch-author-log-??????' -printf '%T@\t%f\n' 2>/dev/null \
+      | LC_ALL=C sort -t $'\t' -k1,1nr -k2,2r \
+      | tail -n +$((keep + 1)) \
+      | cut -f2-
+  )
+}
+RAW_LOG=""
+_author_runs_dir=""
+if declare -F runs_dir_ensure >/dev/null 2>&1 && runs_dir_ensure; then
+  _author_runs_dir="${RUNS_DIR_ENSURED%/}"
+elif [ -n "${AUTOPILOT_DISPATCH_RUNS_DIR:-}" ] && [ ! -L "$AUTOPILOT_DISPATCH_RUNS_DIR" ] \
+     && { [ -d "$AUTOPILOT_DISPATCH_RUNS_DIR" ] || [ ! -e "$AUTOPILOT_DISPATCH_RUNS_DIR" ]; } \
+     && mkdir -p -- "$AUTOPILOT_DISPATCH_RUNS_DIR" 2>/dev/null; then
+  # Explicit caller-selected runs dir (the resolver path itself): usable as the log location even
+  # when the strict manifest-directory check refuses an ancestor it did not create (e.g. sandbox).
+  _author_runs_dir="${AUTOPILOT_DISPATCH_RUNS_DIR%/}"
+fi
+if [ -n "$_author_runs_dir" ]; then
+  _author_log_dir="${_author_runs_dir}/author-logs"
+  if mkdir -p -- "$_author_log_dir" 2>/dev/null && [ -d "$_author_log_dir" ] && [ ! -L "$_author_log_dir" ] && [ -w "$_author_log_dir" ]; then
+    AUTHOR_LOG_DIR="$_author_log_dir"
+    RAW_LOG="$(mktemp "$AUTHOR_LOG_DIR/dispatch-author-log-XXXXXX" 2>/dev/null || true)"
+    [ -n "$RAW_LOG" ] && prune_author_logs "$AUTHOR_LOG_DIR"
+  fi
+  unset _author_log_dir
+fi
+unset _author_runs_dir
+if [ -z "${RAW_LOG:-}" ]; then
+  RAW_LOG="$(mktemp -t dispatch-author-log-XXXXXX)" || { echo "dispatch-author: could not create the raw log" >&2; exit 2; }
+fi
 
 # ── mid-run observability ────────────────────────────────────────────────────
 # Until v2.34.21 this rail was fire-and-forget: the run's identity surfaced only in

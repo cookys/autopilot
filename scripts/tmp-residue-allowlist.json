@@ -276,6 +276,11 @@
   },
   {
    "file": "scripts/dispatch-author.sh",
+   "match": "RAW_LOG=\"$(mktemp \"$AUTHOR_LOG_DIR/dispatch-author-log-XXXXXX\"",
+   "reason": "Author log allocation is under <dispatch runs dir>/author-logs/ (not the temp root); the directory is created privately and old own-format files are pruned to the newest 200."
+  },
+  {
+   "file": "scripts/dispatch-author.sh",
    "match": "CNATIVE_CWD=\"$(mktemp -d -t dispatch-author.XXXXXX)\"",
    "reason": "Bare mktemp -d; removed by cleanup() (EXIT trap) and explicitly after use."
   },
@@ -353,11 +358,6 @@
    "file": "scripts/dispatch-hetero.sh",
    "match": "seed-claude-config.js\" --parent",
    "reason": "Passes the temp root to the seed helper; the dir (registered claude-config-*) is removed right after the worker and in cleanup/abort_dispatch."
-  },
-  {
-   "file": "scripts/affected-suites.js",
-   "match": "const t = process.env.TMPDIR || '/tmp'",
-   "reason": "tmpParent() only reads the temp root to choose the parent of the asj.* directories (allocated and removed by runPool); it allocates nothing itself."
   },
   {
    "file": "scripts/lib/repo-identity.sh",

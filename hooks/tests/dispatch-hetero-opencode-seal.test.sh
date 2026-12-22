@@ -383,7 +383,8 @@ assert_no_new_seal_objects "TERM abort"
 
 # TMPDIR inside the worker worktree: the proxy state dir (fake key, proxy logs, env-fail marker)
 # lives in its own /tmp 0700 dir, not under SANDBOX_TMP, so the worker cannot forge the host-side
-# environment-failure signal. The worker is a no-op stub that looks for proxy-state/env-fail.
+# environment-failure signal. The worker stub tries to create proxy-state/env-fail and exits
+# non-zero so the failure classification is exercised.
 TMPDIR_MARK_STUB="$TEST_TMP/bin/opencode-tmpdir-mark"
 cat > "$TMPDIR_MARK_STUB" <<EOS
 #!/usr/bin/env bash
@@ -394,15 +395,18 @@ cat >/dev/null
 state_dir="\${dir:-.}/.local/state"
 mkdir -p "\$state_dir" 2>/dev/null || true
 found=""
+proxy_state=""
 if [ -d "\$state_dir" ]; then
-  found="\$(find "\$state_dir" -maxdepth 6 -type f -path '*/proxy-state/env-fail' -print -quit 2>/dev/null || true)"
+  proxy_state="\$(find "\$state_dir" -maxdepth 6 -type d -path '*/proxy-state' -print -quit 2>/dev/null || true)"
 fi
-if [ -n "\$found" ]; then printf '1\n' > "\$found" 2>/dev/null || true; fi
+if [ -n "\$proxy_state" ] && printf '1\n' > "\$proxy_state/env-fail" 2>/dev/null; then
+  found=1
+fi
 {
   echo "EXECUTED=1"
   if [ -n "\$found" ]; then echo "MARKER_FOUND=1"; else echo "MARKER_FOUND=0"; fi
 } > "\$state_dir/ocseal-tmpdir-report.txt"
-exit 0
+exit 1
 EOS
 chmod +x "$TMPDIR_MARK_STUB"
 
@@ -412,17 +416,27 @@ TMPDIR_RETAIN_UNTIL="$(( $(date +%s) + 3600 ))"
 TMPDIR_BRANCH="feat/oc-tmpdir-worktree"
 TMPDIR_WT=""
 TMPDIR_WT_INSTANCE=""
+require_tmpdir_wt() {
+  local wt="${1-}" real parent
+  if [ -z "$wt" ] || [ ! -d "$wt" ]; then
+    fail "tmpdir-in-worktree retained worktree missing: $wt"
+    finalize_test
+  fi
+  real="$(realpath "$wt" 2>/dev/null)" || { fail "tmpdir-in-worktree retained worktree cannot be resolved: $wt"; finalize_test; }
+  parent="$(realpath "$WTPARENT" 2>/dev/null)" || { fail "tmpdir-in-worktree WTPARENT cannot be resolved: $WTPARENT"; finalize_test; }
+  case "$real" in
+    "$parent"/*) ;;
+    *) fail "tmpdir-in-worktree retained worktree is not under WTPARENT: $real (parent $parent)"; finalize_test ;;
+  esac
+}
 export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$TMPDIR_RETAIN_OWNER"
 : > "$UP_LOG"
 run_rail_retain "$SCRIPT" "$TMPDIR_BRANCH" "$STUB" "$TMPDIR" \
   "$TMPDIR_RETAIN_OWNER" "$TMPDIR_RETAIN_REASON" "$TMPDIR_RETAIN_UNTIL"
 assert_eq "$RC" "0" "tmpdir-in-worktree retained worktree created (stderr $(tail -c 300 "$TEST_TMP/stderr"))"
 TMPDIR_WT="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 's/.*: "//;s/"$//')"
-if [ -n "$TMPDIR_WT" ] && [ -d "$TMPDIR_WT" ]; then
-  assert_eq "0" "0" "tmpdir-in-worktree retained worktree exists"
-else
-  fail "tmpdir-in-worktree retained worktree missing: $TMPDIR_WT"
-fi
+require_tmpdir_wt "$TMPDIR_WT"
+assert_eq "0" "0" "tmpdir-in-worktree retained worktree exists"
 TMPDIR_WT_HEAD="$(git -C "$TMPDIR_WT" rev-parse HEAD 2>/dev/null || true)"
 TMPDIR_WT_INSTANCE="$(node - "$TMPDIR_WT" <<'NODE'
 const crypto = require('crypto');
@@ -461,11 +475,12 @@ const fs = require('fs');
 const p = process.argv[2];
 let s = fs.readFileSync(p, 'utf8');
 const oldState = `  EXAM_KEY_PROXY_DIR="$(umask 077; mktemp -d "/tmp/dispatch-hetero-ocseal-state-XXXXXX")" || return 1
-  if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! EXAM_KEY_PROXY_DIR="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
+  if ! chmod 0700 "$EXAM_KEY_PROXY_DIR" || ! seal_dir_real="$(realpath "$EXAM_KEY_PROXY_DIR")"; then
     rm -rf -- "$EXAM_KEY_PROXY_DIR"
     EXAM_KEY_PROXY_DIR=""
     return 1
   fi
+  EXAM_KEY_PROXY_DIR="$seal_dir_real"
 `;
 const newState = `  EXAM_KEY_PROXY_DIR="$SANDBOX_TMP/proxy-state"
   mkdir -p -m 0700 "$EXAM_KEY_PROXY_DIR" || return 1
@@ -489,7 +504,8 @@ NODE
 then
   fail "negative control 3 mutation did not apply"
 fi
-rm -rf "$TMPDIR_WT/.local/state"
+require_tmpdir_wt "$TMPDIR_WT"
+rm -rf -- "$TMPDIR_WT/.local/state"
 mkdir -p "$TMPDIR_WT/.local/state"
 : > "$UP_LOG"
 run_rail_retain "$MUT3" "$TMPDIR_BRANCH" "$TMPDIR_MARK_STUB" "$TMPDIR_WT/.local/state" \

@@ -215,8 +215,13 @@ codex_transport_scan_fd_holders() {
   # runs on the NORMAL-exit path of essentially every codex dispatch, so it dominated both
   # production dispatch latency and the 318s test file. Cost is O(host process count), so it
   # got worse under a parallel test pool. Semantics are preserved one-for-one:
-  #   · skip pid 0, 1, the scanning shell ($BASHPID) and its direct children
-  #     (this node process, which inherits the capture fds from the shell)
+  #   · exclude only a fixed set: pid 0, 1, the caller (arg 4, else $BASHPID),
+  #     this node process (process.pid), and node's parent (process.ppid) —
+  #     the $( ) subshell that ran this function when it was invoked that way.
+  #     No child enumeration: a live direct child (e.g. an engine still
+  #     holding a capture fd) is reported, never silently dropped. The old
+  #     _self_children ps listing could only ever see the just-exited ps/tr
+  #     inside $( ), and on a direct call it would exclude live children.
   #   · own-uid only (explicit uid compare, as before — not merely "readdir succeeded")
   #   · skip zombies (they hold no fds and are not live for incomplete-tree)
   #   · match the Linux "path (deleted)" readlink form (orphan_deleted_fd_holder contract)
@@ -225,12 +230,12 @@ codex_transport_scan_fd_holders() {
   # field: a comm containing a space or paren shifted the old `awk '{print $3}'` onto the
   # wrong field, which could misread a live holder as a zombie and skip it — a containment
   # miss, so it is fixed here rather than faithfully reproduced.
-  local _self_children=""
-  _self_children="$(ps -o pid= --ppid "$BASHPID" 2>/dev/null | tr '\n' ' ' || true)"
   node -e '
     const fs = require("fs");
-    const [self, childList, ...paths] = process.argv.slice(1);
-    const excluded = new Set(["0", "1", self, String(process.pid), ...(childList ? childList.split(/\s+/u).filter(Boolean) : [])]);
+    const [caller, ...paths] = process.argv.slice(1);
+    // Fixed exclusion set only: 0, 1, the caller, this node process, and its
+    // parent (the $( ) subshell that invoked the scan). No child enumeration.
+    const excluded = new Set(["0", "1", caller, String(process.pid), String(process.ppid)]);
     const targets = new Set(paths.filter(Boolean).flatMap((p) => [p, `${p} (deleted)`]));
     const uid = process.getuid();
     const hits = new Set();
@@ -251,7 +256,7 @@ codex_transport_scan_fd_holders() {
       }
     }
     process.stdout.write([...hits].sort().map((p) => `${p}\n`).join(""));
-  ' "$caller_pid" "$_self_children" "$stdout_path" "$stderr_path" "$sidecar_path"
+  ' "$caller_pid" "$stdout_path" "$stderr_path" "$sidecar_path"
 }
 
 # Reap remaining members of the worker tree within a fixed cleanup budget (seconds).

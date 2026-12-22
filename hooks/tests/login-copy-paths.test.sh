@@ -377,4 +377,55 @@ set -e
 assert_eq "$PGID_MUT_RC" "143" "pgid: broken copy with slow setsid kills its runner (143)"
 assert_eq "$PGID_SLOW_RC" "0" "pgid: fixed library with slow setsid returns 0"
 
+# ---------- 8. fd-holder scan: fixed exclusion set, no child enumeration ----------
+# codex_transport_scan_fd_holders excludes only a fixed set (0, 1, caller,
+# node process.pid, node process.ppid). The old _self_children ps listing
+# could only ever see just-exited ps/tr inside $( ), and on a direct call it
+# excluded live direct children — an engine still holding a capture fd went
+# unreported. Load the single function and drive it directly.
+FDH_FNS="$TEST_TMP/fdh-fns.sh"
+extract_bash_fn "$REPO_ROOT/scripts/lib/dispatch-author-codex-transport.sh" \
+  codex_transport_scan_fd_holders > "$FDH_FNS"
+# shellcheck disable=SC1091
+. "$FDH_FNS"
+FDH_OUT="$TEST_TMP/fdh.out" FDH_ERR="$TEST_TMP/fdh.err" FDH_SIDE="$TEST_TMP/fdh.sidecar"
+: > "$FDH_OUT" : > "$FDH_ERR" : > "$FDH_SIDE"
+
+# (a) The calling shell itself holds the capture fd; a $( ) call must return
+# empty: the subshell inherits the fd, so only the caller / process.ppid
+# exclusions keep it out. Negative control: drop caller or process.ppid from
+# the `excluded` Set line and the $( ) subshell (holding the inherited fd)
+# is listed, turning this case red.
+exec {fdh_fd}>"$FDH_OUT"
+fdh_caller="$BASHPID"
+FDH_A="$(codex_transport_scan_fd_holders "$FDH_OUT" "$FDH_ERR" "$FDH_SIDE" "$fdh_caller")"
+exec {fdh_fd}>&-
+assert_eq "$FDH_A" "" "fd-holder a: $( ) scan excludes the caller shell holding the capture fd"
+
+# (b) A live background process holds the capture fd and is called directly
+# (no $( )), output redirected to a file. It must be reported by pid.
+# Negative control: restoring the _self_children ps --ppid childList
+# exclusion lists this direct child and drops it from the result, turning
+# this case red.
+FDH_HOLDER="$TEST_TMP/fdh-holder.sh"
+cat > "$FDH_HOLDER" <<'HOLDER'
+#!/usr/bin/env bash
+exec 9>"$1"
+trap 'exit 0' TERM
+while :; do sleep 0.1; done
+HOLDER
+chmod +x "$FDH_HOLDER"
+"$FDH_HOLDER" "$FDH_OUT" &
+FDH_HOLDER_PID=$!
+for _fdh_i in $(seq 1 50); do
+  [ -e "/proc/$FDH_HOLDER_PID/fd/9" ] && break
+  sleep 0.1
+done
+[ -e "/proc/$FDH_HOLDER_PID/fd/9" ] || fail "fd-holder b: background holder never opened the capture fd"
+codex_transport_scan_fd_holders "$FDH_OUT" "$FDH_ERR" "$FDH_SIDE" > "$TEST_TMP/fdh.b.out"
+kill "$FDH_HOLDER_PID" 2>/dev/null || true
+wait "$FDH_HOLDER_PID" 2>/dev/null || true
+assert_contains "$(cat "$TEST_TMP/fdh.b.out")" "$FDH_HOLDER_PID" \
+  "fd-holder b: direct call reports a live background holder"
+
 finalize_test

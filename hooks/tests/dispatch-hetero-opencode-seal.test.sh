@@ -56,6 +56,7 @@ for _i in 1 2 3 4 5 6 7 8 9 10 20 30 40 50; do [ -s "$HOSTPORT_FILE" ] && break;
 HOST_PORT="$(cat "$HOSTPORT_FILE")"
 cleanup_seal() {
   [ "$BASHPID" = "$__TEST_TOP_BASHPID" ] || return 0
+  [ -n "${ABORT_DISPATCH_PID:-}" ] && { kill -TERM "$ABORT_DISPATCH_PID" 2>/dev/null || true; wait "$ABORT_DISPATCH_PID" 2>/dev/null || true; }
   kill "$UP_PID" 2>/dev/null || true
   wait "$UP_PID" 2>/dev/null || true
   [ -n "${MUT1:-}" ] && rm -f -- "$MUT1"
@@ -175,6 +176,77 @@ run_rail() {
   RC=$rc
 }
 
+seal_pid_running() {
+  local pid="$1" stat
+  kill -0 "$pid" 2>/dev/null || return 1
+  stat="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ')"
+  case "$stat" in ''|Z*) return 1 ;; esac
+  return 0
+}
+
+# Host-wide seal residue: snapshot the pre-existing socket dirs and proxy processes so another
+# suite's leftovers (or its live run) do not count; only entries that appear during our runs do.
+snapshot_seal_objects() {
+  local tag="$1"
+  find /tmp -maxdepth 1 -mindepth 1 -name 'dispatch-hetero-ocseal-sock-*' -printf '%f\n' 2>/dev/null | sort > "$TEST_TMP/seal-socks.$tag"
+  pgrep -f -- 'exam-key-proxy.js serve --socket /tmp/dispatch-hetero-ocseal-sock-' 2>/dev/null | sort > "$TEST_TMP/seal-proxies.$tag" || true
+}
+
+assert_no_new_seal_objects() {
+  local label="$1" tag new_socks new_proxies
+  tag="$(printf '%s' "$label" | tr -c 'A-Za-z0-9_-' '-')"
+  snapshot_seal_objects "$tag"
+  new_socks="$(comm -13 "$TEST_TMP/seal-socks.base" "$TEST_TMP/seal-socks.$tag")"
+  new_proxies="$(comm -13 "$TEST_TMP/seal-proxies.base" "$TEST_TMP/seal-proxies.$tag")"
+  if [ -n "$new_proxies" ]; then
+    fail "$label: new proxy process remains: $(printf '%s' "$new_proxies" | tr '\n' ' ')"
+  else
+    assert_eq "0" "0" "$label: no new proxy process"
+  fi
+  if [ -n "$new_socks" ]; then
+    fail "$label: new socket dir remains: $(printf '%s' "$new_socks" | tr '\n' ' ')"
+  else
+    assert_eq "0" "0" "$label: no new socket dir"
+  fi
+}
+
+run_rail_abort_term() {
+  local script="$1" branch="$2" marker="$3"
+  local out_file="$TEST_TMP/abort-out" err_file="$TEST_TMP/abort-err"
+  local dispatched_pid marker_path="" i=0
+  (cd "$SBX" && exec "$script" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor \
+    --opencode-bin "$ABORT_STUB" --prompt-file "$PROMPT" --context-window off --branch "$branch" \
+    --sandbox bwrap --worktree-parent "$WTPARENT") >"$out_file" 2>"$err_file" &
+  dispatched_pid=$!
+  ABORT_DISPATCH_PID="$dispatched_pid"
+  while [ "$i" -lt 600 ]; do
+    marker_path="$(find "$WTPARENT" -maxdepth 4 -name "$marker" -print -quit 2>/dev/null)"
+    [ -n "$marker_path" ] && break
+    seal_pid_running "$dispatched_pid" || break
+    sleep 0.05
+    i=$((i + 1))
+  done
+  if [ -n "$marker_path" ] && seal_pid_running "$dispatched_pid"; then
+    kill -TERM "$dispatched_pid" 2>/dev/null || true
+  else
+    fail "TERM abort: dispatcher never reached the sealed worker (stderr $(tail -c 300 "$err_file" 2>/dev/null))"
+    kill -TERM "$dispatched_pid" 2>/dev/null || true
+  fi
+  i=0
+  while seal_pid_running "$dispatched_pid" && [ "$i" -lt 200 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  if seal_pid_running "$dispatched_pid"; then
+    fail "TERM abort: dispatcher did not exit within 10s"
+    kill -KILL "$dispatched_pid" 2>/dev/null || true
+  fi
+  OUT="$(cat "$out_file" 2>/dev/null || true)"
+  RC=0
+  wait "$dispatched_pid" 2>/dev/null || RC=$?
+  ABORT_DISPATCH_PID=""
+}
+
 # Non-opencode provider is refused before the namespace probe.
 RC=0
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode --model other/vendor-model \
@@ -220,6 +292,7 @@ fi
 
 export AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1
 export EXAM_KEY_PROXY_UPSTREAM="http://127.0.0.1:${HOST_PORT}"
+snapshot_seal_objects base
 : > "$UP_LOG"
 run_rail "$SCRIPT" feat/oc-seal
 assert_eq "$RC" "0" "sealed opencode exits 0 (stderr $(tail -c 300 "$TEST_TMP/stderr"))"
@@ -244,8 +317,7 @@ assert_eq "$UP_N" "1" "upstream saw only the accepted request"
 assert_contains "$(cat "$UP_LOG")" "$SENTINEL" "upstream received the real key"
 FAKE="$(sed -n 's/^FAKE=//p' "$REPORT")"
 assert_not_contains "$FAKE" "$SENTINEL" "stub saw only the fake key"
-if pgrep -f -- "exam-key-proxy.js serve --socket /tmp/dispatch-hetero-ocseal-sock-" >/dev/null; then fail "proxy still running"; else assert_eq "0" "0" "proxy stopped"; fi
-if find /tmp -maxdepth 1 -name 'dispatch-hetero-ocseal-sock-*' 2>/dev/null | grep -q .; then fail "socket dir remains"; else assert_eq "0" "0" "socket dir removed"; fi
+assert_no_new_seal_objects "sealed run"
 
 # Long TMPDIR: the proxy socket lives in its short /tmp dir, so a TMPDIR over 90 chars still works.
 LONG_TMPDIR="$TEST_TMP/tmp/$(printf '%070s' '' | tr ' ' 'l')"
@@ -266,6 +338,27 @@ WT_LINE="$(printf '%s\n' "$OUT" | grep -o '"worktree": "[^"]*"' | head -1 | sed 
 REPORT="$WT_LINE/seal-report.txt"
 assert_contains "$(cat "$REPORT")" 'EXECUTED=1' "long TMPDIR stub actually executed"
 assert_contains "$(cat "$REPORT")" 'LEAK=0' "long TMPDIR stub cannot read the sentinel"
+assert_no_new_seal_objects "long TMPDIR run"
+
+# TERM mid-run: aborting the sealed dispatcher must reap this run's proxy and socket dir.
+ABORT_MARK_NAME="ocseal-abort-entered-$$"
+ABORT_STUB="$TEST_TMP/bin/opencode-abort"
+cat > "$ABORT_STUB" <<EOS
+#!/usr/bin/env bash
+if [ "\$1" = "--version" ]; then echo 1.19.6; exit 0; fi
+dir=""
+while [ \$# -gt 0 ]; do case "\$1" in --dir) dir="\$2"; shift 2 ;; *) shift ;; esac; done
+cat >/dev/null
+: > "\${dir:-.}/$ABORT_MARK_NAME"
+i=0
+while [ "\$i" -lt 300 ]; do sleep 0.05; i=\$((i + 1)); done
+exit 0
+EOS
+chmod +x "$ABORT_STUB"
+: > "$UP_LOG"
+run_rail_abort_term "$SCRIPT" feat/oc-abort-term "$ABORT_MARK_NAME"
+assert_neq "$RC" "0" "TERM abort exits non-zero"
+assert_no_new_seal_objects "TERM abort"
 
 # Negative control 1: keep the sealed empty root and bind a sentinel-bearing fake home into the sandbox.
 MUT1_HOME="$TEST_TMP/mut-home"
@@ -286,6 +379,7 @@ else
   fail "negative control 1 fake home did not go red (report: $(cat "$MUT_REPORT" 2>/dev/null | head -c 200))"
 fi
 rm -f -- "$MUT1"; MUT1=""
+assert_no_new_seal_objects "negative control 1"
 
 # Negative control 2: real key injected into the sandbox env. The env check must go red.
 MUT2="$(mktemp "$REPO_ROOT/scripts/dispatch-hetero.seal-mut2-XXXXXX.sh")"
@@ -302,4 +396,5 @@ else
   fail "negative control real-key env did not go red (report: $(cat "$MUT_REPORT" 2>/dev/null | head -c 200))"
 fi
 rm -f -- "$MUT2"; MUT2=""
+assert_no_new_seal_objects "negative control 2"
 finalize_test

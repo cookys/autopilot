@@ -5,6 +5,7 @@
 import type { Register } from 'claude-code'
 
 import { registerCore, resetCoreStart, startCore } from './core/register'
+import { registerStatusTps } from './core/status-tps'
 import { registerViewer, startViewer } from './viewer/register'
 
 export const LOADED_MODULES = ['core', 'viewer'] as const
@@ -13,6 +14,7 @@ export const LOADED_UI_MODULES: readonly string[] = []
 export const register: Register = on => {
   registerCore(on)
   registerViewer(on)
+  registerStatusTps(on)
   // Fleet 01M8W0SR37: a plugin reload re-runs `register` but not `session.start`; re-arming the lazy
   // start lets the core mod's first fired hook rebuild its session state.
   resetCoreStart()

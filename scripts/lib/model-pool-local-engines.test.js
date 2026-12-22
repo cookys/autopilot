@@ -433,6 +433,50 @@ test('manifest rank 5 llmgw 503 falls through to qwen4_35b_local in the default 
 });
 
 test('manifest llmgw connection refused falls through to qwen4_35b_local within 5 seconds', async () => {
+  const box = sandbox();
+  const qwen4Gw = await startGateway('qwen4-a3b');
+  try {
+    const dead = await startGateway('glimmer-1.5'); const deadPort = dead.port;
+    await new Promise((r) => dead.server.close(r));
+    writeFleetStub(box, writeDoc(box, manifestProbeDoc([
+      llmgwRow({ base_url: url(ip(127, 0, 0, 1), deadPort) }), qwen4Row(qwen4Gw.port),
+    ], [
+      { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
+      { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
+    ])));
+    const started = Date.now();
+    const { stdout, stderr } = await runManifestProbe(box);
+    assert.ok(Date.now() - started < 5000, `elapsed ${Date.now() - started}`);
+    const got = JSON.parse(stdout);
+    assert.equal(got.choose, true, stderr);
+    assert.equal(got.endpoint, 'qwen4_35b_local');
+    assert.match(got.skipped || '', /llmgw=unreachable/);
+  } finally { qwen4Gw.server.close(); }
+});
+
+test('manifest llmgw accepting but never replying falls through to qwen4_35b_local within the probe cap', async () => {
+  const box = sandbox();
+  const hang = http.createServer(() => { /* accept, never answer */ });
+  await new Promise((r) => hang.listen(0, ip(127, 0, 0, 1), r));
+  const qwen4Gw = await startGateway('qwen4-a3b');
+  try {
+    writeFleetStub(box, writeDoc(box, manifestProbeDoc([
+      llmgwRow({ base_url: url(ip(127, 0, 0, 1), hang.address().port) }), qwen4Row(qwen4Gw.port),
+    ], [
+      { runner: 'cc-shim', model: 'qwen4-a3b', hint: 'builtin seat' },
+      { runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' },
+    ])));
+    const started = Date.now();
+    const { stdout, stderr } = await runManifestProbe(box);
+    assert.ok(Date.now() - started < 10000, `elapsed ${Date.now() - started}`);
+    const got = JSON.parse(stdout);
+    assert.equal(got.choose, true, stderr);
+    assert.equal(got.endpoint, 'qwen4_35b_local');
+    assert.match(got.skipped || '', /llmgw=timeout/);
+  } finally { hang.close(); qwen4Gw.server.close(); }
+});
+
+test('manifest llmgw connection refused falls through to qwen4_35b_local within 5 seconds (list names only llmgw)', async () => {
   // List names only llmgw; qwen4_35b_local comes from the in-code endpoint env.
   const box = sandbox();
   const qwen4Gw = await startGateway('qwen4-a3b');
@@ -460,7 +504,7 @@ test('manifest llmgw connection refused falls through to qwen4_35b_local within 
   } finally { qwen4Gw.server.close(); }
 });
 
-test('manifest llmgw accepting but never replying falls through to qwen4_35b_local within the probe cap', async () => {
+test('manifest llmgw accepting but never replying falls through to qwen4_35b_local within the probe cap (list names only llmgw)', async () => {
   // List names only llmgw; qwen4_35b_local comes from the in-code endpoint env.
   const box = sandbox();
   const hang = http.createServer(() => { /* accept, never answer */ });

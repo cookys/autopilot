@@ -2892,6 +2892,12 @@ if ! make_diff_file "$REVIEW_LOG"; then
     process.stdout.write(JSON.stringify({detail:{reason:"git diff failed"}}));
   ')"
 fi
+# An empty diff (0 files) is never sent for review: stop as an escalation before the
+# reviewer, tests or merge run.
+if [ ! -s "${DIFF_FILE:-}" ]; then
+  record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
+  escalate_finish '{"detail":{"reason":"review diff is empty (0 files)"}}'
+fi
 REVIEW_STDOUT="$(mktemp -t ticket-run-review-XXXXXX.out)"
 review_with_retry "$REVIEW_LOG" "$REVIEW_STDOUT"
 LAST_REVIEW="$(review_receipt_path "$VERDICT")"
@@ -3160,9 +3166,14 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   fi
   # Empty delta after FIX-THEN-SHIP (or a round that stood as IMPL_NOOP_EQUIVALENT):
   # nothing changed over the reviewed head, so do not send it for review and do not merge.
-  if [ ! -s "${DIFF_FILE:-}" ] && { [ "$VERDICT" = "FIX-THEN-SHIP" ] || [ "${IMPL_NOOP_EQUIVALENT:-0}" -eq 1 ]; }; then
+  # Any other empty diff stops the same way before review.
+  if [ ! -s "${DIFF_FILE:-}" ]; then
+    record_step "review_r$ROUNDS" "skipped" "" "" "$(now_iso)" "$(now_iso)"
     LAST_REVIEW="$(review_receipt_path "$VERDICT")"
-    escalate_finish '{"detail":{"reason":"round delivered no change over the reviewed head"}}'
+    if { [ "$VERDICT" = "FIX-THEN-SHIP" ] || [ "${IMPL_NOOP_EQUIVALENT:-0}" -eq 1 ]; }; then
+      escalate_finish '{"detail":{"reason":"round delivered no change over the reviewed head"}}'
+    fi
+    escalate_finish '{"detail":{"reason":"review diff is empty (0 files)"}}'
   fi
   REVIEW_STDOUT_R2="$(mktemp -t ticket-run-review-r2-XXXXXX.out)"
   review_with_retry "$REVIEW_LOG_R2" "$REVIEW_STDOUT_R2"

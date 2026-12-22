@@ -2303,7 +2303,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       for (const arg of pathArgs) {
         if (/^(?:\d*[<>])/.test(arg)) continue;
         if (arg === '<' || arg === '>' || arg === '>>' || arg === '2>' || arg === '<<<') continue;
-        if (opaqueAdjacentProtected(arg)) return arg;
+        if (opaqueAdjacentProtected(arg)) { if (!deniedTrigger.has(arg)) deniedTrigger.set(arg, arg); return arg; }
         // namesOnly (01MA2PNGPK87CS0JBGD2CXVKJ3): non-recursive ls/stat name entries and metadata, never file
         // content. A glob match whose final segment resolves into a protected home (e.g. /proc/<pid>/cwd whose
         // target is a seat home) leaks no setting content, so the walk treats such a leaf as a miss. find is
@@ -2337,7 +2337,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const p = expand(arg, cwd);
         // A non-red-line seat account listing names (find without exec/ok/fprint) from its OWN home is allowed.
         if (cmd === 'find' && !segComposed && ownSeatHomeNamesOnly(p, ws)) continue;
-        if (ancestorOfHome(p, homes)) return p;
+        if (ancestorOfHome(p, homes)) { if (!deniedTrigger.has(p)) deniedTrigger.set(p, arg); return p; }
       }
     }
   }

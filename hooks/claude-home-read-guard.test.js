@@ -2566,6 +2566,13 @@ test('deny message names the trigger word and hints when only heredoc text trigg
   assert.equal(call('Bash', { command: 'echo hi > out.txt' }), null);
 });
 
+test('deny message names the root path as trigger word for recursive root searches', () => {
+  const res = call('Bash', { command: 'find / -name x' });
+  denied(res);
+  const msg = res.hookSpecificOutput.permissionDecisionReason;
+  assert.match(msg, /觸發字：\//);
+});
+
 test('deny hint only follows stripped text and handles commit/heredoc spellings', () => {
   const script = path.join(cwd, 'tool.sh');
   fs.writeFileSync(script, `#!/bin/sh\ngrep -r x ${home}/.claude\n`, { mode: 0o755 });

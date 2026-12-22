@@ -535,6 +535,14 @@ function take(argv, i) {
   return next;
 }
 
+// When the repo side decides, say so plainly: the verdict names the repo's data class and the
+// --repo-dir it came from. A bare private/infra label would blame the brief Lane, which may not exist.
+function repoBlockedReason(reason, repoDir, dataClass) {
+  const m = String(reason || '').match(/^data-class-lane: (.*)$/);
+  const detail = m ? m[1] : String(reason || '');
+  return `data-class-lane: repo (${repoDir}) is ${dataClass || 'private'}: ${detail}`;
+}
+
 function main(argv) {
   if (argv.length === 0 || argv[0] === '-h' || argv[0] === '--help') {
     process.stdout.write('usage: data-class-policy.js check --engine E [--model M] [--endpoint EP] --data-class NAME\n');
@@ -577,11 +585,41 @@ function main(argv) {
     }
   }
   if (cmd === 'check-lane') {
-    if (!lane && promptFile) lane = laneFromPromptFile(promptFile);
-    if (!lane && repoDir) lane = laneFromRepo(repoDir);
-    const v = checkLane({ lane, engine, model, endpoint, dataClass: cls, runner }, loadPolicy(), loadLanes());
+    const briefLane = lane || (promptFile ? laneFromPromptFile(promptFile) : '');
+    // With --repo-dir the repo-inferred lane (laneFromRepo) counts too: the stricter of the
+    // brief Lane and the repo wins, and an uninferable repo (no remote, unknown remote) is
+    // private — it must not be outvoted by an internal brief Lane. A --lane-only call keeps
+    // the old single-source behaviour.
+    const repoLane = repoDir ? laneFromRepo(repoDir) : undefined;
+    let effective = briefLane;
+    let repoBlocked = false;
+    let repoDataClass = '';
+    if (repoLane !== undefined) {
+      if (!briefLane) {
+        // No brief Lane to outvote the repo: the repo-inferred seat is the only evidence, so it
+        // decides alone (an uninferable repo gives '' and fails closed as private). An empty
+        // brief Lane used to be treated as private and overrode the repo's internal seat.
+        effective = repoLane;
+        repoBlocked = true;
+        repoDataClass = laneEntry(repoLane, loadLanes()).data_class;
+      } else {
+        const briefInfo = laneEntry(briefLane, loadLanes());
+        const repoInfo = laneEntry(repoLane, loadLanes());
+        const restricted = (e) => e.data_class === 'private' || e.data_class === 'infra';
+        // The stricter side wins: repo private/infra over brief internal; brief private/infra
+        // keeps the brief verdict; both internal keeps the brief verdict.
+        if (restricted(repoInfo) && !restricted(briefInfo)) {
+          effective = repoLane;
+          repoBlocked = true;
+          repoDataClass = repoInfo.data_class;
+        } else {
+          effective = briefLane;
+        }
+      }
+    }
+    const v = checkLane({ lane: effective, engine, model, endpoint, dataClass: cls, runner }, loadPolicy(), loadLanes());
     if (!v.ok) {
-      process.stderr.write(`${v.reason}\n`);
+      process.stderr.write(`${repoBlocked ? repoBlockedReason(v.reason, repoDir, repoDataClass) : v.reason}\n`);
       return 3;
     }
     return 0;

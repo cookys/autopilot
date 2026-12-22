@@ -2503,3 +2503,46 @@ test('redirection does not hide the executed script or interpreter body', () => 
   }
   assert.deepEqual(falseDenies, [], `expected allow but denied:\n${falseDenies.join('\n')}`);
 });
+
+test('wrappers, leading redirections, and substitutions do not hide the executed script body', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'wrap-script-'));
+  const cfg = path.join(home, '.claude', 'settings.json');
+  fs.writeFileSync(path.join(dir, 'tool.sh'), '#!/bin/bash\ngrep -rn SessionStart ~\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'ok.sh'), '#!/bin/bash\necho ok\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'ok.py'), 'print("ok")\n');
+  fs.writeFileSync(path.join(dir, 'ok.js'), `// open('${cfg}','w').write('x')\nconsole.log('ok');\n`);
+  fs.writeFileSync(path.join(dir, 's.py'), `open('${cfg}','w').write('x')\n`);
+  fs.writeFileSync(path.join(dir, 's.js'), `require('fs').writeFileSync('${cfg}', 'x');\n`);
+  const deny = [
+    '(bash tool.sh)', '{ bash tool.sh; }', '! bash tool.sh', 'time bash tool.sh',
+    'bash $(echo x) tool.sh', 'bash \\\ntool.sh',
+    'python3 > o s.py', '> o python3 s.py', 'python3>o s.py', 'python3 < s.py',
+    'node > o s.js', '> o node s.js', 'node>o s.js', 'node < s.js',
+    '> o source tool.sh', '2> o . tool.sh', '> o ./tool.sh', '2>&1 ./tool.sh', 'x=1 > o source tool.sh',
+  ];
+  const misses = [];
+  for (const command of deny) {
+    let result = null;
+    try { result = call('Bash', { command }, {}, dir); } catch { result = null; }
+    if (result?.hookSpecificOutput?.permissionDecision !== 'deny') misses.push(JSON.stringify(command));
+  }
+  assert.deepEqual(misses, [], `expected deny but allowed:\n${misses.join('\n')}`);
+  const allow = [
+    '(bash ok.sh)', '{ bash ok.sh; }', '! bash ok.sh', 'time bash ok.sh',
+    'bash $(echo x) ok.sh', 'bash \\\nok.sh',
+    '(node ok.js)', '{ node ok.js; }', '! node ok.js', 'time node ok.js',
+    'node $(echo x) ok.js', 'node \\\nok.js',
+    'python3 > o ok.py', '> o python3 ok.py', 'python3>o ok.py', 'python3 < ok.py',
+    'node > o ok.js', '> o node ok.js', 'node>o ok.js', 'node < ok.js',
+    '> o source ok.sh', '2> o . ok.sh', '> o ./ok.sh', '2>&1 ./ok.sh', 'x=1 > o source ok.sh',
+    '(cd . && ls)', '{ echo a; echo b; } > o', '! grep -q x o', 'time ls',
+    'echo "$(date)" > o', 'python3 ok.py > o',
+  ];
+  const falseDenies = [];
+  for (const command of allow) {
+    let result = null;
+    try { result = call('Bash', { command }, {}, dir); } catch { result = { hookSpecificOutput: { permissionDecision: 'deny' } }; }
+    if (result !== null) falseDenies.push(command);
+  }
+  assert.deepEqual(falseDenies, [], `expected allow but denied:\n${falseDenies.join('\n')}`);
+});

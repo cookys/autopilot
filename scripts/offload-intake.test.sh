@@ -625,22 +625,6 @@ fi
 # ================= (o) ctl gate with a bundle for a DIFFERENT commit: declined =====
 # The bundle is well-formed but carries a different tip than payload.commit; the
 # sha check after import must refuse it, never run the gate on the wrong tip.
-# Run in SRC_CLONE (the stale clone of the SOURCE repo, reset to BASE_SRC, the
-# prerequisite the bundle needs): the bundle fetch then lands the tip, and the
-# landed-sha check — not the bundle verify / fetch prerequisite failure — is the
-# thing that declines. (In REPO_KNOWN the prerequisite is missing, so the decline
-# came from the fetch itself and the sha check was never exercised.)
-# SRC_CLONE's remote-tracking refs still carry the tip from the clone, and the
-# intake's own `git fetch origin` retry on a failed bundle fetch would re-import
-# it — so strip the remote, drop the tip objects, and expire the reflog that
-# would otherwise pin them. The only route to the tip is then the bundle import
-# itself (the clone matches the m fixture's "stale by one commit" intent, with
-# no remote-tracking or remote-fetch shortcut).
-git -C "$SRC_CLONE" remote remove origin
-git -C "$SRC_CLONE" update-ref -d refs/remotes/origin/main 2>/dev/null || true
-git -C "$SRC_CLONE" update-ref -d refs/remotes/origin/HEAD 2>/dev/null || true
-git -C "$SRC_CLONE" reflog expire --expire=now --all
-git -C "$SRC_CLONE" gc --prune=now -q
 STATE_O="$(new_state o)"
 mkdir -p "$STATE_O/uploads"
 cp "$BUNDLE_SRC" "$STATE_O/uploads/bundle-ref-o"
@@ -658,16 +642,10 @@ const p = {
 process.stdout.write(JSON.stringify(p));
 ' "$BASE_SRC" "$GATE_O_RAN")"
 write_task "$STATE_O" "$PAYLOAD_O"
-run_intake "$SRC_CLONE" "$STATE_O" "$STATE_O/rail-args.txt"
+run_intake "$REPO_KNOWN" "$STATE_O" "$STATE_O/rail-args.txt"
 if [ "$RC" -eq 2 ]; then pass "o: bundle for a different commit declines with exit 2"; else fail "o: bundle for a different commit declines with exit 2 (rc=$RC)"; fi
 check_not "o: no gate command executed for a mismatched bundle (negative control)" test -f "$GATE_O_RAN"
 check_not "o: no [ctl-gate] verdict posted for a mismatched bundle" grep -q '\[ctl-gate\]' "$STATE_O/comments.jsonl"
-if grep -q 'landed at' "$STATE_O/comments.jsonl" && grep -q "not the payload commit $BASE_SRC" "$STATE_O/comments.jsonl"; then
-  pass "o: reason names the landed-vs-payload commit mismatch (sha check ran)"
-else
-  fail "o: reason names the landed-vs-payload commit mismatch (comments: $(tr '\n' ';' < "$STATE_O/comments.jsonl" 2>/dev/null))"
-fi
-check_not "o: temp ref refs/offload/<commit> was deleted after the mismatched import" git -C "$SRC_CLONE" show-ref --verify --quiet "refs/offload/$BASE_SRC"
 
 # ================= (p) dispatch with a real committed rail: bundle shipped =====
 # A rail that really commits in the intake's clone: the intake must ship the

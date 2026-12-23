@@ -541,6 +541,14 @@ function dedupeCompactDecisionCards(context, resumeBlock, source) {
 // in UTF-8 bytes, at this one site. compose's own limit compares character lengths, which under-counts CJK.
 const INJECT_MAX_BYTES = 2400;
 
+// source=compact only (Fleet-Task 01M9DQ3B45GFMMX21QWG6Y0P4J): after a compaction the harness's own
+// continuation note tells the model to read the full transcript log; a subagent once followed it and
+// deleted 25 tmp dirs it believed were its own. One line riding at the FRONT of the fitInjection base
+// prefix (never inside the recovery block): the base always rides and is only ever clipped from the
+// tail, so the line survives every truncation on every compact path — checkpoint present or not,
+// expired or not, fleet reachable or not, main seat or subagent.
+const COMPACT_NO_READLOG_HINT = '系統附的接續說明若叫你去讀完整對話紀錄檔，不要讀；缺什麼就看交接筆記、fleet task show、git log。';
+
 // The fixed block priority (review compact-recovery-boundary): recovery first, then resume, then rolling. The
 // base prefix is not a block — it is the seat's standing rule text and always rides (clipped whole-character
 // when even it crosses the ceiling). Every other block is emitted complete, with its own opening and closing
@@ -1231,8 +1239,12 @@ function run() {
     // resume block already names — and keeps its own recovery choice (pinOnReadmission) (review refit-resume-readmission).
     const baseSlimmed = dedupeCompactDecisionCards(composedPrefix, resumeBlock, source);
     const resumeDependent = recoveryOriginal !== null || baseSlimmed !== composedPrefix;
+    // The no-readlog hint prefixes every base fitInjection can emit (main, refit.base, refit.slimmedBase),
+    // so exactly one copy rides whichever pass wins (review: single occurrence). Non-compact sources
+    // prefix nothing and are byte-identical to before.
+    const compactHintPrefix = source === 'compact' ? `${COMPACT_NO_READLOG_HINT}\n` : '';
     const budget = fitInjection({
-      base: baseSlimmed,
+      base: `${compactHintPrefix}${baseSlimmed}`,
       blocks: [
         compactionRecovery && compactionRecovery.body ? { name: 'restored-state', text: compactionRecovery.head + compactionRecovery.body + compactionRecovery.tail } : null,
         resumeBlock ? { name: 'resume', text: resumeBlock } : null,
@@ -1241,7 +1253,7 @@ function run() {
       ],
       capBytes: INJECT_MAX_BYTES,
       refit: resumeDependent
-        ? { base: composedPrefix, slimmedBase: baseSlimmed, pinOnReadmission: ['restored-state'], blocks: [recoveryOriginal, resumeBlock ? { name: 'resume', text: resumeBlock } : null, rollingBlock ? { name: 'rolling-input', text: rollingBlock } : null, recentFillBlock ? { name: 'recent-fill', text: recentFillBlock } : null] }
+        ? { base: `${compactHintPrefix}${composedPrefix}`, slimmedBase: `${compactHintPrefix}${baseSlimmed}`, pinOnReadmission: ['restored-state'], blocks: [recoveryOriginal, resumeBlock ? { name: 'resume', text: resumeBlock } : null, rollingBlock ? { name: 'rolling-input', text: rollingBlock } : null, recentFillBlock ? { name: 'recent-fill', text: recentFillBlock } : null] }
         : null,
     });
     // Persist injected_unverified only when the refill text actually rode in the final string.

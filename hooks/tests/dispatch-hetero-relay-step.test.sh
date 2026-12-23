@@ -280,15 +280,15 @@ assert_eq "$(relay_field lock)" free "(f) ticket lock already acquirable at the 
 # ---- negative control: the PRE-FIX shape spawns under a held ticket lock -----------------------
 # The review r1 finding (item B): spawned from cleanup() while the ticket-lock fds are still
 # held, the relay races the lock — its flock -n probe fails. The mutant reverts BOTH halves of
-# the fix: (1) the call moves ABOVE the fd-close lines in cleanup() (pre-fix ordering: the spawn
-# happens while the parent still holds the fds), and (2) the spawn becomes synchronous — the
-# subshell runs in the foreground, so the parent's fds are still open when the stub probes. Both
-# are deterministic (the async form would race the parent's fd close: sometimes held, sometimes
-# free — not evidence). The mutant must show lock=held where the shipped script shows lock=free;
-# that red is the evidence the shipped placement is what makes (b) green. The copy lives in
-# scripts/ (the dispatcher resolves lib/*.sh from its own directory) and is deleted by an EXIT
-# trap. Newline-anchored: the 2-space cleanup call must not substring-match the 6/10-space
-# lane_busy calls.
+# the fix: (1) the call moves ABOVE the _ticket_lock_release call in cleanup() (pre-fix
+# ordering: the spawn happens while the parent still holds the fds), and (2) the spawn becomes
+# synchronous — the subshell runs in the foreground, so the parent's fds are still open when
+# the stub probes. Both are deterministic (the async form would race the parent's fd close:
+# sometimes held, sometimes free — not evidence). The mutant must show lock=held where the
+# shipped script shows lock=free; that red is the evidence the shipped placement is what
+# makes (b) green. The copy lives in scripts/ (the dispatcher resolves lib/*.sh from its own
+# directory) and is deleted by an EXIT trap. Newline-anchored: the 2-space cleanup call must
+# not substring-match the 6/10-space lane_busy calls.
 MUT="$REPO_ROOT/scripts/dispatch-hetero-relaylock.$$.sh"
 trap 'rm -f "$MUT"' EXIT
 python3 - "$SCRIPT" "$MUT" <<'PY'
@@ -296,44 +296,38 @@ import sys
 src, dst = sys.argv[1], sys.argv[2]
 text = open(src).read()
 # Index-based anchors (a literal multi-line block is fragile against comment edits). All are
-# newline-anchored at 2-space indent so the 6/10-space lane_busy calls cannot match.
-lock_close = '\n  [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true\n'
-meta_close = '\n  [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true\n'
+# newline-anchored at 2-space indent so the 6/10-space lane_busy calls cannot match. The
+# cleanup release is a single helper call now (_ticket_lock_release, whose body holds the
+# two fd closes); the helper is called from several sites, so take the last one BEFORE the
+# cleanup relay call, not the first occurrence.
+release = '\n  _ticket_lock_release\n'
 call = '\n  fleet_relay_step || true\n'
-for name, a in (("lock_close", lock_close), ("meta_close", meta_close), ("call", call)):
+for name, a in (("call", call),):
     assert text.count(a) == 1, f"anchor {name} not unique ({text.count(a)})"
-i = text.index(lock_close)
+i = text.rindex(release, 0, text.index(call))
 j = text.index(call, i)
-assert i < j, "expected the closes before the call in the shipped script"
-# The lock_close anchor ENDS with '\n' and the meta_close anchor STARTS with '\n': the two
-# close lines share that newline, so text[i + len(lock_close):] begins one character INTO the
-# meta line. Find the meta close's real start instead, and require adjacency.
-meta_at = text.find(meta_close)
-assert meta_at == i + len(lock_close) - 1, "the two close lines are not adjacent"
-closes_end = meta_at + len(meta_close)          # offset just past the meta close's trailing '\n'
-# The shipped block must read: [comments], close, close, [comments], call. Everything between
-# the closes and the call must be comments only, so the swap stays local.
-after_closes = text[closes_end:j]
-assert all(line.lstrip().startswith('#') for line in after_closes.split('\n') if line.strip()), \
-    "unexpected statements between the closes and the call"
-# Mutant 1: pre-fix ordering — the call moves ABOVE the two close lines (spawns under a held
-# lock). The comment block directly above the closes stays with the closes; the comment block
-# directly above the call stays with the call.
-lines_before = text[:i].split('\n')
-cb = len(lines_before) - 1  # index of the line right above the close (may be a comment)
-while cb >= 0 and lines_before[cb].lstrip().startswith('#'):
-    cb -= 1
-# close_block_start is the offset of the first character of the close-comment line (the line
-# after the last non-comment line above the closes).
-close_block_start = len('\n'.join(lines_before[:cb + 1])) + 1 if cb >= 0 else 0
-head = text[:close_block_start]
-closes_with_their_comments = text[close_block_start:closes_end]   # comments + lock close + meta close
-call_comments = after_closes                                       # comments between the closes and the call
+assert i < j, "expected the release before the call in the shipped script"
+# The shipped block must read: release, [comments], lane_after_run_hook, [comments], call.
+# Everything between the release and the call is comments except the single hook line, so
+# the swap stays local: the call (with its comment block) moves above the release, and the
+# hook line plus its comment block keep their shipped order after the release.
+after_release = text[i + len(release):j]
+seg_lines = after_release.split('\n')
+# The call anchor's leading '\n' is consumed by the call anchor itself, so seg_lines
+# holds exactly the lines between the release line and the call line, no trailing ''.
+non_comment = [ln for ln in seg_lines if ln.strip() and not ln.lstrip().startswith('#')]
+assert non_comment == ['  lane_after_run_hook || true'], \
+    f"unexpected statements between the release and the call: {non_comment}"
+hook_at = seg_lines.index('  lane_after_run_hook || true')
+call_comments = '\n'.join(seg_lines[hook_at + 1:]) + '\n' if hook_at + 1 < len(seg_lines) else ''
+hook_block = '\n'.join(seg_lines[:hook_at + 1]) + '\n'
+head = text[:i]                            # everything up to the release line's leading '\n'
 tail_after_call = text[j + len(call):]
-# call_comments starts with ' ' (its leading '\n' was consumed by the meta close's anchor);
-# re-add it so the call line lands on its own line. closes_with_their_comments ends with '\n'.
-mutant = head + call_comments + '\n' + call + closes_with_their_comments + tail_after_call
-assert mutant.count(call) == 1 and mutant.count(lock_close) == 1, "mutant lost an anchor"
+# Mutant 1: pre-fix ordering — the call (with its comment block) moves ABOVE the release
+# (spawns under a held lock). The hook block stays with the release, after it.
+mutant = head + '\n' + call_comments + call.lstrip('\n') + release + hook_block + tail_after_call
+assert mutant.count(call) == 1 and mutant.count(release) == text.count(release), "mutant lost an anchor"
+assert mutant.index(call, len(head)) < mutant.index(release, len(head)), "mutant call is not above the release"
 # Mutant 2: synchronous spawn — the subshell runs in the foreground, so the parent process
 # still holds its fds while the stub probes (deterministic lock=held).
 async_tail = '\n  ) &\n  disown 2>/dev/null || true\n'

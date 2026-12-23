@@ -11134,6 +11134,11 @@ process.stdin.on("end", () => {
       consec_fail=$((consec_fail + 1))
       if [ "$consec_fail" -ge 3 ]; then
         OFFLOAD_WAIT_ERROR="$(printf '%s' "${show_err:-$show_out}" | head -n 1)"
+        # A silent read (no stdout/stderr at all, e.g. killed by the per-read
+        # timeout) must still name the failure: an empty OFFLOAD_WAIT_ERROR
+        # makes ctl_gate report "ended without a verdict" instead of the
+        # three unreadable reads that actually happened.
+        [ -n "$OFFLOAD_WAIT_ERROR" ] || OFFLOAD_WAIT_ERROR="exit code ${read_rc}"
         if [ "$mode" = "ctl_gate" ]; then return 2; fi
         offload_refuse "offload_result_unreadable" "fleet task show ${task_id} failed ${consec_fail} times in a row (last rc=${read_rc}): $OFFLOAD_WAIT_ERROR"
       fi
@@ -11231,8 +11236,8 @@ process.stdin.on("end", () => {
   }
   const comments = t && Array.isArray(t.comments) ? t.comments : [];
   for (const c of comments) {
-    if (c && typeof c.text === "string" && c.text.trim()) lines.push(c.text);
-    else if (typeof c === "string" && c.trim()) lines.push(c);
+    const t = typeof c === "string" ? c : (c && typeof c === "object" ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : "");
+    if (t.trim()) lines.push(t);
   }
   const line = lines.filter((x) => /^\s*\[dispatch:[^\]]+\]/.test(x)).pop();
   if (line) process.stdout.write(line.trim());
@@ -11247,8 +11252,8 @@ process.stdin.on("end", () => {
   const comments = t && Array.isArray(t.comments) ? t.comments : [];
   const lines = [];
   for (const c of comments) {
-    if (c && typeof c.text === "string" && c.text.trim()) lines.push(c.text);
-    else if (typeof c === "string" && c.trim()) lines.push(c);
+    const t = typeof c === "string" ? c : (c && typeof c === "object" ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : "");
+    if (t.trim()) lines.push(t);
   }
   const line = lines.filter((x) => x.trim().startsWith("[offload:json]")).pop();
   if (line) { const m = line.trim().match(/\b[0-9a-f]{64}\b/); if (m) process.stdout.write(m[0]); }
@@ -11792,7 +11797,7 @@ process.stdin.on("end", () => {
     _receipt_status="$(printf '%s' "$receipt_line" | node -e '
 let s = "";
 process.stdin.on("data", (d) => { s += d; });
-process.stdin.on("end", () => { const m = String(s).match(/^\[dispatch:[^\]]+\]\s+\S+\s+(\S+)\s/); if (m) process.stdout.write(m[1]); });' 2>/dev/null)"
+process.stdin.on("end", () => { const m = String(s).match(/^\[dispatch:[^\]]+\]\s+\S+\s+(\S+)(\s|$)/); if (m) process.stdout.write(m[1]); });' 2>/dev/null)"
     if [ "$_receipt_status" = "declined" ]; then
       offload_refuse "offload_remote_failed" "offload task ${task_id} was declined by the build host${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}"
     fi

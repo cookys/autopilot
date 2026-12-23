@@ -192,6 +192,10 @@ function executorScript(w, opts) {
   const showFailPattern = opts.showFailPattern || null;
   const showHangFirst = opts.showHangFirst === true;
   const showRefAfterSuccess = typeof opts.showRefAfterSuccess === 'number' ? opts.showRefAfterSuccess : null;
+  const commentField = opts.commentField === 'body' ? 'body' : 'text';
+  const reasonComment = opts.reasonComment || null;
+  const showSilentFails = opts.showSilentFails === true;
+  const declinedAtEol = opts.declinedAtEol === true;
   return `#!/usr/bin/env node
 'use strict';
 const fs = require('fs');
@@ -210,6 +214,10 @@ const showFails = ${JSON.stringify(showFails)};
 const showFailPattern = ${JSON.stringify(showFailPattern)};
 const showHangFirst = ${JSON.stringify(showHangFirst)};
 const showRefAfterSuccess = ${JSON.stringify(showRefAfterSuccess)};
+const commentField = ${JSON.stringify(commentField)};
+const reasonComment = ${JSON.stringify(reasonComment)};
+const showSilentFails = ${JSON.stringify(showSilentFails)};
+const declinedAtEol = ${JSON.stringify(declinedAtEol)};
 
 const GIT_ID = ${JSON.stringify(GIT_ID)};
 function git(cwd, args) {
@@ -332,14 +340,16 @@ if (args[0] === 'dispatch') {
   const sha = forceNoSha ? '' : (mode === 'nofetch' ? head : head);
   const submittedRunId = payload && payload.run_id ? payload.run_id : 'offload-executor-run';
   const receiptRun = receiptRunId || submittedRunId;
-  if (terminalState) {
+    if (terminalState) {
     // Terminal-state fixture: the remote task is already in a terminal state
     // (state fixture) but carries NO receipt pair — the ctl must refuse
     // offload_remote_failed fast, not wait out the bound.
     fs.writeFileSync(w.stateFile, terminalState);
     fs.writeFileSync(w.receiptLine, '');
     if (receiptStatus === 'declined') {
-      fs.writeFileSync(w.receiptLine, '[dispatch:implementer] ' + receiptRun + ' declined sha=- log=-');
+      fs.writeFileSync(w.receiptLine, declinedAtEol
+        ? '[dispatch:implementer] ' + receiptRun + ' declined'
+        : '[dispatch:implementer] ' + receiptRun + ' declined sha=- log=-');
     }
     process.stdout.write(JSON.stringify({ ok: true, message_id: taskId }) + '\\n');
     process.exit(0);
@@ -407,9 +417,18 @@ if (args[0] === 'task' && args[1] === 'show') {
   fs.writeFileSync(w.showCountFile, String(showN));
   if (showHangFirst && showN === 1) {
     // First read hangs: the wait timeout must kill it and count one failure.
-    process.stderr.write('fleet: task show: hub unreachable\\n');
-    setTimeout(() => process.exit(124), 10000);
+    // Sleep 30s (well past the 1s read cap in this test) and exit 0 with no
+    // output when it finally wakes: the only way the wait recovers is the
+    // per-read cap killing it, so dropping the cap would stall the whole
+    // dispatch for 30s and break the elapsed assertion below.
+    setTimeout(() => process.exit(0), 30000);
     return;
+  }
+  if (showSilentFails) {
+    // Silent read failure: no stdout, no stderr, non-zero rc (the shape a
+    // timeout-killed read leaves). OFFLOAD_WAIT_ERROR must be filled from
+    // the exit code, never left empty for ctl_gate to misread as a verdict.
+    process.exit(124);
   }
   if (showFailPattern) {
     const shouldFail = showFailPattern[(showN - 1) % showFailPattern.length] === 'F';
@@ -449,7 +468,8 @@ if (args[0] === 'task' && args[1] === 'show') {
       fs.writeFileSync(w.ref, 'a'.repeat(64));
     }
   }
-  if (fs.existsSync(w.ref)) comments.push({ text: '[offload:json] ' + fs.readFileSync(w.ref, 'utf8').trim() });
+  if (reasonComment) comments.push({ [commentField]: reasonComment });
+  if (fs.existsSync(w.ref)) comments.push({ [commentField]: '[offload:json] ' + fs.readFileSync(w.ref, 'utf8').trim() });
   // The task body in the real format: title, blank line, one JSON line, and
   // the Fleet-Task trailer fleet appends on creation. stdout is prefixed
   // with two warning lines — the ctl must parse from the first '{'.
@@ -1823,7 +1843,9 @@ test('offload poll: a hung single read is capped and retried, not consuming the 
   assert.strictEqual(res.status, 0, `expected exit 0 after a hung first read is capped\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
   assert.strictEqual(parsed.status, 'committed', combined);
-  assert.ok(elapsed < 20000, `hung read must be capped by the per-read timeout, elapsed=${elapsed}ms`);
+  // The stub sleeps 30s and exits 0 when it wakes, so only the 1s per-read
+  // cap can cut it: without the cap the whole wait would stall for 30s.
+  assert.ok(elapsed < 10000, `hung read must be cut by the per-read timeout, elapsed=${elapsed}ms`);
   const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
   const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
   assert.ok(showLines.length >= 2, `a hung read must be followed by a retry\n${calls}`);
@@ -1842,4 +1864,92 @@ test('offload poll: per-read cap is min(read cap, remaining budget)', () => {
 test('--publish-branch: SSH prompts are forced through the failing askpass helper', () => {
   const src = fs.readFileSync(HETERO, 'utf8');
   assert.match(src, /SSH_ASKPASS=\/bin\/false SSH_ASKPASS_REQUIRE=force/);
+});
+
+// Three silent reads (no stdout, no stderr) must still name the failure:
+// OFFLOAD_WAIT_ERROR falls back to the exit code, so the refusal explains
+// that task show failed instead of carrying an empty tail.
+test('offload poll: three silent task show failures still name the exit code', { timeout: 90000 }, () => {
+  const dir = mk('offload-silent-fails-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', showSilentFails: true, pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-silent-fails');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit when task show fails silently\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.match(`${parsed.error || ''}`, /exit code 124/, `silent failure must fall back to the exit code\n${combined}`);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
+  assert.strictEqual(showLines.length, 3, `exactly 3 wait reads before the wait stops\n${calls}`);
+});
+
+// Parse alignment: a receipt line carried in a comment's body field (not
+// text) must be read by offload_parse_task_doc exactly like by the wait.
+test('offload parse: a receipt line in a body-field comment is accepted', { timeout: 90000 }, () => {
+  const dir = mk('offload-body-receipt-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', commentField: 'body' });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-body-receipt');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `body-field receipt must be accepted\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+});
+
+// Parse alignment: a declined receipt line ending at end-of-line (no
+// trailing sha=/log=) ends the wait, as the wait's own declined test allows.
+test('offload remote failure: a declined receipt ending at end-of-line refuses immediately', { timeout: 90000 }, () => {
+  const dir = mk('offload-declined-eol-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch', receiptStatus: 'declined', pollInterval: 1, terminalState: 'declined', declinedAtEol: true });
+  const { env, cloneRepo } = fx;
+  const started = Date.now();
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-declined-eol');
+  const elapsed = Date.now() - started;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a declined receipt at end-of-line\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  assert.ok(elapsed < 5000, `declined receipt at end-of-line must end the wait immediately, elapsed=${elapsed}ms`);
+});
+
+// A declined receipt refuses immediately (the wait accepts it, so the task
+// is never terminal-state re-read) and the refusal carries the remote's
+// reason from its comment.
+test('offload remote failure: a declined receipt carries the remote reason and does not re-read', { timeout: 90000 }, () => {
+  const dir = mk('offload-declined-reason-');
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'nofetch', receiptStatus: 'declined',
+    pollInterval: 1, terminalState: 'running', reasonComment: 'build host declined: quota exhausted on this seat',
+  });
+  const { env, w, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-declined-reason');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a declined receipt\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  assert.match(`${parsed.error || ''}`, /quota exhausted on this seat/, `refusal must carry the remote's reason\n${combined}`);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
+  assert.ok(showLines.length <= 5, `declined receipt must not be re-read like a terminal state\n${calls}`);
+});
+
+// A terminal task without the receipt pair refuses with the remote's
+// reason from its comment, not a bare state message.
+test('offload remote failure: a terminal task carries the remote reason', { timeout: 90000 }, () => {
+  const dir = mk('offload-terminal-reason-');
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'ok', terminalState: 'failed', pollInterval: 1,
+    reasonComment: 'executor crashed: OOM-killed while building',
+  });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-terminal-reason');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a terminal task without the receipt pair\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  assert.match(`${parsed.error || ''}`, /OOM-killed while building/, `refusal must carry the remote's reason\n${combined}`);
 });

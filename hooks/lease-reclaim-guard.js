@@ -7,8 +7,8 @@
  * Lease plan L3: a courier patrol that reclaims a worker with no progress writes
  * `<fleet state dir>/reclaim/<runner id>.json` = {task_id, reason:"no_progress", at_ms, last_progress_ms}.
  * A Claude subagent's runner id is `claude-<agent_id>`. When that file exists, parses, says reason "no_progress" and its
- * task_id equals the Fleet-Task this subagent is bound to, every tool call is denied with
- * 「回收：無進度，立刻結束並回報」 so the subagent can only end.
+ * task_id equals the Fleet-Task this subagent is bound to, the guard fires: in deny mode every tool call is denied
+ * with 「回收：無進度，立刻結束並回報」 so the subagent can only end.
  * P0 exemption: if that bound task is priority "P0" and not ended (fleet task show --json,
  * ended_at_ms == null), the hook does not deny; it writes one stderr note and allows the call.
  * lookup failure, timeout, bad JSON or any other priority keeps the deny/warn verdict; the hook fails open
@@ -17,8 +17,9 @@
  * a subagent bound to no task. A reclaim file for another runner never matches (the file name is this agent's own id).
  *
  * Mode: AUTOPILOT_LEASE_RECLAIM_GUARD=deny | warn (default) | off. deny blocks the call with the reclaim message.
- * warn records the would-be reclaim and adds the message as context, never blocking; off disables the guard.
- * Default warn (PM ruling msg 01MA58VTX6): the reclaim guard only warns, it never blocks. Only an explicit
+ * warn records the would-be reclaim to reclaim-guard.jsonl and lets the call through silently — no model-visible
+ * output at all, so a subagent that is still working is never told to stop; off disables the guard.
+ * Default warn (PM ruling msg 01MA58VTX6): the reclaim guard only logs, it never blocks. Only an explicit
  * `deny` enforces; `off` disables. Any other value, unset included, falls back to `warn`.
  *
  * Every would-be reclaim — file path and heartbeat path alike — appends one JSONL row to
@@ -203,10 +204,11 @@ if (require.main === module) {
     const payload = raw.trim() ? JSON.parse(raw) : null;
     const reason = payload ? check(payload) : '';
     if (reason && mode(process.env) !== 'off') logWouldReclaim(payload, lastRunnerId, process.env);
-    if (reason) {
-      const out = mode(process.env) === 'deny'
-        ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }
-        : { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `[警告，不擋] ${reason}` } };
+    // warn (default) stays silent: no model-visible output, the call just proceeds. A 「立刻結束」 context line here
+    // made still-working subagents stop (the re-woken ones see it on every tool call, their stamps lag a round
+    // behind); only an explicit deny answers on stdout.
+    if (reason && mode(process.env) === 'deny') {
+      const out = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } };
       process.stdout.write(`${JSON.stringify(out)}\n`);
     }
   } catch { /* fail-open */ }

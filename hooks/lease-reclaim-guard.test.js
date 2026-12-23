@@ -182,10 +182,10 @@ test('garbage stdin does not block', () => {
   assert.equal(r.stdout, '');
 });
 
-// Negative control for the warn default (PM ruling msg 01MA58VTX6): the reclaim guard only warns, it never blocks.
+// Negative control for the warn default (PM ruling msg 01MA58VTX6): the reclaim guard only logs, it never blocks.
 // Anything that is not an explicit `deny` or `off` — unset, empty, a typo — falls back to `warn`. Reverting mode()
 // to `v === 'warn' || v === 'off' ? v : 'deny'` turns this red.
-test('unset, empty and legacy values all warn; only explicit deny enforces, off is silent', () => {
+test('unset, empty and legacy values all allow silently with a logged row; only explicit deny enforces, off is silent', () => {
   for (const v of ['', 'on', 'deny', 'DENY', 'warn', 'WARN', 'off', 'garbage']) {
     const ctx = setup({ reclaimAs: 'claude-agent-a1' });
     const out = run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: v } });
@@ -195,20 +195,19 @@ test('unset, empty and legacy values all warn; only explicit deny enforces, off 
     } else if (norm === 'deny') {
       assert.equal(denied(out), true, `${JSON.stringify(v)} should deny`);
     } else {
-      const j = out ? JSON.parse(out) : null;
-      assert.ok(j, `${JSON.stringify(v)} should still answer with a warn, got ${JSON.stringify(out)}`);
-      assert.equal(j.hookSpecificOutput.permissionDecision, undefined, `${v} must not deny`);
-      assert.match(j.hookSpecificOutput.additionalContext, /回收：無進度/, `${v} should warn with context`);
+      // warn: the call proceeds with no model-visible output at all, and the would-be reclaim is logged.
+      assert.equal(out, '', `${JSON.stringify(v)} should allow silently, got ${JSON.stringify(out)}`);
+      const rows = guardLog(ctx);
+      assert.equal(rows.length, 1, `${v} should log one row`);
+      assert.equal(rows[0].mode, 'warn');
     }
   }
 });
 
-test('default mode (env unset) warns without denying and logs one jsonl row', () => {
+test('default mode (env unset) allows silently and logs one jsonl row', () => {
   const ctx = setup({ reclaimAs: 'claude-agent-a1' });
   const out = run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: '' } });
-  const j = JSON.parse(out);
-  assert.equal(j.hookSpecificOutput.permissionDecision, undefined);
-  assert.match(j.hookSpecificOutput.additionalContext, /回收：無進度/);
+  assert.equal(out, '', 'warn must not answer with any model-visible output');
   const rows = guardLog(ctx);
   assert.equal(rows.length, 1);
   const row = rows[0];
@@ -235,9 +234,7 @@ test('warn logs has_live_bg null when the session id is unusable, never a guess'
     env: { ...process.env, AUTOPILOT_FLEET_STATE_DIR: ctx.state, AUTOPILOT_LEASE_RECLAIM_GUARD: 'warn', FLEET_BIN: FAKE_BIN, FAKE_MODE: 'p1' },
   });
   assert.equal(r.status, 0);
-  assert.ok(r.stdout.trim(), `expected a warn answer, got ${JSON.stringify(r.stdout)} stderr ${JSON.stringify(r.stderr)}`);
-  const j = JSON.parse(r.stdout.trim());
-  assert.match(j.hookSpecificOutput.additionalContext, /回收：無進度/);
+  assert.equal(r.stdout.trim(), '', `warn must stay silent on stdout, got ${JSON.stringify(r.stdout)} stderr ${JSON.stringify(r.stderr)}`);
   const rows = guardLog(ctx);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].has_live_bg, null);
@@ -273,7 +270,7 @@ test('warn mode logs has_live_bg true for a live background_tasks row even when 
     env: { ...process.env, AUTOPILOT_FLEET_STATE_DIR: ctx.state, AUTOPILOT_LEASE_RECLAIM_GUARD: 'warn', FLEET_BIN: FAKE_BIN, FAKE_MODE: 'p1' },
   });
   assert.equal(r.status, 0);
-  assert.ok(r.stdout.trim(), `expected a warn answer, got ${JSON.stringify(r.stdout)}`);
+  assert.equal(r.stdout.trim(), '', `warn must stay silent on stdout, got ${JSON.stringify(r.stdout)}`);
   const rows = guardLog(ctx);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].has_live_bg, true);
@@ -309,7 +306,7 @@ test('warn logs has_live_bg true for a live bg-quiet receipt of the session, fal
   fs.mkdirSync(qA, { recursive: true });
   fs.writeFileSync(path.join(qA, 'bg-1.json'), JSON.stringify({ id: 'bg-1', label: 'tests', started: new Date().toISOString() }));
   const outA = run(ctxA, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: 'warn', XDG_RUNTIME_DIR: rtA } });
-  assert.ok(outA);
+  assert.equal(outA, '', 'warn must allow silently');
   const rowsA = guardLog(ctxA);
   assert.equal(rowsA.length, 1);
   assert.equal(rowsA[0].has_live_bg, true);
@@ -323,18 +320,44 @@ test('warn logs has_live_bg true for a live bg-quiet receipt of the session, fal
   fs.writeFileSync(path.join(qB, 'bg-1.json'), JSON.stringify({ id: 'bg-1', label: 'tests', started: new Date().toISOString() }));
   fs.writeFileSync(path.join(qB, 'bg-1.fail'), '{}\n');
   const outB = run(ctxB, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: 'warn', XDG_RUNTIME_DIR: rtB } });
-  assert.ok(outB);
+  assert.equal(outB, '', 'warn must allow silently');
   const rowsB = guardLog(ctxB);
   assert.equal(rowsB.length, 1);
   assert.equal(rowsB[0].has_live_bg, false);
 });
 
-test('warn mode only warns with context and never denies', () => {
+test('warn mode allows silently with no model-visible output and never denies', () => {
   const ctx = setup({ reclaimAs: 'claude-agent-a1' });
   const out = run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: 'warn' } });
-  const j = JSON.parse(out);
-  assert.equal(j.hookSpecificOutput.permissionDecision, undefined);
-  assert.match(j.hookSpecificOutput.additionalContext, /回收：無進度/);
+  assert.equal(out, '');
+  assert.equal(guardLog(ctx).length, 1);
+});
+
+// The incident this change fixes: a subagent that finished one round and was re-woken by the main line still
+// carries the previous round's heartbeat and progress stamps, so every tool call would-be reclaims. Under the old
+// warn output each call injected 「回收：無進度，立刻結束並回報」 as context and the subagent stopped working
+// (119 hits in one day, all live subagents). Now: three calls in a row all pass, none mentions 立刻結束, and the
+// log gains one row per call.
+test('re-woken subagent with an hour-old heartbeat and progress: three tool calls in a row all allow silently and log three rows', () => {
+  const now = Date.now();
+  const ctx = setup();
+  const hb = path.join(ctx.state, 'lease-heartbeat');
+  const prog = path.join(ctx.state, 'lease-progress');
+  fs.mkdirSync(hb, { recursive: true });
+  fs.mkdirSync(prog, { recursive: true });
+  fs.writeFileSync(path.join(hb, 'claude-agent-a1'), `${now - 60 * 60 * 1000}\n`);
+  fs.writeFileSync(path.join(prog, 'claude-agent-a1'), `${now - 60 * 60 * 1000}\n`);
+  for (let i = 1; i <= 3; i++) {
+    const out = run(ctx, { env: { AUTOPILOT_LEASE_RECLAIM_GUARD: '', AUTOPILOT_SEAT_DISPATCH: 'on' } });
+    assert.equal(out, '', `call ${i} must allow with no model-visible output`);
+    assert.doesNotMatch(out, /立刻結束/, `call ${i} must not tell the subagent to stop`);
+  }
+  const rows = guardLog(ctx);
+  assert.equal(rows.length, 3);
+  for (const row of rows) {
+    assert.equal(row.mode, 'warn');
+    assert.ok(row.last_progress_ms <= now - 60 * 60 * 1000, 'the logged stamp is the stale progress');
+  }
 });
 
 test('active P0 is exempt and fleet is called as task show --json', () => {

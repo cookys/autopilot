@@ -5016,7 +5016,8 @@ function finalizeImplCase({
   const examSandboxFailure = Boolean(dispatchJson
     && dispatchJson.status === 'engine_unavailable'
     && (dispatchJson.error_category === 'opencode_seal_unavailable'
-      || dispatchJson.error_category === 'exam_sandbox_unavailable'));
+      || dispatchJson.error_category === 'exam_sandbox_unavailable'
+      || dispatchJson.error_category === 'seal_git_setup_failed'));
   const sealFailure = (isolationRefusal || examSandboxFailure
     || (options.runner === 'opencode' && options.implSandbox === 'bwrap'
       && !timedOut && (spawnFailed || run.status === 2)));

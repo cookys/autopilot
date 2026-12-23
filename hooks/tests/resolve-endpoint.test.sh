@@ -187,14 +187,311 @@ assert_exit_code "$ec" 1 "generic-compatible private http stays not-ready (opt-i
 DHNODE="$TEST_TMP/node-only"; mkdir -p "$DHNODE"; ln -s "$(command -v node)" "$DHNODE/node"
 DHFLEET="$TEST_TMP/fleet-open"; printf '#!/usr/bin/env bash\necho "{\\"status\\":\\"open\\"}"\n' > "$DHFLEET"; chmod +x "$DHFLEET"
 DHREPO="$(mktemp -d)"; git -C "$DHREPO" init -q; git -C "$DHREPO" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
-dherr="$(cd "$DHREPO" && env -i AUTOPILOT_ACCOUNTS_DIR="${AUTOPILOT_ACCOUNTS_DIR:-$TEST_TMP/no-accounts}" PATH="$DHNODE:/usr/bin:/bin" HOME="$DHREPO" AUTOPILOT_DATA_CLASS_LANE_MODE=off AUTOPILOT_FLEET_TASK=01M8F07G74HH0N19TG1BPQPE59 FLEET_BIN="$DHFLEET" AUTOPILOT_ENDPOINT_Q_URL=http://10.0.0.2:1 AUTOPILOT_ENDPOINT_Q_TOKEN=t AUTOPILOT_ENDPOINT_Q_TRANSPORT=plaintext-private \
+dherr="$(cd "$DHREPO" && env -i AUTOPILOT_ACCOUNTS_DIR="${AUTOPILOT_ACCOUNTS_DIR:-$TEST_TMP/no-accounts}" PATH="$DHNODE:/usr/bin:/bin" HOME="$DHREPO" AUTOPILOT_DATA_CLASS_LANE_MODE=off AUTOPILOT_FLEET_TASK=01M8F07G74HH0N19TG1BPQPE59 FLEET_BIN="$DHFLEET" AUTOPILOT_FLEET_BIN="$DHFLEET" AUTOPILOT_ENDPOINT_Q_URL=http://10.0.0.2:1 AUTOPILOT_ENDPOINT_Q_TOKEN=t AUTOPILOT_ENDPOINT_Q_TRANSPORT=plaintext-private \
   bash "$DH" --runner cc-shim --model m --endpoint q --branch x --prompt-file /dev/null --base HEAD --timeout 1s --context-window off 2>&1 >/dev/null || true)"
 assert_contains "$dherr" 'PLAINTEXT to a private-range address' "dispatch-hetero --endpoint prints the plaintext notice on stderr"
 # ...and DISPATCH_QUIET (which silences operational chatter) must NOT silence the disclosure
-dherrq="$(cd "$DHREPO" && env -i AUTOPILOT_ACCOUNTS_DIR="${AUTOPILOT_ACCOUNTS_DIR:-$TEST_TMP/no-accounts}" PATH="$DHNODE:/usr/bin:/bin" HOME="$DHREPO" AUTOPILOT_DATA_CLASS_LANE_MODE=off AUTOPILOT_FLEET_TASK=01M8F07G74HH0N19TG1BPQPE59 FLEET_BIN="$DHFLEET" DISPATCH_QUIET=1 AUTOPILOT_ENDPOINT_Q_URL=http://10.0.0.2:1 AUTOPILOT_ENDPOINT_Q_TOKEN=t AUTOPILOT_ENDPOINT_Q_TRANSPORT=plaintext-private \
+dherrq="$(cd "$DHREPO" && env -i AUTOPILOT_ACCOUNTS_DIR="${AUTOPILOT_ACCOUNTS_DIR:-$TEST_TMP/no-accounts}" PATH="$DHNODE:/usr/bin:/bin" HOME="$DHREPO" AUTOPILOT_DATA_CLASS_LANE_MODE=off AUTOPILOT_FLEET_TASK=01M8F07G74HH0N19TG1BPQPE59 FLEET_BIN="$DHFLEET" AUTOPILOT_FLEET_BIN="$DHFLEET" DISPATCH_QUIET=1 AUTOPILOT_ENDPOINT_Q_URL=http://10.0.0.2:1 AUTOPILOT_ENDPOINT_Q_TOKEN=t AUTOPILOT_ENDPOINT_Q_TRANSPORT=plaintext-private \
   bash "$DH" --runner cc-shim --model m --endpoint q --branch x --prompt-file /dev/null --base HEAD --timeout 1s --context-window off 2>&1 >/dev/null || true)"
 assert_contains "$dherrq" 'PLAINTEXT to a private-range address' "DISPATCH_QUIET does not silence the plaintext notice"
 assert_not_contains "$dherrq" 'may run for MANY minutes' "DISPATCH_QUIET still silences the operational heads-up"
 rm -rf "$DHREPO"
+
+# ── direct-endpoint refusal + legacy drift against the published pool (v2.x) ──
+# Fake fleet feed publishes endpoint edge_ep -> a loopback fake gateway. A caller
+# env URL for another loopback port is refused; a legacy endpoints.env value only
+# drifts. Counters prove the rejected path sends zero outbound requests.
+POOL_DIR="$TEST_TMP/directrefuse"
+mkdir -p "$POOL_DIR/home/.autopilot" "$POOL_DIR/bin"
+cat > "$POOL_DIR/srv.js" <<'JS'
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const [dir, label] = process.argv.slice(2);
+const srv = http.createServer((req, res) => {
+  req.resume();
+  const f = path.join(dir, `${label}.hits`);
+  let n = 0;
+  try { n = Number(fs.readFileSync(f, 'utf8')) || 0; } catch (_e) {}
+  fs.writeFileSync(f, String(n + 1));
+  res.setHeader('content-type', 'application/json');
+  res.end('{}');
+});
+srv.listen(0, '127.0.0.1', () => fs.writeFileSync(path.join(dir, `${label}.port`), String(srv.address().port)));
+JS
+node "$POOL_DIR/srv.js" "$POOL_DIR" poolgw & POOL_GW_PID=$!
+node "$POOL_DIR/srv.js" "$POOL_DIR" pooldirect & POOL_DIRECT_PID=$!
+for _i in $(seq 1 100); do
+  [ -s "$POOL_DIR/poolgw.port" ] && [ -s "$POOL_DIR/pooldirect.port" ] && break
+  sleep 0.05
+done
+POOL_GW_PORT="$(cat "$POOL_DIR/poolgw.port")"
+POOL_DIRECT_PORT="$(cat "$POOL_DIR/pooldirect.port")"
+POOL_GW_URL="http://127.0.0.1:$POOL_GW_PORT/gateway"
+POOL_DIRECT_URL="http://127.0.0.1:$POOL_DIRECT_PORT/direct"
+POOL_FAKE_TOKEN="FAKE-DIRECT-TOKEN-b41f9c"
+POOL_LEGACY_TOKEN="FAKE-LEGACY-TOKEN-2e8a77"
+node - "$POOL_DIR/feed.json" "$POOL_GW_URL" <<'JS'
+const fs = require('fs');
+const [out, base] = process.argv.slice(2);
+const doc = { schema: 'fleet.model-pool/1', version: 7, generated_at: '2026-12-22T08:00:00Z', roles: {}, engine_rules: [],
+  local_engines: [{ id: 'edge-1', model: 'edge-1', state: 'ok', max_concurrency: 4, free: 1,
+    dispatch: { endpoint: 'edge_ep', base_url: base, rank: 1, roles: ['implementer'], family: 'meta', aliases: [] } }],
+  role_pools: { implementer: { cloud: [], local: [{ runner: 'cc-shim', model: 'edge-1', hint: 'published' }] } } };
+fs.writeFileSync(out, JSON.stringify({ entries: [{ name: 'fleet.model-pool', payload: JSON.stringify(doc) }] }));
+JS
+cat > "$POOL_DIR/bin/fleet" <<EOF
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "feed show") cat "$POOL_DIR/feed.json" ;;
+  "whoami "*) echo '{"address":"testns/build/lane--claude","courier":"build"}' ;;
+  *) echo '{"status":"open"}' ;;
+esac
+EOF
+chmod +x "$POOL_DIR/bin/fleet"
+echo noop > "$POOL_DIR/noop"
+pool_hits() { local f="$POOL_DIR/$1.hits"; if [ -f "$f" ]; then cat "$f"; else printf '0'; fi; }
+pool_resolve() { # [ENV=val ...]
+  local errf="$POOL_DIR/resolve.err"
+  POOL_OUT="$(env -i PATH="$PATH" HOME="$POOL_DIR/home" AUTOPILOT_HOME="$POOL_DIR/home/.autopilot" \
+    AUTOPILOT_FLEET_BIN="$POOL_DIR/bin/fleet" AUTOPILOT_ENDPOINTS_ENV="$POOL_DIR/no.env" "$@" \
+    bash "$R" edge_ep 2>"$errf")"; POOL_RC=$?
+  POOL_ERR="$(cat "$errf")"
+}
+
+# (1) process env URL differs in port -> refuse; no URL/token in stderr; JSON marker + source.
+pool_resolve AUTOPILOT_ENDPOINT_EDGE_EP_URL="$POOL_DIRECT_URL" AUTOPILOT_ENDPOINT_EDGE_EP_TOKEN="$POOL_FAKE_TOKEN"
+assert_exit_code "$POOL_RC" 1 "pool direct env differs: exits 1 (not-ready convention)"
+assert_contains "$POOL_OUT" '"ready":false' "pool direct env differs: ready false"
+assert_contains "$POOL_OUT" '"direct_endpoint_refused"' "pool direct env differs: missing marker"
+assert_contains "$POOL_OUT" '"refused_source":"process-env"' "pool direct env differs: refused_source process-env"
+assert_contains "$POOL_OUT" "\"base_url\":\"$POOL_GW_URL\"" "pool direct env differs: roster gateway retained in metadata"
+assert_contains "$POOL_ERR" 'direct_endpoint_refused' "pool direct env differs: stderr marker"
+assert_contains "$POOL_ERR" 'endpoint=edge_ep' "pool direct env differs: stderr endpoint name"
+assert_contains "$POOL_ERR" 'source=process-env' "pool direct env differs: stderr source layer"
+assert_contains "$POOL_ERR" 'var=AUTOPILOT_ENDPOINT_EDGE_EP_URL' "pool direct env differs: stderr var name"
+assert_contains "$POOL_ERR" 'reason=' "pool direct env differs: stderr reason"
+assert_not_contains "$POOL_ERR" "$POOL_DIRECT_URL" "pool direct env differs: stderr hides direct URL"
+assert_not_contains "$POOL_OUT$POOL_ERR" "$POOL_FAKE_TOKEN" "pool direct env differs: no fake token in output"
+assert_eq "0" "$(pool_hits poolgw)" "pool direct env differs: fake gateway received 0 requests"
+assert_eq "0" "$(pool_hits pooldirect)" "pool direct env differs: fake direct server received 0 requests"
+
+# (1b) dispatcher refuses before any engine/pre-probe; result JSON carries marker + source.
+DISP_OUT="$(env -i PATH="$PATH" HOME="$POOL_DIR/home" AUTOPILOT_HOME="$POOL_DIR/home/.autopilot" \
+  AUTOPILOT_FLEET_BIN="$POOL_DIR/bin/fleet" FLEET_BIN="$POOL_DIR/bin/fleet" \
+  AUTOPILOT_ENDPOINTS_ENV="$POOL_DIR/no.env" AUTOPILOT_ACCOUNTS_DIR="$POOL_DIR/noacct" \
+  AUTOPILOT_DATA_CLASS_LANE_MODE=off AUTOPILOT_CARD_PREGATE=off AUTOPILOT_HOOK_LOG=off AUTOPILOT_GATE_EVENTS=off \
+  AUTOPILOT_FAST_ROOT=off AUTOPILOT_ENDPOINT_EDGE_EP_URL="$POOL_DIRECT_URL" AUTOPILOT_ENDPOINT_EDGE_EP_TOKEN="$POOL_FAKE_TOKEN" \
+  bash "$DH" --runner cc-shim --model edge-1 --branch feat/direct-refuse --base HEAD --prompt-file "$POOL_DIR/noop" \
+  --endpoint edge_ep --context-window off --no-verify-tip --no-campaign 2>"$POOL_DIR/disp.err")"; DISP_RC=$?
+assert_exit_code "$DISP_RC" 2 "dispatcher direct env differs: precondition/refusal exit"
+assert_contains "$DISP_OUT" '"status": "precondition_failed"' "dispatcher direct env differs: precondition_failed JSON"
+assert_contains "$DISP_OUT" 'direct_endpoint_refused' "dispatcher direct env differs: JSON error names marker"
+assert_contains "$DISP_OUT" 'process-env' "dispatcher direct env differs: JSON error names source layer"
+assert_not_contains "$DISP_OUT$(cat "$POOL_DIR/disp.err")" "$POOL_FAKE_TOKEN" "dispatcher direct env differs: no fake token in output"
+assert_eq "0" "$(pool_hits poolgw)" "dispatcher direct env differs: fake gateway received 0 requests"
+assert_eq "0" "$(pool_hits pooldirect)" "dispatcher direct env differs: fake direct server received 0 requests"
+
+# (1c) negative control: removing the host/port comparison turns the refusal green.
+mkdir -p "$POOL_DIR/mut/scripts"
+cp -r "$REPO_ROOT/scripts/lib" "$POOL_DIR/mut/scripts/lib"
+cp "$REPO_ROOT/scripts/load-endpoints-env.sh" "$POOL_DIR/mut/scripts/load-endpoints-env.sh"
+sed_mutant "$R" "$POOL_DIR/mut/scripts/resolve-endpoint.sh" \
+  's/if \[ -z "\$_env_hp" \] .*_pool_hp" \]; then/if false; then/' \
+  || fail "pool direct-refusal negative control mutation did not apply"
+MUT_OUT="$(env -i PATH="$PATH" HOME="$POOL_DIR/home" AUTOPILOT_HOME="$POOL_DIR/home/.autopilot" \
+  AUTOPILOT_FLEET_BIN="$POOL_DIR/bin/fleet" AUTOPILOT_ENDPOINTS_ENV="$POOL_DIR/no.env" \
+  AUTOPILOT_ENDPOINT_EDGE_EP_URL="$POOL_DIRECT_URL" AUTOPILOT_ENDPOINT_EDGE_EP_TOKEN="$POOL_FAKE_TOKEN" \
+  bash "$POOL_DIR/mut/scripts/resolve-endpoint.sh" edge_ep 2>/dev/null)"; MUT_RC=$?
+assert_exit_code "$MUT_RC" 0 "NEG pool direct refusal: without comparison it is ready"
+assert_contains "$MUT_OUT" '"ready":true' "NEG pool direct refusal: ready true"
+assert_not_contains "$MUT_OUT" 'direct_endpoint_refused' "NEG pool direct refusal: marker gone"
+
+# (2) same host+port (path /v1 + trailing slash + scheme case ignored) -> pass silently.
+pool_resolve AUTOPILOT_ENDPOINT_EDGE_EP_URL="HTTP://127.0.0.1:${POOL_GW_PORT}/v1/" AUTOPILOT_ENDPOINT_EDGE_EP_TOKEN="$POOL_FAKE_TOKEN"
+assert_exit_code "$POOL_RC" 0 "pool same host/port (normalized): ready"
+assert_contains "$POOL_OUT" '"ready":true' "pool same host/port (normalized): ready true"
+assert_contains "$POOL_OUT" "\"base_url\":\"$POOL_GW_URL\"" "pool same host/port (normalized): roster gateway used"
+assert_eq "" "$POOL_ERR" "pool same host/port (normalized): stderr silent"
+assert_not_contains "$POOL_OUT" 'direct_endpoint_refused' "pool same host/port (normalized): no refusal marker"
+
+# (3) legacy endpoints.env value differs -> no refusal; gateway used; drift + DRIFT legacy line.
+printf 'AUTOPILOT_ENDPOINT_EDGE_EP_URL=%s\nAUTOPILOT_ENDPOINT_EDGE_EP_TOKEN=%s\n' \
+  "$POOL_DIRECT_URL" "$POOL_LEGACY_TOKEN" > "$POOL_DIR/legacy.env"
+chmod 600 "$POOL_DIR/legacy.env"
+POOL_OUT="$(env -i PATH="$PATH" HOME="$POOL_DIR/home" AUTOPILOT_HOME="$POOL_DIR/home/.autopilot" \
+  AUTOPILOT_FLEET_BIN="$POOL_DIR/bin/fleet" AUTOPILOT_ENDPOINTS_ENV="$POOL_DIR/legacy.env" \
+  bash "$R" edge_ep 2>"$POOL_DIR/legacy.err")"; POOL_RC=$?
+POOL_ERR="$(cat "$POOL_DIR/legacy.err")"
+assert_exit_code "$POOL_RC" 0 "pool legacy file differs: not refused"
+assert_contains "$POOL_OUT" '"ready":true' "pool legacy file differs: ready true"
+assert_contains "$POOL_OUT" "\"base_url\":\"$POOL_GW_URL\"" "pool legacy file differs: roster gateway used"
+assert_contains "$POOL_OUT" '"drift":["AUTOPILOT_ENDPOINT_EDGE_EP_URL"]' "pool legacy file differs: drift names key"
+assert_not_contains "$POOL_OUT" 'direct_endpoint_refused' "pool legacy file differs: no refusal marker"
+assert_contains "$POOL_ERR" 'DRIFT AUTOPILOT_ENDPOINT_EDGE_EP_URL' "pool legacy file differs: stderr DRIFT names key"
+assert_contains "$POOL_ERR" 'source=legacy-file' "pool legacy file differs: stderr DRIFT names legacy source"
+assert_not_contains "$POOL_ERR" "$POOL_DIRECT_URL" "pool legacy file differs: stderr hides legacy URL"
+assert_not_contains "$POOL_OUT$POOL_ERR" "$POOL_LEGACY_TOKEN" "pool legacy file differs: no fake token in output"
+
+# (3b) legacy file with same host/port -> silent pass, no drift entry.
+printf 'AUTOPILOT_ENDPOINT_EDGE_EP_URL=%s\nAUTOPILOT_ENDPOINT_EDGE_EP_TOKEN=%s\n' \
+  "HTTP://127.0.0.1:${POOL_GW_PORT}/v1/" "$POOL_LEGACY_TOKEN" > "$POOL_DIR/legacy-same.env"
+chmod 600 "$POOL_DIR/legacy-same.env"
+POOL_OUT="$(env -i PATH="$PATH" HOME="$POOL_DIR/home" AUTOPILOT_HOME="$POOL_DIR/home/.autopilot" \
+  AUTOPILOT_FLEET_BIN="$POOL_DIR/bin/fleet" AUTOPILOT_ENDPOINTS_ENV="$POOL_DIR/legacy-same.env" \
+  bash "$R" edge_ep 2>"$POOL_DIR/legacy-same.err")"; POOL_RC=$?
+POOL_ERR="$(cat "$POOL_DIR/legacy-same.err")"
+assert_exit_code "$POOL_RC" 0 "pool legacy same host/port: ready"
+assert_contains "$POOL_OUT" '"drift":[]' "pool legacy same host/port: no drift"
+assert_eq "" "$POOL_ERR" "pool legacy same host/port: stderr silent"
+
+# (4) no roster row and no managed endpoint -> unchanged behavior (no marker / source field).
+PLAIN_OUT="$(env -i PATH="$PATH" HOME="$POOL_DIR/home" AUTOPILOT_HOME="$POOL_DIR/home/.autopilot" \
+  AUTOPILOT_FLEET_BIN="$POOL_DIR/bin/fleet" AUTOPILOT_ENDPOINTS_ENV="$POOL_DIR/no.env" \
+  AUTOPILOT_ENDPOINT_PLAIN_EP_URL="https://plain.example.invalid/anthropic" \
+  AUTOPILOT_ENDPOINT_PLAIN_EP_TOKEN="$POOL_FAKE_TOKEN" \
+  bash "$R" plain_ep 2>"$POOL_DIR/plain.err")"; PLAIN_RC=$?
+assert_exit_code "$PLAIN_RC" 0 "unlisted endpoint: namespace resolution unchanged"
+assert_contains "$PLAIN_OUT" '"ready":true' "unlisted endpoint: ready true"
+assert_not_contains "$PLAIN_OUT" 'direct_endpoint_refused' "unlisted endpoint: no refusal marker"
+assert_not_contains "$PLAIN_OUT" 'refused_source' "unlisted endpoint: no refused_source field"
+assert_eq "" "$(cat "$POOL_DIR/plain.err")" "unlisted endpoint: stderr silent"
+
+# (5) inherited legacy provenance survives a child load: no refusal, DRIFT reported.
+INHERIT_ENV="$POOL_DIR/inherit.env"
+printf 'AUTOPILOT_ENDPOINT_EDGE_EP_URL=%s\nAUTOPILOT_ENDPOINT_EDGE_EP_TOKEN=%s\n' \
+  "$POOL_DIRECT_URL" "$POOL_LEGACY_TOKEN" > "$INHERIT_ENV"
+chmod 600 "$INHERIT_ENV"
+INH_OUT="$(env -i PATH="$PATH" HOME="$POOL_DIR/home" AUTOPILOT_HOME="$POOL_DIR/home/.autopilot" \
+  AUTOPILOT_FLEET_BIN="$POOL_DIR/bin/fleet" AUTOPILOT_ENDPOINTS_ENV="$INHERIT_ENV" bash -c '
+    . "$1/load-endpoints-env.sh" || exit 99
+    autopilot_load_endpoints_env >/dev/null 2>&1 || exit 98
+    autopilot_load_endpoints_env >/dev/null 2>&1 || exit 97
+    bash "$1/resolve-endpoint.sh" edge_ep
+  ' _ "$REPO_ROOT/scripts" 2>"$POOL_DIR/inherit.err")"; INH_RC=$?
+INH_ERR="$(cat "$POOL_DIR/inherit.err")"
+assert_exit_code "$INH_RC" 0 "inherited legacy: resolve child not refused"
+assert_contains "$INH_OUT" '"ready":true' "inherited legacy: resolve child ready"
+assert_contains "$INH_OUT" '"drift":["AUTOPILOT_ENDPOINT_EDGE_EP_URL"]' "inherited legacy: drift names key"
+assert_not_contains "$INH_OUT" 'direct_endpoint_refused' "inherited legacy: no refusal marker"
+assert_contains "$INH_ERR" 'DRIFT AUTOPILOT_ENDPOINT_EDGE_EP_URL' "inherited legacy: stderr DRIFT names key"
+assert_contains "$INH_ERR" 'source=legacy-file' "inherited legacy: stderr DRIFT names source"
+assert_not_contains "$INH_OUT$INH_ERR" "$POOL_LEGACY_TOKEN" "inherited legacy: no token leak"
+
+# unreachable roster feed for the dispatch-child check (stops at pre-probe, no worktree)
+node - "$POOL_DIR/feed-unreach.json" "http://127.0.0.1:9/gateway" <<'JS'
+const fs = require('fs');
+const [out, base] = process.argv.slice(2);
+const doc = { schema: 'fleet.model-pool/1', version: 7, generated_at: '2026-12-22T08:00:00Z', roles: {}, engine_rules: [],
+  local_engines: [{ id: 'edge-1', model: 'edge-1', state: 'ok', max_concurrency: 4, free: 1,
+    dispatch: { endpoint: 'edge_ep', base_url: base, rank: 1, roles: ['implementer'], family: 'meta', aliases: [] } }],
+  role_pools: { implementer: { cloud: [], local: [{ runner: 'cc-shim', model: 'edge-1', hint: 'published' }] } } };
+fs.writeFileSync(out, JSON.stringify({ entries: [{ name: 'fleet.model-pool', payload: JSON.stringify(doc) }] }));
+JS
+mkdir -p "$POOL_DIR/bin-unreach"
+cat > "$POOL_DIR/bin-unreach/fleet" <<EOF
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "feed show") cat "$POOL_DIR/feed-unreach.json" ;;
+  "whoami "*) echo '{"address":"testns/build/lane--claude","courier":"build"}' ;;
+  *) echo '{"status":"open"}' ;;
+esac
+EOF
+chmod +x "$POOL_DIR/bin-unreach/fleet"
+INH_DISP_OUT="$(timeout 20 env -i PATH="$PATH" HOME="$POOL_DIR/home" AUTOPILOT_HOME="$POOL_DIR/home/.autopilot" \
+  AUTOPILOT_FLEET_BIN="$POOL_DIR/bin-unreach/fleet" FLEET_BIN="$POOL_DIR/bin-unreach/fleet" \
+  AUTOPILOT_ENDPOINTS_ENV="$INHERIT_ENV" AUTOPILOT_ACCOUNTS_DIR="$POOL_DIR/noacct" \
+  AUTOPILOT_DATA_CLASS_LANE_MODE=off AUTOPILOT_CARD_PREGATE=off AUTOPILOT_HOOK_LOG=off AUTOPILOT_GATE_EVENTS=off \
+  AUTOPILOT_FAST_ROOT=off bash -c '
+    . "$1/load-endpoints-env.sh" || exit 99
+    autopilot_load_endpoints_env >/dev/null 2>&1 || exit 98
+    bash "$1/dispatch-hetero.sh" --runner cc-shim --model edge-1 --branch feat/inherit-drift --base HEAD \
+      --prompt-file "$2" --endpoint edge_ep --context-window off --no-verify-tip --no-campaign
+  ' _ "$REPO_ROOT/scripts" "$POOL_DIR/noop" 2>&1)"; INH_DISP_RC=$?
+assert_not_contains "$INH_DISP_OUT" 'direct_endpoint_refused' "inherited legacy: dispatch child not refused"
+assert_contains "$INH_DISP_OUT" 'DRIFT AUTOPILOT_ENDPOINT_EDGE_EP_URL' "inherited legacy: dispatch reports DRIFT"
+assert_contains "$INH_DISP_OUT" 'source=legacy-file' "inherited legacy: dispatch DRIFT names source"
+
+# (5b) negative control: removing retained provenance makes the dispatch refusal fire.
+mkdir -p "$POOL_DIR/mut-inherit/scripts"
+cp -r "$REPO_ROOT/scripts/lib" "$POOL_DIR/mut-inherit/scripts/lib"
+sed_mutant "$REPO_ROOT/scripts/load-endpoints-env.sh" "$POOL_DIR/mut-inherit/scripts/load-endpoints-env.sh" \
+  's|_AE_RETAINED="$out"|_AE_RETAINED=""|' \
+  || fail "inherited legacy negative control mutation did not apply"
+cp "$REPO_ROOT/scripts/dispatch-hetero.sh" "$POOL_DIR/mut-inherit/scripts/dispatch-hetero.sh"
+cp "$REPO_ROOT/scripts/resolve-endpoint.sh" "$POOL_DIR/mut-inherit/scripts/resolve-endpoint.sh"
+MUT_INH_OUT="$(timeout 20 env -i PATH="$PATH" HOME="$POOL_DIR/home" AUTOPILOT_HOME="$POOL_DIR/home/.autopilot" \
+  AUTOPILOT_FLEET_BIN="$POOL_DIR/bin-unreach/fleet" FLEET_BIN="$POOL_DIR/bin-unreach/fleet" \
+  AUTOPILOT_ENDPOINTS_ENV="$INHERIT_ENV" AUTOPILOT_ACCOUNTS_DIR="$POOL_DIR/noacct" \
+  AUTOPILOT_DATA_CLASS_LANE_MODE=off AUTOPILOT_CARD_PREGATE=off AUTOPILOT_HOOK_LOG=off AUTOPILOT_GATE_EVENTS=off \
+  AUTOPILOT_FAST_ROOT=off bash -c '
+    . "$1/load-endpoints-env.sh" || exit 99
+    autopilot_load_endpoints_env >/dev/null 2>&1 || exit 98
+    bash "$1/dispatch-hetero.sh" --runner cc-shim --model edge-1 --branch feat/inherit-drift --base HEAD \
+      --prompt-file "$2" --endpoint edge_ep --context-window off --no-verify-tip --no-campaign
+  ' _ "$POOL_DIR/mut-inherit/scripts" "$POOL_DIR/noop" 2>&1)"; MUT_INH_RC=$?
+assert_contains "$MUT_INH_OUT" 'direct_endpoint_refused' "NEG inherited legacy: without retention dispatch refuses"
+assert_not_contains "$MUT_INH_OUT" 'DRIFT AUTOPILOT_ENDPOINT_EDGE_EP_URL' "NEG inherited legacy: no DRIFT when direct refusal fires"
+MUT_RES_OUT="$(env -i PATH="$PATH" HOME="$POOL_DIR/home" AUTOPILOT_HOME="$POOL_DIR/home/.autopilot" \
+  AUTOPILOT_FLEET_BIN="$POOL_DIR/bin/fleet" AUTOPILOT_ENDPOINTS_ENV="$INHERIT_ENV" bash -c '
+    . "$1/load-endpoints-env.sh" || exit 99
+    autopilot_load_endpoints_env >/dev/null 2>&1 || exit 98
+    autopilot_load_endpoints_env >/dev/null 2>&1 || exit 97
+    bash "$1/resolve-endpoint.sh" edge_ep
+  ' _ "$POOL_DIR/mut-inherit/scripts" 2>"$POOL_DIR/mut-inherit.err")"; MUT_RES_RC=$?
+assert_exit_code "$MUT_RES_RC" 1 "NEG inherited legacy: without retention resolve child refuses"
+assert_contains "$MUT_RES_OUT" '"direct_endpoint_refused"' "NEG inherited legacy: resolver names direct_endpoint_refused"
+
+# (6) kimi direct refusal is not masked by the kimi-roster branch.
+KIMI_STUB="$TEST_TMP/kimi-direct-stub"; rm -rf "$KIMI_STUB"; mkdir -p "$KIMI_STUB"
+for _entry in "$REPO_ROOT/scripts"/*; do
+  _base="$(basename "$_entry")"
+  [ "$_base" = "resolve-endpoint.sh" ] && continue
+  [ "$_base" = "dispatch-hetero.sh" ] && continue
+  ln -s "$_entry" "$KIMI_STUB/$_base"
+done
+cp "$DH" "$KIMI_STUB/dispatch-hetero.sh"
+cat > "$KIMI_STUB/resolve-endpoint.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '{"name":"kimi","base_url":"","base_url_source":"none","token_env":"AUTOPILOT_ENDPOINT_KIMI_TOKEN","token_present":false,"token_source":"","token_file_error":"","url_safe":false,"transport_security":"","ready":false,"missing":["direct_endpoint_refused"],"source":"","endpoint_source":"legacy","drift":[],"refused_source":"process-env"}'
+exit 1
+EOF
+chmod +x "$KIMI_STUB/resolve-endpoint.sh"
+KIMI_HOME="$TEST_TMP/kimi-home"; mkdir -p "$KIMI_HOME"
+KIMI_REPO="$TEST_TMP/kimi-gate-repo"; rm -rf "$KIMI_REPO"; mkdir -p "$KIMI_REPO"
+git -C "$KIMI_REPO" init -q -b develop
+git -C "$KIMI_REPO" config user.name t
+git -C "$KIMI_REPO" config user.email t@t
+git -C "$KIMI_REPO" remote add origin https://github.com/cookys/autopilot.git
+printf 'fixture source marker\n' > "$KIMI_REPO/source.txt"
+git -C "$KIMI_REPO" add source.txt
+git -C "$KIMI_REPO" commit -q -m base
+kimi_run() { # <dispatch-script>
+  local script="$1"
+  (cd "$KIMI_REPO" && env -i PATH="$PATH" HOME="$KIMI_HOME" AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/no-kimi.env" \
+    AUTOPILOT_FLEET_BIN="$POOL_DIR/bin/fleet" FLEET_BIN="$POOL_DIR/bin/fleet" \
+    AUTOPILOT_CN_WORK_TIER=T0 \
+    AUTOPILOT_ACCOUNTS_DIR="$POOL_DIR/noacct" AUTOPILOT_DATA_CLASS_LANE_MODE=off AUTOPILOT_CARD_PREGATE=off \
+    AUTOPILOT_HOOK_LOG=off AUTOPILOT_GATE_EVENTS=off AUTOPILOT_FAST_ROOT=off \
+    bash "$script" --runner cc-shim --model kimi-for-coding --branch feat/kimi-direct \
+      --base HEAD --prompt-file "$POOL_DIR/noop" --endpoint kimi --context-window off --no-verify-tip --no-campaign 2>&1)
+}
+KIMI_OUT="$(kimi_run "$KIMI_STUB/dispatch-hetero.sh")"; KIMI_RC=$?
+assert_exit_code "$KIMI_RC" 2 "kimi direct refusal: precondition exit"
+assert_contains "$KIMI_OUT" 'direct_endpoint_refused' "kimi direct refusal: reason names marker"
+assert_contains "$KIMI_OUT" 'source=process-env' "kimi direct refusal: reason names source"
+assert_not_contains "$KIMI_OUT" 'not in the endpoint roster' "kimi direct refusal: not masked by roster branch"
+assert_not_contains "$KIMI_OUT" 'cn_model_dispatch_barred' "kimi direct refusal: CN gate passed"
+assert_not_contains "$KIMI_OUT" 'bad_feed_json' "kimi direct refusal: fake list formatted"
+sed_mutant "$DH" "$KIMI_STUB/dispatch-hetero-mut.sh" \
+  's|if \[ "\$_ep_rc" -ne 0 \] && \[\[|if [ "$_ep_rc" -ne 0 ] \&\& [ "$ENDPOINT" != "kimi" ] \&\& [[|' \
+  || fail "kimi direct refusal negative control mutation did not apply"
+KIMI_MUT_OUT="$(kimi_run "$KIMI_STUB/dispatch-hetero-mut.sh")"; KIMI_MUT_RC=$?
+assert_exit_code "$KIMI_MUT_RC" 2 "NEG kimi direct refusal: precondition exit"
+assert_contains "$KIMI_MUT_OUT" 'not in the endpoint roster' "NEG kimi direct refusal: kimi branch masks refusal"
+assert_not_contains "$KIMI_MUT_OUT" 'direct_endpoint_refused' "NEG kimi direct refusal: direct marker masked"
+
+kill "$POOL_GW_PID" "$POOL_DIRECT_PID" 2>/dev/null || true
+wait "$POOL_GW_PID" "$POOL_DIRECT_PID" 2>/dev/null || true
 
 finalize_test

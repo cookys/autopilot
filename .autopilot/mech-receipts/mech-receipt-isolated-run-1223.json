@@ -1,0 +1,64 @@
+{
+  "plan": "autopilot:project/plans/2026-12-23-isolated-run-1223.md@c69417821d6ffac2c515ba7724f07fc3e031d5b4#isolated-run-1223",
+  "plan_base_sha": "c69417821d6ffac2c515ba7724f07fc3e031d5b4",
+  "trio_artifact": "trio-isolated-run-1223.json",
+  "pm_ruling": "01MAGHHWGS1TZZKW4K8XDF4Z70",
+  "note": "PM ruling 01MAGHHWGS1TZZKW4K8XDF4Z70: one single-seat SHIP-AS-IS review (of 5c4047d63f48380d3b0a49d4e1dac78d0d604f24) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "isolated-run-1223",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "5c4047d63f48380d3b0a49d4e1dac78d0d604f24",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=symlinked $HOME handling and all bwrap mount destinations, home/login/tool/git refusal checks, PID/IPC/tmp/run/channel containment, normal dispatch surfaces (workdir, git, cargo, npm, shared net/resolv.conf), and config/tmp-residue/doc registrations across all 6 diffed files; evidence=scripts/isolated-run.sh captures normalized-to-real home aliases (_iso_home_alias_norm/_iso_home_alias_real), rewrites unresolved home prefixes in _iso_add_cache via _iso_resolve_home_prefix so mounts like <link>/.npm target the resolved home, and passes --setenv HOME \"$_iso_home_inside\" only when _iso_home_real != _iso_home_norm while leaving non-symlinked HOME behavior and all refusal logic untouched; all other mount targets (homes, tool binds, workdir, git dirs, rw/ro, hide roots, channels, resolv.conf) use resolved real paths, PID/signal forwarding verifies live own child via /proc/<pid>/stat, and config-keys.json, tmp-residue-registry.json, tmp-residue-allowlist.json, and docs match the script with all 4 platforms mirrors confirmed identical; conclusion=spec requirement 1 and all PM containment and dispatch criteria are satisfied with no MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-user/tmp/t1222/dispatch-review-log-LuvITo",
+      "error": null,
+      "usage": {
+        "total_tokens": 46569,
+        "input_tokens": 24122,
+        "output_tokens": 22447,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "5e4cc8aaf303ff8f3a0c7b93940a8aa700bca5db45fbef801f005ceb5f74bd18",
+      "head_sha": "5c4047d63f48380d3b0a49d4e1dac78d0d604f24",
+      "read_sha": "5c4047d63f48380d3b0a49d4e1dac78d0d604f24"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/isolated-run.sh",
+      "mode": "100755",
+      "before": null,
+      "after": "97b33547b7d5594efa8482cf53eb521b13881276"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "c46899c49a3c9ad996aea148ec06a6a786c9bfe7",
+      "after": "f3e0314f73d0c6ee8a8ccbdd5e5e9aae48d3033a"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "757094386317a93cd13682eaadb4ca1d87d0ec19",
+      "after": "f50502d0e0786aeb5af3e2085ec3815b2fec0ad0"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "aceae3391a461e6f734dbd17227574cd593319a5",
+      "after": "d19b14e805ea50074aea1220b64ffb6078fd7f75"
+    }
+  ]
+}

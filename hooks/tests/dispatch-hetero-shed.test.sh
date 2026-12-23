@@ -6,7 +6,12 @@ install_cli_sentinels
 # 517d70c68: every dispatch needs an open Fleet-Task (the precondition fails first as precondition_failed otherwise).
 # Give the suite one through a stub fleet, never the real fleet.
 SH_FLEET="$TEST_TMP/sh-fleet-open"
-printf '#!/bin/sh\necho "{\\"status\\":\\"open\\"}"\n' > "$SH_FLEET"; chmod +x "$SH_FLEET"
+cat > "$SH_FLEET" <<'EOF_SH_FLEET'
+#!/bin/sh
+if [ "${1:-}" = "feed" ] && [ "${2:-}" = "show" ]; then exit 1; fi
+echo '{"status":"open"}'
+EOF_SH_FLEET
+chmod +x "$SH_FLEET"
 export FLEET_BIN="$SH_FLEET" AUTOPILOT_FLEET_TASK=01M8F07G74HH0N19TG1BPQPE59
 TEST_NAME="dispatch-hetero-shed"
 SCRIPT="${DISPATCH_HETERO_SCRIPT:-$REPO_ROOT/scripts/dispatch-hetero.sh}"
@@ -187,8 +192,9 @@ PINNED_MF="$(printf '%s\n' "$PINNED_RESULT" | sed -n '2p')"
 "$REAL_NODE" -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(o.runner!=="grok"||o.model!=="grok-4.7"||o.shed!==null)process.exit(1)' "$PINNED_MF" || fail 'explicit runner manifest records normal runner/model'
 assert_eq "" "$(cat "$TEST_TMP/slot-calls")" 'explicit runner takes no local slot or lease'
 
-# When shed selects local but the stub slot response has no free lease, it goes to the grok seat
-# (PM ruling, Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47: leaving local is grok, never cloud MiniMax).
+# When shed selects local but the stub slot response has no free lease, it goes to the
+# model-pool role_pools.implementer.cloud list in published order (unreadable feed -> builtin
+# fallback list, whose first row is grok; Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47).
 : > "$TEST_TMP/slot-calls"
 export SHED_TEST_TARGET=local SHED_TEST_SLOT_RESULT='{"choose":false,"reason":"no_free_slot","detail":"stub_no_free_slot","local_lease":{"status":null},"local_slots":{"free":0}}'
 RUNS="$TEST_TMP/runs-local-no-slot"

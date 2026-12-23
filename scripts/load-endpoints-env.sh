@@ -114,6 +114,82 @@ _autopilot_endpoints_named_protected_suffix() {
   return 1
 }
 
+# _autopilot_endpoints_key_from_file <key> — 0 iff <key> was filled by a credential
+# file (existing AUTOPILOT_ENDPOINTS_LOADED records every key a file exported). A key
+# present before any file load is the caller's own process env, never file-sourced.
+_autopilot_endpoints_key_from_file() {
+  local key="$1" k list
+  if [ "${_AE_FILE_SOURCED+x}" = x ]; then
+    list="$_AE_FILE_SOURCED"
+  else
+    list="${AUTOPILOT_ENDPOINTS_LOADED:-}"
+  fi
+  for k in $list; do
+    [ "$k" = "$key" ] && return 0
+  done
+  return 1
+}
+
+# _autopilot_endpoints_retained_from_map <assoc-array-name> — set _AE_RETAINED to the
+# inherited AUTOPILOT_ENDPOINTS_LOADED keys whose env value is still present and equals the
+# value the file provides. Keys whose value changed are treated as caller-set.
+_autopilot_endpoints_retained_from_map() {
+  local map_name="$1"
+  local -n _rm="$map_name"
+  local k out=""
+  for k in ${AUTOPILOT_ENDPOINTS_LOADED:-}; do
+    [ "${_rm[$k]+x}" = x ] || continue
+    [ "${!k+x}" = x ] || continue
+    [ "${!k}" = "${_rm[$k]}" ] || continue
+    case " $out " in *" $k "*) ;; *) out="${out:+$out }$k" ;; esac
+  done
+  _AE_RETAINED="$out"
+}
+
+# _autopilot_endpoints_merge_loaded <space-separated-extra-keys> — merge the already
+# retained keys in _AE_RETAINED with newly loaded keys into _AUTOPILOT_LOADED_ACC.
+_autopilot_endpoints_merge_loaded() {
+  local extra="${1:-}" out="$_AE_RETAINED" k
+  for k in $extra; do
+    [ -n "$k" ] || continue
+    case " $out " in *" $k "*) ;; *) out="${out:+$out }$k" ;; esac
+  done
+  _AUTOPILOT_LOADED_ACC="$out"
+}
+
+# _autopilot_url_host_port <url> — print "<lowercase-host>|<effective-port>" for URL
+# host/port comparison. Paths (including /v1 and trailing slashes), scheme case and
+# host case are ignored; default ports follow the scheme (http 80, https 443).
+_autopilot_url_host_port() {
+  local url="${1,,}" scheme="" rest="" authority="" host="" port=""
+  [ -n "$url" ] || return 1
+  case "$url" in
+    *://*) scheme="${url%%://*}"; rest="${url#*://}" ;;
+    *) rest="$url" ;;
+  esac
+  authority="${rest%%[/?#]*}"
+  [ -n "$authority" ] || return 1
+  case "$authority" in *@*) authority="${authority##*@}" ;; esac
+  case "$authority" in
+    \[*\]:*)
+      host="${authority#[}"; host="${host%%]:*}"
+      port="${authority##*]:}" ;;
+    \[*\])
+      host="${authority#[}"; host="${host%]}" ;;
+    *:*)
+      case "${authority#*:}" in
+        *:*) host="$authority" ;;
+        *) host="${authority%%:*}"; port="${authority#*:}" ;;
+      esac ;;
+    *) host="$authority" ;;
+  esac
+  if [ -z "$port" ]; then
+    case "$scheme" in http) port=80 ;; https) port=443 ;; esac
+  fi
+  [ -n "$host" ] || return 1
+  printf '%s|%s' "${host,,}" "$port"
+}
+
 # _autopilot_dir_writable_by_me <dir> — 0 when this account can write <dir> via owner/group/other
 # bits. Evaluated manually (not `[ -w ]`) so it behaves the same under root test runs as Node.
 _autopilot_dir_writable_by_me() {
@@ -384,7 +460,7 @@ autopilot_load_endpoints_env() {
   local base="${AUTOPILOT_ENDPOINTS_ENV:-${HOME:-}/.autopilot/endpoints.env}"
   local managed_file managed_state legacy_status
   _AUTOPILOT_LOADED_ACC=""
-  _AE_SOURCE="legacy"; _AE_DRIFT=""; _AE_LEGACY_ONLY=""; _AE_ERROR=""; _AE_REFUSAL_REASON=""; _AE_DRIFT_KEYS=()
+  _AE_SOURCE="legacy"; _AE_DRIFT=""; _AE_LEGACY_ONLY=""; _AE_ERROR=""; _AE_REFUSAL_REASON=""; _AE_DRIFT_KEYS=(); _AE_DIRECT_REFUSED=""
   if [ -z "$managed_account" ]; then
     if ! managed_account="$(_autopilot_managed_account_name)"; then
       _AE_SOURCE="managed"; _AE_ERROR="managed_endpoints_refused"
@@ -484,10 +560,10 @@ autopilot_load_endpoints_env() {
     for k in "${_AE_DRIFT_KEYS[@]+"${_AE_DRIFT_KEYS[@]}"}"; do
       joined="${joined:+$joined }$k"
       if [ "${_m[$k]+x}" = x ] && [ "${_l[$k]+x}" = x ]; then
-        printf 'load-endpoints-env: DRIFT %s managed=%s legacy=%s\n' \
+        printf 'load-endpoints-env: DRIFT %s managed=%s legacy=%s source=legacy-file\n' \
           "$k" "$(_autopilot_sha256_8 "${_m[$k]}")" "$(_autopilot_sha256_8 "${_l[$k]}")" >&2
       else
-        printf 'load-endpoints-env: DRIFT %s managed=absent legacy=%s\n' \
+        printf 'load-endpoints-env: DRIFT %s managed=absent legacy=%s source=legacy-file\n' \
           "$k" "$(_autopilot_sha256_8 "${_l[$k]}")" >&2
       fi
     done
@@ -502,6 +578,29 @@ autopilot_load_endpoints_env() {
     fi
     _AE_LEGACY_ONLY="$legacy_only"
 
+    # Effective values the files provide (same precedence as the apply step below). Used to
+    # decide whether an inherited AUTOPILOT_ENDPOINTS_LOADED key is still file-sourced.
+    local -A _file_vals=()
+    for k in "${!_m[@]}" "${!_ov[@]}" "${!_l[@]}"; do
+      local fval="" fhave=0
+      if [ "${_m[$k]+x}" = x ]; then
+        fval="${_m[$k]}"; fhave=1
+      else
+        if _autopilot_endpoints_named_key "$k" && [ -n "${_managed_names[$_AE_NAMED_NAME]+x}" ]; then
+          _autopilot_endpoints_named_protected_suffix "$_AE_NAMED_SUFFIX" && continue
+        fi
+        if [ "${_ov[$k]+x}" = x ] && [ -n "${_ov[$k]}" ]; then fval="${_ov[$k]}"; fhave=1
+        elif [ "${_l[$k]+x}" = x ] && [ -n "${_l[$k]}" ]; then fval="${_l[$k]}"; fhave=1
+        elif [ "${_ov[$k]+x}" = x ]; then fval="${_ov[$k]}"; fhave=1
+        elif [ "${_l[$k]+x}" = x ]; then fval="${_l[$k]}"; fhave=1
+        fi
+      fi
+      [ "$fhave" -eq 1 ] || continue
+      _file_vals["$k"]="$fval"
+    done
+    _autopilot_endpoints_retained_from_map _file_vals
+    _AE_FILE_SOURCED="$_AE_RETAINED"
+
     # Environment overrides of protected keys are refused only for managed endpoints (and for
     # non-named keys the managed file writes). Other endpoints keep legacy behavior.
     local -a refused=()
@@ -513,7 +612,19 @@ autopilot_load_endpoints_env() {
       if _autopilot_endpoints_named_key "$k"; then
         name="$_AE_NAMED_NAME"
         if [ -n "${_managed_names[$name]+x}" ] && [ "$cur" != "${_m[$k]-}" ]; then
-          refused+=("$k")
+          if [ "$_AE_NAMED_SUFFIX" = "_URL" ] && ! _autopilot_endpoints_key_from_file "$k"; then
+            local _cur_hp _m_hp
+            _cur_hp="$(_autopilot_url_host_port "$cur" 2>/dev/null || true)"
+            _m_hp="$(_autopilot_url_host_port "${_m[$k]-}" 2>/dev/null || true)"
+            if [ -n "$_cur_hp" ] && [ "$_cur_hp" = "$_m_hp" ]; then
+              :
+            else
+              refused+=("$k")
+              _AE_DIRECT_REFUSED="${_AE_DIRECT_REFUSED:+$_AE_DIRECT_REFUSED }${name,,}|$k|process-env|host_or_port_differs"
+            fi
+          else
+            refused+=("$k")
+          fi
         fi
       else
         if [ "${_m[$k]+x}" = x ] && [ "$cur" != "${_m[$k]}" ]; then refused+=("$k"); fi
@@ -542,7 +653,17 @@ autopilot_load_endpoints_env() {
       refused_list="${refused_list% }"
       _AE_ERROR="endpoint_override_refused"
       _AE_REFUSAL_REASON="$refused_list"
-      printf 'load-endpoints-env: endpoint_override_refused: %s\n' "$refused_list" >&2
+      if [ -n "${_AE_DIRECT_REFUSED:-}" ]; then
+        local _dr_entry
+        for _dr_entry in $_AE_DIRECT_REFUSED; do
+          local _dr_name _dr_key _dr_src _dr_reason
+          IFS='|' read -r _dr_name _dr_key _dr_src _dr_reason <<< "$_dr_entry"
+          printf 'load-endpoints-env: endpoint_override_refused: %s direct_endpoint_refused endpoint=%s source=%s var=%s reason=%s\n' \
+            "$_dr_key" "$_dr_name" "$_dr_src" "$_dr_key" "$_dr_reason" >&2
+        done
+      else
+        printf 'load-endpoints-env: endpoint_override_refused: %s\n' "$refused_list" >&2
+      fi
       return 1
     fi
 
@@ -554,20 +675,8 @@ autopilot_load_endpoints_env() {
     if [ "${#_all[@]}" -gt 0 ]; then
       while IFS= read -r k; do
         [ -n "$k" ] || continue
-        local val="" have=0
-        if [ "${_m[$k]+x}" = x ]; then
-          val="${_m[$k]}"; have=1
-        else
-          if _autopilot_endpoints_named_key "$k" && [ -n "${_managed_names[$_AE_NAMED_NAME]+x}" ]; then
-            _autopilot_endpoints_named_protected_suffix "$_AE_NAMED_SUFFIX" && continue
-          fi
-          if [ "${_ov[$k]+x}" = x ] && [ -n "${_ov[$k]}" ]; then val="${_ov[$k]}"; have=1
-          elif [ "${_l[$k]+x}" = x ] && [ -n "${_l[$k]}" ]; then val="${_l[$k]}"; have=1
-          elif [ "${_ov[$k]+x}" = x ]; then val="${_ov[$k]}"; have=1
-          elif [ "${_l[$k]+x}" = x ]; then val="${_l[$k]}"; have=1
-          fi
-        fi
-        [ "$have" -eq 1 ] || continue
+        [ "${_file_vals[$k]+x}" = x ] || continue
+        local val="${_file_vals[$k]}"
         local presence_only=0
         if _autopilot_endpoints_named_key "$k" && [ -z "${_managed_names[$_AE_NAMED_NAME]+x}" ]; then
           presence_only=1
@@ -581,7 +690,10 @@ autopilot_load_endpoints_env() {
         _AUTOPILOT_LOADED_ACC="${_AUTOPILOT_LOADED_ACC:+$_AUTOPILOT_LOADED_ACC }$k"
       done < <(printf '%s\n' "${!_all[@]}" | LC_ALL=C sort)
     fi
+    _autopilot_endpoints_merge_loaded "$_AUTOPILOT_LOADED_ACC"
     AUTOPILOT_ENDPOINTS_LOADED="$_AUTOPILOT_LOADED_ACC"
+    _AE_FILE_SOURCED="$AUTOPILOT_ENDPOINTS_LOADED"
+    export AUTOPILOT_ENDPOINTS_LOADED
     return 0
   fi
 
@@ -596,6 +708,7 @@ autopilot_load_endpoints_env() {
 
   # Opt-in per-repo overlay — ONLY if the user created the endpoints.d/ dir. When absent this is
   # a pure no-op (no git calls, byte-identical to base-only), so overlays cost nothing by default.
+  local -A _ov_legacy=() _base_legacy=()
   local overlaydir; overlaydir="$(dirname "$base")/endpoints.d"
   if [ -d "$overlaydir" ]; then
     local key overlayfile
@@ -603,17 +716,32 @@ autopilot_load_endpoints_env() {
     if [ -n "$key" ]; then
       overlayfile="$overlaydir/$key.env"
       if [ -e "$overlayfile" ] || [ -L "$overlayfile" ]; then
-        _autopilot_endpoints_load_file "$overlayfile" || true   # best-effort; warns inside
+        if _autopilot_endpoints_load_file "$overlayfile"; then  # best-effort; warns inside
+          _autopilot_endpoints_parse_map "$overlayfile" _ov_legacy || _ov_legacy=()
+        fi
       fi
     fi
   fi
 
   # Base values (already gated above).
   if [ "$base_present" -eq 1 ]; then
+    _autopilot_endpoints_parse_map "$base" _base_legacy || _base_legacy=()
     _autopilot_endpoints_parse_into_env "$base"
   fi
 
+  local -A _legacy_vals=()
+  local lk
+  for lk in "${!_base_legacy[@]}"; do _legacy_vals["$lk"]="${_base_legacy[$lk]}"; done
+  for lk in "${!_ov_legacy[@]}"; do
+    if [ -n "${_ov_legacy[$lk]}" ] || [ "${_legacy_vals[$lk]+x}" != x ]; then
+      _legacy_vals["$lk"]="${_ov_legacy[$lk]}"
+    fi
+  done
+  _autopilot_endpoints_retained_from_map _legacy_vals
+  _autopilot_endpoints_merge_loaded "$_AUTOPILOT_LOADED_ACC"
   AUTOPILOT_ENDPOINTS_LOADED="$_AUTOPILOT_LOADED_ACC"
+  _AE_FILE_SOURCED="$AUTOPILOT_ENDPOINTS_LOADED"
+  export AUTOPILOT_ENDPOINTS_LOADED
   return 0
 }
 

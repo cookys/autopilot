@@ -1047,7 +1047,20 @@ ccshim_scratch_setup() {
   fi
   CCSHIM_CWD="$(mktemp -d -t dispatch-author-ccshimcwd-XXXXXX)"
   if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
-    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --die-with-parent)
+    # Mask the account's tmux socket dirs inside the local bwrap, same rule as
+    # nonclaude-home-deny.sh's tmux_args: only dirs that exist on the host (bwrap
+    # cannot create a missing mount point under a read-only root). --unshare-pid
+    # gives the worker its own PID namespace (2026-12-18 orphan incident class).
+    local -a _local_tmux_args=()
+    local _local_tmux_uid_dir="/tmp/tmux-$(id -u)"
+    if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${NONCLAUDE_HOME_DENY_TMUX_UID_DIR:-}" ]; then
+      _local_tmux_uid_dir="$NONCLAUDE_HOME_DENY_TMUX_UID_DIR"
+    fi
+    [ -d "$_local_tmux_uid_dir" ] && _local_tmux_args+=(--tmpfs "$_local_tmux_uid_dir")
+    if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
+      _local_tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
+    fi
+    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user ${_local_tmux_args[@]+"${_local_tmux_args[@]}"} --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --unshare-pid --die-with-parent)
   else
     _LOCAL_WRAP=()
   fi

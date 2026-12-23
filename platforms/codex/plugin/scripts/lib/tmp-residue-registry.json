@@ -3,6 +3,13 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "autopilot-iso-tmp-*",
+   "kind": "scratch",
+   "owner": "scripts/isolated-run.sh",
+   "retention_days": 1,
+   "reason": "Private /tmp for one isolated-run.sh invocation; bound over /tmp inside the namespace and removed by the script's EXIT trap (only the exact directory it allocated)."
+  },
+  {
    "pattern": "autopilot-nonclaude-deny-tmp-*",
    "kind": "scratch",
    "owner": "scripts/lib/nonclaude-home-deny.sh",

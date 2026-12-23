@@ -348,6 +348,7 @@ assert_r6_no_bare_pid_fallback() {
   eval "$(sed -n '/^_self_pgid() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_proc_starttime() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_leader_alive() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^worker_group_signal_target() {/,/^}$/p' "$REPO_ROOT/scripts/lib/worker-containment.sh")"
   eval "$(sed -n '/^_watchdog_signal_worker() {/,/^}$/p' "$SCRIPT")"
   /bin/sleep 120 &
   local helper=$!

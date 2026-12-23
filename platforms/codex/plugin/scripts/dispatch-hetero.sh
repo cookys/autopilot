@@ -5220,21 +5220,66 @@ opencode_seal_version_probe() {
   return 0
 }
 opencode_seal_git_setup() {
-  local wt="$1" gitdir="$2" ptr="$3" head
+  # Builds a sealed git dir for <wt> at <gitdir>. pack-objects streams to stdout
+  # and index-pack --stdin writes the pack straight into $gitdir/objects/pack, so
+  # nothing is written inside the source repo's .git — the old direct-write form
+  # staged a temporary pack there and failed with EXDEV when $gitdir (mktemp -t
+  # under TMPDIR) sits on a different filesystem from the repo (Fleet-Task
+  # 01MAEA6AGY0KW7Y5V3JM6HWT3K). On failure the global OPENCODE_SEAL_GIT_ERR
+  # carries "<step>: <first 3 lines of git stderr, sanitized to 300 bytes>".
+  local wt="$1" gitdir="$2" ptr="$3" head_sha rc=0 step="" errtext
   local -a genv=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES)
-  [ -d "$wt" ] || return 1
-  head="$("${genv[@]}" git -C "$wt" rev-parse --verify HEAD 2>/dev/null)" || return 1
-  rm -rf -- "$gitdir" || return 1
-  mkdir -p -- "$gitdir/objects/pack" "$gitdir/refs" || return 1
-  printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tlogallrefupdates = false\n' > "$gitdir/config" || return 1
-  printf '%s\n' "$head" > "$gitdir/HEAD" || return 1
-  printf '%s\n' "$head" > "$gitdir/shallow" || return 1
-  "${genv[@]}" git -C "$wt" rev-list --objects --no-walk "$head" 2>/dev/null \
-    | "${genv[@]}" git -C "$wt" pack-objects "$gitdir/objects/pack/pack" >/dev/null 2>&1 || return 1
-  "${genv[@]}" GIT_DIR="$gitdir" GIT_WORK_TREE="$wt" GIT_INDEX_FILE="$gitdir/index" \
-    git read-tree "$head" >/dev/null 2>&1 || return 1
-  printf 'gitdir: /opt/gitdir\n' > "$ptr" || return 1
-  return 0
+  local tmpd errf listf packerrf idxerrf reperrf
+  local -a pipe_rc
+  OPENCODE_SEAL_GIT_ERR=""
+  tmpd="$(mktemp -d -t opencode-seal-git-XXXXXX)" || { OPENCODE_SEAL_GIT_ERR="prepare-dir: mktemp -d failed"; return 1; }
+  errf="$tmpd/err" listf="$tmpd/objects" packerrf="$tmpd/pack.err" idxerrf="$tmpd/index.err"
+  reperrf="$errf"
+  : > "$errf"
+  while [ "$rc" -eq 0 ]; do
+    step="resolve-head"
+    [ -d "$wt" ] || { rc=1; break; }
+    head_sha="$("${genv[@]}" git -C "$wt" rev-parse --verify HEAD 2>"$errf")" || { rc=1; break; }
+    step="prepare-dir"
+    rm -rf -- "$gitdir" 2>"$errf" || { rc=1; break; }
+    mkdir -p -- "$gitdir/objects/pack" "$gitdir/refs" 2>"$errf" || { rc=1; break; }
+    step="write-config"
+    printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tlogallrefupdates = false\n' > "$gitdir/config" || { rc=1; break; }
+    step="write-head"
+    printf '%s\n' "$head_sha" > "$gitdir/HEAD" || { rc=1; break; }
+    step="write-shallow"
+    printf '%s\n' "$head_sha" > "$gitdir/shallow" || { rc=1; break; }
+    step="list-objects"
+    "${genv[@]}" git -C "$wt" rev-list --objects --no-walk "$head_sha" >"$listf" 2>"$errf" || { rc=1; break; }
+    step="pack-objects"
+    "${genv[@]}" git -C "$wt" pack-objects --stdout <"$listf" 2>"$packerrf" | "${genv[@]}" GIT_DIR="$gitdir" git index-pack --stdin 2>"$idxerrf" >/dev/null
+    pipe_rc=("${PIPESTATUS[@]}")
+    # 141 = the writer died of SIGPIPE: index-pack exited before draining the
+    # pipe, so the failure to report is index-pack's, not pack-objects'.
+    if [ "${pipe_rc[0]:-0}" = 141 ] && [ "${pipe_rc[1]:-0}" -ne 0 ]; then
+      step="index-pack"
+      reperrf="$idxerrf"
+      rc=1
+      break
+    fi
+    if [ "${pipe_rc[0]:-0}" -ne 0 ]; then reperrf="$packerrf"; rc=1; break; fi
+    if [ "${pipe_rc[1]:-0}" -ne 0 ]; then step="index-pack"; reperrf="$idxerrf"; rc=1; break; fi
+    step="read-tree"
+    "${genv[@]}" GIT_DIR="$gitdir" GIT_WORK_TREE="$wt" GIT_INDEX_FILE="$gitdir/index" \
+      git read-tree "$head_sha" 2>"$errf" || { rc=1; break; }
+    step="write-pointer"
+    printf 'gitdir: /opt/gitdir\n' > "$ptr" || { rc=1; break; }
+    break
+  done
+  if [ "$rc" -ne 0 ] && [ -n "$step" ]; then
+    # Diagnostics only: steps and git text, control chars dropped, long
+    # alphanumeric runs (sha-like tokens) redacted, capped to 300 bytes.
+    errtext="$(awk 'NR<=3 { s = s ((NR>1) ? " " : "") $0 } END { print s }' "$reperrf" 2>/dev/null | tr -d '\000-\037\177' | sed -E 's/[[:alnum:]]{32,}/[redacted]/g' | head -c 300)" || errtext=""
+    [ -n "$errtext" ] || errtext="no error output"
+    OPENCODE_SEAL_GIT_ERR="$step: $errtext"
+  fi
+  rm -rf -- "$tmpd"
+  return "$rc"
 }
 # opencode_seal_proxy_alive <pid>: kill -0 alone treats an unreaped zombie as alive,
 # so probe /proc state first and count Z/X as dead; unknown states stay alive (fail closed).
@@ -5291,6 +5336,7 @@ opencode_seal_state_under() {
 opencode_seal_setup() {
   OPENCODE_SEAL=1
   OPENCODE_SEAL_PROXY_ERR=""
+  OPENCODE_SEAL_FAIL_CLASS=""
   local seal_dir_real seal_tmp_root="/tmp"
   if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${OPENCODE_SEAL_TMP_ROOT:-}" ]; then
     seal_tmp_root="$OPENCODE_SEAL_TMP_ROOT"
@@ -5420,7 +5466,7 @@ opencode_seal_setup() {
   seal_git="$SANDBOX_TMP/git"
   seal_git_ptr="$SANDBOX_TMP/git.pointer"
   opencode_seal_git_setup "$WT" "$seal_git" "$seal_git_ptr" \
-    || { opencode_seal_step_fail "sealed git dir for $WT could not be prepared"; return 1; }
+    || { OPENCODE_SEAL_FAIL_CLASS="seal_git_setup_failed"; opencode_seal_step_fail "sealed git dir for $WT could not be prepared" "${OPENCODE_SEAL_GIT_ERR:-no diagnostic}"; return 1; }
   opencode_seal_mount_ok "$seal_git" || { opencode_seal_step_fail "mount source rejected ($seal_git)"; return 1; }
   opencode_seal_mount_ok "$seal_git_ptr" || { opencode_seal_step_fail "mount source rejected ($seal_git_ptr)"; return 1; }
   cfg="$(node -e 'process.stdout.write(JSON.stringify({provider:{"opencode-go":{options:{baseURL:"http://127.0.0.1:41999/v1",apiKey:process.argv[1]}}}}))' "$fake_key")" \
@@ -5479,6 +5525,7 @@ opencode_seal_setup() {
 ccshim_exam_seal_setup() {
   OPENCODE_SEAL=1
   OPENCODE_SEAL_PROXY_ERR=""
+  OPENCODE_SEAL_FAIL_CLASS=""
   EXAM_SEAL_HOME="/sandbox/home"
   local seal_dir_real seal_tmp_root="/tmp"
   if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${OPENCODE_SEAL_TMP_ROOT:-}" ]; then
@@ -5628,7 +5675,7 @@ ccshim_exam_seal_setup() {
   seal_git="$SANDBOX_TMP/git"
   seal_git_ptr="$SANDBOX_TMP/git.pointer"
   opencode_seal_git_setup "$WT" "$seal_git" "$seal_git_ptr" \
-    || { opencode_seal_step_fail "sealed git dir for $WT could not be prepared"; return 1; }
+    || { OPENCODE_SEAL_FAIL_CLASS="seal_git_setup_failed"; opencode_seal_step_fail "sealed git dir for $WT could not be prepared" "${OPENCODE_SEAL_GIT_ERR:-no diagnostic}"; return 1; }
   opencode_seal_mount_ok "$seal_git" || { opencode_seal_step_fail "mount source rejected ($seal_git)"; return 1; }
   opencode_seal_mount_ok "$seal_git_ptr" || { opencode_seal_step_fail "mount source rejected ($seal_git_ptr)"; return 1; }
   # Additive mounts and env for THIS seal, appended into the argv below. Binds stay
@@ -20487,7 +20534,11 @@ detached_main() {
   classify_outcome
   exam_proxy_death_capture_commit
   if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && { [ "${OUTCOME_STATUS:-}" != "committed" ] || [ "${SANDBOX_ROOT_EXAM_EXPLICIT:-0}" = "1" ]; }; then
-    if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${IS_OPENCODE:-0}" -ne 1 ]; then
+    if [ -n "${OPENCODE_SEAL_FAIL_CLASS:-}" ]; then
+      CLASSIFIED_ERROR="$OPENCODE_SEAL_FAIL_CLASS"
+      OUTCOME_STATUS="engine_unavailable"
+      OUTCOME_ERR="engine unavailable ($OPENCODE_SEAL_FAIL_CLASS)"
+    elif [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${IS_OPENCODE:-0}" -ne 1 ]; then
       CLASSIFIED_ERROR="exam_sandbox_unavailable"
       OUTCOME_STATUS="engine_unavailable"
       OUTCOME_ERR="engine unavailable (exam_sandbox_unavailable): exam sealed sandbox proxy failed"
@@ -21084,7 +21135,11 @@ compute_artifacts
 classify_outcome
 exam_proxy_death_capture_commit
 if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && { [ "${OUTCOME_STATUS:-}" != "committed" ] || [ "${SANDBOX_ROOT_EXAM_EXPLICIT:-0}" = "1" ]; }; then
-  if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${IS_OPENCODE:-0}" -ne 1 ]; then
+  if [ -n "${OPENCODE_SEAL_FAIL_CLASS:-}" ]; then
+    CLASSIFIED_ERROR="$OPENCODE_SEAL_FAIL_CLASS"
+    OUTCOME_STATUS="engine_unavailable"
+    OUTCOME_ERR="engine unavailable ($OPENCODE_SEAL_FAIL_CLASS)"
+  elif [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${IS_OPENCODE:-0}" -ne 1 ]; then
     CLASSIFIED_ERROR="exam_sandbox_unavailable"
     OUTCOME_STATUS="engine_unavailable"
     OUTCOME_ERR="engine unavailable (exam_sandbox_unavailable): exam sealed sandbox proxy failed"

@@ -248,6 +248,13 @@
    "reason": "cc-shim exam-seal scratch (staged argv dumps, proxy state, socket dir, prepared /etc); removed by reap_sandbox_config_dir on normal exit and abort, age-reaped when the dispatcher is SIGKILLed and the traps never run."
   },
   {
+   "pattern": "opencode-seal-git-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "opencode seal git setup scratch: object list and git stderr files; removed at function exit, age-reaped if the dispatcher is SIGKILLed mid-function."
+  },
+  {
    "pattern": "dispatch-hetero-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-hetero.sh",

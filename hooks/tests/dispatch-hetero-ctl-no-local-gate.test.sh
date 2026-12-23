@@ -596,18 +596,26 @@ export FLEET_ADDRESS="testns/test-ctl/lane--claude"
 export FLEET_BIN="$FAKE_FLEET"
 export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
 PUSHCTL_DIR="$TEST_TMP/pushctl"
-mkdir -p "$PUSHCTL_DIR"
+PUSHCTL_SCRIPTS="$PUSHCTL_DIR/scripts"
+mkdir -p "$PUSHCTL_SCRIPTS"
 # The rail resolves every sibling resource (lib/*, *.js, ../docs, ...) off
 # SELF_DIR = the script's own directory, so a bare copy under TEST_TMP dies on
-# the first hard-sourced lib/*.sh and never reaches the gate. Stage the copy in
-# a directory that sees the real script's neighbours: symlink each top-level
-# sibling of $SCRIPT plus scripts/lib, but copy (never link) the rail itself.
+# the first hard-sourced lib/*.sh and never reaches the gate. Stage the copy
+# at <pushctl>/scripts/ so its parent lookups (../docs, ../src, ../schemas,
+# ...) resolve through symlinks to the real repo root: symlink each top-level
+# sibling of $SCRIPT into the scripts dir plus every repo-root entry except
+# scripts itself into the parent, but copy (never link) the rail itself.
 for _sibling in "$REPO_ROOT"/scripts/*; do
   [ -e "$_sibling" ] || continue
   _name="$(basename "$_sibling")"
-  [ "$_name" = "$(basename "$SCRIPT")" ] || ln -s "$_sibling" "$PUSHCTL_DIR/$_name"
+  [ "$_name" = "$(basename "$SCRIPT")" ] || ln -s "$_sibling" "$PUSHCTL_SCRIPTS/$_name"
 done
-PUSHCTL_COPY="$PUSHCTL_DIR/dispatch-hetero.sh"
+for _root_entry in "$REPO_ROOT"/* "$REPO_ROOT"/.[!.]*; do
+  [ -e "$_root_entry" ] || continue
+  _name="$(basename "$_root_entry")"
+  [ "$_name" = "scripts" ] || ln -s "$_root_entry" "$PUSHCTL_DIR/$_name"
+done
+PUSHCTL_COPY="$PUSHCTL_SCRIPTS/dispatch-hetero.sh"
 cp "$SCRIPT" "$PUSHCTL_COPY"
 chmod +x "$PUSHCTL_COPY"
 # Re-insert the legacy push right after the bundle upload succeeds: push the
@@ -627,6 +635,8 @@ fs.writeFileSync(p, s, { mode: 0o755 });
 grep -q 'git -C "\$WT" push -q origin' "$PUSHCTL_COPY" || fail "push-control patch did not insert the legacy push"
 SCRIPT_OVERRIDE="$PUSHCTL_COPY" run_case ctl-gate-pushctl --gate-host "testns/build/lane--claude"
 unset SCRIPT_OVERRIDE
+if [ "$EXIT" != "0" ]; then printf '%s\n' "$OUT" >&2; fi
+assert_eq "$EXIT" "0" "push-control copy exits 0"
 assert_neq "$(count_lines "$PUSH_COUNT")" "0" "push-control copy must push at least once (pre-receive count goes red)"
 
 # restore the default gate config so a later re-run of this file stays deterministic

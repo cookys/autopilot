@@ -11632,6 +11632,19 @@
       "note": "Declared work tier (T0/T1/T2) the cn-model dispatch gate reads when the caller passes none; undeclared counts as T2."
     },
     {
+      "name": "AUTOPILOT_EXAM_ADMIN_SEED",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/data-class-policy.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Admin seed for the qualification-exam data-class gate: when set, check-lane recomputes the expected synthetic exam repo from it (exam-base prints the expected root commit and prompt sha; dispatch-hetero unsets it before any runner child). Secret-like: never into argv, logs, output or error messages — reason codes only."
+    },
+    {
       "name": "AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE",
       "kind": "env",
       "audience": "internal",

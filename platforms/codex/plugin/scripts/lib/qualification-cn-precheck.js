@@ -197,7 +197,7 @@ function bankEligibility(bank, runner, model, endpoint, opts) {
   return { eligible: false, status: 'not_eligible_cn', tier, family, reason: `bank ${bank} is ${tier}; ${family} takes T0 only` };
 }
 
-module.exports = { markExamRepo, verifyExamRepo, examRepoDigest, EXAM_REPO_MARKER, isRestricted, needsCnBrief, makePlaceholderSource, precheckImplBrief, bankEligibility, BANK_TIER, PLACEHOLDER_MARKER, EXAM_LANE, CN_CLOSED_BANKS, PACK_LEAK_CATEGORIES, leakAudits };
+module.exports = { markExamRepo, verifyExamRepo, examRepoDigest, EXAM_REPO_MARKER, isRestricted, needsCnBrief, makePlaceholderSource, precheckImplBrief, briefBody, bankEligibility, BANK_TIER, PLACEHOLDER_MARKER, EXAM_LANE, CN_CLOSED_BANKS, PACK_LEAK_CATEGORIES, leakAudits };
 
 if (require.main === module) {
   const [cmd, dir] = process.argv.slice(2);

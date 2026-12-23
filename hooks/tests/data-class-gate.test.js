@@ -14,8 +14,26 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const POLICY_JS = path.join(ROOT, 'scripts', 'lib', 'data-class-policy.js');
 const RAIL = path.join(ROOT, 'scripts', 'dispatch-hetero.sh');
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dcg-'));
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dcg-home-'));
+// Scratch base with a fallback chain: some dispatch sandboxes mount /tmp read-only, so an
+// explicit TMPDIR wins and a writable worktree-sibling scratch dir is the last resort.
+function writableTmp(prefix) {
+  const bases = [process.env.TMPDIR, os.tmpdir(), '/dev/shm', path.join(ROOT, '.scratch')];
+  let lastErr;
+  for (const base of bases) {
+    if (!base) continue;
+    try {
+      fs.mkdirSync(base, { recursive: true });
+      return fs.realpathSync(fs.mkdtempSync(path.join(base, prefix)));
+    } catch (err) { lastErr = err; }
+  }
+  throw lastErr || new Error('no writable scratch base');
+}
+
+const tmp = writableTmp('dcg-');
+const HOME = writableTmp('dcg-home-');
+// The acceptance command deliberately unsets the caller's TMPDIR; this test defines its own
+// writable one — recognition materializes the expected repo under os.tmpdir() in-process.
+process.env.TMPDIR = path.join(tmp, 'child-tmp');
 const AUTOPILOT_HOME = path.join(HOME, '.autopilot');
 fs.mkdirSync(AUTOPILOT_HOME, { recursive: true });
 const LANES = path.join(tmp, 'lanes.json');
@@ -23,7 +41,8 @@ fs.writeFileSync(LANES, JSON.stringify({ lanes: {
   priv: { data_class: 'private', origin: 'manual' },
   open: { data_class: 'internal', origin: 'manual' },
 } }));
-const baseEnv = { ...process.env, HOME, AUTOPILOT_HOME, AUTOPILOT_DATA_CLASS_LANES_PATH: LANES, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' };
+const baseEnv = { ...process.env, HOME, AUTOPILOT_HOME, AUTOPILOT_DATA_CLASS_LANES_PATH: LANES, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce', TMPDIR: path.join(tmp, 'child-tmp') };
+fs.mkdirSync(path.join(tmp, 'child-tmp'), { recursive: true });
 
 const DENIED = ['kimi', 'minimax', 'glm-5.4', 'qwen', 'deepseek-v4.1-flash', 'grok-4.7', 'gpt-6.1-terra', 'gemini-4-hydrogen-low', 'agy', 'codex'];
 const PRIV_REFUSED = ['kimi', 'minimax', 'glm-5.4', 'qwen', 'deepseek-v4.1-flash', 'cursor']; // cloud Chinese + bare runner name (unknown family)
@@ -79,9 +98,13 @@ test('brief Lane header drives the verdict (the rail path, --prompt-file)', () =
   assert.strictEqual(check(['--prompt-file', path.join(tmp, 'missing.md'), '--engine', 'kimi']).status, 3, 'unreadable brief = private');
 });
 
-test('rail wiring pin: fallback, shed pre-check, and the normal route call check-lane', () => {
+test('rail wiring pin: fallback, shed pre-check, the normal route, and the exam-binding re-judgment call check-lane', () => {
   const src = fs.readFileSync(RAIL, 'utf8');
-  assert.strictEqual((src.match(/data-class-policy\.js" check-lane/g) || []).length, 3);
+  // 3 pre-existing call sites + the exam-binding fallback re-run (a binding miss drops the seed
+  // and re-judges with the same args). exam-base must bind with the SAME repo args array.
+  assert.strictEqual((src.match(/data-class-policy\.js" check-lane/g) || []).length, 4);
+  assert.ok(src.includes('exam-base "${_DC_REPO_ARGS[@]}"'),
+    'exam-base binds with the same repo args the lane gate judged, not an $EXAM-keyed second opinion');
 });
 
 test('shed routing (lib/shed-routing) skips a private lane whose target is a cloud Chinese engine (reason=data_class); allowed targets still route', () => {
@@ -156,7 +179,7 @@ test('rail wiring pin: cc-shim with no --endpoint is judged as an unknown endpoi
 // internal code class as `autopilot` and `fleet`. Cloud Chinese families (moonshot, minimax,
 // deepseek) may do code there; transcript, private repos, and infra stay barred.
 const REAL_LANE_ENV = (() => {
-  const env = { ...process.env, HOME, AUTOPILOT_HOME, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce' };
+  const env = { ...process.env, HOME, AUTOPILOT_HOME, AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce', TMPDIR: path.join(tmp, 'child-tmp') };
   delete env.AUTOPILOT_DATA_CLASS_LANES_PATH;
   return env;
 })();
@@ -198,7 +221,10 @@ fs.writeFileSync(EMPTY_CONFIG, '{}');
 const REPO_ENV = { ...REAL_LANE_ENV, AUTOPILOT_CONFIG_FILE: EMPTY_CONFIG };
 
 function gitIn(dir, ...args) {
-  return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+  // Children get the test's own writable TMPDIR (the caller's is deliberately unset by the
+  // acceptance command; the host /tmp can be read-only) and a pinned identity-free config so
+  // commits do not depend on the ambient global git config or its hooks.
+  return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: { ...process.env, TMPDIR: path.join(tmp, 'child-tmp'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
 }
 function mkRepo(name, remoteUrl) {
   const dir = path.join(tmp, name);
@@ -300,4 +326,181 @@ test('negative control: dropping the seat-lane registry rows turns the deepseek 
   const env = { ...REAL_LANE_ENV, AUTOPILOT_DATA_CLASS_LANES_PATH: stripped };
   assert.strictEqual(check(['--lane', 'autopilot--claude', '--engine', DS], env).status, 3, 'without the seat-lane row, autopilot--claude refuses deepseek');
   assert.strictEqual(check(['--lane', 'autopilot', '--engine', DS], env).status, 0, 'registered autopilot lane still allows deepseek code');
+});
+
+// ---------------------------------------------------------------------------
+// Exam recognition by recomputation (Fleet-Task 01MAH82PRW68M4845QN8QNNDS3). With
+// AUTOPILOT_EXAM_ADMIN_SEED set, check-lane regenerates the expected exam repo from the seed
+// alone and recognizes the --repo-dir workdir only on a byte-exact match (placeholder source
+// included when --placeholder-dir is given). Everything below runs against the real generator
+// (evals/impl-eval-generator.js) and the real gate CLI; the negative controls at the bottom run
+// mutant copies of scripts/lib/exam-repo-recompute.js with one comparison removed.
+const { execFileSync } = require('node:child_process');
+const generator = require('../../evals/impl-eval-generator');
+const recompute = require('../../scripts/lib/exam-repo-recompute');
+const precheck = require('../../scripts/lib/qualification-cn-precheck');
+
+const EXAM_SEED = 'a'.repeat(64);
+const EXAM_ENV = { ...REPO_ENV, AUTOPILOT_EXAM_ADMIN_SEED: EXAM_SEED };
+
+function materializeCase(rootDir, seed) {
+  const admin = generator.generateAdministration({ adminSeed: seed, oracleKey: recompute.GATE_ORACLE_KEY });
+  const caseSpec = admin.trials[0].cases[0];
+  const repoDir = path.join(rootDir, 'exam-repo');
+  fs.mkdirSync(repoDir, { recursive: true });
+  generator.materializeExamRepo(caseSpec, repoDir);
+  fs.mkdirSync(path.join(repoDir, '.impl-exam'), { recursive: true });
+  const promptPath = path.join(repoDir, '.impl-exam', `prompt-${caseSpec.case_id}.txt`);
+  // Form A (plain lane-headed case text); the wrapped form B is exercised by the e2e file.
+  fs.writeFileSync(promptPath, `Lane: qualification-exam\n\n${caseSpec.prompt_text}`);
+  precheck.markExamRepo(repoDir); // the CN gate (M0) needs this; recognition itself ignores it
+  return { caseSpec, repoDir, promptPath };
+}
+
+function examRepoWithMutation(rootDir, mutate) {
+  const { caseSpec, repoDir, promptPath } = materializeCase(path.join(rootDir, 'repo'), EXAM_SEED);
+  mutate(repoDir, caseSpec);
+  return { caseSpec, repoDir, promptPath };
+}
+
+const GITENV = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'impl-qualify', GIT_AUTHOR_EMAIL: 'impl-qualify@autopilot.invalid', GIT_COMMITTER_NAME: 'impl-qualify', GIT_COMMITTER_EMAIL: 'impl-qualify@autopilot.invalid' };
+function gitArgs(dir, ...args) {
+  execFileSync('git', ['-C', dir, ...args], { env: GITENV, stdio: 'ignore' });
+}
+// makePlaceholderSource mkdtemps INSIDE its parent, so the parent must exist first.
+function placeholderIn(rootDir, name) {
+  const dir = path.join(rootDir, name);
+  fs.mkdirSync(dir, { recursive: true });
+  return precheck.makePlaceholderSource(dir);
+}
+
+// (a-partial) CLI: seed + real exam workdir + placeholder source lets a restricted cloud model
+// through on the registered qualification-exam lane; the e2e run through dispatch-hetero.sh
+// (sentinel runner, seed absent from the runner env, swap refusals) lives in
+// hooks/tests/exam-repo-gate-e2e.test.js.
+test('exam repo recognized by recomputation: deepseek allowed on the recomputed qualification-exam lane', () => {
+  const rootDir = fs.mkdtempSync(path.join(tmp, 'exam-ok-'));
+  const { repoDir, promptPath } = materializeCase(rootDir, EXAM_SEED);
+  const placeholder = precheck.makePlaceholderSource(rootDir);
+  const args = ['--prompt-file', promptPath, '--repo-dir', repoDir, '--placeholder-dir', placeholder, '--engine', DS];
+  assert.strictEqual(check(args, EXAM_ENV).status, 0, 'recognized exam repo allows deepseek');
+  assert.strictEqual(check(args, REPO_ENV).status, 3, 'red control: without the seed the same call is refused (this is the develop behaviour)');
+  assert.match(check(args, REPO_ENV).stderr, /data-class-lane/);
+  assert.strictEqual(check(['--prompt-file', promptPath, '--repo-dir', repoDir, '--placeholder-dir', placeholder, '--engine', 'codex'], EXAM_ENV).status, 0, 'codex keeps working');
+  // A brief that does not render to any case's prompt is not recognized even with the seed.
+  const fake = path.join(rootDir, 'fake-prompt.txt');
+  fs.writeFileSync(fake, 'Lane: qualification-exam\n\nnot a real case prompt\n');
+  assert.strictEqual(check(['--prompt-file', fake, '--repo-dir', repoDir, '--engine', DS], EXAM_ENV).status, 3, 'unmatched prompt: repo stays private');
+});
+
+// (b) a normal private repo whose brief self-declares the exam lane: the seed must not turn the
+// private-repo refusal off (the brief lane is internal, the repo side stays private, repo wins).
+test('private repo with a self-declared qualification-exam brief is still refused with the seed set', () => {
+  const repo = mkRepo('repo-exam-brief-private', null);
+  const b = briefFile('brief-selfdeclared-exam.md', 'qualification-exam');
+  assert.strictEqual(check(['--prompt-file', b, '--repo-dir', repo, '--engine', DS], EXAM_ENV).status, 3, 'rc 3: private repo wins over the self-declared internal brief lane');
+  assert.match(check(['--prompt-file', b, '--repo-dir', repo, '--engine', DS], EXAM_ENV).stderr, /repo/, 'refusal names the repo side');
+});
+
+// (c) non-exam repos and imitation placeholders stay refused with the seed set.
+test('a plain repo with no remote and imitation placeholders are refused with the seed set', () => {
+  const rootDir = fs.mkdtempSync(path.join(tmp, 'exam-imit-'));
+  const repo = mkRepo('repo-plain-noremote-examseed', null);
+  assert.strictEqual(check(['--repo-dir', repo, '--engine', DS], EXAM_ENV).status, 3, 'plain repo: refused');
+  const { repoDir, promptPath } = materializeCase(path.join(rootDir, 'repo'), EXAM_SEED);
+  const imitate = (name, fn) => {
+    const dir = placeholderIn(rootDir, name);
+    fn(dir);
+    return check(['--prompt-file', promptPath, '--repo-dir', repoDir, '--placeholder-dir', dir, '--engine', DS], EXAM_ENV).status;
+  };
+  assert.strictEqual(imitate('extra-file', (d) => fs.writeFileSync(path.join(d, 'extra.txt'), 'x\n')), 3, 'placeholder with an extra file: refused');
+  assert.strictEqual(imitate('extra-commit', (d) => gitArgs(d, 'commit', '-qm', 'born')), 3, 'placeholder with a commit (HEAD born): refused');
+  assert.strictEqual(imitate('one-byte', (d) => fs.writeFileSync(path.join(d, 'a.txt'), 'synthetic placeholder source holding a few unrelated words only for the exam gat\n')), 3, 'placeholder with a one-byte diff: refused');
+  const includeDir = placeholderIn(rootDir, 'include');
+  fs.appendFileSync(path.join(includeDir, '.git', 'config'), '[include]\n\tpath = config2\n');
+  assert.strictEqual(check(['--prompt-file', promptPath, '--repo-dir', repoDir, '--placeholder-dir', includeDir, '--engine', DS], EXAM_ENV).status, 3, 'placeholder with an include in config: refused');
+  const altDir = placeholderIn(rootDir, 'alternates');
+  fs.mkdirSync(path.join(altDir, '.git', 'objects', 'info'), { recursive: true });
+  fs.writeFileSync(path.join(altDir, '.git', 'objects', 'info', 'alternates'), '/somewhere/else\n');
+  assert.strictEqual(check(['--prompt-file', promptPath, '--repo-dir', repoDir, '--placeholder-dir', altDir, '--engine', DS], EXAM_ENV).status, 3, 'placeholder with alternates: refused');
+});
+
+// (d) private content smuggled into the exam repo or the placeholder: every shape stays refused.
+test('private files in the exam repo or the placeholder are refused at every shape', () => {
+  const rootDir = fs.mkdtempSync(path.join(tmp, 'exam-priv-'));
+  const mk = (name, mutate) => examRepoWithMutation(path.join(rootDir, name), mutate);
+  const refuse = (name, mutate, why) => {
+    const { repoDir, promptPath } = mk(name, mutate);
+    const r = check(['--prompt-file', promptPath, '--repo-dir', repoDir, '--engine', DS], EXAM_ENV);
+    assert.strictEqual(r.status, 3, `${name}: ${why}`);
+    return r;
+  };
+  refuse('d1-untracked', (repoDir) => fs.writeFileSync(path.join(repoDir, '.impl-exam', 'private.txt'), 'private\n'), 'untracked private file under .impl-exam');
+  refuse('d2-rename', (repoDir, caseSpec) => {
+    const [first] = Object.keys(caseSpec.repo_files);
+    fs.renameSync(path.join(repoDir, first), path.join(repoDir, `${first}.moved`));
+  }, 'tracked file renamed');
+  refuse('d3-one-byte', (repoDir, caseSpec) => {
+    const first = Object.keys(caseSpec.repo_files)[0];
+    fs.writeFileSync(path.join(repoDir, first), caseSpec.repo_files[first].slice(0, -1) + 'X');
+  }, 'tracked content changed by one byte');
+  refuse('d4-extra-commit', (repoDir) => {
+    fs.writeFileSync(path.join(repoDir, 'private.txt'), 'private\n');
+    gitArgs(repoDir, 'add', '-A');
+    gitArgs(repoDir, 'commit', '-qm', 'extra');
+  }, 'extra commit holding a private file');
+  refuse('d5-extra-ref', (repoDir) => gitArgs(repoDir, 'branch', 'private-side-branch'), 'extra ref');
+  // Private file in the placeholder: the --placeholder-dir half refuses the run too.
+  const { repoDir, promptPath } = materializeCase(path.join(rootDir, 'repo'), EXAM_SEED);
+  const dirtyPlaceholder = placeholderIn(rootDir, 'ph');
+  fs.writeFileSync(path.join(dirtyPlaceholder, 'extra.txt'), 'private\n');
+  assert.strictEqual(check(['--prompt-file', promptPath, '--repo-dir', repoDir, '--placeholder-dir', dirtyPlaceholder, '--engine', DS], EXAM_ENV).status, 3, 'placeholder holding a private file: refused');
+  assert.strictEqual(check(['--prompt-file', promptPath, '--repo-dir', repoDir, '--engine', DS], EXAM_ENV).status, 0, 'same repo without --placeholder-dir: workdir alone still decides');
+});
+
+// Negative controls (red then green): a temp copy of exam-repo-recompute.js with ONE comparison
+// removed must let the matching broken fixture through, while the shipped module refuses it.
+// The mutant lives in a throwaway dir (its in-lib requires rewritten to absolute paths) and is
+// never shipped. Mutant output is asserted non-empty.
+function loadMutant(replaceFrom, replaceTo) {
+  const src = fs.readFileSync(path.join(ROOT, 'scripts', 'lib', 'exam-repo-recompute.js'), 'utf8');
+  assert.ok(src.includes(replaceFrom), `mutation target found: ${replaceFrom}`);
+  const mutated = src
+    .replace(replaceFrom, replaceTo)
+    .replaceAll("require('../../evals/impl-eval-generator.js')", `require(${JSON.stringify(path.join(ROOT, 'evals', 'impl-eval-generator.js'))})`)
+    .replaceAll("require('./qualification-cn-precheck')", `require(${JSON.stringify(path.join(ROOT, 'scripts', 'lib', 'qualification-cn-precheck.js'))})`)
+    .replaceAll("require('./cn-clean-sandbox-brief')", `require(${JSON.stringify(path.join(ROOT, 'scripts', 'lib', 'cn-clean-sandbox-brief.js'))})`);
+  const dir = fs.mkdtempSync(path.join(tmp, 'mutant-'));
+  const file = path.join(dir, 'exam-repo-recompute.mutant.js');
+  fs.writeFileSync(file, mutated);
+  // eslint-disable-next-line global-require, import/no-dynamic-require
+  return require(file);
+}
+
+test('negative control: dropping the root-commit comparison lets a drifted exam repo through (red) while the shipped line refuses it (green)', () => {
+  // Fixture: the single commit is amended to a different message (same tree, same ref set, one
+  // commit) — the only difference from the expected repo is the root commit sha, so the removed
+  // line is the decisive defence for this shape.
+  const rootDir = fs.mkdtempSync(path.join(tmp, 'nc-root-'));
+  const { repoDir, promptPath } = materializeCase(path.join(rootDir, 'repo'), EXAM_SEED);
+  gitArgs(repoDir, 'commit', '--amend', '-qm', 'exam base (drifted)');
+  const real = recompute.recognizeExamWorkdir({ repoDir, promptFile: promptPath, adminSeed: EXAM_SEED });
+  assert.strictEqual(real.ok, false, 'green: shipped module refuses the drifted repo');
+  assert.strictEqual(real.reason, 'root_commit_mismatch');
+  const mutant = loadMutant('actualCommit !== expected.commit', 'false');
+  const red = mutant.recognizeExamWorkdir({ repoDir, promptFile: promptPath, adminSeed: EXAM_SEED });
+  assert.ok(red && red.ok === true, `red: mutant with the root-commit line removed recognizes the drifted repo (${red && red.reason})`);
+});
+
+test('negative control: dropping the untracked allow-list lets a private untracked file through (red) while the shipped line refuses it (green)', () => {
+  const rootDir = fs.mkdtempSync(path.join(tmp, 'nc-untracked-'));
+  const { repoDir, promptPath } = examRepoWithMutation(path.join(rootDir, 'repo'), (repoDir) => {
+    fs.writeFileSync(path.join(repoDir, '.impl-exam', 'private.txt'), 'private\n');
+  });
+  const real = recompute.recognizeExamWorkdir({ repoDir, promptFile: promptPath, adminSeed: EXAM_SEED });
+  assert.strictEqual(real.ok, false, 'green: shipped module refuses the private untracked file');
+  assert.strictEqual(real.reason, 'untracked_files');
+  const mutant = loadMutant('untracked.length !== 1 || untracked[0] !== promptRel', 'false');
+  const red = mutant.recognizeExamWorkdir({ repoDir, promptFile: promptPath, adminSeed: EXAM_SEED });
+  assert.ok(red && red.ok === true, `red: mutant with the untracked line removed recognizes the repo (${red && red.reason})`);
 });

@@ -1,6 +1,15 @@
 #!/usr/bin/env node
 'use strict';
 
+// Fleet-Task 01MAHPMW90WMMF1HA1F2N3W4RA: clear the repo-selecting git env (GIT_DIR,
+// GIT_WORK_TREE, ...) before any argument or git call. The real entry point of the
+// engine is this file — the engine module is required below, so a caller's leaked
+// GIT_DIR would otherwise steer every git decision of the run (implementation
+// dispatch, prepare_review's diff) at the CALLER's repo. Main-program guard: a
+// required module must not touch the importer's environment. Contract and
+// rationale: scripts/lib/git-env-sanitize.js.
+if (require.main === module) require('../scripts/lib/git-env-sanitize').gitEnvSanitize();
+
 // `status events` fast path: handled before ensureTmpdir (which creates a missing TMPDIR) and before the eager requires below, so the
 // real process has no side effects from those and starts fast. The command is read-only (operator console A1 E4).
 if (process.argv[2] === 'status' && process.argv[3] === 'events') {

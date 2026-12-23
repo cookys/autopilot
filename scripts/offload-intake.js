@@ -1,5 +1,10 @@
 #!/usr/bin/env node
 'use strict';
+// Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: clear the repo-selecting git env (GIT_DIR,
+// GIT_WORK_TREE, ...) before any argument or git call — the intake's repo binding and
+// base resolution must answer THIS host's clone (the cwd), not a caller's leaked repo.
+// Contract and rationale: lib/git-env-sanitize.js.
+if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 
 // offload-intake.js — build-host intake adapter for ctl dispatch offload
 // (plan project/plans/2026-12-20-ctl-dispatch-offload.md §0/§4/§5(e); the ctl-side

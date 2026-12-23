@@ -1,7 +1,13 @@
 # scripts/lib/git-env-sanitize.sh — clear the git environment variables that change
-# which repository git answers for. Shared by the dispatch rails
-# (dispatch-hetero.sh, dispatch-review.sh, dispatch-author.sh), which source this file
-# and call the function below BEFORE processing any argument and before any git call.
+# which repository git answers for. Shared by the dispatch rails (dispatch-hetero.sh,
+# dispatch-review.sh, dispatch-author.sh) and the other dispatch entry points
+# (ticket-run.sh, ladder-run.sh, dispatch-foreman.sh, dispatch-ticket.sh,
+# dispatch-experience-critic.sh, dispatch-explore.sh, dispatch-readback.sh,
+# dispatch-batch.sh, dispatch-refill.sh, lane-launch.sh), which source this file and call
+# the function below BEFORE processing any argument and before any git call. The node
+# mirror for the node entry points is lib/git-env-sanitize.js (same list, same fallback);
+# the extensionless bin/autopilot wrapper calls it there before requiring the main program,
+# whose own guarded call never fires under that require.
 # Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R.
 #
 # Why: git lets environment variables override repository discovery. A dispatch
@@ -45,7 +51,7 @@
 git_env_sanitize() {
   local _ges_vars
   _ges_vars="$(git rev-parse --local-env-vars 2>/dev/null)" || _ges_vars=""
-  [ -n "$_ges_vars" ] || _ges_vars="GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX GIT_CEILING_DIRECTORIES"
+  [ -n "$_ges_vars" ] || _ges_vars="GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX GIT_CEILING_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT"
   # shellcheck disable=SC2086  # word splitting is the point: one variable name per token
   unset $_ges_vars
   return 0

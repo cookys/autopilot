@@ -66,7 +66,16 @@ process.stdout.write('stubref1234567890\\n');
 
 function fleetCalls(fx) {
   if (!fs.existsSync(fx.calls)) return [];
-  return fs.readFileSync(fx.calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return fs
+    .readFileSync(fx.calls, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => JSON.parse(l))
+    // The rail's git-env sanitize probes `git rev-parse --local-env-vars` before anything
+    // else (Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R); the stub git records it like any other
+    // call. The assertions below count RAIL calls, so drop the sanitize's own probe — the
+    // rail's own git argvs always carry `-C <repo>` first, never that flag second.
+    .filter((a) => a[1] !== '--local-env-vars');
 }
 
 // A stub Anthropic-compatible server, run as its own process: the rail blocks on spawnSync, so a

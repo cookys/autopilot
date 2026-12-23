@@ -36,6 +36,10 @@ JSON
 IMPL_BIN="$TMP/impl-bin"
 mkdir -p "$IMPL_BIN"
 cp "$LADDER" "$IMPL_BIN/ladder-run.sh"
+# ladder-run.sh sources lib/git-env-sanitize.sh relative to itself (Fleet-Task
+# 01MAHPMW90WMMF1HA1F2N3W4RA), so the single-file copy needs the lib beside it.
+mkdir -p "$IMPL_BIN/lib"
+cp "$HERE/lib/git-env-sanitize.sh" "$IMPL_BIN/lib/"
 : > "$IMPL_BIN/qc-metric-emit.js"
 cat > "$IMPL_BIN/dispatch-hetero.sh" <<'EOF'
 #!/usr/bin/env bash

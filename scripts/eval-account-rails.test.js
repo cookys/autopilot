@@ -295,15 +295,39 @@ test('C the installed wrapper refuses to start when EVAL_ACCOUNT_SH is empty or 
 // The panel resolves claude to an absolute path, then cd's to a scratch dir. A wrapper that searched PATH again lost a relative PATH
 // entry (or picked another claude). The wrapper now carries the resolved binary.
 const PANEL_ROWS = ROWS.filter((r) => r.name.startsWith('reviewer-bench/'));
+
+/** Guarded-PATH fake fleet (tripwire): records argv into log, then fails. The host's real
+ *  engine CLIs (fleet, claude, codex, grok, agy) can live in the same bin dir as node, so a
+ *  PATH entry must never be a whole bin dir; `fleet` resolves to this tripwire, and any
+ *  record in its log means a guarded run called fleet where no stub covered it. */
+function mkFleetTripwire(dir, log) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'fleet'), [
+    '#!/bin/sh',
+    `{ printf 'tripwire:'; printf ' <%s>' "$@"; printf '\\n'; } >> ${JSON.stringify(log)}`,
+    'echo FLEET-TRIPWIRE-MARKER',
+    'exit 1',
+    '',
+  ].join('\n'), { mode: 0o755 });
+}
 function panelWithRelativePath(row, mutate) {
   const w = world('active');
   try {
     const L = mkLayout(w.fx.root, [row.file, 'scripts/lib/eval-account.sh'], mutate || null);
     fs.mkdirSync(path.join(L, 'relbin'));
     fs.symlinkSync(w.fx.shim.shimPath, path.join(L, 'relbin', 'claude'));
-    const w2 = Object.assign({}, w, { env: Object.assign({}, w.env, { PATH: `relbin:${path.dirname(process.execPath)}:/usr/bin:/bin` }) });
+    // Guarded PATH: relbin keeps its relative entry (the subject of this panel); node-only
+    // holds only a node symlink (the claude shim is '#!/usr/bin/env node'); `fleet` resolves
+    // to the tripwire fake, whose log must stay empty (checked per row below).
+    fs.mkdirSync(path.join(L, 'node-only'));
+    fs.symlinkSync(process.execPath, path.join(L, 'node-only', 'node'));
+    const tripLog = path.join(L, 'fleet-tripwire.log');
+    fs.writeFileSync(tripLog, '');
+    mkFleetTripwire(path.join(L, 'fleet-fake'), tripLog);
+    const w2 = Object.assign({}, w, { env: Object.assign({}, w.env, { PATH: `relbin:${path.join(L, 'fleet-fake')}:${path.join(L, 'node-only')}:/usr/bin:/bin` }) });
     const res = row.run(L, w2);
-    return { bad: judge('active', w, res, row), res, spawns: w.spawns() };
+    const trip = fs.readFileSync(tripLog, 'utf8');
+    return { bad: judge('active', w, res, row), res, spawns: w.spawns(), trip };
   } finally { w.cleanup(); }
 }
 for (const row of PANEL_ROWS) {
@@ -311,12 +335,38 @@ for (const row of PANEL_ROWS) {
     const r = panelWithRelativePath(row);
     assert.deepStrictEqual(r.bad, [], `${r.res.stdout}\n${r.res.stderr}`.slice(-600));
     assert.ok(r.spawns >= 1);
+    assert.strictEqual(r.trip, '', `tripwire: a fleet call reached the panel-PATH fake fleet (no stub covered it, a real fleet call would have fired): ${r.trip}`);
   });
   test(`F negative control ${row.name}: without the resolved binary handed to the wrapper the fake is not reached`, () => {
     const r = panelWithRelativePath(row, (rel, text) => text.replace('"$EA_WRAP_DIR" "$CC_BIN" || exit $?', '"$EA_WRAP_DIR"'));
     assert.ok(r.bad.length > 0, 'the mutation was not caught');
+    assert.strictEqual(r.trip, '', `tripwire: a fleet call reached the panel-PATH fake fleet (no stub covered it, a real fleet call would have fired): ${r.trip}`);
   });
 }
+test('F negative control: a fleet call under the panel PATH lands on the tripwire (subprocess runs, records, exits 1)', () => {
+  // Proves the per-row tripwire check CAN red: the fake-fleet subprocess really runs (error
+  // undefined, exit exactly 1, marker received) and its record names the argv. Its own dir
+  // and log keep the panel rows' tripwire records clean.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-acct-trip-'));
+  try {
+    const nodeOnly = path.join(dir, 'node-only');
+    fs.mkdirSync(nodeOnly);
+    fs.symlinkSync(process.execPath, path.join(nodeOnly, 'node'));
+    const log = path.join(dir, 'trip.log');
+    fs.writeFileSync(log, '');
+    mkFleetTripwire(path.join(dir, 'fleet-fake'), log);
+    const env = { PATH: `${path.join(dir, 'fleet-fake')}:${nodeOnly}:/usr/bin:/bin`, AUTOPILOT_ACCOUNTS_DIR: path.join(dir, 'no-such-accounts') };
+    const r = spawnSync('fleet', ['--probe'], { encoding: 'utf8', env });
+    assert.strictEqual(r.error, undefined, 'the fake-fleet subprocess started');
+    assert.strictEqual(r.status, 1, 'the fake fleet exits exactly 1');
+    assert.ok(r.stdout.includes('FLEET-TRIPWIRE-MARKER'), 'the fake-fleet subprocess ran (marker received)');
+    assert.match(fs.readFileSync(log, 'utf8'), /tripwire: <--probe>/, 'tripwire: the record names the invoked argv, so the per-row check reds on it');
+    for (const cli of ['fleet', 'claude', 'codex', 'grok', 'agy']) {
+      const w = spawnSync('/bin/sh', ['-c', 'command -v "$1"', 'sh', cli], { encoding: 'utf8', env: { PATH: nodeOnly, AUTOPILOT_ACCOUNTS_DIR: path.join(dir, 'no-such-accounts') } });
+      assert.notStrictEqual(w.status, 0, `tripwire negctl: node-only PATH alone must not resolve ${cli}`);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
 
 // ---------------------------------------------------------------- run-eval-batch (A9) and N20
 const EB = 'scripts/run-eval-batch.sh';

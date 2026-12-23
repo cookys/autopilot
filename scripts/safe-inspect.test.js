@@ -11,9 +11,31 @@ const fake = 'FAKE-S3CRET-do-not-print-91';
 const expected = `***len=27 sha8=${createHash('sha256').update(fake).digest('hex').slice(0, 8)}`;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'safe-inspect-test-'));
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+// Protected PATH: the host's real engine CLIs (fleet, claude, codex, grok, agy) can live in
+// the same bin dir as node, so no PATH entry may be a whole bin dir. Every env.PATH below is
+// the tripwire fake-fleet dir + a node-only dir (one node symlink). `fleet` resolves to the
+// tripwire, which records argv and exits 1; the end-of-suite check reds on any record.
+const fleetNodeOnly = path.join(tmp, 'node-only');
+fs.mkdirSync(fleetNodeOnly);
+fs.symlinkSync(process.execPath, path.join(fleetNodeOnly, 'node'));
+const fleetProtectedPath = (fakeDir) => `${fakeDir}${path.delimiter}${fleetNodeOnly}`;
+const mkFleetTripwire = (dir, log) => { // fake fleet: record argv, then fail
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'fleet'), [
+    '#!/bin/sh',
+    `{ printf 'tripwire:'; printf ' <%s>' "$@"; printf '\\n'; } >> ${JSON.stringify(log)}`,
+    'echo FLEET-TRIPWIRE-MARKER',
+    'exit 1',
+    '',
+  ].join('\n'), { mode: 0o755 });
+};
+const fleetFakeDir = path.join(tmp, 'fake-fleet');
+const fleetTripwireLog = path.join(tmp, 'fleet-tripwire.log');
+fs.writeFileSync(fleetTripwireLog, '');
+mkFleetTripwire(fleetFakeDir, fleetTripwireLog);
 function run(args, env = {}) {
   return spawnSync(process.execPath, [script, ...args], {
-    encoding: 'utf8', env: { PATH: path.dirname(process.execPath), ...env },
+    encoding: 'utf8', env: { PATH: fleetProtectedPath(fleetFakeDir), ...env },
   });
 }
 function masked(result) {
@@ -60,7 +82,7 @@ test('safe-inspect docker invokes inspect itself and masks Env, secret keys, URL
     url: `postgres://user:${fake}@db/app`, ordinary: fake,
   }, State: { Running: true } }]))});\n`);
   fs.chmodSync(stub, 0o700);
-  const r = run(['docker', 'web'], { PATH: `${bin}${path.delimiter}${path.dirname(process.execPath)}` });
+  const r = run(['docker', 'web'], { PATH: `${bin}${path.delimiter}${fleetProtectedPath(fleetFakeDir)}` });
   masked(r);
   const obj = JSON.parse(r.stdout)[0];
   assert.equal(obj.Config.Env[0], `PASSWORD=${expected}`);
@@ -143,4 +165,33 @@ test('safe-inspect text masks whitespace-only lines and keeps truly empty lines'
   assert.ok(lines[5].startsWith('***len='), 'last line masked');
   assert.ok(!r.stdout.includes('   '), 'no run of spaces in text-mode output');
   assert.ok(!r.stdout.includes('\t'), 'no tab in text-mode output');
+});
+
+test('safe-inspect PATH negative control: a fleet call under the protected PATH lands on the tripwire', () => {
+  // Proves the end-of-suite tripwire check CAN red: the fake-fleet subprocess really runs
+  // (error undefined, exit exactly 1, marker received) and its record names the argv. Its
+  // own dir and log keep the main tripwire record clean.
+  const negDir = path.join(tmp, 'fake-fleet-negctl');
+  const negLog = path.join(tmp, 'fleet-tripwire-negctl.log');
+  fs.writeFileSync(negLog, '');
+  mkFleetTripwire(negDir, negLog);
+  const r = spawnSync('fleet', ['--probe'], { encoding: 'utf8', env: { PATH: fleetProtectedPath(negDir) } });
+  assert.equal(r.error, undefined, 'the fake-fleet subprocess started');
+  assert.equal(r.status, 1, 'the fake fleet exits exactly 1');
+  assert.ok(r.stdout.includes('FLEET-TRIPWIRE-MARKER'), 'the fake-fleet subprocess ran (marker received)');
+  assert.ok(
+    fs.readFileSync(negLog, 'utf8').includes('tripwire: <--probe>'),
+    'tripwire: the record names the invoked argv, so the end-of-suite check reds on it',
+  );
+  for (const cli of ['fleet', 'claude', 'codex', 'grok', 'agy']) {
+    const w = spawnSync('/bin/sh', ['-c', 'command -v "$1"', 'sh', cli], { encoding: 'utf8', env: { PATH: fleetNodeOnly } });
+    assert.notEqual(w.status, 0, `tripwire negctl: node-only PATH alone must not resolve ${cli}`);
+  }
+});
+
+test('safe-inspect fleet tripwire: no child reached the fake fleet on the protected PATH', () => {
+  // Runs last, after every case that ran under the protected PATH: any record means a fleet
+  // call resolved to the tripwire — off this host it would have reached the real fleet.
+  const log = fs.readFileSync(fleetTripwireLog, 'utf8');
+  assert.equal(log, '', `tripwire: a fleet call reached the protected-PATH fake fleet (no stub covered it, a real fleet call would have fired): ${log}`);
 });

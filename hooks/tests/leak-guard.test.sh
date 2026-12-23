@@ -1281,6 +1281,32 @@ ec=0
 (cd "$BR" && node "$GUARD" --range "HEAD~1..HEAD" --registry "$REG" >/dev/null 2>&1) || ec=$?
 assert_eq "$ec" "1" "smuggled extra personal line stays red"
 
+# ── protected PATH: node-only dir + fake-fleet tripwire ───────────────────────
+# The host's real engine CLIs (fleet, claude, codex, grok, agy) can live in the same bin dir
+# as node, so no guarded PATH entry may be a whole bin dir. Every guarded run below uses
+# FAKE_FLEET_DIR:NODE_ONLY:/usr/bin:/bin: NODE_ONLY holds only the symlinks the hook chain
+# needs (hooks/git/pre-commit is '#!/usr/bin/env bash' and spawns git + node), and `fleet`
+# resolves to the tripwire, which records argv and exits 1. The end-of-suite check reds on
+# any tripwire record: it means a guarded run called fleet where no stub covered it.
+mk_fleet_tripwire() { # mk_fleet_tripwire DIR LOG — fake fleet: record argv, then fail
+  mkdir -p "$1"
+  cat > "$1/fleet" <<STUB
+#!/usr/bin/env bash
+{ printf 'tripwire:'; printf ' <%s>' "\$@"; printf '\n'; } >> "$2"
+echo FLEET-TRIPWIRE-MARKER
+exit 1
+STUB
+  chmod +x "$1/fleet"
+}
+NODE_ONLY="$TEST_TMP/node-only"
+mkdir -p "$NODE_ONLY"
+ln -s "$(command -v node)" "$NODE_ONLY/node"
+ln -s "$(command -v bash)" "$NODE_ONLY/bash"
+ln -s "$(command -v git)" "$NODE_ONLY/git"
+FAKE_FLEET_DIR="$TEST_TMP/fake-fleet"
+FLEET_TRIPWIRE_LOG="$TEST_TMP/fleet-tripwire.log"
+mk_fleet_tripwire "$FAKE_FLEET_DIR" "$FLEET_TRIPWIRE_LOG"
+
 # ── the hooks/git/pre-commit bridge (clones whose core.hooksPath is hooks/git) ──
 HK="$TEST_TMP/hk"
 git init -q "$HK"
@@ -1293,7 +1319,7 @@ git -C "$HK" -c core.hooksPath=/dev/null commit -q -m base
 git -C "$HK" config core.hooksPath hooks/git
 hk_commit() {
   printf '%s\n' "$1" >> "$HK/note.txt"; git -C "$HK" add note.txt
-  OUT="$(cd "$HK" && HOME="$TEST_TMP/hkhome" PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" git commit -q -m probe 2>&1)"
+  OUT="$(cd "$HK" && HOME="$TEST_TMP/hkhome" PATH="$FAKE_FLEET_DIR:$NODE_ONLY:/usr/bin:/bin" git commit -q -m probe 2>&1)"
 }
 LAN="192.""168.7.9"; CGN="100.""77.1.2"
 for bad in "$LAN" "$CGN" "$PERSONAL"; do
@@ -1302,6 +1328,22 @@ for bad in "$LAN" "$CGN" "$PERSONAL"; do
 done
 hk_commit 'see $HOME/x /home/<user>/x <private-ip> 192.0.2.10'
 assert_eq "$?" "0" "hooks/git pre-commit lets the listed placeholders through"
+
+# ── tripwire negative control: a deliberate fleet call under the guarded PATH ──
+# Proves the end-of-suite tripwire check CAN red: the fake-fleet subprocess really runs
+# (marker on stdout, exit exactly 1) and its record names the argv. Its own dir and log
+# keep the main tripwire record clean. Also: the node-only dir alone resolves none of the
+# real engine CLIs, so a missing stub cannot reach them.
+NEG_FLEET_DIR="$TEST_TMP/fake-fleet-negctl"
+NEG_TRIPWIRE_LOG="$TEST_TMP/fleet-tripwire-negctl.log"
+mk_fleet_tripwire "$NEG_FLEET_DIR" "$NEG_TRIPWIRE_LOG"
+NEG_TRIP_OUT="$(PATH="$NEG_FLEET_DIR:$NODE_ONLY:/usr/bin:/bin" fleet --probe 2>&1)"; NEG_TRIP_RC=$?
+assert_eq "$NEG_TRIP_RC" "1" "tripwire negctl: the fake fleet exits exactly 1"
+assert_contains "$NEG_TRIP_OUT" "FLEET-TRIPWIRE-MARKER" "tripwire negctl: the fake-fleet subprocess ran (marker received)"
+assert_contains "$(cat "$NEG_TRIPWIRE_LOG")" "tripwire: <--probe>" "tripwire negctl: the record names the invoked argv, so the end-of-suite check reds on it"
+for __cli in fleet claude codex grok agy; do
+  assert_eq "$(PATH="$NODE_ONLY" command -v "$__cli")" "" "tripwire negctl: node-only PATH alone does not resolve $__cli"
+done
 
 # ── pre-merge-commit: a merge that adds a credential-shaped literal is refused; a clean merge passes ──
 MG="$TEST_TMP/lgmerge"
@@ -1342,5 +1384,13 @@ git -C "$MG" checkout -q main
 MG_OK_OUT="$(git -C "$MG" merge --no-ff -m "merge clean-side" clean-side 2>&1 < /dev/null)"; MG_OK_RC=$?
 assert_eq "$MG_OK_RC" "0" "pre-merge-commit allows a clean git merge --no-ff ($MG_OK_OUT)"
 assert_contains "$(cat "$REPO_ROOT/.githooks/pre-merge-commit")" "leak-guard.js --staged" "wiring: pre-merge-commit runs leak-guard --staged"
+
+# ── fleet tripwire: no guarded commit reached the fake fleet ─────────────────
+# Runs here at the very end, after the last commit under the guarded PATH (the hooks/git
+# bridge above and the whole pre-merge-commit section): any record means a `fleet` call
+# resolved to the tripwire — off this host it would have reached the real fleet.
+if [ -s "$FLEET_TRIPWIRE_LOG" ]; then
+  fail "tripwire: a fleet call reached the guarded-PATH fake fleet (no stub covered it, a real fleet call would have fired): $(head -c 300 "$FLEET_TRIPWIRE_LOG" | tr '\n' ' ')"
+fi
 
 finalize_test

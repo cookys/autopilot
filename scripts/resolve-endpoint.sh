@@ -122,8 +122,8 @@ token_is_present() {
 RESULT_NAME=""; RESULT_BASE_URL=""; RESULT_BASE_URL_SOURCE=""; RESULT_TOKEN_ENV=""
 RESULT_TOKEN_PRESENT="false"; RESULT_URL_SAFE="false"; RESULT_READY="false"
 RESULT_SOURCE=""; RESULT_MISSING=(); RESULT_TRANSPORT=""
-RESULT_TOKEN_SOURCE=""; RESULT_TOKEN_FILE_ERROR=""
-ENDPOINT_SOURCE="legacy"; ENDPOINT_DRIFT=(); ENDPOINT_LEGACY_ONLY=(); ENDPOINT_REFUSED=0; ENDPOINT_REFUSAL_CODE=""
+RESULT_TOKEN_SOURCE=""; RESULT_TOKEN_FILE_ERROR=""; RESULT_REFUSED_SOURCE=""
+ENDPOINT_SOURCE="legacy"; ENDPOINT_DRIFT=(); ENDPOINT_LEGACY_ONLY=(); ENDPOINT_REFUSED=0; ENDPOINT_REFUSAL_CODE=""; ENDPOINT_REFUSED_SOURCE=""
 
 # _ipv4_octets_ok <a.b.c.d> -> 0 iff every octet is CANONICAL decimal 0..255. Zero-padded
 # octets are REJECTED, not normalized: WHATWG URL parsing (Node, browsers, curl) reads a
@@ -249,7 +249,7 @@ endpoints_file_fallback() {
   local managed_account=""
   if [ -n "${3:-}" ]; then managed_account="$3"; fi
   local managed_file managed_state
-  ENDPOINT_SOURCE="legacy"; ENDPOINT_DRIFT=(); ENDPOINT_LEGACY_ONLY=(); ENDPOINT_REFUSED=0; ENDPOINT_REFUSAL_CODE=""
+  ENDPOINT_SOURCE="legacy"; ENDPOINT_DRIFT=(); ENDPOINT_LEGACY_ONLY=(); ENDPOINT_REFUSED=0; ENDPOINT_REFUSAL_CODE=""; ENDPOINT_REFUSED_SOURCE=""
   if [ -z "$managed_account" ]; then
     if ! managed_account="$(_autopilot_managed_account_name)"; then
       ENDPOINT_SOURCE="managed"; ENDPOINT_REFUSED=1; ENDPOINT_REFUSAL_CODE="managed_endpoints_refused"
@@ -298,6 +298,8 @@ endpoints_file_fallback() {
     printf 'resolve-endpoint: endpoints.env mode %04d, expected 0600, refusing\n' "$((10#${mode:-0}))" >&2; return 1
   fi
   local line key val
+  local _loaded_new="" _loaded_keys="" _retained="" _k
+  local -A _file_vals=()
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line#"${line%%[![:space:]]*}"}"
     case "$line" in export[[:blank:]]*) line="${line#export}"; line="${line#"${line%%[![:space:]]*}"}" ;; esac
@@ -307,9 +309,26 @@ endpoints_file_fallback() {
     if [ "${#val}" -ge 2 ] && { [ "${val:0:1}${val: -1}" = '""' ] || [ "${val:0:1}${val: -1}" = "''" ]; }; then
       val="${val:1:${#val}-2}"
     fi
+    _file_vals["$key"]="$val"
     [ -n "${!key+x}" ] && continue
     export "$key=$val"
+    case " $_loaded_new " in *" $key "*) ;; *) _loaded_new="${_loaded_new:+$_loaded_new }$key" ;; esac
   done < "$f"
+  for _k in ${AUTOPILOT_ENDPOINTS_LOADED:-}; do
+    [ "${_file_vals[$_k]+x}" = x ] || continue
+    [ "${!_k+x}" = x ] || continue
+    [ "${!_k}" = "${_file_vals[$_k]}" ] || continue
+    case " $_retained " in *" $_k "*) ;; *) _retained="${_retained:+$_retained }$_k" ;; esac
+  done
+  _loaded_keys="$_retained"
+  for _k in $_loaded_new; do
+    case " $_loaded_keys " in *" $_k "*) ;; *) _loaded_keys="${_loaded_keys:+$_loaded_keys }$_k" ;; esac
+  done
+  _AE_FILE_SOURCED="$_loaded_keys"
+  if [ -n "$_loaded_keys" ]; then
+    AUTOPILOT_ENDPOINTS_LOADED="$_loaded_keys"
+    export AUTOPILOT_ENDPOINTS_LOADED
+  fi
   return 0
 }
 
@@ -325,13 +344,25 @@ resolve_single() {
 
   local base_url="" base_url_source="none" token_env="" source=""
   local token_present="false" url_safe="false" ready="false" token_source="" token_file_error=""
+  local direct_refused=0 refused_source=""
   local -a missing=()
 
   if [ "${ENDPOINT_REFUSED:-0}" -eq 1 ]; then
+    local _ref_missing=() _ref_src=""
+    local _ref_entry
+    for _ref_entry in ${_AE_DIRECT_REFUSED:-}; do
+      case "$_ref_entry" in
+        "${name_lc}|"*)
+          IFS='|' read -r _ _ref_key _ref_src _ <<< "$_ref_entry"
+          _ref_missing+=("direct_endpoint_refused")
+          break ;;
+      esac
+    done
     RESULT_NAME="$name_lc"; RESULT_BASE_URL=""; RESULT_BASE_URL_SOURCE="none"
     RESULT_TOKEN_ENV=""; RESULT_TOKEN_PRESENT="false"; RESULT_URL_SAFE="false"
-    RESULT_READY="false"; RESULT_SOURCE=""; RESULT_MISSING=()
+    RESULT_READY="false"; RESULT_SOURCE=""; RESULT_MISSING=("${_ref_missing[@]}")
     RESULT_TRANSPORT=""; RESULT_TOKEN_SOURCE=""; RESULT_TOKEN_FILE_ERROR=""
+    RESULT_REFUSED_SOURCE="$_ref_src"
     return 1
   fi
 
@@ -364,6 +395,26 @@ resolve_single() {
     base_url="$_pool_url"
     base_url_source="model-pool"
     transport="plaintext-private"
+    local _env_url="${!ns_url_var-}"
+    if [ -n "$_env_url" ]; then
+      local _env_hp _pool_hp
+      _env_hp="$(_autopilot_url_host_port "$_env_url" 2>/dev/null || true)"
+      _pool_hp="$(_autopilot_url_host_port "$_pool_url" 2>/dev/null || true)"
+      if [ -z "$_env_hp" ] || [ "$_env_hp" != "$_pool_hp" ]; then
+        if _autopilot_endpoints_key_from_file "$ns_url_var"; then
+          local _d _have_drift=0
+          for _d in ${ENDPOINT_DRIFT[@]+"${ENDPOINT_DRIFT[@]}"}; do
+            [ "$_d" = "$ns_url_var" ] && _have_drift=1
+          done
+          [ "$_have_drift" -eq 1 ] || ENDPOINT_DRIFT+=("$ns_url_var")
+          printf 'resolve-endpoint: DRIFT %s endpoint=%s source=legacy-file reason=host_or_port_differs\n' \
+            "$ns_url_var" "$name_lc" >&2
+        else
+          direct_refused=1
+          refused_source="process-env"
+        fi
+      fi
+    fi
     if token_is_present "$token_env"; then token_present="true"; token_source="env"; fi
   elif [ "$ns_url_set" -eq 1 ] || [ "$ns_token_set" -eq 1 ]; then
     # candidate 2: autopilot-namespace (atomic — no fallthrough)
@@ -432,6 +483,12 @@ resolve_single() {
       ready="true"
     fi
   fi
+  if [ "$direct_refused" -eq 1 ]; then
+    ready="false"
+    missing+=("direct_endpoint_refused")
+    printf 'resolve-endpoint: direct_endpoint_refused endpoint=%s source=%s var=%s reason=host_or_port_differs\n' \
+      "$name_lc" "$refused_source" "$ns_url_var" >&2
+  fi
 
   RESULT_NAME="$name_lc"; RESULT_BASE_URL="$base_url"; RESULT_BASE_URL_SOURCE="$base_url_source"
   RESULT_TOKEN_ENV="$token_env"; RESULT_TOKEN_PRESENT="$token_present"; RESULT_URL_SAFE="$url_safe"
@@ -439,6 +496,7 @@ resolve_single() {
   RESULT_TRANSPORT="$transport_security"
   [ "$token_present" = "true" ] && [ -z "$token_source" ] && token_source="env"
   RESULT_TOKEN_SOURCE="$token_source"; RESULT_TOKEN_FILE_ERROR="$token_file_error"
+  RESULT_REFUSED_SOURCE="$refused_source"
   # A pool-published base_url IS the plaintext-LAN consent for this source: the
   # operator published the address knowingly, so only the env opt-in warns here.
   if [ "$ready" = "true" ] && [ "$transport_security" = "plaintext_private" ] && [ "$source" != "model-pool" ]; then
@@ -450,16 +508,19 @@ resolve_single() {
 }
 
 emit_result_json() {
-  local drift_json legacy_only_json=""
+  local drift_json legacy_only_json="" refused_src_json=""
   drift_json="$(json_array ${ENDPOINT_DRIFT[@]+"${ENDPOINT_DRIFT[@]}"})"
   if [ "$ENDPOINT_SOURCE" = "managed" ]; then
     legacy_only_json=",\"legacy_only\":$(json_array ${ENDPOINT_LEGACY_ONLY[@]+"${ENDPOINT_LEGACY_ONLY[@]}"})"
   fi
-  printf '{"name":"%s","base_url":"%s","base_url_source":"%s","token_env":"%s","token_present":%s,"token_source":"%s","token_file_error":"%s","url_safe":%s,"transport_security":"%s","ready":%s,"missing":%s,"source":"%s","endpoint_source":"%s","drift":%s%s}\n' \
+  if [ -n "${RESULT_REFUSED_SOURCE:-}" ]; then
+    refused_src_json=",\"refused_source\":\"$(json_escape "$RESULT_REFUSED_SOURCE")\""
+  fi
+  printf '{"name":"%s","base_url":"%s","base_url_source":"%s","token_env":"%s","token_present":%s,"token_source":"%s","token_file_error":"%s","url_safe":%s,"transport_security":"%s","ready":%s,"missing":%s,"source":"%s","endpoint_source":"%s","drift":%s%s%s}\n' \
     "$(json_escape "$RESULT_NAME")" "$(json_escape "$RESULT_BASE_URL")" "$(json_escape "$RESULT_BASE_URL_SOURCE")" \
     "$(json_escape "$RESULT_TOKEN_ENV")" "$RESULT_TOKEN_PRESENT" "$RESULT_TOKEN_SOURCE" "$RESULT_TOKEN_FILE_ERROR" "$RESULT_URL_SAFE" "$(json_escape "$RESULT_TRANSPORT")" "$RESULT_READY" \
     "$(json_array "${RESULT_MISSING[@]}")" "$(json_escape "$RESULT_SOURCE")" \
-    "$(json_escape "$ENDPOINT_SOURCE")" "$drift_json" "$legacy_only_json"
+    "$(json_escape "$ENDPOINT_SOURCE")" "$drift_json" "$legacy_only_json" "$refused_src_json"
 }
 
 # Library mode: resolve-review-loop.sh sources the host classifiers and returns

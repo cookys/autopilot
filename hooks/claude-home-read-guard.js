@@ -1011,7 +1011,9 @@ function cwdBeforeGroup(prefix, payload, homes) {
   let cwd = payload.cwd || process.cwd();
   let entered = null;
   for (const part of splitCommandsWithSeps(prefix)) {
-    const ws = words(part.text);
+    // A `cd` right after a shell keyword (`then`, `do`, `else`) still moves the group's directory:
+    // strip the keyword before word-taking so `then cd <home>` is read as a cd (readgroup3-1224).
+    const ws = words(part.text.replace(/^\s*(?:then|do|else)\s+/, ''));
     if (ws[0] !== 'cd') continue;
     const target = ws[1] === '--' ? ws[2] : ws[1];
     if (!target) { cwd = realOrLexical(process.env.HOME || require('node:os').homedir()); continue; }

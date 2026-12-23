@@ -31,7 +31,7 @@ const MAX_ROLE_BYTES = 2048;
 // twice the Claude card, still far smaller than the task input; measured cards are 1.5 to 2.4 KB.
 const MAX_ROLE_BYTES_KIMI = 4096;
 const MAX_PLUGIN_BYTES = 32 * 1024;
-const TOOL_NAMES = new Set(['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob', 'WebSearch', 'WebFetch', 'Agent', 'NotebookEdit']);
+const TOOL_NAMES = new Set(['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob', 'Skill', 'WebSearch', 'WebFetch', 'Agent', 'NotebookEdit']);
 
 function walk(dir, rel = '') {
   const out = [];

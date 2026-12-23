@@ -4,6 +4,7 @@ const os = require('os');
 const path = require('path');
 const cp = require('child_process');
 const crypto = require('crypto');
+const http = require('http');
 
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const tmpDir = (prefix = 'rkab-') => {
@@ -93,7 +94,10 @@ if (rk) {
   const kitMode = scenario.kit || 'normal';
   if (kitMode !== 'missing') {
     const roleSha = kitMode === 'mismatch' ? '0'.repeat(64) : sha(fs.readFileSync(path.join(rk, 'role.md')));
-    manifest.role_kit = { path: rk, role_md_sha256: roleSha, tools_sha256: sha(fs.readFileSync(path.join(rk, 'tools'))), tools: fs.readFileSync(path.join(rk, 'tools'), 'utf8').trim(), plugin: false };
+    // A missing tools file is no tool restriction: recorded as empty, not a crash.
+    const toolsFile = path.join(rk, 'tools');
+    const toolsBytes = fs.existsSync(toolsFile) ? fs.readFileSync(toolsFile) : Buffer.from('');
+    manifest.role_kit = { path: rk, role_md_sha256: roleSha, tools_sha256: sha(toolsBytes), tools: toolsBytes.toString('utf8').trim(), plugin: false };
   }
 }
 const runsDir = process.env.AUTOPILOT_DISPATCH_RUNS_DIR;
@@ -177,10 +181,21 @@ function makeRepo(dir, opts = {}) {
   return { baseSha, solutionSha };
 }
 
-function makeKit(dir, text) {
+function makeKit(dir, text, opts = {}) {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'role.md'), text);
-  fs.writeFileSync(path.join(dir, 'tools'), 'Read\n');
+  // Default allowlist carries Skill: a kit with a plugin skill the engine could
+  // not load is exactly what run-cells refuses (kit_skill_tool_missing).
+  fs.writeFileSync(path.join(dir, 'tools'), opts.tools === undefined ? 'Read,Edit,Write,Bash,Grep,Glob,Skill' : opts.tools);
+  // A plugin dir makes the real rail pass --plugin-dir <dir>/plugin to the
+  // engine, which the probe's fake claude must find non-empty in-sandbox.
+  fs.mkdirSync(path.join(dir, 'plugin'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'plugin', 'plugin.json'), '{}\n');
+  if (opts.skills !== false) {
+    const skillDir = path.join(dir, 'plugin', 'skills', 'rota-handbook');
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: rota-handbook\ndescription: probe skill\n---\nbody\n');
+  }
   return sha256(fs.readFileSync(path.join(dir, 'role.md')));
 }
 
@@ -264,6 +279,8 @@ function makeFixture(opts = {}) {
         reps: 2,
         parallel: 1,
         out: this.out,
+        // Fake dispatch, not a formal run: hide-paths are not exercised here.
+        allowNoHide: true,
         ...extra,
       };
     },
@@ -278,4 +295,70 @@ function writeCell(out, rec) {
   fs.writeFileSync(path.join(dir, name), JSON.stringify(rec, null, 2));
 }
 
-module.exports = { sha256, tmpDir, rm, makeFixture, makeRepo, makeKit, writeCell, writeExec };
+// --- isolation for tests that really run scripts/dispatch-hetero.sh --------
+// The host's real seat, lane and endpoints must never reach a test dispatch: a
+// stale inherited AUTOPILOT_ENDPOINT_* var makes the rail refuse with
+// direct_endpoint_refused before any worker starts. Copy process.env, drop
+// them, and only then apply what the test itself provides (pattern from
+// scripts/lib/model-pool-local-engines.test.js hostFreeEnv).
+function hostFreeEnv() {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('AUTOPILOT_ENDPOINT_')) delete env[k];
+  delete env.AUTOPILOT_LANE;
+  delete env.FLEET_SEAT;
+  delete env.AUTOPILOT_ENDPOINTS_ENV;
+  return env;
+}
+
+// fleet stub serving a fleet.model-pool document for `feed show` (same contract
+// as scripts/lib/model-pool-local-engines.test.js writeFleetStub); every other
+// invocation fails like a missing courier, which the rail treats as best-effort.
+function writeFleetStub(binDir, docFile) {
+  const file = path.join(binDir, 'fleet');
+  const body = docFile
+    ? `#!/usr/bin/env bash\nif [[ "$1" == feed && "$2" == show ]]; then\n  node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(JSON.stringify({entries:[{name:"fleet.model-pool",payload:JSON.stringify(d)}]}))' "${docFile}"\n  exit 0\nfi\necho courier-missing >&2\nexit 2\n`
+    : '#!/usr/bin/env bash\necho courier-missing >&2\nexit 1\n';
+  writeExec(file, body);
+  return file;
+}
+
+// A fleet.model-pool/1 document whose local_engines are `rows`.
+function modelPoolDoc(rows, model = 'qwen4-a3b') {
+  return {
+    schema: 'fleet.model-pool/1', version: 7, generated_at: '2026-12-22T08:00:00Z',
+    roles: { implementer: { cloud: [], local: [model] } },
+    engine_rules: [], local_engines: rows,
+    role_pools: {
+      implementer: {
+        cloud: [],
+        local: [{ runner: 'cc-shim', model, hint: 'probe roster' }],
+      },
+    },
+  };
+}
+
+// A loopback stand-in for the roster's engine address: every request gets the
+// same fixed 200 body, so a dispatch that probes the address before the worker
+// (endpoint pre-probe, or a future change) sees a healthy endpoint and never a
+// real service. Resolves { server, port, baseUrl, close }.
+function startFixedEndpointServer(body) {
+  const payload = body || JSON.stringify({ data: [{ id: 'nova-1' }] });
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(payload);
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address().port;
+      resolve({
+        server, port, baseUrl: `http://127.0.0.1:${port}`,
+        close: () => new Promise((r) => server.close(() => r())),
+      });
+    });
+  });
+}
+
+module.exports = {
+  sha256, tmpDir, rm, makeFixture, makeRepo, makeKit, writeCell, writeExec,
+  hostFreeEnv, writeFleetStub, modelPoolDoc, startFixedEndpointServer,
+};

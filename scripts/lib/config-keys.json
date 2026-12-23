@@ -8277,6 +8277,19 @@
       "summary": "Path of the endpoints env file (mode 600) that load-endpoints-env.sh and resolve-endpoint.sh read."
     },
     {
+      "name": "AUTOPILOT_SANDBOX_HIDE_PATHS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Colon-separated absolute paths the --sandbox bwrap worker must not see: each is masked with an empty dir (or /dev/null for a file) in SANDBOX_ARGV, then the worktree, its git admin dir and the dispatch scratch dir are re-bound on top; a masked PATH dir is NOT re-bound (the dispatch fails to find its tools). A non-absolute or non-existent path, or a hide path equal to or inside the worktree or scratch dir, refuses the dispatch with precondition_failed before any worktree exists (an environment problem: fix the hide list and rerun); an ancestor of the worktree is allowed and re-bound on top. Bwrap only (the opencode seal arm returns before the check). Unset leaves SANDBOX_ARGV unchanged. Set by evals/rolekit/ab/run-cells.js --hide."
+    },
+    {
       "name": "AUTOPILOT_FOREMAN_GUARD_BASH_CAP",
       "kind": "env",
       "audience": "user",

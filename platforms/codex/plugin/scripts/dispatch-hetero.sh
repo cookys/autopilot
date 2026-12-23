@@ -5528,6 +5528,13 @@ ccshim_exam_seal_setup() {
 }
 # sandbox_setup: make the per-dispatch scratch dir and the bwrap argv prefix (SANDBOX_ARGV).
 sandbox_setup() {
+  # AUTOPILOT_SANDBOX_HIDE_PATHS is bwrap-only: the opencode seal arm below and
+  # exam mode both build their own argv and cannot mask these paths, so refuse
+  # loudly instead of silently dispatching unmasked.
+  if [ -n "${AUTOPILOT_SANDBOX_HIDE_PATHS:-}" ] && { [ "${IS_OPENCODE:-0}" -eq 1 ] || [ "${SANDBOX_ROOT:-host}" = "exam" ]; }; then
+    printf 'AUTOPILOT_SANDBOX_HIDE_PATHS: hide paths are not supported with the opencode seal sandbox; exam mode is likewise unsupported; refusing dispatch\n' >&2
+    return 1
+  fi
   if [ "${SANDBOX_ROOT:-host}" = "exam" ]; then
     if [ "${IS_OPENCODE:-0}" -eq 1 ]; then
       if ! opencode_seal_setup; then
@@ -5560,6 +5567,30 @@ sandbox_setup() {
   # it is bound writable-only later in this function. Degrade, never block: a missing outbox
   # costs the readback, not the dispatch.
   declare -F sandbox_outbox_setup >/dev/null 2>&1 && sandbox_outbox_setup || true
+  # AUTOPILOT_SANDBOX_HIDE_PATHS (colon-separated absolute paths, e.g. the role-kit
+  # exam's source repo / topics / other worktrees): masked immediately after the
+  # read-only root bind, before any other bind, so the binds that follow (worktree,
+  # scratch, login-dir masks) land on top in their normal order.
+  # Validated up front so a bad value refuses the dispatch instead of silently not hiding.
+  local _hide_raw="${AUTOPILOT_SANDBOX_HIDE_PATHS:-}"
+  local -a _hide_reals=()
+  if [ -n "$_hide_raw" ]; then
+    local _hide_entry _hide_real
+    # IFS=: read -r -a splits on colons without glob expansion: a hide path
+    # holding glob characters is masked literally, never expanded first.
+    local -a _hide_entries=()
+    IFS=: read -r -a _hide_entries <<< "$_hide_raw"
+    for _hide_entry in "${_hide_entries[@]}"; do
+      case "$_hide_entry" in
+        /*) ;;
+        *) printf 'AUTOPILOT_SANDBOX_HIDE_PATHS: hide path is not absolute: %s\n' "$_hide_entry" >&2; return 1 ;;
+      esac
+      [ -e "$_hide_entry" ] || { printf 'AUTOPILOT_SANDBOX_HIDE_PATHS: hide path does not exist: %s\n' "$_hide_entry" >&2; return 1; }
+      _hide_real="$(readlink -m -- "$_hide_entry" 2>/dev/null || printf '%s' "$_hide_entry")"
+      [ -n "$_hide_real" ] && [ -e "$_hide_real" ] || { printf 'AUTOPILOT_SANDBOX_HIDE_PATHS: hide path cannot be resolved: %s\n' "$_hide_entry" >&2; return 1; }
+      _hide_reals+=("$_hide_real")
+    done
+  fi
   mkdir -p "$SANDBOX_TMP/tmp" "$SANDBOX_TMP/claude-config" "$SANDBOX_TMP/cache" "$SANDBOX_TMP/empty" || return 1
   # /run/user and /dev/shm stay masked here. run_worker uses SANDBOX_ARGV instead of
   # NONCLAUDE_HOME_DENY_PREFIX when --sandbox bwrap is on, so these overlays must
@@ -5583,8 +5614,83 @@ sandbox_setup() {
   # host, load 3187). --proc /proc stays: with pid unshared it mounts the NEW pid
   # namespace's proc, which is exactly what the worker should see.
   SANDBOX_ARGV=(bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc
-    --tmpfs /dev/shm --tmpfs /run/user
-    --bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
+    --tmpfs /dev/shm --tmpfs /run/user)
+  # Hide masks go FIRST, right after the read-only root bind, before the worktree /
+  # scratch / login-dir binds below. A later bind on the same or a nested path wins,
+  # so hiding an ancestor of the worktree still leaves the worktree writable, and
+  # hiding a path inside $HOME still leaves the login-dir masks below effective.
+  # Refuse a hide path that is the worktree or scratch dir or inside either: those
+  # binds follow and would unmask it. Everything else (a $HOME subdir, an ancestor
+  # of the worktree, a PATH dir) is allowed; a masked PATH dir just fails the dispatch.
+  # Directories are masked with an empty tmpfs, NOT a read-only bind of the empty
+  # dir: a read-only mount on an ancestor makes the later --bind of a nested
+  # worktree fail with "Can't mkdir ... Read-only file system", while a tmpfs
+  # stays writable so nested binds land on top. Files keep the /dev/null bind.
+  if [ "${#_hide_reals[@]}" -gt 0 ]; then
+    local _hp _hp2 _wt_real _st_real _gd _gd_real _gd_masked _covered _seen_gd
+    local -a _rebound=()
+    _wt_real="$(readlink -m -- "$WT" 2>/dev/null || printf '%s' "$WT")"
+    _st_real="$(readlink -m -- "$SANDBOX_TMP" 2>/dev/null || printf '%s' "$SANDBOX_TMP")"
+    for _hp in "${_hide_reals[@]}"; do
+      case "$_hp" in
+        "$_wt_real" | "$_wt_real"/* | "$_st_real" | "$_st_real"/*)
+          printf 'AUTOPILOT_SANDBOX_HIDE_PATHS: hide path equals or is inside the worktree or scratch dir: %s\n' "$_hp" >&2
+          return 1 ;;
+      esac
+      if [ -d "$_hp" ]; then
+        :
+      elif [ -f "$_hp" ]; then
+        :
+      else
+        printf 'AUTOPILOT_SANDBOX_HIDE_PATHS: hide path is neither a directory nor a file: %s\n' "$_hp" >&2
+        return 1
+      fi
+    done
+    for _hp in "${_hide_reals[@]}"; do
+      # A hide path covered by an upper hide path needs no mask of its own: the
+      # upper tmpfs already hides it (bwrap would only recreate it as an empty
+      # dir). Drop it so the mask list has no redundant entries.
+      _covered=0
+      for _hp2 in "${_hide_reals[@]}"; do
+        case "$_hp" in
+          "$_hp2" | "$_hp2"/*) [ "$_hp" != "$_hp2" ] && { _covered=1; break; } ;;
+        esac
+      done
+      [ "$_covered" -eq 1 ] && continue
+      if [ -d "$_hp" ]; then
+        SANDBOX_ARGV+=(--tmpfs "$_hp")
+      elif [ -f "$_hp" ]; then
+        SANDBOX_ARGV+=(--ro-bind /dev/null "$_hp")
+      fi
+    done
+    # Linked-worktree exception: git needs BOTH its per-worktree admin dir
+    # (--absolute-git-dir) and the shared common dir (--git-common-dir). When
+    # either sits under a hidden path and nothing below binds it, the worker
+    # would lose git. Re-bind each, read-only, exactly as an unhidden dispatch
+    # sees them through the read-only root bind. Only this worktree's own
+    # gitdir/common (derived from $WT) are bound; the source repo's worktree
+    # is never bound back.
+    for _gd in "$(git -C "$WT" rev-parse --absolute-git-dir 2>/dev/null || true)" "$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"; do
+      [ -n "$_gd" ] || continue
+      _gd_real="$(readlink -m -- "$_gd" 2>/dev/null || printf '%s' "$_gd")"
+      [ -d "$_gd_real" ] || continue
+      _gd_masked=0
+      for _hp in "${_hide_reals[@]}"; do
+        case "$_gd_real" in
+          "$_hp" | "$_hp"/*) _gd_masked=1; break ;;
+        esac
+      done
+      [ "$_gd_masked" -eq 1 ] || continue
+      _seen_gd=0
+      for _hp in "${_rebound[@]+"${_rebound[@]}"}"; do
+        [ "$_hp" = "$_gd_real" ] && { _seen_gd=1; break; }
+      done
+      [ "$_seen_gd" -eq 1 ] && continue
+      _rebound+=("$_gd_real")
+      SANDBOX_ARGV+=(--ro-bind "$_gd_real" "$_gd_real")
+    done
+  fi
+  SANDBOX_ARGV+=(--bind "$WT" "$WT" --bind "$SANDBOX_TMP" "$SANDBOX_TMP")
   # Sandbox outbox (plan 2026-12-19 P1): bind ONLY the outbox leaf writable, at its own path,
   # after the base argv is assembled (a later --bind on the same path would win; nothing masks
   # the runs-dir leaf, so no overlay ordering concern). AUTOPILOT_OUTBOX rides the --setenv
@@ -7784,6 +7890,35 @@ set_runner_flags() {
   # A listed local endpoint without --sandbox bwrap dies here; bwrap requested but
   # missing already died in the sandbox preflight (no unsandboxed fallback).
   require_local_implementer_sandbox
+  # Hide paths are masked only by the bwrap argv (sandbox_setup); a dispatch that
+  # finally resolves to no bwrap sandbox would run them unmasked. Refuse before
+  # any worktree or model call instead of silently dispatching unmasked. Placed
+  # after every SANDBOX decision (local shorthand, listed-endpoint auto-bwrap),
+  # so a local executor that auto-promotes to bwrap still passes. Unset (or
+  # empty) leaves the dispatch exactly as before.
+  if [ -n "${AUTOPILOT_SANDBOX_HIDE_PATHS:-}" ] && [ "${SANDBOX:-off}" != "bwrap" ]; then
+    die_precondition "AUTOPILOT_SANDBOX_HIDE_PATHS is set but --sandbox resolved to '${SANDBOX:-off}': hide paths require the bwrap sandbox; refusing before any model call (no silent unmasked dispatch)"
+  fi
+  # A hide path that is relative or no longer exists (e.g. it vanished after the
+  # run started, or another cell already cleaned its directory) is an
+  # environment problem, not a candidate failure: refuse with die_precondition
+  # HERE, before any worktree exists, so the caller records precondition_failed
+  # and can rerun the same cell. The later sandbox_setup check still guards the
+  # value at mask time; this one keeps a bad value from costing a worktree.
+  # Split with IFS=: read -r -a so glob characters in the value are never
+  # expanded. Unset changes nothing about the dispatch.
+  if [ -n "${AUTOPILOT_SANDBOX_HIDE_PATHS:-}" ]; then
+    local -a _early_hide_entries=()
+    IFS=: read -r -a _early_hide_entries <<< "$AUTOPILOT_SANDBOX_HIDE_PATHS"
+    local _early_hide
+    for _early_hide in "${_early_hide_entries[@]}"; do
+      case "$_early_hide" in
+        /*) ;;
+        *) die_precondition "AUTOPILOT_SANDBOX_HIDE_PATHS: hide path is not absolute: $_early_hide (environment problem: fix the hide list and rerun)" ;;
+      esac
+      [ -e "$_early_hide" ] || die_precondition "AUTOPILOT_SANDBOX_HIDE_PATHS: hide path does not exist: $_early_hide (environment problem: the path vanished or was never created; fix the hide list and rerun)"
+    done
+  fi
 }
 
 D2_AGY_RESPONSE_CLAIM="cap-v1-e3b644661b8b04b75ff6402fb8465259b9fd50116f3bf0c65a2c6625aa354b3e"
@@ -16346,6 +16481,24 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     SANDBOX_FAIL=0
     [ -n "${SANDBOX_TMP:-}" ] || sandbox_setup || { echo "sandbox: could not set up the bwrap scratch dir; worker not started" > "$LOG"; sandbox_teardown; AGENT_EXIT=1; SANDBOX_FAIL=1; }
     CCSHIM_ENVELOPE="$(TMPDIR="${SANDBOX_TMP:-${TMPDIR:-/tmp}}" mktemp -t dispatch-hetero-ccshim-envelope-XXXXXX)"
+    # Same for the prompt file: the inner shell reads it, and a TMPDIR that
+    # AUTOPILOT_SANDBOX_HIDE_PATHS masks would leave it unreadable (exit 1).
+    # Move it into the one writable scratch dir (the envelope's home) and
+    # update the variable; re-seal so the manifest hashes the bytes the worker
+    # will actually read.
+    if [ -n "${SANDBOX_TMP:-}" ] && [ -f "$CCSHIM_PROMPT_FILE" ]; then
+      _ccshim_prompt_sbx="$(TMPDIR="$SANDBOX_TMP" mktemp -t dispatch-hetero-ccshim-prompt-XXXXXX)" || _ccshim_prompt_sbx=""
+      if [ -n "$_ccshim_prompt_sbx" ]; then
+        if cp -- "$CCSHIM_PROMPT_FILE" "$_ccshim_prompt_sbx" && chmod 600 "$_ccshim_prompt_sbx" && seal_runner_prompt_bytes "$_ccshim_prompt_sbx"; then
+          _ccshim_prompt_old="$CCSHIM_PROMPT_FILE"
+          rm -f -- "$_ccshim_prompt_old" && { CCSHIM_PROMPT_FILE="$_ccshim_prompt_sbx"; [ "$CCSHIM_PROMPT_ARG" = "$_ccshim_prompt_old" ] && CCSHIM_PROMPT_ARG="$_ccshim_prompt_sbx"; }
+          unset _ccshim_prompt_old
+        else
+          rm -f -- "$_ccshim_prompt_sbx"
+        fi
+      fi
+      unset _ccshim_prompt_sbx
+    fi
   else
     CCSHIM_ENVELOPE="$(mktemp -t dispatch-hetero-ccshim-envelope-XXXXXX)"
   fi

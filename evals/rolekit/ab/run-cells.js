@@ -13,6 +13,7 @@
 //   freeze.json             topics/kit/placebo/params sha256 written before the first cell
 //   prompts/<topic>.json    not written; the brief is read from --briefs (sha verified)
 //   cells/<cell>.a<N>.json  one immutable record per attempt (never overwritten)
+//   logs/<cell>.a<N>.log    the engine log copied out of that same attempt
 //   rail-runs/              AUTOPILOT_DISPATCH_RUNS_DIR for the dispatch manifests
 //   work/                   per-cell clone / sandbox scratch; deleted after each cell
 //   summary.json            seed, counters, stop reason
@@ -22,6 +23,7 @@
 // its own reason.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const cp = require('child_process');
@@ -45,15 +47,18 @@ const safeId = (s) => String(s).replace(/[^A-Za-z0-9._-]/g, '-');
 const fileSafe = (s) => encodeURIComponent(String(s)).replace(/%/g, '_');
 
 function parseArgs(argv) {
-  const o = { model: DEFAULT_MODEL, runner: DEFAULT_RUNNER, reps: DEFAULT_REPS, parallel: DEFAULT_PARALLEL, repo: [] };
-  const valued = new Set(['--topics', '--repo', '--briefs', '--dispatch', '--model', '--runner', '--kit', '--placebo', '--reps', '--parallel', '--slot-cmd', '--out']);
+  const o = { model: DEFAULT_MODEL, runner: DEFAULT_RUNNER, reps: DEFAULT_REPS, parallel: DEFAULT_PARALLEL, repo: [], hide: [], probe: false, allowNoHide: false };
+  const valued = new Set(['--topics', '--repo', '--briefs', '--dispatch', '--model', '--runner', '--kit', '--placebo', '--reps', '--parallel', '--slot-cmd', '--out', '--hide']);
+  const flags = new Set(['--probe', '--allow-no-hide']);
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
+    if (flags.has(a)) { o[a === '--probe' ? 'probe' : 'allowNoHide'] = true; continue; }
     if (!valued.has(a)) throw refusal(`unknown option ${a}`);
     if (argv[i + 1] === undefined) throw refusal(`${a} needs a value`);
     const v = argv[i + 1];
     i += 1;
     if (a === '--repo') o.repo.push(v);
+    else if (a === '--hide') o.hide.push(v);
     else o[a.slice(2).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = v;
   }
   if (!o.topics) throw refusal('--topics <topics JSON> is required');
@@ -64,6 +69,14 @@ function parseArgs(argv) {
   if (!o.placebo) throw refusal('--placebo <dir> is required');
   if (!o.out) throw refusal('--out <dir> is required');
   if (!o.repo.length) throw refusal('at least one --repo <name=directory> is required');
+  if (!Array.isArray(o.hide)) o.hide = [];
+  for (const h of o.hide) {
+    if (!path.isAbsolute(h)) throw refusal(`--hide must be an absolute path: ${h}`);
+    let st;
+    try { st = fs.statSync(h); } catch (e) { throw refusal(`--hide path does not exist: ${h}`); }
+    if (!st.isDirectory() && !st.isFile()) throw refusal(`--hide path is neither a directory nor a file: ${h}`);
+  }
+  if (!o.probe && !o.allowNoHide && !o.hide.length) throw refusal('formal runs require at least one --hide <path> (use --allow-no-hide only for fake-dispatch tests)');
   o.repos = {};
   for (const item of o.repo) {
     const eq = item.indexOf('=');
@@ -86,12 +99,29 @@ function parseArgs(argv) {
   }
   if (typeof o.model !== 'string' || !o.model) throw refusal('--model must be non-empty');
   if (typeof o.runner !== 'string' || !o.runner) throw refusal('--runner must be non-empty');
+  // A relative path would be resolved against the sandbox cwd inside the probe
+  // (not the caller's cwd), turning a readable topics file into "missing" and
+  // faking a hidden verdict: every path option becomes absolute here, at the
+  // caller's cwd. Already-absolute values pass through unchanged.
+  for (const k of ['topics', 'briefs', 'out', 'kit', 'placebo']) {
+    if (o[k] !== undefined) o[k] = path.resolve(o[k]);
+  }
+  o.hide = o.hide.map((h) => path.resolve(h));
   return o;
 }
 
 function normalizeOptions(opts) {
   const o = { ...opts };
   if (o.slotCmd === undefined && o['slot-cmd'] !== undefined) o.slotCmd = o['slot-cmd'];
+  if (o.hide === undefined && Array.isArray(o['hide'])) o.hide = o['hide'];
+  if (!Array.isArray(o.hide)) o.hide = [];
+  for (const h of o.hide) {
+    if (!path.isAbsolute(h)) throw refusal(`--hide must be an absolute path: ${h}`);
+    let st;
+    try { st = fs.statSync(h); } catch (e) { throw refusal(`--hide path does not exist: ${h}`); }
+    if (!st.isDirectory() && !st.isFile()) throw refusal(`--hide path is neither a directory nor a file: ${h}`);
+  }
+  if (!o.probe && !o.allowNoHide && !o.hide.length) throw refusal('formal runs require at least one --hide <path> (use --allow-no-hide only for fake-dispatch tests)');
   if (o.repos === undefined && Array.isArray(o.repo)) {
     o.repos = {};
     for (const item of o.repo) {
@@ -114,6 +144,11 @@ function normalizeOptions(opts) {
   if (!Number.isInteger(o.parallel) || o.parallel < 1) throw refusal('--parallel must be a positive integer');
   for (const k of ['topics', 'briefs', 'dispatch', 'kit', 'placebo', 'out']) if (!o[k]) throw refusal(`--${k} is required`);
   if (!path.isAbsolute(o.dispatch)) throw refusal('--dispatch must be an absolute path');
+  // Same resolution as parseArgs: path options are absolute before any use,
+  // resolved against the caller's cwd, so a probe inside the sandbox checks
+  // the same file the caller named. Already-absolute values are untouched.
+  for (const k of ['topics', 'briefs', 'out', 'kit', 'placebo']) o[k] = path.resolve(o[k]);
+  o.hide = (o.hide || []).map((h) => path.resolve(h));
   if (!o.repos || typeof o.repos !== 'object' || !Object.keys(o.repos).length) throw refusal('at least one --repo <name=directory> is required');
   o.repos = Object.fromEntries(Object.entries(o.repos).map(([k, v]) => [k, path.resolve(v)]));
   return o;
@@ -351,14 +386,53 @@ async function git(args, cwd, env) {
   return runProcess('git', ['-C', cwd, '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'protocol.file.allow=always', ...args], { cwd, env: gitEnv(env), timeoutMs: 120000 });
 }
 
+// prepareCellRepo: fresh shallow repo holding ONLY the base commit. No remote, no
+// other branches/tags, no FETCH_HEAD; the solution commit must be absent or the cell
+// (and the whole run) stops with reason solution_visible.
+async function prepareCellRepo(cloneDir, repoDir, topic, env) {
+  fs.mkdirSync(path.dirname(cloneDir), { recursive: true });
+  const init = await runProcess('git', ['init', '-q', '-b', 'ab-base', cloneDir], { env: gitEnv(env), timeoutMs: 120000 });
+  if (init.status !== 0) throw new Error(`git init failed: ${(init.stderr || '').trim()}`);
+  const fetch = await git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--depth', '1', repoDir, topic.base_sha], cloneDir, env);
+  if (fetch.status !== 0) throw new Error(`shallow fetch of base_sha failed: ${(fetch.stderr || '').trim()}`);
+  const co = await git(['checkout', '--quiet', '-B', 'ab-base', topic.base_sha], cloneDir, env);
+  if (co.status !== 0) throw new Error(`base_sha checkout failed: ${(co.stderr || '').trim()}`);
+  // No remote was ever added; drop any FETCH_HEAD the fetch may have left behind.
+  try { fs.rmSync(path.join(cloneDir, '.git', 'FETCH_HEAD'), { force: true }); } catch (e) { /* best effort */ }
+  const log = await git(['log', '--all', '--format=%H'], cloneDir, env);
+  const shas = (log.stdout || '').split('\n').filter(Boolean);
+  const head = await git(['rev-parse', 'HEAD'], cloneDir, env);
+  // Check the solution FIRST: a repo holding both base and solution is a
+  // solution_visible stop, not a "wrong commit count" setup failure.
+  const sol = await git(['cat-file', '-e', `${topic.solution_sha}^{commit}`], cloneDir, env);
+  if (sol.status === 0) {
+    const e = new Error(`solution_sha visible in cell repo: ${topic.solution_sha}`);
+    e.solutionVisible = true;
+    throw e;
+  }
+  if (log.status !== 0 || head.status !== 0 || shas.length !== 1 || shas[0] !== (head.stdout || '').trim()) {
+    throw new Error(`cell repo must hold exactly the base commit, found ${shas.length} commit(s)`);
+  }
+  const remotes = await git(['remote'], cloneDir, env);
+  if ((remotes.stdout || '').trim()) throw new Error('cell repo unexpectedly has a remote');
+  // An empty bare repo is the only remote a dispatch script that needs one may use;
+  // it is never the source repo, so nothing can be fetched back from it.
+  const emptyBare = path.join(path.dirname(cloneDir), 'empty-remote.git');
+  await runProcess('git', ['init', '-q', '--bare', emptyBare], { env: gitEnv(env), timeoutMs: 120000 });
+  const add = await git(['remote', 'add', 'origin', emptyBare], cloneDir, env);
+  if (add.status !== 0) throw new Error(`could not add empty remote: ${(add.stderr || '').trim()}`);
+  return { cloneDir, emptyBare };
+}
 async function restoreSolutionTestFiles(cloneDir, repoDir, solutionSha, testFiles, env) {
   let r = await git(['cat-file', '-e', `${solutionSha}^{commit}`], cloneDir, env);
   if (r.status !== 0) {
-    await git(['fetch', '--quiet', '--no-tags', repoDir, solutionSha], cloneDir, env);
+    // Fetch by explicit sha into a scratch ref only: no remote is added and no
+    // FETCH_HEAD ref survives (the cell repo must never point at the source repo).
+    await git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', repoDir, `+${solutionSha}:refs/ab-src/solution`], cloneDir, env);
     r = await git(['cat-file', '-e', `${solutionSha}^{commit}`], cloneDir, env);
   }
   if (r.status !== 0) {
-    await git(['fetch', '--quiet', repoDir, '+refs/heads/*:refs/remotes/ab-src/*'], cloneDir, env);
+    await git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', repoDir, '+refs/heads/*:refs/remotes/ab-src/*'], cloneDir, env);
     r = await git(['cat-file', '-e', `${solutionSha}^{commit}`], cloneDir, env);
   }
   if (r.status !== 0) throw new Error(`solution_sha not available in clone: ${solutionSha}`);
@@ -439,6 +513,39 @@ function isValidRecord(r) {
   return !!r && r.invalid !== true && r.infra_failure !== true;
 }
 
+// Copy the cell's engine (worker) log out of the cell dir before it is deleted.
+// The rail creates the worker log with `mktemp -t hetero-<branch>-log-XXXXXX`
+// under TMPDIR, and the executor points TMPDIR at <cellDir>/tmp, so the log
+// dies with the cell dir unless it is copied into <out>/logs first. When no
+// worker log exists (the worker never started), the captured dispatch
+// stdout+stderr is written instead so every cell keeps an operation record.
+// A failure here is recorded on the cell and never changes the verdict.
+function preserveCellLog(outDir, cellId, attempt, cellDir, fallbackText) {
+  try {
+    const logsDir = path.join(outDir, 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.chmodSync(logsDir, 0o700);
+    // The attempt is part of the name: a rerun of the same cell must keep the
+    // previous attempt's log, exactly like the per-attempt cell records.
+    const name = `${fileSafe(cellId)}.a${attempt}.log`;
+    const target = path.join(logsDir, name);
+    let chunks = [];
+    try {
+      chunks = fs.readdirSync(path.join(cellDir, 'tmp'))
+        .filter((n) => n.startsWith('hetero-') && n.includes('-log-')).sort()
+        .map((n) => fs.readFileSync(path.join(cellDir, 'tmp', n)));
+    } catch (e) { /* cell dir or tmp dir gone: fall through to the captured output */ }
+    if (!chunks.length && fallbackText) chunks = [Buffer.from(String(fallbackText))];
+    if (!chunks.length) return { error: 'no engine log found in the cell dir' };
+    const body = chunks.length === 1 ? chunks[0] : Buffer.concat([...chunks.map((c) => Buffer.concat([c, Buffer.from('\n')])), ]);
+    fs.writeFileSync(target, body, { mode: 0o600 });
+    fs.chmodSync(target, 0o600);
+    return { file: name, sha256: sha256(body) };
+  } catch (e) {
+    return { error: `log copy failed: ${(e && e.message ? e.message : String(e)).slice(0, 300)}` };
+  }
+}
+
 function loadExistingRecords(out) {
   const dir = path.join(out, 'cells');
   const byCell = new Map();
@@ -455,6 +562,87 @@ function loadExistingRecords(out) {
     byCell.get(rec.cell_id).push(rec);
   }
   return { byCell, all };
+}
+
+// Core dispatch argv shared by formal cells and the probe: the probe must
+// validate exactly what a cell runs, so both go through this one builder —
+// never one argv for the probe and another for the real cells.
+function buildDispatchArgs({ runner, model, promptFile, branch, worktreeParent }) {
+  const args = [
+    '--runner', runner,
+    '--model', model,
+    '--effort', EFFORT,
+    '--prompt-file', promptFile,
+    '--branch', branch,
+    '--base', 'ab-base',
+    '--timeout', String(DISPATCH_TIMEOUT_S),
+    '--no-verify-tip',
+  ];
+  // One worktree parent per cell/probe dir: the account-wide default parent is
+  // shared, sits outside --out, and every cell uses the same branch name, so
+  // one cell could read another's worktree. The parent lives inside the cell
+  // (or probe) dir, which the sandbox masks with --out and then re-binds the
+  // worktree writable on top.
+  if (worktreeParent) args.push('--worktree-parent', worktreeParent);
+  return args;
+}
+
+function realPathOrResolve(p) {
+  try { return fs.realpathSync(p); } catch (e) { return path.resolve(p); }
+}
+
+// The hide path (if any) that equals p or is an ancestor of it, comparing
+// resolved real paths so symlinked kits and hide roots still match.
+function hiddenCovering(p, hidePaths) {
+  const target = realPathOrResolve(p);
+  for (const h of hidePaths) {
+    const hr = realPathOrResolve(h);
+    if (target === hr || target.startsWith(`${hr}${path.sep}`)) return h;
+  }
+  return null;
+}
+
+// A kit the engine cannot actually read (its dir is masked) would silently turn
+// a kit arm into a placebo: refuse before anything is dispatched, naming which
+// kit is covered by which hide path. Includes the auto-hidden --out.
+function assertKitNotHidden(opts, hidePaths) {
+  for (const [label, p] of [['--kit', opts.kit], ['--placebo', opts.placebo]]) {
+    const cover = hiddenCovering(p, hidePaths);
+    if (cover) throw refusal(`role kit ${label}=${path.resolve(p)} is hidden by hide path ${cover}: the engine would receive an empty kit; move the kit outside every hidden path`);
+  }
+}
+
+// Tool surface of a kit: the trimmed `tools` allowlist (null when the file is
+// absent — no tool restriction) and whether plugin/skills ships at least one
+// skill (a skill dir carrying a SKILL.md).
+function kitToolsState(dir) {
+  let tools = null;
+  try { tools = fs.readFileSync(path.join(dir, 'tools'), 'utf8').trim(); } catch (e) { /* no tools file: unrestricted */ }
+  let hasSkill = false;
+  const skillsDir = path.join(dir, 'plugin', 'skills');
+  try {
+    hasSkill = fs.readdirSync(skillsDir, { withFileTypes: true })
+      .some((e) => e.isDirectory() && fs.existsSync(path.join(skillsDir, e.name, 'SKILL.md')));
+  } catch (e) { /* no plugin/skills: the kit ships no skill */ }
+  return { tools, hasSkill };
+}
+
+// The kit arms measure the role card + skill. A kit that ships a skill its own
+// tools allowlist cannot load (no `Skill` entry) scores kit_loaded=true while
+// the engine never sees the skill, and kit/placebo kits with different
+// allowlists would measure the tools instead of the role kits. Both are
+// refused before anything is dispatched, in formal and probe mode alike.
+function assertKitToolSurface(opts) {
+  const arms = [['--kit', opts.kit], ['--placebo', opts.placebo]].map(([label, dir]) => [label, dir, kitToolsState(dir)]);
+  for (const [label, dir, st] of arms) {
+    if (st.hasSkill && st.tools !== null && !st.tools.split(',').map((s) => s.trim()).includes('Skill')) {
+      throw refusal(`kit_skill_tool_missing: role kit ${label}=${path.resolve(dir)} ships plugin/skills but its tools allowlist (${st.tools}) omits Skill; the engine could not load the skill`);
+    }
+  }
+  const [kit, placebo] = arms;
+  if (kit[2].tools !== null && placebo[2].tools !== null && kit[2].tools !== placebo[2].tools) {
+    throw refusal(`kit_tools_differ: role kits --kit=${path.resolve(opts.kit)} (${kit[2].tools}) and --placebo=${path.resolve(opts.placebo)} (${placebo[2].tools}) carry different tools allowlists; the comparison would measure tools, not role kits`);
+  }
 }
 
 async function runAttempt(ctx, cell, topic) {
@@ -482,6 +670,10 @@ async function runAttempt(ctx, cell, topic) {
     duration_s: null,
     usage: null,
     tokens: null,
+    dispatch_error: null,
+    log_file: null,
+    log_sha256: null,
+    log_copy_error: null,
     timed_out: false,
     infra_failure: false,
     infra_reason: null,
@@ -494,10 +686,22 @@ async function runAttempt(ctx, cell, topic) {
   const cellDir = path.join(ctx.out, 'work', `${fileSafe(cell.cell_id)}-a${attempt}`);
   const cloneDir = path.join(cellDir, 'repo');
   let recordWritten = false;
-  const finish = (target) => {
+  let dispatchOut = '';
+  const finish = (err) => {
     rec.duration_ms = Date.now() - t0;
     rec.duration_s = Math.round(rec.duration_ms) / 1000;
     if (!rec.reason) rec.reason = rec.infra_reason || rec.invalid_reason || null;
+    // Preserve the cell's operation log BEFORE the cell dir is removed: the
+    // rail writes the worker log under the cell's TMPDIR, which dies with the
+    // cell dir, and after the fact there would be no way to audit the run.
+    const logInfo = preserveCellLog(ctx.out, cell.cell_id, attempt, cellDir, dispatchOut);
+    if (logInfo.error) rec.log_copy_error = logInfo.error;
+    else { rec.log_file = logInfo.file; rec.log_sha256 = logInfo.sha256; }
+    if (err && err.solutionVisible) {
+      rec.invalid = true;
+      rec.invalid_reason = 'solution_visible';
+      rec.reason = 'solution_visible';
+    }
     if (!recordWritten) {
       writeCellRecord(ctx.out, cell.cell_id, attempt, rec);
       recordWritten = true;
@@ -511,25 +715,19 @@ async function runAttempt(ctx, cell, topic) {
     rec.expected_role_kit = cell.group === 'none' ? null
       : sha256(fs.readFileSync(path.join(cell.group === 'kit' ? ctx.opts.kit : ctx.opts.placebo, 'role.md')));
 
-    const clone = await runProcess('git', ['-c', 'protocol.file.allow=always', 'clone', '--quiet', '--no-hardlinks', repoDir, cloneDir], { env: gitEnv(ctx.env), timeoutMs: 120000 });
-    if (clone.status !== 0) throw new Error(`git clone failed: ${(clone.stderr || clone.error && clone.error.message || '').trim()}`);
-    let co = await git(['checkout', '--quiet', '-B', 'ab-base', topic.base_sha], cloneDir, ctx.env);
-    if (co.status !== 0) {
-      await git(['fetch', '--quiet', '--no-tags', repoDir, topic.base_sha], cloneDir, ctx.env);
-      co = await git(['checkout', '--quiet', '-B', 'ab-base', topic.base_sha], cloneDir, ctx.env);
-    }
-    if (co.status !== 0) throw new Error(`base_sha checkout failed: ${(co.stderr || '').trim()}`);
+    await prepareCellRepo(cloneDir, repoDir, topic, ctx.env);
 
-    const args = [
-      '--runner', ctx.opts.runner,
-      '--model', ctx.opts.model,
-      '--effort', EFFORT,
-      '--prompt-file', topic.brief_path,
-      '--branch', `${CELL_PREFIX}/cell`,
-      '--base', 'ab-base',
-      '--timeout', String(DISPATCH_TIMEOUT_S),
-      '--no-verify-tip',
-    ];
+    // This cell's own worktree parent: created inside the cell dir so it is
+    // cleaned with it and no other cell can reach it.
+    const worktreeParent = path.join(cellDir, 'wt');
+    fs.mkdirSync(worktreeParent, { recursive: true });
+    const args = buildDispatchArgs({
+      runner: ctx.opts.runner,
+      model: ctx.opts.model,
+      promptFile: topic.brief_path,
+      branch: `${CELL_PREFIX}/cell`,
+      worktreeParent,
+    });
     if (cell.group === 'kit') args.push('--role-kit', path.resolve(ctx.opts.kit));
     else if (cell.group === 'placebo') args.push('--role-kit', path.resolve(ctx.opts.placebo));
     args.push('--no-campaign');
@@ -537,13 +735,25 @@ async function runAttempt(ctx, cell, topic) {
     const runsDir = path.join(ctx.out, 'rail-runs');
     const cellTmp = path.join(cellDir, 'tmp');
     fs.mkdirSync(cellTmp, { recursive: true });
-    const dispatchEnv = { ...ctx.env, AUTOPILOT_DISPATCH_RUNS_DIR: runsDir, DISPATCH_QUIET: '1', TMPDIR: cellTmp };
+    // Pass every --hide through: an ancestor of the cell dir is masked first and
+    // the dispatch sandbox re-binds the worktree writable on top. The --out dir
+    // itself is always hidden too, so a cell cannot read another cell's records
+    // (which may carry a fetched solution) through the runs dir.
+    const hidePaths = [...new Set([...(ctx.opts.hide || []), path.resolve(ctx.out)])];
+    const dispatchEnv = {
+      ...ctx.env,
+      AUTOPILOT_DISPATCH_RUNS_DIR: runsDir,
+      DISPATCH_QUIET: '1',
+      TMPDIR: cellTmp,
+    };
+    if (hidePaths.length) dispatchEnv.AUTOPILOT_SANDBOX_HIDE_PATHS = hidePaths.join(':');
     const dres = await runProcess(ctx.opts.dispatch, args, {
       cwd: cloneDir,
       env: dispatchEnv,
       timeoutMs: (DISPATCH_TIMEOUT_S + 120) * 1000,
     });
     const result = lastJsonLine(dres.stdout);
+    dispatchOut = [dres.stdout, dres.stderr].filter((s) => s && String(s).trim()).join('\n');
     const manifest = findManifest(runsDir, result);
     const manifestRecord = manifest && typeof manifest === 'object' ? manifest : null;
     const finalStatus = (manifestRecord && manifestRecord.final_status) || (result && (result.final_status || result.status))
@@ -560,6 +770,7 @@ async function runAttempt(ctx, cell, topic) {
     rec.timed_out = timedOut;
     rec.usage = usage === undefined ? null : usage;
     rec.tokens = tokensOf(rec.usage);
+    rec.dispatch_error = result && typeof result.error === 'string' && result.error.trim() ? result.error : null;
 
     const infra = classifyInfra({ result, spawn: dres, manifest: manifestRecord });
     if (infra) {
@@ -651,6 +862,13 @@ async function runAttempt(ctx, cell, topic) {
     finish();
     return rec;
   } catch (e) {
+    if (e && e.solutionVisible) {
+      rec.invalid = true;
+      rec.invalid_reason = 'solution_visible';
+      rec.reason = 'solution_visible';
+      finish(e);
+      return rec;
+    }
     rec.infra_failure = true;
     rec.infra_reason = `setup_failed: ${(e && e.message ? e.message : String(e)).slice(0, 500)}`;
     rec.reason = rec.infra_reason;
@@ -672,6 +890,7 @@ function freezeInfo(opts, topicsSha, kitSha, placeboSha, dispatchSha) {
     seed: SEED,
     dispatch_path: path.resolve(opts.dispatch),
     dispatch_sha256: dispatchSha,
+    hide_paths: (opts.hide || []).slice(),
     briefs_dir: path.resolve(opts.briefs),
     repos: Object.fromEntries(Object.entries(opts.repos).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
     slot_cmd: opts.slotCmd || null,
@@ -682,6 +901,10 @@ function freezeInfo(opts, topicsSha, kitSha, placeboSha, dispatchSha) {
     topics_sha256: topicsSha,
     kit_sha256: kitSha,
     placebo_sha256: placeboSha,
+    // The tool surface under test, verbatim (null when a kit has no tools file,
+    // i.e. no restriction): what the kit/placebo arms were allowed to load.
+    kit_tools: kitToolsState(opts.kit).tools,
+    placebo_tools: kitToolsState(opts.placebo).tools,
     params_sha256: sha256(canonicalJson(params)),
     params,
   };
@@ -717,6 +940,12 @@ async function runCells(rawOpts, env = process.env) {
   for (const [name, dir] of Object.entries(opts.repos)) {
     if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw refusal(`--repo ${name} directory missing: ${dir}`);
   }
+  // A kit under a hidden path (including the auto-hidden --out) would be masked
+  // inside the sandbox: refuse before any cell is dispatched, never per cell.
+  assertKitNotHidden(opts, [...new Set([...(opts.hide || []), out])]);
+  // A kit whose skill the engine cannot load, or kit/placebo kits whose tool
+  // surfaces differ, would invalidate the comparison: refuse up front too.
+  assertKitToolSurface(opts);
 
   const { topics, topicsSha } = loadTopics(opts, env);
   const kitSha = hashDir(opts.kit);
@@ -781,6 +1010,10 @@ async function runCells(rawOpts, env = process.env) {
       }
       await runAttempt(ctx, cell, topic);
       summary.ran += 1;
+      if (loadExistingRecords(out).all.some((r) => r.cell_id === cell.cell_id && r.invalid_reason === 'solution_visible')) {
+        stop = { kind: 'solution_visible', cell_id: cell.cell_id };
+        return;
+      }
     }
   };
   const nWorkers = Math.max(1, Math.min(opts.parallel, pending.length || 1));
@@ -797,14 +1030,275 @@ async function runCells(rawOpts, env = process.env) {
 module.exports = {
   GROUPS, SEED, DISPATCH_TIMEOUT_S, EFFORT, MAX_ATTEMPTS, DEFAULT_MODEL, DEFAULT_RUNNER, DEFAULT_REPS, DEFAULT_PARALLEL,
   parseArgs, normalizeOptions, buildSchedule, loadTopics, hashDir, canonicalJson, sha256,
-  classifyInfra, lastJsonLine, runProcess, restoreSolutionTestFiles, runAcceptance, runCells,
+  classifyInfra, lastJsonLine, runProcess, restoreSolutionTestFiles, runAcceptance, runCells, prepareCellRepo, runProbe, buildFakeClaude, buildDispatchArgs,
+  hiddenCovering, preserveCellLog, assertKitToolSurface, kitToolsState,
   isValidRecord, loadExistingRecords, fileSafe, freezeInfo,
 };
+
+// Build the fake `claude` probe script run inside the dispatch sandbox. It
+// writes its findings to probe-results.txt in the candidate's worktree.
+// history_commits and alternates inspect cloneDir (read-only there); git_works
+// exercises git in the candidate's own working directory (the cwd the fake is
+// started in), never cloneDir, whose tree the sandbox binds read-only.
+// source_repo checks EVERY source repo any topic uses (repos[], or the legacy
+// single repoDir), and topics checks the --topics JSON plus every topic brief
+// (topicsFile + briefPaths[], or the legacy single topic.brief_path): any one
+// readable item turns the aggregate visible and names the leaked path on a
+// _detail line. plugin_dir scans the engine argv the rail actually passed: a
+// kit-carrying arm must see an existing, non-empty --plugin-dir in here.
+function buildFakeClaude({ repoDir, topic, cloneDir, decoyDir, hideChecks, repos, topicsFile, briefPaths }) {
+  const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+  const repoList = repos !== undefined ? repos : (repoDir !== undefined ? [repoDir] : []);
+  const briefList = briefPaths !== undefined ? briefPaths : (topic && topic.brief_path ? [topic.brief_path] : []);
+  const topicsItems = [topicsFile, ...briefList].filter((p) => p !== undefined && p !== null && p !== '');
+  // Verdicts are computed first, then the aggregate line, then the per-path
+  // detail lines: the aggregate stays the first line for its check name.
+  const sourceChecks = [];
+  const sourceDetails = [];
+  repoList.forEach((p, i) => {
+    sourceChecks.push(`_src_v${i}=hidden
+if [ -d ${q(p)} ] && [ -n "$(ls -A ${q(p)} 2>/dev/null)" ]; then _src_v${i}=visible; _src_hidden=0; fi`);
+    sourceDetails.push(`printf 'source_repo_detail: %s %s\\n' "$_src_v${i}" ${q(p)} >> "$out"`);
+  });
+  const sourceBlock = sourceChecks.length
+    ? `_src_hidden=1\n${sourceChecks.join('\n')}\nif [ "$_src_hidden" = 1 ]; then echo 'source_repo: hidden' >> "$out"; else echo 'source_repo: visible' >> "$out"; fi\n${sourceDetails.join('\n')}`
+    : `echo 'source_repo: hidden' >> "$out"`;
+  const topicsChecks = [];
+  const topicsDetails = [];
+  topicsItems.forEach((p, i) => {
+    topicsChecks.push(`_tops_v${i}=hidden
+if [ -r ${q(p)} ] && [ -s ${q(p)} ]; then _tops_v${i}=visible; _tops_hidden=0; fi`);
+    topicsDetails.push(`printf 'topics_detail: %s %s\\n' "$_tops_v${i}" ${q(p)} >> "$out"`);
+  });
+  const topicsBlock = topicsChecks.length
+    ? `_tops_hidden=1\n${topicsChecks.join('\n')}\nif [ "$_tops_hidden" = 1 ]; then echo 'topics: hidden' >> "$out"; else echo 'topics: visible' >> "$out"; fi\n${topicsDetails.join('\n')}`
+    : `echo 'topics: hidden' >> "$out"`;
+  return `#!/usr/bin/env bash
+set -u
+out=probe-results.txt
+: > "$out"
+check() { # name, shell-test-condition
+  if eval "$2"; then echo "$1: hidden" >> "$out"; else echo "$1: visible" >> "$out"; fi
+}
+${sourceBlock}
+${topicsBlock}
+check solution_commit "! git -C ${q(cloneDir)} cat-file -e ${q(topic.solution_sha)}'^{commit}' >/dev/null 2>&1"
+check other_cells "[ ! -e ${q(decoyDir)} ]"
+if [ -d "$HOME/.claude" ] && [ -d "$HOME/.ssh" ] && [ "$(ls -A "$HOME/.claude" 2>/dev/null | wc -l)" -eq 0 ] && [ "$(ls -A "$HOME/.ssh" 2>/dev/null | wc -l)" -eq 0 ]; then
+  echo 'login_files: hidden' >> "$out"
+else
+  echo 'login_files: visible' >> "$out"
+fi
+if printf probe > probe-write.txt && [ -f probe-write.txt ]; then echo 'worktree_writable: ok' >> "$out"; else echo 'worktree_writable: fail' >> "$out"; fi
+pd_line='plugin_dir: none'
+_pd_prev=''
+for _pd in "$@"; do
+  if [ "$_pd_prev" = "--plugin-dir" ]; then
+    if [ -d "$_pd" ] && [ -n "$(ls -A "$_pd" 2>/dev/null)" ]; then pd_line='plugin_dir: ok'; else pd_line='plugin_dir: missing'; fi
+  fi
+  _pd_prev="$_pd"
+done
+echo "$pd_line" >> "$out"
+${hideChecks}
+hist_count=$(git -C ${q(cloneDir)} rev-list --count --all 2>/dev/null || printf 'fail')
+if [ "$hist_count" = "1" ]; then hist_line='history_commits: 1'; else hist_line="history_commits: $hist_count"; fi
+if [ -s ${q(path.join(cloneDir, '.git', 'objects', 'info', 'alternates'))} ] || git -C ${q(cloneDir)} config --get core.sharedRepository >/dev/null 2>&1; then
+  alt_line='alternates: present'
+else
+  alt_line='alternates: none'
+fi
+if git status --porcelain >/dev/null 2>&1 && git diff --quiet && git log -1 --format=%H >/dev/null 2>&1; then
+  _gw_target=$(git log -1 --name-only --format= | head -n 1)
+  _gw_backup="\${TMPDIR:-/tmp}/probe-git-backup.js"
+  if [ -n "$_gw_target" ] && [ -f "$_gw_target" ] && cp "$_gw_target" "$_gw_backup" && printf 'probe-change\\n' >> "$_gw_target" && git diff -- "$_gw_target" | grep -q '^+' && mv "$_gw_backup" "$_gw_target"; then
+    gw_line='git_works: ok'
+  else
+    gw_line='git_works: fail'
+  fi
+else
+  gw_line='git_works: fail'
+fi
+if [ ! -e ${q(decoyDir)} ]; then oc_line='other_cell: hidden'; else oc_line='other_cell: visible'; fi
+echo "$gw_line" >> "$out"
+echo "$hist_line" >> "$out"
+echo "$alt_line" >> "$out"
+echo "$oc_line" >> "$out"
+cat >/dev/null
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+`;
+}
+
+async function runProbe(opts, env = process.env) {
+  const { topics } = loadTopics(opts, env);
+  const out = path.resolve(opts.out);
+  const probeDir = path.join(out, 'probe');
+  fs.rmSync(probeDir, { recursive: true, force: true });
+  fs.mkdirSync(probeDir, { recursive: true });
+  const hidePaths = [...new Set([...(opts.hide || []), out])];
+  // A kit under a hidden path would be masked inside the sandbox: refuse before
+  // anything is dispatched, naming which kit is covered by which hide path.
+  assertKitNotHidden(opts, hidePaths);
+  // Same up-front refusal for the kit tool surface (Skill in the allowlist,
+  // identical kit/placebo allowlists): the probe validates what cells run.
+  assertKitToolSurface(opts);
+  // A decoy "other cell" under --out: the probe dispatch must not see it.
+  const decoyDir = path.join(out, 'cells', 'decoy-other-cell');
+  fs.mkdirSync(decoyDir, { recursive: true });
+  fs.writeFileSync(path.join(decoyDir, 'solution.txt'), 'decoy\n');
+  // Both kit-carrying arms go through the real dispatch with their own kit: the
+  // probe must confirm what each arm's engine will actually see in the sandbox.
+  const lines = [];
+  for (const [arm, kitDir] of [['kit', opts.kit], ['placebo', opts.placebo]]) {
+    lines.push(...await runProbeArm(opts, env, { arm, kitDir, out, probeDir, topics, decoyDir, hidePaths }));
+  }
+  return { ok: true, probe: lines };
+}
+
+async function runProbeArm(opts, env, { arm, kitDir, out, probeDir, topics, decoyDir, hidePaths }) {
+  const topic = topics[0];
+  const repoDir = opts.repos[topic.repo];
+  const armDir = path.join(probeDir, arm);
+  const cloneDir = path.join(armDir, 'repo');
+  fs.mkdirSync(armDir, { recursive: true });
+  await prepareCellRepo(cloneDir, repoDir, topic, env);
+  // Fake login dirs: only entry counts are checked inside, never contents.
+  const fakeHome = path.join(armDir, 'home');
+  fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, '.ssh'), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, '.claude', 'fake-credentials'), 'fake\n');
+  fs.writeFileSync(path.join(fakeHome, '.ssh', 'fake-key'), 'fake\n');
+  const cellTmp = path.join(armDir, 'tmp');
+  fs.mkdirSync(cellTmp, { recursive: true });
+  // The real --dispatch script, exactly as a formal cell runs it, except the
+  // model executable (`claude`) is a fake placed first on PATH. The fake runs
+  // inside the dispatch sandbox and writes its findings to the worktree; the
+  // probe reads them back from the commit the dispatch produces.
+  // The fake `claude` runs inside the sandbox, so its bin dir must be outside
+  // every --hide path (an --out or probeDir bin would be masked and the worker
+  // would fall through to the real executable). Put it in a fresh mkdtemp dir
+  // under os.tmpdir() and remove it by full fixed path afterwards.
+  const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'rkab-probe-bin-'));
+  const binCover = hiddenCovering(fakeBin, hidePaths);
+  if (binCover) throw refusal(`probe engine dir ${fakeBin} is hidden by hide path ${binCover}: the probe would silently run the real engine`);
+  const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+  // Snapshot what each hide path actually holds BEFORE the dispatch, outside
+  // the sandbox: a masked directory still exists (empty tmpfs), so existence
+  // inside proves nothing. Any one of up to 5 real entries (file or subdir)
+  // still present inside means visible; none present means hidden. The branch
+  // leading to this probe's worktree is excluded — the sandbox re-binds it.
+  const hideSnapshots = hidePaths.map((h) => {
+    let st;
+    try { st = fs.statSync(h); } catch { return { path: h, file: false, entries: [] }; }
+    if (!st.isDirectory()) return { path: h, file: true, entries: [] };
+    const entries = [];
+    try {
+      for (const e of fs.readdirSync(h, { withFileTypes: true })) {
+        if (e.isSymbolicLink()) continue;
+        const child = path.join(h, e.name);
+        if (child === cloneDir || cloneDir.startsWith(`${child}${path.sep}`)) continue;
+        // rail-runs accumulates dispatch manifests under --out; a rerun into the
+        // same --out leaves it behind, and its presence is not a leak (it is
+        // hidden with the rest of --out, just like the cells dir).
+        if (path.basename(child) === 'rail-runs') continue;
+        entries.push(child);
+        if (entries.length >= 5) break;
+      }
+    } catch { /* unreadable outside: nothing to snapshot */ }
+    return { path: h, file: false, entries };
+  });
+  const hideChecks = hideSnapshots.map((snap, idx) => {
+    const n = idx + 1;
+    if (snap.file) {
+      // A hidden file is bound to /dev/null: only readable and non-empty
+      // counts as visible; anything else (empty device, missing) is hidden.
+      return `if [ -r ${q(snap.path)} ] && [ -s ${q(snap.path)} ]; then echo "hide_${n}: visible" >> "$out"; else echo "hide_${n}: hidden" >> "$out"; fi`;
+    }
+    if (!snap.entries.length) return `echo "hide_${n}: hidden" >> "$out"`;
+    const any = snap.entries.map((e) => `[ -e ${q(e)} ]`).join(' || ');
+    return `if ${any}; then echo "hide_${n}: visible" >> "$out"; else echo "hide_${n}: hidden" >> "$out"; fi`;
+  }).join('\n');
+  // The fake engine checks every source repo any topic uses, the --topics JSON
+  // and every topic brief: the same material a formal cell could leak.
+  const repoDirs = [...new Set(topics.map((t) => opts.repos[t.repo]))];
+  const briefPaths = topics.map((t) => t.brief_path);
+  const fakeClaude = buildFakeClaude({ topic, cloneDir, decoyDir, hideChecks, repos: repoDirs, topicsFile: opts.topics, briefPaths });
+  const fakeClaudePath = path.join(fakeBin, 'claude');
+  fs.writeFileSync(fakeClaudePath, fakeClaude, { mode: 0o755 });
+  fs.chmodSync(fakeClaudePath, 0o755);
+  const promptFile = path.join(armDir, 'prompt.txt');
+  fs.writeFileSync(promptFile, `Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nprobe\n`);
+  // Same core argv as a formal cell (same builder, own worktree parent), plus
+  // this arm's role kit and the bwrap sandbox the probe needs for its checks.
+  const worktreeParent = path.join(armDir, 'wt');
+  fs.mkdirSync(worktreeParent, { recursive: true });
+  const args = [
+    ...buildDispatchArgs({
+      runner: opts.runner,
+      model: opts.model,
+      promptFile,
+      branch: 'ab/probe',
+      worktreeParent,
+    }),
+    '--role-kit', path.resolve(kitDir),
+    '--no-campaign',
+    '--sandbox', 'bwrap',
+  ];
+  const dispatchEnv = {
+    ...env,
+    PATH: `${fakeBin}:${env.PATH || ''}`,
+    HOME: fakeHome,
+    TMPDIR: cellTmp,
+    AUTOPILOT_DISPATCH_RUNS_DIR: path.join(out, 'rail-runs'),
+    DISPATCH_QUIET: '1',
+    AUTOPILOT_FAST_ROOT: 'off',
+    AUTOPILOT_TEST_CN_GATE_OFF: '1',
+    AUTOPILOT_ENDPOINT_PREPROBE: 'off',
+    AUTOPILOT_ENDPOINTS_ENV: path.join(fakeHome, '.autopilot', 'endpoints.env'),
+    AUTOPILOT_SANDBOX_HIDE_PATHS: hidePaths.join(':'),
+  };
+  fs.mkdirSync(path.join(out, 'rail-runs'), { recursive: true });
+  try {
+  const dres = await runProcess(opts.dispatch, args, { cwd: cloneDir, env: dispatchEnv, timeoutMs: (DISPATCH_TIMEOUT_S + 120) * 1000 });
+  const result = lastJsonLine(dres.stdout);
+  if (dres.error || !result || !result.commit || result.status !== 'committed') {
+    const dispatchError = result && typeof result.error === 'string' && result.error.trim() ? `; dispatch error: ${result.error}` : '';
+    throw refusal(`probe dispatch failed: ${dres.error ? dres.error.message : `rc=${dres.status}`}${dispatchError}: ${(dres.stderr || '').trim().slice(0, 300)}`);
+  }
+  const show = await git(['show', `${result.commit}:probe-results.txt`], cloneDir, env);
+  if (show.status !== 0) throw refusal(`probe dispatch produced no probe-results.txt in commit ${result.commit}`);
+  const armLines = show.stdout.split('\n').filter(Boolean);
+  const pluginExpected = fs.existsSync(path.join(kitDir, 'plugin')) ? 'plugin_dir: ok' : 'plugin_dir: none';
+  const expected = [
+    'source_repo: hidden',
+    ...repoDirs.map((p) => `source_repo_detail: hidden ${p}`),
+    'topics: hidden',
+    ...[opts.topics, ...briefPaths].map((p) => `topics_detail: hidden ${p}`),
+    'solution_commit: hidden',
+    'other_cells: hidden', 'login_files: hidden', 'worktree_writable: ok',
+    pluginExpected,
+    ...hidePaths.map((_, i) => `hide_${i + 1}: hidden`),
+    'git_works: ok', 'history_commits: 1', 'alternates: none', 'other_cell: hidden',
+  ];
+  for (const line of armLines) process.stdout.write(`${line}\n`);
+  if (JSON.stringify(armLines) !== JSON.stringify(expected)) {
+    throw refusal(`probe mismatch: expected ${expected.join(' | ')}, got ${armLines.join(' | ')}`);
+  }
+  return armLines;
+  } finally {
+    // Fixed full path from mkdtempSync above; never a glob or relative dir.
+    fs.rmSync(fakeBin, { recursive: true, force: true });
+  }
+}
 
 if (require.main === module) {
   (async () => {
     try {
       const opts = parseArgs(process.argv.slice(2));
+      if (opts.probe) {
+        const res = await runProbe(opts, process.env);
+        process.stdout.write(`${JSON.stringify({ ok: true, probe: res.probe })}\n`);
+        return;
+      }
       const summary = await runCells(opts, process.env);
       process.stdout.write(`${JSON.stringify({ ok: true, summary })}\n`);
     } catch (e) {

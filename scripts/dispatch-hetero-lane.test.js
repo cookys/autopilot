@@ -153,6 +153,9 @@ function makeWorld(prefix, grokOpts = {}) {
     AUTOPILOT_TEST_CN_GATE_OFF: '1',
     AUTOPILOT_DATA_CLASS_LANE_MODE: 'off',
     AUTOPILOT_NONCLAUDE_HOME_DENY: '0', // bwrap cannot nest here; the deny sandbox is not the subject
+    // The fixture home is a fake dir outside any fast root; disable the fast-root
+    // worktree-location refusal so the lane hook (not the host disk setting) is tested.
+    AUTOPILOT_FAST_ROOT: 'off',
     AUTOPILOT_DISPATCH_RUNS_DIR: runs,
     AUTOPILOT_TICKET_LOCK_DIR: locks,
     AUTOPILOT_DISPATCH_USAGE: 'off',
@@ -414,9 +417,29 @@ test('hook timeout: receipt closeout_timeout; dispatch result unchanged', { time
   assert.match(r.stderr, /after-run closeout_timeout/, r.stderr);
 });
 
+// Hold the ticket flock the way a live dispatcher does (pid written into the
+// lock file, release is marker-based), run the dispatch, then release the
+// holder in `finally`. Returns the runDispatch result.
+function runWithTicketLockHeld(railPath, w, lane, branch) {
+  const lockPath = path.join(w.locks, `autopilot-ticket-${TASK}.lock`);
+  const holdMarker = path.join(w.root, 'hold.stop');
+  const holder = cp.spawn('bash', ['-c', `flock -x '${lockPath}' -c 'printf "%s\\n" "$$" > "${lockPath}"; until [ -e "${holdMarker}" ]; do sleep 0.2; done'`], { stdio: 'ignore' });
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(lockPath) && Date.now() < deadline) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < 50) { /* spin */ }
+  }
+  try {
+    return runDispatch(railPath, w, {}, ['--branch', branch, ...lane.args]);
+  } finally {
+    fs.writeFileSync(holdMarker, 'release');
+    holder.kill('SIGKILL');
+  }
+}
+
 // ---------- 4. lane_busy: early refusal never calls the hook ----------
 
-test('lane_busy (exit 0 before the locks): no hook call, no receipt, no attempt dir', { timeout: 120000 }, () => {
+test('lane_busy (exit 75 before the locks): no hook call, no receipt, no attempt dir', { timeout: 120000 }, () => {
   const w = makeWorld('lane-busy-');
   const lane = laneArgs(w);
   // Hold the ticket lock the way a live dispatcher does: flock the lock file in a background
@@ -441,7 +464,7 @@ test('lane_busy (exit 0 before the locks): no hook call, no receipt, no attempt 
   try {
     const r = runDispatch(HETERO, w, {}, ['--branch', 'feat/lane-busy', ...lane.args]);
     const combined = r.out;
-    assert.strictEqual(r.rc, 0, `lane_busy exits 0 by contract\n${combined}`);
+    assert.strictEqual(r.rc, 75, `lane_busy must exit 75 (temporarily unavailable, retryable later)\n${combined}`);
     const parsed = resultJson(r.stdout);
     assert.ok(parsed, combined);
     assert.strictEqual(parsed.status, 'lane_busy', combined);
@@ -456,6 +479,98 @@ test('lane_busy (exit 0 before the locks): no hook call, no receipt, no attempt 
     fs.writeFileSync(holdMarker, 'release');
     holder.kill('SIGKILL');
   }
+});
+
+// ---------- 4b. Pre-worker refusals never exit 0 and never start a worker ----------
+// Sweep of every early-refusal shape that ends before run_agent: a general
+// precondition failure (exit 2), a capability refusal (exit 6), lane_busy
+// (exit 75, ticket-lock case above), and the refuse-mode preflight
+// (fleet_task_preflight _pf_refuse, exit 3, status refused) — the last one is
+// exercised through lane-launch's `refused` stub case, which keeps its own
+// exit-0 contract. The shared witness: rc != 0, a result JSON carrying the
+// refusal status, and no hook call / no run tree — a refusal that exited 0
+// would be indistinguishable from a finished dispatch to every caller that
+// only checks rc.
+// Negative control: reverting any one lane_busy `exit 75` back to `exit 0`
+// turns the lane_busy case in section 4 red; reverting die_precondition's
+// `exit 2` turns the first case below red.
+
+test('pre-worker refusals: precondition_failed exits 2, capability_refused exits 6, no worker, no hook', { timeout: 120000 }, () => {
+  // Precondition: pi has no built-in default model, so --runner pi with no
+  // --model dies in flag validation (die_precondition, before any worker).
+  const w1 = makeWorld('lane-refuse-precond-');
+  const lane1 = laneArgs(w1);
+  const r1 = runDispatch(HETERO, w1, {}, ['--branch', 'feat/lane-refuse-precond', '--runner', 'pi', ...lane1.args]);
+  assert.notStrictEqual(r1.rc, 0, `precondition refusal must not exit 0\n${r1.out}`);
+  assert.strictEqual(r1.rc, 2, `precondition refusal exits 2\n${r1.out}`);
+  const p1 = resultJson(r1.stdout);
+  assert.ok(p1, r1.out);
+  assert.strictEqual(p1.status, 'precondition_failed', r1.out);
+  assert.strictEqual(fs.existsSync(path.join(w1.root, 'hook-call.json')), false, 'hook must not run on a precondition refusal');
+  if (fs.existsSync(lane1.runsDir)) {
+    assert.strictEqual(fs.readdirSync(lane1.runsDir).length, 0, 'precondition refusal must leave no run tree');
+  }
+  // Capability: --needs with an unknown capability token dies via die_capability.
+  const w2 = makeWorld('lane-refuse-cap-');
+  const lane2 = laneArgs(w2);
+  const r2 = runDispatch(HETERO, w2, {}, ['--branch', 'feat/lane-refuse-cap', '--needs', 'not_a_capability', ...lane2.args]);
+  assert.notStrictEqual(r2.rc, 0, `capability refusal must not exit 0\n${r2.out}`);
+  assert.strictEqual(r2.rc, 6, `capability refusal exits 6\n${r2.out}`);
+  const p2 = resultJson(r2.stdout);
+  assert.ok(p2, r2.out);
+  assert.strictEqual(p2.status, 'capability_refused', r2.out);
+  assert.strictEqual(fs.existsSync(path.join(w2.root, 'hook-call.json')), false, 'hook must not run on a capability refusal');
+  if (fs.existsSync(lane2.runsDir)) {
+    assert.strictEqual(fs.readdirSync(lane2.runsDir).length, 0, 'capability refusal must leave no run tree');
+  }
+  // lane_busy: holding the ticket lock makes the dispatch refuse before any
+  // worker starts — rc is not 0 and no run tree is left behind.
+  const w3 = makeWorld('lane-refuse-busy-');
+  const lane3 = laneArgs(w3);
+  const r3 = runWithTicketLockHeld(HETERO, w3, lane3, 'feat/lane-refuse-busy');
+  assert.notStrictEqual(r3.rc, 0, `lane_busy refusal must not exit 0\n${r3.out}`);
+  assert.strictEqual(r3.rc, 75, `lane_busy refusal exits 75\n${r3.out}`);
+  const p3 = resultJson(r3.stdout);
+  assert.ok(p3, r3.out);
+  assert.strictEqual(p3.status, 'lane_busy', r3.out);
+  assert.strictEqual(fs.existsSync(path.join(w3.root, 'hook-call.json')), false, 'hook must not run on a lane_busy refusal');
+  if (fs.existsSync(lane3.runsDir)) {
+    assert.strictEqual(fs.readdirSync(lane3.runsDir).length, 0, 'lane_busy refusal must leave no run tree');
+  }
+});
+
+// Reverse control for the lane_busy case in the sweep above: copy the dispatch
+// main (HETERO) into the real script's own directory, flip its ticket-lock
+// lane_busy `exit 75` to `exit 0`, and confirm the sweep's check goes red
+// (rc 0 with a lane_busy result). The copy is removed in `finally`.
+test('negative control: lane_busy exit 75 flipped to exit 0 turns the sweep rc check red', { timeout: 120000 }, () => {
+  const w = makeWorld('lane-busy-flip-');
+  const lane = laneArgs(w);
+  const mutant = path.join(SCRIPTS, 'dispatch-hetero-lane-busy-flip.tmp.sh');
+  const src = fs.readFileSync(HETERO, 'utf8');
+  const anchor = 'printf \'{"status":"lane_busy","task":"%s","holder_pid":%s}\\n\' "$FLEET_TASK_RESOLVED" "$_ticket_holder"\n      exit 75';
+  assert.ok(src.includes(anchor), 'ticket-lock lane_busy anchor missing');
+  const mutated = src.replace(anchor,
+    'printf \'{"status":"lane_busy","task":"%s","holder_pid":%s}\\n\' "$FLEET_TASK_RESOLVED" "$_ticket_holder"\n      exit 0');
+  assert.notStrictEqual(mutated, src, 'lane_busy exit 75 flip matched nothing');
+  fs.writeFileSync(mutant, mutated, { mode: 0o755 });
+  try {
+    // The copy must actually have been changed before trusting the run.
+    const onDisk = fs.readFileSync(mutant, 'utf8');
+    assert.notStrictEqual(onDisk, src, 'mutant copy on disk is unchanged');
+    assert.ok(onDisk.includes('exit 0'), 'mutant copy must carry the flipped exit 0');
+    const r = runWithTicketLockHeld(mutant, w, lane, 'feat/lane-busy-flip');
+    assert.ok(r.out.length > 0, 'mutant dispatch produced no output');
+    // The flip is load-bearing: with exit 0 the same check the sweep asserts
+    // (rc != 0) fails, while the result still says lane_busy.
+    assert.strictEqual(r.rc, 0, `mutant must exit 0 to prove the check bites\n${r.out}`);
+    const parsed = resultJson(r.stdout);
+    assert.ok(parsed, r.out);
+    assert.strictEqual(parsed.status, 'lane_busy', r.out);
+  } finally {
+    fs.rmSync(mutant, { force: true });
+  }
+  assert.strictEqual(fs.existsSync(mutant), false, 'mutant copy must be deleted');
 });
 
 // ---------- 5. redispatch re-exec marker: a NON-FINAL re-exec stands down; a FINAL one owns the hook ----------

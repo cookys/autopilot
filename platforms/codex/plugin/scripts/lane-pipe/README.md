@@ -81,7 +81,8 @@ supplies the `codex` runner; launch.sh always takes the runner as its first
 argument). Use a unique short name per attempt. Without OWNER_MODE the
 launcher handles review synchronously. launch.sh admits one live dispatch per
 ticket: an overlapping launch for the same ticket exits with `lane_busy`
-while a dispatcher for that ticket is still running. The liveness check
+and exit 75 (nothing dispatched, retryable later) while a dispatcher for
+that ticket is still running. The liveness check
 verifies the dispatcher PID and its recorded process start time together, so
 a recycled PID worn by an unrelated process never blocks a fresh launch.
 When no start identity is recorded — a dispatcher published by an older

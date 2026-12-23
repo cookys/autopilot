@@ -189,7 +189,7 @@ assert_contains "$RUN_ERR" relay_step_log "(b) one stderr line names the relay l
 
 # ---- (c) early refusal (lane_busy): relay spawned ONCE ------------------------------------------
 # Hold this suite's ticket lock from a contender, then dispatch the same ticket: the rail
-# refuses with lane_busy (exit 0) BEFORE any worker starts; the relay still gets one call.
+# refuses with lane_busy (exit 75) BEFORE any worker starts; the relay still gets one call.
 rm -f "$TEST_TMP/relay.log"
 (
   flock -x 9
@@ -197,7 +197,7 @@ rm -f "$TEST_TMP/relay.log"
   printf '%s\n%s\n' "$RUN_RC" "$RUN_OUT" > "$TEST_TMP/relay-c.result"
 ) 9> "$LOCK_FILE"
 RC_C="$(sed -n 1p "$TEST_TMP/relay-c.result")"; OUT_C="$(sed -n 2p "$TEST_TMP/relay-c.result")"
-assert_eq "$RC_C" 0 "(c) lane_busy exits 0"
+assert_eq "$RC_C" 75 "(c) lane_busy exits 75"
 assert_contains "$OUT_C" '"status":"lane_busy"' "(c) lane_busy refusal printed"
 wait_relay 1 || true
 assert_eq "$(relay_rows)" 1 "(c) early refusal spawns the relay once"
@@ -241,7 +241,7 @@ assert_eq "$(relay_field seat)" "none" "(e) relay env has no FLEET_SEAT (strippe
 # ---- (f) digest lane_busy: the relay spawns ONCE and the TICKET lock is acquirable at the spawn ----
 # The fleet's digest:<ticket> lock is held by ANOTHER member: this dispatch passes the local
 # ticket flock (the contender holds only the fleet-side name), takes the digest-refusal branch
-# (lane_busy, exit 0) — and the relay must observe NO lock of this lane at its spawn. The
+# (lane_busy, exit 75) — and the relay must observe NO lock of this lane at its spawn. The
 # stub's flock -n probe runs on the TICKET lock file, the very fd the pre-fix inline call
 # spawned under: pre-fix lock=held (the parent's _ticket_lock_fd is still open and locked —
 # the EXIT trap runs only AFTER the inline call, and the child closing its fd copy cannot
@@ -269,7 +269,7 @@ chmod +x "$DIGEST_FLEET_STUB"
 run_dispatch feat/relay-f "$SCRIPT" "" DIGEST_FLEET_STUB="$DIGEST_FLEET_STUB" \
   AUTOPILOT_FLEET_BIN="$DIGEST_FLEET_STUB" FLEET_BIN="$DIGEST_FLEET_STUB" \
   DIGEST_HELD_TASK="$TASK"
-assert_eq "$RUN_RC" 0 "(f) digest lane_busy exits 0"
+assert_eq "$RUN_RC" 75 "(f) digest lane_busy exits 75"
 assert_contains "$RUN_OUT" '"status":"lane_busy"' "(f) digest lane_busy refusal printed"
 assert_contains "$RUN_ERR" "held by other-seat" "(f) the refusal names the fleet-side holder"
 wait_relay 1 || true

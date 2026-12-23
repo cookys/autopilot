@@ -301,7 +301,9 @@ chmod +x "$D/dispatch-hetero.sh"
 cat > "$admit/TT.live.qwen4.log" <<EOF
 {"task":"TT","dispatch_pid":$$,"dispatch_start":$(starttime $$),"started_epoch":$(date +%s)}
 EOF
-out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TT second "$D/brief.md" develop 2>&1) || true
+launch_rc=0
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TT second "$D/brief.md" develop 2>&1) || launch_rc=$?
+[[ $launch_rc == 75 ]] || { echo "FAIL overlapping launch rc=$launch_rc, want 75 (lane_busy, nothing dispatched): $out"; exit 7; }
 [[ $out == *"lane_busy TT"* ]] || { echo "FAIL overlapping launch not refused: $out"; exit 7; }
 [[ ! -e "$admit/TT.second.qwen4.log" ]] || { echo "FAIL refused launch still published a dispatcher log"; exit 7; }
 # A finished run closes with rc=; its (possibly recycled) pid must not block.
@@ -324,9 +326,11 @@ kill -0 "$holder_pid" || { echo "FAIL pid-reuse holder died before use"; exit 7;
 cat > "$admit/TR.reused.qwen4.log" <<EOF
 {"task":"TR","dispatch_pid":$holder_pid,"dispatch_start":$(( holder_start + 1 )),"started_epoch":$(date +%s)}
 EOF
-out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TR next "$D/brief.md" develop 2>&1) || true
-kill "$holder_pid" 2>/dev/null || true; wait "$holder_pid" 2>/dev/null || true
+launch_rc=0
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TR next "$D/brief.md" develop 2>&1) || launch_rc=$?
+[[ $launch_rc != 75 ]] || { echo "FAIL recycled pid blocked a fresh launch (rc 75): $out"; exit 7; }
 [[ $out != *"lane_busy"* ]] || { echo "FAIL recycled pid blocked a fresh launch: $out"; exit 7; }
+kill "$holder_pid" 2>/dev/null || true; wait "$holder_pid" 2>/dev/null || true
 [[ -e "$admit/TR.next.qwen4.log" ]] || { echo "FAIL fresh launch never published a dispatcher log"; exit 7; }
 out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TF next "$D/brief.md" develop 2>&1) || true
 [[ $out != *"lane_busy"* ]] || { echo "FAIL finished run blocked a fresh launch: $out"; exit 7; }
@@ -385,13 +389,17 @@ FLEET
 cat > "$admit/TO.old.qwen4.log" <<EOF
 {"task":"TO","dispatch_pid":$$,"started_epoch":$(date +%s)}
 EOF
-out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TO next "$D/brief.md" develop 2>&1) || true
+launch_rc=0
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TO next "$D/brief.md" develop 2>&1) || launch_rc=$?
+[[ $launch_rc == 75 ]] || { echo "FAIL old-format admission rc=$launch_rc, want 75: $out"; exit 8; }
 [[ $out == *"lane_busy TO"* ]] || { echo "FAIL old-format record without dispatch_start did not stay busy: $out"; exit 8; }
 [[ ! -e "$admit/TO.next.qwen4.log" ]] || { echo "FAIL old-format admission still published a dispatcher log"; exit 8; }
 cat > "$admit/TU.null.qwen4.log" <<EOF
 {"task":"TU","dispatch_pid":$$,"dispatch_start":null,"started_epoch":$(date +%s)}
 EOF
-out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TU next "$D/brief.md" develop 2>&1) || true
+launch_rc=0
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TU next "$D/brief.md" develop 2>&1) || launch_rc=$?
+[[ $launch_rc == 75 ]] || { echo "FAIL null-start admission rc=$launch_rc, want 75: $out"; exit 8; }
 [[ $out == *"lane_busy TU"* ]] || { echo "FAIL null dispatch_start did not stay busy: $out"; exit 8; }
 [[ ! -e "$admit/TU.next.qwen4.log" ]] || { echo "FAIL null-start admission still published a dispatcher log"; exit 8; }
 # Negative control (published start identity): the dispatcher must publish its
@@ -435,7 +443,11 @@ pub_start=$(node -e 'const fs=require("fs");const r=JSON.parse(fs.readFileSync(p
 # record usable, and it is the property a substitution-child identity loses.
 kill -0 "$real_pid" 2>/dev/null || {
   echo "FAIL dispatcher pid died before the admission check"; kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true; exit 8; }
-out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TP again "$D/brief.md" develop 2>&1) || true
+launch_rc=0
+out=$(PATH="$D:$PATH" HETERO_CLONE="$D/clone" bash "$P/launch.sh" local TP again "$D/brief.md" develop 2>&1) || launch_rc=$?
+[[ $launch_rc == 75 ]] || {
+  echo "FAIL published dispatcher admission rc=$launch_rc, want 75: $out"
+  kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true; exit 8; }
 [[ $out == *"lane_busy TP"* ]] || {
   echo "FAIL a published dispatcher does not hold its own ticket: $out"
   kill "$launch_pid" 2>/dev/null || true; wait "$launch_pid" 2>/dev/null || true; exit 8; }

@@ -172,16 +172,16 @@ if [ "$MODE" = timeout_retry ] || [ "$MODE" = timeout_always ] \
   exit 1
 fi
 # lev-trgap1 gap 1 (lane_busy): the rail's real answer shape when a residual dispatch of
-# the SAME ticket still holds the ticket lane lock — status lane_busy + holder_pid, exit 0.
+# the SAME ticket still holds the ticket lane lock — status lane_busy + holder_pid, exit 75.
 case "$MODE" in
   lane_busy_always)
     # The lane never frees: every dispatch answers lane_busy. The run must time out its
     # wait (TICKET_RUN_LANE_BUSY_TIMEOUT, short in the case) and stay terminal impl_failed
     # with the reason naming lane_busy.
     printf '{"status":"lane_busy","task":"%s","holder_pid":4242}\n' "$TICKET_RUN_FLEET"
-    exit 0 ;;
+    exit 75 ;;
   lane_busy_then_committed)
-    # First dispatch: lane still held (lane_busy, exit 0). Second: lane freed, commit.
+    # First dispatch: lane still held (lane_busy, exit 75). Second: lane freed, commit.
     # The fake counts its OWN impl invocations.
     _lc="$TICKET_RUN_FAKE_MODE_DIR/hetero-lane-calls"
     _n="$(cat "$_lc" 2>/dev/null || echo 0)"
@@ -189,7 +189,7 @@ case "$MODE" in
     printf '%s' "$_n" > "$_lc"
     if [ "$_n" -eq 1 ]; then
       printf '{"status":"lane_busy","task":"%s","holder_pid":4242}\n' "$TICKET_RUN_FLEET"
-      exit 0
+      exit 75
     fi
     MODE=committed
     ;;

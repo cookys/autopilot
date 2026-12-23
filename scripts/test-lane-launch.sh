@@ -113,7 +113,7 @@ CFG
 #   committed  — writes a commit on the branch, prints a committed result JSON
 #   quota      — prints a rate-limited no-commit result JSON (rc 1)
 #   dirty      — prints a dirty no-commit result JSON (rc 1)
-#   busy       — prints lane_busy (rc 0)
+#   busy       — prints lane_busy (rc 75)
 write_stubs() {
   local w="$1"
   cat > "$w/bin/dispatch-stub.sh" <<'STUB'
@@ -212,7 +212,7 @@ case "$mode" in
     ;;
   busy)
     printf '{"status":"lane_busy","task":"%s","holder_pid":4242}\n' "$task"
-    exit 0
+    exit 75
     ;;
   refused)
     # Real rail already_merged: status refused, rc 3, no worker. If the launcher
@@ -334,6 +334,7 @@ run_lane_real() {
     AUTOPILOT_LIVE_DIR="$w/livedir" DISPATCH_QUIET=1 DISPATCH_DETACH=0 \
     AUTOPILOT_SETTLE_MS=0 AUTOPILOT_EMPTY_GRACE_MS=0 AUTOPILOT_STABLE_POLLS=1 \
     AUTOPILOT_DISK_GUARD_FAKE_STATFS="$w/disk-guard-fake-statfs.json" \
+    AUTOPILOT_FLEET_ADDRESS="testns/build/lane-test" \
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$SCRIPTS/lib/test-gitconfig" \
     bash "$LANE_LAUNCH" --config "$w/config.json" --engine "$engine" \
       --task "$task" --short "$short" --brief "$w/brief.md" "$@" 2>&1 )
@@ -556,6 +557,8 @@ else
 fi
 
 # --- Case 2: lane_busy is a rejection, never an attempt.
+# The launcher must surface the refusal as exit 75 (nothing dispatched,
+# retryable later), judged by the result JSON status — not exit 0.
 w=$(make_world busy)
 write_config "$w"
 write_stubs "$w"
@@ -566,8 +569,8 @@ set +e
 out=$(DISPATCH_MODE=busy run_lane "$w" alpha 2>&1)
 rc=$?
 set -e
-if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q lane_busy; then
-  pass "lane_busy: rc 0 with lane_busy"
+if [ "$rc" = 75 ] && printf '%s' "$out" | grep -q lane_busy; then
+  pass "lane_busy: rc 75 with lane_busy"
 else
   fail "lane_busy: rc=$rc out=$out"
 fi
@@ -599,12 +602,12 @@ marker=0
 if [ -n "$run_id" ] && grep -R -l -E '"status": "(closeout_failed|unknown)"' "$w/runs/$run_id" >/dev/null 2>&1; then
   marker=1
 fi
-if [ "$rc" = 0 ] && [ -n "$run_id" ] \
+if [ "$rc" = 2 ] && [ -n "$run_id" ] \
   && grep -q '"event":"rejected"' "$w/runs/$run_id/events.jsonl" 2>/dev/null \
   && ! grep -q '"event":"start"' "$w/runs/$run_id/events.jsonl" 2>/dev/null \
   && [ ! -f "$w/hook-args.txt" ] && [ "$marker" = 0 ] \
   && ! printf '%s' "$out" | grep -q closeout_failed; then
-  pass "refused already_merged: rejected event, exit 0, no hook, no closeout_failed marker"
+  pass "refused already_merged: rejected event, exit 2, no hook, no closeout_failed marker"
 else
   fail "refused already_merged: rc=$rc marker=$marker hook=$( [ -f "$w/hook-args.txt" ] && echo yes || echo no ) out=$out events=$(cat "$w/runs/$run_id/events.jsonl" 2>/dev/null)"
 fi
@@ -1709,8 +1712,8 @@ rc=$?
 set -e
 start_n="$(grep -c '^child start' "$w/fleet-args.txt" 2>/dev/null || true)"
 end_n="$(grep -c '^child end' "$w/fleet-args.txt" 2>/dev/null || true)"
-if [ "$rc" = 0 ] && [ "$start_n" = 1 ] && [ "$end_n" = 1 ]; then
-  pass "child-start-after-dispatch lane_busy: start=1 end=1 (one-to-one pair on the busy exit)"
+if [ "$rc" = 75 ] && [ "$start_n" = 1 ] && [ "$end_n" = 1 ]; then
+  pass "child-start-after-dispatch lane_busy: start=1 end=1 (one-to-one pair on the busy exit, rc 75)"
 else
   fail "child-start-after-dispatch lane_busy: rc=$rc start=$start_n end=$end_n out=$out"
 fi

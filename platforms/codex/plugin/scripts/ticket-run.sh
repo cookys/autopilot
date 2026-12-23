@@ -285,9 +285,14 @@ TIMEOUT_LIVE=300
 
 # Lane-busy wait (lev-trgap1 gap 1): a residual dispatch of the SAME ticket may still hold
 # the ticket lane lock when the impl step starts — dispatch-hetero answers
-# {"status":"lane_busy"} and exits 0. Instead of ending the ticket, re-run the SAME dispatch
-# until the lane frees or LANE_BUSY_TIMEOUT (seconds) elapses; only the timeout records
-# impl_failed, and its reason names lane_busy. Env-tunable; tests use a short value.
+# {"status":"lane_busy"} and exits 75 (temporarily unavailable, retryable later).
+# The wait is judged by the result JSON status only, never by rc alone: rc 75
+# also means bench-window / rc-alarm unavailability, so the loop below checks
+# IMPL_STATUS="lane_busy" before retrying, and any other rc-75 answer falls
+# through to the ordinary rc=$IMPL_RC failure path. Instead of ending the
+# ticket, re-run the SAME dispatch until the lane frees or LANE_BUSY_TIMEOUT
+# (seconds) elapses; only the timeout records impl_failed, and its reason
+# names lane_busy. Env-tunable; tests use a short value.
 LANE_BUSY_TIMEOUT="${TICKET_RUN_LANE_BUSY_TIMEOUT:-600}"
 [[ "$LANE_BUSY_TIMEOUT" =~ ^[0-9]+$ ]] && [ "$LANE_BUSY_TIMEOUT" -ge 1 ] || LANE_BUSY_TIMEOUT=600
 
@@ -1928,11 +1933,12 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   [ "$ALLOW_MERGED" -eq 1 ] && impl_args+=(--allow-merged)
   IMPL_STDOUT="$(mktemp -t ticket-run-impl-XXXXXX.out)"
   # Lane-busy retry (lev-trgap1 gap 1): a residual dispatch of the SAME ticket may still
-  # hold the ticket lane lock — the rail answers {"status":"lane_busy"} and exits 0.
+  # hold the ticket lane lock — the rail answers {"status":"lane_busy"} and exits 75.
   # Re-run the SAME dispatch until the lane frees or LANE_BUSY_TIMEOUT elapses; the
   # re-dispatch is the lock probe (flock -n inside the rail), never a lock-file poll.
   # Only a timeout exits the loop still lane_busy and records impl_failed with the
-  # reason naming lane_busy.
+  # reason naming lane_busy. Judged by IMPL_STATUS only (rc 75 is shared with
+  # bench-window / rc-alarm unavailability, which must NOT be waited on).
   local lane_deadline lane_now lane_wait lane_retried=0
   # 10# forces decimal: a value like TICKET_RUN_LANE_BUSY_TIMEOUT=08 passes the ^[0-9]+$
   # validation (the test builtin parses it as decimal 8) but a bare `$(( ... + 08 ))` is
@@ -2047,7 +2053,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
       IMPL_HOLDER_PID="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.holder_pid===undefined||j.holder_pid===null?"":String(j.holder_pid))}catch{process.stdout.write("")}' "$IMPL_JSON" 2>/dev/null || true)"
       IMPL_LOCK_TASK="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(typeof j.task==="string"?j.task:"")}catch{process.stdout.write("")}' "$IMPL_JSON" 2>/dev/null || true)"
     fi
-    if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ] \
+    if [ "$IMPL_STATUS" = "lane_busy" ] \
         && [ -n "$LOCK_HOLDER_PID" ] && [ -n "$LOCK_TASK" ] \
         && [ "$IMPL_HOLDER_PID" = "$LOCK_HOLDER_PID" ] \
         && [ "$IMPL_LOCK_TASK" = "$LOCK_TASK" ] && [ "$LOCK_TASK" = "$FLEET_TASK" ]; then
@@ -2070,7 +2076,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
       continue
     fi
 
-    [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ] || break
+    [ "$IMPL_STATUS" = "lane_busy" ] || break
     # From here the loop is about to retry: arm the guard so the next pre-dispatch
     # deadline re-check runs (lev-trgap3). The first launch above never did.
     lane_retried=1
@@ -2086,7 +2092,7 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   # The loop exited still lane_busy (the wait bound elapsed, not the lane freeing):
   # terminal impl_failed, and the reason names lane_busy (the rail's JSON carries no
   # reason field of its own).
-  if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ]; then
+  if [ "$IMPL_STATUS" = "lane_busy" ]; then
     IMPL_REASON="lane_busy: the ticket lane lock was still held after ${LANE_BUSY_TIMEOUT}s of waiting"
   fi
 
@@ -2102,6 +2108,8 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   elif [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "verify_timeout" ] && [ -n "$COMMIT" ]; then
     IMPL_STEP_STATUS="verify_timeout"
     IMPL_PROCEEDS=1
+  elif [ "$IMPL_STATUS" = "lane_busy" ]; then
+    IMPL_STEP_STATUS="impl_failed"
   elif [ "$IMPL_RC" -ne 0 ]; then
     IMPL_STEP_STATUS="rc=$IMPL_RC"
   else

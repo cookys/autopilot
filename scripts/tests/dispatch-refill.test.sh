@@ -334,6 +334,71 @@ out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$T
 assert_eq "$rc" '1' 'pinned result_reported ticket exits 1 (not 0)'
 assert_contains "$out" 'state not dispatchable (state=result_reported)' 'the result_reported refusal names the state'
 assert_file_absent "$HOME/taskargs" 'the result_reported refusal runs no ticket-run'
+# ---- lane_busy reaching refill is not retried and not recorded as a failure -----
+# dispatch-hetero now answers lane_busy with rc 75, but refill runs ticket-run,
+# which waits on lane_busy by JSON status and only ends impl_failed at its own
+# bound. If a lane_busy answer does surface here (ticket-run's own impl_failed
+# with the lane_busy reason), it is TRANSIENT: the foreground path must not write
+# a refill-sweep-failures.jsonl row for it and must not re-dispatch — a real
+# failure still writes its row (the fg_boom case above).
+cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+ 'tasks --assignee') echo '[{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1","title":"lane busy fixture"}]' ;;
+ 'lock acquire') echo "acquired: $3" ;;
+ 'lock release') echo "released: $3" ;;
+ 'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HOME/lane-busy-args"
+while [ "$#" -gt 0 ]; do if [ "$1" = --out ]; then printf '%s\n' '{"terminal":"impl_failed","steps":[{"status":"impl_failed","detail":{"impl_reason":"lane_busy: the ticket lane lock was still held after 2s of waiting"}}]}' > "$2"; break; fi; shift; done
+exit 1
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
+echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
+# Clear any admission lease left by earlier cases for this ticket: a stale
+# unexpired record makes the foreground run exit `refill: blocked` (rc 0)
+# before ticket-run ever runs.
+rm -f "$HOME/lane-busy-args" "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl" "$AUTOPILOT_STATE_DIR/refill-leases/01BBBBBBBBBBBBBBBBBBBBBBBB.json"
+assert_file_absent "$HOME/lane-busy-args" 'lane_busy: args file empty before the case (append counts are meaningful)'
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01BBBBBBBBBBBBBBBBBBBBBBBB --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'lane_busy impl_failed returns ticket-run rc 1 (no refill retry, no rc 75 leak)'
+assert_file_absent "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl" 'lane_busy impl_failed writes no failure ledger row'
+assert_eq "$(grep -c . "$HOME/lane-busy-args")" '1' 'lane_busy dispatched exactly once — no retry'
+# ---- lane_busy by rc 75 alone (no lane_busy marker in --out) is also transient -----
+# A bare rc 75 with an otherwise plain failure JSON must likewise write no row.
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HOME/lane-busy-args"
+while [ "$#" -gt 0 ]; do if [ "$1" = --out ]; then printf '%s\n' '{"steps":[{"status":"failed","reason":"generic"}]}' > "$2"; break; fi; shift; done
+exit 75
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
+rm -f "$HOME/lane-busy-args" "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl" "$AUTOPILOT_STATE_DIR/refill-leases/01BBBBBBBBBBBBBBBBBBBBBBBB.json"
+assert_file_absent "$HOME/lane-busy-args" 'rc 75: args file empty before the case (append counts are meaningful)'
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01BBBBBBBBBBBBBBBBBBBBBBBB --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '75' 'rc 75 passes through unchanged'
+assert_file_absent "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl" 'rc 75 writes no failure ledger row'
+assert_eq "$(grep -c . "$HOME/lane-busy-args")" '1' 'rc 75 dispatched exactly once — no retry'
+# ---- a real failure still writes a row after the lane_busy cases ------------------
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ]; do if [ "$1" = --out ]; then printf '%s\n' '{"steps":[{"status":"failed","reason":"real_boom"}]}' > "$2"; break; fi; shift; done
+exit 7
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
+rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl" "$AUTOPILOT_STATE_DIR/refill-leases/01BBBBBBBBBBBBBBBBBBBBBBBB.json"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01BBBBBBBBBBBBBBBBBBBBBBBB --foreground 2>&1)"; rc=$?
+assert_eq "$rc" '7' 'real failure returns its rc'
+wait_nonempty "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl" || fail 'real failure wrote no ledger row after lane_busy cases'
+row="$(cat "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl")"
+assert_contains "$row" '"reason":"real_boom"' 'real failure still recorded after lane_busy guard'
+assert_contains "$row" '"rc":7' 'real failure rc recorded after lane_busy guard'
 # ---- pinseat (a): a queue=true ticket named to another seat is not picked -----------------
 # Negative control on the old picker: the other-seat row is open/queued and would dispatch.
 PIN_OTHER="01P1NTHERSEAT0000000000001"

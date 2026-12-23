@@ -75,7 +75,7 @@ run_dispatch feat/second > "$TEST_TMP/second.out" 2> "$TEST_TMP/second.err" &
 second=$!
 for i in {1..100}; do kill -0 "$second" 2>/dev/null || break; sleep .1; done
 if kill -0 "$second" 2>/dev/null; then kill "$second" "$first" 2>/dev/null || true; echo 'FAIL second dispatcher did not report lane_busy' >&2; exit 1; fi
-wait "$second" || { cat "$TEST_TMP/second.out" "$TEST_TMP/second.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+wait "$second"; _rc=$?; if [ "$_rc" -ne 75 ]; then cat "$TEST_TMP/second.out" "$TEST_TMP/second.err" >&2; kill "$first" 2>/dev/null || true; exit 1; fi
 node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n");const x=JSON.parse(rows[0]);if(rows.length!==1||x.status!=="lane_busy"||x.task!==process.argv[2]||!Number.isInteger(x.holder_pid)||x.holder_pid<=0)process.exit(1)' "$TEST_TMP/second.out" "$TASK" || { cat "$TEST_TMP/second.out" >&2; kill "$first" 2>/dev/null || true; exit 1; }
 if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/second; then echo 'FAIL busy dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
 # Cross-source contention (finding 1): the first run holds the lock via AUTOPILOT_FLEET_TASK;
@@ -86,7 +86,7 @@ printf 'make change\nFleet-Task: %s\n' "$TASK" > "$TEST_TMP/prompt-brief"
 briefline=$!
 for i in {1..100}; do kill -0 "$briefline" 2>/dev/null || break; sleep .1; done
 if kill -0 "$briefline" 2>/dev/null; then kill "$briefline" "$first" 2>/dev/null || true; echo 'FAIL brief-line dispatcher did not report lane_busy' >&2; exit 1; fi
-wait "$briefline" || { cat "$TEST_TMP/briefline.out" "$TEST_TMP/briefline.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+wait "$briefline"; _rc=$?; if [ "$_rc" -ne 75 ]; then cat "$TEST_TMP/briefline.out" "$TEST_TMP/briefline.err" >&2; kill "$first" 2>/dev/null || true; exit 1; fi
 node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n");const x=JSON.parse(rows[0]);if(rows.length!==1||x.status!=="lane_busy"||x.task!==process.argv[2]||!Number.isInteger(x.holder_pid)||x.holder_pid<=0)process.exit(1)' "$TEST_TMP/briefline.out" "$TASK" || { cat "$TEST_TMP/briefline.out" >&2; kill "$first" 2>/dev/null || true; exit 1; }
 if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/briefline; then echo 'FAIL brief-line dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
 # Mixed-runtime contention (mixed-runtime-lock finding): dispatcher A runs with XDG_RUNTIME_DIR
@@ -107,7 +107,7 @@ mkdir -p "$T_ROOT/mix-b"
 mixenv=$!
 for i in {1..100}; do kill -0 "$mixenv" 2>/dev/null || break; sleep .1; done
 if kill -0 "$mixenv" 2>/dev/null; then kill "$mixenv" "$first" 2>/dev/null || true; echo 'FAIL mixed-runtime dispatcher did not report lane_busy' >&2; exit 1; fi
-wait "$mixenv" || { cat "$TEST_TMP/mixenv.out" "$TEST_TMP/mixenv.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
+wait "$mixenv"; _rc=$?; if [ "$_rc" -ne 75 ]; then cat "$TEST_TMP/mixenv.out" "$TEST_TMP/mixenv.err" >&2; kill "$first" 2>/dev/null || true; exit 1; fi
 node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n");const x=JSON.parse(rows[0]);if(rows.length!==1||x.status!=="lane_busy"||x.task!==process.argv[2]||!Number.isInteger(x.holder_pid)||x.holder_pid<=0)process.exit(1)' "$TEST_TMP/mixenv.out" "$TASK" || { cat "$TEST_TMP/mixenv.out" >&2; kill "$first" 2>/dev/null || true; exit 1; }
 if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/mixenv; then echo 'FAIL mixed-runtime dispatcher created branch' >&2; kill "$first" 2>/dev/null || true; exit 1; fi
 check_bypass() {
@@ -198,7 +198,7 @@ fs.writeFileSync(dst, text);
 old=$!
 for i in {1..100}; do kill -0 "$old" 2>/dev/null || break; sleep .1; done
 if kill -0 "$old" 2>/dev/null; then echo 'FAIL old-behaviour control: copy hung' >&2; kill "$old" "$first" 2>/dev/null || true; rm -f "$old_copy"; exit 1; fi
-wait "$old" || { echo 'FAIL old-behaviour control: copy did not exit 0' >&2; cat "$TEST_TMP/oldbusy.out" "$TEST_TMP/oldbusy.err" >&2; kill "$first" 2>/dev/null || true; rm -f "$old_copy"; exit 1; }
+wait "$old"; _rc=$?; if [ "$_rc" -ne 75 ]; then echo 'FAIL old-behaviour control: copy did not exit 75' >&2; cat "$TEST_TMP/oldbusy.out" "$TEST_TMP/oldbusy.err" >&2; kill "$first" 2>/dev/null || true; rm -f "$old_copy"; exit 1; fi
 node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n");const x=JSON.parse(rows[0]);if(rows.length!==1||x.status!=="lane_busy")process.exit(1)' "$TEST_TMP/oldbusy.out" \
   || { echo 'FAIL old-behaviour control: expected lane_busy (normalization masquerades as contention)' >&2; cat "$TEST_TMP/oldbusy.out" >&2; kill "$first" 2>/dev/null || true; rm -f "$old_copy"; exit 1; }
 rm -f "$old_copy"
@@ -274,7 +274,7 @@ fs.writeFileSync(dst, text.replace(from, to));
 ownernof=$!
 for i in {1..100}; do kill -0 "$ownernof" 2>/dev/null || break; sleep .1; done
 if kill -0 "$ownernof" 2>/dev/null; then echo 'FAIL owner-fallback control: copy hung' >&2; kill "$ownernof" "$first" 2>/dev/null || true; rm -f "$owner_nof_copy"; exit 1; fi
-wait "$ownernof" || { echo 'FAIL owner-fallback control: GNU-only owner read died on a valid dir (owner=x would mean the -f fallback is gone)' >&2; cat "$TEST_TMP/ownernof.out" "$TEST_TMP/ownernof.err" >&2; kill "$first" 2>/dev/null || true; rm -f "$owner_nof_copy"; exit 1; }
+wait "$ownernof"; _rc=$?; if [ "$_rc" -ne 75 ]; then echo 'FAIL owner-fallback control: GNU-only owner read died on a valid dir (owner=x would mean the -f fallback is gone)' >&2; cat "$TEST_TMP/ownernof.out" "$TEST_TMP/ownernof.err" >&2; kill "$first" 2>/dev/null || true; rm -f "$owner_nof_copy"; exit 1; fi
 node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n");const x=JSON.parse(rows[0]);if(rows.length!==1||x.status!=="lane_busy")process.exit(1)' "$TEST_TMP/ownernof.out" \
   || { echo 'FAIL owner-fallback control: expected lane_busy' >&2; kill "$first" 2>/dev/null || true; rm -f "$owner_nof_copy"; exit 1; }
 rm -f "$owner_nof_copy"
@@ -341,7 +341,7 @@ if kill -0 "$setgid1" 2>/dev/null; then
   setgid2=$!
   for i in {1..100}; do kill -0 "$setgid2" 2>/dev/null || break; sleep .1; done
   if kill -0 "$setgid2" 2>/dev/null; then echo 'FAIL setgid case: second dispatcher hung' >&2; kill "$setgid2" "$setgid1" "$first" 2>/dev/null || true; exit 1; fi
-  wait "$setgid2" || { echo 'FAIL setgid case: second dispatcher did not exit 0' >&2; cat "$TEST_TMP/setgid2.out" "$TEST_TMP/setgid2.err" >&2; kill "$setgid1" "$first" 2>/dev/null || true; exit 1; }
+  wait "$setgid2"; _rc=$?; if [ "$_rc" -ne 75 ]; then echo 'FAIL setgid case: second dispatcher did not exit 75' >&2; cat "$TEST_TMP/setgid2.out" "$TEST_TMP/setgid2.err" >&2; kill "$setgid1" "$first" 2>/dev/null || true; exit 1; fi
   node -e 'const fs=require("fs");const rows=fs.readFileSync(process.argv[1],"utf8").trim().split("\n");const x=JSON.parse(rows[0]);if(rows.length!==1||x.status!=="lane_busy")process.exit(1)' "$TEST_TMP/setgid2.out" \
     || { echo 'FAIL setgid case: expected lane_busy on a 2700 dir' >&2; cat "$TEST_TMP/setgid2.out" >&2; kill "$setgid1" "$first" 2>/dev/null || true; exit 1; }
   kill "$setgid1" 2>/dev/null || true

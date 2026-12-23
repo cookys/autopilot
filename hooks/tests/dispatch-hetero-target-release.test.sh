@@ -402,7 +402,7 @@ REJ_RC=0
   run_inline "$SCRIPT" "$R_REJ/repo" "$W_REJ" "$STUB_OK" "$RUNS_REJ" "$C_REJ" feat-busy --fleet-task "$TASK_REJ"
 ) 9> "$LOCK_REJ" > "$TEST_TMP/c12.out" 2> "$TEST_TMP/c12.err" || REJ_RC=$?
 J="$(last_json "$(cat "$TEST_TMP/c12.out")")"
-assert_eq "$REJ_RC" "0" "(12) lane_busy refusal exits 0"
+assert_eq "$REJ_RC" "75" "(12) lane_busy refusal exits 75"
 assert_eq "$(jget "$J" status)" "lane_busy" "(12) the dispatch was refused before a worktree existed"
 assert_eq "$(ls "$RUNS_REJ"/*.manifest.json 2>/dev/null | wc -l | tr -d ' ')" "0" \
   "(12) refused dispatch left no manifest record in the runs dir"
@@ -432,7 +432,7 @@ REJ_M_RC=0
   run_inline "$MUT_REJ" "$R_REJ_M/repo" "$W_REJ_M" "$STUB_OK" "$RUNS_REJ_M" "$C_REJ_M" feat-busy-m --fleet-task "$TASK_REJ"
 ) 9> "$LOCK_REJ" > "$TEST_TMP/c12m.out" 2> "$TEST_TMP/c12m.err" || REJ_M_RC=$?
 J="$(last_json "$(cat "$TEST_TMP/c12m.out")")"
-assert_eq "$REJ_M_RC" "0" "(12) NEG-CONTROL: mutant refusal still exits 0"
+assert_eq "$REJ_M_RC" "75" "(12) NEG-CONTROL: mutant refusal still exits 75"
 assert_eq "$(jget "$J" status)" "lane_busy" "(12) NEG-CONTROL: mutant is still refused"
 assert_eq "$(ls "$RUNS_REJ_M"/*.manifest.json 2>/dev/null | wc -l | tr -d ' ')" "1" \
   "(12) NEG-CONTROL: without the new judgment a manifest is fabricated (red as expected)"

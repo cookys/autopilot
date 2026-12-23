@@ -61,7 +61,7 @@ for log in "$STATE/runs/$task".*.{qwen4,q4l}.log; do
   [[ $pid =~ ^[0-9]+$ ]] || continue
   if live "$pid" "$start"; then busy=yes; break; fi
 done
-[[ $busy == no ]] || { echo "lane_busy $task"; exit 0; }
+[[ $busy == no ]] || { echo "lane_busy $task"; exit 75; }
 brief=$(realpath -e "$brief")
 if [[ $runner == local ]]; then
   engine=$LOCAL_FAMILY selected_model=$MODEL suffix=qwen4 prefix=q

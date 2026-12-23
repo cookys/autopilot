@@ -72,7 +72,7 @@ late reaper uses `--trigger timer`.
 | scope_violation | `:12039` | worktree kept | `--trigger owner-exit --outcome retained --retain-reason scope_violation` |
 | explicit keep | `KEEP=1` at `:4642`; lease in marker `:8673-8678`; closeout `--keep/--lease-until` `:1484-1487` | retained until lease | `--trigger owner-exit --outcome retained --retain-reason <r> --retain-until <epoch>` (→ rc 10) |
 | detach forced keep | committed in detached child → `detach_keep` at `:12248`; closeout `--detach-keep` `:1472` | retained (child reaps) | `--trigger owner-exit --outcome retained --retain-reason detach_keep` |
-| reap_failed | committed inline → `reap_failed` at `:12248` | retained | `--trigger owner-exit --outcome retained --retain-reason reap_failed` |
+| kept_committed | committed inline → `kept_committed` at `:19473` | retained | `--trigger owner-exit --outcome retained --retain-reason kept_committed` |
 | TERM | trap `:8886` → `abort_dispatch` → `exit 2` (`:8883`); detach-mode `:12567` → `record_interrupted_worktree` + `exit 143` | worktree kept | `--trigger owner-exit --outcome signal --original-exit-code <rc>` (→ rc 11) |
 | INT | trap `:8885`; detach-mode `:12566` | worktree kept | `--trigger owner-exit --outcome signal --original-exit-code <rc>` |
 | HUP | **no trap today** (`grep -c HUP` = 0) — a gap A02 must add | — | `--trigger owner-exit --outcome signal` |

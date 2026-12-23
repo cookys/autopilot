@@ -904,7 +904,7 @@ test('point 8: dispatch-anthropic-review runs the override check before writing 
   };
   const r = spawnSync(process.execPath, ['-r', preload, script,
     '--model', 'override-model', '--base-url', 'https://other.invalid/anthropic',
-    '--endpoint', 'glm', '--diff-file', path.join(base, 'diff.txt')],
+    '--endpoint', 'glm', '--no-exam-lane', '--diff-file', path.join(base, 'diff.txt')],
   { env, encoding: 'utf8', timeout: 30000 });
   assert.strictEqual(r.status, 2, r.stderr);
   assert.match(`${r.stdout}\n${r.stderr}`, /endpoint_override_refused/);

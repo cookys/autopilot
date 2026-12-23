@@ -15,6 +15,10 @@
 //                             # output_config (endpoint default effort)
 //       [--max-tokens <n>]    # response token cap (default 16384; thinking + verdict; large authoring
 //                             # payloads need more — a truncated response fail-closes)
+//       [--no-exam-lane]      # caller-confirmed general (non-exam) review: with no resolvable lane,
+//                             # skip the lane and lane-gate supplier-preflight steps (operator/family
+//                             # still run). Without it an unresolvable lane is checked fail-closed
+//                             # (an unregistered private lane). A given --lane wins over this flag.
 //
 // AUTH (env only — never accepted as a CLI argument):
 //   MINIMAX_API_KEY for minimax.io; ANTHROPIC_COMPATIBLE_AUTH_TOKEN for other
@@ -87,6 +91,10 @@ USAGE:
                             # unregistered remote supplier before any HTTP request
                             # (exit 3, status refused, reason supplier_preflight).
       [--spec-file <file>]  # optional task spec file included in outbound checks
+      [--no-exam-lane]      # caller-confirmed general (non-exam) review: when no lane resolves,
+                            # skip the lane and lane-gate preflight steps; operator/family still
+                            # run. Without the flag an unresolvable lane is checked fail-closed
+                            # (an unregistered private lane). A given --lane wins over this flag.
 
 AUTH (env only — never accepted as a CLI argument):
   MINIMAX_API_KEY for minimax.io; ANTHROPIC_COMPATIBLE_AUTH_TOKEN for other
@@ -112,6 +120,7 @@ function parseArgs(argv) {
     tokenEnv: '',
     endpoint: '',
     lane: '',
+    noExamLane: false,
     raw: false,
     help: false,
   };
@@ -156,6 +165,9 @@ function parseArgs(argv) {
         out.lane = String(v).trim();
         break;
       }
+      case '--no-exam-lane':
+        out.noExamLane = true;
+        break;
       case '--token-env': {
         // Require a non-empty value: a dangling `--token-env` (no arg) must NOT silently
         // fall back to hostname token resolution — that would be fail-open (gpt-5.5 R3).
@@ -706,6 +718,12 @@ async function main() {
       endpoint: args.endpoint || '',
       baseUrl: spendUrl,
       lane,
+      // Skipping the lane and lane-gate steps requires the caller to say so: --no-exam-lane means
+      // "confirmed general review, not an exam lane, and the caller ran its own precheck". An
+      // unresolvable lane WITHOUT the flag is checked fail-closed (an unregistered private lane) —
+      // the behavior before skip-lane inference existed. A lane that IS given keeps the full check
+      // (--lane wins).
+      skipLane: args.noExamLane === true && !lane,
     });
     if (!sp.ok) {
       process.stderr.write(`${sp.reason}\n`);

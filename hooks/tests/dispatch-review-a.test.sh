@@ -158,6 +158,14 @@ OUT="$(STUB_MODE=missing_findings "$SCRIPT" --runner codex --model gpt-5.5 --dif
 assert_eq "1" "$EXIT" "missing FINDINGS exit 1 (fail-closed)"
 assert_contains "$OUT" '"status": "no_verdict"' "missing FINDINGS → no_verdict"
 
+# 4d-1. A translated verdict line (GLM under a Chinese spec: 判斷：按原樣交付) carries no
+# VERDICT anchor at all — still fail-closed. The prompt now tells the engine to keep the
+# literals in English; the parser itself is unchanged (Fleet-Task 01MAHB15Z5J0B876MW1Z67MVT2).
+OUT="$(STUB_MODE=chinese_verdict "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_VERDICT" 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "translated verdict line exit 1 (fail-closed)"
+assert_contains "$OUT" '"status": "no_verdict"' "translated verdict (判斷：按原樣交付) → no_verdict"
+assert_not_contains "$OUT" '"verdict": "SHIP-AS-IS"' "translated verdict is never read as a ship verdict"
+
 # 4e. SHIP-AS-IS requires one structured, non-tautological no-finding proof.
 OUT="$(STUB_MODE=ship_bare "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_VERDICT" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "bare SHIP-AS-IS exit 1 (fail-closed)"

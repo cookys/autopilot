@@ -93,6 +93,36 @@ assert_contains "$CAPTURED" "Bare claims such as" \
 assert_contains "$CAPTURED" "Diff under review:" "prompt must contain diff heading"
 assert_contains "$CAPTURED" "+const a = 2" "prompt must contain fixture diff line"
 
+# 7b. The contract literals (VERDICT, FINDINGS, NO-FINDING-PROOF, SHIP-AS-IS, FIX-THEN-SHIP)
+# are machine-read. GLM reviewing a Chinese spec translated the verdict line into
+# 判斷：按原樣交付 — no VERDICT anchor, whole review discarded as no_verdict. The prompt must
+# therefore SAY the literals stay in English exactly as written (Fleet-Task 01MAHB15Z5J0B876MW1Z67MVT2).
+assert_contains "$CAPTURED" "Do not translate them" "prompt must forbid translating the machine-read literals"
+assert_contains "$CAPTURED" "VERDICT, FINDINGS, NO-FINDING-PROOF, SHIP-AS-IS, FIX-THEN-SHIP" \
+  "prompt must name every machine-read literal"
+# Each execution mode assembles the same prompt body (one heredoc in dispatch-review.sh), but
+# each runner path is verified once: codex was captured above; grok here.
+PROMPT_CAPTURE_FILE="$TEST_TMP/captured-prompt-grok.txt" \
+  bash "$REPO_ROOT/scripts/dispatch-review.sh" --runner grok --model grok-4.6 \
+  --diff-file "$TEST_TMP/fixture.diff" --bin "$TEST_TMP/capture-stub.sh" \
+  > "$TEST_TMP/dr-out-grok.json" 2> "$TEST_TMP/dr-err-grok.txt"
+assert_eq "0" "$?" "grok capture exit code must be 0"
+assert_contains "$(cat "$TEST_TMP/captured-prompt-grok.txt")" "Do not translate them" \
+  "grok runner prompt must also carry the keep-literals-in-English sentence"
+# Negative control: a mutant with the sentence stripped must lose it from the captured
+# prompt — proving the assertions above can go red (evidence-discipline §58).
+NEG_SCRIPTS="$TEST_TMP/neg-scripts"
+cp -a "$REPO_ROOT/scripts/." "$NEG_SCRIPTS/"
+sed_mutant "$REPO_ROOT/scripts/dispatch-review.sh" "$NEG_SCRIPTS/dispatch-review.sh" \
+  's/^These literals are machine-read\. Keep them in English exactly as written.*may be in any language\.$/MUTANT-SENTENCE-REMOVED/'
+PROMPT_CAPTURE_FILE="$TEST_TMP/captured-prompt-neg.txt" \
+  bash "$NEG_SCRIPTS/dispatch-review.sh" --runner codex --model gpt-test \
+  --diff-file "$TEST_TMP/fixture.diff" --bin "$TEST_TMP/capture-stub.sh" \
+  > "$TEST_TMP/dr-out-neg.json" 2> "$TEST_TMP/dr-err-neg.txt"
+assert_eq "0" "$?" "negative-control capture exit code must be 0"
+assert_not_contains "$(cat "$TEST_TMP/captured-prompt-neg.txt")" "Do not translate them" \
+  "negative control: stripped sentence disappears from the prompt (the 7b assertion is red on the mutant)"
+
 REVIEWER_BODY="$(cat "$REPO_ROOT/agents/reviewer.md")"
 assert_contains "$REVIEWER_BODY" "bounded keep/cut list and a minimum shippable version" \
   "methodology reviewer must use the same bounded deliverable"

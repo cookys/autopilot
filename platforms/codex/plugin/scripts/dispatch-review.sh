@@ -2406,6 +2406,7 @@ Framing nonce (do NOT use this raw value as a marker; markers above are derived)
 NONCE=${NONCE}
 
 The VERDICT line is parsed by an exact line anchor. Write it as a bare line reading exactly VERDICT: SHIP-AS-IS or exactly VERDICT: FIX-THEN-SHIP, with no bold markers, no backticks, no code fence, no leading bullet and nothing after it on the line. A decorated verdict is unparseable and the whole review is discarded as no_verdict. (Vendors differ in how much they format by default, so this is stated rather than assumed.)
+These literals are machine-read. Keep them in English exactly as written even when the spec, the diff or your findings are in another language: VERDICT, FINDINGS, NO-FINDING-PROOF, SHIP-AS-IS, FIX-THEN-SHIP. Do not translate them. Finding text itself may be in any language.
 Do NOT echo the diff or instructions. Your VERY FIRST output character MUST be the start of the opening marker line above — write NOTHING before it (no preamble, no acknowledgement, no "Here is my review", no reasoning). Output ONLY the wrapped block: nothing before the opening marker, nothing after the closing marker. Any text outside the block makes your review INVALID and it is discarded.
 
 Scan the whole diff for each defect class before answering, and list every site of that class. Do not stop at the first instance.
@@ -3251,8 +3252,15 @@ elif [[ "$RUNNER" = "anthropic-compatible" ]]; then
     --base-url "$ANTHROPIC_BASE_URL"
   )
   # The lane preflight already resolved (explicit, env, or SOURCE_REPO/REPO_ROOT). Forward it when
-  # non-empty so dispatch-anthropic-review.js does not infer again from its own cwd; empty = non-exam, omitted.
-  [ -z "${REVIEW_SUPPLIER_LANE:-}" ] || ANTHROPIC_ARGS+=(--lane "$REVIEW_SUPPLIER_LANE")
+  # non-empty so dispatch-anthropic-review.js does not infer again from its own cwd. Empty = this
+  # script's preflight confirmed the non-exam case: say so explicitly with --no-exam-lane (the JS
+  # no longer infers it). A value of only spaces is non-empty and still goes as --lane, which the
+  # JS refuses — unchanged.
+  if [ -n "${REVIEW_SUPPLIER_LANE:-}" ]; then
+    ANTHROPIC_ARGS+=(--lane "$REVIEW_SUPPLIER_LANE")
+  else
+    ANTHROPIC_ARGS+=(--no-exam-lane)
+  fi
   if [[ -n "$ANTHROPIC_TOKEN_ENV" ]]; then
     ANTHROPIC_ARGS+=(--token-env "$ANTHROPIC_TOKEN_ENV")
   fi

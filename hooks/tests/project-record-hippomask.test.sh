@@ -29,6 +29,11 @@ pr() {
   OUT="$(cd "$TEST_TMP" && node "$PR" "$@" 2>"$TEST_TMP/pr.err")"; RC=$?
   ERR="$(cat "$TEST_TMP/pr.err")"
 }
+# pru <args...>: pr with HIPPO_ACTOR unset, so the writer-role entry-point default applies.
+pru() {
+  OUT="$(cd "$TEST_TMP" && env -u HIPPO_ACTOR node "$PR" "$@" 2>"$TEST_TMP/pr.err")"; RC=$?
+  ERR="$(cat "$TEST_TMP/pr.err")"
+}
 # mk_repo <name> <id>: temp git repo with a clean empty backlog view and a store with the given id.
 # The fixture's prefilled rows would read as unimported drift, so the view starts at BL-0001.
 mk_repo() {
@@ -506,6 +511,57 @@ eq 0 "$RC" "plan report: clean upsert exits 0"
 assert_not_contains "$ERR" "masked host names in field(s)" "plan report: nothing masked, no line"
 
 # 第 21 節已移除：不驗文件文字
+
+# --- 22. writer role: with HIPPO_ACTOR unset the entry point writes as seat/project-record, never as
+# the git user.name (which carries the host name on some seats); an explicit HIPPO_ACTOR still wins.
+R_A1="$(mk_repo actor-role autopilot)"
+git -C "$R_A1" config user.name 'fakehost-a1-dev'
+pru --target "$R_A1" --json backlog new --title "Actor row" "${BL_FLAGS[@]}"
+eq 0 "$RC" "actor role: backlog new exits 0"
+AID="$(printf '%s' "$OUT" | jf d.id)"
+eq "seat/project-record" "$(H "$R_A1" show "$AID" | jf 'd.data.record.actor')" "actor role: the writer is the role, not the git user name"
+assert_not_contains "$(H "$R_A1" show "$AID")" "fakehost-a1" "actor role: the store record carries no host name"
+# explicit HIPPO_ACTOR wins over the role default
+R_A2="$(mk_repo actor-explicit autopilot)"
+git -C "$R_A2" config user.name 'fakehost-a1-dev'
+HIPPO_ACTOR=test/explicit pr --target "$R_A2" --json backlog new --title "Explicit actor row" "${BL_FLAGS[@]}"
+eq 0 "$RC" "actor explicit: backlog new exits 0"
+AID2="$(printf '%s' "$OUT" | jf d.id)"
+eq "test/explicit" "$(H "$R_A2" show "$AID2" | jf 'd.data.record.actor')" "actor explicit: an explicit HIPPO_ACTOR wins"
+# flush: the replayed write goes through the same entry point, so the spooled plan lands as the role too
+R_A3="$(mk_repo actor-flush autopilot)"
+git -C "$R_A3" config user.name 'fakehost-a1-dev'
+HIPPO_BIN=/nonexistent/hippo pru --target "$R_A3" backlog new --title "Flush actor row" "${BL_FLAGS[@]}"
+eq 0 "$RC" "actor flush: the spooled write exits 0"
+eq 1 "$(spool_count "$R_A3")" "actor flush: one spool file"
+pru --target "$R_A3" flush
+eq 0 "$RC" "actor flush: flush exits 0"
+eq 0 "$(spool_count "$R_A3")" "actor flush: the spool is drained"
+FLID="$(H "$R_A3" list --history | jf 'd.data.records[0].id')"
+eq "seat/project-record" "$(H "$R_A3" show "$FLID" | jf 'd.data.record.actor')" "actor flush: the replayed writer is the role"
+assert_not_contains "$(H "$R_A3" show "$FLID")" "fakehost-a1" "actor flush: the replayed record carries no host name"
+# negative control: the entry-point default removed -> the git user name (with the host) becomes the writer
+NEG_A="$TEST_TMP/neg-actor"; mkdir -p "$NEG_A"
+cp -r "$REPO_ROOT/scripts" "$NEG_A/scripts"
+cp -r "$REPO_ROOT/hooks" "$NEG_A/hooks"
+cp -r "$REPO_ROOT/references" "$NEG_A/references" 2>/dev/null || true
+node -e '
+  const fs = require("fs");
+  const p = process.argv[1];
+  const s = fs.readFileSync(p, "utf8");
+  const bad = s.split("  useRoleActor();").join("  /* actor default removed (negative control) */");
+  if (bad === s) { console.error("actor mutant: useRoleActor call not found"); process.exit(1); }
+  fs.writeFileSync(p, bad);
+' "$NEG_A/scripts/project-record.js" || fail "actor mutant: could not build the no-role-actor mutant"
+R_AM="$(mk_repo actor-role-mut autopilot)"
+git -C "$R_AM" config user.name 'fakehost-a1-dev'
+NEG_A_OUT="$(cd "$TEST_TMP" && env -u HIPPO_ACTOR node "$NEG_A/scripts/project-record.js" --target "$R_AM" --json backlog new --title "Actor neg row" "${BL_FLAGS[@]}" 2>/dev/null)"; NEG_A_RC=$?
+if [ "$NEG_A_RC" = 0 ]; then
+  NEG_A_ID="$(printf '%s' "$NEG_A_OUT" | jf d.id)"
+  eq "fakehost-a1-dev" "$(H "$R_AM" show "$NEG_A_ID" | jf 'd.data.record.actor')" "actor mutant: without the default the git user name carrying the host becomes the writer (red)"
+else
+  fail "actor mutant: the write itself failed (rc=$NEG_A_RC), so the red is not the leaked writer"
+fi
 
 unset AUTOPILOT_LEAK_GUARD_HOSTS
 hs_exit_check

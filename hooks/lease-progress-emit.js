@@ -214,6 +214,8 @@ function handle(payload, env = process.env, now = Date.now()) {
   }
   if (!payload || typeof payload !== 'object' || payload.tool_name !== 'Bash') return null;
   if (String(env.AUTOPILOT_LEASE_PROGRESS || '').toLowerCase() === 'off') return null;
+  // PostToolUse(Bash) only: flush this seat's identity-needing rows (20 s throttle) before the progress send.
+  try { require('../scripts/lib/fleet-write-outbox.js').flushSeat(env, { maxRows: 2, budgetMs: 1500, minGapMs: 20000 }); } catch { /* fail-open */ }
   const detail = progressDetail(payload);
   if (!detail) return null;
   const taskId = L.boundTaskId(payload);

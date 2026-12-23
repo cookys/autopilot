@@ -57,7 +57,7 @@ const WHITELIST = {
   'hooks/lib/pm-resume.js': 1,
   'hooks/log-error.js': 1,
   'hooks/merge-task-status-lib.js': 1,
-  'hooks/native-msg-flush.js': 3,
+  'hooks/native-msg-flush.js': 1, // local `const env = process.env` alias; named reads and the drainer hand-over go through it
   'hooks/opt-in-multiplexer.js': 1,
   'hooks/past-reference-recall.js': 2, // opts.env test seam fallback, single keys read
   'hooks/per-turn-gate.js': 2,

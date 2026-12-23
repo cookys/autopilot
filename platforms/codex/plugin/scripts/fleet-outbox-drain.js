@@ -3,8 +3,13 @@
 // Detached drainer of the hook write outbox (scripts/lib/fleet-write-outbox.js). Single instance (pid lock).
 // Sends rows in enqueue order with the real argv; marks a row done (append to done.jsonl) only after rc 0.
 // Hub down (timeout / killed): honours the S2 breaker (no spawn while open), backs off 2 s..30 s, never drops.
-// A non-hub failure (fleet answered rc != 0) is retried with backoff; after 8 failures the row is parked behind
-// rows of other tasks, and dead-lettered only when it is also older than 24 h (AUTOPILOT_OUTBOX_DEAD_AGE_MS). Exits when empty (after compacting) or after 10 min.
+// A non-hub failure (fleet answered rc != 0) parks its taskKey for the rest of the pass, so other tasks and
+// children keep flowing; the refused row paces itself in memory (next try after BACKOFF_MIN_MS, doubling up to
+// BACKOFF_MAX_MS) and a pass with any success still waits for the nearest next-eligible time, so successes on
+// other rows cannot hot-loop hundreds of refused rows. A `refused: task_terminal` rejection dead-letters at
+// once (the row can never succeed), other rows dead-letter only when older than 24 h
+// (AUTOPILOT_OUTBOX_DEAD_AGE_MS) and failed >= 8 times. Dead rows carry `reason` (stderr, first 300 chars).
+// Exits when empty (after compacting) or after 10 min.
 // Env (tests): AUTOPILOT_OUTBOX_BACKOFF_MIN_MS / _MAX_MS / _IDLE_EXIT_MS / _SEND_TIMEOUT_MS.
 const fs = require('fs');
 const { spawnSync } = require('child_process');
@@ -14,28 +19,6 @@ const breaker = require('./lib/fleet-hub-breaker.js');
 const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const MAX_NONHUB_ATTEMPTS = 8;
-
-function append(file, rec) {
-  const buf = Buffer.from(`${JSON.stringify(rec)}\n`);
-  const fd = fs.openSync(file, 'a', 0o600);
-  try { fs.writeSync(fd, buf, 0, buf.length); } finally { fs.closeSync(fd); }
-}
-
-// All rows done: shrink the journals. enqueue and compact share the append lock, so no hook append can fall
-// between the read and the rewrite; the kept rows are written to a tmp file and renamed over the live file.
-function compact(env) {
-  const p = outbox.paths(env);
-  try {
-    outbox.withAppendLock(p, () => {
-      const doneIds = new Set(outbox.readJsonl(p.done).map((d) => d.id));
-      const keep = outbox.readJsonl(p.outbox).filter((r) => r && r.id && !doneIds.has(r.id));
-      const tmp = `${p.outbox}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, keep.map((r) => `${JSON.stringify(r)}\n`).join(''), { mode: 0o600 });
-      fs.renameSync(tmp, p.outbox);
-      if (!keep.length) fs.writeFileSync(p.done, '', { mode: 0o600 });
-    });
-  } catch { /* lock busy: compact next round */ }
-}
 
 // Rows of one task or one child keep their order (child start before child end); other rows may pass a parked one.
 function taskKey(r) {
@@ -59,40 +42,71 @@ function main(env = process.env) {
   const sendMs = num(env.AUTOPILOT_OUTBOX_SEND_TIMEOUT_MS, 5000);
   const started = Date.now();
   const deadAgeMs = num(env.AUTOPILOT_OUTBOX_DEAD_AGE_MS, 24 * 60 * 60 * 1000);
-  const nonHub = new Map();
+  const nonHub = new Map(); // row id -> { n, due, iv }: refusal count, next eligible ts, current interval
   let backoff = minMs;
   try {
     while (Date.now() - started < idleMs) {
-      const rows = outbox.pending(env);
-      if (!rows.length) { compact(env); if (!outbox.pending(env).length) return 0; continue; }
+      // Seat-identity rows (`send`, `task`) are sent by flushSeat in the seat's own process: the detached
+      // drainer has no fleet ancestry, so fleet rejects them unattributed. Only identity-free rows drain here.
+      const rows = outbox.pending(env).filter((r) => !outbox.needsSeat(r));
+      if (!rows.length) {
+        outbox.compact(env);
+        try { fs.unlinkSync(p.stamp); } catch { /* absent */ } // clean exit: the next enqueue may kick at once
+        outbox.releaseLock(p.lock);
+        if (!outbox.pending(env).some((r) => !outbox.needsSeat(r)) || !outbox.takeLock(p.lock)) return 0;
+        continue;
+      } // nothing identity-free left: seat rows are flushSeat's, never spin
       let hubDown = false;
-      let failedAny = false;
-      const parked = new Set(); // task keys of rows that failed 8+ times this pass: same-task rows wait behind
+      let anySuccess = false;
+      let nearestDue = Infinity; // next eligible ts among the rows held back this pass
+      const parked = new Set(); // task keys rejected (or not yet due) this pass: their rows wait, others flow
       for (const r of rows) {
-        if (r._dup) { append(p.done, { id: r.id, h: r.h, ts: Date.now(), dup: true }); continue; }
-        if (parked.has(taskKey(r))) continue;
+        // dup/superseded/dead done records never carry `h`: only an rc 0 send may seed the content dedupe,
+        // else a dup mark would erase the never-sent row it duplicates (10 min of lost sends).
+        if (r._dup) { outbox.appendLocked(p, p.done, { id: r.id, ts: Date.now(), dup: true }); continue; }
+        const key = taskKey(r);
+        if (parked.has(key)) continue;
+        const st = nonHub.get(r.id);
+        if (st && Date.now() < st.due) { parked.add(key); nearestDue = Math.min(nearestDue, st.due); continue; } // not due: held, its taskKey waits with it
         const g = breaker.begin(env, r.bin);
         if (g.open) { hubDown = true; break; }
         const res = spawnSync(r.bin, r.argv, {
           input: r.stdin == null ? undefined : r.stdin, encoding: 'utf8', killSignal: 'SIGKILL',
           // A probe send gets the full send timeout: a slow but alive hub must be able to close the breaker.
-          timeout: sendMs, stdio: ['pipe', 'ignore', 'ignore'], env: { ...env, ...(r.env || {}) },
+          timeout: sendMs, stdio: ['pipe', 'ignore', 'pipe'], env: { ...env, ...(r.env || {}) },
         });
         const failed = breaker.isHubFailure({ timedOut: Boolean(res.error && res.error.code === 'ETIMEDOUT'), signal: res.signal, status: res.status });
         breaker.report(env, r.bin, g, failed);
-        if (!res.error && res.status === 0) { append(p.done, { id: r.id, h: r.h, ts: Date.now() }); backoff = minMs; continue; }
+        if (!res.error && res.status === 0) { outbox.appendLocked(p, p.done, { id: r.id, h: r.h, ts: Date.now() }); anySuccess = true; continue; }
         if (failed || (res.error && res.error.code !== 'ENOENT' && res.error.code !== 'EACCES')) { hubDown = true; break; }
-        const n = (nonHub.get(r.id) || 0) + 1;
-        nonHub.set(r.id, n);
-        // Dead-letter only a row that is both old (> 24 h) and has failed >= 8 times: a fast rc 1/2 during a hub
-        // outage (connection refused) must not lose the row.
-        if (n >= MAX_NONHUB_ATTEMPTS && Date.now() - r.ts > deadAgeMs) { append(p.dead, { ...r, dead_at: Date.now(), status: res.status }); append(p.done, { id: r.id, ts: Date.now(), dead: true }); continue; }
-        failedAny = true;
-        if (n >= MAX_NONHUB_ATTEMPTS) { parked.add(taskKey(r)); continue; } // to the tail: other tasks may pass
-        break; // keep order: retry this row first
+        const reason = String(res.stderr || '').slice(0, 300);
+        const fst = nonHub.get(r.id) || { n: 0, due: 0, iv: minMs };
+        fst.n += 1;
+        // task_terminal (as the refused reason): the task is finished, so this row can never succeed:
+        // dead-letter at once, no 24 h wait. Other refusals dead-letter only when both old (> 24 h) and
+        // failed >= 8 times: a fast rc 1/2 during a hub outage (connection refused) must not lose the row.
+        if (outbox.isTerminalRefusal(reason) || (fst.n >= MAX_NONHUB_ATTEMPTS && Date.now() - r.ts > deadAgeMs)) {
+          outbox.appendLocked(p, p.dead, { ...r, dead_at: Date.now(), status: res.status, reason });
+          outbox.appendLocked(p, p.done, { id: r.id, ts: Date.now(), dead: true });
+          nonHub.delete(r.id);
+          continue;
+        }
+        // Refused rows pace themselves in memory: next try after minMs, doubling up to maxMs, so a stream of
+        // successes on other rows cannot re-spam every refused row each pass.
+        fst.due = Date.now() + fst.iv;
+        nearestDue = Math.min(nearestDue, fst.due);
+        fst.iv = Math.min(maxMs, fst.iv * 2);
+        nonHub.set(r.id, fst);
+        parked.add(taskKey(r)); // park this taskKey for the rest of the pass; other tasks/children still flow
       }
-      if (failedAny) hubDown = true;
-      if (hubDown) { sleep(backoff); backoff = Math.min(maxMs, backoff * 2); }
+      // A success only resets the wait to the minimum; the pass still falls through to the wait below, so rows
+      // held on their own next-eligible time are not retried hot. A pass with no success (hub down or a parked
+      // row) grows the backoff; a dup-only pass made progress, so fall through to the next pass.
+      if (anySuccess) backoff = minMs;
+      if (hubDown || parked.size) {
+        sleep(Math.max(50, Math.min(nearestDue - Date.now(), backoff)));
+        backoff = Math.min(maxMs, backoff * 2);
+      }
     }
   } finally {
     outbox.releaseLock(p.lock);
@@ -103,4 +117,4 @@ function main(env = process.env) {
 if (require.main === module) {
   try { process.exitCode = main(); } catch { process.exitCode = 0; }
 }
-module.exports = { main, compact };
+module.exports = { main, compact: outbox.compact };

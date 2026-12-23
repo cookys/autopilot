@@ -17,9 +17,11 @@ function sandbox() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'subagent-refill-'));
   const home = path.join(root, 'home');
   const live = path.join(root, 'live');
+  const state = path.join(root, 'state');
   const accounts = path.join(root, 'accounts');
   fs.mkdirSync(home, { mode: 0o700 });
   fs.mkdirSync(live, { mode: 0o700 });
+  fs.mkdirSync(state, { mode: 0o700 });
   fs.mkdirSync(accounts, { mode: 0o700 });
   const argvLog = path.join(root, 'argv.log');
   const consoleFile = path.join(root, 'console.json');
@@ -53,7 +55,7 @@ if [ "$1" = "console" ]; then
 fi
 exit 99
 `, { mode: 0o755 });
-  return { root, home, live, accounts, argvLog, consoleFile, stub };
+  return { root, home, live, state, accounts, argvLog, consoleFile, stub };
 }
 
 function envOf(sb, extra = {}) {
@@ -63,6 +65,7 @@ function envOf(sb, extra = {}) {
     HOME: sb.home,
     TMPDIR: sb.root,
     AUTOPILOT_LIVE_DIR: sb.live,
+    AUTOPILOT_STATE_DIR: sb.state,
     AUTOPILOT_FLEET_READ_CACHE: '0',
     AUTOPILOT_WAKE_DIGEST: 'off',
     AUTOPILOT_HUB_RETRY_MS: '200',
@@ -1121,8 +1124,8 @@ test('SubagentStop does not bypass the write outbox with a sync child end when e
   const sb = sandbox();
   const sid = 'sess-ob-fail';
   writeConsole(sb, consoleDoc([], [{ agent_id: 'c1', state: 'running' }], 0));
-  // Make outbox.jsonl a directory so enqueue fails.
-  fs.mkdirSync(path.join(sb.live, 'fleet-write-outbox', 'outbox.jsonl'), { recursive: true });
+  // Make outbox.jsonl a directory so enqueue fails (seat dir: stateDir/fleet-write-outbox/<seat>; no FLEET_SEAT -> _noseat).
+  fs.mkdirSync(path.join(sb.state, 'fleet-write-outbox', '_noseat', 'outbox.jsonl'), { recursive: true });
   const r = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'c1' }, { AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' });
   assert.equal(r.status, 0);
   assert.equal(fs.existsSync(sb.argvLog), false, 'failed outbox enqueue must not sync-spawn child end and overtake child start');
@@ -1346,7 +1349,7 @@ test('C3: PreToolUse(Agent) hands over a leftover pending refill and a queued pr
 
 function outboxRows(sb) {
   try {
-    return fs.readFileSync(path.join(sb.live, 'fleet-write-outbox', 'outbox.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    return fs.readFileSync(path.join(sb.state, 'fleet-write-outbox', '_noseat', 'outbox.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   } catch { return []; }
 }
 test('C3: SubagentStart starts no fleet process: child start is queued in the write outbox, child end follows it in order', () => {

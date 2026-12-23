@@ -1,11 +1,13 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
-# Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47 (PM ruling, replaces the 12-09 cloud MiniMax retreat):
-# when the local slot probe reports the slots full (no_free_slot) or the local engine
-# unavailable, the unpinned implementer switches once to the grok seat, never to MiniMax. The
-# result JSON carries fell_back with the trigger and reason — never a silent switch — and a
-# refused grok seat ends the run as engine_unavailable.
-# Stub claude / stub grok / stub slot probe only. No live CLI and no HTTP endpoint.
+# Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47 (second round, PM ruling 01MAG8Z7HT): when the local
+# slot probe reports the slots full (no_free_slot) or the local engine unavailable, the
+# unpinned implementer switches once to model-pool role_pools.implementer.cloud in the
+# published order (builtin list when unreadable, source printed). Every candidate runs the
+# binary/endpoint, CN-gate, data-class and quota-record checks; a failure is recorded and the
+# next candidate is tried. The result JSON and manifest carry fell_back with the trigger,
+# reason, chosen seat and skipped candidates; a second stderr line names from/reason/to/skipped.
+# Stub claude / stub grok / stub agy / stub slot probe only. No live CLI and no HTTP endpoint.
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
 install_cli_sentinels
@@ -14,6 +16,13 @@ install_cli_sentinels
 LBM_FLEET="$TEST_TMP/lbm-fleet-open"
 cat > "$LBM_FLEET" <<'EOF'
 #!/bin/sh
+if [ "${1:-}" = "feed" ] && [ "${2:-}" = "show" ]; then
+  if [ -n "${LBM_POOL_FEED_FILE:-}" ] && [ -f "$LBM_POOL_FEED_FILE" ]; then
+    "$LBM_REAL_NODE" -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(JSON.stringify({entries:[{name:"fleet.model-pool",payload:JSON.stringify(d)}]})+"\n")' "$LBM_POOL_FEED_FILE"
+    exit 0
+  fi
+  exit 1
+fi
 if [ "${1:-}" = "whoami" ]; then
   echo '{"address":"testns/build/lane--claude","courier":"build"}'
   exit 0
@@ -170,9 +179,25 @@ if [[ " $* " == *"cn-model-dispatch-gate.js"* ]]; then
   fi
   exit 0
 fi
-# Data-class lane check: allowed. The private-lane refusal of minimax is the shared
-# lib's contract (scripts/lib/data-class-policy.test.js); this suite tests the switch.
+# Data-class lane check: allowed unless the case simulates a private repo refusing
+# a MiniMax candidate (the shared lib owns the real policy; this suite checks that the
+# dispatch records the refusal and moves on).
 if [[ " $* " == *"data-class-policy.js"*"check-lane"* ]]; then
+  if [ "${LBM_BLOCK_MINIMAX_PRIVATE:-0}" = "1" ]; then
+    _lbm_block=0
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --engine|--model|--endpoint)
+          case "${2:-}" in *[Mm][Ii][Nn][Ii][Mm][Aa][Xx]*) _lbm_block=1 ;; esac
+          shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    if [ "$_lbm_block" = "1" ]; then
+      echo 'data-class-lane: private lane refused MiniMax family=minimax (not allowed)' >&2
+      exit 3
+    fi
+  fi
   exit 0
 fi
 # Under a worker's `env -i` spawn LBM_REAL_NODE is not allowlisted and does not
@@ -218,6 +243,7 @@ run_case() {
   rm -rf "$runs"; mkdir -p "$runs"
   rm -f "$TEST_TMP/bin/grok-calls.log" "$TEST_TMP/bin/agy-calls.log" \
     "$TEST_TMP/bin/claude-calls.log" "$TEST_TMP/bin/opencode-calls.log"
+  rm -f "$HOME/.autopilot/model-pool.cache.json"
   CASE_EXIT=0
   # The dispatch runs inside the sandbox repo: the main checkout carries
   # .claude/owner-kernel-governance.json, which turns on mission enforce mode.
@@ -270,6 +296,16 @@ process.stdout.write(JSON.stringify({
 lbm_fresh_quota_dir() {
   rm -rf "$ENGINE_CAPABILITY_DIR"; mkdir -p "$ENGINE_CAPABILITY_DIR"
 }
+lbm_pool_rows() { # $1 = JSON array of cloud implementer rows
+  "$REAL_NODE" -e '
+const fs=require("fs");
+const rows=JSON.parse(process.argv[2]);
+const doc={schema:"fleet.model-pool/1",version:1,role_pools:{implementer:{cloud:rows,local:[]}}};
+fs.writeFileSync(process.argv[1],JSON.stringify(doc));
+' "$TEST_TMP/pool-doc.json" "$1" || fail "could not write fake pool doc: $1"
+  export LBM_POOL_FEED_FILE="$TEST_TMP/pool-doc.json"
+}
+lbm_clear_pool() { unset LBM_POOL_FEED_FILE; }
 lbm_calls_absent() { # log basename, case label
   if [ -s "$TEST_TMP/bin/$1-calls.log" ]; then
     fail "$2: $1 stub was invoked ($(wc -l < "$TEST_TMP/bin/$1-calls.log") calls)"
@@ -282,6 +318,8 @@ assert_eq "$CASE_EXIT" 0 'busy local slots redispatch exits 0'
 case "$CASE_OUT" in 'actual_engine: grok/grok-4.7'*) ;; *) fail "busy-grok first stdout line is actual_engine: grok/grok-4.7: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
 case "$CASE_OUT" in *no_free_slot*) ;; *) fail 'busy-grok actual_engine line names the reason no_free_slot' ;; esac
 assert_contains "$CASE_ERR" 'leaving local: reason=no_free_slot detail=all_full' 'busy-grok prints why local was left'
+assert_contains "$CASE_ERR" 'local-busy-fallback: candidate source=builtin' 'busy-grok prints the builtin fallback list source'
+assert_contains "$CASE_ERR" 'local-busy-fallback: from=local/qwen#qwen_local reason=no_free_slot to=grok/grok-4.7 skipped=none' 'busy-grok prints one handover line with from, reason, to and skipped'
 assert_not_contains "$CASE_OUT$CASE_ERR" 'MiniMax' 'busy-grok never names MiniMax'
 "$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.runner!=="grok"||o.model!=="grok-4.7") process.exit(1)' "$CASE_JSON" \
   || fail 'busy-grok result selects the grok seat'
@@ -313,7 +351,7 @@ else
   fail 'busy-grok worker ran (commit message on the branch): no commit found'
 fi
 
-# (2) the removed kill switch changes nothing: there is no MiniMax retreat left to turn off.
+# (2) the removed kill switch changes nothing: the published list decides the seat.
 run_case kill-switch-off AUTOPILOT_LOCAL_BUSY_MINIMAX_FALLBACK=0
 assert_eq "$CASE_EXIT" 0 'old kill switch: busy local slots still dispatch'
 "$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.runner!=="grok"||o.model!=="grok-4.7") process.exit(1)' "$CASE_JSON" \
@@ -322,13 +360,22 @@ assert_eq "$CASE_EXIT" 0 'old kill switch: busy local slots still dispatch'
   || fail 'old kill switch: the grok switch is still recorded'
 case "$CASE_OUT" in *actual_engine:cc-shim*) fail 'old kill switch: a cc-shim seat was selected' ;; *) : ;; esac
 
-# (3) negative control: a grok seat refused by the gate ends the run, no cloud substitute.
+# (3) a grok seat refused by the gate is recorded and the next published candidate runs.
+lbm_clear_pool
+lbm_pool_rows '[{"runner":"grok","model":"grok-4.7","hint":"test grok"},{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"test agy"}]'
 run_case gate-refuses LBM_GATE_REJECT=1
-assert_eq "$CASE_EXIT" 1 'gate refusal: exit 1'
-assert_contains "$CASE_ERR" 'local-busy-grok-fallback: grok unusable' 'gate refusal: printed, never silent'
+assert_eq "$CASE_EXIT" 0 'gate refusal: the next candidate completes the dispatch'
+case "$CASE_OUT" in 'actual_engine: agy/gemini-4-hydrogen-low'*) ;; *) fail "gate refusal: next candidate is agy: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
 assert_contains "$CASE_ERR" 'leaving local: reason=no_free_slot' 'gate refusal: the local reason is printed'
-assert_contains "$CASE_OUT" 'engine_unavailable: grok/grok-4.7' 'gate refusal: engine_unavailable'
-assert_not_contains "$CASE_OUT$CASE_ERR" 'MiniMax' 'gate refusal: never MiniMax'
+assert_contains "$CASE_ERR" 'local-busy-fallback: from=local/qwen#qwen_local reason=no_free_slot to=agy/gemini-4-hydrogen-low skipped=grok/grok-4.7=cn_gate_refused' 'gate refusal: recorded and moves to the next candidate'
+assert_not_contains "$CASE_OUT$CASE_ERR" 'MiniMax' 'gate refusal: no MiniMax named'
+"$REAL_NODE" -e '
+const o=JSON.parse(process.argv[1]);
+const fb=o.fell_back;
+if(o.runner!=="agy"||o.model!=="gemini-4-hydrogen-low"){console.error("DIAG: runner="+o.runner+" model="+o.model);process.exit(1);}
+if(!fb||fb.to_rung!=="agy/gemini-4-hydrogen-low"||!Array.isArray(fb.skipped)||fb.skipped.length!==1||fb.skipped[0]!=="grok/grok-4.7=cn_gate_refused"){console.error("DIAG: fell_back="+JSON.stringify(fb));process.exit(2);}
+' "$CASE_JSON" || fail 'gate refusal: result selects agy and records grok=cn_gate_refused'
+lbm_clear_pool
 
 # (4) control: local_ctx_over is not this fallback — the trigger set was not widened.
 run_case ctx-over AUTOPILOT_ALLOW_CLOUD_FALLBACK=1 \
@@ -351,8 +398,10 @@ lbm_fresh_quota_dir
 NOW_ISO="$("$REAL_NODE" -e 'process.stdout.write(new Date().toISOString().replace(/\.\d{3}Z$/, "Z"))')"
 lbm_record_quota grok grok-4.7 low @none "$NOW_ISO" 3600 \
   || fail 'quota-skip-grok: official capability-state record wrote the exhausted grok row'
+lbm_pool_rows '[{"runner":"grok","model":"grok-4.7","hint":"test grok"},{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"test agy"}]'
 run_case quota-skip-grok
 assert_eq "$CASE_EXIT" 0 'quota-skip-grok: fallback to the next candidate exits 0'
+assert_contains "$CASE_ERR" 'local-busy-fallback: candidate source=feed' 'quota-skip-grok: prints the published list source'
 lbm_calls_absent grok 'quota-skip-grok'
 case "$CASE_OUT" in 'actual_engine: agy/gemini-4-hydrogen-low'*) ;; *) fail "quota-skip-grok stdout names the next candidate as agy: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
 "$REAL_NODE" -e '
@@ -373,6 +422,7 @@ lbm_fresh_quota_dir
 OLD_ISO="$("$REAL_NODE" -e 'process.stdout.write(new Date(Date.now()-7200000).toISOString().replace(/\.\d{3}Z$/, "Z"))')"
 lbm_record_quota grok grok-4.7 low @none "$OLD_ISO" 3600 \
   || fail 'quota-expired: official capability-state record wrote the expired grok row'
+lbm_pool_rows '[{"runner":"grok","model":"grok-4.7","hint":"test grok"},{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"test agy"}]'
 run_case quota-expired
 assert_eq "$CASE_EXIT" 0 'quota-expired: fallback still exits 0'
 if [ -s "$TEST_TMP/bin/grok-calls.log" ]; then :; else fail 'quota-expired: grok stub was not invoked'; fi
@@ -386,8 +436,9 @@ if(!fb||fb.to_rung!=="grok/grok-4.7"||!Array.isArray(fb.skipped)||fb.skipped.len
 # (8) every candidate quota-exhausted -> exit 1, itemized reasons, no cloud process started.
 lbm_fresh_quota_dir
 lbm_record_quota grok grok-4.7 low @none "$NOW_ISO" 3600 || fail 'all-skipped: record grok quota'
-lbm_record_quota agy gemini-4-hydrogen-low high @none "$NOW_ISO" 3600 || fail 'all-skipped: record agy quota'
-lbm_record_quota cc-shim glm-5.3 high glm "$NOW_ISO" 3600 || fail 'all-skipped: record glm quota'
+lbm_record_quota agy gemini-4-hydrogen-low low @none "$NOW_ISO" 3600 || fail 'all-skipped: record agy quota'
+lbm_record_quota cc-shim glm-5.3 default glm "$NOW_ISO" 3600 || fail 'all-skipped: record glm quota'
+lbm_pool_rows '[{"runner":"grok","model":"grok-4.7","hint":"test grok"},{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"test agy"},{"runner":"cc-shim","model":"glm-5.3","endpoint":"glm","hint":"test glm"}]'
 run_case quota-all-exhausted
 assert_eq "$CASE_EXIT" 1 'quota-all-exhausted: exits 1'
 assert_contains "$CASE_OUT" 'engine_unavailable: grok/grok-4.7' 'quota-all-exhausted: engine_unavailable on stdout'
@@ -398,5 +449,83 @@ lbm_calls_absent grok 'quota-all-exhausted'
 lbm_calls_absent agy 'quota-all-exhausted'
 lbm_calls_absent claude 'quota-all-exhausted'
 lbm_calls_absent opencode 'quota-all-exhausted'
+assert_contains "$CASE_ERR" 'local-busy-fallback: from=local/qwen#qwen_local reason=no_free_slot to=none skipped=' 'quota-all-exhausted: one stderr line names from, reason and every skipped candidate'
+
+# (9) order comes from the published list: swapping the first two rows changes the seat.
+lbm_clear_pool
+lbm_fresh_quota_dir
+lbm_pool_rows '[{"runner":"grok","model":"grok-4.7","hint":"test grok"},{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"test agy"}]'
+run_case order-grok-first
+assert_eq "$CASE_EXIT" 0 'order-grok-first: exits 0'
+"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]);if(o.runner!=="grok"||o.model!=="grok-4.7"||o.fell_back?.to_rung!=="grok/grok-4.7")process.exit(1)' "$CASE_JSON"   || fail 'order-grok-first: published first row grok selected'
+lbm_pool_rows '[{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"test agy"},{"runner":"grok","model":"grok-4.7","hint":"test grok"}]'
+run_case order-agy-first
+assert_eq "$CASE_EXIT" 0 'order-agy-first: exits 0'
+case "$CASE_OUT" in 'actual_engine: agy/gemini-4-hydrogen-low'*) ;; *) fail "order-agy-first: swapped first row is agy: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
+"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]);if(o.runner!=="agy"||o.model!=="gemini-4-hydrogen-low"||o.fell_back?.to_rung!=="agy/gemini-4-hydrogen-low")process.exit(1)' "$CASE_JSON"   || fail 'order-agy-first: swapped published order selected agy (not a hardcoded engine)'
+lbm_calls_absent grok 'order-agy-first'
+
+# (9-mutant) hardcoding grok first makes the swapped-order case turn red.
+lbm_mutant_tree() {
+  local t="$TEST_TMP/lbm-mutant" e b
+  rm -rf "$t"; mkdir -p "$t/scripts"
+  for e in "$REPO_ROOT"/*; do
+    b="${e##*/}"
+    case "$b" in scripts|.git|.scratch|.target-local|.autopilot-worktree*) ;; *) ln -s "$e" "$t/$b" ;; esac
+  done
+  for e in "$REPO_ROOT/scripts"/*; do
+    b="${e##*/}"
+    [ "$b" = "dispatch-hetero.sh" ] && continue
+    ln -s "$e" "$t/scripts/$b"
+  done
+  printf '%s' "$t"
+}
+LBM_MUT="$(lbm_mutant_tree)"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$LBM_MUT/scripts/dispatch-hetero.sh"   's|const rows = Array.isArray(pool.cloud) ? pool.cloud : \[\];|const rows = (Array.isArray(pool.cloud) ? pool.cloud : []).slice().sort((a,b)=>(a.runner==="grok"?-1:1)-(b.runner==="grok"?-1:1));|'
+chmod +x "$LBM_MUT/scripts/dispatch-hetero.sh"
+lbm_pool_rows '[{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"test agy"},{"runner":"grok","model":"grok-4.7","hint":"test grok"}]'
+LBM_SAVE_SCRIPT="$SCRIPT"
+SCRIPT="$LBM_MUT/scripts/dispatch-hetero.sh"
+run_case order-agy-first-mutant
+SCRIPT="$LBM_SAVE_SCRIPT"
+if "$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]);process.exit(o.runner==="agy"&&o.model==="gemini-4-hydrogen-low"?0:1)' "$CASE_JSON"; then
+  fail 'mutant: hardcoding grok first must make the swapped-order selection differ (expected grok, test should go red)'
+fi
+"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]);if(o.runner!=="grok")process.exit(1)' "$CASE_JSON"   || fail 'mutant: hardcoded grok first selected grok on the swapped list'
+lbm_clear_pool
+
+# (10) MiniMax listed and allowed by data class is selectable; private repo refuses it and records the reason.
+lbm_fresh_quota_dir
+lbm_pool_rows '[{"runner":"cc-shim","model":"MiniMax-M3","endpoint":"minimax","hint":"test minimax"}]'
+run_case minimax-allowed
+assert_eq "$CASE_EXIT" 0 'minimax-allowed: dispatch exits 0'
+case "$CASE_OUT" in 'actual_engine: cc-shim/MiniMax-M3'*) ;; *) fail "minimax-allowed: selected MiniMax: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
+"$REAL_NODE" -e '
+const o=JSON.parse(process.argv[1]);
+const fb=o.fell_back;
+if(o.runner!=="cc-shim"||o.model!=="MiniMax-M3"){console.error("DIAG: runner="+o.runner+" model="+o.model);process.exit(1);}
+if(!fb||fb.to_rung!=="cc-shim/MiniMax-M3"){console.error("DIAG: fell_back="+JSON.stringify(fb));process.exit(2);}
+' "$CASE_JSON" || fail 'minimax-allowed: result selects cc-shim/MiniMax-M3 (listed MiniMax is not excluded)'
+LBM_COMMIT_SHA="$("$REAL_NODE" -e 'process.stdout.write(String(JSON.parse(process.argv[1]).commit||""))' "$CASE_JSON")"
+LBM_COMMIT_MSG=""
+[ -n "$LBM_COMMIT_SHA" ] && LBM_COMMIT_MSG="$(git -C "$SBX" log -1 --format=%s "$LBM_COMMIT_SHA" 2>/dev/null || true)"
+[ -n "$LBM_COMMIT_MSG" ] || fail 'minimax-allowed: the cc-shim worker ran and left a commit'
+assert_contains "$LBM_COMMIT_MSG" 'stub minimax change' 'minimax-allowed: claude stub was the MiniMax worker'
+
+lbm_fresh_quota_dir
+lbm_pool_rows '[{"runner":"cc-shim","model":"MiniMax-M3","endpoint":"minimax","hint":"test minimax"},{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"test agy"}]'
+run_case minimax-private LBM_BLOCK_MINIMAX_PRIVATE=1
+assert_eq "$CASE_EXIT" 0 'minimax-private: next candidate completes the dispatch'
+lbm_calls_absent claude 'minimax-private'
+case "$CASE_OUT" in 'actual_engine: agy/gemini-4-hydrogen-low'*) ;; *) fail "minimax-private: MiniMax blocked, agy selected: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
+assert_contains "$CASE_ERR" 'cc-shim/MiniMax-M3=data_class_refused' 'minimax-private: stderr records the data-class reason'
+"$REAL_NODE" -e '
+const o=JSON.parse(process.argv[1]);
+const fb=o.fell_back;
+if(o.runner!=="agy"||o.model!=="gemini-4-hydrogen-low"){console.error("DIAG: runner="+o.runner+" model="+o.model);process.exit(1);}
+if(!fb||fb.to_rung!=="agy/gemini-4-hydrogen-low"){console.error("DIAG: fell_back="+JSON.stringify(fb));process.exit(2);}
+if(!Array.isArray(fb.skipped)||fb.skipped.length!==1||fb.skipped[0]!=="cc-shim/MiniMax-M3=data_class_refused"){console.error("DIAG: skipped="+JSON.stringify(fb&&fb.skipped));process.exit(3);}
+' "$CASE_JSON" || fail 'minimax-private: result records skipped cc-shim/MiniMax-M3=data_class_refused'
+lbm_clear_pool
 
 finalize_test

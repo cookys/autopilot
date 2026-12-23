@@ -88,6 +88,56 @@ test('awaiting feed: parse, ttl, keep last rows, errors', async () => {
   }
 })
 
+test('awaiting feed: last card done -> next poll clears the page; failures keep the last rows', async () => {
+  const argv = ['node', 'scripts/open-decision.js', 'show', '--json']
+  // (1) the last live card was done: `show --json` reads the store cleanly, finds none, and answers rc 1 with
+  // stdout and stderr both empty (it prints `no open decision` only without --json). The rows must clear and
+  // fetchedMs advance, so the page goes empty on the next poll instead of pinning the done card.
+  {
+    const feed = makeAwaitingFeed(30_000)
+    const run: CliRunner = async () => ({ exitCode: 0, stdout: SHOW_JSON, stderr: '' })
+    expect(await feed.refresh(run, argv, 1000)).toBe(true)
+    expect(feed.rows()).toEqual([AW])
+    expect(await feed.refresh(async () => ({ exitCode: 1, stdout: '', stderr: '' }), argv, 40_000)).toBe(true)
+    expect(feed.rows()).toEqual([])
+    expect(feed.fetchedMs()).toBe(40_000)
+    expect(feed.error()).toBe(null)
+    expect(feed.damaged()).toBe(null)
+  }
+  // (2) another card still live: the zero-card clear must not fire on a non-empty read.
+  {
+    const feed = makeAwaitingFeed(30_000)
+    expect(await feed.refresh(async () => ({ exitCode: 1, stdout: '', stderr: '' }), argv, 1000)).toBe(true)
+    expect(await feed.refresh(async () => ({ exitCode: 0, stdout: SHOW_JSON, stderr: '' }), argv, 40_000)).toBe(true)
+    expect(feed.rows()).toEqual([AW])
+  }
+  // (3) a real read failure keeps the last rows: an rc 1 that carries a message, an rc 2, a thrown timeout
+  // and an unparseable body are all failures, never "zero cards".
+  {
+    const feed = makeAwaitingFeed(30_000)
+    expect(await feed.refresh(async () => ({ exitCode: 0, stdout: SHOW_JSON, stderr: '' }), argv, 1000)).toBe(true)
+    let at = 40_000
+    for (const bad of [
+      async (): Promise<{ exitCode: number; stdout: string; stderr: string }> => ({ exitCode: 1, stdout: '', stderr: 'boom' }),
+      async (): Promise<{ exitCode: number; stdout: string; stderr: string }> => ({ exitCode: 1, stdout: 'garbage', stderr: '' }),
+      async (): Promise<{ exitCode: number; stdout: string; stderr: string }> => ({ exitCode: 2, stdout: '', stderr: '' }),
+      async (): Promise<{ exitCode: number; stdout: string; stderr: string }> => ({ exitCode: 0, stdout: '{bad', stderr: '' }),
+    ]) {
+      expect(await feed.refresh(bad, argv, at)).toBe(true)
+      at += 40_000
+      expect(feed.rows()).toEqual([AW])
+      expect(feed.fetchedMs()).toBe(1000)
+      expect(feed.error()).not.toBe(null)
+    }
+    expect(await feed.refresh(async () => { throw new Error('timed out after 5000 ms') }, argv, at)).toBe(true)
+    expect(feed.rows()).toEqual([AW])
+    expect(feed.fetchedMs()).toBe(1000)
+    expect(feed.error()).toBe('timed out after 5000 ms')
+  }
+  // Negative controls (verified by hand, see the commit message): deleting the rc 1 + empty-streams check
+  // above turns (1) red; treating every rc 1 as zero cards turns (3)'s first case red.
+})
+
 test('awaiting feed: rc 19 names the damaged files in their own field; rc 0 clears it; rc 1 (no cards) is not damage', async () => {
   const argv = ['node', 'scripts/open-decision.js', 'show', '--json']
   // parseDamagedNames: the file names verbatim, [] on a body without damage

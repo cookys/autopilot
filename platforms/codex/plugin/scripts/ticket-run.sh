@@ -7,7 +7,8 @@
 # USAGE:
 #   bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --branch <feat/x>
 #       --repo-root <clone> [--impl-runner local|grok|...] [--impl-model <id>]
-#       [--review-runner agy] [--review-model gemini-4-neon-high] [--base origin/develop]
+#       [--review-runner agy] [--review-model gemini-4-neon-high] [--review-endpoint <name>]
+#       [--base origin/develop]
 #       [--out <state.json>] [--no-push] [--allow-merged] [--dry-run]
 #       [--from-branch <br>]   (intake entry: skip impl, start at review)
 #       [--live <name>=<sha>]   (repeatable; readback after merge via pins-json)
@@ -81,6 +82,10 @@
 #              resolve-dispatch table's reviewer row (--role reviewer); when the table gives
 #              no seat the run stops BEFORE the review, terminal needs_fix with reason
 #              "review seat unresolved" — never an empty --runner (b1319149b6).
+#              --review-endpoint (with --review-runner only) pins the seat's endpoint: it
+#              rides every review call — round 1, every re-send and every round — and the
+#              table neither overrides it nor is consulted for a pinned seat; a pinned seat
+#              also rides round 2 unchanged (the family ladder only switches table seats).
 #              depth0-E (2): status=no_verdict is NOT a judgement — no verdict was produced
 #              at all — so the SAME review (same seat, diff, tip) is re-sent ONCE before the
 #              ladder reads the result. A second no_verdict stays fail-closed (needs_fix).
@@ -310,13 +315,27 @@ usage() {
   cat >&2 <<'EOF'
 usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --branch <feat/x>
        --repo-root <clone> [--impl-runner <runner>] [--impl-model <id>] [--impl-endpoint <name>]
-       [--review-runner <runner>] [--review-model <id>] [--base <ref>] [--approved-sha <sha>]
+       [--review-runner <runner>] [--review-model <id>] [--review-endpoint <name>] [--base <ref>] [--approved-sha <sha>]
        [--out <state.json>] [--no-push] [--allow-merged] [--from-branch <br>]
        [--worktree-parent <abs dir>] [--live <name>=<sha>] [--known-red <file>] [--dry-run]
        [--ticket-lock-holder-pid <pid>] [--ticket-lock-task <26-char ULID>]
 
   --allow-merged   pass --allow-merged through to dispatch-hetero (a ticket that already
                    has a merge commit may still be dispatched for follow-up fixes).
+  --review-runner / --review-model / --review-endpoint
+                   pin the reviewer seat. --review-runner and --review-model go together:
+                   with BOTH, the seat rides the review call verbatim and survives every
+                   seat resolution. With only ONE of them the other field is still filled
+                   from the table — a lone --review-model keeps your model but the review
+                   PROGRAM comes from the table, and round 2 switches back to the table's
+                   seat; only a seat pinned with --review-runner rides every round
+                   unchanged, so give the review program and model together.
+                   --review-endpoint (the endpoint dispatch-review gets as --endpoint,
+                   e.g. a local runner's) is only accepted together with --review-runner.
+                   When a reviewer IS pinned, every review submission is checked against
+                   the engine that actually delivered the work: the same model string or
+                   the same known family is refused before dispatch (exit 2) or escalates
+                   instead of a self-review.
   --from-branch    intake entry: the branch was already delivered (a local implementer's
                    dispatch-hetero run returned status committed); skip the impl step and
                    start at review. --impl-runner/--impl-model are refused with it.
@@ -347,6 +366,10 @@ EOF
 # ---- args ----
 BRIEF="" ; FLEET_TASK="" ; BRANCH="" ; REPO_ROOT="" ; BASE="origin/develop" ; APPROVED_SHA=""
 IMPL_RUNNER="" ; IMPL_MODEL="" ; IMPL_ENDPOINT="" ; REVIEW_RUNNER="" ; REVIEW_MODEL="" ; REVIEW_ENDPOINT=""
+# Internal (not a config key, never exported): 1 when the caller pinned the reviewer seat
+# with --review-runner. The round-2 ladder switches table-resolved reviewers to a different
+# family; an explicitly pinned seat is the one exception — it rides every round unchanged.
+REVIEW_RUNNER_EXPLICIT=0
 # depth0-E already_equivalent fall-through (01M9YNFBPRSPXK223V0R138HF2): set to 1 by
 # retry_noop when the PARTNER seat's re-dispatch also answered no_op with kind
 # already_equivalent (the rail's evidence-backed verdict that the base carries the
@@ -379,8 +402,9 @@ while [ $# -gt 0 ]; do
     --impl-runner)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_RUNNER="$2"; shift 2 ;;
     --impl-endpoint) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_ENDPOINT="$2"; shift 2 ;;
     --impl-model)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_MODEL="$2"; shift 2 ;;
-    --review-runner) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_RUNNER="$2"; shift 2 ;;
+    --review-runner) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_RUNNER="$2"; REVIEW_RUNNER_EXPLICIT=1; shift 2 ;;
     --review-model)  [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_MODEL="$2"; shift 2 ;;
+    --review-endpoint) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_ENDPOINT="$2"; shift 2 ;;
     --base)          [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; BASE="$2"; shift 2 ;;
     --approved-sha)  [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; APPROVED_SHA="$2"; shift 2 ;;
     --out)           [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; OUT="$2"; shift 2 ;;
@@ -426,6 +450,13 @@ if [ "$FROM_BRANCH" -eq 1 ]; then
     echo "ticket-run: --from-branch skips the impl step; --impl-runner/--impl-model are not accepted with it" >&2
     exit 2
   fi
+fi
+# --review-endpoint is the endpoint of an EXPLICITLY named reviewer seat: alone there is
+# nothing to attach it to (a table-resolved seat carries its own), so refuse like other
+# flag misuse — exit 2, before any step runs.
+if [ -n "$REVIEW_ENDPOINT" ] && [ -z "$REVIEW_RUNNER" ]; then
+  echo "ticket-run: --review-endpoint requires --review-runner" >&2
+  exit 2
 fi
 [ -f "$BRIEF" ] && [ -r "$BRIEF" ] || { echo "ticket-run: brief not readable: $BRIEF" >&2; exit 2; }
 [ -d "$REPO_ROOT" ] || { echo "ticket-run: repo-root not a directory: $REPO_ROOT" >&2; exit 2; }
@@ -1013,6 +1044,43 @@ fixcap_family() { # <engine> -> family id ('' when the engine is empty)
 }
 fixcap_review_family() { fixcap_family "${REVIEW_MODEL:-${REVIEW_RUNNER:-}}"; }
 fixcap_impl_family() { fixcap_family "${IMPL_ACTUAL_MODEL:-${IMPL_ACTUAL_RUNNER:-${IMPL_MODEL:-${IMPL_RUNNER:-}}}}"; }
+
+# 指定審查者時，每一次送審前都要比對實際交件的引擎 (Fleet-Task 01MAGKNZE7THCFNBPGSJGBTV01).
+# pinned_selfreview — true when the CALLER-PINNED reviewer (REVIEW_RUNNER_EXPLICIT=1) is the
+# same engine as the one that ACTUALLY submitted the implementer's work: IMPL_ACTUAL_MODEL
+# (the seat the last dispatch really rode; the requested IMPL_MODEL when the rail echoes no
+# model) equals the review model STRING, or both sides' families are KNOWN and equal. The
+# family comes from fixcap_family / fixcap_review_family (lib/stage-write.js familyOfEngine —
+# the one map this script already uses), never a local table. A family either side fails to
+# resolve is NOT evidence of a match, so an unknown family can no longer silently count as
+# "different" — only the string comparison decides there. The relation lands in
+# PINNED_SELFREVIEW_WHY ("SAME model" | "SAME family (<id>)") for the reason lines;
+# pinned_selfreview_note prints it as the one stderr line every refusal carries.
+pinned_selfreview() {
+  [ "$REVIEW_RUNNER_EXPLICIT" -eq 1 ] || return 1
+  local impl_model="${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}"
+  local review_model="${REVIEW_MODEL:-${REVIEW_RUNNER:-}}"
+  [ -n "$impl_model" ] && [ -n "$review_model" ] || return 1
+  if [ "$impl_model" = "$review_model" ]; then
+    PINNED_SELFREVIEW_WHY="SAME model"
+    return 0
+  fi
+  local impl_fam review_fam
+  impl_fam="$(fixcap_family "$impl_model")"
+  review_fam="$(fixcap_review_family)"
+  if [ -n "$impl_fam" ] && [ "$impl_fam" != unknown ] \
+     && [ -n "$review_fam" ] && [ "$review_fam" != unknown ] \
+     && [ "$impl_fam" = "$review_fam" ]; then
+    PINNED_SELFREVIEW_WHY="SAME family (${impl_fam})"
+    return 0
+  fi
+  return 1
+}
+pinned_selfreview_note() { # <consequence> — one stderr line: reviewer model, impl model, relation
+  printf 'ticket-run: pinned reviewer %s would review its own work: implementer model %s is the %s — %s\n' \
+    "${REVIEW_MODEL:-${REVIEW_RUNNER:-}}" "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}" \
+    "$PINNED_SELFREVIEW_WHY" "$1" >&2
+}
 
 # Round N's implementer seat: resolve-dispatch's implementer row, minus every seat the run
 # has ALREADY dispatched on (the 4th argument: one "runner<TAB>model" row per dispatched
@@ -1842,13 +1910,27 @@ review_pool() {
     });'
 }
 
+# 指定審查者時，派出之前先擋掉會自審的組合 (Fleet-Task 01MAGKNZE7THCFNBPGSJGBTV01): a
+# caller-pinned reviewer on the SAME family (or the SAME model string) as the seat about to
+# implement is a self-review before anything starts — refuse with exit 2 and nothing
+# dispatched, dry-run included (the block below never prints a launch for a refused run).
+# --from-branch skips the impl dispatch, so the pre-dispatch refusal does not apply to it;
+# the review-time guards below still check what actually gets submitted there.
+# pinned-selfreview-a-begin (the routing test's negative control deletes this block)
+if [ "$FROM_BRANCH" -ne 1 ] && pinned_selfreview; then
+  pinned_selfreview_note "nothing dispatched"
+  exit 2
+fi
+# pinned-selfreview-a-end
+
 # ---- dry-run: print the commands to stderr, execute nothing ----
 # (stdout stays reserved for the terminal-state JSON, so the caller can pipe it.)
 if [ "$DRY_RUN" -eq 1 ]; then
   # The seat the review would ride: the flag when given, else the resolve-dispatch table's
   # reviewer seat (the real run resolves it the same way — the dry-run line must show what
-  # the launch would actually carry, not an empty --runner).
-  DRY_REVIEW_RUNNER="$REVIEW_RUNNER" ; DRY_REVIEW_MODEL="$REVIEW_MODEL" ; DRY_REVIEW_ENDPOINT=""
+  # the launch would actually carry, not an empty --runner). An explicit --review-endpoint
+  # shows too: with an explicit --review-runner the real run carries it verbatim.
+  DRY_REVIEW_RUNNER="$REVIEW_RUNNER" ; DRY_REVIEW_MODEL="$REVIEW_MODEL" ; DRY_REVIEW_ENDPOINT="${REVIEW_ENDPOINT:-}"
   if [ -z "$DRY_REVIEW_RUNNER" ]; then
     DRY_REVIEW_SEAT="$(review_pool | sed -n '1p')" || DRY_REVIEW_SEAT=""
     if [ -n "$DRY_REVIEW_SEAT" ]; then
@@ -2906,6 +2988,19 @@ if [ ! -s "${DIFF_FILE:-}" ]; then
   record_step "review" "skipped" "" "" "$(now_iso)" "$(now_iso)"
   escalate_finish '{"detail":{"reason":"review diff is empty (0 files)"}}'
 fi
+# 指定審查者時，送審前比對實際交件的引擎 (Fleet-Task 01MAGKNZE7THCFNBPGSJGBTV01): the seat
+# that actually submitted round 1 — a no_op partner handoff included, IMPL_ACTUAL_MODEL —
+# must not be the pinned reviewer's own family or model. Escalate instead of spending the
+# round on a self-review.
+# pinned-selfreview-b-begin (the routing test's negative control deletes this block)
+if pinned_selfreview; then
+  pinned_selfreview_note "escalating instead of a self-review"
+  escalate_finish "$(node -e '
+    const [im, rm, why] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({detail:{reason:"pinned reviewer " + rm + " would review its own work: implementer model " + im + " is the " + why,implementer_model:im||null,reviewer_model:rm||null}}));
+  ' "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}" "${REVIEW_MODEL:-${REVIEW_RUNNER:-}}" "$PINNED_SELFREVIEW_WHY")"
+fi
+# pinned-selfreview-b-end
 REVIEW_STDOUT="$(mktemp -t ticket-run-review-XXXXXX.out)"
 review_with_retry "$REVIEW_LOG" "$REVIEW_STDOUT"
 LAST_REVIEW="$(review_receipt_path "$VERDICT")"
@@ -3034,10 +3129,34 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
       process.stdout.write(JSON.stringify({detail:{review_rc:Number(rc),verdict:verdict||null,review_log:log,reason:"no next implementer engine from resolve-dispatch"}}));
     ' "$REVIEW_RC" "$VERDICT" "$REVIEW_LOG")"
   fi
+  # 指定審查者時，第 2 輪的實作者不得與審查者同家族 (Fleet-Task 01MAGKNZE7THCFNBPGSJGBTV01).
+  # A caller-pinned reviewer seat (--review-runner) rides EVERY round by design, so the only
+  # thing standing between the ticket and "the implementer reviews its own work" is the
+  # implementer half: when the walk's answer is a KNOWN family equal to the PINNED reviewer's
+  # family, that seat would self-review and merge — discard it here (FIXCAP_ENGINE_SEAT="")
+  # and let the existing escalation below fire. The walk's own leave-family filter cannot do
+  # this job: it leaves the IMPLEMENTER's family, never the reviewer's. Family comes from
+  # fixcap_family (lib/stage-write.js familyOfEngine — the one map this script already uses),
+  # never a local table. Without a pinned reviewer the ladder switches the reviewer itself,
+  # so REVIEW_RUNNER_EXPLICIT=0 skips the guard and nothing changes.
+  # selfreview-guard-begin (the routing test's negative control deletes this block)
+  if [ "$REVIEW_RUNNER_EXPLICIT" -eq 1 ] && [ -n "$FIXCAP_ENGINE_SEAT" ]; then
+    FIXCAP_SELFREVIEW_IMPL_FAMILY="$(fixcap_family "$(printf '%s' "$FIXCAP_ENGINE_SEAT" | cut -f2)")"
+    FIXCAP_SELFREVIEW_REVIEW_FAMILY="$(fixcap_review_family)"
+    if [ -n "$FIXCAP_SELFREVIEW_IMPL_FAMILY" ] && [ "$FIXCAP_SELFREVIEW_IMPL_FAMILY" != unknown ] \
+       && [ "$FIXCAP_SELFREVIEW_IMPL_FAMILY" = "$FIXCAP_SELFREVIEW_REVIEW_FAMILY" ]; then
+      IFS=$'\t' read -r FIXCAP_SELFREVIEW_R FIXCAP_SELFREVIEW_M _ <<< "$FIXCAP_ENGINE_SEAT"
+      printf '%s\n' "ticket-run: round-2 implementer ${FIXCAP_SELFREVIEW_R}/${FIXCAP_SELFREVIEW_M} is the SAME family (${FIXCAP_SELFREVIEW_IMPL_FAMILY}) as the pinned reviewer ${REVIEW_RUNNER:-}/${REVIEW_MODEL:-} — escalating instead of a self-review" >&2
+      FIXCAP_ENGINE_SEAT=""
+    fi
+  fi
+  # selfreview-guard-end
   # 第 2 輪必須同時換審查者家族與 implementer 引擎. Either side unresolved is the escalation
   # case the plan names (無合格異家族 reviewer／implementer): write the typed wait and stop,
-  # never spend a round re-judging the same family.
-  if [ -z "$FIXCAP_REVIEWER_SEAT" ] || [ -z "$FIXCAP_ENGINE_SEAT" ]; then
+  # never spend a round re-judging the same family. An EXPLICITLY pinned reviewer seat
+  # (--review-runner) is the one exception to the reviewer half: the caller named the
+  # reviewer, so no different-family seat needs to resolve and the seat check is void.
+  if { [ -z "$FIXCAP_REVIEWER_SEAT" ] && [ "$REVIEW_RUNNER_EXPLICIT" -eq 0 ]; } || [ -z "$FIXCAP_ENGINE_SEAT" ]; then
     escalate_finish "$(node -e '
       const [rv, en, rf, ef] = process.argv.slice(1);
       process.stdout.write(JSON.stringify({detail:{
@@ -3047,8 +3166,13 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
     ' "$FIXCAP_REVIEWER_SEAT" "$FIXCAP_ENGINE_SEAT" "$FIXCAP_FROM_REVIEW_FAMILY" "$FIXCAP_FROM_IMPL_FAMILY")"
   fi
   # The reviewer seat rides the round-2 review; the implementer engine rides the dispatch.
-  IFS=$'\t' read -r FIXCAP_R2_RUNNER FIXCAP_R2_MODEL FIXCAP_R2_ENDPOINT <<< "$FIXCAP_REVIEWER_SEAT"
-  REVIEW_RUNNER="$FIXCAP_R2_RUNNER" ; REVIEW_MODEL="$FIXCAP_R2_MODEL" ; REVIEW_ENDPOINT="$FIXCAP_R2_ENDPOINT"
+  # An explicitly pinned seat (--review-runner) is the one exception to the switch: the
+  # same seat — runner, model AND endpoint — rides every round, so the ladder's resolved
+  # seat is only applied when the caller did not name one.
+  if [ "$REVIEW_RUNNER_EXPLICIT" -eq 0 ]; then
+    IFS=$'\t' read -r FIXCAP_R2_RUNNER FIXCAP_R2_MODEL FIXCAP_R2_ENDPOINT <<< "$FIXCAP_REVIEWER_SEAT"
+    REVIEW_RUNNER="$FIXCAP_R2_RUNNER" ; REVIEW_MODEL="$FIXCAP_R2_MODEL" ; REVIEW_ENDPOINT="$FIXCAP_R2_ENDPOINT"
+  fi
   IFS=$'\t' read -r NEXT_RUNNER NEXT_MODEL NEXT_ENDPOINT <<< "$FIXCAP_ENGINE_SEAT"
   BRIEF2="$(mktemp -t ticket-run-brief-r2-XXXXXX.txt)"
   {
@@ -3184,6 +3308,19 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
     escalate_finish '{"detail":{"reason":"review diff is empty (0 files)"}}'
   fi
   REVIEW_STDOUT_R2="$(mktemp -t ticket-run-review-r2-XXXXXX.out)"
+  # 指定審查者時，送審前比對實際交件的引擎 (Fleet-Task 01MAGKNZE7THCFNBPGSJGBTV01): the
+  # round-2 seat guard above only judges the seat the WALK picked — the no_op partner
+  # handoff (retry_noop) can still land the round on a seat the pinned reviewer would
+  # judge as its own. Check the seat that ACTUALLY submitted (IMPL_ACTUAL_MODEL) too.
+  # pinned-selfreview-c-begin (the routing test's negative control deletes this block)
+  if pinned_selfreview; then
+    pinned_selfreview_note "escalating instead of a self-review"
+    escalate_finish "$(node -e '
+      const [im, rm, why] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{reason:"pinned reviewer " + rm + " would review its own work: implementer model " + im + " is the " + why,implementer_model:im||null,reviewer_model:rm||null}}));
+    ' "${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}" "${REVIEW_MODEL:-${REVIEW_RUNNER:-}}" "$PINNED_SELFREVIEW_WHY")"
+  fi
+  # pinned-selfreview-c-end
   review_with_retry "$REVIEW_LOG_R2" "$REVIEW_STDOUT_R2"
   if review_passed; then
     REVIEW_STEP_STATUS="ok_r2"

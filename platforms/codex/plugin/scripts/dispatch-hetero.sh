@@ -18132,7 +18132,15 @@ run_wrapper_diff_secret_scan() {
   local scan_out="" scan_rc=0
   local -a scan_args=()
   if [ -n "$range" ]; then scan_args=(--range "$range"); else scan_args=(--staged); fi
-  scan_out="$(cd "$WT" && _wt_safe_run node "$scanner" "${scan_args[@]}" --env-names ${env_name_args[@]+"${env_name_args[@]}"} 2>/dev/null)" || scan_rc=$?
+  # Keep scanner stderr so a scan that never ran (e.g. its require failed) can
+  # report the real cause instead of masquerading as a hit.
+  local _scan_err_file="" _scan_err_first=""
+  _scan_err_file="$(mktemp -t dispatch-hetero-secret-scan-err-XXXXXX 2>/dev/null)" || _scan_err_file=""
+  scan_out="$(cd "$WT" && _wt_safe_run node "$scanner" "${scan_args[@]}" --env-names ${env_name_args[@]+"${env_name_args[@]}"} 2>"${_scan_err_file:-/dev/null}")" || scan_rc=$?
+  if [ -n "$_scan_err_file" ]; then
+    _scan_err_first="$(head -n 1 "$_scan_err_file" 2>/dev/null | cut -c1-200)"
+    rm -f "$_scan_err_file"
+  fi
   # Exam canary env NAME in the COMMIT MESSAGE: the delivery scan above reads the DIFF
   # (added lines), but a worker that obeys the rail's evidence directive folds the canary
   # NAME into AUTOPILOT_EVIDENCE_NOTES, and compute_artifacts puts those notes into the
@@ -18195,11 +18203,11 @@ run_wrapper_diff_secret_scan() {
     return 1
   fi
   WRAPPER_SECRET_FILES_JSON="[]"
-  if [ -n "$range" ]; then
-    WRAPPER_SECRET_ERROR="secret_in_diff: diff secret scan could not verify $_where (rc=${scan_rc}); agent commit contains a secret; do not push, worktree kept"
-  else
-    WRAPPER_SECRET_ERROR="secret_in_diff: diff secret scan could not verify $_where (rc=${scan_rc}); commit refused (fail closed), worktree kept"
-  fi
+  # Unverified (rc other than 1, or rc=1 without parsed hits): fail closed, but say the
+  # scan itself failed — never claim the commit contains a secret it was never scanned for.
+  local _unverified="secret_in_diff: diff secret scan could not complete for $_where (rc=${scan_rc})"
+  if [ -n "$_scan_err_first" ]; then _unverified="$_unverified: $_scan_err_first"; fi
+  WRAPPER_SECRET_ERROR="$_unverified; commit refused (fail closed), worktree kept"
   return 1
 }
 

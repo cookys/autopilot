@@ -74,6 +74,16 @@ case "$MODE" in
     git add ok.txt
     git -c user.email=t@t -c user.name=t commit -q -m "worker commit"
     ;;
+  # Self-commit a clean file, then a fake secret: the range scan must report a
+  # real hit (contains a secret), not a scan failure.
+  secretfile)
+    # Fake token assembled at runtime so this test file itself stays clean
+    # under the secret patterns it exercises. One line, so the prefix plus
+    # 36 chars stay on a single added line the scanner reads.
+    { printf 'token=%s' 'gh''p_'; head -c 36 /dev/zero | tr '\0' 'x'; printf '\n'; } > secret.txt
+    git add secret.txt
+    git -c user.email=t@t -c user.name=t commit -q -m "worker secret commit"
+    ;;
 esac
 exit 0
 EOF
@@ -148,7 +158,9 @@ assert_not_contains "$JSON" "main_checkout_mutated" "positive2: not main_checkou
 # so the rejection disappears.
 TREE="$TEST_TMP/tree-stale"
 mkdir -p "$TREE"
+mkdir -p "$TREE/hooks"
 cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$TREE/"
+cp -a "$REPO_ROOT/hooks/_shared" "$TREE/hooks/"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TREE/scripts/dispatch-hetero.sh" \
   's/GROK_BOUNDARY_SCOPE=ownproc/GROK_BOUNDARY_SCOPE=allcheckout/'
 reset_ready_file() { :; }
@@ -171,7 +183,9 @@ assert_contains "$(manifest_json_field "$JSON" boundary_reason)" "main checkout 
 # Negative control: attribution off. The same foreign merge rejects again.
 TREE="$TEST_TMP/tree-mut"
 mkdir -p "$TREE"
+mkdir -p "$TREE/hooks"
 cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$TREE/"
+cp -a "$REPO_ROOT/hooks/_shared" "$TREE/hooks/"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TREE/scripts/dispatch-hetero.sh" \
   's/GROK_BOUNDARY_SCOPE=ownproc/GROK_BOUNDARY_SCOPE=allcheckout/'
 OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-foreign-mut foreign)"
@@ -189,7 +203,9 @@ assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "chdir: relative writ
 assert_contains "$JSON" "main_checkout_mutated" "chdir: boundary_code main_checkout_mutated"
 TREE="$TEST_TMP/tree-chdir"
 mkdir -p "$TREE"
+mkdir -p "$TREE/hooks"
 cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$TREE/"
+cp -a "$REPO_ROOT/hooks/_shared" "$TREE/hooks/"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TREE/scripts/dispatch-hetero.sh" \
   's/trace=chdir,fchdir/trace=fchdir/'
 OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-chdir-mut chdirwrite)"
@@ -502,7 +518,9 @@ assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "link: hardlink into 
 assert_contains "$JSON" "main_checkout_mutated" "link: boundary_code main_checkout_mutated"
 TREE="$TEST_TMP/tree-linktrace"
 mkdir -p "$TREE"
+mkdir -p "$TREE/hooks"
 cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$TREE/"
+cp -a "$REPO_ROOT/hooks/_shared" "$TREE/hooks/"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$TREE/scripts/dispatch-hetero.sh" \
   's/,link,linkat/,linkat/'
 rm -f "$SBX/owned-by-link.txt" # the traced run above left the name behind; link(2) would fail EEXIST
@@ -517,5 +535,26 @@ JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "procroot: missing JSON: $OUT"
 assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "procroot: /proc/self/root write is boundary_rejected (err=$(json_get "$JSON" error))"
 assert_contains "$JSON" "main_checkout_mutated" "procroot: boundary_code main_checkout_mutated"
+
+# Secret scan that never ran (copy tree without hooks/_shared, so
+# secret-scan-diff.js cannot require ../hooks/_shared/secret-patterns): the
+# round is still refused as secret_in_diff, but the error must say the scan
+# could not complete — never that the commit contains a secret.
+TREE="$TEST_TMP/tree-noscan"
+mkdir -p "$TREE"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$TREE/"
+OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-noscan foreign)"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "scan-unavailable: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "secret_in_diff" "scan-unavailable: scanner that never ran still refuses the round (err=$(json_get "$JSON" error))"
+assert_contains "$(json_get "$JSON" error)" "could not" "scan-unavailable: error states the scan did not complete (err=$(json_get "$JSON" error))"
+assert_not_contains "$(json_get "$JSON" error)" "contains a secret" "scan-unavailable: error must not claim a secret (err=$(json_get "$JSON" error))"
+
+# A real hit in the committed range keeps the original verdict wording.
+OUT="$(run_dispatch "$SCRIPT" feat/grok-secret secretfile)"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "secret-hit: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "secret_in_diff" "secret-hit: a real hit is secret_in_diff (err=$(json_get "$JSON" error))"
+assert_contains "$(json_get "$JSON" error)" "contains a secret" "secret-hit: real hit keeps contains a secret (err=$(json_get "$JSON" error))"
 
 finalize_test

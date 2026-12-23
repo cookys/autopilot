@@ -3683,11 +3683,11 @@ check_session_mode_gate() {
   # file, invalid, or active — the same first-offender-wins order as the per-marker loop.
   local -a marker_results=()
   mapfile -d '' -t marker_results < <(
-    node - "$normalized_repo" "${markers[@]}" <<'NODE' 2>/dev/null
+    node - "$normalized_repo" "${CLAUDE_CODE_SESSION_ID:-}" "${markers[@]}" <<'NODE' 2>/dev/null
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const [repo, ...files] = process.argv.slice(2);
+const [repo, ownSessionId, ...files] = process.argv.slice(2);
 for (const file of files) {
   let status = 'OK';
   let text;
@@ -3715,7 +3715,13 @@ for (const file of files) {
     }
     if (expiresAt <= Date.now()
         || path.resolve(data.repo_root) !== path.resolve(repo)
-        || (data.level !== 'l5' && data.level !== 'l6')) {
+        || (data.level !== 'l5' && data.level !== 'l6')
+        // Another seat's live marker: when this dispatch knows its own
+        // session id and the marker belongs to neither it nor its parent,
+        // the marker does not gate this dispatch. Unset own id (no
+        // CLAUDE_CODE_SESSION_ID) keeps the fail-closed behaviour.
+        || (ownSessionId && data.session_id !== ownSessionId
+            && data.parent_session_id !== ownSessionId)) {
       text = 'INACTIVE';
     } else {
       text = `ACTIVE:${data.level}`;
@@ -10216,43 +10222,39 @@ process.stdin.on("end", () => {
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate task id missing"}]}'
     return 1
   fi
-  timeout "$(( ${VERIFY_TIMEOUT:-1800} + 30 ))" "$fleet_bin" watch --task "$task_id" --timeout "${VERIFY_TIMEOUT:-1800}" >/dev/null 2>&1 || true
-  rc=0
-  offload_capture timeout 60 "$fleet_bin" task show "$task_id" --json || rc=$?
-  out="${OFFLOAD_CAP_OUT:-}"
-  gate_rc="$(printf '%s' "$out" | node -e '
-let s = "";
-process.stdin.on("data", (d) => { s += d; });
-process.stdin.on("end", () => {
-  // Read ONLY the comments of the task document. The task body embeds payload.commands,
-  // so a command line containing the literal "[ctl-gate] rc=0" is DATA and must not
-  // be mistaken for the verdict. The verdict is the LAST comment line that is
-  // EXACTLY "[ctl-gate] rc=<n>" (the intake posts exactly one such line per run).
-  let doc = null;
-  try { doc = JSON.parse(s); } catch {}
-  if (!doc || typeof doc !== "object") {
-    for (const line of String(s).split("\n")) {
-      const t = line.trim();
-      if (t.startsWith("{") && t.endsWith("}")) {
-        try { const j = JSON.parse(t); if (j && typeof j === "object") { doc = j; break; } } catch {}
-      }
-    }
-  }
-  if (!doc || typeof doc !== "object") return;
-  const task = doc.task && typeof doc.task === "object" ? doc.task : doc;
-  const comments = Array.isArray(task.comments) ? task.comments : [];
-  let verdict = null;
-  for (const c of comments) {
-    const t = typeof c === "string" ? c : (c && typeof c === "object" ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : "");
-    const m = String(t).trim().match(/^\[ctl-gate\] rc=([0-9]+)$/);
-    if (m) verdict = m[1];
-  }
-  if (verdict !== null) process.stdout.write(verdict);
-});' 2>/dev/null)" || gate_rc=""
-  if [ "$rc" -ne 0 ] || [ -z "$gate_rc" ]; then
+  # Poll `fleet task show` for the [ctl-gate] verdict comment (the shared
+  # offload_wait_for_task wait; `fleet watch --task` is not a real fleet
+  # usage). A terminal task state without a verdict is a failure with the
+  # remote's reason in the failure record, never a pass.
+  local _gate_bound="${VERIFY_TIMEOUT:-1800}"
+  [[ "$_gate_bound" =~ ^[1-9][0-9]*$ ]] || _gate_bound=1800
+  _gate_rc=0
+  offload_wait_for_task "$fleet_bin" "$task_id" "$_gate_bound" "ctl_gate" || _gate_rc=$?
+  if [ "$_gate_rc" -eq 2 ]; then
+    # Terminal state without a verdict, or 3 consecutive unreadable reads:
+    # a failure whose tail carries the remote's reason / first fleet error —
+    # never a pass, never a local fallback.
+    local _gate_tail="ctl gate task ${task_id} ended in terminal state ${OFFLOAD_WAIT_STATE:-unknown} without a [ctl-gate] verdict${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}"
+    [ -n "${OFFLOAD_WAIT_ERROR:-}" ] && _gate_tail="ctl gate task show failed 3 times in a row: ${OFFLOAD_WAIT_ERROR}"
+    printf '%s\n' "dispatch-hetero: ctl gate task ${task_id} failed (state=${OFFLOAD_WAIT_STATE:-unknown}); not running gates locally" >&2
+    ctl_gate_tip_unpublish
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:1,duration_s:0,tail:process.argv[3]}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}" "$_gate_tail")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  if [ "$_gate_rc" -ne 0 ]; then
     printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
     ctl_gate_tip_unpublish
-    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  offload_parse_task_doc "${OFFLOAD_WAIT_DOC:-}"
+  gate_rc="${CTL_GATE_RC:-}"
+  if [ -z "$gate_rc" ]; then
+    printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
+    ctl_gate_tip_unpublish
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
     return 1
   fi
@@ -10896,8 +10898,8 @@ fi
 #     treated as unset), the dispatch does NOT run locally. This branch runs BEFORE any
 #     local side effect: no mktemp scratch, no resolve-repo-placement.js (which mkdirs
 #     .claude/worktrees), no branch, no runner. It builds a structured payload, sends it
-#     to the target seat as a fleet task, waits with `fleet watch` (the repo's only
-#     sanctioned wait — no polling, no sleep loops) for the executor's
+#     to the target seat as a fleet task, polls `fleet task show` (bounded, see
+#     offload_wait_for_task) for the executor's
 #     `[offload:json] <ref>` comment on that task, reads this round's terminal receipt
 #     line `[dispatch:<role>] <run_id> <status> sha=<sha> log=<path|->` from the same
 #     task, fetches the candidate branch back from origin WITHOUT force, asserts the
@@ -10935,7 +10937,7 @@ fi
 #       "hard": "<spec>|null"                // string|null; --hard-timeout as given
 #     },
 #     "wall_seconds": N,                     // int; the ctl-side watch upper bound (contract wall when a strict contract
-#                                            //   named one, else the normalized wall timeout) — the `fleet watch --timeout` value
+#                                            //   named one, else the normalized wall timeout) — the offload wait upper bound
 #     "brief": "<text>",                     // string; the brief text, INLINE only when <= 60000 bytes
 #     "brief_ref": "<sha256>|null",          // string|null; `fleet upload` artifact ref when the brief is larger than 60000 bytes
 #                                            //   (never a truncated body — invariant 4: contract is the prompt)
@@ -11041,7 +11043,7 @@ process.stdin.on("end", () => {
   return 0
 }
 
-# The wall upper bound for the ctl-side `fleet watch`: the contract wall when a strict
+# The wall upper bound for the ctl-side offload wait: the contract wall when a strict
 # contract named one (TIMEOUT_SOURCE=contract_wall), else the normalized wall timeout.
 offload_wall_seconds() {
   local secs=""
@@ -11055,7 +11057,215 @@ offload_wall_seconds() {
   printf '%s' "$secs"
 }
 
-# One stderr line naming the wait; the watch itself is `fleet watch` (never a poll loop).
+# The offload poll interval, in seconds: fixed 20s between task reads
+# (AUTOPILOT_OFFLOAD_POLL_SECONDS shortens it for tests; minimum 1s). The poll
+# is the sanctioned ctl-side wait: `fleet watch --task` is not a real fleet
+# usage (it fails instantly with "one of --pid, --until-file, --until is
+# required"), so the ctl reads the task and sleeps instead.
+offload_poll_seconds() {
+  local secs="${AUTOPILOT_OFFLOAD_POLL_SECONDS:-20}"
+  [[ "$secs" =~ ^[0-9]+$ ]] || secs=20
+  [ "$secs" -lt 1 ] && secs=1
+  printf '%s' "$secs"
+}
+
+# The OUTER `timeout` for a single `fleet task show` read: the remaining wait
+# budget (bounded by the remaining deadline). Extra grace past the original
+# deadline would let a late artifact land after expiry (MUST-FIX
+# offload-receipt-deadline).
+offload_read_outer_timeout() { # $1 = remaining wait budget (seconds)
+  local secs="${1:-}"
+  [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="540"
+  printf '%s' "$secs"
+}
+
+# offload_wait_for_task — the ONE ctl-side wait for a remote fleet task.
+# Polls `fleet task show <id> --json` until the mode predicate accepts the
+# task's state, or the wait bound expires.
+#   $1 fleet binary  $2 task id  $3 wait bound (seconds)  $4 mode
+# Modes: offload_pair — accept when the terminal receipt line and the
+#   [offload:json] ref are both present, or when the receipt status is
+#   declined (the caller then refuses offload_remote_failed); ctl_gate —
+#   accept when a [ctl-gate] rc=<n> comment is present.
+# # Sets OFFLOAD_WAIT_DOC (raw stdout of the last successful read, warning
+# lines included), OFFLOAD_WAIT_STATE (the task's state, '' when unreadable),
+# OFFLOAD_WAIT_REASON (the last decline reason / last non-receipt comment's
+# first line, '' when none), OFFLOAD_WAIT_READS (successful-read count),
+# OFFLOAD_WAIT_ERROR (first line of fleet's error on repeated read failures).
+# Returns 0 when the predicate accepts, 1 when the bound expires without
+# acceptance, 2 when a ctl_gate wait ends in a terminal state without a
+# verdict or in 3 consecutive read failures (the ctl-gate caller turns 2
+# into its own failure record; the offload caller refuses instead).
+# A read that fails (non-zero rc or no JSON from the first '{')
+# is retried after the poll interval; 3 consecutive failures refuse
+# offload_result_unreadable (offload_pair) with the first line of fleet's
+# error. A TERMINAL task state (failed, declined, cancelled, canceled, done,
+# result_reported, expired) whose read still lacks acceptance is re-read at
+# most 2 more times, then refuses offload_remote_failed with the remote's
+# reason (offload_pair) or returns 2 (ctl_gate).
+offload_wait_for_task() {
+  local fleet_bin="$1" task_id="$2" bound="$3" mode="${4:-offload_pair}"
+  local interval deadline now remaining rc=0 consec_fail=0 terminal_rereads=0
+  local show_out="" show_err="" read_rc=0
+  interval="$(offload_poll_seconds)"
+  [[ "$bound" =~ ^[0-9]+$ ]] && [ "$bound" -gt 0 ] || bound=540
+  deadline=$(( $(date +%s) + bound ))
+  OFFLOAD_WAIT_DOC=""; OFFLOAD_WAIT_STATE=""; OFFLOAD_WAIT_REASON=""; OFFLOAD_WAIT_READS=0; OFFLOAD_WAIT_ERROR=""
+  while :; do
+    now="$(date +%s)"
+    remaining=$((deadline - now))
+    [ "$remaining" -lt 1 ] && return 1
+    offload_capture timeout "$(offload_read_outer_timeout "$remaining")" "$fleet_bin" task show "$task_id" --json || read_rc=$?
+    show_out="${OFFLOAD_CAP_OUT:-}"; show_err="${OFFLOAD_CAP_ERR:-}"
+    if [ "$read_rc" -ne 0 ] || ! printf '%s' "$show_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  const i = s.indexOf("{");
+  if (i < 0) process.exit(1);
+  try { const j = JSON.parse(s.slice(i)); process.exit(j && typeof j === "object" ? 0 : 1); }
+  catch { process.exit(1); }
+});' 2>/dev/null; then
+      consec_fail=$((consec_fail + 1))
+      if [ "$consec_fail" -ge 3 ]; then
+        OFFLOAD_WAIT_ERROR="$(printf '%s' "${show_err:-$show_out}" | head -n 1)"
+        if [ "$mode" = "ctl_gate" ]; then return 2; fi
+        offload_refuse "offload_result_unreadable" "fleet task show ${task_id} failed ${consec_fail} times in a row (last rc=${read_rc}): $OFFLOAD_WAIT_ERROR"
+      fi
+    else
+      consec_fail=0
+      OFFLOAD_WAIT_DOC="$show_out"
+      OFFLOAD_WAIT_READS=$((OFFLOAD_WAIT_READS + 1))
+      OFFLOAD_WAIT_STATE="$(printf '%s' "$show_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  try { const j = JSON.parse(s.slice(s.indexOf("{"))); const t = (j && typeof j.task === "object" && j.task !== null) ? j.task : j; process.stdout.write(String((t && t.state) || (t && t.status) || "")); } catch {}
+});' 2>/dev/null)"
+      OFFLOAD_WAIT_REASON="$(printf '%s' "$show_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let doc;
+  try { doc = JSON.parse(s.slice(s.indexOf("{"))); } catch { return; }
+  const t = (doc && typeof doc.task === "object" && doc.task !== null) ? doc.task : doc;
+  const comments = Array.isArray(t.comments) ? t.comments : [];
+  const texts = comments.map((c) => typeof c === "string" ? c : ((c && typeof c === "object") ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : ""));
+  const decl = texts.filter((x) => x.trim().startsWith("offload-intake declined:"));
+  let reason = decl.length ? decl[decl.length - 1].trim() : "";
+  if (!reason) {
+    for (let i = texts.length - 1; i >= 0; i--) {
+      const x = texts[i].trim();
+      if (!x) continue;
+      if (x.startsWith("[dispatch:") || x.startsWith("[offload:json]") || x.startsWith("[ctl-gate]")) continue;
+      reason = x.split("\n").map((l) => l.trim()).find(Boolean) || "";
+      break;
+    }
+  }
+  process.stdout.write(reason.slice(0, 300));
+});' 2>/dev/null)"
+      if printf '%s' "$show_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let doc;
+  try { doc = JSON.parse(s.slice(s.indexOf("{"))); } catch { process.exit(1); }
+  const t = (doc && typeof doc.task === "object" && doc.task !== null) ? doc.task : doc;
+  const comments = Array.isArray(t.comments) ? t.comments : [];
+  const texts = comments.map((c) => typeof c === "string" ? c : ((c && typeof c === "object") ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : ""));
+  if (process.argv[1] === "ctl_gate") {
+    process.exit(texts.some((x) => /^\[ctl-gate\] rc=[0-9]+$/.test(x.trim())) ? 0 : 1);
+  }
+  const lines = [];
+  if (typeof t.progress === "string" && t.progress.trim()) for (const l of t.progress.split("\n")) if (l.trim()) lines.push(l);
+  for (const x of texts) if (x.trim()) lines.push(x);
+  const receipt = lines.filter((x) => /^\s*\[dispatch:[^\]]+\]/.test(x)).pop() || "";
+  const ref = texts.filter((x) => x.trim().startsWith("[offload:json]")).pop() || "";
+  const m = ref.trim().match(/\b[0-9a-f]{64}\b/);
+  if (receipt && m) process.exit(0);
+  if (/^\[dispatch:[^\]]+\]\s+\S+\s+declined(\s|$)/.test(receipt.trim())) process.exit(0);
+  process.exit(1);
+});' "$mode" 2>/dev/null; then
+        return 0
+      fi
+      case "$OFFLOAD_WAIT_STATE" in
+        failed|declined|cancelled|canceled|done|result_reported|expired)
+          if [ "$terminal_rereads" -ge 2 ]; then
+            if [ "$mode" = "ctl_gate" ]; then return 2; fi
+            offload_refuse "offload_remote_failed" "offload task ${task_id} ended in terminal state ${OFFLOAD_WAIT_STATE} without the expected result${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}"
+          fi
+          terminal_rereads=$((terminal_rereads + 1))
+          ;;
+      esac
+    fi
+    now="$(date +%s)"
+    remaining=$((deadline - now))
+    [ "$remaining" -lt 1 ] && return 1
+    sleep $(( interval < remaining ? interval : remaining ))
+  done
+}
+
+# Parse a task-show document: extract the last [dispatch:...] receipt line
+# (progress field first, then comments), the last [offload:json] ref comment,
+# the last [ctl-gate] rc=<n> comment, and the task state. Sets RECEIPT_LINE,
+# ARTIFACT_REF, CTL_GATE_RC and OFFLOAD_WAIT_STATE from $1 (raw stdout).
+offload_parse_task_doc() {
+  local doc_out="$1"
+  RECEIPT_LINE=""; ARTIFACT_REF=""; CTL_GATE_RC=""
+  if [ -z "$doc_out" ]; then return 0; fi
+  RECEIPT_LINE="$(printf '%s' "$doc_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let task;
+  try { task = JSON.parse(s.slice(s.indexOf("{"))); } catch { return; }
+  const t = task && typeof task.task === "object" && task.task !== null ? task.task : task;
+  const lines = [];
+  if (t && typeof t.progress === "string" && t.progress.trim()) {
+    for (const l of t.progress.split("\n")) if (l.trim()) lines.push(l);
+  }
+  const comments = t && Array.isArray(t.comments) ? t.comments : [];
+  for (const c of comments) {
+    if (c && typeof c.text === "string" && c.text.trim()) lines.push(c.text);
+    else if (typeof c === "string" && c.trim()) lines.push(c);
+  }
+  const line = lines.filter((x) => /^\s*\[dispatch:[^\]]+\]/.test(x)).pop();
+  if (line) process.stdout.write(line.trim());
+});' 2>/dev/null)"
+  ARTIFACT_REF="$(printf '%s' "$doc_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let task;
+  try { task = JSON.parse(s.slice(s.indexOf("{"))); } catch { return; }
+  const t = task && typeof task.task === "object" && task.task !== null ? task.task : task;
+  const comments = t && Array.isArray(t.comments) ? t.comments : [];
+  const lines = [];
+  for (const c of comments) {
+    if (c && typeof c.text === "string" && c.text.trim()) lines.push(c.text);
+    else if (typeof c === "string" && c.trim()) lines.push(c);
+  }
+  const line = lines.filter((x) => x.trim().startsWith("[offload:json]")).pop();
+  if (line) { const m = line.trim().match(/\b[0-9a-f]{64}\b/); if (m) process.stdout.write(m[0]); }
+});' 2>/dev/null)"
+  CTL_GATE_RC="$(printf '%s' "$doc_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let doc;
+  try { doc = JSON.parse(s.slice(s.indexOf("{"))); } catch { return; }
+  const task = doc && typeof doc.task === "object" && doc.task !== null ? doc.task : doc;
+  const comments = Array.isArray(task.comments) ? task.comments : [];
+  let verdict = null;
+  for (const c of comments) {
+    const t = typeof c === "string" ? c : (c && typeof c === "object" ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : "");
+    const m = String(t).trim().match(/^\[ctl-gate\] rc=([0-9]+)$/);
+    if (m) verdict = m[1];
+  }
+  if (verdict !== null) process.stdout.write(verdict);
+});' 2>/dev/null)"
+}
+# One stderr line naming the wait; the wait itself polls `fleet task show`.
 offload_wait_seconds_bound() {
   # Contract wall when known, else the wall timeout + a 300s courier grace, so an
   # executor that legitimately runs to its wall still gets its artifact through.
@@ -11068,15 +11278,6 @@ offload_wait_seconds_bound() {
     [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="540"
     secs=$((secs + 300))
   fi
-  printf '%s' "$secs"
-}
-
-# The OUTER `timeout` for `fleet watch`: the remaining wait budget. Extra grace
-# past the original deadline would let a late artifact land after expiry
-# (MUST-FIX offload-receipt-deadline).
-offload_watch_outer_timeout() { # $1 = remaining wait budget (seconds)
-  local secs="${1:-}"
-  [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="540"
   printf '%s' "$secs"
 }
 
@@ -11363,7 +11564,7 @@ offload_refuse() { # $1 reason  $2 detail
 }
 
 offload_run() {
-  local fleet_bin task_id out rc=0 payload_file="" result_file="" watch_bound="" watch_outer=""
+  local fleet_bin task_id out rc=0 payload_file="" result_file="" watch_bound=""
   # Refusal accounting state (offload_refuse reads these): the phase the controller is
   # in and the id of the task it created, so a post-submission refusal never certifies
   # zero activity.
@@ -11560,102 +11761,36 @@ process.stdin.on("end", () => {
   rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
   printf 'dispatch-hetero: offload: dispatched to %s as task %s\n' "$OFFLOAD_TARGET" "$task_id" >&2
 
-  # --- wait: fleet watch only (the repo's sanctioned wait; bound = contract wall) ---
-  # Watch and task-show are both capped by the remaining budget to the original
-  # deadline (MUST-FIX offload-receipt-deadline). A watch failure other than the
-  # outer-timeout kill (124) is a warning (the readback still proceeds — the receipt
-  # may already be on the task); ONLY 124 is the offload_wait_timeout refusal.
-  # MUST-FIX offload-receipt-race: a wakeup on the terminal progress update can land
-  # before the separate [offload:json] comment. Keep watching and reading until BOTH
-  # records are present or the original deadline expires — never refuse a healthy
-  # dispatch on the first incomplete read.
+  # --- wait: poll `fleet task show` until the receipt pair lands (bound = contract wall) ---
+  # The poll interval is offload_poll_seconds (20s default); reads stay capped
+  # by the remaining budget to the original deadline (MUST-FIX
+  # offload-receipt-deadline). MUST-FIX offload-receipt-race: the terminal
+  # progress update can land before the separate [offload:json] comment. Keep
+  # polling until BOTH records are present or the original deadline expires —
+  # never refuse a healthy dispatch on the first incomplete read. A terminal
+  # task state without the pair refuses offload_remote_failed (see
+  # offload_wait_for_task).
   watch_bound="$(offload_wait_seconds_bound)"
-  local wait_deadline remaining now
+  local wait_deadline remaining now receipt_line="" artifact_ref=""
   wait_deadline=$(( $(date +%s) + watch_bound ))
-  local receipt_line="" artifact_ref=""
-  while :; do
-    now="$(date +%s)"
-    remaining=$((wait_deadline - now))
-    if [ "$remaining" -lt 1 ]; then
-      break
-    fi
-    watch_outer="$(offload_watch_outer_timeout "$remaining")"
-    rc=0
-    out="$(timeout "$watch_outer" "$fleet_bin" watch --task "$task_id" --timeout "$remaining" 2>&1)" || rc=$?
-    if [ "$rc" -eq 124 ]; then
-      offload_refuse "offload_wait_timeout" "fleet watch on offload task ${task_id} exceeded its bound (${watch_bound}s, outer ${watch_outer}s); the remote run continues within its own limits — trace it on task ${task_id}"
-    elif [ "$rc" -ne 0 ]; then
-      printf 'dispatch-hetero: warn: fleet watch on task %s failed (rc=%s): %s — reading the task anyway\n' \
-        "$task_id" "$rc" "$(printf '%s' "$out" | head -n 1)" >&2
-    fi
-    rc=0
-
-    # --- read the task: terminal receipt line + [offload:json] ref ---
-    now="$(date +%s)"
-    remaining=$((wait_deadline - now))
-    if [ "$remaining" -lt 1 ]; then
-      break
-    fi
-    offload_capture timeout "$remaining" "$fleet_bin" task show "$task_id" --json || rc=$?
-    out="${OFFLOAD_CAP_OUT:-}"
-    if [ "$rc" -ne 0 ]; then
-      offload_refuse "offload_result_unreadable" "fleet task show ${task_id} failed (rc=${rc}): $(printf '%s' "${OFFLOAD_CAP_ERR:-$out}" | head -n 1)"
-    fi
-    if [ -n "${OFFLOAD_CAP_ERR:-}" ]; then
-      printf 'dispatch-hetero: warn: fleet task show stderr: %s\n' "$(printf '%s' "$OFFLOAD_CAP_ERR" | head -n 1)" >&2
-    fi
-    rc=0
-    receipt_line=""
-    artifact_ref=""
-    # The terminal line goes through `fleet task update` (the task's `progress` field); the
-    # [offload:json] ref comment goes through `fleet task comment` (the comments array). Read
-    # both channels so either one landing late is still seen.
-    receipt_line="$(printf '%s' "$out" | node -e '
-let s = "";
-process.stdin.on("data", (d) => { s += d; });
-process.stdin.on("end", () => {
-  let task;
-  try { task = JSON.parse(s); } catch { process.exit(0); }
-  const t = task && typeof task.task === "object" && task.task !== null ? task.task : task;
-  const lines = [];
-  if (t && typeof t.progress === "string" && t.progress.trim()) {
-    for (const l of t.progress.split("\n")) if (l.trim()) lines.push(l);
-  }
-  const comments = t && Array.isArray(t.comments) ? t.comments : [];
-  for (const c of comments) {
-    if (c && typeof c.text === "string" && c.text.trim()) lines.push(c.text);
-  }
-  const line = lines.filter((x) => /^\s*\[dispatch:[^\]]+\]/.test(x)).pop();
-  if (line) process.stdout.write(line.trim());
-});' 2>/dev/null)"
-    artifact_ref="$(printf '%s' "$out" | node -e '
-let s = "";
-process.stdin.on("data", (d) => { s += d; });
-process.stdin.on("end", () => {
-  let task;
-  try { task = JSON.parse(s); } catch { process.exit(0); }
-  const t = task && typeof task.task === "object" && task.task !== null ? task.task : task;
-  const lines = [];
-  const comments = t && Array.isArray(t.comments) ? t.comments : [];
-  for (const c of comments) {
-    if (c && typeof c.text === "string" && c.text.trim()) lines.push(c.text);
-  }
-  const line = lines.filter((x) => x.trim().startsWith("[offload:json]")).pop();
-  if (line) { const m = line.trim().match(/\b[0-9a-f]{64}\b/); if (m) process.stdout.write(m[0]); }
-});' 2>/dev/null)"
-    if [ -n "$receipt_line" ] && [ -n "$artifact_ref" ]; then
-      now="$(date +%s)"
-      remaining=$((wait_deadline - now))
-      if [ "$remaining" -lt 1 ]; then
-        offload_refuse "offload_wait_timeout" "offload task ${task_id} produced the receipt pair after the original deadline (${watch_bound}s); a late artifact is not accepted"
-      fi
-      break
-    fi
-  done
+  if ! offload_wait_for_task "$fleet_bin" "$task_id" "$watch_bound" "offload_pair"; then
+    offload_refuse "offload_wait_timeout" "offload task ${task_id} produced no terminal receipt line / [offload:json] ref within its bound (${watch_bound}s); the remote run continues within its own limits — trace it on task ${task_id}"
+  fi
+  offload_parse_task_doc "${OFFLOAD_WAIT_DOC:-}"
+  receipt_line="${RECEIPT_LINE:-}"; artifact_ref="${ARTIFACT_REF:-}"
   now="$(date +%s)"
   remaining=$((wait_deadline - now))
   if [ "$remaining" -lt 1 ] && [ -n "$receipt_line" ] && [ -n "$artifact_ref" ]; then
     offload_refuse "offload_wait_timeout" "offload task ${task_id} produced the receipt pair after the original deadline (${watch_bound}s); a late artifact is not accepted"
+  fi
+  if [ -n "$receipt_line" ]; then
+    _receipt_status="$(printf '%s' "$receipt_line" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => { const m = String(s).match(/^\[dispatch:[^\]]+\]\s+\S+\s+(\S+)\s/); if (m) process.stdout.write(m[1]); });' 2>/dev/null)"
+    if [ "$_receipt_status" = "declined" ]; then
+      offload_refuse "offload_remote_failed" "offload task ${task_id} was declined by the build host${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}"
+    fi
   fi
   if [ -z "$receipt_line" ] || [ -z "$artifact_ref" ]; then
     offload_refuse "offload_result_unreadable" "offload task ${task_id} carries no terminal receipt line / [offload:json] ref yet (receipt='${receipt_line:-<none>}' ref='${artifact_ref:-<none>}')"

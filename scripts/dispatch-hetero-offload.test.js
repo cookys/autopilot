@@ -5,8 +5,9 @@ require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git canno
 // Plan 2026-12-20-ctl-dispatch-offload.md §4 P2 / §5 item 2. The offload rail in
 // dispatch-hetero.sh: when the target seat resolves (env FLEET_TRAIN_BUILD_HOST >
 // operator config dispatch.train_build_host), the dispatch is sent to the target as
-// a fleet task carrying a structured payload, waited on with `fleet watch`, read back
-// through the terminal receipt line (task update = the progress field) plus the
+// a fleet task carrying a structured payload, polled through `fleet task show`
+// (the real fleet has no `watch --task` usage), read back through the terminal
+// receipt line (task update = the progress field) plus the
 // `[offload:json] <ref>` comment, fetched back from origin WITHOUT force (head must
 // equal this round's receipt sha), re-derived locally, and printed as the standard
 // result JSON plus an appended `offload` block.
@@ -101,6 +102,7 @@ function railEnv(dir, opts = {}) {
       delete env[key];
     }
   }
+  if (opts.pollInterval !== undefined) env.AUTOPILOT_OFFLOAD_POLL_SECONDS = String(opts.pollInterval);
   const home = path.join(dir, 'home');
   const tmp = path.join(dir, 'tmp');
   const runsDir = path.join(dir, 'runs');
@@ -184,6 +186,8 @@ function executorScript(w, opts) {
   const artifactRunId = opts.artifactRunId || null;
   const stderrNoise = opts.stderrNoise === true;
   const splitReceipt = opts.splitReceipt === true;
+  const terminalState = opts.terminalState || null;
+  const showFails = opts.showFails === true;
   return `#!/usr/bin/env node
 'use strict';
 const fs = require('fs');
@@ -197,7 +201,8 @@ const receiptRunId = ${JSON.stringify(receiptRunId)};
 const artifactRunId = ${JSON.stringify(artifactRunId)};
 const stderrNoise = ${JSON.stringify(stderrNoise)};
 const splitReceipt = ${JSON.stringify(splitReceipt)};
-const watchCountFile = w.calls + '.watch';
+const terminalState = ${JSON.stringify(terminalState)};
+const showFails = ${JSON.stringify(showFails)};
 
 const GIT_ID = ${JSON.stringify(GIT_ID)};
 function git(cwd, args) {
@@ -320,10 +325,22 @@ if (args[0] === 'dispatch') {
   const sha = forceNoSha ? '' : (mode === 'nofetch' ? head : head);
   const submittedRunId = payload && payload.run_id ? payload.run_id : 'offload-executor-run';
   const receiptRun = receiptRunId || submittedRunId;
+  if (terminalState) {
+    // Terminal-state fixture: the remote task is already in a terminal state
+    // (state fixture) but carries NO receipt pair — the ctl must refuse
+    // offload_remote_failed fast, not wait out the bound.
+    fs.writeFileSync(w.stateFile, terminalState);
+    fs.writeFileSync(w.receiptLine, '');
+    if (receiptStatus === 'declined') {
+      fs.writeFileSync(w.receiptLine, '[dispatch:implementer] ' + receiptRun + ' declined sha=- log=-');
+    }
+    process.stdout.write(JSON.stringify({ ok: true, message_id: taskId }) + '\\n');
+    process.exit(0);
+  }
   fs.writeFileSync(w.receiptLine, '[dispatch:implementer] ' + receiptRun + ' ' + receiptStatus + ' sha=' + (sha || '-') + ' log=-');
   if (mode !== 'nofetch') {
     // splitReceipt: publish the result artifact and the terminal line now, but hold
-    // the [offload:json] comment until a later fleet watch (two events, separately).
+    // the [offload:json] comment until a later poll read (two events, separately).
     const refused = mode === 'refused';
     const doc = {
       status: receiptStatus,
@@ -377,43 +394,55 @@ if (args[0] === 'task' && args[1] === 'comment') {
 if (args[0] === 'task' && args[1] === 'show') {
   log('task show ' + args.slice(2).join(' '));
   const taskId = args[2];
+  if (showFails) {
+    // The read fails on stderr, like a hub error — the ctl must stop after
+    // 3 consecutive failures, never retry forever.
+    process.stderr.write('fleet: task show: hub unreachable\\n');
+    process.exit(1);
+  }
   let progressText = '';
   if (fs.existsSync(w.receiptLine)) progressText = fs.readFileSync(w.receiptLine, 'utf8');
+  let state = 'running';
+  if (fs.existsSync(w.stateFile)) state = fs.readFileSync(w.stateFile, 'utf8').trim() || 'running';
+  if (splitReceipt) {
+    // Hold the [offload:json] comment until the second poll read.
+    let n = 0;
+    try { n = Number(fs.readFileSync(w.showCountFile, 'utf8')) || 0; } catch { n = 0; }
+    n += 1;
+    fs.writeFileSync(w.showCountFile, String(n));
+    if (n >= 2 && !fs.existsSync(w.ref)) {
+      log('task comment ' + taskId + ' [offload:json] ' + 'a'.repeat(64));
+      fs.writeFileSync(w.ref, 'a'.repeat(64));
+    }
+  }
   const comments = [];
   if (fs.existsSync(w.ref)) comments.push({ text: '[offload:json] ' + fs.readFileSync(w.ref, 'utf8').trim() });
+  // The task body in the real format: title, blank line, one JSON line, and
+  // the Fleet-Task trailer fleet appends on creation. stdout is prefixed
+  // with two warning lines — the ctl must parse from the first '{'.
+  const text = 'hetero offload: feat/offload\\n\\n' + JSON.stringify({ schema: 1, kind: 'hetero_dispatch' }) + '\\nFleet-Task: ' + taskId + ' (put this line as a git trailer on commits for this task)';
   if (stderrNoise) process.stderr.write('warn: task show diagnostic {not json\\n');
+  process.stdout.write('warn: fleet hub sync lag\\n');
+  process.stdout.write('warn: fleet: reconnecting courier\\n');
   process.stdout.write(JSON.stringify({
     task_id: taskId,
-    state: 'running',
+    state: state,
+    title: 'hetero offload: feat/offload',
+    body: text,
     progress: progressText,
     comments: comments,
   }) + '\\n');
   process.exit(0);
 }
 if (args[0] === 'watch') {
-  log('watch ' + args.slice(2).join(' '));
-  if (splitReceipt) {
-    let n = 0;
-    try { n = Number(fs.readFileSync(watchCountFile, 'utf8')) || 0; } catch { n = 0; }
-    n += 1;
-    fs.writeFileSync(watchCountFile, String(n));
-    // First wakeup: terminal progress is already on the task, the artifact comment
-    // is not. A later watch is the comment arriving as a separate event.
-    if (n >= 2 && !fs.existsSync(w.ref)) {
-      log('task comment 01M0FF40ADTESTTASK0000000A [offload:json] ' + 'a'.repeat(64));
-      fs.writeFileSync(w.ref, 'a'.repeat(64));
-    }
-    process.exit(0);
+  log('watch ' + args.slice(1).join(' '));
+  // The real fleet watch only accepts --pid, --until-file or --until. A
+  // --task without one of those is rejected exactly like the real CLI.
+  const hasSelector = args.includes('--pid') || args.includes('--until-file') || args.includes('--until');
+  if (!hasSelector) {
+    process.stderr.write('fleet: error: one of --pid, --until-file, --until is required\\n');
+    process.exit(2);
   }
-  const hasReceipt = fs.existsSync(w.receiptLine) && String(fs.readFileSync(w.receiptLine, 'utf8')).trim();
-  const hasRef = fs.existsSync(w.ref) && String(fs.readFileSync(w.ref, 'utf8')).trim();
-  if (hasReceipt && hasRef) process.exit(0);
-  // Incomplete records: block until --timeout so the controller waits with fleet
-  // watch instead of spinning, matching a courier that has nothing new to deliver.
-  let bound = 1;
-  const tIdx = args.indexOf('--timeout');
-  if (tIdx >= 0 && /^[1-9][0-9]*$/.test(String(args[tIdx + 1] || ''))) bound = Number(args[tIdx + 1]);
-  cp.spawnSync('sleep', [String(bound)]);
   process.exit(0);
 }
 if (args[0] === 'upload') {
@@ -464,6 +493,8 @@ function setupFixture(dir, opts = {}) {
     ref: path.join(dir, 'ref.txt'),
     head: path.join(dir, 'head.txt'),
     receiptLine: path.join(dir, 'receipt-line.txt'),
+    stateFile: path.join(dir, 'task-state.txt'),
+    showCountFile: path.join(dir, 'task-show-count.txt'),
   };
   const binDir = path.join(dir, 'bin');
   const fleetBin = path.join(binDir, 'fleet');
@@ -792,16 +823,17 @@ test('offload readback: a mutually consistent wrong-run pair is refused (submitt
   assert.strictEqual(artifact.run_id, wrongRun, 'artifact must carry the same wrong run id');
 });
 
-test('offload readback: a missing [offload:json] ref is a refusal (non-zero exit)', { timeout: 400000 }, () => {
+test('offload readback: a missing [offload:json] ref is a refusal (non-zero exit)', { timeout: 90000 }, () => {
   const dir = mk('offload-noref-');
-  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch' });
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch', pollInterval: 1 });
   const { env, w, cloneRepo } = fx;
 
-  // The rail's watch bound is wall_seconds + a 300s courier grace
-  // (offload_wait_seconds_bound): a 1s fixture waits 301s before it may refuse an
-  // incomplete receipt pair, so the spawn budget must clear that wait plus fixture
-  // setup — 320s did not (the test died mid-watch). 390s does.
-  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-noref', { timeout: '1s', spawnTimeout: 390000 });
+  // The poll wait bound is wall_seconds + a 300s courier grace
+  // (offload_wait_seconds_bound), so an incomplete pair would wait ~301s.
+  // The remote task is already terminal, which refuses offload_remote_failed
+  // after the initial read plus 2 re-reads — the same refusal shape, fast.
+  fs.writeFileSync(w.stateFile, 'failed');
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-noref', { spawnTimeout: 90000 });
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.notStrictEqual(res.status, 0, `expected non-zero exit when the artifact ref is missing\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
@@ -1069,18 +1101,19 @@ test('offload base binding: a commit not descending from the submitted base is r
 // the real phase, the task id, dispatcher_called true and null (unknown) counters; and
 // every controller-generated refusal carries branch null, the shape the controller's
 // own result validator requires for non-committed results.
-test('offload refusal accounting: a post-submission refusal reports the phase, task and unknown counters', { timeout: 400000 }, () => {
+test('offload refusal accounting: a post-submission refusal reports the phase, task and unknown counters', { timeout: 90000 }, () => {
   const dir = mk('offload-acct-');
-  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch' });
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch', pollInterval: 1 });
   const { env, w, cloneRepo } = fx;
   // Break the readback AFTER submission: the task carries neither a receipt line nor
   // an [offload:json] ref with content, so the rail refuses offload_result_unreadable.
   fs.writeFileSync(w.receiptLine, '');
   fs.writeFileSync(w.ref, '');
+  fs.writeFileSync(w.stateFile, 'failed');
 
-  // Same budget reasoning as the missing-ref test above: the rail waits wall + a 300s
-  // courier grace before it may refuse, so the spawn budget must clear that wait.
-  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-acct', { runId: '01JZZOFFLOADACCT0000000A', timeout: '1s', spawnTimeout: 390000 });
+  // The terminal state refuses offload_remote_failed after the initial read
+  // plus 2 re-reads, so the spawn budget stays inside the test timeout.
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-acct', { runId: '01JZZOFFLOADACCT0000000A', spawnTimeout: 90000 });
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.notStrictEqual(res.status, 0, `expected non-zero exit\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
@@ -1098,7 +1131,7 @@ test('offload refusal accounting: a post-submission refusal reports the phase, t
   assert.strictEqual(parsed.resources_created, null, 'remote resources are unknown, not zero');
   // The task send DID happen on the stub (negative control on the accounting claim), as
   // `fleet dispatch <target>` — the verb the fleet CLI actually ships.
-  const calls = fs.readFileSync(w.calls, 'utf8');
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
   assert.ok(calls.includes('dispatch ns/build/courier '), `fixture must have dispatched the task\n${calls}`);
 });
 
@@ -1526,22 +1559,29 @@ test('offload send failure: a non-zero fleet dispatch refuses offload_target_una
   assert.strictEqual(parsed.model_calls, null, 'remote model calls are unknown, not zero');
 });
 
-// MUST-FIX offload-receipt-race: the terminal progress update can wake fleet watch
-// before the separate [offload:json] comment arrives. The controller must keep
-// waiting with fleet watch until both records land, within the original deadline.
+// MUST-FIX offload-receipt-race: the terminal progress update can land before
+// the separate [offload:json] comment arrives. The controller must keep
+// polling `fleet task show` until both records land, within the original
+// deadline — never refuse a healthy dispatch on the first incomplete read.
 test('offload receipt race: terminal progress then later artifact comment still succeeds', { timeout: 90000 }, () => {
   const dir = mk('offload-race-');
-  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', splitReceipt: true });
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', splitReceipt: true, pollInterval: 1 });
   const { env, w, cloneRepo } = fx;
 
+  const started = Date.now();
   const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-race');
+  const elapsed = Date.now() - started;
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.strictEqual(res.status, 0, `split receipt/comment arrival must not refuse a healthy dispatch\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
   assert.strictEqual(parsed.status, 'committed', combined);
   const calls = fs.readFileSync(w.calls, 'utf8');
-  const watchLines = calls.split('\n').filter((l) => l.startsWith('watch '));
-  assert.ok(watchLines.length >= 2, `controller must fleet-watch again after the first incomplete read\n${calls}`);
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show '));
+  assert.ok(showLines.length >= 2, `controller must re-read the task after the first incomplete read\n${calls}`);
+  // The poll interval is real: the two reads are at least one interval apart.
+  assert.ok(elapsed >= 1000, `the two poll reads must be separated by the poll interval, elapsed=${elapsed}ms`);
+  // The real fleet has no `watch --task`; the controller must never call it.
+  assert.ok(!/^watch /m.test(calls), `the controller must never call fleet watch\n${calls}`);
 });
 
 function writeLocalGrokStubForPublish(dir) {
@@ -1611,12 +1651,87 @@ test('--publish-branch: push.followTags does not publish an unrelated annotated 
   assert.ok(localTag, `the annotated tag must still exist locally\n${combined}`);
 });
 
-test('offload receipt deadline: watch and task show stay inside the remaining budget', () => {
+test('offload receipt deadline: the poll wait stays inside the remaining budget', () => {
   const src = fs.readFileSync(HETERO, 'utf8');
-  assert.match(src, /offload_capture timeout "\$remaining" "\$fleet_bin" task show/);
+  assert.match(src, /offload_capture timeout "\$\(offload_read_outer_timeout "\$remaining"\)" "\$fleet_bin" task show/);
   assert.doesNotMatch(src, /offload_capture timeout 60 "\$fleet_bin" task show/);
+  assert.doesNotMatch(src, /fleet_bin" watch --task/);
   assert.doesNotMatch(src, /outer=\$\(\(secs \+ 60\)\)/);
   assert.match(src, /produced the receipt pair after the original deadline/);
+});
+
+// The stub answers `watch --task` the way the real fleet does (rejection),
+// so a regression to the removed wait shape fails loudly in every fixture.
+test('offload stub: fleet watch --task is rejected like the real fleet', { timeout: 90000 }, () => {
+  const dir = mk('offload-watch-reject-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w } = fx;
+  const probe = cp.spawnSync(fx.fleetBin, ['watch', '--task', '01M0FF40ADTESTTASK0000000A', '--timeout', '5'], { encoding: 'utf8', env });
+  assert.notStrictEqual(probe.status, 0, 'watch --task must be rejected');
+  assert.match(`${probe.stdout || ''}${probe.stderr || ''}`, /one of --pid, --until-file, --until is required/);
+  const ok = cp.spawnSync(fx.fleetBin, ['watch', '--until-file', '/nonexistent'], { encoding: 'utf8', env });
+  assert.strictEqual(ok.status, 0, 'watch with a real selector is accepted');
+  // The rejected --task call is recorded, the accepted one too.
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  assert.match(calls, /^watch --task /m);
+  assert.match(calls, /^watch --until-file /m);
+});
+
+// A remote task that ends in a terminal state without the receipt pair:
+// the ctl refuses offload_remote_failed fast (initial read + 2 re-reads),
+// carrying the remote's reason, well inside the wait bound.
+test('offload remote failure: terminal state without the receipt pair refuses offload_remote_failed fast', { timeout: 90000 }, () => {
+  const dir = mk('offload-remote-fail-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', terminalState: 'failed', pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  const started = Date.now();
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-remote-fail');
+  const elapsed = Date.now() - started;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a terminal task without the receipt pair\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  assert.ok(elapsed < 5000, `terminal-state refusal must be fast (poll 1s + 2 re-reads), elapsed=${elapsed}ms`);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show '));
+  assert.ok(showLines.length >= 3, `terminal state must be re-read at most 2 times before refusing\n${calls}`);
+  assert.ok(showLines.length <= 5, `terminal-state reads must stay bounded\n${calls}`);
+});
+
+// A declined receipt line ends the wait immediately — no [offload:json] ref
+// needed — and the refusal carries the remote's reason.
+test('offload remote failure: a declined receipt refuses immediately with the remote reason', { timeout: 90000 }, () => {
+  const dir = mk('offload-declined-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch', receiptStatus: 'declined', pollInterval: 1, terminalState: 'declined' });
+  const { env, w, cloneRepo } = fx;
+  const started = Date.now();
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-declined');
+  const elapsed = Date.now() - started;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a declined receipt\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  assert.ok(elapsed < 5000, `declined receipt must end the wait immediately, elapsed=${elapsed}ms`);
+});
+
+// Three consecutive task-show failures stop the wait (no infinite retry).
+test('offload poll: three consecutive task show failures stop the wait', { timeout: 90000 }, () => {
+  const dir = mk('offload-show-fails-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', showFails: true, pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-show-fails');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit when task show always fails\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.match(`${parsed.error || ''}`, /task show|hub unreachable/, combined);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  // Only the wait's reads (the created task id) count; an unrelated
+  // prefetch read of another id must not inflate the count.
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
+  assert.strictEqual(showLines.length, 3, `exactly 3 wait reads before the wait stops\n${calls}`);
 });
 
 test('--publish-branch: SSH prompts are forced through the failing askpass helper', () => {

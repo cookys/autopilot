@@ -370,7 +370,7 @@ chmod +x "$AGY"; make_agy_stub_versioned "$AGY"
 echo "create ok.txt" > "$TEST_TMP/hand-prompt.txt"
 STUB_SCRIPT="$TEST_TMP/nested.sh"; cat > "$STUB_SCRIPT" <<EOF
 env | grep -E '^(GIT_ALLOW_PROTOCOL|GIT_CONFIG_COUNT)='
-DISPATCH_DETACH=0 bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --branch hands/r12/u1 --base "$BASE" --prompt-file "$TEST_TMP/hand-prompt.txt" --agy-bin "$AGY" --model gemini-3.7-flash-low
+FLEET_ADDRESS=testns/build/lane--claude DISPATCH_DETACH=0 bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --branch hands/r12/u1 --base "$BASE" --prompt-file "$TEST_TMP/hand-prompt.txt" --agy-bin "$AGY" --model gemini-3.7-flash-low
 echo "hetero rc=\$?"
 EOF
 run_foreman script r12 --timeout 300

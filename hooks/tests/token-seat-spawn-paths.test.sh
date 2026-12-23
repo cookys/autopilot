@@ -325,7 +325,13 @@ assert_not_contains "$OUT" "token seat refused" "(hetero cc-shim tokenless local
 # bwrap makes TEST_TMP read-only for the child, so the stub reports on stderr and we read the agent log.
 LOGF="$(printf '%s' "$OUT" | grep -o '"agent_log": "[^"]*' | cut -d'"' -f4)"
 assert_contains "$(cat "$LOGF" 2>/dev/null)" "STUB_BASE_URL=" "(hetero cc-shim tokenless local endpoint) stub was invoked (rc=$RC)"
-assert_contains "$(cat "$LOGF" 2>/dev/null)" "STUB_BASE_URL=http://127.0.0.1:9" "(hetero cc-shim tokenless local endpoint) child gets the local base_url"
+# The named-endpoint worker now gets a per-dispatch random-port loopback relay
+# (no_redirect_relay_start), not the endpoint's lease port 9: assert loopback
+# with a numeric port that differs from the lease port.
+_RELAY_BASE="$(grep -o 'STUB_BASE_URL=http://127\.0\.0\.1:[0-9]*' "$LOGF" | head -1 | cut -d: -f3)"
+assert_contains "$(cat "$LOGF" 2>/dev/null)" "STUB_BASE_URL=http://127.0.0.1:" "(hetero cc-shim tokenless local endpoint) child gets a loopback relay base_url"
+case "$_RELAY_BASE" in ''|*[!0-9]*) fail "(hetero cc-shim tokenless local endpoint) relay base_url has a numeric port (got '$_RELAY_BASE')";; *) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1));; esac
+[ "$_RELAY_BASE" != "9" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) || fail "(hetero cc-shim tokenless local endpoint) relay port differs from lease port 9 (got '$_RELAY_BASE')"
 assert_contains "$(cat "$LOGF" 2>/dev/null)" "STUB_OAUTH_SHA=$EMPTY_SHA" "(hetero cc-shim tokenless local endpoint) no oauth token in child"
 # reverse: no --endpoint, only a base_url in env and no auth -> still refused
 reset_stub

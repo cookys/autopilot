@@ -18,7 +18,10 @@ PREFLIGHT_SENTINEL_PATH="$TEST_TMP/preflight-sentinel"
 mkdir -p "$MINI_REPO" "$ENGINE_SCORES_DIR" "$ENGINE_CAPS_DIR" "$SESSION_MODE_DIR"
 
 # Paths are baked into the stub: 2ae7b161ff starts every worker under env -i +
-# WORKER_ENV_ALLOWLIST_*, so RUN_MARKER_PATH / PREFLIGHT_SENTINEL never reach the child.
+# WORKER_ENV_ALLOWLIST_*, so PREFLIGHT_SENTINEL never reaches the child. And because the
+# worker sandbox is read-only outside its own worktree, the stub cannot leave the run
+# marker in TEST_TMP: it writes run-marker.txt at the worktree root and commits it, and
+# the test reads the marker back from the branch tip with git show.
 cat > "$STUB" <<EOF_STUB
 #!/usr/bin/env bash
 case "\$*" in
@@ -26,13 +29,16 @@ case "\$*" in
   *"--version"*)   echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
 esac
 echo done > done.txt
-git add done.txt
+if [ -e "$PREFLIGHT_SENTINEL_PATH" ]; then
+  echo PREFLIGHT_RAN > run-marker.txt
+else
+  echo "RAN_MARKER" > run-marker.txt
+fi
+git add done.txt run-marker.txt
 git -c user.email=t@t -c user.name=t commit -q -m "stub work"
 if [ -e "$PREFLIGHT_SENTINEL_PATH" ]; then
-  echo PREFLIGHT_RAN > "$RUN_MARKER_PATH"
   exit 73
 fi
-echo "RAN_MARKER" > "$RUN_MARKER_PATH"
 exit 0
 EOF_STUB
 chmod +x "$STUB"
@@ -69,10 +75,10 @@ cat > "$VALID_CONTRACT" <<EOF_CONTRACT
   "spec": {"path": "docs/plans/spec.md", "section": "Unit spec"},
   "base_sha": "$BASE_SHA",
   "depends_on": ["$DEP_SHA"],
-  "scope": {"allow_paths": ["done.txt"], "deny_paths": ["secret/**"], "max_files": 2, "max_diff_lines": 50},
+  "scope": {"allow_paths": ["done.txt", "run-marker.txt"], "deny_paths": ["secret/**"], "max_files": 2, "max_diff_lines": 50},
   "go": {"required_paths": ["docs/plans/spec.md"], "required_engine_role": "implementer", "required_red_command": ["bash", "-n", "docs/plans/spec.md"]},
   "no_go": {"on_missing_spec": "stop", "on_dirty_base": "stop", "on_unknown_engine": "stop", "on_quota_unavailable": "stop", "on_scope_violation": "stop", "on_budget_exceeded": "stop", "on_clarification_needed": "stop", "forbidden_actions": ["push", "merge", "network", "dependency-change"]},
-  "output": {"kind": "commit", "paths": ["done.txt"]},
+  "output": {"kind": "commit", "paths": ["done.txt", "run-marker.txt"]},
   "acceptance": [{"argv": ["true"], "exit": 0}],
   "budget": {"wall_seconds": 120, "max_attempts": 1, "max_context_files": 4}
 }
@@ -86,10 +92,10 @@ cat > "$INVALID_CONTRACT" <<EOF_BAD_CONTRACT
   "spec": {"path": "docs/plans/spec.md", "section": "Unit spec"},
   "base_sha": "$BASE_SHA",
   "depends_on": ["$DEP_SHA"],
-  "scope": {"allow_paths": ["done.txt"], "deny_paths": ["secret/**"], "max_files": 2, "max_diff_lines": 50},
+  "scope": {"allow_paths": ["done.txt", "run-marker.txt"], "deny_paths": ["secret/**"], "max_files": 2, "max_diff_lines": 50},
   "go": {"required_paths": ["docs/plans/spec.md"], "required_engine_role": "implementer"},
   "no_go": {"on_missing_spec": "stop", "on_dirty_base": "stop", "on_unknown_engine": "stop", "on_quota_unavailable": "stop", "on_scope_violation": "stop", "on_budget_exceeded": "stop", "on_clarification_needed": "stop", "forbidden_actions": ["push", "merge", "network", "dependency-change"]},
-  "output": {"kind": "commit", "paths": ["done.txt"]},
+  "output": {"kind": "commit", "paths": ["done.txt", "run-marker.txt"]},
   "acceptance": [{"argv": ["true"], "exit": 0}],
   "budget": {"wall_seconds": 120, "max_attempts": 1, "max_context_files": 4}
 }
@@ -159,6 +165,51 @@ assert_no_hetero_worktrees() {
     assert_eq "0" "$count"
 }
 
+# A pass case legitimately leaves its hetero worker worktree registered in $MINI_REPO; the
+# next case's assert_no_hetero_worktrees expects 0, so every pass case removes the worktrees
+# its own dispatch created after its assertions are done. Only paths containing /hetero- are
+# candidates — the main checkout and any non-hetero worktree are never touched.
+cleanup_case_worktrees() {
+    local wt
+    while IFS= read -r wt; do
+        git -C "$MINI_REPO" worktree remove --force "$wt" >/dev/null 2>&1 || true
+    done < <(git -C "$MINI_REPO" worktree list --porcelain 2>/dev/null | sed -n 's|^worktree \(.*\/hetero-.*\)$|\1|p')
+    git -C "$MINI_REPO" worktree prune
+}
+
+# The stub commits its run marker as run-marker.txt at the worker worktree root (the worker
+# sandbox is read-only outside the worktree), so markers are read from the branch tip.
+read_marker() {
+    local branch="$1"
+    git -C "$MINI_REPO" show "$branch:run-marker.txt" 2>/dev/null || true
+}
+
+assert_marker_present() {
+    # assert_marker_present <branch> <expected content>
+    assert_eq "$(read_marker "$1")" "$2" "assert_marker_present [$1]"
+}
+
+assert_marker_absent() {
+    # assert_marker_absent <branch>: passes when the branch does not exist or its tip
+    # has no run-marker.txt; fails when the branch tip carries one.
+    if git -C "$MINI_REPO" show-ref --verify --quiet "refs/heads/$1" \
+        && git -C "$MINI_REPO" cat-file -e "refs/heads/$1:run-marker.txt" 2>/dev/null; then
+        fail "assert_marker_absent [$1]: branch tip has run-marker.txt: $(git -C "$MINI_REPO" show "$1:run-marker.txt" 2>/dev/null)"
+    fi
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+}
+
+
+echo "--- R0: positive control — a plain dispatch proves the marker mechanism itself works ---"
+CASE_TMP="$TEST_TMP/case-r0"
+mkdir -p "$CASE_TMP"
+out=$(run_dispatch "t0" --base main)
+rc=$?
+assert_eq "$rc" 0
+json=$(get_last_json "$out")
+assert_contains "$json" '"status": "committed"'
+assert_marker_present "t0" "RAN_MARKER"
+cleanup_case_worktrees
 
 echo "--- R1: Strict contract flags alone fail (precondition) ---"
 CASE_TMP="$TEST_TMP/case-r1a"
@@ -167,7 +218,8 @@ out=$(run_dispatch "t1a" --strict-contract)
 rc=$?
 assert_eq "$rc" 2
 assert_contains "$out" "precondition_failed"
-assert_file_absent "$RUN_MARKER_PATH"
+assert_contains "$out" "--strict-contract requires --contract-file"
+assert_marker_absent "t1a"
 assert_no_hetero_worktrees
 
 echo "--- R1: Contract file alone fails (precondition) ---"
@@ -177,7 +229,8 @@ out=$(run_dispatch "t1b" --contract-file "$VALID_CONTRACT" --base main)
 rc=$?
 assert_eq "$rc" 2
 assert_contains "$out" "precondition_failed"
-assert_file_absent "$RUN_MARKER_PATH"
+assert_contains "$out" "--contract-file requires --strict-contract"
+assert_marker_absent "t1b"
 assert_no_hetero_worktrees
 
 
@@ -195,7 +248,7 @@ rc=$?
 assert_eq "$rc" 2
 assert_contains "$out" "precondition_failed"
 assert_contains "$out" "l6"
-assert_file_absent "$RUN_MARKER_PATH"
+assert_marker_absent "t2a"
 assert_no_hetero_worktrees
 
 echo "--- R5: Active l5 marker blocks non-strict ---"
@@ -210,7 +263,7 @@ rc=$?
 assert_eq "$rc" 2
 assert_contains "$out" "precondition_failed"
 assert_contains "$out" "l5"
-assert_file_absent "$RUN_MARKER_PATH"
+assert_marker_absent "t2b"
 assert_no_hetero_worktrees
 
 echo "--- R5: Expired session marker does not block ---"
@@ -226,7 +279,8 @@ rc=$?
 assert_eq "$rc" 0
 json=$(get_last_json "$out")
 assert_contains "$json" '"status": "committed"'
-assert_file_exists "$RUN_MARKER_PATH"
+assert_marker_present "t2c" "RAN_MARKER"
+cleanup_case_worktrees
 
 echo "--- R5: Foreign repo marker does not block ---"
 cat > "$SESSION_MODE_DIR/s1.json" <<EOF_MARKER
@@ -240,7 +294,8 @@ rc=$?
 assert_eq "$rc" 0
 json=$(get_last_json "$out")
 assert_contains "$json" '"status": "committed"'
-assert_file_exists "$RUN_MARKER_PATH"
+assert_marker_present "t2d" "RAN_MARKER"
+cleanup_case_worktrees
 rm -f "$SESSION_MODE_DIR/s1.json"
 
 
@@ -252,7 +307,7 @@ rc=$?
 assert_eq "$rc" 2
 assert_contains "$out" "precondition_failed"
 assert_contains "$out" "unit_id"
-assert_file_absent "$RUN_MARKER_PATH"
+assert_marker_absent "t3"
 assert_no_hetero_worktrees
 
 
@@ -277,7 +332,8 @@ assert_eq "$CONTRACT_SHA" "$EXPECTED_CONTRACT_SHA"
 SPEC_SHA=$(json_get "$json" "spec_sha256")
 assert_eq "$SPEC_SHA" "$EXPECTED_SPEC_SHA"
 
-assert_file_exists "$RUN_MARKER_PATH"
+assert_marker_present "t4" "RAN_MARKER"
+cleanup_case_worktrees
 
 echo "--- R3b: Strict GO forwards an explicit qualification override ---"
 EMPTY_ENGINE_SCORES_DIR="$TEST_TMP/empty-engine-scores"
@@ -310,7 +366,8 @@ assert_eq "$rc" 0
 json=$(get_last_json "$out")
 assert_contains "$json" '"status": "committed"'
 assert_contains "$json" '"engine_assurance": "operator-override"'
-assert_file_exists "$RUN_MARKER_PATH"
+assert_marker_present "t4b" "RAN_MARKER"
+cleanup_case_worktrees
 
 
 echo "--- R3c: standing operator pin, empty scorecard, NO override → admitted via --resolved-live (the managed path now produces it) ---"
@@ -335,7 +392,8 @@ json=$(get_last_json "$out")
 assert_contains "$json" '"status": "committed"' "R3c: committed"
 assert_contains "$json" '"engine_assurance": "operator-pin"' "R3c: assurance is the pin, not an override"
 assert_contains "$out" 'resolved-live: implementer via resolve-dispatch-topology.js (standing pin present)' "R3c: the rail says it produced the document"
-assert_file_exists "$RUN_MARKER_PATH"
+assert_marker_present "t4c" "RAN_MARKER"
+cleanup_case_worktrees
 # and removing the pin refuses again — the admission is the pin's, not the wiring's
 rm -f "$PIN_CAPS_DIR/pins.jsonl"
 CASE_TMP="$TEST_TMP/case-r3d"
@@ -350,7 +408,7 @@ rc=$?
 assert_eq "$rc" 2 "R3d: pin removed → precondition_failed"
 assert_contains "$out" 'resolved-live: no standing pin for implementer' "R3d: without a pin the document is not handed over"
 assert_contains "$out" 'no qualified scorecard row' "R3d: refusal names the missing evidence (tail: $(printf '%s' "$out" | grep -o '"error": .*' | cut -c1-300 | head -1))"
-assert_file_absent "$RUN_MARKER_PATH"
+assert_marker_absent "t4d"
 # BL-0249: the refusal names the actual seat and host and the next step.
 # RED at 021c9bba6: R3d-seat/R3d-host/R3d-next FAIL -- message was the generic
 # "for configured role/engine/runner (...)" with no role=/engine=/runner=/host.
@@ -371,6 +429,7 @@ out=$(ENGINE_SCORES_DIR="$EMPTY_ENGINE_SCORES_DIR" \
   run_dispatch "t4e" --strict-contract --contract-file "$VALID_CONTRACT")
 rc=$?
 assert_eq "$rc" 2 "R3e: resolved-live off → the pin is unreachable again (documented knob)"
+assert_contains "$out" "no qualified scorecard row" "R3e: the refusal is the missing qualification evidence"
 
 echo "--- R4: Disagreement on --base ---"
 CASE_TMP="$TEST_TMP/case-r4a"
@@ -379,7 +438,8 @@ out=$(run_dispatch "t5a" --strict-contract --contract-file "$VALID_CONTRACT" --b
 rc=$?
 assert_eq "$rc" 2
 assert_contains "$out" "precondition_failed"
-assert_file_absent "$RUN_MARKER_PATH"
+assert_contains "$out" "disagrees with contract base_sha"
+assert_marker_absent "t5a"
 
 echo "--- R4: Disagreement on --model ---"
 CASE_TMP="$TEST_TMP/case-r4b"
@@ -388,7 +448,8 @@ out=$(run_dispatch "t5b" --strict-contract --contract-file "$VALID_CONTRACT" --m
 rc=$?
 assert_eq "$rc" 2
 assert_contains "$out" "precondition_failed"
-assert_file_absent "$RUN_MARKER_PATH"
+assert_contains "$out" "disagrees with checker resolved_engine.model"
+assert_marker_absent "t5b"
 
 echo "--- R4: Caller --timeout shorter than contract wall is accepted ---"
 CASE_TMP="$TEST_TMP/case-r4c-short"
@@ -403,7 +464,8 @@ json=$(get_last_json "$out")
 assert_contains "$json" '"status": "committed"'
 assert_eq "$(json_get "$json" "timeout_seconds")" "60"
 assert_eq "$(json_get "$json" "timeout_source")" "caller_within_wall"
-assert_file_exists "$RUN_MARKER_PATH"
+assert_marker_present "t5c-short" "RAN_MARKER"
+cleanup_case_worktrees
 
 echo "--- R4: Caller --timeout equal to contract wall is accepted ---"
 CASE_TMP="$TEST_TMP/case-r4c-eq"
@@ -417,7 +479,8 @@ json=$(get_last_json "$out")
 assert_contains "$json" '"status": "committed"'
 assert_eq "$(json_get "$json" "timeout_seconds")" "120"
 assert_eq "$(json_get "$json" "timeout_source")" "caller_within_wall"
-assert_file_exists "$RUN_MARKER_PATH"
+assert_marker_present "t5c-eq" "RAN_MARKER"
+cleanup_case_worktrees
 
 echo "--- R4: Disagreement on --timeout ---"
 CASE_TMP="$TEST_TMP/case-r4c"
@@ -429,7 +492,7 @@ assert_contains "$out" "precondition_failed"
 # RED at 8dc1814e1aec46e0f125bba1101f15edff004f95: same 9m>120 refusal, message was
 # "disagrees with" rather than "exceeds".
 assert_contains "$out" "exceeds contract budget.wall_seconds"
-assert_file_absent "$RUN_MARKER_PATH"
+assert_marker_absent "t5c"
 
 
 echo "--- R6: Legacy dispatch byte-compat ---"
@@ -445,7 +508,8 @@ assert_not_contains "$json" "unit_id"
 assert_not_contains "$json" '"go"'
 assert_not_contains "$json" "contract_sha256"
 assert_not_contains "$json" "spec_sha256"
-assert_file_exists "$RUN_MARKER_PATH"
+assert_marker_present "t6" "RAN_MARKER"
+cleanup_case_worktrees
 
 echo "--- R9: acceptance argv that cannot execute fails BEFORE the runner ---"
 # spawnSync does not throw on ENOENT — it returns status=null with .error set — so the
@@ -458,14 +522,16 @@ out=$(run_dispatch "r9" --strict-contract --contract-file "$TEST_TMP/unrunnable-
 json=$(get_last_json "$out")
 assert_contains "$json" "precondition_failed"
 assert_contains "$json" "acceptance"
+assert_contains "$json" "is not executable (ENOENT)"
 # The decisive property: the engine must NEVER have been started.
-assert_file_absent "$RUN_MARKER_PATH"
+assert_marker_absent "r9"
 
 echo "--- R9b: negative control — a runnable acceptance still dispatches ---"
 rm -f "$RUN_MARKER_PATH"
 out=$(run_dispatch "r9b" --strict-contract --contract-file "$VALID_CONTRACT")
 json=$(get_last_json "$out")
 assert_not_contains "$json" "precondition_failed"
+cleanup_case_worktrees
 
 echo "--- R9c: strict pre-flight checks executability without running acceptance ---"
 SIDE_EFFECT_ACCEPTANCE="$TEST_TMP/acceptance-side-effect"
@@ -489,6 +555,7 @@ json=$(get_last_json "$out")
 assert_not_contains "$json" "precondition_failed"
 assert_contains "$json" '"status": "committed"'
 assert_file_exists "$TEST_TMP/preflight-sentinel"
-assert_not_contains "$(cat "$RUN_MARKER_PATH")" "PREFLIGHT_RAN"
+assert_not_contains "$(read_marker "r9c")" "PREFLIGHT_RAN"
+cleanup_case_worktrees
 
 finalize_test

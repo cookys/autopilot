@@ -12,6 +12,36 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"; cleanup_test_tmp' EXIT
 BASE="$WORK/endpoints.env"
 
+FAKE_FLEET="$WORK/fake-fleet"
+FAKE_FLEET_LOG="$WORK/fake-fleet.calls"
+FAKE_FLEET_STDIN="$WORK/fake-fleet.stdin"
+cat > "$FAKE_FLEET" <<'SH'
+#!/usr/bin/env bash
+log="${FAKE_FLEET_LOG:?}"
+n=0
+[ -f "$log" ] && n="$(cat "$log")"
+printf '%s\n' "$((n + 1))" > "$log"
+cat > "${FAKE_FLEET_STDIN:?}"
+if [ -n "${FAKE_FLEET_SLEEP:-}" ]; then exec sleep "$FAKE_FLEET_SLEEP"; fi
+if [ -n "${FAKE_FLEET_RAW:-}" ]; then printf '%s' "$FAKE_FLEET_RAW"
+elif [ -n "${FAKE_FLEET_JSON:-}" ]; then printf '%s' "$FAKE_FLEET_JSON"
+else printf '%s' '{"owner":"none"}'; fi
+exit "${FAKE_FLEET_EXIT:-0}"
+SH
+chmod +x "$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+export FAKE_FLEET_LOG FAKE_FLEET_STDIN
+REAL_FLEET_LOG="$WORK/real-fleet.calls"
+mkdir -p "$WORK/fleet-guard"
+cat > "$WORK/fleet-guard/fleet" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${REAL_FLEET_LOG:?}"
+exit 99
+SH
+chmod +x "$WORK/fleet-guard/fleet"
+export REAL_FLEET_LOG
+export PATH="$WORK/fleet-guard:$PATH"
+
 run() { env HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$BASE" node "$CLI" endpoints "$@"; }
 
 # Hermetic: the loader's precedence is process-env > overlay > base, so endpoint credentials or
@@ -372,5 +402,99 @@ printf 'AUTOPILOT_ENDPOINT_HALF_URL=https://half.example\n' >> "$B11"
 d11b="$(env HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$B11" node "$CLI" endpoints doctor 2>&1)"; ec=$?
 assert_exit_code "$ec" 1 "doctor: a TLS URL without TOKEN still fails"
 assert_contains "$d11b" 'half: token missing (half-set: URL without TOKEN)' "doctor calls a URL without TOKEN half-set"
+
+# ── 12. write-owner check before set touches the base endpoints file ──
+file_hash() { cksum "$1" | awk '{print $1 ":" $2}'; }
+file_mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null; }
+file_mtime() { stat -c '%y' "$1" 2>/dev/null || stat -f '%Sm' "$1" 2>/dev/null; }
+
+refuse_one() {
+  local label="$1" owner="$2" b="$WORK/refuse-$1.env" want="$3"
+  printf 'AUTOPILOT_ENDPOINT_KEEP_URL=https://keep.example\n' > "$b"
+  chmod 640 "$b"
+  touch -t 200101010000 "$b"
+  local before_hash before_mode before_mtime ec
+  before_hash="$(file_hash "$b")"; before_mode="$(file_mode "$b")"; before_mtime="$(file_mtime "$b")"
+  printf 'sekret-refuse-TOKEN' | env HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$b" FAKE_FLEET_JSON="{\"owner\":\"$owner\"}" node "$CLI" endpoints set newep --url https://new.example --token-stdin >"$WORK/refuse.out" 2>"$WORK/refuse.err"; ec=$?
+  assert_exit_code "$ec" 9 "$label: refused owner exits 9"
+  assert_eq 'ERROR: endpoints set refused: this file is written by '"$want" "$(cat "$WORK/refuse.err")" "$label: exact refusal line"
+  assert_eq '' "$(cat "$WORK/refuse.out")" "$label: stdout empty on refusal"
+  assert_eq "$before_hash" "$(file_hash "$b")" "$label: file bytes unchanged"
+  assert_eq "$before_mode" "$(file_mode "$b")" "$label: file mode unchanged"
+  assert_eq "$before_mtime" "$(file_mtime "$b")" "$label: file mtime unchanged"
+  if ls "$b".tmp-* >/dev/null 2>&1; then fail "$label: refusal left a temp file"; else assert_eq ok ok "$label: no temp file"; fi
+  assert_not_contains "$(cat "$WORK/refuse.out")$(cat "$WORK/refuse.err")" 'sekret-refuse-TOKEN' "$label: token not printed"
+}
+
+refuse_one hangar hangar/endpoint-transition hangar/endpoint-transition
+refuse_one courier courier/config-apply courier/config-apply
+
+# unknown owner is refused; control/unsafe characters never reach stderr
+ref_b="$WORK/refuse-unknown.env"
+printf 'AUTOPILOT_ENDPOINT_KEEP_URL=https://keep.example\n' > "$ref_b"
+printf 'sekret-refuse-TOKEN' | env HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$ref_b" FAKE_FLEET_JSON='{"owner":"weird/writer\u0007\u001b[31mX"}' node "$CLI" endpoints set newep --url https://new.example --token-stdin >"$WORK/refuse.out" 2>"$WORK/refuse.err"; ec=$?
+assert_exit_code "$ec" 9 "unknown owner exits 9"
+assert_eq 'ERROR: endpoints set refused: this file is written by weird/writer31mX' "$(cat "$WORK/refuse.err")" "unknown owner sanitized and named"
+if LC_ALL=C grep -q '[[:cntrl:]]' "$WORK/refuse.err"; then fail "refusal line contains a control character"; else assert_eq ok ok "refusal line has no control characters"; fi
+# over-long owner is capped at 80 characters
+long_owner="$(printf 'a%.0s' $(seq 1 100))"
+printf 't' | env HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$WORK/refuse-long.env" FAKE_FLEET_JSON="{\"owner\":\"$long_owner\"}" node "$CLI" endpoints set newep --url https://new.example --token-stdin >/dev/null 2>"$WORK/refuse-long.err"; ec=$?
+assert_exit_code "$ec" 9 "long unknown owner exits 9"
+assert_eq "ERROR: endpoints set refused: this file is written by $(printf 'a%.0s' $(seq 1 80))" "$(cat "$WORK/refuse-long.err")" "owner name truncated to 80 chars"
+
+# owner none / autopilot / autopilot/* writes exactly as before
+allow_one() {
+  local label="$1" owner="$2" b="$WORK/allow-$1.env" ec
+  rm -f "$b"
+  printf 'fake-allow-TOKEN' | env HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$b" FAKE_FLEET_JSON="{\"owner\":\"$owner\"}" node "$CLI" endpoints set testep --url https://allow.example --token-stdin >"$WORK/allow.out" 2>"$WORK/allow.err"; ec=$?
+  assert_exit_code "$ec" 0 "$label: allowed owner exits 0"
+  assert_eq "endpoints: set TESTEP_URL, TESTEP_TOKEN in $b (mode 600)" "$(cat "$WORK/allow.out")" "$label: output unchanged"
+  assert_eq '' "$(cat "$WORK/allow.err")" "$label: stderr empty"
+  grep -q '^AUTOPILOT_ENDPOINT_TESTEP_URL=https://allow.example$' "$b" && assert_eq ok ok "$label: url written" || fail "$label: url missing"
+  grep -q '^AUTOPILOT_ENDPOINT_TESTEP_TOKEN=fake-allow-TOKEN$' "$b" && assert_eq ok ok "$label: token written" || fail "$label: token missing"
+}
+allow_one none none
+allow_one autopilot-prefix autopilot/endpoints
+allow_one autopilot-exact autopilot
+
+# unreadable owner query: write anyway, exit 0, one fixed warning line
+warn_one() {
+  local label="$1" reason="$2"; shift 2
+  local b="$WORK/warn-$label.env" ec
+  rm -f "$b"
+  printf 'fake-warn-TOKEN' | env HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$b" "$@" node "$CLI" endpoints set testep --url https://warn.example --token-stdin >"$WORK/warn.out" 2>"$WORK/warn.err"; ec=$?
+  assert_exit_code "$ec" 0 "$label: still writes (exit 0)"
+  assert_eq "Warning: endpoints set: could not read who writes this file ($reason); writing anyway" "$(cat "$WORK/warn.err")" "$label: exact warning line"
+  assert_eq "endpoints: set TESTEP_URL, TESTEP_TOKEN in $b (mode 600)" "$(cat "$WORK/warn.out")" "$label: stdout unchanged"
+  grep -q '^AUTOPILOT_ENDPOINT_TESTEP_URL=https://warn.example$' "$b" && assert_eq ok ok "$label: url written" || fail "$label: url missing"
+  assert_not_contains "$(cat "$WORK/warn.out")$(cat "$WORK/warn.err")" 'fake-warn-TOKEN' "$label: token not printed"
+}
+warn_one missing fleet_missing AUTOPILOT_FLEET_BIN="$WORK/no-such-fleet"
+warn_one timeout timeout FAKE_FLEET_SLEEP=6
+warn_one nonzero exit_nonzero FAKE_FLEET_EXIT=3
+warn_one badjson bad_json FAKE_FLEET_RAW='not-json{'
+warn_one noowner no_owner_field FAKE_FLEET_JSON='{}'
+warn_one unreadable unreadable FAKE_FLEET_JSON='{"owner":"unreadable"}'
+
+# --repo overlay has no owner registry: query must not run
+printf '0\n' > "$FAKE_FLEET_LOG"
+( cd "$REPO" && printf 'repo-token' | env HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$BASE" node "$CLI" endpoints set mm2 --url https://m2 --token-stdin --repo ) >/dev/null 2>&1
+assert_exit_code "$?" 0 "set --repo still succeeds"
+assert_eq "0" "$(cat "$FAKE_FLEET_LOG")" "set --repo does not call owner query"
+
+# token from stdin is never available to the query command and never printed
+KEY='FAKE-KEY-STDIN-8d21'
+rm -f "$FAKE_FLEET_STDIN"
+printf '%s' "$KEY" | env HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$WORK/stdin-key.env" FAKE_FLEET_JSON='{"owner":"hangar/endpoint-transition"}' node "$CLI" endpoints set keyep --url https://key.example --token-stdin >"$WORK/key.out" 2>"$WORK/key.err"; ec=$?
+assert_exit_code "$ec" 9 "stdin token with refused owner exits 9"
+assert_eq '' "$(cat "$FAKE_FLEET_STDIN" 2>/dev/null)" "owner query stdin is empty"
+assert_not_contains "$(cat "$WORK/key.out")$(cat "$WORK/key.err")" "$KEY" "stdin token never appears in output"
+assert_file_absent "$WORK/stdin-key.env" "refusal did not create the file"
+
+# every existing endpoint test above ran against the fake fleet, never the real one
+assert_file_exists "$FAKE_FLEET_LOG" "fake fleet was used by the suite"
+n_calls="$(cat "$FAKE_FLEET_LOG")"
+[ "${n_calls:-0}" -gt 0 ] && assert_eq ok ok "fake fleet invocation count is $n_calls" || fail "fake fleet was never called"
+assert_file_absent "$REAL_FLEET_LOG" "no fleet command reached PATH during the suite"
 
 finalize_test

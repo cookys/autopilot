@@ -903,6 +903,54 @@ function httpReasoningEffort(raw, protocol) {
   }
   return effort;
 }
+// Transient-failure retry, ONLY around the actual HTTP send (the fetch inside
+// callResponses / callChatCompletions / callModel below — never the CLI
+// transports, never anything that already received answer content). Decides
+// purely on the error's `cause.code` and the HTTP status: response text is
+// never inspected. Timeout (AbortError), 402, 429 and any other 4xx are NOT
+// retried — a paid endpoint must not see the same paid question twice on an
+// error that will not heal by itself.
+const TRANSIENT_CONNECT_CODES = new Set([
+  'ECONNREFUSED', // connection refused
+  'ECONNRESET',   // connection reset by peer
+  'EPIPE',        // peer closed the connection
+  'EAI_AGAIN',    // temporary DNS resolution failure
+  'UND_ERR_SOCKET', // other side closed
+]);
+const TRANSIENT_HTTP_STATUSES = new Set([502, 503, 504]);
+const TRANSIENT_RETRY_DELAYS_MS = [1_000, 2_000, 4_000]; // 3 retries, 1/2/4 s
+
+function isTransientSendError(error) {
+  if (!error) return false;
+  const causeCode = error.cause && error.cause.code;
+  if (typeof causeCode === 'string' && error.message === 'fetch failed' && TRANSIENT_CONNECT_CODES.has(causeCode)) return true;
+  return typeof error.httpStatus === 'number' && TRANSIENT_HTTP_STATUSES.has(error.httpStatus);
+}
+
+async function callWithTransientRetry(send, { totalBudgetMs = REQUEST_TIMEOUT_MS } = {}) {
+  const started = Date.now();
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await send();
+    } catch (error) {
+      const elapsed = Date.now() - started;
+      const delayMs = TRANSIENT_RETRY_DELAYS_MS[attempt];
+      if (attempt >= TRANSIENT_RETRY_DELAYS_MS.length
+          || delayMs === undefined
+          || elapsed + delayMs > totalBudgetMs
+          || !isTransientSendError(error)) {
+        // Final failure: surface cause.code so a dead upstream is diagnosable
+        // from the broker's error line alone (fetch's own message is just
+        // "fetch failed"). Never prints any endpoint URL.
+        const causeCode = error && error.cause && error.cause.code;
+        if (causeCode) error.message = `${error.message} (cause.code: ${causeCode})`;
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 async function callResponses(baseUrl, token, model, maxTokens, systemPrompt, userMessage, effort) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -927,7 +975,9 @@ async function callResponses(baseUrl, token, model, maxTokens, systemPrompt, use
     });
     if (!response.ok) {
       const body = await response.text().catch(() => '');
-      throw new Error(`endpoint returned ${response.status}: ${body.slice(0, 300)}`);
+      const statusError = new Error(`endpoint returned ${response.status}: ${body.slice(0, 300)}`);
+      statusError.httpStatus = response.status; // retry policy input — never the body text
+      throw statusError;
     }
     const payload = await response.json();
     const parts = Array.isArray(payload.output) ? payload.output : [];
@@ -1006,7 +1056,9 @@ async function callModel(baseUrl, token, model, maxTokens, systemPrompt, userMes
     });
     if (!response.ok) {
       const body = await response.text().catch(() => '');
-      throw new Error(`endpoint returned ${response.status}: ${body.slice(0, 300)}`);
+      const statusError = new Error(`endpoint returned ${response.status}: ${body.slice(0, 300)}`);
+      statusError.httpStatus = response.status; // retry policy input — never the body text
+      throw statusError;
     }
     const payload = await response.json();
     const blocks = Array.isArray(payload.content) ? payload.content : [];
@@ -1162,7 +1214,9 @@ async function callChatCompletions(baseUrl, token, model, maxTokens, systemPromp
     });
     if (!response.ok) {
       const body = await response.text().catch(() => '');
-      throw new Error(`endpoint returned ${response.status}: ${body.slice(0, 300)}`);
+      const statusError = new Error(`endpoint returned ${response.status}: ${body.slice(0, 300)}`);
+      statusError.httpStatus = response.status; // retry policy input — never the body text
+      throw statusError;
     }
     const raw = await response.text();
     const streamed = (response.headers.get('content-type') || '').includes('text/event-stream')
@@ -2057,7 +2111,17 @@ async function main() {
         : httpProtocol === 'chat_completions'
           ? callChatCompletions
           : callModel;
-      result = await call(baseUrl, token, model, maxTokens, systemPrompt, userMessage, httpEffort, httpThinking, httpResponseFormatMode ? modeResponseFormat(promptMode) : '');
+      result = await callWithTransientRetry(() => call(
+        baseUrl,
+        token,
+        model,
+        maxTokens,
+        systemPrompt,
+        userMessage,
+        httpEffort,
+        httpThinking,
+        httpResponseFormatMode ? modeResponseFormat(promptMode) : '',
+      ));
     }
   } catch (error) {
     fail(`model call failed: ${error.message}`);

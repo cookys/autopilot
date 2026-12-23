@@ -364,7 +364,8 @@ R3_PATH="$R3_FAKE_BIN:$PATH"
 
 # Running from inside the fake home (not a git repo) must refuse with exit 2
 # and the command must never run.
-R3_MARKER="$TEST_TMP/r3-home-marker"
+R3_MARKER="$R3_HOME/r3-home-marker"
+timeout -k 5 10 rm -f -- "$R3_MARKER"
 (cd "$R3_HOME" && timeout -k 5 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
   timeout -k 5 30 bash "$ISO" -- touch "$R3_MARKER" 2>/dev/null); RC=$?
 assert_exit_code "$RC" 2 "running from the fake home exits 2"
@@ -631,7 +632,7 @@ fi
 R14_TMP_PARENT="$TEST_TMP/r14-tmpdir-parent"
 timeout -k 5 10 mkdir -p "$R14_TMP_PARENT"
 for _r14_bad_tmp in "/tmp/r14/../escape" "relative-r14-tmp" "/"; do
-  R14_TMP_MARKER="$TEST_TMP/r14-tmpdir-marker"
+  R14_TMP_MARKER="$R3_WORK/r14-tmpdir-marker"
   timeout -k 5 10 rm -f -- "$R14_TMP_MARKER"
   OUT="$(AUTOPILOT_ISO_TMP_PARENT="$R14_TMP_PARENT" TMPDIR="$_r14_bad_tmp" \
     timeout -k 5 30 bash "$ISO" --workdir "$R3_WORK" -- touch "$R14_TMP_MARKER" 2>&1)"; RC=$?
@@ -670,7 +671,7 @@ timeout -k 5 20 mkdir -p "$R14_GIT_BAD"
 timeout -k 5 20 git -C "$R14_GIT_BAD" init -q
 timeout -k 5 10 mkdir -p "$TEST_TMP/r14-not-git"
 printf '%s\n' "$TEST_TMP/r14-not-git" > "$R14_GIT_BAD/.git/commondir"
-R14_GIT_MARKER="$TEST_TMP/r14-git-bad-marker"
+R14_GIT_MARKER="$R14_GIT_BAD/r14-git-bad-marker"
 timeout -k 5 10 rm -f -- "$R14_GIT_MARKER"
 OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R14_GIT_BAD" -- touch "$R14_GIT_MARKER" 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "round 14: invalid commondir exits 2"
@@ -680,11 +681,12 @@ R14_EXE_GIT_REAL="$R3_HOME/.local/bin/fakegit"
 timeout -k 5 10 mkdir -p "$R14_EXE_GIT_REAL/objects" "$R14_EXE_GIT_REAL/refs" "$TEST_TMP/r14-git-exe"
 printf 'ref: refs/heads/main\n' > "$R14_EXE_GIT_REAL/HEAD"
 printf 'gitdir: %s\n' "$R14_EXE_GIT_REAL" > "$TEST_TMP/r14-git-exe/.git"
-timeout -k 5 10 rm -f -- "$R14_GIT_MARKER"
-OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$TEST_TMP/r14-git-exe" -- touch "$R14_GIT_MARKER" 2>&1)"; RC=$?
+R14_GIT_EXE_MARKER="$TEST_TMP/r14-git-exe/r14-git-exe-marker"
+timeout -k 5 10 rm -f -- "$R14_GIT_EXE_MARKER"
+OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$TEST_TMP/r14-git-exe" -- touch "$R14_GIT_EXE_MARKER" 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "round 14: gitdir resolving into an executable home dir exits 2"
 assert_contains "$OUT" "git" "round 14: executable-home gitdir prints a refusal"
-assert_file_absent "$R14_GIT_MARKER" "round 14: executable-home gitdir: command never ran"
+assert_file_absent "$R14_GIT_EXE_MARKER" "round 14: executable-home gitdir: command never ran"
 R14_GIT_MUTANT="$REPO_ROOT/scripts/isolated-run-badgit-mutant-$_MUTANT_SUFFIX.sh"
 _iso_own_file "$R14_GIT_MUTANT"
 timeout -k 5 10 cp "$ISO" "$R14_GIT_MUTANT"
@@ -719,7 +721,8 @@ printf 'ref: refs/heads/main\n' > "$R16_BACK_COMMON/.git/worktrees/wt/HEAD"
 printf 'gitdir: %s\n' "$R16_BACK_COMMON/.git/worktrees/wt" > "$R16_BACK_WORK/.git"
 printf 'gitdir: %s\n' "$TEST_TMP/r16-other-work/.git" > "$TEST_TMP/r16-other-work/.git"
 printf '%s\n' "$TEST_TMP/r16-other-work/.git" > "$R16_BACK_COMMON/.git/worktrees/wt/gitdir"
-R16_BACK_MARKER="$TEST_TMP/r16-back-marker"
+R16_BACK_MARKER="$R16_BACK_WORK/r16-back-marker"
+timeout -k 5 10 rm -f -- "$R16_BACK_MARKER"
 OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R16_BACK_WORK" -- touch "$R16_BACK_MARKER" 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "round 16: worktree gitdir not pointing back exits 2"
 assert_contains "$OUT" "git" "round 16: bad worktree back-pointer prints a git refusal"
@@ -764,7 +767,7 @@ R17_FIFO_REPO="$TEST_TMP/r17-commondir-fifo"
 timeout -k 5 20 mkdir -p "$R17_FIFO_REPO"
 timeout -k 5 20 git -C "$R17_FIFO_REPO" init -q
 timeout -k 5 10 mkfifo "$R17_FIFO_REPO/.git/commondir"
-R17_FIFO_MARKER="$TEST_TMP/r17-commondir-marker"
+R17_FIFO_MARKER="$R17_FIFO_REPO/r17-commondir-marker"
 timeout -k 5 10 rm -f -- "$R17_FIFO_MARKER"
 OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 2 5 bash "$ISO" --workdir "$R17_FIFO_REPO" -- touch "$R17_FIFO_MARKER" 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "round 17: FIFO commondir exits 2 within 5s"
@@ -880,7 +883,7 @@ assert_file_absent "$R14_CACHE_MUTANT" "round 14: bad-cache mutant removed"
 R18_GIT_MARKER="ISO_R18_GIT_SECRET_$$_$RANDOM"
 R18_GIT_WORK="$TEST_TMP/r18-git-marker-work"
 R18_GIT_MISSING="$TEST_TMP/$R18_GIT_MARKER-missing"
-R18_GIT_CMD_MARKER="$TEST_TMP/r18-git-marker-ran"
+R18_GIT_CMD_MARKER="$R18_GIT_WORK/r18-git-marker-ran"
 timeout -k 5 10 mkdir -p "$R18_GIT_WORK"
 printf 'gitdir: %s\n' "$R18_GIT_MISSING" > "$R18_GIT_WORK/.git"
 timeout -k 5 10 rm -f -- "$R18_GIT_CMD_MARKER"
@@ -916,24 +919,22 @@ if timeout -k 5 10 cmp -s "$ISO" "$R18_HOME_MUTANT"; then
   fail "round 18: normalized-home mutant did not change the script (anchor drifted)"
 else
   timeout -k 5 10 bash -n "$R18_HOME_MUTANT" || fail "round 18: normalized-home mutant fails bash -n"
-  _r18_norm_allowed=1
+  _r18_norm_bad=0
   for _r18_kind in workdir rw ro; do
     case "$_r18_kind" in
       workdir) _r18_args=(--workdir "$R18_HOME_LINK/.config" --) ;;
       rw) _r18_args=(--workdir "$R18_HOME_WORK" --rw "$R18_HOME_LINK/.config" --) ;;
       ro) _r18_args=(--workdir "$R18_HOME_WORK" --ro "$R18_HOME_LINK/.config" --) ;;
     esac
-    HOME="$R18_HOME_LINK" PATH="$R3_PATH" timeout -k 5 30 bash "$R18_HOME_MUTANT" "${_r18_args[@]}" true >/dev/null 2>&1
-    _r18_mut_rc=$?
-    case "$_r18_mut_rc" in
-      0|97) ;;
-      *) _r18_norm_allowed=0 ;;
-    esac
+    _r18_mut_out="$(HOME="$R18_HOME_LINK" PATH="$R3_PATH" timeout -k 5 30 bash "$R18_HOME_MUTANT" "${_r18_args[@]}" true 2>&1)"; _r18_mut_rc=$?
+    if [ "$_r18_mut_rc" -ne 0 ]; then
+      _r18_mut_last="${_r18_mut_out##*$'\n'}"
+      fail "negative control: without the normalized home list the mutant refused a symlinked home login dir via $_r18_kind (rc $_r18_mut_rc, last line: ${_r18_mut_last:-<empty>})"
+      _r18_norm_bad=1
+    fi
   done
-  if [ "$_r18_norm_allowed" -eq 1 ]; then
+  if [ "$_r18_norm_bad" -eq 0 ]; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-  else
-    fail "negative control: without the normalized home list the mutant still refused a symlinked home login dir"
   fi
 fi
 timeout -k 5 10 rm -f -- "$R18_HOME_MUTANT"
@@ -1001,6 +1002,41 @@ fi
 ISO_PARENT="$TEST_TMP/iso-parent"
 mkdir -p "$ISO_PARENT"
 export AUTOPILOT_ISO_TMP_PARENT="$ISO_PARENT"
+
+# --- Round 19: symlinked $HOME uses the resolved home ------------------------
+R19_HOME_REAL="$TEST_TMP/r19-home-real"
+R19_HOME_LINK="$TEST_TMP/r19-home-link"
+R19_HOME_WORK="$TEST_TMP/r19-home-work"
+R19_GETENT_BIN="$TEST_TMP/r19-bin"
+timeout -k 5 10 mkdir -p "$R19_HOME_REAL/.npm" "$R19_HOME_WORK" "$R19_GETENT_BIN"
+timeout -k 5 10 ln -s "$R19_HOME_REAL" "$R19_HOME_LINK"
+cat > "$R19_GETENT_BIN/getent" <<EOF
+#!/bin/sh
+if [ "\$1" = "passwd" ]; then
+  printf 'testuser:x:1000:1000:Test User::%s:/bin/sh\n' "$R19_HOME_LINK"
+  exit 0
+fi
+exec /usr/bin/getent "\$@"
+EOF
+timeout -k 5 10 chmod +x "$R19_GETENT_BIN/getent"
+OUT="$(env -u CARGO_HOME -u CARGO_TARGET_DIR NPM_CONFIG_CACHE="$R19_HOME_LINK/.npm" \
+  HOME="$R19_HOME_LINK" PATH="$R19_GETENT_BIN:$PATH" \
+  timeout -k 5 30 bash "$ISO" --workdir "$R19_HOME_WORK" -- true 2>&1)"; RC=$?
+assert_exit_code "$RC" 0 "round 19: symlinked HOME true exits 0"
+OUT="$(env -u CARGO_HOME -u CARGO_TARGET_DIR NPM_CONFIG_CACHE="$R19_HOME_LINK/.npm" \
+  HOME="$R19_HOME_LINK" PATH="$R19_GETENT_BIN:$PATH" \
+  timeout -k 5 30 bash "$ISO" --workdir "$R19_HOME_WORK" -- sh -c 'printf "home=%s\n" "$HOME"' 2>&1)"; RC=$?
+assert_exit_code "$RC" 0 "round 19: symlinked HOME HOME probe exits 0"
+assert_contains "$OUT" "home=$R19_HOME_REAL" "round 19: inner HOME is the resolved home"
+
+# Round 19: positive control for marker-path discipline. The same marker path
+# used by the bad-TMPDIR refusal must be writable when the run is allowed.
+timeout -k 5 10 rm -f -- "$R14_TMP_MARKER"
+OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" \
+  --workdir "$R3_WORK" -- touch "$R14_TMP_MARKER" 2>&1)"; RC=$?
+assert_exit_code "$RC" 0 "round 19: allowed run writes the marker path"
+assert_file_exists "$R14_TMP_MARKER" "round 19: marker path is writable in an allowed run"
+timeout -k 5 10 rm -f -- "$R14_TMP_MARKER"
 
 # --- Exit codes pass through -------------------------------------------------
 timeout -k 5 30 bash "$ISO" true >/dev/null 2>&1; RC=$?
@@ -1989,7 +2025,7 @@ timeout -k 5 10 rm -f -- "$R14_NPM_REDIRECT/r14-evil"
 assert_file_absent "$R14_NPM_MUTANT" "round 14: npm-cwd mutant removed"
 
 # Cache equal to .cargo itself is refused outright; the command must not run.
-R14_CARGO_SELF_MARKER="$TEST_TMP/r14-cargo-self-marker"
+R14_CARGO_SELF_MARKER="$FAKE_WORK/r14-cargo-self-marker"
 timeout -k 5 10 rm -f -- "$R14_CARGO_SELF_MARKER"
 OUT="$(env -u CARGO_HOME CARGO_TARGET_DIR="$FAKE_HOME/.cargo" HOME="$FAKE_HOME" \
   timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- touch "$R14_CARGO_SELF_MARKER" 2>&1)"; RC=$?

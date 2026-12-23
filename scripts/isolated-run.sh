@@ -207,12 +207,16 @@ _iso_workdir_given_norm="$(_iso_lexical_norm "$_iso_workdir_user" 2>/dev/null ||
 # --- Home directories: $HOME and the account-database home -------------------
 _iso_homes=()
 _iso_homes_norm=()
+_iso_home_alias_norm=()
+_iso_home_alias_real=()
 _iso_add_home() {
   [ -n "${1:-}" ] || return 0
   _iso_hr="$(_iso_realpath "$1" 2>/dev/null || true)"
   [ -n "$_iso_hr" ] && [ -d "$_iso_hr" ] || return 0
   _iso_hn="$(_iso_lexical_norm "$1" 2>/dev/null || true)"
   [ -n "$_iso_hn" ] || _iso_hn="$1"
+  _iso_home_alias_norm+=("$_iso_hn")
+  _iso_home_alias_real+=("$_iso_hr")
   _iso_dup=0
   for _iso_have in "${_iso_homes[@]}"; do [ "$_iso_have" = "$_iso_hr" ] && _iso_dup=1; done
   [ "$_iso_dup" -eq 0 ] && _iso_homes+=("$_iso_hr")
@@ -233,7 +237,43 @@ if [ "${#_iso_homes[@]}" -eq 0 ]; then
   _iso_hn="$(_iso_lexical_norm "${HOME:-$_iso_workdir_pwd}" 2>/dev/null || true)"
   [ -n "$_iso_hn" ] || _iso_hn="${HOME:-$_iso_workdir_pwd}"
   _iso_homes_norm=("$_iso_hn")
+  _iso_home_alias_norm+=("$_iso_hn")
+  _iso_home_alias_real+=("${_iso_homes[0]}")
 fi
+# When $HOME is reached through a symlink, mount destinations use the
+# resolved home and the inner HOME is set to it; otherwise HOME is untouched.
+_iso_home_inside=""
+if [ -n "${HOME:-}" ]; then
+  _iso_home_real="$(_iso_realpath "$HOME" 2>/dev/null || true)"
+  _iso_home_norm="$(_iso_lexical_norm "$HOME" 2>/dev/null || true)"
+  if [ -n "$_iso_home_real" ] && [ -d "$_iso_home_real" ] \
+    && [ -n "$_iso_home_norm" ] && [ "$_iso_home_real" != "$_iso_home_norm" ]; then
+    _iso_home_inside="$_iso_home_real"
+  fi
+fi
+# Rewrite a leading unresolved home path to its resolved path. Aliases whose
+# normalized and resolved paths match are skipped so non-symlinked homes
+# leave mount destinations unchanged.
+_iso_resolve_home_prefix() {
+  local _p="$1" _i _hn _hr _rel
+  for (( _i = 0; _i < ${#_iso_home_alias_norm[@]}; _i++ )); do
+    _hn="${_iso_home_alias_norm[_i]}"
+    _hr="${_iso_home_alias_real[_i]}"
+    [ -n "$_hn" ] && [ -n "$_hr" ] || continue
+    [ "$_hn" != "$_hr" ] || continue
+    if [ "$_p" = "$_hn" ]; then
+      printf '%s\n' "$_hr"
+      return 0
+    fi
+    case "$_p" in
+      "$_hn"/*)
+        _rel="${_p#"$_hn"/}"
+        printf '%s/%s\n' "$_hr" "$_rel"
+        return 0 ;;
+    esac
+  done
+  printf '%s\n' "$_p"
+}
 
 # --- Known login material: never exposed, even via --ro/--rw -----------------
 # (Pathnames only — checked host-side; contents are never read.) A path is
@@ -564,7 +604,8 @@ _iso_add_cache() {
   _iso_cr="$(_iso_realpath "$1" 2>/dev/null || true)"
   [ -n "$_iso_cr" ] && [ -d "$_iso_cr" ] || return 0
   if _iso_refuse_path cache "${_iso_cache_norm:-$1}" "$_iso_cr"; then exit 2; fi
-  for _iso_dst in "$_iso_cr" "$1"; do
+  _iso_cache_dst="$(_iso_resolve_home_prefix "$1")"
+  for _iso_dst in "$_iso_cr" "$_iso_cache_dst"; do
     case "$_iso_dst" in /*) ;; *) continue ;; esac
     _iso_dup=0
     for (( _ci = 0; _ci < ${#_iso_caches[@]}; _ci += 2 )); do
@@ -956,6 +997,9 @@ _iso_args+=(
   --setenv AUTOPILOT_ISO_TOKEN "$_iso_token"
   --setenv AUTOPILOT_ISO_OUTER_PIDNS "$_iso_outer_pidns"
 )
+if [ -n "${_iso_home_inside:-}" ]; then
+  _iso_args+=(--setenv HOME "$_iso_home_inside")
+fi
 if [ -n "${TMPDIR:-}" ]; then
   _iso_args+=(--setenv TMPDIR "$TMPDIR")
 fi

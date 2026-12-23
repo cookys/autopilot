@@ -348,7 +348,8 @@ async function main() {
       fs.mkdirSync(fakeEtc, { recursive: true });
       fs.mkdirSync(fakeSys, { recursive: true });
       fs.writeFileSync(outside, 'must-not-enter');
-      fs.writeFileSync(path.join(fakeEtc, 'hosts'), '127.0.0.1 localhost\n');
+      fs.writeFileSync(path.join(fakeEtc, 'hosts'),
+        '10.23.45.67 internal-host.example\n127.0.0.1 localhost\n');
       fs.symlinkSync(path.join(realRoot, 'gone'), path.join(fakeEtc, 'localtime'));
       fs.symlinkSync(outside, path.join(fakeEtc, 'nsswitch.conf'));
       fs.symlinkSync(path.join(fakeSys, 'zone'), path.join(fakeEtc, 'ld.so.cache'));
@@ -357,12 +358,20 @@ async function main() {
         etcRoot: fakeEtc,
         allowedRoots: [fakeEtc, fakeSys],
       });
-      ok(fs.existsSync(path.join(built.dir, 'hosts')), 'plain /etc file is copied');
+      ok(fs.existsSync(path.join(built.dir, 'hosts')), 'generated hosts exists');
+      eq(fs.readFileSync(path.join(built.dir, 'hosts'), 'utf8'),
+        '127.0.0.1 localhost\n::1 localhost\n',
+        'generated hosts is only the two localhost lines, never the host file');
+      ok(!fs.readFileSync(path.join(built.dir, 'hosts'), 'utf8').includes('internal-host.example'),
+        'generated hosts drops the host file\'s other lines');
+      ok(!fs.readFileSync(path.join(built.dir, 'hosts'), 'utf8').includes('10.23.45.67'),
+        'generated hosts carries no internal address from the host file');
+      ok(!built.copied.includes('hosts'), 'hosts is generated, not listed among host copies');
       ok(!fs.existsSync(path.join(built.dir, 'localtime')), 'dangling link is skipped');
       ok(!fs.existsSync(path.join(built.dir, 'nsswitch.conf')), 'link to outside the allowlist is skipped');
       ok(fs.existsSync(path.join(built.dir, 'ld.so.cache')), 'link inside an allowed root is dereferenced');
       eq(fs.readFileSync(path.join(built.dir, 'ld.so.cache'), 'utf8'), 'zone-bytes', 'allowed link content is copied');
-      ok(built.copied.includes('hosts') && built.copied.includes('ld.so.cache'), 'copied lists the kept entries');
+      ok(built.copied.includes('ld.so.cache'), 'copied lists the kept entries');
       ok(!built.copied.includes('localtime') && !built.copied.includes('nsswitch.conf'), 'copied omits skipped entries');
       ok(fs.existsSync(path.join(built.dir, 'passwd')), 'generated passwd survives bad links');
     }
@@ -419,6 +428,80 @@ async function main() {
       ok(!fs.existsSync(path.join(builtSsl.dir, 'ssl', 'certs', 'outside.crt')), 'ssl symlink to outside the allowlist carries nothing in');
       ok(!fs.existsSync(path.join(builtSsl.dir, 'ssl')), 'ssl symlink to outside the allowlist is not copied');
       ok(!builtSsl.copied.includes('ssl/certs'), 'copied omits the out-of-allowlist ssl tree');
+    }
+
+    // A copied host entry that carries an internal address must stop the exam
+    // (fake host etc, never the real one): ld.so.conf.d and alternatives are
+    // copied host trees, so an internal address in either aborts prepareEtcDir
+    // and the error names only the file, never the address.
+    {
+      const realRoot = fs.realpathSync(tempRoot);
+      const scanEtc = path.join(realRoot, 'fake-etc-scan');
+      fs.mkdirSync(path.join(scanEtc, 'ld.so.conf.d'), { recursive: true });
+      fs.writeFileSync(path.join(scanEtc, 'ld.so.conf.d', 'internal.conf'),
+        '/opt/lib\n# proxy 192.168.10.20\n');
+      fs.writeFileSync(path.join(scanEtc, 'nsswitch.conf'), 'hosts: files dns\n');
+      let scanErr = null;
+      try {
+        sandbox.prepareEtcDir(path.join(realRoot, 'etc-scan'), {
+          etcRoot: scanEtc, allowedRoots: [scanEtc],
+        });
+      } catch (e) { scanErr = e; }
+      ok(scanErr instanceof Error, 'internal address in a copied entry stops prepareEtcDir');
+      ok(scanErr && scanErr.message.includes('internal.conf'), 'scan error names the offending file');
+      ok(scanErr && !scanErr.message.includes('192.168.10.20'),
+        'scan error never leaks the internal address');
+      ok(scanErr && !scanErr.message.includes('/opt/lib'),
+        'scan error never leaks the file content');
+
+      const altEtc = path.join(realRoot, 'fake-etc-scan-alt');
+      fs.mkdirSync(path.join(altEtc, 'alternatives'), { recursive: true });
+      fs.writeFileSync(path.join(altEtc, 'alternatives', 'linker'), '172.16.4.9\n');
+      let altErr = null;
+      try {
+        sandbox.prepareEtcDir(path.join(realRoot, 'etc-scan-alt'), {
+          etcRoot: altEtc, allowedRoots: [altEtc],
+        });
+      } catch (e) { altErr = e; }
+      ok(altErr instanceof Error, '172.16 address in alternatives stops prepareEtcDir');
+      ok(altErr && altErr.message.includes('linker'), 'alternatives scan error names the file');
+      ok(altErr && !altErr.message.includes('172.16.4.9'), 'alternatives scan error leaks no address');
+
+      const cgNatEtc = path.join(realRoot, 'fake-etc-scan-cgnat');
+      fs.mkdirSync(path.join(cgNatEtc, 'ld.so.conf.d'), { recursive: true });
+      fs.writeFileSync(path.join(cgNatEtc, 'ld.so.conf.d', 'cgnat.conf'), '100.127.0.1\n');
+      let cgErr = null;
+      try {
+        sandbox.prepareEtcDir(path.join(realRoot, 'etc-scan-cgnat'), {
+          etcRoot: cgNatEtc, allowedRoots: [cgNatEtc],
+        });
+      } catch (e) { cgErr = e; }
+      ok(cgErr instanceof Error, '100.64-100.127 address stops prepareEtcDir');
+      ok(cgErr && cgErr.message.includes('cgnat.conf'), 'cgnat scan error names the file');
+      ok(cgErr && !cgErr.message.includes('100.127.0.1'), 'cgnat scan error leaks no address');
+
+      // A clean fake host etc (no internal address) still prepares fine, and
+      // public / loopback addresses do not trip the scan.
+      const cleanEtc = path.join(realRoot, 'fake-etc-clean');
+      fs.mkdirSync(path.join(cleanEtc, 'ld.so.conf.d'), { recursive: true });
+      fs.writeFileSync(path.join(cleanEtc, 'ld.so.conf.d', 'ok.conf'),
+        '/usr/lib\n# 8.8.8.8 and 127.0.0.1 are fine\n');
+      const builtClean = sandbox.prepareEtcDir(path.join(realRoot, 'etc-clean'), {
+        etcRoot: cleanEtc, allowedRoots: [cleanEtc],
+      });
+      ok(fs.existsSync(path.join(builtClean.dir, 'ld.so.conf.d', 'ok.conf')),
+        'clean copied entry passes the internal-address scan');
+    }
+
+    // Mount list: neither /usr/local nor the whole host /etc is ever bound
+    // (the sandbox sees only the prepared per-file /etc copy).
+    {
+      const mounts = sandbox.baseMountArgs({ etcDir: path.join(tempRoot, 'etc-mountcheck') });
+      ok(!mounts.includes('/usr/local'), 'mount list has no /usr/local entry');
+      ok(!mounts.some((a, i) => a === '--ro-bind' && mounts[i + 1] === '/etc' && mounts[i + 2] === '/etc'),
+        'mount list never binds the whole host /etc');
+      ok(!mounts.some((a, i) => a === '--ro-bind' && mounts[i + 1] === '/usr' && mounts[i + 2] === '/usr'),
+        'mount list never binds /usr wholesale');
     }
 
     // Host proxy anthropic service: strips the fake key, injects the real bearer host-side.

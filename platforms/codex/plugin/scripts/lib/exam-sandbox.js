@@ -192,10 +192,10 @@ const ALLOWED_SHARE_SUBDIRS = [
 // /bin, /sbin, /lib, /lib64 follow the host: a host symlink is recreated as a
 // symlink inside the sandbox, a real host dir is bound read-only.
 const LEGACY_ROOT_NAMES = ['bin', 'sbin', 'lib', 'lib64'];
-// /etc is per-file only. passwd/group/resolv.conf are generated (minimal,
+// /etc is per-file only. passwd/group/resolv.conf/hosts are generated (minimal,
 // self-produced content, never the host's); the rest is copied from the host.
 const EXAM_ETC_HOST_ENTRIES = [
-  'hosts', 'nsswitch.conf', 'ld.so.cache', 'ld.so.conf', 'ld.so.conf.d',
+  'nsswitch.conf', 'ld.so.cache', 'ld.so.conf', 'ld.so.conf.d',
   'ssl/certs', 'alternatives', 'localtime',
 ];
 // Filenames that look like a login file. When a staged engine/runtime install
@@ -293,9 +293,44 @@ function assertMountSourceAllowed(src, opts = {}) {
   throw new Error(`exam sandbox unavailable: mount source ${src} resolves to ${real}, outside the exam allowlist (allowed: system roots + this exam's own dirs)`);
 }
 
+// Internal IPv4 ranges that must never leak into the sandbox: 10/8,
+// 172.16/12, 192.168/16 and 100.64/10 (CGNAT). Loopback and public
+// addresses are fine. The lookarounds keep 110.23.45.67 or a longer dotted
+// number from matching on a substring.
+const INTERNAL_IPV4_RE = /(?<![\d.])(?:10\.(?:\d{1,3}\.){2}\d{1,3}|(?:172\.(?:1[6-9]|2\d|3[01])|192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3})(?![\d.])/;
+
+// assertNoInternalAddresses scans every plain-text file in the prepared
+// /etc (generated and host-copied alike) and throws on the first internal
+// address. Copied host entries such as ld.so.conf.d or alternatives can
+// carry internal addresses or host paths the allowlist copy cannot see;
+// the exam must not start with one inside. The error names only the file
+// (relative to the prepared /etc) — never the address or file content.
+// Binary files (NUL byte) are skipped: an address cannot hide in a
+// generated binary cache entry as readable text.
+function assertNoInternalAddresses(destDir) {
+  const stack = [destDir];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const ent of entries) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) { stack.push(p); continue; }
+      if (!ent.isFile()) continue;
+      let data;
+      try { data = fs.readFileSync(p); } catch { continue; }
+      if (data.includes(0)) continue;
+      if (INTERNAL_IPV4_RE.test(data.toString('utf8'))) {
+        throw new Error(`exam sandbox unavailable: prepared /etc file ${path.relative(destDir, p)} contains an internal address; refusing to start the exam`);
+      }
+    }
+  }
+}
+
 // prepareEtcDir builds the sandbox's whole /etc host-side: generated minimal
 // passwd/group (never the host's), an empty resolv.conf (network is unshared),
-// and per-file copies of the host entries the runtime needs. Entries are
+// a localhost-only hosts (never the host's, which carries internal addresses
+// and hostnames), and per-file copies of the host entries the runtime needs. Entries are
 // walked item by item: every item is resolved to its real path FIRST (a path
 // through a symlinked parent resolves to the real target), and the copy is
 // skipped unless that real path sits inside /etc or an allowed system root.
@@ -325,6 +360,12 @@ function prepareEtcDir(destDir, opts = {}) {
   fs.writeFileSync(path.join(destDir, 'passwd'), passwd, { mode: 0o644 });
   fs.writeFileSync(path.join(destDir, 'group'), group, { mode: 0o644 });
   fs.writeFileSync(path.join(destDir, 'resolv.conf'), '', { mode: 0o644 });
+  const hosts = [
+    '127.0.0.1 localhost',
+    '::1 localhost',
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(destDir, 'hosts'), hosts, { mode: 0o644 });
   const etcRoot = opts.etcRoot || path.join(path.sep, 'etc');
   // Allowed targets: /etc itself, the allowed system roots, and the legacy
   // roots only where they are REAL directories (symlinked ones resolve into
@@ -367,6 +408,7 @@ function prepareEtcDir(destDir, opts = {}) {
   for (const entry of EXAM_ETC_HOST_ENTRIES) {
     if (copyEntry(path.join(etcRoot, entry), path.join(destDir, entry))) copied.push(entry);
   }
+  assertNoInternalAddresses(destDir);
   return { dir: destDir, copied };
 }
 

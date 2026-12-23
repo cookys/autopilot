@@ -305,9 +305,13 @@ const INTERNAL_IPV4_RE = /(?<![\d.])(?:10\.(?:\d{1,3}\.){2}\d{1,3}|(?:172\.(?:1[
 // carry internal addresses or host paths the allowlist copy cannot see;
 // the exam must not start with one inside. The error names only the file
 // (relative to the prepared /etc) — never the address or file content.
+// A regular file that cannot be read also throws, naming only the file:
+// an unreadable file is a blind spot, not a pass. opts.readFileSync may
+// inject the read (tests use it; production uses fs.readFileSync).
 // Binary files (NUL byte) are skipped: an address cannot hide in a
 // generated binary cache entry as readable text.
-function assertNoInternalAddresses(destDir) {
+function assertNoInternalAddresses(destDir, opts = {}) {
+  const readFileSync = opts.readFileSync || fs.readFileSync;
   const stack = [destDir];
   while (stack.length) {
     const dir = stack.pop();
@@ -318,7 +322,9 @@ function assertNoInternalAddresses(destDir) {
       if (ent.isDirectory()) { stack.push(p); continue; }
       if (!ent.isFile()) continue;
       let data;
-      try { data = fs.readFileSync(p); } catch { continue; }
+      try { data = readFileSync(p); } catch {
+        throw new Error(`exam sandbox unavailable: prepared /etc file ${path.relative(destDir, p)} could not be read; refusing to start the exam`);
+      }
       if (data.includes(0)) continue;
       if (INTERNAL_IPV4_RE.test(data.toString('utf8'))) {
         throw new Error(`exam sandbox unavailable: prepared /etc file ${path.relative(destDir, p)} contains an internal address; refusing to start the exam`);
@@ -408,7 +414,7 @@ function prepareEtcDir(destDir, opts = {}) {
   for (const entry of EXAM_ETC_HOST_ENTRIES) {
     if (copyEntry(path.join(etcRoot, entry), path.join(destDir, entry))) copied.push(entry);
   }
-  assertNoInternalAddresses(destDir);
+  assertNoInternalAddresses(destDir, opts);
   return { dir: destDir, copied };
 }
 
@@ -879,6 +885,7 @@ module.exports = {
   isSystemCovered,
   baseMountArgs,
   prepareEtcDir,
+  assertNoInternalAddresses,
   stageRuntimeFile,
   stageRuntimeTree,
   assertMountSourceAllowed,

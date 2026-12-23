@@ -491,6 +491,49 @@ async function main() {
       });
       ok(fs.existsSync(path.join(builtClean.dir, 'ld.so.conf.d', 'ok.conf')),
         'clean copied entry passes the internal-address scan');
+
+      // A prepared /etc file that cannot be read must stop the exam too —
+      // an unreadable file is a blind spot, not a pass. Inject the read
+      // failure (never rely on file permissions) so the error names only
+      // the file, never its content or an address.
+      let unreadErr = null;
+      try {
+        sandbox.prepareEtcDir(path.join(realRoot, 'etc-unreadable'), {
+          etcRoot: cleanEtc, allowedRoots: [cleanEtc],
+          readFileSync: (p) => {
+            if (String(p).endsWith('ok.conf')) {
+              const err = new Error('injected read failure');
+              err.code = 'EACCES';
+              throw err;
+            }
+            return fs.readFileSync(p);
+          },
+        });
+      } catch (e) { unreadErr = e; }
+      ok(unreadErr instanceof Error, 'unreadable prepared /etc file stops prepareEtcDir');
+      ok(unreadErr && unreadErr.message.includes('ok.conf'), 'unreadable-file error names the file');
+      ok(unreadErr && !unreadErr.message.includes('8.8.8.8'),
+        'unreadable-file error leaks no address');
+      ok(unreadErr && !unreadErr.message.includes('/usr/lib'),
+        'unreadable-file error leaks no file content');
+
+      // The same fail-closed rule at the scan entry itself: injected read
+      // failure on one existing prepared file throws naming only that file,
+      // regardless of walk order (only ok.conf is made unreadable).
+      let directErr = null;
+      try {
+        sandbox.assertNoInternalAddresses(builtClean.dir, {
+          readFileSync: (p) => {
+            if (String(p).endsWith('ok.conf')) throw new Error('injected');
+            return fs.readFileSync(p);
+          },
+        });
+      } catch (e) { directErr = e; }
+      ok(directErr instanceof Error, 'assertNoInternalAddresses throws on injected read failure');
+      ok(directErr && directErr.message.includes('ok.conf'),
+        'direct scan error names the unreadable file');
+      ok(directErr && !directErr.message.includes('8.8.8.8'),
+        'direct scan error leaks no address or content');
     }
 
     // Mount list: neither /usr/local nor the whole host /etc is ever bound

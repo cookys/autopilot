@@ -144,15 +144,21 @@
 #                                              #   AUTOPILOT_ALLOW_CLOUD_FALLBACK=1). Default off:
 #                                              #   unavailable endpoints fail closed (exit 1,
 #                                              #   engine_unavailable) without switching to cloud.
-#       LOCAL-BUSY GROK FALLBACK (Fleet 01MAEC9WN3): the unpinned implementer takes the local
+#       LOCAL-BUSY FALLBACK (Fleet 01MAEC9WN3): the unpinned implementer takes the local
 #                                              #   seat (published list, then in-code endpoints). When
 #                                              #   every local candidate fails or is full (no_free_slot
-#                                              #   / draining) the run switches once to grok/grok-4.7 —
-#                                              #   never to a cloud MiniMax seat. Each candidate's
-#                                              #   failure is printed; the result carries fell_back.
-#                                              #   No local-slot queue exists, so there is no wait.
-#                                              #   When grok cannot be used either: engine_unavailable,
-#                                              #   exit 1.
+#                                              #   / draining) the run switches once off the local seat to
+#                                              #   the published model-pool role_pools.implementer.cloud
+#                                              #   list in its published order (the built-in list when the
+#                                              #   list is unreadable; the source is printed). Every listed
+#                                              #   candidate runs the same executable/endpoint, CN-gate,
+#                                              #   data-class and fresh quota-record checks; any refusal
+#                                              #   records the reason and moves to the next candidate.
+#                                              #   Local candidates are never retried. Each handover is
+#                                              #   recorded in the manifest/result JSON fell_back and on
+#                                              #   stderr with the skipped candidates and reasons. No
+#                                              #   local-slot queue exists, so there is no wait. When no
+#                                              #   candidate can be used: engine_unavailable, exit 1.
 #       [--fleet-readonly]                    # expose only read-only fleet commands through a host broker
 #                                             #   (bwrap only). Also the pair-flag for --sandbox read-only: a
 #                                             #   read-only readback that must not write.
@@ -8072,47 +8078,189 @@ pace_cloud_fallback() {
   printf 'actual_engine: codex/ (requested %s/%s; reason pace_cloud_fallback)\n' "$_req_runner" "$_req_model"
   return 1
 }
+# Runner defaults when the caller did not name them. Single owner shared by the normal
+# dispatch path below and the local-busy fallback: endpoint is the CN-gate default (pi
+# routes through its provider, every other runner by name); effort is the runner's
+# established unpinned default (agy derives its tier from the model suffix).
+runner_default_endpoint() { # $1 runner
+  if [ "${1:-}" = pi ]; then printf '%s' "${PI_RPC_PROVIDER:-minimax}"; else printf '%s' "${1:-}"; fi
+}
+runner_default_effort() { # $1 runner, $2 model, $3 model_is_default, $4 current effort
+  case "${1:-}" in
+    codex|grok) printf '%s' "low" ;;
+    opencode) printf '%s' "default" ;;
+    agy)
+      if [ "${3:-0}" = "1" ]; then printf '%s' "low"
+      else agy_effort_for_model "${2:-}" "${4:-}"; fi ;;
+    cc-shim|claude-native|cursor|kimi|pi) printf '%s' "default" ;;
+    *) printf '%s' "${4:-}" ;;
+  esac
+}
 # Local exhausted (Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47): the unpinned implementer's local
 # candidates all failed or are full (no_free_slot / draining). No local-slot queue exists, so the
-# run switches once to the grok seat; a cloud MiniMax seat is never chosen here. The switch is
-# recorded in the result JSON (fell_back) and on stdout (actual_engine line). A grok seat that
-# cannot be used (binary missing, CN gate, data class) ends the run: engine_unavailable, exit 1.
-local_busy_grok_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
+# run switches once off the local seat to role_pools.implementer.cloud from model-pool.js, in the
+# published order (the built-in list when the list is unreadable; the source is printed). Every
+# candidate runs the same executable/endpoint, CN-gate, data-class and fresh quota-record checks;
+# any refusal is recorded and the next candidate is tried. Local candidates are never retried.
+# Each handover is recorded in fell_back (with the skipped list) and on stderr; the selected seat
+# is also on stdout (actual_engine line). When no candidate can be used: engine_unavailable, exit 1.
+_fb_runner_bin() { # $1 runner -> configured binary name/path
+  case "${1:-}" in
+    grok) printf '%s' "$GROK_BIN" ;;
+    agy) printf '%s' "$AGY_BIN" ;;
+    codex) printf '%s' "$CODEX_BIN" ;;
+    opencode) printf '%s' "$OPENCODE_BIN" ;;
+    kimi) printf '%s' "$KIMI_BIN" ;;
+    cursor) printf '%s' "$CURSOR_BIN" ;;
+    pi) printf '%s' "$PI_BIN" ;;
+    qoderclicn) printf '%s' "$QODER_BIN" ;;
+    cc-shim|claude-native) printf '%s' "claude" ;;
+    *) printf '%s' "${1:-}" ;;
+  esac
+}
+_fb_is_local_endpoint() { # $1 endpoint name
+  local ep="${1:-}"
+  [ -n "$ep" ] || return 1
+  [ -r "$SELF_DIR/lib/local-sandbox-endpoints.json" ] || return 1
+  node -e 'try{const d=require(process.argv[1]);const a=Array.isArray(d.local_sandbox_endpoints)?d.local_sandbox_endpoints:[];const ep=String(process.argv[2]).toLowerCase();process.exit(a.some((x)=>String(x).toLowerCase()===ep)?0:1)}catch{process.exit(1)}' "$SELF_DIR/lib/local-sandbox-endpoints.json" "$ep" 2>/dev/null
+}
+_fb_quota_exhausted() { # $1 runner, $2 model, $3 effort, $4 endpoint (empty => @none)
+  local qr="${1:-}" qm="${2:-}" qe="${3:-}" qep="${4:-}" qep_arg="@none" qraw=""
+  [ -z "$qep" ] || qep_arg="$qep"
+  qraw="$(node "$SELF_DIR/engine-capability-state.js" current --runner "$qr" --model "$qm" --role implementer --effort "$qe" --endpoint "$qep_arg" 2>/dev/null)" || return 1
+  [ -n "$qraw" ] || return 1
+  printf '%s' "$qraw" | node -e '
+let raw=""; process.stdin.on("data",(d)=>{raw+=d;}).on("end",()=>{
+  let d; try { d=JSON.parse(raw); } catch { process.exit(1); }
+  const q=d && d.capability && d.capability.quota;
+  if (!q || q.status!=="exhausted") process.exit(1);
+  const ttl=Number(q.ttl_seconds);
+  const obs=Date.parse(q.observed_at || d.observed_at);
+  if (!Number.isFinite(ttl) || ttl<=0 || !Number.isFinite(obs)) process.exit(1);
+  const now=Date.now();
+  if (!(obs<=now && now<obs+ttl*1000)) process.exit(1);
+  process.exit(0);
+});' 2>/dev/null
+}
+local_busy_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
   [ -z "${PACE_ROLE:-}" ] || return 1
   case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
   local _reason="$1" _detail="${2:-}"
-  local _fb_runner="grok" _fb_model="grok-4.7" _fb_why="" _fb_msg=""
-  if ! command -v "$GROK_BIN" >/dev/null 2>&1 && ! command -v "$(runner_bin_fallback "$GROK_BIN")" >/dev/null 2>&1; then
-    _fb_why="grok binary not found: $GROK_BIN"
-  elif ! _fb_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_fb_runner" --model "$_fb_model" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)"; then
-    _fb_why="cn gate refused (${_fb_msg:-rc_nonzero})"
-  elif ! _fb_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "$_fb_model" --runner "$_fb_runner" 2>&1 >/dev/null)"; then
-    _fb_why="data class refused (${_fb_msg:-rc_nonzero})"
+  local _fb_list_json="" _fb_list_source="builtin" _fb_list_reason=""
+  local _fb_cands="" _fb_skipped=() _fb_sel_runner="" _fb_sel_model="" _fb_sel_effort="" _fb_sel_endpoint="" _fb_sel_row_effort="" _fb_selected=0
+  local _fb_first_runner="" _fb_first_model=""
+  local _pr _pm _pe _pep
+  local _fb_from_model _fb_from_endpoint
+  _fb_from_model="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.family||"qwen"))}catch{process.stdout.write("qwen")}' "${LOCAL_FALLBACK_JSON:-null}")"
+  _fb_from_endpoint="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.endpoint||"qwen_local"))}catch{process.stdout.write("qwen_local")}' "${LOCAL_FALLBACK_JSON:-null}")"
+  _fb_list_json="$(AUTOPILOT_FLEET_BIN="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-}}" node -e '
+const mp = require(process.argv[1]);
+let loaded, pool;
+try {
+  const r = mp.rolePool("implementer");
+  loaded = r.loaded || {};
+  pool = r.pool || {};
+} catch {
+  let doc = {};
+  try { doc = mp.builtinDoc(); } catch {}
+  loaded = { source: "builtin", section_sources: {}, reason: "unreadable" };
+  pool = (doc.role_pools && doc.role_pools.implementer) || {};
+}
+const sectionSrc = loaded.section_sources && loaded.section_sources.role_pools;
+const source = sectionSrc === "feed" ? String(loaded.source || "feed") : "builtin";
+const rows = Array.isArray(pool.cloud) ? pool.cloud : [];
+process.stdout.write(JSON.stringify({
+  source,
+  reason: String(loaded.reason || ""),
+  rows: rows.map((r) => ({
+    runner: String((r && r.runner) || ""),
+    model: String((r && r.model) || ""),
+    effort: String((r && r.effort) || ""),
+    endpoint: String((r && r.endpoint) || ""),
+  })),
+}));
+' "$SELF_DIR/lib/model-pool.js" 2>/dev/null)" || _fb_list_json=""
+  _fb_list_source="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.source||"builtin"))}catch{process.stdout.write("builtin")}' "$_fb_list_json" 2>/dev/null)" || _fb_list_source="builtin"
+  _fb_list_reason="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.reason||""))}catch{}' "$_fb_list_json" 2>/dev/null)" || _fb_list_reason=""
+  _fb_cands="$(node -e '
+let o; try { o = JSON.parse(process.argv[1]); } catch { process.exit(0); }
+const sep = String.fromCharCode(31);
+for (const r of (o && Array.isArray(o.rows) ? o.rows : [])) {
+  if (!r || !r.runner || !r.model) continue;
+  process.stdout.write([String(r.runner),String(r.model),String(r.effort||""),String(r.endpoint||"")].join(sep)+"\n");
+}
+' "$_fb_list_json" 2>/dev/null)" || _fb_cands=""
+  if [ "$_fb_list_source" = "builtin" ]; then
+    printf 'local-busy-fallback: candidate source=builtin%s (model-pool role_pools.implementer.cloud unreadable; using built-in fallback list)\n' "${_fb_list_reason:+ reason=$_fb_list_reason}" >&2
+  else
+    printf 'local-busy-fallback: candidate source=%s (model-pool role_pools.implementer.cloud)\n' "$_fb_list_source" >&2
   fi
-  if [ -n "$_fb_why" ]; then
-    printf 'engine_unavailable: %s/%s reason %s\n' "$_fb_runner" "$_fb_model" "$_reason"
-    printf 'local-busy-grok-fallback: grok unusable: %s\n' "$_fb_why" >&2
-    record_task_fail_line "engine_unavailable" "" "local $_reason; grok unusable"
+  if [ -n "$_fb_cands" ]; then
+    IFS=$'\x1f' read -r _fb_first_runner _fb_first_model _ _ <<< "$(printf '%s\n' "$_fb_cands" | head -n 1)"
+  fi
+  while IFS=$'\x1f' read -r _pr _pm _pe _pep; do
+    [ -n "$_pr" ] || continue
+    local _fb_skip="" _fb_msg="" _c_eff="" _raw_bin="" _res_bin="" _ep_check="" _dc_ep=""
+    if [ "${EFFORT_EXPLICIT:-0}" -eq 1 ]; then _c_eff="$EFFORT"
+    elif [ -n "$_pe" ]; then _c_eff="$_pe"
+    else _c_eff="$(runner_default_effort "$_pr" "$_pm" 0 "$EFFORT")"; fi
+    if [ "$_pr" = "local" ] || _fb_is_local_endpoint "$_pep"; then _fb_skip="local_endpoint"; fi
+    if [ -z "$_fb_skip" ]; then
+      _raw_bin="$(_fb_runner_bin "$_pr")"
+      _res_bin="$(runner_bin_fallback "$_raw_bin")"
+      if ! command -v "$_res_bin" >/dev/null 2>&1; then _fb_skip="binary_not_found"; fi
+    fi
+    if [ -z "$_fb_skip" ]; then
+      _ep_check="${_pep:-$(runner_default_endpoint "$_pr")}"
+      if ! _fb_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_pr" --model "$_pm" --endpoint "$_ep_check" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)"; then
+        _fb_skip="cn_gate_refused"
+      fi
+    fi
+    if [ -z "$_fb_skip" ]; then
+      _dc_ep="$_pep"
+      if [ -z "$_dc_ep" ] && [ "$_pr" = "cc-shim" ]; then _dc_ep="$_pr"; fi
+      if ! _fb_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "$_pm" --runner "$_pr" ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)"; then
+        _fb_skip="data_class_refused"
+      fi
+    fi
+    if [ -z "$_fb_skip" ] && _fb_quota_exhausted "$_pr" "$_pm" "$_c_eff" "$_pep"; then
+      _fb_skip="quota_exhausted"
+    fi
+    if [ -n "$_fb_skip" ]; then
+      _fb_skipped+=("$_pr/$_pm=$_fb_skip")
+      continue
+    fi
+    _fb_sel_runner="$_pr"; _fb_sel_model="$_pm"; _fb_sel_effort="$_c_eff"; _fb_sel_endpoint="$_pep"; _fb_sel_row_effort="$_pe"; _fb_selected=1
+    break
+  done <<< "$_fb_cands"
+  local _fb_skipped_joined="" _fb_item
+  for _fb_item in "${_fb_skipped[@]}"; do
+    _fb_skipped_joined="${_fb_skipped_joined:+$_fb_skipped_joined, }$_fb_item"
+  done
+  if [ "$_fb_selected" -ne 1 ]; then
+    local _fb_fail_runner="${_fb_first_runner:-local}"
+    local _fb_fail_model="${_fb_first_model:-$_fb_from_model}"
+    printf 'engine_unavailable: %s/%s reason %s\n' "$_fb_fail_runner" "$_fb_fail_model" "$_reason"
+    printf 'local-busy-fallback: no usable candidate: %s\n' "${_fb_skipped_joined:-none}" >&2
+    printf 'local-busy-fallback: from=local/%s#%s reason=%s to=none skipped=%s\n' "$_fb_from_model" "$_fb_from_endpoint" "$_reason" "${_fb_skipped_joined:-none}" >&2
+    record_task_fail_line "engine_unavailable" "" "local $_reason; no usable candidate: ${_fb_skipped_joined:-none}"
     exit 1
   fi
-  # Same engine preflight the pace path ran here: it records the grok seat's capacity/auth state.
-  # The seat is fixed, so a skip reason is printed and grok still runs; a real outage ends as
-  # grok's own engine_unavailable.
-  local _fb_ep=""
-  _fb_ep="$(node "$SELF_DIR/lib/engine-preflight.js" --fallback-on-all-skipped --candidates-json '[{"runner":"grok","model":"grok-4.7"}]' 2>/dev/null)" || _fb_ep=""
+  # Same engine preflight the pace path ran here: it records the chosen seat's capacity/auth state.
+  local _fb_ep="" _fb_cand_json=""
+  _fb_cand_json="$(node -e 'process.stdout.write(JSON.stringify([{runner:process.argv[1],model:process.argv[2]}]))' "$_fb_sel_runner" "$_fb_sel_model")"
+  _fb_ep="$(node "$SELF_DIR/lib/engine-preflight.js" --fallback-on-all-skipped --candidates-json "$_fb_cand_json" 2>/dev/null)" || _fb_ep=""
   if [ -n "$_fb_ep" ]; then
     ENGINE_PREFLIGHT_JSON="$_fb_ep"
     node -e 'const j=JSON.parse(process.argv[1]);process.stderr.write(`engine-preflight: read ${j.table_path} generated_at=${j.generated_at}; ${j.skipped.map(x=>`skipped ${x.runner}:${x.model} (${x.reason})`).join(", ")}${j.skipped.length?"; ":""}chosen ${j.chosen.runner}:${j.chosen.model}\n`)' "$_fb_ep" || true
   fi
-  local _fb_from_model _fb_from_endpoint _fb_trigger _fb_to_rung
-  _fb_from_model="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.family||"qwen"))}catch{process.stdout.write("qwen")}' "${LOCAL_FALLBACK_JSON:-null}")"
-  _fb_from_endpoint="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.endpoint||"qwen_local"))}catch{process.stdout.write("qwen_local")}' "${LOCAL_FALLBACK_JSON:-null}")"
+  local _fb_trigger _fb_to_rung
   _fb_trigger="engine_unavailable"
   case "$_detail" in *all_full*) _fb_trigger="local_slots_full" ;; esac
-  _fb_to_rung="${_fb_runner}/${_fb_model}"
+  _fb_to_rung="${_fb_sel_runner}/${_fb_sel_model}"
   # node -e: argv[1] is the first argument (there is no script-path slot).
   FELL_BACK_JSON="$(node -e '
-const [fromModel, fromEndpoint, reason, detail, trigger, toRung] = process.argv.slice(1);
+const [fromModel, fromEndpoint, reason, detail, trigger, toRung, ...skipped] = process.argv.slice(1);
 process.stdout.write(JSON.stringify({
   from_runner: "local",
   from_model: fromModel,
@@ -8123,17 +8271,21 @@ process.stdout.write(JSON.stringify({
   detail: detail,
   fallback: { from: "local@" + fromModel + "#" + fromEndpoint, to: toRung, reason: reason },
   probe: null,
+  skipped,
 }));
-' "$_fb_from_model" "$_fb_from_endpoint" "$_reason" "$_detail" "$_fb_trigger" "$_fb_to_rung")" || FELL_BACK_JSON=""
+' "$_fb_from_model" "$_fb_from_endpoint" "$_reason" "$_detail" "$_fb_trigger" "$_fb_to_rung" "${_fb_skipped[@]}")" || FELL_BACK_JSON=""
   if [ -z "$FELL_BACK_JSON" ]; then
-    printf 'engine_unavailable: %s/%s reason %s\n' "$_fb_runner" "$_fb_model" "$_reason"
-    printf 'local-busy-grok-fallback: the fallback record could not be built\n' >&2
+    printf 'engine_unavailable: %s/%s reason %s\n' "$_fb_sel_runner" "$_fb_sel_model" "$_reason"
+    printf 'local-busy-fallback: the fallback record could not be built\n' >&2
     exit 1
   fi
-  RUNNER="$_fb_runner"; ENDPOINT=""; MODEL="$_fb_model"; MODEL_IS_DEFAULT=0
+  printf 'local-busy-fallback: from=local/%s#%s reason=%s to=%s skipped=%s\n' "$_fb_from_model" "$_fb_from_endpoint" "$_reason" "$_fb_to_rung" "${_fb_skipped_joined:-none}" >&2
+  RUNNER="$_fb_sel_runner"; ENDPOINT="$_fb_sel_endpoint"; MODEL="$_fb_sel_model"; MODEL_IS_DEFAULT=0
+  EFFORT="$_fb_sel_effort"
   LOCAL_BUSY_FALLBACK=1
+  LOCAL_BUSY_FALLBACK_ROW_EFFORT="$_fb_sel_row_effort"
   LOCAL_PROGRESS_DEFAULTS=0   # off the local seat: the standard watchdog defaults return
-  printf 'actual_engine: %s/%s (requested local/%s; reason %s)\n' "$_fb_runner" "$_fb_model" "$_fb_from_model" "$_reason"
+  printf 'actual_engine: %s/%s (requested local/%s; reason %s)\n' "$_fb_sel_runner" "$_fb_sel_model" "$_fb_from_model" "$_reason"
   return 0
 }
 # An unpinned implementer uses an available local qwen or GLM seat when its endpoint
@@ -8145,6 +8297,7 @@ process.stdout.write(JSON.stringify({
 LOCAL_FALLBACK_JSON="${AUTOPILOT_LOCAL_FALLBACK_PRESET:-null}"
 LOCAL_SLOTS_JSON=null
 LOCAL_BUSY_FALLBACK=""
+LOCAL_BUSY_FALLBACK_ROW_EFFORT=""
 SHED_ROUTE_JSON=null
 SHED_ROUTE_MANIFEST_JSON=null
 SHED_ROUTE_TARGET=""
@@ -8301,8 +8454,8 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
     _slot_fb_reason="$(node -e 'try{process.stdout.write(JSON.parse(process.argv[1]).reason||"")}catch{}' "$LOCAL_FALLBACK_JSON")"
     _slot_fb_detail="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).detail||""))}catch{}' "$LOCAL_FALLBACK_JSON")"
     printf 'local-slot: leaving local: reason=%s detail=%s\n' "$_slot_fb_reason" "${_slot_fb_detail:-none}" >&2
-    if local_busy_grok_fallback "$_slot_fb_reason" "$_slot_fb_detail"; then
-      : # switched in-process to the grok seat; the result carries fell_back
+    if local_busy_fallback "$_slot_fb_reason" "$_slot_fb_detail"; then
+      : # switched in-process to the selected cloud seat; the result carries fell_back
     else
       LOCAL_PROGRESS_DEFAULTS=0   # the run leaves the local seat (or was never there): standard watchdog defaults
       if [ "$SHED_ROUTE_TARGET" = "local" ]; then pace_cloud_fallback || true; fi
@@ -8488,7 +8641,7 @@ _gate_prompt="${_gate_prompt:-$PROMPT_FILE}"
 # the 79-block stats showed it pure cost (missing id -> exit 2, no dispatch). Ticket-id resolution
 # above (_ticket_resolved) and the umbrella preflight below remain.
 # CN gate endpoint when --endpoint is empty: pi routes through its provider (a registered endpoint row), every other runner by name.
-_gate_default_endpoint() { if [ "$RUNNER" = pi ]; then printf %s "${PI_RPC_PROVIDER:-minimax}"; else printf %s "$RUNNER"; fi; }
+_gate_default_endpoint() { runner_default_endpoint "$RUNNER"; }
 _gate_exam_args=()
 if [ "$EXAM" -eq 1 ]; then
   [ "$SCRATCH" -eq 0 ] || die_precondition "--exam cannot be combined with --scratch"
@@ -8717,8 +8870,8 @@ fi
 set_runner_flags
 # codex effort: an unpinned codex call sends low (scorecard event 38). The literal EFFORT="xhigh"
 # is a script default, not a seat decision. An explicit --effort always wins.
-if [ "${IS_CODEX:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ]; then
-  EFFORT="low"
+if [ "${IS_CODEX:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ] && ! { [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] && [ -n "${LOCAL_BUSY_FALLBACK_ROW_EFFORT:-}" ]; }; then
+  EFFORT="$(runner_default_effort codex "$MODEL" "$MODEL_IS_DEFAULT" "$EFFORT")"
 fi
 # codex implementer default (2026-11-19 implementer exam, scorecard event 38, 24/24 at low on
 # impl-live-rail-v1): an unpinned codex call is gpt-6.1-terra at low; explicit --model/--effort win.
@@ -8729,7 +8882,9 @@ fi
 # opencode implementer default (qualified seat official:implementer:opencode-go/beam-free:opencode:339):
 # beam-free has no effort tier, so an unpinned call sends no variant ("default"), never the xhigh script default.
 if [ "${IS_OPENCODE:-0}" -eq 1 ]; then
-  [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="default"
+  if [ "$EFFORT_EXPLICIT" -ne 1 ] && ! { [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] && [ -n "${LOCAL_BUSY_FALLBACK_ROW_EFFORT:-}" ]; }; then
+    EFFORT="$(runner_default_effort opencode "$MODEL" "$MODEL_IS_DEFAULT" "$EFFORT")"
+  fi
   if [ "$MODEL_IS_DEFAULT" -eq 1 ]; then
     MODEL="opencode-go/beam-free"
     MODEL_IS_DEFAULT=0
@@ -8743,14 +8898,14 @@ if [ "${RUNNER_RESOLVED:-0}" -eq 1 ] \
   if [ "$MODEL_IS_DEFAULT" -eq 1 ]; then
     MODEL="gemini-4-hydrogen-low"
     MODEL_IS_DEFAULT=0
-    [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="low"
+    [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="$(runner_default_effort agy "$MODEL" 1 "$EFFORT")"
   fi
 fi
 # grok implementer default effort (qualified seat official:implementer:grok-4.7:grok:194,
 # Fleet task 01M7S0RPFQJ217HXV3X11WXDVP): an unpinned grok call sends low; an explicit
 # --effort always wins. Other runners are unchanged.
-if [ "${IS_GROK:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ]; then
-  EFFORT="low"
+if [ "${IS_GROK:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ] && ! { [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] && [ -n "${LOCAL_BUSY_FALLBACK_ROW_EFFORT:-}" ]; }; then
+  EFFORT="$(runner_default_effort grok "$MODEL" "$MODEL_IS_DEFAULT" "$EFFORT")"
 fi
 # The local-implementer gate runs at the end of set_runner_flags, after the runner
 # (including auto + a listed endpoint) is resolved, still before resolve-endpoint.

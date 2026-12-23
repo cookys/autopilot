@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47: an implementer dispatch with no --runner, --model or
 # --endpoint takes the first published local engine (llmgw / glimmer-1.5) through the WHOLE of
-# dispatch-hetero.sh. When every local candidate is full it goes to grok, never MiniMax.
+# dispatch-hetero.sh. When every local candidate is full it switches to the published
+# role_pools.implementer.cloud list (here the fake feed's first row is grok).
 # Fake fleet, fake loopback gateway, stub claude / grok. No live service.
 . "$(dirname "$0")/lib.sh"
 install_cli_sentinels
@@ -48,7 +49,7 @@ const [out, port] = process.argv.slice(2);
 const doc = { schema: 'fleet.model-pool/1', version: 7, generated_at: '2026-12-22T08:00:00Z', roles: {}, engine_rules: [],
   local_engines: [{ id: 'glimmer-1.5', model: 'glimmer-1.5', state: 'ok', max_concurrency: 39, free: 12,
     dispatch: { endpoint: 'llmgw', base_url: `http://127.0.0.1:${port}`, rank: 5, roles: ['implementer'], family: 'meta', aliases: [] } }],
-  role_pools: { implementer: { cloud: [], local: [{ runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' }] } } };
+  role_pools: { implementer: { cloud: [{ runner: 'grok', model: 'grok-4.7', hint: 'published cloud implementer' }], local: [{ runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' }] } } };
 require('fs').writeFileSync(out, JSON.stringify({ entries: [{ name: 'fleet.model-pool', payload: JSON.stringify(doc) }] }));
 EOF_FEED
 cat > "$FLEET" <<EOF_FLEET
@@ -134,7 +135,7 @@ assert_eq "$(node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv
 assert_eq "$(node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(o.seat_source===null?"<null>":"<set>")' "$CASE_MANIFEST")" '<null>' 'no seat source: manifest seat_source is null'
 assert_eq "$(manifest_get model)" glimmer-1.5 'no seat source: published engine still chosen (x-lane falls back to autopilot)'
 
-# (2) every local candidate full: grok, with the reasons printed.
+# (2) every local candidate full: the published first cloud row (grok), with the reasons printed.
 printf 'full\n' > "$MODE_FILE"
 run_case full --grok-bin "$TEST_TMP/bin/grok"
 assert_eq "$CASE_EXIT" 0 'all local full: the grok seat completes the dispatch'
@@ -142,13 +143,13 @@ assert_contains "$CASE_OUT" 'actual_engine: grok/grok-4.7' 'all local full: grok
 assert_contains "$CASE_ERR" 'llmgw=http_503' 'all local full: the llmgw failure is printed'
 assert_eq "$(manifest_get model)" grok-4.7 'all local full: manifest records grok'
 assert_eq "$(manifest_get fell_back.to_rung)" grok/grok-4.7 'all local full: manifest records the switch'
-assert_not_contains "$CASE_OUT$CASE_ERR" MiniMax 'all local full: never MiniMax'
+assert_not_contains "$CASE_OUT$CASE_ERR" MiniMax 'all local full: no MiniMax named when not listed'
 
 # (3) grok unusable too: engine_unavailable, non-zero.
 run_case no-grok --grok-bin "$TEST_TMP/no-such-grok"
 assert_eq "$CASE_EXIT" 1 'grok unusable: exit 1'
 assert_contains "$CASE_OUT" 'engine_unavailable: grok/grok-4.7' 'grok unusable: stated'
 assert_contains "$CASE_ERR" 'llmgw=http_503' 'grok unusable: the local reason is still printed'
-assert_not_contains "$CASE_OUT$CASE_ERR" MiniMax 'grok unusable: never MiniMax'
+assert_not_contains "$CASE_OUT$CASE_ERR" MiniMax 'grok unusable: no MiniMax named when not listed'
 
 finalize_test

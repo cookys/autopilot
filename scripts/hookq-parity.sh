@@ -22,7 +22,7 @@ fi
 [ -S "$sock" ] || { echo "hookq-parity: no guard daemon socket at $sock" >&2; exit 2; }
 
 hooks=("$@")
-[ ${#hooks[@]} -gt 0 ] || hooks=(bash-test-timeout-guard no-op-rerun-guard reload-watch)
+[ ${#hooks[@]} -gt 0 ] || hooks=(no-op-rerun-guard reload-watch)
 work=
 trap '[ -z "$work" ] || rm -rf "$work"' EXIT
 work=$(mktemp -d "${TMPDIR:-/tmp}/hookq-parity.XXXXXX")

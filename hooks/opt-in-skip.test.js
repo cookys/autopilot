@@ -383,7 +383,7 @@ test('fleet-hook-run.sh: disabled opt-in stem skips both binary and node; enable
     fs.mkdirSync(path.join(fakePlugin, 'scripts', 'lib'), { recursive: true });
     fs.copyFileSync(path.join(REPO, 'scripts', 'lib', 'config-path.js'), path.join(fakePlugin, 'scripts', 'lib', 'config-path.js'));
     writeCountStub(path.join(fakePlugin, 'hooks', 'pm-output-cap.js'), countFile, 'node:pm-output-cap');
-    writeCountStub(path.join(fakePlugin, 'hooks', 'bash-test-timeout-guard.js'), countFile, 'node:bash-test-timeout-guard');
+    writeCountStub(path.join(fakePlugin, 'hooks', 'no-op-rerun-guard.js'), countFile, 'node:no-op-rerun-guard');
 
     // Fake fleet-hook binary that logs calls
     const fakeBin = path.join(sbx.root, 'fake-fleet-hook');
@@ -409,9 +409,9 @@ exit 0
     );
 
     // Default-on stem runs binary as usual
-    const rDef = runWrap('bash-test-timeout-guard');
+    const rDef = runWrap('no-op-rerun-guard');
     assert.equal(rDef.status, 0, rDef.stderr);
-    assert.deepEqual(readCount(countFile), ['bin:bash-test-timeout-guard']);
+    assert.deepEqual(readCount(countFile), ['bin:no-op-rerun-guard']);
 
     // Opt-in stem OFF -> neither binary nor node is spawned
     fs.rmSync(countFile, { force: true });

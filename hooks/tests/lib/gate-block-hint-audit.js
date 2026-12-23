@@ -28,7 +28,6 @@ const path = require('path');
 
 // [file relative to hooks dir, label, anchor — a RegExp source matched literally (all occurrences)]
 const INVENTORY = [
-  ['bash-test-timeout-guard.js', 'test command without timeout', 'BLOCKED: 測試或檢查指令必須加上 timeout'],
   ['branch-protection.js', 'force-push to protected push target', 'Force push to protected branch'],
   ['branch-protection.js', 'force-push on protected branch', 'Force push on protected branch'],
   ['branch-protection.js', 'direct commit on protected branch', 'Direct commit on protected branch'],

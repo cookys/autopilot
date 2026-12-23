@@ -39,10 +39,6 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "bash-test-timeout-guard": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "bash-workdir-prefix": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"

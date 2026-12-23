@@ -105,6 +105,8 @@ assert_one_json_line() {
       case "$line" in
         reap:*) ;;
         stage-event:*) ;;
+        # designed skip (scripts/check-phase-review-receipt.js not present), not a reap/stage event
+        mechanism_gate:*) ;;
         *) fail "$1: unexpected stderr: $line" ;;
       esac
     done <<< "$LAND_ERR"
@@ -633,7 +635,8 @@ assert_one_json_line "reap-push"
 assert_eq "$(jfield status)" "push_failed" "reap-push status"
 if has_branch "$WORK" feat/land; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "reap-push branch removed"; fi
 if worktree_listed "$WORK" "$WT_PUSH"; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "reap-push worktree removed"; fi
-assert_eq "$LAND_ERR" "" "reap-push no reap stderr"
+# stderr must still be empty apart from the designed mechanism_gate skip line.
+assert_eq "$(printf '%s\n' "$LAND_ERR" | grep -v '^mechanism_gate:')" "" "reap-push no reap stderr"
 
 # --- dirty linked worktree is preserved; landing still exits 0 ---
 reset_env

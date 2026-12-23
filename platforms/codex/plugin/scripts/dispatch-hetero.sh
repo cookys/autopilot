@@ -937,6 +937,21 @@ fi
 _AP_HOST_TMUX_TMPDIR="${TMUX_TMPDIR:-}"
 unset TMUX TMUX_PANE TMUX_TMPDIR
 
+# Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF: the local-busy chain markers are for THIS process
+# only. Snapshot them into shell variables and drop the env copies here — before any child,
+# sandbox argv or detached state is built — so a verification step that spawns
+# dispatch-hetero.sh never inherits AUTOPILOT_LOCAL_BUSY_NEXT (a child that sees it would swap
+# its named engine). local_busy_next_retry re-exports all three when it chains to the next hop.
+LOCAL_BUSY_NEXT="${AUTOPILOT_LOCAL_BUSY_NEXT:-}"
+LOCAL_BUSY_NEXT_EFFORT=""
+LOCAL_BUSY_NEXT_EFFORT_SET=0
+if [ -n "${AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT+x}" ]; then
+  LOCAL_BUSY_NEXT_EFFORT="$AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT"
+  LOCAL_BUSY_NEXT_EFFORT_SET=1
+fi
+LOCAL_BUSY_NEXT_USER_EFFORT="${AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT-}"
+unset AUTOPILOT_LOCAL_BUSY_NEXT AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT
+
 # qualified default below (grok-4.7, codex gpt-6.1-terra, agy gemini-4-hydrogen-low, opencode beam-free, cursor/kimi
 # broker). Every other runner without a default dies "--model is required". Never default to an expensive seat.
 # every other runner without a default die "--model is required". Never default to an expensive seat.
@@ -1619,6 +1634,13 @@ RESULT_FILE=""
 RC_ALARM_LABEL="${AUTOPILOT_RC_ALARM_LABEL:-}"
 RC_ALARM_OWNER="${AUTOPILOT_RC_ALARM_OWNER:-}"
 EXIT_FILE=""
+# Detach sidecar ownership state (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): this process's
+# own detached-child spawn record, as the parent abort path and the chain-successor
+# cleanup read it. The starttime is recorded at spawn so a recycled pid can never pass
+# for the same child.
+DETACH_CHILD_SPAWNED=0
+_DETACH_CHILD_PID=""
+_DETACH_CHILD_STARTTIME=""
 HEARTBEAT_SECS="${DISPATCH_HEARTBEAT_SECS:-20}"
 DETACH_PRECLAIM_GEN=""
 DETACH_PRECLAIM_NONCE=""
@@ -2199,8 +2221,29 @@ _ticket_lock_release() {
   # the close lands in a window where a successor may have taken the lock and
   # written its own pid, and would then be erased.
   [ -n "${AUTOPILOT_TICKET_LOCK_PATH:-}" ] && : >"$AUTOPILOT_TICKET_LOCK_PATH" 2>/dev/null
-  { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
-  { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+  # Close through eval, never through `{ exec {fd}>&-; } 2>/dev/null`: a redirection-only
+  # exec keeps its redirections even when it fails, so closing a stale (already closed)
+  # fd number would permanently point the shell's stderr at /dev/null and the re-exec'd
+  # process would inherit a mute stderr (the chain's handover lines vanished exactly so).
+  # The names can be stale in real flows (an earlier path closes the meta fd while the
+  # variable survives), and the fd2 snapshot below takes the lowest free number — which
+  # can BE a stale name (12-23 trace: snap fd=13 while meta=13); closing that name then
+  # kills the snapshot and the final defensive close fails with 2>/dev/null persisted.
+  # So: record which named fds are actually open FIRST, snapshot fd2 second, close only
+  # recorded fds, restore fd2, close the snapshot bare (a valid close cannot fail and a
+  # bare redirection-only exec persists nothing).
+  _tlr_open=""
+  { : >&"${_ticket_lock_fd}"; } 2>/dev/null && _tlr_open="$_tlr_open $_ticket_lock_fd"
+  if [ -n "${_ticket_meta_fd:-}" ] && [ "$_ticket_meta_fd" != "$_ticket_lock_fd" ]; then
+    { : >&"${_ticket_meta_fd}"; } 2>/dev/null && _tlr_open="$_tlr_open $_ticket_meta_fd"
+  fi
+  exec {_tlr_snap}>&2
+  for _tlr_fd in $_tlr_open; do
+    eval "exec $_tlr_fd>&-" 2>/dev/null || true
+  done
+  exec 2>&"$_tlr_snap"
+  eval "exec $_tlr_snap>&-"
+  _tlr_snap=""; _tlr_fd=""; _tlr_open=""
   # Every piece of owned metadata is cleared after the closes and before the fd
   # guard empties, so a re-entry cannot take the early return above and leave a
   # stale record behind.
@@ -2472,6 +2515,90 @@ _proc_pid_live() {
   return 0
 }
 
+# --- detached .exit sidecar ownership (background local-busy chain, Fleet-Task
+# --- 01MAF5TRCK0CETR6Q0D2DNC9CF) ---
+# The detached child writes <run>.<stage>.exit LAST and the foreman's
+# wait-dispatch-results reads it as "this attempt is final". In the background
+# local-busy chain the parent may still re-exec onto the next seat after a
+# retryable death, so a child that published the sidecar itself would make the
+# waiter declare the whole run failed mid-chain. Ownership is split:
+_detach_exit_sidecar_write() { # $1 = rc — the ONE atomic sidecar write (tmp + rename)
+  printf '%s' "$1" > "${EXIT_FILE:?}.tmp.$$" && mv "${EXIT_FILE:?}.tmp.$$" "$EXIT_FILE"
+}
+_detach_exit_sidecar_skip() { # $1=may_chain $2=status $3=class — 0 = leave the sidecar to the parent
+  [ "$1" = "1" ] || return 1
+  [ "$2" = "engine_unavailable" ] || return 1
+  case "$3" in
+    quota_exhausted|rate_limited|overloaded|auth_failed) ;;
+    *) return 1 ;;
+  esac
+  # "No further chaining" marker (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): the parent was
+  # interrupted mid-run and left the marker behind — this child is the last owner and
+  # writes the sidecar itself, exactly as it must when the parent is already gone.
+  [ -e "${EXIT_FILE}.nochain" ] && return 1
+  # Parent alive? Identity is the pid AND the /proc starttime recorded at spawn —
+  # a recycled pid alone must never hold the sidecar hostage (the waiter would
+  # spin forever on a dead parent). No starttime on record → write it here.
+  [ -n "${DETACH_PARENT_STARTTIME:-}" ] || return 1
+  _proc_pid_live "${DETACH_PARENT_PID:-}" 2>/dev/null || return 1
+  local _cur
+  _cur="$(_proc_stat_start_ppid "$DETACH_PARENT_PID" 2>/dev/null || true)"
+  [ "${_cur%% *}" = "$DETACH_PARENT_STARTTIME" ]
+}
+# Parent-side abort path (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): an interrupted
+# detach-parent must NOT stamp its abort code over a still-running child — the child owns
+# the sidecar from here on. The parent plants the no-chain marker (atomic tmp + rename)
+# so a finishing child stops deferring, then writes the sidecar itself ONLY when no live
+# child can: the child process already ended (pid + /proc starttime identity — never the
+# bare pid), or the result file landed without its sidecar. Otherwise it exits leaving
+# the sidecar to the child, whose own exit code is the one the waiter must read.
+_detach_nochain_marker_place() { # same name prefix as the .exit sidecar, idempotent
+  [ -n "${EXIT_FILE:-}" ] || return 0
+  [ -e "${EXIT_FILE}.nochain" ] && return 0
+  printf '%s' aborted > "${EXIT_FILE:?}.nochain.tmp.$$" 2>/dev/null && \
+    mv "${EXIT_FILE:?}.nochain.tmp.$$" "${EXIT_FILE}.nochain" 2>/dev/null || true
+  return 0
+}
+_detach_parent_abort_sidecar() { # $1 = rc
+  local rc="${1:-1}"
+  [ -n "${EXIT_FILE:-}" ] || return 0
+  _detach_nochain_marker_place
+  [ -e "$EXIT_FILE" ] && return 0
+  local _child_gone=0
+  if [ -z "${_DETACH_CHILD_PID:-}" ]; then
+    _child_gone=1   # never spawned: this parent is the last writer left
+  elif ! _proc_pid_live "$_DETACH_CHILD_PID" 2>/dev/null; then
+    _child_gone=1
+  else
+    local _cur
+    _cur="$(_proc_stat_start_ppid "$_DETACH_CHILD_PID" 2>/dev/null || true)"
+    [ "${_cur%% *}" = "${_DETACH_CHILD_STARTTIME:-}" ] || _child_gone=1
+  fi
+  if [ "$_child_gone" -ne 1 ] && [ -f "${RESULT_FILE:-}" ]; then
+    _child_gone=1   # the result landed without its sidecar
+  fi
+  [ "$_child_gone" -eq 1 ] || return 0
+  printf '%s' "$rc" > "$EXIT_FILE.tmp.$$" 2>/dev/null && mv "$EXIT_FILE.tmp.$$" "$EXIT_FILE" 2>/dev/null || true
+}
+# Chain-successor closeout (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): a background
+# local-busy successor (the re-exec'd parent, chain-marker snapshot LOCAL_BUSY_NEXT set)
+# that ends BEFORE spawning its own detached child is the last live owner of the sidecar
+# — the previous hop's child deferred it and the re-exec replaced the previous chain
+# owner. Its EXIT cleanup lands the sidecar, only when still absent. A successor that
+# never started a child cannot report success: a 0 read off the cleanup path is recorded
+# as 1 unless the run classified a real outcome.
+_detach_chain_successor_exit_sidecar() { # $1 = the rc captured at cleanup entry
+  [ -n "${LOCAL_BUSY_NEXT:-}" ] || return 0
+  [ -n "${LEDGER:-}" ] && [ -n "${RUN_ID:-}" ] && [ -n "${STAGE:-}" ] || return 0
+  [ "${DETACH_CHILD_SPAWNED:-0}" -eq 0 ] || return 0   # a spawned child owns the sidecar
+  local ef="${EXIT_FILE:-${LEDGER}.results/${RUN_ID}.${STAGE}.exit}"
+  [ -n "$ef" ] && [ ! -e "$ef" ] || return 0
+  local rc="${1:-1}"
+  case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
+  if [ -z "${OUTCOME_STATUS:-}" ] && [ "$rc" -eq 0 ]; then rc=1; fi
+  printf '%s' "$rc" > "${ef}.tmp.$$" 2>/dev/null && mv "${ef}.tmp.$$" "$ef" 2>/dev/null || true
+}
+
 _no_redirect_relay_identity_ok() {
   local pid="$1" parent="$2" start="$3" fields cur_start cur_ppid
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$pid" -gt 1 ] || return 1
@@ -2587,6 +2714,10 @@ no_redirect_relay_start() {
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
+  # Chain-successor sidecar (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): a background
+  # local-busy successor that ends before spawning its own detached child still owes the
+  # waiter <run>.<stage>.exit — the previous hop deferred it and nobody else is left.
+  _detach_chain_successor_exit_sidecar "$_cleanup_entry_rc" || true
   declare -F no_redirect_relay_stop >/dev/null 2>&1 && no_redirect_relay_stop || true
   # Release this attempt's ticket lock BEFORE the closeout hook runs (MUST-FIX
   # self-lock-still-fails): the hook delegates to ticket-run --from-branch, whose
@@ -7788,6 +7919,17 @@ if [ -n "$REPO_ROOT" ]; then
   ENGINE_CAPABILITY_DIR="$(_rr_abs "${ENGINE_CAPABILITY_DIR:-}")"
   unset -f _rr_abs; unset _rr_cwd
 
+  # Background local-busy chain successor (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): this
+  # process was re-exec'd onto the next seat and has NOT spawned its own detached child
+  # yet. Without a trap, an INT/TERM here kills the shell outright — the EXIT cleanup
+  # never runs and the chain-successor sidecar in it never lands (the waiter then waits
+  # out the full timeout on a run that already ended). The identity is the shell-variable
+  # snapshot LOCAL_BUSY_NEXT (the env copy is dropped at the top of the script).
+  if [ -n "${LOCAL_BUSY_NEXT:-}" ] && [ -n "${LEDGER:-}" ] && [ -n "${RUN_ID:-}" ] && [ -n "${STAGE:-}" ]; then
+    trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
+    trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
+  fi
+
   # Item 11 (lane-repo-root-unspecified): capture the DISPATCH CLONE's toplevel from the
   # CALLER's cwd BEFORE the cd below — after the cd, every cwd-based git probe lands inside
   # $REPO_ROOT and MAIN_CHECKOUT would always equal REPO_ROOT, making the distinctness
@@ -7832,7 +7974,7 @@ fi
 PINNED=false
 if [ "$RUNNER_SUPPLIED" -eq 1 ] || [ "$MODEL_SUPPLIED" -eq 1 ]; then PINNED=true; fi
 PIN_REDISPATCH=0
-if { [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = 1 ] || [ "${LOCAL_BUSY_REDISPATCH:-}" = 1 ]; } && [[ "${AUTOPILOT_HETERO_PIN_ORIGIN:-}" =~ ^(true|false)$ ]]; then
+if { [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = 1 ] || [ "${LOCAL_BUSY_REDISPATCH:-}" = 1 ] || [ -n "${LOCAL_BUSY_NEXT:-}" ]; } && [[ "${AUTOPILOT_HETERO_PIN_ORIGIN:-}" =~ ^(true|false)$ ]]; then
   PINNED="$AUTOPILOT_HETERO_PIN_ORIGIN"
   PIN_REDISPATCH=1
 fi
@@ -8556,6 +8698,14 @@ if [ "$EFFORT" = "default" ] && { [ -z "$PACE_ROLE" ] || [ "$RUNNER_SUPPLIED" -e
     *) die_precondition "--effort default (no effort sent) is only for runners whose effort is optional (anthropic-compatible|cc-shim|claude-native|kimi|opencode); runner '$RUNNER' takes an explicit effort" ;;
   esac
 fi
+# Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF: a local-busy chain hop carries the seat effort the
+# fallback picker resolved. `default` is refused as an argv effort for a runner that takes an
+# explicit effort (cursor: its effort IS the model id), so the hop crosses this boundary by env
+# instead — the same value the in-process selection would have set, and the one the quota
+# record and the next _fb_quota_exhausted query must agree on.
+if [ "${EFFORT_EXPLICIT:-0}" -eq 0 ] && [ "${LOCAL_BUSY_NEXT_EFFORT_SET:-0}" -eq 1 ]; then
+  EFFORT="$LOCAL_BUSY_NEXT_EFFORT"
+fi
 # claude CLI (cc-shim / claude-native) takes --effort low|medium|high|xhigh|max (claude 2.1.299 --help); the enum
 # check above already rejects anything else, so no value is ever silently remapped. It is forwarded ONLY when the
 # caller (or a strict roster) explicitly set EFFORT: the literal EFFORT="xhigh" above is a script default, not a
@@ -9242,17 +9392,17 @@ _dc_check_lane() {
   fi
   return 0
 }
-local_busy_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
-  [ -z "${PACE_ROLE:-}" ] || return 1
-  case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
-  local _reason="$1" _detail="${2:-}"
-  local _fb_list_json="" _fb_list_source="builtin" _fb_list_reason=""
-  local _fb_cands="" _fb_skipped=() _fb_sel_runner="" _fb_sel_model="" _fb_sel_effort="" _fb_sel_endpoint="" _fb_sel_row_effort="" _fb_selected=0
-  local _fb_first_runner="" _fb_first_model=""
-  local _pr _pm _pe _pep
-  local _fb_from_model _fb_from_endpoint
-  _fb_from_model="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.family||"qwen"))}catch{process.stdout.write("qwen")}' "${LOCAL_FALLBACK_JSON:-null}")"
-  _fb_from_endpoint="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.endpoint||"qwen_local"))}catch{process.stdout.write("qwen_local")}' "${LOCAL_FALLBACK_JSON:-null}")"
+# The cloud candidate list for the local-busy fallback (model-pool role_pools.implementer.cloud,
+# builtin doc when unreadable). Sets _FB_CANDS (one runner<US>model<US>effort<US>endpoint line
+# per row), _FB_CAND_SOURCE and _FB_CAND_REASON. Shared by the first selection
+# (local_busy_fallback) and the post-failure chain retry (_fbnext_pick_candidate), so both walk
+# the SAME list. Globals, not stdout: the caller needs source/reason beside the rows, and a
+# $(...) subshell would drop them under set -u.
+_fb_cloud_candidates() {
+  local _fb_list_json="" _fb_cands=""
+  _FB_CANDS=""
+  _FB_CAND_SOURCE="builtin"
+  _FB_CAND_REASON=""
   _fb_list_json="$(AUTOPILOT_FLEET_BIN="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-}}" node -e '
 const mp = require(process.argv[1]);
 let loaded, pool;
@@ -9280,8 +9430,8 @@ process.stdout.write(JSON.stringify({
   })),
 }));
 ' "$SELF_DIR/lib/model-pool.js" 2>/dev/null)" || _fb_list_json=""
-  _fb_list_source="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.source||"builtin"))}catch{process.stdout.write("builtin")}' "$_fb_list_json" 2>/dev/null)" || _fb_list_source="builtin"
-  _fb_list_reason="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.reason||""))}catch{}' "$_fb_list_json" 2>/dev/null)" || _fb_list_reason=""
+  _FB_CAND_SOURCE="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.source||"builtin"))}catch{process.stdout.write("builtin")}' "$_fb_list_json" 2>/dev/null)" || _FB_CAND_SOURCE="builtin"
+  _FB_CAND_REASON="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.reason||""))}catch{}' "$_fb_list_json" 2>/dev/null)" || _FB_CAND_REASON=""
   _fb_cands="$(node -e '
 let o; try { o = JSON.parse(process.argv[1]); } catch { process.exit(0); }
 const sep = String.fromCharCode(31);
@@ -9290,43 +9440,74 @@ for (const r of (o && Array.isArray(o.rows) ? o.rows : [])) {
   process.stdout.write([String(r.runner),String(r.model),String(r.effort||""),String(r.endpoint||"")].join(sep)+"\n");
 }
 ' "$_fb_list_json" 2>/dev/null)" || _fb_cands=""
-  if [ "$_fb_list_source" = "builtin" ]; then
-    printf 'local-busy-fallback: candidate source=builtin%s (model-pool role_pools.implementer.cloud unreadable; using built-in fallback list)\n' "${_fb_list_reason:+ reason=$_fb_list_reason}" >&2
+  _FB_CANDS="$_fb_cands"
+}
+# One cloud candidate's admission checks — the exact sequence the local-busy fallback ran
+# before selecting a seat: effort resolution, local-endpoint skip, binary presence, CN gate,
+# data-class lane (_dc_check_lane, so every repo this dispatch ships is judged), quota record.
+# Sets _fb_skip (empty = usable, else the skip reason) and
+# _c_eff (the seat's resolved effort, also what the quota record and query must agree on).
+_fb_eval_candidate() { # $1 runner, $2 model, $3 row effort, $4 row endpoint
+  local _pr="$1" _pm="$2" _pe="$3" _pep="$4"
+  _fb_skip=""
+  _c_eff=""
+  local _fb_msg="" _raw_bin="" _res_bin="" _ep_check="" _dc_ep="" _fb_user_eff=""
+  # In the chain, EFFORT_EXPLICIT reflects the current hop's own --effort (the seat that just
+  # ran), not the user's wish — the only user-specified effort there is the one captured at the
+  # first hop in LOCAL_BUSY_NEXT_USER_EFFORT; empty means the roster effort, else the default.
+  if [ -n "${LOCAL_BUSY_NEXT:-}" ]; then _fb_user_eff="$LOCAL_BUSY_NEXT_USER_EFFORT"
+  elif [ "${EFFORT_EXPLICIT:-0}" -eq 1 ]; then _fb_user_eff="$EFFORT"
+  fi
+  if [ -n "$_fb_user_eff" ]; then _c_eff="$_fb_user_eff"
+  elif [ -n "$_pe" ]; then _c_eff="$_pe"
+  else _c_eff="$(runner_default_effort "$_pr" "$_pm" 0 "$EFFORT")"; fi
+  if [ "$_pr" = "local" ] || _fb_is_local_endpoint "$_pep"; then _fb_skip="local_endpoint"; fi
+  if [ -z "$_fb_skip" ]; then
+    _raw_bin="$(_fb_runner_bin "$_pr")"
+    _res_bin="$(runner_bin_fallback "$_raw_bin")"
+    if ! command -v "$_res_bin" >/dev/null 2>&1; then _fb_skip="binary_not_found"; fi
+  fi
+  if [ -z "$_fb_skip" ]; then
+    _ep_check="${_pep:-$(runner_default_endpoint "$_pr")}"
+    if ! _fb_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_pr" --model "$_pm" --endpoint "$_ep_check" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)"; then
+      _fb_skip="cn_gate_refused"
+    fi
+  fi
+  if [ -z "$_fb_skip" ]; then
+    _dc_ep="$_pep"
+    if [ -z "$_dc_ep" ] && [ "$_pr" = "cc-shim" ]; then _dc_ep="$_pr"; fi
+    _dc_repo_args
+    if ! _fb_msg="$(_dc_check_lane "$PROMPT_FILE" "$_pm" "$_pr" "$_dc_ep")"; then
+      _fb_skip="data_class_refused"
+    fi
+  fi
+  if [ -z "$_fb_skip" ] && _fb_quota_exhausted "$_pr" "$_pm" "$_c_eff" "$_pep"; then
+    _fb_skip="quota_exhausted"
+  fi
+}
+local_busy_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
+  [ -z "${PACE_ROLE:-}" ] || return 1
+  case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
+  local _reason="$1" _detail="${2:-}"
+  local _fb_cands="" _fb_skipped=() _fb_sel_runner="" _fb_sel_model="" _fb_sel_effort="" _fb_sel_endpoint="" _fb_sel_row_effort="" _fb_selected=0
+  local _fb_first_runner="" _fb_first_model=""
+  local _pr _pm _pe _pep
+  local _fb_from_model _fb_from_endpoint
+  _fb_from_model="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.family||"qwen"))}catch{process.stdout.write("qwen")}' "${LOCAL_FALLBACK_JSON:-null}")"
+  _fb_from_endpoint="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.endpoint||"qwen_local"))}catch{process.stdout.write("qwen_local")}' "${LOCAL_FALLBACK_JSON:-null}")"
+  _fb_cloud_candidates
+  _fb_cands="$_FB_CANDS"
+  if [ "$_FB_CAND_SOURCE" = "builtin" ]; then
+    printf 'local-busy-fallback: candidate source=builtin%s (model-pool role_pools.implementer.cloud unreadable; using built-in fallback list)\n' "${_FB_CAND_REASON:+ reason=$_FB_CAND_REASON}" >&2
   else
-    printf 'local-busy-fallback: candidate source=%s (model-pool role_pools.implementer.cloud)\n' "$_fb_list_source" >&2
+    printf 'local-busy-fallback: candidate source=%s (model-pool role_pools.implementer.cloud)\n' "$_FB_CAND_SOURCE" >&2
   fi
   if [ -n "$_fb_cands" ]; then
     IFS=$'\x1f' read -r _fb_first_runner _fb_first_model _ _ <<< "$(printf '%s\n' "$_fb_cands" | head -n 1)"
   fi
   while IFS=$'\x1f' read -r _pr _pm _pe _pep; do
     [ -n "$_pr" ] || continue
-    local _fb_skip="" _fb_msg="" _c_eff="" _raw_bin="" _res_bin="" _ep_check="" _dc_ep=""
-    if [ "${EFFORT_EXPLICIT:-0}" -eq 1 ]; then _c_eff="$EFFORT"
-    elif [ -n "$_pe" ]; then _c_eff="$_pe"
-    else _c_eff="$(runner_default_effort "$_pr" "$_pm" 0 "$EFFORT")"; fi
-    if [ "$_pr" = "local" ] || _fb_is_local_endpoint "$_pep"; then _fb_skip="local_endpoint"; fi
-    if [ -z "$_fb_skip" ]; then
-      _raw_bin="$(_fb_runner_bin "$_pr")"
-      _res_bin="$(runner_bin_fallback "$_raw_bin")"
-      if ! command -v "$_res_bin" >/dev/null 2>&1; then _fb_skip="binary_not_found"; fi
-    fi
-    if [ -z "$_fb_skip" ]; then
-      _ep_check="${_pep:-$(runner_default_endpoint "$_pr")}"
-      if ! _fb_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_pr" --model "$_pm" --endpoint "$_ep_check" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)"; then
-        _fb_skip="cn_gate_refused"
-      fi
-    fi
-    if [ -z "$_fb_skip" ]; then
-      _dc_ep="$_pep"
-      if [ -z "$_dc_ep" ] && [ "$_pr" = "cc-shim" ]; then _dc_ep="$_pr"; fi
-      _dc_repo_args
-      if ! _fb_msg="$(_dc_check_lane "$PROMPT_FILE" "$_pm" "$_pr" "$_dc_ep")"; then
-        _fb_skip="data_class_refused"
-      fi
-    fi
-    if [ -z "$_fb_skip" ] && _fb_quota_exhausted "$_pr" "$_pm" "$_c_eff" "$_pep"; then
-      _fb_skip="quota_exhausted"
-    fi
+    _fb_eval_candidate "$_pr" "$_pm" "$_pe" "$_pep"
     if [ -n "$_fb_skip" ]; then
       _fb_skipped+=("$_pr/$_pm=$_fb_skip")
       continue
@@ -9388,6 +9569,161 @@ process.stdout.write(JSON.stringify({
   LOCAL_PROGRESS_DEFAULTS=0   # off the local seat: the standard watchdog defaults return
   printf 'actual_engine: %s/%s (requested local/%s; reason %s)\n' "$_fb_sel_runner" "$_fb_sel_model" "$_fb_from_model" "$_reason"
   return 0
+}
+# Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF — the local-busy fallback chain. When a cloud seat
+# chosen by local_busy_fallback (or by a previous chain hop) dies engine_unavailable with a
+# retryable class and left NOTHING behind (no commit, no file change), the dispatch re-execs
+# onto the NEXT cloud candidate with that candidate pinned. Each hop re-runs the same
+# per-candidate checks as the first selection (_fb_eval_candidate), each engine runs at most
+# once per round (the tried list rides AUTOPILOT_LOCAL_BUSY_NEXT), every failed rung lands in
+# fell_back.skipped as runner/model=reason, and only the last process emits a result JSON.
+# The final success keeps the originally requested --branch (the empty worktree+branch of each
+# failed hop is reaped first; anything committed or changed stops the chain and keeps it).
+_fbnext_pick_candidate() { # $1 = tried rungs (space-separated runner/model); prints
+                           # "runner<US>model<US>effort<US>endpoint<US>new-skips" (runner
+                           # empty = nothing left; new-skips is comma-joined runner/model=reason)
+  local _tried="$1" _cands="" _pr _pm _pe _pep
+  local _fb_skip="" _c_eff="" _fbn_skips=""
+  _fb_cloud_candidates
+  _cands="$_FB_CANDS"
+  while IFS=$'\x1f' read -r _pr _pm _pe _pep; do
+    [ -n "$_pr" ] || continue
+    case " $_tried " in *" $_pr/$_pm "*) continue ;; esac
+    _fb_eval_candidate "$_pr" "$_pm" "$_pe" "$_pep"
+    if [ -n "$_fb_skip" ]; then
+      _fbn_skips="${_fbn_skips:+$_fbn_skips, }$_pr/$_pm=$_fb_skip"
+      continue
+    fi
+    printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "$_pr" "$_pm" "$_c_eff" "${_pep:-}" "${_fbn_skips:-}"
+    return 0
+  done <<< "$_cands"
+  printf '\x1f\x1f\x1f\x1f%s\n' "${_fbn_skips:-}"
+  return 0
+}
+local_busy_next_retry() { # re-exec onto the next candidate; rc 1 = the current result stands
+  [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] || [ -n "${LOCAL_BUSY_NEXT:-}" ] || return 1
+  [ "${OUTCOME_STATUS:-}" = "engine_unavailable" ] || return 1
+  case "${CLASSIFIED_ERROR:-}" in
+    quota_exhausted|rate_limited|overloaded|auth_failed) ;;
+    *) return 1 ;;
+  esac
+  # A worktree or branch this dispatch did not create belongs to its caller: never reap it.
+  [ "${WORKTREE_REUSED:-0}" -eq 0 ] || return 1
+  [ "${REUSE_BRANCH_TIP_RESOLVED:-0}" -ne 1 ] || return 1
+  [ -n "${WT:-}" ] && [ -d "$WT" ] || return 1
+  [ -n "${BASE_SHA:-}" ] && [ -n "${BRANCH:-}" ] || return 1
+  # Only a run that left NOTHING behind may hand the seat to the next candidate:
+  # no commit (HEAD still at the attempt base) and no changed file.
+  local _fbn_head="" _fbn_status=""
+  _fbn_head="$(git -C "$WT" rev-parse --verify HEAD 2>/dev/null || true)"
+  [ -n "$_fbn_head" ] && [ "$_fbn_head" = "$BASE_SHA" ] || return 1
+  _fbn_status="$(git -C "$WT" status --porcelain 2>/dev/null || true)"
+  [ -z "$_fbn_status" ] || return 1
+  local _fbn_tried="${LOCAL_BUSY_NEXT:-}"
+  _fbn_tried="${_fbn_tried:+$_fbn_tried }${RUNNER:?}/${MODEL:?}"
+  local _fbn_pick=""
+  _fbn_pick="$(_fbnext_pick_candidate "$_fbn_tried")" || _fbn_pick=""
+  local _pick_runner="" _pick_model="" _pick_effort="" _pick_ep="" _pick_skips=""
+  IFS=$'\x1f' read -r _pick_runner _pick_model _pick_effort _pick_ep _pick_skips <<< "$_fbn_pick"
+  # fell_back record: this rung's failure joins skipped, to_rung moves to the next pick.
+  FELL_BACK_JSON="$(node -e '
+const [old, toRung, failedRung, failedReason, extraSkips] = process.argv.slice(1);
+let o; try { o = JSON.parse(old || "null"); } catch { o = null; }
+if (!o || typeof o !== "object") o = { from_runner: "local", fallback: {}, skipped: [] };
+o.skipped = Array.isArray(o.skipped) ? o.skipped.slice() : [];
+if (failedRung) o.skipped.push(String(failedRung) + "=" + String(failedReason || "unknown"));
+for (const s of String(extraSkips || "").split(", ")) {
+  if (s) o.skipped.push(s);
+}
+if (toRung) {
+  o.to_rung = toRung;
+  if (o.fallback && typeof o.fallback === "object") o.fallback.to = toRung;
+}
+process.stdout.write(JSON.stringify(o));
+' "${FELL_BACK_JSON:-}" "${_pick_runner:+${_pick_runner}/${_pick_model}}" "${RUNNER:?}/${MODEL:?}" "${CLASSIFIED_ERROR:-}" "${_pick_skips:-}")" || FELL_BACK_JSON=""
+  if [ -z "$_pick_runner" ]; then
+    # Every remaining candidate is out: the current engine_unavailable result stands. Name the
+    # whole tried list plus, where a candidate was refused before it could run, the
+    # per-candidate reason — when every seat RAN to its own quota death _pick_skips is empty,
+    # and the death must still name the seats instead of relaying only the last error.
+    local _fbn_exhausted="tried ${_fbn_tried}"
+    if [ -n "${_pick_skips:-}" ]; then
+      _fbn_exhausted="${_pick_skips} (${_fbn_exhausted})"
+    fi
+    OUTCOME_ERR="${OUTCOME_ERR:-}; local-busy fallback exhausted: ${_fbn_exhausted}"
+    printf 'local-busy-next: no usable candidate left: %s\n' "$_fbn_exhausted" >&2
+    return 1
+  fi
+  # Release this process's worktree locks, then reap the EMPTY worktree and branch with the
+  # existing cleanup pair (reap_worktree_minimal + the BASE_SHA-guarded ref delete).
+  if [ -n "${WT_LOCK_FD:-}" ]; then
+    exec {WT_LOCK_FD}>&- || true
+    WT_LOCK_FD=""
+  fi
+  if [ -n "${WT_BUDGET_LOCK_FD:-}" ]; then
+    exec {WT_BUDGET_LOCK_FD}>&- || true
+    WT_BUDGET_LOCK_FD=""
+  fi
+  reap_worktree_minimal "$WT" || true
+  if [ ! -d "$WT" ]; then
+    git update-ref -d "refs/heads/$BRANCH" "$BASE_SHA" >/dev/null 2>&1 || true
+  fi
+  release_local_lease 2>/dev/null || true
+  # Rebuild argv with the next candidate pinned; the same --branch travels, so the final
+  # success carries the originally requested branch name.
+  local -a _fbn_args=()
+  local _i=0 _a
+  while [ "$_i" -lt "${#ORIG_ARGS[@]}" ]; do
+    _a="${ORIG_ARGS[$_i]}"
+    case "$_a" in
+      --runner|--model|--effort|--endpoint) _i=$((_i + 2)) ;;
+      --runner=*|--model=*|--effort=*|--endpoint=*) _i=$((_i + 1)) ;;
+      *) _fbn_args+=("$_a"); _i=$((_i + 1)) ;;
+    esac
+  done
+  _fbn_args+=(--runner "$_pick_runner" --model "$_pick_model")
+  # `default` never travels as argv (a runner that takes an explicit effort refuses it); the
+  # hop carries it by AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT instead, so the child's quota record
+  # and the next picker's query use the same effort either way.
+  case "$_pick_effort" in
+    ""|default) : ;;
+    *) _fbn_args+=(--effort "$_pick_effort") ;;
+  esac
+  export AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT="${_pick_effort:-}"
+  # The ORIGINAL call's own effort travels with the chain: the hop's --effort above names the
+  # CURRENT seat and must never read as a user effort in the child (there it would be applied
+  # to every later candidate and quota query). Captured once at the first hop, then carried
+  # verbatim; empty = the user gave no --effort. The pin determination travels too: without it
+  # the child sees a supplied --runner, reads PINNED=true and records a user pin that never
+  # happened (plus the missing --pin-reason warning).
+  if [ -z "${LOCAL_BUSY_NEXT:-}" ]; then
+    if [ "${EFFORT_EXPLICIT:-0}" -eq 1 ]; then
+      LOCAL_BUSY_NEXT_USER_EFFORT="$EFFORT"
+    else
+      LOCAL_BUSY_NEXT_USER_EFFORT=""
+    fi
+  fi
+  export AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT="${LOCAL_BUSY_NEXT_USER_EFFORT:-}"
+  export AUTOPILOT_HETERO_PIN_ORIGIN="$PINNED"
+  [ -n "${_pick_ep:-}" ] && _fbn_args+=(--endpoint "$_pick_ep")
+  export AUTOPILOT_LOCAL_BUSY_NEXT="$_fbn_tried"
+  export AUTOPILOT_HETERO_FELL_BACK_JSON="${FELL_BACK_JSON:-}"
+  # This seat's private scratch TMPDIR (the local/cc-shim MiniMax seat) must not ride into
+  # the next hop: exec skips every cleanup trap, so reap the scratch dir here and point
+  # TMPDIR back at its still-existing base — the successor's local_scratch_tmpdir_setup
+  # re-picks from a valid state instead of mktemp-ing inside this seat's dying scratch
+  # (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF).
+  if [ -n "${SANDBOX_TMP_LOCAL:-}" ]; then
+    local _fbn_tmp_base=""
+    _fbn_tmp_base="$(dirname "$SANDBOX_TMP_LOCAL" 2>/dev/null || true)"
+    rm -rf "$SANDBOX_TMP_LOCAL" 2>/dev/null || true
+    SANDBOX_TMP_LOCAL=""
+    if [ -n "$_fbn_tmp_base" ] && [ -d "$_fbn_tmp_base" ]; then
+      export TMPDIR="$_fbn_tmp_base"
+    fi
+  fi
+  printf 'local-busy-next: %s/%s unavailable (%s); trying %s/%s\n' "$RUNNER" "$MODEL" "$CLASSIFIED_ERROR" "$_pick_runner" "$_pick_model" >&2
+  _reexec_self_after_lock_release "${_fbn_args[@]}"
 }
 # An unpinned implementer uses an available local qwen or GLM seat when its endpoint
 # is ready, a gateway lease is granted, the estimated prompt context fits, and the CN
@@ -19436,6 +19772,16 @@ passive_capture() {
   if { { [ "$status" = "no_op" ] && [ -n "${BROKER_RUNNER:-}" ]; } || [ "$status" = "question_suspected" ] || [ "$status" = "failure" ] || [ "$status" = "dirty" ] || [ "$status" = "no_verdict" ]; } && [ -n "${LOG:-}" ] && [ -r "${LOG}" ]; then
     # Classify once, outside the recording subshell, so classify_outcome can reuse the result.
     CLASSIFIED_ERROR="$("$SELF_DIR/engine-capability-state.js" classify-error --file "$LOG" --exit-code "${AGENT_EXIT:-0}" 2>/dev/null)" || CLASSIFIED_ERROR=""
+    # Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF: the cursor CLI's own quota death is one line the
+    # generic classify-error table does not know. Recognize it ONLY on a cursor seat and ONLY
+    # as the CLI's own line (a line STARTING with the token): the implementer quoting the
+    # phrase mid-prose, or inside its own output, never starts a line with the token.
+    if [ "$(_hetero_runner_token)" = "cursor" ] && [ "$CLASSIFIED_ERROR" != "quota_exhausted" ]; then
+      # mutant probe: neutralizing this grep must turn the cursor-quota cases red
+      if grep -q '^ActionRequiredError:.*out of usage' "${LOG:-}" 2>/dev/null; then
+        CLASSIFIED_ERROR="quota_exhausted"
+      fi
+    fi
     # Endpoint runs: the endpoint_* class replaces rate_limited/overloaded/network_failed BEFORE the
     # quota-recording branch below, so a throttled or down local endpoint writes no capability row.
     _ep_class="$(_endpoint_error_class)"
@@ -20602,8 +20948,18 @@ detached_main() {
   printf '%s' "$json" > "$payload_tmp"
   bash "$run_ledger" write-result --path "$RESULT_FILE" --payload-file "$payload_tmp" >/dev/null 2>&1 || true
   rm -f "$payload_tmp"
-  # exit-code sidecar (atomic) so the supervising parent relays the SAME exit code
-  printf '%s' "$OUTCOME_EXIT" > "$EXIT_FILE.tmp.$$" && mv "$EXIT_FILE.tmp.$$" "$EXIT_FILE"
+  # exit-code sidecar (atomic) so the supervising parent relays the SAME exit code.
+  # Background chain (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): when this seat's death is a
+  # retryable engine_unavailable AND the parent may still chain onto the next seat AND that
+  # parent is demonstrably still alive (pid + /proc starttime), the child leaves the sidecar
+  # unwritten — the waiter must not read "done, failed" while the parent is re-dispatching.
+  # The chain owner (last seat's child, or the parent at its terminal decision) writes it;
+  # a dead/unknown parent makes the child write it here so nobody waits forever.
+  if _detach_exit_sidecar_skip "${DETACH_MAY_CHAIN:-0}" "${OUTCOME_STATUS:-}" "${CLASSIFIED_ERROR:-}"; then
+    : # deferred: the chaining parent owns <run>.<stage>.exit from here
+  else
+    _detach_exit_sidecar_write "$OUTCOME_EXIT"
+  fi
   # Lane hook (plan 2026-12-18-lane-launch.md): the detached child owns the hook. Result and
   # exit sidecar are now durable; persist the impl JSON, release this attempt's ticket lock
   # (MUST-FIX self-lock-still-fails: the parent still holds the inherited flock across
@@ -20668,12 +21024,40 @@ detached_main() {
   exit "$OUTCOME_EXIT"
 }
 
+# _fbn_bg_result_rewrite <result_file> <error> <fell_back_json> — background twin of the
+# foreground final emit (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): when the local-busy chain
+# is exhausted (no next seat), the last seat's bare result JSON must carry the SAME error
+# line and fell_back record the foreground emit produces — every tried seat and per-seat
+# reason, not only the final seat's own failure. Atomic: tmp + rename. Never throws.
+_fbn_bg_result_rewrite() {
+  node -e '
+const fs = require("fs");
+const [path, err, fb] = process.argv.slice(1);
+let o;
+try { o = JSON.parse(fs.readFileSync(path, "utf8")); } catch { process.exit(0); }
+if (!o || typeof o !== "object" || Array.isArray(o)) process.exit(0);
+if (err) o.error = err;
+if (fb) {
+  let j; try { j = JSON.parse(fb); } catch { j = null; }
+  if (j && typeof j === "object" && !Array.isArray(j)) {
+    o.fell_back = j;
+    if (j.fallback && typeof j.fallback === "object") o.fallback = j.fallback;
+  }
+}
+const tmp = path + ".rewrite." + process.pid;
+try {
+  fs.writeFileSync(tmp, JSON.stringify(o));
+  fs.renameSync(tmp, path);
+} catch {}
+' "$1" "$2" "$3" 2>/dev/null || true
+}
+
 # dispatch_detached_run — the PARENT side. Serializes state+functions, launches detached_main in a
 # NEW SESSION (setsid) so a killed caller cannot take the worker down, then blocks-and-relays the
 # SAME stdout JSON + exit code as the inline path (transparent normal case). NEVER returns.
 dispatch_detached_run() {
   mkdir -p "$RESULTS_DIR"
-  rm -f "$RESULT_FILE" "$EXIT_FILE"
+  rm -f "$RESULT_FILE" "$EXIT_FILE" "${EXIT_FILE}.nochain"
   local state_file; state_file="$(mktemp -t hetero-detach-state-XXXXXX)"
   # The handover target is 0600 from its first byte (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z):
   # the serialized state now carries the named-endpoint bearer, and a file created by the
@@ -20744,7 +21128,7 @@ dispatch_detached_run() {
     # overwrite is "always for an explicitly requested exam, only when nothing
     # was committed for the daily default" and the detached child owns that
     # closeout (Fleet-Task 01MAEA6AGY).
-    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV CNATIVE_BWRAP_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR SANDBOX_ROOT SANDBOX_ROOT_SUPPLIED SANDBOX_ROOT_EXAM_EXPLICIT EXAM_KEY_PROXY_FAKE_KEY EXAM_SEAL_HOME OPENCODE_SEAL_MOUNT_ERR OPENCODE_SEAL_BASE_MOUNTS OPENCODE_SEAL_NODE_MOUNTS OPENCODE_SEAL_NODE_STAGE 2>/dev/null || true
+    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV CNATIVE_BWRAP_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR SANDBOX_ROOT SANDBOX_ROOT_SUPPLIED SANDBOX_ROOT_EXAM_EXPLICIT EXAM_KEY_PROXY_FAKE_KEY EXAM_SEAL_HOME OPENCODE_SEAL_MOUNT_ERR OPENCODE_SEAL_BASE_MOUNTS OPENCODE_SEAL_NODE_MOUNTS OPENCODE_SEAL_NODE_STAGE ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
     # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child
@@ -20815,7 +21199,7 @@ dispatch_detached_run() {
     declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
-    declare -f token_seat_guard _reap_ccshim_env_dir no_redirect_relay_start no_redirect_relay_stop no_redirect_relay_finish _proc_stat_start_ppid _proc_pid_live _no_redirect_relay_identity_ok 2>/dev/null || true
+    declare -f token_seat_guard _reap_ccshim_env_dir no_redirect_relay_start no_redirect_relay_stop no_redirect_relay_finish _proc_stat_start_ppid _proc_pid_live _no_redirect_relay_identity_ok _detach_exit_sidecar_write _detach_exit_sidecar_skip _endpoint_error_class 2>/dev/null || true
     # Same class for the local/cc-shim child (fleet 01M9P56FG0XV72KH8MPW7R43WS): the worker spawn,
     # the end-sweep integration ref, the no-op classifier and the strict-contract JSON reader are all
     # called from inside the detached child; a missing name degrades them to "command not found".
@@ -20868,8 +21252,11 @@ dispatch_detached_run() {
   # In detach mode the DETACHED child owns the worktree/branch lifecycle. A caller signal must
   # NOT reap the worktree out from under it — replace the reaping trap with a bare exit.
   # AFTER_RUN_SIGNALLED marks the interrupt so the child's cleanup writes unknown, never calls.
-  trap 'AFTER_RUN_SIGNALLED=1; record_interrupted_worktree INT; exit 143' INT
-  trap 'AFTER_RUN_SIGNALLED=1; record_interrupted_worktree TERM; exit 143' TERM
+  # Interrupted mid-run (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): the handler plants the
+  # no-chain marker and finalises the sidecar ONLY when no live child can — a running child
+  # keeps the ownership and its own exit code is what the waiter reads, never a bare 143.
+  trap 'AFTER_RUN_SIGNALLED=1; record_interrupted_worktree INT; _detach_parent_abort_sidecar 143; exit 143' INT
+  trap 'AFTER_RUN_SIGNALLED=1; record_interrupted_worktree TERM; _detach_parent_abort_sidecar 143; exit 143' TERM
   # Prevent the top-level EXIT cleanup from deleting the prompt temp under a detached child.
   # The detached child now owns and removes this prompt copy.
   unset PACKED_PROMPT_TEMP
@@ -20900,12 +21287,39 @@ dispatch_detached_run() {
   # same-round identity is a pid this attempt recorded for itself, never a value
   # read out of the lock file (MUST-FIX foreign-holder-exemption).
   DETACH_PARENT_PID="$$"
+  # Background chain (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): the child defers the .exit
+  # sidecar only when THIS parent could still chain — the same LOCAL_BUSY_FALLBACK /
+  # LOCAL_BUSY_NEXT condition the post-wait chain block evaluates — and only while this
+  # exact parent instance is alive. The child re-derives liveness from the pid PLUS this
+  # /proc starttime (both handed over in the spawn environment next to DETACH_PARENT_PID);
+  # a bare recycled pid must never hold the sidecar hostage.
+  local _detach_may_chain=0
+  if [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] || [ -n "${LOCAL_BUSY_NEXT:-}" ]; then
+    _detach_may_chain=1
+  fi
+  local _detach_parent_starttime
+  _detach_parent_starttime="$(_proc_stat_start_ppid "$$" 2>/dev/null || true)"
+  _detach_parent_starttime="${_detach_parent_starttime%% *}"
   if [ -n "${WT_LOCK_FD:-}" ]; then
-    DETACH_PARENT_PID="$DETACH_PARENT_PID" setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; exec {WT_LOCK_FD}>&-; exec {_wt_detached_fd}>&9 && exec 9>&- && WT_LOCK_FD="$_wt_detached_fd"; rm -f "$1"; detached_main' bash "$state_file" 9>&"$WT_LOCK_FD" >/dev/null 2>&1 &
+    DETACH_PARENT_PID="$DETACH_PARENT_PID" DETACH_MAY_CHAIN="$_detach_may_chain" DETACH_PARENT_STARTTIME="$_detach_parent_starttime" setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; exec {WT_LOCK_FD}>&-; exec {_wt_detached_fd}>&9 && exec 9>&- && WT_LOCK_FD="$_wt_detached_fd"; rm -f "$1"; detached_main' bash "$state_file" 9>&"$WT_LOCK_FD" >/dev/null 2>&1 &
   else
-    DETACH_PARENT_PID="$DETACH_PARENT_PID" setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; rm -f "$1"; detached_main' bash "$state_file" >/dev/null 2>&1 &
+    DETACH_PARENT_PID="$DETACH_PARENT_PID" DETACH_MAY_CHAIN="$_detach_may_chain" DETACH_PARENT_STARTTIME="$_detach_parent_starttime" setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; rm -f "$1"; detached_main' bash "$state_file" >/dev/null 2>&1 &
   fi
   local child=$!
+  # Record the child's process identity for the abort path (01MAF5TRCK0CETR6Q0D2DNC9CF):
+  # the interrupt handler may finalise the sidecar only when THIS child has ended, and a
+  # recycled pid must never pass for it — the /proc starttime travels with the pid.
+  _DETACH_CHILD_PID="$child"
+  _DETACH_CHILD_STARTTIME="$(_proc_stat_start_ppid "$child" 2>/dev/null || true)"
+  _DETACH_CHILD_STARTTIME="${_DETACH_CHILD_STARTTIME%% *}"
+  DETACH_CHILD_SPAWNED=1
+  # The endpoint-seat scratch dir (SANDBOX_TMP_LOCAL) was created PARENT-side by the
+  # pre-spawn sandbox gate and crosses via the state file: the detached child reuses it
+  # and reaps it in its own tail. Ownership transfers here (already serialized) — a
+  # parent that exits or is interrupted from now on must NOT reap the scratch out from
+  # under the running child: the sealed prompt copy inside it is still the child's
+  # PROMPT_FILE through the closeout's write-scope read.
+  SANDBOX_TMP_LOCAL=""
   # The detached child owns scratch until it has captured and committed the output.
   SCRATCH_DIR=""
   SCRATCH_CONFIG_DIR=""
@@ -20961,6 +21375,39 @@ dispatch_detached_run() {
         maybe_redispatch_cloud_busy engine_unavailable
       fi
     fi
+    # Local-busy fallback chain, background twin (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF):
+    # the detached child kept its (empty) worktree; the parent reaps it and re-execs onto the
+    # next cloud candidate under the same chain rules. Runs BEFORE the result relay so the
+    # chain still prints exactly one final JSON.
+    if [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] || [ -n "${LOCAL_BUSY_NEXT:-}" ]; then
+      _fbn_detached_cat="$(node -e 'let o;try{o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))}catch{};process.stdout.write([o&&o.status||"",o&&o.error_category||""].join("\n"))' "$RESULT_FILE" 2>/dev/null || true)"
+      _fbn_detached_status="$(printf '%s\n' "$_fbn_detached_cat" | sed -n '1p')"
+      _fbn_detached_class="$(printf '%s\n' "$_fbn_detached_cat" | sed -n '2p')"
+      if [ "$_fbn_detached_status" = "engine_unavailable" ]; then
+        case "$_fbn_detached_class" in
+          quota_exhausted|rate_limited|overloaded|auth_failed)
+            OUTCOME_STATUS="engine_unavailable"
+            CLASSIFIED_ERROR="$_fbn_detached_class"
+            # The child's own error line lives only in the result JSON — this parent's
+            # OUTCOME_ERR is still the pre-spawn (empty) one from the state file. Seed it
+            # from the result so the exhausted record below reads exactly like the
+            # foreground emit (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF).
+            OUTCOME_ERR="$(node -e 'let o;try{o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))}catch{};process.stdout.write(String((o&&o.error)||""))' "$RESULT_FILE" 2>/dev/null || true)"
+            local _fbn_exhausted=0
+            local_busy_next_retry || _fbn_exhausted=1
+            # The re-exec replaced this process when a next seat was picked; reaching here
+            # means the chain ends in THIS process. When every candidate is out, fold the
+            # same error line and fell_back record the foreground emit would print back
+            # into the result file (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF) — the relay
+            # below then prints the merged result, never the bare last-seat one.
+            if [ "$_fbn_exhausted" = "1" ]; then
+              _fbn_bg_result_rewrite "$RESULT_FILE" "${OUTCOME_ERR:-}" "${FELL_BACK_JSON:-}"
+            fi
+            ;;
+        esac
+      fi
+      unset _fbn_detached_cat _fbn_detached_status _fbn_detached_class
+    fi
     # depth0-H (c): the detach-mode twin of the inline-tail hook. The detached child has
     # already emitted the result; when it is a timeout that left a candidate commit and the
     # run asked for it, re-dispatch once from there. Cap still one: RESUME_COUNT rides the
@@ -20980,6 +21427,12 @@ dispatch_detached_run() {
     # this relay; a declined resume simply reaches the end. Eligibility is re-derived here
     # with the same node predicate the inline path's guards enforce.
     cat "$RESULT_FILE"; printf '\n'
+    # Terminal sidecar (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): a deferred child left the
+    # .exit unwritten for the chain owner. The chain ended in THIS process (a re-exec never
+    # returns), so this parent lands it now with the final exit code — exactly once.
+    if [ ! -f "$EXIT_FILE" ]; then
+      _detach_exit_sidecar_write "$out_rc"
+    fi
     if [ "${RESUME_ON_TIMEOUT:-0}" = "1" ]; then
       _resume_seed="$(node -e 'let o; try { o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); } catch { o={}; } process.stdout.write(o.status==="failure" && o.timed_out===true && typeof o.candidate_ref==="string" && o.candidate_ref ? o.candidate_ref+" "+(typeof o.run_id==="string"?o.run_id:"") : "");' "$RESULT_FILE" 2>/dev/null || true)"
       if [ -n "$_resume_seed" ]; then
@@ -20995,6 +21448,9 @@ dispatch_detached_run() {
   else
     emit "failure" "" 0 0 0 "$WT" "detached worker produced no result file (run-id=$RUN_ID stage=$STAGE)"
     out_rc=1
+    # No result file means the child died before its closeout — it never landed the
+    # sidecar either; this terminal decision owes the waiter one (01MAF5TRCK0CETR6Q0D2DNC9CF).
+    [ -f "$EXIT_FILE" ] || _detach_exit_sidecar_write "$out_rc"
   fi
   rm -f "$state_file"
   exit "$out_rc"
@@ -21153,6 +21609,11 @@ if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && { [ "${OUTCOME_STATUS:-}" != "comm
   fi
   OUTCOME_EXIT=1
 fi
+# Local-busy fallback chain (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): a retryable
+# engine_unavailable on a fallback seat with nothing left behind re-execs onto the next
+# cloud candidate. Before the finalizer: the re-exec'd process owns the whole tail, so
+# exactly one result JSON is ever printed for the round.
+local_busy_next_retry || true
 # Terminal finalizer before success JSON — never emit success with a nonterminal claimed WO.
 # Closeout is after the finalizer so a downgraded failure is recorded, not "committed".
 _cont_finalizer_failed=0

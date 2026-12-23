@@ -3728,6 +3728,32 @@
       "note": "Seconds between bench window checks in dispatch-hetero. A non-number falls back to the default."
     },
     {
+      "name": "AUTOPILOT_OFFLOAD_POLL_SECONDS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "20",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Seconds between fleet task show reads in the offload / ctl-gate poll wait (offload_wait_for_task). A non-number falls back to 20; values below 1 clamp to 1. Tests shorten it to 1."
+    },
+    {
+      "name": "AUTOPILOT_OFFLOAD_READ_TIMEOUT_SECONDS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "60",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Per-read timeout for one fleet task show read in the offload / ctl-gate poll wait (offload_read_outer_timeout). The effective timeout is min(this cap, remaining wait budget); a hung read reaching the cap counts as one read failure. A non-number falls back to 60; values below 1 clamp to 1. Tests shorten it to 1."
+    },
+    {
       "name": "AUTOPILOT_GATEWAY_TOKEN_DIR",
       "kind": "env",
       "audience": "internal",

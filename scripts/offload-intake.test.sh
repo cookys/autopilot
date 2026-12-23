@@ -17,6 +17,12 @@
 #                          commit (HEAD/branch/tag) resolves in any local clone and
 #                          would run the commands on the host's own HEAD (negative
 #                          control for the non-hex commit hole)
+#   (h) Fleet-Task trailer    -> accepted: real fleet tasks append the one trailer
+#                          line after the payload JSON; it is skipped (id must match)
+#   (i) trailer, wrong id     -> declined (exit 2), reason names the task id mismatch
+#   (j) trailer twice         -> declined (exit 2): only ONE trailer line is skipped
+#   (k) other text after JSON -> declined (exit 2): no free-form trailing lines
+#   (l) no trailer            -> accepted: the old format without fleet's appendage
 #
 # Run:  timeout 300 env -u TMPDIR TMPDIR=<tmp> bash scripts/offload-intake.test.sh
 # Uses throwaway git repos under a mktemp dir (honors TMPDIR); never touches the real
@@ -188,7 +194,7 @@ run_intake() { # run_intake <cwd> <state> <rail-args-file> -> intake rc in $RC
   RC=0
   ( cd "$cwd" && env \
       AUTOPILOT_FLEET_BIN="$BIN/fleet" \
-      OFFLOAD_INTAKE_DISPATCH_BIN="$BIN/fake-rail" \
+      OFFLOAD_INTAKE_DISPATCH_BIN="${OFFLOAD_INTAKE_DISPATCH_BIN:-$BIN/fake-rail}" \
       OFFLOAD_STATE="$state" \
       FAKE_RAIL_ARGS="$railargs" \
       FAKE_RAIL_PROMPT_COPY="$state/rail-prompt.md" \
@@ -471,6 +477,569 @@ if grep -q 'not a 40- or 64-hex object id' "$STATE_G/comments.jsonl"; then
 else
   fail "g: reason names the object-id requirement (comments: $(tr '\n' ';' < "$STATE_G/comments.jsonl" 2>/dev/null))"
 fi
+
+# ================= (h) real fleet format: one Fleet-Task trailer after the JSON =====
+# A real fleet-created task carries the trailer fleet auto-appends at the very end;
+# the intake must skip exactly that one line and read the JSON above it.
+STATE_H="$(new_state h)"
+printf 'hetero offload: feat/offload-x\n\n%s\nFleet-Task: %s (put this line as a git trailer on commits for this task)\n' "$PAYLOAD_A" "$TASK_ID" > "$STATE_H/task-text.txt"
+run_intake "$REPO_KNOWN" "$STATE_H" "$STATE_H/rail-args.txt"
+if [ "$RC" -eq 0 ]; then pass "h: payload followed by the matching Fleet-Task trailer is accepted"; else fail "h: payload followed by the matching Fleet-Task trailer is accepted (rc=$RC)"; fi
+[ -f "$STATE_H/rail-args.txt" ] && pass "h: rail was executed" || fail "h: rail was executed"
+if [ -f "$STATE_H/rail-prompt.md" ] \
+   && [ "$(cat "$STATE_H/rail-prompt.md")" = "DO THE THING
+second line of the brief" ]; then
+  pass "h: the payload above the trailer was used (brief byte-for-byte)"
+else
+  fail "h: the payload above the trailer was used (brief byte-for-byte)"
+fi
+
+# ================= (i) trailer id differs: declined, reason names the mismatch =====
+STATE_I="$(new_state i)"
+printf 'hetero offload: feat/offload-x\n\n%s\nFleet-Task: %s (put this line as a git trailer on commits for this task)\n' "$PAYLOAD_A" "01MAA0KHVSD1AJB149AFZVGD5C" > "$STATE_I/task-text.txt"
+run_intake "$REPO_KNOWN" "$STATE_I" "$STATE_I/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "i: trailer naming a different task declines with exit 2"; else fail "i: trailer naming a different task declines with exit 2 (rc=$RC)"; fi
+check_not "i: rail stub NOT executed (negative control)" test -f "$STATE_I/rail-args.txt"
+if grep -q 'task id mismatch' "$STATE_I/comments.jsonl"; then
+  pass "i: reason names the task id mismatch"
+else
+  fail "i: reason names the task id mismatch (comments: $(tr '\n' ';' < "$STATE_I/comments.jsonl" 2>/dev/null))"
+fi
+
+# ================= (j) trailer appears twice: declined, rail NOT executed ==========
+STATE_J="$(new_state j)"
+printf 'hetero offload: feat/offload-x\n\n%s\nFleet-Task: %s (put this line as a git trailer on commits for this task)\nFleet-Task: %s (put this line as a git trailer on commits for this task)\n' "$PAYLOAD_A" "$TASK_ID" "$TASK_ID" > "$STATE_J/task-text.txt"
+run_intake "$REPO_KNOWN" "$STATE_J" "$STATE_J/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "j: two Fleet-Task trailers decline with exit 2"; else fail "j: two Fleet-Task trailers decline with exit 2 (rc=$RC)"; fi
+check_not "j: rail stub NOT executed (negative control)" test -f "$STATE_J/rail-args.txt"
+
+# ================= (k) other text after the JSON: declined, rail NOT executed ======
+STATE_K="$(new_state k)"
+printf 'hetero offload: feat/offload-x\n\n%s\nsee you tomorrow\n' "$PAYLOAD_A" > "$STATE_K/task-text.txt"
+run_intake "$REPO_KNOWN" "$STATE_K" "$STATE_K/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "k: non-trailer text after the JSON declines with exit 2"; else fail "k: non-trailer text after the JSON declines with exit 2 (rc=$RC)"; fi
+check_not "k: rail stub NOT executed (negative control)" test -f "$STATE_K/rail-args.txt"
+
+# ================= (l) no trailer (old format): still accepted ======================
+STATE_L="$(new_state l)"
+write_task "$STATE_L" "$PAYLOAD_A"
+run_intake "$REPO_KNOWN" "$STATE_L" "$STATE_L/rail-args.txt"
+if [ "$RC" -eq 0 ]; then pass "l: payload with no Fleet-Task trailer is still accepted"; else fail "l: payload with no Fleet-Task trailer is still accepted (rc=$RC)"; fi
+[ -f "$STATE_L/rail-args.txt" ] && pass "l: rail was executed" || fail "l: rail was executed"
+# ================= (m) ctl gate with bundle_ref: tip arrives via fleet bundle =====
+# The tip is a commit in a DIFFERENT repo (not in REPO_KNOWN); only the bundle
+# carries it. The intake must fleet-fetch it, verify it, import it into a temp
+# ref, run the commands at exactly that commit, and delete the temp ref.
+SRC_REPO="$WORK/repo-src"
+mkdir -p "$SRC_REPO"
+git init -q -b main "$SRC_REPO"
+git -C "$SRC_REPO" config user.name intake-test
+git -C "$SRC_REPO" config user.email placeholder-id
+echo base > "$SRC_REPO/base.txt"
+git -C "$SRC_REPO" add base.txt
+git -C "$SRC_REPO" commit -q -m base
+BASE_SRC="$(git -C "$SRC_REPO" rev-parse HEAD)"
+echo tip >> "$SRC_REPO/base.txt"
+git -C "$SRC_REPO" add base.txt
+git -C "$SRC_REPO" commit -q -m tip
+TIP_SRC="$(git -C "$SRC_REPO" rev-parse HEAD)"
+BUNDLE_SRC="$WORK/gate.bundle"
+git -C "$SRC_REPO" bundle create "$BUNDLE_SRC" HEAD "^$BASE_SRC" >/dev/null
+# The intake's clone is a clone of the SOURCE repo (same history, stale by one
+# commit): the bundle is a range from the shared base, so the prerequisite is
+# present and the fetch imports just the tip commit.
+SRC_CLONE="$WORK/repo-src-clone"
+# Scrub the harness's ambient GIT_CONFIG_* (protocol.*.allow=never) for this
+# local-path clone — the fixture's other git calls only read local repos.
+env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_KEY_1 -u GIT_CONFIG_KEY_2 \
+  -u GIT_CONFIG_KEY_3 -u GIT_CONFIG_KEY_4 -u GIT_CONFIG_KEY_5 -u GIT_CONFIG_KEY_6 \
+  -u GIT_CONFIG_KEY_7 -u GIT_CONFIG_KEY_8 -u GIT_CONFIG_VALUE_0 -u GIT_CONFIG_VALUE_1 \
+  -u GIT_CONFIG_VALUE_2 -u GIT_CONFIG_VALUE_3 -u GIT_CONFIG_VALUE_4 -u GIT_CONFIG_VALUE_5 \
+  -u GIT_CONFIG_VALUE_6 -u GIT_CONFIG_VALUE_7 -u GIT_CONFIG_VALUE_8 -u GIT_ALLOW_PROTOCOL \
+  git -c protocol.file.allow=always clone -q "$SRC_REPO" "$SRC_CLONE"
+git -C "$SRC_CLONE" reset -q --hard "$BASE_SRC"
+STATE_M="$(new_state m)"
+mkdir -p "$STATE_M/uploads"
+cp "$BUNDLE_SRC" "$STATE_M/uploads/bundle-ref-m"
+GATE_M_HEAD="$WORK/gate-m-head.txt"
+rm -f "$GATE_M_HEAD"
+PAYLOAD_M="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_ctl_gate",
+  repo: "no-origin-fixture",
+  commit: process.argv[1],
+  bundle_ref: "bundle-ref-m",
+  bundle_base: process.argv[2],
+  commands: ["git rev-parse HEAD > " + process.argv[3]],
+};
+process.stdout.write(JSON.stringify(p));
+' "$TIP_SRC" "$BASE_SRC" "$GATE_M_HEAD")"
+write_task "$STATE_M" "$PAYLOAD_M"
+run_intake "$SRC_CLONE" "$STATE_M" "$STATE_M/rail-args.txt"
+if [ "$RC" -eq 0 ]; then pass "m: gate with bundle_ref exits 0"; else fail "m: gate with bundle_ref exits 0 (rc=$RC)"; fi
+if [ -f "$GATE_M_HEAD" ] && [ "$(cat "$GATE_M_HEAD")" = "$TIP_SRC" ]; then
+  pass "m: commands ran at the bundle commit"
+else
+  fail "m: commands ran at the bundle commit (head file: $(cat "$GATE_M_HEAD" 2>/dev/null || echo '<none>'))"
+fi
+if grep -q '^\[ctl-gate\] rc=0$' "$STATE_M/comments.jsonl"; then
+  pass "m: [ctl-gate] rc=0 posted"
+else
+  fail "m: [ctl-gate] rc=0 posted (comments: $(tr '\n' ';' < "$STATE_M/comments.jsonl" 2>/dev/null))"
+fi
+if [ -z "$(git -C "$SRC_CLONE" for-each-ref --format='%(refname)' "refs/offload/$TIP_SRC")" ]; then
+  pass "m: temp ref refs/offload/<commit> was deleted after the run"
+else
+  fail "m: temp ref refs/offload/<commit> was deleted after the run"
+fi
+
+# ================= (n) ctl gate with a corrupted bundle: declined, nothing runs ====
+STATE_N="$(new_state n)"
+mkdir -p "$STATE_N/uploads"
+printf 'not a bundle at all\n' > "$STATE_N/uploads/bundle-ref-n"
+GATE_N_RAN="$WORK/gate-n-ran.txt"
+rm -f "$GATE_N_RAN"
+PAYLOAD_N="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_ctl_gate",
+  repo: "no-origin-fixture",
+  commit: process.argv[1],
+  bundle_ref: "bundle-ref-n",
+  commands: ["touch " + process.argv[2]],
+};
+process.stdout.write(JSON.stringify(p));
+' "$TIP_SRC" "$GATE_N_RAN")"
+write_task "$STATE_N" "$PAYLOAD_N"
+run_intake "$REPO_KNOWN" "$STATE_N" "$STATE_N/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "n: corrupted bundle declines with exit 2"; else fail "n: corrupted bundle declines with exit 2 (rc=$RC)"; fi
+check_not "n: no gate command executed for a corrupted bundle (negative control)" test -f "$GATE_N_RAN"
+check_not "n: no [ctl-gate] verdict posted for a corrupted bundle" grep -q '\[ctl-gate\]' "$STATE_N/comments.jsonl"
+if grep -q 'failed git bundle verify' "$STATE_N/comments.jsonl"; then
+  pass "n: reason names the bundle verify failure"
+else
+  fail "n: reason names the bundle verify failure (comments: $(tr '\n' ';' < "$STATE_N/comments.jsonl" 2>/dev/null))"
+fi
+
+# ================= (o) ctl gate with a bundle that cannot fetch the named commit =
+# The bundle carries $TIP_SRC, but the payload names a well-formed 40-hex commit
+# that exists in NO repository. Run in $SRC_CLONE, whose prerequisite ($BASE_SRC)
+# is present, so the run reaches the bundle fetch instead of ending early on a
+# missing prerequisite: the intake must decline at the fetch ("could not be
+# fetched into"), never run a gate command, never post a [ctl-gate] verdict,
+# and leave no refs/offload/<commit> residue. The absent commit is computed
+# with sha1sum over fixed text, never hard-coded.
+STATE_O="$(new_state o)"
+mkdir -p "$STATE_O/uploads"
+cp "$BUNDLE_SRC" "$STATE_O/uploads/bundle-ref-o"
+GATE_O_RAN="$WORK/gate-o-ran.txt"
+rm -f "$GATE_O_RAN"
+MISSING_SHA="$(printf 'offload-intake (o) absent commit fixture\n' | sha1sum | awk '{print $1}')"
+PAYLOAD_O="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_ctl_gate",
+  repo: "no-origin-fixture",
+  commit: process.argv[1],
+  bundle_ref: "bundle-ref-o",
+  commands: ["touch " + process.argv[2]],
+};
+process.stdout.write(JSON.stringify(p));
+' "$MISSING_SHA" "$GATE_O_RAN")"
+write_task "$STATE_O" "$PAYLOAD_O"
+run_intake "$SRC_CLONE" "$STATE_O" "$STATE_O/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "o: bundle naming an absent commit declines with exit 2"; else fail "o: bundle naming an absent commit declines with exit 2 (rc=$RC)"; fi
+check_not "o: no gate command executed for an absent commit (negative control)" test -f "$GATE_O_RAN"
+check_not "o: no [ctl-gate] verdict posted for an absent commit" grep -q '\[ctl-gate\]' "$STATE_O/comments.jsonl"
+if grep -q 'could not be fetched into' "$STATE_O/comments.jsonl"; then
+  pass "o: reason names the bundle fetch failure for the named commit"
+else
+  fail "o: reason names the bundle fetch failure for the named commit (comments: $(tr '\n' ';' < "$STATE_O/comments.jsonl" 2>/dev/null))"
+fi
+check_not "o: not a bundle-verify failure (the bundle itself is well-formed)" grep -q 'failed git bundle verify' "$STATE_O/comments.jsonl"
+if [ -z "$(git -C "$SRC_CLONE" for-each-ref --format='%(refname)' "refs/offload/$MISSING_SHA")" ]; then
+  pass "o: no refs/offload/<commit> residue left behind"
+else
+  fail "o: no refs/offload/<commit> residue left behind"
+fi
+
+# ================= (p) dispatch with a real committed rail: bundle shipped =====
+# A rail that really commits in the intake's clone: the intake must ship the
+# candidate as a fleet bundle (upload marker + offload_bundle in the result
+# JSON) and post the receipt pair with the real commit sha.
+STATE_P="$(new_state p)"
+mkdir -p "$STATE_P/uploads"
+PAYLOAD_P="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "offload-intake-p",
+  repo: "no-origin-fixture",
+  branch: "feat/intake-p",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  brief: "real commit\n",
+  runner: "grok",
+  model: "grok-4.5",
+  effort: "low",
+  size: "S",
+  timeouts: { wall: "15s", idle: "5s", hard: "15s" },
+};
+process.stdout.write(JSON.stringify(p));
+' "$(git -C "$REPO_KNOWN" rev-parse HEAD)")"
+write_task "$STATE_P" "$PAYLOAD_P"
+P_RAIL="$WORK/p-rail.sh"
+cat > "$P_RAIL" <<'EOF'
+#!/usr/bin/env bash
+# Parse --branch, commit a real change in the cwd (the intake's repo root seam
+# checkout), and print the result JSON.
+branch=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --branch) branch="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+echo k > p.txt
+git add p.txt
+git -c user.email=k@k -c user.name=k commit -q -m "p commit"
+head="$(git rev-parse HEAD)"
+printf '{"status":"committed","branch":"%s","commit":"%s","base":null,"run_id":"offload-intake-p"}\n' "$branch" "$head"
+EOF
+chmod +x "$P_RAIL"
+export OFFLOAD_INTAKE_DISPATCH_BIN="$P_RAIL"
+run_intake "$REPO_KNOWN" "$STATE_P" "$STATE_P/rail-args.txt"
+unset OFFLOAD_INTAKE_DISPATCH_BIN
+if [ "$RC" -eq 0 ]; then pass "p: committed dispatch with a real rail exits 0"; else fail "p: committed dispatch with a real rail exits 0 (rc=$RC)"; fi
+if grep -q '^upload ' "$STATE_P/calls.log"; then
+  pass "p: candidate bundle was uploaded before the terminal line"
+else
+  fail "p: candidate bundle was uploaded before the terminal line (log: $(tr '\n' ';' < "$STATE_P/calls.log" 2>/dev/null))"
+fi
+P_UPLOADS="$STATE_P/uploads"
+# Two uploads exist: the candidate bundle (binary) and the result JSON. The
+# result is the only upload whose content parses as JSON with a status field.
+P_UPLOADED_RESULT="$(for _f in "$P_UPLOADS"/*; do [ -f "$_f" ] || continue; node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(d&&typeof d==="object"&&typeof d.status==="string")process.exit(0)}catch{}process.exit(1)' "$_f" 2>/dev/null && printf '%s\n' "$_f"; done | head -1)"
+if [ -n "$P_UPLOADED_RESULT" ] && node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+if (!d.offload_bundle || typeof d.offload_bundle.ref !== "string" || !/^[0-9a-f]{64}$/.test(d.offload_bundle.ref)) process.exit(1);
+if (d.offload_bundle.commit !== d.commit) process.exit(2);
+' "$P_UPLOADED_RESULT"; then
+  pass "p: result JSON carries offload_bundle with the real commit sha"
+else
+  fail "p: result JSON carries offload_bundle with the real commit sha (uploaded: $(ls "$P_UPLOADS" 2>/dev/null | tr '\n' ';'))"
+fi
+if grep -q '^\[dispatch:offload-intake\] offload-intake-p committed sha=' "$STATE_P/progress.txt"; then
+  pass "p: terminal line carries the real commit sha"
+else
+  fail "p: terminal line carries the real commit sha (progress: $(cat "$STATE_P/progress.txt" 2>/dev/null || echo '<none>'))"
+fi
+
+# ================= (q) fake dispatch, empty stdout, rc=0: failure, no bundle ====
+# A rail that exits 0 but prints nothing must NOT be relayed as committed: the
+# published result is the synthetic failure document, with no offload_bundle.
+STATE_Q="$(new_state q)"
+mkdir -p "$STATE_Q/uploads"
+PAYLOAD_Q="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "offload-intake-q",
+  branch: "feat/intake-q",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  brief: "empty rail\n",
+  runner: "grok",
+  model: "grok-4.5",
+  effort: "low",
+  size: "S",
+  timeouts: { wall: "15s", idle: "5s", hard: "15s" },
+};
+process.stdout.write(JSON.stringify(p));
+' "$(git -C "$REPO_KNOWN" rev-parse HEAD)")"
+write_task "$STATE_Q" "$PAYLOAD_Q"
+Q_RAIL="$WORK/q-rail.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$Q_RAIL"
+chmod +x "$Q_RAIL"
+export OFFLOAD_INTAKE_DISPATCH_BIN="$Q_RAIL"
+run_intake "$REPO_KNOWN" "$STATE_Q" "$STATE_Q/rail-args.txt"
+unset OFFLOAD_INTAKE_DISPATCH_BIN
+if [ "$RC" -eq 0 ]; then pass "q: empty-stdout dispatch exits 0 (relayed as failure)"; else fail "q: empty-stdout dispatch exits 0 (rc=$RC)"; fi
+Q_UPLOADED_RESULT="$(for _f in "$STATE_Q/uploads"/*; do [ -f "$_f" ] || continue; node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(d&&typeof d==="object"&&typeof d.status==="string")process.exit(0)}catch{}process.exit(1)' "$_f" 2>/dev/null && printf '%s\n' "$_f"; done | head -1)"
+if [ -n "$Q_UPLOADED_RESULT" ] && node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+if (d.status !== "failure") process.exit(1);
+if (d.commit !== null) process.exit(2);
+if ("offload_bundle" in d) process.exit(3);
+if (!/without a parseable result JSON/.test(d.error || "")) process.exit(4);
+' "$Q_UPLOADED_RESULT"; then
+  pass "q: published result is failure, commit null, no offload_bundle"
+else
+  fail "q: published result is failure, commit null, no offload_bundle (uploaded: $(ls "$STATE_Q/uploads" 2>/dev/null | tr '\n' ';'))"
+fi
+if grep -q '^\[dispatch:offload-intake\] offload-intake-q failure sha=-' "$STATE_Q/progress.txt"; then
+  pass "q: terminal line is failure sha=-"
+else
+  fail "q: terminal line is failure sha=- (progress: $(cat "$STATE_Q/progress.txt" 2>/dev/null || echo '<none>'))"
+fi
+
+# ================= (r) fake dispatch, non-JSON stdout, rc=0: failure, no bundle ==
+STATE_R="$(new_state r)"
+mkdir -p "$STATE_R/uploads"
+PAYLOAD_R="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "offload-intake-r",
+  branch: "feat/intake-r",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  brief: "noise rail\n",
+  runner: "grok",
+  model: "grok-4.5",
+  effort: "low",
+  size: "S",
+  timeouts: { wall: "15s", idle: "5s", hard: "15s" },
+};
+process.stdout.write(JSON.stringify(p));
+' "$(git -C "$REPO_KNOWN" rev-parse HEAD)")"
+write_task "$STATE_R" "$PAYLOAD_R"
+R_RAIL="$WORK/r-rail.sh"
+printf '#!/usr/bin/env bash\nprintf "not json at all\\n"\nexit 0\n' > "$R_RAIL"
+chmod +x "$R_RAIL"
+export OFFLOAD_INTAKE_DISPATCH_BIN="$R_RAIL"
+run_intake "$REPO_KNOWN" "$STATE_R" "$STATE_R/rail-args.txt"
+unset OFFLOAD_INTAKE_DISPATCH_BIN
+if [ "$RC" -eq 0 ]; then pass "r: non-JSON-stdout dispatch exits 0 (relayed as failure)"; else fail "r: non-JSON-stdout dispatch exits 0 (rc=$RC)"; fi
+R_UPLOADED_RESULT="$(for _f in "$STATE_R/uploads"/*; do [ -f "$_f" ] || continue; node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(d&&typeof d==="object"&&typeof d.status==="string")process.exit(0)}catch{}process.exit(1)' "$_f" 2>/dev/null && printf '%s\n' "$_f"; done | head -1)"
+if [ -n "$R_UPLOADED_RESULT" ] && node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+if (d.status !== "failure") process.exit(1);
+if (d.commit !== null) process.exit(2);
+if ("offload_bundle" in d) process.exit(3);
+if (!/without a parseable result JSON/.test(d.error || "")) process.exit(4);
+' "$R_UPLOADED_RESULT"; then
+  pass "r: published result is failure, commit null, no offload_bundle"
+else
+  fail "r: published result is failure, commit null, no offload_bundle (uploaded: $(ls "$STATE_R/uploads" 2>/dev/null | tr '\n' ';'))"
+fi
+if grep -q '^\[dispatch:offload-intake\] offload-intake-r failure sha=-' "$STATE_R/progress.txt"; then
+  pass "r: terminal line is failure sha=-"
+else
+  fail "r: terminal line is failure sha=- (progress: $(cat "$STATE_R/progress.txt" 2>/dev/null || echo '<none>'))"
+fi
+
+# ================= (s) fake dispatch, truncated JSON stdout, rc=0: failure =======
+STATE_S="$(new_state s)"
+mkdir -p "$STATE_S/uploads"
+PAYLOAD_S="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "offload-intake-s",
+  branch: "feat/intake-s",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  brief: "truncated rail\n",
+  runner: "grok",
+  model: "grok-4.5",
+  effort: "low",
+  size: "S",
+  timeouts: { wall: "15s", idle: "5s", hard: "15s" },
+};
+process.stdout.write(JSON.stringify(p));
+' "$(git -C "$REPO_KNOWN" rev-parse HEAD)")"
+write_task "$STATE_S" "$PAYLOAD_S"
+S_RAIL="$WORK/s-rail.sh"
+printf '#!/usr/bin/env bash\nprintf "{\\"status\\":\\"committed\\",\\"commit\\":\\"abc\\n"\nexit 0\n' > "$S_RAIL"
+chmod +x "$S_RAIL"
+export OFFLOAD_INTAKE_DISPATCH_BIN="$S_RAIL"
+run_intake "$REPO_KNOWN" "$STATE_S" "$STATE_S/rail-args.txt"
+unset OFFLOAD_INTAKE_DISPATCH_BIN
+if [ "$RC" -eq 0 ]; then pass "s: truncated-JSON dispatch exits 0 (relayed as failure)"; else fail "s: truncated-JSON dispatch exits 0 (rc=$RC)"; fi
+S_UPLOADED_RESULT="$(for _f in "$STATE_S/uploads"/*; do [ -f "$_f" ] || continue; node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(d&&typeof d==="object"&&typeof d.status==="string")process.exit(0)}catch{}process.exit(1)' "$_f" 2>/dev/null && printf '%s\n' "$_f"; done | head -1)"
+if [ -n "$S_UPLOADED_RESULT" ] && node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+if (d.status !== "failure") process.exit(1);
+if (d.commit !== null) process.exit(2);
+if ("offload_bundle" in d) process.exit(3);
+if (!/without a parseable result JSON/.test(d.error || "")) process.exit(4);
+' "$S_UPLOADED_RESULT"; then
+  pass "s: published result is failure, commit null, no offload_bundle (truncated JSON not trusted)"
+else
+  fail "s: published result is failure, commit null, no offload_bundle (uploaded: $(ls "$STATE_S/uploads" 2>/dev/null | tr '\n' ';'))"
+fi
+if grep -q '^\[dispatch:offload-intake\] offload-intake-s failure sha=-' "$STATE_S/progress.txt"; then
+  pass "s: terminal line is failure sha=-"
+else
+  fail "s: terminal line is failure sha=- (progress: $(cat "$STATE_S/progress.txt" 2>/dev/null || echo '<none>'))"
+fi
+
+# Helpers for the rail-stdout parsing cases below: the published result is the
+# one uploaded file that parses as JSON with a string status field.
+assert_failure_doc() { # assert_failure_doc <state> <desc>
+  local _f _ok=0
+  for _f in "$1"/uploads/*; do
+    [ -f "$_f" ] || continue
+    if node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+if (d.status !== "failure") process.exit(1);
+if (d.commit !== null) process.exit(2);
+if ("offload_bundle" in d) process.exit(3);
+if (!/without a parseable result JSON/.test(d.error || "")) process.exit(4);
+' "$_f" 2>/dev/null; then _ok=1; break; fi
+  done
+  if [ "$_ok" -eq 1 ]; then pass "$2: published result is failure, commit null, no offload_bundle"; else fail "$2: published result is failure, commit null, no offload_bundle (uploaded: $(ls "$1/uploads" 2>/dev/null | tr '\n' ';'))"; fi
+}
+assert_terminal_failure() { # assert_terminal_failure <state> <run_id> <desc>
+  if grep -q "^\[dispatch:offload-intake\] $2 failure sha=-" "$1/progress.txt" 2>/dev/null; then
+    pass "$3: terminal line is failure sha=-"
+  else
+    fail "$3: terminal line is failure sha=- (progress: $(cat "$1/progress.txt" 2>/dev/null || echo '<none>'))"
+  fi
+}
+
+# ================= (t) hint line before the result JSON: committed still read ====
+# A re-dispatched cloud engine prints `actual_engine: …` first and the result
+# JSON last; the intake must read the last line, not fail the whole relay.
+STATE_T="$(new_state t)"
+mkdir -p "$STATE_T/uploads"
+PAYLOAD_T="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "offload-intake-t",
+  branch: "feat/intake-t",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  brief: "hint rail\n",
+  runner: "grok",
+  model: "grok-4.7",
+  effort: "low",
+  size: "S",
+  timeouts: { wall: "15s", idle: "5s", hard: "15s" },
+};
+process.stdout.write(JSON.stringify(p));
+' "$(git -C "$REPO_KNOWN" rev-parse HEAD)")"
+write_task "$STATE_T" "$PAYLOAD_T"
+T_RAIL="$WORK/t-rail.sh"
+printf '#!/usr/bin/env bash\nprintf "actual_engine: grok/grok-4.7 (re-dispatched after engine_unavailable)\\n"\nprintf "{\\"status\\":\\"committed\\",\\"branch\\":\\"feat/intake-t\\",\\"commit\\":\\"dddddddddddddddddddddddddddddddddddddddd\\",\\"base\\":null,\\"run_id\\":\\"offload-intake-t\\"}\\n"\nexit 0\n' > "$T_RAIL"
+chmod +x "$T_RAIL"
+export OFFLOAD_INTAKE_DISPATCH_BIN="$T_RAIL"
+run_intake "$REPO_KNOWN" "$STATE_T" "$STATE_T/rail-args.txt"
+unset OFFLOAD_INTAKE_DISPATCH_BIN
+if [ "$RC" -eq 0 ]; then pass "t: hint-line dispatch exits 0 (relayed)"; else fail "t: hint-line dispatch exits 0 (rc=$RC)"; fi
+T_OK=0
+for _f in "$STATE_T"/uploads/*; do
+  [ -f "$_f" ] || continue
+  if node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+if (d.status !== "committed") process.exit(1);
+if (d.run_id !== "offload-intake-t") process.exit(2);
+' "$_f" 2>/dev/null; then T_OK=1; break; fi
+done
+if [ "$T_OK" -eq 1 ]; then pass "t: published status is committed (hint line before the JSON ignored)"; else fail "t: published status is committed (uploaded: $(ls "$STATE_T/uploads" 2>/dev/null | tr '\n' ';'))"; fi
+if grep -q '^\[dispatch:offload-intake\] offload-intake-t committed sha=' "$STATE_T/progress.txt" 2>/dev/null; then
+  pass "t: terminal line is committed"
+else
+  fail "t: terminal line is committed (progress: $(cat "$STATE_T/progress.txt" 2>/dev/null || echo '<none>'))"
+fi
+
+# ================= (u) truncated last line: never fall back to an earlier line ==
+# A complete result earlier in stdout must NOT be picked up when the last
+# non-blank line is truncated JSON: the relay is a failure, not a guess.
+STATE_U="$(new_state u)"
+mkdir -p "$STATE_U/uploads"
+PAYLOAD_U="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "offload-intake-u",
+  branch: "feat/intake-u",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  brief: "truncated-after-good rail\n",
+  runner: "grok",
+  model: "grok-4.7",
+  effort: "low",
+  size: "S",
+  timeouts: { wall: "15s", idle: "5s", hard: "15s" },
+};
+process.stdout.write(JSON.stringify(p));
+' "$(git -C "$REPO_KNOWN" rev-parse HEAD)")"
+write_task "$STATE_U" "$PAYLOAD_U"
+U_RAIL="$WORK/u-rail.sh"
+printf '#!/usr/bin/env bash\nprintf "{\\"status\\":\\"committed\\",\\"branch\\":\\"feat/intake-u\\",\\"commit\\":\\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\\",\\"run_id\\":\\"offload-intake-u\\"}\\n"\nprintf "{\\"status\\":\\"committed\\",\\"commit\\":\\"abc\\n"\nexit 0\n' > "$U_RAIL"
+chmod +x "$U_RAIL"
+export OFFLOAD_INTAKE_DISPATCH_BIN="$U_RAIL"
+run_intake "$REPO_KNOWN" "$STATE_U" "$STATE_U/rail-args.txt"
+unset OFFLOAD_INTAKE_DISPATCH_BIN
+if [ "$RC" -eq 0 ]; then pass "u: truncated-last-line dispatch exits 0 (relayed as failure)"; else fail "u: truncated-last-line dispatch exits 0 (rc=$RC)"; fi
+assert_failure_doc "$STATE_U" "u"
+assert_terminal_failure "$STATE_U" "offload-intake-u" "u"
+
+# ================= (v) last line is a JSON array: failure, no guess ==============
+STATE_V="$(new_state v)"
+mkdir -p "$STATE_V/uploads"
+PAYLOAD_V="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "offload-intake-v",
+  branch: "feat/intake-v",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  brief: "array rail\n",
+  runner: "grok",
+  model: "grok-4.7",
+  effort: "low",
+  size: "S",
+  timeouts: { wall: "15s", idle: "5s", hard: "15s" },
+};
+process.stdout.write(JSON.stringify(p));
+' "$(git -C "$REPO_KNOWN" rev-parse HEAD)")"
+write_task "$STATE_V" "$PAYLOAD_V"
+V_RAIL="$WORK/v-rail.sh"
+printf '#!/usr/bin/env bash\nprintf "actual_engine: grok/grok-4.7 (re-dispatched)\\n"\nprintf "[{\\"status\\":\\"committed\\"}]\\n"\nexit 0\n' > "$V_RAIL"
+chmod +x "$V_RAIL"
+export OFFLOAD_INTAKE_DISPATCH_BIN="$V_RAIL"
+run_intake "$REPO_KNOWN" "$STATE_V" "$STATE_V/rail-args.txt"
+unset OFFLOAD_INTAKE_DISPATCH_BIN
+if [ "$RC" -eq 0 ]; then pass "v: array-last-line dispatch exits 0 (relayed as failure)"; else fail "v: array-last-line dispatch exits 0 (rc=$RC)"; fi
+assert_failure_doc "$STATE_V" "v"
+assert_terminal_failure "$STATE_V" "offload-intake-v" "v"
+
+# ================= (w) last line is a JSON number: failure, no guess =============
+STATE_W="$(new_state w)"
+mkdir -p "$STATE_W/uploads"
+PAYLOAD_W="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "offload-intake-w",
+  branch: "feat/intake-w",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  brief: "number rail\n",
+  runner: "grok",
+  model: "grok-4.7",
+  effort: "low",
+  size: "S",
+  timeouts: { wall: "15s", idle: "5s", hard: "15s" },
+};
+process.stdout.write(JSON.stringify(p));
+' "$(git -C "$REPO_KNOWN" rev-parse HEAD)")"
+write_task "$STATE_W" "$PAYLOAD_W"
+W_RAIL="$WORK/w-rail.sh"
+printf '#!/usr/bin/env bash\nprintf "actual_engine: grok/grok-4.7 (re-dispatched)\\n"\nprintf "42\\n"\nexit 0\n' > "$W_RAIL"
+chmod +x "$W_RAIL"
+export OFFLOAD_INTAKE_DISPATCH_BIN="$W_RAIL"
+run_intake "$REPO_KNOWN" "$STATE_W" "$STATE_W/rail-args.txt"
+unset OFFLOAD_INTAKE_DISPATCH_BIN
+if [ "$RC" -eq 0 ]; then pass "w: number-last-line dispatch exits 0 (relayed as failure)"; else fail "w: number-last-line dispatch exits 0 (rc=$RC)"; fi
+assert_failure_doc "$STATE_W" "w"
+assert_terminal_failure "$STATE_W" "offload-intake-w" "w"
 
 echo
 if [ "$FAIL" -eq 0 ]; then

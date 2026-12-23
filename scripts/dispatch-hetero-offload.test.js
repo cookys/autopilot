@@ -5,8 +5,9 @@ require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git canno
 // Plan 2026-12-20-ctl-dispatch-offload.md §4 P2 / §5 item 2. The offload rail in
 // dispatch-hetero.sh: when the target seat resolves (env FLEET_TRAIN_BUILD_HOST >
 // operator config dispatch.train_build_host), the dispatch is sent to the target as
-// a fleet task carrying a structured payload, waited on with `fleet watch`, read back
-// through the terminal receipt line (task update = the progress field) plus the
+// a fleet task carrying a structured payload, polled through `fleet task show`
+// (the real fleet has no `watch --task` usage), read back through the terminal
+// receipt line (task update = the progress field) plus the
 // `[offload:json] <ref>` comment, fetched back from origin WITHOUT force (head must
 // equal this round's receipt sha), re-derived locally, and printed as the standard
 // result JSON plus an appended `offload` block.
@@ -101,6 +102,8 @@ function railEnv(dir, opts = {}) {
       delete env[key];
     }
   }
+  if (opts.pollInterval !== undefined) env.AUTOPILOT_OFFLOAD_POLL_SECONDS = String(opts.pollInterval);
+  if (opts.readTimeout !== undefined) env.AUTOPILOT_OFFLOAD_READ_TIMEOUT_SECONDS = String(opts.readTimeout);
   const home = path.join(dir, 'home');
   const tmp = path.join(dir, 'tmp');
   const runsDir = path.join(dir, 'runs');
@@ -184,6 +187,17 @@ function executorScript(w, opts) {
   const artifactRunId = opts.artifactRunId || null;
   const stderrNoise = opts.stderrNoise === true;
   const splitReceipt = opts.splitReceipt === true;
+  const terminalState = opts.terminalState || null;
+  const showFails = opts.showFails === true;
+  const showFailPattern = opts.showFailPattern || null;
+  const showHangFirst = opts.showHangFirst === true;
+  const showRefAfterSuccess = typeof opts.showRefAfterSuccess === 'number' ? opts.showRefAfterSuccess : null;
+  const commentField = opts.commentField === 'body' ? 'body' : 'text';
+  const reasonComment = opts.reasonComment || null;
+  const showSilentFails = opts.showSilentFails === true;
+  const declinedAtEol = opts.declinedAtEol === true;  // pushControl: the executor ALSO pushes the branch to origin in bundle mode
+  // (the pre-bundle behaviour the push-count assertion guards against).
+  const pushControl = opts.pushControl === true;
   return `#!/usr/bin/env node
 'use strict';
 const fs = require('fs');
@@ -197,11 +211,29 @@ const receiptRunId = ${JSON.stringify(receiptRunId)};
 const artifactRunId = ${JSON.stringify(artifactRunId)};
 const stderrNoise = ${JSON.stringify(stderrNoise)};
 const splitReceipt = ${JSON.stringify(splitReceipt)};
+const terminalState = ${JSON.stringify(terminalState)};
+const showFails = ${JSON.stringify(showFails)};
+const showFailPattern = ${JSON.stringify(showFailPattern)};
+const showHangFirst = ${JSON.stringify(showHangFirst)};
+const showRefAfterSuccess = ${JSON.stringify(showRefAfterSuccess)};
+const commentField = ${JSON.stringify(commentField)};
+const reasonComment = ${JSON.stringify(reasonComment)};
+const showSilentFails = ${JSON.stringify(showSilentFails)};
+const declinedAtEol = ${JSON.stringify(declinedAtEol)};const pushControl = ${JSON.stringify(pushControl)};
 const watchCountFile = w.calls + '.watch';
 
 const GIT_ID = ${JSON.stringify(GIT_ID)};
 function git(cwd, args) {
   const env = { ...process.env };
+  // The hostile-env test sets protocol.*.allow=never on the dispatch call;
+  // the executor's own fixture git (clone/commit/bundle) must run on a clean
+  // env, or the stub dies before answering — the ctl's scrub is what is under
+  // test, not the stub's fixture setup.
+  for (const k of Object.keys(env)) {
+    if (k === 'GIT_ALLOW_PROTOCOL' || k === 'GIT_CONFIG_COUNT' || k.startsWith('GIT_CONFIG_KEY_') || k.startsWith('GIT_CONFIG_VALUE_')) {
+      delete env[k];
+    }
+  }
   for (const kv of GIT_ID) { const i = kv.indexOf('='); env[kv.slice(0, i)] = kv.slice(i + 1); }
   // spawnSync fails with ENOENT before exec when the cwd does not exist: the clone calls below
   // pass the destination as the cwd (git clone accepts an existing empty target), and the
@@ -281,13 +313,29 @@ if (args[0] === 'dispatch') {
     git(workDir, ['commit', '-q', '-m', 'offloaded']);
     const co2 = git(workDir, ['checkout', '-q', '-b', branch]);
     if (co2.status === 0) {
-      if (mode === 'stale_base') {
-        // Publish the orphan commit under the branch name on the real origin: the ctl
-        // fetches it, head == receipt sha, but it never contained the submitted base.
-        git(workDir, ['remote', 'add', 'origin', w.origin]);
+      // Bundle modes ship the candidate as a fleet bundle, never a push to
+      // origin — the negative control for the push path. The branch must NOT
+      // land on origin in these modes.
+      const bundleMode = mode === 'bundle' || mode === 'bundle_bad' || mode === 'bundle_mismatch' || mode === 'bundle_upload_fail';
+      if (!bundleMode) {
+        if (mode === 'stale_base') {
+          // Publish the orphan commit under the branch name on the real origin: the ctl
+          // fetches it, head == receipt sha, but it never contained the submitted base.
+          git(workDir, ['remote', 'add', 'origin', w.origin]);
+          git(workDir, ['push', '-q', 'origin', 'refs/heads/' + branch]);
+        } else {
+          git(workDir, ['push', '-q', 'origin', 'refs/heads/' + branch]);
+        }
+      } else if (pushControl) {
+        // Push-control negative control: restore the pre-bundle push for bundle
+        // modes so the pre-receive count must go red (a push-then-delete leaves
+        // no ref, so only the count catches it).
         git(workDir, ['push', '-q', 'origin', 'refs/heads/' + branch]);
       } else {
-        git(workDir, ['push', '-q', 'origin', 'refs/heads/' + branch]);
+        // Bundle modes: the executor ships the candidate as a fleet bundle instead of
+        // pushing the branch to origin. The bundle is created below, once head is
+        // known (the bundle block after the receipt doc is written); here only the
+        // push is skipped — the branch must NOT land on origin in these modes.
       }
       head = git(workDir, ['rev-parse', 'HEAD']).stdout.trim();
       fs.writeFileSync(w.head, head);
@@ -320,10 +368,24 @@ if (args[0] === 'dispatch') {
   const sha = forceNoSha ? '' : (mode === 'nofetch' ? head : head);
   const submittedRunId = payload && payload.run_id ? payload.run_id : 'offload-executor-run';
   const receiptRun = receiptRunId || submittedRunId;
+    if (terminalState) {
+    // Terminal-state fixture: the remote task is already in a terminal state
+    // (state fixture) but carries NO receipt pair — the ctl must refuse
+    // offload_remote_failed fast, not wait out the bound.
+    fs.writeFileSync(w.stateFile, terminalState);
+    fs.writeFileSync(w.receiptLine, '');
+    if (receiptStatus === 'declined') {
+      fs.writeFileSync(w.receiptLine, declinedAtEol
+        ? '[dispatch:implementer] ' + receiptRun + ' declined'
+        : '[dispatch:implementer] ' + receiptRun + ' declined sha=- log=-');
+    }
+    process.stdout.write(JSON.stringify({ ok: true, message_id: taskId }) + '\\n');
+    process.exit(0);
+  }
   fs.writeFileSync(w.receiptLine, '[dispatch:implementer] ' + receiptRun + ' ' + receiptStatus + ' sha=' + (sha || '-') + ' log=-');
   if (mode !== 'nofetch') {
     // splitReceipt: publish the result artifact and the terminal line now, but hold
-    // the [offload:json] comment until a later fleet watch (two events, separately).
+    // the [offload:json] comment until a later poll read (two events, separately).
     const refused = mode === 'refused';
     const doc = {
       status: receiptStatus,
@@ -340,9 +402,59 @@ if (args[0] === 'dispatch') {
       error: refused ? 'executor refused the run' : null,
       run_id: artifactRunId || submittedRunId,
     };
+    // Bundle modes: the executor ships the candidate as a fleet bundle instead of
+    // pushing the branch to origin. The bundle is created locally, logged with
+    // the 'bundle ' marker, and the result doc carries offload_bundle. The
+    // receipt sha stays the real commit; the branch is NOT pushed to origin, so
+    // the ctl can only read the candidate back through the bundle. The git()
+    // helper reports status 0 even when a command failed on the clone (the
+    // harness wraps git with GIT_ID env), so branch on fs.existsSync +
+    // rev-parse --verify instead of the return value.
+    if (!refused && (mode === 'bundle' || mode === 'bundle_bad' || mode === 'bundle_mismatch' || mode === 'bundle_upload_fail') && head) {
+      // payload.base is the symbolic base (e.g. "origin/develop"), not a sha.
+      // Resolve the real base sha from the executor clone: the tip's parent is
+      // the submitted base for these one-commit fixtures (baseSha from init).
+      const baseSha = (git(clone, ['rev-parse', 'HEAD~1']).stdout || '').trim();
+      const base = /^[0-9a-f]{40}$/.test(baseSha) ? baseSha : null;
+      const bundlePath = w.bundle;
+      let bundleOk = false;
+      // git bundle create needs a NAMED ref as the positive ref — a bare sha
+      // fails with "Refusing to create empty bundle". Point a throwaway ref
+      // at the tip, bundle from it, then delete exactly it.
+      const tipRef = 'refs/offload-bundle/' + head;
+      git(clone, ['update-ref', tipRef, head]);
+      const mkBundle = (out, args) => {
+        git(clone, ['bundle', 'create', out, ...args]);
+        return fs.existsSync(out) && fs.statSync(out).size > 0;
+      };
+      if (base && mkBundle(bundlePath, [tipRef, '^' + base])) {
+        bundleOk = true;
+        // bundle_mismatch serves a valid bundle for the BASE commit instead.
+        if (mode === 'bundle_mismatch') {
+          const baseRef = 'refs/offload-bundle/' + base;
+          git(clone, ['update-ref', baseRef, base]);
+          mkBundle(w.bundle.replace(/\.bundle$/, '-base.bundle'), [baseRef]);
+          git(clone, ['update-ref', '-d', baseRef]);
+        }
+      } else if (mkBundle(bundlePath, [tipRef])) {
+        bundleOk = true;
+      }
+      git(clone, ['update-ref', '-d', tipRef]);
+      if (!bundleOk) {
+        // A bundle-mode executor that cannot create the bundle is a broken
+        // fixture, not a refusal — surface it loudly instead of falling back
+        // to the legacy origin fetch.
+        process.stderr.write('executor bundle fixture failed: bundle create produced no file\\n');
+        process.exit(9);
+      }
+      let bundleRef = 'c'.repeat(64);
+      try { bundleRef = require('crypto').createHash('sha256').update(fs.readFileSync(bundlePath)).digest('hex'); } catch { /* keep fallback */ }
+      log('bundle ' + bundlePath + ' ref=' + bundleRef);
+      doc.offload_bundle = { ref: bundleRef, commit: head, base: base || null };
+    }
     fs.writeFileSync(w.result, JSON.stringify(doc));
     log('task update ' + taskId + ' ' + fs.readFileSync(w.receiptLine, 'utf8'));
-    if (!splitReceipt) {
+    if (!splitReceipt && showRefAfterSuccess === null) {
       log('task comment ' + taskId + ' [offload:json] ' + 'a'.repeat(64));
       fs.writeFileSync(w.ref, 'a'.repeat(64));
     }
@@ -377,43 +489,91 @@ if (args[0] === 'task' && args[1] === 'comment') {
 if (args[0] === 'task' && args[1] === 'show') {
   log('task show ' + args.slice(2).join(' '));
   const taskId = args[2];
+  let showN = 0;
+  try { showN = Number(fs.readFileSync(w.showCountFile, 'utf8')) || 0; } catch { showN = 0; }
+  showN += 1;
+  fs.writeFileSync(w.showCountFile, String(showN));
+  if (showHangFirst && showN === 1) {
+    // First read hangs: the wait timeout must kill it and count one failure.
+    // Sleep 30s (well past the 1s read cap in this test) and exit 0 with no
+    // output when it finally wakes: the only way the wait recovers is the
+    // per-read cap killing it, so dropping the cap would stall the whole
+    // dispatch for 30s and break the elapsed assertion below.
+    setTimeout(() => process.exit(0), 30000);
+    return;
+  }
+  if (showSilentFails) {
+    // Silent read failure: no stdout, no stderr, non-zero rc (the shape a
+    // timeout-killed read leaves). OFFLOAD_WAIT_ERROR must be filled from
+    // the exit code, never left empty for ctl_gate to misread as a verdict.
+    process.exit(124);
+  }
+  if (showFailPattern) {
+    const shouldFail = showFailPattern[(showN - 1) % showFailPattern.length] === 'F';
+    if (shouldFail) {
+      process.stderr.write('fleet: task show: hub unreachable\\n');
+      process.exit(1);
+    }
+  } else if (showFails) {
+    // The read fails on stderr, like a hub error — the ctl must stop after
+    // 3 consecutive failures, never retry forever.
+    process.stderr.write('fleet: task show: hub unreachable\\n');
+    process.exit(1);
+  }
   let progressText = '';
   if (fs.existsSync(w.receiptLine)) progressText = fs.readFileSync(w.receiptLine, 'utf8');
+  let state = 'running';
+  if (fs.existsSync(w.stateFile)) state = fs.readFileSync(w.stateFile, 'utf8').trim() || 'running';
+  if (splitReceipt) {
+    // Hold the [offload:json] comment until the second poll read.
+    let n = 0;
+    try { n = Number(fs.readFileSync(w.showSplitCountFile, 'utf8')) || 0; } catch { n = 0; }
+    n += 1;
+    fs.writeFileSync(w.showSplitCountFile, String(n));
+    if (n >= 2 && !fs.existsSync(w.ref)) {
+      log('task comment ' + taskId + ' [offload:json] ' + 'a'.repeat(64));
+      fs.writeFileSync(w.ref, 'a'.repeat(64));
+    }
+  }
   const comments = [];
-  if (fs.existsSync(w.ref)) comments.push({ text: '[offload:json] ' + fs.readFileSync(w.ref, 'utf8').trim() });
+  if (showRefAfterSuccess !== null) {
+    let successN = 0;
+    try { successN = Number(fs.readFileSync(w.showSuccessCountFile, 'utf8')) || 0; } catch { successN = 0; }
+    successN += 1;
+    fs.writeFileSync(w.showSuccessCountFile, String(successN));
+    if (successN >= showRefAfterSuccess && !fs.existsSync(w.ref)) {
+      log('task comment ' + taskId + ' [offload:json] ' + 'a'.repeat(64));
+      fs.writeFileSync(w.ref, 'a'.repeat(64));
+    }
+  }
+  if (reasonComment) comments.push({ [commentField]: reasonComment });
+  if (fs.existsSync(w.ref)) comments.push({ [commentField]: '[offload:json] ' + fs.readFileSync(w.ref, 'utf8').trim() });
+  // The task body in the real format: title, blank line, one JSON line, and
+  // the Fleet-Task trailer fleet appends on creation. stdout is prefixed
+  // with two warning lines — the ctl must parse from the first '{'.
+  const text = 'hetero offload: feat/offload\\n\\n' + JSON.stringify({ schema: 1, kind: 'hetero_dispatch' }) + '\\nFleet-Task: ' + taskId + ' (put this line as a git trailer on commits for this task)';
   if (stderrNoise) process.stderr.write('warn: task show diagnostic {not json\\n');
+  process.stdout.write('warn: fleet hub sync lag\\n');
+  process.stdout.write('warn: fleet: reconnecting courier\\n');
   process.stdout.write(JSON.stringify({
     task_id: taskId,
-    state: 'running',
+    state: state,
+    title: 'hetero offload: feat/offload',
+    body: text,
     progress: progressText,
     comments: comments,
   }) + '\\n');
   process.exit(0);
 }
 if (args[0] === 'watch') {
-  log('watch ' + args.slice(2).join(' '));
-  if (splitReceipt) {
-    let n = 0;
-    try { n = Number(fs.readFileSync(watchCountFile, 'utf8')) || 0; } catch { n = 0; }
-    n += 1;
-    fs.writeFileSync(watchCountFile, String(n));
-    // First wakeup: terminal progress is already on the task, the artifact comment
-    // is not. A later watch is the comment arriving as a separate event.
-    if (n >= 2 && !fs.existsSync(w.ref)) {
-      log('task comment 01M0FF40ADTESTTASK0000000A [offload:json] ' + 'a'.repeat(64));
-      fs.writeFileSync(w.ref, 'a'.repeat(64));
-    }
-    process.exit(0);
+  log('watch ' + args.slice(1).join(' '));
+  // The real fleet watch only accepts --pid, --until-file or --until. A
+  // --task without one of those is rejected exactly like the real CLI.
+  const hasSelector = args.includes('--pid') || args.includes('--until-file') || args.includes('--until');
+  if (!hasSelector) {
+    process.stderr.write('fleet: error: one of --pid, --until-file, --until is required\\n');
+    process.exit(2);
   }
-  const hasReceipt = fs.existsSync(w.receiptLine) && String(fs.readFileSync(w.receiptLine, 'utf8')).trim();
-  const hasRef = fs.existsSync(w.ref) && String(fs.readFileSync(w.ref, 'utf8')).trim();
-  if (hasReceipt && hasRef) process.exit(0);
-  // Incomplete records: block until --timeout so the controller waits with fleet
-  // watch instead of spinning, matching a courier that has nothing new to deliver.
-  let bound = 1;
-  const tIdx = args.indexOf('--timeout');
-  if (tIdx >= 0 && /^[1-9][0-9]*$/.test(String(args[tIdx + 1] || ''))) bound = Number(args[tIdx + 1]);
-  cp.spawnSync('sleep', [String(bound)]);
   process.exit(0);
 }
 if (args[0] === 'upload') {
@@ -431,6 +591,37 @@ if (args[0] === 'upload') {
 if (args[0] === 'fetch') {
   log('fetch ' + args.slice(2).join(' '));
   const dest = args[2];
+  // The ctl fetches the result artifact FIRST (args[1] is the artifact ref,
+  // 'a'.repeat(64)) and only later the bundle ref. Serve the result for the
+  // artifact ref; bundle refs are the sha256 of the uploaded bundle.
+  if (fs.existsSync(w.result) && args[1] === 'a'.repeat(64)) {
+    fs.copyFileSync(w.result, dest);
+    process.exit(0);
+  }
+  // bundle_upload_fail: the fleet upload was rejected, so the ctl must refuse
+  // on the bundle fetch — serve nothing.
+  if (mode === 'bundle_upload_fail') {
+    process.stderr.write('fleet: upload failed: blob rejected\\n');
+    process.exit(1);
+  }
+  // bundle mode: serve the exact bytes the executor uploaded.
+  if (mode === 'bundle' && fs.existsSync(w.bundle)) {
+    fs.copyFileSync(w.bundle, dest);
+    process.exit(0);
+  }
+  if (mode === 'bundle_bad' && fs.existsSync(w.bundle)) {
+    // Corrupt the bundle before serving it (negative control): the ctl verify
+    // must refuse, never report committed.
+    fs.writeFileSync(dest, 'corrupted bundle bytes\\n');
+    process.exit(0);
+  }
+  if (mode === 'bundle_mismatch' && fs.existsSync(w.bundle)) {
+    // Serve a VALID bundle, but for a different commit (the base, not the
+    // receipt sha): verify passes, the fetch lands a different head — the ctl
+    // must refuse on the head != receipt sha check.
+    const baseBundle = w.bundle.replace(/\.bundle$/, '-base.bundle');
+    if (fs.existsSync(baseBundle)) { fs.copyFileSync(baseBundle, dest); process.exit(0); }
+  }
   if (fs.existsSync(w.result)) {
     fs.copyFileSync(w.result, dest);
     process.exit(0);
@@ -464,7 +655,19 @@ function setupFixture(dir, opts = {}) {
     ref: path.join(dir, 'ref.txt'),
     head: path.join(dir, 'head.txt'),
     receiptLine: path.join(dir, 'receipt-line.txt'),
+    stateFile: path.join(dir, 'task-state.txt'),
+    showCountFile: path.join(dir, 'task-show-count.txt'),
+    showSplitCountFile: path.join(dir, 'task-show-split-count.txt'),
+    showSuccessCountFile: path.join(dir, 'task-show-success-count.txt'),
+    bundle: path.join(dir, 'candidate.bundle'),
   };
+  // Push-counting pre-receive hook on the bare origin: the bundle path must
+  // never push, and a push-then-delete would leave no ref behind — only this
+  // count catches it. The hook lives on the fixture origin only.
+  if (opts.preReceiveCount) {
+    const hook = path.join(originDir, 'hooks', 'pre-receive');
+    fs.writeFileSync(hook, '#!/bin/sh\nprintf "1\\n" >> "' + path.join(dir, 'push-count') + '"\nexit 0\n', { mode: 0o755 });
+  }
   const binDir = path.join(dir, 'bin');
   const fleetBin = path.join(binDir, 'fleet');
   fs.writeFileSync(fleetBin, executorScript(w, opts), { mode: 0o755 });
@@ -528,6 +731,10 @@ function dispatch(cwd, env, branch, opts = {}) {
     try { parsed = JSON.parse(stdoutLines[i]); break; } catch { /* scan upward */ }
   }
   return { res, parsed };
+}
+
+function countLines(file) {
+  try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length; } catch { return 0; }
 }
 
 // (a) happy path: target set → payload received with the expected fields, no new
@@ -792,16 +999,17 @@ test('offload readback: a mutually consistent wrong-run pair is refused (submitt
   assert.strictEqual(artifact.run_id, wrongRun, 'artifact must carry the same wrong run id');
 });
 
-test('offload readback: a missing [offload:json] ref is a refusal (non-zero exit)', { timeout: 400000 }, () => {
+test('offload readback: a missing [offload:json] ref is a refusal (non-zero exit)', { timeout: 90000 }, () => {
   const dir = mk('offload-noref-');
-  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch' });
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch', pollInterval: 1 });
   const { env, w, cloneRepo } = fx;
 
-  // The rail's watch bound is wall_seconds + a 300s courier grace
-  // (offload_wait_seconds_bound): a 1s fixture waits 301s before it may refuse an
-  // incomplete receipt pair, so the spawn budget must clear that wait plus fixture
-  // setup — 320s did not (the test died mid-watch). 390s does.
-  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-noref', { timeout: '1s', spawnTimeout: 390000 });
+  // The poll wait bound is wall_seconds + a 300s courier grace
+  // (offload_wait_seconds_bound), so an incomplete pair would wait ~301s.
+  // The remote task is already terminal, which refuses offload_remote_failed
+  // after the initial read plus 2 re-reads — the same refusal shape, fast.
+  fs.writeFileSync(w.stateFile, 'failed');
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-noref', { spawnTimeout: 90000 });
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.notStrictEqual(res.status, 0, `expected non-zero exit when the artifact ref is missing\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
@@ -1069,18 +1277,19 @@ test('offload base binding: a commit not descending from the submitted base is r
 // the real phase, the task id, dispatcher_called true and null (unknown) counters; and
 // every controller-generated refusal carries branch null, the shape the controller's
 // own result validator requires for non-committed results.
-test('offload refusal accounting: a post-submission refusal reports the phase, task and unknown counters', { timeout: 400000 }, () => {
+test('offload refusal accounting: a post-submission refusal reports the phase, task and unknown counters', { timeout: 90000 }, () => {
   const dir = mk('offload-acct-');
-  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch' });
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch', pollInterval: 1 });
   const { env, w, cloneRepo } = fx;
   // Break the readback AFTER submission: the task carries neither a receipt line nor
   // an [offload:json] ref with content, so the rail refuses offload_result_unreadable.
   fs.writeFileSync(w.receiptLine, '');
   fs.writeFileSync(w.ref, '');
+  fs.writeFileSync(w.stateFile, 'failed');
 
-  // Same budget reasoning as the missing-ref test above: the rail waits wall + a 300s
-  // courier grace before it may refuse, so the spawn budget must clear that wait.
-  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-acct', { runId: '01JZZOFFLOADACCT0000000A', timeout: '1s', spawnTimeout: 390000 });
+  // The terminal state refuses offload_remote_failed after the initial read
+  // plus 2 re-reads, so the spawn budget stays inside the test timeout.
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-acct', { runId: '01JZZOFFLOADACCT0000000A', spawnTimeout: 90000 });
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.notStrictEqual(res.status, 0, `expected non-zero exit\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
@@ -1098,7 +1307,7 @@ test('offload refusal accounting: a post-submission refusal reports the phase, t
   assert.strictEqual(parsed.resources_created, null, 'remote resources are unknown, not zero');
   // The task send DID happen on the stub (negative control on the accounting claim), as
   // `fleet dispatch <target>` — the verb the fleet CLI actually ships.
-  const calls = fs.readFileSync(w.calls, 'utf8');
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
   assert.ok(calls.includes('dispatch ns/build/courier '), `fixture must have dispatched the task\n${calls}`);
 });
 
@@ -1526,22 +1735,29 @@ test('offload send failure: a non-zero fleet dispatch refuses offload_target_una
   assert.strictEqual(parsed.model_calls, null, 'remote model calls are unknown, not zero');
 });
 
-// MUST-FIX offload-receipt-race: the terminal progress update can wake fleet watch
-// before the separate [offload:json] comment arrives. The controller must keep
-// waiting with fleet watch until both records land, within the original deadline.
+// MUST-FIX offload-receipt-race: the terminal progress update can land before
+// the separate [offload:json] comment arrives. The controller must keep
+// polling `fleet task show` until both records land, within the original
+// deadline — never refuse a healthy dispatch on the first incomplete read.
 test('offload receipt race: terminal progress then later artifact comment still succeeds', { timeout: 90000 }, () => {
   const dir = mk('offload-race-');
-  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', splitReceipt: true });
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', splitReceipt: true, pollInterval: 1 });
   const { env, w, cloneRepo } = fx;
 
+  const started = Date.now();
   const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-race');
+  const elapsed = Date.now() - started;
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.strictEqual(res.status, 0, `split receipt/comment arrival must not refuse a healthy dispatch\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
   assert.strictEqual(parsed.status, 'committed', combined);
   const calls = fs.readFileSync(w.calls, 'utf8');
-  const watchLines = calls.split('\n').filter((l) => l.startsWith('watch '));
-  assert.ok(watchLines.length >= 2, `controller must fleet-watch again after the first incomplete read\n${calls}`);
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show '));
+  assert.ok(showLines.length >= 2, `controller must re-read the task after the first incomplete read\n${calls}`);
+  // The poll interval is real: the two reads are at least one interval apart.
+  assert.ok(elapsed >= 1000, `the two poll reads must be separated by the poll interval, elapsed=${elapsed}ms`);
+  // The real fleet has no `watch --task`; the controller must never call it.
+  assert.ok(!/^watch /m.test(calls), `the controller must never call fleet watch\n${calls}`);
 });
 
 function writeLocalGrokStubForPublish(dir) {
@@ -1611,15 +1827,389 @@ test('--publish-branch: push.followTags does not publish an unrelated annotated 
   assert.ok(localTag, `the annotated tag must still exist locally\n${combined}`);
 });
 
-test('offload receipt deadline: watch and task show stay inside the remaining budget', () => {
+test('offload receipt deadline: the poll wait stays inside the remaining budget', () => {
   const src = fs.readFileSync(HETERO, 'utf8');
-  assert.match(src, /offload_capture timeout "\$remaining" "\$fleet_bin" task show/);
+  assert.match(src, /offload_capture timeout "\$\(offload_read_outer_timeout "\$remaining"\)" "\$fleet_bin" task show/);
   assert.doesNotMatch(src, /offload_capture timeout 60 "\$fleet_bin" task show/);
+  assert.doesNotMatch(src, /fleet_bin" watch --task/);
   assert.doesNotMatch(src, /outer=\$\(\(secs \+ 60\)\)/);
   assert.match(src, /produced the receipt pair after the original deadline/);
+});
+
+// The stub answers `watch --task` the way the real fleet does (rejection),
+// so a regression to the removed wait shape fails loudly in every fixture.
+test('offload stub: fleet watch --task is rejected like the real fleet', { timeout: 90000 }, () => {
+  const dir = mk('offload-watch-reject-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+  const { env, w } = fx;
+  const probe = cp.spawnSync(fx.fleetBin, ['watch', '--task', '01M0FF40ADTESTTASK0000000A', '--timeout', '5'], { encoding: 'utf8', env });
+  assert.notStrictEqual(probe.status, 0, 'watch --task must be rejected');
+  assert.match(`${probe.stdout || ''}${probe.stderr || ''}`, /one of --pid, --until-file, --until is required/);
+  const ok = cp.spawnSync(fx.fleetBin, ['watch', '--until-file', '/nonexistent'], { encoding: 'utf8', env });
+  assert.strictEqual(ok.status, 0, 'watch with a real selector is accepted');
+  // The rejected --task call is recorded, the accepted one too.
+  const calls = fs.readFileSync(w.calls, 'utf8');
+  assert.match(calls, /^watch --task /m);
+  assert.match(calls, /^watch --until-file /m);
+});
+
+// A remote task that ends in a terminal state without the receipt pair:
+// the ctl refuses offload_remote_failed fast (initial read + 2 re-reads),
+// carrying the remote's reason, well inside the wait bound.
+test('offload remote failure: terminal state without the receipt pair refuses offload_remote_failed fast', { timeout: 90000 }, () => {
+  const dir = mk('offload-remote-fail-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', terminalState: 'failed', pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  const started = Date.now();
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-remote-fail');
+  const elapsed = Date.now() - started;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a terminal task without the receipt pair\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  assert.ok(elapsed < 5000, `terminal-state refusal must be fast (poll 1s + 2 re-reads), elapsed=${elapsed}ms`);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show '));
+  assert.ok(showLines.length >= 3, `terminal state must be re-read at most 2 times before refusing\n${calls}`);
+  assert.ok(showLines.length <= 5, `terminal-state reads must stay bounded\n${calls}`);
+});
+
+// A declined receipt line ends the wait immediately — no [offload:json] ref
+// needed — and the refusal carries the remote's reason.
+test('offload remote failure: a declined receipt refuses immediately with the remote reason', { timeout: 90000 }, () => {
+  const dir = mk('offload-declined-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch', receiptStatus: 'declined', pollInterval: 1, terminalState: 'running' });
+  const { env, w, cloneRepo } = fx;
+  const started = Date.now();
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-declined');
+  const elapsed = Date.now() - started;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a declined receipt\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  assert.ok(elapsed < 5000, `declined receipt must end the wait immediately, elapsed=${elapsed}ms`);
+});
+
+// Three consecutive task-show failures stop the wait (no infinite retry).
+test('offload poll: three consecutive task show failures stop the wait', { timeout: 90000 }, () => {
+  const dir = mk('offload-show-fails-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', showFails: true, pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-show-fails');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit when task show always fails\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.match(`${parsed.error || ''}`, /task show|hub unreachable/, combined);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  // Only the wait's reads (the created task id) count; an unrelated
+  // prefetch read of another id must not inflate the count.
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
+  assert.strictEqual(showLines.length, 3, `exactly 3 wait reads before the wait stops\n${calls}`);
+});
+
+// A failed first read followed by successes must reset the failure count: with
+// the receipt held back until the third successful read, the wait must finish
+// normally instead of treating the stale rc as three consecutive failures.
+test('offload poll: a failure followed by successes recovers and completes', { timeout: 90000 }, () => {
+  const dir = mk('offload-poll-recover-');
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'ok', pollInterval: 1,
+    showFailPattern: ['F', 'S', 'S', 'S'], showRefAfterSuccess: 3,
+  });
+  const { env, w, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-poll-recover');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0 after a transient read failure\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
+  assert.ok(showLines.length >= 4, `recovery must read at least fail+3 successes\n${calls}`);
+});
+
+// Fail/success interleaving never reaches three consecutive failures.
+test('offload poll: interleaved failures and successes never count as consecutive', { timeout: 90000 }, () => {
+  const dir = mk('offload-poll-interleave-');
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'ok', pollInterval: 1,
+    showFailPattern: ['F', 'S', 'F', 'S', 'F', 'S'], showRefAfterSuccess: 3,
+  });
+  const { env, w, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-poll-interleave');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0 for interleaved read failures\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
+  assert.ok(showLines.length >= 6, `interleaved failures must keep polling\n${calls}`);
+});
+
+// A hung single read is cut by the per-read cap (shortened only for this test)
+// and counted as one failure; the next read completes the wait.
+test('offload poll: a hung single read is capped and retried, not consuming the whole wait', { timeout: 90000 }, () => {
+  const dir = mk('offload-poll-hang-');
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'ok', pollInterval: 1,
+    showHangFirst: true, readTimeout: 1,
+  });
+  const { env, w, cloneRepo } = fx;
+  const started = Date.now();
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-poll-hang');
+  const elapsed = Date.now() - started;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0 after a hung first read is capped\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  // The stub sleeps 30s and exits 0 when it wakes, so only the 1s per-read
+  // cap can cut it: without the cap the whole wait would stall for 30s.
+  assert.ok(elapsed < 10000, `hung read must be cut by the per-read timeout, elapsed=${elapsed}ms`);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
+  assert.ok(showLines.length >= 2, `a hung read must be followed by a retry\n${calls}`);
+});
+
+// Negative control for the per-read cap: the cap is min(60, remaining), so a
+// test-shortened cap must not exceed the remaining budget.
+test('offload poll: per-read cap is min(read cap, remaining budget)', () => {
+  const src = fs.readFileSync(HETERO, 'utf8');
+  assert.match(src, /AUTOPILOT_OFFLOAD_READ_TIMEOUT_SECONDS/);
+  assert.match(src, /cap=60/, 'per-read cap must default to 60 seconds');
+  assert.match(src, /\[ "\$secs" -gt "\$cap" \] && secs="\$cap"/);
+  assert.match(src, /read_rc=0/, 'each poll iteration must reset read_rc before reading');
 });
 
 test('--publish-branch: SSH prompts are forced through the failing askpass helper', () => {
   const src = fs.readFileSync(HETERO, 'utf8');
   assert.match(src, /SSH_ASKPASS=\/bin\/false SSH_ASKPASS_REQUIRE=force/);
+});
+
+// Three silent reads (no stdout, no stderr) must still name the failure:
+// OFFLOAD_WAIT_ERROR falls back to the exit code, so the refusal explains
+// that task show failed instead of carrying an empty tail.
+test('offload poll: three silent task show failures still name the exit code', { timeout: 90000 }, () => {
+  const dir = mk('offload-silent-fails-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', showSilentFails: true, pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-silent-fails');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit when task show fails silently\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.match(`${parsed.error || ''}`, /exit code 124/, `silent failure must fall back to the exit code\n${combined}`);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
+  assert.strictEqual(showLines.length, 3, `exactly 3 wait reads before the wait stops\n${calls}`);
+});
+
+// Parse alignment: a receipt line carried in a comment's body field (not
+// text) must be read by offload_parse_task_doc exactly like by the wait.
+test('offload parse: a receipt line in a body-field comment is accepted', { timeout: 90000 }, () => {
+  const dir = mk('offload-body-receipt-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', commentField: 'body' });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-body-receipt');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `body-field receipt must be accepted\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+});
+
+// Parse alignment: a declined receipt line ending at end-of-line (no
+// trailing sha=/log=) ends the wait, as the wait's own declined test allows.
+test('offload remote failure: a declined receipt ending at end-of-line refuses immediately', { timeout: 90000 }, () => {
+  const dir = mk('offload-declined-eol-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch', receiptStatus: 'declined', pollInterval: 1, terminalState: 'running', declinedAtEol: true });
+  const { env, cloneRepo } = fx;
+  const started = Date.now();
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-declined-eol');
+  const elapsed = Date.now() - started;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a declined receipt at end-of-line\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  assert.ok(elapsed < 5000, `declined receipt at end-of-line must end the wait immediately, elapsed=${elapsed}ms`);
+});
+
+// A declined receipt refuses immediately (the wait accepts it, so the task
+// is never terminal-state re-read) and the refusal carries the remote's
+// reason from its comment.
+test('offload remote failure: a declined receipt carries the remote reason and does not re-read', { timeout: 90000 }, () => {
+  const dir = mk('offload-declined-reason-');
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'nofetch', receiptStatus: 'declined',
+    pollInterval: 1, terminalState: 'running', reasonComment: 'build host declined: quota exhausted on this seat',
+  });
+  const { env, w, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-declined-reason');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a declined receipt\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  assert.match(`${parsed.error || ''}`, /quota exhausted on this seat/, `refusal must carry the remote's reason\n${combined}`);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
+  assert.ok(showLines.length <= 5, `declined receipt must not be re-read like a terminal state\n${calls}`);
+});
+
+// A terminal task without the receipt pair refuses with the remote's
+// reason from its comment, not a bare state message.
+test('offload remote failure: a terminal task carries the remote reason', { timeout: 90000 }, () => {
+  const dir = mk('offload-terminal-reason-');
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'ok', terminalState: 'failed', pollInterval: 1,
+    reasonComment: 'executor crashed: OOM-killed while building',
+  });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-terminal-reason');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit for a terminal task without the receipt pair\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  assert.match(`${parsed.error || ''}`, /OOM-killed while building/, `refusal must carry the remote's reason\n${combined}`);
+});
+// ── bundle readback (no --publish-branch): the candidate arrives via fleet bundle ──
+// Without --publish-branch, a committed result carrying offload_bundle must be
+// read back from the bundle — the branch never lands on origin, yet the ctl
+// reports committed with the receipt sha. This is the negative control for the
+// old push-to-origin requirement: restore the push and the origin assertion
+// below goes red.
+test('bundle readback: committed without --publish-branch reads back from the fleet bundle, no origin push', { timeout: 90000 }, () => {
+  const dir = mk('offload-bundle-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'bundle' });
+  const { env, cloneRepo, originDir, w } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-bundle');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.offload && parsed.offload.receipt_status, 'committed', `offload.receipt_status must be committed\n${combined}`);
+  assert.strictEqual(parsed.offload && parsed.offload.receipt_sha, parsed.commit, `offload.receipt_sha must equal the reported commit\n${combined}`);
+  // The branch was NEVER pushed to origin in bundle mode.
+  const remoteHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-bundle'],
+    { cwd: originDir, encoding: 'utf8', env });
+  assert.strictEqual((remoteHead.stdout || '').trim(), '', `bundle mode must not push the branch to origin\n${combined}`);
+  // The ctl read the candidate back locally from the bundle.
+  const localHead = git(cloneRepo, ['rev-parse', 'refs/remotes/origin/feat/offload-bundle'], env);
+  assert.strictEqual(localHead, parsed.commit, `local refs/remotes/origin head must equal the receipt sha\n${combined}`);
+  // The executor shipped a bundle (log marker) and the ctl fetched it.
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  assert.match(calls, /^bundle /m, `executor must ship a fleet bundle\n${calls}`);
+});
+
+// Negative control: a corrupted bundle (fleet fetch returns garbage) must be
+// refused — verify fails, committed is never reported.
+test('bundle readback: a corrupted bundle download is refused, never committed', { timeout: 90000 }, () => {
+  const dir = mk('offload-bundle-bad-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'bundle_bad' });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-bundle-bad');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(parsed ? parsed.status : null, 'committed', `corrupted bundle must not report committed\n${combined}`);
+  assert.strictEqual(parsed ? parsed.status : null, 'refused', combined);
+  const errText = `${parsed.error || ''} ${parsed.offload && parsed.offload.refused ? parsed.offload.refused : ''}`;
+  assert.match(errText, /bundle verify|offload_bundle/i, combined);
+});
+
+// Negative control: a valid bundle for a DIFFERENT commit (the base) must be
+// refused on the head != receipt sha check, never reported as committed.
+test('bundle readback: a bundle for a different commit is refused, never committed', { timeout: 90000 }, () => {
+  const dir = mk('offload-bundle-mismatch-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'bundle_mismatch' });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-bundle-mismatch');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(parsed ? parsed.status : null, 'committed', `mismatched bundle must not report committed\n${combined}`);
+  assert.strictEqual(parsed ? parsed.status : null, 'refused', combined);
+  const errText = `${parsed.error || ''} ${parsed.offload && parsed.offload.refused ? parsed.offload.refused : ''}`;
+  assert.match(errText, /offload_bundle|head.*!=.*receipt|receipt sha/i, combined);
+});
+
+// Bundle path against a push-counting bare origin: the executor ships via fleet
+// bundle only, so the origin pre-receive hook must see 0 pushes, the reported
+// commit must be the executor's, and the local readback must bind to it. A
+// push-then-delete would leave no ref, so only the count catches it.
+test('bundle readback: bare origin pre-receive sees 0 pushes and the commit is correct', { timeout: 90000 }, () => {
+  const dir = mk('offload-bundle-pushcount-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'bundle', preReceiveCount: true });
+  const { env, cloneRepo, originDir, w } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-bundle-pushcount');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.offload && parsed.offload.receipt_sha, parsed.commit, combined);
+  assert.strictEqual(parsed.commit, fs.readFileSync(w.head, 'utf8').trim(), `reported commit must be the executor's commit\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `bundle path must never push to origin (pre-receive count)\n${combined}`);
+  const remoteHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-bundle-pushcount'],
+    { cwd: originDir, encoding: 'utf8', env });
+  assert.strictEqual((remoteHead.stdout || '').trim(), '', `bundle mode must not leave a branch on origin\n${combined}`);
+  assert.strictEqual(git(cloneRepo, ['rev-parse', 'refs/remotes/origin/feat/offload-bundle-pushcount'], env), parsed.commit, combined);
+});
+
+// Bundle upload failure: the fleet fetch serves nothing for the bundle ref, so
+// the ctl must fail, push 0 times, and never fall back to a local verification
+// (no origin fetch of the branch, no local refs/remotes/origin entry).
+test('bundle readback: bundle upload failure is refused with 0 pushes and 0 local verification', { timeout: 90000 }, () => {
+  const dir = mk('offload-bundle-uploadfail-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'bundle_upload_fail', preReceiveCount: true });
+  const { env, cloneRepo, originDir } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-bundle-uploadfail');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit on bundle upload failure\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.notStrictEqual(parsed.status, 'committed', `bundle upload failure must not report committed\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `bundle upload failure must not push to origin\n${combined}`);
+  const remoteHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-bundle-uploadfail'],
+    { cwd: originDir, encoding: 'utf8', env });
+  assert.strictEqual((remoteHead.stdout || '').trim(), '', `failed bundle must not leave a branch on origin\n${combined}`);
+  const localHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/feat/offload-bundle-uploadfail'],
+    { cwd: cloneRepo, encoding: 'utf8', env });
+  assert.strictEqual((localHead.stdout || '').trim(), '', `failed bundle must not fetch the branch locally\n${combined}`);
+});
+
+// Hostile ambient git config: GIT_CONFIG_COUNT/KEY_n/VALUE_n forcing
+// protocol.*.allow=never (plus an empty GIT_ALLOW_PROTOCOL) must not break the
+// bundle verify/fetch — the ctl scrubs them for those git calls only. The
+// hostile vars are set only for the dispatch call; the fixture's own git
+// calls run on a clean env so the setup itself is not the thing under test.
+test('bundle readback: succeeds under hostile GIT_CONFIG_* / GIT_ALLOW_PROTOCOL', { timeout: 90000 }, () => {
+  const dir = mk('offload-bundle-gitenv-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'bundle', preReceiveCount: true });
+  const { env, cloneRepo, w } = fx;
+  const hostileEnv = { ...env };
+  hostileEnv.GIT_ALLOW_PROTOCOL = '';
+  hostileEnv.GIT_CONFIG_COUNT = '2';
+  hostileEnv.GIT_CONFIG_KEY_0 = 'protocol.file.allow';
+  hostileEnv.GIT_CONFIG_VALUE_0 = 'never';
+  hostileEnv.GIT_CONFIG_KEY_1 = 'protocol.allow';
+  hostileEnv.GIT_CONFIG_VALUE_1 = 'never';
+  const { res, parsed } = dispatch(cloneRepo, hostileEnv, 'feat/offload-bundle-gitenv');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0 under hostile git env\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.offload && parsed.offload.receipt_sha, parsed.commit, combined);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `hostile-env bundle path must never push\n${combined}`);
+  assert.strictEqual(git(cloneRepo, ['rev-parse', 'refs/remotes/origin/feat/offload-bundle-gitenv'], env), parsed.commit, combined);
+});
+
+// Negative control for the push-count assertion above: with the executor's
+// push restored (pushControl), the pre-receive count must go red even though
+// the bundle path still reports committed. Proves the count — not the
+// surviving-ref list — is what catches a push.
+test('bundle readback: negative control — restoring the bundle-mode push makes the push count red', { timeout: 90000 }, () => {
+  const dir = mk('offload-bundle-pushctl-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'bundle', preReceiveCount: true, pushControl: true });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-bundle-pushctl');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout from push-control fixture\n${combined}`);
+  assert.ok(countLines(path.join(dir, 'push-count')) >= 1, `push-control fixture must push (pre-receive count > 0)\n${combined}`);
 });

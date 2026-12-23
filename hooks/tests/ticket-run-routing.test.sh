@@ -1382,4 +1382,467 @@ assert_eq "7" "$(node -e 'const j=JSON.parse(process.argv[1]);process.stdout.wri
 FRESH_REVIEW_LINE="$(grep -m1 -- '--model gemini-4-neon-high' "$TEST_TMP/fake-args.txt" 2>/dev/null || true)"
 assert_contains "$FRESH_REVIEW_LINE" "--effort high" "trio-fresh: review seat effort comes from the new snapshot"
 
+# ---- 46. seat-endpoint-explicit: --review-endpoint pins the endpoint on an explicitly named seat ----
+# An explicit --review-runner skips the seat resolution, so the endpoint flag is the only
+# channel the review call has for --endpoint: the fake reviewer must receive --endpoint with
+# the requested name, and the resolve-dispatch table's reviewer seat must never be consulted
+# (no trio lookup, no agy in the review args).
+make_repo seat_endpoint_explicit
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-seat-endpoint-explicit.json"
+run_ticket "$WORK" "$STATE" --review-runner cc-shim --review-model rev-model-9 --review-endpoint rev-endpoint-9
+assert_eq "$TICKET_RC" "0" "seat-endpoint-explicit: run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "seat-endpoint-explicit: run merges"
+REVIEW_ARG_LINE="$(grep -m1 -- '--model rev-model-9' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+assert_contains "$REVIEW_ARG_LINE" "--runner cc-shim" "seat-endpoint-explicit: the explicit --review-runner is carried"
+assert_contains "$REVIEW_ARG_LINE" "--endpoint rev-endpoint-9" "seat-endpoint-explicit: the explicit --review-endpoint reaches the review call"
+assert_not_contains "$REVIEW_ARG_LINE" "gemini-4-neon-high" "seat-endpoint-explicit: the table's model never overwrites the explicit seat"
+assert_eq "cc-shim" "$(sed -n '1p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "seat-endpoint-explicit: the review rides the named seat, not the table's"
+assert_eq "0" "$(grep -c '^trio$' "$TEST_TMP/resolve-calls.log" 2>/dev/null || true)" "seat-endpoint-explicit: the dispatch table's reviewer seat is never consulted"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 47. seat-endpoint-alone: --review-endpoint without --review-runner is a usage error ----
+# The endpoint rides an explicitly named seat; alone there is nothing to attach it to (the
+# table seat carries its own resolution). Refused with the usage-error exit code BEFORE any
+# step runs: no review call, no implementer dispatch, no state file.
+make_repo seat_endpoint_alone
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-seat-endpoint-alone.json"
+run_ticket "$WORK" "$STATE" --review-endpoint solo-endpoint-9
+assert_eq "2" "$TICKET_RC" "seat-endpoint-alone: endpoint without --review-runner exits 2 (usage error)"
+assert_contains "$TICKET_ERR" "--review-endpoint requires --review-runner" "seat-endpoint-alone: the diagnostic names the missing flag"
+assert_eq "" "$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)" "seat-endpoint-alone: nothing was launched (no review call recorded)"
+assert_file_absent "$STATE" "seat-endpoint-alone: no state file written, the run never started"
+
+# ---- 48. seat-endpoint-negative: with NO review flags the review args are byte-identical ----
+# Negative control for the new flag: the no-flag case resolves the seat from the table and
+# carries NO --endpoint — exactly the pre-change argv. The whole line is pinned (only the
+# volatile --diff-file path and --head-sha sha stay globs), so any accidental leak of the
+# new flag into the default path turns this RED.
+make_repo seat_endpoint_negative
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+STATE="$TEST_TMP/state-seat-endpoint-negative.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "$TICKET_RC" "0" "seat-endpoint-negative: no-flag run exits 0"
+REVIEW_ARG_LINE="$(grep -m1 -- '--runner' "$TEST_TMP/fake-args.txt" 2>/dev/null)"
+case "$REVIEW_ARG_LINE" in
+  "--runner agy --model gemini-4-neon-high --timeout 25m --diff-file "*"--head-sha "*)
+    : ;;
+  *)
+    fail "case 48 negative control: the no-flag review args changed — got: $REVIEW_ARG_LINE" ;;
+esac
+assert_not_contains "$REVIEW_ARG_LINE" "--endpoint" "seat-endpoint-negative: no --endpoint reaches the review when the flag is absent"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 49. seat-endpoint-round2: an explicitly pinned seat rides round 2 UNCHANGED ----
+# The round-2 ladder switches table-resolved reviewers to a different family; a seat the
+# caller pinned with --review-runner is the one exception — round 2 rides the SAME seat with
+# the SAME endpoint, so the caller's explicit choice survives the ladder.
+make_repo seat_endpoint_r2
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+: > "$TEST_TMP/fake-args.txt"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/review-runners.log"
+# The persistent repair budget's store sits next to --out keyed by the OUT path's first 120
+# characters — under this file's long TEST_TMP that prefix is shared by EVERY case, and the
+# ladder cases above already spent it. This case's state lives in its OWN directory, so the
+# run reads a fresh budget (the store-next-to-out behavior the script pins) instead of
+# inheriting the cases above.
+FC49_DIR="$TEST_TMP/fc49-store"; mkdir -p "$FC49_DIR"
+STATE="$FC49_DIR/state-seat-endpoint-r2.json"
+run_ticket "$WORK" "$STATE" --review-runner cc-shim --review-model rev-model-9 --review-endpoint rev-endpoint-9
+assert_eq "0" "$TICKET_RC" "seat-endpoint-round2: run exits 0 (terminal: $(jfield "$TICKET_OUT" terminal 2>/dev/null), reason: $(detail_field "$(cat "$STATE" 2>/dev/null)" reason))"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "seat-endpoint-round2: round 2 merges after the fix verdict"
+assert_eq "2" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "seat-endpoint-round2: the review ran exactly twice"
+assert_eq "cc-shim" "$(sed -n '1p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "seat-endpoint-round2: round 1 rides the pinned seat"
+assert_eq "cc-shim" "$(sed -n '2p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "seat-endpoint-round2: round 2 rides the SAME pinned seat, never the family switch"
+R2_REVIEW_LINE="$(grep -- '--model rev-model-9' "$TEST_TMP/fake-args.txt" 2>/dev/null | sed -n '2p')"
+assert_contains "$R2_REVIEW_LINE" "--runner cc-shim" "seat-endpoint-round2: the round-2 review call carries the pinned runner"
+assert_contains "$R2_REVIEW_LINE" "--endpoint rev-endpoint-9" "seat-endpoint-round2: the round-2 review call carries the pinned endpoint"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 50. seat-endpoint-dry-run: the dry-run review line prints the endpoint ----
+make_repo seat_endpoint_dry
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+STATE="$TEST_TMP/state-seat-endpoint-dry.json"
+run_ticket "$WORK" "$STATE" --dry-run --review-runner cc-shim --review-model rev-model-9 --review-endpoint rev-endpoint-9
+assert_eq "$TICKET_RC" "0" "seat-endpoint-dry-run: dry-run exits 0"
+assert_eq "dry_run" "$(jfield "$TICKET_OUT" terminal)" "seat-endpoint-dry-run: terminal dry_run"
+DRY_ENDPOINT_LINE="$(printf '%s\n' "$TICKET_ERR" | grep -m1 -- '\[dry-run\] review:')"
+assert_contains "$DRY_ENDPOINT_LINE" "--runner cc-shim" "seat-endpoint-dry-run: the dry-run review line shows the pinned runner"
+assert_contains "$DRY_ENDPOINT_LINE" "--endpoint rev-endpoint-9" "seat-endpoint-dry-run: the dry-run review line shows the pinned endpoint"
+
+# ---- 51. pinned-reviewer same-family guard: the round-2 implementer is NEVER the pinned
+# reviewer's family (Fleet-Task 01MAGKNZE7THCFNBPGSJGBTV01). The caller pins the reviewer
+# with --review-runner; that seat rides EVERY round by design, so a round-2 implementer in
+# the SAME family would end up reviewing its own work and merging. The ladder must escalate
+# instead: exit 3, terminal escalated, no round-2 dispatch, no second review, no merge, and
+# ONE stderr reason line naming the implementer, the reviewer and the shared family. The
+# fake resolver answers grok/grok-4.7 (family xai) for every implementer lookup, so pinning
+# the reviewer to grok/grok-4.7 makes the round-2 seat same-family by construction.
+make_repo reviewseat_samefam
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+FC51_DIR="$TEST_TMP/fc51-store"; mkdir -p "$FC51_DIR"
+STATE="$FC51_DIR/state-reviewseat-samefam.json"
+run_ticket "$WORK" "$STATE" --review-runner grok --review-model grok-4.7
+assert_eq "3" "$TICKET_RC" "samefam guard: the run escalates with exit 3"
+assert_eq "escalated" "$(jfield "$TICKET_OUT" terminal)" "samefam guard: terminal escalated"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "samefam guard: the merge step is skipped, nothing merged"
+assert_eq "1" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "samefam guard: only the round-1 review ran"
+assert_eq "1" "$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null)" "samefam guard: no round-2 implementer dispatch"
+GUARD_LINE="$(printf '%s\n' "$TICKET_ERR" | grep -m1 -- 'SAME family')"
+assert_contains "$GUARD_LINE" "round-2 implementer grok/grok-4.7" "samefam guard: the reason line names the IMPLEMENTER"
+assert_contains "$GUARD_LINE" "pinned reviewer grok/grok-4.7" "samefam guard: the reason line names the REVIEWER"
+assert_contains "$GUARD_LINE" "xai" "samefam guard: the reason line names the shared family"
+
+# ---- 51b. negative control: WITHOUT the guard the same scenario merges — the case above
+# goes red. The mutant deletes the guard block between the selfreview-guard markers; the
+# cmp guard keeps a missed anchor from proving nothing (same seam as cases 25/48).
+make_repo reviewseat_samefam_mut
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+MUT_GUARD_DIR="$TEST_TMP/mutant-scripts-guard"; mkdir -p "$MUT_GUARD_DIR"
+sed '/selfreview-guard-begin/,/selfreview-guard-end/d' "$SCRIPT" > "$MUT_GUARD_DIR/ticket-run.sh"
+if cmp -s "$SCRIPT" "$MUT_GUARD_DIR/ticket-run.sh"; then
+  fail "samefam guard negative control: mutant identical to the real script (guard markers missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$MUT_GUARD_DIR/lib"
+  # The claim gate reads "$SELF_DIR/refill-claim.sh" (D2, merge 068833c393): the mutant's
+  # SELF_DIR is this dir, so it needs its own copy (same as case 25).
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$MUT_GUARD_DIR/refill-claim.sh"
+  FC51B_DIR="$TEST_TMP/fc51b-store"; mkdir -p "$FC51B_DIR"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$MUT_GUARD_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$FC51B_DIR/state-mut.json" --no-push \
+      --review-runner grok --review-model grok-4.7
+  ) >"$TEST_TMP/ticket-run-guardmut.out" 2>"$TEST_TMP/ticket-run-guardmut.err"
+  GUARD_MUT_RC=$?
+  assert_eq "0" "$GUARD_MUT_RC" "samefam guard negative control: WITHOUT the guard the same-family round 2 exits 0"
+  assert_eq "merged" "$(jfield "$(cat "$TEST_TMP/ticket-run-guardmut.out")" terminal)" \
+    "samefam guard negative control: WITHOUT the guard the same-family round 2 merges (the incident's shape)"
+fi
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 52. pinned reviewer, DIFFERENT family: round 2 merges as before ----
+# agy/gemini-4-neon-high (google) against the resolver's grok-4.7 (xai) round-2 seat: the
+# guard passes the seat through and the ladder lands normally, pinned reviewer riding both
+# rounds (the case-49 shape with a KNOWN reviewer family on the other side).
+make_repo reviewseat_difffam
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+FC52_DIR="$TEST_TMP/fc52-store"; mkdir -p "$FC52_DIR"
+STATE="$FC52_DIR/state-reviewseat-difffam.json"
+run_ticket "$WORK" "$STATE" --review-runner agy --review-model gemini-4-neon-high
+assert_eq "0" "$TICKET_RC" "difffam: the run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "difffam: a pinned reviewer OUTSIDE the round-2 implementer's family merges"
+assert_eq "2" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "difffam: the review ran twice"
+assert_eq "2" "$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null)" "difffam: the round-2 implementer dispatched"
+assert_eq "agy" "$(sed -n '2p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "difffam: round 2 rides the pinned reviewer seat"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 53. NO pinned reviewer: the ladder is unchanged ----
+# Without --review-runner the ladder resolves the reviewer itself (table seat, family
+# switch every round) and the same-family guard never fires: round 2 dispatches the
+# resolver's seat and merges, exactly the pre-guard shape.
+make_repo reviewseat_nopin
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+FC53_DIR="$TEST_TMP/fc53-store"; mkdir -p "$FC53_DIR"
+STATE="$FC53_DIR/state-reviewseat-nopin.json"
+run_ticket "$WORK" "$STATE"
+assert_eq "0" "$TICKET_RC" "nopin: the run exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "nopin: without a pinned reviewer the ladder merges as before"
+assert_eq "2" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "nopin: the review ran twice"
+assert_eq "agy" "$(sed -n '1p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "nopin: round 1 rides the table's reviewer"
+assert_eq "codex" "$(sed -n '2p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "nopin: round 2 rides the table's different-family reviewer, the guard never fired"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- the pinned-reviewer submission checks (Fleet-Task 01MAGKNZE7THCFNBPGSJGBTV01) ----
+# Cases 54-58: the seat that ACTUALLY submits the work — round 1, a no_op partner handoff,
+# round 2 after the ladder climb — is compared against the caller-PINNED reviewer
+# (--review-runner) at every submission point and before the dispatch. The negative controls
+# (54b/55b/56b) delete ONE call-site block each and prove the matching case goes red.
+
+# Case-local fake rail: run_ticket pins TICKET_RUN_HETERO to the shared fake, so the two
+# shapes the shared fake cannot express (a committed dispatch that ECHOES an unknown-family
+# model; a round-2 no_op whose PARTNER commits and echoes its seat) live here. Modes:
+#   revseat_echo_model — round 1 commits and echoes runner/model cc-shim/rev-model-9
+#   revseat_r2_noop    — call 1 commits (no echo), call 2 answers no_op as grok/grok-4.7,
+#                        call 3 (the no_op partner seat, terra) commits AND echoes its seat
+CASE_FAKE_HETERO="$TEST_TMP/fake-hetero-revseat.sh"
+cat > "$CASE_FAKE_HETERO" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$TICKET_RUN_FAKE_ARGS_FILE"
+MODE="$(cat "$TICKET_RUN_FAKE_MODE_DIR/hetero" 2>/dev/null || echo committed)"
+cd "$TICKET_RUN_REPO" || exit 1
+git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+if [ "$MODE" = revseat_echo_model ]; then
+  printf 'impl\n' > impl.txt
+  git add impl.txt
+  git commit -qm "impl: $TICKET_RUN_FLEET"
+  SHA="$(git rev-parse HEAD)"
+  printf '{"status":"committed","runner":"cc-shim","model":"rev-model-9","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+  exit 0
+fi
+_n="$(grep -c -- '--prompt-file' "$TICKET_RUN_FAKE_ARGS_FILE" 2>/dev/null || echo 0)"
+if [ "$_n" -le 1 ]; then
+  printf 'impl\n' > impl.txt
+  git add impl.txt
+  git commit -qm "impl: $TICKET_RUN_FLEET"
+  SHA="$(git rev-parse HEAD)"
+  printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+  exit 0
+fi
+if [ "$_n" -eq 2 ]; then
+  printf '{"status":"no_op","runner":"grok","model":"grok-4.7","no_op_kind":"unclassified","commit":null}\n'
+  exit 1
+fi
+printf 'impl-r2\n' > impl.txt
+git add impl.txt
+git commit -qm "impl-r2: $TICKET_RUN_FLEET"
+SHA="$(git rev-parse HEAD)"
+printf '{"status":"committed","runner":"codex","model":"gpt-6.1-terra","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+exit 0
+EOF
+
+# run_ticket_hetero <hetero-script> <repo> <out> [extra args...] — run_ticket with a
+# case-local hetero rail (everything else identical: same fakes, same env seams).
+run_ticket_hetero() {
+  local hetero="$1" repo="$2" out="$3"; shift 3
+  : > "$FAKE_FLEET_LOG"
+  : > "$TEST_TMP/fake-args.txt"
+  : > "$TEST_TMP/resolve-calls.log"
+  rm -f "$MODE_DIR/review-calls" "$MODE_DIR/review-runners.log"
+  (
+    cd "$repo" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$hetero" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$repo" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$repo" --out "$out" --no-push "$@"
+  ) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+  TICKET_RC=$?
+  TICKET_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+  TICKET_ERR="$(cat "$TEST_TMP/ticket-run.err")"
+  return "$TICKET_RC"
+}
+
+# run_pinned_mutant <a|b|c> <hetero> <repo> <state> [args...] — ticket-run with ONE
+# pinned-selfreview call-site block deleted (the negative control for the matching case).
+# Stdout/stderr land in ticket-run.out/.err, rc in TICKET_RC — same seams as run_ticket.
+run_pinned_mutant() {
+  local marker="$1" hetero="$2" repo="$3" state="$4"; shift 4
+  local dir="$TEST_TMP/mutant-revseat-$marker"
+  mkdir -p "$dir"
+  sed "/pinned-selfreview-$marker-begin/,/pinned-selfreview-$marker-end/d" "$SCRIPT" > "$dir/ticket-run.sh"
+  if cmp -s "$SCRIPT" "$dir/ticket-run.sh"; then
+    fail "revseat mutant $marker: mutant identical to the real script (marker missed)"
+    return 0
+  fi
+  ln -sfn "$REPO_ROOT/scripts/lib" "$dir/lib"
+  # The claim gate reads "$SELF_DIR/refill-claim.sh" (D2, merge 068833c393): the mutant's
+  # SELF_DIR is this dir, so it needs its own copy (same as case 25).
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$dir/refill-claim.sh"
+  : > "$FAKE_FLEET_LOG"
+  : > "$TEST_TMP/fake-args.txt"
+  : > "$TEST_TMP/resolve-calls.log"
+  rm -f "$MODE_DIR/review-calls" "$MODE_DIR/review-runners.log"
+  (
+    cd "$repo" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+    TICKET_RUN_HETERO="$hetero" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$repo" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    bash "$dir/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$repo" --out "$state" --no-push "$@"
+  ) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+  TICKET_RC=$?
+  TICKET_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+  TICKET_ERR="$(cat "$TEST_TMP/ticket-run.err")"
+  return "$TICKET_RC"
+}
+
+# ---- 54. pinned reviewer, round-1 SAME family: refused BEFORE anything is dispatched ----
+# The default implementer seat is qwen4-a3b (alibaba); a reviewer pinned on the SAME family
+# (Qwen3.8-27B) would review its own work and merge. The run refuses with exit 2 and one
+# stderr reason naming both models and the shared family, with NOTHING dispatched — and the
+# dry-run refuses the same way instead of printing a launch.
+make_repo revseat_r1samefam
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+FC54_DIR="$TEST_TMP/fc54-store"; mkdir -p "$FC54_DIR"
+STATE="$FC54_DIR/state-revseat-r1samefam.json"
+run_ticket "$WORK" "$STATE" --impl-runner cc-shim --impl-model qwen4-a3b \
+  --review-runner cc-shim --review-model Qwen3.8-27B
+assert_eq "2" "$TICKET_RC" "revseat-r1samefam: the run refuses with exit 2 before any dispatch"
+assert_contains "$TICKET_ERR" "pinned reviewer Qwen3.8-27B" "revseat-r1samefam: the reason names the REVIEWER model"
+assert_contains "$TICKET_ERR" "implementer model qwen4-a3b" "revseat-r1samefam: the reason names the IMPLEMENTER model"
+assert_contains "$TICKET_ERR" "SAME family" "revseat-r1samefam: the reason states the relation is the shared family"
+assert_eq "" "$(cat "$TEST_TMP/fake-args.txt" 2>/dev/null)" "revseat-r1samefam: nothing was dispatched (no impl, no review call)"
+run_ticket "$WORK" "$STATE" --dry-run --impl-runner cc-shim --impl-model qwen4-a3b \
+  --review-runner cc-shim --review-model Qwen3.8-27B
+assert_eq "2" "$TICKET_RC" "revseat-r1samefam: the dry-run refuses with exit 2 too"
+assert_not_contains "$TICKET_ERR" "dry-run. impl" "revseat-r1samefam: the dry-run prints no launch for a refused run"
+
+# ---- 54b. negative control for site (a): WITHOUT the pre-dispatch refusal the same run
+# dispatches (and only the review-time check b stops it) — the case above goes red.
+make_repo revseat_r1samefam_mut
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+FC54B_DIR="$TEST_TMP/fc54b-store"; mkdir -p "$FC54B_DIR"
+run_pinned_mutant a "$FAKE_HETERO" "$WORK" "$FC54B_DIR/state-mut.json" \
+  --impl-runner cc-shim --impl-model qwen4-a3b --review-runner cc-shim --review-model Qwen3.8-27B
+MUT_RC=$?
+if [ "$MUT_RC" = 2 ]; then
+  fail "revseat mutant a: WITHOUT site (a) the run still exits 2 before the dispatch"
+else
+  assert_eq "1" "$(grep -c -- '--prompt-file' "$TEST_TMP/fake-args.txt" 2>/dev/null)" \
+    "revseat mutant a: without site (a) the implementer IS dispatched (case 54's 'nothing dispatched' went red)"
+  assert_eq "3" "$MUT_RC" "revseat mutant a: the run now stops at the review-time check (b) with exit 3"
+fi
+
+# ---- 55. pinned reviewer, round-1 no_op PARTNER handoff: the seat that actually submits
+# is checked. Round 1 (qwen4-a3b) answers no_op and the run hands the work to the literal
+# partner seat (codex/gpt-6.1-terra; both attempts echo their seat). The pinned reviewer
+# gpt-6.3-astra is openai — the SAME family as the terra seat that submitted — so the run
+# escalates BEFORE the round-1 review instead of letting astra judge terra's work.
+make_repo revseat_r1handoff
+printf 'no_op_eq_twice\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+FC55_DIR="$TEST_TMP/fc55-store"; mkdir -p "$FC55_DIR"
+STATE="$FC55_DIR/state-revseat-r1handoff.json"
+run_ticket "$WORK" "$STATE" --impl-runner cc-shim --impl-model qwen4-a3b \
+  --review-runner codex --review-model gpt-6.3-astra
+assert_eq "3" "$TICKET_RC" "revseat-r1handoff: the run escalates with exit 3"
+assert_eq "escalated" "$(jfield "$TICKET_OUT" terminal)" "revseat-r1handoff: terminal escalated"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "revseat-r1handoff: nothing merged"
+assert_eq "0" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "revseat-r1handoff: no review ran"
+assert_contains "$TICKET_ERR" "implementer model gpt-6.1-terra" "revseat-r1handoff: the reason names the PARTNER seat that actually submitted"
+assert_contains "$TICKET_ERR" "SAME family" "revseat-r1handoff: the reason states the relation is the shared family"
+assert_eq "gpt-6.1-terra" "$(detail_field "$(cat "$STATE" 2>/dev/null)" implementer_model)" "revseat-r1handoff: the terminal detail records the actual implementer model"
+
+# ---- 55b. negative control for site (b): WITHOUT the round-1 submission check the same
+# run reviews terra's work with the pinned astra seat and MERGES — case 55 goes red.
+make_repo revseat_r1handoff_mut
+printf 'no_op_eq_twice\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+FC55B_DIR="$TEST_TMP/fc55b-store"; mkdir -p "$FC55B_DIR"
+run_pinned_mutant b "$FAKE_HETERO" "$WORK" "$FC55B_DIR/state-mut.json" \
+  --impl-runner cc-shim --impl-model qwen4-a3b --review-runner codex --review-model gpt-6.3-astra
+assert_eq "0" "$TICKET_RC" "revseat mutant b: without site (b) the same-family handoff runs past the review (case 55 goes red)"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "revseat mutant b: without site (b) the self-reviewed work merges (the incident's shape)"
+assert_eq "1" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "revseat mutant b: the review ran on the partner seat's work"
+
+# ---- 56. pinned reviewer, round-2 no_op PARTNER handoff: the seat that actually submits
+# is checked. Round 1 commits and the review answers fix; the ladder dispatches round 2 on
+# the resolver's grok seat (xai — OUTSIDE the pinned reviewer's family, so the existing
+# round-2 seat guard passes); round 2 answers no_op and the partner (codex/gpt-6.1-terra)
+# commits AND echoes its seat. The pinned reviewer gpt-6.3-astra is openai — terra's
+# family — so the run escalates BEFORE the round-2 review.
+make_repo revseat_r2handoff
+printf 'revseat_r2_noop\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+FC56_DIR="$TEST_TMP/fc56-store"; mkdir -p "$FC56_DIR"
+STATE="$FC56_DIR/state-revseat-r2handoff.json"
+run_ticket_hetero "$CASE_FAKE_HETERO" "$WORK" "$STATE" \
+  --impl-runner cc-shim --impl-model qwen4-a3b --review-runner codex --review-model gpt-6.3-astra
+assert_eq "3" "$TICKET_RC" "revseat-r2handoff: the run escalates with exit 3"
+assert_eq "escalated" "$(jfield "$TICKET_OUT" terminal)" "revseat-r2handoff: terminal escalated"
+assert_eq "skipped" "$(step_field "$TICKET_OUT" merge status)" "revseat-r2handoff: nothing merged"
+assert_eq "1" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "revseat-r2handoff: only the round-1 review ran"
+assert_contains "$TICKET_ERR" "implementer model gpt-6.1-terra" "revseat-r2handoff: the reason names the PARTNER seat that actually submitted"
+assert_contains "$TICKET_ERR" "SAME family" "revseat-r2handoff: the reason states the relation is the shared family"
+assert_eq "gpt-6.1-terra" "$(detail_field "$(cat "$STATE" 2>/dev/null)" implementer_model)" "revseat-r2handoff: the terminal detail records the actual implementer model"
+
+# ---- 56b. negative control for site (c): WITHOUT the round-2 submission check the same
+# run reviews the partner seat's work with the pinned reviewer and MERGES — case 56 goes red.
+make_repo revseat_r2handoff_mut
+printf 'revseat_r2_noop\n' > "$MODE_DIR/hetero"
+printf 'fix\n' > "$MODE_DIR/review"
+printf 'ship\n' > "$MODE_DIR/review_r2"
+printf 'pass\n' > "$MODE_DIR/suites"
+FC56B_DIR="$TEST_TMP/fc56b-store"; mkdir -p "$FC56B_DIR"
+run_pinned_mutant c "$CASE_FAKE_HETERO" "$WORK" "$FC56B_DIR/state-mut.json" \
+  --impl-runner cc-shim --impl-model qwen4-a3b --review-runner codex --review-model gpt-6.3-astra
+assert_eq "0" "$TICKET_RC" "revseat mutant c: without site (c) the same-family handoff runs past the round-2 review (case 56 goes red)"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "revseat mutant c: without site (c) the round-2 self-reviewed work merges (the incident's shape)"
+assert_eq "2" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "revseat mutant c: the round-2 review ran on the partner seat's work"
+
+# ---- 57. unknown families, SAME model string: the string comparison must still stop it ----
+# The rail commits and echoes model "rev-model-9" — a string the family map does not know —
+# and the caller pinned exactly that model (the requested --impl-model differs, so the
+# pre-dispatch refusal passes). Both families unknown: only the string comparison stands
+# between the ticket and a self-review. The run escalates before the round-1 review.
+make_repo revseat_samestring
+printf 'revseat_echo_model\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+FC57_DIR="$TEST_TMP/fc57-store"; mkdir -p "$FC57_DIR"
+STATE="$FC57_DIR/state-revseat-samestring.json"
+run_ticket_hetero "$CASE_FAKE_HETERO" "$WORK" "$STATE" \
+  --impl-runner cc-shim --impl-model requested-impl-model \
+  --review-runner cc-shim --review-model rev-model-9
+assert_eq "3" "$TICKET_RC" "revseat-samestring: unknown families with the same model string escalate with exit 3"
+assert_eq "escalated" "$(jfield "$TICKET_OUT" terminal)" "revseat-samestring: terminal escalated, no merge"
+assert_eq "0" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "revseat-samestring: no review ran"
+assert_contains "$TICKET_ERR" "SAME model" "revseat-samestring: the reason states the relation is the model string, not a family"
+assert_contains "$TICKET_ERR" "implementer model rev-model-9" "revseat-samestring: the reason names the seat the rail actually echoed"
+
+# ---- 58. pinned reviewer OUTSIDE the implementer's family: merges as before ----
+# qwen4-a3b implements (alibaba), a GLM model reviews (zhipu): every pinned-reviewer check
+# passes the run through and the round-1 SHIP-AS-IS merges — the checks only ever refuse
+# the same-model/same-family shapes, never a genuinely cross-family pin.
+make_repo revseat_difffam_ok
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+FC58_DIR="$TEST_TMP/fc58-store"; mkdir -p "$FC58_DIR"
+STATE="$FC58_DIR/state-revseat-difffam-ok.json"
+run_ticket "$WORK" "$STATE" --impl-runner cc-shim --impl-model qwen4-a3b \
+  --review-runner agy --review-model glm-5.3
+assert_eq "0" "$TICKET_RC" "revseat-difffam: a pinned reviewer outside the implementer's family exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "revseat-difffam: the run merges as before"
+assert_eq "1" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "revseat-difffam: the review ran once on the pinned seat"
+rm -f "$TEST_TMP/fake-args.txt"
+
 finalize_test

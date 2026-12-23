@@ -1501,6 +1501,50 @@ rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_OVR.json" \
       "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_OVR1.json" \
       "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_OVR1.dispatch.log"
 
+# ---- case 11r: review-seat pass-through — --review-runner/--review-model/--review-endpoint ride verbatim ----
+# dispatch-ticket resolves NO reviewer seat of its own: the three --review-* flags are the
+# operator's pin and must ride the launch array VERBATIM — the precheck dry-run PRINTS and
+# the detached launch DISPATCHES the same array, so both records carry the identical seat.
+# Negative control: drop the three review appends in build_launch_args — the printed-command
+# and launch-record assertions below all go RED (the flags vanish from the launch).
+ID_SEAT_R="01JQQSPT45SDZMXAA0STQQ22CC"
+: > "$FAKE_TR_LOG"
+: > "$FAKE_TR_ARGS_PRE"
+: > "$FAKE_TR_ARGS_LAUNCH"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_R.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_R.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_R.lock"
+out11r="$(DISPATCH_TICKET_RESOLVE_DISPATCH="$TMP_ROOT/bin/resolve-seat-fake.sh" \
+  timeout 60 bash "$SCRIPT" "$ID_SEAT_R" --dry-run \
+  --review-runner cc-shim --review-model rev-model-9 --review-endpoint rev-endpoint-9 \
+  2>"$TMP_ROOT/case11r.err")"; rc11r=$?
+assert_eq "case 11r dry-run exits 0" "0" "$rc11r"
+assert_contains "case 11r printed command carries --review-runner cc-shim" "$out11r" "--review-runner cc-shim"
+assert_contains "case 11r printed command carries --review-model rev-model-9" "$out11r" "--review-model rev-model-9"
+assert_contains "case 11r printed command carries --review-endpoint rev-endpoint-9" "$out11r" "--review-endpoint rev-endpoint-9"
+# The real launch: the fake ticket-run's recorded argv carries the three review flags.
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_R.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_R.dispatch.log" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_R.lock"
+: > "$FAKE_TR_LOG"
+: > "$FAKE_TR_ARGS_LAUNCH"
+DISPATCH_TICKET_RESOLVE_DISPATCH="$TMP_ROOT/bin/resolve-seat-fake.sh" \
+  timeout 60 bash "$SCRIPT" "$ID_SEAT_R" \
+  --review-runner cc-shim --review-model rev-model-9 --review-endpoint rev-endpoint-9 \
+  >"$TMP_ROOT/case11r-real.out" 2>"$TMP_ROOT/case11r-real.err"; rc11rr=$?
+assert_eq "case 11r launch exits 0" "0" "$rc11rr"
+if ! wait_for_log_lines 100 "$FAKE_TR_LOG" 2; then
+  echo "FAIL (case 11r): the detached launch record never landed within 10s" >&2
+  FAIL=$((FAIL + 1))
+fi
+launch11r="$(sed -n 2p "$FAKE_TR_LOG")"
+assert_not_contains "case 11r launch call carries no --dry-run" "$launch11r" "--dry-run"
+assert_contains "case 11r launch carries --review-runner cc-shim" "$launch11r" "--review-runner cc-shim"
+assert_contains "case 11r launch carries --review-model rev-model-9" "$launch11r" "--review-model rev-model-9"
+assert_contains "case 11r launch carries --review-endpoint rev-endpoint-9" "$launch11r" "--review-endpoint rev-endpoint-9"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_R.json" \
+      "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-$ID_SEAT_R.dispatch.log"
+
 # ---- case 13: gap 3 --worktree-parent passthrough — only when the operator names it ----
 ID_WTP="01JQQSPT45SDZMXAA0STQQ21CC"
 WT_PARENT="$TMP_ROOT/wt-parent"

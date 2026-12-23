@@ -63,6 +63,12 @@
 #            model AND endpoint pass through as --impl-runner/--impl-model/--impl-endpoint
 #            (a field the resolver leaves empty is simply not passed). A resolution failure
 #            falls back to ticket-run's default with one stderr line.
+#            --review-runner/--review-model/--review-endpoint are NOT resolved here: when
+#            the operator gives them they pass through VERBATIM to ticket-run, which pins
+#            the reviewer seat only when --review-runner names the program. A lone
+#            --review-model is NOT a pinned seat: the review program still comes from the
+#            table and round 2 switches back to the table's seat — give the review program
+#            and model together.
 #   5. a ticket missing done_when or a goal is NOT bounced: the foreman brief's first
 #            content header is 「先補齊驗收條件寫回單上，再交本機實作」 (the foreman completes
 #            the spec and hands implementation to the local implementer seat — it never
@@ -171,12 +177,21 @@ usage() {
   cat >&2 <<'EOF'
 usage: bash scripts/dispatch-ticket.sh <26-char ULID> [--goal "<one line>"] [--repo-root DIR]
        [--impl-runner <runner>] [--impl-model <id>] [--impl-endpoint <name>] [--worktree-parent <abs dir>] [--allow-merged] [--base <ref>] [--dry-run]
+       [--review-runner <runner>] [--review-model <id>] [--review-endpoint <name>]
 
   --impl-runner / --impl-model / --impl-endpoint
                    override the resolved implementer seat (gap 2: name the engine this
                    ticket runs on — e.g. codex terra or the local a3b — instead of taking
                    resolve-dispatch's row). Each field you give replaces the resolver's;
                    fields you do not give still come from the table. Never hardcoded here.
+  --review-runner / --review-model / --review-endpoint
+                   pin the REVIEWER seat: passed through verbatim to ticket-run
+                   (--review-endpoint only together with --review-runner). Only a seat
+                   named with BOTH the program and the model (--review-runner plus
+                   --review-model) survives ticket-run's seat resolutions and the
+                   round-2 ladder; a lone --review-model keeps the model but the review
+                   program still comes from the table and round 2 switches back to the
+                   table's seat. Fields you do not give keep ticket-run's own resolution.
   --worktree-parent
                    absolute directory the implementer worktree is created under (gap 3,
                    e.g. a /run/user per-uid dir); passed through to ticket-run.
@@ -192,6 +207,7 @@ EOF
 # ---- args -------------------------------------------------------------------------------------------
 TICKET="" ; GOAL="" ; REPO_ROOT_FLAG="" ; DRY_RUN=0 ; ALLOW_MERGED=0
 IMPL_RUNNER_OVERRIDE="" ; IMPL_MODEL_OVERRIDE="" ; IMPL_ENDPOINT_OVERRIDE="" ; WORKTREE_PARENT=""
+REVIEW_RUNNER_OVERRIDE="" ; REVIEW_MODEL_OVERRIDE="" ; REVIEW_ENDPOINT_OVERRIDE=""
 BASE_REF=""                 # --base <ref>: continue an existing branch (gap 1); "" => origin/develop
 DISPATCH_LOCK_FD=""
 while [ $# -gt 0 ]; do
@@ -201,6 +217,9 @@ while [ $# -gt 0 ]; do
     --impl-runner)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_RUNNER_OVERRIDE="$2"; shift 2 ;;
     --impl-model)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_MODEL_OVERRIDE="$2"; shift 2 ;;
     --impl-endpoint) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; IMPL_ENDPOINT_OVERRIDE="$2"; shift 2 ;;
+    --review-runner)   [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_RUNNER_OVERRIDE="$2"; shift 2 ;;
+    --review-model)    [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_MODEL_OVERRIDE="$2"; shift 2 ;;
+    --review-endpoint) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; REVIEW_ENDPOINT_OVERRIDE="$2"; shift 2 ;;
     --worktree-parent) [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; WORKTREE_PARENT="$2"; shift 2 ;;
     --base)      [ $# -ge 2 ] && [ -n "${2:-}" ] || usage; BASE_REF="$2"; shift 2 ;;
     --allow-merged) ALLOW_MERGED=1; shift ;;
@@ -710,6 +729,13 @@ build_launch_args() {
   [ -n "$impl_runner" ] && LAUNCH_ARGS+=(--impl-runner "$impl_runner")
   [ -n "$impl_model" ] && LAUNCH_ARGS+=(--impl-model "$impl_model")
   [ -n "$impl_endpoint" ] && LAUNCH_ARGS+=(--impl-endpoint "$impl_endpoint")
+  # The reviewer seat is never resolved here: an operator-given --review-* rides the launch
+  # array VERBATIM (the precheck dry-run and the launch share this one array, so the
+  # approved arguments and the dispatched arguments carry the same seat), and a field left
+  # out keeps ticket-run's own reviewer resolution.
+  [ -n "$REVIEW_RUNNER_OVERRIDE" ] && LAUNCH_ARGS+=(--review-runner "$REVIEW_RUNNER_OVERRIDE")
+  [ -n "$REVIEW_MODEL_OVERRIDE" ] && LAUNCH_ARGS+=(--review-model "$REVIEW_MODEL_OVERRIDE")
+  [ -n "$REVIEW_ENDPOINT_OVERRIDE" ] && LAUNCH_ARGS+=(--review-endpoint "$REVIEW_ENDPOINT_OVERRIDE")
   # Gap 3 (worktree placement): passed through only when the operator names it, so the
   # default (omit) keeps ticket-run's/rail's own placement and the launch array stays the
   # same length for a plain ticket (the 18-NUL-record parity in the test is unaffected).

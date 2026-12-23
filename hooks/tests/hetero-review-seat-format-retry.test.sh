@@ -137,6 +137,7 @@ cat > "$SCRATCH_REPO/scripts/dispatch-review.sh" <<'EOF'
 n_file="$STUB_COUNT_DIR/$STUB_SEAT_ID"
 n=$(( $(cat "$n_file" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$n_file"
 [ -n "${AUTOPILOT_REVIEW_RETRY_NOTE:-}" ] && echo "$AUTOPILOT_REVIEW_RETRY_NOTE" > "$STUB_COUNT_DIR/$STUB_SEAT_ID.note"
+[ -n "${AUTOPILOT_REVIEW_SELF_RETRY:-}" ] && echo "$AUTOPILOT_REVIEW_SELF_RETRY" > "$STUB_COUNT_DIR/$STUB_SEAT_ID.self_retry"
 # Seat-gap substitution reuses the same seat id. Fail those substitute models so a
 # format/transport gap stays a gap; otherwise grok would inherit STUB_MODE_s1.
 MODEL=""
@@ -180,6 +181,10 @@ assert_eq "$(cat "$TEST_TMP/counts-t1/s1")" "2" "retry: failing seat dispatched 
 assert_eq "$(cat "$TEST_TMP/counts-t1/s0")" "1" "retry: healthy seat dispatched once (not re-run)"
 assert_contains "$(cat "$TEST_TMP/counts-t1/s1.note")" "evidence" "retry: second ask carries the previous failure reason"
 assert_file_absent "$TEST_TMP/counts-t1/s0.note" "retry: healthy seat got no retry note"
+# hetero-review-loop owns the only format re-ask; it disables dispatch-review.sh's outer
+# self-retry so the layers never stack into two rounds (2 asks, not 3 or 4).
+assert_eq "$(cat "$TEST_TMP/counts-t1/s1.self_retry")" "0" "retry: loop disables dispatch-review self-retry (AUTOPILOT_REVIEW_SELF_RETRY=0)"
+assert_eq "$(cat "$TEST_TMP/counts-t1/s0.self_retry")" "0" "retry: healthy seat also sees self-retry disabled"
 assert_contains "$(cat "$TEST_TMP/ledger/review-t1/g1/seat-s1.json")" '"format_retry"' "retry: ledger seat artifact records the retry"
 assert_contains "$(cat "$TEST_TMP/ledger/review-t1/g1/seat-s1.json")" '"outcome": "reviewed"' "retry: ledger records the outcome"
 assert_contains "$T1" "format retry 1/1" "retry: log line names the seat attempt"
@@ -212,5 +217,28 @@ export STUB_MODE_s1=fmt_then_ok
 TM=$(collect tm "$MUT/scripts/hetero-review-loop.js"); TM_RC=$?
 assert_exit_code "$TM_RC" "1" "negative control: without the re-ask branch the same input voids the round"
 assert_eq "$(cat "$TEST_TMP/counts-tm/s1")" "2" "negative control: without the re-ask branch the seat is asked once, then one substitute attempt fails"
+
+# Negative control for the env propagation: a mutant loop that omits
+# AUTOPILOT_REVIEW_SELF_RETRY=0 leaves the marker empty, so the assertion above goes red.
+MUT_ENV="$TEST_TMP/mut-env"
+mkdir -p "$MUT_ENV/scripts"
+for entry in "$REPO_ROOT"/scripts/*; do
+  base="$(basename "$entry")"
+  [ "$base" = "hetero-review-loop.js" ] && continue
+  ln -s "$entry" "$MUT_ENV/scripts/$base"
+done
+ln -s "$REPO_ROOT/src" "$MUT_ENV/src"
+cp "$REPO_ROOT/scripts/hetero-review-loop.js" "$MUT_ENV/scripts/hetero-review-loop.js"
+node -e '
+  const fs = require("fs"); const f = process.argv[1];
+  const s = fs.readFileSync(f, "utf8");
+  const line = "    childEnv.AUTOPILOT_REVIEW_SELF_RETRY = \x270\x27;\n";
+  if (s.split(line).length !== 2) { console.error("MUTATION TARGET NOT UNIQUE"); process.exit(3); }
+  fs.writeFileSync(f, s.replace(line, ""));' "$MUT_ENV/scripts/hetero-review-loop.js" || fail "env mutation setup failed"
+export STUB_MODE_s0=ok STUB_MODE_s1=fmt_then_ok
+TE=$(collect te "$MUT_ENV/scripts/hetero-review-loop.js"); TE_RC=$?
+assert_exit_code "$TE_RC" "0" "negative control: mutant loop still reviews"
+assert_eq "$(cat "$TEST_TMP/counts-te/s1")" "2" "negative control: mutant loop still asks twice"
+assert_file_absent "$TEST_TMP/counts-te/s1.self_retry" "negative control: without the env line the stub sees no self-retry marker (T1 assertion is red)"
 
 finalize_test

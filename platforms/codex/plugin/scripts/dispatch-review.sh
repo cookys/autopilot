@@ -392,6 +392,112 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# ── B: outer self-retry when the wrapped block lacks an English VERDICT line ──
+# A local model sometimes translates the machine-read field names (e.g. VERDICT ->
+# 判決), so the framed block is complete but validate_review_block finds no
+# anchored VERDICT line (format_reject=true, exact error below). When the caller
+# did not itself request a format retry (no RETRY_NOTE), this outer layer re-runs
+# this same invocation once with AUTOPILOT_REVIEW_RETRY_NOTE set. It is never a
+# second retry on top of the caller's: hetero-review-loop sets
+# AUTOPILOT_REVIEW_SELF_RETRY=0, and an already-wrapped child carries
+# DR_SELF_RETRY_INNER=1. Parsing is unchanged: Chinese field names stay invalid.
+_dr_outer_timeout_to_ms() {
+  local t="$1"
+  if [[ "$t" =~ ^([0-9]+)m$ ]]; then printf '%s' "$(( ${BASH_REMATCH[1]} * 60000 ))"; return; fi
+  if [[ "$t" =~ ^([0-9]+)s$ ]]; then printf '%s' "$(( ${BASH_REMATCH[1]} * 1000 ))"; return; fi
+  if [[ "$t" =~ ^[0-9]+$ ]]; then printf '%s' "$t"; return; fi
+  return 1
+}
+_dr_outer_diff_from_stdin() {
+  case "${DIFF_FILE:-}" in
+    ""|-|/dev/stdin|/dev/fd/*|/proc/self/fd/*) return 0 ;;
+  esac
+  return 1
+}
+_dr_outer_should_reask() {
+  node -e '
+    const fs = require("fs");
+    try {
+      const o = JSON.parse(fs.readFileSync(process.argv[1], "utf8").trim());
+      process.exit(o && o.status === "no_verdict" && o.format_reject === true
+        && o.error === "response wrapped block has no single valid anchored VERDICT line" ? 0 : 1);
+    } catch (_e) { process.exit(1); }
+  ' "$1"
+}
+_dr_outer_add_retry_fields() {
+  node -e '
+    const fs = require("fs");
+    try {
+      const raw = fs.readFileSync(process.argv[1], "utf8").trim();
+      JSON.parse(raw);
+      const first = JSON.parse(fs.readFileSync(process.argv[2], "utf8").trim());
+      const close = raw.lastIndexOf("}");
+      if (close < 0) process.exit(1);
+      const extra = `, "format_retries": 1, "format_retry_first_reason": ${JSON.stringify(first.error === undefined ? null : first.error)}, "format_retry_first_raw_log": ${JSON.stringify(first.raw_log === undefined ? null : first.raw_log)}`;
+      fs.writeFileSync(process.argv[3], raw.slice(0, close) + extra + raw.slice(close) + "\n");
+    } catch (_e) { process.exit(1); }
+  ' "$1" "$2" "$3"
+}
+if [ "${AUTOPILOT_REVIEW_SELF_RETRY:-1}" != "0" ] \
+  && [ -z "${AUTOPILOT_REVIEW_RETRY_NOTE:-}" ] \
+  && [ "${RAW_ANSWER:-0}" -eq 0 ] \
+  && [ -z "${DR_SELF_RETRY_INNER:-}" ] \
+  && ! _dr_outer_diff_from_stdin \
+  && _dr_outer_total_ms="$(_dr_outer_timeout_to_ms "$TIMEOUT")"; then
+  _dr_outer_start_ms="$(date +%s%3N 2>/dev/null)"
+  [[ "$_dr_outer_start_ms" =~ ^[0-9]+$ ]] || _dr_outer_start_ms="$(( $(date +%s) * 1000 ))"
+  _dr_outer_self="${BASH_SOURCE[0]:-$0}"
+  _dr_outer_tmp="$(mktemp -d -t dispatch-review-selfretry-XXXXXX)"
+  _dr_outer_first_out="$_dr_outer_tmp/first.json"
+  _dr_outer_second_out="$_dr_outer_tmp/second.json"
+  _dr_outer_final_out="$_dr_outer_tmp/final.json"
+  trap 'rm -rf "$_dr_outer_tmp"' EXIT
+  DR_SELF_RETRY_INNER=1 bash "$_dr_outer_self" "${ORIG_ARGS[@]}" > "$_dr_outer_first_out"
+  _dr_outer_rc=$?
+  if _dr_outer_should_reask "$_dr_outer_first_out"; then
+    _dr_outer_now_ms="$(date +%s%3N 2>/dev/null)"
+    [[ "$_dr_outer_now_ms" =~ ^[0-9]+$ ]] || _dr_outer_now_ms="$(( $(date +%s) * 1000 ))"
+    _dr_outer_elapsed_ms=$(( _dr_outer_now_ms - _dr_outer_start_ms ))
+    [ "$_dr_outer_elapsed_ms" -ge 0 ] || _dr_outer_elapsed_ms=0
+    _dr_outer_remaining_s=$(( (_dr_outer_total_ms - _dr_outer_elapsed_ms) / 1000 ))
+    _dr_outer_total_s=$(( _dr_outer_total_ms / 1000 ))
+    if [ "$_dr_outer_remaining_s" -ge "$_dr_outer_total_s" ] && [ "$_dr_outer_total_s" -gt 0 ]; then
+      _dr_outer_remaining_s=$(( _dr_outer_total_s - 1 ))
+    fi
+    if [ "$_dr_outer_remaining_s" -ge 60 ]; then
+      _dr_retry_args=()
+      _dr_retry_timeout_seen=0
+      _dr_retry_i=0
+      while [ "$_dr_retry_i" -lt "${#ORIG_ARGS[@]}" ]; do
+        _dr_retry_a="${ORIG_ARGS[$_dr_retry_i]}"
+        if [ "$_dr_retry_a" = "--timeout" ]; then
+          _dr_retry_args+=(--timeout "${_dr_outer_remaining_s}s")
+          _dr_retry_i=$(( _dr_retry_i + 2 ))
+          _dr_retry_timeout_seen=1
+          continue
+        fi
+        _dr_retry_args+=("$_dr_retry_a")
+        _dr_retry_i=$(( _dr_retry_i + 1 ))
+      done
+      if [ "$_dr_retry_timeout_seen" -eq 0 ]; then
+        _dr_retry_args+=(--timeout "${_dr_outer_remaining_s}s")
+      fi
+      DR_SELF_RETRY_INNER=1 \
+      AUTOPILOT_REVIEW_RETRY_NOTE="The machine-read field names were translated: the VERDICT line is missing. VERDICT, FINDINGS, NO-FINDING-PROOF, SHIP-AS-IS and FIX-THEN-SHIP must be written in English exactly as given, not translated." \
+        bash "$_dr_outer_self" "${_dr_retry_args[@]}" > "$_dr_outer_second_out"
+      _dr_outer_rc=$?
+      if _dr_outer_add_retry_fields "$_dr_outer_second_out" "$_dr_outer_first_out" "$_dr_outer_final_out"; then
+        cat "$_dr_outer_final_out"
+      else
+        cat "$_dr_outer_second_out"
+      fi
+      exit "$_dr_outer_rc"
+    fi
+  fi
+  cat "$_dr_outer_first_out"
+  exit "$_dr_outer_rc"
+fi
+
 # The usage ledger row needs the originating Fleet task. A review call did not always carry one
 # (upstream_task_id stayed null on reviewer rows): with --head-sha and a git repo here, read the head
 # commit's `Fleet-Task: <26-code>` trailer (first match wins, same ULID grammar the writer validates)
@@ -2494,6 +2600,13 @@ Diff under review:
 EOF
   cat "$DIFF_FILE"
   printf '\n```\n%s\n' "$END"
+  cat <<EOF
+
+Format reminder (literal English, even if the spec and diff are Chinese):
+First line must be: ${BEGIN}
+Second line must be: VERDICT: SHIP-AS-IS or VERDICT: FIX-THEN-SHIP
+Keep VERDICT, FINDINGS, NO-FINDING-PROOF, SHIP-AS-IS, FIX-THEN-SHIP in English exactly as written.
+EOF
   fi
 } > "$PROMPT_FILE"
 

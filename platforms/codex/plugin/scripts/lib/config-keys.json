@@ -6051,6 +6051,19 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_REVIEW_SELF_RETRY",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-review.sh",
+        "scripts/hetero-review-loop.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_REVIEW_RETAIN_MS",
       "kind": "env",
       "audience": "internal",

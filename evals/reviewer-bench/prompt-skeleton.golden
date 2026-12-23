@@ -62,3 +62,8 @@ diff --git a/x.js b/x.js
 
 ```
 <<<AUTOPILOT-END-<NONCE>>>>
+
+Format reminder (literal English, even if the spec and diff are Chinese):
+First line must be: <<<AUTOPILOT-REVIEW-<NONCE>>>>
+Second line must be: VERDICT: SHIP-AS-IS or VERDICT: FIX-THEN-SHIP
+Keep VERDICT, FINDINGS, NO-FINDING-PROOF, SHIP-AS-IS, FIX-THEN-SHIP in English exactly as written.

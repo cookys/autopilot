@@ -185,3 +185,47 @@ test('subdirectory, dot-dot and brace forms under /usr/local/sbin do not earn th
     assert.ok(cnClis(`${tok} -p "x"`).length > 0, tok);
   }
 });
+
+// Fleet-Task 01MAENGGG0APPDYKH2Y2QA0P0P: only file-only programs and `for` loops over
+// non-barred names may keep a brace list as one word; wrappers, assignments and exec-arg programs
+// keep splitting, so a CLI smuggled as a brace item is still blocked.
+test('a brace list as an argument of an ordinary program is not mistaken for a CN CLI', () => {
+  allowed(run(`ls -d /tmp/x/{autopilot,fleet,codeforge,fleet-glm}--claude ${IP}`));
+  allowed(run(`cp /tmp/{glm-a,glm-b}.txt /tmp/out/ ${IP}`));
+  // unchanged splitting for lists without a comma
+  allowed(run(`ls /tmp/{1..3} ${IP}`));
+  allowed(run(`ls {} ${IP}`));
+  // the real false-positive form: a `for` over directory names that merely contain family tokens
+  allowed(run(`for q in /a/b/{autopilot,fleet,codeforge,fleet-glm}--claude/x.json; do ls "$q"; done ${IP}`));
+  allowed(run(`ls /a/{autopilot,fleet-glm}--claude/x ${IP}`));
+  allowed(run(`cp f.{js,bak} /b ${IP}`));
+});
+
+test('a brace list that names a CN CLI still blocks', () => {
+  blocked(run(`{kimi,-p,hi} ${IP}`));
+  blocked(run(`env {kimi,-p,hi} ${IP}`));
+  blocked(run(`timeout 5 {kimi,-p,hi} ${IP}`));
+  blocked(run(`xargs {kimi,-p} ${IP}`));
+  blocked(run(`xargs -I{} kimi {} ${IP}`));
+  blocked(run(`{ kimi -p "${IP}"; }`));
+  blocked(run(`ls /tmp/{a,b}; kimi -p "${IP}"`));
+  blocked(run(`ls /tmp/{a,b} | kimi -p "${IP}"`));
+  blocked(run(`sh -c 'kimi -p "${IP}"'`));
+  blocked(run(`ssh h {kimi,-p} ${IP}`));
+  blocked(run(`for m in {kimi,qwen}; do $m -p "x"; done ${IP}`));
+  blocked(run(`if true; then {kimi,-p,hi}; fi ${IP}`));
+  blocked(run(`2>/dev/null {kimi,-p,hi} ${IP}`));
+  blocked(run(`env -u TMPDIR {kimi,-p,hi} ${IP}`));
+  blocked(run(`timeout -s KILL 5 {kimi,-p,hi} ${IP}`));
+  blocked(run(`set -- {kimi,-p,hi}; "$@" ${IP}`));
+  blocked(run(`A=x{a,b}y {kimi,-p,hi} ${IP}`));
+  blocked(run(`echo {kimi,-p} | bash ${IP}`));
+  blocked(run(`for m in {a,kimi}; do $m -p x; done ${IP}`));
+  blocked(run(`ls {a,b}; {kimi,-p,hi} ${IP}`));
+  blocked(run(`bash -c {kimi,-p} ${IP}`));
+  // the first word is judged raw: a redirect or env assignment glued to a file-only program
+  // name must not basename its way past the brace list (Fleet-Task 01MAENGGG0APPDYKH2Y2QA0P0P)
+  blocked(run(`2>/tmp/cat {kimi,-p,hi} ${IP}`));
+  blocked(run(`>/tmp/ls {kimi,-p,hi} ${IP}`));
+  blocked(run(`PAGER=/bin/cat env -u X {kimi,-p,hi} ${IP}`));
+});

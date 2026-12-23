@@ -37,7 +37,17 @@ function setupSandbox(options = {}) {
 'use strict';
 const fs = require('fs');
 const state = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
-const [cmd, to, text] = process.argv.slice(2);
+const [cmd, to, text, flag] = process.argv.slice(2);
+if (cmd === '--help' || cmd === '-h') {
+  process.stdout.write('usage: fleet <command>\\n  fleet decision claim <card_id> [--withdraw]\\n  fleet decision verify <card_id> <answer_id>\\n');
+  process.exit(0);
+}
+if (cmd === 'decision' && to === 'claim' && flag === '--withdraw') {
+  state.calls.push({ decision: 'claim', id: text, withdraw: true });
+  fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state));
+  process.stdout.write(JSON.stringify({ ok: true, withdrawn: true, card_id: text }) + '\\n');
+  process.exit(0);
+}
 if (cmd === 'whoami') {
   process.stdout.write(state.whoami + '\\n');
   process.exit(0);
@@ -298,11 +308,13 @@ test("T5a(c): same question with a different title is still refused, and the ref
 });
 
 test("T5a(d): a withdrawn card does not count as the answered original", () => {
-  const { dir, repo, env } = setupSandbox();
+  const { dir, repo, env, stateFile } = setupSandbox();
   try {
     const r1 = openCard(repo, env, "要發布嗎？", "今天要發布 v3 嗎？");
     const first = JSON.parse(r1.stdout);
     assert.equal(runCli(["close", "--id", first.id, "--withdraw", "test", "--by", "pm", "--cwd", repo], { repo, env }).status, 0);
+    const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    assert.equal(st.calls.filter((c) => c.decision === 'claim' && c.id === first.id && c.withdraw === true).length, 1, 'fake fleet must receive exactly one withdraw call for this card');
     const r2 = openCard(repo, env, "要發布嗎？", "今天要發布 v3 嗎？");
     assert.equal(r2.status, 0, `a withdrawn card must not block a fresh open: ${r2.stderr}`);
   } finally {

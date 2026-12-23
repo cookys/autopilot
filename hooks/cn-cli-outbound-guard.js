@@ -23,6 +23,9 @@ const { gateHint } = require('./lib/gate-hint.js');
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const WRAPPERS = new Set(['env', 'sudo', 'nohup', 'time', 'timeout', 'command', 'exec', 'nice', 'stdbuf', 'npx', 'bunx', 'uvx']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash']);
+// Programs that only read or write files: a brace list in their arguments is a filename
+// expansion, not a command. Anything else (including wrappers and shells) keeps splitting.
+const LIST_ARG_PROGRAMS = new Set(['ls', 'cp', 'mv', 'rm', 'mkdir', 'rmdir', 'touch', 'cat', 'stat', 'du', 'wc', 'head', 'tail', 'diff', 'chmod']);
 const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 function readStdin() {
@@ -63,6 +66,35 @@ function substSegments(cmd, sub) {
 }
 
 /**
+ * A `{a,b,c}` brace list in the current segment is one word, not a command split, only when it is a plain
+ * comma-separated word (no blanks or shell-significant characters) and the segment already has a program that
+ * only takes file names: a `for` loop whose expanded names are all non-barred, or a LIST_ARG_PROGRAMS program.
+ * Everything else (`env`, `timeout`, `set`, `bash`, an assignment, ...) keeps splitting.
+ */
+function isBraceListAsWord(cmd, i, cur) {
+  const close = cmd.indexOf('}', i + 1);
+  if (close === -1) return false;
+  const inner = cmd.slice(i + 1, close);
+  if (!inner.includes(',') || inner.length === 0) return false;
+  if (/[\s'"`$;|&(){}]/.test(inner)) return false;
+  const ws = words(cur);
+  if (ws.length === 0) return false;
+  // The raw word: a glued redirect (`2>/tmp/cat`) or an env assignment (`PAGER=/bin/cat`) basenames
+  // to a LIST_ARG_PROGRAMS name, but the brace list still expands into a command that runs.
+  if (LIST_ARG_PROGRAMS.has(ws[0])) return true;
+  if (ws[0] !== 'for') return false;
+  // `for m in <prefix>{a,b}<suffix>` expands each item into a word; a barred CLI name anywhere in the
+  // expansion must still split so it is seen as a program. Judge by the basename of the joined name.
+  const { familyOf, BARRED_FAMILIES } = require('../scripts/lib/cn-model-dispatch-gate.js');
+  // The word carrying the '{' is the last whitespace-delimited token of cur; everything after its last
+  // space is the prefix already typed before the brace.
+  const lastSpace = Math.max(cur.lastIndexOf(' '), cur.lastIndexOf('\t'));
+  const prefix = cur.slice(lastSpace + 1);
+  const suffix = /^[^\s;|&`()'"]*/.exec(cmd.slice(close + 1))[0];
+  return inner.split(',').every((item) => !BARRED_FAMILIES.includes(familyOf('', '', path.basename(prefix + item + suffix))));
+}
+
+/**
  * Split shell operators outside quotes; quoted text stays inside its segment. A substitution inside double quotes still
  * runs, so its commands are ADDED as segments; the split of the outer text is not changed by it.
  */
@@ -82,6 +114,12 @@ function splitSegments(cmd) {
     }
     if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
     if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+    if (ch === '{' && isBraceListAsWord(cmd, i, cur)) {
+      const close = cmd.indexOf('}', i + 1);
+      cur += cmd.slice(i, close + 1);
+      i = close;
+      continue;
+    }
     if ('\n\r;|&`(){}'.includes(ch)) { if (cur.trim()) out.push(cur.trim()); cur = ''; continue; }
     cur += ch;
   }

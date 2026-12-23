@@ -210,13 +210,17 @@ function mirrorDecision(row) {
     if (det.state === 'files') return;
     if (det.state !== 'hippo') throw new Error(det.reason);
     const token = row.kind === 'decision' ? row.decision_id : JSON.stringify(row);
-    const candidate = `ledger:${token}`;
-    const key = /^[a-z0-9:._/-]{1,60}$/.test(candidate) ? candidate
-      : `ledger:${crypto.createHash('sha256').update(token).digest('hex').slice(0, 8)}`;
+    const raw = `ledger:${token}`;
+    const hash = `ledger:${crypto.createHash('sha256').update(token).digest('hex').slice(0, 8)}`;
+    // Own store only: a token bearing an internal host name must not land verbatim in a public tag; the hash form keeps it out.
+    const hostInToken = hippo.isOwnStore(det.repo_root) && hippo.redactHostText(token) !== token;
+    const key = !hostInToken && /^[a-z0-9:._/-]{1,60}$/.test(raw) ? raw : hash;
     const handler = require('./project-record').decisionHandler;
     const p = { title: `Ledger ${row.kind}`, rationale: JSON.stringify(row), relates: [], decides: [] };
     const plan = handler.plan(det.repo_root, p, key);
     plan.steps[0].argv.push('--tag', 'source:decision-ledger');
+    // The mirror writes as a role; an explicit HIPPO_ACTOR still wins.
+    if (!process.env.HIPPO_ACTOR) process.env.HIPPO_ACTOR = 'seat/decision-ledger';
     const result = hippo.execute(det.repo_root, plan, { log: () => {} });
     if (!result.ok) throw new Error(result.error.message);
   } catch (e) {

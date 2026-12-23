@@ -34,14 +34,28 @@
 //      `brief` is the contract; when `brief_ref` carries it, `fleet fetch` retrieves
 //      the full artifact — a truncated body is never run).
 //   4. `scripts/dispatch-hetero.sh` is run with the payload's fields mapped to rail
-//      flags — --branch, --base, --runner, --model, --effort, --size, --timeout
-//      (timeouts.wall), --idle-timeout (timeouts.idle), --hard-timeout
+//      flags — --branch, --base, --runner, --model, --endpoint, --effort, --size,
+//      --timeout (timeouts.wall), --idle-timeout (timeouts.idle), --hard-timeout
 //      (timeouts.hard), --publish-branch, --run-id (payload.run_id, so the result
 //      JSON's run_id binds to the ctl's submitted round) and --prompt-file. Every
 //      other payload field is IGNORED (unknown fields are never spliced into the
-//      command line). The rail's stdout is the complete result JSON (frozen
-//      contract); a rail crash that emits none is published as a synthetic
-//      `failure` document so the ctl still receives a complete-result artifact.
+//      command line). payload.endpoint (a NAME, never an address — anything else is
+//      declined) is judged against THIS host's own endpoint registry, with exactly
+//      three outcomes: ACCEPT (isLocalEndpointName holds → the name is relayed as
+//      --endpoint; the rail's data-class checks still run against it, this is not a
+//      bypass), REMAP (unknown here, but payload.local_only is set and the payload's
+//      model is served by exactly ONE local endpoint of this host → that endpoint is
+//      used instead, with a note on stderr), or DECLINE (the known local endpoint
+//      NAMES go on the task — names only, never URLs). An endpoint payload implies
+//      runner cc-shim (a payload runner of any other name is declined). The rail's
+//      stdout is the complete result JSON (frozen contract); a rail crash that emits
+//      none is published as a synthetic `failure` document so the ctl still receives
+//      a complete-result artifact. A NON-committed result is normalized to the
+//      frozen-contract shape before upload (normalizeNonCommittedResult: branch and
+//      commit null, runner/model/base/counts filled from the payload, error verbatim
+//      — the rail's precondition failures emit branch as a string, which the ctl's
+//      validator would mask as offload_result_invalid); a committed result ships
+//      byte-identical.
 //   5. After the rail ends, on the SAME task, in this order (the ctl reads both):
 //      a. `fleet upload <result.json> --summary …` → ref (sha256);
 //      b. the terminal receipt line via `fleet task update` (the progress field),
@@ -105,11 +119,20 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// This host's own endpoint registry — the executor's judgment of payload.endpoint is
+// made HERE, never by re-reading the ctl's endpoint configuration.
+const { isLocalEndpointName } = require('./lib/data-class-policy');
+const { localEndpoints } = require('./lib/cn-model-dispatch-gate');
+const modelPool = require('./lib/model-pool');
 
 const ROLE = 'offload-intake';
 const SCHEMA = 1;
 const KIND = 'hetero_dispatch';
 const GATE_KIND = 'hetero_ctl_gate';
+
+// payload.endpoint must be a NAME (llmgw), never an address: a URL, a
+// user@host string or anything carrying /, :, @ or whitespace is declined.
+const ENDPOINT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 // --- seams -------------------------------------------------------------------
 
@@ -298,6 +321,54 @@ function cleanToken(s) {
   return typeof s === 'string' && s.trim() && !NO_NOISE.test(s) ? s : null;
 }
 
+// Names of the local endpoints THIS host knows: the tracked registry's list plus the
+// published local_engines rows. NAMES ONLY — the decline message never carries a URL.
+function knownLocalEndpointNames() {
+  const names = [];
+  const seen = new Set();
+  const push = (n) => {
+    const s = String(n || '').trim();
+    if (s && !seen.has(s.toLowerCase())) { seen.add(s.toLowerCase()); names.push(s); }
+  };
+  try { for (const n of localEndpoints()) push(n); } catch { /* registry unreadable */ }
+  try {
+    for (const row of modelPool.localEngines('').list || []) push(row && row.endpoint);
+  } catch { /* pool unavailable: the tracked list still stands */ }
+  return names;
+}
+
+// The local endpoint(s) of THIS host whose registry entry lists <model> under models
+// or aliases (case-insensitive, exact match). Same sources, same order as the ctl's
+// local_sandbox_endpoint_for_model: the published pool FIRST, then the tracked
+// registry's endpoints table. Returns the DISTINCT names in that order.
+function localEndpointsForModel(model) {
+  const want = String(model || '').trim().toLowerCase();
+  if (!want) return [];
+  const found = [];
+  const seen = new Set();
+  const push = (n) => {
+    const s = String(n || '').trim();
+    if (s && !seen.has(s.toLowerCase())) { seen.add(s.toLowerCase()); found.push(s); }
+  };
+  try {
+    const hit = modelPool.poolEndpoint(want, {});
+    if (hit && hit.endpoint) push(hit.endpoint);
+  } catch { /* feed/cache unavailable: the tracked registry still stands */ }
+  let doc = null;
+  try { doc = JSON.parse(fs.readFileSync(path.join(__dirname, 'lib', 'local-sandbox-endpoints.json'), 'utf8')); } catch { doc = null; }
+  const eps = doc && doc.endpoints;
+  if (eps && typeof eps === 'object') {
+    for (const [name, rec] of Object.entries(eps)) {
+      if (!rec || typeof rec !== 'object') continue;
+      for (const key of ['models', 'aliases']) {
+        const list = rec[key];
+        if (Array.isArray(list) && list.some((x) => typeof x === 'string' && x.toLowerCase() === want)) { push(name); break; }
+      }
+    }
+  }
+  return found;
+}
+
 // Returns { ok, reason } or { ok: true, f: <normalized mapped fields> }.
 // Schema and kind are already checked in main (the gate kind takes mainGate).
 function validatePayload(p) {
@@ -324,13 +395,67 @@ function validatePayload(p) {
     hard: cleanToken(timeouts.hard),
     publishBranch: cleanToken(p.publish_branch),
     runId: cleanToken(p.run_id),
+    endpoint: cleanToken(p.endpoint),
+    localOnly: p.local_only === true,
     brief,
     briefRef,
   };
   // run_id: real payloads always carry the round's run id (the ctl generates one when
   // none resolved). Without it the ctl cannot bind the receipt and will refuse the
   // pair there; the run itself is still well-formed, so this is NOT a decline.
+  // --- payload.endpoint: judged against THIS host's registry -------------------
+  // Three outcomes:
+  //   accept  — isLocalEndpointName(name, model) holds here: the NAME is relayed to
+  //             the rail as --endpoint (the rail's own data-class checks still run
+  //             against it; this relaying is never a bypass);
+  //   remap   — the name is unknown here but local_only is set and the payload's
+  //             model is served by exactly ONE local endpoint of this host: that
+  //             endpoint is used instead, with a note on stderr;
+  //   decline — anything else, with the known local endpoint NAMES on the task
+  //             (names only, never URLs or credentials).
+  // A CARRIED endpoint field that is not a usable token (a newline, whitespace only,
+  // an array, a number, …) is a decline, never a silent "not carried": the ctl asked
+  // for an endpoint, so dropping the field would dispatch the run somewhere its
+  // caller did not name. The raw value is never echoed back (it may carry junk).
+  if (p.endpoint !== null && p.endpoint !== undefined && p.endpoint !== '' && !cleanToken(p.endpoint)) {
+    return { ok: false, reason: 'endpoint field is present but malformed (a non-empty single-line string is required)' };
+  }
+  if (f.endpoint) {
+    if (!ENDPOINT_NAME_RE.test(f.endpoint)) {
+      return { ok: false, reason: 'endpoint must be a name, not an address' };
+    }
+    if (!isLocalEndpointName(f.endpoint, f.model)) {
+      if (f.localOnly && f.model) {
+        const served = localEndpointsForModel(f.model);
+        if (served.length === 1) {
+          process.stderr.write(`offload-intake: note: endpoint ${f.endpoint} unknown here; model ${f.model} is served by local endpoint ${served[0]}; using it\n`);
+          f.endpoint = served[0];
+          // The remap is only as good as the row it came from: re-judge the
+          // re-selected name with the SAME predicate — a stale pool row must
+          // not become an endpoint this host does not actually serve.
+          if (!isLocalEndpointName(f.endpoint, f.model)) {
+            return { ok: false, reason: notLocalReason(f.endpoint) };
+          }
+        } else {
+          return { ok: false, reason: notLocalReason(f.endpoint) };
+        }
+      } else {
+        return { ok: false, reason: notLocalReason(f.endpoint) };
+      }
+    }
+    // An endpoint name means something to the cc-shim runner and to the local rail
+    // spelling (`--runner local --endpoint <name>` is how the dispatch program is
+    // driven daily): both travel as given, any other runner is declined.
+    if (!f.runner || f.runner === 'auto') f.runner = 'cc-shim';
+    else if (f.runner !== 'cc-shim' && f.runner !== 'local') {
+      return { ok: false, reason: 'endpoint requires runner cc-shim or local' };
+    }
+  }
   return { ok: true, f };
+}
+
+function notLocalReason(endpoint) {
+  return `endpoint ${endpoint} is not a local endpoint on this host (known local endpoints: ${knownLocalEndpointNames().join(', ')})`;
 }
 
 // --- repo binding (never clone) -------------------------------------------------
@@ -381,6 +506,7 @@ function railArgs(f, promptFile) {
   const a = ['--branch', f.branch, '--base', f.base, '--prompt-file', promptFile];
   if (f.runner) a.push('--runner', f.runner);
   if (f.model) a.push('--model', f.model);
+  if (f.endpoint) a.push('--endpoint', f.endpoint);
   if (f.effort) a.push('--effort', f.effort);
   if (f.size) a.push('--size', f.size);
   if (f.wall) a.push('--timeout', f.wall);
@@ -441,6 +567,38 @@ function failPostRail(taskId, why) {
   process.stderr.write(`offload-intake: error: ${why}\n`);
 }
 let POST_RAIL_ERROR = '';
+
+// normalizeNonCommittedResult — bring a NON-committed rail result to the frozen
+// contract shape before upload (a committed result is shipped untouched). The rail's
+// precondition failures (die_precondition) emit `branch` as the requested-branch
+// STRING, but the ctl's validator requires branch/commit null on every non-committed
+// result — an un-normalized document would come back as offload_result_invalid
+// (bad:branch_not_null) and the remote reason would be masked a second time.
+//   branch, commit -> null (a non-committed result never carries either)
+//   runner, model  -> the rail's value when a non-empty string, else the payload's,
+//                     else "unknown"
+//   base           -> the rail's value when a string, else the payload's base
+//   files_changed / insertions / deletions -> the rail's number, else 0
+//   error          -> kept VERBATIM (never rewritten or truncated; a MISSING field
+//                     reads as null — String(undefined) would publish the literal
+//                     "undefined"; an object/array is stringified to its JSON form,
+//                     first 300 characters — String() would be "[object Object]")
+function normalizeNonCommittedResult(doc, f) {
+  const out = { ...doc };
+  out.branch = null;
+  out.commit = null;
+  const nonEmpty = (v) => (typeof v === 'string' && v.trim() ? v : null);
+  out.runner = nonEmpty(doc.runner) || nonEmpty(f.runner) || 'unknown';
+  out.model = nonEmpty(doc.model) || nonEmpty(f.model) || 'unknown';
+  out.base = typeof doc.base === 'string' ? doc.base : f.base;
+  for (const k of ['files_changed', 'insertions', 'deletions']) {
+    if (typeof doc[k] !== 'number') out[k] = 0;
+  }
+  if (doc.error === undefined) out.error = null;
+  else if (doc.error !== null && typeof doc.error === 'object') out.error = JSON.stringify(doc.error).slice(0, 300);
+  else if (typeof doc.error !== 'string') out.error = String(doc.error);
+  return out;
+}
 
 // --- ctl gate kind (hetero_ctl_gate) ----------------------------------------------
 // The ctl never runs its tip-verify / suite gates locally: it ships repo, commit and
@@ -807,6 +965,11 @@ function main() {
   // 6) publish: upload → terminal line → [offload:json] comment (this order)
   const resultFile = path.join(SCRATCH, 'result.json');
   let publishDoc = result || syntheticResult(f, rail.rc, resultRaw);
+  // A non-committed result is normalized to the frozen contract shape BEFORE upload
+  // (normalizeNonCommittedResult above); a committed result ships byte-identical.
+  if (publishDoc.status !== 'committed') {
+    publishDoc = normalizeNonCommittedResult(publishDoc, f);
+  }
   if (bundleStamp) publishDoc.offload_bundle = bundleStamp;
   fs.writeFileSync(resultFile, JSON.stringify(publishDoc) + '\n');
 

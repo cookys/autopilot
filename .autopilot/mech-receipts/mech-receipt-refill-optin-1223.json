@@ -1,0 +1,88 @@
+{
+  "plan": "autopilot:project/plans/2026-12-23-refill-optin-1223.md@27273c25d9240c0f3f8e33ea007e3d742fba2dc0#refill-optin-1223",
+  "plan_base_sha": "27273c25d9240c0f3f8e33ea007e3d742fba2dc0",
+  "trio_artifact": "trio-refill-optin-1223.json",
+  "pm_ruling": "01MAGR7MPV81J5WDH39XYFGMMM",
+  "note": "PM ruling 01MAGR7MPV81J5WDH39XYFGMMM: one single-seat SHIP-AS-IS review (of 757760d0016d81b5048e8327d9254e176b0c237c) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "refill-optin-1223",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "757760d0016d81b5048e8327d9254e176b0c237c",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=all 5 diffed files (hooks/tests/dispatch-refill-branch.test.sh, hooks/tests/dispatch-refill-redrive.test.sh, scripts/refill-replay.sh, scripts/tests/refill-claim-mustfix.test.sh, scripts/tests/refill-resident-d2.test.sh) against spec rules 1-5, mutation guards, JSON/shell quoting, no-version-bump, and platforms mirror parity; evidence=case1m and case5 copy scripts/lib, mutate dispatch-eligibility.js, and verify cmp -s difference before running mutants; redrive removes --branch feat/x from seed_row without altering assertions; refill-claim-mustfix, refill-resident-d2, and refill-replay.sh add valid JSON refill_ok/approvals stubs and --target admission responses with proper heredoc escaping, no real timers or fleet calls, no assertions weakened or deleted, no dispatch production logic modified, and scripts/refill-replay.sh mirror is reported identical (ticket-run-refill-trigger omission is compatible with spec rule 4 and verified by the concurrent host test run); conclusion=the diff satisfies the frozen spec with no concrete in-scope MUST-FIX defects remaining",
+      "raw_log": "/fast/seats-user/tmp/t1222/dispatch-review-log-7mJnNK",
+      "error": null,
+      "usage": {
+        "total_tokens": 36986,
+        "input_tokens": 6010,
+        "output_tokens": 30976,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "ca5e30578b28845706780c99326382896bb71fcb7aeff6433f064f1434a718b5",
+      "head_sha": "757760d0016d81b5048e8327d9254e176b0c237c",
+      "read_sha": "757760d0016d81b5048e8327d9254e176b0c237c"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-refill.sh",
+      "mode": "100644",
+      "before": "08976cb389b69bb193c995e8d451261a6d2a8d18",
+      "after": "4876c1c8bf7c9a2bf4379930363caa40953dc33b"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "f3e0314f73d0c6ee8a8ccbdd5e5e9aae48d3033a",
+      "after": "d93196e0f8814b85494650d2a701b39af998aabb"
+    },
+    {
+      "path": "scripts/lib/dispatch-eligibility.js",
+      "mode": "100644",
+      "before": "2889f45befa441b0eaa1e1ca30df8dc6c9ce99bc",
+      "after": "1c5a482d4f1918f7df2a45b8ca06d6cf3937b113"
+    },
+    {
+      "path": "scripts/lib/refill-optin.js",
+      "mode": "100644",
+      "before": null,
+      "after": "ee7cb763a028a8b8d264bf01a270f21329b23eff"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "f50502d0e0786aeb5af3e2085ec3815b2fec0ad0",
+      "after": "926926db5c7e27ec0277b54b40e47f57fcd2388a"
+    },
+    {
+      "path": "scripts/refill-replay.sh",
+      "mode": "100644",
+      "before": "602239a6b3da3eee41e6bd4982579547dc3aa9d8",
+      "after": "27788993b222b57a9b339c436aa2042c236d6708"
+    },
+    {
+      "path": "scripts/refill-sweep.sh",
+      "mode": "100755",
+      "before": "780416764fe5704478a04a7dae92de1f5aa374e7",
+      "after": "94631435d41fd182cdcf9dc535efbc4492f148ca"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "1cbcdc1f3b4c28ce5cffb3a9b9036b6ac3132ab6",
+      "after": "85897a08bc355389d334e1b26f606644cac68669"
+    }
+  ]
+}

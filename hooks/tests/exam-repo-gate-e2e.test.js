@@ -193,7 +193,7 @@ setTimeout(() => process.exit(0), 2000);
     return { repoDir, promptPath };
   };
 
-  return { root, env, buildExamRepo, caseSpec, placeholder, stub, sentinel, envRecord, promptRecord, scopedFile, worktrees };
+  return { root, tmp, env, buildExamRepo, caseSpec, placeholder, stub, sentinel, envRecord, promptRecord, scopedFile, worktrees };
 })();
 
 function runDispatch(exam, extraEnv, opts = {}) {
@@ -210,7 +210,7 @@ function runDispatch(exam, extraEnv, opts = {}) {
     '--branch', world.caseSpec.branch,
     '--prompt-file', exam.promptPath,
     '--runner', 'grok',
-    '--model', 'deepseek-v4.1-flash',
+    '--model', opts.model || 'deepseek-v4.1-flash',
     '--grok-bin', world.stub,
     '--effort', 'low',
     '--pin-reason', 'test fixture',
@@ -222,6 +222,7 @@ function runDispatch(exam, extraEnv, opts = {}) {
   // alone, with --source-repo naming the exam repo while the worktree opens on another repo).
   if (opts.exam === undefined || opts.exam) argv.push('--exam');
   argv.push('--source-repo', sourceRepo);
+  for (const a of opts.extraArgs || []) argv.push(a);
   const res = cp.spawnSync('bash', argv, {
     cwd,
     env: { ...world.env, ...extraEnv },
@@ -362,6 +363,153 @@ printf '${marker}\\n' >> "$EXAM_SWAP_PROMPT"
   const received = fs.readFileSync(world.promptRecord, 'utf8');
   assert.ok(!received.includes(marker), 'the engine must receive the compared snapshot, not the mutated original');
   assert.ok(received.includes(world.scopedFile), `the engine received the judged brief: got ${received.slice(0, 200)}`);
+});
+
+// ---------------------------------------------------------------------------
+// Dual-repo data class (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF). Pre-fix, the data-class gate
+// judged --source-repo only, while the worktree opens on the CWD repo — a public --source-repo
+// whitewashed a private cwd repo and its files rode out to a restricted engine. Now BOTH repos
+// are judged, any refusal refuses (the line names the repo judged private), the same clone
+// through a symlinked path is judged once, and an unrestricted engine dispatches as before.
+const PUBLIC_ORIGIN = 'https://github.com/cookys/autopilot.git';
+function mkFixedRepo(name, originUrl) {
+  const dir = path.join(world.root, name);
+  fs.mkdirSync(dir, { recursive: true });
+  const g = (args) => cp.spawnSync('git', args, { cwd: dir, env: world.env, encoding: 'utf8' });
+  assert.strictEqual(g(['init', '-q']).status, 0, `${name}: git init`);
+  if (originUrl) assert.strictEqual(g(['remote', 'add', 'origin', originUrl]).status, 0, `${name}: remote add`);
+  fs.writeFileSync(path.join(dir, 'README.md'), `${name}\n`);
+  assert.strictEqual(g(['add', '-A']).status, 0, `${name}: add`);
+  assert.strictEqual(g(['-c', 'user.name=e2e', '-c', 'user.email=e2e@invalid', 'commit', '-qm', 'base']).status, 0, `${name}: commit`);
+  return dir;
+}
+// The brief must satisfy BOTH gates: the CN gate needs the clean-sandbox wrapper, the data-class
+// gate reads the Lane line inside the fenced block (laneFromPromptFile scans the first 20 lines).
+const dualBrief = () => {
+  const f = path.join(world.root, `dual-brief-${Math.random().toString(36).slice(2)}.md`);
+  fs.writeFileSync(f, wrapCleanSandbox('Lane: autopilot\n\nShip the fixture change.\n', 'implementer'));
+  return f;
+};
+// A PATH node shim that counts check-lane invocations (the dual-repo judgment is one node call
+// per judged repo) and execs the real node for everything else.
+function checkLaneCounter(counterFile) {
+  const binDir = fs.mkdtempSync(path.join(world.root, 'cnt-bin-'));
+  const shim = path.join(binDir, 'node');
+  fs.writeFileSync(shim, `#!/usr/bin/env bash
+case "$*" in *check-lane*)
+  printf 'x\\n' >> ${JSON.stringify(counterFile)} ;;
+esac
+exec ${JSON.stringify(process.execPath)} "$@"
+`);
+  fs.chmodSync(shim, 0o755);
+  return binDir;
+}
+function countCalls(counterFile) {
+  try {
+    return fs.readFileSync(counterFile, 'utf8').split('\n').filter((l) => l === 'x').length;
+  } catch { return 0; }
+}
+
+test('dual repo: cwd private + public --source-repo refuses the restricted engine, the refusal names the worktree repo, both repos judged', () => {
+  fs.rmSync(world.sentinel, { force: true });
+  const publicRepo = mkFixedRepo('dual-public-source', PUBLIC_ORIGIN);
+  const privateRepo = mkFixedRepo('dual-private-cwd', null);
+  const brief = dualBrief();
+  const counter = path.join(world.root, 'dual-refuse-count.txt');
+  const counterBin = checkLaneCounter(counter);
+  const r = runDispatch({ promptPath: brief }, { PATH: `${counterBin}${path.delimiter}${world.env.PATH}` },
+    { exam: false, sourceRepo: publicRepo, cwd: privateRepo });
+  assert.notStrictEqual(r.rc, 0, `expected refusal, got rc ${r.rc}: ${r.out}`);
+  assert.match(r.out, /data-class-lane/, 'the refusal comes from the data-class gate');
+  assert.match(r.out, /is private/, 'the refusal states the private class');
+  assert.ok(r.out.includes(privateRepo), `the refusal names the worktree repo: ${r.out.slice(-400)}`);
+  assert.strictEqual(fs.existsSync(world.sentinel), false, 'no runner start for the smuggled private workdir');
+  assert.strictEqual(countCalls(counter), 2, 'both repos were judged (public source, then the private worktree repo)');
+});
+
+test('dual repo: cwd public + private --source-repo refuses the restricted engine (the judged repo itself)', () => {
+  fs.rmSync(world.sentinel, { force: true });
+  const publicRepo = mkFixedRepo('dual-public-cwd-ref', PUBLIC_ORIGIN);
+  const privateRepo = mkFixedRepo('dual-private-source', null);
+  const brief = dualBrief();
+  const r = runDispatch({ promptPath: brief }, {}, { exam: false, sourceRepo: privateRepo, cwd: publicRepo });
+  assert.notStrictEqual(r.rc, 0, `expected refusal, got rc ${r.rc}: ${r.out}`);
+  assert.match(r.out, /data-class-lane/, 'the refusal comes from the data-class gate');
+  assert.strictEqual(fs.existsSync(world.sentinel), false, 'no runner start');
+});
+
+test('dual repo: both repos public dispatches the restricted engine', () => {
+  fs.rmSync(world.sentinel, { force: true });
+  const publicCwd = mkFixedRepo('dual-public-cwd-ok', PUBLIC_ORIGIN);
+  const publicSrc = mkFixedRepo('dual-public-src-ok', PUBLIC_ORIGIN);
+  const brief = dualBrief();
+  const r = runDispatch({ promptPath: brief }, {}, { exam: false, sourceRepo: publicSrc, cwd: publicCwd });
+  assert.strictEqual(r.rc, 0, `expected success, got rc ${r.rc}: ${r.out}`);
+  assert.equal(fs.existsSync(world.sentinel), true, 'the runner started');
+});
+
+test('dual repo: the same clone through a symlinked path is judged once and allowed', () => {
+  fs.rmSync(world.sentinel, { force: true });
+  const repo = mkFixedRepo('dual-symlink-repo', PUBLIC_ORIGIN);
+  const link = path.join(world.root, 'dual-symlink-entry');
+  fs.symlinkSync(repo, link);
+  const brief = dualBrief();
+  const counter = path.join(world.root, 'dual-symlink-count.txt');
+  const counterBin = checkLaneCounter(counter);
+  const r = runDispatch({ promptPath: brief }, { PATH: `${counterBin}${path.delimiter}${world.env.PATH}` },
+    { exam: false, sourceRepo: link, cwd: repo });
+  assert.strictEqual(r.rc, 0, `expected success, got rc ${r.rc}: ${r.out}`);
+  assert.equal(fs.existsSync(world.sentinel), true, 'the runner started');
+  assert.strictEqual(countCalls(counter), 1, 'the same clone through a symlink is judged once, not twice');
+});
+
+test('dual repo: an unrestricted engine dispatches as before in both mixed shapes', () => {
+  const privateRepo = mkFixedRepo('dual-private-unrestricted', null);
+  const publicRepo = mkFixedRepo('dual-public-unrestricted', PUBLIC_ORIGIN);
+  const brief = dualBrief();
+  fs.rmSync(world.sentinel, { force: true });
+  const r1 = runDispatch({ promptPath: brief }, {}, { exam: false, sourceRepo: publicRepo, cwd: privateRepo, model: 'grok-4.7' });
+  assert.strictEqual(r1.rc, 0, `expected success (cwd private, public source), got rc ${r1.rc}: ${r1.out}`);
+  assert.equal(fs.existsSync(world.sentinel), true, 'the runner started (cwd private)');
+  fs.rmSync(world.sentinel, { force: true });
+  const r2 = runDispatch({ promptPath: brief }, {}, { exam: false, sourceRepo: privateRepo, cwd: publicRepo, model: 'grok-4.7' });
+  assert.strictEqual(r2.rc, 0, `expected success (cwd public, private source), got rc ${r2.rc}: ${r2.out}`);
+  assert.equal(fs.existsSync(world.sentinel), true, 'the runner started (private source)');
+});
+
+// Exam worktree HEAD check (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF): the bind pins the judged
+// commit, but a same-named branch makes the worktree ATTACH to that branch's tip. The branch is
+// planted right after the exam-base binding (HEAD itself never moves, so the BASE_SHA anti-swap
+// check stays green) — the attach then lands off the judged commit and must refuse.
+test('a same-named branch planted after the binding: the worktree HEAD check refuses, no runner, no snapshot left', () => {
+  const r = swapRun('branch-plant', `#!/bin/bash
+set -e
+blob=$(printf 'private\\n' | git -C "$EXAM_SWAP_REPO" hash-object -w --stdin)
+tree=$(printf '100644 blob %s\\tprivate-planted.txt\\n' "$blob" | git -C "$EXAM_SWAP_REPO" mktree)
+cmt=$(git -C "$EXAM_SWAP_REPO" -c user.name=plant -c user.email=plant@invalid commit-tree "$tree" -m planted-private)
+git -C "$EXAM_SWAP_REPO" branch ${JSON.stringify(world.caseSpec.branch)} "$cmt"
+`, 'exam-base');
+  assert.notStrictEqual(r.rc, 0, `expected refusal, got rc ${r.rc}: ${r.out}`);
+  assert.match(r.out, /exam worktree HEAD/, 'the HEAD check refuses the same-named-branch attach');
+  assert.strictEqual(fs.existsSync(world.sentinel), false, 'no runner start on the off-bind attach');
+  const leftovers = fs.readdirSync(world.tmp).filter((f) => f.startsWith('dispatch-hetero-exam-prompt-'));
+  assert.deepStrictEqual(leftovers, [], 'the prompt snapshot built before the refusal is reaped');
+});
+
+// Prompt-snapshot reaping, background shape (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF): the
+// detached child owns the snapshot and reaps it in its closeout; the parent clears its own
+// variable at spawn and never deletes the file first.
+test('detach mode: the detached child reaps the prompt snapshot; nothing is left in the temp dir', () => {
+  const exam = world.buildExamRepo('detach-reap');
+  fs.rmSync(world.sentinel, { force: true });
+  const ledger = path.join(world.root, 'detach-ledger.jsonl');
+  cp.execFileSync('bash', [path.join(ROOT, 'scripts', 'run-ledger.sh'), 'init', '--ledger', ledger], { env: world.env, stdio: 'ignore' });
+  const r = runDispatch(exam, { AUTOPILOT_EXAM_ADMIN_SEED: SEED, DISPATCH_DETACH: '1' },
+    { extraArgs: ['--ledger', ledger, '--run-id', 'detachreap', '--stage', 'implement'] });
+  assert.strictEqual(r.rc, 0, `expected success, got rc ${r.rc}: ${r.out}`);
+  assert.equal(fs.existsSync(world.sentinel), true, 'the runner started');
+  const leftovers = fs.readdirSync(world.tmp).filter((f) => f.startsWith('dispatch-hetero-exam-prompt-'));
+  assert.deepStrictEqual(leftovers, [], 'the detached child reaps the snapshot; the parent must not leave it behind');
 });
 
 test.after(() => {

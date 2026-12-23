@@ -11,6 +11,13 @@ pin_fake_build_host
 
 SCAN="$REPO_ROOT/scripts/lib/outbound-secret-scan.js"
 export AUTOPILOT_OUTBOUND_SCAN_ALLOW="$TEST_TMP/allow-none"   # absent file: empty allowlist
+# This host has no user namespaces, so the bwrap probe in nonclaude-home-deny.sh
+# fails (before the scan in dispatch-hetero.sh, after it in dispatch-review.sh).
+# That refusal happens instead of / before the stub runner is invoked, so the
+# sentinel files the dispatch tests assert on are never created and the hetero
+# reason never names the outbound_secret category. Disable the deny sandbox
+# for this test file: the tests exercise the secret scan itself, not the sandbox.
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 
 rep() { head -c "$2" < /dev/zero | tr '\0' "$1"; }   # rep CHAR COUNT
 

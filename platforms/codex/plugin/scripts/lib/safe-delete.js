@@ -16,8 +16,47 @@
 //      failure all count as not clean.
 //   3. unused: .autopilot-worktree.lock is not held and no process cwd, exe,
 //      open fd or mapped file is inside the directory. An unreadable process is
-//      treated as possibly using it; a vanished one (ENOENT/ESRCH) is not.
-//      Kernel threads (no exe, empty cmdline) are skipped.
+//      not one bucket: kernel threads (stat flags PF_KTHREAD) are skipped; a
+//      process of another uid (neither 0 nor ours) is excluded only when a
+//      real-path ancestor of the target is owned by us with group/other
+//      permissions 0 and no extra ACL, and only after a mountinfo check:
+//      that process's mountinfo is compared with this process's (no nsId
+//      premise — another account's nsId is unreadable), so a mount on the
+//      same device whose filesystem-internal root is the target, inside
+//      it, or above it keeps the target even under a private ancestor; an
+//      unreadable or unparsable mountinfo on either side, or an alias row
+//      in this process's own mountinfo (same device, overlapping root,
+//      different mount point), is unknown. A process of another account
+//      that already has its working directory inside the target and is
+//      unreadable cannot be seen by this tool (known limitation). A root
+//      or own-uid process is excluded
+//      only when a caller-supplied read-only root query confirms it does not
+//      use the target (no query, failure, timeout, malformed output or
+//      incomplete coverage all keep it unknown, with needsRootQuery so the
+//      reason reports `needs_root_query`); when the only blocker is such an
+//      unreadable process, reasons report `needs_root_query` and the output
+//      carries `needs_root_query` with the target's full path. The root query
+//      is one batch per judgment: the command named by the
+//      `safe_delete.root_query_command` config key receives the target's
+//      symlink-resolved absolute path NUL-separated on stdin (at most 200
+//      per batch, 20 s) and answers one JSON line per directory; unset means
+//      no query. deleteWorktree judges on a fresh process scan, then —
+//      before removing — re-scans the process table and re-checks
+//      cleanliness and use on the same context, reusing the cached
+//      root-query verdict instead of asking again; a root or own-uid
+//      process that only the re-scan sees is unknown, since the query
+//      never saw it. A
+//      process whose mountinfo read fails with ENOENT/ESRCH and whose
+//      process directory is gone is treated as not using the target; other
+//      read errors stay unknown. A readable process in a different mount
+//      namespace keeps the target when a mount on the same device has a
+//      filesystem-internal root equal to, under, or above the target's
+//      (computed from this process's own mountinfo), or when its mount
+//      point sits at or inside the target; rows copied from this
+//      process's mountinfo are skipped. An unreadable or unparsable
+//      mountinfo on either side, or a
+//      target that cannot be converted, is unknown. blockers lists the keeping
+//      processes (pid, uid, category).
 // Idle days, ticket status and marker contents are never consulted.
 //
 // CLI (judge only, never deletes):
@@ -30,12 +69,18 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { cleanGitEnv } = require('../../src/status/git-env');
+const { configPath } = require('./config-path.js');
 
 const SCHEMA = 'autopilot.safe-delete/1';
 const ROOT_WHITELIST = new Set(['.autopilot-worktree', '.autopilot-worktree.lock']);
 const DEFAULT_BUILD_JUNK = ['target/', '.target-local/', '.scratch/', 'node_modules/', '.local/state/'];
 const UNMERGED_LIMIT = 20;
 const GONE_CODES = new Set(['ENOENT', 'ESRCH']);
+const PF_KTHREAD = 0x00200000;
+const ROOT_QUERY_TIMEOUT_MS = 20000;
+const ROOT_QUERY_BATCH = 200;
+const ROOT_QUERY_CONFIG_KEY = 'safe_delete.root_query_command';
+const BLOCKER_LIMIT = 5;
 const PROTECTED_BRANCHES = new Set(['develop', 'main']);
 const REASON_CODES = new Set([
   'not_merged',
@@ -45,10 +90,14 @@ const REASON_CODES = new Set([
   'status_unknown',
   'in_use',
   'use_unknown',
+  'partial_removal',
+  'needs_root_query',
   'parent_repo_missing',
   'git_metadata_missing',
   'checked_out',
   'main_worktree',
+  'head_changed',
+  'head_unknown',
 ]);
 
 function gitEnv(opts = {}) {
@@ -72,7 +121,10 @@ function git(cwd, args, opts = {}) {
     '-c', 'core.fsmonitor=false',
     '-c', 'core.hooksPath=/dev/null',
   ];
-  const r = spawnSync('git', [...prefix, '-C', cwd, ...args], {
+  const extraConfigs = Array.isArray(opts.configs)
+    ? opts.configs.flatMap((pair) => ['-c', pair])
+    : [];
+  const r = spawnSync('git', [...prefix, '-C', cwd, ...extraConfigs, ...args], {
     encoding: 'utf8',
     env,
     timeout: opts.timeout || 30000,
@@ -95,6 +147,16 @@ function createContext(opts = {}) {
   return {
     procRoot: opts.procRoot || '/proc',
     procSnapshot: opts.procSnapshot || null,
+    rootQueryCommand: opts.rootQueryCommand || null,
+    rootQueryResults: opts.rootQueryResults || new Map(),
+    rootQueryPids: opts.rootQueryPids || null,
+    rootQueryBatchCache: new Map(),
+    rootQueryCommandCache: new Map(),
+    configFile: opts.configFile || null,
+    // Test seam for removeWorktreeUnderLock: production default is 60000,
+    // tests inject a short value so a hanging git shim times out fast.
+    // Not a judgment bypass: it never changes what is deletable.
+    removeTimeoutMs: opts.removeTimeoutMs || 60000,
     remoteCache: new Map(),
     defaultBranchCache: new Map(),
     junkCache: new Map(),
@@ -104,6 +166,12 @@ function createContext(opts = {}) {
 function normalizeCtx(ctx) {
   if (!ctx || typeof ctx !== 'object') return createContext();
   if (!ctx.procRoot) ctx.procRoot = '/proc';
+  if (!Object.prototype.hasOwnProperty.call(ctx, 'rootQueryCommand')) ctx.rootQueryCommand = null;
+  if (!Object.prototype.hasOwnProperty.call(ctx, 'rootQueryPids')) ctx.rootQueryPids = null;
+  if (!(ctx.rootQueryResults instanceof Map)) ctx.rootQueryResults = new Map();
+  if (!(ctx.rootQueryBatchCache instanceof Map)) ctx.rootQueryBatchCache = new Map();
+  if (!(ctx.rootQueryCommandCache instanceof Map)) ctx.rootQueryCommandCache = new Map();
+  if (!Object.prototype.hasOwnProperty.call(ctx, 'configFile')) ctx.configFile = null;
   if (!(ctx.remoteCache instanceof Map)) ctx.remoteCache = new Map();
   if (!(ctx.defaultBranchCache instanceof Map)) ctx.defaultBranchCache = new Map();
   if (!(ctx.junkCache instanceof Map)) ctx.junkCache = new Map();
@@ -120,7 +188,16 @@ function dedupeReasons(reasons) {
 }
 
 function finish(result, reasons) {
-  result.reasons = dedupeReasons(reasons);
+  const deduped = dedupeReasons(reasons);
+  // `needs_root_query` is only the sole reason when it is the one thing
+  // blocking the deletion. With any other reason present it falls back to
+  // the generic `use_unknown` and carries no needs_root_query list.
+  if (deduped.includes('needs_root_query') && deduped.length > 1) {
+    result.reasons = dedupeReasons(deduped.map((r) => (r === 'needs_root_query' ? 'use_unknown' : r)));
+    delete result.needs_root_query;
+  } else {
+    result.reasons = deduped;
+  }
   result.deletable = result.reasons.length === 0;
   return result;
 }
@@ -563,8 +640,17 @@ function checkClean(worktree, ctx) {
   const flags = indexFlagsDirty(worktree);
   if (flags.unknown) reasons.push('status_unknown');
   if (flags.dirty) reasons.push('dirty');
-  const status = git(worktree, ['status', '--porcelain=v1', '--ignored=traditional', '--untracked-files=all', '-z'], { raw: true });
+  const status = git(worktree, ['status', '--porcelain=v1', '--ignored=traditional', '--untracked-files=all', '-z'], {
+    raw: true,
+    configs: ['advice.graftFileDeprecated=false'],
+    env: { ...process.env, LC_ALL: 'C' },
+  });
   if (status.status !== 0) {
+    reasons.push('status_unknown');
+  } else if (/could not open (?:directory|file)|Permission denied/i.test(status.stderr || '')) {
+    // git reports an unreadable entry on stderr and still exits 0 with an
+    // empty stdout; treating that as clean would delete a tree whose
+    // contents were never inspected. Any other warning stays non-blocking.
     reasons.push('status_unknown');
   } else {
     const patterns = buildJunkPatterns(worktree, ctx);
@@ -613,6 +699,170 @@ function readFakeErr(procRoot, pidName, kind) {
   return err;
 }
 
+// Read a process's `stat` once and extract only the fields rule 1 and the uid
+// split need. Returns null when unreadable or malformed (never a guess: a
+// missing flags field cannot prove a kernel thread). For a fake proc root, a
+// `<pid>/stat.err` injects a read failure the same way the other legs do.
+function readProcStat(procRoot, name) {
+  try {
+    const fake = readFakeErr(procRoot, name, 'stat');
+    if (fake) throw fake;
+    const text = fs.readFileSync(path.join(procRoot, name, 'stat'), 'utf8');
+    const close = text.lastIndexOf(')');
+    if (close < 0) return null;
+    const fields = text.slice(close + 2).trim().split(/\s+/);
+    if (fields.length < 8) return null;
+    const state = fields[0];
+    const ppid = Number(fields[1]);
+    const flags = Number(fields[6]);
+    if (!Number.isSafeInteger(ppid) || !Number.isSafeInteger(flags) || flags < 0) return null;
+    return { state, ppid, flags, kthread: (flags & PF_KTHREAD) !== 0 };
+  } catch {
+    return null;
+  }
+}
+
+// Whether a pid from a re-scan is still present, still gone, or cannot be
+// told apart. A missing process directory (or a stat read that fails with
+// ENOENT/ESRCH) is 'gone'; a readable stat is 'present'; anything else
+// (other read errors, a malformed stat) is 'unknown' and must be treated
+// as still present by the caller.
+function procPresence(procRoot, name) {
+  if (!fs.existsSync(path.join(procRoot, name))) return 'gone';
+  try {
+    const fake = readFakeErr(procRoot, name, 'stat');
+    if (fake) throw fake;
+    const text = fs.readFileSync(path.join(procRoot, name, 'stat'), 'utf8');
+    const close = text.lastIndexOf(')');
+    if (close < 0) return 'unknown';
+    const fields = text.slice(close + 2).trim().split(/\s+/);
+    if (fields.length < 20) return 'unknown';
+    const startTime = Number(fields[19]);
+    if (!Number.isSafeInteger(startTime) || startTime < 0) return 'unknown';
+    return { state: 'present', startTime };
+  } catch (e) {
+    return isGone(codeOf(e)) ? 'gone' : 'unknown';
+  }
+}
+
+// The process's start-time field (field 22 of the post-comm slice, index
+// 19 after `)`), or null when unreadable or malformed. A fake proc root
+// injects a read failure through `<pid>/stat.err` exactly like
+// readProcStat, so a re-read sees the same injected failure.
+function readProcStartTime(procRoot, name) {
+  const presence = procPresence(procRoot, name);
+  return presence && presence.state === 'present' ? presence.startTime : null;
+}
+
+// uid from `<pid>/status` (real, effective). null when unreadable or the
+// Uid: line is missing or malformed — an unknown uid is never treated as
+// "another account". `status.err` injects a failure in fake trees.
+function readProcUids(procRoot, name) {
+  try {
+    const fake = readFakeErr(procRoot, name, 'status');
+    if (fake) throw fake;
+    const text = fs.readFileSync(path.join(procRoot, name, 'status'), 'utf8');
+    const m = /^Uid:\s+(\d+)\s+(\d+)/m.exec(text);
+    if (!m) return null;
+    const real = Number(m[1]);
+    const eff = Number(m[2]);
+    if (!Number.isSafeInteger(real) || !Number.isSafeInteger(eff)) return null;
+    return { real, eff };
+  } catch {
+    return null;
+  }
+}
+
+// The process's own mount-namespace identity (device/inode of
+// `<pid>/ns/mnt`), or null when unreadable. Comparing against ours tells
+// whether rule 4 applies at all. A fake proc tree has no `ns/mnt` file;
+// a `<pid>/ns` directory stands in for a namespace identity, keyed by
+// that directory's dev:ino so two fake pids sharing one `ns` dir share a
+// namespace and different dirs do not.
+function readNsId(procRoot, name) {
+  try {
+    const fake = readFakeErr(procRoot, name, 'ns');
+    if (fake) throw fake;
+    const st = fs.statSync(path.join(procRoot, name, 'ns', 'mnt'));
+    return `${st.dev}:${st.ino}`;
+  } catch {
+    if (procRoot !== '/proc') {
+      try {
+        const st = fs.statSync(path.join(procRoot, name, 'ns'));
+        if (st.isDirectory()) return `fake:${st.dev}:${st.ino}`;
+      } catch { /* no namespace identity */ }
+    }
+    return null;
+  }
+}
+
+function readOwnNsId(procRoot) {
+  try {
+    const st = fs.statSync(path.join(procRoot, 'self', 'ns', 'mnt'));
+    return `${st.dev}:${st.ino}`;
+  } catch {
+    if (procRoot !== '/proc') {
+      try {
+        const st = fs.statSync(path.join(procRoot, 'self', 'ns'));
+        if (st.isDirectory()) return `fake:${st.dev}:${st.ino}`;
+      } catch { /* no own namespace identity */ }
+    }
+    return null;
+  }
+}
+
+// mountinfo lines for the process, parsed per proc(5) to
+// { dev, root, mountPoint, options }. A line is: id, parent, major:minor
+// device, root (path inside the filesystem), mount point, mount options,
+// zero or more optional fields, '-', filesystem type, source, super
+// options. The root and mount point are unescaped (octal escapes, e.g.
+// \040 for a space). Namespace pseudo-file rows (root like
+// `net:[4026531833]`, a namespace inode rather than a path inside a
+// filesystem) are skipped: they describe no bind of a directory. Any
+// other line that does not parse makes the whole file unusable: null is
+// returned so the caller stays unknown instead of silently skipping a
+// row. A read failure returns `{ error }` carrying the code so the caller
+// can tell a vanished process (ENOENT/ESRCH, when its directory is gone)
+// from any other unreadable leg; an unparsable file stays plain null.
+function readMountinfo(procRoot, name) {
+  let text;
+  try {
+    const fake = readFakeErr(procRoot, name, 'mountinfo');
+    if (fake) throw fake;
+    text = fs.readFileSync(path.join(procRoot, name, 'mountinfo'), 'utf8');
+  } catch (e) {
+    return { error: codeOf(e) };
+  }
+  const out = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const sep = line.indexOf(' - ');
+    if (sep < 0) return null;
+    const head = line.slice(0, sep).trim().split(/\s+/);
+    const tail = line.slice(sep + 3).trim().split(/\s+/);
+    // head: id parent dev root mountpoint options [optional...]
+    // tail: type source superoptions (at least two fields)
+    if (head.length < 6 || tail.length < 2) return null;
+    if (!/^\d+:\d+$/.test(head[2])) return null;
+    // A namespace pseudo-file row: root is `name:[<inode>]`, not a
+    // filesystem-internal path. Skip it; any other non-slash root
+    // still makes the whole file unparsable.
+    if (/^[a-z_]+:\[\d+\]$/.test(head[3])) continue;
+    if (!head[3].startsWith('/') || !head[4].startsWith('/')) return null;
+    out.push({
+      dev: head[2],
+      root: unescapeMountField(head[3]),
+      mountPoint: unescapeMountField(head[4]),
+      options: head[5].split(','),
+    });
+  }
+  return out;
+}
+
+function unescapeMountField(value) {
+  return String(value || '').replace(/\\([0-7]{3})/g, (_, oct) => String.fromCharCode(Number.parseInt(oct, 8)));
+}
+
 function codeOf(err) {
   return (err && err.code) || 'UNKNOWN';
 }
@@ -659,20 +909,23 @@ function scanProcesses(procRoot = '/proc', opts = {}) {
     snapshot.unknownCode = 'EMPTY_PROC';
     return snapshot;
   }
+  // One stat read per pid, shared by the zombie check, the kernel-thread
+  // rule and the uid split. A missing stat is not by itself unknown: the
+  // path legs still decide (a fake tree may omit stat entirely).
   for (const name of numeric) {
     const pid = Number(name);
-    try {
-      const stat = fs.readFileSync(path.join(procRoot, name, 'stat'), 'utf8');
-      const close = stat.lastIndexOf(')');
-      if (close >= 0) {
-        const state = stat.slice(close + 2).trim().split(/\s+/)[0];
-        if (state === 'Z' || state === 'X' || state === 'x') continue;
-      }
-    } catch { /* fake trees may omit stat; continue with the other legs */ }
+    const stat = readProcStat(procRoot, name);
+    if (stat && (stat.state === 'Z' || stat.state === 'X' || stat.state === 'x')) continue;
+    // Rule 1: a kernel thread never occupies a directory. Only a valid flags
+    // field may prove it; unreadable or malformed stat falls through.
+    if (stat && stat.kthread) continue;
+    const uids = readProcUids(procRoot, name);
     const paths = [];
     let unreadable = null;
     let hasExe = false;
     let cmdlineEmpty = false;
+    let nsId = readNsId(procRoot, name);
+    if (nsId === null && procRoot !== '/proc') nsId = null; // fake trees may omit ns entirely
 
     try {
       const fake = readFakeErr(procRoot, name, 'cwd');
@@ -743,13 +996,23 @@ function scanProcesses(procRoot = '/proc', opts = {}) {
       if (!isGone(code)) unreadable = unreadable || code;
     }
 
-    if (unreadable) {
-      snapshot.unknown = true;
-      if (!snapshot.unknownCode) snapshot.unknownCode = unreadable;
-    }
-    if (!unreadable && !hasExe && cmdlineEmpty && paths.length === 0) continue; // kernel thread
-    snapshot.processes.push({ pid, paths });
+    // An unreadable or empty-stat entry is carried, not decided here: the
+    // classification in processUsesDir splits it by uid, flags and mount
+    // namespace. Only a process with nothing at all and no unreadable leg
+    // (the legacy kernel-thread shape: no exe, empty cmdline, no paths) is
+    // dropped outright.
+    if (!unreadable && !hasExe && cmdlineEmpty && paths.length === 0 && !stat) continue;
+    snapshot.processes.push({
+      pid,
+      paths,
+      unreadable: unreadable || null,
+      uids,
+      stat,
+      startTime: readProcStartTime(procRoot, name),
+      nsId,
+    });
   }
+  snapshot.ownNsId = readOwnNsId(procRoot);
   return snapshot;
 }
 
@@ -760,6 +1023,18 @@ function ensureProcSnapshot(ctx) {
       selfPid: process.pid,
     });
   }
+  return ctx.procSnapshot;
+}
+
+// A second, fresh process scan for the check-before-delete re-check (rule
+// 6). The fresh snapshot replaces the cached one so every later leg of the
+// same call judges the same table; a process that entered the target
+// between the first judgment and this one blocks the deletion.
+function refreshProcSnapshot(ctx) {
+  ctx.procSnapshot = scanProcesses(ctx.procRoot, {
+    ownLock: ctx.ownLock || null,
+    selfPid: process.pid,
+  });
   return ctx.procSnapshot;
 }
 
@@ -774,22 +1049,519 @@ function targetPrefixes(dir) {
   return [...out];
 }
 
-function processUsesDir(dir, snapshot) {
-  if (!snapshot) return { unknown: true, pids: [] };
-  const prefixes = targetPrefixes(dir);
-  const pids = [];
-  for (const proc of snapshot.processes) {
-    for (const raw of proc.paths) {
-      const p = raw.replace(/\/+$/, '');
-      if (!p || p === '/') continue;
-      if (prefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`))) {
-        pids.push(proc.pid);
-        break;
+function pathUnderOrEqual(p, prefix) {
+  // Prefix `/` is the root: every absolute path is under it (`//` never
+  // matches, so the plain `${prefix}/` check would always be false).
+  if (prefix === '/') return typeof p === 'string' && p.startsWith('/');
+  return p === prefix || p.startsWith(`${prefix}/`);
+}
+
+// Walk the REAL ancestor chain of the target (every layer resolved, so a
+// symlink in the path is checked where it lands) and report whether some
+// layer is owned by our uid with group and other permission bits all 0 and
+// no extra ACL (a getfacl run is needed only when the permission bits are
+// already 700-ish; a missing getfacl, a failure, or any named entry means
+// "no"). The target itself counts as a layer.
+function hasPrivateOwnedAncestor(dir) {
+  let real;
+  try {
+    real = fs.realpathSync(path.resolve(dir));
+  } catch {
+    return false;
+  }
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (myUid == null) return false;
+  let cur = real;
+  for (;;) {
+    let st;
+    try { st = fs.statSync(cur); } catch { return false; }
+    if (st.uid === myUid && (st.mode & 0o077) === 0 && !hasExtraAcl(cur)) return true;
+    if (cur === '/') return false;
+    const parent = path.dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
+function hasExtraAcl(p) {
+  let r;
+  try {
+    r = spawnSync('getfacl', ['-p', '-c', p], {
+      encoding: 'utf8', timeout: 10000, maxBuffer: 1 << 20,
+    });
+  } catch {
+    return true;
+  }
+  if (r.error || r.status !== 0 || !r.stdout) return true;
+  for (const raw of r.stdout.split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || line === 'default:user::') continue;
+    if (/^(user|group|other|mask)::/.test(line)) continue;
+    if (/^default:(user|group|other|mask)::/.test(line)) continue;
+    return true; // a named user/group entry, or anything unrecognised
+  }
+  return false;
+}
+
+// The root query command is read from the `safe_delete.root_query_command`
+// config key (scripts/lib/config-path.js for the file, `configFile` for
+// tests). A missing file, a bad parse, a non-object safe_delete block, or a
+// non-string/empty value means no query — never a default command.
+function readRootQueryCommand(ctx) {
+  const cache = ctx && ctx.rootQueryCommandCache;
+  if (cache && cache.has('command')) return cache.get('command');
+  let command = null;
+  try {
+    let file = ctx && ctx.configFile ? ctx.configFile : null;
+    if (!file) file = configPath();
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const block = cfg && typeof cfg === 'object' ? cfg.safe_delete : null;
+    if (block && typeof block === 'object' && !Array.isArray(block)
+        && typeof block.root_query_command === 'string' && block.root_query_command.trim() !== '') {
+      command = block.root_query_command;
+    }
+  } catch { command = null; }
+  if (cache) cache.set('command', command);
+  return command;
+}
+
+// One batch: the command gets the given directories NUL-separated on stdin
+// and answers one JSON line per directory, in order. Any spawn error,
+// timeout, non-zero exit, line-count mismatch, invalid JSON line, or path
+// that does not match the directory sent makes the whole batch unknown.
+// A parsed `in_use` verdict with no well-formed users list is unknown too.
+function runRootQueryBatch(command, dirs) {
+  let r;
+  try {
+    r = spawnSync(command, [], {
+      shell: true,
+      encoding: 'utf8',
+      input: dirs.map((d) => `${d}\0`).join(''),
+      timeout: ROOT_QUERY_TIMEOUT_MS,
+      maxBuffer: 64 << 20,
+    });
+  } catch {
+    return dirs.map(() => ({ state: 'unknown' }));
+  }
+  if (r.error || r.status !== 0 || r.timedOut || typeof r.stdout !== 'string') {
+    return dirs.map(() => ({ state: 'unknown' }));
+  }
+  const lines = r.stdout.split('\n').filter((line) => line !== '');
+  if (lines.length !== dirs.length) return dirs.map(() => ({ state: 'unknown' }));
+  const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    let parsed;
+    try {
+      parsed = JSON.parse(lines[i]);
+    } catch {
+      return dirs.map(() => ({ state: 'unknown' }));
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+        || parsed.v !== 1 || parsed.path !== dirs[i]
+        || (parsed.state !== 'in_use' && parsed.state !== 'clear' && parsed.state !== 'unknown')) {
+      return dirs.map(() => ({ state: 'unknown' }));
+    }
+    if (parsed.state === 'in_use') {
+      const users = parsed.users;
+      const ok = Array.isArray(users) && users.every((u) => u && typeof u === 'object'
+        && Number.isSafeInteger(u.pid) && typeof u.comm === 'string');
+      if (!ok) return dirs.map(() => ({ state: 'unknown' }));
+      out.push({ state: 'in_use', users });
+    } else {
+      out.push({ state: parsed.state });
+    }
+  }
+  return out;
+}
+
+// The verdict for one target directory. An explicit per-directory result
+// (`ctx.rootQueryResults`, the test seam) wins without spawning anything.
+// Otherwise the configured batch command answers for the directory and the
+// verdict is cached on the context; the cache is created fresh for each
+// judgment so a pre-delete re-check asks again.
+function rootQueryVerdict(ctx, queriedDirs, proc) {
+  if (!queriedDirs) return { state: 'unknown' };
+  if (ctx && ctx.rootQueryResults && ctx.rootQueryResults.has(queriedDirs)) {
+    const result = ctx.rootQueryResults.get(queriedDirs);
+    if (result && typeof result === 'object') return result;
+    return { state: 'unknown' };
+  }
+  // Test-only pid seam (injected via reap-scratch-checkouts run() inj):
+  // a pid in the set is cleared for every directory. Production callers
+  // never set it.
+  if (ctx && ctx.rootQueryPids instanceof Set && proc && ctx.rootQueryPids.has(proc.pid)) {
+    return { state: 'clear' };
+  }
+  const cache = ctx && ctx.rootQueryBatchCache;
+  const key = queriedDirs;
+  if (cache && cache.has(key)) return cache.get(key);
+  const result = runRootQueryForDirs(ctx, [queriedDirs]).get(queriedDirs) || { state: 'unknown' };
+  if (cache) cache.set(key, result);
+  return result;
+}
+
+// The directory the root query actually asks about: the first prefix's
+// symlink-resolved form. Falls back to the resolved literal when the
+// target is gone. Returns null when there is no usable prefix.
+function queriedDirFor(prefixes) {
+  if (!Array.isArray(prefixes) || prefixes.length === 0) return null;
+  const first = prefixes[0];
+  try {
+    return fs.realpathSync(first);
+  } catch {
+    return path.resolve(first);
+  }
+}
+
+  // Ask the configured batch command for every directory in `dirs` (at most
+  // ROOT_QUERY_BATCH per invocation, in input order) and return a Map from
+  // directory to verdict.
+function runRootQueryForDirs(ctx, dirs) {
+  const command = ctx && ctx.rootQueryCommand
+    ? ctx.rootQueryCommand
+    : ctx ? readRootQueryCommand(ctx) : null;
+  const out = new Map();
+  if (typeof command !== 'string' || command.trim() === '' || !dirs.length) {
+    for (const d of dirs) out.set(d, { state: 'unknown' });
+    return out;
+  }
+  for (let start = 0; start < dirs.length; start += ROOT_QUERY_BATCH) {
+    const batch = dirs.slice(start, start + ROOT_QUERY_BATCH);
+    const verdicts = runRootQueryBatch(command, batch);
+    for (let i = 0; i < batch.length; i += 1) out.set(batch[i], verdicts[i]);
+  }
+  return out;
+}
+
+// The target's (device, filesystem-internal path) derived from THIS
+// process's mountinfo by the longest mount-point match (the last row wins
+// on a tie); the target is first resolved through symlinks, since a bind
+// is recorded against the real path. Returns null when the own mountinfo
+// cannot be read or parsed, when it has no usable row, or when the target
+// cannot be converted — all unknown, never clear.
+function targetFilesystemRoot(procRoot, dir) {
+  const ownMounts = readMountinfo(procRoot, 'self');
+  if (ownMounts === null || (ownMounts && ownMounts.error) || ownMounts.length === 0) return null;
+  const target = path.resolve(dir);
+  let realTarget;
+  try { realTarget = fs.realpathSync(target); } catch { return null; }
+  const resolvedTarget = realTarget;
+  let best = null;
+  for (const m of ownMounts) {
+    const mp = m.mountPoint.replace(/\/+$/, '') || '/';
+    if (mp === '/' || resolvedTarget === mp || resolvedTarget.startsWith(`${mp}/`)) {
+      if (!best || mp.length >= best.mountPoint.length) best = m;
+    }
+  }
+  if (!best) return null;
+  const suffix = best.mountPoint === '/' ? resolvedTarget : resolvedTarget.slice(best.mountPoint.length);
+  return {
+    dev: best.dev,
+    root: path.posix.join(best.root, suffix === '' ? '' : suffix.replace(/^\//, '')),
+    ownMounts,
+    best,
+    resolvedTarget,
+  };
+}
+
+// One foreign mount row blocks when its mount point sits at or inside
+// the target (in that process's own namespace), or when it is on the
+// target's device and its filesystem-internal root is the target, inside
+// it, or above it. A row copied verbatim from this process's own
+// mountinfo is not a real bind and never blocks: another namespace whose
+// mount view is identical to ours sees exactly what we see, and a
+// read-only mount of the whole root is still a mount of everything the
+// target lives on — the cwd/fd legs do not make it safe to skip.
+function mountRowBlocks(m, target, ownMounts) {
+  if (ownMounts.some((o) => o.dev === m.dev && o.root === m.root && o.mountPoint === m.mountPoint)) {
+    return false;
+  }
+  // A mount point at or inside the target is a live mount there no matter
+  // which device it comes from — an external directory bind-mounted at
+  // <target>/node_modules, for example. Removing the target would take
+  // the mounted-over content with it.
+  if (m.mountPoint === target.resolvedTarget
+    || m.mountPoint.startsWith(`${target.resolvedTarget}/`)) {
+    return true;
+  }
+  if (m.dev !== target.dev) return false;
+  return pathUnderOrEqual(m.root, target.root) || pathUnderOrEqual(target.root, m.root);
+}
+
+// Rule 4: a readable process in a DIFFERENT mount namespace keeps the
+// target when one of its mounts is on the same device as the target and
+// its filesystem-internal root is the target, inside it, or above it
+// (including root `/`) — or when one of its mount points sits at or
+// inside the target. A row in the other namespace whose (device, root,
+// mount point) all match one of ours is a copy of our own mount and is
+// skipped.
+// Returns true when the namespace blocks, false when it does not, and null
+// when either mountinfo cannot be read or parsed, or the target cannot be
+// converted — all unknown, never clear. An ns/mnt that cannot be read
+// alone is also null: without a namespace identity the foreign-mount leg
+// cannot be ruled out.
+function namespaceBlocks(procRoot, proc, dir) {
+  if (!proc.nsId || !procRoot) return null;
+  const own = readOwnNsId(procRoot);
+  if (own && proc.nsId === own) return false;
+  const target = targetFilesystemRoot(procRoot, dir);
+  if (!target) return null;
+  const mounts = readMountinfo(procRoot, String(proc.pid));
+  if (mounts === null) return null;
+  if (mounts && mounts.error) {
+    // The process vanished after the scan: a gone read is only "not using"
+    // when the process directory is actually absent; any other error, or a
+    // directory still present, stays unknown.
+    if (isGone(mounts.error) && !fs.existsSync(path.join(procRoot, String(proc.pid)))) return false;
+    return null;
+  }
+  return mounts.some((m) => mountRowBlocks(m, target, target.ownMounts));
+}
+
+// Mount-namespace check for an UNREADABLE process — another account, but
+// also a root or own-uid process before a root query's "not in use" is
+// accepted. Unlike rule 4 there is no nsId premise: an unreadable
+// process's nsId is not usable, so the check runs unconditionally. A
+// container can mount the target directly into its own namespace without
+// ever passing through a private ancestor, so the private-ancestor
+// exclusion must not hide a bind. Returns true when a mount blocks, false
+// when the foreign mountinfo is readable, parseable, and has no blocking
+// row, and null when either mountinfo cannot be read or parsed or the
+// target cannot be converted — all unknown, never clear. `checkAlias`
+// adds the other-account conservatism: a mount in THIS process's own
+// mountinfo that overlaps the target on the same device but at a
+// different mount point (an alias) is unknown, because the alias, not the
+// private ancestor, decides whether the foreign mount was visible.
+function unreadableMountBlocks(procRoot, proc, dir, checkAlias) {
+  const target = targetFilesystemRoot(procRoot, dir);
+  if (!target) return null;
+  // An own row that overlaps the target on the same device but was NOT
+  // the row the target was converted through is an alias: the target is
+  // visible at a second mount point, so a foreign mount cannot be ruled
+  // out by the canonical mount alone. The canonical row itself is what
+  // conversion used, so it never counts as its own alias.
+  if (checkAlias) {
+    const alias = target.ownMounts.some((o) => o !== target.best && o.dev === target.dev
+      && (pathUnderOrEqual(o.root, target.root) || pathUnderOrEqual(target.root, o.root)));
+    if (alias) return null;
+  }
+  const mounts = readMountinfo(procRoot, String(proc.pid));
+  if (mounts === null) return null;
+  if (mounts && mounts.error) {
+    if (isGone(mounts.error) && !fs.existsSync(path.join(procRoot, String(proc.pid)))) return false;
+    return null;
+  }
+  return mounts.some((m) => mountRowBlocks(m, target, target.ownMounts));
+}
+
+function privateAncestorExcludes(prefixes) {
+  return prefixes.length > 0 && hasPrivateOwnedAncestor(prefixes[0]);
+}
+
+// The root-query verdict for a root or own-uid process that cannot be
+// decided from its own legs. clear excludes it, in_use blocks with the
+// query's users, and unknown / no query / failure stays unknown with
+// `needsRootQuery` set so the caller reports `needs_root_query`. A clear
+// verdict is path-based and the query cannot see mounts: before it is
+// accepted, the SAME mountinfo check the other-account leg uses runs on
+// the process's mountinfo — a process holding the target via a bind (a
+// container's cwd looks like a different path) blocks as in_use, and an
+// unreadable or unparsable mountinfo stays unknown instead of clear.
+// The batch cache on the context means one directory is asked at most
+// once per judgment even when several processes need the same verdict.
+function rootQueryDecision(ctx, proc, prefixes, category, procRoot, dir) {
+  const queried = queriedDirFor(prefixes);
+  const verdict = ctx ? rootQueryVerdict(ctx, queried, proc) : { state: 'unknown' };
+  if (verdict.state === 'clear') {
+    if (procRoot && dir) {
+      const mount = unreadableMountBlocks(procRoot, proc, dir);
+      if (mount === true) return { state: 'blocks', category: 'namespace' };
+      if (mount === null) return { state: 'unknown', category };
+    }
+    return { state: 'clear', category: 'root_cleared' };
+  }
+  if (verdict.state === 'in_use') {
+    return {
+      state: 'blocks',
+      category,
+      users: verdict.users || [],
+      needsRootQuery: queried,
+    };
+  }
+  return { state: 'unknown', category, needsRootQuery: queried };
+}
+
+// The uid split for an UNREADABLE process (rules 2, 3 and 5). Returns
+// { state: 'clear'|'unknown'|'blocks', category, needsRootQuery? }. Never
+// a bare unknown when a root query can decide: a root or own-uid process
+// is decided by the query (clear excludes, in_use blocks, unknown stays
+// unknown with needsRootQuery). Another account is excluded only under a
+// private owned ancestor AND after a mountinfo check: a mount on the
+// same device whose filesystem-internal root is the target, inside it,
+// or above it blocks (the private ancestor cannot stop a direct bind),
+// and an unreadable or unparsable mountinfo on either side, or an alias
+// row in this process's own mountinfo, stays unknown. The mountinfo
+// check needs a procRoot; without one (a direct call with no process
+// table) the private-ancestor rule alone decides, as before. The query
+// result never applies to another account.
+function classifyUnreadable(proc, ctx, prefixes, procRoot, dir) {
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const uids = proc.uids;
+  if (uids && myUid != null && (uids.real === myUid || uids.eff === myUid)) {
+    return rootQueryDecision(ctx, proc, prefixes, 'own_uid', procRoot, dir);
+  }
+  if (uids && (uids.real === 0 || uids.eff === 0)) {
+    return rootQueryDecision(ctx, proc, prefixes, 'root', procRoot, dir);
+  }
+  if (uids && myUid != null && uids.real !== 0 && uids.eff !== 0
+      && uids.real !== myUid && uids.eff !== myUid) {
+    // Another account. Before the private-ancestor exclusion can apply,
+    // check the process's mountinfo against this process's: a container
+    // can mount the target directly, without passing through the
+    // private ancestor. A blocking mount keeps the target; an
+    // unreadable or unparsable mountinfo (or an alias in our own) is
+    // unknown, not clear.
+    if (procRoot && dir) {
+      const mount = unreadableMountBlocks(procRoot, proc, dir, true);
+      if (mount === true) return { state: 'blocks', category: 'namespace' };
+      if (mount === null) return { state: 'unknown', category: 'other_uid' };
+    }
+    // Excludable only under a private owned ancestor, checked on the
+    // real path so symlinks are followed.
+    let ok = false;
+    if (ctx && ctx.privateAncestorCache) {
+      if (ctx.privateAncestorCache.has(prefixes[0])) ok = ctx.privateAncestorCache.get(prefixes[0]);
+      else {
+        ok = privateAncestorExcludes(prefixes);
+        ctx.privateAncestorCache.set(prefixes[0], ok);
       }
+    } else {
+      ok = privateAncestorExcludes(prefixes);
+    }
+    return ok
+      ? { state: 'clear', category: 'other_uid_private' }
+      : { state: 'unknown', category: 'other_uid' };
+  }
+  return { state: 'unknown', category: 'unreadable' };
+}
+
+// Judge one process against the target. Returns
+// { state: 'clear'|'blocks'|'unknown', category, alsoUnknown } where
+// category is the rule-2/3/4/5 label used in blocker output. A readable
+// process with a path inside the target blocks; when such a process is
+// ALSO unreadable, the unreadable leg is judged independently and may add
+// an unknown (the two reasons are retained, not merged). A readable
+// process with no such path is clear, except rule 4 (a namespace mount
+// can hide a use the paths cannot see).
+function classifyProcess(proc, ctx, prefixes, procRoot, dir) {
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (!proc || typeof proc.pid !== 'number') return { state: 'unknown', category: 'unreadable' };
+  // The scan already collected both `path` and `path (deleted)` variants;
+  // match them verbatim so a directory literally named "... (deleted)" is
+  // still found by its raw path.
+  const inUse = (proc.paths || []).some((raw) => {
+    const p = String(raw).replace(/\/+$/, '');
+    return p && p !== '/' && prefixes.some((prefix) => pathUnderOrEqual(p, prefix));
+  });
+  if (inUse) {
+    const verdict = { state: 'blocks', category: 'readable', alsoUnknown: false };
+    if (proc.unreadable) {
+      const unreadable = classifyUnreadable(proc, ctx, prefixes, procRoot, dir);
+      if (unreadable.state === 'unknown') {
+        verdict.alsoUnknown = true;
+        verdict.unknownCategory = unreadable.category;
+        verdict.unknownNeedsRootQuery = Boolean(unreadable.needsRootQuery);
+      } else if (unreadable.state === 'blocks') {
+        // processUsesDir reads verdict.users to attach the query's users
+        // to the blocker entry; a differently named field is dropped.
+        verdict.users = unreadable.users;
+      }
+    }
+    return verdict;
+  }
+  if (proc.unreadable) {
+    const unreadable = classifyUnreadable(proc, ctx, prefixes, procRoot, dir);
+    if (unreadable.state === 'blocks') {
+      return { state: 'blocks', category: unreadable.category, users: unreadable.users, alsoUnknown: false };
+    }
+    return { ...unreadable, alsoUnknown: false };
+  }
+  // Readable and no path inside: rule 4 can still keep the target.
+  if (procRoot) {
+    const ns = namespaceBlocks(procRoot, proc, dir);
+    if (ns === true) return { state: 'blocks', category: 'namespace', alsoUnknown: false };
+    if (ns === null) {
+      // Mount namespace unknown (own or foreign mountinfo unreadable,
+      // unparsable, or the target cannot be converted). For a different
+      // namespace this is unknown regardless of uid: the foreign mount
+      // cannot be ruled out, and the uid rules only exclude an unreadable
+      // process's own legs, not a mount in another namespace. A process
+      // with no namespace identity at all is decided by the uid rules.
+      const ownNs = readOwnNsId(procRoot);
+      if (proc.nsId && (!ownNs || proc.nsId !== ownNs)) {
+        return { state: 'unknown', category: 'namespace_unknown', alsoUnknown: false };
+      }
+      // Same namespace or no identity: fall back to the uid rules. An
+      // own-uid or root process whose mountinfo cannot be read is decided
+      // by the root query, not assumed clear; another account stays
+      // unknown without a mountinfo read (and without a query).
+      const uids = proc.uids;
+      if (uids && myUid != null && (uids.real === myUid || uids.eff === myUid)) {
+        return { ...rootQueryDecision(ctx, proc, prefixes, 'own_uid', procRoot, dir), alsoUnknown: false };
+      }
+      if (uids && (uids.real === 0 || uids.eff === 0)) {
+        return { ...rootQueryDecision(ctx, proc, prefixes, 'root', procRoot, dir), alsoUnknown: false };
+      }
+      if (uids && myUid != null && uids.real !== myUid && uids.eff !== myUid) {
+        return { state: 'unknown', category: 'other_uid', alsoUnknown: false };
+      }
+      return { state: 'clear', category: 'readable', alsoUnknown: false };
+    }
+  }
+  return { state: 'clear', category: 'readable', alsoUnknown: false };
+}
+
+function processUsesDir(dir, snapshot, ctx) {
+  if (!snapshot) return { unknown: true, pids: [], blockers: [], total: 0 };
+  const prefixes = targetPrefixes(dir);
+  const procRoot = ctx && ctx.procRoot ? ctx.procRoot : '/proc';
+  const localCtx = { ...(ctx || {}), procRoot, privateAncestorCache: (ctx && ctx.privateAncestorCache) || new Map() };
+  const pids = [];
+  const blockers = [];
+  let unknown = snapshot.unknown === true;
+  let needsRootQuery = false;
+  let allUnknownsNeedRootQuery = !unknown;
+  for (const proc of snapshot.processes || []) {
+    const verdict = classifyProcess(proc, localCtx, prefixes, procRoot, dir);
+    if (verdict.state === 'blocks') {
+      pids.push(proc.pid);
+      const entry = { pid: proc.pid, uid: proc.uids ? proc.uids.real : null, category: verdict.category };
+      if (Array.isArray(verdict.users)) {
+        entry.users = verdict.users.map((u) => ({ pid: u.pid, comm: u.comm }));
+      }
+      blockers.push(entry);
+      if (verdict.alsoUnknown) {
+        unknown = true;
+        if (!verdict.unknownNeedsRootQuery) allUnknownsNeedRootQuery = false;
+        blockers.push({ pid: proc.pid, uid: proc.uids ? proc.uids.real : null, category: verdict.unknownCategory });
+      }
+    } else if (verdict.state === 'unknown') {
+      unknown = true;
+      if (verdict.needsRootQuery) needsRootQuery = true;
+      else allUnknownsNeedRootQuery = false;
+      blockers.push({ pid: proc.pid, uid: proc.uids ? proc.uids.real : null, category: verdict.category });
     }
   }
   pids.sort((a, b) => a - b);
-  return { unknown: snapshot.unknown === true, pids };
+  blockers.sort((a, b) => a.pid - b.pid);
+  return {
+    unknown,
+    pids,
+    blockers: blockers.slice(0, BLOCKER_LIMIT),
+    total: blockers.length,
+    needsRootQuery,
+    allUnknownsNeedRootQuery,
+  };
 }
 
 function checkLock(worktree, ctx) {
@@ -817,16 +1589,91 @@ function checkLock(worktree, ctx) {
   return { state: 'unknown' };
 }
 
+// Mount check for the TARGET itself against THIS process's mountinfo:
+// any mount point equal to the target or inside it keeps the target, no
+// matter whose mount it is — deleting the target would take the
+// mounted-over content with it (an external directory bind-mounted under
+// node_modules, for example). The comparison uses the target's resolved
+// real path and the unescaped mount points from mountinfo. Returns true
+// when such a mount exists, false when the own mountinfo is readable and
+// parseable and has none (or the target does not resolve: nothing to
+// protect), and null when the own mountinfo cannot be read or parsed —
+// unknown, never clear.
+function ownMountInsideTarget(procRoot, dir) {
+  const ownMounts = readMountinfo(procRoot || '/proc', 'self');
+  if (ownMounts === null || (ownMounts && ownMounts.error)) return null;
+  let resolvedTarget;
+  try {
+    resolvedTarget = fs.realpathSync(path.resolve(dir));
+  } catch {
+    return false;
+  }
+  const target = resolvedTarget.replace(/\/+$/, '') || '/';
+  return ownMounts.some((m) => {
+    const mp = m.mountPoint.replace(/\/+$/, '') || '/';
+    return mp === target || mp.startsWith(`${target}/`);
+  });
+}
+
+// Fast final cwd-only re-scan for the window between the full process
+// scans and the removal itself: a process that walks into the target in
+// those ~0.5s is invisible to every earlier snapshot. Lists the process
+// table once more but reads ONLY each pid's cwd link — no exe/cmdline/fd
+// or maps legs here (the open-file scan stays in the full scan). A cwd
+// link that cannot be read is skipped: another account's process, or one
+// that exited mid-read — the full scan already classified those. Only an
+// unreadable or empty process table itself is unknown, never clear.
+// Path comparison reuses targetPrefixes/pathUnderOrEqual. Returns true
+// when some cwd is the target or inside it, false when the table is
+// readable and none is, null when the table cannot be read.
+function ownCwdInsideTarget(procRoot, dir) {
+  const root = procRoot || '/proc';
+  let names;
+  try {
+    names = fs.readdirSync(root);
+  } catch {
+    return null;
+  }
+  const numeric = names.filter((name) => /^\d+$/.test(name));
+  if (numeric.length === 0) return null;
+  const prefixes = targetPrefixes(dir);
+  for (const name of numeric) {
+    let cwds;
+    try {
+      cwds = pathVariants(fs.readlinkSync(path.join(root, name, 'cwd')));
+    } catch {
+      continue; // gone mid-read, or unreadable by design (another account)
+    }
+    if (cwds.some((cwd) => cwd.startsWith('/')
+        && prefixes.some((prefix) => pathUnderOrEqual(cwd, prefix)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function checkUse(worktree, ctx) {
   const reasons = [];
   const lock = checkLock(worktree, ctx);
   if (lock.state === 'held') reasons.push('in_use');
   else if (lock.state === 'unknown') reasons.push('use_unknown');
+  const mountInside = ownMountInsideTarget(ctx && ctx.procRoot, worktree);
+  if (mountInside === true) reasons.push('in_use');
+  else if (mountInside === null) reasons.push('use_unknown');
   const snapshot = ensureProcSnapshot(ctx);
-  const usage = processUsesDir(worktree, snapshot);
+  const usage = processUsesDir(worktree, snapshot, ctx);
   if (usage.pids.length > 0) reasons.push('in_use');
-  if (usage.unknown) reasons.push('use_unknown');
-  return { reasons: [...new Set(reasons)] };
+  const onlyRootQuery = usage.unknown === true && usage.needsRootQuery === true
+    && usage.allUnknownsNeedRootQuery === true
+    && usage.pids.length === 0 && lock.state === 'free';
+  if (usage.unknown) {
+    reasons.push(onlyRootQuery ? 'needs_root_query' : 'use_unknown');
+  }
+  const out = { reasons: [...new Set(reasons)], blockers: usage.blockers || [], blockerTotal: usage.total || 0 };
+  if (onlyRootQuery) {
+    out.needs_root_query = [queriedDirFor(targetPrefixes(worktree)) || path.resolve(worktree)];
+  }
+  return out;
 }
 
 function resolveOwnerRepo(worktree, repoArg) {
@@ -885,12 +1732,15 @@ function inspectWorktreeStructure(wt, repoArg) {
 
 function judgeWorktree({ path: worktreePath, repo: repoArg, ctx } = {}) {
   const c = normalizeCtx(ctx);
+  if (!c.privateAncestorCache) c.privateAncestorCache = new Map();
   const result = {
     deletable: false,
     reasons: [],
     branch: null,
     head: null,
     unmerged: emptyUnmerged(),
+    blockers: [],
+    blocker_total: 0,
   };
   const reasons = [];
   if (!worktreePath || typeof worktreePath !== 'string') {
@@ -906,6 +1756,9 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx } = {}) {
     else reasons.push('git_metadata_missing');
     const missingUse = checkUse(wt, c);
     reasons.push(...missingUse.reasons);
+    result.blockers = missingUse.blockers;
+    result.blocker_total = missingUse.blockerTotal;
+    if (missingUse.needs_root_query) result.needs_root_query = missingUse.needs_root_query;
     return finish(result, reasons);
   }
   const structure = inspectWorktreeStructure(wt, repoArg);
@@ -962,7 +1815,11 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx } = {}) {
     }
   }
 
-  reasons.push(...checkUse(wt, c).reasons);
+  const use = checkUse(wt, c);
+  reasons.push(...use.reasons);
+  result.blockers = use.blockers;
+  result.blocker_total = use.blockerTotal;
+  if (use.needs_root_query) result.needs_root_query = use.needs_root_query;
   return finish(result, reasons);
 }
 
@@ -1123,7 +1980,7 @@ function acquireLifetimeLock(lockPath) {
   }
 }
 
-function removeWorktreeUnderLock(owner, wt, excludesFile) {
+function removeWorktreeUnderLock(owner, wt, excludesFile, ctx) {
   const r = spawnSync('git', [
     '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
     '-c', `core.excludesFile=${excludesFile}`,
@@ -1131,7 +1988,7 @@ function removeWorktreeUnderLock(owner, wt, excludesFile) {
   ], {
     encoding: 'utf8',
     env: gitEnv(),
-    timeout: 60000,
+    timeout: (ctx && ctx.removeTimeoutMs) || 60000,
     maxBuffer: 64 << 20,
   });
   if (r.error) return { state: 'unknown', error: r.error.code || r.error.message };
@@ -1159,9 +2016,167 @@ function expectedIdentityMismatch(expect, judgment, worktree) {
   return false;
 }
 
+// Pre-delete re-check, run on the same freshCtx as the judgment so the
+// cached root-query verdict is reused, never re-asked. Re-scans the
+// process table, then re-checks cleanliness and use. Any reason, or a
+// lock that is no longer free, keeps the target. A root or own-uid
+// process that appears in the re-scan but was absent from the first
+// snapshot is treated as unknown even when the cached verdict is
+// 'clear': the query never saw that process, so it cannot clear it.
+// Returns { ok: true } when every leg still passes, or { ok: false,
+// result } carrying the judgment with the new reasons.
+function preDeleteRecheck(wt, freshCtx, judgment) {
+  const firstSnapshot = freshCtx.procSnapshot;
+  const firstPids = new Set((firstSnapshot && firstSnapshot.processes || []).map((p) => p.pid));
+  refreshProcSnapshot(freshCtx);
+  const clean = checkClean(wt, freshCtx);
+  if (clean.reasons.length > 0) {
+    return {
+      ok: false,
+      result: {
+        ...judgment,
+        deletable: false,
+        reasons: dedupeReasons([...judgment.reasons, ...clean.reasons]),
+      },
+    };
+  }
+  const lock = checkLock(wt, freshCtx);
+  if (lock.state !== 'free') {
+    return {
+      ok: false,
+      result: {
+        ...judgment,
+        deletable: false,
+        reasons: dedupeReasons([...judgment.reasons, lock.state === 'held' ? 'in_use' : 'use_unknown']),
+      },
+    };
+  }
+  const usage = processUsesDir(wt, freshCtx.procSnapshot, freshCtx);
+  if (usage.pids.length > 0 || usage.unknown) {
+    return {
+      ok: false,
+      result: {
+        ...judgment,
+        deletable: false,
+        reasons: dedupeReasons([
+          ...judgment.reasons,
+          ...(usage.pids.length > 0 ? ['in_use'] : []),
+          ...(usage.unknown ? ['use_unknown'] : []),
+        ]),
+        blockers: usage.blockers || [],
+        blocker_total: usage.total || 0,
+      },
+    };
+  }
+  // A process that only the re-scan sees, and that is unreadable as
+  // root or own-uid, was not covered by the cached root-query verdict.
+  // processUsesDir already classified it clear only because the cache
+  // answered; that answer predates the process, so keep the target.
+  // A transient process that has already exited by the time it is
+  // re-read is not a blocker: re-read the pid's presence and skip it
+  // when it is gone. A pid still present (or unreadable) keeps the
+  // target as before.
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  for (const proc of freshCtx.procSnapshot.processes || []) {
+    if (firstPids.has(proc.pid) || !proc.unreadable || !proc.uids) continue;
+    const isRoot = proc.uids.real === 0 || proc.uids.eff === 0;
+    const isOwn = myUid != null && (proc.uids.real === myUid || proc.uids.eff === myUid);
+    if (!isRoot && !isOwn) continue;
+    // Re-read the pid: a process that has already exited by now (its
+    // directory is gone, or its stat read fails ENOENT/ESRCH) is not a
+    // blocker. A process still present with the same start time, or one
+    // whose presence cannot be told apart, keeps the target; a live pid
+    // whose start time differs is a different process and also keeps it.
+    const presence = procPresence(freshCtx.procRoot, String(proc.pid));
+    if (presence === 'gone') continue;
+    if (presence && presence.state === 'present'
+        && proc.startTime != null && proc.startTime !== presence.startTime) {
+      // different incarnation, still live — fall through and keep
+    } else if (presence && presence.state === 'present' && proc.startTime == null) {
+      // start time unknown in the scan but the pid is live — keep
+    }
+    return {
+      ok: false,
+      result: {
+        ...judgment,
+        deletable: false,
+        reasons: dedupeReasons([...judgment.reasons, 'use_unknown']),
+        blockers: [{ pid: proc.pid, uid: proc.uids.real, category: isRoot ? 'root' : 'own_uid' }],
+        blocker_total: 1,
+      },
+    };
+  }
+  // Last check before any removal step: re-read HEAD and the current
+  // branch name, and the branch tip, and require all three to still
+  // match the judgment. A commit made during the root query (up to
+  // ROOT_QUERY_TIMEOUT_MS) would otherwise be silently lost when a
+  // detached HEAD is removed; a read failure is unknown, not a match.
+  // This runs after every other check so it sits closest to removal.
+  const headNow = git(wt, ['rev-parse', '--verify', 'HEAD']);
+  if (headNow.status !== 0 || !headNow.stdout || headNow.stdout !== judgment.head) {
+    return {
+      ok: false,
+      result: {
+        ...judgment,
+        deletable: false,
+        reasons: dedupeReasons([
+          ...judgment.reasons,
+          headNow.status === 0 && headNow.stdout ? 'head_changed' : 'head_unknown',
+        ]),
+      },
+    };
+  }
+  const branchNow = git(wt, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  if (branchNow.status !== 0 && branchNow.status !== 1) {
+    return {
+      ok: false,
+      result: {
+        ...judgment,
+        deletable: false,
+        reasons: dedupeReasons([...judgment.reasons, 'head_unknown']),
+      },
+    };
+  }
+  const branchNameNow = branchNow.status === 1 ? null : normalizeBranch(branchNow.stdout);
+  if (branchNameNow !== judgment.branch) {
+    return {
+      ok: false,
+      result: {
+        ...judgment,
+        deletable: false,
+        reasons: dedupeReasons([...judgment.reasons, 'head_changed']),
+      },
+    };
+  }
+  if (judgment.branch) {
+    const tipNow = git(wt, ['rev-parse', '--verify', `refs/heads/${judgment.branch}`]);
+    if (tipNow.status !== 0 || !tipNow.stdout || tipNow.stdout !== headNow.stdout) {
+      return {
+        ok: false,
+        result: {
+          ...judgment,
+          deletable: false,
+          reasons: dedupeReasons([
+            ...judgment.reasons,
+            tipNow.status === 0 && tipNow.stdout ? 'head_changed' : 'head_unknown',
+          ]),
+        },
+      };
+    }
+  }
+  return { ok: true };
+}
+
 function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect } = {}) {
   const c = normalizeCtx(ctx);
-  const freshCtx = createContext({ procRoot: c.procRoot });
+  const freshCtx = createContext({
+    procRoot: c.procRoot,
+    rootQueryCommand: c.rootQueryCommand || null,
+    rootQueryResults: c.rootQueryResults || null,
+    rootQueryPids: c.rootQueryPids || null,
+    configFile: c.configFile || null,
+    removeTimeoutMs: c.removeTimeoutMs,
+  });
   if (!worktreePath || typeof worktreePath !== 'string') {
     return { ...judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx }), removed: false };
   }
@@ -1212,7 +2227,11 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect } = {})
   try {
     freshCtx.ownLock = { path: lockPath, ino: held.ino, dev: held.dev };
     const owner = structure.owner;
-    ensureProcSnapshot(freshCtx);
+    // The first judgment uses a snapshot taken before the lock; a process
+    // could enter the target between that snapshot and the removal. Rule 6
+    // re-scans immediately before deciding, then the judgment is taken on
+    // the fresh table (the re-scan replaces the cached snapshot).
+    refreshProcSnapshot(freshCtx);
     const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx });
     if (!judgment.deletable) return { ...judgment, removed: false };
     if (expectedIdentityMismatch(expect, judgment, wt)) {
@@ -1224,6 +2243,16 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect } = {})
         error: 'identity_changed',
       };
     }
+    // Pre-delete re-check: the judgment above may have spent up to
+    // ROOT_QUERY_TIMEOUT_MS in the root query, during which an ignored
+    // file could appear or a process could enter the target. Re-scan
+    // the process table, re-check cleanliness, and re-judge use, all
+    // on the SAME freshCtx so the cached root-query verdict is reused
+    // instead of re-asked. A root or own-uid process that was NOT in
+    // the first snapshot cannot be cleared by that cached verdict, so
+    // it stays unknown and keeps the target.
+    const preDelete = preDeleteRecheck(wt, freshCtx, judgment);
+    if (!preDelete.ok) return { ...preDelete.result, removed: false };
     const gitDirRun = git(wt, ['rev-parse', '--absolute-git-dir']);
     if (gitDirRun.status !== 0 || !gitDirRun.stdout) {
       return { ...judgment, removed: false, error: 'exclude_unavailable' };
@@ -1232,18 +2261,76 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect } = {})
     if (exclude.error) return { ...judgment, removed: false, error: exclude.error };
     let outcome;
     try {
-      outcome = removeWorktreeUnderLock(owner, wt, exclude.file);
+      // Final fast cwd re-scan, ahead of the mount check: between the full
+      // scans and here a process can still walk into the target. A cwd at
+      // or inside the target keeps it; an unreadable process table stays
+      // unknown. Both final checks run inside this try so a block still
+      // removes the excludes file below — nothing is left behind in the
+      // git-managed directory.
+      const cwdInside = ownCwdInsideTarget(freshCtx.procRoot, wt);
+      if (cwdInside !== false) {
+        return {
+          ...judgment,
+          deletable: false,
+          reasons: dedupeReasons([
+            ...judgment.reasons,
+            ...(cwdInside === true ? ['in_use'] : []),
+            ...(cwdInside === null ? ['use_unknown'] : []),
+          ]),
+          removed: false,
+        };
+      }
+      // Last check before the removal itself: any mount point at or inside
+      // the target keeps it, an unreadable own mountinfo stays unknown. It
+      // runs after the process, cleanliness, lock and commit checks, with
+      // nothing between it and the removal.
+      const mountInside = ownMountInsideTarget(freshCtx.procRoot, wt);
+      if (mountInside === true || mountInside === null) {
+        return {
+          ...judgment,
+          deletable: false,
+          reasons: dedupeReasons([
+            ...judgment.reasons,
+            ...(mountInside === true ? ['in_use'] : []),
+            ...(mountInside === null ? ['use_unknown'] : []),
+          ]),
+          removed: false,
+        };
+      }
+      outcome = removeWorktreeUnderLock(owner, wt, exclude.file, freshCtx);
     } finally {
       try { fs.unlinkSync(exclude.file); } catch { /* removed with admin dir or already gone */ }
     }
     if (outcome.state === 'removed') return { ...judgment, removed: true };
+    // From here on the removal has STARTED: git may already have deleted
+    // tracked files or dropped its own registration even when it exits
+    // nonzero or is killed on the timeout. A remaining directory must
+    // never look untouched — report partial_removal with the path.
+    const dirRemains = (() => {
+      try { return fs.statSync(wt).isDirectory(); } catch { return false; }
+    })();
     if (outcome.state === 'unknown') {
       return {
         ...judgment,
         deletable: false,
-        reasons: dedupeReasons([...judgment.reasons, 'use_unknown']),
+        reasons: dedupeReasons([
+          ...judgment.reasons,
+          'use_unknown',
+          ...(dirRemains ? ['partial_removal'] : []),
+        ]),
         removed: false,
+        ...(dirRemains ? { partialPath: wt } : {}),
         error: `lock_unavailable:${outcome.error}`,
+      };
+    }
+    if (dirRemains) {
+      return {
+        ...judgment,
+        deletable: false,
+        reasons: dedupeReasons([...judgment.reasons, 'partial_removal']),
+        removed: false,
+        partialPath: wt,
+        error: outcome.stderr || outcome.stdout || 'worktree_remove_failed',
       };
     }
     return { ...judgment, removed: false, error: outcome.stderr || outcome.stdout || 'worktree_remove_failed' };
@@ -1254,7 +2341,13 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect } = {})
 
 function deleteBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
   const c = normalizeCtx(ctx);
-  const freshCtx = createContext({ procRoot: c.procRoot });
+  const freshCtx = createContext({
+    procRoot: c.procRoot,
+    rootQueryCommand: c.rootQueryCommand || null,
+    rootQueryResults: c.rootQueryResults || null,
+    rootQueryPids: c.rootQueryPids || null,
+    configFile: c.configFile || null,
+  });
   const judgment = judgeBranch({ repo: repoArg, branch: branchArg, ctx: freshCtx });
   if (!judgment.deletable) return { ...judgment, removed: false };
   const repo = path.resolve(repoArg);
@@ -1411,7 +2504,10 @@ module.exports = {
   deleteBranch,
   scanProcesses,
   ensureProcSnapshot,
+  refreshProcSnapshot,
   processUsesDir,
+  classifyProcess,
+  hasPrivateOwnedAncestor,
   buildJunkPatterns,
   matchesBuildJunk,
   listUnmerged,

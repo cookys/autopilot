@@ -1241,6 +1241,24 @@ for path in "${snapshot_paths[@]}"; do
         '{"path":"%s","branch":"%s","tip":"%s","record":"%s"}' \
         "$(json_escape "$path")" "$(json_escape "$branch")" "$(json_escape "$tip")" \
         "$(json_escape "$_INVENTORY_RECORD_PATH")")"
+    elif [ -n "$_sd_deleted" ] \
+         && printf '%s' "$_sd_deleted" | jq -e '.deletable == false and ((.reasons // []) | index("partial_removal") != null)' >/dev/null 2>&1; then
+      # The removal already started: git may have deleted tracked files or
+      # dropped its registration even though the directory remains. Report
+      # it through the delete-failure path (raced/remove_failed/failed) and
+      # carry the leftover path and the removal error into the JSON item and
+      # the audit record — never as an untouched keep.
+      _sd_partial="$(printf '%s' "$_sd_deleted" | jq -r '.partialPath // empty' 2>/dev/null || true)"
+      [ -n "$_sd_partial" ] || _sd_partial="$path"
+      _sd_error="$(printf '%s' "$_sd_deleted" | jq -r '.error // empty' 2>/dev/null || true)"
+      [ -n "$_sd_error" ] || _sd_error="worktree_remove_failed"
+      _sd_item="$(printf '%s' "$_sd_deleted" | jq -c --arg path "$path" --arg branch "$branch" --arg tip "$tip" --arg partial "$_sd_partial" --arg sderror "$_sd_error" '. + {path:$path,branch:$branch,tip:(.head // $tip),state:"raced",reason:"remove_failed",partialPath:$partial,error:$sderror,reasons:(.reasons // []),unmerged:(.unmerged // {total:0,commits:[]})}' 2>/dev/null || true)"
+      [ -n "$_sd_item" ] || _sd_item="$(printf '{"path":"%s","branch":"%s","tip":"%s","state":"raced","reason":"remove_failed","reasons":["partial_removal"],"partialPath":"%s","error":"%s"}' "$(json_escape "$path")" "$(json_escape "$branch")" "$(json_escape "$tip")" "$(json_escape "$_sd_partial")" "$(json_escape "$_sd_error")")"
+      append_item owned_items "$_sd_item"
+      append_item raced_items "$_sd_item"
+      remaining_owned_count=$((remaining_owned_count + 1))
+      _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" \
+        "remove_failed:partial_removal:${_sd_partial}:${_sd_error}" "held_by_us" "failed"
     elif [ -n "$_sd_deleted" ] && [ "$(printf '%s' "$_sd_deleted" | jq -r '.deletable == false' 2>/dev/null || true)" = "true" ]; then
       _sd_reasons="$(printf '%s' "$_sd_deleted" | jq -r '((.reasons // []) | if length == 0 then "safe_delete_unknown" else join(",") end)' 2>/dev/null || true)"
       [ -n "$_sd_reasons" ] || _sd_reasons="safe_delete_unknown"

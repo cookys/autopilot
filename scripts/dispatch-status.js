@@ -925,7 +925,7 @@ function reapRuns(dir, days, dryRun, opts = {}) {
           });
           wtRemovalFailed = true;
           if (!dryRun) {
-            const usage = safeDelete.processUsesDir(wt, safeDelete.ensureProcSnapshot(ctx));
+            const usage = safeDelete.processUsesDir(wt, safeDelete.ensureProcSnapshot(ctx), ctx);
             logWorktreeRemoval({
               remover: 'dispatch-status.js',
               path: wt,
@@ -940,7 +940,25 @@ function reapRuns(dir, days, dryRun, opts = {}) {
           out.reaped_worktrees.push(wt);
         } else {
           const deleted = safeDelete.deleteWorktree({ path: wt, repo: repoRoot, ctx });
-          if (!deleted.deletable) {
+          // partial_removal first: git already started deleting and the
+          // directory remains — record it as a failure with the path and
+          // the underlying error, never as a plain skip of an untouched
+          // directory.
+          const partial = Array.isArray(deleted.reasons) && deleted.reasons.includes('partial_removal');
+          if (partial) {
+            wtRemovalFailed = true;
+            const detail = `worktree: partial_removal${deleted.partialPath ? ` (${deleted.partialPath})` : ''}: ${deleted.error || 'partial_removal'}`;
+            out.errors.push({ file, error: detail });
+            logWorktreeRemoval({
+              remover: 'dispatch-status.js',
+              path: wt,
+              branch: deleted.branch || logBranch,
+              reason: detail,
+              lock: logLock,
+              live_pids: [],
+              outcome: 'failed',
+            });
+          } else if (!deleted.deletable) {
             const reasons = deleted.reasons.slice();
             out.kept_worktrees.push({
               path: wt,

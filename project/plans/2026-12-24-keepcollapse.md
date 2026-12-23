@@ -12,4 +12,4 @@ scope:
 ```
 
 ## Review log
-- 審查：opus 5.6 代 agy 與 GLM-5.3-Flash SHIP-AS-IS（/fast/seats-twgame/tmp/ap-lane/review-kcsq8/review.json）。
+- 審查：opus 5.6 代 agy 與 GLM-5.3-Flash SHIP-AS-IS（審查結果檔存放在主機本機證據目錄，路徑略）。

@@ -5293,13 +5293,15 @@ NODE
   fi
   return 0
 }
-# wt_gitfile_check: 0 when $WT/.git is still the regular file recorded at worktree creation. Anything else
-# (symlink, directory, other content) sets WT_GITFILE_ERROR and returns 1; the caller must then run no git
-# against $WT. Independent of --sandbox: it is the rail-side half of the gitfile guard. The `.scratch/` dir
-# at the worktree root is engine scratch (implementer temp space, never committed): it is removed before
-# the nested-repo scan (read-only scratch gets its user perms restored first; a scratch dir that cannot be
-# removed refuses the check instead of being pruned blind), and nested .git under it never triggers
-# nested_git; any other nested .git is refused.
+# wt_gitfile_check [keep_scratch]: 0 when $WT/.git is still the regular file recorded at worktree creation.
+# Anything else (symlink, directory, other content) sets WT_GITFILE_ERROR and returns 1; the caller must then
+# run no git against $WT. Independent of --sandbox: it is the rail-side half of the gitfile guard. The
+# `.scratch/` dir at the worktree root is engine scratch (implementer temp space, never committed): it is
+# removed before the nested-repo scan (read-only scratch gets its user perms restored first; a scratch dir
+# that cannot be removed refuses the check instead of being pruned blind), and nested .git under it never
+# triggers nested_git; any other nested .git is refused. With first argument `keep_scratch` (check-only: the
+# engine may still be running) .scratch is neither removed nor chmod-ed; a .scratch symlink is refused with a
+# reason and left in place.
 WT_GITFILE_EXPECTED=""
 WT_GITFILE_ERROR=""
 wt_gitfile_resolve() {
@@ -5318,19 +5320,28 @@ try {
 NODE
 }
 wt_gitfile_check() {
+  local keep_scratch="${1:-}"
   # .scratch/ is engine scratch (implementer temp space, never committed): remove it before the scan so
   # residue repos left under it do not turn a committed result into boundary_rejected. Scratch can be
   # read-only (chmod 555): restore user perms on the real dirs (never following symlinks) before rm, and
   # fail closed if anything survives — pruning a subtree that could not be removed would hide a nested
-  # .git from the scan below instead of refusing it.
+  # .git from the scan below instead of refusing it. keep_scratch skips removal (the engine may still be
+  # live) but a symlink at .scratch is still a boundary failure, refused without deleting it.
   if [ -e "$WT/.scratch" ] || [ -L "$WT/.scratch" ]; then
-    if [ ! -L "$WT/.scratch" ] && [ -d "$WT/.scratch" ]; then
-      find -P "$WT/.scratch" -type d -exec chmod u+rwx {} + 2>/dev/null || true
-    fi
-    rm -rf -- "$WT/.scratch" 2>/dev/null || true
-    if [ -e "$WT/.scratch" ] || [ -L "$WT/.scratch" ]; then
-      WT_GITFILE_ERROR="nested_git: could not remove the worktree's .scratch/ scratch dir before the nested-repo scan; no git was run against the worktree"
-      return 1
+    if [ "$keep_scratch" = "keep_scratch" ]; then
+      if [ -L "$WT/.scratch" ]; then
+        WT_GITFILE_ERROR="nested_git: the worktree's .scratch/ is a symlink; refused without removing it; no git was run against the worktree"
+        return 1
+      fi
+    else
+      if [ ! -L "$WT/.scratch" ] && [ -d "$WT/.scratch" ]; then
+        find -P "$WT/.scratch" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+      fi
+      rm -rf -- "$WT/.scratch" 2>/dev/null || true
+      if [ -e "$WT/.scratch" ] || [ -L "$WT/.scratch" ]; then
+        WT_GITFILE_ERROR="nested_git: could not remove the worktree's .scratch/ scratch dir before the nested-repo scan; no git was run against the worktree"
+        return 1
+      fi
     fi
   fi
   # Reject nested repositories before any host git can read their configuration. The .scratch/ subtree is
@@ -13739,7 +13750,7 @@ abort_dispatch() {
     local abort_tip abort_lock_state="free"
     [ -n "${WT_LOCK_FD:-}" ] && abort_lock_state="held_by_us"
     if _wt_check_live_or_log_skip "dispatch-hetero.sh" "$WT" "$BRANCH" "managed_abort_reap" "$abort_lock_state"; then
-      abort_tip=""; wt_gitfile_check && abort_tip="$(_wt_git rev-parse HEAD 2>/dev/null || true)"
+      abort_tip=""; wt_gitfile_check keep_scratch && abort_tip="$(_wt_git rev-parse HEAD 2>/dev/null || true)"
       if [ -n "${WT_LOCK_FD:-}" ]; then
         exec {WT_LOCK_FD}>&- || true
         WT_LOCK_FD=""
@@ -14337,7 +14348,7 @@ _supervise_commit_quiet() {
     size="$(stat -c %s "$LOG" 2>/dev/null || echo 0)"
     if [ "$size" != "$last_size" ]; then _cq_diag "log grew $last_size->$size"; last_size="$size"; since=-1; continue; fi
     if _worker_has_busy_descendant "$rp"; then _cq_diag "busy descendant; tree: $(_worker_tree_diag "$rp")"; since=-1; continue; fi
-    wt_gitfile_check || { _cq_diag "wt_gitfile_check failed"; since=-1; continue; }
+    wt_gitfile_check keep_scratch || { _cq_diag "wt_gitfile_check failed"; since=-1; continue; }
     head="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
     _cq_diag "head=${head:-none} diff_base=${DIFF_BASE_SHA:-} base=${BASE_SHA:-} rp=$rp sid=$(ps -o sid= -p "$rp" 2>/dev/null | tr -d ' ') pgid=$(ps -o pgid= -p "$rp" 2>/dev/null | tr -d ' ') dirty=$(_wt_git status --porcelain --ignore-submodules=dirty 2>/dev/null | wc -l)"
     if [ -z "$head" ] || [ "$head" = "$DIFF_BASE_SHA" ] \

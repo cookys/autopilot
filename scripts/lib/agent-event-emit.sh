@@ -254,7 +254,7 @@ _aee_progress_loop() {
 
 _aee_progress_head() {
   if declare -F wt_gitfile_check >/dev/null && declare -F _wt_git >/dev/null; then
-    wt_gitfile_check && _wt_git rev-parse HEAD 2>/dev/null || true
+    wt_gitfile_check keep_scratch && _wt_git rev-parse HEAD 2>/dev/null || true
   else
     git -C "$1" rev-parse HEAD 2>/dev/null || true
   fi

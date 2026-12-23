@@ -1,0 +1,64 @@
+{
+  "plan": "autopilot:project/plans/2026-12-23-noredire-1223.md@b7d77decd561be888fafb281a22de39ae5a4dfee#noredire-1223",
+  "plan_base_sha": "b7d77decd561be888fafb281a22de39ae5a4dfee",
+  "trio_artifact": "trio-noredire-1223.json",
+  "pm_ruling": "01MAGR7MPV81J5WDH39XYFGMMM",
+  "note": "PM ruling 01MAGR7MPV81J5WDH39XYFGMMM: one single-seat SHIP-AS-IS review (of 9dae9245e1c9adffff23ec711a51e91157dffcc3) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "noredire-1223",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "9dae9245e1c9adffff23ec711a51e91157dffcc3",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/lib/no-redirect-relay.js, scripts/dispatch-hetero.sh (relay lifecycle, exam-mode gating, preflight ordering, classify_outcome, detached exports), hooks/tests/dispatch-no-redirect.test.sh (all 14 cases, awk stat parsing, ignore-stop baseline/mutant/cleanup), scripts/lib/config-keys.json, scripts/tmp-residue-allowlist.json, docs/dev/scripts-index.md, docs/scripts-inventory.md; evidence=relay binds 127.0.0.1:0 using only node built-ins, pins upstream host/port from env/stdin while stripping absolute request-targets and overriding Host, refuses 300-399 with 502 JSON and a single redirect_refused line without forwarding Location, streams responses with client-abort teardown, and exits on ppid change or zombie/dead parent; dispatch-hetero.sh starts the relay only in cc-shim named-endpoint runs with SANDBOX_ROOT!=exam right before writing CCSHIM_ENV_FILE (after all endpoint/published-list checks), preserves original ANTHROPIC_BASE_URL for records/manifests, fails precondition_failed on relay start failure, classifies redirect_refused as failure/gateway_redirect_refused before commit paths, stops only identity-verified BASHPID children with bounded TERM/KILL, and exports all relay helpers for detached runs; dispatch-no-redirect.test.sh fixes all three /proc/pid/stat awk queries via sub(/^.*\\) /,\"\"); print $1, aligns IGNORE_STOP_HOLD_PARENT_WATCH=1 across positive and mutant ignore-stop runs with clean positive teardown, and verifies mirrors are reported identical; conclusion=all frozen specification requirements and merge/exam-isolation invariants are satisfied with no in-scope MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot--claude/dispatch-review-log-0kRncv",
+      "error": null,
+      "usage": {
+        "total_tokens": 47791,
+        "input_tokens": 33807,
+        "output_tokens": 13984,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "1787cdb8a610ea019bfb3484a86978c3baf7e2c2cc04e31e1fd6ba491fa0f4ee",
+      "head_sha": "9dae9245e1c9adffff23ec711a51e91157dffcc3",
+      "read_sha": "9dae9245e1c9adffff23ec711a51e91157dffcc3"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "d7d99e294eb5a1713f9fff098a0e9e4c8b330f04",
+      "after": "58804c15602840eaaa86f9d7b4cbd6fd69dd15af"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "f83aa356ea33b32ec49e7a4964394226c058b834",
+      "after": "e5311cd95a8e5a87cd8faed0d1562f93e89d1354"
+    },
+    {
+      "path": "scripts/lib/no-redirect-relay.js",
+      "mode": "100644",
+      "before": null,
+      "after": "479618e0f412d954d2d92d98fd88183727c718ec"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "85897a08bc355389d334e1b26f606644cac68669",
+      "after": "c078c554a29c89dac8be569279023f1b74225064"
+    }
+  ]
+}

@@ -3854,11 +3854,11 @@ check_session_mode_gate() {
   # file, invalid, or active — the same first-offender-wins order as the per-marker loop.
   local -a marker_results=()
   mapfile -d '' -t marker_results < <(
-    node - "$normalized_repo" "${markers[@]}" <<'NODE' 2>/dev/null
+    node - "$normalized_repo" "${CLAUDE_CODE_SESSION_ID:-}" "${markers[@]}" <<'NODE' 2>/dev/null
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const [repo, ...files] = process.argv.slice(2);
+const [repo, ownSessionId, ...files] = process.argv.slice(2);
 for (const file of files) {
   let status = 'OK';
   let text;
@@ -3886,7 +3886,13 @@ for (const file of files) {
     }
     if (expiresAt <= Date.now()
         || path.resolve(data.repo_root) !== path.resolve(repo)
-        || (data.level !== 'l5' && data.level !== 'l6')) {
+        || (data.level !== 'l5' && data.level !== 'l6')
+        // Another seat's live marker: when this dispatch knows its own
+        // session id and the marker belongs to neither it nor its parent,
+        // the marker does not gate this dispatch. Unset own id (no
+        // CLAUDE_CODE_SESSION_ID) keeps the fail-closed behaviour.
+        || (ownSessionId && data.session_id !== ownSessionId
+            && data.parent_session_id !== ownSessionId)) {
       text = 'INACTIVE';
     } else {
       text = `ACTIVE:${data.level}`;
@@ -10937,13 +10943,15 @@ ctl_require_gate_host_before_worker() {
 # in order, and answers the [ctl-gate] rc=<n> comment on the same task — posted FIRST,
 # then the intake's own terminal line. The ctl reads exactly that [ctl-gate] line
 # (comments only — the task body embeds payload.commands and is never parsed for it).
-# BEFORE dispatch, the tip is published to origin under refs/heads/ctl-gate/<sha>:
-# the tip exists only in the ctl worktree, and the intake does ONE `git fetch origin`
-# on its own clone before probing the commit, so a real remote build host can never
-# resolve an unpublished tip. The ref is removed (best effort) once the verdict is read.
+# BEFORE dispatch, the tip is shipped as a git bundle (the mainline common-ancestor
+# range up to the tip, or the whole history when no ancestor is known), uploaded with
+# `fleet upload` and carried as payload.bundle_ref: the tip exists only in the ctl
+# worktree, and the intake fetches the bundle into a throwaway ref and probes the
+# commit there. Nothing is pushed to origin for the gate — the origin is public, so
+# an unpublished tip must never be published to reach the build host.
 run_tip_verify_remote() {
   local host="" fleet_bin="" task_id="" payload="" title="" rc=0 out="" gate_rc=""
-  local gate_ref="" gate_pub_err=""
+  local bundle_file="" bundle_ref="" bundle_base="" bundle_err="" _cand="" _cg_env=() _cg_i="" _cg_name=""
   host="$(resolve_ctl_gate_host)"
   if [ -z "$host" ]; then
     printf '%s\n' "dispatch-hetero: ctl 不跑閘門，找不到建置主機" >&2
@@ -10962,8 +10970,77 @@ run_tip_verify_remote() {
   # (identity; empty when this clone has no origin), the commit, and the commands.
   # NO ctl-local paths: the payload's former worktree field was the ctl's path — the
   # build host (offload-intake.js, kind hetero_ctl_gate) checks payload.commit out
-  # into a throwaway worktree of its OWN clone instead.
+  # into a throwaway worktree of its OWN clone instead. bundle_ref (set below, once
+  # the bundle is uploaded) is the fleet ref of the git bundle carrying the tip.
   repo_url="$( [ -n "${WT:-}" ] && git -C "$WT" remote get-url origin 2>/dev/null || true)"
+  # Ship the tip as a bundle BEFORE dispatching the gate: the tip commit exists only
+  # in the ctl worktree, and the build host's intake can only fetch it from a fleet
+  # artifact — nothing is pushed to origin. The bundle covers the range from the
+  # mainline common ancestor (the first resolved base candidate) up to the tip, so
+  # the build host only needs the shared history it already has; when no ancestor
+  # is known (or the range is empty) it carries the whole history. A bundle or
+  # upload failure is a fail-closed gate refusal — never a push, never a local run.
+  if [ -z "${HEAD_SHA:-}" ] || [ -z "${WT:-}" ]; then
+    printf '%s\n' "dispatch-hetero: ctl gate cannot bundle the tip (HEAD_SHA or worktree missing); not running gates locally" >&2
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate tip bundle unavailable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  bundle_base=""
+  for _cand in "${DIFF_BASE_SHA:-}" "${BASE_SHA:-}" "origin/develop" "develop"; do
+    [ -n "$_cand" ] || continue
+    _cand="$(git -C "$WT" rev-parse --verify --quiet "${_cand}^{commit}" 2>/dev/null || true)"
+    if [ -n "$_cand" ] && git -C "$WT" merge-base --is-ancestor "$_cand" "$HEAD_SHA" 2>/dev/null && [ "$_cand" != "$HEAD_SHA" ]; then
+      bundle_base="$_cand"; break
+    fi
+  done
+  bundle_file="$(mktemp -t 'dispatch-hetero-ctl-gate-bundle-XXXXXX')" || bundle_file=""
+  bundle_err=""
+  # git bundle create needs a NAMED ref as the positive ref — a bare sha fails
+  # with "Refusing to create empty bundle" even when the range is non-empty.
+  # Point a throwaway ref at the tip for the bundle, then delete exactly it.
+  # Scrub ambient GIT_CONFIG_* / GIT_ALLOW_PROTOCOL for these git calls too:
+  # protocol.*.allow=never in the environment would block the file transport
+  # and the bundle itself, mirroring the _ob_bundle readback scrub.
+  _cg_env=(env -u GIT_ALLOW_PROTOCOL -u GIT_CONFIG_COUNT)
+  for _cg_i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
+    for _cg_name in "GIT_CONFIG_KEY_${_cg_i}" "GIT_CONFIG_VALUE_${_cg_i}"; do
+      [ -n "${!_cg_name+x}" ] && _cg_env+=(-u "$_cg_name")
+    done
+  done
+  bundle_tip_ref="refs/offload-bundle/${HEAD_SHA}"
+  if [ -n "$bundle_file" ] && "${_cg_env[@]}" git -C "$WT" update-ref "$bundle_tip_ref" "$HEAD_SHA" 2>/dev/null; then
+    rm -f "$bundle_file"
+    if [ -n "$bundle_base" ]; then
+      bundle_err="$("${_cg_env[@]}" git -C "$WT" bundle create "$bundle_file" "$bundle_tip_ref" "^$bundle_base" 2>&1)" || bundle_err="git bundle create failed (rc=$?); the bundle error text is not recorded"
+    else
+      bundle_err="$("${_cg_env[@]}" git -C "$WT" bundle create "$bundle_file" "$bundle_tip_ref" 2>&1)" || bundle_err="git bundle create failed (rc=$?); the bundle error text is not recorded"
+    fi
+    "${_cg_env[@]}" git -C "$WT" update-ref -d "$bundle_tip_ref" 2>/dev/null || true
+  fi
+  if [ -z "$bundle_file" ] || [ ! -s "$bundle_file" ]; then
+    printf '%s\n' "dispatch-hetero: ctl gate: bundling the tip failed; not running gates locally" >&2
+    if [ -n "$bundle_file" ]; then rm -f "$bundle_file"; fi
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate tip bundle failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  rc=0
+  offload_capture timeout 120 "$fleet_bin" upload "$bundle_file" --summary "hetero ctl gate tip bundle (${HEAD_SHA})" || rc=$?
+  bundle_ref="$(printf '%s' "${OFFLOAD_CAP_OUT:-}" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  const m = String(s).match(/\b[0-9a-f]{64}\b/);
+  if (m) process.stdout.write(m[0]);
+});' 2>/dev/null)" || bundle_ref=""
+  rm -f "$bundle_file"
+  if [ "$rc" -ne 0 ] || ! printf '%s' "$bundle_ref" | grep -qE '^[0-9a-f]{64}$'; then
+    printf '%s\n' "dispatch-hetero: ctl gate: uploading the tip bundle failed (rc=${rc}); not running gates locally" >&2
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate tip bundle upload failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
   payload="$(node -e '
 const cmds = JSON.parse(process.argv[1] || "[]");
 process.stdout.write(JSON.stringify({
@@ -10973,42 +11050,21 @@ process.stdout.write(JSON.stringify({
   repo: process.argv[3],
   commit: process.argv[4],
   branch: process.argv[5],
+  bundle_ref: process.argv[6],
+  bundle_base: process.argv[7] || null,
   commands: cmds
 }));
-' "${TIP_VERIFY_CMDS_JSON:-[]}" "$host" "$repo_url" "${HEAD_SHA:-}" "${BRANCH:-}")" || payload=""
+' "${TIP_VERIFY_CMDS_JSON:-[]}" "$host" "$repo_url" "${HEAD_SHA:-}" "${BRANCH:-}" "$bundle_ref" "$bundle_base")" || payload=""
   if [ -z "$payload" ]; then
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate payload failed"}]}'
     return 1
   fi
-  # Publish the tip to origin BEFORE dispatching the gate: the tip commit exists only
-  # in the ctl worktree, and the build host's intake does ONE `git fetch origin` on
-  # its own clone and probes the sha there — a real remote build host can never resolve
-  # an unpublished tip, would decline, and the ctl would fail closed even when the
-  # suite would pass. The ref name carries the sha, so a retry of the same tip
-  # re-pushes the identical object (pushing an equal ref is a no-op; no force). The
-  # ref is removed (best effort) once the verdict is read — see ctl_gate_tip_unpublish.
-  gate_ref="ctl-gate/${HEAD_SHA:-}"
-  if [ "$gate_ref" = "ctl-gate/" ] || [ -z "$repo_url" ]; then
-    printf '%s\n' "dispatch-hetero: ctl gate cannot publish the tip (HEAD_SHA missing, or this clone has no origin for the build host to fetch); not running gates locally" >&2
-    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate tip publish unavailable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
-      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
-    return 1
-  fi
-  if ! gate_pub_err="$(git -C "$WT" push origin "${HEAD_SHA}:refs/heads/${gate_ref}" 2>&1)"; then
-    printf 'dispatch-hetero: ctl gate: publishing the tip to origin failed: %s\n' "$(printf '%s' "$gate_pub_err" | head -1)" >&2
-    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate tip publish failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
-      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
-    return 1
-  fi
-  _CTL_GATE_WT="$WT"
-  _CTL_GATE_REF="$gate_ref"
   title="hetero ctl gate: ${BRANCH:-<branch>}"
   rc=0
   offload_capture timeout 60 "$fleet_bin" dispatch "$host" --root new "${title}"$'\n\n'"${payload}" || rc=$?
   out="${OFFLOAD_CAP_OUT:-}"
   if [ "$rc" -ne 0 ]; then
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} failed (rc=${rc}); not running gates locally" >&2
-    ctl_gate_tip_unpublish
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate dispatch failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
     return 1
@@ -11031,74 +11087,50 @@ process.stdin.on("end", () => {
 });' 2>/dev/null)" || task_id=""
   if [ -z "$task_id" ]; then
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} returned no task id; not running gates locally" >&2
-    ctl_gate_tip_unpublish
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate task id missing"}]}'
     return 1
   fi
-  timeout "$(( ${VERIFY_TIMEOUT:-1800} + 30 ))" "$fleet_bin" watch --task "$task_id" --timeout "${VERIFY_TIMEOUT:-1800}" >/dev/null 2>&1 || true
-  rc=0
-  offload_capture timeout 60 "$fleet_bin" task show "$task_id" --json || rc=$?
-  out="${OFFLOAD_CAP_OUT:-}"
-  gate_rc="$(printf '%s' "$out" | node -e '
-let s = "";
-process.stdin.on("data", (d) => { s += d; });
-process.stdin.on("end", () => {
-  // Read ONLY the comments of the task document. The task body embeds payload.commands,
-  // so a command line containing the literal "[ctl-gate] rc=0" is DATA and must not
-  // be mistaken for the verdict. The verdict is the LAST comment line that is
-  // EXACTLY "[ctl-gate] rc=<n>" (the intake posts exactly one such line per run).
-  let doc = null;
-  try { doc = JSON.parse(s); } catch {}
-  if (!doc || typeof doc !== "object") {
-    for (const line of String(s).split("\n")) {
-      const t = line.trim();
-      if (t.startsWith("{") && t.endsWith("}")) {
-        try { const j = JSON.parse(t); if (j && typeof j === "object") { doc = j; break; } } catch {}
-      }
-    }
-  }
-  if (!doc || typeof doc !== "object") return;
-  const task = doc.task && typeof doc.task === "object" ? doc.task : doc;
-  const comments = Array.isArray(task.comments) ? task.comments : [];
-  let verdict = null;
-  for (const c of comments) {
-    const t = typeof c === "string" ? c : (c && typeof c === "object" ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : "");
-    const m = String(t).trim().match(/^\[ctl-gate\] rc=([0-9]+)$/);
-    if (m) verdict = m[1];
-  }
-  if (verdict !== null) process.stdout.write(verdict);
-});' 2>/dev/null)" || gate_rc=""
-  if [ "$rc" -ne 0 ] || [ -z "$gate_rc" ]; then
+  # Poll `fleet task show` for the [ctl-gate] verdict comment (the shared
+  # offload_wait_for_task wait; `fleet watch --task` is not a real fleet
+  # usage). A terminal task state without a verdict is a failure with the
+  # remote's reason in the failure record, never a pass.
+  local _gate_bound="${VERIFY_TIMEOUT:-1800}"
+  [[ "$_gate_bound" =~ ^[1-9][0-9]*$ ]] || _gate_bound=1800
+  _gate_rc=0
+  offload_wait_for_task "$fleet_bin" "$task_id" "$_gate_bound" "ctl_gate" || _gate_rc=$?
+  if [ "$_gate_rc" -eq 2 ]; then
+    # Terminal state without a verdict, or 3 consecutive unreadable reads:
+    # a failure whose tail carries the remote's reason / first fleet error —
+    # never a pass, never a local fallback.
+    local _gate_tail="ctl gate task ${task_id} ended in terminal state ${OFFLOAD_WAIT_STATE:-unknown} without a [ctl-gate] verdict${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}"
+    [ -n "${OFFLOAD_WAIT_ERROR:-}" ] && _gate_tail="ctl gate task show failed 3 times in a row: ${OFFLOAD_WAIT_ERROR}"
+    printf '%s\n' "dispatch-hetero: ctl gate task ${task_id} failed (state=${OFFLOAD_WAIT_STATE:-unknown}); not running gates locally" >&2
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:1,duration_s:0,tail:process.argv[3]}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}" "$_gate_tail")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  if [ "$_gate_rc" -ne 0 ]; then
     printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
-    ctl_gate_tip_unpublish
-    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  offload_parse_task_doc "${OFFLOAD_WAIT_DOC:-}"
+  gate_rc="${CTL_GATE_RC:-}"
+  if [ -z "$gate_rc" ]; then
+    printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
     return 1
   fi
   if [ "$gate_rc" -eq 0 ]; then
-    ctl_gate_tip_unpublish
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"pass",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:0,duration_s:0,tail:"ran on gate host"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"pass","commit":"","source":"","commands":[]}'
     return 0
   fi
-  ctl_gate_tip_unpublish
   TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:Number(process.argv[3]),duration_s:0,tail:"gate host reported failure"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}" "$gate_rc")" \
     || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
   return 1
-}
-
-# ctl_gate_tip_unpublish — best-effort removal of the published ctl-gate tip ref after
-# the verdict is read (or the dispatch failed, so the verdict can never come). The ref
-# name carries the sha, so a later run of the same tip re-publishes it; a leftover ref
-# under the ctl-gate/ prefix is inert (the intake fetches the whole origin and probes
-# the sha by object id, never by branch name). Never fails the gate: cleanup is
-# best-effort, the verdict has already been read (or the run already refused).
-ctl_gate_tip_unpublish() {
-  [ -n "${_CTL_GATE_REF:-}" ] || return 0
-  git -C "${_CTL_GATE_WT:-.}" push origin ":refs/heads/${_CTL_GATE_REF}" >/dev/null 2>&1 \
-    || printf '%s\n' "dispatch-hetero: warn: could not remove the ctl gate tip ref refs/heads/${_CTL_GATE_REF} from origin (best effort)" >&2
-  _CTL_GATE_REF=""
-  return 0
 }
 
 # run_tip_verify — re-run the captured commands at the committed tip.
@@ -11715,8 +11747,8 @@ fi
 #     treated as unset), the dispatch does NOT run locally. This branch runs BEFORE any
 #     local side effect: no mktemp scratch, no resolve-repo-placement.js (which mkdirs
 #     .claude/worktrees), no branch, no runner. It builds a structured payload, sends it
-#     to the target seat as a fleet task, waits with `fleet watch` (the repo's only
-#     sanctioned wait — no polling, no sleep loops) for the executor's
+#     to the target seat as a fleet task, polls `fleet task show` (bounded, see
+#     offload_wait_for_task) for the executor's
 #     `[offload:json] <ref>` comment on that task, reads this round's terminal receipt
 #     line `[dispatch:<role>] <run_id> <status> sha=<sha> log=<path|->` from the same
 #     task, fetches the candidate branch back from origin WITHOUT force, asserts the
@@ -11754,7 +11786,7 @@ fi
 #       "hard": "<spec>|null"                // string|null; --hard-timeout as given
 #     },
 #     "wall_seconds": N,                     // int; the ctl-side watch upper bound (contract wall when a strict contract
-#                                            //   named one, else the normalized wall timeout) — the `fleet watch --timeout` value
+#                                            //   named one, else the normalized wall timeout) — the offload wait upper bound
 #     "brief": "<text>",                     // string; the brief text, INLINE only when <= 60000 bytes
 #     "brief_ref": "<sha256>|null",          // string|null; `fleet upload` artifact ref when the brief is larger than 60000 bytes
 #                                            //   (never a truncated body — invariant 4: contract is the prompt)
@@ -11860,7 +11892,7 @@ process.stdin.on("end", () => {
   return 0
 }
 
-# The wall upper bound for the ctl-side `fleet watch`: the contract wall when a strict
+# The wall upper bound for the ctl-side offload wait: the contract wall when a strict
 # contract named one (TIMEOUT_SOURCE=contract_wall), else the normalized wall timeout.
 offload_wall_seconds() {
   local secs=""
@@ -11874,7 +11906,225 @@ offload_wall_seconds() {
   printf '%s' "$secs"
 }
 
-# One stderr line naming the wait; the watch itself is `fleet watch` (never a poll loop).
+# The offload poll interval, in seconds: fixed 20s between task reads
+# (AUTOPILOT_OFFLOAD_POLL_SECONDS shortens it for tests; minimum 1s). The poll
+# is the sanctioned ctl-side wait: `fleet watch --task` is not a real fleet
+# usage (it fails instantly with "one of --pid, --until-file, --until is
+# required"), so the ctl reads the task and sleeps instead.
+offload_poll_seconds() {
+  local secs="${AUTOPILOT_OFFLOAD_POLL_SECONDS:-20}"
+  [[ "$secs" =~ ^[0-9]+$ ]] || secs=20
+  [ "$secs" -lt 1 ] && secs=1
+  printf '%s' "$secs"
+}
+
+# The OUTER `timeout` for a single `fleet task show` read: the smaller of the
+# per-read cap (60 seconds by default; AUTOPILOT_OFFLOAD_READ_TIMEOUT_SECONDS
+# shortens it for tests, minimum 1s) and the remaining wait budget. Capping a
+# hung read at the per-read limit counts it as one read failure instead of
+# letting it consume the whole wait (bounded by the remaining deadline).
+offload_read_outer_timeout() { # $1 = remaining wait budget (seconds)
+  local secs="${1:-}" cap="${AUTOPILOT_OFFLOAD_READ_TIMEOUT_SECONDS:-60}"
+  [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="540"
+  [[ "$cap" =~ ^[0-9]+$ ]] || cap=60
+  [ "$cap" -lt 1 ] && cap=1
+  [ "$secs" -gt "$cap" ] && secs="$cap"
+  printf '%s' "$secs"
+}
+
+# offload_wait_for_task — the ONE ctl-side wait for a remote fleet task.
+# Polls `fleet task show <id> --json` until the mode predicate accepts the
+# task's state, or the wait bound expires.
+#   $1 fleet binary  $2 task id  $3 wait bound (seconds)  $4 mode
+# Modes: offload_pair — accept when the terminal receipt line and the
+#   [offload:json] ref are both present, or when the receipt status is
+#   declined (the caller then refuses offload_remote_failed); ctl_gate —
+#   accept when a [ctl-gate] rc=<n> comment is present.
+# # Sets OFFLOAD_WAIT_DOC (raw stdout of the last successful read, warning
+# lines included), OFFLOAD_WAIT_STATE (the task's state, '' when unreadable),
+# OFFLOAD_WAIT_REASON (the last decline reason / last non-receipt comment's
+# first line, '' when none), OFFLOAD_WAIT_READS (successful-read count),
+# OFFLOAD_WAIT_ERROR (first line of fleet's error on repeated read failures).
+# Returns 0 when the predicate accepts, 1 when the bound expires without
+# acceptance, 2 when a ctl_gate wait ends in a terminal state without a
+# verdict or in 3 consecutive read failures (the ctl-gate caller turns 2
+# into its own failure record; the offload caller refuses instead).
+# A read that fails (non-zero rc or no JSON from the first '{')
+# is retried after the poll interval; 3 consecutive failures refuse
+# offload_result_unreadable (offload_pair) with the first line of fleet's
+# error. A TERMINAL task state (failed, declined, cancelled, canceled, done,
+# result_reported, expired) whose read still lacks acceptance is re-read at
+# most 2 more times, then refuses offload_remote_failed with the remote's
+# reason (offload_pair) or returns 2 (ctl_gate).
+offload_wait_for_task() {
+  local fleet_bin="$1" task_id="$2" bound="$3" mode="${4:-offload_pair}"
+  local interval deadline now remaining rc=0 consec_fail=0 terminal_rereads=0
+  local show_out="" show_err="" read_rc=0
+  interval="$(offload_poll_seconds)"
+  [[ "$bound" =~ ^[0-9]+$ ]] && [ "$bound" -gt 0 ] || bound=540
+  deadline=$(( $(date +%s) + bound ))
+  OFFLOAD_WAIT_DOC=""; OFFLOAD_WAIT_STATE=""; OFFLOAD_WAIT_REASON=""; OFFLOAD_WAIT_READS=0; OFFLOAD_WAIT_ERROR=""
+  while :; do
+    now="$(date +%s)"
+    remaining=$((deadline - now))
+    [ "$remaining" -lt 1 ] && return 1
+    read_rc=0
+    offload_capture timeout "$(offload_read_outer_timeout "$remaining")" "$fleet_bin" task show "$task_id" --json || read_rc=$?
+    show_out="${OFFLOAD_CAP_OUT:-}"; show_err="${OFFLOAD_CAP_ERR:-}"
+    if [ "$read_rc" -ne 0 ] || ! printf '%s' "$show_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  const i = s.indexOf("{");
+  if (i < 0) process.exit(1);
+  try { const j = JSON.parse(s.slice(i)); process.exit(j && typeof j === "object" ? 0 : 1); }
+  catch { process.exit(1); }
+});' 2>/dev/null; then
+      consec_fail=$((consec_fail + 1))
+      if [ "$consec_fail" -ge 3 ]; then
+        OFFLOAD_WAIT_ERROR="$(printf '%s' "${show_err:-$show_out}" | head -n 1)"
+        # A silent read (no stdout/stderr at all, e.g. killed by the per-read
+        # timeout) must still name the failure: an empty OFFLOAD_WAIT_ERROR
+        # makes ctl_gate report "ended without a verdict" instead of the
+        # three unreadable reads that actually happened.
+        [ -n "$OFFLOAD_WAIT_ERROR" ] || OFFLOAD_WAIT_ERROR="exit code ${read_rc}"
+        if [ "$mode" = "ctl_gate" ]; then return 2; fi
+        offload_refuse "offload_result_unreadable" "fleet task show ${task_id} failed ${consec_fail} times in a row (last rc=${read_rc}): $OFFLOAD_WAIT_ERROR"
+      fi
+    else
+      consec_fail=0
+      OFFLOAD_WAIT_DOC="$show_out"
+      OFFLOAD_WAIT_READS=$((OFFLOAD_WAIT_READS + 1))
+      OFFLOAD_WAIT_STATE="$(printf '%s' "$show_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  try { const j = JSON.parse(s.slice(s.indexOf("{"))); const t = (j && typeof j.task === "object" && j.task !== null) ? j.task : j; process.stdout.write(String((t && t.state) || (t && t.status) || "")); } catch {}
+});' 2>/dev/null)"
+      OFFLOAD_WAIT_REASON="$(printf '%s' "$show_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let doc;
+  try { doc = JSON.parse(s.slice(s.indexOf("{"))); } catch { return; }
+  const t = (doc && typeof doc.task === "object" && doc.task !== null) ? doc.task : doc;
+  const comments = Array.isArray(t.comments) ? t.comments : [];
+  const texts = comments.map((c) => typeof c === "string" ? c : ((c && typeof c === "object") ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : ""));
+  const decl = texts.filter((x) => x.trim().startsWith("offload-intake declined:"));
+  let reason = decl.length ? decl[decl.length - 1].trim() : "";
+  if (!reason) {
+    for (let i = texts.length - 1; i >= 0; i--) {
+      const x = texts[i].trim();
+      if (!x) continue;
+      if (x.startsWith("[dispatch:") || x.startsWith("[offload:json]") || x.startsWith("[ctl-gate]")) continue;
+      reason = x.split("\n").map((l) => l.trim()).find(Boolean) || "";
+      break;
+    }
+  }
+  process.stdout.write(reason.slice(0, 300));
+});' 2>/dev/null)"
+      if printf '%s' "$show_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let doc;
+  try { doc = JSON.parse(s.slice(s.indexOf("{"))); } catch { process.exit(1); }
+  const t = (doc && typeof doc.task === "object" && doc.task !== null) ? doc.task : doc;
+  const comments = Array.isArray(t.comments) ? t.comments : [];
+  const texts = comments.map((c) => typeof c === "string" ? c : ((c && typeof c === "object") ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : ""));
+  if (process.argv[1] === "ctl_gate") {
+    process.exit(texts.some((x) => /^\[ctl-gate\] rc=[0-9]+$/.test(x.trim())) ? 0 : 1);
+  }
+  const lines = [];
+  if (typeof t.progress === "string" && t.progress.trim()) for (const l of t.progress.split("\n")) if (l.trim()) lines.push(l);
+  for (const x of texts) if (x.trim()) lines.push(x);
+  const receipt = lines.filter((x) => /^\s*\[dispatch:[^\]]+\]/.test(x)).pop() || "";
+  const ref = texts.filter((x) => x.trim().startsWith("[offload:json]")).pop() || "";
+  const m = ref.trim().match(/\b[0-9a-f]{64}\b/);
+  if (receipt && m) process.exit(0);
+  if (/^\[dispatch:[^\]]+\]\s+\S+\s+declined(\s|$)/.test(receipt.trim())) process.exit(0);
+  process.exit(1);
+});' "$mode" 2>/dev/null; then
+        return 0
+      fi
+      case "$OFFLOAD_WAIT_STATE" in
+        failed|declined|cancelled|canceled|done|result_reported|expired)
+          if [ "$terminal_rereads" -ge 2 ]; then
+            if [ "$mode" = "ctl_gate" ]; then return 2; fi
+            offload_refuse "offload_remote_failed" "offload task ${task_id} ended in terminal state ${OFFLOAD_WAIT_STATE} without the expected result${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}"
+          fi
+          terminal_rereads=$((terminal_rereads + 1))
+          ;;
+      esac
+    fi
+    now="$(date +%s)"
+    remaining=$((deadline - now))
+    [ "$remaining" -lt 1 ] && return 1
+    sleep $(( interval < remaining ? interval : remaining ))
+  done
+}
+
+# Parse a task-show document: extract the last [dispatch:...] receipt line
+# (progress field first, then comments), the last [offload:json] ref comment,
+# the last [ctl-gate] rc=<n> comment, and the task state. Sets RECEIPT_LINE,
+# ARTIFACT_REF, CTL_GATE_RC and OFFLOAD_WAIT_STATE from $1 (raw stdout).
+offload_parse_task_doc() {
+  local doc_out="$1"
+  RECEIPT_LINE=""; ARTIFACT_REF=""; CTL_GATE_RC=""
+  if [ -z "$doc_out" ]; then return 0; fi
+  RECEIPT_LINE="$(printf '%s' "$doc_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let task;
+  try { task = JSON.parse(s.slice(s.indexOf("{"))); } catch { return; }
+  const t = task && typeof task.task === "object" && task.task !== null ? task.task : task;
+  const lines = [];
+  if (t && typeof t.progress === "string" && t.progress.trim()) {
+    for (const l of t.progress.split("\n")) if (l.trim()) lines.push(l);
+  }
+  const comments = t && Array.isArray(t.comments) ? t.comments : [];
+  for (const c of comments) {
+    const t = typeof c === "string" ? c : (c && typeof c === "object" ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : "");
+    if (t.trim()) lines.push(t);
+  }
+  const line = lines.filter((x) => /^\s*\[dispatch:[^\]]+\]/.test(x)).pop();
+  if (line) process.stdout.write(line.trim());
+});' 2>/dev/null)"
+  ARTIFACT_REF="$(printf '%s' "$doc_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let task;
+  try { task = JSON.parse(s.slice(s.indexOf("{"))); } catch { return; }
+  const t = task && typeof task.task === "object" && task.task !== null ? task.task : task;
+  const comments = t && Array.isArray(t.comments) ? t.comments : [];
+  const lines = [];
+  for (const c of comments) {
+    const t = typeof c === "string" ? c : (c && typeof c === "object" ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : "");
+    if (t.trim()) lines.push(t);
+  }
+  const line = lines.filter((x) => x.trim().startsWith("[offload:json]")).pop();
+  if (line) { const m = line.trim().match(/\b[0-9a-f]{64}\b/); if (m) process.stdout.write(m[0]); }
+});' 2>/dev/null)"
+  CTL_GATE_RC="$(printf '%s' "$doc_out" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  let doc;
+  try { doc = JSON.parse(s.slice(s.indexOf("{"))); } catch { return; }
+  const task = doc && typeof doc.task === "object" && doc.task !== null ? doc.task : doc;
+  const comments = Array.isArray(task.comments) ? task.comments : [];
+  let verdict = null;
+  for (const c of comments) {
+    const t = typeof c === "string" ? c : (c && typeof c === "object" ? (typeof c.text === "string" ? c.text : (typeof c.body === "string" ? c.body : "")) : "");
+    const m = String(t).trim().match(/^\[ctl-gate\] rc=([0-9]+)$/);
+    if (m) verdict = m[1];
+  }
+  if (verdict !== null) process.stdout.write(verdict);
+});' 2>/dev/null)"
+}
+# One stderr line naming the wait; the wait itself polls `fleet task show`.
 offload_wait_seconds_bound() {
   # Contract wall when known, else the wall timeout + a 300s courier grace, so an
   # executor that legitimately runs to its wall still gets its artifact through.
@@ -11887,15 +12137,6 @@ offload_wait_seconds_bound() {
     [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="540"
     secs=$((secs + 300))
   fi
-  printf '%s' "$secs"
-}
-
-# The OUTER `timeout` for `fleet watch`: the remaining wait budget. Extra grace
-# past the original deadline would let a late artifact land after expiry
-# (MUST-FIX offload-receipt-deadline).
-offload_watch_outer_timeout() { # $1 = remaining wait budget (seconds)
-  local secs="${1:-}"
-  [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="540"
   printf '%s' "$secs"
 }
 
@@ -12182,7 +12423,7 @@ offload_refuse() { # $1 reason  $2 detail
 }
 
 offload_run() {
-  local fleet_bin task_id out rc=0 payload_file="" result_file="" watch_bound="" watch_outer=""
+  local fleet_bin task_id out rc=0 payload_file="" result_file="" watch_bound=""
   # Refusal accounting state (offload_refuse reads these): the phase the controller is
   # in and the id of the task it created, so a post-submission refusal never certifies
   # zero activity.
@@ -12379,102 +12620,36 @@ process.stdin.on("end", () => {
   rm -f "$payload_file"; OFFLOAD_TMP_FILE=""
   printf 'dispatch-hetero: offload: dispatched to %s as task %s\n' "$OFFLOAD_TARGET" "$task_id" >&2
 
-  # --- wait: fleet watch only (the repo's sanctioned wait; bound = contract wall) ---
-  # Watch and task-show are both capped by the remaining budget to the original
-  # deadline (MUST-FIX offload-receipt-deadline). A watch failure other than the
-  # outer-timeout kill (124) is a warning (the readback still proceeds — the receipt
-  # may already be on the task); ONLY 124 is the offload_wait_timeout refusal.
-  # MUST-FIX offload-receipt-race: a wakeup on the terminal progress update can land
-  # before the separate [offload:json] comment. Keep watching and reading until BOTH
-  # records are present or the original deadline expires — never refuse a healthy
-  # dispatch on the first incomplete read.
+  # --- wait: poll `fleet task show` until the receipt pair lands (bound = contract wall) ---
+  # The poll interval is offload_poll_seconds (20s default); reads stay capped
+  # by the remaining budget to the original deadline (MUST-FIX
+  # offload-receipt-deadline). MUST-FIX offload-receipt-race: the terminal
+  # progress update can land before the separate [offload:json] comment. Keep
+  # polling until BOTH records are present or the original deadline expires —
+  # never refuse a healthy dispatch on the first incomplete read. A terminal
+  # task state without the pair refuses offload_remote_failed (see
+  # offload_wait_for_task).
   watch_bound="$(offload_wait_seconds_bound)"
-  local wait_deadline remaining now
+  local wait_deadline remaining now receipt_line="" artifact_ref=""
   wait_deadline=$(( $(date +%s) + watch_bound ))
-  local receipt_line="" artifact_ref=""
-  while :; do
-    now="$(date +%s)"
-    remaining=$((wait_deadline - now))
-    if [ "$remaining" -lt 1 ]; then
-      break
-    fi
-    watch_outer="$(offload_watch_outer_timeout "$remaining")"
-    rc=0
-    out="$(timeout "$watch_outer" "$fleet_bin" watch --task "$task_id" --timeout "$remaining" 2>&1)" || rc=$?
-    if [ "$rc" -eq 124 ]; then
-      offload_refuse "offload_wait_timeout" "fleet watch on offload task ${task_id} exceeded its bound (${watch_bound}s, outer ${watch_outer}s); the remote run continues within its own limits — trace it on task ${task_id}"
-    elif [ "$rc" -ne 0 ]; then
-      printf 'dispatch-hetero: warn: fleet watch on task %s failed (rc=%s): %s — reading the task anyway\n' \
-        "$task_id" "$rc" "$(printf '%s' "$out" | head -n 1)" >&2
-    fi
-    rc=0
-
-    # --- read the task: terminal receipt line + [offload:json] ref ---
-    now="$(date +%s)"
-    remaining=$((wait_deadline - now))
-    if [ "$remaining" -lt 1 ]; then
-      break
-    fi
-    offload_capture timeout "$remaining" "$fleet_bin" task show "$task_id" --json || rc=$?
-    out="${OFFLOAD_CAP_OUT:-}"
-    if [ "$rc" -ne 0 ]; then
-      offload_refuse "offload_result_unreadable" "fleet task show ${task_id} failed (rc=${rc}): $(printf '%s' "${OFFLOAD_CAP_ERR:-$out}" | head -n 1)"
-    fi
-    if [ -n "${OFFLOAD_CAP_ERR:-}" ]; then
-      printf 'dispatch-hetero: warn: fleet task show stderr: %s\n' "$(printf '%s' "$OFFLOAD_CAP_ERR" | head -n 1)" >&2
-    fi
-    rc=0
-    receipt_line=""
-    artifact_ref=""
-    # The terminal line goes through `fleet task update` (the task's `progress` field); the
-    # [offload:json] ref comment goes through `fleet task comment` (the comments array). Read
-    # both channels so either one landing late is still seen.
-    receipt_line="$(printf '%s' "$out" | node -e '
-let s = "";
-process.stdin.on("data", (d) => { s += d; });
-process.stdin.on("end", () => {
-  let task;
-  try { task = JSON.parse(s); } catch { process.exit(0); }
-  const t = task && typeof task.task === "object" && task.task !== null ? task.task : task;
-  const lines = [];
-  if (t && typeof t.progress === "string" && t.progress.trim()) {
-    for (const l of t.progress.split("\n")) if (l.trim()) lines.push(l);
-  }
-  const comments = t && Array.isArray(t.comments) ? t.comments : [];
-  for (const c of comments) {
-    if (c && typeof c.text === "string" && c.text.trim()) lines.push(c.text);
-  }
-  const line = lines.filter((x) => /^\s*\[dispatch:[^\]]+\]/.test(x)).pop();
-  if (line) process.stdout.write(line.trim());
-});' 2>/dev/null)"
-    artifact_ref="$(printf '%s' "$out" | node -e '
-let s = "";
-process.stdin.on("data", (d) => { s += d; });
-process.stdin.on("end", () => {
-  let task;
-  try { task = JSON.parse(s); } catch { process.exit(0); }
-  const t = task && typeof task.task === "object" && task.task !== null ? task.task : task;
-  const lines = [];
-  const comments = t && Array.isArray(t.comments) ? t.comments : [];
-  for (const c of comments) {
-    if (c && typeof c.text === "string" && c.text.trim()) lines.push(c.text);
-  }
-  const line = lines.filter((x) => x.trim().startsWith("[offload:json]")).pop();
-  if (line) { const m = line.trim().match(/\b[0-9a-f]{64}\b/); if (m) process.stdout.write(m[0]); }
-});' 2>/dev/null)"
-    if [ -n "$receipt_line" ] && [ -n "$artifact_ref" ]; then
-      now="$(date +%s)"
-      remaining=$((wait_deadline - now))
-      if [ "$remaining" -lt 1 ]; then
-        offload_refuse "offload_wait_timeout" "offload task ${task_id} produced the receipt pair after the original deadline (${watch_bound}s); a late artifact is not accepted"
-      fi
-      break
-    fi
-  done
+  if ! offload_wait_for_task "$fleet_bin" "$task_id" "$watch_bound" "offload_pair"; then
+    offload_refuse "offload_wait_timeout" "offload task ${task_id} produced no terminal receipt line / [offload:json] ref within its bound (${watch_bound}s); the remote run continues within its own limits — trace it on task ${task_id}"
+  fi
+  offload_parse_task_doc "${OFFLOAD_WAIT_DOC:-}"
+  receipt_line="${RECEIPT_LINE:-}"; artifact_ref="${ARTIFACT_REF:-}"
   now="$(date +%s)"
   remaining=$((wait_deadline - now))
   if [ "$remaining" -lt 1 ] && [ -n "$receipt_line" ] && [ -n "$artifact_ref" ]; then
     offload_refuse "offload_wait_timeout" "offload task ${task_id} produced the receipt pair after the original deadline (${watch_bound}s); a late artifact is not accepted"
+  fi
+  if [ -n "$receipt_line" ]; then
+    _receipt_status="$(printf '%s' "$receipt_line" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => { const m = String(s).match(/^\[dispatch:[^\]]+\]\s+\S+\s+(\S+)(\s|$)/); if (m) process.stdout.write(m[1]); });' 2>/dev/null)"
+    if [ "$_receipt_status" = "declined" ]; then
+      offload_refuse "offload_remote_failed" "offload task ${task_id} was declined by the build host${OFFLOAD_WAIT_REASON:+: ${OFFLOAD_WAIT_REASON}}"
+    fi
   fi
   if [ -z "$receipt_line" ] || [ -z "$artifact_ref" ]; then
     offload_refuse "offload_result_unreadable" "offload task ${task_id} carries no terminal receipt line / [offload:json] ref yet (receipt='${receipt_line:-<none>}' ref='${artifact_ref:-<none>}')"
@@ -12544,21 +12719,87 @@ process.stdout.write(String((j && j.sha) || ""));
     if [ -z "$receipt_sha" ]; then
       offload_refuse "offload_receipt_binding_failed" "committed receipt carries no commit sha (sha='-'): nothing to verify against origin/${BRANCH}"
     fi
-    local -a rr_fetch_git=(git)
-    [ -n "$REPO_ROOT" ] && rr_fetch_git+=(-C "$REPO_ROOT")
-    fetch_err="$(timeout 120 "${rr_fetch_git[@]}" fetch --no-tags --no-recurse-submodules origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>&1)" || fetch_rc=$?
-    if [ "$fetch_rc" -ne 0 ]; then
-      offload_refuse "offload_fetch_failed" "git fetch origin refs/heads/${BRANCH} failed (rc=${fetch_rc}): $(printf '%s' "$fetch_err" | head -n 1)"
+    # Bundle-first readback: a committed result that carries offload_bundle is
+    # fetched from the executor's fleet bundle (download, verify, fetch into
+    # refs/remotes/origin/<branch>, sha must equal the receipt sha) — no origin
+    # fetch, no push was ever needed. Only a result without offload_bundle falls
+    # through to the legacy origin fetch below.
+    local _ob_tmp="" _ob_ref="" _ob_commit="" _ob_base=""
+    _ob_tmp="$(mktemp -t 'dispatch-hetero-offload-bundle-XXXXXX' 2>/dev/null || true)"
+    if [ -n "$_ob_tmp" ]; then
+      rm -f "$_ob_tmp"
+      timeout 120 "$fleet_bin" fetch "$artifact_ref" "$_ob_tmp" >/dev/null 2>&1 || true
+      if [ -s "$_ob_tmp" ]; then
+        _ob_ref="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const b=d.offload_bundle;if(b&&typeof b==="object"&&typeof b.ref==="string"&&/^[0-9a-f]{64}$/.test(b.ref)&&typeof b.commit==="string"&&/^[0-9a-f]{7,64}$/i.test(b.commit))process.stdout.write(b.ref)}catch{}' "$_ob_tmp" 2>/dev/null || true)"
+        _ob_commit="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const b=d.offload_bundle;if(b&&typeof b==="object"&&typeof b.commit==="string")process.stdout.write(b.commit)}catch{}' "$_ob_tmp" 2>/dev/null || true)"
+        _ob_base="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const b=d.offload_bundle;if(b&&typeof b==="object"&&typeof b.base==="string")process.stdout.write(b.base)}catch{}' "$_ob_tmp" 2>/dev/null || true)"
+      fi
+      rm -f "$_ob_tmp"
     fi
-    head_sha="$(base_repo_git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}^{commit}" 2>/dev/null || true)"
-    if [ -z "$head_sha" ]; then
-      offload_refuse "offload_receipt_binding_failed" "fetched origin/${BRANCH} has no commit"
-    fi
-    if [ "$head_sha" != "$receipt_sha" ]; then
-      # Fail closed: the branch was fast-forwarded by another round after this round's
-      # receipt line — what came back is NOT this round's result (non-force push cannot
-      # prevent this; only the sha equality can).
-      offload_refuse "offload_receipt_binding_failed" "fetched head ${head_sha} != this round's receipt sha ${receipt_sha}; the branch moved after the receipt — refusing another round's commits as this round's result"
+    if [ -n "$_ob_ref" ]; then
+      if [ "$_ob_commit" != "$receipt_sha" ]; then
+        offload_refuse "offload_receipt_binding_failed" "offload_bundle commit ${_ob_commit:-<none>} != this round's receipt sha ${receipt_sha}; refusing a bundle for a different commit"
+      fi
+      local _ob_bundle="" _ob_err=""
+      _ob_bundle="$(mktemp -t 'dispatch-hetero-offload-bundle-dl-XXXXXX' 2>/dev/null || true)"
+      if [ -z "$_ob_bundle" ]; then
+        offload_refuse "offload_fetch_failed" "cannot allocate a temp file for the offload_bundle download"
+      fi
+      rm -f "$_ob_bundle"
+      timeout 120 "$fleet_bin" fetch "$_ob_ref" "$_ob_bundle" >/dev/null 2>&1 || fetch_rc=$?
+      if [ "$fetch_rc" -ne 0 ] || [ ! -s "$_ob_bundle" ]; then
+        rm -f "$_ob_bundle"
+        offload_refuse "offload_fetch_failed" "fleet fetch of offload_bundle ${_ob_ref} failed (rc=${fetch_rc}); refusing without the bundle"
+      fi
+      local -a _ob_git=(git)
+      [ -n "$REPO_ROOT" ] && _ob_git+=(-C "$REPO_ROOT")
+      # Ambient GIT_CONFIG_* / GIT_ALLOW_PROTOCOL (e.g. protocol.*.allow=never) would
+      # override the -c protocol.file.allow=always below and break the file-transport
+      # bundle fetch; scrub them for this git call only, mirroring offload-intake.js.
+      # Enumerate every GIT_CONFIG_KEY_*/VALUE_* actually set (bash's ${!PREFIX_@}
+      # expands to 0..8 even when only some are set, so probe with ${!name+x}).
+      local -a _ob_env=(env -u GIT_ALLOW_PROTOCOL -u GIT_CONFIG_COUNT)
+      local _ob_i _ob_name
+      for _ob_i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
+        for _ob_name in "GIT_CONFIG_KEY_${_ob_i}" "GIT_CONFIG_VALUE_${_ob_i}"; do
+          [ -n "${!_ob_name+x}" ] && _ob_env+=(-u "$_ob_name")
+        done
+      done
+      _ob_err="$("${_ob_env[@]}" "${_ob_git[@]}" bundle verify "$_ob_bundle" 2>&1)" || fetch_rc=$?
+      if [ "$fetch_rc" -ne 0 ]; then
+        rm -f "$_ob_bundle"
+        offload_refuse "offload_fetch_failed" "offload_bundle ${_ob_ref} failed git bundle verify (rc=${fetch_rc}); refusing without the bundle"
+      fi
+      fetch_rc=0
+      _ob_err="$("${_ob_env[@]}" "${_ob_git[@]}" -c protocol.file.allow=always fetch --no-tags --no-recurse-submodules "$_ob_bundle" "${receipt_sha}:refs/remotes/origin/${BRANCH}" 2>&1)" || fetch_rc=$?
+      rm -f "$_ob_bundle"
+      if [ "$fetch_rc" -ne 0 ]; then
+        offload_refuse "offload_fetch_failed" "fetching offload_bundle into refs/remotes/origin/${BRANCH} failed (rc=${fetch_rc}): $(printf '%s' "$_ob_err" | head -n 1)"
+      fi
+      head_sha="$(base_repo_git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}^{commit}" 2>/dev/null || true)"
+      if [ -z "$head_sha" ]; then
+        offload_refuse "offload_receipt_binding_failed" "offload_bundle fetch left refs/remotes/origin/${BRANCH} without a commit"
+      fi
+      if [ "$head_sha" != "$receipt_sha" ]; then
+        offload_refuse "offload_receipt_binding_failed" "offload_bundle head ${head_sha} != this round's receipt sha ${receipt_sha}; refusing a bundle for a different commit"
+      fi
+    else
+      local -a rr_fetch_git=(git)
+      [ -n "$REPO_ROOT" ] && rr_fetch_git+=(-C "$REPO_ROOT")
+      fetch_err="$(timeout 120 "${rr_fetch_git[@]}" fetch --no-tags --no-recurse-submodules origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>&1)" || fetch_rc=$?
+      if [ "$fetch_rc" -ne 0 ]; then
+        offload_refuse "offload_fetch_failed" "git fetch origin refs/heads/${BRANCH} failed (rc=${fetch_rc}): $(printf '%s' "$fetch_err" | head -n 1)"
+      fi
+      head_sha="$(base_repo_git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}^{commit}" 2>/dev/null || true)"
+      if [ -z "$head_sha" ]; then
+        offload_refuse "offload_receipt_binding_failed" "fetched origin/${BRANCH} has no commit"
+      fi
+      if [ "$head_sha" != "$receipt_sha" ]; then
+        # Fail closed: the branch was fast-forwarded by another round after this round's
+        # receipt line — what came back is NOT this round's result (non-force push cannot
+        # prevent this; only the sha equality can).
+        offload_refuse "offload_receipt_binding_failed" "fetched head ${head_sha} != this round's receipt sha ${receipt_sha}; the branch moved after the receipt — refusing another round's commits as this round's result"
+      fi
     fi
     # Base binding, TWO parts (MUST-FIX offload-base-as-result):
     # (a) the submitted base must be a RESOLVED sha. An empty `base_sha` means the base

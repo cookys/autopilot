@@ -250,6 +250,91 @@ test('dispatch-hetero.sh check_session_mode_gate: first-offender-wins with live 
   assert.match(res2.stderr, /authoritative session-mode marker is invalid/, 'first offender (a-invalid.json) must be reported');
 });
 
+test('dispatch-hetero.sh check_session_mode_gate: another session l5 marker does not block when CLAUDE_CODE_SESSION_ID differs', () => {
+  const dir = createMarkerDir([], [
+    [
+      'other-session.json',
+      {
+        session_id: 'other-session-id',
+        parent_session_id: 'other-parent-id',
+        level: 'l5',
+        repo_root: REPO_ROOT,
+        started_at: new Date(now - 60000).toISOString(),
+        expires_at: new Date(now + 3600000).toISOString(),
+      },
+    ],
+  ]);
+  const wrapper = createNodeWrapper();
+  const res = runGate(DISPATCH_HETERO_SH, dir, wrapper, { CLAUDE_CODE_SESSION_ID: 'own-session-id' });
+  assert.equal(res.status, 0, `another session's l5 marker must not block this session\n${res.stderr}`);
+});
+
+test('dispatch-hetero.sh check_session_mode_gate: own l5 marker still blocks when CLAUDE_CODE_SESSION_ID matches', () => {
+  const dir = createMarkerDir([], [
+    [
+      'own-session.json',
+      {
+        session_id: 'own-session-id',
+        level: 'l5',
+        repo_root: REPO_ROOT,
+        started_at: new Date(now - 60000).toISOString(),
+        expires_at: new Date(now + 3600000).toISOString(),
+      },
+    ],
+  ]);
+  const wrapper = createNodeWrapper();
+  const res = runGate(DISPATCH_HETERO_SH, dir, wrapper, { CLAUDE_CODE_SESSION_ID: 'own-session-id' });
+  assert.notEqual(res.status, 0, 'own live l5 marker must block');
+  assert.match(res.stderr, /session-mode=l5/);
+});
+
+test('dispatch-hetero.sh check_session_mode_gate: parent session l5 marker still blocks when CLAUDE_CODE_SESSION_ID matches parent', () => {
+  const dir = createMarkerDir([], [
+    [
+      'parent-session.json',
+      {
+        session_id: 'child-session-id',
+        parent_session_id: 'own-session-id',
+        level: 'l5',
+        repo_root: REPO_ROOT,
+        started_at: new Date(now - 60000).toISOString(),
+        expires_at: new Date(now + 3600000).toISOString(),
+      },
+    ],
+  ]);
+  const wrapper = createNodeWrapper();
+  const res = runGate(DISPATCH_HETERO_SH, dir, wrapper, { CLAUDE_CODE_SESSION_ID: 'own-session-id' });
+  assert.notEqual(res.status, 0, 'parent session live l5 marker must block');
+  assert.match(res.stderr, /session-mode=l5/);
+});
+
+test('dispatch-hetero.sh check_session_mode_gate: l5 marker blocks when CLAUDE_CODE_SESSION_ID is unset', () => {
+  const dir = createMarkerDir([], [
+    [
+      'other-session.json',
+      {
+        session_id: 'other-session-id',
+        level: 'l5',
+        repo_root: REPO_ROOT,
+        started_at: new Date(now - 60000).toISOString(),
+        expires_at: new Date(now + 3600000).toISOString(),
+      },
+    ],
+  ]);
+  const wrapper = createNodeWrapper();
+  const res = runGate(DISPATCH_HETERO_SH, dir, wrapper);
+  assert.notEqual(res.status, 0, 'without CLAUDE_CODE_SESSION_ID the gate keeps blocking');
+  assert.match(res.stderr, /session-mode=l5/);
+});
+
+test('dispatch-hetero.sh check_session_mode_gate: malformed marker still fails closed with CLAUDE_CODE_SESSION_ID set', () => {
+  const dir = createMarkerDir([], [['a-invalid.json', '{not-valid-json']]);
+  const wrapper = createNodeWrapper();
+  const res = runGate(DISPATCH_HETERO_SH, dir, wrapper, { CLAUDE_CODE_SESSION_ID: 'own-session-id' });
+  assert.notEqual(res.status, 0, 'malformed marker must fail closed');
+  assert.match(res.stderr, /authoritative session-mode marker is invalid/);
+});
+
 test('17-1 per-marker node -e loop (negative control)', () => {
   const dir = createMarkerDir([[5, 3600000, null, false]]);
   const wrapper = createNodeWrapper();

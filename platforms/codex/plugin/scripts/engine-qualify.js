@@ -121,6 +121,7 @@ const { checkEffortLabel } = require('./lib/qualification-effort-label');
 const { wilsonLower } = require('../src/engine/verification-strength');
 const { validateJsonSchema } = require('./validate-json-schema.js');
 const { buildV2Record } = require('./lib/qualification-record-v2.js');
+const qualifyJournal = require('./lib/qualify-journal');
 // Set only for --seat-file / --emit-record, before any exam scratch or evidence write.
 let headlessScratchParent = null;
 
@@ -268,7 +269,7 @@ const HELP = `Usage:
     [--panel-bind-ro <absolute-source>=</panel/or/auth/path>] [--panel-env <name>]
     [--provider-env <name>] [--remote-timeout-ms <n>]
     --task-class <class> --domain <domain> --language <language> --tool <tool>
-    [--trials <n>] [--store <path>] [--emit-row]
+    [--trials <n>] [--store <path>] [--resume-from <file>] [--emit-row]
     [--seat-file <json>] [--emit-record] [--allow-effort-mismatch]
 
   --effort is only a label. Before any provider call the label is compared with the effort the
@@ -278,6 +279,12 @@ const HELP = `Usage:
   cannot be observed (custom panel command, no QRP_* variable) is never blocked.
   agy exams (QRP_CLI_KIND=agy) are always labelled --effort none: agy takes no effort flag (effort lives
   in the model name), so any other label, e.g. medium copied from a bundle README, is a mismatch.
+
+  With --store, the sitting also records a replay journal under <store>/journals (stderr names the file
+  at exam start). After an interruption, '--resume-from <file>' replays the recorded answers into the
+  same exam and continues from the next question; the verdict equals an uninterrupted sitting's. The
+  recorded configuration (identity, send config, corpus seals, QRP_* environment) is fingerprinted and
+  must match. Without --resume-from a sitting always starts from scratch; no auto-detection.
 
   With --seat-file, identity fields that were not passed as flags are derived
   before any exam write (a flag always wins):
@@ -697,6 +704,7 @@ function parseArgs(argv) {
     ['--remote-timeout-ms', 'remoteTimeoutMs'],
     ['--trials', 'trials'],
     ['--store', 'store'],
+    ['--resume-from', 'resumeFrom'],
     ['--seat-file', 'seatFile'],
     ['--version-source', 'versionSource'],
     // implementer live-rail only (plan 2026-08-22): no broker transport.
@@ -5876,6 +5884,72 @@ function recoverConsultProtocolReason(grader, caseSpec, response) {
   return grader.checkProtocol(caseSpec, response, gates) || null;
 }
 
+// ── resume journal helpers (plan 2026-12-23, minimal resume) ──────────────
+// Recording happens ONLY at the ask-one-question boundary (the single
+// executePanelCase call site in runConsultDiscussQualification); scoring,
+// grading, folding and evidence writing are untouched. A resume replays the
+// recorded results into the same loop in order: a recorded fault replays as
+// a fault, a recorded miss as a miss, a recorded disqualification as a
+// disqualification. No retake, skip, reorder or merge of any record.
+
+// Send-config fingerprint piece: the provider command may name a random temp
+// path; each token that is an existing file is fingerprinted by its CONTENT,
+// so path churn never fails a resume while adapter drift always does.
+function sendCommandFingerprint(command) {
+  return String(command).split(/\s+/u).map((token) => {
+    try {
+      if (fs.statSync(token).isFile()) return byteHash(fs.readFileSync(token));
+    } catch { /* not a file path — keep the token verbatim */ }
+    return token;
+  }).join(' ');
+}
+
+// QRP_* (plus ANTHROPIC_BASE_URL) environment fingerprint. Names ending in
+// KEY/TOKEN/SECRET/AUTH record presence only — never values, never hashes.
+// Values are hashed, never recorded: the journal carries no endpoint text.
+function consultDiscussEnvFingerprint(env) {
+  const out = {};
+  for (const name of Object.keys(env)
+    .filter((name) => name.startsWith('QRP_') || name === 'ANTHROPIC_BASE_URL')
+    .sort()) {
+    const presenceOnly = /(?:KEY|TOKEN|SECRET|AUTH)$/u.test(name);
+    out[name] = presenceOnly ? 'set' : byteHash(String(env[name]));
+  }
+  return out;
+}
+
+function computeConsultDiscussFingerprint(
+  { role, options, panelConfig, staticAssets, trials, administrationCap, wallSecondsCap, fullN },
+) {
+  const panelConfigView = {};
+  for (const [key, value] of Object.entries(panelConfig)) {
+    panelConfigView[key] = key === 'providerCmd' ? sendCommandFingerprint(value) : value;
+  }
+  let adapterHash = null;
+  for (const token of String(panelConfig.providerCmd || '').split(/\s+/u)) {
+    try {
+      if (fs.statSync(token).isFile()) {
+        adapterHash = byteHash(fs.readFileSync(token));
+        break;
+      }
+    } catch { /* try the next token */ }
+  }
+  return {
+    role: byteHash(role),
+    engine: byteHash(String(options.engine || '')),
+    model: byteHash(String(options.model || '')),
+    runner: byteHash(String(options.runner || '')),
+    ...Object.fromEntries(['family', 'modelVersion', 'versionSource', 'runnerVersion', 'harnessVersion', 'effort', 'promptConfigHash', 'semanticFingerprint', 'containmentFingerprint'].map((k) => [k, byteHash(String(options[k] || ''))])),
+    panel_config: byteHash(canonicalJson(panelConfigView)),
+    budget: byteHash(canonicalJson({ trials, administrationCap, wallSecondsCap, fullN })),
+    corpus_seals: byteHash(canonicalJson(staticAssets)),
+    provider_adapter: adapterHash === null
+      ? byteHash(String(panelConfig.providerCmd || ''))
+      : adapterHash,
+    ...consultDiscussEnvFingerprint(process.env),
+  };
+}
+
 function runConsultDiscussQualification(options) {
   const role = options.role;
   if (role !== 'consult' && role !== 'discuss') {
@@ -5928,12 +6002,6 @@ function runConsultDiscussQualification(options) {
     );
   }
 
-  const started = Date.now();
-  const issuedAt = timestamp();
-  const runNonce = process.env.AUTOPILOT_QUALIFY_SEED
-    ? byteHash(`${role}-seed:${process.env.AUTOPILOT_QUALIFY_SEED}`)
-    : crypto.randomBytes(32).toString('hex');
-
   const buildEnvelope = role === 'consult' ? buildConsultCaseEnvelope : buildDiscussCaseEnvelope;
 
   // Shrink-only test seams (same family as runImplQualification's): reachable
@@ -5958,6 +6026,77 @@ function runConsultDiscussQualification(options) {
     ? options.testTruncateAfterCases
     : null;
   const fullN = CONSULT_DISCUSS_FULL_N[role];
+
+  // ── resume journal setup ──────────────────────────────────────────────────
+  // Record whenever a store dir exists; replay only when --resume-from names
+  // a recorded file. Without the flag a sitting ALWAYS starts from scratch,
+  // even if recorded files exist in the journal directory (no auto-detect).
+  const journalFingerprint = computeConsultDiscussFingerprint({
+    role,
+    options,
+    panelConfig,
+    staticAssets,
+    trials: options.trials,
+    administrationCap,
+    wallSecondsCap,
+    fullN,
+  });
+  let runNonce;
+  let issuedAt;
+  let journal = null;
+  let replayRecords = [];
+  let replayCursor = 0;
+  let replayedWallSeconds = 0;
+  if (options.resumeFrom) {
+    const resumed = qualifyJournal.openForResume(options.resumeFrom, journalFingerprint);
+    const acquired = `${options.resumeFrom}.resumed`;
+    journal = qualifyJournal.createJournal({
+      dir: options.store
+        ? path.join(resolveEvidenceStore(options.store).storeDir, 'journals')
+        : path.dirname(acquired),
+      role,
+      header: {
+        run_nonce: resumed.header.run_nonce,
+        issued_at: resumed.header.issued_at,
+        fingerprint: journalFingerprint,
+        resumed_from: acquired,
+      },
+      partial: true,
+    });
+    for (const record of resumed.records) journal.appendRawLine(record.raw);
+    qualifyJournal.acquireRenamed(options.resumeFrom);
+    journal.publish();
+    process.stderr.write(`engine-qualify: 再中斷時改用 --resume-from ${journal.path} 接著考\n`);
+    replayRecords = resumed.records;
+    replayedWallSeconds = replayRecords.reduce(
+      (sum, record) => sum + (Number.isFinite(record.result.wall_s) ? record.result.wall_s : 0),
+      0,
+    );
+    runNonce = resumed.header.run_nonce;
+    issuedAt = resumed.header.issued_at;
+  } else {
+    issuedAt = timestamp();
+    runNonce = process.env.AUTOPILOT_QUALIFY_SEED
+      ? byteHash(`${role}-seed:${process.env.AUTOPILOT_QUALIFY_SEED}`)
+      : crypto.randomBytes(32).toString('hex');
+    if (options.store) {
+      journal = qualifyJournal.createJournal({
+        dir: path.join(resolveEvidenceStore(options.store).storeDir, 'journals'),
+        role,
+        header: {
+          run_nonce: runNonce,
+          issued_at: issuedAt,
+          fingerprint: journalFingerprint,
+          resumed_from: null,
+        },
+      });
+      process.stderr.write(`engine-qualify: 中斷時可用 --resume-from ${journal.path} 接著考\n`);
+    }
+  }
+
+  // The recorded wall seconds shift the sitting's start backwards, so the
+  // wall cap and every elapsed figure span BOTH segments summed together.
+  const started = Date.now() - replayedWallSeconds * 1000;
   const wallDeadline = started + wallSecondsCap * 1000;
 
   let wallTruncated = false;
@@ -5996,12 +6135,55 @@ function runConsultDiscussQualification(options) {
   // below (stop_reason stays 'continue').
   const maxAttempts = administrationCap * 4;
 
+  // The ONE record/replay seam. A pending recorded answer is verified against
+  // the current question (sequence + envelope sha256) and returned without a
+  // request; only after the recorded lines are exhausted is a question asked
+  // for real, and its result recorded (fsynced) before the next case. A
+  // mismatch aborts the whole sitting with no verdict — 題目對不上.
+  const executeCaseForSitting = (envelope) => {
+    const pending = replayCursor < replayRecords.length ? replayRecords[replayCursor] : null;
+    if (pending && qualifyJournal.shouldReplayRecord(pending)) {
+      if (pending.index !== replayCursor
+          || pending.envelope_sha256 !== byteHash(envelope)) {
+        throw new Error(
+          `題目對不上：續跑錄音第 ${replayCursor} 筆與本場第 ${replayCursor} 題的信封不一致`
+          + '（整場中止，不產生成績）',
+        );
+      }
+      replayCursor += 1;
+      return { execution: pending.result, replayed: true };
+    }
+    const execution = executePanelCase(panelConfig, envelope);
+    if (journal) {
+      journal.appendRecord({
+        index: replayCursor,
+        envelope_sha256: byteHash(envelope),
+        result: execution,
+        recorded_at: new Date().toISOString(),
+      });
+    }
+    replayCursor += 1;
+    return { execution, replayed: false };
+  };
+
+  // Terminal sitting: the journal is closed with a done line — but never on a
+  // wall-truncated return, which is exactly the shape a resume continues.
+  const finishJournal = () => {
+    if (!journal) return;
+    journal.writeDone();
+    journal.close();
+  };
+
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (cleanAdministrationCount >= administrationCap) break;
-    if (Date.now() >= wallDeadline
+    // Replayed questions never hit the wall clock (recorded wall_s was
+    // already deducted from `started`), so while records remain to replay
+    // only the wall-deadline half of this check is suppressed.
+    if ((replayCursor >= replayRecords.length && Date.now() >= wallDeadline)
         || (truncateAfterCases !== null && startedCases >= truncateAfterCases)) {
       wallTruncated = true;
-      truncationCause = Date.now() >= wallDeadline ? 'wall' : 'count_seam';
+      truncationCause = (replayCursor >= replayRecords.length
+        && Date.now() >= wallDeadline) ? 'wall' : 'count_seam';
       break;
     }
 
@@ -6027,16 +6209,17 @@ function runConsultDiscussQualification(options) {
     for (const trial of administration.trials) {
       const cases = [];
       for (const caseSpec of trial.cases) {
-        if (Date.now() >= wallDeadline
+        if ((replayCursor >= replayRecords.length && Date.now() >= wallDeadline)
             || (truncateAfterCases !== null && startedCases >= truncateAfterCases)) {
           wallTruncated = true;
-          truncationCause = Date.now() >= wallDeadline ? 'wall' : 'count_seam';
+          truncationCause = (replayCursor >= replayRecords.length
+            && Date.now() >= wallDeadline) ? 'wall' : 'count_seam';
           stopAdministration = true;
           break;
         }
         startedCases += 1;
         const envelope = buildEnvelope(caseSpec);
-        const execution = executePanelCase(panelConfig, envelope);
+        const { execution, replayed } = executeCaseForSitting(envelope);
         let outcome;
         let graderReason = null;
         let responseParsed = null;
@@ -6129,14 +6312,18 @@ function runConsultDiscussQualification(options) {
           solved: outcome === 'pass',
           usageSource: execution.usage ? 'provider' : null,
         }));
-        appendCaseProgress({
-          role,
-          trial: `run-${runIndex}/trial-${trial.trial}`,
-          caseId: caseSpec.case_id,
-          requests: 1,
-          usage: execution.usage,
-          wallS: execution.wall_s,
-        });
+        // A replayed question must not double-write the per-case progress
+        // file: its progress rows were already appended by the first segment.
+        if (!replayed) {
+          appendCaseProgress({
+            role,
+            trial: `run-${runIndex}/trial-${trial.trial}`,
+            caseId: caseSpec.case_id,
+            requests: 1,
+            usage: execution.usage,
+            wallS: execution.wall_s,
+          });
+        }
         rawExchanges.push({
           run: runIndex,
           trial: trial.trial,
@@ -6211,6 +6398,7 @@ function runConsultDiscussQualification(options) {
     // qualified/failed/no_verdict statuses; this is a distinct terminal
     // status so a caller can never mistake an instrument crash for a graded
     // outcome.
+    finishJournal();
     return deepFreeze({
       schema_version: 1,
       run_nonce: runNonce,
@@ -6274,6 +6462,9 @@ function runConsultDiscussQualification(options) {
   };
 
   if (allScoredTrials.length === 0) {
+    // Nothing scored: only a non-truncated sitting is terminal (see
+    // finishJournal) — a truncated one stays resumable.
+    if (!wallTruncated) finishJournal();
     return deepFreeze({
       schema_version: 1,
       run_nonce: runNonce,
@@ -6631,6 +6822,9 @@ function runConsultDiscussQualification(options) {
     tier1_terminated: pooledVerdict.tier1_terminated,
     reason: qualified ? 'passed' : failures.join('; '),
   };
+  // Exam done — but a wall-truncated sitting never writes done: resuming it
+  // is the whole point of the journal.
+  if (!wallTruncated) finishJournal();
   return deepFreeze({
     schema_version: 1,
     run_nonce: runNonce,

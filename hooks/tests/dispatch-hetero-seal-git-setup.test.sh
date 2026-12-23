@@ -8,9 +8,12 @@
 # "<step>: <first 3 lines of git stderr, sanitized>".
 #
 # The function is extracted with sed and eval'd — the whole dispatch rail (and
-# bwrap) never runs. The pre-fix function is pulled from git history and must go
-# RED on the same cross-device scenario; a sed-reverted copy of the new function
-# (--stdout line put back to the old direct write) is the negative control.
+# bwrap) never runs. The pre-fix function is the first --stdout-free ancestor in
+# the file's history (embedded verbatim below as the shallow-clone fallback) and
+# must go RED on the same cross-device scenario; a sed-reverted copy of the new
+# function (--stdout line put back to the old direct write, reading the object
+# list from the list file) is the negative control: red cross-device, green
+# same-device.
 export AUTOPILOT_TEST_CN_GATE_OFF=1
 . "$(dirname "$0")/lib.sh"
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
@@ -22,25 +25,57 @@ NEW_FN="$(sed -n '/^opencode_seal_git_setup() {/,/^}/p' "$SCRIPT")"
 [ -n "$NEW_FN" ] || { fail "cannot extract opencode_seal_git_setup from $SCRIPT"; finalize_test; }
 eval "$(printf '%s\n' "$NEW_FN" | sed '1s/^opencode_seal_git_setup()/seal_git_new()/')"
 
-# Old version: walk recent history until the function text differs from the
-# current one (HEAD carries the fix as soon as the lane merges, so the first
-# differing ancestor is the pre-fix code).
+# Embedded pre-fix source (fallback + pin): the opencode_seal_git_setup body
+# verbatim as it stood at ab92e625e — the last commit carrying the direct-write
+# `pack-objects "$gitdir/objects/pack/pack"` form. Used as-is when history is
+# too short to find the pre-fix version (shallow clone), and always eval'd under
+# its own name so Case B2 keeps the constant itself honest.
+SEAL_OLD_EMBEDDED="$(cat <<'SEAL_OLD_FN_HEREDOC'
+opencode_seal_git_setup() {
+  local wt="$1" gitdir="$2" ptr="$3" head
+  local -a genv=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES)
+  [ -d "$wt" ] || return 1
+  head="$("${genv[@]}" git -C "$wt" rev-parse --verify HEAD 2>/dev/null)" || return 1
+  rm -rf -- "$gitdir" || return 1
+  mkdir -p -- "$gitdir/objects/pack" || return 1
+  printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tlogallrefupdates = false\n' > "$gitdir/config" || return 1
+  printf '%s\n' "$head" > "$gitdir/HEAD" || return 1
+  printf '%s\n' "$head" > "$gitdir/shallow" || return 1
+  "${genv[@]}" git -C "$wt" rev-list --objects --no-walk "$head" 2>/dev/null \
+    | "${genv[@]}" git -C "$wt" pack-objects "$gitdir/objects/pack/pack" >/dev/null 2>&1 || return 1
+  "${genv[@]}" GIT_DIR="$gitdir" GIT_WORK_TREE="$wt" GIT_INDEX_FILE="$gitdir/index" \
+    git read-tree "$head" >/dev/null 2>&1 || return 1
+  printf 'gitdir: /opt/gitdir\n' > "$ptr" || return 1
+  return 0
+}
+SEAL_OLD_FN_HEREDOC
+)"
+
+# Old version: walk the file's history and take the first commit whose
+# opencode_seal_git_setup does NOT contain --stdout — i.e. the direct-write
+# pre-fix form (HEAD carries the fix). A fixed rule, not "first text that
+# differs": later edits to the same function must not change what Case B
+# compares against.
 OLD_FN=""
-for c in $(git -C "$REPO_ROOT" rev-list -n 12 HEAD 2>/dev/null); do
+for c in $(git -C "$REPO_ROOT" log --format=%H -n 400 -- scripts/dispatch-hetero.sh 2>/dev/null); do
   cand="$(git -C "$REPO_ROOT" show "$c:scripts/dispatch-hetero.sh" 2>/dev/null | sed -n '/^opencode_seal_git_setup() {/,/^}/p')"
-  if [ -n "$cand" ] && [ "$cand" != "$NEW_FN" ]; then
+  if [ -n "$cand" ] && ! printf '%s\n' "$cand" | grep -q -- '--stdout'; then
     OLD_FN="$cand"
     break
   fi
 done
-if [ -n "$OLD_FN" ]; then
-  eval "$(printf '%s\n' "$OLD_FN" | sed '1s/^opencode_seal_git_setup()/seal_git_old()/')"
-fi
+[ -n "$OLD_FN" ] || OLD_FN="$SEAL_OLD_EMBEDDED"
+eval "$(printf '%s\n' "$OLD_FN" | sed '1s/^opencode_seal_git_setup()/seal_git_old()/')"
+eval "$(printf '%s\n' "$SEAL_OLD_EMBEDDED" | sed '1s/^opencode_seal_git_setup()/seal_git_old_embedded()/')"
 
 # Negative control: put the old direct-write pack-objects form back into the
-# new function. The variant must fail cross-device (red) — the test can see the
+# new function. The old form read the object list from the rev-list pipe, so the
+# reverted line reads it from $listf — WITHOUT <"$listf" pack-objects would pull
+# from the caller's stdin (the terminal: it hangs, or with </dev/null it packs
+# nothing and read-tree fails for the wrong reason). The variant must fail
+# cross-device (red) and seal cleanly same-device — the test can see exactly the
 # bug it exists for.
-VARIANT_FN="$(printf '%s\n' "$NEW_FN" | sed 's|pack-objects --stdout <"$listf" 2>"$packerrf" .*$|pack-objects "$gitdir/objects/pack/pack" >/dev/null 2>\&1|')"
+VARIANT_FN="$(printf '%s\n' "$NEW_FN" | sed 's|pack-objects --stdout <"$listf" 2>"$packerrf" .*$|pack-objects "$gitdir/objects/pack/pack" <"$listf" >/dev/null 2>\&1|')"
 [ "$VARIANT_FN" != "$NEW_FN" ] || { fail "variant sed did not change the function"; finalize_test; }
 eval "$(printf '%s\n' "$VARIANT_FN" | sed '1s/^opencode_seal_git_setup()/seal_git_variant()/')"
 
@@ -70,7 +105,10 @@ GDROOT="$(mktemp -d /dev/shm/sealgit-XXXXXX)"
 run_case() { # <fn> <gitdir>: run the seal fn, surface RC + OPENCODE_SEAL_GIT_ERR
   RC=0
   ERR=""
-  "$1" "$WT" "$2" "$2.ptr" || RC=$?
+  OPENCODE_SEAL_GIT_ERR=""
+  # </dev/null: nothing under test may fall back to the caller's stdin (a
+  # pre-fix form without an explicit input would hang on a terminal).
+  "$1" "$WT" "$2" "$2.ptr" </dev/null || RC=$?
   ERR="${OPENCODE_SEAL_GIT_ERR:-}"
 }
 
@@ -93,23 +131,45 @@ assert_eq "$(cat "$GD.ptr")" "gitdir: /opt/gitdir" "new: pointer file written"
 
 # ---------------------------------------------------------------------------
 # Case B: pre-fix function — must be RED on the same scenario (EXDEV proof).
+# The pre-fix function predates the diagnostic machinery entirely: no step
+# name, no error text — that absence is part of the bug being fixed.
 # ---------------------------------------------------------------------------
-if [ -n "$OLD_FN" ]; then
-  GD="$GDROOT/gd-b"
-  run_case seal_git_old "$GD"
-  echo "old-version evidence (expected red): rc=$RC err=${ERR:-<no diagnostic — that is the bug>}"
-  assert_exit_code "$RC" 1 "old: cross-device seal fails (EXDEV reproduced)"
-else
-  echo "NOTE: no pre-fix version found in the last 12 commits; the revert variant below carries the red proof"
-fi
+GD="$GDROOT/gd-b"
+run_case seal_git_old "$GD"
+echo "old-version evidence (expected red): rc=$RC err=${ERR:-<no diagnostic — that is the bug>}"
+assert_exit_code "$RC" 1 "old: cross-device seal fails (EXDEV reproduced)"
+case "$ERR" in
+  "") __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+  *) fail "old: pre-fix version left a diagnostic ('$ERR') — expected none" ;;
+esac
 
 # ---------------------------------------------------------------------------
-# Case C: negative control — new function with the fix reverted, must be red.
+# Case B2: the embedded pre-fix source under its own name — the heredoc
+# constant itself must reproduce the red, so a corrupted fallback cannot ride
+# on the history-extracted copy Case B runs.
+# ---------------------------------------------------------------------------
+GD="$GDROOT/gd-b2"
+run_case seal_git_old_embedded "$GD"
+echo "embedded old-version evidence (expected red): rc=$RC err=${ERR:-<no diagnostic — that is the bug>}"
+assert_exit_code "$RC" 1 "embedded pre-fix source: cross-device seal fails (EXDEV reproduced)"
+
+# ---------------------------------------------------------------------------
+# Case C: negative control — new function with the fix reverted, must be red
+# cross-device and green same-device (the reverted form's only defect is the
+# cross-device EXDEV, not a broken seal).
 # ---------------------------------------------------------------------------
 GD="$GDROOT/gd-c"
 run_case seal_git_variant "$GD"
 echo "revert-variant evidence (expected red): rc=$RC err=${ERR:-<none>}"
 assert_exit_code "$RC" 1 "negative control: reverted --stdout line fails cross-device"
+
+# Same-device control: sealed dir on the SAME device as the source repo
+# ($TEST_TMP) — the reverted direct-write form must still seal rc=0.
+GD_SAME="$(mktemp -d "$TEST_TMP/sealgit-same-XXXXXX")"
+run_case seal_git_variant "$GD_SAME"
+echo "revert-variant same-device: rc=$RC err=${ERR:-<none>}"
+assert_exit_code "$RC" 0 "negative control: reverted --stdout line seals same-device"
+assert_eq "$(cat "$GD_SAME.ptr")" "gitdir: /opt/gitdir" "negative control: same-device pointer written"
 
 # ---------------------------------------------------------------------------
 # Cases D-H: injected git failures — each maps to its step name, the message
@@ -145,7 +205,7 @@ inject_case() { # <git-subcommand> <expected-step-name>
   RC=0
   ERR=""
   PATH="$FAKEBIN:$PATH" FAKE_GIT_FAIL_ON="$sub" FAKE_LONGTOK="$LONGTOK" FAKE_REAL_GIT="$REAL_GIT" \
-    seal_git_new "$WT" "$gd" "$gd.ptr" || RC=$?
+    seal_git_new "$WT" "$gd" "$gd.ptr" </dev/null || RC=$?
   ERR="${OPENCODE_SEAL_GIT_ERR:-}"
   echo "inject $sub: rc=$RC err=$ERR"
   assert_exit_code "$RC" 1 "inject $sub: function returns 1"
@@ -183,9 +243,10 @@ case "$ERR" in
 esac
 
 # ---------------------------------------------------------------------------
-# Case J: call sites + classification wiring (grep-level; the end-to-end
-# classification of a full dispatch run is NOT covered here — that needs the
-# whole rail with bwrap, out of scope for this suite).
+# Case J: call sites + classification wiring. Grep-level only: the two seal
+# entry points set, pass and reset the fail class and diagnostic, and
+# engine-qualify.js knows the class. The end-to-end classification of a full
+# dispatch run is Case K's job, not this case's.
 # ---------------------------------------------------------------------------
 assert_eq "$(grep -cF 'OPENCODE_SEAL_FAIL_CLASS="seal_git_setup_failed"' "$SCRIPT")" "2" "both call sites set the fail class"
 assert_eq "$(grep -cF '${OPENCODE_SEAL_GIT_ERR:-no diagnostic}' "$SCRIPT")" "2" "both call sites pass the diagnostic as reason"
@@ -198,8 +259,8 @@ assert_eq "$(grep -cF "seal_git_setup_failed" "$REPO_ROOT/scripts/engine-qualify
 # --runner opencode) whose fake git fails index-pack must surface
 # status=engine_unavailable with error_category=seal_git_setup_failed, the
 # diagnostic carried in the error field, and the engine never started. This is
-# the case Case J's grep-level wiring checks point at (its comment predates this
-# case). Env setup mirrors hooks/tests/dispatch-hetero-opencode-seal.test.sh.
+# the end-to-end half of the classification; Case J checks the same wiring at
+# grep level. Env setup mirrors hooks/tests/dispatch-hetero-opencode-seal.test.sh.
 # If bwrap cannot start on this host the case prints SKIP and exits non-zero —
 # never a fake pass.
 # ---------------------------------------------------------------------------

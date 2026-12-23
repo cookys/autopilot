@@ -24,6 +24,11 @@ ISO="$REPO_ROOT/scripts/isolated-run.sh"
 # $REPO_ROOT/scripts, so a fixed name would let two runs clobber each
 # other. Cleanup removes only the file this run created.
 _MUTANT_SUFFIX="$$-$RANDOM-$RANDOM"
+# Intermediate files used while generating mutants live under TEST_TMP, never
+# next to scripts/.
+_iso_mutant_tmp() {
+  printf '%s/%s.tmp\n' "$TEST_TMP" "${1##*/}"
+}
 # _iso_poll <attempts> <interval> <shell-cmd...>: re-evaluate the command
 # every interval until it exits 0 (return 0) or the attempts run out
 # (return 1). Replaces fixed "sleep, then check once" waits so a case
@@ -480,7 +485,7 @@ awk '
     scanned = 1
   }
   { print }
-' "$R10_MUTANT" > "$R10_MUTANT.tmp" && mv "$R10_MUTANT.tmp" "$R10_MUTANT"
+' "$R10_MUTANT" > "$(_iso_mutant_tmp "$R10_MUTANT")" && mv "$(_iso_mutant_tmp "$R10_MUTANT")" "$R10_MUTANT"
 if cmp -s "$ISO" "$R10_MUTANT"; then
   fail "round 10: process-scan mutant did not change the script (anchor drifted)"
 else
@@ -555,7 +560,7 @@ R11_MUTANT="$REPO_ROOT/scripts/isolated-run-stalepid-mutant-$_MUTANT_SUFFIX.sh"
 _iso_own_file "$R11_MUTANT"
 cp "$ISO" "$R11_MUTANT"
 awk '/^exit "\$_iso_rc"$/{print "  _iso_bwrap_pid=\"${_iso_poison_pid:-}\""} {print}' \
-  "$R11_MUTANT" > "$R11_MUTANT.tmp" && mv "$R11_MUTANT.tmp" "$R11_MUTANT"
+  "$R11_MUTANT" > "$(_iso_mutant_tmp "$R11_MUTANT")" && mv "$(_iso_mutant_tmp "$R11_MUTANT")" "$R11_MUTANT"
 if cmp -s "$ISO" "$R11_MUTANT"; then
   fail "round 11: stale-PID mutant did not change the script (anchor drifted)"
 else
@@ -713,7 +718,7 @@ timeout -k 5 10 mkdir -p "$R16_BACK_COMMON/.git/objects" "$R16_BACK_COMMON/.git/
 printf 'ref: refs/heads/main\n' > "$R16_BACK_COMMON/.git/worktrees/wt/HEAD"
 printf 'gitdir: %s\n' "$R16_BACK_COMMON/.git/worktrees/wt" > "$R16_BACK_WORK/.git"
 printf 'gitdir: %s\n' "$TEST_TMP/r16-other-work/.git" > "$TEST_TMP/r16-other-work/.git"
-printf 'gitdir: %s\n' "$TEST_TMP/r16-other-work/.git" > "$R16_BACK_COMMON/.git/worktrees/wt/gitdir"
+printf '%s\n' "$TEST_TMP/r16-other-work/.git" > "$R16_BACK_COMMON/.git/worktrees/wt/gitdir"
 R16_BACK_MARKER="$TEST_TMP/r16-back-marker"
 OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R16_BACK_WORK" -- touch "$R16_BACK_MARKER" 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "round 16: worktree gitdir not pointing back exits 2"
@@ -730,11 +735,10 @@ else
   timeout -k 5 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
     bash "$R16_BACK_MUTANT" --workdir "$R16_BACK_WORK" -- true >/dev/null 2>&1
   _r16_back_rc=$?
-  if [ "$_r16_back_rc" -eq 2 ]; then
-    fail "negative control: without the back-pointer check the mutant still exited 2"
-  else
-    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-  fi
+  case "$_r16_back_rc" in
+    0|97) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+    *) fail "negative control: without the back-pointer check the mutant exited $_r16_back_rc, expected allow (0, or 97 without namespaces)" ;;
+  esac
 fi
 timeout -k 5 10 rm -f -- "$R16_BACK_MUTANT"
 assert_file_absent "$R16_BACK_MUTANT" "round 16: back-pointer mutant removed"
@@ -753,73 +757,119 @@ for _r16_wd_sens in "$R3_HOME/.local/lib" "$R3_HOME/.cargo/credentials.d"; do
   assert_exit_code "$RC" 2 "round 16: --workdir sensitive path $_r16_wd_sens exits 2"
 done
 
-# Round 16: alternates are not mounted automatically. A workdir alternates
-# entry pointing at a path hidden inside the namespace prints one explanation
-# line per target on stderr and the run continues; refusal and warning messages
-# name paths only and never leak the contents of a fake login file.
-R16_LOGIN_MARKER="ISO_R16_LOGIN_SECRET_MARKER_$$_$RANDOM"
-R14_ALT_HOME_OBJ="$R3_HOME/ordinary-alt-objects"
-timeout -k 5 10 mkdir -p "$R14_ALT_HOME_OBJ/pack" "$R14_ALT_HOME_OBJ/info"
-printf '%s\n' "$R16_LOGIN_MARKER" > "$R14_ALT_HOME_OBJ/fake-login-file"
-R14_ALT_NONOBJ="$R3_HOME/ordinary-nonobject"
-timeout -k 5 10 mkdir -p "$R14_ALT_NONOBJ"
-printf '%s\n' "$R16_LOGIN_MARKER" > "$R14_ALT_NONOBJ/marker.txt"
+# --- Round 17: git metadata file kinds, alternates removal, dual-path refusal
+# .git/commondir as a named pipe must be refused exit 2 within 5 seconds
+# without opening (reading) it.
+R17_FIFO_REPO="$TEST_TMP/r17-commondir-fifo"
+timeout -k 5 20 mkdir -p "$R17_FIFO_REPO"
+timeout -k 5 20 git -C "$R17_FIFO_REPO" init -q
+timeout -k 5 10 mkfifo "$R17_FIFO_REPO/.git/commondir"
+R17_FIFO_MARKER="$TEST_TMP/r17-commondir-marker"
+timeout -k 5 10 rm -f -- "$R17_FIFO_MARKER"
+OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 2 5 bash "$ISO" --workdir "$R17_FIFO_REPO" -- touch "$R17_FIFO_MARKER" 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "round 17: FIFO commondir exits 2 within 5s"
+assert_contains "$OUT" "$R17_FIFO_REPO/.git/commondir" "round 17: FIFO commondir refusal names the path"
+assert_file_absent "$R17_FIFO_MARKER" "round 17: FIFO commondir: command never ran"
+
+# alternates is no longer read: a symlink to a fake login file must not leak
+# its marker word, and no alternate warning is printed.
+R17_ALT_MARKER="ISO_R17_ALT_SECRET_MARKER_$$_$RANDOM"
+R17_ALT_LOGIN="$R3_HOME/.ssh/id_r17_secret"
 timeout -k 5 10 mkdir -p "$R3_HOME/.ssh"
-printf '%s\n' "$R16_LOGIN_MARKER" > "$R3_HOME/.ssh/id_r16_secret"
-R14_ALT_REPO="$TEST_TMP/r14-alt-repo"
-timeout -k 5 20 mkdir -p "$R14_ALT_REPO"
-timeout -k 5 20 git -C "$R14_ALT_REPO" init -q
-timeout -k 5 20 git -C "$R14_ALT_REPO" config user.email t@t
-timeout -k 5 20 git -C "$R14_ALT_REPO" config user.name t
-printf 'one\n' > "$R14_ALT_REPO/file.txt"
-timeout -k 5 20 git -C "$R14_ALT_REPO" add .
-timeout -k 5 20 git -C "$R14_ALT_REPO" commit -qm one
-timeout -k 5 10 mkdir -p "$R14_ALT_REPO/.git/objects/info"
-printf '%s\n%s\n' "$R14_ALT_HOME_OBJ" "$R14_ALT_NONOBJ" > "$R14_ALT_REPO/.git/objects/info/alternates"
-OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R14_ALT_REPO" -- true 2>&1)"; RC=$?
+printf '%s\n' "$R17_ALT_MARKER" > "$R17_ALT_LOGIN"
+R17_ALT_REPO="$TEST_TMP/r17-alt-repo"
+timeout -k 5 20 mkdir -p "$R17_ALT_REPO"
+timeout -k 5 20 git -C "$R17_ALT_REPO" init -q
+timeout -k 5 10 mkdir -p "$R17_ALT_REPO/.git/objects/info"
+timeout -k 5 10 ln -s "$R17_ALT_LOGIN" "$R17_ALT_REPO/.git/objects/info/alternates"
+OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R17_ALT_REPO" -- true 2>&1)"; RC=$?
 case "$RC" in
   0|97) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-  *) fail "round 16: hidden alternates run exited $RC, expected 0 (or 97 without namespaces)" ;;
+  *) fail "round 17: alternates symlink workdir exited $RC, expected 0 (or 97 without namespaces)" ;;
 esac
-assert_contains "$OUT" "alternate" "round 16: hidden alternates print an explanation line"
-assert_contains "$OUT" "$R14_ALT_HOME_OBJ" "round 16: hidden alternate 1 is named in the warning"
-assert_contains "$OUT" "$R14_ALT_NONOBJ" "round 16: hidden alternate 2 is named in the warning"
-assert_not_contains "$OUT" "$R16_LOGIN_MARKER" "round 16: alternate warning does not leak fake login file content"
-OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R3_HOME" -- true 2>&1)"; RC=$?
-assert_exit_code "$RC" 2 "round 16: home workdir still refused"
-assert_not_contains "$OUT" "$R16_LOGIN_MARKER" "round 16: refusal message does not leak fake login file content"
+assert_not_contains "$OUT" "$R17_ALT_MARKER" "round 17: alternates symlink does not leak fake login marker"
+assert_not_contains "$OUT" "alternate" "round 17: alternates file is not read or warned about"
 
-# Dangerous cache directories (.cargo itself, executable dirs, config dirs)
-# are not mounted and print an explanation instead of failing the run.
+# $HOME login config directory symlinked outside the home: --workdir, --rw and
+# --ro all refuse exit 2 because the normalized user path is checked too. A
+# mutant that checks only the resolved real path lets all three through.
+R17_SYMLINK_HOME="$TEST_TMP/r17-symlink-home"
+R17_SYMLINK_OUT="$TEST_TMP/r17-symlink-out"
+R17_SYMLINK_WORK="$TEST_TMP/r17-symlink-work"
+timeout -k 5 10 mkdir -p "$R17_SYMLINK_HOME" "$R17_SYMLINK_OUT" "$R17_SYMLINK_WORK"
+timeout -k 5 10 ln -s "$R17_SYMLINK_OUT" "$R17_SYMLINK_HOME/.config"
+for _r17_kind in workdir rw ro; do
+  case "$_r17_kind" in
+    workdir) _r17_args=(--workdir "$R17_SYMLINK_HOME/.config" --) ;;
+    rw) _r17_args=(--workdir "$R17_SYMLINK_WORK" --rw "$R17_SYMLINK_HOME/.config" --) ;;
+    ro) _r17_args=(--workdir "$R17_SYMLINK_WORK" --ro "$R17_SYMLINK_HOME/.config" --) ;;
+  esac
+  OUT="$(HOME="$R17_SYMLINK_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" "${_r17_args[@]}" true 2>&1)"; RC=$?
+  assert_exit_code "$RC" 2 "round 17: symlinked login config via $_r17_kind exits 2"
+done
+R17_SYMLINK_MUTANT="$REPO_ROOT/scripts/isolated-run-r17-realonly-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R17_SYMLINK_MUTANT"
+timeout -k 5 10 cp "$ISO" "$R17_SYMLINK_MUTANT"
+timeout -k 5 10 sed -i 's#^  for _p in "\$_norm" "\$_real"; do$#  for _p in "$_real"; do#' "$R17_SYMLINK_MUTANT"
+if timeout -k 5 10 cmp -s "$ISO" "$R17_SYMLINK_MUTANT"; then
+  fail "round 17: real-only mutant did not change the script (anchor drifted)"
+else
+  timeout -k 5 10 bash -n "$R17_SYMLINK_MUTANT" || fail "round 17: real-only mutant fails bash -n"
+  _r17_realonly_allowed=1
+  for _r17_kind in workdir rw ro; do
+    case "$_r17_kind" in
+      workdir) _r17_args=(--workdir "$R17_SYMLINK_HOME/.config" --) ;;
+      rw) _r17_args=(--workdir "$R17_SYMLINK_WORK" --rw "$R17_SYMLINK_HOME/.config" --) ;;
+      ro) _r17_args=(--workdir "$R17_SYMLINK_WORK" --ro "$R17_SYMLINK_HOME/.config" --) ;;
+    esac
+    HOME="$R17_SYMLINK_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$R17_SYMLINK_MUTANT" "${_r17_args[@]}" true >/dev/null 2>&1
+    _r17_mut_rc=$?
+    case "$_r17_mut_rc" in
+      0|97) ;;
+      *) _r17_realonly_allowed=0 ;;
+    esac
+  done
+  if [ "$_r17_realonly_allowed" -eq 1 ]; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "negative control: real-only-path mutant still refused a symlinked login config"
+  fi
+fi
+timeout -k 5 10 rm -f -- "$R17_SYMLINK_MUTANT"
+assert_file_absent "$R17_SYMLINK_MUTANT" "round 17: real-only mutant removed"
+OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R3_HOME" -- true 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "round 17: home workdir still refused"
+assert_not_contains "$OUT" "$R17_ALT_MARKER" "round 17: refusal message does not leak fake login file content"
+
+# Cache paths in .cargo itself, executable dirs or config dirs are refused
+# exit 2 through the shared path check, naming the path.
 timeout -k 5 10 mkdir -p "$R3_HOME/.cargo/credentials.d" "$R3_HOME/.npm-global" "$R3_HOME/.local/bin"
 printf 'plain-marker\n' > "$R3_HOME/.cargo/credentials.d/creds.toml"
 printf 'tool\n' > "$R3_HOME/.local/bin/r14-tool"
 for _r14_cache in "$R3_HOME/.cargo" "$R3_HOME/.npm-global" "$R3_HOME/.local/bin" "$R3_HOME/.config/app"; do
   OUT="$(env -u CARGO_HOME HOME="$R3_HOME" PATH="$R3_PATH" CARGO_TARGET_DIR="$_r14_cache" \
     timeout -k 5 30 bash "$ISO" --workdir "$R3_WORK" -- true 2>&1)"; RC=$?
-  case "$RC" in
-    0|97) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-    *) fail "round 14: unsafe cache $_r14_cache run exited $RC, expected 0 (or 97 without namespaces)" ;;
-  esac
-  assert_contains "$OUT" "not mounting cache" "round 14: unsafe cache $_r14_cache prints an explanation"
-  assert_contains "$OUT" "$_r14_cache" "round 14: unsafe cache $_r14_cache is named"
+  assert_exit_code "$RC" 2 "round 17: unsafe cache $_r14_cache exits 2"
+  assert_contains "$OUT" "refus" "round 17: unsafe cache $_r14_cache prints a refusal"
+  assert_contains "$OUT" "$_r14_cache" "round 17: unsafe cache $_r14_cache is named"
 done
 R14_CACHE_MUTANT="$REPO_ROOT/scripts/isolated-run-badcache-mutant-$_MUTANT_SUFFIX.sh"
 _iso_own_file "$R14_CACHE_MUTANT"
 timeout -k 5 10 cp "$ISO" "$R14_CACHE_MUTANT"
 timeout -k 5 10 awk '/^_iso_is_sensitive_home_dir\(\) \{/ { print; print "  return 1"; next } { print }' \
-  "$R14_CACHE_MUTANT" > "$R14_CACHE_MUTANT.tmp"
-timeout -k 5 10 mv "$R14_CACHE_MUTANT.tmp" "$R14_CACHE_MUTANT"
+  "$R14_CACHE_MUTANT" > "$(_iso_mutant_tmp "$R14_CACHE_MUTANT")"
+timeout -k 5 10 mv "$(_iso_mutant_tmp "$R14_CACHE_MUTANT")" "$R14_CACHE_MUTANT"
 if cmp -s "$ISO" "$R14_CACHE_MUTANT"; then
   fail "round 14: bad-cache mutant did not change the script (anchor drifted)"
 else
   timeout -k 5 10 bash -n "$R14_CACHE_MUTANT" || fail "round 14: bad-cache mutant fails bash -n"
   OUT_MUT="$(env -u CARGO_HOME HOME="$R3_HOME" PATH="$R3_PATH" CARGO_TARGET_DIR="$R3_HOME/.cargo" \
-    timeout -k 5 30 bash "$R14_CACHE_MUTANT" --workdir "$R3_WORK" -- true 2>&1 || true)"
-  case "$OUT_MUT" in
-    *"not mounting cache"*) fail "negative control: without the cache check the mutant still skipped .cargo" ;;
-    *) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-  esac
+    timeout -k 5 30 bash "$R14_CACHE_MUTANT" --workdir "$R3_WORK" -- true 2>&1)"; _r14_cache_mut_rc=$?
+  if [ "$_r14_cache_mut_rc" -eq 2 ]; then
+    fail "negative control: without the cache path check the mutant still refused .cargo (output: $OUT_MUT)"
+  else
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  fi
 fi
 timeout -k 5 10 rm -f -- "$R14_CACHE_MUTANT"
 assert_file_absent "$R14_CACHE_MUTANT" "round 14: bad-cache mutant removed"
@@ -1099,7 +1149,7 @@ drop_unshare_pid() {
       if ($0 ~ /^[[:space:]]*$/) next
       print
     }
-  ' "$_f" > "$_f.tmp" && mv "$_f.tmp" "$_f"
+  ' "$_f" > "$(_iso_mutant_tmp "$_f")" && mv "$(_iso_mutant_tmp "$_f")" "$_f"
 }
 
 # --- Negative control: drop --unshare-pid, invisibility must go red ----------
@@ -1260,7 +1310,7 @@ assert_file_absent "$R16_CACHE_OUT/probe" "round 16: no write reaches the symlin
 R16_CACHE_MUTANT="$REPO_ROOT/scripts/isolated-run-r16-cachemutant-$_MUTANT_SUFFIX.sh"
 _iso_own_file "$R16_CACHE_MUTANT"
 timeout -k 5 10 cp "$ISO" "$R16_CACHE_MUTANT"
-timeout -k 5 10 sed -i 's#^  if \[ -n "\$_iso_cache_norm" \] && _iso_under "\$_iso_cache_norm" "\$_iso_workdir"; then$#  if false; then#' "$R16_CACHE_MUTANT"
+timeout -k 5 10 sed -i 's#^  if \[ -n "\$_iso_cache_norm" \] && { _iso_under "\$_iso_cache_norm" "\$_iso_workdir" || _iso_under "\$_iso_cache_norm" "\$_iso_workdir_given_norm"; }; then$#  if false; then#' "$R16_CACHE_MUTANT"
 if cmp -s "$ISO" "$R16_CACHE_MUTANT"; then
   fail "round 16: under-workdir cache mutant did not change the script (anchor drifted)"
 else
@@ -1268,11 +1318,11 @@ else
   timeout -k 5 10 rm -f -- "$R16_CACHE_OUT/probe"
   OUT_MUT="$(HOME="$FAKE_HOME" CARGO_TARGET_DIR="$R16_CACHE_WORK/cache" \
     timeout -k 5 30 bash "$R16_CACHE_MUTANT" --workdir "$R16_CACHE_WORK" -- sh -c \
-    'printf "x\n" > "$1/cache/probe" 2>/dev/null && echo cache-writable || echo cache-readonly' _ "$R16_CACHE_WORK" 2>&1 || true)"
-  if [ -e "$R16_CACHE_OUT/probe" ]; then
+    'printf "x\n" > "$1/cache/probe" 2>/dev/null && echo cache-writable || echo cache-readonly' _ "$R16_CACHE_WORK" 2>&1)"; _r16_cache_mut_rc=$?
+  if [ "$_r16_cache_mut_rc" -ne 0 ] || [ -e "$R16_CACHE_OUT/probe" ]; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   else
-    fail "negative control: without the under-workdir skip the symlink target was not mounted writable (output: $OUT_MUT)"
+    fail "negative control: without the under-workdir skip the mutant matched the normal run (rc $_r16_cache_mut_rc, output: $OUT_MUT)"
   fi
 fi
 timeout -k 5 10 rm -f -- "$R16_CACHE_MUTANT"
@@ -1379,7 +1429,7 @@ else
       next
     }
     { print }
-  ' "$HOME_MUTANT" > "$HOME_MUTANT.tmp" && mv "$HOME_MUTANT.tmp" "$HOME_MUTANT"
+  ' "$HOME_MUTANT" > "$(_iso_mutant_tmp "$HOME_MUTANT")" && mv "$(_iso_mutant_tmp "$HOME_MUTANT")" "$HOME_MUTANT"
   if cmp -s "$ISO" "$HOME_MUTANT"; then
     fail "home-mask negative-control mutant did not change the script (anchor drifted)"
   else
@@ -1730,8 +1780,8 @@ timeout -k 5 10 awk '
   /^  --dev \/dev$/ { print "  --dev-bind /dev /dev"; next }
   /^  --tmpfs \/dev\/shm$/ { next }
   { print }
-' "$R14_DEV_MUTANT" > "$R14_DEV_MUTANT.tmp"
-timeout -k 5 10 mv "$R14_DEV_MUTANT.tmp" "$R14_DEV_MUTANT"
+' "$R14_DEV_MUTANT" > "$(_iso_mutant_tmp "$R14_DEV_MUTANT")"
+timeout -k 5 10 mv "$(_iso_mutant_tmp "$R14_DEV_MUTANT")" "$R14_DEV_MUTANT"
 if cmp -s "$ISO" "$R14_DEV_MUTANT"; then
   fail "round 14: host-dev mutant did not change the script (anchor drifted)"
 else
@@ -1797,8 +1847,8 @@ else
     _iso_own_file "$R14_CH_MUTANT"
     timeout -k 5 10 cp "$ISO" "$R14_CH_MUTANT"
     timeout -k 5 10 awk '/^_iso_add_channel_dir\(\) \{/ { print; print "  return 0"; next } { print }' \
-      "$R14_CH_MUTANT" > "$R14_CH_MUTANT.tmp"
-    timeout -k 5 10 mv "$R14_CH_MUTANT.tmp" "$R14_CH_MUTANT"
+      "$R14_CH_MUTANT" > "$(_iso_mutant_tmp "$R14_CH_MUTANT")"
+    timeout -k 5 10 mv "$(_iso_mutant_tmp "$R14_CH_MUTANT")" "$R14_CH_MUTANT"
     timeout -k 5 10 sed -i 's/^  --unsetenv TMUX_TMPDIR$/  --unsetenv R14_NO_SUCH_VAR/' "$R14_CH_MUTANT"
     if cmp -s "$ISO" "$R14_CH_MUTANT"; then
       fail "round 14: channel mutant did not change the script (anchor drifted)"
@@ -1827,14 +1877,6 @@ else
   _ISO_OWN_PIDS=()
   timeout -k 5 10 rm -rf -- "$R14_SRV_BASE"
 fi
-
-# --- Round 16: hidden alternates stay hidden (no automatic mount) ------------
-OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R14_ALT_REPO" -- sh -c \
-  'test -e "$1/fake-login-file" && echo login-visible || echo login-hidden; test -e "$2/marker.txt" && echo nonobj-visible || echo nonobj-hidden' \
-  _ "$R14_ALT_HOME_OBJ" "$R14_ALT_NONOBJ" 2>&1)"; RC=$?
-assert_exit_code "$RC" 0 "round 16: hidden alternates workdir runs inside"
-assert_contains "$OUT" "login-hidden" "round 16: alternate under hidden home is not bound inside"
-assert_contains "$OUT" "nonobj-hidden" "round 16: second hidden alternate is not bound inside"
 
 # Malicious .npmrc in the workdir cannot redirect the npm cache mount into a
 # home executable directory; the query runs from /.
@@ -1909,8 +1951,8 @@ R14_BROKEN_MUTANT="$REPO_ROOT/scripts/isolated-run-brokensymlink-mutant-$_MUTANT
 _iso_own_file "$R14_BROKEN_MUTANT"
 timeout -k 5 10 cp "$ISO" "$R14_BROKEN_MUTANT"
 timeout -k 5 10 awk '/^_iso_exists_resolved\(\) \{/ { print; print "  return 0"; next } { print }' \
-  "$R14_BROKEN_MUTANT" > "$R14_BROKEN_MUTANT.tmp"
-timeout -k 5 10 mv "$R14_BROKEN_MUTANT.tmp" "$R14_BROKEN_MUTANT"
+  "$R14_BROKEN_MUTANT" > "$(_iso_mutant_tmp "$R14_BROKEN_MUTANT")"
+timeout -k 5 10 mv "$(_iso_mutant_tmp "$R14_BROKEN_MUTANT")" "$R14_BROKEN_MUTANT"
 if cmp -s "$ISO" "$R14_BROKEN_MUTANT"; then
   fail "round 14: broken-symlink mutant did not change the script (anchor drifted)"
 else

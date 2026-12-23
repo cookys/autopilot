@@ -19,16 +19,19 @@
 #     not a symlink, whose common dir is itself) or a linked worktree (.git
 #     regular file naming <common>/worktrees/<single-name> whose inner
 #     gitdir file points back at this workdir's .git); else exit 2. HEAD,
-#     objects and refs must exist.
-#   - A cache whose original path is under the workdir is not mounted
-#     separately and its symlinks are not followed; other symlinked caches
-#     bind both real and original paths. A workdir, --rw path or git dir at
-#     the root, a home/ancestor, a login dir, or a home tool/config path
-#     (.local/bin, .local/lib, .local/opt, .local/share/uv, .nvm,
-#     .cargo/bin, .rustup, .bun, .npm-global, .gitconfig, config dirs, or
-#     .cargo except registry/git) is refused exit 2; unsafe caches are
-#     skipped with one stderr line. Alternates are never auto-mounted: a
-#     hidden target gets one stderr warning and the run continues.
+#     objects and refs must exist. The .git regular file, commondir and
+#     worktrees/<name>/gitdir are read only when each is a regular file that
+#     is not a symlink; only its first line, at most 4096 characters, is
+#     read, and any other kind of file is refused exit 2 without opening it.
+#   - A cache whose original path is under the workdir (compared with both
+#     the user-supplied and the resolved workdir) is not mounted separately
+#     and its symlinks are not followed; other symlinked caches bind both
+#     real and original paths. A workdir, --rw path, --ro path, cache or git
+#     dir whose normalized user path or resolved real path is at the root,
+#     a home/ancestor, a login dir, or a home tool/config path (.local/bin,
+#     .local/lib, .local/opt, .local/share/uv, .nvm, .cargo/bin, .rustup,
+#     .bun, .npm-global, .gitconfig, config dirs, or .cargo except
+#     registry/git) is refused exit 2; --ro still allows tool directories.
 #   - Homes ($HOME and account-db home) start empty; only tool paths and
 #     PATH-resolved node/npm/npx/git/cargo/python3 dirs are bound back RO.
 #     --ro may expose other non-login paths under a home; --rw refuses home
@@ -181,6 +184,7 @@ if [ -n "$_iso_workdir" ]; then
   [ -n "$_iso_workdir_real" ] && [ -d "$_iso_workdir_real" ] || {
     printf '%s: --workdir is not an existing directory: %s\n' "$_iso_prog" "$_iso_workdir" >&2; exit 2
   }
+  _iso_workdir_user="$_iso_workdir"
   _iso_workdir="$_iso_workdir_real"
 else
   # Nearest .git walking up; core.worktree is deliberately ignored.
@@ -195,7 +199,10 @@ else
     _iso_dir="${_iso_dir%/*}"
     [ -n "$_iso_dir" ] || _iso_dir="/"
   done
+  _iso_workdir_user="$_iso_workdir"
 fi
+_iso_workdir_given_norm="$(_iso_lexical_norm "$_iso_workdir_user" 2>/dev/null || true)"
+[ -n "$_iso_workdir_given_norm" ] || _iso_workdir_given_norm="$_iso_workdir_user"
 
 # --- Home directories: $HOME and the account-database home -------------------
 _iso_homes=()
@@ -267,9 +274,10 @@ _iso_refuse_homeish() {
 # equals/contains/sits inside a home's tool directories (.local/bin,
 # .local/lib, .local/opt, .local/share/uv, .cargo/bin, .npm-global, .nvm,
 # .rustup, .bun, .gitconfig) or a config directory. Used to keep writable
-# binds away from them.
+# binds away from them. With $2="allow_tools", tool directories (including
+# .cargo/bin) are allowed, for --ro as before.
 _iso_is_sensitive_home_dir() {
-  local _p="${1:-}" _h _rel _base
+  local _p="${1:-}" _mode="${2:-}" _h _rel _base
   [ -n "$_p" ] || return 1
   _p="${_p%/}"
   [ -n "$_p" ] || _p="/"
@@ -282,13 +290,20 @@ _iso_is_sensitive_home_dir() {
       .cargo|.cargo/*)
         case "$_rel" in
           .cargo/registry|.cargo/registry/*|.cargo/git|.cargo/git/*) ;;
+          .cargo/bin|.cargo/bin/*)
+            [ "$_mode" = "allow_tools" ] || return 0
+            ;;
           *) return 0 ;;
         esac
         ;;
     esac
     for _base in .local/bin .local/lib .local/opt .local/share/uv .cargo/bin .npm-global .nvm \
-      .rustup .bun .gitconfig tools/bats \
-      .claude .codex .config .ssh .aws .gnupg .kube .docker .mozilla .thunderbird .terraform.d; do
+      .rustup .bun .gitconfig tools/bats; do
+      if _iso_under "$_p" "$_h/$_base" || _iso_under "$_h/$_base" "$_p"; then
+        [ "$_mode" = "allow_tools" ] || return 0
+      fi
+    done
+    for _base in .claude .codex .config .ssh .aws .gnupg .kube .docker .mozilla .thunderbird .terraform.d; do
       if _iso_under "$_p" "$_h/$_base" || _iso_under "$_h/$_base" "$_p"; then
         return 0
       fi
@@ -296,15 +311,40 @@ _iso_is_sensitive_home_dir() {
   done
   return 1
 }
+# Shared rejection for --workdir, --rw, --ro and caches. Checks BOTH the
+# lexically normalized user-supplied path (absolute, no symlink following)
+# and the resolved real path; if either is login/homeish or sensitive
+# (tool/.cargo/config) refuse. $1 label, $2 user path, $3 real path, $4=ro
+# keeps tool directories allowed for --ro.
+_iso_refuse_path() {
+  local _label="$1" _user="$2" _real="${3:-}" _mode="${4:-}" _norm _p
+  _norm="$(_iso_lexical_norm "$_user" 2>/dev/null || true)"
+  [ -n "$_norm" ] || _norm="$_user"
+  for _p in "$_norm" "$_real"; do
+    [ -n "$_p" ] || continue
+    if _iso_is_homeish "$_p"; then
+      printf '%s: refusing %s %s: %s is the root, the home directory, an ancestor of it, or a known login directory\n' \
+        "$_iso_prog" "$_label" "$_user" "$_p" >&2
+      return 0
+    fi
+    if [ "$_mode" = "ro" ]; then
+      if _iso_is_sensitive_home_dir "$_p" allow_tools; then
+        printf '%s: refusing %s %s: %s is a tool, .cargo, or config directory that must stay read-only\n' \
+          "$_iso_prog" "$_label" "$_user" "$_p" >&2
+        return 0
+      fi
+    elif _iso_is_sensitive_home_dir "$_p"; then
+      printf '%s: refusing %s %s: %s is a tool, .cargo, or config directory that must stay read-only\n' \
+        "$_iso_prog" "$_label" "$_user" "$_p" >&2
+      return 0
+    fi
+  done
+  return 1
+}
 # Workdir: a home itself, an ancestor of one, the root, login-adjacent, or a
 # tool/config directory would re-expose sensitive material writable — refuse
 # before anything runs.
-if _iso_refuse_homeish "$_iso_workdir" "$_iso_workdir"; then exit 2; fi
-if _iso_is_sensitive_home_dir "$_iso_workdir"; then
-  printf '%s: refusing workdir %s: lies in a tool, .cargo, or config directory that must stay read-only\n' \
-    "$_iso_prog" "$_iso_workdir" >&2
-  exit 2
-fi
+if _iso_refuse_path workdir "$_iso_workdir_user" "$_iso_workdir"; then exit 2; fi
 
 # --- Git metadata directories: only a normal repo or a linked worktree ------
 _iso_git_dirs=()
@@ -314,11 +354,19 @@ _iso_git_refuse() {
   printf '%s: refusing git metadata in %s: %s\n' "$_iso_prog" "$_iso_workdir" "$1" >&2
   exit 2
 }
-_iso_read_gitdir_line() {
+# First line (at most 4096 chars) of a regular file that is not a symlink.
+# Any other kind (missing, symlink, FIFO, device, directory) returns 1
+# without opening it, so a FIFO cannot block and a device cannot be read.
+_iso_read_first_line() {
   local _f="$1" _line=""
   [ -f "$_f" ] && [ ! -L "$_f" ] || return 1
-  IFS= read -r _line < "$_f" || true
+  IFS= read -r -n 4096 _line < "$_f" 2>/dev/null || true
   _line="${_line%$'\r'}"
+  printf '%s\n' "$_line"
+}
+_iso_read_gitdir_line() {
+  local _line
+  _line="$(_iso_read_first_line "$1")" || return 1
   case "$_line" in
     'gitdir: '*) _line="${_line#gitdir: }" ;;
     'gitdir:'*) _line="${_line#gitdir:}"; _line="${_line# }" ;;
@@ -328,25 +376,23 @@ _iso_read_gitdir_line() {
   printf '%s\n' "$_line"
 }
 _iso_read_gitdir_path() {
-  local _f="$1" _line=""
-  [ -f "$_f" ] && [ ! -L "$_f" ] || return 1
-  IFS= read -r _line < "$_f" || true
-  _line="${_line%$'\r'}"
+  local _line
+  _line="$(_iso_read_first_line "$1")" || return 1
   case "$_line" in 'gitdir: '*) _line="${_line#gitdir: }" ;; esac
   [ -n "$_line" ] || return 1
   printf '%s\n' "$_line"
 }
 if [ -L "$_iso_git_gitfile" ]; then
-  _iso_git_refuse ".git is a symlink (not a real directory or regular file)"
+  _iso_git_refuse ".git is a symlink (not a real directory or regular file): $_iso_git_gitfile"
 elif [ -d "$_iso_git_gitfile" ]; then
   _iso_gitdir_real="$(_iso_realpath "$_iso_git_gitfile" 2>/dev/null || true)"
-  [ -n "$_iso_gitdir_real" ] || _iso_git_refuse ".git is not a real directory"
+  [ -n "$_iso_gitdir_real" ] || _iso_git_refuse ".git is not a real directory: $_iso_git_gitfile"
   _iso_commondir_real="$_iso_gitdir_real"
   if [ -e "$_iso_gitdir_real/commondir" ] || [ -L "$_iso_gitdir_real/commondir" ]; then
-    IFS= read -r _iso_cdline < "$_iso_gitdir_real/commondir" 2>/dev/null || true
-    _iso_cdline="${_iso_cdline%$'\r'}"
+    _iso_cdline="$(_iso_read_first_line "$_iso_gitdir_real/commondir")" \
+      || _iso_git_refuse "commondir is not a regular non-symlink file: $_iso_gitdir_real/commondir"
     case "$_iso_cdline" in
-      '') _iso_git_refuse "commondir is empty" ;;
+      '') _iso_git_refuse "commondir is empty: $_iso_gitdir_real/commondir" ;;
       /*) _iso_cd_cand="$_iso_cdline" ;;
       *) _iso_cd_cand="$_iso_gitdir_real/$_iso_cdline" ;;
     esac
@@ -354,16 +400,16 @@ elif [ -d "$_iso_git_gitfile" ]; then
     [ -n "$_iso_cd_real" ] && [ "$_iso_cd_real" = "$_iso_gitdir_real" ] \
       || _iso_git_refuse "git-common-dir is not itself"
   fi
-elif [ -f "$_iso_git_gitfile" ]; then
+elif [ -f "$_iso_git_gitfile" ] && [ ! -L "$_iso_git_gitfile" ]; then
   _iso_wt_raw="$(_iso_read_gitdir_line "$_iso_git_gitfile" 2>/dev/null || true)"
-  [ -n "$_iso_wt_raw" ] || _iso_git_refuse ".git file is not a gitdir pointer"
+  [ -n "$_iso_wt_raw" ] || _iso_git_refuse ".git file is not a gitdir pointer: $_iso_git_gitfile"
   case "$_iso_wt_raw" in
     /*) _iso_wt_path="$_iso_wt_raw" ;;
     *) _iso_wt_path="$_iso_workdir/$_iso_wt_raw" ;;
   esac
   _iso_gitdir_real="$(_iso_realpath "$_iso_wt_path" 2>/dev/null || true)"
   [ -n "$_iso_gitdir_real" ] && [ -d "$_iso_gitdir_real" ] \
-    || _iso_git_refuse ".git worktree pointer is not an existing directory"
+    || _iso_git_refuse ".git worktree pointer is not an existing directory: $_iso_wt_path"
   _iso_wt_name="${_iso_gitdir_real##*/}"
   _iso_wt_parent="${_iso_gitdir_real%/*}"
   [ "${_iso_wt_parent##*/}" = "worktrees" ] && [ -n "$_iso_wt_name" ] \
@@ -371,7 +417,7 @@ elif [ -f "$_iso_git_gitfile" ]; then
     || _iso_git_refuse ".git worktree pointer is not <common>/worktrees/<single-name>"
   _iso_commondir_real="${_iso_wt_parent%/*}"
   _iso_back_raw="$(_iso_read_gitdir_path "$_iso_gitdir_real/gitdir" 2>/dev/null || true)"
-  [ -n "$_iso_back_raw" ] || _iso_git_refuse "worktree gitdir file is missing or unreadable"
+  [ -n "$_iso_back_raw" ] || _iso_git_refuse "worktree gitdir file is missing, unreadable, or not a regular non-symlink file: $_iso_gitdir_real/gitdir"
   case "$_iso_back_raw" in
     /*) _iso_back_path="$_iso_back_raw" ;;
     *) _iso_back_path="$_iso_gitdir_real/$_iso_back_raw" ;;
@@ -381,7 +427,7 @@ elif [ -f "$_iso_git_gitfile" ]; then
   [ -n "$_iso_back_real" ] && [ "$_iso_back_real" = "$_iso_back_expect" ] \
     || _iso_git_refuse "worktree gitdir does not point back to this workdir's .git"
 elif [ -e "$_iso_git_gitfile" ]; then
-  _iso_git_refuse ".git is neither a directory nor a regular file"
+  _iso_git_refuse ".git is neither a directory nor a regular file: $_iso_git_gitfile"
 fi
 if [ -n "${_iso_gitdir_real:-}" ]; then
   [ -f "$_iso_gitdir_real/HEAD" ] \
@@ -409,13 +455,7 @@ for _p in "${_iso_rw[@]}"; do
   case "$_p" in /*) ;; *) printf '%s: --rw must be an absolute path: %s\n' "$_iso_prog" "$_p" >&2; exit 2 ;; esac
   _r="$(_iso_realpath "$_p" 2>/dev/null || true)"
   [ -n "$_r" ] && [ -e "$_r" ] || { printf '%s: --rw path does not exist: %s\n' "$_iso_prog" "$_p" >&2; exit 2; }
-  if _iso_refuse_homeish "$_p" "$_r"; then exit 2; fi
-  _p_norm="$(_iso_lexical_norm "$_p" 2>/dev/null || true)"
-  if _iso_is_sensitive_home_dir "$_r" || _iso_is_sensitive_home_dir "$_p_norm"; then
-    printf '%s: refusing --rw: %s is a tool, .cargo, or config directory that must stay read-only\n' \
-      "$_iso_prog" "$_p" >&2
-    exit 2
-  fi
+  if _iso_refuse_path --rw "$_p" "$_r"; then exit 2; fi
   if ! _iso_under "$_r" "$_iso_workdir"; then
     for _h in "${_iso_homes[@]}"; do
       if _iso_under "$_r" "$_h"; then
@@ -431,7 +471,7 @@ for _p in "${_iso_ro[@]}"; do
   case "$_p" in /*) ;; *) printf '%s: --ro must be an absolute path: %s\n' "$_iso_prog" "$_p" >&2; _iso_usage; exit 2 ;; esac
   _r="$(_iso_realpath "$_p" 2>/dev/null || true)"
   [ -n "$_r" ] && [ -e "$_r" ] || { printf '%s: --ro path does not exist: %s\n' "$_iso_prog" "$_p" >&2; exit 2; }
-  if _iso_refuse_homeish "$_p" "$_r"; then exit 2; fi
+  if _iso_refuse_path --ro "$_p" "$_r" ro; then exit 2; fi
   _iso_ro_real+=("$_r")
 done
 
@@ -503,18 +543,12 @@ _iso_add_cache() {
     /*) _iso_cache_norm="$(_iso_lexical_norm "$_iso_cache_orig" 2>/dev/null || true)" ;;
     *) _iso_cache_norm="$(_iso_lexical_norm "$_iso_workdir_pwd/$_iso_cache_orig" 2>/dev/null || true)" ;;
   esac
-  if [ -n "$_iso_cache_norm" ] && _iso_under "$_iso_cache_norm" "$_iso_workdir"; then
+  if [ -n "$_iso_cache_norm" ] && { _iso_under "$_iso_cache_norm" "$_iso_workdir" || _iso_under "$_iso_cache_norm" "$_iso_workdir_given_norm"; }; then
     return 0
   fi
   _iso_cr="$(_iso_realpath "$1" 2>/dev/null || true)"
   [ -n "$_iso_cr" ] && [ -d "$_iso_cr" ] || return 0
-  if _iso_is_homeish "$_iso_cr" || _iso_is_homeish "$_iso_cache_orig" \
-    || _iso_is_sensitive_home_dir "$_iso_cr" || _iso_is_sensitive_home_dir "$_iso_cache_orig" \
-    || _iso_is_sensitive_home_dir "$_iso_cache_norm"; then
-    printf '%s: not mounting cache %s: resolves to a home/login, tool, config, or .cargo directory\n' \
-      "$_iso_prog" "$1" >&2
-    return 0
-  fi
+  if _iso_refuse_path cache "${_iso_cache_norm:-$1}" "$_iso_cr"; then exit 2; fi
   for _iso_dst in "$_iso_cr" "$1"; do
     case "$_iso_dst" in /*) ;; *) continue ;; esac
     _iso_dup=0
@@ -602,47 +636,6 @@ for _tool in "${_iso_path_tools[@]}"; do
     fi
   done
 done
-# --- Alternates: never auto-mounted; warn when a target is hidden ------------
-_iso_visible_inside() {
-  local _p="${1:-}" _x _i
-  [ -n "$_p" ] || return 1
-  _iso_under "$_p" "$_iso_workdir" && return 0
-  for _x in "${_iso_git_dirs[@]}"; do
-    _iso_under "$_p" "$_x" && return 0
-  done
-  for (( _i = 0; _i < ${#_iso_caches[@]}; _i += 2 )); do
-    if _iso_under "$_p" "${_iso_caches[_i]}" || _iso_under "$_p" "${_iso_caches[_i+1]}"; then return 0; fi
-  done
-  for _x in "${_iso_rw_real[@]}" "${_iso_ro_real[@]}"; do
-    _iso_under "$_p" "$_x" && return 0
-  done
-  for (( _i = 0; _i < ${#_iso_home_bind_pairs[@]}; _i += 2 )); do
-    if _iso_under "$_p" "${_iso_home_bind_pairs[_i]}" || _iso_under "$_p" "${_iso_home_bind_pairs[_i+1]}"; then return 0; fi
-  done
-  if [ -n "${_iso_resolv_src:-}" ] && [ "$_p" = "$_iso_resolv_src" ]; then return 0; fi
-  for _x in "${_iso_homes[@]}" "${_iso_hide_real[@]}" "${_iso_hide_channels[@]}"; do
-    _iso_under "$_p" "$_x" && return 1
-  done
-  _iso_under "$_p" /run && return 1
-  _iso_under "$_p" /tmp && return 1
-  if [ -n "${_iso_outside_tmpdir:-}" ] && _iso_under "$_p" "$_iso_outside_tmpdir"; then return 1; fi
-  return 0
-}
-if [ -n "$_iso_common" ] && [ -f "$_iso_common/objects/info/alternates" ]; then
-  while IFS= read -r _iso_alt || [ -n "$_iso_alt" ]; do
-    case "$_iso_alt" in ''|'#'*) continue ;; esac
-    case "$_iso_alt" in
-      /*) _iso_alt_abs="$_iso_alt" ;;
-      *) _iso_alt_abs="$_iso_common/objects/$_iso_alt" ;;
-    esac
-    _iso_alt_real="$(_iso_realpath "$_iso_alt_abs" 2>/dev/null || true)"
-    if [ -z "$_iso_alt_real" ] || ! _iso_visible_inside "$_iso_alt_real"; then
-      printf '%s: warning: alternate %s is not visible inside the namespace; pass --ro to expose it\n' \
-        "$_iso_prog" "$_iso_alt_abs" >&2
-    fi
-  done < "$_iso_common/objects/info/alternates"
-fi
-
 # --- Already isolated? Verify the outer marker file (in the private /tmp) and
 # that we are in a different PID namespace from the one recorded at outer
 # start. A hand-set AUTOPILOT_ISOLATED=1 alone does not satisfy either check.

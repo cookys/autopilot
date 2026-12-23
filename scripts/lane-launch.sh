@@ -24,7 +24,8 @@
 #   terminal / unknown   -> run ends; no fallback, no auto re-run (item 6: a
 #                           persistent receipt forbids re-running hook or impl).
 # lane_busy from the dispatcher is a refusal, never an attempt: one `rejected`
-# event, exit 0, no hook call, no closeout, no start event.
+# event, exit 75 (temporarily unavailable, retryable later), no hook call, no closeout, no start event.
+# Judged by the result JSON status only — never by the dispatch rc alone.
 # dispatch status refused (already_merged and other preflight refusals, no
 # worker) is the same rejection shape: the attempt dir is not created before
 # dispatch, so the rail does not treat the refuse as an accepted attempt.
@@ -57,8 +58,10 @@
 # Events: one locked JSONL writer, scripts/lib/lane-event.js (start/attempt/
 # end/rejected). A crash without an end stays unknown; nothing fabricates one.
 #
-# Exit: 0 admitted run finished (or refused as lane_busy); 2 config/usage
-# refusal or a manual-handling marker refusal; 3 closeout_failed (plan:
+# Exit: 0 admitted run finished; 75 refused as lane_busy (nothing dispatched,
+# retryable later — judged by the result JSON status, not the dispatch rc);
+# 2 config/usage refusal, a manual-handling marker refusal, or a dispatch
+# refused (already_merged and kin, nothing dispatched); 3 closeout_failed (plan:
 # lane-launch 對 closeout_failed 回非零); 4 fallback stopped/terminal; 5 unknown.
 set -eu
 
@@ -1005,6 +1008,9 @@ attempt_loop() {
     # Classification source: the stdout result JSON, cross-checked with the receipt.
     # lane_busy is a REFUSAL, never an attempt: it is checked before any event
     # is written (a fabricated attempt event would violate the no-start rule).
+    # Judged by JSON status only: dispatch rc 75 alone is not lane_busy (other
+    # 75 producers exist upstream), and a lane_busy answer must stay a refusal
+    # even if a future rc convention changes.
     if [ "$(node -e '
       try {
         const lines = require("fs").readFileSync(0, "utf8").split("\n");
@@ -1023,10 +1029,13 @@ attempt_loop() {
       fleet_child_end
       write_rejection "lane_busy" "$rc"
       printf '%s\n' "$(cat "$RESULT_JSON_FILE" 2>/dev/null || true)" >&2
-      return 10
+      return 11 # lane_busy refusal (exit 75 at the top level, status-judged)
     fi
     # Dispatch refused (already_merged and kin): no worker started. Same shape
-    # as lane_busy — rejected event, no hook, no closeout_failed marker, exit 0.
+    # as lane_busy — rejected event, no hook, no closeout_failed marker — but a
+    # distinct internal return (10), so its top-level exit is 2 (a refusal,
+    # nothing dispatched): only lane_busy is 75 (the rail answers it as a
+    # temporary, retryable hold).
     refused_reason="$(node -e '
       try {
         const lines = require("fs").readFileSync(0, "utf8").split("\n");
@@ -1207,7 +1216,8 @@ set -e
 # Per-attempt `attempt` events were written inside the loop; the single run
 # `end` is written here, once, after every fallback finished or stopped.
 case "$LOOP_RC" in
-  10) exit 0 ;; # lane_busy refusal already recorded as `rejected`
+  10) exit 2 ;; # dispatch refused already recorded as `rejected`; no end event
+  11) exit 75 ;; # lane_busy refusal already recorded as `rejected` (status-judged)
 esac
 ev --event end run_id="$RUN_ID" task="$TASK" short="$SHORT" engine="$ENGINE" \
   impl_status="$IMPL_STATUS" dispatch_rc="$DISPATCH_RC" terminal="$FINAL_STATUS" closeout_rc="$CLOSEOUT_RC" \
@@ -1229,7 +1239,8 @@ lifecycle end --task "$TASK" --short "$SHORT" --engine "$ENGINE" --run-id "$RUN_
 
 case "$LOOP_RC" in
   0) exit 0 ;;
-  10) exit 0 ;; # lane_busy refusal: already recorded as `rejected`, exit 0 per plan
+  10) exit 2 ;; # dispatch refused (already_merged and kin): already recorded as `rejected`
+  11) exit 75 ;; # lane_busy refusal: already recorded as `rejected`, nothing dispatched
   3) printf 'lane-launch: closeout_failed (closeout_rc=%s)\n' "$CLOSEOUT_RC" >&2; exit 3 ;;
   4) printf 'lane-launch: %s\n' "$FINAL_STATUS" >&2; exit 4 ;;
   6) exit 2 ;; # dispatcher precondition refusal (message printed at the attempt)

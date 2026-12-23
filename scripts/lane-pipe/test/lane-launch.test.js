@@ -16,7 +16,7 @@ require('../../lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git c
 //      candidate, writes its run events/receipt, and ends the run — with the
 //      closeout hook receiving the dispatcher contract;
 //   3. a lane_busy dispatcher result is a REJECTION: one `rejected` event,
-//      exit 0, no start event, no hook call (plan §三個故障案例 1);
+//      exit 75, no start event, no hook call (plan §三個故障案例 1);
 //   4. the shared event writer produces v1 JSON Lines and matchRun judges a
 //      completed run; a changed event word / version / run_id must NOT match
 //      (plan §機器可核對的 start/end 與 watch negative controls).
@@ -206,7 +206,7 @@ case "$mode" in
     ;;
   busy)
     printf '{"status":"lane_busy","task":"%s","holder_pid":4242}\\n' "$task"
-    exit 0
+    exit 75
     ;;
   refused)
     printf '{"status":"refused","reason":"already_merged","fleet_task":"%s"}\\n' "$task"
@@ -378,12 +378,12 @@ test('fleet seam: committed candidate is classified, run events land, closeout h
 });
 
 // --- Case 3: lane_busy is a rejection, never an attempt (plan §故障案例 1). ------
-test('fleet seam: lane_busy is a rejection — rejected event, exit 0, no start, no hook', { timeout: 120000 }, () => {
+test('fleet seam: lane_busy is a rejection — rejected event, exit 75, no start, no hook', { timeout: 120000 }, () => {
   const w = makeWorld('busy-');
   writeConfig(w, 'alpha');
   writeStubs(w);
   const r = runLane(w, 'alpha', { dispatchMode: 'busy' });
-  assert.equal(r.rc, 0, `lane_busy must exit 0\nstdout:${r.stdout}\nstderr:${r.stderr}`);
+  assert.equal(r.rc, 75, `lane_busy must exit 75 (nothing dispatched, retryable later)\nstdout:${r.stdout}\nstderr:${r.stderr}`);
   const run = runIdDir(w);
   assert.ok(run, 'a run_id dir must exist even for a rejection');
   const events = fs.readFileSync(path.join(run.dir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -398,7 +398,7 @@ test('fleet seam: dispatch refused already_merged is a rejection — no hook, no
   writeConfig(w, 'alpha');
   writeStubs(w);
   const r = runLane(w, 'alpha', { dispatchMode: 'refused' });
-  assert.equal(r.rc, 0, `refused must exit 0\nstdout:${r.stdout}\nstderr:${r.stderr}`);
+  assert.equal(r.rc, 2, `refused must exit 2\nstdout:${r.stdout}\nstderr:${r.stderr}`);
   const run = runIdDir(w);
   assert.ok(run, 'a run_id dir must exist even for a rejection');
   const events = fs.readFileSync(path.join(run.dir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -416,6 +416,19 @@ test('fleet seam: dispatch refused already_merged is a rejection — no hook, no
   walk(run.dir);
   assert.ok(!receipts.some((x) => x.status === 'closeout_failed' || x.status === 'unknown'),
     `no closeout_failed/unknown marker\n${JSON.stringify(receipts)}`);
+});
+
+test('fleet seam: dispatch refused (LOOP_RC 10) writes no end event', { timeout: 120000 }, () => {
+  const w = makeWorld('refused-noend-');
+  writeConfig(w, 'alpha');
+  writeStubs(w);
+  const r = runLane(w, 'alpha', { dispatchMode: 'refused' });
+  assert.equal(r.rc, 2, `refused must exit 2\nstdout:${r.stdout}\nstderr:${r.stderr}`);
+  const run = runIdDir(w);
+  assert.ok(run, 'a run_id dir must exist even for a rejection');
+  const events = fs.readFileSync(path.join(run.dir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(events.some((e) => e.event === 'rejected'), 'a rejected event must be written');
+  assert.ok(!events.some((e) => e.event === 'end'), 'no end event may be written for a refused dispatch');
 });
 
 test('negative control N2: a mutant lane-launch that fabricates a start on lane_busy passes the no-start check (red on mutant)', { timeout: 120000 }, () => {
@@ -785,11 +798,11 @@ function runTicketRunLaneBusy(w, extraArgs = {}, envExtra = {}) {
 }
 
 // A stub rail answering lane_busy with the given holder pid (the rail's own lane_busy
-// JSON shape: {"status":"lane_busy","task":<task>,"holder_pid":<pid>}).
+// JSON shape: {"status":"lane_busy","task":<task>,"holder_pid":<pid>}, rc 75).
 function writeRailBusyStub(w, holderPid) {
   fs.writeFileSync(path.join(w.root, 'bin', 'rail-stub.sh'), `#!/usr/bin/env bash
 printf '{"status":"lane_busy","task":"%s","holder_pid":%s}\\n' "${TASK}" ${holderPid}
-exit 0
+exit 75
 `, { mode: 0o755 });
 }
 
@@ -861,7 +874,7 @@ printf 'call\\n' >> "${path.join(w.root, 'bin', 'rail-calls.txt')}"
 if [ -f "${state}" ]; then
   rm -f "${state}"
   printf '{"status":"lane_busy","task":"%s","holder_pid":%s}\\n' "${TASK}" ${process.pid}
-  exit 0
+  exit 75
 fi
 # Second invocation: no marker — this fixture's stand-in for the owning closeout's
 # release — so the probe admits and the dispatch delivers on the branch.
@@ -990,9 +1003,9 @@ test('negative control N6: a mutant ticket-run that breaks on ANY lane_busy exem
   // Mutant: the same-round guard loses its pid equality check (any lane_busy breaks).
   const mutant = path.join(SCRIPTS, 'ticket-run-mutant.tmp.sh');
   const src = fs.readFileSync(TICKET_RUN, 'utf8');
-  const guard = 'if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ] \\\n        && [ -n "$LOCK_HOLDER_PID" ] && [ -n "$LOCK_TASK" ] \\\n        && [ "$IMPL_HOLDER_PID" = "$LOCK_HOLDER_PID" ] \\';
+  const guard = 'if [ "$IMPL_STATUS" = "lane_busy" ] \\\n        && [ -n "$LOCK_HOLDER_PID" ] && [ -n "$LOCK_TASK" ] \\\n        && [ "$IMPL_HOLDER_PID" = "$LOCK_HOLDER_PID" ] \\';
   assert.ok(src.includes(guard), 'same-round guard anchor missing');
-  fs.writeFileSync(mutant, src.replace(guard, 'if [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "lane_busy" ] \\\n        && [ -n "$LOCK_HOLDER_PID" ] \\'), { mode: 0o755 });
+  fs.writeFileSync(mutant, src.replace(guard, 'if [ "$IMPL_STATUS" = "lane_busy" ] \\\n        && [ -n "$LOCK_HOLDER_PID" ] \\'), { mode: 0o755 });
   try {
     const out = path.join(w.root, 'tr-state.json');
     const r = cp.spawnSync('bash', [mutant, '--brief', w.brief, '--fleet-task', TASK,

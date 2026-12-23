@@ -1637,7 +1637,7 @@ fi
 
 
 # Brief text is not scanned for mount/unshare words (PM 01M9FVAH9G): only the actual mount containment mode
-# (WORKER_MOUNT_MODE=refuse, checked below and at spawn) refuses. dispatch-hetero and dispatch-foreman keep the interim gate.
+# (WORKER_MOUNT_MODE=refuse, checked below and at spawn) refuses.
 # Mount isolation (01M7E4JC): refuse BEFORE any runner process spawns. anthropic-compatible is exempt: it is an in-process
 # HTTPS client (scripts/dispatch-anthropic-review.js has no child_process), so no model-driven process exists to wrap.
 if [[ "$RUNNER" = "agy" && "$WORKER_MOUNT_MODE" = "refuse" ]]; then

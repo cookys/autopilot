@@ -74,14 +74,6 @@
 #                       to stderr and returns 1; every rail then exits non-zero BEFORE
 #                       spawning the worker. Manifests record
 #                       mount_containment: private_ns|sudo_private_ns|no_root|refused.
-#    Interim brief gate (worker_mount_brief_gate): when the mode is not private_ns or
-#    sudo_private_ns, a prompt/brief line that contains a command-shaped mount, umount
-#    or unshare is refused. The pattern is
-#    `(^|[^A-Za-z0-9_-])(u?mount|unshare)([[:space:]]|$)`, so "amount" and "mountpoint"
-#    do not match. stderr names the word and the 1-based line number. The gate is off
-#    under private_ns and sudo_private_ns. An empty WORKER_MOUNT_MODE is not
-#    "unisolated": the gate detects first. dispatch-foreman.sh also gates the
-#    run-dir brief and plan on --resume.
 #    PM ruling A (layered): no_root is ACCEPTED. The single switch is the variable
 #    WORKER_MOUNT_NO_ROOT_OK just below (default 1; export 0 to turn no_root into
 #    refuse). Tests only: WORKER_MOUNT_FORCE_MODE=private_ns|sudo_private_ns|no_root|refuse
@@ -287,31 +279,6 @@ worker_mount_manifest_value() {
     private_ns|sudo_private_ns|no_root) printf '%s' "$WORKER_MOUNT_MODE" ;;
     *) printf 'refused' ;;
   esac
-}
-
-# worker_mount_brief_gate <file> — interim (01M7F2KZ). Returns 0 immediately when the
-# mode is private_ns or sudo_private_ns. Otherwise scans <file> for a command-shaped
-# mount, umount or unshare and, on a hit, prints one stderr line naming the word and
-# the 1-based line number, sets WORKER_MOUNT_REFUSE_LINE, and returns 1. A missing
-# file is not a hit (the caller's own existence check reports that). An empty mode
-# has not been detected: detect before treating it as unisolated.
-worker_mount_brief_gate() {
-  local file="${1:-}" line n=0 word
-  [ -n "${WORKER_MOUNT_MODE:-}" ] || worker_mount_isolation_detect
-  case "${WORKER_MOUNT_MODE:-}" in
-    private_ns|sudo_private_ns) return 0 ;;
-  esac
-  [ -n "$file" ] && [ -f "$file" ] || return 0
-  while IFS= read -r line || [ -n "$line" ]; do
-    n=$((n + 1))
-    if [[ "$line" =~ (^|[^A-Za-z0-9_-])(u?mount|unshare)([[:space:]]|$) ]]; then
-      word="${BASH_REMATCH[2]}"
-      WORKER_MOUNT_REFUSE_LINE="mount_brief_refused: ${word} at line ${n} (01M7E4JC)"
-      printf '%s\n' "$WORKER_MOUNT_REFUSE_LINE" >&2
-      return 1
-    fi
-  done < "$file"
-  return 0
 }
 
 # worker_group_signal_target <id> — 0 only when <id> is a decimal integer greater

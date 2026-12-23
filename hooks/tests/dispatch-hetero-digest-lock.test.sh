@@ -203,7 +203,7 @@ started_before="$(grep -c '^started' "$DL_STARTED_FILE" || true)"
   timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/dl2 --prompt-file "$TEST_TMP/prompt" --timeout 50s) > "$TEST_TMP/dl2.out" 2> "$TEST_TMP/dl2.err"
-[ $? -eq 0 ] || { echo 'FAIL refused dispatch did not exit 0' >&2; cat "$TEST_TMP/dl2.out" "$TEST_TMP/dl2.err" >&2; exit 1; }
+[ $? -eq 75 ] || { echo 'FAIL refused dispatch did not exit 75' >&2; cat "$TEST_TMP/dl2.out" "$TEST_TMP/dl2.err" >&2; exit 1; }
 node -e '
   const fs = require("fs");
   const rows = fs.readFileSync(process.argv[1], "utf8").trim().split("\n");
@@ -236,7 +236,7 @@ FAKE_MEMBER=refill "$FAKE_DIR/fleet" lock acquire "digest:$TASK" --ttl 86400 >/d
   timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/dl3 --prompt-file "$TEST_TMP/prompt" --timeout 50s) > "$TEST_TMP/dl3.out" 2> "$TEST_TMP/dl3.err"
-[ $? -eq 0 ] || { echo 'FAIL pre-held refusal did not exit 0' >&2; cat "$TEST_TMP/dl3.out" "$TEST_TMP/dl3.err" >&2; exit 1; }
+[ $? -eq 75 ] || { echo 'FAIL pre-held refusal did not exit 75' >&2; cat "$TEST_TMP/dl3.out" "$TEST_TMP/dl3.err" >&2; exit 1; }
 node -e '
   const fs = require("fs");
   const rows = fs.readFileSync(process.argv[1], "utf8").trim().split("\n");

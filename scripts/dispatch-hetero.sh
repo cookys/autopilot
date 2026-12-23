@@ -32,7 +32,7 @@
 #                                             #   The per-ticket lock is taken on the FINAL resolved ticket
 #                                             #   (after the fill list), before any worktree is created.
 #       [--allow-parallel]                    # bypass the per-ticket implementation lock
-#                                             #   (a second run of the same ticket prints lane_busy and exits 0)
+#                                             #   (a second run of the same ticket prints lane_busy and exits 75)
 #                                             #   and the digest:<ticket> fleet lock (the refill-sweep half of
 #                                             #   the same per-ticket lock: refill-sweep only sees the fleet's
 #                                             #   ACTIVE digest:<id> locks, so a direct lane holding no digest
@@ -502,6 +502,11 @@
 #           main_checkout_mutated and the detach-forced keep); an explicit --keep-worktree lease keeps its own
 #           expiry. repo-residue-sweep.js reap --auto reads these.
 #       2 = precondition failure (nothing was created)
+#       6 = capability refusal (nothing was created)
+#       75 = lane_busy: the ticket/digest lock is held by another live dispatch
+#           (temporary, retryable later; nothing was created). Same 75 as the
+#           bench-window / rc-alarm "temporarily unavailable" exits — callers
+#           must judge lane_busy by the result JSON status, never by rc alone.
 #       3 = verify_failed (a commit exists and the tree was clean and the agent
 #           exited 0, but a tip-verify command exited non-zero, or moved HEAD or
 #           refs/heads/<branch> off the committed sha).
@@ -2051,8 +2056,8 @@ target_release_step() {
 #     kept); the run+attempt lock and the receipt dedup make the call once-per-attempt even
 #     across a crashed-caller retry.
 # ADMISSION: the ticket lock is taken NON-BLOCKING (flock -n): a held lock is a refusal shape —
-# one lane_busy JSON on stdout, exit 0, before any worktree or receipt exists, and cleanup()
-# never calls the hook on that path (the exit-0 happens before the locks are taken; the hook's
+# one lane_busy JSON on stdout, exit 75, before any worktree or receipt exists, and cleanup()
+# never calls the hook on that path (the exit-75 happens before the locks are taken; the hook's
 # own guards keep it hook-free and receipt-free as a second layer). An attempt that WAS
 # accepted (the ticket lock held, the run identity final) and is then interrupted by a
 # catchable signal — worktree exists, impl JSON may not — is the plan's unknown verdict: the
@@ -2066,7 +2071,7 @@ target_release_step() {
 # the inline path's final emit, after the detached parent relays the child's result,
 # and on every early exit and signal path (the re-trapped INT/TERM/HUP traps all
 # `exit`, and exit runs the EXIT trap). That gives one call site with NO hook call on
-# lane_busy (exit 0 happens before the locks are
+# lane_busy (exit 75 happens before the locks are
 # taken and no worktree exists), on any die_* early refusal (nothing was accepted; the plan
 # says early refusals never call the hook), or on a NON-FINAL redispatch re-exec
 # (AFTER_RUN_REEXEC=1 with no classified outcome; MUST-FIX reexec-closeout-owner).
@@ -8374,7 +8379,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
     die_precondition "cannot lock ticket metadata (flock exit ${_tl_meta_rc})"
   fi
   exec {_ticket_lock_fd}<>"$_ticket_lock_path" || die_precondition "cannot open ticket lock"
-  # util-linux flock: EXACTLY exit 1 is a lock conflict (lane_busy, exit 0). Every other
+  # util-linux flock: EXACTLY exit 1 is a lock conflict (lane_busy, exit 75). Every other
   # nonzero exit is an acquisition failure (bad descriptor, ...) and must FAIL the dispatch
   # (die_precondition, exit 2), never masquerade as a busy lane.
   _tl_lock_rc=0
@@ -8390,7 +8395,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
       # probe from the relay MUST succeed, so no held fd may survive into the spawn.
       fleet_relay_step || true
       printf '{"status":"lane_busy","task":"%s","holder_pid":%s}\n' "$FLEET_TASK_RESOLVED" "$_ticket_holder"
-      exit 0
+      exit 75
     fi
     die_precondition "cannot acquire ticket lock (flock exit ${_tl_lock_rc})"
   fi
@@ -8495,7 +8500,7 @@ digest_self_held_check() {
 #     writable fleet, an implementer-class run;
 #   - refill's own children skip (AUTOPILOT_REFILL_CHILD=1): their wrapper holds the name for
 #     the whole ticket-run and releases it when the run ends (see _digest_lock_release);
-#   - held by someone else: REFUSE the start — lane_busy, exit 0, the holder printed — the
+#   - held by someone else: REFUSE the start — lane_busy, exit 75, the holder printed — the
 #     same verdict the local lock above uses for the same race, now across hosts;
 #   - a fleet that cannot answer (missing binary, hub unreachable, CLI error): one warning
 #     line, continue WITHOUT the lock — the same degrade the bench-window wait uses. A sweep
@@ -8534,7 +8539,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
       echo "digest-lock: digest:${FLEET_TASK_RESOLVED} already held by this seat's live run ${DIGEST_SELF_BUSY_RUN} (pid ${DIGEST_SELF_BUSY_PID}); refusing to start a second dispatch" >&2
       printf '{"status":"lane_busy","task":"%s","digest_holder":"%s","holder_run_id":"%s","holder_pid":%s}\n' \
         "$FLEET_TASK_RESOLVED" "$(_flat_json_escape "${DIGEST_SELF_BUSY_HOLDER:-self}")" "$(_flat_json_escape "$DIGEST_SELF_BUSY_RUN")" "${DIGEST_SELF_BUSY_PID:-null}"
-      exit 0
+      exit 75
     fi
     # 86400 s TTL: a backstop for a killed process (the release in cleanup is the norm). It
     # must outlive the longest lane (the local hard timeout defaults to 4 h), and it bounds
@@ -8578,7 +8583,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
           # cleanup() below calls fleet_relay_step after _digest_lock_release and after the
           # ticket fds close: the relay's flock -n probe then sees the lock free.
           printf '{"status":"lane_busy","task":"%s","digest_holder":"%s"}\n' "$FLEET_TASK_RESOLVED" "$_digest_holder"
-          exit 0
+          exit 75
         fi
         echo "digest-lock: fleet lock answer unusable; continuing without the digest lock" >&2
         ;;
@@ -14826,13 +14831,6 @@ abort_dispatch() {
 trap 'abort_dispatch INT' INT
 trap 'abort_dispatch TERM' TERM
 trap 'abort_dispatch HUP' HUP
-# Interim brief gate (01M7F2KZ): off under private_ns / sudo_private_ns. A command-shaped
-# mount/umount/unshare in the prompt refuses before any worker spawns.
-if ! worker_mount_brief_gate "$PROMPT_FILE"; then
-  MANIFEST_MOUNT_CONTAINMENT="refused"
-  write_manifest "$$" 2>/dev/null || true
-  abort_dispatch
-fi
 # Refuse BEFORE any worker spawns: no private mount namespace and a worker that could mount (01M7E4JC).
 # sudo_private_ns is not refuse: run_worker puts its prefix in front of the worker argv.
 if [ "$WORKER_MOUNT_MODE" = "refuse" ]; then

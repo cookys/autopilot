@@ -265,7 +265,7 @@ mkdir -m 700 "$T_ROOT/locks-1"
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/selfheld1 --run-id second-run-1 --prompt-file "$TEST_TMP/prompt" --timeout 50s) \
   > "$TEST_TMP/selfheld1.out" 2> "$TEST_TMP/selfheld1.err"
-[ $? -eq 0 ] || { echo 'FAIL case 1: refused dispatch did not exit 0' >&2; cat "$TEST_TMP/selfheld1.out" "$TEST_TMP/selfheld1.err" >&2; exit 1; }
+[ $? -eq 75 ] || { echo 'FAIL case 1: refused dispatch did not exit 75' >&2; cat "$TEST_TMP/selfheld1.out" "$TEST_TMP/selfheld1.err" >&2; exit 1; }
 node -e '
   const fs = require("fs");
   const rows = fs.readFileSync(process.argv[1], "utf8").trim().split("\n");
@@ -336,7 +336,7 @@ mkdir -m 700 "$T_ROOT/locks-3b"
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/selfheld3b --run-id third-run-3b --prompt-file "$TEST_TMP/prompt" --timeout 50s) \
   > "$TEST_TMP/selfheld3b.out" 2> "$TEST_TMP/selfheld3b.err"
-[ $? -eq 0 ] || { echo 'FAIL case 3 reverse: always-alive copy did not exit 0' >&2; cat "$TEST_TMP/selfheld3b.out" "$TEST_TMP/selfheld3b.err" >&2; exit 1; }
+[ $? -eq 75 ] || { echo 'FAIL case 3 reverse: always-alive copy did not exit 75' >&2; cat "$TEST_TMP/selfheld3b.out" "$TEST_TMP/selfheld3b.err" >&2; exit 1; }
 node -e '
   const fs = require("fs");
   const rows = fs.readFileSync(process.argv[1], "utf8").trim().split("\n");
@@ -408,7 +408,7 @@ mkdir -m 700 "$T_ROOT/locks-4b"
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/selfheld4b --run-id fourth-run-4b --prompt-file "$TEST_TMP/prompt" --timeout 50s) \
   > "$TEST_TMP/selfheld4b.out" 2> "$TEST_TMP/selfheld4b.err"
-[ $? -eq 0 ] || { echo 'FAIL case 4 reverse: dispatch without --allow-parallel did not exit 0' >&2; cat "$TEST_TMP/selfheld4b.out" "$TEST_TMP/selfheld4b.err" >&2; exit 1; }
+[ $? -eq 75 ] || { echo 'FAIL case 4 reverse: dispatch without --allow-parallel did not exit 75' >&2; cat "$TEST_TMP/selfheld4b.out" "$TEST_TMP/selfheld4b.err" >&2; exit 1; }
 node -e '
   const fs = require("fs");
   const rows = fs.readFileSync(process.argv[1], "utf8").trim().split("\n");

@@ -215,7 +215,7 @@ rm -f "$TEST_TMP/fake-args.txt"
 
 # ---- 28. lev-trgap1 gap 1: lane_busy waits for the ticket lane to free, then retries the impl ----
 # A residual dispatch of the SAME ticket still holds the lane lock: the rail answers
-# {"status":"lane_busy"} exit 0. ticket-run must re-run the SAME dispatch until the lane
+# {"status":"lane_busy"} exit 75. ticket-run must re-run the SAME dispatch until the lane
 # frees (never end the ticket on the first lane_busy), and only a wait-timeout stays
 # terminal impl_failed with the reason naming lane_busy.
 # Case A: the lane frees after one dispatch — the run merges on the retry. RED pre-fix:

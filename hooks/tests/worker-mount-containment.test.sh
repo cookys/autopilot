@@ -328,46 +328,6 @@ eq "no_root" "$(detect_sudo WORKER_MOUNT_PROC_STATUS="$STATUS0" | cut -d'|' -f1)
 mkshim sudo 'exit 1'
 eq "no_root" "$(detect_sudo WORKER_MOUNT_PROC_STATUS="$STATUS0" | cut -d'|' -f1)" "sudo -n true fails -> no_root"
 
-echo "== brief gate =="
-gate_rc() { # <mode> <file>
-  env WORKER_MOUNT_FORCE_MODE="$1" bash -c '. "$1"; worker_mount_isolation_detect; worker_mount_brief_gate "$2"' _ "$LIB" "$2" >/dev/null 2>"$TEST_TMP/gate.err"
-  echo $?
-}
-printf 'amount of mountpoints\n' > "$TEST_TMP/brief-amount.txt"
-printf 'note\nmount --rbind /sys /x\n' > "$TEST_TMP/brief-mount.txt"
-printf 'umount -l /mnt\n' > "$TEST_TMP/brief-umount.txt"
-printf 'unshare --mount\n' > "$TEST_TMP/brief-unshare.txt"
-eq "0" "$(gate_rc no_root "$TEST_TMP/brief-amount.txt")" "amount of mountpoints is allowed under no_root"
-eq "0" "$(gate_rc refuse "$TEST_TMP/brief-amount.txt")" "amount of mountpoints is allowed under refuse"
-eq "1" "$(gate_rc no_root "$TEST_TMP/brief-mount.txt")" "no_root + mount command is refused"
-eq "mount_brief_refused: mount at line 2 (01M7E4JC)" "$(cat "$TEST_TMP/gate.err")" "gate names the word and line"
-eq "1" "$(gate_rc refuse "$TEST_TMP/brief-mount.txt")" "refuse mode + mount command is refused"
-eq "1" "$(gate_rc no_root "$TEST_TMP/brief-umount.txt")" "umount command is refused"
-eq "1" "$(gate_rc no_root "$TEST_TMP/brief-unshare.txt")" "unshare command is refused"
-eq "0" "$(gate_rc sudo_private_ns "$TEST_TMP/brief-mount.txt")" "same mount brief is allowed under sudo_private_ns"
-eq "0" "$(gate_rc private_ns "$TEST_TMP/brief-mount.txt")" "mount brief is allowed under private_ns"
-# Empty WORKER_MOUNT_MODE must detect. Shims decide the mode; FORCE_MODE stays unset.
-unset_gate() { # <lib> <file>
-  env -u WORKER_MOUNT_MODE -u WORKER_MOUNT_FORCE_MODE \
-    PATH="$SHIMS:$PATH" WORKER_MOUNT_PROC_STATUS="$STATUS0" \
-    bash -c 'unset WORKER_MOUNT_MODE WORKER_MOUNT_FORCE_MODE
-      . "$1"
-      worker_mount_brief_gate "$2" >/dev/null 2>"$3"
-      printf "%s|%s" "$?" "${WORKER_MOUNT_MODE-}"' _ "$1" "$2" "$TEST_TMP/gate-unset.err"
-}
-mkshim unshare 'exit 0'
-mkshim sudo 'exit 1'
-eq "0|private_ns" "$(unset_gate "$LIB" "$TEST_TMP/brief-mount.txt")" "unset mode + private_ns shim allows the mount brief"
-mkshim unshare 'exit 1'
-eq "1|no_root" "$(unset_gate "$LIB" "$TEST_TMP/brief-mount.txt")" "unset mode + no_root shim refuses the mount brief"
-eq "mount_brief_refused: mount at line 2 (01M7E4JC)" "$(cat "$TEST_TMP/gate-unset.err")" "unset no_root gate names the word and line"
-mkshim unshare 'exit 0'
-MUT_GATE="$TEST_TMP/worker-containment.no-detect.sh"
-sed_mutant "$LIB" "$MUT_GATE" '/^  \[ -n "\${WORKER_MOUNT_MODE:-}" \] || worker_mount_isolation_detect$/d'
-eq "1|" "$(unset_gate "$MUT_GATE" "$TEST_TMP/brief-mount.txt")" "negative control red: gate without detect refuses an unset mode"
-eq "0|private_ns" "$(unset_gate "$LIB" "$TEST_TMP/brief-mount.txt")" "restored gate detects private_ns and allows the brief"
-rmshim unshare; rmshim sudo; rmshim setpriv; rmshim id
-
 echo "== rail: foreman refuse never starts the worker =="
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"
 git -C "$SBX" init -q -b develop; git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
@@ -391,7 +351,9 @@ cat > "$HSTUB" <<'EOF'
 #!/usr/bin/env bash
 case " $* " in *" __autopilot_probe__ "*) echo "Error: unknown effort level '__autopilot_probe__'; use one of: high, medium, low" >&2; exit 1 ;; esac
 [ "${1:-}" = "--list-models" ] && { echo "Available models"; exit 0; }
-[ -n "${MNT_MARK:-}" ] && echo ran > "$MNT_MARK"
+# Dispatch scrubs unrecognized env vars, so MNT_MARK never reaches the worker.
+# hetero_run writes the mark path to cur-mark beside this stub; read it from there.
+_mark="$(cat "$(dirname "$0")/cur-mark" 2>/dev/null)" && [ -n "$_mark" ] && echo ran > "$_mark"
 exit 0
 EOF
 chmod +x "$HSTUB"
@@ -401,7 +363,11 @@ export ENGINE_CAPABILITY_DIR="$TEST_TMP/cap"; mkdir -p "$ENGINE_CAPABILITY_DIR"
 hetero_run() { # <tag> [env...] ; sets H_RC H_ERR RUNS MARK
   local tag="$1"; shift
   RUNS="$TEST_TMP/runs-$tag"; MARK="$TEST_TMP/mark-$tag"; mkdir -p "$RUNS"
-  (cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" MNT_MARK="$MARK" "$@" \
+  # Hand the mark path to the fake engine via a file beside it: dispatch scrubs
+  # unrecognized env vars, so MNT_MARK would never reach the worker.
+  printf '%s\n' "$MARK" > "$(dirname "$HSTUB")/cur-mark"
+  # This suite tests isolation mode, not home-directory isolation or worktree location.
+  (cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" AUTOPILOT_NONCLAUDE_HOME_DENY=0 AUTOPILOT_FAST_ROOT=off "$@" \
     bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$HSTUB" \
     --branch "feat/mnt-$tag" --prompt-file "$TEST_TMP/prompt.txt" --timeout 60s >"$TEST_TMP/h-$tag.out" 2>"$TEST_TMP/h-$tag.err" < /dev/null)
   H_RC=$?
@@ -481,42 +447,29 @@ for spec in "codex|--runner codex --model gpt-5.5 --effort xhigh" \
 done
 rmshim unshare
 
-echo "== rail: brief gate refuses before the runner starts =="
-printf 'note\nmount --rbind /sys /x\n' > "$TEST_TMP/prompt.txt"
-hetero_run gate WORKER_MOUNT_FORCE_MODE=no_root
-[ "$H_RC" -ne 0 ] && eq ok ok "hetero no_root mount brief exits non-zero" || fail "hetero no_root mount brief exited 0"
-assert_file_absent "$MARK" "hetero runner never ran under the brief gate"
-assert_contains "$(cat "$TEST_TMP/h-gate.err")" "mount_brief_refused: mount at line" "hetero stderr names the word and line"
-printf 'note\nmount --rbind /sys /x\n' > "$TEST_TMP/prompt.txt"
-hetero_run gateok WORKER_MOUNT_FORCE_MODE=sudo_private_ns
-assert_file_exists "$MARK" "hetero runner ran under sudo_private_ns with the same mount brief"
-printf 'mount --rbind /sys /x\n' > "$TEST_TMP/brief.md"
+echo "== rail: brief text is never mount-gated (literal scan removed) =="
+# A brief mentioning bind/mount in prose must not block dispatch: no_root workers
+# cannot mount at all, and refuse is decided by isolation mode alone.
+printf '說明：bind mount 都比得到\n' > "$TEST_TMP/prompt.txt"
+hetero_run brieftext-noroot WORKER_MOUNT_FORCE_MODE=no_root
+# The fake engine edits nothing, so the dispatch reports no_op (exit 1): assert the
+# status, not exit 0 — no_op proves the brief was dispatched, not refused.
+eq "no_op" "$(node -e 'const fs=require("fs");const lines=fs.readFileSync(process.argv[1],"utf8").trim().split("\n").filter(Boolean);for(let i=lines.length-1;i>=0;i--){try{process.stdout.write(JSON.parse(lines[i]).status||"");process.exit(0)}catch{}}process.exit(1)' "$TEST_TMP/h-brieftext-noroot.out")" "hetero no_root dispatches a brief mentioning mount (status no_op, not refused)"
+assert_file_exists "$MARK" "hetero worker ran under no_root with a mount-mention brief"
+eq "no_root" "$(manifest_field mount_containment)" "hetero mount-mention manifest records no_root"
+
+hetero_run brieftext-refuse WORKER_MOUNT_FORCE_MODE=refuse
+[ "$H_RC" -ne 0 ] && eq ok ok "hetero refuse exits non-zero with a mount-mention brief" || fail "hetero refuse mount-mention brief exited 0"
+assert_file_absent "$MARK" "hetero worker never ran under refuse with a mount-mention brief"
+eq "mount_containment_unavailable: forced by WORKER_MOUNT_FORCE_MODE $LINE_TAIL" "$(grep '^mount_containment_unavailable' "$TEST_TMP/h-brieftext-refuse.err" | head -n1)" "hetero refuse error is the isolation line, not a brief-text line"
+
+printf '說明：bind mount 都比得到\n' > "$TEST_TMP/brief.md"
 rm -f "$TEST_TMP/foreman.ran"
-OUT_FG="$(cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 WORKER_MOUNT_FORCE_MODE=no_root bash "$REPO_ROOT/scripts/dispatch-foreman.sh" --brief-file "$TEST_TMP/brief.md" --plan-file "$TEST_TMP/plan.md" \
-  --model kimi-code/k3 --run-id mntgate --run-dir "$TEST_TMP/runs/mntgate" --timeout 20 --kimi-bin "$TEST_TMP/kimi" 2>"$TEST_TMP/foreman-gate.err" < /dev/null)"; RC_FG=$?
-[ "$RC_FG" -ne 0 ] && eq ok ok "foreman no_root mount brief exits non-zero" || fail "foreman no_root mount brief exited 0"
-assert_file_absent "$TEST_TMP/foreman.ran" "foreman runner never ran under the brief gate"
-assert_contains "$(cat "$TEST_TMP/foreman-gate.err")" "mount_brief_refused: mount at line" "foreman stderr names the word and line"
-rm -f "$TEST_TMP/foreman.ran"
-OUT_FGOK="$(cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 WORKER_MOUNT_FORCE_MODE=sudo_private_ns bash "$REPO_ROOT/scripts/dispatch-foreman.sh" --brief-file "$TEST_TMP/brief.md" --plan-file "$TEST_TMP/plan.md" \
-  --model kimi-code/k3 --run-id mntgateok --run-dir "$TEST_TMP/runs/mntgateok" --timeout 20 --kimi-bin "$TEST_TMP/kimi" 2>"$TEST_TMP/foreman-gateok.err" < /dev/null)"; RC_FGOK=$?
-assert_file_exists "$TEST_TMP/foreman.ran" "foreman runner ran under sudo_private_ns with the same mount brief (rc=$RC_FGOK)"
-# --resume under no_root must gate the run-dir brief before any runner spawn.
-RES_DIR="$TEST_TMP/runs/mntresume"
-mkdir -p "$RES_DIR"
-RES_BASE="$(git -C "$SBX" rev-parse HEAD)"
-printf 'RUN_ID=%q\nBRANCH=%q\nBASE_SHA=%q\nWT=%q\nMODEL=%q\n' \
-  mntresume 'foreman/mntresume' "$RES_BASE" "$SBX" 'kimi-code/k3' > "$RES_DIR/run.env"
-printf 'mount --rbind /sys /x\n' > "$RES_DIR/brief.md"
-printf 'plan\n' > "$RES_DIR/plan.md"
-printf 'escalation\n' > "$RES_DIR/ESCALATION.md"
-printf 'answer\n' > "$TEST_TMP/answer-resume.md"
-rm -f "$TEST_TMP/foreman.ran"
-OUT_FR="$(cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 WORKER_MOUNT_FORCE_MODE=no_root bash "$REPO_ROOT/scripts/dispatch-foreman.sh" --resume --run-dir "$RES_DIR" --answer-file "$TEST_TMP/answer-resume.md" \
-  --model kimi-code/k3 --timeout 20 --kimi-bin "$TEST_TMP/kimi" 2>"$TEST_TMP/foreman-resume.err" < /dev/null)"; RC_FR=$?
-[ "$RC_FR" -ne 0 ] && eq ok ok "foreman --resume no_root mount brief exits non-zero" || fail "foreman --resume no_root mount brief exited 0"
-assert_file_absent "$TEST_TMP/foreman.ran" "foreman --resume runner never ran under the brief gate"
-assert_contains "$(cat "$TEST_TMP/foreman-resume.err")" "mount_brief_refused: mount at line" "foreman --resume stderr names the word and line"
+OUT_FBR="$(cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 WORKER_MOUNT_FORCE_MODE=refuse bash "$REPO_ROOT/scripts/dispatch-foreman.sh" --brief-file "$TEST_TMP/brief.md" --plan-file "$TEST_TMP/plan.md" \
+  --model kimi-code/k3 --run-id mntbriefrefuse --run-dir "$TEST_TMP/runs/mntbriefrefuse" --timeout 20 --kimi-bin "$TEST_TMP/kimi" 2>"$TEST_TMP/foreman-briefrefuse.err" < /dev/null)"; RC_FBR=$?
+[ "$RC_FBR" -ne 0 ] && eq ok ok "foreman refuse exits non-zero with a mount-mention brief" || fail "foreman refuse mount-mention brief exited 0"
+assert_file_absent "$TEST_TMP/foreman.ran" "foreman worker never ran under refuse with a mount-mention brief"
+eq "mount_containment_unavailable: forced by WORKER_MOUNT_FORCE_MODE $LINE_TAIL" "$(head -n1 "$TEST_TMP/foreman-briefrefuse.err")" "foreman refuse error is the isolation line"
 # PM 01M9FVAH9G: dispatch-author does not scan brief text. A brief that merely mentions mount/unshare runs.
 printf 'mount --rbind /sys /x\nnote: unshare is described here\n' > "$TEST_TMP/aprompt.txt"
 # shellcheck disable=SC2086

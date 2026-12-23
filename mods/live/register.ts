@@ -103,7 +103,7 @@ import { wideHelp } from './wide/help'
 import type { KeyAction } from './pages/keys'
 import { decideReduce, LIST_LAYER_CLEAR, NO_NAV, v74Pool, isMergedLayout } from './pages/decide'
 import type { DecideNav } from './pages/decide'
-import { decideLayoutMode, decideListMode } from './pages/layout'
+import { STRIP_SPLIT_COLS, decideLayoutMode, decideListMode } from './pages/layout'
 import type { DecideLayoutMode } from './pages/layout'
 import { SEATS_TIMEOUT_MS, seatQuota, v74PmCounts } from './pages/now'
 import { PAGES, EXTRA_PAGES } from './pages/index'
@@ -2301,7 +2301,40 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       return
     }
     if (id === 'decide' && k.kind === 'scroll') {
-      scrollPendingPane($, k.by * (k.page ? pendingScroll.detail.room : 1))
+      scrollPendingPane($, k.by * (k.page ? Math.max(1, pendingScroll.detail.room) : 1))
+      return
+    }
+    if (id === 'decide' && k.kind === 'movePage') {
+      // List layer PgUp / PgDn: jump the cursor by the page the frame actually draws (the same
+      // room math renderBoxCompactList uses, over decideMaxRows), clamped to the card range —
+      // the ends hold, never wrap. A page jump is a move: it never sends, picks or expands.
+      // The count is read from the feed directly, the same source decideListModeNow judged with,
+      // so the jump lands on the cards the last draw showed.
+      const merged = mergeDecideCards(decideFeed.cards(), durableOpenCards)
+      const cards = merged === null ? null : durableClosedIds.size === 0 ? merged : merged.filter(c => !durableClosedIds.has(c.id))
+      if (cards === null || cards.length === 0) return
+      const stripRows = decideCols < STRIP_SPLIT_COLS ? 2 : 1
+      // The frame asks the page for frame.rows + strip rows (pane.tsx framedView), so the
+      // list's room is decideMaxRows itself (frame.rows = decideMaxRows - 1, plus strip).
+      const room = Math.max(1, decideMaxRows - 1 - stripRows - 1 - 1)
+      const hasHead = room >= 2 && !(room < 4 && cards.length > room - 1)
+      const afterHead = hasHead ? room - 1 : room
+      const needHint = cards.length > afterHead
+      let listCap = needHint ? Math.max(0, afterHead - 1) : afterHead
+      if (!hasHead && needHint && listCap < Math.min(2, cards.length)) listCap = Math.min(afterHead, cards.length)
+      const pageSize = Math.max(1, listCap)
+      const beforeCursor = decideLocal.cursor
+      decideLocal = { ...decideLocal, cursor: Math.max(0, Math.min(cards.length - 1, decideLocal.cursor + k.by * pageSize)) }
+      // Re-anchor on the card the new cursor lands on, in the drawn order (mergedDecide is the
+      // v74.decide source the frame renders). Without this the next draw's followCard pulls the
+      // cursor back to the old anchor. Do not go through v74CtxOf here: its followCard would
+      // re-clamp the cursor to the old anchor before we could re-anchor.
+      if (decideLocal.cursor !== beforeCursor) {
+        const ordered = mergedDecide(await $.clock.now())
+        const anchored = ordered === null ? undefined : ordered[decideLocal.cursor]
+        cursorCardId = anchored === undefined ? null : anchored.id
+      }
+      void $.ui.invalidate('ui.render')
       return
     }
     if (id === 'decide') {
@@ -2409,6 +2442,7 @@ export async function paneKey($: EngineInterface, key: string, over: { paneFocus
     wide: bandWide,
     askFocus: page === 'ask',
     askExpanded: page === 'ask' && askPaneExpanded,
+    maxRows: page === 'decide' ? decideMaxRows : undefined,
     // Fleet 01M9X56WY2 (review F1): routeKey's 我問 key routing (j/k / Enter / Esc) honours the stored ask focus only while the merged
     // 待決/我問 column is drawn — the same isMergedLayout judgment the screen and the framed box use. When it is not drawn, the stored
     // 我問 tab is ignored (never cleared) and j/k / Enter drive the cards.
@@ -3384,7 +3418,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
     }
     if (step !== null) {
       if (panePage === 'decide') {
-        scrollPendingPane($, step.by)
+        void decideArrowStep($, step.by)
         void ringToTab($, panePage)
       } else void frameKey($, step)
       return {}
@@ -3399,11 +3433,11 @@ export function registerLive(on: Parameters<Register>[0]): void {
 
   // A scroll that is not the band and not the legacy pane (scrollmath.ts takesScroll / scrollHook). One row moves the card cursor.
   on('ui.scroll', ($, e, next) => {
-    const ev = e as { by?: number; component?: string }
+    const ev = e as { by?: number; component?: string; bodyRows?: number }
     void v74Keylog($, { handler: 'ui.scroll', component: ev.component, by: ev.by, page: panePage, cursor: decideLocal.cursor, focusOwner: decideLocal.textMode ? 'v74-note' : 'band', noteOpen: decideLocal.textMode })
     if (ev.component === 'AbovePrompt' || ev.component === 'Pane') return next(e)
     if (panePage === 'decide' && v74Open && !decideLocal.textMode && !bandLegacy && typeof ev.by === 'number' && ev.by !== 0) {
-      scrollPendingPane($, ev.by)
+      void decideArrowStep($, ev.by, ev.bodyRows)
       return {}
     }
     if (v74Open && !bandLegacy && !decideLocal.textMode && typeof ev.by === 'number' && scrollBody($, ev.by)) return {}
@@ -3415,7 +3449,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
   on('ui.scroll', { component: 'AbovePrompt' }, ($, e, next) => {
     void v74Keylog($, { handler: 'ui.scroll', component: 'AbovePrompt', by: e.by, page: panePage, cursor: decideLocal.cursor, focusOwner: decideLocal.textMode ? 'v74-note' : 'band', noteOpen: decideLocal.textMode })
     if (panePage === 'decide' && v74Open && !decideLocal.textMode && !bandLegacy && typeof e.by === 'number' && e.by !== 0) {
-      scrollPendingPane($, e.by)
+      void decideArrowStep($, e.by, (e as { bodyRows?: number }).bodyRows)
       return {}
     }
     if (v74Open && !bandLegacy && !decideLocal.textMode && typeof e.by === 'number' && scrollBody($, e.by)) return {} // a cut page body scrolls (arrows, wheel, PgUp / PgDn)
@@ -3485,6 +3519,29 @@ function scrollPendingPane($: EngineInterface, by: number, queue = false): void 
   applyScroll(model, { by, contentRows: 0 })
   void saveNav($)
   void $.ui.invalidate('ui.render')
+}
+// The list-mode judgment for the key / wheel / focus paths: the same decideListMode the frame
+// renders with, fed the same facts paneKey feeds routeKey (decideMaxRows, compactExpanded, the
+// open-card count, bandWide) — never a second copy of the rule. The card count is read from the
+// feed directly (the frame's last draw already used it, so it is present whenever the list is
+// on screen), which keeps a wheel / PgUp step synchronous with the draw that follows it.
+function decideListModeNow(): boolean {
+  const cards = mergeDecideCards(decideFeed.cards(), durableOpenCards)
+  const count = cards === null ? 0 : durableClosedIds.size === 0 ? cards.length : cards.filter(c => !durableClosedIds.has(c.id)).length
+  return decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: count, wide: bandWide })
+}
+// One arrow / wheel / focus step on the decide page: in the list it walks the cards (a page-size
+// step jumps a drawn page); expanded it scrolls the open card's body. textMode never reaches here.
+// The list judgment is decideListModeNow alone: the dual-column layout also fills pendingScroll.list,
+// so that state says nothing about whether the compact list is the thing on screen.
+// In the list a wheel notch is one card however many rows the host counts for it (a notch can be 3):
+// only an event whose |by| reaches its own bodyRows is a page (PgUp / PgDn sent as ui.scroll); an
+// event with no bodyRows is one card.
+function decideArrowStep($: EngineInterface, by: number, bodyRows?: number): void {
+  if (by === 0) return
+  const page = typeof bodyRows === 'number' && bodyRows > 0 && Math.abs(by) >= bodyRows
+  if (decideListModeNow()) void frameKey($, page ? { kind: 'movePage', by: by > 0 ? 1 : -1 } : { kind: 'move', by: by > 0 ? 1 : -1 })
+  else scrollPendingPane($, by)
 }
 const decideScroll = newScroll()
 // The band's own scroll models, one per tab (bandlayout, guideline §13.4): leaving a tab keeps its offset, coming back finds the same row. Only the 待決 card view scrolls so far.

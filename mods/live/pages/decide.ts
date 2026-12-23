@@ -979,7 +979,17 @@ function renderBoxCompactList(ctx: PageCtx, cards: DecideCard[], nav: DecideNav,
     showHint = false
   }
   const maxOff = Math.max(0, cards.length - listCap)
-  const offset = listCap <= 0 ? 0 : Math.max(0, Math.min(maxOff, cursor < listCap ? 0 : cursor - listCap + 1))
+  // Follow the cursor: the first draw anchors on the cursor's page, and a move
+  // (arrow / PgUp / PgDn / j / k) shifts the window by the smallest step that
+  // keeps the cursor visible — a page jump of a full window when the cursor
+  // leaves the top or bottom edge. At the ends the window stops, never wraps.
+  const prev = ctx.pendingScroll?.list.offset ?? 0
+  let offset = listCap <= 0 ? 0 : Math.max(0, Math.min(maxOff, prev))
+  if (listCap > 0) {
+    if (cursor < offset) offset = Math.max(0, Math.min(maxOff, cursor))
+    else if (cursor >= offset + listCap) offset = Math.max(0, Math.min(maxOff, cursor - listCap + 1))
+  }
+  if (ctx.pendingScroll !== undefined) { ctx.pendingScroll.list.offset = offset; ctx.pendingScroll.list.max = maxOff; ctx.pendingScroll.list.total = cards.length }
   const shown = listCap <= 0 ? [] : cards.slice(offset, offset + listCap)
   const body: Row[] = [...topBanners]
   if (hasHead) {

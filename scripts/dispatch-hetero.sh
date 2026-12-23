@@ -2173,6 +2173,20 @@ _ticket_lock_release() {
   return 0
 }
 
+# Release this process's own locks immediately before an inline re-exec. exec keeps
+# the open flock descriptors, so the next process would re-open the same ticket
+# lock file and answer lane_busy to itself. The digest:<ticket> lock is released
+# with it because the re-exec restarts at startup and re-acquires digests (a
+# same-member refresh); both helpers release only locks this process owns. An exec
+# failure exits instead of continuing with the locks already released.
+_reexec_self_after_lock_release() {
+  declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
+  _ticket_lock_release
+  [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
+  exec "$0" "$@" < /dev/null
+  exit 1
+}
+
 lane_after_run_hook() {
   [ -n "${AFTER_RUN_CMD:-}" ] || return 0
   # Finding [resume-final-closeout]: a timeout that will resume is a handoff, not the
@@ -5882,9 +5896,7 @@ process.stdout.write(JSON.stringify({
   export AUTOPILOT_HETERO_FELL_BACK=1
   export AUTOPILOT_HETERO_FELL_BACK_JSON="$FELL_BACK_JSON"
   printf 'actual_engine: %s/%s (requested %s/%s; reason %s)\n' "$runner" "$engine" "$cur_runner" "${MODEL:-}" "${PROBE_CLASS:-engine_unavailable}"
-  [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
-  exec "$0" "${args[@]}" < /dev/null
-  return 1
+  _reexec_self_after_lock_release "${args[@]}"
 }
 
 # Implicit local default only: the slot was taken between the free-slot check and
@@ -5953,9 +5965,7 @@ NODE
   export AUTOPILOT_LOCAL_FALLBACK_PRESET='{"reason":"no_free_slot","detail":"busy_at_run"}'
   release_local_lease || true
   printf 'actual_engine: grok/grok-4.7 (requested %s/%s; reason no_free_slot)\n' "$(current_runner_name)" "${MODEL:-}"
-  [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
-  exec "$0" "${args[@]}" < /dev/null
-  return 1
+  _reexec_self_after_lock_release "${args[@]}"
 }
 
 # Called only after emit returns, so identity restoration and the result row finish first.
@@ -6155,19 +6165,13 @@ maybe_resume_on_timeout() {
     exec {WT_BUDGET_LOCK_FD}>&- || true
     WT_BUDGET_LOCK_FD=""
   fi
-  # Inline resume exec keeps this pid and any inherited ticket flock; release so the
-  # final attempt can re-acquire and close out instead of answering lane_busy to itself.
-  declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
-  declare -F _ticket_lock_release >/dev/null 2>&1 && _ticket_lock_release || true
   [ -n "${WORKTREE_ROOT_RUN_ID:-}" ] && export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$WORKTREE_ROOT_RUN_ID"
   export AUTOPILOT_RESUME_REDISPATCH=1
   export AUTOPILOT_RESUME_COUNT="$(( ${RESUME_COUNT:-0} + 1 ))"
   export AUTOPILOT_RESUMED_FROM_RUN="$DISPATCH_RUN_ID"
   printf 'dispatch-hetero: resume-on-timeout: re-dispatching %s from candidate %s (predecessor run %s, resume %s/1)\n' \
     "$BRANCH" "$_cand" "$DISPATCH_RUN_ID" "$AUTOPILOT_RESUME_COUNT" >&2
-  [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
-  exec "$0" "${args[@]}" < /dev/null
-  return 1
+  _reexec_self_after_lock_release "${args[@]}"
 }
 
 die_dev_flow_admission() {

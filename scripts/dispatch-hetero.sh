@@ -11069,13 +11069,17 @@ offload_poll_seconds() {
   printf '%s' "$secs"
 }
 
-# The OUTER `timeout` for a single `fleet task show` read: the remaining wait
-# budget (bounded by the remaining deadline). Extra grace past the original
-# deadline would let a late artifact land after expiry (MUST-FIX
-# offload-receipt-deadline).
+# The OUTER `timeout` for a single `fleet task show` read: the smaller of the
+# per-read cap (60 seconds by default; AUTOPILOT_OFFLOAD_READ_TIMEOUT_SECONDS
+# shortens it for tests, minimum 1s) and the remaining wait budget. Capping a
+# hung read at the per-read limit counts it as one read failure instead of
+# letting it consume the whole wait (bounded by the remaining deadline).
 offload_read_outer_timeout() { # $1 = remaining wait budget (seconds)
-  local secs="${1:-}"
+  local secs="${1:-}" cap="${AUTOPILOT_OFFLOAD_READ_TIMEOUT_SECONDS:-60}"
   [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="540"
+  [[ "$cap" =~ ^[0-9]+$ ]] || cap=60
+  [ "$cap" -lt 1 ] && cap=1
+  [ "$secs" -gt "$cap" ] && secs="$cap"
   printf '%s' "$secs"
 }
 
@@ -11115,6 +11119,7 @@ offload_wait_for_task() {
     now="$(date +%s)"
     remaining=$((deadline - now))
     [ "$remaining" -lt 1 ] && return 1
+    read_rc=0
     offload_capture timeout "$(offload_read_outer_timeout "$remaining")" "$fleet_bin" task show "$task_id" --json || read_rc=$?
     show_out="${OFFLOAD_CAP_OUT:-}"; show_err="${OFFLOAD_CAP_ERR:-}"
     if [ "$read_rc" -ne 0 ] || ! printf '%s' "$show_out" | node -e '

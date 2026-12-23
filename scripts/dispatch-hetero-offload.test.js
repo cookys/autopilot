@@ -103,6 +103,7 @@ function railEnv(dir, opts = {}) {
     }
   }
   if (opts.pollInterval !== undefined) env.AUTOPILOT_OFFLOAD_POLL_SECONDS = String(opts.pollInterval);
+  if (opts.readTimeout !== undefined) env.AUTOPILOT_OFFLOAD_READ_TIMEOUT_SECONDS = String(opts.readTimeout);
   const home = path.join(dir, 'home');
   const tmp = path.join(dir, 'tmp');
   const runsDir = path.join(dir, 'runs');
@@ -188,6 +189,9 @@ function executorScript(w, opts) {
   const splitReceipt = opts.splitReceipt === true;
   const terminalState = opts.terminalState || null;
   const showFails = opts.showFails === true;
+  const showFailPattern = opts.showFailPattern || null;
+  const showHangFirst = opts.showHangFirst === true;
+  const showRefAfterSuccess = typeof opts.showRefAfterSuccess === 'number' ? opts.showRefAfterSuccess : null;
   return `#!/usr/bin/env node
 'use strict';
 const fs = require('fs');
@@ -203,6 +207,9 @@ const stderrNoise = ${JSON.stringify(stderrNoise)};
 const splitReceipt = ${JSON.stringify(splitReceipt)};
 const terminalState = ${JSON.stringify(terminalState)};
 const showFails = ${JSON.stringify(showFails)};
+const showFailPattern = ${JSON.stringify(showFailPattern)};
+const showHangFirst = ${JSON.stringify(showHangFirst)};
+const showRefAfterSuccess = ${JSON.stringify(showRefAfterSuccess)};
 
 const GIT_ID = ${JSON.stringify(GIT_ID)};
 function git(cwd, args) {
@@ -359,7 +366,7 @@ if (args[0] === 'dispatch') {
     };
     fs.writeFileSync(w.result, JSON.stringify(doc));
     log('task update ' + taskId + ' ' + fs.readFileSync(w.receiptLine, 'utf8'));
-    if (!splitReceipt) {
+    if (!splitReceipt && showRefAfterSuccess === null) {
       log('task comment ' + taskId + ' [offload:json] ' + 'a'.repeat(64));
       fs.writeFileSync(w.ref, 'a'.repeat(64));
     }
@@ -394,7 +401,23 @@ if (args[0] === 'task' && args[1] === 'comment') {
 if (args[0] === 'task' && args[1] === 'show') {
   log('task show ' + args.slice(2).join(' '));
   const taskId = args[2];
-  if (showFails) {
+  let showN = 0;
+  try { showN = Number(fs.readFileSync(w.showCountFile, 'utf8')) || 0; } catch { showN = 0; }
+  showN += 1;
+  fs.writeFileSync(w.showCountFile, String(showN));
+  if (showHangFirst && showN === 1) {
+    // First read hangs: the wait timeout must kill it and count one failure.
+    process.stderr.write('fleet: task show: hub unreachable\\n');
+    setTimeout(() => process.exit(124), 10000);
+    return;
+  }
+  if (showFailPattern) {
+    const shouldFail = showFailPattern[(showN - 1) % showFailPattern.length] === 'F';
+    if (shouldFail) {
+      process.stderr.write('fleet: task show: hub unreachable\\n');
+      process.exit(1);
+    }
+  } else if (showFails) {
     // The read fails on stderr, like a hub error — the ctl must stop after
     // 3 consecutive failures, never retry forever.
     process.stderr.write('fleet: task show: hub unreachable\\n');
@@ -407,15 +430,25 @@ if (args[0] === 'task' && args[1] === 'show') {
   if (splitReceipt) {
     // Hold the [offload:json] comment until the second poll read.
     let n = 0;
-    try { n = Number(fs.readFileSync(w.showCountFile, 'utf8')) || 0; } catch { n = 0; }
+    try { n = Number(fs.readFileSync(w.showSplitCountFile, 'utf8')) || 0; } catch { n = 0; }
     n += 1;
-    fs.writeFileSync(w.showCountFile, String(n));
+    fs.writeFileSync(w.showSplitCountFile, String(n));
     if (n >= 2 && !fs.existsSync(w.ref)) {
       log('task comment ' + taskId + ' [offload:json] ' + 'a'.repeat(64));
       fs.writeFileSync(w.ref, 'a'.repeat(64));
     }
   }
   const comments = [];
+  if (showRefAfterSuccess !== null) {
+    let successN = 0;
+    try { successN = Number(fs.readFileSync(w.showSuccessCountFile, 'utf8')) || 0; } catch { successN = 0; }
+    successN += 1;
+    fs.writeFileSync(w.showSuccessCountFile, String(successN));
+    if (successN >= showRefAfterSuccess && !fs.existsSync(w.ref)) {
+      log('task comment ' + taskId + ' [offload:json] ' + 'a'.repeat(64));
+      fs.writeFileSync(w.ref, 'a'.repeat(64));
+    }
+  }
   if (fs.existsSync(w.ref)) comments.push({ text: '[offload:json] ' + fs.readFileSync(w.ref, 'utf8').trim() });
   // The task body in the real format: title, blank line, one JSON line, and
   // the Fleet-Task trailer fleet appends on creation. stdout is prefixed
@@ -495,6 +528,8 @@ function setupFixture(dir, opts = {}) {
     receiptLine: path.join(dir, 'receipt-line.txt'),
     stateFile: path.join(dir, 'task-state.txt'),
     showCountFile: path.join(dir, 'task-show-count.txt'),
+    showSplitCountFile: path.join(dir, 'task-show-split-count.txt'),
+    showSuccessCountFile: path.join(dir, 'task-show-success-count.txt'),
   };
   const binDir = path.join(dir, 'bin');
   const fleetBin = path.join(binDir, 'fleet');
@@ -1732,6 +1767,76 @@ test('offload poll: three consecutive task show failures stop the wait', { timeo
   // prefetch read of another id must not inflate the count.
   const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
   assert.strictEqual(showLines.length, 3, `exactly 3 wait reads before the wait stops\n${calls}`);
+});
+
+// A failed first read followed by successes must reset the failure count: with
+// the receipt held back until the third successful read, the wait must finish
+// normally instead of treating the stale rc as three consecutive failures.
+test('offload poll: a failure followed by successes recovers and completes', { timeout: 90000 }, () => {
+  const dir = mk('offload-poll-recover-');
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'ok', pollInterval: 1,
+    showFailPattern: ['F', 'S', 'S', 'S'], showRefAfterSuccess: 3,
+  });
+  const { env, w, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-poll-recover');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0 after a transient read failure\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
+  assert.ok(showLines.length >= 4, `recovery must read at least fail+3 successes\n${calls}`);
+});
+
+// Fail/success interleaving never reaches three consecutive failures.
+test('offload poll: interleaved failures and successes never count as consecutive', { timeout: 90000 }, () => {
+  const dir = mk('offload-poll-interleave-');
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'ok', pollInterval: 1,
+    showFailPattern: ['F', 'S', 'F', 'S', 'F', 'S'], showRefAfterSuccess: 3,
+  });
+  const { env, w, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-poll-interleave');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0 for interleaved read failures\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
+  assert.ok(showLines.length >= 6, `interleaved failures must keep polling\n${calls}`);
+});
+
+// A hung single read is cut by the per-read cap (shortened only for this test)
+// and counted as one failure; the next read completes the wait.
+test('offload poll: a hung single read is capped and retried, not consuming the whole wait', { timeout: 90000 }, () => {
+  const dir = mk('offload-poll-hang-');
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'ok', pollInterval: 1,
+    showHangFirst: true, readTimeout: 1,
+  });
+  const { env, w, cloneRepo } = fx;
+  const started = Date.now();
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-poll-hang');
+  const elapsed = Date.now() - started;
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0 after a hung first read is capped\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.ok(elapsed < 20000, `hung read must be capped by the per-read timeout, elapsed=${elapsed}ms`);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  const showLines = calls.split('\n').filter((l) => l.startsWith('task show 01M0FF40ADTESTTASK0000000A '));
+  assert.ok(showLines.length >= 2, `a hung read must be followed by a retry\n${calls}`);
+});
+
+// Negative control for the per-read cap: the cap is min(60, remaining), so a
+// test-shortened cap must not exceed the remaining budget.
+test('offload poll: per-read cap is min(read cap, remaining budget)', () => {
+  const src = fs.readFileSync(HETERO, 'utf8');
+  assert.match(src, /AUTOPILOT_OFFLOAD_READ_TIMEOUT_SECONDS/);
+  assert.match(src, /cap=60/, 'per-read cap must default to 60 seconds');
+  assert.match(src, /\[ "\$secs" -gt "\$cap" \] && secs="\$cap"/);
+  assert.match(src, /read_rc=0/, 'each poll iteration must reset read_rc before reading');
 });
 
 test('--publish-branch: SSH prompts are forced through the failing askpass helper', () => {

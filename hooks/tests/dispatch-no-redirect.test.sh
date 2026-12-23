@@ -925,7 +925,7 @@ PY
   assert_neq "null" "$(json_field "$info" rc)" "interrupt end: dispatch reported an exit status"
   if [ -n "$relay_pid" ] && [ -e "/proc/$relay_pid/stat" ]; then
     local rstate
-    rstate="$(awk '{ s=$0; sub(/^.*\) /,"",s); print $1 }' "/proc/$relay_pid/stat" 2>/dev/null || true)"
+    rstate="$(awk '{ sub(/^.*\) /,""); print $1 }' "/proc/$relay_pid/stat" 2>/dev/null || true)"
     case "$rstate" in
       Z|X|x|"") ;; # zombie/gone is ended
       *) fail "interrupt end: relay process $RELAY_CHILD is still alive" ;;

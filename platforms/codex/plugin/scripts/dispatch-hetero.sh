@@ -16156,7 +16156,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     # follows redirects. The original endpoint URL stays in ANTHROPIC_BASE_URL for every record
     # and manifest field; only the child env file gets the relay base URL.
     _ccshim_worker_base_url="$ANTHROPIC_BASE_URL"
-    if [ -n "${ENDPOINT:-}" ]; then
+    if [ -n "${ENDPOINT:-}" ] && [ "${SANDBOX_ROOT:-host}" != "exam" ]; then
       if no_redirect_relay_start "$ANTHROPIC_BASE_URL"; then
         _ccshim_worker_base_url="$_NO_REDIRECT_RELAY_URL"
       else

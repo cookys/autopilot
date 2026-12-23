@@ -1297,6 +1297,31 @@ function runTrunc(mode, seed, truncate) {
   for (const k of ['AUTOPILOT_ENDPOINT_GLM_LOCAL_URL', 'AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN', 'AUTOPILOT_ENDPOINT_EXAMLAN_URL', 'AUTOPILOT_ENDPOINT_EXAMLAN_TOKEN', 'AUTOPILOT_ENDPOINT_EXAMLAN_TRANSPORT']) {
     saved[k] = process.env[k];
   }
+  const savedHome = process.env.HOME;
+  const savedAutopilotHome = process.env.AUTOPILOT_HOME;
+  const savedFleetBin = process.env.AUTOPILOT_FLEET_BIN;
+  const savedEndpointsEnv = process.env.AUTOPILOT_ENDPOINTS_ENV;
+  const isoHome = fs.mkdtempSync(path.join(tempRoot, 'glm-local-home-'));
+  fs.mkdirSync(path.join(isoHome, '.autopilot'), { recursive: true });
+  const failFleet = path.join(tempRoot, 'fleet-fail');
+  fs.writeFileSync(failFleet, '#!/usr/bin/env bash\necho courier-missing >&2\nexit 1\n');
+  fs.chmodSync(failFleet, 0o755);
+  const isoEndpointsEnv = path.join(tempRoot, 'glm-local-endpoints.env');
+  fs.writeFileSync(isoEndpointsEnv, '');
+  fs.chmodSync(isoEndpointsEnv, 0o600);
+  const restoreIsoEnv = () => {
+    if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+    if (savedAutopilotHome === undefined) delete process.env.AUTOPILOT_HOME; else process.env.AUTOPILOT_HOME = savedAutopilotHome;
+    if (savedFleetBin === undefined) delete process.env.AUTOPILOT_FLEET_BIN; else process.env.AUTOPILOT_FLEET_BIN = savedFleetBin;
+    if (savedEndpointsEnv === undefined) delete process.env.AUTOPILOT_ENDPOINTS_ENV; else process.env.AUTOPILOT_ENDPOINTS_ENV = savedEndpointsEnv;
+  };
+  // The published roster must not leak into this run: point the endpoint resolver
+  // at a test-only state dir, a failing fake fleet, and an empty endpoints file
+  // so the fake glm_local address is resolved from the env var alone.
+  process.env.HOME = isoHome;
+  process.env.AUTOPILOT_HOME = path.join(isoHome, '.autopilot');
+  process.env.AUTOPILOT_FLEET_BIN = failFleet;
+  process.env.AUTOPILOT_ENDPOINTS_ENV = isoEndpointsEnv;
   // The pre-check runs the real CN gate, which only takes a local endpoint name that resolves to a local host.
   const wrapper = path.join(tempRoot, 'disp.sh');
   process.env.AUTOPILOT_ENDPOINT_GLM_LOCAL_URL = 'https://127.0.0.1:8443/v1';
@@ -1315,6 +1340,7 @@ function runTrunc(mode, seed, truncate) {
     });
   } finally {
     delete process.env.AUTOPILOT_QUALIFY_SEED;
+    restoreIsoEnv();
   }
   const listedArgv = readNew(beforeListed);
   check(listedArgv.length > 0, 'listed endpoint run dispatched');

@@ -187,7 +187,6 @@ function executorScript(w, opts) {
   const artifactRunId = opts.artifactRunId || null;
   const stderrNoise = opts.stderrNoise === true;
   const splitReceipt = opts.splitReceipt === true;
-<<<<<<< HEAD
   const terminalState = opts.terminalState || null;
   const showFails = opts.showFails === true;
   const showFailPattern = opts.showFailPattern || null;
@@ -196,12 +195,9 @@ function executorScript(w, opts) {
   const commentField = opts.commentField === 'body' ? 'body' : 'text';
   const reasonComment = opts.reasonComment || null;
   const showSilentFails = opts.showSilentFails === true;
-  const declinedAtEol = opts.declinedAtEol === true;
-=======
-  // pushControl: the executor ALSO pushes the branch to origin in bundle mode
+  const declinedAtEol = opts.declinedAtEol === true;  // pushControl: the executor ALSO pushes the branch to origin in bundle mode
   // (the pre-bundle behaviour the push-count assertion guards against).
   const pushControl = opts.pushControl === true;
->>>>>>> refs/verify/ctlbundle3
   return `#!/usr/bin/env node
 'use strict';
 const fs = require('fs');
@@ -215,7 +211,6 @@ const receiptRunId = ${JSON.stringify(receiptRunId)};
 const artifactRunId = ${JSON.stringify(artifactRunId)};
 const stderrNoise = ${JSON.stringify(stderrNoise)};
 const splitReceipt = ${JSON.stringify(splitReceipt)};
-<<<<<<< HEAD
 const terminalState = ${JSON.stringify(terminalState)};
 const showFails = ${JSON.stringify(showFails)};
 const showFailPattern = ${JSON.stringify(showFailPattern)};
@@ -224,11 +219,8 @@ const showRefAfterSuccess = ${JSON.stringify(showRefAfterSuccess)};
 const commentField = ${JSON.stringify(commentField)};
 const reasonComment = ${JSON.stringify(reasonComment)};
 const showSilentFails = ${JSON.stringify(showSilentFails)};
-const declinedAtEol = ${JSON.stringify(declinedAtEol)};
-=======
-const pushControl = ${JSON.stringify(pushControl)};
+const declinedAtEol = ${JSON.stringify(declinedAtEol)};const pushControl = ${JSON.stringify(pushControl)};
 const watchCountFile = w.calls + '.watch';
->>>>>>> refs/verify/ctlbundle3
 
 const GIT_ID = ${JSON.stringify(GIT_ID)};
 function git(cwd, args) {
@@ -663,14 +655,11 @@ function setupFixture(dir, opts = {}) {
     ref: path.join(dir, 'ref.txt'),
     head: path.join(dir, 'head.txt'),
     receiptLine: path.join(dir, 'receipt-line.txt'),
-<<<<<<< HEAD
     stateFile: path.join(dir, 'task-state.txt'),
     showCountFile: path.join(dir, 'task-show-count.txt'),
     showSplitCountFile: path.join(dir, 'task-show-split-count.txt'),
     showSuccessCountFile: path.join(dir, 'task-show-success-count.txt'),
-=======
     bundle: path.join(dir, 'candidate.bundle'),
->>>>>>> refs/verify/ctlbundle3
   };
   // Push-counting pre-receive hook on the bare origin: the bundle path must
   // never push, and a push-then-delete would leave no ref behind — only this
@@ -1998,7 +1987,6 @@ test('--publish-branch: SSH prompts are forced through the failing askpass helpe
   assert.match(src, /SSH_ASKPASS=\/bin\/false SSH_ASKPASS_REQUIRE=force/);
 });
 
-<<<<<<< HEAD
 // Three silent reads (no stdout, no stderr) must still name the failure:
 // OFFLOAD_WAIT_ERROR falls back to the exit code, so the refusal explains
 // that task show failed instead of carrying an empty tail.
@@ -2085,7 +2073,7 @@ test('offload remote failure: a terminal task carries the remote reason', { time
   assert.strictEqual(parsed.status, 'refused', combined);
   assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
   assert.match(`${parsed.error || ''}`, /OOM-killed while building/, `refusal must carry the remote's reason\n${combined}`);
-=======
+});
 // ── bundle readback (no --publish-branch): the candidate arrives via fleet bundle ──
 // Without --publish-branch, a committed result carrying offload_bundle must be
 // read back from the bundle — the branch never lands on origin, yet the ctl
@@ -2224,5 +2212,4 @@ test('bundle readback: negative control — restoring the bundle-mode push makes
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.ok(parsed, `expected JSON stdout from push-control fixture\n${combined}`);
   assert.ok(countLines(path.join(dir, 'push-count')) >= 1, `push-control fixture must push (pre-receive count > 0)\n${combined}`);
->>>>>>> refs/verify/ctlbundle3
 });

@@ -11,11 +11,12 @@ const { execFileSync } = require('node:child_process');
 const WORKTREE_ROOT = path.resolve(__dirname, '..');
 const HOOK_SRC = path.join(WORKTREE_ROOT, '.githooks', 'pre-merge-commit');
 const CHECKER_SRC = path.join(WORKTREE_ROOT, 'scripts', 'check-architecture-map.js');
+const { testRunDir } = require('./helpers/test-root');
 
 const tempDirs = [];
 
 function makeTempRepo() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pre-merge-map-gate-'));
+  const dir = testRunDir('pre-merge-map-gate-');
   tempDirs.push(dir);
 
   execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });

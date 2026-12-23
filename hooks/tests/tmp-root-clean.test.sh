@@ -65,8 +65,19 @@ done
 
 TMP_ROOT_AFTER="$TEST_TMP/tmp-root.after"
 snapshot_root "$TMP_ROOT" > "$TMP_ROOT_AFTER"
-assert_eq "$(residue_new "$TMP_ROOT_BEFORE" "$TMP_ROOT" | tr '\n' ' ')" "" \
-  "fresh TMPDIR root gains no entries: every child suite cleans its own sandbox on exit"
+# The one allowed new entry is the shared test root itself:
+# autopilot-tests-<uid> (lib.sh creates it once per user and never removes
+# the root). It must also be EMPTY — every child run-* child must have been
+# cleaned on exit. Any other new name is still a failure.
+__NEW_ENTRIES="$(residue_new "$TMP_ROOT_BEFORE" "$TMP_ROOT")"
+__UNEXPECTED_NEW="$(printf '%s\n' "$__NEW_ENTRIES" | grep -vx "autopilot-tests-$(id -u)" | grep -v '^$' | tr '\n' ' ')"
+assert_eq "$__UNEXPECTED_NEW" "" \
+  "fresh TMPDIR root gains no entries other than autopilot-tests-<uid>: every child suite cleans its own sandbox on exit"
+if [ -d "$TMP_ROOT/autopilot-tests-$(id -u)" ]; then
+  assert_eq "$(LC_ALL=C ls -A1 "$TMP_ROOT/autopilot-tests-$(id -u)" 2>/dev/null | tr '\n' ' ')" "" \
+    "autopilot-tests-<uid> inside the fresh TMPDIR root is empty after the child suites exit (no leftover run-* children)"
+fi
+unset __NEW_ENTRIES __UNEXPECTED_NEW
 assert_file_exists "$TMP_ROOT/.tmp-root-clean-sentinel" \
   "the sentinel survived untouched (nothing wipes the temp root)"
 

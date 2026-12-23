@@ -3,7 +3,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cmp "$ROOT/scripts/dispatch-author.sh" "$ROOT/platforms/codex/plugin/scripts/dispatch-author.sh"
 printf 'PASS dispatch-author mirror parity\n'
-TMP="$(mktemp -d)"
+# Test root (hooks/tests/lib.sh convention): allocate under
+# ${TMPDIR:-/tmp}/autopilot-tests-<uid>/ (700), never bare /tmp.
+_AP_TEST_ROOT="${TMPDIR:-/tmp}/autopilot-tests-$(id -u)"
+mkdir -p "$_AP_TEST_ROOT" 2>/dev/null && chmod 700 "$_AP_TEST_ROOT" 2>/dev/null || true
+TMP="$(mktemp -d "$_AP_TEST_ROOT/run-XXXXXX" 2>/dev/null || mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 RAW_LOG="$TMP/raw"
 RUNNER_ERR_FILE="$TMP/err"

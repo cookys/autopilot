@@ -3,7 +3,9 @@
 # stdin script bodies and script files. Uses a FAKE HOME; never touches the real ~/.claude.
 set -eu
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-tmp=$(mktemp -d)
+tmp="${TMPDIR:-/tmp}/autopilot-tests-$(id -u)"
+mkdir -p "$tmp" 2>/dev/null && chmod 700 "$tmp" 2>/dev/null || true
+tmp=$(mktemp -d "$tmp/run-XXXXXX") || tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS='*'
 export HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/runtime" AUTOPILOT_CLAUDE_HOME_ROOTS="$tmp/home" AUTOPILOT_FLEET_BIN="$tmp/fleet"

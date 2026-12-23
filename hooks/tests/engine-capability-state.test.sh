@@ -10,7 +10,11 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CLI="$ROOT/scripts/engine-capability-state.js"
 PASS=0; FAIL=0
-TESTDIR="$(mktemp -d)"
+# Test root (hooks/tests/lib.sh convention): allocate under
+# ${TMPDIR:-/tmp}/autopilot-tests-<uid>/ (700), never bare /tmp.
+_AP_TEST_ROOT="${TMPDIR:-/tmp}/autopilot-tests-$(id -u)"
+mkdir -p "$_AP_TEST_ROOT" 2>/dev/null && chmod 700 "$_AP_TEST_ROOT" 2>/dev/null || true
+TESTDIR="$(mktemp -d "$_AP_TEST_ROOT/run-XXXXXX" 2>/dev/null || mktemp -d)"
 # G37: never consult the real account registry (a wired caller reads it); this path does not exist
 export AUTOPILOT_ACCOUNTS_DIR="$TESTDIR/no-accounts"
 export ENGINE_CAPABILITY_DIR="$TESTDIR"

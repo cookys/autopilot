@@ -9,10 +9,11 @@ const os = require('node:os');
 const path = require('node:path');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
+const { testRunDir } = require('./helpers/test-root');
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'open-decision.js');
 
 function setupSandbox() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'od-forward-'));
+  const dir = testRunDir('od-forward-');
   const home = path.join(dir, 'home');
   const repo = path.join(dir, 'repo');
   const fleetBin = path.join(dir, 'fake-fleet');

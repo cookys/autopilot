@@ -22,7 +22,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CLI="$ROOT/scripts/engine-capability-state.js"
 LIB="$ROOT/scripts/lib/jsonl-store.js"
 PASS=0; FAIL=0
-CAP="$(mktemp -d)"
+# Test root (hooks/tests/lib.sh convention): allocate under
+# ${TMPDIR:-/tmp}/autopilot-tests-<uid>/ (700), never bare /tmp.
+_AP_TEST_ROOT="${TMPDIR:-/tmp}/autopilot-tests-$(id -u)"
+mkdir -p "$_AP_TEST_ROOT" 2>/dev/null && chmod 700 "$_AP_TEST_ROOT" 2>/dev/null || true
+CAP="$(mktemp -d "$_AP_TEST_ROOT/run-XXXXXX" 2>/dev/null || mktemp -d)"
 OUT="$CAP/out.txt"
 ERR="$CAP/err.txt"
 trap 'rm -rf "$CAP"' EXIT

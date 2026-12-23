@@ -325,7 +325,7 @@ if case_enabled k; then
   assert_not_contains "$(cat "$TEST_TMP/k-denied.json")" 'quota' '(k) group refusal is not rephrased as quota'
 fi
 if case_enabled l; then
-  denied="$TEST_TMP/kimi-sock-group"
+  denied="$TEST_SHORT_TMP/kimi-sock-group"
   mkdir -p "$denied"
   sock="$denied/sock"
   node -e 'const net=require("net"); const s=net.createServer(); s.listen(process.argv[1], () => {});' "$sock" &

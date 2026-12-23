@@ -14,7 +14,11 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ESC="$ROOT/scripts/engine-scorecard.js"
-TESTDIR="$(mktemp -d)"
+# Test root (hooks/tests/lib.sh convention): allocate under
+# ${TMPDIR:-/tmp}/autopilot-tests-<uid>/ (700), never bare /tmp.
+_AP_TEST_ROOT="${TMPDIR:-/tmp}/autopilot-tests-$(id -u)"
+mkdir -p "$_AP_TEST_ROOT" 2>/dev/null && chmod 700 "$_AP_TEST_ROOT" 2>/dev/null || true
+TESTDIR="$(mktemp -d "$_AP_TEST_ROOT/run-XXXXXX" 2>/dev/null || mktemp -d)"
 trap 'rm -rf "$TESTDIR"' EXIT
 SANDBOX_HOME="$TESTDIR/home"
 mkdir -p "$SANDBOX_HOME"

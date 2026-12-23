@@ -4,7 +4,11 @@
 set -u
 # FIRST: nothing below may ever touch the real home. HOME and the config dirs are sandboxes; a helper that stops overriding HOME then leaks into
 # here (and the leak detector at the end goes red) instead of into the caller's real ~/.claude.
-OUTER="$(mktemp -d)"
+# Test root (hooks/tests/lib.sh convention): allocate under
+# ${TMPDIR:-/tmp}/autopilot-tests-<uid>/ (700), never bare /tmp.
+_AP_TEST_ROOT="${TMPDIR:-/tmp}/autopilot-tests-$(id -u)"
+mkdir -p "$_AP_TEST_ROOT" 2>/dev/null && chmod 700 "$_AP_TEST_ROOT" 2>/dev/null || true
+OUTER="$(mktemp -d "$_AP_TEST_ROOT/run-XXXXXX" 2>/dev/null || mktemp -d)"
 export HOME="$OUTER/home" CLAUDE_CONFIG_DIR="$OUTER/home/.claude" XDG_CONFIG_HOME="$OUTER/xc" XDG_DATA_HOME="$OUTER/xd" XDG_STATE_HOME="$OUTER/xs" XDG_CACHE_HOME="$OUTER/xk"
 mkdir -p "$HOME" "$CLAUDE_CONFIG_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

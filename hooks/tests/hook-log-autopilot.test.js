@@ -122,7 +122,7 @@ test('negative control: default path that cannot be created exits non-zero', () 
 });
 
 test('depth0 gate logs decisions, and fails loudly on unwritable path', () => {
-  const payload = { tool_name: 'Bash', tool_input: { command: 'while true; do :; done' } };
+  const payload = { tool_name: 'Bash', tool_input: { command: 'for f in a b; do rm -rf /tmp/probe-x; done' } };
   const f = path.join(tmp, 'd0.jsonl');
   const r = run('depth0-delegate-gate.js', payload, f);
   assert.strictEqual(r.status, 0);

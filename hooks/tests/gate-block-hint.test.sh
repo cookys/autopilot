@@ -17,7 +17,7 @@ assert_exit_code "$RC" 0 "real tree: every gate block site carries a gateHint() 
 assert_contains "$OUT" "AUDIT GREEN (gate-block-hint)" "audit prints GREEN with the site count"
 
 # --- negative control 1: one fix+doc tail stripped from a block message ---
-# (the depth0-delegate-gate read-burst deny loses its gateHint(); the audit must go red
+# (the depth0-delegate-gate rm-var-target deny loses its gateHint(); the audit must go red
 # and name the file — a stripped gate message is exactly the defect this gate blocks.)
 NEG1="$TEST_TMP/neg-stripped"
 mkdir -p "$NEG1"
@@ -25,14 +25,14 @@ for f in "$HOOKS_DIR"/*; do ln -s "$f" "$NEG1/$(basename "$f")"; done
 rm "$NEG1/depth0-delegate-gate.js"
 cp "$HOOKS_DIR/depth0-delegate-gate.js" "$NEG1/depth0-delegate-gate.js"
 sed_mutate "$NEG1/depth0-delegate-gate.js" \
-  "s|^.*改派 Explore/survey subagent（model: sonnet）做大量閱讀.*|        );|" \
+  "s| + gateHint('先展開變數確認範圍，再對顯式路徑執行 rm -r', 'hooks/README.md')||" \
   || { echo "FATAL [$TEST_NAME] negative control 1 not applied (mutation missed its anchor)" >&2; exit 1; }
-grep -vq "改派 Explore/survey subagent" "$NEG1/depth0-delegate-gate.js" \
+grep -vq "先展開變數確認範圍" "$NEG1/depth0-delegate-gate.js" \
   || { echo "FATAL [$TEST_NAME] negative control 1 strip did not take effect" >&2; exit 1; }
 OUT="$(node "$AUDIT" "$NEG1" "$REPO_ROOT" 2>&1 < /dev/null)"; RC=$?
 assert_neq "$RC" 0 "negative control 1: audit is RED when a block message loses its fix+doc tail"
 assert_contains "$OUT" "depth0-delegate-gate.js" "negative control 1: audit names the stripped gate file"
-assert_contains "$OUT" "read burst on guarded model" "negative control 1: audit names the stripped block site"
+assert_contains "$OUT" "recursive rm on \$VAR target" "negative control 1: audit names the stripped block site"
 
 # --- negative control 2: a gateHint() citing a doc that does not exist ---
 NEG2="$TEST_TMP/neg-doc"

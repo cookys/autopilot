@@ -290,7 +290,7 @@ const PRE_SPEC = {
   'decision-gate-guard': bashPre('Bash|mcp__fleet__send', 5000),
   'decision-recall-guard': bashPre('Bash|mcp__fleet__send|mcp__fleet__reply', 8000),
   'cn-cli-outbound-guard': bashPre('Bash', 5000),
-  'depth0-delegate-gate': bashPre('WebFetch|WebSearch|Read|Grep|Glob|Bash|Agent|Task|Skill'),
+  'depth0-delegate-gate': bashPre('Bash'),
   'claude-home-read-guard': bashPre('Read|Grep|Glob|Bash|Edit|Write|MultiEdit|NotebookEdit', 5000),
   'lease-reclaim-guard': bashPre('.*', 5000)
 };

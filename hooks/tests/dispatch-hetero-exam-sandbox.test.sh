@@ -911,6 +911,60 @@ EXAM_DEATH_TOKEN="fake-exam-death-token-$$" EXAM_DEATH_MODEL=fake-model-exact \
 EXAM_DEATH_TOKEN="fake-local-host-token-$$" EXAM_DEATH_MODEL=GLM-5.3-Flash \
   EXAM_DEATH_GLM_URL="http://127.0.0.1:$HOST_PORT" \
   run_exam_proxy_death local feat/exam-death-local local --endpoint glm_local
+
+# ── exam seal mounts the Rust toolchain read-only (Fleet-Task 01MAEA6AGY)  ───
+# rustup whole + cargo {bin,registry,git} at their host paths, CARGO_HOME/RUSTUP_HOME
+# pointed there, CARGO_NET_OFFLINE=true; the cargo home itself (login files) never
+# enters the sandbox.
+RUST_BIN="$TEST_WORK/rust-bin"
+mkdir -p "$RUST_BIN" "$TEST_WORK/rust-home/.cargo/bin" "$TEST_WORK/rust-home/.cargo/registry" \
+  "$TEST_WORK/rust-home/.cargo/git" "$TEST_WORK/rust-home/.rustup/toolchains/stable"
+printf '%s\n' 'fake-cargo-login' > "$TEST_WORK/rust-home/.cargo/credentials"
+printf '%s\n' 'fake-registry-marker' > "$TEST_WORK/rust-home/.cargo/registry/marker.txt"
+printf '%s\n' 'fake-rustup-marker' > "$TEST_WORK/rust-home/.rustup/toolchains/stable/marker.txt"
+cat > "$RUST_BIN/claude" <<EOS
+#!/usr/bin/env bash
+cat >/dev/null
+{
+  echo "CARGO_HOME=\${CARGO_HOME:-}"
+  echo "RUSTUP_HOME=\${RUSTUP_HOME:-}"
+  echo "OFFLINE=\${CARGO_NET_OFFLINE:-}"
+  [ -r "\${CARGO_HOME:-/x}/registry/marker.txt" ] && echo REGISTRY_READABLE=1 || echo REGISTRY_READABLE=0
+  if touch "\${CARGO_HOME:-/x}/registry/write-test" 2>/dev/null; then echo REGISTRY_WRITABLE=1; else echo REGISTRY_WRITABLE=0; fi
+  [ -e "\${CARGO_HOME:-/x}/credentials" ] && echo CARGO_LOGIN_SEEN=1 || echo CARGO_LOGIN_SEEN=0
+  [ -r "\${RUSTUP_HOME:-/x}/toolchains/stable/marker.txt" ] && echo RUSTUP_READABLE=1 || echo RUSTUP_READABLE=0
+} > rust-probe.txt 2>&1
+echo edited > answer.txt
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+EOS
+chmod +x "$RUST_BIN/claude"
+RC=0
+OUT="$(cd "$SBX" && env HOME="$TEST_WORK/rust-home" \
+    AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 \
+    AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=exam-lane \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:$HOST_PORT" \
+    EXAM_KEY_PROXY_UPSTREAM="http://127.0.0.1:$HOST_PORT" \
+    ANTHROPIC_BASE_URL="http://127.0.0.1:$HOST_PORT" ANTHROPIC_AUTH_TOKEN="fake-rust-token-$$" \
+    PATH="$RUST_BIN:$PATH" \
+    "$SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" \
+    --model GLM-5.3-Flash --endpoint glm_local --prompt-file "$PROMPT" \
+    --branch feat/exam-rust-toolchain --sandbox-root exam --sandbox bwrap \
+    --worktree-parent "$WTPARENT" 2>"$TEST_TMP/rust.err")" || RC=$?
+assert_eq "$RC" "0" "exam local run with a fake Rust toolchain exits 0 (stderr $(tail -c 300 "$TEST_TMP/rust.err")) ($(seal_error_tail "$TEST_TMP/rust.err"))"
+RUST_WT="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})')"
+if [ -n "$RUST_WT" ] && [ -f "$RUST_WT/rust-probe.txt" ]; then
+  RUSTPROBE="$(cat "$RUST_WT/rust-probe.txt")"
+  assert_contains "$RUSTPROBE" "CARGO_HOME=$TEST_WORK/rust-home/.cargo" "CARGO_HOME points at the host path inside the sandbox"
+  assert_contains "$RUSTPROBE" "RUSTUP_HOME=$TEST_WORK/rust-home/.rustup" "RUSTUP_HOME points at the host path inside the sandbox"
+  assert_contains "$RUSTPROBE" "OFFLINE=true" "CARGO_NET_OFFLINE keeps builds offline"
+  assert_contains "$RUSTPROBE" "REGISTRY_READABLE=1" "the cargo registry marker is readable inside the sandbox"
+  assert_contains "$RUSTPROBE" "REGISTRY_WRITABLE=0" "the cargo registry is read-only inside the sandbox"
+  assert_contains "$RUSTPROBE" "CARGO_LOGIN_SEEN=0" "the cargo login file is not mounted into the sandbox"
+  assert_contains "$RUSTPROBE" "RUSTUP_READABLE=1" "the rustup toolchain marker is readable inside the sandbox"
+else
+  fail "rust toolchain probe report missing (out: $(printf '%s' "$OUT" | head -c 300))"
+fi
+
 # upstream is one-shot per test; restart it for the next suite section if needed
 kill "$UP_PID" 2>/dev/null || true
 wait "$UP_PID" 2>/dev/null || true

@@ -338,8 +338,10 @@ async function main() {
 
     // prepareEtcDir walks entries item by item: a dangling link and a link
     // whose target leaves /etc and the allowed system roots are skipped, an
-    // in-allowlist link is dereferenced to a plain copy, and one bad entry
-    // never stops the rest (fake host roots, never the real /etc).
+    // in-allowlist link is RECREATED as a symlink to its resolved target
+    // (never a content copy — gcc through /etc/alternatives/cc needs the
+    // link), and one bad entry never stops the rest (fake host roots, never
+    // the real /etc).
     {
       const realRoot = fs.realpathSync(tempRoot);
       const fakeEtc = path.join(realRoot, 'fake-etc');
@@ -369,8 +371,11 @@ async function main() {
       ok(!built.copied.includes('hosts'), 'hosts is generated, not listed among host copies');
       ok(!fs.existsSync(path.join(built.dir, 'localtime')), 'dangling link is skipped');
       ok(!fs.existsSync(path.join(built.dir, 'nsswitch.conf')), 'link to outside the allowlist is skipped');
-      ok(fs.existsSync(path.join(built.dir, 'ld.so.cache')), 'link inside an allowed root is dereferenced');
-      eq(fs.readFileSync(path.join(built.dir, 'ld.so.cache'), 'utf8'), 'zone-bytes', 'allowed link content is copied');
+      ok(fs.lstatSync(path.join(built.dir, 'ld.so.cache')).isSymbolicLink(),
+        'link inside an allowed root is recreated as a symlink, not a content copy');
+      eq(fs.readlinkSync(path.join(built.dir, 'ld.so.cache')), path.join(fakeSys, 'zone'),
+        'the recreated link points at the resolved in-allowlist target');
+      eq(fs.readFileSync(path.join(built.dir, 'ld.so.cache'), 'utf8'), 'zone-bytes', 'the recreated link resolves to the target content');
       ok(built.copied.includes('ld.so.cache'), 'copied lists the kept entries');
       ok(!built.copied.includes('localtime') && !built.copied.includes('nsswitch.conf'), 'copied omits skipped entries');
       ok(fs.existsSync(path.join(built.dir, 'passwd')), 'generated passwd survives bad links');
@@ -415,8 +420,12 @@ async function main() {
         allowedRoots: [pairEtc],
       });
       ok(fs.existsSync(path.join(builtPair.dir, 'ld.so.conf.d', 'conf')), 'mutual-link pair keeps the real file');
-      ok(!fs.existsSync(path.join(builtPair.dir, 'ld.so.conf.d', 'to-alt', 'to-conf')), 'mutually pointing dirs do not recurse forever');
-      ok(!fs.existsSync(path.join(builtPair.dir, 'alternatives', 'to-conf', 'to-alt')), 'mutual links do not re-enter the first dir');
+      ok(fs.lstatSync(path.join(builtPair.dir, 'ld.so.conf.d', 'to-alt')).isSymbolicLink(),
+        'mutual link into an allowed dir is recreated as a link');
+      ok(fs.lstatSync(path.join(builtPair.dir, 'alternatives', 'to-conf')).isSymbolicLink(),
+        'the reverse mutual link is recreated as a link too');
+      ok(fs.existsSync(path.join(builtPair.dir, 'ld.so.conf.d', 'to-alt', 'to-conf', 'conf')),
+        'mutually pointing dirs are links, never re-walked as trees');
 
       const sslEtc = path.join(realRoot, 'fake-etc-ssl-out');
       fs.mkdirSync(sslEtc, { recursive: true });

@@ -322,11 +322,11 @@ EOS
         AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
         AUTOPILOT_ENDPOINTS_ENV="$EP_CUSTOM_FILE" \
         AUTOPILOT_GATEWAY_TOKEN_DIR="$CUSTOM_LANE_DIR" \
-        AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://127.0.0.1:9" \
-        AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="fake-token" \
+        AUTOPILOT_ENDPOINT_GPU1_URL="http://127.0.0.1:9" \
+        AUTOPILOT_ENDPOINT_GPU1_TOKEN="fake-token" \
         AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
         "$script_path" --no-verify-tip --no-campaign --runner cc-shim --pin-reason "test fixture" \
-        --model mini --endpoint qwen_local --sandbox bwrap --worktree-parent "$WTS" \
+        --model mini --endpoint gpu1 --sandbox bwrap --worktree-parent "$WTS" \
         --prompt-file "$PROMPT" --context-window off --branch "feat/rb-$tag" \
         >"$out" 2>"$err" < /dev/null) || RB_RC=$?
     RB_PROBES="$(git -C "$SBX" show "feat/rb-$tag:read-probes.txt" 2>/dev/null || true)"
@@ -346,6 +346,9 @@ EOS
   assert_not_contains "$RB_PROBES" "FAKE_LANE_CUSTOM_SENTINEL" "real bwrap: custom lane sentinel absent"
 
   # Mutant negative control: remove the sandbox-hide-creds block -> all 3 become readable (red)
+  # The subject is the REMOTE cc-shim route (--endpoint gpu1): registered local
+  # endpoints now default to the sealed exam root (Fleet-Task 01MAEA6AGY), so the
+  # old whole-root mask is remote cc-shim only and this pins exactly that seat.
   MUT_TREE="$TEST_TMP/mut-hide"; make_pre_tree "$MUT_TREE"
   rm -f "$MUT_TREE/scripts/dispatch-hetero.sh"
   sed_mutant "$SCRIPT" "$MUT_TREE/scripts/dispatch-hetero.sh" \

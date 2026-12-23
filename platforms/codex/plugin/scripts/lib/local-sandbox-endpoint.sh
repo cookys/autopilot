@@ -9,7 +9,12 @@
 # and is not consulted here, so this does not read endpoints.env.
 local_sandbox_endpoint_listed() {
   local _here
-  _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  # The detached/background child defines these functions from its state file, so
+  # BASH_SOURCE points at the state dir, not the repo's scripts/lib. When the
+  # dispatch script exported SELF_DIR (= <repo>/scripts), prefer $SELF_DIR/lib;
+  # only fall back to BASH_SOURCE for other consumers (Fleet-Task 01MAEA6AGY).
+  _here="${SELF_DIR:+$SELF_DIR/lib}"
+  [ -n "$_here" ] || _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   node -e '
     const fs = require("fs");
     const file = process.argv[1];
@@ -35,7 +40,12 @@ local_sandbox_endpoint_listed() {
 # Exit 0 on a hit, 1 otherwise. Header values are lane names, not credentials.
 local_sandbox_endpoint_header() {
   local _here
-  _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  # The detached/background child defines these functions from its state file, so
+  # BASH_SOURCE points at the state dir, not the repo's scripts/lib. When the
+  # dispatch script exported SELF_DIR (= <repo>/scripts), prefer $SELF_DIR/lib;
+  # only fall back to BASH_SOURCE for other consumers (Fleet-Task 01MAEA6AGY).
+  _here="${SELF_DIR:+$SELF_DIR/lib}"
+  [ -n "$_here" ] || _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   node -e '
     const fs = require("fs");
     let doc;
@@ -68,7 +78,12 @@ local_sandbox_endpoint_header() {
 # Exit 1 otherwise.
 local_sandbox_endpoint_no_token() {
   local _here
-  _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  # The detached/background child defines these functions from its state file, so
+  # BASH_SOURCE points at the state dir, not the repo's scripts/lib. When the
+  # dispatch script exported SELF_DIR (= <repo>/scripts), prefer $SELF_DIR/lib;
+  # only fall back to BASH_SOURCE for other consumers (Fleet-Task 01MAEA6AGY).
+  _here="${SELF_DIR:+$SELF_DIR/lib}"
+  [ -n "$_here" ] || _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   node -e '
     const fs = require("fs");
     let doc;
@@ -101,7 +116,12 @@ local_sandbox_endpoint_no_token() {
 # the child worktree, and a later call reuses this parent.
 local_sandbox_worktree_parent() {
   local _here raw out
-  _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  # The detached/background child defines these functions from its state file, so
+  # BASH_SOURCE points at the state dir, not the repo's scripts/lib. When the
+  # dispatch script exported SELF_DIR (= <repo>/scripts), prefer $SELF_DIR/lib;
+  # only fall back to BASH_SOURCE for other consumers (Fleet-Task 01MAEA6AGY).
+  _here="${SELF_DIR:+$SELF_DIR/lib}"
+  [ -n "$_here" ] || _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   # The suffix is the registered residue prefix. Node receives its directory.
   raw="${TMPDIR:-/tmp}/autopilot-local-sbx-$(id -u)"
   out="$(node "$_here/local-sandbox-parent.js" "$(dirname "$raw")")" || return 1

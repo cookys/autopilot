@@ -387,12 +387,31 @@ function prepareEtcDir(destDir, opts = {}) {
   // is skipped so a link to `.`/`..`/a parent, or two dirs pointing at each
   // other, can neither recurse forever nor pull in same-level siblings.
   const copyEntry = (src, dest, ancestors = []) => {
+    let lst;
+    try { lst = fs.lstatSync(src); } catch { return false; }
+    // A host symlink is RECREATED as a symlink at the resolved real target, never
+    // copied as content: /etc/alternatives/cc must stay a link into /usr/bin or
+    // gcc resolved through it cannot find its own components (the content copy
+    // made the driver look for cc1/as/ld next to the copy). The link is built
+    // only when the resolved target sits inside a mounted root (the allowed
+    // system dirs, the legacy real dirs, or the prepared /etc itself), so a link
+    // can never point outside what the sandbox already shows (Fleet-Task
+    // 01MAEA6AGY). Anything else is skipped.
+    if (lst.isSymbolicLink()) {
+      let real;
+      try { real = fs.realpathSync(src); } catch { return false; }
+      if (!inAllowed(real)) return false;
+      if (ancestors.includes(real) || ancestors.some((a) => a.startsWith(`${real}${path.sep}`))) return false;
+      try {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.symlinkSync(real, dest);
+        return true;
+      } catch { return false; }
+    }
     let real;
     try { real = fs.realpathSync(src); } catch { return false; }
     if (!inAllowed(real)) return false;
     if (ancestors.includes(real) || ancestors.some((a) => a.startsWith(`${real}${path.sep}`))) return false;
-    let lst;
-    try { lst = fs.statSync(real); } catch { return false; }
     if (lst.isFile()) {
       try {
         fs.mkdirSync(path.dirname(dest), { recursive: true });

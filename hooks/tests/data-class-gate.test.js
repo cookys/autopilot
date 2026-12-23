@@ -98,11 +98,17 @@ test('brief Lane header drives the verdict (the rail path, --prompt-file)', () =
   assert.strictEqual(check(['--prompt-file', path.join(tmp, 'missing.md'), '--engine', 'kimi']).status, 3, 'unreadable brief = private');
 });
 
-test('rail wiring pin: fallback, shed pre-check, the normal route, and the exam-binding re-judgment call check-lane', () => {
+test('rail wiring pin: fallback, shed pre-check, the normal route, and the exam-binding re-judgment all judge through _dc_check_lane', () => {
   const src = fs.readFileSync(RAIL, 'utf8');
-  // 3 pre-existing call sites + the exam-binding fallback re-run (a binding miss drops the seed
-  // and re-judges with the same args). exam-base must bind with the SAME repo args array.
-  assert.strictEqual((src.match(/data-class-policy\.js" check-lane/g) || []).length, 4);
+  // TWO check-lane call sites, both inside _dc_check_lane (keyed on the helper's own param):
+  // the judged repo, and — when it is a different clone — the repo the worktree opens on
+  // (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF). The 4 routes below are the 3 pre-existing call
+  // sites plus the exam-binding fallback re-run (a binding miss drops the seed and re-judges
+  // with the same args). exam-base must bind with the SAME repo args array.
+  const laneCalls = src.match(/data-class-policy\.js" check-lane[^\n]*/g) || [];
+  assert.strictEqual(laneCalls.length, 2);
+  for (const line of laneCalls) assert.ok(line.includes('--prompt-file "$_dc_pf"'), `check-lane lives in _dc_check_lane: ${line}`);
+  assert.strictEqual((src.match(/\$\(_dc_check_lane /g) || []).length, 4);
   assert.ok(src.includes('exam-base "${_DC_REPO_ARGS[@]}"'),
     'exam-base binds with the same repo args the lane gate judged, not an $EXAM-keyed second opinion');
 });
@@ -162,7 +168,7 @@ test('internal lane: runner default models resolve to allowed families (cursor c
 
 test('rail wiring pin: the normal-route gate sits after default model resolution', () => {
   const src = fs.readFileSync(RAIL, 'utf8');
-  const gate = src.indexOf('check-lane --prompt-file "$_gate_prompt"');
+  const gate = src.indexOf('_dc_check_lane "$_gate_prompt"');
   const resolved = src.indexOf('--model is required for runner');
   assert.ok(gate > resolved && resolved > 0, 'check-lane must run after the default MODEL block');
 });

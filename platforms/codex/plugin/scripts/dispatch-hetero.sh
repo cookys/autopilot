@@ -2623,6 +2623,9 @@ cleanup() {
   [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
   [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ] && rm -f "$CODEX_TICKET_PREFETCH_FILE"
   [ -n "${CODEX_RO_PROMPT_FILE:-}" ] && rm -f "$CODEX_RO_PROMPT_FILE"
+  # Exam prompt snapshot (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF). In detach mode the variable is
+  # cleared at spawn — the detached child owns the file and reaps it, never this parent first.
+  [ -n "${_exam_prompt_copy:-}" ] && rm -f -- "$_exam_prompt_copy"
   [ -n "${_ep_prompt_tmp:-}" ] && rm -f "$_ep_prompt_tmp"
   [ -n "${CAMPAIGN_CONTRACT_SNAPSHOT:-}" ] && rm -f "$CAMPAIGN_CONTRACT_SNAPSHOT"
   [ -n "${SKILL_PACK_CONTENT_TEMP:-}" ] && rm -f "$SKILL_PACK_CONTENT_TEMP"
@@ -8867,6 +8870,50 @@ _dc_repo_args() {
     if [ -n "${SOURCE_REPO:-}" ]; then _DC_REPO_ARGS+=(--placeholder-dir "$SOURCE_REPO"); fi
   fi
 }
+# The data-class lane gate over EVERY repo this dispatch ships (Fleet-Task
+# 01MAHBT9BEX8VMXC7EX6PFTRMF). The worktree is cut from the CWD repo even when --source-repo
+# names another clone, so a public --source-repo must not whitewash a private cwd repo: its
+# files ride into the outgoing tree. Both repos are judged; ANY refusal refuses and the refusal
+# line names the repo judged private (repoBlockedReason prints the --repo-dir it came from).
+# The two repos are compared by realpath, so the same clone through a symlinked path is judged
+# once, exactly as before. The cwd repo being unresolvable refuses (fail closed: the worktree
+# would still open there). _dc_repo_args MUST have run just above — the judged repo is read
+# back from _DC_REPO_ARGS (same contract as the exam identity block).
+# $1 prompt-file, $2 engine, $3 runner, $4 endpoint (may be empty). The refusal line lands on
+# stdout; rc != 0 = refused.
+_dc_check_lane() {
+  local _dc_pf="$1" _dc_engine="$2" _dc_runner="$3" _dc_ep="$4"
+  local _dc_msg="" _dc_rc=0
+  local _dc_judged="${_DC_REPO_ARGS[1]:-}" _dc_wt="" _dc_judged_real="" _dc_wt_real=""
+  _dc_wt="$(git rev-parse --show-toplevel 2>/dev/null)" || _dc_wt=""
+  if [ -n "$_dc_wt" ]; then
+    _dc_wt_real="$(CDPATH= cd -- "$_dc_wt" 2>/dev/null && pwd -P)" || _dc_wt_real=""
+  fi
+  if [ -z "$_dc_wt_real" ]; then
+    printf 'data-class-lane: the worktree repo (cwd) could not be resolved\n'
+    return 3
+  fi
+  if [ -n "$_dc_judged" ]; then
+    _dc_judged_real="$(CDPATH= cd -- "$_dc_judged" 2>/dev/null && pwd -P)" || _dc_judged_real=""
+  fi
+  # Same clone (realpath equality): judge once, the pre-fix behaviour.
+  if [ "$_dc_judged_real" = "$_dc_wt_real" ]; then
+    _dc_wt_real=""
+  fi
+  _dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_dc_pf" "${_DC_REPO_ARGS[@]}" --engine "$_dc_engine" --runner "$_dc_runner" ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)" && _dc_rc=0 || _dc_rc=$?
+  if [ "$_dc_rc" -ne 0 ]; then
+    printf '%s\n' "${_dc_msg:-data-class-lane: refused (unknown)}"
+    return "$_dc_rc"
+  fi
+  if [ -n "$_dc_wt_real" ]; then
+    _dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_dc_pf" --repo-dir "$_dc_wt_real" --engine "$_dc_engine" --runner "$_dc_runner" ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)" && _dc_rc=0 || _dc_rc=$?
+    if [ "$_dc_rc" -ne 0 ]; then
+      printf '%s\n' "${_dc_msg:-data-class-lane: refused (unknown)}"
+      return "$_dc_rc"
+    fi
+  fi
+  return 0
+}
 local_busy_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
   [ -z "${PACE_ROLE:-}" ] || return 1
   case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
@@ -8945,7 +8992,7 @@ for (const r of (o && Array.isArray(o.rows) ? o.rows : [])) {
       _dc_ep="$_pep"
       if [ -z "$_dc_ep" ] && [ "$_pr" = "cc-shim" ]; then _dc_ep="$_pr"; fi
       _dc_repo_args
-      if ! _fb_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" "${_DC_REPO_ARGS[@]}" --engine "$_pm" --runner "$_pr" ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)"; then
+      if ! _fb_msg="$(_dc_check_lane "$PROMPT_FILE" "$_pm" "$_pr" "$_dc_ep")"; then
         _fb_skip="data_class_refused"
       fi
     fi
@@ -9073,7 +9120,7 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
         if [ "$_shed_gate_rc" -ne 0 ]; then _shed_reason="${_shed_gate_msg:-cn_model_dispatch_gate_rc_${_shed_gate_rc}}"; fi
         if [ -z "$_shed_reason" ]; then
           _dc_repo_args
-          _shed_dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" "${_DC_REPO_ARGS[@]}" --engine "${_shed_model:-$_shed_runner}" --runner "$_shed_runner" --endpoint "$_shed_endpoint" 2>&1 >/dev/null)" && _shed_dc_rc=0 || _shed_dc_rc=$?
+          _shed_dc_msg="$(_dc_check_lane "$PROMPT_FILE" "${_shed_model:-$_shed_runner}" "$_shed_runner" "$_shed_endpoint")" && _shed_dc_rc=0 || _shed_dc_rc=$?
           if [ "$_shed_dc_rc" -ne 0 ]; then _shed_reason="${_shed_dc_msg:-data_class_rc_${_shed_dc_rc}}"; fi
         fi
       fi
@@ -9851,7 +9898,7 @@ fi
 _dcg_ep="${ENDPOINT:-}"
 if [ -z "$_dcg_ep" ] && [ "$IS_CCSHIM" -eq 1 ]; then _dcg_ep="$RUNNER"; fi
 _dc_repo_args
-_dcg_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_gate_prompt" "${_DC_REPO_ARGS[@]}" --engine "${MODEL:-$RUNNER}" --runner "$RUNNER" ${_dcg_ep:+--endpoint "$_dcg_ep"} 2>&1 >/dev/null)" \
+_dcg_msg="$(_dc_check_lane "$_gate_prompt" "${MODEL:-$RUNNER}" "$RUNNER" "$_dcg_ep")" \
   || die_precondition "${_dcg_msg:-data-class-lane: refused (unknown)}"
 unset _dcg_msg
 
@@ -9898,7 +9945,7 @@ if [ -n "${AUTOPILOT_EXAM_ADMIN_SEED:-}" ]; then
     # re-judge with the identical args. An unremoted repo is private, so this refuses exactly
     # what the seed alone was holding open; already-allowed engines keep their verdict.
     unset AUTOPILOT_EXAM_ADMIN_SEED
-    _dcg_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_gate_prompt" "${_DC_REPO_ARGS[@]}" --engine "${MODEL:-$RUNNER}" --runner "$RUNNER" ${_dcg_ep:+--endpoint "$_dcg_ep"} 2>&1 >/dev/null)" \
+    _dcg_msg="$(_dc_check_lane "$_gate_prompt" "${MODEL:-$RUNNER}" "$RUNNER" "$_dcg_ep")" \
       || die_precondition "${_dcg_msg:-data-class-lane: refused (unknown)}"
     unset _dcg_msg
   fi
@@ -10664,7 +10711,10 @@ if [ -n "${_exam_expected_prompt_sha:-}" ]; then
     || die_precondition "exam prompt changed after the data-class check"
   unset _exam_prompt_sha_now
   PROMPT_FILE="$_exam_prompt_copy"
-  unset _exam_prompt_copy
+  # _exam_prompt_copy stays SET: the EXIT cleanup and the abort path reap the snapshot
+  # (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF). In detach mode the parent clears the variable at
+  # spawn (dispatch_detached_run) and the detached child reaps the file itself — the parent
+  # must never delete it first.
 fi
 # The exam repo is dispatched once; the recognition above pins the root commit, so a re-dispatch
 # of the same repo (a second branch) would be refused — see _dc_repo_args. Expected behaviour.
@@ -14789,6 +14839,18 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
   WT_LOCK_FD="$_WT_SAFE_LOCK_FD"
   flock -x "$WT_LOCK_FD" || _wt_lock_fail "cannot acquire worktree lifetime lock"
 fi
+# Exam commit binding, second half (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF): when a branch of the
+# same name already exists, the worktree ATTACHES to that branch's tip (git worktree add
+# <path> <branch>, no -b) — not to the judged commit the BASE_SHA check pinned. Before any
+# engine starts: compare the worktree HEAD against the bound commit and refuse on a mismatch,
+# reaping the worktree through the existing failure path.
+if [ -n "${_exam_expected_commit:-}" ]; then
+  _exam_wt_head="$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)"
+  if [ "$_exam_wt_head" != "$_exam_expected_commit" ]; then
+    _wt_lock_fail "exam worktree HEAD ($_exam_wt_head) is not the judged commit ($_exam_expected_commit)"
+  fi
+  unset _exam_wt_head
+fi
 # Branch->session ledger row (close-out ownership). Fail-open: never fails the dispatch.
 # An enforce --no-campaign admission adds campaign_scope and the mode seen to that
 # same appended line. Every other dispatch passes empty args and the row is unchanged.
@@ -15028,6 +15090,9 @@ abort_dispatch() {
   [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
   [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ] && rm -f "$CODEX_TICKET_PREFETCH_FILE"
   [ -n "${CODEX_RO_PROMPT_FILE:-}" ] && rm -f "$CODEX_RO_PROMPT_FILE"
+  # Exam prompt snapshot (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF); empty in detach mode — the
+  # detached child owns the file there and reaps it itself.
+  [ -n "${_exam_prompt_copy:-}" ] && rm -f -- "$_exam_prompt_copy"
   if [ -n "${1:-}" ]; then
     record_interrupted_worktree "$1"
   elif [ -n "${AUTOPILOT_WORKTREE_ROOT_RUN_ID:-}" ]; then
@@ -19710,6 +19775,9 @@ detached_main() {
   # The detached child never installs cleanup as its EXIT trap, so the non-bwrap local scratch dir
   # (holding the envelope/prompt copy the readers above just consumed) is reaped here.
   if [ -n "${_ep_prompt_tmp:-}" ]; then rm -f "$_ep_prompt_tmp" 2>/dev/null || true; fi
+  # The exam prompt snapshot is the child's to reap in detach mode: the parent cleared its own
+  # variable at spawn, so this line is the only deletion (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF).
+  if [ -n "${_exam_prompt_copy:-}" ]; then rm -f -- "$_exam_prompt_copy" 2>/dev/null || true; fi
   if [ -n "${SANDBOX_TMP_LOCAL:-}" ] || [ -n "${SANDBOX_TMP:-}" ] || [ -n "${EXAM_KEY_PROXY_SOCK_DIR:-}" ]; then reap_sandbox_config_dir || true; fi
   [ -n "${SCRATCH_DIR:-}" ] && rm -rf -- "$SCRATCH_DIR"
   SCRATCH_DIR=""
@@ -19772,6 +19840,9 @@ dispatch_detached_run() {
     declare -p DETACH_PRECLAIM_GEN DETACH_PRECLAIM_NONCE 2>/dev/null
     declare -p _CONT_WO_CLAIMED_ROOT _CONT_WO_CLAIMED_STAGE _CONT_WO_PARENT_TRANSFERRED 2>/dev/null
     declare -p CAMPAIGN_PROMPT_FILE 2>/dev/null
+    # Exam prompt snapshot: the detached child reaps it (detached_main tail) — the parent must
+    # never delete it first (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF).
+    declare -p _exam_prompt_copy 2>/dev/null || true
     declare -p GATE_RULES_FILE 2>/dev/null || true
     declare -p WT_GITFILE_EXPECTED WT_GITFILE_ERROR 2>/dev/null || true
     # lease progress (lib/agent-event-emit.sh): the detached child runs the worker, so it needs the emitter state
@@ -19929,6 +20000,9 @@ dispatch_detached_run() {
   SCRATCH_DIR=""
   SCRATCH_CONFIG_DIR=""
   SCRATCH_HOME=""
+  # The exam prompt snapshot crosses in the state file: the child reaps it (detached_main tail)
+  # and this parent must never delete it first (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF).
+  _exam_prompt_copy=""
   NONCLAUDE_HOME_DENY_TMPDIR=""
   NONCLAUDE_HOME_DENY_CODEX_HOME=""
   # Clear parent claim after child is launched so parent EXIT cleanup cannot fail-mark the WO.

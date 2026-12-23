@@ -2157,6 +2157,28 @@ sweep_seat() { # <member>
     # running instead (PM 01M9RVQEFX ruling 1).
     # The progress probe reads at most the first PROGRESS_PROBE_LIMIT candidates so the fleet call
     # volume stays bounded.
+    # One reasons-append, shared by every skip below (locked, settled, merged,
+    # undecidable): the spill/retry plumbing lives here once so a skip can never
+    # be silently dropped on a node retry miss. The startable count is untouched.
+    record_reason() { # <id> <reason> — append one {id, reason} to reason_json
+      local _rf="" _rc=0 _next=""
+      _rf="$(refill_json_spill reasons "$reason_json")" || _rf=""
+      if [ -n "$_rf" ]; then
+        _next="$(refill_node_retry node -e '
+          let arr; try { arr = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { arr = []; }
+          if (!Array.isArray(arr)) arr = [];
+          arr.push({ id: process.argv[2], reason: process.argv[3] });
+          process.stdout.write(JSON.stringify(arr));
+        ' "$_rf" "$1" "$2")" || _rc=$?
+      else
+        _rc=1
+      fi
+      if [ "$_rc" -ne 0 ]; then
+        refill_record_node_fail seat "node reason_json" "$_rc"
+      else
+        reason_json="$_next"
+      fi
+    }
     startable=0
     while IFS= read -r row; do
       [ -n "$row" ] || continue
@@ -2170,12 +2192,18 @@ sweep_seat() { # <member>
       _ctitle="${row#*$'\t'}"
       [ "$row" = "$_ctitle" ] && _ctitle=""
       [ -n "$cid" ] || continue
-      if printf '%s\n' "$lock_ids" | grep -Fxq -- "$cid"; then continue; fi
+      # A digest lock held on this ticket keeps it off the startable list, but
+      # the skip is recorded: `locked` names the holder instead of dropping it.
+      if printf '%s\n' "$lock_ids" | grep -Fxq -- "$cid"; then
+        record_reason "$cid" "locked"
+        continue
+      fi
       # A version that already completed or failed confirmed stays settled.
       # The open slot is filled by the next unsettled candidate.
       local settled_ver="" settled_rc=0
       settled_ver="$(bash "$CLAIM_SH" version --ticket "$cid" --revision "$_crev" 2>/dev/null)" || settled_rc=$?
       if [ "$settled_rc" -eq 0 ] && bash "$CLAIM_SH" settled --ticket "$cid" --version "$settled_ver" >/dev/null 2>&1; then
+        record_reason "$cid" "settled"
         continue
       fi
       src="$(printf '%s' "$pre_sources" | awk -F '\t' -v id="$cid" '$1 == id {print $2; exit}')"
@@ -2227,24 +2255,7 @@ sweep_seat() { # <member>
         continue
       fi
       [ "$m" = "merged" ] && reason="merged" || reason="undecidable"
-      reason_file="$(refill_json_spill reasons "$reason_json")" || reason_file=""
-      reason_rc=0
-      reason_next=""
-      if [ -n "$reason_file" ]; then
-        reason_next="$(refill_node_retry node -e '
-          let arr; try { arr = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { arr = []; }
-          if (!Array.isArray(arr)) arr = [];
-          arr.push({ id: process.argv[2], reason: process.argv[3] });
-          process.stdout.write(JSON.stringify(arr));
-        ' "$reason_file" "$cid" "$reason")" || reason_rc=$?
-      else
-        reason_rc=1
-      fi
-      if [ "$reason_rc" -ne 0 ]; then
-        refill_record_node_fail seat "node reason_json" "$reason_rc"
-      else
-        reason_json="$reason_next"
-      fi
+      record_reason "$cid" "$reason"
     done <<< "$queue_rows"
   fi
 

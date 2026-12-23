@@ -1593,6 +1593,17 @@ refill_optin_gate() {
   esac
 }
 
+# A version that already completed or failed confirmed stays settled — the same
+# check refill-sweep.sh runs (CLAIM_SH_T version + settled). rc 0 = settled (skip);
+# any other rc (version failed, settled failed) means "no settled evidence" and
+# the candidate stays eligible, exactly as the sweep keeps it.
+ticket_is_settled() { # <id> <revision>
+  local settled_ver="" settled_rc=0
+  settled_ver="$(bash "$CLAIM_SH_T" version --ticket "$1" --revision "$2" 2>/dev/null)" || settled_rc=$?
+  [ "$settled_rc" -eq 0 ] || return 1
+  bash "$CLAIM_SH_T" settled --ticket "$1" --version "$settled_ver" >/dev/null 2>&1
+}
+
 if [ -n "$TARGET" ]; then
   TARGET_SEAT_KEY="$SEAT"
   target_reason=""
@@ -1759,10 +1770,15 @@ if [ -n "$TARGET" ]; then
           }
           const prio = PRIO[String(r.priority)] !== undefined ? PRIO[String(r.priority)] : 99;
           const created = Date.parse(String(r.created_at || ""));
-          out.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER });
+          // task.version is the fleet admit dedup key (free text), NOT a revision:
+          // only the revision fields are claim keys — the same derivation
+          // seat_queue_rows in refill-sweep.sh uses, so the settled check below
+          // reads the same version the sweep reads for this queue row.
+          const revision = [r.task?.revision, r.revision].find(v => typeof v === "string" && v !== "") || "";
+          out.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, revision });
         }
         out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-        for (const c of out) process.stdout.write(c.id + "\n");
+        for (const c of out) process.stdout.write(c.id + "\t" + (typeof c.revision === "string" ? c.revision : "") + "\n");
       });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET")"
     if [ $? -ne 0 ]; then
       target_reason="queue_unparseable"
@@ -1770,11 +1786,19 @@ if [ -n "$TARGET" ]; then
   fi
   # eligible = candidates that pass the merged-check AND are not already held by any live lease
   # or reservation record (a run in flight — this seat's or another's — is never re-picked; an
-  # unconfirmed record blocks too, mirroring lease_try's fail-closed vocabulary).
+  # unconfirmed record blocks too, mirroring lease_try's fail-closed vocabulary) AND whose
+  # (ticket, revision) version has not already settled — the same check refill-sweep runs, so a
+  # completed/failed version is never re-picked here either. The node pass above prints
+  # id<TAB>revision (empty when the row carries no revision; a blank line must stay empty, not
+  # shift into the id field — read -r splits on tabs explicitly for that).
   target_eligible_ids=""
   if [ -z "$target_reason" ]; then
-    while IFS= read -r cid; do
+    while IFS=$'\t' read -r cid _crev; do
       [ -n "$cid" ] || continue
+      if ticket_is_settled "$cid" "$_crev"; then
+        echo "refill: skip task=$cid reason=settled" >&2
+        continue
+      fi
       target_record_held "$cid" && continue
       ticket_occupies_slot "$cid" && continue
       candidate_is_startable "$cid" || continue

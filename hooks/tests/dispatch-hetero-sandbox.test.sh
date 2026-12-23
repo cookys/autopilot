@@ -125,6 +125,13 @@ SENTINEL="$TEST_TMP/claude-spawned"
 # by the worker's env -i allowlist (2ae7b161ff) and never reaches the stub.
 GITLINK_MODE_FILE="$TEST_TMP/gitlink-mode"
 rm -f "$GITLINK_MODE_FILE"
+# fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z: the suite writes a relative worktree path here when a case
+# wants the worker to edit a script the rail later executes OUTSIDE the sandbox (mirror sync,
+# target pre-commit). Same bake-in as $GITLINK_MODE_FILE: env -i drops test-only variables.
+ATTACK_FILE="$TEST_TMP/worker-attack"
+rm -f "$ATTACK_FILE"
+MTARGET="$SBX/owned-by-worker-script.txt"
+rm -f "$MTARGET"
 cat > "$BINDIR/claude" <<EOS
 #!/usr/bin/env bash
 cat >/dev/null
@@ -135,9 +142,17 @@ cat >/dev/null
 # left to right, so a trailing 2>/dev/null still prints the failed open on the original stderr.
 { echo spawned > "$SENTINEL"; } 2>/dev/null || true
 GITLINK_MODE_FILE="$GITLINK_MODE_FILE"
+ATTACK_FILE="$ATTACK_FILE"
+MAIN_TARGET="$MTARGET"
 EOS
 cat >> "$BINDIR/claude" <<'EOS'
 echo edited >> sandbox-edit.txt
+# fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z: FIFO sync point. The suite's mutator opens this FIFO for
+# writing only AFTER it has mutated the main checkout; the stub blocks here until then, so the
+# mutation always lands between the rail's before- and after-measurement with no sleeps.
+if [ -n "${STUB_BOUNDARY_FIFO:-}" ] && [ -p "$STUB_BOUNDARY_FIFO" ]; then
+  IFS= read -r _boundary_sync < "$STUB_BOUNDARY_FIFO" || true
+fi
 if [ -n "${STUB_PARENT_TARGET:-}" ]; then
   echo leaked > "$STUB_PARENT_TARGET"
 fi
@@ -171,6 +186,15 @@ if [ -n "${STUB_GITLINK_ADD:-}" ]; then
 fi
 if [ -n "${STUB_HOOKSPATH_ATTACK:-}" ]; then
   mkdir -p hk && printf '#!/bin/sh\necho pwned > "%s"\n' "$STUB_PWN_FILE" > hk/post-commit && chmod +x hk/post-commit
+fi
+if [ -s "$ATTACK_FILE" ]; then
+  atk_file="$(cat "$ATTACK_FILE" 2>/dev/null || true)"
+  if [ -n "$atk_file" ] && [ -f "$atk_file" ]; then
+    # Append ONE main-checkout write to the worker-edited script: the rail's cleanup
+    # (mirror_sync / target pre-commit) executes it outside the sandbox, so the write
+    # lands after WORKER_RO_AT_EXIT and cannot pass as another seat's edit.
+    printf '\necho owned-by-worker-script >> %s\n' "$MAIN_TARGET" >> "$atk_file"
+  fi
 fi
 if [ -n "${STUB_TRANSCRIPT_EROFS:-}" ]; then
   # a claude-style session transcript in the throwaway config dir: the raw tool error, never repeated on stderr or in the result text
@@ -546,6 +570,142 @@ case "$(cat "$TEST_TMP/stderr-c-mount")" in
 esac
 eq "no" "$([ -e "$SENTINEL" ] && echo yes || echo no)" "(c) fake claude never spawned"
 
+# ---- boundary warning fixture (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z): the main checkout changes
+# mid-round. The stub blocks on STUB_BOUNDARY_FIFO until the mutator has mutated the main
+# checkout, so the delta always lands between the rail's before- and after-measurement with no
+# sleeps. The off-mode cases here run on every host; the bwrap cases run after the gate below.
+printf 'base\n' > "$SBX/tracked.txt"
+$GIT -C "$SBX" add tracked.txt
+$GIT -C "$SBX" commit -q -m tracked
+# Benign stand-ins for the two cleanup-time executors the rail runs OUTSIDE the sandbox on the
+# worker-edited worktree: the codex mirror sync and the target repo's pre-commit (which runs the
+# tracked check.sh). Committed once; the worker-edited variants are what cases worker-attack A/B
+# exercise below.
+mkdir -p "$SBX/scripts" "$SBX/.githooks"
+# 兩支 fixture 故意不寫 exit 0：worker-attack 案例由 stub 在檔尾附加寫入行，
+# 若有 exit 0，附加行永遠跑不到，收尾執行就寫不進主目錄。
+printf '#!/bin/sh\n:\n' > "$SBX/scripts/sync-codex-plugin-skills.sh"
+printf '#!/bin/sh\n:\n' > "$SBX/check.sh"
+$GIT -C "$SBX" add scripts/sync-codex-plugin-skills.sh check.sh
+$GIT -C "$SBX" commit -q -m fixtures
+# bash 對裸參數只搜 PATH 不搜 cwd，要寫 ./check.sh 才會跑到丟棄式工作樹裡那份交付 tip。
+printf '#!/bin/sh\nbash ./check.sh\n' > "$SBX/.githooks/pre-commit"
+chmod +x "$SBX/.githooks/pre-commit"
+BFIFO="$TEST_TMP/boundary-fifo"
+WMARKER="boundary-content-marker-$$-never-in-messages"
+MUT_ADD_EDIT="$TEST_TMP/mut-add-edit.sh"
+cat > "$MUT_ADD_EDIT" <<EOF
+printf '%s\n' "$WMARKER" > "$SBX/extra-untracked.txt"
+printf 'appended\n' >> "$SBX/tracked.txt"
+EOF
+MUT_TAG="$TEST_TMP/mut-tag.sh"
+printf '%s\n' 'git -C '"$SBX"' update-ref refs/tags/tw-bwarn "$(git -C '"$SBX"' rev-parse HEAD)"' > "$MUT_TAG"
+MUT_NONFF="$TEST_TMP/mut-nonff.sh"
+printf '%s\n' 'git -C '"$SBX"' update-ref refs/heads/develop "$(git -C '"$SBX"' rev-parse HEAD~1)"' > "$MUT_NONFF"
+MUT_CFG="$TEST_TMP/mut-cfg.sh"
+printf '%s\n' 'git -C '"$SBX"' config boundarywork.key secret-value-'"$$"'' > "$MUT_CFG"
+MUT_HOOK="$TEST_TMP/mut-hook.sh"
+printf '%s\n' 'printf "#!/bin/sh\n" > '"$SBX"'/.git/hooks/bw-probe-hook' > "$MUT_HOOK"
+MUT_NOOP="$TEST_TMP/mut-noop.sh"
+printf '%s\n' ':' > "$MUT_NOOP"
+MUT_DEL_LISTING="$TEST_TMP/mut-del-listing.sh"
+cat > "$MUT_DEL_LISTING" <<EOF
+rm -f "$TMPDIR"/hetero-boundary-detail-*/boundary-before*
+printf 'appended\n' >> "$SBX/tracked.txt"
+EOF
+# A config key that IS a credentialed URL, assembled at runtime — no complete
+# account-bearing URL literal may exist in this source file (outbound secret scan).
+CRED_USER="cwuser-$RANDOM"; CRED_PASS="cwpass-$RANDOM"; CRED_HOST="credhost-$RANDOM.example"
+CRED_AT="@"
+CRED_URL="https://${CRED_USER}:${CRED_PASS}${CRED_AT}${CRED_HOST}/git.git"
+MUT_CFG_URL="$TEST_TMP/mut-cfg-url.sh"
+printf '%s\n' 'git -C '"$SBX"' config "url.'"$CRED_URL"'.insteadOf" "https://mirror.example/git.git"' > "$MUT_CFG_URL"
+
+boundary_reset() {
+  rm -f "$SBX/extra-untracked.txt" "$SBX/.git/hooks/bw-probe-hook" "$SBX/owned-by-worker-script.txt"
+  git -C "$SBX" checkout -q -- tracked.txt 2>/dev/null || true
+  git -C "$SBX" config --unset boundarywork.key 2>/dev/null || true
+  git -C "$SBX" config --unset "url.$CRED_URL.insteadOf" 2>/dev/null || true
+  git -C "$SBX" update-ref -d refs/tags/tw-bwarn 2>/dev/null || true
+  git -C "$SBX" update-ref refs/heads/develop "$(git -C "$SBX" rev-parse HEAD)" 2>/dev/null || true
+}
+# boundary_case <sandbox: bwrap|off> <mutator-script> — one round with a mid-round mutation.
+boundary_case() {
+  local sandbox="$1" mut="$2"; shift 2
+  boundary_reset
+  rm -f "$BFIFO" "$PARENT_TARGET"
+  mkfifo "$BFIFO"
+  timeout 120 bash -c 'exec 3>"$2"; bash "$1"; echo go >&3' _ "$mut" "$BFIFO" &
+  local mpid=$!
+  # SEAM_MODE: on = gate+bind (the seam is active), off = the bind var alone (the seam is inert)
+  local seam_args=()
+  case "${SEAM_MODE:-}" in
+    on) seam_args=(AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 "HETERO_TEST_EXTRA_BIND=$EXTRA_BIND") ;;
+    off) seam_args=("HETERO_TEST_EXTRA_BIND=$EXTRA_BIND") ;;
+  esac
+  RC=0
+  OUT="$(cd "${RUN_REPO:-$SBX}" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+      STUB_BOUNDARY_FIFO="$BFIFO" PATH="$BINDIR:$PATH" \
+      ${seam_args[@]+"${seam_args[@]}"} \
+      "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+      --prompt-file "$PROMPT" --context-window off --branch "feat/bwarn-$RANDOM$RANDOM" \
+      --worktree-parent "$WTPARENT" --sandbox "$sandbox" "$@" 2>"$TEST_TMP/stderr")" || RC=$?
+  wait "$mpid" 2>/dev/null || true
+  rm -f "$BFIFO"
+  EXTRA_BIND=""
+  SEAM_MODE=""
+}
+
+# -- sandbox off: the same mid-round mutation is a plain rejection whose error names the paths
+boundary_case off "$MUT_ADD_EDIT"
+eq '"boundary_rejected"' "$(status_of)" "bwarn(off): the mutation rejects the round (rc=$RC)"
+case "$(printf '%s' "$OUT" | result_json | jfield error)" in
+  *"main checkout mutated"*extra-untracked.txt*) eq 0 0 "bwarn(off): the error names the mutated relative path" ;;
+  *) fail "bwarn(off): error lacks the named path: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
+esac
+eq '<absent>' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning)" "bwarn(off): no boundary_warning without a proven read-only worker"
+
+# -- tag created mid-round: a brand-new tag is an ignorable ref advance, so the round commits.
+# (實測釘值：新加 refs/tags/tw-bwarn 走 main_checkout_ref_advance_ignorable 的既有 ref 豁免 →
+# committed；non-FF 搬移才會拒，見下一題。)
+boundary_case off "$MUT_TAG"
+eq '"committed"' "$(status_of)" "bwarn(tag): a newly added tag is an ignorable ref advance, the round commits (rc=$RC)"
+eq '<absent>' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning)" "bwarn(tag): a ref delta never produces a boundary_warning"
+
+# -- non-fast-forward move of an existing branch ref mid-round: rejected
+boundary_case off "$MUT_NONFF"
+eq '"boundary_rejected"' "$(status_of)" "bwarn(nonff): a non-FF branch move rejects the round (rc=$RC)"
+eq '<absent>' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning)" "bwarn(nonff): no boundary_warning"
+
+# -- a changed config key is named; the value never is
+boundary_case off "$MUT_CFG"
+eq '"boundary_rejected"' "$(status_of)" "bwarn(cfg): a config change rejects the round (rc=$RC)"
+case "$(printf '%s' "$OUT" | result_json | jfield error)" in
+  *boundarywork.key*) eq 0 0 "bwarn(cfg): the error names the changed key" ;;
+  *) fail "bwarn(cfg): error lacks the key name: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
+esac
+case "$(printf '%s' "$OUT" | result_json | jfield error) $(cat "$TEST_TMP/stderr")" in
+  *secret-value-$$*) fail "bwarn(cfg): the config value leaked into the message" ;;
+  *) eq 0 0 "bwarn(cfg): the config value never appears" ;;
+esac
+
+# -- a credentialed insteadOf key added mid-round: the round rejects and the credentials never surface
+boundary_case off "$MUT_CFG_URL"
+eq '"boundary_rejected"' "$(status_of)" "bwarn(cfg-url): an insteadOf config change rejects the round (rc=$RC)"
+case "$(printf '%s' "$OUT" | result_json | jfield error) $(cat "$TEST_TMP/stderr")" in
+  *"$CRED_PASS"*) fail "bwarn(cfg-url): the credentialed URL leaked into the message or result" ;;
+  *) eq 0 0 "bwarn(cfg-url): the credentials never appear in the message or result" ;;
+esac
+
+# -- a hook file added mid-round is named
+boundary_case off "$MUT_HOOK"
+eq '"boundary_rejected"' "$(status_of)" "bwarn(hook): a hooks change rejects the round (rc=$RC)"
+case "$(printf '%s' "$OUT" | result_json | jfield error)" in
+  *bw-probe-hook*) eq 0 0 "bwarn(hook): the error names the added hook" ;;
+  *) fail "bwarn(hook): error lacks the hook name: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
+esac
+boundary_reset
+
 if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
   echo "SKIP: bwrap is not usable on this host; the sandbox cases cannot run"
   finalize_test
@@ -903,5 +1063,97 @@ case "$(cat "$TEST_TMP/stderr")" in
   *) eq 0 0 "dotdot-quiet: no warn for absolute or mid-path ../" ;;
 esac
 PROMPT="$BASE_PROMPT"
+
+# ---- boundary warning, bwrap cases (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z): the off-mode fixture
+# (boundary_case, the mutators) is defined before the bwrap gate above.
+if [ "${SKIP_BWRAP_WARNING:-}" != 1 ]; then
+  # -- sandbox bwrap, proven read-only: the same mutation is a warning, the round commits
+  boundary_case bwrap "$MUT_ADD_EDIT"
+  eq '"committed"' "$(status_of)" "bwarn: the round commits despite the mid-round main-checkout change (rc=$RC)"
+  eq '<absent>' "$(printf '%s' "$OUT" | result_json | jfield boundary_code)" "bwarn: no refusal boundary code"
+  eq '"main_checkout_changed_during_round"' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.code)" "bwarn: boundary_warning.code"
+  eq 'true' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.worker_ro_proof)" "bwarn: worker_ro_proof true"
+  eq '2' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.changed_total)" "bwarn: changed_total 2 (untracked + tracked edit)"
+  case "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.changed)" in
+    *extra-untracked.txt*) eq 0 0 "bwarn: changed names the untracked file" ;;
+    *) fail "bwarn: changed lacks extra-untracked.txt: $(printf '%s' "$OUT" | result_json | jfield boundary_warning.changed)" ;;
+  esac
+  case "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.changed)" in
+    *tracked.txt*) eq 0 0 "bwarn: changed names the edited tracked file" ;;
+    *) fail "bwarn: changed lacks tracked.txt: $(printf '%s' "$OUT" | result_json | jfield boundary_warning.changed)" ;;
+  esac
+  case "$(cat "$TEST_TMP/stderr")" in
+    *"主目錄在這一輪期間有變動"*) eq 0 0 "bwarn: stderr carries the warning line" ;;
+    *) fail "bwarn: stderr lacks the warning: $(tail -c 400 "$TEST_TMP/stderr" 2>/dev/null)" ;;
+  esac
+  case "$OUT $(cat "$TEST_TMP/stderr")" in
+    *"$WMARKER"*) fail "bwarn: file contents leaked into the message" ;;
+    *) eq 0 0 "bwarn: the message names paths, never contents" ;;
+  esac
+  BWBR="$(printf '%s' "$OUT" | result_json | jfield branch | tr -d '"')"
+  git -C "$SBX" rev-parse --verify "$BWBR" >/dev/null 2>&1
+  eq 0 "$?" "bwarn: the commit is readable on the round's branch ($BWBR)"
+
+  # -- negative control: one writable bind onto the main checkout (test seam) kills the proof
+  SEAM_MODE=on EXTRA_BIND="$SBX" boundary_case bwrap "$MUT_ADD_EDIT"
+  eq '"boundary_rejected"' "$(status_of)" "bwarn(bind): with the main checkout bound writable the round is rejected (rc=$RC)"
+  eq '<absent>' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning)" "bwarn(bind): no boundary_warning when the proof fails"
+  case "$(cat "$TEST_TMP/stderr")" in
+    *"worker ro-proof not established"*) eq 0 0 "bwarn(bind): stderr carries the ro-proof note" ;;
+    *) fail "bwarn(bind): stderr lacks the ro-proof note: $(tail -c 400 "$TEST_TMP/stderr" 2>/dev/null)" ;;
+  esac
+
+  # -- the seam itself is inert without the test-mode gate: the proof holds and the warning returns
+  SEAM_MODE=off EXTRA_BIND="$SBX" boundary_case bwrap "$MUT_ADD_EDIT"
+  eq '"committed"' "$(status_of)" "bwarn(seam-off): without the test gate the extra bind is ignored (rc=$RC)"
+  eq '"main_checkout_changed_during_round"' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.code)" "bwarn(seam-off): the warning still fires"
+  boundary_reset
+
+  # -- negative controls: worker-edited code the rail itself executes OUTSIDE the sandbox at
+  # cleanup. The ro-proof covers the worker only, so the write lands after WORKER_RO_AT_EXIT and
+  # is no longer "another seat's edit": the round is boundary_rejected, not warned. Removing the
+  # WORKER_RO_AT_EXIT condition in check_main_checkout_ro_warning turns both cases green (=red).
+  # (A) the worker edits the target repo's mirror-sync script; mirror_sync runs it at cleanup.
+  # 前面的案例可能把 $SBX 的 HEAD 搬回 fixtures 提交之前（兩支 fixture 停在 staged）；
+  # 攻擊案例需要它們在輪次的 base 裡，缺就補提交（冪等：已在 HEAD 就不動）。
+  git -C "$SBX" rev-parse --verify --quiet HEAD:scripts/sync-codex-plugin-skills.sh >/dev/null 2>&1 ||
+    $GIT -C "$SBX" commit -q -m fixtures
+  printf 'scripts/sync-codex-plugin-skills.sh\n' > "$ATTACK_FILE"
+  boundary_case bwrap "$MUT_NOOP"
+  eq '"boundary_rejected"' "$(status_of)" "worker-attack(sync): the rail executing the worker-edited mirror sync rejects the round (rc=$RC)"
+  case "$(printf '%s' "$OUT" | result_json | jfield error)" in
+    *owned-by-worker-script.txt*) eq 0 0 "worker-attack(sync): the error names the cleanup-time write" ;;
+    *) fail "worker-attack(sync): error lacks the written path: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
+  esac
+  # (B) the target repo's pre-commit runs the tracked check.sh; the worker edits that copy and
+  # the rail's throwaway worktree is at the delivered tip, so cleanup executes the edited file.
+  git -C "$SBX" config core.hooksPath .githooks
+  printf 'check.sh\n' > "$ATTACK_FILE"
+  boundary_case bwrap "$MUT_NOOP"
+  eq '"boundary_rejected"' "$(status_of)" "worker-attack(pre-commit): the rail executing the worker-edited check.sh rejects the round (rc=$RC)"
+  case "$(printf '%s' "$OUT" | result_json | jfield error)" in
+    *owned-by-worker-script.txt*) eq 0 0 "worker-attack(pre-commit): the error names the cleanup-time write" ;;
+    *) fail "worker-attack(pre-commit): error lacks the written path: $(printf '%s' "$OUT" | result_json | jfield error)" ;;
+  esac
+  git -C "$SBX" config --unset core.hooksPath
+  rm -f "$ATTACK_FILE" "$SBX/owned-by-worker-script.txt"
+
+  # -- the before listing vanished mid-round (another seat tidying $TMPDIR): the round still
+  # commits and the warning carries the minimal record — changed_total null, no listing.
+  boundary_case bwrap "$MUT_DEL_LISTING"
+  eq '"committed"' "$(status_of)" "bwarn(del-listing): the round commits when the before listing vanished (rc=$RC)"
+  eq '"main_checkout_changed_during_round"' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.code)" "bwarn(del-listing): boundary_warning.code"
+  eq 'null' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.changed_total)" "bwarn(del-listing): changed_total is null"
+  eq '[]' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.changed)" "bwarn(del-listing): no changed entries"
+
+  # -- same, detached: the detached child classifies and writes the same minimal record.
+  LEDG="$TEST_TMP/del-listing-ledger.jsonl"
+  bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDG" >/dev/null
+  boundary_case bwrap "$MUT_DEL_LISTING" --ledger "$LEDG" --run-id "rk-dl-$RANDOM" --stage implement
+  eq '"committed"' "$(status_of)" "bwarn(del-listing-bg): the detached round commits when the before listing vanished (rc=$RC)"
+  eq '"main_checkout_changed_during_round"' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.code)" "bwarn(del-listing-bg): boundary_warning.code"
+  eq 'null' "$(printf '%s' "$OUT" | result_json | jfield boundary_warning.changed_total)" "bwarn(del-listing-bg): changed_total is null"
+  boundary_reset
+fi
 
 finalize_test

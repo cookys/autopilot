@@ -5745,6 +5745,31 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_QUALIFY_LANE_BUSY_WAIT_CAP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "threshold",
+      "default": 180,
+      "summary": "Total lane_busy wait cap in seconds per implementer-exam case before the case is infra_fail and the sitting infra_aborts (default 180).",
+      "readers": [
+        "scripts/engine-qualify.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_QUALIFY_LANE_BUSY_TIME_SCALE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/engine-qualify.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_REAP_TEST_HOOK_AFTER_ACK_WRITE",
       "kind": "env",
       "audience": "internal",

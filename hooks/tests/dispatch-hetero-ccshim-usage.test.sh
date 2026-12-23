@@ -341,22 +341,11 @@ unset CCSHIM_EP CCSHIM_ALLOWLIST AUTOPILOT_UPSTREAM_TASK_ID
 
 # A listed local endpoint reached as --runner cc-shim sends x-lane with the same
 # lane value rules as --runner local: headers.x-lane then AUTOPILOT_LANE then seat.
-# Negative control: removing the listed-endpoint lane block makes case11 red.
-: > "$CCSHIM_STUB_ENV_FILE"
-AUTOPILOT_LANE=cc-shim-lane CCSHIM_MODEL=qwen-local CCSHIM_EP=qwen_local run_case "$EN1"
-assert_eq "$RC" "0" "case11: cc-shim listed endpoint dispatch exits 0 (stderr: $(tail -c 300 "$TEST_TMP/stderr" 2>/dev/null))"
-eq "x-lane: cc-shim-lane" "$(cat "$CCSHIM_STUB_ENV_FILE")" \
-  "case11: listed endpoint qwen_local sends x-lane from AUTOPILOT_LANE (got: '$(cat "$CCSHIM_STUB_ENV_FILE")')"
-unset CCSHIM_EP CCSHIM_MODEL
-
-: > "$CCSHIM_STUB_ENV_FILE"
-# llmgw no longer carries headers.x-lane (the gpu-eval exam lane is set by the
-# engine-qualify exam path), so a daily cc-shim dispatch falls back to AUTOPILOT_LANE.
-AUTOPILOT_LANE=cc-lane-overridden CCSHIM_MODEL=glimmer-1.5 CCSHIM_EP=llmgw run_case "$EN1"
-assert_eq "$RC" "0" "case12: cc-shim listed endpoint without headers.x-lane exits 0 (stderr: $(tail -c 300 "$TEST_TMP/stderr" 2>/dev/null))"
-eq "x-lane: cc-lane-overridden" "$(cat "$CCSHIM_STUB_ENV_FILE")" \
-  "case12: endpoint without headers.x-lane takes x-lane from AUTOPILOT_LANE (got: '$(cat "$CCSHIM_STUB_ENV_FILE")')"
-unset CCSHIM_EP CCSHIM_MODEL
+# The cases that assert this (old case11/case12) live in
+# dispatch-hetero-local-sealed-default.test.sh now: a listed-endpoint cc-shim
+# dispatch seals by default (daily default: sealed exam sandbox), and the sealed
+# child cannot write $CCSHIM_STUB_ENV_FILE outside the isolation — the header is
+# asserted there through the fake endpoint inside the sealed run instead.
 
 # Unlisted cloud endpoint: no x-lane, and inherited ANTHROPIC_CUSTOM_HEADERS stays scrubbed.
 : > "$CCSHIM_STUB_ENV_FILE"

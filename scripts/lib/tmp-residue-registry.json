@@ -748,6 +748,20 @@
    "reason": "short-lived scratch; owner removes it, registry backstop prunes after retention"
   },
   {
+   "pattern": "qrp-exam-sock-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/exam-sandbox.js and scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "Short /tmp socket directory for the host exam key proxy (unix sun_path <= 107 chars); both the QRP host proxy and the dispatch-hetero exam seal fall back to it when the exam temp root is too deep. Removed by proxy.stop()/seal reap on normal exit, age-reaped if killed."
+  },
+  {
+   "pattern": "qrp-exam-*",
+   "kind": "scratch",
+   "owner": "scripts/qualification-review-provider.js",
+   "retention_days": 1,
+   "reason": "Per-exam sealed sandbox root (fake home, workdir, host proxy state); removed by callCliOnce cleanup/finally, age-reaped if the provider is killed."
+  },
+  {
    "pattern": "autopilot-bundle-recovery.*",
    "kind": "scratch",
    "owner": "scripts/reap-dispatch-branches.sh",

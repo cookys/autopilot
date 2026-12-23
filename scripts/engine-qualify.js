@@ -3747,14 +3747,17 @@ function implRunnerBinFlag(runner) {
   }
 }
 
-// The implementer exam runs under the same write sandbox as production write dispatches
-// (dispatch-hetero --sandbox bwrap --worktree-parent): the exam tests the conditions the seat
-// runs under. cc-shim/local use the write sandbox; opencode uses the networkless
-// key-proxy seal. Other runners keep the unsandboxed exam and their identity unchanged.
-const IMPL_SANDBOX_TAG = 'impl-write-sandbox-bwrap-worktree-parent-v1';
+// The implementer exam runs under the sealed exam sandbox (dispatch-hetero
+// --sandbox-root exam --sandbox bwrap --worktree-parent): no host home, no
+// autopilot repo, no other exam files, no login file, no real key inside; the
+// real key stays on the host key proxy. Every engine uses the same sealed rule;
+// engines that require a subscription login are refused by dispatch-hetero
+// before the engine starts (execution-environment failure, never a model fail).
+const IMPL_SANDBOX_TAG = 'impl-exam-sealed-read-netless-keyproxy-v1';
 
 function implSandboxMode(runner) {
-  return runner === 'cc-shim' || runner === 'local' || runner === 'opencode' ? 'bwrap' : 'off';
+  void runner;
+  return 'bwrap';
 }
 
 function readLocalEndpointRegistry(options) {
@@ -3838,9 +3841,10 @@ function resolveImplConcurrency(options) {
 // fingerprint stays an input, the identity carries sha256(canonical{containment_fingerprint, sandbox}).
 // An old unsandboxed record and a new sandboxed one therefore hash to different identity_hash.
 function implSandboxedContainment(containmentFingerprint, runner) {
+  void runner;
   return byteHash(canonicalJson({
     containment_fingerprint: containmentFingerprint,
-    exam_sandbox: runner === 'opencode' ? 'impl-opencode-networkless-key-proxy-v1' : IMPL_SANDBOX_TAG,
+    exam_sandbox: IMPL_SANDBOX_TAG,
   }));
 }
 
@@ -3855,7 +3859,13 @@ function verifyImplSandbox(binaryPath = BWRAP_PATH) {
   if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o111) === 0) {
     throw new Error(`required implementer sandbox is not an executable regular file: ${binaryPath}`);
   }
-  const probe = spawnSync(binaryPath, ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', 'true'], {
+  const probe = spawnSync(binaryPath, [
+    '--die-with-parent', '--unshare-net',
+    '--ro-bind', '/usr', '/usr', '--ro-bind-try', '/bin', '/bin',
+    '--ro-bind-try', '/lib', '/lib', '--ro-bind-try', '/lib64', '/lib64',
+    '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
+    '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--', 'true',
+  ], {
     encoding: 'utf8',
     timeout: 10_000,
   });
@@ -4727,12 +4737,13 @@ function prepareImplCase({
       // dispatch-hetero resolves --endpoint before dispatch. Env-only binding never reaches it.
       argv.push('--endpoint', options.endpointBinding.name);
     }
-    if (options.implSandbox === 'bwrap') {
-      // Same flags production write dispatches use. The worktree must sit outside every repo
-      // (the exam repo is a repo), so each case gets its own parent under workRoot.
-      worktreeParent = fs.mkdtempSync(path.join(workRoot, `impl-wt-${caseSpec.case_id}-`));
-      argv.push('--sandbox', 'bwrap', '--worktree-parent', worktreeParent);
-    }
+    // Every implementer case runs under the sealed exam sandbox (all engines);
+    // dispatch-hetero refuses login-bound engines before spawning them.
+    argv.push('--sandbox-root', 'exam');
+    // The worktree must sit outside every repo (the exam repo is a repo), so
+    // each case gets its own parent under workRoot.
+    worktreeParent = fs.mkdtempSync(path.join(workRoot, `impl-wt-${caseSpec.case_id}-`));
+    argv.push('--sandbox', 'bwrap', '--worktree-parent', worktreeParent);
     // The exam grades git, not the consuming repo's ## Test Command. A prose
     // Test Command must not run, and a missing fenced acceptance must not refuse the seat.
     argv.push('--no-verify-tip');
@@ -4873,10 +4884,17 @@ function finalizeImplCase({
     && !Array.isArray(dispatchJson.provider_error)
     && dispatchJson.provider_error.source === 'harness_structured');
   const harnessOwned = spawnFailed || (run.status === 2 && !timedOut) || structuredProvider;
-  const sealFailure = options.runner === 'opencode' && options.implSandbox === 'bwrap'
-    && !timedOut && (spawnFailed || run.status === 2 || (dispatchJson
-      && dispatchJson.status === 'engine_unavailable'
-      && dispatchJson.error_category === 'opencode_seal_unavailable'));
+  const isolationRefusal = Boolean(dispatchJson
+    && dispatchJson.status === 'precondition_failed'
+    && typeof dispatchJson.error === 'string'
+    && dispatchJson.error.includes('這個引擎目前不能在隔離下考'));
+  const examSandboxFailure = Boolean(dispatchJson
+    && dispatchJson.status === 'engine_unavailable'
+    && (dispatchJson.error_category === 'opencode_seal_unavailable'
+      || dispatchJson.error_category === 'exam_sandbox_unavailable'));
+  const sealFailure = (isolationRefusal || examSandboxFailure
+    || (options.runner === 'opencode' && options.implSandbox === 'bwrap'
+      && !timedOut && (spawnFailed || run.status === 2)));
   if (sealFailure) {
     ledgerRow.outcome = 'infra_fail';
     ledgerRow.pipeline_outcome = 'infra_fail';

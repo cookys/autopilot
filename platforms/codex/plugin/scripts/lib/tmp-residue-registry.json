@@ -1000,6 +1000,13 @@
    "reason": "Inline dispatch evidence with an automatically generated hetero- run ID; retained as evidence and pruned after retention."
   },
   {
+   "pattern": "hetero-*.tool-calls.jsonl",
+   "kind": "evidence",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": null,
+   "reason": "Inline dispatch evidence with an automatically generated hetero- run ID; retained as evidence and pruned after retention."
+  },
+  {
    "pattern": "hetero-*.evidence-notes.md",
    "kind": "evidence",
    "owner": "scripts/dispatch-hetero.sh",

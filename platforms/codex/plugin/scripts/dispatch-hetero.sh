@@ -1455,6 +1455,7 @@ SANDBOX_TMP=""         # bwrap: this dispatch's own writable scratch dir (made b
 SANDBOX_TMP_LOCAL=""   # local/cc-shim non-bwrap: the same per-dispatch scratch dir, parent-side TMPDIR source (removed by reap_sandbox_config_dir)
 SANDBOX_OUTBOX=""      # bwrap + a resolved ticket: <state root>/outbox/<ticket>/<dispatch-id>, made OUTSIDE the sandbox, bound writable-only at this leaf, kept for outbox-collect.sh; reap never deletes it (sandbox outbox, plan 2026-12-19)
 PER_REQUEST_TOKENS_JSON="null"  # cc-shim transcript rows; read before the config dir is reaped; null otherwise
+TOOL_CALLS_JSON="null"  # cc-shim per-tool-call record summary {"path","count"} or {"error",...}; read before the config dir is reaped; null otherwise
 # BL-0435: set on the cloud-seat re-exec after a failed endpoint pre-probe. Empty on the first attempt.
 ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"  # --allow-cloud-fallback / AUTOPILOT_ALLOW_CLOUD_FALLBACK=1
 FELL_BACK_JSON="${AUTOPILOT_HETERO_FELL_BACK_JSON:-}"
@@ -3844,7 +3845,9 @@ NODE
   if [ "${IS_CCSHIM:-0}" -eq 1 ]; then
     local _prt_emit="${PER_REQUEST_TOKENS_JSON:-null}"
     _prt_emit="$(printf '%s' "$_prt_emit" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(Array.isArray(j)?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
-    per_request_tokens_fields=", \"per_request_tokens\": ${_prt_emit:-null}"
+    local _tc_emit="${TOOL_CALLS_JSON:-null}"
+    _tc_emit="$(printf '%s' "$_tc_emit" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j&&typeof j==="object"&&!Array.isArray(j)?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
+    per_request_tokens_fields=", \"per_request_tokens\": ${_prt_emit:-null}, \"tool_calls\": ${_tc_emit:-null}"
   fi
   local repo_root_branch_fields=""
   if [ -n "${REPO_ROOT_BRANCH_JSON:-}" ]; then
@@ -17228,6 +17231,15 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     # bwrap uses $SANDBOX_TMP/claude-config, already folded into $_ccshim_config above.
     _prt_raw="$(node "$SELF_DIR/lib/per-request-tokens.js" --config-dir "$_ccshim_config" --session "${CHILD_SESSION_ID:-}" 2>/dev/null || true)"
     PER_REQUEST_TOKENS_JSON="$(printf '%s' "$_prt_raw" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(Array.isArray(j)?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
+    # One record per tool call the child made, next to the evidence pack (same dir, same prefix,
+    # same retention). Write failure must never touch the dispatch outcome, so the whole call is
+    # || true and a non-object stdout is dropped by the emit-side validator.
+    TOOL_CALLS_JSON="null"
+    if [ -n "${EVIDENCE_PACK_FILE:-}" ]; then
+      TOOL_CALLS_JSON="$(node "$SELF_DIR/lib/tool-call-record.js" --config-dir "$_ccshim_config" --session "${CHILD_SESSION_ID:-}" --out "${EVIDENCE_PACK_FILE%.evidence-pack.json}.tool-calls.jsonl" --isolated "$([ "${SANDBOX:-off}" = "bwrap" ] && printf 1 || printf 0)" --worktree "${WORKER_CWD:-$WT}" --home "${SCRATCH_HOME:-${EXAM_SEAL_HOME:-$HOME}}" 2>/dev/null || true)"
+    else
+      TOOL_CALLS_JSON='{"error":"no_record_dir"}'
+    fi
     _reap_ccshim_env_dir
   fi
   # The worker is done (success, failure or timeout): the gate file and the settings file go now.

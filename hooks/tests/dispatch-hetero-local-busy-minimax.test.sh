@@ -230,7 +230,7 @@ cat > "$TEST_TMP/bin/bash" <<'EOF_BASH'
 #!/usr/bin/bash
 case "${1:-}" in
   */resolve-endpoint.sh)
-    printf '%s\n' '{"name":"minimax","base_url":"https://minimax.example.test","base_url_source":"stub","token_env":"AUTOPILOT_ENDPOINT_MINIMAX_TOKEN","token_present":true,"url_safe":true,"transport_security":"tls","ready":true,"missing":[],"source":"stub"}'
+    printf '%s\n' '{"name":"minimax","base_url":"https://minimax.example.test","base_url_source":"stub","token_env":"AUTOPILOT_ENDPOINT_MINIMAX_TOKEN","token_present":true,"url_safe":true,"transport_security":"tls","ready":true,"missing":[],"source":"autopilot-namespace"}'
     exit 0 ;;
 esac
 # Under a worker's `env -i` spawn LBM_REAL_BASH is not allowlisted and does not

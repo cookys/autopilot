@@ -332,13 +332,26 @@ assert_exit_code "$RC" 2 "'--' alone exits 2"
 
 # --- Fail-closed: no bwrap on PATH -> 97, command never runs ----------------
 FAKE_BIN="$TEST_TMP/no-bwrap-bin"
-mkdir -p "$FAKE_BIN"
+timeout -k 5 10 mkdir -p "$FAKE_BIN"
 for _u in bash sh mktemp mkdir rm cat readlink printf timeout; do
   _p="$(command -v "$_u" 2>/dev/null || true)"
   [ -n "$_p" ] && ln -sf "$_p" "$FAKE_BIN/$_u"
 done
-MARKER_OUT="$TEST_TMP/bwrap-absent-marker"
-OUT="$(PATH="$FAKE_BIN" timeout -k 5 30 bash "$ISO" touch "$MARKER_OUT" 2>&1)"; RC=$?
+NO_BWRAP_WORK="$TEST_TMP/no-bwrap-work"
+timeout -k 5 10 mkdir -p "$NO_BWRAP_WORK"
+MARKER_OUT="$NO_BWRAP_WORK/bwrap-absent-marker"
+# PATH has no touch, so the marker is written with the shell's `: > file`
+# builtin. Prove first that the same fake PATH can perform that exact write,
+# then remove the marker and confirm the isolated run never recreates it.
+timeout -k 5 10 rm -f -- "$MARKER_OUT"
+if timeout -k 5 10 env PATH="$FAKE_BIN" sh -c ': > "$1"' _ "$MARKER_OUT"; then
+  assert_file_exists "$MARKER_OUT" "no-bwrap fake PATH can write the marker with shell redirection"
+else
+  fail "no-bwrap fake PATH cannot write the marker with shell redirection"
+fi
+timeout -k 5 10 rm -f -- "$MARKER_OUT"
+assert_file_absent "$MARKER_OUT" "no-bwrap marker removed before the isolated run"
+OUT="$(timeout -k 5 30 env PATH="$FAKE_BIN" bash "$ISO" --workdir "$NO_BWRAP_WORK" -- sh -c ': > "$1"' _ "$MARKER_OUT" 2>&1)"; RC=$?
 assert_exit_code "$RC" 97 "bwrap absent exits 97"
 assert_file_absent "$MARKER_OUT" "bwrap absent: command is not executed"
 
@@ -1111,10 +1124,14 @@ ISO_HOME="$TEST_TMP/iso-home"
 mkdir -p "$ISO_HOME"
 SIBLING="$ISO_PARENT/sibling-keep"
 mkdir -p "$SIBLING"; printf 'keep\n' > "$SIBLING/keep.txt"
-OUT="$(HOME="$ISO_HOME" timeout -k 5 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'printf x > /tmp/iso-private-probe.txt; echo "tmp_is_private=$(test -f /tmp/iso-private-probe.txt && echo yes)"' 2>&1)"; RC=$?
+ISO_PROBE="/tmp/iso-private-probe-$$-$RANDOM"
+_iso_own_file "$ISO_PROBE"
+timeout -k 5 10 rm -f -- "$ISO_PROBE"
+assert_file_absent "$ISO_PROBE" "private /tmp probe path is absent before the run"
+OUT="$(HOME="$ISO_HOME" timeout -k 5 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'printf x > "$1" && echo "tmp_is_private=yes"' _ "$ISO_PROBE" 2>&1)"; RC=$?
 assert_exit_code "$RC" 0 "private /tmp write rc"
 assert_contains "$OUT" "tmp_is_private=yes" "private /tmp is writable inside"
-assert_file_absent "$TEST_TMP/iso-private-probe.txt" "private /tmp write is not visible outside (repo tmp)"
+assert_file_absent "$ISO_PROBE" "private /tmp write is not visible outside (host /tmp)"
 # The allocated dir under the parent must be gone after the run. The
 # preceding case kills the outer timeout with TERM, so allow up to 3
 # seconds for the cleanup trap to finish before calling it a leak.
@@ -1123,6 +1140,42 @@ _iso_poll 12 0.25 bash -c 'test -z "$(find "$1" -maxdepth 1 -name "autopilot-iso
 _leftover="$(find "$ISO_PARENT" -maxdepth 1 -name 'autopilot-iso-tmp-*' -print 2>/dev/null | head -n 1)"
 if [ -z "$_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "private /tmp dir leaked: $_leftover"; fi
 assert_file_exists "$SIBLING/keep.txt" "sibling directory next to the private /tmp is untouched"
+
+# Reverse verification: remove the private /tmp bind from a copy of the
+# script. The mutant must behave differently from the normal run: either the
+# probe lands in the host /tmp (visible outside) or the inner write fails
+# because /tmp stays on the read-only root bind. Print which case was seen.
+ISO_TMP_MUTANT="$REPO_ROOT/scripts/isolated-run-private-tmp-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$ISO_TMP_MUTANT"
+timeout -k 5 10 cp "$ISO" "$ISO_TMP_MUTANT"
+timeout -k 5 10 sed -i '\#^  --bind "\$_iso_tmp" /tmp$#d' "$ISO_TMP_MUTANT"
+if cmp -s "$ISO" "$ISO_TMP_MUTANT"; then
+  fail "private /tmp mutant did not change the script (anchor drifted)"
+else
+  timeout -k 5 10 bash -n "$ISO_TMP_MUTANT" || fail "private /tmp mutant fails bash -n"
+  ISO_PROBE_MUT="/tmp/iso-private-probe-mutant-$$-$RANDOM"
+  _iso_own_file "$ISO_PROBE_MUT"
+  timeout -k 5 10 rm -f -- "$ISO_PROBE_MUT"
+  assert_file_absent "$ISO_PROBE_MUT" "private /tmp mutant probe path is absent before the run"
+  OUT_MUT="$(HOME="$ISO_HOME" timeout -k 5 30 bash "$ISO_TMP_MUTANT" --workdir "$ISO_WORK" -- sh -c \
+    'if printf x > "$1" 2>/dev/null; then echo "mutant_write=ok"; else echo "mutant_write=failed"; fi' _ "$ISO_PROBE_MUT" 2>&1)"; RC_MUT=$?
+  if [ -f "$ISO_PROBE_MUT" ]; then
+    echo "NOTE [isolated-run] private /tmp mutant kind: probe file visible on host /tmp"
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    case "$OUT_MUT" in
+      *mutant_write=failed*)
+        echo "NOTE [isolated-run] private /tmp mutant kind: inner write failed without the private /tmp bind"
+        __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+      *)
+        fail "negative control: without the private /tmp bind the mutant still behaved like the normal run (rc $RC_MUT, out: $OUT_MUT)" ;;
+    esac
+  fi
+  timeout -k 5 10 rm -f -- "$ISO_PROBE_MUT"
+  assert_file_absent "$ISO_PROBE_MUT" "private /tmp mutant probe cleaned up"
+fi
+timeout -k 5 10 rm -f -- "$ISO_TMP_MUTANT"
+assert_file_absent "$ISO_TMP_MUTANT" "private /tmp mutant removed"
 
 # Mutant names carry a per-run random suffix so two suites running at
 # once never overwrite each other; cleanup removes only this run's file.

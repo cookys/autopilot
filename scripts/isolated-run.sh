@@ -206,19 +206,34 @@ _iso_workdir_given_norm="$(_iso_lexical_norm "$_iso_workdir_user" 2>/dev/null ||
 
 # --- Home directories: $HOME and the account-database home -------------------
 _iso_homes=()
+_iso_homes_norm=()
 _iso_add_home() {
   [ -n "${1:-}" ] || return 0
   _iso_hr="$(_iso_realpath "$1" 2>/dev/null || true)"
   [ -n "$_iso_hr" ] && [ -d "$_iso_hr" ] || return 0
-  for _iso_have in "${_iso_homes[@]}"; do [ "$_iso_have" = "$_iso_hr" ] && return 0; done
-  _iso_homes+=("$_iso_hr")
+  _iso_hn="$(_iso_lexical_norm "$1" 2>/dev/null || true)"
+  [ -n "$_iso_hn" ] || _iso_hn="$1"
+  _iso_dup=0
+  for _iso_have in "${_iso_homes[@]}"; do [ "$_iso_have" = "$_iso_hr" ] && _iso_dup=1; done
+  [ "$_iso_dup" -eq 0 ] && _iso_homes+=("$_iso_hr")
+  _iso_dup=0
+  for _iso_have in "${_iso_homes_norm[@]}"; do [ "$_iso_have" = "$_iso_hn" ] && _iso_dup=1; done
+  if [ "$_iso_dup" -eq 0 ]; then
+    _iso_homes_norm+=("$_iso_hn")
+  fi
+  return 0
 }
 _iso_add_home "${HOME:-}"
 if command -v getent >/dev/null 2>&1; then
   _iso_db_home="$(getent passwd "$(id -un 2>/dev/null)" 2>/dev/null | cut -d: -f6 || true)"
   _iso_add_home "$_iso_db_home"
 fi
-[ "${#_iso_homes[@]}" -gt 0 ] || _iso_homes=("${HOME:-$_iso_workdir_pwd}")
+if [ "${#_iso_homes[@]}" -eq 0 ]; then
+  _iso_homes=("${HOME:-$_iso_workdir_pwd}")
+  _iso_hn="$(_iso_lexical_norm "${HOME:-$_iso_workdir_pwd}" 2>/dev/null || true)"
+  [ -n "$_iso_hn" ] || _iso_hn="${HOME:-$_iso_workdir_pwd}"
+  _iso_homes_norm=("$_iso_hn")
+fi
 
 # --- Known login material: never exposed, even via --ro/--rw -----------------
 # (Pathnames only — checked host-side; contents are never read.) A path is
@@ -236,7 +251,7 @@ _iso_is_login_first() {
   # is a known login name.
   local _p="$1" _h _rel _first _n
   [ -n "$_p" ] || return 1
-  for _h in "${_iso_homes[@]}"; do
+  for _h in "${_iso_homes[@]}" "${_iso_homes_norm[@]}"; do
     case "$_p" in
       "$_h"/*) _rel="${_p#"$_h"/}" ;;
       *) continue ;;
@@ -254,7 +269,7 @@ _iso_is_homeish() {
   [ -n "${1:-}" ] || return 1
   [ "$1" = "/" ] && return 0
   local _h
-  for _h in "${_iso_homes[@]}"; do
+  for _h in "${_iso_homes[@]}" "${_iso_homes_norm[@]}"; do
     if [ "$1" = "$_h" ] || _iso_under "$_h" "$1"; then return 0; fi
   done
   _iso_is_login_first "$1"
@@ -281,7 +296,7 @@ _iso_is_sensitive_home_dir() {
   [ -n "$_p" ] || return 1
   _p="${_p%/}"
   [ -n "$_p" ] || _p="/"
-  for _h in "${_iso_homes[@]}"; do
+  for _h in "${_iso_homes[@]}" "${_iso_homes_norm[@]}"; do
     case "$_p" in
       "$_h"/*) _rel="${_p#"$_h"/}" ;;
       *) continue ;;
@@ -409,7 +424,7 @@ elif [ -f "$_iso_git_gitfile" ] && [ ! -L "$_iso_git_gitfile" ]; then
   esac
   _iso_gitdir_real="$(_iso_realpath "$_iso_wt_path" 2>/dev/null || true)"
   [ -n "$_iso_gitdir_real" ] && [ -d "$_iso_gitdir_real" ] \
-    || _iso_git_refuse ".git worktree pointer is not an existing directory: $_iso_wt_path"
+    || _iso_git_refuse ".git worktree pointer is not an existing directory: $_iso_git_gitfile"
   _iso_wt_name="${_iso_gitdir_real##*/}"
   _iso_wt_parent="${_iso_gitdir_real%/*}"
   [ "${_iso_wt_parent##*/}" = "worktrees" ] && [ -n "$_iso_wt_name" ] \
@@ -417,7 +432,7 @@ elif [ -f "$_iso_git_gitfile" ] && [ ! -L "$_iso_git_gitfile" ]; then
     || _iso_git_refuse ".git worktree pointer is not <common>/worktrees/<single-name>"
   _iso_commondir_real="${_iso_wt_parent%/*}"
   _iso_back_raw="$(_iso_read_gitdir_path "$_iso_gitdir_real/gitdir" 2>/dev/null || true)"
-  [ -n "$_iso_back_raw" ] || _iso_git_refuse "worktree gitdir file is missing, unreadable, or not a regular non-symlink file: $_iso_gitdir_real/gitdir"
+  [ -n "$_iso_back_raw" ] || _iso_git_refuse "worktree gitdir file is missing, unreadable, or not a regular non-symlink file: $_iso_git_gitfile"
   case "$_iso_back_raw" in
     /*) _iso_back_path="$_iso_back_raw" ;;
     *) _iso_back_path="$_iso_gitdir_real/$_iso_back_raw" ;;
@@ -437,10 +452,10 @@ if [ -n "${_iso_gitdir_real:-}" ]; then
     || _iso_git_refuse "git-common-dir is not a real git directory (missing objects or refs)"
   _iso_common="$_iso_commondir_real"
   for _iso_g in "$_iso_gitdir_real" "$_iso_commondir_real"; do
-    if _iso_refuse_homeish "$_iso_g" "$_iso_g"; then exit 2; fi
+    if _iso_refuse_homeish "$_iso_git_gitfile" "$_iso_g"; then exit 2; fi
     if _iso_is_sensitive_home_dir "$_iso_g"; then
-      printf '%s: refusing git metadata %s: lies in a home tool, .cargo, or config directory\n' \
-        "$_iso_prog" "$_iso_g" >&2
+      printf '%s: refusing git metadata in %s: lies in a home tool, .cargo, or config directory\n' \
+        "$_iso_prog" "$_iso_git_gitfile" >&2
       exit 2
     fi
     _iso_dup=0

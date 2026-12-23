@@ -874,6 +874,71 @@ fi
 timeout -k 5 10 rm -f -- "$R14_CACHE_MUTANT"
 assert_file_absent "$R14_CACHE_MUTANT" "round 14: bad-cache mutant removed"
 
+# --- Round 18: .git pointer content is not echoed; symlinked home login dirs
+# A .git file whose first line carries a marker word and points at a missing
+# directory must be refused without printing the pointer content.
+R18_GIT_MARKER="ISO_R18_GIT_SECRET_$$_$RANDOM"
+R18_GIT_WORK="$TEST_TMP/r18-git-marker-work"
+R18_GIT_MISSING="$TEST_TMP/$R18_GIT_MARKER-missing"
+R18_GIT_CMD_MARKER="$TEST_TMP/r18-git-marker-ran"
+timeout -k 5 10 mkdir -p "$R18_GIT_WORK"
+printf 'gitdir: %s\n' "$R18_GIT_MISSING" > "$R18_GIT_WORK/.git"
+timeout -k 5 10 rm -f -- "$R18_GIT_CMD_MARKER"
+OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R18_GIT_WORK" -- touch "$R18_GIT_CMD_MARKER" 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "round 18: missing .git pointer exits 2"
+assert_not_contains "$OUT" "$R18_GIT_MARKER" "round 18: .git pointer refusal does not leak file content"
+assert_file_absent "$R18_GIT_CMD_MARKER" "round 18: missing .git pointer: command never ran"
+
+# A home that is itself a symlink, with a login directory inside linking out,
+# is refused for --workdir, --rw and --ro through the normalized home list.
+# A mutant that drops that list must allow all three.
+R18_HOME_REAL="$TEST_TMP/r18-home-real"
+R18_HOME_LINK="$TEST_TMP/r18-home-link"
+R18_HOME_OUT="$TEST_TMP/r18-home-out"
+R18_HOME_WORK="$TEST_TMP/r18-home-work"
+timeout -k 5 10 mkdir -p "$R18_HOME_REAL" "$R18_HOME_OUT" "$R18_HOME_WORK"
+timeout -k 5 10 ln -s "$R18_HOME_REAL" "$R18_HOME_LINK"
+timeout -k 5 10 ln -s "$R18_HOME_OUT" "$R18_HOME_REAL/.config"
+for _r18_kind in workdir rw ro; do
+  case "$_r18_kind" in
+    workdir) _r18_args=(--workdir "$R18_HOME_LINK/.config" --) ;;
+    rw) _r18_args=(--workdir "$R18_HOME_WORK" --rw "$R18_HOME_LINK/.config" --) ;;
+    ro) _r18_args=(--workdir "$R18_HOME_WORK" --ro "$R18_HOME_LINK/.config" --) ;;
+  esac
+  OUT="$(HOME="$R18_HOME_LINK" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" "${_r18_args[@]}" true 2>&1)"; RC=$?
+  assert_exit_code "$RC" 2 "round 18: symlinked home login dir via $_r18_kind exits 2"
+done
+R18_HOME_MUTANT="$REPO_ROOT/scripts/isolated-run-r18-normhome-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R18_HOME_MUTANT"
+timeout -k 5 10 cp "$ISO" "$R18_HOME_MUTANT"
+timeout -k 5 10 sed -i 's#^    _iso_homes_norm+=("\$_iso_hn")$#    :#' "$R18_HOME_MUTANT"
+if timeout -k 5 10 cmp -s "$ISO" "$R18_HOME_MUTANT"; then
+  fail "round 18: normalized-home mutant did not change the script (anchor drifted)"
+else
+  timeout -k 5 10 bash -n "$R18_HOME_MUTANT" || fail "round 18: normalized-home mutant fails bash -n"
+  _r18_norm_allowed=1
+  for _r18_kind in workdir rw ro; do
+    case "$_r18_kind" in
+      workdir) _r18_args=(--workdir "$R18_HOME_LINK/.config" --) ;;
+      rw) _r18_args=(--workdir "$R18_HOME_WORK" --rw "$R18_HOME_LINK/.config" --) ;;
+      ro) _r18_args=(--workdir "$R18_HOME_WORK" --ro "$R18_HOME_LINK/.config" --) ;;
+    esac
+    HOME="$R18_HOME_LINK" PATH="$R3_PATH" timeout -k 5 30 bash "$R18_HOME_MUTANT" "${_r18_args[@]}" true >/dev/null 2>&1
+    _r18_mut_rc=$?
+    case "$_r18_mut_rc" in
+      0|97) ;;
+      *) _r18_norm_allowed=0 ;;
+    esac
+  done
+  if [ "$_r18_norm_allowed" -eq 1 ]; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "negative control: without the normalized home list the mutant still refused a symlinked home login dir"
+  fi
+fi
+timeout -k 5 10 rm -f -- "$R18_HOME_MUTANT"
+assert_file_absent "$R18_HOME_MUTANT" "round 18: normalized-home mutant removed"
+
 # --- Round 16: systemd user scope stops processes started inside -------------
 # Run isolated-run in a transient user scope, confirm the inner process holds
 # the workdir flock, stop the scope, and confirm the lock is released within
@@ -1923,12 +1988,14 @@ timeout -k 5 10 rm -f -- "$R14_NPM_MUTANT"
 timeout -k 5 10 rm -f -- "$R14_NPM_REDIRECT/r14-evil"
 assert_file_absent "$R14_NPM_MUTANT" "round 14: npm-cwd mutant removed"
 
-# Cache equal to .cargo itself must not expose credentials inside.
+# Cache equal to .cargo itself is refused outright; the command must not run.
+R14_CARGO_SELF_MARKER="$TEST_TMP/r14-cargo-self-marker"
+timeout -k 5 10 rm -f -- "$R14_CARGO_SELF_MARKER"
 OUT="$(env -u CARGO_HOME CARGO_TARGET_DIR="$FAKE_HOME/.cargo" HOME="$FAKE_HOME" \
-  timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
-  'test -e "$1/.cargo/credentials.d/creds.toml" && echo cred-visible || echo cred-hidden' _ "$FAKE_HOME" 2>&1)"; RC=$?
-assert_exit_code "$RC" 0 "round 14: .cargo cache refusal run inside succeeds"
-assert_contains "$OUT" "cred-hidden" "round 14: .cargo itself is not mounted writable (credentials hidden)"
+  timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- touch "$R14_CARGO_SELF_MARKER" 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "round 18: .cargo cache refusal exits 2"
+assert_contains "$OUT" "refus" "round 18: .cargo cache refusal prints a refusal"
+assert_file_absent "$R14_CARGO_SELF_MARKER" "round 18: .cargo cache refusal: command never ran"
 
 # --- Round 14: broken tool symlink is skipped (namespace) --------------------
 R14B_HOME="$TEST_TMP/r14-broken-home"

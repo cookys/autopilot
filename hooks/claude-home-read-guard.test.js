@@ -2898,3 +2898,102 @@ test('01MAFYD08M0SDPPTJMQZ045ZJD MUTANT: dropping the binary skip turns both all
     assert.equal(r2.stdout.trim(), 'DENY', 'mutant must deny the real PNG (fixed guard allows it)');
   } finally { fs.rmSync(mutantFile, { force: true }); }
 });
+
+// readgroup1224: a group (`{ ...; }`, `( ... )`) whose closer is followed by a pipe or an output redirect
+// hides its consumer from the per-segment judgment — `{ find <cfg>; } | xargs cat` used to slip through
+// with the wrapped find never judged. Every command inside such a group is composed; a group with nothing
+// after its closer decides exactly as before.
+test('group or subshell followed by a pipeline composes every command inside it', () => {
+  const cfg = `${home}/.claude`;
+  // Deny: the group's consumer turns the wrapped find into a composed read of the config dir.
+  for (const command of [
+    `{ find ${cfg} -name x; } | xargs cat`,
+    `( find ${cfg} -name x ) | xargs cat`,
+    `( { find ${cfg} -name x; } ) | xargs cat`,
+    `{ echo a; find ${cfg} -name x; } | xargs cat`,
+    `{ find ${cfg} -name x; } > out`,
+    `{ ls ${cfg}; } | xargs cat`,
+  ]) denied(call('Bash', { command }));
+  // Allow: an unfollowed group keeps today's verdict ...
+  allowed(call('Bash', { command: `{ find ${cfg} -name x; }` }));
+  allowed(call('Bash', { command: `{ find links -lname '/*' -print; }` }));
+  // ... and the allow-side shapes of the same fix.
+  allowed(call('Bash', { command: `( cd /fast/x && ls ) | head` }));
+  allowed(call('Bash', { command: `{ echo a; echo b; } | sort` }));
+  allowed(call('Bash', { command: `( git log --oneline ) | head -3` }));
+});
+
+// readgroup2-1224 follow-up: what follows the closer decides. Skippable between the closer and the
+// consumer: whitespace, a backslash-newline continuation and redirections (operator + target word) —
+// a real newline ends the command, and a stderr-only redirect consumes nothing.
+test('group closer: continuations and redirections decide composition precisely', () => {
+  const cfg = `${home}/.claude`;
+  // Deny: the consumer survives a line continuation and an input redirect before the pipe; a stderr
+  // redirect in front of the pipe does not hide the consumer either.
+  for (const command of [
+    `{ cat ${cfg}/settings.json; } \\
+| xargs cat`,
+    `{ cat ${cfg}/settings.json; } </dev/null | xargs cat`,
+    `( cat ${cfg}/settings.json ) 2>/dev/null | xargs cat`,
+  ]) denied(call('Bash', { command }));
+  // Allow: `( … ) 2>/dev/null` with nothing after it is not a consumer, and a real newline ends the
+  // command — `> new.log` on the next line is its own command, not the group's output redirect.
+  allowed(call('Bash', { command: `( cat ./plain.txt ) 2>/dev/null` }));
+  allowed(call('Bash', { command: `{ cat ./plain.txt; }\n> new.log` }));
+});
+
+// readgroup2-1224 follow-up: a `cd` in front of the group sets the directory the inner text runs in —
+// the group is judged against the cd-ed directory, not the original working directory.
+test('cd before a composed group is judged against the cd-ed directory', () => {
+  const elsewhere = path.join(temp, 'cd-away');
+  fs.mkdirSync(elsewhere, { recursive: true });
+  // Deny: the group reads the config dir relative to the home the cd moved to.
+  denied(call('Bash', { command: `cd ${home} && ( cat .claude/settings.json ) | head` }));
+  // Allow: from inside the home, a cd away takes the relative find out of the home.
+  allowed(call('Bash', { command: `cd ${elsewhere} && ( find . -type f ) | head` }, {}, home));
+});
+
+// readgroup2-1224 follow-up: each nested span text is judged once, so deep piped groups stay far under
+// the 5 s gate deadline (the re-judgment per nesting level ran 24 levels to ~7.5 s — the gate gave up
+// and allowed).
+test('deeply nested piped groups judge within the deadline and still deny', () => {
+  const cfg = `${home}/.claude`;
+  let command = `cat ${cfg}/settings.json`;
+  for (let i = 0; i < 40; i++) command = `( ${command} ) | head`;
+  const t0 = Date.now();
+  denied(call('Bash', { command }));
+  assert.ok(Date.now() - t0 < 1000, `40 piped levels must judge within 1 s, took ${Date.now() - t0} ms`);
+});
+
+test('readgroup1224 MUTANT: removing the composed-group pass turns the wrapped pipelines green', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const mutated = src.replace(
+    'for (const span of composedGroupSpans(command)) {',
+    'for (const span of []) { // MUTANT: composed-group pass removed');
+  assert.notEqual(mutated, src, 'mutation must hit');
+  const mutantFile = path.join(__dirname, `.chrg-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, mutated);
+  const env = {
+    PATH: process.env.PATH, HOME: home,
+    AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'),
+    AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd,
+  };
+  const run = (command) => spawnSync(process.execPath, [mutantFile], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd }),
+    encoding: 'utf8', timeout: 10000, env,
+  });
+  try {
+    const cfg = `${home}/.claude`;
+    // Without the pass these wrap-and-pipe shapes are never judged: they must go green, proving the
+    // deny column above is carried by the composed-group judgment this task adds.
+    for (const command of [
+      `{ find ${cfg} -name x; } | xargs cat`,
+      `( find ${cfg} -name x ) | xargs cat`,
+      `( { find ${cfg} -name x; } ) | xargs cat`,
+      `{ ls ${cfg}; } | xargs cat`,
+    ]) assert.equal(run(command).stdout.trim(), '', `mutant must allow where the fixed guard denies: ${command}`);
+    // The mutant stays a working guard: the unwrapped pipeline still denies without the new pass.
+    assert.notEqual(run(`find ${cfg} -name x | xargs cat`).stdout.trim(), '', 'mutant must still deny the unwrapped pipeline');
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+});

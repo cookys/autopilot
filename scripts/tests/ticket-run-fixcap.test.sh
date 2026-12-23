@@ -802,6 +802,10 @@ mkdir -p "$MUT_P4_DIR"
   cp "$REPO_ROOT/scripts/lane-pipe/common.sh" "$MUT_P4_DIR/common.sh"
   cp "$REPO_ROOT/scripts/lane-pipe/after-run.sh" "$MUT_P4_DIR/after-run.sh"
   cp "$REPO_ROOT/scripts/lane-pipe/pipe4.sh" "$MUT_P4_DIR/pipe4.sh"
+  # pipe4.sh sources ../lib/git-env-sanitize.sh relative to its own dir, so the
+  # mutant world needs that lib sibling or the copy dies on line 12.
+  mkdir -p "$TEST_TMP/lib"
+  cp "$REPO_ROOT/scripts/lib/git-env-sanitize.sh" "$TEST_TMP/lib/git-env-sanitize.sh"
 # Restore the one counting line the live wrapper deleted.
 python3 - "$MUT_P4_DIR/pipe4.sh" <<'PY'
 from pathlib import Path

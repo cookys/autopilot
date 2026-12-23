@@ -1103,7 +1103,9 @@ process.stdout.write('{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw
 BOARD
 cat > "$LQ_DIR/gitbin/git" <<GIT
 #!/usr/bin/env bash
-printf '%s\n' "\$*" >> "$LQ_DIR/git-calls"
+# git_env_sanitize's own \`rev-parse --local-env-vars\` probe is not a worktree
+# scan; keep it out of the log so the early-exit assertions still mean "no scan".
+[ "\$# \$1 \$2" = "2 rev-parse --local-env-vars" ] || printf '%s\n' "\$*" >> "$LQ_DIR/git-calls"
 exec /usr/bin/git "\$@"
 GIT
 chmod +x "$LQ_DIR/gitbin/git"

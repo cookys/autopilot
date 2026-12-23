@@ -33,7 +33,7 @@ const DEFAULT_REPS = 2;
 const DEFAULT_PARALLEL = 2;
 const SEED = 20261222;
 const DISPATCH_TIMEOUT_S = 1800;
-const EFFORT = 'high';
+const EFFORT = 'medium';
 const MAX_ATTEMPTS = 3;
 const ACCEPTANCE_TIMEOUT_S_DEFAULT = 300;
 const BWRAP_ENV_ALLOW = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ'];
@@ -532,6 +532,7 @@ async function runAttempt(ctx, cell, topic) {
     ];
     if (cell.group === 'kit') args.push('--role-kit', path.resolve(ctx.opts.kit));
     else if (cell.group === 'placebo') args.push('--role-kit', path.resolve(ctx.opts.placebo));
+    args.push('--no-campaign');
 
     const runsDir = path.join(ctx.out, 'rail-runs');
     const cellTmp = path.join(cellDir, 'tmp');

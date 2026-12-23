@@ -94,7 +94,10 @@ test('3 topics run: 18 cells, three arms identical except --role-kit, brief byte
       });
       for (const a of normalized) assert.deepStrictEqual(a, normalized[0]);
       assert.ok(normalized[0].includes('--timeout') && normalized[0][normalized[0].indexOf('--timeout') + 1] === '1800');
-      assert.strictEqual(normalized[0][normalized[0].indexOf('--effort') + 1], 'high');
+      assert.strictEqual(normalized[0][normalized[0].indexOf('--effort') + 1], 'medium');
+      assert.ok(['low', 'medium', 'xhigh'].includes(normalized[0][normalized[0].indexOf('--effort') + 1]), 'effort must be one of low/medium/xhigh');
+      assert.ok(normalized[0].includes('--no-campaign'));
+      assert.ok(normalized[0].indexOf('--no-campaign') > normalized[0].indexOf('--no-verify-tip'));
       assert.strictEqual(entries[0].prompt_sha, entries[1].prompt_sha);
       assert.ok(entries.every((e) => e.prompt_sha === entries[0].prompt_sha));
       for (const e of entries.filter((x) => x.group === 'none')) assert.ok(!e.argv.includes('--role-kit'));

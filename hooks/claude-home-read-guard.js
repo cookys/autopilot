@@ -927,6 +927,100 @@ function stdoutComposed(command) {
   }
   return false;
 }
+
+// A group (`{ ...; }` brace group, `( ... )` subshell) hides its inner commands from the per-segment
+// judgment: the pipe that consumes the group's stdout sits next to the group's CLOSER, never next to an
+// inner command, so `{ find x; } | xargs cat` and `( find x ) | xargs cat` judged the find uncomposed or
+// not at all (readgroup1224). A group is composed when its closer is followed by a pipe (`|`, `|&`) or an
+// output redirect (`>`, `>>`, `2>`, `&>` ...); a group nested inside a composed group inherits the outer
+// consumer (巢狀群組照樣往外看). Returns the [start, end) spans of composed groups over the raw text.
+// Quotes, escapes and comments follow the same rules as splitCommandsWithSeps; an unterminated group has
+// no closer and yields no span.
+function composedGroupSpans(src) {
+  const groups = [];
+  const stack = [];
+  let quote = ''; let escaped = false;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (escaped) { escaped = false; continue; }
+    if (c === '\\' && quote !== "'") { escaped = true; continue; }
+    if (quote) { if (c === quote) quote = ''; continue; }
+    if (c === "'" || c === '"') { quote = c; continue; }
+    // A `#` at the start of a word comments out the rest of the line: its pipes and braces are not commands.
+    if (c === '#' && (i === 0 || /\s/.test(src[i - 1]))) { while (i + 1 < src.length && src[i + 1] !== '\n') i++; continue; }
+    if (c === '{' || c === '(') { stack.push({ at: i, ch: c }); continue; }
+    if (c !== '}' && c !== ')') continue;
+    const open = stack[stack.length - 1];
+    if (!open || open.ch !== (c === '}' ? '{' : '(')) continue;
+    stack.pop();
+    // What follows the closer decides (readgroup2-1224 follow-up): skip past whitespace, backslash-newline
+    // continuations and redirections (operator + target word) — but a REAL newline ends the command, so
+    // `> new.log` on the next line is its own command and consumes nothing. Composed when a pipe, `&&` or
+    // `&` is reached, or when a STDOUT redirect (`>`, `>>`, `1>`, `&>`, `>|`) is among what was skipped;
+    // `2>`, `2>>`, `<`, `<<<` do not consume the group's stdout (`( … ) 2>/dev/null` alone is not composed).
+    // `&&`/`&` keep the treatment they already had; `; a | b` after a group starts a new command and does
+    // not consume this group's output.
+    let j = i + 1;
+    let stdoutRedir = false;
+    while (j < src.length) {
+      const c = src[j];
+      if (c === '\\' && src[j + 1] === '\n') { j += 2; continue; }
+      if (c === '\n') break;
+      if (/\s/.test(c)) { j++; continue; }
+      const op = /^(?:&>>?|\d*[<>]+[|&]?)/.exec(src.slice(j, j + 4));
+      if (!op) break;
+      if (!op[0].includes('<')) {
+        const fd = (op[0].match(/^\d+/) || [''])[0];
+        if (op[0][0] === '&' || fd === '' || fd === '1') stdoutRedir = true;
+      }
+      j += op[0].length;
+      // The redirect's target word: quoted chunks taken whole, otherwise chars up to whitespace or a
+      // command separator. Only wide enough to reach what follows the redirection.
+      while (j < src.length && ((/\s/.test(src[j]) && src[j] !== '\n') || (src[j] === '\\' && src[j + 1] === '\n'))) j++;
+      let q = '';
+      while (j < src.length) {
+        const w = src[j];
+        if (q) { if (w === '\\' && q === '"') { j += 2; continue; } if (w === q) q = ''; j++; continue; }
+        if (w === '"' || w === "'") { q = w; j++; continue; }
+        if (/\s/.test(w) || w === ';' || w === '|' || w === '&') break;
+        j++;
+      }
+    }
+    groups.push({ start: open.at, end: i + 1, composed: stdoutRedir || (j < src.length && (src[j] === '|' || src[j] === '&')) });
+  }
+  // Inherit outward-in: every group nested inside a composed group is judged by the outer consumer too.
+  for (;;) {
+    let changed = false;
+    for (const g of groups) {
+      if (g.composed) continue;
+      for (const h of groups) {
+        if (h !== g && h.composed && h.start < g.start && g.end < h.end) { g.composed = true; changed = true; break; }
+      }
+    }
+    if (!changed) break;
+  }
+  return groups.filter((g) => g.composed);
+}
+// The working directory a composed group's inner text is judged against: the `cd`s that precede the
+// group opener count too (`cd <home> && ( cat .claude/settings.json ) | head` reads the config dir
+// relative to the cd'd home, readgroup2-1224 follow-up). Mirrors the segment loop's own `cd` tracking:
+// expand the target against the running cwd, and a target landing on a protected config root decides
+// the directory outright. A target that cannot be resolved stays lexical through expand — the same
+// treatment plain commands already get.
+function cwdBeforeGroup(prefix, payload, homes) {
+  let cwd = payload.cwd || process.cwd();
+  let entered = null;
+  for (const part of splitCommandsWithSeps(prefix)) {
+    const ws = words(part.text);
+    if (ws[0] !== 'cd') continue;
+    const target = ws[1] === '--' ? ws[2] : ws[1];
+    if (!target) { cwd = realOrLexical(process.env.HOME || require('node:os').homedir()); continue; }
+    if (/^(?:&>>?|\d*>[>|]?|\d*<)/.test(target)) continue;
+    const p = expand(target, cwd);
+    if (configRoot(p, homes)) entered = p; else cwd = p;
+  }
+  return entered || cwd;
+}
 function globSegMatches(patSeg, literal) {
   if (patSeg === '**') return true;
   if (/[!+@]\(/.test(patSeg)) return true;
@@ -2113,6 +2207,31 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const hit = bashDecision(sub.text, payload, depth + 1, deadline);
         if (hit) return hit;
       }
+    }
+    // A group whose closer is followed by a pipe or output redirect hands EVERY command inside it to that
+    // consumer, but the per-segment sep shows the pipe next to the closer (`}`/`)`), never next to the
+    // inner command: `{ find x; } | xargs cat` and `( find x ) | xargs cat` slipped through (readgroup1224).
+    // Re-judge each composed group's inner text as its own command list with every segment composed
+    // (nested groups inherit the outer consumer, so their spans are returned too). Purely additive: the
+    // outer segments keep their own judgments below, and a group with nothing after its closer yields no
+    // span and decides exactly as before.
+    // Each span text is judged ONCE (readgroup2-1224 follow-up): an outer span's own recursion re-finds
+    // every nested span, and re-judging the same text once per nesting level ran 24 piped levels to
+    // ~7.5 s — past the 5 s gate deadline, where the gate gives up and allows. groupSeen remembers the
+    // depth a text was judged at; a repeat at the same or deeper depth decides identically and is
+    // skipped. Keyed by cwd (and script) because a `cd` in front of the group changes the directory the
+    // inner text is judged against — see cwdBeforeGroup.
+    const groupSeen = payload.groupSeen || (payload.groupSeen = new Map());
+    const groupHomes = protectedHomes();
+    for (const span of composedGroupSpans(command)) {
+      const inner = command.slice(span.start + 1, span.end - 1);
+      const cwd = cwdBeforeGroup(command.slice(0, span.start), payload, groupHomes);
+      const key = `${payload.scriptPath || ''}\0${cwd}\0${inner}`;
+      const seenAt = groupSeen.get(key);
+      if (seenAt !== undefined && seenAt <= depth + 1) continue;
+      groupSeen.set(key, depth + 1);
+      const hit = bashDecision(inner, { ...payload, cwd }, depth + 1, deadline, true);
+      if (hit) return hit;
     }
   }
   const homes = protectedHomes(); let cwd = payload.cwd || process.cwd(); let entered = null;

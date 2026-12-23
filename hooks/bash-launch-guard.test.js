@@ -29,7 +29,7 @@ function rmAll() { for (const d of made.splice(0)) fs.rmSync(d, { recursive: tru
 test.after(rmAll);
 process.on('exit', rmAll);
 
-function run(cmd, { shell = 'bash', extra = {}, env = {} } = {}) {
+function run(cmd, { extra = {}, env = {} } = {}) {
   const home = mk('blg-home-');
   const live = mk('blg-live-');
   // An ambient knob must not leak in: only the `env` argument may set it.
@@ -38,7 +38,6 @@ function run(cmd, { shell = 'bash', extra = {}, env = {} } = {}) {
   delete baseEnv.AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE;
   delete baseEnv.AUTOPILOT_BASH_GUARD_SHARED_RM_MODE;
   delete baseEnv.AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE;
-  delete baseEnv.AUTOPILOT_BASH_GUARD_ZSH_MODE;
   delete baseEnv.AUTOPILOT_BASH_GUARD_SECRET_MODE;
   delete baseEnv.AUTOPILOT_CONFIG_FILE;
   delete baseEnv.CLAUDE_CODE_TMPDIR;
@@ -49,7 +48,7 @@ function run(cmd, { shell = 'bash', extra = {}, env = {} } = {}) {
     }),
     encoding: 'utf8',
     env: {
-      ...baseEnv, HOME: home, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_BASH_GUARD_SHELL: shell, ...env,
+      ...baseEnv, HOME: home, AUTOPILOT_LIVE_DIR: live, ...env,
     },
   });
   let out = null;
@@ -67,84 +66,10 @@ function run(cmd, { shell = 'bash', extra = {}, env = {} } = {}) {
   };
 }
 
-// ---- Rule 3: zsh only, warn or auto-rewrite ----
-for (const cmd of ['git config a =b', 'echo foo ==x', 'curl https://x.test/a?b=1', 'ls /nonexistent-dir-blg/*.zzz', 'grep -r foo --include=*.zzz .']) {
-  test(`rule3 rewrites under zsh: ${cmd}`, () => {
-    const r = run(cmd, { shell: 'zsh' });
-    assert.strictEqual(r.decision, ''); // a rewrite never answers the permission prompt
-    assert.ok(r.updatedInput && r.updatedInput.command && r.updatedInput.command !== cmd);
-    assert.strictEqual(r.ctx, '');
-  });
-  test(`rule3 silent under bash: ${cmd}`, () => {
-    assert.doesNotMatch(run(cmd, { shell: 'bash' }).ctx, /zsh-expansion/);
-  });
-}
-for (const cmd of ["echo '=' x", 'echo "a = b"', 'echo foo = bar', '[ "$x" = y ]', 'test a = a', 'echo "a"=b', 'ls "$HOME"/projects/*', 'ls ~/.claude/*.json', 'ls $HOME/.claude/*.json', 'cd hooks && ls *.test.js', "bash -c 'ls /nonexistent-dir-blg/*.zzz'", "bash -c 'echo =x'", 'ls /*/*/*/*/*/*/*.zzqq', 'ls a*/b*/c*/d*/e*.zzqq', 'ls nonexistent-a*/b*.zzqq', 'ls /nonexistent-dir-blg/**/*.zzz', 'FOO=bar env', 'ls --color=auto', 'grep -E "[a-z]+" f', "ls '*.js'", 'echo $?', '[[ a == b ]] && echo y', 'echo $((1*2))', 'cat <<EOF\n= x\n*.zzz\nEOF', 'case $x in\n  *) echo y;;\nesac', 'case $x in a|*.zzq) echo y;; esac', 'x=*.zzq', 'export X=*.zzq; echo $X']) {
-  test(`rule3 silent under zsh: ${JSON.stringify(cmd)}`, () => {
-    assert.doesNotMatch(run(cmd, { shell: 'zsh' }).ctx, /zsh-expansion/);
-  });
-}
-test('heredoc in substitution is data (rule 3, zsh)', () => {
-  const r = run('git commit -m "$(cat <<\'EOF\'\nsee hooks/*.zzq and =x\nEOF\n)"', { shell: 'zsh' });
-  assert.doesNotMatch(r.ctx, /zsh-expansion/);
-});
-
-test('rule3 sees cd behind a leading redirect (no glob rewrite)', () => {
-  const r = run('>/dev/null cd hooks && ls /nonexistent-dir-blg/*.zzz', { shell: 'zsh' });
-  assert.strictEqual(r.updatedInput, null);
-});
-
-test('mode off silences the guard', () => {
-  assert.strictEqual(run('rm -rf "$D"').deny, true);
-  const r = run('rm -rf "$D"', { env: { AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE: 'off' } });
-  assert.strictEqual(r.deny, false);
-});
-
-test('rm-var warning (knob warn) merges with the wait advisory (no early return)', () => {
-  const r = run('rm -rf "$D"; tail -f /tmp/x.log', { env: { AUTOPILOT_BASH_GUARD_RMVAR_MODE: 'warn' } });
-  assert.match(r.ctx, /rm-var-target/);
-  assert.match(r.ctx, /foreground wait/);
-});
-
-// ---- Rule 10: zsh-only syntax is rejected before Claude Code's parser prompt ----
-for (const cmd of ['echo ${(L)e}', 'echo ${(j:,:)arr}', 'echo ${(s:/:)p}', 'ls *(.)', 'ls **/*(.om[1])', 'ls *(N)', 'cat =(ls)', 'diff =(a) =(b)', '"${(L)e}"']) {
-  test(`rule10 denies zsh-only syntax: ${cmd}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true);
-    assert.match(r.reason, /zsh-only-syntax/);
-    assert.match(r.reason, /zsh-only syntax \(/);
-    assert.match(r.reason, /cannot parse/);
-    assert.match(r.reason, /POSIX\/bash/);
-    assert.match(r.reason, /bash -c '\.\.\.'/);
-  });
-}
-for (const cmd of [
-  "cat <<'EOF'\nls *(.)\nEOF",
-  'cat <<EOF\n${(L)e}\nEOF',
-  "git commit -m \"$(cat <<'EOF'\nfix: deny ${(L)e} and *(.)\nEOF\n)\"",
-  'echo ok # ${(L)e}',
-]) {
-  test(`rule10 allows zsh syntax in heredoc data or comments: ${JSON.stringify(cmd)}`, () => {
-    assert.strictEqual(run(cmd).deny, false);
-  });
-}
-test('rule10 still denies zsh syntax after a heredoc', () => {
-  assert.strictEqual(run("cat <<'EOF'\nx\nEOF\necho ${(L)e}").deny, true);
-});
-test('rule10 knob warns or silences as configured', () => {
-  assert.strictEqual(run('echo ${(L)e}', { env: { AUTOPILOT_BASH_GUARD_ZSH_MODE: 'warn' } }).deny, false);
-  assert.match(run('echo ${(L)e}', { env: { AUTOPILOT_BASH_GUARD_ZSH_MODE: 'warn' } }).ctx, /zsh-only-syntax/);
-  assert.strictEqual(run('echo ${(L)e}', { env: { AUTOPILOT_BASH_GUARD_ZSH_MODE: 'off' } }).deny, false);
-  assert.doesNotMatch(run('echo ${(L)e}', { env: { AUTOPILOT_BASH_GUARD_ZSH_MODE: 'off' } }).ctx, /zsh-only-syntax/);
-  assert.strictEqual(run('echo ${(L)e}', { env: { AUTOPILOT_BASH_GUARD_ZSH_MODE: 'bogus' } }).deny, true); // garbage ⇒ deny
-});
-for (const cmd of ['echo ${e}', 'bash -c \'x=${(L)e}\'', "bash -c 'echo ${(L)e}'", "echo '${(L)e}'", 'echo ${e:-x}', 'echo ${#e}', 'echo ${e%%.*}', 'echo $(cmd)', 'diff <(a) <(b)', 'arr=(1 2)', 'echo $((1+2))', 'echo ${a[@]}', 'f() { :; }', '( cd x )', 'echo "*(note)"', 'grep "*(no)" f', 'git commit -m "fix *(more)"', 'echo "=(a)"']) {
-  test(`rule10 allows bash syntax and quoted data: ${cmd}`, () => {
-    assert.strictEqual(run(cmd).deny, false);
-  });
-}
-
 // ---- `$(…)` with parens / backticks / nesting in a heredoc body (commit & PR messages) ----
+// (the zsh-expansion rewrite assertions that shared these shapes are gone with that rule;
+//  what stays is the rm-var rule: a heredoc/commit-message body is DATA, a real recursive rm
+//  in a substitution still denies)
 const MSG2 = [
   "git commit -m \"$(cat <<'EOF'\nfix: avoid `rm -rf $D` (note)\nEOF\n)\"",
   "git commit -m \"$(cat <<'EOF'\nsubject\n\nrm -rf $D (see (a) and (b))\nEOF\n)\"",
@@ -155,9 +80,8 @@ const MSG2 = [
 ];
 for (const cmd of MSG2) {
   test(`parens/backticks in a heredoc inside $(…) are data: ${JSON.stringify(cmd).slice(0, 60)}`, () => {
-    const r = run(cmd, { shell: 'zsh' });
+    const r = run(cmd);
     assert.strictEqual(r.deny, false);
-    assert.doesNotMatch(r.ctx, /zsh-expansion/);
   });
 }
 test('a REAL rm-var match inside a substitution is still denied', () => {
@@ -208,114 +132,12 @@ function growthRatio(fn, build, n, iters = 1) {
 }
 
 
-const { globHasMatch } = require('../scripts/lib/bash-launch-rules.js');
-test('globHasMatch: matches, no-match, missing dir, expired deadline => null', () => {
-  const d = mk('blg-gm-');
-  fs.writeFileSync(path.join(d, 'a.zzq'), '');
-  fs.writeFileSync(path.join(d, '.hid'), '');
-  assert.strictEqual(globHasMatch(`${d}/*.zzq`, d, Date.now() + 1000), true);
-  assert.strictEqual(globHasMatch(`${d}/*.nope`, d, Date.now() + 1000), false);
-  assert.strictEqual(globHasMatch(`${d}/*`, d, Date.now() + 1000), true);
-  assert.strictEqual(globHasMatch('*.hid', d, Date.now() + 1000), false); // `*` skips dotfiles, like zsh
-  assert.strictEqual(globHasMatch('[a-b].zzq', d, Date.now() + 1000), true);
-  assert.strictEqual(globHasMatch(`${d}/nonexistent/*.x`, d, Date.now() + 1000), false);
-  assert.strictEqual(globHasMatch(`${d}/*.nope`, d, Date.now() - 1), null); // out of time => cannot tell
-});
-
 function wallMs(cmd) { // whole hook call, measured OUTSIDE the process
   const t0 = process.hrtime.bigint();
-  const r = run(cmd, { shell: 'zsh' });
+  const r = run(cmd);
   return { ms: Number(process.hrtime.bigint() - t0) / 1e6, r };
 }
 function bestWall(cmd, reps = 5) { return Math.min(...Array.from({ length: reps }, () => wallMs(cmd).ms)); }
-test('real hook under zsh: `ls <huge dir>/*` and `/*.zza` cost within 3x of the same call on a tiny dir (load-proof)', () => {
-  const big = mk('blg-big-');
-  for (let i = 0; i < 60000; i += 1) fs.closeSync(fs.openSync(path.join(big, `f${i}.txt`), 'w'));
-  const tiny = mk('blg-tiny-');
-  fs.closeSync(fs.openSync(path.join(tiny, 'f0.txt'), 'w'));
-  run('true', { shell: 'zsh' }); // warm the file cache / node
-  for (const suffix of ['*', '*.zza']) {
-    const base = bestWall(`ls ${tiny}/${suffix}`);
-    const cost = bestWall(`ls ${big}/${suffix}`);
-    assert.ok(cost < 3 * base + 20, `${suffix}: ${cost.toFixed(0)} ms on 60000 files vs ${base.toFixed(0)} ms on 1`);
-  }
-});
-slowTest('real hook under zsh: `ls <huge dir>/*` and `/*.zza` stay under 100 ms per call', () => {
-  const d = mk('blg-big-');
-  for (let i = 0; i < 60000; i += 1) fs.closeSync(fs.openSync(path.join(d, `f${i}.txt`), 'w'));
-  run('true', { shell: 'zsh' }); // warm the file cache / node
-  for (const cmd of [`ls ${d}/*`, `ls ${d}/*.zza`]) {
-    const best = Math.min(...[1, 2, 3].map(() => wallMs(cmd).ms));
-    assert.ok(best < 100, `${cmd.slice(0, 12)}… took ${best.toFixed(0)} ms`);
-  }
-});
-test('crafted quadratic input (`[a` x 25000): costs within 3x of a small one, zsh rule skipped, blocking rule still runs', () => {
-  const bomb = '[a'.repeat(25000);
-  const small = '[a'.repeat(100);
-  const { r } = wallMs(`ls ${bomb}`);
-  const base = bestWall(`ls ${small}`);
-  const cost = bestWall(`ls ${bomb}`);
-  assert.ok(cost < 3 * base + 20, `${cost.toFixed(0)} ms for 25000 units vs ${base.toFixed(0)} ms for 100`);
-  assert.doesNotMatch(r.ctx, /zsh-expansion/);
-  assert.strictEqual(run(`ls ${bomb}; rm -rf "$D"`, { shell: 'zsh' }).deny, true);
-});
-slowTest('crafted quadratic input (`[a` x 25000): still fast (< 100 ms)', () => {
-  const { ms } = wallMs(`ls ${'[a'.repeat(25000)}`);
-  assert.ok(ms < 100, `took ${ms.toFixed(0)} ms`);
-});
-test('a huge token is not judged (no warning, no cost)', () => {
-  assert.doesNotMatch(run(`ls /nonexistent-dir-blg/${'a'.repeat(600)}*.zzq`, { shell: 'zsh' }).ctx, /zsh-expansion/);
-});
-
-// Deterministic form of the glob cost bounds: count the directory reads the rule performs instead of timing
-// them. A load spike moves a clock, never a count. The absolute ceilings stay as opt-in @slow variants.
-const { detectZshExpansion } = require('../scripts/lib/bash-launch-rules.js');
-function countOpendirs(fn) {
-  const real = fs.opendirSync;
-  let n = 0;
-  fs.opendirSync = (...a) => { n += 1; return real.apply(fs, a); };
-  try { fn(); } finally { fs.opendirSync = real; }
-  return n;
-}
-test('positive control: a single-level glob in a fresh tmp dir does read it (the counter is live)', () => {
-  const d = mk('blg-pc-');
-  const opendirs = countOpendirs(() => { detectZshExpansion(`ls ${d}/*.zzq`, os.tmpdir()); });
-  assert.ok(opendirs >= 1, `${opendirs} directory reads: the rule no longer uses fs.opendirSync, the counts below prove nothing`);
-});
-test('deep globs read no directory at all (count-based, load-proof)', () => {
-  const opendirs = countOpendirs(() => {
-    detectZshExpansion('ls /*/*/*/*/*/*/*.zzqq', os.tmpdir());
-    detectZshExpansion('ls /*/*/* /*/*/*/* /*/*/*/*/* /*/*/*/*/*/* /*/*/*/*/*/*/*.zzqq', os.tmpdir());
-  });
-  assert.strictEqual(opendirs, 0, `${opendirs} directory reads for multi-level globs`);
-});
-test('single-level globs are capped at 3 directory reads per command (count-based, load-proof)', () => {
-  const globs = Array.from({ length: 8 }, () => '/*').join(' '); // each one matches, so the scan goes on to the next
-  const opendirs = countOpendirs(() => { detectZshExpansion(`ls ${globs}`, os.tmpdir()); });
-  assert.ok(opendirs >= 1 && opendirs <= 3, `${opendirs} directory reads for 8 single-level globs (want 1..3)`);
-});
-slowTest('deep glob is bounded (worst case stays fast)', () => {
-  const t0 = Date.now();
-  run('ls /*/*/*/*/*/*/*.zzqq', { shell: 'zsh' });
-  assert.ok(Date.now() - t0 < 1500);
-});
-
-// In-process timing of the rule itself (absolute form is opt-in; the default form above counts reads).
-slowTest('five deep globs cost < 200 ms in total', () => {
-  const t0 = Date.now();
-  const r = detectZshExpansion('ls /*/*/* /*/*/*/* /*/*/*/*/* /*/*/*/*/*/* /*/*/*/*/*/*/*.zzqq', os.tmpdir());
-  assert.ok(Date.now() - t0 < 200, `took ${Date.now() - t0} ms`);
-  assert.strictEqual(r, null);
-});
-test('five deep globs stay silent', () => {
-  assert.strictEqual(detectZshExpansion('ls /*/*/* /*/*/*/* /*/*/*/*/* /*/*/*/*/*/* /*/*/*/*/*/*/*.zzqq', os.tmpdir()), null);
-});
-test('only the first few globs per command are resolved (stay silent past the cap)', () => {
-  const r = detectZshExpansion('ls /* /* /* /* /nonexistent-dir-blg/*.zzq', os.tmpdir());
-  assert.strictEqual(r, null);
-  assert.ok(detectZshExpansion('ls /nonexistent-dir-blg/*.zzq', os.tmpdir()));
-});
-
 // ---- hard cost bounds (item: single glob lookups and crafted input) ----
 test('segments()/expandSegments() grow linearly: 16x the input costs < 64x the time (load-proof, deterministic)', () => {
   const { segments, expandSegments } = require('../scripts/lib/bash-launch-rules.js');
@@ -1355,7 +1177,6 @@ for (const cmd of ['systemctl --user cat x', 'systemctl show -p Environment x', 
     assert.strictEqual(off.ctx, '');
     assert.strictEqual(run(cmd, { env: { AUTOPILOT_BASH_GUARD_SECRET_MODE: 'invalid' } }).deny, true);
     assert.strictEqual(run(cmd, { extra: { agent_id: 'fake-child' } }).deny, true);
-    assert.strictEqual(run(cmd, { env: { AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE: 'off' } }).deny, false);
     const cfgFile = path.join(mk('blg-systemd-config-'), 'config.json');
     fs.writeFileSync(cfgFile, JSON.stringify({ depth0_delegate_gate: { secret_print: 'off' } }));
     assert.strictEqual(run(cmd, { env: { AUTOPILOT_CONFIG_FILE: cfgFile } }).deny, false);
@@ -1547,26 +1368,7 @@ function extractRewrite(text) {
 }
 
 test('P2 paste-ready rewrites: every changed rule emits a copyable rewrite that passes the guard', () => {
-  // 3. zsh-expansion (auto-rewrite)
-  {
-    const r = run('echo *.zzq_nonexistent_p2', { shell: 'zsh' });
-    assert.strictEqual(r.deny, false);
-    assert.strictEqual(r.decision, ''); // a rewrite never answers the permission prompt
-    assert.ok(r.updatedInput && r.updatedInput.command, `missing updatedInput.command in: ${JSON.stringify(r)}`);
-    assert.strictEqual(r.ctx, '');
-    const recheck = run(r.updatedInput.command, { shell: 'zsh' });
-    assert.strictEqual(recheck.deny, false);
-    assert.doesNotMatch(recheck.ctx, /zsh-expansion/);
-  }
-  // 4. zsh-only-syntax
-  {
-    const r = run('echo ${(L)e}');
-    assert.strictEqual(r.deny, true);
-    const rw = extractRewrite(r.reason);
-    assert.ok(rw, `missing rewrite in: ${r.reason}`);
-    assert.strictEqual(run(rw).deny, false, `rewrite still denied: ${rw}`);
-  }
-  // 5. rm-var-target (computable inline assignment + uncomputable fallback)
+  // 1. rm-var-target (computable inline assignment + uncomputable fallback)
   {
     const d = mk('blg-rmvar-');
     const r1 = run(`TARGET=${d}; rm -rf $TARGET`);
@@ -1580,7 +1382,7 @@ test('P2 paste-ready rewrites: every changed rule emits a copyable rewrite that 
     const rw2 = extractRewrite(r2.reason);
     assert.strictEqual(rw2, 'rm -r <literal path under the scratchpad>');
   }
-  // 6. subagent-rm-outside-scratch
+  // 2. subagent-rm-outside-scratch
   {
     const r = run('rm -rf /tmp/outside-scratch-p2', { extra: { agent_id: 'sub1', session_id: 'sid-p2' } });
     assert.strictEqual(r.deny, true);
@@ -1588,7 +1390,7 @@ test('P2 paste-ready rewrites: every changed rule emits a copyable rewrite that 
     assert.ok(rw, `missing rewrite in: ${r.reason}`);
     assert.strictEqual(run(rw, { extra: { agent_id: 'sub1', session_id: 'sid-p2' } }).deny, false, `rewrite still denied: ${rw}`);
   }
-  // 7. rm-shared-dir
+  // 3. rm-shared-dir
   {
     const shared = mk('blg-shared-');
     fs.chmodSync(shared, 0o777);
@@ -1598,23 +1400,6 @@ test('P2 paste-ready rewrites: every changed rule emits a copyable rewrite that 
     assert.ok(rw, `missing rewrite in: ${r.reason}`);
     assert.strictEqual(run(rw, { env: { AUTOPILOT_BASH_GUARD_SHARED_RM_MODE: 'deny' } }).deny, false, `rewrite still denied: ${rw}`);
   }
-});
-
-test('auto-rewrite: unquoted no-match glob under zsh returns updatedInput.command, no permission decision', () => {
-  const r = run('echo *.nonexistent_ext_xyz', { shell: 'zsh' });
-  assert.strictEqual(r.deny, false);
-  assert.strictEqual(r.decision, ''); // a rewrite never answers the permission prompt
-  assert.ok(r.updatedInput, 'expected updatedInput');
-  assert.strictEqual(r.updatedInput.command, "echo '*.nonexistent_ext_xyz'");
-  assert.strictEqual(r.ctx, '');
-});
-
-test('rewrite of a long command emits no note', () => {
-  const longTail = ' && echo ' + 'x'.repeat(900);
-  const cmd = 'echo *.nonexistent_ext_xyz' + longTail;
-  const r = run(cmd, { shell: 'zsh' });
-  assert.strictEqual(r.ctx, '');
-  assert.strictEqual(r.updatedInput && r.updatedInput.command, "echo '*.nonexistent_ext_xyz'" + longTail);
 });
 
 test('removed launch rules allow pkill, bare ls, and busy loop with empty output', () => {

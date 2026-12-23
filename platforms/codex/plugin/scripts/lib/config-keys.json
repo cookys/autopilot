@@ -1895,44 +1895,6 @@
       "type": "number"
     },
     {
-      "name": "depth0_delegate_gate.guarded_models",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": [
-        "fable",
-        "opus"
-      ],
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [],
-      "summary": "Model families the gate applies to.",
-      "type": "array"
-    },
-    {
-      "name": "depth0_delegate_gate.mode",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": "warn",
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE"
-      ],
-      "summary": "Reminder when the top-level session fires many read-class calls in a row: \"off\", \"warn\" or \"block\".",
-      "type": "enum",
-      "allowed": [
-        "off",
-        "warn",
-        "block"
-      ]
-    },
-    {
       "name": "depth0_delegate_gate.rm_var_target",
       "kind": "config_key",
       "audience": "user",
@@ -2017,27 +1979,6 @@
       ]
     },
     {
-      "name": "depth0_delegate_gate.zsh_syntax",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": "deny",
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_BASH_GUARD_ZSH_MODE"
-      ],
-      "summary": "What to do when a Bash command contains zsh-only parameter flags, glob qualifiers or =(...) temp-file process substitution; single-quoted text is ignored: values are deny, warn, off; default deny.",
-      "type": "enum",
-      "allowed": [
-        "deny",
-        "warn",
-        "off"
-      ]
-    },
-    {
       "name": "depth0_delegate_gate.secret_print",
       "kind": "config_key",
       "audience": "user",
@@ -2058,36 +1999,6 @@
         "warn",
         "off"
       ]
-    },
-    {
-      "name": "depth0_delegate_gate.threshold",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": 8,
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [],
-      "summary": "Consecutive read-class calls before the delegate reminder.",
-      "type": "number"
-    },
-    {
-      "name": "depth0_delegate_gate.wait_advice_every",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": 5,
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_DEPTH0_WAIT_ADVICE_EVERY"
-      ],
-      "summary": "Repeat interval of the foreground-wait advice.",
-      "type": "number"
     },
     {
       "name": "dirty_tree_reminder",
@@ -4235,18 +4146,6 @@
       "relates": []
     },
     {
-      "name": "AUTOPILOT_BASH_GUARD_SHELL",
-      "kind": "env",
-      "audience": "internal",
-      "class": "test_seam",
-      "default": null,
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
       "name": "AUTOPILOT_BLIND_DISCOVERY",
       "kind": "env",
       "audience": "internal",
@@ -4679,18 +4578,6 @@
       "default": null,
       "readers": [
         "scripts/probe-codex-postcompact-production.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_DEPTH0_GATE_DIR",
-      "kind": "env",
-      "audience": "internal",
-      "class": "path_seam",
-      "default": null,
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
       ],
       "doc": null,
       "relates": []
@@ -7204,21 +7091,6 @@
       "summary": "Environment override of depth0_delegate_gate.rm_wrapped; values are off, warn, deny (default deny); a garbage value maps to deny."
     },
     {
-      "name": "AUTOPILOT_BASH_GUARD_ZSH_MODE",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "depth0_delegate_gate.zsh_syntax"
-      ],
-      "summary": "Environment override of depth0_delegate_gate.zsh_syntax; values are off, warn, deny (default deny); a garbage value maps to deny."
-    },
-    {
       "name": "AUTOPILOT_BASH_GUARD_SECRET_MODE",
       "kind": "env",
       "audience": "user",
@@ -7734,36 +7606,6 @@
         "cost_tracker.context_clear_pct"
       ],
       "summary": "Environment override of cost_tracker.context_clear_pct."
-    },
-    {
-      "name": "AUTOPILOT_DEPTH0_DELEGATE_GATE_MODE",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "depth0_delegate_gate.mode"
-      ],
-      "summary": "Environment override of depth0_delegate_gate.mode; a garbage value maps to warn."
-    },
-    {
-      "name": "AUTOPILOT_DEPTH0_WAIT_ADVICE_EVERY",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "depth0_delegate_gate.wait_advice_every"
-      ],
-      "summary": "Environment override of depth0_delegate_gate.wait_advice_every."
     },
     {
       "name": "AUTOPILOT_DIRTY_TREE_INTERVAL_MINUTES",

@@ -1879,7 +1879,7 @@ test('offload remote failure: terminal state without the receipt pair refuses of
 // needed — and the refusal carries the remote's reason.
 test('offload remote failure: a declined receipt refuses immediately with the remote reason', { timeout: 90000 }, () => {
   const dir = mk('offload-declined-');
-  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch', receiptStatus: 'declined', pollInterval: 1, terminalState: 'declined' });
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch', receiptStatus: 'declined', pollInterval: 1, terminalState: 'running' });
   const { env, w, cloneRepo } = fx;
   const started = Date.now();
   const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-declined');
@@ -2022,7 +2022,7 @@ test('offload parse: a receipt line in a body-field comment is accepted', { time
 // trailing sha=/log=) ends the wait, as the wait's own declined test allows.
 test('offload remote failure: a declined receipt ending at end-of-line refuses immediately', { timeout: 90000 }, () => {
   const dir = mk('offload-declined-eol-');
-  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch', receiptStatus: 'declined', pollInterval: 1, terminalState: 'declined', declinedAtEol: true });
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch', receiptStatus: 'declined', pollInterval: 1, terminalState: 'running', declinedAtEol: true });
   const { env, cloneRepo } = fx;
   const started = Date.now();
   const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-declined-eol');

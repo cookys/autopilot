@@ -49,6 +49,97 @@
   },
   "entries": [
     {
+      "name": "AUTOPILOT_ISOLATED",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/isolated-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to 1 inside a scripts/isolated-run.sh namespace; a nested call proceeds without re-wrapping only when the marker file and PID-namespace checks also pass."
+    },
+    {
+      "name": "AUTOPILOT_ISO_HIDE_ROOTS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/isolated-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Colon-separated roots to mask with an empty tmpfs before restoring the workdir, git dirs, and caches (same effect as --hide-root)."
+    },
+    {
+      "name": "AUTOPILOT_ISO_TEST_HIDE_CHANNELS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/isolated-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Colon-separated extra host directories to cover with an empty tmpfs inside isolated-run.sh's namespace; test-only seam for asserting service-channel hiding."
+    },
+    {
+      "name": "AUTOPILOT_ISO_MARKER",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/isolated-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path of the per-run marker file inside the private /tmp; nested isolated-run.sh calls verify its content against AUTOPILOT_ISO_TOKEN."
+    },
+    {
+      "name": "AUTOPILOT_ISO_OUTER_PIDNS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/isolated-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "PID namespace id recorded by the outer isolated-run.sh run; a nested call only skips re-wrapping when its own PID namespace differs."
+    },
+    {
+      "name": "AUTOPILOT_ISO_TMP_PARENT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/isolated-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Parent directory for the private /tmp allocated by isolated-run.sh (falls back to $TMPDIR, then /tmp)."
+    },
+    {
+      "name": "AUTOPILOT_ISO_TOKEN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/isolated-run.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Per-run token written into the private-/tmp marker file; verified by nested isolated-run.sh calls before skipping the re-wrap."
+    },
+    {
       "name": "AUTOPILOT_FLEET_STATE_DIR",
       "kind": "env",
       "audience": "internal",

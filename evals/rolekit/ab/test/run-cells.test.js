@@ -385,6 +385,102 @@ test('infra classification: committed cells with gateway stderr stay valid; stru
   } finally { rm(fx.root); }
 });
 
+const topicBase = (fx) => ({
+  id: 't1', task_id: 't1-task', repo: 'r',
+  base_sha: fx.repoInfo.baseSha, solution_sha: fx.repoInfo.solutionSha,
+  test_files: ['test.js'], acceptance: ['node test.js'],
+  brief: 't1.md', brief_sha256: sha256(Buffer.from('topic_id: t1\nFix the bug in the repo.\n')),
+});
+
+test('loadTopics: acceptance 參數陣列（select-topics 格式）載入成功並轉成單引號命令', () => {
+  const fx = makeFixture({ topicIds: ['t1'] });
+  try {
+    const t = { ...topicBase(fx), acceptance: [['node', '--test', 'a.test.js'], ['node', '--test', 'b test.js']] };
+    const file = path.join(fx.root, 'topics-array.json');
+    fs.writeFileSync(file, JSON.stringify({ topics: [t] }, null, 2));
+    const loaded = rc.loadTopics({
+      topics: file, repos: { r: fx.repoDir }, briefs: fx.briefsDir,
+      dispatch: fx.dispatch, kit: fx.kitDir, placebo: fx.placeboDir,
+      model: 'm', runner: 'local', reps: 1, parallel: 1, out: path.join(fx.root, 'out'),
+    }, fx.env);
+    assert.deepStrictEqual(loaded.topics[0].acceptance, ["'node' '--test' 'a.test.js'", "'node' '--test' 'b test.js'"]);
+  } finally { rm(fx.root); }
+});
+
+test('loadTopics: acceptance 參數陣列轉出的命令真的能執行，含空白與單引號的參數原樣傳到程式', () => {
+  const fx = makeFixture({ topicIds: ['t1'] });
+  try {
+    fs.writeFileSync(path.join(fx.repoDir, 'echo-args.js'),
+      "const fs = require('fs'); fs.writeFileSync(process.env.RK_ARGV_OUT, JSON.stringify(process.argv.slice(2)));\n");
+    const echoArgs = path.join(fx.repoDir, 'echo-args.js');
+    const t = {
+      ...topicBase(fx),
+      acceptance: [['node', echoArgs, 'hello world', "it's", "a b'c", '']],
+    };
+    const file = path.join(fx.root, 'topics-argv.json');
+    fs.writeFileSync(file, JSON.stringify({ topics: [t] }, null, 2));
+    const loaded = rc.loadTopics({
+      topics: file, repos: { r: fx.repoDir }, briefs: fx.briefsDir,
+      dispatch: fx.dispatch, kit: fx.kitDir, placebo: fx.placeboDir,
+      model: 'm', runner: 'local', reps: 1, parallel: 1, out: path.join(fx.root, 'out'),
+    }, fx.env);
+    const [cmd] = loaded.topics[0].acceptance;
+    const outFile = path.join(fx.root, 'argv.json');
+    const r = cp.spawnSync('/bin/sh', ['-c', cmd], {
+      cwd: fx.repoDir, env: { ...process.env, RK_ARGV_OUT: outFile }, encoding: 'utf8',
+    });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(outFile, 'utf8')), ['hello world', "it's", "a b'c", '']);
+  } finally { rm(fx.root); }
+});
+
+test('loadTopics: 空陣列與含非字串元素的 acceptance 陣列照舊拒絕', () => {
+  const fx = makeFixture({ topicIds: ['t1'] });
+  try {
+    for (const [idx, acceptance] of [[[[]]], [['node', 1]], [['node', null]], [['node', {}]]].entries()) {
+      const t = { ...topicBase(fx), acceptance };
+      const file = path.join(fx.root, `topics-bad-${idx}.json`);
+      fs.writeFileSync(file, JSON.stringify({ topics: [t] }, null, 2));
+      assert.throws(
+        () => rc.loadTopics({
+          topics: file, repos: { r: fx.repoDir }, briefs: fx.briefsDir,
+          dispatch: fx.dispatch, kit: fx.kitDir, placebo: fx.placeboDir,
+          model: 'm', runner: 'local', reps: 1, parallel: 1, out: path.join(fx.root, 'out'),
+        }, fx.env),
+        /acceptance entry must be a command string/, JSON.stringify(acceptance));
+    }
+  } finally { rm(fx.root); }
+});
+
+test('loadTopics: select-topics 輸出格式的小樣本（參數陣列 acceptance + brief 物件）能走完載入', () => {
+  const fx = makeFixture({ topicIds: ['t1'] });
+  try {
+    const t = {
+      id: 'r:t1-task', task_id: 't1-task', repo: 'r',
+      base_sha: fx.repoInfo.baseSha, solution_sha: fx.repoInfo.solutionSha,
+      test_files: ['test.js'],
+      acceptance: [['node', '--test', 'test.js']],
+      brief: { path: 't1.md', sha256: sha256(Buffer.from('topic_id: t1\nFix the bug in the repo.\n')) },
+      changed_files: 2, changed_lines: 2, total_changed_lines: 4,
+      failure_kinds: ['verify_failed'], exit_codes: { base: 1, solution: [0, 0] },
+    };
+    const file = path.join(fx.root, 'topics-select.json');
+    fs.writeFileSync(file, JSON.stringify({
+      selection_rule_version: 2, topics: [t], eliminated: [], elimination_stats: {},
+      stage_counts: {}, unverified_candidates: 0,
+    }, null, 2));
+    const loaded = rc.loadTopics({
+      topics: file, repos: { r: fx.repoDir }, briefs: fx.briefsDir,
+      dispatch: fx.dispatch, kit: fx.kitDir, placebo: fx.placeboDir,
+      model: 'm', runner: 'local', reps: 1, parallel: 1, out: path.join(fx.root, 'out'),
+    }, fx.env);
+    assert.strictEqual(loaded.topics.length, 1);
+    assert.strictEqual(loaded.topics[0].id, 'r:t1-task');
+    assert.deepStrictEqual(loaded.topics[0].acceptance, ["'node' '--test' 'test.js'"]);
+    assert.strictEqual(loaded.topics[0].brief_path, path.join(fx.briefsDir, 't1.md'));
+  } finally { rm(fx.root); }
+});
+
 test('missing manifest marks all three arms invalid with kit_loaded false; present manifests stay valid', async () => {
   const fx = makeFixture({ topicIds: ['m1', 'm2'] });
   try {

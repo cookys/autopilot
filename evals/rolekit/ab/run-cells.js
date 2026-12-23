@@ -187,6 +187,10 @@ function loadTopics(opts, env) {
     if (!Array.isArray(t.acceptance)) throw refusal(`topic ${t.id} acceptance must be an array`);
     const acceptance = t.acceptance.map((a) => {
       if (typeof a === 'string' && a.length) return a;
+      if (Array.isArray(a)) {
+        if (!a.length || !a.every((x) => typeof x === 'string')) throw refusal(`topic ${t.id} acceptance entry must be a command string`);
+        return a.map((x) => `'${x.replace(/'/g, `'\\''`)}'`).join(' ');
+      }
       if (a && typeof a === 'object') { const c = a.cmd || a.command || a.run; if (typeof c === 'string' && c.length) return c; }
       throw refusal(`topic ${t.id} acceptance entry must be a command string`);
     });

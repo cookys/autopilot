@@ -11,21 +11,25 @@ qualify_stage_credential() {
   local real_sha=""
   local staged_sha=""
 
+  # A missing source is a no-op before any guard, hash, plan check or copy:
+  # API-key-only hosts have no credential files and recipes call this
+  # unconditionally, so it must return 0 silently.
+  if [ ! -f "$real_file" ]; then
+    return 0
+  fi
+
   # Kimi account login (credentials/ or oauth/ under .kimi-code) holds a
   # refreshable credential that rotates on every use; a staged copy can
   # invalidate the original. Refuse in plan and execute alike, with the same
   # reason as cleanroom-launch.sh's copy_runner_credentials. Config/device
-  # files under .kimi-code still stage via qualify_stage_identity.
-  case "$real_file" in
+  # files under .kimi-code still stage via qualify_stage_identity. The "/"
+  # prefix also catches relative paths like .kimi-code/credentials/...
+  case "/$real_file" in
     */.kimi-code/credentials/*|*/.kimi-code/oauth/*)
       echo "kimi 帳號登入的副本可能弄失效正本，隔離環境暫不支援（見 docs/dev/login-copies.md）" >&2
       return 1
       ;;
   esac
-
-  if [ ! -f "$real_file" ]; then
-    return 0
-  fi
 
   real_sha="$(sha256sum -- "$real_file" | awk '{print $1}')"
 

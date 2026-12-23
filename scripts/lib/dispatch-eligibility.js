@@ -58,6 +58,7 @@ function findLibDir(start) {
 const libDir = findLibDir(__dirname)
 const { hasWait, notDispatchable, pinnedToOtherSeat } = require(path.join(libDir, 'dispatch-skip.js'))
 const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
+const { isRefillOptedIn, isLiveService } = require(path.join(libDir, 'refill-optin.js'))
 
 function rowTitleReason(r) {
   const title = String(r.title || '').trim()
@@ -92,6 +93,45 @@ function eligibilityVerdict(row, ctx) {
       ...(skip.size !== undefined ? { size: skip.size } : {}),
       ...(skip.ageMin !== undefined ? { ageMin: skip.ageMin } : {}),
     }
+  }
+  // ---- auto-refill opt-in (Fleet-Task 01MAF6JC0RNHA6TMDY6MF16KK9) ---------------------------------
+  // Runs LAST: only a row that passes every other judgment is charged with
+  // these. Manual (--task + --manual) callers pass ctx.manual and skip all
+  // three. The mark is decided ONLY from the queue row's refill_ok field and
+  // the local list (refill-optin.js); task show is never consulted to find a
+  // mark. c.optin is { list, show } — show(row) returns the `fleet task show`
+  // row when a MARKED row still needs its body for the live_service check
+  // (the caller owns the I/O; null = unreadable).
+  // ctx.approvals(row) returns { status: 'ok', approvals: [...] } or
+  // { status: 'unreadable' }. Unmarked rows make no show/approvals calls.
+  if (!c.manual) {
+    if (!c.optin) return { ok: false, reason: 'no_refill_optin' } // fail closed: no opt-in evidence
+    if (!isRefillOptedIn(row, c.optin.list)) {
+      return { ok: false, reason: 'no_refill_optin' }
+    }
+    let effRow = row
+    let shown = null
+    // The queue row carries only the title; body / done_when live in `task
+    // show`. A marked row always reads `task show` when the caller provides
+    // it, so the live_service and approval judgments see the full row; an
+    // unreadable or unparseable show refuses as show_unreadable.
+    if (c.optin.show) {
+      try { shown = c.optin.show(row) } catch { shown = null }
+      if (!shown || typeof shown !== 'object' || Array.isArray(shown)) {
+        return { ok: false, reason: 'show_unreadable' }
+      }
+      effRow = { ...shown, ...effRow }
+    }
+    if (typeof c.approvals === 'function') {
+      const res = c.approvals(effRow)
+      if (!res || res.status !== 'ok') return { ok: false, reason: 'approvals_unreadable' }
+      if (Array.isArray(res.approvals) && res.approvals.length > 0) {
+        return { ok: false, reason: 'has_go_approval' }
+      }
+    }
+    // Check the queue row and `task show` separately: an empty-string or null
+    // field on the queue row must not hide a live_service body from `show`.
+    if (isLiveService(row) || (shown && isLiveService(shown))) return { ok: false, reason: 'live_service' }
   }
   return { ok: true }
 }

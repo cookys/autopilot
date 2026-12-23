@@ -102,6 +102,7 @@ if [ "${FAKE_SWEEP:-0}" = "1" ]; then
     'directory --local') printf 'alpha state=live\n' ;;
     'whoami ') printf '  ns/box/alpha\n' ;;
     'task show') printf '{"id":"%s","assignee":{"member":"alpha"},"state":"open"}\n' "$3" ;;
+    'task approvals') printf '{"approvals":[]}\n' ;;
     'tasks --assignee') cat "$FAKE_DIR/queue" ;;
     'child live') printf '{"seats":[]}\n' ;;
     *) exit 1 ;;
@@ -116,7 +117,7 @@ chmod +x "$FAKE_DIR/fleet"
 SWEEP_STATE="$T_ROOT/sweep-state"; mkdir -p "$SWEEP_STATE"
 RUNS_EMPTY="$T_ROOT/runs-empty"; mkdir -p "$RUNS_EMPTY"
 printf "alpha\t%s\n" "$TEST_TMP/repo" > "$SWEEP_STATE/refill-sweep-seats.tsv"
-printf '[{"task_id":"%s","state":"open","priority":"P1","title":"direct lane in flight"}]\n' "$TASK" > "$FAKE_DIR/queue"
+printf '[{"task_id":"%s","state":"open","priority":"P1","title":"direct lane in flight","refill_ok":true}]\n' "$TASK" > "$FAKE_DIR/queue"
 cat > "$FAKE_DIR/dispatch-refill.sh" <<'REFILL'
 #!/usr/bin/env bash
 echo "refill: NOT expected to be called in a dry run" >&2

@@ -13202,6 +13202,19 @@
       "summary": "Fleet-wide cap on active digest:<task-id> fleet locks that refill-sweep.sh counts per machine before dispatching more work."
     },
     {
+      "name": "AUTOPILOT_REFILL_OK_FILE",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": null,
+      "readers": [
+        "scripts/lib/refill-optin.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Overrides the transitional refill opt-in list file (<state dir>/refill-ok.tsv) read by automatic refill entries until the fleet refill_ok field ships; unset uses the state-dir default."
+    },
+    {
       "name": "AUTOPILOT_REFILL_PER_SEAT",
       "kind": "env",
       "audience": "user",

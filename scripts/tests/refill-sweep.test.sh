@@ -34,6 +34,7 @@ case "$1 $2" in
   'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
 FLEET
@@ -65,7 +66,7 @@ process.exit(0);
 CHECK
 export REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js"
 cat > "$FAKE_DIR/queue" <<'QUEUE'
-[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"first"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P2","title":"second"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P3","title":"third"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","waiting_on":"dependency","title":"blocked"}]
+[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"first","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P2","title":"second","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P3","title":"third","refill_ok":true},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","waiting_on":"dependency","title":"blocked","refill_ok":true}]
 QUEUE
 make_locks() {
   node -e 'for(let i=0;i<Number(process.argv[1]);i++) console.log(JSON.stringify({name:"digest:"+String(i).padStart(26,"0"),state:"ACTIVE",holder:"other-courier"}));' "$1" > "$FAKE_DIR/locks"
@@ -135,6 +136,7 @@ case "$1 $2" in
   'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') case "$3" in 01E1E1E1E1E1E1E1E1E1E1E1E1) printf '{"assignee":{"member":"beta"}}\n' ;; *) printf '{"assignee":{"member":"alpha"}}\n' ;; esac ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
 FLEET
@@ -159,6 +161,7 @@ case "$1 $2" in
   'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
 FLEET
@@ -211,7 +214,7 @@ git -C "$TEST_TMP/wt" -c user.name=t -c user.email=t commit -q --allow-empty -m 
 node -e '
   const fs = require("fs");
   const q = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-  q.push({ task_id: process.argv[2], state: "open", priority: "P1", title: "running-signal ticket" });
+  q.push({ task_id: process.argv[2], state: "open", priority: "P1", title: "running-signal ticket", refill_ok: true });
   fs.writeFileSync(process.argv[1], JSON.stringify(q) + "\n");
 ' "$FAKE_DIR/queue" "$TICKET"
 make_locks 0
@@ -277,6 +280,7 @@ case "$1 $2" in
   'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') cat "$FAKE_DIR/show" ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
 FLEET
@@ -307,6 +311,7 @@ case "$1 $2" in
   'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') cat "$FAKE_DIR/show" ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
 FLEET
@@ -332,6 +337,7 @@ case "$1 $2" in
   'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') printf 'read\n' >> "$FAKE_DIR/show-reads"; cat "$FAKE_DIR/show" ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
 FLEET
@@ -354,7 +360,8 @@ assert_eq "$(wc -l < "$FAKE_DIR/show-reads" | tr -d ' ')" '3' 'case11: manifest 
 rm -f "$RUNS/r-mfst.manifest.json"
 # Restore the single-seat map the cases below (and the lock-contention case) expect.
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
-rm -f "$FAKE_DIR/show" "$FAKE_DIR/show-reads"
+rm -f "$FAKE_DIR/show-reads"
+printf '{"assignee":{"member":"alpha"}}\n' > "$FAKE_DIR/show"
 # 12. live fleet child: lane.sh registered the lane with `fleet child start --task <id>` from
 # another clone, so this repo's manifests and worktrees cannot see it; the child record must keep
 # the ticket out of the candidates. Negative control: remove the live_child_hit call from the
@@ -366,7 +373,7 @@ printf '{"seats":[{"seat":"ns/box/alpha","live":1,"children":[{"child_id":"lane-
 node -e '
   const fs = require("fs");
   const q = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-  q.push({ task_id: process.argv[2], state: "open", priority: "P1", title: "live-child ticket" });
+  q.push({ task_id: process.argv[2], state: "open", priority: "P1", title: "live-child ticket", refill_ok: true });
   fs.writeFileSync(process.argv[1], JSON.stringify(q) + "\n");
 ' "$FAKE_DIR/queue" "$CHILD_TICKET"
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
@@ -413,7 +420,7 @@ printf 'alpha\t%s\n' "$BRANCH_REPO" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.t
 node -e '
   const fs = require("fs");
   const q = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-  q.push({ task_id: process.argv[2], state: "open", priority: "P1", title: "auto-branch ticket" });
+  q.push({ task_id: process.argv[2], state: "open", priority: "P1", title: "auto-branch ticket", refill_ok: true });
   fs.writeFileSync(process.argv[1], JSON.stringify(q) + "\n");
 ' "$FAKE_DIR/queue" "$AUTOBRANCH_TICKET"
 make_locks 0
@@ -449,7 +456,7 @@ printf 'alpha\t%s\n' "$BRANCH_REPO" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.t
 node -e '
   const fs = require("fs");
   const q = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-  q.push({ task_id: process.argv[2], state: "open", priority: "P1", title: "auto-branch tag-shadow ticket" });
+  q.push({ task_id: process.argv[2], state: "open", priority: "P1", title: "auto-branch tag-shadow ticket", refill_ok: true });
   fs.writeFileSync(process.argv[1], JSON.stringify(q) + "\n");
 ' "$FAKE_DIR/queue" "$AUTOBRANCH_TICKET"
 make_locks 0
@@ -463,7 +470,7 @@ node -e '
   const q = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).filter(r => r.task_id !== process.argv[2]);
   fs.writeFileSync(process.argv[1], JSON.stringify(q) + "\n");
 ' "$FAKE_DIR/queue" "$AUTOBRANCH_TICKET"
-printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"first"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P2","title":"second"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P3","title":"third"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","waiting_on":"dependency","title":"blocked"}]' > "$FAKE_DIR/queue"
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"first","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P2","title":"second","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P3","title":"third","refill_ok":true},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","waiting_on":"dependency","title":"blocked","refill_ok":true}]' > "$FAKE_DIR/queue"
 # 14b. An empty child list is a real read, not an unread one: the one-read-per-sweep contract holds
 # even when no seat has a live child. Negative control: revert read_live_children to the
 # `[ -z "$live_child_ids" ] || return 0` guard and this goes red (three reads instead of one).
@@ -478,12 +485,14 @@ case "$1 $2" in
   'child live') printf 'childlive\n' >> "$FAKE_DIR/child-reads"; cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') printf 'read\n' >> "$FAKE_DIR/show-reads"; cat "$FAKE_DIR/show" ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
 FLEET
 chmod +x "$FAKE_DIR/fleet"
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
-rm -f "$FAKE_DIR/child-live" "$FAKE_DIR/show"
+rm -f "$FAKE_DIR/child-live"
+printf '{"assignee":{"member":"alpha"}}\n' > "$FAKE_DIR/show"
 : > "$FAKE_DIR/child-reads"; : > "$FAKE_DIR/show-reads"
 make_locks 0
 board_live 0
@@ -502,6 +511,7 @@ case "$1 $2" in
   'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
 FLEET
@@ -520,7 +530,7 @@ exec 8>&-
 # Queue exclusions are based on the queue rows, including an unfinished child.
 make_locks 0
 cat > "$FAKE_DIR/queue" <<'QUEUE'
-[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","task_class":"subagent","title":"subagent"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","task_class":"chat","title":"chat"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"-- bad"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","title":"Escalation: template"},{"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"open","title":"wait","wait_opened_at_ms":1},{"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","title":"failed","comments":[{"text":"[fail: engine]"}]},{"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","title":"parent"},{"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"running","parent_task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","title":"child"},{"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"open","title":"normal one"},{"task_id":"01KKKKKKKKKKKKKKKKKKKKKKKK","state":"open","title":"normal two"},{"task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","state":"open","title":"umbrella parent"},{"task_id":"01MMMMMMMMMMMMMMMMMMMMMMMM","state":"done","parent_task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","title":"umbrella child"},{"task_id":"01PPPPPPPPPPPPPPPPPPPPPPPP","state":"task_accepted","title":"normal P"},{"task_id":"01QQQQQQQQQQQQQQQQQQQQQQQQ","state":"accepted","title":"normal Q"},{"task_id":"01RRRRRRRRRRRRRRRRRRRRRRRR","state":"result_reported","title":"normal R"}]
+[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","task_class":"subagent","title":"subagent","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","task_class":"chat","title":"chat","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"-- bad","refill_ok":true},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","title":"Escalation: template","refill_ok":true},{"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"open","title":"wait","wait_opened_at_ms":1,"refill_ok":true},{"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","title":"failed","comments":[{"text":"[fail: engine]"}],"refill_ok":true},{"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","title":"parent","refill_ok":true},{"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"running","parent_task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","title":"child","refill_ok":true},{"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"open","title":"normal one","refill_ok":true},{"task_id":"01KKKKKKKKKKKKKKKKKKKKKKKK","state":"open","title":"normal two","refill_ok":true},{"task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","state":"open","title":"umbrella parent","refill_ok":true},{"task_id":"01MMMMMMMMMMMMMMMMMMMMMMMM","state":"done","parent_task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","title":"umbrella child","refill_ok":true},{"task_id":"01PPPPPPPPPPPPPPPPPPPPPPPP","state":"task_accepted","title":"normal P","refill_ok":true},{"task_id":"01QQQQQQQQQQQQQQQQQQQQQQQQ","state":"accepted","title":"normal Q","refill_ok":true},{"task_id":"01RRRRRRRRRRRRRRRRRRRRRRRR","state":"result_reported","title":"normal R","refill_ok":true}]
 QUEUE
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"startable":6' 'parents and normal tickets remain startable'
@@ -547,7 +557,7 @@ make_locks 0
 board_live 0
 # A. an unclaimed queued ticket is a candidate, counted startable, ordered by priority before the
 #    lower-priority open ticket.
-printf '%s\n' "[{\"task_id\":\"$QUEUED_PICK\",\"state\":\"queued\",\"priority\":\"P0\",\"title\":\"queued-pick\"},{\"task_id\":\"$OPEN_PICK\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"open-pick\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$QUEUED_PICK\",\"state\":\"queued\",\"priority\":\"P0\",\"title\":\"queued-pick\",\"refill_ok\":true},{\"task_id\":\"$OPEN_PICK\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"open-pick\",\"refill_ok\":true}]" > "$FAKE_DIR/queue"
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"startable":2' 'caseQ: queued and open are both startable'
 assert_contains "$out" '"title":"queued-pick"' 'caseQ: queued ticket appears in candidates'
@@ -558,7 +568,7 @@ else
 fi
 # B. a queued ticket the queue already claimed is out, named by the queue_claimed reason, not a
 #    generic skip. The guard is the ONLY thing keeping it out, so this case is the negative control.
-printf '%s\n' "[{\"task_id\":\"$QUEUED_CLAIMED\",\"state\":\"queued\",\"queue_claimed\":true,\"priority\":\"P0\",\"title\":\"queued-claimed\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$QUEUED_CLAIMED\",\"state\":\"queued\",\"queue_claimed\":true,\"priority\":\"P0\",\"title\":\"queued-claimed\",\"refill_ok\":true}]" > "$FAKE_DIR/queue"
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"startable":0' 'caseQ: claimed queued ticket is not startable'
 assert_contains "$out" '"reason":"queue_claimed"' 'caseQ: claimed queued ticket reports queue_claimed'
@@ -574,7 +584,7 @@ fi
 # caseW-A goes red (the emptied object is misread as a present wait).
 W_WAIT_OBJ="01WWWWWWWWWWWWWWWWWWWWWWWW"   # queued, waiting_on:{} -> a candidate
 W_WAIT_REAL="01VVVVVVVVVVVVVVVVVVVVVVVV"  # open, waiting_on:{kind,target} -> rejected
-printf '%s\n' "[{\"task_id\":\"$W_WAIT_OBJ\",\"state\":\"queued\",\"waiting_on\":{},\"priority\":\"P0\",\"title\":\"queued-wait-obj\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$W_WAIT_OBJ\",\"state\":\"queued\",\"waiting_on\":{},\"priority\":\"P0\",\"title\":\"queued-wait-obj\",\"refill_ok\":true}]" > "$FAKE_DIR/queue"
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"startable":1' 'caseW: queued ticket with emptied wait object is startable'
 assert_contains "$out" '"title":"queued-wait-obj"' 'caseW: queued ticket appears in candidates'
@@ -583,7 +593,7 @@ if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(
 else
   fail 'caseW: queued ticket with emptied wait object is a candidate'
 fi
-printf '%s\n' "[{\"task_id\":\"$W_WAIT_REAL\",\"state\":\"open\",\"waiting_on\":{\"kind\":\"task\",\"target\":\"$W_WAIT_OBJ\"},\"priority\":\"P0\",\"title\":\"open-wait-real\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$W_WAIT_REAL\",\"state\":\"open\",\"waiting_on\":{\"kind\":\"task\",\"target\":\"$W_WAIT_OBJ\"},\"priority\":\"P0\",\"title\":\"open-wait-real\",\"refill_ok\":true}]" > "$FAKE_DIR/queue"
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"startable":0' 'caseW: open ticket with real wait object is not startable'
 assert_contains "$out" '"reason":"waiting_on"' 'caseW: open ticket with real wait object reports waiting_on'
@@ -602,7 +612,7 @@ X_WAITING="01SSSSSSSSSSSSSSSSSSSSSSSS"        # state=waiting -> state_waiting
 X_INTAKE="01TTTTTTTTTTTTTTTTTTTTTTTT"         # open, title carries 不可派 -> not_dispatchable
 X_REQUEUED="01YYYYYYYYYYYYYYYYYYYYYYYY"       # open, waiting_on:{} -> a candidate (U is excluded from Crockford base32; Y is valid)
 X_QUEUED_MARKED="01ZZZZZZZZZZZZZZZZZZZZZZZZ"  # queued + 不可派 title -> not_dispatchable (requeue clears the wait, not the marker)
-printf '%s\n' "[{\"task_id\":\"$X_WAITING\",\"state\":\"waiting\",\"priority\":\"P0\",\"title\":\"parked\"},{\"task_id\":\"$X_INTAKE\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"},{\"task_id\":\"$X_REQUEUED\",\"state\":\"open\",\"waiting_on\":{},\"priority\":\"P1\",\"title\":\"requeued empty wait\"},{\"task_id\":\"$X_QUEUED_MARKED\",\"state\":\"queued\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$X_WAITING\",\"state\":\"waiting\",\"priority\":\"P0\",\"title\":\"parked\",\"refill_ok\":true},{\"task_id\":\"$X_INTAKE\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\",\"refill_ok\":true},{\"task_id\":\"$X_REQUEUED\",\"state\":\"open\",\"waiting_on\":{},\"priority\":\"P1\",\"title\":\"requeued empty wait\",\"refill_ok\":true},{\"task_id\":\"$X_QUEUED_MARKED\",\"state\":\"queued\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\",\"refill_ok\":true}]" > "$FAKE_DIR/queue"
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"startable":1' 'caseX: only the requeued ticket stays startable'
 assert_contains "$out" '"reason":"state_waiting"' 'caseX: the waiting ticket is NAMED state_waiting'
@@ -635,12 +645,12 @@ else
   fail 'caseX: an EMPTIED wait is not a wait — the requeued ticket stays a candidate'
 fi
 # Non-pickable tickets must not pollute the skip reasons, even if marked or waiting.
-printf '%s\n' '[{"task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","state":"accepted","title":"不可派","waiting_on":"dependency"}]' > "$FAKE_DIR/queue"
+printf '%s\n' '[{"task_id":"01NNNNNNNNNNNNNNNNNNNNNNNN","state":"accepted","title":"不可派","waiting_on":"dependency","refill_ok":true}]' > "$FAKE_DIR/queue"
 out_nonpick="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_not_contains "$out_nonpick" '"reason":"not_dispatchable"' 'caseX: accepted marker has no skip reason'
 assert_not_contains "$out_nonpick" '"reason":"waiting_on"' 'caseX: accepted wait has no skip reason'
 # Restore the caseX fixture for both mutants.
-printf '%s\n' "[{\"task_id\":\"$X_WAITING\",\"state\":\"waiting\",\"priority\":\"P0\",\"title\":\"parked\"},{\"task_id\":\"$X_INTAKE\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"},{\"task_id\":\"$X_REQUEUED\",\"state\":\"open\",\"waiting_on\":{},\"priority\":\"P1\",\"title\":\"requeued empty wait\"},{\"task_id\":\"$X_QUEUED_MARKED\",\"state\":\"queued\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$X_WAITING\",\"state\":\"waiting\",\"priority\":\"P0\",\"title\":\"parked\",\"refill_ok\":true},{\"task_id\":\"$X_INTAKE\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\",\"refill_ok\":true},{\"task_id\":\"$X_REQUEUED\",\"state\":\"open\",\"waiting_on\":{},\"priority\":\"P1\",\"title\":\"requeued empty wait\",\"refill_ok\":true},{\"task_id\":\"$X_QUEUED_MARKED\",\"state\":\"queued\",\"priority\":\"P0\",\"title\":\"長期用量收件 不可派\",\"refill_ok\":true}]" > "$FAKE_DIR/queue"
 # Negative controls A and B now break the SHARED module (scripts/lib/dispatch-eligibility.js)
 # in a scratch copy and point the sweep at it via REFILL_SWEEP_ELIGIBILITY_JS: the sweep's
 # own text carries no check anymore, so the mutant must live in the module both entries
@@ -691,10 +701,10 @@ else
 fi
 rm -f "$MUT_ELIG"
 # Restore the default open queue the later gateway cases expect.
-printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
 # Gateway capacity is independent of running state.
 board_live 8
-node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<8;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",waiting_on:"dependency",title:"running"}); for(let i=8;i<11;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"open",title:"open"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<8;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",waiting_on:"dependency",title:"running",refill_ok:true}); for(let i=8;i<11;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"open",title:"open",refill_ok:true}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
 make_locks 0
 out="$(bash "$SCRIPT" --seat alpha --dry-run --max-per-seat 3)"
 assert_contains "$out" '"running":8' 'running state consumes capacity'
@@ -706,12 +716,12 @@ assert_contains "$out" '"reason":"per_seat_cap"' 'running state blocks the fill'
 assert_file_absent "$FAKE_DIR/refill-called" 'full running state seat never dispatches'
 # One remaining gateway slot limits this round even with a higher override.
 board_live 7
-node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<7;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<7;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running",refill_ok:true}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
 out="$(bash "$SCRIPT" --seat alpha --dry-run --max-per-seat 3)"
 assert_contains "$out" '"max_start_per_round":1' 'round cap follows remaining seat capacity'
 board_live 0
 # Restore candidates for missing-map coverage.
-printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
 # A missing map can be resolved from the peer's repository.
 rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({members:[{member:"alpha",cwd:process.argv[2]}]}))' "$FAKE_DIR/peers" "$REPO_ROOT"
@@ -729,7 +739,7 @@ assert_contains "$out" '"startable":3' 'missing map still counts candidates'
 assert_file_absent "$FAKE_DIR/refill-called" 'missing seat map never dispatches'
 # Stale running labels do not consume live capacity; unreadable board fails open.
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
-node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<15;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running"}); rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<15;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running",refill_ok:true}); rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate",refill_ok:true}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
 make_locks 0
 board_live 0
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
@@ -746,7 +756,7 @@ out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"live_source":"unreadable"' 'live case: unreadable source'
 # Unreadable gateway still respects eight real manifest sources.
 cp "$FAKE_DIR/queue" "$FAKE_DIR/queue.saved"
-node -e 'const fs=require("fs"), dir=process.argv[1], pid=Number(process.argv[2]), rows=[]; for(let i=0;i<8;i++){const id=String(i).padStart(26,"0"); rows.push({task_id:id,state:"open",title:"active"}); fs.writeFileSync(`${dir}/live-${i}.manifest.json`,JSON.stringify({fleet_task:id,pid,ended_at:null}));} rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate"}); fs.writeFileSync(process.argv[3],JSON.stringify(rows));' "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS" "$$" "$FAKE_DIR/queue"
+node -e 'const fs=require("fs"), dir=process.argv[1], pid=Number(process.argv[2]), rows=[]; for(let i=0;i<8;i++){const id=String(i).padStart(26,"0"); rows.push({task_id:id,state:"open",title:"active",refill_ok:true}); fs.writeFileSync(`${dir}/live-${i}.manifest.json`,JSON.stringify({fleet_task:id,pid,ended_at:null}));} rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate",refill_ok:true}); fs.writeFileSync(process.argv[3],JSON.stringify(rows));' "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS" "$$" "$FAKE_DIR/queue"
 make_locks 0
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"manifest":8' 'live case: eight manifests counted when gateway unreadable'
@@ -777,7 +787,7 @@ process.exit(134);
 BOARD
 # The seat queue stays readable and eligible: the three open tickets must still become
 # candidates once the board is down.
-printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
 out="$(bash "$SCRIPT" --seat alpha --dry-run 2>"$TEST_TMP/live-err-stderr")"
 assert_contains "$out" "\"live_error\":\"node $FAKE_DIR/board.js --json rc=134: free(): invalid next size (normal)\"" 'live_error: the crashed board read is named with rc and first stderr line'
 assert_contains "$(cat "$TEST_TMP/live-err-stderr" 2>/dev/null)" 'free(): invalid next size (normal)' 'live_error: the crash line also reaches stderr'
@@ -909,6 +919,7 @@ case "$1 $2" in
   'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
   'tasks --assignee') [ "$3" = ns/box/alpha ] && { echo 'fleet: broken pipe' >&2; exit 2; } || cat "$FAKE_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
 FLEET
@@ -942,13 +953,14 @@ case "$1 $2" in
   'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
 FLEET
 chmod +x "$FAKE_DIR/fleet"
 # The stuck case below expects the one-candidate queue (ticket A alone), the fixture the block
 # above replaced with the three-ticket one: restore it before handing back to the suite.
-node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<15;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running"}); rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate"}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
+node -e 'const fs=require("fs"); const rows=[]; for(let i=0;i<15;i++) rows.push({task_id:String(i).padStart(26,"0"),state:"running",title:"running",refill_ok:true}); rows.push({task_id:"01AAAAAAAAAAAAAAAAAAAAAAAA",state:"open",title:"candidate",refill_ok:true}); fs.writeFileSync(process.argv[1],JSON.stringify(rows));' "$FAKE_DIR/queue"
 board_live 0
 # The refill picker excludes a task after two identical failures; sweep must agree.
 printf '%s\n' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' > "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
@@ -967,7 +979,7 @@ PIN_NONE="01P1NN0NESEAT0000000000001"
 make_locks 0
 : > "$FAKE_CALLS"
 rm -f "$FAKE_DIR/refill-called"
-printf '%s\n' "[{\"task_id\":\"$PIN_OTHER\",\"state\":\"queued\",\"queue\":true,\"to\":\"fleet-glm--claude\",\"assignee\":\"fleet-glm--claude\",\"priority\":\"P0\",\"title\":\"pinned-other\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$PIN_OTHER\",\"state\":\"queued\",\"queue\":true,\"to\":\"fleet-glm--claude\",\"assignee\":\"fleet-glm--claude\",\"priority\":\"P0\",\"title\":\"pinned-other\",\"refill_ok\":true}]" > "$FAKE_DIR/queue"
 out="$(bash "$SCRIPT" --seat alpha --dry-run 2>"$TEST_TMP/pin-other-stderr")"
 assert_contains "$out" '"startable":0' 'pinseat: other-seat queued ticket is not startable'
 assert_contains "$out" '"reason":"pinned_to_other_seat"' 'pinseat: skip reason is pinned_to_other_seat'
@@ -979,7 +991,7 @@ rm -f "$FAKE_DIR/refill-called"
 out="$(bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --json 2>"$TEST_TMP/pin-other-run-stderr")"
 assert_contains "$out" '"started":0' 'pinseat: other-seat ticket starts 0 refill runs'
 assert_file_absent "$FAKE_DIR/refill-called" 'pinseat: other-seat ticket does not invoke dispatch-refill'
-printf '%s\n' "[{\"task_id\":\"$PIN_SELF\",\"state\":\"queued\",\"queue\":true,\"to\":\"alpha\",\"assignee\":\"alpha\",\"priority\":\"P0\",\"title\":\"pinned-self\"},{\"task_id\":\"$PIN_NONE\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"unnamed\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$PIN_SELF\",\"state\":\"queued\",\"queue\":true,\"to\":\"alpha\",\"assignee\":\"alpha\",\"priority\":\"P0\",\"title\":\"pinned-self\",\"refill_ok\":true},{\"task_id\":\"$PIN_NONE\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"unnamed\",\"refill_ok\":true}]" > "$FAKE_DIR/queue"
 out="$(bash "$SCRIPT" --seat alpha --dry-run)"
 assert_contains "$out" '"startable":2' 'pinseat: named-to-this-seat and unnamed tickets stay startable'
 assert_contains "$out" '"title":"pinned-self"' 'pinseat: ticket named to this seat is a candidate'
@@ -999,7 +1011,7 @@ BOARD
 CENSUS_TICKET=01AAAAAAAAAAAAAAAAAAAAAAAA
 CENSUS_OK=01ZZZZZZZZZZZZZZZZZZZZZZZZ
 make_locks 0
-printf '%s\n' "[{\"task_id\":\"$CENSUS_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"lock-unreadable\"},{\"task_id\":\"$CENSUS_OK\",\"state\":\"open\",\"priority\":\"P2\",\"title\":\"fine\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$CENSUS_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"lock-unreadable\",\"refill_ok\":true},{\"task_id\":\"$CENSUS_OK\",\"state\":\"open\",\"priority\":\"P2\",\"title\":\"fine\",\"refill_ok\":true}]" > "$FAKE_DIR/queue"
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 printf '{"name":"digest:%s","state":"ACTIVE","holder":"other-courier"}\n' "$CENSUS_TICKET" > "$FAKE_DIR/locks"
 cat > "$FAKE_DIR/fleet" <<FLEET
@@ -1026,7 +1038,7 @@ assert_contains "$(cat "$TEST_TMP/census-stderr" 2>/dev/null)" "task $CENSUS_TIC
 assert_contains "$out" '"seat":"ns/box/alpha"' 'census-unreadable: the seat row still prints'
 assert_contains "$out" "\"id\":\"$CENSUS_OK\"" 'census-unreadable: the readable ticket stays a dispatchable candidate'
 # The unreadable lock still occupies a machine slot: the census counts it (fail-closed census).
-printf '%s\n' "[{\"task_id\":\"$CENSUS_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"lock-unreadable\"}]" > "$FAKE_DIR/queue"
+printf '%s\n' "[{\"task_id\":\"$CENSUS_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"lock-unreadable\",\"refill_ok\":true}]" > "$FAKE_DIR/queue"
 out="$(AUTOPILOT_REFILL_MACHINE_CAP=1 bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run)"
 assert_contains "$out" '"reason":"machine_cap"' 'census-unreadable: the unreadable digest lock still counts toward the machine cap'
 # Restore the default fleet stub for the cases below.
@@ -1041,12 +1053,314 @@ case "$1 $2" in
   'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
   'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
 FLEET
 chmod +x "$FAKE_DIR/fleet"
 # Restore the default open queue the later cases expect.
-printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two"},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three"}]' > "$FAKE_DIR/queue"
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
+# ---- segment (4): a >300KB unmarked queue exits early with one node child and no scan ----
+# Old argv delivery hit E2BIG on a real-sized queue and fell back to the full scan. The
+# fake fleet logs every call; the board and git wrappers log any scan. Empty list + no
+# refill_ok field => no marked ticket: no task show, no approvals, no lock/board/git scan.
+LQ_DIR="$TEST_TMP/large-queue"; mkdir -p "$LQ_DIR/gitbin"
+export AUTOPILOT_REFILL_OK_FILE="$LQ_DIR/refill-ok.tsv"
+rm -f "$AUTOPILOT_REFILL_OK_FILE"
+node -e '
+  const fs = require("fs");
+  const rows = [];
+  const title = "large queue row without any marker field ".repeat(5);
+  for (let i = 0; i < 2200; i++) {
+    const id = ("01" + String(i).padStart(24, "0")).slice(0, 26);
+    rows.push({ task_id: id, state: "open", priority: "P2", title, created_at: "2026-12-20T00:00:00Z" });
+  }
+  fs.writeFileSync(process.argv[1], JSON.stringify(rows));
+' "$LQ_DIR/queue"
+[ "$(wc -c < "$LQ_DIR/queue")" -gt 307200 ] || fail 'large queue: fixture is over 300KB'
+: > "$LQ_DIR/fleet-calls"; rm -f "$LQ_DIR/git-calls" "$LQ_DIR/board-calls"
+cat > "$LQ_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$LQ_DIR/fleet-calls"
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'task list') exit 1 ;;
+  'tasks --assignee') cat "$LQ_DIR/queue" ;;
+  'lock list') echo '[]' ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'peers --json') printf '[]\n' ;;
+  'task show') printf '{"title":"unexpected show"}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
+  *) exit 0 ;;
+esac
+FLEET
+chmod +x "$LQ_DIR/fleet"
+cat > "$LQ_DIR/board.js" <<'BOARD'
+const fs = require('fs');
+fs.appendFileSync(process.env.LQ_DIR + '/board-calls', 'called\n');
+process.stdout.write('{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}\n');
+BOARD
+cat > "$LQ_DIR/gitbin/git" <<GIT
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$LQ_DIR/git-calls"
+exec /usr/bin/git "\$@"
+GIT
+chmod +x "$LQ_DIR/gitbin/git"
+export LQ_DIR
+lq_run() { # <script> -> stdout, stderr to $LQ_DIR/stderr
+  PATH="$LQ_DIR/gitbin:$PATH" AUTOPILOT_FLEET_BIN="$LQ_DIR/fleet" \
+    REFILL_SWEEP_BOARD_JS="$LQ_DIR/board.js" REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" \
+    REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" \
+    bash "$1" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$LQ_DIR/stderr"
+}
+out="$(lq_run "$SCRIPT")"; lq_rc=$?
+assert_eq "$lq_rc" '0' 'large queue: exits 0'
+assert_contains "$out" '"no_scan":true' 'large queue: early-exit row says no scan'
+assert_contains "$out" '"reason":"no_refill_optin"' 'large queue: early-exit reason is no_refill_optin'
+assert_contains "$out" '"no_refill_optin_skipped":2200' 'large queue: every unmarked row is counted'
+assert_eq "$(grep -c 'task show' "$LQ_DIR/fleet-calls" 2>/dev/null || true)" '0' 'large queue: no task show on the early exit'
+assert_eq "$(grep -c 'task approvals' "$LQ_DIR/fleet-calls" 2>/dev/null || true)" '0' 'large queue: no approvals on the early exit'
+assert_eq "$(grep -c 'lock list' "$LQ_DIR/fleet-calls" 2>/dev/null || true)" '0' 'large queue: no lock census scan'
+assert_eq "$(grep -c 'child live' "$LQ_DIR/fleet-calls" 2>/dev/null || true)" '0' 'large queue: no child/progress scan'
+assert_file_absent "$LQ_DIR/board-calls" 'large queue: no board scan'
+assert_file_absent "$LQ_DIR/git-calls" 'large queue: no worktree/git scan'
+if [ -x /usr/bin/time ]; then
+  /usr/bin/time -f '%U %S' -o "$LQ_DIR/cpu" bash -c 'PATH="'"$LQ_DIR"'/gitbin:$PATH" AUTOPILOT_FLEET_BIN="'"$LQ_DIR"'/fleet" REFILL_SWEEP_BOARD_JS="'"$LQ_DIR"'/board.js" REFILL_SWEEP_CHECK_MERGED_JS="'"$FAKE_DIR"'/check.js" REFILL_SWEEP_REFILL_SH="'"$FAKE_DIR"'/refill" bash "'"$SCRIPT"'" --repo-root "'"$REPO_ROOT"'" --seat alpha --dry-run --json >/dev/null 2>/dev/null' || true
+  lq_cpu="$(awk '{print $1+$2}' "$LQ_DIR/cpu" 2>/dev/null || echo 9)"
+  awk -v v="$lq_cpu" 'BEGIN { exit (v < 2.0) ? 0 : 1 }' || fail "large queue: user+sys CPU ${lq_cpu}s is not under 2s"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
+# Negative control: neutralize the early exit — the full scan must run (lock/board/git).
+LQ_MUT="$LQ_DIR/mutant"; mkdir -p "$LQ_MUT"
+cp "$SCRIPT" "$LQ_MUT/refill-sweep.sh"
+ln -s "$REPO_ROOT/scripts/lib" "$LQ_MUT/lib"
+python3 -c "
+s = open('$LQ_MUT/refill-sweep.sh').read()
+old = 'if [ \"\$_prescan_rc\" -eq 10 ]; then'
+assert old in s
+s = s.replace(old, 'if false; then')
+open('$LQ_MUT/refill-sweep.sh', 'w').write(s)
+"
+: > "$LQ_DIR/fleet-calls"; rm -f "$LQ_DIR/git-calls" "$LQ_DIR/board-calls"
+mut_lq="$(lq_run "$LQ_MUT/refill-sweep.sh")"
+assert_not_contains "$mut_lq" '"no_scan":true' 'large queue NEG: removing the early exit does the full scan'
+mut_scan=0
+[ -s "$LQ_DIR/board-calls" ] && mut_scan=1
+[ -s "$LQ_DIR/git-calls" ] && mut_scan=1
+grep -q 'lock list' "$LQ_DIR/fleet-calls" 2>/dev/null && mut_scan=1
+assert_eq "$mut_scan" '1' 'large queue NEG: lock/board/git scan runs without the early exit'
+# Negative control for the old write: pass the whole queue JSON as an argv argument again.
+# The >300KB argv hits E2BIG, the prescan falls back to the full scan, and the early row is gone.
+LQ_OLD="$LQ_DIR/old-argv"; mkdir -p "$LQ_OLD"
+cp "$SCRIPT" "$LQ_OLD/refill-sweep.sh"
+ln -s "$REPO_ROOT/scripts/lib" "$LQ_OLD/lib"
+python3 - "$LQ_OLD/refill-sweep.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = 'queue_file="$(refill_json_spill seat-prescan "$queue_text")" || return 1'
+assert old in s
+s = s.replace(old, 'queue_file="$queue_text"')
+open(p, 'w').write(s)
+PY
+: > "$LQ_DIR/fleet-calls"; rm -f "$LQ_DIR/git-calls" "$LQ_DIR/board-calls"
+old_lq="$(lq_run "$LQ_OLD/refill-sweep.sh")"
+assert_not_contains "$old_lq" '"no_scan":true' 'large queue OLD NEG: argv delivery hits E2BIG and does not exit early'
+old_scan=0
+[ -s "$LQ_DIR/board-calls" ] && old_scan=1
+[ -s "$LQ_DIR/git-calls" ] && old_scan=1
+grep -q 'lock list' "$LQ_DIR/fleet-calls" 2>/dev/null && old_scan=1
+assert_eq "$old_scan" '1' 'large queue OLD NEG: argv E2BIG falls back to the full scan'
+unset AUTOPILOT_REFILL_OK_FILE
+
+# ---- opt-in absent: a row with no refill_ok field and no list entry is not a candidate ----
+# A small queue with one ticket that carries no refill_ok field and is not in the local
+# transitional list: --dry-run must keep it out of the candidates and never dispatch it.
+# Negative controls mutate copies of the script and its lib (never the originals), like the
+# large-queue OLD NEG above: A treats an absent field as marked; B drops the mark check so
+# every row passes. Each control must put the ticket into the candidates, so the positive
+# assertion above would fail.
+OPTIN_TICKET=01MAF66Q4AGGJJN8P9SA8T8MFG
+OPTIN_DIR="$TEST_TMP/optin-absent"
+mkdir -p "$OPTIN_DIR"
+rm -f "$OPTIN_DIR/refill-ok.tsv"
+make_locks 0
+board_live 0
+printf '%s\n' "[{\"task_id\":\"$OPTIN_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"no opt-in field ticket\"}]" > "$FAKE_DIR/queue"
+optin_run() { # <script> -> stdout
+  AUTOPILOT_REFILL_OK_FILE="$OPTIN_DIR/refill-ok.tsv" \
+    REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" \
+    REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" \
+    REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" \
+    bash "$1" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$OPTIN_DIR/stderr"
+}
+optin_copy() { # <dir> — scratch copy of the sweep script + the lib files it reads
+  mkdir -p "$1/lib"
+  cp "$SCRIPT" "$1/refill-sweep.sh"
+  cp "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$1/lib/dispatch-eligibility.js"
+  cp "$REPO_ROOT/scripts/lib/dispatch-skip.js" "$1/lib/dispatch-skip.js"
+  cp "$REPO_ROOT/scripts/lib/refill-pick-skip.js" "$1/lib/refill-pick-skip.js"
+  cp "$REPO_ROOT/scripts/lib/refill-optin.js" "$1/lib/refill-optin.js"
+  cp "$REPO_ROOT/scripts/lib/refill-defaults.json" "$1/lib/refill-defaults.json"
+  cp "$REPO_ROOT/scripts/lib/state-dir.js" "$1/lib/state-dir.js"
+}
+out="$(optin_run "$SCRIPT")"; optin_rc=$?
+assert_eq "$optin_rc" '0' 'optin-absent: dry run exits 0'
+assert_contains "$out" '"no_refill_optin_skipped":1' 'optin-absent: the unmarked ticket is counted skipped'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$OPTIN_TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'optin-absent: a ticket with no refill_ok field stays out of the candidates'
+fi
+assert_file_absent "$FAKE_DIR/refill-called" 'optin-absent: the unmarked ticket is never dispatched'
+# Control A: absent field treated as marked.
+MUT_OPTIN_A="$OPTIN_DIR/mutant-a"
+optin_copy "$MUT_OPTIN_A"
+python3 - "$MUT_OPTIN_A/lib/refill-optin.js" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "  if (v === null || v === undefined || v === '') {\n    return !!(list && list.get(row.task_id || row.id) === 'yes')\n  }"
+new = "  if (v === null || v === undefined || v === '') {\n    return true\n  }"
+assert old in s
+s = s.replace(old, new)
+open(p, 'w').write(s)
+PY
+if cmp -s "$REPO_ROOT/scripts/lib/refill-optin.js" "$MUT_OPTIN_A/lib/refill-optin.js"; then
+  fail 'optin-absent mutant A: opt-in copy identical to the real module (mutation anchor missed)'
+else
+  out_mut_a="$(optin_run "$MUT_OPTIN_A/refill-sweep.sh")"
+  assert_contains "$out_mut_a" '"startable":1' 'optin-absent mutant A: absent field treated as marked reaches the candidates'
+  if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out_mut_a" "$OPTIN_TICKET"; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail 'optin-absent mutant A: the absent-field ticket is dispatched when absence is treated as marked'
+  fi
+fi
+# Control B: the mark check is removed entirely so every row passes (script prescan + lib).
+MUT_OPTIN_B="$OPTIN_DIR/mutant-b"
+optin_copy "$MUT_OPTIN_B"
+python3 - "$MUT_OPTIN_B/refill-sweep.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "      if (isRefillOptedIn(r, list)) marked++; else skipped++;"
+new = "      marked++;"
+assert old in s
+s = s.replace(old, new)
+open(p, 'w').write(s)
+PY
+python3 - "$MUT_OPTIN_B/lib/dispatch-eligibility.js" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "    if (!isRefillOptedIn(row, c.optin.list)) {\n      return { ok: false, reason: 'no_refill_optin' }\n    }"
+new = "    if (false) {\n      return { ok: false, reason: 'no_refill_optin' }\n    }"
+assert old in s
+s = s.replace(old, new)
+open(p, 'w').write(s)
+PY
+if cmp -s "$SCRIPT" "$MUT_OPTIN_B/refill-sweep.sh" || cmp -s "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUT_OPTIN_B/lib/dispatch-eligibility.js"; then
+  fail 'optin-absent mutant B: copy identical to the original (mutation anchor missed)'
+else
+  out_mut_b="$(optin_run "$MUT_OPTIN_B/refill-sweep.sh")"
+  assert_contains "$out_mut_b" '"startable":1' 'optin-absent mutant B: every row passes without the mark check'
+  if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out_mut_b" "$OPTIN_TICKET"; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail 'optin-absent mutant B: the unmarked ticket is dispatched once the mark check is gone'
+  fi
+fi
+# Restore the default open queue the later cases expect.
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
+
+
+# ---- opt-in live_service: a marked row without a body is checked through task show ----------------
+# The sweep's seat_queue_rows used to skip task show (fetchBody:false), so a marked queue row whose
+# body / done_when live_service keywords were never checked became a candidate. Old code stays red:
+# no task show read, no live_service reason, and the ticket is listed as a candidate.
+OPTSHOW_DIR="$TEST_TMP/optin-show"; mkdir -p "$OPTSHOW_DIR"
+OPTSHOW_TICKET=01MAF6JC0RNHA6TMDY6MF16KKZ
+printf '[{"task_id":"%s","state":"open","priority":"P1","title":"body-check","refill_ok":true}]
+' "$OPTSHOW_TICKET" > "$OPTSHOW_DIR/queue"
+cat > "$OPTSHOW_DIR/fleet" <<FLEET
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$OPTSHOW_DIR/fleet-calls"
+case "\$1 \$2" in
+  'directory --local') printf 'alpha state=live\n' ;;
+  'peers --json') printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list') printf '[]\n' ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show') printf 'warning before json\n{"title":"body-check","state":"open","waiting_on":null,"refill_ok":true,"body":"重啟後讀回"}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
+  'tasks --assignee') cat "$OPTSHOW_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$OPTSHOW_DIR/fleet"
+make_locks 0
+board_live 0
+: > "$OPTSHOW_DIR/fleet-calls"
+out="$(AUTOPILOT_REFILL_OK_FILE="$OPTSHOW_DIR/refill-ok.tsv" \
+  AUTOPILOT_FLEET_BIN="$OPTSHOW_DIR/fleet" \
+  REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" \
+  REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" \
+  REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" \
+  bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$OPTSHOW_DIR/stderr")"; rc=$?
+assert_eq "$rc" '0' 'optin-live-service: dry run exits 0'
+assert_contains "$out" "\"id\":\"$OPTSHOW_TICKET\",\"reason\":\"live_service\"" 'optin-live-service: marked body keyword refuses the ticket'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$OPTSHOW_TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'optin-live-service: marked live_service ticket stays out of the candidates'
+fi
+assert_contains "$(cat "$OPTSHOW_DIR/fleet-calls" 2>/dev/null)" 'task show' 'optin-live-service: marked row reads task show for its body'
+rm -f "$OPTSHOW_DIR/fleet-calls"
+
+# ---- argv-free opt-in list: sweep queue filter reads the list file in node ------------------------
+# A refill-ok.tsv whose JSON form exceeds one argv string (128KB) used to be passed as an argv
+# argument to node in seat_queue_rows, failing with E2BIG. The list now reads through
+# refill-optin.js inside node, so the listed ticket stays a candidate.
+BIGL_DIR="$TEST_TMP/biglist-sweep"; mkdir -p "$BIGL_DIR"
+BIGL_TICKET="01Q$(printf 'C%.0s' $(seq 1 22))Z"
+{
+  printf '%s\tyes\n' "$BIGL_TICKET"
+  node -e 'for (let i = 0; i < 6000; i++) process.stdout.write(("01" + String(i).padStart(24, "0")).slice(0, 26) + "\tno\n")'
+} > "$BIGL_DIR/refill-ok.tsv"
+printf '[{"task_id":"%s","state":"open","priority":"P1","title":"big-list-candidate"}]\n' "$BIGL_TICKET" > "$BIGL_DIR/queue"
+cat > "$BIGL_DIR/fleet" <<FLEET
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  'directory --local') printf 'alpha state=live\n' ;;
+  'peers --json') printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list') printf '[]\n' ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show') printf '{"task_id":"$BIGL_TICKET","title":"big-list-candidate","state":"open","waiting_on":null,"body":"ok"}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
+  'tasks --assignee') cat "$BIGL_DIR/queue" ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$BIGL_DIR/fleet"
+make_locks 0
+board_live 0
+out="$(AUTOPILOT_REFILL_OK_FILE="$BIGL_DIR/refill-ok.tsv" \
+  AUTOPILOT_FLEET_BIN="$BIGL_DIR/fleet" \
+  REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" \
+  REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" \
+  REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" \
+  bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$BIGL_DIR/stderr")"; rc=$?
+assert_eq "$rc" '0' 'argv-free list sweep: dry run exits 0 with the large list'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out" "$BIGL_TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'argv-free list sweep: the listed ticket is a candidate when the list is read from file'
+fi
+
 # Fleet discovery must work without a PATH entry, and lock warnings stay on stderr.
 mkdir -p "$HOME/.local/bin"
 cp "$FAKE_DIR/fleet" "$HOME/.local/bin/fleet"
@@ -1064,7 +1378,7 @@ assert_contains "$out" '"seat":"ns/box/alpha"' 'home fleet fallback and lock war
 # "already running". Old code let every child inherit fd 9, so a leftover child held the lock.
 LOCK_TEST_DIR="$TEST_TMP/lock-test"
 mkdir -p "$LOCK_TEST_DIR"
-printf '[]\n' > "$LOCK_TEST_DIR/queue"
+printf '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"marked","refill_ok":true}]\n' > "$LOCK_TEST_DIR/queue"
 LOCK_FLEET="$TEST_TMP/lock-fleet"
 cat > "$LOCK_FLEET" <<'FLEET'
 #!/usr/bin/env bash
@@ -1085,6 +1399,7 @@ case "$1 $2" in
     printf '\n' ;;
   'child live') printf '{"seats":[]}\n' ;;
   'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   'tasks --assignee') cat "$LOCK_TEST_DIR/queue" ;;
   *) exit 1 ;;
 esac

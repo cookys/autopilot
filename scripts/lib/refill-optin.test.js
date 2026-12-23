@@ -1,0 +1,80 @@
+'use strict'
+// refill-optin.test.js — the opt-in decision and the list format. The list
+// fallback is transitional (fleet 欄位上線後刪除).
+const assert = require('node:assert')
+const test = require('node:test')
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const { isRefillOptedIn, parseRefillOkList, readRefillOkList, refillOkFilePath, isLiveService } = require('./refill-optin.js')
+
+const ID = '01AAAAAAAAAAAAAAAAAAAAAAAA'
+const ID2 = '01BBBBBBBBBBBBBBBBBBBBBBBB'
+
+test('boolean field wins outright', () => {
+  const list = new Map([[ID, 'yes']])
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: true }, list), true)
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: false }, list), false, 'false beats list yes')
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: true }, new Map()), true)
+})
+
+test('null / absent / empty field falls back to the exact list entry', () => {
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: null }, new Map([[ID, 'yes']])), true)
+  assert.equal(isRefillOptedIn({ task_id: ID }, new Map([[ID, 'yes']])), true)
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: '' }, new Map([[ID, 'yes']])), true)
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: null }, new Map([[ID, 'no']])), false)
+  assert.equal(isRefillOptedIn({ task_id: ID }, new Map()), false)
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: '' }, new Map()), false)
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: null }, null), false)
+})
+
+test('non-boolean field never consults the list', () => {
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: 'true' }, new Map([[ID, 'yes']])), false)
+  assert.equal(isRefillOptedIn({ task_id: ID, refill_ok: 1 }, new Map([[ID, 'yes']])), false)
+})
+
+test('list parsing: exact ids, comments, extra columns, bad lines, conflicts', () => {
+  const { map, bad } = parseRefillOkList([
+    '# comment',
+    '',
+    `${ID}\tyes\textra column ignored`,
+    `${ID2}\tno`,
+    'not-a-26-char-id\tyes',
+    `${ID}\tno`,
+  ].join('\n'))
+  assert.equal(bad, true)
+  assert.equal(map.get(ID), 'no', 'conflicting duplicate resolves to no')
+  assert.equal(map.get(ID2), 'no')
+  const prefix = parseRefillOkList(`${ID.slice(0, 10)}\tyes`)
+  assert.equal(prefix.bad, true, 'prefix-only id is malformed')
+  assert.equal(prefix.map.size, 0)
+})
+
+test('readRefillOkList reports missing / unreadable / bad_format and never writes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refill-optin-test-'))
+  try {
+    assert.equal(readRefillOkList(path.join(dir, 'nope.tsv')).status, 'missing')
+    const f = path.join(dir, 'ok.tsv')
+    fs.writeFileSync(f, `${ID}\tyes\n`)
+    assert.equal(readRefillOkList(f).status, 'ok')
+    fs.writeFileSync(f, 'garbage\n')
+    assert.equal(readRefillOkList(f).status, 'bad_format')
+    assert.equal(fs.readFileSync(f, 'utf8'), 'garbage\n', 'read must not write')
+    assert.equal(readRefillOkList(dir).status, 'unreadable')
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('default path follows the state-dir resolution, env override wins', () => {
+  assert.equal(refillOkFilePath({ HOME: '/h', AUTOPILOT_REFILL_OK_FILE: '/x.tsv' }), '/x.tsv')
+  assert.equal(refillOkFilePath({ HOME: '/h', AUTOPILOT_STATE_DIR: '/s' }), '/s/refill-ok.tsv')
+  assert.equal(refillOkFilePath({ HOME: '/h', AUTOPILOT_HOME: '/ah' }), '/ah/state/refill-ok.tsv')
+  assert.equal(refillOkFilePath({ HOME: '/h' }), '/h/.autopilot/state/refill-ok.tsv')
+})
+
+test('live_service scans title, body, done_when only', () => {
+  assert.equal(isLiveService({ title: '改 root 設定', body: 'x' }), true)
+  assert.equal(isLiveService({ title: 'ok', body: '線上寫入注意' }), true)
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', done_when: '重啟後讀回' }), true)
+  assert.equal(isLiveService({ title: 'ok', body: 'ok' }), false)
+  assert.equal(isLiveService({ task: { title: '動線上服務', body: '' } }), true)
+})

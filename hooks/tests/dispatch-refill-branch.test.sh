@@ -44,14 +44,19 @@ assert_contains "$(cat "$FLEET_ARGS_FILE")" "lock acquire digest:$ID_B --ttl 600
 assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "digest:$ID_F" "case1: a task_accepted ticket is never claimed"
 assert_not_contains "$(cat "$FLEET_ARGS_FILE")" "digest:$ID_G" "case1: a result_reported ticket is never claimed"
 
-# RED: a mutant that re-admits task_accepted/result_reported picks ID_F (P0 oldest) instead.
+# RED: a mutant that re-admits task_accepted/result_reported in the shared
+# eligibility verdict picks ID_F (P0 oldest) instead. The verdict now lives in
+# scripts/lib/dispatch-eligibility.js, so the mutant copies the whole scripts
+# tree's lib with the one guard widened (the mutant dispatch-refill.sh loads
+# $SELF_DIR/lib, which must be a real directory, not the symlinked real lib).
 MUTANT_ST_DIR="$TEST_TMP/mutant-state-scripts"; mkdir -p "$MUTANT_ST_DIR"
-sed 's|if (state !== "open") continue;|if (state !== "open" \&\& state !== "task_accepted" \&\& state !== "accepted" \&\& state !== "result_reported") continue;|' "$SCRIPT" > "$MUTANT_ST_DIR/dispatch-refill.sh"
-if cmp -s "$SCRIPT" "$MUTANT_ST_DIR/dispatch-refill.sh"; then
+cp "$SCRIPT" "$MUTANT_ST_DIR/dispatch-refill.sh"
+cp -r "$REPO_ROOT/scripts/lib" "$MUTANT_ST_DIR/lib"
+sed -i "s|if (state !== 'open' \&\& state !== 'queued') {|if (state !== 'open' \&\& state !== 'queued' \&\& state !== 'task_accepted' \&\& state !== 'result_reported') {|" "$MUTANT_ST_DIR/lib/dispatch-eligibility.js"
+if cmp -s "$SCRIPT" "$MUTANT_ST_DIR/dispatch-refill.sh" && cmp -s "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUTANT_ST_DIR/lib/dispatch-eligibility.js"; then
   fail "case1m: mutant identical to the real script (mutation anchor missed)"
 else
   ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUTANT_ST_DIR/check-fleet-task-merged.js"
-  ln -s "$REPO_ROOT/scripts/lib" "$MUTANT_ST_DIR/lib"
   setup_fleet
   out_stm="$(bash "$MUTANT_ST_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"
   assert_contains "$out_stm" "refill: dispatched" "case1m: mutant dispatched (proof the state filter decides the pick)"
@@ -126,13 +131,18 @@ assert_contains "$args" "--fleet-task $ID_D" "case2b: parent ticket picked"
 # P0 waiting_on ticket ID_C sorts first and gets picked — the pick must change. Shown RED before GREEN.
 # The mutant must live beside the checker it resolves ($SELF_DIR/check-fleet-task-merged.js), so the
 # copy goes in a directory whose symlinks point back at the real scripts tree.
+# The waiting_on filter now lives in the shared eligibility verdict
+# (scripts/lib/dispatch-eligibility.js): the mutant copies lib and drops the
+# hasWait test there. With the mutant, the P0 waiting_on ticket ID_C sorts
+# first and gets picked — the pick must change. Shown RED before GREEN.
 MUTANT_DIR="$TEST_TMP/mutant-scripts"; mkdir -p "$MUTANT_DIR"
-sed 's/String(waiting).trim() !== ""/false/' "$SCRIPT" > "$MUTANT_DIR/dispatch-refill.sh"
-if cmp -s "$SCRIPT" "$MUTANT_DIR/dispatch-refill.sh"; then
+cp "$SCRIPT" "$MUTANT_DIR/dispatch-refill.sh"
+cp -r "$REPO_ROOT/scripts/lib" "$MUTANT_DIR/lib"
+sed -i "s|if (state !== 'queued' && hasWait(row.waiting_on)) return { ok: false, reason: 'waiting_on' }|if (false) return { ok: false, reason: 'waiting_on' }|" "$MUTANT_DIR/lib/dispatch-eligibility.js"
+if cmp -s "$SCRIPT" "$MUTANT_DIR/dispatch-refill.sh" && cmp -s "$REPO_ROOT/scripts/lib/dispatch-eligibility.js" "$MUTANT_DIR/lib/dispatch-eligibility.js"; then
   fail "case5: mutant identical to the real script (mutation anchor missed)"
 else
   ln -s "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUTANT_DIR/check-fleet-task-merged.js"
-  ln -s "$REPO_ROOT/scripts/lib" "$MUTANT_DIR/lib"
   setup_fleet
   out_m="$(bash "$MUTANT_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"
   assert_contains "$out_m" "refill: dispatched" "case5: mutant dispatched"

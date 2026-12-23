@@ -106,7 +106,8 @@ case "$1 $2" in
   "peers --json") printf '[]\n' ;;
   "lock list") printf '[]\n' ;;
   "child live") printf '{"seats":[]}\n' ;;
-  "task show") printf '{"assignee":{"member":"alpha"}}\n' ;;
+  "task show") printf '{"assignee":{"member":"alpha"},"refill_ok":true}\n' ;;
+  "task approvals") printf '{"approvals":[]}\n' ;;
   "tasks --assignee")
     seat="${3##*/}"
     cat "$FAKE/queue-$seat" 2>/dev/null || printf '[]\n'
@@ -117,6 +118,11 @@ FLEET
 chmod +x "$FAKE/fleet"
 cat > "$FAKE/refill" <<'REFILL'
 #!/usr/bin/env bash
+# The sweep's admission round (--target --task) must answer admitted; the
+# detached --foreground run then stays alive as the executor under test.
+case " $* " in
+  *" --target "*) printf 'TARGET_ADMITTED=1\nTARGET_RESERVE_TOKEN=tok-d2\n'; exit 0 ;;
+esac
 task=""
 prev=""
 for a in "$@"; do
@@ -151,7 +157,7 @@ def ids(prefix, n):
         # 26-char Crockford-ish id, digits and A only.
         tail = f"{i:02d}"
         tid = (prefix + tail).ljust(26, "A")[:26]
-        rows.append({"task_id": tid, "state": "open", "priority": "P1", "title": f"t{prefix}{i}", "revision": f"rev{prefix}{i}"})
+        rows.append({"task_id": tid, "state": "open", "priority": "P1", "title": f"t{prefix}{i}", "revision": f"rev{prefix}{i}", "refill_ok": True})
     return rows
 open(os.path.join(fake, "queue-alpha"), "w").write(json.dumps(ids("01AAAAA", 9)))
 open(os.path.join(fake, "queue-beta"), "w").write(json.dumps(ids("01BBBBB", 2)))

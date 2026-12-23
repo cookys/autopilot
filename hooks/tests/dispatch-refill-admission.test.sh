@@ -50,7 +50,7 @@ write_stub_queue() {
     printf '[\n'
     for i in $(seq 1 12); do
       if [ "$first" = 1 ]; then first=0; else printf ',\n'; fi
-      printf '{"task_id":"%s","state":"open","waiting_on":null,"priority":"P2","created_at":"2026-12-12T%02d:00:00Z","title":"stub %d"}' "$(stub_id "$i")" "$i" "$i"
+      printf '{"task_id":"%s","state":"open","waiting_on":null,"priority":"P2","created_at":"2026-12-12T%02d:00:00Z","title":"stub %d","refill_ok":true}' "$(stub_id "$i")" "$i" "$i"
     done
     printf '\n]\n'
   } > "$FLEET_MODE_DIR/queue"
@@ -66,7 +66,7 @@ write_stub_queue() {
 # the renewal cadence, not the pid, is the liveness contract.
 setup_fleet
 write_stub_queue
-printf '{"title":"concurrent ticket","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+printf '{"title":"concurrent ticket","body":"do the thing","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 clear_lease_store
 sed 's/^exit 0$/sleep 3; exit 0/' "$FAKE_TICKET_RUN" > "$TEST_TMP/stub-slow.sh"
 chmod +x "$TEST_TMP/stub-slow.sh"
@@ -99,7 +99,7 @@ ln -sf "$REPO_ROOT/scripts/check-fleet-task-merged.js" "$MUT_A_DIR/check-fleet-t
 ln -sf "$REPO_ROOT/scripts/lib" "$MUT_A_DIR/lib"
 setup_fleet
 write_stub_queue
-printf '{"title":"concurrent ticket","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+printf '{"title":"concurrent ticket","body":"do the thing","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 clear_lease_store; : > "$STUB_CALLS_FILE"
 bash "$MUT_A_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" --task "$ID_B" --foreground >/dev/null 2>&1 || true
 bash "$MUT_A_DIR/dispatch-refill.sh" --seat "ns/courier/test--claude" --repo-root "$WORK" --task "$ID_B" --foreground >/dev/null 2>&1 || true
@@ -112,7 +112,7 @@ assert_file_absent "$ADMISSION" "caseA-red: the gateless mutant wrote no blocked
 # still-running one (detached, unexpired) blocks the next).
 setup_fleet
 write_stub_queue
-printf '{"title":"concurrent ticket","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+printf '{"title":"concurrent ticket","body":"do the thing","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 clear_lease_store; : > "$STUB_CALLS_FILE"
 DISPATCH_REFILL_TICKET_RUN="$TEST_TMP/stub-slow.sh" run_refill --task "$ID_B" >/dev/null 2>&1 || true
 settle "[ -e '$LEASE_DIR/$ID_B.json' ]" || true
@@ -128,7 +128,7 @@ assert_eq "$n_ag" "1" "caseA-green: the real script called the stub exactly once
 # The proc-root seam (REFILL_CLAIM_PROC_ROOT, same shape as refill-claim.sh) confirms the death.
 setup_fleet
 write_stub_queue
-printf '{"title":"concurrent ticket","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+printf '{"title":"concurrent ticket","body":"do the thing","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 clear_lease_store; : > "$STUB_CALLS_FILE"
 ATTEMPT_B="attemptb1234567890"
 DEAD_PID=999999
@@ -186,7 +186,7 @@ assert_contains "$out_bg" "attempt=$ATTEMPT_B" "caseB-green: the real script reu
 # IS admitted: the refusal was the cap, not the store.
 setup_fleet
 write_stub_queue
-printf '{"title":"ninth ticket","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+printf '{"title":"ninth ticket","body":"do the thing","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 clear_lease_store; : > "$STUB_CALLS_FILE"
 printf 'digest-slot:1 digest-slot:2 digest-slot:3 digest-slot:4 digest-slot:5 digest-slot:6 digest-slot:7 digest-slot:8\n' > "$FLEET_MODE_DIR/slots_busy"
 ID9="$(stub_id 9)"
@@ -217,7 +217,7 @@ assert_contains "$out_c2" "attempt=" "caseC2: the 9th admission carries a fresh 
 # renewal loop included — and the record is asserted while the slow stub still runs.
 setup_fleet
 write_stub_queue
-printf '{"title":"detached renewal ticket","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+printf '{"title":"detached renewal ticket","body":"do the thing","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 clear_lease_store; : > "$STUB_CALLS_FILE"
 rm -f "$TMPDIR"/dispatch-refill-wrap-*.sh
 DISPATCH_REFILL_TICKET_RUN="$TEST_TMP/stub-slow.sh" run_refill --task "$ID_B" > "$TEST_TMP/caseD-dispatch.out" 2>&1
@@ -299,7 +299,7 @@ fi
 # number after the same number of renewals — the ttl argument is load-bearing.
 setup_fleet
 write_stub_queue
-printf '{"title":"detached renewal ticket","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+printf '{"title":"detached renewal ticket","body":"do the thing","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 clear_lease_store
 rm -f "$TMPDIR"/dispatch-refill-wrap-*.sh
 DISPATCH_REFILL_TICKET_RUN="$TEST_TMP/stub-slow.sh" run_refill --task "$ID_B" >/dev/null 2>&1 || true
@@ -333,7 +333,7 @@ LEASE_DIR="$STATE/refill-leases"
 export AUTOPILOT_STATE_DIR="$STATE"
 setup_fleet
 write_stub_queue
-printf '{"title":"term ticket","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+printf '{"title":"term ticket","body":"do the thing","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 clear_lease_store; : > "$STUB_CALLS_FILE"
 # The stub records its own pid and sleeps long past any test patience: the wrapper's EXIT trap
 # must take it (the worker) down with the loop.
@@ -431,7 +431,7 @@ fi
 # The local limit counts live leases independently of the eight global slots.
 setup_fleet
 write_stub_queue
-printf '{"title":"cap ticket","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+printf '{"title":"cap ticket","body":"do the thing","state":"open","waiting_on":null,"refill_ok":true}\n' > "$FLEET_MODE_DIR/show_body"
 clear_lease_store
 mkdir -p "$LEASE_DIR"
 for i in 1 2 3 4; do

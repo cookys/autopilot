@@ -32,6 +32,7 @@ case "$1 $2" in
   'lock list') printf '\n' ;;
   'child live') printf '{"seats":[]}\n' ;;
   'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   'tasks --assignee') cat "$FAKE_DIR/queue" ;;
   *) exit 1 ;;
 esac
@@ -51,7 +52,7 @@ CHECK
 export REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js"
 
 # One running ticket (state_running) and one startable open ticket.
-printf '%s\n' '[{"task_id":"01RRRRRRRRRRRRRRRRRRRRRRRR","state":"running","title":"busy"},{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"first"}]' > "$FAKE_DIR/queue"
+printf '%s\n' '[{"task_id":"01RRRRRRRRRRRRRRRRRRRRRRRR","state":"running","title":"busy","refill_ok":true},{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"first","refill_ok":true}]' > "$FAKE_DIR/queue"
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 
 # Shim: the first node -e whose program extracts running state ids exits 134

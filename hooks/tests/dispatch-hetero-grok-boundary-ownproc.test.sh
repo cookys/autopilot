@@ -12,6 +12,11 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID \
   AUTOPILOT_DISPATCH_DEPTH AUTOPILOT_HETERO_HARD_TIMEOUT 2>/dev/null || true
 export AUTOPILOT_GROK_EFFORT_PROBE=0
+# This suite is about the main-checkout boundary, not the outer non-Claude home deny sandbox (own
+# suites: nonclaude-home-deny*.test.sh). Where bwrap starts, that sandbox wraps the fake grok in a
+# read-only outer root and the fixture's writes fail (EROFS), so the suite turned red on hosts
+# where bwrap works. Same override as dispatch-plan-review.test.sh.
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 export DISPATCH_QUIET=1
 
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"

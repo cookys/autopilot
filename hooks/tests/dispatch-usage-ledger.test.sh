@@ -61,27 +61,33 @@ GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commi
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"; $GIT -C "$SBX" init -q; $GIT -C "$SBX" commit -q --allow-empty -m base
 PROMPT="$TEST_TMP/prompt.txt"; echo "say ok" > "$PROMPT"
 BINDIR="$TEST_TMP/bin"; mkdir -p "$BINDIR"
+# The worker runs under `env -i` with a per-runner allowlist (WORKER_ENV_ALLOWLIST_*): the
+# only fixture seams that reach the stub claude are CCSHIM_STUB_ARGV_FILE / CCSHIM_STUB_ENVELOPE
+# (same seams the sibling dispatch-hetero-ccshim-usage.test.sh stub uses). A free-form variable
+# like CLAUDE_STUB_ARGV is dropped by the env -i, the stub dies at the `:?`, and the run lands
+# question_suspected/no_commits with usage none.
+EN_FULL='{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":120,"output_tokens":45,"cache_read_input_tokens":7,"cache_creation_input_tokens":3}}'
+EN_NOCACHE='{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":120,"output_tokens":45}}'
 cat > "$BINDIR/claude" <<'EOS'
 #!/usr/bin/env bash
 cat >/dev/null
-printf '%s\n' "$@" > "${CLAUDE_STUB_ARGV:?}"
+printf '%s\n' "$@" > "${CCSHIM_STUB_ARGV_FILE:?}"
 echo edited > ledger-edit.txt
-if [ -n "${STUB_NOCACHE:-}" ]; then
-  printf '%s' '{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":120,"output_tokens":45}}'
-else
-  printf '%s' '{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":120,"output_tokens":45,"cache_read_input_tokens":7,"cache_creation_input_tokens":3}}'
-fi
+printf '%s' "${CCSHIM_STUB_ENVELOPE:?}"
 EOS
 chmod +x "$BINDIR/claude"
 HARGV="$TEST_TMP/hetero-claude-argv.txt"
+# run_hetero <envelope> [VAR=VAL passed to env ...]
 run_hetero() {
+  local env_text="$1"; shift
   RC=0
-  OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT CLAUDE_STUB_ARGV="$HARGV" PATH="$BINDIR:$PATH" \
+  OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+      CCSHIM_STUB_ARGV_FILE="$HARGV" CCSHIM_STUB_ENVELOPE="$env_text" PATH="$BINDIR:$PATH" \
       "$@" "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --model MiniMax-M3 \
       --prompt-file "$PROMPT" --context-window off --branch "feat/ledger-$RANDOM$RANDOM" 2>"$TEST_TMP/hetero.err")" || RC=$?
 }
 reset_rows
-run_hetero env
+run_hetero "$EN_FULL" env
 eq "0" "$RC" "hetero: cc-shim run exits 0 ($(tail -c 200 "$TEST_TMP/hetero.err"))"
 eq "1" "$(nrows)" "hetero: exactly one ledger row"
 RES_RUN_ID="$(printf '%s' "$OUT" | node -e 'const s=require("fs").readFileSync(0,"utf8").split("\n").filter(l=>l.startsWith("{")).pop(); process.stdout.write(JSON.parse(s).run_id)')"
@@ -108,19 +114,19 @@ assert_not_contains "$(rows)" "agent_log" "hetero: result-only fields are not co
 
 # envelope without the cache keys: the ledger says null (unknown), the result JSON keeps its 0 (unchanged contract)
 reset_rows
-run_hetero env STUB_NOCACHE=1
+run_hetero "$EN_NOCACHE" env
 eq "0" "$RC" "hetero nocache: exit 0"
 assert_eq '{"input_tokens":120,"output_tokens":45,"cache_read_input_tokens":null,"cache_creation_input_tokens":null,"reasoning_tokens":null}' "$(row_get 1 r.usage)" "hetero nocache: missing cache keys are null in the ledger, never 0"
 assert_contains "$OUT" '"cache_read_input_tokens":0' "hetero nocache: the result JSON usage is unchanged (0-filled)"
 
 # negative control: the same run with the switch off writes nothing and still exits 0
 reset_rows
-run_hetero env AUTOPILOT_DISPATCH_USAGE=off
+run_hetero "$EN_FULL" env AUTOPILOT_DISPATCH_USAGE=off
 eq "0" "$RC" "hetero off: exit code unchanged"
 eq "0" "$(nrows)" "hetero off (negative control): no row written"
 # negative control for the checker itself: a wrong expectation is detected
 reset_rows
-run_hetero env
+run_hetero "$EN_FULL" env
 if [ "$(row_get 1 r.usage.input_tokens)" = "121" ]; then fail "control: the row check cannot tell 120 from 121"; else __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); fi
 
 # ---------------------------------------------------------------- author (fake codex runner)

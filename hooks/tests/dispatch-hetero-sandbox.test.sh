@@ -82,7 +82,7 @@ cleanup_host_lock() {
     HOST_LOCK_HOLDER=""
   fi
 }
-trap 'cleanup_host_lock; rm -rf "$AUTOPILOT_LIVE_DIR"; cleanup_test_tmp' EXIT
+trap 'cleanup_host_lock; [ -n "${UPSTREAM_PID:-}" ] && kill "$UPSTREAM_PID" 2>/dev/null || true; rm -rf "$AUTOPILOT_LIVE_DIR"; cleanup_test_tmp' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
@@ -444,6 +444,22 @@ fi
 echo edited >> sandbox-edit.txt
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOS
+# (b3) seam: with a live endpoint env, POST once through the base URL the worker actually got
+# (the loopback relay for a named endpoint); the test-owned fake upstream records the hit.
+# The POST never fails the run: a dead upstream is just a refused connect.
+cat >> "$ENVDROP_BIN/claude" <<'EOS'
+if [ -n "${ANTHROPIC_BASE_URL:-}" ] && [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]; then
+  node -e '
+const http = require("node:http");
+const u = new URL(process.argv[1]);
+const req = http.request({ hostname: u.hostname, port: u.port, path: "/v1/messages", method: "POST",
+  headers: { "content-type": "application/json", authorization: "Bearer " + process.env.ANTHROPIC_AUTH_TOKEN } },
+  (res) => { res.resume(); res.on("end", () => process.exit(0)); });
+req.on("error", () => process.exit(0));
+req.end("{}");
+' "$ANTHROPIC_BASE_URL" >/dev/null 2>&1 || true
+fi
+EOS
 cat > "$ENVDROP_BIN/unshare" <<'EOS'
 #!/bin/sh
 while [ $# -gt 0 ]; do
@@ -533,7 +549,24 @@ OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     --branch "$F_BRANCH" 2>"$TEST_TMP/stderr-f")" || RC=$?
 eq 0 "$RC" "(b) cc-shim env file survives an env-clearing prefix (rc=$RC stderr=$(tail -c 400 "$TEST_TMP/stderr-f" 2>/dev/null))"
 eq "yes" "$([ -e "$SENTINEL" ] && echo yes || echo no)" "(b) fake claude spawned"
-eq "URL=$CCSHIM_SECRET_URL" "$(grep '^URL=' "$ARGV_REC")" "(b) stub saw ANTHROPIC_BASE_URL"
+# A named endpoint (--endpoint glm) sends the worker only the per-dispatch loopback relay's
+# address (no_redirect_relay_start → the 0600 env file); the raw upstream URL stays in the
+# parent env and never reaches the worker.
+B_URL="$(grep '^URL=' "$ARGV_REC")"
+B_URL_VAL="${B_URL#URL=http://127.0.0.1:}"
+case "$B_URL_VAL" in
+  ''|*[!0-9]*) fail "(b) stub saw a non-relay ANTHROPIC_BASE_URL (got: '$B_URL')" ;;
+  *) eq 0 0 "(b) stub saw the loopback relay address (port $B_URL_VAL), not the endpoint" ;;
+esac
+if [ "$B_URL" = "URL=$CCSHIM_SECRET_URL" ]; then
+  fail "(b) the worker saw the raw endpoint URL; the relay was bypassed"
+else
+  eq 0 0 "(b) the relay base differs from the secret endpoint URL"
+fi
+case "$(cat "$ARGV_REC")" in
+  *"$CCSHIM_SECRET_URL"*) fail "(b) the secret endpoint URL leaked into the worker env record" ;;
+  *) eq 0 0 "(b) the secret endpoint URL is absent from the worker's env" ;;
+esac
 eq "TOKEN=$CCSHIM_SECRET_TOKEN" "$(grep '^TOKEN=' "$ARGV_REC")" "(b) stub saw ANTHROPIC_AUTH_TOKEN"
 eq "ENVDIR_LEFT=0" "$(grep '^ENVDIR_LEFT=' "$ARGV_REC")" "(b) env file is gone when the runner starts"
 case "$(cat "$ARGV_REC")" in
@@ -553,6 +586,52 @@ case "$B_BLOB" in
 esac
 MANIFEST_HITS="$(grep -R -l -- "$CCSHIM_SECRET_TOKEN" "$AUTOPILOT_DISPATCH_RUNS_DIR" "$TMPDIR" 2>/dev/null || true)"
 eq "" "$MANIFEST_HITS" "(b) token is not left in the manifest or temp files"
+# (b3) the relay really forwards to the named endpoint's upstream: a fake upstream http
+# service started in this test records the worker's POST (the stub sends it to whatever base
+# URL the worker actually got — case (b) pins that to the loopback relay, never the raw URL).
+UPSTREAM_HIT="$TEST_TMP/upstream-hits.txt"
+RELAY_POST_JS="$TEST_TMP/relay-upstream.js"
+cat > "$RELAY_POST_JS" <<'JS'
+const fs = require('node:fs');
+const http = require('node:http');
+const server = http.createServer((req, res) => {
+  fs.appendFileSync(process.argv[2], `${req.method} ${req.url} ${req.headers.authorization || '-'}\n`);
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end('{"type":"result","is_error":false,"result":"ok"}');
+});
+server.listen(0, '127.0.0.1', () => process.stdout.write(`http://127.0.0.1:${server.address().port}\n`));
+JS
+UPSTREAM_READY="$TEST_TMP/upstream-ready"
+node "$RELAY_POST_JS" "$UPSTREAM_HIT" > "$UPSTREAM_READY" 2>/dev/null &
+UPSTREAM_PID=$!
+UPSTREAM_URL=""
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  [ -s "$UPSTREAM_READY" ] && break
+  kill -0 "$UPSTREAM_PID" 2>/dev/null || break
+  sleep 0.1
+done
+UPSTREAM_URL="$(cat "$UPSTREAM_READY" 2>/dev/null)"
+case "$UPSTREAM_URL" in
+  http://127.0.0.1:*) : ;;
+  *) kill "$UPSTREAM_PID" 2>/dev/null || true; echo 'FAIL (b3) fixture: fake upstream did not start' >&2; exit 1 ;;
+esac
+: > "$UPSTREAM_HIT"
+B3_BRANCH="feat/relay-fwd-$RANDOM$RANDOM"
+RC=0
+OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+    WORKER_MOUNT_FORCE_MODE=private_ns STUB_SENTINEL="$SENTINEL" STUB_ARGV_FILE="$ARGV_REC" \
+    ANTHROPIC_BASE_URL="$UPSTREAM_URL" ANTHROPIC_AUTH_TOKEN="$CCSHIM_SECRET_TOKEN" \
+    AUTOPILOT_ENDPOINT_GLM_URL="$UPSTREAM_URL" AUTOPILOT_ENDPOINT_GLM_TOKEN="$CCSHIM_SECRET_TOKEN" \
+    PATH="$ENVDROP_BIN:$BINDIR:$PATH" \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    --endpoint glm --prompt-file "$PROMPT" --context-window off \
+    --branch "$B3_BRANCH" 2>"$TEST_TMP/stderr-b3")" || RC=$?
+kill "$UPSTREAM_PID" 2>/dev/null || true
+eq '"committed"' "$(status_of)" "(b3) relayed round commits (rc=$RC stderr=$(tail -c 300 "$TEST_TMP/stderr-b3" 2>/dev/null))"
+case "$(cat "$UPSTREAM_HIT" 2>/dev/null)" in
+  "POST /v1/messages Bearer $CCSHIM_SECRET_TOKEN") eq 0 0 "(b3) the relay forwarded the worker's request to the secret upstream" ;;
+  *) fail "(b3) the fake upstream did not record the worker's request through the relay (hits: $(cat "$UPSTREAM_HIT" 2>/dev/null | tr '\n' ';'))" ;;
+esac
 # (c) mount_containment_unavailable before the worker: no "command not found".
 rm -f "$SENTINEL"
 C_BRANCH="feat/mount-refuse-$RANDOM$RANDOM"

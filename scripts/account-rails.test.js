@@ -636,14 +636,48 @@ test('isolation: run.sh, lib.sh and affected-suites.js really replace the caller
   assert.match(kept.stderr, /AUTOPILOT_TEST_KEEP_ACCOUNTS_DIR=1.*real|WARNING.*AUTOPILOT_TEST_KEEP_ACCOUNTS_DIR/);
 });
 
-test('isolation: a suite that mentions a wired caller either sources hooks/tests/lib.sh or pins the registry dir itself', () => {
+test('isolation: a suite that mentions a wired caller either reaches hooks/tests/lib.sh (directly or via a hooks/tests/lib prelude) or never runs the rail', () => {
   const names = railSites.filter((s) => !s.file.startsWith('evals/') && !s.file.startsWith('scripts/lib/')).map((s) => path.basename(s.file));
-  const loose = [];
-  for (const f of fs.readdirSync(path.join(REPO, 'hooks', 'tests'))) {
-    if (!f.endsWith('.test.sh')) continue;
-    const t = read(`hooks/tests/${f}`);
-    if (!names.some((n) => t.includes(n))) continue;
-    if (!/lib\.sh/.test(t) && !/AUTOPILOT_ACCOUNTS_DIR/.test(t)) loose.push(f);
-  }
-  assert.deepStrictEqual(loose, [], 'these suites can reach the operator\'s real account registry when run by hand');
+  // Covered = the registry stays isolated when the suite is run by hand: it names lib.sh itself,
+  // pins AUTOPILOT_ACCOUNTS_DIR itself, or sources a shared prelude under hooks/tests/lib/ that
+  // itself sources lib.sh (the prelude does the pinning on the suite's behalf). A suite with no
+  // source statements at all never pulls rail code into a process; it counts as covered only
+  // while it also never invokes a wired caller outside comments and assignments (static guards).
+  const covered = (t) => {
+    if (/lib\.sh/.test(t) || /AUTOPILOT_ACCOUNTS_DIR/.test(t)) return true;
+    const srcLines = t.match(/^\s*\.\s+.*(?:hooks\/tests\/)?(lib\/[A-Za-z0-9._/-]+\.sh)/gm) || [];
+    if (srcLines.length > 0) {
+      return srcLines.some((line) => {
+        const rel = line.match(/(?:hooks\/tests\/)?(lib\/[A-Za-z0-9._/-]+\.sh)/)[1];
+        try { return /lib\.sh/.test(read(`hooks/tests/${rel}`)); } catch { return false; }
+      });
+    }
+    const runsACaller = t.split('\n').some((l) => {
+      if (/^\s*#/.test(l) || /^\s*[A-Za-z_][A-Za-z0-9_]*=/.test(l)) return false;
+      return names.some((n) => l.includes(n));
+    });
+    return !runsACaller;
+  };
+  const looseOf = (entries) => entries
+    .filter((e) => names.some((n) => e.t.includes(n)) && !covered(e.t))
+    .map((e) => e.name);
+  const suites = fs.readdirSync(path.join(REPO, 'hooks', 'tests'))
+    .filter((f) => f.endsWith('.test.sh'))
+    .map((f) => ({ name: f, t: read(`hooks/tests/${f}`) }));
+  assert.deepStrictEqual(looseOf(suites), [], 'these suites can reach the operator\'s real account registry when run by hand');
+  // Negative control: a suite that mentions a wired caller, sources nothing and RUNS the caller
+  // must be flagged, or the empty list above proves nothing.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'g37-isolation-negctl-'));
+  try {
+    const fakeCaller = names[0];
+    const fakeSite = railSites.find((s) => path.basename(s.file) === fakeCaller).file;
+    const fakeFile = path.join(root, 'zz-fake-uncovered.test.sh');
+    fs.writeFileSync(fakeFile, [
+      '#!/usr/bin/env bash',
+      `# drives ${fakeCaller} by hand, no isolation anywhere`,
+      `bash "$(dirname "$0")/../../${fakeSite}" --seat x`,
+    ].join('\n'));
+    const flagged = looseOf([{ name: 'zz-fake-uncovered.test.sh', t: fs.readFileSync(fakeFile, 'utf8') }]);
+    assert.deepStrictEqual(flagged, ['zz-fake-uncovered.test.sh'], 'the check should flag a suite that runs a wired caller without any isolation (it did not: the case proves nothing)');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

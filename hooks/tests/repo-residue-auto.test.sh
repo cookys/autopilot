@@ -8,6 +8,12 @@
 # campaign signal, checked-out/young/recently-touched/campaign/lease-pointed branches.
 . "$(dirname "$0")/lib.sh"
 
+# The product writes removal records to ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl.
+# An ambient XDG_RUNTIME_DIR (this host's environment carries one) sends those records outside the
+# $HOME pinned below, so every read of the jsonl comes back empty; drop the variable to exercise
+# the documented $HOME/.autopilot fallback (same pattern as dispatch-hetero-local-default.test.sh).
+export XDG_RUNTIME_DIR=""
+
 SCRIPT="$REPO_ROOT/scripts/repo-residue-sweep.js"
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.autopilot"
 unset AUTOPILOT_RESIDUE_AUTO_REAP AUTOPILOT_RESIDUE_LEASE_HOURS AUTOPILOT_RESIDUE_ARCHIVE_BRANCH_DAYS AUTOPILOT_RESIDUE_DELETE_BRANCHES

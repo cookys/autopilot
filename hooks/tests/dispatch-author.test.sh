@@ -445,7 +445,56 @@ EOF
   assert_not_contains "$OUT" '"status": "authored"' "agy empty-output is not authored"
 fi
 
-# Regression Test 4: grok late-flush stub
+# Regression Test 4: grok flush-before-exit stub.
+# The non-Claude home-deny sandbox (bwrap --unshare-pid --die-with-parent) reaps the runner's
+# whole tree when the runner main exits, so a grok runner must flush its answer BEFORE its
+# main process returns; output delivered only after that exit never lands. The post-exit
+# shape itself is pinned by the next case below.
+STUB_GROK_FLUSH_EARLY="$TEST_TMP/runner-grok-flush-early"
+cat > "$STUB_GROK_FLUSH_EARLY" <<'EOF'
+#!/usr/bin/env bash
+pf=""
+args=("$@")
+i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+  if [ "${args[$i]}" = "--prompt-file" ]; then
+    i=$((i + 1)); pf="${args[$i]}"
+  fi
+  i=$((i + 1))
+done
+begin=""; end=""
+if [ -n "$pf" ] && [ -f "$pf" ]; then
+  begin=$(grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' "$pf" | head -n1)
+  end=$(grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' "$pf" | head -n1)
+fi
+if [ -n "$begin" ] && [ -n "$end" ]; then
+  printf '%s\n%s\n%s\n' "$begin" "the answer" "$end"
+else
+  echo "the answer"
+fi
+exit 0
+EOF
+chmod +x "$STUB_GROK_FLUSH_EARLY"
+
+OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner grok --model grok-build --prompt-file "$PROMPT" --bin "$STUB_GROK_FLUSH_EARLY" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "grok flush-before-exit exits 0"
+assert_contains "$OUT" '"status": "authored"' "grok flush-before-exit returns authored status"
+# Parse the result JSON out of a stream that may carry stderr lines before it (e.g. the
+# AUTOPILOT_NONCLAUDE_HOME_DENY=0 warning a bwrap-less host prints for every grok dispatch).
+RAW_LOG_PATH="$(python3 -c '
+import json, sys
+s = sys.stdin.read()
+i = s.find("{")
+print(json.loads(s[i:]).get("raw_log", "") if i >= 0 else "")' <<<"$OUT")"
+assert_file_exists "$RAW_LOG_PATH" "grok flush-before-exit raw_log exists"
+assert_contains "$(cat "$RAW_LOG_PATH")" "the answer" "grok raw_log contains the flushed answer"
+
+# Regression Test 4b: a grok runner whose answer arrives only AFTER the main process exits
+# (background subshell, 1s later). Under the non-Claude home-deny sandbox that tree is reaped
+# at runner exit, the answer never lands, and the rail classifies the run honestly as
+# empty_output (exit 1). 12-10 到 12-19 真實撰寫 23 次、空輸出 0 次：真 grok 不會在主行程結束後才吐，
+# 所以這個收掉是刻意且無實害的。With the deny sandbox off (bwrap unavailable or =0) the orphan
+# survives, the settle window catches the late write, and the same shape is authored (exit 0).
 STUB_GROK_LATE_FLUSH="$TEST_TMP/runner-grok-late-flush"
 cat > "$STUB_GROK_LATE_FLUSH" <<'EOF'
 #!/usr/bin/env bash
@@ -475,12 +524,17 @@ exit 0
 EOF
 chmod +x "$STUB_GROK_LATE_FLUSH"
 
+DENY_ACTIVE=1
+[ "${AUTOPILOT_NONCLAUDE_HOME_DENY:-1}" = "0" ] && DENY_ACTIVE=0
+command -v bwrap >/dev/null 2>&1 && bwrap --bind / / --dev-bind /dev /dev --proc /proc true >/dev/null 2>&1 || DENY_ACTIVE=0
 OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --runner grok --model grok-build --prompt-file "$PROMPT" --bin "$STUB_GROK_LATE_FLUSH" 2>&1)"; EXIT=$?
-assert_eq "0" "$EXIT" "grok late-flush exits 0"
-assert_contains "$OUT" '"status": "authored"' "grok late-flush returns authored status"
-RAW_LOG_PATH="$(python3 -c "import json,sys; print(json.loads(sys.stdin.read()).get('raw_log', ''))" <<<"$OUT")"
-assert_file_exists "$RAW_LOG_PATH" "grok late-flush raw_log exists"
-assert_contains "$(cat "$RAW_LOG_PATH")" "the answer" "grok raw_log contains late-flushed output"
+if [ "$DENY_ACTIVE" = "1" ]; then
+  assert_eq "1" "$EXIT" "grok post-exit flush reaped by the deny sandbox exits 1"
+  assert_contains "$OUT" '"status": "empty_output"' "grok post-exit flush reaped by the deny sandbox is empty_output"
+else
+  assert_eq "0" "$EXIT" "grok post-exit flush without the deny sandbox exits 0"
+  assert_contains "$OUT" '"status": "authored"' "grok post-exit flush without the deny sandbox is authored"
+fi
 
 # --- RED: tool-narration fences inside a draft (non-codex fake-runner seam) ---
 # RED at 6d19cd18ca676318440fac9e40b7fa7a95971a0e: observed

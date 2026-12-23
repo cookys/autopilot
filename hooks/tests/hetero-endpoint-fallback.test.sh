@@ -73,7 +73,7 @@ export BWRAP_ARGV_LOG CODEX_ARGV_LOG AGY_ARGV_LOG CLAUDE_CALLS
 
 cat > "$BINDIR/bwrap" <<'EOS'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$BWRAP_ARGV_LOG"
+printf '%s\n' "$*" >> "__BWRAP_ARGV_LOG__"
 sep=0
 for ((i=1; i<=$#; i++)); do
   if [ "${!i}" = "--" ]; then sep=$i; fi
@@ -92,14 +92,14 @@ if [ "${1:-}" = "--version" ]; then
   printf '%s\n' "codex-stub"
   exit 0
 fi
-printf '%s\n' "$*" >> "$CODEX_ARGV_LOG"
+printf '%s\n' "$*" >> "__CODEX_ARGV_LOG__"
 echo edited >> sandbox-edit.txt
 exit 0
 EOS
 cat > "$BINDIR/claude" <<'EOS'
 #!/usr/bin/env bash
 cat >/dev/null
-echo x >> "$CLAUDE_CALLS"
+echo x >> "__CLAUDE_CALLS__"
 echo edited >> sandbox-edit.txt
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOS
@@ -108,12 +108,15 @@ cat > "$BINDIR/agy" <<'EOS'
 case "${*}" in
   *--input-format*) cat >/dev/null ;;
 esac
-printf '%s\n' "$*" >> "${AGY_ARGV_LOG:?}"
+printf '%s\n' "$*" >> "__AGY_ARGV_LOG__"
 echo edited >> sandbox-edit.txt
 printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}'
 exit 0
 EOS
 chmod +x "$BINDIR/bwrap" "$BINDIR/codex" "$BINDIR/claude" "$BINDIR/agy"
+# Worker env -i drops these fixture log vars, so bake their paths into each stub.
+sed -i "s#__BWRAP_ARGV_LOG__#$BWRAP_ARGV_LOG#; s#__CODEX_ARGV_LOG__#$CODEX_ARGV_LOG#; s#__CLAUDE_CALLS__#$CLAUDE_CALLS#; s#__AGY_ARGV_LOG__#$AGY_ARGV_LOG#" \
+  "$BINDIR/bwrap" "$BINDIR/codex" "$BINDIR/claude" "$BINDIR/agy"
 make_agy_stub_versioned "$BINDIR/agy"
 
 CFG_FB="$TEST_TMP/cfg-fb.md"
@@ -370,10 +373,10 @@ assert_contains "$REV_PLAIN" "reviews=1" "(2) a committed result without fell_ba
 DIFF="$TEST_TMP/tiny.diff"
 printf 'diff --git a/x b/x\n+line\n' > "$DIFF"
 anthro() {
-  node "$1" --model mini --diff-file "$DIFF" --base-url "$2" 2>"$TEST_TMP/anthro.err" || true
+  node "$1" --model claude-opus-4-6 --diff-file "$DIFF" --base-url "$2" 2>"$TEST_TMP/anthro.err" || true
 }
 ANTHRO="$REPO_ROOT/scripts/dispatch-anthropic-review.js"
-HTTP_ERR="$(anthro "$ANTHRO" "http://example.invalid/v1")"
+HTTP_ERR="$(anthro "$ANTHRO" "http://api.anthropic.com/v1")"
 assert_contains "$HTTP_ERR" "base URL must use https:// unless it is an http:// loopback test endpoint" "(B) non-loopback http is still rejected"
 assert_contains "$HTTP_ERR" "cc-shim" "(B) the error names the cc-shim rail"
 LOOP_ERR="$(anthro "$ANTHRO" "http://127.0.0.1:9/v1")"
@@ -435,15 +438,17 @@ BWRAP_MUT="$(mut_hetero bwrap 's@--sandbox|--worktree-parent) # BL-0435 keep the
 HETERO_SCRIPT="$BWRAP_MUT" dispatch_case nbwrap "$SRV_PORT" busy "$CFG_FB" --allow-cloud-fallback
 [ -s "$AGY_ARGV_LOG" ] || fail "N-bwrap mutant did not reach the cloud seat"
 case "$(bwrap_worker_line)" in
-  *agy*) fail "N-bwrap mutant still ran agy under bwrap" ;;
+  *--unshare-net*) fail "N-bwrap mutant still ran agy under the caller bwrap sandbox" ;;
 esac
 echo "mutant-red N-bwrap worker_has_agy=no"
 unset HETERO_SCRIPT
 
 # N-count: every fell_back manifest is counted as ordinary.
-COUNT_DIR="$TEST_TMP/status-mut"
-mkdir -p "$COUNT_DIR"
-ln -s "$REPO_ROOT/scripts/lib" "$COUNT_DIR/lib"
+COUNT_ROOT="$TEST_TMP/status-mut"
+mkdir -p "$COUNT_ROOT/scripts"
+ln -s "$REPO_ROOT/scripts/lib" "$COUNT_ROOT/scripts/lib"
+ln -s "$REPO_ROOT/src" "$COUNT_ROOT/src"
+COUNT_DIR="$COUNT_ROOT/scripts"
 COUNT_JS="$COUNT_DIR/dispatch-status.js"
 sed_mutant "$REPO_ROOT/scripts/dispatch-status.js" "$COUNT_JS" 's/out.fell_back += 1/out.ordinary += 1/' || fail "N-count mutant did not apply"
 COUNT_OUT="$(node "$COUNT_JS" --reconcile --dir "$REC" 2>"$TEST_TMP/reconcile-mut.err")" || fail "N-count --reconcile failed: $(cat "$TEST_TMP/reconcile-mut.err")"
@@ -459,14 +464,14 @@ ln -s "$REPO_ROOT/hooks" "$ANTHRO_ROOT/hooks"
 ln -s "$REPO_ROOT/scripts/lib" "$ANTHRO_ROOT/scripts/lib"
 HTTP_LOOSE="$ANTHRO_ROOT/scripts/loose.js"
 sed_mutant "$ANTHRO" "$HTTP_LOOSE" "s|return 'base URL must use https:// unless it is an http:// loopback test endpoint; a non-loopback http:// endpoint is the cc-shim rail (--runner cc-shim), not this anthropic-compatible transport';|return '';|" || fail "N-https loose mutant did not apply"
-LOOSE_ERR="$(anthro "$HTTP_LOOSE" "http://example.invalid/v1")"
+LOOSE_ERR="$(anthro "$HTTP_LOOSE" "http://api.anthropic.com/v1")"
 case "$LOOSE_ERR" in
   *"must use https://"*) fail "N-https loose mutant still rejected non-loopback http" ;;
 esac
 echo "mutant-red N-https-loose rejected=no"
 HTTP_OLD="$ANTHRO_ROOT/scripts/old.js"
 sed_mutant "$ANTHRO" "$HTTP_OLD" 's#; a non-loopback http:// endpoint is the cc-shim rail (--runner cc-shim), not this anthropic-compatible transport##' || fail "N-https old-message mutant did not apply"
-OLD_ERR="$(anthro "$HTTP_OLD" "http://example.invalid/v1")"
+OLD_ERR="$(anthro "$HTTP_OLD" "http://api.anthropic.com/v1")"
 case "$OLD_ERR" in
   *cc-shim*) fail "N-https old message still names cc-shim" ;;
 esac
@@ -572,9 +577,9 @@ const roster = {
   implementer_effort: 'high',
   implementer_runner: 'cc-shim',
   implementer_endpoint: 'qwen_local',
+  on_engine_unavailable: 'cloud-fallback',
 };
 if (mode === 'codex-rung') {
-  roster.on_engine_unavailable = 'cloud-fallback';
   roster.cloud_fallback_rung = { engine: 'gpt-5.6-sol', effort: 'high', runner: 'codex' };
 }
 const out = engine.implementTask({

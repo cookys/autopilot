@@ -843,34 +843,13 @@ hint_for_message() {
   printf '%s hint: %s' "$msg" "$hint"
 }
 
-# local_sandbox_endpoint_for_model — prints the endpoint name whose models/aliases list
-# <model> (case-insensitive, first match in endpoints order) from
-# scripts/lib/local-sandbox-endpoints.json. Empty output (exit 0) when <model> is empty, no
-# endpoint lists it, or the registry cannot be read/parsed. Same resolution dispatch-hetero.sh
-# --runner local uses; the caller falls back to the routing-table implementer endpoint.
-local_sandbox_endpoint_for_model() {
-  node -e '
-    const fs = require("fs");
-    let doc;
-    try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
-    catch (e) { process.exit(0); }
-    const want = String(process.argv[2] == null ? "" : process.argv[2]).toLowerCase();
-    if (!want) process.exit(0);
-    const eps = doc && doc.endpoints;
-    if (!eps || typeof eps !== "object") process.exit(0);
-    for (const [name, rec] of Object.entries(eps)) {
-      if (!rec || typeof rec !== "object") continue;
-      for (const key of ["models", "aliases"]) {
-        const list = rec[key];
-        if (Array.isArray(list) && list.some((x) => typeof x === "string" && x.toLowerCase() === want)) {
-          process.stdout.write(name);
-          process.exit(0);
-        }
-      }
-    }
-    process.exit(0);
-  ' "$_AUTHOR_SELF_DIR/lib/local-sandbox-endpoints.json" "$1" 2>/dev/null || true
-}
+# local_sandbox_endpoint_for_model lives in lib/local-endpoint-for-model.sh — the shared copy
+# dispatch-review.sh --runner local sources too (no second copy). The function resolves the
+# registry relative to the lib file's own location, so this rail's resolution and the
+# routing-table fallback below are unchanged. dispatch-hetero.sh keeps its own copy (it
+# consults the published model pool first — 01MAEC9WN3).
+# shellcheck source=lib/local-endpoint-for-model.sh
+. "$_AUTHOR_SELF_DIR/lib/local-endpoint-for-model.sh"
 
 # local_default_route — prints "<model> <endpoint>" from the routing table's implementer row.
 # Never hardcoded: the qualified local model name and its endpoint both come from
@@ -1618,6 +1597,12 @@ elif [ "$EFFORT_EXPLICIT" -eq 0 ] && [ "$RUNNER" = "cc-shim" ]; then
   # Model-specific defaults for backends whose CLI default is unsupported.
   case "$MODEL" in
     qwen-local) CLAUDE_EFFORT_ARG="medium" ;;
+  esac
+  # Endpoint-based default (01MAHB15Z5J0B876MW1Z67MVT2): the qwen_local backend (Qwen 27B)
+  # rejects the CLI's own default effort (high) whatever model spelling named it. This branch
+  # only runs when no effort was explicit, so an explicit --effort is never overridden here.
+  case "$ENDPOINT" in
+    qwen_local) CLAUDE_EFFORT_ARG="medium" ;;
   esac
 fi
 # kimi has no effort flag: kimi-code reads KIMI_MODEL_THINKING_EFFORT (low|high|max), and without it runs

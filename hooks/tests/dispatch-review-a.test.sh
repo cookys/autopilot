@@ -81,7 +81,8 @@ assert_not_contains "$(cat "$ANTHROPIC_ARGV_FILE")" '--max-tokens' "anthropic-co
 RESULT_KEYS="$(node -e 'const v=JSON.parse(process.argv[1]); console.log(Object.keys(v).sort().join(","))' "$OUT")"
 # claude_home_deny_hits：commit 489214c616 / 3aad898199（2026-12-09）刻意加進 reviewed result JSON
 # 並登記進 schemas/review-result.schema.json；期望 keys 跟隨產品行為。
-assert_eq "claude_home_deny_hits,diff_sha256,error,findings,findings_list,frame_closed_by,model,no_finding_proof,raw_log,runner,status,usage,verdict" "$RESULT_KEYS" \
+# served_model：01MAHB15Z5J0B876MW1Z67MVT2 固定欄位（有回應模型名就帶字串，沒有帶 null）。
+assert_eq "claude_home_deny_hits,diff_sha256,error,findings,findings_list,frame_closed_by,model,no_finding_proof,raw_log,runner,served_model,status,usage,verdict" "$RESULT_KEYS" \
   "omitted --max-tokens preserves result JSON shape"
 
 # 3. codex path: verdict parsed → reviewed, exit 0

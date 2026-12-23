@@ -191,3 +191,24 @@ test('C1 fix: parseCard keeps only ids of the decision card form d-<8 hex>; any 
   ok.cards[0].id = 'd-0123abcd'
   assert.equal(C.parseConsole(JSON.stringify(ok)).cards.length, good, 'a well-formed id is kept')
 })
+
+test('empty-string account_id parses to null, on pool rows and on seat_blocked facts', () => {
+  const raw = RAW('normal.json')
+  const copy = JSON.parse(JSON.stringify(raw))
+  copy.quota = {
+    pools: [
+      { pool: 'pool-a', account_id: '', seven_day_pct: 26 },
+      { pool: 'pool-b', account_id: 'acct-22222222', seven_day_pct: 93 },
+    ],
+    seats: [],
+  }
+  copy.items = [
+    { id: 'seat_blocked:s1', kind: 'seat_blocked', severity: 1, state: 'failed', needs_operator: true, title: 's1 額度用完', text: 's1 額度用完', since_ms: 1794200000000, line_id: null, to_console: true, facts: { seat: 's1', pool: 'pool-a', account_id: '' } },
+    { id: 'seat_blocked:s2', kind: 'seat_blocked', severity: 1, state: 'failed', needs_operator: true, title: 's2 額度用完', text: 's2 額度用完', since_ms: 1794200000000, line_id: null, to_console: true, facts: { seat: 's2', pool: 'pool-b', account_id: 'acct-22222222' } },
+  ]
+  const got = C.parseConsole(JSON.stringify(copy))
+  assert.equal(got.quota.pools[0].account_id, null, 'an empty pool account_id is no account')
+  assert.equal(got.quota.pools[1].account_id, 'acct-22222222')
+  assert.equal('account_id' in got.items[0].facts, false, 'an empty fact account_id is dropped')
+  assert.equal(got.items[1].facts.account_id, 'acct-22222222')
+})

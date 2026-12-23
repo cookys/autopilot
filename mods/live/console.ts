@@ -11,7 +11,7 @@
 
 export type ConsoleSourceState = 'ok' | 'stale' | 'expired' | 'no_source'
 // the facts a page may read (a closed list: an extra key, such as a raw member address in a patrol item, is left behind); values are strings, numbers or booleans only
-export const FACT_KEYS = ['seat', 'pool', 'resets_at', 'source', 'window', 'resets_at_text', 'stale', 'pct', 'projected', 'exhaust_h'] as const
+export const FACT_KEYS = ['seat', 'pool', 'account_id', 'resets_at', 'source', 'window', 'resets_at_text', 'stale', 'pct', 'projected', 'exhaust_h'] as const
 export type ConsoleFacts = Record<string, string | number | boolean>
 export type ConsoleItem = { id: string; kind: 'card' | 'exception' | 'hint' | 'quota' | 'seat_blocked'; severity: number; state: string; needs_operator: boolean; title: string; text: string; since_ms: number; line_id: string | null; to_console: boolean | null; answerable_by: string[]; facts: ConsoleFacts }
 export type ConsoleCard = { id: string; question: string; status: 'open' | 'awaiting_operator_action' | 'waiting_step' | 'relayed_unconfirmed'; opened_at_ms: number; executor_display: string | null; background?: string | null; blocks?: string | null; recommendation?: string | null; options?: { label: string; description: string; recommended?: boolean }[] }
@@ -21,10 +21,10 @@ export type ConsoleSnapshot = { generated_at_ms: number; sources: Record<string,
 
 // one element of `quota.pools[]` (fleet 01M7N4EK); a field the feed lacks is null, never 0
 export type QuotaPool = {
-  pool: string; seven_day_pct: number | null; five_hour_pct: number | null; resets_at_ms: number | null; burn_pct_per_h: number | null; burn_window_h: number | null
+  pool: string; account_id: string | null; seven_day_pct: number | null; five_hour_pct: number | null; resets_at_ms: number | null; burn_pct_per_h: number | null; burn_window_h: number | null
   projected_pct_at_reset: number | null; projected_exhaustion_at_ms: number | null; verdict: string | null; limit_hit: boolean | null; stale: boolean | null; stale_age_min: number | null
   stale_note: string | null; observed_at_ms: number | null; stranded_seats: number | null; stranded_seat_list: string[] | null; switched: string | boolean | null; seats: number | null
-  projection_source: string | null; switch_suggestion: string | null
+  projection_source: string | null; switch_suggestion: string | null; account_unknown?: boolean
 }
 export type QuotaSeat = { seat: string; pool: string; seven_day_pct: number | null; five_hour_pct: number | null; stale: boolean | null; age_min: number | null }
 // pools null = the feed has no quota.pools (no source); [] = the feed says there is no pool
@@ -64,7 +64,11 @@ function parseItem(v: Obj): ConsoleItem | null {
 function parseFacts(v: unknown): ConsoleFacts {
   const out: ConsoleFacts = {}
   if (!isObj(v)) return out
-  for (const k of FACT_KEYS) { const x = v[k]; if (typeof x === 'string' || typeof x === 'boolean' || (typeof x === 'number' && Number.isFinite(x))) out[k] = x }
+  for (const k of FACT_KEYS) {
+    const x = v[k]
+    if (k === 'account_id' && x === '') continue // an empty account id is no account, not an identity
+    if (typeof x === 'string' || typeof x === 'boolean' || (typeof x === 'number' && Number.isFinite(x))) out[k] = x
+  }
   return out
 }
 
@@ -75,7 +79,7 @@ function parsePool(v: unknown): QuotaPool | null {
   const list = Array.isArray(v.stranded_seat_list) ? v.stranded_seat_list.filter((x): x is string => typeof x === 'string') : null
   const sw = v.switched
   return {
-    pool, seven_day_pct: fin(v.seven_day_pct), five_hour_pct: fin(v.five_hour_pct), resets_at_ms: fin(v.resets_at_ms), burn_pct_per_h: fin(v.burn_pct_per_h),
+    pool, account_id: typeof v.account_id === 'string' && v.account_id !== '' ? v.account_id : null, seven_day_pct: fin(v.seven_day_pct), five_hour_pct: fin(v.five_hour_pct), resets_at_ms: fin(v.resets_at_ms), burn_pct_per_h: fin(v.burn_pct_per_h),
     burn_window_h: fin(v.burn_window_h), projected_pct_at_reset: fin(v.projected_pct_at_reset), projected_exhaustion_at_ms: fin(v.projected_exhaustion_at_ms), verdict: s(v.verdict),
     limit_hit: b(v.limit_hit), stale: b(v.stale), stale_age_min: fin(v.stale_age_min), stale_note: s(v.stale_note), observed_at_ms: fin(v.observed_at_ms),
     stranded_seats: fin(v.stranded_seats), stranded_seat_list: list, switched: typeof sw === 'string' || typeof sw === 'boolean' ? sw : null, seats: fin(v.seats),

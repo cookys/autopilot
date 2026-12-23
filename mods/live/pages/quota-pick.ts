@@ -20,8 +20,44 @@ export const STALE_MIN = 10 // minutes; only the quota page uses this threshold 
 const MIN = 60000
 const HOUR = 3600000
 
-export type Verdict = { pool: string; role: PoolRole; text: string; kind: string; stale: boolean; staleMin: number | null; waste: number | null; exhaustMs: number | null }
-export const isUnknownPool = (v: Verdict): boolean => v.kind === 'limit_nosw' || v.kind === 'exhaust_nosw'
+export type Verdict = { pool: string; role: PoolRole; text: string; kind: string; stale: boolean; staleMin: number | null; waste: number | null; exhaustMs: number | null; src: QuotaPool }
+export const isUnknownPool = (v: Verdict): boolean => v.kind === 'limit_nosw' || v.kind === 'exhaust_nosw' || v.kind === 'account_unknown'
+
+// The account of a block or a pool row: a non-empty string, else null (an empty string is no account, not an identity)
+const acctOf = (x: { account_id?: unknown }): string | null =>
+  typeof x.account_id === 'string' && x.account_id !== '' ? x.account_id : null
+
+// The ONE seat_blocked <-> pool-row matching, against the whole pool list: `normalizedPools`, the 現況 and
+// 額度 pages all call this, never a local copy. Three outcomes. Both sides carry an account: only the same
+// account matches. Either side without an account and the pool name has exactly one row: that row (so a block
+// with an account against the only same-named row, which carries none, also matches). Several same-named rows
+// and a block without an account: the account is unknown — flag it, never guess. Anything else: no row.
+export type BlockMatch = 'matched' | 'ambiguous' | 'unmatched'
+export function matchBlocked(block: { pool: unknown; account_id?: unknown }, rows: readonly QuotaPool[]): BlockMatch {
+  if (typeof block.pool !== 'string') return 'unmatched'
+  const sameName = rows.filter(r => poolKey(r.pool) === poolKey(block.pool))
+  if (sameName.length === 0) return 'unmatched'
+  const blockAcct = acctOf(block)
+  if (blockAcct !== null) {
+    if (sameName.some(r => acctOf(r) === blockAcct)) return 'matched'
+    return sameName.length === 1 && acctOf(sameName[0]) === null ? 'matched' : 'unmatched'
+  }
+  if (sameName.length === 1) return 'matched'
+  return 'ambiguous'
+}
+
+// the rows a block attaches to: the same-account rows when matched by account, the single same-named row
+// when only one exists, every same-named row when the account is ambiguous, none when it names no row
+export function blockRows(block: { pool: unknown; account_id?: unknown }, rows: readonly QuotaPool[]): QuotaPool[] {
+  if (typeof block.pool !== 'string') return []
+  const sameName = rows.filter(r => poolKey(r.pool) === poolKey(block.pool))
+  const blockAcct = acctOf(block)
+  if (matchBlocked(block, rows) === 'matched') {
+    const byAcct = sameName.filter(r => acctOf(r) === blockAcct)
+    return byAcct.length > 0 ? byAcct : sameName.length === 1 ? sameName : []
+  }
+  return matchBlocked(block, rows) === 'ambiguous' && blockAcct === null ? sameName : []
+}
 
 // minutes since the pool's oldest stale reading: the feed's own number first, else the observed time; null when neither says
 function staleMinutes(p: QuotaPool, nowMs: number): number | null {
@@ -46,6 +82,8 @@ export function classify(p: QuotaPool, nowMs: number, hasPace: boolean, t: T): V
     if (sw > 0) return out('broken', 'limit_stranded', t('page.quota.v_limit_stranded', { n: sw }))
     return out(GOOD, 'limit_switched', t('page.quota.v_limit_switched', { pool: typeof p.switched === 'string' ? poolLabel(p.switched) : '-' }))
   }
+  // a seat is blocked on this pool, but which account is used up is not known: not green, and after any own limit_hit
+  if (p.account_unknown === true) return out(WARN, 'account_unknown', t('page.quota.v_account_unknown'))
   // a stale pool is broken with the full reason (A10): never shortened, the number stays
   if (stale) {
     const why = p.stale_note === null ? '' : '；' + p.stale_note
@@ -74,6 +112,7 @@ export function rankPools(pools: QuotaPool[], nowMs: number, t: T = makeT('zh-TW
   const tier = (r: (typeof rows)[number]): number => {
     if (r.v.role === GOOD) return 3
     if (r.v.kind === 'limit_nosw' || r.v.kind === 'exhaust_nosw') return 1.5 // unknown: after every red, before every yellow
+    if (r.v.kind === 'account_unknown') return 1.75 // unknown account: after the no-switch unknowns, before every plain yellow
     if (r.v.role === WARN) return 2
     if (r.p.limit_hit === true) return 0
     if (hasPace && r.v.kind !== 'stale' && r.v.kind !== 'stale_seat' && r.v.kind !== 'nopace') return 0.5 // red with a projection
@@ -90,10 +129,11 @@ export function rankPools(pools: QuotaPool[], nowMs: number, t: T = makeT('zh-TW
       return a.i - b.i
     }
     if (ta === 1.5) return finite(a.v.exhaustMs) - finite(b.v.exhaustMs) || a.i - b.i
+    if (ta === 1.75) return a.i - b.i
     if (ta === 2) return (b.v.waste ?? 0) - (a.v.waste ?? 0) || a.i - b.i
     return a.i - b.i
   })
-  return rows.map(r => r.v)
+  return rows.map(r => ({ ...r.v, src: r.p }))
 }
 
 // the one pool the band's right side and the 現況 page's quota row name; null when there is no pool at all (no source: the caller draws that)
@@ -101,10 +141,10 @@ export function rankPools(pools: QuotaPool[], nowMs: number, t: T = makeT('zh-TW
 export function worstPool(pools: QuotaPool[] | null, nowMs: number, t: T = makeT('zh-TW')): { pool: string; role: PoolRole; text: string } | null {
   if (pools === null || pools.length === 0) return null
   const first = rankPools(pools, nowMs, t)[0]
-  const src = pools.find(p => p.pool === first.pool)
+  const src = first.src
   // no pace, nothing used up, nothing stale: the pool with the highest 7-day % is named (§4.1 fallback), with that number as its text
-  const text = first.kind === 'nopace' && src !== undefined && src.seven_day_pct !== null ? t('page.quota.v_top7', { p: Math.round(src.seven_day_pct) }) : first.text
-  return { pool: poolLabel(first.pool), role: first.role, text }
+  const text = first.kind === 'nopace' && src.seven_day_pct !== null ? t('page.quota.v_top7', { p: Math.round(src.seven_day_pct) }) : first.text
+  return { pool: poolDisplayNameIn(pools, src), role: first.role, text }
 }
 
 // canonical pool_key across feeds (`pool-f`, `pool_f`, `F 池`, `f池` -> `pool-f`; other names trimmed + lowercased) so duplicate pool entries collapse to one verdict
@@ -121,41 +161,75 @@ export const poolLabel = (pool: string): string => {
   return m === null ? s : m[1].toUpperCase() + ' 池'
 }
 
+// `acct-11111111` -> `1111`; a value without the prefix is taken as-is, first four characters
+export const accountSuffix = (accountId: string): string => accountId.replace(/^acct-/i, '').slice(0, 4)
+
+// The ONE display name of a pool entry on every page (quota, spend, now, band): when several entries share
+// one pool name, each is distinguished by its account's first four characters (`pool-a·1111`); a lone entry
+// keeps the plain poolLabel. `sameNameCount` is the number of entries sharing this pool's pool_key.
+export function poolDisplayName(p: QuotaPool, sameNameCount: number): string {
+  const base = poolLabel(p.pool)
+  if (sameNameCount <= 1 || typeof p.account_id !== 'string' || p.account_id === '') return base
+  return base + '·' + accountSuffix(p.account_id)
+}
+// poolDisplayName with the same-name count derived from a whole list (the call sites that hold it)
+export function poolDisplayNameIn(list: readonly QuotaPool[], p: QuotaPool): string {
+  return poolDisplayName(p, list.filter(x => poolKey(x.pool) === poolKey(p.pool)).length)
+}
+
+// display name for a verdict row: the verdict carries its own src, so the count comes from the same list
+export function verdictDisplayName(list: readonly QuotaPool[], v: Verdict): string {
+  return poolDisplayNameIn(list, v.src)
+}
+
 // The ONE normalisation of the console's pools, used by the 額度 page, the 現況 page and the band (so the three always name the same pool): no forecast source ->
 // every projection is dropped before the verdict is judged (a leftover number cannot paint a green); a `seat_blocked` item (a seat whose pool is used up) is that pool's limit_hit fact;
 // duplicate `pool_key` entries are deduplicated to the single highest-priority verdict. null = no pools source.
+// Grouping: an entry with an `account_id` is its own row (keyed by account, duplicates of the same account
+// collapse by the old highest-priority pick); an entry with `account_id: null` still collapses by pool_key,
+// never merging with an accounted row. The seat_blocked fold runs AFTER the dedup, on the rows the pages
+// actually see: by account when the block carries one, else by pool name (see `matchBlocked`); a name-only
+// match over several same-named rows does not say which account is used up, so each such row is flagged
+// `account_unknown` instead of stamped used up (its own limit_hit / stranded_seats stand). A lone name row
+// folds as before.
 export function normalizedPools(con: ConsoleSnapshot | null): QuotaPool[] | null {
   if (con === null || con.quota.pools === null) return null
   const paceOk = con.sources.quota_forecast?.state === 'ok'
-  // a seat_blocked item is also proof that a seat is stranded in that pool: with no switch data its count stands in for stranded_seats (so the pool is red, not unknown); a number the feed has stays
-  const blocked = new Map<string, number>()
+  // seat_blocked items: matched by account when both sides carry one, else by pool name (see below)
+  const blocked: { pool: string; account_id: string | null }[] = []
   for (const i of con.items) {
     if (i.kind === 'seat_blocked' && typeof i.facts.pool === 'string') {
-      const k = poolKey(i.facts.pool)
-      blocked.set(k, (blocked.get(k) ?? 0) + 1)
+      const aid = typeof i.facts.account_id === 'string' && i.facts.account_id !== '' ? i.facts.account_id : null
+      blocked.push({ pool: i.facts.pool, account_id: aid })
     }
   }
-  const mapped = con.quota.pools.map(p => {
-    const q = paceOk ? p : { ...p, projected_pct_at_reset: null, projected_exhaustion_at_ms: null, burn_pct_per_h: null }
-    const n = blocked.get(poolKey(p.pool))
-    return n === undefined ? q : { ...q, limit_hit: true, stranded_seats: q.stranded_seats ?? n }
-  })
   const groups = new Map<string, QuotaPool[]>()
-  for (const p of mapped) {
-    const k = poolKey(p.pool)
+  for (const p of con.quota.pools) {
+    const q = paceOk ? p : { ...p, projected_pct_at_reset: null, projected_exhaustion_at_ms: null, burn_pct_per_h: null }
+    const acct = typeof p.account_id === 'string' && p.account_id !== '' ? p.account_id : null
+    const k = acct !== null ? 'acct:' + acct : 'pool:' + poolKey(p.pool)
     const list = groups.get(k)
-    if (list === undefined) groups.set(k, [p])
-    else list.push(p)
+    if (list === undefined) groups.set(k, [q])
+    else list.push(q)
   }
   const refMs = con.generated_at_ms > 0 ? con.generated_at_ms : 0
-  const out: QuotaPool[] = []
+  const deduped: QuotaPool[] = []
   for (const list of groups.values()) {
-    if (list.length === 1) { out.push(list[0]); continue }
+    if (list.length === 1) { deduped.push(list[0]); continue }
     const tagged = list.map((p, idx) => ({ ...p, pool: String(idx) }))
     const bestIdx = Number(rankPools(tagged, refMs)[0].pool)
     const chosen = list[bestIdx] ?? list[0]
     const canonical = list.find(x => /^pool[-_]?[a-z]$/i.test(x.pool.trim()))?.pool ?? list[0].pool
-    out.push({ ...chosen, pool: canonical })
+    deduped.push({ ...chosen, pool: canonical })
   }
-  return out
+  return deduped.map(p => {
+    // the one match rule, against the whole deduped list: a matched row folds the block in as a fact, an
+    // ambiguous (several same-named rows, block without an account) row is flagged account_unknown and its
+    // own numbers stand, an unmatched block names no row
+    const attached = blocked.filter(b => matchBlocked(b, deduped) === 'matched' && blockRows(b, deduped).includes(p))
+    const ambiguous = blocked.some(b => matchBlocked(b, deduped) === 'ambiguous' && blockRows(b, deduped).includes(p))
+    if (attached.length > 0) return { ...p, limit_hit: true, stranded_seats: p.stranded_seats ?? attached.length }
+    if (ambiguous) return { ...p, account_unknown: true }
+    return p
+  })
 }

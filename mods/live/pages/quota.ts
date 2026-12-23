@@ -9,14 +9,14 @@ import { STRIP_SPLIT_COLS } from './layout'
 import type { Page, PageCtx } from './frame'
 import { WRAP_HANG, brokenRow, wrapRow } from './rows'
 import type { Row } from './rows'
-import type { QuotaSeat } from '../console'
+import type { ConsoleItem, QuotaSeat } from '../console'
 import type { Seg } from '../model'
 import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
 import { displayWidth } from '../../tux/width.ts'
 import { idTail } from '../ui'
 import type { QuotaPool, Verdict } from './quota-pick'
-import { ROLE_WARNING, isUnknownPool, normalizedPools, poolKey, poolLabel, rankPools } from './quota-pick'
+import { ROLE_WARNING, accountSuffix, blockRows, isUnknownPool, matchBlocked, normalizedPools, poolDisplayNameIn, poolKey, poolLabel, rankPools } from './quota-pick'
 
 export type QuotaView = { focus: number; expanded: boolean } // the pane's own state (j/k, Enter); the page contract has no place for it yet, so render() uses the default
 
@@ -113,6 +113,7 @@ function clipRowPlain(row: Row, cols: number, verdict = false): Row {
 export function shortVerdict(p: QuotaPool, v: Verdict, nowMs: number, paceOk: boolean, t: PageCtx['t']): string {
   const stalled = v.kind === 'stale' || v.kind === 'stale_seat'
   const fact = p.limit_hit === true || stalled
+  if (v.kind === 'account_unknown') return t('page.quota.sv_account_unknown')
   if (!paceOk && !fact) return unk + ' ' + t('page.quota.sv_nopace')
   if (v.kind === 'limit_nosw') return t('page.quota.sv_limit_nosw')
   if (v.kind === 'limit_stranded') return t('page.quota.sv_limit_stranded', { n: p.stranded_seats ?? 0 })
@@ -145,27 +146,79 @@ function rowWrappedLen(row: Row, cols: number): number {
 }
 export const rowsWrappedLen = (list: Row[], cols: number): number => list.reduce((n, r) => n + rowWrappedLen(r, cols), 0)
 
+// ---- blocked seats: one producer for every place a seat_blocked line is drawn ----
+// A block that matches a row is written once, on the focused pool's detail, only when the matched
+// row IS the focused pool (the pool table and focused verdict already explain its quota); a block
+// matching another pool is not written here at all. A block that names no row (or whose account is
+// ambiguous) is written with its own pool and account so it is never read as belonging to the
+// focused pool. Blocks sharing the same pool + account text merge into one line, seats joined with
+// 、, at most three per line; a stale record never merges. `pools` is the normalised list matched
+// against, `focused` the ranked pool the page is focused on (null when there is no pool table).
+type BlockedLine = { seats: string[]; poolText: string; acctText: string; stale: boolean; tail: string }
+const blockedLineOf = (it: ConsoleItem, t: PageCtx['t']): BlockedLine => {
+  const idSeat = it.id.startsWith('seat_blocked:') ? it.id.slice('seat_blocked:'.length) : ''
+  const seat = typeof it.facts.seat === 'string' && it.facts.seat !== '' ? it.facts.seat : idSeat || t('page.quota.f_seats')
+  const poolText = typeof it.facts.pool === 'string' && it.facts.pool !== '' ? poolLabel(it.facts.pool) : t('page.quota.pool_unknown')
+  const acctText = typeof it.facts.account_id === 'string' && it.facts.account_id !== '' ? ' · ' + t('page.quota.account_suffix', { a: accountSuffix(it.facts.account_id) }) : ' · ' + t('page.quota.account_unknown')
+  const stale = it.facts.stale === true
+  const tail = stale ? ' ' + bad + ' ' + t('page.quota.blocked_stale', { source: String(it.facts.source ?? '?') }) : ''
+  return { seats: [seat], poolText, acctText, stale, tail }
+}
+const blockedRowsFor = (blocked: ConsoleItem[], pools: readonly QuotaPool[], focused: QuotaPool | null, t: PageCtx['t']): Row[] => {
+  const seen = new Set<string>()
+  const lines: BlockedLine[] = []
+  for (const it of blocked) {
+    const line = blockedLineOf(it, t)
+    const seat = line.seats[0]
+    if (seen.has(seat)) continue
+    seen.add(seat)
+    if (matchBlocked(it.facts, pools) === 'matched' && focused !== null && blockRows(it.facts, pools).includes(focused)) {
+      lines.push({ seats: line.seats, poolText: '', acctText: '', stale: line.stale, tail: line.tail }) // matched on the focused pool: bare seat only
+    } else if (matchBlocked(it.facts, pools) !== 'matched') {
+      lines.push(line) // no row, or ambiguous account: name its own pool and account
+    } // matched on another pool: the pool table and that pool's verdict own it; skip here
+  }
+  // Merge the no-row lines that share pool + account text, at most three seats per line, in order.
+  const merged: BlockedLine[] = []
+  for (const line of lines) {
+    if (line.stale || line.poolText === '') { merged.push(line); continue }
+    const group = merged.find(g => !g.stale && g.poolText === line.poolText && g.acctText === line.acctText && g.seats.length < 3)
+    if (group === undefined) merged.push(line)
+    else group.seats.push(line.seats[0])
+  }
+  return merged.map(line => {
+    const text = line.poolText === '' ? line.seats.join('、') + line.tail : line.seats.join('、') + '（' + line.poolText + line.acctText + '）' + line.tail
+    return [{ text: padR(t('page.quota.f_blocked'), 6), dim: true }, { text: (line.stale ? bad + ' ' : '') + text, ...(line.stale ? { color: PALETTE.broken } : {}) }]
+  })
+}
+
 export function renderQuota(ctx: PageCtx, view: QuotaView = { focus: 0, expanded: false }): { body: Row[]; actions: Row[] } {
   const { t } = ctx
   const cols = ctx.size.cols
   if (ctx.console === null) return { body: [brokenRow(bad + ' ' + t('page.quota.no_console'))], actions: [] }
   const q = ctx.console.quota // pools null = the console has no quota.pools (no source)
-  if (q.pools === null || q.pools.length === 0) return { body: [brokenRow(bad + ' ' + t('page.quota.no_pools'))], actions: [] }
+  if (q.pools === null || q.pools.length === 0) {
+    // No pool table to fold a block into: still list every blocked seat, each with its own pool
+    // and account, after the no-source row. No blocked seats: the page is exactly as before.
+    const blocked = ctx.console.items.filter(i => i.kind === 'seat_blocked')
+    if (blocked.length === 0) return { body: [brokenRow(bad + ' ' + t('page.quota.no_pools'))], actions: [] }
+    return { body: [brokenRow(bad + ' ' + t('page.quota.no_pools')), ...blockedRowsFor(blocked, [], null, t)], actions: [] }
+  }
   const tier = tierOf(cols)
   const c = COLS[tier]
   const inlineLabels = tier === 'narrow' && ctx.shortBody === true // R4-2: only headerless compact rows need per-cell labels.
   const dows = t('page.quota.dow').split(' ')
   const paceOk = ctx.console.sources.quota_forecast?.state === 'ok'
   // normalizedPools (quota-pick.ts) is the one place that drops projections without a forecast source, folds seat_blocked, and deduplicates by pool_key (R1)
-  const blocked = ctx.console.items.filter(i => i.kind === 'seat_blocked' && typeof i.facts.pool === 'string')
-  const blockedBy = (pool: string) => blocked.filter(i => poolKey(String(i.facts.pool)) === poolKey(pool))
+  const blocked = ctx.console.items.filter(i => i.kind === 'seat_blocked')
   const pools = normalizedPools(ctx.console) as QuotaPool[]
   const ranked = rankPools(pools, ctx.nowMs, t)
-  const byName = new Map(pools.map(p => [p.pool, p]))
+  const nameOf = (p: QuotaPool): string => poolDisplayNameIn(pools, p)
+  const nameOfVerdict = (v: Verdict): string => nameOf(v.src)
   const focus = Math.max(0, Math.min(view.focus, ranked.length - 1))
   const win = pools.map(p => p.burn_window_h).find((h): h is number => h !== null)
   const h = win === undefined ? '-' : String(win)
-  const svs = ranked.map(v => shortVerdict(byName.get(v.pool) as QuotaPool, v, ctx.nowMs, paceOk, t))
+  const svs = ranked.map(v => shortVerdict(v.src, v, ctx.nowMs, paceOk, t))
   const verdictHead = paceOk ? t('page.quota.col_verdict') : t('page.quota.col_rate_proj_verdict')
   const verdictW = Math.max(displayWidth(verdictHead), ...svs.map(displayWidth))
   const widthWith = (withReset: boolean, withBurn: boolean): number => {
@@ -206,7 +259,7 @@ export function renderQuota(ctx: PageCtx, view: QuotaView = { focus: 0, expanded
 
   // exactly one row per pool at every width; R4: unknown pools use `?` icon with warning colour role; R10: rate carries `%/時`
   const poolRowsAll: Row[] = ranked.map((v, i) => {
-    const p = byName.get(v.pool) as QuotaPool
+    const p = v.src
     const isStale = v.kind === 'stale' // the pool as a whole is old: its numbers carry the mark
     const seg = (text: string, color?: Seg['color']): Seg => (color === undefined ? { text } : { text, color })
     const mark = (x: string): Seg => seg(x, isStale ? PALETTE.broken : undefined)
@@ -214,7 +267,7 @@ export function renderQuota(ctx: PageCtx, view: QuotaView = { focus: 0, expanded
     const row: Seg[] = [
       seg(i === focus ? CURSOR_MARK + ' ' : '  '),
       seg(icon + ' ', roleColor(v.role)),
-      seg(fitCellR(poolLabel(v.pool), c.pool)),
+      seg(fitCellR(nameOfVerdict(v), c.pool)),
       mark(numCell(p.seven_day_pct === null ? DASH : Math.round(p.seven_day_pct) + '%', isStale, c.d7)),
       mark(numCell(p.five_hour_pct === null ? DASH : Math.round(p.five_hour_pct) + '%', isStale, c.h5)),
     ]
@@ -245,8 +298,8 @@ export function renderQuota(ctx: PageCtx, view: QuotaView = { focus: 0, expanded
 
   // the focused pool's detail carries the full verdict text (R5: reserved whole before non-focused pools can push it into `↓ 還有 N 列`)
   const fv = ranked[focus]
-  const fp = byName.get(fv.pool) as QuotaPool
-  const actions: Row[] = fp.switch_suggestion === null ? [] : [[{ text: t('page.quota.action_f'), color: PALETTE.action, press: 'fill:quota:' + fp.pool }]]
+  const fp = fv.src
+  const actions: Row[] = fp.switch_suggestion === null ? [] : [[{ text: t('page.quota.action_f'), color: PALETTE.action, press: 'fill:quota:' + fp.pool + (fp.account_id === null ? '' : '\x1f' + fp.account_id) }]]
   const stripLen = cols < STRIP_SPLIT_COLS ? Math.min(2, ctx.size.rows) : Math.min(1, ctx.size.rows)
   const avail = Math.max(0, ctx.size.rows - 2 - stripLen)
   const actLen = Math.max(1, actions.length)
@@ -260,16 +313,8 @@ export function renderQuota(ctx: PageCtx, view: QuotaView = { focus: 0, expanded
   const seatsSummary = kv(t('page.quota.f_seats'), (names.length === 0 ? '' : names.slice(0, 2).join(' · ') + (names.length > 2 || (fp.seats ?? 0) > 2 ? ' · … ' : ' ')) + count)
   const seatRowText = (s: QuotaSeat): string => t('page.quota.seat_row', { seat: s.seat, a: pct(s.seven_day_pct, s.stale === true), b: pct(s.five_hour_pct, s.stale === true), age: s.age_min === null ? DASH : t('page.quota.age_m', { n: s.age_min }) })
   const fact = fp.limit_hit === true ? t('page.quota.f_limit_hit') + '，' : ''
-  const verdictRow = kv((tier === 'narrow' && ctx.shortBody ? poolLabel(fv.pool) + ' ' : '') + t('page.quota.f_verdict'), t('page.quota.f_verdict_row', { role: roleWord(t, fv.role), text: fact + fv.text }), roleColor(fv.role))
-  const blockedRows: Row[] = blockedBy(fp.pool).map(it => {
-    const stale = it.facts.stale === true
-    // Name the blocked seat here; the pool table and focused verdict already
-    // explain its quota. Repeating fleet.brief's text draws a second pool verdict.
-    const idSeat = it.id.startsWith('seat_blocked:') ? it.id.slice('seat_blocked:'.length) : ''
-    const seat = typeof it.facts.seat === 'string' ? it.facts.seat : idSeat || t('page.quota.f_seats')
-    return kv(t('page.quota.f_blocked'), (stale ? bad + ' ' : '') + seat + (stale ? ' ' + bad + ' ' + t('page.quota.blocked_stale', { source: String(it.facts.source ?? '?') }) : ''), stale ? PALETTE.broken : undefined)
-  })
-  const verdictBlock: Row[] = [...blockedRows, verdictRow]
+  const verdictRow = kv((tier === 'narrow' && ctx.shortBody ? nameOfVerdict(fv) + ' ' : '') + t('page.quota.f_verdict'), t('page.quota.f_verdict_row', { role: roleWord(t, fv.role), text: fact + fv.text + (fp.account_unknown === true ? ' · ' + t('page.quota.account_unknown') : '') }), roleColor(fv.role))
+  const verdictBlock: Row[] = [...blockedRowsFor(blocked, pools, fp, t), verdictRow]
 
   // M2: the hint row under a cut table. At 80 columns it says how many pools are hidden and of which kind (`↓ 還有 10 池（?3 ⏶5 ✓2）`); wider pages keep the frame's `↓ 還有 N 列`
   const moreRow = (hidden: number[]): Row => {
@@ -305,7 +350,7 @@ export function renderQuota(ctx: PageCtx, view: QuotaView = { focus: 0, expanded
     { text: t('page.quota.act_prev_pool'), color: PALETTE.action, press: 'quota:pool:' + Math.max(0, focus - 1) },
     { text: ' · ', dim: true },
     { text: t('page.quota.act_next_pool', { cur: focus + 1, total: n }), color: PALETTE.action, press: 'quota:pool:' + Math.min(n - 1, focus + 1) },
-    ...(fp.switch_suggestion === null ? [] : [{ text: ' · ', dim: true }, { text: t('page.quota.action_f_c'), color: PALETTE.action, press: 'fill:quota:' + fp.pool }]),
+    ...(fp.switch_suggestion === null ? [] : [{ text: ' · ', dim: true }, { text: t('page.quota.action_f_c'), color: PALETTE.action, press: 'fill:quota:' + fp.pool + (fp.account_id === null ? '' : '\x1f' + fp.account_id) }]),
   ], cols)
   // V4: navigation belongs to the fixed operation row at every width and height.
   actions.splice(0, actions.length, navRow())
@@ -315,7 +360,7 @@ export function renderQuota(ctx: PageCtx, view: QuotaView = { focus: 0, expanded
     const reds = ranked.filter(v => v.role === 'broken')
     const unknown = ranked.filter(isUnknownPool).length
     if (reds.length > 0) {
-      const summary: Row = [{ text: bad + ' ' + t('page.quota.red_summary', { n: reds.length, names: reds.map(v => poolLabel(v.pool)).join(t('sep.list')) }) + (unknown > 0 ? '· ? ' + unknown : ''), color: PALETTE.broken }]
+      const summary: Row = [{ text: bad + ' ' + t('page.quota.red_summary', { n: reds.length, names: reds.map(nameOfVerdict).join(t('sep.list')) }) + (unknown > 0 ? '· ? ' + unknown : ''), color: PALETTE.broken }]
       return room === 0 ? { body: [], actions: [summary] } : { body: [summary], actions }
     }
   }
@@ -345,7 +390,7 @@ export function renderQuota(ctx: PageCtx, view: QuotaView = { focus: 0, expanded
     return { body: [...compactHead, ...shownPools, ...verdictBlock, ...tail], actions }
   }
 
-  const focusTitle = rule(t(tier === 'narrow' ? 'page.quota.focus_title_s' : view.expanded ? 'page.quota.focus_title_open' : 'page.quota.focus_title', { pool: poolLabel(fv.pool) }), null, cols)
+  const focusTitle = rule(t(tier === 'narrow' ? 'page.quota.focus_title_s' : view.expanded ? 'page.quota.focus_title_open' : 'page.quota.focus_title', { pool: nameOfVerdict(fv) }), null, cols)
   const expandedSeatRows: Row[] = []
   if (view.expanded) {
     if (mine.length === 0 && !noSeatDetail) expandedSeatRows.push(kv('', t('page.quota.seat_none')))

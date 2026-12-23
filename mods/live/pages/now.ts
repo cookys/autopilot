@@ -9,8 +9,8 @@ import { DEFAULT_VALID_FOR_S, TRACE_STALE_MIN, TRACE_STALE_MS, displayWidth, isS
 import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
 import { fleetLines, sortDecideCards, type PmStatus } from '../v74/contract'
-import { ROLE_WARNING, isUnknownPool, normalizedPools, poolKey, poolLabel, rankPools, worstPool } from './quota-pick'
-import type { Verdict } from './quota-pick'
+import { ROLE_WARNING, blockRows, isUnknownPool, matchBlocked, normalizedPools, poolDisplayNameIn, poolKey, poolLabel, rankPools, worstPool } from './quota-pick'
+import type { QuotaPool, Verdict } from './quota-pick'
 import { STRIP_SPLIT_COLS } from './layout'
 import type { Page, PageCtx } from './frame'
 import { WRAP_HANG, brokenRow, consoleFleetCounts, dataMissing, decisionCount, isBriefStale, lineCounts, lineState, lineStatusText, lineTotal, pendingMissingReason, pendingSourceMissing, staleBadge, stuckLinesOf, tokLabel, wrapRow } from './rows'
@@ -25,7 +25,7 @@ export const SEATS_EVERY_MS = 60_000
 export const SEATS_TIMEOUT_MS = 5_000
 export const SEATS_RED_AFTER_MS = 10 * 60_000 // a failed command with a last good result older than this is red (A3)
 export const SEATS_MAX_BYTES = 1_000_000
-export type SeatQuotaRow = { seat: string | null; pool: string | null; five_hour_pct: number | null; seven_day_pct: number | null; stale: boolean; self: boolean }
+export type SeatQuotaRow = { seat: string | null; pool: string | null; account_id: string | null; five_hour_pct: number | null; seven_day_pct: number | null; stale: boolean; self: boolean }
 export type SeatsRunner = (argv: readonly string[]) => Promise<{ exitCode: number; stdout: string; isStdoutTruncated?: boolean }>
 export type SeatQuotaView = { row: SeatQuotaRow | null; got_at_ms: number | null; failed: boolean }
 
@@ -42,6 +42,7 @@ export function parseSeatQuota(text: string): SeatQuotaRow[] | null {
   return list.filter(isObj).map(r => ({
     seat: str(r.seat) ?? str(r.name) ?? str(r.member),
     pool: str(r.pool_key) ?? str(r.pool),
+    account_id: str(r.account_id),
     five_hour_pct: pct(r.five_hour_pct) ?? pct(r.five_hour),
     seven_day_pct: pct(r.seven_day_pct) ?? pct(r.seven_day),
     stale: r.stale === true,
@@ -184,15 +185,15 @@ function overviewRows(ctx: PageCtx, con: ConsoleSnapshot, wide: boolean): Row[] 
 }
 
 // every pool that is red or whose verdict is unknown, in danger order, one row each and in full (the row wraps in the frame, never "+N"); the verdict text is the quota page's (G2, G5, G10, R4)
-function poolRowOf(ctx: PageCtx, v: Verdict, wide: boolean): Row {
+function poolRowOf(ctx: PageCtx, v: Verdict, wide: boolean, pools: QuotaPool[] = []): Row {
   const red = v.role === 'broken'
   const icon = red ? GLYPHS.state.failed : isUnknownPool(v) ? GLYPHS.state.unknown : GLYPHS.state.need_you
-  return [dim(wide ? '  ' : ''), { text: icon + ' ' + ctx.t('page.now.quota') + ' ' + poolLabel(v.pool) + ' ' + v.text, color: red ? PALETTE.broken : PALETTE.attention }]
+  return [dim(wide ? '  ' : ''), { text: icon + ' ' + ctx.t('page.now.quota') + ' ' + (pools.length > 0 ? poolDisplayNameIn(pools, v.src) : poolLabel(v.pool)) + ' ' + v.text, color: red ? PALETTE.broken : PALETTE.attention }]
 }
 function poolRows(ctx: PageCtx, con: ConsoleSnapshot, wide: boolean, includeWaste = true): Row[] {
   const pools = normalizedPools(con)
   if (pools === null) return []
-  return rankPools(pools, ctx.nowMs, ctx.t).filter(v => v.role === 'broken' || isUnknownPool(v) || (includeWaste && v.role === ROLE_WARNING)).map(v => poolRowOf(ctx, v, wide))
+  return rankPools(pools, ctx.nowMs, ctx.t).filter(v => v.role === 'broken' || isUnknownPool(v) || (includeWaste && v.role === ROLE_WARNING)).map(v => poolRowOf(ctx, v, wide, pools))
 }
 
 // the items the exceptions block draws: non-quota exceptions, surfaced line issues (via shared lineState, R3), and `seat_blocked` items whose pool is not already in quota.pools (R1)
@@ -209,8 +210,8 @@ export function mergedPoolRows(ctx: PageCtx, con: ConsoleSnapshot, wide: boolean
   for (const v of rankPools(pools, ctx.nowMs, ctx.t).filter(x => x.role === 'broken' || isUnknownPool(x) || x.role === ROLE_WARNING)) {
     const key = v.role + '|' + v.text
     const g = groups.get(key)
-    if (g === undefined) groups.set(key, { v, names: [poolLabel(v.pool)] })
-    else g.names.push(poolLabel(v.pool))
+    if (g === undefined) groups.set(key, { v, names: [poolDisplayNameIn(pools, v.src)] })
+    else g.names.push(poolDisplayNameIn(pools, v.src))
   }
   return [...groups.values()].map(({ v, names }) => {
     const red = v.role === 'broken'
@@ -221,17 +222,26 @@ export function mergedPoolRows(ctx: PageCtx, con: ConsoleSnapshot, wide: boolean
 function exceptionRows(ctx: PageCtx, con: ConsoleSnapshot, wide: boolean): Row[] {
   const { t, nowMs, size } = ctx
   const pools = normalizedPools(con)
-  const seenPools = new Set((pools ?? []).map(p => poolKey(p.pool)))
   const lineMap = new Map((con.lines ?? []).map(l => [l.line_id, l]))
   const stateWords = [t('page.fleet.w_offline'), t('page.fleet.idle'), t('page.fleet.w_stuck')]
+  const seenBlocked = new Set<string>() // blocked seats already shown: deduped by seat name when the block can be told apart, by pool name otherwise
   const items = con.items.filter((i: ConsoleItem) => {
     if (i.kind === 'quota' || i.id.startsWith('quota:')) return false
     if (isSeatBlocked(i)) {
       if (i.to_console === false) return false
       if (typeof i.facts.pool !== 'string') return true
-      const pk = poolKey(i.facts.pool)
-      if (seenPools.has(pk)) return false
-      seenPools.add(pk)
+      // keep the blocked seat visible unless the row it matched already shows used up;
+      // an unmatched block, or one that only flags its row account_unknown, still gets its own row
+      // (only a `matched` block folds into a row: an ambiguous block's rows are not its rows, so a
+      // same-named row being used up on its own account never hides an account-unknown seat)
+      const matchedRows = matchBlocked(i.facts, pools ?? []) === 'matched' ? blockRows(i.facts, pools ?? []) : []
+      if (matchedRows.some(p => p.limit_hit === true)) return false
+      const useSeatKey = typeof i.facts.account_id === 'string' && i.facts.account_id !== '' || matchBlocked(i.facts, pools ?? []) !== 'unmatched' || (pools ?? []).some(p => poolKey(p.pool) === poolKey(i.facts.pool))
+      const key = useSeatKey
+        ? 'seat:' + (typeof i.facts.seat === 'string' && i.facts.seat !== '' ? i.facts.seat : i.id)
+        : 'pool:' + poolKey(i.facts.pool)
+      if (seenBlocked.has(key)) return false
+      seenBlocked.add(key)
       return true
     }
     if (i.kind !== 'exception' || i.to_console !== true) return false
@@ -589,24 +599,32 @@ function fleetShortSummary(ctx: PageCtx, con: ConsoleSnapshot, wide: boolean): {
 function quotaShortSummary(ctx: PageCtx, con: ConsoleSnapshot, wide: boolean): { entry: ShortEntry | null; yellowPools: Verdict[] } {
   const { t, size, nowMs } = ctx
   const pools = normalizedPools(con)
-  const seenPools = new Set((pools ?? []).map(p => poolKey(p.pool)))
   const ranked = pools === null ? [] : rankPools(pools, nowMs, t)
   const stalePools = ranked.filter(v => v.kind === 'stale' || v.kind === 'stale_seat')
   const staleAges = stalePools.map(v => v.staleMin).filter((min): min is number => min !== null)
   const staleNote = stalePools.length === 0 ? '' : ' · ' + (staleAges.length === 0 ? t('page.now.quota_stale_plain') : t('page.now.quota_stale', { min: Math.max(...staleAges) }))
-  const redLabels = ranked.filter(v => v.role === 'broken').map(v => poolLabel(v.pool))
+  const redLabels = ranked.filter(v => v.role === 'broken').map(v => pools !== null && pools.length > 0 ? poolDisplayNameIn(pools, v.src) : poolLabel(v.pool))
+  const seenBlocked = new Set<string>() // blocked seats already counted: deduped by seat name when the block can be told apart, by pool name otherwise
   for (const i of con.items) {
     if (!isSeatBlocked(i) || i.to_console === false) continue
     if (typeof i.facts.pool === 'string') {
-      const pk = poolKey(i.facts.pool)
-      if (seenPools.has(pk)) continue
-      seenPools.add(pk)
+      // a blocked seat counts once unless the row it matched already shows used up; an unmatched or
+      // account_unknown block is a red label of its own, so the stall is never hidden behind a not-used-up row
+      // (only a `matched` block folds into a row: an ambiguous block counts per seat, not per same-named row)
+      const matchedRows = matchBlocked(i.facts, pools ?? []) === 'matched' ? blockRows(i.facts, pools ?? []) : []
+      if (matchedRows.some(p => p.limit_hit === true)) continue
+      const useSeatKey = typeof i.facts.account_id === 'string' && i.facts.account_id !== '' || matchBlocked(i.facts, pools ?? []) !== 'unmatched' || (pools ?? []).some(p => poolKey(p.pool) === poolKey(i.facts.pool))
+      const key = useSeatKey
+        ? 'seat:' + (typeof i.facts.seat === 'string' && i.facts.seat !== '' ? i.facts.seat : i.id)
+        : 'pool:' + poolKey(i.facts.pool)
+      if (seenBlocked.has(key)) continue
+      seenBlocked.add(key)
       redLabels.push(poolLabel(i.facts.pool))
     } else {
       redLabels.push(typeof i.facts.seat === 'string' ? i.facts.seat : i.title)
     }
   }
-  const unkLabels = ranked.filter(isUnknownPool).map(v => poolLabel(v.pool))
+  const unkLabels = ranked.filter(isUnknownPool).map(v => pools !== null && pools.length > 0 ? poolDisplayNameIn(pools, v.src) : poolLabel(v.pool))
   const yellowPools = ranked.filter(v => v.role === ROLE_WARNING && !isUnknownPool(v))
   const quotaCount = redLabels.length + unkLabels.length
   if (quotaCount === 0) return { entry: null, yellowPools }
@@ -1044,7 +1062,7 @@ function render(ctx: PageCtx): { body: Row[]; actions: Row[] } {
       entries.sort((a, b) => shortSeverity(a) - shortSeverity(b))
       const q = entries.find(e => e.summary?.startsWith(t('page.now.quota') + ' '))
       const ranked = rankPools(normalizedPools(con) ?? [], nowMs, t)
-      const summaries = [...entries.map(e => (e.summary ?? t('page.now.pending_short', { n: e.count })) + (e !== q || ranked.length === 0 ? '' : ' ' + poolLabel(ranked[0].pool))), ...extraSummary]
+      const summaries = [...entries.map(e => (e.summary ?? t('page.now.pending_short', { n: e.count })) + (e !== q || ranked.length === 0 ? '' : ' ' + poolDisplayNameIn(normalizedPools(con) ?? [], ranked[0].src))), ...extraSummary]
       // W4: a category printed on this row is represented, not "another" item.
       let shown = summaries.length
       let hiddenCount = extraCount

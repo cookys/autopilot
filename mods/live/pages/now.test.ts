@@ -238,6 +238,110 @@ test('now R3: a seat_blocked pool is the red worst pool on 現況 and the first 
   expect(q, '額度 ranks codex first and red').toContain('codex')
   expect(q).toContain('✗')
 })
+
+const acctPool = (account_id: string, seven_day_pct: number, projected: number) => ({ ...POOLS[0], pool: 'pool-a', account_id, seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null })
+const acctBlocked = (facts: Record<string, unknown>) => ({ id: 'seat_blocked:s1', kind: 'seat_blocked', severity: 1, state: 'failed', needs_operator: true, title: 's1 額度用完', text: 's1 額度用完：A 池 7 天用盡，週四 22:00 重置', since_ms: NOW - 5 * MIN, line_id: null, to_console: true, answerable_by: [], facts: { seat: 's1', resets_at: NOW + 3600_000, source: 'statusline', ...facts } } as never)
+
+test('now case A: two same-named rows, a no-account block -> no "沒有例外", the blocked seat stays visible', () => {
+  const c = con({ items: [acctBlocked({ pool: 'pool-a' }), ...con().items], quota: { pools: [acctPool('acct-11111111', 26, 26), acctPool('acct-22222222', 93, 93)] as never, seats: [] } })
+  const rows = content(160, 40, c)
+  expect(rows.join('\n')).not.toContain('沒有例外')
+  expect(rows.some(r => r.includes('s1 額度用完'))).toBe(true)
+  expect(rows.some(r => r.includes('不確定是哪個帳號'))).toBe(true)
+})
+
+test('now case B: only acct-1111 row, a block for acct-2222 -> the seat is visible and the row is not used up', () => {
+  const c = con({ items: [acctBlocked({ pool: 'pool-a', account_id: 'acct-22222222' }), ...con().items], quota: { pools: [acctPool('acct-11111111', 26, 26)] as never, seats: [] } })
+  const rows = content(160, 40, c)
+  expect(rows.some(r => r.includes('s1 額度用完'))).toBe(true)
+  expect(rows.join('\n')).not.toContain('已用完')
+  expect(rows.some(r => r.includes('額度 A 池'))).toBe(true, 'a lone row keeps the plain pool name')
+})
+
+test('now case A2: 同名兩列、s1 與 s2 兩個沒帳號的停擺紀錄，現況頁兩席都看得到', () => {
+  const s2 = { ...acctBlocked({ pool: 'pool-a' }), id: 'seat_blocked:s2', title: 's2 額度用完', text: 's2 額度用完：A 池 7 天用盡，週四 22:00 重置', facts: { seat: 's2', resets_at: NOW + 3600_000, source: 'statusline', pool: 'pool-a' } }
+  const c = con({ items: [acctBlocked({ pool: 'pool-a' }), s2, ...con().items], quota: { pools: [acctPool('acct-11111111', 26, 26), acctPool('acct-22222222', 93, 93)] as never, seats: [] } })
+  const rows = content(160, 40, c)
+  expect(rows.some(r => r.includes('s1 額度用完'))).toBe(true, '現況頁要看得到停擺席 s1')
+  expect(rows.some(r => r.includes('s2 額度用完'))).toBe(true, '現況頁要看得到停擺席 s2')
+})
+
+test('now case B2: s1、s2 屬於不同帳號且都沒有對應的列，現況頁兩席都看得到', () => {
+  const s2 = { ...acctBlocked({ pool: 'pool-a', account_id: 'acct-44444444' }), id: 'seat_blocked:s2', title: 's2 額度用完', text: 's2 額度用完：A 池 7 天用盡，週四 22:00 重置', facts: { seat: 's2', resets_at: NOW + 3600_000, source: 'statusline', pool: 'pool-a', account_id: 'acct-44444444' } }
+  const c = con({ items: [acctBlocked({ pool: 'pool-a', account_id: 'acct-33333333' }), s2, ...con().items], quota: { pools: [acctPool('acct-11111111', 26, 26), acctPool('acct-22222222', 93, 93)] as never, seats: [] } })
+  const rows = content(160, 40, c)
+  expect(rows.some(r => r.includes('s1 額度用完'))).toBe(true, '現況頁要看得到停擺席 s1')
+  expect(rows.some(r => r.includes('s2 額度用完'))).toBe(true, '現況頁要看得到停擺席 s2')
+})
+
+test('now case D2: 只有一列且有帳號，停擺紀錄沒帳號：對到唯一一列時那一列標已用完並顯示席停數，席位不另外列一行', () => {
+  const c = con({ items: [acctBlocked({ pool: 'pool-a' }), ...con().items], quota: { pools: [acctPool('acct-11111111', 26, 26)] as never, seats: [] } })
+  const rows = content(160, 40, c)
+  expect(rows.some(r => r.includes('已用完'))).toBe(true, '對到的唯一列標已用完')
+  expect(rows.some(r => r.includes('1 席停擺'))).toBe(true, '對到的列顯示席停數')
+  expect(rows.filter(r => r.includes('s1 額度用完')).length).toBe(0, '與 case C、case F 同一規則：對到列時不另列席位那一行')
+})
+
+test('now case F: 完全沒有帳號欄的舊資料，畫面和原來一樣（同名單列對到、席位不重複）', () => {
+  const poolNoAcct = (name: string, seven_day_pct: number, projected: number) => ({ ...POOLS[0], pool: name, seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null })
+  const c = con({ items: [acctBlocked({ pool: 'pool-a' }), ...con().items], quota: { pools: [poolNoAcct('pool-a', 26, 26), poolNoAcct('pool-b', 93, 93)] as never, seats: [] } })
+  const rows = content(160, 40, c)
+  expect(rows.some(r => r.includes('A 池'))).toBe(true)
+  expect(rows.some(r => r.includes('已用完'))).toBe(true, '舊資料：沒帳號的停擺仍對到同名單列')
+  expect(rows.filter(r => r.includes('s1 額度用完')).length).toBe(0, '舊資料：已對到列的停擺不另外列席位')
+})
+
+test('now case C: no account_id anywhere, distinct pool names -> the block folds into the pool row, as before', () => {
+  const pools = [POOLS.find(p => p.pool === 'team')!, POOLS.find(p => p.pool === 'lab')!]
+  const c = con({ items: [acctBlocked({ pool: 'team' }), ...con().items], quota: { pools: pools as never, seats: [] } })
+  const rows = content(160, 40, c)
+  expect(rows.some(r => r.includes('team'))).toBe(true)
+  expect(rows.some(r => r.includes('s1 額度用完'))).toBe(false, 'the blocked seat is covered by the pool row')
+})
+
+test('now 對照表：停擺有／沒有帳號 × 列有／沒有帳號 × 同名一列／兩列／零列，每種組合要嘛有席位那一行，要嘛對到的列顯示已用完與席停數', () => {
+  const poolNoAcct = (seven_day_pct: number, projected: number) => ({ ...POOLS[0], pool: 'pool-a', seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null })
+  const oneAcct = [acctPool('acct-11111111', 26, 26)]
+  const oneNoAcct = [poolNoAcct(26, 26)]
+  const twoAcct = [acctPool('acct-11111111', 26, 26), acctPool('acct-22222222', 93, 93)]
+  const twoNoAcct = [poolNoAcct(26, 26), poolNoAcct(93, 93)]
+  const zero: unknown[] = []
+  const cases: { name: string; pools: unknown[]; facts: Record<string, unknown> }[] = [
+    { name: '停擺有帳號 × 列有帳號 × 一列（帳號相符）', pools: oneAcct, facts: { pool: 'pool-a', account_id: 'acct-11111111' } },
+    { name: '停擺有帳號 × 列有帳號 × 一列（帳號不符）', pools: oneAcct, facts: { pool: 'pool-a', account_id: 'acct-99999999' } },
+    { name: '停擺有帳號 × 列有帳號 × 兩列（帳號相符）', pools: twoAcct, facts: { pool: 'pool-a', account_id: 'acct-22222222' } },
+    { name: '停擺有帳號 × 列有帳號 × 兩列（帳號不符）', pools: twoAcct, facts: { pool: 'pool-a', account_id: 'acct-99999999' } },
+    { name: '停擺有帳號 × 列有帳號 × 零列', pools: zero, facts: { pool: 'pool-a', account_id: 'acct-11111111' } },
+    { name: '停擺有帳號 × 列沒有帳號 × 一列', pools: oneNoAcct, facts: { pool: 'pool-a', account_id: 'acct-11111111' } },
+    { name: '停擺有帳號 × 列沒有帳號 × 兩列', pools: twoNoAcct, facts: { pool: 'pool-a', account_id: 'acct-11111111' } },
+    { name: '停擺有帳號 × 列沒有帳號 × 零列', pools: zero, facts: { pool: 'pool-a', account_id: 'acct-11111111' } },
+    { name: '停擺沒有帳號 × 列有帳號 × 一列', pools: oneAcct, facts: { pool: 'pool-a' } },
+    { name: '停擺沒有帳號 × 列有帳號 × 兩列', pools: twoAcct, facts: { pool: 'pool-a' } },
+    { name: '停擺沒有帳號 × 列有帳號 × 零列', pools: zero, facts: { pool: 'pool-a' } },
+    { name: '停擺沒有帳號 × 列沒有帳號 × 一列', pools: oneNoAcct, facts: { pool: 'pool-a' } },
+    { name: '停擺沒有帳號 × 列沒有帳號 × 兩列', pools: twoNoAcct, facts: { pool: 'pool-a' } },
+    { name: '停擺沒有帳號 × 列沒有帳號 × 零列', pools: zero, facts: { pool: 'pool-a' } },
+  ]
+  for (const c of cases) {
+    const rows = content(160, 40, con({ items: [acctBlocked(c.facts), ...con().items], quota: { pools: c.pools as never, seats: [] } }))
+    const seatRow = rows.some(r => r.includes('s1 額度用完'))
+    const folded = rows.some(r => r.includes('已用完')) && rows.some(r => r.includes('1 席停擺'))
+    expect(seatRow || folded, c.name).toBe(true, '現況頁要嘛有席位那一行，要嘛對到的那列顯示已用完和席停數')
+  }
+})
+
+test('now 對照表頁首計數：同名兩列其中一列自己已用完、兩個停擺席位都沒帳號，兩席都要看得到，頁首計數是用完一列加兩席', () => {
+  const s2 = { ...acctBlocked({ pool: 'pool-a' }), id: 'seat_blocked:s2', title: 's2 額度用完', text: 's2 額度用完：A 池 7 天用盡，週四 22:00 重置', facts: { seat: 's2', resets_at: NOW + 3600_000, source: 'statusline', pool: 'pool-a' } }
+  const hit = { ...acctPool('acct-11111111', 26, 26), limit_hit: true, stranded_seats: 1, projected_pct_at_reset: 26 }
+  const c = con({ items: [acctBlocked({ pool: 'pool-a' }), s2, ...con().items], quota: { pools: [hit, acctPool('acct-22222222', 93, 93)] as never, seats: [] } })
+  const rows = content(160, 40, c)
+  expect(rows.some(r => r.includes('s1 額度用完'))).toBe(true, '現況頁要看得到停擺席 s1')
+  expect(rows.some(r => r.includes('s2 額度用完'))).toBe(true, '現況頁要看得到停擺席 s2')
+  // 頁首計數走短版分支（160x8）：已用完一列（紅 1）加兩個帳號不明席位（紅 2），合計 3
+  const head = content(160, 8, c).join('\n')
+  expect(head).toContain('紅 3', '頁首計數是用完一列加兩席')
+  expect(head).toContain('A 池'), '頁首要寫出池名'
+})
 // R4 now-decide-count-ignores-live: the jump counts the seat's own cards the console does not list, so a missing or lagging cards source cannot hide them
 test('now R4: console cards no_source plus one own pending card still shows the [2] jump', () => {
   const own = { id: 'd-11111111', title: null, question: 'q', background: null, options: [], recommendation: null, why: null, blocks: null, not_authorized: null, source: null, opened_at: null, stale: false, age_s: null, origin: null, orphaned: false, kind: 'decide' }

@@ -211,6 +211,196 @@ test('quota: the page row order and the band pick agree (rank 0 = worstPool), an
   expect(line).toContain('12 分未更新')
   expect(line).toContain('✗')
 })
+test('quota: two same-named pools with different accounts each render their own row (26% / 93%, own verdict, account suffix)', () => {
+  const mk = (account_id: string, seven_day_pct: number, five_hour_pct: number, projected_pct_at_reset: number) => ({
+    ...POOLS.find(p => p.pool === 'codex')!, pool: 'pool-a', account_id, seven_day_pct, five_hour_pct, projected_pct_at_reset, limit_hit: null, stranded_seats: null,
+    switch_suggestion: 'switch to pool-b (' + account_id + ')',
+  })
+  const low = mk('acct-11111111', 26, 5, 26)
+  const high = mk('acct-22222222', 93, 80, 93)
+  const rows = body(160, 40, consoleOf([low, high], { cards: [] }))
+  const lowRow = rows.find(r => r.includes('A 池·1111'))!
+  const highRow = rows.find(r => r.includes('A 池·2222'))!
+  expect(lowRow).toBeTruthy()
+  expect(highRow).toBeTruthy()
+  expect(lowRow).toContain('26%')
+  expect(lowRow).toContain('浪費 74%')
+  expect(highRow).toContain('93%')
+  expect(highRow).toContain('浪費 7%')
+  // the f press on the focused row carries the row's own account
+  const out = renderQuota(ctxOf(160, 40, consoleOf([low, high], { cards: [] })), { focus: 1, expanded: false })
+  const fPress = out.actions.flat().find(s => s.press?.startsWith('fill:quota:'))?.press
+  expect(fPress).toContain('acct-22222222')
+})
+
+const acctBlocked = (facts: Record<string, unknown>) => ({ id: 'seat_blocked:s1', kind: 'seat_blocked', severity: 1, state: 'failed', needs_operator: true, title: 's1 額度用完', text: 's1 額度用完：A 池 7 天用盡', since_ms: NOW - 5 * MIN, line_id: null, to_console: true, answerable_by: [], facts: { seat: 's1', ...facts } })
+
+test('quota case A: two same-named rows, a no-account block -> neither row is green, both show the account-unknown verdict', () => {
+  const mk = (account_id: string, seven_day_pct: number, projected: number) => ({ ...POOLS.find(p => p.pool === 'codex')!, pool: 'pool-a', account_id, seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null })
+  const rows = body(160, 40, consoleOf([mk('acct-11111111', 26, 26), mk('acct-22222222', 93, 93)], { cards: [], items: [acctBlocked({ pool: 'pool-a' })] }))
+  const lowRow = rows.find(r => r.includes('A 池·1111'))!
+  const highRow = rows.find(r => r.includes('A 池·2222'))!
+  expect(lowRow).toBeTruthy()
+  expect(highRow).toBeTruthy()
+  expect(lowRow).toContain('?')
+  expect(lowRow).toContain('不明·帳號')
+  expect(highRow).toContain('?')
+  expect(highRow).toContain('不明·帳號')
+  expect(lowRow).not.toContain('✓')
+  expect(highRow).not.toContain('✓')
+})
+
+test('quota case A2: 同名兩列、s1 與 s2 兩個沒帳號的停擺紀錄，額度頁兩席都看得到且兩列都標帳號不明', () => {
+  const mk = (account_id: string, seven_day_pct: number, projected: number) => ({ ...POOLS.find(p => p.pool === 'codex')!, pool: 'pool-a', account_id, seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null })
+  const s2 = { ...acctBlocked({ pool: 'pool-a' }), id: 'seat_blocked:s2', title: 's2 額度用完', text: 's2 額度用完：A 池 7 天用盡', facts: { seat: 's2', pool: 'pool-a' } }
+  const rows = body(160, 40, consoleOf([mk('acct-11111111', 26, 26), mk('acct-22222222', 93, 93)], { cards: [], items: [acctBlocked({ pool: 'pool-a' }), s2] }))
+  expect(rows.some(r => r.includes('s1'))).toBe(true, '額度頁要寫出停擺席 s1')
+  expect(rows.some(r => r.includes('s2'))).toBe(true, '額度頁要寫出停擺席 s2')
+  expect(rows.filter(r => r.includes('不明·帳號')).length).toBeGreaterThanOrEqual(2, '兩列都標帳號不明')
+  expect(rows.find(r => r.includes('A 池·1111'))!).not.toContain('已用完')
+  expect(rows.find(r => r.includes('A 池·2222'))!).not.toContain('已用完')
+})
+
+test('quota case B2: s1、s2 屬於不同帳號且都沒有對應的列，額度頁兩席都看得到、現有兩列都不標已用完', () => {
+  const mk = (account_id: string, seven_day_pct: number, projected: number) => ({ ...POOLS.find(p => p.pool === 'codex')!, pool: 'pool-a', account_id, seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null })
+  const s2 = { ...acctBlocked({ pool: 'pool-a', account_id: 'acct-44444444' }), id: 'seat_blocked:s2', title: 's2 額度用完', text: 's2 額度用完：A 池 7 天用盡', facts: { seat: 's2', pool: 'pool-a', account_id: 'acct-44444444' } }
+  const rows = body(160, 40, consoleOf([mk('acct-11111111', 26, 26), mk('acct-22222222', 93, 93)], { cards: [], items: [acctBlocked({ pool: 'pool-a', account_id: 'acct-33333333' }), s2] }))
+  expect(rows.some(r => r.includes('s1'))).toBe(true, '額度頁要寫出停擺席 s1')
+  expect(rows.some(r => r.includes('s2'))).toBe(true, '額度頁要寫出停擺席 s2')
+  expect(rows.find(r => r.includes('A 池·1111'))!).not.toContain('已用完')
+  expect(rows.find(r => r.includes('A 池·2222'))!).not.toContain('已用完')
+})
+
+test('quota case C2: 沒有預測來源、同名兩列、停擺紀錄沒帳號：額度表都顯示帳號不明，不被無預測來源蓋掉', () => {
+  const mk = (account_id: string, seven_day_pct: number) => ({ ...POOLS.find(p => p.pool === 'codex')!, pool: 'pool-a', account_id, seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: null, burn_pct_per_h: null, limit_hit: null, stranded_seats: null })
+  const rows = body(160, 40, consoleOf([mk('acct-11111111', 26), mk('acct-22222222', 93)], { cards: [], pace: false, items: [acctBlocked({ pool: 'pool-a' })] }))
+  expect(rows.find(r => r.includes('A 池·1111'))!).toContain('不明·帳號')
+  expect(rows.find(r => r.includes('A 池·2222'))!).toContain('不明·帳號')
+  expect(rows.some(r => r.includes('A 池') && r.includes('無預測來源'))).toBe(false, '帳號不明優先於無預測來源')
+})
+
+test('quota case D2: 只有一列且有帳號，停擺紀錄沒帳號：那一列標已用完，席位只出現一次', () => {
+  const mk = (account_id: string, seven_day_pct: number, projected: number) => ({ ...POOLS.find(p => p.pool === 'codex')!, pool: 'pool-a', account_id, seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null })
+  const rows = body(160, 40, consoleOf([mk('acct-11111111', 26, 26)], { cards: [], items: [acctBlocked({ pool: 'pool-a' })] }))
+  const row = rows.find(r => r.includes('A 池'))!
+  expect(row).toContain('已用完')
+  expect(rows.filter(r => r.includes('s1')).length).toBe(1, '席位只出現一次，不重複')
+})
+
+test('quota 對照表：停擺有／沒有帳號 × 列有／沒有帳號 × 同名一列／兩列／零列，每個席位剛好出現一次', () => {
+  const mk = (account_id: string | undefined, seven_day_pct: number, projected: number) => ({ ...POOLS.find(p => p.pool === 'codex')!, pool: 'pool-a', ...(account_id === undefined ? {} : { account_id }), seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null })
+  const oneAcct = [mk('acct-11111111', 26, 26)]
+  const oneNoAcct = [mk(undefined, 26, 26)]
+  const twoAcct = [mk('acct-11111111', 26, 26), mk('acct-22222222', 93, 93)]
+  const twoNoAcct = [mk(undefined, 26, 26), mk(undefined, 93, 93)]
+  const zero: unknown[] = []
+  const cases: { name: string; pools: unknown[]; facts: Record<string, unknown>; matched: boolean }[] = [
+    { name: '停擺有帳號 × 列有帳號 × 一列（帳號相符）', pools: oneAcct, facts: { pool: 'pool-a', account_id: 'acct-11111111' }, matched: true },
+    { name: '停擺有帳號 × 列有帳號 × 一列（帳號不符）', pools: oneAcct, facts: { pool: 'pool-a', account_id: 'acct-99999999' }, matched: false },
+    { name: '停擺有帳號 × 列有帳號 × 兩列（帳號相符）', pools: twoAcct, facts: { pool: 'pool-a', account_id: 'acct-22222222' }, matched: true },
+    { name: '停擺有帳號 × 列有帳號 × 兩列（帳號不符）', pools: twoAcct, facts: { pool: 'pool-a', account_id: 'acct-99999999' }, matched: false },
+    { name: '停擺有帳號 × 列有帳號 × 零列', pools: zero, facts: { pool: 'pool-a', account_id: 'acct-11111111' }, matched: false },
+    { name: '停擺有帳號 × 列沒有帳號 × 一列', pools: oneNoAcct, facts: { pool: 'pool-a', account_id: 'acct-11111111' }, matched: true },
+    { name: '停擺有帳號 × 列沒有帳號 × 兩列', pools: twoNoAcct, facts: { pool: 'pool-a', account_id: 'acct-11111111' }, matched: true }, // 兩列無帳號先去重成一列，單列無帳號即對到
+    { name: '停擺有帳號 × 列沒有帳號 × 零列', pools: zero, facts: { pool: 'pool-a', account_id: 'acct-11111111' }, matched: false },
+    { name: '停擺沒有帳號 × 列有帳號 × 一列', pools: oneAcct, facts: { pool: 'pool-a' }, matched: true },
+    { name: '停擺沒有帳號 × 列有帳號 × 兩列', pools: twoAcct, facts: { pool: 'pool-a' }, matched: false },
+    { name: '停擺沒有帳號 × 列有帳號 × 零列', pools: zero, facts: { pool: 'pool-a' }, matched: false },
+    { name: '停擺沒有帳號 × 列沒有帳號 × 一列', pools: oneNoAcct, facts: { pool: 'pool-a' }, matched: true },
+    { name: '停擺沒有帳號 × 列沒有帳號 × 兩列', pools: twoNoAcct, facts: { pool: 'pool-a' }, matched: true }, // 兩列無帳號先去重成一列，單列即對到
+    { name: '停擺沒有帳號 × 列沒有帳號 × 零列', pools: zero, facts: { pool: 'pool-a' }, matched: false },
+  ]
+  for (const c of cases) {
+    const rows = body(160, 40, consoleOf(c.pools, { cards: [], items: [acctBlocked(c.facts)] }))
+    expect(rows.filter(r => r.includes('s1')).length, c.name).toBe(1, '額度頁每個席位剛好出現一次')
+    const seatRow = rows.find(r => r.includes('s1'))!
+    if (c.matched) {
+      // 對到列的組合：席位那一行只要求有席名，不要求寫帳號，也不可以出現「不確定」。
+      expect(seatRow, c.name).toContain('s1')
+      expect(seatRow, c.name).not.toContain('不確定')
+    } else {
+      // 帳號不明、對不到列、零列的組合：照原本要求寫池名和帳號前四碼（或不確定是哪個帳號）。
+      if (c.facts.account_id === undefined) expect(seatRow, c.name).toContain('不確定是哪個帳號')
+      else expect(seatRow, c.name).toContain('帳號 ' + String(c.facts.account_id).replace(/^acct-/i, '').slice(0, 4) + '…')
+      if (c.pools.length === 0) expect(seatRow, c.name).toContain('A 池')
+    }
+  }
+})
+
+test('quota 停擺席只在焦點池的明細出現：A 池停 s1、B 池停 s2、C 池沒人停，切焦點三次各只看到對應的一席', () => {
+  const mk = (pool: string, account_id: string, seven_day_pct: number, projected: number) => ({ ...POOLS.find(p => p.pool === 'codex')!, pool, account_id, seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null })
+  const s2 = { ...acctBlocked({ pool: 'pool-b', account_id: 'acct-22222222' }), id: 'seat_blocked:s2', facts: { seat: 's2', pool: 'pool-b', account_id: 'acct-22222222' } }
+  const c = consoleOf([mk('pool-a', 'acct-11111111', 26, 26), mk('pool-b', 'acct-22222222', 93, 93), mk('pool-c', 'acct-33333333', 50, 50)], { cards: [], items: [acctBlocked({ pool: 'pool-a', account_id: 'acct-11111111' }), s2] })
+  // 焦點依 rank 順序（被停擺折成已用完的 A 池、B 池在前，沒人停的 C 池在後）；只查席位那一行的歸屬，不查池表本身。
+  for (let focus = 0; focus < 3; focus++) {
+    const rows = body(160, 40, c, { focus, expanded: false })
+    const blockedLines = rows.filter(r => r.startsWith('用完'))
+    if (focus === 0) {
+      expect(blockedLines, '焦點在 A 池').toEqual(['用完  s1'])
+      expect(rows.some(r => r.includes('s2'))).toBe(false, '焦點在 A 池看不到 s2')
+    } else if (focus === 1) {
+      expect(blockedLines, '焦點在 B 池').toEqual(['用完  s2'])
+      expect(rows.some(r => r.includes('s1'))).toBe(false, '焦點在 B 池看不到 s1')
+    } else {
+      expect(blockedLines, '焦點在 C 池（沒人停）').toEqual([])
+      expect(rows.some(r => r.includes('s1') || r.includes('s2'))).toBe(false, '焦點在 C 池兩席都看不到')
+    }
+  }
+})
+
+test('quota 池清單是空的、兩席停擺：兩席都在額度頁，且仍有「無來源」那句', () => {
+  const s2 = { ...acctBlocked({ pool: 'pool-b', account_id: 'acct-22222222' }), id: 'seat_blocked:s2', facts: { seat: 's2', pool: 'pool-b', account_id: 'acct-22222222' } }
+  const { body: rows } = renderQuota(ctxOf(160, 40, consoleOf([], { cards: [], items: [acctBlocked({ pool: 'pool-a', account_id: 'acct-11111111' }), s2] })))
+  const lines = rows.map(text)
+  expect(lines[0]).toContain('無來源')
+  expect(lines.filter(l => l.includes('s1')).length).toBe(1, '空池時 s1 剛好出現一次')
+  expect(lines.filter(l => l.includes('s2')).length).toBe(1, '空池時 s2 剛好出現一次')
+  expect(lines.find(l => l.includes('s1'))!).toContain('A 池')
+  expect(lines.find(l => l.includes('s2'))!).toContain('B 池')
+})
+
+test('quota 無池名的停擺 7 席：各出現一次，佔 3 行（同池同帳號文字併行，每行最多 3 席）', () => {
+  const mk = (seat: string) => ({ ...acctBlocked({}), id: 'seat_blocked:' + seat, facts: { seat } })
+  const items = ['s1', 's2', 's3', 's4', 's5', 's6', 's7'].map(mk)
+  const mkPool = (account_id: string, seven_day_pct: number, projected: number) => ({ ...POOLS.find(p => p.pool === 'codex')!, pool: 'pool-a', account_id, seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null })
+  const lines = body(160, 40, consoleOf([mkPool('acct-11111111', 26, 26)], { cards: [], items }))
+  const blockedLines = lines.filter(l => l.startsWith('用完'))
+  expect(blockedLines.length).toBe(3, '7 席併成 3 行')
+  for (const seat of ['s1', 's2', 's3', 's4', 's5', 's6', 's7']) expect(lines.filter(l => l.includes(seat)).length).toBe(1, seat + ' 剛好出現一次')
+  expect(blockedLines[0]).toContain('s1')
+  expect(blockedLines[0]).toContain('s2')
+  expect(blockedLines[0]).toContain('s3')
+  expect(blockedLines[0]).toContain('不確定是哪個池')
+  expect(blockedLines[1]).toContain('s4')
+  expect(blockedLines[2]).toContain('s7')
+})
+
+test('quota 無池名停擺：也列出席位，並寫不確定是哪個池', () => {
+  const mk = (account_id: string, seven_day_pct: number, projected: number) => ({ ...POOLS.find(p => p.pool === 'codex')!, pool: 'pool-a', account_id, seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null })
+  const rows = body(160, 40, consoleOf([mk('acct-11111111', 26, 26)], { cards: [], items: [acctBlocked({})] }))
+  expect(rows.filter(r => r.includes('s1')).length).toBe(1, '沒有池名的停擺也要列出席位')
+  expect(rows.find(r => r.includes('s1'))!).toContain('不確定是哪個池')
+})
+
+test('quota case B: only acct-1111 row, a block for acct-2222 -> the row is not used up, but the blocked seat is named on the page', () => {
+  const mk = (account_id: string, seven_day_pct: number, projected: number) => ({ ...POOLS.find(p => p.pool === 'codex')!, pool: 'pool-a', account_id, seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null })
+  const rows = body(160, 40, consoleOf([mk('acct-11111111', 26, 26)], { cards: [], items: [acctBlocked({ pool: 'pool-a', account_id: 'acct-22222222' })] }))
+  const row = rows.find(r => r.includes('A 池'))!
+  expect(row).toBeTruthy()
+  expect(row).not.toContain('已用完')
+  expect(rows.some(r => r.includes('用完') && r.includes('s1'))).toBe(true, 'a block for another account still names its seat on the quota page')
+})
+
+test('quota case D: two different pools with empty-string account_id stay two rows with their own numbers', () => {
+  const mk = (pool: string, seven_day_pct: number, projected: number) => ({ ...POOLS.find(p => p.pool === 'codex')!, pool, account_id: '', seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null })
+  const rows = body(160, 40, consoleOf([mk('pool-a', 26, 26), mk('pool-b', 93, 93)], { cards: [] }))
+  const aRow = rows.find(r => r.includes('A 池'))!
+  const bRow = rows.find(r => r.includes('B 池'))!
+  expect(aRow).toContain('26%')
+  expect(bRow).toContain('93%')
+  expect(aRow).not.toContain('·')
+  expect(bRow).not.toContain('·')
+})
 test('quota: a stale pool with unknown age uses plain full and short verdicts', () => {
   const p = { ...POOLS.find(p => p.pool === 'trinity')!, stale: true, stale_age_min: null, observed_at_ms: null }
   const ctx = ctxOf(160, 40, consoleOf([p])) as Parameters<typeof renderQuota>[0]

@@ -11,7 +11,7 @@ import type { PlanBlock } from '../speedview'
 import { meterKey } from '../ui'
 import type { Page, PageCtx } from './frame'
 import { SEATS_RED_AFTER_MS, ageUnit, seatQuota } from './now'
-import { ROLE_WARNING, isUnknownPool, normalizedPools, poolKey, poolLabel, rankPools } from './quota-pick'
+import { ROLE_WARNING, isUnknownPool, normalizedPools, poolDisplayNameIn, poolKey, poolLabel, rankPools } from './quota-pick'
 import type { QuotaPool } from './quota-pick'
 import { shortVerdict } from './quota'
 import { meteringRows } from './metering'
@@ -66,21 +66,21 @@ function poolRows(ctx: PageCtx): Row[] {
   const pools = normalizedPools(con) as QuotaPool[] | null
   if (pools === null || pools.length === 0) return [brokenRow(' ' + GLYPHS.state.failed + ' ' + t('page.quota.no_pools'))]
   const paceOk = con.sources.quota_forecast?.state === 'ok'
-  const byName = new Map(pools.map(p => [p.pool, p]))
-  const labelWidth = Math.max(displayWidth(t('v74.f.col_pool')), ...pools.map(p => displayWidth(poolLabel(p.pool)))) + 1
+  const labelWidth = Math.max(displayWidth(t('v74.f.col_pool')), ...pools.map(p => displayWidth(poolDisplayNameIn(pools, p)))) + 1
   const out: Row[] = [[{ text: '   ' + padR(t('v74.f.col_pool'), labelWidth) + t('v74.f.col_state'), dim: true }]]
   for (const v of rankPools(pools, nowMs, t)) {
-    const p = byName.get(v.pool) as QuotaPool
+    const p = v.src
+    const displayName = poolDisplayNameIn(pools, p)
     const glyphOf = (verdictText: string): string => verdictText.startsWith(GLYPHS.state.unknown + ' ') ? GLYPHS.state.unknown : v.role === 'broken' ? GLYPHS.state.failed : v.role === ROLE_WARNING ? GLYPHS.state.need_you : GLYPHS.state.pending
     const color = v.role === 'broken' ? PALETTE.broken : v.role === ROLE_WARNING ? PALETTE.attention : PALETTE.idle
     const ok = v.role !== 'broken' && v.role !== ROLE_WARNING && !isUnknownPool(v)
     const pct = p.five_hour_pct ?? p.seven_day_pct
     const verdict = ok && pct !== null ? Math.round(pct) + '%' : shortVerdict(p, v, nowMs, paceOk, t)
-    const noForecast = verdict.startsWith(GLYPHS.state.unknown + ' ')
+    const noForecast = verdict.startsWith(GLYPHS.state.unknown + ' ') || verdict.startsWith('? ')
     const stateBase = verdict.startsWith(GLYPHS.state.failed + ' ') || noForecast ? verdict.slice(2) : verdict
     const isPoolStale = v.kind === 'stale' || v.kind === 'stale_seat'
     const state = isPoolStale ? stateBase + ' (' + t('page.spend.pool_stale_thr') + ')' : stateBase
-    out.push([{ text: ' ' }, { text: glyphOf(verdict) + ' ', color }, { text: padR(poolLabel(v.pool), labelWidth) }, { text: state, ...(v.role === 'broken' ? { color: PALETTE.broken } : {}) }])
+    out.push([{ text: ' ' }, { text: glyphOf(verdict) + ' ', color }, { text: padR(displayName, labelWidth) }, { text: state, ...(v.role === 'broken' ? { color: PALETTE.broken } : {}) }])
   }
   return out
 }
@@ -195,12 +195,31 @@ function buildBlocks(ctx: PageCtx, compact: boolean): SpendBlocks {
 
   if (row !== null || win5 !== undefined || win7 !== undefined) {
     const poolReset = (() => {
-      const pools = con?.quota.pools ?? null
-      const want = row?.pool == null ? null : poolKey(row.pool)
-      return pools === null || want === null ? null : (pools.find(p => poolKey(p.pool) === want)?.resets_at_ms ?? null)
+      const pools = con === null ? null : normalizedPools(con)
+      if (pools === null || row?.pool == null) return null
+      // own-seat account known: the reset is that account's row; unknown and several same-named rows:
+      // never take the first — the 7-day meter says which account it cannot tell apart
+      if (row.account_id !== null) {
+        const byAccount = pools.filter(p => p.account_id === row.account_id)
+        if (byAccount.length === 1) return byAccount[0].resets_at_ms
+        if (byAccount.length === 0) {
+          // no row names this account, but exactly one same-named row carries no account at all:
+          // it is the only candidate for this seat, so its reset stands
+          const acctless = pools.filter(p => poolKey(p.pool) === poolKey(row.pool) && p.account_id === null)
+          if (acctless.length === 1) return acctless[0].resets_at_ms
+        }
+        return 'unknown'
+      }
+      const same = pools.filter(p => poolKey(p.pool) === poolKey(row.pool))
+      if (same.length === 1) return same[0].resets_at_ms
+      if (same.length === 0) return null
+      return 'unknown'
     })()
     q.push(meterRow(t('label.quota_5h'), row?.five_hour_pct ?? win5?.pct ?? null, resetIn(win5?.resetsAtMs ?? null, nowMs, t), stale, t, compact ? 7 : 10))
-    q.push(meterRow(t('label.quota_7d'), row?.seven_day_pct ?? win7?.pct ?? null, resetIn(win7?.resetsAtMs ?? poolReset, nowMs, t), stale, t, compact ? 7 : 10))
+    q.push(meterRow(t('label.quota_7d'), row?.seven_day_pct ?? win7?.pct ?? null, resetIn(win7?.resetsAtMs ?? (poolReset === 'unknown' ? null : poolReset), nowMs, t), stale, t, compact ? 7 : 10))
+    if (poolReset === 'unknown' && win7?.resetsAtMs == null) {
+      q.push([{ text: ' ' + t('page.spend.reset_unknown_account'), dim: true }])
+    }
     if (stale) {
       q.push(brokenRow(' ' + GLYPHS.state.failed + ' ' + t(ageMs !== null && ageMs >= 60_000 ? 'page.spend.q_stale' : 'page.spend.q_stale_plain', { min: Math.floor((ageMs ?? 0) / 60_000) })))
       if (qFeed.failed) {

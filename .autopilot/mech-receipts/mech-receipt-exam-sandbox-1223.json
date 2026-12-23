@@ -1,0 +1,88 @@
+{
+  "plan": "autopilot:project/plans/2026-12-23-exam-sandbox-1223.md@b79fd752e75e0c1aedca44fd1981d1c6286323fb#exam-sandbox-1223",
+  "plan_base_sha": "b79fd752e75e0c1aedca44fd1981d1c6286323fb",
+  "trio_artifact": "trio-exam-sandbox-1223.json",
+  "pm_ruling": "01MAGR7MPV81J5WDH39XYFGMMM",
+  "note": "PM ruling 01MAGR7MPV81J5WDH39XYFGMMM: one single-seat SHIP-AS-IS review (of 689cc6f6228d1de7d59f74e2a73b32fdf4bd0855) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "exam-sandbox-1223",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "689cc6f6228d1de7d59f74e2a73b32fdf4bd0855",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both conflict-resolution hunks in scripts/dispatch-hetero.sh (dispatch_detached_run declare -p at line 19126 and declare -f at line 19200) and the spec mirror-sync attestation; evidence=line 19126 retains all 31 pre-existing variable names unmodified and appends 8 distinct valid identifiers (SANDBOX_ROOT, SANDBOX_ROOT_SUPPLIED, EXAM_KEY_PROXY_FAKE_KEY, EXAM_SEAL_HOME, OPENCODE_SEAL_MOUNT_ERR, OPENCODE_SEAL_BASE_MOUNTS, OPENCODE_SEAL_NODE_MOUNTS, OPENCODE_SEAL_NODE_STAGE) with zero duplicates across all 39 names while preserving 2>/dev/null || true, line 19200 retains all 64 pre-existing function names unmodified and appends opencode_seal_proxy_alive cleanly before the line-continuation backslash with zero duplicates across lines 19198-19203 and no leftover conflict markers, and the spec verifies scripts/dispatch-hetero.sh is identical to its platforms/ mirror (symbol definitions outside these two hunks are outside the provided diff and consistent with existing subsystem naming); conclusion=both merged union lines are complete, duplicate-free, and syntactically valid with no in-scope MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot--claude/dispatch-review-log-kG2ETF",
+      "error": null,
+      "usage": {
+        "total_tokens": 11267,
+        "input_tokens": 4188,
+        "output_tokens": 7079,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "dce666a73e72656826a9cdff3aab89ef0854f1cacebd56b7ff19a64d8e37fef4",
+      "head_sha": "689cc6f6228d1de7d59f74e2a73b32fdf4bd0855",
+      "read_sha": "689cc6f6228d1de7d59f74e2a73b32fdf4bd0855"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/CLAUDE.md",
+      "mode": "100644",
+      "before": "48f8ac875318695afc30e50ad33e72771b45e95e",
+      "after": "7b95c00d46e13ec542eb897f147078193e076538"
+    },
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "132ea6668956b46daf4e7e677c1938713882aad5",
+      "after": "74a215f74a33eebd1a07dbda3dbbab9b1ecd8209"
+    },
+    {
+      "path": "scripts/engine-qualify.js",
+      "mode": "100755",
+      "before": "5a50bdb5e6e50c36f778ba442feab8d912216be1",
+      "after": "ee6d658911fe8275cfea734c8b6c4118d051e482"
+    },
+    {
+      "path": "scripts/leak-guard-registry.json",
+      "mode": "100644",
+      "before": "aa94231eee7c8cd7653b97df73645d471d4f8879",
+      "after": "48f1670d5b3f9fa784c7e150baf23175bc8992b1"
+    },
+    {
+      "path": "scripts/lib/exam-key-proxy.js",
+      "mode": "100755",
+      "before": "828486c37279bfdf6ac3f823b568f51281a3dc42",
+      "after": "1aa9af0ead49f07712c560701693839a61a27f5c"
+    },
+    {
+      "path": "scripts/lib/exam-sandbox.js",
+      "mode": "100644",
+      "before": null,
+      "after": "2cb2ecfcb2c0c187920a693c7aa15b7c3f317f07"
+    },
+    {
+      "path": "scripts/lib/tmp-residue-registry.json",
+      "mode": "100644",
+      "before": "926926db5c7e27ec0277b54b40e47f57fcd2388a",
+      "after": "6c124d6cb0232eb2e8b22d0232e87fb2efbbd67c"
+    },
+    {
+      "path": "scripts/qualification-review-provider.js",
+      "mode": "100644",
+      "before": "5541f6f84245c4baaef8bdf2d228d84b19a54a83",
+      "after": "ed50e465bb6e4884b7e4e7fd45ca1bb8f0cb95ef"
+    }
+  ]
+}

@@ -706,14 +706,24 @@ test('close --option still claims without --withdraw and its behaviour is unchan
 });
 
 // Negative controls for the two orderings above: treat hub exit 13 as success, and call the hub before
-// the local write. Each sabotaged copy must fail the same assertions the real code passes.
+// the local write. Each sabotaged copy must fail the same assertions the real code passes. The copy lives
+// in a <tmp>/scripts/ dir with lib/src/hooks symlinked to the real dirs, so it actually runs (a bare copy
+// dies on MODULE_NOT_FOUND and every assertion would pass vacuously).
 test('negative controls: hub exit 13 as success, or hub-before-local, both go red', (t) => {
   const s = withdrawScratch(t, 'ok');
-  const sabotage = (needle, replacement, label) => {
-    const src = fs.readFileSync(OD, 'utf8');
-    assert.ok(src.includes(needle), `${label}: needle present in ${OD}`);
-    const bad = path.join(s.home, `bad-${label}.js`);
-    fs.writeFileSync(bad, src.replace(needle, replacement));
+  const sabotage = (pairs, label) => {
+    let src = fs.readFileSync(OD, 'utf8');
+    for (const [needle, replacement] of pairs) {
+      assert.ok(src.includes(needle), `${label}: needle present in ${OD}`);
+      src = src.replace(needle, replacement);
+    }
+    const scriptsDir = path.join(s.home, `bad-${label}`, 'scripts');
+    fs.mkdirSync(scriptsDir, { recursive: true });
+    const bad = path.join(scriptsDir, 'open-decision.js');
+    fs.writeFileSync(bad, src);
+    fs.symlinkSync(path.join(__dirname, 'lib'), path.join(scriptsDir, 'lib'), 'dir');
+    fs.symlinkSync(path.join(__dirname, '..', 'src'), path.join(s.home, `bad-${label}`, 'src'), 'dir');
+    fs.symlinkSync(path.join(__dirname, '..', 'hooks'), path.join(s.home, `bad-${label}`, 'hooks'), 'dir');
     const runBad = (mode, args) => {
       s.env.WITHDRAW_MODE = mode;
       return spawnSync(process.execPath, [bad, ...args], { env: s.env, encoding: 'utf8' });
@@ -722,19 +732,43 @@ test('negative controls: hub exit 13 as success, or hub-before-local, both go re
   };
   // NC-13: map hub_pending onto the success branch -> the exit-13 assertion fails (status 0, not 13)
   const id1 = s.open();
-  const nc13 = sabotage("if (c.outcome === 'withdrawn' || c.outcome === 'card_closed') return { code: 0 };",
-    "if (c.outcome === 'withdrawn' || c.outcome === 'card_closed' || c.outcome === 'hub_pending') return { code: 0 };", 'nc13');
+  const nc13 = sabotage([["if (c.outcome === 'withdrawn' || c.outcome === 'card_closed') return { code: 0 };",
+    "if (c.outcome === 'withdrawn' || c.outcome === 'card_closed' || c.outcome === 'hub_pending') return { code: 0 };"]], 'nc13');
   const r13 = nc13.runBad('pending', ['close', '--cwd', s.repo, '--id', id1, '--withdraw', '改主意了', '--by', EXEC]);
-  assert.notEqual(r13.status, 13, 'NC-13 the sabotaged copy does NOT return 13 for hub exit 13 (the real assertion would fail)');
-  // NC-order: call notifyWithdraw before patchDecision -> the stub would see the card still open.
+  assert.equal(r13.status, 0, 'NC-13 the sabotaged copy wrongly succeeds for hub exit 13 (the real assertion would fail)');
+  assert.doesNotMatch(r13.stderr, /MODULE_NOT_FOUND/, 'NC-13 copy must actually run, not die on a missing module');
+  // NC-order: move notifyWithdraw before patchDecision (not an extra call) -> the stub sees the card still
+  // open when it is called, even though the run still succeeds.
   // A distinct question, or the duplicate check refuses the second open.
   const opened2 = s.run(['open', '--category', 'goal', '--cwd', s.repo, '--executor', EXEC, '--not-authorized', 'irreversible',
     '--title', '要改嗎', '--question', '撤回順序負對照要改嗎？', '--option', '改::改', '--option', '不改::不改', '--recommendation', '改']);
   assert.equal(opened2.status, 0, opened2.stderr);
   const id2 = opened2.stdout.trim();
-  const ncOrder = sabotage('const r = patchDecision(found.file, args.id, withdrawPatch',
-    'const early = notifyWithdraw(args, rerun);\n      const r = patchDecision(found.file, args.id, withdrawPatch', 'ncorder');
+  const ncOrder = sabotage([
+    ['const r = patchDecision(found.file, args.id, withdrawPatch',
+     'const g = notifyWithdraw(args, rerun);\n      const r = patchDecision(found.file, args.id, withdrawPatch'],
+    ['      const g = notifyWithdraw(args, rerun);\n      if (g.revert) {',
+     '      if (g.revert) {'],
+  ], 'ncorder');
   const rOrder = ncOrder.runBad('inspect', ['close', '--cwd', s.repo, '--id', id2, '--withdraw', '改主意了', '--by', EXEC]);
-  assert.notEqual(rOrder.status, 0, 'NC-order the sabotaged copy does not succeed cleanly (hub called before the local write)');
+  assert.equal(rOrder.status, 0, 'NC-order the sabotaged copy still succeeds, so only the inspect state exposes the order');
+  assert.doesNotMatch(rOrder.stderr, /MODULE_NOT_FOUND/, 'NC-order copy must actually run, not die on a missing module');
+  assert.match(s.sent(), new RegExp(`inspect ${id2} `), 'NC-order the stub was called');
+  assert.doesNotMatch(s.sent(), new RegExp(`inspect ${id2} closed/withdrawn`), 'NC-order the hub was called before the local write: the card was not yet closed/withdrawn');
+});
+
+test('close --withdraw sends no closed notice to the PM when the hub reverts (exit 3), but does on hub success', (t) => {
+  for (const [mode, expectClosed] of [['console', false], ['ok', true]]) {
+    const s = withdrawScratch(t, mode);
+    const id = s.open();
+    // Enable PM notices only now, after the open, so the log holds only this close's notice.
+    s.env.AUTOPILOT_CARD_NOTIFY = 'on';
+    s.env.AUTOPILOT_CARD_NOTIFY_TO = 'ns/pm/member';
+    const r = s.closeWithdraw(id);
+    assert.equal(r.status, expectClosed ? 0 : 3, r.stderr);
+    const closedNotice = new RegExp(`send ns/pm/member AUTOPILOT-CARD/1 .*\\"card_id\\":\\"${id}\\"[^\\n]*\\"event\\":\\"close\\"`);
+    if (expectClosed) assert.match(s.sent(), closedNotice, 'hub success sends the closed notice');
+    else assert.doesNotMatch(s.sent(), closedNotice, 'hub exit 3 must not send a closed notice');
+  }
 });
 

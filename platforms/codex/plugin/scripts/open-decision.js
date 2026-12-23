@@ -1819,14 +1819,14 @@ function main(argv) {
       if (r.status === 'absent') { process.stdout.write(`not open: ${args.id}\n`); return 0; }
       const stale = closeStaleCopies(args.cwd, args.id, found.file, withdrawPatch);
       if (stale.status === 'error') { process.stderr.write(`open-decision: ${stale.message}\n`); return 4; }
-      reportRelatedCards(args.cwd, { ...found.entry, ...withdrawPatch });
-      notifyPm('close', { card_id: args.id, question: r.entry.question, state: 'closed' });
       const g = notifyWithdraw(args, rerun);
       if (g.revert) {
         const restored = restoreWithdrawn(found.file, args.id, before);
         if (restored.status === 'error') process.stderr.write(`open-decision: ${restored.message}\n`);
         return 3;
       }
+      reportRelatedCards(args.cwd, { ...found.entry, ...withdrawPatch });
+      notifyPm('close', { card_id: args.id, question: r.entry.question, state: 'closed' });
       if (g.code !== 0) return g.code;
       process.stdout.write(`withdrawn ${args.id}\n`);
       return 0;

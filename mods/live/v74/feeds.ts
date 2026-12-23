@@ -281,6 +281,20 @@ export function makeAwaitingFeed(ttlMs = V74_FEED_TTL_MS): AwaitingFeed {
       triedMs = nowMs
       try {
         const r = await run(argv)
+        // A clean read of an empty store is `show --json` rc 1 with BOTH streams empty: `show` prints nothing
+        // (not even the text `no open decision`) and writes no stderr when --json is given (scripts/open-decision.js,
+        // `if (!args.json) process.stdout.write(...)`), and reportDamaged writes nothing when nothing is damaged.
+        // That is distinguishable from every real failure — a missing executable throws, a timeout throws, a bad
+        // parse keeps its message on stderr — so rc 1 + empty stdout + empty stderr means zero live cards: clear the
+        // rows and fetchedMs instead of pinning the last card on the pane forever. Any rc 1 that carries output, or
+        // any other rc, is a failure and keeps the last good rows.
+        if (r.exitCode === 1 && r.stdout.trim() === '' && r.stderr.trim() === '') {
+          rows = []
+          fetchedMs = nowMs
+          damaged = null
+          error = null
+          return true
+        }
         // rc 19 = a card file is damaged, but stdout still carries every good card: parse it as a success and
         // keep the first stderr line in error, instead of pinning the pane to stale rows forever.
         if (r.exitCode !== 0 && r.exitCode !== 19) {

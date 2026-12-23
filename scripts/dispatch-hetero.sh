@@ -144,15 +144,21 @@
 #                                              #   AUTOPILOT_ALLOW_CLOUD_FALLBACK=1). Default off:
 #                                              #   unavailable endpoints fail closed (exit 1,
 #                                              #   engine_unavailable) without switching to cloud.
-#       LOCAL-BUSY GROK FALLBACK (Fleet 01MAEC9WN3): the unpinned implementer takes the local
+#       LOCAL-BUSY FALLBACK (Fleet 01MAEC9WN3): the unpinned implementer takes the local
 #                                              #   seat (published list, then in-code endpoints). When
 #                                              #   every local candidate fails or is full (no_free_slot
-#                                              #   / draining) the run switches once to grok/grok-4.7 —
-#                                              #   never to a cloud MiniMax seat. Each candidate's
-#                                              #   failure is printed; the result carries fell_back.
-#                                              #   No local-slot queue exists, so there is no wait.
-#                                              #   When grok cannot be used either: engine_unavailable,
-#                                              #   exit 1.
+#                                              #   / draining) the run switches once off the local seat to
+#                                              #   the published model-pool role_pools.implementer.cloud
+#                                              #   list in its published order (the built-in list when the
+#                                              #   list is unreadable; the source is printed). Every listed
+#                                              #   candidate runs the same executable/endpoint, CN-gate,
+#                                              #   data-class and fresh quota-record checks; any refusal
+#                                              #   records the reason and moves to the next candidate.
+#                                              #   Local candidates are never retried. Each handover is
+#                                              #   recorded in the manifest/result JSON fell_back and on
+#                                              #   stderr with the skipped candidates and reasons. No
+#                                              #   local-slot queue exists, so there is no wait. When no
+#                                              #   candidate can be used: engine_unavailable, exit 1.
 #       [--fleet-readonly]                    # expose only read-only fleet commands through a host broker
 #                                             #   (bwrap only). Also the pair-flag for --sandbox read-only: a
 #                                             #   read-only readback that must not write.
@@ -1242,7 +1248,9 @@ if [ -r "$SELF_DIR/load-endpoints-env.sh" ]; then
   # shellcheck source=/dev/null
   . "$SELF_DIR/load-endpoints-env.sh" || true
   autopilot_load_endpoints_env || true
-  if [ -n "${_AE_ERROR:-}" ]; then exit 2; fi
+  _EARLY_AE_ERROR="${_AE_ERROR:-}"
+  _EARLY_AE_DIRECT="${_AE_DIRECT_REFUSED:-}"
+  if [ -n "$_EARLY_AE_ERROR" ] && [ -z "$_EARLY_AE_DIRECT" ]; then exit 2; fi
 fi
 # Startup retention prune of OUR OWN aged ${TMPDIR} residue (logs/prompt temps/pi
 # sessions — NEVER worktrees; those are lock/marker-gated in worktree-reap.sh /
@@ -1428,6 +1436,8 @@ ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"  # --allow-cloud-fal
 FELL_BACK_JSON="${AUTOPILOT_HETERO_FELL_BACK_JSON:-}"
 FELL_BACK_LOGGED=0
 SANDBOX_ARGV=()        # bwrap: the argv prefix run_worker puts in front of the worker
+CNATIVE_BWRAP_ARGV=()  # claude-native host isolation: bwrap prefix when --sandbox/deny are off (crosses detach)
+CNATIVE_BWRAP_ERR=""   # why CNATIVE_BWRAP_ARGV could not be built (fail-closed refusal)
 SANDBOX_DENIED="unknown"  # bwrap: EROFS lines seen in the worker output, else unknown
 WORKTREE_PARENT=""     # --worktree-parent: directory the new worktree is created under
 REPO_ROOT=""           # --repo-root: main repo to fetch committed candidate branch back into
@@ -2173,6 +2183,20 @@ _ticket_lock_release() {
   _ticket_lock_fd=""
   _ticket_meta_fd=""
   return 0
+}
+
+# Release this process's own locks immediately before an inline re-exec. exec keeps
+# the open flock descriptors, so the next process would re-open the same ticket
+# lock file and answer lane_busy to itself. The digest:<ticket> lock is released
+# with it because the re-exec restarts at startup and re-acquires digests (a
+# same-member refresh); both helpers release only locks this process owns. An exec
+# failure exits instead of continuing with the locks already released.
+_reexec_self_after_lock_release() {
+  declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
+  _ticket_lock_release
+  [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
+  exec "$0" "$@" < /dev/null
+  exit 1
 }
 
 lane_after_run_hook() {
@@ -5664,13 +5688,15 @@ NODE
   fi
   return 0
 }
-# wt_gitfile_check: 0 when $WT/.git is still the regular file recorded at worktree creation. Anything else
-# (symlink, directory, other content) sets WT_GITFILE_ERROR and returns 1; the caller must then run no git
-# against $WT. Independent of --sandbox: it is the rail-side half of the gitfile guard. The `.scratch/` dir
-# at the worktree root is engine scratch (implementer temp space, never committed): it is removed before
-# the nested-repo scan (read-only scratch gets its user perms restored first; a scratch dir that cannot be
-# removed refuses the check instead of being pruned blind), and nested .git under it never triggers
-# nested_git; any other nested .git is refused.
+# wt_gitfile_check [keep_scratch]: 0 when $WT/.git is still the regular file recorded at worktree creation.
+# Anything else (symlink, directory, other content) sets WT_GITFILE_ERROR and returns 1; the caller must then
+# run no git against $WT. Independent of --sandbox: it is the rail-side half of the gitfile guard. The
+# `.scratch/` dir at the worktree root is engine scratch (implementer temp space, never committed): it is
+# removed before the nested-repo scan (read-only scratch gets its user perms restored first; a scratch dir
+# that cannot be removed refuses the check instead of being pruned blind), and nested .git under it never
+# triggers nested_git; any other nested .git is refused. With first argument `keep_scratch` (check-only: the
+# engine may still be running) .scratch is neither removed nor chmod-ed; a .scratch symlink is refused with a
+# reason and left in place.
 WT_GITFILE_EXPECTED=""
 WT_GITFILE_ERROR=""
 wt_gitfile_resolve() {
@@ -5689,19 +5715,28 @@ try {
 NODE
 }
 wt_gitfile_check() {
+  local keep_scratch="${1:-}"
   # .scratch/ is engine scratch (implementer temp space, never committed): remove it before the scan so
   # residue repos left under it do not turn a committed result into boundary_rejected. Scratch can be
   # read-only (chmod 555): restore user perms on the real dirs (never following symlinks) before rm, and
   # fail closed if anything survives — pruning a subtree that could not be removed would hide a nested
-  # .git from the scan below instead of refusing it.
+  # .git from the scan below instead of refusing it. keep_scratch skips removal (the engine may still be
+  # live) but a symlink at .scratch is still a boundary failure, refused without deleting it.
   if [ -e "$WT/.scratch" ] || [ -L "$WT/.scratch" ]; then
-    if [ ! -L "$WT/.scratch" ] && [ -d "$WT/.scratch" ]; then
-      find -P "$WT/.scratch" -type d -exec chmod u+rwx {} + 2>/dev/null || true
-    fi
-    rm -rf -- "$WT/.scratch" 2>/dev/null || true
-    if [ -e "$WT/.scratch" ] || [ -L "$WT/.scratch" ]; then
-      WT_GITFILE_ERROR="nested_git: could not remove the worktree's .scratch/ scratch dir before the nested-repo scan; no git was run against the worktree"
-      return 1
+    if [ "$keep_scratch" = "keep_scratch" ]; then
+      if [ -L "$WT/.scratch" ]; then
+        WT_GITFILE_ERROR="nested_git: the worktree's .scratch/ is a symlink; refused without removing it; no git was run against the worktree"
+        return 1
+      fi
+    else
+      if [ ! -L "$WT/.scratch" ] && [ -d "$WT/.scratch" ]; then
+        find -P "$WT/.scratch" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+      fi
+      rm -rf -- "$WT/.scratch" 2>/dev/null || true
+      if [ -e "$WT/.scratch" ] || [ -L "$WT/.scratch" ]; then
+        WT_GITFILE_ERROR="nested_git: could not remove the worktree's .scratch/ scratch dir before the nested-repo scan; no git was run against the worktree"
+        return 1
+      fi
     fi
   fi
   # Reject nested repositories before any host git can read their configuration. The .scratch/ subtree is
@@ -6242,9 +6277,7 @@ process.stdout.write(JSON.stringify({
   export AUTOPILOT_HETERO_FELL_BACK=1
   export AUTOPILOT_HETERO_FELL_BACK_JSON="$FELL_BACK_JSON"
   printf 'actual_engine: %s/%s (requested %s/%s; reason %s)\n' "$runner" "$engine" "$cur_runner" "${MODEL:-}" "${PROBE_CLASS:-engine_unavailable}"
-  [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
-  exec "$0" "${args[@]}" < /dev/null
-  return 1
+  _reexec_self_after_lock_release "${args[@]}"
 }
 
 # Implicit local default only: the slot was taken between the free-slot check and
@@ -6313,9 +6346,7 @@ NODE
   export AUTOPILOT_LOCAL_FALLBACK_PRESET='{"reason":"no_free_slot","detail":"busy_at_run"}'
   release_local_lease || true
   printf 'actual_engine: grok/grok-4.7 (requested %s/%s; reason no_free_slot)\n' "$(current_runner_name)" "${MODEL:-}"
-  [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
-  exec "$0" "${args[@]}" < /dev/null
-  return 1
+  _reexec_self_after_lock_release "${args[@]}"
 }
 
 # Called only after emit returns, so identity restoration and the result row finish first.
@@ -6515,19 +6546,13 @@ maybe_resume_on_timeout() {
     exec {WT_BUDGET_LOCK_FD}>&- || true
     WT_BUDGET_LOCK_FD=""
   fi
-  # Inline resume exec keeps this pid and any inherited ticket flock; release so the
-  # final attempt can re-acquire and close out instead of answering lane_busy to itself.
-  declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
-  declare -F _ticket_lock_release >/dev/null 2>&1 && _ticket_lock_release || true
   [ -n "${WORKTREE_ROOT_RUN_ID:-}" ] && export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$WORKTREE_ROOT_RUN_ID"
   export AUTOPILOT_RESUME_REDISPATCH=1
   export AUTOPILOT_RESUME_COUNT="$(( ${RESUME_COUNT:-0} + 1 ))"
   export AUTOPILOT_RESUMED_FROM_RUN="$DISPATCH_RUN_ID"
   printf 'dispatch-hetero: resume-on-timeout: re-dispatching %s from candidate %s (predecessor run %s, resume %s/1)\n' \
     "$BRANCH" "$_cand" "$DISPATCH_RUN_ID" "$AUTOPILOT_RESUME_COUNT" >&2
-  [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
-  exec "$0" "${args[@]}" < /dev/null
-  return 1
+  _reexec_self_after_lock_release "${args[@]}"
 }
 
 die_dev_flow_admission() {
@@ -7065,6 +7090,31 @@ while [ $# -gt 0 ]; do
     *) die_precondition "unknown argument: $1" ;;
   esac
 done
+
+if [ -n "${_EARLY_AE_DIRECT:-}" ]; then
+  _ead_entry="${_EARLY_AE_DIRECT%% *}"
+  IFS='|' read -r _ead_name _ead_key _ead_src _ead_reason <<< "$_ead_entry"
+  die_precondition "endpoint '${_ead_name}' not ready: direct_endpoint_refused source=${_ead_src:-process-env} var=${_ead_key:-}"
+fi
+if [ -z "${_EARLY_AE_DIRECT:-}" ] && [ -n "${ENDPOINT:-}" ] && [[ "$ENDPOINT" =~ ^[A-Za-z0-9_]+$ ]]; then
+  _ep_pre_url_var="AUTOPILOT_ENDPOINT_${ENDPOINT^^}_URL"
+  _ep_pre_env_url="${!_ep_pre_url_var-}"
+  if [ -n "$_ep_pre_env_url" ]; then
+    _ep_pre_pool_url="$(node "$SELF_DIR/lib/model-pool.js" pool-endpoint "$ENDPOINT" --field base_url --endpoint-only 2>/dev/null || true)"
+    if [ -n "$_ep_pre_pool_url" ]; then
+      _ep_pre_env_hp="$(_autopilot_url_host_port "$_ep_pre_env_url" 2>/dev/null || true)"
+      _ep_pre_pool_hp="$(_autopilot_url_host_port "$_ep_pre_pool_url" 2>/dev/null || true)"
+      if [ -z "$_ep_pre_env_hp" ] || [ "$_ep_pre_env_hp" != "$_ep_pre_pool_hp" ]; then
+        if _autopilot_endpoints_key_from_file "$_ep_pre_url_var"; then
+          printf 'dispatch-hetero: DRIFT %s endpoint=%s source=legacy-file reason=host_or_port_differs\n' \
+            "$_ep_pre_url_var" "${ENDPOINT,,}" >&2
+        else
+          die_precondition "endpoint '${ENDPOINT,,}' not ready: direct_endpoint_refused source=process-env var=${_ep_pre_url_var}"
+        fi
+      fi
+    fi
+  fi
+fi
 
 # --- lane closeout hook: flag validation (plan 2026-12-18-lane-launch.md; Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB) ---
 # A redispatch re-exec (endpoint fallback, busy retry, bench-window) carries
@@ -8449,47 +8499,189 @@ pace_cloud_fallback() {
   printf 'actual_engine: codex/ (requested %s/%s; reason pace_cloud_fallback)\n' "$_req_runner" "$_req_model"
   return 1
 }
+# Runner defaults when the caller did not name them. Single owner shared by the normal
+# dispatch path below and the local-busy fallback: endpoint is the CN-gate default (pi
+# routes through its provider, every other runner by name); effort is the runner's
+# established unpinned default (agy derives its tier from the model suffix).
+runner_default_endpoint() { # $1 runner
+  if [ "${1:-}" = pi ]; then printf '%s' "${PI_RPC_PROVIDER:-minimax}"; else printf '%s' "${1:-}"; fi
+}
+runner_default_effort() { # $1 runner, $2 model, $3 model_is_default, $4 current effort
+  case "${1:-}" in
+    codex|grok) printf '%s' "low" ;;
+    opencode) printf '%s' "default" ;;
+    agy)
+      if [ "${3:-0}" = "1" ]; then printf '%s' "low"
+      else agy_effort_for_model "${2:-}" "${4:-}"; fi ;;
+    cc-shim|claude-native|cursor|kimi|pi) printf '%s' "default" ;;
+    *) printf '%s' "${4:-}" ;;
+  esac
+}
 # Local exhausted (Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47): the unpinned implementer's local
 # candidates all failed or are full (no_free_slot / draining). No local-slot queue exists, so the
-# run switches once to the grok seat; a cloud MiniMax seat is never chosen here. The switch is
-# recorded in the result JSON (fell_back) and on stdout (actual_engine line). A grok seat that
-# cannot be used (binary missing, CN gate, data class) ends the run: engine_unavailable, exit 1.
-local_busy_grok_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
+# run switches once off the local seat to role_pools.implementer.cloud from model-pool.js, in the
+# published order (the built-in list when the list is unreadable; the source is printed). Every
+# candidate runs the same executable/endpoint, CN-gate, data-class and fresh quota-record checks;
+# any refusal is recorded and the next candidate is tried. Local candidates are never retried.
+# Each handover is recorded in fell_back (with the skipped list) and on stderr; the selected seat
+# is also on stdout (actual_engine line). When no candidate can be used: engine_unavailable, exit 1.
+_fb_runner_bin() { # $1 runner -> configured binary name/path
+  case "${1:-}" in
+    grok) printf '%s' "$GROK_BIN" ;;
+    agy) printf '%s' "$AGY_BIN" ;;
+    codex) printf '%s' "$CODEX_BIN" ;;
+    opencode) printf '%s' "$OPENCODE_BIN" ;;
+    kimi) printf '%s' "$KIMI_BIN" ;;
+    cursor) printf '%s' "$CURSOR_BIN" ;;
+    pi) printf '%s' "$PI_BIN" ;;
+    qoderclicn) printf '%s' "$QODER_BIN" ;;
+    cc-shim|claude-native) printf '%s' "claude" ;;
+    *) printf '%s' "${1:-}" ;;
+  esac
+}
+_fb_is_local_endpoint() { # $1 endpoint name
+  local ep="${1:-}"
+  [ -n "$ep" ] || return 1
+  [ -r "$SELF_DIR/lib/local-sandbox-endpoints.json" ] || return 1
+  node -e 'try{const d=require(process.argv[1]);const a=Array.isArray(d.local_sandbox_endpoints)?d.local_sandbox_endpoints:[];const ep=String(process.argv[2]).toLowerCase();process.exit(a.some((x)=>String(x).toLowerCase()===ep)?0:1)}catch{process.exit(1)}' "$SELF_DIR/lib/local-sandbox-endpoints.json" "$ep" 2>/dev/null
+}
+_fb_quota_exhausted() { # $1 runner, $2 model, $3 effort, $4 endpoint (empty => @none)
+  local qr="${1:-}" qm="${2:-}" qe="${3:-}" qep="${4:-}" qep_arg="@none" qraw=""
+  [ -z "$qep" ] || qep_arg="$qep"
+  qraw="$(node "$SELF_DIR/engine-capability-state.js" current --runner "$qr" --model "$qm" --role implementer --effort "$qe" --endpoint "$qep_arg" 2>/dev/null)" || return 1
+  [ -n "$qraw" ] || return 1
+  printf '%s' "$qraw" | node -e '
+let raw=""; process.stdin.on("data",(d)=>{raw+=d;}).on("end",()=>{
+  let d; try { d=JSON.parse(raw); } catch { process.exit(1); }
+  const q=d && d.capability && d.capability.quota;
+  if (!q || q.status!=="exhausted") process.exit(1);
+  const ttl=Number(q.ttl_seconds);
+  const obs=Date.parse(q.observed_at || d.observed_at);
+  if (!Number.isFinite(ttl) || ttl<=0 || !Number.isFinite(obs)) process.exit(1);
+  const now=Date.now();
+  if (!(obs<=now && now<obs+ttl*1000)) process.exit(1);
+  process.exit(0);
+});' 2>/dev/null
+}
+local_busy_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
   [ -z "${PACE_ROLE:-}" ] || return 1
   case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
   local _reason="$1" _detail="${2:-}"
-  local _fb_runner="grok" _fb_model="grok-4.7" _fb_why="" _fb_msg=""
-  if ! command -v "$GROK_BIN" >/dev/null 2>&1 && ! command -v "$(runner_bin_fallback "$GROK_BIN")" >/dev/null 2>&1; then
-    _fb_why="grok binary not found: $GROK_BIN"
-  elif ! _fb_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_fb_runner" --model "$_fb_model" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)"; then
-    _fb_why="cn gate refused (${_fb_msg:-rc_nonzero})"
-  elif ! _fb_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "$_fb_model" --runner "$_fb_runner" 2>&1 >/dev/null)"; then
-    _fb_why="data class refused (${_fb_msg:-rc_nonzero})"
+  local _fb_list_json="" _fb_list_source="builtin" _fb_list_reason=""
+  local _fb_cands="" _fb_skipped=() _fb_sel_runner="" _fb_sel_model="" _fb_sel_effort="" _fb_sel_endpoint="" _fb_sel_row_effort="" _fb_selected=0
+  local _fb_first_runner="" _fb_first_model=""
+  local _pr _pm _pe _pep
+  local _fb_from_model _fb_from_endpoint
+  _fb_from_model="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.family||"qwen"))}catch{process.stdout.write("qwen")}' "${LOCAL_FALLBACK_JSON:-null}")"
+  _fb_from_endpoint="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.endpoint||"qwen_local"))}catch{process.stdout.write("qwen_local")}' "${LOCAL_FALLBACK_JSON:-null}")"
+  _fb_list_json="$(AUTOPILOT_FLEET_BIN="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-}}" node -e '
+const mp = require(process.argv[1]);
+let loaded, pool;
+try {
+  const r = mp.rolePool("implementer");
+  loaded = r.loaded || {};
+  pool = r.pool || {};
+} catch {
+  let doc = {};
+  try { doc = mp.builtinDoc(); } catch {}
+  loaded = { source: "builtin", section_sources: {}, reason: "unreadable" };
+  pool = (doc.role_pools && doc.role_pools.implementer) || {};
+}
+const sectionSrc = loaded.section_sources && loaded.section_sources.role_pools;
+const source = sectionSrc === "feed" ? String(loaded.source || "feed") : "builtin";
+const rows = Array.isArray(pool.cloud) ? pool.cloud : [];
+process.stdout.write(JSON.stringify({
+  source,
+  reason: String(loaded.reason || ""),
+  rows: rows.map((r) => ({
+    runner: String((r && r.runner) || ""),
+    model: String((r && r.model) || ""),
+    effort: String((r && r.effort) || ""),
+    endpoint: String((r && r.endpoint) || ""),
+  })),
+}));
+' "$SELF_DIR/lib/model-pool.js" 2>/dev/null)" || _fb_list_json=""
+  _fb_list_source="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.source||"builtin"))}catch{process.stdout.write("builtin")}' "$_fb_list_json" 2>/dev/null)" || _fb_list_source="builtin"
+  _fb_list_reason="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.reason||""))}catch{}' "$_fb_list_json" 2>/dev/null)" || _fb_list_reason=""
+  _fb_cands="$(node -e '
+let o; try { o = JSON.parse(process.argv[1]); } catch { process.exit(0); }
+const sep = String.fromCharCode(31);
+for (const r of (o && Array.isArray(o.rows) ? o.rows : [])) {
+  if (!r || !r.runner || !r.model) continue;
+  process.stdout.write([String(r.runner),String(r.model),String(r.effort||""),String(r.endpoint||"")].join(sep)+"\n");
+}
+' "$_fb_list_json" 2>/dev/null)" || _fb_cands=""
+  if [ "$_fb_list_source" = "builtin" ]; then
+    printf 'local-busy-fallback: candidate source=builtin%s (model-pool role_pools.implementer.cloud unreadable; using built-in fallback list)\n' "${_fb_list_reason:+ reason=$_fb_list_reason}" >&2
+  else
+    printf 'local-busy-fallback: candidate source=%s (model-pool role_pools.implementer.cloud)\n' "$_fb_list_source" >&2
   fi
-  if [ -n "$_fb_why" ]; then
-    printf 'engine_unavailable: %s/%s reason %s\n' "$_fb_runner" "$_fb_model" "$_reason"
-    printf 'local-busy-grok-fallback: grok unusable: %s\n' "$_fb_why" >&2
-    record_task_fail_line "engine_unavailable" "" "local $_reason; grok unusable"
+  if [ -n "$_fb_cands" ]; then
+    IFS=$'\x1f' read -r _fb_first_runner _fb_first_model _ _ <<< "$(printf '%s\n' "$_fb_cands" | head -n 1)"
+  fi
+  while IFS=$'\x1f' read -r _pr _pm _pe _pep; do
+    [ -n "$_pr" ] || continue
+    local _fb_skip="" _fb_msg="" _c_eff="" _raw_bin="" _res_bin="" _ep_check="" _dc_ep=""
+    if [ "${EFFORT_EXPLICIT:-0}" -eq 1 ]; then _c_eff="$EFFORT"
+    elif [ -n "$_pe" ]; then _c_eff="$_pe"
+    else _c_eff="$(runner_default_effort "$_pr" "$_pm" 0 "$EFFORT")"; fi
+    if [ "$_pr" = "local" ] || _fb_is_local_endpoint "$_pep"; then _fb_skip="local_endpoint"; fi
+    if [ -z "$_fb_skip" ]; then
+      _raw_bin="$(_fb_runner_bin "$_pr")"
+      _res_bin="$(runner_bin_fallback "$_raw_bin")"
+      if ! command -v "$_res_bin" >/dev/null 2>&1; then _fb_skip="binary_not_found"; fi
+    fi
+    if [ -z "$_fb_skip" ]; then
+      _ep_check="${_pep:-$(runner_default_endpoint "$_pr")}"
+      if ! _fb_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_pr" --model "$_pm" --endpoint "$_ep_check" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)"; then
+        _fb_skip="cn_gate_refused"
+      fi
+    fi
+    if [ -z "$_fb_skip" ]; then
+      _dc_ep="$_pep"
+      if [ -z "$_dc_ep" ] && [ "$_pr" = "cc-shim" ]; then _dc_ep="$_pr"; fi
+      if ! _fb_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "$_pm" --runner "$_pr" ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)"; then
+        _fb_skip="data_class_refused"
+      fi
+    fi
+    if [ -z "$_fb_skip" ] && _fb_quota_exhausted "$_pr" "$_pm" "$_c_eff" "$_pep"; then
+      _fb_skip="quota_exhausted"
+    fi
+    if [ -n "$_fb_skip" ]; then
+      _fb_skipped+=("$_pr/$_pm=$_fb_skip")
+      continue
+    fi
+    _fb_sel_runner="$_pr"; _fb_sel_model="$_pm"; _fb_sel_effort="$_c_eff"; _fb_sel_endpoint="$_pep"; _fb_sel_row_effort="$_pe"; _fb_selected=1
+    break
+  done <<< "$_fb_cands"
+  local _fb_skipped_joined="" _fb_item
+  for _fb_item in "${_fb_skipped[@]}"; do
+    _fb_skipped_joined="${_fb_skipped_joined:+$_fb_skipped_joined, }$_fb_item"
+  done
+  if [ "$_fb_selected" -ne 1 ]; then
+    local _fb_fail_runner="${_fb_first_runner:-local}"
+    local _fb_fail_model="${_fb_first_model:-$_fb_from_model}"
+    printf 'engine_unavailable: %s/%s reason %s\n' "$_fb_fail_runner" "$_fb_fail_model" "$_reason"
+    printf 'local-busy-fallback: no usable candidate: %s\n' "${_fb_skipped_joined:-none}" >&2
+    printf 'local-busy-fallback: from=local/%s#%s reason=%s to=none skipped=%s\n' "$_fb_from_model" "$_fb_from_endpoint" "$_reason" "${_fb_skipped_joined:-none}" >&2
+    record_task_fail_line "engine_unavailable" "" "local $_reason; no usable candidate: ${_fb_skipped_joined:-none}"
     exit 1
   fi
-  # Same engine preflight the pace path ran here: it records the grok seat's capacity/auth state.
-  # The seat is fixed, so a skip reason is printed and grok still runs; a real outage ends as
-  # grok's own engine_unavailable.
-  local _fb_ep=""
-  _fb_ep="$(node "$SELF_DIR/lib/engine-preflight.js" --fallback-on-all-skipped --candidates-json '[{"runner":"grok","model":"grok-4.7"}]' 2>/dev/null)" || _fb_ep=""
+  # Same engine preflight the pace path ran here: it records the chosen seat's capacity/auth state.
+  local _fb_ep="" _fb_cand_json=""
+  _fb_cand_json="$(node -e 'process.stdout.write(JSON.stringify([{runner:process.argv[1],model:process.argv[2]}]))' "$_fb_sel_runner" "$_fb_sel_model")"
+  _fb_ep="$(node "$SELF_DIR/lib/engine-preflight.js" --fallback-on-all-skipped --candidates-json "$_fb_cand_json" 2>/dev/null)" || _fb_ep=""
   if [ -n "$_fb_ep" ]; then
     ENGINE_PREFLIGHT_JSON="$_fb_ep"
     node -e 'const j=JSON.parse(process.argv[1]);process.stderr.write(`engine-preflight: read ${j.table_path} generated_at=${j.generated_at}; ${j.skipped.map(x=>`skipped ${x.runner}:${x.model} (${x.reason})`).join(", ")}${j.skipped.length?"; ":""}chosen ${j.chosen.runner}:${j.chosen.model}\n`)' "$_fb_ep" || true
   fi
-  local _fb_from_model _fb_from_endpoint _fb_trigger _fb_to_rung
-  _fb_from_model="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.family||"qwen"))}catch{process.stdout.write("qwen")}' "${LOCAL_FALLBACK_JSON:-null}")"
-  _fb_from_endpoint="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write(String(o.endpoint||"qwen_local"))}catch{process.stdout.write("qwen_local")}' "${LOCAL_FALLBACK_JSON:-null}")"
+  local _fb_trigger _fb_to_rung
   _fb_trigger="engine_unavailable"
   case "$_detail" in *all_full*) _fb_trigger="local_slots_full" ;; esac
-  _fb_to_rung="${_fb_runner}/${_fb_model}"
+  _fb_to_rung="${_fb_sel_runner}/${_fb_sel_model}"
   # node -e: argv[1] is the first argument (there is no script-path slot).
   FELL_BACK_JSON="$(node -e '
-const [fromModel, fromEndpoint, reason, detail, trigger, toRung] = process.argv.slice(1);
+const [fromModel, fromEndpoint, reason, detail, trigger, toRung, ...skipped] = process.argv.slice(1);
 process.stdout.write(JSON.stringify({
   from_runner: "local",
   from_model: fromModel,
@@ -8500,17 +8692,21 @@ process.stdout.write(JSON.stringify({
   detail: detail,
   fallback: { from: "local@" + fromModel + "#" + fromEndpoint, to: toRung, reason: reason },
   probe: null,
+  skipped,
 }));
-' "$_fb_from_model" "$_fb_from_endpoint" "$_reason" "$_detail" "$_fb_trigger" "$_fb_to_rung")" || FELL_BACK_JSON=""
+' "$_fb_from_model" "$_fb_from_endpoint" "$_reason" "$_detail" "$_fb_trigger" "$_fb_to_rung" "${_fb_skipped[@]}")" || FELL_BACK_JSON=""
   if [ -z "$FELL_BACK_JSON" ]; then
-    printf 'engine_unavailable: %s/%s reason %s\n' "$_fb_runner" "$_fb_model" "$_reason"
-    printf 'local-busy-grok-fallback: the fallback record could not be built\n' >&2
+    printf 'engine_unavailable: %s/%s reason %s\n' "$_fb_sel_runner" "$_fb_sel_model" "$_reason"
+    printf 'local-busy-fallback: the fallback record could not be built\n' >&2
     exit 1
   fi
-  RUNNER="$_fb_runner"; ENDPOINT=""; MODEL="$_fb_model"; MODEL_IS_DEFAULT=0
+  printf 'local-busy-fallback: from=local/%s#%s reason=%s to=%s skipped=%s\n' "$_fb_from_model" "$_fb_from_endpoint" "$_reason" "$_fb_to_rung" "${_fb_skipped_joined:-none}" >&2
+  RUNNER="$_fb_sel_runner"; ENDPOINT="$_fb_sel_endpoint"; MODEL="$_fb_sel_model"; MODEL_IS_DEFAULT=0
+  EFFORT="$_fb_sel_effort"
   LOCAL_BUSY_FALLBACK=1
+  LOCAL_BUSY_FALLBACK_ROW_EFFORT="$_fb_sel_row_effort"
   LOCAL_PROGRESS_DEFAULTS=0   # off the local seat: the standard watchdog defaults return
-  printf 'actual_engine: %s/%s (requested local/%s; reason %s)\n' "$_fb_runner" "$_fb_model" "$_fb_from_model" "$_reason"
+  printf 'actual_engine: %s/%s (requested local/%s; reason %s)\n' "$_fb_sel_runner" "$_fb_sel_model" "$_fb_from_model" "$_reason"
   return 0
 }
 # An unpinned implementer uses an available local qwen or GLM seat when its endpoint
@@ -8522,6 +8718,7 @@ process.stdout.write(JSON.stringify({
 LOCAL_FALLBACK_JSON="${AUTOPILOT_LOCAL_FALLBACK_PRESET:-null}"
 LOCAL_SLOTS_JSON=null
 LOCAL_BUSY_FALLBACK=""
+LOCAL_BUSY_FALLBACK_ROW_EFFORT=""
 SHED_ROUTE_JSON=null
 SHED_ROUTE_MANIFEST_JSON=null
 SHED_ROUTE_TARGET=""
@@ -8678,8 +8875,8 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
     _slot_fb_reason="$(node -e 'try{process.stdout.write(JSON.parse(process.argv[1]).reason||"")}catch{}' "$LOCAL_FALLBACK_JSON")"
     _slot_fb_detail="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).detail||""))}catch{}' "$LOCAL_FALLBACK_JSON")"
     printf 'local-slot: leaving local: reason=%s detail=%s\n' "$_slot_fb_reason" "${_slot_fb_detail:-none}" >&2
-    if local_busy_grok_fallback "$_slot_fb_reason" "$_slot_fb_detail"; then
-      : # switched in-process to the grok seat; the result carries fell_back
+    if local_busy_fallback "$_slot_fb_reason" "$_slot_fb_detail"; then
+      : # switched in-process to the selected cloud seat; the result carries fell_back
     else
       LOCAL_PROGRESS_DEFAULTS=0   # the run leaves the local seat (or was never there): standard watchdog defaults
       if [ "$SHED_ROUTE_TARGET" = "local" ]; then pace_cloud_fallback || true; fi
@@ -8865,7 +9062,7 @@ _gate_prompt="${_gate_prompt:-$PROMPT_FILE}"
 # the 79-block stats showed it pure cost (missing id -> exit 2, no dispatch). Ticket-id resolution
 # above (_ticket_resolved) and the umbrella preflight below remain.
 # CN gate endpoint when --endpoint is empty: pi routes through its provider (a registered endpoint row), every other runner by name.
-_gate_default_endpoint() { if [ "$RUNNER" = pi ]; then printf %s "${PI_RPC_PROVIDER:-minimax}"; else printf %s "$RUNNER"; fi; }
+_gate_default_endpoint() { runner_default_endpoint "$RUNNER"; }
 _gate_exam_args=()
 if [ "$EXAM" -eq 1 ]; then
   [ "$SCRATCH" -eq 0 ] || die_precondition "--exam cannot be combined with --scratch"
@@ -9094,8 +9291,8 @@ fi
 set_runner_flags
 # codex effort: an unpinned codex call sends low (scorecard event 38). The literal EFFORT="xhigh"
 # is a script default, not a seat decision. An explicit --effort always wins.
-if [ "${IS_CODEX:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ]; then
-  EFFORT="low"
+if [ "${IS_CODEX:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ] && ! { [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] && [ -n "${LOCAL_BUSY_FALLBACK_ROW_EFFORT:-}" ]; }; then
+  EFFORT="$(runner_default_effort codex "$MODEL" "$MODEL_IS_DEFAULT" "$EFFORT")"
 fi
 # codex implementer default (2026-11-19 implementer exam, scorecard event 38, 24/24 at low on
 # impl-live-rail-v1): an unpinned codex call is gpt-6.1-terra at low; explicit --model/--effort win.
@@ -9106,7 +9303,9 @@ fi
 # opencode implementer default (qualified seat official:implementer:opencode-go/beam-free:opencode:339):
 # beam-free has no effort tier, so an unpinned call sends no variant ("default"), never the xhigh script default.
 if [ "${IS_OPENCODE:-0}" -eq 1 ]; then
-  [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="default"
+  if [ "$EFFORT_EXPLICIT" -ne 1 ] && ! { [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] && [ -n "${LOCAL_BUSY_FALLBACK_ROW_EFFORT:-}" ]; }; then
+    EFFORT="$(runner_default_effort opencode "$MODEL" "$MODEL_IS_DEFAULT" "$EFFORT")"
+  fi
   if [ "$MODEL_IS_DEFAULT" -eq 1 ]; then
     MODEL="opencode-go/beam-free"
     MODEL_IS_DEFAULT=0
@@ -9120,14 +9319,14 @@ if [ "${RUNNER_RESOLVED:-0}" -eq 1 ] \
   if [ "$MODEL_IS_DEFAULT" -eq 1 ]; then
     MODEL="gemini-4-hydrogen-low"
     MODEL_IS_DEFAULT=0
-    [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="low"
+    [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="$(runner_default_effort agy "$MODEL" 1 "$EFFORT")"
   fi
 fi
 # grok implementer default effort (qualified seat official:implementer:grok-4.7:grok:194,
 # Fleet task 01M7S0RPFQJ217HXV3X11WXDVP): an unpinned grok call sends low; an explicit
 # --effort always wins. Other runners are unchanged.
-if [ "${IS_GROK:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ]; then
-  EFFORT="low"
+if [ "${IS_GROK:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ] && ! { [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] && [ -n "${LOCAL_BUSY_FALLBACK_ROW_EFFORT:-}" ]; }; then
+  EFFORT="$(runner_default_effort grok "$MODEL" "$MODEL_IS_DEFAULT" "$EFFORT")"
 fi
 # The local-implementer gate runs at the end of set_runner_flags, after the runner
 # (including auto + a listed endpoint) is resolved, still before resolve-endpoint.
@@ -9372,10 +9571,15 @@ if [ -n "$ENDPOINT" ]; then
   # "ready":true substring could be spoofed by attacker-controlled field content, and the
   # exit code is the resolver's authoritative fail-closed signal (gpt-5.5 R5).
   _ep_json="$("$SELF_DIR/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)"; _ep_rc=$?
+  _ep_missing="$(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
+  if [ "$_ep_rc" -ne 0 ] && [[ "$_ep_json" == *'"direct_endpoint_refused"'* ]]; then
+    _ep_refused_src="$(printf '%s' "$_ep_json" | sed -n 's/.*"refused_source":"\([^"]*\)".*/\1/p')"
+    die_precondition "--endpoint '$ENDPOINT' not ready: direct_endpoint_refused source=${_ep_refused_src:-unknown} $_ep_missing"
+  fi
   if [ "$_ep_rc" -ne 0 ] && [ "$ENDPOINT" = "kimi" ]; then
     die_precondition "cc-shim kimi endpoint not in the endpoint roster (resolve-endpoint kimi rc=$_ep_rc); refusing, with no fallback to the local kimi CLI or the broker (set AUTOPILOT_ENDPOINT_KIMI_URL/_TOKEN)"
   fi
-  [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
+  [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $_ep_missing"
   _ep_url="$(printf '%s' "$_ep_json" | sed -n 's/.*"base_url":"\([^"]*\)".*/\1/p')"
   BENCH_EP_URL="$_ep_url"
   _ep_tokenv="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"
@@ -9825,6 +10029,60 @@ source "$SELF_DIR/lib/nonclaude-home-deny.sh"
 if ! nonclaude_home_deny_prepare "$(current_runner_name)" "$MODEL" "${DISPATCH_RUN_ID:-}" \
     --protect "$(pwd)"; then
   die_precondition "$NONCLAUDE_HOME_DENY_ERR"
+fi
+
+# claude-native host isolation: without --sandbox bwrap (and with the Claude-home deny
+# exempt for Claude runners) the native implementer used to run directly in the host PID
+# namespace. Build a bubblewrap prefix with its own PID namespace, private /dev/shm and an
+# empty /run/user, masked tmux socket dirs, a normally writable filesystem and
+# --die-with-parent. Claude's config dir and login files are left untouched (no overlay,
+# no CLAUDE_CONFIG_DIR/HOME rewrite) so the native login still works. Fail closed: never
+# fall back to running in the host PID namespace when bwrap cannot be set up.
+cnative_bwrap_setup() {
+  CNATIVE_BWRAP_ARGV=()
+  CNATIVE_BWRAP_ERR=""
+  if [ "${IS_CNATIVE:-0}" -ne 1 ] || [ "${SANDBOX:-off}" = "bwrap" ] \
+     || [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ]; then
+    return 0
+  fi
+  local bwrap_bin="" probe_err="" probe_rc=0
+  bwrap_bin="$(command -v bwrap 2>/dev/null || true)"
+  if [ -z "$bwrap_bin" ]; then
+    CNATIVE_BWRAP_ERR="claude-native bwrap unavailable: bwrap not found on PATH; refusing to run claude-native in the host PID namespace"
+    return 1
+  fi
+  probe_err="$("$bwrap_bin" --die-with-parent --unshare-pid --bind / / --dev-bind /dev /dev --proc /proc true 2>&1 >/dev/null)" \
+    || probe_rc=$?
+  if [ "$probe_rc" -ne 0 ]; then
+    CNATIVE_BWRAP_ERR="claude-native bwrap unavailable: bwrap --unshare-pid probe failed (rc=${probe_rc}): ${probe_err:-<no stderr>}; refusing to run claude-native in the host PID namespace"
+    return 1
+  fi
+  local -a tmux_args=()
+  local _ap_tmux_uid_dir="/tmp/tmux-$(id -u)"
+  if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${HETERO_TEST_TMUX_UID_DIR:-}" ]; then
+    _ap_tmux_uid_dir="$HETERO_TEST_TMUX_UID_DIR"
+  fi
+  [ -d "$_ap_tmux_uid_dir" ] && tmux_args+=(--tmpfs "$_ap_tmux_uid_dir")
+  if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
+    tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
+  fi
+  CNATIVE_BWRAP_ARGV=(
+    "$bwrap_bin"
+    --die-with-parent
+    --unshare-pid
+    --bind / /
+    --dev-bind /dev /dev
+    --proc /proc
+    --tmpfs /dev/shm
+    --tmpfs /run/user
+    "${tmux_args[@]+"${tmux_args[@]}"}"
+    --
+  )
+  return 0
+}
+if [ "${IS_CNATIVE:-0}" -eq 1 ] && [ "${SANDBOX:-off}" != "bwrap" ] \
+   && [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -ne 1 ]; then
+  cnative_bwrap_setup || die_precondition "${CNATIVE_BWRAP_ERR:-claude-native bwrap unavailable; refusing to run without a private PID namespace}"
 fi
 
 # lev-trgap1 gap 3: BASE is resolved in the repository it names, not wherever this
@@ -14155,7 +14413,7 @@ abort_dispatch() {
     local abort_tip abort_lock_state="free"
     [ -n "${WT_LOCK_FD:-}" ] && abort_lock_state="held_by_us"
     if _wt_check_live_or_log_skip "dispatch-hetero.sh" "$WT" "$BRANCH" "managed_abort_reap" "$abort_lock_state"; then
-      abort_tip=""; wt_gitfile_check && abort_tip="$(_wt_git rev-parse HEAD 2>/dev/null || true)"
+      abort_tip=""; wt_gitfile_check keep_scratch && abort_tip="$(_wt_git rev-parse HEAD 2>/dev/null || true)"
       if [ -n "${WT_LOCK_FD:-}" ]; then
         exec {WT_LOCK_FD}>&- || true
         WT_LOCK_FD=""
@@ -14470,17 +14728,17 @@ _watchdog_signal_worker() {
     local target="${WORKER_FALLBACK_PGID:-}"
     local selfpg=""
     selfpg="$(_self_pgid)" || selfpg=""
-    if [ -n "$target" ] && [ "$target" != "$$" ] \
-       && [ -n "$selfpg" ] && [ "$target" != "$selfpg" ]; then
-      if kill "-$sig" "-$target" 2>/dev/null; then
-        return 0
-      fi
+    worker_group_signal_target "$target" || return 1
+    if [ "$target" = "$$" ] || [ -z "$selfpg" ] || [ "$target" = "$selfpg" ]; then
       return 1
+    fi
+    if kill "-$sig" "-$target" 2>/dev/null; then
+      return 0
     fi
     return 1
   fi
   local target="${WORKER_SID:-}"
-  [ -n "$target" ] || return 1
+  worker_group_signal_target "$target" || return 1
   local selfpg=""
   selfpg="$(_self_pgid)" || selfpg=""
   if [ "$target" = "$$" ]; then
@@ -14658,7 +14916,8 @@ _arm_worker_watchdog() {
 # True (rc 0) when the agent CLI process has any live descendant (a running tool or test).
 # The agent CLI is rp, or rp's sole child when rp is a forking wrapper that stays alive
 # above the worker: `setsid --wait`, `sudo` (sudo_private_ns), `unshare` (mount isolation,
-# WORKER_MOUNT_PREFIX), `bwrap` (non-Claude home deny / --sandbox bwrap), `env -i` (worker
+# WORKER_MOUNT_PREFIX), `bwrap` (non-Claude home deny / --sandbox bwrap / claude-native
+# host isolation --unshare-pid wrapper), `env -i` (worker
 # env allowlist), or `strace` (grok ownproc boundary). Those wrappers must not count as
 # the worker's tools — otherwise commit-quiet never sees an idle grok stub (host red
 # 01MAAETYPNVC9Z66KGXJHH78Y5: on a bwrap host the deny/mount wrappers made an idle worker
@@ -14753,7 +15012,7 @@ _supervise_commit_quiet() {
     size="$(stat -c %s "$LOG" 2>/dev/null || echo 0)"
     if [ "$size" != "$last_size" ]; then _cq_diag "log grew $last_size->$size"; last_size="$size"; since=-1; continue; fi
     if _worker_has_busy_descendant "$rp"; then _cq_diag "busy descendant; tree: $(_worker_tree_diag "$rp")"; since=-1; continue; fi
-    wt_gitfile_check || { _cq_diag "wt_gitfile_check failed"; since=-1; continue; }
+    wt_gitfile_check keep_scratch || { _cq_diag "wt_gitfile_check failed"; since=-1; continue; }
     head="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
     _cq_diag "head=${head:-none} diff_base=${DIFF_BASE_SHA:-} base=${BASE_SHA:-} rp=$rp sid=$(ps -o sid= -p "$rp" 2>/dev/null | tr -d ' ') pgid=$(ps -o pgid= -p "$rp" 2>/dev/null | tr -d ' ') dirty=$(_wt_git status --porcelain --ignore-submodules=dirty 2>/dev/null | wc -l)"
     if [ -z "$head" ] || [ "$head" = "$DIFF_BASE_SHA" ] \
@@ -15362,6 +15621,12 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     set -- "${SANDBOX_ARGV[@]}" "$@"
   elif [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_PREFIX[@]}" -gt 0 ]; then
     set -- "${NONCLAUDE_HOME_DENY_PREFIX[@]}" "$@"
+  elif [ "${#CNATIVE_BWRAP_ARGV[@]}" -gt 0 ]; then
+    set -- "${CNATIVE_BWRAP_ARGV[@]}" "$@"
+  elif [ "${IS_CNATIVE:-0}" -eq 1 ]; then
+    echo "claude-native bwrap: wrapper argv missing; refusing to run claude-native in the host PID namespace; worker not started" >"$LOG"
+    AGENT_EXIT=1
+    return 0
   fi
   # Mount isolation (01M7E4JC): outermost wrapper of the worker argv, so every branch below
   # (scope, setsid, plain) starts the worker inside the private mount namespace.
@@ -18858,7 +19123,7 @@ dispatch_detached_run() {
     # _AP_HOST_TMUX_TMPDIR: the caller's TMUX_TMPDIR saved before the top-level unset; the
     # detached child's sandbox_setup masks its tmux-<uid> dir on top of the read-only host /tmp.
     declare -p _AP_HOST_TMUX_TMPDIR 2>/dev/null || true
-    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ROOT SANDBOX_ROOT_SUPPLIED SANDBOX_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL EXAM_KEY_PROXY_FAKE_KEY EXAM_SEAL_HOME OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR OPENCODE_SEAL_MOUNT_ERR OPENCODE_SEAL_BASE_MOUNTS OPENCODE_SEAL_NODE_MOUNTS OPENCODE_SEAL_NODE_STAGE 2>/dev/null || true
+    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV CNATIVE_BWRAP_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR SANDBOX_ROOT SANDBOX_ROOT_SUPPLIED EXAM_KEY_PROXY_FAKE_KEY EXAM_SEAL_HOME OPENCODE_SEAL_MOUNT_ERR OPENCODE_SEAL_BASE_MOUNTS OPENCODE_SEAL_NODE_MOUNTS OPENCODE_SEAL_NODE_STAGE 2>/dev/null || true
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
     # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child
@@ -18932,7 +19197,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container opencode_seal_proxy_alive prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture \
+    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \

@@ -285,6 +285,11 @@
    "reason": "Bare mktemp -d; removed by cleanup() (EXIT trap) and explicitly after use."
   },
   {
+   "file": "scripts/dispatch-author.sh",
+   "match": "local _local_tmux_uid_dir",
+   "reason": "References an existing host tmux directory only to mask it as empty inside the sandbox; it creates nothing."
+  },
+  {
    "file": "scripts/lib/worktree-intent.sh",
    "match": "$dir/${run}.XXXXXX.tmp",
    "reason": "Template inside the git common dir's creation-ledger directory, not under the temp root."
@@ -913,6 +918,81 @@
    "file": "scripts/pm-plugin-source.sh",
    "match": "vhome=\"$(mktemp -d \"$stage_root/pm-validate-home.XXXXXX\")\"",
    "reason": "Isolated HOME for claude plugin validate; cleanup() (trap EXIT, installed earlier) rm -rf's \"$vhome\", and the script also rm -rf's it before leaving the validate block."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "elif [ -n \"${TMPDIR:-}\" ]; then",
+    "reason": "Selects the private /tmp parent from the inherited TMPDIR; allocates nothing (the mktemp below uses the registered autopilot-iso-tmp-* prefix)."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "_iso_parent=\"$TMPDIR\"",
+    "reason": "Private /tmp parent assignment only; allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "_iso_marker_file=\"$(mktemp \"$_iso_tmp/.autopilot-iso-marker-XXXXXX\"",
+    "reason": "Marker file allocated inside the registered autopilot-iso-tmp-* directory, which the EXIT trap (_iso_cleanup) removes wholesale; the .autopilot-iso-marker-* name is a child of that registered dir."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "if [ -n \"${TMPDIR:-}\" ]; then",
+    "reason": "TMPDIR presence test before the /tmp-subpath / outside-/tmp handling; reads the inherited value only, allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "case \"$TMPDIR\" in",
+    "reason": "Classifies the inherited TMPDIR (under /tmp vs elsewhere) for the namespace mount; allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "mkdir -p \"$_iso_tmp${TMPDIR#/tmp}\"",
+    "reason": "Recreates the inherited TMPDIR subpath inside the registered autopilot-iso-tmp-* private /tmp; allocates nothing in the temp root."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "cannot recreate TMPDIR %s inside the private /tmp",
+    "reason": "Failure message naming the inherited TMPDIR; allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "_iso_outside_tmpdir=\"$TMPDIR\"",
+    "reason": "Records the inherited TMPDIR outside /tmp so bwrap mounts an empty tmpfs there; allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "--setenv AUTOPILOT_ISO_MARKER \"/tmp/${_iso_marker_file##*/}\"",
+    "reason": "Namespace env string naming the marker's mount point inside the bound private /tmp; a path literal, not an allocation."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "_iso_args+=(--setenv TMPDIR \"$TMPDIR\")",
+    "reason": "Passes the inherited TMPDIR value through unchanged into the namespace; allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "[ -n \"${TMPDIR:-}\" ] || return 1",
+    "reason": "TMPDIR validation probe; reads the inherited value only, allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "[ \"$TMPDIR\" = \"/\" ] && return 0",
+    "reason": "TMPDIR validation rejects the root; reads the inherited value only, allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "[ -z \"${TMPDIR//",
+    "reason": "TMPDIR validation rejects a slash-only path; reads the inherited value only, allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "local _rest=\"$TMPDIR\" _seg",
+    "reason": "TMPDIR validation scans path segments; reads the inherited value only, allocates nothing."
+   },
+   {
+    "file": "scripts/isolated-run.sh",
+    "match": "\"${TMPDIR:-}\" >&2",
+    "reason": "TMPDIR validation failure message; allocates nothing."
    },
    {
     "file": "src/engine/autopilot-engine.js",

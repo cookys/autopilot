@@ -81,6 +81,19 @@ function defaultAllowPath() {
 }
 
 const RE_PEM = /-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|KEY BLOCK)-----/;
+const PEM_TAIL = new Set(["'", '"', '`', '/', ')', ']', ',', '.', '，', '。', '、', '；', '：', '」', '』', '）']);
+function pemAllowed(text, end) {
+  const rest = text.slice(end);
+  if (!(PEM_TAIL.has(rest[0]) || /^\s*$/.test(rest))) return false;
+  const window = rest.split(/\r?\n|\\r\\n|\\[nr]|\r/).slice(0, 60);
+  for (const line of window) {
+    for (const m of line.matchAll(/[A-Za-z0-9+/=]{24,}/g)) {
+      const s = m[0];
+      if (/[A-Z]/.test(s) && /[a-z]/.test(s) && /[0-9]/.test(s)) return false;
+    }
+  }
+  return true;
+}
 const RE_BEARER = /\bBearer[ \t]+[A-Za-z0-9._~+/=-]{20,}/i;
 // user:password in a URL authority. Category only is emitted; the match itself stays internal.
 const RE_URL_CRED = /[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@[^\s/]+/i;
@@ -103,10 +116,13 @@ function scanText(text, allow = new Set()) {
     hits.push({ line, category, token });
   };
   const lines = text.split('\n');
+  let offset = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const n = i + 1;
-    for (const m of eachMatch(RE_PEM, line)) add(n, 'pem_key', m[0]);
+    for (const m of eachMatch(RE_PEM, line)) {
+      if (!pemAllowed(text, offset + m.index + m[0].length)) add(n, 'pem_key', m[0]);
+    }
     for (const m of eachMatch(RE_BEARER, line)) add(n, 'bearer_token', m[0]);
     for (const m of eachMatch(RE_URL_CRED, line)) {
       const [, , pass, host] = /:\/\/([^\s/:@]+):([^\s/@]+)@([^\s/]+)$/i.exec(m[0]);
@@ -140,6 +156,7 @@ function scanText(text, allow = new Set()) {
     while ((m = RE_KEY32.exec(line))) {
       if (/[0-9+/]/.test(m[1])) add(n, 'b64_key32', m[0]);
     }
+    offset += line.length + 1;
   }
   return hits;
 }

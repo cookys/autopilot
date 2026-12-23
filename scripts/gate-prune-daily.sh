@@ -10,4 +10,15 @@
 # Exit: passes the child's exit code through (0 ok, 2 usage, 3 write/ticket failure).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec node "$HERE/gate-prune.js" "$@"
+# systemd user units start with a minimal PATH that may not contain node; gate-prune-install.sh
+# bakes the install-time node directory into the unit. If node still cannot be found here, say so
+# instead of letting `exec node` die with a bare 127.
+node_path="$(command -v node || true)"
+if [ -z "$node_path" ] || [ ! -x "$node_path" ]; then
+  printf 'gate-prune-daily: node not found on PATH (command -v node); install node or reinstall the timer so its PATH includes the node directory\n' >&2
+  exit 127
+fi
+if [ "${1:-}" = '--dry-run' ]; then
+  printf 'gate-prune-daily: using node %s\n' "$node_path"
+fi
+exec "$node_path" "$HERE/gate-prune.js" "$@"

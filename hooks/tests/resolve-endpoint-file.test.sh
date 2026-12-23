@@ -148,6 +148,33 @@ mutant g 's|^  local -a missing=()$|&; printf "%s\\n" "${!ns_token_var-}" >\&2|'
 run_r "$MUT"
 assert_contains "$ERR" "$FAKE_TOKEN" "(g) NEG: a leaking mutant is caught by the same grep"
 
+# (h) set -u: inherited file-sourced URL still runs both indirect reads in the retained-key loop
+set_u_run() { # <script>
+  local script="$1"
+  env -i PATH="$PATH" HOME="$HOMEDIR" \
+    AUTOPILOT_ENDPOINTS_LOADED=AUTOPILOT_ENDPOINT_GLM_URL \
+    AUTOPILOT_ENDPOINT_GLM_URL="$FAKE_URL" \
+    bash -uc '
+      export RESOLVE_ENDPOINT_FUNCS_ONLY=1
+      . "$1" || exit 99
+      endpoints_file_fallback "$2" "$(id -u)" >/dev/null 2>&1; rc=$?
+      printf "RC=%s SRC=[%s] LOADED=[%s]\n" "$rc" "${_AE_FILE_SOURCED:-}" "${AUTOPILOT_ENDPOINTS_LOADED:-}"
+    ' _ "$script" "$WORK/absent-managed-root" 2>&1
+}
+set_u_out="$(set_u_run "$R")"; ec=$?
+assert_exit_code "$ec" 0 "(h) set -u inherited file key: exits 0"
+assert_contains "$set_u_out" 'RC=0' "(h) set -u inherited file key: fallback succeeds"
+assert_contains "$set_u_out" 'SRC=[AUTOPILOT_ENDPOINT_GLM_URL' "(h) set -u inherited file key: URL retained from file"
+assert_contains "$set_u_out" 'AUTOPILOT_ENDPOINT_GLM_TOKEN' "(h) set -u inherited file key: new file key tracked"
+mutant s319 's|"\${!_k+x}"|"${!$_k+x}"|' || fail "(h) line-319 mutant not applied"
+mut319_out="$(set_u_run "$MUT")"; mut319_rc=$?
+assert_neq "$mut319_rc" 0 "(h) NEG line 319: wrong indirect form fails under set -u"
+assert_not_contains "$mut319_out" 'RC=0' "(h) NEG line 319: fallback does not complete"
+mutant s320 's|"\${!_k}"|"${!$_k}"|' || fail "(h) line-320 mutant not applied"
+mut320_out="$(set_u_run "$MUT")"; mut320_rc=$?
+assert_neq "$mut320_rc" 0 "(h) NEG line 320: wrong indirect form fails under set -u"
+assert_not_contains "$mut320_out" 'RC=0' "(h) NEG line 320: fallback does not complete"
+
 # no file at all -> silent no-op
 drop "$EF"
 run_r "$R"

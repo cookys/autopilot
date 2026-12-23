@@ -223,4 +223,53 @@ check_hit urlcred-user-placeholder "${U_SCHEME}${U_DSLASH}%s${U_COLON}${U_BADPW}
 check_hit urlcred-extra-at "${U_SCHEME}${U_DSLASH}alice${U_COLON}%s${U_AT}${U_BADPW}${U_AT}example.test/x" url_credentials ""
 check_hit urlcred-comma-pair "${U_SCHEME}${U_DSLASH}alice${U_COLON}%s${U_AT}first.test,${U_SCHEME}${U_DSLASH}bob${U_COLON}${U_BADPW}${U_AT}second.test/x" url_credentials ""
 
+# --- PEM marker minimal allow rule: condition A (tail char) and B (no mixed 24-char base64 <=60 lines) ---
+MIXB64="${LONGB64:0:32}"
+run_scan pem-dq "x=\"$PEM\""; assert_eq "0" "$SCAN_RC" "pem A: double-quoted marker allowed"
+run_scan pem-sq "x='$PEM'"; assert_eq "0" "$SCAN_RC" "pem A: single-quoted marker allowed"
+run_scan pem-bt "x=\`$PEM\`"; assert_eq "0" "$SCAN_RC" "pem A: backtick-quoted marker allowed"
+run_scan pem-re "/$PEM/"; assert_eq "0" "$SCAN_RC" "pem A: marker before slash allowed"
+run_scan pem-fn "f($PEM)"; assert_eq "0" "$SCAN_RC" "pem A: marker before right paren allowed"
+run_scan pem-zh "請勿外流 $PEM。"; assert_eq "0" "$SCAN_RC" "pem A: marker before full-width period allowed"
+printf 'first line\n%s\n' "$PEM" > "$TEST_TMP/pem-last.txt"
+node "$SCAN" "$TEST_TMP/pem-last.txt" >/dev/null 2>&1; assert_eq "0" "$?" "pem A: marker as last line allowed"
+
+run_scan pem-std "$PEM"$'\n'"$MIXB64"; assert_eq "1" "$SCAN_RC" "pem A: standard multiline marker blocks"
+assert_contains "$SCAN_OUT" ":2: pem_key" "pem A: standard multiline reports pem_key"
+run_scan pem-json "{\"k\":\"$PEM\\n$MIXB64\"}"; assert_eq "1" "$SCAN_RC" "pem A: escaped-newline JSON marker blocks"
+run_scan pem-space "x=\"$PEM $MIXB64\""; assert_eq "1" "$SCAN_RC" "pem A: marker then whitespace+content blocks"
+FOLD20="$(printf '%s' "$LONGB64" | fold -w 20)"
+run_scan pem-fold "$PEM"$'\n'"$FOLD20"; assert_eq "1" "$SCAN_RC" "pem A: 20-char folded body blocks"
+LOGLINES="$(printf '%s' "$LONGHEX" | fold -w 52 | sed 's/^/[2026-12-23T00:00:00Z] INFO /')"
+run_scan pem-log "$PEM"$'\n'"$LOGLINES"; assert_eq "1" "$SCAN_RC" "pem A: timestamped 80-col log blocks"
+TRUNC20="${LONGB64:0:20}"
+run_scan pem-trunc "$PEM"$'\n'"$TRUNC20"; assert_eq "1" "$SCAN_RC" "pem A: 20-char truncated body blocks"
+run_scan pem-plus "\"$PEM\" +"$'\n'"\"$MIXB64\""; assert_eq "1" "$SCAN_RC" "pem B: quoted marker plus next-line content blocks"
+PEM_ARRAY="[\"$PEM\", \"$MIXB64\"]"
+run_scan pem-array "$PEM_ARRAY"; assert_eq "1" "$SCAN_RC" "pem B: quoted marker then array element content blocks"
+run_scan pem-nl-text "$PEM"$'\n'"plain words"; assert_eq "1" "$SCAN_RC" "pem A: marker then newline+text blocks"
+assert_contains "$SCAN_OUT" ":2: pem_key" "pem: blocked marker reports pem_key"
+assert_not_contains "$SCAN_OUT" "$PEM" "pem: blocked marker content not printed"
+
+run_scan pem-fwparen "（$PEM）"; assert_eq "0" "$SCAN_RC" "pem A: marker inside full-width parens allowed"
+ESC_CRLF="$(printf '\\r\\n%.0s' $(seq 1 40))"
+run_scan pem-esc-crlf "\"$PEM\"${ESC_CRLF}${MIXB64}"; assert_eq "1" "$SCAN_RC" "pem B: quoted marker then 40 escaped CRLF + content blocks"
+
+mutate_scan() { # mutate_scan OUT FROM TO
+  node -e 'const fs=require("fs"),[src,dst,from,to]=process.argv.slice(1),s=fs.readFileSync(src,"utf8");if(!s.includes(from))process.exit(3);fs.writeFileSync(dst,s.replace(from,to));' "$SCAN" "$1" "$2" "$3"
+}
+PEM_A_LINE='if (!(PEM_TAIL.has(rest[0]) || /^\s*$/.test(rest))) return false;'
+PEM_B_LINE='if (/[A-Z]/.test(s) && /[a-z]/.test(s) && /[0-9]/.test(s)) return false;'
+mutate_scan "$TEST_TMP/mut-a.js" "$PEM_A_LINE" 'if (false) return false;'
+node "$TEST_TMP/mut-a.js" "$TEST_TMP/p-pem-log.txt" >/dev/null 2>&1
+assert_eq "0" "$?" "pem negative control: dropping A allows timestamp log"
+mutate_scan "$TEST_TMP/mut-b.js" "$PEM_B_LINE" 'if (false) return false;'
+node "$TEST_TMP/mut-b.js" "$TEST_TMP/p-pem-array.txt" >/dev/null 2>&1
+assert_eq "0" "$?" "pem negative control: dropping B allows array element"
+PEM_SPLIT_LINE='const window = rest.split(/\r?\n|\\r\\n|\\[nr]|\r/).slice(0, 60);'
+PEM_SPLIT_OLD='const window = rest.split(/\r?\n|\\[nr]|\r/).slice(0, 60);'
+mutate_scan "$TEST_TMP/mut-split.js" "$PEM_SPLIT_LINE" "$PEM_SPLIT_OLD"
+node "$TEST_TMP/mut-split.js" "$TEST_TMP/p-pem-esc-crlf.txt" >/dev/null 2>&1
+assert_eq "0" "$?" "pem negative control: dropping escaped-CRLF join allows 40 escaped CRLF"
+
 finalize_test

@@ -14,7 +14,7 @@ it resolves the roster once, derives a frozen invocation policy, live-probes eve
 `providerReadinessAuthority` + `qualificationProvider` that `campaign-intake.js`'s enforce-mode path
 (`consumeEnforcedProviderReadiness`, ~1280) and the engine's reviewer-qualification preflight consume.
 
-An l4 marker gets none of it. <host>'s game-repo-3 run (revival-world-city-war, Codex platform, owner-selected
+An l4 marker gets none of it. <host>'s game-repo-3 run (<repo>, Codex platform, owner-selected
 agy `gemini-3.8-flash-low` implementer) therefore hit two walls in sequence:
 
 1. `reviewer_qualification` — **closed in v2.36.7** by waiving it at l4 with a `waived` ledger entry.

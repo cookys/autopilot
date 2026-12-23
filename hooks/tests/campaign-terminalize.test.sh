@@ -607,7 +607,7 @@ assert.strictEqual(withdrawBeforeBody.claim_id, claimId, `refusal must carry cla
 assert.strictEqual(typeof withdrawBeforeBody.phase, 'string', `refusal must carry campaign phase: ${withdrawBefore.stdout}`);
 assert.ok(withdrawBeforeBody.reason.includes(claimId) && withdrawBeforeBody.reason.includes(withdrawBeforeBody.phase), `reason must name claim + phase: ${withdrawBeforeBody.reason}`);
 
-// --- v2.36.6 (cuda revival.3d QUIET-a): never-started claim + cross-scheme resolution ---
+// --- v2.36.6 (cuda <repo> QUIET-a): never-started claim + cross-scheme resolution ---
 // (1) A readable ledger with NO intake row for the claim (by id or by contract digest):
 // the campaign never started here. Refused by name without the acknowledgement, released
 // as never_started with `--never-started true`. Never faked terminal.

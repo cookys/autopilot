@@ -17519,7 +17519,7 @@ compute_artifacts() {
 # edit-only worker's edits, NOT the quality gate (the contract puts verdict at depth 0 —
 # the dispatching session reviews the branch diff before any merge). Running the TARGET
 # repo's pre-commit hook here is both redundant and harmful: a hook that builds (e.g.
-# codepower's `vue-tsc -b` on staged .ts/.vue) emits untracked artifacts that leave the
+# a game repo's `vue-tsc -b` on staged .ts/.vue) emits untracked artifacts that leave the
 # tree dirty AND can `exit 1` to ABORT the commit — silently swallowing legitimately-correct
 # edits as a false `dirty`/`no_op`. The edit-only path leaves capture hook-free; captured
 # commits are checked afterward in a throwaway worktree by `run_target_precommit()`.

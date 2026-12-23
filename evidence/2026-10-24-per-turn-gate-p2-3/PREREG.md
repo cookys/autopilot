@@ -1,6 +1,6 @@
 # P2-3 batch preregistration - per-turn gate, hook ON against a concurrent control (BL-0055 phase 2)
 
-Committed before any measured call. Lane ptg-p22 (P2-2 Instrument). Owner decision d-15c0364c (2026-10-24, Taipei time): D2 (concurrent control), 30 ON and 30 C runs, total cap 48 USD (split corrected to C 18 / ON 30, section 3), n = 30. Plan: `docs/plans/2026-10-24-per-turn-gate-phase2.md` sections 3, 3.1, 4. No model call was made while building the instrument; every test used a stub runner or a fake `claude`.
+Committed before any measured call. Lane ptg-p22 (P2-2 Instrument). Owner decision <card> (2026-10-24, Taipei time): D2 (concurrent control), 30 ON and 30 C runs, total cap 48 USD (split corrected to C 18 / ON 30, section 3), n = 30. Plan: `docs/plans/2026-10-24-per-turn-gate-phase2.md` sections 3, 3.1, 4. No model call was made while building the instrument; every test used a stub runner or a fake `claude`.
 
 ## 1. What is measured
 
@@ -45,7 +45,7 @@ Seed `ptg-p2-3-order-2026-10-24`. Pair k holds `ON-k` and `C-k`; mulberry32 seed
 
 ## 3. Cost caps and the stop rule
 
-Caps, never raised in place: **C arm 18 USD, ON arm 30 USD** (total 48, as approved in d-15c0364c), each with its own projection. This replaces the first draft of this note (C 17, ON 31, and a per-id "mean + 2 sd" projection); depth-0 ruled the change a preregistration correction inside the approved 48 USD, made before any measured call. A run costs its last result object's `total_cost_usd` (cumulative within a session); a probe costs its own `total_cost_usd` (about 0.0166). Before every id, in `projectCost` (the single function the wrapper and the audit share):
+Caps, never raised in place: **C arm 18 USD, ON arm 30 USD** (total 48, as approved in <card>), each with its own projection. This replaces the first draft of this note (C 17, ON 31, and a per-id "mean + 2 sd" projection); depth-0 ruled the change a preregistration correction inside the approved 48 USD, made before any measured call. A run costs its last result object's `total_cost_usd` (cumulative within a session); a probe costs its own `total_cost_usd` (about 0.0166). Before every id, in `projectCost` (the single function the wrapper and the audit share):
 
 - fewer than 5 finished runs in the arm: projected = arm spend (runs + probes) + one probe; no projection yet;
 - 5 or more: projected = arm spend + r x (mean of the arm's finished run costs + one probe) + 2 x sample sd x sqrt(r), where r = ids of the arm not yet finished, the one about to start included;

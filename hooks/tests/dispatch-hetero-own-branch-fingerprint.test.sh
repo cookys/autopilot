@@ -195,7 +195,7 @@ assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "(4) switching
 assert_contains "$OUT" 'HEAD-symref' "(4) …and the delta names the symbolic HEAD target"
 git -C "$SBX" checkout -q develop
 
-# BL-0416 (revival.3d): a worktree symlink into the main checkout's node_modules; the runner (vitest/vite)
+# BL-0416 (<repo>): a worktree symlink into the main checkout's node_modules; the runner (vitest/vite)
 # writes node_modules/.vite-temp through it. The stat walk covers ignored files, so this is a mutation.
 OUT="$(run hetero/day-look/g symlink)"
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "symlink write into main node_modules/.vite-temp is still a mutation"

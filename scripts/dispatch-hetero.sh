@@ -15103,6 +15103,25 @@ if [ "$SPARSE_EXCLUDED_JSON" != '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_R
     || _wt_lock_fail "main checkout changed during sparse setup"
   MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_after_parts"
   MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
+elif [ "$SPARSE_EXCLUDED_JSON" = '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_REUSED" -eq 0 ] \
+  && [ "$(git -C "$WT" config --get core.sparseCheckout 2>/dev/null || true)" = "true" ]; then
+  # No deliberate exclusion this round, but the NEW worktree inherited the source
+  # checkout's sparse state (fleet 01MAGKNZE7THCFNBPGSJGBTV01): subdirectory edits are
+  # skipped by `git add` (the proxy commit loses them and the round reads dirty) and the
+  # worker's own `git add` of those paths is refused. Restore a full checkout in the new
+  # worktree only — the caller's effective sparse setting and pattern list stay untouched;
+  # the worktreeConfig upgrade below is the one shared-config change the fingerprint
+  # re-measure accepts. --reuse-worktree keeps the retained worktree's sparse state as-is.
+  _sparse_before="$(git config --get core.sparseCheckout 2>/dev/null || true)"
+  git -C "$WT" sparse-checkout disable || _wt_lock_fail "cannot disable the inherited sparse checkout in $WT"
+  [ "$(git config --get core.sparseCheckout 2>/dev/null || true)" = "$_sparse_before" ] \
+    || _wt_lock_fail "sparse checkout disable changed the caller configuration"
+  _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
+  [ "$(printf '%s\n' "$MAIN_CHECKOUT_BEFORE_PARTS" | sed '/^P cfg /d; /^D /d')" = \
+    "$(printf '%s\n' "$_sparse_after_parts" | sed '/^P cfg /d; /^D /d')" ] \
+    || _wt_lock_fail "main checkout changed during sparse setup"
+  MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_after_parts"
+  MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
 fi
 # Record a continuation on its predecessor only after the new branch exists.
 if [ "${BASE_SUPPLIED:-0}" -eq 1 ] && [ "$BASE_INPUT" != "$BRANCH" ]; then

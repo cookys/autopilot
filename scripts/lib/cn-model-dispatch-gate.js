@@ -221,9 +221,15 @@ function parseBrief(text, extensions = new Set()) {
 // It makes the shingle and path-extension checks vacuous, so only a caller that declares opts.exam may use one.
 const PLACEHOLDER_MARKER = '.cn-gate-placeholder-source';
 const SHINGLE_VERSION = 'cn-shingle-v2';
-const GIT_ENV_KEYS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY'];
+// The repo-selecting git variables are cleared from the child env with the SAME shared
+// list every other rail uses (lib/git-env-sanitize.js). The previous hand-rolled
+// five-key list missed GIT_CONFIG, GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, so an
+// ambient GIT_CONFIG_COUNT could fake a public origin for a private repo and pass the
+// allowlist judgment (Fleet-Task 01MAHPMW90WMMF1HA1F2N3W4RA).
+const { gitLocalEnvVarNames } = require('./git-env-sanitize');
 function git(root, args) {
-  const env = { ...process.env }; for (const k of GIT_ENV_KEYS) delete env[k];
+  const env = { ...process.env };
+  for (const k of gitLocalEnvVarNames()) delete env[k];
   const r = spawnSync('git', ['-C', root, ...args], { env, encoding: 'buffer', maxBuffer: 128 * 1024 * 1024 });
   if (r.status !== 0 || r.error) throw Error('git');
   return r.stdout;
@@ -398,7 +404,7 @@ function originAllowlisted(cwd, opts) {
   const roots = cwdRoot ? [cwdRoot] : declaredSourceRepos(opts);
   if (!roots.length) return false;
   const env = { ...process.env };
-  for (const k of GIT_ENV_KEYS) delete env[k];
+  for (const k of gitLocalEnvVarNames()) delete env[k];
   for (const root of roots) {
     const r = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd: root, env, encoding: 'utf8', timeout: 5000 });
     if (r.status !== 0 || r.error || !r.stdout) return false;

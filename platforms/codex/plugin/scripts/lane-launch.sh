@@ -65,7 +65,15 @@
 # lane-launch 對 closeout_failed 回非零); 4 fallback stopped/terminal; 5 unknown.
 set -eu
 
+# Fleet-Task 01MAHPMW90WMMF1HA1F2N3W4RA: a caller's GIT_DIR/GIT_WORK_TREE/... (git hook,
+# `!` alias, `rebase --exec`) would redirect every `git -C "$CFG_PATHS_HETERO"` below to
+# the caller's repo while the launcher judges its configured clone. Clear the
+# repo-selecting GIT_* set before any argument or git call. Contract and rationale:
+# lib/git-env-sanitize.sh.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+. "$SCRIPT_DIR/lib/git-env-sanitize.sh"
+git_env_sanitize
+
 LIB="$SCRIPT_DIR/lib"
 die() { printf 'lane-launch: %s\n' "$*" >&2; exit "${2:-2}"; }
 

@@ -56,6 +56,13 @@
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: an ambient GIT_DIR (a linked worktree's hooks,
+# `!` aliases, `rebase --exec`) survives into the model-requested reads — `git -C <repo-root>`
+# still honours a leaked GIT_DIR — so the output fed back to the model would come from another
+# repo. Clear the repo-selecting GIT_* set before any argument or git call. Contract:
+# lib/git-env-sanitize.sh.
+. "$SELF_DIR/lib/git-env-sanitize.sh"
+git_env_sanitize
 GATE_JS="$SELF_DIR/lib/readback-gate.js"
 LOOP_JS="$SELF_DIR/lib/readback-loop.js"
 [ -r "$GATE_JS" ] || { echo "dispatch-readback.sh: required lib unreadable: $GATE_JS" >&2; exit 2; }

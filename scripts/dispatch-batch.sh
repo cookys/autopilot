@@ -84,6 +84,13 @@
 
 set -euo pipefail
 
+# Fleet-Task 01MAHPMW90WMMF1HA1F2N3W4RA: a caller's GIT_DIR/GIT_WORK_TREE/... (git hook,
+# `!` alias, `rebase --exec`) would redirect every `git -C "$REPO"` below to the
+# caller's repo while the rails judge cwd. Clear the repo-selecting GIT_* set before any
+# argument or git call. Contract and rationale: lib/git-env-sanitize.sh.
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/git-env-sanitize.sh"
+git_env_sanitize
+
 REPO_ROOT_GUESS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DISJOINT="$REPO_ROOT_GUESS/scripts/check-disjointness.sh"
 

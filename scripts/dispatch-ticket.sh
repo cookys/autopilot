@@ -153,6 +153,12 @@
 set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# Fleet-Task 01MAHPMW90WMMF1HA1F2N3W4RA: a caller's GIT_DIR/GIT_WORK_TREE/... (git hook,
+# `!` alias, `rebase --exec`) would redirect the worktree-list/show-ref calls below to the
+# caller's repo. Clear the repo-selecting GIT_* set before any argument or git call.
+# Contract and rationale: lib/git-env-sanitize.sh.
+. "$SELF_DIR/lib/git-env-sanitize.sh"
+git_env_sanitize
 source "$SELF_DIR/lib/worktree-reap.sh"
 TICKET_RUN_SCRIPT="${DISPATCH_TICKET_TICKET_RUN:-$SELF_DIR/ticket-run.sh}"
 RESOLVE_SCRIPT="${DISPATCH_TICKET_RESOLVE_DISPATCH:-$SELF_DIR/resolve-dispatch.sh}"

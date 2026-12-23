@@ -68,6 +68,11 @@ const {
   isFreshRow,
   rowRemaining,
 } = require('./lib/pace-reading.js');
+// Fleet-Task 01MAHPMW90WMMF1HA1F2N3W4RA: clear the repo-selecting git env (GIT_DIR,
+// GIT_WORK_TREE, ...) before any argument or git call — main program only: a required
+// instance must not touch the importer's environment.
+// Contract and rationale: lib/git-env-sanitize.js.
+if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 const NONCQ_TASK_CLASSES = Object.freeze(['format-convert', 'log-summary', 'simple-script', 'test-scaffold']);
 
 const SCHEMA = 'noncq/1';

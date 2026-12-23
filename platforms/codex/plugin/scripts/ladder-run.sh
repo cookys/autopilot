@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Fleet-Task 01MAHPMW90WMMF1HA1F2N3W4RA: a caller's GIT_DIR/GIT_WORK_TREE/... (git hook,
+# `!` alias, `rebase --exec`) would redirect the git calls below to the caller's repo
+# while the rail judges cwd. Clear the repo-selecting GIT_* set before any argument or
+# git call. Contract and rationale: lib/git-env-sanitize.sh.
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/git-env-sanitize.sh"
+git_env_sanitize
 # ladder-run — the ACCEPTANCE-DELEGATION LADDER harness (ROADMAP P2.2).
 # Callers: external only (owner-run ladder cycles; <qc-metrics repo> reads the store). No skill, hook or script in this repo calls it.
 #

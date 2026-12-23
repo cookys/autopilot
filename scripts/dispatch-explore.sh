@@ -63,6 +63,13 @@
 set -uo pipefail
 
 _EXPLORE_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: an ambient GIT_DIR (a linked worktree's hooks,
+# `!` aliases, `rebase --exec`) or GIT_WORK_TREE makes the repo resolution below — and every
+# git call and engine read in this rail — answer another repo than the cwd. Clear the
+# repo-selecting GIT_* set before any argument or git call; spawned children inherit the
+# cleaned env. Contract: lib/git-env-sanitize.sh.
+. "$_EXPLORE_SELF_DIR/lib/git-env-sanitize.sh"
+git_env_sanitize
 # The explore engines are child sessions; this rail never reads the caller's explicit session
 # binding, so scrub it before anything is launched (see session-mode.js getSessionId()).
 # shellcheck source=/dev/null

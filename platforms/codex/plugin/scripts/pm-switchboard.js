@@ -32,6 +32,11 @@ const { createAdapter } = require('./lib/pm-inbox-adapter.js');
 const { extractItemStatus, evaluateTaskResult } = require('./lib/pm-result-rules.js');
 const { isClaudeNativeModel } = require('./lib/seat-model-id.js');
 const cnGate = require('./lib/cn-model-dispatch-gate.js');
+// Fleet-Task 01MAHPMW90WMMF1HA1F2N3W4RA: clear the repo-selecting git env (GIT_DIR,
+// GIT_WORK_TREE, ...) before any argument or git call — main program only: a required
+// instance must not touch the importer's environment.
+// Contract and rationale: lib/git-env-sanitize.js.
+if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 
 const RECEIPT_SCHEMA = 'autopilot.pm-switchboard/1';
 const STATE_SCHEMA = 'autopilot.pm-switchboard-state/1';

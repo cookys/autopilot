@@ -2,4 +2,9 @@
 'use strict';
 // Extensionless entry so `autopilot <cmd>` works when bin/ is on PATH.
 // autopilot.js runs at load and calls process.exit itself; argv, stdio and exit codes pass through.
+// Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: this file REQUIREs the main program, so
+// autopilot.js's `require.main === module` guard is false and its clear never runs —
+// clear the repo-selecting git env here, before any argument or git call.
+// Contract and rationale: scripts/lib/git-env-sanitize.js.
+require('../scripts/lib/git-env-sanitize').gitEnvSanitize();
 require('./autopilot.js');

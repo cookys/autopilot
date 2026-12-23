@@ -23,6 +23,13 @@ const { portableRawLogInPlace } = require('./lib/raw-log-path');
 const codexFallback = require('./lib/qc-panel-codex-fallback');
 const findingClass = require('./lib/finding-class');
 const repairRecheck = require('./lib/repair-recheck');
+// Fleet-Task 01MAHPMW90WMMF1HA1F2N3W4RA: a caller's GIT_DIR (git hook, `!` alias,
+// `rebase --exec`) would redirect the git calls below to the launching repo while cwd
+// judges public — private content then reaches the restricted engine. Clear the
+// repo-selecting GIT_* set before any argument or git call — main program only: a
+// required instance must not touch the importer's environment.
+// Contract and rationale: lib/git-env-sanitize.js.
+if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 
 function assertSafeSeatId(id) {
   if (!isSafeSeatId(id)) {

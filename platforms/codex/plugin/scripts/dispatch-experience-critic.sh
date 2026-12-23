@@ -30,6 +30,12 @@
 set -euo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# Fleet-Task 01MAHPMW90WMMF1HA1F2N3W4RA: a caller's GIT_DIR/GIT_WORK_TREE/... (git hook,
+# `!` alias, `rebase --exec`) would redirect the cat-file/merge-base calls below to the
+# caller's repo. Clear the repo-selecting GIT_* set before any argument or git call.
+# Contract and rationale: lib/git-env-sanitize.sh.
+. "$SELF_DIR/lib/git-env-sanitize.sh"
+git_env_sanitize
 DELIVERABLE="" INTEGRATION_REF="" REPO="" INSTANTIATION="" EVIDENCE="" OUT=""
 RUNNER="" MODEL="" ENDPOINT="" EFFORT="high" REVIEW_CMD="" TOP_K=7
 

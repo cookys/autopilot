@@ -569,7 +569,7 @@ case "$CASE_OUT" in 'actual_engine: grok/grok-4.7'*) ;; *) fail "grok-row-effort
 "$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.effort!=="high") process.exit(1)' "$CASE_JSON" \
   || fail 'grok-row-effort: result effort is high'
 lbm_assert_effort grok '--reasoning-effort high' 'grok-row-effort'
-assert_not_contains "$TEST_TMP/bin/grok-calls.log" '--reasoning-effort low' 'grok-row-effort: grok was not sent the low default'
+assert_not_contains "$(cat "$TEST_TMP/bin/grok-calls.log" 2>/dev/null || true)" '--reasoning-effort low' 'grok-row-effort: grok was not sent the low default'
 lbm_clear_pool
 
 # (13) a row without effort keeps the established runner default (grok -> low).

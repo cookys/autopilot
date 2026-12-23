@@ -316,6 +316,18 @@ case "$MODE" in
     git checkout -q develop
     printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
     exit 0 ;;
+  terra_echo)
+    # Fleet-Task 01MAHNGVRSETV2T6XFKPZ81DCN: commit and ECHO the terra seat, so
+    # IMPL_ACTUAL_MODEL is gpt-6.1-terra (openai) for the quota-fallback family
+    # cases — the swap must skip astra (gpt-6.3-astra, also openai).
+    cd "$TICKET_RUN_REPO" || exit 1
+    git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+    printf 'impl\n' > impl.txt
+    git add impl.txt
+    git commit -qm "impl: $TICKET_RUN_FLEET"
+    SHA="$(git rev-parse HEAD)"
+    printf '{"status":"committed","runner":"codex","model":"gpt-6.1-terra","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+    exit 0 ;;
   committed_pretty)
     # Real rail output: a pretty-printed (multi-line) result object after log lines.
     cd "$TICKET_RUN_REPO" || exit 1

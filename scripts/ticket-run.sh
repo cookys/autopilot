@@ -335,7 +335,10 @@ usage: bash scripts/ticket-run.sh --brief <file> --fleet-task <26-char ULID> --b
                    When a reviewer IS pinned, every review submission is checked against
                    the engine that actually delivered the work: the same model string or
                    the same known family is refused before dispatch (exit 2) or escalates
-                   instead of a self-review.
+                   instead of a self-review. The same comparison also applies to a quota
+                   fallback seat: if the pinned reviewer is exhausted, the next seat is
+                   skipped when it is the same model or the same known family as the
+                   implementer, and the run fails closed when no other seat remains.
   --from-branch    intake entry: the branch was already delivered (a local implementer's
                    dispatch-hetero run returned status committed); skip the impl step and
                    start at review. --impl-runner/--impl-model are refused with it.
@@ -1045,6 +1048,30 @@ fixcap_family() { # <engine> -> family id ('' when the engine is empty)
 fixcap_review_family() { fixcap_family "${REVIEW_MODEL:-${REVIEW_RUNNER:-}}"; }
 fixcap_impl_family() { fixcap_family "${IMPL_ACTUAL_MODEL:-${IMPL_ACTUAL_RUNNER:-${IMPL_MODEL:-${IMPL_RUNNER:-}}}}"; }
 
+# engine_same_model_or_family <impl-model> <review-model> — the ONE same-engine test both
+# pinned_selfreview and the quota seat-swap share: true when the model strings are equal,
+# or BOTH sides' families are KNOWN (fixcap_family, non-empty and != unknown) and equal.
+# An unknown family on either side is not evidence of a match — only the string decides.
+# The relation lands in SAME_ENGINE_WHY ("SAME model" | "SAME family (<id>)").
+engine_same_model_or_family() {
+  local impl_model="${1:-}" review_model="${2:-}"
+  [ -n "$impl_model" ] && [ -n "$review_model" ] || return 1
+  if [ "$impl_model" = "$review_model" ]; then
+    SAME_ENGINE_WHY="SAME model"
+    return 0
+  fi
+  local impl_fam review_fam
+  impl_fam="$(fixcap_family "$impl_model")"
+  review_fam="$(fixcap_family "$review_model")"
+  if [ -n "$impl_fam" ] && [ "$impl_fam" != unknown ] \
+     && [ -n "$review_fam" ] && [ "$review_fam" != unknown ] \
+     && [ "$impl_fam" = "$review_fam" ]; then
+    SAME_ENGINE_WHY="SAME family (${impl_fam})"
+    return 0
+  fi
+  return 1
+}
+
 # 指定審查者時，每一次送審前都要比對實際交件的引擎 (Fleet-Task 01MAGKNZE7THCFNBPGSJGBTV01).
 # pinned_selfreview — true when the CALLER-PINNED reviewer (REVIEW_RUNNER_EXPLICIT=1) is the
 # same engine as the one that ACTUALLY submitted the implementer's work: IMPL_ACTUAL_MODEL
@@ -1061,17 +1088,8 @@ pinned_selfreview() {
   local impl_model="${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}"
   local review_model="${REVIEW_MODEL:-${REVIEW_RUNNER:-}}"
   [ -n "$impl_model" ] && [ -n "$review_model" ] || return 1
-  if [ "$impl_model" = "$review_model" ]; then
-    PINNED_SELFREVIEW_WHY="SAME model"
-    return 0
-  fi
-  local impl_fam review_fam
-  impl_fam="$(fixcap_family "$impl_model")"
-  review_fam="$(fixcap_review_family)"
-  if [ -n "$impl_fam" ] && [ "$impl_fam" != unknown ] \
-     && [ -n "$review_fam" ] && [ "$review_fam" != unknown ] \
-     && [ "$impl_fam" = "$review_fam" ]; then
-    PINNED_SELFREVIEW_WHY="SAME family (${impl_fam})"
+  if engine_same_model_or_family "$impl_model" "$review_model"; then
+    PINNED_SELFREVIEW_WHY="$SAME_ENGINE_WHY"
     return 0
   fi
   return 1
@@ -2889,6 +2907,15 @@ review_with_retry() {
     # later fallback seats.
     local -a fb_pool=()
     mapfile -t fb_pool < <(review_pool)
+    # Fleet-Task 01MAHNGVRSETV2T6XFKPZ81DCN: a fallback seat must never be the same
+    # model or the same KNOWN family as the seat that ACTUALLY delivered the work.
+    # IMPL_ACTUAL_MODEL (the rail echo) falls back to the requested IMPL_MODEL; a
+    # --from-branch run with no seeded receipt names neither, so there is nothing to
+    # compare against — the loop keeps its old behaviour and says so once.
+    local fb_impl_model="${IMPL_ACTUAL_MODEL:-${IMPL_MODEL:-}}"
+    if [ -z "$fb_impl_model" ]; then
+      echo "ticket-run: quota fallback — implementer model unknown (no receipt), not comparing families" >&2
+    fi
     for fb_entry in "${fb_pool[@]}"; do
       IFS=$'\t' read -r fb_runner fb_model <<< "$fb_entry"
       [ -n "$fb_runner" ] || continue
@@ -2897,6 +2924,15 @@ review_with_retry() {
       # otherwise compare unequal to the pool's agy/gemini-4-neon-high and the loop would
       # immediately re-dispatch the seat that just answered 402.
       [ "$fb_runner" != "$saved_runner" ] || continue
+      # fb-family-skip-begin (the routing test's negative control deletes this block)
+      # Same-model / same-known-family as the actual implementer: skip, never let a
+      # quota swap re-introduce the self-review the pinned checks block. An empty
+      # fb_model compares by runner name, mirroring pinned_selfreview.
+      if [ -n "$fb_impl_model" ] && engine_same_model_or_family "$fb_impl_model" "${fb_model:-$fb_runner}"; then
+        echo "ticket-run: quota fallback skipping ${fb_runner}${fb_model:+/${fb_model}} — implementer model $fb_impl_model is $SAME_ENGINE_WHY" >&2
+        continue
+      fi
+      # fb-family-skip-end
       REVIEW_RUNNER="$fb_runner" REVIEW_MODEL="$fb_model" REVIEW_ENDPOINT=""
       REVIEW_STDOUT_NV="$(mktemp -t ticket-run-review-nv-XXXXXX.out)"
       REVIEW_FALLBACK_LOG="$(mktemp -t ticket-run-review-fallback-XXXXXX.log)"

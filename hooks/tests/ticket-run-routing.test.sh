@@ -1845,4 +1845,203 @@ assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "revseat-difffam: the run 
 assert_eq "1" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "revseat-difffam: the review ran once on the pinned seat"
 rm -f "$TEST_TMP/fake-args.txt"
 
+# ---- 59. quota fallback: impl terra, pinned gemini exhausted, next pool seat astra ----
+# (same family as terra — openai) must be SKIPPED and the NEXT pool seat
+# (claude-native/claude-fable-5-2, anthropic) ships. Before the fix the swap went
+# straight to astra and the same-family review merged.
+# The pool seam (59-61): FAKE_RESOLVE answers the same three seats for every case,
+# so cases 59-61 override it with a case-local resolver whose trio puts astra
+# second and claude-native third.
+FB_RESOLVE="$TEST_TMP/fake-resolve-fbfamily.sh"
+cat > "$FB_RESOLVE" <<'EOF'
+#!/usr/bin/env bash
+_role=""
+_prev=""
+for _a in "$@"; do
+  if [ "$_prev" = "--role" ]; then _role="$_a"; fi
+  _prev="$_a"
+done
+if [ "$_role" = trio ]; then
+  printf '%s\n' 'agy:gemini-4-neon-high available:true' 'codex:gpt-6.3-astra available:true' 'claude-native:claude-fable-5-2 available:true'
+  exit 0
+fi
+printf '{"runner":"grok","model":"grok-4.7"}\n'
+exit 0
+EOF
+chmod +x "$FB_RESOLVE"
+# run_ticket_fbfamily <repo> <out> [args...] — run_ticket with the case-local
+# resolver (FB_RESOLVE) swapped in for TICKET_RUN_RESOLVE_DISPATCH.
+run_ticket_fbfamily() {
+  local repo="$1" out="$2"; shift 2
+  : > "$FAKE_FLEET_LOG"
+  : > "$TEST_TMP/fake-args.txt"
+  : > "$TEST_TMP/resolve-calls.log"
+  rm -f "$MODE_DIR/review-calls" "$MODE_DIR/review-runners.log" "$TEST_TMP/resolve-review-count"
+  (
+    cd "$repo" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FB_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" \
+    TICKET_RUN_REVIEW="$FAKE_REVIEW" \
+    TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" \
+    TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$repo" \
+    TICKET_RUN_BRANCH="feat/ticket" \
+    TICKET_RUN_FLEET="$FLEET_ID" \
+    TICKET_RUN_OUT="$out" \
+    bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$repo" --out "$out" --no-push "$@"
+  ) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+  TICKET_RC=$?
+  TICKET_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+  TICKET_ERR="$(cat "$TEST_TMP/ticket-run.err")"
+  return "$TICKET_RC"
+}
+make_repo fbfamily_pinned_skip
+printf 'terra_echo\n' > "$MODE_DIR/hetero"
+printf 'quota_402_then_ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+FB59_DIR="$TEST_TMP/fb59-store"; mkdir -p "$FB59_DIR"
+STATE="$FB59_DIR/state-fbfamily-pinned-skip.json"
+run_ticket_fbfamily "$WORK" "$STATE" --impl-runner codex --impl-model gpt-6.1-terra \
+  --review-runner agy --review-model gemini-4-neon-high
+assert_eq "0" "$TICKET_RC" "fbfamily-pinned-skip: quota fallback to a different family exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "fbfamily-pinned-skip: the run merges on the different-family seat"
+assert_eq "2" "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "fbfamily-pinned-skip: exactly two review calls (exhausted gemini, then the skipped-past seat)"
+assert_eq "claude-native" "$(sed -n '2p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "fbfamily-pinned-skip: the fallback rides claude-native, NOT astra"
+assert_contains "$TICKET_ERR" "quota fallback skipping codex/gpt-6.3-astra" "fbfamily-pinned-skip: the skip line names the skipped seat"
+assert_contains "$TICKET_ERR" "implementer model gpt-6.1-terra is SAME family (openai)" "fbfamily-pinned-skip: the skip line names the implementer model and the shared family"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 60. quota fallback, pinned gemini exhausted, ONLY astra remains in the pool ----
+# Every fallback seat is the implementer's family: the run must NOT merge and must
+# exit non-zero (fail closed), with the skip line on stderr. The trio resolver is
+# case-local: agy (the exhausted seat) then codex/astra only.
+FB60_RESOLVE="$TEST_TMP/fake-resolve-fbfamily-astra-only.sh"
+cat > "$FB60_RESOLVE" <<'EOF'
+#!/usr/bin/env bash
+_role=""
+_prev=""
+for _a in "$@"; do
+  if [ "$_prev" = "--role" ]; then _role="$_a"; fi
+  _prev="$_a"
+done
+if [ "$_role" = trio ]; then
+  printf '%s\n' 'agy:gemini-4-neon-high available:true' 'codex:gpt-6.3-astra available:true'
+  exit 0
+fi
+printf '{"runner":"grok","model":"grok-4.7"}\n'
+exit 0
+EOF
+chmod +x "$FB60_RESOLVE"
+make_repo fbfamily_only_astra
+printf 'terra_echo\n' > "$MODE_DIR/hetero"
+printf 'quota_402_then_ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+FB60_DIR="$TEST_TMP/fb60-store"; mkdir -p "$FB60_DIR"
+FB60_STATE="$FB60_DIR/state-fbfamily-only-astra.json"
+# The manual subshell below does not go through run_ticket_fbfamily, so it must
+# reset the same per-case seams itself — a stale review-calls counter would
+# make the fake's quota_402_then_ship ship on its FIRST call.
+: > "$FAKE_FLEET_LOG"
+: > "$TEST_TMP/fake-args.txt"
+: > "$TEST_TMP/resolve-calls.log"
+rm -f "$MODE_DIR/review-calls" "$MODE_DIR/review-runners.log"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$FAKE_FLEET" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FB60_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  TICKET_RUN_OUT="$FB60_STATE" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$FB60_STATE" --no-push \
+    --impl-runner codex --impl-model gpt-6.1-terra \
+    --review-runner agy --review-model gemini-4-neon-high
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+FB60_RC=$?
+FB60_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+FB60_ERR="$(cat "$TEST_TMP/ticket-run.err")"
+assert_eq "$FB60_RC" "1" "fbfamily-only-astra: only a same-family seat remains — exit 1 (fail closed)"
+assert_eq "$(jfield "$FB60_OUT" terminal)" "needs_fix" "fbfamily-only-astra: terminal needs_fix, nothing merged"
+assert_eq "$(cat "$MODE_DIR/review-calls" 2>/dev/null || echo 0)" "1" "fbfamily-only-astra: astra never got a review call"
+assert_contains "$FB60_ERR" "quota fallback skipping codex/gpt-6.3-astra" "fbfamily-only-astra: the skip line names the skipped seat"
+assert_contains "$FB60_ERR" "implementer model gpt-6.1-terra is SAME family (openai)" "fbfamily-only-astra: the skip line names the implementer model and the shared family"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 61. quota fallback WITHOUT a pinned reviewer: first pool seat exhausted,
+# second seat is the implementer's family (terra impl, agy first, astra second) ----
+# The same skip applies — it is not limited to --review-runner. The first review
+# rides the table seat (agy); the swap skips astra and ships on claude-native.
+make_repo fbfamily_unpinned_skip
+printf 'terra_echo\n' > "$MODE_DIR/hetero"
+printf 'quota_402_then_ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+FB61_DIR="$TEST_TMP/fb61-store"; mkdir -p "$FB61_DIR"
+STATE="$FB61_DIR/state-fbfamily-unpinned-skip.json"
+run_ticket_fbfamily "$WORK" "$STATE" --impl-runner codex --impl-model gpt-6.1-terra
+assert_eq "0" "$TICKET_RC" "fbfamily-unpinned-skip: quota fallback to a different family exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "fbfamily-unpinned-skip: the run merges on the different-family seat"
+assert_eq "agy" "$(sed -n '1p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "fbfamily-unpinned-skip: the first review rides the table's agy seat"
+assert_eq "claude-native" "$(sed -n '2p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "fbfamily-unpinned-skip: the fallback skips astra and rides claude-native"
+assert_contains "$TICKET_ERR" "quota fallback skipping codex/gpt-6.3-astra" "fbfamily-unpinned-skip: the skip line names the skipped seat"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 62. quota fallback, implementer and fallback seat are DIFFERENT families ----
+# qwen4-a3b (alibaba) implements; pinned gemini is exhausted; astra (openai) is a
+# different family, so the swap behaves exactly as before the change.
+make_repo fbfamily_diff_family_ok
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'quota_402_then_ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+FB62_DIR="$TEST_TMP/fb62-store"; mkdir -p "$FB62_DIR"
+STATE="$FB62_DIR/state-fbfamily-diff-family-ok.json"
+run_ticket_fbfamily "$WORK" "$STATE" --impl-runner cc-shim --impl-model qwen4-a3b \
+  --review-runner agy --review-model gemini-4-neon-high
+assert_eq "0" "$TICKET_RC" "fbfamily-diff-family: a different-family fallback exits 0"
+assert_eq "merged" "$(jfield "$TICKET_OUT" terminal)" "fbfamily-diff-family: the run merges as before"
+assert_eq "codex" "$(sed -n '2p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "fbfamily-diff-family: the fallback rides astra, unchanged behaviour"
+assert_not_contains "$TICKET_ERR" "quota fallback skipping" "fbfamily-diff-family: no seat is skipped for a different-family fallback"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 62b. negative control: WITHOUT the family comparison the first three cases
+# go red — the swap takes astra (same family as terra) and merges. ----
+FB62B_DIR="$TEST_TMP/mutant-fbfamily"; mkdir -p "$FB62B_DIR"
+sed '/fb-family-skip-begin/,/fb-family-skip-end/d' "$SCRIPT" > "$FB62B_DIR/ticket-run.sh"
+if cmp -s "$SCRIPT" "$FB62B_DIR/ticket-run.sh"; then
+  fail "fbfamily mutant: mutant identical to the real script (fb-family-skip marker missed)"
+else
+  ln -sfn "$REPO_ROOT/scripts/lib" "$FB62B_DIR/lib"
+  cp "$REPO_ROOT/scripts/refill-claim.sh" "$FB62B_DIR/refill-claim.sh"
+  make_repo fbfamily_mutant
+  printf 'terra_echo\n' > "$MODE_DIR/hetero"
+  printf 'quota_402_then_ship\n' > "$MODE_DIR/review"
+  printf 'pass\n' > "$MODE_DIR/suites"
+  FB62B_STATE="$TEST_TMP/state-fbfamily-mutant.json"
+  (
+    cd "$WORK" || exit 99
+    FLEET_BIN="$FAKE_FLEET" \
+    TICKET_RUN_RESOLVE_DISPATCH="$FB_RESOLVE" \
+    TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+    TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+    TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+    TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+    TICKET_RUN_OUT="$FB62B_STATE" \
+    bash "$FB62B_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+      --repo-root "$WORK" --out "$FB62B_STATE" --no-push \
+      --impl-runner codex --impl-model gpt-6.1-terra \
+      --review-runner agy --review-model gemini-4-neon-high
+  ) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+  FB62B_RC=$?
+  FB62B_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+  assert_eq "0" "$FB62B_RC" "fbfamily mutant: without the comparison the same-family fallback merges (cases 59/61 go red)"
+  assert_eq "merged" "$(jfield "$FB62B_OUT" terminal)" "fbfamily mutant: the same-family review merges — the incident's shape"
+  assert_eq "codex" "$(sed -n '2p' "$MODE_DIR/review-runners.log" 2>/dev/null)" "fbfamily mutant: the fallback rides astra, the implementer's family"
+fi
+rm -f "$TEST_TMP/fake-args.txt"
+
 finalize_test

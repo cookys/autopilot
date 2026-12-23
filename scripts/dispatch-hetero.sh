@@ -3554,6 +3554,13 @@ NODE
   case "${CNATIVE_CRED_SOURCE:-}" in
     env|helper|none) cred_source_fields=", \"credential_source\": \"$CNATIVE_CRED_SOURCE\"" ;;
   esac
+  # offload_bundle: set by the executor's bundle ship (below the --publish-branch
+  # closeout) when a committed candidate was shipped as a fleet bundle instead of
+  # a push. Only the validated {ref, commit, base} triple is emitted.
+  local offload_bundle_fields=""
+  if [ -n "${OFFLOAD_BUNDLE_JSON:-}" ]; then
+    offload_bundle_fields=", \"offload_bundle\": ${OFFLOAD_BUNDLE_JSON}"
+  fi
   hetero_log_fallback "$1"
   local _emit_json
   _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
@@ -3567,7 +3574,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}$offload_bundle_fields")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -10118,13 +10125,15 @@ ctl_require_gate_host_before_worker() {
 # in order, and answers the [ctl-gate] rc=<n> comment on the same task — posted FIRST,
 # then the intake's own terminal line. The ctl reads exactly that [ctl-gate] line
 # (comments only — the task body embeds payload.commands and is never parsed for it).
-# BEFORE dispatch, the tip is published to origin under refs/heads/ctl-gate/<sha>:
-# the tip exists only in the ctl worktree, and the intake does ONE `git fetch origin`
-# on its own clone before probing the commit, so a real remote build host can never
-# resolve an unpublished tip. The ref is removed (best effort) once the verdict is read.
+# BEFORE dispatch, the tip is shipped as a git bundle (the mainline common-ancestor
+# range up to the tip, or the whole history when no ancestor is known), uploaded with
+# `fleet upload` and carried as payload.bundle_ref: the tip exists only in the ctl
+# worktree, and the intake fetches the bundle into a throwaway ref and probes the
+# commit there. Nothing is pushed to origin for the gate — the origin is public, so
+# an unpublished tip must never be published to reach the build host.
 run_tip_verify_remote() {
   local host="" fleet_bin="" task_id="" payload="" title="" rc=0 out="" gate_rc=""
-  local gate_ref="" gate_pub_err=""
+  local bundle_file="" bundle_ref="" bundle_base="" bundle_err="" _cand=""
   host="$(resolve_ctl_gate_host)"
   if [ -z "$host" ]; then
     printf '%s\n' "dispatch-hetero: ctl 不跑閘門，找不到建置主機" >&2
@@ -10143,8 +10152,68 @@ run_tip_verify_remote() {
   # (identity; empty when this clone has no origin), the commit, and the commands.
   # NO ctl-local paths: the payload's former worktree field was the ctl's path — the
   # build host (offload-intake.js, kind hetero_ctl_gate) checks payload.commit out
-  # into a throwaway worktree of its OWN clone instead.
+  # into a throwaway worktree of its OWN clone instead. bundle_ref (set below, once
+  # the bundle is uploaded) is the fleet ref of the git bundle carrying the tip.
   repo_url="$( [ -n "${WT:-}" ] && git -C "$WT" remote get-url origin 2>/dev/null || true)"
+  # Ship the tip as a bundle BEFORE dispatching the gate: the tip commit exists only
+  # in the ctl worktree, and the build host's intake can only fetch it from a fleet
+  # artifact — nothing is pushed to origin. The bundle covers the range from the
+  # mainline common ancestor (the first resolved base candidate) up to the tip, so
+  # the build host only needs the shared history it already has; when no ancestor
+  # is known (or the range is empty) it carries the whole history. A bundle or
+  # upload failure is a fail-closed gate refusal — never a push, never a local run.
+  if [ -z "${HEAD_SHA:-}" ] || [ -z "${WT:-}" ]; then
+    printf '%s\n' "dispatch-hetero: ctl gate cannot bundle the tip (HEAD_SHA or worktree missing); not running gates locally" >&2
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate tip bundle unavailable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  bundle_base=""
+  for _cand in "${DIFF_BASE_SHA:-}" "${BASE_SHA:-}" "origin/develop" "develop"; do
+    [ -n "$_cand" ] || continue
+    _cand="$(git -C "$WT" rev-parse --verify --quiet "${_cand}^{commit}" 2>/dev/null || true)"
+    if [ -n "$_cand" ] && git -C "$WT" merge-base --is-ancestor "$_cand" "$HEAD_SHA" 2>/dev/null && [ "$_cand" != "$HEAD_SHA" ]; then
+      bundle_base="$_cand"; break
+    fi
+  done
+  bundle_file="$(mktemp -t 'dispatch-hetero-ctl-gate-bundle-XXXXXX')" || bundle_file=""
+  bundle_err=""
+  # git bundle create needs a NAMED ref as the positive ref — a bare sha fails
+  # with "Refusing to create empty bundle" even when the range is non-empty.
+  # Point a throwaway ref at the tip for the bundle, then delete exactly it.
+  bundle_tip_ref="refs/offload-bundle/${HEAD_SHA}"
+  if [ -n "$bundle_file" ] && git -C "$WT" update-ref "$bundle_tip_ref" "$HEAD_SHA" 2>/dev/null; then
+    rm -f "$bundle_file"
+    if [ -n "$bundle_base" ]; then
+      bundle_err="$(git -C "$WT" bundle create "$bundle_file" "$bundle_tip_ref" "^$bundle_base" 2>&1)" || bundle_err="git bundle create failed (rc=$?); the bundle error text is not recorded"
+    else
+      bundle_err="$(git -C "$WT" bundle create "$bundle_file" "$bundle_tip_ref" 2>&1)" || bundle_err="git bundle create failed (rc=$?); the bundle error text is not recorded"
+    fi
+    git -C "$WT" update-ref -d "$bundle_tip_ref" 2>/dev/null || true
+  fi
+  if [ -z "$bundle_file" ] || [ ! -s "$bundle_file" ]; then
+    printf '%s\n' "dispatch-hetero: ctl gate: bundling the tip failed; not running gates locally" >&2
+    if [ -n "$bundle_file" ]; then rm -f "$bundle_file"; fi
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate tip bundle failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
+  rc=0
+  offload_capture timeout 120 "$fleet_bin" upload "$bundle_file" --summary "hetero ctl gate tip bundle (${HEAD_SHA})" || rc=$?
+  bundle_ref="$(printf '%s' "${OFFLOAD_CAP_OUT:-}" | node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; });
+process.stdin.on("end", () => {
+  const m = String(s).match(/\b[0-9a-f]{64}\b/);
+  if (m) process.stdout.write(m[0]);
+});' 2>/dev/null)" || bundle_ref=""
+  rm -f "$bundle_file"
+  if [ "$rc" -ne 0 ] || ! printf '%s' "$bundle_ref" | grep -qE '^[0-9a-f]{64}$'; then
+    printf '%s\n' "dispatch-hetero: ctl gate: uploading the tip bundle failed (rc=${rc}); not running gates locally" >&2
+    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate tip bundle upload failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
+      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
+    return 1
+  fi
   payload="$(node -e '
 const cmds = JSON.parse(process.argv[1] || "[]");
 process.stdout.write(JSON.stringify({
@@ -10154,42 +10223,21 @@ process.stdout.write(JSON.stringify({
   repo: process.argv[3],
   commit: process.argv[4],
   branch: process.argv[5],
+  bundle_ref: process.argv[6],
+  bundle_base: process.argv[7] || null,
   commands: cmds
 }));
-' "${TIP_VERIFY_CMDS_JSON:-[]}" "$host" "$repo_url" "${HEAD_SHA:-}" "${BRANCH:-}")" || payload=""
+' "${TIP_VERIFY_CMDS_JSON:-[]}" "$host" "$repo_url" "${HEAD_SHA:-}" "${BRANCH:-}" "$bundle_ref" "$bundle_base")" || payload=""
   if [ -z "$payload" ]; then
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate payload failed"}]}'
     return 1
   fi
-  # Publish the tip to origin BEFORE dispatching the gate: the tip commit exists only
-  # in the ctl worktree, and the build host's intake does ONE `git fetch origin` on
-  # its own clone and probes the sha there — a real remote build host can never resolve
-  # an unpublished tip, would decline, and the ctl would fail closed even when the
-  # suite would pass. The ref name carries the sha, so a retry of the same tip
-  # re-pushes the identical object (pushing an equal ref is a no-op; no force). The
-  # ref is removed (best effort) once the verdict is read — see ctl_gate_tip_unpublish.
-  gate_ref="ctl-gate/${HEAD_SHA:-}"
-  if [ "$gate_ref" = "ctl-gate/" ] || [ -z "$repo_url" ]; then
-    printf '%s\n' "dispatch-hetero: ctl gate cannot publish the tip (HEAD_SHA missing, or this clone has no origin for the build host to fetch); not running gates locally" >&2
-    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate tip publish unavailable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
-      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
-    return 1
-  fi
-  if ! gate_pub_err="$(git -C "$WT" push origin "${HEAD_SHA}:refs/heads/${gate_ref}" 2>&1)"; then
-    printf 'dispatch-hetero: ctl gate: publishing the tip to origin failed: %s\n' "$(printf '%s' "$gate_pub_err" | head -1)" >&2
-    TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate tip publish failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
-      || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
-    return 1
-  fi
-  _CTL_GATE_WT="$WT"
-  _CTL_GATE_REF="$gate_ref"
   title="hetero ctl gate: ${BRANCH:-<branch>}"
   rc=0
   offload_capture timeout 60 "$fleet_bin" dispatch "$host" --root new "${title}"$'\n\n'"${payload}" || rc=$?
   out="${OFFLOAD_CAP_OUT:-}"
   if [ "$rc" -ne 0 ]; then
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} failed (rc=${rc}); not running gates locally" >&2
-    ctl_gate_tip_unpublish
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate dispatch failed"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
     return 1
@@ -10212,7 +10260,6 @@ process.stdin.on("end", () => {
 });' 2>/dev/null)" || task_id=""
   if [ -z "$task_id" ]; then
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} returned no task id; not running gates locally" >&2
-    ctl_gate_tip_unpublish
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate task id missing"}]}'
     return 1
   fi
@@ -10251,35 +10298,18 @@ process.stdin.on("end", () => {
 });' 2>/dev/null)" || gate_rc=""
   if [ "$rc" -ne 0 ] || [ -z "$gate_rc" ]; then
     printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
-    ctl_gate_tip_unpublish
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
     return 1
   fi
   if [ "$gate_rc" -eq 0 ]; then
-    ctl_gate_tip_unpublish
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"pass",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:0,duration_s:0,tail:"ran on gate host"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
       || TIP_VERIFY_RESULT_JSON='{"status":"pass","commit":"","source":"","commands":[]}'
     return 0
   fi
-  ctl_gate_tip_unpublish
   TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:Number(process.argv[3]),duration_s:0,tail:"gate host reported failure"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}" "$gate_rc")" \
     || TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[]}'
   return 1
-}
-
-# ctl_gate_tip_unpublish — best-effort removal of the published ctl-gate tip ref after
-# the verdict is read (or the dispatch failed, so the verdict can never come). The ref
-# name carries the sha, so a later run of the same tip re-publishes it; a leftover ref
-# under the ctl-gate/ prefix is inert (the intake fetches the whole origin and probes
-# the sha by object id, never by branch name). Never fails the gate: cleanup is
-# best-effort, the verdict has already been read (or the run already refused).
-ctl_gate_tip_unpublish() {
-  [ -n "${_CTL_GATE_REF:-}" ] || return 0
-  git -C "${_CTL_GATE_WT:-.}" push origin ":refs/heads/${_CTL_GATE_REF}" >/dev/null 2>&1 \
-    || printf '%s\n' "dispatch-hetero: warn: could not remove the ctl gate tip ref refs/heads/${_CTL_GATE_REF} from origin (best effort)" >&2
-  _CTL_GATE_REF=""
-  return 0
 }
 
 # run_tip_verify — re-run the captured commands at the committed tip.
@@ -11725,21 +11755,75 @@ process.stdout.write(String((j && j.sha) || ""));
     if [ -z "$receipt_sha" ]; then
       offload_refuse "offload_receipt_binding_failed" "committed receipt carries no commit sha (sha='-'): nothing to verify against origin/${BRANCH}"
     fi
-    local -a rr_fetch_git=(git)
-    [ -n "$REPO_ROOT" ] && rr_fetch_git+=(-C "$REPO_ROOT")
-    fetch_err="$(timeout 120 "${rr_fetch_git[@]}" fetch --no-tags --no-recurse-submodules origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>&1)" || fetch_rc=$?
-    if [ "$fetch_rc" -ne 0 ]; then
-      offload_refuse "offload_fetch_failed" "git fetch origin refs/heads/${BRANCH} failed (rc=${fetch_rc}): $(printf '%s' "$fetch_err" | head -n 1)"
+    # Bundle-first readback: a committed result that carries offload_bundle is
+    # fetched from the executor's fleet bundle (download, verify, fetch into
+    # refs/remotes/origin/<branch>, sha must equal the receipt sha) — no origin
+    # fetch, no push was ever needed. Only a result without offload_bundle falls
+    # through to the legacy origin fetch below.
+    local _ob_tmp="" _ob_ref="" _ob_commit="" _ob_base=""
+    _ob_tmp="$(mktemp -t 'dispatch-hetero-offload-bundle-XXXXXX' 2>/dev/null || true)"
+    if [ -n "$_ob_tmp" ]; then
+      rm -f "$_ob_tmp"
+      timeout 120 "$fleet_bin" fetch "$artifact_ref" "$_ob_tmp" >/dev/null 2>&1 || true
+      if [ -s "$_ob_tmp" ]; then
+        _ob_ref="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const b=d.offload_bundle;if(b&&typeof b==="object"&&typeof b.ref==="string"&&/^[0-9a-f]{64}$/.test(b.ref)&&typeof b.commit==="string"&&/^[0-9a-f]{7,64}$/i.test(b.commit))process.stdout.write(b.ref)}catch{}' "$_ob_tmp" 2>/dev/null || true)"
+        _ob_commit="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const b=d.offload_bundle;if(b&&typeof b==="object"&&typeof b.commit==="string")process.stdout.write(b.commit)}catch{}' "$_ob_tmp" 2>/dev/null || true)"
+        _ob_base="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const b=d.offload_bundle;if(b&&typeof b==="object"&&typeof b.base==="string")process.stdout.write(b.base)}catch{}' "$_ob_tmp" 2>/dev/null || true)"
+      fi
+      rm -f "$_ob_tmp"
     fi
-    head_sha="$(base_repo_git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}^{commit}" 2>/dev/null || true)"
-    if [ -z "$head_sha" ]; then
-      offload_refuse "offload_receipt_binding_failed" "fetched origin/${BRANCH} has no commit"
-    fi
-    if [ "$head_sha" != "$receipt_sha" ]; then
-      # Fail closed: the branch was fast-forwarded by another round after this round's
-      # receipt line — what came back is NOT this round's result (non-force push cannot
-      # prevent this; only the sha equality can).
-      offload_refuse "offload_receipt_binding_failed" "fetched head ${head_sha} != this round's receipt sha ${receipt_sha}; the branch moved after the receipt — refusing another round's commits as this round's result"
+    if [ -n "$_ob_ref" ]; then
+      if [ "$_ob_commit" != "$receipt_sha" ]; then
+        offload_refuse "offload_receipt_binding_failed" "offload_bundle commit ${_ob_commit:-<none>} != this round's receipt sha ${receipt_sha}; refusing a bundle for a different commit"
+      fi
+      local _ob_bundle="" _ob_err=""
+      _ob_bundle="$(mktemp -t 'dispatch-hetero-offload-bundle-dl-XXXXXX' 2>/dev/null || true)"
+      if [ -z "$_ob_bundle" ]; then
+        offload_refuse "offload_fetch_failed" "cannot allocate a temp file for the offload_bundle download"
+      fi
+      rm -f "$_ob_bundle"
+      timeout 120 "$fleet_bin" fetch "$_ob_ref" "$_ob_bundle" >/dev/null 2>&1 || fetch_rc=$?
+      if [ "$fetch_rc" -ne 0 ] || [ ! -s "$_ob_bundle" ]; then
+        rm -f "$_ob_bundle"
+        offload_refuse "offload_fetch_failed" "fleet fetch of offload_bundle ${_ob_ref} failed (rc=${fetch_rc}); refusing without the bundle"
+      fi
+      local -a _ob_git=(git)
+      [ -n "$REPO_ROOT" ] && _ob_git+=(-C "$REPO_ROOT")
+      _ob_err="$("${_ob_git[@]}" bundle verify "$_ob_bundle" 2>&1)" || fetch_rc=$?
+      if [ "$fetch_rc" -ne 0 ]; then
+        rm -f "$_ob_bundle"
+        offload_refuse "offload_fetch_failed" "offload_bundle ${_ob_ref} failed git bundle verify (rc=${fetch_rc}); refusing without the bundle"
+      fi
+      fetch_rc=0
+      _ob_err="$("${_ob_git[@]}" -c protocol.file.allow=always fetch --no-tags --no-recurse-submodules "$_ob_bundle" "${receipt_sha}:refs/remotes/origin/${BRANCH}" 2>&1)" || fetch_rc=$?
+      rm -f "$_ob_bundle"
+      if [ "$fetch_rc" -ne 0 ]; then
+        offload_refuse "offload_fetch_failed" "fetching offload_bundle into refs/remotes/origin/${BRANCH} failed (rc=${fetch_rc}): $(printf '%s' "$_ob_err" | head -n 1)"
+      fi
+      head_sha="$(base_repo_git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}^{commit}" 2>/dev/null || true)"
+      if [ -z "$head_sha" ]; then
+        offload_refuse "offload_receipt_binding_failed" "offload_bundle fetch left refs/remotes/origin/${BRANCH} without a commit"
+      fi
+      if [ "$head_sha" != "$receipt_sha" ]; then
+        offload_refuse "offload_receipt_binding_failed" "offload_bundle head ${head_sha} != this round's receipt sha ${receipt_sha}; refusing a bundle for a different commit"
+      fi
+    else
+      local -a rr_fetch_git=(git)
+      [ -n "$REPO_ROOT" ] && rr_fetch_git+=(-C "$REPO_ROOT")
+      fetch_err="$(timeout 120 "${rr_fetch_git[@]}" fetch --no-tags --no-recurse-submodules origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>&1)" || fetch_rc=$?
+      if [ "$fetch_rc" -ne 0 ]; then
+        offload_refuse "offload_fetch_failed" "git fetch origin refs/heads/${BRANCH} failed (rc=${fetch_rc}): $(printf '%s' "$fetch_err" | head -n 1)"
+      fi
+      head_sha="$(base_repo_git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}^{commit}" 2>/dev/null || true)"
+      if [ -z "$head_sha" ]; then
+        offload_refuse "offload_receipt_binding_failed" "fetched origin/${BRANCH} has no commit"
+      fi
+      if [ "$head_sha" != "$receipt_sha" ]; then
+        # Fail closed: the branch was fast-forwarded by another round after this round's
+        # receipt line — what came back is NOT this round's result (non-force push cannot
+        # prevent this; only the sha equality can).
+        offload_refuse "offload_receipt_binding_failed" "fetched head ${head_sha} != this round's receipt sha ${receipt_sha}; the branch moved after the receipt — refusing another round's commits as this round's result"
+      fi
     fi
     # Base binding, TWO parts (MUST-FIX offload-base-as-result):
     # (a) the submitted base must be a RESOLVED sha. An empty `base_sha` means the base

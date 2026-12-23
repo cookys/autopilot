@@ -7,8 +7,8 @@
 # in files; the build host gets its own stub dir with separate counters.
 . "$(dirname "$0")/lib.sh"
 # Cases: (a) ctl + build host whose origin is a SHARED fleet remote (not the ctl
-#   repo): the gate goes remote only if the ctl publishes the tip to origin first
-#   (negative control for gate-commit-unpushed); (b) ctl + no build host -> refuse;
+#   repo): the gate goes remote only if the ctl ships the tip as a fleet bundle
+#   (no push to origin); (b) ctl + no build host -> refuse;
 #   (c) non-ctl: gates still run locally; (g) a gate command line whose text embeds
 #   "[ctl-gate] rc=0" (task-body data) must not be mistaken for the verdict — the
 #   ctl reads the real comment's rc (negative control for ctl-gate-rc-scrape).
@@ -137,16 +137,15 @@ git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 
 # The production shape: the build host's origin is the SHARED fleet remote, not the
 # ctl repo. The tip the fake worker commits lives only in the ctl worktree, so the
-# build host's fetch-once cannot see it unless the ctl PUBLISHES the tip to origin
-# before dispatching the gate (negative control for gate-commit-unpushed: when the
-# build host's origin IS the ctl repo, the worker's own branch already lands on it
-# and the missing publish is hidden).
+# build host's fetch-once cannot see it unless the ctl ships it as a fleet bundle
+# (negative control: a push to origin would let the build host see it, but nothing
+# is pushed — the bundle is the only channel).
 SBX_REMOTE="$TEST_TMP/remote-repo"
 git init -q -b develop --bare "$SBX_REMOTE"
 git -C "$SBX" remote add origin "$SBX_REMOTE"
 git -C "$SBX" push -q origin develop
 # The build host's clone: a clone of the shared remote (at this point only the base
-# commit; the tip must arrive via the ctl's publish, fetched by the intake's fetch-once).
+# commit; the tip must arrive via the ctl's bundle upload).
 SBX_BUILD="$TEST_TMP/repo-build"
 git clone -q "$SBX_REMOTE" "$SBX_BUILD"
 
@@ -257,6 +256,26 @@ case "$cmd" in
     printf '{"ok":true,"message_id":"%s","task_id":"%s"}\n' "$FAKE_FLEET_TASK_ID" "$FAKE_FLEET_TASK_ID"
     exit 0
     ;;
+  upload)
+    # Store the uploaded file by a sha256 ref (the ctl parses a 64-hex ref from
+    # the output); `fetch` serves it back. This is how the tip reaches the
+    # build host now — a fleet bundle, never a push to origin.
+    src="${1:-}"
+    dest_ref="$(sha256sum "$src" 2>/dev/null | awk '{print $1}')"
+    mkdir -p "$STATE/uploads"
+    cp "$src" "$STATE/uploads/$dest_ref"
+    printf '%s\n' "$dest_ref"
+    exit 0
+    ;;
+  fetch)
+    ref="${1:-}"
+    dest="${2:-}"
+    if [ -f "$STATE/uploads/$ref" ]; then
+      cp "$STATE/uploads/$ref" "$dest"
+      exit 0
+    fi
+    exit 1
+    ;;
   watch)
     exit 0
     ;;
@@ -334,9 +353,9 @@ assert_eq "$(cat "$FLEET_STATE/intake.rc")" "0" "real intake on the build host e
 assert_eq "$(count_lines "$BUILD_BATS_COUNT")" "1" "build host ran the gate command (its bats stub fired exactly once)"
 assert_file_exists "$BUILD_MARKER" "build host ran the gate's marker command"
 assert_contains "$(cat "$FLEET_STATE/comments.jsonl" 2>/dev/null)" "[ctl-gate] rc=0" "the [ctl-gate] rc=0 line on the task was posted by the real intake"
-# The tip was published to origin for the build host's fetch-once, and the ref is
-# removed (best effort) once the verdict is read: no ctl-gate/* ref lingers on origin.
-assert_eq "$(git -C "$SBX_REMOTE" for-each-ref --format='%(refname)' 'refs/heads/ctl-gate-*' 2>/dev/null)" "" "the published ctl-gate tip ref was removed from origin after the verdict"
+# The tip arrived via a fleet bundle (upload), not a push to origin: the
+# shared remote holds no refs for this run at all.
+assert_eq "$(git -C "$SBX_REMOTE" for-each-ref --format='%(refname)' 'refs/heads/ctl-gate-*' 'refs/heads/feat/*' 2>/dev/null)" "" "no branch was pushed to origin for the gate run"
 
 # --- (b) negative control: ctl + no build host → non-zero, local stubs stay 0 ---
 reset_counts

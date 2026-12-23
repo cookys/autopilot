@@ -9652,8 +9652,8 @@ if [ -n "$CAMPAIGN_CONTRACT_FILE" ] || [ -n "$CAMPAIGN_CONTRACT_SHA256" ] \
   [ -r "$CAMPAIGN_SEAL_FILE" ] \
     || die_precondition "campaign seal file not readable: $CAMPAIGN_SEAL_FILE"
 fi
-[ "$STRICT_CONTRACT" -eq 1 ] && [ "$CONTRACT_FILE_SUPPLIED" -eq 0 ] && die_precondition "--contract-file requires --strict-contract"
-[ "$CONTRACT_FILE_SUPPLIED" -eq 1 ] && [ "$STRICT_CONTRACT" -eq 0 ] && die_precondition "--strict-contract requires --contract-file"
+[ "$STRICT_CONTRACT" -eq 1 ] && [ "$CONTRACT_FILE_SUPPLIED" -eq 0 ] && die_precondition "--strict-contract requires --contract-file"
+[ "$CONTRACT_FILE_SUPPLIED" -eq 1 ] && [ "$STRICT_CONTRACT" -eq 0 ] && die_precondition "--contract-file requires --strict-contract"
 
 if [ -n "$CAMPAIGN_CONTRACT_FILE" ]; then
   run_campaign_contract_preflight

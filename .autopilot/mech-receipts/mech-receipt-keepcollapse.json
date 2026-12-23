@@ -1,0 +1,66 @@
+{
+  "plan": "autopilot:project/plans/2026-12-24-keepcollapse.md@321826c5fab6898b3036d9ba001283f6d91b6074#keepcollapse",
+  "plan_base_sha": "321826c5fab6898b3036d9ba001283f6d91b6074",
+  "trio_artifact": "trio-keepcollapse.json",
+  "pm_ruling": "01MAHN10Y3B46WPGPB3ZKPNTSW",
+  "note": "PM ruling 01MAHN10Y3B46WPGPB3ZKPNTSW: one single-seat SHIP-AS-IS review (of 11971d36990307fdea8c386acbbcadc94838e6aa) counts as implements.",
+  "impl_review": {
+    "reviewer": "cc-shim/GLM-5.3-Flash",
+    "verdict": "implements",
+    "mechanism_id": "keepcollapse",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "11971d36990307fdea8c386acbbcadc94838e6aa",
+    "review_verbatim": {
+      "runner": "cc-shim",
+      "model": "GLM-5.3-Flash",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [collapse-reason-token] CUT/FOLLOW-UP the spec names the foreign-bit refusal `foreign_skip_worktree`, but the module returns `hidden_index_flags` for a strictly broader guard (skip-worktree OR assume-unchanged tags, which git status cannot see) — a machine-token deviation only: the dispatcher records the reason verbatim without branching on it, the inventory doc line documents the new behavior, and tests assert the new token; excluded from this version because it is a superset of the spec's guard, not a gap\nclass: reason-token-rename\nclass_sites: [\"scripts/lib/worktree-collapse.js:203\"]\n🔵 [expand-step-order] CUT/FOLLOW-UP the spec orders expand as clear-bits-then-restore; the module restores via `checkout-index --ignore-skip-worktree-bits` while bits are still set and clears bits after, so `after_restore` fires before `after_clear_bits` — deliberate (a failed checkout then leaves the clean collapsed shape instead of a bitless deletion-looking tree), the spec's end invariants (ok ⇒ no bits, no missing files, marker removed; failure ⇒ marker kept and retryable) all hold and are tested including kill-at-stage and half-write resume; excluded because the reordering is safety-improving and fully covered by the spec's own kill/recovery matrix\nclass: expand-order-deviation\nclass_sites: [\"scripts/lib/worktree-collapse.js:356\"]\n🔵 [keep-declaration-extra] CUT/FOLLOW-UP besides the spec's keep list the module always keeps `.autopilot/build-artifacts.json` (KEEP_DECLARATION) so reap-build-artifacts stays functional on a collapsed tree — one extra always-kept tracked file beyond the spec's list-only rule, documented in the module header and proven by the dedicated declaration test plus its n8 mutant; excluded because it is protective, additive, and tested red/green\nclass: extra-kept-file\nclass_sites: [\"scripts/lib/worktree-collapse.js:27\"]",
+      "findings_list": [
+        "🔵 [collapse-reason-token] CUT/FOLLOW-UP the spec names the foreign-bit refusal `foreign_skip_worktree`, but the module returns `hidden_index_flags` for a strictly broader guard (skip-worktree OR assume-unchanged tags, which git status cannot see) — a machine-token deviation only: the dispatcher records the reason verbatim without branching on it, the inventory doc line documents the new behavior, and tests assert the new token; excluded from this version because it is a superset of the spec's guard, not a gap\nclass: reason-token-rename\nclass_sites: [\"scripts/lib/worktree-collapse.js:203\"]",
+        "🔵 [expand-step-order] CUT/FOLLOW-UP the spec orders expand as clear-bits-then-restore; the module restores via `checkout-index --ignore-skip-worktree-bits` while bits are still set and clears bits after, so `after_restore` fires before `after_clear_bits` — deliberate (a failed checkout then leaves the clean collapsed shape instead of a bitless deletion-looking tree), the spec's end invariants (ok ⇒ no bits, no missing files, marker removed; failure ⇒ marker kept and retryable) all hold and are tested including kill-at-stage and half-write resume; excluded because the reordering is safety-improving and fully covered by the spec's own kill/recovery matrix\nclass: expand-order-deviation\nclass_sites: [\"scripts/lib/worktree-collapse.js:356\"]",
+        "🔵 [keep-declaration-extra] CUT/FOLLOW-UP besides the spec's keep list the module always keeps `.autopilot/build-artifacts.json` (KEEP_DECLARATION) so reap-build-artifacts stays functional on a collapsed tree — one extra always-kept tracked file beyond the spec's list-only rule, documented in the module header and proven by the dedicated declaration test plus its n8 mutant; excluded because it is protective, additive, and tested red/green\nclass: extra-kept-file\nclass_sites: [\"scripts/lib/worktree-collapse.js:27\"]"
+      ],
+      "no_finding_proof": "checked=the module contract in scripts/lib/worktree-collapse.js (refusals not_a_worktree/main_checkout/already_sparse/index_locked/dirty/has_submodule/keep_list_unreadable, marker write via temp+rename, mtime-ctime and parent-realpath delete guards, strays verify, expand lock wait/stale-lock handling, resume repair, inspect read-only) against the spec's step lists; the dispatcher wiring in scripts/dispatch-hetero.sh (collapse_worktree_after_release conditions 0–5 incl. KEEP_FLAG_EXPLICIT at flag parse, WT_LOCK_FD closed before _wt_is_live and probe fd closed after the fold, fail-soft `|| true` call sites in both inline and detached_main, HETERO_ORIG_STDERR restore hints, worktree_collapsed/worktree_collapse_reason in emit and write_manifest following the worktree_reused idiom with _flat_json_escape, reuse-path expand before any content read with die_precondition, _fleet_run_nolock at the fleet call sites and in the serialized function list with WT_COLLAPSE_KEEP_FILE crossing via declare -p, kept_committed rename); wt-registry-closeout.js retaining reap_failed while adding kept_committed; and both test files against the spec's test matrix; evidence=the node suite asserts byte-identical snapshots after expand, untouched tree + no marker on every refusal, kill-at-each-of-5-collapse-stages and 2-expand-stages recovery, race rewrite → verify_failed with the edit preserved, stray rewrite → inspect.stray + no-overwrite, fresh/stale index.lock handling, CLI exit codes, and five plus eight plus three mutant negative controls each red-then-green, while the hooks suite asserts the collapsed result/manifest fields, exact leftover listing, immediately acquirable lifetime lock, caller_keeps for --keep-worktree/--retain-owner and lane-pipe, already_sparse with untouched sparse config, reuse-expand success and index_locked → die_precondition via the test-only HETERO_TEST_WT_COLLAPSE_LOCK_WAIT_MS seam, the fd-leak negative control against _fleet_run_nolock, no command-not-found in background mode, and kept_committed stamps — the sed negative control's `\\|` escapes are literal-delimiter escapes under the `s|…|…|` delimiter so only the intended eval line is mutated; conclusion=every spec-mandated behavior, refusal, recovery path, and acceptance surface is implemented and asserted, the three deviations above are deliberate, tested, non-observable to the result contract, and no in-scope failure with a concrete reachable scenario remains",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot--claude/dispatch-review-log-qGL01c",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "fbfa931bcd87e3850cf00a85d19addda1e9924a1444c05ef61272e26fb8f2dd9",
+      "head_sha": "11971d36990307fdea8c386acbbcadc94838e6aa",
+      "read_sha": "11971d36990307fdea8c386acbbcadc94838e6aa",
+      "probe": {
+        "endpoint": "glm_local",
+        "decision": "ok",
+        "class": "",
+        "status": 200,
+        "ms": 13,
+        "reason": "",
+        "url_host": "<private-ip>:8780"
+      },
+      "served_by": "glm_local"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "7f6f6639202d3ecc155c6e84ac731fdb7c9e7732",
+      "after": "d9eaa55d98184e00f8b75278aab3142012664ed1"
+    },
+    {
+      "path": "scripts/lib/worktree-collapse.js",
+      "mode": "100644",
+      "before": null,
+      "after": "f6a66053e0da459f6df8413a3b9f11887fca8ea3"
+    },
+    {
+      "path": "scripts/lib/wt-registry-closeout.js",
+      "mode": "100644",
+      "before": "c25b62442e18dcde783beec447e7ef173b3951e8",
+      "after": "8bb56854baa6321cfc5b7c0a0267e23e06a41347"
+    }
+  ]
+}

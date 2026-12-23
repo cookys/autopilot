@@ -69,6 +69,16 @@
   },
   {
    "file": "scripts/dispatch-hetero.sh",
+   "match": "local state_dir=\"${MANIFEST_DIR_PATH:-${AUTOPILOT_DISPATCH_RUNS_DIR:-${TMPDIR:-/tmp}}}\"",
+   "reason": "Selects the dispatch runs dir (or temp fallback) for the registered dispatch-hetero-relay-state-* state file; this assignment allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
+   "match": "state_dir=\"${AUTOPILOT_DISPATCH_RUNS_DIR:-${TMPDIR:-/tmp}}\"",
+   "reason": "Fallback when the dispatch runs dir is absent for the registered dispatch-hetero-relay-state-* state file; this assignment allocates nothing."
+  },
+  {
+   "file": "scripts/dispatch-hetero.sh",
    "match": "CCSHIM_ENV_DIR=\"$(umask",
    "reason": "Allocates the registered dispatch-hetero-* prefix under the selected temp or sandbox parent; worker and dispatch cleanup remove it."
   },

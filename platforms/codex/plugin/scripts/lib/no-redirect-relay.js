@@ -1,0 +1,235 @@
+'use strict';
+// no-redirect-relay.js — per-dispatch loopback relay for cc-shim named endpoints.
+//
+// Listens on 127.0.0.1:<random>, forwards every request to one fixed upstream
+// address supplied at startup, and never follows redirects. Any 3xx from the
+// upstream is refused with 502, its Location header is not forwarded, and the
+// state file gets one "redirect_refused <status>" line; every later request
+// gets 502 without contacting the upstream. Headers/body are streamed through
+// and never logged. Upstream address comes from AUTOPILOT_NO_REDIRECT_UPSTREAM_URL
+// (or the first stdin line); state path comes from --state <path>. The process
+// exits by itself when its parent shell ends.
+
+const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
+
+function parseArgs(argv) {
+  let statePath = '';
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--state' && i + 1 < argv.length) statePath = argv[++i];
+    else if (a.startsWith('--state=')) statePath = a.slice('--state='.length);
+    else if (!a.startsWith('-') && !statePath) statePath = a;
+  }
+  return { statePath };
+}
+
+function readUpstreamFromStdin() {
+  return new Promise((resolve) => {
+    let buf = '';
+    const stdin = process.stdin;
+    stdin.setEncoding('utf8');
+    const finish = (value) => { stdin.removeAllListeners('data'); stdin.removeAllListeners('end'); resolve(value); };
+    stdin.on('data', (chunk) => {
+      buf += chunk;
+      const nl = buf.indexOf('\n');
+      if (nl !== -1) finish(buf.slice(0, nl).trim());
+    });
+    stdin.on('end', () => finish(buf.trim()));
+    stdin.on('error', () => finish(''));
+  });
+}
+
+async function upstreamFromEnvOrStdin() {
+  const fromEnv = String(process.env.AUTOPILOT_NO_REDIRECT_UPSTREAM_URL || '').trim();
+  if (fromEnv) return fromEnv;
+  return readUpstreamFromStdin();
+}
+
+function joinPath(basePath, requestUrl) {
+  let raw = typeof requestUrl === 'string' ? requestUrl : '/';
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const parsed = new URL(raw);
+      raw = `${parsed.pathname}${parsed.search}`;
+    } catch {
+      raw = '/';
+    }
+  }
+  if (!raw.startsWith('/')) raw = `/${raw}`;
+  let prefix = basePath || '/';
+  prefix = prefix.replace(/\/+$/, '');
+  return prefix ? `${prefix}${raw}` : raw;
+}
+
+function shortRefusal(status) {
+  return JSON.stringify({ error: 'gateway_redirect_refused', status });
+}
+
+async function main() {
+  const { statePath } = parseArgs(process.argv.slice(2));
+  if (!statePath) {
+    process.stderr.write('no-redirect-relay: missing --state\n');
+    process.exit(2);
+  }
+  const upstreamRaw = await upstreamFromEnvOrStdin();
+  let base;
+  try {
+    base = new URL(upstreamRaw);
+  } catch {
+    process.stderr.write('no-redirect-relay: invalid upstream address\n');
+    process.exit(2);
+  }
+  if (base.protocol !== 'http:' && base.protocol !== 'https:') {
+    process.stderr.write('no-redirect-relay: unsupported upstream protocol\n');
+    process.exit(2);
+  }
+  const transport = base.protocol === 'https:' ? https : http;
+  const upstreamPort = base.port || (base.protocol === 'https:' ? 443 : 80);
+  const basePath = base.pathname || '/';
+  const upstreamHostHeader = base.host;
+  let redirectStatus = 0;
+
+  const server = http.createServer((req, res) => {
+    if (redirectStatus) {
+      res.writeHead(502, { 'content-type': 'application/json' });
+      res.end(shortRefusal(redirectStatus));
+      req.resume();
+      return;
+    }
+    const headers = Object.assign({}, req.headers);
+    if (upstreamHostHeader) headers.host = upstreamHostHeader;
+    let upReq;
+    let upRes;
+    try {
+      upReq = transport.request({
+        protocol: base.protocol,
+        hostname: base.hostname,
+        port: upstreamPort,
+        method: req.method,
+        path: joinPath(basePath, req.url),
+        headers,
+      }, (response) => {
+        upRes = response;
+        const status = response.statusCode || 0;
+        if (status >= 300 && status <= 399) {
+          const refusedStatus = redirectStatus || status;
+          if (!redirectStatus) {
+            redirectStatus = status;
+            try { fs.appendFileSync(statePath, `redirect_refused ${status}\n`); } catch {}
+          }
+          response.destroy();
+          upReq.destroy();
+          if (!res.headersSent) {
+            res.writeHead(502, { 'content-type': 'application/json' });
+            res.end(shortRefusal(refusedStatus));
+          } else {
+            res.destroy();
+          }
+          return;
+        }
+        res.writeHead(status, response.headers);
+        res.flushHeaders();
+        response.pipe(res);
+        response.on('error', () => { if (!res.writableEnded) res.destroy(); });
+        res.on('close', () => {
+          if (!res.writableEnded) {
+            response.destroy();
+            upReq.destroy();
+          }
+        });
+      });
+    } catch {
+      if (!res.headersSent) {
+        res.writeHead(502, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'relay_upstream_error' }));
+      } else {
+        res.destroy();
+      }
+      req.resume();
+      return;
+    }
+    upReq.on('error', () => {
+      if (res.writableEnded || res.destroyed) return;
+      if (!res.headersSent) {
+        res.writeHead(502, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'relay_upstream_error' }));
+      } else {
+        res.destroy();
+      }
+    });
+    req.on('error', () => upReq.destroy());
+    req.on('aborted', () => {
+      upReq.destroy();
+      if (upRes) upRes.destroy();
+    });
+    req.on('close', () => {
+      if (!req.complete) {
+        upReq.destroy();
+        if (upRes) upRes.destroy();
+      }
+    });
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        upReq.destroy();
+        if (upRes) upRes.destroy();
+      }
+    });
+    req.pipe(upReq);
+  });
+
+  server.on('clientError', (_err, socket) => {
+    try { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch {}
+  });
+  server.on('error', () => process.exit(1));
+
+  const procFields = (pid) => {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      return stat.replace(/^.*\) /, '').split(' ');
+    } catch {
+      return null;
+    }
+  };
+  const procStart = (pid) => {
+    const fields = procFields(pid);
+    return fields ? (fields[19] || null) : null;
+  };
+  const procState = (pid) => {
+    const fields = procFields(pid);
+    return fields ? (fields[0] || null) : null;
+  };
+  const parentPid = process.ppid;
+  const parentStart = parentPid > 1 ? procStart(parentPid) : null;
+  const shutdown = () => {
+    clearInterval(parentWatch);
+    try { server.close(); } catch {}
+    process.exit(0);
+  };
+  const parentWatch = setInterval(() => {
+    if (parentPid <= 1) { shutdown(); return; }
+    // A dead parent leaves us reparented; its pid may still exist as a zombie,
+    // so compare our live ppid first before trusting the starttime probe.
+    if (process.ppid !== parentPid) { shutdown(); return; }
+    const state = procState(parentPid);
+    if (state === null || state === 'Z' || state === 'X' || state === 'x') { shutdown(); return; }
+    if (parentStart) {
+      const current = procStart(parentPid);
+      if (current === null || current !== parentStart) shutdown();
+      return;
+    }
+    try { process.kill(parentPid, 0); } catch { shutdown(); }
+  }, 500);
+  parentWatch.unref();
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+  process.stdout.on('error', () => {});
+
+  server.listen(0, '127.0.0.1', () => {
+    const address = server.address();
+    process.stdout.write(`http://127.0.0.1:${address.port}\n`);
+  });
+}
+
+main().catch(() => process.exit(1));

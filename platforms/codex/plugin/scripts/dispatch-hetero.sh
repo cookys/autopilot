@@ -1409,6 +1409,14 @@ SCAFFOLD_TIER_EFFECTIVE="off" # recorded in the run manifest
 SCAFFOLD_PROMPT_FILE=""       # tier-envelope temp; init early for trap reap
 AGY_ENVELOPE=""       # private native JSON stdout; never exposed as agent_log
 CCSHIM_ENVELOPE=""    # private claude -p --output-format json stdout; result text is what reaches LOG
+_NO_REDIRECT_RELAY_PID=""       # cc-shim named-endpoint loopback relay child pid
+_NO_REDIRECT_RELAY_PARENT=""    # BASHPID of the shell that started the relay (ppid guard)
+_NO_REDIRECT_RELAY_START=""     # /proc starttime of the relay child we started (pid-reuse guard)
+_NO_REDIRECT_RELAY_READY_FILE="" # relay stdout ready-line temp, removed after reading
+_NO_REDIRECT_RELAY_STATE_FILE="" # relay state file (redirect_refused lines)
+_NO_REDIRECT_RELAY_URL=""       # loopback base URL handed to the worker only
+_NO_REDIRECT_RELAY_ACTIVE=0
+GATEWAY_REDIRECT_STATUS=""      # 3xx status from the relay state file, empty when none
 SANDBOX="off"          # --sandbox off|bwrap|read-only (bwrap: cc-shim or the one cloud fallback re-exec; read-only: codex only)
 SANDBOX_SUPPLIED=0
 SANDBOX_ROOT="host"    # --sandbox-root host|exam (exam: sealed networkless key-proxy sandbox; default host)
@@ -2418,9 +2426,146 @@ lane_after_run_hook() {
   return 0
 }
 
+# cc-shim named-endpoint no-redirect relay helpers. The relay is a direct child
+# of the shell that started it for the lifetime of one worker; only the pid we
+# started, whose recorded parent pid (BASHPID, not $$) and /proc starttime still
+# match and which is a live integer pid > 1, is ever signalled. Stopping is
+# bounded: TERM, wait at most 2s (within the 3s cap), re-check identity, KILL,
+# wait bounded again.
+_proc_stat_start_ppid() {
+  local pid="$1" line
+  [ -r "/proc/$pid/stat" ] || return 1
+  line="$(cat "/proc/$pid/stat" 2>/dev/null)" || return 1
+  printf '%s' "$line" | awk '{ s=$0; sub(/^.*\) /,"",s); split(s,a," "); print a[20], a[2] }'
+}
+
+_proc_pid_live() {
+  local pid="${1:-}" line
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$pid" -gt 1 ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  [ -r "/proc/$pid/stat" ] || return 1
+  line="$(cat "/proc/$pid/stat" 2>/dev/null)" || return 1
+  line="${line##*) }"
+  case "${line%% *}" in Z|X|x) return 1 ;; esac
+  return 0
+}
+
+_no_redirect_relay_identity_ok() {
+  local pid="$1" parent="$2" start="$3" fields cur_start cur_ppid
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$pid" -gt 1 ] || return 1
+  [ -n "$parent" ] || [ -n "$start" ] || return 1
+  fields="$(_proc_stat_start_ppid "$pid" 2>/dev/null)" || return 1
+  [ -n "$fields" ] || return 1
+  cur_start="${fields%% *}"
+  cur_ppid="${fields##* }"
+  [ -n "$cur_ppid" ] || return 1
+  if [ -n "$parent" ]; then [ "$cur_ppid" = "$parent" ] || return 1; fi
+  if [ -n "$start" ]; then [ "$cur_start" = "$start" ] || return 1; fi
+  return 0
+}
+
+no_redirect_relay_stop() {
+  local pid="${_NO_REDIRECT_RELAY_PID:-}"
+  if [ -n "$pid" ]; then
+    local parent="${_NO_REDIRECT_RELAY_PARENT:-}" start="${_NO_REDIRECT_RELAY_START:-}" _i
+    if _no_redirect_relay_identity_ok "$pid" "$parent" "$start"; then
+      if _proc_pid_live "$pid"; then
+        kill -TERM "$pid" 2>/dev/null || true
+        for _i in $(seq 1 20); do
+          _proc_pid_live "$pid" || break
+          sleep 0.1
+        done
+      fi
+      if _proc_pid_live "$pid"; then
+        if _no_redirect_relay_identity_ok "$pid" "$parent" "$start"; then
+          kill -KILL "$pid" 2>/dev/null || true
+        fi
+        for _i in $(seq 1 20); do
+          _proc_pid_live "$pid" || break
+          sleep 0.1
+        done
+      fi
+    fi
+    if ! _proc_pid_live "$pid"; then
+      wait "$pid" 2>/dev/null || true
+    fi
+  fi
+  _NO_REDIRECT_RELAY_PID=""
+  _NO_REDIRECT_RELAY_PARENT=""
+  _NO_REDIRECT_RELAY_START=""
+  if [ -n "${_NO_REDIRECT_RELAY_READY_FILE:-}" ]; then
+    rm -f -- "$_NO_REDIRECT_RELAY_READY_FILE" 2>/dev/null || true
+  fi
+  _NO_REDIRECT_RELAY_READY_FILE=""
+  _NO_REDIRECT_RELAY_URL=""
+  _NO_REDIRECT_RELAY_ACTIVE=0
+}
+
+no_redirect_relay_finish() {
+  local state="${_NO_REDIRECT_RELAY_STATE_FILE:-}"
+  no_redirect_relay_stop
+  GATEWAY_REDIRECT_STATUS=""
+  if [ -n "$state" ] && [ -r "$state" ]; then
+    local line status
+    line="$(grep -m1 '^redirect_refused ' "$state" 2>/dev/null || true)"
+    if [ -n "$line" ]; then
+      status="${line##* }"
+      case "$status" in *[!0-9]*|"") status="" ;; esac
+      GATEWAY_REDIRECT_STATUS="$status"
+    fi
+  fi
+  _NO_REDIRECT_RELAY_STATE_FILE=""
+  _NO_REDIRECT_RELAY_ACTIVE=0
+}
+
+no_redirect_relay_start() {
+  local upstream="${1:-}"
+  [ -n "$upstream" ] || return 1
+  local relay_js="$SELF_DIR/lib/no-redirect-relay.js"
+  [ -r "$relay_js" ] || return 1
+  local state_dir="${MANIFEST_DIR_PATH:-${AUTOPILOT_DISPATCH_RUNS_DIR:-${TMPDIR:-/tmp}}}"
+  [ -d "$state_dir" ] || state_dir="${AUTOPILOT_DISPATCH_RUNS_DIR:-${TMPDIR:-/tmp}}"
+  local safe_id
+  safe_id="$(printf '%s' "${DISPATCH_RUN_ID:-$$}" | tr -c 'A-Za-z0-9._-' '-')"
+  local state_file="${state_dir}/dispatch-hetero-relay-state-${safe_id}"
+  ( umask 077; : > "$state_file" ) 2>/dev/null || return 1
+  local ready_file
+  ready_file="$(mktemp -t dispatch-hetero-relay-ready-XXXXXX 2>/dev/null)" || return 1
+  _NO_REDIRECT_RELAY_READY_FILE="$ready_file"
+  _NO_REDIRECT_RELAY_STATE_FILE="$state_file"
+  _NO_REDIRECT_RELAY_PARENT="$BASHPID"
+  AUTOPILOT_NO_REDIRECT_UPSTREAM_URL="$upstream" node "$relay_js" --state "$state_file" > "$ready_file" 2>/dev/null &
+  _NO_REDIRECT_RELAY_PID=$!
+  local fields
+  if fields="$(_proc_stat_start_ppid "$_NO_REDIRECT_RELAY_PID" 2>/dev/null)"; then
+    _NO_REDIRECT_RELAY_START="${fields%% *}"
+  else
+    _NO_REDIRECT_RELAY_START=""
+  fi
+  local i url=""
+  for i in $(seq 1 50); do
+    if [ -s "$ready_file" ]; then
+      IFS= read -r url < "$ready_file" || url=""
+      break
+    fi
+    kill -0 "$_NO_REDIRECT_RELAY_PID" 2>/dev/null || break
+    sleep 0.1
+  done
+  rm -f -- "$ready_file" 2>/dev/null || true
+  _NO_REDIRECT_RELAY_READY_FILE=""
+  if [[ ! "$url" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]; then
+    no_redirect_relay_stop
+    return 1
+  fi
+  _NO_REDIRECT_RELAY_URL="$url"
+  _NO_REDIRECT_RELAY_ACTIVE=1
+  return 0
+}
+
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
+  declare -F no_redirect_relay_stop >/dev/null 2>&1 && no_redirect_relay_stop || true
   # Release this attempt's ticket lock BEFORE the closeout hook runs (MUST-FIX
   # self-lock-still-fails): the hook delegates to ticket-run --from-branch, whose
   # fix rounds re-dispatch the SAME ticket through this rail — and a re-dispatch
@@ -14622,6 +14767,7 @@ abort_dispatch() {
   # hook must write the plan's unknown verdict (no call, resources kept), never read the post-
   # reap state as a refusal shape.
   AFTER_RUN_SIGNALLED=1
+  declare -F no_redirect_relay_stop >/dev/null 2>&1 && no_redirect_relay_stop || true
   reap_container
   cleanup_managed_codex_home
   [ "${SANDBOX:-off}" != bwrap ] || sandbox_teardown
@@ -16247,6 +16393,17 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     # "$9" is the 0600 endpoint env file (mode set below). The token is not an argument.
     # sudo --preserve-env / -E is not used for these two variables: sudo env_reset drops them,
     # and the command after the privilege drop reads the file, deletes it, then execs claude.
+    # cc-shim named endpoint: the worker talks only to a per-dispatch loopback relay that never
+    # follows redirects. The original endpoint URL stays in ANTHROPIC_BASE_URL for every record
+    # and manifest field; only the child env file gets the relay base URL.
+    _ccshim_worker_base_url="$ANTHROPIC_BASE_URL"
+    if [ -n "${ENDPOINT:-}" ] && [ "${SANDBOX_ROOT:-host}" != "exam" ]; then
+      if no_redirect_relay_start "$ANTHROPIC_BASE_URL"; then
+        _ccshim_worker_base_url="$_NO_REDIRECT_RELAY_URL"
+      else
+        die_precondition "no-redirect relay failed to start for endpoint '${ENDPOINT}'; refusing direct connection"
+      fi
+    fi
     _ccshim_env_parent="${TMPDIR:-/tmp}"
     if [ "${SANDBOX:-off}" = "bwrap" ] && [ -n "${SANDBOX_TMP:-}" ]; then
       _ccshim_env_parent="$SANDBOX_TMP"
@@ -16266,13 +16423,13 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
           "http://127.0.0.1:41999" "$EXAM_KEY_PROXY_FAKE_KEY" > "$CCSHIM_ENV_FILE"
       elif [ "${LOCAL_LANE_GATEWAY:-0}" -eq 1 ]; then
         printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
-          "$ANTHROPIC_BASE_URL" "lane" > "$CCSHIM_ENV_FILE"
+          "$_ccshim_worker_base_url" "lane" > "$CCSHIM_ENV_FILE"
       elif [ "${CCSHIM_TOKENLESS:-0}" -eq 1 ]; then
         printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
-          "$ANTHROPIC_BASE_URL" "local-no-auth" > "$CCSHIM_ENV_FILE"
+          "$_ccshim_worker_base_url" "local-no-auth" > "$CCSHIM_ENV_FILE"
       else
         printf 'ANTHROPIC_BASE_URL=%q\nANTHROPIC_AUTH_TOKEN=%q\n' \
-          "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" > "$CCSHIM_ENV_FILE"
+          "$_ccshim_worker_base_url" "$ANTHROPIC_AUTH_TOKEN" > "$CCSHIM_ENV_FILE"
       fi
     ) || die_precondition "cc-shim 拒絕啟動：無法寫入端點環境檔"
     chmod 600 "$CCSHIM_ENV_FILE" || die_precondition "cc-shim 拒絕啟動：無法保護端點環境檔"
@@ -16345,6 +16502,9 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
       elif [ -n "${EXAM_KEY_PROXY_PID:-}" ] && ! opencode_seal_proxy_alive "$EXAM_KEY_PROXY_PID"; then
         OPENCODE_SEAL_ENV_ERROR=1
       fi
+    fi
+    if [ -n "${_NO_REDIRECT_RELAY_PID:-}" ] || [ -n "${_NO_REDIRECT_RELAY_STATE_FILE:-}" ]; then
+      no_redirect_relay_finish
     fi
     # Read the disposable transcript before _reap_ccshim_env_dir deletes CCSHIM_CONFIG_TMP.
     # bwrap uses $SANDBOX_TMP/claude-config, already folded into $_ccshim_config above.
@@ -18496,6 +18656,16 @@ classify_outcome() {
   # Once, before any branch reads CLASSIFIED_ERROR. Worker exit is already
   # gated inside capture_structured_provider_error (non-zero only, never text).
   _prefer_structured_classified_error
+  if [ -n "${GATEWAY_REDIRECT_STATUS:-}" ]; then
+    OUTCOME_STATUS="failure"
+    OUTCOME_COMMIT=""
+    [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ] && OUTCOME_COMMIT="$HEAD_SHA"
+    OUTCOME_FILES=0; OUTCOME_INS=0; OUTCOME_DEL=0; OUTCOME_WT="$WT"
+    OUTCOME_ERR="gateway_redirect_refused: gateway returned HTTP ${GATEWAY_REDIRECT_STATUS}; the local relay refused the redirect and blocked further requests"
+    OUTCOME_EXIT=1
+    CLASSIFIED_ERROR="gateway_redirect_refused"
+    return 0
+  fi
   if [ -n "${SPARSE_VIOLATION:-}" ]; then
     OUTCOME_STATUS="boundary_rejected"
     OUTCOME_ERR="boundary_rejected: worker wrote excluded sparse directory: $SPARSE_VIOLATION"; OUTCOME_EXIT=1
@@ -19426,7 +19596,7 @@ dispatch_detached_run() {
     declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
-    declare -f token_seat_guard _reap_ccshim_env_dir 2>/dev/null || true
+    declare -f token_seat_guard _reap_ccshim_env_dir no_redirect_relay_start no_redirect_relay_stop no_redirect_relay_finish _proc_stat_start_ppid _proc_pid_live _no_redirect_relay_identity_ok 2>/dev/null || true
     # Same class for the local/cc-shim child (fleet 01M9P56FG0XV72KH8MPW7R43WS): the worker spawn,
     # the end-sweep integration ref, the no-op classifier and the strict-contract JSON reader are all
     # called from inside the detached child; a missing name degrades them to "command not found".

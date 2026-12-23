@@ -13841,6 +13841,20 @@
       "doc": null,
       "relates": [],
       "note": "Test-only override of the fleet binary scripts/panel-print.js runs for the read-only decision list; tests point it at a fake serving fixture JSON. Production leaves it unset and runs fleet on PATH."
+    },
+    {
+      "name": "AUTOPILOT_NO_REDIRECT_UPSTREAM_URL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/no-redirect-relay.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Fixed upstream endpoint URL passed by dispatch-hetero.sh to the per-dispatch cc-shim loopback relay process (scripts/lib/no-redirect-relay.js). Only the relay reads it; it never reaches the worker or any record/manifest/output field."
     }
   ]
 }

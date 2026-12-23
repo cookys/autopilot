@@ -231,6 +231,13 @@ ORIG_ARGS=("$@")
 # rejected/absent file = no-op → the cc-shim/anthropic precondition fires normally). Loaded
 # BEFORE any endpoint/env consumption. Contract stays AUTOPILOT_ENDPOINT_<NAME>_* env vars.
 _REVIEW_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: an ambient GIT_DIR (a linked worktree's hooks,
+# `!` aliases, `rebase --exec`) or GIT_WORK_TREE makes every git call in this rail answer
+# a different repo than the cwd the gate is asked about. Clear the repo-selecting GIT_*
+# set before any argument or git call; spawned children inherit the cleaned env, and the
+# detached re-exec child clears again at its own top. Contract: lib/git-env-sanitize.sh.
+. "$_REVIEW_SELF_DIR/lib/git-env-sanitize.sh"
+git_env_sanitize
 # shellcheck source=/dev/null
 if [ -r "$_REVIEW_SELF_DIR/load-endpoints-env.sh" ]; then
   # shellcheck source=/dev/null

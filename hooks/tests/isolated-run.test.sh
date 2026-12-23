@@ -38,18 +38,34 @@ _iso_poll() {
   done
   "$@"
 }
-# Round 12: cleanup may only signal PIDs this suite itself started, and
-# only while they are still children of this test process. Each case
-# records the PIDs it launched (mutant/background runs, filler groups,
-# victim sleeps) in _ISO_OWN_PIDS; _iso_reap_own kills a recorded PID
-# only when /proc/<pid> still names this shell as its parent, so a
-# recycled number that now belongs to some other process is never
-# signalled. kill/wait are plain builtins here on purpose: `timeout`
-# cannot wait for a process it did not start, and wrapping kill in
-# timeout changes its exit status. The trap runs at EXIT, before
-# finalize_test exits, so a case that fails partway still reaps what it
-# started.
+# Exclusive-flock probes used by the signal cases: the inner command holds an
+# exclusive flock on a workdir file, and the outer side verifies the lock is
+# held before the signal and released afterwards (namespace PIDs recorded
+# inside are not host PIDs and can never be checked from outside).
+_iso_lock_held() {
+  timeout -k 5 5 flock -n "$1" true >/dev/null 2>&1 && return 1
+  return 0
+}
+_iso_lock_free() {
+  timeout -k 5 5 flock -n "$1" true >/dev/null 2>&1
+}
+# Round 12/16: cleanup may only signal PIDs/process groups/paths this suite
+# itself registered, and only when the path or command line still matches the
+# registration. _ISO_OWN_PIDS holds recorded child PIDs (checked to still name
+# this shell as parent), _ISO_OWN_PATHS registered files/dirs outside
+# TEST_TMP (exact path only), _ISO_OWN_GROUPS filler process groups (leader
+# command line must carry the registered marker), and _ISO_OWN_SCOPES
+# transient systemd user scopes. Signal traps and EXIT all run the same guarded
+# cleanup, so an interrupted run leaves nothing behind; subshells inherit the
+# EXIT trap and are skipped by the BASHPID guard.
 _ISO_OWN_PIDS=()
+_ISO_OWN_PATHS=()
+_ISO_OWN_GROUPS=()
+_ISO_OWN_SCOPES=()
+_iso_own_file() { [ -n "${1:-}" ] && _ISO_OWN_PATHS+=("file|$1"); }
+_iso_own_dir() { [ -n "${1:-}" ] && _ISO_OWN_PATHS+=("dir|$1"); }
+_iso_own_group() { [ -n "${1:-}" ] && [ -n "${2:-}" ] && _ISO_OWN_GROUPS+=("$1|$2"); }
+_iso_own_scope() { [ -n "${1:-}" ] && _ISO_OWN_SCOPES+=("$1"); }
 _iso_own_live() { # <pid>: 1 when <pid> is a live child of this shell
   local _pid="${1:-}" _ppid
   [ -n "$_pid" ] && case "$_pid" in *[!0-9]*) return 1 ;; esac || return 1
@@ -57,11 +73,16 @@ _iso_own_live() { # <pid>: 1 when <pid> is a live child of this shell
   _ppid="$(timeout -k 5 10 ps -o ppid= -p "$_pid" 2>/dev/null | tr -d '[:space:]' || true)"
   [ "$_ppid" = "$$" ]
 }
-_iso_reap_own() { # [<pid>...]: TERM then KILL recorded live children only
-  local _pid _ppid
-  if [ "$#" -gt 0 ]; then
-    _ISO_OWN_PIDS=("$@")
-  fi
+_iso_cmdline_matches() { # <pid> <needle>
+  local _c=""
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] || return 1
+  [ -r "/proc/$1/cmdline" ] || return 1
+  _c="$(timeout -k 5 5 tr '\000' ' ' < "/proc/$1/cmdline" 2>/dev/null || true)"
+  case "$_c" in *"$2"*) return 0 ;; esac
+  return 1
+}
+_iso_reap_own() { # TERM then KILL registered live children only
+  local _pid _i
   for _pid in "${_ISO_OWN_PIDS[@]}"; do
     _iso_own_live "$_pid" || continue
     kill -TERM "$_pid" 2>/dev/null || true
@@ -74,9 +95,67 @@ _iso_reap_own() { # [<pid>...]: TERM then KILL recorded live children only
   done
   _ISO_OWN_PIDS=()
 }
+_iso_reap_groups() {
+  local _e _pgid _marker _i
+  for _e in "${_ISO_OWN_GROUPS[@]}"; do
+    _pgid="${_e%%|*}"; _marker="${_e#*|}"
+    case "$_pgid" in ''|*[!0-9]*) continue ;; esac
+    [ "$_pgid" -gt 1 ] 2>/dev/null || continue
+    _iso_cmdline_matches "$_pgid" "$_marker" || continue
+    kill -KILL -"$_pgid" 2>/dev/null || true
+    for _i in 1 2 3 4 5; do
+      _iso_cmdline_matches "$_pgid" "$_marker" || break
+      sleep 0.1
+    done
+  done
+  _ISO_OWN_GROUPS=()
+}
+_iso_remove_own_paths() {
+  local _e _kind _path
+  for _e in "${_ISO_OWN_PATHS[@]}"; do
+    _kind="${_e%%|*}"; _path="${_e#*|}"
+    case "$_path" in ''|/*) ;; *) continue ;; esac
+    [ -n "$_path" ] || continue
+    if [ "$_kind" = "dir" ]; then
+      if [ -L "$_path" ]; then
+        timeout -k 5 10 rm -f -- "$_path" 2>/dev/null || true
+      elif [ -d "$_path" ]; then
+        timeout -k 5 10 chmod -R u+rwx -- "$_path" 2>/dev/null || true
+        timeout -k 5 10 rm -rf -- "$_path" 2>/dev/null || true
+      fi
+    else
+      timeout -k 5 10 rm -f -- "$_path" 2>/dev/null || true
+    fi
+  done
+  _ISO_OWN_PATHS=()
+}
+_iso_reap_own_scopes() {
+  local _u
+  if command -v systemctl >/dev/null 2>&1; then
+    for _u in "${_ISO_OWN_SCOPES[@]}"; do
+      case "$_u" in ''|*[!A-Za-z0-9_.@-]*) continue ;; esac
+      timeout -k 5 10 systemctl --user stop "$_u" >/dev/null 2>&1 || true
+    done
+  fi
+  _ISO_OWN_SCOPES=()
+}
+_iso_cleanup_all() {
+  [ "${BASHPID:-}" = "${__TEST_TOP_BASHPID:-}" ] || return 0
+  [ "${__ISO_CLEANED:-0}" = "1" ] && return 0
+  __ISO_CLEANED=1
+  trap '' TERM INT HUP
+  _iso_reap_groups
+  _iso_reap_own_scopes
+  _iso_reap_own
+  _iso_remove_own_paths
+  cleanup_test_tmp
+}
 # Chain after lib.sh's cleanup_test_tmp (a plain `trap` would replace it):
-# reap this suite's own recorded children first, then remove TEST_TMP.
-trap '_iso_reap_own; cleanup_test_tmp' EXIT
+# reap this suite's own registered children/paths first, then remove TEST_TMP.
+trap _iso_cleanup_all EXIT
+trap '_iso_cleanup_all; exit 143' TERM
+trap '_iso_cleanup_all; exit 130' INT
+trap '_iso_cleanup_all; exit 129' HUP
 unset AUTOPILOT_ISO_TMP_PARENT AUTOPILOT_ISOLATED AUTOPILOT_ISO_MARKER \
   AUTOPILOT_ISO_TOKEN AUTOPILOT_ISO_OUTER_PIDNS AUTOPILOT_ISO_TEST_HIDE_CHANNELS \
   DBUS_SESSION_BUS_ADDRESS TMUX TMUX_PANE TMUX_TMPDIR 2>/dev/null || true
@@ -95,11 +174,30 @@ if [ ! -x "$ISO" ]; then fail "isolated-run.sh missing or not executable: $ISO";
 #   rc=<shell-style rc> elapsed=<seconds after the signal> status=ok|no-start|stuck
 ISO_SIGNAL_LAUNCHER="$TEST_TMP/iso-signal-launcher.py"
 cat > "$ISO_SIGNAL_LAUNCHER" <<'PY'
+import fcntl
 import os
 import signal
 import subprocess
 import sys
 import time
+
+
+def lock_held(path):
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return None
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
 
 
 def main():
@@ -134,8 +232,33 @@ def main():
             pass
         rc = proc.returncode
         shell_rc = 128 + (-rc) if rc is not None and rc < 0 else (rc if rc is not None else 1)
-        print("rc=%d elapsed=0.000 status=no-start" % shell_rc, flush=True)
+        print("rc=%d elapsed=0.000 lock=none status=no-start" % shell_rc, flush=True)
         return 0
+    lock_path = os.environ.get("ISO_SIGNAL_LOCK", "")
+    lock_state = "none"
+    if lock_path:
+        lock_state = "missing"
+        lock_deadline = time.monotonic() + 10.0
+        while time.monotonic() < lock_deadline:
+            if lock_held(lock_path):
+                lock_state = "held"
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.02)
+        if lock_state != "held":
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=5.0)
+            except Exception:
+                pass
+            rc = proc.returncode
+            shell_rc = 128 + (-rc) if rc is not None and rc < 0 else (rc if rc is not None else 1)
+            print("rc=%d elapsed=0.000 lock=%s status=no-lock" % (shell_rc, lock_state), flush=True)
+            return 0
     t0 = time.monotonic()
     try:
         os.kill(proc.pid, sig)
@@ -157,7 +280,7 @@ def main():
     elapsed = time.monotonic() - t0
     rc = proc.returncode
     shell_rc = 128 + (-rc) if rc is not None and rc < 0 else (rc if rc is not None else 1)
-    print("rc=%d elapsed=%.3f status=%s" % (shell_rc, elapsed, status), flush=True)
+    print("rc=%d elapsed=%.3f lock=%s status=%s" % (shell_rc, elapsed, lock_state, status), flush=True)
     return 0
 
 
@@ -255,6 +378,9 @@ assert_exit_code "$RC" 2 "--workdir at the root exits 2"
 OUT="$(timeout -k 5 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
   timeout -k 5 30 bash "$ISO" --workdir "$R3_WORK" --rw "$R3_HOME" -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 2 "--rw at the home exits 2"
+OUT="$(timeout -k 5 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+  timeout -k 5 30 bash "$ISO" --workdir "$R3_WORK" --rw / -- true 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "round 16: --rw at the root exits 2"
 
 # A workdir under the home whose first component is not a login name is not
 # refused for the homeish reason (on a host without namespaces it exits 97
@@ -328,6 +454,7 @@ exec /usr/bin/readlink "$@"
 R10EOF
 chmod +x "$R10_FAKE_BIN/readlink"
 R10_MUTANT="$REPO_ROOT/scripts/isolated-run-procscan-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R10_MUTANT"
 cp "$ISO" "$R10_MUTANT"
 # Re-insert the old _iso_tmp_has_processes definition right before
 # _iso_cleanup and restore the scan inside the retry loop. The awk guard
@@ -358,12 +485,13 @@ if cmp -s "$ISO" "$R10_MUTANT"; then
   fail "round 10: process-scan mutant did not change the script (anchor drifted)"
 else
   bash -n "$R10_MUTANT" || fail "round 10: process-scan mutant fails bash -n"
-  # 300 filler processes; kill them all via a dedicated process group so
-  # no filler survives the suite. The launcher is recorded for the EXIT
-  # reap as well: if the case fails before the group kill below, the trap
-  # still takes this test's own child down (and only that child).
-  setsid bash -c 'for _i in $(seq 1 300); do timeout -k 5 30 sleep 30 & done; wait' >/dev/null 2>&1 &
+  # 300 filler processes in a dedicated process group, registered with a
+  # unique command-line marker so cleanup only kills a group whose leader
+  # command line still matches the registration.
+  R10_FILLER_MARK="r10-filler-$$-$RANDOM"
+  setsid bash -c 'for _i in $(seq 1 300); do timeout -k 5 30 sleep 30 & done; wait' _ "$R10_FILLER_MARK" >/dev/null 2>&1 &
   _R10_FILLER_PGID=$!
+  _iso_own_group "$_R10_FILLER_PGID" "$R10_FILLER_MARK"
   _ISO_OWN_PIDS+=("$_R10_FILLER_PGID")
   # Wait until the fillers are actually alive before timing the mutant.
   _r10_ready=0
@@ -424,6 +552,7 @@ printf '%s\n' '#!/usr/bin/env bash' \
   'exit 97' > "$R11_FAKE_BIN/bwrap"
 chmod +x "$R11_FAKE_BIN/bwrap"
 R11_MUTANT="$REPO_ROOT/scripts/isolated-run-stalepid-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R11_MUTANT"
 cp "$ISO" "$R11_MUTANT"
 awk '/^exit "\$_iso_rc"$/{print "  _iso_bwrap_pid=\"${_iso_poison_pid:-}\""} {print}' \
   "$R11_MUTANT" > "$R11_MUTANT.tmp" && mv "$R11_MUTANT.tmp" "$R11_MUTANT"
@@ -445,8 +574,7 @@ else
   _r11_rc=$?
   case "$_r11_rc" in
     0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-    124|137) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-    *) fail "round 11: poisoned stale-PID copy exited $_r11_rc, expected 0 (124/137 = timeout-killed, the >= 10s red result)" ;;
+    *) fail "round 11: poisoned stale-PID copy exited $_r11_rc, expected 0" ;;
   esac
   if kill -0 "$_r11_victim" 2>/dev/null; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
@@ -474,14 +602,18 @@ if [ -n "$_R11_HELPERS" ]; then
   timeout -k 5 10 bash -n "$_R11_HELPERS" || fail "round 11: helper extraction fails bash -n"
   _r11_kill_log="$TEST_TMP/r11-kill-log"
   timeout -k 5 30 bash -c '
-    kill() { printf "kill %s\n" "$*" >> "$1"; }
+    _log="$1"
+    kill() { printf "kill %s\n" "$*" >> "$_log"; }
+    kill __record_probe__
     _iso_bwrap_pid=""
     . "$2"
-    for _v in "" 0 1 abc 12x; do
+    for _v in "" 0 1 -1 -42 abc 12x; do
       _iso_signal_pid TERM "$_v" || true
     done
   ' _ "$_r11_kill_log" "$_R11_HELPERS" 2>/dev/null
-  if [ -s "$_r11_kill_log" ]; then
+  if [ ! -s "$_r11_kill_log" ] || ! grep -qx 'kill __record_probe__' "$_r11_kill_log"; then
+    fail "round 11: fake kill recorder did not record the probe call (log missing or empty)"
+  elif [ "$(wc -l < "$_r11_kill_log")" -ne 1 ] || grep -vqx 'kill __record_probe__' "$_r11_kill_log"; then
     fail "round 11: signal helper called kill for an invalid PID: $(cat "$_r11_kill_log")"
   else
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
@@ -506,6 +638,7 @@ R14_TMP_LEFTOVER="$(timeout -k 5 10 find "$R14_TMP_PARENT" -maxdepth 1 -name 'au
 if [ -z "$R14_TMP_LEFTOVER" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "round 14: rejected TMPDIR allocated a private dir: $R14_TMP_LEFTOVER"; fi
 # Negative control: dropping the TMPDIR check must stop refusing with exit 2.
 R14_TMP_MUTANT="$REPO_ROOT/scripts/isolated-run-badtmpdir-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R14_TMP_MUTANT"
 timeout -k 5 10 cp "$ISO" "$R14_TMP_MUTANT"
 timeout -k 5 10 sed -i 's/^if _iso_tmpdir_is_bad; then$/if false; then/' "$R14_TMP_MUTANT"
 if cmp -s "$ISO" "$R14_TMP_MUTANT"; then
@@ -548,8 +681,10 @@ assert_exit_code "$RC" 2 "round 14: gitdir resolving into an executable home dir
 assert_contains "$OUT" "git" "round 14: executable-home gitdir prints a refusal"
 assert_file_absent "$R14_GIT_MARKER" "round 14: executable-home gitdir: command never ran"
 R14_GIT_MUTANT="$REPO_ROOT/scripts/isolated-run-badgit-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R14_GIT_MUTANT"
 timeout -k 5 10 cp "$ISO" "$R14_GIT_MUTANT"
-timeout -k 5 10 sed -i 's/^elif command -v git >\/dev\/null 2>&1 && { \[ -e "\$_iso_workdir\/.git" \] || \[ -L "\$_iso_workdir\/.git" \]; }; then$/elif false; then/' "$R14_GIT_MUTANT"
+timeout -k 5 10 sed -i 's/^    \[ -n "\$_iso_cd_real" \] && \[ "\$_iso_cd_real" = "\$_iso_gitdir_real" \] \\$/    true \\/' "$R14_GIT_MUTANT"
+timeout -k 5 10 sed -i 's/^      || _iso_git_refuse "git-common-dir is not itself"$/      || true/' "$R14_GIT_MUTANT"
 timeout -k 5 10 sed -i 's/^    if _iso_is_sensitive_home_dir "\$_iso_g"; then$/    if false; then/' "$R14_GIT_MUTANT"
 if cmp -s "$ISO" "$R14_GIT_MUTANT"; then
   fail "round 14: bad-git mutant did not change the script (anchor drifted)"
@@ -566,14 +701,71 @@ fi
 timeout -k 5 10 rm -f -- "$R14_GIT_MUTANT"
 assert_file_absent "$R14_GIT_MUTANT" "round 14: bad-git mutant removed"
 
-# Malicious alternates entries (a login directory pretending to be an object
-# store, and a plain non-object directory) are skipped with explanation lines.
-R14_ALT_HOME_OBJ="$R3_HOME/.ssh/r14-objects"
+# Round 16: linked-worktree gitdir must point back to this workdir's .git.
+# Craft a structure with valid HEAD/objects/refs whose inner gitdir file
+# points somewhere else; the real script refuses exit 2, and a mutant with
+# the back-pointer check removed must stop refusing (reverse validation).
+R16_BACK_BASE="$TEST_TMP/r16-git-back"
+R16_BACK_COMMON="$R16_BACK_BASE/common"
+R16_BACK_WORK="$R16_BACK_BASE/work"
+timeout -k 5 10 mkdir -p "$R16_BACK_COMMON/.git/objects" "$R16_BACK_COMMON/.git/refs" \
+  "$R16_BACK_COMMON/.git/worktrees/wt" "$R16_BACK_WORK" "$TEST_TMP/r16-other-work"
+printf 'ref: refs/heads/main\n' > "$R16_BACK_COMMON/.git/worktrees/wt/HEAD"
+printf 'gitdir: %s\n' "$R16_BACK_COMMON/.git/worktrees/wt" > "$R16_BACK_WORK/.git"
+printf 'gitdir: %s\n' "$TEST_TMP/r16-other-work/.git" > "$TEST_TMP/r16-other-work/.git"
+printf 'gitdir: %s\n' "$TEST_TMP/r16-other-work/.git" > "$R16_BACK_COMMON/.git/worktrees/wt/gitdir"
+R16_BACK_MARKER="$TEST_TMP/r16-back-marker"
+OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R16_BACK_WORK" -- touch "$R16_BACK_MARKER" 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "round 16: worktree gitdir not pointing back exits 2"
+assert_contains "$OUT" "git" "round 16: bad worktree back-pointer prints a git refusal"
+assert_file_absent "$R16_BACK_MARKER" "round 16: bad worktree back-pointer never runs the command"
+R16_BACK_MUTANT="$REPO_ROOT/scripts/isolated-run-r16-back-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R16_BACK_MUTANT"
+timeout -k 5 10 cp "$ISO" "$R16_BACK_MUTANT"
+timeout -k 5 10 sed -i 's#^  _iso_back_expect="\$(_iso_realpath "\$_iso_git_gitfile" 2>/dev/null || true)"$#  _iso_back_expect="$_iso_back_real"#' "$R16_BACK_MUTANT"
+if cmp -s "$ISO" "$R16_BACK_MUTANT"; then
+  fail "round 16: back-pointer mutant did not change the script (anchor drifted)"
+else
+  timeout -k 5 10 bash -n "$R16_BACK_MUTANT" || fail "round 16: back-pointer mutant fails bash -n"
+  timeout -k 5 30 env HOME="$R3_HOME" PATH="$R3_PATH" \
+    bash "$R16_BACK_MUTANT" --workdir "$R16_BACK_WORK" -- true >/dev/null 2>&1
+  _r16_back_rc=$?
+  if [ "$_r16_back_rc" -eq 2 ]; then
+    fail "negative control: without the back-pointer check the mutant still exited 2"
+  else
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  fi
+fi
+timeout -k 5 10 rm -f -- "$R16_BACK_MUTANT"
+assert_file_absent "$R16_BACK_MUTANT" "round 16: back-pointer mutant removed"
+
+# Round 16: the unwritable tool/.cargo/config list applies to --workdir and --rw.
+timeout -k 5 10 mkdir -p "$R3_HOME/.local/lib" "$R3_HOME/.local/opt" "$R3_HOME/.local/share/uv" \
+  "$R3_HOME/.rustup" "$R3_HOME/.bun" "$R3_HOME/.cargo/credentials.d" "$R3_HOME/.cargo/registry"
+printf 'x\n' > "$R3_HOME/.gitconfig"
+for _r16_sens in "$R3_HOME/.local/lib" "$R3_HOME/.local/opt" "$R3_HOME/.local/share/uv" \
+  "$R3_HOME/.rustup" "$R3_HOME/.bun" "$R3_HOME/.gitconfig" "$R3_HOME/.cargo/credentials.d"; do
+  OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R3_WORK" --rw "$_r16_sens" -- true 2>&1)"; RC=$?
+  assert_exit_code "$RC" 2 "round 16: --rw sensitive path $_r16_sens exits 2"
+done
+for _r16_wd_sens in "$R3_HOME/.local/lib" "$R3_HOME/.cargo/credentials.d"; do
+  OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$_r16_wd_sens" -- true 2>&1)"; RC=$?
+  assert_exit_code "$RC" 2 "round 16: --workdir sensitive path $_r16_wd_sens exits 2"
+done
+
+# Round 16: alternates are not mounted automatically. A workdir alternates
+# entry pointing at a path hidden inside the namespace prints one explanation
+# line per target on stderr and the run continues; refusal and warning messages
+# name paths only and never leak the contents of a fake login file.
+R16_LOGIN_MARKER="ISO_R16_LOGIN_SECRET_MARKER_$$_$RANDOM"
+R14_ALT_HOME_OBJ="$R3_HOME/ordinary-alt-objects"
 timeout -k 5 10 mkdir -p "$R14_ALT_HOME_OBJ/pack" "$R14_ALT_HOME_OBJ/info"
-printf 'login\n' > "$R14_ALT_HOME_OBJ/fake-login-file"
+printf '%s\n' "$R16_LOGIN_MARKER" > "$R14_ALT_HOME_OBJ/fake-login-file"
 R14_ALT_NONOBJ="$R3_HOME/ordinary-nonobject"
 timeout -k 5 10 mkdir -p "$R14_ALT_NONOBJ"
-printf 'marker\n' > "$R14_ALT_NONOBJ/marker.txt"
+printf '%s\n' "$R16_LOGIN_MARKER" > "$R14_ALT_NONOBJ/marker.txt"
+timeout -k 5 10 mkdir -p "$R3_HOME/.ssh"
+printf '%s\n' "$R16_LOGIN_MARKER" > "$R3_HOME/.ssh/id_r16_secret"
 R14_ALT_REPO="$TEST_TMP/r14-alt-repo"
 timeout -k 5 20 mkdir -p "$R14_ALT_REPO"
 timeout -k 5 20 git -C "$R14_ALT_REPO" init -q
@@ -587,27 +779,15 @@ printf '%s\n%s\n' "$R14_ALT_HOME_OBJ" "$R14_ALT_NONOBJ" > "$R14_ALT_REPO/.git/ob
 OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R14_ALT_REPO" -- true 2>&1)"; RC=$?
 case "$RC" in
   0|97) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-  *) fail "round 14: malicious alternates run exited $RC, expected 0 (or 97 without namespaces)" ;;
+  *) fail "round 16: hidden alternates run exited $RC, expected 0 (or 97 without namespaces)" ;;
 esac
-assert_contains "$OUT" "ignoring alternate" "round 14: malicious alternates print an explanation line"
-assert_contains "$OUT" "$R14_ALT_HOME_OBJ" "round 14: login-directory alternate is named in the explanation"
-assert_contains "$OUT" "$R14_ALT_NONOBJ" "round 14: non-object alternate is named in the explanation"
-R14_ALT_MUTANT="$REPO_ROOT/scripts/isolated-run-badalt-mutant-$_MUTANT_SUFFIX.sh"
-timeout -k 5 10 cp "$ISO" "$R14_ALT_MUTANT"
-timeout -k 5 10 sed -i 's/^  if _iso_is_homeish "\$_r"; then$/  if false; then/' "$R14_ALT_MUTANT"
-timeout -k 5 10 sed -i 's/^  if ! _iso_is_object_dir "\$_r"; then$/  if false; then/' "$R14_ALT_MUTANT"
-if cmp -s "$ISO" "$R14_ALT_MUTANT"; then
-  fail "round 14: bad-alternates mutant did not change the script (anchor drifted)"
-else
-  timeout -k 5 10 bash -n "$R14_ALT_MUTANT" || fail "round 14: bad-alternates mutant fails bash -n"
-  OUT_MUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$R14_ALT_MUTANT" --workdir "$R14_ALT_REPO" -- true 2>&1 || true)"
-  case "$OUT_MUT" in
-    *"ignoring alternate"*) fail "negative control: without alternate checks the mutant still skipped them" ;;
-    *) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-  esac
-fi
-timeout -k 5 10 rm -f -- "$R14_ALT_MUTANT"
-assert_file_absent "$R14_ALT_MUTANT" "round 14: bad-alternates mutant removed"
+assert_contains "$OUT" "alternate" "round 16: hidden alternates print an explanation line"
+assert_contains "$OUT" "$R14_ALT_HOME_OBJ" "round 16: hidden alternate 1 is named in the warning"
+assert_contains "$OUT" "$R14_ALT_NONOBJ" "round 16: hidden alternate 2 is named in the warning"
+assert_not_contains "$OUT" "$R16_LOGIN_MARKER" "round 16: alternate warning does not leak fake login file content"
+OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R3_HOME" -- true 2>&1)"; RC=$?
+assert_exit_code "$RC" 2 "round 16: home workdir still refused"
+assert_not_contains "$OUT" "$R16_LOGIN_MARKER" "round 16: refusal message does not leak fake login file content"
 
 # Dangerous cache directories (.cargo itself, executable dirs, config dirs)
 # are not mounted and print an explanation instead of failing the run.
@@ -625,6 +805,7 @@ for _r14_cache in "$R3_HOME/.cargo" "$R3_HOME/.npm-global" "$R3_HOME/.local/bin"
   assert_contains "$OUT" "$_r14_cache" "round 14: unsafe cache $_r14_cache is named"
 done
 R14_CACHE_MUTANT="$REPO_ROOT/scripts/isolated-run-badcache-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R14_CACHE_MUTANT"
 timeout -k 5 10 cp "$ISO" "$R14_CACHE_MUTANT"
 timeout -k 5 10 awk '/^_iso_is_sensitive_home_dir\(\) \{/ { print; print "  return 1"; next } { print }' \
   "$R14_CACHE_MUTANT" > "$R14_CACHE_MUTANT.tmp"
@@ -642,6 +823,57 @@ else
 fi
 timeout -k 5 10 rm -f -- "$R14_CACHE_MUTANT"
 assert_file_absent "$R14_CACHE_MUTANT" "round 14: bad-cache mutant removed"
+
+# --- Round 16: systemd user scope stops processes started inside -------------
+# Run isolated-run in a transient user scope, confirm the inner process holds
+# the workdir flock, stop the scope, and confirm the lock is released within
+# the deadline. On a host without a systemd user bus (or namespaces), print
+# an explicit SKIP with the reason instead of a failure.
+if ! command -v systemd-run >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1; then
+  echo "SKIP [isolated-run] round 16: systemd user scope test skipped: systemd-run/systemctl not available"
+else
+  _r16_sd_bus_out="$(timeout -k 5 10 systemd-run --user --scope --quiet true 2>&1)"; _r16_sd_bus_rc=$?
+  if [ "$_r16_sd_bus_rc" -ne 0 ]; then
+    echo "SKIP [isolated-run] round 16: systemd user scope test skipped: no systemd user bus (${_r16_sd_bus_out:-exit $_r16_sd_bus_rc})"
+  elif ! timeout -k 5 10 bwrap --unshare-user --unshare-pid --unshare-ipc --share-net \
+       --die-with-parent --bind / / --dev /dev --proc /proc --tmpfs /dev/shm -- true >/dev/null 2>&1; then
+    echo "SKIP [isolated-run] round 16: systemd user scope test skipped: bwrap cannot create a namespace"
+  else
+    R16_SD_HOME="$TEST_TMP/r16-sd-home"
+    R16_SD_WORK="$TEST_TMP/r16-sd-work"
+    R16_SD_PARENT="$TEST_TMP/r16-sd-parent"
+    timeout -k 5 10 mkdir -p "$R16_SD_HOME" "$R16_SD_WORK" "$R16_SD_PARENT"
+    R16_SD_LOCK="$R16_SD_WORK/sd-lock"
+    R16_SD_START="$R16_SD_WORK/sd-start"
+    R16_SD_UNIT="iso-r16-sd-$$.scope"
+    timeout -k 5 10 rm -f -- "$R16_SD_LOCK" "$R16_SD_START"
+    _iso_own_scope "$R16_SD_UNIT"
+    timeout -k 5 30 systemd-run --user --scope --quiet --unit="$R16_SD_UNIT" \
+      env -u CARGO_HOME HOME="$R16_SD_HOME" AUTOPILOT_ISO_TMP_PARENT="$R16_SD_PARENT" \
+      bash "$ISO" --workdir "$R16_SD_WORK" -- sh -c \
+      'exec 8>"$1"; flock -x 8; printf started > "$2"; exec sleep 60' _ "$R16_SD_LOCK" "$R16_SD_START" \
+      >/dev/null 2>&1 &
+    R16_SD_PID=$!
+    _ISO_OWN_PIDS+=("$R16_SD_PID")
+    if _iso_poll 100 0.1 _iso_lock_held "$R16_SD_LOCK"; then
+      __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+    else
+      fail "round 16: systemd scope inner process did not hold the workdir flock"
+    fi
+    if timeout -k 5 15 systemctl --user stop "$R16_SD_UNIT" >/dev/null 2>&1; then
+      __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+    else
+      fail "round 16: systemctl --user stop $R16_SD_UNIT failed"
+    fi
+    if _iso_poll 50 0.1 _iso_lock_free "$R16_SD_LOCK"; then
+      __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+    else
+      fail "round 16: stopping the systemd user scope left the inner process running (flock still held)"
+    fi
+    wait "$R16_SD_PID" 2>/dev/null || true
+    _ISO_OWN_PIDS=()
+  fi
+fi
 
 # --- Host namespace probe ----------------------------------------------------
 if ! command -v bwrap >/dev/null 2>&1 \
@@ -695,28 +927,29 @@ kill -TERM "$OUTER_SLEEP" 2>/dev/null; wait "$OUTER_SLEEP" 2>/dev/null || true
 _ISO_OWN_PIDS=()
 
 # --- die-with-parent: killing the outer script kills inner children ---------
-# The pid file is written inside and read outside, so it lives in a
-# dedicated workdir passed with --workdir: on a host whose TMPDIR is not
-# under /tmp, the test tmp root is hidden inside (an empty tmpfs over an
-# outside-/tmp TMPDIR). The workdir is a sibling of $HOME, neither
-# containing the other.
+# The inner process holds an exclusive flock on a file in the dedicated
+# workdir passed with --workdir. Namespace PIDs written from inside are not
+# host PIDs, so the outside checks the lock directly: held before the signal,
+# released within the deadline after the outer script dies.
 ISO_WORK="$TEST_TMP/iso-work"
 mkdir -p "$ISO_WORK"
-ISO_PID_FILE="$ISO_WORK/iso-child-pid"
+DIE_LOCK="$ISO_WORK/r16-die-lock"
+timeout -k 5 10 rm -f -- "$DIE_LOCK"
 OUTER_LOG="$TEST_TMP/iso-outer.log"
-timeout -k 5 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'sleep 60 & echo $! > "$1"; wait' _ "$ISO_PID_FILE" >"$OUTER_LOG" 2>&1 &
+timeout -k 5 30 bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'exec 8>"$1"; flock -x 8; exec sleep 60' _ "$DIE_LOCK" >"$OUTER_LOG" 2>&1 &
 WRAPPER_PID=$!
 _ISO_OWN_PIDS+=("$WRAPPER_PID")
-_iso_poll 10 0.2 test -s "$ISO_PID_FILE"
-assert_file_exists "$ISO_PID_FILE" "inner background sleep started"
+if _iso_poll 50 0.1 _iso_lock_held "$DIE_LOCK"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "die-with-parent: inner process did not hold the workdir flock"
+fi
 kill -TERM "$WRAPPER_PID" 2>/dev/null; wait "$WRAPPER_PID" 2>/dev/null || true
 _ISO_OWN_PIDS=()
-# Give the namespace a moment to tear down, then the inner sleep must be gone.
-if [ -s "$ISO_PID_FILE" ]; then
-  INNER_PID="$(cat "$ISO_PID_FILE")"
-  _gone=0
-  _iso_poll 10 0.2 bash -c '! kill -0 "$1" 2>/dev/null' _ "$INNER_PID" && _gone=1
-  if [ "$_gone" -eq 1 ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "inner sleep $INNER_PID survived the outer script death"; fi
+if _iso_poll 50 0.1 _iso_lock_free "$DIE_LOCK"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "die-with-parent: workdir flock still held after the outer script death"
 fi
 
 # --- Private /tmp -------------------------------------------------------------
@@ -752,10 +985,12 @@ assert_file_exists "$SIBLING/keep.txt" "sibling directory next to the private /t
 R15_TERM_PARENT="$TEST_TMP/r15-term-parent"
 timeout -k 5 10 mkdir -p "$R15_TERM_PARENT"
 R15_TERM_START="$ISO_WORK/r15-term-start"
-timeout -k 5 10 rm -f -- "$R15_TERM_START"
-OUT="$(AUTOPILOT_ISO_TMP_PARENT="$R15_TERM_PARENT" \
+R15_TERM_LOCK="$ISO_WORK/r15-term-lock"
+timeout -k 5 10 rm -f -- "$R15_TERM_START" "$R15_TERM_LOCK"
+OUT="$(AUTOPILOT_ISO_TMP_PARENT="$R15_TERM_PARENT" ISO_SIGNAL_LOCK="$R15_TERM_LOCK" \
   python3 "$ISO_SIGNAL_LAUNCHER" TERM "$R15_TERM_START" \
-  bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'printf started > "$1"; sleep 30' _ "$R15_TERM_START" 2>&1)"
+  bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'exec 8>"$1"; flock -x 8; printf started > "$2"; exec sleep 30' _ "$R15_TERM_LOCK" "$R15_TERM_START" 2>&1)"
+assert_contains "$OUT" "lock=held" "TERM case: outer confirmed the workdir flock was held before signalling"
 _iso_signal_result "$OUT"
 assert_eq "${_ISO_SIG_STATUS:-missing}" "ok" "TERM-killed run status is ok (not no-start/stuck)"
 assert_exit_code "${_ISO_SIG_RC:-}" 143 "TERM-killed run exits 143"
@@ -763,6 +998,11 @@ if timeout -k 5 10 awk -v e="${_ISO_SIG_ELAPSED:-x}" 'BEGIN{exit !(e ~ /^[0-9]+(
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
   fail "TERM-killed run finished after ${_ISO_SIG_ELAPSED:-unknown}s, expected < 5s"
+fi
+if _iso_poll 50 0.1 _iso_lock_free "$R15_TERM_LOCK"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "TERM-killed run did not release the workdir flock within the deadline"
 fi
 # TERM/INT cleanup: the check waits up to 5 seconds for the cleanup trap
 # (which waits for inner processes and retries deletion) instead of
@@ -780,10 +1020,12 @@ if [ -z "$_term_leftover" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); 
 R15_INT_PARENT="$TEST_TMP/r15-int-parent"
 timeout -k 5 10 mkdir -p "$R15_INT_PARENT"
 R15_INT_START="$ISO_WORK/r15-int-start"
-timeout -k 5 10 rm -f -- "$R15_INT_START"
-OUT="$(AUTOPILOT_ISO_TMP_PARENT="$R15_INT_PARENT" \
+R15_INT_LOCK="$ISO_WORK/r15-int-lock"
+timeout -k 5 10 rm -f -- "$R15_INT_START" "$R15_INT_LOCK"
+OUT="$(AUTOPILOT_ISO_TMP_PARENT="$R15_INT_PARENT" ISO_SIGNAL_LOCK="$R15_INT_LOCK" \
   python3 "$ISO_SIGNAL_LAUNCHER" INT "$R15_INT_START" \
-  bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'printf started > "$1"; sleep 30' _ "$R15_INT_START" 2>&1)"
+  bash "$ISO" --workdir "$ISO_WORK" -- sh -c 'exec 8>"$1"; flock -x 8; printf started > "$2"; exec sleep 30' _ "$R15_INT_LOCK" "$R15_INT_START" 2>&1)"
+assert_contains "$OUT" "lock=held" "INT case: outer confirmed the workdir flock was held before signalling"
 _iso_signal_result "$OUT"
 assert_eq "${_ISO_SIG_STATUS:-missing}" "ok" "INT-killed run status is ok (not no-start/stuck)"
 assert_exit_code "${_ISO_SIG_RC:-}" 130 "INT-killed run exits 130"
@@ -791,6 +1033,11 @@ if timeout -k 5 10 awk -v e="${_ISO_SIG_ELAPSED:-x}" 'BEGIN{exit !(e ~ /^[0-9]+(
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
   fail "INT-killed run finished after ${_ISO_SIG_ELAPSED:-unknown}s, expected < 5s"
+fi
+if _iso_poll 50 0.1 _iso_lock_free "$R15_INT_LOCK"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "INT-killed run did not release the workdir flock within the deadline"
 fi
 _int_leftover=""
 _iso_poll 20 0.25 bash -c 'test -z "$(find "$1" -maxdepth 1 -name "autopilot-iso-tmp-*" -print 2>/dev/null | head -n 1)"' _ "$R15_INT_PARENT"
@@ -865,6 +1112,7 @@ drop_unshare_pid() {
 # leading whitespace is stripped and the line is compared whole, so a pid
 # at the start of a line counts too.
 MUTANT="$REPO_ROOT/scripts/isolated-run-nopidns-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$MUTANT"
 cp "$ISO" "$MUTANT"
 drop_unshare_pid "$MUTANT"
 if grep -v '^[[:space:]]*#' "$MUTANT" | grep -q -- '--unshare-pid'; then
@@ -882,8 +1130,7 @@ else
   _mut_rc=$?
   case "$_mut_rc" in
     0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-    124|137) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-    *) fail "negative-control mutant exited $_mut_rc, expected 0 (124/137 = timeout-killed, the >= 10s red result)" ;;
+    *) fail "negative-control mutant exited $_mut_rc, expected 0" ;;
   esac
   sleep 30 & MUT_SLEEP=$!
   _ISO_OWN_PIDS+=("$MUT_SLEEP")
@@ -986,6 +1233,52 @@ CACHE_DIR="$TEST_TMP/cache-dir"; mkdir -p "$CACHE_DIR"
 OUT="$(HOME="$FAKE_HOME" CARGO_TARGET_DIR="$CACHE_DIR" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'printf "c\n" > "$1/cache-probe" && echo cache-writable' _ "$CACHE_DIR" 2>&1)"
 assert_contains "$OUT" "cache-writable" "compile cache writable inside"
+
+# Round 16: --rw ordinary directory is writable inside and persists outside.
+R16_RW_DIR="$TEST_TMP/r16-rw-ordinary"
+timeout -k 5 10 mkdir -p "$R16_RW_DIR"
+timeout -k 5 10 rm -f -- "$R16_RW_DIR/probe"
+OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" --rw "$R16_RW_DIR" -- sh -c \
+  'printf "rw\n" > "$1/probe" && echo rw-writable' _ "$R16_RW_DIR" 2>&1)"
+assert_contains "$OUT" "rw-writable" "round 16: --rw ordinary directory is writable inside"
+assert_file_exists "$R16_RW_DIR/probe" "round 16: --rw ordinary write visible outside"
+
+# Round 16: a cache whose original path lies under the workdir is not mounted
+# separately and its symlink is not followed; the outside target stays
+# read-only. Removing the under-workdir skip (mutant) must make this go red.
+R16_CACHE_WORK="$TEST_TMP/r16-cache-work"
+R16_CACHE_OUT="$TEST_TMP/r16-cache-out"
+timeout -k 5 10 mkdir -p "$R16_CACHE_WORK" "$R16_CACHE_OUT"
+timeout -k 5 10 ln -sfn "$R16_CACHE_OUT" "$R16_CACHE_WORK/cache"
+timeout -k 5 10 rm -f -- "$R16_CACHE_OUT/probe"
+OUT="$(HOME="$FAKE_HOME" CARGO_TARGET_DIR="$R16_CACHE_WORK/cache" \
+  timeout -k 5 30 bash "$ISO" --workdir "$R16_CACHE_WORK" -- sh -c \
+  'printf "x\n" > "$1/cache/probe" 2>/dev/null && echo cache-writable || echo cache-readonly' _ "$R16_CACHE_WORK" 2>&1)"; RC=$?
+assert_exit_code "$RC" 0 "round 16: under-workdir cache run succeeds"
+assert_contains "$OUT" "cache-readonly" "round 16: under-workdir cache symlink is not followed/mounted"
+assert_file_absent "$R16_CACHE_OUT/probe" "round 16: no write reaches the symlink target outside"
+R16_CACHE_MUTANT="$REPO_ROOT/scripts/isolated-run-r16-cachemutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R16_CACHE_MUTANT"
+timeout -k 5 10 cp "$ISO" "$R16_CACHE_MUTANT"
+timeout -k 5 10 sed -i 's#^  if \[ -n "\$_iso_cache_norm" \] && _iso_under "\$_iso_cache_norm" "\$_iso_workdir"; then$#  if false; then#' "$R16_CACHE_MUTANT"
+if cmp -s "$ISO" "$R16_CACHE_MUTANT"; then
+  fail "round 16: under-workdir cache mutant did not change the script (anchor drifted)"
+else
+  timeout -k 5 10 bash -n "$R16_CACHE_MUTANT" || fail "round 16: under-workdir cache mutant fails bash -n"
+  timeout -k 5 10 rm -f -- "$R16_CACHE_OUT/probe"
+  OUT_MUT="$(HOME="$FAKE_HOME" CARGO_TARGET_DIR="$R16_CACHE_WORK/cache" \
+    timeout -k 5 30 bash "$R16_CACHE_MUTANT" --workdir "$R16_CACHE_WORK" -- sh -c \
+    'printf "x\n" > "$1/cache/probe" 2>/dev/null && echo cache-writable || echo cache-readonly' _ "$R16_CACHE_WORK" 2>&1 || true)"
+  if [ -e "$R16_CACHE_OUT/probe" ]; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "negative control: without the under-workdir skip the symlink target was not mounted writable (output: $OUT_MUT)"
+  fi
+fi
+timeout -k 5 10 rm -f -- "$R16_CACHE_MUTANT"
+assert_file_absent "$R16_CACHE_MUTANT" "round 16: under-workdir cache mutant removed"
+timeout -k 5 10 rm -f -- "$R16_CACHE_OUT/probe"
+
 OUT="$(HOME="$FAKE_HOME" TMPDIR=/tmp/iso-subdir timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'printf "v=%s\n" "$TMPDIR"; mktemp "$TMPDIR/iso-mk-XXXXXX" >/dev/null && echo mktemp-ok' 2>&1)"
 assert_contains "$OUT" "v=/tmp/iso-subdir" "TMPDIR value unchanged (subdir under /tmp)"
@@ -1045,6 +1338,7 @@ case "$_HM_TMP_REAL" in
 esac
 if [ -z "$HM_BASE" ]; then
   HM_BASE="$(mktemp -d "$REPO_ROOT/.hm-home-XXXXXX" 2>/dev/null || true)"
+  _iso_own_dir "$HM_BASE"
   [ -n "$HM_BASE" ] && [ -d "$HM_BASE" ] || HM_BASE=""
   case "$HM_BASE" in
     /tmp|/tmp/*) HM_BASE="" ;;
@@ -1057,6 +1351,7 @@ else
   mkdir -p "$HM_HOME/.ssh" "$HM_WORK" "$HM_PARENT"
   printf 'login\n' > "$HM_HOME/.ssh/id_fixture"
   HOME_MUTANT="$REPO_ROOT/scripts/isolated-run-nohomemask-mutant-$_MUTANT_SUFFIX.sh"
+  _iso_own_file "$HOME_MUTANT"
   cp "$ISO" "$HOME_MUTANT"
   # The home-mask loop is found by its first line AND the exact next two
   # lines (the --tmpfs append and `done`); another `for _h in "${_iso_homes[@]}"`
@@ -1114,8 +1409,7 @@ else
     _hm_rc=$?
     case "$_hm_rc" in
       0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-      124|137) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-      *) fail "home-mask mutant exited $_hm_rc, expected 0 (124/137 = timeout-killed, the >= 10s red result)" ;;
+      *) fail "home-mask mutant exited $_hm_rc, expected 0" ;;
     esac
     OUT="$(_hm_cache_env timeout -k 5 30 bash "$ISO" --workdir "$HM_WORK" -- sh -c \
       'test -f "$1/.ssh/id_fixture" && echo ssh-visible || echo ssh-hidden' _ "$HM_HOME" 2>&1)"
@@ -1157,14 +1451,15 @@ if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
 fi
 
 # Borrowed object store: git clone --shared borrows the source objects via
-# objects/info/alternates; git log and git commit must work inside.
+# objects/info/alternates. Alternates are not auto-mounted any more, so the
+# caller exposes the source explicitly with --ro; git log and commit work.
 R3_SRC="$TEST_TMP/r3-src"; mkdir -p "$R3_SRC"
 git -C "$R3_SRC" init -q; git -C "$R3_SRC" config user.email t@t; git -C "$R3_SRC" config user.name t
 printf 'src\n' > "$R3_SRC/f.txt"; git -C "$R3_SRC" add .; git -C "$R3_SRC" commit -qm src-one
 R3_BORROW="$TEST_TMP/r3-borrow"
 if GIT_ALLOW_PROTOCOL=file git clone -q --shared "$R3_SRC" "$R3_BORROW" 2>/dev/null && [ -f "$R3_BORROW/.git/objects/info/alternates" ]; then
   git -C "$R3_BORROW" config user.email t@t; git -C "$R3_BORROW" config user.name t
-  OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$R3_BORROW" -- sh -c \
+  OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$R3_BORROW" --ro "$R3_SRC" -- sh -c \
     'git log --oneline | head -1; printf "two\n" >> f.txt; git add .; git commit -qm borrow-two; git log --oneline -1' 2>&1)"
   assert_contains "$OUT" "src-one" "git log reads a borrowed object store inside"
   assert_contains "$OUT" "borrow-two" "git commit works with a borrowed object store inside"
@@ -1195,6 +1490,7 @@ assert_contains "$OUT" "cwd=$FAKE_WORK/deep/sub" "cwd inside the workdir is pres
 # line: `ps -eo pid=` output, leading whitespace stripped, whole-line
 # comparison — a pid at the start of a line counts too.
 MUTANT2="$REPO_ROOT/scripts/isolated-run-nopidns2-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$MUTANT2"
 cp "$ISO" "$MUTANT2"
 drop_unshare_pid "$MUTANT2"
 if grep -v '^[[:space:]]*#' "$MUTANT2" | grep -q -- '--unshare-pid'; then
@@ -1212,8 +1508,7 @@ else
   _mut2_rc=$?
   case "$_mut2_rc" in
     0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-    124|137) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-    *) fail "pidns mutant exited $_mut2_rc, expected 0 (124/137 = timeout-killed, the >= 10s red result)" ;;
+    *) fail "pidns mutant exited $_mut2_rc, expected 0" ;;
   esac
   sleep 30 & MUT2_SLEEP=$!
   _ISO_OWN_PIDS+=("$MUT2_SLEEP")
@@ -1309,6 +1604,7 @@ printf '%s\n' '#!/usr/bin/env bash' \
   'exit 97' > "$R8_FAKE_BIN/bwrap"
 chmod +x "$R8_FAKE_BIN/bwrap"
 R8_MUTANT="$REPO_ROOT/scripts/isolated-run-signal0-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R8_MUTANT"
 cp "$ISO" "$R8_MUTANT"
 # Neutralise only the forward call inside _iso_forward_signal: forwarding
 # becomes a no-op so the TERM-ignoring inner command survives the forwarded
@@ -1327,8 +1623,7 @@ else
   _r8_rc=$?
   case "$_r8_rc" in
     0) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-    124|137) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-    *) fail "forced-termination mutant exited $_r8_rc, expected 0 (124/137 = timeout-killed, the >= 10s red result)" ;;
+    *) fail "forced-termination mutant exited $_r8_rc, expected 0" ;;
   esac
   # The TERM-ignoring inner command keeps the script's bwrap PID alive
   # past the 3-second poll in both the mutant and the real script. The
@@ -1398,6 +1693,7 @@ assert_file_absent "$R8_MUTANT" "forced-termination mutant removed"
 
 # --- Round 14: minimal /dev and private /dev/shm (namespace) -----------------
 R14_SHM_PROBE="/dev/shm/r14-shm-probe-$$"
+_iso_own_file "$R14_SHM_PROBE"
 timeout -k 5 10 rm -f -- "$R14_SHM_PROBE"
 OUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$ISO" --workdir "$FAKE_WORK" -- sh -c \
   'printf x > "$1" && echo shm-writable' _ "$R14_SHM_PROBE" 2>&1)"; RC=$?
@@ -1408,7 +1704,7 @@ timeout -k 5 10 rm -f -- "$R14_SHM_PROBE"
 
 R14_PTY_FILE="$TEST_TMP/r14-pty-name"
 timeout -k 5 10 rm -f -- "$R14_PTY_FILE"
-timeout -k 5 30 python3 -c 'import os,pty,sys,time; m,s=pty.openpty(); open(sys.argv[1],"w").write(os.ttyname(s)); time.sleep(30)' \
+timeout -k 5 70 python3 -c 'import os,pty,sys,time; m,s=pty.openpty(); open(sys.argv[1],"w").write(os.ttyname(s)); time.sleep(60)' \
   "$R14_PTY_FILE" >/dev/null 2>&1 &
 R14_PTY_PID=$!
 _ISO_OWN_PIDS+=("$R14_PTY_PID")
@@ -1422,12 +1718,13 @@ else
   assert_contains "$OUT" "pty-hidden" "round 14: host terminal is not visible in /dev/pts"
   assert_contains "$OUT" "pts_count=0" "round 14: /dev/pts lists no host terminals inside (ptmx excluded)"
 fi
-kill -TERM "$R14_PTY_PID" 2>/dev/null; wait "$R14_PTY_PID" 2>/dev/null || true
-_ISO_OWN_PIDS=()
 
 # Negative control: reverting to a host /dev bind (and dropping /dev/shm
-# tmpfs) must expose the host pty and share /dev/shm.
+# tmpfs) must expose the host pty and share /dev/shm. The pty fixture stays
+# alive until after the mutant run, and the two conditions are asserted
+# separately: both must hold.
 R14_DEV_MUTANT="$REPO_ROOT/scripts/isolated-run-hostdev-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R14_DEV_MUTANT"
 timeout -k 5 10 cp "$ISO" "$R14_DEV_MUTANT"
 timeout -k 5 10 awk '
   /^  --dev \/dev$/ { print "  --dev-bind /dev /dev"; next }
@@ -1440,26 +1737,28 @@ if cmp -s "$ISO" "$R14_DEV_MUTANT"; then
 else
   timeout -k 5 10 bash -n "$R14_DEV_MUTANT" || fail "round 14: host-dev mutant fails bash -n"
   R14_SHM_MUT="/dev/shm/r14-shm-mutant-$$"
+  _iso_own_file "$R14_SHM_MUT"
   timeout -k 5 10 rm -f -- "$R14_SHM_MUT"
   if [ -n "$R14_PTY_NAME" ]; then
     OUT_MUT="$(HOME="$FAKE_HOME" timeout -k 5 30 bash "$R14_DEV_MUTANT" --workdir "$FAKE_WORK" -- sh -c \
       'printf x > "$1" 2>/dev/null || true; if [ -e "$2" ]; then echo pty-visible; else echo pty-hidden; fi' _ "$R14_SHM_MUT" "$R14_PTY_NAME" 2>&1 || true)"
-    _r14_dev_red=0
-    [ -e "$R14_SHM_MUT" ] && _r14_dev_red=1
-    case "$OUT_MUT" in *pty-visible*) _r14_dev_red=1 ;; esac
-    if [ "$_r14_dev_red" -eq 1 ]; then
+    assert_contains "$OUT_MUT" "pty-visible" "negative control: without minimal /dev the host pty is visible"
+    if [ -e "$R14_SHM_MUT" ]; then
       __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
     else
-      fail "negative control: without minimal /dev the host pty and /dev/shm stayed hidden"
+      fail "negative control: without minimal /dev the /dev/shm write did not land outside"
     fi
   fi
   timeout -k 5 10 rm -f -- "$R14_SHM_MUT"
 fi
 timeout -k 5 10 rm -f -- "$R14_DEV_MUTANT"
 assert_file_absent "$R14_DEV_MUTANT" "round 14: host-dev mutant removed"
+kill -TERM "$R14_PTY_PID" 2>/dev/null; wait "$R14_PTY_PID" 2>/dev/null || true
+_ISO_OWN_PIDS=()
 
 # --- Round 14: host service channels and TMUX_TMPDIR (namespace) -------------
 R14_SRV_BASE="$(timeout -k 5 10 mktemp -d "$REPO_ROOT/.r14-iso-XXXXXX" 2>/dev/null || true)"
+_iso_own_dir "$R14_SRV_BASE"
 if [ -z "$R14_SRV_BASE" ] || [ ! -d "$R14_SRV_BASE" ]; then
   fail "round 14: cannot allocate a short service fixture directory"
 else
@@ -1495,6 +1794,7 @@ else
     assert_contains "$OUT" "tmuxdir-hidden" "round 14: an outside-/tmp TMUX_TMPDIR directory is covered inside"
 
     R14_CH_MUTANT="$REPO_ROOT/scripts/isolated-run-channel-mutant-$_MUTANT_SUFFIX.sh"
+    _iso_own_file "$R14_CH_MUTANT"
     timeout -k 5 10 cp "$ISO" "$R14_CH_MUTANT"
     timeout -k 5 10 awk '/^_iso_add_channel_dir\(\) \{/ { print; print "  return 0"; next } { print }' \
       "$R14_CH_MUTANT" > "$R14_CH_MUTANT.tmp"
@@ -1528,49 +1828,13 @@ else
   timeout -k 5 10 rm -rf -- "$R14_SRV_BASE"
 fi
 
-# --- Round 14: workdir cannot redirect alternates/caches/git metadata --------
+# --- Round 16: hidden alternates stay hidden (no automatic mount) ------------
 OUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$ISO" --workdir "$R14_ALT_REPO" -- sh -c \
   'test -e "$1/fake-login-file" && echo login-visible || echo login-hidden; test -e "$2/marker.txt" && echo nonobj-visible || echo nonobj-hidden' \
   _ "$R14_ALT_HOME_OBJ" "$R14_ALT_NONOBJ" 2>&1)"; RC=$?
-assert_exit_code "$RC" 0 "round 14: malicious alternates workdir runs inside"
-assert_contains "$OUT" "login-hidden" "round 14: login-directory alternate is not bound inside"
-assert_contains "$OUT" "nonobj-hidden" "round 14: non-object alternate is not bound inside"
-R14_ALT_NS_MUTANT="$REPO_ROOT/scripts/isolated-run-badaltns-mutant-$_MUTANT_SUFFIX.sh"
-timeout -k 5 10 cp "$ISO" "$R14_ALT_NS_MUTANT"
-timeout -k 5 10 sed -i 's/^  if _iso_is_homeish "\$_r"; then$/  if false; then/' "$R14_ALT_NS_MUTANT"
-timeout -k 5 10 sed -i 's/^  if ! _iso_is_object_dir "\$_r"; then$/  if false; then/' "$R14_ALT_NS_MUTANT"
-if cmp -s "$ISO" "$R14_ALT_NS_MUTANT"; then
-  fail "round 14: alternate-behavior mutant did not change the script (anchor drifted)"
-else
-  timeout -k 5 10 bash -n "$R14_ALT_NS_MUTANT" || fail "round 14: alternate-behavior mutant fails bash -n"
-  OUT_MUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$R14_ALT_NS_MUTANT" --workdir "$R14_ALT_REPO" -- sh -c \
-    'test -e "$1/fake-login-file" && echo login-visible || echo login-hidden' _ "$R14_ALT_HOME_OBJ" 2>&1 || true)"
-  case "$OUT_MUT" in
-    *login-visible*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-    *) fail "negative control: without alternate checks the login alternate was still hidden" ;;
-  esac
-fi
-timeout -k 5 10 rm -f -- "$R14_ALT_NS_MUTANT"
-assert_file_absent "$R14_ALT_NS_MUTANT" "round 14: alternate-behavior mutant removed"
-# Reverse verification for the object-dir check alone: removing only
-# `_iso_is_object_dir` must expose the ordinary non-object alternate under
-# the fake home (the home mask hides it when the check is present).
-R14_ALT_OBJ_MUTANT="$REPO_ROOT/scripts/isolated-run-badobjalt-mutant-$_MUTANT_SUFFIX.sh"
-timeout -k 5 10 cp "$ISO" "$R14_ALT_OBJ_MUTANT"
-timeout -k 5 10 sed -i 's/^  if ! _iso_is_object_dir "\$_r"; then$/  if false; then/' "$R14_ALT_OBJ_MUTANT"
-if cmp -s "$ISO" "$R14_ALT_OBJ_MUTANT"; then
-  fail "round 14: non-object-alternate mutant did not change the script (anchor drifted)"
-else
-  timeout -k 5 10 bash -n "$R14_ALT_OBJ_MUTANT" || fail "round 14: non-object-alternate mutant fails bash -n"
-  OUT_MUT="$(HOME="$R3_HOME" PATH="$R3_PATH" timeout -k 5 30 bash "$R14_ALT_OBJ_MUTANT" --workdir "$R14_ALT_REPO" -- sh -c \
-    'test -e "$1/marker.txt" && echo nonobj-visible || echo nonobj-hidden' _ "$R14_ALT_NONOBJ" 2>&1 || true)"
-  case "$OUT_MUT" in
-    *nonobj-visible*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
-    *) fail "negative control: without the object-dir check the ordinary alternate under the home was still hidden" ;;
-  esac
-fi
-timeout -k 5 10 rm -f -- "$R14_ALT_OBJ_MUTANT"
-assert_file_absent "$R14_ALT_OBJ_MUTANT" "round 14: non-object-alternate mutant removed"
+assert_exit_code "$RC" 0 "round 16: hidden alternates workdir runs inside"
+assert_contains "$OUT" "login-hidden" "round 16: alternate under hidden home is not bound inside"
+assert_contains "$OUT" "nonobj-hidden" "round 16: second hidden alternate is not bound inside"
 
 # Malicious .npmrc in the workdir cannot redirect the npm cache mount into a
 # home executable directory; the query runs from /.
@@ -1597,6 +1861,7 @@ assert_exit_code "$RC" 0 "round 14: .npmrc redirect workdir runs inside"
 assert_contains "$OUT" "redirect-readonly" "round 14: workdir .npmrc does not redirect the cache mount"
 assert_file_absent "$R14_NPM_REDIRECT/r14-evil" "round 14: no write landed via a redirected cache outside"
 R14_NPM_MUTANT="$REPO_ROOT/scripts/isolated-run-npmcwd-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R14_NPM_MUTANT"
 timeout -k 5 10 cp "$ISO" "$R14_NPM_MUTANT"
 timeout -k 5 10 sed -i 's#_iso_npm_cache="$( ( cd / && npm config get cache 2>/dev/null ) || true )"#_iso_npm_cache="$(npm config get cache 2>/dev/null || true)"#' "$R14_NPM_MUTANT"
 if cmp -s "$ISO" "$R14_NPM_MUTANT"; then
@@ -1641,6 +1906,7 @@ timeout -k 5 10 chmod +x "$R14B_BIN/getent"
 OUT="$(HOME="$R14B_HOME" PATH="$R14B_BIN:$PATH" timeout -k 5 30 bash "$ISO" --workdir "$R14B_WORK" -- true 2>&1)"; RC=$?
 assert_exit_code "$RC" 0 "round 14: broken tool symlink does not fail bwrap"
 R14_BROKEN_MUTANT="$REPO_ROOT/scripts/isolated-run-brokensymlink-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R14_BROKEN_MUTANT"
 timeout -k 5 10 cp "$ISO" "$R14_BROKEN_MUTANT"
 timeout -k 5 10 awk '/^_iso_exists_resolved\(\) \{/ { print; print "  return 0"; next } { print }' \
   "$R14_BROKEN_MUTANT" > "$R14_BROKEN_MUTANT.tmp"
@@ -1681,6 +1947,7 @@ assert_file_exists "$R14_RO_OUTSIDE/keep.txt" "round 14: outside dir behind syml
 timeout -k 5 10 chmod 755 "$R14_RO_OUTSIDE"
 
 R14_RO_MUTANT="$REPO_ROOT/scripts/isolated-run-rocleanup-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$R14_RO_MUTANT"
 timeout -k 5 10 cp "$ISO" "$R14_RO_MUTANT"
 timeout -k 5 10 sed -i 's/^        _iso_chmod_tree "\$_iso_tmp"$/        :/' "$R14_RO_MUTANT"
 if cmp -s "$ISO" "$R14_RO_MUTANT"; then
@@ -1792,6 +2059,7 @@ fi
 # resolv.conf readability assertion above go red (no /run file inside).
 if [ "$R15_RESOLV_IS_RUN_FILE" -eq 1 ]; then
   R15_RESOLV_MUTANT="$REPO_ROOT/scripts/isolated-run-r15-resolv-mutant-$_MUTANT_SUFFIX.sh"
+  _iso_own_file "$R15_RESOLV_MUTANT"
   timeout -k 5 10 cp "$ISO" "$R15_RESOLV_MUTANT"
   timeout -k 5 10 sed -i 's#^  _iso_args+=(--ro-bind "\$_iso_resolv_src" "\$_iso_resolv_src")$#  :#' "$R15_RESOLV_MUTANT"
   if cmp -s "$ISO" "$R15_RESOLV_MUTANT"; then

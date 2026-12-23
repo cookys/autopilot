@@ -972,3 +972,4 @@ Triaged 2026-06-02 (level-3 `/next` deep scan found these unreferenced). Not ret
 | 2026-12-23 | [published-engine-1223](../plans/2026-12-23-published-engine-1223.md) | active | — | [plan](../plans/2026-12-23-published-engine-1223.md) |
 | 2026-12-23 | [exam-sandbox-1223](../plans/2026-12-23-exam-sandbox-1223.md) | active | — | [plan](../plans/2026-12-23-exam-sandbox-1223.md) |
 | 2026-12-23 | [noredire-1223](../plans/2026-12-23-noredire-1223.md) | active | — | [plan](../plans/2026-12-23-noredire-1223.md) |
+| 2026-12-24 | [keepcollapse](../plans/2026-12-24-keepcollapse.md) | active | — | [plan](../plans/2026-12-24-keepcollapse.md) |

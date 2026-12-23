@@ -1371,6 +1371,11 @@ LAST_NEXT="-"
 # WRITEBACK_VER is set by the claim gate above (the resolved claim version); the empty default
 # only guards a dry-run, which never reaches writeback_result.
 WRITEBACK_JSON=""
+# The first MUST-FIX summary from the review findings (set when a review verdict demands
+# repairs): the writeback comment's reason= names it for a review-driven stop only
+# (needs_fix, or the escalated that marks its detail review_exhausted). One line, read by
+# writeback_result; every other terminal falls through to its own detail cause.
+FIRST_FINDING=""
 # AUTOPILOT_TICKET_RUN_NO_COMMENT=1 suppresses the fleet call entirely (a caller that keeps
 # the run off the hub; tests default to their own stub via FLEET_BIN instead).
 intake_comment() { # step head_sha review gate_run load readback next [--detail <text>]
@@ -1683,7 +1688,7 @@ writeback_result() { # terminal rc extra_json
     // The masking pass for a recorded fleet refusal lives next to fleet-task.js in lib/.
     const { maskSecrets } = require(require("path").join(require("path").dirname(process.argv[1]), "mask-secrets.js"));
     const claimKeyJs = process.argv[2];
-    const [fleetBin, task, runId, version, terminal, rc, stepsJson, commit, mergeSha, review] = process.argv.slice(3);
+    const [fleetBin, task, runId, version, terminal, rc, stepsJson, commit, mergeSha, review, extraJson, firstFinding] = process.argv.slice(3);
     const { spawnSync } = require("child_process");
     const out = {
       run_id: runId, task, version: version || null, terminal,
@@ -1740,10 +1745,62 @@ writeback_result() { # terminal rc extra_json
     // and the tests/review words come from the run record itself (MERGE_SHA, the steps
     // log, LAST_REVIEW) — never recomputed; review carries ONLY the verdict word, never
     // the local receipt path.
+    // ---- the human-readable body ----
+    // The second line is the RUN outcome (result=merged | result=stopped), never the
+    // writeback success — a `verdict=` word there read like the ticket result.
+    // Programmatic readers keep the JSON fields (out.verdict / WRITEBACK_JSON / the
+    // refill-sweep --writeback-report record), all unchanged.
+    const resultWord = terminal === "merged" ? "merged" : "stopped";
+    // reason= (stopped runs only): the terminal detail cause for a human. Every text is
+    // masked (maskSecrets), hex-shortened (shortHex — fleet refuses long hex runs as
+    // secrets), collapsed to one line and capped at 160; the sources (terminal detail,
+    // the tests step first red path, conflict lines) never carry a credential, a
+    // hostname or the log paths themselves, only names and one-line summaries.
+    const extraObj = (() => { try { const e = JSON.parse(extraJson); return e && typeof e === "object" ? e : {}; } catch { return {}; } })();
+    const detail = extraObj.detail && typeof extraObj.detail === "object" ? extraObj.detail
+      : (typeof extraObj.detail === "string" ? { reason: extraObj.detail } : {});
+    const cleanReason = (s) => ft.shortHex(maskSecrets(s == null ? "" : String(s))).replace(/\s+/g, " ").trim().slice(0, 160);
+    const conflictFiles = (Array.isArray(detail.conflict) ? detail.conflict : [])
+      .filter((c) => typeof c === "string" && c.trim()).map(cleanReason).filter(Boolean);
+    // Tests red: the first red path from the tests step record log (the
+    // affected-suites contract line `rc=<n> <path>`), else the detail new_red list.
+    let testsRed = "";
+    if (Array.isArray(detail.new_red) && detail.new_red.length && typeof detail.new_red[0] === "string") testsRed = detail.new_red[0].trim();
+    if (!testsRed) {
+      for (const s of steps) {
+        if (!s || !String(s.step || "").startsWith("tests") || !s.log) continue;
+        if (s.status === "ok" || s.status === "skipped") continue;
+        try {
+          const line = require("fs").readFileSync(s.log, "utf8").split("\n").find((l) => /^rc=[1-9][0-9]*\s+\S/.test(l));
+          if (line) { testsRed = line.replace(/^rc=[1-9][0-9]*\s+/, "").trim(); break; }
+        } catch {}
+      }
+    }
+    // firstFinding is the first MUST-FIX line of the review and ONLY the review step
+    // updates it: it is the honest cause only when the run stopped ON the review
+    // (needs_fix, or an escalated whose detail carries review_exhausted — the
+    // rounds-spent stop of the ladder AND the repair-budget-exhausted stops, which
+    // extract the findings before the cap check so the ticket keeps the first finding).
+    // Every other stop (an engine refusal, a merge conflict, a gate or landing budget
+    // stop) must name its OWN cause below, never a review finding.
+    const reviewStopped = terminal === "needs_fix" || detail.review_exhausted === true;
+    let reason = "-";
+    if (resultWord === "merged") reason = "";
+    else if (conflictFiles.length) reason = conflictFiles.join(", ");
+    else if (terminal === "red" && testsRed) reason = testsRed;
+    else if (reviewStopped && typeof firstFinding === "string" && firstFinding.trim()) reason = firstFinding;
+    // impl_reason outranks the umbrella detail.reason: a round-2 impl failure carries both,
+    // and the impl_reason word IS the engine cause — the label ("round-2 implementer
+    // failed") must not bury it.
+    else if (typeof detail.impl_reason === "string" && detail.impl_reason.trim()) reason = detail.impl_reason;
+    else if (typeof detail.reason === "string" && detail.reason.trim()) reason = detail.reason;
+    else if (typeof detail.land_status === "string" && detail.land_status) reason = `land_status=${detail.land_status}`;
+    reason = cleanReason(reason) || "-";
     const testsStep = steps.find((s) => s && s.step === "tests");
     const body = [
       `run=${out.run_id} ticket=${task} version=${ft.shortHex(out.version || "-")}`,
-      `verdict=${out.verdict} terminal=${terminal} rc=${rc}`,
+      `result=${resultWord} terminal=${terminal} rc=${rc}`,
+      resultWord === "stopped" ? `reason=${reason}` : null,
       `done_when=${out.done_when.length} gap=-`,
       `next=${out.next} owner=${out.owner || "-"}`,
       commit ? `commit=${ft.shortHex(commit)}` : null,
@@ -1767,7 +1824,8 @@ writeback_result() { # terminal rc extra_json
     out.writeback = "written";
     process.stdout.write(JSON.stringify(out));
   ' "$FLEET_TASK_JS" "$TICKET_CLAIM_KEY_JS" "$fleet_bin" "$FLEET_TASK" "$REFILL_TICKET_RUN_ID" "$WRITEBACK_VER" \
-    "$terminal" "$rc" "$STEPS_JSON" "${COMMIT:-}" "${MERGE_SHA:-}" "${LAST_REVIEW:--:-}" 2>/dev/null)" || res_json=""
+    "$terminal" "$rc" "$STEPS_JSON" "${COMMIT:-}" "${MERGE_SHA:-}" "${LAST_REVIEW:--:-}" \
+    "${extra:-}" "${FIRST_FINDING:-}" 2>/dev/null)" || res_json=""
   if [ -z "$res_json" ]; then
     echo "ticket-run: writeback failed for $FLEET_TASK (judgement pass crashed); result stays on the state record" >&2
     # A crashed node pass is an EXCEPTION like any refusal: persist the synthetic record into
@@ -1870,7 +1928,7 @@ finish() { # terminal exit_code [extra_json_object]
   # Verified writeback (deliverable 3): judge the terminal result against the re-read ticket,
   # comment once on the ORIGINAL ticket under the (run ID, ticket, version) key. Runs before
   # write_state so the record rides the state JSON; a dry-run never gets here (dry_finish).
-  writeback_result "$terminal" "$rc"
+  writeback_result "$terminal" "$rc" "$extra"
   write_state "$terminal" "$extra"
   cat "$STATE_TMP"
   # Slot release is visible only after the terminal --out is on disk. Fire-and-forget:
@@ -3111,18 +3169,11 @@ else
 # fixcap's cap=2 stops the second repair from being re-spent across invocations.
 MAX_ROUNDS=3
 findings_round=0
-while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
-  # The persistent budget decides whether this repair round may start AT ALL. Checked here,
-  # once per round, BEFORE any dispatch: a ticket whose repairs are already spent (by an
-  # earlier invocation of the same ticket) escalates instead of spending a third round.
-  if fixcap_exhausted; then
-    escalate_finish "$(node -e '
-      const [cap, rounds, verdict] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{fix_round_cap:Number(cap),fix_rounds_spent:Number(rounds),verdict:verdict||null,reason:"repair budget exhausted across classes (round 3 is never reserved)"}}));
-    ' "$FIX_ROUND_CAP" "$FIXCAP_ROUNDS" "$VERDICT")"
-  fi
-  # Extract the findings to hand back: the verdict's findings string plus any findings_list,
-  # deduplicated, trimmed.
+# Extract the findings to hand back from the CURRENT REVIEW_JSON: the verdict's findings
+# string plus any findings_list, deduplicated, trimmed. Sets FINDINGS_TEXT and FIRST_FINDING.
+# Called at the top of every round BEFORE the budget check, and once more at the
+# rounds-exhausted stop (there the loop-top extraction holds the PREVIOUS round's review).
+extract_review_findings() {
   FINDINGS_TEXT="$(node -e '
     try {
       const j = JSON.parse(process.argv[1]);
@@ -3134,6 +3185,27 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
       process.stdout.write(parts.join("\n"));
     } catch { process.stdout.write(""); }
   ' "${REVIEW_JSON:-\{\}}" 2>/dev/null)" || FINDINGS_TEXT=""
+  # The first MUST-FIX summary, one line: the writeback comment's reason= names it for a
+  # review-driven stop (needs_fix / an escalated whose detail carries review_exhausted —
+  # the rounds-spent stop and BOTH budget-exhausted stops); every other terminal names its
+  # own detail cause instead (01MAGKNZE7THCFNBPGSJGBTV01).
+  FIRST_FINDING="$(printf '%s\n' "$FINDINGS_TEXT" | head -n 1)"
+}
+while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
+  # The findings are extracted BEFORE the budget check: a repair-budget stop IS review-driven
+  # (the review just demanded repairs and the budget is what answers there is none left), so
+  # its escalation carries review_exhausted and the ticket keeps the review's first finding
+  # instead of a bare "repair budget exhausted" (01MAGKNZE7THCFNBPGSJGBTV01).
+  extract_review_findings
+  # The persistent budget decides whether this repair round may start AT ALL. Checked here,
+  # once per round, BEFORE any dispatch: a ticket whose repairs are already spent (by an
+  # earlier invocation of the same ticket) escalates instead of spending a third round.
+  if fixcap_exhausted; then
+    escalate_finish "$(node -e '
+      const [cap, rounds, verdict] = process.argv.slice(1);
+      process.stdout.write(JSON.stringify({detail:{fix_round_cap:Number(cap),fix_rounds_spent:Number(rounds),verdict:verdict||null,review_exhausted:true,reason:"repair budget exhausted across classes (round 3 is never reserved)"}}));
+    ' "$FIX_ROUND_CAP" "$FIXCAP_ROUNDS" "$VERDICT")"
+  fi
   # Round N's implementer seat: resolve-dispatch's next row, minus every seat this run has
   # ALREADY dispatched on (IMPL_SEATS_RIDDEN accumulates one "runner<TAB>model" row per
   # dispatch) and minus the family of the LAST dispatch. The walk does both jobs in one
@@ -3261,10 +3333,12 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
   # this guards every climb after it (round 2's climb here, round 3's on the next pass).
   # The spend happens HERE — at the dispatch that starts the round — not at its end: a crash
   # between the check and the dispatch must not hand the ticket its budget back.
+  # review_exhausted rides the detail too: the extraction at the loop top already holds the
+  # latest review's findings, so the writeback's reason= keeps the review's first finding.
   if fixcap_exhausted; then
     escalate_finish "$(node -e '
       const [cap, rounds, verdict] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{fix_round_cap:Number(cap),fix_rounds_spent:Number(rounds),verdict:verdict||null,reason:"repair budget exhausted across classes (round 3 is never reserved)"}}));
+      process.stdout.write(JSON.stringify({detail:{fix_round_cap:Number(cap),fix_rounds_spent:Number(rounds),verdict:verdict||null,review_exhausted:true,reason:"repair budget exhausted across classes (round 3 is never reserved)"}}));
     ' "$FIX_ROUND_CAP" "$FIXCAP_ROUNDS" "$VERDICT")"
   fi
   # SPEND THE ROUND from the persistent budget (persisted, cross-class, restart-proof). The
@@ -3446,9 +3520,15 @@ while [ "$ROUNDS" -lt "$MAX_ROUNDS" ]; do
     fi
     # Repair rounds spent, still short: terminal escalated. One line on the task, no more
     # automatic dispatch — the brief rewrite or the engine choice is a human call now.
+    # review_exhausted marks THIS escalation as review-driven for the writeback's reason=
+    # (firstFinding is honest here; every other escalated shape must not use it). The
+    # findings are re-extracted from the LAST round's REVIEW_JSON: the loop-top extraction
+    # holds the PREVIOUS round's review, and the reason= must name what the final review
+    # said (01MAGKNZE7THCFNBPGSJGBTV01).
+    extract_review_findings
     escalate_finish "$(node -e '
       const [rc,verdict,log,rounds,cap] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{review_rc:Number(rc),verdict:verdict||null,review_log:log,reason:"repair rounds spent (rounds=" + rounds + "/" + cap + "), still short of SHIP-AS-IS"}}));
+      process.stdout.write(JSON.stringify({detail:{review_rc:Number(rc),verdict:verdict||null,review_log:log,review_exhausted:true,reason:"repair rounds spent (rounds=" + rounds + "/" + cap + "), still short of SHIP-AS-IS"}}));
     ' "$REVIEW_RC" "$VERDICT" "$REVIEW_LOG_R2" "$ROUNDS" "$FIX_ROUND_CAP")"
   fi
   # (Unreachable with the default MAX_ROUNDS=3; kept only so a lifted cap loops instead of falling
@@ -3893,6 +3973,30 @@ if [ -n "$KNOWN_RED" ] && [ "$merge_ok" -eq 1 ]; then
         process.stdout.write(Array.isArray(j.new_red) ? j.new_red.join("\n") : "");
       } catch { process.stdout.write(""); }
     ' "$LAND_STDOUT_FILE" 2>/dev/null)" || LAND_NEW_RED=""
+    # The CONFLICT lines the merge left in MERGE_LOG: conflict kind (the parenthesized word,
+    # e.g. content / add/add / modify/delete) and the path ONLY, at most 5, each masked and
+    # capped. They ride the terminal detail (conflict), one stderr line each, and the
+    # writeback comment's reason= (the filenames) — never the raw log line.
+    LAND_CONFLICTS="$(node -e '
+    const fs = require("fs");
+    const { maskSecrets } = require(process.argv[1]);
+    let lines = [];
+    try { lines = fs.readFileSync(process.argv[2], "utf8").split("\n"); } catch {}
+    const out = [];
+    for (const l of lines) {
+      const m = /^CONFLICT \(([^)]+)\): (.*)$/.exec(l);
+      if (!m) continue;
+      const file = m[2].replace(/^Merge conflict in\s+/, "").trim();
+      out.push(maskSecrets(`${m[1]}: ${file}`).replace(/\s+/g, " ").slice(0, 160));
+      if (out.length >= 5) break;
+    }
+    process.stdout.write(out.join("\n"));
+  ' "$SELF_DIR/lib/mask-secrets.js" "$MERGE_LOG" 2>/dev/null)" || LAND_CONFLICTS=""
+    if [ -n "$LAND_CONFLICTS" ]; then
+      printf '%s\n' "$LAND_CONFLICTS" | while IFS= read -r c; do
+        [ -n "$c" ] && echo "ticket-run: merge conflict: ${c/: / }" >&2
+      done
+    fi
     rm -f "$LAND_STDOUT_FILE" "$REVIEW_JSON_FILE"
     MERGE_ENDED="$(now_iso)"
     record_step "merge" "$([ -n "$LAND_STATUS" ] && echo "land_$LAND_STATUS" || echo failed)" "" "$MERGE_LOG" "$MERGE_STARTED" "$MERGE_ENDED"
@@ -3948,9 +4052,11 @@ if [ -n "$KNOWN_RED" ] && [ "$merge_ok" -eq 1 ]; then
       esac
     fi
     finish "$LAND_TERMINAL" 1 "$(node -e '
-      const [rc,log,status,newRed,spent,cap] = process.argv.slice(1);
-      process.stdout.write(JSON.stringify({detail:{land_rc:Number(rc),land_status:status||null,merge_log:log,new_red:newRed?newRed.split("\n"):[],fix_class:spent===""?null:"conflict",fix_rounds_spent:spent===""?null:Number(spent),fix_round_cap:Number(cap)}}));
-    ' "$LAND_RC" "$MERGE_LOG" "$LAND_STATUS" "$LAND_NEW_RED" "${FIXCAP_CONFLICT_SPENT:-}" "$FIX_ROUND_CAP")"
+      const [rc,log,status,newRed,spent,cap,conflicts] = process.argv.slice(1);
+      const doc = {detail:{land_rc:Number(rc),land_status:status||null,merge_log:log,new_red:newRed?newRed.split("\n"):[],fix_class:spent===""?null:"conflict",fix_rounds_spent:spent===""?null:Number(spent),fix_round_cap:Number(cap)}};
+      if (conflicts) doc.detail.conflict = conflicts.split("\n");
+      process.stdout.write(JSON.stringify(doc));
+    ' "$LAND_RC" "$MERGE_LOG" "$LAND_STATUS" "$LAND_NEW_RED" "${FIXCAP_CONFLICT_SPENT:-}" "$FIX_ROUND_CAP" "$LAND_CONFLICTS")"
   fi
   rm -f "$LAND_STDOUT_FILE" "$REVIEW_JSON_FILE"
   # The merge sha is land-branch's own answer: it merges on a detached HEAD (the merge

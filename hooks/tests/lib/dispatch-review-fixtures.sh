@@ -410,6 +410,15 @@ case "$MODE" in
     echo "VERDICT: SHIP-AS-IS"
     echo "$END"
     ;;
+  chinese_verdict)
+    # GLM 審中文規格時把機讀固定字整段翻成中文（2026-12 實測：判斷：按原樣交付），
+    # VERDICT 錨點行整行消失。判讀照舊 fail-closed：這是提示加句的動機，不是放寬判讀的理由。
+    echo "$BEGIN"
+    echo "判斷：按原樣交付"
+    echo "發現：無"
+    echo "無發現證明：檢查=規格與差異；證據=逐一比對；結論=沒有必須修正的項目"
+    echo "$END"
+    ;;
   no_end)
     echo "$BEGIN"
     echo "VERDICT: FIX-THEN-SHIP"

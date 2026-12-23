@@ -36,7 +36,7 @@ http.createServer((req, res) => {
 NODE
 W=0; while { [ ! -f "$PORTF" ] || [ ! -f "$PIDF" ]; } && [ "$W" -lt 50 ]; do sleep 0.1; W=$((W+1)); done
 PORT="$(cat "$PORTF")"; MPID="$(cat "$PIDF")"
-run() { env -u AUTOPILOT_SESSION_ID ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TOK" node "$JS" --model GLM-5 --diff-file "$DIFF" "$@" 2>&1 < /dev/null; }
+run() { env -u AUTOPILOT_SESSION_ID ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TOK" node "$JS" --model GLM-5 --no-exam-lane --diff-file "$DIFF" "$@" 2>&1 < /dev/null; }
 
 OUT="$(run)"; EXIT=$?
 assert_eq "1" "$EXIT" "thinking-only max_tokens still fails (exit 1)"

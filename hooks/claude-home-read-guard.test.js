@@ -919,6 +919,46 @@ test('find -lname/-ilname/-wholename/-iwholename star patterns are filters, not 
   denied(call('Bash', { command: `find . -lname ${pattern} -printf '%p\\n'` }, {}, cfgDir));
 });
 
+test('find -lname slash-star is a target filter, a concrete path value stays a path', () => {
+  // Symlinks live in this test's own temp dir: one into the sandbox config dir, one to a plain file.
+  const linksParent = fs.mkdtempSync(path.join(temp, 'lname-links-'));
+  const links = path.join(linksParent, 'links');
+  fs.mkdirSync(links, { recursive: true });
+  const plainFile = path.join(linksParent, 'real.txt');
+  fs.writeFileSync(plainFile, 'x');
+  fs.symlinkSync(path.join(home, '.claude'), path.join(links, 'toCfg'));
+  fs.symlinkSync(plainFile, path.join(links, 'plain'));
+  const cfgDir = path.join(home, '.claude');
+  // Allow: standalone names-only walks whose -lname/-ilname value leads with '/'.
+  for (const command of [
+    `find links -maxdepth 1 -type l -lname '/*' -print`,
+    `find links -maxdepth 1 -type l -lname "/*" -print`,
+    `find links -maxdepth 1 -type l ! -lname '/*' -print`,
+    `find links -maxdepth 1 -type l -ilname '/*' -printf '%p -> %l\\n'`,
+  ]) allowed(call('Bash', { command }, {}, linksParent));
+  // Deny: a content consumer re-judges the value as a path.
+  for (const command of [
+    `find links -maxdepth 1 -type l -lname '/*' -exec cat {} +`,
+    `find links -maxdepth 1 -type l -lname '/*' -print | xargs cat`,
+    `find links -L -maxdepth 1 -type l -lname '/*' -print0 | xargs -0 cat`,
+  ]) denied(call('Bash', { command }, {}, linksParent));
+  // Deny: an unquoted glob value is shell-expanded before find runs.
+  denied(call('Bash', { command: `find links -lname /*` }, {}, linksParent));
+  denied(call('Bash', { command: `find links -lname ${cfgDir} -print` }, {}, linksParent));
+  denied(call('Bash', { command: `find links -lname '${cfgDir}/*' -print` }, {}, linksParent));
+  // Deny: the start itself is the protected config dir or the home dir.
+  denied(call('Bash', { command: `find ${cfgDir} -lname '/*' -print` }));
+  denied(call('Bash', { command: `find ~ -maxdepth 2 -lname '/*' -print` }));
+  // Deny: walking through the symlink into the config dir, and reading via it directly.
+  denied(call('Bash', { command: `find links/toCfg/ -type f -lname '/*' -exec head {} +` }, {}, linksParent));
+  denied(call('Bash', { command: `cat links/toCfg/settings.json` }, {}, linksParent));
+  // Deny: a variable-assembled protected start.
+  denied(call('Bash', { command: `d=$HOME/.claude; find $d -lname '/*' -print` }));
+  // Deny: remote read of the same path, and the plain direct read.
+  denied(call('Bash', { command: `ssh h1 'cat ~/.claude/settings.json' > out.txt` }));
+  denied(call('Bash', { command: `cat ~/.claude/settings.json` }));
+});
+
 // Probe sweep for 01MA2PNGPK87CS0JBGD2CXVKJ3 (the 8 lines of rg-probe2.js, in the probe's order).
 // Three separate causes had to be fixed for the four ALLOW lines to hold on a real host:
 //   1. composition was judged on the WHOLE command text, so a script full of unrelated pipelines made its own

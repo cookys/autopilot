@@ -2320,7 +2320,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
             }
             continue;
           }
-          if (patternRe.test(a) || (/^-(?:i?lname|i?wholename)$/.test(a) && args[i + 1]?.startsWith('*'))) {
+          if (patternRe.test(a) || (/^-i?lname$/.test(a) && /^\/?\*/.test(args[i + 1] || '')) || (/^-i?wholename$/.test(a) && args[i + 1]?.startsWith('*'))) {
             const eq = a.indexOf('=');
             if (eq >= 0) continue;   // `-name=pat` form: the value is part of the option token
             pendingPattern = true;

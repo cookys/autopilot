@@ -437,7 +437,7 @@ test('loadTopics: acceptance 參數陣列轉出的命令真的能執行，含空
 test('loadTopics: 空陣列與含非字串元素的 acceptance 陣列照舊拒絕', () => {
   const fx = makeFixture({ topicIds: ['t1'] });
   try {
-    for (const [idx, acceptance] of [[[[]]], [['node', 1]], [['node', null]], [['node', {}]]].entries()) {
+    for (const [idx, acceptance] of [[[[]]], [[]], [['node', 1]], [['node', null]], [['node', {}]]].entries()) {
       const t = { ...topicBase(fx), acceptance };
       const file = path.join(fx.root, `topics-bad-${idx}.json`);
       fs.writeFileSync(file, JSON.stringify({ topics: [t] }, null, 2));

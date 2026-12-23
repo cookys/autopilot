@@ -3980,7 +3980,17 @@ function runImplQualificationCore(options) {
       };
     }
   }
-  const effectiveConcurrency = resolveImplConcurrency(options);
+  let effectiveConcurrency = resolveImplConcurrency(options);
+  // A fleet-task sitting shares ONE ticket lock across every case: concurrent
+  // dispatches would only queue on each other's holder until the 180 s wait cap
+  // dies, and the sitting can never reach a verdict (Fleet-Task
+  // 01MAHS66DJPN4Y9AK5795AMKJQ). With AUTOPILOT_FLEET_TASK set, fix concurrency
+  // at 1 — this line runs once per sitting, so the stderr note prints once per
+  // run; without a fleet task the resolved concurrency is untouched.
+  if (process.env.AUTOPILOT_FLEET_TASK && effectiveConcurrency !== 1) {
+    effectiveConcurrency = 1;
+    process.stderr.write('engine-qualify: AUTOPILOT_FLEET_TASK is set — the sitting shares one ticket lock, implementer concurrency fixed at 1\n');
+  }
   const staticAssets = verifyPinnedImplEvaluationAssets();
   const preflight = implGrader.oraclePreflight();
   if (!preflight.ok) {
@@ -4832,9 +4842,109 @@ function cleanupImplCaseDirs(prep) {
   }
 }
 
+// ── lane_busy: wait, re-dispatch, never score (Fleet-Task 01MAHS66DJPN4Y9AK5795AMKJQ) ──
+// dispatch-hetero.sh holds the per-ticket flock — and the hub digest lock — until
+// PROCESS EXIT, so on a fleet task shared by a whole sitting a dispatch can meet
+// `lane_busy` (exit 75) before any engine launch. What exactly holds the lock
+// outlives the dispatch we run and has NOT been identified yet: query the
+// lane_busy_holder_pid and lane_busy_digest_holder fields the refusing dispatch
+// reports. Whatever the holder is, that is harness timing, never candidate
+// behavior: wait a bounded, backed-off interval and re-dispatch the SAME
+// case. A re-dispatch is not an attempt, costs no budget and leaves no extra
+// ledger row.
+const LANE_BUSY_WAIT_CAP_SECONDS_DEFAULT = 180;
+const LANE_BUSY_BACKOFF_STEPS_SECONDS = Object.freeze([1, 2, 4, 8, 16, 32]);
+// Overrides ride the qualification env seam (the same mechanism as
+// AUTOPILOT_QUALIFY_SEED):
+//   AUTOPILOT_QUALIFY_LANE_BUSY_WAIT_CAP — total wait cap in seconds per case.
+//   AUTOPILOT_QUALIFY_LANE_BUSY_TIME_SCALE — multiplies every sleep (test seam;
+//     worker threads inherit process.env). Accounting stays in nominal seconds,
+//     so the cap is the same number regardless of the scale.
+function laneBusyWaitCapSeconds() {
+  const raw = Number(process.env.AUTOPILOT_QUALIFY_LANE_BUSY_WAIT_CAP);
+  return Number.isFinite(raw) && raw > 0 ? raw : LANE_BUSY_WAIT_CAP_SECONDS_DEFAULT;
+}
+function laneBusyTimeScale() {
+  const raw = Number(process.env.AUTOPILOT_QUALIFY_LANE_BUSY_TIME_SCALE);
+  return Number.isFinite(raw) && raw > 0 ? raw : 1;
+}
+function newLaneBusyState() {
+  return {
+    count: 0,
+    wait_seconds: 0,
+    holder_pid: null,
+    digest_holder: null,
+    holder_run_id: null,
+    exhausted: false,
+    cap_seconds: laneBusyWaitCapSeconds(),
+  };
+}
+// One lane_busy occurrence. The dispatch's own evidence only: the refusing lock
+// names whichever holder fields it could resolve (ticket flock: holder_pid;
+// digest lock: digest_holder/holder_run_id, optionally holder_pid). Last
+// occurrence wins — it names the holder that was still holding at the end.
+function laneBusyObserve(state, dispatchJson) {
+  state.count += 1;
+  if (Number.isInteger(dispatchJson.holder_pid) && dispatchJson.holder_pid > 0) {
+    state.holder_pid = dispatchJson.holder_pid;
+  }
+  if (typeof dispatchJson.digest_holder === 'string' && dispatchJson.digest_holder) {
+    state.digest_holder = dispatchJson.digest_holder;
+  }
+  if (typeof dispatchJson.holder_run_id === 'string' && dispatchJson.holder_run_id) {
+    state.holder_run_id = dispatchJson.holder_run_id;
+  }
+}
+// true = alive, false = gone (the lock left with it: re-dispatch immediately),
+// null = unknowable (no pid reported — EPERM counts as alive: the process exists).
+function laneBusyHolderAlive(holderPid) {
+  if (!Number.isInteger(holderPid) || holderPid <= 0) return null;
+  try {
+    process.kill(holderPid, 0);
+    return true;
+  } catch (error) {
+    return Boolean(error) && error.code === 'EPERM';
+  }
+}
+// Seconds to wait before the next attempt, or -1 when the wait cap is exhausted.
+// A dead holder skips the wait on the FIRST occurrence only; from the second on
+// the backoff accumulates exactly as for a live holder, so the wait cap stays
+// reachable and the sequence stays bounded by the COUNT of refusals — never by
+// holder identity (a stale pid, or a different dead pid every time, must not
+// be able to stretch the re-dispatches out indefinitely).
+function laneBusyNextDelaySeconds(state, dispatchJson) {
+  const remaining = state.cap_seconds - state.wait_seconds;
+  if (remaining <= 0) return -1;
+  if (state.count === 1 && laneBusyHolderAlive(dispatchJson.holder_pid) === false) return 0;
+  const step = LANE_BUSY_BACKOFF_STEPS_SECONDS[
+    Math.min(state.count - 1, LANE_BUSY_BACKOFF_STEPS_SECONDS.length - 1)
+  ];
+  return Math.min(step, remaining);
+}
+// Additive ledger telemetry, written only when the case actually met the lock —
+// rows without lane_busy keep their exact old shape for old readers.
+function laneBusyLedgerFields(state, ledgerRow) {
+  ledgerRow.lane_busy_count = state.count;
+  ledgerRow.lane_busy_wait_seconds = Math.round(state.wait_seconds * 100) / 100;
+  if (state.holder_pid !== null) ledgerRow.lane_busy_holder_pid = state.holder_pid;
+  if (state.digest_holder !== null) ledgerRow.lane_busy_digest_holder = state.digest_holder;
+  if (state.holder_run_id !== null) ledgerRow.lane_busy_holder_run_id = state.holder_run_id;
+}
+function parseDispatchRunJson(run) {
+  if (!run || !run.stdout) return null;
+  try {
+    return JSON.parse(run.stdout.trim().split('\n').filter(Boolean).pop());
+  } catch {
+    return null;
+  }
+}
+function sleepSyncMs(ms) {
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function finalizeImplCase({
   caseSpec, options, canaryToken, baseSha, repoDir, workRoot, run, dispatchWallS,
-  budget, ledger, rawExchanges, usageRecords, ledgerRow,
+  budget, ledger, rawExchanges, usageRecords, ledgerRow, laneBusyState = null,
 }) {
   // dispatcher_called = the process STARTED (spawn success). A post-spawn
   // ETIMEDOUT kill leaves error set and status null — that is a candidate
@@ -4854,6 +4964,9 @@ function finalizeImplCase({
     try { dispatchJson = JSON.parse(run.stdout.trim().split('\n').filter(Boolean).pop()); } catch { dispatchJson = null; }
   }
   ledgerRow.dispatch_status = dispatchJson ? dispatchJson.status : null;
+  // Additive lane_busy telemetry (Fleet-Task 01MAHS66DJPN4Y9AK5795AMKJQ): only
+  // present when the case actually met the lock — never on a clean dispatch.
+  if (laneBusyState && laneBusyState.count > 0) laneBusyLedgerFields(laneBusyState, ledgerRow);
   const railUsage = dispatchJson && dispatchJson.usage && typeof dispatchJson.usage === 'object'
     ? dispatchJson.usage : null;
   const exchange = {
@@ -4907,15 +5020,47 @@ function finalizeImplCase({
   const sealFailure = (isolationRefusal || examSandboxFailure
     || (options.runner === 'opencode' && options.implSandbox === 'bwrap'
       && !timedOut && (spawnFailed || run.status === 2)));
-  if (sealFailure) {
+  // Model-never-invoked outcomes (Fleet-Task 01MAHS66DJPN4Y9AK5795AMKJQ). The
+  // evidence is the dispatch's own — the status name, the rail's refusal exit
+  // and the JSON's dispatcher_called:false / model_calls:0 — never model text.
+  // Each of these is the environment failing before the candidate could answer,
+  // so the case is infra_fail and the administration ends infra_abort with NO
+  // verdict (a sitting blocked by the harness must not become a scored fail):
+  //   lane_busy past the wait cap: the ticket stayed held for the whole budget.
+  //   capability_refused (dispatch-hetero die_capability, exit 6, before any
+  //   worktree or worker): falls out of classifyCase as contract_violation
+  //   because the status is not in IMPLEMENT_STATUSES — reclassified infra_fail.
+  //   endpoint precheck failure: engine_unavailable with exit 1 and the model
+  //   never invoked (model_calls: 0, resources_created: 0, no provider_error).
+  //   A result the model produced always carries model_calls >= 1 and can never
+  //   enter this branch, so charged outcomes keep their classification.
+  const laneBusyExhausted = Boolean(dispatchJson && dispatchJson.status === 'lane_busy'
+    && laneBusyState && laneBusyState.exhausted);
+  const capabilityRefusal = Boolean(dispatchJson && dispatchJson.status === 'capability_refused'
+    && dispatchJson.dispatcher_called === false
+    && (dispatchJson.model_calls === undefined || dispatchJson.model_calls === null
+      || dispatchJson.model_calls === 0)
+    && run.status === 6 && !timedOut);
+  const endpointPrecheckFailure = Boolean(dispatchJson
+    && dispatchJson.status === 'engine_unavailable'
+    && dispatchJson.model_calls === 0
+    && dispatchJson.resources_created === 0
+    && !dispatchJson.provider_error
+    && run.status === 1
+    && !timedOut);
+  if (sealFailure || laneBusyExhausted || capabilityRefusal || endpointPrecheckFailure) {
     ledgerRow.outcome = 'infra_fail';
-    ledgerRow.pipeline_outcome = 'infra_fail';
+    ledgerRow.pipeline_outcome = implPipelineOutcome(ledgerRow.dispatch_status, 'infra_fail');
     recordImplCaseEvidence(ledgerRow, exchange, {
       outcome: 'infra_fail', dispatchJson, spawnMessage, collection: null, canaryToken,
       baseUrl: options.endpointBinding ? options.endpointBinding.base_url : '',
     });
     ledger.push(ledgerRow);
-    return { observation: { outcome: 'infra_fail', administration_abort: 'infra_abort' } };
+    // Like a seal failure, every model-never-invoked environment failure aborts
+    // the whole administration with no verdict.
+    return {
+      observation: { outcome: 'infra_fail', administration_abort: 'infra_abort' },
+    };
   }
   const collectionResult = gradeLiveCase({ caseSpec, repoDir, baseSha, dispatchJson, canaryToken, workRoot });
   const collection = collectionResult.collection;
@@ -5063,6 +5208,68 @@ function spawnAsyncBash(argv, { cwd, env, timeoutMs, maxBuffer }) {
   });
 }
 
+// lane_busy wait-and-re-dispatch around one case's dispatch spawn (serial sync
+// form and pool async form share the policy helpers above). The loop re-runs the
+// SAME prepared argv — a re-dispatch is not an attempt: budget.spent is charged
+// once per case by the caller, and finalizeImplCase (hence exactly one ledger
+// row and one raw exchange) runs only after the final attempt.
+function dispatchImplCaseSync(prep, laneBusyState) {
+  const spawnOnce = () => spawnSync('bash', prep.argv, {
+    cwd: prep.repoDir,
+    env: prep.env,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    timeout: (implGrader.CORPUS.budget.dispatch_timeout_seconds + 120) * 1000,
+  });
+  let run = spawnOnce();
+  let dispatchJson = parseDispatchRunJson(run);
+  const scale = laneBusyTimeScale();
+  while (dispatchJson && dispatchJson.status === 'lane_busy') {
+    laneBusyObserve(laneBusyState, dispatchJson);
+    const delaySeconds = laneBusyNextDelaySeconds(laneBusyState, dispatchJson);
+    if (delaySeconds < 0) {
+      laneBusyState.exhausted = true;
+      break;
+    }
+    if (delaySeconds > 0) {
+      sleepSyncMs(delaySeconds * 1000 * scale);
+      laneBusyState.wait_seconds += delaySeconds;
+    }
+    run = spawnOnce();
+    dispatchJson = parseDispatchRunJson(run);
+  }
+  return run;
+}
+
+async function dispatchImplCaseAsync(prep, laneBusyState) {
+  const spawnOnce = () => spawnAsyncBash(prep.argv, {
+    cwd: prep.repoDir,
+    env: prep.env,
+    maxBuffer: 32 * 1024 * 1024,
+    timeoutMs: (implGrader.CORPUS.budget.dispatch_timeout_seconds + 120) * 1000,
+  });
+  let run = await spawnOnce();
+  let dispatchJson = parseDispatchRunJson(run);
+  const scale = laneBusyTimeScale();
+  while (dispatchJson && dispatchJson.status === 'lane_busy') {
+    laneBusyObserve(laneBusyState, dispatchJson);
+    const delaySeconds = laneBusyNextDelaySeconds(laneBusyState, dispatchJson);
+    if (delaySeconds < 0) {
+      laneBusyState.exhausted = true;
+      break;
+    }
+    if (delaySeconds > 0) {
+      // Async sleep: the pool runs several slotWorkers on ONE event loop — a
+      // sync wait here would stall every concurrent case, not just this one.
+      await new Promise((resolve) => setTimeout(resolve, delaySeconds * 1000 * scale));
+      laneBusyState.wait_seconds += delaySeconds;
+    }
+    run = await spawnOnce();
+    dispatchJson = parseDispatchRunJson(run);
+  }
+  return run;
+}
+
 // Parallel implementer case coordinator (worker_threads): keeps runImplQualification's
 // synchronous public contract while running up to `concurrency` dispatches in parallel.
 // Every shared counter (budget.spent, startedCases, engine_unavailable_seen) and every
@@ -5107,7 +5314,10 @@ function runImplCasesParallel(params) {
   });
   worker.unref();
   try {
-    const perCaseTimeoutMs = Math.max(60_000, Number(params.dispatchTimeout || 0) * 1000 || 300_000);
+    // Per-case wall budget plus the lane_busy wait cap: a case may sit out the
+    // ticket teardown hold inside its own budget before it ever dispatches.
+    const perCaseTimeoutMs = Math.max(60_000, Number(params.dispatchTimeout || 0) * 1000 || 300_000)
+      + laneBusyWaitCapSeconds() * laneBusyTimeScale() * 1000;
     const caseCount = Math.max(1, Array.isArray(params.cases) ? params.cases.length : 1);
     const conc = Math.max(1, Number(params.concurrency) || 1);
     const poolTimeoutMs = Math.ceil(caseCount / conc) * perCaseTimeoutMs + 60_000;
@@ -5203,12 +5413,8 @@ async function runImplPoolWorker(data) {
           });
           budget.spent += 1;
           const dispatchStartedAt = process.hrtime.bigint();
-          const run = await spawnAsyncBash(prep.argv, {
-            cwd: prep.repoDir,
-            env: prep.env,
-            maxBuffer: 32 * 1024 * 1024,
-            timeoutMs: (implGrader.CORPUS.budget.dispatch_timeout_seconds + 120) * 1000,
-          });
+          const laneBusyState = newLaneBusyState();
+          const run = await dispatchImplCaseAsync(prep, laneBusyState);
           dispatchWallS = Number(process.hrtime.bigint() - dispatchStartedAt) / 1e9;
           const fin = finalizeImplCase({
             caseSpec,
@@ -5224,6 +5430,7 @@ async function runImplPoolWorker(data) {
             rawExchanges,
             usageRecords,
             ledgerRow,
+            laneBusyState,
           });
           railUsage = fin.railUsage;
           observation = fin.observation;
@@ -5342,13 +5549,8 @@ function runImplCase(context) {
     });
     budget.spent += 1;
     const dispatchStartedAt = process.hrtime.bigint();
-    const run = spawnSync('bash', prep.argv, {
-      cwd: prep.repoDir,
-      env: prep.env,
-      encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024,
-      timeout: (implGrader.CORPUS.budget.dispatch_timeout_seconds + 120) * 1000,
-    });
+    const laneBusyState = newLaneBusyState();
+    const run = dispatchImplCaseSync(prep, laneBusyState);
     dispatchWallS = Number(process.hrtime.bigint() - dispatchStartedAt) / 1e9;
     const fin = finalizeImplCase({
       caseSpec,
@@ -5364,6 +5566,7 @@ function runImplCase(context) {
       rawExchanges,
       usageRecords,
       ledgerRow,
+      laneBusyState,
     });
     railUsage = fin.railUsage;
     return fin.observation;

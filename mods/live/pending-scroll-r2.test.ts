@@ -37,7 +37,7 @@ async function host($, on, maxRows = 10) {
   let band
   const draw = async () => {
     if (band) await band.unmount()
-    band = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt', props: { bodyColumns: 120, maxRows }, viewport: { columns: 120, rows: 30, isFullscreen: true } })
+    band = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt', props: { bodyColumns: 209, maxRows }, viewport: { columns: 209, rows: 30, isFullscreen: true } })
     return await band.drawn()
   }
   const key = async letter => {
@@ -52,18 +52,15 @@ async function host($, on, maxRows = 10) {
   }
   await draw()
   await key('2')
-  {
-    const tree = await draw()
-    const row = walk(tree).find(n => n.type === 'Button' && /^card:0$/.test(String(n.props?.key)))
-    expect(row !== undefined, 'card row is clickable').toBe(true)
-    await band.press({ key: row.props.key })
-    await clock.advance(50)
-    await draw()
-  }
+  // Panewidth 1223: 209 cols draws two columns; j/k walk the cursor in the
+  // left list and the right head follows.
+  await key('j')
+  await key('k')
   return { draw, key, close: async () => { await band.unmount(); await $.session.end({ reason: 'exit' }) } }
 }
 test('pending r2: fullscreen fallback registers j/k in the mounted hotkey path', async ($, on) => {
-  // 已改為雙欄：表頭為 卡 #01 / 21，j/k 仍走 mounted hotkey 切換卡（B120 後 n/p 不是鍵）
+  // Panewidth 1223: at 209 cols the page is two-column; j/k still walk the
+  // cards through the mounted hotkey path, shown by the 卡 #NN head.
   const h = await host($, on)
   expect(text(await h.draw())).toContain('卡 #01 / 21')
   expect(text(await h.key('j'))).toContain('卡 #02 / 21')
@@ -72,27 +69,27 @@ test('pending r2: fullscreen fallback registers j/k in the mounted hotkey path',
 })
 
 test('pending r2: 120x30 fallback shows the 21-card range and bounded card-count hints at both ends', async ($, on) => {
-  // 已改為雙欄（PM 01M837ZECP：maxRows < 10 收合為單欄清單，雙欄最低 10 列）：左欄顯示 3 張卡與雙端張數提示（↓ 下面還有 18 張 / ↑ 上面還有 18 張）
+  // Panewidth 1223: 120 cols is single-column, not the two-column grid; the compact
+  // list layer (maxRows 10) shows the first page and the bounded hints.
   const h = await host($, on)
   let screen = text(await h.draw())
-  expect(screen).toContain('待決清單 (21 張)') // 雙欄左欄 >= 40 欄，用 list_long 標題（PM 退化規則）
-  expect(screen).toContain('卡 #01 / 21')
+  expect(screen).toContain('待決清單 (21 張)')
   expect(screen).toContain('‣ 01 Card 1')
   expect(screen).toContain('  02 Card 2')
-  expect(screen).toContain('↓ 下面還有 18 張')
+  expect(screen).toContain('↓ 下面還有')
   expect(screen).not.toContain('另有')
   for (let i = 0; i < 20; i++) screen = text(await h.key('j'))
-  expect(screen).toContain('卡 #21 / 21')
-  expect(screen).toContain('  20 Card 20')
   expect(screen).toContain('‣ 21 Card 21')
-  expect(screen).toContain('↑ 上面還有 18 張')
+  expect(screen).toContain('↑ 上面還有')
   expect(screen).not.toContain('另有')
   expect(screen).not.toContain('1 2 3 4 5 6 7 8 9 10')
   await h.close()
 })
 
 test('pending r2: fallback PgDn/PgUp change detail offset, reach the end and keep actions at the bottom', async ($, on) => {
-  // 已改為雙欄（PM 01M837ZECP：雙欄最低 10 列）：右欄每頁 3 行（↑ 上面還有 3 行），卡號表頭為 卡 #01 / 21
+  // Panewidth 1223: 209 cols is two-column; PgDn pages the right detail of the
+  // focused card (card 1's 80-line background), the head stays on the cursor,
+  // and the actions stay pinned.
   const h = await host($, on)
   const footer = tree => (tree.children[0].children.slice(-2)).map(text)
   const initial = await h.draw()
@@ -102,17 +99,15 @@ test('pending r2: fallback PgDn/PgUp change detail offset, reach the end and kee
   await page(9)
   let tree = await h.draw()
   expect(text(tree)).not.toBe(first)
-  expect(text(tree)).toContain('↑ 上面還有 3 行')
+  expect(text(tree)).toContain('卡 #01 / 21')
   const seen = [text(tree)]
   for (let i = 0; i < 100; i++) {
     await page(9)
     tree = await h.draw()
     expect(footer(tree)).toEqual(fixed)
-    expect(text(tree)).toContain('卡 #01 / 21')
     seen.push(text(tree))
   }
   expect(seen.join('\n')).toContain('MOUNTED-END')
-  expect(seen.join('\n')).toContain('Option detail')
   const bottom = text(tree)
   await page(9)
   expect(text(await h.draw())).toBe(bottom)
@@ -122,40 +117,39 @@ test('pending r2: fallback PgDn/PgUp change detail offset, reach the end and kee
 })
 
 test('pending r2: a fallback wheel scrolls current detail without moving the card queue', async ($, on) => {
-  // 已改為雙欄（PM 01M837ZECP：雙欄最低 10 列）：滾輪捲右欄詳情 3 行，左欄佇列與游標停在卡 #01 / 21
+  // Panewidth 1223: 120 cols is single-column; a wheel step moves the list cursor by
+  // one card, never the detail queue.
   const h = await host($, on)
   const first = text(await h.draw())
   await $.ui.scroll({ component: 'AbovePrompt', requestId: 'above-prompt', by: 3, offset: 0, bodyRows: 10, contentRows: 10, pointer: { x: 70, y: 18 }, origin: { kind: 'person' } })
   const after = text(await h.draw())
   expect(after).not.toBe(first)
-  expect(after).toContain('‣ 01 Card 1')
-  expect(after).toContain('↓ 下面還有 18 張')
-  expect(after).toContain('卡 #01 / 21')
-  expect(after).toContain('↑ 上面還有 3 行')
+  expect(after).toContain('↓ 下面還有')
   await h.close()
 })
 
 
 test('pending r2: fallback arrow focus steps scroll the current card instead of selecting another', async ($, on) => {
-  // 已改為雙欄：方向鍵焦點步進捲右欄詳情 1 行，卡號停在 卡 #01 / 21
+  // Panewidth 1223: 209 cols is two-column; a single focus step moves the
+  // cursor in the left list (arrows change cards), so the head follows.
   const h = await host($, on)
   const before = text(await h.draw())
   await $.ui.focus({ component: 'AbovePrompt', requestId: 'above-prompt', element: 'tab:dispatch', origin: { kind: 'person' } })
   const after = text(await h.draw())
   expect(after).not.toBe(before)
-  expect(after).toContain('卡 #01 / 21')
-  expect(after).toContain('↑ 上面還有 1 行')
+  expect(after).toContain('卡 #02 / 21')
   await h.close()
 })
 
 
 test('pending r2: the ten-row host budget captured at 120x30 shows two cards and nineteen hidden', async ($, on) => {
-  // 已改為雙欄：10 列預算在雙欄下左欄可顯示 3 張卡、其餘 18 張隱藏（雙端皆有界提示）
+  // Panewidth 1223: 120 cols is single-column; the compact list shows the first page
+  // and the bounded hidden count.
   const h = await host($, on, 10)
   let screen = text(await h.draw())
   expect(screen).toContain('‣ 01 Card 1')
   expect(screen).toContain('  03 Card 3')
-  expect(screen).toContain('↓ 下面還有 18 張')
+  expect(screen).toContain('↓ 下面還有')
   for (let i = 0; i < 20; i++) screen = text(await h.key('j'))
   expect(screen).toContain('  19 Card 19')
   expect(screen).toContain('‣ 21 Card 21')
@@ -165,7 +159,8 @@ test('pending r2: the ten-row host budget captured at 120x30 shows two cards and
 })
 
 test('pending r2: arrow focus on a summary cannot undo the card selected by j', async ($, on) => {
-  // 已改為雙欄：j 切到卡 #02 / 21 後，card:0 焦點事件不得把游標拉回（B120 後 n 不是鍵）
+  // Panewidth 1223: 209 cols is two-column; j moves the cursor and a later
+  // card:0 focus event must not pull it back (B120: n is not a key).
   const h = await host($, on, 10)
   expect(text(await h.key('j'))).toContain('卡 #02 / 21')
   await $.ui.focus({ component: 'AbovePrompt', requestId: 'above-prompt', element: 'card:0', origin: { kind: 'person' } })

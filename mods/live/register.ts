@@ -103,7 +103,7 @@ import { wideHelp } from './wide/help'
 import type { KeyAction } from './pages/keys'
 import { decideReduce, LIST_LAYER_CLEAR, NO_NAV, v74Pool, isMergedLayout } from './pages/decide'
 import type { DecideNav } from './pages/decide'
-import { STRIP_SPLIT_COLS, decideLayoutMode, decideListMode } from './pages/layout'
+import { STRIP_SPLIT_COLS, decideLayoutMode, decideListMode, decideTwoColumnNav } from './pages/layout'
 import type { DecideLayoutMode } from './pages/layout'
 import { SEATS_TIMEOUT_MS, seatQuota, v74PmCounts } from './pages/now'
 import { PAGES, EXTRA_PAGES } from './pages/index'
@@ -152,6 +152,18 @@ let petText: string | null = null // `Name Lv.N` from codeforge's pet.json, read
 let paneTab: PaneTab = 'now'
 let panePage: PageId = 'now'
 let cursorCardId: string | null = null // the card the cursor stands on; inserts ahead of it move the index, not the card
+// Panefix1224: the id of the card the cursor stood on when it was withdrawn under the two-column
+// draw. Until the user walks to another card (↑↓/j/k) or clicks one, a/b/c, m and Enter do
+// nothing (decideReduce blocks them on nav.anchorGone) and the page names it — the card under
+// the cursor is the neighbour the user never chose to answer. Single column keeps the
+// list-fallback protection. Cleared only by that user action, or when the withdrawn card itself
+// comes back into the list (a poll re-render never lifts the guard on its own).
+let anchorGoneId: string | null = null
+// Panefix2: the id of the card that left the two-column draw because the user answered it
+// themselves (it is in decideState.sent). Not a guard — the keys stay live — the page only
+// says 上一張已送出 until the user walks to another card. Cleared by the same user action,
+// or when the sent card itself comes back (undo window).
+let anchorSentId: string | null = null
 let navRestored = false // saveNav is a no-op until startLive has finished restoring
 let navWritten = '' // last string handed to the store; a same snapshot does not write again
 // the Fleet tab's feed (fleet.ts): `fleet tasks --tree --json`, kicked on every tick and when the Fleet tab is drawn. The TTL inside the feed keeps the runs 30 s apart.
@@ -341,12 +353,32 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
     const ids = decide.map(c => c.id)
     const fleetCards = decideFeed.cards()
     if (cursorCardId !== null && ids.indexOf(cursorCardId) >= 0) {
+      if (cursorCardId === anchorGoneId) anchorGoneId = null // the withdrawn card itself is back: the guard lifts
+      if (cursorCardId === anchorSentId) anchorSentId = null // the sent card came back (undo window): the note is stale
       decideLocal = { ...decideLocal, cursor: followCard(ids, cursorCardId, decideLocal.cursor) }
       if (fleetCards !== null && fleetCards.some(c => c.id === cursorCardId)) anchorSeenInFleet = cursorCardId
     } else if (cursorCardId !== null && !durableStoreKnown && anchorSeenInFleet !== cursorCardId) {
       // store was not read: keep anchor, cursor and draft
     } else {
       if (cursorCardId !== null) {
+        // Panefix1224: in the two-column draw the withdrawn card would silently hand the right
+        // column to the neighbour — record it and let the keys guard until the user re-picks.
+        // Panefix2: the judgment counts the card that just left (ids.length + 1), so a two-card
+        // draw that loses one keeps the guard — otherwise a/Enter would answer the remaining
+        // card the user never chose. A card the user sent themselves (decideState.sent) left
+        // for the best reason: no guard, the keys stay live and the page only says it.
+        // Panefix3: a narrow window is never two-column, so the judgment above missed the same
+        // withdrawal there (80/120 cols, or 200 cols too short) — one card left outside the
+        // wide band guards the same way.
+        const wasTwoCol = decideTwoColumnNav({ cols: decideCols, effMaxRows: decideMaxRows, cardCount: ids.length + 1, wide: bandWide })
+        const loneLeft = !bandWide && ids.length === 1
+        if ((wasTwoCol || loneLeft) && decideState.sent[cursorCardId] === undefined) {
+          anchorGoneId = cursorCardId
+          anchorSentId = null
+        } else {
+          anchorGoneId = null
+          anchorSentId = wasTwoCol ? cursorCardId : null
+        }
         clearCardLayer()
         decideLocal = { ...decideLocal, opt: NO_NAV.opt, detailOffset: 0 }
       }
@@ -1800,6 +1832,9 @@ async function commitV74Send($: EngineInterface, st: DecideState, feed: readonly
   v74KeysHeld = v74KeysHeldNext(v74KeysHeld, { kind: 'sent' })
   void $.ui.invalidate('ui.render')
   await update($, DECIDE, s => ({ ...s, sent: next.sent }))
+  // Panefix2: the next draw reads decideState.sent to tell a self-sent card's departure from a
+  // withdrawal — sync the module copy now, before the redraw the invalidate just asked for.
+  decideSync({ ...st, sent: next.sent })
 }
 async function undoDecide($: EngineInterface, id: string): Promise<void> {
   await undoHold(undoDeps($, await $.clock.now()), id)
@@ -1831,6 +1866,9 @@ async function sendDecide($: EngineInterface, only: ReadonlySet<string>, preset?
       void $.clock.now().then(ts => appendSendLog((p) => $.fs.read(p), (p, t) => $.fs.write(p, t), getLiveBaseSeen(), { ts, event: 'post_refused', ids: failedIds, reason })).catch(() => undefined)
     },
   }, only)
+  // Panefix2: the next draw reads decideState.sent to tell a self-sent card's departure from a
+  // withdrawal — sync the module copy now, before the redraw the invalidate just asked for.
+  decideSync(await read($, DECIDE))
   const typed = submitSuccessor(snapshot === null ? [] : snapshot.pending.filter(d => !isStepCard(d)), ids)
   if (typed !== null) await decideAnswered($, typed) // a typed-only card is answered by sending it: the focus goes to its successor even though the send button is gone
 }
@@ -2342,9 +2380,15 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       const st = await read($, DECIDE)
       const v74 = await v74CtxOf($, true)
       if (k.kind === 'text_save' && (!decideLocal.textMode || (cursorCardId !== null && v74.decide?.[decideLocal.cursor]?.id !== cursorCardId))) return
+      // Panefix1224: walking to another card (↑↓/j/k) or clicking one lifts the withdrawn-card
+      // guard — the user has chosen what the cursor stands on. Every other key keeps it.
+      // Panefix2: e opens the card under the cursor, and opening it IS choosing it — the guard
+      // lifts there too (the sent-note lifts the same way).
+      if (anchorGoneId !== null && (k.kind === 'move' || k.kind === 'cursor' || k.kind === 'expand')) anchorGoneId = null
+      if (anchorSentId !== null && (k.kind === 'move' || k.kind === 'cursor')) anchorSentId = null
       // The focus path's cursor event names the card that already has the ▸. Applying it
       // after a move puts the cursor back. A later cursor event in the queue still runs.
-      const compactCollapsed = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: v74.decide?.length ?? 0, wide: bandWide })
+      const compactCollapsed = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: v74.decide?.length ?? 0, wide: bandWide, cols: decideCols })
       if (k.kind === 'cursor' && k.at === decideLocal.cursor && !compactCollapsed) {
         void v74Keylog($, {
           handler: 'frameKey', component: 'AbovePrompt', key: 'cursor', event: 'cursor',
@@ -2359,7 +2403,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       // Fleet 01M9X56WY2 (review F1): the stored nav never carries the feed's asks, but the reduce-side isMergedLayout gate of the
       // 待決/我問 tab switch reads nav.asks — feed it the same feed rows the screen (the render nav) and the key handlers use, so all
       // three honours of the merged column agree (without it the tab switch was dead at >= 160 cols with only open asks and no awaiting card).
-      const r = decideReduce({ ...st, ...decideLocal, asks: asksFeed.rows() ?? [] }, k, ctx, nowMs)
+      const r = decideReduce({ ...st, ...decideLocal, anchorGone: anchorGoneId !== null, asks: asksFeed.rows() ?? [] }, k, ctx, nowMs)
       const prevTab = decideLocal.tab
       decideLocal = { cursor: r.nav.cursor, folded: r.nav.folded, textMode: r.nav.textMode, textBuf: r.nav.textBuf, opt: r.nav.opt, detailOffset: r.nav.detailOffset, armed: r.nav.armed, snap: r.nav.snap, stale: r.nav.stale, style: r.nav.style, bgOpen: r.nav.bgOpen, compactExpanded: r.nav.compactExpanded === true, tab: r.nav.tab ?? 'card' } // Fleet 01M9X56WY2: 待決/我問 tab rides the reducer state
       if (decideLocal.tab !== prevTab) askPaneExpanded = false
@@ -2443,6 +2487,7 @@ export async function paneKey($: EngineInterface, key: string, over: { paneFocus
     askFocus: page === 'ask',
     askExpanded: page === 'ask' && askPaneExpanded,
     maxRows: page === 'decide' ? decideMaxRows : undefined,
+    cols: page === 'decide' ? decideCols : undefined,
     // Fleet 01M9X56WY2 (review F1): routeKey's 我問 key routing (j/k / Enter / Esc) honours the stored ask focus only while the merged
     // 待決/我問 column is drawn — the same isMergedLayout judgment the screen and the framed box use. When it is not drawn, the stored
     // 我問 tab is ignored (never cleared) and j/k / Enter drive the cards.
@@ -2465,6 +2510,9 @@ async function framePress($: EngineInterface, id: string): Promise<void> {
       // on the 我問 tab the send row expands / folds the focused ask (existing ask_expand), it does not send (Fleet 01M9X56WY2 review F1:
       // only while the merged column is drawn — isMergedLayout; below the width threshold it sends the card as usual)
       if (framePageId() === 'ask') { askPaneExpanded = !askPaneExpanded; void $.ui.invalidate('ui.render'); return }
+      // panefix1224: the withdrawn-card guard holds Enter too — the send row would answer the
+      // neighbour card the cursor fell back to. The next move / card click lifts the guard.
+      if (anchorGoneId !== null) { void $.ui.invalidate('ui.render'); return }
       await holdDecide($)
     }
     else if (/^decide:detail:\d+$/.test(id)) { decideLocal = { ...decideLocal, detailOffset: Number(id.slice('decide:detail:'.length)) } }
@@ -2911,7 +2959,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
       const decideCards = mergedDecide(bandNow)
       const height = Math.max(0, rows - 1) // total band height = height + 1 = the whole host allocation (operator 2026-11-29: no 28-row cap; host maxRows is the cap)
       const showBox = v74Open && height >= V74_FRAME_MIN
-      const listModeNow = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: decideCards?.length ?? 0, wide: bandWide })
+      const listModeNow = decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: decideCards?.length ?? 0, wide: bandWide, cols: decideCols })
       const cursorCard = decideCards !== null && decideCards.length > 0 ? decideCards[Math.max(0, Math.min(decideCards.length - 1, decideLocal.cursor))] : null
       const firstOpenCard = decideCards !== null && decideCards.length > 0
         ? decideCards.find(c => !isCardExpired(c, bandNow) && decideState.sent[c.id] === undefined) ?? decideCards[0]
@@ -3512,7 +3560,7 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
     folded, boxRows !== null ? null : e.props.scroll ?? null,
     { state: decideState, batch: decideBatch, now: decideNow, inputs: decideInputs, onPress: (id: string) => { void decidePress($, id) }, onNote: (key: string, value: string) => { void decideNote($, key, value) }, onKeep: (key: string, value: string) => { void decideKeep($, key, value) } },
     decideScroll, fleet, null,
-    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }),  view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(frameNow), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
+    legacy ? null : { pages: [...PAGES, ...EXTRA_PAGES], pageId: panePage, ...(!legacy ? { pendingScroll } : {}), onPage: (id: PageId) => { void panePagePress($, id) }, console: consoleSnap, meter: meterPack, others: fleet?.others ?? null, nowMs: frameNow, rows: boxRows ?? frameHeight(e.props.scroll?.bodyRows ?? 24, e.props.placement), ...((pageScroll[panePage] ?? 0) > 0 ? { scroll: pageScroll[panePage] } : {}), onScroll: (to: number) => { pageScroll[panePage] = to; void saveNav($); void $.ui.invalidate('ui.render') }, onWindow: (page: string, w: { from: number; max: number; room: number }) => { bodyWin = { page, ...w } }, ...(boxMaxRows === null ? {} : { maxRows: boxMaxRows }), bodyColumns: decideCols, ...(boxRows === null ? {} : { v74Box: true as const }),  view: pageView, ...(bandWide && boxRows === null ? { wide: { model: widePaneModel(frameNow), onKey: (k: string) => { void paneKey($, k) }, onPage: (n: number) => { void panePagePress($, V74_PAGES[n - 1] as PageId) } } } : {}), decide: { ...decideState, ...decideLocal, layoutMode: decideLayout, asks: askRowsRaw ?? [], askCursor: askPaneCursor, askExpanded: askPaneExpanded, ...(anchorGoneId !== null ? { anchorGone: true } : {}), ...(anchorSentId !== null ? { anchorSent: true } : {}) }, v74, ...(lightBg ? { lightBg: true } : {}), onPress: (id: string) => { void framePress($, id) }, onKey: (k: KeyAction) => { void frameKey($, k) }, onText: (v: string) => { void v74Keylog($, { handler: 'input', component: 'Input', element: 'v74-note', len: [...v].length, page: panePage, cursor: decideLocal.cursor, focusOwner: 'v74-note', noteOpen: true }); decideLocal = { ...decideLocal, textBuf: v }; void saveNav($); void $.ui.invalidate('ui.render') }, epoch, ...(pageNeedsSteps(panePage) ? { steps: validSteps(await readSteps($)) } : {}), ...(panePage === 'pet' ? { pet: petPanel } : {}), ...(panePage === 'room' ? { room: parseRoom((await readRoomText($)) ?? '') } : {}) },
   )
   if (boxRows === null) await probePane($, e as never, tree)
   return tree
@@ -3521,6 +3569,9 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
 const pendingScroll = { list: newScroll(), detail: newScroll(), cursor: '' }
 function scrollPendingPane($: EngineInterface, by: number, queue = false): void {
   const model = queue ? pendingScroll.list : pendingScroll.detail
+  // contentRows 0: every step is relative and clamps to one drawn window, so a PgDn walk
+  // passes through every window on the way down instead of jumping straight to the end
+  // (panefix1224: the host page size made PgDn a Home/End-sized move).
   applyScroll(model, { by, contentRows: 0 })
   void saveNav($)
   void $.ui.invalidate('ui.render')
@@ -3530,22 +3581,31 @@ function scrollPendingPane($: EngineInterface, by: number, queue = false): void 
 // open-card count, bandWide) — never a second copy of the rule. The card count is read from the
 // feed directly (the frame's last draw already used it, so it is present whenever the list is
 // on screen), which keeps a wheel / PgUp step synchronous with the draw that follows it.
-function decideListModeNow(): boolean {
+function decideCardCountNow(): number {
   const cards = mergeDecideCards(decideFeed.cards(), durableOpenCards)
-  const count = cards === null ? 0 : durableClosedIds.size === 0 ? cards.length : cards.filter(c => !durableClosedIds.has(c.id)).length
-  return decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: count, wide: bandWide })
+  return cards === null ? 0 : durableClosedIds.size === 0 ? cards.length : cards.filter(c => !durableClosedIds.has(c.id)).length
 }
-// One arrow / wheel / focus step on the decide page: in the list it walks the cards (a page-size
-// step jumps a drawn page); expanded it scrolls the open card's body. textMode never reaches here.
+function decideListModeNow(): boolean {
+  return decideListMode({ effMaxRows: decideMaxRows, compactExpanded: decideLocal.compactExpanded, cardCount: decideCardCountNow(), wide: bandWide, cols: decideCols })
+}
+// One arrow / wheel / focus step on the decide page: in the list it walks the cards (a wheel notch
+// is one card, a step as long as the event's own bodyRows is a page); expanded it scrolls the open
+// card's body. textMode never reaches here.
 // The list judgment is decideListModeNow alone: the dual-column layout also fills pendingScroll.list,
 // so that state says nothing about whether the compact list is the thing on screen.
 // In the list a wheel notch is one card however many rows the host counts for it (a notch can be 3):
 // only an event whose |by| reaches its own bodyRows is a page (PgUp / PgDn sent as ui.scroll); an
 // event with no bodyRows is one card.
+// Panewidth 1223: at >= DECIDE_THREE_MIN_COLS (and tall enough for the pair) the two-column
+// draw is on screen, so a single-row step walks the cards — the same width judgment keys.ts
+// routeKey applies. A page step (and a wider by) scrolls the right body. Panefix1224: the
+// judgment is decideTwoColumnNav — at least two cards (a lone card's arrows scroll the body)
+// and never the wide band — the same function keys.ts and the frame hint apply.
 function decideArrowStep($: EngineInterface, by: number, bodyRows?: number): void {
   if (by === 0) return
   const page = typeof bodyRows === 'number' && bodyRows > 0 && Math.abs(by) >= bodyRows
   if (decideListModeNow()) void frameKey($, page ? { kind: 'movePage', by: by > 0 ? 1 : -1 } : { kind: 'move', by: by > 0 ? 1 : -1 })
+  else if (Math.abs(by) <= 1 && decideTwoColumnNav({ cols: decideCols, effMaxRows: decideMaxRows, cardCount: decideCardCountNow(), wide: bandWide })) void frameKey($, { kind: 'move', by: by > 0 ? 1 : -1 })
   else scrollPendingPane($, by)
 }
 const decideScroll = newScroll()

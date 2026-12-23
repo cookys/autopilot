@@ -309,7 +309,10 @@ test('decide tab: at 209 columns the page draws two columns with a 待決/我問
   await h.key('2')
   const shown = await h.shown()
   expect(shown, 'inner tab row gone').not.toContain('待決 我問  t 切換')
-  expect(shown, 'bottom tab 我問').toContain('我問')
+  // Panewidth 1223: the frame narrows to the drawn columns (~131), so the
+  // bottom tab row falls back to digits; the active tab keeps its name and
+  // 我問 stays reachable by its digit t.
+  expect(shown, 'active bottom tab keeps its name').toContain('2 待決')
   expect(shown, 'column separator').toContain('│')
   expect(shown, 'focused card detail on the 待決 tab').toContain('Question for keep-1?')
   await h.close()

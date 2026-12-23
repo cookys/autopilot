@@ -446,16 +446,19 @@ test('v74 boxed decide scrolls card detail on ArrowDown/PageDown and resets on j
     v74: { decide: cards, nav: { cursor: curNav.cursor, picks: {}, notes: {}, noteMode: false } },
   } as never, { topAnchor: true }).map(text)
 
+  // Panewidth 1223: at 120 the page is single-column (renderBoxC), so the scroll
+  // assertions below run on the single-card draw: arrows scroll the open card's body
+  // and the count head reads 第 1 張 instead of 卡 #01.
   let curNav = nav({ cursor: 0 })
   let out = draw(curNav)
-  expect(out.join('\n')).toContain('卡 #01 / 2')
+  expect(out.join('\n')).toContain('第 1 張，共 2 張')
   expect(out.join('\n')).toContain('還有')
 
   // ArrowDown scrolls detail, card stays 1
   applyScroll(pendingScroll.detail, { by: 1, contentRows: 0 })
   out = draw(curNav)
   expect(pendingScroll.detail.offset).toBe(1)
-  expect(out.join('\n')).toContain('卡 #01 / 2')
+  expect(out.join('\n')).toContain('第 1 張，共 2 張')
 
   // PageDown scrolls by room
   const beforePg = pendingScroll.detail.offset
@@ -486,7 +489,7 @@ test('v74 boxed decide scrolls card detail on ArrowDown/PageDown and resets on j
   } as never, nowMs).nav
   expect(curNav.cursor).toBe(1)
   out = draw(curNav)
-  expect(out.join('\n')).toContain('卡 #02 / 2')
+  expect(out.join('\n')).toContain('第 2 張，共 2 張')
   expect(pendingScroll.detail.offset).toBe(0)
 })
 
@@ -587,9 +590,15 @@ test('awaiting block: the dual columns keep one separator column and the options
     expect(texts.join('\n'), where + ': an option is visible').toContain('可以合併')
     expect(framed.every(r => r.reduce((w, s) => w + displayWidth(s.text), 0) <= cols), where + ': no row wider than the pane').toBe(true)
     if (cols >= 120) {
-      const seps = texts.filter(x => x.includes('│')).map(x => displayWidth(x.slice(0, x.indexOf('│'))))
-      expect(seps.length, where + ': the dual columns are drawn').toBeGreaterThan(3)
-      expect(new Set(seps).size, where + ': one separator column').toBe(1)
+      // Panewidth 1223: only >=160 draws the two-column separator; at 120 the page is
+      // single-column, so the separator assertion applies to 209 only.
+      if (cols >= 160) {
+        const seps = texts.filter(x => x.includes('│')).map(x => displayWidth(x.slice(0, x.indexOf('│'))))
+        expect(seps.length, where + ': the two columns are drawn').toBeGreaterThan(3)
+        expect(new Set(seps).size, where + ': one separator column').toBe(1)
+      } else {
+        expect(texts.some(x => x.includes('│')), where + ': single column draws no separator').toBe(false)
+      }
     }
   }
 })
@@ -631,11 +640,11 @@ test('awaiting block: docked two-column list, 120x40 host box (13 rows), 17 rows
   }
 })
 
-// Fleet 01M9X56WY2 (2026-12-15): at ≥160 columns the host box is two columns — left 40 (the card list) and the
-// merged column that takes everything the left leaves, led by the 待決/我問 tab row (the t key switches): the
-// 待決 tab holds the card detail with 等你動手 docked at the bottom, the 我問 tab holds the ask list. Below 160
-// the dual layout stays exactly as before. The separator must land in the same display column on every grid row.
-test('two columns + tabs (≥160 cols): the separator sits at 41 on every grid row, the tab row leads the merged column, and the 我問 tab lists the asks; 159 stays dual', () => {
+// Fleet 01M9X56WY2 (2026-12-15): at ≥160 columns the host box is two columns — left sized
+// to the widest card row (panewidth 1223: 34..70) and the right column capped at 90; below
+// 160 the page is single-column (renderBoxC). The separator must land in the same display
+// column on every grid row.
+test('two columns (≥160 cols): the separator sits in one column on every grid row, left column 34..70; 159 is single-column', () => {
   const cards = Array.from({ length: 3 }, (_, i) => ({ id: 'd-3c' + i, title: '合併計畫 ' + i, question: '要不要合併這一輪的修正？', background: i === 0 ? '第 01 行：背景說明。\n第 02 行：更多背景，讓右欄有內容可捲。' : null, options: [{ label: '可以合併', detail: '', recommended: true }, { label: '先不要', detail: '', recommended: false }] }))
   const aw = [{ id: 'd-aw01', title: '插電', question: '插電？', operator_steps: ['到機櫃把第二槽電源線插好', '回到這張卡按完成'] }]
   const asks = [
@@ -652,8 +661,11 @@ test('two columns + tabs (≥160 cols): the separator sits at 41 on every grid r
     expect(body.every(r => r.reduce((w, s) => w + displayWidth(s.text), 0) <= cols), where + ': no row wider than the pane').toBe(true)
     const grid = texts.filter(x => x.includes('│'))
     expect(grid.length > 5, where + ': the grid is drawn on the head, the rule and every body row').toBe(true)
+    const sepW = displayWidth(grid[0].slice(0, grid[0].indexOf('│')))
+    expect(sepW - 1, where + ': left column within 34..70').toBeGreaterThanOrEqual(34)
+    expect(sepW - 1, where + ': left column within 34..70').toBeLessThanOrEqual(70)
     for (const x of grid) {
-      expect(displayWidth(x.slice(0, x.indexOf('│'))), where + ': left column 40 + 1 space').toBe(41)
+      expect(displayWidth(x.slice(0, x.indexOf('│'))), where + ': separator in one column').toBe(sepW)
       expect(x.indexOf('│', x.indexOf('│') + 1), where + ': exactly one separator').toBe(-1)
     }
     const flat = texts.join('\n')
@@ -667,8 +679,8 @@ test('two columns + tabs (≥160 cols): the separator sits at 41 on every grid r
   const ctx = { live: null, console: null, size: { cols: 159, rows: 30 }, t, nowMs: stamp, box: true, maxRows: 30, decide: { ...NO_NAV, picks: {}, notes: {}, asks }, v74: { decide: cards, awaiting: aw, pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
   const texts = decidePage.render(ctx).body.map(r => r.map(s => s.text).join(''))
   const grid = texts.filter(x => x.includes('│'))
-  expect(grid.length > 5, '159x30: the dual columns are still drawn').toBe(true)
-  for (const x of grid) expect(x.indexOf('│', x.indexOf('│') + 1), '159x30: below 160 the layout stays two columns').toBe(-1)
+  expect(grid.length, '159x30: below 160 the single-column draw has no grid').toBe(0)
+  expect(texts.join('\n'), '159x30: single-column head').toContain('第 1 張，共 3 張')
 })
 
 // Review F2 (autopilot, PM 01M8KBE3): when the first 等你動手 card has many steps and the column is short, 我問 must

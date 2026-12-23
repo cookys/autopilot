@@ -15,7 +15,7 @@ import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
 import { PAGES } from './index'
 import { ageUnit } from './now'
-import { PAGE_KEYS, STRIP_SPLIT_COLS, TINY_FRAME_ROWS, V74_STRIP_ORDER, actionRows, decideFullWidth, decideLayoutMode, decideListMode } from './layout'
+import { PAGE_KEYS, STRIP_SPLIT_COLS, TINY_FRAME_ROWS, V74_STRIP_ORDER, actionRows, decideBackToList, decideFullWidth, decideLayoutMode, decideListMode, decideTwoColumnNav } from './layout'
 import type { DecideLayoutMode } from './layout'
 import { V74_KEY } from '../v74/contract'
 import { WRAP_HANG, brokenRow, decisionCount, poolsNeedLook, sourceMissing, staleBadge, unknownPoolCount, wrapRow } from './rows'
@@ -30,7 +30,7 @@ import type { ScrollModel } from '../scrollmath'
 export type PendingScroll = { list: ScrollModel; detail: ScrollModel; cursor: string }
 
 export type { Row } from './rows'
-export interface PageCtx { wide?: boolean; pendingScroll?: PendingScroll; poolEta?: PoolEta | null; meter?: MeterPack | null; room?: readonly { seq: number; from: string; kind: string; text: string }[]; live: LiveSnapshot | null; console: ConsoleSnapshot | null; size: { cols: number; rows: number }; bodyColumns?: number; maxRows?: number; t: T; nowMs: number; shortBody?: boolean; steps?: readonly Step[]; pet?: unknown; lightBg?: boolean; v74?: V74Ctx; box?: true; decide?: { cursor?: number; picks?: Record<string, number>; notes?: Record<string, string>; textMode?: boolean; snap?: string; stale?: boolean; armed?: boolean; bgOpen?: boolean; style?: 'D' | 'C'; layoutMode?: DecideLayoutMode | null; compactExpanded?: boolean; asks?: AskRow[]; askCursor?: number; askExpanded?: boolean } } // box: drawn inside the v7.4 band frame (not the host Pane)
+export interface PageCtx { wide?: boolean; pendingScroll?: PendingScroll; poolEta?: PoolEta | null; meter?: MeterPack | null; room?: readonly { seq: number; from: string; kind: string; text: string }[]; live: LiveSnapshot | null; console: ConsoleSnapshot | null; size: { cols: number; rows: number }; bodyColumns?: number; maxRows?: number; t: T; nowMs: number; shortBody?: boolean; steps?: readonly Step[]; pet?: unknown; lightBg?: boolean; modeCols?: number; v74?: V74Ctx; box?: true; decide?: { cursor?: number; picks?: Record<string, number>; notes?: Record<string, string>; textMode?: boolean; snap?: string; stale?: boolean; armed?: boolean; bgOpen?: boolean; style?: 'D' | 'C'; layoutMode?: DecideLayoutMode | null; compactExpanded?: boolean; asks?: AskRow[]; askCursor?: number; askExpanded?: boolean } } // box: drawn inside the v7.4 band frame (not the host Pane); modeCols: the actual available width when the box is narrowed (panewidth 1223: decide only) — layout judgments use modeCols ?? size.cols
 export type PageId = 'now' | 'decide' | 'ask' | 'fleet' | 'quota' | 'dispatch' | 'review' | 'spend' | 'hygiene' | 'pet' | 'room' | 'forge' | 'help' | 'todo'
 // `framed` (optional, additive): true once the page is filled in; pane.tsx draws a framed page through frameRows and an unframed shell the old way, so S0 changes nothing on screen
 export interface Page { id: PageId; key: string; title: string; framed?: true; render(ctx: PageCtx): { body: Row[]; actions: Row[]; overflow?: true } }
@@ -117,17 +117,32 @@ const V74_SHORT_KEY: Record<string, string> = {
 const keysWord = (ctx: PageCtx): string => (ctx.v74?.keysHeld === true ? ctx.t('v74.b.keys_held') : ctx.t('v74.b.keys_take'))
 // r8 #10: a card page with no cards (no source, or an empty list) has nothing to pick or send: its hint is the scroll hint, not `a/b/c · s`
 const cardless = (page: Page, ctx: PageCtx): boolean => (page.id === 'decide' || page.id === 'todo') && ctx.v74 !== undefined && (ctx.v74[page.id] ?? []).length === 0
+// Panefix2: one card — the arrows scroll its body and never walk, so no hint rung may promise j/k.
+const loneDecide = (page: Page, ctx: PageCtx): boolean => page.id === 'decide' && ctx.v74 !== undefined && !cardless(page, ctx) && (ctx.v74.decide ?? []).length === 1
+// Panefix3: the lone remaining card holds the withdrawn-card guard — Enter send and the option
+// keys are dead and there is no list left to pick from, so every rung says only the one lift (`e`).
+const loneGuard = (page: Page, ctx: PageCtx): boolean => loneDecide(page, ctx) && ctx.decide?.anchorGone === true
 // r11 #4: while the send preview is up, Esc means one thing (cancel the preview), so the border says so and nothing else
 const armed = (page: Page, ctx: PageCtx): boolean => page.id === 'decide' && ctx.decide?.armed === true && !cardless(page, ctx)
 const bgOpen = (page: Page, ctx: PageCtx): boolean => page.id === 'decide' && ctx.decide?.bgOpen === true && !cardless(page, ctx)
 const compactDecide = (page: Page, ctx: PageCtx): boolean =>
-  page.id === 'decide' && ctx.v74 !== undefined && ctx.box === true && decideListMode({ effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: ctx.decide?.compactExpanded, cardCount: (ctx.v74.decide ?? []).length, wide: ctx.wide }) && !cardless(page, ctx)
+  page.id === 'decide' && ctx.v74 !== undefined && ctx.box === true && decideListMode({ effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: ctx.decide?.compactExpanded, cardCount: (ctx.v74.decide ?? []).length, wide: ctx.wide, cols: ctx.modeCols ?? ctx.size.cols }) && !cardless(page, ctx)
 const styleC = (page: Page, ctx: PageCtx): boolean => page.id === 'decide' && ctx.decide?.style === 'C' && !cardless(page, ctx)
+// Panefix1224: backToList and the two-column hint are the layout.ts judgments (decideBackToList /
+// decideTwoColumnNav), the same ones the key paths and decide.ts's send row apply — never a
+// second copy. backToList is false in the two-column draw: there is no list layer to go back to,
+// so the border must not promise 「l 回清單」 after a 120 -> 200 resize.
 const backToList = (page: Page, ctx: PageCtx): boolean =>
-  page.id === 'decide' && ctx.wide !== true && ctx.v74 !== undefined && ctx.decide?.compactExpanded === true && (ctx.v74.decide ?? []).length >= 2 && ctx.decide?.textMode !== true && !cardless(page, ctx)
-export const frameHintText = (page: Page, ctx: PageCtx): string => armed(page, ctx) ? ctx.t('v74.b.border.armed') : bgOpen(page, ctx) ? ctx.t('v74.b.border.decide_bg', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : backToList(page, ctx) ? ctx.t('v74.b.border.decide_back', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : compactDecide(page, ctx) ? ctx.t('v74.b.border.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : styleC(page, ctx) ? ctx.t('v74.b.border.decide_c', { keys: keysWord(ctx) }) : ctx.t(cardless(page, ctx) ? 'v74.b.border.cardless' : V74_BORDER_KEY[page.id] ?? 'v74.b.border.default', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) })
-export const frameHintShort = (page: Page, ctx: PageCtx): string => armed(page, ctx) ? ctx.t('v74.b.short.armed') : bgOpen(page, ctx) ? ctx.t('v74.b.short.decide_bg', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : backToList(page, ctx) ? ctx.t('v74.b.short.decide_back', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : compactDecide(page, ctx) ? ctx.t('v74.b.short.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : styleC(page, ctx) ? ctx.t('v74.b.short.decide_c') : ctx.t(cardless(page, ctx) ? 'v74.b.short.scroll' : V74_SHORT_KEY[page.id] ?? 'v74.b.short.scroll', { ud: GLYPHS.structure.up + GLYPHS.structure.behind })
-export const frameHintMin = (page: Page, ctx: PageCtx): string => armed(page, ctx) || bgOpen(page, ctx) || cardless(page, ctx) ? '' : backToList(page, ctx) ? ctx.t('v74.b.min.decide_back', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : compactDecide(page, ctx) ? ctx.t('v74.b.min.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : styleC(page, ctx) ? ctx.t('v74.b.min.decide_c', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : page.id === 'decide' ? ctx.t('v74.b.min.decide', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : ''
+  page.id === 'decide' && ctx.v74 !== undefined && decideBackToList({ wide: ctx.wide, cardCount: (ctx.v74.decide ?? []).length, compactExpanded: ctx.decide?.compactExpanded, textMode: ctx.decide?.textMode, cols: ctx.modeCols ?? ctx.size.cols, effMaxRows: ctx.maxRows ?? ctx.size.rows })
+const twoColumnDecide = (page: Page, ctx: PageCtx): boolean =>
+  page.id === 'decide' && ctx.v74 !== undefined && ctx.box === true && ctx.decide?.style !== 'C' && ctx.decide?.bgOpen !== true && decideTwoColumnNav({ cols: ctx.modeCols ?? ctx.size.cols, effMaxRows: ctx.maxRows ?? ctx.size.rows, cardCount: (ctx.v74.decide ?? []).length, wide: ctx.wide }) && !cardless(page, ctx)
+export const frameHintText = (page: Page, ctx: PageCtx): string => armed(page, ctx) ? ctx.t('v74.b.border.armed') : bgOpen(page, ctx) ? ctx.t('v74.b.border.decide_bg', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : backToList(page, ctx) ? ctx.t('v74.b.border.decide_back', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : compactDecide(page, ctx) ? ctx.t('v74.b.border.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : twoColumnDecide(page, ctx) ? ctx.t('v74.b.border.decide_two', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : styleC(page, ctx) ? ctx.t('v74.b.border.decide_c', { keys: keysWord(ctx) }) : loneGuard(page, ctx) ? ctx.t('v74.b.decide_guard') : loneDecide(page, ctx) ? ctx.t('v74.b.border.decide_one', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) }) : ctx.t(cardless(page, ctx) ? 'v74.b.border.cardless' : V74_BORDER_KEY[page.id] ?? 'v74.b.border.default', { ud: GLYPHS.structure.up + GLYPHS.structure.behind, keys: keysWord(ctx) })
+export const frameHintShort = (page: Page, ctx: PageCtx): string => armed(page, ctx) ? ctx.t('v74.b.short.armed') : bgOpen(page, ctx) ? ctx.t('v74.b.short.decide_bg', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : backToList(page, ctx) ? ctx.t('v74.b.short.decide_back', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : compactDecide(page, ctx) ? ctx.t('v74.b.short.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : twoColumnDecide(page, ctx) ? ctx.t('v74.b.short.decide_two', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : styleC(page, ctx) ? ctx.t('v74.b.short.decide_c') : loneGuard(page, ctx) ? ctx.t('v74.b.decide_guard') : loneDecide(page, ctx) ? ctx.t('v74.b.short.decide_one', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : ctx.t(cardless(page, ctx) ? 'v74.b.short.scroll' : V74_SHORT_KEY[page.id] ?? 'v74.b.short.scroll', { ud: GLYPHS.structure.up + GLYPHS.structure.behind })
+export const frameHintMin = (page: Page, ctx: PageCtx): string => armed(page, ctx) || bgOpen(page, ctx) || cardless(page, ctx) ? '' : backToList(page, ctx) ? ctx.t('v74.b.min.decide_back', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : compactDecide(page, ctx) ? ctx.t('v74.b.min.decide_compact', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : twoColumnDecide(page, ctx) ? ctx.t('v74.b.min.decide_two', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : styleC(page, ctx) ? ctx.t('v74.b.min.decide_c', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : page.id === 'decide' ? ctx.t(loneGuard(page, ctx) ? 'v74.b.decide_guard' : loneDecide(page, ctx) ? 'v74.b.min.decide_one' : 'v74.b.min.decide', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : ''
+// Panefix2: the middle rung of the back-to-list ladder. At the 120-col box the short rung still
+// does not fit next to the page tabs and the min rung dropped the scroll keys — this one keeps
+// ↑↓ and PgUp/PgDn and is used whenever it fits.
+export const frameHintMid = (page: Page, ctx: PageCtx): string => backToList(page, ctx) ? ctx.t('v74.b.mid.decide_back', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }) : ''
 export function frameBorderRow(page: Page, ctx: PageCtx): Row {
   const lead = GLYPHS.structure.frameBL + GLYPHS.structure.rule + ' '
   const avail = Math.max(0, ctx.size.cols - displayWidth(lead))
@@ -139,6 +154,8 @@ export function frameBorderRow(page: Page, ctx: PageCtx): Row {
   if (withoutKeys !== full && displayWidth(withoutKeys) <= avail) return [{ text: lead + withoutKeys, dim: true }]
   const short = frameHintShort(page, ctx)
   if (displayWidth(short) <= avail) return [{ text: lead + short, dim: true }]
+  const mid = frameHintMid(page, ctx)
+  if (mid !== '' && displayWidth(mid) <= avail) return [{ text: lead + mid, dim: true }]
   const min = frameHintMin(page, ctx)
   if (min !== '' && displayWidth(min) <= avail) return [{ text: lead + min, dim: true }]
   return [{ text: GLYPHS.structure.frameBL + GLYPHS.structure.rule, dim: true }]
@@ -149,7 +166,7 @@ export function frameBorderRow(page: Page, ctx: PageCtx): Row {
 export type BorderTab = { key: string; id: string; text: string }
 const RULE_MIN = 8 // dashes the bottom border keeps between the hint and the tabs before the names are given up
 export const TAB_GAP = 2 // blanks between two tabs of the bottom border (design)
-export function frameBottomFit(cols: number, hintFull: string, hintShort: string, tabs: readonly BorderTab[], active: string, hintMin = ''): { hint: string; tabs: BorderTab[] } {
+export function frameBottomFit(cols: number, hintFull: string, hintShort: string, tabs: readonly BorderTab[], active: string, hintMin = '', hintMid = ''): { hint: string; tabs: BorderTab[] } {
   const digits = tabs.map(x => ({ ...x, text: x.id === active ? x.key + ' ' + x.text.replace(/^\d+\s+/, '') : x.key }))
   const fullTabs = tabs.map(x => ({ ...x, text: x.text }))
   // design (narrow sheet): `╰─  <hint>  ────  1 現況  2 待決 … 9 說明  ─╯`: two blanks around the hint, at least two dashes, two blanks between tabs and at both ends of them
@@ -160,7 +177,8 @@ export function frameBottomFit(cols: number, hintFull: string, hintShort: string
   if (fits(hintFull, fullTabs)) return { hint: hintFull, tabs: fullTabs }
   // the shortest hint keeps every name only while the border still shows a readable rule (RULE_MIN dashes); on a tighter border the names give way, not the hint
   if (chrome + displayWidth(hintShort) + tabW(fullTabs) + RULE_MIN <= cols) return { hint: hintShort, tabs: fullTabs }
-  for (const hint of [hintShort, ...(hintMin !== '' ? [hintMin] : []), '']) {
+  // Panefix2: the middle rung keeps the scroll keys where short does not fit and min dropped them
+  for (const hint of [hintShort, ...(hintMid !== '' ? [hintMid] : []), ...(hintMin !== '' ? [hintMin] : []), '']) {
     if (fits(hint, digits)) return { hint, tabs: digits }
   }
   return { hint: '', tabs: digits }
@@ -228,7 +246,7 @@ export function frameRows(page: Page, ctx: PageCtx, opts: FrameOpts = {}): Row[]
     // Dual-column decide (renderBoxD), short single-column card (renderBoxC) and compact list (renderBoxCompactList) already lay out to exact ctx.size.cols; wrapping at 80 splits rows in half and hides bottom scroll hints.
     const bodyCols = ctx.bodyColumns ?? ctx.size.cols
     const effMaxRows = ctx.maxRows ?? ctx.size.rows
-    const fullWidthDecide = page.id === 'decide' && decideFullWidth({ boxed: ctx.v74 !== undefined && ctx.box === true, effMaxRows, compactExpanded: ctx.decide?.compactExpanded, cardCount: (ctx.v74?.decide ?? []).length, bodyCols, layoutMode: ctx.decide?.layoutMode ?? null, styleC: styleC(page, ctx), wide: ctx.wide })
+    const fullWidthDecide = page.id === 'decide' && decideFullWidth({ boxed: ctx.v74 !== undefined && ctx.box === true, effMaxRows, compactExpanded: ctx.decide?.compactExpanded, cardCount: (ctx.v74?.decide ?? []).length, bodyCols, layoutMode: ctx.decide?.layoutMode ?? null, styleC: styleC(page, ctx), wide: ctx.wide, cols: ctx.modeCols ?? ctx.size.cols })
     const body = r.body.filter(x => read || x.some(s => s.text.trim() !== '')).flatMap(x => {
       if (opts.topAnchor === true && x.map(s => s.text).join('').trimStart().startsWith(GLYPHS.structure.open + ' ') && x.map(s => s.text).join('').trimEnd().endsWith(GLYPHS.structure.rule)) { // only section rules (they end in ─); a ▾ legend row is text
         const row = x.map(s => ({ ...s }))

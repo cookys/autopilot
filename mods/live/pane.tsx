@@ -19,7 +19,7 @@ import { commandView } from './commandtab'
 import { consolePage } from './consolepages'
 import type { ConsoleNav, ConsoleTab } from './consoletabs'
 import { keyed, scrollFrame } from './scroll'
-import { TAB_GAP, actionRows, frameBottomFit, frameHintMin, frameHintShort, frameHintText, frameRows, stripRows, STRIP_SPLIT_COLS, v74BodyStatusRow, v74TitleSegs } from './pages/frame'
+import { TAB_GAP, actionRows, frameBottomFit, frameHintMid, frameHintMin, frameHintShort, frameHintText, frameRows, stripRows, STRIP_SPLIT_COLS, v74BodyStatusRow, v74TitleSegs } from './pages/frame'
 import { displayWidth, truncateToWidth } from './model'
 import { fleetView as fleetPageView } from './pages/fleet'
 import { renderQuota } from './pages/quota'
@@ -27,12 +27,13 @@ import { DEFAULT_REVIEW_VIEW, renderReview } from './pages/review'
 import type { MeterPack } from './pages/metering'
 import { renderSpend } from './pages/spend'
 import type { PoolEta } from './pages/spend'
-import { cardToLive, type DecideNav } from './pages/decide'
+import { cardToLive, decideListWant, type DecideNav } from './pages/decide'
 import type { KeyAction } from './pages/keys'
 import type { ConsoleSnapshot } from './console'
 import type { BodyWindow, Page, PageCtx, PageId, Row } from './pages/frame'
 import type { ScrollModel } from './scroll'
 import type { Step } from './speed'
+import { decideFrameCols } from './pages/layout'
 import { PET_KEY, V74_KEY } from './v74/contract'
 import { widePane } from './wide/pane'
 import type { PaneModel } from './wide/pane'
@@ -205,12 +206,19 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   const { Box, Text, Button } = el
   if (frame.pendingScroll !== undefined) paneRank.clear()
   const box = frame.v74Box === true
-  const cols = box ? Math.max(20, fullCols - 4) : fullCols
+  // Panewidth 1223: the decide box stops at what its columns draw (decideFrameCols),
+  // left-aligned; the rest of the terminal width stays blank. modeCols keeps the
+  // actual available width for the layout judgments (they read modeCols ?? size.cols).
+  // Panefix1224: the +4 borders never push the box past the window — at <= 103 usable
+  // columns decideFrameCols caps at 100 and the box would overflow by up to 4.
+  const narrowDecide = page.id === 'decide' && box
+  const frameW = narrowDecide ? Math.min(fullCols, decideFrameCols(fullCols, frame.maxRows ?? frame.rows, frame.v74?.decide ? decideListWant(frame.v74.decide, frame.decide?.picks ?? {}) : 0) + 4) : fullCols
+  const cols = box ? Math.max(20, frameW - 4) : fullCols
   const stripN = cols < STRIP_SPLIT_COLS ? 2 : 1
   const frameRowsN = box ? frame.rows + stripN : frame.rows // what the page renderers are asked for (box: the inner rows + head + hint border + strip)
   const epoch = frame.epoch ?? 0
   const ep = epoch > 0 ? ':' + epoch : ''
-  const baseCtx = { pendingScroll: frame.pendingScroll, live: snap, console: frame.console, size: { cols, rows: frameRowsN }, bodyColumns: frame.bodyColumns ?? fullCols, ...(frame.maxRows !== undefined ? { maxRows: frame.maxRows } : {}), t, nowMs: frame.nowMs, steps: frame.steps, pet: frame.pet, ...(frame.lightBg === true ? { lightBg: true } : {}), ...(frame.room !== undefined ? { room: frame.room } : {}), ...(frame.poolEta !== undefined ? { poolEta: frame.poolEta } : {}), ...(frame.meter !== undefined ? { meter: frame.meter } : {}), ...(box ? { box: true as const } : {}), ...(page.id === 'fleet' ? { others: frame.others ?? null } : {}), ...(frame.v74 !== undefined ? { v74: frame.v74 } : {}), ...(page.id === 'decide' && frame.decide !== undefined ? { decide: frame.decide } : {}) }
+  const baseCtx = { pendingScroll: frame.pendingScroll, live: snap, console: frame.console, size: { cols, rows: frameRowsN }, bodyColumns: frame.bodyColumns ?? fullCols, ...(frame.maxRows !== undefined ? { maxRows: frame.maxRows } : {}), t, nowMs: frame.nowMs, steps: frame.steps, pet: frame.pet, ...(frame.lightBg === true ? { lightBg: true } : {}), ...(frame.room !== undefined ? { room: frame.room } : {}), ...(frame.poolEta !== undefined ? { poolEta: frame.poolEta } : {}), ...(frame.meter !== undefined ? { meter: frame.meter } : {}), ...(narrowDecide ? { modeCols: fullCols } : {}), ...(box ? { box: true as const } : {}), ...(page.id === 'fleet' ? { others: frame.others ?? null } : {}), ...(frame.v74 !== undefined ? { v74: frame.v74 } : {}), ...(page.id === 'decide' && frame.decide !== undefined ? { decide: frame.decide } : {}) }
   const statusRow = box ? v74BodyStatusRow(page, baseCtx, cols) : null
   const hasStatusRow = box && frame.rows >= 3 && statusRow !== null && statusRow.some(s => s.text.trim() !== '')
   // Reserve 1 row inside frameRows only when statusRow is actually drawn so body/overflow never lose their last row.
@@ -335,10 +343,10 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   // r11 #9: the border changes colour while the pane holds the keyboard, so focus is not only a hint word
   const held = ctx.v74?.keysHeld === true
   const bc = held ? heldBorder() : {}
-  const titleMax = Math.max(0, fullCols - 6)
+  const titleMax = Math.max(0, frameW - 6)
   const titleSegs = fitSegs(v74TitleSegs(page, ctx, (rows[0] ?? [])[0] ?? { text: t('tab.' + page.id) }, titleMax), titleMax)
   const titleW = titleSegs.reduce((n, x) => n + displayWidth(x.text), 0)
-  const top = <Box key="v74-top" height={1} width={fullCols} overflow="hidden"><Text {...bc}>{GLYPHS.structure.frameTL + rule + ' '}</Text>{titleSegs.map((x, j) => <Text key={'tt' + j} {...drawSeg(x)} wrap="truncate">{x.text}</Text>)}<Text {...bc}>{' ' + pad(fullCols - 5 - titleW) + GLYPHS.structure.frameTR}</Text></Box>
+  const top = <Box key="v74-top" height={1} width={frameW} overflow="hidden"><Text {...bc}>{GLYPHS.structure.frameTL + rule + ' '}</Text>{titleSegs.map((x, j) => <Text key={'tt' + j} {...drawSeg(x)} wrap="truncate">{x.text}</Text>)}<Text {...bc}>{' ' + pad(frameW - 5 - titleW) + GLYPHS.structure.frameTR}</Text></Box>
   const rawInner = rows.slice(1, Math.max(1, rows.length - stripCount)).map((r, k) => ({ r, idx: k + 1 }))
   let innerEntries = rawInner
   if (hasStatusRow) {
@@ -364,7 +372,7 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
     innerEntries = [...bodyPart, ...actPart]
   }
   const inner = innerEntries.map(({ r, idx }, k) => (
-    <Box key={'v74-row' + k} height={1} width={fullCols} overflow="hidden"><Text>{side + ' '}</Text><Box flexGrow={1} flexDirection="row" overflow="hidden">{drawRow(r, idx)}</Box><Text>{' ' + side}</Text></Box>
+    <Box key={'v74-row' + k} height={1} width={frameW} overflow="hidden"><Text>{side + ' '}</Text><Box flexGrow={1} flexDirection="row" overflow="hidden">{drawRow(r, idx)}</Box><Text>{' ' + side}</Text></Box>
   ))
   // PM 01M7XB0B: the page tabs sit on the bottom border, right side; the key hint stays on the left. One row, never a second line.
   const entriesOf = (c: PageCtx) => stripRows(page, c).flat().filter(sg => sg.press !== undefined && !sg.press.endsWith(':pet'))
@@ -373,9 +381,9 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
     const m = /^tab:([0-9a-z]):(\w+)$/.exec(sg.press as string)
     return m === null ? [] : [{ key: m[1], id: m[2], text: sg.text }]
   })
-  const fit = frameBottomFit(fullCols, frameHintText(page, ctx), frameHintShort(page, ctx), tabItems, page.id, frameHintMin(page, ctx))
+  const fit = frameBottomFit(frameW, frameHintText(page, ctx), frameHintShort(page, ctx), tabItems, page.id, frameHintMin(page, ctx), frameHintMid(page, ctx))
   const tabW = fit.tabs.reduce((n, x, i) => n + (i === 0 ? 0 : TAB_GAP) + displayWidth(x.text), 0)
-  const padN = Math.max(1, fullCols - (2 + 2 + displayWidth(fit.hint) + 2 + 2 + tabW + 2 + 2))
+  const padN = Math.max(1, frameW - (2 + 2 + displayWidth(fit.hint) + 2 + 2 + tabW + 2 + 2))
   const tabs = fit.tabs.map((tb, j) => {
     const draw = <Text key={'tl' + j} wrap="truncate">{tb.text}</Text>
     const choose = () => (frame.onPage !== undefined ? frame.onPage(tb.id as PageId) : onTab(PAGE_TAB[tb.id]))
@@ -411,7 +419,7 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   const scrollKeys = Button === undefined || typing || bodyWin.max <= 0 || !SCROLL_PAGES.has(page.id) || frame.onScroll === undefined ? [] : [['j', 1], ['k', -1]].filter(([l]) => !used.has(l as string)).map(([l, by]) => (
     <Box key={'bsk' + l} width={0} height={0} overflow="hidden"><Button key={'ps:' + l + ep} plain hotkey={l as string} onPress={() => frame.onScroll?.(Math.min(bodyWin.max, Math.max(0, bodyWin.from + (by as number))))}>{l as string}</Button></Box>
   ))
-  const bottom = <Box key="v74-bottom" height={1} width={fullCols} overflow="hidden"><Text {...bc}>{GLYPHS.structure.frameBL + rule + '  '}</Text><Text color={PALETTE.idle}>{fit.hint}</Text><Text {...bc}>{'  ' + rule.repeat(padN) + '  '}</Text>{tabs}<Text {...bc}>{'  ' + rule + GLYPHS.structure.frameBR}</Text>{hidden}{letters}{expandKey}{scrollKeys}</Box>
+  const bottom = <Box key="v74-bottom" height={1} width={frameW} overflow="hidden"><Text {...bc}>{GLYPHS.structure.frameBL + rule + '  '}</Text><Text color={PALETTE.idle}>{fit.hint}</Text><Text {...bc}>{'  ' + rule.repeat(padN) + '  '}</Text>{tabs}<Text {...bc}>{'  ' + rule + GLYPHS.structure.frameBR}</Text>{hidden}{letters}{expandKey}{scrollKeys}</Box>
   return <Box {...(epoch > 0 ? { key: 'v74:' + epoch } : {})} flexDirection="column">{top}{inner}{bottom}</Box>
 }
 

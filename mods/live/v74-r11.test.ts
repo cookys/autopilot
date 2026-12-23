@@ -66,7 +66,10 @@ test('r11 #3/#4/#5: the send row names how many go; the footer is the one-line k
   const openCtx = ctxOf({}, 40, 120, { decide: { ...picked, armed: false } })
   expect(frameHintText(page, openCtx)).toBe('Enter 送出 · j/k 卡片 · 其餘鍵 選項 · w 收合 · ctrl+x tab 拿鍵盤 · Esc')
   const armedCtx = ctxOf({}, 40, 120, { decide: picked })
-  expect(frameHintText(page, armedCtx)).toContain('y 確認送出 · x 取消預覽')
+  // B120 removed the s/y preview; the armed hint now names only the live keys
+  // (Enter sends, Esc cancels the preview), never y/x.
+  expect(frameHintText(page, armedCtx)).toContain('Enter 送出 · Esc 取消預覽')
+  expect(frameHintText(page, armedCtx)).not.toContain('y 確認送出')
 })
 
 test('r11 #4: Esc while the preview is up is swallowed as a cancel; with no preview or on a band element it is not', () => {
@@ -106,9 +109,10 @@ test('r11 #8: the Enter hint names what it folds and is absent where nothing fol
 })
 
 test('r11 #10: the collapsed "另有 N 張" row lists the hidden cards by their drawn number, →letter when picked', () => {
-  // 已改為雙欄：14 列短框下左欄直接以編號 01/02/03 列出各卡，已選卡帶 →a
+  // Panewidth 1223: the left-column 01/02/03 rows and →a marker only appear in the
+  // >=160 two-column draw, so this runs at 200.
   const nav = { ...NO_NAV, cursor: 0, picks: { [decide[2].id]: 0 } }
-  const { body } = decidePage.render(ctxOf({}, 14, 100, { decide: nav }))
+  const { body } = decidePage.render(ctxOf({}, 14, 200, { decide: nav }))
   const left = body.slice(2).map(r => { const s = text(r); return s.slice(0, s.indexOf(' │ ')) })
   expect(left.find(r => r.startsWith('‣ 01 '))).toBeDefined()
   const row2 = left.find(r => r.startsWith('  02 '))

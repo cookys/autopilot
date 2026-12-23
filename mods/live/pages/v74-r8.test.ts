@@ -38,8 +38,10 @@ test('r8 #3: after s the page says how many cards went out', () => {
 })
 
 test('r8 #8: other cards are one summary row each; the card at the cursor is open in full', () => {
-  // 已改為雙欄：左欄每卡一列（游標列 ‣），右欄展開游標卡詳情
-  const { body } = decidePage.render(ctxOf({ nav: { cursor: 1, picks: {}, notes: {}, noteMode: false } }))
+  // Panewidth 1223: 120 cols draws single-column (renderBoxC); the two-column left/right
+  // summary shape only appears at >=160. The open-card assertions run at 200, the
+  // single-column shape at the default 120.
+  const { body } = decidePage.render(ctxOf({ nav: { cursor: 1, picks: {}, notes: {}, noteMode: false } }, 40, 200))
   const content = body.slice(2).map(text)
   const left = content.map(l => l.slice(0, l.indexOf(' │ ')))
   const right = content.map(l => l.slice(l.indexOf(' │ ') + 3))
@@ -50,15 +52,19 @@ test('r8 #8: other cards are one summary row each; the card at the cursor is ope
   // card 02 has no background: its row is omitted (operator ruling 01M8879S), not a 沒有補充 placeholder
   expect(right.filter(l => l.startsWith('    背景')).length).toBe(0)
   expect(right.join('\n')).not.toContain('沒有補充')
-  const withBg = decidePage.render(ctxOf({ nav: { cursor: 2, picks: {}, notes: {}, noteMode: false } })).body.map(text)
+  const withBg = decidePage.render(ctxOf({ nav: { cursor: 2, picks: {}, notes: {}, noteMode: false } }, 40, 200)).body.map(text)
   expect(withBg.filter(l => l.includes('背景')).length).toBe(1)
   expect(right.filter(l => /^ {2}[abc]: /.test(l)).length).toBeGreaterThan(0)
+  // 120: the open card is the single-column view
+  const single = decidePage.render(ctxOf({ nav: { cursor: 1, picks: {}, notes: {}, noteMode: false } })).body.map(text).join('\n')
+  expect(single).toContain('第 2 張')
+  expect(single).toContain(decide[1].question)
 })
 
 test('r8 #8: a picked answer shows in the card summary', () => {
-  // 已改為雙欄：左欄非游標卡顯示已選標記 →a，未選卡顯示 ○
+  // Panewidth 1223: the left-column →a marker only appears in the >=160 two-column draw.
   const ctx = { ...(ctxOf({}) as object), decide: { ...NO_NAV, cursor: 1, picks: { [decide[0].id]: 0 } } } as never
-  const left = decidePage.render(ctx).body.slice(2).map(r => { const s = text(r); return s.slice(0, s.indexOf(' │ ')) })
+  const left = decidePage.render({ ...(ctx as object), size: { cols: 200, rows: 40 } } as never).body.slice(2).map(r => { const s = text(r); return s.slice(0, s.indexOf(' │ ')) })
   const row1 = left.find(l => l.startsWith('  01 '))
   const row3 = left.find(l => l.startsWith('  03 '))
   expect(row1).toContain('→a')
@@ -66,9 +72,10 @@ test('r8 #8: a picked answer shows in the card summary', () => {
 })
 
 test('r8 #11: the background wraps on a hanging indent under its own text', () => {
-  // 已改為雙欄：右欄詳情區的背景仍維持懸掛縮排
+  // Panewidth 1223: the hanging indent lives in the >=160 two-column right column; at
+  // 100 cols the single-column draw carries the background differently, so this runs at 200.
   const long = [{ ...decide[0], background: '很長的背景說明'.repeat(30) }, ...decide.slice(1)]
-  const { body } = decidePage.render(ctxOf({ decide: long }, 60, 100))
+  const { body } = decidePage.render(ctxOf({ decide: long }, 60, 200))
   const right = body.slice(2).map(r => { const s = text(r); const at = s.indexOf(' │ '); return at >= 0 ? s.slice(at + 3) : s })
   const i = right.findIndex(l => l.startsWith('    背景'))
   expect(i).toBeGreaterThanOrEqual(0)
@@ -148,9 +155,9 @@ const four: DecideCard[] = [0, 1, 2, 3].map(n => ({ ...decide[n % decide.length]
 const nav4 = (cursor: number) => ({ cursor, picks: {}, notes: {}, noteMode: false })
 
 test('r8-1: the open card follows the cursor, ‣ and the head count with it, the others stay one row in order', () => {
-  // 已改為雙欄：表頭顯示 卡 #0N / 4，左欄維持 1234 順序與單一 ‣ 游標列，右欄只展開該卡詳情
+  // Panewidth 1223: the two-column head (卡 #0N / 4) and left list only appear at >=160.
   for (const at of [0, 1, 2, 3]) {
-    const lines = decidePage.render(ctxOf({ decide: four, nav: nav4(at) }, 40)).body.map(text)
+    const lines = decidePage.render(ctxOf({ decide: four, nav: nav4(at) }, 40, 200)).body.map(text)
     expect(lines[0]).toContain('卡 #0' + (at + 1) + ' / 4')
     const content = lines.slice(2)
     const left = content.map(l => l.slice(0, l.indexOf(' │ ')))
@@ -165,8 +172,8 @@ test('r8-1: the open card follows the cursor, ‣ and the head count with it, th
 })
 
 test('r8-1: through the frame ctx (ctx.decide carries the cursor) the open card is that card', () => {
-  // 已改為雙欄：ctx.decide.cursor=3 時左欄游標在 ‣ 04 T4 且右欄顯示卡 #04 與 T4 詳情
-  const ctx = { ...(ctxOf({ decide: four }, 40) as object), decide: { ...NO_NAV, cursor: 3 } } as never
+  // Panewidth 1223: run at 200 so the two-column head is drawn.
+  const ctx = { ...(ctxOf({ decide: four }, 40, 200) as object), decide: { ...NO_NAV, cursor: 3 } } as never
   const lines = decidePage.render(ctx).body.map(text)
   expect(lines[0]).toContain('卡 #04 / 4')
   expect(lines.some(l => l.startsWith('‣ 04 T4'))).toBe(true)
@@ -174,9 +181,10 @@ test('r8-1: through the frame ctx (ctx.decide carries the cursor) the open card 
 })
 
 test('r8-1: in a short frame the other cards collapse before the blank row between options or any description goes', () => {
-  // 已改為雙欄：17 列短框下左欄保留 4 張卡清單不需摺疊，右欄選項間空列與說明皆保留且總列數不超框
+  // Panewidth 1223: run at 200 so the two-column draw (and its blank row between
+  // options) is what the assertions inspect.
   const withDetail = four.map(c => ({ ...c, options: c.options.map(o => ({ ...o, detail: o.detail === '' ? '說明' : o.detail })) }))
-  const lines = decidePage.render(ctxOf({ decide: withDetail, nav: nav4(0) }, 17)).body.map(text)
+  const lines = decidePage.render(ctxOf({ decide: withDetail, nav: nav4(0) }, 17, 200)).body.map(text)
   const content = lines.slice(2)
   const left = content.map(l => l.slice(0, l.indexOf(' │ ')))
   const right = content.map(l => l.slice(l.indexOf(' │ ') + 3))

@@ -1551,8 +1551,14 @@ test('offload publish guard: an SCP-style origin with a nested repository path i
   const { env, w, cloneRepo } = fx;
 
   const scpUser = 'git';
-  const scpHost = 'github.com';
+  // A non-github host: under the publish_public_guard policy an UNREGISTERED repo whose
+  // push destination host is github.com is refused before task creation, which would
+  // mask the SCP classifier this test exercises (fleet 01MA8BP95HTRAZFBRT3WK4MJRN).
+  const scpHost = 'git.example.com';
   const scpOrigin = scpUser + '@' + scpHost + ':org/nested/repo.git';
+  // The guard resolves the scp host through `ssh -G`: the fake keeps the fixture
+  // hermetic (identity mapping — git.example.com stays itself).
+  writeFakeSsh(dir, {});
   git(cloneRepo, ['remote', 'set-url', 'origin', scpOrigin], env);
   git(cloneRepo, ['remote', 'set-url', '--push', 'origin', scpOrigin], env);
   // Keep the SCP URL (the classifier under test) but never leave the fixture:
@@ -2655,4 +2661,806 @@ test('offload declined receipt: control codes in the remote comment are stripped
   assert.ok(!/[\x00-\x1f\x7f]/.test(line), `stderr line must carry no control characters\n${JSON.stringify(line)}`);
   assert.ok(line.includes('建置主機拒收：配額用完了'), `the Chinese reason must survive intact\n${JSON.stringify(line)}`);
   assert.ok(String(parsed.error || '').includes(hostile), `the machine record keeps the original comment verbatim\n${combined}`);
+});
+// ── publish public guard (fleet 01MA8BP95HTRAZFBRT3WK4MJRN) ──
+// A repo the data-class policy classifies `internal` (this table's label for PUBLIC) —
+// or an unregistered repo whose push destination host is github.com — never gains remote
+// activity via --publish-branch: the candidate comes back as a bundle instead. The
+// classification is the ONE existing policy (data-class-policy laneFromRepo + laneEntry);
+// the fixture pins the clone's origin to the default origin pin's URL shape and overrides
+// the lanes registry through AUTOPILOT_DATA_CLASS_LANES_PATH. Fake URLs carry no
+// credentials; the refusals may name the remote NAME only, never a URL.
+
+const PINNED_ORIGIN_URL = 'https://github.com/cookys/autopilot'; // DEFAULT_ORIGIN_PINS[0], https form
+
+// Point the clone's origin at the pinned URL and make git reach it OFFLINE through an
+// insteadOf rewrite. The rewrite must live in the GLOBAL config the rail's git calls
+// read — GIT_CONFIG_GLOBAL is repointed at it (test-git-env pins the process-wide one,
+// and "a test that exercises a global config sets its own GIT_CONFIG_GLOBAL after
+// loading this") — while laneFromRepo reads LOCAL config only, so the pinned URL still
+// drives classification and fetch/push transport stays on the local bare.
+function pinOriginOffline(cloneRepo, env, dir, originDir) {
+  git(cloneRepo, ['remote', 'set-url', 'origin', PINNED_ORIGIN_URL], env);
+  const globalCfg = path.join(dir, 'home', '.gitconfig');
+  fs.writeFileSync(globalCfg,
+    '[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n'
+    + `[url "${originDir}"]\n\tinsteadOf = ${PINNED_ORIGIN_URL}\n`);
+  env.GIT_CONFIG_GLOBAL = globalCfg;
+}
+
+// Fixture lanes registry: the lane the pin infers (`autopilot`) gets the given data_class.
+function writeLanesRegistry(dir, dataClass) {
+  const file = path.join(dir, 'lanes.json');
+  fs.writeFileSync(file, JSON.stringify({ lanes: { autopilot: { data_class: dataClass, origin: 'test fixture' } } }));
+  return file;
+}
+
+test('publish public guard: an internal (public) repo is refused on the control rail before any task', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-ctl-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo, w } = fx;
+  // Offline transport for the default-base fetch that runs before the offload decision.
+  pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeLanesRegistry(dir, 'internal');
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-ctl', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `a public repo must be refused\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_public_refused', combined);
+  assert.match(parsed.error || '', /internal \(public\)/, `the refusal must say the repo is public\n${combined}`);
+  assert.match(parsed.error || '', /origin/, `the refusal must name the remote\n${combined}`);
+  // No URL in the record: the refusal carries the remote NAME only.
+  assert.ok(!combined.includes(PINNED_ORIGIN_URL), `the refusal must not print the URL\n${combined}`);
+  // Refused BEFORE any task: no dispatch, no push.
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  assert.ok(!/^dispatch /m.test(calls), `no fleet dispatch for a public repo\n${calls}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `a public repo must never be pushed\n${combined}`);
+});
+
+test('publish public guard: an internal (public) repo is refused on the local rail before the worktree', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-local-');
+  const fx = setupFixture(dir, { target: null, executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo } = fx;
+  // A local grok stub (style: the unset-target test) — the run must never reach it.
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+process.exit(0);
+`, { mode: 0o755 });
+  pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeLanesRegistry(dir, 'internal');
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-local', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'precondition_failed', `the local rail must refuse at the precondition gate\n${combined}`);
+  assert.match(parsed.error || '', /publish_public_refused/, `the same reason code must appear in the refusal\n${combined}`);
+  assert.match(parsed.error || '', /origin/, `the refusal must name the remote\n${combined}`);
+  assert.strictEqual(parsed.worktree, null, `no worktree may exist for a refused run\n${combined}`);
+  assert.strictEqual(res.status, 2, `precondition failure exits 2\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `a public repo must never be pushed\n${combined}`);
+});
+
+test('publish public guard: an internal (public) repo without --publish-branch still reads back via bundle', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-bundle-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'bundle', preReceiveCount: true });
+  const { env, cloneRepo, originDir, w } = fx;
+  // Offline transport for the default-base fetch that runs before the offload decision.
+  pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeLanesRegistry(dir, 'internal');
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-bundle');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', `bundle readback must work unchanged for a public repo\n${combined}`);
+  assert.strictEqual(parsed.offload && parsed.offload.receipt_sha, parsed.commit, `the ctl read back the same sha\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `the bundle path must never push\n${combined}`);
+  const remoteHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/pubrefuse-bundle'],
+    { cwd: originDir, encoding: 'utf8', env });
+  assert.strictEqual((remoteHead.stdout || '').trim(), '', `bundle mode must not leave a branch on origin\n${combined}`);
+  const localHead = git(cloneRepo, ['rev-parse', 'refs/remotes/origin/feat/pubrefuse-bundle'], env);
+  assert.strictEqual(localHead, parsed.commit, `the bundle readback landed the receipt sha\n${combined}`);
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  assert.match(calls, /^bundle /m, `the executor must ship a fleet bundle\n${calls}`);
+});
+
+test('publish public guard: a swapped table calling the pinned public repo private cannot publish it (the built-in table refuses)', { timeout: 90000 }, () => {
+  const dir = mk('puballow-private-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo } = fx;
+  pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeLanesRegistry(dir, 'private');
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/puballow-private', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `the built-in table pins this repo internal: a swapped private row must not publish\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_public_refused', combined);
+  assert.match(parsed.error || '', /internal \(public\)/, `the refusal must say the repo is public\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `a public repo must never be pushed\n${combined}`);
+});
+
+test('publish public guard: an unregistered repo with a github.com destination is refused in all three URL spellings', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-github-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo, w } = fx;
+  // The ssh:// and scp spellings now resolve through `ssh -G`: the fake keeps the
+  // fixture hermetic (identity mapping — github.com stays github.com).
+  writeFakeSsh(dir, {});
+  // No registry override: the default fixture origin is a local path, so the repo is
+  // unregistered and the guard judges the push destination host. URL-setting only —
+  // nothing here connects.
+  const spellings = [
+    ['puba', 'https://github.com/someone/else.git'],
+    // `user at host` fake URLs are assembled by concatenation: a literal
+    // text-at-domain shape in this file reads as an email to the privacy scan.
+    ['pubb', 'ssh://git' + '@' + 'github.com/someone/else.git'],
+    ['pubc', 'git' + '@' + 'github.com:someone/else.git'],
+  ];
+  for (const [name, url] of spellings) {
+    git(cloneRepo, ['remote', 'add', name, url], env);
+    const { res, parsed } = dispatch(cloneRepo, env, `feat/pubrefuse-${name}`, { publishBranch: name });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.ok(parsed, `expected JSON stdout for ${name}\n${combined}`);
+    assert.strictEqual(parsed.status, 'refused', `${name}: an unregistered repo with a github.com destination must be refused\n${combined}`);
+    assert.strictEqual(parsed.reason, 'publish_public_refused', `${name}: wrong reason\n${combined}`);
+    assert.match(parsed.error || '', /not registered.*github\.com/, `${name}: the refusal must say unregistered + github.com\n${combined}`);
+    assert.ok(!combined.includes(url), `${name}: the refusal must not print the URL\n${combined}`);
+  }
+  const calls = fs.existsSync(w.calls) ? fs.readFileSync(w.calls, 'utf8') : '';
+  assert.ok(!/^dispatch /m.test(calls), `no fleet dispatch for any spelling\n${calls}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `nothing may be pushed\n`);
+});
+
+test('publish public guard: an unregistered repo with a local-path destination publishes as before', { timeout: 90000 }, () => {
+  const dir = mk('puballow-local-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo, originDir } = fx;
+  // Default fixture: origin is a local path (unregistered, destination host is not github.com).
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/puballow-local', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', `an unregistered local-path destination must keep the old behaviour\n${combined}`);
+  const remoteHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/puballow-local'],
+    { cwd: originDir, encoding: 'utf8', env });
+  assert.strictEqual((remoteHead.stdout || '').trim(), parsed.commit, `the branch must publish and read back\n${combined}`);
+});
+
+// Negative control (evidence-discipline §58): the SAME scenarios with publish_public_guard
+// stubbed to `return 0` in a mktemp copy of the script must go RED — the internal-class
+// refusals disappear (case 1 commits, case 2 builds a worktree and pushes, case 5 falls
+// through to the origin-compat gate with a different reason).
+test('publish public guard negative control: stubbing the guard turns the refusal cases red', { timeout: 120000 }, () => {
+  const stubBase = mk('pubrefuse-neg-script-');
+  const src = fs.readFileSync(HETERO, 'utf8');
+  assert.match(src, /publish_public_guard\(\) \{/, 'the guard must exist in the script');
+  const negScripts = path.join(stubBase, 'scripts');
+  fs.mkdirSync(negScripts, { recursive: true });
+  const negScript = path.join(negScripts, 'dispatch-hetero-neg.sh');
+  fs.writeFileSync(negScript, src.replace('publish_public_guard() {', 'publish_public_guard() { return 0;'), 'utf8');
+  // The rail resolves $SELF_DIR siblings (lib/, *.js) AND $SELF_DIR/../{src,hooks,
+  // references,docs} — mirror the scripts dir one level under the repo-root shape.
+  for (const entry of fs.readdirSync(SCRIPTS, { withFileTypes: true })) {
+    if (entry.name === 'dispatch-hetero-offload.test.js') continue;
+    fs.symlinkSync(path.join(SCRIPTS, entry.name), path.join(negScripts, entry.name), entry.isDirectory() ? 'dir' : 'file');
+  }
+  for (const rootDir of ['src', 'hooks', 'references', 'docs']) {
+    fs.symlinkSync(path.join(REPO_ROOT, rootDir), path.join(stubBase, rootDir), 'dir');
+  }
+
+  // Case 1 red: the control rail no longer refuses — the run completes (bundle-less 'ok'
+  // executor, offline transport via insteadOf) and reports committed.
+  {
+    const dir = mk('pubrefuse-neg1-');
+    const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+    const { env, cloneRepo } = fx;
+    pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+    env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeLanesRegistry(dir, 'internal');
+    const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-neg1', { publishBranch: 'origin', railPath: negScript });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(parsed && parsed.status, 'committed', `case 1 negative control: without the guard the run must NOT be refused\n${combined}`);
+  }
+
+  // Case 2 red: the local rail gets past the precondition gate, builds a worktree and
+  // publishes — the exact outcome case 2 refuses.
+  {
+    const dir = mk('pubrefuse-neg2-');
+    const fx = setupFixture(dir, { target: null, executor: 'ok', preReceiveCount: true });
+    const { env, cloneRepo } = fx;
+    fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+fs.writeFileSync(path.join(process.cwd(), 'deliverable.txt'), 'shipped locally\\n');
+process.exit(0);
+`, { mode: 0o755 });
+    pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+    env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeLanesRegistry(dir, 'internal');
+    const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-neg2', { publishBranch: 'origin', railPath: negScript });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(parsed && parsed.status, 'committed', `case 2 negative control: without the guard the local run must proceed past the guard\n${combined}`);
+    assert.notStrictEqual(countLines(path.join(dir, 'push-count')), 0, `case 2 negative control: without the guard the branch is pushed\n${combined}`);
+  }
+
+  // Case 5 red: the github.com spelling is no longer refused by THIS guard — it falls
+  // through to the origin-compat gate, whose reason code is a different one.
+  {
+    const dir = mk('pubrefuse-neg5-');
+    const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok' });
+    const { env, cloneRepo } = fx;
+    git(cloneRepo, ['remote', 'add', 'pubneg', 'https://github.com/someone/else.git'], env);
+    const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-neg5', { publishBranch: 'pubneg', railPath: negScript });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(parsed && parsed.reason, 'offload_publish_remote_mismatch', `case 5 negative control: without the guard the refusal reason must not be publish_public_refused\n${combined}`);
+    assert.notStrictEqual(parsed && parsed.reason, 'publish_public_refused', combined);
+  }
+});
+
+// ── publish public guard, take 2: ssh-alias host resolution and the destination-name
+// registry lookup (fleet 01MA8BP95HTRAZFBRT3WK4MJRN) ──
+// Two holes in take 1: an ssh alias whose configured Host is github.com was judged by
+// its alias name (the guard never resolved it), and a destination repo registered
+// private/infra was refused anyway because the lane inference returns '' for anything
+// but the two pinned public repos. The guard now resolves ssh-shaped hosts through
+// `ssh -G` (config only, never connects) and looks the destination owner/name up in
+// BOTH the env-overridden and the built-in lanes tables, stricter verdict winning.
+// Fake `user at host` URLs are assembled by concatenation: a literal text-at-domain
+// shape in this file reads as an email to the privacy scan.
+
+// A fake `ssh` on the rail's PATH answers only `-G` (what publish_public_guard runs):
+// it prints `hostname <value>`, mapping the argument through `map` first (an ssh
+// alias fixture). ANY other invocation is a connection attempt: it writes the
+// sentinel file and fails — every test asserts the sentinel stays absent.
+function writeFakeSsh(dir, map, opts = {}) {
+  const mapFile = path.join(dir, 'ssh-host-map');
+  const entries = Object.entries(map || {});
+  fs.writeFileSync(mapFile, entries.map(([a, h]) => `${a} ${h}\n`).join(''), 'utf8');
+  const sentinel = path.join(dir, 'ssh-connection-sentinel');
+  const body = `#!/usr/bin/env bash
+if [ "\$1" = "-G" ] && [ \$# -eq 2 ]; then
+  host="\$2"
+${opts.failOnG ? '  exit 1\n' : ''}  while read -r alias real; do
+    [ "\$alias" = "\$host" ] && host="\$real"
+  done < '${mapFile}'
+  printf 'hostname %s\\n' "\$host"
+  exit 0
+fi
+touch '${sentinel}'
+echo "fake ssh: connection attempts are forbidden" >&2
+exit 255
+`;
+  fs.writeFileSync(path.join(dir, 'bin', 'ssh'), body, { mode: 0o755 });
+  return sentinel;
+}
+
+function assertNoSshConnection(sentinel, msg) {
+  assert.ok(!fs.existsSync(sentinel), `${msg}: the fake ssh must never be used for a connection\nsentinel: ${sentinel}`);
+}
+
+// Fixture lanes registry with arbitrary name -> data_class entries (the existing
+// writeLanesRegistry above pins exactly one name, `autopilot`).
+function writeNamedLanesRegistry(dir, entries) {
+  const file = path.join(dir, 'lanes-named.json');
+  const lanes = {};
+  for (const [name, dataClass] of Object.entries(entries)) {
+    lanes[name] = { data_class: dataClass, origin: 'test fixture' };
+  }
+  fs.writeFileSync(file, JSON.stringify({ lanes }));
+  return file;
+}
+
+// A mktemp copy of the rail with one string replacement (style: the negative control
+// above), plus the sibling symlink scaffolding the rail resolves at runtime.
+function writePatchedRail(dir, replaceFrom, replaceTo) {
+  const src = fs.readFileSync(HETERO, 'utf8');
+  assert.ok(src.includes(replaceFrom), `patch anchor must exist in the rail: ${replaceFrom}`);
+  const scriptsDir = path.join(dir, 'scripts');
+  fs.mkdirSync(scriptsDir, { recursive: true });
+  const rail = path.join(scriptsDir, 'dispatch-hetero-neg.sh');
+  fs.writeFileSync(rail, src.replace(replaceFrom, replaceTo), 'utf8');
+  for (const entry of fs.readdirSync(SCRIPTS, { withFileTypes: true })) {
+    if (entry.name === 'dispatch-hetero-offload.test.js') continue;
+    fs.symlinkSync(path.join(SCRIPTS, entry.name), path.join(scriptsDir, entry.name), entry.isDirectory() ? 'dir' : 'file');
+  }
+  for (const rootDir of ['src', 'hooks', 'references', 'docs']) {
+    fs.symlinkSync(path.join(REPO_ROOT, rootDir), path.join(dir, rootDir), 'dir');
+  }
+  return rail;
+}
+
+// 1. An ssh alias resolving to github.com, destination repo unregistered: refused, and
+//    the fake origin receives zero pushes.
+test('publish public guard: an ssh alias whose real host is github.com is refused for an unregistered repo', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-alias-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo } = fx;
+  const sentinel = writeFakeSsh(dir, { ghalias: 'github.com' });
+  // Publish destination is an ssh-alias URL; transport never happens (refused first).
+  const aliasUrl = 'ghalias:cookys/elsewhere.git';
+  git(cloneRepo, ['remote', 'add', 'pubalias', aliasUrl], env);
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-alias', { publishBranch: 'pubalias' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `an ssh alias to github.com must be refused\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_public_refused', combined);
+  assert.match(parsed.error || '', /not registered.*github\.com/, `the refusal must say unregistered + github.com\n${combined}`);
+  assert.ok(!combined.includes(aliasUrl), `the refusal must not print the URL\n${combined}`);
+  const calls = fs.existsSync(fx.w.calls) ? fs.readFileSync(fx.w.calls, 'utf8') : '';
+  assert.ok(!/^dispatch /m.test(calls), `no fleet dispatch for an aliased github destination\n${calls}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `the fake origin must receive zero pushes\n${combined}`);
+  assertNoSshConnection(sentinel, 'alias resolution');
+});
+
+// 2. The destination repo name registered `internal` in the swapped table: refused by
+//    the registry lookup, whatever the host resolves to.
+test('publish public guard: a destination repo name registered internal is refused', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-name-internal-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo } = fx;
+  const sentinel = writeFakeSsh(dir, { ghalias: 'github.com' });
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeNamedLanesRegistry(dir, { elsewhere: 'internal' });
+  git(cloneRepo, ['remote', 'add', 'pubalias', 'ghalias:cookys/elsewhere.git'], env);
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-name', { publishBranch: 'pubalias' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `an internal-registered destination repo must be refused\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_public_refused', combined);
+  assert.match(parsed.error || '', /internal \(public\)/, `the refusal must say the destination is public\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `nothing may be pushed\n${combined}`);
+  assertNoSshConnection(sentinel, 'name lookup');
+});
+
+// 3. THE public repo clone with extensions.worktreeConfig (lane inference returns '')
+//    and an alias remote: refused — the builtin table drives the lookup and the host
+//    judgment resolves the alias. No swapped table here on purpose.
+test('publish public guard: a worktreeConfig clone of the public repo with an alias remote is refused', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-wtconfig-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo } = fx;
+  const sentinel = writeFakeSsh(dir, { ghalias: 'github.com' });
+  pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+  git(cloneRepo, ['config', 'extensions.worktreeConfig', 'true'], env);
+  git(cloneRepo, ['remote', 'add', 'pubalias', 'ghalias:cookys/autopilot-fork.git'], env);
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-wt', { publishBranch: 'pubalias' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `a public clone with worktreeConfig and an alias remote must be refused\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_public_refused', combined);
+  assert.match(parsed.error || '', /github\.com/, `the refusal must name the resolved host\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `nothing may be pushed\n${combined}`);
+  assertNoSshConnection(sentinel, 'worktreeConfig alias');
+});
+
+// 4. The destination repo name registered `infra`, host github.com: ALLOWED — the
+//    registration is what saves a public host. Transport stays on the fixture via the
+//    GIT_SSH_COMMAND stub (style: the SCP-origin test above).
+test('publish public guard: a destination repo registered infra on a github host publishes', { timeout: 90000 }, () => {
+  const dir = mk('puballow-infra-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo, originDir } = fx;
+  const sentinel = writeFakeSsh(dir, {});
+  env.GIT_SSH_COMMAND = writeGitSshOriginStub(dir, originDir);
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeNamedLanesRegistry(dir, { privrepo: 'infra' });
+  const scpUrl = 'git' + '@' + 'github.com:cookys/privrepo.git';
+  git(cloneRepo, ['remote', 'set-url', 'origin', scpUrl], env);
+  git(cloneRepo, ['remote', 'set-url', '--push', 'origin', scpUrl], env);
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/puballow-infra', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', `an infra-registered destination must publish\n${combined}`);
+  assert.strictEqual(parsed.offload && parsed.offload.receipt_sha, parsed.commit, combined);
+  const remoteHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/puballow-infra'],
+    { cwd: originDir, encoding: 'utf8', env });
+  assert.strictEqual((remoteHead.stdout || '').trim(), parsed.commit, `the branch must be pushed to the fake origin and read back\n${combined}`);
+  assertNoSshConnection(sentinel, 'infra allow');
+});
+
+// 5. Host spellings around github.com: www., a trailing dot, a port, and a bracketed
+//    host all refuse; notgithub.com, git.example.com and a local path publish as before.
+test('publish public guard: github.com host spellings refuse, non-github hosts and local paths publish', { timeout: 120000 }, () => {
+  const dir = mk('pubrefuse-spellings-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo, originDir } = fx;
+  const sentinel = writeFakeSsh(dir, {});
+  env.GIT_SSH_COMMAND = writeGitSshOriginStub(dir, originDir);
+  const refusals = [
+    ['pubwww', 'https://git' + '@' + 'www.github.com/someone/else.git'],
+    ['pubdot', 'https://git' + '@' + 'github.com./someone/else.git'],
+    ['pubport', 'ssh://git' + '@' + 'ssh.github.com:4422/someone/else.git'],
+    ['pubbracket', 'git' + '@' + '[github.com]:someone/else.git'],
+  ];
+  for (const [name, url] of refusals) {
+    git(cloneRepo, ['remote', 'add', name, url], env);
+    const { res, parsed } = dispatch(cloneRepo, env, `feat/pubspell-${name}`, { publishBranch: name });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.ok(parsed, `expected JSON stdout for ${name}\n${combined}`);
+    assert.strictEqual(parsed.status, 'refused', `${name}: a github.com spelling must be refused\n${combined}`);
+    assert.strictEqual(parsed.reason, 'publish_public_refused', `${name}: wrong reason\n${combined}`);
+    assert.match(parsed.error || '', /not registered.*github\.com/, `${name}: the refusal must say unregistered + github.com\n${combined}`);
+    assert.ok(!combined.includes(url), `${name}: the refusal must not print the URL\n${combined}`);
+  }
+  // Allow cases each get their OWN fixture: the executor stub materialises exactly one
+  // executor-clone per fixture, so one fixture carries one committed run.
+  const allows = [
+    // git'@'notgithub.com and git'@'git.example.com — assembled, never a literal
+    ['pubnotgh', 'git' + '@' + 'notgithub.com:someone/else.git'],
+    ['pubex', 'git' + '@' + 'git.example.com:org/nested/repo.git'],
+  ];
+  for (const [name, url] of allows) {
+    const allowDir = mk(`pubspell-${name}-`);
+    const allowFx = setupFixture(allowDir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+    const allowSentinel = writeFakeSsh(allowDir, {});
+    allowFx.env.GIT_SSH_COMMAND = writeGitSshOriginStub(allowDir, allowFx.originDir);
+    git(allowFx.cloneRepo, ['remote', 'set-url', 'origin', url], allowFx.env);
+    git(allowFx.cloneRepo, ['remote', 'set-url', '--push', 'origin', url], allowFx.env);
+    const branch = `feat/pubspell-${name}`;
+    const { res, parsed } = dispatch(allowFx.cloneRepo, allowFx.env, branch, { publishBranch: 'origin' });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(res.status, 0, `${name}: expected exit 0\n${combined}`);
+    assert.strictEqual(parsed && parsed.status, 'committed', `${name}: a non-github host must publish as before\n${combined}`);
+    const remoteHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`],
+      { cwd: allowFx.originDir, encoding: 'utf8', env: allowFx.env });
+    assert.strictEqual((remoteHead.stdout || '').trim(), parsed.commit, `${name}: the branch must publish and read back\n${combined}`);
+    assertNoSshConnection(allowSentinel, name);
+  }
+  // A local-path destination (the fixture origin): publishes as before.
+  {
+    const allowDir = mk('pubspell-localpath-');
+    const allowFx = setupFixture(allowDir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+    const { res, parsed } = dispatch(allowFx.cloneRepo, allowFx.env, 'feat/pubspell-localpath', { publishBranch: 'origin' });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(res.status, 0, `local path: expected exit 0\n${combined}`);
+    assert.strictEqual(parsed && parsed.status, 'committed', `a local-path destination must publish as before\n${combined}`);
+  }
+  assertNoSshConnection(sentinel, 'host refusals');
+});
+
+// 6. A failing `ssh -G` lookup: refused fail-closed, with a reason that says the host
+//    could not be determined.
+test('publish public guard: a failed ssh -G lookup is refused with an undetermined-host reason', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-sshfail-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo } = fx;
+  const sentinel = writeFakeSsh(dir, { ghalias: 'github.com' }, { failOnG: true });
+  git(cloneRepo, ['remote', 'add', 'pubalias', 'ghalias:cookys/elsewhere.git'], env);
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-sshfail', { publishBranch: 'pubalias' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `an unresolvable host must be refused\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_public_refused', combined);
+  assert.match(parsed.error || '', /host could not be determined/, `the refusal must say the host lookup failed\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `nothing may be pushed\n${combined}`);
+  assertNoSshConnection(sentinel, 'failed lookup');
+});
+
+// 7. The swapped table writes the PUBLIC repo as private: still refused — the builtin
+//    registry is consulted too and the stricter verdict wins. The destination is a
+//    local bare whose path extracts to owner cookys, repo autopilot.
+test('publish public guard: a swapped table calling the public repo private is still refused', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-swapprivate-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo, originDir } = fx;
+  // A path-shaped alias of the fixture origin: <dir>/cookys/autopilot.git
+  fs.mkdirSync(path.join(dir, 'cookys'));
+  fs.symlinkSync(originDir, path.join(dir, 'cookys', 'autopilot.git'));
+  git(cloneRepo, ['remote', 'set-url', 'origin', path.join(dir, 'cookys', 'autopilot.git')], env);
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeNamedLanesRegistry(dir, { autopilot: 'private' });
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-swap', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `the builtin registry must overrule the swapped table\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_public_refused', combined);
+  assert.match(parsed.error || '', /internal \(public\)/, `the refusal must say the destination is public\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `nothing may be pushed\n${combined}`);
+});
+
+// 8. A registered-but-unrecognized data_class value is NOT an allow: the guard falls
+//    through to the host judgment, and github.com refuses.
+test('publish public guard: an unrecognized data_class value falls through to the host judgment', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-mystery-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo } = fx;
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeNamedLanesRegistry(dir, { privrepo: 'secret' });
+  git(cloneRepo, ['remote', 'add', 'pub8', 'https://github.com/cookys/privrepo.git'], env);
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-mystery', { publishBranch: 'pub8' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `an unrecognized class must not allow the publication\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_public_refused', combined);
+  assert.match(parsed.error || '', /not registered.*github\.com/, `the fallthrough must judge the host\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `nothing may be pushed\n${combined}`);
+});
+
+// 9. A broken lanes registry read: the guard's probe fails, the guard refuses
+//    fail-closed. The BUILT-IN table is the one broken — a mktemp COPY of the whole
+//    scripts tree carries the corrupt routing-table.json, so no environment variable
+//    is involved (AUTOPILOT_ROUTING_TABLE_PATH does not reach the built-in table, the
+//    copy's fixed-path file does); the guard's fixed-path built-in read fails here and
+//    must refuse the publication.
+test('publish public guard: a broken built-in lanes registry refuses with an undetermined-class reason', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-badreg-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo } = fx;
+  const copyScripts = path.join(dir, 'scripts');
+  fs.cpSync(SCRIPTS, copyScripts, { recursive: true });
+  fs.writeFileSync(path.join(copyScripts, 'lib', 'routing-table.json'), '{ "lanes": "not-a-map" }', 'utf8');
+  for (const rootDir of ['src', 'hooks', 'references', 'docs']) {
+    fs.symlinkSync(path.join(REPO_ROOT, rootDir), path.join(dir, rootDir), 'dir');
+  }
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeNamedLanesRegistry(dir, { elsewhere: 'private' });
+  git(cloneRepo, ['remote', 'add', 'pubalias', 'ghalias:cookys/elsewhere.git'], env);
+  const sentinel = writeFakeSsh(dir, { ghalias: 'github.com' });
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-badreg', { publishBranch: 'pubalias', railPath: path.join(copyScripts, 'dispatch-hetero.sh') });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `a broken registry must refuse\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_public_refused', combined);
+  assert.match(parsed.error || '', /data-class could not be determined/, `the refusal must say the classification is unknown\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `nothing may be pushed\n${combined}`);
+  assertNoSshConnection(sentinel, 'broken registry');
+});
+
+// The routing-table module's own env override must not reach the built-in table: a FULL
+// copy of the built-in table with the public repo written private, planted only at
+// AUTOPILOT_ROUTING_TABLE_PATH (no lanes override), cannot make the pinned public repo
+// publishable — the guard reads the built-in table from the module's fixed path.
+test('publish public guard: AUTOPILOT_ROUTING_TABLE_PATH alone cannot swap the built-in table', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-rtpath-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo } = fx;
+  pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+  const realTable = JSON.parse(fs.readFileSync(path.join(SCRIPTS, 'lib', 'routing-table.json'), 'utf8'));
+  realTable.lanes.autopilot = { data_class: 'private', origin: 'test fixture' };
+  const swappedTable = path.join(dir, 'routing-table-swapped.json');
+  fs.writeFileSync(swappedTable, JSON.stringify(realTable), 'utf8');
+  env.AUTOPILOT_ROUTING_TABLE_PATH = swappedTable;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-rtpath', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `the built-in table at its fixed path still classifies the repo internal\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_public_refused', combined);
+  assert.match(parsed.error || '', /internal \(public\)/, `the refusal must say the repo is public\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `a public repo must never be pushed\n${combined}`);
+});
+
+// A swapped table registering the pinned repo under an unrecognized class value is not
+// an allow either: the lane-classified repo is refused (the built-in table pins it
+// internal here, and either table refusing is enough).
+test('publish public guard: a swapped table with an unrecognized class for the pinned repo refuses', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-lanemystery-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo } = fx;
+  pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeNamedLanesRegistry(dir, { autopilot: 'secret' });
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-lanemystery', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `an unrecognized class must not allow the publication\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_public_refused', combined);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `a public repo must never be pushed\n${combined}`);
+});
+
+// Multiple pushurls are judged ONE BY ONE: a destination registered private/infra
+// exempts only ITS OWN URL; a second, unregistered github.com pushurl refuses the whole
+// publication (the pre-fix behaviour let the registered name carry the whole group).
+test('publish public guard: a registered pushurl does not carry an unregistered github.com pushurl', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-multi-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo } = fx;
+  const sentinel = writeFakeSsh(dir, {});
+  env.GIT_SSH_COMMAND = writeGitSshOriginStub(dir, fx.originDir);
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeNamedLanesRegistry(dir, { privrepo: 'infra' });
+  const scpUrl = 'git' + '@' + 'github.com:cookys/privrepo.git';
+  git(cloneRepo, ['remote', 'set-url', 'origin', scpUrl], env);
+  git(cloneRepo, ['remote', 'set-url', '--push', 'origin', scpUrl], env);
+  git(cloneRepo, ['remote', 'set-url', '--add', '--push', 'origin', 'https://github.com/cookys/other.git'], env);
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubrefuse-multi', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', `the unregistered github.com pushurl must refuse the whole publication\n${combined}`);
+  assert.strictEqual(parsed.reason, 'publish_public_refused', combined);
+  assert.match(parsed.error || '', /not registered.*github\.com/, `the refusal must judge the second pushurl\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `nothing may be pushed\n${combined}`);
+  assertNoSshConnection(sentinel, 'multi-pushurl refusal');
+});
+
+// Positive: TWO pushurls, both the SAME registered repo (two spellings that the
+// origin-compat gate also accepts: with and without the .git suffix) — each URL
+// exempt on its own, the publication proceeds and pushes to the fake origin.
+test('publish public guard: two registered pushurls publish as before', { timeout: 90000 }, () => {
+  const dir = mk('puballow-multi-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo, originDir } = fx;
+  const sentinel = writeFakeSsh(dir, {});
+  env.GIT_SSH_COMMAND = writeGitSshOriginStub(dir, originDir);
+  env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeNamedLanesRegistry(dir, { privrepo: 'infra' });
+  const scpUrl = 'git' + '@' + 'github.com:cookys/privrepo.git';
+  git(cloneRepo, ['remote', 'set-url', 'origin', scpUrl], env);
+  git(cloneRepo, ['remote', 'set-url', '--push', 'origin', scpUrl], env);
+  git(cloneRepo, ['remote', 'set-url', '--add', '--push', 'origin', 'git' + '@' + 'github.com:cookys/privrepo'], env);
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/puballow-multi', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', `two registered pushurls must publish\n${combined}`);
+  const remoteHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/puballow-multi'],
+    { cwd: originDir, encoding: 'utf8', env });
+  assert.strictEqual((remoteHead.stdout || '').trim(), parsed.commit, `the branch must be pushed to the fake origin and read back\n${combined}`);
+  assertNoSshConnection(sentinel, 'multi-pushurl allow');
+});
+
+// Protocol spellings: git+ssh:// and ssh+git:// are ssh-shaped and resolve through the
+// ssh CONFIG ONLY (`ssh -G`; the sentinel proves no connection is made), so an alias
+// whose real host is github.com refuses; an https:// URL keeps its textual host.
+test('publish public guard: git+ssh:// and ssh+git:// spellings resolve through ssh -G, https:// keeps its textual host', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-schemes-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo } = fx;
+  const sentinel = writeFakeSsh(dir, { ghalias: 'github.com' });
+  const refusals = [
+    ['pubgs', 'git+ssh://git' + '@' + 'ghalias/cookys/elsewhere.git'],
+    ['pubsg', 'ssh+git://git' + '@' + 'ghalias/cookys/elsewhere.git'],
+    ['pubhttp', 'https://github.com/cookys/elsewhere.git'],
+  ];
+  for (const [name, url] of refusals) {
+    git(cloneRepo, ['remote', 'add', name, url], env);
+    const { res, parsed } = dispatch(cloneRepo, env, `feat/pubrefuse-${name}`, { publishBranch: name });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.ok(parsed, `expected JSON stdout for ${name}\n${combined}`);
+    assert.strictEqual(parsed.status, 'refused', `${name}: a github.com destination must be refused\n${combined}`);
+    assert.strictEqual(parsed.reason, 'publish_public_refused', `${name}: wrong reason\n${combined}`);
+    assert.match(parsed.error || '', /not registered.*github\.com/, `${name}: the refusal must judge the resolved host\n${combined}`);
+    assert.ok(!combined.includes(url), `${name}: the refusal must not print the URL\n${combined}`);
+  }
+  assertNoSshConnection(sentinel, 'scheme refusals');
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `nothing may be pushed\n`);
+});
+
+// An ftp:// destination is NOT ssh-shaped: the guard takes its textual host (no ssh is
+// asked at all) and a non-github host keeps the old behaviour. Transport lands on the
+// fixture origin through an insteadOf rewrite (style: pinOriginOffline).
+test('publish public guard: an ftp:// destination with a non-github textual host publishes', { timeout: 90000 }, () => {
+  const dir = mk('puballow-ftp-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo, originDir } = fx;
+  const ftpUrl = 'ftp://git.example.com/x/y.git';
+  git(cloneRepo, ['remote', 'set-url', 'origin', ftpUrl], env);
+  const globalCfg = path.join(dir, 'home', '.gitconfig');
+  fs.writeFileSync(globalCfg,
+    '[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n'
+    + `[url "${originDir}"]\n\tinsteadOf = ${ftpUrl}\n`);
+  env.GIT_CONFIG_GLOBAL = globalCfg;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/puballow-ftp', { publishBranch: 'origin' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', `an ftp:// destination with a non-github host must publish\n${combined}`);
+  const remoteHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/puballow-ftp'],
+    { cwd: originDir, encoding: 'utf8', env });
+  assert.strictEqual((remoteHead.stdout || '').trim(), parsed.commit, `the branch must publish and read back\n${combined}`);
+});
+
+// 10. Every refusal message above is checked to carry no URL at its call site; this
+//     test pins the disclosure rule on the shared alias scenario end to end.
+test('publish public guard: refusal records carry no URL anywhere in the result', { timeout: 90000 }, () => {
+  const dir = mk('pubrefuse-nourl-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+  const { env, cloneRepo } = fx;
+  writeFakeSsh(dir, { ghalias: 'github.com' });
+  const urls = ['ghalias:cookys/elsewhere.git', 'https://github.com/cookys/privrepo.git'];
+  git(cloneRepo, ['remote', 'add', 'pubalias', urls[0]], env);
+  git(cloneRepo, ['remote', 'add', 'pubhttp', urls[1]], env);
+  for (const [remote, branch] of [['pubalias', 'feat/pubnourl-a'], ['pubhttp', 'feat/pubnourl-b']]) {
+    const { res, parsed } = dispatch(cloneRepo, env, branch, { publishBranch: remote });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(parsed && parsed.reason, 'publish_public_refused', `${remote}: expected the guard refusal\n${combined}`);
+    for (const u of urls) {
+      assert.ok(!combined.includes(u), `${remote}: the output must not print ${u}\n${combined}`);
+    }
+  }
+});
+
+// 11. Negative controls (evidence-discipline §58), on patched rail copies:
+//     (a) the ssh -G resolution returning the raw string turns scenarios 1 and 3 red;
+//     (b) dropping the built-in table from the name lookup turns scenario 7 red.
+test('publish public guard negative control: alias resolution, stricter-of-two, per-URL verdicts and scheme handling are load-bearing', { timeout: 180000 }, () => {
+  // (a) publish_public_ssh_hostname returns its input verbatim — no resolution at all.
+  const negA = writePatchedRail(mk('pubrefuse-negA-'),
+    'publish_public_ssh_hostname() {', 'publish_public_ssh_hostname() { printf %s "$1"; return 0;');
+  // (b) the destination-name lookup consults only the swapped table.
+  const negB = writePatchedRail(mk('pubrefuse-negB-'),
+    'tables.push(builtinLanes());', ';');
+
+  // (a) scenario 1 red: the alias is no longer resolved, the host judgment sees
+  //     `ghalias`, and the run proceeds to the origin-compat gate instead.
+  {
+    const dir = mk('pubrefuse-negA1-');
+    const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+    const { env, cloneRepo } = fx;
+    writeFakeSsh(dir, { ghalias: 'github.com' });
+    git(cloneRepo, ['remote', 'add', 'pubalias', 'ghalias:cookys/elsewhere.git'], env);
+    const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubnegA1', { publishBranch: 'pubalias', railPath: negA });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(parsed && parsed.reason, 'offload_publish_remote_mismatch', `negA scenario 1: without host resolution the guard must NOT refuse\n${combined}`);
+    assert.notStrictEqual(parsed && parsed.reason, 'publish_public_refused', combined);
+  }
+  // (a) scenario 3 red: same for the worktreeConfig clone of the public repo.
+  {
+    const dir = mk('pubrefuse-negA3-');
+    const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+    const { env, cloneRepo } = fx;
+    writeFakeSsh(dir, { ghalias: 'github.com' });
+    pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+    git(cloneRepo, ['config', 'extensions.worktreeConfig', 'true'], env);
+    git(cloneRepo, ['remote', 'add', 'pubalias', 'ghalias:cookys/autopilot-fork.git'], env);
+    const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubnegA3', { publishBranch: 'pubalias', railPath: negA });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(parsed && parsed.reason, 'offload_publish_remote_mismatch', `negA scenario 3: without host resolution the guard must NOT refuse\n${combined}`);
+    assert.notStrictEqual(parsed && parsed.reason, 'publish_public_refused', combined);
+  }
+  // (b) scenario 7 red: with only the swapped table, the public repo registered
+  //     private there is allowed all the way to a committed publication.
+  {
+    const dir = mk('pubrefuse-negB7-');
+    const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+    const { env, cloneRepo, originDir } = fx;
+    fs.mkdirSync(path.join(dir, 'cookys'));
+    fs.symlinkSync(originDir, path.join(dir, 'cookys', 'autopilot.git'));
+    git(cloneRepo, ['remote', 'set-url', 'origin', path.join(dir, 'cookys', 'autopilot.git')], env);
+    env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeNamedLanesRegistry(dir, { autopilot: 'private' });
+    const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubnegB7', { publishBranch: 'origin', railPath: negB });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(parsed && parsed.status, 'committed', `negB scenario 7: without the builtin table the swapped private class must allow\n${combined}`);
+  }
+  // (c) the lane-classified repo consulting ONLY the swapped table (fix 1 removed):
+  //     the pinned public repo with a swapped private row publishes (test 1 red).
+  const negC = writePatchedRail(mk('pubrefuse-negC-'),
+    'const vs = tables.map((t) => verdictFor(lane, t));',
+    'const vs = [verdictFor(lane, tables[0])];');
+  {
+    const dir = mk('pubrefuse-negC1-');
+    const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+    const { env, cloneRepo } = fx;
+    pinOriginOffline(cloneRepo, env, dir, fx.originDir);
+    env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeLanesRegistry(dir, 'private');
+    const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubnegC1', { publishBranch: 'origin', railPath: negC });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(parsed && parsed.status, 'committed', `negC: without the built-in table in the lane branch the swapped private class must allow\n${combined}`);
+  }
+  // (d) the per-URL verdict collapsed back to whole-group allow (fix 2 removed): one
+  //     registered pushurl carries the unregistered github.com pushurl past the guard
+  //     (the multi-pushurl refusal test red).
+  const negD = writePatchedRail(mk('pubrefuse-negD-'),
+    'if [ "${vs[i]}" = "allow" ]; then exempt+=("1"); else exempt+=("0"); fi',
+    'if [[ " ${vs[*]} " == *" allow "* ]]; then exempt+=("1"); else exempt+=("0"); fi');
+  {
+    const dir = mk('pubrefuse-negD4-');
+    const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+    const { env, cloneRepo } = fx;
+    writeFakeSsh(dir, {});
+    env.GIT_SSH_COMMAND = writeGitSshOriginStub(dir, fx.originDir);
+    env.AUTOPILOT_DATA_CLASS_LANES_PATH = writeNamedLanesRegistry(dir, { privrepo: 'infra' });
+    const scpUrl = 'git' + '@' + 'github.com:cookys/privrepo.git';
+    git(cloneRepo, ['remote', 'set-url', 'origin', scpUrl], env);
+    git(cloneRepo, ['remote', 'set-url', '--push', 'origin', scpUrl], env);
+    git(cloneRepo, ['remote', 'set-url', '--add', '--push', 'origin', 'https://github.com/cookys/other.git'], env);
+    const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubnegD4', { publishBranch: 'origin', railPath: negD });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(parsed && parsed.reason, 'offload_publish_remote_mismatch', `negD: with whole-group allow the registered pushurl must carry the unregistered one\n${combined}`);
+    assert.notStrictEqual(parsed && parsed.reason, 'publish_public_refused', combined);
+  }
+  // (e) git+ssh:// and ssh+git:// falling back to the old scp-style misread (no ssh -G,
+  //     the scheme text taken as the host): the alias spelling is no longer judged as
+  //     github.com and slips past the guard (the scheme-refusal test red).
+  const negE = writePatchedRail(mk('pubrefuse-negE-'),
+    'ssh://*|git+ssh://*|ssh+git://*)', 'ssh://*)');
+  {
+    const dir = mk('pubrefuse-negE5-');
+    const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', preReceiveCount: true });
+    const { env, cloneRepo } = fx;
+    writeFakeSsh(dir, { ghalias: 'github.com' });
+    git(cloneRepo, ['remote', 'add', 'pubgs', 'git+ssh://git' + '@' + 'ghalias/cookys/elsewhere.git'], env);
+    const { res, parsed } = dispatch(cloneRepo, env, 'feat/pubnegE5', { publishBranch: 'pubgs', railPath: negE });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(parsed && parsed.reason, 'offload_publish_remote_mismatch', `negE: without the ssh scheme handling git+ssh:// must NOT be judged as github.com\n${combined}`);
+    assert.notStrictEqual(parsed && parsed.reason, 'publish_public_refused', combined);
+  }
 });

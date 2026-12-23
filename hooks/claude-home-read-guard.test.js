@@ -2642,3 +2642,96 @@ test('deny message omits hint for heredoc file writes over 16384 chars', () => {
   const msg = res.hookSpecificOutput.permissionDecisionReason;
   assert.ok(!msg.includes(hint), msg);
 });
+
+// 01MAEC9WN3ZTB4RSVJZH0F7F47: a read-only python script that globs autopilot's own record
+// directory (`~/.autopilot/**/*usage*.jsonl` or `~/.local/state/autopilot/...`) also carries a
+// `>` comparison, so WRITE_HINT treated the script as a write and the home-anchored 256-entry
+// cap denied once a record subdirectory held more than 256 entries. The own record directory
+// uses the read-only workspace budget; every other home/config-shaped write glob stays denied.
+function ensureOwnRecordFixtures() {
+  const bases = [path.join(home, '.autopilot'), path.join(home, '.local', 'state', 'autopilot'), path.join(home, '.other-record')];
+  for (const base of bases) {
+    const many = path.join(base, 'records');
+    if (fs.existsSync(many)) continue;
+    fs.mkdirSync(many, { recursive: true });
+    for (let i = 0; i < 270; i++) fs.writeFileSync(path.join(many, `entry-${i}.txt`), 'x\n');
+  }
+}
+function writeGlobScript(name, globPath) {
+  const file = path.join(cwd, name);
+  fs.writeFileSync(file, [
+    'import glob, os',
+    `files = glob.glob(os.path.expanduser(${JSON.stringify(globPath)}), recursive=True)`,
+    'if len(files) > 1e11:',
+    '    print(len(files))',
+  ].join('\n') + '\n');
+  return file;
+}
+
+test('01MAEC9WN3ZTB4RSVJZH0F7F47: python glob over ~/.autopilot record dir is allowed with > comparison', () => {
+  ensureOwnRecordFixtures();
+  const script = writeGlobScript('read-autopilot-record.py', '~/.autopilot/**/*usage*.jsonl');
+  allowed(call('Bash', { command: `python3 ${script}` }));
+});
+
+test('01MAEC9WN3ZTB4RSVJZH0F7F47: python glob over ~/.local/state/autopilot record dir is allowed with > comparison', () => {
+  ensureOwnRecordFixtures();
+  const script = writeGlobScript('read-autopilot-state-record.py', '~/.local/state/autopilot/**/*usage*.jsonl');
+  allowed(call('Bash', { command: `python3 ${script}` }));
+});
+
+test('01MAEC9WN3ZTB4RSVJZH0F7F47: direct home recursive glob with > comparison stays denied', () => {
+  ensureOwnRecordFixtures();
+  const script = writeGlobScript('deny-home-recursive.py', '~/**/*usage*.jsonl');
+  denied(call('Bash', { command: `python3 ${script}` }));
+});
+
+test('01MAEC9WN3ZTB4RSVJZH0F7F47: home .c* config glob with > comparison stays denied', () => {
+  ensureOwnRecordFixtures();
+  const script = writeGlobScript('deny-home-config-wildcard.py', '~/.c*/**');
+  denied(call('Bash', { command: `python3 ${script}` }));
+});
+
+test('01MAEC9WN3ZTB4RSVJZH0F7F47: record-dir symlink to config dir stays denied', () => {
+  ensureOwnRecordFixtures();
+  const link = path.join(home, '.autopilot', 'escape-config');
+  try { fs.symlinkSync(path.join(home, '.claude'), link); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  try {
+    const script = writeGlobScript('deny-record-symlink-config.py', '~/.autopilot/**/*usage*.jsonl');
+    denied(call('Bash', { command: `python3 ${script}` }));
+  } finally { try { fs.unlinkSync(link); } catch { /* absent */ } }
+});
+
+test('01MAEC9WN3ZTB4RSVJZH0F7F47: record-dir symlink to home stays denied', () => {
+  ensureOwnRecordFixtures();
+  const link = path.join(home, '.autopilot', 'escape-home');
+  try { fs.symlinkSync(home, link); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  try {
+    const script = writeGlobScript('deny-record-symlink-home.py', '~/.autopilot/**/*usage*.jsonl');
+    denied(call('Bash', { command: `python3 ${script}` }));
+  } finally { try { fs.unlinkSync(link); } catch { /* absent */ } }
+});
+
+test('01MAEC9WN3ZTB4RSVJZH0F7F47: record-dir glob with .. escape to .c* stays denied', () => {
+  ensureOwnRecordFixtures();
+  const script = writeGlobScript('deny-record-dotdot.py', '~/.autopilot/*/../../.c*/*.json');
+  denied(call('Bash', { command: `python3 ${script}` }));
+});
+
+test('01MAEC9WN3ZTB4RSVJZH0F7F47: direct write to settings.json with > comparison stays denied', () => {
+  ensureOwnRecordFixtures();
+  const file = path.join(cwd, 'write-settings.py');
+  fs.writeFileSync(file, [
+    'import os',
+    'x = 1',
+    'if x > 0:',
+    "    open(os.path.expanduser('~/.claude/settings.json'), 'w').write('x')",
+  ].join('\n') + '\n');
+  denied(call('Bash', { command: `python3 ${file}` }));
+});
+
+test('01MAEC9WN3ZTB4RSVJZH0F7F47: another large home directory glob with > comparison stays denied', () => {
+  ensureOwnRecordFixtures();
+  const script = writeGlobScript('deny-other-record-dir.py', '~/.other-record/**/*usage*.jsonl');
+  denied(call('Bash', { command: `python3 ${script}` }));
+});

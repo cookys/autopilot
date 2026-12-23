@@ -3,6 +3,15 @@
 # review, gate, QC, the repair cap, and merge. This script keeps the lane-pipe
 # invocation contract, candidate npm isolation, and the REGATE_CMD preflight.
 set -eu
+
+# Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: a caller's GIT_DIR/GIT_WORK_TREE/... (a git
+# hook, `!` alias, `rebase --exec`) would redirect every `git -C "$wt"` / `git -C "$REPO"`
+# below to the caller's repo: the tip pin, the branch creation and the review base would
+# answer the leaked repo. Clear the repo-selecting GIT_* set before any argument or git
+# call. Contract and rationale: lib/git-env-sanitize.sh.
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/../lib/git-env-sanitize.sh"
+git_env_sanitize
+
 source "$(dirname "$0")/common.sh"
 export FLEET_GATE_BUDGET_S=${FLEET_GATE_BUDGET_S:-0}
 n=$1 wt=$2 task=$3

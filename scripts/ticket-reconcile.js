@@ -71,6 +71,13 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const fleetRead = require('./lib/fleet-read.js');
 const runtimePaths = require('./lib/runtime-paths.js');
+// Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: a caller's GIT_DIR/GIT_WORK_TREE/... (a git hook,
+// `!` alias, `rebase --exec`) would redirect the R3 merge-evidence git calls below to the
+// caller's repo while the reconcile judges the --repo arguments. Clear the repo-selecting
+// GIT_* set before any argument or git call — main program only: a required instance must
+// not touch the importer's environment.
+// Contract and rationale: lib/git-env-sanitize.js.
+if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 
 const APPLY_TIMEOUT_MS = 15000;
 const GIT_TIMEOUT_MS = 15000;

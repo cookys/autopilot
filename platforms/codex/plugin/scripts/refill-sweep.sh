@@ -93,6 +93,14 @@
 
 set -uo pipefail
 
+# Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: a caller's GIT_DIR/GIT_WORK_TREE/... (a git hook,
+# `!` alias, `rebase --exec`) would redirect every `git -C "$repo"` below — the worktree
+# scan, the ahead counts, the repo validation — to the caller's repo while the sweep judges
+# the configured repo roots. Clear the repo-selecting GIT_* set before any argument or git
+# call. Contract and rationale: lib/git-env-sanitize.sh.
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/git-env-sanitize.sh"
+git_env_sanitize
+
 # Saved before argument parsing shifts $# to zero: the lock wrapper below re-execs this script
 # with the same CLI arguments.
 ORIGINAL_ARGS=("$@")

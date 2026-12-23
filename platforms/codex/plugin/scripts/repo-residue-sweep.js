@@ -256,6 +256,17 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+// Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: a caller's GIT_DIR/GIT_WORK_TREE/... (a git
+// hook, `!` alias, `rebase --exec`) would redirect every `git -C <repo>` below — the
+// classification, the preserve and the REAP deletions — to the caller's repo while the
+// sweep judges the --repo argument. Clear the repo-selecting GIT_* set BEFORE the lib
+// requires and before any git call: lib/merged-status freezes process.env into its
+// module-level GIT_ENV at require time, so the clearing must precede it — otherwise the
+// merged judgment asks the caller's repo and reap deletes --repo branches on a verdict
+// another repo answered. Main program only: a required instance (dispatch-residue's
+// lazy require) must not touch the importer's environment.
+// Contract and rationale: lib/git-env-sanitize.js.
+if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 const { gitfileIntact, expectedGitdir } = require('./lib/gitfile-intact');
 const seatStore = require('../src/engine/final-panel-seat-store');
 const { TERMINAL_STATES: MISSION_TERMINAL_STATES } = require('../src/engine/mission-convergence');
@@ -3635,5 +3646,7 @@ function main() {
 
 module.exports = { parseSchema2Marker, changePresentAtTip, autoCleanStatus }; // test seam: hooks/tests/repo-residue-auto.test.sh pins parity with _wt_read_schema2_marker; changePresentAtTip is the revert-check seam scripts/lib/dispatch-residue.js requires lazily; autoCleanStatus is loaded by the in-lock shell helper
 if (require.main === module) {
+  // The repo-selecting GIT_* set is already cleared above, before the lib requires
+  // (lib/merged-status freezes the environment at require time).
   try { process.exit(main()); } catch (e) { process.stderr.write(`repo-residue-sweep: ${e && e.message ? e.message : e}\n`); process.exit(2); }
 }

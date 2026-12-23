@@ -20,6 +20,13 @@
 #     --report .autopilot/evidence/grok-implementer-ab.json
 set -euo pipefail
 
+# Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: a caller's GIT_DIR (a git hook, `!` alias,
+# `rebase --exec`) would redirect the base/candidate resolution and the `git clone --local
+# "$REPO"` below to the caller's repo. Clear the repo-selecting GIT_* set before any
+# argument or git call. Contract and rationale: lib/git-env-sanitize.sh.
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/git-env-sanitize.sh"
+git_env_sanitize
+
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 TASKS=""
 REPORT=""

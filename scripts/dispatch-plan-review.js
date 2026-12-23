@@ -3478,6 +3478,13 @@ function reportFatal(promise) {
 }
 
 if (require.main === module) {
+  // Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: a caller's GIT_DIR (git hook, `!` alias,
+  // `rebase --exec`) would redirect the plan-provenance and repo-identity git calls below
+  // to the launching repo while the review judges --repo-root. Clear the repo-selecting
+  // GIT_* set before any argument or git call — main program only: a required instance
+  // must not touch the importer's environment.
+  // Contract and rationale: lib/git-env-sanitize.js.
+  require('./lib/git-env-sanitize').gitEnvSanitize();
   try {
     main();
   } catch (error) {

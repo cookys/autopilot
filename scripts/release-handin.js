@@ -70,6 +70,15 @@
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+// Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: a caller's GIT_DIR (git hook, `!` alias,
+// `rebase --exec`) would redirect the merge-evidence and ancestry git calls below to the
+// launching repo while the handin judges the --repo arguments. Clear the repo-selecting
+// GIT_* set BEFORE the lib requires: lib/merged-status freezes process.env into its
+// module-level GIT_ENV at require time, so the clearing must precede it. Main program
+// only — a required instance must not touch the importer's environment.
+// Contract and rationale: lib/git-env-sanitize.js.
+const { gitEnvSanitize } = require('./lib/git-env-sanitize');
+if (require.main === module) gitEnvSanitize();
 const fleetRead = require('./lib/fleet-read.js');
 const mergedStatus = require('./lib/merged-status.js');
 

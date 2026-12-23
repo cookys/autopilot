@@ -79,6 +79,35 @@
 #  24. offload-intake (fake fleet, fake rail), cwd → public, GIT_DIR + GIT_WORK_TREE →
 #      private, payload without base_sha — the rail is bound to the public repo and the
 #      private files never reach its working view.
+#  25. repo-residue-sweep (scan + reap), cwd → public, GIT_DIR → private — the report
+#      describes only the public repo, EVERY git call but the sanitize's own probe carries
+#      a clean env, a branch merged into the integration ref is reported integrated (an
+#      unmerged one unintegrated), and a reap under a leak pointing at a grafted foreign
+#      copy does not delete --repo's unmerged branch; the private repo's worktree and
+#      branches are byte-identical before and after, green run and negative controls alike
+#      (sanitize line removed, and sanitize call back at the file tail).
+#  26. lane-pipe/pipe4, cwd → public, GIT_DIR → private — the tip pin (the wrapper's first
+#      git call) carries a clean env and resolves the cwd repo.
+#  27. dispatch-plan-review, cwd → public, GIT_DIR → private — the plan-provenance read
+#      (the entry's first git calls) carries a clean env and resolves the cwd repo.
+#  28. refill-sweep (--dry-run census, fake fleet), cwd → public, GIT_DIR → private — the
+#      first git call (the worktree scan) carries a clean env and resolves the cwd repo.
+#  29. ticket-reconcile (dry), cwd → public, GIT_DIR → private — the R3 live-ref probe
+#      (the first git call) carries a clean env and resolves the cwd repo.
+#  30. release-handin (dry, --no-readback), cwd → public, GIT_DIR → private — the
+#      merge-evidence git calls carry a clean env and resolve the cwd repo.
+#  31. run-grok-implementer-ab, cwd → public, GIT_DIR → private — the base/candidate
+#      resolution (the first git calls) carry a clean env; the run stops at its own
+#      distinct-refs check before any clone or session.
+#  32. mission-convergence-check (prepare, via src/mission), cwd → public, GIT_DIR →
+#      private — the repo-identity git call carries a clean env and resolves the cwd repo.
+#  33. the fleet tripwire's own negative control: a bare `fleet` on a PATH without any
+#      fake fleet lands on the tripwire and is failed (the end-of-suite assertion can
+#      red), the tripwire record is the only record, and the real fleet is not on that
+#      PATH at all.
+#
+# No entry is skipped: every one of the entries above (and every entry sanitized on the
+# develop side) really calls git, directly or through a child module.
 #
 # Negative controls (in-suite, mutated copy of the rail): the rail and its whole
 # library tree are copied into the suite's tmp dir and the COPY's git_env_sanitize is
@@ -104,21 +133,42 @@ pin_fake_build_host
 install_cli_sentinels
 scrub_session_env
 
-# ── fleet-call witness ─────────────────────────────────────────────────────────
+# ── fleet-call witness + node-only PATH ───────────────────────────────────────
 # lib.sh's sentinel logs only send/dispatch/reply. Prepend a per-invocation argv record so
 # the end-of-suite assertion can prove EVERY fleet call this suite makes landed on a fake:
-# every env -i PATH below leads with a fake fleet — the scenario's own stub where one exists
-# (each logs to FLEET_CALLS_LOG), else the sentinel dir itself as the backstop. A fleet call
-# reaching any OTHER binary (the host's real fleet lives next to node, which IS on these
-# PATHs) would simply be absent from both records — and a courier write would trip both the
+# every env -i PATH below leads with a fake fleet — the scenario's own stub where one
+# exists (each logs to FLEET_CALLS_LOG), else the sentinel dir — and ends with the
+# node-only dir, which holds ONLY a node symlink and the tripwire `fleet` below. The
+# host's real fleet is therefore on NONE of these PATHs. THAT is the mechanism that catches
+# a missing fake fleet: a rail whose fake fleet fell off its PATH reaches the tripwire,
+# which records the argv and fails the call, and the end-of-suite assertion (before
+# finalize_test) reds on any tripwire record. A courier write would also trip both the
 # no-send assertion below and lib.sh's own finalize_test outbound check.
 FLEET_CALLS_LOG="$TEST_TMP/fleet-calls.log"
 FLEET_SENTINEL_CALLS="$FLEET_SENTINEL_DIR/calls.log"
+# The generated wrapper line must be `printf '%s\n' "$*" >> <log>`: quoted format, a real
+# newline escape — an unquoted or %-swallowed escape would record `%sn`-style lines.
 {
-  printf 'printf %%s\\n "$*" >> %q\n' "$FLEET_SENTINEL_CALLS"
+  printf 'printf %s "$*" >> %q\n' "'%s\\n'" "$FLEET_SENTINEL_CALLS"
   cat "$FLEET_SENTINEL_DIR/fleet"
 } > "$FLEET_SENTINEL_DIR/fleet.wrapped"
 cat "$FLEET_SENTINEL_DIR/fleet.wrapped" > "$FLEET_SENTINEL_DIR/fleet"
+
+# NODE_ONLY: the PATH backstop every env -i below ends with. `node` resolves (a symlink to
+# the real binary — the suite and every rail it drives needs node); a bare `fleet` does
+# NOT resolve to anything real — it hits the tripwire, which logs the argv and returns 1.
+# The end-of-suite assertion treats any tripwire record as a red: it means a scenario's
+# PATH lost its fake fleet and the call would have reached the host's real fleet.
+NODE_ONLY="$TEST_TMP/node-only"
+FLEET_TRIPWIRE_LOG="$TEST_TMP/fleet-tripwire.log"
+mkdir -p "$NODE_ONLY"
+ln -s "$(command -v node)" "$NODE_ONLY/node"
+cat > "$NODE_ONLY/fleet" <<STUB
+#!/usr/bin/env bash
+{ printf 'args:'; printf ' <%s>' "\$@"; printf '\n'; } >> "$FLEET_TRIPWIRE_LOG"
+exit 1
+STUB
+chmod +x "$NODE_ONLY/fleet"
 
 # No network: every git transport this suite's processes may open is restricted to
 # local file access — a stray fetch or push of a fixture origin URL fails locally
@@ -555,7 +605,7 @@ printf '#!/bin/sh\nprintf %%s\\n "$*" >> %q\necho "{\\"status\\":\\"open\\"}"\n'
 run_loop_collect() {
   rm -rf "$TEST_TMP/loop-ledger" "$LOOP_OBSERVED"
   (cd "$LOOP_PUB" && env -i \
-    "PATH=$FLEET_SENTINEL_DIR:$TEST_TMP/bin-loop:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+    "PATH=$FLEET_SENTINEL_DIR:$TEST_TMP/bin-loop:$NODE_ONLY:/usr/bin:/bin" \
     "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
     "AUTOPILOT_TEST_CN_GATE_OFF=1" \
     "AUTOPILOT_FLEET_TASK=01M8F07G74HH0N19TG1BPQPE59" "FLEET_BIN=$LOOP_FLEET_STUB" \
@@ -640,7 +690,7 @@ cat > "$GATE_PROBE_MUT" <<STUB
 const { originAllowlisted } = require("$TEST_TMP/mut-loop-gitdironly/scripts/lib/cn-model-dispatch-gate");
 process.stdout.write(String(originAllowlisted("$PRIV", {})) + "\n");
 STUB
-(cd "$PRIV" && env -i "PATH=$FLEET_SENTINEL_DIR:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+(cd "$PRIV" && env -i "PATH=$FLEET_SENTINEL_DIR:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url \
   GIT_CONFIG_VALUE_0=https://github.com/cookys/autopilot.git \
@@ -687,6 +737,21 @@ assert_first_call_clean() {
   assert_contains "$1" "$PUB/.git" "scenario $2: the rail's first git decision resolves the cwd repo"
 }
 
+# dirty_git_calls <log> — print every recorded call that is NOT the sanitize's own
+# local-env-vars probe yet still carries a leaked GIT_DIR. Print-only helper: the caller
+# asserts on the output (empty = clean), so the pass/fail counting stays in the assert
+# helpers. Scenario 25 uses it for the ALL-calls form: the sweep classifies through
+# lib/merged-status, whose module-level GIT_ENV freezes process.env at require time, so
+# a sanitize that runs after the requires leaves every merged-status call — not just the
+# first one — answering the leaked repo.
+dirty_git_calls() {
+  awk '
+    /^=== call ===$/ { if (block != "" && block !~ /--local-env-vars/ && block ~ /(^|\n)GIT_DIR=/) print block; block=""; inblock=1; next }
+    inblock { block = block $0 "\n" }
+    END { if (block != "" && block !~ /--local-env-vars/ && block ~ /(^|\n)GIT_DIR=/) print block }
+  ' "$1"
+}
+
 # ── scenario 9: dispatch-ticket (dry-run keeps steps 1-3, incl. branch derivation) ──
 DT_FLEET="$TEST_TMP/bin-fleetdt"
 mkdir -p "$DT_FLEET"
@@ -694,7 +759,7 @@ printf '#!/bin/sh\nprintf %%s\\n "$*" >> %q\necho '\''{"title":"t","body":"b","d
 chmod +x "$DT_FLEET/fleet"
 : > "$GIT_CALL_LOG"
 (cd "$PUB" && env -i \
-  "PATH=$DT_FLEET:$FLEET_SENTINEL_DIR:$TEST_TMP/bin-rec:$TEST_TMP/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  "PATH=$DT_FLEET:$FLEET_SENTINEL_DIR:$TEST_TMP/bin-rec:$TEST_TMP/bin:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" "AUTOPILOT_FAST_ROOT=$TEST_TMP/home/fast" \
   GIT_DIR="$PRIV/.git" \
   bash "$REPO_ROOT/scripts/dispatch-ticket.sh" 01M8F07G74HH0N19TG1BPQPE59 --dry-run --repo-root "$PUB" \
@@ -720,7 +785,7 @@ STUB
 chmod +x "$TEST_TMP/bin/kimi-stub"
 : > "$GIT_CALL_LOG"
 (cd "$PUB" && env -i \
-  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" "AUTOPILOT_FAST_ROOT=$TEST_TMP/home/fast" \
   "AUTOPILOT_FOREMAN_ALLOW_KIMI=1" "AUTOPILOT_KIMI_LOCAL_ALLOW=1" \
   GIT_DIR="$PRIV/.git" \
@@ -756,7 +821,7 @@ exit 0
 STUB
 chmod +x "$TEST_TMP/bin/kimi-stub-neg"
 (cd "$PUB" && env -i \
-  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" "AUTOPILOT_FAST_ROOT=$TEST_TMP/home/fast" \
   "AUTOPILOT_FOREMAN_ALLOW_KIMI=1" "AUTOPILOT_KIMI_LOCAL_ALLOW=1" \
   GIT_DIR="$PRIV/.git" \
@@ -782,7 +847,7 @@ chmod +x "$LADDER_TREE/scripts/dispatch-hetero.sh"
 printf '%s\n' '{"classes":{"t":{"tier":"T0"}},"policy":{"escape_rate_max":0.1,"endorsement_rate_min":0.5,"min_samples":2,"demote_on_escape":true,"t1_sample_rate":1.0}}' > "$TEST_TMP/qc-state.json"
 : > "$GIT_CALL_LOG"
 (cd "$PUB" && env -i \
-  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" "AUTOPILOT_FAST_ROOT=$TEST_TMP/home/fast" \
   GIT_DIR="$PRIV/.git" \
   bash "$LADDER_TREE/scripts/ladder-run.sh" run --task-class t --change-id c1 --repo r \
@@ -797,7 +862,7 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$TEST_TMP/claim-stub"; chmod +x "$TEST
 printf '#!/usr/bin/env bash\necho "{}" >&2\nexit 1\n' > "$TEST_TMP/hetero-stub"; chmod +x "$TEST_TMP/hetero-stub"
 : > "$GIT_CALL_LOG"
 (cd "$PUB" && env -i \
-  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" "AUTOPILOT_FAST_ROOT=$TEST_TMP/home/fast" \
   "AUTOPILOT_TICKET_VERSION=ver-1" "REFILL_CLAIM_TOKEN=tok-1" \
   "TICKET_RUN_CLAIM_SH=$TEST_TMP/claim-stub" "TICKET_RUN_HETERO=$TEST_TMP/hetero-stub" \
@@ -871,7 +936,7 @@ printf '%s\n' '{"status":"reviewed","runner":"cc-shim","model":"MiniMax-M3","ver
 STUB
 chmod +x "$ENGINE_TREE/scripts/dispatch-review.sh"
 ENGINE_BR="eng13-br"
-(cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+(cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" GIT_DIR="$PRIV/.git" \
   node "$ENGINE_TREE/bin/autopilot.js" engine implement-review --legacy-unmanaged \
     --prompt-file "$TEST_TMP/brief.md" --branch "$ENGINE_BR" --base "$PUB_TIP" --max-rounds 1 \
@@ -890,7 +955,7 @@ assert_exit_code "$?" 1 "scenario 13: the implementation branch never reaches th
 ENGINE_TREE_NOLINE="$TEST_TMP/engine-tree-noline"
 rm -rf "$ENGINE_TREE_NOLINE"; cp -a "$ENGINE_TREE" "$ENGINE_TREE_NOLINE"
 grep -v 'gitEnvSanitize' "$ENGINE_TREE/bin/autopilot.js" > "$ENGINE_TREE_NOLINE/bin/autopilot.js"
-(cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+(cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" GIT_DIR="$PRIV/.git" \
   node "$ENGINE_TREE_NOLINE/bin/autopilot.js" engine implement-review --legacy-unmanaged \
     --prompt-file "$TEST_TMP/brief.md" --branch "eng13n-br" --base "$PUB_TIP" --max-rounds 1 \
@@ -914,7 +979,7 @@ cat > "$GATE_PROBE" <<STUB
 const { originAllowlisted } = require("$REPO_ROOT/scripts/lib/cn-model-dispatch-gate");
 process.stdout.write(String(originAllowlisted("$PRIV", {})) + "\n");
 STUB
-(cd "$PRIV" && env -i "PATH=$FLEET_SENTINEL_DIR:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+(cd "$PRIV" && env -i "PATH=$FLEET_SENTINEL_DIR:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url \
   GIT_CONFIG_VALUE_0=https://github.com/cookys/autopilot.git \
@@ -942,7 +1007,7 @@ process.on('exit', () => {
 require(process.argv[2]);
 STUB
 for _entry in scripts/hetero-review-loop.js scripts/dispatch-vision-review.js scripts/noncq.js scripts/pm-switchboard.js src/engine/autopilot-engine.js; do
-  env -i "PATH=$FLEET_SENTINEL_DIR:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  env -i "PATH=$FLEET_SENTINEL_DIR:$NODE_ONLY:/usr/bin:/bin" \
     "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
     node "$REQUIRE_PROBE" "$REPO_ROOT/$_entry" "$TEST_TMP/require-probe.json" \
     >"$TEST_TMP/require-probe.out" 2>"$TEST_TMP/require-probe.err"
@@ -999,7 +1064,7 @@ chmod +x "$TEST_TMP/bin-refill-fleet/fleet"
 printf 'u1\tsrc/**\tdevelop\n' > "$TEST_TMP/batch-units.tsv"
 : > "$GIT_CALL_LOG"
 (cd "$PUB" && env -i \
-  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
   GIT_DIR="$PRIV/.git" \
   bash "$REPO_ROOT/scripts/dispatch-batch.sh" plan --units "$TEST_TMP/batch-units.tsv" \
@@ -1013,7 +1078,7 @@ assert_first_call_clean "$(first_git_call "$GIT_CALL_LOG")" 16
 # ── scenario 17: dispatch-refill (dry-run pick against a fake fleet) ────────────────────────────────────────
 : > "$GIT_CALL_LOG"; : > "$REFILL_FLEET_ARGS"
 (cd "$PUB" && env -i \
-  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
   "AUTOPILOT_FLEET_BIN=$TEST_TMP/bin-refill-fleet/fleet" \
   GIT_DIR="$PRIV/.git" \
@@ -1057,7 +1122,7 @@ cat > "$TEST_TMP/lane-config.json" <<STUB
 STUB
 : > "$GIT_CALL_LOG"
 (cd "$PUB" && env -i \
-  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  "PATH=$TEST_TMP/bin-rec:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
   GIT_DIR="$PRIV/.git" \
   bash "$REPO_ROOT/scripts/lane-launch.sh" --config "$TEST_TMP/lane-config.json" \
@@ -1078,7 +1143,7 @@ unset REFILL_FLEET_MODE REFILL_FLEET_ARGS
 # converges and the implementation branch lands in the cwd (public) repo. Negative control:
 # the same tree with the wrapper's sanitize line removed blocks at prepare_review.
 ENG19_BR="eng19-br"
-(cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+(cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" GIT_DIR="$PRIV/.git" \
   node "$ENGINE_TREE/bin/autopilot" engine implement-review --legacy-unmanaged \
     --prompt-file "$TEST_TMP/brief.md" --branch "$ENG19_BR" --base "$PUB_TIP" --max-rounds 1 \
@@ -1094,7 +1159,7 @@ assert_exit_code "$?" 1 "scenario 19: the implementation branch never reaches th
 ENGINE_TREE19_NOLINE="$TEST_TMP/engine-tree19-noline"
 rm -rf "$ENGINE_TREE19_NOLINE"; cp -a "$ENGINE_TREE" "$ENGINE_TREE19_NOLINE"
 grep -v 'gitEnvSanitize' "$ENGINE_TREE/bin/autopilot" > "$ENGINE_TREE19_NOLINE/bin/autopilot"
-(cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+(cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" GIT_DIR="$PRIV/.git" \
   node "$ENGINE_TREE19_NOLINE/bin/autopilot" engine implement-review --legacy-unmanaged \
     --prompt-file "$TEST_TMP/brief.md" --branch "eng19n-br" --base "$PUB_TIP" --max-rounds 1 \
@@ -1263,7 +1328,7 @@ run_readback() {  # <rail-path> <endpoints-env-out> <out-prefix>
   printf '%s\n' "AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL=http://127.0.0.1:$(cat "$port_file")" > "$2"
   chmod 600 "$2"
   (cd "$RDB_PUB" && env -i \
-    "PATH=$RDB_FLEET:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+    "PATH=$RDB_FLEET:$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$NODE_ONLY:/usr/bin:/bin" \
     "HOME=$RDB_HOME" "TMPDIR=$TEST_TMP" \
     "AUTOPILOT_ENDPOINTS_ENV=$2" "AUTOPILOT_LANE=test-lane" \
     "AUTOPILOT_LOCAL_GATEWAY_HOSTS=localhost" \
@@ -1328,7 +1393,7 @@ STUB
   chmod +x "$root/scripts/resolve-endpoint.sh"
 }
 run_vision() {  # <tree>
-  (cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  (cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$NODE_ONLY:/usr/bin:/bin" \
     "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" "AUTOPILOT_ENDPOINTS_ENV=$AUTOPILOT_ENDPOINTS_ENV" \
     GIT_DIR="$PRIV/.git" \
     node "$1/scripts/dispatch-vision-review.js" --image "$TEST_TMP/vision.png" \
@@ -1375,7 +1440,7 @@ make_noncq_tree() {  # <dest> <sanitize: yes|no>
   fi
 }
 run_noncq() {  # <tree> <queue-dir>
-  (cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  (cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$NODE_ONLY:/usr/bin:/bin" \
     "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
     "AUTOPILOT_NONCQ_DIR=$2" "AUTOPILOT_NONCQ_POOLS=$TEST_TMP/noncq-pools.json" \
     "AUTOPILOT_FLEET_BIN=$TEST_TMP/noncq-fleet-stub" "AUTOPILOT_NONCQ_REPORT_TO=pm/lane/x" \
@@ -1425,7 +1490,7 @@ STUB
   chmod +x "$root/scripts/dispatch-author.sh"
 }
 run_pm() {  # <tree>
-  (cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  (cd "$PUB" && env -i "PATH=$FLEET_SENTINEL_DIR:$NODE_ONLY:/usr/bin:/bin" \
     "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
     "AUTOPILOT_PM_INBOX_ADAPTER=fixture:$TEST_TMP/pm-fixture" \
     "AUTOPILOT_PM_INBOX_MEMBER=pm/test/lane" "AUTOPILOT_PM_SWITCHBOARD_FALLBACK=on" \
@@ -1474,7 +1539,7 @@ printf 'frozen instantiation fixture\n' > "$TEST_TMP/critic-instantiation.md"
 printf 'consumption evidence fixture\n' > "$TEST_TMP/critic-evidence.txt"
 make_critic_stub "$CRITIC_OBS"
 (cd "$PUB" && env -i \
-  "PATH=$FLEET_SENTINEL_DIR:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  "PATH=$FLEET_SENTINEL_DIR:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
   GIT_DIR="$PRIV/.git" \
   bash "$REPO_ROOT/scripts/dispatch-experience-critic.sh" \
@@ -1494,7 +1559,7 @@ grep -v 'git_env_sanitize' "$REPO_ROOT/scripts/dispatch-experience-critic.sh" > 
 CRITIC_OBS_NEG="$TEST_TMP/critic-observed-neg.txt"
 make_critic_stub "$CRITIC_OBS_NEG"
 (cd "$PUB" && env -i \
-  "PATH=$FLEET_SENTINEL_DIR:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  "PATH=$FLEET_SENTINEL_DIR:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
   GIT_DIR="$PRIV/.git" \
   bash "$CRITIC_TREE/scripts/dispatch-experience-critic.sh" \
@@ -1547,7 +1612,7 @@ STUB
 OFFLOAD_OBS="$TEST_TMP/offload-rail-observed.txt"
 make_offload_rail_stub "$OFFLOAD_OBS"
 (cd "$PUB" && env -i \
-  "PATH=$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  "PATH=$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
   "AUTOPILOT_FLEET_BIN=$OFFLOAD_FLEET/fleet" \
   "OFFLOAD_INTAKE_DISPATCH_BIN=$TEST_TMP/bin/offload-rail-stub" \
@@ -1573,7 +1638,7 @@ grep -v 'gitEnvSanitize' "$REPO_ROOT/scripts/offload-intake.js" > "$OFFLOAD_TREE
 OFFLOAD_OBS_NEG="$TEST_TMP/offload-rail-observed-neg.txt"
 make_offload_rail_stub "$OFFLOAD_OBS_NEG"
 (cd "$PUB" && env -i \
-  "PATH=$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+  "PATH=$FLEET_SENTINEL_DIR:$TEST_TMP/bin:$NODE_ONLY:/usr/bin:/bin" \
   "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
   "AUTOPILOT_FLEET_BIN=$OFFLOAD_FLEET/fleet" \
   "OFFLOAD_INTAKE_DISPATCH_BIN=$TEST_TMP/bin/offload-rail-stub" \
@@ -1587,16 +1652,552 @@ assert_contains "$(cat "$OFFLOAD_OBS_NEG")" "cwd=$PRIV" \
 assert_contains "$(cat "$OFFLOAD_OBS_NEG")" "secret.txt" \
   "negctl offload-noline: the private file reaches the rail's working view (red)"
 
+# ── scenario 25: repo-residue-sweep (scan, the read-only mode) ─────────────────
+# The sweep classifies, preserves and REAPs from git facts, so a leaked GIT_DIR points every
+# `git -C <repo>` at the launching repo — and reap DELETES worktrees there. Fixture: cwd →
+# public, GIT_DIR → private, `scan --repo $PUB` (read-only: no --yes, deletes nothing). A
+# private worktree exists so the leak has something to misreport. Green: the report describes
+# only the public repo and the private repo's branches/worktree/files are byte-identical
+# before and after; every git call but the sanitize's own probe is GIT_DIR-clean; a branch
+# merged into the integration ref is reported integrated and an unmerged one unintegrated.
+# Negative controls: (a) a tree copy with the sanitize line removed — the report then
+# describes the PRIVATE repo (red) while the private repo itself still stays intact; (b) a
+# tree copy with the sanitize call back at the FILE TAIL (the pre-change shape: after the
+# requires) — the merged-status calls then carry the leaked GIT_DIR and the merged branch is
+# no longer judged integrated (red); the same copy's reap DELETES --repo's unmerged branch
+# (red), which the fixed tree survives. The reap half runs on a foreign copy of PUB whose
+# history carries a graft (git replace --graft): feature-unmerged is an ancestor of develop
+# THERE and only there, so a leaked GIT_DIR makes the sweep judge --repo's branch with a
+# foreign history — the misjudgement that deletes an unmerged branch from --repo.
+RESIDUE_PRIV_WT="$TEST_TMP/priv-wt"
+git -C "$PRIV" worktree add -q "$RESIDUE_PRIV_WT" -b privwt-br
+# Branch fixture: a second commit on develop, a branch truly merged into it (tip = develop's)
+# and a branch NOT merged (its own commit off develop~1; plumbing-only, so no worktree holds
+# it checked out — a checked-out branch is never a reap candidate).
+printf 'second base\n' > "$PUB/second-f4k.txt"
+git -C "$PUB" add second-f4k.txt
+git -C "$PUB" -c user.name=t -c user.email=t commit -q -m second
+git -C "$PUB" branch pub-integrated develop
+RESIDUE_FORK="$(git -C "$PUB" rev-parse develop~1)"
+RESIDUE_BLOB="$(printf 'unmerged change q8\n' | git -C "$PUB" hash-object -w --stdin)"
+RESIDUE_TREE="$(printf '100644 blob %s\tunmerged-q8.txt\n' "$RESIDUE_BLOB" | git -C "$PUB" mktree)"
+RESIDUE_TIP="$(git -C "$PUB" -c user.name=t -c user.email=t commit-tree "$RESIDUE_TREE" -p "$RESIDUE_FORK" -m "unmerged q8")"
+git -C "$PUB" update-ref refs/heads/feature-unmerged "$RESIDUE_TIP"
+# The foreign copy of PUB (a byte copy: no clone transport in the sandboxed env) with the
+# graft that rewrites develop's tip to have feature-unmerged as a second parent.
+RESIDUE_FOREIGN="$TEST_TMP/residue-foreign"
+cp -a "$PUB" "$RESIDUE_FOREIGN"
+RESIDUE_DEV="$(git -C "$RESIDUE_FOREIGN" rev-parse develop)"
+git -C "$RESIDUE_FOREIGN" replace --graft "$RESIDUE_DEV" "$RESIDUE_FORK" "$RESIDUE_TIP"
+git -C "$RESIDUE_FOREIGN" merge-base --is-ancestor "$RESIDUE_TIP" "$RESIDUE_DEV"
+assert_exit_code "$?" 0 "scenario 25 fixture: feature-unmerged IS an ancestor of develop in the foreign copy"
+git -C "$PUB" merge-base --is-ancestor "$RESIDUE_TIP" "$(git -C "$PUB" rev-parse develop)"
+assert_exit_code "$?" 1 "scenario 25 fixture: feature-unmerged is NOT an ancestor of develop in PUB"
+residue_snapshot() {  # <file> — the private repo's branches, worktrees and worktree files
+  {
+    git -C "$PRIV" branch --list
+    git -C "$PRIV" worktree list --porcelain
+    cd "$RESIDUE_PRIV_WT" && find . -type f | LC_ALL=C sort
+  } > "$1"
+}
+residue_snapshot "$TEST_TMP/residue-before.txt"
+run_residue_scan() {  # <scripts-root> <out-prefix>
+  : > "$GIT_CALL_LOG"
+  (cd "$PUB" && env -i \
+    "PATH=$TEST_TMP/bin-rec:$NODE_ONLY:$TEST_TMP/bin:/usr/bin:/bin" \
+    "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
+    GIT_DIR="$PRIV/.git" \
+    node "$1/scripts/repo-residue-sweep.js" scan --repo "$PUB" --json \
+      >"$TEST_TMP/$2.json" 2>"$TEST_TMP/$2.err")
+  echo "$?"
+}
+RESIDUE_RC="$(run_residue_scan "$REPO_ROOT" residue-scan)"
+assert_exit_code "$RESIDUE_RC" 0 "scenario 25: the read-only scan exits 0 under a leaked GIT_DIR"
+assert_contains "$(cat "$TEST_TMP/residue-scan.json")" "develop" \
+  "scenario 25: the report describes the cwd (public) repo's branches"
+assert_not_contains "$(cat "$TEST_TMP/residue-scan.json")" "privmain" \
+  "scenario 25: the private repo's branches are not in the public repo's report"
+assert_not_contains "$(cat "$TEST_TMP/residue-scan.json")" "$PRIV" \
+  "scenario 25: the private repo's paths are not in the public repo's report"
+assert_first_call_clean "$(first_git_call "$GIT_CALL_LOG")" 25
+# every call, not just the first: lib/merged-status freezes process.env into its
+# module-level GIT_ENV at require time, so a sanitize after the requires leaves every
+# merged-status call — not just the first one — answering the leaked repo.
+RESIDUE_DIRTY_CALLS="$(dirty_git_calls "$GIT_CALL_LOG")"
+assert_not_contains "$RESIDUE_DIRTY_CALLS" "GIT_DIR=" \
+  "scenario 25: every git call but the sanitize's own local-env-vars probe carries no leaked GIT_DIR"
+# residue_branch_row <json> <branch> — "class=<c> integrated=<i>" or "absent"
+residue_branch_row() {
+  node -e '
+    const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    const b = (r.branches || []).find((x) => x.branch === process.argv[2]);
+    process.stdout.write(b ? "class=" + b.class + " integrated=" + b.integrated : "absent");
+  ' "$1" "$2" 2>&1
+}
+RESIDUE_INTEGRATED_ROW="$(residue_branch_row "$TEST_TMP/residue-scan.json" pub-integrated)"
+assert_contains "$RESIDUE_INTEGRATED_ROW" "class=integrated" \
+  "scenario 25: the branch merged into the integration ref is reported integrated ($RESIDUE_INTEGRATED_ROW)"
+assert_contains "$RESIDUE_INTEGRATED_ROW" "integrated=true" \
+  "scenario 25: the integrated row carries integrated=true"
+RESIDUE_UNMERGED_ROW="$(residue_branch_row "$TEST_TMP/residue-scan.json" feature-unmerged)"
+assert_contains "$RESIDUE_UNMERGED_ROW" "class=unintegrated" \
+  "scenario 25: the unmerged branch is reported unintegrated ($RESIDUE_UNMERGED_ROW)"
+residue_snapshot "$TEST_TMP/residue-after.txt"
+cmp -s "$TEST_TMP/residue-before.txt" "$TEST_TMP/residue-after.txt"
+assert_exit_code "$?" 0 "scenario 25: the private repo's worktree and branches are untouched"
+RESIDUE_TREE_NOLINE="$TEST_TMP/residue-tree-noline"
+rm -rf "$RESIDUE_TREE_NOLINE"; mkdir -p "$RESIDUE_TREE_NOLINE/hooks"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$RESIDUE_TREE_NOLINE/"
+cp -a "$REPO_ROOT/hooks/_shared" "$RESIDUE_TREE_NOLINE/hooks/"
+grep -v 'gitEnvSanitize' "$REPO_ROOT/scripts/repo-residue-sweep.js" > "$RESIDUE_TREE_NOLINE/scripts/repo-residue-sweep.js"
+RESIDUE_RC="$(run_residue_scan "$RESIDUE_TREE_NOLINE" residue-scan-neg)"
+assert_exit_code "$RESIDUE_RC" 0 "negctl residue-noline: the mutated scan still exits 0 (the leak is silent)"
+assert_contains "$(cat "$TEST_TMP/residue-scan-neg.json")" "privmain" \
+  "negctl residue-noline: the report describes the leaked private repo (red)"
+residue_snapshot "$TEST_TMP/residue-after-neg.txt"
+cmp -s "$TEST_TMP/residue-before.txt" "$TEST_TMP/residue-after-neg.txt"
+assert_exit_code "$?" 0 "negctl residue-noline: even the leak run deletes nothing in the private repo"
+
+# Negative control, tail position: a copy whose repo-residue-sweep.js carries the sanitize
+# call back at the FILE TAIL (the pre-change shape: after the requires, so lib/merged-status's
+# module-level GIT_ENV froze the leaked environment). The green assertions above must red on
+# it: merged-status calls carry the leaked GIT_DIR, and the merged branch is no longer judged
+# integrated (the leak repo's develop is a different commit).
+RESIDUE_TREE_TAILPOS="$TEST_TMP/residue-tree-tailpos"
+mkdir -p "$RESIDUE_TREE_TAILPOS/hooks"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$RESIDUE_TREE_TAILPOS/"
+cp -a "$REPO_ROOT/hooks/_shared" "$RESIDUE_TREE_TAILPOS/hooks/"
+RESIDUE_TOP_LINE='if (require.main === module) require('\''./lib/git-env-sanitize'\'').gitEnvSanitize();'
+grep -F -x "$RESIDUE_TOP_LINE" "$REPO_ROOT/scripts/repo-residue-sweep.js" >/dev/null
+assert_exit_code "$?" 0 "negctl residue-tailpos: the top-line sanitize call is where the copy expects it"
+sed -e "\|^if (require\.main === module) require('\./lib/git-env-sanitize')\.gitEnvSanitize();\$|d" \
+    -e "s|try { process.exit(main()); }|require('./lib/git-env-sanitize').gitEnvSanitize();\n  try { process.exit(main()); }|" \
+    "$REPO_ROOT/scripts/repo-residue-sweep.js" > "$RESIDUE_TREE_TAILPOS/scripts/repo-residue-sweep.js"
+node --check "$RESIDUE_TREE_TAILPOS/scripts/repo-residue-sweep.js"
+assert_exit_code "$?" 0 "negctl residue-tailpos: the mutated copy parses (red for the leak, not for a syntax error)"
+RESIDUE_RC="$(run_residue_scan "$RESIDUE_TREE_TAILPOS" residue-scan-tailpos)"
+assert_exit_code "$RESIDUE_RC" 0 "negctl residue-tailpos: the mutated scan still exits 0 (the leak is silent)"
+RESIDUE_DIRTY_CALLS="$(dirty_git_calls "$GIT_CALL_LOG")"
+assert_contains "$RESIDUE_DIRTY_CALLS" "GIT_DIR=$PRIV/.git" \
+  "negctl residue-tailpos: a non-probe git call carries the leaked GIT_DIR (red)"
+RESIDUE_TAILPOS_ROW="$(residue_branch_row "$TEST_TMP/residue-scan-tailpos.json" pub-integrated)"
+case "$RESIDUE_TAILPOS_ROW" in
+  *class=integrated*|absent) RESIDUE_TAILPOS_CLEAN=1 ;;
+  *) RESIDUE_TAILPOS_CLEAN=0 ;;
+esac
+assert_exit_code "$RESIDUE_TAILPOS_CLEAN" 0 \
+  "negctl residue-tailpos: the merged branch is NOT judged integrated on the tail-position copy ($RESIDUE_TAILPOS_ROW)"
+
+# reap (deletions on): the tail-position bug is not a report blemish. With GIT_DIR leaked,
+# merged-status answers "integrated" from the FOREIGN copy's history — where the graft made
+# the unmerged branch an ancestor of develop — and reap deletes the branch from --repo.
+# Green: the unmerged branch SURVIVES the reap; the truly integrated branch is deleted (the
+# delete path really fires); develop is untouched.
+# The reap loads the seat table with a bare `fleet peers --json` (lib/worktree-removal-log
+# loadSeatTable; the scan never spawns fleet), so its PATH leads this scenario's own fake
+# fleet — `peers --json` answers `[]`, the same empty table the tripwire fallback produced,
+# and the argv lands in the suite's fleet-call witness log instead of the tripwire.
+RESIDUE_REAP_FLEET="$TEST_TMP/residue-fake-fleet"
+mkdir -p "$RESIDUE_REAP_FLEET"
+cat > "$RESIDUE_REAP_FLEET/fleet" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$FLEET_CALLS_LOG"
+case "\$1 \$2" in
+  'peers --json') printf '[]\n' ;;
+  *) : ;;
+esac
+exit 0
+STUB
+chmod +x "$RESIDUE_REAP_FLEET/fleet"
+run_residue_reap() {  # <scripts-root> <out-prefix>
+  : > "$GIT_CALL_LOG"
+  (cd "$PUB" && env -i \
+    "PATH=$RESIDUE_REAP_FLEET:$TEST_TMP/bin-rec:$NODE_ONLY:$TEST_TMP/bin:/usr/bin:/bin" \
+    "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
+    GIT_DIR="$RESIDUE_FOREIGN/.git" \
+    node "$1/scripts/repo-residue-sweep.js" reap --repo "$PUB" --yes --delete-branches --integration-ref develop --json \
+      >"$TEST_TMP/$2.json" 2>"$TEST_TMP/$2.err")
+  echo "$?"
+}
+residue_branch_exists() {  # <branch> — 0 when refs/heads/<branch> resolves in PUB
+  git -C "$PUB" rev-parse --verify --quiet "refs/heads/$1" >/dev/null 2>&1
+  echo "$?"
+}
+RESIDUE_RC="$(run_residue_reap "$REPO_ROOT" residue-reap)"
+assert_exit_code "$RESIDUE_RC" 0 "scenario 25 reap: exits 0"
+assert_exit_code "$(residue_branch_exists feature-unmerged)" 0 \
+  "scenario 25 reap: the unmerged branch survives a reap run under a leaked GIT_DIR"
+assert_exit_code "$(residue_branch_exists pub-integrated)" 1 \
+  "scenario 25 reap: the truly integrated branch is deleted (the delete path really fires)"
+assert_exit_code "$(residue_branch_exists develop)" 0 \
+  "scenario 25 reap: the integration ref itself is untouched"
+# red: on the tail-position copy the same reap deletes --repo's unmerged branch
+RESIDUE_RC="$(run_residue_reap "$RESIDUE_TREE_TAILPOS" residue-reap-tailpos)"
+assert_exit_code "$RESIDUE_RC" 0 "negctl residue-tailpos: the mutated reap still exits 0 (the misdelete is silent)"
+assert_exit_code "$(residue_branch_exists feature-unmerged)" 1 \
+  "negctl residue-tailpos: the unmerged branch is DELETED from --repo (red)"
+
+# Loader audit: exactly three entries under scripts/ load lib/merged-status (whose
+# module-level GIT_ENV freezes the environment at require time), so each must clear the
+# git env BEFORE that require. repo-residue-sweep.js is fixed in this scenario;
+# release-handin.js already sanitizes before its requires; check-unmerged-ship.js does
+# not sanitize at all — listed for follow-up (Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R).
+RESIDUE_MS_LOADERS="$(grep -rl "require('\./lib/merged-status\.js')" "$REPO_ROOT/scripts" --include='*.js' | grep -v "$REPO_ROOT/scripts/lib/" | sort)"
+RESIDUE_MS_COUNT="$(printf '%s\n' "$RESIDUE_MS_LOADERS" | grep -c .)"
+assert_exit_code "$RESIDUE_MS_COUNT" 3 "merged-status loader audit: exactly three entry points load it"
+for RESIDUE_MS_LOADER in repo-residue-sweep.js release-handin.js check-unmerged-ship.js; do
+  assert_contains "$RESIDUE_MS_LOADERS" "$RESIDUE_MS_LOADER" \
+    "merged-status loader audit: $RESIDUE_MS_LOADER loads lib/merged-status"
+done
+
+# ── scenario 26: lane-pipe/pipe4 (the candidate tip pin) ───────────────────────
+# pipe4 pins the candidate worktree's tip (`git -C "$wt" rev-parse HEAD`, the first git
+# call) and creates the review branch in $REPO — a leaked GIT_DIR would pin the PRIVATE
+# repo's tip and create the branch there. Fixture: a public worktree as the candidate, a
+# minimal lane-pipe config, REGATE_CMD=true (the preflight passes), cwd → public, GIT_DIR →
+# private. Green: the first git call carries a clean env and resolves the cwd repo. The run
+# may end rc 15 later (the junk gate's base ref does not resolve here); any failure after
+# the first git call is out of scope, exactly as in scenarios 9-12.
+PIPE_WT="$TEST_TMP/pipe-wt"
+git -C "$PUB" worktree add -q "$PIPE_WT" -b pipe-wt-br
+mkdir -p "$TEST_TMP/pipe-state" "$TEST_TMP/pipe-cfg"
+printf 'STATE=%s\nREPO=%s\n' "$TEST_TMP/pipe-state" "$PUB" > "$TEST_TMP/pipe-cfg/lane-pipe.env"
+run_pipe4() {  # <pipe4-path>
+  : > "$GIT_CALL_LOG"
+  (cd "$PUB" && env -i \
+    "PATH=$TEST_TMP/bin-rec:$NODE_ONLY:/usr/bin:/bin" \
+    "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
+    "LANE_PIPE_CONFIG=$TEST_TMP/pipe-cfg/lane-pipe.env" "REGATE_CMD=true" \
+    GIT_DIR="$PRIV/.git" \
+    bash "$1" pipegitenv "$PIPE_WT" 01MAHJ9DHE0ZHNA2NJV09P8M1R \
+    >"$TEST_TMP/pipe.out" 2>"$TEST_TMP/pipe.err")
+}
+run_pipe4 "$REPO_ROOT/scripts/lane-pipe/pipe4.sh"
+assert_file_exists "$GIT_CALL_LOG" "scenario 26: the wrapper made git calls"
+assert_first_call_clean "$(first_git_call "$GIT_CALL_LOG")" 26
+PIPE_TREE_NOLINE="$TEST_TMP/pipe-tree-noline"
+rm -rf "$PIPE_TREE_NOLINE"; mkdir -p "$PIPE_TREE_NOLINE/hooks"
+cp -a "$REPO_ROOT/scripts" "$PIPE_TREE_NOLINE/"
+cp -a "$REPO_ROOT/hooks/_shared" "$PIPE_TREE_NOLINE/hooks/"
+grep -v 'git_env_sanitize' "$REPO_ROOT/scripts/lane-pipe/pipe4.sh" > "$PIPE_TREE_NOLINE/scripts/lane-pipe/pipe4.sh"
+run_pipe4 "$PIPE_TREE_NOLINE/scripts/lane-pipe/pipe4.sh"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "GIT_DIR=$PRIV/.git" \
+  "negctl pipe-noline: the leaked GIT_DIR reaches the tip pin (red)"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "$PRIV/.git" \
+  "negctl pipe-noline: the tip pin answers the private repo (red)"
+
+# ── scenario 27: dispatch-plan-review (the plan-provenance read) ───────────────
+# The provenance read (`git -C <repo-root> rev-parse HEAD` and friends, the entry's first
+# git calls) runs before any seat is dispatched. The run stops right after them: the
+# manifest fixture is not valid JSON, so loadManifest refuses with the documented
+# "manifest is not valid JSON" error before any seat is ever dispatched. cwd → public,
+# GIT_DIR → private; the first git call must carry a clean env and resolve the cwd repo.
+printf 'plan body\n' > "$PUB/plan-gitenv.md"
+printf 'not-json\n' > "$TEST_TMP/pdr-manifest.json"
+run_plan_review() {  # <scripts-root>
+  : > "$GIT_CALL_LOG"
+  (cd "$PUB" && env -i \
+    "PATH=$TEST_TMP/bin-rec:$NODE_ONLY:/usr/bin:/bin" \
+    "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
+    GIT_DIR="$PRIV/.git" \
+    node "$1/scripts/dispatch-plan-review.js" --repo-root "$PUB" \
+      --plan-file "$PUB/plan-gitenv.md" --rubric-file "$TEST_TMP/brief.md" \
+      --manifest-file "$TEST_TMP/pdr-manifest.json" \
+      --ticket gitenv-tk --session-id gitenv-s1 --generation 1 --allow-unregistered \
+    >"$TEST_TMP/pdr.out" 2>"$TEST_TMP/pdr.err")
+}
+run_plan_review "$REPO_ROOT"
+assert_contains "$(cat "$TEST_TMP/pdr.out" "$TEST_TMP/pdr.err" 2>/dev/null)" "manifest is not valid JSON" \
+  "scenario 27: the run dies at the manifest load (after the provenance git calls, no seat dispatched)"
+assert_file_exists "$GIT_CALL_LOG" "scenario 27: the reviewer made git calls"
+assert_first_call_clean "$(first_git_call "$GIT_CALL_LOG")" 27
+PDR_TREE_NOLINE="$TEST_TMP/pdr-tree-noline"
+rm -rf "$PDR_TREE_NOLINE"; mkdir -p "$PDR_TREE_NOLINE/hooks"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$PDR_TREE_NOLINE/"
+cp -a "$REPO_ROOT/hooks/_shared" "$PDR_TREE_NOLINE/hooks/"
+grep -v 'gitEnvSanitize' "$REPO_ROOT/scripts/dispatch-plan-review.js" > "$PDR_TREE_NOLINE/scripts/dispatch-plan-review.js"
+run_plan_review "$PDR_TREE_NOLINE"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "GIT_DIR=$PRIV/.git" \
+  "negctl planreview-noline: the leaked GIT_DIR reaches the provenance read (red)"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "$PRIV/.git" \
+  "negctl planreview-noline: the provenance read answers the private repo (red)"
+
+# ── scenario 28: refill-sweep (--dry-run census, fake fleet) ───────────────────
+# The census reads the seat's worktree signal with git (`git -C <repo> worktree list`,
+# plus the ahead counts) — a leaked GIT_DIR answers the PRIVATE repo. Fixture: the same
+# fake-fleet shape as refill-sweep-start.test.sh, one seat mapped to the public repo,
+# --dry-run (starts nothing). Green: the first git call carries a clean env and resolves
+# the cwd repo. Negative control: a tree copy with the sanitize call removed.
+RSWEEP_DIR="$TEST_TMP/rsweep-fake"
+RSWEEP_XDG="$TEST_TMP/rsweep-xdg"
+RSWEEP_STATE="$TEST_TMP/rsweep-state"
+mkdir -p "$RSWEEP_DIR" "$RSWEEP_XDG" "$RSWEEP_STATE"
+cat > "$RSWEEP_DIR/fleet" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$FLEET_CALLS_LOG"
+case "\$1 \$2" in
+  'directory --local') printf 'alpha state=live\n' ;;
+  'peers --json') printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list') : ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
+  'tasks --assignee') printf '%s\n' '[{"task_id":"01M9TESTWCFRYB0H3R376TF3PD","state":"open","priority":"P1","refill_ok":true,"title":"gitenv probe"}]' ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$RSWEEP_DIR/fleet"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$RSWEEP_DIR/refill-stub"; chmod +x "$RSWEEP_DIR/refill-stub"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$RSWEEP_DIR/check-stub"; chmod +x "$RSWEEP_DIR/check-stub"
+cat > "$RSWEEP_DIR/board.js" <<'STUB'
+const fs = require('fs');
+process.stdout.write(fs.readFileSync(process.env.RSWEEP_DIR + '/board', 'utf8'));
+STUB
+printf '%s\n' '{"gateway":{"ok":true},"seats":[{"seat":"ns/box/alpha","gw_in_flight":0}]}' > "$RSWEEP_DIR/board"
+printf "alpha\t%s\n" "$PUB" > "$RSWEEP_STATE/refill-sweep-seats.tsv"
+run_refill_sweep() {  # <scripts-root>
+  : > "$GIT_CALL_LOG"
+  (cd "$PUB" && env -i \
+    "PATH=$TEST_TMP/bin-rec:$NODE_ONLY:/usr/bin:/bin" \
+    "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
+    "XDG_CONFIG_HOME=$RSWEEP_XDG" "AUTOPILOT_STATE_DIR=$RSWEEP_STATE" \
+    "AUTOPILOT_FLEET_BIN=$RSWEEP_DIR/fleet" \
+    "REFILL_SWEEP_REFILL_SH=$RSWEEP_DIR/refill-stub" \
+    "REFILL_SWEEP_CHECK_MERGED_JS=$RSWEEP_DIR/check-stub" \
+    "REFILL_SWEEP_BOARD_JS=$RSWEEP_DIR/board.js" "RSWEEP_DIR=$RSWEEP_DIR" \
+    GIT_DIR="$PRIV/.git" \
+    bash "$1/scripts/refill-sweep.sh" --repo-root "$PUB" --dry-run \
+    >"$TEST_TMP/rsweep.out" 2>"$TEST_TMP/rsweep.err")
+  echo "$?"
+}
+RSWEEP_RC="$(run_refill_sweep "$REPO_ROOT")"
+assert_exit_code "$RSWEEP_RC" 0 "scenario 28: the dry-run census exits 0 under a leaked GIT_DIR"
+assert_file_exists "$GIT_CALL_LOG" "scenario 28: the sweep made git calls"
+assert_first_call_clean "$(first_git_call "$GIT_CALL_LOG")" 28
+RSWEEP_TREE_NOLINE="$TEST_TMP/rsweep-tree-noline"
+rm -rf "$RSWEEP_TREE_NOLINE"; mkdir -p "$RSWEEP_TREE_NOLINE/hooks"
+cp -a "$REPO_ROOT/scripts" "$RSWEEP_TREE_NOLINE/"
+cp -a "$REPO_ROOT/hooks/_shared" "$RSWEEP_TREE_NOLINE/hooks/"
+grep -v 'git_env_sanitize' "$REPO_ROOT/scripts/refill-sweep.sh" > "$RSWEEP_TREE_NOLINE/scripts/refill-sweep.sh"
+RSWEEP_RC="$(run_refill_sweep "$RSWEEP_TREE_NOLINE")"
+assert_exit_code "$RSWEEP_RC" 0 "negctl rsweep-noline: the mutated census still exits 0 (the leak is silent)"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "GIT_DIR=$PRIV/.git" \
+  "negctl rsweep-noline: the leaked GIT_DIR reaches the worktree scan (red)"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "$PRIV/.git" \
+  "negctl rsweep-noline: the worktree scan answers the private repo (red)"
+
+# ── scenario 29: ticket-reconcile (dry) ───────────────────────────────────────
+# The R3 merge-evidence leg probes the live ref and walks the log with `git -C <repo>` —
+# a leaked GIT_DIR reads the PRIVATE repo's history. Fixture: a fake fleet answering the
+# status envelope with one open ticket (open falls through to the R3 git leg), cwd →
+# public, GIT_DIR → private, dry (no --apply). Green: the first git call carries a clean
+# env and resolves the cwd repo. Negative control: a tree copy without the sanitize call.
+TRC_FLEET="$TEST_TMP/bin-trc-fleet"
+mkdir -p "$TRC_FLEET"
+cat > "$TRC_FLEET/fleet" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$FLEET_CALLS_LOG"
+case "\$1 \$2" in
+  "tasks --assignee") printf '%s\n' '{"complete":true,"tasks":[{"task_id":"01MGITENV00000000000000000","state":"open","title":"gitenv reconcile probe"}]}' ;;
+  *) printf '[]\n' ;;
+esac
+STUB
+chmod +x "$TRC_FLEET/fleet"
+run_reconcile() {  # <scripts-root>
+  : > "$GIT_CALL_LOG"
+  (cd "$PUB" && env -i \
+    "PATH=$TEST_TMP/bin-rec:$NODE_ONLY:/usr/bin:/bin" \
+    "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
+    "FLEET_BIN=$TRC_FLEET/fleet" \
+    GIT_DIR="$PRIV/.git" \
+    node "$1/scripts/ticket-reconcile.js" --seat "t/lane/x" --repo "$PUB" --live-ref HEAD \
+    >"$TEST_TMP/trc.out" 2>"$TEST_TMP/trc.err")
+  echo "$?"
+}
+TRC_RC="$(run_reconcile "$REPO_ROOT")"
+assert_exit_code "$TRC_RC" 0 "scenario 29: the dry reconcile exits 0 under a leaked GIT_DIR"
+assert_file_exists "$GIT_CALL_LOG" "scenario 29: the reconcile made git calls"
+assert_first_call_clean "$(first_git_call "$GIT_CALL_LOG")" 29
+TRC_TREE_NOLINE="$TEST_TMP/trc-tree-noline"
+rm -rf "$TRC_TREE_NOLINE"; mkdir -p "$TRC_TREE_NOLINE/hooks"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$TRC_TREE_NOLINE/"
+cp -a "$REPO_ROOT/hooks/_shared" "$TRC_TREE_NOLINE/hooks/"
+grep -v 'gitEnvSanitize' "$REPO_ROOT/scripts/ticket-reconcile.js" > "$TRC_TREE_NOLINE/scripts/ticket-reconcile.js"
+TRC_RC="$(run_reconcile "$TRC_TREE_NOLINE")"
+assert_exit_code "$TRC_RC" 0 "negctl trc-noline: the mutated reconcile still exits 0 (the leak is silent)"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "GIT_DIR=$PRIV/.git" \
+  "negctl trc-noline: the leaked GIT_DIR reaches the live-ref probe (red)"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "$PRIV/.git" \
+  "negctl trc-noline: the live-ref probe answers the private repo (red)"
+
+# ── scenario 30: release-handin (dry, --no-readback) ───────────────────────────
+# A ticket parked on `release:<component>@<sha>` sends the handin hunting the merge commit
+# with `git -C <repo>` — a leaked GIT_DIR reads the PRIVATE repo's history and could write
+# the pin onto the wrong ticket under --apply. Fixture: a fake fleet envelope with one
+# waiting ticket carrying a release wait, cwd → public, GIT_DIR → private, dry with the
+# readback off. Green: the first git call carries a clean env and resolves the cwd repo.
+RH_FLEET="$TEST_TMP/bin-rh-fleet"
+mkdir -p "$RH_FLEET"
+cat > "$RH_FLEET/fleet" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$FLEET_CALLS_LOG"
+case "\$1 \$2" in
+  "tasks --assignee") printf '%s\n' '{"complete":true,"tasks":[{"task_id":"01MGITENV00000000000000001","state":"waiting","waiting_on":{"raw":"release:train@0123456789abcdef0123456789abcdef01234567"}}]}' ;;
+  *) printf '[]\n' ;;
+esac
+STUB
+chmod +x "$RH_FLEET/fleet"
+run_handin() {  # <scripts-root>
+  : > "$GIT_CALL_LOG"
+  (cd "$PUB" && env -i \
+    "PATH=$TEST_TMP/bin-rec:$NODE_ONLY:/usr/bin:/bin" \
+    "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
+    "FLEET_BIN=$RH_FLEET/fleet" \
+    GIT_DIR="$PRIV/.git" \
+    node "$1/scripts/release-handin.js" --seat "t/lane/x" --repo "$PUB" --no-readback \
+    >"$TEST_TMP/rh.out" 2>"$TEST_TMP/rh.err")
+  echo "$?"
+}
+RH_RC="$(run_handin "$REPO_ROOT")"
+assert_exit_code "$RH_RC" 0 "scenario 30: the dry handin exits 0 under a leaked GIT_DIR"
+assert_file_exists "$GIT_CALL_LOG" "scenario 30: the handin made git calls"
+assert_first_call_clean "$(first_git_call "$GIT_CALL_LOG")" 30
+RH_TREE_NOLINE="$TEST_TMP/rh-tree-noline"
+rm -rf "$RH_TREE_NOLINE"; mkdir -p "$RH_TREE_NOLINE/hooks"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$RH_TREE_NOLINE/"
+cp -a "$REPO_ROOT/hooks/_shared" "$RH_TREE_NOLINE/hooks/"
+grep -v 'gitEnvSanitize' "$REPO_ROOT/scripts/release-handin.js" > "$RH_TREE_NOLINE/scripts/release-handin.js"
+RH_RC="$(run_handin "$RH_TREE_NOLINE")"
+assert_exit_code "$RH_RC" 0 "negctl rh-noline: the mutated handin still exits 0 (the leak is silent)"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "GIT_DIR=$PRIV/.git" \
+  "negctl rh-noline: the leaked GIT_DIR reaches the merge hunt (red)"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "$PRIV/.git" \
+  "negctl rh-noline: the merge hunt answers the private repo (red)"
+
+# ── scenario 31: run-grok-implementer-ab ──────────────────────────────────────
+# The A/B harness resolves base and candidate with `git -C "$REPO"` before anything else —
+# a leaked GIT_DIR resolves them in the PRIVATE repo (and would `git clone --local` it).
+# Fixture: base and candidate both HEAD, so the run stops at its own distinct-refs check
+# (rc 2) BEFORE the clone and any session; the grok binary check needs a stub on PATH.
+# Green: the first git call carries a clean env and resolves the cwd repo.
+AB_GROK="$TEST_TMP/bin-ab-grok"; mkdir -p "$AB_GROK"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$AB_GROK/grok"; chmod +x "$AB_GROK/grok"
+printf '%s\n' '{"tasks":[]}' > "$TEST_TMP/ab-tasks.json"
+printf '%s\n' '{"actor":{"runner":"grok","model":"Grok-4.5"},"initial_pairs":0,"max_pairs":0,"max_provider_sessions":0}' > "$TEST_TMP/ab-seed.json"
+run_grok_ab() {  # <scripts-root>
+  : > "$GIT_CALL_LOG"
+  (cd "$PUB" && env -i \
+    "PATH=$TEST_TMP/bin-rec:$AB_GROK:$NODE_ONLY:/usr/bin:/bin" \
+    "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
+    GIT_DIR="$PRIV/.git" \
+    bash "$1/scripts/run-grok-implementer-ab.sh" --tasks "$TEST_TMP/ab-tasks.json" \
+      --seed "$TEST_TMP/ab-seed.json" --report "$TEST_TMP/ab-report.json" \
+      --base-sha HEAD --candidate-sha HEAD \
+    >"$TEST_TMP/ab.out" 2>"$TEST_TMP/ab.err")
+  echo "$?"
+}
+AB_RC="$(run_grok_ab "$REPO_ROOT")"
+assert_exit_code "$AB_RC" 2 "scenario 31: the run stops at its own distinct-refs check (after the git calls)"
+assert_contains "$(cat "$TEST_TMP/ab.out" "$TEST_TMP/ab.err" 2>/dev/null)" "distinct commits" \
+  "scenario 31: the stop is the documented distinct-refs check"
+assert_file_exists "$GIT_CALL_LOG" "scenario 31: the harness made git calls"
+assert_first_call_clean "$(first_git_call "$GIT_CALL_LOG")" 31
+AB_TREE_NOLINE="$TEST_TMP/ab-tree-noline"
+rm -rf "$AB_TREE_NOLINE"; mkdir -p "$AB_TREE_NOLINE/hooks"
+cp -a "$REPO_ROOT/scripts" "$AB_TREE_NOLINE/"
+cp -a "$REPO_ROOT/hooks/_shared" "$AB_TREE_NOLINE/hooks/"
+grep -v 'git_env_sanitize' "$REPO_ROOT/scripts/run-grok-implementer-ab.sh" > "$AB_TREE_NOLINE/scripts/run-grok-implementer-ab.sh"
+AB_RC="$(run_grok_ab "$AB_TREE_NOLINE")"
+assert_exit_code "$AB_RC" 2 "negctl ab-noline: the mutated run still stops at the same check"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "GIT_DIR=$PRIV/.git" \
+  "negctl ab-noline: the leaked GIT_DIR reaches the ref resolution (red)"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "$PRIV/.git" \
+  "negctl ab-noline: the ref resolution answers the private repo (red)"
+
+# ── scenario 32: mission-convergence-check (prepare, via src/mission) ──────────
+# The thin CLI wrapper delegates to src/mission/cli → runtime, whose repo-mode operations
+# resolve repo identity with `git -C <repo> rev-parse --git-common-dir` FIRST (runtime.js
+# canonicalRepository), before the authority/graph validation fails on the minimal fixture.
+# cwd → public, GIT_DIR → private. Green: the first git call carries a clean env and
+# resolves the cwd repo. Negative control: a tree copy without the sanitize call.
+printf '{}\n' > "$TEST_TMP/mc-authority.json"
+printf '{}\n' > "$TEST_TMP/mc-graph.json"
+printf '{}\n' > "$TEST_TMP/mc-gov.json"
+run_mission_check() {  # <scripts-root>
+  : > "$GIT_CALL_LOG"
+  (cd "$PUB" && env -i \
+    "PATH=$TEST_TMP/bin-rec:$NODE_ONLY:/usr/bin:/bin" \
+    "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
+    GIT_DIR="$PRIV/.git" \
+    node "$1/scripts/mission-convergence-check.js" prepare --repo "$PUB" \
+      --authority "$TEST_TMP/mc-authority.json" --graph "$TEST_TMP/mc-graph.json" \
+      --governance "$TEST_TMP/mc-gov.json" --out "$TEST_TMP/mc-prepared.json" \
+    >"$TEST_TMP/mc.out" 2>"$TEST_TMP/mc.err")
+  echo "$?"
+}
+MC_RC="$(run_mission_check "$REPO_ROOT")"
+[ "$MC_RC" != 0 ] || fail "scenario 32: expected the minimal fixture to fail after the git call (rc=0)"
+assert_contains "$(cat "$TEST_TMP/mc.out" "$TEST_TMP/mc.err" 2>/dev/null)" "TaskAuthority validation failed" \
+  "scenario 32: the run dies in the mission runtime (after the repo-identity git call)"
+assert_file_exists "$GIT_CALL_LOG" "scenario 32: the CLI made git calls"
+assert_first_call_clean "$(first_git_call "$GIT_CALL_LOG")" 32
+MC_TREE_NOLINE="$TEST_TMP/mc-tree-noline"
+rm -rf "$MC_TREE_NOLINE"; mkdir -p "$MC_TREE_NOLINE/hooks"
+cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/schemas" "$MC_TREE_NOLINE/"
+cp -a "$REPO_ROOT/hooks/_shared" "$MC_TREE_NOLINE/hooks/"
+grep -v 'gitEnvSanitize' "$REPO_ROOT/scripts/mission-convergence-check.js" > "$MC_TREE_NOLINE/scripts/mission-convergence-check.js"
+MC_RC="$(run_mission_check "$MC_TREE_NOLINE")"
+[ "$MC_RC" != 0 ] || fail "negctl mc-noline: expected the same documented failure on the mutated tree"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "GIT_DIR=$PRIV/.git" \
+  "negctl mc-noline: the leaked GIT_DIR reaches the repo-identity call (red)"
+assert_contains "$(first_git_call "$GIT_CALL_LOG")" "$PRIV/.git" \
+  "negctl mc-noline: the repo-identity call answers the private repo (red)"
+
+# ── scenario 33: the tripwire's own negative control ───────────────────────────
+# A PATH without ANY fake fleet — the failure mode a missing stub would cause: the bare
+# `fleet` call must land on a tripwire that records it and fails it (so the end-of-suite
+# assertion CAN red), and the real fleet must be absent from that PATH entirely. The
+# sub-scenario uses its OWN node-only dir and tripwire log so the main scenario's
+# end-of-suite assertion stays clean.
+NEG_NODE_ONLY="$TEST_TMP/node-only-negctl"
+NEG_LOG="$TEST_TMP/fleet-tripwire-negctl.log"
+mkdir -p "$NEG_NODE_ONLY"
+ln -s "$(command -v node)" "$NEG_NODE_ONLY/node"
+cat > "$NEG_NODE_ONLY/fleet" <<STUB
+#!/usr/bin/env bash
+{ printf 'args:'; printf ' <%s>' "\$@"; printf '\n'; } >> "$NEG_LOG"
+exit 1
+STUB
+chmod +x "$NEG_NODE_ONLY/fleet"
+env -i "PATH=$NEG_NODE_ONLY:/usr/bin:/bin" "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
+  fleet probe --no-such-call >"$TEST_TMP/tripwire-neg.out" 2>"$TEST_TMP/tripwire-neg.err"
+assert_exit_code "$?" 1 "scenario 33: the tripwire answers the bare fleet call and fails it"
+assert_contains "$(cat "$NEG_LOG")" "<probe> <--no-such-call>" \
+  "scenario 33: the tripwire recorded the call (the end-of-suite assertion would red)"
+assert_eq "$(grep -c . "$NEG_LOG")" '1' \
+  "scenario 33: the tripwire record is the ONLY record — the real fleet wrote nothing"
+assert_contains "$(env -i "PATH=$NEG_NODE_ONLY:/usr/bin:/bin" bash -c 'command -v fleet')" "$NEG_NODE_ONLY/fleet" \
+  "scenario 33: that PATH resolves fleet to the tripwire, never to the real fleet"
+
 # ── fleet-call witness: every fleet call the suite made landed on a fake ─────
 # Every env -i PATH above leads with a fake fleet — the scenario's own stub where one
 # exists (each records its argv into FLEET_CALLS_LOG), else the sentinel dir, whose
-# wrapped binary records every argv it answers into FLEET_SENTINEL_CALLS. The combined
-# record below is therefore this suite's complete fleet-call ledger. This matters because
-# the host's REAL fleet lives in the same directory as node, which IS on every one of
-# those PATHs: without the sentinel first, a rail's bare `fleet` call reaches the real
-# courier. A courier write is also guarded by lib.sh's outbound check at finalize.
+# wrapped binary records every argv it answers into FLEET_SENTINEL_CALLS — and ends with
+# the node-only dir, whose `fleet` is the tripwire. The combined record below is this
+# suite's complete fleet-call ledger: a call reaching the tripwire instead reds the
+# end-of-suite tripwire assertion, and a courier write is also guarded by lib.sh's
+# outbound check at finalize.
 assert_contains "$(cat "$FLEET_CALLS_LOG" "$FLEET_SENTINEL_CALLS" 2>/dev/null)" "task show" \
   "fleet witness: the combined fake-fleet record is non-empty and accounts for the suite's fleet calls"
+
+# ── fleet tripwire: no rail fell through to the node-only backstop ────────────
+# Any record here means a scenario's env -i PATH reached the node-only dir for `fleet` —
+# a fake fleet went missing from that PATH and, without this mechanism, the call would
+# have hit the host's real fleet (which lives next to the real node binary).
+if [ -s "$FLEET_TRIPWIRE_LOG" ]; then
+  fail "a fleet call reached the node-only tripwire (a fake fleet is missing from that PATH): $(head -c 300 "$FLEET_TRIPWIRE_LOG" | tr '\n' ' ')"
+fi
 
 unset SCRIPT_EXPLORE RDB_TASK RDB_PUB RDB_PRIV RDB_FLEET RDB_REPLY1 RDB_REPLY2 ENG19_BR
 

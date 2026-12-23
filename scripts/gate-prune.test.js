@@ -12,6 +12,9 @@
 //   (e) PM readout line format in <state>/gate-prune-daily.log
 //   plus: dry-run changes no file and no ticket, friction window boundary (6th row does not count), tp counts only
 //       in-window rows, a malformed event line is skipped not fatal, registry header/column validation.
+//   and: the class event files never influence the other gates' observation period (official-registry incident
+//       fixture), the daily 耗時 counts main-file rows only, both classes due with true blocks still renew, a
+//       renewal write failure reports wrote=false with exit 3.
 // Negative control (red before green): a mutated copy with FRICTION_LOOKAHEAD forced to 0 turns test (b)'s friction
 // 0.6 into 0 on the SAME fixture — the assertion is shown failing against the broken copy first.
 const test = require('node:test');
@@ -105,7 +108,7 @@ echo "01FAKE$(printf '%020d' "$n")"
   return { bin, log };
 }
 
-function run(args, sb, extraEnv) {
+function run(args, sb, extraEnv, now = NOW) {
   const env = {
     ...process.env,
     HOME: sb.root,
@@ -114,7 +117,7 @@ function run(args, sb, extraEnv) {
     FLEET_SEAT: '',
   };
   Object.assign(env, extraEnv || {});
-  return spawnSync(process.execPath, [SCRIPT, '--now', NOW, ...args], { cwd: __dirname, encoding: 'utf8', env, timeout: 60000 });
+  return spawnSync(process.execPath, [SCRIPT, '--now', now, ...args], { cwd: __dirname, encoding: 'utf8', env, timeout: 60000 });
 }
 
 // A broken copy for the negative control: FRICTION_LOOKAHEAD forced to 0 (a rewrite-and-resend can then never be
@@ -497,4 +500,450 @@ test('imports new Markdown registry rows and preserves existing IDs', () => {
   assert.equal(rows[1].split('\t')[2], 'inc-a');
   assert.equal(rows[2].split('\t')[1], 'sm120');
   assert.equal(rows[3].split('\t')[1], 'other');
+});
+
+// The three depth0-delegate-gate categories: their deny/warn/allow rows come from REAL hook runs
+// (hooks/depth0-delegate-gate.js writes gate-class-events.jsonl beside the main event file) —
+// never hand-written allow rows. Registry fixtures use the hook's 10-column layout so one file
+// serves both the hook (a directory) and this script (--registry <file>).
+const HOOK = path.join(__dirname, '..', 'hooks', 'depth0-delegate-gate.js');
+const HOOK_REG_HEADER = 'id\towner_repo\tincident\tadded_at\texpires\tenabled\thard_exempt\trepo\tkind\tsource';
+
+function classRegistryRows(expires) {
+  return [
+    ['depth0-secret-print', 'autopilot', '', '2026-11-25', expires, '1', '1', 'autopilot', 'hook', 'hooks/depth0-delegate-gate.js'],
+    ['depth0-tmux-server', 'autopilot', '01M9RRCQKPACQR749D8V118C4N', '2026-11-25', expires, '1', '0', 'autopilot', 'hook', 'hooks/depth0-delegate-gate.js'],
+    ['depth0-recursive-delete', 'autopilot', '無', '2026-11-25', expires, '1', '0', 'autopilot', 'hook', 'hooks/depth0-delegate-gate.js'],
+  ];
+}
+
+function writeClassRegistry(sb, expires) {
+  const dir = path.join(sb.root, 'registry');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'gates-registry.tsv');
+  fs.writeFileSync(file, [HOOK_REG_HEADER, ...classRegistryRows(expires).map((r) => r.join('\t'))].join('\n') + '\n');
+  return file;
+}
+
+// Runs the real hook once; its class events land in <sb.state>/gate-class-events.jsonl.
+function runHookCmd(sb, registryFile, cmd, seat = 'seat-1') {
+  return spawnSync(process.execPath, [HOOK], {
+    input: JSON.stringify({ tool_name: 'Bash', session_id: 'sess', tool_input: { command: cmd } }),
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HOME: sb.root,
+      XDG_STATE_HOME: sb.xdgState,
+      AUTOPILOT_HOOK_LOG: 'off',
+      AUTOPILOT_GATE_ASSUME_BLOCK: '1',
+      AUTOPILOT_GATE_REGISTRY_DIR: path.dirname(registryFile),
+      AUTOPILOT_GATE_EVENTS: path.join(sb.state, 'gate-events.jsonl'),
+      FLEET_SEAT: seat,
+    },
+    timeout: 60000,
+  });
+}
+
+function localDayOf(ms) {
+  const d = new Date(ms);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+function plusDaysFrom(day, n) {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+function classEventsFile(sb) {
+  return path.join(sb.state, 'gate-class-events.jsonl');
+}
+
+// A literal rm target that passes every advisory: existing, 0700, own uid.
+function cleanStaleDir(sb) {
+  const dir = path.join(sb.root, `stale-${Math.random().toString(36).slice(2)}`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.chmodSync(dir, 0o700);
+  return dir;
+}
+
+function perGateOf(out, id) {
+  return out.per_gate.find((g) => g.id === id);
+}
+
+// The spec's four-command sequence: variable rm (deny), literal rm (pass), tmux kill-server (deny),
+// git status (pass — matches no class). Counts: rm 1/1/0, tmux 1/0/1.
+function runSpecSequence(sb, registryFile) {
+  const steps = [
+    ['rm -rf "$D"', 'seat-1'],
+    [`rm -rf ${cleanStaleDir(sb)}`, 'seat-1'],
+    ['tmux kill-server', 'seat-1'],
+    ['git status', 'seat-1'],
+  ];
+  for (const [cmd, seat] of steps) runHookCmd(sb, registryFile, cmd, seat);
+}
+
+test('depth0 categories from real hook runs: per-class rewritten/true_blocks and the daily readout', () => {
+  const sb = sandbox();
+  const registryFile = writeClassRegistry(sb, '2099-01-01');
+  runSpecSequence(sb, registryFile);
+  const res = run(['--registry', registryFile, '--tp-file', path.join(sb.state, 'nope.tsv'), '--dry-run'], sb, {}, new Date().toISOString());
+  assert.equal(res.status, 0, res.stderr);
+  const out = JSON.parse(res.stdout);
+  const rm = perGateOf(out, 'depth0-recursive-delete');
+  const tmux = perGateOf(out, 'depth0-tmux-server');
+  const secret = perGateOf(out, 'depth0-secret-print');
+  assert.equal(rm.blocks, 1);
+  assert.equal(rm.rewritten, 1);
+  assert.equal(rm.true_blocks, 0);
+  assert.equal(tmux.blocks, 1);
+  assert.equal(tmux.rewritten, 0);
+  assert.equal(tmux.true_blocks, 1);
+  assert.equal(secret.blocks, 0);
+  // Far-future expiry: both renewable classes are before their effective expiry → nothing happens.
+  assert.deepEqual(out.disabled, []);
+  assert.deepEqual(out.renewed, []);
+  assert.ok(!fs.existsSync(path.join(sb.state, 'gate-renewals.tsv')));
+  const line = out.daily_line;
+  assert.match(line, /depth0 攔\/改寫 depth0-secret-print=0\/0，depth0-tmux-server=1\/0，depth0-recursive-delete=0\/1/);
+  assert.match(line, /到期 depth0-tmux-server=2099-01-01，depth0-recursive-delete=2099-01-01/);
+});
+
+test('depth0 rewritten: another seat\'s events never consume the deny\'s 5-row window', () => {
+  const sb = sandbox();
+  const registryFile = writeClassRegistry(sb, '2099-01-01');
+  runHookCmd(sb, registryFile, 'rm -rf "$D"', 'seat-1'); // deny
+  for (let i = 0; i < 5; i++) runHookCmd(sb, registryFile, 'rm -rf "$D"', 'seat-2'); // 5 same-class denies, another seat
+  runHookCmd(sb, registryFile, `rm -rf ${cleanStaleDir(sb)}`, 'seat-1'); // the pass
+  const res = run(['--registry', registryFile, '--tp-file', path.join(sb.state, 'nope.tsv'), '--dry-run'], sb, {}, new Date().toISOString());
+  assert.equal(res.status, 0, res.stderr);
+  const rm = JSON.parse(res.stdout).per_gate.find((g) => g.id === 'depth0-recursive-delete');
+  assert.equal(rm.blocks, 6);
+  assert.equal(rm.rewritten, 1);
+  assert.equal(rm.true_blocks, 5);
+});
+
+test('depth0 rewritten: an allow 11 minutes after the deny is not a rewrite', () => {
+  const sb = sandbox();
+  const registryFile = writeClassRegistry(sb, '2099-01-01');
+  runHookCmd(sb, registryFile, 'rm -rf "$D"', 'seat-1');
+  runHookCmd(sb, registryFile, `rm -rf ${cleanStaleDir(sb)}`, 'seat-1');
+  // Rewrite the allow row's clock (+11 min) — the spec allows pinning the event file's time column.
+  const file = classEventsFile(sb);
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  const shifted = lines.map((l) => {
+    const e = JSON.parse(l);
+    if (e.result === 'allow') e.at = new Date(Date.parse(e.at) + 11 * 60000).toISOString();
+    return JSON.stringify(e);
+  });
+  fs.writeFileSync(file, shifted.join('\n') + '\n');
+  const res = run(['--registry', registryFile, '--tp-file', path.join(sb.state, 'nope.tsv'), '--dry-run'], sb, {}, new Date(Date.now() + 12 * 60000).toISOString());
+  assert.equal(res.status, 0, res.stderr);
+  const rm = JSON.parse(res.stdout).per_gate.find((g) => g.id === 'depth0-recursive-delete');
+  assert.equal(rm.blocks, 1);
+  assert.equal(rm.rewritten, 0);
+  assert.equal(rm.true_blocks, 1);
+});
+
+// Shifts every event row's `at` back by the given minutes (the spec allows pinning the event
+// file's time column): a deny must predate the expiry day for the hook to have judged at all.
+function shiftClassEvents(sb, minutes) {
+  const file = classEventsFile(sb);
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  fs.writeFileSync(file, lines.map((l) => {
+    const e = JSON.parse(l);
+    e.at = new Date(Date.parse(e.at) - minutes * 60000).toISOString();
+    return JSON.stringify(e);
+  }).join('\n') + '\n');
+}
+
+// Runs the deny while the class still judges (far-future expiry), moves the deny back to yesterday,
+// then retires the registry row to yesterday: the class is due with one true block in its window.
+function runDenyThenExpire(sb, registryFile, cmd) {
+  runHookCmd(sb, registryFile, cmd, 'seat-1');
+  shiftClassEvents(sb, 24 * 60);
+  const yesterday = localDayOf(Date.now() - 86400000);
+  const file = path.join(path.dirname(registryFile), 'gates-registry.tsv');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll('2099-01-01', yesterday));
+}
+
+test('expiry day with a true block: renewal written, registry byte-identical, the hook keeps blocking', () => {
+  const sb = sandbox();
+  const registryFile = writeClassRegistry(sb, '2099-01-01');
+  runDenyThenExpire(sb, registryFile, 'tmux kill-server'); // one deny → tmux true_blocks = 1
+  const fleet = fakeFleet(sb);
+  const before = fs.readFileSync(registryFile, 'utf8');
+  const res = run(['--registry', registryFile, '--tp-file', path.join(sb.state, 'nope.tsv'), '--fleet-bin', fleet.bin], sb, {}, new Date().toISOString());
+  assert.equal(res.status, 0, res.stderr);
+  const out = JSON.parse(res.stdout);
+  const today = localDayOf(Date.now());
+  assert.deepEqual(out.renewed, [{ gate: 'depth0-tmux-server', until: plusDaysFrom(today, 14), wrote: true }]);
+  assert.equal(fs.readFileSync(path.join(sb.state, 'gate-renewals.tsv'), 'utf8'), `depth0-tmux-server\t${plusDaysFrom(today, 14)}\n`);
+  // The registry file is never touched by the renewal.
+  assert.equal(fs.readFileSync(registryFile, 'utf8'), before);
+  assert.deepEqual(out.disabled, []);
+  assert.equal(fs.readdirSync(sb.root).filter((f) => f.startsWith('gates-registry.tsv.bak.')).length, 0);
+  // rm had no events → true_blocks 0 → exactly one expiry ticket, and not a registry disable.
+  assert.equal(out.opened.length, 1);
+  assert.equal(out.opened[0].gate, 'depth0-recursive-delete');
+  assert.match(out.opened[0].title, /到期/);
+  // The daily line shows both classes' effective expiry.
+  assert.match(out.daily_line, /到期 depth0-tmux-server=/);
+  // "Next day": the hook still blocks tmux because the renewal re-arms it.
+  const after = runHookCmd(sb, registryFile, 'tmux kill-server', 'seat-1');
+  assert.match(after.stdout, /"permissionDecision":"deny"/);
+});
+
+test('expiry day without a true block: one ticket, tmux passes the next day, a renewed rm still blocks', () => {
+  const sb = sandbox();
+  const today = localDayOf(Date.now());
+  const registryFile = writeClassRegistry(sb, localDayOf(Date.now() - 86400000)); // expires yesterday: due
+  // A renewal from an earlier day keeps recursive-delete alive across this expiry day.
+  fs.writeFileSync(path.join(sb.state, 'gate-renewals.tsv'), `depth0-recursive-delete\t${plusDaysFrom(today, 10)}\n`);
+  const fleet = fakeFleet(sb);
+  const before = fs.readFileSync(registryFile, 'utf8');
+  const res = run(['--registry', registryFile, '--tp-file', path.join(sb.state, 'nope.tsv'), '--fleet-bin', fleet.bin], sb, {}, new Date().toISOString());
+  assert.equal(res.status, 0, res.stderr);
+  const out = JSON.parse(res.stdout);
+  assert.deepEqual(out.renewed, []);
+  assert.equal(out.opened.length, 1); // tmux only: rm's effective expiry is still ahead
+  assert.equal(out.opened[0].gate, 'depth0-tmux-server');
+  assert.equal(fs.readFileSync(registryFile, 'utf8'), before);
+  assert.deepEqual(out.disabled, []);
+  // Next day: tmux (expired, no renewal) passes; rm (renewed) still blocks.
+  assert.equal(runHookCmd(sb, registryFile, 'tmux kill-server', 'seat-1').stdout.trim(), '');
+  assert.match(runHookCmd(sb, registryFile, 'rm -rf "$D"', 'seat-1').stdout, /"permissionDecision":"deny"/);
+});
+
+test('a renewal file with bad rows counts as no renewal: the registry expiry decides', () => {
+  const sb = sandbox();
+  const registryFile = writeClassRegistry(sb, localDayOf(Date.now() - 86400000)); // expires yesterday: due
+  fs.writeFileSync(path.join(sb.state, 'gate-renewals.tsv'), [
+    'garbage',
+    'depth0-tmux-server\tbad-day',
+    'depth0-recursive-delete\t2027-01-01\textra-column',
+  ].join('\n') + '\n');
+  const fleet = fakeFleet(sb);
+  const res = run(['--registry', registryFile, '--tp-file', path.join(sb.state, 'nope.tsv'), '--dry-run'], sb, {}, new Date().toISOString());
+  assert.equal(res.status, 0, res.stderr);
+  const out = JSON.parse(res.stdout);
+  // Both classes are due; every renewal row is bad, so the registry decides and BOTH get the
+  // expiry ticket — nothing was extended by the file.
+  assert.deepEqual(out.renewed, []);
+  assert.equal(out.opened.length, 2);
+  assert.deepEqual(out.opened.map((o) => o.gate).sort(), ['depth0-recursive-delete', 'depth0-tmux-server']);
+});
+
+test('rotated class events (.1) still count towards blocks and rewritten', () => {
+  const sb = sandbox();
+  const registryFile = writeClassRegistry(sb, '2099-01-01');
+  runSpecSequence(sb, registryFile);
+  fs.renameSync(classEventsFile(sb), `${classEventsFile(sb)}.1`); // the writer just rotated
+  const res = run(['--registry', registryFile, '--tp-file', path.join(sb.state, 'nope.tsv'), '--dry-run'], sb, {}, new Date().toISOString());
+  assert.equal(res.status, 0, res.stderr);
+  const out = JSON.parse(res.stdout);
+  assert.equal(perGateOf(out, 'depth0-recursive-delete').blocks, 1);
+  assert.equal(perGateOf(out, 'depth0-recursive-delete').rewritten, 1);
+  assert.equal(perGateOf(out, 'depth0-recursive-delete').true_blocks, 0);
+  assert.equal(perGateOf(out, 'depth0-tmux-server').blocks, 1);
+  assert.equal(perGateOf(out, 'depth0-tmux-server').rewritten, 0);
+  assert.equal(perGateOf(out, 'depth0-tmux-server').true_blocks, 1);
+});
+
+// Negative control (red before green): with the per-seat lookahead reverted to the plain
+// global-row window, the other seat's 5 rows push the allow out of the deny's window and the
+// cross-seat fixture collapses to rewritten 0 — the assertion below is red on the broken copy.
+test('depth0-negative: seat-blind lookahead reports rewritten 0 on the cross-seat fixture', () => {
+  const sb = sandbox();
+  const broken = brokenCopy(sb, (src) => {
+    const mutated = src.replace('const CLASS_REWRITE_BY_SEAT = true;', 'const CLASS_REWRITE_BY_SEAT = false;');
+    assert.notEqual(mutated, src, 'mutation anchor not found');
+    return mutated;
+  });
+  const registryFile = writeClassRegistry(sb, '2099-01-01');
+  runHookCmd(sb, registryFile, 'rm -rf "$D"', 'seat-1');
+  for (let i = 0; i < 5; i++) runHookCmd(sb, registryFile, 'rm -rf "$D"', 'seat-2');
+  runHookCmd(sb, registryFile, `rm -rf ${cleanStaleDir(sb)}`, 'seat-1');
+  const args = ['--registry', registryFile, '--tp-file', path.join(sb.state, 'nope.tsv'), '--dry-run'];
+  const brokenRes = spawnSync(process.execPath, [broken, '--now', new Date().toISOString(), ...args], { cwd: __dirname, encoding: 'utf8', env: { ...process.env, HOME: sb.root, XDG_STATE_HOME: sb.xdgState, FLEET_SEAT: '' }, timeout: 60000 });
+  assert.equal(brokenRes.status, 0, brokenRes.stderr);
+  const brokenOut = JSON.parse(brokenRes.stdout);
+  assert.equal(perGateOf(brokenOut, 'depth0-recursive-delete').rewritten, 0); // RED on the broken copy
+  const real = run([...args], sb, {}, new Date().toISOString());
+  assert.equal(real.status, 0, real.stderr);
+  assert.equal(perGateOf(JSON.parse(real.stdout), 'depth0-recursive-delete').rewritten, 1); // GREEN on the real script
+});
+
+// Negative control (red before green): with the renewal decision reverted, an expiry day with a
+// true block writes NO renewal row — the renewed_until assertion below is red on the broken copy.
+test('renewal-negative: a copy without the renewal decision writes no renewal row', () => {
+  const sb = sandbox();
+  const broken = brokenCopy(sb, (src) => {
+    const mutated = src.replace('if (reading.true_blocks > 0) {', 'if (false) {');
+    assert.notEqual(mutated, src, 'mutation anchor not found');
+    return mutated;
+  });
+  const registryFile = writeClassRegistry(sb, '2099-01-01');
+  runDenyThenExpire(sb, registryFile, 'tmux kill-server'); // one deny → true_blocks 1
+  const args = ['--registry', registryFile, '--tp-file', path.join(sb.state, 'nope.tsv'), '--dry-run'];
+  const brokenRes = spawnSync(process.execPath, [broken, '--now', new Date().toISOString(), ...args], { cwd: __dirname, encoding: 'utf8', env: { ...process.env, HOME: sb.root, XDG_STATE_HOME: sb.xdgState, FLEET_SEAT: '' }, timeout: 60000 });
+  assert.equal(brokenRes.status, 0, brokenRes.stderr);
+  assert.deepEqual(JSON.parse(brokenRes.stdout).renewed, []); // RED on the broken copy
+  const real = run([...args], sb, {}, new Date().toISOString());
+  assert.equal(real.status, 0, real.stderr);
+  const out = JSON.parse(real.stdout);
+  assert.deepEqual(out.renewed.map((r) => r.gate), ['depth0-tmux-server']); // GREEN on the real script
+  assert.equal(out.renewed[0].until, plusDaysFrom(localDayOf(Date.now()), 14));
+});
+
+// --- the three class files must not influence the other gates' observation period ---
+// The incident: the main event file rotates (~9.5 h) so every non-class gate stays under observation,
+// but gate-class-events.jsonl never rotates. A copy that folds the class files' earliest into the
+// shared ev.earliest ends every other gate's 14-day observation in one scheduled run.
+// 「現在」 is relative: OFFICIAL_NOW sits three weeks after the added_at this test WRITES into its
+// registry copy, and the copied expires move far past it, so a version bump that re-dates the official
+// registry (added_at 2026-12-19, expires 2027-01-02/06 today) cannot turn these tests red.
+const OFFICIAL_NOW = new Date(Date.now() + 3600000).toISOString(); // ~1 h ahead: hook rows written "now" stay inside the window ending here
+const OFFICIAL_ADDED = localDayOf(Date.parse(OFFICIAL_NOW) - 21 * 86400000);
+const OFFICIAL_EXPIRES = plusDaysFrom(localDayOf(Date.parse(OFFICIAL_NOW)), 90);
+
+// The official registry with its date columns rewritten (added_at three weeks before OFFICIAL_NOW,
+// expires far past it); every other cell is copied, so a schema change still shows up in these tests.
+function writeOfficialRegistry(sb) {
+  const file = path.join(sb.root, 'gates-registry.tsv');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'hooks', 'gates-registry.tsv'), 'utf8').trim().split('\n');
+  const header = src[0].split('\t');
+  const atAdded = header.indexOf('added_at');
+  const atExpires = header.indexOf('expires');
+  fs.writeFileSync(file, [src[0], ...src.slice(1).map((line) => {
+    const cols = line.split('\t');
+    cols[atAdded] = OFFICIAL_ADDED;
+    cols[atExpires] = OFFICIAL_EXPIRES;
+    return cols.join('\t');
+  })].join('\n') + '\n');
+  return file;
+}
+
+// Rewrites the expires cell of the named ids — column-addressed, never a literal-date replace.
+function setClassExpires(file, ids, day) {
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  const header = lines[0].split('\t');
+  const atId = header.indexOf('id');
+  const atExpires = header.indexOf('expires');
+  fs.writeFileSync(file, lines.map((line) => {
+    const cols = line.split('\t');
+    if (ids.includes(cols[atId])) cols[atExpires] = day;
+    return cols.join('\t');
+  }).join('\n') + '\n');
+}
+
+// Full official registry, one real hook deny shifted 21 days back (the class file never rotates),
+// and a main-file row only 2 hours old: the fixed script keeps every other gate observing.
+function incidentFixture(sb) {
+  const registryFile = writeOfficialRegistry(sb);
+  runHookCmd(sb, registryFile, 'rm -rf "$D"', 'seat-1');
+  // Shift the deny so it sits 21 days before OFFICIAL_NOW (the class file never rotates).
+  shiftClassEvents(sb, Math.round((Date.now() - (Date.parse(OFFICIAL_NOW) - 21 * 86400000)) / 60000));
+  fs.writeFileSync(path.join(sb.state, 'gate-events.jsonl'), JSON.stringify({
+    at: new Date(Date.parse(OFFICIAL_NOW) - 2 * 3600000).toISOString(),
+    gate: 'agent-dispatch-shed', seat: 'seat-1', result: 'deny', ms: 120000, tool: 'Edit',
+  }) + '\n');
+  return registryFile;
+}
+
+test('class events past 14 days never end the other gates\' observation: nothing disabled, registry byte-identical', () => {
+  const sb = sandbox();
+  const registryFile = incidentFixture(sb);
+  const fleet = fakeFleet(sb);
+  const before = fs.readFileSync(registryFile, 'utf8');
+  const res = run(['--registry', registryFile, '--tp-file', path.join(sb.state, 'nope.tsv'), '--fleet-bin', fleet.bin], sb, {}, OFFICIAL_NOW);
+  assert.equal(res.status, 0, res.stderr);
+  const out = JSON.parse(res.stdout);
+  assert.deepEqual(out.disabled, []); // 其他守門停用 0 支
+  assert.deepEqual(out.opened, []); // 開單 0 張
+  assert.deepEqual(out.errors, []);
+  assert.equal(fs.readFileSync(registryFile, 'utf8'), before); // 登記表一個位元組都不變
+  // The daily 耗時 counts the main file's rows only (120000 ms = 2 分); the class rows' ms stays out.
+  assert.match(out.daily_line, /耗時 2 分 /);
+  assert.match(out.daily_line, /停用 0 支：無/);
+  assert.match(out.daily_line, /開單 無/);
+});
+
+test('both classes due with true blocks on the same fixture still renew as usual', () => {
+  const sb = sandbox();
+  const registryFile = writeOfficialRegistry(sb); // expires far out: the hook still judges below
+  // One rm deny 21 days back (out of window; drags the class file's earliest), then in-window rm and
+  // tmux denies at real now: one true block each.
+  runHookCmd(sb, registryFile, 'rm -rf "$D"', 'seat-1');
+  shiftClassEvents(sb, Math.round((Date.now() - (Date.parse(OFFICIAL_NOW) - 21 * 86400000)) / 60000));
+  runHookCmd(sb, registryFile, 'rm -rf "$D"', 'seat-1');
+  runHookCmd(sb, registryFile, 'tmux kill-server', 'seat-1');
+  fs.writeFileSync(path.join(sb.state, 'gate-events.jsonl'), JSON.stringify({
+    at: new Date(Date.parse(OFFICIAL_NOW) - 2 * 3600000).toISOString(),
+    gate: 'agent-dispatch-shed', seat: 'seat-1', result: 'deny', ms: 120000, tool: 'Edit',
+  }) + '\n');
+  // The two renewable classes pulled back to yesterday — rewritten per column after the hook has
+  // judged (an already-expired class is not judged at all), never by replacing a literal date.
+  setClassExpires(registryFile, ['depth0-recursive-delete', 'depth0-tmux-server'], localDayOf(Date.parse(OFFICIAL_NOW) - 86400000));
+  const fleet = fakeFleet(sb);
+  const before = fs.readFileSync(registryFile, 'utf8');
+  const res = run(['--registry', registryFile, '--tp-file', path.join(sb.state, 'nope.tsv'), '--fleet-bin', fleet.bin], sb, {}, OFFICIAL_NOW);
+  assert.equal(res.status, 0, res.stderr);
+  const out = JSON.parse(res.stdout);
+  const until = plusDaysFrom(localDayOf(Date.parse(OFFICIAL_NOW)), 14);
+  assert.deepEqual(out.renewed, [
+    { gate: 'depth0-recursive-delete', until, wrote: true },
+    { gate: 'depth0-tmux-server', until, wrote: true },
+  ]);
+  assert.equal(fs.readFileSync(path.join(sb.state, 'gate-renewals.tsv'), 'utf8'), `depth0-recursive-delete\t${until}\ndepth0-tmux-server\t${until}\n`);
+  // The renewal never touches the registry, and (fix under test) no other gate is disabled either.
+  assert.equal(fs.readFileSync(registryFile, 'utf8'), before);
+  assert.deepEqual(out.disabled, []);
+  assert.deepEqual(out.opened, []);
+});
+
+test('renewal write failure: renewed[].wrote is false and the exit code is 3', () => {
+  const sb = sandbox();
+  // The hook only judges a class BEFORE its expiry: judge first (far-future expires), then retire the rows.
+  const registryFile = writeClassRegistry(sb, '2099-01-01');
+  runHookCmd(sb, registryFile, 'rm -rf "$D"', 'seat-1'); // true block → recursive-delete
+  runHookCmd(sb, registryFile, 'tmux kill-server', 'seat-1'); // true block → tmux-server
+  fs.writeFileSync(registryFile, fs.readFileSync(registryFile, 'utf8').replaceAll('2099-01-01', localDayOf(Date.now() - 86400000))); // both classes due
+  // The renewal file cannot be appended to: it exists as a DIRECTORY (append fails with EISDIR for any uid).
+  fs.mkdirSync(path.join(sb.state, 'gate-renewals.tsv'));
+  const fleet = fakeFleet(sb);
+  const res = run(['--registry', registryFile, '--tp-file', path.join(sb.state, 'nope.tsv'), '--fleet-bin', fleet.bin], sb, {}, new Date().toISOString());
+  assert.equal(res.status, 3, res.stderr);
+  const out = JSON.parse(res.stdout);
+  assert.equal(out.renewed.length, 2);
+  assert.ok(out.renewed.every((r) => r.wrote === false));
+  assert.equal(out.errors.some((e) => e.kind === 'renewal_write_failed'), true);
+});
+
+// Negative control (red before green): a copy with the deleted line added back — folding the class
+// files' earliest into the shared ev.earliest — mass-disables the other gates on the incident
+// fixture: exactly the assertion the observation-period test above makes red on this copy.
+test('earliest-negative: a copy that folds the class earliest back in mass-disables other gates', () => {
+  const sb = sandbox();
+  const broken = brokenCopy(sb, (src) => {
+    const mutated = src.replace(
+      '    ev.skipped += part.skipped;',
+      '    ev.skipped += part.skipped;\n    if (part.earliest !== null && (ev.earliest === null || part.earliest < ev.earliest)) ev.earliest = part.earliest;',
+    );
+    assert.notEqual(mutated, src, 'mutation anchor not found');
+    return mutated;
+  });
+  const registryFile = incidentFixture(sb);
+  const args = ['--registry', registryFile, '--tp-file', path.join(sb.state, 'nope.tsv'), '--dry-run'];
+  const brokenRes = spawnSync(process.execPath, [broken, '--now', OFFICIAL_NOW, ...args], {
+    cwd: __dirname, encoding: 'utf8',
+    env: { ...process.env, HOME: sb.root, XDG_STATE_HOME: sb.xdgState, AUTOPILOT_GATE_OWNER_SEATS: JSON.stringify({ autopilot: 'ns/host-x/autopilot--claude' }), FLEET_SEAT: '' },
+    timeout: 60000,
+  });
+  assert.equal(brokenRes.status, 0, brokenRes.stderr);
+  const brokenOut = JSON.parse(brokenRes.stdout);
+  assert.ok(brokenOut.disabled.length > 0); // RED: the incident reproduces (other gates disabled)
+  const real = run([...args], sb, {}, OFFICIAL_NOW);
+  assert.equal(real.status, 0, real.stderr);
+  assert.deepEqual(JSON.parse(real.stdout).disabled, []); // GREEN on the real script
 });

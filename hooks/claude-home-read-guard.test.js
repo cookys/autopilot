@@ -2953,6 +2953,51 @@ test('cd before a composed group is judged against the cd-ed directory', () => {
   allowed(call('Bash', { command: `cd ${elsewhere} && ( find . -type f ) | head` }, {}, home));
 });
 
+// readgroup3-1224 follow-up: a `cd` behind a shell keyword (`then`, `do`, `else`) moves the group's
+// directory too — `if true; then cd <home> && ( cat .claude/settings.json ) | head` reads the config
+// dir relative to the cd-ed home, not the original working directory.
+test('cd behind then/do/else in front of a composed group is judged against the cd-ed directory', () => {
+  const elsewhere = path.join(temp, 'then-away');
+  fs.mkdirSync(elsewhere, { recursive: true });
+  // Deny: the keyword hides the cd from the word-taking — the group reads the config dir relative
+  // to the home the cd moved to.
+  denied(call('Bash', { command: `if true; then cd ${home} && ( cat .claude/settings.json ) | head; fi` }));
+  denied(call('Bash', { command: `for x in 1; do cd ${home} && ( cat .claude/settings.json ) | head; done` }));
+  denied(call('Bash', { command: `if true; then echo; else cd ${home} && ( cat .claude/settings.json ) | head; fi` }));
+  // Allow: from inside the home, a cd behind `then` that moves away keeps the names-only find outside.
+  allowed(call('Bash', { command: `if true; then cd ${elsewhere} && ( find . -type f ) | head; fi` }, {}, home));
+});
+
+// readgroup3-1224 follow-up: the group's directory decides WHICH same-named script runs — the inner
+// `bash twin.sh` resolves against the cd-ed directory, so only the cd-ed twin's body is judged.
+test('a cd-ed composed group resolves the same-named script from the cd-ed directory', () => {
+  const dirA = path.join(temp, 'twin-a');
+  const dirB = path.join(temp, 'twin-b');
+  for (const d of [dirA, dirB]) fs.mkdirSync(d, { recursive: true });
+  const reader = `cat ${home}/.claude/settings.json\n`;
+  const plain = `echo nothing to read here\n`;
+  fs.writeFileSync(path.join(dirA, 'twin.sh'), reader);
+  fs.writeFileSync(path.join(dirB, 'twin.sh'), plain);
+  // Only the cd-ed directory's twin reads the config: deny with the cd, allow without it.
+  denied(call('Bash', { command: `cd ${dirA} && ( bash twin.sh ) | head` }));
+  denied(call('Bash', { command: `cd ${dirA}; { bash ./twin.sh; } > out` }));
+  allowed(call('Bash', { command: `( bash twin.sh ) | head` }));
+  allowed(call('Bash', { command: `cd ${dirB} && ( bash twin.sh ) | head` }));
+  // Contents swapped — the verdicts swap with them.
+  fs.writeFileSync(path.join(dirA, 'twin.sh'), plain);
+  fs.writeFileSync(path.join(dirB, 'twin.sh'), reader);
+  allowed(call('Bash', { command: `cd ${dirA} && ( bash twin.sh ) | head` }));
+  denied(call('Bash', { command: `cd ${dirB} && ( bash twin.sh ) | head` }));
+  denied(call('Bash', { command: `cd ${dirB}; { bash ./twin.sh; } > out` }));
+});
+
+// readgroup3-1224 follow-up: the groupSeen key carries the group's directory — the same inner text
+// seen once in the clean cwd is judged AGAIN after a `cd`, where it can reach the config dir.
+test('the same group text re-judged after a cd is decided against the new directory', () => {
+  allowed(call('Bash', { command: `( cat .claude/settings.json ) | head` }));
+  denied(call('Bash', { command: `( cat .claude/settings.json ) | head; cd ${home} && ( cat .claude/settings.json ) | head` }));
+});
+
 // readgroup2-1224 follow-up: each nested span text is judged once, so deep piped groups stay far under
 // the 5 s gate deadline (the re-judgment per nesting level ran 24 levels to ~7.5 s — the gate gave up
 // and allowed).

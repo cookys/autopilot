@@ -57,6 +57,16 @@ function fx(name = 'plain') {
     AUTOPILOT_COSTS_FILE: path.join(base, 'costs.jsonl'), AUTOPILOT_DISPATCH_RUNS_DIR: path.join(base, 'runs'),
     AUTOPILOT_RUNS_WATCH_AUTOSTART: '0', AUTOPILOT_SESSION_ID: 'spr-session',
   };
+  // Fake fleet for `close --withdraw`: probe sees `fleet decision`, claim --withdraw exits 0. Never touches a real hub.
+  const fleetStub = path.join(home, 'fleet-stub');
+  fs.writeFileSync(fleetStub, `#!/usr/bin/env node
+const a = process.argv.slice(2);
+if (a[0] === '--help') { process.stdout.write('usage:\\n  fleet send x\\n  fleet decision claim|verify <card_id>\\n'); process.exit(1); }
+if (a[0] === 'decision' && a[1] === 'claim' && a.includes('--withdraw')) { process.stdout.write(JSON.stringify({ outcome: 'withdrawn', card_id: a[2] }) + '\\n'); process.exit(0); }
+process.exit(1);
+`, { mode: 0o755 });
+  env.AUTOPILOT_FLEET_BIN = fleetStub;
+  env.AUTOPILOT_PROBE_CACHE = '0';
   const sc = scopeFromCwd(repo);
   return { base, repo, home, markers, live, env, key: sc.project_key, identity: sc.repo_identity, marker: (sid = 'spr-session') => path.join(markers, `${sid}.json`) };
 }

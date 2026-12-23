@@ -279,6 +279,30 @@
               "null"
             ]
           },
+          "withdraw_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "withdrawn_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "withdrawn_actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "withdrawn_answer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "done_note": {
             "type": [
               "string",

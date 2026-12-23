@@ -43,12 +43,14 @@ PROMPT="$TEST_TMP/prompt.txt"
 printf 'Work-Class: 文件\nTask-Shape: from-scratch\nPlease make a tiny change.\n' > "$PROMPT"
 
 export AUTOPILOT_GROK_PROBE=off        # no live grok probe from a pace fall-through
+export AUTOPILOT_GROK_EFFORT_PROBE=0   # grok_effort_clamp uses the static table; the stub's argv is the proof
 export AUTOPILOT_ENDPOINT_PREPROBE=off # the minimax stub URL is not a real HTTP endpoint
 # This suite's sandbox forbids nested user namespaces, so the bwrap probe of the
 # non-Claude-home deny sandbox cannot run here; the documented override keeps the
 # suite about the ladder fallback. The gate has its own suites.
 export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 export AUTOPILOT_ENDPOINT_MINIMAX_TOKEN=fake-test-minimax-token
+export CLAUDE_CODE_OAUTH_TOKEN=fake-test-oauth-token
 
 # The dispatch's private dirs (runs/manifests, scratch) go through
 # scripts/lib/runtime-paths.js, which refuses any chain below a parent not owned
@@ -125,6 +127,7 @@ chmod +x "$TEST_TMP/bin/grok"
 # write the sentinel marker and fail finalize_test). Mirrors the shed suite.
 cat > "$TEST_TMP/bin/codex" <<'EOF_CODEX'
 #!/usr/bin/bash
+printf 'codex %s\n' "$*" >> "${0%/*}/codex-calls.log"
 case "$*" in
   *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
   *"--version"*) echo 'codex-cli 9.9.9 (test stub)'; exit 0 ;;
@@ -163,6 +166,12 @@ chmod +x "$TEST_TMP/bin/opencode"
 
 REAL_NODE="$(command -v node)"
 REAL_BASH="$(command -v bash)"
+# claude-native cases: the owner confirmation lives only in the canonical
+# <HOME>/.autopilot/config.json (lib.sh pinned HOME to the sandbox). Write a
+# fresh, non-future confirmed_at once; the token-seat env above then satisfies
+# seed-claude-config without a credentials file.
+"$REAL_NODE" -e 'const fs=require("fs"),path=require("path");const f=path.join(process.env.HOME,".autopilot","config.json");fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify({implementer_claude_native:{confirmed_at:new Date().toISOString()}},null,2)+"\n")' \
+  || fail 'claude-native fixture: could not write the sandbox owner confirmation'
 cat > "$TEST_TMP/bin/node" <<'EOF_NODE'
 #!/usr/bin/env bash
 # Slot probe: env-driven result (default: local slots full, all_full).
@@ -242,7 +251,8 @@ run_case() {
   local runs="$LBM_RUNS_BASE/$tag"
   rm -rf "$runs"; mkdir -p "$runs"
   rm -f "$TEST_TMP/bin/grok-calls.log" "$TEST_TMP/bin/agy-calls.log" \
-    "$TEST_TMP/bin/claude-calls.log" "$TEST_TMP/bin/opencode-calls.log"
+    "$TEST_TMP/bin/claude-calls.log" "$TEST_TMP/bin/opencode-calls.log" \
+    "$TEST_TMP/bin/codex-calls.log"
   rm -f "$HOME/.autopilot/model-pool.cache.json"
   CASE_EXIT=0
   # The dispatch runs inside the sandbox repo: the main checkout carries
@@ -310,6 +320,11 @@ lbm_calls_absent() { # log basename, case label
   if [ -s "$TEST_TMP/bin/$1-calls.log" ]; then
     fail "$2: $1 stub was invoked ($(wc -l < "$TEST_TMP/bin/$1-calls.log") calls)"
   fi
+}
+lbm_assert_effort() { # <calls.log basename> <effort needle> <case label> — the stub's logged argv
+  local log="$TEST_TMP/bin/$1-calls.log"
+  [ -s "$log" ] || fail "$3: $1 stub was not invoked"
+  grep -qF -- "$2" "$log" || fail "$3: $1 stub argv missing '$2' ($(cat "$log" | head -n 1))"
 }
 
 # (1) positive: local slots full -> grok, fell_back records trigger and reason.
@@ -526,6 +541,67 @@ if(o.runner!=="agy"||o.model!=="gemini-4-hydrogen-low"){console.error("DIAG: run
 if(!fb||fb.to_rung!=="agy/gemini-4-hydrogen-low"){console.error("DIAG: fell_back="+JSON.stringify(fb));process.exit(2);}
 if(!Array.isArray(fb.skipped)||fb.skipped.length!==1||fb.skipped[0]!=="cc-shim/MiniMax-M3=data_class_refused"){console.error("DIAG: skipped="+JSON.stringify(fb&&fb.skipped));process.exit(3);}
 ' "$CASE_JSON" || fail 'minimax-private: result records skipped cc-shim/MiniMax-M3=data_class_refused'
+lbm_clear_pool
+
+# (11) a claude-native row is selectable: _fb_runner_bin maps it to `claude`,
+# so the fake claude on PATH is not skipped as binary_not_found.
+lbm_fresh_quota_dir
+lbm_pool_rows '[{"runner":"claude-native","model":"claude-sonnet-4-6","hint":"test claude-native"}]'
+run_case cnative-selected
+assert_eq "$CASE_EXIT" 0 'claude-native-selected: dispatch exits 0'
+case "$CASE_OUT" in 'actual_engine: claude-native/claude-sonnet-4-6'*) ;; *) fail "claude-native-selected stdout names the claude-native seat: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
+"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.runner!=="claude-native"||o.model!=="claude-sonnet-4-6") process.exit(1)' "$CASE_JSON" \
+  || fail 'claude-native-selected: result selects claude-native/claude-sonnet-4-6'
+assert_contains "$CASE_ERR" 'local-busy-fallback: from=local/qwen#qwen_local reason=no_free_slot to=claude-native/claude-sonnet-4-6 skipped=none' 'claude-native-selected: one handover line names the claude-native seat'
+lbm_assert_effort claude '--model claude-sonnet-4-6' 'claude-native-selected'
+lbm_clear_pool
+
+# (12) a grok row with effort high survives the fresh low-tier quota record:
+# the quota check is effort-scoped, so the high seat is picked and the stub
+# is sent --reasoning-effort high, not the low default.
+lbm_fresh_quota_dir
+lbm_record_quota grok grok-4.7 low @none "$NOW_ISO" 3600 \
+  || fail 'grok-row-effort: official capability-state record wrote the exhausted grok/low row'
+lbm_pool_rows '[{"runner":"grok","model":"grok-4.7","effort":"high","hint":"test grok high"}]'
+run_case grok-row-effort
+assert_eq "$CASE_EXIT" 0 'grok-row-effort: dispatch exits 0'
+case "$CASE_OUT" in 'actual_engine: grok/grok-4.7'*) ;; *) fail "grok-row-effort stdout names grok: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
+"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.effort!=="high") process.exit(1)' "$CASE_JSON" \
+  || fail 'grok-row-effort: result effort is high'
+lbm_assert_effort grok '--reasoning-effort high' 'grok-row-effort'
+assert_not_contains "$TEST_TMP/bin/grok-calls.log" '--reasoning-effort low' 'grok-row-effort: grok was not sent the low default'
+lbm_clear_pool
+
+# (13) a row without effort keeps the established runner default (grok -> low).
+lbm_fresh_quota_dir
+lbm_pool_rows '[{"runner":"grok","model":"grok-4.7","hint":"test grok no effort"}]'
+run_case grok-row-no-effort
+assert_eq "$CASE_EXIT" 0 'grok-row-no-effort: dispatch exits 0'
+"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.effort!=="low") process.exit(1)' "$CASE_JSON" \
+  || fail 'grok-row-no-effort: result effort stays the low default'
+lbm_assert_effort grok '--reasoning-effort low' 'grok-row-no-effort'
+lbm_clear_pool
+
+# (14) codex row effort is not overwritten by the codex low default.
+lbm_fresh_quota_dir
+lbm_pool_rows '[{"runner":"codex","model":"gpt-6.1-terra","effort":"high","hint":"test codex high"}]'
+run_case codex-row-effort
+assert_eq "$CASE_EXIT" 0 'codex-row-effort: dispatch exits 0'
+case "$CASE_OUT" in 'actual_engine: codex/gpt-6.1-terra'*) ;; *) fail "codex-row-effort stdout names codex: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
+"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.effort!=="high") process.exit(1)' "$CASE_JSON" \
+  || fail 'codex-row-effort: result effort is high'
+lbm_assert_effort codex 'model_reasoning_effort="high"' 'codex-row-effort'
+lbm_clear_pool
+
+# (15) opencode row effort is not overwritten by the opencode default variant.
+lbm_fresh_quota_dir
+lbm_pool_rows '[{"runner":"opencode","model":"opencode-go/beam-free","effort":"high","hint":"test opencode high"}]'
+run_case opencode-row-effort
+assert_eq "$CASE_EXIT" 0 'opencode-row-effort: dispatch exits 0'
+case "$CASE_OUT" in 'actual_engine: opencode/opencode-go/beam-free'*) ;; *) fail "opencode-row-effort stdout names opencode: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
+"$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); if(o.effort!=="high") process.exit(1)' "$CASE_JSON" \
+  || fail 'opencode-row-effort: result effort is high'
+lbm_assert_effort opencode '--variant high' 'opencode-row-effort'
 lbm_clear_pool
 
 finalize_test

@@ -8099,7 +8099,7 @@ _fb_runner_bin() { # $1 runner -> configured binary name/path
     cursor) printf '%s' "$CURSOR_BIN" ;;
     pi) printf '%s' "$PI_BIN" ;;
     qoderclicn) printf '%s' "$QODER_BIN" ;;
-    cc-shim) printf '%s' "claude" ;;
+    cc-shim|claude-native) printf '%s' "claude" ;;
     *) printf '%s' "${1:-}" ;;
   esac
 }
@@ -8132,7 +8132,7 @@ local_busy_fallback() { # $1 slot reason, $2 slot detail (every candidate's fail
   case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
   local _reason="$1" _detail="${2:-}"
   local _fb_list_json="" _fb_list_source="builtin" _fb_list_reason=""
-  local _fb_cands="" _fb_skipped=() _fb_sel_runner="" _fb_sel_model="" _fb_sel_effort="" _fb_sel_endpoint="" _fb_selected=0
+  local _fb_cands="" _fb_skipped=() _fb_sel_runner="" _fb_sel_model="" _fb_sel_effort="" _fb_sel_endpoint="" _fb_sel_row_effort="" _fb_selected=0
   local _fb_first_runner="" _fb_first_model=""
   local _pr _pm _pe _pep
   local _fb_from_model _fb_from_endpoint
@@ -8215,7 +8215,7 @@ for (const r of (o && Array.isArray(o.rows) ? o.rows : [])) {
       _fb_skipped+=("$_pr/$_pm=$_fb_skip")
       continue
     fi
-    _fb_sel_runner="$_pr"; _fb_sel_model="$_pm"; _fb_sel_effort="$_c_eff"; _fb_sel_endpoint="$_pep"; _fb_selected=1
+    _fb_sel_runner="$_pr"; _fb_sel_model="$_pm"; _fb_sel_effort="$_c_eff"; _fb_sel_endpoint="$_pep"; _fb_sel_row_effort="$_pe"; _fb_selected=1
     break
   done <<< "$_fb_cands"
   local _fb_skipped_joined="" _fb_item
@@ -8268,6 +8268,7 @@ process.stdout.write(JSON.stringify({
   RUNNER="$_fb_sel_runner"; ENDPOINT="$_fb_sel_endpoint"; MODEL="$_fb_sel_model"; MODEL_IS_DEFAULT=0
   EFFORT="$_fb_sel_effort"
   LOCAL_BUSY_FALLBACK=1
+  LOCAL_BUSY_FALLBACK_ROW_EFFORT="$_fb_sel_row_effort"
   LOCAL_PROGRESS_DEFAULTS=0   # off the local seat: the standard watchdog defaults return
   printf 'actual_engine: %s/%s (requested local/%s; reason %s)\n' "$_fb_sel_runner" "$_fb_sel_model" "$_fb_from_model" "$_reason"
   return 0
@@ -8281,6 +8282,7 @@ process.stdout.write(JSON.stringify({
 LOCAL_FALLBACK_JSON="${AUTOPILOT_LOCAL_FALLBACK_PRESET:-null}"
 LOCAL_SLOTS_JSON=null
 LOCAL_BUSY_FALLBACK=""
+LOCAL_BUSY_FALLBACK_ROW_EFFORT=""
 SHED_ROUTE_JSON=null
 SHED_ROUTE_MANIFEST_JSON=null
 SHED_ROUTE_TARGET=""
@@ -8853,7 +8855,7 @@ fi
 set_runner_flags
 # codex effort: an unpinned codex call sends low (scorecard event 38). The literal EFFORT="xhigh"
 # is a script default, not a seat decision. An explicit --effort always wins.
-if [ "${IS_CODEX:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ]; then
+if [ "${IS_CODEX:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ] && ! { [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] && [ -n "${LOCAL_BUSY_FALLBACK_ROW_EFFORT:-}" ]; }; then
   EFFORT="$(runner_default_effort codex "$MODEL" "$MODEL_IS_DEFAULT" "$EFFORT")"
 fi
 # codex implementer default (2026-11-19 implementer exam, scorecard event 38, 24/24 at low on
@@ -8865,7 +8867,9 @@ fi
 # opencode implementer default (qualified seat official:implementer:opencode-go/beam-free:opencode:339):
 # beam-free has no effort tier, so an unpinned call sends no variant ("default"), never the xhigh script default.
 if [ "${IS_OPENCODE:-0}" -eq 1 ]; then
-  [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="$(runner_default_effort opencode "$MODEL" "$MODEL_IS_DEFAULT" "$EFFORT")"
+  if [ "$EFFORT_EXPLICIT" -ne 1 ] && ! { [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] && [ -n "${LOCAL_BUSY_FALLBACK_ROW_EFFORT:-}" ]; }; then
+    EFFORT="$(runner_default_effort opencode "$MODEL" "$MODEL_IS_DEFAULT" "$EFFORT")"
+  fi
   if [ "$MODEL_IS_DEFAULT" -eq 1 ]; then
     MODEL="opencode-go/beam-free"
     MODEL_IS_DEFAULT=0
@@ -8885,7 +8889,7 @@ fi
 # grok implementer default effort (qualified seat official:implementer:grok-4.7:grok:194,
 # Fleet task 01M7S0RPFQJ217HXV3X11WXDVP): an unpinned grok call sends low; an explicit
 # --effort always wins. Other runners are unchanged.
-if [ "${IS_GROK:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ]; then
+if [ "${IS_GROK:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ] && ! { [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] && [ -n "${LOCAL_BUSY_FALLBACK_ROW_EFFORT:-}" ]; }; then
   EFFORT="$(runner_default_effort grok "$MODEL" "$MODEL_IS_DEFAULT" "$EFFORT")"
 fi
 # The local-implementer gate runs at the end of set_runner_flags, after the runner

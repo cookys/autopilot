@@ -1115,6 +1115,17 @@ LOCAL_HEALTH_LEASE_JSON="" LOCAL_LEASE_ID="" LOCAL_LEASE_URL="" LOCAL_LEASE_TOKE
 LOCAL_LEASE_STATUS="null" LOCAL_LEASE_GRANTED=0 LOCAL_LEASE_RELEASED=0 LOCAL_LEASE_RELEASE_ATTEMPTED=0 LOCAL_LEASE_DETAIL=""
 LOCAL_LEASE_HEARTBEATS=0 LOCAL_LEASE_HEARTBEAT_PID="" LOCAL_LEASE_HEARTBEAT_FILE="" LOCAL_LEASE_HEARTBEAT_SLEEP_FILE=""
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: a linked worktree's hooks, `!` aliases and
+# `rebase --exec` commands run with GIT_DIR exported (pointing at the launching repo),
+# and an ambient GIT_WORK_TREE does the same from any caller. With those set, every
+# `git rev-parse --show-toplevel` below answers the wrong repo and `git worktree add`
+# creates the worker worktree from the wrong repo: a public-repo cwd is allowed while
+# private files reach the restricted engine. Clear the repo-selecting GIT_* set before
+# any argument or git call. Children (background workers, the detached child that
+# re-executes this rail) inherit the cleaned env; the re-executing child clears again
+# at its own top. Contract and rationale: lib/git-env-sanitize.sh.
+. "$SELF_DIR/lib/git-env-sanitize.sh"
+git_env_sanitize
 # The dispatcher's OWN path (never the state file a detached child sources: there $0 is that file).
 # Used for the no-commit ledger row's rerun command, which must be re-runnable by the caller.
 _DISPATCH_HETERO_SELF="${BASH_SOURCE[0]:-$0}"

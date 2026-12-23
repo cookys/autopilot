@@ -177,6 +177,13 @@ ORIG_ARGS=("$@")
 # absent/rejected file = no-op → the cc-shim precondition fires normally). Loaded BEFORE any
 # env consumption. Contract stays AUTOPILOT_ENDPOINT_<NAME>_* env vars.
 _AUTHOR_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: an ambient GIT_DIR (a linked worktree's hooks,
+# `!` aliases, `rebase --exec`) or GIT_WORK_TREE makes every git call in this rail answer
+# a different repo than the cwd the gate is asked about. Clear the repo-selecting GIT_*
+# set before any argument or git call; spawned children inherit the cleaned env, and the
+# detached re-exec child clears again at its own top. Contract: lib/git-env-sanitize.sh.
+. "$_AUTHOR_SELF_DIR/lib/git-env-sanitize.sh"
+git_env_sanitize
 # A child may run under another HOME and cannot read config.json: hand it the hot-host list by env.
 if [ -z "${AUTOPILOT_HOT_HOSTS+x}" ] && [ -r "$_AUTHOR_SELF_DIR/affected-suites.js" ] && command -v node >/dev/null 2>&1; then
   _hot_hosts="$(node "$_AUTHOR_SELF_DIR/affected-suites.js" --print-hot-hosts 2>/dev/null || true)"

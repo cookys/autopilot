@@ -170,20 +170,33 @@ assert_eq "$residue" "" 'engine-ended wait-loop run removed .scratch after the c
 # c: check-only mode preserves a real .scratch dir but still refuses nested .git elsewhere, and refuses
 # a .scratch symlink without deleting it.
 CHECK_HARNESS="$TEST_TMP/check-only-harness.sh"
-node - "$REPO_ROOT/scripts/dispatch-hetero.sh" "$CHECK_HARNESS" <<'NODE'
+CHECK_MUTANT_HARNESS="$TEST_TMP/check-only-harness-no-scratch-prune.sh"
+HARNESS_NODE_RC=0
+node - "$REPO_ROOT/scripts/dispatch-hetero.sh" "$CHECK_HARNESS" "$CHECK_MUTANT_HARNESS" <<'NODE' || HARNESS_NODE_RC=$?
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const resolve = src.match(/wt_gitfile_resolve\(\) \{[\s\S]*?\nNODE\n\}/)?.[0] || '';
 const fn = src.match(/wt_gitfile_check\(\) \{[\s\S]*?\n\}/)[0];
-fs.writeFileSync(process.argv[3], `set -uo pipefail\n${resolve}\n${fn}\nWT="$1"\nWT_GITFILE_ERROR=""\nWT_GITFILE_EXPECTED="$WT/gitdir"\nif wt_gitfile_check keep_scratch; then printf 'ok'; else printf '%s' "$WT_GITFILE_ERROR"; fi\n`);
+const writeHarness = (dest, body) => fs.writeFileSync(dest, `set -uo pipefail\n${resolve}\n${body}\nWT="$1"\nWT_GITFILE_ERROR=""\nWT_GITFILE_EXPECTED="$WT/gitdir"\nif wt_gitfile_check keep_scratch; then printf 'ok'; else printf '%s' "$WT_GITFILE_ERROR"; fi\n`);
+writeHarness(process.argv[3], fn);
+const mutated = fn.replace("      -path './.scratch' -prune \\\n      -o -path './.git' -prune \\\n", "      -path './.git' -prune \\\n");
+if (mutated === fn) throw new Error('mutation anchor missed: .scratch prune clause not found in wt_gitfile_check');
+writeHarness(process.argv[4], mutated);
 NODE
+assert_eq "$HARNESS_NODE_RC" 0 'check-only harness generation succeeds (the .scratch prune mutation anchor matched)'
+assert_file_exists "$CHECK_MUTANT_HARNESS" 'reverse-validation harness was written'
+assert_neq "$(cat "$CHECK_MUTANT_HARNESS")" "$(cat "$CHECK_HARNESS")" 'reverse-validation harness content changed after removing the ./.scratch prune clause'
 check_only() { timeout 30 bash "$CHECK_HARNESS" "$1"; }
 CWT="$TEST_TMP/check-only-[x]"
-mkdir -p "$CWT/nested" "$CWT/.scratch/evil" "$CWT/gitdir"
+mkdir -p "$CWT/nested" "$CWT/.scratch/evil/.git" "$CWT/gitdir"
 printf 'gitdir: %s\n' "$CWT/gitdir" > "$CWT/.git"
 printf 'keep\n' > "$CWT/.scratch/keep.txt"
-assert_eq "$(check_only "$CWT")" "ok" 'check-only accepts a real .scratch dir'
+printf 'residue\n' > "$CWT/.scratch/evil/.git/marker.txt"
+assert_eq "$(check_only "$CWT")" "ok" 'check-only accepts a real .scratch dir with a nested .git under it'
 assert_eq "$(cat "$CWT/.scratch/keep.txt" 2>/dev/null || true)" "keep" 'check-only leaves .scratch contents untouched'
+assert_eq "$([ -d "$CWT/.scratch/evil/.git" ] && echo yes || echo no)" "yes" 'check-only leaves the nested .git directory under .scratch in place'
+assert_file_exists "$CWT/.scratch/evil/.git/marker.txt" 'check-only leaves the small file inside the nested .git under .scratch in place'
+assert_contains "$(timeout 30 bash "$CHECK_MUTANT_HARNESS" "$CWT")" "nested_git" 'reverse validation: removing the ./.scratch prune clause makes the same nested .git under .scratch return nested_git'
 mkdir -p "$CWT/nested/.git"
 assert_contains "$(check_only "$CWT")" "nested_git" 'check-only still rejects nested .git outside .scratch'
 assert_eq "$(cat "$CWT/.scratch/keep.txt" 2>/dev/null || true)" "keep" 'check-only nested rejection leaves .scratch untouched'

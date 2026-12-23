@@ -70,7 +70,8 @@ function glimmerRow(overrides = {}) {
 function baseDoc(rows) {
   return {
     schema: 'fleet.model-pool/1', version: 7, generated_at: '2026-12-22T08:00:00Z',
-    roles: {}, engine_rules: [], local_engines: rows,
+    roles: { implementer: { cloud: [], local: ['qwen4-a3b', 'glimmer-1.5', 'glimmer-2'] } },
+    engine_rules: [], local_engines: rows,
     role_pools: {
       implementer: {
         cloud: [],
@@ -659,6 +660,7 @@ test('manifest listing only another role: a role with no preferred seat probes t
   const reviewerRow = { id: 'rev-gw', model: 'rev-gw', state: 'ok', max_concurrency: 3,
     dispatch: { endpoint: 'rev_gw', base_url: url(ip(127, 0, 0, 1), 1), rank: 1, roles: ['reviewer'], family: 'meta', aliases: [] } };
   const doc = baseDoc([reviewerRow]);
+  doc.roles.reviewer = { cloud: [], local: ['rev-gw'] };
   doc.role_pools.reviewer = { cloud: [], local: [{ runner: 'cc-shim', model: 'rev-gw', hint: 'reviewer seat' }] };
   writeFleetStub(box, writeDoc(box, doc));
   try {
@@ -895,6 +897,8 @@ test('a row published for reviewer first and implementer second is selectable fo
     dispatch: { endpoint: 'dual_gw', base_url: url(ip(10, 0, 0, 11), 9000), rank: 1, roles: ['reviewer', 'implementer'], family: 'meta', aliases: [] },
   };
   const doc = baseDoc([row]);
+  doc.roles.implementer.local.push('dual-role');
+  doc.roles.reviewer = { cloud: [], local: ['dual-role'] };
   doc.role_pools.implementer.local.push({ runner: 'cc-shim', model: 'dual-role', hint: 'published' });
   doc.role_pools.reviewer = { cloud: [], local: [{ runner: 'cc-shim', model: 'dual-role', hint: 'published' }] };
   writeFleetStub(box, writeDoc(box, doc));
@@ -1016,6 +1020,49 @@ test('no-token: a pool row without base_url grants nothing; a failed lookup deni
   writeFleetStub(bare, null);
   assert.equal(noToken(baseEnv(bare), 'no_base_gw').status, 1,
     'no readable pool means no no-token');
+});
+
+// In-code endpoints take their address from host config, not the list: a row
+// for one without base_url stays listed, while a NEW endpoint name without
+// base_url drops as base_url_missing (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF).
+test('in-code endpoint rows without base_url stay listed; new endpoint rows without base_url drop', () => {
+  const box = sandbox();
+  const rows = [
+    { id: 'qwen3.8', model: 'qwen3.8', state: 'ok', max_concurrency: 3,
+      dispatch: { endpoint: 'qwen_local', rank: 1, roles: ['implementer'], family: 'alibaba', aliases: [] } },
+    { id: 'glm-flash', model: 'GLM-5.3-Flash', state: 'ok', max_concurrency: 3,
+      dispatch: { endpoint: 'glm_local', rank: 2, roles: ['implementer'], family: 'zhipu', aliases: [] } },
+    { id: 'qwen4-a3b', model: 'qwen4-a3b', state: 'ok', max_concurrency: 3,
+      dispatch: { endpoint: 'qwen4_35b_local', rank: 3, roles: ['implementer'], family: 'alibaba', aliases: [] } },
+    { id: 'nova-1', model: 'nova-1', state: 'ok', max_concurrency: 3,
+      dispatch: { endpoint: 'new_gw', rank: 4, roles: ['implementer'], family: 'meta', aliases: [] } },
+  ];
+  writeFleetStub(box, writeDoc(box, baseDoc(rows)));
+  const cli = runCli(box, ['local-engines', 'implementer']);
+  const out = JSON.parse(cli.stdout);
+  assert.deepEqual(out.list.map((r) => r.endpoint).sort(), ['glm_local', 'qwen4_35b_local', 'qwen_local'],
+    'in-code endpoint rows without base_url stay on the list');
+  assert.deepEqual(out.skipped.map((s) => `${s.id}:${s.why}`), ['nova-1:base_url_missing'],
+    'a new endpoint name without base_url drops as base_url_missing');
+});
+
+// A doc with no local_engines section at all (old format) still loads, reads
+// and selects engines exactly as before: the list is simply empty.
+test('old-format doc without local_engines still loads and selects engines', () => {
+  const box = sandbox();
+  const doc = baseDoc([]);
+  delete doc.local_engines;
+  writeFleetStub(box, writeDoc(box, doc));
+  const cli = runCli(box, ['local-engines', 'implementer']);
+  assert.equal(cli.status, 0, cli.stderr);
+  const out = JSON.parse(cli.stdout);
+  assert.deepEqual(out.list, [], 'no local_engines section reads as an empty list');
+  assert.deepEqual(out.skipped, [], 'no rows dropped for a doc without local_engines');
+  const eng = runRoutingTable(box, ['implementer-engine', 'glimmer-1.5']);
+  assert.equal(eng.status, 0, eng.stderr);
+  const got = JSON.parse(eng.stdout);
+  assert.equal(got.ready, false, 'no published row: the seat is not ready from the list alone');
+  assert.equal(got.endpoint, 'llmgw', 'the in-code llmgw seat still resolves by name');
 });
 
 test('routing-table resolves a published engine by ENDPOINT name alone (poolEndpoint, no second matcher)', () => {

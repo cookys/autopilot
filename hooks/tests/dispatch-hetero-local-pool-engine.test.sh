@@ -46,7 +46,8 @@ for _i in $(seq 1 50); do [ -s "$PORT_FILE" ] && break; sleep 0.1; done
 FLEET="$TEST_TMP/bin/fleet"
 node - "$TEST_TMP/feed.json" "$(cat "$PORT_FILE")" <<'EOF_FEED'
 const [out, port] = process.argv.slice(2);
-const doc = { schema: 'fleet.model-pool/1', version: 7, generated_at: '2026-12-22T08:00:00Z', roles: {}, engine_rules: [],
+const doc = { schema: 'fleet.model-pool/1', version: 7, generated_at: '2026-12-22T08:00:00Z',
+  roles: { implementer: { cloud: [], local: ['glimmer-1.5'] } }, engine_rules: [],
   local_engines: [{ id: 'glimmer-1.5', model: 'glimmer-1.5', state: 'ok', max_concurrency: 39, free: 12,
     dispatch: { endpoint: 'llmgw', base_url: `http://127.0.0.1:${port}`, rank: 5, roles: ['implementer'], family: 'meta', aliases: [] } }],
   role_pools: { implementer: { cloud: [{ runner: 'grok', model: 'grok-4.7', hint: 'published cloud implementer' }], local: [{ runner: 'cc-shim', model: 'glimmer-1.5', hint: 'published' }] } } };

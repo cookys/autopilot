@@ -452,19 +452,30 @@ function probeLaneValue(endpoint, env = process.env) {
     const hit = doc ? roster.find(doc, endpoint) : null;
     rec = hit ? hit.rec : null;
   } catch { /* unreadable registry: treat as unmarked */ }
-  if (!rec || rec.no_token !== true) return '';
-  if (rec.headers && typeof rec.headers === 'object' && !Array.isArray(rec.headers)) {
-    for (const [key, value] of Object.entries(rec.headers)) {
-      if (String(key).toLowerCase() === 'x-lane') {
-        const candidate = typeof value === 'string' ? value.trim() : '';
-        if (validLaneValue(candidate)) return candidate;
+  if (rec && rec.no_token === true) {
+    if (rec.headers && typeof rec.headers === 'object' && !Array.isArray(rec.headers)) {
+      for (const [key, value] of Object.entries(rec.headers)) {
+        if (String(key).toLowerCase() === 'x-lane') {
+          const candidate = typeof value === 'string' ? value.trim() : '';
+          if (validLaneValue(candidate)) return candidate;
+        }
       }
     }
+    for (const key of ['AUTOPILOT_LANE', 'FLEET_SEAT']) {
+      if (validLaneValue(env[key])) return env[key];
+    }
+    return 'autopilot';
   }
-  for (const key of ['AUTOPILOT_LANE', 'FLEET_SEAT']) {
-    if (validLaneValue(env[key])) return env[key];
-  }
-  return 'autopilot';
+  // A published local endpoint (shared judgment, Fleet-Task
+  // 01MAF5TRCK0CETR6Q0D2DNC9CF D) carries x-lane the same way: the gateway
+  // answers 401 without it. The in-code roster names above keep their own
+  // precedence; a name in neither stays unmarked.
+  try {
+    if (require('./published-local').isPublishedLocalEndpoint(endpoint, '', { env })) {
+      return require('./published-local').seatLaneValue(env);
+    }
+  } catch { /* unpublished / unreadable pool: no marking */ }
+  return '';
 }
 
 // Keep the query on this event loop so in-process gateway stubs and callers can
@@ -501,6 +512,13 @@ function httpGet(urlStr, timeoutMs, token, lane = '') {
       method: 'GET',
       headers,
     }, (res) => {
+      // A 3xx is never followed (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF D): a
+      // redirect off this endpoint is not its answer.
+      if (res.statusCode >= 300 && res.statusCode < 400) {
+        res.resume();
+        finish({ error: `http_${res.statusCode}` });
+        return;
+      }
       const chunks = [];
       res.on('data', (chunk) => chunks.push(chunk));
       res.on('end', () => finish({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
@@ -913,6 +931,15 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
     try {
       const roster = require('./local-model-names').load();
       fallbackGuard = (endpoint, model) => {
+        // A published model of an in-code endpoint (llmgw + kestrel-2): the
+        // pool row names it and its base_url is private, so the roster's
+        // in-code name list no longer has to know it (Fleet-Task
+        // 01MAF5TRCK0CETR6Q0D2DNC9CF). The same published-local judgment the
+        // data-class gate uses decides; a row that fails it falls through to
+        // the roster check below.
+        try {
+          if (require('./published-local').isInCodePublishedLocalModel(endpoint, model, { env })) return null;
+        } catch { /* unreadable pool: fall through to the roster judgment */ }
         const verdict = require('./local-model-names').check(roster, endpoint, model);
         if (verdict.applicable && !verdict.ok) {
           process.stderr.write(`local-impl-slot: ${endpoint} serves '${model}', which cc-shim does not recognize (roster names: ${require('./local-model-names').namesOf(roster, endpoint).join(', ') || '(none listed)'}); not choosing it\n`);

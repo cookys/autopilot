@@ -18,6 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const dc = require('./data-class-policy');
 const gate = require('./cn-model-dispatch-gate');
+const publishedLocal = require('./published-local');
 const { EXAM_LANE } = require('./qualification-cn-precheck');
 
 const OPERATORS_PATH = path.join(__dirname, 'cloud-operators.json');
@@ -55,12 +56,45 @@ function rowTemplate({ model, endpoint, host }) {
   return `  ${JSON.stringify(row)}`;
 }
 
-function isLocalName(endpoint) {
+// Name-only locality of <endpoint>. `model` is the model id this preflight
+// carries (a name, or the list of names it dispatches); it rides into the
+// shared judgment so a restricted family name is seen there, each name judged
+// on its own rather than joined with the others into one string.
+function isLocalName(endpoint, model) {
   const k = String(endpoint || '').trim().toLowerCase();
-  return !!k && gate.localEndpoints().some((n) => String(n).toLowerCase() === k);
+  if (!k) return false;
+  if (gate.localEndpoints().some((n) => String(n).toLowerCase() === k)) return true;
+  // A published local_engines row counts too, under the shared judgment
+  // (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF C). With no address of its own the
+  // shared judgment resolves the endpoint (published list, then host config),
+  // so a host override to a public address is NOT judged local here; a name
+  // that resolves to nothing is not local either.
+  return publishedLocal.isPublishedLocalEndpoint(k, '', { env: process.env, model: model || '' });
 }
 function isLocalUrlHost(host) {
   return !!host && (gate.isLocalHost(host, process.env) || gate.isRosterLanHost(host));
+}
+
+function isPublishedLocal(endpoint, baseUrl, model) {
+  const name = String(endpoint || '').trim();
+  if (!name || name.includes('://')) return false;
+  return publishedLocal.isPublishedLocalEndpoint(name, baseUrl || '', { env: process.env, model: model || '' });
+}
+
+// The locality judgment of one preflight call. A preflight that is GIVEN an
+// explicit baseUrl AND names a rostered published endpoint (the local_engines
+// feed has a row for it; in-code roster names keep isLocalName) is judged by
+// that baseUrl alone against the published rows — the name-only short-circuit
+// must not release the call when the given address disagrees with the list.
+// Every other caller (no baseUrl, no name, in-code name) keeps the old flow.
+function isLocalEndpointFor(endpoint, baseUrl, model) {
+  const name = String(endpoint || '').trim();
+  const given = String(baseUrl || '').trim();
+  if (name && given && !name.includes('://') && !gate.localEndpoints().some((n) => String(n).toLowerCase() === name.toLowerCase())
+    && !publishedLocal.isInCodeLocalEndpoint(name) && publishedLocal.publishedRows(name, { env: process.env }).length) {
+    return isPublishedLocal(name, given, model);
+  }
+  return isLocalName(endpoint, model) || isLocalUrlHost(gate.hostOf(baseUrl)) || isPublishedLocal(endpoint, baseUrl, model);
 }
 
 function preflight({ model = '', endpoint = '', baseUrl = '', lane, skipLane = false } = {}) {
@@ -90,7 +124,7 @@ function preflight({ model = '', endpoint = '', baseUrl = '', lane, skipLane = f
   }
 
   const host = gate.hostOf(baseUrl);
-  const local = isLocalName(endpoint) || isLocalUrlHost(host);
+  const local = isLocalEndpointFor(endpoint, baseUrl, model);
   if (!endpoint && !host) {
     pass('operator', 'skipped: no remote endpoint declared');
   } else if (local) {
@@ -142,7 +176,8 @@ function forQualifyOptions(options, env = process.env) {
     if (r && r.base_url) baseUrl = String(r.base_url);
   }
   if (!endpoint && !baseUrl) return { ok: true, steps: [], reason: '', skipped: true };
-  return preflight({ model: options.model || '', endpoint, baseUrl });
+  const result = preflight({ model: options.model || '', endpoint, baseUrl });
+  return result;
 }
 
 function main(argv) {
@@ -166,4 +201,4 @@ function main(argv) {
 }
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
-module.exports = { preflight, forQualifyOptions, operatorFor, rowTemplate };
+module.exports = { preflight, forQualifyOptions, operatorFor, rowTemplate, isLocalName, isPublishedLocal, isLocalEndpointFor };

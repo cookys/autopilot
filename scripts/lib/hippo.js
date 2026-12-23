@@ -19,8 +19,12 @@
 // file is still refused.
 //   run(repo, argv, {input}?)          -> parsed `hippo/1` document plus `exit`. Always `--json -C <repo>`, argv array, no shell.
 //                                         Non-JSON stdout -> exit 1 / error.code "internal"; binary missing -> exit 5 / "environment".
+//                                         Every child is capped at SPAWN_TIMEOUT_MS (30 s, HIPPO_SPAWN_TIMEOUT_MS in tests) and
+//                                         killed with SIGKILL; a timeout is exit 1 / "timeout", never exit 5 and never the spool state.
 //   spoolWrite(repo, {subcommand, plan, key?}) / spoolList(repo) / flush(repo, {drop?})
 //                                      Write spool at <git common dir>/autopilot/hippo-spool/<key>.json (never in the worktree).
+//   isOwnStore(repo)                   -> true when <repo>/.hippo/repo.toml has id "autopilot".
+//   redactHostText(text)               -> text with host-category hits replaced by <host>; throws when the host list is unreadable.
 //   execute(repo, plan, {log?})        -> {ok, exit, ids, created[], skipped[], warnings[], failed_step?, spool?, reason?}
 //                                         Idempotent step runner; plan format in the comment above execute().
 //   spoolWarning(reason, n)            -> the one-line "record store degraded" warning text.
@@ -101,10 +105,15 @@ function parseDoc(stdout) {
 function run(repo, argv, opts = {}) {
   const r = spawnSync(bin(), ['--json', '-C', repo, ...argv], {
     encoding: 'utf8', input: opts.input === undefined || opts.input === null ? undefined : opts.input, maxBuffer: 64 * 1024 * 1024,
+    timeout: SPAWN_TIMEOUT_MS, killSignal: 'SIGKILL',
   });
   if (r.error && (r.error.code === 'ENOENT' || r.error.code === 'EACCES')) {
     return { schema: 'hippo/1', ok: false, data: null, warnings: [], missing_binary: true, exit: 5,
       error: { code: 'environment', rule: null, message: `hippo binary not found or not executable: ${bin()}`, file: null, hint: null } };
+  }
+  if (r.error && r.error.code === 'ETIMEDOUT') { // a hung binary fails loudly: exit 1, never the spool path
+    return { schema: 'hippo/1', ok: false, data: null, warnings: [], exit: 1, timed_out: true,
+      error: { code: 'timeout', rule: null, message: `hippo timed out after ${SPAWN_TIMEOUT_MS}ms: ${argv.join(' ')}`, file: null, hint: null } };
   }
   const doc = r.status === null ? null : parseDoc(r.stdout);
   if (!doc) {
@@ -116,6 +125,14 @@ function run(repo, argv, opts = {}) {
 }
 
 const OWN_STORE_ID = 'autopilot';
+
+// Wall-clock cap for every hippo child process. A hung binary must fail loudly, not degrade: a timeout
+// is a plain failure (exit 1, never exit 5) and never the spool state, so callers report it instead of
+// treating it as "degraded, spooled ok". HIPPO_SPAWN_TIMEOUT_MS shrinks it in tests.
+const SPAWN_TIMEOUT_MS = (() => {
+  const n = Number(process.env.HIPPO_SPAWN_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 ? n : 30000;
+})();
 
 // A marketplace install lives at <config>/plugins/cache/<marketplace>/<plugin>/<version>/.
 // The dev symlink's real path does not contain these segments; a cache copy's does.
@@ -147,16 +164,19 @@ function detect(target) {
   if (!fs.existsSync(toml)) return out;
   const m = /^id\s*=\s*"([^"]*)"/m.exec(fs.readFileSync(toml, 'utf8'));
   out.store_id = m ? m[1] : null;
-  const ver = spawnSync(bin(), ['--version'], { encoding: 'utf8' });
+  const ver = spawnSync(bin(), ['--version'], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  if (ver.error && ver.error.code === 'ETIMEDOUT') throw new HippoError(`hippo --version timed out after ${SPAWN_TIMEOUT_MS}ms`, 1, 'timeout');
   if (ver.error) { out.state = 'spool'; out.reason = `hippo binary missing or not executable: ${bin()}`; return out; }
   const vm = /(\d+\.\d+\.\d+\S*)/.exec(ver.stdout || '');
   out.hippo_version = vm ? vm[1] : null;
   const chk = run(root, ['check']);
+  if (chk.timed_out) throw new HippoError(`hippo check timed out after ${SPAWN_TIMEOUT_MS}ms`, 1, 'timeout');
   if (chk.exit === 0) { out.state = 'hippo'; out.reason = 'hippo check passed'; return out; }
   if (chk.exit === 3) {
-    const human = spawnSync(bin(), ['-C', root, 'check'], { encoding: 'utf8' });
+    const human = spawnSync(bin(), ['-C', root, 'check'], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, killSignal: 'SIGKILL' });
     out.state = 'hippo-problems';
     out.problems = (human.stdout || '').split('\n').filter((l) => l.startsWith('problem:'));
+    if (human.error && human.error.code === 'ETIMEDOUT') out.problems.push(`problem: hippo check timed out after ${SPAWN_TIMEOUT_MS}ms; the list above may be incomplete`);
     out.reason = `hippo check found ${out.problems.length} problem(s)`;
     return out;
   }
@@ -337,23 +357,25 @@ function flush(repo, opts = {}) {
 
 const nl = (s) => String(s).replace(/\n*$/, '\n');
 
+// Replace host-category hits in a string with <host>. A throw while loading the host list propagates (fail closed).
+function redactHostText(text) {
+  const { findAll, PLACEHOLDER } = require('./personal-data-patterns');
+  const hits = findAll(String(text), ['host']);
+  let out = String(text);
+  for (let i = hits.length - 1; i >= 0; i--) {
+    const h = hits[i];
+    out = out.slice(0, h.index) + PLACEHOLDER.host + out.slice(h.index + h.length);
+  }
+  return out;
+}
+
 // Public own store: host names in written strings are replaced before compare and write.
 // A throw while loading the host list propagates (fail closed).
 function redactOwnStoreStep(step) {
-  const { findAll, PLACEHOLDER } = require('./personal-data-patterns');
-  const redact = (text) => {
-    const hits = findAll(text, ['host']);
-    let out = text;
-    for (let i = hits.length - 1; i >= 0; i--) {
-      const h = hits[i];
-      out = out.slice(0, h.index) + PLACEHOLDER.host + out.slice(h.index + h.length);
-    }
-    return out;
-  };
   const copy = { ...step };
-  if (typeof copy.body === 'string') copy.body = redact(copy.body);
-  if (typeof copy.value === 'string') copy.value = redact(copy.value);
-  if (Array.isArray(copy.argv)) copy.argv = copy.argv.map((a) => (typeof a === 'string' ? redact(a) : a));
+  if (typeof copy.body === 'string') copy.body = redactHostText(copy.body);
+  if (typeof copy.value === 'string') copy.value = redactHostText(copy.value);
+  if (Array.isArray(copy.argv)) copy.argv = copy.argv.map((a) => (typeof a === 'string' ? redactHostText(a) : a));
   return copy;
 }
 
@@ -494,7 +516,7 @@ function cli(argv) {
   throw new HippoError('usage: hippo.js detect [--target <dir>] [--json] | flush [--target <dir>] [--drop <key>]');
 }
 
-module.exports = { withLock, HippoError, detect, run, spoolDir, spoolWarning, spoolWrite, spoolList, flush, execute };
+module.exports = { withLock, HippoError, detect, run, spoolDir, spoolWarning, spoolWrite, spoolList, flush, execute, isOwnStore, redactHostText };
 
 if (require.main === module) {
   try {

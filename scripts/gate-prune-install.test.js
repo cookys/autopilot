@@ -71,10 +71,22 @@ function sandbox() {
   return { root, bin, log, xdg, unitDir: path.join(xdg, 'systemd', 'user') };
 }
 
-// PATH without any node: the system dirs only. Node is assumed not to live there; test (3)
-// guards that assumption by resolving `command -v node` under it and asserting it is empty.
+// PATH without any node: a fresh directory holding symlinks to only the tools the
+// installer / daily wrapper actually use (bash, dirname, mkdir, cat) and no node.
+// A fixed /usr/bin:/bin list would go red on hosts where node lives there, so the
+// node-free-ness is built, not assumed. Cached and cleaned up with the sandboxes.
+let nodeFreeDir = null;
 function nodeFreePath() {
-  return '/usr/bin:/bin';
+  if (nodeFreeDir) return nodeFreeDir;
+  const dir = fs.mkdtempSync(path.join(ROOT, 'gpi-nodefree-'));
+  SANDBOXES.push(dir);
+  for (const tool of ['bash', 'dirname', 'mkdir', 'cat']) {
+    const real = spawnSync('bash', ['-c', 'command -v ' + tool], { encoding: 'utf8' }).stdout.trim();
+    assert.ok(real, 'no ' + tool + ' on this machine to seed the node-free PATH with');
+    fs.symlinkSync(real, path.join(dir, tool));
+  }
+  nodeFreeDir = dir;
+  return dir;
 }
 
 // Run the installer with a fake config dir and the fake systemctl first on PATH, plus any
@@ -105,9 +117,10 @@ function runDaily(sb, envPath) {
 }
 
 function pathLineOf(unitText) {
-  const line = unitText.split('\n').find((l) => l.startsWith('Environment=PATH='));
-  assert.ok(line, 'service unit has no Environment=PATH= line:\n' + unitText);
-  return line.slice('Environment=PATH='.length);
+  const line = unitText.split('\n').find((l) => l.startsWith('Environment="PATH='));
+  assert.ok(line, 'service unit has no Environment="PATH= line:\n' + unitText);
+  assert.ok(line.endsWith('"'), 'Environment="PATH= line must close its quote:\n' + unitText);
+  return line.slice('Environment="PATH='.length, -1);
 }
 
 test('(1) installed service unit carries the install-time node directory in Environment=PATH=', () => {
@@ -123,6 +136,27 @@ test('(1) installed service unit carries the install-time node directory in Envi
   // The installer must have used the fake systemctl, not the real one.
   const calls = fs.readFileSync(sb.log, 'utf8').trim().split('\n');
   assert.deepEqual(calls, ['--user daemon-reload', '--user enable --now gate-prune-daily.timer']);
+});
+
+test('(1-spaces) node in a directory whose name contains a space stays one quoted PATH entry', () => {
+  const sb = sandbox();
+  const realNode = spawnSync('bash', ['-c', 'command -v node'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(realNode, 'no real node on this machine to install with');
+  // Install with a copy of node inside a directory whose name has a space.
+  const nodeDir = path.join(sb.root, 'node dir with spaces');
+  fs.mkdirSync(nodeDir, { recursive: true });
+  fs.copyFileSync(realNode, path.join(nodeDir, 'node'));
+  fs.chmodSync(path.join(nodeDir, 'node'), 0o755);
+  const r = install(sb, nodeDir);
+  assert.equal(r.status, 0, r.stderr);
+  const unit = fs.readFileSync(path.join(sb.unitDir, 'gate-prune-daily.service'), 'utf8');
+  // The whole PATH assignment must be wrapped in double quotes so systemd does not
+  // split on the space; pathLineOf asserts the closing quote, then the raw line must
+  // have kept the spaced directory verbatim as the first entry.
+  const rawLine = unit.split('\n').find((l) => l.startsWith('Environment="PATH='));
+  assert.ok(rawLine, 'service unit has no Environment="PATH= line:\n' + unit);
+  assert.equal(rawLine, 'Environment="PATH=' + nodeDir + ':/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"');
+  assert.equal(pathLineOf(unit).split(':')[0], nodeDir);
 });
 
 test('(2) daily wrapper runs with a clean environment carrying only the unit PATH line', () => {
@@ -145,8 +179,8 @@ test('(2-negative) without the Environment=PATH= line the daily wrapper exits 12
   const r = install(sb, path.dirname(realNode));
   assert.equal(r.status, 0, r.stderr);
   const unit = fs.readFileSync(path.join(sb.unitDir, 'gate-prune-daily.service'), 'utf8');
-  const broken = unit.split('\n').filter((l) => !l.startsWith('Environment=PATH=')).join('\n');
-  assert.ok(!broken.includes('Environment=PATH='), 'negative control fixture must drop the PATH line');
+  const broken = unit.split('\n').filter((l) => !l.startsWith('Environment="PATH=')).join('\n');
+  assert.ok(!broken.includes('Environment="PATH='), 'negative control fixture must drop the PATH line');
   // The only PATH left is the bare system dirs, which have no node.
   assert.equal(spawnSync('bash', ['-c', 'command -v node'],
     { encoding: 'utf8', env: { PATH: nodeFreePath() } }).stdout.trim(), '',

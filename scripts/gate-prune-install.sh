@@ -40,7 +40,7 @@ cat > "$unit_dir/gate-prune-daily.service" <<UNIT
 Description=Daily gate pruning
 [Service]
 Type=oneshot
-Environment=PATH=$unit_path_dir:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment="PATH=$unit_path_dir:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ExecStart=/usr/bin/env bash "$script_path"
 UNIT
 cat > "$unit_dir/gate-prune-daily.timer" <<'UNIT'

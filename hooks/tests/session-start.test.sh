@@ -92,6 +92,50 @@ AUTOPILOT_FLEET_BIN="$TEST_TMP/no-such-fleet" run_hook session-start.js "$COMPAC
 assert_contains "$__RUN_STDOUT" "RestoreStateTestContent" "no fleet binary: restore still injected"
 assert_not_contains "$__RUN_STDOUT" "$FLEET_LINE" "no fleet binary: no fleet-message line"
 
+# 2c. Compact-only no-readlog hint (Fleet-Task 01M9DQ3B45GFMMX21QWG6Y0P4J): exactly one copy, at the FRONT
+# of the injection, on every compact path (checkpoint present / absent / expired, subagent, over budget),
+# and never on startup / clear / resume.
+NO_READLOG_HINT='系統附的接續說明若叫你去讀完整對話紀錄檔，不要讀；缺什麼就看交接筆記、fleet task show、git log。'
+hint_count() { printf '%s' "$1" | grep -oF "$NO_READLOG_HINT" | wc -l; }
+
+echo "RestoreStateTestContent" > "$AP/compaction-state-sess-a.md"
+run_hook session-start.js "$COMPACT_A"
+assert_contains "$__RUN_STDOUT" "$NO_READLOG_HINT" "compact with checkpoint: no-readlog hint injected"
+hint_hits=$(hint_count "$__RUN_STDOUT")
+assert_eq "$hint_hits" "1" "compact with checkpoint: no-readlog hint exactly once"
+
+rm -f "$AP/compaction-state-sess-a.md"
+run_hook session-start.js "$COMPACT_A"
+assert_contains "$__RUN_STDOUT" "$NO_READLOG_HINT" "compact without checkpoint: no-readlog hint injected"
+
+echo "RestoreStateTestContent" > "$AP/compaction-state-sess-a.md"
+age_file "$AP/compaction-state-sess-a.md" 5
+run_hook session-start.js "$COMPACT_A"
+assert_contains "$__RUN_STDOUT" "$NO_READLOG_HINT" "compact with expired checkpoint: no-readlog hint injected"
+rm -f "$AP/compaction-state-sess-a.md"
+
+run_hook session-start.js '{"source":"compact","session_id":"sess-a","agent_id":"agent-1"}'
+assert_contains "$__RUN_STDOUT" "$NO_READLOG_HINT" "compact subagent (agent_id payload): no-readlog hint injected"
+
+# Over the injection cap (INJECT_MAX_BYTES=2400): a full-size checkpoint body (capped at ~1200 B) plus a
+# stubbed-fleet resume block (stdout+stderr ride in uncapped) overflow the budget — the resume block is
+# dropped whole ("[略]" marker proves truncation happened) — and the hint still rides at the front of the
+# base prefix.
+printf '#!/bin/sh\ncase "$1 $2" in\n  "pm resume") head -c 2000 /dev/zero | tr "\\0" x; printf "\\n"; head -c 800 /dev/zero | tr "\\0" N >&2; printf "\\n" >&2 ;;\n  *) printf "usage\\n"; exit 1 ;;\nesac\n' > "$TEST_TMP/fleet-big-resume"
+chmod +x "$TEST_TMP/fleet-big-resume"
+node -e "const fs=require('fs');let b='branch:feat/truncate\nHEAD:abc\n';b+=('task:'+('x'.repeat(93))+'\n').repeat(10);fs.writeFileSync(process.argv[1],b)" "$AP/compaction-state-sess-a.md"
+FLEET_MEMBER=member-x FLEET_BIN="$TEST_TMP/fleet-big-resume" run_hook session-start.js "$COMPACT_A"
+assert_contains "$__RUN_STDOUT" '[略] resume' "compact over budget: resume block dropped (truncation happened)"
+assert_contains "$__RUN_STDOUT" "$NO_READLOG_HINT" "compact over budget: no-readlog hint survives truncation"
+hint_hits=$(hint_count "$__RUN_STDOUT")
+assert_eq "$hint_hits" "1" "compact over budget: no-readlog hint exactly once"
+rm -f "$AP/compaction-state-sess-a.md"
+
+for __src in startup clear resume; do
+  run_hook session-start.js "{\"source\":\"$__src\",\"session_id\":\"sess-a\"}"
+  assert_not_contains "$__RUN_STDOUT" "$NO_READLOG_HINT" "$__src: no no-readlog hint"
+done
+
 # 3. Expired TTL (default 4h): not injected, and removed.
 echo "RestoreStateTestContent" > "$AP/compaction-state-sess-a.md"
 age_file "$AP/compaction-state-sess-a.md" 5

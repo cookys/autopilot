@@ -186,7 +186,8 @@
 #
 # OUTPUT: one JSON object on stdout:
 #   { "runner": "codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode", "model": "...", "status": "reviewed|no_verdict|precondition_failed",
-#     "resolved_runner"?: "cc-shim", "endpoint"?: "qwen_local",   # both only when --runner local (same extra fields as dispatch-author.sh)
+#     "resolved_runner"?: "cc-shim", "endpoint"?: "<local endpoint>",   # both only when --runner local (same extra fields as dispatch-author.sh); the endpoint is the one whose models/aliases list --model, qwen_local when no --model
+#     "served_model": "<model the transport's own output named as serving the response>"|null,  # null when no executor output named one; no extra request is ever sent for it
 #     "verdict": "SHIP-AS-IS|FIX-THEN-SHIP|null", "findings": "...",
 #     "findings_list"?: ["<one finding>", ...] (reviewed only; findings string unchanged),
 #     "no_finding_proof": "...|null", "raw_log": "<path>", "error": "...",
@@ -238,6 +239,10 @@ _REVIEW_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # detached re-exec child clears again at its own top. Contract: lib/git-env-sanitize.sh.
 . "$_REVIEW_SELF_DIR/lib/git-env-sanitize.sh"
 git_env_sanitize
+# Shared local-endpoint resolution — the SAME copy dispatch-author.sh sources (no second
+# copy): --runner local resolves the endpoint from the registry instead of assuming one.
+# shellcheck source=lib/local-endpoint-for-model.sh
+. "$_REVIEW_SELF_DIR/lib/local-endpoint-for-model.sh"
 # shellcheck source=/dev/null
 if [ -r "$_REVIEW_SELF_DIR/load-endpoints-env.sh" ]; then
   # shellcheck source=/dev/null
@@ -566,7 +571,8 @@ review_head_sha_pin
 # Falls back to raw interpolation only if json-emit.sh could not be sourced.
 _rv_esc() { if declare -F json_escape >/dev/null 2>&1; then json_escape "$(printf '%s' "${1:-}" | tr '\n' ' ')"; else printf '%s' "${1:-}"; fi; }
 # --runner local: the public spelling stays local in the usage docs, but the result JSON carries the
-# mapped pair (same extra fields as dispatch-author.sh's LOCAL_RUNNER branch), so a reader that keys
+# mapped pair (same extra fields as dispatch-author.sh's LOCAL_RUNNER branch; the endpoint is the
+# one whose models/aliases list --model, qwen_local when no --model), so a reader that keys
 # on runner can still see which rail actually ran.
 _local_runner_fields() {
   if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
@@ -576,9 +582,15 @@ _local_runner_fields() {
 # PROBE_JSON is set only when this invocation's reviewer-seat pre-probe ran.
 # SERVED_BY is also set when an agy post-failure retreat re-runs on the cloud rung
 # (no probe object). Absent from the JSON otherwise, so an ask-policy dispatch stays
-# byte-identical.
+# byte-identical. SERVED_MODEL is the responding-model name read back from the
+# executor's OWN transcript (the last assistant message's message.model, cc-shim only;
+# 01MAHB15Z5J0B876MW1Z67MVT2 — a pinned pre-probe never returns a served id, so the
+# probe-derived value was always null). The name can be an alias (e.g.
+# GLM-5.3-Flash-NVFP4) and is NOT byte-comparable with the requested --model. It is
+# always emitted — null when nothing named one — and no request is ever sent just for it.
 PROBE_JSON=""
 SERVED_BY=""
+SERVED_MODEL=""
 FALLBACK_JSON=""
 FALLBACK_LOG_ROW=""
 PACE_CHOICE_JSON=""
@@ -633,6 +645,11 @@ review_probe_suffix() {
     _s="${_s}, \"probe\": ${PROBE_JSON}, \"served_by\": \"$(_rv_esc "${SERVED_BY:-}")\""
   elif [ -n "${SERVED_BY:-}" ]; then
     _s="${_s}, \"served_by\": \"$(_rv_esc "$SERVED_BY")\""
+  fi
+  if [ -n "${SERVED_MODEL:-}" ]; then
+    _s="${_s}, \"served_model\": \"$(_rv_esc "$SERVED_MODEL")\""
+  else
+    _s="${_s}, \"served_model\": null"
   fi
   printf '%s' "$_s"
 }
@@ -911,16 +928,44 @@ if [ -n "$_ps_parsed" ]; then
 fi
 
 [[ -n "$RUNNER" ]] || die_precondition "--runner is required (codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode)"
-# --runner local maps onto the cc-shim path with qwen_local (same mapping as dispatch-author.sh;
-# this rail has no --sandbox parameter, so only the endpoint is checked). A supplied endpoint equal
-# to that default is allowed; any other value conflicts.
+# --runner local maps onto the cc-shim path with the endpoint whose models/aliases list
+# --model (local_sandbox_endpoint_for_model, the shared resolution dispatch-author.sh sources;
+# this rail has no --sandbox parameter, so only the endpoint is checked). With no --model the
+# mapping keeps its pre-registry default, qwen_local. A supplied endpoint equal to the resolved
+# one is allowed; any other value conflicts. An unknown model is refused BEFORE the runner
+# spawns: a review sent to an endpoint whose gateway does not list the model is silently
+# answered by a different model, and two review seats can then share one supplier
+# (2026-12-23 twgame seat incident).
 if [[ "$RUNNER" == "local" ]]; then
-  if [[ "$ENDPOINT_SUPPLIED" -eq 1 && "$ENDPOINT" != "qwen_local" ]]; then
-    die_precondition "--runner local conflicts with --endpoint ${ENDPOINT} (local sets --endpoint qwen_local; omit --endpoint or pass qwen_local)"
+  _local_ep=""
+  if [ -n "$MODEL" ]; then
+    _local_ep="$(local_sandbox_endpoint_for_model "$MODEL")"
+    if [ -z "$_local_ep" ]; then
+      # An empty resolution has two causes with different messages (01MAHB15Z5J0B876MW1Z67MVT2):
+      # a registry that is missing, unparseable or shape-broken is a registry problem and must
+      # say so; only a readable registry that does not list the model is a model-listing miss.
+      if ! node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+if (!d || typeof d !== "object" || !d.endpoints || typeof d.endpoints !== "object") process.exit(1);
+' "$_REVIEW_SELF_DIR/lib/local-sandbox-endpoints.json" 2>/dev/null; then
+        die_precondition "--runner local: local-sandbox-endpoints.json is missing, unparseable or shape-broken; cannot resolve model ${MODEL} from the registry"
+      fi
+      die_precondition "--runner local: no registered local endpoint lists model ${MODEL} (local-sandbox-endpoints.json lists: $(local_endpoint_registry_summary))"
+    fi
+  else
+    _local_ep="qwen_local"
   fi
-  ENDPOINT="qwen_local"
+  if [[ "$ENDPOINT_SUPPLIED" -eq 1 && "$ENDPOINT" != "$_local_ep" ]]; then
+    if [ -n "$MODEL" ]; then
+      die_precondition "--runner local conflicts with --endpoint ${ENDPOINT} (model ${MODEL} resolves to --endpoint ${_local_ep}; omit --endpoint or pass ${_local_ep})"
+    else
+      die_precondition "--runner local conflicts with --endpoint ${ENDPOINT} (local sets --endpoint ${_local_ep}; omit --endpoint or pass ${_local_ep})"
+    fi
+  fi
+  ENDPOINT="$_local_ep"
   LOCAL_RUNNER=1
   RUNNER="cc-shim"
+  unset _local_ep
 fi
 # `local` is consumed by the mapping above; this whitelist only ever sees the mapped runner.
 case "$RUNNER" in cc-shim|claude-native) declare -F child_session_mint >/dev/null 2>&1 && child_session_mint review-seat ;; esac
@@ -2108,8 +2153,10 @@ PARSE_INPUT="$RAW_LOG"
 # RAW_LOG directly. Best-effort sidecar: a manifest failure never fails the dispatch.
 # Disable with AUTOPILOT_DISPATCH_MANIFEST=0. The final JSON gains optional probe and
 # served_by when this run's reviewer-seat pre-probe ran (PM 01M726SXVB). An agy
-# post-failure retreat adds served_by with no probe. Every other dispatch keeps the
-# previous object. Correlate via raw_log, and derive
+# post-failure retreat adds served_by with no probe. Every result also carries
+# served_model — null when nothing named the responding model
+# (01MAHB15Z5J0B876MW1Z67MVT2) — so no dispatch keeps the previous object any more.
+# Correlate via raw_log, and derive
 # usage post-hoc with: dispatch-status.js --log <raw_log> --usage-only.
 REVIEW_MANIFEST_FILE=""
 _review_start_stamp="$(date -u '+%s %Y-%m-%dT%H:%M:%SZ')"
@@ -3076,6 +3123,15 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
     _CCSHIM_TOKENLESS_ENV=(-u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR ANTHROPIC_AUTH_TOKEN=local-no-auth)
   fi
   [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && export ANTHROPIC_AUTH_TOKEN
+  # qwen_local endpoint (Qwen 27B backend): the backend rejects the CLI's own default effort
+  # (high), so an unspecified effort launches as medium — the same default dispatch-hetero.sh
+  # already applies (01MAHB15Z5J0B876MW1Z67MVT2). Resolved HERE, at launch, not at flag-parse:
+  # a reviewer cloud-fallback retreat re-resolves ENDPOINT/EFFORT after flag-parse, and the
+  # cloud rung must not inherit a medium its seat never chose. An explicit --effort
+  # (EFFORT_EXPLICIT=1, including `default` = send nothing) is forwarded unmodified.
+  if [ "${EFFORT_EXPLICIT:-0}" -eq 0 ] && [ "$ENDPOINT" = "qwen_local" ]; then
+    CLAUDE_EFFORT_ARG="medium"
+  fi
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} HOME="$CCSHIM_CWD" \
       CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
@@ -3088,6 +3144,31 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   trap - TERM INT HUP
   wait_output_quiescent "$RAW_LOG" "${AUTOPILOT_SETTLE_MS:-60000}" 30000 || true
   declare -F ccshim_keep_transcript >/dev/null 2>&1 && { ccshim_keep_transcript "$CCSHIM_CWD" "$REVIEW_RUN_ID" || true; }
+  # served_model (01MAHB15Z5J0B876MW1Z67MVT2): the responding model is read back from the
+  # executor's own transcript — the LAST assistant message carrying a string message.model —
+  # not from the pre-probe (a pinned probe never returns a served id). Best-effort only: a
+  # missing or unreadable transcript, a bad line, or no qualifying value all leave
+  # SERVED_MODEL empty (the result JSON writes null) and can never flip the review's own
+  # outcome. A value is kept when it is 1-200 characters of visible ASCII and not the CLI's
+  # <synthetic> marker; it can be an alias (e.g. GLM-5.3-Flash-NVFP4), never byte-compared
+  # against the requested --model.
+  if [ -n "${CHILD_TRANSCRIPT_PATH:-}" ] && [ -f "$CHILD_TRANSCRIPT_PATH" ]; then
+    SERVED_MODEL="$(node -e '
+let s = "";
+process.stdin.on("data", (d) => { s += d; }).on("end", () => {
+  let m = null;
+  for (const line of s.split("\n")) {
+    if (!line) continue;
+    let j;
+    try { j = JSON.parse(line); } catch { continue; }
+    const v = j && j.message && j.message.model;
+    if (j && j.type === "assistant" && typeof v === "string" && v.length >= 1 && v.length <= 200
+      && /^[!-~]+$/.test(v) && v !== "<synthetic>") m = v;
+  }
+  process.stdout.write(m || "");
+});
+' < "$CHILD_TRANSCRIPT_PATH" 2>/dev/null)" || SERVED_MODEL=""
+  fi
   declare -F codeforge_collect_claude_dir >/dev/null 2>&1 && codeforge_collect_claude_dir "$CCSHIM_CWD/.claude" || true
   rm -rf "$CCSHIM_CWD"; CCSHIM_CWD=""   # clear so the EXIT trap doesn't collect or rm the path a 2nd time
   if [ "$CCSHIM_RC" -ne 0 ]; then

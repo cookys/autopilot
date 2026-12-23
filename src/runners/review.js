@@ -40,6 +40,9 @@ const REVIEW_RESULT_OPTIONAL_FIELDS = [
   'claude_home_deny_hits',
   // probe/served_by: reviewer-seat pre-probe evidence (lib/endpoint-probe.sh).
   'probe', 'served_by',
+  // served_model: the responding-model name the transport's own output carried
+  // (01MAHB15Z5J0B876MW1Z67MVT2); always emitted, null when nothing named one.
+  'served_model',
   // role_kit / role_kit_skipped: --role-kit record (lib/role-kit.sh); the skipped value is a string.
   'role_kit', 'role_kit_skipped',
   // resolved_runner/endpoint: --runner local carries the mapped pair.
@@ -175,6 +178,10 @@ function validateReviewResult(value) {
     if (typeof value.read_sha !== 'string' || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(value.read_sha)) {
       throw new Error('review output JSON read_sha must be 40 or 64 lowercase hex');
     }
+  }
+  if (Object.prototype.hasOwnProperty.call(value, 'served_model')
+      && value.served_model !== null && typeof value.served_model !== 'string') {
+    throw new Error('review output JSON served_model must be a string or null');
   }
   if (Object.prototype.hasOwnProperty.call(value, 'unratified_verdict')) {
     if (value.unratified_verdict !== null

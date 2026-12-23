@@ -1555,4 +1555,39 @@ assert_eq "$(cat "$RL_COUNT_L" 2>/dev/null)" "2" "author --runner local 429 retr
 assert_contains "$OUT" '"status": "authored"' "author --runner local 429-then-success is authored"
 fi
 
+# --- 01MAHB15Z5J0B876MW1Z67MVT2: qwen_local endpoint effort default ---
+# The qwen_local backend (Qwen 27B) rejects the CLI's own default effort (high): a cc-shim
+# launch against that endpoint sends medium when no effort was explicit, an explicit
+# --effort wins unchanged, and another endpoint is untouched. argv captured by the stub.
+export AUTHOR_QWEN_ARGS="$TEST_TMP/author-qwen-args"
+STUB_CC_EFFORT="$TEST_TMP/runner-cc-effort"
+cat > "$STUB_CC_EFFORT" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$AUTHOR_QWEN_ARGS"
+prompt=$(cat || true)
+begin=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-AUTHOR-[0-9a-f]{32}>>>$' | head -n1)
+end=$(printf '%s\n' "$prompt" | grep -E '^<<<AUTOPILOT-END-[0-9a-f]{32}>>>$' | head -n1)
+if [ -n "$begin" ] && [ -n "$end" ]; then
+  printf '%s\n%s\n%s\n' "$begin" "dummy response" "$end"
+else
+  printf '%s\n' "dummy response"
+fi
+exit 0
+EOF
+chmod +x "$STUB_CC_EFFORT"
+QWEN_EP_ENV=(AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://127.0.0.1:9" AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="fake-test-token"
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-test-token")
+run_qwen_case() { # <dispatch args...>
+  rm -f "$AUTHOR_QWEN_ARGS"
+  env "${QWEN_EP_ENV[@]}" AUTOPILOT_TEST_CN_GATE_OFF=1 DISPATCH_QUIET=1 \
+    "$SCRIPT" --prompt-file "$PROMPT" --bin "$STUB_CC_EFFORT" --timeout 10s "$@" > "$TEST_TMP/qwen-out" 2>&1 || true
+}
+run_qwen_case --runner cc-shim --endpoint qwen_local --model Qwen3.8-27B-QUASAR-NVFP4
+assert_contains "$(cat "$AUTHOR_QWEN_ARGS" 2>/dev/null)" $'--effort\nmedium' 'qwen_local endpoint sends medium when no effort is explicit'
+run_qwen_case --runner cc-shim --endpoint qwen_local --model Qwen3.8-27B-QUASAR-NVFP4 --effort low
+assert_contains "$(cat "$AUTHOR_QWEN_ARGS" 2>/dev/null)" $'--effort\nlow' 'qwen_local explicit low wins'
+assert_not_contains "$(cat "$AUTHOR_QWEN_ARGS" 2>/dev/null)" 'medium' 'qwen_local explicit low is not overridden by medium'
+run_qwen_case --runner cc-shim --endpoint glm_local --model GLM-5.3-Flash
+assert_not_contains "$(cat "$AUTHOR_QWEN_ARGS" 2>/dev/null)" '--effort' 'glm_local endpoint stays effortless'
+
 finalize_test

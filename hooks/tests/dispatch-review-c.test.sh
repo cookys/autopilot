@@ -1322,4 +1322,218 @@ NODE
 )"
 assert_contains "$OUT" '"packet":null' "missing-script branch packet null"
 
+# --- --runner local resolves the endpoint from the model registry (01MAHB15Z5J0B876MW1Z67MVT2) ---
+# 2026-12-23 twgame seat: --runner local --model GLM-5.3-Flash silently dispatched to qwen_local,
+# so the second review seat could share the first one's supplier. The mapping now resolves the
+# endpoint whose models/aliases list --model (the shared lib/local-endpoint-for-model.sh, the same
+# copy dispatch-author.sh sources), refuses an unknown model BEFORE the runner spawns, keeps a
+# matching --endpoint, and keeps the pre-registry qwen_local default when no --model is given.
+# Every registry endpoint here points at the loopback fixture, so a resolved dispatch runs the
+# stub instead of a gateway.
+LOCAL_EP_ENV=(AUTOPILOT_ENDPOINT_GLM_LOCAL_URL=http://127.0.0.1:9
+  AUTOPILOT_ENDPOINT_LLMGW_URL=http://127.0.0.1:9
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN=fake-test-token
+  AUTOPILOT_ENDPOINT_LLMGW_TOKEN=fake-test-token
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token)
+
+# 1. Registry resolution, positive (incl. case-insensitive model names).
+for LOCAL_ROW in "GLM-5.3-Flash|glm_local" "glimmer-1.5|llmgw" "Qwen3.8-27B-QUASAR-NVFP4|qwen_local" "glm-5.3-flash|glm_local" "GLIMMER-1.5|llmgw"; do
+  LOCAL_M="${LOCAL_ROW%%|*}"; LOCAL_EP="${LOCAL_ROW#*|}"
+  OUT="$(env "${LOCAL_EP_ENV[@]}" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+    "$SCRIPT" --runner local --model "$LOCAL_M" --diff-file "$DIFF" --bin "$STUB_VERDICT" --context-window off 2>&1)"; EXIT=$?
+  assert_eq "0" "$EXIT" "local rail model $LOCAL_M reviews (exit 0)"
+  assert_contains "$OUT" '"status": "reviewed"' "local rail model $LOCAL_M is reviewed"
+  assert_contains "$OUT" "\"endpoint\": \"$LOCAL_EP\"" "local rail model $LOCAL_M resolves endpoint $LOCAL_EP"
+done
+
+# 2. Unknown model: refused before the runner spawns, naming the model and what IS registered.
+SPAWN_MARKER_FILE="$TEST_TMP/local-unknown-model-spawn"; export SPAWN_MARKER_FILE
+rm -f "$SPAWN_MARKER_FILE"
+OUT="$(env "${LOCAL_EP_ENV[@]}" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner local --model no-such-local-model --diff-file "$DIFF" --bin "$STUB_SPAWN_MARKER" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "unknown local model exits 2 (precondition)"
+assert_contains "$OUT" '"status": "precondition_failed"' "unknown local model is a precondition failure"
+assert_contains "$OUT" "no registered local endpoint lists model no-such-local-model" "unknown local model refusal names the model"
+assert_contains "$OUT" "glm_local: GLM-5.3-Flash" "unknown local model refusal lists the registered endpoints and models"
+assert_file_absent "$SPAWN_MARKER_FILE" "unknown local model spawns no runner"
+node -e 'JSON.parse(process.argv[1].split("\n").find(l => l.startsWith("{")))' "$OUT"
+assert_eq "0" "$?" "unknown local model refusal emits valid JSON"
+
+# 3. A supplied endpoint must agree with the resolved one: match passes, conflict refuses
+#    with the correct endpoint named.
+OUT="$(env "${LOCAL_EP_ENV[@]}" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner local --endpoint glm_local --model GLM-5.3-Flash --diff-file "$DIFF" --bin "$STUB_VERDICT" --context-window off 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "local rail matching --endpoint glm_local passes"
+assert_contains "$OUT" '"endpoint": "glm_local"' "local rail matching --endpoint keeps glm_local"
+SPAWN_MARKER_FILE="$TEST_TMP/local-conflict-spawn"; export SPAWN_MARKER_FILE
+rm -f "$SPAWN_MARKER_FILE"
+OUT="$(env "${LOCAL_EP_ENV[@]}" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner local --endpoint qwen_local --model GLM-5.3-Flash --diff-file "$DIFF" --bin "$STUB_SPAWN_MARKER" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "local rail conflicting --endpoint exits 2"
+assert_contains "$OUT" '"status": "precondition_failed"' "local rail conflicting --endpoint is a precondition failure"
+assert_contains "$OUT" "model GLM-5.3-Flash resolves to --endpoint glm_local" "conflicting --endpoint refusal names the resolved endpoint"
+assert_file_absent "$SPAWN_MARKER_FILE" "conflicting --endpoint spawns no runner"
+
+# 4. No --model: the pre-registry behavior is unchanged (qwen_local default; --model stays
+#    required on this rail, so the run still refuses before any spawn).
+SPAWN_MARKER_FILE="$TEST_TMP/local-no-model-spawn"; export SPAWN_MARKER_FILE
+rm -f "$SPAWN_MARKER_FILE"
+OUT="$(env "${LOCAL_EP_ENV[@]}" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner local --diff-file "$DIFF" --bin "$STUB_SPAWN_MARKER" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "local rail without --model still requires --model"
+assert_contains "$OUT" '"status": "precondition_failed"' "local rail without --model is a precondition failure"
+assert_contains "$OUT" '"endpoint": "qwen_local"' "local rail without --model keeps the qwen_local default"
+assert_file_absent "$SPAWN_MARKER_FILE" "local rail without --model spawns no runner"
+
+# 5. Negative control: a mutant reverting the resolution to the fixed endpoint must turn
+#    case 1 (GLM-5.3-Flash -> glm_local) red — i.e. the mutant answers qwen_local.
+LOCAL_MUT="$TEST_TMP/local-ep-mut-repo"
+mkdir -p "$LOCAL_MUT/scripts"
+cp -a "$REPO_ROOT/scripts/." "$LOCAL_MUT/scripts/"
+sed_mutant "$REPO_ROOT/scripts/dispatch-review.sh" "$LOCAL_MUT/scripts/dispatch-review.sh" \
+  's/_local_ep="$(local_sandbox_endpoint_for_model "$MODEL")"/_local_ep="qwen_local"/'
+OUT="$(env "${LOCAL_EP_ENV[@]}" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+  bash "$LOCAL_MUT/scripts/dispatch-review.sh" --runner local --model GLM-5.3-Flash --diff-file "$DIFF" --bin "$STUB_VERDICT" --context-window off 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "local rail mutant runs"
+assert_contains "$OUT" '"endpoint": "qwen_local"' "mutant reverting the resolution answers qwen_local (negative control is red on glm_local)"
+
+# 6. served_model is a fixed field on the result JSON: null when no transport output named
+#    the responding model (no extra request is ever sent for it).
+OUT="$(env "${LOCAL_EP_ENV[@]}" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner local --model GLM-5.3-Flash --diff-file "$DIFF" --bin "$STUB_VERDICT" --context-window off 2>&1)"; EXIT=$?
+assert_contains "$OUT" '"served_model": null' "reviewed result carries served_model null when no output named the model"
+
+# --- 01MAHB15Z5J0B876MW1Z67MVT2: served_model reads the child transcript; qwen_local effort ---
+# The local-rail runs above already launch the cc-shim runner, so the transcript seam and the
+# launch argv are exercised the same way. A dedicated stub writes a transcript under its
+# (scratch) HOME at the --session-id it was given, then answers with the ship frame.
+LOCAL_TX_STUB="$TEST_TMP/tx-writer-stub"
+cat > "$LOCAL_TX_STUB" <<'EOF'
+#!/usr/bin/env bash
+prompt="$(cat)"
+begin="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
+end="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
+sid=""; prev=""
+for a in "$@"; do
+  if [ "$prev" = "--session-id" ]; then sid="$a"; fi
+  prev="$a"
+done
+if [ -n "${TX_LINES_FILE:-}" ] && [ -n "$sid" ] && [ -f "$TX_LINES_FILE" ]; then
+  mkdir -p "$HOME/.claude/projects/-scratch"
+  cat "$TX_LINES_FILE" > "$HOME/.claude/projects/-scratch/$sid.jsonl"
+fi
+if [ -n "$begin" ] && [ -n "$end" ]; then
+  printf '%s\n' "$begin"
+  echo "VERDICT: SHIP-AS-IS"
+  echo "FINDINGS: none"
+  echo "NO-FINDING-PROOF: checked=diff and supplied acceptance criteria; evidence=target behavior was traced against the fixture; conclusion=no concrete blocking discrepancy was observed"
+  printf '%s\n' "$end"
+fi
+exit 0
+EOF
+chmod +x "$LOCAL_TX_STUB"
+LOCAL_TX_RUNS="$TEST_TMP/tx-writer-runs"; mkdir -p "$LOCAL_TX_RUNS"
+
+# 7. The transcript names a DIFFERENT model than requested: served_model is the transcript's
+#    (an alias spelling here — GLM-5.3-Flash asked, GLM-5.3-Flash-NVFP4 answered), and the
+#    review still succeeds.
+TX_LINES="$TEST_TMP/tx-lines-ok.jsonl"
+printf '%s\n' \
+  '{"type":"user","message":{"role":"user","content":"hi"}}' \
+  '{"type":"assistant","message":{"model":"GLM-5.3-Flash-NVFP4","role":"assistant","content":[{"type":"text","text":"ok"}]}}' \
+  > "$TX_LINES"
+OUT="$(env "${LOCAL_EP_ENV[@]}" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 AUTOPILOT_DISPATCH_RUNS_DIR="$LOCAL_TX_RUNS" TX_LINES_FILE="$TX_LINES" \
+  "$SCRIPT" --runner local --model GLM-5.3-Flash --diff-file "$DIFF" --bin "$LOCAL_TX_STUB" --context-window off 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "transcript-named model: review exits 0"
+assert_contains "$OUT" '"status": "reviewed"' "transcript-named model: review is reviewed"
+assert_contains "$OUT" '"served_model": "GLM-5.3-Flash-NVFP4"' "served_model is the transcript model, not the requested one"
+
+# 8. A transcript whose only assistant model is the CLI's <synthetic> marker, behind a bad
+#    line: served_model is null and the review still succeeds.
+TX_SYNTH="$TEST_TMP/tx-lines-synthetic.jsonl"
+printf '%s\n' \
+  'not-json-at-all' \
+  '{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"ok"}]}}' \
+  > "$TX_SYNTH"
+OUT="$(env "${LOCAL_EP_ENV[@]}" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 AUTOPILOT_DISPATCH_RUNS_DIR="$LOCAL_TX_RUNS" TX_LINES_FILE="$TX_SYNTH" \
+  "$SCRIPT" --runner local --model GLM-5.3-Flash --diff-file "$DIFF" --bin "$LOCAL_TX_STUB" --context-window off 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "synthetic-only transcript: review exits 0"
+assert_contains "$OUT" '"status": "reviewed"' "synthetic-only transcript: review is reviewed"
+assert_contains "$OUT" '"served_model": null' "synthetic-only transcript: served_model null"
+
+# 9. A transcript with a bad line between good assistant lines: the bad line is skipped, the
+#    last good one wins; the review still succeeds.
+TX_BAD="$TEST_TMP/tx-lines-bad.jsonl"
+printf '%s\n' \
+  '{"type":"assistant","message":{"model":"GLM-5.3-Flash-NVFP4","content":[{"type":"text","text":"ok"}]}}' \
+  '{"broken json line' \
+  '{"type":"assistant","message":{"model":"GLM-5.3-Flash-NVFP4","content":[{"type":"text","text":"ok"}]}}' \
+  > "$TX_BAD"
+OUT="$(env "${LOCAL_EP_ENV[@]}" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 AUTOPILOT_DISPATCH_RUNS_DIR="$LOCAL_TX_RUNS" TX_LINES_FILE="$TX_BAD" \
+  "$SCRIPT" --runner local --model GLM-5.3-Flash --diff-file "$DIFF" --bin "$LOCAL_TX_STUB" --context-window off 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "bad-line transcript: review exits 0"
+assert_contains "$OUT" '"served_model": "GLM-5.3-Flash-NVFP4"' "bad-line transcript: good line still wins"
+
+# 10. No transcript at all (the stub writes nothing): served_model null, review succeeds.
+OUT="$(env "${LOCAL_EP_ENV[@]}" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 AUTOPILOT_DISPATCH_RUNS_DIR="$LOCAL_TX_RUNS" \
+  "$SCRIPT" --runner local --model GLM-5.3-Flash --diff-file "$DIFF" --bin "$LOCAL_TX_STUB" --context-window off 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "no transcript: review exits 0"
+assert_contains "$OUT" '"served_model": null' "no transcript: served_model null"
+
+# 11. qwen_local without an explicit effort reaches the child as --effort medium (the 27B
+#     backend rejects the CLI's default high); an explicit --effort low is forwarded as low;
+#     another endpoint (glm_local) is untouched.
+OUT="$(env "${LOCAL_EP_ENV[@]}" STUB_MODE=effort_pin AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner local --model Qwen3.8-27B-QUASAR-NVFP4 --diff-file "$DIFF" --bin "$STUB_MARKER" --context-window off 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "qwen_local default effort exit 0"
+assert_contains "$OUT" 'agy-argv-effort=medium' "qwen_local without effort reaches the child as --effort medium"
+OUT="$(env "${LOCAL_EP_ENV[@]}" STUB_MODE=effort_pin AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner local --model Qwen3.8-27B-QUASAR-NVFP4 --effort low --diff-file "$DIFF" --bin "$STUB_MARKER" --context-window off 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "qwen_local explicit low exit 0"
+assert_contains "$OUT" 'agy-argv-effort=low' "qwen_local explicit --effort low is forwarded as low"
+OUT="$(env "${LOCAL_EP_ENV[@]}" STUB_MODE=effort_pin AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner local --model GLM-5.3-Flash --diff-file "$DIFF" --bin "$STUB_MARKER" --context-window off 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "glm_local default effort exit 0"
+assert_contains "$OUT" 'agy-argv-effort=missing' "glm_local stays effortless (no medium residue)"
+
+# 12. qwen_local unreachable + cloud-fallback policy: the one-shot retreat lands on a cc-shim
+#     cloud rung (endpoint glm, a registered zhipu operator name); the retreated child inherits
+#     NO medium — the launch-time resolution sees ENDPOINT != qwen_local and EFFORT_EXPLICIT=1
+#     from the rung. AUTOPILOT_ENDPOINT_PREPROBE=on re-arms the probe (lib.sh exports off).
+RETREAT_CFG="$TEST_TMP/retreat-cfg.md"
+cat > "$RETREAT_CFG" <<'EOF'
+- override: reviewer | until 2099-01-01 | rvlocalfix2 retreat residue
+- reviewer_engine: Qwen3.8-27B-QUASAR-NVFP4
+- reviewer_runner: cc-shim
+- reviewer_endpoint: qwen_local
+- reviewer_effort: default
+- reviewer_on_engine_unavailable: cloud-fallback
+- reviewer_cloud_fallback_rung: glm-5.3/high@cc-shim#glm
+- consult_dispatch: off
+- discuss_dispatch: off
+EOF
+RETREAT_RUNS="$TEST_TMP/retreat-runs"; mkdir -p "$RETREAT_RUNS"
+RETREAT_CAP="$TEST_TMP/retreat-cap"; mkdir -p "$RETREAT_CAP"
+OUT="$(env "${LOCAL_EP_ENV[@]}" AUTOPILOT_ENDPOINT_PREPROBE=on AUTOPILOT_ENDPOINT_GLM_URL=https://192.0.2.1 AUTOPILOT_ENDPOINT_GLM_TOKEN=fake-test-token \
+  REVIEW_LOOP_CONFIG_OVERRIDE="$RETREAT_CFG" ENGINE_CAPABILITY_DIR="$RETREAT_CAP" AUTOPILOT_DISPATCH_RUNS_DIR="$RETREAT_RUNS" \
+  STUB_MODE=effort_pin AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+  "$SCRIPT" --runner local --model Qwen3.8-27B-QUASAR-NVFP4 --diff-file "$DIFF" --bin "$STUB_MARKER" --context-window off --timeout 30s 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "retreat to cc-shim cloud rung exits 0"
+assert_contains "$OUT" '"served_by": "glm-5.3/high@cc-shim#glm"' "retreat engaged (served_by is the cloud rung)"
+assert_contains "$OUT" '"fallback"' "retreat wrote the fallback record"
+assert_contains "$OUT" 'agy-argv-effort=missing' "retreated cloud child inherits no medium residue"
+
+# 13. Registry unreadable/broken: the refusal names the registry, not a model-listing miss
+#     (negative side: test 2's readable-registry refusal still says no endpoint lists it).
+LOCAL_BROKEN="$TEST_TMP/broken-registry-repo/scripts"
+mkdir -p "$LOCAL_BROKEN"
+cp -a "$REPO_ROOT/scripts/." "$LOCAL_BROKEN/"
+printf '{ broken json' > "$LOCAL_BROKEN/lib/local-sandbox-endpoints.json"
+OUT="$(env "${LOCAL_EP_ENV[@]}" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+  bash "$LOCAL_BROKEN/dispatch-review.sh" --runner local --model GLM-5.3-Flash --diff-file "$DIFF" --bin "$STUB_VERDICT" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "broken registry exits 2"
+assert_contains "$OUT" '"status": "precondition_failed"' "broken registry is a precondition failure"
+assert_contains "$OUT" "local-sandbox-endpoints.json is missing, unparseable or shape-broken" "broken registry refusal names the registry"
+
 finalize_test

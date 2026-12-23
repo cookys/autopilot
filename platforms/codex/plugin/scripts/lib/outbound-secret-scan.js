@@ -108,6 +108,27 @@ function eachMatch(re, line) {
   return line.matchAll(new RegExp(re.source, flags));
 }
 
+// RFC 2606 / 6761 reserved example names: example.com/.net/.org and their subdomains, plus
+// any host ending in .example, .invalid or .test. Case-insensitive, optional numeric port.
+// Hostname labels allow only alphanumerics and hyphens, so a host field carrying '@', '%',
+// a backslash or any other character (e.g. a percent-encoded name) never qualifies.
+const RESERVED_EXACT = new Set(['example.com', 'example.net', 'example.org']);
+function isReservedHost(hostField) {
+  if (!hostField) return false;
+  let name = hostField;
+  const colon = hostField.indexOf(':');
+  if (colon !== -1) {
+    name = hostField.slice(0, colon);
+    if (!/^\d+$/.test(hostField.slice(colon + 1))) return false;
+  }
+  const labels = name.toLowerCase().split('.');
+  if (labels.some((l) => !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(l))) return false;
+  const host = labels.join('.');
+  if (RESERVED_EXACT.has(host)) return true;
+  if (host.endsWith('.example.com') || host.endsWith('.example.net') || host.endsWith('.example.org')) return true;
+  return host.endsWith('.example') || host.endsWith('.invalid') || host.endsWith('.test');
+}
+
 /** Scan decoded text. Returns [{line, category, token}] (token is for allowlisting only). */
 function scanText(text, allow = new Set()) {
   const hits = [];
@@ -126,6 +147,11 @@ function scanText(text, allow = new Set()) {
     for (const m of eachMatch(RE_BEARER, line)) add(n, 'bearer_token', m[0]);
     for (const m of eachMatch(RE_URL_CRED, line)) {
       const [, , pass, host] = /:\/\/([^\s/:@]+):([^\s/@]+)@([^\s/]+)$/i.exec(m[0]);
+      // Only the url_credentials category is exempted for reserved example hosts; other rules
+      // (token prefix, long runs, ...) still scan the password below and in later checks.
+      // Reserved example hosts are exempt only when the match is not immediately
+      // followed by `//` (a double-slash tail still counts as a credential URL).
+      if (isReservedHost(host) && !line.startsWith('//', m.index + m[0].length)) continue;
       const placeholder = /^(?:%s|\{\}|\{[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Z_][A-Z0-9_]*)$/.test(pass);
       if (placeholder && !host.includes('@') && !line.startsWith('//', m.index + m[0].length)) continue;
       add(n, 'url_credentials', m[0]);
@@ -154,6 +180,9 @@ function scanText(text, allow = new Set()) {
     RE_KEY32.lastIndex = 0;
     let m;
     while ((m = RE_KEY32.exec(line))) {
+      // An SSH key fingerprint (ssh-keygen) is a public value: `SHA256:` + 43
+      // base64 chars, no padding. Exempt only that exact shape, per match.
+      if (m[1].length === 43 && !m[0].endsWith('=') && line.slice(m.index - 7, m.index) === 'SHA256:') continue;
       if (/[0-9+/]/.test(m[1])) add(n, 'b64_key32', m[0]);
     }
     offset += line.length + 1;

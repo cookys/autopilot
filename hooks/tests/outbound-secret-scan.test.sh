@@ -202,26 +202,91 @@ U_AT="@"
 U_DOLLAR='$'
 U_BADPW="s3cr""et-value"
 
-run_scan urlcred-ph-percent "${U_SCHEME}${U_DSLASH}alice${U_COLON}%s${U_AT}example.test/x"
+run_scan urlcred-ph-percent "${U_SCHEME}${U_DSLASH}alice${U_COLON}%s${U_AT}relay.corp/x"
 assert_eq "0" "$SCAN_RC" "urlcred: %s placeholder password is exempt"
-run_scan urlcred-ph-empty-braces "${U_SCHEME}${U_DSLASH}alice${U_COLON}{}${U_AT}example.test/x"
+run_scan urlcred-ph-empty-braces "${U_SCHEME}${U_DSLASH}alice${U_COLON}{}${U_AT}relay.corp/x"
 assert_eq "0" "$SCAN_RC" "urlcred: {} placeholder password is exempt"
-run_scan urlcred-ph-brace-ident "${U_SCHEME}${U_DSLASH}alice${U_COLON}{token}${U_AT}example.test/x"
+run_scan urlcred-ph-brace-ident "${U_SCHEME}${U_DSLASH}alice${U_COLON}{token}${U_AT}relay.corp/x"
 assert_eq "0" "$SCAN_RC" "urlcred: {ident} placeholder password is exempt"
-run_scan urlcred-ph-dollar-brace "${U_SCHEME}${U_DSLASH}alice${U_COLON}${U_DOLLAR}{token}${U_AT}example.test/x"
+run_scan urlcred-ph-dollar-brace "${U_SCHEME}${U_DSLASH}alice${U_COLON}${U_DOLLAR}{token}${U_AT}relay.corp/x"
 assert_eq "0" "$SCAN_RC" "urlcred: dollar-brace placeholder password is exempt"
-run_scan urlcred-ph-dollar-upper "${U_SCHEME}${U_DSLASH}alice${U_COLON}${U_DOLLAR}TOKEN_2${U_AT}example.test/x"
+run_scan urlcred-ph-dollar-upper "${U_SCHEME}${U_DSLASH}alice${U_COLON}${U_DOLLAR}TOKEN_2${U_AT}relay.corp/x"
 assert_eq "0" "$SCAN_RC" "urlcred: uppercase dollar placeholder password is exempt"
 run_scan urlcred-ph-socks5h "socks5h${U_DSLASH}%s${U_COLON}%s${U_AT}%s"
 assert_eq "0" "$SCAN_RC" "urlcred: socks5h with all placeholder segments is exempt"
 
-check_hit urlcred-dollar-lower "${U_SCHEME}${U_DSLASH}alice${U_COLON}${U_DOLLAR}token${U_AT}example.test/x" url_credentials ""
-check_hit urlcred-dollar-mixed "${U_SCHEME}${U_DSLASH}alice${U_COLON}${U_DOLLAR}Token${U_AT}example.test/x" url_credentials ""
-check_hit urlcred-prefix-cling "${U_SCHEME}${U_DSLASH}alice${U_COLON}pre%s${U_AT}example.test/x" url_credentials ""
-check_hit urlcred-suffix-cling "${U_SCHEME}${U_DSLASH}alice${U_COLON}%ssuf${U_AT}example.test/x" url_credentials ""
-check_hit urlcred-user-placeholder "${U_SCHEME}${U_DSLASH}%s${U_COLON}${U_BADPW}${U_AT}example.test/x" url_credentials "$U_BADPW"
-check_hit urlcred-extra-at "${U_SCHEME}${U_DSLASH}alice${U_COLON}%s${U_AT}${U_BADPW}${U_AT}example.test/x" url_credentials ""
-check_hit urlcred-comma-pair "${U_SCHEME}${U_DSLASH}alice${U_COLON}%s${U_AT}first.test,${U_SCHEME}${U_DSLASH}bob${U_COLON}${U_BADPW}${U_AT}second.test/x" url_credentials ""
+check_hit urlcred-dollar-lower "${U_SCHEME}${U_DSLASH}alice${U_COLON}${U_DOLLAR}token${U_AT}relay.corp/x" url_credentials ""
+check_hit urlcred-dollar-mixed "${U_SCHEME}${U_DSLASH}alice${U_COLON}${U_DOLLAR}Token${U_AT}relay.corp/x" url_credentials ""
+check_hit urlcred-prefix-cling "${U_SCHEME}${U_DSLASH}alice${U_COLON}pre%s${U_AT}relay.corp/x" url_credentials ""
+check_hit urlcred-suffix-cling "${U_SCHEME}${U_DSLASH}alice${U_COLON}%ssuf${U_AT}relay.corp/x" url_credentials ""
+check_hit urlcred-user-placeholder "${U_SCHEME}${U_DSLASH}%s${U_COLON}${U_BADPW}${U_AT}relay.corp/x" url_credentials "$U_BADPW"
+check_hit urlcred-extra-at "${U_SCHEME}${U_DSLASH}alice${U_COLON}%s${U_AT}${U_BADPW}${U_AT}relay.corp/x" url_credentials ""
+check_hit urlcred-comma-pair "${U_SCHEME}${U_DSLASH}alice${U_COLON}%s${U_AT}first.corp,${U_SCHEME}${U_DSLASH}bob${U_COLON}${U_BADPW}${U_AT}second.corp/x" url_credentials ""
+
+# --- url_credentials reserved-host exemption (RFC 2606 / 6761) ---
+# Hosts are assembled at runtime so the source carries no complete credential URL.
+urlcred_host() { printf '%s%s%s%s%s%s%s' "$U_SCHEME" "$U_DSLASH" "alice" "$U_COLON" "$U_BADPW" "$U_AT" "$1"; }
+run_scan urlcred-reserved-com "$(urlcred_host 'example.com/x')"
+assert_eq "0" "$SCAN_RC" "urlcred: example.com host is exempt"
+run_scan urlcred-reserved-sub "$(urlcred_host 'api.example.org/x')"
+assert_eq "0" "$SCAN_RC" "urlcred: subdomain of example.org is exempt"
+run_scan urlcred-reserved-port "$(urlcred_host 'example.net:8443/x')"
+assert_eq "0" "$SCAN_RC" "urlcred: example.net with a port is exempt"
+run_scan urlcred-reserved-invalid "$(urlcred_host 'widget.invalid/x')"
+assert_eq "0" "$SCAN_RC" "urlcred: .invalid host is exempt"
+run_scan urlcred-reserved-case "$(urlcred_host 'EXAMPLE.COM/x')"
+assert_eq "0" "$SCAN_RC" "urlcred: reserved host match is case-insensitive"
+# A reserved host immediately followed by `//` is NOT exempt; the same URL with a normal path still is.
+check_hit urlcred-reserved-double-slash "$(urlcred_host 'example.com//x')" url_credentials "$U_BADPW"
+run_scan urlcred-reserved-normal-path "$(urlcred_host 'example.com/x')"
+assert_eq "0" "$SCAN_RC" "urlcred: reserved host with a normal path is exempt"
+
+check_hit urlcred-reserved-suffix "$(urlcred_host 'example.com.evil.com/x')" url_credentials "$U_BADPW"
+check_hit urlcred-reserved-notexample "$(urlcred_host 'notexample.com/x')" url_credentials "$U_BADPW"
+check_hit urlcred-reserved-private "$(urlcred_host '203.0.113.10/x')" url_credentials "$U_BADPW"
+check_hit urlcred-reserved-at "$(urlcred_host 'example.com@evilhost/x')" url_credentials "$U_BADPW"
+check_hit urlcred-reserved-percent "$(urlcred_host 'ex%61mple.com/x')" url_credentials "$U_BADPW"
+# Negative control: a key-shaped password on a reserved host still hits its own rule.
+KEYPW_URL="${U_SCHEME}${U_DSLASH}alice${U_COLON}${SKP}${U_AT}example.com/x"
+run_scan urlcred-reserved-keypw "$KEYPW_URL"
+assert_eq "1" "$SCAN_RC" "urlcred: reserved host with a key-shaped password still hits"
+assert_contains "$SCAN_OUT" "token_prefix" "urlcred: reserved host with a key-shaped password: token_prefix"
+assert_not_contains "$SCAN_OUT" "url_credentials" "urlcred: reserved host with a key-shaped password: not url_credentials"
+
+# --- SSH fingerprint (SHA256: + 43 base64 chars, no padding) is public, not a key ---
+# Derived at runtime from a fixed seed so no key-shaped literal is in the file.
+# 32 bytes -> base64 44 chars ending '='; dropping the pad gives the 43-char fingerprint body.
+FP_B64="$(printf 'fingerprint-seed-01' | sha256sum | cut -c1-64 | xxd -r -p | base64 -w0)"
+FP43="${FP_B64%=}"
+assert_eq "44" "${#FP_B64}" "fp: seed base64 is 44 chars"
+assert_eq "43" "${#FP43}" "fp: fingerprint body is 43 chars"
+FP_PFX="S""HA""256:"   # assembled so the source carries no literal fingerprint prefix
+run_scan fp-one "$FP_PFX$FP43"
+assert_eq "0" "$SCAN_RC" "fp: single SHA256: fingerprint is clean"
+run_scan fp-two "keys: $FP_PFX$FP43 and $FP_PFX$FP43"
+assert_eq "0" "$SCAN_RC" "fp: two fingerprints on one content are clean"
+# negative control: a second 43/44-char key-shaped string after a fingerprint still hits
+run_scan fp-plus-key44 "$FP_PFX$FP43 $FP_B64"
+assert_eq "1" "$SCAN_RC" "fp: fingerprint plus a 44-char key-shaped string hits"
+assert_contains "$SCAN_OUT" ":2: b64_key32" "fp: fingerprint plus key-shaped string: b64_key32"
+run_scan fp-plus-key43 "$FP_PFX$FP43 $FP43"
+assert_eq "1" "$SCAN_RC" "fp: fingerprint plus a bare 43-char key-shaped string hits"
+assert_contains "$SCAN_OUT" ":2: b64_key32" "fp: fingerprint plus bare 43-char: b64_key32"
+# only the exact uppercase `SHA256:` prefix exempts
+run_scan fp-lower "s""ha256:$FP43"
+assert_eq "1" "$SCAN_RC" "fp: lowercase sha256: prefix still hits"
+run_scan fp-space "$FP_PFX $FP43"
+assert_eq "1" "$SCAN_RC" "fp: space after SHA256: still hits"
+run_scan fp-sha-only "S""HA:$FP43"
+assert_eq "1" "$SCAN_RC" "fp: SHA: prefix only still hits"
+# wrong length / padding after the prefix still hits
+run_scan fp-44 "$FP_PFX$FP_B64"
+assert_eq "1" "$SCAN_RC" "fp: SHA256: followed by 44 chars still hits"
+run_scan fp-43-eq "$FP_PFX$FP43="
+assert_eq "1" "$SCAN_RC" "fp: SHA256: + 43 chars + '=' still hits"
+# no prefix at all still hits
+run_scan fp-noprefix "$FP43"
+assert_eq "1" "$SCAN_RC" "fp: bare 43-char string still hits"
 
 # --- PEM marker minimal allow rule: condition A (tail char) and B (no mixed 24-char base64 <=60 lines) ---
 MIXB64="${LONGB64:0:32}"

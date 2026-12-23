@@ -43,7 +43,7 @@ seed "$KEY--named.json" '"other"' "$IDENT" "$KEY" d-mism2222 "Q-MISMATCH?"
 printf '{ nope' > "$D/$KEY--x.json"
 SHOW="$(node "$OD" show --cwd "$R" --root-run-id root-new)"
 for q in Q-FOREIGN Q-MISMATCH; do assert_not_contains "$SHOW" "$q" "show hides $q"; done
-assert_eq "0" "$(node "$OD" show --cwd "$R" --root-run-id root-new >/dev/null 2>&1; echo $?)" "show survives a corrupt scope file"
+assert_eq "19" "$(node "$OD" show --cwd "$R" --root-run-id root-new >/dev/null 2>&1; echo $?)" "show survives a corrupt scope file: exit 19, good cards still listed (01MAH9TT6YZH3T5C2D919CZVPZ)"
 PANE="$(R="$R" REPO_ROOT="$REPO_ROOT" node -e '
 const { scopeFromCwd } = require(process.env.REPO_ROOT + "/src/status/project-key");
 const { commonDirOf } = require(process.env.REPO_ROOT + "/src/status/scope-key");

@@ -397,6 +397,8 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
     decide,
     // the store's own view wins (PM 01M8N4VP); the band snapshot's cache covers only the first paint, before the feed's first refresh lands
     awaiting: awaitingFeed.rows() ?? durableAwaiting,
+    // the store's own damage report (open-decision.js show --json rc 19): the narrow 待決 page names the broken files too, not just the wide band
+    damaged: awaitingFeed.damaged() ?? [],
     decideFetchedMs: decideFeed.fetchedMs(),
     decideError: decErr,
     fleetError: fltErr,
@@ -3034,6 +3036,8 @@ export function registerLive(on: Parameters<Register>[0]): void {
           asks: asksFeed.rows() ?? [],
           askCursor: askPaneCursor,
           askExpanded: askPaneExpanded,
+          // the store's own damage report (open-decision.js show --json rc 19): the 待決 page must name the broken files, not look like "no cards"
+          damaged: awaitingFeed.damaged() ?? [],
         }
         const reviewCode = snap?.review?.code ?? null // LiveSnapshot.review is null when no review ran: every page is projected each draw (P5b), so this must not throw
         const pageOut = (n: number) => {

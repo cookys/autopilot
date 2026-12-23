@@ -11,6 +11,7 @@ import type { ConsoleCard } from '../console'
 import { questionAfterTitle } from '../cardtitle'
 import { DECIDE_UNDO_MS, NO_DECIDE, TRACE_STALE_MIN, TRACE_STALE_MS, bandWords, decideDialog, decideFillText, decideLine, decidePick, displayWidth, isStepCard, liveAgeMs, recommendedIndex, truncateToWidth } from '../model'
 import type { DecideState, DurableAwaiting, LiveDecision, Seg } from '../model'
+import { damagedRow } from '../wide/decide'
 import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
 import { clock, pickedTone, wrapPlain } from '../ui'
@@ -227,6 +228,14 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
 // ---- drawing ----
 const seg = (text: string, o: Partial<Seg> = {}): Seg => ({ text, ...o })
 const dimSeg = (text: string): Seg => ({ text, dim: true })
+
+// The store's damage report (ctx.v74.damaged, open-decision.js rc 19) as this page's first row: 卡檔損壞，讀不到：<name>，cut to the
+// frame width (same wording and truncation the wide band draws). The frame wraps a read page's body at 80 columns, so the
+// line is cut to that width and never wraps. [] / null / absent -> [] — the page keeps its plain empty text.
+const damagedRows = (damaged: readonly string[] | null | undefined, cols: number): Row[] => {
+  const line = damagedRow(damaged, Math.min(80, cols))
+  return line === null ? [] : [[dimSeg(line)]]
+}
 const widthOf = (segs: Seg[]): number => segs.reduce((w, s) => w + displayWidth(s.text), 0)
 
 // Fleet 01M9X56WY2 (2026-12-15): the 待決/我問 tab row at the top of the merged column. The active tab is bold (the
@@ -1446,7 +1455,12 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
     const noSrcActions: Row[] = ctx.box === true ? [] : [[seg(t('shell.on_band'))]]
     return { body: [...staleBanners, ...noSrcBody], actions: noSrcActions }
   }
-  if (rawCards.length === 0) return { body: [...staleBanners, [seg(GLYPHS.state.pending + ' '), dimSeg(t('v74.d.empty'))]], actions: [] }
+  if (rawCards.length === 0) {
+    // Damaged card files are not "no cards": the damage line replaces 目前沒有待決卡 (the wide band leads with the same row).
+    const dmg = damagedRows(v.damaged, cols)
+    if (dmg.length > 0) return { body: [...staleBanners, ...dmg], actions: [] }
+    return { body: [...staleBanners, [seg(GLYPHS.state.pending + ' '), dimSeg(t('v74.d.empty'))]], actions: [] }
+  }
   const cards = sortDecideCards(rawCards, ctx.nowMs)
   const cursor = Math.max(0, Math.min(cards.length - 1, nav.cursor))
   // Panefix1224 #5: the send row's 「l 回清單」 button is the same judgment as the border hint
@@ -1463,12 +1477,20 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
     const resultRow: Row[] = m === undefined || m === null ? [] : [[dimSeg(GLYPHS.state.done + ' ' + t('v74.d.result', { n: m.n, left: m.left }))] as Row]
     // B120: one press sends (hold + u). The s/y preview list is gone.
     const sendRows: Row[] = [sendRow]
-    return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], staleBanners)
+    // cardfix7 01MAH9TT6YZH3T5C2D919CZVPZ：Enter 靠送出列的按鈕接手，這一列不能拿掉——矮框擠不出橫幅自己的列時，卡檔損壞提示併進送出列（bgOpen 維持主線畫法）。
+    const dmg = damagedRows(v.damaged, cols)
+    if (dmg.length > 0 && ctx.size.rows - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - 1 - dmg.length - staleBanners.length <= 2) {
+      const hint = truncateToWidth(dmg[0].map(x => x.text).join(''), Math.max(9, cols - widthOf(sendRow) - 3))
+      return renderBoxV74(ctx, cards, nav, cursor, [truncateSegs([dimSeg(hint + ' ' + DOT + ' '), ...sendRow], cols), ...resultRow], staleBanners)
+    }
+    // PM 01MAH9TT6YZH3T5C2D919CZVPZ: the box paths always win in the live band, so the damage line rides in with the top banners — every box renderer already subtracts topBanners.length from its room.
+    return renderBoxV74(ctx, cards, nav, cursor, [...sendRows, ...resultRow], [...dmg, ...staleBanners])
   }
   const head = ruleTo(GLYPHS.structure.open + ' ' + t('v74.d.head', { n: cards.length, k: cursor + 1 }), cols)
   if (ctx.pendingScroll !== undefined) {
-    const room = Math.max(1, ctx.size.rows - 1 - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - actions.length - staleBanners.length)
-    return { body: [...staleBanners, ...pendingBody(ctx, cards, nav, cursor, room)], actions }
+    const dmg = damagedRows(v.damaged, cols)
+    const room = Math.max(1, ctx.size.rows - 1 - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - actions.length - staleBanners.length - dmg.length)
+    return { body: [...dmg, ...staleBanners, ...pendingBody(ctx, cards, nav, cursor, room)], actions }
   }
   const blocks = cards.map((c, i) => [...v74Card(c, i, i === cursor, nav, ctx, nav.picks, nav.notes), [seg('')]])
   // a short allocation: leading cards go first so the selected one stays on screen (the frame cuts the tail)
@@ -1476,7 +1498,8 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
   let first = 0
   const total = (): number => 1 + staleBanners.length + blocks.slice(first).reduce((n, b) => n + b.length, 0)
   while (total() > room && first < cursor) first++
-  return { body: [head, ...staleBanners, ...blocks.slice(first).flat()], actions }
+  // cards + damaged files: the damage line leads the page, ahead of the 待決 N/M rule (the wide band draws it first too)
+  return { body: [...damagedRows(v.damaged, cols), head, ...staleBanners, ...blocks.slice(first).flat()], actions }
 }
 
 export const decidePage: Page = { id: 'decide', key: '2', title: '待決', framed: true, render }

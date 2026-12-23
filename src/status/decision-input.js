@@ -19,13 +19,15 @@
 // hand-opened (no origin), or the live dir itself is unavailable. A session killed hard with its live dir intact still has its turn file: not detected.
 // Returns { value, sha256, file } where value is the list shaped for the renderer, oldest first:
 //   [{ id, question, background, options: [{label, description}], recommendation, why, blocks, not_authorized, source, opened_at, stale, age_s, orphaned, status, answer, awaiting_operator, executor, asker, [kind], [due_at, due_state] }]
-// or null when no entry counts. kind is present only when stored; due_at + due_state only on a dated card (open --due): due_state is scope-key.js dueState at nowMs ('not_due' | 'due'); a 'due' card is listed
+// or null when no entry counts and no picked file is damaged. kind is present only when stored; due_at + due_state only on a dated card (open --due): due_state is scope-key.js dueState at nowMs ('not_due' | 'due'); a 'due' card is listed
 // first and a 'not_due' card last (scope-key.js dueRank), oldest first inside each group. A consumer that counts pending questions leaves 'not_due' cards out.
+// When every picked file is damaged the shape is the same with `value: []` (`file: null`, `damaged` naming the files): damage must stay visible to the pane, and an
+// empty value is "no card to show", never "there are cards".
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { scopeKeyOf, listScopeFiles, readScopeFile, isClosedEntry, cardState, pickCards, dueState, dueRank } = require('./scope-key');
+const { scopeKeyOf, listScopeFiles, scanScopeFile, isClosedEntry, cardState, pickCards, dueState, dueRank } = require('./scope-key');
 const { cleanLookTarget } = require('./look-target');
 
 const STALE_MS = 7 * 86400 * 1000;
@@ -99,9 +101,15 @@ function readDecision({ commonDir, key, identity, nowMs, liveBase }) {
     const value = [];
     const hashes = [];
     let first = null;
+    let damaged = null; // only set when a picked file is damaged; absent (not []) when none, so a clean read is byte-identical
     // One card id, one state (pickCards in scope-key.js): the same id kept in several scope files shows once, in its most advanced state
     // (closed > awaiting_operator_action / pending_dispatch > open); equal rank: newest stamp, then first scope-file name.
-    const sfs = listScopeFiles(dir, key).map((file) => ({ file, sf: readScopeFile(file, { schema: 'autopilot.decision/2', projectKey: key, identity }) })).filter((x) => x.sf);
+    const sfs = [];
+    for (const file of listScopeFiles(dir, key)) {
+      const scanned = scanScopeFile(file, { schema: 'autopilot.decision/2', projectKey: key, identity });
+      if (scanned && scanned.damaged) { (damaged || (damaged = [])).push({ file: scanned.file, error: scanned.error }); continue; }
+      if (scanned && scanned.ok) sfs.push({ file, sf: scanned });
+    }
     const winners = pickCards(sfs.flatMap(({ file, sf }) => sf.value.decisions.map((e) => ({ file, e }))));
     for (const { file, sf } of sfs) {
       const { raw } = sf;
@@ -111,9 +119,9 @@ function readDecision({ commonDir, key, identity, nowMs, liveBase }) {
       hashes.push(crypto.createHash('sha256').update(raw).digest('hex'));
       if (!first) first = file;
     }
-    if (value.length === 0) return null;
+    if (value.length === 0 && !damaged) return null; // no card anywhere: unchanged
     value.sort((a, b) => dueRank(a, nowMs) - dueRank(b, nowMs) || Date.parse(a.opened_at) - Date.parse(b.opened_at) || (a.id < b.id ? -1 : 1));
-    return { value, sha256: hashes.length === 1 ? hashes[0] : crypto.createHash('sha256').update(hashes.join('\n')).digest('hex'), file: first };
+    return { value, sha256: hashes.length === 1 ? hashes[0] : crypto.createHash('sha256').update(hashes.join('\n')).digest('hex'), file: first, ...(damaged ? { damaged } : {}) };
   } catch (_error) {
     return null;
   }
@@ -123,7 +131,9 @@ function readDecision({ commonDir, key, identity, nowMs, liveBase }) {
 // to the opt-in rule of hooks/runs-watch-autostart.js, the unbound job page of the watcher and `open-decision.js` (BL cardvis).
 function hasOpenDecision({ identity, key, nowMs = Date.now() }) {
   const commonDir = typeof identity === 'string' ? (/^git-common-dir:(.+)$/.exec(identity) || [])[1] : null;
-  return readDecision({ commonDir, key, identity, nowMs, liveBase: null }) !== null;
+  const read = readDecision({ commonDir, key, identity, nowMs, liveBase: null });
+  // Damaged files only (value []) count as no card: an unreadable store must not read as "has cards" (autostart, the unbound job page).
+  return read !== null && read.value.length > 0;
 }
 
 module.exports = { readDecision, hasOpenDecision, decisionFile, sessionGone, cardTitle, cleanLookTarget, STALE_MS };

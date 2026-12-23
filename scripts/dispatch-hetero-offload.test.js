@@ -184,6 +184,9 @@ function executorScript(w, opts) {
   const artifactRunId = opts.artifactRunId || null;
   const stderrNoise = opts.stderrNoise === true;
   const splitReceipt = opts.splitReceipt === true;
+  // pushControl: the executor ALSO pushes the branch to origin in bundle mode
+  // (the pre-bundle behaviour the push-count assertion guards against).
+  const pushControl = opts.pushControl === true;
   return `#!/usr/bin/env node
 'use strict';
 const fs = require('fs');
@@ -197,11 +200,21 @@ const receiptRunId = ${JSON.stringify(receiptRunId)};
 const artifactRunId = ${JSON.stringify(artifactRunId)};
 const stderrNoise = ${JSON.stringify(stderrNoise)};
 const splitReceipt = ${JSON.stringify(splitReceipt)};
+const pushControl = ${JSON.stringify(pushControl)};
 const watchCountFile = w.calls + '.watch';
 
 const GIT_ID = ${JSON.stringify(GIT_ID)};
 function git(cwd, args) {
   const env = { ...process.env };
+  // The hostile-env test sets protocol.*.allow=never on the dispatch call;
+  // the executor's own fixture git (clone/commit/bundle) must run on a clean
+  // env, or the stub dies before answering — the ctl's scrub is what is under
+  // test, not the stub's fixture setup.
+  for (const k of Object.keys(env)) {
+    if (k === 'GIT_ALLOW_PROTOCOL' || k === 'GIT_CONFIG_COUNT' || k.startsWith('GIT_CONFIG_KEY_') || k.startsWith('GIT_CONFIG_VALUE_')) {
+      delete env[k];
+    }
+  }
   for (const kv of GIT_ID) { const i = kv.indexOf('='); env[kv.slice(0, i)] = kv.slice(i + 1); }
   // spawnSync fails with ENOENT before exec when the cwd does not exist: the clone calls below
   // pass the destination as the cwd (git clone accepts an existing empty target), and the
@@ -284,7 +297,7 @@ if (args[0] === 'dispatch') {
       // Bundle modes ship the candidate as a fleet bundle, never a push to
       // origin — the negative control for the push path. The branch must NOT
       // land on origin in these modes.
-      const bundleMode = mode === 'bundle' || mode === 'bundle_bad' || mode === 'bundle_mismatch';
+      const bundleMode = mode === 'bundle' || mode === 'bundle_bad' || mode === 'bundle_mismatch' || mode === 'bundle_upload_fail';
       if (!bundleMode) {
         if (mode === 'stale_base') {
           // Publish the orphan commit under the branch name on the real origin: the ctl
@@ -294,6 +307,11 @@ if (args[0] === 'dispatch') {
         } else {
           git(workDir, ['push', '-q', 'origin', 'refs/heads/' + branch]);
         }
+      } else if (pushControl) {
+        // Push-control negative control: restore the pre-bundle push for bundle
+        // modes so the pre-receive count must go red (a push-then-delete leaves
+        // no ref, so only the count catches it).
+        git(workDir, ['push', '-q', 'origin', 'refs/heads/' + branch]);
       } else {
         // Bundle modes: the executor ships the candidate as a fleet bundle instead of
         // pushing the branch to origin. The bundle is created below, once head is
@@ -359,7 +377,7 @@ if (args[0] === 'dispatch') {
     // helper reports status 0 even when a command failed on the clone (the
     // harness wraps git with GIT_ID env), so branch on fs.existsSync +
     // rev-parse --verify instead of the return value.
-    if (!refused && (mode === 'bundle' || mode === 'bundle_bad' || mode === 'bundle_mismatch') && head) {
+    if (!refused && (mode === 'bundle' || mode === 'bundle_bad' || mode === 'bundle_mismatch' || mode === 'bundle_upload_fail') && head) {
       // payload.base is the symbolic base (e.g. "origin/develop"), not a sha.
       // Resolve the real base sha from the executor clone: the tip's parent is
       // the submitted base for these one-commit fixtures (baseSha from init).
@@ -499,6 +517,12 @@ if (args[0] === 'fetch') {
     fs.copyFileSync(w.result, dest);
     process.exit(0);
   }
+  // bundle_upload_fail: the fleet upload was rejected, so the ctl must refuse
+  // on the bundle fetch — serve nothing.
+  if (mode === 'bundle_upload_fail') {
+    process.stderr.write('fleet: upload failed: blob rejected\\n');
+    process.exit(1);
+  }
   // bundle mode: serve the exact bytes the executor uploaded.
   if (mode === 'bundle' && fs.existsSync(w.bundle)) {
     fs.copyFileSync(w.bundle, dest);
@@ -552,6 +576,13 @@ function setupFixture(dir, opts = {}) {
     receiptLine: path.join(dir, 'receipt-line.txt'),
     bundle: path.join(dir, 'candidate.bundle'),
   };
+  // Push-counting pre-receive hook on the bare origin: the bundle path must
+  // never push, and a push-then-delete would leave no ref behind — only this
+  // count catches it. The hook lives on the fixture origin only.
+  if (opts.preReceiveCount) {
+    const hook = path.join(originDir, 'hooks', 'pre-receive');
+    fs.writeFileSync(hook, '#!/bin/sh\nprintf "1\\n" >> "' + path.join(dir, 'push-count') + '"\nexit 0\n', { mode: 0o755 });
+  }
   const binDir = path.join(dir, 'bin');
   const fleetBin = path.join(binDir, 'fleet');
   fs.writeFileSync(fleetBin, executorScript(w, opts), { mode: 0o755 });
@@ -615,6 +646,10 @@ function dispatch(cwd, env, branch, opts = {}) {
     try { parsed = JSON.parse(stdoutLines[i]); break; } catch { /* scan upward */ }
   }
   return { res, parsed };
+}
+
+function countLines(file) {
+  try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length; } catch { return 0; }
 }
 
 // (a) happy path: target set → payload received with the expected fields, no new
@@ -1766,4 +1801,87 @@ test('bundle readback: a bundle for a different commit is refused, never committ
   assert.strictEqual(parsed ? parsed.status : null, 'refused', combined);
   const errText = `${parsed.error || ''} ${parsed.offload && parsed.offload.refused ? parsed.offload.refused : ''}`;
   assert.match(errText, /offload_bundle|head.*!=.*receipt|receipt sha/i, combined);
+});
+
+// Bundle path against a push-counting bare origin: the executor ships via fleet
+// bundle only, so the origin pre-receive hook must see 0 pushes, the reported
+// commit must be the executor's, and the local readback must bind to it. A
+// push-then-delete would leave no ref, so only the count catches it.
+test('bundle readback: bare origin pre-receive sees 0 pushes and the commit is correct', { timeout: 90000 }, () => {
+  const dir = mk('offload-bundle-pushcount-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'bundle', preReceiveCount: true });
+  const { env, cloneRepo, originDir, w } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-bundle-pushcount');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.offload && parsed.offload.receipt_sha, parsed.commit, combined);
+  assert.strictEqual(parsed.commit, fs.readFileSync(w.head, 'utf8').trim(), `reported commit must be the executor's commit\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `bundle path must never push to origin (pre-receive count)\n${combined}`);
+  const remoteHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-bundle-pushcount'],
+    { cwd: originDir, encoding: 'utf8', env });
+  assert.strictEqual((remoteHead.stdout || '').trim(), '', `bundle mode must not leave a branch on origin\n${combined}`);
+  assert.strictEqual(git(cloneRepo, ['rev-parse', 'refs/remotes/origin/feat/offload-bundle-pushcount'], env), parsed.commit, combined);
+});
+
+// Bundle upload failure: the fleet fetch serves nothing for the bundle ref, so
+// the ctl must fail, push 0 times, and never fall back to a local verification
+// (no origin fetch of the branch, no local refs/remotes/origin entry).
+test('bundle readback: bundle upload failure is refused with 0 pushes and 0 local verification', { timeout: 90000 }, () => {
+  const dir = mk('offload-bundle-uploadfail-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'bundle_upload_fail', preReceiveCount: true });
+  const { env, cloneRepo, originDir } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-bundle-uploadfail');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit on bundle upload failure\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.notStrictEqual(parsed.status, 'committed', `bundle upload failure must not report committed\n${combined}`);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `bundle upload failure must not push to origin\n${combined}`);
+  const remoteHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/offload-bundle-uploadfail'],
+    { cwd: originDir, encoding: 'utf8', env });
+  assert.strictEqual((remoteHead.stdout || '').trim(), '', `failed bundle must not leave a branch on origin\n${combined}`);
+  const localHead = cp.spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/feat/offload-bundle-uploadfail'],
+    { cwd: cloneRepo, encoding: 'utf8', env });
+  assert.strictEqual((localHead.stdout || '').trim(), '', `failed bundle must not fetch the branch locally\n${combined}`);
+});
+
+// Hostile ambient git config: GIT_CONFIG_COUNT/KEY_n/VALUE_n forcing
+// protocol.*.allow=never (plus an empty GIT_ALLOW_PROTOCOL) must not break the
+// bundle verify/fetch — the ctl scrubs them for those git calls only. The
+// hostile vars are set only for the dispatch call; the fixture's own git
+// calls run on a clean env so the setup itself is not the thing under test.
+test('bundle readback: succeeds under hostile GIT_CONFIG_* / GIT_ALLOW_PROTOCOL', { timeout: 90000 }, () => {
+  const dir = mk('offload-bundle-gitenv-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'bundle', preReceiveCount: true });
+  const { env, cloneRepo, w } = fx;
+  const hostileEnv = { ...env };
+  hostileEnv.GIT_ALLOW_PROTOCOL = '';
+  hostileEnv.GIT_CONFIG_COUNT = '2';
+  hostileEnv.GIT_CONFIG_KEY_0 = 'protocol.file.allow';
+  hostileEnv.GIT_CONFIG_VALUE_0 = 'never';
+  hostileEnv.GIT_CONFIG_KEY_1 = 'protocol.allow';
+  hostileEnv.GIT_CONFIG_VALUE_1 = 'never';
+  const { res, parsed } = dispatch(cloneRepo, hostileEnv, 'feat/offload-bundle-gitenv');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0 under hostile git env\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.strictEqual(parsed.offload && parsed.offload.receipt_sha, parsed.commit, combined);
+  assert.strictEqual(countLines(path.join(dir, 'push-count')), 0, `hostile-env bundle path must never push\n${combined}`);
+  assert.strictEqual(git(cloneRepo, ['rev-parse', 'refs/remotes/origin/feat/offload-bundle-gitenv'], env), parsed.commit, combined);
+});
+
+// Negative control for the push-count assertion above: with the executor's
+// push restored (pushControl), the pre-receive count must go red even though
+// the bundle path still reports committed. Proves the count — not the
+// surviving-ref list — is what catches a push.
+test('bundle readback: negative control — restoring the bundle-mode push makes the push count red', { timeout: 90000 }, () => {
+  const dir = mk('offload-bundle-pushctl-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'bundle', preReceiveCount: true, pushControl: true });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-bundle-pushctl');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.ok(parsed, `expected JSON stdout from push-control fixture\n${combined}`);
+  assert.ok(countLines(path.join(dir, 'push-count')) >= 1, `push-control fixture must push (pre-receive count > 0)\n${combined}`);
 });

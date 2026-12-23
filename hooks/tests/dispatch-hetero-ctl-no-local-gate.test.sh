@@ -127,6 +127,8 @@ reset_counts() {
     "$FLEET_STATE/whoami.log" "$FLEET_STATE/detect-whoami.log"
   # Each case owns the runs dir, so a manifest assertion reads THIS case's file.
   rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"/*.manifest.json
+  # Push count is per case: case (a)'s baseline is whatever the setup pushed.
+  : > "$PUSH_COUNT"
   unset FAKE_FLEET_WHOAMI_COURIER FAKE_FLEET_WHOAMI_MODE FAKE_FLEET_WHOAMI_LOG FAKE_FLEET_DETECT_LOG
 }
 
@@ -142,6 +144,18 @@ git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 # is pushed — the bundle is the only channel).
 SBX_REMOTE="$TEST_TMP/remote-repo"
 git init -q -b develop --bare "$SBX_REMOTE"
+# Push-counting pre-receive hook on the shared remote: a gate run must push
+# ZERO times. A push-then-delete would leave no ref behind, so the ref check
+# alone cannot catch it — only this count can. The hook counts every push
+# attempt that reaches the remote (including deletes).
+PUSH_COUNT="$TEST_TMP/push-count"
+: > "$PUSH_COUNT"
+cat > "$SBX_REMOTE/hooks/pre-receive" <<EOF
+#!/bin/sh
+printf '1\n' >> "$PUSH_COUNT"
+exit 0
+EOF
+chmod +x "$SBX_REMOTE/hooks/pre-receive"
 git -C "$SBX" remote add origin "$SBX_REMOTE"
 git -C "$SBX" push -q origin develop
 # The build host's clone: a clone of the shared remote (at this point only the base
@@ -330,7 +344,7 @@ last_json() { printf '%s\n' "$1" | grep '^{' | tail -n 1; }
 run_case() {
   local br="$1"; shift
   EXIT=0
-  OUT="$(cd "$SBX" && "$SCRIPT" --branch "$br" --prompt-file "$PROMPT_PLAIN" --agy-bin "$STUB" --runner agy --pin-reason "test fixture" "$@" 2>&1)" || EXIT=$?
+  OUT="$(cd "$SBX" && "${SCRIPT_OVERRIDE:-$SCRIPT}" --branch "$br" --prompt-file "$PROMPT_PLAIN" --agy-bin "$STUB" --runner agy --pin-reason "test fixture" "$@" 2>&1)" || EXIT=$?
 }
 
 # --- (a) ctl + build host: gate goes remote; local bats/xargs stay 0 ---
@@ -354,8 +368,11 @@ assert_eq "$(count_lines "$BUILD_BATS_COUNT")" "1" "build host ran the gate comm
 assert_file_exists "$BUILD_MARKER" "build host ran the gate's marker command"
 assert_contains "$(cat "$FLEET_STATE/comments.jsonl" 2>/dev/null)" "[ctl-gate] rc=0" "the [ctl-gate] rc=0 line on the task was posted by the real intake"
 # The tip arrived via a fleet bundle (upload), not a push to origin: the
-# shared remote holds no refs for this run at all.
-assert_eq "$(git -C "$SBX_REMOTE" for-each-ref --format='%(refname)' 'refs/heads/ctl-gate-*' 'refs/heads/feat/*' 2>/dev/null)" "" "no branch was pushed to origin for the gate run"
+# shared remote holds no refs for this run at all. The branch name is
+# ctl-gate/<sha>, not ctl-gate-* — and a push-then-delete would leave no
+# ref, so the pre-receive count (not the ref list) is the real proof.
+assert_eq "$(git -C "$SBX_REMOTE" for-each-ref --format='%(refname)' 'refs/heads/ctl-gate/*' 'refs/heads/feat/*' 2>/dev/null)" "" "no branch was pushed to origin for the gate run"
+assert_eq "$(count_lines "$PUSH_COUNT")" "0" "ctl gate run pushed 0 times to the shared remote (pre-receive count)"
 
 # --- (b) negative control: ctl + no build host → non-zero, local stubs stay 0 ---
 reset_counts
@@ -565,6 +582,52 @@ assert_eq "$_inherited_addr" "<unset>|<unset>" "lib.sh scrubs a caller's seat ad
 _pinned_addr="$(FLEET_ADDRESS="prod/ctl/seat--claude" AUTOPILOT_FLEET_ADDRESS="prod/ctl/seat--claude" \
   bash -c '. "$1" >/dev/null 2>&1; pin_fake_build_host; printf "%s|%s" "$FLEET_ADDRESS" "${AUTOPILOT_FLEET_ADDRESS-<unset>}"' _ "$HOOKS_DIR/tests/lib.sh")"
 assert_eq "$_pinned_addr" "testns/build/lane--claude|<unset>" "pin_fake_build_host exports the fake build-host address and leaves AUTOPILOT_FLEET_ADDRESS unset"
+
+# --- (q) negative control: a script copy with the old push restored goes red ---
+# Take a COPY of the rail and put back the pre-bundle push to origin for the
+# gate tip (refs/heads/ctl-gate/<sha>, then delete it after the verdict).
+# Case (a) asserts 0 pushes; this copy must push >= 1, proving the count —
+# not the surviving-ref list — is what catches a push-then-delete. The copy
+# lives under TEST_TMP only; the real script is never touched.
+reset_counts
+restore_gate_config
+rm -f "$VERIFY_MARKER" "$HOST_CONFIG" "$TEST_TMP/remote.dispatch"
+export FLEET_ADDRESS="testns/test-ctl/lane--claude"
+export FLEET_BIN="$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
+PUSHCTL_DIR="$TEST_TMP/pushctl"
+mkdir -p "$PUSHCTL_DIR"
+# The rail resolves every sibling resource (lib/*, *.js, ../docs, ...) off
+# SELF_DIR = the script's own directory, so a bare copy under TEST_TMP dies on
+# the first hard-sourced lib/*.sh and never reaches the gate. Stage the copy in
+# a directory that sees the real script's neighbours: symlink each top-level
+# sibling of $SCRIPT plus scripts/lib, but copy (never link) the rail itself.
+for _sibling in "$REPO_ROOT"/scripts/*; do
+  [ -e "$_sibling" ] || continue
+  _name="$(basename "$_sibling")"
+  [ "$_name" = "$(basename "$SCRIPT")" ] || ln -s "$_sibling" "$PUSHCTL_DIR/$_name"
+done
+PUSHCTL_COPY="$PUSHCTL_DIR/dispatch-hetero.sh"
+cp "$SCRIPT" "$PUSHCTL_COPY"
+chmod +x "$PUSHCTL_COPY"
+# Re-insert the legacy push right after the bundle upload succeeds: push the
+# tip as refs/heads/ctl-gate/<sha>, then delete it once the gate verdict is
+# back. A push-then-delete leaves no ref, but the pre-receive count sees it.
+node -e '
+const fs = require("fs");
+const p = process.argv[1];
+let s = fs.readFileSync(p, "utf8");
+const anchor = "  rc=0\n  offload_capture timeout 120 \"$fleet_bin\" upload";
+if (!s.includes(anchor)) { process.stderr.write("push-control anchor not found\\n"); process.exit(1); }
+const pushLine = "  _cg_env=(env -u GIT_ALLOW_PROTOCOL -u GIT_CONFIG_COUNT); for _cg_i in 0 1 2 3 4 5 6 7 8 9; do for _cg_name in \"GIT_CONFIG_KEY_${_cg_i}\" \"GIT_CONFIG_VALUE_${_cg_i}\"; do [ -n \"${!_cg_name+x}\" ] && _cg_env+=(-u \"$_cg_name\"); done; done; \"${_cg_env[@]}\" git -C \"$WT\" push -q origin \"${HEAD_SHA}:refs/heads/ctl-gate/${HEAD_SHA}\" 2>/dev/null || true";
+s = s.replace(anchor, pushLine + "\n" + anchor);
+fs.writeFileSync(p, s, { mode: 0o755 });
+' "$PUSHCTL_COPY"
+# Prove the patch landed before spending a gate run on it.
+grep -q 'git -C "\$WT" push -q origin' "$PUSHCTL_COPY" || fail "push-control patch did not insert the legacy push"
+SCRIPT_OVERRIDE="$PUSHCTL_COPY" run_case ctl-gate-pushctl --gate-host "testns/build/lane--claude"
+unset SCRIPT_OVERRIDE
+assert_neq "$(count_lines "$PUSH_COUNT")" "0" "push-control copy must push at least once (pre-receive count goes red)"
 
 # restore the default gate config so a later re-run of this file stays deterministic
 restore_gate_config

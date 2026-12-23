@@ -3554,13 +3554,6 @@ NODE
   case "${CNATIVE_CRED_SOURCE:-}" in
     env|helper|none) cred_source_fields=", \"credential_source\": \"$CNATIVE_CRED_SOURCE\"" ;;
   esac
-  # offload_bundle: set by the executor's bundle ship (below the --publish-branch
-  # closeout) when a committed candidate was shipped as a fleet bundle instead of
-  # a push. Only the validated {ref, commit, base} triple is emitted.
-  local offload_bundle_fields=""
-  if [ -n "${OFFLOAD_BUNDLE_JSON:-}" ]; then
-    offload_bundle_fields=", \"offload_bundle\": ${OFFLOAD_BUNDLE_JSON}"
-  fi
   hetero_log_fallback "$1"
   local _emit_json
   _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
@@ -3574,7 +3567,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}$offload_bundle_fields")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -10133,7 +10126,7 @@ ctl_require_gate_host_before_worker() {
 # an unpublished tip must never be published to reach the build host.
 run_tip_verify_remote() {
   local host="" fleet_bin="" task_id="" payload="" title="" rc=0 out="" gate_rc=""
-  local bundle_file="" bundle_ref="" bundle_base="" bundle_err="" _cand=""
+  local bundle_file="" bundle_ref="" bundle_base="" bundle_err="" _cand="" _cg_env=() _cg_i="" _cg_name=""
   host="$(resolve_ctl_gate_host)"
   if [ -z "$host" ]; then
     printf '%s\n' "dispatch-hetero: ctl 不跑閘門，找不到建置主機" >&2
@@ -10181,15 +10174,24 @@ run_tip_verify_remote() {
   # git bundle create needs a NAMED ref as the positive ref — a bare sha fails
   # with "Refusing to create empty bundle" even when the range is non-empty.
   # Point a throwaway ref at the tip for the bundle, then delete exactly it.
+  # Scrub ambient GIT_CONFIG_* / GIT_ALLOW_PROTOCOL for these git calls too:
+  # protocol.*.allow=never in the environment would block the file transport
+  # and the bundle itself, mirroring the _ob_bundle readback scrub.
+  _cg_env=(env -u GIT_ALLOW_PROTOCOL -u GIT_CONFIG_COUNT)
+  for _cg_i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
+    for _cg_name in "GIT_CONFIG_KEY_${_cg_i}" "GIT_CONFIG_VALUE_${_cg_i}"; do
+      [ -n "${!_cg_name+x}" ] && _cg_env+=(-u "$_cg_name")
+    done
+  done
   bundle_tip_ref="refs/offload-bundle/${HEAD_SHA}"
-  if [ -n "$bundle_file" ] && git -C "$WT" update-ref "$bundle_tip_ref" "$HEAD_SHA" 2>/dev/null; then
+  if [ -n "$bundle_file" ] && "${_cg_env[@]}" git -C "$WT" update-ref "$bundle_tip_ref" "$HEAD_SHA" 2>/dev/null; then
     rm -f "$bundle_file"
     if [ -n "$bundle_base" ]; then
-      bundle_err="$(git -C "$WT" bundle create "$bundle_file" "$bundle_tip_ref" "^$bundle_base" 2>&1)" || bundle_err="git bundle create failed (rc=$?); the bundle error text is not recorded"
+      bundle_err="$("${_cg_env[@]}" git -C "$WT" bundle create "$bundle_file" "$bundle_tip_ref" "^$bundle_base" 2>&1)" || bundle_err="git bundle create failed (rc=$?); the bundle error text is not recorded"
     else
-      bundle_err="$(git -C "$WT" bundle create "$bundle_file" "$bundle_tip_ref" 2>&1)" || bundle_err="git bundle create failed (rc=$?); the bundle error text is not recorded"
+      bundle_err="$("${_cg_env[@]}" git -C "$WT" bundle create "$bundle_file" "$bundle_tip_ref" 2>&1)" || bundle_err="git bundle create failed (rc=$?); the bundle error text is not recorded"
     fi
-    git -C "$WT" update-ref -d "$bundle_tip_ref" 2>/dev/null || true
+    "${_cg_env[@]}" git -C "$WT" update-ref -d "$bundle_tip_ref" 2>/dev/null || true
   fi
   if [ -z "$bundle_file" ] || [ ! -s "$bundle_file" ]; then
     printf '%s\n' "dispatch-hetero: ctl gate: bundling the tip failed; not running gates locally" >&2
@@ -11789,13 +11791,25 @@ process.stdout.write(String((j && j.sha) || ""));
       fi
       local -a _ob_git=(git)
       [ -n "$REPO_ROOT" ] && _ob_git+=(-C "$REPO_ROOT")
-      _ob_err="$("${_ob_git[@]}" bundle verify "$_ob_bundle" 2>&1)" || fetch_rc=$?
+      # Ambient GIT_CONFIG_* / GIT_ALLOW_PROTOCOL (e.g. protocol.*.allow=never) would
+      # override the -c protocol.file.allow=always below and break the file-transport
+      # bundle fetch; scrub them for this git call only, mirroring offload-intake.js.
+      # Enumerate every GIT_CONFIG_KEY_*/VALUE_* actually set (bash's ${!PREFIX_@}
+      # expands to 0..8 even when only some are set, so probe with ${!name+x}).
+      local -a _ob_env=(env -u GIT_ALLOW_PROTOCOL -u GIT_CONFIG_COUNT)
+      local _ob_i _ob_name
+      for _ob_i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
+        for _ob_name in "GIT_CONFIG_KEY_${_ob_i}" "GIT_CONFIG_VALUE_${_ob_i}"; do
+          [ -n "${!_ob_name+x}" ] && _ob_env+=(-u "$_ob_name")
+        done
+      done
+      _ob_err="$("${_ob_env[@]}" "${_ob_git[@]}" bundle verify "$_ob_bundle" 2>&1)" || fetch_rc=$?
       if [ "$fetch_rc" -ne 0 ]; then
         rm -f "$_ob_bundle"
         offload_refuse "offload_fetch_failed" "offload_bundle ${_ob_ref} failed git bundle verify (rc=${fetch_rc}); refusing without the bundle"
       fi
       fetch_rc=0
-      _ob_err="$("${_ob_git[@]}" -c protocol.file.allow=always fetch --no-tags --no-recurse-submodules "$_ob_bundle" "${receipt_sha}:refs/remotes/origin/${BRANCH}" 2>&1)" || fetch_rc=$?
+      _ob_err="$("${_ob_env[@]}" "${_ob_git[@]}" -c protocol.file.allow=always fetch --no-tags --no-recurse-submodules "$_ob_bundle" "${receipt_sha}:refs/remotes/origin/${BRANCH}" 2>&1)" || fetch_rc=$?
       rm -f "$_ob_bundle"
       if [ "$fetch_rc" -ne 0 ]; then
         offload_refuse "offload_fetch_failed" "fetching offload_bundle into refs/remotes/origin/${BRANCH} failed (rc=${fetch_rc}): $(printf '%s' "$_ob_err" | head -n 1)"

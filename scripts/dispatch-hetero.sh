@@ -12892,6 +12892,306 @@ offload_urls_same_repo() { # $1 url-a  $2 url-b
   [ "$a" = "$b" ]
 }
 
+# Real host of a push destination URL, lowercased (fleet 01MA8BP95HTRAZFBRT3WK4MJRN).
+# An ssh-shaped destination — an ssh://, git+ssh:// or ssh+git:// URL, or the scp-style
+# [user@]host:path form — is
+# resolved through the ssh CONFIG ONLY (`ssh -G` reads the configuration and never
+# connects), so an ssh alias whose configured Host is github.com is judged as
+# github.com and not by its alias name. Every OTHER protocol:// URL (http://, https://,
+# git://, ftp://, ...) keeps its textual host (no ssh is asked); a local path yields the
+# path itself (never equal to a
+# host name). Before comparison the host is normalized: brackets and trailing dots are
+# stripped and the name is lowercased, so `github.com.` and `[github.com]` compare the
+# same as `github.com`, while `notgithub.com` still does not match. rc 0 prints the
+# host; rc 1 means the ssh host lookup failed and the caller refuses fail-closed.
+# Callers MUST NOT echo either the URL or the reason's URL parts — see
+# offload_validate_publish_destination's disclosure rule.
+publish_public_dest_host() { # $1 url -> host (stdout, normalized); rc 1 = lookup failed
+  local u="${1:-}" h=""
+  case "$u" in
+    ssh://*|git+ssh://*|ssh+git://*)
+      u="${u#*://}"; u="${u%%/*}"; u="${u##*@}"
+      if [[ "$u" == \[* ]]; then h="${u%%]*}"; else h="${u%%:*}"; fi
+      h="$(publish_public_ssh_hostname "$h")" || return 1
+      ;;
+    *://*)
+      # Any other protocol: the textual host from the URL, never ssh.
+      u="${u#*://}"; u="${u%%/*}"; u="${u##*@}"
+      if [[ "$u" == \[* ]]; then h="${u%%]*}"; else h="${u%%:*}"; fi
+      ;;
+    *:*)
+      # scp-style [user@]host:path — but a path that merely contains a colon is a
+      # local path, not an ssh destination (same classification as
+      # offload_is_url_shaped: a slash before the first colon).
+      h="${u%%:*}"
+      case "$h" in
+        */*)
+          printf '%s' "$(publish_public_norm_host "$u")"
+          return 0
+          ;;
+        *)
+          h="${h##*@}"
+          case "$h" in \[*\]) h="${h#\[}"; h="${h%\]}" ;; esac
+          h="$(publish_public_ssh_hostname "$h")" || return 1
+          ;;
+      esac
+      ;;
+    *)
+      printf '%s' "$(publish_public_norm_host "$u")"
+      return 0
+      ;;
+  esac
+  publish_public_norm_host "$h"
+}
+
+# Resolve a host through the ssh CONFIG only: `ssh -G` prints the effective
+# configuration (the `hostname` line carries the real destination host) and never
+# opens a connection. A leading-dash host is refused WITHOUT calling ssh — it would
+# parse as an option. timeout 5 bounds a hung config parse; a failed run, or output
+# without a `hostname` line, fails the lookup (rc 1) and the caller refuses.
+publish_public_ssh_hostname() { # $1 host -> resolved host (stdout); rc 1 = unresolved
+  local h="${1:-}" out=""
+  [ -n "$h" ] || return 1
+  case "$h" in -*) return 1 ;; esac
+  out="$(timeout 5 ssh -G "$h" 2>/dev/null)" || return 1
+  out="$(printf '%s\n' "$out" | sed -n 's/^hostname \{1,\}//p' | head -n 1)"
+  [ -n "$out" ] || return 1
+  printf '%s' "$out"
+}
+
+# Normalize a host for comparison: strip one pair of surrounding brackets and any
+# trailing dots, then lowercase (RFC 3986 host names are case-insensitive).
+publish_public_norm_host() { # $1 host -> normalized host (stdout)
+  local h="${1:-}"
+  h="${h#\[}"; h="${h%\]}"
+  while [ "${h%.}" != "$h" ]; do h="${h%.}"; done
+  printf '%s' "${h,,}"
+}
+
+# Owner and repository name of a push destination URL for the fallback registry
+# lookup below: the last path segment (minus one trailing `.git`) is the repository
+# name, the segment before it the owner. Prints "<owner> <name>" (both lowercased),
+# or nothing when the URL has fewer than two path segments. A local path is a URL
+# like any other here: /srv/cookys/autopilot.git names owner cookys, repo autopilot.
+publish_public_dest_repo() { # $1 url -> "owner name" (stdout, may be empty)
+  local u="${1:-}" p="" name="" owner=""
+  case "$u" in
+    *://*) p="${u#*://}"; p="${p#*/}" ;;
+    *:*)
+      p="${u%%:*}"
+      case "$p" in */*) p="$u" ;; *) p="${u#*:}" ;; esac
+      ;;
+    *) p="$u" ;;
+  esac
+  p="${p%%#*}"; p="${p%%\?*}"; p="${p%/}"
+  name="${p##*/}"; name="${name%.git}"
+  if [[ "$p" == */* ]]; then
+    owner="${p%/*}"; owner="${owner##*/}"
+  fi
+  [ -n "$name" ] && [ -n "$owner" ] || return 0
+  printf '%s %s' "${owner,,}" "${name,,}"
+}
+
+# Owner of THIS repository's own public GitHub repo (scripts/lib/data-class-policy.js
+# pins github.com/cookys/autopilot in DEFAULT_ORIGIN_PINS; the lanes registries
+# themselves carry no owner field). The fallback destination-name lookup below consults
+# the registries only for repositories owned by this owner — pinned here, at the guard,
+# so the value lives in exactly one place.
+PUBLISH_PUBLIC_REPO_OWNER="cookys"
+
+# Public-repo publication guard (fleet 01MA8BP95HTRAZFBRT3WK4MJRN): a repository whose
+# data-class policy classification is `internal` — this table's label for a PUBLIC repo —
+# must gain NO remote activity, automatic or manual, so an explicit --publish-branch is
+# refused and the candidate comes back as a bundle instead. Registered private/infra repos
+# publish as before; an UNREGISTERED repo is judged by its push destination host: github.com
+# is public (refused), anything else keeps the old behaviour. The classification comes from
+# the ONE existing policy source (scripts/lib/data-class-policy.js laneFromRepo + laneEntry,
+# via the AUTOPILOT_DATA_CLASS_LANES_PATH override the caller's environment already carries)
+# — no local copy of the table. BOTH tables are consulted in BOTH branches and the stricter
+# verdict wins: the env override swaps one table, the built-in registry is the other, read
+# from the routing-table module's FIXED path — AUTOPILOT_ROUTING_TABLE_PATH cannot swap it,
+# so no single environment value turns a public destination private. When laneFromRepo
+# infers a lane, that lane must be registered private/infra in BOTH tables to allow the
+# publication, and the allow exempts only the push destinations that ARE that repository
+# (destination repo name = the lane name); a destination registered in either table with an
+# unrecognized class refuses. When laneFromRepo cannot infer a lane (an ssh-alias or
+# rewritten remote, per-worktree config, a foreign origin), the guard judges EACH effective
+# push destination separately, in order: for a destination owned by PUBLISH_PUBLIC_REPO_OWNER
+# it looks the destination repo name up in both tables — either table classifying it public
+# refuses, either registering it private/infra exempts that ONE destination, anything else
+# falls through to the host judgment, which resolves an ssh-alias host to its real host
+# first (ssh -G). Any refused destination refuses the whole publication.
+# The probe failing (node missing, policy or lanes registry unreadable) refuses
+# fail-closed with a reason that says the classification is unknown.
+# Both rails call this BEFORE any side effect: the offload controller before any task is
+# created (offload_validate_publish_destination), the local rail after argument parsing and
+# before the worktree. There is no bypass flag: the refusal names the remote NAME, never a
+# URL (URLs may carry credentials).
+publish_public_guard() { # $1 = remote name; rc 0 = allow; rc 1 = refuse (one-line reason on stdout)
+  local remote="${1:-}"
+  [ -n "$remote" ] || return 0
+  local repo_dir=""
+  repo_dir="$(base_repo_git rev-parse --show-toplevel 2>/dev/null)" || repo_dir=""
+  [ -n "$repo_dir" ] || repo_dir="${REPO_ROOT:-$PWD}"
+  # Effective push destinations (all pushurls when any exist, else the fetch URL) decide
+  # both the fallback lookup and the host judgment.
+  local pub_url="" u="" host="" dests=()
+  pub_url="$(base_repo_git remote get-url "$remote" 2>/dev/null)" || pub_url=""
+  while IFS= read -r u; do [ -n "$u" ] && dests+=("$u"); done \
+    < <(base_repo_git remote get-url --push --all "$remote" 2>/dev/null || true)
+  if [ "${#dests[@]}" -eq 0 ]; then
+    dests=("$pub_url")
+  fi
+  # Per-destination token, in destination order: "<owner>/<name>" for a destination owned
+  # by this repo's own public owner (the only names the registries may be consulted for),
+  # "-" for every other URL (owner differs, or owner/name cannot be extracted). The token
+  # maps one-to-one to the destination URL, so the probe's verdicts do too.
+  local toks=() pair="" own="" nm=""
+  for u in "${dests[@]}"; do
+    pair="$(publish_public_dest_repo "$u")" || pair=""
+    own="${pair%% *}"; nm="${pair#* }"
+    if [ -n "$pair" ] && [ "$own" = "$PUBLISH_PUBLIC_REPO_OWNER" ]; then
+      toks+=("$own/$nm")
+    else
+      toks+=("-")
+    fi
+  done
+  local probe=""
+  probe="$(node -e '
+const policy = require(process.argv[1]);
+const fs = require("fs");
+const path = require("path");
+const rt = require(path.join(path.dirname(process.argv[1]), "routing-table.js"));
+const tokens = process.argv.slice(3);
+const verdictFor = (name, lanes) => {
+  const e = policy.laneEntry(name, lanes);
+  if (!e.registered) return "unregistered";
+  const raw = lanes[name] && lanes[name].data_class ? String(lanes[name].data_class) : "";
+  if (raw === "internal") return "internal";
+  if (raw === "private" || raw === "infra") return "registered";
+  return "other"; // registered, but an unrecognized or empty class is NOT an allow
+};
+// The built-in registry, read from the routing-table module FIXED path: it must not
+// move with AUTOPILOT_ROUTING_TABLE_PATH (that variable would otherwise swap both
+// tables at once). Same shape rule as loadLanes; an unreadable or malformed file
+// throws and the whole probe fails (refused fail-closed by the caller).
+const builtinLanes = () => {
+  const data = JSON.parse(fs.readFileSync(rt.ROUTING_TABLE_PATH, "utf8"));
+  if (!data || typeof data.lanes !== "object" || Array.isArray(data.lanes) || data.lanes === null) {
+    throw new Error("builtin lanes registry missing lanes map");
+  }
+  return data.lanes;
+};
+// The env override swaps ONE table (AUTOPILOT_DATA_CLASS_LANES_PATH, via loadLanes);
+// the built-in registry is the other, from the fixed path. Every verdict consults BOTH.
+const tables = [policy.loadLanes()];
+tables.push(builtinLanes());
+let out;
+const lane = policy.laneFromRepo(process.argv[2]);
+if (lane) {
+  // This repository is classified: both tables must agree. Either table calling it
+  // public (internal) — or registering it with an unrecognized class — refuses; both
+  // registering it private/infra allow; anything else falls to the host judgment.
+  const vs = tables.map((t) => verdictFor(lane, t));
+  let verdict = "host";
+  if (vs.includes("internal")) verdict = "internal";
+  else if (vs.includes("other")) verdict = "other";
+  else if (vs.every((v) => v === "registered")) verdict = "allow";
+  out = "lane " + lane + " " + verdict;
+} else {
+  // One verdict PER DESTINATION, in destination order: a destination registered
+  // internal in either table refuses the publication, a destination registered
+  // private/infra is exempt (that ONE URL only), everything else falls to the host
+  // judgment.
+  const per = tokens.map((tok) => {
+    if (tok === "-") return "host";
+    const name = tok.slice(tok.indexOf("/") + 1);
+    const vs = tables.map((t) => verdictFor(name, t));
+    if (vs.includes("internal")) return "refuse";
+    if (vs.includes("registered")) return "allow";
+    return "host";
+  });
+  out = "urls " + per.join(" ");
+}
+process.stdout.write(out + "\n");
+' "$SELF_DIR/lib/data-class-policy.js" "$repo_dir" ${toks[@]+"${toks[@]}"} 2>/dev/null)" || probe=""
+  local mode="${probe%% *}" lane_name="" verdict="" i=0
+  local exempt=() host_github_msg="the repository is not registered in the data-class policy and the push destination host is github.com (public)"
+  if [ "$mode" = "lane" ]; then
+    lane_name="$(printf '%s' "$probe" | cut -d' ' -f2)"
+    verdict="$(printf '%s' "$probe" | cut -d' ' -f3)"
+    if [ -z "$lane_name" ] || [ -z "$verdict" ]; then
+      printf '%s\n' "--publish-branch ${remote}: publish_public_refused: the repository data-class could not be determined (the data-class policy read failed), so the publication is refused; drop --publish-branch and the result comes back as a bundle"
+      return 1
+    fi
+    # internal = the lanes table's label for a PUBLIC repository: refuse whatever the remote.
+    if [ "$verdict" = "internal" ]; then
+      printf '%s\n' "--publish-branch ${remote}: publish_public_refused: the data-class policy classifies this repository as internal (public), so nothing is pushed; drop --publish-branch and the result comes back as a bundle"
+      return 1
+    fi
+    # Registered in at least one table with an unrecognized class value: the
+    # classification cannot be trusted, refuse.
+    if [ "$verdict" = "other" ]; then
+      printf '%s\n' "--publish-branch ${remote}: publish_public_refused: the data-class policy registers this repository with an unrecognized data-class value, so nothing is pushed; drop --publish-branch and the result comes back as a bundle"
+      return 1
+    fi
+    # verdict "allow" (registered private/infra in BOTH tables) exempts only the push
+    # destinations that ARE this repository: destination repo name = the registered lane
+    # name. Every other destination (a stray pushurl pointing elsewhere) is judged by
+    # its host below.
+    if [ "$verdict" = "allow" ]; then
+      host_github_msg="a push destination outside the registered repository resolves to github.com (public)"
+    fi
+    i=0
+    for u in "${dests[@]}"; do
+      if [ "$verdict" = "allow" ] && [ "${toks[i]}" != "-" ] && [ "${toks[i]#*/}" = "$lane_name" ]; then
+        exempt+=("1")
+      else
+        exempt+=("0")
+      fi
+      i=$((i + 1))
+    done
+  elif [ "$mode" = "urls" ]; then
+    # One verdict per destination URL, in order: a registry-internal destination refuses
+    # the whole publication; a registered private/infra destination exempts only its own
+    # URL; the rest go to the host judgment.
+    local vs=()
+    read -r -a vs <<<"$(printf '%s' "$probe" | cut -d' ' -f2-)"
+    i=0
+    for u in "${dests[@]}"; do
+      if [ "${vs[i]}" = "refuse" ]; then
+        printf '%s\n' "--publish-branch ${remote}: publish_public_refused: the push destination repository is registered in the data-class policy as internal (public), so nothing is pushed; drop --publish-branch and the result comes back as a bundle"
+        return 1
+      fi
+      if [ "${vs[i]}" = "allow" ]; then exempt+=("1"); else exempt+=("0"); fi
+      i=$((i + 1))
+    done
+  else
+    printf '%s\n' "--publish-branch ${remote}: publish_public_refused: the repository data-class could not be determined (the data-class policy read failed), so the publication is refused; drop --publish-branch and the result comes back as a bundle"
+    return 1
+  fi
+  # Every destination not exempted by the registry: an unresolvable host refuses
+  # fail-closed; a github.com destination (under any local spelling, after ssh-alias
+  # resolution) is a public host, so refuse.
+  i=0
+  for u in "${dests[@]}"; do
+    if [ "${exempt[i]}" != "1" ]; then
+      host="$(publish_public_dest_host "$u")" || {
+        printf '%s\n' "--publish-branch ${remote}: publish_public_refused: the push destination host could not be determined (the ssh -G host lookup failed), so the publication is refused; drop --publish-branch and the result comes back as a bundle"
+        return 1
+      }
+      case "$host" in
+        github.com|*.github.com)
+          printf '%s\n' "--publish-branch ${remote}: publish_public_refused: ${host_github_msg}, so nothing is pushed; drop --publish-branch and the result comes back as a bundle"
+          return 1
+          ;;
+      esac
+    fi
+    i=$((i + 1))
+  done
+  return 0
+}
+
 # The controller-side publication guard for an offloaded --publish-branch (MUST-FIX
 # offload-push-destination, replacing the old fetch-URL-only check). The payload forwards
 # the remote NAME verbatim and the executor pushes `git push <remote>`, so the EXECUTOR's
@@ -12916,6 +13216,14 @@ offload_urls_same_repo() { # $1 url-a  $2 url-b
 offload_validate_publish_destination() { # $1 = remote name (already dash-checked at the parser)
   local remote="${1:-}"
   [ -n "$remote" ] || return 0
+  # Public-repo publication guard (fleet 01MA8BP95HTRAZFBRT3WK4MJRN): a repo classified
+  # public (internal), or unregistered with a github.com destination, never gains remote
+  # activity — refused here BEFORE any task is created, the same gate the local rail runs
+  # before its worktree. No bypass: the public-repo condition has no manual override.
+  local _ppg_reason=""
+  _ppg_reason="$(publish_public_guard "$remote")" || {
+    offload_refuse "publish_public_refused" "$_ppg_reason"
+  }
   local origin_url="" pub_url="" u=""
   # origin's URL is the reference the readback fetches from; without a readable one, no
   # destination can be proven origin-compatible.
@@ -13720,6 +14028,13 @@ else
   # prints nothing; behaviour is unchanged (an unset target still runs locally).
   if dispatch_host_is_ctl; then
     printf 'dispatch-hetero: 沒有設定轉送目標（環境變數 FLEET_TRAIN_BUILD_HOST 與設定鍵 dispatch.train_build_host 都沒設），留在本機跑\n' >&2
+  fi
+  # Public-repo publication guard, local rail (fleet 01MA8BP95HTRAZFBRT3WK4MJRN): args
+  # are parsed and nothing local exists yet — no worktree, no branch, no runner. The same
+  # gate the offload rail runs inside offload_validate_publish_destination before any
+  # task is created, with the same reason code (publish_public_refused) in the text.
+  if [ -n "${PUBLISH_BRANCH:-}" ]; then
+    _ppg_reason="$(publish_public_guard "$PUBLISH_BRANCH")" || die_precondition "$_ppg_reason"
   fi
 fi
 

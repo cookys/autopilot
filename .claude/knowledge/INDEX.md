@@ -33,7 +33,7 @@
 本檔案同時 mirror 在 `cookys/TWGameProject` 之 `server/.claude/knowledge/claude-code-plugin-dogfood-lessons.md`（commit `00a04c6e7`）。同一作者跨 repo 工作，知識存兩處方便 grep。**更新時兩邊同步**，避免漂移：
 
 ```bash
-# 從 TWGameProject 同步過來
+# 從 <repo> 同步過來
 cp ~/projects/TWGameProject/server/.claude/knowledge/claude-code-plugin-dogfood-lessons.md \
    ~/projects/autopilot/.claude/knowledge/
 

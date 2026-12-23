@@ -363,7 +363,7 @@ if [[ -f "$CONFIG" ]]; then
       # it), then the private-lane gate.
       if seat_excluded --model "$model"; then
         echo "warning: override row for ${ROLE} names an excluded engine; using defaults" >&2
-      # Private lanes (308, mple2/MSN, thinksmart, alfred) never resolve to kimi or other Chinese-model engines.
+      # Private lanes (listed outside the repo) never resolve to kimi or other Chinese-model engines.
       elif node "$POOL_ROUTE_JS" private-model-ok --model "$model" 2>/dev/null; then
         finish_ok "$model" "$(printf '{"model":"%s","mode":"%s","agent":"","source":"project"}' "$model" "$mode")"
       else

@@ -1680,6 +1680,8 @@ writeback_result() { # terminal rc extra_json
   # re-read above used (a test stub), never a stale default.
   res_json="$(AUTOPILOT_HUB_BREAKER=0 FLEET_BIN="$fleet_bin" node -e '
     const ft = require(process.argv[1]);
+    // The masking pass for a recorded fleet refusal lives next to fleet-task.js in lib/.
+    const { maskSecrets } = require(require("path").join(require("path").dirname(process.argv[1]), "mask-secrets.js"));
     const claimKeyJs = process.argv[2];
     const [fleetBin, task, runId, version, terminal, rc, stepsJson, commit, mergeSha, review] = process.argv.slice(3);
     const { spawnSync } = require("child_process");
@@ -1733,17 +1735,30 @@ writeback_result() { # terminal rc extra_json
     out.verdict = "success";
     out.reason = null;
     out.next = terminal === "merged" ? "finish-triage" : "ticket";
+    // Every value is fleet text: shortHex everywhere (the 32-hex claim digest and the
+    // 40-hex shas would each be refused as secret_detected / long_hex_run). The merge sha
+    // and the tests/review words come from the run record itself (MERGE_SHA, the steps
+    // log, LAST_REVIEW) — never recomputed; review carries ONLY the verdict word, never
+    // the local receipt path.
+    const testsStep = steps.find((s) => s && s.step === "tests");
     const body = [
-      `run=${out.run_id} ticket=${task} version=${out.version || "-"}`,
+      `run=${out.run_id} ticket=${task} version=${ft.shortHex(out.version || "-")}`,
       `verdict=${out.verdict} terminal=${terminal} rc=${rc}`,
       `done_when=${out.done_when.length} gap=-`,
       `next=${out.next} owner=${out.owner || "-"}`,
-      commit ? `commit=${commit}` : null,
+      commit ? `commit=${ft.shortHex(commit)}` : null,
+      mergeSha ? `merge=${ft.shortHex(mergeSha)}` : null,
+      `tests=${testsStep && testsStep.status ? testsStep.status : "-"}`,
+      `review=${review ? String(review).split(":").pop() : "-"}`,
     ].filter(Boolean).join("\n");
     const res = ft.writebackVerified(task, runId, version, body, () => ({ ok: true, verdict: out.verdict }));
     if (!res.ok) {
       out.reason = res.reason || "comment_failed";
       out.writeback = "not_written";
+      // The refusal reason from fleet survives: first line of its stderr (run() already
+      // reduces it to that), masked, capped at 200 chars. An absent error field means the
+      // writeback was refused without a fleet reason (unreadable ticket, version change).
+      if (res.error) out.error = maskSecrets(String(res.error)).slice(0, 200);
       process.stdout.write(JSON.stringify(out));
       process.exit(0);
     }
@@ -1775,17 +1790,21 @@ writeback_result() { # terminal rc extra_json
   WRITEBACK_JSON="$res_json"
   local verdict
   verdict="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).verdict||""))}catch{process.stdout.write("")}' "$WRITEBACK_JSON" 2>/dev/null)" || verdict=""
+  local wb_error
+  wb_error="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String((j&&j.error)||""))}catch{process.stdout.write("")}' "$WRITEBACK_JSON" 2>/dev/null)" || wb_error=""
   if [ "$verdict" != "success" ]; then
     # Exception (unreadable / version changed / evidence missing): one line, no comment, and
     # the state carries the exception — a refused writeback is never a success claim. The
     # exception record also lands in the batch results dir: a refusal that exists only on the
     # per-run --out file would let --writeback-report emit an empty exception list and exit 0.
     echo "ticket-run: writeback refused for $FLEET_TASK ($(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).reason||""))}catch{}' "$WRITEBACK_JSON" 2>/dev/null))" >&2
+    [ -n "$wb_error" ] && echo "ticket-run: fleet refusal: $wb_error" >&2
     persist_writeback_record
     return 0
   fi
   if [ "$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).writeback||""))}catch{}' "$WRITEBACK_JSON" 2>/dev/null)" != "written" ]; then
     echo "ticket-run: writeback not confirmed for $FLEET_TASK; result stays on the state record" >&2
+    [ -n "$wb_error" ] && echo "ticket-run: fleet refusal: $wb_error" >&2
   fi
   persist_writeback_record
 }

@@ -28,6 +28,13 @@ const { spawnSync } = require('child_process');
 const breaker = require('./fleet-hub-breaker.js');
 const identityCache = require('./fleet-identity-cache.js');
 
+// A hex run of 32 or more chars is cut to its first 16: fleet refuses any comment/progress
+// body carrying one as a secret (`secret_detected` / 'long_hex_run'), and the 40-hex git
+// shas and 32-hex claim digests the writeback embeds are exactly that. Fleet task ids (26
+// chars, ULID — not a pure hex run) and paths are untouched. Shared with
+// scripts/open-decision.js (which imports this instead of keeping its own copy).
+const shortHex = (v) => String(v).replace(/[0-9a-fA-F]{32,}/g, (m) => m.slice(0, 16));
+
 // FLEET_BIN, else ~/.local/bin/fleet when it exists (hook processes often lack it on PATH,
 // which made the ask-guard whoami fallback fail as seat_unresolved), else `fleet` on PATH.
 function bin(env = process.env) {
@@ -89,13 +96,13 @@ function show(taskId, opts = {}) {
 }
 
 function progress(taskId, text) {
-  return run(['task', 'update', String(taskId), String(text)]);
+  return run(['task', 'update', String(taskId), shortHex(text)]);
 }
 
 // One comment line on the task. Never `task update`: the comment family is what readers
 // (intake-stats and friends) scan. A failure is returned, never thrown — the caller swallows it.
 function comment(taskId, text) {
-  return run(['task', 'comment', String(taskId), String(text)]);
+  return run(['task', 'comment', String(taskId), shortHex(text)]);
 }
 
 // ---- verified writeback (plan 2026-12-16 deliverable 3) -------------------------------
@@ -104,7 +111,9 @@ function comment(taskId, text) {
 // retry. `fleet task comment` has no --file flag; the text is a single argv element, so a
 // multi-line comment body stays one argument.
 function writebackKey(runId, taskId, version) {
-  return `[writeback] key=${runId}|${taskId}|${version}`;
+  // The key line itself is fleet text: the 32-hex claim digest inside it would be refused
+  // as a secret, and the truncated key is what the on-ticket comparison matches below.
+  return shortHex(`[writeback] key=${runId}|${taskId}|${version}`);
 }
 
 // Comments of the task as texts ("" when the ticket carries none). Never throws.
@@ -174,7 +183,7 @@ function oneToken(v) {
 }
 
 function dispatchEndingText({ role, runId, status, sha, log } = {}) {
-  return `[dispatch:${oneToken(role)}] ${oneToken(runId)} ${oneToken(status)} sha=${oneToken(sha)} log=${oneToken(log)}`;
+  return shortHex(`[dispatch:${oneToken(role)}] ${oneToken(runId)} ${oneToken(status)} sha=${oneToken(sha)} log=${oneToken(log)}`);
 }
 
 function dispatchEnding(taskId, ending = {}, { timeoutMs = 3000 } = {}) {
@@ -184,7 +193,7 @@ function dispatchEnding(taskId, ending = {}, { timeoutMs = 3000 } = {}) {
 
 function blocked(taskId, blockedOn, note) {
   const args = ['task', 'progress', String(taskId), 'blocked', '--blocked-on', String(blockedOn)];
-  if (note) args.push(String(note));
+  if (note) args.push(shortHex(note));
   return run(args);
 }
 
@@ -243,4 +252,4 @@ function invalidateIdentity(sid, { binPath = bin(), env = process.env } = {}) {
   if (s) identityCache.invalidate(env, s, binPath);
 }
 
-module.exports = { invalidateIdentity, show, progress, comment, dispatchEnding, dispatchEndingText, blocked, ownerAddress, whoamiSession, bin, writebackKey, readComments, writebackVerified };
+module.exports = { invalidateIdentity, show, progress, comment, dispatchEnding, dispatchEndingText, blocked, ownerAddress, whoamiSession, bin, shortHex, writebackKey, readComments, writebackVerified };

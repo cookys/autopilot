@@ -82,7 +82,8 @@ function urlPass() {
   return 's3cr' + 'et-pass';
 }
 function urlCred() {
-  return 'https://' + 'alice' + ':' + urlPass() + '@' + 'example.test' + '/resource';
+  // Non-reserved host: reserved example names are exempt from url_credentials.
+  return 'https://' + 'alice' + ':' + urlPass() + '@' + 'relay' + '.' + 'corp' + '/resource';
 }
 
 function railEnv(dir, extra) {
@@ -251,6 +252,23 @@ test('url_credentials category is reported without the matched text', () => {
   assert.ok(res.stdout.trim().split(',').includes('url_credentials'));
   assert.ok(!(res.stdout || '').includes(urlPass()));
   assert.ok(!(res.stderr || '').includes(urlPass()));
+});
+
+test('reserved example hosts are exempt from url_credentials, real hosts are not', () => {
+  // URLs built at runtime so this file carries no complete credential URL.
+  const credUrl = (host, pass) => 'https://' + 'alice' + ':' + (pass || urlPass()) + '@' + host + '/resource';
+  const exempt = ['example.com', 'example.net', 'example.org', 'sub.example.com', 'example.com:8443', 'EXAMPLE.NET:443', 'foo.invalid', 'x.invalid:8080', 'host.test', 'api.example'];
+  for (const host of exempt) {
+    assert.ok(!scanText('see ' + credUrl(host) + '\n').some((h) => h.category === 'url_credentials'), `reserved host should be exempt: ${host}`);
+  }
+  const blocked = ['relay.corp', 'example.com.evil.com', 'notexample.com', '203.0.113.10', '127.0.0.1', 'localhost', 'example.com@evilhost', 'ex%61mple.com', 'example.com:abc'];
+  for (const host of blocked) {
+    assert.ok(scanText('see ' + credUrl(host) + '\n').some((h) => h.category === 'url_credentials'), `host should be blocked: ${host}`);
+  }
+  // A key-shaped password on a reserved host is still caught by its own rule.
+  const keyHits = scanText('see ' + credUrl('example.com', 'sk-' + 'b'.repeat(24)) + '\n');
+  assert.ok(keyHits.some((h) => h.category === 'token_prefix'), 'reserved host with key-shaped password still hits token_prefix');
+  assert.ok(!keyHits.some((h) => h.category === 'url_credentials'), 'reserved host with key-shaped password is not url_credentials');
 });
 
 test('this test file itself has no scanner category hits', () => {

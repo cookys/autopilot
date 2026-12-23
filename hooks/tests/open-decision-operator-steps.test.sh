@@ -31,6 +31,10 @@ if (a[0] === 'decision' && a[1] === 'verify') {
   process.stdout.write(JSON.stringify({ outcome: 'verified', option: process.env.STUB_OPTION || '兩個都換', free_text: null }) + '\n');
   process.exit(0);
 }
+if (a[0] === 'decision' && a[1] === 'claim' && a.includes('--withdraw')) {
+  process.stdout.write(JSON.stringify({ outcome: 'withdrawn', card_id: a[2] }) + '\n');
+  process.exit(0);
+}
 process.exit(1);
 STUB
 chmod +x "$TEST_TMP/fleet"

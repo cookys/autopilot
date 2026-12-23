@@ -1761,8 +1761,10 @@ function main(argv) {
       if (!found || !(isOpenEntry(found.entry) || isAwaitingEntry(found.entry))) { process.stdout.write(`not open: ${args.id}\n`); return 0; }
       const actor = (ex.by || sessionForNotice() || '').trim();
       if (!actor) return usage('withdrawal needs --by <actor> or a session actor');
-      const g = claimBeforeWithdraw(args);
-      if (g.code !== 0) return g.code;
+      if (isOpenEntry(found.entry)) {
+        const g = claimBeforeWithdraw(args);
+        if (g.code !== 0) return g.code;
+      }
       const withdrawPatch = { status: 'closed', closed_at: new Date().toISOString(), answer: null, closed_via: 'withdrawn', withdraw_reason: ex.withdraw.trim(), withdrawn_by: actor, ...(found.entry.answer != null ? { withdrawn_answer: found.entry.answer } : {}), reask_at: undefined };
       const r = patchDecision(found.file, args.id, withdrawPatch, { any: true, isOurs: (e) => isOpenEntry(e) || isAwaitingEntry(e) });
       if (r.status === 'error') { process.stderr.write(`open-decision: ${r.message}\n`); return 4; }

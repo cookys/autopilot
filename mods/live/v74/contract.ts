@@ -139,6 +139,7 @@ export type V74Ctx = {
   pmError?: string | null
   decide: DecideCard[] | null
   awaiting?: DurableAwaiting[] | null // answered cards that still wait on the operator's own step (durable store, status awaiting_operator_action); listed on 8 待辦
+  awaitingFetchedMs?: number | null // the awaiting store has been read at least once (null/absent = never read): 8 待辦 draws its empty page, not the missing-source row, when the read came back empty
   damaged?: string[] | null // card files the store could not read (rc 19): the 待決 page names them instead of pretending "no cards" (same field the wide band gets)
   asks?: import('./feeds').AskRow[] | null // PM 01MABY9RJK: 我問 is its own bottom tab; the page reads this feed
   decideFetchedMs?: number | null

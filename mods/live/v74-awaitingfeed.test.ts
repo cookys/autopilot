@@ -183,3 +183,36 @@ test('awaiting feed: rc 19 names the damaged files in their own field; rc 0 clea
     expect(feed.error()).toBe('no open decision（rc=1）')
   }
 })
+
+test('awaiting feed: a card with no operator_steps falls back to the awaiting_operator note, then the question — the card never vanishes (negative: the old parse leaves the steps empty)', () => {
+  const body = {
+    schema: 'autopilot.decision/2',
+    decisions: [
+      { id: 'd-steps0001', title: '有步驟', question: 'q1', status: 'awaiting_operator_action', operator_steps: ['步一', '步二'] },
+      { id: 'd-note0001', title: '只有備註', question: 'q2', status: 'awaiting_operator_action', awaiting_operator: '第一\n\n第二' },
+      { id: 'd-bare00001', title: '都沒有', question: '問題本身就是步驟', status: 'awaiting_operator_action' },
+    ],
+  }
+  const rows = parseAwaitingJson(JSON.stringify(body))
+  expect(rows).not.toBe(null)
+  expect(rows!.length).toBe(3)
+  expect(rows![0]!.operator_steps).toEqual(['步一', '步二'])
+  expect(rows![1]!.operator_steps, 'awaiting_operator splits on newlines, blank lines dropped').toEqual(['第一', '第二'])
+  expect(rows![2]!.operator_steps, 'the question is the single step').toEqual(['問題本身就是步驟'])
+})
+
+test('awaiting feed: a card with both columns steps from awaiting_operator — the close --awaiting-operator rewrite wins over the steps stored at open (negative: the old order prints the stale operator_steps)', () => {
+  // the store rule (open-decision.js awaitingTextFor): an explicit --awaiting-operator wins; operator_steps
+  // set at open stay stale after the rewrite, so they must not print while the note has a step
+  const body = {
+    schema: 'autopilot.decision/2',
+    decisions: [
+      { id: 'd-both00001', title: '兩欄都有', question: 'q3', status: 'awaiting_operator_action', operator_steps: ['舊步驟一', '舊步驟二'], awaiting_operator: '新做法' },
+    ],
+  }
+  const rows = parseAwaitingJson(JSON.stringify(body))
+  expect(rows).not.toBe(null)
+  expect(rows!.length).toBe(1)
+  expect(rows![0]!.operator_steps, 'awaiting_operator wins when both columns carry steps').toEqual(['新做法'])
+  expect(rows![0]!.operator_steps, 'the stale steps never print').not.toEqual(['舊步驟一', '舊步驟二'])
+})

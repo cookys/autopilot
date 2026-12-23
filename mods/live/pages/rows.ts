@@ -15,6 +15,36 @@ export const staleBadge = (text: string): Seg => ({ text, color: PALETTE.broken 
 export const tokLabel = (n: number, t: (id: string, a?: Record<string, string | number>) => string): string => t('v74.c.tok', { n: n >= 1_000_000 ? fmtCount(n) : n >= 1000 ? String(Math.round(n / 1000)) + 'k' : String(n) })
 export const brokenRow = (text: string): Row => [staleBadge(text)]
 
+// Card text (a title, an operator step) is data another program wrote: control characters never reach the draw.
+// Every C0 control goes except the newline (the line break the awaiting-card title rule splits on); Tab becomes
+// one space; the C1 range U+0080–U+009F goes too. Printable text, brackets and CJK survive verbatim. Pure, and
+// shared by the panel pages and scripts/panel-print.js (the same builders run under both). Pure.
+export function cleanCardText(text: string): string {
+  let out = ''
+  for (const ch of text) {
+    const c = ch.codePointAt(0)!
+    if (c === 0x0a) out += ch
+    else if (c === 0x09) out += ' '
+    else if (c < 0x20 || (c >= 0x80 && c < 0xa0)) continue
+    else out += ch
+  }
+  return out
+}
+
+// The cleaned physical lines of a card text field: control characters out (cleanCardText), then split on the
+// newlines it kept, blank lines dropped — a step or title can never carry a raw newline into one Seg row.
+export function cleanCardLines(text: string): string[] {
+  return cleanCardText(text).split('\n').map(l => l.trim()).filter(l => l !== '')
+}
+
+// The title an awaiting card draws: its own title when it has one, else the question's first non-blank line —
+// a multi-line question never puts a flush-left continuation row into the draw. Pure.
+export function awaitingTitleLine(title: string | null, question: string): string {
+  const raw = title !== null && title.trim() !== '' ? title : question
+  const lines = cleanCardLines(raw)
+  return lines.length > 0 ? lines[0] : ''
+}
+
 // Wrap a row onto further rows at `cols` without dropping or truncating characters, so a broken/no-source reason is never cut with `…` (A10, G6, M7).
 // `hang` > 0 (N3): every continuation row starts with `hang` blank cells (a hanging indent, so the left status-glyph column stays clean), and a row breaks after a clause
 // boundary (：，、；。· ） / blank) when that boundary is in the second half of the row; otherwise it breaks at the width as before.

@@ -4,9 +4,9 @@
 import { PET_KEY, PICK_KEYS, V74_KEY, V74_PAGES } from '../v74/contract'
 import { decideListMode, decideTwoColumnNav } from './layout'
 
-// PM 01MABY9RJK: 我問 is a bottom tab. `t` opens that page from anywhere; it no longer switches an inner 待決/我問 layer.
+// PM 01MABY9RJK: 我問 is a bottom tab. `t` opens that page from anywhere; it no longer switches an inner 待決/我問 layer,
+// and the old DECIDE_TAB_KEY / decide_tab residue is gone with it (routeKey emits { kind: 'page', to: 'ask' }).
 export const ASK_PAGE_KEY = 't'
-export const DECIDE_TAB_KEY = ASK_PAGE_KEY // kept so older imports still resolve; routeKey no longer emits decide_tab
 
 export type KeyState = { page: string; paneFocus: boolean; focusedButton: boolean; textMode: boolean; armed?: boolean; bgOpen?: boolean; compactExpanded?: boolean; cardCount?: number; wide?: boolean; askFocus?: boolean; askExpanded?: boolean; merged?: boolean; maxRows?: number; cols?: number }
 export type KeyAction =
@@ -15,7 +15,7 @@ export type KeyAction =
   | { kind: 'note' } | { kind: 'undo' } | { kind: 'prev' } | { kind: 'next' } | { kind: 'fill' }
   | { kind: 'move'; by: 1 | -1 } | { kind: 'movePage'; by: 1 | -1 } | { kind: 'cursor'; at: number } | { kind: 'fold' } | { kind: 'open' } | { kind: 'none' } | { kind: 'list' }
   | { kind: 'scroll'; by: 1 | -1; page: boolean } | { kind: 'style' } | { kind: 'expand' } | { kind: 'toggle_expand' } | { kind: 'toggle_ctx' } | { kind: 'copy_url' }
-  | { kind: 'ask_move'; by: 1 | -1 } | { kind: 'ask_expand' } | { kind: 'decide_tab' }
+  | { kind: 'ask_move'; by: 1 | -1 } | { kind: 'ask_expand' }
   | { kind: 'kreview'; verdict: 'approved' | 'rejected' } // 審查 候選教訓: a approves, x rejects the focused candidate (fleet 01M8ARXSD4)
 
 const pageForDigit = (key: string): string | undefined => {

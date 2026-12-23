@@ -67,16 +67,38 @@ export function mostSevere(ctx: PageCtx, only?: readonly string[]): Seg | null {
   return staleBadge(GLYPHS.state.failed + ' ' + ctx.t('frame.src_' + best.state, { name, min: mins === null ? '-' : String(mins) }))
 }
 
+// r8 todofoot: the 等你動手 cards the bottom line counts — the awaiting store read every framed page's ctx
+// shares (register.ts builds one V74Ctx for all pages); 0 when the ctx carries none. The one judgment lives
+// here in emptyState; frameRows is also what scripts/panel-print.js prints through, so no second copy.
+const awaitingCardCount = (ctx: PageCtx): number => ctx.v74?.awaiting?.length ?? 0
+
 // the one row an action area with no action says: a missing / not ok source -> 資料不足; unknown pools -> how many, beside 待決 N 張卡等你 (when pending > 0) or 沒有待決卡;
 // else 待決 N 張卡等你 when pending > 0; else 沒有待決卡 when pools need a look, or 沒有要你處理的事 only when 0 pending cards, all sources ok and no unknown or needing pool
+// r8 todofoot: the 等你動手 cards are counted with their number (the pending clause joins with ；when both
+// wait) — a page with cards waiting on the operator never says 沒有要你處理的事; a todo page whose awaiting
+// store was never read says 資料不足 even with a healthy console snapshot (the store, not the console, is its data).
 function emptyState(ctx: PageCtx, page: Page): string {
   const liveBacked = page.id === 'now' || page.id === 'decide'
-  if (sourceMissing(ctx.console) || (page.id === 'fleet' && ctx.console !== null && ctx.console.lines === null) || (liveBacked && (ctx.live === null || ctx.live.state !== 'ok'))) return ctx.t('frame.unknown')
+  // todo: a store read that landed (awaitingFetchedMs, the same flag the todo page and its failure row key
+  // on) is data, not a missing source — cards, no cards and damage-only all read — so the page falls through
+  // to the ordinary calm line; only a store never read says 資料不足.
+  const todoRead = page.id === 'todo' && ctx.v74 !== undefined && ctx.v74.awaitingFetchedMs !== undefined && ctx.v74.awaitingFetchedMs !== null
+  if (!todoRead && (sourceMissing(ctx.console) || (page.id === 'fleet' && ctx.console !== null && ctx.console.lines === null) || (liveBacked && (ctx.live === null || ctx.live.state !== 'ok')))) return ctx.t('frame.unknown')
+  if (page.id === 'todo' && !todoRead) return ctx.t('frame.unknown')
   const pending = decisionCount(ctx)
-  const tail = pending > 0 ? ctx.t('page.now.go_decide', { n: pending }) : ctx.t('frame.nothing')
+  const awaitN = awaitingCardCount(ctx)
+  const tail = awaitN > 0
+    ? ctx.t('frame.awaiting', { n: awaitN }) + (pending > 0 ? '；' + ctx.t('page.now.go_decide', { n: pending }) : '')
+    : pending > 0 ? ctx.t('page.now.go_decide', { n: pending }) : ctx.t('frame.nothing')
   const n = unknownPoolCount(ctx.console, ctx.nowMs, ctx.t)
   if (n > 0) return ctx.t('frame.unknown_pools', { n }) + '；' + tail
-  if (pending > 0) return tail
+  if (awaitN > 0 || pending > 0) return tail
+  // r8 todofoot2: a todo page whose read landed but came back incomplete — damaged card files, or the
+  // store's read error (v74.errors.todo, the awaiting feed's error) — never reads as the all-clear calm
+  // line: cards may be missing from the list. The body already names the broken files / carries the
+  // error's own row, so the bottom stays this one plain line (no second damage list, no count).
+  if (page.id === 'todo' && ((ctx.v74?.damaged?.length ?? 0) > 0 || (ctx.v74?.errors?.todo ?? null) !== null)) return ctx.t('frame.todo_incomplete')
+  if (page.id === 'todo' && sourceMissing(ctx.console)) return ctx.t('v74.d.todo_none')
   return poolsNeedLook(ctx.console, ctx.nowMs, ctx.t) ? ctx.t('frame.nothing') : ctx.t('frame.calm')
 }
 
@@ -358,7 +380,12 @@ function v74PageFailure(page: Page, ctx: PageCtx): TitleFailure | null {
     case 'todo': {
       const err = errOf('todo')
       if (err !== null) return { kind: 'failed', reason: err }
-      if (ctx.v74 !== undefined && ctx.v74.todo === null) return { kind: 'failed', reason: null }
+      // The fleet todo source is null until wired, but the awaiting store read at least once (awaitingFetchedMs):
+      // that is the page's real data, not a failure — the frame draws it. A read that succeeded before and fails
+      // now keeps the failure above the last-read age (title_last_ok: 「上次 …」), so the frame says this is the
+      // previous read's data, not a dead source.
+      const fetched = ctx.v74 !== undefined && ctx.v74.awaitingFetchedMs !== undefined && ctx.v74.awaitingFetchedMs !== null
+      if (ctx.v74 !== undefined && ctx.v74.todo === null && !fetched) return { kind: 'failed', reason: null }
       return null
     }
     case 'spend':

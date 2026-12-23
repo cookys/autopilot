@@ -2,6 +2,8 @@
 import { parsePmStatus, type DecideCard, type CardOption, type PmStatus } from './contract'
 import type { DurableAwaiting } from '../model'
 import { cellWidth, displayWidth } from '../../tux/width.ts'
+import { awaitingSteps } from './awaiting-steps.ts' // the awaiting-card steps rule moved here pure (zero deps) so a bare `node` can load model.ts without feeds.ts's CLI deps
+export { awaitingSteps }
 
 export const PM_STATUS_ARGV = ['fleet', 'pm', 'status', '--json'] as const
 export const DECIDE_LIST_ARGV = ['fleet', 'decision', 'list', '--json'] as const
@@ -220,7 +222,7 @@ export function makeAsksFeed(ttlMs = V74_FEED_TTL_MS): AsksFeed {
 // on the pane. `open-decision.js show --json` is the store's own view; the feed keeps the last good parse on failure.
 // rc 19 (a card file is damaged) also carries `damaged[].file` in the JSON body: the feed keeps those names in their
 // own field (`damaged`), never mixed into `error`, so the page can say which file is broken. rc 1 (no cards) is not damage.
-export type AwaitingFeed = { rows: () => DurableAwaiting[] | null; damaged: () => string[] | null; fetchedMs: () => number | null; error: () => string | null; refresh: (run: CliRunner, argv: readonly string[], nowMs: number, force?: boolean) => Promise<boolean> }
+export type AwaitingFeed = { rows: () => DurableAwaiting[] | null; damaged: () => string[] | null; reposRead: () => string[] | null; fetchedMs: () => number | null; error: () => string | null; refresh: (run: CliRunner, argv: readonly string[], nowMs: number, force?: boolean) => Promise<boolean> }
 
 // The damaged card files the store named in a `show --json` body (`damaged[].file`), verbatim — the store emits the
 // file's own name only (path.basename), and the page renders it verbatim; [] when the body carries none. Pure.
@@ -256,15 +258,42 @@ export function parseAwaitingJson(json: string): DurableAwaiting[] | null {
       id: r.id,
       title: typeof r.title === 'string' ? r.title : null,
       question: r.question,
-      operator_steps: Array.isArray(r.operator_steps) ? r.operator_steps.filter((s): s is string => typeof s === 'string') : [],
+      operator_steps: awaitingSteps({ operator_steps: r.operator_steps, awaiting_operator: r.awaiting_operator, question: r.question }),
     })
   }
   return out
 }
 
+// The `repos_read` the store's show --json body carries at the top level (scripts/open-decision.js: the repo
+// roots the read actually walked, in read order — the marker repo first when the session marker names one):
+// what the panel printer's 讀的卡庫 line prints. A body without the field (an older store) reads as null. Pure.
+export function parseReposRead(json: string): string[] | null {
+  let o: unknown
+  try { o = JSON.parse(json) } catch { return null }
+  if (o === null || typeof o !== 'object' || Array.isArray(o)) return null
+  const list = (o as { repos_read?: unknown }).repos_read
+  if (!Array.isArray(list)) return null
+  const out: string[] = []
+  for (const item of list) {
+    if (typeof item !== 'string' || item.trim() === '') return null
+    out.push(item)
+  }
+  return out
+}
+
+// The argv the 等你動手 feed reads with: the store bin override (tests pin it through
+// AUTOPILOT_DECIDE_STORE_BIN) wins, otherwise the plugin tree's own open-decision.js. The panel
+// printer (scripts/panel-print.js) calls this too, so a print and the panel read the same store
+// the same way. Pure.
+export function awaitingArgv(bin: string | undefined, root: string): readonly string[] {
+  const script = typeof bin === 'string' && bin.trim() !== '' ? bin.trim() : root + '/scripts/open-decision.js'
+  return ['node', script, 'show', '--json']
+}
+
 export function makeAwaitingFeed(ttlMs = V74_FEED_TTL_MS): AwaitingFeed {
   let rows: DurableAwaiting[] | null = null
   let damaged: string[] | null = null
+  let reposRead: string[] | null = null
   let fetchedMs: number | null = null
   let triedMs: number | null = null
   let error: string | null = null
@@ -272,6 +301,7 @@ export function makeAwaitingFeed(ttlMs = V74_FEED_TTL_MS): AwaitingFeed {
   return {
     rows: () => rows,
     damaged: () => damaged,
+    reposRead: () => reposRead,
     fetchedMs: () => fetchedMs,
     error: () => error,
     refresh: async (run, argv, nowMs, force = false) => {
@@ -292,6 +322,7 @@ export function makeAwaitingFeed(ttlMs = V74_FEED_TTL_MS): AwaitingFeed {
           rows = []
           fetchedMs = nowMs
           damaged = null
+          reposRead = null
           error = null
           return true
         }
@@ -307,6 +338,7 @@ export function makeAwaitingFeed(ttlMs = V74_FEED_TTL_MS): AwaitingFeed {
         if (parsed === null) throw new Error('invalid awaiting json')
         rows = parsed
         fetchedMs = nowMs
+        reposRead = parseReposRead(r.stdout)
         error = r.exitCode === 19 ? (firstLine(r.stderr) || 'card file damaged') : null
         // rc 19: name the broken files in their own field; a clean read (rc 0) clears it. rc 1 (no cards) is not damage.
         damaged = r.exitCode === 19 ? parseDamagedNames(r.stdout) : []

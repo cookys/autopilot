@@ -144,7 +144,8 @@ test('r8 #10: an empty 待辦 says how to recover, and its border hint offers no
   expect(nul).toContain('按 2 回待決頁')
   const none = todoPage.render(ctxOf({ todo: [] })).body.map(text).join('\n')
   expect(none).toContain('目前沒有待辦卡')
-  expect(none).toContain('延後的卡')
+  // todo 頁沒有延後卡來源：空頁不再提到「延後的卡」（本單刻意拿掉）
+  expect(none).not.toContain('延後的卡')
   expect(frameHintText(todoPage, ctxOf({ todo: null }))).not.toContain('a/b/c')
   expect(frameHintShort(todoPage, ctxOf({ todo: [] }))).not.toContain('a/b/c')
   expect(frameHintShort(todoPage, ctxOf({ todo: [{ ...decide[0], due: null } as never] }))).toContain('a/b/c')

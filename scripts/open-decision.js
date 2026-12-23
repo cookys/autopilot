@@ -1613,8 +1613,20 @@ function main(argv) {
     const all = ex.all === true;
     const nowMs = Date.now();
     const damaged = [];
+    // Like `show --id` (findBest) and redeliverCards, the list reads the marker repo first, then the cwd
+    // repo main() rerouted from (`strayFallbackCwd`), so a card stranded in either is listed; `repos_read`
+    // names the repos actually walked, in read order (the panel printer's 讀的卡庫 line prints it).
+    const reposRead = [];
+    const noteRepo = (dir) => { const top = repoTop(dir); if (top && !reposRead.includes(top)) reposRead.push(top); };
+    const primaryDir = args.cwd || process.cwd();
+    let scopeFiles = projectScopeFiles(primaryDir, { all: true, damaged });
+    noteRepo(primaryDir);
+    if (strayFallbackCwd && path.resolve(strayFallbackCwd) !== path.resolve(primaryDir)) {
+      scopeFiles = scopeFiles.concat(projectScopeFiles(strayFallbackCwd, { all: true, damaged }));
+      noteRepo(strayFallbackCwd);
+    }
     // Oldest first, except dated cards: due ones float to the top, not-yet-due ones sink to the bottom (scope-key.js dueRank / dueState).
-    const entries = pickCards(projectScopeFiles(args.cwd, { all: true, damaged }).flatMap((file) => readFile(file, { all: true }).map((e) => ({ file, e })))).map((w) => w.e)
+    const entries = pickCards(scopeFiles.flatMap((file) => readFile(file, { all: true }).map((e) => ({ file, e })))).map((w) => w.e)
       .filter((e) => (all ? true : !isClosedEntry(e)))
       .sort((a, b) => ((reaskDue(a, nowMs) ? -1 : dueRank(a, nowMs)) - (reaskDue(b, nowMs) ? -1 : dueRank(b, nowMs))) || (Date.parse(a.opened_at) || 0) - (Date.parse(b.opened_at) || 0));
     reportDamaged(damaged);
@@ -1622,13 +1634,13 @@ function main(argv) {
       if (damaged.length) {
         // Only damaged files: no "no open decision" — the damage line is the answer. --json still gets a valid body
         // (empty decisions + the damaged list) so the pane can show what is broken instead of a parse failure.
-        if (args.json) process.stdout.write(`${JSON.stringify({ schema: SCHEMA, decisions: [], damaged: damaged.map((d) => ({ file: path.basename(d.file), error: d.error })) }, null, 2)}\n`);
+        if (args.json) process.stdout.write(`${JSON.stringify({ schema: SCHEMA, decisions: [], damaged: damaged.map((d) => ({ file: path.basename(d.file), error: d.error })), repos_read: reposRead }, null, 2)}\n`);
         return DAMAGED_EXIT;
       }
       if (!args.json) process.stdout.write(all ? 'no decision\n' : 'no open decision\n');
       return 1;
     }
-    const body = { schema: SCHEMA, decisions: entries };
+    const body = { schema: SCHEMA, decisions: entries, repos_read: reposRead };
     if (damaged.length) body.damaged = damaged.map((d) => ({ file: path.basename(d.file), error: d.error }));
     process.stdout.write(args.json ? `${JSON.stringify(body, null, 2)}\n` : showText(entries, { all, nowMs }));
     return damaged.length ? DAMAGED_EXIT : 0;

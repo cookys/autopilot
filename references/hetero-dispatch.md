@@ -868,6 +868,11 @@ Signal-handler orphan paths use the private state root `${AUTOPILOT_ORPHAN_STATE
 
 The control host's early offload branch (plan `project/plans/2026-12-20-ctl-dispatch-offload.md`): when the offload target is resolved, `dispatch-hetero.sh` sends the dispatch as a fleet task to the build-host seat — payload JSON (schema 1, kind `hetero_dispatch`) as the LAST line of the task text — and waits with `fleet watch` for the receipt pair on that task. The full contract (payload shape, terminal-line grammar, `[offload:json]` artifact, receipt-sha binding, `--publish-branch`) is the comment block in `scripts/dispatch-hetero.sh` under `# offload to the build host`.
 
+Candidate commits never travel via `git push` to the public origin. Two bundle channels carry them instead:
+
+- **Ctl gate (`hetero_ctl_gate`)**: the ctl bundles the range from the first resolved ancestor (or the whole history when none is known) to the tip into a temp file, uploads it with `fleet upload`, and puts the ref in the payload as `bundle_ref` (+ `bundle_base`). The intake downloads it, runs `git bundle verify`, fetches it into a throwaway `refs/offload/<commit>` ref, requires the landed sha to equal `payload.commit` exactly, runs the gate there, then deletes only that exact ref. Legacy payloads without `bundle_ref` keep the fetch-once probe. A bundle or upload failure is a fail-closed gate refusal — never a push, never a local gate run.
+- **Redispatch result**: when the result is `committed`, the intake bundles the candidate (range from the payload `base_sha` when it is an ancestor, else whole history), uploads it, and stamps `offload_bundle: {ref, commit, base}` into the result JSON. The ctl, on reading a committed receipt, downloads it, verifies it, requires `offload_bundle.commit` to equal the receipt sha, fetches it into `refs/remotes/origin/<branch>`, and requires the landed head to equal the receipt sha — no origin fetch. Without `offload_bundle`, the legacy origin-fetch path runs. `--publish-branch` is retained but no longer required: push only when the caller explicitly asks.
+
 ### Intake adapter (build host) — [`scripts/offload-intake.js`](../scripts/offload-intake.js)
 
 The build host runs the adapter once per offload task (wired into the build-host lane inbox):

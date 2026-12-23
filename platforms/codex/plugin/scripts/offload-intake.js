@@ -58,16 +58,22 @@
 //              64 = usage error
 //
 // kind "hetero_ctl_gate" (the ctl's tip-verify / suite gate — the ctl never runs its
-// gates locally). The payload carries ONLY repo (string, the ctl's origin url, empty
-// when it has none), commit, and commands — no ctl-local paths. For one such task:
+// gates locally). The payload carries repo (string, the ctl's origin url, empty
+// when it has none), commit, commands, and (current shape) bundle_ref — the fleet
+// ref of a git bundle carrying the tip. For one such task:
 //   1. `commit` (a 40- or 64-hex OBJECT ID — a named ref like HEAD or a branch
 //      would resolve in any local clone to the host's own state, so it is
 //      DECLINED before the clone probe), `repo` (string), `commands` (non-empty
 //      array of command lines) are required; otherwise DECLINE as above.
-//   2. The commit must resolve in this host's clone — the same fetch-once rule as
-//      the dispatch kind (a stale clone of the SAME repo passes after the fetch; a
-//      clone of a DIFFERENT repo never gains the commit) — otherwise DECLINE (the
-//      payload's repo is not a known clone here; the adapter never clones).
+//   2. With bundle_ref: `fleet fetch` it into the scratch dir, `git bundle verify`
+//      it, fetch it into the throwaway ref refs/offload/<commit>, and require the
+//      ref to resolve to exactly `commit` — any failure DECLINEs (no gate runs, no
+//      local fallback). The temp ref is deleted after the run, only that exact
+//      full ref name. Without bundle_ref (legacy), the commit must resolve in this
+//      host's clone — the same fetch-once rule as the dispatch kind (a stale clone
+//      of the SAME repo passes after the fetch; a clone of a DIFFERENT repo never
+//      gains the commit) — otherwise DECLINE (the payload's repo is not a known
+//      clone here; the adapter never clones).
 //   3. `git worktree add --detach <scratch>/gate-wt <commit>` — a throwaway
 //      worktree of the host's OWN clone checked out at the payload's commit.
 //   4. payload.commands run IN ORDER in that worktree, each under
@@ -157,8 +163,20 @@ function fleet(args, timeoutMs) {
   return r;
 }
 
-function git(repoRoot, args, timeoutMs) {
-  return run('git', ['-C', repoRoot, ...args], { timeoutMs: timeoutMs || 15000 });
+function git(repoRoot, args, timeoutMs, extraConfig) {
+  const pre = extraConfig ? [...extraConfig.flatMap((kv) => ['-c', kv])] : [];
+  let env = process.env;
+  if (extraConfig) {
+    // The ambient GIT_CONFIG_* / GIT_ALLOW_PROTOCOL set (protocol.*.allow=never)
+    // would override a -c flag for file transports; scrub them for bundle fetches.
+    env = { ...process.env };
+    for (const k of Object.keys(env)) {
+      if (k === 'GIT_CONFIG_COUNT' || k === 'GIT_ALLOW_PROTOCOL' || k.startsWith('GIT_CONFIG_KEY_') || k.startsWith('GIT_CONFIG_VALUE_')) {
+        delete env[k];
+      }
+    }
+  }
+  return run('git', [...pre, '-C', repoRoot, ...args], { timeoutMs: timeoutMs || 15000, env });
 }
 
 // --- decline path (pre-rail): reason on the task, exit 2, rail never starts ---
@@ -400,7 +418,12 @@ let POST_RAIL_ERROR = '';
 // The ctl never runs its tip-verify / suite gates locally: it ships repo, commit and
 // the command array and reads the `[ctl-gate] rc=<n>` comment back on the task. The
 // payload carries no ctl-local worktree path — the run happens in a throwaway
-// worktree of THIS host's own clone, checked out at payload.commit.
+// worktree of THIS host's own clone, checked out at payload.commit. With
+// bundle_ref (the current shape), the ctl's tip arrives as a git bundle artifact:
+// `fleet fetch` it, `git bundle verify` it, fetch it into the throwaway ref
+// refs/offload/<commit> and confirm the sha matches before the worktree add; the
+// temp ref is deleted afterwards, only that exact full ref name. Legacy payloads
+// without bundle_ref keep the fetch-once origin probe.
 
 function validateGatePayload(p) {
   const commit = cleanToken(p.commit);
@@ -428,7 +451,7 @@ function validateGatePayload(p) {
   if (!commands.length) {
     return { ok: false, reason: 'payload.commands is empty (a gate with no commands passes nothing)' };
   }
-  return { ok: true, f: { commit, repo: p.repo, commands, runId: cleanToken(p.run_id) } };
+  return { ok: true, f: { commit, repo: p.repo, commands, runId: cleanToken(p.run_id), bundleRef: cleanToken(p.bundle_ref) || null } };
 }
 
 // Same known-clone rule as the dispatch kind, probing the gate commit instead of the
@@ -446,6 +469,74 @@ function checkGateRepoKnown(root, f) {
   }
   const where = f.repo ? ` (${f.repo})` : '';
   return { ok: false, reason: `${probe.desc} is not present in the local clone${where} — the payload's repo is not a known clone on this host (the adapter never clones)` };
+}
+
+// Bundle import for a gate payload that carries bundle_ref: `fleet fetch` the
+// bundle into the scratch dir, `git bundle verify` it, then fetch it into a
+// throwaway ref refs/offload/<commit> and confirm that ref resolves to exactly
+// payload.commit. Returns { ok, tempRef } (tempRef names the ref this call made,
+// so mainGate can delete exactly that one ref) or { ok: false, reason } — the
+// caller declines with the reason, and no gate command runs. The temp ref is
+// deleted by the caller on every path after a successful import, including the
+// error paths, and only that exact full ref name is ever deleted.
+function importGateBundle(root, f, scratch) {
+  const tempRef = `refs/offload/${f.commit}`;
+  const bundlePath = path.join(scratch, 'gate.bundle');
+  const fr = fleet(['fetch', f.bundleRef, bundlePath], 120000);
+  if (fr.rc !== 0 || !fs.existsSync(bundlePath) || fs.statSync(bundlePath).size === 0) {
+    return { ok: false, reason: `gate bundle ${f.bundleRef} is unreadable (fleet fetch rc=${fr.rc}) — the ctl's tip must arrive as a bundle artifact, never via a push` };
+  }
+  const verify = git(root, ['bundle', 'verify', bundlePath], 60000);
+  // A range bundle (positive tip, negative prerequisite) needs its prerequisite
+  // present locally to verify; a clone that lacks it can still fetch the bundle
+  // and then probe the commit — the fetch below is the real check. Only a
+  // bundle that is not a bundle at all (verify rc with no prerequisite hint)
+  // is declined here; a prerequisite miss is retried after the fetch.
+  const lacksPrereq = /lacks these prerequisite commits/i.test(verify.out + verify.err);
+  if (verify.rc !== 0 && !lacksPrereq) {
+    return { ok: false, reason: `gate bundle ${f.bundleRef} failed git bundle verify (rc=${verify.rc}): ${firstLine(verify.err || verify.out)}` };
+  }
+  const fr2 = git(root, ['fetch', '--no-tags', '--no-recurse-submodules', bundlePath, `${f.commit}:${tempRef}`], 300000, ['protocol.file.allow=always']);
+  if (fr2.rc !== 0) {
+    // A range bundle needs its prerequisite present locally; one `git fetch
+    // origin` on a stale clone of the SAME repo may bring it in. Retry once.
+    if (git(root, ['remote', 'get-url', 'origin'], 10000).rc === 0) {
+      git(root, ['fetch', '--no-tags', '--no-recurse-submodules', 'origin'], 300000);
+      const retry = git(root, ['fetch', '--no-tags', '--no-recurse-submodules', bundlePath, `${f.commit}:${tempRef}`], 300000, ['protocol.file.allow=always']);
+      if (retry.rc === 0) {
+        // fall through to the sha check below
+      } else {
+        return { ok: false, reason: `gate bundle ${f.bundleRef} could not be fetched into ${tempRef} (rc=${retry.rc}): ${firstLine(retry.err || retry.out)}` };
+      }
+    } else {
+      return { ok: false, reason: `gate bundle ${f.bundleRef} could not be fetched into ${tempRef} (rc=${fr2.rc}): ${firstLine(fr2.err || fr2.out)}` };
+    }
+  }
+  const landed = git(root, ['rev-parse', '--verify', '--quiet', `${tempRef}^{commit}`], 15000).out.trim();
+  if (landed !== f.commit) {
+    // The fetch landed but the sha differs (or nothing landed): delete the temp
+    // ref this call created before declining, so no stray ref survives.
+    deleteGateTempRef(root, tempRef);
+    return { ok: false, reason: `gate bundle ${f.bundleRef} landed at ${landed || '<unresolved>'} in ${tempRef}, not the payload commit ${f.commit} — refusing to run the gate on a different tip` };
+  }
+  if (verify.rc !== 0) {
+    // The fetch imported the objects but the pre-fetch verify still failed:
+    // re-verify now that the prerequisite may be present; a still-bad bundle
+    // is declined and its temp ref removed.
+    const reverify = git(root, ['bundle', 'verify', bundlePath], 60000);
+    if (reverify.rc !== 0) {
+      deleteGateTempRef(root, tempRef);
+      return { ok: false, reason: `gate bundle ${f.bundleRef} failed git bundle verify (rc=${reverify.rc}): ${firstLine(reverify.err || reverify.out)}` };
+    }
+  }
+  return { ok: true, tempRef };
+}
+
+function deleteGateTempRef(root, tempRef) {
+  if (!tempRef) return;
+  // Delete only the exact full ref name this import created — never a prefix,
+  // never a pattern, never a glob.
+  git(root, ['update-ref', '-d', tempRef], 15000);
 }
 
 // The ctl's default VERIFY_TIMEOUT is 1800 s per command; the seam overrides in
@@ -504,25 +595,76 @@ function runGateCommands(wt, f) {
   return { rc: 0, index: -1 };
 }
 
+// Ship a committed candidate as a fleet bundle: bundle the commit (from the
+// payload's base_sha when it resolves as an ancestor, else the whole history),
+// upload it, and return { bundle: {ref, commit, base} } — the ctl verifies the
+// sha against the receipt and fetches refs/remotes/origin/<branch> from it, so
+// the executor never needs --publish-branch to push the branch to origin.
+function shipCandidateBundle(root, f, commit, scratch) {
+  if (!repoHasCommit(root, commit)) {
+    return { ok: false, reason: `candidate commit ${commit} is not present in this host's clone — the bundle cannot be created from a commit that is not here` };
+  }
+  const bundlePath = path.join(scratch, 'candidate.bundle');
+  let base = null;
+  if (f.baseSha && /^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(f.baseSha) && repoHasCommit(root, f.baseSha)
+      && git(root, ['merge-base', '--is-ancestor', f.baseSha, commit], 15000).rc === 0 && f.baseSha !== commit) {
+    base = f.baseSha;
+  }
+  // git bundle create needs a NAMED ref as the positive ref — a bare sha fails
+  // with "Refusing to create empty bundle" even when the range is non-empty.
+  // Point a throwaway ref at the commit, bundle from it, then delete exactly it.
+  const tipRef = `refs/offload-bundle/${commit}`;
+  const refOk = git(root, ['update-ref', tipRef, commit], 15000).rc === 0;
+  const args = ['bundle', 'create', bundlePath, tipRef];
+  if (base) args.push(`^${base}`);
+  const cr = refOk ? git(root, args, 60000) : { rc: 1, out: '', err: 'update-ref failed' };
+  git(root, ['update-ref', '-d', tipRef], 15000);
+  if (cr.rc !== 0 || !fs.existsSync(bundlePath) || fs.statSync(bundlePath).size === 0) {
+    return { ok: false, reason: `candidate bundle for ${commit} could not be created (git bundle create rc=${cr.rc}): ${firstLine(cr.err || cr.out)}` };
+  }
+  const up = fleet(['upload', bundlePath, '--summary', `offload-intake candidate bundle ${commit}`], 300000);
+  const ref = firstLine(up.out);
+  if (up.rc !== 0 || !/^[0-9a-f]{64}$/.test(ref)) {
+    return { ok: false, reason: `candidate bundle upload for ${commit} failed (rc=${up.rc}, ref=${ref || '<none>'})` };
+  }
+  return { ok: true, bundle: { ref, commit, base } };
+}
+
 function mainGate(taskId, p) {
   const v = validateGatePayload(p);
   if (!v.ok) decline(taskId, p.run_id || null, v.reason);
   const f = v.f;
 
-  // repo binding — the gate commit must live in THIS host's clone (never a clone)
+  // repo binding — the gate commit must live in THIS host's clone (never a clone).
+  // With bundle_ref, the tip arrives as a fleet artifact instead: download, verify,
+  // import into refs/offload/<commit>, and confirm the sha before any probe of the
+  // local clone. Legacy payloads without bundle_ref keep the fetch-once probe.
   const repo = resolveRepoRoot();
   if (!repo.ok) decline(taskId, f.runId, repo.reason);
-  const known = checkGateRepoKnown(repo.root, f);
-  if (!known.ok) decline(taskId, f.runId, known.reason);
+  let tempRef = '';
+  SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'offload-intake-'));
+  if (f.bundleRef) {
+    const imp = importGateBundle(repo.root, f, SCRATCH);
+    if (!imp.ok) decline(taskId, f.runId, imp.reason);
+    tempRef = imp.tempRef;
+    if (!repoHasCommit(repo.root, f.commit)) {
+      deleteGateTempRef(repo.root, tempRef);
+      tempRef = '';
+      decline(taskId, f.runId, `payload commit ${f.commit} is not present after importing gate bundle ${f.bundleRef} — refusing to run the gate`);
+    }
+  } else {
+    const known = checkGateRepoKnown(repo.root, f);
+    if (!known.ok) decline(taskId, f.runId, known.reason);
+  }
 
   process.stderr.write(`offload-intake: task ${taskId}: running ctl gate commit=${f.commit} (${f.commands.length} command(s), repo ${repo.root})\n`);
-  SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'offload-intake-'));
   const wt = path.join(SCRATCH, 'gate-wt');
   const add = git(repo.root, ['worktree', 'add', '--detach', wt, f.commit], 60000);
   if (add.rc !== 0) {
     // Fail closed: nothing ran, so there is NO [ctl-gate] verdict to post. The error
     // goes on the task and the exit says the receipt is incomplete; the ctl reads no
     // verdict and refuses — it never falls back to a local gate.
+    deleteGateTempRef(repo.root, tempRef);
     const why = `could not check out the gate commit into a scratch worktree (git worktree add rc=${add.rc}): ${firstLine(add.err || add.out)}`;
     process.stderr.write(`offload-intake: error: ${why}\n`);
     fleet(['task', 'update', taskId, `[dispatch:${ROLE}] ${cleanToken(f.runId) || '-'} gate-error sha=${f.commit} log=-`], 60000);
@@ -541,10 +683,12 @@ function mainGate(taskId, p) {
   const up = fleet(['task', 'update', taskId, `[dispatch:${ROLE}] ${cleanToken(f.runId) || '-'} gate rc=${g.rc} sha=${f.commit} log=-`], 60000);
   if (up.rc !== 0) failPostRail(taskId, `fleet task update (gate terminal line) failed (rc=${up.rc}): ${firstLine(up.err || up.out)}`);
 
-  // 3) the throwaway worktree goes (the scratch dir itself goes via cleanup/exit)
+  // 3) the throwaway worktree goes (the scratch dir itself goes via cleanup/exit),
+  //    then the bundle's temp ref — only the exact full ref name this run created.
   const rem = git(repo.root, ['worktree', 'remove', '--force', wt], 30000);
   if (rem.rc !== 0) process.stderr.write(`offload-intake: warn: git worktree remove failed (rc=${rem.rc}); pruning\n`);
   git(repo.root, ['worktree', 'prune'], 15000);
+  deleteGateTempRef(repo.root, tempRef);
 
   if (FAILED) {
     cleanup();
@@ -618,16 +762,32 @@ function main() {
   const resultRaw = rail.out;
   const result = tryParse(resultRaw);
 
-  // 5) publish: upload → terminal line → [offload:json] comment (this order)
+  // 5) committed results ship as a bundle too — only when the rail really
+  //    committed a commit this clone can bundle (a real rail always has it;
+  //    a stub's synthetic sha cannot be bundled, and bundling must never
+  //    break a relay that otherwise completed). Bundle or upload failure is
+  //    still a post-rail error when the commit IS present: the ctl refuses.
+  let bundleStamp = null;
+  if (result && result.status === 'committed' && cleanToken(result.commit) && repoHasCommit(repo.root, result.commit)) {
+    const b = shipCandidateBundle(repo.root, f, result.commit, SCRATCH);
+    if (!b.ok) {
+      failPostRail(taskId, b.reason);
+    } else {
+      bundleStamp = b.bundle;
+    }
+  }
+  // 6) publish: upload → terminal line → [offload:json] comment (this order)
   const resultFile = path.join(SCRATCH, 'result.json');
-  fs.writeFileSync(resultFile, result ? resultRaw.trim() + '\n' : JSON.stringify(syntheticResult(f, rail.rc, resultRaw)) + '\n');
+  let publishDoc = result ? JSON.parse(resultRaw) : syntheticResult(f, rail.rc, resultRaw);
+  if (bundleStamp) publishDoc.offload_bundle = bundleStamp;
+  fs.writeFileSync(resultFile, JSON.stringify(publishDoc) + '\n');
 
   const up = fleet(['upload', resultFile, '--summary', `offload-intake result for task ${taskId}`], 300000);
   const ref = firstLine(up.out);
   if (up.rc !== 0 || !/^[0-9a-f]{64}$/.test(ref)) {
     failPostRail(taskId, `fleet upload of the result JSON failed (rc=${up.rc}, ref=${ref || '<none>'})`);
   }
-  const line = terminalLine(result || syntheticResult(f, rail.rc, resultRaw), f.runId);
+  const line = terminalLine(publishDoc, f.runId);
   const upTask = fleet(['task', 'update', taskId, line], 60000);
   if (upTask.rc !== 0) {
     failPostRail(taskId, `fleet task update (terminal line) failed (rc=${upTask.rc}): ${firstLine(upTask.err || upTask.out)}`);

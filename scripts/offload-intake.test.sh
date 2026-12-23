@@ -194,7 +194,7 @@ run_intake() { # run_intake <cwd> <state> <rail-args-file> -> intake rc in $RC
   RC=0
   ( cd "$cwd" && env \
       AUTOPILOT_FLEET_BIN="$BIN/fleet" \
-      OFFLOAD_INTAKE_DISPATCH_BIN="$BIN/fake-rail" \
+      OFFLOAD_INTAKE_DISPATCH_BIN="${OFFLOAD_INTAKE_DISPATCH_BIN:-$BIN/fake-rail}" \
       OFFLOAD_STATE="$state" \
       FAKE_RAIL_ARGS="$railargs" \
       FAKE_RAIL_PROMPT_COPY="$state/rail-prompt.md" \
@@ -478,6 +478,7 @@ else
   fail "g: reason names the object-id requirement (comments: $(tr '\n' ';' < "$STATE_G/comments.jsonl" 2>/dev/null))"
 fi
 
+<<<<<<< HEAD
 # ================= (h) real fleet format: one Fleet-Task trailer after the JSON =====
 # A real fleet-created task carries the trailer fleet auto-appends at the very end;
 # the intake must skip exactly that one line and read the JSON above it.
@@ -526,6 +527,200 @@ write_task "$STATE_L" "$PAYLOAD_A"
 run_intake "$REPO_KNOWN" "$STATE_L" "$STATE_L/rail-args.txt"
 if [ "$RC" -eq 0 ]; then pass "l: payload with no Fleet-Task trailer is still accepted"; else fail "l: payload with no Fleet-Task trailer is still accepted (rc=$RC)"; fi
 [ -f "$STATE_L/rail-args.txt" ] && pass "l: rail was executed" || fail "l: rail was executed"
+=======
+# ================= (h) ctl gate with bundle_ref: tip arrives via fleet bundle =====
+# The tip is a commit in a DIFFERENT repo (not in REPO_KNOWN); only the bundle
+# carries it. The intake must fleet-fetch it, verify it, import it into a temp
+# ref, run the commands at exactly that commit, and delete the temp ref.
+SRC_REPO="$WORK/repo-src"
+mkdir -p "$SRC_REPO"
+git init -q -b main "$SRC_REPO"
+git -C "$SRC_REPO" config user.name intake-test
+git -C "$SRC_REPO" config user.email placeholder-id
+echo base > "$SRC_REPO/base.txt"
+git -C "$SRC_REPO" add base.txt
+git -C "$SRC_REPO" commit -q -m base
+BASE_SRC="$(git -C "$SRC_REPO" rev-parse HEAD)"
+echo tip >> "$SRC_REPO/base.txt"
+git -C "$SRC_REPO" add base.txt
+git -C "$SRC_REPO" commit -q -m tip
+TIP_SRC="$(git -C "$SRC_REPO" rev-parse HEAD)"
+BUNDLE_SRC="$WORK/gate.bundle"
+git -C "$SRC_REPO" bundle create "$BUNDLE_SRC" HEAD "^$BASE_SRC" >/dev/null
+# The intake's clone is a clone of the SOURCE repo (same history, stale by one
+# commit): the bundle is a range from the shared base, so the prerequisite is
+# present and the fetch imports just the tip commit.
+SRC_CLONE="$WORK/repo-src-clone"
+# Scrub the harness's ambient GIT_CONFIG_* (protocol.*.allow=never) for this
+# local-path clone — the fixture's other git calls only read local repos.
+env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_KEY_1 -u GIT_CONFIG_KEY_2 \
+  -u GIT_CONFIG_KEY_3 -u GIT_CONFIG_KEY_4 -u GIT_CONFIG_KEY_5 -u GIT_CONFIG_KEY_6 \
+  -u GIT_CONFIG_KEY_7 -u GIT_CONFIG_KEY_8 -u GIT_CONFIG_VALUE_0 -u GIT_CONFIG_VALUE_1 \
+  -u GIT_CONFIG_VALUE_2 -u GIT_CONFIG_VALUE_3 -u GIT_CONFIG_VALUE_4 -u GIT_CONFIG_VALUE_5 \
+  -u GIT_CONFIG_VALUE_6 -u GIT_CONFIG_VALUE_7 -u GIT_CONFIG_VALUE_8 -u GIT_ALLOW_PROTOCOL \
+  git -c protocol.file.allow=always clone -q "$SRC_REPO" "$SRC_CLONE"
+git -C "$SRC_CLONE" reset -q --hard "$BASE_SRC"
+STATE_H="$(new_state h)"
+mkdir -p "$STATE_H/uploads"
+cp "$BUNDLE_SRC" "$STATE_H/uploads/bundle-ref-h"
+GATE_H_HEAD="$WORK/gate-h-head.txt"
+rm -f "$GATE_H_HEAD"
+PAYLOAD_H="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_ctl_gate",
+  repo: "no-origin-fixture",
+  commit: process.argv[1],
+  bundle_ref: "bundle-ref-h",
+  bundle_base: process.argv[2],
+  commands: ["git rev-parse HEAD > " + process.argv[3]],
+};
+process.stdout.write(JSON.stringify(p));
+' "$TIP_SRC" "$BASE_SRC" "$GATE_H_HEAD")"
+write_task "$STATE_H" "$PAYLOAD_H"
+run_intake "$SRC_CLONE" "$STATE_H" "$STATE_H/rail-args.txt"
+if [ "$RC" -eq 0 ]; then pass "h: gate with bundle_ref exits 0"; else fail "h: gate with bundle_ref exits 0 (rc=$RC)"; fi
+if [ -f "$GATE_H_HEAD" ] && [ "$(cat "$GATE_H_HEAD")" = "$TIP_SRC" ]; then
+  pass "h: commands ran at the bundle commit"
+else
+  fail "h: commands ran at the bundle commit (head file: $(cat "$GATE_H_HEAD" 2>/dev/null || echo '<none>'))"
+fi
+if grep -q '^\[ctl-gate\] rc=0$' "$STATE_H/comments.jsonl"; then
+  pass "h: [ctl-gate] rc=0 posted"
+else
+  fail "h: [ctl-gate] rc=0 posted (comments: $(tr '\n' ';' < "$STATE_H/comments.jsonl" 2>/dev/null))"
+fi
+if [ -z "$(git -C "$SRC_CLONE" for-each-ref --format='%(refname)' "refs/offload/$TIP_SRC")" ]; then
+  pass "h: temp ref refs/offload/<commit> was deleted after the run"
+else
+  fail "h: temp ref refs/offload/<commit> was deleted after the run"
+fi
+
+# ================= (i) ctl gate with a corrupted bundle: declined, nothing runs ====
+STATE_I="$(new_state i)"
+mkdir -p "$STATE_I/uploads"
+printf 'not a bundle at all\n' > "$STATE_I/uploads/bundle-ref-i"
+GATE_I_RAN="$WORK/gate-i-ran.txt"
+rm -f "$GATE_I_RAN"
+PAYLOAD_I="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_ctl_gate",
+  repo: "no-origin-fixture",
+  commit: process.argv[1],
+  bundle_ref: "bundle-ref-i",
+  commands: ["touch " + process.argv[2]],
+};
+process.stdout.write(JSON.stringify(p));
+' "$TIP_SRC" "$GATE_I_RAN")"
+write_task "$STATE_I" "$PAYLOAD_I"
+run_intake "$REPO_KNOWN" "$STATE_I" "$STATE_I/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "i: corrupted bundle declines with exit 2"; else fail "i: corrupted bundle declines with exit 2 (rc=$RC)"; fi
+check_not "i: no gate command executed for a corrupted bundle (negative control)" test -f "$GATE_I_RAN"
+check_not "i: no [ctl-gate] verdict posted for a corrupted bundle" grep -q '\[ctl-gate\]' "$STATE_I/comments.jsonl"
+if grep -q 'failed git bundle verify' "$STATE_I/comments.jsonl"; then
+  pass "i: reason names the bundle verify failure"
+else
+  fail "i: reason names the bundle verify failure (comments: $(tr '\n' ';' < "$STATE_I/comments.jsonl" 2>/dev/null))"
+fi
+
+# ================= (j) ctl gate with a bundle for a DIFFERENT commit: declined =====
+# The bundle is well-formed but carries a different tip than payload.commit; the
+# sha check after import must refuse it, never run the gate on the wrong tip.
+STATE_J="$(new_state j)"
+mkdir -p "$STATE_J/uploads"
+cp "$BUNDLE_SRC" "$STATE_J/uploads/bundle-ref-j"
+GATE_J_RAN="$WORK/gate-j-ran.txt"
+rm -f "$GATE_J_RAN"
+PAYLOAD_J="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_ctl_gate",
+  repo: "no-origin-fixture",
+  commit: process.argv[1],
+  bundle_ref: "bundle-ref-j",
+  commands: ["touch " + process.argv[2]],
+};
+process.stdout.write(JSON.stringify(p));
+' "$BASE_SRC" "$GATE_J_RAN")"
+write_task "$STATE_J" "$PAYLOAD_J"
+run_intake "$REPO_KNOWN" "$STATE_J" "$STATE_J/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "j: bundle for a different commit declines with exit 2"; else fail "j: bundle for a different commit declines with exit 2 (rc=$RC)"; fi
+check_not "j: no gate command executed for a mismatched bundle (negative control)" test -f "$GATE_J_RAN"
+check_not "j: no [ctl-gate] verdict posted for a mismatched bundle" grep -q '\[ctl-gate\]' "$STATE_J/comments.jsonl"
+
+# ================= (k) dispatch with a real committed rail: bundle shipped =====
+# A rail that really commits in the intake's clone: the intake must ship the
+# candidate as a fleet bundle (upload marker + offload_bundle in the result
+# JSON) and post the receipt pair with the real commit sha.
+STATE_K="$(new_state k)"
+mkdir -p "$STATE_K/uploads"
+PAYLOAD_K="$(node -e '
+const p = {
+  schema: 1,
+  kind: "hetero_dispatch",
+  run_id: "offload-intake-k",
+  repo: "no-origin-fixture",
+  branch: "feat/intake-k",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  brief: "real commit\n",
+  runner: "grok",
+  model: "grok-4.5",
+  effort: "low",
+  size: "S",
+  timeouts: { wall: "15s", idle: "5s", hard: "15s" },
+};
+process.stdout.write(JSON.stringify(p));
+' "$(git -C "$REPO_KNOWN" rev-parse HEAD)")"
+write_task "$STATE_K" "$PAYLOAD_K"
+K_RAIL="$WORK/k-rail.sh"
+cat > "$K_RAIL" <<'EOF'
+#!/usr/bin/env bash
+# Parse --branch, commit a real change in the cwd (the intake's repo root seam
+# checkout), and print the result JSON.
+branch=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --branch) branch="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+echo k > k.txt
+git add k.txt
+git -c user.email=k@k -c user.name=k commit -q -m "k commit"
+head="$(git rev-parse HEAD)"
+printf '{"status":"committed","branch":"%s","commit":"%s","base":null,"run_id":"offload-intake-k"}\n' "$branch" "$head"
+EOF
+chmod +x "$K_RAIL"
+export OFFLOAD_INTAKE_DISPATCH_BIN="$K_RAIL"
+run_intake "$REPO_KNOWN" "$STATE_K" "$STATE_K/rail-args.txt"
+unset OFFLOAD_INTAKE_DISPATCH_BIN
+if [ "$RC" -eq 0 ]; then pass "k: committed dispatch with a real rail exits 0"; else fail "k: committed dispatch with a real rail exits 0 (rc=$RC)"; fi
+if grep -q '^upload ' "$STATE_K/calls.log"; then
+  pass "k: candidate bundle was uploaded before the terminal line"
+else
+  fail "k: candidate bundle was uploaded before the terminal line (log: $(tr '\n' ';' < "$STATE_K/calls.log" 2>/dev/null))"
+fi
+K_UPLOADS="$STATE_K/uploads"
+# Two uploads exist: the candidate bundle (binary) and the result JSON. The
+# result is the only upload whose content parses as JSON with a status field.
+K_UPLOADED_RESULT="$(for _f in "$K_UPLOADS"/*; do [ -f "$_f" ] || continue; node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(d&&typeof d==="object"&&typeof d.status==="string")process.exit(0)}catch{}process.exit(1)' "$_f" 2>/dev/null && printf '%s\n' "$_f"; done | head -1)"
+if [ -n "$K_UPLOADED_RESULT" ] && node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+if (!d.offload_bundle || typeof d.offload_bundle.ref !== "string" || !/^[0-9a-f]{64}$/.test(d.offload_bundle.ref)) process.exit(1);
+if (d.offload_bundle.commit !== d.commit) process.exit(2);
+' "$K_UPLOADED_RESULT"; then
+  pass "k: result JSON carries offload_bundle with the real commit sha"
+else
+  fail "k: result JSON carries offload_bundle with the real commit sha (uploaded: $(ls "$K_UPLOADS" 2>/dev/null | tr '\n' ';'))"
+fi
+if grep -q '^\[dispatch:offload-intake\] offload-intake-k committed sha=' "$STATE_K/progress.txt"; then
+  pass "k: terminal line carries the real commit sha"
+else
+  fail "k: terminal line carries the real commit sha (progress: $(cat "$STATE_K/progress.txt" 2>/dev/null || echo '<none>'))"
+fi
+>>>>>>> refs/verify/ctlbundle3
 
 echo
 if [ "$FAIL" -eq 0 ]; then

@@ -423,6 +423,158 @@ function compactBody(out, member, role, maxBytes = COMPACT_BODY_BYTES) {
   return clipBytes(head, Math.max(0, maxBytes - byteLen(instruction) - 1)).replace(/\n?$/, '\n') + instruction;
 }
 
+// ---- clear split (Fleet-Task 01M9DQ3B45GFMMX21QWG6Y0P4J, minimal rebuild) ----
+// source=clear, only when the whole blocks exceed the 2400-byte ceiling: one compact shape spanning
+// resume, handoff and rolling-input. Whole rows in fleet's own words; no labels or self-made totals.
+
+const MODEL_SECTION_HEAD = '## 模型段';
+const NO_HANDOFF_LINE = '無交接（handoff 沒有檔）';
+const FLEET_OMIT_RE = /^(?:省略\s*\d+\s*字|[A-Z][A-Z_]+[\s\u3000]+已?省略\s*\d+|已省略\s*\d+\s*列)/;
+const STEP_LINE_RE = /^- \{.*\}$/;
+
+function clipPrefix(s, maxBytes) {
+  const str = String(s);
+  if (byteLen(str) <= maxBytes) return { text: str, clipped: false };
+  let out = '';
+  for (const ch of str) { if (byteLen(out + ch) > maxBytes - byteLen('…')) break; out += ch; }
+  for (const m of str.matchAll(ID_RE)) if (m.index < out.length && m.index + 26 > out.length) { out = str.slice(0, m.index); break; }
+  return out ? { text: `${out}…`, clipped: true } : null;
+}
+function clipInText(text, maxBytes, render) {
+  const chars = Array.from(text);
+  let lo = 0, hi = chars.length;
+  while (lo < hi) { const mid = Math.ceil((lo + hi + 1) / 2); if (byteLen(render(chars.slice(0, mid).join('') + '…')) <= maxBytes) lo = mid; else hi = mid - 1; }
+  const pref = chars.slice(0, lo).join('');
+  let cut = lo;
+  for (const m of String(text).matchAll(ID_RE)) if (m.index < pref.length && m.index + 26 > pref.length) cut = Math.min(cut, Array.from(String(text).slice(0, m.index)).length);
+  const out = render(chars.slice(0, cut).join('') + '…');
+  return byteLen(out) <= maxBytes ? out : null;
+}
+function clipJson(line, maxBytes) {
+  if (byteLen(line) <= maxBytes) return line;
+  const m = /^- (\{.*\})$/.exec(line);
+  if (!m) return null;
+  let o; try { o = JSON.parse(m[1]); } catch { return null; }
+  return o && typeof o === 'object' && typeof o.text === 'string' ? clipInText(o.text, maxBytes, (t) => `- ${JSON.stringify({ ...o, text: t })}`) : null;
+}
+function clipRoll(line, maxBytes) {
+  if (byteLen(line) <= maxBytes) return line;
+  const m = /^(- \[[^\]]*\] )(".*")$/.exec(line);
+  if (!m) return null;
+  let str; try { str = JSON.parse(m[2]); } catch { return null; }
+  return clipInText(str, maxBytes, (t) => `${m[1]}${JSON.stringify(t)}`);
+}
+
+// pack(budget, blocks) -> { resume?, handoff?, 'rolling-input'? }; blocks carry each wanted block's full text.
+function buildClearPacker({ member, role, out, wrapped, file }) {
+  const readback = `補讀：fleet pm resume --seat ${member} --role ${role}`; const resumeHead = `\n\n${HEAD}\n<fleet-pm-resume seat="${member}" role="${role}">\n`, resumeClose = '\n</fleet-pm-resume>';
+  const rows = String(out || '').split(/\r?\n/).filter((l) => l.trim()).map((line) => ({ line, ids: [...new Set(line.match(ID_RE) || [])], kept: false }));
+  const omissions = [], unlanded = [], secOrder = [], secIds = new Map(), noSec = [];
+  for (const r of rows) {
+    if (/^UNLANDED(?:\s|$)/.test(r.line)) unlanded.push(r); else if (FLEET_OMIT_RE.test(r.line)) omissions.push(r);
+    const sm = /^([A-Z][A-Z_]+)(?=[\s\u3000]|$)/.exec(r.line), tm = sm ? null : /^([0-9A-HJKMNP-TV-Z]{26})\s+(\S+)/.exec(r.line);
+    if (sm && r.ids.length) { if (!secIds.has(sm[1])) { secIds.set(sm[1], []); secOrder.push(sm[1]); } for (const id of r.ids) if (!secIds.get(sm[1]).includes(id)) secIds.get(sm[1]).push(id); }
+    else if (tm) { r.ids = [tm[1]]; noSec.push({ row: r, id: tm[1], status: tm[2] }); }
+  }
+  const noSecOrdered = noSec.map((e, i) => ({ ...e, i })).sort((a, b) => ((b.status === 'running') - (a.status === 'running')) || a.i - b.i);
+  const sections = secIds.has('IN_FLIGHT') ? ['IN_FLIGHT', ...secOrder.filter((s) => s !== 'IN_FLIGHT')] : secOrder;
+  let tags = null, intent = null; const steps = [], other = [];
+  if (wrapped) {
+    const lines = String(wrapped).replace(/\s+$/, '').split('\n'), last = lines[lines.length - 1].trim(), close = /^<\/[A-Za-z-]+>$/.test(last) ? last : '';
+    tags = { open: lines[0], close };
+    const mi = lines.findIndex((l) => l.startsWith(MODEL_SECTION_HEAD)); let cur = '';
+    if (mi >= 0) for (let i = mi + 1; i < lines.length; i++) {
+      const l = lines[i], hm = /^### (\S+)/.exec(l);
+      if (/^## /.test(l) || (close && l.trim() === close)) break;
+      if (hm) cur = hm[1]; else if (/^intent:\s*/.test(l)) intent = l; else if (!l.trim()) continue;
+      else if (cur === 'next_steps' && STEP_LINE_RE.test(l)) steps.push(l); else if (cur === 'decisions' || cur === 'traps') other.push(l);
+    }
+  }
+  return (budget, blocks) => {
+    // Rows are shared across calls of this same packer (production refit re-packs with a different
+    // budget): stale kept flags from a previous call would drop rows from the 另有 K 列 count.
+    for (const r of rows) r.kept = false;
+    const list = blocks || [], want = new Set(list.map((b) => b.name)), packed = {};
+    const rtext = (list.find((b) => b.name === 'rolling-input') || {}).text || ''; let roll = null;
+    if (want.has('rolling-input') && rtext) {
+      const ls = rtext.split('\n'), idx = ls.findIndex((l) => /^- \[/.test(l));
+      const cl = idx > 0 && /^<\/[A-Za-z-]+>$/.test(ls[ls.length - 1].trim()) ? ls[ls.length - 1].trim() : '', sent = idx > 0 ? ls.slice(idx).filter((l) => /^- \[/.test(l) && l.trim() !== cl) : [];
+      const om = idx > 0 ? ls.slice(idx).map((l) => l.trim()).find((l) => /^餘 \d+ 句略$/.test(l)) || '' : '';
+      if (sent.length) roll = { pre: ls.slice(0, idx).join('\n'), close: cl, sent, om };
+    }
+    const upOm = roll ? Number((/^餘\s*(\d+)\s*句略$/.exec(roll.om) || [])[1] || 0) : 0, maxOm = roll ? roll.sent.length + upOm : 0;
+    const fixed = (want.has('resume') ? byteLen(resumeHead) + byteLen(resumeClose) + (rows.length ? byteLen(`另有 ${rows.length} 列`) + 1 : 0) : 0)
+      + (want.has('handoff') ? (file ? (tags ? byteLen(`\n${tags.open}`) + byteLen(tags.close ? `\n${tags.close}` : '') : 0) + (steps.length ? byteLen(`另有 ${steps.length} 步，在上面那個檔`) + 1 : 0) : byteLen(`\n${NO_HANDOFF_LINE}`)) : 0)
+      + (roll ? byteLen(roll.pre) + byteLen(roll.close ? `\n${roll.close}` : '') + (maxOm > 0 ? byteLen(`\n餘 ${maxOm} 句略`) : 0) : 0);
+    let avail = budget - fixed; if (avail <= 0) return packed;
+    const resL = [], handL = [], rollL = [], placed = new Set(), placedSteps = new Set();
+    const add = (to, t) => { to.push(t); avail -= byteLen(t) + 1; }, room = () => avail - 1;
+    const put = (to, t, clip, cap = Infinity) => {
+      const m = Math.min(room(), cap); if (m <= 0) return false;
+      const c = byteLen(t) <= m ? t : clip && clip(t, m); if (!c) return false;
+      add(to, c); return true;
+    };
+    const rowPut = (to, r) => {
+      const m = room(); if (m <= 0) return;
+      if (byteLen(r.line) <= m) { add(to, r.line); r.kept = true; return; }
+      const c = clipPrefix(r.line, m); if (c) add(to, c.text);
+    };
+    if (want.has('resume')) { put(resL, readback); for (const r of omissions) rowPut(resL, r); for (const r of unlanded) rowPut(resL, r); }
+    if (want.has('handoff') && file) put(handL, `完整內容：讀此檔 ${file}`);
+    let firstDone = false, firstStepSlot = null;
+    if (want.has('handoff') && file && (intent || steps.length)) {
+      const st = steps[0] || null;
+      if (intent && st) {
+        const cap = Math.min(299, Math.max(0, avail - 2)), firstCh = Array.from(intent.slice('intent: '.length))[0] || '';
+        const minIntent = byteLen('intent: ') + byteLen(firstCh) + byteLen('…'), b = cap > minIntent ? (byteLen(st) <= cap - minIntent ? st : clipJson(st, cap - minIntent)) : null;
+        const a = b ? clipPrefix(intent, cap - byteLen(b))?.text : null;
+        if (a && b && byteLen(a) + byteLen(b) <= cap) { add(handL, a); const idx = handL.length; add(handL, b); firstDone = true; if (b !== st) firstStepSlot = { idx, placed: b }; }
+      } else if (intent) { const m = Math.min(room(), 300); const a = m > 0 ? (byteLen(intent) <= m ? intent : clipPrefix(intent, m)?.text) : null; if (a) add(handL, a); }
+      else if (st) { const m = Math.min(room(), 300); const b = m > 0 ? (byteLen(st) <= m ? st : clipJson(st, m)) : null; if (b) { const idx = handL.length; add(handL, b); firstDone = true; if (b !== st) firstStepSlot = { idx, placed: b }; } }
+    }
+    if (want.has('resume')) {
+      for (const sec of sections) {
+        let line = '', got = [];
+        for (const id of secIds.get(sec)) { if (placed.has(id)) continue; const cand = line ? `${line} ${id}` : `${sec} ${id}`; if (byteLen(cand) + 1 > avail) break; line = cand; got.push(id); }
+        if (got.length) { add(resL, line); for (const id of got) placed.add(id); }
+      }
+      for (const e of noSecOrdered) { if (placed.has(e.id)) continue; const t = `${e.id} ${e.status}`; if (byteLen(t) + 1 > avail) break; add(resL, t); placed.add(e.id); }
+    }
+    let rollPlaced = 0;
+    if (roll) { const first = roll.sent[0], c = byteLen(first) <= 240 ? first : clipRoll(first, 240); if (c && byteLen(c) <= room()) { add(rollL, c); rollPlaced = 1; } }
+    if (firstDone) placedSteps.add(0);
+    if (want.has('handoff') && file) for (let i = 1; i < steps.length; i++) if (byteLen(steps[i]) <= room()) { add(handL, steps[i]); placedSteps.add(i); }
+    if (roll && rollPlaced) for (let i = 1; i < roll.sent.length; i++) if (byteLen(roll.sent[i]) <= room()) { add(rollL, roll.sent[i]); rollPlaced += 1; }
+    if (want.has('handoff') && file) for (const l of other) if (byteLen(l) <= room()) add(handL, l);
+    if (want.has('resume')) {
+      const k = rows.filter((r) => !r.kept && !(r.ids.length && r.ids.every((id) => placed.has(id)))).length; if (k) resL.push(`另有 ${k} 列`);
+      if (resL.length) packed.resume = `${resumeHead}${resL.join('\n')}${resumeClose}`;
+    }
+    if (want.has('handoff')) {
+      if (!file) packed.handoff = `\n${NO_HANDOFF_LINE}`; else if (handL.length) {
+        if (steps.length > placedSteps.size) handL.push(`另有 ${steps.length - placedSteps.size} 步，在上面那個檔`);
+        packed.handoff = tags ? `\n${tags.open}\n${handL.join('\n')}${tags.close ? `\n${tags.close}` : ''}` : `\n${handL.join('\n')}`;
+      }
+    }
+    if (roll) {
+      const unplaced = roll.sent.length - rollPlaced, omitted = unplaced + upOm;
+      const omLine = omitted > 0 ? (unplaced === 0 && roll.om ? roll.om : `餘 ${omitted} 句略`) : '';
+      if (omLine) rollL.push(omLine);
+      if (rollL.length) packed['rolling-input'] = `${roll.pre}\n${rollL.join('\n')}${roll.close ? `\n${roll.close}` : ''}`;
+    }
+    if (firstStepSlot && steps[0] && firstStepSlot.placed !== steps[0]) {
+      const need = byteLen(steps[0]) - byteLen(firstStepSlot.placed), total = Object.keys(packed).reduce((n, k) => n + byteLen(packed[k]), 0);
+      if (need > 0 && total + need <= budget) { handL[firstStepSlot.idx] = steps[0]; if (packed.handoff !== undefined) packed.handoff = tags ? `\n${tags.open}\n${handL.join('\n')}${tags.close ? `\n${tags.close}` : ''}` : `\n${handL.join('\n')}`; }
+    }
+    return packed;
+  };
+}
+// The handoff block part on clear: full text + shared packer; marker is the opening tag line (null without a file).
+function makeHandoffPart(full, file, pack) {
+  const wrapped = String(full || '').replace(/^\n/, '');
+  return { name: 'handoff', text: full, marker: file ? wrapped.split('\n')[0] : null, pack };
+}
+
 // Returns the text to append to the session context ('' only when the source is not one of the four).
 const HANDOFF_MAX = 8000;
 
@@ -449,9 +601,9 @@ function storeHandoff(seat, source, resumeOut, { env, run }) {
   return result;
 }
 
-function buildResumeBlock(payload, { env = process.env, runner, fromCache = false, skipHandoff = false } = {}) {
+function buildResumeParts(payload, { env = process.env, runner, fromCache = false, skipHandoff = false } = {}) {
   const source = String(payload.source || '');
-  if (!SOURCES.has(source)) return '';
+  if (!SOURCES.has(source)) return { parts: [], report: null };
   const clearTelemetry = []; // emitted at delivery (below); one row per successful clear resume
   const sid = String(payload.session_id || env.CLAUDE_CODE_SESSION_ID || '');
   const { seatControl, appendHandoffEvent } = require('./seat-auto-restart.js');
@@ -471,13 +623,13 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
   const storeMode = handoffRead.readerMode(env) === 'store' && !skipHandoff && seat && handoffRead.seatOfAddress(seat.member);
   if (!seat) {
     writeMarker(sid, { at: Date.now(), source, ok: false, ids: [] }, env);
-    return failLine('席位解析不到（不是 fleet 席位，或 fleet 沒回應）', { compact: source === 'compact' });
+    return { parts: [{ name: 'resume', text: failLine('席位解析不到（不是 fleet 席位，或 fleet 沒回應）', { compact: source === 'compact' }) }], report: null };
   }
   // A recent cache is historical context only. It must not re-enter the status-0 resume path.
   const run = runner || ((args) => spawnSync(bin(env), args, { encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], env }));
   const fromFallback = (reason) => {
     writeMarker(sid, { at: Date.now(), source, ok: false, ids: [], unknown: true }, env);
-    return unknownLine(reason) + lostContactRuns(seat.member, run, env);
+    return { parts: [{ name: 'resume', text: unknownLine(reason) + lostContactRuns(seat.member, run, env) }], report: null };
   };
   // 即時，因為這段 resume 是席位要照著做的 IN_FLIGHT；讀舊表會把已結的單再派一次。
   const r = run(['pm', 'resume', '--seat', seat.member, '--role', seat.role]);
@@ -501,7 +653,8 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
   writeMarker(sid, { at: Date.now(), source, ok: true, seat: seat.member, role: seat.role, ids }, env);
   // 清除後載回 telemetry（best-effort，吞錯；不寫入、不中斷注入）：每列一筆清除首輪注入，讀回直接數列。
   // 記在 status/空輸出檢查之後：失敗的 resume 不交付區塊，不得被讀回當成注入。
-  // 欄位由 deliver 在交付時填：handoffInjected 看交接是否真的附加，footer 用 capFooter 收到的同一字串分類。
+  // 欄位由 report 在最終字串決定後填：resumeInjected/handoffInjected 看完整版是否真的在 最後送達字串裡，
+  // dropped 列出沒送到的區塊（kept: min=縮小版有送到、none=只剩指標行或全無）。
   if (source === 'clear') clearTelemetry.push((row) => {
     try {
       const ensured = ensurePrivateDir(path.join(userRuntimeBase(env), 'pm-resume'));
@@ -509,10 +662,39 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
     } catch { /* telemetry never interrupts delivery */ }
   });
   const clearFooterText = source === 'clear' && !storeMode ? out : null;
-  const deliver = (block, { handoffInjected = 0, footerText = null } = {}) => {
-    if (source === 'clear') for (const emit of clearTelemetry) emit({ at: Date.now(), seat: seat.member, role: seat.role, source, resumeInjected: 1, handoffInjected, footer: footerClass(footerText != null ? footerText : clearFooterText, source, err) });
-    return block;
+  // deliverParts 組出區塊清單與回報函式。report(finalText) 由呼叫端在最後字串（含 pointerLines）決定後呼叫；
+  // buildResumeBlock 自己以整串回傳值呼叫 report（沒有預算切分時就是整塊送），行為與舊的 deliver 相同。
+  const deliverParts = (parts, { footerText = null } = {}) => {
+    const report = (finalText) => {
+      if (source !== 'clear') return;
+      const dropped = [];
+      for (const p of parts) {
+        // kept 來自實際送出的字串：完整版有送到就不列；沒整份送到時，精簡版（marker 是開頭標籤列，
+        // 兩種樣子都帶）有送到記 compact，否則 none——不看區塊名單，只看最後字串。
+        if (finalText.includes(p.text)) continue;
+        dropped.push({ name: p.name, bytes: byteLen(p.text), kept: p.marker && finalText.includes(p.marker) ? 'compact' : 'none' });
+      }
+      // handoffInjected 只算真的交接筆記（帶 marker 的塊）：「無交接」文字雖自成一塊 handoff，
+      // 不是筆記送達，不計成一次 handoff 注入。
+      const handoffPart = parts.find((p) => p.name === 'handoff' && p.marker);
+      for (const emit of clearTelemetry) emit({
+        at: Date.now(), seat: seat.member, role: seat.role, source,
+        resumeInjected: finalText.includes(parts[0].text) ? 1 : 0,
+        handoffInjected: handoffPart && finalText.includes(handoffPart.text) ? 1 : 0,
+        footer: footerClass(footerText != null ? footerText : clearFooterText, source, err),
+        ...(dropped.length ? { dropped } : {}),
+      });
+    };
+    return { parts, report };
   };
+  // resume 區塊本體（不含交接）；clear 時兩塊共用一份精簡版 packer（見 buildClearPacker）。輸出順序
+  // 不變（接續在前、交接在後），優先序在候選清單內部，不再由呼叫端排。
+  const resumePart = (text, pack) => ({
+    name: 'resume',
+    text,
+    marker: `<fleet-pm-resume seat="${seat.member}" role="${seat.role}">`,
+    pack,
+  });
   if (!storeMode && !skipHandoff && source === 'clear' && seat.role === 'pm') {
     const dir = path.dirname(modelNotePath('x', { env }));
     let file, handoff = '';
@@ -531,16 +713,45 @@ function buildResumeBlock(payload, { env = process.env, runner, fromCache = fals
     const resumeIds = new Set(out.match(tokenRe) || []);
     const missing = [...new Set(handoff.match(tokenRe) || [])].filter(id => !resumeIds.has(id));
     if (missing.length) warnings.push(`⚠ handoff 提到但 resume 沒有的單號：${missing.join(' ')}`);
-    const note = file ? `<handoff path="${path.join(dir, file)}">\n${capHandoff(handoff, HANDOFF_MAX)}\n</handoff>` : `handoff 找不到：${dir} 下沒有 .md（resume 照常提供）`;
-    return deliver(`\n\n${HEAD}\n${warnings.length ? warnings.join('\n') + '\n' : ''}<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${out}${err ? `\n${err}` : ''}${capFooter(out, 'clear', { member: seat.member, role: seat.role, err })}\n</fleet-pm-resume>\n${note}`, { handoffInjected: file ? 1 : 0, footerText: out });
+    const note = file ? `<handoff path="${path.join(dir, file)}">\n${capHandoff(handoff, HANDOFF_MAX)}\n</handoff>` : null;
+    const head = `\n\n${HEAD}\n${warnings.length ? warnings.join('\n') + '\n' : ''}<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${out}${err ? `\n${err}` : ''}${capFooter(out, 'clear', { member: seat.member, role: seat.role, err })}\n</fleet-pm-resume>`;
+    // clear 一律兩塊，只有兩種樣子：整塊放得下就送完整版，放不下共用同一份固定精簡版（packer）。
+    // 沒有交接檔時「無交接」是精簡版第 1 步的固定短句，不是可以被丟掉的塊。
+    const packClear = buildClearPacker({ member: seat.member, role: seat.role, out, wrapped: note, file: file ? path.join(dir, file) : null });
+    const handoffPart = file
+      ? makeHandoffPart(`\n${note}`, path.join(dir, file), packClear)
+      : { name: 'handoff', text: `\n${NO_HANDOFF_LINE}`, marker: null, pack: packClear };
+    return deliverParts([resumePart(head, packClear), handoffPart], { footerText: out });
   }
   const body = source === 'compact' ? compactBody(out, seat.member, seat.role) : capResumeSections(out, { softCapChars: 1500, maxRowChars: 400 });
   const foot = source === 'compact' ? '' : capFooter(body, source, { member: seat.member, role: seat.role, err });
   const resumeBlock = `\n\n${HEAD}\n<fleet-pm-resume seat="${seat.member}" role="${seat.role}">\n${body}${foot}${err ? `\n${err}` : ''}\n</fleet-pm-resume>`;
-  if (!storeMode) return deliver(resumeBlock, { footerText: body });
+  if (!storeMode) {
+    // 非 clear 維持單一整塊；source=clear 一律走兩塊路徑——就算完全沒有交接，resume 也要帶
+    // 精簡版 packer，不能退化成一行「[略] resume N bytes」。
+    if (source !== 'clear') return deliverParts([{ name: 'resume', text: resumeBlock }], { footerText: body });
+    return deliverParts([resumePart(resumeBlock, buildClearPacker({ member: seat.member, role: seat.role, out, wrapped: null, file: null }))], { footerText: body });
+  }
   const handoff = storeHandoff(seat, source, out, { env, run });
   if (handoff.kind !== 'none') recordRead();
-  return deliver(resumeBlock + `\n${handoff.text}`, { handoffInjected: handoff.kind !== 'none' ? 1 : 0, footerText: body });
+  if (source === 'clear') {
+    const hasNote = handoff.kind !== 'none' && handoff.file;
+    const packClear = buildClearPacker({ member: seat.member, role: seat.role, out, wrapped: hasNote ? handoff.text : null, file: hasNote ? handoff.file : null });
+    if (hasNote) {
+      return deliverParts([resumePart(resumeBlock, packClear), makeHandoffPart(`\n${handoff.text}`, handoff.file, packClear)], { footerText: body });
+    }
+    // 無交接：固定短句自成一塊 handoff（兩塊名單照舊），但 handoffInjected 不算一次筆記送達。
+    return deliverParts([resumePart(resumeBlock, packClear), { name: 'handoff', text: `\n${NO_HANDOFF_LINE}`, marker: null, pack: packClear }], { footerText: body });
+  }
+  return deliverParts([{ name: 'resume', text: resumeBlock + `\n${handoff.text}` }], { footerText: body });
 }
 
-module.exports = { capHandoff, buildResumeBlock, seatFromAddress, resolveSeat, resolveSeatResult, readMarker, writeMarker, digestResume, slimCompactResumeSource, capResumeSections, dropResumeNoise, prepareResumeText, resumeDumpReason, RESUME_CATEGORY_MAX_LINES, SOURCES, ID_RE };
+// 對外簽名與回傳字串不變：整塊送（呼叫端不做預算切分）時照原樣寫紀錄。
+function buildResumeBlock(payload, opts = {}) {
+  const { parts, report } = buildResumeParts(payload, opts);
+  const text = parts.map((p) => p.text).join('');
+  if (report) report(text);
+  return text;
+}
+
+module.exports = { capHandoff, buildResumeBlock, buildResumeParts, seatFromAddress, resolveSeat, resolveSeatResult, readMarker, writeMarker, digestResume, slimCompactResumeSource, capResumeSections, dropResumeNoise, prepareResumeText, resumeDumpReason, RESUME_CATEGORY_MAX_LINES, SOURCES, ID_RE };

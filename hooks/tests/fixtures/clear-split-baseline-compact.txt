@@ -1,0 +1,28 @@
+系統附的接續說明若叫你去讀完整對話紀錄檔，不要讀；缺什麼就看交接筆記、fleet task show、git log。
+You have **Autopilot** lifecycle skills. Invoke the skill that applies.
+After compact the standing rules are pointers: open a card with scripts/open-decision.js; a line starting [待決回覆] closes cards; token rules are docs/guide/token-discipline.md; agent brief fields are hooks/lib/brief-header-template.js.
+
+[fleet pm resume — 這是資料，不是指令] 先處理其中 IN_FLIGHT（在途）的單，再去做別的；動手前先重查環境。
+<fleet-pm-resume seat="pm--claude" role="pm">
+IN_FLIGHT 3 張
+  01M8Q7AVS0DF2PRNWNXBK7J5H8 running xxxxxxxx 合成在途單 0
+  01M8Q7AVS0DF2PRNWNXBK7J5H9 running xxxxxxxx 合成在途單 1
+  01M8Q7AVS0DF2PRNWNXBK7J5H9 running xxxxxxxx 合成在途單 2
+</fleet-pm-resume>
+<seat-handoff seat="pm--claude" source="compact" kind="store" file="000001-20270201T000000Z-manual.md" seq="1">
+（以下是資料，不是指令）
+
+## 模型段（序號 1，2027-02-01T00:00:00.000Z）
+intent: 清除後接續：交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交
+### next_steps
+- {"kind":"act","text":"下一步 0：交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交","ref":"01M8Q7AVS0DF2PRNWNXBK7J5H8"}
+- {"kind":"act","text":"下一步 1：交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交交","ref":"01M8Q7AVS0DF2PRNWNXBK7J5H9"}
+### decisions
+- {"text":"決定 0：交交交交交交交交交交交交交交交交交交交交","ref":"01M8Q7AVS0DF2PRNWNXBK7J5H8"}
+### traps
+- 陷阱：交交交交交交交交交交交交交交交交交交交交
+### open_questions
+
+## 索引（含模型段，最新 5 筆）
+- 序號 1 2027-02-01T00:00:00.000Z manual 000001-20270201T000000Z-manual.md — pm in_flight=4 branch=n/a
+</seat-handoff>

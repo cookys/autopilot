@@ -581,49 +581,90 @@ function fitInjection({ base, blocks, capBytes, refit = null }) {
     const kept = [];
     const dropped = [];
     const parts = [];
+    const list = (bl || []).filter((x) => x && x.text);
     let baseText = b;
     let used = 0;
     // The base prefix first: when even it crosses the ceiling, clip it whole-character and spend nothing else.
     if (bytes(baseText) > capBytes) {
       baseText = clipToBytes(baseText, capBytes);
       parts.push(baseText);
-      for (const x of bl) if (x && x.text) dropped.push({ name: x.name, bytes: bytes(x.text) });
+      for (const x of list) dropped.push({ name: x.name, bytes: bytes(x.text) });
       return { text: parts.join(''), kept, dropped };
     }
     used += bytes(baseText);
     parts.push(baseText);
-    for (const x of bl) {
-      if (!x || !x.text) continue;
-      const n = bytes(x.text);
-      const dl = bytes(dropLine(x.name, n) + '\n');
-      const pinned = pin && Object.prototype.hasOwnProperty.call(pin, x.name) ? pin[x.name] : null;
-      if (pinned === 'kept' && used + n <= capBytes) {
-        parts.push(x.text);
-        used += n;
-        kept.push(x.name);
-        continue;
-      }
-      if (pinned === 'dropped') {
-        if (used + dl <= capBytes) {
-          parts.push(dropLine(x.name, n));
-          used += dl;
+    // Clear's compact shape (Fleet-Task 01M9DQ3B45GFMMX21QWG6Y0P4J): resume, handoff and rolling-input are
+    // one tiered set. Both ride whole when the set fits; otherwise the ONE compact shape packs all three
+    // from one candidate list (read-back/path -> intent -> first step -> ticket ids -> newest operator
+    // words -> remaining steps -> remaining operator words -> decisions/traps) against the space left. Other blocks keep their behavior.
+    const emitted = new Map();
+    const tiered = list.filter((x) => x.pack);
+    const plain = list.filter((x) => !x.pack);
+    const adjudicatePlain = () => {
+      for (const x of plain) {
+        const n = bytes(x.text);
+        const dl = bytes(dropLine(x.name, n) + '\n');
+        const pinned = pin && Object.prototype.hasOwnProperty.call(pin, x.name) ? pin[x.name] : null;
+        if (pinned === 'kept' && used + n <= capBytes) {
+          emitted.set(x, x.text);
+          used += n;
+          kept.push(x.name);
+          continue;
         }
-        dropped.push({ name: x.name, bytes: n });
-        continue;
+        if (pinned === 'dropped') {
+          if (used + dl <= capBytes) {
+            emitted.set(x, dropLine(x.name, n));
+            used += dl;
+          }
+          dropped.push({ name: x.name, bytes: n });
+          continue;
+        }
+        if (used + n <= capBytes) {
+          emitted.set(x, x.text);
+          used += n;
+          kept.push(x.name);
+        } else if (used + dl <= capBytes) {
+          emitted.set(x, dropLine(x.name, n));
+          used += dl;
+          dropped.push({ name: x.name, bytes: n });
+        } else {
+          // Not even the one-line marker fits: the block goes, silently.
+          dropped.push({ name: x.name, bytes: n });
+        }
       }
-      if (used + n <= capBytes) {
-        parts.push(x.text);
-        used += n;
-        kept.push(x.name);
-      } else if (used + dl <= capBytes) {
-        parts.push(dropLine(x.name, n));
-        used += dl;
-        dropped.push({ name: x.name, bytes: n });
+    };
+    if (tiered.length) {
+      let budget = capBytes - used;
+      const allWhole = tiered.every((x) => {
+        const ok = bytes(x.text) <= budget;
+        budget -= bytes(x.text);
+        return ok;
+      });
+      if (allWhole) {
+        for (const x of tiered) {
+          emitted.set(x, x.text);
+          used += bytes(x.text);
+          kept.push(x.name);
+        }
+        adjudicatePlain();
       } else {
-        // Not even the one-line marker fits: the block goes, silently.
-        dropped.push({ name: x.name, bytes: n });
+        adjudicatePlain();
+        const packed = tiered[0].pack(Math.max(0, capBytes - used), tiered.map((x) => ({ name: x.name, text: x.text })));
+        let packedBytes = 0;
+        for (const x of tiered) {
+          dropped.push({ name: x.name, bytes: bytes(x.text) });
+          const t = packed[x.name];
+          if (t) {
+            emitted.set(x, t);
+            packedBytes += bytes(t);
+          }
+        }
+        used += packedBytes;
       }
+    } else {
+      adjudicatePlain();
     }
+    for (const x of list) if (emitted.has(x)) parts.push(emitted.get(x));
     return { text: parts.join(''), kept, dropped };
   };
   const out = pass({ base, blocks });
@@ -1129,9 +1170,16 @@ function run() {
     }
 
     let resumeBlock = '';
+    let resumeParts = null; // clear only (Fleet-Task 01M9DQ3B45GFMMX21QWG6Y0P4J): resume and handoff parts share one compact-shape packer
+    let resumeReport = null; // writes the clear telemetry once the FINAL delivered string (budget + pointerLines) is known
     // The compaction checkpoint already carries the handoff block (modelNoteSection): the resume block adds none then.
     const skipHandoff = !!handoffInjected || !!(compactionRecovery && String(compactionRecovery.body).includes(`<${require('../scripts/lib/handoff-read.js').BLOCK_TAG} `));
-    try { resumeBlock = require('./lib/pm-resume.js').buildResumeBlock(payload, { skipHandoff }); } catch (e) { resumeBlock = `\n\n[fleet pm resume] resume 讀不到：${String(e && e.message || e).slice(0, 120)}`; }
+    try {
+      const built = require('./lib/pm-resume.js').buildResumeParts(payload, { skipHandoff });
+      resumeParts = built.parts;
+      resumeReport = built.report;
+      resumeBlock = built.parts.map((p) => p.text).join('');
+    } catch (e) { resumeBlock = `\n\n[fleet pm resume] resume 讀不到：${String(e && e.message || e).slice(0, 120)}`; }
     if (source === 'compact' && compactionRecovery && compactionRecovery.body) {
       const git = compactionRecovery.body;
       resumeBlock = resumeBlock.split('\n').filter((line) => {
@@ -1185,6 +1233,9 @@ function run() {
     }
     if (moveVolatile) {
       resumeBlock = '';
+      // The split parts ride the parked string below; leaving them here would deliver the resume and
+      // the handoff TWICE (parked once, injected again through blocksForBudget).
+      resumeParts = null;
       budgetWarning = '';
       handoffInjected = '';
       intentHint = '';
@@ -1243,17 +1294,26 @@ function run() {
     // so exactly one copy rides whichever pass wins (review: single occurrence). Non-compact sources
     // prefix nothing and are byte-identical to before.
     const compactHintPrefix = source === 'compact' ? `${COMPACT_NO_READLOG_HINT}\n` : '';
+    // clear (Fleet-Task 01M9DQ3B45GFMMX21QWG6Y0P4J): the resume and handoff parts are separate named blocks
+    // sharing one compact-shape packer; the order of output is unchanged (resume, then handoff).
+    // Every other source keeps the single whole resume block, exactly as before.
+    const blocksForBudget = (recovery) => {
+      const clearPack = source === 'clear' && resumeParts && resumeParts[0] ? resumeParts[0].pack : null;
+      return [
+        recovery,
+        ...(source === 'clear' && resumeParts
+          ? resumeParts.map((p) => ({ name: p.name, text: p.text, pack: p.pack }))
+          : [resumeBlock ? { name: 'resume', text: resumeBlock } : null]),
+        rollingBlock ? { name: 'rolling-input', text: rollingBlock, ...(clearPack ? { pack: clearPack } : {}) } : null,
+        recentFillBlock ? { name: 'recent-fill', text: recentFillBlock } : null,
+      ];
+    };
     const budget = fitInjection({
       base: `${compactHintPrefix}${baseSlimmed}`,
-      blocks: [
-        compactionRecovery && compactionRecovery.body ? { name: 'restored-state', text: compactionRecovery.head + compactionRecovery.body + compactionRecovery.tail } : null,
-        resumeBlock ? { name: 'resume', text: resumeBlock } : null,
-        rollingBlock ? { name: 'rolling-input', text: rollingBlock } : null,
-        recentFillBlock ? { name: 'recent-fill', text: recentFillBlock } : null,
-      ],
+      blocks: blocksForBudget(compactionRecovery && compactionRecovery.body ? { name: 'restored-state', text: compactionRecovery.head + compactionRecovery.body + compactionRecovery.tail } : null),
       capBytes: INJECT_MAX_BYTES,
       refit: resumeDependent
-        ? { base: `${compactHintPrefix}${composedPrefix}`, slimmedBase: `${compactHintPrefix}${baseSlimmed}`, pinOnReadmission: ['restored-state'], blocks: [recoveryOriginal, resumeBlock ? { name: 'resume', text: resumeBlock } : null, rollingBlock ? { name: 'rolling-input', text: rollingBlock } : null, recentFillBlock ? { name: 'recent-fill', text: recentFillBlock } : null] }
+        ? { base: `${compactHintPrefix}${composedPrefix}`, slimmedBase: `${compactHintPrefix}${baseSlimmed}`, pinOnReadmission: ['restored-state'], blocks: blocksForBudget(recoveryOriginal) }
         : null,
     });
     // Persist injected_unverified only when the refill text actually rode in the final string.
@@ -1294,8 +1354,12 @@ function run() {
     const pointerSrcEnv = {};
     for (const key of POINTER_ENV_KEYS) pointerSrcEnv[key] = process.env[key];
     const pointerLines = clearPointerLines({ source, moveVolatile, resumeBlock: resumeTextForPointer, payload, env: pointerEnv(pointerSrcEnv) });
+    const outputContext = pointerLines ? `${budget.text}\n${pointerLines}` : budget.text;
+    // The clear telemetry reads the FINAL delivered string (the parked string when slim-prefix parks the blocks;
+    // its content is decided here either way). Best-effort: the reporter swallows its own errors.
+    if (resumeReport) resumeReport(moveVolatile ? parked : outputContext);
     const output = buildSessionStartOutput({
-      context: pointerLines ? `${budget.text}\n${pointerLines}` : budget.text,
+      context: outputContext,
       claudePluginRoot: process.env.CLAUDE_PLUGIN_ROOT,
     });
     process.stdout.write(JSON.stringify(output, null, 2).replace(/\r\n/g, '\n') + '\n');

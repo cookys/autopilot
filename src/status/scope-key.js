@@ -38,21 +38,38 @@ function listScopeFiles(dir, projectKey) {
   return out;
 }
 
-// One scope file, bound to itself: parsed JSON with `raw`, or null when it is unreadable, not schema `schema`, not this project_key /
-// repo_identity, or its root_run_id does not give back its own file name (scopeKeyOf(key, root) === name). Shared by every reader.
-function readScopeFile(file, { schema, projectKey, identity }) {
+// One scope file, classified. The ONE place that says "damaged" vs "not mine": every reader of a card file goes through
+// this, never through its own parse. -> { ok: true, value, raw } for a good file bound to itself (schema, project_key /
+// repo_identity, root_run_id giving back its own file name); { ok: false, damaged: true, file, error } for a file
+// listScopeFiles picked that cannot be trusted as a card file — read failure other than ENOENT (permission, etc.,
+// `error` carries only the code, never the path or the file's bytes), unparseable JSON (`error` is a fixed string: the
+// parser's own message quotes the file's content), a non-object, or `schema` equal to this repo's decision-card schema
+// but `decisions` not an array; null for a legitimate foreign file (different schema, project_key or repo_identity, or a
+// root_run_id that does not give back its own file name: silent by design), for a picked name that vanished before the
+// read (ENOENT), and for an EMPTY file (0 bytes or whitespace only: no card, as before — not damage).
+function scanScopeFile(file, { schema, projectKey, identity }) {
   const fs = require('fs');
   const path = require('path');
-  try {
-    const raw = fs.readFileSync(file, 'utf8');
-    const v = JSON.parse(raw);
-    if (!v || typeof v !== 'object' || v.schema !== schema || !Array.isArray(v.decisions)) return null;
-    if (v.project_key !== projectKey || v.repo_identity !== identity) return null;
-    if (scopeKeyOf(projectKey, v.root_run_id || null) !== path.basename(file, '.json')) return null;
-    return { value: v, raw };
-  } catch (_error) {
-    return null;
-  }
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); }
+  catch (error) { return error && error.code === 'ENOENT' ? null : { ok: false, damaged: true, file, error: (error && error.code) || 'read failed' }; }
+  if (raw.trim() === '') return null; // empty: no card, exactly as before
+  let v;
+  try { v = JSON.parse(raw); }
+  catch (_error) { return { ok: false, damaged: true, file, error: '不是完整的 JSON' }; }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return { ok: false, damaged: true, file, error: 'card file is not a JSON object' };
+  if (v.schema === schema && !Array.isArray(v.decisions)) return { ok: false, damaged: true, file, error: 'schema matches but decisions is not an array' };
+  if (v.schema !== schema || v.project_key !== projectKey || v.repo_identity !== identity) return null;
+  if (scopeKeyOf(projectKey, v.root_run_id || null) !== path.basename(file, '.json')) return null;
+  return { ok: true, value: v, raw };
+}
+
+// One scope file, bound to itself: parsed JSON with `raw`, or null when it is unreadable, not schema `schema`, not this project_key /
+// repo_identity, or its root_run_id does not give back its own file name (scopeKeyOf(key, root) === name). Shared by every reader.
+// Damaged files read as null here, exactly as before; callers that must tell damage apart use scanScopeFile.
+function readScopeFile(file, opts) {
+  const scanned = scanScopeFile(file, opts);
+  return scanned && scanned.ok ? { value: scanned.value, raw: scanned.raw } : null;
 }
 
 // Card status (BL cardtrail). A card entry is kept after `open-decision.js close`: `status` is 'open' (or absent on cards written before this
@@ -104,13 +121,21 @@ function dueRank(card, now) {
 }
 
 // True when the scope file holds at least one entry that is not closed (it needs a string id and question like every reader requires).
+// An empty file (0 bytes / whitespace only) is no card: false, matching scanScopeFile.
 function scopeFileHasLive(file) {
   const fs = require('fs');
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (_read) {
+    // A file that exists but cannot be read is damaged, not empty: its root may still hold live cards,
+    // so report live and keep the root (callers drop inactive roots; a false here would erase a damaged root).
+    try { fs.statSync(file); return true; } catch (_stat) { return false; }
+  }
+  if (raw.trim() === '') return false;
   try {
-    const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const v = JSON.parse(raw);
     return !!v && Array.isArray(v.decisions) && v.decisions.some((e) => e && typeof e.id === 'string' && e.id && typeof e.question === 'string' && e.question && !isClosedEntry(e));
-  } catch (_error) {
-    return false;
+  } catch (_parse) {
+    return true; // unparseable non-empty: damaged, so report live and keep the root
   }
 }
 
@@ -137,4 +162,4 @@ function pickCards(items) {
   return out;
 }
 
-module.exports = { cardRank, pickCards, safeSegment, scopeKeyOf, commonDirOf, listScopeFiles, readScopeFile, CARD_STATUS, cardState, isOpenEntry, isClosedEntry, isAwaitingEntry, isPendingDispatchEntry, isVerifyingEntry, scopeFileHasLive, dueState, dueRank };
+module.exports = { cardRank, pickCards, safeSegment, scopeKeyOf, commonDirOf, listScopeFiles, readScopeFile, scanScopeFile, CARD_STATUS, cardState, isOpenEntry, isClosedEntry, isAwaitingEntry, isPendingDispatchEntry, isVerifyingEntry, scopeFileHasLive, dueState, dueRank };

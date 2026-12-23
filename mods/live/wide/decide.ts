@@ -39,6 +39,7 @@ export type WideDecideInput = {
   asks?: AskRow[]
   askCursor?: number
   askExpanded?: boolean
+  damaged?: string[] // card files the store could not read (rc 19): the page's first row names them, never silent
 }
 export type WideDecideOverflow = { steps: string[]; list: string[] }
 export type WideDecideOut = { stepTitle: string; list: string[]; reply: string[]; hints: string; overflow: WideDecideOverflow }
@@ -86,6 +87,8 @@ export const WIDE_DECIDE_TEXT = {
   emptyTitle: '沒有卡',
   emptyHead: `${G.state.done} 沒有待決的卡。`,
   emptyBody: '新卡進來時底列會亮黃色「待決 N」，按 2 回到這裡。',
+  damagedHead: '卡檔損壞，讀不到：',
+  damagedMore: (n: number) => `另 ${n} 個`,
   titleOne: (n: number) => `第 ${n} 張`,
   titleOf: (total: number, n: number) => `${total} 張的第 ${n} 張`,
   titleBg: ' · 來龍去脈很長',
@@ -179,13 +182,35 @@ function optionRows(c: WideCard, picked: number | undefined): string[] {
   })
 }
 
+// The page's first row when the store reported damaged card files: 卡檔損壞，讀不到：<name> — a second file adds
+// 另 N 個. The file's own name only (the store's decisions dir holds them all), cut to the row's width, never wrapped.
+export function damagedRow(names: readonly string[] | undefined, cols: number): string | null {
+  const list = names ?? []
+  if (list.length === 0) return null
+  const more = list.length > 1 ? `，${T.damagedMore(list.length - 1)}` : ''
+  const raw = list[0]
+  const base = raw.slice(Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\')) + 1)
+  const name = truncateToWidth(base, Math.max(0, cols - displayWidth(T.damagedHead) - displayWidth(more)))
+  return T.damagedHead + name + more
+}
+
 export function wideDecide(m: WideDecideInput): WideDecideOut {
+  const out = wideDecideRows(m)
+  const head = damagedRow(m.damaged, BAND_REPLY_COLS)
+  if (head === null) return out
+  // the damage line leads the page; on an otherwise empty page it replaces 沒有待決的卡 (damaged files are not "no cards")
+  return { ...out, reply: [head, ...out.reply.filter((r) => r !== T.emptyHead)] }
+}
+
+function wideDecideRows(m: WideDecideInput): WideDecideOut {
   const empty: WideDecideOverflow = { steps: [], list: [] }
   if (m.source !== null) {
     return { stepTitle: T.sourceTitle, list: ['待決讀不到'], reply: [T.sourceHead(m.source.reason), T.sourceBody, T.sourceRetry(m.source.retrySec)], hints: HINT.none, overflow: empty }
   }
   if (m.cards.length === 0) {
-    return { stepTitle: T.emptyTitle, list: [T.summary(0, ''), '  ' + T.empty], reply: [T.emptyHead, T.emptyBody], hints: HINT.none, overflow: empty }
+    // damaged files are not "no cards": title and list column say the list is unreadable (the source branch's own wording), never 沒有卡 / 待決 0 張
+    const hurt = (m.damaged ?? []).length > 0
+    return { stepTitle: hurt ? '待決讀不到' : T.emptyTitle, list: hurt ? ['待決讀不到'] : [T.summary(0, ''), '  ' + T.empty], reply: [T.emptyHead, T.emptyBody], hints: HINT.none, overflow: empty }
   }
   const cards = m.cards
   const at = Math.max(0, Math.min(cards.length - 1, m.cursor))
@@ -237,9 +262,11 @@ export function wideDecide(m: WideDecideInput): WideDecideOut {
       rows.push(`${i + 1} ${c.title}${questionAfterTitle(c.title, oneLine(c.question))}`, `   ${ARROW} ${letterOf(c, p)} ${o.label}${o.detail !== '' ? '：' + o.detail : ''}`)
       if ((m.notes[c.id] ?? '').trim() !== '') rows.push(`   ${T.noteLabel}：${oneLine(m.notes[c.id])}`)
     }
-    if (rows.length > BAND_BODY_ROWS) {
-      overflow.steps = rows.slice(BAND_BODY_ROWS - 1)
-      rows.splice(BAND_BODY_ROWS - 1, rows.length, T.previewRest(overflow.steps.length))
+    // PM 01MAH9TT6YZH3T5C2D919CZVPZ: the damage line leads the page (wideDecide), so the preview's row budget is one shorter when a card file is hurt
+    const bodyRows = BAND_BODY_ROWS - ((m.damaged ?? []).length > 0 ? 1 : 0)
+    if (rows.length > bodyRows) {
+      overflow.steps = rows.slice(bodyRows - 1)
+      rows.splice(bodyRows - 1, rows.length, T.previewRest(overflow.steps.length))
     }
     return { stepTitle: T.previewTitle, list, reply: rows, hints: HINT.preview, overflow }
   }
@@ -301,7 +328,10 @@ export function wideDecide(m: WideDecideInput): WideDecideOut {
   }
   // 12 rows: the steps after the question move to the pane and the band keeps the question and the options
   const rows = [...head, ...body, ...stepRows, ...opts, ...tail]
-  if (rows.length > BAND_BODY_ROWS && stepRows.length > 0 && opts.length > 0) {
+  // PM 01MAH9TT6YZH3T5C2D919CZVPZ: the damage line leads the page (wideDecide), so with a hurt file the card rows have one less —
+  // an exactly-12-row card (2 options × 9 background lines, 3 × 8, 4 × 7) must spill its steps to the pane one row earlier.
+  const bodyRows = BAND_BODY_ROWS - ((m.damaged ?? []).length > 0 ? 1 : 0)
+  if (rows.length > bodyRows && stepRows.length > 0 && opts.length > 0) {
     overflow.steps = stepRows
     return { stepTitle: title, list, reply: [...head, ...body, T.stepsInPane, ...opts, ...tail], hints: hintsOf(), overflow }
   }

@@ -48,7 +48,8 @@ function decisions(cwd) {
   const r = spawnSync(process.execPath, [path.join(__dirname, 'open-decision.js'), 'list', '--json', '--cwd', cwd], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 << 20 });
   if (r.error) return null;
   if (r.status === 1) return []; // no open decision
-  if (r.status !== 0) return null;
+  // 19 = a card file is damaged, but stdout still carries every good card's JSON: use it, do not drop the whole read.
+  if (r.status !== 0 && r.status !== 19) return null;
   try { const v = JSON.parse(r.stdout); return Array.isArray(v.decisions) ? v.decisions : null; } catch { return null; }
 }
 

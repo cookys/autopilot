@@ -12,7 +12,8 @@ import type { DecideNav } from './decide'
 import { routeKey } from './keys'
 import { makeT } from '../i18n'
 import { applyScroll, newScroll } from '../scrollmath'
-import { displayWidth } from '../model'
+import { displayWidth, TRACE_STALE_MIN } from '../model'
+import { Pane } from '../pane'
 import { parseConsole } from '../console'
 import full from '../fixtures/console/console-full.fixture'
 
@@ -747,3 +748,290 @@ test('v74 boxed decide: a question that starts with its title draws the title on
   expect(out.split(title).length - 1).toBe(1)
   expect(out).toContain(title + '嗎？')
 })
+
+// ---- 壞卡檔（ctx.v74.damaged, open-decision.js show --json rc 19）: the damage line leads the page, never disguised as "no cards" ----
+test('damaged card files, empty list: 卡檔損壞，讀不到 replaces 目前沒有待決卡', () => {
+  const ctx = { live: null, console: null, size: { cols: 120, rows: 40 }, t, nowMs, v74: { decide: [], damaged: ['proj--root-a.json'], pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
+  const out = frameRows(decidePage, ctx, { topAnchor: true }).map(text)
+  expect(out.join('\n')).toContain('卡檔損壞，讀不到：proj--root-a.json')
+  expect(out.join('\n')).not.toContain('目前沒有待決卡')
+})
+
+test('damaged card files with cards, boxed: the damage line leads at 80/120/199 cols and every option stays visible', () => {
+  const cards = [{ id: 'd-card01', title: '一張卡', question: '這張卡的問題？', background: null, options: [{ label: '可以', detail: '', recommended: true }, { label: '先不要', detail: '', recommended: false }] }]
+  for (const cols of [80, 120, 199]) {
+    const ctx = { live: null, console: null, size: { cols, rows: 14 }, t, nowMs, box: true, maxRows: 14, decide: { ...NO_NAV, picks: {}, notes: {} }, v74: { decide: cards, damaged: ['proj--root-a.json'], pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
+    const out = frameRows(decidePage, ctx, { topAnchor: true }).map(text)
+    const joined = out.join('\n')
+    const at = (needle: string): number => joined.indexOf(needle)
+    // the live band always renders the box paths: the hint must lead there too, and the extra banner row must not push the options out
+    expect(at('卡檔損壞，讀不到：proj--root-a.json'), cols + ' cols: the damage hint shows').toBeGreaterThanOrEqual(0)
+    expect(at('卡檔損壞，讀不到：'), cols + ' cols: the damage line leads the card').toBeLessThan(at('這張卡的問題？'))
+    expect(joined, cols + ' cols: option 可以 visible').toContain('可以')
+    expect(joined, cols + ' cols: option 先不要 visible').toContain('先不要')
+    expect(joined, cols + ' cols: no silent 目前沒有待決卡').not.toContain('目前沒有待決卡')
+  }
+})
+
+test('damaged card files with cards, pendingScroll read page: the damage line leads and every option is reachable by scroll at 80/120/199 cols', () => {
+  const longBg = Array.from({ length: 16 }, (_, i) => `背景第 ${i + 1} 段說明文字`).join('；')
+  const cards = [{ id: 'd-card02', title: '一張卡', question: '這張卡的問題？', background: longBg, options: [{ label: '可以', detail: '', recommended: true }, { label: '先不要', detail: '', recommended: false }] }]
+  for (const cols of [80, 120, 199]) {
+    const pendingScroll = { list: newScroll(), detail: newScroll(), cursor: '' }
+    const draw = (): string => frameRows(decidePage, {
+      live: null, console: null, size: { cols, rows: 16 }, t, nowMs, pendingScroll,
+      v74: { decide: cards, damaged: ['proj--root-a.json'], pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } },
+    } as never, { topAnchor: true }).map(text).join('\n')
+    const top = draw()
+    // the hint leads the read page too, and the card keeps its room with the banner row counted in
+    expect(top, cols + ' cols: the damage hint shows').toContain('卡檔損壞，讀不到：proj--root-a.json')
+    expect(top.indexOf('卡檔損壞，讀不到：'), cols + ' cols: the damage line leads the card').toBeLessThan(top.indexOf('這張卡的問題？'))
+    // every option is visible in the window or scrollable to it (the detail window walks the whole card)
+    const bottom = (() => { applyScroll(pendingScroll.detail, { by: 999, contentRows: 0 }); return draw() })()
+    for (const label of ['可以', '先不要']) {
+      expect(top.includes(label) || bottom.includes(label), cols + ' cols: option ' + label + ' visible or scrollable').toBe(true)
+    }
+  }
+})
+
+test('damaged card files: an over-long file name is cut to the frame width, never wrapped', () => {
+  const longName = 'a-very-long-project-key--a-root-segment-that-keeps-going-and-never-seems-to-end-and-then-keeps-going-even-further-beyond-what-fits.json'
+  const ctx = { live: null, console: null, size: { cols: 120, rows: 40 }, t, nowMs, v74: { decide: [], damaged: [longName], pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
+  const out = frameRows(decidePage, ctx, { topAnchor: true }).map(text)
+  const row = out.find(r => r.includes('卡檔損壞，讀不到：'))
+  expect(row).toBeDefined()
+  expect(row!).toContain('…')
+  expect(displayWidth(row!)).toBeLessThanOrEqual(120)
+  expect(out.join('\n')).not.toContain('目前沒有待決卡')
+})
+
+// ---- cardfix6 01MAH9TT6YZH3T5C2D919CZVPZ: 80x24 gives the decide box 5-6 rows; with a damaged
+// card file the 卡檔損壞 banner must not push the question and the options off — the send row
+// yields, and at 5 rows the banner folds into the question row. Without damage: unchanged. ----
+const tinyCard = (id: string, title: string, question: string, can: string, no: string) => ({ id, title, question, background: null, options: [{ label: can, detail: '', recommended: true }, { label: no, detail: '', recommended: false }] })
+const tinyOne = [tinyCard('d-t01', '一張卡', '這張卡的問題？', '可以', '先不要')]
+const tinyThree = [tinyCard('d-t11', '卡一', '第一張？', '可以一', '先不要一'), tinyCard('d-t12', '卡二', '第二張？', '可以二', '先不要二'), tinyCard('d-t13', '卡三', '第三張？', '可以三', '先不要三')]
+const TINY_DMG = ['proj--root-a.json']
+const tinyCtx = (rows: number, cards: unknown, damaged: string[] | undefined, navExtra: Record<string, unknown> = {}) => ({ live: null, console: null, size: { cols: 75, rows }, t, nowMs, box: true, maxRows: rows, decide: { ...NO_NAV, picks: {}, notes: {}, ...navExtra }, v74: { decide: cards, ...(damaged === undefined ? {} : { damaged }), pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } }) as never
+const tinyDraw = (rows: number, cards: unknown, damaged: string[] | undefined, navExtra: Record<string, unknown> = {}) => frameRows(decidePage, tinyCtx(rows, cards, damaged, navExtra), { topAnchor: true }).map(text)
+
+test('cardfix6 tiny box: with a damaged file the banner, the question (or the cursor card) and the options all stay visible at 5 and 6 rows', () => {
+  for (const rows of [5, 6] as const) {
+    const where = rows + ' rows'
+    // single card: the question and both options survive the banner (the send row yields)
+    const framed = tinyDraw(rows, tinyOne, TINY_DMG)
+    expect(framed.length, where + ': the frame keeps its height').toBe(rows)
+    const joined = framed.join('\n')
+    expect(joined, where + ': the damage hint shows').toContain('卡檔損壞')
+    expect(joined, where + ': the question shows').toContain('這張卡的問題')
+    expect(['可以', '先不要'].filter(l => joined.includes(l)), where + ': both options show').toEqual(['可以', '先不要'])
+    // three cards, one opened: the same for the open card
+    const openJoined = tinyDraw(rows, tinyThree, TINY_DMG, { compactExpanded: true }).join('\n')
+    expect(openJoined, where + ': the damage hint shows').toContain('卡檔損壞')
+    expect(openJoined, where + ': the open question shows').toContain('第一張？')
+    expect(['可以一', '先不要一'].filter(l => openJoined.includes(l)), where + ': the open card options show').toEqual(['可以一', '先不要一'])
+    // three-card list: the cursor card stays on screen next to the banner
+    const listJoined = tinyDraw(rows, tinyThree, TINY_DMG, { cursor: 2 }).join('\n')
+    expect(listJoined, where + ': the damage hint shows').toContain('卡檔損壞')
+    expect(listJoined, where + ': the cursor card shows').toContain('卡三')
+    // the page's own draw fits the box budget (title, border and strip take the other three rows)
+    for (const ctx of [tinyCtx(rows, tinyOne, TINY_DMG), tinyCtx(rows, tinyThree, TINY_DMG, { compactExpanded: true }), tinyCtx(rows, tinyThree, TINY_DMG, { cursor: 2 })]) {
+      const out = decidePage.render(ctx)
+      expect(out.body.length + out.actions.length, where + ': body and actions fit the box budget').toBeLessThanOrEqual(rows - 3)
+    }
+  }
+})
+
+test('cardfix6 tiny box: without damaged files the draw is the same with and without the damaged field', () => {
+  for (const rows of [5, 6] as const) {
+    for (const [cards, navExtra] of [[tinyOne, {}], [tinyThree, { compactExpanded: true }], [tinyThree, { cursor: 2 }]] as const) {
+      expect(tinyDraw(rows, cards, [], navExtra)).toEqual(tinyDraw(rows, cards, undefined, navExtra))
+    }
+  }
+})
+
+// The 5/6-row no-damage draws the pre-cardfix page produced (captured before the change): the
+// banner path may never disturb them.
+const TINY_GOLD: Record<string, string[]> = {
+  'single 5': ['待決', '一張卡：這張卡的問題？  a: 可以  ✧ 建議     b: 先不要', '送出已選 0 張 · 另 1 張未選', '╰─ Enter 送出 · ↑↓ 捲內文 · PgUp/PgDn 翻頁 · 其餘鍵 選項 · w 收合 · Esc', '1 現 2 待 t 我 3 派 4 審 5 花 6 殘 7 艦 8 待 9 說 0 寵'],
+  'single 6': ['待決', '第 1 張，共 1 張', '一張卡：這張卡的問題？  a: 可以  ✧ 建議     b: 先不要', '送出已選 0 張 · 另 1 張未選', '╰─ Enter 送出 · ↑↓ 捲內文 · PgUp/PgDn 翻頁 · 其餘鍵 選項 · w 收合 · Esc', '1 現 2 待 t 我 3 派 4 審 5 花 6 殘 7 艦 8 待 9 說 0 寵'],
+  'opened 5': ['待決', '卡一：第一張？  a: 可以一  ✧ 建議     b: 先不要一', '送出已選 0 張 · 另 3 張未選  [l] 回清單', '╰─ l 回清單 · Enter 送出 · ↑↓ · PgUp/PgDn · j/k · 選項 · w · Esc', '1 現 2 待 t 我 3 派 4 審 5 花 6 殘 7 艦 8 待 9 說 0 寵'],
+  'opened 6': ['待決', '第 1 張，共 3 張', '卡一：第一張？  a: 可以一  ✧ 建議     b: 先不要一', '送出已選 0 張 · 另 3 張未選  [l] 回清單', '╰─ l 回清單 · Enter 送出 · ↑↓ · PgUp/PgDn · j/k · 選項 · w · Esc', '1 現 2 待 t 我 3 派 4 審 5 花 6 殘 7 艦 8 待 9 說 0 寵'],
+  'list 5': ['待決', '‣ 01 卡一 ✧ ○', '送出已選 0 張 · 另 3 張未選', '╰─ e 展開卡片 · ↑↓ 換張 · PgUp/PgDn 一頁 · j/k 換張 · w 收合 · Esc', '1 現 2 待 t 我 3 派 4 審 5 花 6 殘 7 艦 8 待 9 說 0 寵'],
+  'list 6': ['待決', '‣ 01 卡一 ✧ ○', '  02 卡二 ✧ ○', '送出已選 0 張 · 另 3 張未選', '╰─ e 展開卡片 · ↑↓ 換張 · PgUp/PgDn 一頁 · j/k 換張 · w 收合 · Esc', '1 現 2 待 t 我 3 派 4 審 5 花 6 殘 7 艦 8 待 9 說 0 寵'],
+}
+test('cardfix6 tiny box golden: without damage the 5/6-row draws are what the page drew before, row for row', () => {
+  const draws: Record<string, (rows: number) => string[]> = {
+    single: rows => tinyDraw(rows, tinyOne, undefined),
+    opened: rows => tinyDraw(rows, tinyThree, undefined, { compactExpanded: true }),
+    list: rows => tinyDraw(rows, tinyThree, undefined),
+  }
+  for (const [name, draw] of Object.entries(draws)) {
+    for (const rows of [5, 6] as const) {
+      expect(draw(rows).map(r => norm(r)), `${name} at ${rows} rows`).toEqual(TINY_GOLD[`${name} ${rows}`].map(norm))
+    }
+  }
+})
+
+// The pendingScroll read page spends the banner row out of the detail window's room (the
+// `- dmg.length` in renderV74's room math): without it the page draws one row too many, the
+// frame cuts the tail and the detail's own scroll-hint row is lost.
+test('cardfix6 pendingScroll: the damaged-file banner row is reserved in the room math', () => {
+  const longBg = Array.from({ length: 12 }, (_, i) => `背景第 ${String(i + 1).padStart(2, '0')} 段說明`).join('；')
+  const cards = [{ id: 'd-ps01', title: '捲動卡', question: '第四張？', background: longBg, options: [{ label: '可以', detail: '', recommended: true }, { label: '先不要', detail: '', recommended: false }] }]
+  const pendingScroll = { list: newScroll(), detail: newScroll(), cursor: '' }
+  const state = { live: null, console: null, size: { cols: 75, rows: 9 }, t, nowMs, pendingScroll, v74: { decide: cards, damaged: ['p.json'], pm: null, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } } } as never
+  const draw = (): string[] => frameRows(decidePage, state, { topAnchor: true }).map(text)
+  draw() // first draw anchors the windows
+  applyScroll(pendingScroll.detail, { by: 999, contentRows: 0 })
+  const joined = draw().join('\n')
+  expect(joined).toContain('卡檔損壞')
+  expect(joined, 'the detail window keeps its scroll-hint row inside the frame').toContain('還有')
+  const out = decidePage.render(state)
+  expect(out.body.length + out.actions.length, 'the page fits the 9-row box budget').toBeLessThanOrEqual(6)
+})
+
+// ---- cardfix7 01MAH9TT6YZH3T5C2D919CZVPZ: Enter is carried by the send row's submit Button
+// (pane.tsx gives Enter to the one autoFocus Button), so at 5-7 rows the 卡檔損壞 hint rides IN the
+// send row — the send row itself is never dropped. Without damage the draw stays the pre-cardfix6
+// draw; the stale-banner goldens below pin that for the banner case the way TINY_GOLD does for
+// the no-banner case. Text alone is not enough: the mounted-tree tests press the real Button. ----
+
+type TreeNode = { kind: string; props: Record<string, any> }
+const paneEls = (() => {
+  const mk = (kind: string) => (props: Record<string, any>): TreeNode => ({ kind, props })
+  return { Box: mk('Box'), Text: mk('Text'), Button: mk('Button'), Link: mk('Link'), Input: mk('Input') }
+})()
+const treeWalk = (n: unknown, out: TreeNode[] = []): TreeNode[] => {
+  if (n === null || n === undefined || n === false || typeof n === 'string' || typeof n === 'number') return out
+  if (Array.isArray(n)) { n.forEach(c => treeWalk(c, out)); return out }
+  const node = n as TreeNode
+  if (node.kind !== undefined) out.push(node)
+  treeWalk((node.props as { children?: unknown })?.children, out)
+  return out
+}
+const treeText = (n: TreeNode): string => {
+  const c = n.props.children
+  return typeof c === 'string' ? c : Array.isArray(c) ? c.flat(9).map((x: any) => (typeof x === 'string' ? x : x?.props ? treeText(x) : '')).join('') : c?.props ? treeText(c) : ''
+}
+// The mounted box face (register.ts boxRows path): v74Box + rows = the box's inner height.
+const mountTiny = (rows: number, decide: DecideNav, opts: { damaged?: string[]; stale?: boolean } = {}) => {
+  const pressed: string[] = []
+  const v74: Record<string, unknown> = { pm: null, pmFetchedMs: null, decide: tinyOne, todo: [], nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } }
+  if (opts.damaged !== undefined) v74.damaged = opts.damaged
+  if (opts.stale === true) v74.ages = { decide: nowMs - (TRACE_STALE_MIN * 60_000 + 30_000) }
+  const nodes = treeWalk(Pane(paneEls as never, null, 'decide', () => {}, t, 75, () => {}, new Set(), () => {}, new Set(), null, null, null, null, null, {
+    pages: PAGES, console: null, nowMs, rows, maxRows: rows, bodyColumns: 75, v74Box: true,
+    v74: v74 as never, decide, onPress: (id: string) => { pressed.push(id) },
+  }))
+  return { nodes, pressed }
+}
+const focusedSubmitButton = (nodes: TreeNode[], where: string): TreeNode => {
+  const auto = nodes.filter(n => n.kind === 'Button' && n.props.autoFocus === true)
+  expect(auto.length, where + ': exactly one autoFocus Button (the Enter carrier)').toBe(1)
+  expect(treeText(auto[0]), where + ': the focused Button is the send row').toContain('送出')
+  return auto[0]
+}
+
+test('cardfix7 tiny box, damaged file: a focused submit Button is drawn and pressing it sends, at every 5-7-row height', () => {
+  for (const rows of [4, 5, 6, 7] as const) {
+    const h = mountTiny(rows, { ...NO_NAV, picks: { 'd-t01': 0 } }, { damaged: TINY_DMG })
+    const joined = h.nodes.map(n => (n.kind === 'Text' ? treeText(n) : '')).join('\n')
+    expect(joined, rows + ' rows: the damage hint shows').toContain('卡檔損壞')
+    const btn = focusedSubmitButton(h.nodes, rows + ' rows')
+    btn.props.onPress()
+    expect(h.pressed, rows + ' rows: the Enter carrier sends').toContain('submit')
+  }
+})
+
+test('cardfix7 tiny box, stale feed banner and no damage: a focused submit Button is drawn and pressing it sends, at 5-7 rows', () => {
+  for (const rows of [5, 6, 7] as const) {
+    const h = mountTiny(rows, { ...NO_NAV, picks: { 'd-t01': 0 } }, { stale: true })
+    const joined = h.nodes.map(n => (n.kind === 'Text' ? treeText(n) : '')).join('\n')
+    expect(joined, rows + ' rows: the stale banner shows').toContain('已過期')
+    const btn = focusedSubmitButton(h.nodes, rows + ' rows')
+    btn.props.onPress()
+    expect(h.pressed, rows + ' rows: the Enter carrier sends').toContain('submit')
+  }
+})
+
+test('cardfix7 tiny box, damaged file at 5 rows: the hint (in the send row), the question and both options all show', () => {
+  const framed = tinyDraw(5, tinyOne, TINY_DMG)
+  expect(framed.length, 'the frame keeps its height').toBe(5)
+  const joined = framed.join('\n')
+  expect(joined, 'the damage hint shows').toContain('卡檔損壞')
+  expect(joined, 'the question shows').toContain('這張卡的問題')
+  expect(['可以', '先不要'].filter(l => joined.includes(l)), 'both options show').toEqual(['可以', '先不要'])
+  // the hint rides IN the send row (cardfix7), not in a banner row of its own and not in the question row (the reverted cardfix6 fold)
+  const sendRow = framed.find(r => r.includes('送出已選'))
+  expect(sendRow, 'the send row is drawn').toBeDefined()
+  expect(sendRow, 'the hint rides in the send row').toContain('卡檔損壞')
+  expect(framed.some(r => r.includes('這張卡的問題') && r.includes('卡檔損壞')), 'the question row does not carry the hint').toBe(false)
+})
+
+test('cardfix7 tiny box, damaged file, note mode: the note Input never covers the question and the options', () => {
+  for (const rows of [5, 6] as const) {
+    const h = mountTiny(rows, { ...NO_NAV, picks: { 'd-t01': 0 }, textMode: true, textBuf: '' }, { damaged: TINY_DMG })
+    expect(h.nodes.filter(n => n.kind === 'Input').length, rows + ' rows: the note Input is drawn').toBe(1)
+    const all = h.nodes.map(n => (n.kind === 'Text' ? treeText(n) : '')).join('\n')
+    expect(all, rows + ' rows: the question survives the Input row').toContain('這張卡的問題')
+    expect(all, rows + ' rows: option a survives the Input row').toContain('可以')
+    expect(all, rows + ' rows: option b survives the Input row').toContain('先不要')
+  }
+})
+
+// The stale-banner draws with no damage are the pre-cardfix6 draws row for row (captured from
+// 053ac0b6f, the commit before the damaged-file feature): the banner path may never disturb them.
+const staleTinyDraw = (rows: number): string[] => {
+  const base = tinyCtx(rows, tinyOne, undefined) as Record<string, unknown>
+  const v74 = { ...(base.v74 as Record<string, unknown>), ages: { decide: nowMs - (TRACE_STALE_MIN * 60_000 + 30_000) } }
+  return frameRows(decidePage, { ...base, v74 } as never, { topAnchor: true }).map(text)
+}
+const STALE_GOLD: Record<string, string[]> = {
+  '5': ['待決', '✗ 待決來源（fleet decision list）已過期：5 分前（閾值 5 分）', '送出已選 0 張 · 另 1 張未選', '╰─ Enter 送出 · ↑↓ 捲內文 · PgUp/PgDn 翻頁 · 其餘鍵 選項 · w 收合 · Esc', '1 現 2 待 t 我 3 派 4 審 5 花 6 殘 7 艦 8 待 9 說 0 寵'],
+  '6': ['待決', '✗ 待決來源（fleet decision list）已過期：5 分前（閾值 5 分）', '一張卡：這張卡的問題？  a: 可以  ✧ 建議     b: 先不要                      ', '送出已選 0 張 · 另 1 張未選', '╰─ Enter 送出 · ↑↓ 捲內文 · PgUp/PgDn 翻頁 · 其餘鍵 選項 · w 收合 · Esc', '1 現 2 待 t 我 3 派 4 審 5 花 6 殘 7 艦 8 待 9 說 0 寵'],
+  '7': ['待決', '✗ 待決來源（fleet decision list）已過期：5 分前（閾值 5 分）', '第 1 張，共 1 張', '一張卡：這張卡的問題？  a: 可以  ✧ 建議     b: 先不要                      ', '送出已選 0 張 · 另 1 張未選', '╰─ Enter 送出 · ↑↓ 捲內文 · PgUp/PgDn 翻頁 · 其餘鍵 選項 · w 收合 · Esc', '1 現 2 待 t 我 3 派 4 審 5 花 6 殘 7 艦 8 待 9 說 0 寵'],
+}
+test('cardfix7 tiny box golden: with a stale banner and no damage the 5/6/7-row draws are what the page drew before the damaged-file feature, row for row', () => {
+  for (const rows of [5, 6, 7] as const) {
+    expect(staleTinyDraw(rows).map(r => norm(r)), 'stale-banner golden at ' + rows + ' rows').toEqual(STALE_GOLD[String(rows)].map(norm))
+  }
+})
+
+// ---- cardfix9 01MAH9TT6YZH3T5C2D919CZVPZ: a 5-row panel with a damaged card file and
+// `bgOpen` (e pressed) must still show the question — the damaged hint takes its own row
+// inside renderBoxV74's top banners, so the `nav.bgOpen !== true` guard on the send-row
+// fold is gone and the hint rides in the send row here too. The background still scrolls
+// down to its last line. ----
+const BG_LINES = ['背景首行：這張卡的背景說明。', '背景第二行：中間的細節說明。', '背景最後一行：捲到底才看得到。']
+const bgOne = [{ id: 'd-bg01', title: '背景卡', question: '背景卡的問題？', background: BG_LINES.join('\n'), options: [{ label: '可以', detail: '', recommended: true }, { label: '先不要', detail: '', recommended: false }] }]
+const bgCtx = (rows: number, navExtra: Record<string, unknown> = {}, scroll: { list: ReturnType<typeof newScroll>; detail: ReturnType<typeof newScroll>; cursor: string } | undefined = undefined) => ({ ...tinyCtx(rows, bgOne, TINY_DMG, { bgOpen: true, ...navExtra }), ...(scroll === undefined ? {} : { pendingScroll: scroll }) }) as never
+const bgDraw = (rows: number, navExtra: Record<string, unknown> = {}, scroll: { list: ReturnType<typeof newScroll>; detail: ReturnType<typeof newScroll>; cursor: string } | undefined = undefined) => frameRows(decidePage, bgCtx(rows, navExtra, scroll), { topAnchor: true }).map(text)
+
+test('cardfix9 tiny box, damaged file, bgOpen: the question stays visible at 5 rows', () => {
+  const framed = bgDraw(5)
+  expect(framed.length, 'the frame keeps its height').toBe(5)
+  const joined = framed.join('\n')
+  expect(joined, 'the damage hint shows').toContain('卡檔損壞')
+  expect(joined, 'the question shows').toContain('背景卡的問題')
+  expect(joined, 'the send row is drawn').toContain('送出已選')
+  expect(joined, 'the damage hint rides in the send row').toContain('卡檔損壞')
+  // the hint in the send row, not on its own banner row: no body row is the damage line alone
+  const sendRow = framed.find(r => r.includes('送出已選'))
+  expect(sendRow, 'the hint rides in the send row').toContain('卡檔損壞')
+  expect(framed.some(r => r.includes('卡檔損壞') && !r.includes('送出已選')), 'no banner row of its own').toBe(false)
+})
+
+test('cardfix9 tiny box, damaged file, bgOpen: scrolling down reaches the last background line', () => {
+  const scroll = { list: newScroll(), detail: newScroll(), cursor: '' }
+  // at 5 rows the detail window is one row tall, so each scroll step moves one row: keep
+  // scrolling until the last background line is on screen (bounded, and applyScroll stops at max)
+  let joined = ''
+  for (let i = 0; i < 12; i++) {
+    joined = bgDraw(5, {}, scroll).join('\n')
+    if (joined.includes('背景最後一行')) break
+    applyScroll(scroll.detail, { by: 999, contentRows: 0 })
+  }
+  expect(joined, 'the last background line shows after scrolling down').toContain('背景最後一行')
+})
+

@@ -189,6 +189,7 @@
  *       7 open refused: --kind is not decide|go|remind|step|look, or --category is missing / not one of the seven, or category=identity lacks / fully matches the allow-list of --scope --reversible --signals (nothing is written) |
  *       6 open refused: --target is a production target, unlisted, or could not be judged (refuse, never escalate; nothing is written) |
  *       5 open: the card IS written and its id printed, but no live panel will show it (isolated env, no flock, unusable live dir, a watcher without --render); stderr names the reason and what to do.
+ *       19 a card file is damaged (src/status/scope-key.js scanScopeFile: unparseable, non-object, decisions not an array, or unreadable; an empty file is no card, not damaged) — the read commands still list every good card and name each damaged file on stderr; `show`/`list`/`dismissed`/`stats` return 19 whenever any damaged file was scanned, `show --json` with only damaged files prints {decisions: [], damaged} and 19, `show --id`/`close`/`done`/`redeliver` return 19 only when the target card was not found and a damaged file exists (nothing is written); `open`/`backfill` instead rename a damaged target file to <name>.damaged-<UTC> inside the write lock and proceed.
  *       Library callers (openDecision) are unaffected: only the CLI `open` ensures and reports. AUTOPILOT_RUNS_WATCH_AUTOSTART=0 skips the ensure (the hook's own switch).
  */
 
@@ -198,7 +199,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { scopeFromCwd } = require('../src/status/project-key');
-const { scopeKeyOf, commonDirOf, listScopeFiles, readScopeFile, cardState, pickCards, isOpenEntry, isClosedEntry, isAwaitingEntry, isPendingDispatchEntry, isVerifyingEntry, dueState, dueRank } = require('../src/status/scope-key');
+const { scopeKeyOf, commonDirOf, listScopeFiles, scanScopeFile, cardState, pickCards, isOpenEntry, isClosedEntry, isAwaitingEntry, isPendingDispatchEntry, isVerifyingEntry, dueState, dueRank } = require('../src/status/scope-key');
 const { withWriteLock } = require('./lib/jsonl-store');
 const { checkOperatorSteps } = require('./lib/operator-step-check');
 const { showTask } = require('./lib/pm-readback');
@@ -420,12 +421,48 @@ function scopeFile(cwd, root) {
   return { scope, dir, key: scopeKeyOf(scope.project_key, root || null), file: path.join(dir, `${scopeKeyOf(scope.project_key, root || null)}.json`) };
 }
 
+// ---- damaged card files (exit 19) ----
+// One line per damaged file, the CLI layer's only output for damage: scope-key.js scanScopeFile decides damage
+// vs "not mine"; these helpers just report it. Callers that write must never lose the original bytes: the write
+// paths rename a damaged target file first (preserveDamagedFile), never overwrite it. Output carries the file's
+// own name only (path.basename) — never the absolute path: the pane prints it inside a narrow row.
+const DAMAGED_EXIT = 19;
+const damagedLine = (d) => `open-decision: 卡檔損壞：${path.basename(d.file)} — ${d.error}`;
+function reportDamaged(damaged) {
+  for (const d of damaged || []) process.stderr.write(`${damagedLine(d)}\n`);
+}
+// The damaged scope files of this project are collected inline by projectScopes / projectScopeFiles (opts.damaged) and
+// the due sweep; there is no standalone collector.
+// Compact UTC stamp for the preserved name: YYYYMMDDTHHMMSSZ, plus a per-process suffix when needed.
+function damagedStamp(now = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${now.getUTCFullYear()}${p(now.getUTCMonth() + 1)}${p(now.getUTCDate())}T${p(now.getUTCHours())}${p(now.getUTCMinutes())}${p(now.getUTCSeconds())}Z`;
+}
+// Inside the scope-file write lock: if `file` exists and is damaged, rename it to <name>.damaged-<stamp> in the
+// same directory (rename only — never delete, never overwrite an existing preserved file). -> true when a
+// damaged file was preserved; throws on a rename failure so the caller refuses instead of overwriting.
+function preserveDamagedFile(file, { schema, projectKey, identity }) {
+  if (!fs.existsSync(file)) return false;
+  const scanned = scanScopeFile(file, { schema, projectKey, identity });
+  if (!scanned || !scanned.damaged) return false;
+  const base = `${file}.damaged-${damagedStamp()}`;
+  let dest = base;
+  for (let n = 2; fs.existsSync(dest); n += 1) dest = `${base}-${n}`;
+  fs.renameSync(file, dest);
+  process.stderr.write(`open-decision: 卡檔損壞，已保留為 ${path.basename(dest)}，再寫入新檔\n`);
+  return true;
+}
+
 // Every scope file of this project (unbound + each root) with its valid entries: [{ file, entries }]. `show` and `close --id`
 // look across all of them, so a card opened before the session's root changed is still seen and closable. `open` writes only sf.file.
+// opts.damaged, when supplied, is filled with the damaged scope files encountered (the caller prints / counts them);
+// the return shape itself is unchanged.
 function projectScopes(sf, opts) {
   const out = [];
   for (const file of listScopeFiles(sf.dir, sf.scope.project_key)) {
-    if (!readScopeFile(file, { schema: SCHEMA, projectKey: sf.scope.project_key, identity: sf.scope.repo_identity })) continue;
+    const scanned = scanScopeFile(file, { schema: SCHEMA, projectKey: sf.scope.project_key, identity: sf.scope.repo_identity });
+    if (scanned && scanned.damaged) { if (opts && Array.isArray(opts.damaged)) opts.damaged.push(scanned); continue; }
+    if (!scanned || !scanned.ok) continue;
     const entries = readFile(file, opts);
     if (entries.length) out.push({ file, entries });
   }
@@ -434,6 +471,7 @@ function projectScopes(sf, opts) {
 
 // Paths of this project's scope files that hold at least one card readFile accepts. `show`, `close --id`, and
 // hooks/advisory-relay.js share this walk. `root` does not select the list: every unbound and root file is included.
+// opts.damaged, when supplied, is filled with the damaged scope files encountered; the return shape is unchanged.
 function projectScopeFiles(cwd, opts) {
   const sf = scopeFile(cwd, null);
   if (!sf) return [];
@@ -601,8 +639,8 @@ function siblingHitsForClose(cwd, id, ownHits) {
   return hits.map(({ file, e }) => ({ file, e }));
 }
 
-function findCard(cwd, id, opts) {
-  const ownIn = (dir) => projectScopeFiles(dir, { all: true }).flatMap((file) => readFile(file, { all: true }).filter((e) => e.id === id).map((e) => ({ file, e })));
+function findCard(cwd, id, opts, damaged) {
+  const ownIn = (dir) => projectScopeFiles(dir, { all: true, ...(Array.isArray(damaged) ? { damaged } : {}) }).flatMap((file) => readFile(file, { all: true }).filter((e) => e.id === id).map((e) => ({ file, e })));
   // close/done: each directory's search includes its sibling ledgers, so the fallback is decided on the merged result.
   const hitsIn = (dir) => (siblingCloseSearch ? siblingHitsForClose(dir, id, ownIn(dir)) : ownIn(dir));
   let hits = hitsIn(cwd);
@@ -620,8 +658,8 @@ function findCard(cwd, id, opts) {
 }
 
 // Like findCard({ all: true }) (read-only views: show --id).
-function findBest(cwd, id) {
-  return findCard(cwd, id, { all: true });
+function findBest(cwd, id, damaged) {
+  return findCard(cwd, id, { all: true }, damaged);
 }
 
 const repeatBaseQuestion = (question) => String(question || '').trim().replace(/（第\s*\d+\s*次）$/, '').trim();
@@ -1558,20 +1596,42 @@ function main(argv) {
     if (bad) return usage(`--${bad} is not a ${cmd} argument`);
     if (args.id !== undefined) { // show --id: ONE card, closed ones too
       if (!SAFE_ID.test(args.id)) return usage('show --id <id> needs a card id (see `list --all`)');
-      const hit = findBest(args.cwd, args.id);
-      if (!hit) { if (!args.json) process.stdout.write(`no such decision: ${args.id}\n`); return 1; }
+      const damaged = [];
+      const hit = findBest(args.cwd, args.id, damaged);
+      reportDamaged(damaged);
+      if (!hit) {
+        if (damaged.length) {
+          process.stderr.write(`open-decision: 找不到 ${args.id}，但有卡檔損壞，該卡可能在損壞的檔裡\n`);
+          return DAMAGED_EXIT;
+        }
+        if (!args.json) process.stdout.write(`no such decision: ${args.id}\n`);
+        return 1;
+      }
       process.stdout.write(args.json ? `${JSON.stringify({ schema: SCHEMA, decisions: [hit.entry] }, null, 2)}\n` : showText([hit.entry], { all: true }));
       return 0;
     }
     const all = ex.all === true;
     const nowMs = Date.now();
+    const damaged = [];
     // Oldest first, except dated cards: due ones float to the top, not-yet-due ones sink to the bottom (scope-key.js dueRank / dueState).
-    const entries = pickCards(projectScopeFiles(args.cwd, { all: true }).flatMap((file) => readFile(file, { all: true }).map((e) => ({ file, e })))).map((w) => w.e)
+    const entries = pickCards(projectScopeFiles(args.cwd, { all: true, damaged }).flatMap((file) => readFile(file, { all: true }).map((e) => ({ file, e })))).map((w) => w.e)
       .filter((e) => (all ? true : !isClosedEntry(e)))
       .sort((a, b) => ((reaskDue(a, nowMs) ? -1 : dueRank(a, nowMs)) - (reaskDue(b, nowMs) ? -1 : dueRank(b, nowMs))) || (Date.parse(a.opened_at) || 0) - (Date.parse(b.opened_at) || 0));
-    if (entries.length === 0) { if (!args.json) process.stdout.write(all ? 'no decision\n' : 'no open decision\n'); return 1; }
-    process.stdout.write(args.json ? `${JSON.stringify({ schema: SCHEMA, decisions: entries }, null, 2)}\n` : showText(entries, { all, nowMs }));
-    return 0;
+    reportDamaged(damaged);
+    if (entries.length === 0) {
+      if (damaged.length) {
+        // Only damaged files: no "no open decision" — the damage line is the answer. --json still gets a valid body
+        // (empty decisions + the damaged list) so the pane can show what is broken instead of a parse failure.
+        if (args.json) process.stdout.write(`${JSON.stringify({ schema: SCHEMA, decisions: [], damaged: damaged.map((d) => ({ file: path.basename(d.file), error: d.error })) }, null, 2)}\n`);
+        return DAMAGED_EXIT;
+      }
+      if (!args.json) process.stdout.write(all ? 'no decision\n' : 'no open decision\n');
+      return 1;
+    }
+    const body = { schema: SCHEMA, decisions: entries };
+    if (damaged.length) body.damaged = damaged.map((d) => ({ file: path.basename(d.file), error: d.error }));
+    process.stdout.write(args.json ? `${JSON.stringify(body, null, 2)}\n` : showText(entries, { all, nowMs }));
+    return damaged.length ? DAMAGED_EXIT : 0;
   }
   if (cmd === 'dismissed') {
     if (args.id !== undefined) return usage('dismissed takes no --id');
@@ -1586,15 +1646,21 @@ function main(argv) {
       sinceMs = Date.parse(ex.since);
       if (!Number.isFinite(sinceMs)) return usage('--since needs an ISO date or timestamp');
     } else sinceMs = Date.now() - 14 * 24 * 60 * 60 * 1000;
-    const cards = pickCards(projectScopeFiles(args.cwd, { all: true }).flatMap((file) => readFile(file, { all: true }).map((e) => ({ file, e })))).map((w) => w.e)
+    const damaged = [];
+    const cards = pickCards(projectScopeFiles(args.cwd, { all: true, damaged }).flatMap((file) => readFile(file, { all: true }).map((e) => ({ file, e })))).map((w) => w.e)
       .filter((e) => isClosedEntry(e) && (e.answer === null || e.answer === undefined || (typeof e.answer === 'string' && !e.answer.trim()))
         && e.closed_via !== 'withdrawn' && e.closed_via !== 'panel_done' && Number.isFinite(Date.parse(e.closed_at || '')) && Date.parse(e.closed_at) >= sinceMs)
       .sort((a, b) => Date.parse(b.closed_at) - Date.parse(a.closed_at));
+    reportDamaged(damaged);
     const rows = cards.map((e) => ({ id: e.id, kind: e.kind || 'unknown', closed_at: taipeiDateTime(e.closed_at), closed_via: e.closed_via || '未記錄', question: Array.from(e.question).slice(0, 60).join('') }));
-    if (args.json) process.stdout.write(`${JSON.stringify({ schema: 'decision-dismissed/1', since: new Date(sinceMs).toISOString(), cards: rows }, null, 2)}\n`);
-    else if (rows.length === 0) { process.stdout.write('no dismissed cards\n'); return 1; }
+    if (args.json) {
+      const body = { schema: 'decision-dismissed/1', since: new Date(sinceMs).toISOString(), cards: rows };
+      if (damaged.length) body.damaged = damaged.map((d) => ({ file: path.basename(d.file), error: d.error }));
+      process.stdout.write(`${JSON.stringify(body, null, 2)}\n`);
+    }
+    else if (rows.length === 0 && !damaged.length) { process.stdout.write('no dismissed cards\n'); return 1; }
     else for (const r of rows) process.stdout.write(`${r.id} ${r.kind} ${r.closed_at} ${r.closed_via} ${r.question}\n`);
-    return rows.length === 0 ? 1 : 0;
+    return damaged.length ? DAMAGED_EXIT : (rows.length === 0 ? 1 : 0);
   }
   if (cmd === 'stats') {
     const badT = stray(['answer', 'executor', 'asker', 'awaiting-operator', 'from', 'apply', 'dispatched', 'dispatched-msg', 'all', 'title', 'irreversible', 'from-request', 'note', 'category']);
@@ -1602,29 +1668,43 @@ function main(argv) {
     if (args.id !== undefined) return usage('stats takes no --id');
     const sinceMs = parseSince(ex.since === undefined ? '7d' : ex.since, Date.now());
     if (sinceMs === null) return usage(`--since "${ex.since}" is neither an ISO date/time nor Nd|Nh|Nw (e.g. 7d)`);
-    const st = decisionStats(projectScopeFiles(args.cwd, { all: true }), sinceMs);
-    process.stdout.write(args.json ? `${JSON.stringify(st)}\n` : `cards opened since ${st.since}:\n${Object.entries(st.counts).map(([k, v]) => `  ${k}: ${v}`).join('\n')}\n${Object.entries(st.uncategorized_by_origin).map(([k, v]) => `    uncategorized from ${k}: ${v}\n`).join('')}`);
-    return 0;
+    const damaged = [];
+    const st = decisionStats(projectScopeFiles(args.cwd, { all: true, damaged }), sinceMs);
+    reportDamaged(damaged);
+    if (args.json) {
+      if (damaged.length) st.damaged = damaged.map((d) => ({ file: path.basename(d.file), error: d.error }));
+      process.stdout.write(`${JSON.stringify(st)}\n`);
+    } else {
+      process.stdout.write(`cards opened since ${st.since}:\n${Object.entries(st.counts).map(([k, v]) => `  ${k}: ${v}`).join('\n')}\n${Object.entries(st.uncategorized_by_origin).map(([k, v]) => `    uncategorized from ${k}: ${v}\n`).join('')}`);
+    }
+    return damaged.length ? DAMAGED_EXIT : 0;
   }
   if (cmd === 'due-sweep') {
     const badS = stray(['answer', 'executor', 'asker', 'awaiting-operator', 'from', 'apply', 'dispatched', 'dispatched-msg', 'all', 'title']);
     if (badS) return usage(`--${badS} is not a due-sweep argument`);
     if (args.id !== undefined) return usage('due-sweep takes no --id');
     try {
-      for (const d of dueSweep({ dir: sf.dir, projectKey: sf.scope.project_key, identity: sf.scope.repo_identity, nowMs: Date.now() })) process.stdout.write(`DUE ${d.id} ${d.title}\n`);
+      const damaged = [];
+      for (const d of dueSweep({ dir: sf.dir, projectKey: sf.scope.project_key, identity: sf.scope.repo_identity, nowMs: Date.now(), damaged })) process.stdout.write(`DUE ${d.id} ${d.title}\n`);
+      reportDamaged(damaged);
     } catch (error) {
       process.stderr.write(`open-decision: due-sweep failed: ${error.message}\n`);
       return 4;
     }
-    return 0;
+    return 0; // schedule-class command: exit 0 even with a damaged file (the damage is on stderr)
   }
   if (cmd === 'done') {
     if (typeof args.id !== 'string' || !SAFE_ID.test(args.id)) return usage('done needs --id <id>');
     const badD = stray(['answer', 'executor', 'asker', 'awaiting-operator', 'from', 'apply', 'dispatched', 'dispatched-msg', 'all', 'title', 'irreversible', 'from-request']);
     if (badD) return usage(`--${badD} is not a done argument`);
     if (args.option.length || args['free-text']) return usage('done does not take --option or --free-text');
-    const hit = findCard(args.cwd, args.id, { all: true });
-    if (!hit) { process.stdout.write(`no such decision: ${args.id}\n`); return 1; }
+    const damaged = [];
+    const hit = findCard(args.cwd, args.id, { all: true }, damaged);
+    if (!hit) {
+      reportDamaged(damaged);
+      if (damaged.length) { process.stderr.write(`open-decision: 找不到 ${args.id}，但有卡檔損壞，該卡可能在損壞的檔裡\n`); return DAMAGED_EXIT; }
+      process.stdout.write(`no such decision: ${args.id}\n`); return 1;
+    }
     if (isClosedEntry(hit.entry)) {
       const stale = closeStaleCopies(args.cwd, args.id, hit.file, {
         closed_at: hit.entry.closed_at || new Date().toISOString(),
@@ -1757,8 +1837,12 @@ function main(argv) {
     if (panelAction !== null) {
       if (typeof ex['closed-key'] !== 'string' || !ex['closed-key'].trim()) return usage('panel close needs --closed-key <key-or-button>');
       if (ex.answer !== undefined || args.option.length || args.closeFreeText !== undefined || ex.withdraw !== undefined || ex.executor !== undefined || ex.asker !== undefined) return usage('panel close cannot be combined with answer or withdrawal arguments');
-      const foundPanel = findCard(args.cwd, args.id, { live: true });
-      if (!foundPanel || !isOpenEntry(foundPanel.entry)) { process.stdout.write(`not open: ${args.id}\n`); return 0; }
+      const damaged = [];
+      const foundPanel = findCard(args.cwd, args.id, { live: true }, damaged);
+      if (!foundPanel || !isOpenEntry(foundPanel.entry)) {
+        if (!foundPanel && damaged.length) { reportDamaged(damaged); process.stderr.write(`open-decision: 找不到 ${args.id}，但有卡檔損壞，該卡可能在損壞的檔裡\n`); return DAMAGED_EXIT; }
+        process.stdout.write(`not open: ${args.id}\n`); return 0;
+      }
       if (isAwaitingEntry(foundPanel.entry) || isPendingDispatchEntry(foundPanel.entry)) return usage(`${args.id} is not an open panel card`);
       if (panelAction === 'panel_done' && !['step', 'look'].includes(foundPanel.entry.kind)) return usage('--panel-done is only valid for step/look cards');
       if (panelAction === 'panel_dismiss' && !['step', 'look'].includes(foundPanel.entry.kind)) return usage('--panel-dismiss is only valid for step/look cards');
@@ -1785,11 +1869,16 @@ function main(argv) {
     const reaskParsed = parseReaskAfter(ex['reask-after']);
     if (reaskParsed.error) return usage(reaskParsed.error);
     for (const k of ['executor', 'asker']) if (ex[k] !== undefined && !require('./lib/fleet-decision.js').isAddress(ex[k])) return usage(`--${k} "${ex[k]}" is not an address (namespace/courier/member)`);
-    const found = findCard(args.cwd, args.id, { live: true });
+    const damaged = [];
+    const found = findCard(args.cwd, args.id, { live: true }, damaged);
+    reportDamaged(damaged); // damage is visible on stderr whether the target was found or not; a found card proceeds unchanged
     if (found && isAwaitingEntry(found.entry) && ex.withdraw === undefined) return usage(`${args.id} is awaiting_operator_action: the operator's step ends it (\`done --id ${args.id}\`), not close`);
     if (found && isPendingDispatchEntry(found.entry)) return refusePendingDispatch(args.id);
     if (ex.answer === undefined && !viaOption && ex.withdraw === undefined) return usage(`no answer supplied; use \`close --id ${args.id} --withdraw <reason> --by <actor>\``);
-    if (!found && ex.withdraw === undefined && ex.answer === undefined && !viaOption) { process.stdout.write(`not open: ${args.id}\n`); return 0; }
+    if (!found && ex.withdraw === undefined && ex.answer === undefined && !viaOption) {
+      if (damaged.length) { process.stderr.write(`open-decision: 找不到 ${args.id}，但有卡檔損壞，該卡可能在損壞的檔裡\n`); return DAMAGED_EXIT; }
+      process.stdout.write(`not open: ${args.id}\n`); return 0;
+    }
     let noteDropped = false;
     const answerText = ex.answer !== undefined ? ex.answer : (args.option.length ? args.option[0] : (args.closeFreeText !== undefined ? args.closeFreeText : null));
     if (ex.withdraw !== undefined) {
@@ -1809,7 +1898,10 @@ function main(argv) {
         process.stdout.write(`withdrawn ${args.id}\n`);
         return 0;
       }
-      if (!found || !(isOpenEntry(found.entry) || isAwaitingEntry(found.entry))) { process.stdout.write(`not open: ${args.id}\n`); return 0; }
+      if (!found || !(isOpenEntry(found.entry) || isAwaitingEntry(found.entry))) {
+        if (!found && damaged.length) { process.stderr.write(`open-decision: 找不到 ${args.id}，但有卡檔損壞，該卡可能在損壞的檔裡\n`); return DAMAGED_EXIT; }
+        process.stdout.write(`not open: ${args.id}\n`); return 0;
+      }
       // Local first, hub second: write the withdrawal, then notify. The hub outcome never un-writes it
       // (except the exit-3 revert below, where the operator's answer already exists on the hub).
       const before = { ...found.entry };
@@ -1833,7 +1925,10 @@ function main(argv) {
       return 0;
     }
     if (answerText !== null && isDeclineAnswer(answerText)) {
-      if (!found || !isOpenEntry(found.entry)) { process.stdout.write(`not open: ${args.id}\n`); return 0; }
+      if (!found || !isOpenEntry(found.entry)) {
+        if (!found && damaged.length) { process.stderr.write(`open-decision: 找不到 ${args.id}，但有卡檔損壞，該卡可能在損壞的檔裡\n`); return DAMAGED_EXIT; }
+        process.stdout.write(`not open: ${args.id}\n`); return 0;
+      }
       const r = recordDecline(found.file, args.id, answerText, reaskParsed.ms);
       if (r.status === 'error') { process.stderr.write(`open-decision: ${r.message}\n`); return 4; }
       if (r.status === 'absent') { process.stdout.write(`not open: ${args.id}\n`); return 0; }
@@ -1846,6 +1941,7 @@ function main(argv) {
       noteDropped = g.noteDropped === true;
     }
     if (!found || !isOpenEntry(found.entry)) {
+      if (!found && damaged.length) { process.stderr.write(`open-decision: 找不到 ${args.id}，但有卡檔損壞，該卡可能在損壞的檔裡\n`); return DAMAGED_EXIT; }
       if (answerText === null) {
         const winner = findBest(args.cwd, args.id);
         if (winner && isClosedEntry(winner.entry)) {
@@ -2237,7 +2333,9 @@ function openDecision({ cwd, root, session, question, background, options, recom
       const blocked = prewriteChecks();
       if (blocked) return blocked;
       return withWriteLock({ storeDir: sf.dir, lockFile: `${sf.file}.lock`, name: path.basename(sf.file), timeoutMs: 5000 }, () => {
-
+        // The target file may be damaged: preserve its bytes first (rename, never overwrite) so the new card
+        // does not silently destroy the cards still in it. A rename failure throws -> open fails, nothing written.
+        preserveDamagedFile(sf.file, { schema: SCHEMA, projectKey: sf.scope.project_key, identity: sf.scope.repo_identity });
         writeEntries(sf, root, [...readFile(sf.file, { all: true }), entry]);
         mirrorCard(cwd || process.cwd(), entry);
         return { status: 'ok', id: entry.id, file: sf.file, scope_key: sf.key };
@@ -2255,12 +2353,13 @@ function openDecision({ cwd, root, session, question, background, options, recom
 // Shared by the `due-sweep` CLI and the runs watcher's tick (src/status/runs-watch.js); Node built-ins only.
 const DUE_SWEEP_SCHEMA = 'autopilot.due-sweep/1';
 const dueSweepFile = (dir, projectKey) => path.join(dir, `${projectKey}.due-sweep.state`); // not *.json: never mistaken for a scope file
-function dueSweep({ dir, projectKey, identity, nowMs = Date.now() }) {
+function dueSweep({ dir, projectKey, identity, nowMs = Date.now(), damaged } = {}) {
   if (!dir || !projectKey) return [];
   const items = [];
   for (const file of listScopeFiles(dir, projectKey)) {
-    const sf = readScopeFile(file, { schema: SCHEMA, projectKey, identity });
-    if (sf) for (const e of sf.value.decisions) if (validEntry(e)) items.push({ file, e });
+    const scanned = scanScopeFile(file, { schema: SCHEMA, projectKey, identity });
+    if (scanned && scanned.damaged) { if (Array.isArray(damaged)) damaged.push(scanned); continue; }
+    if (scanned && scanned.ok) for (const e of scanned.value.decisions) if (validEntry(e)) items.push({ file, e });
   }
   const live = pickCards(items).map((w) => w.e).filter((e) => !isClosedEntry(e));
   const due = live.filter((e) => dueState(e, nowMs) === 'due')
@@ -2742,13 +2841,13 @@ function refusePendingDispatch(id) {
 
 // Scope copies as `{ file, e }`. `redeliver` uses the same repos as `findCard`: the marker repo (`args.cwd`) and, when main()
 // set it to a different repo, the process cwd (`strayFallbackCwd`). `pickCards` keeps one winner per id.
-function cardsInRepo(dir) {
-  return projectScopeFiles(dir, { all: true }).flatMap((file) => readFile(file, { all: true }).map((e) => ({ file, e })));
+function cardsInRepo(dir, damaged) {
+  return projectScopeFiles(dir, { all: true, ...(Array.isArray(damaged) ? { damaged } : {}) }).flatMap((file) => readFile(file, { all: true }).map((e) => ({ file, e })));
 }
-function redeliverCards(cwd) {
-  const copies = cardsInRepo(cwd);
+function redeliverCards(cwd, damaged) {
+  const copies = cardsInRepo(cwd, damaged);
   const primary = path.resolve(cwd || process.cwd());
-  if (strayFallbackCwd && path.resolve(strayFallbackCwd) !== primary) copies.push(...cardsInRepo(strayFallbackCwd));
+  if (strayFallbackCwd && path.resolve(strayFallbackCwd) !== primary) copies.push(...cardsInRepo(strayFallbackCwd, damaged));
   return pickCards(copies);
 }
 
@@ -2769,7 +2868,12 @@ function classifyUndelivered(args) {
 function redeliver(args, sender = sendFleet) {
   let failed = 0;
   let n = 0;
-  const winners = redeliverCards(args.cwd);
+  const damaged = [];
+  const winners = redeliverCards(args.cwd, damaged);
+  if (args.id !== undefined && !winners.some((w) => w.e.id === args.id)) {
+    reportDamaged(damaged);
+    if (damaged.length) { process.stderr.write(`open-decision: 找不到 ${args.id}，但有卡檔損壞，該卡可能在損壞的檔裡\n`); return DAMAGED_EXIT; }
+  }
   for (const { file, e } of winners) {
     if (args.id !== undefined && e.id !== args.id) continue;
     if (!isPendingDispatchEntry(e)) continue;
@@ -2808,8 +2912,12 @@ function markDispatched(args, ex) {
   const placeholder = isMsg ? '<message_id>' : '<task_id>';
   if (ex.answer !== undefined || ex.executor !== undefined || ex.asker !== undefined || ex['awaiting-operator'] !== undefined || ex['reask-after'] !== undefined || ex.note !== undefined || ex['operator-step'] !== undefined || args.option.length || args.closeFreeText !== undefined) return usage(`${flag} ${placeholder} stands alone (no --answer/--executor/--asker/--awaiting-operator/--reask-after/--operator-step/--option/--free-text)`);
   if (!SAFE_DISPATCH_TOKEN.test(val)) return usage(isMsg ? '--dispatched-msg needs the fleet message id (letters, digits, . _ : @ -)' : '--dispatched needs the task id the dispatch returned (letters, digits, . _ : @ -)');
-  const hit = findCard(args.cwd, args.id, { all: true });
-  if (!hit) return usage(`no such decision: ${args.id}; ${flag} only closes a pending_dispatch card`);
+  const damaged = [];
+  const hit = findCard(args.cwd, args.id, { all: true }, damaged);
+  if (!hit) {
+    if (damaged.length) { reportDamaged(damaged); process.stderr.write(`open-decision: 找不到 ${args.id}，但有卡檔損壞，該卡可能在損壞的檔裡\n`); return DAMAGED_EXIT; }
+    return usage(`no such decision: ${args.id}; ${flag} only closes a pending_dispatch card`);
+  }
   if (!isPendingDispatchEntry(hit.entry)) return usage(`${args.id} is ${cardState(hit.entry)}, not pending_dispatch; ${flag} only closes a card whose answer is waiting to be dispatched`);
   if (!isMsg) {
     const fleetBin = process.env.AUTOPILOT_FLEET_BIN || 'fleet';
@@ -2901,6 +3009,7 @@ function backfill(args, sf, root) {
   try {
     fs.mkdirSync(sf.dir, { recursive: true, mode: 0o700 });
     withWriteLock({ storeDir: sf.dir, lockFile: `${sf.file}.lock`, name: path.basename(sf.file), timeoutMs: 5000 }, () => {
+      preserveDamagedFile(sf.file, { schema: SCHEMA, projectKey: sf.scope.project_key, identity: sf.scope.repo_identity });
       writeEntries(sf, root, [...readFile(sf.file, { all: true }), ...add]);
     });
   } catch (error) {

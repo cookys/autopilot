@@ -218,7 +218,26 @@ export function makeAsksFeed(ttlMs = V74_FEED_TTL_MS): AsksFeed {
 // PM 01M8N4VP (2026-11-30): 等你動手 follows the store's status at every poll. The old module cache was written
 // only by the band-box snapshot builder, so a card the store had closed (d-a3a6ec11, closed_at 02:34:03Z) lingered
 // on the pane. `open-decision.js show --json` is the store's own view; the feed keeps the last good parse on failure.
-export type AwaitingFeed = { rows: () => DurableAwaiting[] | null; fetchedMs: () => number | null; error: () => string | null; refresh: (run: CliRunner, argv: readonly string[], nowMs: number, force?: boolean) => Promise<boolean> }
+// rc 19 (a card file is damaged) also carries `damaged[].file` in the JSON body: the feed keeps those names in their
+// own field (`damaged`), never mixed into `error`, so the page can say which file is broken. rc 1 (no cards) is not damage.
+export type AwaitingFeed = { rows: () => DurableAwaiting[] | null; damaged: () => string[] | null; fetchedMs: () => number | null; error: () => string | null; refresh: (run: CliRunner, argv: readonly string[], nowMs: number, force?: boolean) => Promise<boolean> }
+
+// The damaged card files the store named in a `show --json` body (`damaged[].file`), verbatim — the store emits the
+// file's own name only (path.basename), and the page renders it verbatim; [] when the body carries none. Pure.
+export function parseDamagedNames(json: string): string[] {
+  let o: unknown
+  try { o = JSON.parse(json) } catch { return [] }
+  if (typeof o !== 'object' || o === null || Array.isArray(o)) return []
+  const list = (o as { damaged?: unknown }).damaged
+  if (!Array.isArray(list)) return []
+  const out: string[] = []
+  for (const d of list) {
+    if (typeof d !== 'object' || d === null || Array.isArray(d)) continue
+    const f = (d as { file?: unknown }).file
+    if (typeof f === 'string' && f !== '') out.push(f)
+  }
+  return out
+}
 
 export function parseAwaitingJson(json: string): DurableAwaiting[] | null {
   let o: unknown
@@ -245,12 +264,14 @@ export function parseAwaitingJson(json: string): DurableAwaiting[] | null {
 
 export function makeAwaitingFeed(ttlMs = V74_FEED_TTL_MS): AwaitingFeed {
   let rows: DurableAwaiting[] | null = null
+  let damaged: string[] | null = null
   let fetchedMs: number | null = null
   let triedMs: number | null = null
   let error: string | null = null
   let busy = false
   return {
     rows: () => rows,
+    damaged: () => damaged,
     fetchedMs: () => fetchedMs,
     error: () => error,
     refresh: async (run, argv, nowMs, force = false) => {
@@ -260,12 +281,21 @@ export function makeAwaitingFeed(ttlMs = V74_FEED_TTL_MS): AwaitingFeed {
       triedMs = nowMs
       try {
         const r = await run(argv)
-        if (r.exitCode !== 0) throw new Error(exitError(r.stderr, r.exitCode))
+        // rc 19 = a card file is damaged, but stdout still carries every good card: parse it as a success and
+        // keep the first stderr line in error, instead of pinning the pane to stale rows forever.
+        if (r.exitCode !== 0 && r.exitCode !== 19) {
+          // rc 1 (no cards) means the store read every file: the damage report clears here, before the throw —
+          // a file moved away or fixed must not pin the notice. Any other failure (timeout, rc 2, …) keeps it.
+          if (r.exitCode === 1) damaged = null
+          throw new Error(exitError(r.stderr, r.exitCode))
+        }
         const parsed = parseAwaitingJson(r.stdout)
         if (parsed === null) throw new Error('invalid awaiting json')
         rows = parsed
         fetchedMs = nowMs
-        error = null
+        error = r.exitCode === 19 ? (firstLine(r.stderr) || 'card file damaged') : null
+        // rc 19: name the broken files in their own field; a clean read (rc 0) clears it. rc 1 (no cards) is not damage.
+        damaged = r.exitCode === 19 ? parseDamagedNames(r.stdout) : []
       } catch (e) {
         // retain last successful rows & fetchedMs so the 等你動手 block stays truthful
         error = firstLine(e instanceof Error ? e.message : String(e)) || 'failed'

@@ -4,10 +4,10 @@ import { test, expect } from 'claude-code/testing'
 import { displayWidth } from '../../tux/width'
 import { WIDE_TABS, wideBand } from './band'
 import type { WideModel } from './band'
-import { cardUrl, wideCrossNote, wideDecide } from './decide'
+import { cardUrl, damagedRow, wideCrossNote, wideDecide, WIDE_DECIDE_TEXT } from './decide'
 import { wideAsk } from './ask'
 import type { WideCard, WideDecideInput } from './decide'
-import { BAND_LIST_COLS, BAND_REPLY_COLS } from './geometry'
+import { BAND_BODY_ROWS, BAND_LIST_COLS, BAND_REPLY_COLS } from './geometry'
 import { askBlockRows } from '../askband'
 import type { AskRow } from '../v74/feeds'
 import { DECIDE_STEPS } from './fixtures/decide-steps.testkit'
@@ -46,6 +46,90 @@ test('unreadable decision list shows the exit code without stderr', () => {
   const out = wideDecide({ ...base, source: { reason: 'fleet: hub unreachable（rc=1）', retrySec: 30 } })
   expect(out.reply[0]).toBe('⊘ decision list 讀不到（fleet decision list 結束碼 1）')
 })
+
+// PM 01MAH9TT6YZH3T5C2D919CZVPZ: a damaged card file must be visible on the 待決 page, never disguised as "no cards".
+test('待決頁: only damaged files — the first row names the broken file and 沒有待決的卡 stays off', () => {
+  const out = wideDecide({ ...base, cards: [], damaged: ['/store/decisions/proj--root-a.json', '/store/decisions/proj--root-b.json'] })
+  expect(out.reply[0]).toContain('卡檔損壞，讀不到：proj--root-a.json')
+  expect(out.reply[0]).toContain('另 1 個')
+  expect(out.reply.join('\n')).not.toContain('沒有待決的卡')
+  for (const row of out.reply) expect(displayWidth(row)).toBeLessThanOrEqual(BAND_REPLY_COLS)
+  // the 200-col band at 200 欄: title and left column say the list is unreadable, never 沒有卡 / 待決 0 張
+  expect(out.stepTitle).toBe('待決讀不到')
+  expect(out.list).toEqual(['待決讀不到'])
+  expect(out.stepTitle).not.toContain('沒有卡')
+  expect(out.list.join('\n')).not.toContain('待決 0 張')
+})
+
+test('待決頁: one good card + one damaged file — the damage line leads, the card still shows', () => {
+  const out = wideDecide({ ...base, damaged: ['/store/decisions/proj--root-a.json'] })
+  expect(out.reply[0]).toContain('卡檔損壞，讀不到：proj--root-a.json')
+  expect(out.reply[0]).not.toContain('另')
+  expect(out.reply.join('\n')).toContain('要不要把 tui 共用計畫合進 develop？')
+  for (const row of out.reply) expect(displayWidth(row)).toBeLessThanOrEqual(BAND_REPLY_COLS)
+})
+
+test('待決頁: no cards and no damage — 沒有待決的卡 stays, no damage line', () => {
+  const out = wideDecide({ ...base, cards: [] })
+  expect(out.reply[0]).toContain('沒有待決的卡')
+  expect(out.reply.join('\n')).not.toContain('卡檔損壞')
+  expect(damagedRow([], BAND_REPLY_COLS)).toBe(null)
+  expect(damagedRow(undefined, BAND_REPLY_COLS)).toBe(null)
+})
+
+test('待決頁: an over-long damaged file name is cut to the row width, never wrapped', () => {
+  const longName = '/store/decisions/a-very-long-project-key--a-root-segment-that-keeps-going-and-never-seems-to-end.json'
+  const row = damagedRow([longName, 'second.json'], BAND_REPLY_COLS)!
+  expect(row).toContain('卡檔損壞，讀不到：')
+  expect(row).toContain('另 1 個')
+  expect(row).toContain('…')
+  expect(displayWidth(row)).toBeLessThanOrEqual(BAND_REPLY_COLS)
+})
+
+// PM 01MAH9TT6YZH3T5C2D919CZVPZ: an exactly-12-row card (2 options × 9 background lines, 3 × 8, 4 × 7) plus the damage line.
+// The card spills its steps to the pane one row earlier; without that the band cuts the last two rows — with 2 × 9 both options vanish.
+const exactRowCard = (n: number, bgLines: number): WideCard => ({
+  id: `exact-${n}x${bgLines}`, title: '剛好十二列', question: '每個選項都要看得到？',
+  background: Array.from({ length: bgLines }, (_, i) => `背景第 ${i + 1} 行`).join('\n'),
+  options: Array.from({ length: n }, (_, i) => opt(`選項 ${String.fromCharCode(97 + i)}`, `說明 ${i + 1}`, i === 0)),
+})
+
+for (const [n, bg] of [[2, 9], [3, 8], [4, 7]] as const) {
+  test(`待決頁: damaged file + exactly 12-row card (${n} options × ${bg} background lines) — every option stays on the band`, () => {
+    const card = exactRowCard(n, bg)
+    const out = wideDecide({ ...base, cards: [card], damaged: ['/store/decisions/proj--root-a.json'] })
+    expect(out.reply[0]).toContain('卡檔損壞，讀不到：proj--root-a.json')
+    // the damage line is one of the 12 band rows: the reply must fit it, never be cut by the band's limitRows
+    expect(out.reply.length, JSON.stringify(out.reply)).toBeLessThanOrEqual(BAND_BODY_ROWS)
+    const joined = out.reply.join('\n')
+    for (let i = 0; i < n; i++) expect(joined, `option ${i + 1}/${n} of the exactly-12-row card visible`).toContain(`選項 ${String.fromCharCode(97 + i)}`)
+    // the background moved to the pane whole (the band keeps the question and the options) and says where it went
+    expect(out.overflow.steps).toEqual(card.background!.split('\n').map(l => `  ${l}`))
+    expect(joined).toContain(WIDE_DECIDE_TEXT.stepsInPane)
+  })
+
+  test(`待決頁: the same exactly-12-row card (${n} × ${bg}) with no damaged file draws exactly as before — no damage line, no early spill`, () => {
+    const card = exactRowCard(n, bg)
+    const out = wideDecide({ ...base, cards: [card] })
+    expect(out.reply.join('\n')).not.toContain('卡檔損壞')
+    expect(out.reply.length).toBeLessThanOrEqual(BAND_BODY_ROWS)
+    for (let i = 0; i < n; i++) expect(out.reply.join('\n')).toContain(`選項 ${String.fromCharCode(97 + i)}`)
+    expect(out.overflow.steps).toEqual([])
+    expect(out.reply.join('\n')).toContain('背景第 1 行')
+  })
+}
+
+// the armed preview loses a row to the damage line too: with 6+ cards picked the rest-marker row must survive, not be cut by the band
+for (const picked of [6, 7] as const) {
+  test(`送出預覽: damaged file + ${picked} cards picked — the preview fits the 12 band rows with its 其餘列 marker intact`, () => {
+    const cards: WideCard[] = Array.from({ length: picked }, (_, i) => ({ ...exactRowCard(2, 1), id: `p${i + 1}` }))
+    const picks = Object.fromEntries(cards.map(c => [c.id, 0]))
+    const out = wideDecide({ ...base, cards, picks, armed: true, damaged: ['/store/decisions/proj--root-a.json'] })
+    expect(out.reply[0]).toContain('卡檔損壞，讀不到：proj--root-a.json')
+    expect(out.reply.length, JSON.stringify(out.reply)).toBeLessThanOrEqual(BAND_BODY_ROWS)
+    expect(out.reply[out.reply.length - 1]).toBe(WIDE_DECIDE_TEXT.previewRest(out.overflow.steps.length))
+  })
+}
 
 // 14 cards for 2-M: the first four picked with their recommendation, the fifth is the open one
 const many: WideCard[] = (() => {

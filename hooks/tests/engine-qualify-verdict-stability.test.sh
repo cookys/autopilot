@@ -3394,11 +3394,15 @@ fs.rmSync(shortTmpBase, { recursive: true, force: true });
 // (runQualification + verifyPinnedEvaluationAssets) is guarded again. History of earlier pins:
 // dbf0e123 (2026-09-24) preceded the v5/v6 reviewer generator, whose pinned hash the base module
 // could no longer verify against the tree, which is why the reviewer half was dropped on
-// 2026-10-14. The guard still catches any FUTURE consult/discuss change that leaks into these
-// bodies. When an intentional change to a guarded body lands, advance baseSha to a commit that
-// already contains it (it must be an ancestor of origin/develop; the check below enforces it).
+// 2026-10-14. 6fdcf5ac4 (2026-10-15) drifted on its pinned asset hashes; 22ac5f5ae (2026-12-12)
+// predates the role-specific headless semantic fingerprints (2026-12-22), so its owner
+// executable half no longer matched the tree, and every declared delta below was already part
+// of its own text (stale anchors). The guard still catches any FUTURE consult/discuss change
+// that leaks into these bodies. When an intentional change to a guarded body lands, advance
+// baseSha to a commit that already contains it (it must be an ancestor of origin/develop; the
+// check below enforces it).
 {
-  const baseSha = '22ac5f5ae1a0fbc62095d1242e81b741ae97fa11';
+  const baseSha = 'c3536d3aa9ab75277385632b147916d1b9dfcd68';
   const parityPath = path.join(root, 'scripts', '.d6-parity-engine-qualify-' + process.pid + '.js');
   const cleanup = () => {
     try { fs.unlinkSync(parityPath); } catch { /* already gone */ }
@@ -3523,9 +3527,8 @@ fs.rmSync(shortTmpBase, { recursive: true, force: true });
   // lands. The consult/discuss leak guard keeps the other four bodies + the executable half.
   //
   // runQualification is guarded again (BL-0162): the reviewer/owner path must stay byte-identical to
-  // the base, except for ONE deliberate, named delta below (the raw-answer sink goes through
-  // rawRowsText(), which writes an empty file for zero rows instead of a lone newline; BL-0162,
-  // BL-0172). Anything else that touches the body fails here.
+  // the base, except for deliberate, named deltas declared below (the list is currently empty —
+  // see the note at DELTAS). Anything else that touches the body fails here.
   //
   // runBrainQualification left this list on 2026-10-14: its emitted row gained capability_score,
   // and cost so `engine-scorecard.js record` accepts a brain sitting. Same reasoning as
@@ -3551,57 +3554,16 @@ fs.rmSync(shortTmpBase, { recursive: true, force: true });
   ];
   // Deliberate deltas applied to the BASE text before comparing: [function, old, new]. Each `old`
   // must occur exactly once in the base body, so a stale entry fails loudly instead of masking.
+  // 2026-12-23: the list is empty — the advanced pin c3536d3aa already contains every delta the
+  // list used to declare (the rawRowsText sink of BL-0162/BL-0172, the foreman branches of
+  // BL-0010, the 2026-10-26 expiry removal and the 2026-11-09 retake chaining), so the seven
+  // stale anchors were retired together with the advance. The guard now fails on ANY drift of
+  // the guarded bodies vs the pin; declare a fresh delta here when the next intentional change
+  // lands. SINK below survives only as the negative control's old sink form.
   const BT = String.fromCharCode(96);
   const SINK = BT + '${rawExchanges.map((row) => JSON.stringify(row)).join(\'\\n\')}\\n' + BT + ',';
-  // The foreman role (BL-0010, landed with lane/foreman) adds two branches to runQualification:
-  // the --plan dry-run before the shared plan return, and the live sitting before the brain
-  // branch. Both only act when role === 'foreman', so the reviewer/owner path is unchanged.
-  const FOREMAN_PLAN_ANCHOR = [
-    "  const role = options.role || 'reviewer';",
-    '  if (options.plan) return runPlanDryRun(options);',
-  ].join('\n');
-  const FOREMAN_PLAN_NEW = [
-    "  const role = options.role || 'reviewer';",
-    "  if (role === 'foreman' && options.plan) {",
-    "    const { runForemanQualification } = require('../evals/foreman-eval-runner');",
-    '    const plan = runForemanQualification({ plan: true });',
-    '    process.stdout.write(' + BT + '${JSON.stringify(plan, null, 1)}\\n' + BT + ');',
-    '    process.exit(0);',
-    '  }',
-    '  if (options.plan) return runPlanDryRun(options);',
-  ].join('\n');
-  const FOREMAN_RUN_ANCHOR = [
-    '    return runConsultDiscussQualification(options);',
-    '  }',
-    "  if (role === 'brain') return runBrainQualification(options);",
-  ].join('\n');
-  const FOREMAN_RUN_NEW = [
-    '    return runConsultDiscussQualification(options);',
-    '  }',
-    "  if (role === 'foreman') {",
-    "    const { runForemanQualification } = require('../evals/foreman-eval-runner');",
-    '    return runForemanQualification({',
-    '      ...options,',
-    '      test_mode: options.test_mode === true || Boolean(process.env.AUTOPILOT_QUALIFY_SEED),',
-    '    });',
-    '  }',
-    "  if (role === 'brain') return runBrainQualification(options);",
-  ].join('\n');
   const DELTAS = {
-    runQualification: [
-      [SINK, 'rawRowsText(rawExchanges),'],
-      [FOREMAN_PLAN_ANCHOR, FOREMAN_PLAN_NEW],
-      [FOREMAN_RUN_ANCHOR, FOREMAN_RUN_NEW],
-      // 2026-10-26: qualification has no expiry — the three places runQualification computed and
-      // wrote one (the expiresAt constant, evidence.expires_at, row.expires) are removed.
-      ['  const expiresAt = new Date(\n    Date.parse(issuedAt) + options.expiresDays * 86_400_000,\n  ).toISOString();\n', ''],
-      ['    expires_at: expiresAt,\n', ''],
-      ['    expires: expiresAt.slice(0, 10),\n', ''],
-      // 2026-11-09: a retake chains to the latest row of the same EXAM (not the same full identity),
-      // so a failed retake on a newer plugin build is stored instead of refused as unbound.
-      ['  const identityHash = sha256(canonicalJson(identity));\n  const previous = latestExactEvidence(\n    existingRows,\n    role,\n    scopeHash,\n    identityHash,\n  );\n',
-        '  const previous = latestExamEvidence(\n    existingRows,\n    role,\n    scopeHash,\n    examIdentityHashOf(identity),\n  );\n'],
-    ],
+    runQualification: [],
   };
   const expectedBody = (name, baseText) => {
     let text = baseText;
@@ -3620,7 +3582,8 @@ fs.rmSync(shortTmpBase, { recursive: true, force: true });
       name + ' Function.prototype.toString byte-identical vs base (plus declared deltas); leaked consult/discuss change');
   }
   // Negative controls go through bodyMatchesBase itself and must come back false: a body with a
-  // one-token drift, one with the declared delta removed, and one with an unrelated line added.
+  // one-token drift, one with the pre-delta sink form restored, and one with an unrelated line
+  // added.
   const curRun = curEq.runQualification.toString();
   const drifted = curRun.replace('verifySandboxRuntime();', '/* drift */');
   const noDelta = curRun.replace('rawRowsText(rawExchanges),', SINK);
@@ -3632,7 +3595,7 @@ fs.rmSync(shortTmpBase, { recursive: true, force: true });
   assert(bodyMatchesBase('runQualification', drifted) === false,
     'KR7 negative control: a drifted runQualification body is rejected by the guard comparison');
   assert(bodyMatchesBase('runQualification', noDelta) === false,
-    'KR7 negative control: dropping the declared delta is rejected by the guard comparison');
+    'KR7 negative control: restoring the pre-delta sink form is rejected by the guard comparison');
   assert(bodyMatchesBase('runQualification', extraLine) === false,
     'KR7 negative control: an added statement is rejected by the guard comparison');
 

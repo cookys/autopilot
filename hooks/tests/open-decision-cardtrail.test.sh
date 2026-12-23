@@ -8,7 +8,10 @@
 #   NC1 show --id of a CLOSED card (it used to be gone, so the answer only lived in chat);
 #   NC2 close --executor must NOT go straight to closed: a sabotaged copy that does is run through the same assertion and must FAIL it;
 #   NC3 backfill without --apply writes nothing; NC4 a good line plus a bad line writes neither.
-# fleet is the stub below (AUTOPILOT_FLEET_BIN) and must never be called at all.
+# fleet is the stub below (AUTOPILOT_FLEET_BIN): withdrawing an OPEN card first probes it (`fleet --help`, via claimBeforeWithdraw;
+# the stub prints no usage text, so the probe is a probe_error and the withdrawal still closes locally) — each such withdrawal
+# asserts the log holds exactly that one `--help` line and then clears it. Every other path (answer, dispatch, awaiting,
+# withdrawing an already-answered awaiting card) must never call fleet at all.
 . "$(dirname "$0")/lib.sh"
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 unset AUTOPILOT_ROOT_RUN_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CODEX_THREAD_ID AUTOPILOT_PARENT_SESSION_ID
@@ -35,6 +38,9 @@ od() { OUT="$(node "$OD" "$@" --cwd "$R" --root-run-id rt 2>"$TEST_TMP/err")"; R
 libcard() { OUT="$(node -e 'const r=require(process.argv[1]).openDecision({cwd:process.argv[2],root:"rt",session:null,question:process.argv[3],options:null,not_authorized:"irreversible"});process.stdout.write(r.id)' "$OD" "$R" "$1" 2>"$TEST_TMP/err")"; RC=$?; ERR="$(cat "$TEST_TMP/err")"; }
 opencard() { OUT="$(node "$OD" open --category goal --executor "$EXEC" --cwd "$R" --root-run-id rt --title '要改嗎' --question "$1" --free-text --not-authorized irreversible "${@:2}" 2>"$TEST_TMP/err")"; RC=$?; ERR="$(cat "$TEST_TMP/err")"; }
 field() { node -e 'const fs=require("fs"),p=require("path");const e=fs.readdirSync(process.argv[1]).filter(n=>n.endsWith(".json")).flatMap(n=>{try{return JSON.parse(fs.readFileSync(p.join(process.argv[1],n),"utf8")).decisions||[]}catch{return []}}).find(d=>d.id===process.argv[2]);const x=e?e[process.argv[3]]:undefined;process.stdout.write(x===undefined?"<undef>":String(x))' "$D" "$1" "$2"; }
+# assert_open_withdraw_probe <msg>: right after withdrawing an OPEN card, the fleet log must hold exactly the one
+# probe line that withdrawal made (`fleet --help`); anything else (an extra claim, a missing probe) is red. Clears the log.
+assert_open_withdraw_probe() { assert_eq "$(cat "$STUBLOG")" "--help" "$1: withdrawing an open card probes fleet once and sends nothing else"; : > "$STUBLOG"; }
 
 # 1. open stores executor + asker; close --answer --executor prints JSON, sends nothing, parks the card
 opencard "Q1?" --executor "$EXEC" --asker "$ASK"; assert_eq "$RC" 0 "open with --executor/--asker: exit 0"; C1="$OUT"
@@ -78,7 +84,7 @@ libcard "Q3?"; C3="$OUT"
 od close --id "$C3" --answer "x" --executor "$EXEC"; assert_eq "$RC" 0 "executor given at close: exit 0"
 assert_eq "$(pj dispatch.to)" "$EXEC" "close --executor: dispatch JSON"; assert_eq "$(pj fyi)" "null" "no asker -> fyi null"; assert_eq "$(field "$C3" status)" "pending_dispatch" "executor given at close: pending_dispatch"
 od close --id "$C3" --dispatched t3 >/dev/null; od close --id "$C3" --dispatched t4; assert_eq "$RC" 2 "second --dispatched refused"
-for st in open; do opencard "Q-D?"; CD="$OUT"; od close --id "$CD" --dispatched t9; assert_eq "$RC" 2 "--dispatched on an $st card: refused"; assert_eq "$(field "$CD" status)" "open" "still open"; od close --id "$CD" --withdraw "test cleanup" --by test >/dev/null; done
+for st in open; do opencard "Q-D?"; CD="$OUT"; od close --id "$CD" --dispatched t9; assert_eq "$RC" 2 "--dispatched on an $st card: refused"; assert_eq "$(field "$CD" status)" "open" "still open"; od close --id "$CD" --withdraw "test cleanup" --by test >/dev/null; assert_open_withdraw_probe "open-card withdrawal (cleanup)"; done
 
 # 4. awaiting_operator_action
 opencard "Q5?" --executor "$EXEC"; C5="$OUT"
@@ -107,7 +113,7 @@ od close --id "$C6" --answer a --executor "x y"; assert_eq "$RC" 2 "--executor n
 od close --id "$C6" --dispatched t --answer a; assert_eq "$RC" 2 "--dispatched with --answer: usage exit 2"
 od close --id "$C6" --dispatched "bad id!"; assert_eq "$RC" 2 "--dispatched needs a task id token"
 od close --id "$C6"; assert_eq "$RC" 2 "bare close is refused"; assert_eq "$(field "$C6" status)" "open" "bare close leaves card open"; assert_contains "$ERR" "--withdraw <reason> --by <actor>" "bare close prints complete withdrawal example"
-od close --id "$C6" --withdraw "PM 撤回：重開成新卡" --by "ns/cc/pm"; assert_eq "$RC" 0 "explicit withdrawal succeeds"; assert_eq "$(field "$C6" status)" "closed" "withdrawal kept as closed"; assert_eq "$(field "$C6" answer)" "null" "withdrawal has no answer"; assert_eq "$(field "$C6" closed_via)" "withdrawn" "withdrawal marker stored"; assert_eq "$(field "$C6" withdraw_reason)" "PM 撤回：重開成新卡" "withdrawal reason stored"; assert_eq "$(field "$C6" withdrawn_by)" "ns/cc/pm" "withdrawal actor stored"
+od close --id "$C6" --withdraw "PM 撤回：重開成新卡" --by "ns/cc/pm"; assert_eq "$RC" 0 "explicit withdrawal succeeds"; assert_open_withdraw_probe "explicit withdrawal of an open card"; assert_eq "$(field "$C6" status)" "closed" "withdrawal kept as closed"; assert_eq "$(field "$C6" answer)" "null" "withdrawal has no answer"; assert_eq "$(field "$C6" closed_via)" "withdrawn" "withdrawal marker stored"; assert_eq "$(field "$C6" withdraw_reason)" "PM 撤回：重開成新卡" "withdrawal reason stored"; assert_eq "$(field "$C6" withdrawn_by)" "ns/cc/pm" "withdrawal actor stored"
 
 opencard "panel dismiss?" --kind step; PD="$OUT"
 od close --id "$PD" --panel-dismiss --closed-key Escape; assert_eq "$RC" 0 "panel dismiss closes with provenance"
@@ -248,7 +254,7 @@ assert_eq "$(field "$CO" status)" "open" "(c) open card stays open"
 od done --id "$CO" --note "try bypass"; assert_eq "$RC" 2 "(c) done --note on open card: still refused (exit 2)"
 assert_contains "$ERR" "$CO is open, not awaiting_operator_action" "(c) done --note on open card still prints the open message"
 assert_eq "$(field "$CO" status)" "open" "(c) open card stays open even with --note"
-od close --id "$CO" --withdraw "test cleanup: close open card" --by "test/operator" >/dev/null
+od close --id "$CO" --withdraw "test cleanup: close open card" --by "test/operator" >/dev/null; assert_open_withdraw_probe "open-card withdrawal (c) cleanup"
 # (d) awaiting_operator_action done unchanged (--note optional; if given, stored as done_note)
 opencard "Q-AW1?" --executor "$EXEC"; CAW1="$OUT"
 od close --id "$CAW1" --answer "op step 1" --awaiting-operator "run step 1" >/dev/null
@@ -260,6 +266,14 @@ od done --id "$CAW2" --note "  operator ran step 2  "; assert_eq "$RC" 0 "(d) aw
 assert_eq "$(field "$CAW2" status)" "closed" "(d) awaiting card closed with --note"; assert_eq "$(field "$CAW2" done_note)" "operator ran step 2" "(d) awaiting done_note trimmed and stored"; assert_eq "$(field "$CAW2" closed_via)" "<undef>" "(d) awaiting done with --note keeps closed_via unset"
 od show --note x; assert_eq "$RC" 2 "stray --note on show: exit 2"
 od close --id "$CAW2" --note x; assert_eq "$RC" 2 "stray --note on close: exit 2"
+# (e) withdrawing an answered awaiting card: no hub probe (only open cards ask the hub first), card closes, answer kept as withdrawn_answer
+opencard "Q-AW-WD?" --executor "$EXEC"; CAWW="$OUT"
+od close --id "$CAWW" --answer "op step wd" --awaiting-operator "run step wd" >/dev/null; assert_eq "$RC" 0 "(e) park answered awaiting card: exit 0"
+assert_eq "$(field "$CAWW" status)" "awaiting_operator_action" "(e) card is awaiting before withdrawal"
+od close --id "$CAWW" --withdraw "撤回已回答的待辦" --by "ns/cc/pm"; assert_eq "$RC" 0 "(e) withdraw of answered awaiting card: exit 0"
+assert_eq "$(field "$CAWW" status)" "closed" "(e) answered awaiting card closed by withdrawal"; assert_eq "$(field "$CAWW" closed_via)" "withdrawn" "(e) withdrawal marker stored"
+assert_eq "$(field "$CAWW" answer)" "null" "(e) withdrawal clears the answer"; assert_eq "$(field "$CAWW" withdrawn_answer)" "op step wd" "(e) answered answer kept as withdrawn_answer"
+assert_neq "$(field "$CAWW" closed_at)" "<undef>" "(e) closed_at recorded"; assert_eq "$(cat "$STUBLOG")" "" "(e) withdrawing an answered awaiting card never calls fleet"
 
 # NC2: a copy of the script whose close --executor goes straight to closed must fail the assertion above (the test sees that mutation)
 M="$TEST_TMP/mut"; mkdir -p "$M/scripts"; ln -s "$REPO_ROOT/src" "$M/src"

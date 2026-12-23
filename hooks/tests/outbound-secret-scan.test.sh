@@ -251,6 +251,10 @@ run_scan pem-nl-text "$PEM"$'\n'"plain words"; assert_eq "1" "$SCAN_RC" "pem A: 
 assert_contains "$SCAN_OUT" ":2: pem_key" "pem: blocked marker reports pem_key"
 assert_not_contains "$SCAN_OUT" "$PEM" "pem: blocked marker content not printed"
 
+run_scan pem-fwparen "（$PEM）"; assert_eq "0" "$SCAN_RC" "pem A: marker inside full-width parens allowed"
+ESC_CRLF="$(printf '\\r\\n%.0s' $(seq 1 40))"
+run_scan pem-esc-crlf "\"$PEM\"${ESC_CRLF}${MIXB64}"; assert_eq "1" "$SCAN_RC" "pem B: quoted marker then 40 escaped CRLF + content blocks"
+
 mutate_scan() { # mutate_scan OUT FROM TO
   node -e 'const fs=require("fs"),[src,dst,from,to]=process.argv.slice(1),s=fs.readFileSync(src,"utf8");if(!s.includes(from))process.exit(3);fs.writeFileSync(dst,s.replace(from,to));' "$SCAN" "$1" "$2" "$3"
 }
@@ -262,5 +266,10 @@ assert_eq "0" "$?" "pem negative control: dropping A allows timestamp log"
 mutate_scan "$TEST_TMP/mut-b.js" "$PEM_B_LINE" 'if (false) return false;'
 node "$TEST_TMP/mut-b.js" "$TEST_TMP/p-pem-array.txt" >/dev/null 2>&1
 assert_eq "0" "$?" "pem negative control: dropping B allows array element"
+PEM_SPLIT_LINE='const window = rest.split(/\r?\n|\\r\\n|\\[nr]|\r/).slice(0, 60);'
+PEM_SPLIT_OLD='const window = rest.split(/\r?\n|\\[nr]|\r/).slice(0, 60);'
+mutate_scan "$TEST_TMP/mut-split.js" "$PEM_SPLIT_LINE" "$PEM_SPLIT_OLD"
+node "$TEST_TMP/mut-split.js" "$TEST_TMP/p-pem-esc-crlf.txt" >/dev/null 2>&1
+assert_eq "0" "$?" "pem negative control: dropping escaped-CRLF join allows 40 escaped CRLF"
 
 finalize_test

@@ -81,11 +81,11 @@ function defaultAllowPath() {
 }
 
 const RE_PEM = /-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|KEY BLOCK)-----/;
-const PEM_TAIL = new Set(["'", '"', '`', '/', ')', ']', ',', '.', '，', '。', '、', '；', '：', '」', '』']);
+const PEM_TAIL = new Set(["'", '"', '`', '/', ')', ']', ',', '.', '，', '。', '、', '；', '：', '」', '』', '）']);
 function pemAllowed(text, end) {
   const rest = text.slice(end);
   if (!(PEM_TAIL.has(rest[0]) || /^\s*$/.test(rest))) return false;
-  const window = rest.split(/\r?\n|\\[nr]|\r/).slice(0, 60);
+  const window = rest.split(/\r?\n|\\r\\n|\\[nr]|\r/).slice(0, 60);
   for (const line of window) {
     for (const m of line.matchAll(/[A-Za-z0-9+/=]{24,}/g)) {
       const s = m[0];

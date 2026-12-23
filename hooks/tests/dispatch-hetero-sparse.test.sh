@@ -39,6 +39,8 @@ fi
 if [ -e data/tracked.txt ]; then echo present > observed.txt; else echo absent > observed.txt; fi
 if [ -f "$(dirname "$0")/round2.flag" ]; then printf 'round2\n' > reuse-round2.txt; fi
 if [ -f make-excluded ] || [ -f make-selfcommit ]; then mkdir -p data; echo new > data/new.txt; fi
+if [ -f make-subedit ]; then mkdir -p sub; echo edited > sub/deep.txt; echo toplevel > newtop.txt; fi
+if [ -f make-subadd ]; then mkdir -p sub; echo added > sub/new.txt; git add sub/new.txt && git add -A && git -c user.email=sparse-test -c user.name=t commit -qm "test: sub add"; fi
 if [ -f make-selfcommit ]; then git add --sparse data/new.txt && git -c user.email=sparse-test -c user.name=t commit -qm "test: excluded file"; fi
 if [ -f make-gitlink ]; then git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),data/gl" && git -c user.email=sparse-test -c user.name=t commit -qm "test: excluded gitlink"; fi
 node -e 'process.stdout.write(JSON.stringify({conversation_id:"sparse-fixture",duration_seconds:1,num_turns:1,response:"done",status:"SUCCESS",usage:{input_tokens:10,output_tokens:5,total_tokens:15}}))'
@@ -64,6 +66,16 @@ new_repo() {
   fi
   git -C "$SBX" add -A
   git -C "$SBX" commit -qm base
+}
+# A source repo whose MAIN checkout itself is sparse (top level only; sub/ excluded from
+# the checkout but tracked in HEAD). An optional 3rd arg names a stub flag file that is
+# committed BEFORE the sparse state is applied, so the worktree inherits it via HEAD.
+new_repo_subsparse() {
+  new_repo "$1" no "${3:-}"
+  if [ -n "${3:-}" ]; then touch "$SBX/$3"; git -C "$SBX" add -A && git -C "$SBX" commit -qm "flag $3"; fi
+  git -C "$SBX" config core.sparseCheckout true
+  printf '/*\n!/sub/\n' > "$SBX/.git/info/sparse-checkout"
+  git -C "$SBX" read-tree -mu HEAD
 }
 run_case_script() {
   local script="$1"; shift
@@ -156,6 +168,51 @@ assert_eq "$EXIT" 0 "unconfigured repo ignores invalid brief need_dir: $OUT"
 commit="$(jget "$J" commit)"
 assert_eq "$(git -C "$SBX" show "$commit:observed.txt" 2>/dev/null)" present "unconfigured invalid brief need_dir still fully checked out"
 printf "edit the tree\n" > "$PROMPT"
+# Inherited sparse checkout: when the source repo's MAIN checkout is sparse and the round
+# excludes nothing, the new dispatch worktree must be restored to a full checkout — the
+# worker edits a subdirectory file plus a top-level file without committing, and the proxy
+# commit must capture BOTH while the source's sparse setting, pattern list and checkout
+# stay byte-identical.
+new_repo_subsparse subsparse-main no make-subedit
+SS_MAIN_CFG="$(git -C "$SBX" config --get core.sparseCheckout || :)"
+SS_MAIN_PATTERNS="$(cat "$SBX/.git/info/sparse-checkout")"
+run_case
+assert_eq "$EXIT" 0 "inherited-sparse dispatch succeeds: $OUT"
+assert_eq "$(jget "$J" status)" committed "inherited-sparse round is committed, not dirty"
+SS_COMMIT="$(jget "$J" commit)"
+assert_eq "$(git -C "$SBX" show "$SS_COMMIT:sub/deep.txt" 2>/dev/null)" edited "proxy commit includes the subdirectory edit"
+assert_eq "$(git -C "$SBX" show "$SS_COMMIT:newtop.txt" 2>/dev/null)" toplevel "proxy commit includes the top-level file"
+assert_eq "$(git -C "$SBX" config --get core.sparseCheckout || :)" "$SS_MAIN_CFG" "inherited-sparse main repo sparse config unchanged"
+assert_eq "$(cat "$SBX/.git/info/sparse-checkout")" "$SS_MAIN_PATTERNS" "inherited-sparse main repo pattern list unchanged"
+assert_eq "$(git -C "$SBX" status --porcelain)" "" "inherited-sparse main checkout gains no files"
+assert_eq "$([ -e "$SBX/sub/deep.txt" ] && echo present || echo absent)" absent "inherited-sparse main checkout stays sparse on disk"
+# Same source: a worker that commits its own subdirectory file must succeed (its plain
+# `git add` is refused while the worktree still inherits the sparse state).
+new_repo_subsparse subsparse-selfadd no make-subadd
+run_case
+assert_eq "$EXIT" 0 "worker self-add in an inherited-sparse worktree succeeds: $OUT"
+assert_eq "$(jget "$J" status)" committed "worker self-add round is committed"
+assert_eq "$(git -C "$SBX" show "$(jget "$J" commit):sub/new.txt" 2>/dev/null)" added "worker commit carries the subdirectory file"
+# Negative control: with the inherited-sparse disable removed, the worktree stays sparse and
+# the proxy commit silently loses the subdirectory edit (skip-worktree hides it from git add)
+# — the case above must go red.
+NEG_SCRIPT="$ROOT/scripts/.dispatch-hetero-neg-sparse-$$.sh"
+cp "$SCRIPT" "$NEG_SCRIPT"
+chmod +x "$NEG_SCRIPT"
+sed -e 's@^  git -C "$WT" sparse-checkout disable .*@  :  # MUTANT: inherited-sparse disable removed@' \
+    "$SCRIPT" > "$NEG_SCRIPT"
+new_repo_subsparse subsparse-neg no make-subedit
+run_case_script "$NEG_SCRIPT"
+rm -f "$NEG_SCRIPT"
+NEG_COMMIT="$(jget "$J" commit)"
+# The mutant's red is the production bug itself: the sparse worktree makes the proxy
+# commit lose the subdirectory edit, so the round either reports dirty (exit != 0) or
+# commits without sub/deep.txt — either way the case above fails without the disable.
+if [ "$EXIT" -eq 0 ] && [ "$(git -C "$SBX" show "$NEG_COMMIT:sub/deep.txt" 2>/dev/null)" = "edited" ]; then
+  fail "negative control: without the disable the subdirectory edit must be lost (dirty round or missing from the proxy commit)"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
 new_repo bad-config yes
 printf 'sparse_exclude_dirs: ["../escape"]\n' > "$SBX/.claude/dispatch-config.md"
 git -C "$SBX" add -A && git -C "$SBX" commit -qm "bad config"

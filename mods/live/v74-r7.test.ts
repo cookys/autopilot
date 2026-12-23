@@ -34,7 +34,8 @@ const ctx = {
 
 function draw() {
   const keys: { kind: string; at?: number; by?: number }[] = []
-  const tree = Pane(EL as never, live, 'decide', () => {}, t, 120, () => {}, new Set(), () => {}, new Set(), null, null, null, null, null, {
+  // Panewidth 1223: the card:N left list only draws at >=160, so the frame is 200 wide.
+  const tree = Pane(EL as never, live, 'decide', () => {}, t, 200, () => {}, new Set(), () => {}, new Set(), null, null, null, null, null, {
     pages: PAGES.map(p => ({ ...p, framed: true as const })), pageId: 'decide', console: null, nowMs: 1, rows: 24, v74Box: true,
     onKey: (k: { kind: string; at?: number; by?: number }) => { keys.push(k) },
     v74: { pm: null, pmFetchedMs: null, decide: cards, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } },

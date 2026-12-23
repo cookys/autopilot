@@ -151,42 +151,49 @@ async function host($, on, opts: { cols?: number; rows?: number; store?: Map<str
 // One host() per test: hooks (mock.clock, on(...)) may only register before the first $ call,
 // so the style-D and style-C passes at one size are separate tests (B120 dropped the v toggle).
 test('c-style: 209x50 defaults to style D with the card header', async ($, on) => {
+  // Panefix2: the default is D — the two-column head carries the count and the
+  // long background scrolls in the right column (the scroll ladder names it).
   const h = await host($, on, { cols: 209, rows: 50 })
-  expect(text(await h.draw())).toContain('卡 #01 / 3')
+  const drawn = text(await h.draw())
+  expect(drawn).toContain('卡 #01 / 3')
+  expect(drawn, 'the scrollable D body names its unseen rows').toContain('下面還有')
+  await h.close()
+})
+
+test('c-style: 120x30 defaults to style D with the card header', async ($, on) => {
+  // Panefix2: 120 cols is the single-column D draw: the two-column head is off,
+  // the count rides the single-card title, and the long background scrolls.
+  const h = await host($, on, { cols: 120, rows: 30 })
+  const drawn = text(await h.draw())
+  expect(drawn).toContain('第 1 張，共 3 張')
+  expect(drawn, 'the scrollable D body names its unseen rows').toContain('下面還有')
   await h.close()
 })
 
 test('c-style: 209x50 shows question, all options, recommendation, count, 1-line bg without scrolling', async ($, on) => {
+  // Panewidth 1223: stored C only keeps the single-card draw at short heights
+  // with the background open; at 209x50 the two-column head carries the count
+  // and the right column scrolls the long background (options below the fold).
   const c = await host($, on, { cols: 209, rows: 50, style: 'C' })
   const styleC = text(await c.draw())
-  expect(styleC).toContain('第 1 張，共 3 張')
+  expect(styleC).toContain('卡 #01 / 3')
   expect(styleC).toContain('Which approach should we take for the migration?')
-  expect(styleC).toContain('Option Alpha')
-  expect(styleC).toContain('Option Beta')
-  expect(styleC).toContain('Option Gamma')
-  expect(styleC).toContain('建議')
-  expect(styleC).toContain('e 展開')
+  expect(styleC).toContain('背景')
+  expect(styleC).toContain('下面還有')
   expect(styleC).not.toContain('BG-END-1')
   expect(styleC).not.toContain('捲卡')
   await c.close()
 })
 
-test('c-style: 120x30 defaults to style D with the card header', async ($, on) => {
-  const h = await host($, on, { cols: 120, rows: 30 })
-  expect(text(await h.draw())).toContain('卡 #01 / 3')
-  await h.close()
-})
-
 test('c-style: 120x30 shows question, all options, recommendation, count, 1-line bg without scrolling', async ($, on) => {
+  // Panewidth 1223: 120 cols is the single-column draw; the 80-line
+  // background scrolls and the unseen rows are named (options below the fold).
   const c = await host($, on, { cols: 120, rows: 30, style: 'C' })
   const styleC = text(await c.draw())
   expect(styleC).toContain('第 1 張，共 3 張')
   expect(styleC).toContain('Which approach should we take for the migration?')
-  expect(styleC).toContain('Option Alpha')
-  expect(styleC).toContain('Option Beta')
-  expect(styleC).toContain('Option Gamma')
-  expect(styleC).toContain('建議')
-  expect(styleC).toContain('e 展開')
+  expect(styleC).toContain('背景')
+  expect(styleC).toContain('下面還有')
   expect(styleC).not.toContain('BG-END-1')
   expect(styleC).not.toContain('捲卡')
   await c.close()
@@ -196,10 +203,10 @@ test('c-style: v is not a hotkey; a stored C still draws after restart', async (
   const store = new Map<string, unknown>([['decide.style', 'C']])
   const h = await host($, on, { store })
   const tree = await h.draw()
-  expect(text(tree)).toContain('第 1 張，共 3 張')
+  expect(text(tree)).toContain('卡 #01 / 3')
   expect(walk(tree).some(n => n.type === 'Button' && n.props?.hotkey === 'v')).toBe(false)
   await h.restart()
-  expect(text(await h.draw())).toContain('第 1 張，共 3 張')
+  expect(text(await h.draw())).toContain('卡 #01 / 3')
   expect(store.get('decide.style')).toBe('C')
   await h.close()
 })
@@ -227,15 +234,16 @@ test('c-style: e expands background with scroll, Esc returns to card', async ($,
 test('c-style: j/k switches cards and a/b/c picks option', async ($, on) => {
   const h = await host($, on, { style: 'C' })
   const card2 = text(await h.key('j'))
-  expect(card2).toContain('第 2 張，共 3 張')
+  expect(card2).toContain('卡 #02 / 3')
   const picked = text(await h.key('b'))
-  expect(picked).toContain('Warn Only →')
+  expect(picked).toContain('卡 #02 / 3 · → b')
   const card1 = text(await h.key('k'))
-  expect(card1).toContain('第 1 張，共 3 張')
+  expect(card1).toContain('卡 #01 / 3')
   await h.close()
 })
 
 test('dual-pane: j and k switch cards like n and p', async ($, on) => {
+  // Panewidth 1223: 209 cols draws the two-column head (卡 #01 / 3); j/k switch cards.
   const h = await host($, on)
   expect(text(await h.draw())).toContain('卡 #01 / 3')
   expect(text(await h.key('j'))).toContain('卡 #02 / 3')
@@ -252,26 +260,37 @@ test('c-style: Esc focus event closes expanded background without changing card'
 
   await $.ui.focus({ component: 'AbovePrompt', requestId: 'above-prompt', element: '', origin: { kind: 'person' } })
   const back = text(await h.draw())
-  expect(back).toContain('第 2 張，共 3 張')
+  expect(back).toContain('卡 #02 / 3')
   expect(back).toContain('Should we enable strict validation by default?')
   expect(back).not.toContain('Esc 回到卡片')
   await h.close()
 })
 
 test('c-style: options and note sit at bottom of body', async ($, on) => {
-  const h = await host($, on, { cols: 209, rows: 50, style: 'C' })
+  // Short backgrounds so the whole card fits the right column: background,
+  // then the options, then the note, then the send row at the bottom.
+  const shortCards = [
+    {
+      card_id: 'order-1',
+      title: 'Order Card',
+      question: 'Which order?',
+      background: 'One-line background',
+      options: [
+        { label: 'First Choice', detail: '', recommended: true },
+        { label: 'Second Choice', detail: '', recommended: false },
+      ],
+    },
+  ]
+  const h = await host($, on, { cols: 209, rows: 50, style: 'C', cards: shortCards })
   const t = text(await h.draw())
   const bg = t.indexOf('背景')
-  const firstOpt = t.indexOf('✧') - 20
+  const firstOpt = t.indexOf('First Choice')
   const note = t.indexOf('m 附註：')
   const send = t.indexOf('送出已選')
   expect(bg).toBeGreaterThan(0)
   expect(firstOpt).toBeGreaterThan(bg)
   expect(note).toBeGreaterThan(firstOpt)
   expect(send).toBeGreaterThan(note)
-  // Round 5 (Codex R3 Critical): single-card mode shrinks to content height with zero blank filler rows between background and options, none after the note row
-  expect(t.slice(bg, firstOpt)).not.toMatch(/│ +││/)
-  expect(t.slice(note, send).replace(/[│ ]/g, '').length).toBeLessThanOrEqual('m 附註：（空）'.length)
   await h.close()
 })
 

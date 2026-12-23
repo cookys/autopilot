@@ -2,13 +2,13 @@
 // Pure. The state is host facts: which page shows, whether the pane (not the prompt box) holds the keyboard, whether a Button has focus, whether the note mode is on.
 // 'pass' hands the key back to Claude Code (Esc interrupts the turn there); 'button' means the host's focused Button takes this Enter and the pane does nothing else with it.
 import { PET_KEY, PICK_KEYS, V74_KEY, V74_PAGES } from '../v74/contract'
-import { decideListMode } from './layout'
+import { decideListMode, decideTwoColumnNav } from './layout'
 
 // PM 01MABY9RJK: 我問 is a bottom tab. `t` opens that page from anywhere; it no longer switches an inner 待決/我問 layer.
 export const ASK_PAGE_KEY = 't'
 export const DECIDE_TAB_KEY = ASK_PAGE_KEY // kept so older imports still resolve; routeKey no longer emits decide_tab
 
-export type KeyState = { page: string; paneFocus: boolean; focusedButton: boolean; textMode: boolean; armed?: boolean; bgOpen?: boolean; compactExpanded?: boolean; cardCount?: number; wide?: boolean; askFocus?: boolean; askExpanded?: boolean; merged?: boolean; maxRows?: number }
+export type KeyState = { page: string; paneFocus: boolean; focusedButton: boolean; textMode: boolean; armed?: boolean; bgOpen?: boolean; compactExpanded?: boolean; cardCount?: number; wide?: boolean; askFocus?: boolean; askExpanded?: boolean; merged?: boolean; maxRows?: number; cols?: number }
 export type KeyAction =
   | { kind: 'page'; to: string } | { kind: 'close' } | { kind: 'pass' } | { kind: 'button' } | { kind: 'submit' } | { kind: 'confirm' } | { kind: 'disarm' }
   | { kind: 'pick'; index: number } | { kind: 'text'; ch: string } | { kind: 'text_save' } | { kind: 'text_cancel' }
@@ -55,8 +55,19 @@ export function routeKey(key: string, st: KeyState): KeyAction {
     // the arrows scroll the open card's body and PgUp/PgDn turn it a page. textMode returned above,
     // so these never swallow note typing. A PgUp/PgDn with no cardCount yet is not a list: the host
     // still needs a card before the frame can page.
-    const listMode = decideListMode({ effMaxRows: st.maxRows ?? 24, compactExpanded: st.compactExpanded, cardCount: st.cardCount ?? 0, wide: st.wide })
-    if (key === 'ArrowUp' || key === 'ArrowDown') return listMode ? { kind: 'move', by: key === 'ArrowUp' ? -1 : 1 } : { kind: 'scroll', by: key === 'ArrowUp' ? -1 : 1, page: false }
+    // Panewidth 1223: at >= DECIDE_THREE_MIN_COLS the two-column draw is on screen even when
+    // the height alone would call it the list layer, so the arrows walk the cards and
+    // PgUp/PgDn scroll the right body. The list judgment is decided here with the same facts
+    // the frame renders with (cols is set by the paneKey caller); below 160 the arrows only
+    // scroll the open card's body when expanded.
+    const listMode = decideListMode({ effMaxRows: st.maxRows ?? 24, compactExpanded: st.compactExpanded, cardCount: st.cardCount ?? 0, wide: st.wide, cols: st.cols })
+    // The two-column draw (not the list layer) also walks cards on the arrows; PgUp/PgDn
+    // scroll the right body there. Panefix1224: the judgment is decideTwoColumnNav — the one
+    // width+height+card-count+wide rule layout.ts owns — so a lone card scrolls its body on
+    // the arrows (the hint no longer names ↑↓/j/k for it) and the wide band never counts as
+    // two-column.
+    const twoColumn = st.cols !== undefined && decideTwoColumnNav({ cols: st.cols, effMaxRows: st.maxRows ?? 24, cardCount: st.cardCount ?? 0, wide: st.wide })
+    if (key === 'ArrowUp' || key === 'ArrowDown') return listMode || twoColumn ? { kind: 'move', by: key === 'ArrowUp' ? -1 : 1 } : { kind: 'scroll', by: key === 'ArrowUp' ? -1 : 1, page: false }
     if (key === 'PageUp' || key === 'PageDown') return listMode ? { kind: 'movePage', by: key === 'PageUp' ? -1 : 1 } : { kind: 'scroll', by: key === 'PageUp' ? -1 : 1, page: true }
   }
   const moved = SHELL_MENU_PAGES[key] // r / p / u page keys (u stays undo on 待決)

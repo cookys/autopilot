@@ -19,7 +19,7 @@ import type { Page, PageCtx } from './frame'
 import { TINY_FRAME_ROWS, actionRows as frameActionRows, decideFullWidth, decideListMode, narrowAmbiguous } from './layout'
 import { brokenRow, pendingMissingReason, pendingSourceMissing, wrapRow, WRAP_HANG } from './rows'
 import type { Row } from './rows'
-import { DECIDE_COL_SEP_W, DECIDE_COMPACT_MAX_ROWS, DECIDE_DUAL_MIN_COLS, DECIDE_HYSTERESIS, DECIDE_MIN_COL_W, DECIDE_THREE_LEFT_W, DECIDE_THREE_MIN_COLS, STRIP_SPLIT_COLS, decideColumnWidths, decideLayoutMode } from './layout'
+import { DECIDE_COL_SEP_W, DECIDE_COMPACT_MAX_ROWS, DECIDE_DUAL_MIN_COLS, DECIDE_HYSTERESIS, DECIDE_MIN_COL_W, DECIDE_SINGLE_MAX_COLS, DECIDE_TWO_RIGHT_W, STRIP_SPLIT_COLS, decideBackToList, decideColumnWidths, decideLayoutMode, decideTwoColumn, decideTwoColumnWidths } from './layout'
 import type { DecideLayoutMode } from './layout'
 import { PICK_KEYS, isCardExpired, pickIndex, pickKeys, sortDecideCards } from '../v74/contract'
 import type { AskRow } from '../v74/feeds'
@@ -40,7 +40,7 @@ const recColor = (ctx: PageCtx): typeof PALETTE.attention => (ctx.lightBg === tr
 
 // ---- view state and the key reducer ----
 // DecideState (model.ts) carries picks, notes, sent and hold (the 10 s undo window, by card id); the rest is this page's own: which card shows in full, whether the others are folded, the note mode and its buffer, the focused option beyond a)–e)
-export type DecideNav = DecideState & { cursor: number; folded: boolean; textMode: boolean; textBuf: string; opt: number | null; detailOffset?: number; armed?: boolean; snap?: string; stale?: boolean; style?: 'D' | 'C'; bgOpen?: boolean; layoutMode?: DecideLayoutMode | null; compactExpanded?: boolean; asks?: AskRow[]; askCursor?: number; askExpanded?: boolean; tab?: 'card' | 'ask' }
+export type DecideNav = DecideState & { cursor: number; folded: boolean; textMode: boolean; textBuf: string; opt: number | null; detailOffset?: number; armed?: boolean; snap?: string; stale?: boolean; style?: 'D' | 'C'; bgOpen?: boolean; layoutMode?: DecideLayoutMode | null; compactExpanded?: boolean; asks?: AskRow[]; askCursor?: number; askExpanded?: boolean; tab?: 'card' | 'ask'; anchorGone?: boolean; anchorSent?: boolean }
 export const NO_NAV: DecideNav = { ...NO_DECIDE, cursor: 0, folded: false, textMode: false, textBuf: '', opt: null }
 // Returning to the list layer clears the focused card's open-card state everywhere (the reducer and the register callers share it).
 export const LIST_LAYER_CLEAR = { compactExpanded: false, bgOpen: false, textMode: false, textBuf: '', armed: false } as const
@@ -128,10 +128,19 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
   // B120: s/y no longer open a preview. A leftover armed flag is cleared by the next key, then that key does its own work. submit itself sends.
   if (nav.armed === true && key.kind !== 'submit' && key.kind !== 'confirm') return decideReduce({ ...nav, armed: false, snap: undefined, stale: false }, key, ctx, nowMs)
   if (key.kind === 'style') return same({ style: (nav.style ?? 'D') === 'D' ? 'C' : 'D', bgOpen: false, detailOffset: 0 })
-  const listMode = decideListMode({ effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: nav.compactExpanded, cardCount: m.all.length, wide: ctx.wide })
+  // Panefix1224: the cursor's original card was withdrawn in the two-column draw (register.ts
+  // records it). Until the user walks to another card (↑↓/j/k) or clicks one, a/b/c, m and Enter
+  // are dead: the card under the cursor is the neighbour the user never chose to answer.
+  if (nav.anchorGone === true && (key.kind === 'pick' || key.kind === 'note' || key.kind === 'submit')) return same({})
+  const listMode = decideListMode({ effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: nav.compactExpanded, cardCount: m.all.length, wide: ctx.wide, cols: ctx.modeCols ?? ctx.size.cols })
   if (key.kind === 'list') return same({ ...LIST_LAYER_CLEAR, detailOffset: 0 })
   if (key.kind === 'expand') {
     if (nav.bgOpen) return same({ bgOpen: false, detailOffset: 0 })
+    // Panewidth 1223: in the two-column draw there is no single-card view to open
+    // (the right column already shows the whole card), so e is a no-op there. The
+    // wide-band path judges with ctx.wide, not width: a wide draw is the band, not
+    // the framed two-column box, so its e still opens the background (decide-wide).
+    if (ctx.wide !== true && decideTwoColumn({ cols: ctx.modeCols ?? ctx.size.cols, effMaxRows: ctx.maxRows ?? ctx.size.rows }) && nav.style !== 'C') return same({})
     if (listMode) return same({ compactExpanded: true, bgOpen: false, detailOffset: 0 })
     const fromList = ctx.wide !== true && v74Cards(ctx) !== null && m.all.length >= 2 && nav.compactExpanded === true
     const bgMore = (): boolean => {
@@ -257,7 +266,7 @@ function awaitingCardRows(c: DurableAwaiting, ctx: PageCtx): Row[] {
 // The rows as the frame will draw them: a reading page's body wraps at min(80, cols) with a hanging indent (frame.ts layout), so a
 // page that cuts its own content counts the wrapped rows, not the rows it returned.
 function frameWrap(rows: Row[], ctx: PageCtx): Row[] {
-  const width = decideFullWidth({ boxed: ctx.v74 !== undefined && ctx.box === true, effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: ctx.decide?.compactExpanded, cardCount: ctx.v74?.decide?.length ?? 0, bodyCols: ctx.bodyColumns ?? ctx.size.cols, layoutMode: ctx.decide?.layoutMode ?? null, styleC: ctx.decide?.style === 'C', wide: ctx.wide }) ? ctx.size.cols : Math.min(80, ctx.size.cols)
+  const width = decideFullWidth({ boxed: ctx.v74 !== undefined && ctx.box === true, effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: ctx.decide?.compactExpanded, cardCount: ctx.v74?.decide?.length ?? 0, bodyCols: ctx.bodyColumns ?? ctx.size.cols, layoutMode: ctx.decide?.layoutMode ?? null, styleC: ctx.decide?.style === 'C', wide: ctx.wide, cols: ctx.modeCols ?? ctx.size.cols }) ? ctx.size.cols : Math.min(80, ctx.size.cols)
   return rows.flatMap(x => {
     const lead = /^ */.exec(x.map(sg => sg.text).join(''))?.[0].length ?? 0
     return wrapRow(x, width, Math.max(WRAP_HANG, Math.min(lead, Math.max(0, width - 4))))
@@ -761,7 +770,7 @@ const FIT_STEPS: Fit[] = [
 ]
 function boxOpen(c: DecideCard, i: number, nav: DecideNav, ctx: PageCtx, fit: Fit): Row[] {
   const { t } = ctx
-  const width = Math.min(80, ctx.size.cols)
+  const width = Math.min(DECIDE_SINGLE_MAX_COLS, Math.min(80, ctx.size.cols))
   const gap = fit.loose ? [[seg('')]] : []
   const keys = pickKeys(c.options)
   const picked = nav.picks[c.id]
@@ -791,7 +800,7 @@ function boxOpen(c: DecideCard, i: number, nav: DecideNav, ctx: PageCtx, fit: Fi
 // remain outside this body and frameRows always places them above the footer.
 function pendingBody(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: number, room: number): Row[] {
   const state = ctx.pendingScroll!
-  const width = Math.min(80, ctx.size.cols) - 1
+  const width = Math.min(DECIDE_SINGLE_MAX_COLS, Math.min(80, ctx.size.cols)) - 1
   const listRows = Math.min(cards.length, 8, Math.max(1, Math.floor(room / 2) - 1))
   keyedGrow(state.list, cards.map(c => c.id))
   if (state.cursor !== cards[cursor].id) {
@@ -855,7 +864,8 @@ function boxBody(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: numb
 }
 function renderBoxC(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = []): { body: Row[]; actions: Row[] } {
   const { t } = ctx
-  const cols = ctx.size.cols
+  // Panewidth 1223: single-column frame is capped at DECIDE_SINGLE_MAX_COLS, left-aligned.
+  const cols = Math.min(DECIDE_SINGLE_MAX_COLS, ctx.size.cols)
   const c = cards[cursor]
   const cardAge = v74CardAgeText(c, ctx)
   const ageSuffix = (cardAge === '' ? '' : ' ' + DOT + ' ' + cardAge) + v74ExpiredText(c, ctx)
@@ -863,7 +873,7 @@ function renderBoxC(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   const effActions = innerRows <= 2 ? [] : actions
   const room = Math.max(1, innerRows - effActions.length - topBanners.length)
   if (nav.bgOpen === true) {
-    const width = Math.max(20, Math.min(80, cols) - 1)
+    const width = Math.max(20, Math.min(DECIDE_SINGLE_MAX_COLS, Math.min(80, cols)) - 1)
     const countRow: Row = [dimSeg(t('v74.d.c_count', { k: cursor + 1, n: cards.length }) + ageSuffix)]
     const full = labelledBox(t('v74.d.bg'), c.background ?? '', width).flatMap(r => wrapRow(r, width, BOX_LABEL_HANG))
     const bgRoom = Math.max(1, ctx.size.rows - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - 1 - 1 - topBanners.length)
@@ -989,7 +999,7 @@ function renderBoxCompactList(ctx: PageCtx, cards: DecideCard[], nav: DecideNav,
     if (cursor < offset) offset = Math.max(0, Math.min(maxOff, cursor))
     else if (cursor >= offset + listCap) offset = Math.max(0, Math.min(maxOff, cursor - listCap + 1))
   }
-  if (ctx.pendingScroll !== undefined) { ctx.pendingScroll.list.offset = offset; ctx.pendingScroll.list.max = maxOff; ctx.pendingScroll.list.total = cards.length }
+  if (ctx.pendingScroll !== undefined) { ctx.pendingScroll.list.offset = offset; ctx.pendingScroll.list.max = maxOff; ctx.pendingScroll.list.total = cards.length; ctx.pendingScroll.list.room = listCap }
   const shown = listCap <= 0 ? [] : cards.slice(offset, offset + listCap)
   const body: Row[] = [...topBanners]
   if (hasHead) {
@@ -1057,6 +1067,18 @@ function mergedColumnOf(ctx: DecideCtx, v: NonNullable<PageCtx['v74']>, nav: Dec
   return { aw, ask }
 }
 
+// The widest card row the two-column left list draws: cursor mark + number + title +
+// two cells + the marker run (✧ / ○ / →a). Shared by renderBoxD (the left column's
+// width) and pane.tsx's decideFrameCols (the frame's width), so the frame never sizes
+// the left column differently from the draw inside it.
+export function decideListWant(cards: readonly DecideCard[], picks: Record<string, number>): number {
+  return cards.reduce((m, x) => {
+    const hasRec = x.options.some(o => o.recommended)
+    const picked = picks[x.id]
+    const markW = 2 + 3 + displayWidth(x.title) + 2 + (hasRec ? 1 : 0) + (picked !== undefined ? 2 + displayWidth(pickLetter(x, picked)) : 2)
+    return Math.max(m, markW)
+  }, 0)
+}
 function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = [], tailBlk: Row[] = [], merged?: boolean): { body: Row[]; actions: Row[] } {
   const { t } = ctx
   const cols = ctx.size.cols
@@ -1072,23 +1094,33 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   const recText = recIx >= 0 ? ` · ${GLYPHS.structure.recommend} ${pickLetter(c, recIx)}` : ''
   const single = cards.length === 1
   const v = ctx.v74 as NonNullable<PageCtx['v74']>
+  // Panewidth 1223: the two-column frame narrows to what the columns actually need:
+  // left = the widest card row (34..70), right = at most 90 text columns, the rest of
+  // the box stays blank. Single cards keep the full-width draw.
+  const frameCols = Math.min(DECIDE_SINGLE_MAX_COLS + DECIDE_COL_SEP_W + 70 + 4, ctx.size.cols)
+  // >= DECIDE_THREE_MIN_COLS wide and >= DECIDE_TWO_MIN_ROWS tall: two columns; otherwise
+  // the single-column draw capped at DECIDE_SINGLE_MAX_COLS (the 83-159 dual rule is gone).
+  const three = decideTwoColumn({ cols: ctx.modeCols ?? ctx.size.cols, effMaxRows: ctx.maxRows ?? ctx.size.rows })
 
   // Build right-pane detail lines for `c` in operator order (UX gate §14, matching single-card C): title -> background -> options -> note.
   // Option buttons use `a: label` (3-cell prefix) to match the host hotkey draw width so the right-edge scrollbar aligns on every row.
-  const buildDetail = (detailW: number): Row[] => {
+  // `level` compresses for a short single-column box: 0 full, 1 no blank
+  // between options, 2 no blanks between options and no option details.
+  // The background stays — a long body scrolls instead of folding it.
+  const buildDetail = (detailW: number, level = 0): Row[] => {
     const innerW = Math.max(10, detailW - 2)
     const keys = pickKeys(c.options)
     const out: Row[] = []
     out.push(...wrapRow([seg(c.title, { here: true }), ...tailSegs(c)], innerW, 2))
     if (c.background) { out.push(...labelledBox(t('v74.d.bg'), c.background, innerW)); out.push([seg('')]) }
     c.options.forEach((o, k) => {
-      if (k > 0) out.push([seg('')])
+      if (k > 0 && level === 0) out.push([seg('')])
       const mark = picked === k ? ' ' + GLYPHS.structure.answer : ''
       const tone = picked === k ? pickedTone() : o.recommended ? { color: recColor(ctx) } : {}
       const keyLabel = (k < PICK_KEYS.length ? keys[k] : letterOf(k))
       const rec = o.recommended ? [seg('  ' + GLYPHS.structure.recommend + ' ' + t('v74.d.rec'), { color: recColor(ctx) })] : []
       out.push(...wrapRow([seg('  '), seg(`${keyLabel}: ${o.label}${mark}`, { ...tone, ...(ctx.pendingScroll !== undefined && !held && !sent && k < PICK_KEYS.length ? { press: 'key:' + keys[k] } : {}) }), ...rec], innerW, 6))
-      if (o.detail !== '') out.push(...wrapRow([seg('      '), dimSeg(o.detail)], innerW, 6))
+      if (o.detail !== '' && level < 2) out.push(...wrapRow([seg('      '), dimSeg(o.detail)], innerW, 6))
     })
     if (held) out.push([seg('  '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked) }))])
     else if (sent) out.push([seg('  '), dimSeg(t('v74.d.sent'))])
@@ -1106,17 +1138,86 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     return out
   }
 
+  // The single-column squeeze ladder (the old renderBoxC build fallbacks): full
+  // detail first, then progressively compressed, until the rows fit the room —
+  // the question and every option stay on screen instead of scrolling away.
+  // Only a body that still does not fit at the tightest level scrolls.
+  const fitDetail = (detailW: number, visRows: number): Row[] => {
+    // Compress (no blanks between options, then no option details) while the
+    // background stays. A body that still does not fit scrolls whole when its
+    // background wraps to more than one row; a short card with a one-line
+    // background squeezes its options onto one row each instead.
+    for (let level = 0; level < 3; level++) {
+      const rows = buildDetail(detailW, level)
+      if (rows.length <= visRows) return rows
+    }
+    const full = buildDetail(detailW, 0)
+    const bgRows = c.background ? labelledBox(t('v74.d.bg'), c.background, Math.max(10, detailW - 2)).length : 0
+    if (bgRows > 1) return full
+    const keys = pickKeys(c.options)
+    const optSegs = (o: DecideCard['options'][number], k: number): Seg[] => {
+      const mark = picked === k ? ' ' + GLYPHS.structure.answer : ''
+      const tone = picked === k ? pickedTone() : o.recommended ? { color: recColor(ctx) } : {}
+      const keyLabel = (k < PICK_KEYS.length ? keys[k] : letterOf(k))
+      const rec = o.recommended ? [seg('  ' + GLYPHS.structure.recommend + ' ' + t('v74.d.rec'), { color: recColor(ctx) })] : []
+      return [seg(`  ${keyLabel}: ${o.label}${mark}`, { ...tone, ...(ctx.pendingScroll !== undefined && !held && !sent && k < PICK_KEYS.length ? { press: 'key:' + keys[k] } : {}) }), ...rec]
+    }
+    const stacked = [full[0], ...c.options.map((o, k) => truncateSegs(optSegs(o, k), detailW))]
+    if (stacked.length <= visRows) return stacked
+    const inline = truncateSegs(c.options.flatMap((o, k) => (k === 0 ? optSegs(o, k) : [seg('   '), ...optSegs(o, k)])), detailW)
+    if (visRows <= 1) {
+      // One detail row only (maxRows 5-6): title and every option on that row,
+      // dropping the question tail only when the title + options do not fit.
+      const withQ = [...full[0], ...inline]
+      return [widthOf(withQ) <= detailW ? withQ : truncateSegs([seg(c.title, { here: true }), ...inline], detailW)]
+    }
+    return [full[0], inline]
+  }
+
   const scrollDetail = (detailRows: Row[], detailW: number, visRows: number, padToVis = true): Row[] => {
     const textW = Math.max(1, detailW - 1)
     if (ctx.pendingScroll === undefined) {
       const count = padToVis ? visRows : Math.min(visRows, detailRows.length)
-      return Array.from({ length: count }, (_, i) => padRowTo(detailRows[i] ?? [seg('')], detailW))
+      const shown = Array.from({ length: count }, (_, i) => padRowTo(detailRows[i] ?? [seg('')], detailW))
+      // Panewidth 1223 (6a): a long body names how many rows stay unseen, right-aligned on
+      // the last visible row; at the bottom there is nothing left to name. The no-pendingScroll
+      // path has no scroll state, so the window always stands at the top: this is the only
+      // case where the count is named here.
+      const left = detailRows.length - visRows
+      const last = shown[shown.length - 1]
+      if (last !== undefined && left > 0) {
+        const hint = t('shell.more_down', { n: left })
+        const hintW = displayWidth(hint)
+        if (detailW > hintW + 1) {
+          const usedW = last.reduce((n, s) => n + displayWidth(s.text), 0)
+          const keepW = Math.max(0, detailW - hintW - 1)
+          const kept: Row = []
+          let used = 0
+          for (const s of last) {
+            if (used + displayWidth(s.text) <= keepW) { kept.push(s); used += displayWidth(s.text) }
+            else { const cut = truncateToWidth(s.text, Math.max(0, keepW - used)); kept.push({ ...s, text: cut }); used += displayWidth(cut); break }
+          }
+          shown[shown.length - 1] = [...kept, seg(' '.repeat(Math.max(1, detailW - used - hintW))), dimSeg(hint)]
+        }
+      }
+      return shown
     }
     const model = ctx.pendingScroll.detail
     keyed(model, c.id)
-    const needHint = detailRows.length > visRows
+    // Panewidth 1223 (6a): the top window names its unseen rows right-aligned on the
+    // last row (no hint row is reserved); once scrolled, the hint row carries both
+    // counts. The judgment reads the offset the previous draw left, so the first
+    // draw stands at the top and a PgDn step already reserves the hint row. The
+    // hint row is part of the fixed window, so the jump-to-end max it fixes
+    // already includes it — offset never lands one row short of the last line.
+    const needHint = detailRows.length > visRows && model.offset > 0
     const win = fixedWindow(detailRows.length, Math.max(1, visRows - (needHint ? 1 : 0)), model)
     const thumb = thumbOf(detailRows.length, win.rows, win.offset)
+    // Panefix2: at the top the unseen-count hint overlays the LAST content row's right half,
+    // and fixedWindow still leaves the full visRows as the page step — the first PgDn moves a
+    // whole window and the covered half is never drawn again. Cap the step one row short of
+    // the window while it stands at the top, so page 2 re-shows the covered row in full.
+    if (win.offset === 0 && detailRows.length > visRows) model.room = Math.max(1, visRows - 1)
     const shown: Row[] = []
     for (let i = 0; i < win.rows; i++) {
       const row = detailRows[win.offset + i] ?? [seg('')]
@@ -1127,12 +1228,33 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
         shown.push([...padRowTo(row, textW), seg(on ? GLYPHS.scrollbar.thumb : GLYPHS.scrollbar.track, { color: on ? PALETTE.here : PALETTE.structure })])
       }
     }
-    if (win.hint) {
+    if (needHint) {
+      // offset > 0: one row of the budget is the hint row (fixedWindow was asked
+      // for visRows - 1 content rows), carrying both counts.
       const hintText = [
         win.above > 0 ? GLYPHS.structure.up + ' ' + t('shell.more_up', { n: win.above }) : '',
         win.below > 0 ? GLYPHS.structure.behind + ' ' + t('shell.more_down', { n: win.below }) : '',
       ].filter(Boolean).join('  ')
       shown.push(padRowTo([dimSeg(hintText)], detailW))
+    } else if (padToVis && win.above === 0 && win.below > 0) {
+      // Panewidth 1223 (6a): at the top the unseen rows are named right-aligned on
+      // the last row. win.below counts rows past the window, so the count falls as
+      // the window scrolls, and at the bottom win.below is 0 and nothing is named.
+      const last = shown[shown.length - 1]
+      if (last !== undefined) {
+        const hint = t('shell.more_down', { n: win.below })
+        const hintW = displayWidth(hint)
+        if (detailW > hintW + 1) {
+          const keepW = Math.max(0, detailW - hintW - 1)
+          const kept: Row = []
+          let used = 0
+          for (const s of last) {
+            if (used + displayWidth(s.text) <= keepW) { kept.push(s); used += displayWidth(s.text) }
+            else { const cut = truncateToWidth(s.text, Math.max(0, keepW - used)); kept.push({ ...s, text: cut }); used += displayWidth(cut); break }
+          }
+          shown[shown.length - 1] = [...kept, seg(' '.repeat(Math.max(1, detailW - used - hintW))), dimSeg(hint)]
+        }
+      }
     }
     if (padToVis) {
       while (shown.length < visRows) shown.push(padRowTo([seg('')], detailW))
@@ -1156,47 +1278,65 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     return content.slice(0, contentRoom)
   }
 
-    if (single) {
-    const headRow: Row = truncateSegs([dimSeg(`${ctx.t('v74.d.card_single')} · ${statusText}${recText}${ageSuffix}`)], cols)
-    const sepRow: Row = [dimSeg(GLYPHS.structure.rule.repeat(cols))]
+  const { leftW, rightW } = three
+    ? decideTwoColumnWidths(frameCols, decideListWant(cards, nav.picks))
+    : { leftW: 0, rightW: Math.min(DECIDE_SINGLE_MAX_COLS, ctx.size.cols) }
+  if (!three) {
+    // Single-column draw (below DECIDE_THREE_MIN_COLS or too short for the pair): the
+    // scrollable detail at most DECIDE_SINGLE_MAX_COLS wide, under the count head and
+    // its rule, so the card's place reads the same as the two-column head. The
+    // squeeze ladder keeps the question and every option on screen first. At the
+    // tiniest heights the rule gives its row to the detail.
+    const headRow: Row = truncateSegs([dimSeg(t('v74.d.c_count', { k: cursor + 1, n: cards.length }) + ageSuffix)], rightW)
+    const sepRow: Row = [dimSeg(GLYPHS.structure.rule.repeat(rightW))]
+    // At the tiniest heights the rule gives its row to the detail, so the
+    // detail gets room - 1, not room - 2; at a single row the count head
+    // gives its row too — the card itself outranks the chrome.
+    const midRoom = Math.max(1, room - (room >= 3 ? 2 : room >= 2 ? 1 : 0))
+    const detailRows = fitDetail(rightW, midRoom)
+    const rightShown = scrollDetail(detailRows, rightW, midRoom)
+    return { body: [...topBanners, ...(room >= 2 ? [headRow] : []), ...(room >= 3 ? [sepRow] : []), ...rightShown], actions }
+  }
+
+  if (single) {
+    const singleW = Math.min(DECIDE_TWO_RIGHT_W, frameCols)
+    const headRow: Row = truncateSegs([dimSeg(`${ctx.t('v74.d.card_single')} · ${statusText}${recText}${ageSuffix}`)], singleW)
+    const sepRow: Row = [dimSeg(GLYPHS.structure.rule.repeat(singleW))]
     const midRoom = Math.max(1, room - 2)
-    const detailRows = buildDetail(cols)
-    const rightShown = scrollDetail(detailRows, cols, midRoom, false)
+    const detailRows = fitDetail(singleW, midRoom)
+    const rightShown = scrollDetail(detailRows, singleW, midRoom, false)
     return { body: [...topBanners, headRow, sepRow, ...rightShown], actions }
   }
 
-  const listWant = cards.reduce((m, x) => {
-    const hasRec = x.options.some(o => o.recommended)
-    return Math.max(m, displayWidth('  00 ' + x.title) + 2 + (hasRec ? 2 : 0))
-  }, 0)
-  // >= 160 cols: two columns (left 40 cards | the focused card detail). Inner 待決/我問 tabs are gone.
-  const three = cols >= DECIDE_THREE_MIN_COLS
-  const { leftW, rightW } = three
-    ? { leftW: DECIDE_THREE_LEFT_W, rightW: cols - DECIDE_THREE_LEFT_W - DECIDE_COL_SEP_W }
-    : decideColumnWidths(cols, listWant)
   const midRoom = Math.max(1, room - 2)
 
-  // Left + Right header
+  // Left + Right header. Panewidth 1223: the head and rule stop at the columns they
+  // actually drew, the remaining box width stays blank (the midRoom rows pad the same).
+  const frameW = leftW + DECIDE_COL_SEP_W + rightW
+  const padToBox = (r: Row): Row => (ctx.size.cols > frameW ? [...r, seg(' '.repeat(ctx.size.cols - frameW))] : r)
   const leftHead = padRowTo([dimSeg(leftW >= 34 ? ctx.t('v74.d.list_long', { n: cards.length }) : ctx.t('v74.d.list_short', { n: cards.length }))], leftW)
   const rightHead = padRowTo([dimSeg(`${ctx.t('v74.d.card_of', { k: String(cursor + 1).padStart(2, '0'), n: cards.length })} · ${statusText}${recText}${ageSuffix}`)], rightW)
-  const headRow: Row = [...leftHead, dimSeg(' ' + GLYPHS.structure.bandSep + ' '), ...rightHead]
-  const sepRow: Row = [dimSeg(GLYPHS.structure.rule.repeat(leftW + 1) + GLYPHS.structure.bandSep + GLYPHS.structure.rule.repeat(rightW + 1))]
+  const headRow: Row = padToBox([...leftHead, dimSeg(' ' + GLYPHS.structure.bandSep + ' '), ...rightHead])
+  const sepRow: Row = padToBox([dimSeg(GLYPHS.structure.rule.repeat(leftW + 1) + GLYPHS.structure.bandSep + GLYPHS.structure.rule.repeat(rightW + 1))])
 
   // Left pane with independent scroll + scrollMargin = 2.
   // Selected card is plain text (not a Button) so host Down/Up is not eaten as cursor-at-self (r7); non-selected cards carry card:N.
+  // Panewidth 1223: the marker (✧ / ○ / →a) sits two cells after the title, never padded to
+  // the column edge; only titles wider than the 34..70 column are cut, with an ellipsis.
   const renderLeftRow = (item: DecideCard, idx: number): Row => {
     const isCur = idx === cursor
     const p = nav.picks[item.id]
     const hasRec = item.options.some(o => o.recommended)
-    const mark = isCur ? CURSOR_MARK + ' ' : '  '
     const num = String(idx + 1).padStart(2, '0') + ' '
-    const suffix = (hasRec ? ' ' + GLYPHS.structure.recommend : '') + (p !== undefined ? ' ' + GLYPHS.structure.answer + pickLetter(item, p) : ' ' + GLYPHS.state.pending)
-    const titleRoom = Math.max(4, leftW - displayWidth(mark + num + suffix))
+    const suffix = (hasRec ? GLYPHS.structure.recommend : '') + (p !== undefined ? (hasRec ? ' ' : '') + GLYPHS.structure.answer + pickLetter(item, p) : (hasRec ? ' ' : '') + GLYPHS.state.pending)
+    const prefixW = 2 + displayWidth(num) // cursor mark (1) + one blank, or two blanks
+    // exactly two cells between the title and the first marker: the two cells are
+    // the separator seg, the title room leaves room for them plus the marker run
+    const titleRoom = Math.max(4, leftW - prefixW - 2 - displayWidth(suffix))
     const title = truncateToWidth(item.title, titleRoom)
-    const pad = ' '.repeat(Math.max(0, leftW - displayWidth(mark + num + title + suffix)))
     const row: Row = isCur
-      ? [seg(CURSOR_MARK, { color: PALETTE.here }), seg((mark + num + title).slice(CURSOR_MARK.length), { here: true }), dimSeg(pad + suffix)]
-      : [seg(mark + num + title, { press: 'card:' + idx }), dimSeg(pad + suffix)]
+      ? [seg(CURSOR_MARK, { color: PALETTE.here }), seg(' ' + num + title, { here: true }), seg('  '), dimSeg(suffix)]
+      : [seg('  ' + num + title, { press: 'card:' + idx }), seg('  '), dimSeg(suffix)]
     return padRowTo(row, leftW)
   }
 
@@ -1246,23 +1386,24 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
 
   const detailRows = buildDetail(rightW)
   const rightShown = scrollDetail(detailRows, rightW, midRoom)
-
   const body: Row[] = [...topBanners, headRow, sepRow]
   for (let i = 0; i < midRoom; i++) {
-    body.push([...leftShown[i], dimSeg(' ' + GLYPHS.structure.bandSep + ' '), ...rightShown[i]])
+    body.push([...leftShown[i], dimSeg(' ' + GLYPHS.structure.bandSep + ' '), ...rightShown[i], ...(ctx.size.cols > frameW ? [seg(' '.repeat(ctx.size.cols - frameW))] : [])])
   }
   return { body, actions }
 }
 
 function renderBoxV74(ctx: DecideCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = [], tailBlk: Row[] = [], merged?: boolean): { body: Row[]; actions: Row[] } {
-  const bodyCols = ctx.bodyColumns ?? ctx.size.cols
   const effMaxRows = ctx.maxRows ?? ctx.size.rows
-  const mode = decideLayoutMode(bodyCols, nav.layoutMode ?? null)
-  if (decideListMode({ effMaxRows, compactExpanded: nav.compactExpanded, cardCount: cards.length, wide: ctx.wide })) {
+  const modeCols = ctx.modeCols ?? ctx.size.cols
+  if (decideListMode({ effMaxRows, compactExpanded: nav.compactExpanded, cardCount: cards.length, wide: ctx.wide, cols: modeCols })) {
     return renderBoxCompactList(ctx, cards, nav, cursor, actions, topBanners)
   }
-  const singleCol = effMaxRows < DECIDE_COMPACT_MAX_ROWS || mode === 'single' || (nav.style ?? 'D') === 'C'
-  if (singleCol) {
+  // Panewidth 1223: only the compact C view (short height, style C, background open)
+  // keeps renderBoxC's truncated single-card draw. Everything else below
+  // DECIDE_THREE_MIN_COLS draws the scrollable single-column renderBoxD — arrows,
+  // wheel and PgUp/PgDn scroll its body and the unseen-row count is named.
+  if (effMaxRows < DECIDE_COMPACT_MAX_ROWS && nav.style === 'C' && nav.bgOpen === true) {
     return renderBoxC(ctx, cards, nav, cursor, actions, topBanners)
   }
   return renderBoxD(ctx, cards, nav, cursor, actions, topBanners, tailBlk, merged)
@@ -1286,7 +1427,16 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
   const cols = ctx.size.cols
   const v = ctx.v74 as NonNullable<PageCtx['v74']>
   const rawCards = v.decide
-  const staleBanners = v74StaleBanners(ctx)
+  const dn = ctx.decide
+  const nav: DecideNav = { ...NO_NAV, ...(dn ?? {}), cursor: dn?.cursor ?? v.nav.cursor, picks: dn?.picks ?? v.nav.picks, notes: dn?.notes ?? v.nav.notes, textMode: dn?.textMode ?? v.nav.noteMode }
+  // Panefix1224: the cursor's card was withdrawn in the two-column draw — say so at the top of
+  // the page until the user picks a card (register.ts clears the flag on the first move/cursor).
+  // Panefix2: a card the user sent themselves only says so (keys stay live, no guard).
+  // Panefix3: with one card left there is no list left to pick from — the banner names the `e`
+  // lift instead of asking for a pick that cannot happen.
+  const staleBanners = [...v74StaleBanners(ctx),
+    ...(nav.anchorGone === true ? [[seg(t(rawCards !== null && rawCards.length === 1 ? 'v74.d.anchor_gone_lone' : 'v74.d.anchor_gone'), { color: PALETTE.attention })] as Row] : []),
+    ...(nav.anchorSent === true ? [[dimSeg(t('v74.d.anchor_sent'))] as Row] : [])]
   if (rawCards === null) {
     const decideErr = (v as V74DecideTrace).decideError?.trim() || (v as V74DecideTrace).errors?.decide?.trim() || ''
     const noSrcBody = decideErr !== ''
@@ -1298,10 +1448,10 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
   }
   if (rawCards.length === 0) return { body: [...staleBanners, [seg(GLYPHS.state.pending + ' '), dimSeg(t('v74.d.empty'))]], actions: [] }
   const cards = sortDecideCards(rawCards, ctx.nowMs)
-  const dn = ctx.decide
-  const nav: DecideNav = { ...NO_NAV, ...(dn ?? {}), cursor: dn?.cursor ?? v.nav.cursor, picks: dn?.picks ?? v.nav.picks, notes: dn?.notes ?? v.nav.notes, textMode: dn?.textMode ?? v.nav.noteMode }
   const cursor = Math.max(0, Math.min(cards.length - 1, nav.cursor))
-  const showBack = ctx.wide !== true && cards.length >= 2 && nav.compactExpanded === true && !nav.textMode
+  // Panefix1224 #5: the send row's 「l 回清單」 button is the same judgment as the border hint
+  // (decideBackToList) — in the two-column draw there is no list layer to go back to.
+  const showBack = decideBackToList({ wide: ctx.wide, cardCount: cards.length, compactExpanded: nav.compactExpanded, textMode: nav.textMode, cols: ctx.modeCols ?? ctx.size.cols, effMaxRows: ctx.maxRows ?? ctx.size.rows })
   const ready = cards.filter(c => decideLine(cardToLive(c), nav) !== null && nav.hold?.[c.id] === undefined).length
   const left = cards.length - ready
   // `s` sends the picked cards only: say how many go and how many stay (nothing after the `·` when none stay)

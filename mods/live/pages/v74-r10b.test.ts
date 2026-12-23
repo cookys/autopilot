@@ -90,10 +90,11 @@ test('r10b #2: the send feedback after sending stays', () => {
 
 // ---- #3 the collapsed row keeps the picked answers ----
 test('r10b #3: other cards folded into 另有 N 張 still say how many of them hold a picked answer', () => {
-  // 已改為雙欄：3 張在 13 列左欄全數展開並帶 →a/→b；超過左欄高度時溢出列保留（已選 P）計數
+  // Panewidth 1223: the left-column →a/→b markers only appear in the >=160 two-column
+  // draw, so these run at 200. The 11-row overflow hint （已選 P） is unchanged.
   const nav = { ...NO_NAV, cursor: 0, picks: { [decide[1].id]: 0, [decide[2].id]: 1 } }
   const leftOf = (rows: number, list: DecideCard[] = decide, dNav = nav) =>
-    decidePage.render({ ...(ctxOf({ decide: list }, rows) as object), decide: dNav } as never).body.slice(2).map(r => { const s = text(r); return s.slice(0, s.indexOf(' │ ')) }).join('\n')
+    decidePage.render({ ...(ctxOf({ decide: list }, rows, 200) as object), decide: dNav } as never).body.slice(2).map(r => { const s = text(r); return s.slice(0, s.indexOf(' │ ')) }).join('\n')
   expect(leftOf(40)).toContain('→a')
   expect(leftOf(40)).toContain('→b')
   expect(leftOf(13)).toContain('→a')

@@ -58,5 +58,7 @@ test('the same lone card at 120 cols (below DECIDE_THREE_MIN_COLS) keeps the old
   const framed = frameRows(decidePage, ctxOf(120, 40, true), { pages: PAGES })
   const text = flat(framed)
   expect(text, 'no merged tab column below 160 cols').not.toContain('待決 我問')
-  expect(text).toContain(t('v74.d.card_single').replace(/\s+/g, ''))
+  // Panewidth 1223: the single-column draw uses renderBoxC, whose head is the count
+  // line (第 1 張), not the two-column card_single head.
+  expect(text).toContain(t('v74.d.c_count', { k: 1, n: 1 }).replace(/\s+/g, ''))
 })

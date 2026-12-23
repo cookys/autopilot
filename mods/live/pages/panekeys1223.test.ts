@@ -148,32 +148,79 @@ test('panekeys1223: list of 20 — arrows move one, PgDn jumps a drawn page, lis
 
 test('panekeys1223: expanded long card — arrows and wheel scroll the body, PgUp/PgDn turn a page, cursor stays', async ($: any, on: any) => {
   // First expand card 1 with e, then arrows/wheel/PgUp/PgDn must scroll the open card's
-  // background, never move the cursor (the head stays 卡 #01 / 3).
+  // background, never move the cursor. Panewidth 1223: at 120 cols the expanded card is the
+  // single-column view, whose head reads 第 1 張 instead of 卡 #01 / 3.
   const h = await host($, on, 3, 80)
   expect(text(await h.draw())).toContain('‣ 01 Card 1')
   await h.key('e')
   const expanded = text(await h.draw())
-  expect(expanded).toContain('卡 #01 / 3')
+  expect(expanded).toContain('第 1 張，共 3 張')
   expect(expanded).toContain('Background line 0')
   const first = await h.scroll(1, 'down1')
-  expect(first.after).toContain('卡 #01 / 3')
+  expect(first.after).toContain('第 1 張，共 3 張')
   expect(first.after).toContain('Background line 0') // first row is still on screen after one row of scroll
   expect(first.after).not.toBe(expanded)
   const second = await h.scroll(1, 'down2')
   expect(second.after).not.toBe(first.after)
-  expect(second.after).toContain('卡 #01 / 3')
+  expect(second.after).toContain('第 1 張，共 3 張')
   const up = await h.scroll(-1, 'up')
   expect(up.after).not.toBe(second.after)
-  expect(up.after).toContain('卡 #01 / 3')
+  expect(up.after).toContain('第 1 張，共 3 張')
   const pageDown = await h.scroll(10, 'pgdn')
   expect(pageDown.after).not.toBe(up.after)
-  expect(pageDown.after).toContain('卡 #01 / 3')
+  expect(pageDown.after).toContain('第 1 張，共 3 張')
   const pageUp = await h.scroll(-10, 'pgup')
   expect(pageUp.after).not.toBe(pageDown.after)
-  expect(pageUp.after).toContain('卡 #01 / 3')
+  expect(pageUp.after).toContain('第 1 張，共 3 張')
   const wheel = await h.scroll(3, 'wheel')
   expect(wheel.after).not.toBe(pageUp.after)
-  expect(wheel.after).toContain('卡 #01 / 3')
+  expect(wheel.after).toContain('第 1 張，共 3 張')
+  await h.close()
+})
+
+test('panewidth1223: 200 columns — arrow changes the right card, PgDn scrolls the right body only', async ($: any, on: any) => {
+  const h = await host($, on, 6, 40, { cols: 200, rows: 30, maxRows: 30 })
+  const initial = text(await h.draw())
+  expect(initial).toContain('│') // two-column grid
+  expect(initial).toContain('卡 #01 / 6')
+  expect(initial).toContain('Question 1')
+  const down = await h.scroll(1, 'pw200-down')
+  expect(down.after).toContain('卡 #02 / 6')
+  expect(down.after).toContain('Question 2')
+  expect(down.after).not.toContain('Question 1')
+  const up = await h.scroll(-1, 'pw200-up')
+  expect(up.after).toContain('卡 #01 / 6')
+  expect(up.after).toContain('Question 1')
+  const pageDown = await h.scroll(9, 'pw200-pgdn')
+  expect(pageDown.after).toContain('卡 #01 / 6') // cursor card unchanged
+  expect(pageDown.after).not.toBe(pageDown.before) // right body moved
+  expect(pageDown.after).toContain('Background line')
+  expect(pageDown.after).toContain('↓ 下面還有') // unseen rows still named
+  await h.close()
+})
+
+test('panewidth1223: 200 columns — PANEKEYS_DUMP writes the full screen', async ($: any, on: any) => {
+  const h = await host($, on, 6, 2, { cols: 200, rows: 30, maxRows: 30 })
+  const screen = text(await h.draw('panewidth1223-200x6'))
+  expect(screen).toContain('│')
+  expect(screen).toContain('卡 #01 / 6')
+  await h.close()
+})
+
+test('panewidth1223: 159 columns — PANEKEYS_DUMP writes the single-column screen', async ($: any, on: any) => {
+  const h = await host($, on, 6, 2, { cols: 159, rows: 30, maxRows: 30 })
+  await h.key('e') // open the first card out of the list layer
+  const screen = text(await h.draw('panewidth1223-159x6'))
+  expect(screen).toContain('第 1 張，共 6 張')
+  expect(screen).not.toContain('卡 #01 / 6')
+  await h.close()
+})
+
+test('panewidth1223: 80 columns — PANEKEYS_DUMP writes the narrow screen', async ($: any, on: any) => {
+  const h = await host($, on, 6, 2, { cols: 80, rows: 30, maxRows: 30 })
+  await h.key('e') // open the first card out of the list layer
+  const screen = text(await h.draw('panewidth1223-80x6'))
+  expect(screen).toContain('第 1 張，共 6 張')
   await h.close()
 })
 
@@ -230,13 +277,18 @@ test('panekeys1223: every bottom-hint key is live on every page, both widths, bo
   expect(dead.join('\n')).toBe('')
 })
 
+// Panewidth 1223: the single-column expanded card is the scrollable detail under a
+// 第 1 張，共 N 張 count head (no (k/n) pick prefix), and the decide box caps at
+// 100 cols. Panefix1224: the shortest hint is back at its old length, so the
+// 「l 回清單」 guard runs at 80/90 again — a blank hint fails.
 for (const cols of [80, 90]) {
   test(`panekeys1223: expanded single card at ${cols} cols x 24 rows really draws the 「l 回清單」 hint (a blank hint fails)`, async ($: any, on: any) => {
     const h = await host($, on, 6, 30, { cols, rows: 24, maxRows: 6 })
     expect(text(await h.draw()), `list at ${cols}`).toContain('‣ 01 Card 1')
     await h.key('e')
     const expanded = text(await h.draw())
-    expect(expanded, `expanded at ${cols}`).toContain('(1/6) Card 1：Question 1')
+    expect(expanded, `expanded at ${cols}`).toContain('第 1 張，共 6 張')
+    expect(expanded, `expanded at ${cols}`).toContain('Card 1：Question 1')
     expect(expanded, `back-to-list hint at ${cols}`).toContain('l 回清單')
     await h.close()
   })

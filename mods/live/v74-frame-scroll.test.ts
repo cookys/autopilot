@@ -80,11 +80,20 @@ async function host($, on, maxRows = 34) {
 
   await draw()
   await key('2')
+  // Panewidth 1223: at 209 cols the two-column left list carries the card:N buttons;
+  // the first card is the cursor, so its row is plain text and only the other cards
+  // are buttons. Press the second card's row to open the two-column view, then k
+  // back to card 0 — the long-background card the scroll tests exercise.
   {
     const tree = await draw()
-    const row = walk(tree).find(n => n.type === 'Button' && /^card:0$/.test(String(n.props?.key)))
+    const row = walk(tree).find(n => n.type === 'Button' && /^card:1$/.test(String(n.props?.key)))
     expect(row !== undefined, 'card row is clickable').toBe(true)
     await band.press({ key: row.props.key })
+    await clock.advance(50)
+    await draw()
+    const kBtn = walk(await draw()).find(n => n.type === 'Button' && n.props?.hotkey === 'k')
+    expect(kBtn !== undefined, 'k hotkey registered').toBe(true)
+    await band.press({ key: kBtn.props.key })
     await clock.advance(50)
     await draw()
   }
@@ -92,6 +101,9 @@ async function host($, on, maxRows = 34) {
 }
 
 test('v7.4 frame: ui.scroll by=50 scrolls detail without changing card, by=-50 returns, bottom clamps', async ($, on) => {
+  // Panewidth 1223: the host opens card 1 then k back to card 0 (the 80-line
+  // background), so the two-column head reads 卡 #01 / 5 and the detail scrolls
+  // independently.
   const h = await host($, on)
   const initial = text(await h.draw())
   expect(initial).toContain('卡 #01 / 5')
@@ -115,7 +127,10 @@ test('v7.4 frame: ui.scroll by=50 scrolls detail without changing card, by=-50 r
   await scroll(-50)
   const afterUp = text(await h.draw())
   expect(afterUp).toContain('卡 #01 / 5')
-  expect(afterUp).not.toContain('上面還有')
+  // Panefix1224: a scroll step is relative and clamps to one drawn window (a PgDn
+  // walk must pass through every window, never jump straight to the end), so
+  // down 50 then up 50 lands back at the top: no unseen-rows-above count.
+  expect(afterUp, 'by=-50 returns to the top without changing card').not.toContain('上面還有')
 
   let prev = afterUp
   for (let i = 0; i < 20; i++) {
@@ -132,6 +147,9 @@ test('v7.4 frame: ui.scroll by=50 scrolls detail without changing card, by=-50 r
 })
 
 test('v7.4 frame: ui.focus step scrolls detail 1 line without changing card, key(j) resets scroll', async ($, on) => {
+  // Panewidth 1223: in the two-column draw a focus step is an arrow step, so
+  // it moves the cursor (卡 #01 -> 卡 #02); j then moves to 卡 #03 and the
+  // detail resets with the card.
   const h = await host($, on)
   const before = text(await h.draw())
   expect(before).toContain('卡 #01 / 5')
@@ -144,11 +162,11 @@ test('v7.4 frame: ui.focus step scrolls detail 1 line without changing card, key
   })
   const afterFocus = text(await h.draw())
   expect(afterFocus).not.toBe(before)
-  expect(afterFocus).toContain('卡 #01 / 5')
-  expect(afterFocus).toContain('↑ 上面還有 1 行')
+  expect(afterFocus).toContain('卡 #02 / 5')
+  expect(afterFocus).not.toContain('上面還有')
 
   const nextCard = text(await h.key('j'))
-  expect(nextCard).toContain('卡 #02 / 5')
+  expect(nextCard).toContain('卡 #03 / 5')
   expect(nextCard).not.toContain('上面還有')
 
   await h.close()

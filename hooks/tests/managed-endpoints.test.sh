@@ -184,6 +184,9 @@ assert_contains "$(cat "$WORK/last.out")" '"base_url":"'"$FAKE_GW_URL"'"' "resol
 assert_contains "$(cat "$WORK/last.out")" '"drift":[' "resolve JSON has drift list"
 assert_contains "$(cat "$WORK/last.out")" '"AUTOPILOT_ENDPOINT_GLM_URL"' "resolve JSON drift names URL key"
 assert_contains "$(cat "$WORK/last.err")" 'DRIFT AUTOPILOT_ENDPOINT_GLM_URL' "resolve stderr reports drift"
+assert_contains "$(cat "$WORK/last.err")" 'source=legacy-file' "resolve stderr names the legacy file source"
+assert_not_contains "$(cat "$WORK/last.out")" 'direct_endpoint_refused' "legacy drift is not refused"
+assert_not_contains "$(cat "$WORK/last.out")" 'refused_source' "legacy drift has no refused_source field"
 assert_not_contains "$(cat "$WORK/last.err")" "$FAKE_DIRECT_URL" "resolve stderr hides legacy URL"
 assert_not_contains "$(cat "$WORK/last.err")" "$FAKE_GW_URL" "resolve stderr hides gateway URL"
 assert_not_contains "$(cat "$WORK/last.out")" "$FAKE_LEGACY_TOKEN" "resolve JSON hides legacy token"
@@ -203,6 +206,15 @@ assert_not_contains "$(cat "$WORK/state.err")" "$FAKE_ENV_TOKEN" "env URL overri
 probe_dispatch "$F1/root" "$MYUID" "$F1/legacy.env" "$WORK" AUTOPILOT_ENDPOINT_GLM_URL="$FAKE_DIRECT_URL" >/dev/null; rc=$?
 assert_exit_code "$rc" 1 "env URL override: resolve refuses"
 assert_contains "$(cat "$WORK/last.err")" 'endpoint_override_refused' "env URL override: resolve prints error code"
+assert_contains "$(cat "$WORK/last.err")" 'direct_endpoint_refused' "env URL override: resolve stderr names direct_endpoint_refused"
+assert_contains "$(cat "$WORK/last.err")" 'endpoint=glm' "env URL override: stderr names endpoint"
+assert_contains "$(cat "$WORK/last.err")" 'source=process-env' "env URL override: stderr names source layer"
+assert_contains "$(cat "$WORK/last.err")" 'var=AUTOPILOT_ENDPOINT_GLM_URL' "env URL override: stderr names variable"
+assert_contains "$(cat "$WORK/last.err")" 'reason=' "env URL override: stderr names reason"
+assert_contains "$(cat "$WORK/last.out")" '"direct_endpoint_refused"' "env URL override: JSON missing marker"
+assert_contains "$(cat "$WORK/last.out")" '"refused_source":"process-env"' "env URL override: JSON refused_source"
+assert_contains "$(cat "$WORK/last.out")" '"ready":false' "env URL override: JSON ready false"
+assert_not_contains "$(cat "$WORK/last.out")" "$FAKE_DIRECT_URL" "env URL override: JSON hides direct URL"
 assert_eq "$BEFORE_GW" "$(hits gateway)" "env URL override: gateway received 0 additional requests"
 assert_eq "$BEFORE_D" "$(hits direct)" "env URL override: direct server received 0 requests"
 
@@ -227,6 +239,60 @@ assert_contains "$(cat "$WORK/last.err")" 'endpoint_override_refused' "overlay U
 assert_eq "$BEFORE_GW" "$(hits gateway)" "overlay override: gateway received 0 additional requests"
 assert_eq "$BEFORE_D" "$(hits direct)" "overlay override: direct server received 0 requests"
 for _v in "$FAKE_DIRECT_URL" "$FAKE_GW_URL" "$FAKE_LEGACY_TOKEN" "$FAKE_GW_TOKEN"; do assert_not_contains "$(cat "$WORK/last.out")$(cat "$WORK/last.err")" "$_v" "overlay refusal hides fake value"; done
+
+# ── 2b. same host/port (different path/case/trailing slash) is not a refusal ──
+F_SH="$WORK/samehost"
+rm -rf "$F_SH"
+mkdir -p "$F_SH/root/$ACCOUNT" "$F_SH/home/.autopilot"
+printf 'AUTOPILOT_ENDPOINT_GLM_URL=%s\nAUTOPILOT_ENDPOINT_GLM_TOKEN=%s\n' \
+  "$FAKE_GW_URL" "$FAKE_GW_TOKEN" > "$F_SH/root/$ACCOUNT/endpoints.env"
+chmod 600 "$F_SH/root/$ACCOUNT/endpoints.env"
+lock_fixture "$F_SH"
+SAME_HOST_URL="http://127.0.0.1:${GW_PORT}/v1/"
+probe_resolve_named "$F_SH/root" "$MYUID" "$WORK/no-legacy-samehost.env" "$WORK" glm \
+  AUTOPILOT_ENDPOINT_GLM_URL="$SAME_HOST_URL" AUTOPILOT_ENDPOINT_GLM_TOKEN="$FAKE_ENV_TOKEN" >/dev/null; rc=$?
+assert_exit_code "$rc" 0 "managed same host/port: resolve passes"
+assert_contains "$(cat "$WORK/last.out")" '"ready":true' "managed same host/port: ready true"
+assert_not_contains "$(cat "$WORK/last.out")" 'direct_endpoint_refused' "managed same host/port: no refusal marker"
+assert_not_contains "$(cat "$WORK/last.out")" 'refused_source' "managed same host/port: no refused_source field"
+assert_eq "" "$(cat "$WORK/last.err")" "managed same host/port: stderr silent"
+
+# ── 2c. negative control: removing the managed host/port comparison lets the direct env win ──
+mkdir -p "$WORK/mut-direct/scripts"
+cp -r "$REPO_ROOT/scripts/lib" "$WORK/mut-direct/scripts/lib"
+sed_mutant "$SH" "$WORK/mut-direct/scripts/load-endpoints-env.sh" \
+  's/if \[ -n "\$_cur_hp" \] && \[ "\$_cur_hp" = "\$_m_hp" \]; then/if true; then/' \
+  || fail "managed direct refusal negative control mutation did not apply"
+cp "$RESOLVE" "$WORK/mut-direct/scripts/resolve-endpoint.sh"
+mut_direct_out="$(env -i PATH="$BIN:$PATH" HOME="$WORK/home" AUTOPILOT_CONFIG_FILE="$WORK/cfg.json" \
+  AUTOPILOT_ENDPOINTS_ENV="$F1/legacy.env" \
+  AUTOPILOT_ENDPOINT_GLM_URL="$FAKE_DIRECT_URL" AUTOPILOT_ENDPOINT_GLM_TOKEN="$FAKE_ENV_TOKEN" bash -c '
+    dir="$1"; root="$2"; uid="$3"
+    export RESOLVE_ENDPOINT_FUNCS_ONLY=1
+    . "$dir/resolve-endpoint.sh"
+    endpoints_file_fallback "$root" "$uid" || true
+    resolve_single glm; rc=$?
+    emit_result_json
+    exit "$rc"
+  ' _ "$WORK/mut-direct/scripts" "$F1/root" "$MYUID" 2>/dev/null)"; mut_direct_rc=$?
+assert_exit_code "$mut_direct_rc" 0 "NEG managed direct refusal: mutant passes"
+assert_contains "$mut_direct_out" '"ready":true' "NEG managed direct refusal: ready true"
+assert_contains "$mut_direct_out" "\"base_url\":\"$FAKE_DIRECT_URL\"" "NEG managed direct refusal: direct env used"
+assert_not_contains "$mut_direct_out" 'direct_endpoint_refused' "NEG managed direct refusal: marker gone"
+
+# ── 2d. loader distinguishes file-provided keys from caller-original env keys ──
+TRACK_LEG="$WORK/track-legacy.env"
+printf 'AUTOPILOT_ENDPOINT_GLM_URL=%s\nAUTOPILOT_ENDPOINT_GLM_TOKEN=%s\n' "$FAKE_DIRECT_URL" "$FAKE_LEGACY_TOKEN" > "$TRACK_LEG"
+chmod 600 "$TRACK_LEG"
+track_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$TRACK_LEG" \
+  AUTOPILOT_ENDPOINT_OTHER_EP_URL="https://caller.example.invalid/anthropic" bash -c '
+    . "'"$SH"'"
+    autopilot_load_endpoints_env "'"$WORK/no-managed-root"'" "'"$MYUID"'" >/dev/null 2>&1
+    echo "LOADED=[${AUTOPILOT_ENDPOINTS_LOADED:-}]"
+  ')"
+assert_contains "$track_out" 'AUTOPILOT_ENDPOINT_GLM_URL' "file-loaded key tracked as file-sourced"
+assert_contains "$track_out" 'AUTOPILOT_ENDPOINT_GLM_TOKEN' "file-loaded token tracked as file-sourced"
+assert_not_contains "$track_out" 'AUTOPILOT_ENDPOINT_OTHER_EP_URL' "caller-original env key not marked file-sourced"
 
 # ── 3. managed file unqualified: refuse, never fall back to legacy ──
 # (a) group/other-writable file
@@ -586,7 +652,7 @@ mut1_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F_L/
 assert_neq "$mut1_rc" 0 "NEG item 1: unguarded stat aborts under set -e"
 assert_not_contains "$mut1_out" 'AFTER=yes' "NEG item 1: mutant never reaches the line after load"
 
-# ── 16. item 2: consecutive loads — second AUTOPILOT_ENDPOINTS_LOADED is empty ──
+# ── 16. item 2: consecutive loads retain file-sourced provenance while values still match ──
 twice_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F1/legacy.env" bash -c '
   . "'"$SH"'"
   autopilot_load_endpoints_env "'"$F1/root"'" "'"$MYUID"'" >/dev/null 2>&1; rc1=$?
@@ -599,10 +665,34 @@ twice_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F1/
 ')"
 assert_contains "$twice_out" 'RC1=0 RC2=0' "item 2: both loads succeed"
 assert_not_contains "$twice_out" 'FIRST=[]' "item 2: first load records loaded keys"
-assert_contains "$twice_out" 'SECOND=[]' "item 2: second load publishes an empty loaded list"
+first_line="$(printf '%s\n' "$twice_out" | sed -n 's/^FIRST=\[\(.*\)\]$/\1/p')"
+assert_contains "$twice_out" "SECOND=[$first_line]" "item 2: second load retains still-matching file keys"
+changed_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F1/legacy.env" bash -c '
+  . "'"$SH"'"
+  autopilot_load_endpoints_env "'"$F1/root"'" "'"$MYUID"'" >/dev/null 2>&1
+  AUTOPILOT_ENDPOINT_GLM_TOKEN="caller-changed-token"
+  autopilot_load_endpoints_env "'"$F1/root"'" "'"$MYUID"'" >/dev/null 2>&1
+  echo "SECOND=[${AUTOPILOT_ENDPOINTS_LOADED:-}]"
+')"
+assert_contains "$changed_out" 'AUTOPILOT_ENDPOINT_GLM_URL' "item 2: unchanged matching key stays file-sourced"
+assert_not_contains "$changed_out" 'AUTOPILOT_ENDPOINT_GLM_TOKEN' "item 2: changed value is treated as caller-set"
+legacy_twice_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F_L/legacy.env" bash -c '
+  . "'"$SH"'"
+  autopilot_load_endpoints_env "'"$WORK/no-managed-root"'" "'"$MYUID"'" >/dev/null 2>&1; rc1=$?
+  first="${AUTOPILOT_ENDPOINTS_LOADED:-}"
+  autopilot_load_endpoints_env "'"$WORK/no-managed-root"'" "'"$MYUID"'" >/dev/null 2>&1; rc2=$?
+  second="${AUTOPILOT_ENDPOINTS_LOADED:-}"
+  echo "RC1=$rc1 RC2=$rc2"
+  echo "FIRST=[$first]"
+  echo "SECOND=[$second]"
+')"
+assert_contains "$legacy_twice_out" 'RC1=0 RC2=0' "item 2 legacy: both loads succeed"
+assert_not_contains "$legacy_twice_out" 'FIRST=[]' "item 2 legacy: first load records loaded keys"
+legacy_first="$(printf '%s\n' "$legacy_twice_out" | sed -n 's/^FIRST=\[\(.*\)\]$/\1/p')"
+assert_contains "$legacy_twice_out" "SECOND=[$legacy_first]" "item 2 legacy: second load retains still-matching file keys"
 mkdir -p "$WORK/mut-item2"
 sed_mutant "$SH" "$WORK/mut-item2/load-endpoints-env.sh" \
-  's|_AUTOPILOT_LOADED_ACC=""|_AUTOPILOT_LOADED_ACC="${AUTOPILOT_ENDPOINTS_LOADED:-}"|' \
+  's|_AE_RETAINED="$out"|_AE_RETAINED=""|' \
   || fail "item 2 negative control mutation did not apply"
 mut2_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F1/legacy.env" bash -c '
   . "'"$WORK/mut-item2/load-endpoints-env.sh"'"
@@ -610,7 +700,7 @@ mut2_out="$(env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$F1/l
   autopilot_load_endpoints_env "'"$F1/root"'" "'"$MYUID"'" >/dev/null 2>&1
   echo "SECOND=[${AUTOPILOT_ENDPOINTS_LOADED:-}]"
 ')"
-assert_not_contains "$mut2_out" 'SECOND=[]' "NEG item 2: carrying the old loaded list forward makes the second load non-empty"
+assert_contains "$mut2_out" 'SECOND=[]' "NEG item 2: without retention the second loaded list is empty"
 
 # ── 17. item 3: caller-set-empty legacy endpoint var is not filled from legacy under managed ──
 F3E="$WORK/item3-empty"
@@ -705,6 +795,72 @@ sed_mutate "$WORK/mut-item5/load-endpoints-env.sh" \
 mut5_out="$(run_fd3_load "$WORK/mut-item5/load-endpoints-env.sh")"; mut5_rc=$?
 assert_exit_code "$mut5_rc" 0 "NEG item 5: mutant probe exits 0"
 assert_contains "$mut5_out" 'WROTE=0' "NEG item 5: fixed fd 3 closes caller fd"
+
+# ── 20. item 2: URL host/port parser is safe under set -u for portless/default/IPv6 URLs ──
+urlhp() {
+  local url="$1"
+  env -i PATH="$PATH" bash -c 'set -u; . "$1"; _autopilot_url_host_port "$2"' _ "$SH" "$url" 2>&1
+}
+out="$(urlhp "http://host.example/anthropic")"; rc=$?
+assert_exit_code "$rc" 0 "url_host_port no-port under set -u exits 0"
+assert_eq "host.example|80" "$out" "url_host_port no-port defaults http to 80"
+out="$(urlhp "http://host.example:80/anthropic")"; rc=$?
+assert_exit_code "$rc" 0 "url_host_port explicit default port under set -u exits 0"
+assert_eq "host.example|80" "$out" "url_host_port explicit default port normalized"
+out="$(urlhp "https://host.example/v1")"; rc=$?
+assert_exit_code "$rc" 0 "url_host_port https no-port under set -u exits 0"
+assert_eq "host.example|443" "$out" "url_host_port https no-port defaults to 443"
+out="$(urlhp "https://host.example:443/v1")"; rc=$?
+assert_exit_code "$rc" 0 "url_host_port https default port under set -u exits 0"
+assert_eq "host.example|443" "$out" "url_host_port https explicit default port normalized"
+out="$(urlhp "http://[fd00::1]/x")"; rc=$?
+assert_exit_code "$rc" 0 "url_host_port IPv6 no-port under set -u exits 0"
+assert_eq "fd00::1|80" "$out" "url_host_port IPv6 no-port defaults to 80"
+out="$(urlhp "https://[fd00::1]:8443/x")"; rc=$?
+assert_exit_code "$rc" 0 "url_host_port IPv6 explicit port under set -u exits 0"
+assert_eq "fd00::1|8443" "$out" "url_host_port IPv6 explicit port preserved"
+
+# ── 21. legacy overlay empty string keeps base URL and file provenance under set -u ──
+OVEMPTY="$WORK/ovempty"
+mkdir -p "$OVEMPTY/endpoints.d" "$OVEMPTY/repo"
+OVEMPTY_REPO="$OVEMPTY/repo"
+git -C "$OVEMPTY_REPO" init -q >/dev/null 2>&1
+git -C "$OVEMPTY_REPO" remote add origin https://example.com/ovempty.git
+OVEMPTY_BASE="$OVEMPTY/base.env"
+printf 'AUTOPILOT_ENDPOINT_GLM_URL=%s\n' "$FAKE_DIRECT_URL" > "$OVEMPTY_BASE"
+chmod 600 "$OVEMPTY_BASE"
+OVEMPTY_KEY="$(cd "$OVEMPTY_REPO" && bash -c '. "$1"; _autopilot_repo_key' _ "$SH")"
+printf 'AUTOPILOT_ENDPOINT_GLM_URL=\n' > "$OVEMPTY/endpoints.d/$OVEMPTY_KEY.env"
+chmod 600 "$OVEMPTY/endpoints.d/$OVEMPTY_KEY.env"
+ovempty_run() { # <script>
+  local script="$1"
+  (cd "$OVEMPTY_REPO" && env -i PATH="$PATH" HOME="$WORK/home" AUTOPILOT_ENDPOINTS_ENV="$OVEMPTY_BASE" bash -uc '
+    . "$1" || exit 99
+    autopilot_load_endpoints_env "$2" "$3" >/dev/null 2>&1 || exit 98
+    u1="${AUTOPILOT_ENDPOINT_GLM_URL:-}"; l1="${AUTOPILOT_ENDPOINTS_LOADED:-}"
+    autopilot_load_endpoints_env "$2" "$3" >/dev/null 2>&1 || exit 97
+    u2="${AUTOPILOT_ENDPOINT_GLM_URL:-}"; l2="${AUTOPILOT_ENDPOINTS_LOADED:-}"
+    src=no
+    _autopilot_endpoints_key_from_file AUTOPILOT_ENDPOINT_GLM_URL && src=yes
+    printf "URL1=[%s] URL2=[%s] LOADED1=[%s] LOADED2=[%s] SRC=%s\n" "$u1" "$u2" "$l1" "$l2" "$src"
+  ' _ "$script" "$WORK/no-managed-root" "$MYUID" 2>"$WORK/ovempty.err")
+}
+out="$(ovempty_run "$SH")"; rc=$?
+assert_exit_code "$rc" 0 "overlay empty base URL: load succeeds under set -u"
+assert_contains "$out" "URL1=[$FAKE_DIRECT_URL]" "overlay empty base URL: base URL on first load"
+assert_contains "$out" "URL2=[$FAKE_DIRECT_URL]" "overlay empty base URL: base URL on reload"
+assert_contains "$out" 'LOADED1=[AUTOPILOT_ENDPOINT_GLM_URL]' "overlay empty base URL: first load tracks key"
+assert_contains "$out" 'LOADED2=[AUTOPILOT_ENDPOINT_GLM_URL]' "overlay empty base URL: reload keeps file source"
+assert_contains "$out" 'SRC=yes' "overlay empty base URL: source still file"
+mkdir -p "$WORK/mut-ovempty"
+sed_mutant "$SH" "$WORK/mut-ovempty/load-endpoints-env.sh" \
+  's|"\${_legacy_vals\[\$lk\]+x}"|"${!_legacy_vals[$lk]+x}"|' \
+  || fail "overlay empty base URL negative control mutation did not apply"
+mut_out="$(ovempty_run "$WORK/mut-ovempty/load-endpoints-env.sh")"; mut_rc=$?
+assert_exit_code "$mut_rc" 0 "NEG overlay empty base URL: wrong syntax exits 0"
+assert_contains "$mut_out" "URL2=[$FAKE_DIRECT_URL]" "NEG overlay empty base URL: base URL value unchanged"
+assert_contains "$mut_out" 'LOADED2=[]' "NEG overlay empty base URL: wrong syntax loses file source"
+assert_contains "$mut_out" 'SRC=no' "NEG overlay empty base URL: wrong syntax source not file"
 
 assert_eq "$REPO_HEAD_BEFORE" "$(git -C "$REPO_ROOT" rev-parse HEAD)" "tests did not move this repo's HEAD"
 finalize_test

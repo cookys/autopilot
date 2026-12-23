@@ -1242,7 +1242,9 @@ if [ -r "$SELF_DIR/load-endpoints-env.sh" ]; then
   # shellcheck source=/dev/null
   . "$SELF_DIR/load-endpoints-env.sh" || true
   autopilot_load_endpoints_env || true
-  if [ -n "${_AE_ERROR:-}" ]; then exit 2; fi
+  _EARLY_AE_ERROR="${_AE_ERROR:-}"
+  _EARLY_AE_DIRECT="${_AE_DIRECT_REFUSED:-}"
+  if [ -n "$_EARLY_AE_ERROR" ] && [ -z "$_EARLY_AE_DIRECT" ]; then exit 2; fi
 fi
 # Startup retention prune of OUR OWN aged ${TMPDIR} residue (logs/prompt temps/pi
 # sessions — NEVER worktrees; those are lock/marker-gated in worktree-reap.sh /
@@ -6693,6 +6695,31 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ -n "${_EARLY_AE_DIRECT:-}" ]; then
+  _ead_entry="${_EARLY_AE_DIRECT%% *}"
+  IFS='|' read -r _ead_name _ead_key _ead_src _ead_reason <<< "$_ead_entry"
+  die_precondition "endpoint '${_ead_name}' not ready: direct_endpoint_refused source=${_ead_src:-process-env} var=${_ead_key:-}"
+fi
+if [ -z "${_EARLY_AE_DIRECT:-}" ] && [ -n "${ENDPOINT:-}" ] && [[ "$ENDPOINT" =~ ^[A-Za-z0-9_]+$ ]]; then
+  _ep_pre_url_var="AUTOPILOT_ENDPOINT_${ENDPOINT^^}_URL"
+  _ep_pre_env_url="${!_ep_pre_url_var-}"
+  if [ -n "$_ep_pre_env_url" ]; then
+    _ep_pre_pool_url="$(node "$SELF_DIR/lib/model-pool.js" pool-endpoint "$ENDPOINT" --field base_url --endpoint-only 2>/dev/null || true)"
+    if [ -n "$_ep_pre_pool_url" ]; then
+      _ep_pre_env_hp="$(_autopilot_url_host_port "$_ep_pre_env_url" 2>/dev/null || true)"
+      _ep_pre_pool_hp="$(_autopilot_url_host_port "$_ep_pre_pool_url" 2>/dev/null || true)"
+      if [ -z "$_ep_pre_env_hp" ] || [ "$_ep_pre_env_hp" != "$_ep_pre_pool_hp" ]; then
+        if _autopilot_endpoints_key_from_file "$_ep_pre_url_var"; then
+          printf 'dispatch-hetero: DRIFT %s endpoint=%s source=legacy-file reason=host_or_port_differs\n' \
+            "$_ep_pre_url_var" "${ENDPOINT,,}" >&2
+        else
+          die_precondition "endpoint '${ENDPOINT,,}' not ready: direct_endpoint_refused source=process-env var=${_ep_pre_url_var}"
+        fi
+      fi
+    fi
+  fi
+fi
+
 # --- lane closeout hook: flag validation (plan 2026-12-18-lane-launch.md; Fleet-Task 01MA41SAV97XMER5KTQ3ZQJZXB) ---
 # A redispatch re-exec (endpoint fallback, busy retry, bench-window) carries
 # the hook flags but
@@ -8980,10 +9007,15 @@ if [ -n "$ENDPOINT" ]; then
   # "ready":true substring could be spoofed by attacker-controlled field content, and the
   # exit code is the resolver's authoritative fail-closed signal (gpt-5.5 R5).
   _ep_json="$("$SELF_DIR/resolve-endpoint.sh" "$ENDPOINT" 2>/dev/null)"; _ep_rc=$?
+  _ep_missing="$(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
+  if [ "$_ep_rc" -ne 0 ] && [[ "$_ep_json" == *'"direct_endpoint_refused"'* ]]; then
+    _ep_refused_src="$(printf '%s' "$_ep_json" | sed -n 's/.*"refused_source":"\([^"]*\)".*/\1/p')"
+    die_precondition "--endpoint '$ENDPOINT' not ready: direct_endpoint_refused source=${_ep_refused_src:-unknown} $_ep_missing"
+  fi
   if [ "$_ep_rc" -ne 0 ] && [ "$ENDPOINT" = "kimi" ]; then
     die_precondition "cc-shim kimi endpoint not in the endpoint roster (resolve-endpoint kimi rc=$_ep_rc); refusing, with no fallback to the local kimi CLI or the broker (set AUTOPILOT_ENDPOINT_KIMI_URL/_TOKEN)"
   fi
-  [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
+  [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $_ep_missing"
   _ep_url="$(printf '%s' "$_ep_json" | sed -n 's/.*"base_url":"\([^"]*\)".*/\1/p')"
   BENCH_EP_URL="$_ep_url"
   _ep_tokenv="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"

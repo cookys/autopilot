@@ -2136,16 +2136,24 @@ function redirectScriptDecision(segment, here, depth, deadline) {
   const toks = [...String(segment).matchAll(/[^\s<>|&;()'"`\\$]+/g)];
   const shellToks = toks.filter((m, i) => isShell(m[0], i));
   if (shellToks.length && shellToks.every((m) => /^\s+-n(?:\s|$)/.test(segment.slice(m.index + m[0].length)))) return null;
+  // 同一支腳本不重複往下追，避免遞迴過深：key 含 cwd（相對路徑在不同 cwd 指到不同檔）與
+  // 當下的 dotglob 狀態；看過且不淺於這次就不重判，較淺時要重判（深處跳過的展開淺處才判得出來）。
+  if (!here.scriptSeen) here.scriptSeen = new Map();
   for (const p of files) {
+    const nextDepth = Math.min(depth + 1, 4);
+    const key = `${p}\0${cwd}\0${cmdDotglob ? 1 : 0}`;
+    const seenAt = here.scriptSeen.get(key);
+    if (seenAt !== undefined && seenAt <= nextDepth) continue;
     const content = readBounded(p); if (content === null) continue;
-    const hit = bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, depth + 1, deadline);
+    here.scriptSeen.set(key, nextDepth);
+    const hit = bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, nextDepth, deadline);
     if (hit) return hit;
   }
   return null;
 }
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
-  if (depth === 0) { cmdDotglob = false; fnDefsAtDepth0 = null; }
+  if (depth === 0) { cmdDotglob = false; fnDefsAtDepth0 = null; payload.scriptSeen = new Map(); }
   if (dotglobOn(command)) cmdDotglob = true;
   // Function bodies defined in THIS text, collected once: a call of the name is re-judged against its body
   // (grok review fn-consumer-skips-pattern, 01MA2PNGPK87CS0JBGD2CXVKJ3). Definitions do not run, so the

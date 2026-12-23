@@ -2043,7 +2043,7 @@ function scrollBody($: EngineInterface, by: number): boolean {
 // how many rows of a page can hold the focus (▸): fleet shows FOLD_AT lines until unfolded, quota every pool, spend its two meter rows; the clamp for j/k and fold
 const focusRows = (id: string, expanded: boolean): number => {
   if (id === 'fleet') { const n = consoleSnap?.lines === null || consoleSnap === null ? 0 : fleetRowsOf(consoleSnap.lines).length; return expanded ? n : Math.min(FOLD_AT, n) }
-  if (id === 'quota') return consoleSnap?.quota.pools?.length ?? 0
+  if (id === 'quota') return consoleSnap === null ? 0 : (normalizedPools(consoleSnap)?.length ?? 0)
   if (id === 'spend') return spendFocusRows(snapshot)
   if (id === 'review') return Math.max(1, kreviewFeed.rows()?.length ?? 0) // 候選教訓 rows hold the focus (a/x act on the focused one)
   return 1
@@ -2486,8 +2486,13 @@ async function framePress($: EngineInterface, id: string): Promise<void> {
       if (Number.isFinite(at)) pageView.spend = { ...v, focus: Math.min(last, Math.max(0, at)) } // a meter row is its own Button: pressing it moves the focus marker
     }
     else if (id.startsWith('fill:quota:')) {
-      const pool = id.slice('fill:quota:'.length)
-      const sug = consoleSnap?.quota.pools?.find(p => p.pool === pool)?.switch_suggestion ?? null
+      const rest = id.slice('fill:quota:'.length)
+      const sep = rest.indexOf('\x1f')
+      const pool = sep < 0 ? rest : rest.slice(0, sep)
+      const accountId = sep < 0 ? null : rest.slice(sep + 1)
+      const pools = consoleSnap?.quota.pools ?? []
+      const match = accountId === null ? pools.find(p => p.pool === pool) : pools.find(p => p.pool === pool && p.account_id === accountId)
+      const sug = match?.switch_suggestion ?? null
       if (sug !== null) await fillPrompt($, sug)
     } else if (id.startsWith(FILL_PRESS)) await fillPrompt($, id.slice(FILL_PRESS.length))
   } catch (_e) {

@@ -18,6 +18,7 @@ import { seatQuota } from './now'
 import { brokenRow, staleBadge } from './rows'
 import { parseMeterPack } from './metering'
 import { poolEtaRows, renderSpend, renderSpendRows, spendFocusRows, spendPage } from './spend'
+import { poolDisplayNameIn } from './quota-pick'
 
 const t = makeT('zh-TW')
 const MIN = 60_000
@@ -118,6 +119,80 @@ function liveOf(hourly: number[] | null = HOURLY_WIDE, over: Record<string, unkn
     ...over,
   } as unknown as M.LiveSnapshot
 }
+
+test('spend: two same-named pools with different accounts each render their own row (26% / 93%, own verdict, account suffix)', async () => {
+  const base = calmConsole().quota.pools![0] as never
+  const mk = (account_id: string, seven_day_pct: number, five_hour_pct: number, projected_pct_at_reset: number) => ({
+    ...base, pool: 'pool-a', account_id, seven_day_pct, five_hour_pct, projected_pct_at_reset, limit_hit: null, stranded_seats: null,
+  })
+  const con = calmConsole({ quota: { pools: [mk('acct-11111111', 26, 5, 26), mk('acct-22222222', 93, 80, 93)], seats: [] } })
+  await feedFresh()
+  const out = renderSpendRows(ctxOf(120, 40, con, liveOf())).body.map(text).join('\n')
+  expect(out).toContain('A 池·1111')
+  expect(out).toContain('A 池·2222')
+  // the 93% row is the high-pct one; a collapsed first-match row would print the same verdict for both
+  const highLine = out.split('\n').find(l => l.includes('A 池·2222'))!
+  expect(highLine).toContain('浪費 7%')
+  const lowLine = out.split('\n').find(l => l.includes('A 池·1111'))!
+  expect(lowLine).toContain('浪費 74%')
+})
+
+test('spend case A: two same-named rows, a no-account block -> both pool rows are not green', async () => {
+  const base = calmConsole().quota.pools![0] as never
+  const mk = (account_id: string, seven_day_pct: number, projected: number) => ({
+    ...base, pool: 'pool-a', account_id, seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: projected, limit_hit: null, stranded_seats: null,
+  })
+  const con = calmConsole({
+    quota: { pools: [mk('acct-11111111', 26, 26), mk('acct-22222222', 93, 93)], seats: [] },
+    items: [...calmConsole().items, { id: 'seat_blocked:s1', kind: 'seat_blocked', severity: 1, state: 'failed', needs_operator: true, title: 's1 額度用完', text: 's1 額度用完：A 池 7 天用盡', since_ms: NOW - 5 * 60_000, line_id: null, to_console: true, answerable_by: [], facts: { seat: 's1', pool: 'pool-a' } }],
+  })
+  await feedFresh()
+  const out = renderSpendRows(ctxOf(120, 40, con, liveOf())).body.map(text).join('\n')
+  const lowLine = out.split('\n').find(l => l.includes('A 池·1111'))!
+  const highLine = out.split('\n').find(l => l.includes('A 池·2222'))!
+  expect(lowLine).toBeTruthy()
+  expect(highLine).toBeTruthy()
+  expect(lowLine).toContain('?')
+  expect(lowLine).toContain('不明·帳號')
+  expect(highLine).toContain('?')
+  expect(highLine).toContain('不明·帳號')
+  expect(lowLine).not.toContain('✓')
+  expect(highLine).not.toContain('✓')
+})
+
+test('spend case C2: 沒有預測來源、同名兩列、停擺紀錄沒帳號：花費頁都顯示帳號不明', async () => {
+  const base = calmConsole().quota.pools![0] as never
+  const mk = (account_id: string, seven_day_pct: number) => ({
+    ...base, pool: 'pool-a', account_id, seven_day_pct, five_hour_pct: 5, projected_pct_at_reset: null, burn_pct_per_h: null, limit_hit: null, stranded_seats: null,
+  })
+  const con = calmConsole({
+    sources: {
+      ...calmConsole().sources,
+      quota_forecast: { at_ms: null, state: 'no_source' as const },
+    },
+    quota: { pools: [mk('acct-11111111', 26), mk('acct-22222222', 93)], seats: [] },
+    items: [...calmConsole().items, { id: 'seat_blocked:s1', kind: 'seat_blocked', severity: 1, state: 'failed', needs_operator: true, title: 's1 額度用完', text: 's1 額度用完：A 池 7 天用盡', since_ms: NOW - 5 * 60_000, line_id: null, to_console: true, answerable_by: [], facts: { seat: 's1', pool: 'pool-a' } }],
+  })
+  await feedFresh()
+  const out = renderSpendRows(ctxOf(120, 40, con, liveOf())).body.map(text).join('\n')
+  expect(out).toContain('不明·帳號')
+  expect(out.split('不明·帳號').length - 1).toBeGreaterThanOrEqual(2, '兩列都顯示帳號不明')
+  expect(out).not.toContain('無預測來源')
+})
+
+test('spend case E: 本席有帳號、池列帳號是空的、同名只有一列：7 天重置時間照常顯示', async () => {
+  const base = calmConsole().quota.pools![0] as never
+  const con = calmConsole({
+    quota: { pools: [{ ...base, pool: 'pool-a', account_id: null, seven_day_pct: 68, five_hour_pct: 17, resets_at_ms: RESET_7D, projected_pct_at_reset: 98, limit_hit: null, stranded_seats: null }], seats: [] },
+  })
+  seatQuota.reset()
+  await seatQuota.refresh(okRun(JSON.stringify([
+    { seat: 'codeforge--claude', pool_key: 'pool-a', account_id: 'acct-11111111', five_hour_pct: 17.4, seven_day_pct: 68.2, stale: false, self: true },
+  ])), NOW - 40_000)
+  const out = renderSpendRows(ctxOf(120, 40, con, liveOf(undefined, { account: { account: undefined, quota: [{ kind: 'five_hour', pct: 17.4, resetsAtMs: RESET_5H }, { kind: 'seven_day', pct: 68.2, resetsAtMs: null }] } }))).body.map(text).join('\n')
+  expect(out).toContain('重置 3天', '7 天重置時間取自同名唯一無帳號列')
+  expect(out).not.toContain('不確定是哪個帳號')
+})
 
 const ctxOf = (cols: number, rows: number, con: ConsoleSnapshot | null = calmConsole(), live: M.LiveSnapshot | null = liveOf()): PageCtx => ({
   live,

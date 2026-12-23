@@ -15,6 +15,7 @@
  *   node scripts/open-decision.js open  --category <c> --kind step --question <step text> --executor <address> [--verify <command-or-description>] [--device <what; physical:<x> or 實體<x> = physical non-host thing>] [--cookys-path-tried <26-char id of the failed cookys→sudo attempt>] [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>]
  *                                       [--root-run-id <id>] [--cwd <dir>] [--json]     (operator action step: no --option or --not-authorized needed)
  *   open --category identity may pass --scope fleet-internal|external --reversible yes|no --signals none|revoke,public,money,own-login,new-login; when all three are present and all-allow-listed (C-442faf8d via PM_CONSTRAINTS_FILE keys allow_scope/allow_reversible/allow_signals) => exit 7, --not-covered-by C-442faf8d:<reason> forces the card
+ *   `open` exit codes: 0 = card opened and every --waiting-task hung; 18 = card opened but at least one --waiting-task did not hang (the card id is still printed, --json carries waiting_failed; never re-open, the assignee hangs card:<id> itself); 5 = card opened but no panel can see it (takes precedence over 18). 16 is decision-recall's refusal (no card written), not this one.
  *   node scripts/open-decision.js open ... --category <money|identity|presence|goal|public-release|unbackable-loss|authority>   (REQUIRED on every CLI open: the only seven kinds of question that go to the operator; anything else -> exit 7 with a 拒絕開卡 message, nothing written)
  *   pre-open gate (scripts/lib/card-overreach.js): always on; AUTOPILOT_CARD_PREGATE=off skips it only for an open with none of --tier/--scope/--hangar-path. Omitted --tier defaults to 2; omitted --scope is inferred from --category; omitted --hangar-path stays empty. When those flags are given: tier 0 or 1, fleet-internal+signals=none, fleet-internal+--token existing, or a concrete hangar-path refuses and prints a fleet dispatch line. public-visibility is accepted as public-release. presence only with --kind step and no --execution-item/--option; --kind step may pass --device --location --screen-text --verification. A provided --cookys-path-tried must be a 26-char Crockford id. Precedent (host+asset+action) comes from loadPrecedentCards (fleet decision list --all / show, or OPEN_DECISION_PRECEDENT_JSON, plus AUTOPILOT_GO_LEDGER precedent rows); a hit prints the old answer id unless --not-answered-before. red-line: must cite an anchor in references/red-line-anchors.txt (unreadable file refuses).
  *   node scripts/open-decision.js self-approve --task <id> --rule-ref <ref> --assignee <addr> [--go-ledger <file>] [--daily-summary <file>]   (appends one go-ledger line, clears lane waiting via clearLaneWaiting, one daily-summary line; never opens a card)
@@ -2062,22 +2063,31 @@ function main(argv) {
     process.stderr.write(`open-decision: note: card ${r.id} written to the UNBOUND scope (${sess.why || 'no root'}); scope_key=${r.scope_key} file=${r.file}; every panel of this project lists unbound cards too, and --root-run-id <id> would bind it to one session root\n`);
   }
   if (r.status === 'ok') {
+    const waiting_failed = [];
     for (const id of args['waiting-task']) {
       const progress = spawnSync(fleetBin(), ['task', 'progress', id, 'waiting', '--waiting-on', `card:${r.id}`], { encoding: 'utf8' });
       const reason = progress.error ? progress.error.message : (progress.stderr || '').trim() || `exit code ${progress.status}`;
       // Only the assignee can set waiting_on. When the courier says we are not it, leave a comment so the assignee's lane sets it itself.
       let tail = progress.status === 0 ? 'ok' : reason;
+      let commented = false;
       if (progress.status !== 0 && /not_assignee/.test(`${progress.stderr || ''}${progress.stdout || ''}`)) {
         const comment = spawnSync(fleetBin(), ['task', 'comment', id, `卡 ${r.id} 已開，請設 waiting_on card:${r.id}`], { encoding: 'utf8' });
-        tail = `${reason}; comment ${comment.status === 0 ? 'left for the assignee' : `failed: ${(comment.stderr || '').trim() || `exit code ${comment.status}`}`}`;
+        commented = comment.status === 0;
+        tail = `${reason}; comment ${commented ? 'left for the assignee' : `failed: ${(comment.stderr || '').trim() || `exit code ${comment.status}`}`}`;
       }
-      process.stderr.write(`open-decision: waiting task ${id}: ${tail}\n`);
+      if (progress.status === 0) {
+        process.stderr.write(`open-decision: waiting task ${id}: ${tail}\n`);
+      } else {
+        // The card is already open; a failed wait must never look like full success.
+        waiting_failed.push(id);
+        process.stderr.write(`等待單沒掛上：${id}（${reason}）。${commented ? '已留言請負責席掛：' : ''}卡 ${r.id} 已經開好，不要重開；請 ${id} 的負責席自己掛 card:${r.id}。\n`);
+      }
     }
     if (args.kind === 'step' && !(typeof ex.verify === 'string' && ex.verify.trim()) && !(typeof ex.verification === 'string' && ex.verification.trim())) {
       process.stderr.write(`open-decision: warning: --kind step 沒有給驗證方式（--verify <指令或說明> 或 --verification <說明>）；done 時將要求 --evidence <路徑或命令輸出摘要>\n`);
     }
     notifyPm('open', { card_id: r.id, question: args.question, state: 'open', ...(ex.title !== undefined ? { title: ex.title } : {}) });
-    process.stdout.write(args.json ? `${JSON.stringify({ ok: true, id: r.id, file: r.file, scope_key: r.scope_key })}\n` : `${r.id}\n`);
+    process.stdout.write(args.json ? `${JSON.stringify({ ok: true, id: r.id, file: r.file, scope_key: r.scope_key, waiting_failed })}\n` : `${r.id}\n`);
     if (routed && routed.allow) process.stderr.write(`open-decision: 把卡片編號 ${r.id} 送給 PM。\n`);
     // A card written is not a card seen: make sure a watcher publishes it. The card stays written and its id printed either way.
     const vis = require('../src/status/card-visibility').ensureCardVisible({ cwd: path.resolve(args.cwd || process.cwd()), sessionId: sess.session || '', env: process.env });
@@ -2085,7 +2095,7 @@ function main(argv) {
       process.stderr.write(`open-decision: ERROR: card ${r.id} was written but will NOT appear in any live panel: ${vis.reason}; please ${vis.action}\n`);
       return 5;
     }
-    return 0;
+    return waiting_failed.length ? 18 : 0;
   }
   process.stderr.write(`open-decision: ${r.message}\n`);
   return 4;

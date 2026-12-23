@@ -107,7 +107,7 @@ import { STRIP_SPLIT_COLS, decideLayoutMode, decideListMode, decideTwoColumnNav 
 import type { DecideLayoutMode } from './pages/layout'
 import { SEATS_TIMEOUT_MS, seatQuota, v74PmCounts } from './pages/now'
 import { PAGES, EXTRA_PAGES } from './pages/index'
-import { ASKS_LIST_TAIL, cutTitle, makeAsksFeed, makeAwaitingFeed, makeDecideFeed, makeKReviewFeed, makePmFeed, KR_LIST_TAIL, mergeDecideCards } from './v74/feeds'
+import { ASKS_LIST_TAIL, awaitingArgv, cutTitle, makeAsksFeed, makeAwaitingFeed, makeDecideFeed, makeKReviewFeed, makePmFeed, KR_LIST_TAIL, mergeDecideCards } from './v74/feeds'
 import { askBandRows, openAskRows, MAX_OPEN_ITEMS } from './askband'
 import { isCardExpired, offerTodo, pickIndex, pickKeys, PICK_KEYS, sortDecideCards, V74_PAGES } from './v74/contract'
 import type { CardNav, DecideCard, PmStatus, TodoCard, V74Ctx } from './v74/contract'
@@ -316,17 +316,19 @@ function kickV74Seen($: EngineInterface, nowMs: number, seen = true): void {
   }).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
   // knowledge-review candidates (審查 候選教訓, fleet 01M8ARXSD4): the plugin tree's knowledge-review.js; AUTOPILOT_KREVIEW_BIN overrides it (tests, a pinned copy)
   if (cold(kreviewFeed.fetchedMs())) void krListArgv($).then(argv => kreviewFeed.refresh(run, argv, nowMs)).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
-  // 等你動手 follows the store's status at every poll (PM 01M8N4VP): open-decision.js show --json; AUTOPILOT_DECIDE_STORE_BIN overrides it (tests, a pinned copy)
-  if (cold(awaitingFeed.fetchedMs())) void awaitingListArgv($).then(argv => awaitingFeed.refresh(run, argv, nowMs)).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
+  // 等你動手 follows the store's status at every poll (PM 01M8N4VP): open-decision.js show --json; AUTOPILOT_DECIDE_STORE_BIN overrides it (tests, a pinned copy).
+  // The read runs direct (bandRawRunner), never through the per-host cache: the cache key is the argv alone (fleetcache.ts keyOf) and every seat runs the same
+  // `node …/open-decision.js show --json`, so two seats in different repos would read each other's cards — or a seat would read the other's empty store as its own.
+  if (cold(awaitingFeed.fetchedMs())) void awaitingListArgv($).then(argv => awaitingFeed.refresh(bandRawRunner($), argv, nowMs)).then(r => { if (r) void $.ui.invalidate('ui.render') }).catch(() => {})
 }
 // the awaiting feed reads the decision store itself (not the fleet list): the script sits in the plugin tree; the bin is resolved once per session (tests pin it through AUTOPILOT_DECIDE_STORE_BIN)
 let awaitingBin: string | null = null
 async function awaitingListArgv($: EngineInterface): Promise<readonly string[]> {
   if (awaitingBin === null) {
     const bin = await $.env.get('AUTOPILOT_DECIDE_STORE_BIN')
-    awaitingBin = typeof bin === 'string' && bin.trim() !== '' ? bin.trim() : $.plugin.root + '/scripts/open-decision.js'
+    awaitingBin = awaitingArgv(typeof bin === 'string' ? bin : undefined, $.plugin.root)[1]
   }
-  return ['node', awaitingBin, 'show', '--json']
+  return awaitingArgv(awaitingBin, $.plugin.root)
 }
 // knowledge-review candidates: the script sits in the plugin tree; the bin is resolved once per session (tests pin it through AUTOPILOT_KREVIEW_BIN)
 let krBin: string | null = null
@@ -342,7 +344,9 @@ async function krDecideArgv($: EngineInterface, cmd: 'approve' | 'reject', key: 
   return ['node', krBin!, cmd, key]
 }
 const V74_TODO: TodoCard[] | null = null // the todo source (fleet todo --json) is not wired: decision cards do not offer `待辦` (offerTodo) until it is
-async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> {
+// exported for the ctx-wiring tests (pane-poll.test.ts): they pin that the awaiting feed's fetchedMs/error reach the 8 待辦 page
+// through this builder, not only through a page render.
+export async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> {
   const nav = await read($, V74_NAV)
   const nowMs = await $.clock.now()
   // The host Pane's 待決 tab stays the retired pointer. Only the band box merges the card store.
@@ -397,6 +401,8 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
     decide,
     // the store's own view wins (PM 01M8N4VP); the band snapshot's cache covers only the first paint, before the feed's first refresh lands
     awaiting: awaitingFeed.rows() ?? durableAwaiting,
+    // the store has been read at least once (8 待辦: an empty read is the normal empty page, not a missing source)
+    awaitingFetchedMs: awaitingFeed.fetchedMs(),
     // the store's own damage report (open-decision.js show --json rc 19): the narrow 待決 page names the broken files too, not just the wide band
     damaged: awaitingFeed.damaged() ?? [],
     decideFetchedMs: decideFeed.fetchedMs(),
@@ -411,8 +417,8 @@ async function v74CtxOf($: EngineInterface, withStore = false): Promise<V74Ctx> 
     nav,
     keysHeld: v74KeysHeld,
     sendResult: v74SendResult,
-    ages: { now: pmFeed.fetchedMs(), decide: decideFeed.fetchedMs(), fleet: fleetFeed.fetchedMs() },
-    errors: { now: pmErr, decide: decErr, fleet: fltErr },
+    ages: { now: pmFeed.fetchedMs(), decide: decideFeed.fetchedMs(), fleet: fleetFeed.fetchedMs(), todo: awaitingFeed.fetchedMs() },
+    errors: { now: pmErr, decide: decErr, fleet: fltErr, todo: awaitingFeed.error() },
   }
 }
 // The summary other plugins read (PM G33a; fleet.ts `FleetSummary`, `v: 1`): written by the feed after each run, success or failure, never while drawing. Each row is counted
@@ -446,8 +452,10 @@ function bandCache($: EngineInterface): FleetCache {
 function cliRunner($: EngineInterface) {
   return (argv: readonly string[]) => bandCache($).run(argv, 5000)
 }
-// the raw exec the cache wraps (the adapter's own run): direct callers — the kreview a/x decision write and its forced list refresh — bypass the cache
-function bandRawRunner($: EngineInterface) {
+// the raw exec the cache wraps (the adapter's own run): direct callers bypass the cache — the kreview a/x decision write and its
+// forced list refresh, and the awaiting store read (the cache key is the argv alone; two seats in different repos run the same
+// open-decision.js argv and would read each other's cards)
+export function bandRawRunner($: EngineInterface) {
   return (argv: readonly string[]) => bandCacheDeps($).run(argv, 5000)
 }
 async function publishFleetSummary($: EngineInterface, summary: FleetSummary): Promise<void> {

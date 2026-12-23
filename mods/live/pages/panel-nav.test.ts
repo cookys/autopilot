@@ -49,7 +49,6 @@ test('the 我問 page shows the former ask-band content', () => {
 
 test('t no longer switches an inner 待決/我問 layer', () => {
   expect(routeKey('t', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false })).toEqual({ kind: 'page', to: 'ask' })
-  expect(routeKey('t', { page: 'decide', paneFocus: true, focusedButton: false, textMode: false }).kind).not.toBe('decide_tab')
 })
 
 const fakeEngine = {

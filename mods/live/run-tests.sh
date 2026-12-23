@@ -59,6 +59,8 @@ node --test "$here/consolefeed.test.js"
 node --test "$here/pollgate.test.js"
 # the per-host fleet result cache (fleetcache.ts: the flock single-flight four-way split, nice prefix, tmp+mv, corruption self-heal, TTL)
 node --test "$here/fleetcache.test.js"
+# the 8 待辦 store read runs direct, never through the per-host cache (two repos, one shared cache dir: the cache cross-serves, the direct runner does not)
+node --test "$here/v74-awaiting-two-repos.test.js"
 # P2: the versioned fleet summary file matches the atom payload (schema autopilot.fleet/1)
 node --test "$here/fleet-summary-file.test.js"
 # the quota page's pick (pages/quota-pick.ts: worstPool / rankPools, g2 A1 / A7 order, the no-pace fallback): pure, imports the real source

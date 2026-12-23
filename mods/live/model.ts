@@ -19,6 +19,7 @@ import { PALETTE } from '../tux/palette.ts'
 import { cellWidth, displayWidth } from '../tux/width.ts'
 import { STATES, carry, isStale, stateOf, ansiSpans, urlSpans } from './ui.ts'
 import { ratioLevel, floorPercent, BAND_CONTRACT } from './band-contract.ts'
+import { awaitingSteps } from './v74/awaiting-steps.ts' // the store's awaiting-card steps rule (the feed parse and the page draw share it)
 import { cleanLookTarget } from './look-target.ts'
 import type { LookTarget } from './look-target.ts'
 import { normalizeAbs, gitdirOfGitFile, commonDirOfGitdir } from '../core/git-path.ts'
@@ -1137,7 +1138,7 @@ export function readDurableDecisionFiles(texts: readonly string[], want: { proje
       } : null
       const order = seq++
       const awaiting: DurableAwaiting | null = id === null ? null : status === 'awaiting_operator_action'
-        ? { id, title: optText(d.title), question: d.question, operator_steps: parseOperatorSteps(d.operator_steps) }
+        ? { id, title: optText(d.title), question: d.question, operator_steps: awaitingSteps({ operator_steps: d.operator_steps, awaiting_operator: d.awaiting_operator, question: d.question }) }
         : null
       if (id === null) {
         if (card !== null) unnamed.push({ card, order })

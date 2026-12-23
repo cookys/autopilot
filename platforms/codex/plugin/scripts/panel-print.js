@@ -10,18 +10,19 @@
 //              focused, without it the list is printed with the first card focused
 //   todo       the 8 待辦 page (pages/todo.ts render, through frameRows)
 //
-// Read-only by construction: the only I/O is `fleet decision list --json` (via v74/feeds.ts)
-// and the locale env vars. Nothing is written: no cache file, no state, no setting; the fleet
-// command is never sent a key or a message and no card is answered. (The tabs row reads only the
-// PAGES registry; the todo page's source is not wired in the panel, so it fails with the missing
-// item instead of printing the page's broken row.)
+// Read-only by construction: the only I/O is `fleet decision list --json` and the decision store's
+// `open-decision.js show --json` (both via v74/feeds.ts, the same readers the panel polls) and the
+// locale env vars. Nothing is written: no cache file, no state, no setting; the fleet command is
+// never sent a key or a message and no card is answered. (The tabs row reads only the PAGES
+// registry.)
 //
 // Output is plain text: rowText joins the Seg rows the panel builders return by their `text` and
 // strips any ANSI escape sequences the source data carried (the panel's own colour rides on Seg
 // fields, not escape codes), so the print is plain text with no second layout. A page whose data
 // cannot be read prints which item is missing to stderr and exits non-zero. A successful read
 // with no cards is a normal state, not a failure: the panel's own empty page is printed and the
-// exit is 0; only a --id that matches no card exits non-zero.
+// exit is 0; only a --id that matches no card exits non-zero. The store's rc 19 (a damaged card
+// file) still prints every good card and exits 0: the damaged file is named on one stderr line.
 //
 // Loading the .ts modules: the one-line `.ts` resolve hook from mods/live/consolestrip.golden.js
 // (the hook the panel tests register), so a bare `node` runs it with nothing installed.
@@ -62,16 +63,25 @@ function parseArgs(argv) {
   return out
 }
 
-// The runner the feeds expect: { exitCode, stdout, stderr }. `fleet` reads only; the commands are
-// the read-only list/show forms the panel itself uses.
+// The runner the feeds expect: { exitCode, stdout, stderr }. Read-only commands only; both feeds
+// here run list/show forms the panel itself uses. A child killed by a signal (r.signal set, status
+// null) is a failure, never a clean rc 1: it reports exitCode 1 with the signal named on stderr, so
+// it cannot pass for the store's rc-1-empty-both-streams "no cards" shape and print an empty page.
+function runArgv(argv, timeoutMs) {
+  const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 2_000_000 })
+  if (r.error) return { exitCode: 1, stdout: '', stderr: r.error.message }
+  if (r.signal) return { exitCode: 1, stdout: '', stderr: 'child killed by signal ' + r.signal }
+  return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
+}
+
+// The fleet wrapper: `fleet ...` argv runs through the test seam when one is set; any other argv
+// (the decision store's node script) runs as-is.
 function runFleet(argv, timeoutMs) {
   // Test seam only (AUTOPILOT_PANEL_PRINT_FLEET_BIN, registered in scripts/lib/config-keys.json):
   // production runs the real `fleet` on PATH; tests point it at a fake that serves fixture JSON.
   const bin = process.env.AUTOPILOT_PANEL_PRINT_FLEET_BIN
   const cmd = argv[0] === 'fleet' && bin !== undefined && bin !== '' ? [bin, ...argv.slice(1)] : argv
-  const r = spawnSync(cmd[0], cmd.slice(1), { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 2_000_000 })
-  if (r.error) return { exitCode: 1, stdout: '', stderr: r.error.message }
-  return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
+  return runArgv(cmd, timeoutMs)
 }
 
 async function loadLive() {
@@ -146,11 +156,39 @@ async function main() {
     return
   }
 
-  // todo: the panel's todo source is not wired (register.ts V74_TODO = null; there is no
-  // `fleet todo` command), so the page has no data to print. Fail with the missing item instead
-  // of printing the page's broken row as if it were data.
-  process.stderr.write('panel-print: missing todo cards (fleet todo --json is not wired: the panel draws no source)\n')
-  process.exitCode = 1
+  // todo: the 等你動手 cards, read exactly as the panel reads them — the awaiting feed over the
+  // store's own `show --json` (awaitingArgv; AUTOPILOT_DECIDE_STORE_BIN overrides the store bin,
+  // tests pin it). The child runs in the caller's cwd (no chdir here), like the panel's poll does.
+  // An empty store (rc 1, both streams empty) and a rc 19 with good cards both print normally; only
+  // a read that produced no rows at all is a failure.
+  if (args.page === 'todo') {
+    // The store read below runs in the caller's cwd and reads that repo's card store — plus, when the
+    // session marker names another repo, that one first (open-decision.js show --json `repos_read`):
+    // name the repos on one stderr line (success or failure alike) so a print run from another repo
+    // shows which store was read. stdout stays the page alone.
+    const probe = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' })
+    const root = probe.status === 0 && (probe.stdout ?? '').trim() !== '' ? probe.stdout.trim() : process.cwd()
+    const feed = mods.feeds.makeAwaitingFeed()
+    const argv = mods.feeds.awaitingArgv(process.env.AUTOPILOT_DECIDE_STORE_BIN, REPO)
+    await feed.refresh(a => Promise.resolve(runArgv(a, DECIDE_TIMEOUT_MS)), argv, nowMs, true)
+    const reposRead = feed.reposRead()
+    process.stderr.write('panel-print: 讀的卡庫：' + (reposRead !== null && reposRead.length > 0 ? reposRead.join('、') : root) + '\n')
+    const rows = feed.rows()
+    if (rows === null) {
+      process.stderr.write('panel-print: missing todo cards (open-decision.js show --json: ' + (feed.error() ?? 'unreadable') + ')\n')
+      process.exitCode = 1
+      return
+    }
+    // rc 19: every good card prints (exit 0); the damaged card file gets one stderr line
+    const damaged = feed.damaged() ?? []
+    if (feed.error() !== null) process.stderr.write('panel-print: damaged card file: ' + (damaged.length > 0 ? damaged.join(', ') : feed.error()) + '\n')
+    const page = mods.index.PAGES.find(p => p.id === 'todo')
+    const ctx = pageCtx(mods, args, nowMs, {
+      v74: { pm: null, pmFetchedMs: null, decide: null, awaiting: rows, awaitingFetchedMs: nowMs, damaged: feed.damaged(), decideFetchedMs: nowMs, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false }, ages: {}, errors: {} },
+    })
+    for (const row of mods.frame.frameRows(page, ctx)) process.stdout.write(rowText(row) + '\n')
+    return
+  }
 }
 
 main().catch(e => {

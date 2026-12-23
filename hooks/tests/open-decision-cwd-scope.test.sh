@@ -146,6 +146,13 @@ assert_contains "$CLOSED" "closed" "stray: the stray card is now closed"
 (cd "$OTHER" && AUTOPILOT_SESSION_ID="$SID" node "$OD" show --id d-00000000 >/dev/null 2>&1)
 assert_eq "$?" 1 "stray: an id found in neither repo is still not found (exit 1)"
 
+# 10. show --json names the repos the read actually walked, the marker repo first (the panel printer's
+# 讀的卡庫 line prints this field): the cwd repo the marker rerouted from is read second, never dropped.
+REPOS_JSON="$(cd "$OTHER" && AUTOPILOT_SESSION_ID="$SID" node "$OD" show --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const o=JSON.parse(s);process.stdout.write("repos_read="+(o.repos_read||[]).join("|")+"\ndecisions="+(o.decisions||[]).length+"\n")})')"
+assert_contains "$REPOS_JSON" "repos_read=$MARK" "show --json: repos_read names the marker repo first"
+assert_contains "$REPOS_JSON" "repos_read=$MARK|$OTHER" "show --json: repos_read then names the cwd repo it was rerouted from"
+assert_not_contains "$REPOS_JSON" "decisions=0" "show --json: the earlier repos' cards are still listed"
+
 # Negative controls: (a) the old behavior (no routing) writes into the cwd repo again; (b) no stray fallback cannot find the old card.
 MUT="$TEST_TMP/mut"
 mk_mut() {

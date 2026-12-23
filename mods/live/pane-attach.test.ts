@@ -653,21 +653,24 @@ test('pane-attach pure: readDurableDecisionFiles returns awaiting cards with the
   const rawStore = j(durableStore([
     { id: 'd-aw01', title: '插電', question: '評測機第二槽插電？', status: 'awaiting_operator_action', opened_at: PUBLISHED, operator_steps: ['把電源線插到備用插座', '確認燈號常亮', '  回報  '] },
     { id: 'd-aw02', question: '沒有步驟的已答卡', status: 'awaiting_operator_action', opened_at: PUBLISHED },
+    // awaiting_operator（含換行）wins over the different operator_steps stored at open（awaiting-steps.ts 的順序）
+    { id: 'd-aw03', question: '兩邊都有的已答卡', status: 'awaiting_operator_action', opened_at: PUBLISHED, awaiting_operator: '先確認機櫃電源\n\n再回報值班', operator_steps: ['舊步驟甲', '舊步驟乙   '] },
     { id: 'd-open01', question: '還開著的卡', status: 'open', kind: 'decide', opened_at: PUBLISHED, options: [OPT('核准'), OPT('退回')] },
     { id: 'd-closed01', question: '已結的卡', status: 'closed', opened_at: PUBLISHED },
   ]))
   const durable = readDurableDecisionFiles([rawStore], { project_key: KEY, repo_identity: 'git-common-dir:' + REPO + '/.git' }, NOW_FRESH)
   expect(durable.open.map(d => d.id)).toEqual(['d-open01'])
-  expect([...durable.closedIds].sort()).toEqual(['d-aw01', 'd-aw02', 'd-closed01'])
+  expect([...durable.closedIds].sort()).toEqual(['d-aw01', 'd-aw02', 'd-aw03', 'd-closed01'])
   expect(durable.awaiting).toEqual([
     { id: 'd-aw01', title: '插電', question: '評測機第二槽插電？', operator_steps: ['把電源線插到備用插座', '確認燈號常亮', '回報'] },
-    { id: 'd-aw02', title: null, question: '沒有步驟的已答卡', operator_steps: [] },
+    { id: 'd-aw02', title: null, question: '沒有步驟的已答卡', operator_steps: ['沒有步驟的已答卡'] },
+    { id: 'd-aw03', title: null, question: '兩邊都有的已答卡', operator_steps: ['先確認機櫃電源', '再回報值班'] },
   ])
   // an open copy of the same id in a second file is shadowed by the answered one (no open card, no awaiting loss)
   const rawOpen = j(durableStore([{ id: 'd-aw01', question: '評測機第二槽插電？', status: 'open', kind: 'decide', opened_at: PUBLISHED, options: [OPT('核准')] }]))
   const shadowed = readDurableDecisionFiles([rawStore, rawOpen], { project_key: KEY, repo_identity: 'git-common-dir:' + REPO + '/.git' }, NOW_FRESH)
   expect(shadowed.open.map(d => d.id)).toEqual(['d-open01'])
-  expect(shadowed.awaiting.map(a => a.id)).toEqual(['d-aw01', 'd-aw02'])
+  expect(shadowed.awaiting.map(a => a.id)).toEqual(['d-aw01', 'd-aw02', 'd-aw03'])
 })
 
 for (const surface of SURFACES) {

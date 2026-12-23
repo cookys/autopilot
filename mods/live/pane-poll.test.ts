@@ -7,7 +7,7 @@
 // Run through `bash mods/live/run-tests.sh`.
 import type { EngineInterface, On } from 'claude-code'
 import { test, expect, mock } from 'claude-code/testing'
-import { frameKey } from './register'
+import { frameKey, liveTick, v74CtxOf } from './register'
 import { seatQuota } from './pages/now'
 
 const SURFACE = 'terminal'
@@ -77,10 +77,10 @@ function statPath(files: Tree, p: string, resolve?: boolean) {
 }
 
 // the engine below the mod; the fake `fleet` records every argv it is asked to run and fails each one (exit 1, no output), as a host without a fleet bus would
-function world(on: On, files: Tree, fleet?: (argv: readonly string[]) => string | null): World {
+function world(on: On, files: Tree, fleet?: (argv: readonly string[]) => string | null, extraEnv: Record<string, string> = {}): World {
   const w: World = { seat: 'pm--claude', files, runs: [], panes: [], clock: undefined as never, tmuxRuns: [], tmux: { env: false, answer: { exitCode: 0, stdout: '1 1\n' } } }
   w.clock = mock.clock(on, { now: NOW_FRESH })
-  on('env.get', (_$, e) => ({ value: ({ HOME, FLEET_SEAT: w.seat, AUTOPILOT_LOCALE: 'zh-TW', ...(w.tmux.env ? { TMUX: '/tmp/tmux-1/default,1,0', TMUX_PANE: '%1' } : {}) } as Record<string, string>)[e.name] }))
+  on('env.get', (_$, e) => ({ value: ({ HOME, FLEET_SEAT: w.seat, AUTOPILOT_LOCALE: 'zh-TW', ...extraEnv, ...(w.tmux.env ? { TMUX: '/tmp/tmux-1/default,1,0', TMUX_PANE: '%1' } : {}) } as Record<string, string>)[e.name] }))
   on('fs.read', (_$, e) => {
     const t = w.files[e.path]
     if (t === undefined) throw new Error('ENOENT ' + e.path)
@@ -271,6 +271,7 @@ function fleetOk(argv: readonly string[]): string | null {
 }
 const counts = (w: World): number[] => { const p = polls(w); return [p.pm.length, p.tasks.length, p.console.length] }
 const UNSEEN = { exitCode: 0, stdout: '0 1\n' }
+const SEEN = { exitCode: 0, stdout: '1 1\n' }
 async function ticks($: any, w: World, n: number): Promise<void> {
   for (let i = 0; i < n; i++) await w.clock.advance(TICK_MS)
 }
@@ -294,5 +295,53 @@ test('first fill: pane open + unseen + empty -> each fetched once; with data, no
   expect(counts(w), 'first fill ' + j(w.runs)).toEqual([1, 1, 1])
   await ticks($, w, 16)
   expect(counts(w), 'has data: the gate holds ' + j(w.runs)).toEqual([1, 1, 1])
+  await $.session.end({ reason: 'exit' })
+})
+
+// ---- the 8 待辦 store read (lane todopage2-1224): the ctx wiring and the direct (never cached) runner ----
+const STORE_JSON = JSON.stringify({ schema: 'autopilot.decision/2', decisions: [{ id: 'd-poll00001', title: '等你動手的卡', question: '到 live pane 打 yes', status: 'awaiting_operator_action', operator_steps: ['打 yes'] }] })
+const isStoreRun = (a: string[]): boolean => unnice(a)[0] === 'node' && unnice(a)[1].endsWith('open-decision.js') && unnice(a).includes('show')
+
+test('v74 ctx: the awaiting feed’s fetchedMs/error reach v74CtxOf as awaitingFetchedMs / ages.todo / errors.todo (negative: drop the wiring line and this goes red)', async ($, on) => {
+  // a duck-typed engine on THIS file's register instance: liveTick -> kickV74Seen fills the module feeds
+  // this v74CtxOf reads (a session-driven tick would run the hooks module's own instance, another module state)
+  let now = NOW_FRESH
+  const runs: string[][] = []
+  const run = async (argv: readonly string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> => {
+    runs.push([...argv])
+    const a = unnice([...argv])
+    if (a[0] === 'tmux') return SEEN // attached and the window is shown: the poll gate opens
+    if (a[0] === 'node' && a[1].endsWith('open-decision.js') && a.includes('show')) return { exitCode: 0, stdout: STORE_JSON, stderr: '' }
+    return { exitCode: 1, stdout: '', stderr: 'fake fleet: no bus' }
+  }
+  const engine = {
+    clock: { now: async () => now },
+    env: { get: async () => undefined },
+    process: { run },
+    fs: { read: async () => { throw new Error('ENOENT') }, write: async () => ({ value: undefined }), stat: async () => { throw new Error('ENOENT') }, exists: async () => ({ value: false }), list: async () => { throw new Error('ENOENT') } },
+    state: { get: async () => ({ value: undefined }), set: async () => ({ value: undefined }) },
+    ui: { invalidate: async () => ({ value: undefined }), toast: async () => ({ value: undefined }) },
+    plugin: { root: '/fake/live' },
+  } as never
+  await liveTick(engine)
+  now += TICK_MS
+  await new Promise(r => setTimeout(r, 20)) // settles the fire-and-forget feed chains
+  const ctx = await v74CtxOf(engine)
+  expect(typeof ctx.awaitingFetchedMs, 'the store was read: awaitingFetchedMs is set ' + j(runs)).toBe('number')
+  expect(ctx.ages.todo, 'ages.todo carries the same value for the 8 待辦 frame age').toBe(ctx.awaitingFetchedMs)
+  expect(ctx.errors.todo, 'a clean read carries no error').toBe(null)
+  expect((ctx.awaiting ?? []).some(c => c.title === '等你動手的卡'), 'the card reaches the page ctx').toBe(true)
+})
+
+test('the awaiting store read runs direct, never through the per-host cache (the cache key is the argv alone; two seats in different repos would read each other’s cards)', async ($, on) => {
+  const XDG = '/fake/xdg-runtime'
+  const files = baseFiles({ [XDG + '/autopilot-band-fleet/.keep']: 'x' }) // fleetcache.ts DIR_NAME = autopilot-band-fleet
+  const w = world(on, files, argv => (argv[0] === 'mkdir' ? '' : isStoreRun(argv) ? STORE_JSON : fleetOk(argv)), { XDG_RUNTIME_DIR: XDG })
+  w.tmux = { env: true, answer: SEEN }
+  await begin($)
+  await ticks($, w, 30)
+  const direct = w.runs.filter(isStoreRun)
+  expect(direct.length, 'the store read ran ' + j(w.runs)).toBeGreaterThan(0)
+  expect(direct.every(a => a[0] === 'node'), 'every store read is a direct exec, not flock/cache-wrapped ' + j(w.runs)).toBe(true)
   await $.session.end({ reason: 'exit' })
 })

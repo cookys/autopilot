@@ -402,7 +402,8 @@
       "class": "test_seam",
       "default": null,
       "readers": [
-        "mods/live/register.ts"
+        "mods/live/register.ts",
+        "scripts/panel-print.js"
       ],
       "doc": null,
       "relates": []

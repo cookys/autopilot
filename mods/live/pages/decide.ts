@@ -9,16 +9,16 @@
 // Glyph usage: ▸ (GLYPHS.structure.folded) is reserved for folded sections/disclosures; active card cursor uses ‣ (U+2023, EAW=N, width=1).
 import type { ConsoleCard } from '../console'
 import { questionAfterTitle } from '../cardtitle'
-import { DECIDE_UNDO_MS, NO_DECIDE, TRACE_STALE_MIN, TRACE_STALE_MS, bandWords, decideDialog, decideFillText, decideLine, decidePick, displayWidth, isStepCard, liveAgeMs, recommendedIndex, truncateToWidth } from '../model'
+import { DECIDE_UNDO_MS, NO_DECIDE, TRACE_STALE_MIN, TRACE_STALE_MS, decideDialog, decideFillText, decideLine, decidePick, displayWidth, isStepCard, liveAgeMs, recommendedIndex, truncateToWidth } from '../model'
 import type { DecideState, DurableAwaiting, LiveDecision, Seg } from '../model'
 import { damagedRow } from '../wide/decide'
 import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
 import { clock, pickedTone, wrapPlain } from '../ui'
-import { DECIDE_TAB_KEY, type KeyAction } from './keys'
+import type { KeyAction } from './keys'
 import type { Page, PageCtx } from './frame'
 import { TINY_FRAME_ROWS, actionRows as frameActionRows, decideFullWidth, decideListMode, narrowAmbiguous } from './layout'
-import { brokenRow, pendingMissingReason, pendingSourceMissing, wrapRow, WRAP_HANG } from './rows'
+import { brokenRow, pendingMissingReason, pendingSourceMissing, wrapRow, awaitingTitleLine, cleanCardLines, WRAP_HANG } from './rows'
 import type { Row } from './rows'
 import { DECIDE_COL_SEP_W, DECIDE_COMPACT_MAX_ROWS, DECIDE_DUAL_MIN_COLS, DECIDE_HYSTERESIS, DECIDE_MIN_COL_W, DECIDE_SINGLE_MAX_COLS, DECIDE_TWO_RIGHT_W, STRIP_SPLIT_COLS, decideBackToList, decideColumnWidths, decideLayoutMode, decideTwoColumn, decideTwoColumnWidths } from './layout'
 import type { DecideLayoutMode } from './layout'
@@ -217,10 +217,7 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
       const text = d === null ? null : decideFillText(d, nav)
       return text === null ? same({}) : { nav: { ...nav, cursor }, effect: { kind: 'fill', text } }
     }
-    case 'decide_tab': {
-      // PM 01MABY9RJK: t no longer switches an inner 待決/我問 layer.
-      return same({})
-    }
+    // PM 01MABY9RJK: t no longer switches an inner 待決/我問 layer — the `decide_tab` action is gone with it.
     default: return same({})
   }
 }
@@ -232,25 +229,12 @@ const dimSeg = (text: string): Seg => ({ text, dim: true })
 // The store's damage report (ctx.v74.damaged, open-decision.js rc 19) as this page's first row: 卡檔損壞，讀不到：<name>，cut to the
 // frame width (same wording and truncation the wide band draws). The frame wraps a read page's body at 80 columns, so the
 // line is cut to that width and never wraps. [] / null / absent -> [] — the page keeps its plain empty text.
-const damagedRows = (damaged: readonly string[] | null | undefined, cols: number): Row[] => {
+// Shared with the 8 待辦 page (pages/todo.ts), which draws the same row instead of its empty page.
+export const damagedRows = (damaged: readonly string[] | null | undefined, cols: number): Row[] => {
   const line = damagedRow(damaged, Math.min(80, cols))
   return line === null ? [] : [[dimSeg(line)]]
 }
 const widthOf = (segs: Seg[]): number => segs.reduce((w, s) => w + displayWidth(s.text), 0)
-
-// Fleet 01M9X56WY2 (2026-12-15): the 待決/我問 tab row at the top of the merged column. The active tab is bold (the
-// 'active tab name' bold use, one colour one meaning); the other is a click target (`decide:tab:<id>`), and the dim hint
-// names the switch key (DECIDE_TAB_KEY).
-const buildTabRow = (ctx: PageCtx, tab: 'card' | 'ask', colW: number): Row => {
-  const t = ctx.t
-  const segs: Row = [
-    tab === 'card' ? { ...bandWords(t('v74.d.tab_card')), role: 'tab', here: true } : seg(t('v74.d.tab_card'), { role: 'tab', press: 'decide:tab:card' }),
-    seg(' '),
-    tab === 'ask' ? { ...bandWords(t('v74.d.tab_ask')), role: 'tab', here: true } : seg(t('v74.d.tab_ask'), { role: 'tab', press: 'decide:tab:ask' }),
-    dimSeg('  ' + t('v74.d.tab_hint', { k: DECIDE_TAB_KEY })),
-  ]
-  return padRowTo(segs, colW)
-}
 
 // 等你動手: the durable store's answered cards that still wait on the operator's own step (status awaiting_operator_action,
 // scripts/open-decision.js operator_steps). A bottom block of the page (drawn as action rows: under the card list and the
@@ -259,14 +243,16 @@ const buildTabRow = (ctx: PageCtx, tab: 'card' | 'ask', colW: number): Row => {
 // display width (CJK = 2), never cut. No buttons, no keys. `cap` = the action rows the frame can still afford; a card shows
 // whole or not at all (a hint row names the hidden ones). Zero cards: no rows.
 // One awaiting card as drawn: its title, then every step whole (wrapped, never cut). The frame wraps a read page's body at
-// min(80, cols), so the rows are wrapped here first and the frame adds none.
+// min(80, cols), so the rows are wrapped here first and the frame adds none. Title and steps go through the shared card-text
+// cleaner first (rows.ts cleanCardText, the same filter the 8 待辦 page and panel-print draw with).
 function awaitingCardRows(c: DurableAwaiting, ctx: PageCtx): Row[] {
   const cols = Math.max(8, Math.min(80, ctx.size.cols))
-  const title = (c.title ?? '').trim() !== '' ? c.title : c.question
-  const rows: Row[] = wrapRow([seg('  ' + title)], cols, 2)
+  const rows: Row[] = wrapRow([seg('  ' + awaitingTitleLine(c.title, c.question))], cols, 2)
   c.operator_steps.forEach((s, i) => {
     const prefix = '  ' + String(i + 1) + '. '
-    rows.push(...wrapRow([seg(prefix + s)], cols, displayWidth(prefix)))
+    cleanCardLines(s).forEach((l, j) => {
+      rows.push(...wrapRow([seg(j === 0 ? prefix + l : '  ' + l)], cols, displayWidth(j === 0 ? prefix : '  ')))
+    })
   })
   return rows
 }

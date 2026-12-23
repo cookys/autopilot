@@ -820,3 +820,541 @@ test('a Bash close cannot be rewritten: it is denied with the missing lines list
   assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /C-16c69c54-f2: 符合\(hook 代填\)/);
 });
+
+// ---- pm-intake-b: only human input opens a judged turn ----
+const userEntry = (content, extra) => ({ type: 'user', ...extra, message: { role: 'user', content } });
+const textEntry = (text, extra) => ({ type: 'assistant', ...extra, message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text }] } });
+const dispatchEntry = (task = '做 X') => ({ type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'mcp__fleet__dispatch', input: { task } }] } });
+const DISPATCHED_TEXT = '已派。';
+const HUMAN = { origin: { kind: 'human' } };
+const FLEET = { origin: { kind: 'channel', server: 'fleet' }, isMeta: true };
+const TASK_NOTIF = { origin: { kind: 'task-notification' } };
+const STOP_FEEDBACK = { isMeta: true };
+
+function originTranscript(dir, lines) {
+  const p = path.join(dir, 'origin-turn.jsonl');
+  fs.writeFileSync(p, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  return p;
+}
+
+test('fleet message opening a turn with a dispatch and no verdict passes', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '請派單' }], FLEET),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('background task-notification opening a turn with a dispatch and no verdict passes', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '<task-notification>背景工作完成</task-notification>' }], TASK_NOTIF),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('human opening a turn with a dispatch and no verdict still blocks', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '幫我看一下' }], HUMAN),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('fleet message mid-turn after a human opening still blocks', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '幫我看一下' }], HUMAN),
+    userEntry([{ type: 'text', text: '提醒' }], FLEET),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('a human turn blocked once, continued after Stop hook feedback, still blocks', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '幫我看一下' }], HUMAN),
+    dispatchEntry(),
+    { type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: '已派。' }] } },
+    userEntry([{ type: 'text', text: 'Stop hook feedback: intake 判定缺' }], STOP_FEEDBACK),
+    textEntry('補了一段說明。'),
+  ]);
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('earlier human turn ended, current turn fleet-started, passes', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '看一下' }], HUMAN),
+    { type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: '好的。' }] } },
+    userEntry([{ type: 'text', text: '請派單' }], FLEET),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('legacy human message without origin still blocks', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry('幫我看一下'),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('no-origin message starting with <channel is not human and passes', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '<channel name="fleet">提醒</channel>' }]),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('human opening, dispatched, no verdict, last assistant end_turn blocks', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '幫我看一下' }], HUMAN),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('human turn blocked once, finished, then a fleet-started turn with a dispatch passes', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '幫我看一下' }], HUMAN),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+    userEntry([{ type: 'text', text: 'Stop hook feedback: intake 判定缺' }], STOP_FEEDBACK),
+    textEntry('補了一段說明。'),
+    userEntry([{ type: 'text', text: '請派單' }], FLEET),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('human turn blocked twice, still no verdict, blocks', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '幫我看一下' }], HUMAN),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+    userEntry([{ type: 'text', text: 'Stop hook feedback: intake 判定缺' }], STOP_FEEDBACK),
+    textEntry('補了一段說明。'),
+    userEntry([{ type: 'text', text: 'Stop hook feedback: intake 判定缺' }], STOP_FEEDBACK),
+    textEntry('又補了一段說明。'),
+  ]);
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('last assistant message split into two end_turn rows, human opening still blocks', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '幫我看一下' }], HUMAN),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+    textEntry('補充說明。'),
+  ]);
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+// ---- turn-start read bound (Fleet-Task 01MAHBXND9E1XGFD9JHFJPX0ZY) ----
+// A fleet-only session can keep a real user entry hours back; the tail must stop
+// doubling once this turn's start (an end_turn followed by a user entry) is in
+// the window, not once a human entry appears.
+const DEFAULT_TAIL_BYTES = 4 * 1024 * 1024;
+
+function fleetHeavyTranscript(dir, lastOrigin) {
+  const lines = [userEntry([{ type: 'text', text: '很早以前的真人訊息' }], HUMAN), textEntry('很早以前的回答。')];
+  let bytes = lines.map((l) => Buffer.byteLength(`${JSON.stringify(l)}\n`)).reduce((a, b) => a + b, 0);
+  const filler = 'x'.repeat(64 * 1024);
+  while (bytes <= 8 * DEFAULT_TAIL_BYTES) {
+    lines.push(userEntry([{ type: 'text', text: 'fleet 提醒' }], FLEET), dispatchEntry(), textEntry(`已派。${filler}`));
+    bytes += 64 * 1024 + 512;
+  }
+  lines.push(userEntry([{ type: 'text', text: '請派單' }], lastOrigin), dispatchEntry(), textEntry(DISPATCHED_TEXT));
+  const p = path.join(dir, 'fleet-heavy.jsonl');
+  fs.writeFileSync(p, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  return p;
+}
+
+// Count fs.readSync bytes inside the hook child process (NODE_OPTIONS --require).
+// readFileSync does not go through the JS-level fs.readSync, so this measures
+// only readTranscriptTail's reads.
+function runCounted(home, tp, log) {
+  const counter = path.join(home, 'count-reads.js');
+  const countFile = path.join(home, 'reads.txt');
+  fs.writeFileSync(counter, `const fs = require('fs');
+const orig = fs.readSync;
+let total = 0;
+fs.readSync = function (...args) { const n = orig.apply(this, args); total += n; return n; };
+process.on('exit', () => { try { fs.writeFileSync(process.env.READSYNC_COUNT_FILE, String(total)); } catch {} });
+`);
+  const r = spawnSync(process.execPath, [HOOK_B], {
+    input: JSON.stringify({ hook_event_name: 'Stop', transcript_path: tp, session_id: 's' }),
+    encoding: 'utf8',
+    timeout: 20000,
+    env: {
+      ...process.env,
+      HOME: home,
+      FLEET_ADDRESS: PM,
+      AUTOPILOT_FLEET_ADDRESS: PM,
+      PM_INTAKE_LOG: log,
+      PM_HOST_DENY_FILE: path.join(home, 'no-deny.txt'),
+      PM_CONSTRAINTS_FILE: '',
+      NODE_OPTIONS: `--require ${counter}`,
+      READSYNC_COUNT_FILE: countFile,
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+    },
+  });
+  return { r, bytes: Number(fs.readFileSync(countFile, 'utf8')) };
+}
+
+test('fleet-started last turn passes and reads at most twice the default tail cap', () => {
+  const home = tmp();
+  const tp = fleetHeavyTranscript(home, FLEET);
+  assert.ok(fs.statSync(tp).size > 8 * DEFAULT_TAIL_BYTES, 'fixture must exceed 8x the default cap');
+  const { r, bytes } = runCounted(home, tp, path.join(home, 'l.jsonl'));
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, '', `fleet-started turn must pass, got ${r.stdout}`);
+  assert.ok(bytes <= 2 * DEFAULT_TAIL_BYTES, `read ${bytes} bytes, expected <= ${2 * DEFAULT_TAIL_BYTES}`);
+});
+
+test('same heavy transcript, human-started last turn blocks', () => {
+  const home = tmp();
+  const tp = fleetHeavyTranscript(home, HUMAN);
+  assert.ok(fs.statSync(tp).size > 8 * DEFAULT_TAIL_BYTES, 'fixture must exceed 8x the default cap');
+  const r = stopB(home, tp, path.join(home, 'l.jsonl'));
+  assert.strictEqual(JSON.parse(r.stdout).decision, 'block');
+});
+
+test('a human turn larger than the default cap still reads to its start and blocks', () => {
+  const home = tmp();
+  const lines = [userEntry([{ type: 'text', text: '幫我看一下' }], HUMAN)];
+  for (let i = 0; i < 30; i += 1) {
+    lines.push(userEntry([{ type: 'tool_result', tool_use_id: `r${i}`, content: 'y'.repeat(200 * 1024) }]));
+  }
+  lines.push(dispatchEntry(), textEntry(DISPATCHED_TEXT));
+  const p = path.join(home, 'big-human.jsonl');
+  fs.writeFileSync(p, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  assert.ok(fs.statSync(p).size > DEFAULT_TAIL_BYTES, 'fixture must exceed the default cap');
+  const r = stopB(home, p, path.join(home, 'l.jsonl'));
+  assert.strictEqual(JSON.parse(r.stdout).decision, 'block');
+});
+
+test('force reason in the previous turn does not release this turn', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '第一輪' }], HUMAN),
+    { type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'Bash', input: { command: 'ls --force --reason "old reason"' } }] } },
+    textEntry('第一輪回答。'),
+    userEntry([{ type: 'text', text: '第二輪' }], HUMAN),
+    textEntry('建議改用目錄打包。選項 A) 打包 B) vzdump'),
+  ]);
+  const r = stopB(home, tp, path.join(home, 'l.jsonl'));
+  assert.strictEqual(JSON.parse(r.stdout).decision, 'block');
+  assert.doesNotMatch(r.stderr, /pm-force 放行/);
+});
+
+test('force reason in this turn releases even after a fleet message is interleaved', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '第一輪' }], HUMAN),
+    textEntry('第一輪回答。'),
+    userEntry([{ type: 'text', text: '第二輪' }], HUMAN),
+    { type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'Bash', input: { command: 'ls --force --reason "this turn"' } }] } },
+    userEntry([{ type: 'text', text: 'fleet 夾進來' }], FLEET),
+    textEntry('建議改用目錄打包。選項 A) 打包 B) vzdump'),
+  ]);
+  const r = stopB(home, tp, path.join(home, 'l.jsonl'));
+  assert.strictEqual(r.stdout, '', `force in this turn must release, got ${r.stdout}`);
+  assert.match(r.stderr, /pm-force 放行/);
+});
+
+// ---- mid-turn interjections and interrupted turns (Fleet-Task 01MAHBXND9E1XGFD9JHFJPX0ZY) ----
+// A mid-turn interjection is not a user row but an attachment row (attachment.type
+// `queued_command`, text in attachment.prompt). MUTATION (core check removed → the named case
+// goes red): dropping the attachment branch from isRealUser → "interjection (origin) blocks";
+// reading the LAST human row instead of the first → "human opens ... interjects ... blocks";
+// treating peer as human → "peer interjection passes"; dropping the isCompactSummary check →
+// "compact-summary row passes"; scanning the note without the turn boundary → "note in the
+// interrupted turn ... blocks"; dropping the attachment skip from lastUserIndex → "big turn
+// with a tail interjection ..." and "force reason in the session-first turn ..." go red;
+// counting a human-origin row as an interrupt row → "human message quoting the interrupt
+// prefix" goes red; dropping the interjection row from the notification-opened case → that
+// case goes red.
+const queued = (prompt, fields) => ({ type: 'attachment', attachment: { type: 'queued_command', ...fields, prompt } });
+const HUMAN_QUEUED = (text) => queued(text, { origin: { kind: 'human' }, humanTurn: true, commandMode: 'prompt' });
+const INTERRUPT_ROW = () => userEntry([{ type: 'text', text: '[Request interrupted by user for tool use]' }]);
+const PREV_TURN = [userEntry([{ type: 'text', text: '上一輪的話' }], HUMAN), textEntry('上一輪的回答。')];
+const ADVICE_REPLY = '建議改用目錄打包。選項 A) 打包 B) vzdump';
+
+test('mid-turn human interjection (with origin) after the opening blocks', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    ...PREV_TURN,
+    userEntry([{ type: 'text', text: '請派單' }], FLEET),
+    HUMAN_QUEUED('先看這個再派'),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('mid-turn human interjection (no origin) blocks', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    ...PREV_TURN,
+    userEntry([{ type: 'text', text: '請派單' }], FLEET),
+    queued('先看這個再派', { commandMode: 'prompt' }),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('notification-opened turn with a human interjection asking for options blocks', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    ...PREV_TURN,
+    // The turn opens with a notification USER row and the dispatch carries its tool_result, so
+    // the human interjection is the only human input: dropping it must turn this red (the
+    // reply's advice words alone would otherwise block either way and verify nothing).
+    userEntry([{ type: 'text', text: '<task-notification>背景工作完成</task-notification>' }], TASK_NOTIF),
+    { type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'd1', name: 'mcp__fleet__dispatch', input: { task: '做 X' } }] } },
+    userEntry([{ type: 'tool_result', tool_use_id: 'd1', content: 'ok' }]),
+    HUMAN_QUEUED('有什麼方案可以選？'),
+    textEntry(ADVICE_REPLY),
+  ]);
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('fleet opens, dispatch first, human interjects, dispatch again blocks', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    ...PREV_TURN,
+    userEntry([{ type: 'text', text: '請派單' }], FLEET),
+    dispatchEntry(),
+    HUMAN_QUEUED('等一下，先看這個'),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('human opens, dispatched, human interjects, plain reply still blocks', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    ...PREV_TURN,
+    userEntry([{ type: 'text', text: '幫我看一下' }], HUMAN),
+    dispatchEntry(),
+    HUMAN_QUEUED('順便看一下那份文件'),
+    textEntry('回好了。'),
+  ]);
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});
+
+test('fleet interjection (channel origin) mid-turn passes', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    ...PREV_TURN,
+    userEntry([{ type: 'text', text: '請派單' }], FLEET),
+    queued('fleet 提醒', { origin: { kind: 'channel', server: 'fleet' }, commandMode: 'prompt' }),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('background-notification interjection (no origin, task-notification mode) passes', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    ...PREV_TURN,
+    userEntry([{ type: 'text', text: '請派單' }], FLEET),
+    queued('<task-notification>背景工作完成</task-notification>', { commandMode: 'task-notification' }),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('peer (agent message) interjection passes', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    ...PREV_TURN,
+    userEntry([{ type: 'text', text: '請派單' }], FLEET),
+    queued('同儕的回覆', { origin: { kind: 'peer', from: 'fleet-lane' } }),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('human turn interrupted, next turn fleet-opened with a dispatch passes', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    ...PREV_TURN,
+    userEntry([{ type: 'text', text: '幫我看一下' }], HUMAN),
+    { type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'Bash', input: { command: 'ls' } }] } },
+    INTERRUPT_ROW(),
+    userEntry([{ type: 'text', text: '請派單' }], FLEET),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('previous turn closed with stop_sequence, current fleet-opened turn passes', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '第一輪' }], HUMAN),
+    { type: 'assistant', message: { role: 'assistant', stop_reason: 'stop_sequence', content: [{ type: 'text', text: '第一輪回答。' }] } },
+    userEntry([{ type: 'text', text: '請派單' }], FLEET),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('previous turn closed with isApiErrorMessage, current fleet-opened turn passes', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '第一輪' }], HUMAN),
+    { type: 'assistant', isApiErrorMessage: true, message: { role: 'assistant', content: [{ type: 'text', text: 'API Error: 529' }] } },
+    userEntry([{ type: 'text', text: '請派單' }], FLEET),
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('force reason in the interrupted turn does not release the new human question', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    ...PREV_TURN,
+    userEntry([{ type: 'text', text: '第一輪' }], HUMAN),
+    { type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'Bash', input: { command: 'fleet task accept 01ABC --force --reason "old turn"' } }] } },
+    INTERRUPT_ROW(),
+    userEntry([{ type: 'text', text: '那新的一題：怎麼搬？' }], HUMAN),
+    textEntry(ADVICE_REPLY),
+  ]);
+  const r = stopB(home, tp, path.join(home, 'l.jsonl'));
+  assert.strictEqual(JSON.parse(r.stdout).decision, 'block');
+  assert.doesNotMatch(r.stderr, /pm-force 放行/);
+});
+
+test('note in the interrupted turn does not release the new human question', () => {
+  const home = tmp();
+  // pm-seat.js requires a PM_ADDR_RE-shaped address (no <> placeholders like the PM const above).
+  const seat = 'cookys/host.example/pm--claude';
+  fs.mkdirSync(path.join(home, '.config', 'fleet'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.config', 'fleet', 'decisions.toml'), `decision_pm_seat = "${seat}"\n`);
+  const noteCall = { type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'mcp__fleet__wait', input: { note: '這一輪的放行理由' } }] } };
+  // positive control: the same note in THIS turn does release (the pass machinery works here)
+  const tpThis = originTranscript(home, [
+    ...PREV_TURN,
+    userEntry([{ type: 'text', text: '第一輪' }], HUMAN),
+    noteCall,
+    userEntry([{ type: 'text', text: '那新的一題：怎麼搬？' }], HUMAN),
+    textEntry(ADVICE_REPLY),
+  ]);
+  const thisTurn = run(HOOK_B, { hook_event_name: 'Stop', transcript_path: tpThis }, {
+    HOME: home, FLEET_ADDRESS: seat, PM_INTAKE_LOG: path.join(home, 'l.jsonl'),
+  });
+  assert.strictEqual(thisTurn.stdout, '', `note in this turn must release, got ${thisTurn.stdout}`);
+  assert.match(thisTurn.stderr, /note 放行/);
+  // the note one turn earlier, behind an interrupt row, must not release
+  const tp = originTranscript(home, [
+    ...PREV_TURN,
+    userEntry([{ type: 'text', text: '第一輪' }], HUMAN),
+    noteCall,
+    INTERRUPT_ROW(),
+    userEntry([{ type: 'text', text: '那新的一題：怎麼搬？' }], HUMAN),
+    textEntry(ADVICE_REPLY),
+  ]);
+  const r = run(HOOK_B, { hook_event_name: 'Stop', transcript_path: tp }, {
+    HOME: home, FLEET_ADDRESS: seat, PM_INTAKE_LOG: path.join(home, 'l.jsonl'),
+  });
+  assert.strictEqual(JSON.parse(r.stdout).decision, 'block', r.stdout + r.stderr);
+  assert.doesNotMatch(r.stderr, /note 放行/);
+});
+
+test('a compact-summary row is not human input and passes', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    ...PREV_TURN,
+    { type: 'user', isCompactSummary: true, message: { role: 'user', content: '壓縮後的摘要' } },
+    dispatchEntry(),
+    textEntry(DISPATCHED_TEXT),
+  ]);
+  assert.strictEqual(stopB(home, tp, path.join(home, 'l.jsonl')).stdout, '');
+});
+
+test('big turn with a tail interjection blocks in the default window and whole-file reads alike', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    userEntry([{ type: 'text', text: '幫我看一下' }], HUMAN), // human opens the turn
+    dispatchEntry(), // dispatched, no verdict recorded
+    userEntry([{ type: 'tool_result', tool_use_id: 'r1', content: 'y'.repeat(6 * 1024 * 1024) }]), // 6 MB tool output
+    HUMAN_QUEUED('等一下，先看這個'), // mid-turn human interjection
+    textEntry('回好了。'), // short reply, no advice words
+  ]);
+  assert.ok(fs.statSync(tp).size > DEFAULT_TAIL_BYTES, 'fixture must exceed the default cap');
+  // Default window: the tail must keep doubling past the interjection to this turn's
+  // opening row; stopping at the interjection hides the dispatch and passes.
+  const rDefault = stopB(home, tp, path.join(home, 'l1.jsonl'));
+  assert.strictEqual(JSON.parse(rDefault.stdout).decision, 'block');
+  // Same transcript, whole-file read: the same verdict, not a different one.
+  const prev = process.env.AUTOPILOT_TRANSCRIPT_TAIL_BYTES;
+  process.env.AUTOPILOT_TRANSCRIPT_TAIL_BYTES = String(64 * 1024 * 1024);
+  let rWhole;
+  try {
+    rWhole = stopB(home, tp, path.join(home, 'l2.jsonl'));
+  } finally {
+    if (prev === undefined) delete process.env.AUTOPILOT_TRANSCRIPT_TAIL_BYTES;
+    else process.env.AUTOPILOT_TRANSCRIPT_TAIL_BYTES = prev;
+  }
+  assert.strictEqual(JSON.parse(rWhole.stdout).decision, 'block');
+});
+
+test('force reason in the session-first turn still releases after a human interjection', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    // Session's first turn: no end_turn boundary exists, so the force scan falls back to
+    // lastUserIndex — which must skip the interjection attachment to reach the force call.
+    userEntry([{ type: 'text', text: '第一輪' }], HUMAN),
+    { type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'Bash', input: { command: 'ls --force --reason "第一輪的放行"' } }] } },
+    HUMAN_QUEUED('補充一下'),
+    textEntry(ADVICE_REPLY),
+  ]);
+  const r = stopB(home, tp, path.join(home, 'l.jsonl'));
+  assert.strictEqual(r.stdout, '', `force in this turn must release, got ${r.stdout}`);
+  assert.match(r.stderr, /pm-force 放行/);
+});
+
+test('human message quoting the interrupt prefix still blocks', () => {
+  const home = tmp();
+  const tp = originTranscript(home, [
+    ...PREV_TURN,
+    // A human message that opens by quoting the interrupt text is human input, not a
+    // turn boundary: the turn it opens must be judged.
+    userEntry([{ type: 'text', text: '[Request interrupted by user for tool use] 那新的一題：怎麼搬？' }], HUMAN),
+    textEntry(ADVICE_REPLY),
+  ]);
+  assert.strictEqual(JSON.parse(stopB(home, tp, path.join(home, 'l.jsonl')).stdout).decision, 'block');
+});

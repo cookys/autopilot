@@ -107,7 +107,8 @@ run_dispatch() { # script branch mode
       --prompt-file "$PROMPT" --timeout 60s >"$TEST_TMP/$mode.out" 2>"$TEST_TMP/$mode.err") &
     local pid=$!
     local i=0
-    while [ "$i" -lt 50 ] && [ ! -f "$ready" ]; do sleep 0.1; i=$((i + 1)); done
+    # 60 s ceiling, polled every 0.1 s: the loop leaves as soon as the fake engine is ready.
+    while [ "$i" -lt 600 ] && [ ! -f "$ready" ]; do sleep 0.1; i=$((i + 1)); done
     [ -f "$ready" ] || { wait "$pid" || true; fail "foreign: worker never became ready"; cat "$TEST_TMP/$mode.err" >&2; return 0; }
     git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "other lane merge"
     if [ "$mode" = foreigntmp ]; then

@@ -2218,6 +2218,11 @@ _ticket_lock_release() {
 _reexec_self_after_lock_release() {
   declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
   _ticket_lock_release
+  # exec replaces this process, so the EXIT cleanup never runs and the boundary detail
+  # dir (the before/after listings made this round) would leak one mktemp directory per
+  # re-exec. The successor creates its own fresh dir at startup.
+  [ -n "${_BOUNDARY_DETAIL_DIR:-}" ] && rm -rf -- "$_BOUNDARY_DETAIL_DIR"
+  _BOUNDARY_DETAIL_DIR=""
   [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
   exec "$0" "$@" < /dev/null
   exit 1
@@ -2645,6 +2650,9 @@ cleanup() {
   [ -n "${AGY_PARSED:-}" ] && rm -f "$AGY_PARSED"
   [ -n "${CCSHIM_ENVELOPE:-}" ] && rm -f "$CCSHIM_ENVELOPE"
   [ -n "${GROK_BOUNDARY_LOG:-}" ] && rm -f -- "$GROK_BOUNDARY_LOG"
+  # Boundary detail files (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z): the parent clears the variable
+  # after spawning the detached child, so this delete never races the child's own check.
+  [ -n "${_BOUNDARY_DETAIL_DIR:-}" ] && rm -rf -- "$_BOUNDARY_DETAIL_DIR"
   [ -n "${SCRATCH_DIR:-}" ] && rm -rf -- "$SCRATCH_DIR"
   declare -F _reap_ccshim_env_dir >/dev/null 2>&1 && _reap_ccshim_env_dir
   reap_cnative_config_dir || true
@@ -3676,6 +3684,12 @@ NODE
     secret_reject_fields=", \"secret_files\": ${WRAPPER_SECRET_FILES_JSON:-[]}"
   fi
   local scope_reject_fields=""
+  # ADDITIVE boundary_warning (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z) — only when the read-only-sandbox
+  # warning path accepted the round; a run without the warning gains no field at all.
+  local boundary_warning_fields=""
+  if [ -n "${BOUNDARY_WARNING_CODE:-}" ] && [ -n "${BOUNDARY_WARNING_JSON:-}" ]; then
+    boundary_warning_fields=", \"boundary_warning\": ${BOUNDARY_WARNING_JSON}"
+  fi
   if [ "$1" = "scope_violation" ]; then
     scope_reject_fields=", \"outside_scope_files\": ${WRAPPER_SCOPE_OUTSIDE_JSON:-[]}"
   fi
@@ -3874,7 +3888,7 @@ NODE
     "$EFFECTIVE_SKILL_MODE" "$SKILLS_INJECTED_JSON" "$orphan_json" \
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
-    "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields" "$identity_fields" \
+    "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
     "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
@@ -6046,6 +6060,12 @@ sandbox_setup() {
   if [ "${IS_CODEX:-0}" -eq 1 ] && [ -n "${NONCLAUDE_HOME_DENY_TMPDIR:-}" ]; then
     SANDBOX_ARGV+=(--bind "$NONCLAUDE_HOME_DENY_TMPDIR" "$NONCLAUDE_HOME_DENY_TMPDIR")
   fi
+  # Test-only seam (read ONLY under AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1): one extra writable
+  # bind into the sandbox. It can only WEAKEN the sandbox — a weaker sandbox can only make the
+  # worker ro-proof fail — so the seam is safe by construction (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z).
+  if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ] && [ -n "${HETERO_TEST_EXTRA_BIND:-}" ]; then
+    SANDBOX_ARGV+=(--bind "$HETERO_TEST_EXTRA_BIND" "$HETERO_TEST_EXTRA_BIND")
+  fi
   SANDBOX_ARGV+=(--setenv TMPDIR "$SANDBOX_TMP/tmp"
     --setenv XDG_CACHE_HOME "$SANDBOX_TMP/cache" --setenv AUTOPILOT_EVIDENCE_NOTES "$SANDBOX_TMP/evidence-notes.md")
   # Sandbox outbox (plan 2026-12-19 P1): the worker writes its readback under AUTOPILOT_OUTBOX
@@ -7351,14 +7371,15 @@ write_manifest() {
   if [ "${MANIFEST_FINAL_STATUS:-}" = "scope_violation" ]; then
     _mf_soutside="${WRAPPER_SCOPE_OUTSIDE_JSON:-[]}"
   fi
-  if [ -n "$_mf_bcode$_mf_breason$_mf_sfiles$_mf_soutside${BOUNDARY_OBSERVED_FOREIGN:-}${BOUNDARY_REF_ADVANCE_IGNORED:-}${TIP_VERIFY_RESULT_JSON:-}" ]; then
-    MF_BCODE="$_mf_bcode" MF_BREASON="$_mf_breason" MF_SFILES="$_mf_sfiles" MF_SOUTSIDE="$_mf_soutside" MF_FOREIGN="${BOUNDARY_OBSERVED_FOREIGN:-}" MF_REFIGN="${BOUNDARY_REF_ADVANCE_IGNORED:-}" MF_REFREFS="${BOUNDARY_REF_ADVANCE_IGNORED_REFS:-[]}" MF_TIPV="${TIP_VERIFY_RESULT_JSON:-}" \
+  if [ -n "$_mf_bcode$_mf_breason$_mf_sfiles$_mf_soutside${BOUNDARY_OBSERVED_FOREIGN:-}${BOUNDARY_REF_ADVANCE_IGNORED:-}${BOUNDARY_WARNING_JSON:-}${TIP_VERIFY_RESULT_JSON:-}" ]; then
+    MF_BCODE="$_mf_bcode" MF_BREASON="$_mf_breason" MF_SFILES="$_mf_sfiles" MF_SOUTSIDE="$_mf_soutside" MF_FOREIGN="${BOUNDARY_OBSERVED_FOREIGN:-}" MF_REFIGN="${BOUNDARY_REF_ADVANCE_IGNORED:-}" MF_REFREFS="${BOUNDARY_REF_ADVANCE_IGNORED_REFS:-[]}" MF_TIPV="${TIP_VERIFY_RESULT_JSON:-}" MF_WARNJSON="${BOUNDARY_WARNING_JSON:-}" \
       node -e 'const fs=require("fs"),f=process.argv[1];const j=JSON.parse(fs.readFileSync(f,"utf8"));const e=process.env;
         if(e.MF_BCODE){j.boundary_code=e.MF_BCODE;j.boundary_reason=e.MF_BREASON.slice(0,2000);}
         if(e.MF_SFILES){try{const sf=JSON.parse(e.MF_SFILES);if(Array.isArray(sf))j.secret_files=sf;}catch(x){}}
         if(e.MF_SOUTSIDE){try{const so=JSON.parse(e.MF_SOUTSIDE);if(Array.isArray(so))j.outside_scope_files=so;}catch(x){}}
         if(e.MF_FOREIGN){j.boundary_observed_foreign=e.MF_FOREIGN.slice(0,2000);}
         if(e.MF_REFIGN){j.boundary_ref_advance_ignored=e.MF_REFIGN==="true"; try{j.boundary_ref_advance_ignored_refs=JSON.parse(e.MF_REFREFS||"[]")}catch(x){j.boundary_ref_advance_ignored_refs=[]}}
+        if(e.MF_WARNJSON){try{j.boundary_warning=JSON.parse(e.MF_WARNJSON)}catch(x){}}
         if(e.MF_TIPV){try{const t=JSON.parse(e.MF_TIPV);if(t&&typeof t==="object"&&typeof t.verify_tail==="string"&&t.verify_tail)j.verify_tail=t.verify_tail;}catch(x){}}
         fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" 2>/dev/null || true
   fi
@@ -14810,6 +14831,19 @@ source "$SELF_DIR/lib/main-checkout-boundary.sh"
 # hand should ignore via env instead of an argv flag; CLI --sibling-ref-prefix/--sibling-path-
 # prefix above still apply and this only ADDS to the same arrays.
 main_checkout_seed_sibling_env_defaults
+# Boundary detail (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z): the before-measurement also dumps the full
+# walk / cfg-keys / hooks listings into this round's OWN private state dir, so a rejection or a
+# sandbox warning can name the exact paths instead of a bare "component walk changed". The dir is
+# created here (caller TMPDIR — never the sandbox scratch, which is reaped before the check, and
+# never inside the main checkout, which would walk itself), crosses to the detached child in the
+# state file, and is removed by cleanup() / abort_dispatch() / the detached child's teardown.
+_BOUNDARY_DETAIL_DIR="$(mktemp -d -t hetero-boundary-detail-XXXXXX 2>/dev/null)" || _BOUNDARY_DETAIL_DIR=""
+MAIN_CHECKOUT_FP_DETAIL_PREFIX=""
+if [ -n "$_BOUNDARY_DETAIL_DIR" ] && [ -d "$_BOUNDARY_DETAIL_DIR" ]; then
+  # Plain global, not exported: the lib runs in-process. The sparse-checkout re-measure below
+  # rewrites the same before-files, keeping them matched to the replaced before-parts.
+  MAIN_CHECKOUT_FP_DETAIL_PREFIX="$_BOUNDARY_DETAIL_DIR/boundary-before"
+fi
 MAIN_CHECKOUT_BEFORE_PARTS="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
 MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
 build_hands_git_env
@@ -15423,6 +15457,7 @@ abort_dispatch() {
   # Exam prompt snapshot (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF); empty in detach mode — the
   # detached child owns the file there and reaps it itself.
   [ -n "${_exam_prompt_copy:-}" ] && rm -f -- "$_exam_prompt_copy"
+  [ -n "${_BOUNDARY_DETAIL_DIR:-}" ] && rm -rf -- "$_BOUNDARY_DETAIL_DIR"
   if [ -n "${1:-}" ]; then
     record_interrupted_worktree "$1"
   elif [ -n "${AUTOPILOT_WORKTREE_ROOT_RUN_ID:-}" ]; then
@@ -16421,6 +16456,9 @@ WORKER_ENV_ALLOWLIST_CCSHIM=(
   STUB_PWN_FILE
   STUB_TRANSCRIPT_EROFS
   STUB_TRANSCRIPT_SYMLINK
+  # boundary-warning fixture seam (01MAHB8KFG7CNMDAQT0RBX3Q1Z): the stub blocks on this FIFO
+  # until the suite's mutator has mutated the main checkout mid-round — no sleeps.
+  STUB_BOUNDARY_FIFO
 )
 WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY=(
   CLAUDE_CODE_OAUTH_TOKEN
@@ -16622,20 +16660,38 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
   worker_env_build
   # --sandbox bwrap: the whole worker argv runs inside the sandbox. The cc-shim arm builds
   # SANDBOX_ARGV itself; a cloud fallback re-exec builds it here, before the worker starts.
+  # WORKER_RO_PROOF: taken ONLY for the prefix actually applied to this worker command. It
+  # proves (static shape + live probe) that the worker cannot write the main checkout, which
+  # later downgrades a worktree-content boundary delta to a warning (fleet
+  # 01MAHB8KFG7CNMDAQT0RBX3Q1Z). No prefix applied ⇒ 0 and the round keeps the strict reject.
+  WORKER_RO_PROOF=0
+  WORKER_RO_PROOF_NOTE="no sandbox prefix"
+  local _ro_pfx_name=""
   if [ "${SANDBOX:-off}" = "bwrap" ]; then
     if [ "${#SANDBOX_ARGV[@]}" -eq 0 ]; then
       sandbox_setup || { echo "sandbox: could not set up the bwrap scratch dir; worker not started" >"$LOG"; AGENT_EXIT=1; return 0; }
     fi
     if [ "${#SANDBOX_ARGV[@]}" -eq 0 ]; then echo "sandbox: no bwrap argv; worker not started" >"$LOG"; AGENT_EXIT=1; return 0; fi
     set -- "${SANDBOX_ARGV[@]}" "$@"
+    _ro_pfx_name="SANDBOX_ARGV"
   elif [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_PREFIX[@]}" -gt 0 ]; then
     set -- "${NONCLAUDE_HOME_DENY_PREFIX[@]}" "$@"
+    _ro_pfx_name="NONCLAUDE_HOME_DENY_PREFIX"
   elif [ "${#CNATIVE_BWRAP_ARGV[@]}" -gt 0 ]; then
     set -- "${CNATIVE_BWRAP_ARGV[@]}" "$@"
+    _ro_pfx_name="CNATIVE_BWRAP_ARGV"
   elif [ "${IS_CNATIVE:-0}" -eq 1 ]; then
     echo "claude-native bwrap: wrapper argv missing; refusing to run claude-native in the host PID namespace; worker not started" >"$LOG"
     AGENT_EXIT=1
     return 0
+  fi
+  if [ -n "$_ro_pfx_name" ]; then
+    if main_checkout_worker_ro_proof "$_ro_pfx_name" "$WT"; then
+      WORKER_RO_PROOF=1
+    else
+      WORKER_RO_PROOF=0
+      printf 'dispatch-hetero: note: worker ro-proof not established (%s)\n' "${WORKER_RO_PROOF_NOTE:-unknown}" >&2
+    fi
   fi
   # Mount isolation (01M7E4JC): outermost wrapper of the worker argv, so every branch below
   # (scope, setsid, plain) starts the worker inside the private mount namespace.
@@ -16738,6 +16794,9 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
   # wait until the containment cgroup or worker session is empty, then reap leftovers.
   _wait_runner_tree_empty
   reap_container   # reap on the NORMAL exit path too (catch escaped survivors), set CONTAINED
+  # The proof covers the worker only. mirror_sync / target pre-commit later run worker-edited code outside the sandbox.
+  WORKER_RO_AT_EXIT=""
+  [ "${WORKER_RO_PROOF:-0}" -eq 1 ] && WORKER_RO_AT_EXIT="$(main_checkout_parts_digest "$(MAIN_CHECKOUT_FP_DETAIL_PREFIX="" MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)")"
   _hetero_registry_end "${AGENT_EXIT:-1}"
   declare -F agent_event_progress_watch_stop >/dev/null 2>&1 && agent_event_progress_watch_stop
   declare -F hce_end >/dev/null 2>&1 && hce_end "${AGENT_EXIT:-1}"
@@ -18205,14 +18264,80 @@ HANDS_BOUNDARY_CODE=""
 BOUNDARY_OBSERVED_FOREIGN=""
 BOUNDARY_REF_ADVANCE_IGNORED=""
 BOUNDARY_REF_ADVANCE_IGNORED_REFS=""
+BOUNDARY_WARNING_CODE=""
+BOUNDARY_WARNING_JSON=""
 # Main-checkout comparison runs on EVERY outcome — including no_op and failure — because
 # the case it exists for is hands committing in the MAIN checkout while the hands HEAD
 # never moves (review finding, 2026-09-13). Gating it on "a worktree commit exists" would
 # skip exactly the incident.
+# boundary_warning_json_build <before-parts> <after-parts> <prefix-before> <prefix-after> [max]
+# → the result-file/manifest `boundary_warning` object on stdout, rc 1 when the detail files are
+# missing (the caller then warns without a list — never a verdict change). Names only: relative
+# paths, config key names, hook names — never a file content, never a config value.
+boundary_warning_json_build() {
+  local b="$1" a="$2" pb="$3" pa="$4" max="${5:-50}"
+  [ -s "$pb.walk" ] && [ -s "$pa.walk" ] || return 1
+  local raw total
+  raw="$(main_checkout_detail_walk "$pb.walk" "$pa.walk" "$max")" || return 1
+  total="$(printf '%s\n' "$raw" | sed -n 's/^total\t//p')"
+  [ -n "$total" ] || return 1
+  local entries="" n=0 kind path
+  while IFS=$'\t' read -r kind path; do
+    [ -n "$path" ] || continue
+    n=$((n + 1))
+    entries="${entries:+$entries,}{\"path\": \"$(json_escape "$path")\", \"kind\": \"$kind\"}"
+  done < <(printf '%s\n' "$raw" | awk -F'\t' '$1 != "total" && $1 != "counts"')
+  local trunc="false"
+  [ "$n" -lt "$total" ] && trunc="true"
+  # components: the content family members that actually differ (walk, dirty, idx, untracked)
+  local comps="" c bv av
+  for c in walk dirty idx; do
+    bv="$(_fp_part "$b" "$c")"; av="$(_fp_part "$a" "$c")"
+    [ "$bv" = "$av" ] || comps="${comps:+$comps,} \"$c\""
+  done
+  bv="$(printf '%s\n' "$b" | sed -n 's/^U //p')"; av="$(printf '%s\n' "$a" | sed -n 's/^U //p')"
+  [ "$bv" = "$av" ] || comps="${comps:+$comps,} \"untracked\""
+  printf '{"code": "main_checkout_changed_during_round", "worker_ro_proof": true, "components": [%s], "changed_total": %s, "changed": [%s], "truncated": %s}' \
+    "${comps:-}" "$total" "$entries" "$trunc"
+}
+
+# The warning path (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z): the worker is proven walled in a
+# read-only sandbox, so main-checkout working-tree content it cannot have written (another seat
+# sharing the repo) is a WARNING, and the round is accepted as-is. Refs, config and hooks stay
+# strict. Status and exit code are unchanged (committed stays committed); no warning ⇒ the
+# result file gains no field.
+check_main_checkout_ro_warning() { # <before-parts> <after-parts> → 0 = warn + accept
+  [ "${WORKER_RO_PROOF:-0}" -eq 1 ] || return 1
+  main_checkout_ro_warning_eligible "$1" "$2" || return 1
+  [ -n "${WORKER_RO_AT_EXIT:-}" ] && [ "$WORKER_RO_AT_EXIT" = "$(main_checkout_parts_digest "$2")" ] || return 1
+  local pb="" pa="" detail_json="" listed="" kind path total
+  [ -n "${_BOUNDARY_DETAIL_DIR:-}" ] || return 1
+  pb="$_BOUNDARY_DETAIL_DIR/boundary-before"
+  pa="$_BOUNDARY_DETAIL_DIR/boundary-after"
+  detail_json="$(boundary_warning_json_build "$1" "$2" "$pb" "$pa" 50)" \
+    || detail_json='{"code": "main_checkout_changed_during_round", "worker_ro_proof": true, "components": [], "changed_total": null, "changed": [], "truncated": true}'
+  # stderr line: at most 5 paths, then the total.
+  total="$(main_checkout_detail_walk "$pb.walk" "$pa.walk" 5 2>/dev/null | sed -n 's/^total\t//p')"
+  while IFS=$'\t' read -r kind path; do
+    [ -n "$path" ] || continue
+    listed="${listed:+$listed, }$(_fp_detail_clean_path "$path")"
+  done < <(main_checkout_detail_walk "$pb.walk" "$pa.walk" 5 2>/dev/null | awk -F'\t' '$1 != "total" && $1 != "counts"')
+  BOUNDARY_WARNING_CODE="main_checkout_changed_during_round"
+  BOUNDARY_WARNING_JSON="$detail_json"
+  printf 'dispatch-hetero: warn: 主目錄在這一輪期間有變動，但工人關在唯讀沙箱不可能是它寫的，照收成果（%s，共 %s 項）\n' \
+    "${listed:-無法列出}" "${total:-?}" >&2
+  return 0
+}
+
 check_main_checkout_boundary() {
   HANDS_BOUNDARY_ERROR=""; HANDS_BOUNDARY_CODE=""
-  local after after_parts delta leaks ignored_refs
-  after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
+  BOUNDARY_WARNING_CODE=""; BOUNDARY_WARNING_JSON=""
+  local after after_parts delta leaks ignored_refs detail_pfx_b="" detail_pfx_a=""
+  [ -n "${_BOUNDARY_DETAIL_DIR:-}" ] && [ -d "$_BOUNDARY_DETAIL_DIR" ] && {
+    detail_pfx_b="$_BOUNDARY_DETAIL_DIR/boundary-before"
+    detail_pfx_a="$_BOUNDARY_DETAIL_DIR/boundary-after"
+  }
+  after_parts="$(MAIN_CHECKOUT_FP_DETAIL_PREFIX="$detail_pfx_a" MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
   after="$(main_checkout_parts_digest "$after_parts")"
   case "${MAIN_CHECKOUT_BEFORE}${after}" in *UNVERIFIABLE-*)
     HANDS_BOUNDARY_CODE="main_checkout_unverified"
@@ -18232,11 +18357,17 @@ check_main_checkout_boundary() {
     # Do not let the unrelated-ref rule excuse that write.
     if [ "${IS_GROK:-0}" -eq 1 ] && [ "${GROK_BOUNDARY_SCOPE:-}" = ownproc ] && [ -n "${GROK_BOUNDARY_LOG:-}" ] && [ -f "${GROK_BOUNDARY_LOG}" ]; then
       HANDS_BOUNDARY_CODE="main_checkout_mutated"
-      delta="$(main_checkout_describe_delta "${MAIN_CHECKOUT_BEFORE_PARTS:-}" "$after_parts")"
+      delta="$(main_checkout_describe_delta "${MAIN_CHECKOUT_BEFORE_PARTS:-}" "$after_parts" "$detail_pfx_b" "$detail_pfx_a")"
       leaks="$(main_checkout_wt_symlink_leaks "$WT")"
       HANDS_BOUNDARY_ERROR="boundary_rejected: main checkout mutated during the round under ${MAIN_CHECKOUT:-?} (${delta}; before=${MAIN_CHECKOUT_BEFORE:0:12} after=${after:0:12}); the rail cannot attribute the change, so the round is discarded with the worktree retained — re-dispatch once the main checkout is quiescent"
       [ -z "$leaks" ] || HANDS_BOUNDARY_ERROR="${HANDS_BOUNDARY_ERROR}. Likely cause: the worktree holds symlink(s) into the main checkout (${leaks}); a write through one lands in the main checkout (BL-0416: vite's node_modules/.vite-temp). Remove the symlink and install dependencies inside the worktree"
       return 1
+    fi
+    # Worker walled in a read-only sandbox (proof taken at spawn): a working-tree-content delta
+    # is another seat's edit, not this worker's write — warn and accept (before the unrelated-ref
+    # exemption so a warned round is recorded as warned, not as an ignored ref advance).
+    if check_main_checkout_ro_warning "${MAIN_CHECKOUT_BEFORE_PARTS:-}" "$after_parts"; then
+      return 0
     fi
     # Unrelated ref advances (another merge, fetch, notes) are not this round's
     # mutation when none of the new commits belong to this run (PM 01MABBGECX).
@@ -18251,7 +18382,7 @@ check_main_checkout_boundary() {
       return 0
     fi
     HANDS_BOUNDARY_CODE="main_checkout_mutated"
-    delta="$(main_checkout_describe_delta "${MAIN_CHECKOUT_BEFORE_PARTS:-}" "$after_parts")"
+    delta="$(main_checkout_describe_delta "${MAIN_CHECKOUT_BEFORE_PARTS:-}" "$after_parts" "$detail_pfx_b" "$detail_pfx_a")"
     leaks="$(main_checkout_wt_symlink_leaks "$WT")"
     HANDS_BOUNDARY_ERROR="boundary_rejected: main checkout mutated during the round under ${MAIN_CHECKOUT:-?} (${delta}; before=${MAIN_CHECKOUT_BEFORE:0:12} after=${after:0:12}); the rail cannot attribute the change, so the round is discarded with the worktree retained — re-dispatch once the main checkout is quiescent"
     [ -z "$leaks" ] || HANDS_BOUNDARY_ERROR="${HANDS_BOUNDARY_ERROR}. Likely cause: the worktree holds symlink(s) into the main checkout (${leaks}); a write through one lands in the main checkout (BL-0416: vite's node_modules/.vite-temp). Remove the symlink and install dependencies inside the worktree"
@@ -20129,6 +20260,10 @@ detached_main() {
   if [ -n "${SANDBOX_TMP_LOCAL:-}" ] || [ -n "${SANDBOX_TMP:-}" ] || [ -n "${EXAM_KEY_PROXY_SOCK_DIR:-}" ]; then reap_sandbox_config_dir || true; fi
   [ -n "${SCRATCH_DIR:-}" ] && rm -rf -- "$SCRATCH_DIR"
   SCRATCH_DIR=""
+  # Boundary detail files (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z): the detached child owns the round
+  # tail, so its teardown is where the before/after listings are reaped in detach mode.
+  [ -n "${_BOUNDARY_DETAIL_DIR:-}" ] && rm -rf -- "$_BOUNDARY_DETAIL_DIR"
+  _BOUNDARY_DETAIL_DIR=""
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
   SCRATCH_CONFIG_DIR=""
   [ -n "${SCRATCH_HOME:-}" ] && rm -rf -- "$SCRATCH_HOME"
@@ -20143,6 +20278,12 @@ dispatch_detached_run() {
   mkdir -p "$RESULTS_DIR"
   rm -f "$RESULT_FILE" "$EXIT_FILE"
   local state_file; state_file="$(mktemp -t hetero-detach-state-XXXXXX)"
+  # The handover target is 0600 from its first byte (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z):
+  # the serialized state now carries the named-endpoint bearer, and a file created by the
+  # write redirect alone lands at the ambient umask (664 under a group-friendly one, in
+  # /tmp when TMPDIR is unset). A failure here takes the precondition path — nothing is
+  # written into it afterwards.
+  ( umask 077; : > "$state_file.tmp" ) || die_precondition "detach: cannot create state temp $state_file.tmp 0600 (umask 077)"
   {
   declare -p SPARSE_EXCLUDED_JSON MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
@@ -20171,7 +20312,11 @@ dispatch_detached_run() {
     declare -p CTL_HOST_DETECTION_DONE CTL_HOST_DETECTED CTL_HOST_SOURCE 2>/dev/null || true
     # Hands boundary gates (item (E)): the pre-hands main-checkout fingerprint MUST cross the
     # detach boundary as the parent measured it, and the push-blocking env with it.
-    declare -p MAIN_CHECKOUT MAIN_CHECKOUT_BEFORE MAIN_CHECKOUT_BEFORE_PARTS HANDS_GIT_ENV HANDS_BOUNDARY_ERROR HANDS_BOUNDARY_CODE BOUNDARY_OBSERVED_FOREIGN BOUNDARY_REF_ADVANCE_IGNORED BOUNDARY_REF_ADVANCE_IGNORED_REFS 2>/dev/null || true
+    # _BOUNDARY_DETAIL_DIR: the private dir holding the before detail files (fleet
+    # 01MAHB8KFG7CNMDAQT0RBX3Q1Z) — the child's after-measurement and every delta message need
+    # them. WORKER_RO_PROOF(_NOTE) cross for the same reason SANDBOX_ARGV does: the child's
+    # run_worker takes the proof, the child's boundary check consumes it.
+    declare -p MAIN_CHECKOUT MAIN_CHECKOUT_BEFORE MAIN_CHECKOUT_BEFORE_PARTS HANDS_GIT_ENV HANDS_BOUNDARY_ERROR HANDS_BOUNDARY_CODE BOUNDARY_OBSERVED_FOREIGN BOUNDARY_REF_ADVANCE_IGNORED BOUNDARY_REF_ADVANCE_IGNORED_REFS BOUNDARY_WARNING_CODE BOUNDARY_WARNING_JSON _BOUNDARY_DETAIL_DIR WORKER_RO_PROOF WORKER_RO_PROOF_NOTE 2>/dev/null || true
     # The after-fingerprint in the detached child must use the same scope and the same
     # sibling namespaces the parent's before-fingerprint did. Without the scope, the child
     # measures every ref and every detached round rejects (fleet 01M788GD).
@@ -20209,6 +20354,15 @@ dispatch_detached_run() {
     # before the worker starts (fleet 01M9P56FG0XV72KH8MPW7R43WS). CCSHIM_LOCAL_LANE carries
     # the listed-endpoint cc-shim x-lane flag the same way.
     declare -p LOCAL_LANE LOCAL_LANE_GATEWAY CCSHIM_LOCAL_LANE 2>/dev/null || true
+    # cc-shim endpoint creds: the parent resolves them into ANTHROPIC_BASE_URL (exported) and
+    # ANTHROPIC_AUTH_TOKEN (deliberately unexported, `export -n` above), so only the exported
+    # half crosses the setsid boundary by itself. The child's cc-shim arm reads the token
+    # unguarded when writing its 0600 env file; without this snapshot the child dies under
+    # set -u before the worker starts and the round reports "no result file"
+    # (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z). The state file is 0600 from creation (umask 077
+    # before the serialized write; the mv carries the mode over) and the child deletes it
+    # right after sourcing, so the bearer never leaves the parent's 0600 channel.
+    declare -p ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
     declare -p ROLE_KIT_DIR ROLE_KIT_ACTIVE ROLE_KIT_TOOLS ROLE_KIT_EXTRA ROLE_KIT_ARGV ROLE_KIT_JSON 2>/dev/null || true
     declare -p ENGINE_CAPABILITY_DIR 2>/dev/null || true
     declare -p CAPABILITY_WRITE_GUARD CAPABILITY_WRITE_SUPPRESSED _CAPABILITY_WRITE_NOTE_DONE 2>/dev/null || true
@@ -20281,7 +20435,7 @@ dispatch_detached_run() {
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
     declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_wt_symlink_leaks grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
@@ -20304,11 +20458,11 @@ dispatch_detached_run() {
       _detach_drop="$(printf '%s' "${AUTOPILOT_TEST_DETACH_DROP_FUNC}" | tr -c 'A-Za-z0-9_-' '-')"
       [[ "$_detach_drop" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && _detach_drop="${_detach_drop//[^A-Za-z0-9_]/}" || _detach_drop=""
       if [ -n "$_detach_drop" ]; then
-        awk -v fn="$_detach_drop" '
+        ( umask 077; awk -v fn="$_detach_drop" '
           $0 ~ ("^" fn " \\(\\)[[:space:]]*$") { skip = 1; next }
           skip && $0 == "}" { skip = 0; next }
           !skip
-        ' "$state_file.tmp" > "$state_file.tmp.dropped" \
+        ' "$state_file.tmp" > "$state_file.tmp.dropped" ) \
           && mv "$state_file.tmp.dropped" "$state_file.tmp"
       fi
       unset _detach_drop
@@ -20362,6 +20516,9 @@ dispatch_detached_run() {
   # The exam prompt snapshot crosses in the state file: the child reaps it (detached_main tail)
   # and this parent must never delete it first (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF).
   _exam_prompt_copy=""
+  # The child got _BOUNDARY_DETAIL_DIR through the state file (snapshot above); clearing it here
+  # keeps the parent's EXIT cleanup from deleting the before-detail files under the running child.
+  _BOUNDARY_DETAIL_DIR=""
   NONCLAUDE_HOME_DENY_TMPDIR=""
   NONCLAUDE_HOME_DENY_CODEX_HOME=""
   # Clear parent claim after child is launched so parent EXIT cleanup cannot fail-mark the WO.

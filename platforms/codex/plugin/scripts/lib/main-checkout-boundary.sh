@@ -65,6 +65,17 @@
 #     parent rail can pre-set a child's sibling exclusions via environment instead of an argv
 #     flag it has to remember to pass every time (dispatch-foreman.sh does this for every hand
 #     it spawns — see its own header). Requires the caller's die_precondition to already exist.
+#   MAIN_CHECKOUT_FP_DETAIL_PREFIX (env, parts mode only, fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z):
+#     when set, the parts measurement additionally writes <prefix>.walk, <prefix>.cfgkeys
+#     (key name + value sha256, never the value) and <prefix>.hooks (0600 each), so a delta can
+#     name the moved paths. Unset ⇒ byte-identical behaviour.
+#   main_checkout_describe_changes <prefix-before> <prefix-after> [limit] → human text naming
+#     what moved, from those detail files; missing files degrade to "" (never a verdict change).
+#   main_checkout_ro_warning_eligible <before-parts> <after-parts> → 0 when only working-tree
+#     content (walk/dirty/idx/untracked) differs and head/sym/cfg/hooks and every ref are equal.
+#   main_checkout_worker_ro_proof <prefix-array-name> <worktree> → 0 when the sandbox prefix
+#     proves the worker cannot write the main checkout; sets WORKER_RO_PROOF_NOTE either way.
+#     Only then may a working-tree-content delta become a WARNING instead of a discard.
 #
 # Every function here must stay in dispatch-hetero.sh's `declare -f` list for its detached child.
 
@@ -795,6 +806,39 @@ $hooks"
     printf '%s\n' "$refs" | sed -n 's/^\(.\)/R \1/p'
     printf 'U %s\n' "$( _fp_walk_untracked "$MAIN_CHECKOUT" | sha256sum | cut -c1-64 )"
     printf 'D %s\n' "$digest"
+    # Detail dump (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z): when the caller sets
+    # MAIN_CHECKOUT_FP_DETAIL_PREFIX, also write three 0600 files next to the parts output so a
+    # later delta can NAME the moved paths instead of "component walk changed":
+    #   <prefix>.walk    the full sorted stat walk (already computed above; one extra write)
+    #   <prefix>.cfgkeys one `<key>\t<sha256-of-value>` per config entry — never the value
+    #                    itself (config values can carry account-bearing URLs)
+    #   <prefix>.hooks   the hooks listing (names, types, modes, sizes, mtimes — no contents)
+    # Unset prefix ⇒ byte-identical behaviour (no fourth branch, no extra bytes on stdout).
+    if [ -n "${MAIN_CHECKOUT_FP_DETAIL_PREFIX:-}" ]; then
+      printf '%s\n' "$walk" >| "$MAIN_CHECKOUT_FP_DETAIL_PREFIX.walk" 2>/dev/null \
+        && chmod 600 "$MAIN_CHECKOUT_FP_DETAIL_PREFIX.walk" 2>/dev/null
+      printf '%s\n' "$hooks" >| "$MAIN_CHECKOUT_FP_DETAIL_PREFIX.hooks" 2>/dev/null \
+        && chmod 600 "$MAIN_CHECKOUT_FP_DETAIL_PREFIX.hooks" 2>/dev/null
+      # Key name + sha256 of the value, one sha256sum per entry (a fork each; the effective
+      # config is tens of lines, so this is small next to the walk the parts mode already
+      # hashes). Values are never written: only their digest leaves the config.
+      printf '%s\n' "$cfg" | awk -F'\t' '
+        NF >= 2 {
+          if ($1 !~ /^(system|global|local|worktree|command)$/) next # continuation line of a multi-line value
+          pair = $0; sub(/^[^\t]*\t[^\t]*\t/, "", pair)
+          key = pair
+          if (key !~ /=/) next # a line with no = is not a key=value entry
+          # Mask BEFORE cutting at `=` (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z): a key that IS a
+          # credentialed URL (url.<url>.insteadOf, base64 passwords end in `=`) loses its `@`
+          # when cut first, so the mask never matches and the account leaks into the key column.
+          gsub(/:\/\/[^\/@]*@/, "://***@", key); sub(/=.*/, "", key)
+          print key "\t" pair
+        }' | while IFS=$'\t' read -r _fp_k _fp_v; do
+        _fp_h="$(printf '%s' "${_fp_v#*=}" | sha256sum 2>/dev/null | cut -c1-64)"
+        printf '%s\t%s\n' "$_fp_k" "${_fp_h:-unhashable}"
+      done >| "$MAIN_CHECKOUT_FP_DETAIL_PREFIX.cfgkeys" 2>/dev/null \
+        && chmod 600 "$MAIN_CHECKOUT_FP_DETAIL_PREFIX.cfgkeys" 2>/dev/null
+    fi
     return 0
   fi
   printf '%s\n' "$digest"
@@ -808,26 +852,348 @@ main_checkout_parts_digest() {
   if [ -n "$d" ]; then printf '%s' "$d"; else printf '%s' "$1"; fi
 }
 
-# main_checkout_describe_delta <before-parts> <after-parts> → one line naming what differs:
-# the components that changed, HEAD before→after, and every ref that was added, removed or moved
-# with its before and after sha. Used only to explain a rejection; the verdict is the digest compare.
+# --- detail diffs (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z) --------------------------------------
+# All of these run only on a fingerprint delta (the failure or warning path): joining two
+# detail files costs ~75–190 ms on a 6k–26k-entry walk, never paid on the happy path.
+
+# _fp_detail_clean_path <path> — one line: control characters (newline, tab, …) become `?`
+# and a path longer than 120 chars is truncated. Paths in messages stay relative and single-line.
+_fp_detail_clean_path() {
+  printf '%s' "$1" | tr '\000-\037\177' '?' | cut -c1-120
+}
+
+# _fp_detail_clean_lines — `kind<TAB>name` detail lines in, same lines out, with every name run
+# through _fp_detail_clean_path (single line, ≤120 chars). `total`/`counts` summary lines pass
+# through untouched so the caller's parsers keep their shape.
+_fp_detail_clean_lines() {
+  local _fpd_k _fpd_p
+  while IFS=$'\t' read -r _fpd_k _fpd_p; do
+    case "$_fpd_k" in
+      total|counts) printf '%s\t%s\n' "$_fpd_k" "$_fpd_p" ;;
+      *) printf '%s\t%s\n' "$_fpd_k" "$(_fp_detail_clean_path "$_fpd_p")" ;;
+    esac
+  done
+}
+
+# main_checkout_detail_walk <before.walk> <after.walk> [limit=5]
+# Joins two stat-walk files on the path (field 1) and prints:
+#   line 1: `total <n>` — every differing entry, dir-mtime-only included
+#   line 2: `counts <added> <deleted> <changed> <dir_mtime>`
+#   then up to <limit> lines `added|deleted|changed|dir_mtime\t<path>` in listing priority
+#   (added/deleted first, then changed entries, then dir-mtime-only directories).
+# A changed directory whose ONLY differing field is its mtime is classified dir_mtime and is
+# never listed as a file (it is the "另 N 個目錄只改了時間" count in the human text).
+main_checkout_detail_walk() {
+  local bf="$1" af="$2" limit="${3:-5}"
+  awk -F'\t' -v limit="$limit" '
+    FNR == NR { if ($0 != "" && $1 != "") b[$1] = $0; next } # $1=="": the checkout root itself, no path to name
+    $1 == "" { next }
+    {
+      if ($1 in b) {
+        if (b[$1] != $0) {
+          split(b[$1], pb, "\t")
+          onlymtime = ($2 == "d" && pb[2] == "d")
+          if (onlymtime) for (i = 3; i <= 6; i++) if (i != 5 && pb[i] != $i) { onlymtime = 0; break }
+          if (onlymtime) { m++; kind[$1] = "dir_mtime" }
+          else { c++; kind[$1] = "changed" }
+        }
+        delete b[$1]
+      } else {
+        if ($2 == "d") { kind[$1] = "added_dir" } else { kind[$1] = "added" }
+        a++
+      }
+      next
+    }
+    END {
+      for (p in b) { d++; kind[p] = "deleted" } # in before, gone from after
+      total = a + d + c + m
+      printf "total\t%d\ncounts\t%d\t%d\t%d\t%d\n", total, a, d, c, m
+      listed = 0
+      for (k = 1; listed < limit && k <= 3; k++) {
+        for (p in kind) {
+          if (listed >= limit) break
+          lab = ""
+          if (k == 1 && kind[p] == "added") lab = "added"
+          else if (k == 2 && kind[p] == "deleted") lab = "deleted"
+          else if (k == 3 && kind[p] == "changed") lab = "changed"
+          else if (k == 3 && kind[p] == "added_dir") lab = "added"
+          if (lab != "") { q = p; gsub(/[^[:print:]\t]/, "?", q); printf "%s\t%s\n", lab, q; listed++ }
+        }
+      }
+    }' "$bf" "$af" 2>/dev/null
+}
+
+# main_checkout_detail_names <before-file> <after-file> [limit=5]
+# Same join for the `name<TAB>rest…` detail files (cfgkeys, hooks): prints
+# `total <n>` then up to <limit> `added|deleted|changed\t<name>` lines.
+main_checkout_detail_names() {
+  local bf="$1" af="$2" limit="${3:-5}"
+  awk -F'\t' -v limit="$limit" '
+    FNR == NR { if ($0 != "" && $1 != "") b[$1] = b[$1] $0 "\n"; next } # a multi-valued key keeps every value, in order
+    $1 == "" { next }
+    { if (!($1 in a)) order[++m] = $1; a[$1] = a[$1] $0 "\n" }
+    END {
+      for (k = 1; k <= m; k++) {
+        p = order[k]; n = p; gsub(/[^[:print:]\t]/, "?", n)
+        if (p in b) { if (b[p] != a[p]) { total++; if (listed < limit) { print "changed\t" n; listed++ } }; delete b[p] }
+        else { total++; if (listed < limit) { print "added\t" n; listed++ } }
+      }
+      for (p in b) { n = p; gsub(/[^[:print:]\t]/, "?", n); total++; if (listed < limit) { print "deleted\t" n; listed++ } }
+      printf "total\t%d\n", total
+    }' "$bf" "$af" 2>/dev/null
+}
+
+# main_checkout_describe_changes <prefix-before> <prefix-after> [limit=5]
+# Human text naming WHAT moved, from the detail files the parts mode wrote under the two
+# prefixes. Missing or unreadable files drop that component from the output — the caller
+# falls back to the old "component X changed" wording; this never fails and never changes
+# a verdict. Only names (relative paths, config key names, hook names) are ever printed,
+# control-character-cleaned to one line — never a file content, never a config value.
+main_checkout_describe_changes() {
+  local pb="$1" pa="$2" limit="${3:-5}" out="" sec
+  if [ -s "$pb.walk" ] && [ -s "$pa.walk" ]; then
+    sec="$(main_checkout_detail_walk "$pb.walk" "$pa.walk" "$limit" | _fp_detail_clean_lines)"
+    if [ -n "$sec" ]; then
+      out="walk: $(printf '%s\n' "$sec" | awk -F'\t' '
+        $1 == "total" { total = $2 + 0; next }
+        $1 == "counts" { a = $2 + 0; d = $3 + 0; c = $4 + 0; m = $5 + 0; next }
+        {
+          if ($1 == "dir_mtime") { listed++; next } # dirs mtime-only: counted, never listed as files
+          paths = paths (paths == "" ? "" : ", ") $2
+          listed++
+        }
+        END {
+          printf "新增 %d、刪除 %d、變動 %d", a, d, c
+          if (paths != "") printf "（%s）", paths
+          if (m > 0) printf "%s%d 個目錄只改了時間", (paths != "" ? "、" : ""), m
+          u = total - listed; if (u < 0) u = 0
+          printf "；共 %d 項，另 %d 項未列", total, u
+        }')"
+    fi
+  fi
+  if [ -s "$pb.cfgkeys" ] && [ -s "$pa.cfgkeys" ]; then
+    sec="$(main_checkout_detail_names "$pb.cfgkeys" "$pa.cfgkeys" "$limit" | _fp_detail_clean_lines)"
+    if [ -n "$sec" ]; then
+      out="${out:+$out; }cfg: $(printf '%s\n' "$sec" | awk -F'\t' '
+        $1 == "total" { total = $2 + 0; next }
+        { c++; listed++; names = names (names == "" ? "" : ", ") $2 }
+        END {
+          printf "變動 %d 個設定鍵", total
+          if (c > 0) printf "（%s）", names
+        }')"
+    fi
+  fi
+  if [ -s "$pb.hooks" ] && [ -s "$pa.hooks" ]; then
+    sec="$(main_checkout_detail_names "$pb.hooks" "$pa.hooks" "$limit" | _fp_detail_clean_lines)"
+    if [ -n "$sec" ]; then
+      out="${out:+$out; }hooks: $(printf '%s\n' "$sec" | awk -F'\t' '
+        $1 == "total" { total = $2 + 0; next }
+        { c++; listed++; names = names (names == "" ? "" : ", ") $2 }
+        END {
+          printf "變動 %d 個 hook", total
+          if (c > 0) printf "（%s）", names
+        }')"
+    fi
+  fi
+  printf '%s' "$out"
+}
+
+
+# main_checkout_describe_delta <before-parts> <after-parts> [detail-prefix-before] [detail-prefix-after]
+# → one line naming what differs: the components that changed, HEAD before→after, and every ref
+# that was added, removed or moved with its before and after sha. When both detail prefixes are
+# given and their files exist, walk/cfg/hooks carry the moved PATHS (capped), and refs are capped
+# the same way. Used only to explain a rejection or a warning; the verdict is the digest compare.
 main_checkout_describe_delta() {
-  local b="$1" a="$2" out="" n bv av
+  local b="$1" a="$2" pdb="${3:-}" pda="${4:-}" out="" n bv av
+  local detail="" _pfx_limit="${MAIN_CHECKOUT_FP_DETAIL_LIMIT:-5}"
   for n in sym dirty walk cfg hooks idx; do
     bv="$(printf '%s\n' "$b" | sed -n "s/^P $n //p")"; av="$(printf '%s\n' "$a" | sed -n "s/^P $n //p")"
-    [ "$bv" = "$av" ] || out="${out:+$out, }component ${n/#sym/HEAD-symref} changed"
+    if [ "$bv" = "$av" ]; then continue; fi
+    # Detail text only replaces a component when the caller handed over both prefixes.
+    if [ -n "$pdb" ] && [ -n "$pda" ] && [ -z "$detail" ]; then
+      detail="$(main_checkout_describe_changes "$pdb" "$pda" "$_pfx_limit")"
+    fi
+    local sec="" comp="${n/#sym/HEAD-symref}"
+    case "$n" in
+      walk) sec="${detail#*walk: }"; [ "$sec" = "$detail" ] && sec=""; sec="${sec%%; cfg:*}"; sec="${sec%%; hooks:*}" ;;
+      cfg) sec="${detail#*cfg: }"; [ "$sec" = "$detail" ] && sec=""; sec="${sec%%; hooks:*}" ;;
+      hooks) sec="${detail#*hooks: }"; [ "$sec" = "$detail" ] && sec="" ;;
+    esac
+    if [ -n "$sec" ]; then
+      out="${out:+$out, }component $comp changed: $sec"
+    else
+      out="${out:+$out, }component $comp changed"
+    fi
   done
   bv="$(printf '%s\n' "$b" | sed -n 's/^H //p')"; av="$(printf '%s\n' "$a" | sed -n 's/^H //p')"
   [ "$bv" = "$av" ] || out="${out:+$out, }HEAD ${bv:0:12} -> ${av:0:12}"
-  # refs: join on refname; a line is refname=sha=symref.
+  # refs: join on refname; a line is refname=sha=symref. Capped like the components: the first
+  # _pfx_limit clauses are named, the rest collapse into a count.
   local d
-  d="$(awk -F= '
+  d="$(awk -F= -v cap="$_pfx_limit" '
     FNR==NR { if ($0 ~ /^R /) { l=substr($0,3); split(l,f,"="); B[f[1]]=f[2]; S[f[1]]=l } next }
-    { if ($0 ~ /^R /) { l=substr($0,3); split(l,f,"="); A[f[1]]=f[2]; if (!(f[1] in B)) printf "%s added (-> %s); ", f[1], substr(f[2],1,12); else if (B[f[1]]!=f[2]) printf "%s %s -> %s; ", f[1], substr(B[f[1]],1,12), substr(f[2],1,12) } }
-    END { for (k in B) if (!(k in A)) printf "%s removed (was %s); ", k, substr(B[k],1,12) }
+    { if ($0 ~ /^R /) { l=substr($0,3); split(l,f,"="); A[f[1]]=f[2]; if (!(f[1] in B)) { n++; if (n <= cap) printf "%s added (-> %s); ", f[1], substr(f[2],1,12) } else if (B[f[1]]!=f[2]) { n++; if (n <= cap) printf "%s %s -> %s; ", f[1], substr(B[f[1]],1,12), substr(f[2],1,12) } } }
+    END { for (k in B) if (!(k in A)) { n++; if (n <= cap) printf "%s removed (was %s); ", k, substr(B[k],1,12) } if (n > cap) printf "…; 另 %d 個參照; ", n - cap }
   ' <(printf '%s\n' "$b") <(printf '%s\n' "$a"))"
   [ -z "$d" ] || out="${out:+$out, }refs: ${d%; }"
   printf '%s' "${out:-no component differs (digest differs only through an unmeasured race)}"
+}
+
+# main_checkout_ro_warning_eligible <before-parts> <after-parts> → 0 when the delta touches ONLY
+# working-tree content (walk, dirty, idx, the untracked hash) and HEAD, the symbolic ref, config,
+# hooks and EVERY ref line are identical. That is the precondition for downgrading a fingerprint
+# delta to a warning when the worker is proven read-only walled (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z).
+# Tags, branches, config or hooks moving always answers 1: those keep the strict path (§4).
+main_checkout_ro_warning_eligible() {
+  local b="$1" a="$2" n bv av
+  for n in head sym cfg hooks; do
+    bv="$(_fp_part "$b" "$n")"; av="$(_fp_part "$a" "$n")"
+    [ "$bv" = "$av" ] || return 1
+  done
+  # Every R line must be identical: a ref added, removed or moved is never a warning.
+  [ "$(printf '%s\n' "$b" | sed -n 's/^R //p')" = "$(printf '%s\n' "$a" | sed -n 's/^R //p')" ] || return 1
+  # The caller only gets here on a digest delta; with head/sym/cfg/hooks and all refs equal,
+  # what differs can only be working-tree content: walk, dirty, idx or the untracked hash.
+  return 0
+}
+
+# main_checkout_worker_ro_proof <prefix-array-name> <worktree-path>
+# → 0 when the worker's sandbox prefix PROVES the main checkout is not writable by the worker
+# (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z). Sets WORKER_RO_PROOF_NOTE either way: the evidence line on
+# success, the reason on failure. Four conditions, ALL required:
+#   1. the prefix is non-empty and starts with bwrap;
+#   2. the root is read-only: `--ro-bind / /`, or the sealed `--remount-ro /` with no writable
+#      bind onto `/`; a writable `--bind / /`, `--dev-bind / /` or any `--overlay*` never proves;
+#   3. no writable bind source equals, contains or sits under any protected path G (main
+#      checkout, git common dir, git dir, resolved hooks dir, every objects/info/alternates
+#      entry, every config file `--show-origin` names). A later read-only bind never cancels an
+#      earlier writable one (conservative);
+#   4. a live probe through the SAME prefix sees every existing G path not writable and the
+#      worktree writable (a negative control on the probe itself). The probe only runs `test` —
+#      it creates and writes nothing.
+# The proof covers filesystem writes only; it says nothing about network or socket reachability.
+main_checkout_worker_ro_proof() {
+  local -n _ro_pfx="$1"
+  local wt="$2"
+  WORKER_RO_PROOF_NOTE=""
+  local bin="${_ro_pfx[0]:-}"
+  [ -n "$bin" ] || { WORKER_RO_PROOF_NOTE="empty sandbox prefix"; return 1; }
+  bin="${bin##*/}"
+  [ "$bin" = "bwrap" ] || { WORKER_RO_PROOF_NOTE="prefix is not bwrap"; return 1; }
+  [ -n "$MAIN_CHECKOUT" ] || { WORKER_RO_PROOF_NOTE="no main checkout"; return 1; }
+
+  # G: the protected set, each entry resolved. Built once per call from live git state.
+  local -a gset=()
+  local _g _common="" _gitdir="" _alts
+  _g="$(readlink -f "$MAIN_CHECKOUT" 2>/dev/null || printf '%s' "$MAIN_CHECKOUT")"
+  gset+=("$_g")
+  _common="$(git -C "$MAIN_CHECKOUT" rev-parse --git-common-dir 2>/dev/null || true)"
+  case "$_common" in
+    /*) ;;
+    "") ;;
+    *) _common="$MAIN_CHECKOUT/$_common" ;;
+  esac
+  _gitdir="$(git -C "$MAIN_CHECKOUT" rev-parse --git-dir 2>/dev/null || true)"
+  case "$_gitdir" in
+    /*) ;;
+    "") ;;
+    *) _gitdir="$MAIN_CHECKOUT/$_gitdir" ;;
+  esac
+  for _g in "$_common" "$_gitdir"; do
+    [ -n "$_g" ] || continue
+    gset+=("$(readlink -f "$_g" 2>/dev/null || printf '%s' "$_g")")
+    # hooks as the git commands resolve them: follow a symlinked hooks dir to the live target
+    if [ -e "$_g/hooks" ]; then
+      gset+=("$(readlink -f "$_g/hooks" 2>/dev/null || printf '%s' "$_g/hooks")")
+    fi
+    _alts="$_g/objects/info/alternates"
+    if [ -r "$_alts" ]; then
+      local _alt
+      while IFS= read -r _alt; do
+        [ -n "$_alt" ] || continue
+        case "$_alt" in
+          /*) ;;
+          *) _alt="$_g/objects/$_alt" ;;
+        esac
+        gset+=("$(readlink -m "$_alt" 2>/dev/null || printf '%s' "$_alt")")
+      done < "$_alts"
+    fi
+  done
+  # Every config file git would read. Origin lines look like `file:<path>\t<scope>\tkey=value`.
+  local _cfgline
+  while IFS= read -r _cfgline; do
+    case "$_cfgline" in
+      file:*) _cfgline="${_cfgline#file:}" ; gset+=("$(readlink -f "${_cfgline%%$'\t'*}" 2>/dev/null || printf '%s' "${_cfgline%%$'\t'*}")") ;;
+    esac
+  done < <(git -C "$MAIN_CHECKOUT" config --list --show-origin 2>/dev/null || true)
+
+  # Static shape: one scan until the bare `--`. Writable-bind sources are collected for condition 3.
+  local i=0 n="${#_ro_pfx[@]}" tok src dest ro_root=0 writable_root=0 overlay=0
+  local -a wsrc=()
+  while [ "$i" -lt "$n" ]; do
+    tok="${_ro_pfx[i]}"
+    if [ "$tok" = "--" ]; then break; fi
+    case "$tok" in
+      --ro-bind|--ro-bind-try)
+        src="${_ro_pfx[$((i + 1))]:-}"; dest="${_ro_pfx[$((i + 2))]:-}"; i=$((i + 2))
+        [ "$src" = "/" ] && [ "$dest" = "/" ] && ro_root=1
+        ;;
+      --bind|--bind-try|--dev-bind|--dev-bind-try)
+        src="${_ro_pfx[$((i + 1))]:-}"; dest="${_ro_pfx[$((i + 2))]:-}"; i=$((i + 2))
+        [ "$dest" = "/" ] && writable_root=1
+        src="$(readlink -m "$src" 2>/dev/null || printf '%s' "$src")"
+        wsrc+=("$src")
+        ;;
+      --overlay*) overlay=1 ;;
+      --remount-ro)
+        [ "${_ro_pfx[$((i + 1))]:-}" = "/" ] && ro_root=1
+        i=$((i + 1))
+        ;;
+    esac
+    i=$((i + 1))
+  done
+  [ "$overlay" -eq 0 ] || { WORKER_RO_PROOF_NOTE="overlay mount in prefix"; return 1; }
+  [ "$writable_root" -eq 0 ] || { WORKER_RO_PROOF_NOTE="writable bind onto /"; return 1; }
+  [ "$ro_root" -eq 1 ] || { WORKER_RO_PROOF_NOTE="no read-only root bind"; return 1; }
+  # Condition 3: no writable bind source may equal, contain or sit under any protected path.
+  local s g
+  for s in "${wsrc[@]}"; do
+    for g in "${gset[@]}"; do
+      [ -n "$g" ] || continue
+      # The fingerprint prunes <main>/.claude/worktrees, so a bind strictly below it cannot move the digest.
+      if [ "$g" = "${gset[0]}" ] && [[ "$s" == "$g/.claude/worktrees/"?* ]]; then continue; fi
+      if [ "$s" = "$g" ] || [[ "$s" == "$g"/* ]] || [[ "$g" == "$s"/* ]]; then
+        WORKER_RO_PROOF_NOTE="writable bind source overlaps a protected path"
+        return 1
+      fi
+    done
+  done
+  # Condition 4: live probe through the same prefix. Only `test` runs; nothing is created and
+  # nothing is written. Evidence: one `g<n> <verdict>` line per protected path plus `wt ok`.
+  local probe_out probe_rc=0
+  probe_out="$("${_ro_pfx[@]}" /bin/sh -c '
+    n=0
+    while [ $# -gt 0 ]; do
+      p="$1"; shift
+      [ "$p" = "--" ] && break
+      n=$((n + 1))
+      if [ -e "$p" ]; then
+        if [ -w "$p" ]; then printf "g%d writable\n" "$n"; else printf "g%d ro\n" "$n"; fi
+      else
+        printf "g%d absent\n" "$n"
+      fi
+    done
+    if [ -w "${1:-}" ]; then printf "wt ok\n"; else printf "wt not writable\n"; exit 1; fi
+  ' _ ${gset[@]+"${gset[@]}"} -- "$wt" 2>/dev/null)" || probe_rc=$?
+  [ "$probe_rc" -eq 0 ] || { WORKER_RO_PROOF_NOTE="sandbox probe failed (rc=$probe_rc)"; return 1; }
+  local seen
+  seen="$(printf '%s\n' "$probe_out" | grep -c '^g[0-9]\{1,\} ' || true)"
+  [ "$seen" = "${#gset[@]}" ] || { WORKER_RO_PROOF_NOTE="sandbox probe evidence incomplete"; return 1; }
+  printf '%s\n' "$probe_out" | grep -q '^g[0-9][0-9]* writable' && { WORKER_RO_PROOF_NOTE="probe saw a protected path writable"; return 1; }
+  printf '%s\n' "$probe_out" | grep -q '^wt ok$' || { WORKER_RO_PROOF_NOTE="probe could not confirm the worktree writable"; return 1; }
+  WORKER_RO_PROOF_NOTE="bwrap read-only root, no protected-path overlap, live probe clean"
+  return 0
 }
 
 # main_checkout_wt_symlink_leaks <worktree> → one `path -> target` per symlink inside the worktree

@@ -1426,6 +1426,11 @@ SANDBOX="off"          # --sandbox off|bwrap|read-only (bwrap: cc-shim or the on
 SANDBOX_SUPPLIED=0
 SANDBOX_ROOT="host"    # --sandbox-root host|exam (exam: sealed networkless key-proxy sandbox; default host)
 SANDBOX_ROOT_SUPPLIED=0
+# 1 only when the CALLER passed --sandbox-root exam (the formal exam program). The daily
+# local default ENTERS the exam root without the flag (Fleet-Task 01MAEA6AGY); the closeout
+# seal-error overwrite treats the two differently: explicit exam keeps the old overwrite
+# (a committed result is still engine_unavailable), the daily default keeps a commit.
+SANDBOX_ROOT_EXAM_EXPLICIT=0
 FLEET_READONLY=0
 # C6 (Fleet-Task 01MA1HY7AEYEPF35RGCFV7XERG): dispatch-hetero write-mode bookkeeping.
 # WRITE_MODE_WARNED guards the one-time stderr warn; DISPATCH_WRITE_MODE_MISMATCH_JSON is
@@ -5485,6 +5490,73 @@ ccshim_exam_seal_setup() {
     || { opencode_seal_step_fail "sealed git dir for $WT could not be prepared"; return 1; }
   opencode_seal_mount_ok "$seal_git" || { opencode_seal_step_fail "mount source rejected ($seal_git)"; return 1; }
   opencode_seal_mount_ok "$seal_git_ptr" || { opencode_seal_step_fail "mount source rejected ($seal_git_ptr)"; return 1; }
+  # Additive mounts and env for THIS seal, appended into the argv below. Binds stay
+  # before --remount-ro / (nothing may attach after the root goes read-only); env
+  # stays before --chdir (everything after -- is the engine command).
+  local _seal_extra_mounts=() _seal_extra_env=()
+  # Sandbox outbox leaf (plan 2026-12-19 P1; daily local readback): the SAME leaf the
+  # host-root path binds, created OUTSIDE the sandbox by sandbox_outbox_setup, bound
+  # writable ONLY at its own path, AUTOPILOT_OUTBOX as the single extra env var, and
+  # never deleted here (outbox-collect owns it after the worker ends). Degrade, never
+  # block: no ticket id or no usable state root leaves SANDBOX_OUTBOX empty. The source
+  # check admits the leaf through the per-call extra-exam parameter — the whitelist
+  # itself stays untouched.
+  declare -F sandbox_outbox_setup >/dev/null 2>&1 && sandbox_outbox_setup || true
+  if [ -n "${SANDBOX_OUTBOX:-}" ]; then
+    opencode_seal_mount_ok "$SANDBOX_OUTBOX" "$SANDBOX_OUTBOX" \
+      || { opencode_seal_step_fail "mount source rejected ($SANDBOX_OUTBOX)"; return 1; }
+    _seal_extra_mounts+=(--bind "$SANDBOX_OUTBOX" "$SANDBOX_OUTBOX")
+    _seal_extra_env+=(--setenv AUTOPILOT_OUTBOX "$SANDBOX_OUTBOX")
+  fi
+  # Rust toolchain, read-only at the host's absolute paths (Fleet-Task 01MAEA6AGY):
+  # rustup is mounted whole; the cargo home contributes ONLY bin/registry/git — never
+  # the cargo home itself, which can hold login files. Each mounted source is admitted
+  # through the per-call extra-exam parameter, never a loosened whitelist. Absent dirs
+  # are skipped silently (no toolchain -> no mounts -> no env); builds stay offline
+  # via CARGO_NET_OFFLINE and build output lands in the worktree.
+  local _seal_cargo="${CARGO_HOME:-${HOME:-}/.cargo}" _seal_rustup="${RUSTUP_HOME:-${HOME:-}/.rustup}" _seal_sub
+  local _seal_cargo_n=0
+  if [ -n "$_seal_cargo" ] && [ -d "$_seal_cargo" ]; then
+    for _seal_sub in bin registry git; do
+      [ -d "$_seal_cargo/$_seal_sub" ] || continue
+      opencode_seal_mount_ok "$_seal_cargo/$_seal_sub" "$_seal_cargo/$_seal_sub" \
+        || { opencode_seal_step_fail "mount source rejected ($_seal_cargo/$_seal_sub)"; return 1; }
+      _seal_extra_mounts+=(--ro-bind "$_seal_cargo/$_seal_sub" "$_seal_cargo/$_seal_sub")
+      _seal_cargo_n=$((_seal_cargo_n + 1))
+    done
+    [ "$_seal_cargo_n" -gt 0 ] && _seal_extra_env+=(--setenv CARGO_HOME "$_seal_cargo" --setenv CARGO_NET_OFFLINE true)
+  fi
+  if [ -n "$_seal_rustup" ] && [ -d "$_seal_rustup" ]; then
+    opencode_seal_mount_ok "$_seal_rustup" "$_seal_rustup" \
+      || { opencode_seal_step_fail "mount source rejected ($_seal_rustup)"; return 1; }
+    _seal_extra_mounts+=(--ro-bind "$_seal_rustup" "$_seal_rustup")
+    _seal_extra_env+=(--setenv RUSTUP_HOME "$_seal_rustup")
+  fi
+  # The cargo executable dir rides the sandbox PATH (Fleet-Task 01MAEA6AGY):
+  # bare `cargo` must resolve inside the seal the way it does on the host.
+  local _seal_path="/opt/exam-bin:/opt/node/bin:/opt/node:/usr/bin:/bin"
+  if [ "$_seal_cargo_n" -gt 0 ]; then
+    _seal_path="$_seal_path:$_seal_cargo/bin"
+  fi
+  # npm from node's OWN install prefix (Fleet-Task 01MAEA6AGY): the module dir
+  # (npm itself, npx, their libraries) read-only at /opt/node/lib/node_modules and
+  # the two CLI links at /opt/node/bin, so `npm run` / `npm test` work inside the
+  # seal. No network inside the seal, so no package downloads (doc:
+  # references/hetero-dispatch.md). The user's own npm config and login files
+  # (~/.npmrc, $HOME) are never part of this tree — only the install prefix is
+  # mounted, read-only. Absent npm dirs degrade to no mounts, never an error.
+  local _seal_node_real _seal_npm_prefix _seal_npm_mod
+  if _seal_node_real="$(opencode_seal_resolve_exec node)" \
+    && _seal_npm_prefix="$(dirname "$(dirname "$_seal_node_real")")" \
+    && [ -f "$_seal_npm_prefix/lib/node_modules/npm/bin/npm-cli.js" ] \
+    && [ -f "$_seal_npm_prefix/lib/node_modules/npm/bin/npx-cli.js" ]; then
+    _seal_npm_mod="$_seal_npm_prefix/lib/node_modules"
+    opencode_seal_mount_ok "$_seal_npm_mod" "$_seal_npm_mod" \
+      || { opencode_seal_step_fail "mount source rejected ($_seal_npm_mod)"; return 1; }
+    _seal_extra_mounts+=(--ro-bind "$_seal_npm_mod" /opt/node/lib/node_modules)
+    _seal_extra_mounts+=(--symlink ../lib/node_modules/npm/bin/npm-cli.js /opt/node/bin/npm)
+    _seal_extra_mounts+=(--symlink ../lib/node_modules/npm/bin/npx-cli.js /opt/node/bin/npx)
+  fi
   SANDBOX_ARGV=(bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net
     "${OPENCODE_SEAL_BASE_MOUNTS[@]}"
     --ro-bind "$SANDBOX_TMP/etc" /etc
@@ -5496,10 +5568,11 @@ ccshim_exam_seal_setup() {
     --bind "$WT" "$WT"
     --dir /opt/gitdir --ro-bind "$seal_git" /opt/gitdir
     --ro-bind "$seal_git_ptr" "$WT/.git"
+    ${_seal_extra_mounts[@]+"${_seal_extra_mounts[@]}"}
     --dir /run --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey
     --remount-ro /)
   SANDBOX_ARGV+=(--clearenv
-    --setenv PATH /opt/exam-bin:/opt/node/bin:/opt/node:/usr/bin:/bin
+    --setenv PATH "$_seal_path"
     --setenv HOME /sandbox/home
     --setenv XDG_CONFIG_HOME /sandbox/home/.config
     --setenv XDG_DATA_HOME /sandbox/home/.local/share
@@ -5510,6 +5583,7 @@ ccshim_exam_seal_setup() {
     --setenv LANG C.UTF-8
     --setenv GIT_CONFIG_GLOBAL /dev/null
     --setenv EXAM_KEY_PROXY_BRIDGE 1
+    ${_seal_extra_env[@]+"${_seal_extra_env[@]}"}
     --chdir "$WT" --)
   local _seal_i _seal_src _seal_src_real
   for ((_seal_i = 0; _seal_i < ${#SANDBOX_ARGV[@]}; _seal_i++)); do
@@ -7229,8 +7303,8 @@ while [ $# -gt 0 ]; do
     --allow-cloud-fallback) ALLOW_CLOUD_FALLBACK=1; shift ;;
     --fleet-readonly) FLEET_READONLY=1; shift ;;
     --sandbox) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--sandbox requires off|bwrap|read-only"; SANDBOX="$2"; SANDBOX_SUPPLIED=1; shift 2 ;;
-    --sandbox-root) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--sandbox-root requires host|exam"; SANDBOX_ROOT="$2"; SANDBOX_ROOT_SUPPLIED=1; shift 2 ;;
-    --sandbox-root=*) SANDBOX_ROOT="${1#--sandbox-root=}"; [ -n "$SANDBOX_ROOT" ] || die_precondition "--sandbox-root requires host|exam"; SANDBOX_ROOT_SUPPLIED=1; shift ;;
+    --sandbox-root) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--sandbox-root requires host|exam"; SANDBOX_ROOT="$2"; SANDBOX_ROOT_SUPPLIED=1; [ "$SANDBOX_ROOT" = "exam" ] && SANDBOX_ROOT_EXAM_EXPLICIT=1; shift 2 ;;
+    --sandbox-root=*) SANDBOX_ROOT="${1#--sandbox-root=}"; [ -n "$SANDBOX_ROOT" ] || die_precondition "--sandbox-root requires host|exam"; SANDBOX_ROOT_SUPPLIED=1; [ "$SANDBOX_ROOT" = "exam" ] && SANDBOX_ROOT_EXAM_EXPLICIT=1; shift ;;
     --worktree-parent) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--worktree-parent requires a non-empty directory path"; WORKTREE_PARENT="$2"; shift 2 ;;
     --repo-root) [ $# -ge 2 ] && [ -n "$2" ] || die_precondition "--repo-root requires a non-empty directory path"; REPO_ROOT="$2"; shift 2 ;;
     --repo-root=*) REPO_ROOT="${1#--repo-root=}"; [ -n "$REPO_ROOT" ] || die_precondition "--repo-root requires a non-empty directory path"; shift ;;
@@ -7739,6 +7813,49 @@ else
 fi
 export AUTOPILOT_DISPATCH_DEPTH="$(( LINEAGE_DEPTH + 1 ))"
 
+# _local_sealed_root_default — daily local dispatch runs sealed (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K).
+# A cc-shim route whose FINAL endpoint is a registered local endpoint (the tracked
+# local-sandbox-endpoints.json list or a published model-pool row — the SAME
+# predicate require_local_implementer_sandbox enforces, never a second copy of
+# the list) runs the sealed networkless key-proxy sandbox: --sandbox bwrap plus
+# --sandbox-root exam, whether or not the caller passed --sandbox. Called from
+# set_runner_flags AFTER runner and endpoint are both final (apply_runner_local
+# ran first for --runner local; the auto re-resolution onto cc-shim happened
+# above) and BEFORE the SANDBOX_ROOT / SANDBOX cases, so the forced values flow
+# through the same preflights an explicit request would. Explicit
+# --sandbox-root exam keeps working (the exam program's own call); an explicit
+# --sandbox-root host on a local endpoint is refused, not silently remapped —
+# no escape hatch, retreat is the revert. --fleet-readonly is refused too: the
+# exam root provides no fleet read-only broker. Fail closed everywhere; the
+# dispatch never downgrades to the old mask.
+_local_sealed_root_default() {
+  [ "${IS_CCSHIM:-0}" -eq 1 ] || return 0
+  [ -n "${ENDPOINT:-}" ] || return 0
+  local listed_rc=0
+  local_sandbox_endpoint_listed "$ENDPOINT" || listed_rc=$?
+  # rc 1 = remote endpoint (or an unlisted one): keep the caller's root (old mask
+  # path). rc 2 = registry unreadable: leave everything alone here, the
+  # local-implementer gate below refuses.
+  [ "$listed_rc" -eq 0 ] || return 0
+  if [ "${FLEET_READONLY:-0}" -eq 1 ]; then
+    die_precondition "本機端點 ${ENDPOINT} 不支援 --fleet-readonly：考試根不提供 fleet 唯讀代理（exam root has no fleet-readonly broker）"
+  fi
+  if [ "${SANDBOX_ROOT_SUPPLIED:-0}" -eq 1 ] && [ "$SANDBOX_ROOT" = "host" ]; then
+    die_precondition "本機端點 ${ENDPOINT} 只走密封沙箱：省略 --sandbox-root（本機引擎固定 exam sealed sandbox，不退回舊遮罩）"
+  fi
+  if [ "${SANDBOX:-off}" != "bwrap" ]; then
+    echo "dispatch-hetero: listed local endpoint ${ENDPOINT} implies --sandbox bwrap (daily default: sealed exam sandbox, --sandbox-root exam)" >&2
+    SANDBOX="bwrap"
+  fi
+  # An explicit --sandbox-root exam keeps its own arm below; only the
+  # not-supplied default flips to exam here (SANDBOX_ROOT_EXAM_EXPLICIT records
+  # the caller's wording for the closeout rule: an explicitly requested exam
+  # overwrites a committed result on a seal error, the daily default does not).
+  if [ "${SANDBOX_ROOT_SUPPLIED:-0}" -eq 0 ]; then
+    SANDBOX_ROOT="exam"
+  fi
+}
+
 set_runner_flags() {
   # Runner selection. Explicit --runner wins; `auto` detects codex from the model
   # name. The OLD bug: only `*gpt-5.5*` matched, so other codex models
@@ -7838,6 +7955,10 @@ set_runner_flags() {
     GATE_RULES_FILE="$(cd "$(dirname "$GATE_RULES_FILE")" && pwd -P)/$(basename "$GATE_RULES_FILE")"
     [[ "${CHILD_SESSION_ID:-}" =~ ^[A-Za-z0-9-]{1,128}$ ]] || die_precondition "--gate-rules: could not mint a fresh session id; refusing to dispatch"
   fi
+  # Daily local dispatch defaults to the sealed exam root (see the function
+  # comment): a cc-shim route on a registered local endpoint seals by default.
+  # Must run before the SANDBOX_ROOT case so the exam arm does its own checks.
+  _local_sealed_root_default
   case "$SANDBOX_ROOT" in
     host) ;;
     exam)
@@ -19744,7 +19865,7 @@ detached_main() {
   compute_artifacts
   classify_outcome
   exam_proxy_death_capture_commit
-  if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && { [ "${OUTCOME_STATUS:-}" != "committed" ] || [ "${SANDBOX_ROOT:-host}" = "exam" ]; }; then
+  if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && { [ "${OUTCOME_STATUS:-}" != "committed" ] || [ "${SANDBOX_ROOT_EXAM_EXPLICIT:-0}" = "1" ]; }; then
     if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${IS_OPENCODE:-0}" -ne 1 ]; then
       CLASSIFIED_ERROR="exam_sandbox_unavailable"
       OUTCOME_STATUS="engine_unavailable"
@@ -19929,7 +20050,11 @@ dispatch_detached_run() {
     # _AP_HOST_TMUX_TMPDIR: the caller's TMUX_TMPDIR saved before the top-level unset; the
     # detached child's sandbox_setup masks its tmux-<uid> dir on top of the read-only host /tmp.
     declare -p _AP_HOST_TMUX_TMPDIR 2>/dev/null || true
-    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV CNATIVE_BWRAP_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR SANDBOX_ROOT SANDBOX_ROOT_SUPPLIED EXAM_KEY_PROXY_FAKE_KEY EXAM_SEAL_HOME OPENCODE_SEAL_MOUNT_ERR OPENCODE_SEAL_BASE_MOUNTS OPENCODE_SEAL_NODE_MOUNTS OPENCODE_SEAL_NODE_STAGE 2>/dev/null || true
+    # SANDBOX_ROOT_EXAM_EXPLICIT crosses with the root: the closeout seal-error
+    # overwrite is "always for an explicitly requested exam, only when nothing
+    # was committed for the daily default" and the detached child owns that
+    # closeout (Fleet-Task 01MAEA6AGY).
+    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV CNATIVE_BWRAP_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR SANDBOX_ROOT SANDBOX_ROOT_SUPPLIED SANDBOX_ROOT_EXAM_EXPLICIT EXAM_KEY_PROXY_FAKE_KEY EXAM_SEAL_HOME OPENCODE_SEAL_MOUNT_ERR OPENCODE_SEAL_BASE_MOUNTS OPENCODE_SEAL_NODE_MOUNTS OPENCODE_SEAL_NODE_STAGE 2>/dev/null || true
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
     # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child
@@ -20295,7 +20420,7 @@ mirror_sync
 compute_artifacts
 classify_outcome
 exam_proxy_death_capture_commit
-if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && { [ "${OUTCOME_STATUS:-}" != "committed" ] || [ "${SANDBOX_ROOT:-host}" = "exam" ]; }; then
+if [ "${OPENCODE_SEAL_ENV_ERROR:-0}" = 1 ] && { [ "${OUTCOME_STATUS:-}" != "committed" ] || [ "${SANDBOX_ROOT_EXAM_EXPLICIT:-0}" = "1" ]; }; then
   if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${IS_OPENCODE:-0}" -ne 1 ]; then
     CLASSIFIED_ERROR="exam_sandbox_unavailable"
     OUTCOME_STATUS="engine_unavailable"

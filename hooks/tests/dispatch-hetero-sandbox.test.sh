@@ -260,14 +260,17 @@ export AUTOPILOT_ENDPOINT_GLM_URL="http://127.0.0.1:9"
 export AUTOPILOT_ENDPOINT_GLM_TOKEN="t"
 export AUTOPILOT_ENDPOINT_PREPROBE=off
 
-# A listed local endpoint with no --sandbox flag implies bwrap (PM 01M9FJKVD9).
-# Missing the flag is not local_implementer_sandbox_required. bwrap itself still
-# fails closed when the binary cannot start (cases later in this file).
+# A listed local endpoint with no --sandbox flag implies bwrap AND the sealed
+# exam root (PM 01M9FJKVD9, Fleet-Task 01MAEA6AGY). Missing the flag is not
+# local_implementer_sandbox_required; the daily default line names both the
+# forced sandbox and the sealed root. bwrap itself still fails closed when the
+# binary cannot start (cases later in this file).
 assert_implies_bwrap() {
   local label="$1" errf="$2" err code
   err="$(cat "$errf" 2>/dev/null || true)"
   case "$err" in
-    *implies\ --sandbox\ bwrap*) eq 0 0 "$label implies --sandbox bwrap" ;;
+    *implies\ --sandbox\ bwrap*\ --sandbox-root\ exam*) eq 0 0 "$label implies --sandbox bwrap with the sealed exam root" ;;
+    *implies\ --sandbox\ bwrap*) fail "$label implies bwrap but not the sealed root: $(printf '%s' "$err" | tail -c 300)" ;;
     *) fail "$label did not imply bwrap: $(printf '%s' "$err" | tail -c 300)" ;;
   esac
   code="$(printf '%s' "$OUT" | result_json | jfield boundary_code 2>/dev/null || true)"

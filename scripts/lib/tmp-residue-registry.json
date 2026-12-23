@@ -241,6 +241,13 @@
    "reason": "Short /tmp socket directory for the opencode seal key proxy (unix sun_path <= 107 chars); removed by reap_sandbox_config_dir on normal exit and abort, age-reaped if the dispatcher is SIGKILLed."
   },
   {
+   "pattern": "dispatch-hetero-examseal-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "cc-shim exam-seal scratch (staged argv dumps, proxy state, socket dir, prepared /etc); removed by reap_sandbox_config_dir on normal exit and abort, age-reaped when the dispatcher is SIGKILLed and the traps never run."
+  },
+  {
    "pattern": "dispatch-hetero-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-hetero.sh",

@@ -745,16 +745,24 @@ test('rows named like a cloud provider or cloud endpoint are dropped; cloud reso
   assert.ok(resolved.missing.includes('MINIMAX_API_KEY'), 'the token env is named as missing');
 });
 
-test('the roster address beats the env var; removing the row restores the env var', () => {
+test('a differing env address is refused when the roster lists the endpoint; an identical env address still resolves from the roster, and removing the row restores the env var', () => {
   const box = sandbox();
   const envUrl = url(ip(127, 0, 0, 1), 9999);
   writeFleetStub(box, writeDoc(box, baseDoc([glimmerRow()])));
   const env = baseEnv(box, { AUTOPILOT_ENDPOINT_LLMGW_URL: envUrl });
   const withRow = spawnSync('bash', [ENDPOINT_SH, 'llmgw'], { env, encoding: 'utf8' });
-  assert.equal(withRow.status, 0, withRow.stderr);
-  const got = JSON.parse(withRow.stdout);
-  assert.equal(got.source, 'model-pool');
-  assert.equal(got.base_url, url(ip(192, 168, 9, 10), 8780), 'the published address wins over the env var');
+  assert.notEqual(withRow.status, 0, 'a differing env address is refused, not overridden by the roster');
+  assert.ok(withRow.stderr.includes('direct_endpoint_refused'), withRow.stderr);
+  assert.ok(withRow.stderr.includes('AUTOPILOT_ENDPOINT_LLMGW_URL'), 'the refused env var is named as the source');
+
+  // Same address as the roster row: the env var agrees with the published
+  // address, so resolution proceeds from the roster.
+  const sameEnv = baseEnv(box, { AUTOPILOT_ENDPOINT_LLMGW_URL: url(ip(192, 168, 9, 10), 8780) });
+  const agreeing = spawnSync('bash', [ENDPOINT_SH, 'llmgw'], { env: sameEnv, encoding: 'utf8' });
+  assert.equal(agreeing.status, 0, agreeing.stderr);
+  const agreed = JSON.parse(agreeing.stdout);
+  assert.equal(agreed.source, 'model-pool');
+  assert.equal(agreed.base_url, url(ip(192, 168, 9, 10), 8780), 'the published address resolves when the env var agrees');
 
   // Negative control for 名單優先: with the row gone, the same env var resolves.
   const box2 = sandbox();

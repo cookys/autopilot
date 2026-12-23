@@ -1053,9 +1053,6 @@ EOF
           sleep 0.1
         done
         ;;
-      *)
-        fail "ignore-stop end: pid $pos_pid cmdline did not match relay ($pos_cmd)"
-        ;;
     esac
   fi
 

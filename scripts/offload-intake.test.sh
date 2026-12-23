@@ -17,6 +17,12 @@
 #                          commit (HEAD/branch/tag) resolves in any local clone and
 #                          would run the commands on the host's own HEAD (negative
 #                          control for the non-hex commit hole)
+#   (h) Fleet-Task trailer    -> accepted: real fleet tasks append the one trailer
+#                          line after the payload JSON; it is skipped (id must match)
+#   (i) trailer, wrong id     -> declined (exit 2), reason names the task id mismatch
+#   (j) trailer twice         -> declined (exit 2): only ONE trailer line is skipped
+#   (k) other text after JSON -> declined (exit 2): no free-form trailing lines
+#   (l) no trailer            -> accepted: the old format without fleet's appendage
 #
 # Run:  timeout 300 env -u TMPDIR TMPDIR=<tmp> bash scripts/offload-intake.test.sh
 # Uses throwaway git repos under a mktemp dir (honors TMPDIR); never touches the real
@@ -471,6 +477,55 @@ if grep -q 'not a 40- or 64-hex object id' "$STATE_G/comments.jsonl"; then
 else
   fail "g: reason names the object-id requirement (comments: $(tr '\n' ';' < "$STATE_G/comments.jsonl" 2>/dev/null))"
 fi
+
+# ================= (h) real fleet format: one Fleet-Task trailer after the JSON =====
+# A real fleet-created task carries the trailer fleet auto-appends at the very end;
+# the intake must skip exactly that one line and read the JSON above it.
+STATE_H="$(new_state h)"
+printf 'hetero offload: feat/offload-x\n\n%s\nFleet-Task: %s (put this line as a git trailer on commits for this task)\n' "$PAYLOAD_A" "$TASK_ID" > "$STATE_H/task-text.txt"
+run_intake "$REPO_KNOWN" "$STATE_H" "$STATE_H/rail-args.txt"
+if [ "$RC" -eq 0 ]; then pass "h: payload followed by the matching Fleet-Task trailer is accepted"; else fail "h: payload followed by the matching Fleet-Task trailer is accepted (rc=$RC)"; fi
+[ -f "$STATE_H/rail-args.txt" ] && pass "h: rail was executed" || fail "h: rail was executed"
+if [ -f "$STATE_H/rail-prompt.md" ] \
+   && [ "$(cat "$STATE_H/rail-prompt.md")" = "DO THE THING
+second line of the brief" ]; then
+  pass "h: the payload above the trailer was used (brief byte-for-byte)"
+else
+  fail "h: the payload above the trailer was used (brief byte-for-byte)"
+fi
+
+# ================= (i) trailer id differs: declined, reason names the mismatch =====
+STATE_I="$(new_state i)"
+printf 'hetero offload: feat/offload-x\n\n%s\nFleet-Task: %s (put this line as a git trailer on commits for this task)\n' "$PAYLOAD_A" "01MAA0KHVSD1AJB149AFZVGD5C" > "$STATE_I/task-text.txt"
+run_intake "$REPO_KNOWN" "$STATE_I" "$STATE_I/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "i: trailer naming a different task declines with exit 2"; else fail "i: trailer naming a different task declines with exit 2 (rc=$RC)"; fi
+check_not "i: rail stub NOT executed (negative control)" test -f "$STATE_I/rail-args.txt"
+if grep -q 'task id mismatch' "$STATE_I/comments.jsonl"; then
+  pass "i: reason names the task id mismatch"
+else
+  fail "i: reason names the task id mismatch (comments: $(tr '\n' ';' < "$STATE_I/comments.jsonl" 2>/dev/null))"
+fi
+
+# ================= (j) trailer appears twice: declined, rail NOT executed ==========
+STATE_J="$(new_state j)"
+printf 'hetero offload: feat/offload-x\n\n%s\nFleet-Task: %s (put this line as a git trailer on commits for this task)\nFleet-Task: %s (put this line as a git trailer on commits for this task)\n' "$PAYLOAD_A" "$TASK_ID" "$TASK_ID" > "$STATE_J/task-text.txt"
+run_intake "$REPO_KNOWN" "$STATE_J" "$STATE_J/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "j: two Fleet-Task trailers decline with exit 2"; else fail "j: two Fleet-Task trailers decline with exit 2 (rc=$RC)"; fi
+check_not "j: rail stub NOT executed (negative control)" test -f "$STATE_J/rail-args.txt"
+
+# ================= (k) other text after the JSON: declined, rail NOT executed ======
+STATE_K="$(new_state k)"
+printf 'hetero offload: feat/offload-x\n\n%s\nsee you tomorrow\n' "$PAYLOAD_A" > "$STATE_K/task-text.txt"
+run_intake "$REPO_KNOWN" "$STATE_K" "$STATE_K/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "k: non-trailer text after the JSON declines with exit 2"; else fail "k: non-trailer text after the JSON declines with exit 2 (rc=$RC)"; fi
+check_not "k: rail stub NOT executed (negative control)" test -f "$STATE_K/rail-args.txt"
+
+# ================= (l) no trailer (old format): still accepted ======================
+STATE_L="$(new_state l)"
+write_task "$STATE_L" "$PAYLOAD_A"
+run_intake "$REPO_KNOWN" "$STATE_L" "$STATE_L/rail-args.txt"
+if [ "$RC" -eq 0 ]; then pass "l: payload with no Fleet-Task trailer is still accepted"; else fail "l: payload with no Fleet-Task trailer is still accepted (rc=$RC)"; fi
+[ -f "$STATE_L/rail-args.txt" ] && pass "l: rail was executed" || fail "l: rail was executed"
 
 echo
 if [ "$FAIL" -eq 0 ]; then

@@ -10,7 +10,12 @@
 //
 // What it does, in order:
 //   1. `fleet task show <id> --json` — the payload JSON is the LAST line of the task
-//      text (title + body), one line, verbatim. Unreadable task, no parseable payload
+//      text (title + body), one line, verbatim, except for the one Fleet-Task trailer
+//      fleet appends after it when it creates a real task
+//      (`Fleet-Task: <26-char uppercase alnum id>`, optionally followed by
+//      ` (put this line as a git trailer on commits for this task)`): that exact line,
+//      at most one, is skipped before taking the payload line, and its id must equal
+//      the task being accepted. Unreadable task, no parseable payload
 //      line, `schema != 1`, an unknown `kind`, or a missing required field is a
 //      DECLINE: the reason is written on the task and exit is 2, and neither a rail
 //      nor a gate run is ever started. Two kinds share this envelope and the repo
@@ -203,8 +208,13 @@ function taskObject(doc) {
   return doc && typeof doc.task === 'object' && doc.task !== null ? doc.task : doc;
 }
 
-// The payload JSON is the LAST non-empty line of the task text (title + body).
-function payloadFromTask(t) {
+// The payload JSON is the LAST non-empty line of the task text (title + body),
+// except that fleet appends one trailing `Fleet-Task: <id>` line (optionally with
+// the "(put this line as a git trailer on commits for this task)" note) after it
+// when it creates a real task. That exact line — at most one — is skipped, and its
+// id must equal the task being accepted; any other trailing line is a decline.
+// The scan is never "first JSON-looking line in the text": only this one trailer.
+function payloadFromTask(t, taskId) {
   const parts = [];
   for (const f of [t.title, t.body, t.description]) {
     if (typeof f === 'string' && f.trim()) parts.push(f);
@@ -213,6 +223,18 @@ function payloadFromTask(t) {
   const lines = parts.join('\n').split('\n');
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   if (!lines.length) return { ok: false, reason: 'the task text is empty' };
+  // Skip fleet's auto-appended trailer, at most once: only the exact grammar
+  // `Fleet-Task: <26-char uppercase alnum id>` with the optional parenthetical
+  // note, and only when the id names the task being accepted.
+  const trailer = /^Fleet-Task: ([A-Z0-9]{26})( \(put this line as a git trailer on commits for this task\))?$/.exec(lines[lines.length - 1].trim());
+  if (trailer) {
+    if (trailer[1] !== taskId) {
+      return { ok: false, reason: `the Fleet-Task trailer names task ${trailer[1]}, not the task being accepted (${taskId}) — task id mismatch` };
+    }
+    lines.pop();
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    if (!lines.length) return { ok: false, reason: 'the task text carries only the Fleet-Task trailer (no offload payload)' };
+  }
   const last = lines[lines.length - 1];
   if (!last.trim().startsWith('{')) {
     return { ok: false, reason: 'the last line of the task text is not a JSON object (expected the offload payload)' };
@@ -549,7 +571,7 @@ function main() {
   if (!doc) decline(taskId, null, `fleet task show ${taskId} returned no parseable JSON task document`);
   const t = taskObject(doc);
   if (!t) decline(taskId, null, `fleet task show ${taskId} returned a document without a task object`);
-  const got = payloadFromTask(t);
+  const got = payloadFromTask(t, taskId);
   if (!got.ok) decline(taskId, null, got.reason);
   const p = got.payload;
   if (p.schema !== SCHEMA) {

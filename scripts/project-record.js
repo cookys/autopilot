@@ -263,7 +263,11 @@ H['backlog new'] = {
     if (String(inp.origin || '').trim() === 'peer' && (inp.reply == null || String(inp.reply).trim() === '')) inp.reply = 'none';
     const proposed = Object.assign({ status: 'open', since: todayStr() }, inp, { id: 'BL-0000' }); // the real id is taken when the row is written
     const view = state === 'files' ? null : rf.backlogView(repo);
-    const v = rules.assertProposedValid(proposed, { cfg: rf.gateConfig(repo), repoRoot: repo, now: nowDate().getTime(), existingTitles: view ? view.titles : [] });
+    // Own store: the proposed title arrives masked, so the stored titles are masked the same way
+    // before compare — an old row written by an unmasked version still reads as a duplicate.
+    let titles = view ? view.titles : [];
+    if (view && hippo.isOwnStore(repo)) titles = titles.map((t) => hippo.redactHostText(t));
+    const v = rules.assertProposedValid(proposed, { cfg: rf.gateConfig(repo), repoRoot: repo, now: nowDate().getTime(), existingTitles: titles });
     return v;
   },
   files(repo, p) {
@@ -660,6 +664,23 @@ function inputFromRecord(rec) {
   };
 }
 
+// Row fields sweep: every string field of the row input is checked, not a fixed list — the labels map
+// camelCase keys to the row bullet names they are written under (`title` stays lowercase, matching the
+// existing refusal messages). Structural fixed-format fields (Since, Origin, Reporter, Effort,
+// Trigger-Type) are swept too; a value that changes under redactHostText is refused like any prose.
+const ROW_FIELD_LABELS = {
+  title: 'title', problem: 'Problem', source: 'Source', impact: 'Impact', trigger: 'Trigger',
+  context: 'Context', reply: 'Reply', report: 'Report', pointer: 'Pointer', since: 'Since',
+  origin: 'Origin', reporter: 'Reporter', effort: 'Effort', triggerType: 'Trigger-Type',
+};
+// Returns the names of the fields whose value would change under redactHostText, i.e. that carry a
+// host name; values are never included.
+function namedFields(obj) {
+  return Object.keys(obj)
+    .filter((k) => typeof obj[k] === 'string' && hippo.redactHostText(obj[k]) !== obj[k])
+    .map((k) => ROW_FIELD_LABELS[k] || k);
+}
+
 // An open record gets one row: take the file's next BL-NNNN, record it as the provenance, write the row. Rerunnable.
 function ensureRow(repo, id, input) {
   const view = rf.backlogView(repo);
@@ -670,11 +691,18 @@ function ensureRow(repo, id, input) {
   if (have && rf.backlogHasRow(repo, have)) return `BACKLOG.md row ${have} already in place`;
   const want = have || view.nextId;
   if (want !== view.nextId) throw new rf.RecordError('view_conflict', `${id} is ${want} in the store but the file has no such row and its next id is ${view.nextId}; restore the row from git or close the record`);
+  const rowInput = input || inputFromRecord(rec);
+  // Own store: sweep every string field of the row input (see namedFields above) and refuse before
+  // anything is written (the provenance set below included), naming the fields only.
+  if (hippo.isOwnStore(repo)) {
+    const named = namedFields(rowInput);
+    if (named.length) throw new rf.RecordError('host-name-in-row', `refusing to write the BACKLOG.md row from record ${id}: field(s) would carry host names: ${named.join(', ')}`);
+  }
   if (!have) {
     const r = hippo.run(repo, ['set', id, 'provenance', '--kind', 'autopilot-backlog', '--value', want, '--locator', `${view.rel}#${want}`]);
     if (r.exit !== 0) throw new HippoRefusal(r);
   }
-  const w = rf.backlogNew(repo, input || inputFromRecord(rec), { clock });
+  const w = rf.backlogNew(repo, rowInput, { clock });
   if (w.id !== want) throw new rf.RecordError('view_conflict', `row written as ${w.id}, store says ${want}`);
   return `BACKLOG.md row ${want} written (${w.paths_written.join(', ')})`;
 }
@@ -761,6 +789,12 @@ H['backlog sync'] = {
       const row = rf.backlogReadRow(repo, bl);
       const fileCtx = String(row.fields.Context || '').trim();
       if (storeCtx && storeCtx !== fileCtx) {
+        // Own store: the stored Context can still carry host names when the record was written by an
+        // unmasked older version and the row already reads <host>; refuse the update, naming the field.
+        if (hippo.isOwnStore(repo)) {
+          const named = namedFields({ context: storeCtx });
+          if (named.length) throw new rf.RecordError('host-name-in-row', `refusing to update the BACKLOG.md row ${bl} Context: field(s) would carry host names: ${named.join(', ')}`);
+        }
         rf.backlogSetContext(repo, { id: bl, context: storeCtx });
         return `BACKLOG.md row ${bl} Context updated`;
       }
@@ -916,15 +950,67 @@ function spoolIt(g, repo, cmd, plan, key, reason, state) {
   return 0;
 }
 
-function hippoMode(g, cmd, handler, p, det) {
+// Own-store masking, once at the hippoMode entry (before validate): every string in the parsed input is
+// host-redacted, so the plan, the store write and the BACKLOG.md row all come from the same masked input and
+// reconcile agrees. Structural fields are skipped by key: ids, keys and types name records rather than hosts.
+// Skip reasons: `id`/`old`/`blId`/`how`/`status`/`type`/`category`/`area`/`origin`/`key`/`ref`/`rel`/`relates`/
+// `decides` are ids, enums or ULIDs; `commit`/`frozen-sha`/`milestone`/`path`/`adrDir` are git SHAs, repo-relative
+// paths or slugs. `pointer` is NOT skipped: it is free text that lands in the BACKLOG.md row.
+// Format-gated skips: `commit`/`frozen-sha` skip only on a 7-40 hex SHA, `origin` only on an enum value the
+// commands accept (backlog-rules ORIGINS + handoff manual|project-file); anything else is treated as text.
+// The dedup key is hashed from the raw input before this masking runs, so keys never collide on masked text.
+// A host-list load failure throws (fail closed) before anything is written or spooled. Redaction is
+// idempotent, so execute()'s step-level masking of the same strings is a no-op on the masked plan.
+// Returns { masked, changed }: `changed` lists each leaf field key whose value was altered, in walk order.
+const MASK_SKIP_KEYS = new Set(['id', 'old', 'blId', 'how', 'status', 'type', 'category', 'area', 'origin', 'key', 'ref', 'rel', 'relates', 'decides', 'commit', 'frozen-sha', 'milestone', 'path', 'adrDir']);
+const MASK_SKIP_FORMATS = {
+  'commit': /^[0-9a-f]{7,40}$/i,
+  'frozen-sha': /^[0-9a-f]{7,40}$/i,
+  'origin': /^(peer|owner|self|manual|project-file)$/,
+};
+function redactInputForOwnStore(p) {
+  const changed = [];
+  const walk = (v, key) => {
+    if (typeof v === 'string') {
+      const gated = MASK_SKIP_FORMATS[key];
+      const skip = key && MASK_SKIP_KEYS.has(key) && (!gated || gated.test(v));
+      if (skip) return v;
+      const red = hippo.redactHostText(v);
+      if (red !== v && key && !changed.includes(key)) changed.push(key);
+      return red;
+    }
+    if (Array.isArray(v)) return v.map((x) => walk(x, key));
+    if (v && typeof v === 'object') {
+      for (const k of Object.keys(v)) v[k] = walk(v[k], k);
+      return v;
+    }
+    return v;
+  };
+  return { masked: walk(p, null), changed };
+}
+
+function hippoMode(g, cmd, handler, p0, det) {
   const repo = det.repo_root;
   const state = det.state;
   err(`record store: ${state} (${det.reason})`);
   for (const l of det.problems) err(l);
+  // The dedup key is hashed from the RAW input, before own-store masking: two decisions that differ
+  // only by a host name must stay two records, and a rewrite of a record an older unmasked version
+  // wrote must dedup against it. Masked values are for the written content only.
+  const rawKey = g.key || (handler.key && handler.key(p0)) || crypto.randomBytes(8).toString('hex');
+  let p = p0;
+  if (hippo.isOwnStore(repo)) { // mask once, before validate; store and BACKLOG.md both read p
+    try {
+      const { masked, changed } = redactInputForOwnStore(p);
+      p = masked;
+      if (changed.length) err(`own store: masked host names in field(s): ${changed.join(', ')}`);
+    }
+    catch (e) { throw new HippoError(`cannot mask host names for the own store: ${e.message}`, 5, 'environment'); }
+  }
   const v = handler.validate ? handler.validate(repo, p, state) : null; // before any hippo call or file write
   if (v) for (const w of v.warnings) err(fmtWarn(w));
   if (state !== 'spool') hippo.flush(repo); // replays this worktree's spooled writes first
-  const key = g.key || (handler.key && handler.key(p)) || crypto.randomBytes(8).toString('hex');
+  const key = rawKey;
   if (state === 'spool' && handler.needsRead) {
     throw new HippoError(`${cmd} reads the existing record before it writes, so it cannot be spooled: ${det.reason}; retry once hippo works`, 5, 'environment');
   }
@@ -975,12 +1061,31 @@ function planUpsert(parsed) {
   if (path.isAbsolute(rel) || rel !== path.posix.normalize(rel) || rel === '..' || rel.startsWith('../') || rel === '.') throw usage('--path must be a normalized repo-relative path');
   const status = oneLine(f.status, 'status');
   if (!/^[A-Za-z0-9._-]+$/.test(status)) throw usage('--status must be a single word');
-  const owner = f.owner === undefined ? '' : oneLine(f.owner, 'owner');
-  const frozen = f['frozen-sha'] === undefined ? '' : oneLine(f['frozen-sha'], 'frozen-sha');
-  const milestone = f.milestone === undefined ? undefined : oneLine(f.milestone, 'milestone');
+  let owner = f.owner === undefined ? '' : oneLine(f.owner, 'owner');
+  let frozen = f['frozen-sha'] === undefined ? '' : oneLine(f['frozen-sha'], 'frozen-sha');
+  let milestone = f.milestone === undefined ? undefined : oneLine(f.milestone, 'milestone');
   const root = spawnSync('git', ['-C', path.resolve(g.target || process.cwd()), 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
   if (root.status !== 0) throw usage('target is not a git worktree');
   const repo = root.stdout.trim();
+  // Own store: mask the free-text fields before they reach the store body (plan upsert never goes
+  // through hippoMode, so the hippoMode masking block cannot reach it). A well-formed frozen-sha is a
+  // git SHA and passes verbatim; anything else is treated as text and masked. The path is refused, not
+  // masked, so the dedup key below and the provenance locator keep the original path; the refusal names
+  // the field only, never the host name.
+  if (hippo.isOwnStore(repo)) {
+    // Same one-line report as the hippoMode masking block: field names only, never the host names.
+    const changed = [];
+    const swap = (label, v) => {
+      const red = hippo.redactHostText(v);
+      if (red !== v && !changed.includes(label)) changed.push(label);
+      return red;
+    };
+    if (hippo.redactHostText(rel) !== rel) throw refuse('invalid-value', 'path', '--path carries a host name; rename the target without one');
+    owner = swap('owner', owner);
+    if (frozen && !/^[0-9a-f]{7,40}$/i.test(frozen)) frozen = swap('frozen-sha', frozen);
+    if (milestone !== undefined) milestone = swap('milestone', milestone);
+    if (changed.length) err(`own store: masked host names in field(s): ${changed.join(', ')}`);
+  }
   const key = 'plan:' + crypto.createHash('sha256').update(rel).digest('hex').slice(0, 16);
   if (!fs.existsSync(path.join(repo, '.hippo', 'repo.toml'))) {
     out(JSON.stringify({ ok: true, state: 'files', key, id: null, skipped: 'no-store' }));

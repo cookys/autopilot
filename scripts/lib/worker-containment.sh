@@ -314,6 +314,25 @@ worker_mount_brief_gate() {
   return 0
 }
 
+# worker_group_signal_target <id> — 0 only when <id> is a decimal integer greater
+# than 1 (no leading zero). A group signal with 0, 1, a negative number or a
+# non-number can hit the caller, init or the whole login session; callers must not
+# pass -<id> to kill unless this returns 0. An empty id is refused silently (the
+# caller had no target); every other refusal prints one line to stderr and returns 1.
+worker_group_signal_target() {
+  local id="${1:-}"
+  case "$id" in
+    '')
+      return 1
+      ;;
+    *[!0-9]*|0*|1)
+      printf 'worker_group_signal_refused: invalid group id (%s); not signalling\n' "$id" >&2
+      return 1
+      ;;
+  esac
+  return 0
+}
+
 reap_container() { # reaps the worker container on ANY exit path; sets CONTAINED
   if [ -n "$SCOPE_UNIT" ]; then
     systemctl --user kill "$SCOPE_UNIT" --signal=SIGKILL >/dev/null 2>&1 || true
@@ -326,21 +345,25 @@ reap_container() { # reaps the worker container on ANY exit path; sets CONTAINED
     done
     cg="$(systemctl --user show "$SCOPE_UNIT" -p ControlGroup --value 2>/dev/null)"
     if [ -n "$cg" ] && [ -s "/sys/fs/cgroup${cg}/cgroup.procs" ]; then CONTAINED=0; fi
-  elif [ -n "$WORKER_SID" ]; then
-    # Group/session kill only (negative sid). Never the dispatcher pid or our
-    # own pgid — including the detached child's session on IN_DETACHED_CHILD=1.
+  else
+    # Group/session kill only (negative sid). A group id must be an integer > 1
+    # (empty, 0, 1, negative and non-numbers are refused with one line). Never
+    # the dispatcher pid or our own pgid — including the detached child's session
+    # on IN_DETACHED_CHILD=1.
+    local target="${WORKER_SID:-}"
     local selfpg=""
     if declare -F _self_pgid >/dev/null 2>&1; then
       selfpg="$(_self_pgid)" || selfpg=""
     fi
-    if [ "$WORKER_SID" = "$$" ] || { [ -n "$selfpg" ] && [ "$WORKER_SID" = "$selfpg" ]; }; then
+    if [ -n "$target" ] && { [ "$target" = "$$" ] || { [ -n "$selfpg" ] && [ "$target" = "$selfpg" ]; }; }; then
       return 0
     fi
-    kill -TERM "-$WORKER_SID" 2>/dev/null || true
+    worker_group_signal_target "$target" || return 0
+    kill -TERM "-$target" 2>/dev/null || true
     local i
-    for i in 1 2 3 4 5; do kill -0 "-$WORKER_SID" 2>/dev/null || break; sleep 0.3; done
-    kill -KILL "-$WORKER_SID" 2>/dev/null || true
+    for i in 1 2 3 4 5; do kill -0 "-$target" 2>/dev/null || break; sleep 0.3; done
+    kill -KILL "-$target" 2>/dev/null || true
     sleep 0.2
-    kill -0 "-$WORKER_SID" 2>/dev/null || CONTAINED=1   # session empty
+    kill -0 "-$target" 2>/dev/null || CONTAINED=1   # session empty
   fi
 }

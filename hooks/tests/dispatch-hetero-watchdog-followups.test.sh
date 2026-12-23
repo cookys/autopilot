@@ -498,6 +498,7 @@ assert_r3_zombie_worker_not_stamped_timed_out() {
   eval "$(sed -n '/^_watchdog_leader_alive() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_group_has_live_member() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_worker_alive() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^worker_group_signal_target() {/,/^}$/p' "$REPO_ROOT/scripts/lib/worker-containment.sh")"
   eval "$(sed -n '/^_watchdog_signal_worker() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_fire() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_arm_worker_watchdog() {/,/^}$/p' "$SCRIPT")"
@@ -1194,6 +1195,7 @@ assert_r11_nosetsid_sleeper_tagged_and_cancel_reaps() {
   eval "$(sed -n '/^_watchdog_sleeppid_cmdline_has_tag() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_cancel_worker_watchdog() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_worker_alive() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^worker_group_signal_target() {/,/^}$/p' "$REPO_ROOT/scripts/lib/worker-containment.sh")"
   eval "$(sed -n '/^_watchdog_signal_worker() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_watchdog_fire() {/,/^}$/p' "$SCRIPT")"
   eval "$(sed -n '/^_arm_worker_watchdog() {/,/^}$/p' "$SCRIPT")"
@@ -1232,6 +1234,7 @@ assert_r11_watchdog_clears_sp_after_wait() {
 assert_r11_systemctl_kill_retries_transient_failure() {
   set +e
   eval "$(sed -n '/^_self_pgid() {/,/^}$/p' "$SCRIPT")"
+  eval "$(sed -n '/^worker_group_signal_target() {/,/^}$/p' "$REPO_ROOT/scripts/lib/worker-containment.sh")"
   eval "$(sed -n '/^_watchdog_signal_worker() {/,/^}$/p' "$SCRIPT")"
   local bin="$TEST_TMP/r11-sysctl-bin" cnt="$TEST_TMP/r11-sysctl.cnt" rc
   mkdir -p "$bin"

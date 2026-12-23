@@ -346,7 +346,7 @@ function closeout(input) {
   const retainable = keepReason
     || ['dirty', 'secret_in_diff', 'scope_violation', 'question_suspected', 'boundary_rejected',
         'main_checkout_mutated', 'engine_unavailable', 'failure', 'failed', 'verify_failed',
-        'verify_timeout', 'interrupted', 'detach_keep', 'reap_failed'].includes(outcome);
+        'verify_timeout', 'interrupted', 'detach_keep', 'reap_failed', 'kept_committed'].includes(outcome);
   if (retainable) {
     // Deadline = the LATER of (now + residue lease floor, explicit --lease-until, existing
     // retain_until). Comparisons stay in the fixed-width UTC format (plan: no mixed formats).

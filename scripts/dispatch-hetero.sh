@@ -1068,6 +1068,9 @@ fi
 PROVIDER_SESSION_ID=""
 PROVIDER_SESSION_REUSED=0
 WORKTREE_REUSED=0
+WORKTREE_COLLAPSED=0
+WORKTREE_COLLAPSE_REASON=""
+KEEP_FLAG_EXPLICIT=0
 BRANCH=""
 PROMPT_FILE=""
 SPARSE_EXCLUDED_JSON="[]"
@@ -1346,7 +1349,7 @@ _digest_lock_release() {
   # `acquired:` line carries no `holder=` token, so requiring the recorded holder left every
   # lock this lane took on the hub for the whole 86400 s TTL (12-19 fkv/fp8/fla: same-ticket
   # fix rounds all answered lane_busy). Only OUR lock is released; someone else's stays.
-  holder="$(timeout 10 "$fleet" lock list --json 2>/dev/null | node -e '
+  holder="$(_fleet_run_nolock timeout 10 "$fleet" lock list --json 2>/dev/null | node -e '
     const s = require("fs").readFileSync(0, "utf8");
     let rows; try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
     catch { try { rows = s.trim().split(/\n/).filter(l => l.trim().startsWith("{")).map(line => JSON.parse(line)); } catch { process.exit(1); } }
@@ -1362,7 +1365,7 @@ _digest_lock_release() {
     DIGEST_LOCK_NAME=""
     return 0
   fi
-  out="$(timeout 10 "$fleet" lock release "$DIGEST_LOCK_NAME" 2>/dev/null)"
+  out="$(_fleet_run_nolock timeout 10 "$fleet" lock release "$DIGEST_LOCK_NAME" 2>/dev/null)"
   case "$out" in
     "released:"*) : ;;
     *) echo "digest-lock: could not release $DIGEST_LOCK_NAME; the TTL expires it" >&2 ;;
@@ -3022,6 +3025,117 @@ dispatch_is_review_class() {
 # CLAUDE_SESSION_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_CHILD_SESSION_ID
 # CHILD_SESSION_ID) so the relay never inherits a wrong seat identity; FLEET_RELAY_STEP itself
 # is unset in the relay's env (it is not a fleet-seat var the relay needs).
+# _fleet_run_nolock <cmd> [args...] — run a fleet invocation in a subshell that first
+# closes THIS process's lifecycle-lock descriptors (worktree lifetime, budget, reuse
+# branch, ticket, digest). A fleet child that outlives the dispatch (relay, background
+# worker of its own) then holds no lock but its own: the lifetime lock is immediately
+# acquirable by the next probe. Only the child's copies are closed — flock lives on the
+# open file description, and the parent keeps its descriptors, so the parent's locks are
+# unaffected. Empty or non-numeric names are skipped.
+_fleet_run_nolock() (
+  local __frn_fd
+  for __frn_fd in "${WT_LOCK_FD:-}" "${WT_BUDGET_LOCK_FD:-}" "${REUSE_BRANCH_LOCK_FD:-}" \
+    "${_ticket_lock_fd:-}" "${_digest_lock_fd:-}"; do
+    [[ "$__frn_fd" =~ ^[0-9]+$ ]] || continue
+    eval "exec ${__frn_fd}>&-" 2>/dev/null || true
+  done
+  exec "$@"
+)
+
+# collapse_worktree_after_release — after the target-release sweep has read the tree,
+# fold the released worktree of a committed dispatch onto skip-worktree bits so an idle
+# ~200 MB worktree shrinks to its markers until --reuse-worktree expands it again
+# (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG). Fail-soft end to end: the result JSON status,
+# the exit code and OUTCOME_* are never touched — only WORKTREE_COLLAPSED /
+# WORKTREE_COLLAPSE_REASON are recorded, plus one restore hint on the original stderr.
+WT_COLLAPSE_KEEP_FILE="deploy/collapse-keep.txt"  # fixed keep-list path; absent from HEAD = empty list
+
+collapse_worktree_after_release() {
+  WORKTREE_COLLAPSED=0
+  WORKTREE_COLLAPSE_REASON=""
+  WORKTREE_COLLAPSE_MANIFEST_JSON="null"
+  [ "${OUTCOME_STATUS:-}" = "committed" ] || { WORKTREE_COLLAPSE_REASON="not_committed"; return 0; }
+  [ -n "${OUTCOME_COMMIT:-}" ] || { WORKTREE_COLLAPSE_REASON="no_commit"; return 0; }
+  local wt="${OUTCOME_WT:-${WT:-}}"
+  [ -n "$wt" ] && [ -d "$wt" ] || { WORKTREE_COLLAPSE_REASON="no_worktree"; return 0; }
+  # 0. a later step still runs inside this tree (after-run hook / ticket-run tests) —
+  #    it needs the files on disk.
+  if [ -n "${AFTER_RUN_CMD:-}" ] || [ -n "${AFTER_RUN_TICKET_RUN:-}" ]; then
+    WORKTREE_COLLAPSE_REASON="caller_keeps"; return 0
+  fi
+  # 1. the caller pinned an explicit retention (--keep-worktree flag, not the internally
+  #    set KEEP, which the detached child always carries).
+  if [ -n "${RETENTION_OWNER:-}" ] || [ "${KEEP_FLAG_EXPLICIT:-0}" = "1" ]; then
+    WORKTREE_COLLAPSE_REASON="caller_keeps"; return 0
+  fi
+  # 1b. lane-pipe legacy mode: the pipe's own closeout (pipe4) owns this tree end to end;
+  # the rail never folds a tree a lane-pipe caller still drives.
+  if [ -n "${LANE_PIPE_CONFIG:-}" ]; then
+    WORKTREE_COLLAPSE_REASON="caller_keeps"; return 0
+  fi
+  # 2. the commit must stay reachable from some ref, or a later expand could miss blobs.
+  if [ -z "$(git -C "$wt" for-each-ref --contains "$OUTCOME_COMMIT" 2>/dev/null)" ]; then
+    WORKTREE_COLLAPSE_REASON="commit_unreferenced"; return 0
+  fi
+  # 3. the tree state must be the reported commit.
+  [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)" = "$OUTCOME_COMMIT" ] \
+    || { WORKTREE_COLLAPSE_REASON="head_mismatch"; return 0; }
+  # 4. release OUR lifetime lock first (a same-process probe on a lock we hold would
+  #    answer live), then ask the reaper's probes: anyone live or unanswerable keeps
+  #    the tree. The probe fd stays held for the whole collapse and closes at the end.
+  #    Closed means closed: clear the variable, or a stale fd number recycled by a later
+  #    redirect gets closed by a repeat close (the probe fd among them).
+  if [ -n "${WT_LOCK_FD:-}" ]; then
+    eval "exec ${WT_LOCK_FD}>&-" 2>/dev/null || true
+    WT_LOCK_FD=""
+  fi
+  local live_rc=0 probe_fd=""
+  _wt_is_live "$wt"; live_rc=$?
+  probe_fd="${_WT_PROBE_FD:-}"
+  if [ "$live_rc" -ne 0 ]; then
+    [ -n "$probe_fd" ] && { eval "exec ${probe_fd}>&-" 2>/dev/null || true; }
+    WORKTREE_COLLAPSE_REASON="live"; return 0
+  fi
+  local wt_branch; wt_branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+  if ! _wt_check_live_or_log_skip "dispatch-hetero.sh" "$wt" "$wt_branch" "worktree_collapse" "held_by_us"; then
+    [ -n "$probe_fd" ] && { eval "exec ${probe_fd}>&-" 2>/dev/null || true; }
+    WORKTREE_COLLAPSE_REASON="live"; return 0
+  fi
+  # 5. fold. The module is fail-soft; its reason token becomes ours verbatim.
+  local out rc=0 parsed
+  out="$(node "$SELF_DIR/lib/worktree-collapse.js" collapse "$wt" --keep-file "$WT_COLLAPSE_KEEP_FILE" 2>/dev/null)" || rc=$?
+  [ -n "$probe_fd" ] && { eval "exec ${probe_fd}>&-" 2>/dev/null || true; }
+  parsed="$(printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{let o=null;try{o=JSON.parse(s)}catch{};if(o&&typeof o==="object"&&o.ok){process.stdout.write("1 "+String(o.reason||"error"))}else{process.stdout.write("0 "+String(o&&o.reason||"error"))}})')"
+  local ok_flag="${parsed%% *}" reason="${parsed#* }"
+  if [ "$ok_flag" = "1" ] && [ "$reason" = "collapsed" ]; then
+    WORKTREE_COLLAPSED=1
+    WORKTREE_COLLAPSE_REASON="collapsed"
+    WORKTREE_COLLAPSE_MANIFEST_JSON="\"collapsed\""
+    printf 'dispatch-hetero: worktree collapsed to skip-worktree bits; restore with: node %s/lib/worktree-collapse.js expand %s\n' \
+      "$SELF_DIR" "$wt" >&"${HETERO_ORIG_STDERR:-2}"
+  elif [ "$reason" = "restore_failed" ]; then
+    WORKTREE_COLLAPSE_REASON="restore_failed"
+    WORKTREE_COLLAPSE_MANIFEST_JSON="\"restore_failed\""
+    printf 'dispatch-hetero: worktree collapse restore failed; restore with: node %s/lib/worktree-collapse.js expand %s\n' \
+      "$SELF_DIR" "$wt" >&"${HETERO_ORIG_STDERR:-2}"
+  else
+    WORKTREE_COLLAPSE_REASON="${reason:-error}"
+    WORKTREE_COLLAPSE_MANIFEST_JSON="\"${reason:-error}\""
+  fi
+  # Re-stamp the manifest so the two fields carry the settled values (same idiom as
+  # target_release_step's final write). Best effort only.
+  local mf="${MANIFEST_FILE:-}" mf_dir safe_id
+  if [ -z "$mf" ] && [ -n "${DISPATCH_RUN_ID:-}" ]; then
+    mf_dir="${MANIFEST_DIR_PATH:-${RUNS_DIR_ENSURED:-}}"
+    if [ -n "$mf_dir" ]; then
+      safe_id="$(printf '%s' "$DISPATCH_RUN_ID" | tr -c 'A-Za-z0-9._-' '-')"
+      mf="$mf_dir/${safe_id}.manifest.json"
+    fi
+  fi
+  if [ -n "$mf" ] && [ -f "$mf" ]; then write_manifest >/dev/null 2>&1 || true; fi
+  return 0
+}
+
 fleet_relay_step() {
   local seam="${FLEET_RELAY_STEP:-}"
   [ -n "$seam" ] || return 0
@@ -3059,7 +3173,10 @@ fleet_relay_step() {
     unset FLEET_SEAT FLEET_MEMBER FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS \
       CLAUDE_SESSION_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID \
       AUTOPILOT_CHILD_SESSION_ID CHILD_SESSION_ID
-    exec setsid env -u FLEET_RELAY_STEP timeout 60 "$seam" "$ticket" </dev/null >>"$log" 2>&1
+    # The relay seam ends up spawning fleet (production seam wraps the CLI): close this
+    # process's lifecycle-lock descriptors in the child's copy so the detached relay can
+    # never hold the worktree lifetime lock after the dispatch exits.
+    _fleet_run_nolock setsid env -u FLEET_RELAY_STEP timeout 60 "$seam" "$ticket" </dev/null >>"$log" 2>&1
   ) &
   disown 2>/dev/null || true
   return 0
@@ -3424,6 +3541,7 @@ emit() { # status commit files ins del worktree error
   fi
   local commit_json="null" wt_json="null" err_json="null" orphan_json="null"
   local provider_session_json="null" provider_reused_json="false" worktree_reused_json="false"
+  local worktree_collapsed_json="false" worktree_collapse_reason_json="null"
   local retention_lease_json="null"
   [ -n "${2:-}" ] && commit_json="\"$2\""
   [ -n "${6:-}" ] && wt_json="\"$(_flat_json_escape "$6")\""
@@ -3433,6 +3551,9 @@ emit() { # status commit files ins del worktree error
     && provider_session_json="\"$(_flat_json_escape "$PROVIDER_SESSION_ID")\""
   [ "${PROVIDER_SESSION_REUSED:-0}" -eq 1 ] && provider_reused_json="true"
   [ "${WORKTREE_REUSED:-0}" -eq 1 ] && worktree_reused_json="true"
+  [ "${WORKTREE_COLLAPSED:-0}" = "1" ] && worktree_collapsed_json="true"
+  [ -n "${WORKTREE_COLLAPSE_REASON:-}" ] \
+    && worktree_collapse_reason_json="\"$(_flat_json_escape "$WORKTREE_COLLAPSE_REASON")\""
   if [ -n "${RETENTION_OWNER:-}" ] \
     && [[ "${RETENTION_REASON_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] \
     && [[ "${RETENTION_EXPIRES_AT:-}" =~ ^[1-9][0-9]*$ ]]; then
@@ -3754,7 +3875,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -7189,7 +7310,7 @@ write_manifest() {
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
       "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}" \
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
-      "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}" > "$tmp"
+      "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}" > "$tmp"
   } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   if [ -n "${ENGINE_PREFLIGHT_JSON:-}" ]; then
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.engine_preflight=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$ENGINE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
@@ -7383,7 +7504,7 @@ while [ $# -gt 0 ]; do
       GATE_HOST="$2"; shift 2 ;;
     --reclaim) RECLAIM=1; shift ;;
     --conformance-intent) CONFORMANCE_INTENT_FILE="${2:-}"; shift 2 ;;
-    --keep-worktree) KEEP=1; shift ;;
+    --keep-worktree) KEEP=1; KEEP_FLAG_EXPLICIT=1; shift ;;
     --sibling-ref-prefix)
       case "${2:-}" in
         refs/heads/) die_precondition "--sibling-ref-prefix refs/heads/ would exempt every branch; name the namespace" ;;
@@ -8818,7 +8939,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
     # 86400 s TTL: a backstop for a killed process (the release in cleanup is the norm). It
     # must outlive the longest lane (the local hard timeout defaults to 4 h), and it bounds
     # how long a leaked name blocks a refill.
-    _digest_out="$(timeout 20 "$_digest_fleet" lock acquire "digest:${FLEET_TASK_RESOLVED}" --ttl 86400 2>/dev/null)"
+    _digest_out="$(_fleet_run_nolock timeout 20 "$_digest_fleet" lock acquire "digest:${FLEET_TASK_RESOLVED}" --ttl 86400 2>/dev/null)"
     case "$_digest_out" in
       "acquired:"*)
         DIGEST_LOCK_NAME="digest:${FLEET_TASK_RESOLVED}"
@@ -10534,12 +10655,12 @@ prefetch_ticket_into_prompt() {
   fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
   command -v "$fleet_bin" >/dev/null 2>&1 || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (${fleet_bin} is not on PATH); hint: put the fleet CLI on PATH (or point AUTOPILOT_FLEET_BIN at it) — the rail reads the ticket outside the worker sandbox before dispatch"
   local out rc done_out done_rc
-  out="$(timeout 20 "$fleet_bin" task show "$task")"
+  out="$(_fleet_run_nolock timeout 20 "$fleet_bin" task show "$task")"
   rc=$?
   [ "$rc" -eq 0 ] || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (fleet task show ${task} exited ${rc}); hint: check the ticket is open and the courier is reachable (fleet task show ${task}), then rerun"
   # done_when is an optional second read: a fleet without the subcommand must not block the
   # dispatch (the task text alone is the ticket), so only a success is appended.
-  done_out="$(timeout 20 "$fleet_bin" task done-when "$task" show 2>/dev/null)"
+  done_out="$(_fleet_run_nolock timeout 20 "$fleet_bin" task done-when "$task" show 2>/dev/null)"
   done_rc=$?
   CODEX_TICKET_PREFETCH_FILE="$(mktemp -t 'dispatch-hetero-codex-ticket-XX''XX''XX')" \
     || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (could not create the prompt temp); hint: free space in TMPDIR and rerun"
@@ -11313,7 +11434,7 @@ resolve_ctl_host_detection() {
     printf '%s\n' "dispatch-hetero: warn: fleet CLI (${bin}) not found; cannot ask which host this is — treating this host as non-ctl and running gates locally" >&2
     return 0
   fi
-  out="$(timeout 5 "$bin" whoami --json 2>/dev/null)" || rc=$?
+  out="$(_fleet_run_nolock timeout 5 "$bin" whoami --json 2>/dev/null)" || rc=$?
   if [ "$rc" -eq 0 ] && courier="$(_ctl_courier_from_whoami "$out")"; then
     CTL_HOST_DETECTION_DONE=1
     CTL_HOST_SOURCE="fleet"
@@ -14295,6 +14416,12 @@ NODE
   wt_record_gitfile_from_registry "$WT" \
     || die_precondition "retained worktree is not registered with a gitdir pointing at it"
   wt_gitfile_check || die_precondition "retained worktree refused: $WT_GITFILE_ERROR"
+  # Folded-worktree restore (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG): a retained tree may be
+  # collapsed (skip-worktree bits, working files deleted). Expand BEFORE any content read —
+  # the HEAD/branch/status checks below pass silently on a collapsed tree (it reports
+  # clean), and the worker would run in a tree with nothing on disk.
+  _wt_expand_out="$(node "$SELF_DIR/lib/worktree-collapse.js" expand "$WT" 2>/dev/null)" \
+    || die_precondition "retained worktree expand failed: $WT ($(printf '%s' "$_wt_expand_out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{let o=null;try{o=JSON.parse(s)}catch{};process.stdout.write(o&&o.reason?o.reason:"error")})'))"
   [ "$(_wt_git symbolic-ref --quiet --short HEAD 2>/dev/null || true)" = "$BRANCH" ] \
     || die_precondition "retained worktree branch does not match --branch"
   [ "$(_wt_git rev-parse HEAD 2>/dev/null || true)" = "$BASE_SHA" ] \
@@ -19564,7 +19691,7 @@ classify_outcome() {
     if [ "$OUTCOME_STATUS" = "boundary_rejected" ] && [ "${HANDS_BOUNDARY_CODE:-}" = "main_checkout_mutated" ]; then
       __ret_reason="main_checkout_mutated"
     elif [ "$OUTCOME_STATUS" = "committed" ]; then
-      if [ "${IN_DETACHED_CHILD:-0}" = "1" ]; then __ret_reason="detach_keep"; else __ret_reason="reap_failed"; fi
+      if [ "${IN_DETACHED_CHILD:-0}" = "1" ]; then __ret_reason="detach_keep"; else __ret_reason="kept_committed"; fi
     fi
     _wt_record_retention "$WT" "$__ret_reason" || true
   fi
@@ -19797,6 +19924,12 @@ heartbeat_loop() {
   # held across the child's closeout and the after-run hook (MUST-FIX detached-ticket-fd).
   [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
   [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+  # Same class for the worktree lifetime lock: the heartbeat and its sleeps outlive the
+  # collapse-side close, so their copies would keep the flock answerable as "live" and
+  # the fold would never happen in the ledger path. Dropping it here is safe: the child
+  # itself holds the same open file description until collapse_worktree_after_release.
+  [ -z "${WT_LOCK_FD:-}" ] || { exec {WT_LOCK_FD}>&-; } 2>/dev/null || true
+  WT_LOCK_FD=""
   while :; do
     # Stop once the detached child that owns this beat is gone (killed, or a test that
     # tore it down): otherwise the loop is reparented to pid 1 and beats forever
@@ -19930,6 +20063,10 @@ detached_main() {
       fi
     fi
   fi
+  # Worktree collapse (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG): the target-release sweep
+  # has read the tree, the result is settled — fold the released worktree before the
+  # result JSON is written. Fail-soft; never changes this function's outcome.
+  collapse_worktree_after_release || true
   local json; json="$(emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR")"
   # usage is parsed by emit(); re-stamp the manifest with it (finalize ran before the parse).
   manifest_stamp_usage "$OUTCOME_STATUS"
@@ -20007,7 +20144,7 @@ dispatch_detached_run() {
   rm -f "$RESULT_FILE" "$EXIT_FILE"
   local state_file; state_file="$(mktemp -t hetero-detach-state-XXXXXX)"
   {
-  declare -p SPARSE_EXCLUDED_JSON MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
+  declare -p SPARSE_EXCLUDED_JSON MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
       WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
@@ -20135,6 +20272,10 @@ dispatch_detached_run() {
     # The registry helpers the closeout calls from inside the detached child (all defined before
     # the state file is written; a missing name degrades the closeout to "command not found" and
     # the fail-open line, so they must cross like the rest).
+    # Worktree collapse: the collapse function crosses via declare -f above, and its
+    # keep-list path must cross with it — under set -u an unbound name kills the fold
+    # mid-flight (the tree then never collapses in the detached child).
+    declare -p WT_COLLAPSE_KEEP_FILE 2>/dev/null || true
     declare -f _wt_reg_cli _wt_reg_probe _wt_reg_create _wt_reg_activate _wt_reg_record_existing _wt_reg_closeout 2>/dev/null || true
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
@@ -20146,7 +20287,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_release _resume_on_timeout_eligible 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_release _resume_on_timeout_eligible collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
   } > "$state_file.tmp"
     # TEST-ONLY negative-control seam (applied ONLY here, honoured ONLY with
     # AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 — the BL-0099 guard above drops it otherwise):
@@ -20194,7 +20335,10 @@ dispatch_detached_run() {
   # of the parent — which skips the parent's own cleanup below — cannot leak it.
   # Preserve WT_LOCK_FD across setsid/execve via POSIX fd 9, then re-dup to a CLOEXEC shell fd
   # inside detached_main's shell so the lifetime flock stays held until detached_main exits
-  # without leaking into worker subprocesses.
+  # without leaking into worker subprocesses. The state file's WT_LOCK_FD number is dead in
+  # the child (only fd 9 crosses): close it right after source so the value can never alias
+  # the fd the re-dup allocates, and the child's WT_LOCK_FD always names an fd it owns —
+  # the collapse-side close is then the real last holder and the fold can probe live.
   #
   # The child inherits the per-ticket flock and, via the state file, the descriptor
   # number. Cleanup ownership transfers to the child: digest lock and holder metadata
@@ -20206,7 +20350,7 @@ dispatch_detached_run() {
   # read out of the lock file (MUST-FIX foreign-holder-exemption).
   DETACH_PARENT_PID="$$"
   if [ -n "${WT_LOCK_FD:-}" ]; then
-    DETACH_PARENT_PID="$DETACH_PARENT_PID" setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; exec {_wt_detached_fd}>&9 && exec 9>&- && WT_LOCK_FD="$_wt_detached_fd"; rm -f "$1"; detached_main' bash "$state_file" 9>&"$WT_LOCK_FD" >/dev/null 2>&1 &
+    DETACH_PARENT_PID="$DETACH_PARENT_PID" setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; exec {WT_LOCK_FD}>&-; exec {_wt_detached_fd}>&9 && exec 9>&- && WT_LOCK_FD="$_wt_detached_fd"; rm -f "$1"; detached_main' bash "$state_file" 9>&"$WT_LOCK_FD" >/dev/null 2>&1 &
   else
     DETACH_PARENT_PID="$DETACH_PARENT_PID" setsid bash -c '[ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-; unset HETERO_ORIG_STDERR; IN_DETACHED_CHILD=1; source "$1"; rm -f "$1"; detached_main' bash "$state_file" >/dev/null 2>&1 &
   fi
@@ -20233,6 +20377,11 @@ dispatch_detached_run() {
   _ticket_lock_fd=""
   _ticket_meta_fd=""
   _ticket_lock_owner_pid=""
+  # Same for the worktree lifetime lock: the child re-dup'd fd 9 into its own
+  # WT_LOCK_FD, sharing this open file description. The parent closes only its own
+  # copy after spawn so the child's later close (collapse_worktree_after_release)
+  # is the last holder and actually drops the flock before the live probe.
+  [ -z "${WT_LOCK_FD:-}" ] || { exec {WT_LOCK_FD}>&-; } 2>/dev/null || true
   # Digest ownership crossed in the state file. cleanup() calls _digest_lock_release
   # independently of the ticket fds, so a supervisor interrupt during wait would
   # otherwise drop the fleet lock while the worker is still running (MUST-FIX
@@ -20493,6 +20642,10 @@ if [ "$OUTCOME_STATUS" = "committed" ]; then
     fi
   fi
 fi
+# Inline mirror of the detached flow: the target-release sweep reads the tree one last
+# time, then the released worktree is folded (fail-soft) BEFORE the result JSON is out.
+target_release_step || true
+collapse_worktree_after_release || true
 emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
 # Lane hook (plan 2026-12-18-lane-launch.md): persist the final result JSON the hook receives,
 # AFTER the emit and the branch sync are final. The hook itself runs in cleanup() on the exit

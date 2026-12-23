@@ -5296,6 +5296,54 @@
       "summary": "Lease lifetime requested from the local gateway; the dispatcher heartbeats every TTL/3 seconds. Intended for gateway tuning and tests."
     },
     {
+      "name": "AUTOPILOT_LOCAL_BUSY_NEXT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT",
+        "AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT"
+      ],
+      "note": "Space-separated runner/model rungs the local-busy chain already tried, carried across the re-exec onto the next candidate so each engine runs at most once."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_LOCAL_BUSY_NEXT",
+        "AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT"
+      ],
+      "note": "Carries the caller's effort across the local-busy chain re-exec; cursor rejects --effort default on argv, so the value travels only through this variable."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_LOCAL_BUSY_NEXT",
+        "AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT"
+      ],
+      "note": "The ORIGINAL call's own --effort (empty when the user gave none), captured at the first chain hop and carried verbatim; in-chain candidate evaluation falls back to the roster effort, then the engine default, instead of reading the hop's own --effort as a user choice."
+    },
+    {
       "name": "AUTOPILOT_LOCAL_SLOTS_CMD",
       "kind": "env",
       "audience": "user",

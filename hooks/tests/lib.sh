@@ -198,8 +198,69 @@ __TEST_ORIG_TMPDIR="${TMPDIR:-/tmp}"
 # failures (a fake CLI "not found", a registry "no such resource", a mutant "cannot copy") and
 # never names the real cause. Recover through the repo's big-scratch resolver the way
 # post-merge-suite.sh does (big-tmp.js, then $TMPDIR), and die loudly only when both fail.
+# Test root: every test-produced directory lives under
+# ${TMPDIR:-/tmp}/autopilot-tests-<uid>/ (0700, created once per user, never
+# removed by lib.sh). Each run gets its own short-named run dir under it;
+# cleanup deletes ONLY the run dir it created, and only when the path is
+# verified to sit strictly under the root. See test-root-layout.test.sh.
+# Registry: scripts/lib/tmp-residue-registry.json (autopilot-tests-*) —
+# the reaper never deletes the root itself, but descends one level into
+# it and lock-gates each run-* child the same way as first-layer entries:
+# a free, aged .autopilot-live.lock means dead and reaps; a held lock, a
+# missing lock, or a fresh lock is skipped. A SIGKILLed run's children
+# are therefore auto-recovered once their lock ages out; cleanup_test_tmp
+# still removes only its own run on normal exit.
+# The short run basename keeps AF_UNIX sockets under 100 chars even when
+# TMPDIR is a long /fast/... path.
+autopilot_test_root() {
+  # Pinned at allocation time (AUTOPILOT_TEST_ROOT): lib.sh exports
+  # TMPDIR="$HOOK_TMPDIR" below, so deriving from $TMPDIR on every call
+  # would move the root under TEST_TMP itself.
+  if [ -n "${AUTOPILOT_TEST_ROOT:-}" ]; then
+    printf '%s' "$AUTOPILOT_TEST_ROOT"
+  else
+    printf '%s/autopilot-tests-%s' "${TMPDIR:-/tmp}" "$(id -u)"
+  fi
+}
+# alloc_run_tmp <prefix>: allocate a short run dir under the test root and
+# print its path. On success, umask guarantees 0700 via mktemp.
+alloc_run_tmp() {
+  local root
+  root="$(autopilot_test_root)"
+  mkdir -p "$root" 2>/dev/null && chmod 700 "$root" 2>/dev/null || true
+  mktemp -d "$root/run-${1:-test}-XXXXXX"
+}
+# rm_run_tmp <path>: delete ONLY <path> when it is strictly under the test
+# root and a real directory (not a symlink). Prints a reason and returns 1
+# otherwise; never touches the root itself or another run.
+rm_run_tmp() {
+  local path="${1:-}" root real base
+  if [ -z "$path" ]; then echo "rm_run_tmp: path is empty" >&2; return 1; fi
+  # Strip trailing slashes before the symlink check: [ -L "$path/" ] follows
+  # the link and reports false, so a trailing-slash symlink would slip past
+  # and realpath would resolve to the target.
+  while [ "${#path}" -gt 1 ] && [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+  if [ -L "$path" ]; then echo "rm_run_tmp: refusing symlink: $path" >&2; return 1; fi
+  if [ ! -d "$path" ]; then echo "rm_run_tmp: not a directory: $path" >&2; return 1; fi
+  root="$(autopilot_test_root)"
+  real="$(realpath "$path" 2>/dev/null)" || { echo "rm_run_tmp: realpath failed for $path" >&2; return 1; }
+  base="$(realpath "$root" 2>/dev/null)" || { echo "rm_run_tmp: realpath failed for root $root" >&2; return 1; }
+  case "$real" in
+    "$base"/*) ;;
+    *) echo "rm_run_tmp: refusing to delete outside the test root: $path (root: $base)" >&2; return 1 ;;
+  esac
+  if [ "$real" = "$base" ]; then echo "rm_run_tmp: refusing to delete the test root itself: $path" >&2; return 1; fi
+  chmod -R u+w "$real" 2>/dev/null || true
+  rm -rf -- "$real"
+}
 __test_alloc_tmp() { # <template-basename> -> absolute dir on stdout, "" when every root failed
   local base="$1" root candidate
+  # Preferred: the recognised test root. A run dir named after the test
+  # keeps the reaper's lock-gated patterns matching, and the short `run-`
+  # prefix is what TEST_SHORT_TMP is built from below.
+  if candidate="$(alloc_run_tmp "test-$base" 2>/dev/null)"; then
+    [ -n "$candidate" ] && [ -d "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+  fi
   for root in "$__TEST_ORIG_TMPDIR" "$__TEST_BIG_TMP" "${TMPDIR:-}" /tmp "$__LIB_REPO_ROOT"; do
     [ -n "$root" ] || continue
     candidate="$(mktemp -d "$root/$base-XXXXXX" 2>/dev/null)" || continue
@@ -213,6 +274,18 @@ __test_alloc_tmp() { # <template-basename> -> absolute dir on stdout, "" when ev
 # is relative when a suite sources lib.sh by a relative path, and a relative resolver path would
 # make the lookup fail from the wrong directory.
 __TEST_BIG_TMP="$(node "$__LIB_REPO_ROOT/scripts/lib/big-tmp.js" 2>/dev/null)" || __TEST_BIG_TMP=""
+# Pin the test root BEFORE the first allocation (TMPDIR is re-pointed below).
+# Base: ${TMPDIR:-/tmp} when writable, else the big-scratch disk — a read-only
+# /tmp must not strand every run on the fallback roots.
+AUTOPILOT_TEST_ROOT=""
+for __tr_base in "${TMPDIR:-/tmp}" "$__TEST_BIG_TMP" /tmp; do
+  [ -n "$__tr_base" ] && [ -w "$__tr_base" ] || continue
+  AUTOPILOT_TEST_ROOT="$__tr_base/autopilot-tests-$(id -u)"
+  break
+done
+[ -n "$AUTOPILOT_TEST_ROOT" ] || AUTOPILOT_TEST_ROOT="/tmp/autopilot-tests-$(id -u)"
+export AUTOPILOT_TEST_ROOT
+unset __tr_base
 TEST_TMP="$(__test_alloc_tmp "autopilot-test-${TEST_NAME}")" || TEST_TMP=""
 if [ -z "$TEST_TMP" ]; then
   echo "lib.sh: FATAL: cannot allocate the per-test sandbox under any candidate root." >&2
@@ -220,6 +293,12 @@ if [ -z "$TEST_TMP" ]; then
   echo "lib.sh:        every sandbox path derives from TEST_TMP; set AUTOPILOT_BIG_TMP or TMPDIR to a writable directory." >&2
   exit 1
 fi
+# TEST_ROOT / TEST_RUN: the recognised root and this run's dir. TEST_TMP is
+# the run dir (under the root in the normal case; the fallback roots above
+# only apply when the root is unwritable).
+TEST_ROOT="$(autopilot_test_root)"
+TEST_RUN="$TEST_TMP"
+export TEST_ROOT TEST_RUN
 # A suite must never reach the real fleet courier (a card notice / decision answer once went to the PM for real). Every suite gets a
 # sentinel `fleet` first on PATH and no inherited fleet identity; a suite with its own stub sets AUTOPILOT_FLEET_BIN/FLEET_BIN after this line.
 # Any send/dispatch that lands on the sentinel is recorded and fails finalize_test.
@@ -577,8 +656,34 @@ fi
 # after a kill -9. Allocated under the original TMPDIR when that is short, else /tmp.
 # Best-effort like the sidecar above: on failure TEST_SHORT_TMP stays empty.
 __TEST_SHORT_BASE="${__TEST_ORIG_TMPDIR:-/tmp}"
-[ "${#__TEST_SHORT_BASE}" -le 24 ] || __TEST_SHORT_BASE=/tmp
-TEST_SHORT_TMP="$(mktemp -d "$__TEST_SHORT_BASE/apt.XXXXXX" 2>/dev/null)" || TEST_SHORT_TMP=""
+[ "${#__TEST_SHORT_BASE}" -le 24 ] && [ -w "$__TEST_SHORT_BASE" ] || __TEST_SHORT_BASE=/tmp
+[ -w "$__TEST_SHORT_BASE" ] || __TEST_SHORT_BASE=/dev/shm
+# Prefer a short run dir under the test root (keeps the `apt.*` lock-gated
+# prefix); fall back to the short base above when the root is unwritable or
+# too long. "Test root + /run-apt-XXXXXX" must fit in 40 chars: longer roots
+# push sockets toward the 108-byte sun_path cap and listen() fails EINVAL.
+__TEST_SHORT_ROOT_PATH="$(autopilot_test_root)"
+__TEST_SHORT_ROOT_LEN=$((${#__TEST_SHORT_ROOT_PATH} + 15))
+TEST_SHORT_TMP=""
+if [ "$__TEST_SHORT_ROOT_LEN" -le 40 ]; then
+  TEST_SHORT_TMP="$(alloc_run_tmp apt 2>/dev/null)" || TEST_SHORT_TMP=""
+fi
+if [ -n "$TEST_SHORT_TMP" ]; then
+  case "$(realpath -m -- "$TEST_SHORT_TMP" 2>/dev/null)" in
+    "$(realpath -m -- "$(autopilot_test_root)" 2>/dev/null)"/*) ;;
+    *) TEST_SHORT_TMP="" ;;
+  esac
+fi
+# Fallback dir (short base): outside the test root, so rm_run_tmp refuses it.
+# Record the exact mktemp path so cleanup deletes only that one dir.
+__TEST_SHORT_FALLBACK=""
+[ -n "$TEST_SHORT_TMP" ] || TEST_SHORT_TMP="$(mktemp -d "$__TEST_SHORT_BASE/apt.XXXXXX" 2>/dev/null)" || TEST_SHORT_TMP=""
+if [ -n "$TEST_SHORT_TMP" ]; then
+  case "$(realpath -m -- "$TEST_SHORT_TMP" 2>/dev/null)" in
+    "$(realpath -m -- "$(autopilot_test_root)" 2>/dev/null)"/*) ;;
+    *) __TEST_SHORT_FALLBACK="$TEST_SHORT_TMP" ;;
+  esac
+fi
 __TEST_SHORT_LOCK_FD=""
 if [ -n "$TEST_SHORT_TMP" ]; then
   if { exec {__TEST_SHORT_LOCK_FD}>>"$TEST_SHORT_TMP/.autopilot-live.lock"; } 2>/dev/null; then
@@ -611,10 +716,30 @@ cleanup_test_tmp() {
   if [ -n "$__TEST_SHORT_LOCK_FD" ]; then
     { exec {__TEST_SHORT_LOCK_FD}>&-; } 2>/dev/null || true
   fi
-  [ -n "$TEST_SHORT_TMP" ] && { chmod -R u+w "$TEST_SHORT_TMP" 2>/dev/null; rm -rf "$TEST_SHORT_TMP"; }
+  # TEST_SHORT_TMP under the test root goes through the guarded rm. A
+  # short-base fallback dir lives outside the root, so rm_run_tmp refuses
+  # it; delete only the exact path recorded at allocation, and only if it
+  # is still that same real directory (empty / symlink / changed: keep).
+  if [ -n "${__TEST_SHORT_FALLBACK:-}" ] && [ "$__TEST_SHORT_FALLBACK" = "$TEST_SHORT_TMP" ]; then
+    if [ -n "$__TEST_SHORT_FALLBACK" ] && [ ! -L "$__TEST_SHORT_FALLBACK" ] && [ -d "$__TEST_SHORT_FALLBACK" ] \
+       && [ "$(realpath -m -- "$__TEST_SHORT_FALLBACK" 2>/dev/null)" = "$(realpath -m -- "$TEST_SHORT_TMP" 2>/dev/null)" ]; then
+      chmod -R u+w "$__TEST_SHORT_FALLBACK" 2>/dev/null || true
+      rm -rf -- "$__TEST_SHORT_FALLBACK"
+    fi
+  elif [ -n "$TEST_SHORT_TMP" ]; then
+    rm_run_tmp "$TEST_SHORT_TMP" || true
+  fi
   [ -n "$__TEST_OWN_LIVE_DIR" ] && rm -rf "$__TEST_OWN_LIVE_DIR"
-  chmod -R u+w "$TEST_TMP" 2>/dev/null || true
-  rm -rf "$TEST_TMP"
+  # TEST_TMP under the test root goes through the guarded rm only (never
+  # fall back to an unguarded delete of a root child). A fallback-root
+  # TEST_TMP is this process's own mktemp dir and is removed plainly.
+  case "$(realpath -m -- "$TEST_TMP" 2>/dev/null)" in
+    "$(realpath -m -- "$(autopilot_test_root)" 2>/dev/null)"/*)
+      rm_run_tmp "$TEST_TMP" || true ;;
+    *)
+      chmod -R u+w "$TEST_TMP" 2>/dev/null || true
+      rm -rf "$TEST_TMP" ;;
+  esac
 }
 # Worktree parent pin: resolve-repo-placement.js defaults to /fast/<user>/hetero-wt, so a suite that sandboxes the repo but
 # not this parent littered the real host root (4990 dirs). Default it under TEST_TMP; the resolver fails when a test marker is

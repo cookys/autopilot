@@ -15,7 +15,10 @@ REAPER="$REPO_ROOT/hooks/tests/lib/suite-residue-reap.sh"
 
 # Print the reaper's _SRR_PATTERNS, one per line, sorted (reads the file the way the gate will).
 reaper_patterns() {
-  bash -c 'source "$1" >/dev/null 2>&1; printf "%s\n" "${_SRR_PATTERNS[@]}"' _ "$1" | sort
+  # LC_ALL=C: the default collation sorts `autopilot-tests-*` before
+  # `autopilot-test-snapshot.*`, unlike JS Array.sort (code-unit order) —
+  # parity must compare the same set, not two collations.
+  bash -c 'source "$1" >/dev/null 2>&1; printf "%s\n" "${_SRR_PATTERNS[@]}"' _ "$1" | LC_ALL=C sort
 }
 registry_lockgated() {
   node -e '

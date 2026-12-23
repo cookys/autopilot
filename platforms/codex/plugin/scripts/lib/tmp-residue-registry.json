@@ -538,6 +538,13 @@
    "reason": "test scratch reaped only under lock/min-age gates"
   },
   {
+   "pattern": "autopilot-tests-*",
+   "kind": "test-lockgated",
+   "owner": "hooks/tests/lib.sh",
+   "retention_days": null,
+   "reason": "shared test root (${TMPDIR:-/tmp}/autopilot-tests-<uid>, 0700); each run owns only its run-* child and removes it via rm_run_tmp on normal exit, holding a .autopilot-live.lock in the run dir for its lifetime — the reaper never deletes the root itself, but descends one level and reaps a run-* child only under the same lock/min-age gates as first-layer entries, so a SIGKILLed run's children are auto-recovered once their lock ages out"
+  },
+  {
    "pattern": "adopt-qd-*",
    "kind": "scratch",
    "owner": "scripts/adopt-qualification-defaults.js",

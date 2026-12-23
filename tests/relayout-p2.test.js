@@ -7,10 +7,11 @@ const path = require('node:path');
 const { spawnSync, execFileSync } = require('node:child_process');
 
 const TOOL = path.resolve(process.env.RELAYOUT_P2_JS || path.join(__dirname, '../tools/migrate/relayout-p2.js'));
+const { testRunDir } = require('./helpers/test-root');
 const KEEP_FILE = 'docs/projects/_archive/2026/08/2026-08-04-platform-capability-trigger-activation/evidence/platform-capabilities.json';
 
 function fixture(extra = []) {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rp2-'));
+  const d = testRunDir('rp2-');
   const files = ['evidence/2026-10-01-x/a.json', 'evidence/2026-10-01-x/sub/b.log',
     'docs/plans/_archive/2026/08/evidence/2026-08-16-y/c.md', 'docs/projects/_archive/2026/08/2026-08-04-z/evidence/d.json',
     KEEP_FILE, 'docs/plans/2026-10-01-x.md', 'README.md', ...extra];

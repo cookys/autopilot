@@ -10,9 +10,10 @@ const path = require('node:path');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'dispatch-plan-review.js');
+const { testRunDir } = require('./helpers/test-root');
 
 function makeSandbox() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dpr-panel-change-'));
+  const root = testRunDir('dpr-panel-change-');
   const home = path.join(root, 'home');
   const repo = path.join(root, 'repo');
   const stateDir = path.join(root, 'state');

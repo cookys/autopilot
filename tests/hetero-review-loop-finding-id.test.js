@@ -9,9 +9,10 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const LOOP_SCRIPT = path.join(__dirname, '..', 'scripts', 'hetero-review-loop.js');
+const { testRunDir } = require('./helpers/test-root');
 
 function withTempWorkspace(fn) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hetero-finding-id-'));
+  const root = testRunDir('hetero-finding-id-');
   const repoDir = path.join(root, 'repo');
   const homeDir = path.join(root, 'home');
   const stateDir = path.join(root, 'state');

@@ -221,8 +221,10 @@ _SRR_PATTERNS=(
   'autopilot-l1-unit.*'
   'autopilot-managed-codex-home-*'
   'apl1.*'
+  'autopilot-tests-*'
   'apt.*'
 )
+# 'apt.*' 要留在最後，自我測試用它定位。
 
 # _srr_pattern_match <basename> → 0 if basename matches one of the fixed patterns.
 _srr_pattern_match() {
@@ -279,6 +281,154 @@ _srr_other_live_run() {
   return "$found_live"
 }
 
+# _srr_reap_lock_gated <entry> <dry_run>
+# The ONE lock-gated decision used for every entry that carries (or may
+# carry) a lock: first-layer entries AND run-* children of an
+# autopilot-tests-<uid> root. Probes the worktree lock first, then the
+# generic .autopilot-live.lock; no lock file at all is an unknown and is
+# never reaped. A free lock is only proof of death once it is at least
+# AUTOPILOT_SUITE_REAP_MIN_AGE old (open->flock TOCTOU window). Updates the
+# caller's counters (reaped / skipped_live / skipped_unknown /
+# skipped_lock_unsupported / errors) via dynamic scoping; always returns 0.
+# A hetero-* entry additionally gets the live-process-cwd check and the
+# `git worktree remove --force` path; a non-hetero entry (every run-* child)
+# is a plain rm -rf with no marker/git handling.
+_srr_reap_lock_gated() {
+  local entry="$1" dry_run="${2:-0}"
+  local marker="$entry/.autopilot-worktree"
+  local lock="$entry/.autopilot-worktree.lock"
+  local live_lock="$entry/.autopilot-live.lock"
+  local base is_hetero=1 probed_lock="" probe_fd="" live_rc
+  base="$(basename -- "$entry")"
+  case "$base" in hetero-*) is_hetero=0 ;; *) is_hetero=1 ;; esac
+
+  if [ -e "$lock" ]; then
+    _wt_is_live "$entry"
+    live_rc=$?
+    probe_fd="${_WT_PROBE_FD:-}"
+    probed_lock="$lock"
+  elif [ -e "$live_lock" ]; then
+    _srr_probe_generic_lock "$live_lock"
+    live_rc=$?
+    probe_fd="${_SRR_PROBE_FD:-}"
+    probed_lock="$live_lock"
+  else
+    # No lock file at all: an unknown never authorizes deletion. (For a
+    # hetero-* dir the owner may still be between mkdir and opening the
+    # lock; for a run-* child the owner crashed before creating its
+    # sidecar — either way there is no proof of death.)
+    skipped_unknown=$((skipped_unknown + 1))
+    return 0
+  fi
+
+  if [ "$live_rc" -eq 1 ]; then
+    skipped_live=$((skipped_live + 1))
+    return 0
+  elif [ "$live_rc" -eq 2 ]; then
+    skipped_lock_unsupported=$((skipped_lock_unsupported + 1))
+    return 0
+  fi
+  # live_rc == 0: flock -n succeeded — but that alone is NOT proof of
+  # death (finding suite-residue-reap-1): the true owner may still be
+  # between opening the lock file and calling flock on it. Require the
+  # lock file to also be old enough that it cannot still be in that
+  # open->flock gap before treating it as dead.
+  if ! _srr_lock_is_stale "$probed_lock"; then
+    skipped_unknown=$((skipped_unknown + 1))
+    if [ -n "$probe_fd" ]; then
+      { exec {probe_fd}>&-; } 2>/dev/null || true
+    fi
+    _WT_PROBE_FD=""
+    _SRR_PROBE_FD=""
+    return 0
+  fi
+  # live_rc == 0 and lock is stale: safe to reap unless a live process cwd sits inside.
+  if [ "$dry_run" -eq 0 ]; then
+    local srr_branch=""
+    if [ -f "$marker" ]; then
+      srr_branch="$(sed -n 's/^branch=//p' "$marker" 2>/dev/null | head -1)"
+    fi
+    if { [ "$is_hetero" -eq 0 ] || [ -f "$marker" ]; } \
+       && command -v _wt_check_live_or_log_skip >/dev/null 2>&1 \
+       && ! _wt_check_live_or_log_skip "suite-residue-reap.sh" "$entry" "$srr_branch" "live_process_cwd" "held_by_us"; then
+      skipped_live=$((skipped_live + 1))
+      if [ -n "$probe_fd" ]; then
+        { exec {probe_fd}>&-; } 2>/dev/null || true
+      fi
+      _WT_PROBE_FD=""
+      _SRR_PROBE_FD=""
+      return 0
+    fi
+    local did_remove=0
+    # finding suite-residue-reap-2: a raw `rm -rf` on a directory that
+    # is a REGISTERED git worktree of this repo leaves a dangling
+    # .git/worktrees/<name> admin entry behind (git never learns the
+    # working directory vanished). Prefer `git worktree remove --force`
+    # for those; fall back to rm -rf when git refuses (corrupt/partial
+    # worktree, or the path was never actually registered).
+    if [ "$is_hetero" -eq 0 ] \
+       && _wt_is_registered_path "$_SRR_REPO_ROOT" "$entry" >/dev/null 2>&1; then
+      if git -C "$_SRR_REPO_ROOT" worktree remove --force -- "$entry" >/dev/null 2>&1; then
+        did_remove=1
+        did_git_worktree_remove=1
+      fi
+    fi
+    if [ "$did_remove" -eq 0 ]; then
+      if rm -rf -- "$entry" 2>/dev/null; then
+        did_remove=1
+      else
+        errors+=("remove failed: $entry")
+      fi
+    fi
+    if { [ "$is_hetero" -eq 0 ] || [ -n "$srr_branch" ]; } \
+       && command -v _wt_log_removal >/dev/null 2>&1; then
+      _wt_log_removal "suite-residue-reap.sh" "$entry" "$srr_branch" \
+        "stale_free_lock_in_tmpdir" "held_by_us" \
+        "$([ "$did_remove" -eq 1 ] && echo removed || echo failed)"
+    fi
+    if [ "$did_remove" -eq 1 ]; then
+      reaped=$((reaped + 1))
+      [ "${#reaped_paths[@]}" -lt 50 ] && reaped_paths+=("$entry")
+    fi
+  else
+    reaped=$((reaped + 1))
+    [ "${#reaped_paths[@]}" -lt 50 ] && reaped_paths+=("$entry")
+  fi
+  if [ -n "$probe_fd" ]; then
+    # See the NOTE in suite_run_lock_acquire above — group-scope 2>/dev/null.
+    { exec {probe_fd}>&-; } 2>/dev/null || true
+  fi
+  _WT_PROBE_FD=""
+  _SRR_PROBE_FD=""
+  return 0
+}
+
+# _srr_reap_test_root_children <root> <dry_run>
+# Descend ONE level into an autopilot-tests-<uid> root and apply the same
+# lock-gated decision (_srr_reap_lock_gated) to each run-* child. The root
+# itself is never deleted. Callers have already proven the root is a
+# non-symlink directory owned by this user; children are re-validated here
+# (direct child, not a symlink, run-* basename, owned by this user).
+_srr_reap_test_root_children() {
+  local root="$1" dry_run="${2:-0}"
+  local child cbase cdirname
+  shopt -s nullglob
+  while IFS= read -r -d '' child; do
+    [ -e "$child" ] || [ -L "$child" ] || continue
+    cdirname="$(dirname -- "$child")"
+    [ "$cdirname" = "$root" ] || continue
+    cbase="$(basename -- "$child")"
+    case "$cbase" in run-*) ;; *) continue ;; esac
+    if [ -L "$child" ] || [ ! -d "$child" ]; then
+      [ -L "$child" ] && skipped_symlink=$((skipped_symlink + 1))
+      continue
+    fi
+    _srr_reap_lock_gated "$child" "$dry_run"
+  done < <(find "$root" -maxdepth 1 -mindepth 1 -user "$(id -un 2>/dev/null)" -name 'run-*' -print0 2>/dev/null)
+  shopt -u nullglob
+  return 0
+}
+
 # suite_residue_reap [--dry-run]
 # Prints ONE JSON envelope on stdout. ALWAYS returns 0.
 suite_residue_reap() {
@@ -330,10 +480,13 @@ suite_residue_reap() {
       fi
       # Generic autopilot-test-* must not swallow snapshot containers (a live
       # outer run holds .autopilot-live.lock; an unconditional glob match
-      # would treat a lockless/missing-lock snapshot as lockless residue).
+      # would treat a lockless/missing-lock snapshot as lockless residue),
+      # nor the shared autopilot-tests-<uid> root (handled once, under its
+      # own pattern, below — descending twice would double-count children).
       if [ "$pat" = 'autopilot-test-*' ]; then
         case "$base" in
           autopilot-test-snapshot.*) continue ;;
+          autopilot-tests-*) continue ;;
         esac
       fi
 
@@ -400,6 +553,21 @@ suite_residue_reap() {
           ;;
       esac
 
+      # autopilot-tests-<uid> root: NEVER deleted, in any circumstance —
+      # including when a lock file sits directly inside it (that lock
+      # belongs to some other entry, not to the root). Checked BEFORE any
+      # lock/marker routing below, or the lock-gated branch would delete
+      # the whole shared root. Only its run-* children are candidates, via
+      # the same lock-gated decision as first-layer entries.
+      case "$base" in
+        autopilot-tests-*)
+          if [ -d "$entry" ]; then
+            _srr_reap_test_root_children "$entry" "$dry_run"
+          fi
+          continue
+          ;;
+      esac
+
       marker="$entry/.autopilot-worktree"
       lock="$entry/.autopilot-worktree.lock"
       live_lock="$entry/.autopilot-live.lock"
@@ -415,113 +583,12 @@ suite_residue_reap() {
       fi
 
       if [ "$lock_gated" -eq 0 ]; then
-        probed_lock=""
-        if [ -e "$lock" ]; then
-          _wt_is_live "$entry"
-          live_rc=$?
-          probe_fd="${_WT_PROBE_FD:-}"
-          probed_lock="$lock"
-        elif [ -e "$live_lock" ]; then
-          _srr_probe_generic_lock "$live_lock"
-          live_rc=$?
-          probe_fd="${_SRR_PROBE_FD:-}"
-          probed_lock="$live_lock"
-        else
-          # No lock file at all: dispatch-hetero.sh creates the worktree dir
-          # (and, for hetero-* basenames, may still be between mktemp and
-          # `git worktree add`) BEFORE it ever writes a marker or opens a
-          # lock — an unknown never authorizes deletion. This means a
-          # genuinely dead, lock-less hetero-* directory is never reaped by
-          # this path; that is the correct trade (safety over completeness)
-          # and costs nothing in practice, since dispatch-hetero.sh always
-          # leaves the lock FILE behind (only the flock is released) — real
-          # dead worktrees still present a free lock and are still reaped.
-          skipped_unknown=$((skipped_unknown + 1))
-          continue
-        fi
-
-        if [ "$live_rc" -eq 1 ]; then
-          skipped_live=$((skipped_live + 1))
-          continue
-        elif [ "$live_rc" -eq 2 ]; then
-          skipped_lock_unsupported=$((skipped_lock_unsupported + 1))
-          continue
-        fi
-        # live_rc == 0: flock -n succeeded — but that alone is NOT proof of
-        # death (finding suite-residue-reap-1): the true owner may still be
-        # between opening the lock file and calling flock on it. Require the
-        # lock file to also be old enough that it cannot still be in that
-        # open->flock gap before treating it as dead.
-        if ! _srr_lock_is_stale "$probed_lock"; then
-          skipped_unknown=$((skipped_unknown + 1))
-          if [ -n "$probe_fd" ]; then
-            { exec {probe_fd}>&-; } 2>/dev/null || true
-          fi
-          _WT_PROBE_FD=""
-          _SRR_PROBE_FD=""
-          continue
-        fi
-        # live_rc == 0 and lock is stale: safe to reap unless a live process cwd sits inside.
-        if [ "$dry_run" -eq 0 ]; then
-          local srr_branch=""
-          if [ -f "$marker" ]; then
-            srr_branch="$(sed -n 's/^branch=//p' "$marker" 2>/dev/null | head -1)"
-          fi
-          if { [ "$is_hetero" -eq 0 ] || [ -f "$marker" ]; } \
-             && command -v _wt_check_live_or_log_skip >/dev/null 2>&1 \
-             && ! _wt_check_live_or_log_skip "suite-residue-reap.sh" "$entry" "$srr_branch" "live_process_cwd" "held_by_us"; then
-            skipped_live=$((skipped_live + 1))
-            if [ -n "$probe_fd" ]; then
-              { exec {probe_fd}>&-; } 2>/dev/null || true
-            fi
-            _WT_PROBE_FD=""
-            _SRR_PROBE_FD=""
-            continue
-          fi
-          local did_remove=0
-          # finding suite-residue-reap-2: a raw `rm -rf` on a directory that
-          # is a REGISTERED git worktree of this repo leaves a dangling
-          # .git/worktrees/<name> admin entry behind (git never learns the
-          # working directory vanished). Prefer `git worktree remove --force`
-          # for those; fall back to rm -rf when git refuses (corrupt/partial
-          # worktree, or the path was never actually registered).
-          if [ "$is_hetero" -eq 0 ] \
-             && _wt_is_registered_path "$_SRR_REPO_ROOT" "$entry" >/dev/null 2>&1; then
-            if git -C "$_SRR_REPO_ROOT" worktree remove --force -- "$entry" >/dev/null 2>&1; then
-              did_remove=1
-              did_git_worktree_remove=1
-            fi
-          fi
-          if [ "$did_remove" -eq 0 ]; then
-            if rm -rf -- "$entry" 2>/dev/null; then
-              did_remove=1
-            else
-              errors+=("remove failed: $entry")
-            fi
-          fi
-          if { [ "$is_hetero" -eq 0 ] || [ -n "$srr_branch" ]; } \
-             && command -v _wt_log_removal >/dev/null 2>&1; then
-            _wt_log_removal "suite-residue-reap.sh" "$entry" "$srr_branch" \
-              "stale_free_lock_in_tmpdir" "held_by_us" \
-              "$([ "$did_remove" -eq 1 ] && echo removed || echo failed)"
-          fi
-          if [ "$did_remove" -eq 1 ]; then
-            reaped=$((reaped + 1))
-            [ "${#reaped_paths[@]}" -lt 50 ] && reaped_paths+=("$entry")
-          fi
-        else
-          reaped=$((reaped + 1))
-          [ "${#reaped_paths[@]}" -lt 50 ] && reaped_paths+=("$entry")
-        fi
-        if [ -n "$probe_fd" ]; then
-          # See the NOTE in suite_run_lock_acquire above — group-scope 2>/dev/null.
-          { exec {probe_fd}>&-; } 2>/dev/null || true
-        fi
-        _WT_PROBE_FD=""
-        _SRR_PROBE_FD=""
+        _srr_reap_lock_gated "$entry" "$dry_run"
       else
         # Lockless file/dir: cannot attribute to a specific run. Refuse while
         # any OTHER suite run is live.
+        # (autopilot-tests-<uid> roots are handled above, before any lock
+        # routing; they never reach this branch.)
         case "$base" in
           hetero-*-log-*)
             # scripts/dispatch-hetero.sh writes a live external dispatch's log

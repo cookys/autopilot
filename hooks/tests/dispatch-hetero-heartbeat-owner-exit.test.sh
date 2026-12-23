@@ -9,7 +9,11 @@
 # right code in the right time window, leak no processes or descriptors, and burn <0.5s CPU.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+# Test root (hooks/tests/lib.sh convention): allocate under
+# ${TMPDIR:-/tmp}/autopilot-tests-<uid>/ (700), never bare /tmp.
+_AP_TEST_ROOT="${TMPDIR:-/tmp}/autopilot-tests-$(id -u)"
+mkdir -p "$_AP_TEST_ROOT" 2>/dev/null && chmod 700 "$_AP_TEST_ROOT" 2>/dev/null || true
+TMP="$(mktemp -d "$_AP_TEST_ROOT/run-XXXXXX" 2>/dev/null || mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 fail=0; pass=0
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL [heartbeat-owner-exit] $1"; fail=$((fail+1)); }

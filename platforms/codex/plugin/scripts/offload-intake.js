@@ -222,6 +222,34 @@ function tryParse(s) {
   }
 }
 
+// Parse a rail's stdout into its result document. The rail normally prints only
+// the result JSON, but a re-dispatched cloud engine first prints hint lines
+// (`engine_unavailable: …` / `actual_engine: …`) and prints the result JSON
+// last. First try the whole output as before; if that fails, only the LAST
+// non-blank line is considered, and only when it parses on its own to an
+// object (not an array) carrying a string `status`. Anything else is null —
+// never guess, never scan earlier lines — so the caller falls back to the
+// synthetic failure document.
+function parseRailResult(stdout) {
+  const whole = tryParse(stdout);
+  if (whole) return whole;
+  const lines = String(stdout || '').split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].trim()) continue;
+    let j;
+    try {
+      j = JSON.parse(lines[i]);
+    } catch {
+      return null;
+    }
+    if (j && typeof j === 'object' && !Array.isArray(j) && typeof j.status === 'string') {
+      return j;
+    }
+    return null;
+  }
+  return null;
+}
+
 function taskObject(doc) {
   return doc && typeof doc.task === 'object' && doc.task !== null ? doc.task : doc;
 }
@@ -760,7 +788,7 @@ function main() {
     timeoutMs: 0, // the rail enforces its own timeouts (wall/idle/hard); never kill it early
   });
   const resultRaw = rail.out;
-  const result = tryParse(resultRaw);
+  const result = parseRailResult(resultRaw);
 
   // 5) committed results ship as a bundle too — only when the rail really
   //    committed a commit this clone can bundle (a real rail always has it;
@@ -778,7 +806,7 @@ function main() {
   }
   // 6) publish: upload → terminal line → [offload:json] comment (this order)
   const resultFile = path.join(SCRATCH, 'result.json');
-  let publishDoc = result ? JSON.parse(resultRaw) : syntheticResult(f, rail.rc, resultRaw);
+  let publishDoc = result || syntheticResult(f, rail.rc, resultRaw);
   if (bundleStamp) publishDoc.offload_bundle = bundleStamp;
   fs.writeFileSync(resultFile, JSON.stringify(publishDoc) + '\n');
 

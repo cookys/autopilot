@@ -82,7 +82,7 @@ gate_lookup() {
       n=m==2 ? 28+(y%4==0 && (y%100!=0 || y%400==0)) : (m==4 || m==6 || m==9 || m==11 ? 30 : 31)
       return m>=1 && m<=12 && d>=1 && d<=n
     }
-    NF != n || !$(col["id"]) || !$(col["owner_repo"]) || ($(col["incident"])!="" && length($(col["incident"]))!=26) || !day($(col["added_at"])) || !day($(col["expires"])) ||
+    NF != n || !$(col["id"]) || !$(col["owner_repo"]) || ($(col["incident"])!="" && $(col["incident"])!="無" && length($(col["incident"]))!=26) || !day($(col["added_at"])) || !day($(col["expires"])) ||
       $(col["enabled"]) !~ /^[01]$/ || $(col["hard_exempt"]) !~ /^[01]$/ || ($(col["id"]) in rows) { bad=1; exit 1 }
     { id=$(col["id"]); rows[id]=($(col["enabled"])==0 ? "skipped_disabled" : ($(col["hard_exempt"])==0 && today>$(col["expires"]) ? "skipped_expired" : "run")) }
     END {

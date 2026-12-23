@@ -35,6 +35,14 @@
  *            AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE = off|warn|deny (default deny; garbage ⇒ deny).
  *            Runs at every depth, subagents included.
  *
+ * Registry (hooks/gates-registry.tsv): this hook is registered as FOUR rows. `depth0-delegate-gate`
+ * is only a carrier row (hard_exempt=1): it exists so the executor keeps invoking this hook forever;
+ * whether each rule family still judges is decided by its own category row — `depth0-secret-print`,
+ * `depth0-tmux-server`, `depth0-recursive-delete` — each with its own 14-day expiry and prune
+ * (scripts/gate-prune.js). A category whose row resolves to skipped_expired or skipped_disabled is
+ * not judged and never blocks; a broken or unreadable registry, or a missing row, keeps judging
+ * (prefer blocking). The registry is read once per call.
+ *
  * Removed on 2026-12-23 (PM ruling: keep only evidenced rules): the depth-0 read-burst counter
  * (and its state file, lock and block mode), the foreground-wait advisory, and the zsh rules
  * (zsh-only-syntax, zsh-expansion and the bash-rewrite auto-rewrite) — hence the Bash-only matcher.
@@ -43,9 +51,12 @@
  */
 'use strict';
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { configPath } = require('../scripts/lib/config-path.js');
 const { gateHint } = require('./lib/gate-hint.js');
-const { record, callFields } = require('./_shared/hook-log');
+const { record, callFields, recordGate: recordGateEvent } = require('./_shared/hook-log');
+const { registry } = require('./_shared/gate-registry.js');
 const { dedupe } = require('./_shared/hook-output.js');
 // Set where the payload is parsed so record sites (including ones not edited at the call) keep tool/recipient.
 let hookLogPayload = null;
@@ -102,8 +113,31 @@ function ruleOfText(text) {
   return s ? s[1] : 'secret-print';
 }
 
-function emitDeny(reason) {
+// Category event into the class event file (recordGate from _shared/hook-log): the same fields as
+// the other gate events (at, seat, tool, digest) keyed by the category id. The digest is a one-way
+// hash of the tool input — the command text itself is never stored.
+//
+// The three rule classes write their own file (gate-class-events.jsonl beside the main
+// gate-events.jsonl) so a 14-day-old deny survives the main file's ~9.5 h rotation; the carrier
+// row (depth0-delegate-gate, written by fleet-hook-run.sh) stays in the original file. Same
+// recordGate writer, env pointed at the class file; AUTOPILOT_GATE_EVENTS=off keeps it off.
+function classEventsEnv(env) {
+  const override = env.AUTOPILOT_GATE_EVENTS;
+  if (override === 'off') return env;
+  const dir = override
+    ? path.dirname(override)
+    : path.join(env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), '.local', 'state'), 'autopilot');
+  return { ...env, AUTOPILOT_GATE_EVENTS: path.join(dir, 'gate-class-events.jsonl') };
+}
+
+function categoryEvent(category, result) {
+  if (!category || !hookLogPayload) return;
+  try { recordGateEvent(category, result, process.uptime() * 1000, JSON.stringify(hookLogPayload), classEventsEnv(process.env)); } catch { /* telemetry only */ }
+}
+
+function emitDeny(reason, category) {
   record({ hook: 'depth0-delegate-gate', rule: ruleOfText(reason), decision: 'block', intercepted: true, outcome: 'block', ...callFields(hookLogPayload) });
+  categoryEvent(category, 'deny');
   process.stdout.write(`${JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
@@ -111,6 +145,28 @@ function emitDeny(reason) {
       permissionDecisionReason: reason,
     },
   })}\n`);
+}
+
+// Text-only class matchers for the allow event: a command of the SAME class that PASSED (a later
+// rewrite-and-resend makes it a false block, scripts/gate-prune.js's `rewritten`). Deliberately not
+// a re-run of the rule detectors — the command text alone decides, split on shell separators so a
+// flag never leaks across commands. Events carry only the digest, never the command text.
+const CLASS_IDS = ['depth0-secret-print', 'depth0-tmux-server', 'depth0-recursive-delete'];
+
+function classAllows(category, cmd) {
+  for (const seg of String(cmd).split(/[;|&\n]+/)) {
+    const t = seg.trim().split(/\s+/).filter(Boolean);
+    for (let i = 0; i < t.length; i++) {
+      const base = t[i].split('/').pop();
+      if (base === 'rm' && t.slice(i + 1).some(w => /^-[a-z0-9]*[rR]/i.test(w) || w === '--recursive')
+        && category === 'depth0-recursive-delete') return true;
+      if (base === 'tmux' && t.slice(i + 1).some(w => w.startsWith('kill-'))
+        && category === 'depth0-tmux-server') return true;
+      if ((base === 'grep' && t.slice(i + 1).some(w => /^-[a-z]*[cl][a-z]*$/.test(w))
+          || base.includes('safe-inspect')) && category === 'depth0-secret-print') return true;
+    }
+  }
+  return false;
 }
 
 (function main() {
@@ -125,53 +181,85 @@ function emitDeny(reason) {
     if (!payload || typeof payload !== 'object') process.exit(0);
     if (payload.tool_name !== 'Bash' || !payload.tool_input || typeof payload.tool_input.command !== 'string') process.exit(0);
     const cmd = payload.tool_input.command;
-    const launchWarns = [];
-    const secret = cfg.secretMode === 'off' ? null : detectSecretPrint(cmd);
-    const secretReason = secret && `${secret.why} (${secret.rule})`;
-    if (secret && cfg.secretMode === 'block') {
-      emitDeny(secretReason + gateHint('改用 node scripts/safe-inspect.js 看秘密（自動遮罩），或 grep -c / -l 只數不讀', 'docs/guide/safe-inspect.md'));
-      process.exit(0);
-    }
-    if (secret) launchWarns.push(secretReason);
-    const { gateMode, recordGate, withPassLine, judgeTmux } = require('./lib/gate-mode.js');
-    const tmuxHit = judgeTmux(cmd);
-    if (tmuxHit.block && gateMode('tmux-server-guard') === 'block') {
-      emitDeny(withPassLine(`tmux-server-guard (${tmuxHit.rule}): 只擋預設 server 的 kill-server，或沒有 -L/-S 的破壞性子命令。`, tmuxHit.passLine));
-      process.exit(0);
-    }
-    if (tmuxHit.block) recordGate('tmux-server-guard', tmuxHit.rule);
-    const rv = cfg.rmVarMode === 'off' ? null : detectRecursiveRmVar(cmd);
-    const rvRewrite = rv && rv.rewrite ? `\n改寫後的指令（直接照抄）：${rv.rewrite}` : '';
-    if (rv && cfg.rmVarMode === 'deny') {
-      emitDeny(`bash-launch-guard (${rv.rule}): ${rv.why}` + gateHint('先展開變數確認範圍，再對顯式路徑執行 rm -r', 'hooks/README.md') + rvRewrite);
-      process.exit(0);
-    }
-    if (rv) launchWarns.push(`bash-launch-guard (${rv.rule}): ${rv.why}${rvRewrite}`);
-    const rmOpts = {
-      agentId: typeof payload.agent_id === 'string' ? payload.agent_id : '',
-      sessionId: typeof payload.session_id === 'string' ? payload.session_id : '',
-      cwd: typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd(),
+    // One registry read per call. Only skipped_expired/skipped_disabled retires a category; a broken
+    // or unreadable table, or a missing row, keeps judging (prefer blocking).
+    let lookup = () => 'run';
+    try { lookup = registry(process.env.AUTOPILOT_GATE_REGISTRY_DIR || __dirname); } catch { /* prefer blocking */ }
+    const categoryActive = (id) => {
+      const status = lookup(id);
+      return status !== 'skipped_expired' && status !== 'skipped_disabled';
     };
-    const sr = cfg.subagentRmMode === 'off' ? null : detectSubagentRmOutsideScratch(cmd, rmOpts);
-    const srRewrite = sr && sr.rewrite ? `\n改寫後的指令（直接照抄）：${sr.rewrite}` : '';
-    if (sr && cfg.subagentRmMode === 'deny') {
-      emitDeny(`bash-launch-guard (${sr.rule}): ${sr.why}` + gateHint('要刪的目錄先建在 session scratchpad（$TMPDIR/claude-*/<sid>/）內再刪', 'hooks/README.md') + srRewrite);
-      process.exit(0);
+    const launchWarns = [];
+    if (categoryActive('depth0-secret-print')) {
+      const secret = cfg.secretMode === 'off' ? null : detectSecretPrint(cmd);
+      const secretReason = secret && `${secret.why} (${secret.rule})`;
+      if (secret && cfg.secretMode === 'block') {
+        emitDeny(secretReason + gateHint('改用 node scripts/safe-inspect.js 看秘密（自動遮罩），或 grep -c / -l 只數不讀', 'docs/guide/safe-inspect.md'), 'depth0-secret-print');
+        process.exit(0);
+      }
+      if (secret) {
+        categoryEvent('depth0-secret-print', 'warn');
+        launchWarns.push(secretReason);
+      }
     }
-    if (sr) launchWarns.push(`bash-launch-guard (${sr.rule}): ${sr.why}${srRewrite}`);
-    const sh = cfg.sharedRmMode === 'off' ? null : detectRmSharedDir(cmd, rmOpts);
-    const shRewrite = sh && sh.rewrite ? `\n改寫後的指令（直接照抄）：${sh.rewrite}` : '';
-    if (sh && cfg.sharedRmMode === 'deny') {
-      emitDeny(`bash-launch-guard (${sh.rule}): ${sh.why}` + gateHint('只刪自己擁有且非 world-writable 的目錄；共用目錄先回報操作員', 'hooks/README.md') + shRewrite);
-      process.exit(0);
+    const { gateMode, recordGate, withPassLine, judgeTmux } = require('./lib/gate-mode.js');
+    if (categoryActive('depth0-tmux-server')) {
+      const tmuxHit = judgeTmux(cmd);
+      if (tmuxHit.block && gateMode('tmux-server-guard') === 'block') {
+        emitDeny(withPassLine(`tmux-server-guard (${tmuxHit.rule}): 只擋預設 server 的 kill-server，或沒有 -L/-S 的破壞性子命令。`, tmuxHit.passLine), 'depth0-tmux-server');
+        process.exit(0);
+      }
+      if (tmuxHit.block) {
+        recordGate('tmux-server-guard', tmuxHit.rule);
+        categoryEvent('depth0-tmux-server', 'warn');
+      }
     }
-    if (sh) launchWarns.push(`bash-launch-guard (${sh.rule}): ${sh.why}${shRewrite}`);
-    const rw = cfg.rmWrappedMode === 'off' ? null : detectWrappedRm(cmd);
-    if (rw && cfg.rmWrappedMode === 'deny') {
-      emitDeny(`bash-launch-guard (${rw.rule}): ${rw.why}` + gateHint('把 rm -r 從 sh -c / heredoc / 迴圈 / xargs 拉出來，用顯式路徑單獨執行', 'hooks/README.md'));
-      process.exit(0);
+    if (categoryActive('depth0-recursive-delete')) {
+      const rv = cfg.rmVarMode === 'off' ? null : detectRecursiveRmVar(cmd);
+      const rvRewrite = rv && rv.rewrite ? `\n改寫後的指令（直接照抄）：${rv.rewrite}` : '';
+      if (rv && cfg.rmVarMode === 'deny') {
+        emitDeny(`bash-launch-guard (${rv.rule}): ${rv.why}` + gateHint('先展開變數確認範圍，再對顯式路徑執行 rm -r', 'hooks/README.md') + rvRewrite, 'depth0-recursive-delete');
+        process.exit(0);
+      }
+      if (rv) {
+        categoryEvent('depth0-recursive-delete', 'warn');
+        launchWarns.push(`bash-launch-guard (${rv.rule}): ${rv.why}${rvRewrite}`);
+      }
+      const rmOpts = {
+        agentId: typeof payload.agent_id === 'string' ? payload.agent_id : '',
+        sessionId: typeof payload.session_id === 'string' ? payload.session_id : '',
+        cwd: typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd(),
+      };
+      const sr = cfg.subagentRmMode === 'off' ? null : detectSubagentRmOutsideScratch(cmd, rmOpts);
+      const srRewrite = sr && sr.rewrite ? `\n改寫後的指令（直接照抄）：${sr.rewrite}` : '';
+      if (sr && cfg.subagentRmMode === 'deny') {
+        emitDeny(`bash-launch-guard (${sr.rule}): ${sr.why}` + gateHint('要刪的目錄先建在 session scratchpad（$TMPDIR/claude-*/<sid>/）內再刪', 'hooks/README.md') + srRewrite, 'depth0-recursive-delete');
+        process.exit(0);
+      }
+      if (sr) {
+        categoryEvent('depth0-recursive-delete', 'warn');
+        launchWarns.push(`bash-launch-guard (${sr.rule}): ${sr.why}${srRewrite}`);
+      }
+      const sh = cfg.sharedRmMode === 'off' ? null : detectRmSharedDir(cmd, rmOpts);
+      const shRewrite = sh && sh.rewrite ? `\n改寫後的指令（直接照抄）：${sh.rewrite}` : '';
+      if (sh && cfg.sharedRmMode === 'deny') {
+        emitDeny(`bash-launch-guard (${sh.rule}): ${sh.why}` + gateHint('只刪自己擁有且非 world-writable 的目錄；共用目錄先回報操作員', 'hooks/README.md') + shRewrite, 'depth0-recursive-delete');
+        process.exit(0);
+      }
+      if (sh) {
+        categoryEvent('depth0-recursive-delete', 'warn');
+        launchWarns.push(`bash-launch-guard (${sh.rule}): ${sh.why}${shRewrite}`);
+      }
+      const rw = cfg.rmWrappedMode === 'off' ? null : detectWrappedRm(cmd);
+      if (rw && cfg.rmWrappedMode === 'deny') {
+        emitDeny(`bash-launch-guard (${rw.rule}): ${rw.why}` + gateHint('把 rm -r 從 sh -c / heredoc / 迴圈 / xargs 拉出來，用顯式路徑單獨執行', 'hooks/README.md'), 'depth0-recursive-delete');
+        process.exit(0);
+      }
+      if (rw) {
+        categoryEvent('depth0-recursive-delete', 'warn');
+        launchWarns.push(`bash-launch-guard (${rw.rule}): ${rw.why}`);
+      }
     }
-    if (rw) launchWarns.push(`bash-launch-guard (${rw.rule}): ${rw.why}`);
     if (launchWarns.length) {
       for (const l of launchWarns) record({ hook: 'depth0-delegate-gate', rule: ruleOfText(l), decision: 'warn', intercepted: false, outcome: 'warn', ...callFields(payload) });
       const advisory = launchWarns.join('\n');
@@ -186,6 +274,14 @@ function emitDeny(reason) {
       const shown = kept.join('\n');
       if (shown) hookSpecificOutput.additionalContext = shown;
       process.stdout.write(`${JSON.stringify({ hookSpecificOutput })}\n`);
+    }
+    // Not blocked and not warned: a same-class action that PASSED records an allow for its own
+    // category (registry-disabled categories record nothing). A warned command records no allow —
+    // the pass then carries an advisory, not a clean same-class pass.
+    if (!launchWarns.length) {
+      for (const id of CLASS_IDS) {
+        if (categoryActive(id) && classAllows(id, cmd)) categoryEvent(id, 'allow');
+      }
     }
     process.exit(0);
   } catch {

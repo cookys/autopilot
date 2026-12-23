@@ -12680,6 +12680,19 @@
       "note": "Legacy env read by hooks/lib/gate-mode.js; registered during gw-traffic pre-commit debt sweep (12-12)."
     },
     {
+      "name": "AUTOPILOT_GATE_REGISTRY_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "hooks/depth0-delegate-gate.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Directory holding gates-registry.tsv for the depth0-delegate-gate category lookup; defaults to the hook's own directory. Test/fixture seam for pointing the gate at a fake registry."
+    },
+    {
       "name": "AUTOPILOT_GATE_MODE_*",
       "kind": "env",
       "audience": "internal",

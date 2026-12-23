@@ -29,6 +29,26 @@ function rmAll() { for (const d of made.splice(0)) fs.rmSync(d, { recursive: tru
 test.after(rmAll);
 process.on('exit', rmAll);
 
+// Every run points the hook at a fake registry: without it the hook reads the repo's live
+// hooks/gates-registry.tsv, whose class dates move on every version bump — past 2027-01-07 the
+// classes expire and every deny in this file goes silent. The fake is the repo table copied per
+// column with only the expires cell pushed far out, so a schema change still shows up here.
+let fakeRegistry = null;
+function fakeRegistryDir() {
+  if (fakeRegistry) return fakeRegistry;
+  const dir = mk('blg-reg-');
+  const src = fs.readFileSync(path.join(__dirname, 'gates-registry.tsv'), 'utf8').trim().split('\n');
+  const header = src[0].split('\t');
+  const atExpires = header.indexOf('expires');
+  fs.writeFileSync(path.join(dir, 'gates-registry.tsv'), [src[0], ...src.slice(1).map((line) => {
+    const cols = line.split('\t');
+    cols[atExpires] = '2099-01-01';
+    return cols.join('\t');
+  })].join('\n') + '\n');
+  fakeRegistry = dir;
+  return dir;
+}
+
 function run(cmd, { extra = {}, env = {} } = {}) {
   const home = mk('blg-home-');
   const live = mk('blg-live-');
@@ -48,7 +68,7 @@ function run(cmd, { extra = {}, env = {} } = {}) {
     }),
     encoding: 'utf8',
     env: {
-      ...baseEnv, HOME: home, AUTOPILOT_LIVE_DIR: live, ...env,
+      ...baseEnv, HOME: home, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_GATE_REGISTRY_DIR: fakeRegistryDir(), ...env,
     },
   });
   let out = null;

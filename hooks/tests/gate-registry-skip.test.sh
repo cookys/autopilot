@@ -112,6 +112,54 @@ cp "$box/bin" "$box/q"
 check hookq-deny 2 deny
 row 2000-01-15 1 0
 check hookq-expired 0 skipped_expired
+# Carrier expiry (fleet 01MAH7VMCWFTG89DXKX9WZH8E0): the depth0-delegate-gate row is past its
+# expires but hard_exempt=1 — the executor must still invoke the hook (the JS lookup that
+# gate-preload consumes AND the sh awk lookup); the category rows decide what blocks. The real
+# registry also carries a 無 incident row, so passing here proves both parsers accept it.
+cp "$hooks/gates-registry.tsv" "$registry"
+cp "$hooks/gates-nongate.txt" "$nongate"
+node - "$registry" <<'JS'
+const fs = require('fs');
+const file = process.argv[2];
+fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').map((line) => {
+  const cols = line.split('\t');
+  if (cols[0] === 'depth0-delegate-gate') cols[4] = '2000-01-01'; // expires; hard_exempt stays 1
+  if (cols[0] === 'depth0-tmux-server') cols[5] = '0'; // enabled=0: the lookup must skip this one
+  return cols.join('\t');
+}).join('\n'));
+JS
+cat >"$box/hooks/depth0-delegate-gate.js" <<'JS'
+const fs = require('fs');
+fs.appendFileSync(process.env.HOME + '/ran', fs.readFileSync(0));
+console.log('{"hookSpecificOutput":{"permissionDecision":"deny"}}');
+process.exit(2);
+JS
+cp "$box/hooks/depth0-delegate-gate.js" "$box/hooks/depth0-tmux-server.js"
+carrier_ok=1
+node - "$box" <<'JS' || carrier_ok=
+const assert = require('assert/strict');
+const box = process.argv[2];
+const { registry } = require(box + '/hooks/_shared/gate-registry.js');
+const lookup = registry(box + '/hooks');
+assert.equal(lookup('depth0-delegate-gate'), 'run'); // expired but hard_exempt
+assert.equal(lookup('depth0-tmux-server'), 'skipped_disabled');
+JS
+rm -f "$HOME/ran" "$events"; : >"$box/out"
+rc=0
+printf '%s' "$payload" | sh "$hooks/fleet-hook-run.sh" depth0-delegate-gate >"$box/out" 2>/dev/null || rc=$?
+if [[ $rc == 2 ]] && grep -q deny "$box/out" && [[ -s "$HOME/ran" ]] && [[ $carrier_ok == 1 ]]; then
+  echo "PASS carrier-expired-hard-exempt"
+else
+  echo "FAIL carrier-expired-hard-exempt js=$carrier_ok rc=$rc"; failures=$((failures+1))
+fi
+rm -f "$HOME/ran"; : >"$box/out"
+rc=0
+printf '%s' "$payload" | sh "$hooks/fleet-hook-run.sh" depth0-tmux-server >"$box/out" 2>/dev/null || rc=$?
+if [[ $rc == 0 && ! -e "$HOME/ran" && ! -s "$box/out" ]]; then
+  echo "PASS category-row-skipped"
+else
+  echo "FAIL category-row-skipped rc=$rc"; failures=$((failures+1))
+fi
 export FLEET_HOOK_OFF=1 AUTOPILOT_HOOK_BRANCH_PROTECTION=1
 ln -s "$hooks/../scripts" "$box/scripts"
 cp "$hooks"/{post-tool-chain,post-tool-chain-lib,opt-in-multiplexer,stop-aggregator-lib}.js "$box/hooks/"
@@ -190,13 +238,14 @@ for (const row of rows) {
   if (fields[6] === 'autopilot') {
     assert.equal(fields[0], 'autopilot', id);
     assert.equal(fields[7], 'hook', id);
-    assert.equal(fields[8], `hooks/${id}.js`, id);
+    // The depth0 category rows share the carrier hook file (hooks/depth0-delegate-gate.js).
+    assert([`hooks/${id}.js`, 'hooks/depth0-delegate-gate.js'].includes(fields[8]), id);
   }
-  assert.match(fields[1], /^(?:[A-Za-z0-9]{26})?$/);
+  assert.match(fields[1], /^(?:[A-Za-z0-9]{26}|無)?$/);
   for (const date of fields.slice(2,4)) assert.match(date, /^\d{4}-\d{2}-\d{2}$/);
   for (const flag of fields.slice(4,6)) assert.match(flag, /^[01]$/);
   if (fields[5] === '1') assert(['claude-home-read-guard', 'cn-cli-outbound-guard',
-    'commit-secret-scan', 'native-msg-record'].includes(id), id);
+    'commit-secret-scan', 'native-msg-record', 'depth0-delegate-gate', 'depth0-secret-print'].includes(id), id);
   names.add(id);
 }
 for (const groups of Object.values(require(dir + '/hooks.json').hooks)) {

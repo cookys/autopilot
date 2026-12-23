@@ -11,8 +11,6 @@
 
 # shellcheck source=../../scripts/lib/worktree-reap.sh
 . "$REPO_ROOT/scripts/lib/worktree-reap.sh"
-# shellcheck source=../../scripts/lib/prune-tmp-residue.sh
-. "$REPO_ROOT/scripts/lib/prune-tmp-residue.sh"
 # shellcheck source=lib/suite-residue-reap.sh
 . "$REPO_ROOT/hooks/tests/lib/suite-residue-reap.sh"
 
@@ -471,7 +469,6 @@ cat > "$CASE17_HELPER" <<'HELPER'
 #!/usr/bin/env bash
 set -uo pipefail
 . "$REPO_ROOT/scripts/lib/worktree-reap.sh"
-. "$REPO_ROOT/scripts/lib/prune-tmp-residue.sh"
 . "$REPO_ROOT/hooks/tests/lib/suite-residue-reap.sh"
 export TMPDIR="$1"
 LOCK="$TMPDIR/.autopilot-suite-run.$$.lock"
@@ -498,8 +495,8 @@ CASE17_STDERR="$(REPO_ROOT="$REPO_ROOT" bash "$CASE17_HELPER" "$CASE17_ISOLATED_
 assert_contains "$CASE17_STDERR" "CASE17-SENTINEL" \
   "case17: stderr still works after a failed suite_run_lock_acquire (srr-exec-stderr-persist)"
 
-# ── Case 18: --dry-run must not really delete anything, including the aged
-#    log prune it forwards to (srr-dryrun-prune-not-dry) ──
+# ── Case 18: a hetero-*-log-* file is deferred (never unlinked on the
+#    immediate lockless path), even under --dry-run ──
 CASE18_TMP="$(new_case_tmpdir 18)"
 CASE18_LOG="$CASE18_TMP/hetero-fixture-log-XXXXXX"
 : > "$CASE18_LOG"
@@ -509,34 +506,7 @@ touch -d '10 days ago' "$CASE18_LOG"
   suite_residue_reap --dry-run >/dev/null
 )
 assert_file_exists "$CASE18_LOG" \
-  "case18: --dry-run leaves an aged hetero-*-log-* file in place (was really deleted before the fix)"
-
-# ── Case 19: a live external dispatch's hetero-*-log-* file (a PLAIN FILE,
-#    never lock-gated) survives the suite's own immediate reap; a hetero-*-log-*
-#    file older than the retention window is still removed, via the aged
-#    prune_tmp_residue primitive (srr-live-logfile-unlink) ──
-CASE19_TMP="$(new_case_tmpdir 19)"
-CASE19_FRESH_LOG="$CASE19_TMP/hetero-live-log-XXXXXX"
-: > "$CASE19_FRESH_LOG"
-CASE19_AGED_LOG="$CASE19_TMP/hetero-old-log-XXXXXX"
-: > "$CASE19_AGED_LOG"
-touch -d '10 days ago' "$CASE19_AGED_LOG"
-(
-  export TMPDIR="$CASE19_TMP"
-  export AUTOPILOT_TMP_LOG_RETENTION_DAYS=3
-  export AUTOPILOT_RESIDUE_TMP_PRUNE=1
-  OUT="$(suite_residue_reap)"
-  echo "$OUT" > "$CASE19_TMP/.out"
-)
-CASE19_OUT="$(cat "$CASE19_TMP/.out")"
-assert_file_exists "$CASE19_FRESH_LOG" \
-  "case19: a live dispatch's fresh hetero-*-log-* file survives the suite's own reap"
-assert_file_absent "$CASE19_AGED_LOG" \
-  "case19: a hetero-*-log-* file older than the retention window is still removed (by the aged prune)"
-CASE19_DEFERRED="$(extract_json_field "$CASE19_OUT" skipped_log_deferred)"
-[ "${CASE19_DEFERRED:-0}" -ge 1 ] 2>/dev/null \
-  && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) \
-  || fail "case19: envelope skipped_log_deferred >= 1, got '${CASE19_DEFERRED:-}'"
+  "case18: a hetero-*-log-* file is deferred and left in place"
 
 # ── Case 20: a registry-run lock file landed on mid another run's
 #    open→flock gap (freshly created, still unlocked) is left alone rather

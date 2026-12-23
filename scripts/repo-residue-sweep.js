@@ -67,7 +67,7 @@
 //   branch's last commit date, else the directory mtime); it never widens it.
 //
 // AUTO MODE (`reap --auto --yes`) — THE CANONICAL AUTOMATIC REAPER (run by the SessionStart
-// hook residue-auto-reap.js; the rail-local `dispatch-hetero.sh --gc` was removed at 3.0.0). It does not combine with --preserve-dir / --older-than-days.
+// the former SessionStart hook (removed 2026-12-23); the rail-local `dispatch-hetero.sh --gc` was removed at 3.0.0). It does not combine with --preserve-dir / --older-than-days.
 //
 // THE SHARED VERDICT (autoRemovalVerdict, 2026-12-22 incident): EVERY automatic deletion path —
 // marked, unmarked, superseded, ticket-released, missing-dir registration, branch deletion —

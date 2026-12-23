@@ -264,10 +264,6 @@
   "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
  },
  {
-  "file": "hooks/tests/reap-retained-hetero-worktrees.test.sh",
-  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
- },
- {
   "file": "hooks/tests/resolve-endpoint-file.test.sh",
   "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
  },

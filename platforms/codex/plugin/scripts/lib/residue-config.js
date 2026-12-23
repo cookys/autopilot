@@ -28,7 +28,7 @@
 // archive_remind_days: a refs/archive/<date>/... ref older than this is only LISTED in needs_human (never deleted).
 //
 // Consumers: scripts/repo-residue-sweep.js (auto mode), scripts/lib/worktree-reap.sh
-// (_wt_residue_lease_hours, the rails' retention record), hooks/residue-auto-reap.js.
+// (_wt_residue_lease_hours, the rails' retention record), scripts/dispatch-hetero.sh (end-sweep).
 
 const fs = require('fs');
 const os = require('os');

@@ -32,7 +32,6 @@ pm-resume-stop
 post-tool-chain
 redo-on-reject
 reload-watch
-residue-auto-reap
 rolling-input-record
 run-approval-gate
 runs-watch-autostart

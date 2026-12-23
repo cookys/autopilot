@@ -1257,14 +1257,6 @@ if [ -r "$SELF_DIR/load-endpoints-env.sh" ]; then
   _EARLY_AE_DIRECT="${_AE_DIRECT_REFUSED:-}"
   if [ -n "$_EARLY_AE_ERROR" ] && [ -z "$_EARLY_AE_DIRECT" ]; then exit 2; fi
 fi
-# Startup retention prune of OUR OWN aged ${TMPDIR} residue (logs/prompt temps/pi
-# sessions — NEVER worktrees; those are lock/marker-gated in worktree-reap.sh /
-# dispatch-status.js --reap). Best-effort; gated by residue.tmp_prune (default off);
-# AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 also disables.
-# shellcheck source=/dev/null
-[ -r "$SELF_DIR/lib/prune-tmp-residue.sh" ] && . "$SELF_DIR/lib/prune-tmp-residue.sh" \
-  && prune_tmp_residue "${AUTOPILOT_TMP_LOG_RETENTION_DAYS:-3}" \
-       'hetero-*-log-*' 'dispatch-hetero-*' 'pi-rpc-session-*' 'hetero-detach-state-*' || true
 # Pre-dispatch context-window gate (lib/context-window.sh). Best-effort source: a missing
 # helper degrades to "no gate", never to a dispatch outage.
 # shellcheck source=/dev/null

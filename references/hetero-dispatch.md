@@ -989,14 +989,6 @@ per-user quota (usrquota) and silently broke every harness Bash call on the mach
   the newest 200 own-named `dispatch-author-log-XXXXXX` files (only that name format is
   pruned, and only when `residue.tmp_prune` is on — default off); its `raw_log` result field and manifest `log_path` point there. Its scratch
   TMPDIR defaults to the fast scratch disk through `scripts/lib/fast-tmp.sh`.
-- **Startup log prune** (`scripts/lib/prune-tmp-residue.sh`): each dispatch script
-  (`dispatch-hetero.sh` / `dispatch-review.sh` / `dispatch-author.sh` / `dispatch-explore.sh`)
-  best-effort prunes aged `${TMPDIR}` residue (raw logs, prompt temps, scratch cwds, pi sessions)
-  at startup — its own caller-passed patterns UNIONED with the shared `PRUNE_TMP_RESIDUE_PATTERNS`
-  registry (owned by the script, not by callers), so every call also prunes that shared set, not
-  merely its own family. Items older than `${AUTOPILOT_TMP_LOG_RETENTION_DAYS:-3}` days,
-  own-user only, `-maxdepth 1`, fixed name prefixes. `0` disables. LOGS AND SCRATCH ONLY —
-  worktrees are never blind-mtime-pruned (they carry a liveness lock; see next bullet).
 - **Temp-prefix registry** (`scripts/lib/tmp-residue-registry.json`, reader `scripts/lib/tmp-residue.js`):
   the single statement of which `${TMPDIR}` prefixes exist, their kind (`scratch` · `evidence` ·
   `test-lockgated` · `live` · `lock` · `worktree`) and who cleans them. Only `scratch`/`evidence`

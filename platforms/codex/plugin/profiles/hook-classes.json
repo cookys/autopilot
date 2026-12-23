@@ -61,7 +61,6 @@
     { "stem": "pm-p0-stop-gate", "class": "invariant_effect" },
     { "stem": "redo-on-reject", "class": "invariant_effect" },
     { "stem": "reload-watch", "class": "invariant_effect" },
-    { "stem": "residue-auto-reap", "class": "host_only" },
     { "stem": "run-approval-gate", "class": "invariant_effect" },
     { "stem": "runs-watch-autostart", "class": "host_only" },
     { "stem": "scheduled-wakeup-guard", "class": "invariant_effect" },

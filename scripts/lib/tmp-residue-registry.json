@@ -217,21 +217,21 @@
    "kind": "scratch",
    "owner": "scripts/dispatch-author.sh",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "dispatch-explore-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-explore.sh",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "dispatch-review-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-review.sh",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "dispatch-hetero-ocseal-sock-*",
@@ -252,7 +252,7 @@
    "kind": "scratch",
    "owner": "scripts/dispatch-hetero.sh",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "dispatch-wdog-tok-*",
@@ -266,84 +266,84 @@
    "kind": "scratch",
    "owner": "scripts/lib/pi-rpc-run.js",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "dispatch-anthropic-review-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-anthropic-review.js",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "dispatch-contract-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-contract.js",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "dispatch-plan-review-*",
    "kind": "scratch",
    "owner": "scripts/dispatch-plan-review.js",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "qc-panel-*",
    "kind": "scratch",
    "owner": "scripts/qc-panel.js",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "qc-refute-b-*",
    "kind": "scratch",
    "owner": "scripts/qc-panel.js",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "qc-emit-*",
    "kind": "scratch",
    "owner": "scripts/qc-metric-emit.js",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "next-touch-evidence-*",
    "kind": "scratch",
    "owner": "scripts/next-touch-validation.js",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "hook-multiplexer-benchmark-*",
    "kind": "scratch",
    "owner": "scripts/benchmark-hook-multiplexer.js",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "verify-red-green-*",
    "kind": "scratch",
    "owner": "scripts/verify-red-green.sh",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "eval-selftest-*",
    "kind": "scratch",
    "owner": "scripts/run-eval-batch.sh",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "run-ledger-*-test-*",
    "kind": "scratch",
    "owner": "scripts/run-ledger.sh",
    "retention_days": null,
-   "reason": "dispatch/script scratch and logs (prune-tmp-residue.sh list)"
+   "reason": "dispatch/script scratch and logs"
   },
   {
    "pattern": "replay-test-integrity-*",

@@ -22,6 +22,7 @@ const TOMBSTONES = [
   'pm-waive-receipt',
   'close-dangling-guard',
   'bash-test-timeout-guard',
+  'residue-auto-reap',
 ];
 const MARK = '已刪 hook 的墓碑';
 const PAYLOAD = JSON.stringify({

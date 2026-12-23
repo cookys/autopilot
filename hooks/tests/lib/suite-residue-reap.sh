@@ -66,13 +66,9 @@
 # The same constant now also gates the aged dead-registry-lock tidy in
 # _srr_other_live_run (previously a separate, unrelated 5s constant).
 #
-# DELIBERATELY NOT CHANGED: age-based pruning of plain hetero-*-log-* files
-# (via prune_tmp_residue below — gated by residue.tmp_prune, default off, so
-# suite residue pruning only happens when the operator opted in) stays on its own AUTOPILOT_TMP_LOG_RETENTION_DAYS
-# window — no lock exists on a bare log file by which liveness could be judged,
-# a live dispatch keeps appending to it (which keeps refreshing its mtime), and
-# the 3-day default is a deliberate, documented bounded trade (a depth-0 partial
-# overrule of a panel finding that wanted this tightened) — not an oversight.
+# Plain hetero-*-log-* files are deferred (see the lockless branch below): no
+# lock exists on a bare log file by which liveness could be judged, and a live
+# dispatch keeps appending to it (which keeps refreshing its mtime).
 
 [ -n "${_AUTOPILOT_SUITE_RESIDUE_REAP_SH:-}" ] && return 0
 _AUTOPILOT_SUITE_RESIDUE_REAP_SH=1
@@ -597,11 +593,9 @@ suite_residue_reap() {
             # above (there is no lock by which its liveness could be judged).
             # Reaping it here on the immediate lockless path would unlink a
             # concurrently-running dispatch's log mid-run, violating "a live
-            # dispatch must survive". Defer entirely to the aged
-            # prune_tmp_residue call below (hetero-*-log-* is already in its
-            # pattern list): the file is then bounded by
-            # AUTOPILOT_TMP_LOG_RETENTION_DAYS (default 3) instead of removed
-            # same-run — the correct trade given no lock exists to gate on.
+            # dispatch must survive". Defer (counted as skipped_log_deferred):
+            # the file is left in place instead of removed same-run — the
+            # correct trade given no lock exists to gate on.
             skipped_log_deferred=$((skipped_log_deferred + 1))
             continue
             ;;
@@ -685,14 +679,6 @@ suite_residue_reap() {
     else
       manifests_json="null"
     fi
-  fi
-
-  # Aged log prune — reuse, don't reimplement. Gated on dry_run: --dry-run
-  # must not really delete anything, and prune_tmp_residue performs a real
-  # unlink with no dry-run mode of its own.
-  if [ "$dry_run" -eq 0 ] && command -v prune_tmp_residue >/dev/null 2>&1; then
-    prune_tmp_residue "${AUTOPILOT_TMP_LOG_RETENTION_DAYS:-3}" \
-      'hetero-*-log-*' 'dispatch-review-log-*' 'dispatch-author-log-*' 2>/dev/null || true
   fi
 
   local errors_json="[]"

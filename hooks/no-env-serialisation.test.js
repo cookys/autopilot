@@ -63,8 +63,6 @@ const WHITELIST = {
   'hooks/per-turn-gate.js': 2,
   'hooks/pm-resume-stop.js': 1,
   'hooks/post-tool-chain-lib.js': 3,
-  'hooks/residue-auto-reap.js': 0, // named keys only: the ticket child inherits the env by default (no whole-env hand-over)
-  'hooks/residue-auto-reap-lib.js': 4, // disabled + onPath default env, dispatchedRepos default env (runs dirs), openNeedsHumanTicket default env (the detached child resolves FLEET_BIN from its inherited env)
   'hooks/runs-watch-autostart.js': 4,
   'hooks/stuck-hand-lib.js': 1,
   'hooks/subagent-budget.js': 3, // ticket ledger default env; dispatchUsageLedgerFiles in-process alias reads named keys; infra-seat check default env

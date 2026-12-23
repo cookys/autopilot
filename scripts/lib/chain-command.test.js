@@ -83,7 +83,7 @@ test('unwraps fleet hook commands', () => {
 
 test('unwraps direct fleet-hookq registrations that keep the wrapper as fallback', () => {
   const direct = (name, tail = '') => `q="\${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}"; if [ "\${AUTOPILOT_HOOKQ:-1}" = 0 ] || [ "\${FLEET_HOOK_OFF:-}" = 1 ] || [ ! -x "$q" ]; then exec sh \${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ${name}; fi; p=$(timeout -k 0.2 0.5 "$q" --capabilities </dev/null 2>/dev/null); s=$?; if [ "$s" -ne 0 ]; then export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; exec sh \${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ${name}; fi; [ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh \${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ${name}; }; i=$(cat; printf .); i=\${i%.}; printf %s "$i" | timeout -k 0.2 1.8 "$q" ${name}${tail}; r=$?; case $r in 0|2) exit $r;; esac; export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; printf %s "$i" | sh \${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ${name}`;
-  assert.equal(unwrapHookCommand(direct('bash-test-timeout-guard')), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/bash-test-timeout-guard.js');
+  assert.equal(unwrapHookCommand(direct('reload-watch')), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/reload-watch.js');
   assert.equal(unwrapHookCommand(direct('no-op-rerun-guard')), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/no-op-rerun-guard.js');
   assert.equal(unwrapHookCommand(direct('guard', ' extra')), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.js extra');
   assert.equal(unwrapHookCommand('echo q="${FLEET_HOOKQ_BIN:-$HOME/x/fleet-hookq}"; "$q" guard'), 'echo q="${FLEET_HOOKQ_BIN:-$HOME/x/fleet-hookq}"; "$q" guard');

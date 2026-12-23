@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# hooks/tests/hookq-direct-registration.test.sh — the four direct fleet-hookq registrations.
+# hooks/tests/hookq-direct-registration.test.sh — the three direct fleet-hookq registrations.
 #
 # Runs the real command strings read out of hooks/hooks.json (never a copy) with a sandbox
 # HOME/state and fake fleet-hookq clients:
-#   1. hooks.json has exactly four rows naming fleet-hookq (one bash-test-timeout-guard,
-#      three no-op-rerun-guard);
+#   1. hooks.json has exactly three rows naming fleet-hookq (three no-op-rerun-guard);
 #   2. a client declaring wrapper-duties/1 and returning 2 wins: rc 2, byte-identical stdin
 #      (including the trailing newline), and the wrapper is not called;
 #   3. client absent / non-executable / empty / no capability declaration / crash,
@@ -36,7 +35,7 @@ export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/modes"
 export AUTOPILOT_GUARD_STATS=off
 export AUTOPILOT_HOOK_LOG=off
 export AUTOPILOT_GATE_EVENTS=off
-export AUTOPILOT_BASH_TEST_TIMEOUT_NOW="2026-12-01T00:00:00+08:00"
+export AUTOPILOT_NO_OP_RERUN_MODE=block
 unset AUTOPILOT_HOOKQ FLEET_HOOK_OFF FLEET_HOOK_BIN FLEET_HOOKQ_BIN FLEET_HOOK_NODE
 
 # Extract the real fleet-hookq command strings from hooks.json. Each entry is written as a
@@ -66,21 +65,19 @@ fs.writeFileSync(path.join(outDir, 'entries.tsv'), rows.length ? `${rows.join('\
 JS
 assert_eq "$?" "0" "extract fleet-hookq registrations from hooks.json"
 
-# 1. Exactly four rows name fleet-hookq, with the expected hook/event pairs.
-assert_eq "$(grep -c 'fleet-hookq' "$HOOKS_JSON")" "4" "hooks.json names fleet-hookq on exactly four lines"
-assert_eq "$(wc -l < "$DIRECT_DIR/entries.tsv" | tr -d ' ')" "4" "exactly four direct fleet-hookq registrations"
+# 1. Exactly three rows name fleet-hookq, with the expected hook/event pairs.
+assert_eq "$(grep -c 'fleet-hookq' "$HOOKS_JSON")" "3" "hooks.json names fleet-hookq on exactly three lines"
+assert_eq "$(wc -l < "$DIRECT_DIR/entries.tsv" | tr -d ' ')" "3" "exactly three direct fleet-hookq registrations"
 entry_count() {
   awk -F '\t' -v event="$1" -v stem="$2" '$1 == event && $2 == stem { n++ } END { print n + 0 }' "$DIRECT_DIR/entries.tsv"
 }
-assert_eq "$(entry_count PreToolUse bash-test-timeout-guard)" "1" "PreToolUse bash-test-timeout-guard direct row"
 assert_eq "$(entry_count PreToolUse no-op-rerun-guard)" "1" "PreToolUse no-op-rerun-guard direct row"
 assert_eq "$(entry_count PostToolUse no-op-rerun-guard)" "1" "PostToolUse no-op-rerun-guard direct row"
 assert_eq "$(entry_count Stop no-op-rerun-guard)" "1" "Stop no-op-rerun-guard direct row"
-assert_eq "$(awk -F '\t' '$1 == "PreToolUse" && $2 == "bash-test-timeout-guard" { print $3 }' "$DIRECT_DIR/entries.tsv")" "5" "bash-test-timeout-guard timeout unchanged"
 assert_eq "$(awk -F '\t' '$2 == "no-op-rerun-guard" && $3 == "5" { n++ } END { print n + 0 }' "$DIRECT_DIR/entries.tsv")" "3" "no-op-rerun-guard timeouts unchanged"
 
-BASH_CMD_FILE="$(awk -F '\t' '$1 == "PreToolUse" && $2 == "bash-test-timeout-guard" { print $4 }' "$DIRECT_DIR/entries.tsv")"
-assert_file_exists "$BASH_CMD_FILE" "bash-test-timeout-guard command file extracted"
+BASH_CMD_FILE="$(awk -F '\t' '$1 == "PreToolUse" && $2 == "no-op-rerun-guard" { print $4 }' "$DIRECT_DIR/entries.tsv")"
+assert_file_exists "$BASH_CMD_FILE" "no-op-rerun-guard command file extracted"
 
 PAYLOAD="$TEST_TMP/payload.json"
 printf '%s\n' '{"session_id":"hookq-direct","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}' > "$PAYLOAD"
@@ -131,9 +128,16 @@ while IFS=$'\t' read -r event stem timeout cmdfile; do
   assert_file_absent "$NORMAL_DIR/wrapper.calls" "normal $event/$stem does not call the wrapper"
 done < "$DIRECT_DIR/entries.tsv"
 
-# 3. Failure fallbacks: a background test command without timeout must still be blocked.
+# 3. Failure fallbacks: a green test command rerun must still be blocked.
 BLOCK_PAYLOAD="$TEST_TMP/block-payload.json"
-printf '%s\n' '{"session_id":"hookq-direct","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true}}' > "$BLOCK_PAYLOAD"
+printf '%s\n' '{"session_id":"hookq-direct","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true},"cwd":"'"$REPO_ROOT"'"}' > "$BLOCK_PAYLOAD"
+
+# Seed no-op-rerun-guard so the block payload blocks deterministically: a check call pins
+# the invocation, a record call marks `npm test` green at this HEAD, and the next check
+# (AUTOPILOT_NO_OP_RERUN_MODE=block) denies with rc 2.
+printf '%s\n' '{"session_id":"hookq-direct","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"npm test"},"tool_response":{"exit_code":0},"cwd":"'"$REPO_ROOT"'"}' > "$TEST_TMP/seed-record.json"
+node "$REPO_ROOT/hooks/no-op-rerun-guard.js" < "$BLOCK_PAYLOAD" > /dev/null 2>&1
+node "$REPO_ROOT/hooks/no-op-rerun-guard.js" < "$TEST_TMP/seed-record.json" > /dev/null 2>&1
 
 NOEXEC_HOOKQ="$TEST_TMP/bin/noexec-hookq"
 printf '#!/bin/sh\nexit 0\n' > "$NOEXEC_HOOKQ"
@@ -200,7 +204,6 @@ run_fallback() { # <label> <hookq-bin> [env NAME=VALUE...]
     XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_STATE_HOME="$XDG_STATE_HOME" \
     AUTOPILOT_LIVE_DIR="$AUTOPILOT_LIVE_DIR" AUTOPILOT_SESSION_MODE_DIR="$AUTOPILOT_SESSION_MODE_DIR" \
     AUTOPILOT_GUARD_STATS=off AUTOPILOT_HOOK_LOG=off AUTOPILOT_GATE_EVENTS=off \
-    AUTOPILOT_BASH_TEST_TIMEOUT_NOW="$AUTOPILOT_BASH_TEST_TIMEOUT_NOW" \
     FLEET_HOOK_BIN="$TEST_TMP/bin/no-such-fleet-hook" FLEET_HOOKQ_BIN="$hookq_bin" \
     "$@" \
     timeout 20 sh "$BASH_CMD_FILE" < "$BLOCK_PAYLOAD" > "$TEST_TMP/fail.out" 2> "$TEST_TMP/fail.err" || rc=$?
@@ -243,7 +246,6 @@ env -u AUTOPILOT_HOOKQ -u FLEET_HOOK_OFF \
   XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_STATE_HOME="$XDG_STATE_HOME" \
   AUTOPILOT_LIVE_DIR="$AUTOPILOT_LIVE_DIR" AUTOPILOT_SESSION_MODE_DIR="$AUTOPILOT_SESSION_MODE_DIR" \
   AUTOPILOT_GUARD_STATS=off AUTOPILOT_HOOK_LOG=off AUTOPILOT_GATE_EVENTS=off \
-  AUTOPILOT_BASH_TEST_TIMEOUT_NOW="$AUTOPILOT_BASH_TEST_TIMEOUT_NOW" \
   FLEET_HOOK_BIN="$TEST_TMP/bin/no-such-fleet-hook" FLEET_HOOKQ_BIN="$CRASH_HOOKQ" \
   timeout 20 sh "$MUT_CMD" < "$BLOCK_PAYLOAD" > "$MUT_DIR/out" 2> "$MUT_DIR/err" || mrc=$?
 assert_neq "$mrc" "2" "negative control: crash without the fallback tail no longer blocks"
@@ -259,7 +261,6 @@ run_hang_real() { # <label> <hookq-bin>
     XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_STATE_HOME="$XDG_STATE_HOME" \
     AUTOPILOT_LIVE_DIR="$AUTOPILOT_LIVE_DIR" AUTOPILOT_SESSION_MODE_DIR="$AUTOPILOT_SESSION_MODE_DIR" \
     AUTOPILOT_GUARD_STATS=off AUTOPILOT_HOOK_LOG=off AUTOPILOT_GATE_EVENTS=off \
-    AUTOPILOT_BASH_TEST_TIMEOUT_NOW="$AUTOPILOT_BASH_TEST_TIMEOUT_NOW" \
     FLEET_HOOK_BIN="$TEST_TMP/bin/no-such-fleet-hook" FLEET_HOOKQ_BIN="$hookq_bin" \
     timeout -k 1 5 sh "$BASH_CMD_FILE" < "$BLOCK_PAYLOAD" \
     > "$TEST_TMP/hang.out" 2> "$TEST_TMP/hang.err" || rc=$?
@@ -322,7 +323,6 @@ env -u AUTOPILOT_HOOKQ -u FLEET_HOOK_OFF -u FLEET_HOOK_RUN_BUDGET_MS \
   XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_STATE_HOME="$XDG_STATE_HOME" \
   AUTOPILOT_LIVE_DIR="$AUTOPILOT_LIVE_DIR" AUTOPILOT_SESSION_MODE_DIR="$AUTOPILOT_SESSION_MODE_DIR" \
   AUTOPILOT_GUARD_STATS=off AUTOPILOT_HOOK_LOG=off AUTOPILOT_GATE_EVENTS=off \
-  AUTOPILOT_BASH_TEST_TIMEOUT_NOW="$AUTOPILOT_BASH_TEST_TIMEOUT_NOW" \
   FLEET_HOOK_BIN="$TEST_TMP/bin/no-such-fleet-hook" FLEET_HOOKQ_BIN="$EXEC_HANG_HOOKQ" \
   timeout -k 1 5 sh "$MUT_TIMEOUT_CMD" < "$BLOCK_PAYLOAD" \
   > "$MUT_DIR/timeout.out" 2> "$MUT_DIR/timeout.err" || mrc=$?
@@ -354,10 +354,10 @@ run_probe_case() { # <hookq-bin> <cmdfile> [env NAME=VALUE...]
 
 run_probe_case "$CAP_PRINT_HANG_HOOKQ" "$BASH_CMD_FILE"
 assert_eq "$PROBE_RC" "99" "probe printing capability then hanging falls back to the wrapper"
-assert_eq "$(cat "$PROBE_DIR/calls" 2>/dev/null)" "bash-test-timeout-guard" "probe hang fallback receives the hook name"
+assert_eq "$(cat "$PROBE_DIR/calls" 2>/dev/null)" "no-op-rerun-guard" "probe hang fallback receives the hook name"
 run_probe_case "$CAP_PRINT_FAIL_HOOKQ" "$BASH_CMD_FILE"
 assert_eq "$PROBE_RC" "99" "probe printing capability then exiting non-zero falls back to the wrapper"
-assert_eq "$(cat "$PROBE_DIR/calls" 2>/dev/null)" "bash-test-timeout-guard" "probe failure fallback receives the hook name"
+assert_eq "$(cat "$PROBE_DIR/calls" 2>/dev/null)" "no-op-rerun-guard" "probe failure fallback receives the hook name"
 
 # 7. Clean probe with a mismatched capability version preserves the original budget;
 # only a probe timeout or crash uses the shortened 1900ms budget.
@@ -392,7 +392,7 @@ const m = src.match(/const DIRECT = (\/[\s\S]*?\/);/);
 if (!m) process.exit(3);
 const DIRECT = eval(m[1]);
 const hit = (cmd) => { const x = DIRECT.exec(cmd); return x ? x[1] : null; };
-if (hit(registered) !== 'bash-test-timeout-guard') process.exit(4);
+if (hit(registered) !== 'no-op-rerun-guard') process.exit(4);
 if (hit(mutated) !== null) process.exit(5);
 const computed = registered.replace(
   '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',

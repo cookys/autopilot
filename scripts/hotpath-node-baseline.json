@@ -10,7 +10,6 @@
     "hooks/askpm-remind.js",
     "hooks/audit-log.js",
     "hooks/awaiting-owner.js",
-    "hooks/bash-test-timeout-guard.js",
     "hooks/bash-workdir-prefix.js",
     "hooks/batch-format.js",
     "hooks/bg-quiet-sweep.js",

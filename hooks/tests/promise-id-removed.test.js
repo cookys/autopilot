@@ -1,8 +1,7 @@
 'use strict';
 // Negative control for deleting promise-needs-id-guard (Fleet-Task 01MAAYRZQ01EM3ZDA3YKX3DQ5V).
 // A task_comment that says 「已開卡」 with no card id used to be denied; after the hook is
-// gone that payload must not be registered or denied. bash-test-timeout-guard stays and
-// still blocks a bare `npm test`.
+// gone that payload must not be registered or denied.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -54,23 +53,4 @@ test('已開卡 without a card id is no longer registered or denied', () => {
       assert.equal(denied, false, `${m[1]} still denied a promise phrase without an id`);
     }
   }
-});
-
-test('remaining bash-test-timeout-guard still blocks npm test without timeout', () => {
-  const r = spawnSync('node', [path.join(ROOT, 'hooks', 'bash-test-timeout-guard.js')], {
-    input: JSON.stringify({
-      session_id: 't',
-      hook_event_name: 'PreToolUse',
-      tool_name: 'Bash',
-      tool_input: { command: 'npm test' },
-    }),
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      AUTOPILOT_GUARD_STATS: 'off',
-      AUTOPILOT_HOOK_LOG: 'off',
-      AUTOPILOT_GATE_EVENTS: 'off',
-    },
-  });
-  assert.equal(r.status, 2);
 });

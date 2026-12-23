@@ -1,7 +1,6 @@
 id	owner_repo	incident	added_at	expires	enabled	hard_exempt	repo	kind	source
 agent-dispatch-shed	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/agent-dispatch-shed.js
 ask-decision	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/ask-decision.js
-bash-test-timeout-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/bash-test-timeout-guard.js
 branch-protection	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/branch-protection.js
 class-close-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/class-close-guard.js
 claude-home-read-guard	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/claude-home-read-guard.js

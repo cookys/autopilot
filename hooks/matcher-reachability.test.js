@@ -111,6 +111,8 @@ const INTENTIONALLY_REMOVED_STEMS = new Set([
   'fleet-quota-wait-guard',
   'fleet-dispatch-class',
   'promise-needs-id-guard',
+  'bash-test-timeout-guard',
+  'foreman-guard',
 ]);
 
 function isTombstone(stem) {

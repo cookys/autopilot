@@ -21,6 +21,7 @@ const TOMBSTONES = [
   'lead-judge-prefilter',
   'pm-waive-receipt',
   'close-dangling-guard',
+  'bash-test-timeout-guard',
 ];
 const MARK = '已刪 hook 的墓碑';
 const PAYLOAD = JSON.stringify({

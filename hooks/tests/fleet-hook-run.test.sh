@@ -8,15 +8,25 @@ no() { printf 'not ok - %s\n' "$*" >&2; fail=$((fail + 1)); }
 
 export HOME="$TEST_TMP/home"
 mkdir -p "$HOME"
-unset FLEET_HOOK_OFF FLEET_HOOK_BIN FLEET_HOOK_NODE AUTOPILOT_BASH_TEST_TIMEOUT AUTOPILOT_HOOKQ
+unset FLEET_HOOK_OFF FLEET_HOOK_BIN FLEET_HOOK_NODE AUTOPILOT_HOOKQ
 export FLEET_HOOKQ_BIN="$TEST_TMP/no-such-hookq"
 export CLAUDE_PLUGIN_ROOT="$REPO_ROOT" AUTOPILOT_GUARD_STATS=off TEST_TMP
+export XDG_RUNTIME_DIR="$TEST_TMP/noop-state"
+mkdir -p "$XDG_RUNTIME_DIR"
+export AUTOPILOT_NO_OP_RERUN_MODE=block
 cd "$TEST_TMP" || exit 1
 
 WRAP="${FLEET_HOOK_RUN_UNDER_TEST:-$REPO_ROOT/hooks/fleet-hook-run.sh}"
-name=bash-test-timeout-guard
+name=no-op-rerun-guard
 allow='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}'
-block='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true}}'
+block='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true},"cwd":"'"$REPO_ROOT"'"}'
+
+# Seed no-op-rerun-guard so the block payload blocks deterministically: a check call pins
+# the invocation, a record call marks `npm test` green at this HEAD, and the next check
+# (AUTOPILOT_NO_OP_RERUN_MODE=block) denies with rc 2.
+printf '%s\n' '{"session_id":"t","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"npm test"},"tool_response":{"exit_code":0},"cwd":"'"$REPO_ROOT"'"}' >"$TEST_TMP/seed-record.json"
+printf '%s' "$block" | node "$REPO_ROOT/hooks/$name.js" >/dev/null 2>&1
+node "$REPO_ROOT/hooks/$name.js" <"$TEST_TMP/seed-record.json" >/dev/null 2>&1
 
 parity() {
   local wrapper=$1 payload=$2
@@ -76,7 +86,7 @@ EOF
 chmod +x "$TEST_TMP/fake-bin"
 export FLEET_HOOK_BIN="$TEST_TMP/fake-bin"
 printf 'binary input\n' >"$TEST_TMP/fake.expected.stdin"
-printf 'run\nbash-test-timeout-guard\nextra\n' >"$TEST_TMP/fake.expected.args"
+printf 'run\nno-op-rerun-guard\nextra\n' >"$TEST_TMP/fake.expected.args"
 printf 'from-fake-out\n' >"$TEST_TMP/fake.expected.out"
 printf 'from-fake-err\n' >"$TEST_TMP/fake.expected.err"
 
@@ -200,10 +210,10 @@ chmod +x "$TEST_TMP/broken-bin"
 chmod 644 "$TEST_TMP/not-executable"
 
 guards=(
-  bash-test-timeout-guard
+  no-op-rerun-guard
 )
 payloads=(
-  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true}}'
+  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true},"cwd":"'"$REPO_ROOT"'"}'
 )
 
 for i in "${!guards[@]}"; do
@@ -248,7 +258,7 @@ for i in "${!guards[@]}"; do
   done
 done
 
-name=bash-test-timeout-guard
+name=no-op-rerun-guard
 printf '%s' "$block" >"$TEST_TMP/payload"
 cat >"$TEST_TMP/silent-bin" <<'EOF'
 #!/bin/sh
@@ -327,7 +337,7 @@ EOF
   fi
 done
 
-FLEET_HOOK_BIN="$TEST_TMP/no-such-bin" sh -c 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh" bash-test-timeout-guard' \
+FLEET_HOOK_BIN="$TEST_TMP/no-such-bin" sh -c 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh" no-op-rerun-guard' \
   <"$TEST_TMP/payload" >"$TEST_TMP/shell.out" 2>"$TEST_TMP/shell.err"
 status=$?
 if [ "$status" -eq 2 ]; then ok "hooks.json shell command blocks"; else no "hooks.json shell command blocks"; fi
@@ -449,7 +459,7 @@ function visit(value) {
   }
 }
 visit(manifest);
-assert.equal(commands.filter((c) => c.includes('fleet-hookq')).length, 4, 'exactly four direct fleet-hookq registrations');
+assert.equal(commands.filter((c) => c.includes('fleet-hookq')).length, 3, 'exactly three direct fleet-hookq registrations');
 function wrappersExact(command, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const expected = new RegExp('(^|[\\s;&|({])sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');
@@ -458,7 +468,6 @@ function wrappersExact(command, name) {
   return all.length > 0 && all.length === good.length;
 }
 for (const name of [
-  'bash-test-timeout-guard',
   'no-op-rerun-guard',
 ]) {
   const matching = commands.filter((c) => c.includes('fleet-hookq') && c.includes(name));
@@ -509,9 +518,9 @@ assert.equal(
 assert.equal(unwrapHookCommand(null), '');
 EOF
 then
-  ok "inventory unwraps all four commands"
+  ok "inventory unwraps all three commands"
 else
-  no "inventory unwraps all four commands"
+  no "inventory unwraps all three commands"
 fi
 
 # F5 (r8 loop g1): hookq and fleet-hook that ignore TERM must not add up past the 5 s hook limit before the node fallback starts.

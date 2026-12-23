@@ -22,7 +22,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { splitShellSegments, isTestOrCheckSegment } = require('./bash-test-timeout-guard.js');
+const { splitShellSegments, isTestOrCheckSegment } = require('./lib/shell-test-segments.js');
 const L = require('./lib/lease-lib.js');
 
 const DETAIL_MAX = 200;

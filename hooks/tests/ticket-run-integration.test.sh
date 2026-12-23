@@ -953,6 +953,164 @@ assert_not_contains "$(fleet_log)" "[writeback]" "wb-d: version_changed posts no
 assert_contains "$(fleet_log)" "task comment" "wb-d: the fake fleet was reached (task comment ran)"
 rm -f "$TEST_TMP/fake-args.txt"
 
+# ---- 24b. the merged writeback survives fleet's long-hex secret refusal (01MAGKNZE7THCFNBPGSJGBTV01) ----
+# fleet refuses ANY comment whose body carries a 32+ hex run (secret_detected /
+# 'long_hex_run'), and the merged writeback used to embed the 40-hex merge sha, the 40-hex
+# commit and the 32-hex claim digest — every successful merge's writeback was refused and the
+# refusal reason was dropped. The fake fleet here enforces the real rule and ACCUMULATES the
+# comments it accepted (the writeback pre-read must see run 1's comment on the rerun).
+WB_COMMENTS_DIR="$TEST_TMP/wb-comments"
+mkdir -p "$WB_COMMENTS_DIR"
+WB_SECRET_FLEET="$TEST_TMP/fake-fleet-secret.sh"
+cat > "$WB_SECRET_FLEET" <<'WBSFLEET'
+#!/usr/bin/env bash
+# Real-rule fake fleet: `task show` serves the fixture row plus every accepted comment (one
+# file per comment under $FAKE_COMMENTS_DIR); any argv carrying a 32+ hex run is refused
+# with the real message and rc 1.
+printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
+if [ "$1 $2" = "task show" ]; then
+  node -e '
+    const fs = require("fs"), path = require("path");
+    const row = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    const texts = fs.readdirSync(process.argv[2]).sort().map((f) =>
+      fs.readFileSync(path.join(process.argv[2], f), "utf8"));
+    row.comments = texts.map((t) => ({ text: t }));
+    process.stdout.write(JSON.stringify(row));
+  ' "$FAKE_SHOW_JSON" "${FAKE_COMMENTS_DIR:-/nonexistent-wb-comments}" 2>/dev/null || cat "$FAKE_SHOW_JSON"
+  printf '\n'
+  exit 0
+fi
+if [ "$1 $2" = "task comment" ]; then
+  if printf '%s\n' "$@" | grep -qE '[0-9a-fA-F]{32,}'; then
+    echo "refused: secret_detected: comment matched credential pattern 'long_hex_run'" >&2
+    exit 1
+  fi
+  if [ -n "${FAKE_COMMENTS_DIR:-}" ] && [ -d "$FAKE_COMMENTS_DIR" ]; then
+    _wbc="$(mktemp "$FAKE_COMMENTS_DIR/c-XXXXXX")"
+    # Trailing newline: comment files are read back concatenated (find -exec cat +), and
+    # without it one comment's first line glues onto the previous file's last line.
+    printf '%s\n' "$4" > "$_wbc"
+  fi
+  exit 0
+fi
+exit 0
+WBSFLEET
+chmod +x "$WB_SECRET_FLEET"
+# Negative control (red before green): the enforcing fake refuses a 40-hex body, rc 1.
+: > "$FAKE_FLEET_LOG"
+WB_NC_ERR="$(FAKE_FLEET_LOG="$FAKE_FLEET_LOG" bash "$WB_SECRET_FLEET" task comment "$FLEET_ID" "commit=0123456789abcdef0123456789abcdef01234567" 2>&1 >/dev/null)" && WB_NC_RC=0 || WB_NC_RC=$?
+assert_eq "$WB_NC_RC" "1" "wb-24b nc: the enforcing fake refuses a 40-hex body"
+assert_contains "$WB_NC_ERR" "secret_detected" "wb-24b nc: the refusal names secret_detected"
+
+# 題一: a merged run's writeback lands under the long-hex-refusing fleet — short sha
+# everywhere, the body carries merge=/tests=/review=, the record says written.
+make_repo wb_secret_short
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+WB_SHORT_SHOW="$TEST_TMP/fake-show-wb-short.json"
+printf '{"task_id":"%s","state":"running","comments":[]}\n' "$FLEET_ID" > "$WB_SHORT_SHOW"
+mk_show_row "$(cat "$WB_SHORT_SHOW")"
+rm -rf "$WB_COMMENTS_DIR"
+mkdir -p "$WB_COMMENTS_DIR"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$WB_SECRET_FLEET" FAKE_SHOW_JSON="$FAKE_SHOW" FAKE_COMMENTS_DIR="$WB_COMMENTS_DIR" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-wb-short.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+WB_S_RC=$?
+WB_S_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "$WB_S_RC" "0" "wb-s: the run exits 0 under the long-hex-refusing fleet"
+assert_eq "$(jfield "$WB_S_OUT" terminal)" "merged" "wb-s: terminal merged"
+assert_eq "$(wb_field "$WB_S_OUT" verdict)" "success" "wb-s: the writeback verdict is success"
+assert_eq "$(wb_field "$WB_S_OUT" writeback)" "written" "wb-s: the writeback landed (no secret_detected refusal)"
+WB_S_COUNT="$(find "$WB_COMMENTS_DIR" -type f -exec cat {} + 2>/dev/null | grep -c '^\[writeback\] key=' || true)"
+assert_eq "$WB_S_COUNT" "1" "wb-s: exactly one [writeback] comment landed on the ticket"
+WB_S_BODY="$(find "$WB_COMMENTS_DIR" -type f -exec cat {} + 2>/dev/null | grep -A9 '^\[writeback\] key=' || true)"
+assert_contains "$WB_S_BODY" "merge=" "wb-s: the writeback body carries merge="
+assert_contains "$WB_S_BODY" "tests=ok" "wb-s: the writeback body carries the tests result"
+assert_contains "$WB_S_BODY" "review=SHIP" "wb-s: the writeback body carries the review verdict"
+assert_eq "$(printf '%s\n' "$WB_S_BODY" | grep -cE '^merge=[0-9a-f]{16}$' || true)" "1" "wb-s: merge= carries the short (16-char) merge sha"
+WB_S_LONGHEX="$(find "$WB_COMMENTS_DIR" -type f -exec cat {} + 2>/dev/null | grep -cE '[0-9a-fA-F]{32,}' || true)"
+assert_eq "$WB_S_LONGHEX" "0" "wb-s: no 32+ hex run survives in any accepted comment"
+
+# 題二: the SAME run re-run (same run id, same claim version) does not post a second
+# [writeback] comment — the truncated key is already on the ticket.
+WB_S_RUNID="$(wb_field "$WB_S_OUT" run_id)"
+assert_contains "$WB_S_RUNID" "ticket-run-" "wb-s2: the run id is readable from the writeback record"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+(
+  cd "$WORK" || exit 99
+  REFILL_TICKET_RUN_ID="$WB_S_RUNID" \
+  FLEET_BIN="$WB_SECRET_FLEET" FAKE_SHOW_JSON="$FAKE_SHOW" FAKE_COMMENTS_DIR="$WB_COMMENTS_DIR" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-wb-short-2.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+WB_S2_RC=$?
+WB_S2_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+assert_eq "$WB_S2_RC" "0" "wb-s2: the rerun exits 0"
+assert_eq "$(jfield "$WB_S2_OUT" terminal)" "merged" "wb-s2: the rerun merges again"
+assert_eq "$(wb_field "$WB_S2_OUT" writeback)" "written" "wb-s2: the rerun reports the writeback present"
+WB_S2_COUNT="$(find "$WB_COMMENTS_DIR" -type f -exec cat {} + 2>/dev/null | grep -c '^\[writeback\] key=' || true)"
+assert_eq "$WB_S2_COUNT" "1" "wb-s2: the rerun does not post a second [writeback] comment"
+
+# 題三: a refusal with a DIFFERENT reason lands in the record's error field (masked, first
+# line), writeback is not_written, and the run's exit code is unchanged.
+WB_OTHER_FLEET="$TEST_TMP/fake-fleet-wbother.sh"
+cat > "$WB_OTHER_FLEET" <<'WBOFLEET'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
+if [ "$1 $2" = "task show" ]; then cat "$FAKE_SHOW_JSON"; exit 0; fi
+if [ "$1 $2" = "task comment" ]; then
+  echo "refused: quota_exhausted: seat over the hourly write budget" >&2
+  exit 1
+fi
+exit 0
+WBOFLEET
+chmod +x "$WB_OTHER_FLEET"
+make_repo wb_other_reason
+printf 'committed\n' > "$MODE_DIR/hetero"
+printf 'ship\n' > "$MODE_DIR/review"
+printf 'pass\n' > "$MODE_DIR/suites"
+mk_show_row "$(cat "$WB_SHORT_SHOW")"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$WB_OTHER_FLEET" FAKE_SHOW_JSON="$FAKE_SHOW" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-wb-other.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run.out" 2>"$TEST_TMP/ticket-run.err"
+WB_O_RC=$?
+WB_O_OUT="$(cat "$TEST_TMP/ticket-run.out")"
+WB_O_ERR="$(cat "$TEST_TMP/ticket-run.err")"
+assert_eq "$WB_O_RC" "0" "wb-o: the run exits 0 (a refused writeback is not a run failure)"
+assert_eq "$(jfield "$WB_O_OUT" terminal)" "merged" "wb-o: terminal merged"
+assert_eq "$(wb_field "$WB_O_OUT" writeback)" "not_written" "wb-o: the writeback is not_written"
+assert_eq "$(wb_field "$WB_O_OUT" reason)" "comment_failed" "wb-o: the reason is comment_failed"
+assert_contains "$(wb_field "$WB_O_OUT" error)" "refused: quota_exhausted" "wb-o: the record's error carries the fleet's refusal reason"
+assert_contains "$WB_O_ERR" "quota_exhausted" "wb-o: the refusal reason is printed on stderr too"
+rm -f "$TEST_TMP/fake-args.txt"
+
 # ---- 25. 01MA9T6KSYQ9FE812262ZW8WP7: a repo with NO local develop branch merges ----
 # The incident: ticket-run's merge step died terminal merge_failed with the log line
 # "fatal: '--detach' cannot be used with '-b/-B/--orphan'". Cause: the merge sync ran

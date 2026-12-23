@@ -2392,7 +2392,7 @@
       "relates": [
         "AUTOPILOT_HOOK_<STEM>"
       ],
-      "summary": "Per-hook switch. true enables an opt-in hook; false disables a default-on hook that honors it (residue-auto-reap).",
+      "summary": "Per-hook switch. true enables an opt-in hook; false disables a default-on hook that honors it.",
       "type": "boolean",
       "changed_in": [
         {
@@ -2668,7 +2668,7 @@
       "relates": [
         "AUTOPILOT_RESIDUE_TMP_PRUNE"
       ],
-      "summary": "Opt-in daily host-wide prune of autopilot temp roots, riding on the automatic reap, and the dispatch startup prune-tmp-residue.sh and dispatch-author author-log cap (default false; set true to enable).",
+      "summary": "Opt-in daily host-wide prune of autopilot temp roots, riding on the automatic reap, and the dispatch-author author-log cap (default false; set true to enable).",
       "type": "boolean"
     },
     {
@@ -4036,21 +4036,6 @@
       "doc": null,
       "relates": [],
       "note": "Hours of recent on-disk activity that keep a clean worktree out of every removal path (default 24); 0 turns it off for fixtures that age nothing."
-    },
-    {
-      "name": "AUTOPILOT_RESIDUE_REAP_TICKET",
-      "kind": "env",
-      "audience": "user",
-      "group": "residue",
-      "default": "on",
-      "readers": [
-        "hooks/residue-auto-reap.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_HOOK_RESIDUE_AUTO_REAP"
-      ],
-      "summary": "Set to 0, false, off or no to skip the fleet ticket the residue SessionStart hook opens for needs_human leftovers; the injected notice line stays."
     },
     {
       "name": "AUTOPILOT_AGY_FILE_FALLBACK",
@@ -5606,8 +5591,7 @@
       "class": "path_seam",
       "default": null,
       "readers": [
-        "scripts/dispatch-hetero.sh",
-        "scripts/lib/prune-tmp-residue.sh"
+        "scripts/dispatch-hetero.sh"
       ],
       "doc": null,
       "relates": []
@@ -5841,18 +5825,6 @@
       "default": null,
       "readers": [
         "scripts/install-antigravity.sh"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_RESIDUE_AUTO_SWEEP",
-      "kind": "env",
-      "audience": "internal",
-      "class": "test_seam",
-      "default": null,
-      "readers": [
-        "hooks/residue-auto-reap.js"
       ],
       "doc": null,
       "relates": []
@@ -8233,8 +8205,6 @@
         "hooks/exec-boundary.js",
         "hooks/opt-in-multiplexer.js",
         "hooks/orchestrator-edit-gate.js",
-        "hooks/residue-auto-reap-lib.js",
-        "hooks/residue-auto-reap.js",
         "scripts/benchmark-hook-multiplexer.js"
       ],
       "doc": "docs/guide/settings-reference.md",
@@ -8258,23 +8228,6 @@
         "hooks.<stem>"
       ],
       "summary": "Per-hook shadow/enforce/off mode override (block is an alias for enforce); <STEM> is the hook stem upper-cased with dashes as underscores (e.g. AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD=enforce)."
-    },
-    {
-      "name": "AUTOPILOT_HOOK_RESIDUE_AUTO_REAP",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": "on",
-      "readers": [
-        "hooks/residue-auto-reap-lib.js",
-        "hooks/residue-auto-reap.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "hooks.<stem>",
-        "residue.auto_reap"
-      ],
-      "summary": "Set to 0, false, off or no to disable the automatic residue sweep hook."
     },
     {
       "name": "AUTOPILOT_INTENT_CAPTURE",
@@ -8519,9 +8472,7 @@
       "default": null,
       "readers": [
         "scripts/lib/residue-config.js",
-        "scripts/affected-suites.js",
-        "hooks/residue-auto-reap-lib.js",
-        "hooks/residue-auto-reap.js"
+        "scripts/affected-suites.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
@@ -9009,11 +8960,6 @@
       "group": "residue",
       "default": 3,
       "readers": [
-        "scripts/dispatch-author.sh",
-        "scripts/dispatch-explore.sh",
-        "scripts/dispatch-hetero.sh",
-        "scripts/dispatch-review.sh",
-        "scripts/lib/prune-tmp-residue.sh",
         "scripts/lib/tmp-residue.js"
       ],
       "doc": "docs/guide/settings-reference.md",

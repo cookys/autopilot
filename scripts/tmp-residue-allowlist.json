@@ -130,11 +130,6 @@
    "reason": "Path policy: lists the temp roots as sanctioned execution roots; creates nothing."
   },
   {
-   "file": "scripts/lib/prune-tmp-residue.sh",
-   "match": "[ -d \"${TMPDIR:-/tmp}\" ]",
-   "reason": "Only checks that the temp root exists before delegating to tmp-residue.js prune (registry-driven); allocates nothing."
-  },
-  {
    "file": "scripts/lib/grok-effort.sh",
    "match": "cd \"${TMPDIR",
    "reason": "Uses the temp root as the probe's working directory; allocates nothing."

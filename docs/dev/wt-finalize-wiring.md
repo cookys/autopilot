@@ -110,7 +110,7 @@ apply entry and route this path through it.
 | Where | What | Action |
 |---|---|---|
 | `repo-residue-sweep.js:1299-1312` | `removeMarkerWorktree` — `flock` on the lifetime lock then `git worktree remove --force` (`:1305`); the direct apply that skips the safety transaction | route through `wt-finalize.sh --mode apply` |
-| `repo-residue-sweep.js:1336+` | `runAuto` drives the auto reap (called from the SessionStart hook `hooks/residue-auto-reap.js` and from dispatch closeout `dispatch-hetero.sh:1508`) | finalizer `--trigger timer` |
+| `repo-residue-sweep.js:1336+` | `runAuto` drives the auto reap (called from dispatch closeout `dispatch-hetero.sh:1508`) | finalizer `--trigger timer` |
 | `repo-residue-sweep.js:1172`, `:1176-1181` | `cmdRemove` / `cmdRemoveSafe` (archive-pin then remove) used by the needs-human listing | finalizer apply for the removed case |
 | `repo-residue-sweep.js:1245`, `:1266` | branch `-D` and archive-ref `-d` (conditional ref delete) | finalizer `conditional-ref-delete` capability |
 

@@ -997,8 +997,6 @@ EOF
 # Reaper cases — same functions as suite-residue-reaper.test.sh
 # shellcheck source=../../scripts/lib/worktree-reap.sh
 . "$REPO_ROOT/scripts/lib/worktree-reap.sh"
-# shellcheck source=../../scripts/lib/prune-tmp-residue.sh
-. "$REPO_ROOT/scripts/lib/prune-tmp-residue.sh"
 # shellcheck source=lib/suite-residue-reap.sh
 . "$REPO_ROOT/hooks/tests/lib/suite-residue-reap.sh"
 

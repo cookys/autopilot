@@ -140,8 +140,6 @@
     "hooks/post-tool-chain.test.js:373:spawn",
     "hooks/post-tool-chain.test.js:399:spawn",
     "hooks/post-tool-chain.test.js:408:spawnSync",
-    "hooks/residue-auto-reap.test.js:33:execFileSync",
-    "hooks/residue-auto-reap.test.js:19:spawnSync",
     "hooks/run-approval-gate.test.js:58:spawnSync",
     "hooks/run-approval-gate.test.js:196:spawnSync",
     "hooks/runs-dir-refused-readers.test.js:40:spawnSync",

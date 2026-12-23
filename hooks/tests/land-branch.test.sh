@@ -544,7 +544,7 @@ assert_contains "$LAND_ERR" "reap:" "reap-ok prints a reap line"
 
 # --- extra commit after the push, no worktree on the branch: -d keeps it ---
 reset_env
-make_repo reap_unmerged
+make_repo reap_unmerged_branch
 REAL_GIT="$(command -v git)"
 GIT_WRAP="$TEST_TMP/git-wrap-unmerged"
 mkdir -p "$GIT_WRAP"
@@ -566,17 +566,17 @@ exec "\$real" "\$@"
 EOF
 chmod +x "$GIT_WRAP/git"
 git -C "$WORK" config advice.forceDeleteBranch false
-REVIEW="$TEST_TMP/review-reap-unmerged.json"
+REVIEW="$TEST_TMP/review-reap-unmerged-branch.json"
 write_review "$REVIEW" SHIP-AS-IS
 LAND_SUITES_CMD="$OK_SUITES_JSON"
 LAND_CHECK_CMDS="$OK_CHECKS_JSON"
 PATH="$GIT_WRAP:$PATH" run_land "$WORK" --branch feat/land --review-json "$REVIEW" --fleet-task "$FLEET_ID" --body-file "$BODY" --review-generation 1 --push
-assert_one_json_line "reap-unmerged"
-assert_eq "$LAND_RC" "0" "reap-unmerged exits 0"
-assert_eq "$(jfield status)" "landed" "reap-unmerged landed"
-if has_branch "$WORK" feat/land; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "reap-unmerged branch removed"; fi
-if git -C "$WORK" worktree list --porcelain | grep -qx 'branch refs/heads/feat/land'; then fail "reap-unmerged worktree has the branch"; else __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); fi
-assert_contains "$LAND_ERR" "reap: warning:" "reap-unmerged warning line"
+assert_one_json_line "reap-unmerged-branch"
+assert_eq "$LAND_RC" "0" "reap-unmerged-branch exits 0"
+assert_eq "$(jfield status)" "landed" "reap-unmerged-branch landed"
+if has_branch "$WORK" feat/land; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "reap-unmerged-branch branch removed"; fi
+if git -C "$WORK" worktree list --porcelain | grep -qx 'branch refs/heads/feat/land'; then fail "reap-unmerged-branch worktree has the branch"; else __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); fi
+assert_contains "$LAND_ERR" "reap: warning:" "reap-unmerged-branch warning line"
 
 # --- feat/land-2 worktree must not match a feat/land prefix ---
 reset_env

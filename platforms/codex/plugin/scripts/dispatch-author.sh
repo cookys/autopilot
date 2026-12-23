@@ -210,12 +210,6 @@ if [ -r "$_AUTHOR_SELF_DIR/load-endpoints-env.sh" ]; then
   autopilot_load_endpoints_env || true
   if [ -n "${_AE_ERROR:-}" ]; then exit 2; fi
 fi
-# Startup retention prune of OUR OWN aged ${TMPDIR} residue (raw logs, prompt temps,
-# scratch cwds). Best-effort; gated by residue.tmp_prune (default off);
-# AUTOPILOT_TMP_LOG_RETENTION_DAYS=0 also disables.
-# shellcheck source=/dev/null
-[ -r "$_AUTHOR_SELF_DIR/lib/prune-tmp-residue.sh" ] && . "$_AUTHOR_SELF_DIR/lib/prune-tmp-residue.sh" \
-  && prune_tmp_residue "${AUTOPILOT_TMP_LOG_RETENTION_DAYS:-3}" 'dispatch-author-*' || true
 # Pre-dispatch context-window gate (lib/context-window.sh). Best-effort source: a missing
 # helper degrades to "no gate", never to a dispatch outage.
 # shellcheck source=/dev/null
@@ -1787,7 +1781,7 @@ timeout_to_ms() {
 }
 
 # Author logs live under the existing dispatch-runs directory in author-logs/ and are capped to
-# the newest 200 named files when residue.tmp_prune is on (same gate as prune_tmp_residue);
+# the newest 200 named files when residue.tmp_prune is on;
 # only this rail's own dispatch-author-log-XXXXXX format is ever pruned, and default off.
 AUTHOR_LOG_DIR=""
 prune_author_logs() {

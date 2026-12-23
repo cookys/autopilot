@@ -13,7 +13,6 @@
 
 # Reaper cases (8-11) drive suite_residue_reap directly.
 . "$REPO_ROOT/scripts/lib/worktree-reap.sh"
-. "$REPO_ROOT/scripts/lib/prune-tmp-residue.sh"
 . "$REPO_ROOT/hooks/tests/lib/suite-residue-reap.sh"
 
 # ── Case 1: TEST_TMP sits under the test root when the root is writable ──

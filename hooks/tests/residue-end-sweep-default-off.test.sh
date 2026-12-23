@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
-# residue-end-sweep-default-off.test.sh — the default-off switch is honored by the
-# two remaining automatic-cleanup entry points:
-#   1. dispatch-hetero.sh end-sweep does not spawn repo-residue-sweep.js when
-#      residue.auto_reap is not true (empty HOME, no env), and does spawn when
-#      explicitly opted in.
-#   2. hooks/residue-auto-reap.js, default-off, does not start a sweep (and leaves a
-#      removable worktree in place).
+# residue-end-sweep-default-off.test.sh — the default-off switch is honored by
+# the dispatch-hetero.sh end-sweep: it does not spawn repo-residue-sweep.js when
+# residue.auto_reap is not true (empty HOME, no env), and does spawn when
+# explicitly opted in.
 . "$(dirname "$0")/lib.sh"
 
 DISPATCH="$REPO_ROOT/scripts/dispatch-hetero.sh"
-HOOK="$REPO_ROOT/hooks/residue-auto-reap.js"
 
 test_end_sweep_default_off() {
   local c="$TEST_TMP/es-default"
@@ -87,34 +83,5 @@ JS
     "negative control: removing auto_reap judgment starts the sweep (default-off case would be red)"
 }
 test_end_sweep_default_off
-
-test_hook_default_off_keeps_worktree() {
-  local c="$TEST_TMP/hook-default-off"
-  local repo="$c/repo" wt="$c/wt" empty="$c/empty-home" marker="$c/sweep-called"
-  local stub="$c/stub-sweep.js" live="$c/live" tmp="$c/tmp"
-  mkdir -p "$repo" "$empty" "$live" "$tmp"
-  git -C "$repo" init -q -b develop
-  git -C "$repo" config user.email t@t
-  git -C "$repo" config user.name t
-  git -C "$repo" commit -q --allow-empty -m base
-  git -C "$repo" worktree add -q "$wt" -b hands/test HEAD
-  cat > "$stub" <<'JS'
-const fs = require('fs');
-const cp = require('child_process');
-if (process.env.SWEEP_MARKER) fs.appendFileSync(process.env.SWEEP_MARKER, process.argv.slice(2).join(' ') + '\n');
-if (process.env.VICTIM_WT) cp.execFileSync('rm', ['-rf', process.env.VICTIM_WT]);
-JS
-  printf '{"hook_event_name":"SessionStart","session_id":"s-default","cwd":"%s"}\n' "$repo" \
-    | ( cd "$repo" && env -i PATH="$PATH" HOME="$empty" TMPDIR="$tmp" \
-        AUTOPILOT_LIVE_DIR="$live" AUTOPILOT_RESIDUE_AUTO_SWEEP="$stub" \
-        SWEEP_MARKER="$marker" VICTIM_WT="$wt" FLEET_BIN="$c/no-fleet" \
-        node "$HOOK" ) >/dev/null 2>&1
-  sleep 0.5
-  assert_file_exists "$wt/.git" "residue-auto-reap default-off: worktree stays"
-  assert_file_absent "$marker" "residue-auto-reap default-off: no sweep spawned"
-  assert_file_absent "$repo/.git/autopilot-residue-auto.stamp" \
-    "residue-auto-reap default-off: no throttle stamp"
-}
-test_hook_default_off_keeps_worktree
 
 finalize_test

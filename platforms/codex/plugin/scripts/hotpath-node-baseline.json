@@ -76,8 +76,6 @@
     "hooks/post-tool-chain.js",
     "hooks/prune-merged-branch-lib.js",
     "hooks/reload-watch.js",
-    "hooks/residue-auto-reap-lib.js",
-    "hooks/residue-auto-reap.js",
     "hooks/run-approval-gate.js",
     "hooks/runs-watch-autostart.js",
     "hooks/scheduled-wakeup-guard.js",

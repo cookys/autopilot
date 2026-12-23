@@ -38,7 +38,7 @@ const { spawn } = require('child_process');
 // fs-only fingerprint of what decides the residue classes: branch refs, packed-refs, HEAD and each linked worktree's HEAD.
 // Never throws: any read problem returns null (= unknown, scan).
 // autopilot-residue-auto.json is deliberately NOT a key: that file is written by `repo-residue-sweep.js reap --auto`
-// (hooks/residue-auto-reap.js and the rail closeout), which only rewrites it on its own 24 h cadence. Its mtime has no
+// (the rail closeout), which only rewrites it on its own 24 h cadence. Its mtime has no
 // causal link to the scan's classification output (worktree/branch classes come from refs, HEAD and worktree HEADs),
 // so keeping it in the key only invalidates the fingerprint for no reason (Fleet-Task 01MA2NT7CXBBXXWECXJG2EMNA3, cpu4 §1.5).
 function repoFingerprint(commonDir) {

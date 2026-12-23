@@ -83,8 +83,6 @@ fi
 SCRIPTS_DIR="$REPO_ROOT/$SCRIPTS_DIR_REL"
 SCRIPTS_LIB_DIR="$REPO_ROOT/$SCRIPTS_LIB_DIR_REL"
 
-# shellcheck source=../../scripts/lib/prune-tmp-residue.sh
-[ -r "$SCRIPTS_LIB_DIR/prune-tmp-residue.sh" ] && . "$SCRIPTS_LIB_DIR/prune-tmp-residue.sh"
 # shellcheck source=../../scripts/lib/worktree-reap.sh
 [ -r "$SCRIPTS_LIB_DIR/worktree-reap.sh" ] && . "$SCRIPTS_LIB_DIR/worktree-reap.sh"
 # shellcheck source=lib/suite-residue-reap.sh

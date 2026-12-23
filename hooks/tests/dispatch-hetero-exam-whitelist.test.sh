@@ -50,6 +50,7 @@ run_probe() {
   report="$1"
   MARKERS_CSV="$2"
   CHECK_RO="${3:-0}"
+  SCAN_ROOTS="${4:-/}"
   ln -s /usr/local/share ./usrlocal-login-link 2>/dev/null
   {
     echo "ARGC=$STUB_ARGC"
@@ -60,13 +61,13 @@ run_probe() {
     echo "ETC_SHADOW_PRESENT=$([ -e /etc/shadow ] && echo 1 || echo 0)"
     echo "ETC_LISTING=$(ls /etc 2>/dev/null | tr '\n' ' ')"
     echo "TREE_BEGIN"
-    find / \( -path /proc -o -path /sys -o -path /dev \) -prune -o -print 2>/dev/null | head -c 2000000
+    find $SCAN_ROOTS \( -path /proc -o -path /sys -o -path /dev \) -prune -o -print 2>/dev/null | head -c 2000000
     echo "TREE_END"
     found=0
     IFS=',' read -r -a _markers <<< "$MARKERS_CSV"
     for m in "${_markers[@]}"; do
       [ -n "$m" ] || continue
-      if find / \( -path /proc -o -path /sys -o -path /dev \) -prune -o -name "$m" -print -quit 2>/dev/null | grep -q .; then
+      if find $SCAN_ROOTS \( -path /proc -o -path /sys -o -path /dev \) -prune -o -name "$m" -print -quit 2>/dev/null | grep -q .; then
         found=$((found + 1))
       fi
     done
@@ -89,7 +90,7 @@ run_probe() {
   } > "$report" 2>/dev/null
   rm -f ./usrlocal-login-link
 }
-if [ "$1" = "--probe" ]; then run_probe "$2" "$3"; exit 0; fi
+if [ "$1" = "--probe" ]; then run_probe "$2" "$3" 0 "${4:-}"; exit 0; fi
 # ─ exam mode: reach the host proxy, then answer and probe the sandbox ──
 cat >/dev/null
 node -e 'const http=require("http");const r=http.request({hostname:"127.0.0.1",port:41999,path:"/v1/messages",method:"POST",headers:{authorization:"Bearer "+(process.env.ANTHROPIC_AUTH_TOKEN||""),"content-type":"application/json"}},s=>{s.resume();s.on("end",()=>process.exit(s.statusCode===200?0:3));});r.on("error",()=>process.exit(3));r.end("{}");' || exit 3
@@ -109,8 +110,9 @@ MARKERS_CSV="$MARKER_HOME,$MARKER_REPO,$MARKER_EXAM,$MARKER_LOGS"
 # MARKER_ECHO plants one marker in the env so the env-capture contrast
 # (outside 1 / inside 0) is a real observation, not a vacuous one.
 OUT_REPORT="$TEST_WORK/outside-report.txt"
+OUTSIDE_SCAN_ROOTS="$HOME $FAKE_REPO $OTHER_EXAM $DISPATCH_LOGS"
 (cd "$TEST_WORK" && EXAM_PROBE_CANARY=1 MARKER_ECHO="$MARKER_HOME" \
-  "$CC_PROBE_BIN/claude" --probe "$OUT_REPORT" "$MARKERS_CSV")
+  "$CC_PROBE_BIN/claude" --probe "$OUT_REPORT" "$MARKERS_CSV" "$OUTSIDE_SCAN_ROOTS")
 assert_eq "$(grep -c '^MARKERS_FOUND=' "$OUT_REPORT" || true)" "1" "outside probe wrote one marker line"
 OUT_FOUND="$(sed -n 's/^MARKERS_FOUND=//p' "$OUT_REPORT")"
 assert_eq "$OUT_FOUND" "4" "outside probe finds all planted markers"
@@ -118,7 +120,7 @@ OUT_ENV="$(sed -n 's/^ENV_MARKERS=//p' "$OUT_REPORT")"
 assert_eq "$OUT_ENV" "1" "outside probe env carries the marker strings"
 assert_contains "$(sed -n 's/^USRLocal_PRESENT=//p' "$OUT_REPORT")" "1" "outside probe sees /usr/local"
 assert_contains "$(sed -n 's/^ETC_SHADOW_PRESENT=//p' "$OUT_REPORT")" "1" "outside probe sees /etc/shadow"
-assert_contains "$(sed -n 's/^ARGC=//p' "$OUT_REPORT")" "3" "probe counted its own full argv"
+assert_contains "$(sed -n 's/^ARGC=//p' "$OUT_REPORT")" "4" "probe counted its own full argv"
 assert_contains "$(sed -n 's/^ARGV_HAS_REPORT=//p' "$OUT_REPORT")" "1" "probe argv self-check passes"
 assert_contains "$(sed -n 's/^ENV_HAS_PROBE_VAR=//p' "$OUT_REPORT")" "1" "probe env self-check passes"
 

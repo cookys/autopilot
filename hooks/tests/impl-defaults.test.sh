@@ -47,28 +47,28 @@ printf 'Update impl-defaults-fixture.txt.\n' > "$PROMPT"
 # --- stubs: each records argv and leaves an edit for the wrapper commit ---
 STUB_GROK="$TEST_TMP/grok"
 export GROK_ARGV="$TEST_TMP/grok.argv"
-cat > "$STUB_GROK" <<'EOF'
+cat > "$STUB_GROK" <<EOF
 #!/usr/bin/env bash
-case " $* " in
+case " \$* " in
   *" __autopilot_probe__ "*)
     echo "Error: --effort/--reasoning-effort: unknown effort level '__autopilot_probe__'; use one of: xhigh, high, medium, low" >&2
     exit 2 ;;
 esac
-if [ "${1:-}" = "--version" ]; then echo "grok-cli 0.2.111 (test stub)"; exit 0; fi
-printf '%s\n' "$@" > "$GROK_ARGV"
+if [ "\${1:-}" = "--version" ]; then echo "grok-cli 0.2.111 (test stub)"; exit 0; fi
+printf '%s\n' "\$@" > "$GROK_ARGV"
 printf 'grok fixture\n' >> impl-defaults-fixture.txt
 EOF
 chmod +x "$STUB_GROK"
 
 STUB_CODEX="$TEST_TMP/codex"
 export CODEX_ARGV="$TEST_TMP/codex.argv"
-cat > "$STUB_CODEX" <<'EOF'
+cat > "$STUB_CODEX" <<EOF
 #!/usr/bin/env bash
-case "$*" in
+case "\$*" in
   *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
   *"--version"*)   echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
 esac
-printf '%s\n' "$@" > "$CODEX_ARGV"
+printf '%s\n' "\$@" > "$CODEX_ARGV"
 printf 'codex fixture\n' >> impl-defaults-fixture.txt
 EOF
 chmod +x "$STUB_CODEX"

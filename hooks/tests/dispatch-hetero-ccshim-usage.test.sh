@@ -350,10 +350,12 @@ eq "x-lane: cc-shim-lane" "$(cat "$CCSHIM_STUB_ENV_FILE")" \
 unset CCSHIM_EP CCSHIM_MODEL
 
 : > "$CCSHIM_STUB_ENV_FILE"
+# llmgw no longer carries headers.x-lane (the gpu-eval exam lane is set by the
+# engine-qualify exam path), so a daily cc-shim dispatch falls back to AUTOPILOT_LANE.
 AUTOPILOT_LANE=cc-lane-overridden CCSHIM_MODEL=glimmer-1.5 CCSHIM_EP=llmgw run_case "$EN1"
-assert_eq "$RC" "0" "case12: cc-shim listed endpoint with headers.x-lane exits 0 (stderr: $(tail -c 300 "$TEST_TMP/stderr" 2>/dev/null))"
-eq "x-lane: gpu-eval" "$(cat "$CCSHIM_STUB_ENV_FILE")" \
-  "case12: endpoint-configured headers.x-lane wins over AUTOPILOT_LANE (got: '$(cat "$CCSHIM_STUB_ENV_FILE")')"
+assert_eq "$RC" "0" "case12: cc-shim listed endpoint without headers.x-lane exits 0 (stderr: $(tail -c 300 "$TEST_TMP/stderr" 2>/dev/null))"
+eq "x-lane: cc-lane-overridden" "$(cat "$CCSHIM_STUB_ENV_FILE")" \
+  "case12: endpoint without headers.x-lane takes x-lane from AUTOPILOT_LANE (got: '$(cat "$CCSHIM_STUB_ENV_FILE")')"
 unset CCSHIM_EP CCSHIM_MODEL
 
 # Unlisted cloud endpoint: no x-lane, and inherited ANTHROPIC_CUSTOM_HEADERS stays scrubbed.

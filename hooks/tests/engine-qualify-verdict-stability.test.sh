@@ -3398,7 +3398,7 @@ fs.rmSync(shortTmpBase, { recursive: true, force: true });
 // bodies. When an intentional change to a guarded body lands, advance baseSha to a commit that
 // already contains it (it must be an ancestor of origin/develop; the check below enforces it).
 {
-  const baseSha = '6fdcf5ac4bf1d4830a6331a6bfed23faf3731e06';
+  const baseSha = '22ac5f5ae1a0fbc62095d1242e81b741ae97fa11';
   const parityPath = path.join(root, 'scripts', '.d6-parity-engine-qualify-' + process.pid + '.js');
   const cleanup = () => {
     try { fs.unlinkSync(parityPath); } catch { /* already gone */ }

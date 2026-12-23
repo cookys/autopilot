@@ -128,7 +128,13 @@ for rail in hetero review author; do
   mf="$(one_manifest "$runs")"
   [ -n "$mf" ] || { fail "$rail: no manifest written under $runs"; continue; }
   eq "$EXPECT_A" "$(mf_get "$mf" repo_identity)" "$rail: manifest repo_identity == Node repoIdentity(cwd repo)"
-  eq "consuming_repo_root" "$(mf_get "$mf" repo_identity_source)" "$rail: source is consuming_repo_root when no --repo-root"
+  # review always passes its captured caller root as the resolver's root arg
+  # (HEADLOCK_CALLER_ROOT), so its source is repo_root even without --repo-root;
+  # hetero and author fall back to the consuming repo.
+  case "$rail" in
+    review) eq "repo_root" "$(mf_get "$mf" repo_identity_source)" "$rail: source is repo_root (caller root passed to resolver)" ;;
+    *) eq "consuming_repo_root" "$(mf_get "$mf" repo_identity_source)" "$rail: source is consuming_repo_root when no --repo-root" ;;
+  esac
 done
 
 # --- 2. REPO_ROOT (--repo-root) beats CONSUMING_REPO_ROOT (cwd) -----------------

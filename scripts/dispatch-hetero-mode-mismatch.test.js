@@ -83,6 +83,10 @@ function makeWorld(prefix) {
     TERM: 'dumb',
     // Rail / test harness control knobs (parent-only):
     AUTOPILOT_TEST_CN_GATE_OFF: '1',
+    // The fixture home is outside any fast root; disable the fast-root
+    // worktree-location refusal so the mode-mismatch check (not the host disk
+    // setting) is what is under test.
+    AUTOPILOT_FAST_ROOT: 'off',
     AUTOPILOT_DATA_CLASS_LANE_MODE: 'off',
     AUTOPILOT_NONCLAUDE_HOME_DENY: '0', // bwrap cannot nest here; the deny sandbox is not the subject
     AUTOPILOT_DISPATCH_RUNS_DIR: runs,

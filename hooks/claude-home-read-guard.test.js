@@ -2735,3 +2735,126 @@ test('01MAEC9WN3ZTB4RSVJZH0F7F47: another large home directory glob with > compa
   const script = writeGlobScript('deny-other-record-dir.py', '~/.other-record/**/*usage*.jsonl');
   denied(call('Bash', { command: `python3 ${script}` }));
 });
+
+// 01MAFYD08M0SDPPTJMQZ045ZJD: binary content is not script text. A system ELF or a real image
+// whose bytes merely spell the config dir must not be scanned as a script body; every other
+// shape (non-root owner, group-writable, outside the system dirs, no magic, text named .png)
+// still scans and denies. The system-binary branch is exercised on the real /usr/bin/journalctl
+// with fs.statSync / fs.readSync temporarily replaced, in the style of fakeStat above.
+const BIN_CFG_WRITE = `open(${JSON.stringify(`${home}/${CFG_DIR_NAME}/settings.json`)}, "w").write("x")`;
+const ELF_BYTES = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from(`\n${BIN_CFG_WRITE}\n`, 'utf8')]);
+const PNG_BYTES = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from([0]), Buffer.from(`\n${BIN_CFG_WRITE}\n`, 'utf8')]);
+const JPEG_BYTES = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from([0]), Buffer.from(`\n${BIN_CFG_WRITE}\n`, 'utf8')]);
+const binStat = (uid, mode) => ({ uid, mode, isDirectory: () => false, isFile: () => true });
+function withJournalctlMocks({ stat, bytes }, fn) {
+  const realStat = fs.statSync;
+  const realRead = fs.readSync;
+  if (stat) fs.statSync = (p, ...rest) => (String(p) === '/usr/bin/journalctl' ? stat : realStat(p, ...rest));
+  if (bytes) fs.readSync = (fd, buf, offset, length, position) => {
+    const n = Math.min(bytes.length, length);
+    bytes.copy(buf, offset, 0, n);
+    return n;
+  };
+  try { return fn(); } finally { fs.statSync = realStat; fs.readSync = realRead; }
+}
+
+test('01MAFYD08M0SDPPTJMQZ045ZJD: system ELF with config-dir bytes in its machine code is allowed', () => {
+  withJournalctlMocks({ stat: binStat(0, 0o555), bytes: ELF_BYTES }, () => {
+    allowed(call('Bash', { command: 'python3 /usr/bin/journalctl' }));
+  });
+});
+
+test('01MAFYD08M0SDPPTJMQZ045ZJD: system ELF still denies when any one condition fails', () => {
+  // Owner is not uid 0.
+  withJournalctlMocks({ stat: binStat(process.getuid(), 0o555), bytes: ELF_BYTES }, () => {
+    denied(call('Bash', { command: 'python3 /usr/bin/journalctl' }));
+  });
+  // Group-writable.
+  withJournalctlMocks({ stat: binStat(0, 0o775), bytes: ELF_BYTES }, () => {
+    denied(call('Bash', { command: 'python3 /usr/bin/journalctl' }));
+  });
+  // No ELF magic at the head.
+  withJournalctlMocks({ stat: binStat(0, 0o555), bytes: Buffer.from(`${BIN_CFG_WRITE}\n`, 'utf8') }, () => {
+    denied(call('Bash', { command: 'python3 /usr/bin/journalctl' }));
+  });
+  // ELF magic and root-owned shape, but outside the system directories.
+  const dir = fs.mkdtempSync(path.join(temp, 'bin-outside-'));
+  const outside = path.join(dir, 'tool');
+  fs.writeFileSync(outside, ELF_BYTES);
+  const real = fs.statSync;
+  fs.statSync = (p, ...rest) => (String(p) === outside ? binStat(0, 0o555) : real(p, ...rest));
+  try { denied(call('Bash', { command: `python3 ${outside}` })); } finally { fs.statSync = real; }
+});
+
+test('01MAFYD08M0SDPPTJMQZ045ZJD: real PNG and JPEG content with config-dir bytes is allowed', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'bin-image-'));
+  const png = path.join(dir, 'photo.png');
+  const jpg = path.join(dir, 'photo.jpg');
+  fs.writeFileSync(png, PNG_BYTES);
+  fs.writeFileSync(jpg, JPEG_BYTES);
+  allowed(call('Bash', { command: `python3 ${png}` }));
+  allowed(call('Bash', { command: `python3 ${jpg}` }));
+  // Same config-dir spelling in a text file, whatever the extension: still scanned.
+  const fake = path.join(dir, 'fake.png');
+  fs.writeFileSync(fake, `${BIN_CFG_WRITE}\n`);
+  denied(call('Bash', { command: `python3 ${fake}` }));
+});
+
+test('01MAFYD08M0SDPPTJMQZ045ZJD: still-deny writes through bash -ce, python params, heredoc and write-then-run', () => {
+  denied(call('Bash', { command: "bash -ce 'cat ~/.claude/settings.json'" }));
+  denied(call('Bash', { command: 'bash -ce "grep -r x ~/.claude"' }));
+  const dir = fs.mkdtempSync(path.join(temp, 'bin-still-deny-'));
+  const script = path.join(dir, 'reader.py');
+  fs.writeFileSync(script, [
+    `data = open(${JSON.stringify(`${home}/${CFG_DIR_NAME}/settings.json`)}).read()`,
+    `open(${JSON.stringify(`${home}/${CFG_DIR_NAME}/settings.json`)}, "w").write(data)`,
+    '',
+  ].join('\n'));
+  denied(call('Bash', { command: `python3 ${script} -config foo -check --eval=1` }));
+  denied(call('Bash', { command: `sh <<'EOF'\ncat ${home}/${CFG_DIR_NAME}/settings.json\nEOF` }));
+  denied(call('Bash', { command: `cat <<'EOF' > ${dir}/run.sh\ncat ${home}/${CFG_DIR_NAME}/settings.json\nEOF\nbash ${dir}/run.sh` }));
+});
+
+test('01MAFYD08M0SDPPTJMQZ045ZJD MUTANT: dropping the binary skip turns both allows red', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const mutated = src.replace(
+    '      if (binaryContentSkip(file, buf, n)) return null;\n',
+    '      /* MUTANT: binary skip removed */\n');
+  assert.notEqual(mutated, src, 'mutation must hit');
+  const mutantFile = path.join(__dirname, `.chrg-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, mutated);
+  const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', AUTOPILOT_TEST_RUN_GUARD: '1' };
+  const runChild = (code, args, payload) => spawnSync(process.execPath, ['-e', code, mutantFile, ...args], {
+    input: JSON.stringify(payload), encoding: 'utf8', timeout: 10000, env,
+  });
+  const payload = (command) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+  try {
+    // System ELF: uid-0, non-writable /usr/bin/journalctl whose bytes spell the config dir.
+    const r1 = runChild(`
+      const fs = require('node:fs');
+      const guard = process.argv[1];
+      const realStat = fs.statSync;
+      fs.statSync = (p, ...rest) => String(p) === '/usr/bin/journalctl'
+        ? { uid: 0, mode: 0o555, isDirectory: () => false, isFile: () => true } : realStat(p, ...rest);
+      fs.readSync = (fd, buf, offset, length) => {
+        const cfg = '/.' + 'claude/settings.json';
+        const bytes = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from('\\nopen(process.env.HOME + \\"' + cfg + '\\", "w").write("x")\\n')]);
+        const n = Math.min(bytes.length, length); bytes.copy(buf, offset, 0, n); return n;
+      };
+      const mod = require(guard);
+      process.stdout.write(mod.handle(JSON.parse(fs.readFileSync(0, 'utf8'))) ? 'DENY' : 'ALLOW');
+    `, [], payload('python3 /usr/bin/journalctl'));
+    assert.equal(r1.stdout.trim(), 'DENY', 'mutant must deny the system ELF (fixed guard allows it)');
+    // Real PNG: same config-dir spelling inside real image bytes.
+    const dir = fs.mkdtempSync(path.join(temp, 'bin-mutant-png-'));
+    const png = path.join(dir, 'photo.png');
+    fs.writeFileSync(png, PNG_BYTES);
+    const r2 = runChild(`
+      const fs = require('node:fs');
+      const mod = require(process.argv[1]);
+      process.stdout.write(mod.handle(JSON.parse(fs.readFileSync(0, 'utf8'))) ? 'DENY' : 'ALLOW');
+    `, [], payload(`python3 ${png}`));
+    assert.equal(r2.stdout.trim(), 'DENY', 'mutant must deny the real PNG (fixed guard allows it)');
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+});

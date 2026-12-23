@@ -1612,11 +1612,43 @@ function textWriteDecision(text, payload, { home = null, jsComments = false } = 
   }
   return null;
 }
+// Binary-content exemption for the script-body scan in readBounded. The scan reads the first
+// 256 KB as UTF-8 text; a system ELF or a real image whose bytes merely contain the config-dir
+// spelling is not script text. Skip (return null, like a missing file) only when every condition
+// holds; any miss, or any stat failure, falls through to the normal scan.
+const SYSTEM_BIN_ROOTS = ['/usr/bin', '/usr/sbin', '/usr/lib', '/usr/libexec'];
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
+const IMAGE_ZERO_WINDOW = 4096;
+function binaryContentSkip(file, buf, n) {
+  // Real image: full PNG or JPEG magic plus a zero byte in the first 4096 bytes. Content only,
+  // never the extension; a text file named .png has no magic and is scanned as usual.
+  if (n >= PNG_MAGIC.length && buf.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
+    return buf.subarray(0, Math.min(IMAGE_ZERO_WINDOW, n)).includes(0);
+  }
+  if (n >= JPEG_MAGIC.length && buf.subarray(0, JPEG_MAGIC.length).equals(JPEG_MAGIC)) {
+    return buf.subarray(0, Math.min(IMAGE_ZERO_WINDOW, n)).includes(0);
+  }
+  if (n < 4 || buf[0] !== 0x7f || buf[1] !== 0x45 || buf[2] !== 0x4c || buf[3] !== 0x46) return false;
+  // System ELF: resolved path under a system bin/lib root, regular file, owner uid 0, and
+  // group/other not writable. The ELF magic alone proves nothing; all conditions must hold.
+  let resolved;
+  try { resolved = realOrLexical(file); } catch { return false; }
+  if (isUnresolvedPath(resolved) || !SYSTEM_BIN_ROOTS.some((r) => resolved.startsWith(r + path.sep))) return false;
+  let st;
+  try { st = fs.statSync(resolved); } catch { return false; }
+  return st.isFile() && st.uid === 0 && !(st.mode & 0o022);
+}
 function readBounded(file) {
   try {
     if (!fs.statSync(file).isFile()) return null;
     const fd = fs.openSync(file, 'r');
-    try { const buf = Buffer.alloc(SCRIPT_SCAN_BYTES); const n = fs.readSync(fd, buf, 0, SCRIPT_SCAN_BYTES, 0); return buf.toString('utf8', 0, n); } finally { fs.closeSync(fd); }
+    try {
+      const buf = Buffer.alloc(SCRIPT_SCAN_BYTES);
+      const n = fs.readSync(fd, buf, 0, SCRIPT_SCAN_BYTES, 0);
+      if (binaryContentSkip(file, buf, n)) return null;
+      return buf.toString('utf8', 0, n);
+    } finally { fs.closeSync(fd); }
   } catch { return null; }
 }
 // Fleet-Task 01MA4NE690VCZ1JR0YAKQ6YHEA (做法 B). The ONE relaxation of the executed-program body scan:

@@ -42,7 +42,8 @@ sys.exit(int(os.environ.get('GATE_EXIT') or '0'))
 `);
   const bin = path.join(home, 'bin');
   fs.mkdirSync(bin);
-  writeExe(path.join(bin, 'fleet'), '#!/bin/sh\necho unexpected-fleet >> "$HOME/fleet-calls"\nexit 9\n');
+  // fleet without `fleet decision`: probe says unsupported, so a withdraw closes locally (exit 0) and never claims.
+  writeExe(path.join(bin, 'fleet'), '#!/bin/sh\necho unexpected-fleet >> "$HOME/fleet-calls"\nprintf \'usage:\\n  fleet send x\\n\'\nexit 1\n');
   return { home, repo, gate, bin };
 }
 

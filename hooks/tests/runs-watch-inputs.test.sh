@@ -33,7 +33,7 @@ wenv() {
   env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID -u AUTOPILOT_ROOT_RUN_ID \
     HOME="$FAKE_HOME" CLAUDE_CONFIG_DIR="$FAKE_CLAUDE" XDG_RUNTIME_DIR="$FAKE_XDG" \
     AUTOPILOT_LIVE_DIR="$LIVE" AUTOPILOT_SESSION_MODE_DIR="$AH/session-mode" AUTOPILOT_COSTS_FILE="$SB/costs.jsonl" \
-    AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" ENGINE_CAPABILITY_DIR="$SB/cap" "$@"
+    AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" ENGINE_CAPABILITY_DIR="$SB/cap" AUTOPILOT_FLEET_BIN="$SB/no-such-fleet" AUTOPILOT_PROBE_CACHE=0 "$@"
 }
 cat > "$SB/task-bin.sh" <<SH
 #!/bin/sh
@@ -70,8 +70,8 @@ odo show --root-run-id R-none --json > "$SB/show2.out"; eq 0 "$?" "show --json f
 odo close --root-run-id R1 > /dev/null; eq 2 "$?" "close without --id is a usage error (it would be ambiguous)"
 odo close --id "$ID1" --withdraw "test cleanup" --by "test/operator" --root-run-id R1 > "$SB/close.out"; eq 0 "$?" "close --id removes one entry"
 eq "$ID2" "$(jf "$F1" 'v.decisions.filter((d)=>d.status!=="closed").map((d)=>d.id).join(",")')" "closing one entry leaves the other open (the closed one stays as a record)"
-odo close --id "$ID1" --withdraw "repeat test cleanup" --by "test/operator" --root-run-id R1 > "$SB/close2.out"; eq 0 "$?" "withdrawal of an already-closed id is idempotent (exit 0)"
-eq 'not open: '"$ID1" "$(cat "$SB/close2.out")" "and says so"
+odo close --id "$ID1" --withdraw "repeat test cleanup" --by "test/operator" --root-run-id R1 > "$SB/close2.out"; eq 0 "$?" "withdrawal of an already-withdrawn id re-sends the hub notice and stays exit 0 (idempotent)"
+eq 'withdrawn '"$ID1" "$(cat "$SB/close2.out")" "and says withdrawn (the first withdrawal's fields are kept)"
 odo close --id "$ID2" --withdraw "test cleanup" --by "test/operator" --root-run-id R1 > /dev/null; eq 0 "$?" "close of the last entry succeeds"
 assert_file_exists "$F1" "the file is kept when its last entry closes (BL cardtrail: the closed cards are the record)"
 eq "closed,closed" "$(jf "$F1" 'v.decisions.map((d)=>d.status).join(",")')" "both entries are kept with status closed"

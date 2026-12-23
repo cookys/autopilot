@@ -10,6 +10,8 @@
  *                3 already answered (stdout = the winning answer JSON) | 4 unknown card | 10 card closed | 9 courier unreachable.
  *                With { withdraw: true } the call is `fleet decision claim <card_id> --withdraw` instead: exit 0 -> outcome 'withdrawn'
  *                (no answer_id required), exit 2 (a fleet too old to know --withdraw) -> outcome 'unsupported_flag'; 3 / 4 / 10 / 9 map as above.
+ *                Exit 13 (hub not received / refused the withdrawal) -> outcome 'hub_pending': the caller has already written the local
+ *                withdrawal, so the card stays withdrawn locally and only the hub acknowledgement is pending.
  *                Exit 9 is retried here, bounded (AUTOPILOT_CLAIM_RETRIES, default 3 attempts; AUTOPILOT_CLAIM_RETRY_MS, default 10000).
  *                Hooks must NOT call claim: they must not sleep or retry. Only the open-decision.js CLI does.
  *   verify(...)  `fleet decision verify <card_id> <answer_id> [--content-sha256 H]` — exit 0 and the stored answer on stdout ({outcome:"verified",...}), or 7.
@@ -93,7 +95,7 @@ const parseJson = (s) => { try { const v = JSON.parse(String(s).trim().split('\n
 
 function sleepMs(ms) { if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 
-// -> { outcome: 'claimed'|'already_answered'|'card_closed'|'unknown'|'unreachable'|'error'|'withdrawn'|'unsupported_flag', json, answer_id, attempts, detail }
+// -> { outcome: 'claimed'|'already_answered'|'card_closed'|'unknown'|'unreachable'|'error'|'withdrawn'|'unsupported_flag'|'hub_pending', json, answer_id, attempts, detail }
 function claim(cardId, { option, freeText, withdraw } = {}) {
   const has = (x) => typeof x === 'string' && x !== '';
   const args = ['decision', 'claim', cardId];
@@ -126,6 +128,7 @@ function claim(cardId, { option, freeText, withdraw } = {}) {
     if (r.status === 3) return { ...base, outcome: 'already_answered' };
     if (r.status === 4) return { ...base, outcome: 'unknown' };
     if (r.status === 10) return { ...base, outcome: 'card_closed' };
+    if (r.status === 13) return { ...base, outcome: 'hub_pending' };
     if (r.status === 9) return { ...base, outcome: 'unreachable' };
     return { ...base, outcome: 'error', detail: base.detail || `claim --withdraw exit ${r.status}` };
   }

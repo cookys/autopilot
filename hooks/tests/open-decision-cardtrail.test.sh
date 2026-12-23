@@ -8,10 +8,10 @@
 #   NC1 show --id of a CLOSED card (it used to be gone, so the answer only lived in chat);
 #   NC2 close --executor must NOT go straight to closed: a sabotaged copy that does is run through the same assertion and must FAIL it;
 #   NC3 backfill without --apply writes nothing; NC4 a good line plus a bad line writes neither.
-# fleet is the stub below (AUTOPILOT_FLEET_BIN): withdrawing an OPEN card first probes it (`fleet --help`, via claimBeforeWithdraw;
-# the stub prints no usage text, so the probe is a probe_error and the withdrawal still closes locally) — each such withdrawal
-# asserts the log holds exactly that one `--help` line and then clears it. Every other path (answer, dispatch, awaiting,
-# withdrawing an already-answered awaiting card) must never call fleet at all.
+# fleet is the stub below (AUTOPILOT_FLEET_BIN): withdrawing a card first writes the local record, then probes
+# the hub (`fleet --help`, via notifyWithdraw; the stub lists no `fleet decision`, so the probe is unsupported
+# and the withdrawal closes locally with a note) — each such withdrawal asserts the log holds exactly that one
+# `--help` line and then clears it. Every other path (answer, dispatch, awaiting) must never call fleet at all.
 . "$(dirname "$0")/lib.sh"
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 unset AUTOPILOT_ROOT_RUN_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CODEX_THREAD_ID AUTOPILOT_PARENT_SESSION_ID
@@ -23,11 +23,15 @@ cat > "$TEST_TMP/fleet" <<'STUB'
 # close --dispatched reads the task back (fleet task show): the stub answers every id as a running task
 if [ "$1 $2" = "task show" ]; then printf '{"task_id":"%s","state":"running"}\n' "$3"; exit 0; fi
 printf '%s\n' "$*" >> "$STUBLOG"
+# --help prints a usage section without `fleet decision`: probe() says unsupported, so a withdrawal
+# closes locally only (exit 0) and never claims. This is the local-first / hub-notify order:
+# the local write happens, then the probe runs, then no claim goes out.
+if [ "$1" = "--help" ]; then printf 'usage:\n  fleet send x\n'; exit 1; fi
 if [ -n "$STUB_FAIL" ]; then echo "stub: courier down" >&2; exit 3; fi
 exit 0
 STUB
 chmod +x "$TEST_TMP/fleet"
-export AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet" STUBLOG
+export AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet" STUBLOG AUTOPILOT_PROBE_CACHE=0
 OD="$REPO_ROOT/scripts/open-decision.js"
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 R="$TEST_TMP/repo"; mkdir -p "$R"; $GIT -C "$R" init -q; $GIT -C "$R" commit -q --allow-empty -m base
@@ -38,9 +42,11 @@ od() { OUT="$(node "$OD" "$@" --cwd "$R" --root-run-id rt 2>"$TEST_TMP/err")"; R
 libcard() { OUT="$(node -e 'const r=require(process.argv[1]).openDecision({cwd:process.argv[2],root:"rt",session:null,question:process.argv[3],options:null,not_authorized:"irreversible"});process.stdout.write(r.id)' "$OD" "$R" "$1" 2>"$TEST_TMP/err")"; RC=$?; ERR="$(cat "$TEST_TMP/err")"; }
 opencard() { OUT="$(node "$OD" open --category goal --executor "$EXEC" --cwd "$R" --root-run-id rt --title '要改嗎' --question "$1" --free-text --not-authorized irreversible "${@:2}" 2>"$TEST_TMP/err")"; RC=$?; ERR="$(cat "$TEST_TMP/err")"; }
 field() { node -e 'const fs=require("fs"),p=require("path");const e=fs.readdirSync(process.argv[1]).filter(n=>n.endsWith(".json")).flatMap(n=>{try{return JSON.parse(fs.readFileSync(p.join(process.argv[1],n),"utf8")).decisions||[]}catch{return []}}).find(d=>d.id===process.argv[2]);const x=e?e[process.argv[3]]:undefined;process.stdout.write(x===undefined?"<undef>":String(x))' "$D" "$1" "$2"; }
-# assert_open_withdraw_probe <msg>: right after withdrawing an OPEN card, the fleet log must hold exactly the one
+# assert_withdraw_probe <msg>: right after a withdrawal, the fleet log must hold exactly the one
 # probe line that withdrawal made (`fleet --help`); anything else (an extra claim, a missing probe) is red. Clears the log.
-assert_open_withdraw_probe() { assert_eq "$(cat "$STUBLOG")" "--help" "$1: withdrawing an open card probes fleet once and sends nothing else"; : > "$STUBLOG"; }
+assert_withdraw_probe() { assert_eq "$(cat "$STUBLOG")" "--help" "$1: withdrawal probes fleet once after the local write and sends nothing else"; : > "$STUBLOG"; }
+# Backwards-compatible alias: every withdrawal now probes, open or awaiting.
+assert_open_withdraw_probe() { assert_withdraw_probe "$@"; }
 
 # 1. open stores executor + asker; close --answer --executor prints JSON, sends nothing, parks the card
 opencard "Q1?" --executor "$EXEC" --asker "$ASK"; assert_eq "$RC" 0 "open with --executor/--asker: exit 0"; C1="$OUT"
@@ -266,14 +272,14 @@ od done --id "$CAW2" --note "  operator ran step 2  "; assert_eq "$RC" 0 "(d) aw
 assert_eq "$(field "$CAW2" status)" "closed" "(d) awaiting card closed with --note"; assert_eq "$(field "$CAW2" done_note)" "operator ran step 2" "(d) awaiting done_note trimmed and stored"; assert_eq "$(field "$CAW2" closed_via)" "<undef>" "(d) awaiting done with --note keeps closed_via unset"
 od show --note x; assert_eq "$RC" 2 "stray --note on show: exit 2"
 od close --id "$CAW2" --note x; assert_eq "$RC" 2 "stray --note on close: exit 2"
-# (e) withdrawing an answered awaiting card: no hub probe (only open cards ask the hub first), card closes, answer kept as withdrawn_answer
+# (e) withdrawing an answered awaiting card: local write first, then the hub probe (unsupported here), card closes, answer kept as withdrawn_answer
 opencard "Q-AW-WD?" --executor "$EXEC"; CAWW="$OUT"
 od close --id "$CAWW" --answer "op step wd" --awaiting-operator "run step wd" >/dev/null; assert_eq "$RC" 0 "(e) park answered awaiting card: exit 0"
 assert_eq "$(field "$CAWW" status)" "awaiting_operator_action" "(e) card is awaiting before withdrawal"
 od close --id "$CAWW" --withdraw "撤回已回答的待辦" --by "ns/cc/pm"; assert_eq "$RC" 0 "(e) withdraw of answered awaiting card: exit 0"
 assert_eq "$(field "$CAWW" status)" "closed" "(e) answered awaiting card closed by withdrawal"; assert_eq "$(field "$CAWW" closed_via)" "withdrawn" "(e) withdrawal marker stored"
 assert_eq "$(field "$CAWW" answer)" "null" "(e) withdrawal clears the answer"; assert_eq "$(field "$CAWW" withdrawn_answer)" "op step wd" "(e) answered answer kept as withdrawn_answer"
-assert_neq "$(field "$CAWW" closed_at)" "<undef>" "(e) closed_at recorded"; assert_eq "$(cat "$STUBLOG")" "" "(e) withdrawing an answered awaiting card never calls fleet"
+assert_neq "$(field "$CAWW" closed_at)" "<undef>" "(e) closed_at recorded"; assert_withdraw_probe "(e) awaiting withdrawal probes the hub after the local write"
 
 # NC2: a copy of the script whose close --executor goes straight to closed must fail the assertion above (the test sees that mutation)
 M="$TEST_TMP/mut"; mkdir -p "$M/scripts"; ln -s "$REPO_ROOT/src" "$M/src"

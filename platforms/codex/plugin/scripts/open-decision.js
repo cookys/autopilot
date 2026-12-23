@@ -24,7 +24,7 @@
  *   node scripts/open-decision.js open ... --dry-run   (every `open` check and refusal code; writes and sends nothing; `open` only)
  *   node scripts/open-decision.js due-sweep [--cwd <dir>]   (prints `DUE <id> <title>` once per card that became due since the last sweep; exit 0)
  *   node scripts/open-decision.js redeliver [--id <id>] [--cwd <dir>]   (resend the panel answer of every pending_dispatch card the program parked, see "Panel answer delivery")
- *   node scripts/open-decision.js close --id <id> --withdraw <reason> [--by <actor>] [--root-run-id <id>] [--cwd <dir>]   (withdrawn; the card is KEPT, status closed; runs `fleet decision claim <id> --withdraw` first, see the close --withdraw note below)
+ *   node scripts/open-decision.js close --id <id> --withdraw <reason> [--by <actor>] [--root-run-id <id>] [--cwd <dir>]   (withdrawn; the card is KEPT, status closed; writes the local record first, then runs `fleet decision claim <id> --withdraw`, see the close --withdraw note below)
  *   node scripts/open-decision.js close --id <id> --panel-done|--panel-dismiss --closed-key <key-or-button>
  *   node scripts/open-decision.js close --id <id> --answer <text> [--executor <address>] [--asker <address>] [--awaiting-operator <step>] [--reask-after <4h|30m|1d>]
  *                                       (with an executor: prints the dispatch JSON and parks the card in pending_dispatch; nothing is sent.
@@ -96,9 +96,14 @@
  * the card (scripts/lib/fleet-decision.js). Already answered on the console (claim exit 3) -> the printed console answer is what to act on, and the
  * card is closed; courier unreachable (exit 9) -> retried a bounded number of times, then exit 8 and the card stays open. A host with no fleet
  * binary, or one without `fleet decision`, closes as before. Without --option/--free-text close is a plain ledger close (a withdrawal, not an answer).
- * close --withdraw <reason> runs `fleet decision claim <id> --withdraw` first (only this path): exit 0 closes the ledger entry; exit 3 prints the
- * console answer, then closes; exit 4 (no such card on the hub) closes locally with a note; exit 9 is retried, then exit 8 and the card stays open;
- * no fleet, a fleet too old for --withdraw, or a probe error closes locally with a note that the hub card may still be open.
+ * close --withdraw <reason> writes the local withdrawal first (open and awaiting_operator_action cards alike), then runs `fleet decision claim <id> --withdraw`
+ * (bounded retry on exit 9, scripts/lib/fleet-decision.js): exit 0 -> 0; exit 10 (already closed on the hub) counts as success -> 0; exit 13 (hub not received
+ * / refused) -> 13, the local record stays withdrawn; exit 9 after retries -> 9; exit 3 (operator already answered) prints the console answer, the local
+ * withdrawal is reverted to its original state and 3 is returned (the answer wins over the withdrawal); exit 4 (no such card on the hub) -> 0 with a note;
+ * any other error, and a fleet too old for --withdraw (exit 2), prints that the hub card may still be open -> 1; no fleet -> local only, 0; a probe
+ * failure -> 1. Every non-zero exit says the local card is withdrawn but the hub has not confirmed, with the same close command to re-run. Re-running
+ * --withdraw on a card already closed_via 'withdrawn' re-sends the hub call and returns the same codes, without touching the stored closed_at, reason or
+ * withdrawer; a card closed another way still just says not open.
  * --target <name> (optional): the deploy target the question is about. It is judged by `resolve-doa.sh --target` BEFORE any boundary
  * check, in every session mode and for every boundary: production_denied (exit 10) refuses the card, and so does target_unlisted /
  * a failing resolver (fail closed) -> exit 6, nothing is written. A production target is refused, never escalated to the owner.
@@ -110,6 +115,9 @@
  * the live-card duplicate check and append share the project lock across every root scope.
  * Card trail (BL cardtrail). Stored fields a reader (patrol, the panel) may rely on: status ('open' | 'awaiting_operator_action' | 'pending_dispatch' | 'verifying' | 'closed';
  * absent = open), answer (the answer text), closed_at (ISO UTC, set when status becomes closed), answered_at (set on awaiting_operator_action),
+ * withdrawn_by (the seat address, namespace/courier/member, that withdrew the card; falls back to the actor when the session has no seat
+ * address) and withdrawn_actor (the --by / conversation actor, kept only when withdrawn_by came from the seat address), withdraw_reason and
+ * withdrawn_answer (the answer an awaiting card held when it was withdrawn)
  * pending_dispatch_at (ISO UTC, set when status becomes pending_dispatch: patrol's "answered but not dispatched for 30 minutes" reads status + this),
  * dispatched_task_id (set by close --dispatched), dispatched_msg_id (set by close --dispatched-msg), closed_via ('fleet_message' when `close --dispatched-msg` closes it; 'done_without_dispatch' when `done --note` closes a pending_dispatch card),
  * done_note (trimmed `--note` text recorded by `done`), executor and asker (fleet addresses, set at `open --executor/--asker` or at close),
@@ -260,7 +268,7 @@ function usage(message, out = process.stderr) {
     + '       --category values: money（錢） identity（身分：操作員本人的登入、憑證、金鑰、scope） presence（到場） goal（改目標） public-release（對外） unbackable-loss（無備份的損失） authority（改授權）\n'
     + '       決定卡（沒有 --kind，或 --kind decide；go/remind/step/look 不在此限）：--question 恰好一個問號（？或?）；--title 若有給，本身要是問題（含？或?，或以嗎結尾，仍 <= 20）；--recommendation 必填、以某個 --option 標籤開頭、不可以？或?結尾（--free-text 只在有建議時拒絕問號結尾）。--premise-source <檔> 的內容若含 inferred 或推算（不分大小寫），或帶了 --premise-inferred，則 --question 或 --background 也必須含推算或 inferred。這兩支旗標只用於 open。\n'
     + '       open-decision.js open --category <c> --kind step --question <step text> --executor <address> [--verify <command>] [--repeat-of <id>] [--background <why>] [--blocks <what stalls>] [--attach <path-or-URL>]... [--source <who/where>] [--root-run-id <id>]\n'
-    + '       open-decision.js stats [--since <ISO|7d>] [--json]\n       open-decision.js close --id <id> [--root-run-id <id>]\n       open-decision.js close --id <id> --answer <text> [--executor <address>] [--asker <address>] [--awaiting-operator <step>] [--reask-after <4h|30m|1d>]\n       open-decision.js close --id <id> --dispatched <task_id>\n       open-decision.js close --id <id> --dispatched-msg <message_id>\n       open-decision.js close --id <id> --item <answer item id> [--disposition <value>] [--ref <v>] [--evidence <v>]   (close only; --disposition/--ref/--evidence need --item; registers card:<id>#<item> with $PM_DECISION_GATE before any card change, default disposition execute)\n       open-decision.js done --id <id> [--note <evidence>] [--evidence <path-or-summary>]\n       open-decision.js verify --id <card_id> --answer-id <id> --text-file <file>\n       open-decision.js show [--root-run-id <id>] [--all] [--json]\n       open-decision.js show --id <id> [--json]\n       open-decision.js list [--all] [--json]\n       open-decision.js backfill --from <file.jsonl> [--apply]\n       open-decision.js due-sweep\n       open-decision.js redeliver --classify [--cwd <dir>]   (read-only: count the pending_dispatch cards by failure kind, 環境類 / 對方拒收類; sends nothing)\n       (decision open REQUIRES --executor <address>; it also takes --asker <address> --title <short title, <= 20 characters> --due <ISO time | +N(m|h|d|w)>; a remind card takes no --option/--free-text; --operator-step <text>, repeatable or newline-separated; --kind step accepts --verify <command-or-description>: executable commands run on done; descriptions require --evidence; close --withdraw also ends awaiting_operator_action)\n');
+    + '       open-decision.js stats [--since <ISO|7d>] [--json]\n       open-decision.js close --id <id> [--root-run-id <id>]\n       open-decision.js close --id <id> --withdraw <reason> [--by <actor>]   (local withdrawal first, then `fleet decision claim <id> --withdraw`; hub exit 13 -> 13, 9 -> 9, 3 prints the console answer and reverts the local withdrawal, 0/10/4 -> 0, old fleet or other errors -> 1, no fleet -> local only 0, probe failure -> 1; non-zero exits say 本機已撤回，中樞未確認 with the same command to re-run)\n       open-decision.js close --id <id> --answer <text> [--executor <address>] [--asker <address>] [--awaiting-operator <step>] [--reask-after <4h|30m|1d>]\n       open-decision.js close --id <id> --dispatched <task_id>\n       open-decision.js close --id <id> --dispatched-msg <message_id>\n       open-decision.js close --id <id> --item <answer item id> [--disposition <value>] [--ref <v>] [--evidence <v>]   (close only; --disposition/--ref/--evidence need --item; registers card:<id>#<item> with $PM_DECISION_GATE before any card change, default disposition execute)\n       open-decision.js done --id <id> [--note <evidence>] [--evidence <path-or-summary>]\n       open-decision.js verify --id <card_id> --answer-id <id> --text-file <file>\n       open-decision.js show [--root-run-id <id>] [--all] [--json]\n       open-decision.js show --id <id> [--json]\n       open-decision.js list [--all] [--json]\n       open-decision.js backfill --from <file.jsonl> [--apply]\n       open-decision.js due-sweep\n       open-decision.js redeliver --classify [--cwd <dir>]   (read-only: count the pending_dispatch cards by failure kind, 環境類 / 對方拒收類; sends nothing)\n       (decision open REQUIRES --executor <address>; it also takes --asker <address> --title <short title, <= 20 characters> --due <ISO time | +N(m|h|d|w)>; a remind card takes no --option/--free-text; --operator-step <text>, repeatable or newline-separated; --kind step accepts --verify <command-or-description>: executable commands run on done; descriptions require --evidence; close --withdraw also ends awaiting_operator_action)\n');
   return 2;
 }
 
@@ -1154,16 +1162,42 @@ function claimBeforeClose(args) {
   return { code: 8 };
 }
 
-// Withdrawal counterpart of claimBeforeClose (only `close --withdraw`): -> { code: 0 } to go on closing locally,
-// { code: 8 } to leave the card open. Runs `fleet decision claim <id> --withdraw` before the local write.
-// Exit 0: hub agrees, close locally. Exit 3 (already answered on the console): print that answer, close locally.
-// Exit 4 (no such card on the hub) / exit 10 (already closed on the hub): close locally with a note.
-// Exit 9: retried inside claim(); still unreachable -> exit 8, card stays open.
-// No fleet, a fleet without `fleet decision`, an old fleet rejecting --withdraw (exit 2), or a failed probe:
-// close locally with a note that the hub card may still be open.
-function claimBeforeWithdraw(args) {
-  const open = Boolean(findCard(args.cwd, args.id));
-  if (!open) return { code: 0 }; // not open: the plain close below says so
+// Withdrawal counterpart of claimBeforeClose (only `close --withdraw`): notify the hub AFTER the local record is written.
+// -> { code } the exit code for `close --withdraw` (see the header note). The local withdrawal is already in place on entry,
+// except on the exit-3 revert path, where the hub has shown the operator already answered and the withdrawal must not win.
+// Exit 0: hub agrees. Exit 10 (already closed on the hub): success. Exit 13 (hub not received / refused): 13, local stays withdrawn.
+// Exit 9: retried inside claim(); still unreachable -> 9. Exit 3: print the console answer, revert the local write, return 3.
+// Exit 4 (no such card on the hub): 0 with a note. Exit 2 (fleet too old for --withdraw) / any other error: 1, hub card may still be open.
+// No fleet / no `fleet decision`: local only, 0. Probe failure: 1 (nothing can be told about the hub).
+// The seat address (namespace/courier/member) of this session, via the same ask-guard resolution the
+// opener check uses. '' when the session has no fleet address. Never throws.
+function seatAddressForWithdraw() {
+  try {
+    const addr = require('../hooks/lib/ask-guard.js').seatAddressOf(process.env);
+    return typeof addr === 'string' && addr.trim() ? addr.trim() : '';
+  } catch (_e) { return ''; }
+}
+
+// Undo a local withdrawal after the hub says the operator already answered (exit 3): the answer wins over the
+// withdrawal. `restore` is the pre-write snapshot for a fresh close, or the stored withdrawn entry for a re-run
+// (the original is reconstructed from what the withdrawal preserved: withdrawn_answer + awaiting_operator).
+// -> patchDecision result; never throws.
+function restoreWithdrawn(file, id, restore) {
+  const withdrawFields = ['closed_at', 'closed_via', 'withdraw_reason', 'withdrawn_by', 'withdrawn_actor', 'withdrawn_answer', 'reask_at'];
+  const delta = {};
+  if (restore.status === 'awaiting_operator_action' || restore.withdrawn_answer != null) {
+    delta.status = 'awaiting_operator_action';
+    delta.answer = restore.withdrawn_answer != null ? restore.withdrawn_answer : restore.answer;
+  } else {
+    delta.status = undefined; // absent = open, as an opened card is stored
+    delta.answer = restore.answer;
+  }
+  for (const k of withdrawFields) delta[k] = undefined;
+  return patchDecision(file, id, delta, { any: true, isOurs: (e) => isClosedEntry(e) && e.closed_via === 'withdrawn' });
+}
+
+function notifyWithdraw(args, rerun) {
+  const retryLine = rerun || `close --id ${args.id} --withdraw <reason> --by <actor>`;
   const fd = require('./lib/fleet-decision.js');
   const pr = fd.probe();
   if (pr === 'unsupported') {
@@ -1171,30 +1205,30 @@ function claimBeforeWithdraw(args) {
     return { code: 0 };
   }
   if (pr === 'probe_error') {
-    process.stderr.write(`open-decision: note: could not tell whether this host has a fleet courier (\`fleet --help\` probe failed); closing the local record only, the hub card may still be open\n`);
-    return { code: 0 };
+    process.stderr.write(`open-decision: ERROR: ${args.id} 本機已撤回，中樞未確認：could not tell whether this host has a fleet courier (\`fleet --help\` probe failed). Re-run the same close to notify the hub: ${retryLine}\n`);
+    return { code: 1 };
   }
   const c = fd.claim(args.id, { withdraw: true });
-  if (c.outcome === 'withdrawn') return { code: 0 };
-  if (c.outcome === 'already_answered') {
-    process.stderr.write(`open-decision: ${args.id} was already answered on the console; the withdrawal closes the local record, act on that answer, not on the withdrawal, and tell the owner\n`);
-    process.stdout.write(`already answered on the console: ${JSON.stringify(c.json)}\n`);
-    return { code: 0 };
-  }
+  if (c.outcome === 'withdrawn' || c.outcome === 'card_closed') return { code: 0 };
   if (c.outcome === 'unknown') {
-    process.stderr.write(`open-decision: note: hub has no such card ${args.id}; closing the local record only\n`);
+    process.stderr.write(`open-decision: note: hub has no such card ${args.id}; the local record stays withdrawn\n`);
     return { code: 0 };
   }
-  if (c.outcome === 'card_closed') {
-    process.stderr.write(`open-decision: note: courier says card_closed for ${args.id}; closing the ledger entry\n`);
-    return { code: 0 };
+  if (c.outcome === 'already_answered') {
+    process.stderr.write(`open-decision: ${args.id} was already answered on the console; the operator's answer wins over the withdrawal, the local withdrawal is reverted, act on that answer, not on the withdrawal, and tell the owner\n`);
+    process.stdout.write(`already answered on the console: ${JSON.stringify(c.json)}\n`);
+    return { code: 3, revert: true };
   }
-  if (c.outcome === 'unsupported_flag') {
-    process.stderr.write(`open-decision: note: fleet does not know --withdraw (${c.detail || 'exit 2'}); closing the local record only, the hub card may still be open\n`);
-    return { code: 0 };
+  if (c.outcome === 'hub_pending') {
+    process.stderr.write(`open-decision: ERROR: ${args.id} 本機已撤回，中樞未確認：hub did not receive or refused the withdrawal${c.detail ? ` (${c.detail})` : ''}. Re-run the same close to notify the hub: ${retryLine}\n`);
+    return { code: 13 };
   }
-  process.stderr.write(`open-decision: ERROR: ${args.id} NOT closed: withdraw claim ${c.outcome === 'unreachable' ? `failed, courier unreachable after ${c.attempts} attempts` : 'failed'}${c.detail ? ` (${c.detail})` : ''}; the card stays open. Run the same close again once the courier is back\n`);
-  return { code: 8 };
+  if (c.outcome === 'unreachable') {
+    process.stderr.write(`open-decision: ERROR: ${args.id} 本機已撤回，中樞未確認：withdraw claim failed, courier unreachable after ${c.attempts} attempts${c.detail ? ` (${c.detail})` : ''}. Re-run the same close once the courier is back: ${retryLine}\n`);
+    return { code: 9 };
+  }
+  process.stderr.write(`open-decision: ERROR: ${args.id} 本機已撤回，中樞未確認：withdraw claim failed${c.detail ? ` (${c.detail})` : ''}; the hub card may still be open. Re-run the same close to notify the hub: ${retryLine}\n`);
+  return { code: 1 };
 }
 
 // Relayed-answer check. No scope file, no git repo. Every non-pass path is a distinct non-zero exit (see the header).
@@ -1758,14 +1792,28 @@ function main(argv) {
     let noteDropped = false;
     const answerText = ex.answer !== undefined ? ex.answer : (args.option.length ? args.option[0] : (args.closeFreeText !== undefined ? args.closeFreeText : null));
     if (ex.withdraw !== undefined) {
-      if (!found || !(isOpenEntry(found.entry) || isAwaitingEntry(found.entry))) { process.stdout.write(`not open: ${args.id}\n`); return 0; }
       const actor = (ex.by || sessionForNotice() || '').trim();
       if (!actor) return usage('withdrawal needs --by <actor> or a session actor');
-      if (isOpenEntry(found.entry)) {
-        const g = claimBeforeWithdraw(args);
+      const rerun = `close --id ${args.id} --withdraw ${JSON.stringify(ex.withdraw.trim())} --by ${JSON.stringify(actor)}`;
+      // Already withdrawn locally: re-send the hub notice only, keep the stored withdrawal fields untouched.
+      const prior = findBest(args.cwd, args.id);
+      const hasLiveCopy = projectScopeFiles(args.cwd, { all: true }).some((file) => readFile(file, { all: true }).some((e) => e.id === args.id && !isClosedEntry(e)));
+      if (prior && !found && !hasLiveCopy && isClosedEntry(prior.entry) && prior.entry.closed_via === 'withdrawn') {
+        const g = notifyWithdraw(args, rerun);
+        if (g.revert) {
+          const restored = restoreWithdrawn(prior.file, args.id, prior.entry);
+          if (restored.status === 'error') process.stderr.write(`open-decision: ${restored.message}\n`);
+        }
         if (g.code !== 0) return g.code;
+        process.stdout.write(`withdrawn ${args.id}\n`);
+        return 0;
       }
-      const withdrawPatch = { status: 'closed', closed_at: new Date().toISOString(), answer: null, closed_via: 'withdrawn', withdraw_reason: ex.withdraw.trim(), withdrawn_by: actor, ...(found.entry.answer != null ? { withdrawn_answer: found.entry.answer } : {}), reask_at: undefined };
+      if (!found || !(isOpenEntry(found.entry) || isAwaitingEntry(found.entry))) { process.stdout.write(`not open: ${args.id}\n`); return 0; }
+      // Local first, hub second: write the withdrawal, then notify. The hub outcome never un-writes it
+      // (except the exit-3 revert below, where the operator's answer already exists on the hub).
+      const before = { ...found.entry };
+      const seat = seatAddressForWithdraw();
+      const withdrawPatch = { status: 'closed', closed_at: new Date().toISOString(), answer: null, closed_via: 'withdrawn', withdraw_reason: ex.withdraw.trim(), withdrawn_by: seat || actor, ...(seat ? { withdrawn_actor: actor } : {}), ...(found.entry.answer != null ? { withdrawn_answer: found.entry.answer } : {}), reask_at: undefined };
       const r = patchDecision(found.file, args.id, withdrawPatch, { any: true, isOurs: (e) => isOpenEntry(e) || isAwaitingEntry(e) });
       if (r.status === 'error') { process.stderr.write(`open-decision: ${r.message}\n`); return 4; }
       if (r.status === 'absent') { process.stdout.write(`not open: ${args.id}\n`); return 0; }
@@ -1773,6 +1821,13 @@ function main(argv) {
       if (stale.status === 'error') { process.stderr.write(`open-decision: ${stale.message}\n`); return 4; }
       reportRelatedCards(args.cwd, { ...found.entry, ...withdrawPatch });
       notifyPm('close', { card_id: args.id, question: r.entry.question, state: 'closed' });
+      const g = notifyWithdraw(args, rerun);
+      if (g.revert) {
+        const restored = restoreWithdrawn(found.file, args.id, before);
+        if (restored.status === 'error') process.stderr.write(`open-decision: ${restored.message}\n`);
+        return 3;
+      }
+      if (g.code !== 0) return g.code;
       process.stdout.write(`withdrawn ${args.id}\n`);
       return 0;
     }
@@ -2280,7 +2335,11 @@ function closeDecisionById(file, id, isOurs, answerOrWithdrawal) {
     return { status: 'error', message: 'closing without an answer requires an explicit withdrawal with reason and actor' };
   }
   const patch = { status: 'closed', closed_at: new Date().toISOString(), answer: answer || null, reask_at: undefined };
-  if (!answer) Object.assign(patch, { closed_via: 'withdrawn', withdraw_reason: withdrawal.reason.trim(), withdrawn_by: withdrawal.by.trim() });
+  if (!answer) {
+    const by = withdrawal.by.trim();
+    const seat = seatAddressForWithdraw();
+    Object.assign(patch, { closed_via: 'withdrawn', withdraw_reason: withdrawal.reason.trim(), withdrawn_by: seat || by, ...(seat ? { withdrawn_actor: by } : {}) });
+  }
   const r = patchDecision(file, id, patch, { isOurs });
   return r.status === 'updated' ? { status: 'closed' } : r;
 }

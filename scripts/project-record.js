@@ -1128,7 +1128,14 @@ function writeCmd(cmd, parsed) {
   return hippoMode(g, cmd, handler, p, det);
 }
 
+// hippo's default actor is local/<git user.name>, which carries the host name on some seats and trips the leak guard.
+// The record writer runs as a role; an explicit HIPPO_ACTOR still wins.
+function useRoleActor() {
+  if (!process.env.HIPPO_ACTOR) process.env.HIPPO_ACTOR = 'seat/project-record';
+}
+
 function main(argv) {
+  useRoleActor();
   const parsed = parseArgs(argv);
   const { cmd, g, f } = parsed;
   if (cmd === 'where') {

@@ -3,12 +3,14 @@
 // Fake hippo binary for hooks/tests/project-record-hippomask.test.sh. State lives in
 // <repo>/.hippo/fake-store.json, which models the real store's JSON shapes closely
 // enough for project-record.js, lib/hippo.js and check-backlog-entries.js to exercise
-// them: records carry id, kind, type, title, status, tags, body, provenance and the
-// `key:<16 hex>` tag that makes execute() idempotent. Supported: --version, check,
+// them: records carry id, kind, type, title, status, tags, body, actor (the writer:
+// HIPPO_ACTOR when set, else the repo's git user.name, like the real hippo), provenance and
+// the `key:<16 hex>` tag that makes execute() idempotent. Supported: --version, check,
 // init, new, list, show, related, link, close, edit, set. All output is one
 // hippo/1 JSON document on stdout, so a missing flag means "not implemented".
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 
 const args = process.argv.slice(2);
 let repo = process.cwd();
@@ -60,6 +62,12 @@ function parseFlags(argv) {
   return { f, pos };
 }
 function findById(s, id) { return s.records.find((r) => r.id === id); }
+// The real hippo stamps every record with the writer: HIPPO_ACTOR when set, else the repo's git user.name.
+function writerActor() {
+  if (process.env.HIPPO_ACTOR) return process.env.HIPPO_ACTOR;
+  const r = spawnSync('git', ['-C', repo, 'config', 'user.name'], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : '';
+}
 
 if (cmd === '--version') { process.stdout.write('hippo 0.2.2 (fake)\n'); process.exit(0); }
 if (cmd === 'init') {
@@ -89,6 +97,7 @@ if (cmd === 'new') {
   const rec = {
     id: nextId(s), kind, type: f.type || null, title: f.title || '', status: f.status || 'open',
     area: f.area || null, milestone: f.milestone || null, tags, body,
+    actor: writerActor(),
     provenance: null, relations: [], created: '2026-11-09T12:00:00.000Z', updated: '2026-11-09T12:00:00.000Z',
   };
   if (f.key) tags.push(`key:${f.key}`);

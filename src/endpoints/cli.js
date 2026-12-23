@@ -15,6 +15,9 @@ const { spawnSync } = require('child_process');
 const { parseEndpointsFile, repoKey, loadEndpointsEnv } = require('../../scripts/lib/load-endpoints-env');
 
 const SCRIPTS = path.join(__dirname, '..', '..', 'scripts');
+const REPO_ROOT = path.join(__dirname, '..', '..');
+const OWNER_QUERY_TIMEOUT_MS = 5000;
+const OWNER_REASONS = new Set(['fleet_missing', 'timeout', 'exit_nonzero', 'bad_json', 'unreadable', 'no_owner_field']);
 const NAME_RE = /^[A-Za-z0-9_]+$/;
 // A value written into the line-based env file must contain NO control chars — a `\n`/`\r`
 // would inject an extra `KEY=VALUE` credential assignment (or corrupt the file) on the next
@@ -94,6 +97,73 @@ function basePath(env) {
 }
 function overlayDir(env) {
   return path.join(path.dirname(basePath(env)), 'endpoints.d');
+}
+
+function sanitizeOwner(owner) {
+  return String(owner).replace(/[^A-Za-z0-9/_.-]/g, '').slice(0, 80);
+}
+
+function ownerResultFromJson(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, reason: 'bad_json' };
+  if (parsed.owner === 'unreadable') return { ok: false, reason: 'unreadable' };
+  if (typeof parsed.owner !== 'string' || !parsed.owner) return { ok: false, reason: 'no_owner_field' };
+  return { ok: true, owner: parsed.owner };
+}
+
+function queryOwnerViaFleet(io) {
+  const bin = (io && io.env && io.env.AUTOPILOT_FLEET_BIN) || 'fleet';
+  let r;
+  try {
+    r = spawnSync(bin, ['config', 'owner', 'show', '--json'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      input: '',
+      timeout: OWNER_QUERY_TIMEOUT_MS,
+      maxBuffer: 1024 * 1024,
+    });
+  } catch (_e) {
+    return { ok: false, reason: 'unreadable' };
+  }
+  if (r.error) {
+    if (r.error.code === 'ENOENT') return { ok: false, reason: 'fleet_missing' };
+    if (r.error.code === 'ETIMEDOUT') return { ok: false, reason: 'timeout' };
+    return { ok: false, reason: 'unreadable' };
+  }
+  if (r.status !== 0) return { ok: false, reason: 'exit_nonzero' };
+  let parsed;
+  try { parsed = JSON.parse(r.stdout); } catch (_e) { return { ok: false, reason: 'bad_json' }; }
+  return ownerResultFromJson(parsed);
+}
+
+function queryOwner(io) {
+  if (io && typeof io.ownerQuery === 'function') {
+    let r;
+    try { r = io.ownerQuery(io); } catch (_e) { return { ok: false, reason: 'unreadable' }; }
+    if (typeof r === 'string') return ownerResultFromJson({ owner: r });
+    if (!r || typeof r !== 'object') return { ok: false, reason: 'bad_json' };
+    if (r.ok === false) {
+      const reason = typeof r.reason === 'string' ? r.reason : (typeof r.error === 'string' ? r.error : 'unreadable');
+      return { ok: false, reason: OWNER_REASONS.has(reason) ? reason : 'unreadable' };
+    }
+    if (Object.prototype.hasOwnProperty.call(r, 'owner')) return ownerResultFromJson(r);
+    if (typeof r.reason === 'string') return { ok: false, reason: OWNER_REASONS.has(r.reason) ? r.reason : 'unreadable' };
+    if (typeof r.error === 'string') return { ok: false, reason: OWNER_REASONS.has(r.error) ? r.error : 'unreadable' };
+    return { ok: false, reason: 'bad_json' };
+  }
+  return queryOwnerViaFleet(io);
+}
+
+function ownerWriteRefusal(io) {
+  const res = queryOwner(io);
+  if (res.ok) {
+    const owner = res.owner;
+    if (owner === 'none' || owner === 'autopilot' || owner.startsWith('autopilot/')) return null;
+    io.stderr.write(`ERROR: endpoints set refused: this file is written by ${sanitizeOwner(owner)}\n`);
+    return { status: 9 };
+  }
+  const reason = OWNER_REASONS.has(res.reason) ? res.reason : 'unreadable';
+  io.stderr.write(`Warning: endpoints set: could not read who writes this file (${reason}); writing anyway\n`);
+  return null;
 }
 
 // Parse base + (opt-in) overlay into per-layer entries. warn is swallowed for --json cleanliness.
@@ -283,6 +353,8 @@ function cmdSet(io, rest) {
       }
       target = path.join(overlayDir(io.env), `${key}.env`);
     } else {
+      const refusal = ownerWriteRefusal(io);
+      if (refusal) return refusal;
       target = basePath(io.env);
     }
     // Ensure the holding dir is mode 700 even if it PRE-EXISTS (mkdir's mode only applies on

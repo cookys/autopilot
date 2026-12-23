@@ -493,6 +493,12 @@ autopilot endpoints doctor                                 # perms + unresolved-
 (Run via `node bin/autopilot.js endpoints …` from a dev clone.) `which`/`list`/`doctor`/`test` `--json`
 give an agent a token-redacted window into the resolved state.
 
+`endpoints set` exits `0` on success, `2` on bad arguments or an unsafe target, and `9` (without touching
+the base file) when `fleet config owner show --json` reports another writer for the base file (any owner
+other than `none`, `autopilot`, or `autopilot/*`, e.g. `hangar/endpoint-transition` or
+`courier/config-apply`). If the owner query itself is unreadable, it prints one warning line on stderr and
+writes anyway. Per-repo `--repo` overlays have no writer registration and are not checked.
+
 The `test` subcommand sends a single, minimal request with `max_tokens: 1` to verify endpoint authentication and logs the latency, without printing the token or response details. For a local (`http://`) endpoint it additionally carries the `x-lane` header (`$AUTOPILOT_LANE`, or `autopilot` when unset), because the local fleet gateway authenticates by lane + source IP rather than the bearer token; the lane value is never printed.
 
 > [!NOTE]

@@ -94,6 +94,7 @@ mkdir -p "$ENGINE_CAPABILITY_DIR"
 # hand-off dies under the worker's `env -i` (LBM_REAL_* does not travel).
 cat > "$TEST_TMP/bin/claude" <<'EOF_CLAUDE'
 #!/usr/bin/bash
+printf 'claude %s\n' "$*" >> "${0%/*}/claude-calls.log"
 printf 'minimax fixture\n' > minimax-result.txt
 git add minimax-result.txt
 git -c user.email=t@t -c user.name=t commit -q -m "stub minimax change base=${ANTHROPIC_BASE_URL:-none} token=$([ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && echo yes || echo no)"
@@ -104,6 +105,7 @@ chmod +x "$TEST_TMP/bin/claude"
 # Stub grok worker for the fall-through cases (overrides the CLI sentinel).
 cat > "$TEST_TMP/bin/grok" <<'EOF_GROK'
 #!/usr/bin/bash
+printf 'grok %s\n' "$*" >> "${0%/*}/grok-calls.log"
 printf 'normal route fixture\n' > normal-result.txt
 git add normal-result.txt
 git -c user.email=t@t -c user.name=t commit -q -m 'stub normal route'
@@ -123,6 +125,32 @@ git add shed-result.txt
 git -c user.email=t@t -c user.name=t commit -q -m 'stub change'
 EOF_CODEX
 chmod +x "$TEST_TMP/bin/codex"
+
+# Stub agy / opencode: the candidates after grok in the implementer routing table.
+# Each invocation is logged so the quota-skip cases can prove no cloud process ran.
+cat > "$TEST_TMP/bin/agy" <<'EOF_AGY'
+#!/usr/bin/bash
+printf 'agy %s\n' "$*" >> "${0%/*}/agy-calls.log"
+if [ "${1:-}" = "--version" ]; then echo 'agy 1.1.10'; exit 0; fi
+if [ "${1:-}" = "models" ]; then printf 'gemini-4-hydrogen-low\tHydrogen\n'; exit 0; fi
+case " $* " in *" --input-format "*) cat >/dev/null ;; esac
+printf 'agy route fixture\n' > agy-result.txt
+git add agy-result.txt
+git -c user.email=t@t -c user.name=t commit -q -m 'stub agy route'
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}'
+EOF_AGY
+chmod +x "$TEST_TMP/bin/agy"
+
+cat > "$TEST_TMP/bin/opencode" <<'EOF_OPENCODE'
+#!/usr/bin/bash
+printf 'opencode %s\n' "$*" >> "${0%/*}/opencode-calls.log"
+if [ "${1:-}" = "--version" ]; then echo 'opencode 1.0.0'; exit 0; fi
+printf 'opencode route fixture\n' > opencode-result.txt
+git add opencode-result.txt
+git -c user.email=t@t -c user.name=t commit -q -m 'stub opencode route'
+printf 'ok\n'
+EOF_OPENCODE
+chmod +x "$TEST_TMP/bin/opencode"
 
 REAL_NODE="$(command -v node)"
 REAL_BASH="$(command -v bash)"
@@ -188,12 +216,15 @@ run_case() {
   local tag="$1"; shift
   local runs="$LBM_RUNS_BASE/$tag"
   rm -rf "$runs"; mkdir -p "$runs"
+  rm -f "$TEST_TMP/bin/grok-calls.log" "$TEST_TMP/bin/agy-calls.log" \
+    "$TEST_TMP/bin/claude-calls.log" "$TEST_TMP/bin/opencode-calls.log"
   CASE_EXIT=0
   # The dispatch runs inside the sandbox repo: the main checkout carries
   # .claude/owner-kernel-governance.json, which turns on mission enforce mode.
   (cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" "$@" \
     "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$TEST_TMP/bin/grok" \
-    --codex-bin "$TEST_TMP/bin/codex" \
+    --codex-bin "$TEST_TMP/bin/codex" --agy-bin "$TEST_TMP/bin/agy" \
+    --opencode-bin "$TEST_TMP/bin/opencode" \
     --branch "feat/lbm-$tag" --prompt-file "$PROMPT") \
     </dev/null >"$TEST_TMP/$tag.out" 2>"$TEST_TMP/$tag.err" || CASE_EXIT=$?
   CASE_OUT="$(cat "$TEST_TMP/$tag.out")"
@@ -204,6 +235,44 @@ run_case() {
   if [ -n "${LBM_DEBUG:-}" ] && [ "$CASE_EXIT" != 0 ]; then
     echo "=== DEBUG $tag stdout ==="; cat "$TEST_TMP/$tag.out"
     echo "=== DEBUG $tag stderr (tail 40) ==="; tail -n 40 "$TEST_TMP/$tag.err"
+  fi
+}
+
+# Official capability-state write path (same command passive_capture uses): build the exact
+# quota payload and pass it through `engine-capability-state.js record`.
+lbm_record_quota() { # runner model effort endpoint|@none observed_at ttl_seconds
+  local payload
+  payload="$("$REAL_NODE" -e '
+const [runner, model, effort, endpointArg, observedAt, ttl] = process.argv.slice(1);
+const endpoint = endpointArg === "@none" || endpointArg === "" ? null : endpointArg;
+process.stdout.write(JSON.stringify({
+  schema_version: 1,
+  observed_at: observedAt,
+  runner,
+  model,
+  role: "implementer",
+  effort: effort === "" ? null : effort,
+  endpoint,
+  runner_version: null,
+  capability: {
+    quota: {
+      status: "exhausted",
+      reset_at: null,
+      confidence: "high",
+      evidence: "Passive capture from dispatch failure",
+      ttl_seconds: Number(ttl),
+    },
+  },
+}));
+' "$1" "$2" "$3" "$4" "$5" "$6")" || return 1
+  printf '%s' "$payload" | "$REAL_NODE" "$REPO_ROOT/scripts/engine-capability-state.js" record --store "$ENGINE_CAPABILITY_DIR" >/dev/null
+}
+lbm_fresh_quota_dir() {
+  rm -rf "$ENGINE_CAPABILITY_DIR"; mkdir -p "$ENGINE_CAPABILITY_DIR"
+}
+lbm_calls_absent() { # log basename, case label
+  if [ -s "$TEST_TMP/bin/$1-calls.log" ]; then
+    fail "$2: $1 stub was invoked ($(wc -l < "$TEST_TMP/bin/$1-calls.log") calls)"
   fi
 }
 
@@ -276,5 +345,58 @@ run_case engine-unavailable \
 assert_eq "$CASE_EXIT" 0 'engine-unavailable: busy local engine redispatch exits 0'
 "$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]); const fb=o.fell_back; if(o.runner!=="grok"||!fb||fb.trigger!=="engine_unavailable"||fb.error_class!=="no_free_slot") process.exit(1)' "$CASE_JSON" \
   || fail 'engine-unavailable: grok switch records fell_back.trigger=engine_unavailable'
+
+# (6) quota exhausted (fresh) -> grok skipped without a process, next routing-table candidate runs.
+lbm_fresh_quota_dir
+NOW_ISO="$("$REAL_NODE" -e 'process.stdout.write(new Date().toISOString().replace(/\.\d{3}Z$/, "Z"))')"
+lbm_record_quota grok grok-4.7 low @none "$NOW_ISO" 3600 \
+  || fail 'quota-skip-grok: official capability-state record wrote the exhausted grok row'
+run_case quota-skip-grok
+assert_eq "$CASE_EXIT" 0 'quota-skip-grok: fallback to the next candidate exits 0'
+lbm_calls_absent grok 'quota-skip-grok'
+case "$CASE_OUT" in 'actual_engine: agy/gemini-4-hydrogen-low'*) ;; *) fail "quota-skip-grok stdout names the next candidate as agy: $(printf '%s' "$CASE_OUT" | head -n 1)" ;; esac
+"$REAL_NODE" -e '
+const o=JSON.parse(process.argv[1]);
+if(o.runner!=="agy"||o.model!=="gemini-4-hydrogen-low"){console.error("DIAG: runner="+o.runner+" model="+o.model);process.exit(1);}
+const fb=o.fell_back;
+if(!fb||fb.to_rung!=="agy/gemini-4-hydrogen-low"){console.error("DIAG: fell_back="+JSON.stringify(fb));process.exit(2);}
+if(!Array.isArray(fb.skipped)||fb.skipped.length!==1||fb.skipped[0]!=="grok/grok-4.7=quota_exhausted"){console.error("DIAG: skipped="+JSON.stringify(fb&&fb.skipped));process.exit(3);}
+' "$CASE_JSON" || fail 'quota-skip-grok: result selects agy and records fell_back.skipped=[grok/grok-4.7=quota_exhausted]'
+LBM_COMMIT_SHA="$("$REAL_NODE" -e 'process.stdout.write(String(JSON.parse(process.argv[1]).commit||""))' "$CASE_JSON")"
+LBM_COMMIT_MSG=""
+[ -n "$LBM_COMMIT_SHA" ] && LBM_COMMIT_MSG="$(git -C "$SBX" log -1 --format=%s "$LBM_COMMIT_SHA" 2>/dev/null || true)"
+[ -n "$LBM_COMMIT_MSG" ] || fail 'quota-skip-grok: next candidate ran and left a commit'
+assert_contains "$LBM_COMMIT_MSG" 'stub agy route' 'quota-skip-grok: the agy stub was the worker'
+
+# (7) expired quota record -> grok is tried as before.
+lbm_fresh_quota_dir
+OLD_ISO="$("$REAL_NODE" -e 'process.stdout.write(new Date(Date.now()-7200000).toISOString().replace(/\.\d{3}Z$/, "Z"))')"
+lbm_record_quota grok grok-4.7 low @none "$OLD_ISO" 3600 \
+  || fail 'quota-expired: official capability-state record wrote the expired grok row'
+run_case quota-expired
+assert_eq "$CASE_EXIT" 0 'quota-expired: fallback still exits 0'
+if [ -s "$TEST_TMP/bin/grok-calls.log" ]; then :; else fail 'quota-expired: grok stub was not invoked'; fi
+"$REAL_NODE" -e '
+const o=JSON.parse(process.argv[1]);
+if(o.runner!=="grok"||o.model!=="grok-4.7"){console.error("DIAG: runner="+o.runner+" model="+o.model);process.exit(1);}
+const fb=o.fell_back;
+if(!fb||fb.to_rung!=="grok/grok-4.7"||!Array.isArray(fb.skipped)||fb.skipped.length!==0){console.error("DIAG: fell_back="+JSON.stringify(fb));process.exit(2);}
+' "$CASE_JSON" || fail 'quota-expired: result keeps grok/grok-4.7 and empty fell_back.skipped'
+
+# (8) every candidate quota-exhausted -> exit 1, itemized reasons, no cloud process started.
+lbm_fresh_quota_dir
+lbm_record_quota grok grok-4.7 low @none "$NOW_ISO" 3600 || fail 'all-skipped: record grok quota'
+lbm_record_quota agy gemini-4-hydrogen-low high @none "$NOW_ISO" 3600 || fail 'all-skipped: record agy quota'
+lbm_record_quota cc-shim glm-5.3 high glm "$NOW_ISO" 3600 || fail 'all-skipped: record glm quota'
+run_case quota-all-exhausted
+assert_eq "$CASE_EXIT" 1 'quota-all-exhausted: exits 1'
+assert_contains "$CASE_OUT" 'engine_unavailable: grok/grok-4.7' 'quota-all-exhausted: engine_unavailable on stdout'
+assert_contains "$CASE_ERR" 'grok/grok-4.7=quota_exhausted' 'quota-all-exhausted: names grok reason'
+assert_contains "$CASE_ERR" 'agy/gemini-4-hydrogen-low=quota_exhausted' 'quota-all-exhausted: names agy reason'
+assert_contains "$CASE_ERR" 'cc-shim/glm-5.3=quota_exhausted' 'quota-all-exhausted: names glm reason'
+lbm_calls_absent grok 'quota-all-exhausted'
+lbm_calls_absent agy 'quota-all-exhausted'
+lbm_calls_absent claude 'quota-all-exhausted'
+lbm_calls_absent opencode 'quota-all-exhausted'
 
 finalize_test

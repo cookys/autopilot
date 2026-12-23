@@ -43,7 +43,23 @@ export AUTOPILOT_FLEET_ADDRESS='ns/host/capacity--claude@fixture'
 export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs" AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"
 export AUTOPILOT_STRIKE_WRITER=off ENGINE_CAPABILITY_DIR="$TEST_TMP/capabilities"
 export DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1
+# This host blocks user namespaces, so the non-Claude home deny bwrap probe fails closed
+# before any worktree (same override as dispatch-hetero-local-busy-minimax.test.sh): the
+# suite asserts shed routing, not the deny sandbox.
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 mkdir -p "$ENGINE_CAPABILITY_DIR"
+# The codex cases run through dispatch-hetero's pre-start login-copy gate
+# (scripts/lib/login-copy.js), which reads the expiry from the access_token JWT
+# `exp` and refuses an unreadable one. Built at runtime; never a hardcoded token.
+mkdir -p "$TEST_TMP/codex-home"
+node -e '
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const exp = Math.floor(Date.now() / 1000) + 3 * 86400;
+  const jwt = `${b64({alg:"none",typ:"JWT"})}.${b64({exp})}.FAKE-SIGNATURE-NOT-REAL`;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null,
+    tokens: { access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL" } }) + "\n", { mode: 0o600 });
+' "$TEST_TMP/codex-home/auth.json"
+export CODEX_HOME="$TEST_TMP/codex-home"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" --branch feat/shed-test --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/dispatch.err")"
 EXIT=$?
 assert_eq 0 "$EXIT" 'shed codex dispatch exits successfully'
@@ -82,25 +98,48 @@ if [[ "${1:-}" == *"cn-model-dispatch-gate.js" ]]; then
     reject-all*"--runner codex"*) echo 'cn_model_dispatch_barred codex restricted_operator_unknown_endpoint' >&2; exit 2 ;;
   esac
 fi
-exec "$SHED_TEST_REAL_NODE" "$@"
+# Bake the real node path into the stub at generation time, not
+# $SHED_TEST_REAL_NODE: run_worker spawns the worker under `env -i` with a
+# fixed allowlist, so any caller-exported seam variable is dropped and the
+# fallback exec would run with an empty target.
+exec __REAL_NODE_PATH__ "$@"
 EOF_NODE
+# The heredoc above is quoted, so __REAL_NODE_PATH__ survives generation
+# untouched; substitute $REAL_NODE now (generation time), not at stub runtime.
+_real_node_esc="${REAL_NODE//\\/\\\\}"; _real_node_esc="${_real_node_esc//|/\\|}"; _real_node_esc="${_real_node_esc//&/\\&}"
+sed -i "s|__REAL_NODE_PATH__|${_real_node_esc}|g" "$TEST_TMP/bin/node"
 chmod +x "$TEST_TMP/bin/node"
 cat > "$TEST_TMP/bin/bash" <<'EOF_BASH'
 #!/usr/bin/bash
+# Hardcode the real bash path, not $SHED_TEST_REAL_BASH: run_worker spawns the
+# worker under `env -i` with a fixed allowlist, so any caller-exported seam
+# variable is dropped and the fallback exec would run with an empty target.
 case "${1:-}" in
   */resolve-endpoint.sh) exit 0 ;;
 esac
-exec "$SHED_TEST_REAL_BASH" "$@"
+exec /usr/bin/bash "$@"
 EOF_BASH
 chmod +x "$TEST_TMP/bin/bash"
 cat > "$TEST_TMP/bin/grok" <<'EOF_GROK'
 #!/usr/bin/bash
+# grok_effort_clamp probes the model's live enum with a bogus --reasoning-effort
+# before every run; answer it like the real CLI (exit 2, enum on stderr) so the
+# clamp sees a parseable enum instead of a 127. --version mirrors the codex stub.
+case "$*" in
+  *"__autopilot_probe__"*) printf '%s\n' "Error: --effort/--reasoning-effort: unknown effort level '__autopilot_probe__'; use one of: xhigh, high, medium, low" >&2; exit 2 ;;
+  *"--version"*) echo 'grok-cli 0.2.111 (test stub)'; exit 0 ;;
+esac
 printf 'normal route fixture\n' > normal-result.txt
 git add normal-result.txt
 git -c user.email=t@t -c user.name=t commit -q -m 'stub normal route'
 EOF_GROK
 chmod +x "$TEST_TMP/bin/grok"
-export SHED_TEST_REAL_NODE="$REAL_NODE" SHED_TEST_REAL_BASH="/usr/bin/bash"
+# Deterministic effort clamp: static table only, no live probe against the stub.
+export AUTOPILOT_GROK_EFFORT_PROBE=0
+# The suite re-exports AUTOPILOT_FLEET_ADDRESS below for the pinned cases; every
+# dispatch (including the unpinned grok fall-throughs) needs a full address to
+# clear the ctl precondition, so pin it once here instead of per case.
+export AUTOPILOT_FLEET_ADDRESS='ns/host/capacity--claude@fixture'
 cat > "$TEST_TMP/burn-more.json" <<EOF_JSON
 {"schema":"capacity.burn_more/1","run_id":"bm-hook-fixture","generated_at":"$NOW","shed":{"pools":[{"pool":"fixture-pool","seats":["capacity--claude"]}],"rules":{"mechanical_classes":["文件"],"targets_in_order":["minimax","kimi","codex"],"keep_on_origin":[],"prefer":"from scratch"}}}
 EOF_JSON
@@ -210,8 +249,11 @@ assert_file_exists "$MF" 'local no-slot manifest written'
 "$REAL_NODE" -e 'const o=JSON.parse(process.argv[1]);if(o.runner!=="grok"||o.shed?.target!=="local")process.exit(1)' "$JSON" || fail 'local shed target without slot runs on grok'
 "$REAL_NODE" -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(o.runner!=="grok"||o.shed?.target!=="local")process.exit(1)' "$MF" || fail 'local no-slot manifest records grok and local shed target'
 assert_contains "$(cat "$TEST_TMP/slot-calls")" 'local-impl-slot.js' 'local shed target queries the stub slot'
-unset SHED_TEST_REAL_NODE SHED_TEST_REAL_BASH
-# Cloud shed target without the opt-in flag fails closed.
+# Cloud shed target without the opt-in flag fails closed. The deny check reads
+# the REAL shed-route.js, so it must run after the local-no-slot case clears its
+# SHED_TEST_TARGET=local / SHED_TEST_SLOT_RESULT overrides; otherwise the node
+# shim answers "local" and the fallback (not the shed deny) is what gets tested.
+unset SHED_TEST_TARGET SHED_TEST_SLOT_RESULT SHED_TEST_ALLOW_LOCAL
 DENY_RC=0
 OUT_DENY="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_ALLOW_CLOUD_FALLBACK=0 \
   "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" \

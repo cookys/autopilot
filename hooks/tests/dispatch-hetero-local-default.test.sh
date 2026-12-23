@@ -18,6 +18,13 @@ export AUTOPILOT_ENDPOINT_PREPROBE=off
 export AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token
 export AUTOPILOT_LOCAL_SLOTS_CMD='printf %s '"'"'{"free":1,"draining":false}'"'"''
 export DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1
+# Local worktree parents refuse tmpfs/ramfs and masked paths; when the ambient
+# chain is under /dev/shm, run_local pins a non-tmpfs parent base under $TEST_TMP.
+export XDG_RUNTIME_DIR=""
+# This host blocks user namespaces, so the non-Claude home deny bwrap probe fails closed
+# before any worktree (same override as dispatch-hetero-local-busy-minimax.test.sh): the
+# suite asserts local-default routing, not the deny sandbox.
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 LEASE_STATUS_FILE="$TEST_TMP/lease-status"
 LEASE_LOG="$TEST_TMP/lease-requests.jsonl"
 GATE_LOG="$TEST_TMP/cn-gate-requests.jsonl"
@@ -147,13 +154,20 @@ STUB_CLAUDE="$TEST_TMP/bin/claude"
 write_stub_claude() {
   # run_worker() launches children under `env -i` (worker env allowlist), so sleep
   # duration travels via a baked file path rather than an ambient env var.
+  # Record paths are baked absolute into the stub (children run under env -i, so
+  # no ambient env reaches them) and live OUTSIDE the worktree: a prompt with a
+  # Scope allowlist rejects any worker-side file the scope does not name, so the
+  # old in-worktree got-prompt.txt / local-argv.txt / worktree-pwd.txt records
+  # turned the scoped cases (a, a6, a6b) into scope_violation. The stub makes
+  # one in-scope edit instead (append to ok.txt), which the wrapper commits.
   cat > "$STUB_CLAUDE" <<EOF
 #!/usr/bin/env bash
 printf 'called\n' >> "$TEST_TMP/claude-calls"
-cat > got-prompt.txt
-pwd > worktree-pwd.txt
-printf '%s\n' "\$@" > local-argv.txt
-printf 'base=%s\ntoken=%s\n' "\${ANTHROPIC_BASE_URL:-}" "\${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
+cat > "$TEST_TMP/last-got-prompt.txt"
+pwd > "$TEST_TMP/last-worktree-pwd.txt"
+printf '%s\n' "\$@" > "$TEST_TMP/last-local-argv.txt"
+printf 'base=%s\ntoken=%s\n' "\${ANTHROPIC_BASE_URL:-}" "\${ANTHROPIC_AUTH_TOKEN:-}" >> "$TEST_TMP/last-local-argv.txt"
+printf 'stub edit\n' >> ok.txt
 _sleep_s="\$(cat "$LEASE_SLEEP_FILE" 2>/dev/null || true)"
 [ -z "\$_sleep_s" ] || sleep "\$_sleep_s"
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
@@ -203,7 +217,7 @@ esac
 if [ "\${1:-}" = "--version" ]; then echo "grok-cli 0.2.111 (test stub)"; exit 0; fi
 printf '%s\n' "\$@" > "$GROK_ARGV"
 pwd > "$GROK_WT_PWD"
-printf 'grok fixture\n' >> impl-defaults-fixture.txt
+printf 'grok fixture\n' >> ok.txt
 EOF
 chmod +x "$STUB_GROK"
 
@@ -233,6 +247,21 @@ run_local() {
   local tag="$1"; shift
   local runs="$TEST_TMP/runs-$tag"
   mkdir -p "$runs"
+  # Local worktree parents refuse tmpfs/ramfs and masked paths, and the
+  # candidate chain falls through to read-only /tmp in this sandbox. When
+  # TEST_TMP itself is under a masked path, pin a non-tmpfs base under the
+  # sandbox's writable evidence dir ($AUTOPILOT_EVIDENCE_NOTES's directory,
+  # bound rw by the harness); elsewhere the default chain already qualifies.
+  case "$TEST_TMP" in
+    /dev/shm/*|/run/user/*)
+      if [ -n "${AUTOPILOT_EVIDENCE_NOTES:-}" ]; then
+        mkdir -p "$(dirname "$AUTOPILOT_EVIDENCE_NOTES")/local-sbx-base"
+        export AUTOPILOT_LOCAL_SANDBOX_PARENT="$(dirname "$AUTOPILOT_EVIDENCE_NOTES")/local-sbx-base"
+      else
+        unset AUTOPILOT_LOCAL_SANDBOX_PARENT
+      fi ;;
+    *) unset AUTOPILOT_LOCAL_SANDBOX_PARENT ;;
+  esac
   OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="$AUTOPILOT_ENDPOINT_GLM_LOCAL_URL" AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="$AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN" \
     "$SCRIPT" --no-verify-tip --context-window off \
@@ -315,7 +344,7 @@ assert_eq "local" "$(node -e 'process.stdout.write(JSON.parse(require("fs").read
 assert_eq "$TABLE_IMPL_MODEL" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).model)' "$MF")" "a: manifest model is the routing table's implementer model"
 assert_eq "$TABLE_IMPL_ENDPOINT" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).endpoint||"")' "$MF")" "a: manifest endpoint is the routing table's implementer endpoint"
 assert_eq "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).effort||"")' "$MF")" "medium" "a: implicit local manifest sends medium effort"
-LOCAL_ARGV_A="$(git -C "$SBX" show "feat/local-a:local-argv.txt")"
+LOCAL_ARGV_A="$(cat "$TEST_TMP/last-local-argv.txt" 2>/dev/null)"
 assert_contains "$LOCAL_ARGV_A" "--effort" "a: local stub receives an explicit effort argument"
 assert_contains "$LOCAL_ARGV_A" "medium" "a: local stub receives medium effort"
 assert_contains "$LOCAL_ARGV_A" "$(printf -- '--model\n%s' "$TABLE_IMPL_MODEL")" "a: the local worker is launched with the qualified model"
@@ -332,7 +361,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="
 assert_eq "0" "$EXIT" "a6: --runner local with no --model exits 0"
 assert_eq "$TABLE_IMPL_MODEL" "$(json_get "$OUT" model)" "a6: result model is the routing table's implementer model"
 assert_eq "$TABLE_IMPL_ENDPOINT" "$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\r?\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(String(o.endpoint||""))' "$OUT")" "a6: result endpoint is the routing table's implementer endpoint"
-assert_contains "$(git -C "$SBX" show "feat/local-a6:local-argv.txt" 2>/dev/null)" "$(printf -- '--model\n%s' "$TABLE_IMPL_MODEL")" "a6: the worker is launched with the qualified model"
+assert_contains "$(cat "$TEST_TMP/last-local-argv.txt" 2>/dev/null)" "$(printf -- '--model\n%s' "$TABLE_IMPL_MODEL")" "a6: the worker is launched with the qualified model"
 # An explicit --model is a pin: the default never overwrites it, and the endpoint follows that model.
 : > "$TEST_TMP/claude-calls"
 run_local unknown-model --runner local --pin-reason "test fixture" --model glm
@@ -353,7 +382,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="
 assert_eq "0" "$EXIT" "a6b: explicit --model exits 0"
 assert_eq "qwen-local" "$(json_get "$OUT" model)" "a6b: explicit --model is never rewritten by the default"
 assert_contains "$(cat "$TEST_TMP/claude-calls")" "called" "a6b: worker was called"
-assert_contains "$(git -C "$SBX" show feat/local-a6b:local-argv.txt 2>/dev/null)" "$(printf -- '--model\n%s' qwen-local)" "a6b: worker receives the accepted model"
+assert_contains "$(cat "$TEST_TMP/last-local-argv.txt" 2>/dev/null)" "$(printf -- '--model\n%s' qwen-local)" "a6b: worker receives the accepted model"
 
 # (a7) Negative control: the routing-table default taken back out turns (a6) red.
 MUT_LOCAL_DEFAULT="$TEST_TMP/dispatch-hetero.familydefault.sh"
@@ -440,8 +469,7 @@ run_local b --runner local --pin-reason "test fixture" --model qwen
 assert_eq "0" "$EXIT" "b: local with no Task-Class exits 0"
 AFTER="$(sha256sum "$PROMPT" | awk '{print $1}')"
 assert_eq "$BEFORE" "$AFTER" "b: caller prompt file is unchanged"
-SHA_B="$(git -C "$SBX" rev-parse "feat/local-b")"
-DISPATCHED="$(git -C "$SBX" show "${SHA_B}:got-prompt.txt")"
+DISPATCHED="$(cat "$TEST_TMP/last-got-prompt.txt" 2>/dev/null)"
 assert_contains "$DISPATCHED" "edit only this line" "b: dispatched prompt contains caller text"
 assert_not_contains "$DISPATCHED" "Task-Class: simple-script" "b: gate adds no Task-Class metadata"
 
@@ -462,8 +490,7 @@ run_local b2 --runner local --pin-reason "test fixture" --model qwen
 assert_eq "0" "$EXIT" "b2: body mention of Task-Class exits 0"
 AFTER="$(sha256sum "$PROMPT" | awk '{print $1}')"
 assert_eq "$BEFORE" "$AFTER" "b2: caller prompt file is unchanged"
-SHA_B2="$(git -C "$SBX" rev-parse "feat/local-b2")"
-DISPATCHED="$(git -C "$SBX" show "${SHA_B2}:got-prompt.txt")"
+DISPATCHED="$(cat "$TEST_TMP/last-got-prompt.txt" 2>/dev/null)"
 assert_contains "$DISPATCHED" "please add a Task-Class: header" "b2: dispatched prompt preserves body prose"
 assert_not_contains "$DISPATCHED" "Task-Class: simple-script" "b2: gate adds no Task-Class metadata"
 
@@ -479,8 +506,7 @@ printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nTask-Class: simple-script\nedit 
 run_local c --runner local --pin-reason "test fixture" --model qwen
 [ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (c): %s\n%s\n' "$OUT" "$ERR" >&2
 assert_eq "0" "$EXIT" "c: local with no --worktree-parent exits 0"
-SHA_C="$(git -C "$SBX" rev-parse "feat/local-c")"
-WT_C="$(git -C "$SBX" show "${SHA_C}:worktree-pwd.txt" | tr -d '\n')"
+WT_C="$(cat "$TEST_TMP/last-worktree-pwd.txt" 2>/dev/null | tr -d '\n')"
 REPO_TOP="$(git -C "$SBX" rev-parse --show-toplevel)"
 case "$WT_C" in
   "$REPO_TOP"|"$REPO_TOP"/*) fail "c: worktree $WT_C is inside the repo $REPO_TOP" ;;
@@ -642,7 +668,7 @@ assert_eq "1" "$DELETE_COUNT" "f2: timeout sends exactly one DELETE for the gran
 
 # (g) oversized local context falls back before requesting a lease.
 PROMPT="$TEST_TMP/prompt-g.txt"
-printf 'Scope: big.bin\nedit\n' > "$PROMPT"
+printf 'Scope: big.bin, ok.txt\nedit\n' > "$PROMPT"
 dd if=/dev/zero of="$SBX/big.bin" bs=1000 count=500 status=none
 CFG="$TEST_TMP/ctx-config.json"
 printf '%s\n' '{"local_context_bytes":100}' > "$CFG"
@@ -651,6 +677,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_CONFIG_FILE="$CFG" 
   "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-g --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/g.err")"
 EXIT=$?
+[ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (g): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/g.err")" >&2
 assert_eq "0" "$EXIT" "g: oversized context exits 0"
 assert_eq "grok" "$(json_get "$OUT" runner)" "g: oversized context uses cloud"
 FB_G="$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(o.local_fallback.reason)' "$OUT")"
@@ -671,11 +698,12 @@ case "$OUT" in engine_unavailable:*) ;; *) fail "g-deny: first line is engine_un
 PROMPT="$TEST_TMP/prompt-h.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
 printf 'busy\n' > "$LEASE_BUSY_FILE"; : > "$GROK_ARGV"; : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-h"; mkdir -p "$RUNS"
-OUT="$(cd "$SBX" && env AUTOPILOT_ENDPOINT_PREPROBE=on AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_ENDPOINT_PREPROBE=on AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-h --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/h.err")"
 EXIT=$?
 : > "$LEASE_BUSY_FILE"
+[ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (h): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/h.err")" >&2
 assert_eq "$EXIT" "0" "h: pre-probe busy cloud retry exits 0"
 case "$OUT" in actual_engine:*) ;; *) fail "h: opt-in redispatch first line is actual_engine: $(printf '%s' "$OUT" | head -n 1)" ;; esac
 assert_eq "grok" "$(json_get "$OUT" runner)" "h: pre-probe busy retry uses grok"
@@ -687,7 +715,7 @@ assert_eq "1" "$DELETE_COUNT" "h: pre-probe retry releases its granted lease exa
 
 # (h-deny) redispatch_cloud_default_busy without the flag exits non-zero and does not keep dispatching.
 printf 'busy\n' > "$LEASE_BUSY_FILE"; : > "$GROK_ARGV"; RUNS="$TEST_TMP/runs-h-deny"; mkdir -p "$RUNS"
-OUT="$(cd "$SBX" && env -u AUTOPILOT_ALLOW_CLOUD_FALLBACK AUTOPILOT_ENDPOINT_PREPROBE=on AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
+OUT="$(cd "$SBX" && env -u AUTOPILOT_ALLOW_CLOUD_FALLBACK PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_ENDPOINT_PREPROBE=on AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-h-deny --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/h-deny.err")"
 EXIT=$?
@@ -727,7 +755,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="
   "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-j --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/j.err")"
 EXIT=$?
-assert_eq "0" "$EXIT" "j: busy-at-run cloud retry exits 0"
+assert_eq "0" "$EXIT" "j: busy-at-run cloud retry exits 0" || printf 'local-default diagnostic (j): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/j.err")" >&2
 # The busy-at-run death happens AFTER emit (maybe_redispatch_cloud_busy runs post-emit by design,
 # so identity restoration and the result row finish first): stdout carries the engine_unavailable
 # row first, then the actual_engine line, then the cloud result. Only the pre-probe path (h)
@@ -763,12 +791,14 @@ assert_eq "$EXIT" "0" "i2: lease 409 cloud fallback exits 0"
 assert_contains "$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(JSON.stringify(o.local_fallback))' "$OUT")" 'lease_409' "i2: fallback detail is lease_409"
 
 # (j) explicit runner never asks the lease service.
-cat > "$STUB_CLAUDE" <<'EOF'
+cat > "$STUB_CLAUDE" <<EOF
 #!/usr/bin/env bash
-cat > got-prompt.txt
-pwd > worktree-pwd.txt
-printf '%s\n' "$@" > local-argv.txt
-printf 'base=%s\ntoken=%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
+printf '%s\n' 'called' >> "$TEST_TMP/claude-calls"
+cat > "$TEST_TMP/last-got-prompt.txt"
+pwd > "$TEST_TMP/last-worktree-pwd.txt"
+printf '%s\n' "\$@" > "$TEST_TMP/last-local-argv.txt"
+printf 'base=%s\ntoken=%s\n' "\${ANTHROPIC_BASE_URL:-}" "\${ANTHROPIC_AUTH_TOKEN:-}" >> "$TEST_TMP/last-local-argv.txt"
+printf 'stub edit\n' >> ok.txt
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOF
 chmod +x "$STUB_CLAUDE"
@@ -933,7 +963,7 @@ assert_not_contains "$ERR" "is not in the /models list" "sm: pre-probe finds the
 assert_not_contains "$ERR" "retreating once to cloud rung" "sm: no cloud retreat"
 assert_eq "glm_local" "$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).endpoint||"")' "$MF")" "sm: manifest endpoint is glm_local"
 assert_eq "0" "$EXIT" "sm: tokenless loopback local run exits 0 (no bearer needed on 127.0.0.1)"
-SM_CALL="$(git -C "$SBX" show "feat/local-sm:local-argv.txt" 2>/dev/null)"
+SM_CALL="$(cat "$TEST_TMP/last-local-argv.txt" 2>/dev/null)"
 assert_contains "$SM_CALL" "$(printf -- '--model\nGLM-5.3-Flash-NVFP4')" "sm: the local worker is launched with the served id"
 assert_contains "$SM_CALL" "base=http://127.0.0.1:${LEASE_PORT}" "sm: the worker points at the loopback endpoint"
 assert_contains "$SM_CALL" "token=local-no-auth" "sm: tokenless placeholder, never a real bearer"
@@ -951,7 +981,7 @@ OUT="$(cd "$SBX" && env -u AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN -u AUTOPILOT_ENDP
   "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-smneg --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/smneg.err")"; EXIT=$?
 rm -f "$LEASE_BUSY_FILE.models"
 assert_eq "some-other-model" "$(json_get "$OUT" model)" "sm-other: run takes the served id"
-assert_contains "$(git -C "$SBX" show "feat/local-smneg:local-argv.txt" 2>/dev/null)" "$(printf -- '--model\nsome-other-model')" "sm-other: worker is launched with the served id"
+assert_contains "$(cat "$TEST_TMP/last-local-argv.txt" 2>/dev/null)" "$(printf -- '--model\nsome-other-model')" "sm-other: worker is launched with the served id"
 # (sm-neg) /models lists no model at all: the pre-probe is unreachable (no local inference follows).
 printf '\n' > "$LEASE_BUSY_FILE.models"
 SMNEG="$(env -u AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/absent-endpoints.env" \
@@ -985,10 +1015,11 @@ write_stub_claude_sbxtmp() {
   cat > "$STUB_CLAUDE" <<EOF
 #!/usr/bin/env bash
 printf 'called\n' >> "$TEST_TMP/claude-calls"
-cat > got-prompt.txt
-pwd > worktree-pwd.txt
-printf '%s\n' "\$@" > local-argv.txt
-printf 'base=%s\ntoken=%s\n' "\${ANTHROPIC_BASE_URL:-}" "\${ANTHROPIC_AUTH_TOKEN:-}" >> local-argv.txt
+cat > "$TEST_TMP/last-got-prompt.txt"
+pwd > "$TEST_TMP/last-worktree-pwd.txt"
+printf '%s\n' "\$@" > "$TEST_TMP/last-local-argv.txt"
+printf 'base=%s\ntoken=%s\n' "\${ANTHROPIC_BASE_URL:-}" "\${ANTHROPIC_AUTH_TOKEN:-}" >> "$TEST_TMP/last-local-argv.txt"
+printf 'stub edit\n' >> ok.txt
 _mtd="\${TMPDIR-}"
 {
   _mrel=""
@@ -1108,6 +1139,12 @@ assert_file_absent "$SBXTMP_ROOT" "sbxtmp: the per-dispatch scratch dir is remov
 SBXTMP_INHERITED_REPO_DIR="$SBX/sbxtmp-inherited-repo-tmp"
 mkdir -p "$SBXTMP_INHERITED_REPO_DIR"
 export TMPDIR="$SBXTMP_INHERITED_REPO_DIR"
+# DISPATCH_CALLER_TMPDIR pins the LOG mktemp (dispatch-hetero.sh:1241): the
+# fingerprint baseline is taken before the log is created, so an inherited
+# in-repo TMPDIR would put the agent log inside $SBX after the baseline and
+# trip boundary_rejected. Keep the caller's TMPDIR for the pick's inherited
+# candidate, but route the log outside the checkout.
+export DISPATCH_CALLER_TMPDIR="$TEST_TMP"
 export AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/.t/orphans-inherited-repo"
 mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"
 chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
@@ -1257,6 +1294,7 @@ fi
 
 # Restore the suite TMPDIR and the pins the cases above re-exported.
 export TMPDIR="$HOOK_TMPDIR"
+unset DISPATCH_CALLER_TMPDIR
 if [ -n "$_ORPHAN_ROOT_PREV" ]; then export AUTOPILOT_ORPHAN_STATE_DIR="$_ORPHAN_ROOT_PREV"
 else unset AUTOPILOT_ORPHAN_STATE_DIR; fi
 if [ -n "$_FAST_ROOT_PREV" ]; then export AUTOPILOT_FAST_ROOT="$_FAST_ROOT_PREV"

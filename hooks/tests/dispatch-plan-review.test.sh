@@ -5,14 +5,14 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: seam suites with Chinese-f
 export AUTOPILOT_FLEET_TASK=01M8F07CXPHRPDVC4JMFJDB8GM  # plan-review dispatches require a Fleet-Task id; fixture value
 . "$(dirname "$0")/lib.sh"
 
-# A host (or sandbox) that forbids non-privileged user namespaces makes the bwrap probe of the
-# non-Claude home deny sandbox (scripts/lib/nonclaude-home-deny.sh) fail, and every non-Claude
-# seat — codex/grok/cc-shim/agy — would die_precondition before its response seam answers. The
-# documented override keeps the suite about the plan-review contract; the deny gate has its own
-# suites (nonclaude-home-deny*.test.sh). Probe first, exactly like dispatch-kimi.test.sh.
-if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
-  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
-fi
+# This suite is about the plan-review contract, not the outer non-Claude home deny sandbox; the
+# deny gate has its own suites (nonclaude-home-deny*.test.sh). The fake seats must write into this
+# test's own directories (the fake codex below records its stderr path under $TEST_TMP), and under
+# the deny sandbox a seat is wrapped in a read-only outer sandbox: that write fails, the error line
+# clobbers the codex banner, the product answers "codex transport chrome frame missing" and the
+# dispatch returns 4. Set the override unconditionally — gating it on a bwrap probe still breaks
+# the suite on hosts where bwrap does start and would wrap the seats.
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 # G9 leak guard: lib.sh ceilings GIT_CEILING_DIRECTORIES at ${TMPDIR:-/tmp} and $HOOK_TMPDIR, but
 # a plain directory directly under $TEST_TMP (e.g. not-a-git-repo) still walks up into the repo
 # that encloses the sandbox and discovers it. Ceiling at $TEST_TMP itself so the invalid-git

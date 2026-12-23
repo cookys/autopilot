@@ -20,6 +20,25 @@ export AUTOPILOT_ENDPOINT_GLM_TOKEN="${AUTOPILOT_ENDPOINT_GLM_TOKEN:-test-token-
 export ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-https://endpoint.example.invalid/anthropic}"
 export ANTHROPIC_AUTH_TOKEN="${ANTHROPIC_AUTH_TOKEN:-test-token-fixture}"
 
+# The supplier preflight (scripts/lib/supplier-preflight.js) runs before any review runner
+# spawn: the endpoint label must be a registered operator row and each seat model must
+# resolve to a known family. The panel seats use the fake models seat-a/b/c on the fake
+# glm endpoint (https://endpoint.example.invalid), so this suite carries its own operator
+# registry: one non-restricted row per seat model under a distinct operator, which makes
+# famOf() return three distinct families (the panel's three-family rule) while the roster
+# seats keep their declared family fields fa/fb/fc.
+TEST_OPERATORS="$TEST_TMP/cloud-operators.json"
+cat > "$TEST_OPERATORS" <<'OPEOF'
+{
+  "operators": [
+    { "operator": "seatfa", "restricted": false, "endpoints": ["glm"], "host_suffixes": ["endpoint.example.invalid"], "model_patterns": ["^seat-a$"] },
+    { "operator": "seatfb", "restricted": false, "endpoints": ["glm"], "host_suffixes": ["endpoint.example.invalid"], "model_patterns": ["^seat-b$"] },
+    { "operator": "seatfc", "restricted": false, "endpoints": ["glm"], "host_suffixes": ["endpoint.example.invalid"], "model_patterns": ["^seat-c$"] }
+  ]
+}
+OPEOF
+export AUTOPILOT_CLOUD_OPERATORS_PATH="$TEST_OPERATORS"
+
 STUB="$TEST_TMP/panel-stub"
 cat > "$STUB" <<'STUBEOF'
 #!/usr/bin/env bash

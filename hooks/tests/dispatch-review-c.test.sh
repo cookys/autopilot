@@ -7,6 +7,22 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; seed_fake_claude_credentials "$CLAUDE_CONFIG_DIR"
 . "$(dirname "$0")/lib/dispatch-review-fixtures.sh"
 
+# The dispatch child registers itself via hetero-child-event, which needs a seat address: without
+# one it prints "NOTE: hetero-child-event: no resolvable seat" on stderr, and these cases collect
+# output with 2>&1, so the NOTE lands inside the string the test JSON.parse()s (red: the cleanroom
+# launch cases, rc=124, multi-line quotes). pin_fake_build_host pins a seat address; the child
+# then calls `fleet child ...`, which lib.sh's fake fleet does not know and answers rc=1 — so a
+# wrapper ahead of it on PATH answers `child` itself and execs the sentinel fake for the rest.
+pin_fake_build_host
+mkdir -p "$TEST_TMP/child-ok"
+cat > "$TEST_TMP/child-ok/fleet" <<SH
+#!/usr/bin/env bash
+[ "\${1:-}" = child ] && exit 0
+exec "$FLEET_SENTINEL_DIR/fleet" "\$@"
+SH
+chmod +x "$TEST_TMP/child-ok/fleet"
+export PATH="$TEST_TMP/child-ok:$PATH"
+
 # --- cleanroom seat (portable stubs; RED at base ceb7c81d) ---
 CR_PKT="$TEST_TMP/cleanroom-packet"
 mkdir -p "$CR_PKT/tree"
@@ -274,10 +290,14 @@ OUT="$(ANTHROPIC_COMPATIBLE_AUTH_TOKEN="test-token-timeout" \
 assert_eq "2" "$EXIT" "anthropic-compatible bad timeout exit 2"
 assert_contains "$OUT" '"status": "precondition_failed"' "anthropic-compatible bad timeout precondition"
 assert_not_contains "$OUT" 'test-token-timeout' "bad-timeout test does not echo token material"
+# The supplier preflight (scripts/lib/supplier-preflight.js) runs before any transport check:
+# a plaintext host that is not a registered operator row is refused outright (exit 3, status
+# refused, reason supplier_preflight) — an unregistered cleartext host must never reach a runner.
 OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://example.com" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="test-token-cleartext" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" 2>&1)"; EXIT=$?
-assert_eq "1" "$EXIT" "anthropic-compatible non-loopback http exit 1"
-assert_contains "$OUT" '"status": "no_verdict"' "anthropic-compatible non-loopback http precondition"
+assert_eq "3" "$EXIT" "anthropic-compatible non-loopback http exit 3 (supplier preflight refused)"
+assert_contains "$OUT" '"status": "refused"' "anthropic-compatible non-loopback http is refused by supplier preflight"
+assert_contains "$OUT" 'supplier_preflight' "anthropic-compatible non-loopback http refusal names supplier_preflight"
 assert_not_contains "$OUT" 'test-token-cleartext' "non-loopback http test does not echo token material"
 DIFF_DIR="$TEST_TMP/diff-dir"; mkdir -p "$DIFF_DIR"
 OUT="$(ANTHROPIC_COMPATIBLE_AUTH_TOKEN="test-token-diffdir" \

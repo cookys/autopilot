@@ -195,7 +195,8 @@ function executorScript(w, opts) {
   const commentField = opts.commentField === 'body' ? 'body' : 'text';
   const reasonComment = opts.reasonComment || null;
   const showSilentFails = opts.showSilentFails === true;
-  const declinedAtEol = opts.declinedAtEol === true;  // pushControl: the executor ALSO pushes the branch to origin in bundle mode
+  const declinedAtEol = opts.declinedAtEol === true;
+  const resultError = opts.resultError || null;  // pushControl: the executor ALSO pushes the branch to origin in bundle mode
   // (the pre-bundle behaviour the push-count assertion guards against).
   const pushControl = opts.pushControl === true;
   return `#!/usr/bin/env node
@@ -220,6 +221,7 @@ const commentField = ${JSON.stringify(commentField)};
 const reasonComment = ${JSON.stringify(reasonComment)};
 const showSilentFails = ${JSON.stringify(showSilentFails)};
 const declinedAtEol = ${JSON.stringify(declinedAtEol)};const pushControl = ${JSON.stringify(pushControl)};
+const resultError = ${JSON.stringify(resultError)};
 const watchCountFile = w.calls + '.watch';
 
 const GIT_ID = ${JSON.stringify(GIT_ID)};
@@ -295,8 +297,8 @@ if (args[0] === 'dispatch') {
   // pair the ctl's base-ancestry check must still refuse.
   const clone = path.join(w.dir, mode === 'stale_base' ? 'executor-clone-stale' : 'executor-clone');
   let co;
-  if (mode === 'stale_base') {
-    const staleDir = path.join(w.dir, 'stale-orphan');
+  if (mode === 'stale_base' || mode === 'precondition_raw') {
+    const staleDir = path.join(w.dir, mode === 'stale_base' ? 'stale-orphan' : 'precondition-raw');
     fs.mkdirSync(staleDir, { recursive: true });
     git(staleDir, ['init', '-q', '-b', 'develop']);
     co = { status: 0 };
@@ -304,7 +306,7 @@ if (args[0] === 'dispatch') {
     co = git(clone, ['clone', '-q', w.origin, clone]);
   }
   let head = '';
-  if (mode !== 'refused' && co.status === 0) {
+  if (mode !== 'refused' && mode !== 'precondition_raw' && co.status === 0) {
     const workDir = mode === 'stale_base' ? path.join(w.dir, 'stale-orphan') : clone;
     git(workDir, ['config', 'user.name', 'executor']);
     git(workDir, ['config', 'user.email', 'e@e']);
@@ -386,7 +388,7 @@ if (args[0] === 'dispatch') {
   if (mode !== 'nofetch') {
     // splitReceipt: publish the result artifact and the terminal line now, but hold
     // the [offload:json] comment until a later poll read (two events, separately).
-    const refused = mode === 'refused';
+    const refused = mode === 'refused' || mode === 'precondition_raw';
     const doc = {
       status: receiptStatus,
       runner: 'grok',
@@ -402,6 +404,14 @@ if (args[0] === 'dispatch') {
       error: refused ? 'executor refused the run' : null,
       run_id: artifactRunId || submittedRunId,
     };
+    if (mode === 'precondition_raw') {
+      // The die_precondition shape the REAL rail emits: the branch field is the
+      // requested-branch STRING (the ctl's validator answers bad:branch_not_null
+      // unless the intake normalized the document before upload).
+      doc.branch = branch;
+      doc.error = 'remote data class gate refused the run';
+    }
+    if (refused && resultError) doc.error = resultError;
     // Bundle modes: the executor ships the candidate as a fleet bundle instead of
     // pushing the branch to origin. The bundle is created locally, logged with
     // the 'bundle ' marker, and the result doc carries offload_bundle. The
@@ -591,9 +601,20 @@ if (args[0] === 'upload') {
 if (args[0] === 'fetch') {
   log('fetch ' + args.slice(2).join(' '));
   const dest = args[2];
+  // Real-CLI contract (pinned against the real fleet fetch CLI by the contract test
+  // below): an EXISTING destination is refused before any connection unless
+  // --overwrite. The ctl must therefore never fetch onto a pre-created file.
+  if (fs.existsSync(dest) && !args.includes('--overwrite')) {
+    process.stderr.write('fleet fetch: refused: exists (the output file exists; pass --overwrite to replace it)\\n');
+    process.exit(1);
+  }
   // The ctl fetches the result artifact FIRST (args[1] is the artifact ref,
   // 'a'.repeat(64)) and only later the bundle ref. Serve the result for the
   // artifact ref; bundle refs are the sha256 of the uploaded bundle.
+  if (mode === 'fetch_result_fails' && args[1] === 'a'.repeat(64)) {
+    process.stderr.write('fleet fetch: refused: blob_not_found\\n');
+    process.exit(1);
+  }
   if (fs.existsSync(w.result) && args[1] === 'a'.repeat(64)) {
     fs.copyFileSync(w.result, dest);
     process.exit(0);
@@ -695,9 +716,14 @@ function dispatch(cwd, env, branch, opts = {}) {
     // role implementer); a caller-supplied --model/--runner must agree or the strict
     // preflight refuses before the offload decision.
     args.push('--runner', 'codex', '--model', 'gpt-5.3-codex-spark', '--pin-reason', 'test fixture');
+  } else if (opts.noEngine) {
+    // No engine flags at all: the rail's own selection logic picks the seat, and the
+    // offload payload must carry runner/model as null (the executor picks its own).
+    args.push('--pin-reason', 'test fixture');
   } else {
-    args.push('--runner', 'grok', '--pin-reason', 'test fixture', '--model', 'grok-4.5');
+    args.push('--runner', opts.runner || 'grok', '--pin-reason', 'test fixture', '--model', opts.model || 'grok-4.5');
   }
+  if (opts.endpoint) args.push('--endpoint', opts.endpoint);
   args.push(
     '--prompt-file', prompt,
     '--branch', branch,
@@ -2212,4 +2238,421 @@ test('bundle readback: negative control — restoring the bundle-mode push makes
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   assert.ok(parsed, `expected JSON stdout from push-control fixture\n${combined}`);
   assert.ok(countLines(path.join(dir, 'push-count')) >= 1, `push-control fixture must push (pre-receive count > 0)\n${combined}`);
+});
+
+// ── §1: the result readback must not pre-create the fetch destination ──────────
+// The real `fleet fetch` refuses an EXISTING destination before any connection
+// ("refused: exists; pass --overwrite"), and mktemp pre-creates the file — the ctl
+// used to lose that race and mask every readback as offload_result_unreadable.
+
+// The fake fleet pins the real CLI's exists-refusal (see the fetch handler in
+// executorScript); the first test pins the ctl side against it. The contract
+// itself is pinned against the REAL CLI by the second test.
+
+test('offload readback: a result fetch failure surfaces the fleet reason, not a bare unreadable', { timeout: 90000 }, () => {
+  const dir = mk('offload-fetch-reason-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'fetch_result_fails', pollInterval: 1 });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-fetch-reason');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit when the result artifact cannot be fetched\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_result_unreadable', combined);
+  // The fleet stderr line must reach the refusal detail (first line, ≤300 chars).
+  assert.match(`${parsed.error || ''}`, /blob_not_found/, `the fleet reason must be carried in the refusal detail\n${combined}`);
+});
+
+function fleetContractSkipped() {
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    try { fs.accessSync(path.join(dir, 'fleet'), fs.constants.X_OK); return false; } catch { /* next dir */ }
+  }
+  return 'SKIP: fleet not on PATH';
+}
+
+test('real fleet fetch: an existing destination is refused before any connection (contract pin)', { skip: fleetContractSkipped(), timeout: 120000 }, () => {
+  const dir = mk('offload-real-fleet-');
+  const ref = 'a'.repeat(64);
+  // An empty destination file: exactly the shape the ctl's mktemp used to hand
+  // to fleet fetch. Nothing is uploaded — the ref never exists.
+  const existing = path.join(dir, 'exists.bin');
+  fs.writeFileSync(existing, '');
+  const r = cp.spawnSync('fleet', ['fetch', ref, existing], { encoding: 'utf8', timeout: 60000 });
+  const err = r.stderr || '';
+  if (r.status !== 0 && !/exists/.test(err) && /courier|socket|unreachable|connect/i.test(err)) {
+    // This host has a fleet binary but no live hub: the exists contract cannot
+    // be probed here (the fake-fleet strictness above still guards the ctl).
+    console.log('SKIP: hub unreachable');
+    return;
+  }
+  assert.notStrictEqual(r.status, 0, `fleet fetch onto an existing file must fail\n${err}${r.stdout || ''}`);
+  assert.match(err, /exists/, `the refusal must name the exists reason\n${err}`);
+  // A fresh path must NOT be refused as exists (normally blob_not_found; a hub
+  // that is unreachable at all skips the contrast half — the first half above
+  // already pinned the exists contract).
+  const fresh = path.join(dir, 'fresh.bin');
+  const r2 = cp.spawnSync('fleet', ['fetch', ref, fresh], { encoding: 'utf8', timeout: 60000 });
+  const err2 = r2.stderr || '';
+  if (!/blob_not_found/.test(err2) && r2.status !== 0 && !/exists/.test(err2)) {
+    console.log('SKIP: hub unreachable');
+    return;
+  }
+  assert.doesNotMatch(err2, /exists/, `a fresh destination must not be refused as exists\n${err2}`);
+});
+
+// ── §2: the payload carries the USER-supplied engine identity only ─────────────
+// The endpoint name here is deliberately NOT on this host's local-endpoint list: a
+// listed name (llmgw) implies --sandbox bwrap and dies in the bwrap preflight on
+// hosts without user namespaces, BEFORE the offload decision — the sender makes no
+// registry judgment of its own, that is the executor's job.
+test('offload payload: an explicit --endpoint travels as a name with local_only, never a URL', { timeout: 90000 }, () => {
+  const dir = mk('offload-ep-payload-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  // A resolvable endpoint in the autopilot namespace (loopback URL + token): the
+  // sender's readiness probe (resolve-endpoint.sh) must pass for the dispatch to
+  // reach the offload decision. The name carries the xai family so the private-repo
+  // CN lane accepts it without any registry entry.
+  env.AUTOPILOT_ENDPOINT_TESTGW_GROK_URL = 'http://127.0.0.1:9/v1';
+  env.AUTOPILOT_ENDPOINT_TESTGW_GROK_TOKEN = 'test-token-not-a-credential';
+  // The fixture endpoint serves no /models route: the documented probe opt-out.
+  env.AUTOPILOT_ENDPOINT_PREPROBE = 'off';
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-ep', {
+    runner: 'cc-shim', model: 'glimmer-1.5', endpoint: 'testgw_grok',
+  });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  const payload = JSON.parse(fs.readFileSync(w.payload, 'utf8'));
+  assert.strictEqual(payload.endpoint, 'testgw_grok', `payload endpoint must be the NAME\n${combined}`);
+  assert.strictEqual(payload.local_only, true, 'an endpoint payload sets local_only');
+  assert.strictEqual(payload.runner, 'cc-shim', 'the user-supplied runner is carried');
+  assert.strictEqual(payload.model, 'glimmer-1.5', 'the user-supplied model is carried');
+  const text = fs.readFileSync(w.payload, 'utf8');
+  assert.doesNotMatch(text, /http/, `the payload must not carry addresses, only the endpoint name\n${text}`);
+});
+
+test('offload payload: no engine flags → runner/model/endpoint null, the executor picks', { timeout: 90000 }, () => {
+  const dir = mk('offload-null-engine-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', pollInterval: 1 });
+  const { env, w, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-null-engine', { noEngine: true });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  const payload = JSON.parse(fs.readFileSync(w.payload, 'utf8'));
+  assert.strictEqual(payload.runner, null, `runner must be null, never "${payload.runner}"\n${combined}`);
+  assert.strictEqual(payload.model, null, `model must be null, never "${payload.model}"\n${combined}`);
+  assert.strictEqual(payload.endpoint, null, 'endpoint must be null');
+  assert.strictEqual(payload.local_only, false, 'local_only is false without an endpoint');
+});
+
+// ── §3: an unset offload target on a control host says so on stderr ────────────
+test('offload unset target on a control host: stderr names the missing target and the local run', { timeout: 90000 }, () => {
+  const dir = mk('offload-ctl-nohint-');
+  const fx = setupFixture(dir, { target: null });
+  const { env, cloneRepo } = fx;
+  env.FLEET_ADDRESS = 'testns/test-ctl/lane'; // courier ends in -ctl → control host
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+process.exit(0);
+`, { mode: 0o755 });
+  const { res } = dispatch(cloneRepo, env, 'feat/offload-ctl-nohint');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.match(res.stderr || '', /沒有設定轉送目標/, `the ctl must say the target is unset\n${combined}`);
+  assert.match(res.stderr || '', /留在本機跑/, `the ctl must say the run stays local\n${combined}`);
+});
+
+test('offload unset target on a non-ctl seat: no hint on stderr', { timeout: 90000 }, () => {
+  const dir = mk('offload-nonsctl-');
+  const fx = setupFixture(dir, { target: null });
+  const { env, cloneRepo } = fx;
+  env.FLEET_ADDRESS = 'testns/build/lane'; // courier is not a ctl
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+fs.writeFileSync(path.join(process.cwd(), 'deliverable.txt'), 'shipped locally\\n');
+process.exit(0);
+`, { mode: 0o755 });
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-nonctl');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected the local run to succeed\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.doesNotMatch(res.stderr || '', /沒有設定轉送目標/, `non-ctl seats stay quiet\n${combined}`);
+});
+
+test('offload target set: no unset hint even on a control host', { timeout: 90000 }, () => {
+  const dir = mk('offload-target-set-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', pollInterval: 1 });
+  const { env, cloneRepo } = fx;
+  env.FLEET_ADDRESS = 'testns/test-ctl/lane';
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-target-set');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
+  assert.strictEqual(parsed.status, 'committed', combined);
+  assert.doesNotMatch(res.stderr || '', /沒有設定轉送目標/, `a set target prints nothing\n${combined}`);
+});
+
+// ── §4: a remote failure's own reason reaches the operator ──────────────────────
+test('offload precondition_failed result: the remote reason reaches stderr, unmasked', { timeout: 90000 }, () => {
+  const dir = mk('offload-precond-');
+  const reason = 'remote data class gate refused: private repo over a cloud endpoint';
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'refused', receiptStatus: 'precondition_failed',
+    resultError: reason, pollInterval: 1,
+  });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-precond');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 1, `a non-committed result exits 1\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'precondition_failed', combined);
+  assert.match(res.stderr || '', /遠端結果 precondition_failed/, `the remote verdict needs a stderr line\n${combined}`);
+  assert.match(res.stderr || '', /private repo over a cloud endpoint/, `the remote reason must reach stderr\n${combined}`);
+});
+
+test('offload validated failure result: stderr carries the remote reason, exit 1', { timeout: 90000 }, () => {
+  const dir = mk('offload-failure-stderr-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'refused', receiptStatus: 'failure', pollInterval: 1 });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-failure-stderr');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 1, `a non-committed result exits 1\n${combined}`);
+  assert.strictEqual(parsed.status, 'failure', combined);
+  assert.match(res.stderr || '', /遠端結果 failure/, `the remote verdict needs a stderr line\n${combined}`);
+  assert.match(res.stderr || '', /executor refused the run/, `the remote reason must reach stderr\n${combined}`);
+});
+
+test('offload result invalid: the refusal detail carries the remote reason (belt)', { timeout: 90000 }, () => {
+  const dir = mk('offload-invalid-reason-');
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'precondition_raw', receiptStatus: 'precondition_failed', pollInterval: 1,
+  });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-invalid-reason');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_result_invalid', combined);
+  assert.match(`${parsed.error || ''}`, /遠端原因：remote data class gate refused the run/, `the refusal detail must append the remote reason\n${combined}`);
+  assert.match(res.stderr || '', /offload refused \(offload_result_invalid\)/, `the refusal needs a stderr line\n${combined}`);
+  assert.match(res.stderr || '', /remote data class gate refused the run/, `the remote reason must reach stderr\n${combined}`);
+});
+
+test('offload declined receipt: the decline reason is visible on stderr too', { timeout: 90000 }, () => {
+  const dir = mk('offload-declined-stderr-');
+  const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'nofetch', receiptStatus: 'declined', pollInterval: 1, terminalState: 'running' });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-declined-stderr');
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  assert.match(res.stderr || '', /offload refused \(offload_remote_failed\)/, `the refusal needs a stderr line\n${combined}`);
+  assert.match(res.stderr || '', /was declined by the build host/, `the decline reason must reach stderr\n${combined}`);
+});
+
+// ── §5: the real payload, bridge-tested against the REAL executor intake ───────
+// The sender (dispatch-hetero.sh above) captures the payload verbatim; the intake
+// (scripts/offload-intake.js) is fed exactly those bytes with a fake dispatch bin.
+// Both runner spellings an endpoint admits must pass: the user-supplied "local"
+// (the rail's own daily `--runner local --endpoint <name>`) and the default
+// "cc-shim". Negative control: reverting the intake's runner admission to
+// cc-shim-only turns the local-spelling half red.
+//
+// The endpoint is deliberately NOT on this host's in-code list (llmgw would trip
+// the sender's bwrap preflight): the intake side judges it through a pinned
+// sandbox pool cache (one published row, loopback address, test-sandbox proof).
+function intakeFixture(dir, payload) {
+  const state = path.join(dir, 'intake-state');
+  const bin = path.join(dir, 'intake-bin');
+  const poolHome = path.join(dir, 'pool-home');
+  const home = path.join(dir, 'intake-home');
+  for (const d of [state, bin, poolHome, home]) fs.mkdirSync(d, { recursive: true });
+  // The payload JSON is the LAST line of the task text.
+  fs.writeFileSync(path.join(state, 'task-text.txt'), `hetero offload: ${payload.branch}\n\n${JSON.stringify(payload)}\n`);
+  // Pinned pool cache: one published row judges testgw_grok local on THIS host.
+  const cache = {
+    cache_schema: 'model-pool-cache/2',
+    section_sources: {
+      cloud_operators: 'builtin',
+      data_class_policy: 'builtin',
+      cn_repo_allowlist_families: 'builtin',
+      private_code_exceptions: 'builtin',
+      role_pools: 'builtin',
+      trio: 'builtin',
+      local_engines: 'feed',
+    },
+    doc: {
+      schema: 'fleet.model-pool/1',
+      local_engines: [{
+        id: 'bridge-gw',
+        model: 'glimmer-1.5',
+        dispatch: { endpoint: 'testgw_grok', base_url: 'http://127.0.0.1:9/v1', rank: 1, roles: ['implementer'] },
+      }],
+    },
+  };
+  fs.writeFileSync(path.join(poolHome, 'model-pool.cache.json'), JSON.stringify(cache));
+  // fake fleet: only the verbs the intake calls.
+  const fleetBin = path.join(bin, 'fleet');
+  fs.writeFileSync(fleetBin, `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const crypto = require('crypto');
+const path = require('path');
+const state = process.env.INTAKE_STATE;
+const a = process.argv.slice(2);
+const log = (l) => fs.appendFileSync(path.join(state, 'calls.log'), l + '\\n');
+if (a[0] === 'task' && a[1] === 'show') {
+  const text = fs.readFileSync(path.join(state, 'task-text.txt'), 'utf8');
+  const nl = text.indexOf('\\n');
+  process.stdout.write(JSON.stringify({
+    task_id: a[2], state: 'open',
+    title: text.slice(0, nl), body: text.slice(nl + 1),
+    progress: '', comments: [],
+  }) + '\\n');
+  process.exit(0);
+}
+if (a[0] === 'task' && a[1] === 'update') {
+  log('task update ' + (a[3] || ''));
+  process.exit(0);
+}
+if (a[0] === 'task' && a[1] === 'comment') {
+  log('task comment ' + (a[3] || ''));
+  process.exit(0);
+}
+if (a[0] === 'upload') {
+  const ref = crypto.createHash('sha256').update(fs.readFileSync(a[1])).digest('hex');
+  fs.mkdirSync(path.join(state, 'uploads'), { recursive: true });
+  fs.copyFileSync(a[1], path.join(state, 'uploads', ref));
+  process.stdout.write(ref + '\\n');
+  process.exit(0);
+}
+process.stderr.write('usage: fleet task list\\n');
+process.exit(2);
+`, { mode: 0o755 });
+  // fake dispatch bin: records argv, emits a committed result (synthetic sha →
+  // no candidate bundle stamp; a committed result ships byte-identical).
+  const railBin = path.join(bin, 'fake-rail.js');
+  fs.writeFileSync(railBin, `#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const args = process.argv.slice(2);
+fs.writeFileSync(process.env.BRIDGE_RAIL_ARGS, args.map((x) => JSON.stringify(x)).join('\\n') + '\\n');
+const val = (f) => { const i = args.indexOf(f); return i >= 0 ? args[i + 1] : null; };
+process.stdout.write(JSON.stringify({
+  status: 'committed', runner: 'local', model: val('--model') || null,
+  branch: val('--branch') || null, base: val('--base') || null,
+  commit: 'c'.repeat(39) + 'a', files_changed: 1, insertions: 1, deletions: 0,
+  worktree: null, agent_log: null, error: null,
+  dispatcher_called: true, model_calls: 1, mutation_attempts: 0,
+  gate_attempts: 0, resources_created: 1,
+}) + '\\n');
+`, { mode: 0o755 });
+  return { state, bin, poolHome, home, fleetBin, railBin };
+}
+
+function runIntake(fx, cwd) {
+  const railArgsFile = path.join(fx.state, 'rail-args.txt');
+  const env = {
+    ...process.env,
+    HOME: fx.home, // the loopback allowance needs a sandbox HOME (isTestSandbox)
+    AUTOPILOT_HOME: fx.poolHome,
+    AUTOPILOT_TEST_POOL_LOOPBACK: '1',
+    AUTOPILOT_ENDPOINT_TESTGW_GROK_URL: 'http://127.0.0.1:9/v1',
+    AUTOPILOT_FLEET_BIN: fx.fleetBin,
+    OFFLOAD_INTAKE_DISPATCH_BIN: fx.railBin,
+    INTAKE_STATE: fx.state,
+    BRIDGE_RAIL_ARGS: railArgsFile,
+  };
+  return cp.spawnSync('node', [path.join(SCRIPTS, 'offload-intake.js'), '01M0FF40ADTESTTASK0000000A'], {
+    encoding: 'utf8', cwd, env, timeout: 60000,
+  });
+}
+
+test('offload payload bridge: the real payload is accepted by the real intake, runner local and cc-shim', { timeout: 120000 }, () => {
+  for (const spelling of ['local', 'cc-shim']) {
+    const dir = mk(`offload-bridge-${spelling}-`);
+    const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', pollInterval: 1 });
+    const { env, w, cloneRepo } = fx;
+    // The runner-local spelling implies the bwrap sandbox; the preflight runs
+    // BEFORE the offload decision, so the fixture stubs the probe itself (the
+    // offload path never starts a local sandbox — KR1: no worktree, no sandbox).
+    fs.writeFileSync(path.join(fx.bin, 'bwrap'), '#!/usr/bin/env bash\n# test stub: the sandbox_preflight probe always succeeds here\nexit 0\n', { mode: 0o755 });
+    // A resolvable endpoint in the autopilot namespace (same fixture as the
+    // payload test above): the sender's readiness probe must pass.
+    env.AUTOPILOT_ENDPOINT_TESTGW_GROK_URL = 'http://127.0.0.1:9/v1';
+    env.AUTOPILOT_ENDPOINT_TESTGW_GROK_TOKEN = 'test-token-not-a-credential';
+    env.AUTOPILOT_ENDPOINT_PREPROBE = 'off';
+    const sent = dispatch(cloneRepo, env, `feat/offload-bridge-${spelling}`, {
+      runner: spelling, model: 'glimmer-1.5', endpoint: 'testgw_grok',
+    });
+    const combined = `${sent.res.stdout || ''}\n${sent.res.stderr || ''}`;
+    assert.strictEqual(sent.res.status, 0, `sender run (${spelling}) must succeed\n${combined}`);
+    const payload = JSON.parse(fs.readFileSync(w.payload, 'utf8'));
+    assert.strictEqual(payload.runner, spelling, `payload must carry the runner (${spelling})\n${combined}`);
+    assert.strictEqual(payload.endpoint, 'testgw_grok', `payload must carry the endpoint name (${spelling})\n${combined}`);
+    assert.strictEqual(payload.local_only, true, `an endpoint payload sets local_only (${spelling})\n${combined}`);
+
+    // The REAL executor intake consumes the captured payload bytes verbatim.
+    const intake = intakeFixture(dir, payload);
+    const res = runIntake(intake, cloneRepo);
+    const intakeOut = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(res.status, 0, `intake must accept the real payload (${spelling})\n${intakeOut}`);
+    const argv = fs.readFileSync(path.join(intake.state, 'rail-args.txt'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const val = (flag) => {
+      const i = argv.indexOf(flag);
+      return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
+    };
+    assert.strictEqual(val('--runner'), spelling, `the runner travels unchanged to the dispatch program (${spelling})\n${intakeOut}`);
+    assert.strictEqual(val('--endpoint'), 'testgw_grok', `the endpoint name is relayed (${spelling})\n${intakeOut}`);
+    assert.strictEqual(val('--model'), 'glimmer-1.5', `the model is relayed (${spelling})\n${intakeOut}`);
+    assert.strictEqual(val('--branch'), `feat/offload-bridge-${spelling}`, `the branch is relayed (${spelling})\n${intakeOut}`);
+  }
+});
+
+// ── §6: remote text on stderr carries no terminal control codes ────────────────
+// The remote error (and the decline comment) may carry carriage returns, clear-line
+// and set-title codes that would repaint the operator's terminal and mask the real
+// reason. The stderr print strips them; the machine JSON keeps the original.
+test('offload remote failure: control codes in the remote error are stripped on stderr, kept in the JSON', { timeout: 90000 }, () => {
+  const dir = mk('offload-err-ctrl-');
+  const hostile = '遠端真的原因：磁碟滿了\r\x1b[K假訊息：已被接管\x1b]0;標題已改\x07';
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'refused', receiptStatus: 'failure',
+    resultError: hostile, pollInterval: 1,
+  });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-err-ctrl');
+  const stderr = res.stderr || '';
+  const combined = `${res.stdout || ''}\n${stderr}`;
+  assert.strictEqual(res.status, 1, `a non-committed result exits 1\n${combined}`);
+  const line = stderr.split('\n').find((l) => l.includes('遠端結果 failure'));
+  assert.ok(line, `the remote-verdict stderr line must exist\n${combined}`);
+  assert.ok(!/[\x00-\x1f\x7f]/.test(line), `stderr line must carry no control characters\n${JSON.stringify(line)}`);
+  assert.ok(line.includes('遠端真的原因：磁碟滿了'), `the Chinese reason must survive intact\n${JSON.stringify(line)}`);
+  assert.strictEqual(parsed.error, hostile, `the machine JSON keeps the original error verbatim\n${combined}`);
+});
+
+test('offload declined receipt: control codes in the remote comment are stripped on stderr', { timeout: 90000 }, () => {
+  const dir = mk('offload-declined-ctrl-');
+  const hostile = '建置主機拒收：配額用完了\r\x1b[K假訊息\x1b]0;標題已改\x07';
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'nofetch', receiptStatus: 'declined',
+    pollInterval: 1, terminalState: 'running', reasonComment: hostile,
+  });
+  const { env, cloneRepo } = fx;
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-declined-ctrl');
+  const stderr = res.stderr || '';
+  const combined = `${res.stdout || ''}\n${stderr}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit\n${combined}`);
+  assert.strictEqual(parsed.reason, 'offload_remote_failed', combined);
+  const line = stderr.split('\n').find((l) => l.includes('offload refused (offload_remote_failed)'));
+  assert.ok(line, `the refusal stderr line must exist\n${combined}`);
+  assert.ok(!/[\x00-\x1f\x7f]/.test(line), `stderr line must carry no control characters\n${JSON.stringify(line)}`);
+  assert.ok(line.includes('建置主機拒收：配額用完了'), `the Chinese reason must survive intact\n${JSON.stringify(line)}`);
+  assert.ok(String(parsed.error || '').includes(hostile), `the machine record keeps the original comment verbatim\n${combined}`);
 });

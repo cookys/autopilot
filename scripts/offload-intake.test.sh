@@ -110,6 +110,43 @@ process.exit(2);
 EOF
 chmod 755 "$BIN/fleet"
 
+# --- sandbox pool cache ----------------------------------------------------------
+# The intake judges endpoint names against the published local_engines rows too, and
+# that pool reads the HOST's own model-pool cache (${AUTOPILOT_HOME:-~/.autopilot})
+# whenever the feed is unreachable — the fake fleet answers no `feed show`. Without a
+# pinned cache the endpoint tests below are at the mercy of whichever engines THIS
+# host has published (a second row serving the model flips the remap's
+# exactly-one-endpoint rule into a decline). One deterministic fake row:
+# glimmer-1.5 is served by llmgw; every other section reads as builtin.
+POOL_HOME="$WORK/autopilot-home"
+mkdir -p "$POOL_HOME"
+node -e '
+const fs = require("fs");
+const cache = {
+  cache_schema: "model-pool-cache/2",
+  section_sources: {
+    cloud_operators: "builtin",
+    data_class_policy: "builtin",
+    cn_repo_allowlist_families: "builtin",
+    private_code_exceptions: "builtin",
+    role_pools: "builtin",
+    trio: "builtin",
+    local_engines: "feed",
+  },
+  doc: {
+    schema: "fleet.model-pool/1",
+    local_engines: [
+      {
+        id: "glimmer-local",
+        model: "glimmer-1.5",
+        dispatch: { endpoint: "llmgw", rank: 1, roles: ["implementer"] },
+      },
+    ],
+  },
+};
+fs.writeFileSync(process.argv[1], JSON.stringify(cache));
+' "$POOL_HOME/model-pool.cache.json"
+
 # --- fake rail -------------------------------------------------------------------
 cat > "$BIN/fake-rail" <<'EOF'
 #!/usr/bin/env node
@@ -154,6 +191,32 @@ const result = {
   num_turns: 3,
   retention_lease: null,
 };
+if (process.env.FAKE_RAIL_MODE === 'precondition') {
+  // die_precondition shape (same fields, but `branch` is the requested-branch
+  // STRING and `commit` is null) and the real rail's exit 2. The intake must
+  // normalize this to the frozen contract shape before uploading it.
+  process.stdout.write(JSON.stringify({
+    status: 'precondition_failed',
+    runner: 'grok',
+    model: 'grok-4.5',
+    branch: val('--branch') || 'feat/offload-x',
+    base: val('--base') || 'origin/develop',
+    commit: null,
+    files_changed: 0,
+    insertions: 0,
+    deletions: 0,
+    worktree: null,
+    agent_log: null,
+    error: 'data class gate: private repo over a non-local endpoint is refused',
+    dispatcher_called: false,
+    model_calls: 0,
+    mutation_attempts: 0,
+    gate_attempts: 0,
+    resources_created: 0,
+    run_id: val('--run-id') || 'rail-generated-run',
+  }) + '\n');
+  process.exit(2);
+}
 process.stdout.write(JSON.stringify(result) + '\n');
 process.exit(0);
 EOF
@@ -193,12 +256,13 @@ run_intake() { # run_intake <cwd> <state> <rail-args-file> -> intake rc in $RC
   local cwd="$1" state="$2" railargs="$3"
   RC=0
   ( cd "$cwd" && env \
+      AUTOPILOT_HOME="$POOL_HOME" \
       AUTOPILOT_FLEET_BIN="$BIN/fleet" \
       OFFLOAD_INTAKE_DISPATCH_BIN="${OFFLOAD_INTAKE_DISPATCH_BIN:-$BIN/fake-rail}" \
       OFFLOAD_STATE="$state" \
       FAKE_RAIL_ARGS="$railargs" \
       FAKE_RAIL_PROMPT_COPY="$state/rail-prompt.md" \
-      node "$INTAKE" "$TASK_ID" ) >/dev/null 2>&1 || RC=$?
+      node "$INTAKE" "$TASK_ID" ) >/dev/null 2>"$state/intake-stderr.log" || RC=$?
 }
 
 # ================= (a) normal payload: flags correct, receipt order =================
@@ -1040,6 +1104,380 @@ unset OFFLOAD_INTAKE_DISPATCH_BIN
 if [ "$RC" -eq 0 ]; then pass "w: number-last-line dispatch exits 0 (relayed as failure)"; else fail "w: number-last-line dispatch exits 0 (rc=$RC)"; fi
 assert_failure_doc "$STATE_W" "w"
 assert_terminal_failure "$STATE_W" "offload-intake-w" "w"
+
+# ================= (x) payload endpoint: judged against THIS host's registry ======
+# (a) endpoint llmgw + model glimmer-1.5 + runner null → relayed as
+#     --runner cc-shim --endpoint llmgw --model glimmer-1.5
+STATE_XA="$(new_state xa)"
+PAYLOAD_XA="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xa", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: null, model: "glimmer-1.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "endpoint relay\n", brief_ref: null, publish_branch: null,
+  endpoint: "llmgw", local_only: true,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XA" "$PAYLOAD_XA"
+run_intake "$REPO_KNOWN" "$STATE_XA" "$STATE_XA/rail-args.txt"
+if [ "$RC" -eq 0 ]; then pass "xa: intake exit 0 (relayed)"; else fail "xa: intake exit 0 (rc=$RC)"; fi
+rail_arg_x() { # rail_arg_x <state> <flag> -> the value after <flag> in the recorded argv
+  grep -A1 "^\"$2\"$" "$1/rail-args.txt" 2>/dev/null | tail -1 | sed 's/^"//; s/"$//'
+}
+if [ "$(rail_arg_x "$STATE_XA" --endpoint)" = "llmgw" ] \
+   && [ "$(rail_arg_x "$STATE_XA" --runner)" = "cc-shim" ] \
+   && [ "$(rail_arg_x "$STATE_XA" --model)" = "glimmer-1.5" ]; then
+  pass "xa: endpoint llmgw relayed with --runner cc-shim --endpoint llmgw --model glimmer-1.5"
+else
+  fail "xa: flags (endpoint=$(rail_arg_x "$STATE_XA" --endpoint) runner=$(rail_arg_x "$STATE_XA" --runner) model=$(rail_arg_x "$STATE_XA" --model))"
+fi
+
+# (b) unknown endpoint name + local_only + a model this host serves → remap
+STATE_XB="$(new_state xb)"
+PAYLOAD_XB="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xb", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: null, model: "glimmer-1.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "endpoint remap\n", brief_ref: null, publish_branch: null,
+  endpoint: "nosuch-ep", local_only: true,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XB" "$PAYLOAD_XB"
+run_intake "$REPO_KNOWN" "$STATE_XB" "$STATE_XB/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(rail_arg_x "$STATE_XB" --endpoint)" = "llmgw" ]; then
+  pass "xb: unknown endpoint remapped to the local endpoint serving the model (llmgw)"
+else
+  fail "xb: remap (rc=$RC endpoint=$(rail_arg_x "$STATE_XB" --endpoint))"
+fi
+if grep -q "note: endpoint nosuch-ep unknown here; model glimmer-1.5 is served by local endpoint llmgw; using it" "$STATE_XB/intake-stderr.log"; then
+  pass "xb: remap note on stderr"
+else
+  fail "xb: remap note on stderr"
+fi
+
+# (c) unknown endpoint, no local endpoint serves the model → decline, rail NOT run
+STATE_XC="$(new_state xc)"
+PAYLOAD_XC="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xc", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: null, model: "no-such-model-anywhere",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "endpoint decline\n", brief_ref: null, publish_branch: null,
+  endpoint: "nosuch-ep", local_only: true,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XC" "$PAYLOAD_XC"
+run_intake "$REPO_KNOWN" "$STATE_XC" "$STATE_XC/rail-args.txt"
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_XC/rail-args.txt" ]; then
+  pass "xc: decline rc=2, rail NOT executed"
+else
+  fail "xc: decline (rc=$RC rail-args=$([ -f "$STATE_XC/rail-args.txt" ] && echo yes || echo no))"
+fi
+XC_REASON="$(grep 'offload-intake declined:' "$STATE_XC/comments.jsonl" | tail -1)"
+if printf '%s' "$XC_REASON" | grep -q "not a local endpoint" \
+   && printf '%s' "$XC_REASON" | grep -q "llmgw" \
+   && ! printf '%s' "$XC_REASON" | grep -q "http"; then
+  pass "xc: reason names the local endpoints (names only, no URL)"
+else
+  fail "xc: reason (got: $XC_REASON)"
+fi
+
+# (d) an address instead of a name → decline, rail NOT run
+STATE_XD="$(new_state xd)"
+PAYLOAD_XD="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xd", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: null, model: "glimmer-1.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "endpoint address\n", brief_ref: null, publish_branch: null,
+  endpoint: "http://x.invalid/v1", local_only: true,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XD" "$PAYLOAD_XD"
+run_intake "$REPO_KNOWN" "$STATE_XD" "$STATE_XD/rail-args.txt"
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_XD/rail-args.txt" ] \
+   && grep -q "endpoint must be a name, not an address" "$STATE_XD/comments.jsonl"; then
+  pass "xd: URL-shaped endpoint declined (endpoint must be a name, not an address)"
+else
+  fail "xd: address decline (rc=$RC)"
+fi
+
+# (e) endpoint with a non-cc-shim runner → decline
+STATE_XE="$(new_state xe)"
+PAYLOAD_XE="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xe", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "codex", model: "glimmer-1.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "endpoint runner\n", brief_ref: null, publish_branch: null,
+  endpoint: "llmgw", local_only: true,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XE" "$PAYLOAD_XE"
+run_intake "$REPO_KNOWN" "$STATE_XE" "$STATE_XE/rail-args.txt"
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_XE/rail-args.txt" ] \
+   && grep -q "endpoint requires runner cc-shim" "$STATE_XE/comments.jsonl"; then
+  pass "xe: endpoint + runner codex declined (endpoint requires runner cc-shim)"
+else
+  fail "xe: runner decline (rc=$RC)"
+fi
+
+# (f) no endpoint, runner/model null → no --runner/--model/--endpoint flags at all
+STATE_XF="$(new_state xf)"
+PAYLOAD_XF="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xf", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: null, model: null,
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "executor picks\n", brief_ref: null, publish_branch: null,
+  endpoint: null, local_only: false,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XF" "$PAYLOAD_XF"
+run_intake "$REPO_KNOWN" "$STATE_XF" "$STATE_XF/rail-args.txt"
+if [ "$RC" -eq 0 ] && ! grep -q '^"--runner"$\|^"--model"$\|^"--endpoint"$' "$STATE_XF/rail-args.txt"; then
+  pass "xf: no engine flags when the payload carries none (the rail's own logic decides)"
+else
+  fail "xf: bare payload flags (rc=$RC)"
+fi
+
+# (xg) runner "local" + a local endpoint: the dispatch program's own daily spelling
+# (--runner local --endpoint <name>). The runner travels UNCHANGED to the rail.
+STATE_XG="$(new_state xg)"
+PAYLOAD_XG="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xg", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "local", model: "glimmer-1.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "local runner relay\n", brief_ref: null, publish_branch: null,
+  endpoint: "llmgw", local_only: true,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XG" "$PAYLOAD_XG"
+run_intake "$REPO_KNOWN" "$STATE_XG" "$STATE_XG/rail-args.txt"
+if [ "$RC" -eq 0 ]; then
+  pass "xg: runner local + local endpoint accepted (rc=0)"
+else
+  fail "xg: runner local + local endpoint accepted (rc=$RC)"
+fi
+if [ "$(rail_arg_x "$STATE_XG" --runner)" = "local" ] \
+   && [ "$(rail_arg_x "$STATE_XG" --endpoint)" = "llmgw" ] \
+   && [ "$(rail_arg_x "$STATE_XG" --model)" = "glimmer-1.5" ]; then
+  pass "xg: runner local travels unchanged with --endpoint llmgw --model glimmer-1.5"
+else
+  fail "xg: rail flags (runner=$(rail_arg_x "$STATE_XG" --runner) endpoint=$(rail_arg_x "$STATE_XG" --endpoint) model=$(rail_arg_x "$STATE_XG" --model))"
+fi
+
+# (xh) an endpoint field present but MALFORMED (newline, whitespace only, array,
+# number) is a decline — never a silent "not carried" — and the raw value is not
+# echoed back into the decline reason.
+XH_IDX=0
+for XH_JSON in '"line1\nline2"' '"   "' '[1,2]' '42'; do
+  XH_IDX=$((XH_IDX + 1))
+  STATE_XH="$(new_state "xh$XH_IDX")"
+  PAYLOAD_XH="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xh" + process.argv[2], branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "cc-shim", model: "glimmer-1.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "malformed endpoint\n", brief_ref: null, publish_branch: null,
+  endpoint: JSON.parse(process.argv[2]), local_only: true,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN" "$XH_JSON")"
+  write_task "$STATE_XH" "$PAYLOAD_XH"
+  run_intake "$REPO_KNOWN" "$STATE_XH" "$STATE_XH/rail-args.txt"
+  if [ "$RC" -eq 2 ] && [ ! -f "$STATE_XH/rail-args.txt" ] \
+     && grep -q "endpoint field is present but malformed" "$STATE_XH/comments.jsonl"; then
+    pass "xh$XH_IDX: malformed endpoint $XH_JSON declined, rail not run"
+  else
+    fail "xh$XH_IDX: malformed endpoint $XH_JSON declined (rc=$RC)"
+  fi
+done
+# The decline reason never carries the raw value (the newline case is string-shaped
+# enough to check: `line1` must not appear anywhere in the comment).
+if ! grep -q "line1" "$STATE_XH/comments.jsonl"; then
+  pass "xh: decline reason does not echo the raw endpoint value"
+else
+  fail "xh: decline reason echoes the raw endpoint value"
+fi
+
+# (xi) a non-committed result without a usable error STRING still normalizes:
+# a missing error reads as null, an object error as its JSON form (first 300).
+for XI_CASE in missing object; do
+  STATE_XI="$(new_state "xi-$XI_CASE")"
+  PAYLOAD_XI="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xi-'$XI_CASE'", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "grok", model: "grok-4.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "error normalize\n", brief_ref: null, publish_branch: null,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+  write_task "$STATE_XI" "$PAYLOAD_XI"
+  XI_RAIL="$WORK/xi-$XI_CASE-rail.sh"
+  if [ "$XI_CASE" = "missing" ]; then
+    # NO error field at all: the uploaded doc must carry error: null (never the
+    # string "undefined").
+    printf '#!/usr/bin/env bash\nprintf '"'"'%%s\\n'"'"' '"'"'{"status":"precondition_failed","runner":"grok","model":"grok-4.5","branch":null,"base":"origin/develop","commit":null,"files_changed":0,"insertions":0,"deletions":0,"worktree":null,"agent_log":null,"dispatcher_called":false,"model_calls":0,"mutation_attempts":0,"gate_attempts":0,"resources_created":0,"run_id":"hetero-test-run-xi-missing"}'"'"'\nexit 2\n' > "$XI_RAIL"
+  else
+    # error as an OBJECT: the uploaded doc must carry its JSON form, first 300 chars
+    # (never "[object Object]").
+    printf '#!/usr/bin/env bash\nprintf '"'"'%%s\\n'"'"' '"'"'{"status":"failure","runner":"grok","model":"grok-4.5","branch":null,"base":"origin/develop","commit":null,"files_changed":0,"insertions":0,"deletions":0,"worktree":null,"agent_log":null,"error":{"reason":"磁碟滿了","code":7},"dispatcher_called":false,"model_calls":0,"mutation_attempts":0,"gate_attempts":0,"resources_created":0,"run_id":"hetero-test-run-xi-object"}'"'"'\nexit 1\n' > "$XI_RAIL"
+  fi
+  chmod +x "$XI_RAIL"
+  export OFFLOAD_INTAKE_DISPATCH_BIN="$XI_RAIL"
+  run_intake "$REPO_KNOWN" "$STATE_XI" "$STATE_XI/rail-args.txt"
+  unset OFFLOAD_INTAKE_DISPATCH_BIN
+  XI_REF="$(tail -1 "$STATE_XI/comments.jsonl" 2>/dev/null | sed 's/^\[offload:json\] //')"
+  if [ "$RC" -eq 0 ] && printf '%s' "$XI_REF" | grep -qE '^[0-9a-f]{64}$' && [ -f "$STATE_XI/uploads/$XI_REF" ]; then
+    pass "xi-$XI_CASE: intake relayed the non-committed result (rc=0)"
+  else
+    fail "xi-$XI_CASE: intake relayed the non-committed result (rc=$RC ref=$XI_REF)"
+    continue
+  fi
+  if [ "$XI_CASE" = "missing" ]; then
+    if node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+if (!("error" in d)) process.exit(1);
+if (d.error !== null) process.exit(2);
+' "$STATE_XI/uploads/$XI_REF"; then
+      pass "xi-missing: error field present and null (never the string \"undefined\")"
+    else
+      fail "xi-missing: error field present and null"
+    fi
+  else
+    if node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+const want = JSON.stringify({ reason: "磁碟滿了", code: 7 });
+if (d.error !== want) process.exit(1);
+' "$STATE_XI/uploads/$XI_REF"; then
+      pass "xi-object: object error stringified to its JSON form (never \"[object Object]\"), 中文 intact"
+    else
+      fail "xi-object: object error stringified to its JSON form"
+    fi
+  fi
+done
+
+# (xj) a committed result uploads BYTE-IDENTICAL to the rail's stdout: no
+# re-ordering, no re-spacing, no lost trailing newline.
+STATE_XJ="$(new_state xj)"
+PAYLOAD_XJ="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xj", branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "grok", model: "grok-4.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "byte-identical relay\n", brief_ref: null, publish_branch: null,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_XJ" "$PAYLOAD_XJ"
+XJ_EXPECTED="$WORK/xj-expected.json"
+XJ_RAIL="$WORK/xj-rail.sh"
+cat > "$XJ_RAIL" <<EOF
+#!/usr/bin/env bash
+# A synthetic sha (not a commit of this clone): no candidate bundle is stamped, so
+# the uploaded document must be the rail's stdout EXACTLY.
+node -e '
+const doc = { status: "committed", branch: "feat/offload-x", commit: "d".repeat(40), base: null, run_id: "hetero-test-run-xj", note: "keep 中文 and  spacing" };
+const line = JSON.stringify(doc) + "\n";
+require("fs").writeFileSync(process.env.XJ_EXPECTED, line);
+process.stdout.write(line);
+'
+exit 0
+EOF
+chmod +x "$XJ_RAIL"
+export OFFLOAD_INTAKE_DISPATCH_BIN="$XJ_RAIL"
+export XJ_EXPECTED
+run_intake "$REPO_KNOWN" "$STATE_XJ" "$STATE_XJ/rail-args.txt"
+unset OFFLOAD_INTAKE_DISPATCH_BIN
+XJ_REF="$(tail -1 "$STATE_XJ/comments.jsonl" 2>/dev/null | sed 's/^\[offload:json\] //')"
+if [ "$RC" -eq 0 ] && printf '%s' "$XJ_REF" | grep -qE '^[0-9a-f]{64}$' && [ -f "$STATE_XJ/uploads/$XJ_REF" ]; then
+  if cmp -s "$STATE_XJ/uploads/$XJ_REF" "$XJ_EXPECTED"; then
+    pass "xj: committed result uploaded byte-identical to the rail's stdout"
+  else
+    fail "xj: committed result uploaded byte-identical (bytes differ)"
+  fi
+else
+  fail "xj: committed result relayed (rc=$RC ref=$XJ_REF)"
+fi
+
+# ================= (y) non-committed result normalized before upload ==============
+# FAKE_RAIL_MODE=precondition: the rail emits the die_precondition shape (branch as
+# the requested-branch STRING, commit null) and exits 2. The intake must upload a
+# normalized document: branch null, commit null, error verbatim.
+STATE_Y="$(new_state y)"
+PAYLOAD_Y="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-y", branch: "feat/offload-y", base: "origin/develop",
+  base_sha: process.argv[1], runner: "grok", model: "grok-4.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "precondition relay\n", brief_ref: null, publish_branch: null,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+write_task "$STATE_Y" "$PAYLOAD_Y"
+FAKE_RAIL_MODE=precondition run_intake "$REPO_KNOWN" "$STATE_Y" "$STATE_Y/rail-args.txt"
+if [ "$RC" -eq 0 ]; then pass "y: intake exit 0 (precondition relayed)"; else fail "y: intake exit 0 (rc=$RC)"; fi
+Y_REF="$(tail -1 "$STATE_Y/comments.jsonl" | sed 's/^\[offload:json\] //')"
+if printf '%s' "$Y_REF" | grep -qE '^[0-9a-f]{64}$' && [ -f "$STATE_Y/uploads/$Y_REF" ]; then
+  pass "y: uploaded result artifact present"
+else
+  fail "y: uploaded result artifact (ref=$Y_REF)"
+fi
+if node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+const wantErr = "data class gate: private repo over a non-local endpoint is refused";
+if (d.status !== "precondition_failed") process.exit(1);
+if (d.branch !== null) process.exit(2);
+if (d.commit !== null) process.exit(3);
+if (d.error !== wantErr) process.exit(4);
+if (d.runner !== "grok" || d.model !== "grok-4.5") process.exit(5);
+if (d.base !== "origin/develop") process.exit(6);
+if (d.files_changed !== 0 || d.insertions !== 0 || d.deletions !== 0) process.exit(7);
+' "$STATE_Y/uploads/$Y_REF"; then
+  pass "y: uploaded doc normalized (branch/commit null, error verbatim, payload fields kept)"
+else
+  fail "y: uploaded doc normalized"
+fi
+# The normalized document must pass the ctl's non-committed validation rules (the
+# same checks the ctl's validator makes: status/runner/model strings, branch AND
+# commit exactly null, base a string, counts number-or-null, error null-or-string).
+if node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+const ok = typeof d.status === "string" && d.status
+  && typeof d.runner === "string" && d.runner
+  && typeof d.model === "string" && d.model
+  && d.branch === null && d.commit === null
+  && typeof d.base === "string"
+  && ["files_changed", "insertions", "deletions"].every((k) => typeof d[k] === "number" || d[k] === null)
+  && (d.error === null || typeof d.error === "string");
+process.exit(ok ? 0 : 1);
+' "$STATE_Y/uploads/$Y_REF"; then
+  pass "y: normalized doc passes the ctl's non-committed validation rules"
+else
+  fail "y: normalized doc passes the ctl's non-committed validation rules"
+fi
 
 echo
 if [ "$FAIL" -eq 0 ]; then

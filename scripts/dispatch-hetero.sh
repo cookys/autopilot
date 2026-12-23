@@ -7353,6 +7353,18 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# Offload payload engine identity: record what the USER supplied before the
+# engine-selection logic below (shed routing, pool choice, local default) overwrites
+# RUNNER/MODEL/ENDPOINT with this host's own choices. The offload payload carries ONLY
+# these user-pinned values; a field left unset stays empty there (sent as null) and the
+# executor picks from its own rosters.
+OFFLOAD_SUP_RUNNER=""
+OFFLOAD_SUP_MODEL=""
+OFFLOAD_SUP_ENDPOINT=""
+[ "${RUNNER_SUPPLIED:-0}" -eq 1 ] && OFFLOAD_SUP_RUNNER="${RUNNER:-}"
+[ "${MODEL_SUPPLIED:-0}" -eq 1 ] && OFFLOAD_SUP_MODEL="${MODEL:-}"
+[ "${ENDPOINT_SUPPLIED:-0}" -eq 1 ] && [ -n "${ENDPOINT:-}" ] && OFFLOAD_SUP_ENDPOINT="${ENDPOINT}"
+
 if [ -n "${_EARLY_AE_DIRECT:-}" ]; then
   _ead_entry="${_EARLY_AE_DIRECT%% *}"
   IFS='|' read -r _ead_name _ead_key _ead_src _ead_reason <<< "$_ead_entry"
@@ -12010,7 +12022,13 @@ fi
 #     "branch": "<name>",                    // string; candidate branch the run must create/attach
 #     "base": "<ref>",                       // string; base ref (post-resolution, e.g. origin/develop)
 #     "base_sha": "<sha>",                   // string; resolved base commit sha
-#     "runner": "<name>",                    // string; runner as resolved so far ("auto" stays "auto" — the target host resolves it)
+#     "runner": "<name>",                    // string; runner as resolved so far ("auto" stays "auto" — the target host resolves it).
+#                                            //   With an endpoint, only "cc-shim" and the local rail spelling "local" are
+#                                            //   accepted, and the runner travels as the user gave it
+#     "endpoint": "<name>|null",             // string|null; --endpoint as given, NAME only (never a URL). The executor
+#                                            //   judges the name against ITS OWN local-endpoint registry
+#     "local_only": <bool>,                  // boolean; true exactly when an endpoint was given ("this endpoint must be
+#                                            //   a local endpoint on the executor host")
 #     "model": "<id>|null",                  // string|null; --model as given (null = not given)
 #     "effort": "<level>|null",              // string|null; --effort as given (null = not given)
 #     "size": "<XS|S|M|L|XL>|null",          // string|null; size as given (null = not given)
@@ -12042,8 +12060,10 @@ fi
 # inside the OS per-argument limit).
 # The executor answers on the SAME task: a terminal line `[dispatch:<role>] <run_id>
 # <status> sha=<sha> log=<path|->` first, then one comment `[offload:json] <ref>` whose
-# ref is the `fleet upload` artifact of the COMPLETE result JSON (rail stdout verbatim —
-# the frozen contract; refused/failed results carry no branch, so the artifact is the
+# ref is the `fleet upload` artifact of the COMPLETE result JSON (a committed result
+# byte-for-byte as the rail wrote it; a non-committed result is normalized to the
+# frozen contract shape before upload — branch/commit null, error kept verbatim;
+# refused/failed results carry no branch, so the artifact is the
 # only complete-result channel for them).
 #
 # RECEIVING END — scripts/offload-intake.js (the build-host intake adapter; the
@@ -12653,7 +12673,23 @@ offload_refuse() { # $1 reason  $2 detail
     "$(_flat_json_escape "$OFFLOAD_TARGET")" "$(_flat_json_escape "$OFFLOAD_TARGET_SOURCE")" "$task_json" "$(_flat_json_escape "$phase")" "$(_flat_json_escape "$reason")" \
     "$repo_root_fields"
   record_task_fail_line "refused" "${detail:-$reason}" "$reason"
+  # The refusal JSON above is machine channel; a human watching the terminal needs
+  # one stderr line too (the reason and the first line of the detail). Controls are
+  # stripped BEFORE the print: a remote comment carrying carriage returns or terminal
+  # control codes must not be able to repaint the line (same strip as the wait
+  # ledger's reason below).
+  printf 'dispatch-hetero: offload refused (%s): %s\n' "$reason" "$(printf '%s' "${detail:-$reason}" | head -n 1 | tr -d '[:cntrl:]' | cut -c1-300)" >&2
   exit 3
+}
+
+# _offload_payload_runner — the runner field for the offload payload: the USER-supplied
+# runner, else cc-shim when the payload carries an endpoint (an endpoint name is
+# meaningless to any other runner), else empty (sent as null; the executor picks from
+# its own rosters).
+_offload_payload_runner() {
+  if [ -n "${OFFLOAD_SUP_RUNNER:-}" ]; then printf '%s' "$OFFLOAD_SUP_RUNNER";
+  elif [ -n "${OFFLOAD_SUP_ENDPOINT:-}" ]; then printf 'cc-shim'; fi
+  return 0
 }
 
 offload_run() {
@@ -12749,12 +12785,13 @@ process.stdin.on("end", () => {
   node -e '
 const fs = require("fs");
 const a = process.argv.slice(1);
-const [schema, kind, task, branch, base, baseSha, runner, model, effort, size, wallSpec, idleSpec, hardSpec, wallSeconds, runId, briefPath, briefRef, publishBranch] = a;
+const [schema, kind, task, branch, base, baseSha, runner, model, effort, size, wallSpec, idleSpec, hardSpec, wallSeconds, runId, briefPath, briefRef, publishBranch, supEndpoint] = a;
 let brief = null;
 if (briefPath) {
   try { brief = fs.readFileSync(briefPath, "utf8"); }
   catch (e) { process.stderr.write("brief read failed: " + e.message + "\n"); process.exit(1); }
 }
+const endpoint = supEndpoint || null;
 const payload = {
   schema: 1,
   kind,
@@ -12769,15 +12806,21 @@ const payload = {
   size: size || null,
   timeouts: { wall: wallSpec, idle: idleSpec, hard: hardSpec || null },
   wall_seconds: Number(wallSeconds),
+  // The endpoint travels as a NAME only (never a URL, never credentials): the
+  // executor judges the name against ITS OWN local-endpoint registry.
+  endpoint,
+  // "this endpoint must be a local endpoint on the executor host"
+  local_only: endpoint !== null,
   brief,
   brief_ref: briefRef || null,
   publish_branch: publishBranch || null,
 };
 process.stdout.write(JSON.stringify(payload) + "\n");
 ' 1 "hetero_dispatch" "${HETERO_FLEET_TASK_ID:-}" "${BRANCH:-}" "${BASE:-}" "$base_sha" \
-    "${RUNNER:-auto}" "${MODEL:-}" "$([ "${EFFORT_EXPLICIT:-0}" -eq 1 ] && printf '%s' "${EFFORT:-}" || true)" "${DISPATCH_SIZE_VALUE:-}" \
+    "$(_offload_payload_runner)" "${OFFLOAD_SUP_MODEL:-}" "$([ "${EFFORT_EXPLICIT:-0}" -eq 1 ] && printf '%s' "${EFFORT:-}" || true)" "${DISPATCH_SIZE_VALUE:-}" \
     "${TIMEOUT:-9m}" "${IDLE_TIMEOUT:-5m}" "${HARD_TIMEOUT:-}" "$wall_secs" \
     "${DISPATCH_RUN_ID:-}" "$brief_field" "$brief_ref" "${PUBLISH_BRANCH:-}" \
+    "${OFFLOAD_SUP_ENDPOINT:-}" \
     >"$payload_file" 2>/dev/null \
     || { rm -f "$payload_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_payload_failed" "cannot build the offload payload (the brief is read inline from its file; a read failure refuses, never shortens the contract)"; }
 
@@ -12958,11 +13001,18 @@ process.stdout.write(String((j && j.sha) || ""));
     # refs/remotes/origin/<branch>, sha must equal the receipt sha) — no origin
     # fetch, no push was ever needed. Only a result without offload_bundle falls
     # through to the legacy origin fetch below.
-    local _ob_tmp="" _ob_ref="" _ob_commit="" _ob_base=""
+    local _ob_tmp="" _ob_ref="" _ob_commit="" _ob_base="" _ob_probe_rc=0 _ob_probe_err=""
     _ob_tmp="$(mktemp -t 'dispatch-hetero-offload-bundle-XXXXXX' 2>/dev/null || true)"
     if [ -n "$_ob_tmp" ]; then
       rm -f "$_ob_tmp"
-      timeout 120 "$fleet_bin" fetch "$artifact_ref" "$_ob_tmp" >/dev/null 2>&1 || true
+      _ob_probe_err="$(timeout 120 "$fleet_bin" fetch "$artifact_ref" "$_ob_tmp" 2>&1 >/dev/null)" || _ob_probe_rc=$?
+      # Probe fetch: a failure keeps the run going exactly as before (the origin
+      # fetch below is the fallback), but the fleet reason goes to the operator's
+      # stderr, never into /dev/null.
+      if [ "$_ob_probe_rc" -ne 0 ]; then
+        printf 'dispatch-hetero: warn: offload bundle probe fetch of %s failed (rc=%s): %s\n' \
+          "$artifact_ref" "$_ob_probe_rc" "$(printf '%s' "$_ob_probe_err" | head -n 1 | cut -c1-300)" >&2
+      fi
       if [ -s "$_ob_tmp" ]; then
         _ob_ref="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const b=d.offload_bundle;if(b&&typeof b==="object"&&typeof b.ref==="string"&&/^[0-9a-f]{64}$/.test(b.ref)&&typeof b.commit==="string"&&/^[0-9a-f]{7,64}$/i.test(b.commit))process.stdout.write(b.ref)}catch{}' "$_ob_tmp" 2>/dev/null || true)"
         _ob_commit="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const b=d.offload_bundle;if(b&&typeof b==="object"&&typeof b.commit==="string")process.stdout.write(b.commit)}catch{}' "$_ob_tmp" 2>/dev/null || true)"
@@ -12974,16 +13024,17 @@ process.stdout.write(String((j && j.sha) || ""));
       if [ "$_ob_commit" != "$receipt_sha" ]; then
         offload_refuse "offload_receipt_binding_failed" "offload_bundle commit ${_ob_commit:-<none>} != this round's receipt sha ${receipt_sha}; refusing a bundle for a different commit"
       fi
-      local _ob_bundle="" _ob_err=""
+      local _ob_bundle="" _ob_err="" _ob_dl_err="" _ob_dl_first=""
       _ob_bundle="$(mktemp -t 'dispatch-hetero-offload-bundle-dl-XXXXXX' 2>/dev/null || true)"
       if [ -z "$_ob_bundle" ]; then
         offload_refuse "offload_fetch_failed" "cannot allocate a temp file for the offload_bundle download"
       fi
       rm -f "$_ob_bundle"
-      timeout 120 "$fleet_bin" fetch "$_ob_ref" "$_ob_bundle" >/dev/null 2>&1 || fetch_rc=$?
+      _ob_dl_err="$(timeout 120 "$fleet_bin" fetch "$_ob_ref" "$_ob_bundle" 2>&1 >/dev/null)" || fetch_rc=$?
       if [ "$fetch_rc" -ne 0 ] || [ ! -s "$_ob_bundle" ]; then
+        _ob_dl_first="$(printf '%s' "$_ob_dl_err" | head -n 1 | cut -c1-300)"
         rm -f "$_ob_bundle"
-        offload_refuse "offload_fetch_failed" "fleet fetch of offload_bundle ${_ob_ref} failed (rc=${fetch_rc}); refusing without the bundle"
+        offload_refuse "offload_fetch_failed" "fleet fetch of offload_bundle ${_ob_ref} failed (rc=${fetch_rc})${_ob_dl_first:+: ${_ob_dl_first}}; refusing without the bundle"
       fi
       local -a _ob_git=(git)
       [ -n "$REPO_ROOT" ] && _ob_git+=(-C "$REPO_ROOT")
@@ -13128,12 +13179,19 @@ process.exit(ok ? 0 : 1);
 
   # --- complete result JSON: fleet fetch <ref> ---
   result_file="$(mktemp -t 'dispatch-hetero-offload-result-XXXXXX')" || { offload_refuse "offload_result_unreadable" "cannot allocate the result temp"; }
+  # mktemp CREATES the empty file, and `fleet fetch` refuses an existing destination
+  # ("refused: exists", checked BEFORE any connection) — drop the empty file first
+  # (same shape as the two bundle fetches above) or every readback fails with the
+  # fleet reason swallowed into /dev/null.
+  rm -f "$result_file"
   OFFLOAD_TMP_FILE="$result_file"
+  local _result_fetch_err="" _result_fetch_first=""
   rc=0
-  timeout 120 "$fleet_bin" fetch "$artifact_ref" "$result_file" >/dev/null 2>&1 || rc=$?
+  _result_fetch_err="$(timeout 120 "$fleet_bin" fetch "$artifact_ref" "$result_file" 2>&1 >/dev/null)" || rc=$?
   if [ "$rc" -ne 0 ] || [ ! -s "$result_file" ]; then
+    _result_fetch_first="$(printf '%s' "$_result_fetch_err" | head -n 1 | cut -c1-300)"
     rm -f "$result_file"; OFFLOAD_TMP_FILE=""
-    offload_refuse "offload_result_unreadable" "fleet fetch ${artifact_ref} failed (rc=${rc}); the artifact is the only complete-result channel for an offloaded run"
+    offload_refuse "offload_result_unreadable" "fleet fetch ${artifact_ref} failed (rc=${rc})${_result_fetch_first:+: ${_result_fetch_first}}; the artifact is the only complete-result channel for an offloaded run"
   fi
   # Validate: parseable JSON object; the COMPLETE frozen-contract field set present with
   # status-appropriate usable types. Missing/bad fields = refusal (non-zero exit). The
@@ -13191,8 +13249,22 @@ if (submittedRunId) {
 console.log("ok");
 ' "$result_file" "$receipt_run_id" "$receipt_status" "$receipt_sha" "${BRANCH:-}" "${DISPATCH_RUN_ID:-}" 2>/dev/null)"
   if [ "$rc" != "ok" ]; then
+    # Best-effort extraction of the remote's own status/error from the artifact:
+    # a validation failure must not mask WHY the remote produced this shape (an
+    # unparseable artifact adds nothing — the suffix is simply omitted).
+    _remote_reason="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=d.error;process.stdout.write(e==null?"":String(e).split("\n")[0].trim().slice(0,300))}catch{}' "$result_file" 2>/dev/null || true)"
     rm -f "$result_file"; OFFLOAD_TMP_FILE=""
-    offload_refuse "offload_result_invalid" "offload result artifact ${artifact_ref} failed validation (${rc})"
+    offload_refuse "offload_result_invalid" "offload result artifact ${artifact_ref} failed validation (${rc})${_remote_reason:+; 遠端原因：${_remote_reason}}"
+  fi
+  # A validated NON-committed result carries the remote verdict in its error field:
+  # print one stderr line so a human sees the remote reason, not just the machine
+  # JSON on stdout. Exit codes stay (refused 3 / non-committed 1 / committed 0).
+  if [ "$receipt_status" != "committed" ]; then
+    # Controls are stripped before the stderr print (the JSON artifact keeps the
+    # original verbatim): a remote error carrying carriage returns or terminal
+    # control codes must not be able to repaint or mask this line.
+    _remote_reason="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=d.error;process.stdout.write(e==null?"":String(e).split("\n")[0].trim().slice(0,300))}catch{}' "$result_file" 2>/dev/null | tr -d '[:cntrl:]' || true)"
+    printf 'dispatch-hetero: offload: 遠端結果 %s（單 %s）：%s\n' "$receipt_status" "$task_id" "${_remote_reason:-（遠端沒有給原因）}" >&2
   fi
 
   # --- repository synchronization, AFTER the artifact + run-ID validation ---
@@ -13326,6 +13398,13 @@ process.stdout.write(JSON.stringify(doc) + "\n");
 offload_resolve_target
 if [ -n "$OFFLOAD_TARGET" ]; then
   offload_run
+else
+  # A control host that silently keeps the run local is invisible to the operator —
+  # say so, once, on stderr. Build hosts and plain seats stay quiet; a set target
+  # prints nothing; behaviour is unchanged (an unset target still runs locally).
+  if dispatch_host_is_ctl; then
+    printf 'dispatch-hetero: 沒有設定轉送目標（環境變數 FLEET_TRAIN_BUILD_HOST 與設定鍵 dispatch.train_build_host 都沒設），留在本機跑\n' >&2
+  fi
 fi
 
 REUSE_BRANCH_TIP_RESOLVED=0

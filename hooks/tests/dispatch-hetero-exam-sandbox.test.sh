@@ -593,7 +593,7 @@ report="\${dir:-.}/exam-report.txt"
     [ -e "\$p" ] && _markers=1
   done
   for n in "$MARKER_HOME" "$MARKER_REPO" "$MARKER_EXAM" "$NODE_LOGIN_MARKER"; do
-    if find / \( -path /proc -o -path /sys -o -path /dev \) -prune -o -maxdepth 6 -name "\$n" -print -quit 2>/dev/null | grep -q .; then _markers=1; fi
+    if find \${EXAM_STUB_SCAN_ROOTS:-/} \( -path /proc -o -path /sys -o -path /dev \) -prune -o -maxdepth 6 -name "\$n" -print -quit 2>/dev/null | grep -q .; then _markers=1; fi
   done
   echo "MARKERS_FOUND=\$_markers"
   _node_login=0
@@ -732,7 +732,8 @@ grep -qF 'engine_argv="$*"' "$TEST_WORK/opencode-key-argv-scan" \
 # to the key proxy at 127.0.0.1:41999 and fails silently when no proxy
 # is up, which is fine for the argv assertions below.
 ARGV_TMP="$(mktemp -d "$TEST_WORK/argv-control-XXXXXX")"
-if ! printf 'edit answer.txt\n' | "$TEST_WORK/opencode-key-argv-scan" run --dir "$ARGV_TMP" --pure -m "fake-model-exact" "$KEY_TOKEN" 2>/dev/null; then
+OUTSIDE_SCAN_ROOTS="$HOME $FAKE_REPO $OTHER_EXAM $NODE_HOME $TEST_WORK/runs"
+if ! printf 'edit answer.txt\n' | EXAM_STUB_SCAN_ROOTS="$OUTSIDE_SCAN_ROOTS" "$TEST_WORK/opencode-key-argv-scan" run --dir "$ARGV_TMP" --pure -m "fake-model-exact" "$KEY_TOKEN" 2>/dev/null; then
   fail "direct key-argv scan run with planted token failed"
 fi
 if grep -qx 'ARGV_HAS=1' "$ARGV_TMP/exam-report.txt"; then
@@ -740,7 +741,7 @@ if grep -qx 'ARGV_HAS=1' "$ARGV_TMP/exam-report.txt"; then
 else
   fail "planted argv token missed by the scan: $(tr '\n' ' ' <"$ARGV_TMP/exam-report.txt" | head -c 400)"
 fi
-if ! printf 'edit answer.txt\n' | "$TEST_WORK/opencode-key-argv-scan" run --dir "$ARGV_TMP" --pure -m "fake-model-exact" 2>/dev/null; then
+if ! printf 'edit answer.txt\n' | EXAM_STUB_SCAN_ROOTS="$OUTSIDE_SCAN_ROOTS" "$TEST_WORK/opencode-key-argv-scan" run --dir "$ARGV_TMP" --pure -m "fake-model-exact" 2>/dev/null; then
   fail "direct key-argv scan run without planted token failed"
 fi
 if grep -qx 'ARGV_HAS=0' "$ARGV_TMP/exam-report.txt"; then
@@ -768,7 +769,7 @@ if cmp -s "$TEST_WORK/opencode-key-argv-scan" "$TEST_WORK/opencode-key-argv-late
 else
   assert_eq "0" "0" "key-argv mutation applied (mutated stub differs from original)"
 fi
-if ! printf 'edit answer.txt\n' | "$TEST_WORK/opencode-key-argv-late" run --dir "$ARGV_TMP" --pure -m "fake-model-exact" "$KEY_TOKEN" 2>/dev/null; then
+if ! printf 'edit answer.txt\n' | EXAM_STUB_SCAN_ROOTS="$OUTSIDE_SCAN_ROOTS" "$TEST_WORK/opencode-key-argv-late" run --dir "$ARGV_TMP" --pure -m "fake-model-exact" "$KEY_TOKEN" 2>/dev/null; then
   fail "mutated (post-loop capture) key-argv run failed"
 fi
 if grep -qx 'ARGV_HAS=0' "$ARGV_TMP/exam-report.txt"; then

@@ -3,11 +3,16 @@
 // JSON line (the real argv + stdin) to a local append-only journal and returns; a detached drainer
 // (scripts/fleet-outbox-drain.js) sends the rows in order and records each id in a second append-only `done`
 // journal only after the send succeeded (rc 0).
-// State: ${AUTOPILOT_LIVE_DIR || XDG_RUNTIME_DIR/autopilot}/fleet-write-outbox/{outbox.jsonl,done.jsonl,dead.jsonl,
-//   drain.lock,kick.stamp}, dir 0700, files 0600. Same base as the hub breaker (fleet-hub-breaker.stateBase).
+// State: stateDir(env)/fleet-write-outbox/<seat>/{outbox.jsonl,done.jsonl,dead.jsonl,drain.lock,kick.stamp,
+//   flush.lock,flush.stamp,flush-fails.json}, dir 0700, files 0600. <seat> is FLEET_SEAT sanitized
+// ([A-Za-z0-9._-] kept, else '_'; missing/empty/./.. -> '_noseat'), so seats on one account never share a queue
+// and the queue survives reboots (state dir, not the runtime tmp dir). The legacy shared location under
+// stateBase() is never read, moved or deleted. Rows needing seat identity (`send`, `task`) are sent by the seat
+// itself via flushSeat() in the foreground; the detached drainer only sends identity-free rows.
 // Delivery is AT-LEAST-ONCE. `fleet` offers no idempotency key for task/event writes (checked `fleet --help`), so:
 //   - every row has a unique id; the drainer records `{id, h, ts}` in done.jsonl only after rc 0, and skips a row
-//     whose id is done, and a row whose content hash `h` (bin+argv+stdin) was done in the last 10 min;
+//     whose id is done, and a row whose content hash `h` (bin+argv+stdin) was DELIVERED (rc 0) in the last 10 min;
+//     dup/superseded/dead done records carry no `h`, so a refused row never erases its unsent duplicate;
 //   - a crash between the send and the done mark resends that ONE row on restart. Every moved write is safe to
 //     repeat: event emit carries event_id, task update/comment text carries run id / sha.
 // Writes the hook reads back (patrol floor-event, advisory-relay claim/verify, finish-triage --accept) are not moved.
@@ -15,16 +20,43 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
-const { stateBase } = require('./fleet-hub-breaker.js');
+const { spawn, spawnSync } = require('child_process');
+const { stateDir } = require('./state-dir.js');
+const breaker = require('./fleet-hub-breaker.js');
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const KICK_MIN_MS = 5000;
 const DEDUPE_MS = 10 * 60 * 1000;
+const DEAD_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_SEAT_FAILS = 8;
+const SEAT_SEND_CAP_MS = 1500;
+// fleet answers `refused: <reason>` on stderr. Only these reasons can never succeed (dead-letter at once);
+// progress text may mention the words, so the match is anchored to the reason field, not a substring.
+// `task_unknown` is deliberately NOT terminal: a hub cut off from the seat, or one whose local replica has
+// not received the task yet, answers task_unknown too — that row goes through the 8-fails/24 h rule instead.
+const DEAD_REFUSAL_RE = /refused: (task_terminal|not_assignee)\b/;
+const UNATTRIBUTED_RE = /unattributed/;
+/** True when a refused row's stderr is a terminal refusal: the row can never succeed. Shared with the drainer. */
+function isTerminalRefusal(stderr) { return DEAD_REFUSAL_RE.test(String(stderr)); }
+/** True when the refusal means this process has no seat identity: every row would be refused the same way. */
+function isUnattributedRefusal(stderr) { return UNATTRIBUTED_RE.test(String(stderr)); }
+
+const posNum = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
+
+/** FLEET_SEAT made safe as one directory name; anything unusable becomes '_noseat'. */
+function seatName(env = process.env) {
+  const s = String((env && env.FLEET_SEAT) || '').replace(/[^A-Za-z0-9._-]/g, '_');
+  return s && s !== '.' && s !== '..' ? s : '_noseat';
+}
+
+function seatDir(env = process.env) {
+  return path.join(stateDir(env), 'fleet-write-outbox', seatName(env));
+}
 
 function dir(env = process.env) {
-  const d = path.join(stateBase(env), 'fleet-write-outbox');
+  const d = seatDir(env);
   fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+  try { fs.chmodSync(d, 0o700); } catch { /* ignore */ }
   return d;
 }
 
@@ -37,7 +69,16 @@ function paths(env = process.env) {
     dead: path.join(d, 'dead.jsonl'),
     lock: path.join(d, 'drain.lock'),
     stamp: path.join(d, 'kick.stamp'),
+    flushLock: path.join(d, 'flush.lock'),
+    flushStamp: path.join(d, 'flush.stamp'),
+    fails: path.join(d, 'flush-fails.json'),
   };
+}
+
+/** Identity-needing rows: the detached drainer runs as nobody's ancestor, so fleet rejects them unattributed. */
+function needsSeat(row) {
+  const a = row && row.argv;
+  return Array.isArray(a) && a.length > 0 && (a[0] === 'send' || a[0] === 'task');
 }
 
 function hashOf(bin, argv, stdin) {
@@ -66,8 +107,10 @@ function procStart(pid) {
   } catch { return ''; }
 }
 
-/** A lock file holds `<pid>:<starttime>`. Empty and younger than 5 s = a writer mid-flight = held. */
-function lockHeld(lock) {
+/** A lock file holds `<pid>:<starttime>`. Empty and younger than 5 s = a writer mid-flight = held.
+ *  `goneAsNull`: the lock file vanished while reading (released between our link() and this read) -> null,
+ *  so the caller retries the acquire instead of renaming a new owner's lock away. */
+function lockHeld(lock, goneAsNull = false) {
   try {
     const raw = fs.readFileSync(lock, 'utf8').trim();
     if (!raw) return Date.now() - fs.statSync(lock).mtimeMs < EMPTY_LOCK_GRACE_MS;
@@ -76,7 +119,7 @@ function lockHeld(lock) {
     if (!(pid > 0)) return false;
     process.kill(pid, 0);
     return !start || !procStart(pid) || procStart(pid) === start;
-  } catch (e) { return Boolean(e && e.code === 'EPERM'); }
+  } catch (e) { if (goneAsNull && e && e.code === 'ENOENT') return null; return Boolean(e && e.code === 'EPERM'); }
 }
 
 /** Take the drainer lock atomically: the full content is written to a tmp file, then link()ed to the lock name. */
@@ -87,7 +130,9 @@ function takeLock(lock) {
     for (let i = 0; i < 3; i++) {
       try { fs.linkSync(tmp, lock); return true; } catch (e) {
         if (!e || e.code !== 'EEXIST') return false;
-        if (lockHeld(lock)) return false;
+        const st = lockHeld(lock, true);
+        if (st === null) continue; // released meanwhile: link again, never rename a new owner's lock away
+        if (st) return false;
         const moved = `${lock}.${process.pid}.stale`;
         try { fs.renameSync(lock, moved); } catch { continue; } // someone else cleaned it
         if (lockHeld(moved)) { try { fs.linkSync(moved, lock); } catch { /* ignore */ } try { fs.unlinkSync(moved); } catch { /* ignore */ } return false; }
@@ -117,6 +162,31 @@ function withAppendLock(p, fn) {
     }
   }
   try { return fn(); } finally { try { fs.unlinkSync(lk); } catch { /* ignore */ } }
+}
+
+/** Append one record to a journal, under the append lock shared with compact. */
+function appendLocked(p, file, rec) {
+  const buf = Buffer.from(`${JSON.stringify(rec)}\n`);
+  withAppendLock(p, () => {
+    const fd = fs.openSync(file, 'a', 0o600);
+    try { fs.writeSync(fd, buf, 0, buf.length); } finally { fs.closeSync(fd); }
+  });
+}
+
+/** All rows done: shrink the journals. enqueue and compact share the append lock, so no hook append can fall
+ *  between the read and the rewrite; the kept rows are written to a tmp file and renamed over the live file. */
+function compact(env) {
+  const p = paths(env);
+  try {
+    withAppendLock(p, () => {
+      const doneIds = new Set(readJsonl(p.done).map((d) => d.id));
+      const keep = readJsonl(p.outbox).filter((r) => r && r.id && !doneIds.has(r.id));
+      const tmp = `${p.outbox}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, keep.map((r) => `${JSON.stringify(r)}\n`).join(''), { mode: 0o600 });
+      fs.renameSync(tmp, p.outbox);
+      if (!keep.length) fs.writeFileSync(p.done, '', { mode: 0o600 });
+    });
+  } catch { /* lock busy: compact next round */ }
 }
 
 /** Start the detached drainer unless one runs or one was started < 5 s ago. Never throws. */
@@ -149,7 +219,7 @@ function enqueue(row, { env = process.env } = {}) {
   try {
     const p = paths(env);
     if (row.droppable) {
-      try { if (fs.statSync(p.outbox).size > MAX_BYTES) { kick(env); return { ok: false, why: 'full' }; } } catch { /* absent */ } // kick: wake an exited drainer so the backlog compacts
+      try { if (fs.statSync(p.outbox).size > MAX_BYTES) { if (!needsSeat(row)) kick(env); return { ok: false, why: 'full' }; } } catch { /* absent */ } // kick: wake an exited drainer so the backlog compacts
     }
     const id = `${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
     const rec = { id, h: hashOf(row.bin, row.argv, row.stdin), ts: Date.now(), bin: row.bin, argv: row.argv };
@@ -162,7 +232,7 @@ function enqueue(row, { env = process.env } = {}) {
       fs.closeSync(fd);
       fd = undefined;
     });
-    kick(env);
+    if (!needsSeat(row)) kick(env); // seat rows are sent by flushSeat in this seat's own process, not the drainer
     return { ok: true, id };
   } catch (e) {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* ignore */ } }
@@ -190,4 +260,115 @@ function pending(env = process.env) {
   return out;
 }
 
-module.exports = { enqueue, kick, pending, paths, readJsonl, lockHeld, takeLock, releaseLock, withAppendLock, procStart, hashOf, MAX_BYTES, DEDUPE_MS };
+/** Per-row seat-send failure counts, keyed by row id; dead-letter at >= 8 failures once older than 24 h. */
+function readFails(p) {
+  try { const v = JSON.parse(fs.readFileSync(p.fails, 'utf8')); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
+}
+function writeFails(p, fails) {
+  const tmp = `${p.fails}.${process.pid}.tmp`;
+  try { fs.writeFileSync(tmp, JSON.stringify(fails), { mode: 0o600 }); fs.renameSync(tmp, p.fails); } catch { try { fs.unlinkSync(tmp); } catch { /* ignore */ } }
+}
+
+/**
+ * flushSeat(env, {maxRows, budgetMs, minGapMs}) -> result, synchronously, never throws.
+ * Seat-identity rows only, sent in the calling (seat) process so fleet attributes them to this seat.
+ * Returns {ok, sent, dead, superseded} or {ok:false, why} on an early exit (off, empty, locked, throttled).
+ */
+function flushSeat(env = process.env, { maxRows = 3, budgetMs = 2000, minGapMs = 0, wroteTask = '' } = {}) {
+  try {
+    if (env.AUTOPILOT_WRITE_OUTBOX === '0') return { ok: false, why: 'off' };
+    const p = paths(env);
+    let st;
+    try { st = fs.statSync(p.outbox); } catch { return { ok: false, why: 'empty' }; }
+    if (!st.size) return { ok: false, why: 'empty' };
+    if (!takeLock(p.flushLock)) return { ok: false, why: 'locked' };
+    try {
+      if (minGapMs > 0) {
+        try { if (Date.now() - fs.statSync(p.flushStamp).mtimeMs < minGapMs) return { ok: false, why: 'throttled' }; } catch { /* no stamp yet */ }
+      }
+      try { fs.writeFileSync(p.flushStamp, String(Date.now()), { mode: 0o600 }); } catch { /* best effort */ }
+      const deadline = Date.now() + posNum(budgetMs, 2000);
+      let sent = 0, dead = 0, superseded = 0, tried = 0;
+      const fails = readFails(p);
+      let rows = pending(env).filter((r) => needsSeat(r));
+      if (rows.length > 1 || (rows.length && wroteTask)) { // a `task update` for one task: only the newest row is worth sending. Before the
+        // content-dup filter: with A,B,A the last A must survive, not be dropped as a dup of the superseded first A.
+        const lastIdx = new Map();
+        rows.forEach((r, i) => { if (Array.isArray(r.argv) && r.argv[0] === 'task' && r.argv[1] === 'update' && r.argv[2]) lastIdx.set(r.argv[2], i); });
+        if (wroteTask) lastIdx.set(wroteTask, -1); // the seat itself just wrote this task: every queued update is older
+        rows = rows.filter((r, i) => {
+          // Only a row older than this process's start is stale progress: a row enqueued after we started
+          // may carry newer content than the write that fired this flush, so it stays.
+          if (Array.isArray(r.argv) && r.argv[0] === 'task' && r.argv[1] === 'update' && r.argv[2] && lastIdx.get(r.argv[2]) !== i && (r.ts || 0) < performance.timeOrigin) {
+            try { appendLocked(p, p.done, { id: r.id, ts: Date.now(), superseded: true }); superseded += 1; } catch { /* next round */ }
+            return false;
+          }
+          return true;
+        });
+      }
+      // Content duplicates, recomputed on the surviving rows: a row is a dup only when the same content was
+      // already delivered (a done record with `h` — written on rc 0 only) or an earlier surviving row is about
+      // to deliver it. done records for dup/superseded/dead never carry `h`: a refused row must not erase the
+      // never-sent row it was a duplicate of.
+      const nowMs = Date.now();
+      const recentH = new Set(readJsonl(p.done).filter((d) => d.h && nowMs - d.ts < DEDUPE_MS).map((d) => d.h));
+      const seenH = new Set();
+      rows = rows.filter((r) => {
+        if (r.h && (recentH.has(r.h) || seenH.has(r.h))) {
+          try { appendLocked(p, p.done, { id: r.id, ts: Date.now(), dup: true }); } catch { /* next round */ }
+          return false;
+        }
+        if (r.h) seenH.add(r.h);
+        return true;
+      });
+      for (const r of rows) {
+        if (sent >= maxRows || Date.now() >= deadline) break;
+        const remaining = Math.min(SEAT_SEND_CAP_MS, deadline - Date.now());
+        if (tried && remaining < 750) break; // too little budget left for a fair try: next flush
+        tried += 1;
+        const g = breaker.begin(env, r.bin);
+        if (g.open) break; // hub down: leave the row for a later flush
+        const res = spawnSync(r.bin, r.argv, {
+          input: r.stdin == null ? undefined : r.stdin, encoding: 'utf8', killSignal: 'SIGKILL',
+          timeout: remaining, stdio: ['pipe', 'ignore', 'pipe'], env: { ...env, ...(r.env || {}) },
+        });
+        const failed = breaker.isHubFailure({ timedOut: Boolean(res.error && res.error.code === 'ETIMEDOUT'), signal: res.signal, status: res.status });
+        // A failure on the FIRST row is a real hub verdict (it had the full remaining budget to answer);
+        // from the second row on, a cut-short send is our own budget, not hub evidence: release, no report.
+        if (failed && tried > 1 && remaining < SEAT_SEND_CAP_MS) { breaker.release(env, r.bin, g); break; } // cut short by our own budget: no hub verdict
+        breaker.report(env, r.bin, g, failed);
+        if (!res.error && res.status === 0) {
+          try { appendLocked(p, p.done, { id: r.id, h: r.h, ts: Date.now() }); sent += 1; delete fails[r.id]; } catch { break; }
+          continue;
+        }
+        if (failed || (res.error && res.error.code !== 'ENOENT' && res.error.code !== 'EACCES')) break; // hub unanswered: keep the row, stop
+        const stderr = String(res.stderr || '');
+        if (isUnattributedRefusal(stderr)) break; // this process has no seat identity: stop the flush, keep every row
+        if (isTerminalRefusal(stderr)) {
+          const reason = stderr.slice(0, 300);
+          try {
+            appendLocked(p, p.dead, { ...r, dead_at: Date.now(), status: res.status, reason });
+            appendLocked(p, p.done, { id: r.id, ts: Date.now(), dead: true });
+            dead += 1; delete fails[r.id];
+          } catch { /* next round */ }
+          continue;
+        }
+        // Other refusal: skip this row, keep it for next time; dead-letter only at >= 8 fails past 24 h.
+        const n = ((fails[r.id] && fails[r.id].n) || 0) + 1;
+        fails[r.id] = { n, first: (fails[r.id] && fails[r.id].first) || Date.now() };
+        if (n >= MAX_SEAT_FAILS && Date.now() - (r.ts || fails[r.id].first) > DEAD_AGE_MS) {
+          try {
+            appendLocked(p, p.dead, { ...r, dead_at: Date.now(), status: res.status, reason: stderr.slice(0, 300) });
+            appendLocked(p, p.done, { id: r.id, ts: Date.now(), dead: true });
+            dead += 1; delete fails[r.id];
+          } catch { /* next round */ }
+        }
+      }
+      writeFails(p, fails);
+      if (!pending(env).length) compact(env);
+      return { ok: true, sent, dead, superseded };
+    } finally { releaseLock(p.flushLock); }
+  } catch { return { ok: false, why: 'error' }; }
+}
+
+module.exports = { enqueue, kick, pending, paths, readJsonl, lockHeld, takeLock, releaseLock, withAppendLock, procStart, hashOf, MAX_BYTES, DEDUPE_MS, needsSeat, seatName, seatDir, compact, flushSeat, appendLocked, isTerminalRefusal, isUnattributedRefusal };

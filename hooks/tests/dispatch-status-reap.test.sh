@@ -20,6 +20,17 @@ PROC_BENIGN="$TEST_TMP/proc-benign"
 mkdir -p "$PROC_BENIGN/1"
 printf 'node\0benign\0' > "$PROC_BENIGN/1/cmdline"
 ln -s / "$PROC_BENIGN/1/cwd"
+# A real /proc/<pid>/mountinfo always exists and is world-readable; the
+# safe-delete mount checks read <procRoot>/self/mountinfo (this process's
+# own mount view) and stay unknown — keep everything — when it is missing.
+# The fake proc root therefore carries the same benign one-row root mount
+# scripts/lib/safe-delete.test.js uses: mount point `/`, never at or under
+# a test target.
+write_self_mountinfo() { # <proc-root>
+  mkdir -p "$1/self"
+  printf '73 48 9:127 / / rw,noatime shared:103 - xfs /dev/md127 rw,inode64\n' > "$1/self/mountinfo"
+}
+write_self_mountinfo "$PROC_BENIGN"
 
 NOW=$(date +%s)
 OLD=$((NOW - 30 * 86400))
@@ -319,5 +330,45 @@ assert_exit_code "$?" 0 "late dirty recheck lists kept reasons, not remove_faile
 assert_file_exists "$WT_RECHECK/late.txt" "late dirty worktree preserved"
 assert_file_exists "$RUNS/recheck.manifest.json" "late dirty manifest retained"
 rm -f "$RUNS/recheck.manifest.json"
+
+# --- H: a worktree whose removal fails mid-way is partial_removal: recorded
+# as failed with the path and the underlying error, never skipped like an
+# untouched refusal. The 555 dir makes git worktree remove fail mid-way. ---
+WT_PARTIAL="$TEST_TMP/wt-partial"
+make_wt partial "$WT_PARTIAL"
+add_wt_manifest partial "$WT_PARTIAL"
+chmod 555 "$WT_PARTIAL"
+run_reap
+assert_exit_code "$__RUN_EXIT" 0 "partial removal reap exit 0"
+chmod 755 "$WT_PARTIAL"
+assert_file_exists "$WT_PARTIAL" "partial removal keeps the directory"
+WT_PARTIAL="$WT_PARTIAL" REAL_RESULT="$__RUN_STDOUT" node -e '
+  const r = JSON.parse(process.env.REAL_RESULT);
+  const errs = (r.errors || []).filter((e) => String(e.error || "").includes("partial_removal") && String(e.error || "").includes(process.env.WT_PARTIAL));
+  if (errs.length !== 1) process.exit(1);
+  if ((r.kept_worktrees || []).some((k) => k.path === process.env.WT_PARTIAL)) process.exit(2);
+'
+assert_exit_code "$?" 0 "partial removal recorded as failed with path and error, not skipped"
+rm -f "$RUNS/partial.manifest.json"
+
+# negative control: fold the partial branch away and the record degrades to
+# a plain keep-with-reasons skip, so the assertion above goes red. The mutant
+# copy must live in scripts/ so the script's relative requires still resolve.
+PMUT="$REPO_ROOT/scripts/dispatch-status-partial-mut.test-tmp.js"
+sed_mutant "$STATUS_JS" "$PMUT" "s#.*const partial = Array.isArray(deleted.reasons) && deleted.reasons.includes('partial_removal');.*#          const partial = false;#"
+WT_PARTIAL_MUT="$TEST_TMP/wt-partial-mut"
+make_wt partialmut "$WT_PARTIAL_MUT"
+add_wt_manifest partialmut "$WT_PARTIAL_MUT"
+chmod 555 "$WT_PARTIAL_MUT"
+MUT_RESULT=$(node "$PMUT" --reap --dir "$RUNS" --days 7 --test-proc-root "$PROC_BENIGN" 2>"$TEST_TMP/pmut.err" || printf '{}')
+rm -f "$PMUT"
+chmod 755 "$WT_PARTIAL_MUT"
+WT_PARTIAL_MUT="$WT_PARTIAL_MUT" MUT_RESULT="$MUT_RESULT" node -e '
+  const r = JSON.parse(process.env.MUT_RESULT);
+  if (!(r.kept_worktrees || []).some((k) => k.path === process.env.WT_PARTIAL_MUT)) process.exit(1);
+  if ((r.errors || []).some((e) => String(e.error || "").includes("partial_removal"))) process.exit(2);
+'
+assert_exit_code "$?" 0 "negative control: partial-fold mutant degrades the record to a skip"
+rm -f "$RUNS/partialmut.manifest.json"
 
 finalize_test

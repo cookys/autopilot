@@ -18,6 +18,17 @@ PROC_BENIGN="$TEST_TMP/proc-benign"
 mkdir -p "$PROC_BENIGN/1"
 printf 'node\0benign\0' > "$PROC_BENIGN/1/cmdline"
 ln -s / "$PROC_BENIGN/1/cwd"
+# A real /proc/<pid>/mountinfo always exists and is world-readable; the
+# safe-delete mount checks read <procRoot>/self/mountinfo (this process's
+# own mount view) and stay unknown — keep everything — when it is missing.
+# The fake proc root therefore carries the same benign one-row root mount
+# scripts/lib/safe-delete.test.js uses: mount point `/`, never at or under
+# a test target.
+write_self_mountinfo() { # <proc-root>
+  mkdir -p "$1/self"
+  printf '73 48 9:127 / / rw,noatime shared:103 - xfs /dev/md127 rw,inode64\n' > "$1/self/mountinfo"
+}
+write_self_mountinfo "$PROC_BENIGN"
 
 GIT=(git -c user.email=bar@test -c user.name=bar)
 make_repo() { # dir

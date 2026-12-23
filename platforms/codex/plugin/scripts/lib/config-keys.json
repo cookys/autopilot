@@ -13830,6 +13830,21 @@
       "doc": null,
       "relates": [],
       "note": "Fixed upstream endpoint URL passed by dispatch-hetero.sh to the per-dispatch cc-shim loopback relay process (scripts/lib/no-redirect-relay.js). Only the relay reads it; it never reaches the worker or any record/manifest/output field."
+    },
+    {
+      "name": "safe_delete.root_query_command",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "plumbing",
+      "needle": "safe_delete",
+      "default": null,
+      "readers": [
+        "scripts/lib/safe-delete.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "type": "string",
+      "note": "Optional read-only batch command for safe-delete root-process checks. It receives symlink-resolved absolute directory paths NUL-separated on stdin (at most 200 per invocation, 20 s timeout) and answers one JSON line per directory in input order: {\"v\":1,\"path\":\"...\",\"state\":\"in_use|clear|unknown\",\"users\":[{\"pid\":1,\"comm\":\"x\"}],\"reason\":\"\"}. Any non-zero exit, timeout, line-count mismatch, invalid JSON, or path mismatch makes the whole batch unknown. Unset means no query: unreadable root processes then block deletion with needs_root_query. Run as root by the operator; never set it to a command that writes."
     }
   ]
 }

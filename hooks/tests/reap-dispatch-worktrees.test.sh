@@ -13,6 +13,17 @@ PROC_BENIGN="$TEST_TMP/proc-benign"
 mkdir -p "$PROC_BENIGN/1"
 printf 'node\0benign\0' > "$PROC_BENIGN/1/cmdline"
 ln -s / "$PROC_BENIGN/1/cwd"
+# A real /proc/<pid>/mountinfo always exists and is world-readable; the
+# safe-delete mount checks read <procRoot>/self/mountinfo (this process's
+# own mount view) and stay unknown — keep everything — when it is missing.
+# The fake proc root therefore carries the same benign one-row root mount
+# scripts/lib/safe-delete.test.js uses: mount point `/`, never at or under
+# a test target.
+write_self_mountinfo() { # <proc-root>
+  mkdir -p "$1/self"
+  printf '73 48 9:127 / / rw,noatime shared:103 - xfs /dev/md127 rw,inode64\n' > "$1/self/mountinfo"
+}
+write_self_mountinfo "$PROC_BENIGN"
 REPO="$TEST_TMP/repo"
 ROOT_ID="wlb-p2-root"
 
@@ -414,5 +425,98 @@ assert_exit_code "$?" "0" "safe-delete gate lists not_merged reason"
 assert_file_exists "$UNMERGED_WT/.git" "unmerged clean dead worktree is kept"
 assert_eq "$(git -C "$UNMERGED_REPO" rev-parse --verify refs/heads/hetero/unmerged-rule)" "$UNMERGED_TIP" \
   "unmerged branch tip is untouched"
+
+# partial_removal: a removal that already deleted tracked files but had to
+# leave the directory behind (a read-only subdir) is reported through the
+# delete-failure path — raced/remove_failed, audit failed, with the leftover
+# path — never as an untouched keep. RED at 8a94bfd12: the deletable=false
+# branch recorded state kept, reason safe_delete_blocked, audit skipped.
+# Read-only permissions do not stop a removal run as root, so the whole
+# block is SKIP there.
+if [ "$(id -u)" = "0" ]; then
+  echo "SKIP [reap-dispatch-worktrees] running as root: read-only permissions do not block the removal, the partial-removal assertions cannot run" >&2
+else
+  make_partial_fixture() { # <repo> <wt> — merged worktree with a read-only tracked subdir
+    local repo="$1" wt="$2" base common
+    mkdir -p "$repo"
+    git -C "$repo" init -q -b develop
+    git -C "$repo" -c user.email=wlb@test -c user.name=wlb commit -q --allow-empty -m "partial fixture base"
+    mkdir -p "$repo/ro-keep"
+    printf 'x\n' > "$repo/ro-keep/file.txt"
+    git -C "$repo" add ro-keep
+    git -C "$repo" -c user.email=wlb@test -c user.name=wlb commit -qm "tracked read-only dir"
+    add_origin_merged "$repo"
+    base="$(git -C "$repo" rev-parse HEAD)"
+    common="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)"
+    mkdir -p "$common/info"
+    printf '%s\n' ".autopilot-worktree" ".autopilot-worktree.lock" >> "$common/info/exclude"
+    git -C "$repo" worktree add -q -b hetero/partial-rm "$wt" develop
+    {
+      printf 'created_at=1\n'
+      printf 'branch=hetero/partial-rm\n'
+      printf 'base_sha=%s\n' "$base"
+      printf 'run_id=partial-rm\n'
+      printf 'root_run_id=%s\n' "wlb-p2-partial-root"
+      printf 'loop_id=%s\n' "p2-partial-loop"
+      printf 'schema=2\n'
+    } > "$wt/.autopilot-worktree"
+    : > "$wt/.autopilot-worktree.lock"
+    chmod 555 "$wt/ro-keep"
+  }
+
+  PARTIAL_REPO="$TEST_TMP/partial-repo"
+  PARTIAL_WT="$TEST_TMP/partial-wt"
+  make_partial_fixture "$PARTIAL_REPO" "$PARTIAL_WT"
+  "$CONTROLLER" reap --test-proc-root "$PROC_BENIGN" --repo "$PARTIAL_REPO" --root-run-id "wlb-p2-partial-root" --yes \
+    > "$TEST_TMP/partial-reap.json"
+  assert_exit_code "$?" "0" "partial-removal reap exits 0"
+  node - "$TEST_TMP/partial-reap.json" "$PARTIAL_WT" <<'NODE'
+const fs = require("fs");
+const value = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const wt = process.argv[3];
+if (value.raced.length !== 1) process.exit(1);
+const item = value.raced[0];
+if (item.path !== wt || item.state !== "raced" || item.reason !== "remove_failed") process.exit(2);
+if (item.partialPath !== wt) process.exit(3);
+if (!item.error) process.exit(4);
+NODE
+  assert_exit_code "$?" "0" "partial removal is raced/remove_failed with the leftover path"
+  assert_file_exists "$PARTIAL_WT" "partially removed worktree directory remains"
+  assert_file_exists "$PARTIAL_WT/ro-keep/file.txt" "read-only subdir content survives the failed removal"
+
+  PARTIAL_LOG="${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl"
+  PARTIAL_ROW="$(grep -F "\"path\":\"$PARTIAL_WT\"" "$PARTIAL_LOG" | tail -1)"
+  assert_contains "$PARTIAL_ROW" '"outcome":"failed"' "audit records the partial removal as failed"
+  assert_contains "$PARTIAL_ROW" 'remove_failed:partial_removal' "audit reason carries the partial_removal marker and leftover path"
+
+  # Negative control: with the partial_removal branch removed, the same
+  # scenario is recorded as an untouched keep (state kept, reason
+  # safe_delete_blocked, audit skipped) — every new assertion above is red.
+  PARTIAL2_REPO="$TEST_TMP/partial2-repo"
+  PARTIAL2_WT="$TEST_TMP/partial2-wt"
+  make_partial_fixture "$PARTIAL2_REPO" "$PARTIAL2_WT"
+  # The controller resolves its lib/ siblings from $0's directory, so the
+  # mutant lives in a scratch scripts dir with lib/ symlinked across.
+  MUTANT_DIR="$TEST_TMP/reap-partial-mutant-scripts"
+  mkdir -p "$MUTANT_DIR"
+  sed 's/index("partial_removal")/index("__no_partial_removal__")/' "$CONTROLLER" > "$MUTANT_DIR/reap-partial-mutant.sh"
+  chmod +x "$MUTANT_DIR/reap-partial-mutant.sh"
+  ln -s "$REPO_ROOT/scripts/lib" "$MUTANT_DIR/lib"
+  ln -s "$REPO_ROOT/scripts/run-ledger.sh" "$MUTANT_DIR/run-ledger.sh"
+  "$MUTANT_DIR/reap-partial-mutant.sh" reap --test-proc-root "$PROC_BENIGN" --repo "$PARTIAL2_REPO" --root-run-id "wlb-p2-partial-root" --yes \
+    > "$TEST_TMP/partial2-reap.json"
+  assert_exit_code "$?" "0" "mutant reap exits 0"
+  node - "$TEST_TMP/partial2-reap.json" "$PARTIAL2_WT" <<'NODE'
+const fs = require("fs");
+const value = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const wt = process.argv[3];
+if (value.raced.length !== 0) process.exit(1);
+if (!value.safe_delete_kept.some(x => x.path === wt && x.reason === "safe_delete_blocked")) process.exit(2);
+NODE
+  assert_exit_code "$?" "0" "mutant records the partial removal as an untouched keep"
+
+  # Restore permissions so the TEST_TMP cleanup can remove the fixtures.
+  chmod -R u+rw "$PARTIAL_WT" "$PARTIAL2_WT" 2>/dev/null || true
+fi
 
 finalize_test

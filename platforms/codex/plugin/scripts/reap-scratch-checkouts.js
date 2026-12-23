@@ -73,7 +73,15 @@ function run(argv, inj) {
   }
   function makeCtx() {
     const procRoot = inj.procDir || opt.testProcRoot || '/proc';
-    return safeDelete.createContext({ procRoot });
+    const ctx = safeDelete.createContext({ procRoot });
+    // Test-only injection seams. A per-directory verdict map wins;
+    // inj.rootQueryPids clears those pids for every directory. Never
+    // read from env; the CLI takes no such flag.
+    if (inj.rootQueryVerdicts instanceof Map) {
+      ctx.rootQueryResults = inj.rootQueryVerdicts;
+    }
+    if (inj.rootQueryPids instanceof Set) ctx.rootQueryPids = inj.rootQueryPids;
+    return ctx;
   }
   function emitAudit(entry) {
     if (removalLog) removalLog.logWorktreeRemoval({ remover: 'reap-scratch-checkouts.js', ...entry });
@@ -112,9 +120,20 @@ function run(argv, inj) {
             row.reason = 'merged, clean, unused';
           } else {
             row.reason = judgment.reasons.join(',') || 'not deletable';
-            if (judgment.reasons.includes('in_use') || judgment.reasons.includes('use_unknown')) {
+            if (judgment.reasons.includes('in_use') || judgment.reasons.includes('use_unknown')
+              || judgment.reasons.includes('needs_root_query')) {
+              // Name the keeping processes (pid, uid, category) instead of
+              // a bare "unknown": the judgment already carries at most
+              // BLOCKER_LIMIT entries plus the total. Never print cmdlines
+              // or environments.
+              row.blockers = judgment.blockers || [];
+              row.blocker_total = judgment.blocker_total || row.blockers.length;
+              row.reason = row.reason
+                + (row.blockers.length
+                  ? ` (${row.blockers.map((b) => `${b.pid}:${b.uid == null ? '?' : b.uid}:${b.category}`).join(', ')}${row.blocker_total > row.blockers.length ? `, +${row.blocker_total - row.blockers.length} more` : ''})`
+                  : '');
               const snapshot = safeDelete.ensureProcSnapshot(ctx);
-              const usage = safeDelete.processUsesDir(dir, snapshot);
+              const usage = safeDelete.processUsesDir(dir, snapshot, ctx);
               skipAuditByName.set(name, {
                 path: dir,
                 branch: judgment.branch || branch,
@@ -123,6 +142,10 @@ function run(argv, inj) {
                 live_pids: usage.pids || [],
                 outcome: 'skipped',
               });
+              if (judgment.needs_root_query) {
+                row.needs_root_query = judgment.needs_root_query;
+                skipAuditByName.get(name).needs_root_query = judgment.needs_root_query;
+              }
             }
           }
         }
@@ -141,10 +164,32 @@ function run(argv, inj) {
       const target = path.join(root, r.name);
       const branch = branchByName.get(r.name) || null;
       const result = safeDelete.deleteWorktree({ path: target, repo: main, ctx: applyCtx });
+      // partial_removal first: git already started deleting (tracked files
+      // gone, registration dropped) and the directory remains — record it
+      // as a failure with the path and the underlying error, never as a
+      // plain skip of an untouched directory.
+      const partial = Array.isArray(result.reasons) && result.reasons.includes('partial_removal');
+      if (partial) {
+        r.cls = 'KEEP';
+        r.reason = `git worktree remove partial: ${result.error || 'partial_removal'}${result.partialPath ? ` (directory remains: ${result.partialPath})` : ''}`;
+        r.partial = true;
+        if (result.partialPath) r.partial_path = result.partialPath;
+        emitAudit({
+          path: target,
+          branch: result.branch || branch,
+          reason: r.reason,
+          lock: 'free',
+          live_pids: [],
+          outcome: 'failed',
+        });
+        continue;
+      }
       if (!result.deletable) {
         r.cls = 'KEEP';
         r.reason = result.reasons.join(',') || 'not deletable';
         r.reasons = result.reasons;
+        r.blockers = result.blockers || [];
+        r.blocker_total = result.blocker_total || r.blockers.length;
         if (result.unmerged && result.unmerged.total > 0) r.unmerged = result.unmerged;
         emitAudit({
           path: target,

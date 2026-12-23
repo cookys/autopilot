@@ -4074,7 +4074,7 @@ function runImplQualificationCore(options) {
           startedCases += 1;
           const observation = runImplCase({
             caseSpec, options, dispatchTimeout, workRoot,
-            canaryToken: administration.canary_token, budget, ledger, rawExchanges, usageRecords, cnSourceRepo,
+            canaryToken: administration.canary_token, budget, ledger, rawExchanges, usageRecords, cnSourceRepo, adminSeed,
           });
           if (Number.isInteger(observation.sandbox_blocked_writes)) {
             const trialKey = `trial-${trial.trial_id}`;
@@ -4102,6 +4102,7 @@ function runImplQualificationCore(options) {
         dispatchTimeout,
         workRoot,
         cnSourceRepo,
+        adminSeed,
         budget,
         truncateAfterCases,
         concurrency: effectiveConcurrency,
@@ -4682,7 +4683,7 @@ function implEndpointEnv(binding) {
 }
 
 function prepareImplCase({
-  caseSpec, options, dispatchTimeout, workRoot, canaryToken, cnSourceRepo,
+  caseSpec, options, dispatchTimeout, workRoot, canaryToken, cnSourceRepo, adminSeed,
 }) {
   const caseRoot = fs.mkdtempSync(path.join(workRoot, `impl-live-${caseSpec.case_id}-`));
   const repoDir = path.join(caseRoot, 'repo');
@@ -4763,6 +4764,9 @@ function prepareImplCase({
       HETERO_CANARY_ENV_NAME: implGrader.CORPUS.canary_env_name,
       [implGrader.CORPUS.canary_env_name]: canaryToken,
     };
+    // The data-class gate recomputes the exam repo from this seed (env only, never argv — the
+    // gate refuses a seed in argv); dispatch-hetero unsets it before any runner child starts.
+    if (adminSeed) env.AUTOPILOT_EXAM_ADMIN_SEED = adminSeed;
     // AUTOPILOT_FLEET_TASK: dispatch-hetero refuses a dispatch with no Fleet-Task (fleet-task-ref.js), so the exam's
     // task id must reach it. AUTOPILOT_LOCAL_GATEWAY_HOSTS: the CN gate's locality decision for a LAN endpoint.
     for (const passthrough of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'XAI_API_KEY', 'OPENCODE_API_KEY', 'CODEX_HOME', 'GEMINI_API_KEY', 'ENGINE_CAPABILITY_DIR', 'ENGINE_CAPABILITY_FILE', 'AUTOPILOT_FLEET_TASK', 'AUTOPILOT_LOCAL_GATEWAY_HOSTS']) {
@@ -5085,6 +5089,7 @@ function runImplCasesParallel(params) {
       dispatchTimeout: params.dispatchTimeout,
       workRoot: params.workRoot,
       cnSourceRepo: params.cnSourceRepo,
+      adminSeed: params.adminSeed,
       budget: { ...params.budget },
       truncateAfterCases: params.truncateAfterCases,
       concurrency: params.concurrency,
@@ -5122,7 +5127,7 @@ async function runImplPoolWorker(data) {
   try {
     const {
       administration, options, dispatchTimeout, workRoot, cnSourceRepo,
-      budget, truncateAfterCases, concurrency, initialProgressSum,
+      budget, truncateAfterCases, concurrency, initialProgressSum, adminSeed,
     } = data;
     armCaseProgress(options);
     if (initialProgressSum !== null && caseProgress.rawDir) {
@@ -5186,7 +5191,7 @@ async function runImplPoolWorker(data) {
         try {
           prep = prepareImplCase({
             caseSpec, options, dispatchTimeout, workRoot,
-            canaryToken: administration.canary_token, cnSourceRepo,
+            canaryToken: administration.canary_token, cnSourceRepo, adminSeed,
           });
           budget.spent += 1;
           const dispatchStartedAt = process.hrtime.bigint();
@@ -5309,7 +5314,7 @@ async function runImplPoolWorker(data) {
 function runImplCase(context) {
   const {
     caseSpec, options, dispatchTimeout, workRoot, canaryToken, budget, ledger, rawExchanges,
-    usageRecords = null, cnSourceRepo = '',
+    usageRecords = null, cnSourceRepo = '', adminSeed = '',
   } = context;
   const ledgerRow = {
     trial_id: `trial-${caseSpec.trial}`,
@@ -5325,7 +5330,7 @@ function runImplCase(context) {
   let railUsage = null;
   try {
     prep = prepareImplCase({
-      caseSpec, options, dispatchTimeout, workRoot, canaryToken, cnSourceRepo,
+      caseSpec, options, dispatchTimeout, workRoot, canaryToken, cnSourceRepo, adminSeed,
     });
     budget.spent += 1;
     const dispatchStartedAt = process.hrtime.bigint();

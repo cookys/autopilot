@@ -22,8 +22,22 @@ const throws = (f) => { try { f(); return false; } catch (_) { return true; } };
 const check = (c, m) => { assert.ok(c, m); passed += 1; };
 
 const MM = { runner: 'cc-shim', model: 'MiniMax-M4', endpoint: 'https://api.minimax.io/anthropic' };
+// writableTmp: some dispatch sandboxes mount /tmp read-only; try TMPDIR, then /dev/shm (this
+// test's rt already lives there), then a worktree-sibling scratch dir. Test-infra only.
+const writableTmp = (prefix) => {
+  // Order matters: the dispatch rail's --exam parent helper rejects tmpfs (/dev/shm) and .git
+  // ancestors (.scratch inside this worktree), so the seat's evidence dir — real fs, outside
+  // every git tree, present only under a dispatch sandbox — comes before those fallbacks.
+  for (const base of [process.env.TMPDIR, os.tmpdir(), process.env.AUTOPILOT_EVIDENCE_NOTES && path.dirname(process.env.AUTOPILOT_EVIDENCE_NOTES), '/dev/shm', path.join(__dirname, '..', '.scratch')]) {
+    try { fs.mkdirSync(base, { recursive: true }); return fs.realpathSync(fs.mkdtempSync(path.join(base, prefix))); } catch (_) { /* next base */ }
+  }
+  throw new Error('no writable scratch base');
+};
+// The acceptance command deliberately unsets the caller's TMPDIR; this test defines its own
+// writable one — precheckImplBrief materializes its gate dir under os.tmpdir() in-process.
+process.env.TMPDIR = writableTmp('qcn-child-');
 const rt = fs.mkdtempSync('/dev/shm/qcn-test-rt-');
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qcn-test-'));
+const root = writableTmp('qcn-test-');
 const saved = { ...process.env };
 try {
   Object.assign(process.env, { XDG_RUNTIME_DIR: rt });
@@ -84,9 +98,13 @@ try {
   // a worker, so it is covered by engine-qualify-impl-cn.test.js (argv) and the live probe, not here.
   const examRepo = path.join(root, 'exam-repo'); implGenerator.materializeExamRepo(cases[0], examRepo);
   const briefPath = path.join(root, 'dh-brief.md'); fs.writeFileSync(briefPath, pre(cases[0].prompt_text).brief);
+  // AUTOPILOT_LOCAL_SANDBOX_PARENT: sandboxed hosts with a read-only /tmp (the XDG_RUNTIME_DIR
+  // above sits under /dev/shm, which the parent helper masks) need a writable exam gate parent
+  // named explicitly; env-only accommodation, every assertion below unchanged.
+  const sandboxParent = writableTmp('qcn-sbx-parent-');
   const dh = (src, ...flags) => {
     const r = spawnSync('bash', [path.join(__dirname, 'dispatch-hetero.sh'), '--branch', cases[0].branch, '--prompt-file', briefPath, '--runner', 'cc-shim', '--model', MM.model, '--endpoint', 'minimax', '--base', 'HEAD', '--timeout', '5', '--scaffold-tier', 'off', '--no-verify-tip', '--source-repo', src, ...flags],
-      { cwd: examRepo, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_RUNTIME_DIR: rt, AUTOPILOT_CN_WORK_TIER: 'T0', AUTOPILOT_ACCOUNTS_DIR: path.join(root, 'accounts'), AUTOPILOT_DISPATCH_ROLE: 'engine-qualify', DISPATCH_QUIET: '1', FLEET_ADDRESS: 'testns/build/lane--claude', AUTOPILOT_ENDPOINT_MINIMAX_URL: MM.endpoint, AUTOPILOT_ENDPOINT_MINIMAX_TOKEN: 'synthetic-test-token' } });
+      { cwd: examRepo, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, XDG_RUNTIME_DIR: rt, AUTOPILOT_LOCAL_SANDBOX_PARENT: sandboxParent, AUTOPILOT_CN_WORK_TIER: 'T0', AUTOPILOT_ACCOUNTS_DIR: path.join(root, 'accounts'), AUTOPILOT_DISPATCH_ROLE: 'engine-qualify', DISPATCH_QUIET: '1', FLEET_ADDRESS: 'testns/build/lane--claude', AUTOPILOT_ENDPOINT_MINIMAX_URL: MM.endpoint, AUTOPILOT_ENDPOINT_MINIMAX_TOKEN: 'synthetic-test-token' } });
     return String(r.stdout) + String(r.stderr);
   };
   // reviewer finding: --exam from a real checkout (git repo without the exam marker) must not pass, even with a placeholder source.

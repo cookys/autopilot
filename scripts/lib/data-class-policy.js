@@ -33,6 +33,7 @@ const { BARRED_FAMILIES, localEndpoints } = require('./cn-model-dispatch-gate');
 const routingTable = require('./routing-table');
 const modelPool = require('./model-pool');
 const publishedLocal = require('./published-local');
+const examRecompute = require('./exam-repo-recompute');
 
 const POLICY_PATH = path.join(__dirname, 'data-class-policy.json');
 const LANES_PATH = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH || routingTable.ROUTING_TABLE_PATH;
@@ -554,6 +555,24 @@ function laneFromRepo(dir) {
 // operator of the dispatch host, not to the repository, so a rewrite there is out of this gate's reach.
 // Known limit (review neon g2, Low): a .git gitfile or symlink pointing into a pinned repository is trusted as that
 // repository; planting one needs local write access to the dispatch directory, which already outranks this gate.
+// Forging loose objects to pass the byte-exact recompute falls into the same class.
+
+// Exam recognition (Fleet-Task 01MAH82PRW68M4845QN8QNNDS3): with the administration seed in the
+// environment, the gate recomputes the expected exam repo from the seed and recognizes the
+// --repo-dir workdir only on a byte-exact match (and, when --placeholder-dir is given, the
+// placeholder source beside it). The seed is read only here, never logged, never in argv and
+// never in a reason string. Any mismatch, missing generator or error keeps the previous
+// verdict — an exam repo has no remote, so it stays private (fail-closed, no new allow flag).
+const EXAM_SEED_ENV = 'AUTOPILOT_EXAM_ADMIN_SEED';
+function examLaneIfRecognized(repoDir, promptFile, placeholderDir) {
+  const seed = String(process.env[EXAM_SEED_ENV] || '').trim();
+  if (!seed) return null;
+  try {
+    const rec = examRecompute.recognizeExamSource({ repoDir, promptFile, adminSeed: seed, placeholderDir });
+    if (rec && rec.ok) return { lane: examRecompute.EXAM_LANE, caseId: rec.caseId, commit: rec.commit, promptSha256: rec.promptSha256 };
+  } catch { /* recognition is best-effort in front of the fail-closed default */ }
+  return null;
+}
 
 function assertDataClass(engine, endpoint, cls, lane) {
   const v = (lane !== undefined && lane !== null && lane !== '')
@@ -586,16 +605,19 @@ function main(argv) {
   if (argv.length === 0 || argv[0] === '-h' || argv[0] === '--help') {
     process.stdout.write('usage: data-class-policy.js check --engine E [--model M] [--endpoint EP] --data-class NAME\n');
     process.stdout.write('       data-class-policy.js check-lane (--lane L | --prompt-file F) --engine E [--model M] [--endpoint EP]\n');
+    process.stdout.write('                                    [--repo-dir DIR] [--placeholder-dir DIR]\n');
+    process.stdout.write('       data-class-policy.js exam-base --repo-dir DIR --prompt-file F [--placeholder-dir DIR]\n');
     return argv.length === 0 ? 2 : 0;
   }
   const cmd = argv[0];
-  if (cmd !== 'check' && cmd !== 'check-lane') {
+  if (cmd !== 'check' && cmd !== 'check-lane' && cmd !== 'exam-base') {
     process.stderr.write(`data-class-policy: unknown command ${cmd}\n`);
     return 2;
   }
   let lane = '';
   let promptFile = '';
   let repoDir = '';
+  let placeholderDir = '';
   let engine = '';
   let model = '';
   let endpoint = '';
@@ -603,7 +625,7 @@ function main(argv) {
   let cls = '';
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--lane' || a === '--prompt-file' || a === '--repo-dir' || a === '--engine' || a === '--model' || a === '--endpoint' || a === '--runner' || a === '--data-class') {
+    if (a === '--lane' || a === '--prompt-file' || a === '--repo-dir' || a === '--placeholder-dir' || a === '--engine' || a === '--model' || a === '--endpoint' || a === '--runner' || a === '--data-class') {
       const v = take(argv, i);
       if (v === null) {
         process.stderr.write(`data-class-policy: missing ${a} value\n`);
@@ -613,6 +635,7 @@ function main(argv) {
       if (a === '--lane') lane = v;
       else if (a === '--prompt-file') promptFile = v;
       else if (a === '--repo-dir') repoDir = v;
+      else if (a === '--placeholder-dir') placeholderDir = v;
       else if (a === '--engine') engine = v;
       else if (a === '--model') model = v;
       else if (a === '--endpoint') endpoint = v;
@@ -623,13 +646,44 @@ function main(argv) {
       return 2;
     }
   }
+  if (cmd === 'exam-base') {
+    // Dispatch-time commit binding: recompute what the gate judged and hand the caller the
+    // expected root commit (line 1) plus the sha256 of the judged prompt bytes (line 2). The
+    // seed comes from the environment only; a failure prints a reason code and exits 3.
+    if (!repoDir || !promptFile) {
+      process.stderr.write('data-class-policy: exam-base needs --repo-dir and --prompt-file\n');
+      return 2;
+    }
+    const seed = String(process.env[EXAM_SEED_ENV] || '').trim();
+    if (!seed) {
+      process.stderr.write('data-class-policy: exam seed missing\n');
+      return 3;
+    }
+    let rec;
+    try {
+      rec = examRecompute.recognizeExamSource({ repoDir, promptFile, adminSeed: seed, placeholderDir });
+    } catch {
+      rec = { ok: false, reason: 'exam_recognition_error' };
+    }
+    if (!rec || !rec.ok) {
+      process.stderr.write(`data-class-policy: exam-base refused (${(rec && rec.reason) || 'exam_recognition_error'})\n`);
+      return 3;
+    }
+    process.stdout.write(`${rec.commit}\n${rec.promptSha256}\n`);
+    return 0;
+  }
   if (cmd === 'check-lane') {
     const briefLane = lane || (promptFile ? laneFromPromptFile(promptFile) : '');
     // With --repo-dir the repo-inferred lane (laneFromRepo) counts too: the stricter of the
     // brief Lane and the repo wins, and an uninferable repo (no remote, unknown remote) is
     // private — it must not be outvoted by an internal brief Lane. A --lane-only call keeps
-    // the old single-source behaviour.
-    const repoLane = repoDir ? laneFromRepo(repoDir) : undefined;
+    // the old single-source behaviour. The exam branch above may recognize the repo as the
+    // registered qualification-exam lane; anything unrecognized keeps the old verdict.
+    let repoLane = repoDir ? laneFromRepo(repoDir) : undefined;
+    if (repoDir) {
+      const recognized = examLaneIfRecognized(repoDir, promptFile, placeholderDir);
+      if (recognized) repoLane = recognized.lane;
+    }
     let effective = briefLane;
     let repoBlocked = false;
     let repoDataClass = '';

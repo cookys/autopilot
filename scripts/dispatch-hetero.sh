@@ -8719,6 +8719,19 @@ let raw=""; process.stdin.on("data",(d)=>{raw+=d;}).on("end",()=>{
   process.exit(0);
 });' 2>/dev/null
 }
+# Data-class lane gate repo evidence (Fleet-Task 01MAH82PRW68M4845QN8QNNDS3). EXAM=1 has already
+# required the cwd to be the synthetic exam repo, so the judged repo is $PWD itself and the
+# placeholder source is judged beside it (--placeholder-dir); every other route keeps the
+# source-repo/default form with no placeholder. The exam recognition recomputes the expected repo
+# from the seed, so this is evidence, not an allow flag. One exam repo is dispatched once; if a
+# re-dispatch is ever added, the second run's extra branch fails the recognition — expected.
+_dc_repo_args() {
+  _DC_REPO_ARGS=(--repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}")
+  if [ "$EXAM" -eq 1 ]; then
+    _DC_REPO_ARGS=(--repo-dir "$PWD")
+    if [ -n "${SOURCE_REPO:-}" ]; then _DC_REPO_ARGS+=(--placeholder-dir "$SOURCE_REPO"); fi
+  fi
+}
 local_busy_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
   [ -z "${PACE_ROLE:-}" ] || return 1
   case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
@@ -8796,7 +8809,8 @@ for (const r of (o && Array.isArray(o.rows) ? o.rows : [])) {
     if [ -z "$_fb_skip" ]; then
       _dc_ep="$_pep"
       if [ -z "$_dc_ep" ] && [ "$_pr" = "cc-shim" ]; then _dc_ep="$_pr"; fi
-      if ! _fb_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "$_pm" --runner "$_pr" ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)"; then
+      _dc_repo_args
+      if ! _fb_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" "${_DC_REPO_ARGS[@]}" --engine "$_pm" --runner "$_pr" ${_dc_ep:+--endpoint "$_dc_ep"} 2>&1 >/dev/null)"; then
         _fb_skip="data_class_refused"
       fi
     fi
@@ -8923,7 +8937,8 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
         _shed_gate_msg="$(node "$SELF_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_shed_runner" --model "$_shed_model" --endpoint "$_shed_endpoint" --cwd "$(pwd)" ${SOURCE_REPO:+--source-repo "$SOURCE_REPO"} --prompt-file "$PROMPT_FILE" 2>&1 >/dev/null)" && _shed_gate_rc=0 || _shed_gate_rc=$?
         if [ "$_shed_gate_rc" -ne 0 ]; then _shed_reason="${_shed_gate_msg:-cn_model_dispatch_gate_rc_${_shed_gate_rc}}"; fi
         if [ -z "$_shed_reason" ]; then
-          _shed_dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "${_shed_model:-$_shed_runner}" --runner "$_shed_runner" --endpoint "$_shed_endpoint" 2>&1 >/dev/null)" && _shed_dc_rc=0 || _shed_dc_rc=$?
+          _dc_repo_args
+          _shed_dc_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$PROMPT_FILE" "${_DC_REPO_ARGS[@]}" --engine "${_shed_model:-$_shed_runner}" --runner "$_shed_runner" --endpoint "$_shed_endpoint" 2>&1 >/dev/null)" && _shed_dc_rc=0 || _shed_dc_rc=$?
           if [ "$_shed_dc_rc" -ne 0 ]; then _shed_reason="${_shed_dc_msg:-data_class_rc_${_shed_dc_rc}}"; fi
         fi
       fi
@@ -9700,9 +9715,62 @@ fi
 # cc-shim without --endpoint still sends the prompt to ANTHROPIC_BASE_URL: judge it as an unknown endpoint (fail-closed).
 _dcg_ep="${ENDPOINT:-}"
 if [ -z "$_dcg_ep" ] && [ "$IS_CCSHIM" -eq 1 ]; then _dcg_ep="$RUNNER"; fi
-_dcg_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_gate_prompt" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "${MODEL:-$RUNNER}" --runner "$RUNNER" ${_dcg_ep:+--endpoint "$_dcg_ep"} 2>&1 >/dev/null)" \
+_dc_repo_args
+_dcg_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_gate_prompt" "${_DC_REPO_ARGS[@]}" --engine "${MODEL:-$RUNNER}" --runner "$RUNNER" ${_dcg_ep:+--endpoint "$_dcg_ep"} 2>&1 >/dev/null)" \
   || die_precondition "${_dcg_msg:-data-class-lane: refused (unknown)}"
-unset _dcg_msg _dcg_ep
+unset _dcg_msg
+
+# Exam commit binding (Fleet-Task 01MAH82PRW68M4845QN8QNNDS3): the gate above recognized this
+# workdir by recomputing the expected repo from the seed. Record what it bound to — the expected
+# root commit and the sha256 of the judged prompt bytes — then unset the seed BEFORE any runner
+# child can start (the worker env allowlist is explicit and would drop it anyway; this is the
+# belt). exam-base failing IS a recognition failure here: the seed is dropped and check-lane
+# re-judges without it, so a binding miss can no longer stand while the changed-after-judgment
+# defences at the BASE_SHA check below stay disarmed. The seed never enters argv, logs or the
+# error text.
+_exam_expected_commit=""
+_exam_expected_prompt_sha=""
+if [ -n "${AUTOPILOT_EXAM_ADMIN_SEED:-}" ]; then
+  # Exam identity holds only when the repo the gate just judged IS the repo the worktree is cut
+  # from: _DC_REPO_ARGS may name --source-repo while the worktree opens on the cwd repo, and an
+  # exam recognition earned over there must not smuggle the cwd repo's private files out.
+  _exam_wt_repo="$(git rev-parse --show-toplevel 2>/dev/null)" || _exam_wt_repo=""
+  _exam_judged_repo=""
+  for _exam_i in "${!_DC_REPO_ARGS[@]}"; do
+    if [ "${_DC_REPO_ARGS[_exam_i]}" = "--repo-dir" ]; then
+      _exam_judged_repo="${_DC_REPO_ARGS[_exam_i+1]:-}"
+      break
+    fi
+  done
+  _exam_identity=0
+  if [ -n "$_exam_judged_repo" ] && [ -n "$_exam_wt_repo" ]; then
+    _exam_judged_real="$(CDPATH= cd -- "$_exam_judged_repo" 2>/dev/null && pwd -P)" || _exam_judged_real=""
+    _exam_wt_real="$(CDPATH= cd -- "$_exam_wt_repo" 2>/dev/null && pwd -P)" || _exam_wt_real=""
+    { [ -n "$_exam_judged_real" ] && [ "$_exam_judged_real" = "$_exam_wt_real" ]; } && _exam_identity=1
+    unset _exam_judged_real _exam_wt_real
+  fi
+  unset _exam_i _exam_judged_repo _exam_wt_repo
+  _exam_base_out=""
+  if [ "$_exam_identity" -eq 1 ]; then
+    # Same repo args as the check-lane above — never a second opinion keyed off $EXAM.
+    _exam_base_out="$(node "$SELF_DIR/lib/data-class-policy.js" exam-base "${_DC_REPO_ARGS[@]}" --prompt-file "$_gate_prompt" 2>/dev/null)" || _exam_base_out=""
+  fi
+  if [ -n "$_exam_base_out" ]; then
+    _exam_expected_commit="$(printf '%s\n' "$_exam_base_out" | sed -n 1p)"
+    _exam_expected_prompt_sha="$(printf '%s\n' "$_exam_base_out" | sed -n 2p)"
+  else
+    # Binding failed or the judged repo is not the worktree source repo: drop the seed and
+    # re-judge with the identical args. An unremoted repo is private, so this refuses exactly
+    # what the seed alone was holding open; already-allowed engines keep their verdict.
+    unset AUTOPILOT_EXAM_ADMIN_SEED
+    _dcg_msg="$(node "$SELF_DIR/lib/data-class-policy.js" check-lane --prompt-file "$_gate_prompt" "${_DC_REPO_ARGS[@]}" --engine "${MODEL:-$RUNNER}" --runner "$RUNNER" ${_dcg_ep:+--endpoint "$_dcg_ep"} 2>&1 >/dev/null)" \
+      || die_precondition "${_dcg_msg:-data-class-lane: refused (unknown)}"
+    unset _dcg_msg
+  fi
+  unset _exam_base_out _exam_identity
+  unset AUTOPILOT_EXAM_ADMIN_SEED
+fi
+unset _dcg_ep
 
 if [ "${#SKILLS[@]}" -gt 0 ]; then
   for skill in "${SKILLS[@]}"; do
@@ -10439,6 +10507,32 @@ fi
 base_repo_git rev-parse --verify --quiet "$BASE" >/dev/null \
   || die_precondition "base ref not found: $BASE — hint: pass --base <ref> that exists in this repo (git branch -a), or create develop; the repo has no origin/HEAD, main or master either"
 BASE_SHA="$(base_repo_git rev-parse "$BASE")"
+# Exam anti-swap lines (Fleet-Task 01MAH82PRW68M4845QN8QNNDS3). The worktree is cut from
+# BASE_SHA and the outgoing prompt is composed from PROMPT_FILE; the data-class gate judged a
+# specific root commit and specific prompt bytes. If either moved after the judgment, the
+# submitted tree would not be the bank's tree — refuse before the worktree or runner exists.
+if [ -n "${_exam_expected_commit:-}" ] && [ "$BASE_SHA" != "$_exam_expected_commit" ]; then
+  die_precondition "exam repo changed after the data-class check"
+fi
+if [ -n "${_exam_expected_prompt_sha:-}" ]; then
+  # Exam only: snapshot the prompt into this dispatch's private temp file FIRST, verify the copy
+  # against the judged sha, then point PROMPT_FILE at the copy — every later reader (prompt
+  # assembly, secret scan, the runner argv) sees the verified bytes, so a same-account writer
+  # cannot swap content between this check and the engine argv. Non-exam dispatches keep reading
+  # the caller's file directly, byte-identical behaviour.
+  _exam_prompt_copy="$(mktemp -t 'dispatch-hetero-exam-prompt-XX''XX''XX')" \
+    || die_precondition "exam prompt snapshot failed"
+  { cp -- "$PROMPT_FILE" "$_exam_prompt_copy" && chmod 600 -- "$_exam_prompt_copy"; } \
+    || die_precondition "exam prompt snapshot failed"
+  _exam_prompt_sha_now="$(sha256sum -- "$_exam_prompt_copy" 2>/dev/null | awk 'NR==1 { print $1 }')"
+  [ "$_exam_prompt_sha_now" = "$_exam_expected_prompt_sha" ] \
+    || die_precondition "exam prompt changed after the data-class check"
+  unset _exam_prompt_sha_now
+  PROMPT_FILE="$_exam_prompt_copy"
+  unset _exam_prompt_copy
+fi
+# The exam repo is dispatched once; the recognition above pins the root commit, so a re-dispatch
+# of the same repo (a second branch) would be refused — see _dc_repo_args. Expected behaviour.
 
 # Lane hook: resolve the receipt path now that the run identity is final (DISPATCH_RUN_ID is set
 # above; LANE_ATTEMPT_ID/--lane-runs were validated after the arg loop). Empty = no hook flags.

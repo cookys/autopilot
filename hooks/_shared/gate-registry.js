@@ -96,6 +96,122 @@ function validDay(day) {
   return /^\d{4}-\d\d-\d\d$/.test(day) && new Date(day).toISOString().slice(0, 10) === day;
 }
 
+// --- note: record one gate decision from a bash script with no hook of its own ---
+// `node hooks/_shared/gate-registry.js note <id> <block|allow> [--reason <text>]`
+// Writes exactly the same gate-events.jsonl row a hook writes (via recordGate):
+// block -> result 'deny' (what gate-prune counts as a block), allow -> 'allow'.
+// The reason is masked with the shared maskSecrets and truncated before it is
+// hashed into the row's digest; it is never stored in plaintext. stdin is
+// never read and no marker file is involved.
+const NOTE_RESULTS = { block: 'deny', allow: 'allow' };
+const NOTE_REASON_MAX = 200;
+
+function registryIds(dir = path.dirname(__dirname)) {
+  const file = path.join(dir, 'gates-registry.tsv');
+  const data = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean);
+  const header = parseHeader(data.shift());
+  const at = header.indexOf('id');
+  const ids = new Set();
+  for (const line of data) {
+    const id = line.split('\t')[at];
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
+function noteEnvStr(env, key) {
+  const v = env ? env[key] : process.env[key];
+  return typeof v === 'string' && v.trim() ? v.trim() : null;
+}
+
+// Same target resolution as recordGate's (hook-log.js), so a write check here
+// looks at the file recordGate actually appends to.
+function gateEventsTarget(env = process.env) {
+  const override = noteEnvStr(env, 'AUTOPILOT_GATE_EVENTS');
+  if (override && override.toLowerCase() === 'off') return null;
+  if (override) return override;
+  const state = noteEnvStr(env, 'XDG_STATE_HOME') || path.join(noteEnvStr(env, 'HOME') || os.homedir(), '.local', 'state');
+  return path.join(state, 'autopilot', 'gate-events.jsonl');
+}
+
+function fileSize(file) {
+  try { return fs.statSync(file).isFile() ? fs.statSync(file).size : 0; } catch { return 0; }
+}
+
+function lastLineMatches(file, gate, result) {
+  try {
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    const last = JSON.parse(lines[lines.length - 1]);
+    return last && last.gate === gate && last.result === result;
+  } catch { return false; }
+}
+
+function note(id, result, reason, env = process.env) {
+  if (!id) { process.stderr.write('note: missing gate id\n'); return 2; }
+  if (!Object.prototype.hasOwnProperty.call(NOTE_RESULTS, result)) {
+    process.stderr.write(`note: result must be block or allow, got "${result}"\n`); return 2;
+  }
+  let ids;
+  try { ids = registryIds(); } catch (e) {
+    process.stderr.write(`note: cannot read gates-registry.tsv: ${e && e.message}\n`); return 2;
+  }
+  if (!ids.has(id)) {
+    process.stderr.write(`note: gate "${id}" is not in gates-registry.tsv\n`); return 2;
+  }
+  let raw = '';
+  if (reason) {
+    let maskSecrets;
+    // ../../scripts from hooks/_shared in the real repo; ../scripts when a
+    // sandbox keeps the scripts tree one level below the copied _shared.
+    for (const rel of ['../../scripts/lib/mask-secrets', '../scripts/lib/mask-secrets']) {
+      try { maskSecrets = require(rel).maskSecrets; break; } catch { /* try next location */ }
+    }
+    if (!maskSecrets) { process.stderr.write('note: masking helper unavailable, not recording\n'); return 1; }
+    raw = JSON.stringify({ tool_input: maskSecrets(reason).slice(0, NOTE_REASON_MAX) });
+  }
+  const target = gateEventsTarget(env);
+  if (!target) { process.stderr.write('note: AUTOPILOT_GATE_EVENTS is off, not recording\n'); return 1; }
+  const before = fileSize(target);
+  recordGate(id, NOTE_RESULTS[result], 0, raw, env);
+  // recordGate swallows write errors; verify the row landed (size grew, or the
+  // file rotated and our row is the new last line) before claiming success.
+  if (fileSize(target) > before || lastLineMatches(target, id, NOTE_RESULTS[result])) return 0;
+  process.stderr.write(`note: warning: could not write gate event for "${id}"\n`);
+  return 1;
+}
+
+function noteHelp() {
+  return [
+    'usage: node hooks/_shared/gate-registry.js note <gate-id> <block|allow> [--reason <text>]',
+    '',
+    'Record one gate decision into gate-events.jsonl for gates with no hook of',
+    'their own (bash scripts in other repos). block counts as a true block in',
+    'gate-prune; allow does not. The id must be listed in hooks/gates-registry.tsv.',
+    '',
+    'bash example:',
+    '  if ! check_something; then',
+    '    node "$PLUGIN_ROOT/hooks/_shared/gate-registry.js" note my-gate block --reason "blocked by policy" || true',
+    '    exit 1',
+    '  fi',
+    '  node "$PLUGIN_ROOT/hooks/_shared/gate-registry.js" note my-gate allow || true',
+    '',
+  ].join('\n');
+}
+
+function noteCli(argv) {
+  if (argv[0] === '--help' || argv[0] === '-h') { process.stdout.write(noteHelp()); return 0; }
+  const [id, result, ...rest] = argv;
+  let reason = '';
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--reason') {
+      if (i + 1 >= rest.length) { process.stderr.write('note: --reason needs a value\n'); return 2; }
+      reason = rest[++i];
+    } else if (rest[i] === '--help' || rest[i] === '-h') { process.stdout.write(noteHelp()); return 0; }
+    else { process.stderr.write(`note: unknown argument: ${rest[i]}\n`); return 2; }
+  }
+  return note(id, result, reason);
+}
+
 // --- class-gate renewals (gate-renewals.tsv) ---
 // The three depth0-delegate-gate rule classes (hooks/depth0-delegate-gate.js) expire independently;
 // a renewal row `<class-id>\t<YYYY-MM-DD>` extends that class's registry expires. The file lives
@@ -136,6 +252,7 @@ module.exports = { registry, register, renewalsFile, readRenewals, effectiveExpi
 
 // The shell owns stdin until a skip is certain. Only the terminal native stage logs.
 if (require.main === module) {
+  if (process.argv[2] === 'note') process.exit(noteCli(process.argv.slice(3)));
   if (process.argv[2] === 'register-locked') {
     try {
       const result = registerLocked(...process.argv.slice(3));

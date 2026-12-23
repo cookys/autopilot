@@ -1005,7 +1005,7 @@ EOF
   timeout 10 rm -f "$IGNORE_STOP_MARKER"
   local start_us end_us elapsed_us delta_us delta_sign delta_abs
   start_us="$(now_us)"
-  PATH="$ignore_bin:$PATH" DISPATCH_TIMEOUT_SECS=60 run_dispatch "$SCRIPT" feat/relay-ignore-stop
+  PATH="$ignore_bin:$PATH" IGNORE_STOP_HOLD_PARENT_WATCH=1 DISPATCH_TIMEOUT_SECS=60 run_dispatch "$SCRIPT" feat/relay-ignore-stop
   end_us="$(now_us)"
   elapsed_us=$((end_us - start_us))
   delta_us=$((elapsed_us - base_us))
@@ -1034,10 +1034,30 @@ EOF
   else
     fail "ignore-stop relay never received a stop signal"
   fi
-  local run_id state
+  local run_id state pos_pid pos_cmd _w _st
   run_id="$(run_id_of "$LAST_JSON")"
   state="$(state_file_of_run "$run_id")"
+  pos_pid="$(state_has_pid "$state" || true)"
   assert_relay_gone_for_state "$state" "ignore-stop end"
+  if [ -n "$pos_pid" ]; then
+    pos_cmd=""
+    if [ -r "/proc/$pos_pid/cmdline" ]; then
+      pos_cmd="$(timeout 10 tr '\0' ' ' < "/proc/$pos_pid/cmdline" 2>/dev/null || true)"
+    fi
+    case "$pos_cmd" in
+      *no-redirect-relay.js*"--state $state"*|*no-redirect-relay.js*"--state $state "*)
+        timeout 10 kill -KILL "$pos_pid" 2>/dev/null || true
+        for _w in $(seq 1 50); do
+          _st="$(timeout 10 awk '{ sub(/^.*\) /,""); print $1 }' "/proc/$pos_pid/stat" 2>/dev/null || true)"
+          case "$_st" in ""|Z|X|x) break ;; esac
+          sleep 0.1
+        done
+        ;;
+      *)
+        fail "ignore-stop end: pid $pos_pid cmdline did not match relay ($pos_cmd)"
+        ;;
+    esac
+  fi
 
   local mut_tree="$dir/mut-tree" mut_sed_rc=0
   make_pre_tree "$mut_tree"
@@ -1076,7 +1096,7 @@ EOF
       *no-redirect-relay.js*"--state $mut_state"*|*no-redirect-relay.js*"--state $mut_state "*)
         timeout 10 kill -KILL "$mut_pid" 2>/dev/null || true
         for _w in $(seq 1 50); do
-          _st="$(timeout 10 awk '{ s=$0; sub(/^.*\) /,"",s); print $1 }' "/proc/$mut_pid/stat" 2>/dev/null || true)"
+          _st="$(timeout 10 awk '{ sub(/^.*\) /,""); print $1 }' "/proc/$mut_pid/stat" 2>/dev/null || true)"
           case "$_st" in ""|Z|X|x) break ;; esac
           sleep 0.1
         done

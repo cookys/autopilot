@@ -32,14 +32,16 @@
 #     rounds 2 and 3 see the earlier dispatches as running;
 #   - the fail scenario: the candidate-free seat's only work is one ticket whose ticket-run stub
 #     fails every run with the same reason. dispatch-refill records each failure in
-#     <state>/refill-sweep-failures.jsonl and, after 2 identical reasons, skips the ticket with
-#     stuck_repeat_failure — four rounds, at most 2 attempts.
+#     <state>/refill-sweep-failures.jsonl; a version that has failed once confirmed stays
+#     settled, so the sweep skips the ticket with reason=settled — four rounds, at most
+#     1 attempt.
 #
 # VERDICT JSON (stdout, last line):
 #   {"seats":N,"rounds":3,"dispatch_total":n,"max_dispatch_per_task":m,
-#    "duplicate_dispatches":d,"fail_scenario":{"attempts":a,"stopped_after":s,"stuck_reason":"..."},
+#    "duplicate_dispatches":d,"fail_scenario":{"attempts":a,"stopped_after":s,"settled_rounds":k},
 #    "verdict":"PASS"|"FAIL"}
-#   PASS requires normal dispatches, no duplicates, 1–2 fail attempts, and an observed stuck skip.
+#   PASS requires normal dispatches, no duplicates, exactly 1 fail attempt, and a settled
+#   skip observed in every later round.
 #
 # Rules: never reads credentials; never calls the real fleet; every external command carries a
 # timeout. The real scripts/refill-sweep.sh and scripts/dispatch-refill.sh run unmodified.
@@ -408,10 +410,12 @@ for round in $(seq 1 "$ROUNDS"); do
 done
 
 # ---- 9. the consecutive-failure scenario: four more rounds on the fail ticket's owner seat ---------------------------
-# The fail ticket's run fails identically every attempt; dispatch-refill's failure history (2
-# identical reasons -> stuck_repeat_failure skip) must cap the attempts at 2. Only the fail
-# ticket's failed wrapper has finished before the window (other runs stay in flight): the owner seat re-attempts the fail ticket each round until the history
-# marks it stuck — the attempt count is what the verdict checks.
+# The fail ticket's run fails identically every attempt; the version settles on the first
+# confirmed failure, so the sweep's settled check must cap the attempts at 1 and skip the
+# ticket with reason=settled in every later round. Only the fail ticket's failed wrapper has
+# finished before the window (other runs stay in flight): the owner seat would re-attempt the
+# fail ticket each round until the settled check marks it — the attempt count and the settled
+# skips are what the verdict checks.
 FAIL_OWNER_MEMBER=""
 for row in "${SEAT_ROWS[@]}"; do
   IFS=$'\t' read -r seat member ncand cand_ids <<< "$row"
@@ -442,9 +446,9 @@ node -e '
   const parse = (l) => { const p = l.trim().split(/\s+/); return { seat: p[0] || "", task: p[1] || "", outcome: p[2] || "ok" }; };
   const dispatches = lines.map(parse);
   // A duplicate is a SUCCESSFUL dispatch of a task beyond its first success: a run that FAILED
-  // releases its digest lock, and a bounded retry (stuck_repeat_failure caps it at 2 attempts)
-  // is the designed behavior, not the flood. The flood re-dispatched tickets that were already
-  // RUNNING (successful dispatches) — those are what duplicate_dispatches counts.
+  // releases its digest lock, and a bounded retry is the designed behavior, not the flood. The
+  // flood re-dispatched tickets that were already RUNNING (successful dispatches) — those are
+  // what duplicate_dispatches counts.
   const okPerTask = new Map();
   for (const d of dispatches) if (d.outcome === "ok") okPerTask.set(d.task, (okPerTask.get(d.task) || 0) + 1);
   let maxOk = 0;
@@ -455,28 +459,33 @@ node -e '
   for (const d of dispatches) perTask.set(d.task, (perTask.get(d.task) || 0) + 1);
   let maxDispatch = 0;
   for (const n of perTask.values()) if (n > maxDispatch) maxDispatch = n;
-  // Count the fail ticket from its first attempt; read the observed skip separately.
-  const failures = [];
+  const failAttempts = dispatches.filter((d) => d.task === failTask).length;
+  // The settled skips come from the sweep reasons list (sweep.jsonl), not from the
+  // dispatch stderr: the sweep settled check runs before dispatch-refill is called for
+  // the candidate, so `reason=settled` never reaches skips.log. Count the sweep rows that
+  // report the fail ticket as settled; every round after the first failure must show one.
+  let settledRounds = 0;
   try {
-    for (const line of fs.readFileSync(sandbox + "/state/refill-sweep-failures.jsonl", "utf8").split("\n")) {
+    for (const line of fs.readFileSync(sandbox + "/sweep.jsonl", "utf8").split("\n")) {
       if (!line.trim()) continue;
-      try { failures.push(JSON.parse(line)); } catch {}
+      try {
+        const row = JSON.parse(line);
+        if (Array.isArray(row.reasons) && row.reasons.some((r) => r.id === failTask && r.reason === "settled")) settledRounds++;
+      } catch {}
     }
   } catch {}
-  const failFailures = failures.filter((f) => f.task === failTask && f.reason === "replay_precondition_failed");
-  const failAttempts = dispatches.filter((d) => d.task === failTask).length;
-  const skips = fs.readFileSync(sandbox + "/skips.log", "utf8").split("\n");
-  const prefix = "refill: skip task=" + failTask + " reason=";
-  const stuckReason = skips.filter((line) => line.startsWith(prefix)).map((line) => line.slice(prefix.length)).find((reason) => reason.startsWith("stuck_repeat_failure:")) || "";
-  const stoppedAfter = stuckReason ? failFailures.length : failAttempts;
-  const verdictPass = duplicates === 0 && okPerTask.size > 0 && failAttempts >= 1 && failAttempts <= 2 && stuckReason !== "";
+  const stoppedAfter = settledRounds > 0 ? failAttempts : 0;
+  // The fail window runs FAIL_ROUNDS rounds on the owner seat after the normal rounds: the
+  // first failure settles the version, so the three later rounds must each skip it settled
+  // (the first normal round also re-picks it while its failure is not yet recorded).
+  const verdictPass = duplicates === 0 && okPerTask.size > 0 && failAttempts === 1 && settledRounds >= 3;
   const out = {
     seats: fs.readFileSync(sandbox + "/seat-map.tsv", "utf8").split("\n").filter(Boolean).length,
     rounds: Number(rounds),
     dispatch_total: dispatches.length,
     max_dispatch_per_task: maxDispatch,
     duplicate_dispatches: duplicates,
-    fail_scenario: { attempts: failAttempts, stopped_after: stoppedAfter, stuck_reason: stuckReason },
+    fail_scenario: { attempts: failAttempts, stopped_after: stoppedAfter, settled_rounds: settledRounds },
     verdict: verdictPass ? "PASS" : "FAIL",
   };
   process.stdout.write(JSON.stringify(out) + "\n");

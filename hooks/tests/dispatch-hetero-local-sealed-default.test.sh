@@ -37,6 +37,9 @@ MARKER_EP="fake-endpoints-marker-$$"
 MARKER_REPO="other-repo-marker-$$"
 MARKER_FLEET="fake-fleet-marker-$$"
 CANARY="work-canary-$$"
+# 收合防護：下面幾處派工會直接讀工作樹裡的探針檔，派工帶明確保留租約
+# （--keep-worktree + owner/reason/until）才不會被做完即收合收走。
+KEEP_UNTIL="$(( $(date +%s) + 3600 ))"
 printf '%s\n' "$MARKER_HOME" > "$FAKE_HOME/.claude/$MARKER_HOME"
 printf '%s\n' "$MARKER_HOME" > "$FAKE_HOME/.claude/.credentials.json"
 printf '%s\n' "$MARKER_SSH" > "$FAKE_HOME/.ssh/id_fake"
@@ -463,7 +466,26 @@ compare_runner_argv agy agy-5.5 --agy-bin "$STUBBIN/agy"
 compare_runner_argv cursor grok-4.7-high --cursor-bin "$STUBBIN/cursor"
 compare_runner_argv opencode opencode-go/muse-spark-1.3-contributor --opencode-bin "$STUBBIN/opencode" --sandbox off
 # Remote cc-shim keeps the OLD mask live: a whole-root bind, no network isolation.
-if [ -n "$REAL_BWRAP" ]; then
+# Two usability probes decide the live cases below; a bwrap binary that cannot
+# start must SKIP loudly, not fail — same discipline the header comment promises
+# for the live section.
+#   BW_START_OK — bwrap can start at all; gates only the remote cc-shim old-mask
+#                 run, which needs no network namespace.
+#   BW_PROBE_OK — bwrap can start WITH --unshare-net; gates the live sealed
+#                 cases that require network isolation.
+BW_START_OK=0
+if bwrap --die-with-parent --unshare-pid \
+     --ro-bind / / --proc /proc --dev /dev --tmpfs /tmp \
+     --clearenv --setenv PATH /usr/bin:/bin -- true >/dev/null 2>&1; then
+  BW_START_OK=1
+fi
+BW_PROBE_OK=0
+if bwrap --die-with-parent --unshare-net --unshare-pid \
+     --ro-bind / / --proc /proc --dev /dev --tmpfs /tmp \
+     --clearenv --setenv PATH /usr/bin:/bin -- true >/dev/null 2>&1; then
+  BW_PROBE_OK=1
+fi
+if [ "$BW_START_OK" -eq 1 ]; then
   : > "$BWLOG"
   (cd "$SBX" && timeout 90 env \
       BWRAP_LOG="$BWLOG" PATH="$STUBBIN:$PATH" \
@@ -483,9 +505,7 @@ if [ -n "$REAL_BWRAP" ]; then
 fi
 
 # ── live sealed cases (need bwrap --unshare-net) ─────────────────────────────
-if [ -z "$REAL_BWRAP" ] || ! bwrap --die-with-parent --unshare-net --unshare-pid \
-     --ro-bind / / --proc /proc --dev /dev --tmpfs /tmp \
-     --clearenv --setenv PATH /usr/bin:/bin -- true >/dev/null 2>&1; then
+if [ "$BW_PROBE_OK" -eq 0 ]; then
   skip_case "live sealed-default dispatch cases: bwrap --unshare-net cannot start here"
   echo "沒有實際驗證隔離：全部實跑案例略過（SKIP $SKIP_COUNT 項）"
   finalize_test
@@ -502,6 +522,10 @@ let flakyDone = 0;
 const server = http.createServer((req, res) => {
   req.on('data', () => {});
   req.on('end', () => {
+    // x-lane recorder (argv[2] = UP_LOG): every request lands here with the lane
+    // header it actually carried, so the x-lane cases below assert what the fake
+    // endpoint received, not what the rail claimed to set.
+    fs.appendFileSync(process.argv[2], JSON.stringify({ url: req.url, lane: req.headers['x-lane'] || null }) + '\n');
     // Test-harness reset entry: the outage counter is one-shot per case, so the
     // runner resets it (fixed path, direct hit, never proxied) between cases.
     if (req.url === '/__test-reset-flaky') {
@@ -582,7 +606,9 @@ run_sealed_local() { # <tag> <outbox: 0|1> — fake claude probes its sealed wor
       PATH="$SEALED_STUB:$STUBBIN:$PATH" \
       "$SCRIPT" --no-verify-tip --runner local --model GLM-5.3-Flash --endpoint glm_local \
       --pin-reason "test fixture" --prompt-file "$PROMPT" --context-window off --branch "feat/sealed-$tag" \
-      --worktree-parent "$WTPARENT" ${extra[@]+"${extra[@]}"} >"$out" 2>"$err") || true
+      --worktree-parent "$WTPARENT" --keep-worktree --retain-owner lsealed-test \
+      --retain-reason test-reads-worktree --retain-until "$KEEP_UNTIL" \
+      ${extra[@]+"${extra[@]}"} >"$out" 2>"$err") || true
 }
 
 # Case 1+2: default (no --sandbox-root) — sealed world, markers invisible, net closed.
@@ -661,6 +687,80 @@ assert_eq "$(jget "$PIPELINE_JSON" sandbox.mode)" "bwrap" "pipeline argv runs th
 [ -s "$BWLOG" ] || fail "pipeline dispatch recorded no bwrap argv (stderr $(tail -c 300 "$TEST_WORK/sealed-pipeline.err" 2>/dev/null))"
 assert_eq "$(has_token "$BWLOG" --unshare-net)" "yes" "pipeline argv isolates the network"
 assert_eq "$(root_bind_present "$BWLOG")" "no" "pipeline argv has no whole-root bind"
+
+# ── x-lane through the sealed sandbox: the fake endpoint records what it got ──
+# Ported from dispatch-hetero-ccshim-usage.test.sh case11/case12, which can no
+# longer observe the header: a listed-endpoint cc-shim dispatch seals by default
+# and the sealed child cannot write outside. Here the fake claude turns
+# ANTHROPIC_CUSTOM_HEADERS into real HTTP headers on a request through the key
+# proxy — what the real CLI does — and the upstream above records the lane header
+# it actually received. The gateway bills by x-lane, so the assertion is
+# end-to-end at the endpoint, not the child's env alone.
+XLANE_STUB="$TEST_WORK/xlane-bin"
+mkdir -p "$XLANE_STUB"
+cat > "$XLANE_STUB/claude" <<'EOS'
+#!/usr/bin/env bash
+cat >/dev/null
+printf 'CUSTOM_HEADERS=%s\n' "${ANTHROPIC_CUSTOM_HEADERS-<unset>}" > xlane-probe.txt
+mkdir -p "${TMPDIR:-/tmp}/xlane"
+cat > "${TMPDIR:-/tmp}/xlane/send.js" <<'JS'
+const http = require('http');
+const base = new URL(process.env.ANTHROPIC_BASE_URL || 'http://127.0.0.1:1');
+const headers = { 'content-type': 'application/json' };
+if (process.env.ANTHROPIC_AUTH_TOKEN) headers['x-api-key'] = process.env.ANTHROPIC_AUTH_TOKEN;
+for (const line of (process.env.ANTHROPIC_CUSTOM_HEADERS || '').split('\n')) {
+  const i = line.indexOf(':');
+  if (i > 0) headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
+}
+const body = JSON.stringify({ probe: 'x-lane' });
+headers['content-length'] = Buffer.byteLength(body);
+const rq = http.request({ hostname: base.hostname, port: base.port || 80, path: '/v1/messages', method: 'POST', headers }, (rs) => { rs.resume(); rs.on('end', () => process.exit(0)); });
+rq.on('error', () => process.exit(3));
+rq.end(body);
+JS
+if node "${TMPDIR:-/tmp}/xlane/send.js" 2>>xlane-probe.txt; then echo SEND=ok >> xlane-probe.txt; else echo SEND=failed >> xlane-probe.txt; fi
+echo edited > answer.txt
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+EOS
+chmod +x "$XLANE_STUB/claude"
+
+run_sealed_xlane() { # <tag> <endpoint> <model> <lane> — one sealed cc-shim dispatch; sets XLANE_RC
+  local tag="$1" ep="$2" model="$3" lane="$4"
+  XLANE_RC=0
+  : > "$UP_LOG"
+  (cd "$SBX" && env -u AUTOPILOT_FLEET_TASK \
+      AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 \
+      AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://127.0.0.1:$HOST_PORT" \
+      AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="fake-qwen-local-token-$$" \
+      AUTOPILOT_ENDPOINT_LLMGW_URL="http://127.0.0.1:$HOST_PORT" \
+      ANTHROPIC_BASE_URL="http://127.0.0.1:$HOST_PORT" \
+      ANTHROPIC_AUTH_TOKEN="fake-xlane-$ep-token-$$" \
+      AUTOPILOT_LANE="$lane" \
+      BWRAP_LOG="$BWLOG" \
+      PATH="$XLANE_STUB:$STUBBIN:$PATH" \
+      "$SCRIPT" --no-verify-tip --runner cc-shim --model "$model" --endpoint "$ep" \
+      --pin-reason "test fixture" --prompt-file "$PROMPT" --context-window off \
+      --branch "feat/sealed-xlane-$tag" --worktree-parent "$WTPARENT" \
+      --keep-worktree --retain-owner lsealed-test \
+      --retain-reason test-reads-worktree --retain-until "$KEEP_UNTIL" \
+      >"$TEST_WORK/xlane-$tag.out" 2>"$TEST_WORK/xlane-$tag.err") || XLANE_RC=$?
+}
+
+xlane_case() { # <tag> <endpoint> <model> <lane> — dispatch + exit 0/committed/sealed + the header
+  local tag="$1" ep="$2" lane="$4"
+  run_sealed_xlane "$@"
+  assert_eq "$XLANE_RC" "0" "x-lane $ep dispatch exits 0 (stderr $(tail -c 300 "$TEST_WORK/xlane-$tag.err" 2>/dev/null))"
+  result_json "$TEST_WORK/xlane-$tag.out" > "$TEST_WORK/xlane-$tag.json"
+  assert_eq "$(jget "$TEST_WORK/xlane-$tag.json" status)" "committed" "x-lane $ep dispatch commits (stderr $(tail -c 300 "$TEST_WORK/xlane-$tag.err" 2>/dev/null))"
+  assert_eq "$(jget "$TEST_WORK/xlane-$tag.json" sandbox.mode)" "bwrap" "x-lane $ep dispatch runs the sealed sandbox"
+  assert_contains "$(cat "$UP_LOG" 2>/dev/null)" "\"lane\":\"$lane\"" "x-lane $ep: the fake endpoint received x-lane: $lane"
+  assert_contains "$(cat "$(jget "$TEST_WORK/xlane-$tag.json" worktree)/xlane-probe.txt" 2>/dev/null)" "CUSTOM_HEADERS=x-lane: $lane" "x-lane $ep: the child env carried x-lane: $lane"
+}
+
+# qwen_local: lane value from AUTOPILOT_LANE (the registry carries no headers.x-lane).
+xlane_case qwen qwen_local qwen-local cc-shim-lane
+# llmgw: same fallback — the gpu-eval exam lane is set by engine-qualify, not here.
+xlane_case llmgw llmgw glimmer-1.5 cc-lane-overridden
 
 # ── background mode (--ledger/--run-id/--stage): the detached child seals too ─
 # The child sources its functions from the state file, so the seal's endpoint
@@ -748,7 +848,9 @@ run_retry_case() { # <tag> <extra args...>
       PATH="$RETRY_STUB:$STUBBIN:$PATH" \
       "$SCRIPT" --no-verify-tip --runner local --model GLM-5.3-Flash --endpoint glm_local \
       --pin-reason "test fixture" --prompt-file "$PROMPT" --context-window off --branch "feat/sealed-retry-$tag" \
-      --worktree-parent "$WTPARENT" "$@" >"$TEST_WORK/sealed-retry-$tag.out" 2>"$TEST_WORK/sealed-retry-$tag.err") || true
+      --worktree-parent "$WTPARENT" --keep-worktree --retain-owner lsealed-test \
+      --retain-reason test-reads-worktree --retain-until "$KEEP_UNTIL" \
+      "$@" >"$TEST_WORK/sealed-retry-$tag.out" 2>"$TEST_WORK/sealed-retry-$tag.err") || true
   result_json "$TEST_WORK/sealed-retry-$tag.out"
 }
 RETRY_JSON="$(run_retry_case default)"
@@ -813,7 +915,9 @@ fi
     PATH="$TOOL_STUB:$STUBBIN:$PATH" \
     "$SCRIPT" --no-verify-tip --runner local --model GLM-5.3-Flash --endpoint glm_local \
     --pin-reason "test fixture" --prompt-file "$PROMPT" --context-window off --branch "feat/sealed-toolchain" \
-    --worktree-parent "$WTPARENT" >"$TEST_WORK/sealed-tool.out" 2>"$TEST_WORK/sealed-tool.err") || true
+    --worktree-parent "$WTPARENT" --keep-worktree --retain-owner lsealed-test \
+    --retain-reason test-reads-worktree --retain-until "$KEEP_UNTIL" \
+    >"$TEST_WORK/sealed-tool.out" 2>"$TEST_WORK/sealed-tool.err") || true
 TOOL_JSON="$TEST_WORK/sealed-tool.json"
 result_json "$TEST_WORK/sealed-tool.out" > "$TOOL_JSON"
 TOOL_WT="$(node -e 'try{const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").filter(Boolean).pop());process.stdout.write(o.worktree||"")}catch{}' "$TOOL_JSON")"

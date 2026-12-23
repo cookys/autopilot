@@ -5,7 +5,8 @@
 // enough for project-record.js, lib/hippo.js and check-backlog-entries.js to exercise
 // them: records carry id, kind, type, title, status, tags, body, actor (the writer:
 // HIPPO_ACTOR when set, else the repo's git user.name, like the real hippo), provenance and
-// the `key:<16 hex>` tag that makes execute() idempotent. Supported: --version, check,
+// the `key:<16 hex>` tag that makes execute() idempotent. decision-ledger-mirror.test.sh runs against
+// it too (no real hippo needed); `list --tag` filters by any tag, like the real binary. Supported: --version, check,
 // init, new, list, show, related, link, close, edit, set. All output is one
 // hippo/1 JSON document on stdout, so a missing flag means "not implemented".
 const fs = require('fs');
@@ -108,7 +109,7 @@ if (cmd === 'new') {
 if (cmd === 'list') {
   const { f } = parseFlags(rest.slice(1));
   let recs = s.records.slice();
-  if (typeof f.tag === 'string' && f.tag.startsWith('key:')) recs = recs.filter((r) => (r.tags || []).includes(f.tag));
+  if (typeof f.tag === 'string') recs = recs.filter((r) => (r.tags || []).includes(f.tag));
   const limit = Number(f.limit || 50);
   ok({ records: recs.slice(0, limit), total: recs.length });
   process.exit(0);

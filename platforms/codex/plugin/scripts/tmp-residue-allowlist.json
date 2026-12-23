@@ -285,6 +285,11 @@
    "reason": "Bare mktemp -d; removed by cleanup() (EXIT trap) and explicitly after use."
   },
   {
+   "file": "scripts/dispatch-author.sh",
+   "match": "local _local_tmux_uid_dir",
+   "reason": "References an existing host tmux directory only to mask it as empty inside the sandbox; it creates nothing."
+  },
+  {
    "file": "scripts/lib/worktree-intent.sh",
    "match": "$dir/${run}.XXXXXX.tmp",
    "reason": "Template inside the git common dir's creation-ledger directory, not under the temp root."

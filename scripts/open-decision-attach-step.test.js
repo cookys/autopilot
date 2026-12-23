@@ -37,6 +37,9 @@ function scratch(role = 'solo') {
     HOME: home,
     AUTOPILOT_RUNS_WATCH_AUTOSTART: '0',
     AUTOPILOT_CARD_NOTIFY: 'off',
+    // Withdrawals claim on the hub first; point fleet at a nonexistent binary so these
+    // tests stay hermetic on hosts with a real fleet (the withdraw tests use their own stub).
+    AUTOPILOT_FLEET_BIN: path.join(home, 'no-fleet'),
   };
   delete env.AUTOPILOT_SESSION_ID;
   delete env.CLAUDE_CODE_SESSION_ID;
@@ -404,3 +407,159 @@ test('negative controls: step rejects --option, invalid --kind exits 7, empty or
     s.cleanup();
   }
 });
+
+// --- close --withdraw notifies the hub first (fleet decision claim <id> --withdraw) ---
+// Stub fleet: --help lists `fleet decision` unless NO_DECISION; `decision claim --withdraw` is driven
+// by $WITHDRAW_MODE (ok / console / unknown / closed / down / oldfleet / probe_error / banner), every
+// call is appended to $CALL_LOG so "which flag went out" is observable.
+const WITHDRAW_STUB = `#!/usr/bin/env node
+const fs = require('fs');
+const a = process.argv.slice(2);
+fs.appendFileSync(process.env.CALL_LOG, a.join(' ') + '\\n');
+const mode = () => process.env.WITHDRAW_MODE || 'ok';
+if (a[0] === '--help') {
+  if (mode() === 'probe_error') process.exit(2);
+  if (mode() === 'banner') { process.stdout.write('fleet - courier CLI\\ninitialization failed\\n'); process.exit(1); }
+  process.stdout.write('fleet - courier CLI\\n\\nUSAGE:\\n  fleet send x\\n' + (process.env.NO_DECISION ? '' : '  fleet decision claim|verify <card_id>\\n'));
+  process.exit(1);
+}
+if (a[0] === 'decision' && a[1] === 'claim' && a.includes('--withdraw')) {
+  const m = mode();
+  if (m === 'ok') { process.stdout.write(JSON.stringify({ outcome: 'withdrawn', card_id: a[2] }) + '\\n'); process.exit(0); }
+  if (m === 'console') { process.stdout.write(JSON.stringify({ outcome: 'already_answered', card_id: a[2], answer_id: 'CONSOLE0000000000000000000A', option: 'B' }) + '\\n'); process.exit(3); }
+  if (m === 'unknown') process.exit(4);
+  if (m === 'closed') process.exit(10);
+  if (m === 'down') process.exit(9);
+  if (m === 'oldfleet') process.exit(2);
+  process.exit(1);
+}
+if (a[0] === 'decision' && a[1] === 'claim') { // the --option path: claim it, like fleet does
+  process.stdout.write(JSON.stringify({ outcome: 'claimed', card_id: a[2], answer_id: 'A0000000000000000000000000' }) + '\\n');
+  process.exit(0);
+}
+process.exit(1);
+`;
+
+function withdrawScratch(t, mode) {
+  const s = scratch('pm');
+  const bin = path.join(s.home, 'fleet');
+  fs.writeFileSync(bin, WITHDRAW_STUB, { mode: 0o755 });
+  const calls = path.join(s.home, 'fleet-calls');
+  // Point both fleet lookups at the stub, else a real fleet on PATH claims the card before the stub runs.
+  s.env.AUTOPILOT_FLEET_BIN = bin;
+  s.env.FLEET_BIN = bin;
+  s.env.CALL_LOG = calls;
+  s.env.WITHDRAW_MODE = mode;
+  s.env.AUTOPILOT_PROBE_CACHE = '0';
+  s.env.AUTOPILOT_CLAIM_RETRY_MS = '0';
+  s.env.AUTOPILOT_CLAIM_RETRIES = '3';
+  t.after(() => s.cleanup());
+  const sent = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '');
+  const open = () => {
+    const r = s.run(['open', '--category', 'goal', '--cwd', s.repo, '--executor', EXEC, '--not-authorized', 'irreversible',
+      '--title', '要改嗎', '--question', '撤回通知測試要改嗎？', '--option', '改::改', '--option', '不改::不改', '--recommendation', '改']);
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const closeWithdraw = (id) => s.run(['close', '--cwd', s.repo, '--id', id, '--withdraw', '改主意了', '--by', EXEC]);
+  const status = (id) => s.files().flatMap((d) => d.decisions).find((e) => e.id === id)?.status;
+  return { ...s, sent, open, closeWithdraw, status };
+}
+
+test('close --withdraw claims --withdraw on the hub before closing the local record', (t) => {
+  const s = withdrawScratch(t, 'ok');
+  const id = s.open();
+  const r = s.closeWithdraw(id);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(s.sent(), new RegExp(`decision claim ${id} --withdraw`));
+  assert.equal(s.status(id), 'closed');
+  const card = s.files().flatMap((d) => d.decisions).find((e) => e.id === id);
+  assert.equal(card.closed_via, 'withdrawn');
+  assert.equal(card.withdraw_reason, '改主意了');
+  assert.equal(card.withdrawn_by, EXEC);
+});
+
+test('close --withdraw with hub exit 3 prints the console answer and still closes locally', (t) => {
+  const s = withdrawScratch(t, 'console');
+  const id = s.open();
+  const r = s.closeWithdraw(id);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /already answered on the console/);
+  assert.match(r.stdout, /CONSOLE0000000000000000000A/);
+  assert.equal(s.status(id), 'closed');
+});
+
+test('close --withdraw with hub exit 4 (no such card) closes locally with a note', (t) => {
+  const s = withdrawScratch(t, 'unknown');
+  const id = s.open();
+  const r = s.closeWithdraw(id);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /hub has no such card/);
+  assert.equal(s.status(id), 'closed');
+});
+
+test('close --withdraw with hub exit 10 (already closed) closes locally', (t) => {
+  const s = withdrawScratch(t, 'closed');
+  const id = s.open();
+  const r = s.closeWithdraw(id);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(s.status(id), 'closed');
+});
+
+test('close --withdraw with hub exit 9 retried then exit 8, card stays open', (t) => {
+  const s = withdrawScratch(t, 'down');
+  const id = s.open();
+  const r = s.closeWithdraw(id);
+  assert.equal(r.status, 8, r.stderr);
+  assert.equal(s.status(id), 'open');
+  assert.equal(s.sent().match(new RegExp(`decision claim ${id} --withdraw`, 'g')).length, 3, 'exactly 3 attempts (bounded)');
+});
+
+test('close --withdraw with a fleet too old for --withdraw closes locally with a note', (t) => {
+  const s = withdrawScratch(t, 'oldfleet');
+  const id = s.open();
+  const r = s.closeWithdraw(id);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /does not know --withdraw/);
+  assert.equal(s.status(id), 'closed');
+});
+
+test('close --withdraw with no fleet decision closes locally with a note', (t) => {
+  const s = withdrawScratch(t, 'ok');
+  const id = s.open();
+  s.env.NO_DECISION = '1';
+  const r = s.closeWithdraw(id);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /no fleet decision on this host/);
+  assert.equal(s.status(id), 'closed');
+});
+
+test('close --withdraw with a missing fleet binary closes locally with a note', (t) => {
+  const s = withdrawScratch(t, 'ok');
+  const id = s.open();
+  s.env.AUTOPILOT_FLEET_BIN = path.join(s.home, 'no-such-fleet');
+  const r = s.closeWithdraw(id);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /no fleet decision on this host/);
+  assert.equal(s.status(id), 'closed');
+});
+
+test('close --withdraw with a failed probe closes locally with a note', (t) => {
+  const s = withdrawScratch(t, 'probe_error');
+  const id = s.open();
+  const r = s.closeWithdraw(id);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /closing the local record only, the hub card may still be open/);
+  assert.equal(s.status(id), 'closed');
+});
+
+test('close --option still claims without --withdraw and its behaviour is unchanged', (t) => {
+  const s = withdrawScratch(t, 'ok');
+  const id = s.open();
+  const r = s.run(['close', '--cwd', s.repo, '--id', id, '--option', '改']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(s.sent(), new RegExp(`decision claim ${id} --option 改`));
+  assert.doesNotMatch(s.sent(), /--withdraw/);
+  assert.equal(s.status(id), 'pending_dispatch'); // executor present: parked, not closed
+});
+

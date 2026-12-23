@@ -8,6 +8,8 @@
  *   claim(...)   `fleet decision claim <card_id> [--option L] [--free-text T]` (both together = an option plus a note; an old courier exits 2 on that, so claim retries once with the option only and returns note_dropped_by_courier:true + note; exit 0 after both flags with stdout free_text null is the same drop). Exit map (plan "CLI"):
  *                0 claimed (stdout JSON {answer_id, card_id, via, ...}; the same card + same answer again is idempotent: exit 0, same answer_id)
  *                3 already answered (stdout = the winning answer JSON) | 4 unknown card | 10 card closed | 9 courier unreachable.
+ *                With { withdraw: true } the call is `fleet decision claim <card_id> --withdraw` instead: exit 0 -> outcome 'withdrawn'
+ *                (no answer_id required), exit 2 (a fleet too old to know --withdraw) -> outcome 'unsupported_flag'; 3 / 4 / 10 / 9 map as above.
  *                Exit 9 is retried here, bounded (AUTOPILOT_CLAIM_RETRIES, default 3 attempts; AUTOPILOT_CLAIM_RETRY_MS, default 10000).
  *                Hooks must NOT call claim: they must not sleep or retry. Only the open-decision.js CLI does.
  *   verify(...)  `fleet decision verify <card_id> <answer_id> [--content-sha256 H]` — exit 0 and the stored answer on stdout ({outcome:"verified",...}), or 7.
@@ -91,12 +93,15 @@ const parseJson = (s) => { try { const v = JSON.parse(String(s).trim().split('\n
 
 function sleepMs(ms) { if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 
-// -> { outcome: 'claimed'|'already_answered'|'card_closed'|'unknown'|'unreachable'|'error', json, answer_id, attempts, detail }
-function claim(cardId, { option, freeText } = {}) {
+// -> { outcome: 'claimed'|'already_answered'|'card_closed'|'unknown'|'unreachable'|'error'|'withdrawn'|'unsupported_flag', json, answer_id, attempts, detail }
+function claim(cardId, { option, freeText, withdraw } = {}) {
   const has = (x) => typeof x === 'string' && x !== '';
   const args = ['decision', 'claim', cardId];
-  if (has(option)) args.push('--option', option);
-  if (has(freeText)) args.push('--free-text', freeText);
+  if (withdraw) args.push('--withdraw');
+  else {
+    if (has(option)) args.push('--option', option);
+    if (has(freeText)) args.push('--free-text', freeText);
+  }
   const attempts = Math.max(1, Number(process.env.AUTOPILOT_CLAIM_RETRIES) || 3);
   const delay = process.env.AUTOPILOT_CLAIM_RETRY_MS !== undefined ? Number(process.env.AUTOPILOT_CLAIM_RETRY_MS) : 10000;
   let r;
@@ -104,7 +109,7 @@ function claim(cardId, { option, freeText } = {}) {
   for (let i = 1; i <= attempts; i++) {
     r = run(args);
     // an old courier answers `--option` + `--free-text` together with exit 2 (usage): retry once with the option only and hand the note back to the caller
-    if (!noteDropped && r.status === 2 && has(option) && has(freeText)) {
+    if (!withdraw && !noteDropped && r.status === 2 && has(option) && has(freeText)) {
       noteDropped = true;
       args.splice(args.indexOf('--free-text'), 2);
       r = run(args);
@@ -115,6 +120,15 @@ function claim(cardId, { option, freeText } = {}) {
   }
   const json = parseJson(r.stdout);
   const base = { json, attempts: r.attempts, detail: (r.stderr || r.error || '').trim() };
+  if (withdraw) {
+    if (r.status === 0) return { ...base, outcome: 'withdrawn' };
+    if (r.status === 2) return { ...base, outcome: 'unsupported_flag', detail: base.detail || 'claim --withdraw exit 2 (fleet too old?)' };
+    if (r.status === 3) return { ...base, outcome: 'already_answered' };
+    if (r.status === 4) return { ...base, outcome: 'unknown' };
+    if (r.status === 10) return { ...base, outcome: 'card_closed' };
+    if (r.status === 9) return { ...base, outcome: 'unreachable' };
+    return { ...base, outcome: 'error', detail: base.detail || `claim --withdraw exit ${r.status}` };
+  }
   if (r.status === 0 && has(freeText) && (noteDropped || (has(option) && json && json.free_text === null))) { base.note_dropped_by_courier = true; base.note = freeText; }
   if (r.status === 0) return json && typeof json.answer_id === 'string' && json.answer_id
     ? { ...base, outcome: 'claimed', answer_id: json.answer_id }

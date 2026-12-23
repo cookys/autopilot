@@ -3042,3 +3042,76 @@ test('readgroup1224 MUTANT: removing the composed-group pass turns the wrapped p
     assert.notEqual(run(`find ${cfg} -name x | xargs cat`).stdout.trim(), '', 'mutant must still deny the unwrapped pipeline');
   } finally { fs.rmSync(mutantFile, { force: true }); }
 });
+
+// recurcap-1224: a script already judged in the same (cwd, dotglob) context at the same or a
+// shallower depth is not followed again; a SHALLOWER encounter is re-judged, because some
+// expansions (e.g. `bash -c`, expanded only at depth < 3) open up only on the shallower pass.
+test('a script that mentions itself in a braced usage string judges clean', () => {
+  fs.mkdirSync(path.join(cwd, 'deploy'), { recursive: true });
+  fs.writeFileSync(path.join(cwd, 'deploy', 'x.sh'), '{ echo "usage: deploy/x.sh <cmd>" >&2; exit 2; }\n');
+  allowed(call('Bash', { command: 'bash deploy/x.sh get' }));
+});
+
+test('two scripts mentioning each other judge clean', () => {
+  const dir = path.join(cwd, 'recur-twins'); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'ping.sh'), '{ echo "next: pong.sh" >&2; exit 2; }\n');
+  fs.writeFileSync(path.join(dir, 'pong.sh'), '{ echo "prev: ping.sh" >&2; exit 2; }\n');
+  allowed(call('Bash', { command: 'bash ping.sh 2>&1' }, {}, dir));
+});
+
+test('a self-referential script that also reads the config is still denied', () => {
+  const dir = path.join(cwd, 'recur-deny'); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'selfread.sh'), '{ echo "usage: selfread.sh" >&2; exit 2; }\ncat ~/.claude/settings.json\n');
+  denied(call('Bash', { command: 'bash selfread.sh 2>&1' }, {}, dir));
+  // Mutual pair: the config read sits in the second script, reached only through the mentions.
+  fs.writeFileSync(path.join(dir, 'mu1.sh'), '{ echo "see mu2.sh" >&2; exit 2; }\n');
+  fs.writeFileSync(path.join(dir, 'mu2.sh'), '{ echo "see mu1.sh" >&2; exit 2; }\ncat ~/.claude/settings.json\n');
+  denied(call('Bash', { command: 'bash mu1.sh 2>&1' }, {}, dir));
+});
+
+test('the same script re-mentioned after a cd is judged against the new directory', () => {
+  const dir = path.join(cwd, 'recur-cwd'); fs.mkdirSync(dir, { recursive: true });
+  const script = path.join(dir, 'rel.sh');
+  fs.writeFileSync(script, 'cat ./.claude/settings.json\n');
+  const clean = path.join(temp, 'recur-clean-cwd'); fs.mkdirSync(clean, { recursive: true });
+  // The relative read resolves outside every protected root from the clean directory.
+  allowed(call('Bash', { command: `bash ${script} 2>&1` }, {}, clean));
+  // a.sh mentions the script before and after a `cd`; the redirect pass is the only route to its
+  // body, so the visit key must carry the cwd and the second mention must be re-judged against it.
+  fs.writeFileSync(path.join(dir, 'a.sh'), `{ echo "see ${script}" >&2; }; cd ${home}; { echo "see ${script}" >&2; }\n`);
+  denied(call('Bash', { command: `bash ${path.join(dir, 'a.sh')} 2>&1` }, {}, dir));
+});
+
+test('a script first seen deep is re-judged shallow where bash -c still expands', () => {
+  const dir = path.join(cwd, 'recur-deep'); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'a.sh'), '{ echo "b.sh deep.sh" >&2; exit 2; }\n');
+  fs.writeFileSync(path.join(dir, 'b.sh'), '{ echo "deep.sh" >&2; exit 2; }\n');
+  fs.writeFileSync(path.join(dir, 'deep.sh'), "bash -c 'cat ~/.claude/settings.json'\n");
+  // a.sh → b.sh → deep.sh first reaches deep.sh at depth 3, where `bash -c` is no longer expanded
+  // (depth < 3) and the read stays invisible; the shallower mention from a.sh must re-judge it.
+  denied(call('Bash', { command: `bash ${dir}/a.sh 2>&1` }, {}, dir));
+});
+
+test('a script seen before dotglob was latched is re-judged after the latch', () => {
+  const dir = path.join(cwd, 'recur-dg'); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'dg.sh'), 'cat ~/*/settings.json\n');
+  fs.writeFileSync(path.join(dir, 'dgon.sh'), 'shopt -s dotglob\n');
+  // Measured current verdicts: the dotless glob stays short of the config dir without dotglob…
+  allowed(call('Bash', { command: `bash ${dir}/dg.sh 2>&1` }, {}, dir));
+  // …and once `shopt -s dotglob` in the second script latches cmdDotglob, the same script mention
+  // reaches the config dir. The visit key carries the latch, so the last mention is re-judged.
+  denied(call('Bash', { command: `bash ${dir}/dg.sh 2>&1; bash ${dir}/dgon.sh 2>&1; bash ${dir}/dg.sh 2>&1` }, {}, dir));
+});
+
+test('a 40-script mention mesh judges clean well within the deadline', () => {
+  const dir = path.join(cwd, 'recur-mesh'); fs.mkdirSync(dir, { recursive: true });
+  const names = [];
+  for (let i = 0; i < 40; i++) names.push(path.join(dir, `mesh${i}.sh`));
+  for (let i = 0; i < 40; i++) {
+    const others = names.filter((_, j) => j !== i).map((p) => path.basename(p)).join(' ');
+    fs.writeFileSync(names[i], `{ echo "${others}" >&2; exit 2; }\n`);
+  }
+  const t0 = Date.now();
+  allowed(call('Bash', { command: `bash ${dir}/mesh0.sh 2>&1` }, {}, dir));
+  assert.ok(Date.now() - t0 < 3000, `40-script mesh must judge within 3 s, took ${Date.now() - t0} ms`);
+});

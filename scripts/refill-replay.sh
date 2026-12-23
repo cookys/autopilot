@@ -217,7 +217,7 @@ case "\${1:-} \${2:-}" in
         for (const r of JSON.parse(fs.readFileSync(dir + "/" + f, "utf8"))) {
           if (r.task_id === id) {
             const member = f.replace(/^queue-/, "").replace(/\.json$/, "");
-            console.log(JSON.stringify({ title: r.title, body: "replay brief for " + id, assignee: { member } }));
+            console.log(JSON.stringify({ title: r.title, body: "replay brief for " + id, assignee: { member }, refill_ok: true, state: "open" }));
             process.exit(0);
           }
         }
@@ -237,6 +237,7 @@ case "\${1:-} \${2:-}" in
     q="\$(queue_for "\$seat")"
     if [ -n "\$q" ] && [ -r "\$q" ]; then cat "\$q"; else echo '[]'; fi ;;
   'task comment') exit 0 ;;
+  'task approvals') printf '%s\n' '{"approvals":[]}' ;;
   *) exit 1 ;;
 esac
 STUB
@@ -259,7 +260,7 @@ for row in "${SEAT_ROWS[@]}"; do
       for (const c of (r.candidates || [])) {
         if (seen.has(c.id)) continue;
         seen.add(c.id);
-        out.push({ task_id: c.id, state: "open", priority: "P3", title: String(c.title || "").slice(0, 120),
+        out.push({ task_id: c.id, state: "open", priority: "P3", title: String(c.title || "").slice(0, 120), refill_ok: true,
                    created_at: new Date(Date.parse("2026-12-13T00:00:00Z") + out.length * 1000).toISOString() });
       }
     }

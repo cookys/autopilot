@@ -106,7 +106,7 @@ case "$1 $2" in
   "peers --json") printf '[]\n' ;;
   "lock list") printf '[]\n' ;;
   "child live") printf '{"seats":[]}\n' ;;
-  "task show") printf '{"assignee":{"member":"alpha"}}\n' ;;
+  "task show") printf '{"assignee":{"member":"alpha"},"refill_ok":true}\n' ;;
   "task approvals") printf '{"approvals":[]}\n' ;;
   "tasks --assignee")
     seat="${3##*/}"
@@ -118,6 +118,11 @@ FLEET
 chmod +x "$FAKE/fleet"
 cat > "$FAKE/refill" <<'REFILL'
 #!/usr/bin/env bash
+# The sweep's admission round (--target --task) must answer admitted; the
+# detached --foreground run then stays alive as the executor under test.
+case " $* " in
+  *" --target "*) printf 'TARGET_ADMITTED=1\nTARGET_RESERVE_TOKEN=tok-d2\n'; exit 0 ;;
+esac
 task=""
 prev=""
 for a in "$@"; do

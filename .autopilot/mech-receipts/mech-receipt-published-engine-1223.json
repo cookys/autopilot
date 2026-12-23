@@ -1,0 +1,94 @@
+{
+  "plan": "autopilot:project/plans/2026-12-23-published-engine-1223.md@e08c18e57f4d306f7b9bdf65cd9d9a6125ecd18d#published-engine-1223",
+  "plan_base_sha": "e08c18e57f4d306f7b9bdf65cd9d9a6125ecd18d",
+  "trio_artifact": "trio-published-engine-1223.json",
+  "pm_ruling": "01MAGR7MPV81J5WDH39XYFGMMM",
+  "note": "PM ruling 01MAGR7MPV81J5WDH39XYFGMMM: one single-seat SHIP-AS-IS review (of 1e366d05b0f40bd467750f26775d126cdb2645ee) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "published-engine-1223",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "1e366d05b0f40bd467750f26775d126cdb2645ee",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=shared published-local judgment (scripts/lib/published-local.js), pool validation and cloud-collision filtering (scripts/lib/model-pool.js), dispatch gates (scripts/lib/cn-model-dispatch-gate.js, scripts/lib/data-class-policy.js, scripts/lib/supplier-preflight.js), health probes and 3xx handling (scripts/lib/local-impl-slot.js, scripts/lib/endpoint-probe.js), autocompact fallback (scripts/lib/local-autocompact.js), config/doc inventory updates, and the new end-to-end plus negative-control suite (hooks/tests/dispatch-hetero-published-engine.test.sh) alongside updated existing test fixtures; evidence=published-local enforces endpoint-column matching, canonical IPv4/IPv6 private-range checks rejecting 169.254/16, ::ffff: mapped forms, non-canonical spellings and hostnames, fail-closed handling of unparseable non-empty URLs across both resolver and host-override sources, loopback gating requiring AUTOPILOT_TEST_POOL_LOOPBACK=1 with non-real HOME and unconditionally blocking restricted families on loopback while allowing them on non-loopback private ranges, in-code endpoint preservation with isInCodePublishedLocalModel scoped to validated private/sandbox addresses, cloud_model_name/cloud_endpoint_label/secret_field row drops in model-pool, runner-gated unknown-family allowance with transcript refusal preserved in data-class-policy, x-lane header injection and 3xx non-follow rejection in both probes, and all required positive/negative/e2e assertions plus verified-identical platforms mirrors; conclusion=all frozen specification requirements and security invariants are satisfied with no concrete in-scope MUST-FIX defect remaining",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot--claude/dispatch-review-log-jkbuo3",
+      "error": null,
+      "usage": {
+        "total_tokens": 77749,
+        "input_tokens": 46091,
+        "output_tokens": 31658,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "0070941fd85e72cf039001747e4ef6d58102335aa99fcd11cbfe8fc6e58ff5dc",
+      "head_sha": "1e366d05b0f40bd467750f26775d126cdb2645ee",
+      "read_sha": "1e366d05b0f40bd467750f26775d126cdb2645ee"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/lib/cn-model-dispatch-gate.js",
+      "mode": "100644",
+      "before": "f06dbccbf252a7e81beb632b091cfd435a7b89d7",
+      "after": "899577db0478285ec4e622ca95b23d73dc5a2d87"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "d93196e0f8814b85494650d2a701b39af998aabb",
+      "after": "4bf77f92164d9d0dbb5160ae0243085fa2b28023"
+    },
+    {
+      "path": "scripts/lib/data-class-policy.js",
+      "mode": "100644",
+      "before": "4a30dda5d26d54f889971f24449599a4a980cf46",
+      "after": "434c44928038b577465c6a027aeb1f9d85e00c66"
+    },
+    {
+      "path": "scripts/lib/endpoint-probe.js",
+      "mode": "100755",
+      "before": "b4b914dd2d1576959e31ca273e7d45f1a1881ce0",
+      "after": "1847dd3bbed29e33b04a3360ecac60aca9488c10"
+    },
+    {
+      "path": "scripts/lib/local-autocompact.js",
+      "mode": "100644",
+      "before": "08a4536121a83c3540ff40da0e8729d36ae3b76a",
+      "after": "5b08070050bd2390b30f0410eec66996f578cd48"
+    },
+    {
+      "path": "scripts/lib/local-impl-slot.js",
+      "mode": "100644",
+      "before": "75dcb5424f5589f9d5ba4111226e0f5ad8f6e08f",
+      "after": "e197aa328fbed0aada481aff489fe0e536700027"
+    },
+    {
+      "path": "scripts/lib/model-pool.js",
+      "mode": "100644",
+      "before": "33849870ee6009ac64ff515a43ccbf916133d715",
+      "after": "b32192d277000250a0b1a634c7124546028e830b"
+    },
+    {
+      "path": "scripts/lib/published-local.js",
+      "mode": "100644",
+      "before": null,
+      "after": "67173463760a719729f24ecda918f29b53cffdee"
+    },
+    {
+      "path": "scripts/lib/supplier-preflight.js",
+      "mode": "100644",
+      "before": "995e893c99d1646d00311fb8dbeb58bbe1dcfdf7",
+      "after": "96eefc599e8847646bd2087f4a3d787ad57685d2"
+    }
+  ]
+}

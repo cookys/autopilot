@@ -11,7 +11,7 @@ const zlib = require('zlib');
 const { spawn } = require('child_process');
 
 const proxyJs = path.join(__dirname, 'exam-key-proxy.js');
-const REAL = 'SENTINEL-REAL-not-a-real-key-test';
+const REAL = 'fake-marker-proxy-test';
 let n = 0;
 const eq = (a, b, m) => { n += 1; assert.strictEqual(a, b, m); };
 const ok = (v, m) => { n += 1; assert.ok(v, m); };
@@ -204,6 +204,49 @@ async function main() {
   });
   const noneRc = await new Promise((resolve) => none.on('exit', resolve));
   eq(noneRc, 2, 'missing credential is exit 2');
+
+  // Anthropic service: never reads OPENCODE_API_KEY or the opencode login file
+  // derived from --home. Only an explicit --key-file, stdin, or --no-auth counts.
+  const anthropicUpstream = `http://127.0.0.1:${port}`;
+  const anthropicPre = (extra, args = []) => new Promise((resolve) => {
+    const c = spawn(process.execPath, [proxyJs, 'preflight', '--service', 'anthropic',
+      '--upstream', anthropicUpstream, ...args], {
+      env: isolatedEnv({ HOME: authHome, ...extra }),
+    });
+    c.on('exit', (code) => resolve(code));
+  });
+  eq(await anthropicPre({ OPENCODE_API_KEY: REAL }), 2, 'anthropic preflight ignores OPENCODE_API_KEY');
+  eq(await anthropicPre({}), 2, 'anthropic preflight ignores the opencode login file in --home');
+  const keyFile = path.join(dir, 'anthropic-key');
+  fs.writeFileSync(keyFile, REAL, { mode: 0o600 });
+  eq(await anthropicPre({}, ['--key-file', keyFile]), 0, 'anthropic preflight accepts an explicit key file');
+  eq(await anthropicPre({}, ['--no-auth']), 0, 'anthropic preflight accepts --no-auth');
+  const aSock = path.join(dir, 'a.sock');
+  const aFake = path.join(dir, 'a-fake');
+  const aChild = spawn(process.execPath, [proxyJs, 'serve', '--service', 'anthropic',
+    '--upstream', anthropicUpstream, '--socket', aSock, '--fake-out', aFake], {
+    env: isolatedEnv({ HOME: authHome, OPENCODE_API_KEY: REAL }), stdio: 'ignore',
+  });
+  const aExit = await Promise.race([
+    new Promise((resolve) => aChild.on('exit', (code, signal) => resolve({ code, signal }))),
+    sleep(1500).then(() => ({ code: null, signal: null })),
+  ]);
+  if (aExit.code === null) {
+    aChild.kill('SIGKILL');
+    await new Promise((resolve) => aChild.on('exit', resolve));
+  }
+  eq(aExit.code, 2, 'anthropic serve refuses OPENCODE_API_KEY as its key source');
+  eq(fs.existsSync(aSock), false, 'refused anthropic serve creates no socket');
+  const bSock = path.join(dir, 'b.sock');
+  const bFake = path.join(dir, 'b-fake');
+  const bChild = spawn(process.execPath, [proxyJs, 'serve', '--service', 'anthropic',
+    '--upstream', anthropicUpstream, '--socket', bSock, '--fake-out', bFake, '--key-file', keyFile], {
+    env: isolatedEnv({ HOME: authHome }), stdio: 'ignore',
+  });
+  for (let i = 0; i < 50 && !fs.existsSync(bSock); i += 1) await sleep(20);
+  ok(fs.existsSync(bSock), 'anthropic serve starts with an explicit key file');
+  bChild.kill('SIGTERM');
+  await new Promise((resolve) => bChild.on('exit', resolve));
 
   fs.writeFileSync(logPath, logs.join(''));
   const text = fs.readFileSync(logPath, 'utf8');

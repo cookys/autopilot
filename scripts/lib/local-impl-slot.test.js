@@ -592,7 +592,7 @@ function emptyPoolEnv(dir, env) {
   const docFile = path.join(dir, "pool-doc.json");
   fs.writeFileSync(docFile, JSON.stringify({
     schema: "fleet.model-pool/1", version: 1, generated_at: "2026-12-22T08:00:00Z",
-    roles: {}, engine_rules: [], local_engines: [],
+    roles: { implementer: { cloud: [], local: ['qwen4-a3b'] } }, engine_rules: [], local_engines: [],
     role_pools: { implementer: { cloud: [], local: [{ runner: "cc-shim", model: "qwen4-a3b", hint: "empty list" }] } },
   }));
   const fleet = path.join(dir, "fleet");

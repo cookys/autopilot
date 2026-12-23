@@ -248,6 +248,28 @@ trap 'refill_json_cleanup' EXIT
 # mktemp inside those subshells would leave REFILL_JSON_DIR empty here, skip
 # EXIT cleanup, and drop crash diagnostics written under the lost path.
 refill_json_ensure || { echo "refill-sweep: mktemp failed" >&2; exit 1; }
+# One `task show` read per ticket per sweep: the raw stdout and rc are cached by
+# ticket id here, shared by the digest census, queue eligibility and progress probe
+# (and across seats). A failed read is cached too, so `show_unreadable` stays decided
+# from the same answer.
+REFILL_TASK_SHOW_DIR="$REFILL_JSON_DIR/task-show"
+task_show_cached() { # <id> -> raw `task show` stdout; returns the cached fleet rc
+  local id="$1" out_file="" rc_file="" rc=0 out=""
+  mkdir -p "$REFILL_TASK_SHOW_DIR" 2>/dev/null || return 1
+  out_file="$REFILL_TASK_SHOW_DIR/$id.out"
+  rc_file="$REFILL_TASK_SHOW_DIR/$id.rc"
+  if [ -f "$rc_file" ]; then
+    rc="$(cat "$rc_file" 2>/dev/null)"
+    case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
+    cat "$out_file" 2>/dev/null || true
+    return "$rc"
+  fi
+  out="$(timeout 20 "$FLEET" task show "$id" --json 2>/dev/null)" || rc=$?
+  printf '%s' "$out" > "$out_file" 2>/dev/null || true
+  printf '%s' "$rc" > "$rc_file" 2>/dev/null || true
+  printf '%s' "$out"
+  return "$rc"
+}
 BOARD_JS="${REFILL_SWEEP_BOARD_JS:-$SELF_DIR/local-dispatch-board.js}"
 CHECK_MERGED_JS="${REFILL_SWEEP_CHECK_MERGED_JS:-$SELF_DIR/check-fleet-task-merged.js}"
 # The script a non-dry-run round starts, one detached process per candidate. Tests and
@@ -261,6 +283,7 @@ CLAIM_SH="${REFILL_SWEEP_CLAIM_SH:-$SELF_DIR/refill-claim.sh}"
 # (scripts/lib/dispatch-eligibility.js, Fleet-Task 01MAEPGTMH2X3VW7339X0SN4PX),
 # so one snapshot cannot be startable here and skipped there.
 REFILL_ELIGIBILITY_JS="${REFILL_SWEEP_ELIGIBILITY_JS:-$SELF_DIR/lib/dispatch-eligibility.js}"
+REFILL_OPTIN_JS="${REFILL_SWEEP_OPTIN_JS:-$SELF_DIR/lib/refill-optin.js}"
 REFILL_DEFAULTS_JSON="$SELF_DIR/lib/refill-defaults.json"
 RESIDENT=0
 [ "${REFILL_SWEEP_RESIDENT:-0}" = "1" ] && RESIDENT=1
@@ -1144,6 +1167,14 @@ lock_file="$state_dir/refill-sweep.lock"
 START_TIMEOUT_SECS=14400
 starts_log_dir="$state_dir/refill-sweep"
 starts_jsonl="$state_dir/refill-sweep-starts.jsonl"
+# Sweep-global census state, filled lazily by sweep_global_prepare() only after a
+# seat's prescan finds a marked ticket (no-marked rounds never scan locks/board).
+lock_ids=""
+digest_total=0
+digest_unreadable=0
+running_counts=""
+board_json=""
+sweep_global_prepared=0
 
 # ---- running detection beyond the digest locks ----------------------------------------------------------------------
 # A ticket counts as running when any one of six signals says so (PM 01M9RVQEFX ruling 1):
@@ -1209,7 +1240,9 @@ unset REFILL_SWEEP_LOCK_CHILD
 # Fail closed before any start: an unreadable claim store must not look like an empty one.
 # u3: every round reconciles committed tips / completion rows FIRST, then disposes leases,
 # then the walk below refills. TEST-ONLY REFILL_ARCHIVE_BEFORE_RECONCILE=1 reverses that.
-if [ "$DRY_RUN" -ne 1 ]; then
+# Deferred: a round whose prescan finds no marked ticket never needs recovery/claim work.
+sweep_recovery_prepare() {
+  [ "$DRY_RUN" -eq 1 ] && return 0
   sweep_recover_order() { # <step>
     mkdir -p "$state_dir" 2>/dev/null || true
     printf '{"at":"%s","step":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >> "$state_dir/refill-recover-order.jsonl" 2>/dev/null || true
@@ -1232,7 +1265,7 @@ if [ "$DRY_RUN" -ne 1 ]; then
     sweep_completion_recovery
     sweep_lease_dispose
   fi
-fi
+}
 
 # ---- 1. the seats of this courier ----------------------------------------------------------------------------------
 # `fleet directory --local` reads the LOCAL registry, so a courier outage does not empty the sweep.
@@ -1298,6 +1331,8 @@ if [ -z "$seats" ]; then
 fi
 
 # ---- 2. digest locks: count tickets by their assignee, never by lock holder ----
+# Deferred until a seat's prescan finds a marked ticket.
+sweep_digest_census() {
 lock_output="$(timeout 30 "$FLEET" lock list --json 2>/dev/null)" || { echo "refill-sweep: lock list unreadable" >&2; exit 3; }
 lock_file="$(refill_json_spill lock "$(printf '%s\n' "$lock_output")")" || { echo "refill-sweep: mktemp failed" >&2; exit 1; }
 lock_rc=0
@@ -1319,7 +1354,7 @@ while IFS= read -r id; do
   [ -n "$id" ] || continue
   digest_total=$((digest_total + 1))
   task_rc=0
-  task_json="$(timeout 20 "$FLEET" task show "$id" --json 2>/dev/null)" || task_rc=$?
+  task_json="$(task_show_cached "$id")" || task_rc=$?
   # PM 01MAAARC6R: one unreadable ticket is named and SKIPPED, never the sweep — the abort left
   # every seat without a dispatchable list (hangar seat 01MA9YAXT5). The lock still counts in
   # digest_total: the ticket IS held, only its assignee is unknown, and the machine census must
@@ -1344,6 +1379,7 @@ while IFS= read -r id; do
   running_counts="${running_counts}${assignee}"$'\n'
 done <<< "$lock_ids"
 [ "$digest_unreadable" -eq 0 ] || echo "refill-sweep: digest census skipped $digest_unreadable unreadable ticket(s); counts below are a lower bound" >&2
+}
 running_of() { printf '%s' "$running_counts" | awk -v member="${1##*/}" '$0 == member {n++} END {print n+0}'; }
 
 # ---- 2b. running beyond the digest locks: manifest / worktree ------------------------------------------------------
@@ -1474,7 +1510,7 @@ progress_running() { # <id> -> progress | "" (one fleet read per ticket per swee
       return 0
     fi
   done < "$REFILL_SWEEP_PROGRESS_SEEN_FILE" 2>/dev/null
-  out="$(timeout 20 "$FLEET" task show "$1" --json 2>/dev/null)" || out=""
+  out="$(task_show_cached "$1")" || out=""
   progress_file="$(refill_json_spill "progress-$1" "$out")" || progress_file=""
   if [ -n "$progress_file" ]; then
     verdict="$(refill_node_retry node -e "$RUNNING_PROGRESS_NODE" "$progress_file" "$RUNNING_WINDOW_SECS")" || progress_rc=$?
@@ -1562,6 +1598,62 @@ seat_queue_rows() {
       // queue JSON file, argv[2] the failures ledger, argv[3] the eligibility module,
       // argv[4] the refill seat, argv[5] the refill defaults JSON.
       const { eligibilityVerdict } = require(process.argv[3]);
+      // Opt-in gate (01MAF6JC0RNHA6TMDY6MF16KK9): node reads the list file
+      // through refill-optin.js (argv[6]); `fleet task show` / `fleet task
+      // approvals` are fetched here, only for rows passing every other judgment.
+      const { spawnSync } = require("child_process");
+      const fs = require("fs");
+      const path = require("path");
+      const showCacheDir = process.argv[8] || "";
+      const knownRunning = new Set();
+      try {
+        for (const line of fs.readFileSync(process.argv[9] || "", "utf8").split("\n")) {
+          const id = line.split("\t")[0];
+          if (id) knownRunning.add(id);
+        }
+      } catch {}
+      let optinList = new Map();
+      try {
+        const optinMod = require(process.argv[6]);
+        optinList = optinMod.readRefillOkList(optinMod.refillOkFilePath()).map;
+      } catch {}
+      // One cached `task show` read per ticket per sweep: the cache files are
+      // shared with the shell task_show_cached (digest census / progress probe).
+      // A cached non-zero rc is kept too, so a failed read stays show_unreadable.
+      const showFor = (id) => {
+        const outPath = path.join(showCacheDir, id + ".out");
+        const rcPath = path.join(showCacheDir, id + ".rc");
+        let status, stdout = "";
+        if (showCacheDir && fs.existsSync(rcPath)) {
+          try { status = Number(fs.readFileSync(rcPath, "utf8").trim()); } catch { status = 1; }
+          if (!Number.isInteger(status)) status = 1;
+          try { stdout = fs.readFileSync(outPath, "utf8"); } catch { stdout = ""; }
+        } else {
+          const r = spawnSync(process.argv[7], ["task", "show", id, "--json"], { encoding: "utf8", timeout: 20000 });
+          status = typeof r.status === "number" ? r.status : 1;
+          stdout = r.stdout || "";
+          if (showCacheDir) {
+            try {
+              fs.mkdirSync(showCacheDir, { recursive: true });
+              fs.writeFileSync(outPath, stdout);
+              fs.writeFileSync(rcPath, String(status));
+            } catch {}
+          }
+        }
+        if (status !== 0 || !stdout) return null;
+        const start = stdout.indexOf("{"); const end = stdout.lastIndexOf("}");
+        if (start === -1 || end <= start) return null;
+        try { const j = JSON.parse(stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
+      };
+      const approvalsFor = (id) => {
+        const r = spawnSync(process.argv[7], ["task", "approvals", id, "--json"], { encoding: "utf8", timeout: 20000 });
+        if (r.status !== 0 || !r.stdout) return { status: "unreadable" };
+        const start = r.stdout.indexOf("{"); const end = r.stdout.lastIndexOf("}");
+        if (start === -1 || end <= start) return { status: "unreadable" };
+        try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && Array.isArray(j.approvals) ? { status: "ok", approvals: j.approvals } : { status: "unreadable" }; }
+        catch { return { status: "unreadable" }; }
+      };
+      const optinCtx = { optin: { list: optinList, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
       const refillSeat = process.argv[4] || "";
       let selfOpenedSkipMinutes = NaN;
       try {
@@ -1593,7 +1685,11 @@ seat_queue_rows() {
         // exclusions: a row in a state that is neither waiting nor open/queued is
         // silently dropped (state_not_pickable is a round-side name, not a reasons
         // entry), and a row that is not an object is not a row.
-        const verdict = eligibilityVerdict(r, { refillSeat, selfOpenedSkipMinutes });
+        // A ticket already known running (manifest/worktree) is skipped as running
+        // later; it needs no task show body/live_service read here.
+        const verdict = eligibilityVerdict(r, knownRunning.has(id)
+          ? { optin: { list: optinList }, refillSeat, selfOpenedSkipMinutes }
+          : { ...optinCtx, refillSeat, selfOpenedSkipMinutes });
         if (!verdict.ok) {
           if (verdict.reason !== "state_not_pickable") reasons.push({ id, reason: verdict.reason });
           continue;
@@ -1612,7 +1708,7 @@ seat_queue_rows() {
         process.stdout.write(c.id + "\t" + rev + "\t" + c.title + "\n");
       }
       process.stderr.write(JSON.stringify(reasons));
-  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "${2:-}" "$REFILL_DEFAULTS_JSON" || rows_rc=$?
+  ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "${2:-}" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "$REFILL_TASK_SHOW_DIR" "$REFILL_SWEEP_LIVE_FILE" || rows_rc=$?
   if [ "$rows_rc" -ne 0 ]; then
     : > "$REFILL_SWEEP_REASONS_FILE" 2>/dev/null || true
     return "$rows_rc"
@@ -1641,8 +1737,9 @@ merged_verdict() { # <id> -> merged | undecidable | clear
 # on stdout, and that must never supply this round's live count. When the live data is
 # unreadable, eligibility falls back to the other readable sources — the seat queue (task
 # states), the digest-lock census and the running signals — so the crash never zeroes the
-# candidates.
-board_rc=0
+# candidates. Deferred until a seat's prescan finds a marked ticket.
+sweep_board_read() {
+local board_rc=0 board_err board_crash board_line board_file board_gw_rc board_gw_error
 board_err="$(mktemp -t refill-board-stderr-XXXXXX)" || exit 1
 board_json="$(timeout 20 node "$BOARD_JS" --json 2>"$board_err")" || board_rc=$?
 board_crash="$(crash_line "$board_err")"
@@ -1682,9 +1779,72 @@ else
   fi
 fi
 rm -f "$board_err"
+}
+
+sweep_global_prepare() {
+  [ "${sweep_global_prepared:-0}" -eq 1 ] && return 0
+  sweep_global_prepared=1
+  sweep_recovery_prepare
+  sweep_digest_census
+  sweep_board_read
+}
 
 # ---- 4. one seat ---------------------------------------------------------------------------------------------
 # Prints that seat's row as one JSON line on stdout. Inventories the seat, then reports it.
+# ---- segment (4) prescan: is there any marked ticket? ------------------------------------------------
+# One queue read + one list read, parsed and judged in ONE node child. The mark
+# is only the queue row's refill_ok field or the local transitional list; a
+# missing/empty field not on the list is unmarked (no per-ticket task show to
+# look for a mark). When no row is marked, the seat is done before any board,
+# worktree, lock, or progress scan: the node itself prints the row with the
+# skip count and exits 10. Queue unreadable -> return 1 (the caller records the
+# seat error instead of reading it as "no marked tickets").
+prescan_judge() { # <queue-text> <seat> -> node rc: 0 marked, 10 no-marked row on stdout, 1 invalid
+  local queue_text="$1" seat="$2" queue_file
+  queue_file="$(refill_json_spill seat-prescan "$queue_text")" || return 1
+  timeout 20 node -e '
+    const fs = require("fs");
+    const [optinMod, queueFile, seat] = process.argv.slice(1);
+    let rows;
+    try { rows = JSON.parse(fs.readFileSync(queueFile, "utf8")); } catch { process.exit(1); }
+    if (!Array.isArray(rows)) process.exit(1);
+    const { isRefillOptedIn, readRefillOkList, refillOkFilePath } = require(optinMod);
+    const listRes = readRefillOkList(refillOkFilePath());
+    const list = listRes.map;
+    let marked = 0, skipped = 0;
+    for (const r of rows) {
+      if (!r || typeof r !== "object") continue;
+      const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
+      if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
+      if (isRefillOptedIn(r, list)) marked++; else skipped++;
+    }
+    if (marked > 0) process.exit(0);
+    const at = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+    process.stdout.write(JSON.stringify({ at, seat, running: 0, started: 0, startable: 0, candidates: [], reasons: [{ id: "-", reason: "no_refill_optin" }], no_scan: true, no_refill_optin_skipped: Number(skipped) || 0, list_status: listRes.status || "ok" }) + "\n");
+    process.exit(10);
+  ' "$REFILL_OPTIN_JS" "$queue_file" "$seat"
+}
+
+prescan_no_optin() { # <seat> -> prints no-marked row, rc 0 proceed / 10 early / other unreadable
+  local seat="$1" out="" q_rc=0 jrc=0
+  out="$(timeout 20 "$FLEET" task list --assignee "$seat" --json 2>/dev/null)" || q_rc=$?
+  if [ "$q_rc" -eq 0 ]; then
+    jrc=0
+    prescan_judge "$out" "$seat" || jrc=$?
+    case "$jrc" in
+      0|10) return "$jrc" ;;
+    esac
+  fi
+  out="$(timeout 20 "$FLEET" tasks --assignee "$seat" --json 2>/dev/null)" && q_rc=0 || q_rc=$?
+  [ "$q_rc" -eq 0 ] || return 1
+  jrc=0
+  prescan_judge "$out" "$seat" || jrc=$?
+  case "$jrc" in
+    0|10) return "$jrc" ;;
+  esac
+  return 1
+}
+
 sweep_seat() { # <member>
   local member="$1"
   # Per-seat copy: the walk runs this function in the sweep's OWN shell (so the digest_total it
@@ -1699,11 +1859,32 @@ sweep_seat() { # <member>
   # stays read-only in here), so this seat's own failure never overwrites the shared value: a
   # failed seat-queue read must not make a later healthy seat inherit it, and the shared board
   # diagnostic must survive into every row.
-  local SEAT_LOCAL_ERROR="$LIVE_ERROR"
+  local SEAT_LOCAL_ERROR=""
 
   # whoami names this member's own address, so use it; otherwise the bare member, which
   # dispatch-refill.sh resolves through the member form of the list.
   seat="$(member_address "$member")"
+
+  # Segment (4): one queue read + one list read, one node pass. No marked
+  # ticket -> the node printed the row and exits 10; the seat returns before
+  # any board, worktree, lock, or progress scan, and the sweep-global scans
+  # below are never triggered. A queue read failure falls through to the full
+  # seat walk, which records the seat error instead of reading the failure as
+  # "no marked tickets".
+  local _prescan_out="" _prescan_rc=0
+  _prescan_out="$(prescan_no_optin "$seat")" || _prescan_rc=$?
+  if [ "$_prescan_rc" -eq 10 ]; then
+    local _prescan_skipped="${_prescan_out#*\"no_refill_optin_skipped\":}"
+    _prescan_skipped="${_prescan_skipped%%[!0-9]*}"
+    echo "refill-sweep: no opted-in tickets (no_refill_optin skipped=${_prescan_skipped:-0}); no scan performed" >&2
+    [ -n "$_prescan_out" ] && printf '%s\n' "$_prescan_out"
+    return 0
+  fi
+
+  # A marked ticket exists (or the prescan was unreadable): run the shared
+  # sweep-global scans now, once per sweep, and inherit their shared error.
+  sweep_global_prepare
+  SEAT_LOCAL_ERROR="$LIVE_ERROR"
 
   local live=0 live_source=unreadable board_live="" board_live_rc=0 board_live_file=""
   board_live_file="$(refill_json_spill board "$board_json")" || board_live_file=""
@@ -1976,6 +2157,28 @@ sweep_seat() { # <member>
     # running instead (PM 01M9RVQEFX ruling 1).
     # The progress probe reads at most the first PROGRESS_PROBE_LIMIT candidates so the fleet call
     # volume stays bounded.
+    # One reasons-append, shared by every skip below (locked, settled, merged,
+    # undecidable): the spill/retry plumbing lives here once so a skip can never
+    # be silently dropped on a node retry miss. The startable count is untouched.
+    record_reason() { # <id> <reason> — append one {id, reason} to reason_json
+      local _rf="" _rc=0 _next=""
+      _rf="$(refill_json_spill reasons "$reason_json")" || _rf=""
+      if [ -n "$_rf" ]; then
+        _next="$(refill_node_retry node -e '
+          let arr; try { arr = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { arr = []; }
+          if (!Array.isArray(arr)) arr = [];
+          arr.push({ id: process.argv[2], reason: process.argv[3] });
+          process.stdout.write(JSON.stringify(arr));
+        ' "$_rf" "$1" "$2")" || _rc=$?
+      else
+        _rc=1
+      fi
+      if [ "$_rc" -ne 0 ]; then
+        refill_record_node_fail seat "node reason_json" "$_rc"
+      else
+        reason_json="$_next"
+      fi
+    }
     startable=0
     while IFS= read -r row; do
       [ -n "$row" ] || continue
@@ -1989,12 +2192,18 @@ sweep_seat() { # <member>
       _ctitle="${row#*$'\t'}"
       [ "$row" = "$_ctitle" ] && _ctitle=""
       [ -n "$cid" ] || continue
-      if printf '%s\n' "$lock_ids" | grep -Fxq -- "$cid"; then continue; fi
+      # A digest lock held on this ticket keeps it off the startable list, but
+      # the skip is recorded: `locked` names the holder instead of dropping it.
+      if printf '%s\n' "$lock_ids" | grep -Fxq -- "$cid"; then
+        record_reason "$cid" "locked"
+        continue
+      fi
       # A version that already completed or failed confirmed stays settled.
       # The open slot is filled by the next unsettled candidate.
       local settled_ver="" settled_rc=0
       settled_ver="$(bash "$CLAIM_SH" version --ticket "$cid" --revision "$_crev" 2>/dev/null)" || settled_rc=$?
       if [ "$settled_rc" -eq 0 ] && bash "$CLAIM_SH" settled --ticket "$cid" --version "$settled_ver" >/dev/null 2>&1; then
+        record_reason "$cid" "settled"
         continue
       fi
       src="$(printf '%s' "$pre_sources" | awk -F '\t' -v id="$cid" '$1 == id {print $2; exit}')"
@@ -2046,24 +2255,7 @@ sweep_seat() { # <member>
         continue
       fi
       [ "$m" = "merged" ] && reason="merged" || reason="undecidable"
-      reason_file="$(refill_json_spill reasons "$reason_json")" || reason_file=""
-      reason_rc=0
-      reason_next=""
-      if [ -n "$reason_file" ]; then
-        reason_next="$(refill_node_retry node -e '
-          let arr; try { arr = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { arr = []; }
-          if (!Array.isArray(arr)) arr = [];
-          arr.push({ id: process.argv[2], reason: process.argv[3] });
-          process.stdout.write(JSON.stringify(arr));
-        ' "$reason_file" "$cid" "$reason")" || reason_rc=$?
-      else
-        reason_rc=1
-      fi
-      if [ "$reason_rc" -ne 0 ]; then
-        refill_record_node_fail seat "node reason_json" "$reason_rc"
-      else
-        reason_json="$reason_next"
-      fi
+      record_reason "$cid" "$reason"
     done <<< "$queue_rows"
   fi
 

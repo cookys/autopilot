@@ -38,7 +38,7 @@ function runResolve(args, extraEnv = {}) {
   const docFile = path.join(dir, 'pool-doc.json');
   fs.writeFileSync(docFile, JSON.stringify({
     schema: 'fleet.model-pool/1', version: 1, generated_at: '2026-12-22T08:00:00Z',
-    roles: {}, engine_rules: [], local_engines: [],
+    roles: { implementer: { cloud: [], local: ['qwen4-a3b'] } }, engine_rules: [], local_engines: [],
     role_pools: { implementer: { cloud: [], local: [{ runner: 'cc-shim', model: 'qwen4-a3b', hint: 'empty list' }] } },
   }));
   const fleet = path.join(dir, 'fleet');
@@ -162,7 +162,7 @@ test('resolve-dispatch --role implementer --engine qwen4 prefers a published qwe
     const docFile = path.join(dir, 'pool-doc.json');
     fs.writeFileSync(docFile, JSON.stringify({
       schema: 'fleet.model-pool/1', version: 3, generated_at: '2026-12-22T08:00:00Z',
-      roles: {}, engine_rules: [],
+      roles: { implementer: { cloud: [], local: ['qwen4-a3b'] } }, engine_rules: [],
       local_engines: [{
         id: 'qwen4-a3b', model: 'qwen4-a3b', state: 'ok', max_concurrency: 7, free: 2,
         dispatch: { endpoint: 'qwen4_35b_local', rank: 1, roles: ['implementer'], family: 'alibaba', aliases: [] },

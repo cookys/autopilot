@@ -20,6 +20,7 @@ const personal = require('./personal-data-patterns');
 const outbound = require('./outbound-secret-scan');
 const { configPath } = require('./config-path');
 const modelPool = require('./model-pool');
+const publishedLocal = require('./published-local');
 
 const TASK = '01M7E2A1';
 const CARD = 'd-1dfcf757';
@@ -415,6 +416,57 @@ function check(opts = {}) {
   if (!endpoint) endpoint = modelProvider(model);
   const family = familyOf(runner, model, endpoint);
   if (env.AUTOPILOT_TEST_CN_GATE_OFF === '1' || !BARRED_FAMILIES.includes(family)) return { allowed: true, family };
+  // A published local engine (fleet.model-pool local_engines) counts as local
+  // under the shared judgment, before the in-code roster. Two things happen
+  // here BEFORE that release can fire, because the release must never be the
+  // only look at the address:
+  //   1. the loopback restricted-name refusal below runs FIRST: a published NEW
+  //      endpoint (not in the in-code roster) whose resolved address is loopback
+  //      and whose rows or this dispatch's model name hit a restricted family is
+  //      refused outright — the test-sandbox allowance never releases it, and it
+  //      must not fall through to the raw-loopback path below. Every row of the
+  //      endpoint is judged, not just the first, and so is the model name being
+  //      dispatched (a general first row must not hide a restricted second one);
+  //   2. the shared judgment then sees the resolved address and must match a
+  //      published row's host and port; an unresolved address is not released.
+  // A row that is not a published local endpoint falls through unchanged.
+  if (String(endpoint || '').trim() && !String(endpoint).includes('://')) {
+    const epName = String(endpoint).trim();
+    const resolved = resolveEndpoint(epName, env);
+    const resolvedUrl = resolved && typeof resolved.base_url === 'string' ? resolved.base_url : '';
+    // BOTH addresses the loopback judgment must see: the resolver's answer (the
+    // published list has priority, so this is the address a row publishes) and
+    // the host-config override (env var or endpoints env file) — the address the
+    // host can point the name at. Either one being loopback with a restricted
+    // name is refused; an override to a private address must not mask a loopback
+    // list address. Host extraction is published-local's parseBaseUrl, so
+    // bracketed IPv6 literals parse like every other judgment here.
+    const overrideUrl = (publishedLocal.hostOverrideUrl(epName, env) || {}).url || '';
+    const parsedAddresses = [resolvedUrl, overrideUrl].map((u) => {
+      const raw = typeof u === 'string' ? u.trim() : '';
+      return raw ? { parsed: publishedLocal.parseBaseUrl(raw) } : null;
+    });
+    const addresses = parsedAddresses.filter((a) => a && a.parsed).map((a) => a.parsed);
+    const rows = publishedLocal.publishedRows(epName, { env });
+    if (rows.length && !publishedLocal.isInCodeLocalEndpoint(epName)) {
+      // A NON-EMPTY address that does not parse (query, fragment, userinfo,
+      // bare IPv6, ...) is a refusal on its own when a restricted name is
+      // involved: never drop it and let the other source release the dispatch.
+      // Empty sources are still "no source" and do not trigger this.
+      if (parsedAddresses.some((a) => a && !a.parsed)
+        && (publishedLocal.endpointRestrictedHit(epName, model, { env }) || BARRED_FAMILIES.includes(familyOf('', model, epName)))) {
+        return { allowed: false, family, cls: 'restricted_operator_loopback', line: refusalLine(family, 'restricted_operator_loopback') };
+      }
+      if (addresses.some((a) => publishedLocal.isLoopbackHost(a.host))
+        && (publishedLocal.endpointRestrictedHit(epName, model, { env }) || BARRED_FAMILIES.includes(familyOf('', model, epName)))) {
+        return { allowed: false, family, cls: 'restricted_operator_loopback', line: refusalLine(family, 'restricted_operator_loopback') };
+      }
+    }
+    if (publishedLocal.isPublishedLocalEndpoint(epName, resolvedUrl, { env, model })) {
+      process.stderr.write(`cn-gate: published local endpoint ${epName} allowed (gateway/local host)\n`);
+      return { allowed: true, family };
+    }
+  }
   const locals = localEndpoints();
   const localName = locals.find((x) => x.toLowerCase() === String(endpoint).toLowerCase());
   if (localName) {
@@ -523,5 +575,5 @@ function main(argv) {
   if (cmd === 'filter-ladder') { const r = filterLadder(rest, o); if (!r.kept.length && r.barred.length) { process.stderr.write(`${r.barred[0].line} | ${passHint(r.barred[0].cls)}\n`); return 2; } for (const x of r.kept) process.stdout.write(`${x}\n`); return 0; }
   process.stderr.write('usage: cn-model-dispatch-gate.js check|filter-ladder ...\n'); return 64;
 }
-module.exports = { CN_REPO_ALLOWLIST, normalizeOriginSlug, BARRED_FAMILIES, repoAllowlistFamilies, originAllowlisted, chainSeatSelectable, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, resolveEndpoint, listedGatewayHosts, isListedGatewayHost };
+module.exports = { CN_REPO_ALLOWLIST, normalizeOriginSlug, BARRED_FAMILIES, repoAllowlistFamilies, originAllowlisted, chainSeatSelectable, tierAllowed, localEndpoints, TASK, CARD, familyOf, check, filterLadder, refusalLine, repoRootOf, isLocalHost, hostOf, isRosterLanHost, resolveEndpoint, listedGatewayHosts, isListedGatewayHost, publishedLocal };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

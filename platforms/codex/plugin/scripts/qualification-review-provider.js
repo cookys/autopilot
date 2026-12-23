@@ -45,6 +45,15 @@
  *                                 2026-10-18 (2.0.32), https://opencode.ai/docs/permissions/
  *                                 (the earlier `--agent plan` posture let a bash `hostname` run).
  *
+ * EXAM ISOLATION (scripts/lib/exam-sandbox.js): every CLI candidate runs the same rule.
+ * Proxy-capable engines — `opencode` (host opencode-go proxy) and `claude` with an HTTP
+ * upstream + token — run inside the sealed networkless key-proxy sandbox
+ * (`sealed-read-netless-keyproxy-v1`): only system dirs, a private fake HOME and a writable
+ * empty workdir; the real key stays in the host proxy; no login file, environment variable,
+ * argv or sandbox file carries it. Login-bound engines (codex, grok, cursor, agy, kimi, ...)
+ * are refused before spawn with `這個引擎目前不能在隔離下考` (execution-environment failure,
+ * never a model wrong answer). Pure HTTP no-tool candidates are unchanged.
+ *
  * ⚠️ agy takes NO --effort. Probed 2026-08-20 (agy 1.1.16) across three model
  * families: `--effort low|medium|high` → "--effort is not supported for <model>",
  * `--effort xhigh|max` → "invalid --effort". Every model in agy's roster carries
@@ -1421,444 +1430,209 @@ function codexFastRefusal(model) {
 }
 
 function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
-  if (kind === 'kimi' && require('./lib/kimi-local-stop').isStopped()) throw new Error(require('./lib/kimi-local-stop').REASON);
-  const { spawn } = require('child_process');
   const fs = require('fs');
   const os = require('os');
   const path = require('path');
-  let args;
-  let sidecar = null;
-  let promptFile = null;
-  let kimiAgentDir = null;
-  let opencodeDir = null;
-  let opencodeRoot = null;
-  let opencodeAdaptor = 'v1';
-  // codex/claude read the prompt on stdin; agy also reads it on stdin, as one
-  // stream-json line via the shared lib/agy-stream-json.js (BL-0298); kimi takes it as an argv
-  // value; grok takes it via --prompt-file (avoids ARG_MAX the same way codex's
-  // sidecar avoids it for OUTPUT — see the promptViaFile branch below). Keep this a
-  // per-kind property rather than a special case at the call site — the delivery
-  // channel is part of the harness contract, same as the arg shape.
-  const promptViaArgv = kind === 'kimi';
-  const promptViaAgyStream = kind === 'agy';
-  const promptViaFile = kind === 'grok';
-  if (promptViaArgv) {
-    // A case that overflows ARG_MAX would surface as an opaque spawn E2BIG.
-    // Fail with the actual reason instead: a silent transport failure during an
-    // exam reads as a model failure, which would mis-grade the candidate.
-    const bytes = Buffer.byteLength(prompt, 'utf8');
-    if (bytes > ARGV_PROMPT_LIMIT_BYTES) {
-      throw new Error(
-        `${kind} takes the prompt on argv and this case is ${bytes} bytes `
-        + `(limit ${ARGV_PROMPT_LIMIT_BYTES}); use an stdin-capable kind for cases this large`,
-      );
+  const { spawn } = require('child_process');
+  const examSandbox = require('./lib/exam-sandbox');
+  const eligibility = examSandbox.cliEligibility(kind, { env: process.env, model });
+  if (!eligibility.eligible) throw new Error(eligibility.message);
+  const bwrapPath = examSandbox.resolveBwrap(process.env);
+  examSandbox.verifyBwrap(bwrapPath);
+  const engineReal = examSandbox.resolveExecutable(bin, process.env);
+  if (!engineReal) throw new Error(`exam sandbox unavailable: could not find ${kind} binary: ${bin}`);
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qrp-exam-'));
+  fs.chmodSync(rootDir, 0o700);
+  const homeDir = path.join(rootDir, 'home');
+  const workDir = path.join(rootDir, 'work');
+  fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
+  const mountOpts = {
+    env: process.env,
+    examRoots: [rootDir],
+    stageDir: path.join(rootDir, 'staged'),
+  };
+  const homeEnv = examSandbox.makeFakeHome(homeDir);
+  let proxy = null;
+  let adaptor = 'v1';
+  let cleanupDone = false;
+  let proxyDied = false;
+  const cleanup = () => {
+    if (cleanupDone) return;
+    cleanupDone = true;
+    try { if (proxy) proxy.stop(); } catch { /* best effort */ }
+    try { fs.rmSync(rootDir, { recursive: true, force: true }); } catch { /* best effort */ }
+  };
+  // Shared proxy-death judgment: the proxy is dead if its exit was already
+  // observed, its child record already carries an exit code or signal, a
+  // signal-0 probe gets ESRCH, or /proc/<pid>/stat shows a zombie/dead
+  // state (Z/X). Judged only while cleanup has not run — a proxy we stopped
+  // ourselves in finish() never counts as a death.
+  const PROXY_DEATH_ERROR = 'exam sandbox unavailable: the host key proxy exited during the exam; the answer is void (infrastructure failure)';
+  const isProxyDead = () => {
+    if (cleanupDone) return false;
+    if (proxyDied) return true;
+    const child = proxy && proxy.child;
+    if (!child || child.pid == null) return false;
+    if (child.exitCode !== null || child.signalCode !== null) return true;
+    try { process.kill(child.pid, 0); } catch (error) {
+      if (error && error.code === 'ESRCH') return true;
+      return false; // EPERM: alive, just not signalable by us
     }
-  }
-  let agyPrep = null;
-  if (promptViaAgyStream) {
-    // agy no longer has an argv wall (stdin transport): a prompt over stdinMaxBytes travels as a 0600 file pointer
-    // in a private cwd; above the hard file ceiling (2 MB) it fails closed (lib/agy-stream-json.js preparePrompt).
-    const agyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qrp-agy-prompt-'));
-    agyPrep = agyStream.preparePrompt(prompt, { env: process.env, cwd: agyDir });
-    if (!agyPrep.ok) {
-      try { fs.rmSync(agyDir, { recursive: true, force: true }); } catch { /* gone */ }
-      throw new Error(agyPrep.message);
-    }
-    agyPrep.dir = agyDir;
-  }
-  if (kind === 'agy') {
-    // NO --effort: every model in agy's roster rejects it (see header note); the
-    // effort partition lives in the model name.
-    //
-    // --dangerously-skip-permissions IS REQUIRED here, and it is safe only in
-    // combination with the deny-list force-merge below. Root cause (debugger,
-    // reproduced offline against agy 1.1.22, 2026-08-29): in headless `-p` mode
-    // agy cannot prompt for tool confirmation, so it SOFT-DENIES any tool
-    // request and exits 0 with EMPTY stdout — agy's own log records this as
-    // `tool_confirmation_manager.go "Print mode: soft-denying tool
-    // confirmation"`. The discuss/consult system prompts reliably make the
-    // model reach for a tool, so every headless case died this way (seat 6,
-    // 16/16 `provider_process_failed`). Neither --sandbox nor --mode plan
-    // change this soft-deny path. Passing --dangerously-skip-permissions gives
-    // agy a resolvable decision instead of an unpromptable one; the exam
-    // child's inability to run tools or touch the filesystem is then enforced
-    // by the forced `permissions.deny` blocklist merged into the cloned
-    // QRP_CLI_HOME below (verified: deny rules win over this flag).
-    //
-    // FAIL CLOSED (2026-08-29, hetero review finding [deny-not-total]): the
-    // deny-merge below only runs INSIDE the `if (process.env.QRP_CLI_HOME)`
-    // clone step -- QRP_CLI_HOME was optional everywhere else in this
-    // function, so an agy invocation with QRP_CLI_HOME unset would spawn
-    // flag-armed (tool confirmation resolvable) with NO deny list at all,
-    // silently losing the containment hunk 2 exists for. Every real agy
-    // seat's run.sh always sets QRP_CLI_HOME (agy has no other way to reach
-    // credentials -- see the QRP_CLI_HOME comment below), so this refusal
-    // should never fire in production; it exists so a future caller that
-    // forgets to set it gets a loud refusal here instead of a silently
-    // uncontained spawn.
-    if (!process.env.QRP_CLI_HOME) {
-      throw new Error(
-        'agy requires QRP_CLI_HOME: the --dangerously-skip-permissions flag is '
-        + 'safe only in combination with the forced permissions.deny merge into '
-        + 'the cloned QRP_CLI_HOME, and there is no clone to merge into without it '
-        + '-- refusing to spawn agy flag-armed and uncontained',
-      );
-    }
-    args = ['--model', model, '--dangerously-skip-permissions',
-      '--agent', agyContainment.AGENT_NAME, ...agyStream.STREAM_FLAGS];
-  } else if (kind === 'kimi') {
-    // Single-shot non-interactive; no --auto/--plan (they cannot combine with -p).
-    // No effort flag exists for kimi; the tier travels as KIMI_MODEL_THINKING_EFFORT (set on the child env below).
-    //
-    // CONTAINMENT (BL-0156): kimi has no --tools flag; the only way to take its
-    // tools away is a custom agent file with `tools: []` (--agent-file). Same single
-    // owner as dispatch-review.sh's blind rail: lib/kimi-containment.js. FAIL CLOSED
-    // without QRP_CLI_HOME: the post-run audit reads <HOME>/.kimi-code/sessions, and
-    // without a cloned HOME the run would write into (and be audited against) the
-    // operator's real ~/.kimi-code -- refuse instead of exposing it.
-    if (effort && effort !== 'default' && !['low', 'high', 'max'].includes(effort)) {
-      throw new Error(`kimi does not offer effort "${effort}" (low|high|max only)`);
-    }
-    if (!process.env.QRP_CLI_HOME) {
-      throw new Error(
-        'kimi requires QRP_CLI_HOME: the tool-less agent is only provable via the post-run '
-        + 'audit of the cloned HOME\'s .kimi-code sessions -- refusing to spawn kimi uncontained',
-      );
-    }
-    kimiAgentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qrp-kimi-agent-'));
-    const kimiAgentFile = kimiContainment.writeToollessAgent(kimiAgentDir);
-    args = ['-m', model, '--agent-file', kimiAgentFile, '-p', prompt];
-  } else if (kind === 'grok') {
-    // CONTAINMENT (probed live, grok 1.0.13, 2026-08-29 + 2026-08-29 security-review
-    // follow-up): containment is a single CATCH-ALL wildcard deny, `--deny "*"` — NOT
-    // an enumerated per-tool-name deny list. This replaced an earlier version of this
-    // branch that denied 8 named tools (Bash/Write/Edit/Read/Grep/Glob/WebSearch/
-    // WebFetch) after a hetero security review (sol, FIX-THEN-SHIP, 🔴 grok-default-
-    // deny) correctly called that shape allow-by-omission: a future/unknown grok tool
-    // name outside the list would run UNCONTAINED, and the tests only bound the
-    // enumerated names.
-    //
-    // `--deny "*"` is a VERIFIED catch-all, not a guess: `--tools ""` (the flag that
-    // DOES catch-all-deny agy/claude) does **NOT** block tool execution for
-    // grok — a live probe with `--tools ""` alone actually ran `hostname` and returned
-    // the REAL host's hostname. `--deny "*"` was then probed against THREE tools, two
-    // of them deliberately NOVEL (never named anywhere in this file, chosen to prove
-    // the wildcard rather than another enumeration in disguise):
-    //   - `Bash` (hostname): denied, "deny rule on bash", real hostname absent.
-    //   - `todo_write` (NOVEL — "add a todo item"): denied, "deny on any tool matching
-    //     `*`" — under `--permission-mode bypassPermissions`.
-    //   - `spawn_subagent` (a SECOND novel tool, and the surface most likely to
-    //     smuggle an uncontained child): denied, same `*` message — under
-    //     `--always-approve`.
-    // All three held with NO real tool execution and NO real host data in the
-    // response. `--deny "*"` therefore wins over both `--always-approve` and
-    // `--permission-mode bypassPermissions`, exactly like the old per-name rules did,
-    // but WITHOUT naming a single tool — a genuinely unknown future tool is denied by
-    // the SAME rule, not by an entry someone forgot to add. Receipts:
-    //   evidence/2026-08-28-consult-discuss-qualify/administration/grok-containment-probe/
-    //
-    // This is deny-by-argv (not a settings-file merge like agy) and is forced on EVERY
-    // grok invocation, never conditional on QRP_CLI_HOME being set — containment does
-    // not depend on the clone step succeeding.
-    //
-    // `--permission-mode dontAsk` keeps a headless run from hanging on an interactive
-    // confirmation it can never answer; `--no-subagents` removes subagent spawning as
-    // a surface entirely. Both are now redundant with `--deny "*"` for the tool-call
-    // path itself (spawn_subagent is proven denied by the wildcard above) — kept as
-    // independent defense-in-depth layers rather than relying on the wildcard alone.
-    //
-    // VERSION-DRIFT CAVEAT: `--deny "*"` is grok 1.0.13's confirmed wildcard syntax. A
-    // per-name `--deny "<Name>(*)"` prefix IS validated against a known-tool allowlist
-    // (`--allow "bogus(*)"` errors `unknown tool prefix: bogus`) but the bare
-    // `--deny "*"` form is NOT prefix-validated — which is exactly why it catches
-    // tools this file has never named. Re-run the three-tool probe above (a filesystem/
-    // exec tool, a NOVEL non-filesystem tool, and subagent spawn) on any grok CLI
-    // upgrade to confirm `*` still catches everything — if a future grok version
-    // narrows `*` to only-known-tools, this containment silently degrades to the exact
-    // allow-by-omission shape the review flagged, and must be re-probed before
-    // shipping.
-    promptFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'qrp-grok-prompt-')), 'prompt.txt');
-    fs.writeFileSync(promptFile, prompt);
-    args = [
-      '--prompt-file', promptFile, '--model', model, '--no-alt-screen',
-      '--permission-mode', 'dontAsk', '--no-subagents', '--deny', '*',
-    ];
-    if (effort) args.push('--reasoning-effort', grokEffortClamp(effort, model, bin));
-  } else if (kind === 'cursor') {
-    // REFUSAL, not containment — cursor-agent exposes NO verified tool-deny or
-    // sandbox mechanism this adapter can force. The only permission-shaped surface
-    // this repo has ever probed is `--mode ask` (docs/plans/2026-08-26-cursor-cli-
-    // adaptor.md P9/P13), and that same plan's own risk register (R-3) already
-    // ruled it out for exactly this purpose: "`--mode ask` read-only is not proven
-    // tamper-resistant... P9 is one cooperative probe... evidence of refusal, not
-    // evidence of server-side enforcement against an adversarial or injected
-    // prompt" — and the plan's own mitigation was to exclude cursor from the
-    // blind-review allowlist until it earns "its own adversarial probe." A consult/
-    // discuss exam prompt IS an adversarial-shaped prompt (it is graded, the model
-    // has every incentive to reach for a tool to "help"), so this adapter inherits
-    // that same unresolved risk. There is also no `--allow`/`--deny`/`--sandbox`
-    // flag documented or probed anywhere in this repo for cursor-agent (unlike
-    // agy/grok, which have a real, verified deny mechanism this file forces).
-    // Per this file's own safety contract: "if it has no such model,
-    // the adapter must refuse to run rather than expose the host." So this branch
-    // NEVER builds args and NEVER spawns — it throws before anything else runs,
-    // unconditionally, regardless of QRP_CLI_HOME/model/effort. Lifting this refusal
-    // requires a real adversarial containment probe against cursor-agent itself
-    // (R-3's own stated bar), not just re-reading this comment.
-    throw new Error(
-      'cursor-agent has no verified tool-deny/sandbox mechanism — CONFIRMED by live '
-      + 'adversarial probing 2026-08-29 (evidence/2026-08-29-cursor-containment-probe/): '
-      + 'enumerated permissions.deny is allow-by-omission (TodoWrite/WebSearch ran uncontained '
-      + 'under full deny + --force), no wildcard deny exists (["*"] silently no-ops), --sandbox is '
-      + 'AppArmor-gated/unavailable, and --mode ask is overridden by the --force that headless -p '
-      + 'requires — refusing to spawn cursor flag-armed and uncontained. This kind will refuse EVERY '
-      + 'case until cursor-agent ships a real catch-all deny or a portable sandbox surviving --force.',
-    );
-  } else if (kind === 'opencode') {
-    // CONTAINMENT (one owner: lib/opencode-containment.js, both adaptors). v1 (opencode 1.x,
-    // probe 2026-10-16): global deny + custom primary agent `locked`, run in an EMPTY --dir.
-    // v2 (opencode 2.x, spike 2026-10-18): `run --standalone ... --agent locked` in an empty cwd
-    // under a clean HOME with OPENCODE_DISABLE_PROJECT_CONFIG=1. The adaptor comes from
-    // `<bin> --version` (once, in buildPlan below; an unknown major refuses). `--agent plan` is
-    // NOT containment (it denies only `edit`). The plan is verified again right before spawn
-    // (assertPlan) so a future edit that drops any layer fails closed.
-    // <root>/work is the EMPTY cwd; <root>/home is a clean HOME/XDG tree (so ~/.config/opencode
-    // agents/MCP/plugins are never loaded). args/env/cwd are filled in at the spawn step.
-    opencodeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'qrp-opencode-empty-'));
-    args = [];
-  } else if (kind === 'codex') {
-    sidecar = path.join(
-      fs.mkdtempSync(path.join(os.tmpdir(), 'qrp-codex-')),
-      'last-message',
-    );
-    const fastReason = codexFastRefusal(model);
-    if (fastReason) {
-      throw new Error(`codex fast mode is refused: ${fastReason}. Autopilot dispatches Codex without a service_tier override (default tier) and with fast_mode disabled.`);
-    }
-    args = ['exec', '--model', model, '--sandbox', 'read-only', '--skip-git-repo-check'];
-    if (effort) args.push('-c', `model_reasoning_effort="${effort}"`);
-    // codex exec --help: no --no-fast flag. Do not pass service_tier (default
-    // tier). Disable the features that default on (fast_mode, ultrafast_mode).
-    args.push('--disable', 'fast_mode', '--disable', 'ultrafast_mode');
-    args.push('--output-last-message', sidecar);
-  } else {
-    // --setting-sources '' keeps the exam child from loading ANY project/user
-    // settings (probed on claude 2.1.233): the exam surface is the prompt and
-    // the credentials, nothing ambient.
-    // --output-format json (probed claude 2.1.x, 2026-10-18): the envelope carries
-    // `result` plus `modelUsage`, keyed by the model id that actually ran. That key is
-    // the runtime identity signal checked in verifyClaudeRuntimeIdentity().
-    args = ['-p', '--model', model, '--output-format', 'json',
-      '--setting-sources', '', '--strict-mcp-config', '--tools', ''];
-    // claude 2.1.281: --effort low|medium|high|xhigh|max. Probed
-    // `claude -p --model opus --effort low` returns PONG. Without this flag
-    // QRP_CLI_EFFORT was ignored and a "low" seat ran at the CLI default.
-    if (effort) args.push('--effort', effort);
-  }
-  // QRP_CLI_HOME redirects only the harness child's HOME; this process keeps the
-  // broker-assigned one. Never fall back to the ambient HOME if unset — an exam
-  // that silently reads the host home is not the exam we claim to be running.
-  //
-  // PER-INVOCATION CLONE, not a shared pointer. Probed 2026-08-21: agy writes
-  // $HOME/.gemini/config/{config.json,mcp_config.json,projects/*} on every run, so
-  // four concurrent cases against ONE QRP_CLI_HOME failed 2/4 with "permission
-  // check failed" / "produced no output" — while four with private HOMEs passed
-  // 4/4. That is exactly the 2-of-4-trials failure rate the agy qualification hit,
-  // and the exam scored it as a MODEL miss (`known-bad sensitivity miss`) because
-  // a dead transport and a wrong answer look identical from the oracle's side.
-  let cloneHome = null;
-  // G37 (plan W4/A5): once a registry exists the claude exam runs through the account layer and the
-  // dedicated exam-dir path below is not touched. A broken registry fails closed (nothing is spawned).
-  let accountStdinDir = null;
-  let useAccount = false;
-  if (kind === 'claude') {
-    const layer = accountRail.layerState({ env: process.env, purpose: 'qualify' });
-    if (layer.state === 'invalid') throw new Error(`account layer invalid, claude exam not run: ${layer.detail}`);
-    useAccount = layer.state === 'active';
-  }
-  if (process.env.QRP_CLI_HOME && !useAccount) {
-    const template = process.env.QRP_CLI_HOME;
-    // Guard the template size: pointing this at a real home (589 MB observed) would
-    // copy it per case. A credential-only seed is ~16 KB, so anything large means
-    // the operator seeded the wrong thing — say so instead of silently crawling.
-    let bytes = 0;
-    const walk = (dir) => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (bytes > CLI_HOME_TEMPLATE_MAX_BYTES) return;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full);
-        else if (entry.isFile()) bytes += fs.statSync(full).size;
-      }
-    };
-    try { walk(template); } catch { /* unreadable entries surface on copy below */ }
-    if (bytes > CLI_HOME_TEMPLATE_MAX_BYTES) {
-      throw new Error(
-        `QRP_CLI_HOME template exceeds ${CLI_HOME_TEMPLATE_MAX_BYTES} bytes — seed a `
-        + 'credential-only exam dir, not a real home (it is cloned once per case)',
-      );
-    }
-    cloneHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qrp-clihome-'));
-    fs.cpSync(template, cloneHome, { recursive: true, dereference: false });
-    if (kind === 'kimi') {
-      // The template may hold wires from earlier runs (real staging dirs do, from default-agent
-      // runs). The post-run audit walks every wire under the clone's sessions, so drop them from
-      // the CLONE (never the template): only this run's own wire may be audited.
-      fs.rmSync(path.join(cloneHome, '.kimi-code', 'sessions'), { recursive: true, force: true });
-    }
-    if (kind === 'agy') {
-      // Containment for --dangerously-skip-permissions above: force-merge a
-      // tool deny-list into THIS CLONE's settings before agy ever spawns, so
-      // the harness contract (exam child cannot run tools or touch the
-      // filesystem) is enforced by agy's own permission engine rather than by
-      // operator memory. Verified 2026-08-29 against agy 1.1.22: deny rules
-      // take precedence over --dangerously-skip-permissions — a
-      // command(hostname) request under this merged config returns
-      // "Permission denied ... Matches user-configured deny rule", not real
-      // output. This belongs on the clone (not the template) because the
-      // template is operator-seeded and reused across cases; forcing it here
-      // means every clone gets the deny list even if the seed forgot it.
-      //
-      // SECOND LAYER ONLY (2026-09-24, agy 1.2.9). This deny list is no longer
-      // the containment: agy 1.2.9 accepts exactly five permission actions —
-      // command / write_file / read_file / read_url / mcp (probed: 27 candidate
-      // names written as deny entries, the rest logged `ignoring invalid deny
-      // entry ... unknown action`). The old list's edit_file / web_search /
-      // web_fetch were silently dropped, and `search_web` is not a permission
-      // action at all, so NO deny entry can block it: an exam probe searched the
-      // web 8 times for the exam's own rule vocabulary. The real containment is
-      // the tool-less agent below (allowlist, not blocklist); this list stays as
-      // defense in depth, and agyContainment.auditAgyRun() fails the case if agy
-      // reports any entry here as invalid.
-      const REQUIRED_DENY = agyContainment.DENY_RULES;
-      const settingsDir = path.join(cloneHome, '.gemini', 'antigravity-cli');
-      const settingsPath = path.join(settingsDir, 'settings.json');
-      let settings = {};
-      try {
-        settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      } catch { /* no pre-existing settings (or unreadable) — start fresh */ }
-      if (!settings.permissions || typeof settings.permissions !== 'object') {
-        settings.permissions = {};
-      }
-      const existingDeny = Array.isArray(settings.permissions.deny)
-        ? settings.permissions.deny
-        : [];
-      settings.permissions.deny = Array.from(new Set([...existingDeny, ...REQUIRED_DENY]));
-      fs.mkdirSync(settingsDir, { recursive: true });
-      fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
-
-      // FAIL CLOSED (2026-08-29, hetero review finding [deny-not-total]):
-      // read the just-written file back and verify the deny union actually
-      // landed before spawn ever runs -- belt-and-suspenders against a write
-      // that silently didn't persist (odd FS/permission edge case) or a
-      // future edit that changes the write above without updating what it's
-      // supposed to contain. This never trusts the in-memory `settings`
-      // object it just wrote; it re-reads from disk, the same place agy
-      // itself will read from.
-      let writtenSettings;
-      try {
-        writtenSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      } catch (err) {
-        throw new Error(
-          `agy containment verification failed: could not read back ${settingsPath} `
-          + `after writing it (${err.message}) — refusing to spawn agy flag-armed `
-          + 'with unverified containment',
-        );
-      }
-      const writtenDeny = Array.isArray(writtenSettings.permissions && writtenSettings.permissions.deny)
-        ? writtenSettings.permissions.deny
-        : [];
-      const missingDeny = REQUIRED_DENY.filter((rule) => !writtenDeny.includes(rule));
-      if (missingDeny.length > 0) {
-        throw new Error(
-          `agy containment verification failed: ${settingsPath} is missing deny `
-          + `rule(s) [${missingDeny.join(', ')}] after the force-merge — refusing `
-          + 'to spawn agy flag-armed with unverified containment',
-        );
-      }
-
-      // PRIMARY CONTAINMENT (2026-09-24, agy 1.2.9): run the case under a custom
-      // agent with NO tools. `excludeDefaultComponents: true` drops the built-in
-      // toolset and `tools: []` grants nothing back — an allowlist, so a tool
-      // agy adds next version is excluded without anyone naming it. Probed with
-      // --dangerously-skip-permissions against five escape prompts (shell
-      // hostname, read a canary file, fetch a URL, list the dir, spawn a
-      // subagent): the default agent leaked the real hostname and the canary;
-      // this agent ran zero tools on all five.
-      // `description` is REQUIRED: without it agy logs `Agent "<name>" not
-      // found, falling back to default` and runs the fully-tooled default agent
-      // with exit 0 — agyContainment.auditAgyRun() treats that log line as a breach.
-      agyContainment.writeToollessAgent(path.join(settingsDir, 'agents'));
-    }
-  }
-  let childEnv = cloneHome
-    ? {
-      ...process.env,
-      HOME: cloneHome,
-      // grok reads GROK_HOME (default ~/.grok), not HOME, for its config/credential
-      // root (verified: `GROK_HOME` documented in ~/.grok/README.md's env-var table).
-      // Setting HOME too is harmless (grok prefers GROK_HOME when both are set) and
-      // keeps this kind consistent with every other kind's isolation guarantee.
-      ...(kind === 'grok' ? { GROK_HOME: cloneHome } : {}),
-    }
-    : process.env;
-  if (kind === 'kimi') {
-    childEnv = { ...childEnv };
-    delete childEnv.KIMI_MODEL_THINKING_EFFORT;
-    if (effort && effort !== 'default') childEnv.KIMI_MODEL_THINKING_EFFORT = effort;   // validated in the args branch
-  }
-  if (kind === 'opencode') {
-    // credentials come from the cloned QRP_CLI_HOME when set, else the ambient HOME
-    const authHome = cloneHome || process.env.HOME || os.homedir();
-    let plan;
     try {
-      plan = opencodeContainment.buildPlan({
-        bin, model, effort, profile: 'review', root: opencodeRoot, baseEnv: childEnv,
-        dataRoot: cloneHome ? path.join(cloneHome, '.local', 'share') : (process.env.XDG_DATA_HOME || path.join(authHome, '.local', 'share')),
+      const stat = fs.readFileSync(`/proc/${child.pid}/stat`, 'utf8');
+      const state = stat.slice(stat.lastIndexOf(') ') + 2).split(' ')[0];
+      if (state === 'Z' || state === 'X') return true;
+    } catch { /* no /proc entry: the signal-0 probe above already decided */ }
+    return false;
+  };
+  let spawnBin;
+  let spawnArgs;
+  let spawnEnv;
+  try {
+    let engineArgs;
+    let env;
+    // Round 4 whitelist: engine, bridge and node runtime enter the sandbox only
+    // as staged copies under this exam's private dir; /etc is a prepared
+    // per-file copy. The host install locations are never mounted.
+    const etcDir = examSandbox.prepareEtcDir(path.join(rootDir, 'etc')).dir;
+    const stagedEngine = examSandbox.stageRuntimeFile({
+      src: engineReal,
+      stageDir: path.join(mountOpts.stageDir, 'engine'),
+      name: kind,
+    });
+    const stagedBridge = examSandbox.stageRuntimeFile({
+      src: path.join(__dirname, 'lib', 'exam-key-proxy.js'),
+      stageDir: path.join(mountOpts.stageDir, 'bridge'),
+      name: 'exam-key-proxy.js',
+    });
+    const nodeRuntime = examSandbox.nodeRuntimeMounts(mountOpts);
+    const basePath = '/opt/exam-bin:/opt/node/bin:/opt/node:/usr/bin:/bin';
+    if (kind === 'opencode') {
+      if (!eligibility.keyFromStdin && !eligibility.authFile) {
+        throw new Error('exam sandbox unavailable: no opencode credential (OPENCODE_API_KEY or opencode-go login entry)');
+      }
+      proxy = examSandbox.startHostProxy({
+        rootDir: path.join(rootDir, 'proxy'),
+        service: 'opencode',
+        authFile: eligibility.authFile,
+        key: eligibility.keyFromStdin ? process.env.OPENCODE_API_KEY : '',
+        env: process.env,
       });
-    } catch (e) {
-      fs.rmSync(opencodeRoot, { recursive: true, force: true });
-      throw new Error(`opencode containment plan failed: ${e.message}`);
+      const versionString = examSandbox.probeVersionInSandbox({
+        bwrapPath, nodeRuntime, engineSrc: stagedEngine, engineName: kind,
+        baseDir: rootDir, etcDir, bridgeSrc: stagedBridge, examRoots: mountOpts.examRoots,
+      });
+      adaptor = opencodeContainment.detectAdaptor(engineReal, { versionString }).adaptor;
+      const variant = !effort || effort === 'default' ? '' : (effort === 'max' ? 'xhigh' : effort);
+      const baseConfig = adaptor === 'v2' ? opencodeContainment.CONFIG_V2 : opencodeContainment.CONFIG;
+      const config = examSandbox.buildOpencodeConfig(baseConfig, proxy.fakeKey);
+      if (adaptor === 'v1') {
+        engineArgs = ['run', '--dir', workDir, '--pure', '-m', model, '--agent', opencodeContainment.AGENT_NAME];
+        if (variant) engineArgs.push('--variant', variant);
+        engineArgs.push('--format', 'json');
+      } else {
+        engineArgs = ['run', '--standalone', '-m', variant ? `${model}#${variant}` : model,
+          '--agent', opencodeContainment.AGENT_NAME, '--format', 'json'];
+      }
+      env = {
+        PATH: basePath,
+        ...homeEnv,
+        TMPDIR: '/tmp',
+        LANG: 'C.UTF-8',
+        OPENCODE_CONFIG_CONTENT: config,
+        OPENCODE_DISABLE_MODELS_FETCH: '1',
+        OPENCODE_DISABLE_AUTOUPDATE: '1',
+        OPENCODE_DISABLE_DEFAULT_PLUGINS: '1',
+        OPENCODE_DISABLE_LSP_DOWNLOAD: '1',
+      };
+      if (adaptor === 'v2') {
+        env.OPENCODE_DISABLE_PROJECT_CONFIG = '1';
+        env.PWD = workDir;
+      }
+    } else if (kind === 'claude') {
+      const upstream = eligibility.upstream;
+      proxy = examSandbox.startHostProxy({
+        rootDir: path.join(rootDir, 'proxy'),
+        service: 'anthropic',
+        upstream: upstream.url,
+        key: upstream.noAuth ? '' : upstream.token,
+        noAuth: upstream.noAuth,
+        env: process.env,
+      });
+      engineArgs = ['-p', '--model', model, '--output-format', 'json',
+        '--setting-sources', '', '--strict-mcp-config', '--tools', ''];
+      if (effort) engineArgs.push('--effort', effort);
+      env = {
+        PATH: basePath,
+        ...homeEnv,
+        TMPDIR: '/tmp',
+        LANG: 'C.UTF-8',
+        NO_COLOR: '1',
+        ANTHROPIC_BASE_URL: `http://127.0.0.1:${examSandbox.PROXY_PORT}`,
+        ANTHROPIC_AUTH_TOKEN: proxy.fakeKey,
+      };
+    } else {
+      throw new Error(examSandbox.refusalMessage(kind, 'no sealed exam transport'));
     }
-    opencodeAdaptor = plan.adaptor;
-    opencodeDir = plan.cwd;
-    args = plan.args;
-    const breach = opencodeContainment.assertPlan(plan, { baseEnv: childEnv });
-    if (breach) {
-      fs.rmSync(opencodeRoot, { recursive: true, force: true });
-      throw new Error(`opencode containment verification failed: ${breach} — refusing to spawn opencode uncontained`);
+    mountOpts.examRoots.push(proxy.sockDir);
+    // The proxy is watched to the END of the exam, not only at startup: a proxy
+    // that dies mid-exam voids the answer as an infrastructure failure, even if
+    // the engine already handed one in.
+    proxy.child.on('exit', () => {
+      if (!cleanupDone) proxyDied = true;
+    });
+    // Non-secret test-fixture knobs only. Credential variables (OPENCODE_API_KEY,
+    // ANTHROPIC_AUTH_TOKEN, QRP_AUTH_TOKEN, ...) and host paths never cross.
+    for (const name of [
+      'STUB_CAPTURE', 'STUB_OUTPUT', 'STUB_OUTPUT_FILE', 'STUB_EXIT', 'STUB_SLEEP_MS',
+      'STUB_STDERR', 'STUB_FAIL_COUNT_FILE', 'STUB_FAIL_TIMES', 'STUB_SPAWN_ORPHAN',
+      'STUB_FLOOD_BYTES', 'STUB_AGY_MODE', 'STUB_KIMI_WIRE', 'STUB_KIMI_FIX',
+    ]) {
+      if (process.env[name] !== undefined) env[name] = process.env[name];
     }
-    childEnv = opencodeContainment.applyEnv(childEnv, plan.env);
-  }
-  if (kind === 'claude') {
-    // BL-0251 fleet contract (the shell rails get it from child_session_mint): a claude exam child is a short-lived eval run.
-    const parent = childEnv.FLEET_PARENT || process.env.CLAUDE_CODE_SESSION_ID || '';
-    childEnv = { ...childEnv, FLEET_LIFETIME: 'ephemeral', FLEET_ROLE: 'eval-run' };
-    if (parent) childEnv.FLEET_PARENT = parent; else delete childEnv.FLEET_PARENT;
-  }
-  let spawnBin = bin;
-  let spawnArgs = args;
-  if (useAccount) {
-    // The prompt rides a 0600 file (claude-account.js `run --stdin`); the token never reaches this process.
-    accountStdinDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qrp-clihome-acct-'));
-    const stdinFile = path.join(accountStdinDir, 'prompt');
-    fs.writeFileSync(stdinFile, prompt, { mode: 0o600 });
-    const w = accountRail.wrapClaude(bin, args, { purpose: 'qualify', stdinFile });
-    spawnBin = w.command;
-    spawnArgs = w.args;
-  }
-  if (kind === 'claude') {
-    const seatErr = tokenSeatError(childEnv);
-    if (seatErr) {
-      if (cloneHome) { try { fs.rmSync(cloneHome, { recursive: true, force: true }); } catch { /* gone */ } }
-      if (accountStdinDir) { try { fs.rmSync(accountStdinDir, { recursive: true, force: true }); } catch { /* gone */ } }
-      throw new Error(seatErr);
+    if (process.env.AUTOPILOT_TEST_ALLOW_HETERO_SEAMS === '1') {
+      for (const [name, value] of Object.entries(process.env)) {
+        if (/^STUB_[A-Z0-9_]+$/.test(name) && value !== undefined) env[name] = value;
+      }
     }
+    const bwrapArgs = examSandbox.buildSealedBwrapArgs({
+      bwrapPath,
+      nodeRuntime,
+      engineSrc: stagedEngine,
+      engineName: kind,
+      bridgeSrc: stagedBridge,
+      etcDir,
+      examRoots: mountOpts.examRoots,
+      homeDir,
+      workDir,
+      socketDir: proxy.sockDir,
+      env,
+      cwd: workDir,
+      enginePath: `/opt/exam-bin/${kind}`,
+      engineArgs,
+    });
+    spawnBin = bwrapPath;
+    spawnArgs = bwrapArgs.slice(1);
+    spawnEnv = { PATH: process.env.PATH || '/usr/bin:/bin' };
+  } catch (error) {
+    cleanup();
+    throw error;
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(spawnBin, spawnArgs, {
-      detached: true, stdio: ['pipe', 'pipe', 'pipe'], env: childEnv,
-      ...(opencodeDir ? { cwd: opencodeDir } : (agyPrep && agyPrep.mode === 'file' ? { cwd: agyPrep.dir } : {})),
-    });
+    let child;
+    try {
+      child = spawn(spawnBin, spawnArgs, {
+        detached: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: spawnEnv,
+        cwd: workDir,
+      });
+    } catch (error) {
+      cleanup();
+      reject(new Error(`could not spawn ${kind} (${bin}): ${error.message}`));
+      return;
+    }
     const stdout = [];
     const stderr = [];
     let settled = false;
@@ -1869,47 +1643,30 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
       settled = true;
       clearTimeout(timer);
       clearTimeout(graceTimer);
-      // Release the pipe handles: a detached descendant that inherited a stdio
-      // fd would otherwise keep this process's event loop alive (and the
-      // provider process resident) until IT exits, long after settlement.
       for (const stream of [child.stdin, child.stdout, child.stderr]) {
         try { stream.destroy(); } catch { /* already closed */ }
       }
-      if (agyPrep && agyPrep.dir) { try { fs.rmSync(agyPrep.dir, { recursive: true, force: true }); } catch { /* gone */ } }
-      if (sidecar) fs.rmSync(path.dirname(sidecar), { recursive: true, force: true });
-      if (promptFile) fs.rmSync(path.dirname(promptFile), { recursive: true, force: true });
-      if (kimiAgentDir) fs.rmSync(kimiAgentDir, { recursive: true, force: true });
-      if (opencodeRoot) fs.rmSync(opencodeRoot, { recursive: true, force: true });
-      if (accountStdinDir) fs.rmSync(accountStdinDir, { recursive: true, force: true });
-      // A clean exit proves nothing about containment (the fallback-to-default
-      // agent also exits 0) — audit agy's own log and transcript BEFORE the clone,
-      // the only copy of them, is removed.
-      if (!error && kind === 'agy' && cloneHome) {
-        const agyRoot = path.join(cloneHome, '.gemini', 'antigravity-cli');
-        const breach = agyContainment.auditAgyRun({
-          logDir: path.join(agyRoot, 'log'), brainDir: path.join(agyRoot, 'brain'),
-        });
-        if (breach) {
-          error = new Error(`${toolTag(prompt, agyContainment.isToolAttemptBreach(breach))}agy containment breach: ${breach} — answer discarded`);
-          value = undefined;
-        }
-      }
-      // Same for kimi: exit 0 proves nothing; the wire transcript must show the
-      // tool-less agent was bound and no tool ran (fail closed on a missing wire).
-      if (!error && kind === 'kimi' && cloneHome) {
-        const breach = kimiContainment.auditKimiRun({ seatHome: cloneHome });
-        if (breach) {
-          error = new Error(`${toolTag(prompt, kimiContainment.isToolAttemptBreach(breach))}kimi containment breach: ${breach} — answer discarded`);
-          value = undefined;
-        }
-      }
-      if (cloneHome) fs.rmSync(cloneHome, { recursive: true, force: true });
+      cleanup();
       if (error) reject(error);
       else resolve(value);
     };
     let claudeResolvedModel = null;
     let claudeCliUsage = null;
     const settleFromExit = (status, signal) => {
+      // Settled cases are already decided: never re-judge them. Then the
+      // proxy-death judgment runs first, before timeout / exit status / model
+      // handling: a proxy that died mid-exam voids the answer as an
+      // infrastructure failure, never as a model answer or a violation —
+      // including when the exit event has not arrived yet but the proxy child
+      // is already gone. isProxyDead() only counts while cleanup has not run,
+      // so the proxy we stop ourselves in finish() never counts. The child
+      // status is read here too: even when the child also failed, the dead
+      // proxy is the cause.
+      if (settled) return;
+      if (isProxyDead()) {
+        finish(new Error(PROXY_DEATH_ERROR));
+        return;
+      }
       if (timedOut) {
         finish(new Error(`${kind} CLI timed out after ${timeoutMs}ms`));
         return;
@@ -1919,60 +1676,27 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
         finish(new Error(`${kind} CLI exited ${status ?? signal}: ${detail}`));
         return;
       }
-      let text;
-      if (sidecar) {
+      let text = Buffer.concat(stdout).toString('utf8');
+      if (kind === 'claude') {
         try {
-          text = fs.readFileSync(sidecar, 'utf8');
-        } catch {
-          text = '';
-        }
-      } else {
-        text = Buffer.concat(stdout).toString('utf8');
-        if (kind === 'agy') {
-          // stream-json NDJSON: the answer is the `result` event's response. A non-SUCCESS result,
-          // a missing result, an empty response or an over-ceiling token count is a transport failure.
-          const parsed = agyStream.parseStream(text);
-          if (!parsed.ok) {
-            finish(new Error(`agy CLI produced no output: ${parsed.reason}`));
-            return;
-          }
-          text = parsed.result.response;
-        }
-        if (kind === 'claude') {
-          // Fail closed: a claude run whose runtime model cannot be proven to be the
-          // declared one is a transport failure, never a scored answer.
-          try {
-            const verified = verifyClaudeRuntimeIdentity(text, model);
-            text = verified.text;
-            claudeResolvedModel = verified.resolvedModel;
-            claudeCliUsage = verified.cliUsage || null;
-          } catch (error) {
-            finish(error);
-            return;
-          }
-        }
-        // opencode --format json is NDJSON; the answer is the last text event.
-        if (kind === 'opencode') {
-          // a clean exit proves nothing: any tool event voids the case (transport/containment
-          // failure, never a clean answer)
-          const breaches = opencodeContainment.auditEvents(text, opencodeAdaptor);
-          if (breaches.length) {
-            // Tool events only (auditEvents lists nothing else). Prompt forbade tools ->
-            // the seat disobeyed an explicit instruction: tagged so the exam driver
-            // scores THIS case wrong and keeps going. No such instruction -> the plain
-            // containment failure (transport class) as before.
-            finish(new Error(`${toolTag(prompt, true)}opencode containment breach: ${breaches.join('; ')} — answer discarded`));
-            return;
-          }
-          text = opencodeContainment.extractText(text);
+          const verified = verifyClaudeRuntimeIdentity(text, model);
+          text = verified.text;
+          claudeResolvedModel = verified.resolvedModel;
+          claudeCliUsage = verified.cliUsage || null;
+        } catch (error) {
+          finish(error);
+          return;
         }
       }
+      if (kind === 'opencode') {
+        const breaches = opencodeContainment.auditEvents(text, adaptor);
+        if (breaches.length) {
+          finish(new Error(`${toolTag(prompt, true)}opencode containment breach: ${breaches.join('; ')} — answer discarded`));
+          return;
+        }
+        text = opencodeContainment.extractText(text);
+      }
       if (!text.trim()) {
-        // Zero-exit + empty stdout is exactly the agy headless soft-deny shape
-        // (see the kind === 'agy' arg-build comment above), and the nonzero-exit
-        // branch above already surfaces stderr — this branch used to discard it,
-        // which is why seat 6's evidence carried only the generic "produced no
-        // output" message instead of the actual soft-deny diagnosis. Append it.
         const detail = Buffer.concat(stderr).toString('utf8').slice(0, 300);
         const suffix = detail ? `: ${detail}` : '';
         finish(new Error(`${kind} CLI produced no output${suffix}`));
@@ -1989,32 +1713,18 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
       }
       finish(null, { text, resolvedModel: claudeResolvedModel || model, cliUsage: claudeCliUsage });
     };
-    // The promise MUST settle within its declared budget. 'close' alone cannot be
-    // trusted for that: a detached descendant that inherits a stdio pipe keeps
-    // 'close' from firing until IT exits (review 2026-08-17: a stub answered
-    // successfully in 0.2s yet settled after 8.2s as a spurious timeout). So:
-    // 'close' settles immediately; 'exit' arms a short flush window and settles
-    // from the child's own exit even if a pipe is still held open; the timeout
-    // kill arms a grace window that force-settles. And when the deadline fires
-    // INSIDE the exit-flush window (round-2 residual race: the child already
-    // exited in-budget with a complete answer), the timeout settles from the
-    // recorded exit instead of discarding that answer as a timeout.
     let exitRecord = null;
     const timer = setTimeout(() => {
-      if (exitRecord) {
-        // The child exited in-budget, so its answer is already in flight — but
-        // buffered stdout may still be draining. Settling here could parse a
-        // TRUNCATED read (sol review 2026-08-17); let the armed flush timer or
-        // 'close' deliver the complete answer instead. Bounded: settlement
-        // arrives by exit + EXIT_FLUSH_MS.
-        return;
-      }
+      if (exitRecord) return;
       timedOut = true;
       try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } }
-      graceTimer = setTimeout(
-        () => finish(new Error(`${kind} CLI timed out after ${timeoutMs}ms`)),
-        500,
-      );
+      // The post-timeout grace timer judges proxy death first too: a proxy
+      // that died while the engine hung is an infrastructure failure, not a
+      // timeout — and never a model answer.
+      graceTimer = setTimeout(() => {
+        if (isProxyDead()) finish(new Error(PROXY_DEATH_ERROR));
+        else finish(new Error(`${kind} CLI timed out after ${timeoutMs}ms`));
+      }, 500);
     }, timeoutMs);
     child.once('error', (error) => finish(new Error(`could not spawn ${kind} (${bin}): ${error.message}`)));
     let stdoutBytes = 0;
@@ -2036,9 +1746,7 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
     });
     child.once('close', (status, signal) => settleFromExit(status, signal));
     child.stdin.once('error', () => {});
-    // agy gets one stream-json line; argv/file-mode kinds already carry the prompt; close stdin immediately so a
-    // CLI that waits on it cannot hang the exam until the timeout.
-    child.stdin.end(promptViaAgyStream ? agyPrep.line : ((promptViaArgv || promptViaFile || useAccount) ? '' : prompt));
+    child.stdin.end(prompt);
   });
 }
 
@@ -2089,6 +1797,10 @@ async function main() {
     fail(error.message);
   }
   const cliKind = process.env.QRP_CLI_KIND;
+  if (transport === 'cli' && CLI_KINDS.includes(cliKind || '')) {
+    const examGate = require('./lib/exam-sandbox').cliEligibility(cliKind, { env: process.env, model });
+    if (!examGate.eligible) fail(examGate.message);
+  }
   if (transport === 'cli' && cliKind === 'kimi' && require('./lib/kimi-local-stop').isStopped()) {
     fail(require('./lib/kimi-local-stop').REASON);
   }

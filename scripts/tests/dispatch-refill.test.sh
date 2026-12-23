@@ -9,11 +9,12 @@ git -C "$TEST_TMP/repo" update-ref refs/remotes/origin/develop HEAD
 cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
- 'tasks --assignee') echo '[{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P1"}]' ;;
- 'task list') echo '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P2"}]' ;;
+ 'tasks --assignee') echo '[{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","title":"test","state":"open","priority":"P1","refill_ok":true}]' ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: $3" ;;
  'lock release') echo "released: $3" ;;
- 'task show') echo '{"title":"test"}' ;;
+  'task show') echo '{"title":"test","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
  *) exit 0 ;;
 esac
 STUB
@@ -48,6 +49,7 @@ out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$T
 assert_contains "$out" 'task=01CCCCCCCCCCCCCCCCCCCCCCCC' 'explicit seat queue wins over assignee-self'
 # Restore the legacy fallback for the remaining cases.
 sed -i '/tasks --assignee/d' "$AUTOPILOT_FLEET_BIN"
+sed -i "s|'task list') exit 1 ;;|'task list') echo '[{\"task_id\":\"01AAAAAAAAAAAAAAAAAAAAAAAA\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true},{\"task_id\":\"01BBBBBBBBBBBBBBBBBBBBBBBB\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P2\",\"refill_ok\":true}]' ;;|" "$AUTOPILOT_FLEET_BIN"
 printf '%s\n' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' '{"task":"01AAAAAAAAAAAAAAAAAAAAAAAA","reason":"precondition_failed"}' > "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" 2>&1)"
 assert_contains "$out" 'stuck_repeat_failure:precondition_failed' 'repeated failure skipped'
@@ -120,11 +122,12 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
- 'tasks --assignee') echo '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"task_accepted","priority":"P0"},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"result_reported","priority":"P0"}]' ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","title":"test","state":"open","priority":"P1","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","title":"test","state":"task_accepted","priority":"P0","refill_ok":true},{"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","title":"test","state":"result_reported","priority":"P0","refill_ok":true}]' ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: $3" ;;
  'lock release') echo "released: $3" ;;
- 'task show') echo '{"title":"test"}' ;;
+  'task show') echo '{"title":"test","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
  *) exit 0 ;;
 esac
 STUB
@@ -163,10 +166,11 @@ wait_nonempty "$HOME/second.created" || fail 'second branch creation failed'
 cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
- 'tasks --assignee') echo '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P0"},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1"}]' ;;
+ 'tasks --assignee') echo '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","title":"test","state":"open","priority":"P0","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","title":"test","state":"open","priority":"P1","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: $3" ;;
  'lock release') echo "released: $3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
  *) exit 0 ;;
 esac
 STUB
@@ -212,14 +216,15 @@ echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
 cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
- 'tasks --assignee') echo '[{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1"}]' ;;
+ 'tasks --assignee') echo '[{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","title":"test","state":"open","priority":"P1","refill_ok":true}]' ;;
  'lock acquire')
    case "$3" in
      digest:*) printf 'lock %s is already held by another seat\n' "$3" >&2; exit 1 ;;
      *) echo "acquired: $3" ;;
    esac ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
  'lock release') echo "released: $3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
  *) exit 0 ;;
 esac
 STUB
@@ -248,7 +253,8 @@ case "$1 $2" in
  'tasks --assignee') echo '[]' ;;
  'lock acquire') echo "acquired: $3" ;;
  'lock release') echo "released: $3" ;;
- 'task show') echo '{"title":"test","state":"task_accepted","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"task_accepted","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
  *) exit 0 ;;
 esac
 STUB
@@ -273,10 +279,11 @@ case "$1 $2" in
  'lock acquire')
    case "$3" in
      digest:*) printf 'lock %s is already held by another seat\n' "$3" >&2; exit 1 ;;
-     *) echo "acquired: $3" ;;
+  *) echo "acquired: $3" ;;
    esac ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
  'lock release') echo "released: $3" ;;
- 'task show') echo '{"title":"test","state":"task_accepted","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"task_accepted","waiting_on":null,"refill_ok":true}' ;;
  *) exit 0 ;;
 esac
 STUB
@@ -290,14 +297,15 @@ assert_file_absent "$HOME/taskargs" 'the held-lock refusal runs no ticket-run'
 # shape of the existing machinery:
 rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
 mkdir -p "$AUTOPILOT_STATE_DIR/refill-leases"
-printf '{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","attempt_id":"live1","stage":"running","lease_until":%s,"pid":%s}\n' "$(( $(date +%s) + 6000 ))" "$$" > "$AUTOPILOT_STATE_DIR/refill-leases/01BBBBBBBBBBBBBBBBBBBBBBBB.json"
+printf '{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","attempt_id":"live1","stage":"running","lease_until":%s,"pid":%s,"refill_ok":true}\n' "$(( $(date +%s) + 6000 ))" "$$" > "$AUTOPILOT_STATE_DIR/refill-leases/01BBBBBBBBBBBBBBBBBBBBBBBB.json"
 cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
  'tasks --assignee') echo '[]' ;;
  'lock acquire') echo "acquired: $3" ;;
  'lock release') echo "released: $3" ;;
- 'task show') echo '{"title":"test","state":"task_accepted","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"task_accepted","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
  *) exit 0 ;;
 esac
 STUB
@@ -315,7 +323,8 @@ case "$1 $2" in
  'tasks --assignee') echo '[]' ;;
  'lock acquire') echo "acquired: $3" ;;
  'lock release') echo "released: $3" ;;
- 'task show') echo '{"title":"test","state":"result_reported","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"result_reported","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
  *) exit 0 ;;
 esac
 STUB
@@ -333,11 +342,13 @@ PIN_NONE="01P1NN0NESEAT0000000000001"
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo '[{"task_id":"$PIN_OTHER","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","priority":"P0","title":"pinned-other"}]' ;;
- 'task list') echo '[{"task_id":"$PIN_OTHER","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","priority":"P0","title":"pinned-other"}]' ;;
+ 'tasks --assignee') echo '[{"task_id":"$PIN_OTHER","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","priority":"P0","title":"pinned-other","refill_ok":true}]' ;;
+ 'task list') echo '[{"task_id":"$PIN_OTHER","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","priority":"P0","title":"pinned-other","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"pinned-other","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","waiting_on":null}' ;;
+  'task show') echo '{"title":"pinned-other","state":"open","queue":true,"to":"fleet-glm--claude","assignee":"fleet-glm--claude","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -353,11 +364,13 @@ assert_file_absent "$HOME/taskargs" 'pinseat: other-seat ticket does not reach t
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo '[{"task_id":"$PIN_SELF","state":"open","to":"alpha","assignee":"alpha","priority":"P0","title":"pinned-self"}]' ;;
- 'task list') echo '[{"task_id":"$PIN_SELF","state":"open","to":"alpha","assignee":"alpha","priority":"P0","title":"pinned-self"}]' ;;
+ 'tasks --assignee') echo '[{"task_id":"$PIN_SELF","state":"open","to":"alpha","assignee":"alpha","priority":"P0","title":"pinned-self","refill_ok":true}]' ;;
+ 'task list') echo '[{"task_id":"$PIN_SELF","state":"open","to":"alpha","assignee":"alpha","priority":"P0","title":"pinned-self","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"pinned-self","state":"open","to":"alpha","assignee":"alpha"}' ;;
+  'task show') echo '{"title":"pinned-self","state":"open","to":"alpha","assignee":"alpha","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -375,11 +388,13 @@ assert_contains "$(cat "$HOME/args" 2>/dev/null)" "--fleet-task $PIN_SELF" 'pins
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed"}]' ;;
- 'task list') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed"}]' ;;
+ 'tasks --assignee') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed","refill_ok":true}]' ;;
+ 'task list') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"unnamed","state":"open"}' ;;
+  'task show') echo '{"title":"unnamed","state":"open","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -394,11 +409,13 @@ assert_contains "$(cat "$HOME/args" 2>/dev/null)" "--fleet-task $PIN_NONE" 'pins
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed"}]' ;;
- 'task list') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed"}]' ;;
+ 'tasks --assignee') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed","refill_ok":true}]' ;;
+ 'task list') echo '[{"task_id":"$PIN_NONE","state":"open","priority":"P1","title":"unnamed","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"unnamed","state":"open"}' ;;
+  'task show') echo '{"title":"unnamed","state":"open","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -520,7 +537,9 @@ case "\$1 \$2" in
  'tasks --assignee') cat "$TEST_TMP/fleet-queue.json" ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 EOF
@@ -555,7 +574,7 @@ rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
 # the bound): exactly 2 start — P0 and P1 — the P3 is NOT started, the census row says started=2,
 # and the spawned children actually run (reservation consumed, lease ended, store back to empty).
 BT1="01T${T22}1" ; BT2="01T${T22}2" ; BT3="01T${T22}3"
-install_target_fleet "[{\"task_id\":\"$BT1\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$BT2\",\"state\":\"open\",\"priority\":\"P1\"},{\"task_id\":\"$BT3\",\"state\":\"open\",\"priority\":\"P3\"}]"
+install_target_fleet "[{\"task_id\":\"$BT1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true},{\"task_id\":\"$BT2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true},{\"task_id\":\"$BT3\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P3\",\"refill_ok\":true}]"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-below --repo-root "$TEST_TMP/repo" --target 2 2>&1)"; rc=$?
 assert_eq "$rc" '0' 'target-below: the round exits 0'
 assert_contains "$out" 'target=2 active=0 reserved=0 eligible=3 cap=2 started=2' 'target-below: starts up to the water level'
@@ -571,7 +590,7 @@ assert_eq "$(lease_count)" '0' 'target-below: no live lease record remains after
 # ---- target-slots-min-semantics: started <= min(max(0, N - active - reserved), S) -------------------------
 # (a) S (--slots) is the tighter bound: 5 eligible, target 5, slots 2 -> 2 start.
 ST1="01T${T22}4" ; ST2="01T${T22}5" ; ST3="01T${T22}B" ; ST4="01T${T22}C" ; ST5="01T${T22}D"
-install_target_fleet "[{\"task_id\":\"$ST1\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$ST2\",\"state\":\"open\",\"priority\":\"P1\"},{\"task_id\":\"$ST3\",\"state\":\"open\",\"priority\":\"P2\"},{\"task_id\":\"$ST4\",\"state\":\"open\",\"priority\":\"P3\"},{\"task_id\":\"$ST5\",\"state\":\"open\",\"priority\":\"P4\"}]"
+install_target_fleet "[{\"task_id\":\"$ST1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true},{\"task_id\":\"$ST2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true},{\"task_id\":\"$ST3\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P2\",\"refill_ok\":true},{\"task_id\":\"$ST4\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P3\",\"refill_ok\":true},{\"task_id\":\"$ST5\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P4\",\"refill_ok\":true}]"
 : > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; : > "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl"
 rm -f "$HOME/target-calls"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-min-a --repo-root "$TEST_TMP/repo" --target 5 --slots 2 2>&1)"
@@ -604,7 +623,7 @@ assert_contains "$out" 'eligible=5 cap=4 started=4 reason=ok' 'target-slots (d):
 # owner's schedule() ran), and one unmarked ticket on the same queue still starts (the control
 # that proves the refusals are the predicate's, not a general block).
 NB1="01T${T22}E" ; NB2="01T${T22}F" ; NB3="01T${T22}G" ; NB4="01T${T22}H"
-install_target_fleet "[{\"task_id\":\"$NB1\",\"state\":\"open\",\"priority\":\"P0\",\"waiting_on\":\"typed\"},{\"task_id\":\"$NB2\",\"state\":\"waiting\",\"priority\":\"P1\"},{\"task_id\":\"$NB3\",\"state\":\"open\",\"priority\":\"P2\",\"queue\":true,\"to\":\"other-seat\",\"assignee\":\"other-seat\"},{\"task_id\":\"$NB4\",\"state\":\"open\",\"priority\":\"P3\"}]"
+install_target_fleet "[{\"task_id\":\"$NB1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"waiting_on\":\"typed\",\"refill_ok\":true},{\"task_id\":\"$NB2\",\"title\":\"test\",\"state\":\"waiting\",\"priority\":\"P1\",\"refill_ok\":true},{\"task_id\":\"$NB3\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P2\",\"queue\":true,\"to\":\"other-seat\",\"assignee\":\"other-seat\",\"refill_ok\":true},{\"task_id\":\"$NB4\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P3\",\"refill_ok\":true}]"
 : > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; : > "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl"
 rm -f "$HOME/target-calls"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-no-elig --repo-root "$TEST_TMP/repo" --target 2 2>&1)"; rc=$?
@@ -633,7 +652,7 @@ assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"reason":"q
 assert_file_absent "$HOME/target-calls" 'target-no-eligible (unreadable queue): nothing reached ticket-run'
 # ---- target-claim-conflict: a ticket already held by a live lease is refused, never reserved over --------
 CC1="01T${T22}J"
-install_target_fleet "[{\"task_id\":\"$CC1\",\"state\":\"open\",\"priority\":\"P0\"}]"
+install_target_fleet "[{\"task_id\":\"$CC1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true}]"
 mkdir -p "$AUTOPILOT_STATE_DIR/refill-leases"
 # A live, unexpired lease record for the ticket (holder pid $$ is the test's own live process):
 # the round must refuse both entries and leave the record byte-for-byte untouched.
@@ -656,7 +675,7 @@ rm -f "$AUTOPILOT_STATE_DIR/refill-leases/$CC1.json"
 # reserve over it. Liveness is pinned via the REFILL_CLAIM_PROC_ROOT seam (a dead pid file) so the
 # case is deterministic; a live pid would need a real (and flaky) process to die.
 UR1="01T${T22}N" ; UR2="01T${T22}P"
-install_target_fleet "[{\"task_id\":\"$UR1\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$UR2\",\"state\":\"open\",\"priority\":\"P1\"}]"
+install_target_fleet "[{\"task_id\":\"$UR1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true},{\"task_id\":\"$UR2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true}]"
 mkdir -p "$AUTOPILOT_STATE_DIR/refill-leases" "$TEST_TMP/ur-proc"
 echo "dead" > "$TEST_TMP/ur-proc/424242"
 printf '{"task_id":"%s","attempt_id":"seed","stage":"reserved","reserved":1,"seat":"t-ur","pid":424242,"reserve_token":"seedtok","lease_until":%s}\n' "$UR1" "$(( $(date +%s) + 6000 ))" > "$AUTOPILOT_STATE_DIR/refill-leases/$UR1.json"
@@ -686,7 +705,7 @@ for nt in "$NT1" "$NT2" "$NT3"; do
   mkdir -p "$NT_STORE/completion/$nt"
   printf '{"schema_version":1,"task":"%s","stage":"committed"}\n' "$nt" > "$NT_STORE/completion/$nt/$sha.json"
 done
-install_target_fleet "[{\"task_id\":\"$NT4\",\"state\":\"open\",\"priority\":\"P0\"}]"
+install_target_fleet "[{\"task_id\":\"$NT4\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true}]"
 : > "$HOME/target-calls"
 : > "$AUTOPILOT_STATE_DIR/refill-census.jsonl"
 out="$(REFILL_CLAIM_STORE="$NT_STORE" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-nonterm --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
@@ -707,7 +726,7 @@ git -C "$TIP_REPO" -c user.name=test -c user.email=test commit -q --allow-empty 
 
 Fleet-Task: $TIP_TASK"
 git -C "$TIP_REPO" update-ref refs/remotes/origin/fix/tip-ahead HEAD
-install_target_fleet "[{\"task_id\":\"$TIP_TASK\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$TIP_CLEAN\",\"state\":\"open\",\"priority\":\"P1\"}]"
+install_target_fleet "[{\"task_id\":\"$TIP_TASK\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true},{\"task_id\":\"$TIP_CLEAN\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true}]"
 mkdir -p "$TEST_TMP/tip-store"
 : > "$HOME/target-calls"
 : > "$AUTOPILOT_STATE_DIR/refill-census.jsonl"
@@ -724,7 +743,7 @@ assert_eq "$(grep -c "^$TIP_TASK$" "$HOME/target-calls" 2>/dev/null || true)" '0
 # pinned round (--target N --task <id>). Both take the SAME per-seat flock, so they serialize
 # and the seat's water level is never crossed. N=1, one contested ticket.
 QR="01T${T22}K"
-install_target_fleet "[{\"task_id\":\"$QR\",\"state\":\"open\",\"priority\":\"P0\"}]"
+install_target_fleet "[{\"task_id\":\"$QR\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true}]"
 # Phase A — the slot is FULL (a live run holds the seat's one slot): both entries refuse.
 printf '{"task_id":"%s","attempt_id":"seed1","stage":"running","lease_until":%s,"pid":%s,"seat":"t-race"}\n' "$QR" "$(( $(date +%s) + 6000 ))" "$$" > "$AUTOPILOT_STATE_DIR/refill-leases/$QR.json"
 : > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; : > "$HOME/target-calls"
@@ -783,7 +802,7 @@ assert_eq "$(grep -c '"seat":"t-race"' "$AUTOPILOT_STATE_DIR/refill-census.jsonl
 # No resident mode: after the round and its spawned run settle, no dispatch-refill, ticket-run or
 # renewal-loop process is left behind (the queue-owner's watch process does not exist here).
 NR1="01T${T22}M"
-install_target_fleet "[{\"task_id\":\"$NR1\",\"state\":\"open\",\"priority\":\"P0\"}]"
+install_target_fleet "[{\"task_id\":\"$NR1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true}]"
 cat > "$TEST_TMP/ticket-res-stub" <<'STUB'
 #!/usr/bin/env bash
 task=""
@@ -852,11 +871,13 @@ rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/"*.manifest.json 2>/dev/null || true
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$AF1\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$AF2\",\"state\":\"open\",\"priority\":\"P1\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$AF1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true},{\"task_id\":\"$AF2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -908,11 +929,13 @@ git -C "$TEST_TMP/repo-aneg" update-ref "refs/remotes/origin/feat/auto-$AF2_ID8-
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$AF2\",\"state\":\"open\",\"priority\":\"P1\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$AF2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -961,11 +984,13 @@ assert_eq "$(git -C "$TEST_TMP/repo-igpipe" rev-list --count refs/remotes/origin
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$IG1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$IG1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1000,11 +1025,13 @@ git -C "$TEST_TMP/repo-shadow" update-ref "refs/remotes/origin/feat/auto-$IS1_ID
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$IS1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$IS1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1034,11 +1061,13 @@ rm -f "$TEST_TMP/repo-ifail/.git/objects/${IF1_SHA:0:2}/${IF1_SHA:2}"
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$IF1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$IF1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1093,11 +1122,13 @@ assert_file_exists "$HOME/p1args" 'P1(b-control2): the ticket after a failed run
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$NF1\",\"state\":\"open\",\"priority\":\"P0\"},{\"task_id\":\"$NF3\",\"state\":\"open\",\"priority\":\"P1\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$NF1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true},{\"task_id\":\"$NF3\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1181,11 +1212,13 @@ printf '{"schema":1,"run_id":"hetero-lr1","role":"implementer","fleet_task":"%s"
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$LR1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$LR1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1206,11 +1239,13 @@ rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/hetero-lr1.manifest.json"
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$LR2\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$LR2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1232,11 +1267,13 @@ Fleet-Task: $LB1"
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$LB1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$LB1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1258,11 +1295,13 @@ Fleet-Task: $LB1"
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$LB2\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$LB2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1286,11 +1325,13 @@ printf '{"schema":1,"run_id":"hetero-lr1","role":"implementer","fleet_task":"%s"
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$LR1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$LR1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1313,11 +1354,13 @@ fi
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$LB1\",\"state\":\"open\",\"priority\":\"P0\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$LB1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1350,11 +1393,13 @@ git -C "$TEST_TMP/repo-size" update-ref refs/remotes/origin/develop HEAD
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$SZL\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"L\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$SZL\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"L\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1366,11 +1411,13 @@ assert_not_contains "$out" "dry-run seat=alpha task=$SZL" 'size(L): the L ticket
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$SZS\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"S\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$SZS\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"S\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1391,11 +1438,13 @@ fi
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$SZL\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"L\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$SZL\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"L\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1411,11 +1460,13 @@ SOF_AT="$(date -u -d '5 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$SO59\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"S\",\"requester\":\"alpha\",\"created_at\":\"$SO59_AT\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$SO59\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"S\",\"requester\":\"alpha\",\"created_at\":\"$SO59_AT\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1427,11 +1478,13 @@ assert_not_contains "$out" "dry-run seat=alpha task=$SO59" 'self(59): the 59-min
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$SO61\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"S\",\"requester\":\"alpha\",\"created_at\":\"$SO61_AT\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$SO61\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"S\",\"requester\":\"alpha\",\"created_at\":\"$SO61_AT\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1443,11 +1496,13 @@ assert_not_contains "$out" "self_opened_recent" 'self(61): a 61-minute self-open
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$SOF\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"S\",\"requester\":\"beta\",\"created_at\":\"$SOF_AT\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$SOF\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"S\",\"requester\":\"beta\",\"created_at\":\"$SOF_AT\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1468,11 +1523,13 @@ fi
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo "[{\"task_id\":\"$SO59\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"S\",\"requester\":\"alpha\",\"created_at\":\"$SO59_AT\"}]" ;;
- 'task list') echo '[]' ;;
+ 'tasks --assignee') echo "[{\"task_id\":\"$SO59\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"size\":\"S\",\"requester\":\"alpha\",\"created_at\":\"$SO59_AT\",\"refill_ok\":true}]" ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1497,10 +1554,12 @@ cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
  'tasks --assignee') echo '[]' ;;
- 'task list') echo '[]' ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"plan-needed","state":"open","waiting_on":null,"size":"L","priority":"P0"}' ;;
+  'task show') echo '{"title":"plan-needed","state":"open","waiting_on":null,"size":"L","priority":"P0","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1514,10 +1573,12 @@ cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
  'tasks --assignee') echo '[]' ;;
- 'task list') echo '[]' ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"self-opened","state":"open","waiting_on":null,"size":"S","requester":"alpha","created_at":"$PSO_AT"}' ;;
+  'task show') echo '{"title":"self-opened","state":"open","waiting_on":null,"size":"S","requester":"alpha","created_at":"$PSO_AT","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1531,10 +1592,12 @@ cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
  'tasks --assignee') echo '[]' ;;
- 'task list') echo '[]' ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"small","state":"open","waiting_on":null,"size":"S","priority":"P0"}' ;;
+  'task show') echo '{"title":"small","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1557,10 +1620,12 @@ cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
  'tasks --assignee') echo '[]' ;;
- 'task list') echo '[]' ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"plan-needed","state":"open","waiting_on":null,"size":"L","priority":"P0"}' ;;
+  'task show') echo '{"title":"plan-needed","state":"open","waiting_on":null,"size":"L","priority":"P0","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1573,10 +1638,12 @@ cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
  'tasks --assignee') echo '[]' ;;
- 'task list') echo '[]' ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"self-opened","state":"open","waiting_on":null,"size":"S","requester":"alpha","created_at":"$PSO_AT"}' ;;
+  'task show') echo '{"title":"self-opened","state":"open","waiting_on":null,"size":"S","requester":"alpha","created_at":"$PSO_AT","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1589,10 +1656,12 @@ cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
  'tasks --assignee') echo '[]' ;;
- 'task list') echo '[]' ;;
+ 'task list') exit 1 ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
- 'task show') echo '{"title":"plan-needed","state":"open","waiting_on":null,"size":"L","priority":"P0"}' ;;
+  'task show') echo '{"title":"plan-needed","state":"open","waiting_on":null,"size":"L","priority":"P0","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+
  *) exit 0 ;;
 esac
 STUB
@@ -1601,4 +1670,151 @@ rm -f "$HOME/taskargs"
 out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$PZL" --foreground 2>&1)"; rc=$?
 assert_eq "$rc" '1' 'pin-size(L-neg): GREEN — the real script still refuses the pinned L ticket'
 assert_contains "$out" "reason=size_requires_plan size=L" 'pin-size(L-neg): GREEN — the real script still prints size_requires_plan'
+# ---- argv-free opt-in data: large list and show JSON never ride node argv ----------------------
+# A refill-ok.tsv whose JSON form exceeds one argv string (Linux 128KB) and a task show body of
+# the same size were only usable by passing the whole JSON as a node argument, which exec rejects
+# with E2BIG. The list is now read in node through refill-optin.js and the show row rides stdin.
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/"*.manifest.json 2>/dev/null || true
+echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
+BIG_LIST="$TEST_TMP/big-ok.tsv"
+BIG_TASK="01Q${X22}7"
+{
+  printf '%s\tyes\n' "$BIG_TASK"
+  node -e 'for (let i = 0; i < 6000; i++) process.stdout.write(("01" + String(i).padStart(24, "0")).slice(0, 26) + "\tno\n")'
+} > "$BIG_LIST"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo "[{\"task_id\":\"$BIG_TASK\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"big-list\"}]" ;;
+ 'task list') echo "[{\"task_id\":\"$BIG_TASK\",\"state\":\"open\",\"priority\":\"P0\",\"title\":\"big-list\"}]" ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') echo '{"task_id":"'"$BIG_TASK"'","title":"big-list","state":"open","waiting_on":null,"size":"S","body":"ok"}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+out="$(AUTOPILOT_REFILL_OK_FILE="$BIG_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'argv-free list (classic): large refill-ok list dispatches'
+assert_contains "$out" "dry-run seat=alpha task=$BIG_TASK" 'argv-free list (classic): the listed ticket is picked'
+out="$(AUTOPILOT_REFILL_OK_FILE="$BIG_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --target 1 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'argv-free list (target): large refill-ok list admits the ticket'
+assert_contains "$out" "target dry-run seat=alpha task=$BIG_TASK target=1" 'argv-free list (target): the listed ticket is eligible'
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+out="$(AUTOPILOT_REFILL_OK_FILE="$BIG_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$BIG_TASK" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'argv-free list (gate): large refill-ok list passes the pinned gate'
+assert_contains "$out" "dry-run seat=alpha task=$BIG_TASK" 'argv-free list (gate): the pinned ticket is dispatched'
+# Large show JSON: only the show row is big; the list is tiny so this specifically catches
+# passing show_json as a node argument in refill_optin_gate.
+SHOW_TASK="01S${X22}8"
+SHOW_LIST="$TEST_TMP/small-ok.tsv"
+printf '%s\tyes\n' "$SHOW_TASK" > "$SHOW_LIST"
+HUGE_SHOW="$TEST_TMP/huge-show.json"
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ task_id: process.argv[2], title: "huge-show", state: "open", waiting_on: null, size: "S", body: "x".repeat(200000) }))' "$HUGE_SHOW" "$SHOW_TASK"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') exit 1 ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+ 'task show') cat "$HUGE_SHOW" ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+out="$(AUTOPILOT_REFILL_OK_FILE="$SHOW_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$SHOW_TASK" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'argv-free show: large show JSON passes the pinned gate'
+assert_contains "$out" "dry-run seat=alpha task=$SHOW_TASK" 'argv-free show: the pinned ticket is dispatched'
+# ---- gate show_unreadable: a marked pin whose task show fails or is unparseable is refused ----
+# With the transitional list naming the pin as opted in, the old gate fell back to a bare
+# {task_id} row and let the ticket through; the pinned path then refused with a generic state
+# reason. The gate itself must refuse show_unreadable (like approvals_unreadable), and the
+# refusal must name show_unreadable.
+GATE_ID="01Z${X22}9"
+GATE_LIST="$TEST_TMP/gate-ok.tsv"
+printf '%s\tyes\n' "$GATE_ID" > "$GATE_LIST"
+for GATE_MODE in fail unparseable; do
+  if [ "$GATE_MODE" = fail ]; then GATE_SHOW="exit 1"; else GATE_SHOW="printf 'not json\\n'"; fi
+  cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') exit 1 ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') $GATE_SHOW ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+  chmod +x "$AUTOPILOT_FLEET_BIN"
+  rm -f "$HOME/taskargs"
+  out="$(AUTOPILOT_REFILL_OK_FILE="$GATE_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$GATE_ID" --dry-run 2>&1)"; rc=$?
+  assert_eq "$rc" '1' "gate-show-unreadable ($GATE_MODE): the automatic pin is refused"
+  assert_contains "$out" 'reason=show_unreadable' "gate-show-unreadable ($GATE_MODE): the refusal names show_unreadable"
+  assert_file_absent "$HOME/taskargs" "gate-show-unreadable ($GATE_MODE): the unreadable pin never reaches ticket-run"
+done
+# ---- pinned --task unmarked: no prescan early exit; the gate refuses non-zero ----
+PIN_UNMARKED="01Z${X22}B"
+PIN_UNMARKED_LIST="$TEST_TMP/pin-unmarked-ok.tsv"
+rm -f "$PIN_UNMARKED_LIST"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') exit 1 ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') echo '{"title":"unmarked","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":false}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(AUTOPILOT_REFILL_OK_FILE="$PIN_UNMARKED_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$PIN_UNMARKED" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'pin-unmarked: the automatic pin is refused non-zero (no prescan exit 0)'
+assert_contains "$out" "reason=no_refill_optin" 'pin-unmarked: the gate refusal names no_refill_optin'
+assert_not_contains "$out" 'no scan performed' 'pin-unmarked: the pinned task never takes the prescan early exit'
+assert_file_absent "$HOME/taskargs" 'pin-unmarked: the unmarked pin never reaches ticket-run'
+# ---- approvals node failure: only an explicit ok passes; anything else approvals_unreadable ----
+APPROVAL_FAIL_ID="01Z${X22}C"
+APPROVAL_FAIL_LIST="$TEST_TMP/approval-fail-ok.tsv"
+rm -f "$APPROVAL_FAIL_LIST"
+APPROVAL_NODE_FAIL_DIR="$TEST_TMP/approval-node-fail"; mkdir -p "$APPROVAL_NODE_FAIL_DIR"
+REAL_NODE_BIN="$(command -v node)"
+cat > "$APPROVAL_NODE_FAIL_DIR/node" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+  case "\$a" in
+    *'j.status==="ok"'*) exit 1 ;;
+  esac
+done
+exec "$REAL_NODE_BIN" "\$@"
+EOF
+chmod +x "$APPROVAL_NODE_FAIL_DIR/node"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') exit 1 ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') echo '{"title":"marked","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(PATH="$APPROVAL_NODE_FAIL_DIR:$PATH" AUTOPILOT_REFILL_OK_FILE="$APPROVAL_FAIL_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$APPROVAL_FAIL_ID" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '1' 'approvals-node-fail: a failed approvals verdict node refuses the pin'
+assert_contains "$out" 'reason=approvals_unreadable' 'approvals-node-fail: the refusal falls back to approvals_unreadable'
+assert_file_absent "$HOME/taskargs" 'approvals-node-fail: nothing is dispatched on an unreadable approvals verdict'
 finalize_test

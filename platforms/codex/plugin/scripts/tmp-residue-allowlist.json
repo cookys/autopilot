@@ -771,6 +771,11 @@
   },
   {
    "file": "scripts/dispatch-refill.sh",
+   "match": "mktemp -d -p \"$SCRATCH_ROOT\" dispatch-refill-mode-XXXXXX",
+   "reason": "Allocates the registered dispatch-refill-mode-* prefix under scratch_root() (engine-sandbox-readable; -p is required because GNU mktemp ignores -p with -t and uses TMPDIR, which the sandbox makes read-only; not a TMPDIR literal, so the gate cannot extract the prefix). The fg EXIT trap guards ${fg_mode_dir:-}, the bg wrapper cleanup removes bg_mode_dir, and release_all_claims covers a parent exit before the detach. Age-reaped after a hard kill."
+  },
+  {
+   "file": "scripts/dispatch-refill.sh",
    "match": "mktemp \"$SCRATCH_ROOT/dispatch-refill-brief-XXXXXX\"",
    "reason": "Allocates the registered dispatch-refill-brief-* prefix under scratch_root() (engine-sandbox-readable; not a TMPDIR literal, so the gate cannot extract the prefix). The parent EXIT trap (release_all_claims) removes it on every parent exit until a verified detach; fg_cleanup or the wrapper cleanup trap removes it after that. Age-reaped after a hard kill."
   },

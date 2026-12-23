@@ -76,7 +76,8 @@ case "\$1 \$2" in
   "peers --json") printf '[]\n' ;;
   "lock list") printf '[]\n' ;;
   "child live") printf '{"seats":[]}\n' ;;
-  "task show") [ "\${FAKE_SHOW_FAIL:-}" != 1 ] || exit 1; [ "\${FAKE_SHOW_BAD:-}" != 1 ] || { printf invalid; exit 0; }; printf '%s\n' '{"title":"goal","body":"goal","done_when_items":["done"],"revision":"outer-revision","version":"outer-version","task":{"revision":"$REV","version":"nested-version"},"repo_root":"$TEST_TMP/repo"}' ;;
+  "task show") [ "\${FAKE_SHOW_FAIL:-}" != 1 ] || exit 1; [ "\${FAKE_SHOW_BAD:-}" != 1 ] || { printf invalid; exit 0; }; printf '%s\n' '{"title":"goal","body":"goal","done_when_items":["done"],"revision":"outer-revision","version":"outer-version","task":{"revision":"$REV","version":"nested-version"},"repo_root":"$TEST_TMP/repo","refill_ok":true}' ;;
+  "task approvals") printf '%s\n' '{"approvals":[]}' ;;
   "tasks --assignee")
     cat "$FAKE/queue" 2>/dev/null || printf '[]\n'
     ;;
@@ -86,7 +87,7 @@ case "\$1 \$2" in
 esac
 FLEET
 chmod +x "$FAKE/fleet"
-printf '%s\n' "[{\"task_id\":\"$T\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"hello\\tworld\",\"revision\":\"outer-revision\",\"version\":\"outer-version\",\"task\":{\"revision\":\"$REV\",\"version\":\"nested-version\"}}]" > "$FAKE/queue"
+printf '%s\n' "[{\"task_id\":\"$T\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"hello\\tworld\",\"revision\":\"outer-revision\",\"version\":\"outer-version\",\"task\":{\"revision\":\"$REV\",\"version\":\"nested-version\"},\"refill_ok\":true,\"created_at\":\"2026-12-12T01:00:00Z\",\"waiting_on\":null}]" > "$FAKE/queue"
 cat > "$FAKE/board.js" <<'BOARD'
 const fs = require("fs");
 process.stdout.write('{"gateway":{"ok":true},"seats":[{"seat":"alpha","gw_in_flight":0}]}');
@@ -96,6 +97,11 @@ process.exit(0);
 CHECK
 cat > "$FAKE/refill" <<REFILL
 #!/usr/bin/env bash
+# The sweep's first --target round must answer admitted; the detached
+# --foreground run then stays alive as the executor under test.
+case " \$* " in
+  *" --target "*) printf 'TARGET_ADMITTED=1\nTARGET_RESERVE_TOKEN=tok-bind-fail\n'; exit 0 ;;
+esac
 printf '%s\n' "\${AUTOPILOT_TICKET_VERSION:-}" > "$FAKE/seen-version"
 printf '%s\n' "\$\$" > "$FAKE/refill-pid"
 ps -o pgid= -p "\$\$" | tr -d " " >> "$FAKE/groups"

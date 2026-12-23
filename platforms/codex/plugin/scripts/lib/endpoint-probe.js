@@ -106,12 +106,26 @@ const result = (decision, cls, status, reason) => ({
 const lib = url.protocol === 'https:' ? https : http;
 const headers = { accept: 'application/json' };
 if (token) { headers.authorization = `Bearer ${token}`; headers['x-api-key'] = token; }
+// A published local endpoint carries x-lane exactly like local-impl-slot's
+// health probe (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF D): the gateway answers
+// 401 without it, and an inconclusive 401 would let an unusable seat through.
+// In-code no_token endpoints already send it through dispatch-hetero; this
+// probe is the pre-dispatch check, so it sends it too.
+try {
+  const publishedLocal = require('./published-local');
+  if (publishedLocal.isPublishedLocalEndpoint(endpoint, resolved.base_url, { env: process.env })) {
+    headers['x-lane'] = publishedLocal.seatLaneValue(process.env);
+  }
+} catch { /* unpublished / unreadable pool: no marking */ }
 const req = lib.request(url, { method: 'GET', headers }, (res) => {
   const chunks = [];
   res.on('data', (c) => chunks.push(c));
   res.on('error', (e) => done(result('unreachable', 'endpoint_unreachable', res.statusCode, `read error: ${e.code || e.message}`)));
   res.on('end', () => {
     const code = res.statusCode;
+    // A 3xx is never followed: the redirect target is a different endpoint,
+    // and this probe must not leak the request there.
+    if (code >= 300 && code < 400) done(result('unreachable', 'endpoint_unreachable', code, `HTTP ${code} redirect not followed`));
     if (code === 503 || code === 429) {
       const retry = res.headers['retry-after'];
       done(result('busy', 'endpoint_busy', code, `HTTP ${code}${retry ? ` retry-after ${retry}` : ''}`));

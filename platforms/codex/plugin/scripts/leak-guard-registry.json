@@ -685,6 +685,11 @@
    "path": "scripts/engine-qualify-glimmer-exam.test.js",
    "category": "private_ip",
    "reason": "plaintext-private endpoint fixture needs a private-range address"
+  },
+  {
+   "path": "scripts/lib/exam-sandbox.test.js",
+   "category": "private_ip",
+   "reason": "合成測試樣本：假內網位址用來驗證沙箱 etc 掃描遇到內網位址會停下報錯，非真實主機"
   }
  ]
 }

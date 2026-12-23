@@ -51,14 +51,14 @@ mkdir -p "$HOME" "$AUTOPILOT_STATE_DIR" "$AUTOPILOT_REFILL_DISPATCH_RUN_DIRS" "$
 # The shared snapshot: one moment of the fleet, every divergence class of the readback.
 cat > "$TEST_TMP/fake/queue.json" <<'QUEUE'
 [
- {"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"plain open ticket","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
- {"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"queued","priority":"P1","title":"requeued ticket","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
- {"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P2","title":"emptied wait","created_at":"2026-12-20T00:00:00Z","waiting_on":{},"requester":"someone--else"},
- {"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","priority":"P3","title":"blocked","created_at":"2026-12-20T00:00:00Z","waiting_on":{"kind":"task","target":"01BBBBBBBBBBBBBBBBBBBBBBBB"},"requester":"someone--else"},
- {"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"waiting","priority":"P3","title":"parked","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
- {"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","priority":"P4","title":"長期用量收件 不可派","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
- {"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","priority":"P2","title":"big ticket","size":"L","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
- {"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"open","priority":"P2","title":"another seat's","to":"other--seat","created_at":"2026-12-20T00:00:00Z","requester":"someone--else"},
+ {"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"plain open ticket","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true},
+ {"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"queued","priority":"P1","title":"requeued ticket","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true},
+ {"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","priority":"P2","title":"emptied wait","created_at":"2026-12-20T00:00:00Z","waiting_on":{},"requester":"someone--else","refill_ok":true},
+ {"task_id":"01DDDDDDDDDDDDDDDDDDDDDDDD","state":"open","priority":"P3","title":"blocked","created_at":"2026-12-20T00:00:00Z","waiting_on":{"kind":"task","target":"01BBBBBBBBBBBBBBBBBBBBBBBB"},"requester":"someone--else","refill_ok":true},
+ {"task_id":"01EEEEEEEEEEEEEEEEEEEEEEEE","state":"waiting","priority":"P3","title":"parked","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true},
+ {"task_id":"01FFFFFFFFFFFFFFFFFFFFFFFF","state":"open","priority":"P4","title":"長期用量收件 不可派","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true},
+ {"task_id":"01GGGGGGGGGGGGGGGGGGGGGGGG","state":"open","priority":"P2","title":"big ticket","size":"L","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true},
+ {"task_id":"01HHHHHHHHHHHHHHHHHHHHHHHH","state":"open","priority":"P2","title":"another seat's","to":"other--seat","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true},
  {"task_id":"01JJJJJJJJJJJJJJJJJJJJJJJJ","state":"open","priority":"P2","title":"big and waiting","size":"L","waiting_on":{"kind":"task","target":"01BBBBBBBBBBBBBBBBBBBBBBBB"},"created_at":"2026-12-20T00:00:00Z","requester":"someone--else"}
 ]
 QUEUE
@@ -78,6 +78,7 @@ case "$1 $2" in
   'lock list') printf '[]\n' ;;
   'child live') printf '{"seats":[]}\n' ;;
   'task show') printf '{"assignee":{"member":"alpha"}}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 1 ;;
 esac
 FLEET
@@ -102,7 +103,7 @@ printf 'alpha\t%s\n' "$TEST_TMP/repo" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats
 # ---- the shared snapshot, both programs, read-only ---------------------------------------------------------
 # The sweep dry run inventories; the water-level dry run picks and reports, dispatching nothing.
 sweep_row() { # <sweep-script> -> the seat's JSON row (stdout)
-  bash "$1" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run --json 2>/dev/null | tail -n 1
+  bash "$1" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run --json | tail -n 1
 }
 round_out() { # <refill-script> -> the round's stdout+stderr (one stream: the skip lines are the contract)
   bash "$1" --seat ns/box/alpha --repo-root "$TEST_TMP/repo" --target 8 --dry-run 2>&1
@@ -173,5 +174,69 @@ sed_mutant "$ELIG" "$MUT_ELIG_SWEEP" 's|const skip = refillPickSkip(row, c.refil
 mut_row="$(REFILL_SWEEP_ELIGIBILITY_JS="$MUT_ELIG_SWEEP" sweep_row "$SWEEP")"
 [ -n "$mut_row" ] || fail 'parity-NC2: the broken mutant produced no row (a broken mutant must never masquerade as green)'
 assert_eq "$(field_of "$mut_row" startable)" '4' 'parity-NC2: disabling the pick skips admits exactly G on the sweep side (3 -> 4)'
+
+# ---- settled parity: same snapshot, an archived version, a changed version, a plain one -----
+# The claim store carries a completed archive for K's old version only. K's row
+# carries the NEW revision, so it must stay startable on both sides (version is
+# keyed by revision); L carries the settled version and must be skipped on both.
+# The real claim script writes the archive (acquire + release complete).
+CLAIM="$REPO_ROOT/scripts/refill-claim.sh"
+K_ID="01KKKKKKKKKKKKKKKKKKKKKKKK"
+L_ID="01PPPPPPPPPPPPPPPPPPPPPPPP"
+M_ID="01MMMMMMMMMMMMMMMMMMMMMMMM"
+export REFILL_CLAIM_STORE="$AUTOPILOT_STATE_DIR/refill-claims"
+mkdir -p "$REFILL_CLAIM_STORE"
+node -e 'const fs=require("fs");const p=process.argv[1];fs.mkdirSync(p,{recursive:true});fs.writeFileSync(p+"/refill-ok.tsv","");' "$AUTOPILOT_STATE_DIR"
+settle_archive() { # <id> <version> — archive one completed claim
+  bash "$CLAIM" acquire --ticket "$1" --version "$2" --seat alpha --run "parity-settle:$1" --executor "$$" --ttl 600 >/dev/null
+  _tok="$(node -e 'const fs=require("fs");process.stdout.write(String(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).fencing||""))' "$REFILL_CLAIM_STORE/active/$1/$2/claim.json")"
+  [ -n "$_tok" ] || fail "settled-parity: acquire produced no token for $1/$2"
+  bash "$CLAIM" release --ticket "$1" --version "$2" --token "$_tok" --outcome complete >/dev/null
+  unset _tok
+}
+settle_archive "$L_ID" "rev-settled"
+# K's settled archive sits under its OLD revision; the row below carries rev-new.
+settle_archive "$K_ID" "rev-old"
+assert_file_exists "$REFILL_CLAIM_STORE/archive/$L_ID/rev-settled/$(node -e 'const fs=require("fs");process.stdout.write(fs.readdirSync(process.argv[1])[0]||"")' "$REFILL_CLAIM_STORE/archive/$L_ID/rev-settled")/claim.json" 'settled-parity: L has a completed archive under its settled version'
+cat > "$TEST_TMP/fake/queue.json" <<'QUEUE'
+[
+ {"task_id":"01KKKKKKKKKKKKKKKKKKKKKKKK","state":"open","priority":"P1","title":"changed version ticket","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true,"revision":"rev-new"},
+ {"task_id":"01PPPPPPPPPPPPPPPPPPPPPPPP","state":"open","priority":"P1","title":"settled version ticket","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true,"revision":"rev-settled"},
+ {"task_id":"01MMMMMMMMMMMMMMMMMMMMMMMM","state":"open","priority":"P2","title":"plain open ticket","created_at":"2026-12-20T00:00:00Z","requester":"someone--else","refill_ok":true}
+]
+QUEUE
+sweep_row2="$(sweep_row "$SWEEP")"
+[ -n "$sweep_row2" ] || fail 'settled-parity: the sweep produced no row on the settled snapshot'
+out2="$(round_out "$REFILL")"
+[ -n "$out2" ] || fail 'settled-parity: the water-level round produced no output on the settled snapshot'
+sweep2_startable="$(field_of "$sweep_row2" startable)"
+round2_eligible="$(printf '%s\n' "$out2" | grep -m1 -o 'eligible=[0-9]*' | cut -d= -f2)"
+assert_eq "$sweep2_startable" '2' 'settled-parity: the sweep counts two startable (changed-version and plain, settled excluded)'
+assert_eq "$round2_eligible" '2' 'settled-parity: the round counts the same two eligible'
+assert_eq "$sweep2_startable" "$round2_eligible" 'settled-parity: same snapshot, same count on both sides'
+assert_contains "$(reason_ids "$sweep_row2")" "$L_ID:settled" 'settled-parity: the sweep names the settled ticket as settled in reasons'
+assert_not_contains "$(reason_ids "$sweep_row2")" "$K_ID" 'settled-parity: the changed-version ticket is not excluded on the sweep side'
+assert_contains "$out2" "skip task=$L_ID reason=settled" 'settled-parity: the round names the settled ticket as settled'
+assert_contains "$out2" "target dry-run seat=ns/box/alpha task=$K_ID" 'settled-parity: the changed-version ticket is startable on the round side'
+assert_not_contains "$out2" "skip task=$K_ID" 'settled-parity: the changed-version ticket is not skipped on the round side'
+assert_contains "$out2" "target dry-run seat=ns/box/alpha task=$M_ID" 'settled-parity: the plain ticket is startable on the round side'
+# ---- negative control 3: drop the round's settled check --------------------------------------
+# Mutate a scratch copy of dispatch-refill.sh with the settled branch removed.
+# The mutant must still produce output (a broken mutant never masquerades as
+# green), and on the settled snapshot it must admit exactly L: eligible 2 -> 3,
+# so the parity assertion above would go red by exactly one.
+# The mutant sits beside the REAL script on purpose: SELF_DIR (and every lib
+# under it) resolves from the mutant's own directory, so a copy under
+# $TEST_TMP would not find scripts/lib and could never produce output. Cleanup
+# uses the literal full path only — never a variable glob.
+MUT_REFILL_SETTLED="$REPO_ROOT/scripts/dispatch-refill-settled-mutant.sh"
+sed_mutant "$REFILL" "$MUT_REFILL_SETTLED" 's|if ticket_is_settled "$cid" "$_crev"; then|if false; then|'
+mut_out2="$(round_out "$MUT_REFILL_SETTLED")"
+[ -n "$mut_out2" ] || fail 'parity-NC3: the settled mutant produced no output (a broken mutant must never masquerade as green)'
+mut_round2_eligible="$(printf '%s\n' "$mut_out2" | grep -m1 -o 'eligible=[0-9]*' | cut -d= -f2)"
+assert_eq "$mut_round2_eligible" '3' 'parity-NC3: dropping the settled check admits exactly the settled ticket (2 -> 3)'
+assert_contains "$mut_out2" "target dry-run seat=ns/box/alpha task=$L_ID" 'parity-NC3: the mutant round admits the settled ticket'
+assert_not_contains "$mut_out2" "skip task=$L_ID reason=settled" 'parity-NC3: the mutant round does not name the settled ticket'
+rm -f "$REPO_ROOT/scripts/dispatch-refill-settled-mutant.sh"
 
 finalize_test

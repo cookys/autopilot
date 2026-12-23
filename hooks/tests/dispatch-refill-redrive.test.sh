@@ -31,7 +31,10 @@ seed_row() { # a committed, unmerged completion row for ID_B plus the claim that
   rm -rf "$STORE"; mkdir -p "$STORE/active/$ID_B/ver1"
   printf '{"fencing":"tok1","fencing_generation":1}\n' > "$STORE/active/$ID_B/ver1/claim.json"
   REJ="$(git -C "$WORK" rev-parse HEAD)"
-  node "$CQ" enqueue --store "$STORE" --task "$ID_B" --version ver1 --token tok1 --sha "$REJ" --branch feat/x --repo "$WORK" >/dev/null
+  # No --branch: the seed row needs no branch metadata, and a named branch
+  # makes completion-repair move that ref on a clean repair — the fixture
+  # must not carry a live branch the repair would rewrite.
+  node "$CQ" enqueue --store "$STORE" --task "$ID_B" --version ver1 --token tok1 --sha "$REJ" --repo "$WORK" >/dev/null
 }
 n_resv() { find "$STORE/completion/repairs/$ID_B" -name '*.json' 2>/dev/null | wc -l | tr -d ' '; }
 row_field() { # <sha> <field> — one field of one row, "" when the row is gone

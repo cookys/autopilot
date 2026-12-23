@@ -40,7 +40,7 @@ git -C "$TEST_TMP/repo" init -q -b develop
 git -C "$TEST_TMP/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 printf 'make change\n' > "$TEST_TMP/prompt"
 DL_STARTED_FILE="$TEST_TMP/started"
-printf '#!/usr/bin/env bash\nprintf "started\\n" >> %q\nsleep 30\n' "$DL_STARTED_FILE" > "$TEST_TMP/runner"
+printf '#!/usr/bin/env bash\nprintf "started %%s\\n" "$$" >> %q\nexec sleep 30\n' "$DL_STARTED_FILE" > "$TEST_TMP/runner"
 chmod +x "$TEST_TMP/runner"
 : > "$DL_STARTED_FILE"
 
@@ -140,12 +140,18 @@ export REFILL_CLAIM_PROC_ROOT="$SWEEP_STATE/procs"
 mkdir -p "$REFILL_CLAIM_PROC_ROOT"
 
 run_direct() { # <branch> [extra args...] — the main-line direct dispatch of $TASK
-  # exec makes $! the `timeout` wrapper itself: killing it propagates TERM to the dispatcher
-  # (a bare subshell would die with its child orphaned, still holding both locks).
-  (cd "$TEST_TMP/repo" && exec env AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
+  # `$!` is the background function's outer subshell, not the dispatch: kill that and `timeout`
+  # plus the dispatcher become orphans still holding both locks. Record the pid of the subshell
+  # that execs `timeout` (BASHPID, not $$: $$ stays the top-level shell's pid in a subshell) so
+  # the test kills the real dispatch wrapper and TERM propagates to the dispatcher.
+  (cd "$TEST_TMP/repo" && echo "$BASHPID" > "$TEST_TMP/dl1.pid" && exec env AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
     timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok \
     --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
     --branch "$1" --prompt-file "$TEST_TMP/prompt" --timeout 50s "${@:2}")
+}
+
+kill_dl1() {
+  kill "$(cat "$TEST_TMP/dl1.pid" 2>/dev/null || echo "$DL1")" 2>/dev/null || true
 }
 
 sweep_dry_run() { # prints the seat row; the digest lock state is whatever the fake holds now
@@ -171,17 +177,17 @@ DL1=$!
 if ! wait_for 30 grep -q "^digest:$TASK " "$FAKE_DIR/locks"; then
   echo 'FAIL lane did not hold the digest lock' >&2
   cat "$TEST_TMP/dl1.err" >&2
-  kill "$DL1" 2>/dev/null || true
+  kill_dl1
   exit 1
 fi
 grep -q "^digest:$TASK direct$" "$FAKE_DIR/locks" \
-  || { echo 'FAIL the lock row does not name the direct lane' >&2; cat "$FAKE_DIR/locks" >&2; kill "$DL1" 2>/dev/null || true; exit 1; }
+  || { echo 'FAIL the lock row does not name the direct lane' >&2; cat "$FAKE_DIR/locks" >&2; kill_dl1; exit 1; }
 # The lane must really be RUNNING (runner started), not merely pre-start: the sweep skip is
 # asserted against a live lane, exactly the 2026-12-18 shape.
 if ! wait_for 60 grep -q '^started' "$DL_STARTED_FILE"; then
   echo 'FAIL lane never reached the runner' >&2
   cat "$TEST_TMP/dl1.err" >&2
-  kill "$DL1" 2>/dev/null || true
+  kill_dl1
   exit 1
 fi
 
@@ -194,7 +200,7 @@ node -e '
   if (row.startable !== 0) { console.error("expected startable 0 (skip), got " + row.startable); process.exit(1); }
   if (!Array.isArray(row.candidates) || row.candidates.length !== 0) { console.error("expected no candidates, got " + JSON.stringify(row.candidates)); process.exit(1); }
 ' _ "$row" \
-  || { echo 'FAIL sweep dry run did not skip the digest-locked ticket' >&2; echo "$row" >&2; cat "$TEST_TMP/sweep.err" >&2; kill "$DL1" 2>/dev/null || true; exit 1; }
+  || { echo 'FAIL sweep dry run did not skip the digest-locked ticket' >&2; echo "$row" >&2; cat "$TEST_TMP/sweep.err" >&2; kill_dl1; exit 1; }
 
 # ---- 3a. a second direct dispatch of the same ticket REFUSES (holder: the live lane) ------------------------
 started_before="$(grep -c '^started' "$DL_STARTED_FILE" || true)"
@@ -221,13 +227,24 @@ if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/dl2; then
 fi
 
 # ---- 4. the lane ending (killed) RELEASES the lock -----------------------------------------------------------
-kill "$DL1" 2>/dev/null || true
+DL1_RUNNER_PID="$(awk '/^started /{print $2; exit}' "$DL_STARTED_FILE")"
+[ -n "$DL1_RUNNER_PID" ] || { echo 'FAIL step 4 fixture: runner pid missing' >&2; exit 1; }
+kill_dl1
 wait "$DL1" 2>/dev/null || true
-if ! wait_for 30 bash -c '! grep -q "^digest:$1 " "$2"' _ "$TASK" "$FAKE_DIR/locks"; then
+if ! wait_for 5 bash -c '! grep -q "^digest:$1 " "$2"' _ "$TASK" "$FAKE_DIR/locks"; then
   echo 'FAIL killed lane retained the digest lock' >&2
   cat "$FAKE_DIR/locks" >&2
   exit 1
 fi
+if ! wait_for 5 bash -c '! kill -0 "$1" 2>/dev/null' _ "$DL1_RUNNER_PID"; then
+  echo 'FAIL killed lane left its runner alive' >&2
+  exit 1
+fi
+if ! wait_for 5 bash -c 'flock -n "$1" true' _ "$AUTOPILOT_TICKET_LOCK_DIR/autopilot-ticket-$TASK.lock"; then
+  echo 'FAIL killed lane retained the ticket lock' >&2
+  exit 1
+fi
+[ -d "$TEST_TMP/repo" ] || { echo 'FAIL killed lane removed the worktree directory' >&2; exit 1; }
 
 # ---- 3b. pre-held lock (先持鎖): the entry refuses and names the foreign holder ------------------------------
 FAKE_MEMBER=refill "$FAKE_DIR/fleet" lock acquire "digest:$TASK" --ttl 86400 >/dev/null \

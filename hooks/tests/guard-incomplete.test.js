@@ -415,6 +415,43 @@ test('the caller keeps the pipe open: the leftover read is bounded and the block
   });
 });
 
+// Without timeout(1) the leftover read after a dead chain is a background cat, and a non-interactive shell gives a
+// background job /dev/null as stdin: the wrapper hands the shell's own stdin to that cat on a saved descriptor
+// (fd 8; Fleet 01MAKQK7M6B8X0KF897WM3HM6Q). The payload arrives whole, so the tool is judged: Read passes as the
+// rules say, Bash is blocked. Negative control: the old body reads the background job's /dev/null and blocks Read too.
+function pathWithoutTimeout(b) {
+  const dir = path.join(b.base, 'bin');
+  fs.mkdirSync(dir);
+  for (const name of ['awk', 'cat', 'cut', 'date', 'dirname', 'id', 'mkdir', 'mktemp', 'rm', 'sed', 'sh', 'sleep', 'tail', 'tee']) {
+    const found = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).stdout.trim();
+    fs.symlinkSync(found, path.join(dir, name));
+  }
+  fs.symlinkSync(process.execPath, path.join(dir, 'node'));
+  return dir;
+}
+
+test('no timeout(1), the chain dead at startup: the payload is still read — Read passes, Bash is blocked', () => {
+  brokenTree('hooks/post-tool-chain.js', "'use strict';\n", "'use strict';\nprocess.exit(1);\n", (root) => {
+    withBox({}, (b) => {
+      const extra = { PATH: pathWithoutTimeout(b), TMPDIR: path.join(b.base, 'missing') };
+      // 1 or 127: dash's command -v differs on the not-found status across hosts.
+      assert.notStrictEqual(spawnSync('sh', ['-c', 'command -v timeout'], { env: { ...process.env, ...extra } }).status, 0, 'the PATH has no timeout(1)');
+      const r = run(b, extra, { tool: 'Read' });
+      passes(r, 'Read is recognised from the saved payload');
+      assert.strictEqual(r.status, 1, 'the chain still did not finish');
+      blocked(run(b, extra, { tool: 'Bash' }), 'Bash is blocked');
+      // Negative control: the cat of the old body reads the background job's /dev/null, the payload stays
+      // unread, the tool stays unknown — and Read is blocked like Bash.
+      const text = fs.readFileSync(path.join(b.root, 'hooks', 'fleet-hook-run.sh'), 'utf8');
+      const old = text.replace('cat <&8 2>/dev/null &', 'cat 2>/dev/null &');
+      assert.notStrictEqual(old, text, 'the edit must match the script');
+      const wrapper = path.join(b.base, 'wrapper-old-cat.sh');
+      fs.writeFileSync(wrapper, old);
+      blocked(run(b, extra, { tool: 'Read', wrapper }), 'negative control: without the saved descriptor Read is not recognised');
+    }, root);
+  });
+});
+
 test('the guards themselves: an exception while judging blocks', () => {
   const env = { ...process.env, HOME: os.tmpdir(), AUTOPILOT_GATE_EVENTS: 'off', AUTOPILOT_HOOK_LOG: 'off' };
   const guard = (stem, input, pre = []) => spawnSync(process.execPath, [...pre, path.join(ROOT, 'hooks', `${stem}.js`)], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', ...input }), env, encoding: 'utf8' });

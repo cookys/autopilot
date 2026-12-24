@@ -121,6 +121,17 @@ test('out of memory in a guard that must finish: blocked, and the row names the 
   });
 });
 
+// The guard that covers the tool's output (guard-progress.js's INCOMPLETE_COVERS) keeps its own handling in the
+// --parallel chain: when it dies, the output is replaced — the tool's output is not shown as it came — and the row
+// names the member, so the resend memory reads it (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q).
+test('out of memory in the guard that covers the output: covered, and the row names the member', () => withBox({ 'secret-output-redact': 'oom' }, (b) => {
+  const r = run(b, POST, LOW);
+  assert.deepStrictEqual([r.status, r.signal], [0, null], r.stderr.slice(0, 300));
+  assert.match(r.stdout, /"updatedToolOutput"/, 'the output is covered');
+  assert.ok(r.stdout.includes('輸出遮罩沒有完成'), 'the cover text, not the tool output');
+  checkRow(b, { stage: 'secret-output-redact', code: null, signal: 'SIGABRT', guard: 'secret-output-redact' });
+}));
+
 // The read guard dies while a guard that must finish has not been judged: the call is still blocked, and the row
 // names the guard that was still judging.
 test('the read guard dies first, a guard that must finish has not answered: still blocked', () => withBox({ 'claude-home-read-guard': 'oom' }, (b) => {

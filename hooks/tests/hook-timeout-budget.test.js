@@ -120,7 +120,9 @@ function makeSandbox() {
   fs.mkdirSync(state, { recursive: true });
   fs.mkdirSync(tmp, { recursive: true });
   // The real recorder (the wrapper's gate_event path); the stub guard below is the node fallback.
-  for (const f of ['gate-registry.js', 'hook-log.js']) {
+  // gate-registry.js also loads guard-progress.js (its INCOMPLETE_DENIES/INCOMPLETE_COVERS); without
+  // it the require throws and no row is ever written (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q).
+  for (const f of ['gate-registry.js', 'guard-progress.js', 'hook-log.js']) {
     fs.copyFileSync(path.join(ROOT, 'hooks', '_shared', f), path.join(pluginRoot, 'hooks', '_shared', f));
   }
   // Fake guard: hangs on HANG (busy, so no timer of its own could end it), after a deny on DENY_THEN_HANG; blocks (exit 2 + deny JSON) when the payload's command holds MUST_BLOCK.

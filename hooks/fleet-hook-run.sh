@@ -254,15 +254,20 @@ chain_stdin_left() {
     timeout -s KILL 1 cat 2>/dev/null
     return $?
   fi
-  cat 2>/dev/null &
+  # A background job gets /dev/null as stdin here (no job control), so cat is handed the shell's own
+  # stdin on fd 8 — 3-7 are taken elsewhere in this file, 8 is free — and the descriptor is closed
+  # again once the read ended; the watchdog runs with it closed, so nothing holds the payload's pipe.
+  exec 8<&0
+  cat <&8 2>/dev/null &
   cat_pid=$!
   # The watchdog keeps no copy of the substitution's pipe: an orphaned sleep would hold it open for its whole second.
-  ( sleep 1; kill -KILL "$cat_pid" 2>/dev/null ) >/dev/null 2>&1 &
+  ( sleep 1; kill -KILL "$cat_pid" 2>/dev/null ) >/dev/null 2>&1 8<&- &
   watch_pid=$!
   wait "$cat_pid" 2>/dev/null
   cat_rc=$?
   kill -KILL "$watch_pid" 2>/dev/null
   wait "$watch_pid" 2>/dev/null
+  exec 8<&-
   return "$cat_rc"
 }
 

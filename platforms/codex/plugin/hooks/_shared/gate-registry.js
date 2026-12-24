@@ -270,6 +270,19 @@ if (require.main === module) {
     }
     return;
   }
+  if (process.argv[2] === 'chain_abort') {
+    // chain_abort <gate> <stage> <exit code | signal> <ms>: the hook chain ended without finishing. One row; of the
+    // payload only the tool name is used. Neither allow nor deny.
+    const [gate, stage, how, ms] = process.argv.slice(3);
+    let tool = '';
+    try { tool = JSON.parse(fs.readFileSync(0, 'utf8')).tool_name; } catch { /* no payload */ }
+    const rc = /^\d+$/.test(how) ? Number(how) : null;
+    const signal = rc === null ? how
+      : Object.keys(os.constants.signals).find(name => rc === 128 + os.constants.signals[name]) || null;
+    recordGate(gate, 'chain_abort', Number(ms), JSON.stringify({ tool_name: tool }), process.env,
+      { stage, code: signal ? null : rc, signal });
+    return;
+  }
   const { gateResult } = require('./hook-log.js');
   const [cmd, gate, code, output, marker, start] = process.argv.slice(2);
   try {

@@ -224,12 +224,81 @@ node_signal() {
   kill -"$1" $$
 }
 
+# chain_log_open <file>: a new file for the chain's progress lines, fd 5 to write and fd 6 to read. The caller removes the
+# name at once. Fails when the file cannot be made or opened; `command` keeps a failed exec from ending this shell.
+chain_log=
+chain_log_open() {
+  set -C
+  if printf '' >"$1"; then chain_log=1; fi 2>/dev/null
+  set +C
+  [ -n "$chain_log" ] || return 1
+  command exec 5>>"$1" 6<"$1" || { chain_log=; rm -f "$1"; return 1; }
+} 2>/dev/null
+
+# chain_abort <exit code | signal name>: one chain_abort row in the gate events when the chain did not finish (killed, out of
+# memory, crashed). The chain writes the name of each member before it runs and `done` as its last line; a normal end and a
+# normal block both have `done`, and then this returns 1. Record only: the exit code and the output stay what they were.
+chain_abort() {
+  chain_at=
+  while IFS= read -r chain_line <&6; do chain_at=$chain_line; done
+  [ "$chain_at" != done ] || return 1
+  # Without a progress line (a chain that writes none) these codes say nothing.
+  case $1 in 0|2) [ -n "$chain_at" ] || return 1 ;; esac
+  [ -n "$chain_at" ] || chain_at=start
+  mono
+  set -- chain_abort "$name" "$chain_at" "$1" "$((mono_ms - began_ms))"
+  if [ -n "$payload_fd" ]; then exec 3<&4; else exec 3</dev/null; fi
+  timeout -s KILL 2 node "$gate_cli" "$@" <&3 >/dev/null 2>&1 || :
+}
+
+chain_signal() {
+  [ -z "$node_pid" ] || { kill -TERM "$node_pid"; wait "$node_pid"; } 2>/dev/null
+  trap '' HUP INT TERM
+  chain_abort "SIG$1"
+  trap - HUP INT TERM
+  kill -"$1" $$
+}
+
+# The chain runs as a child so that this shell is still there when it dies. No limit is added here. Returns when there is
+# nothing to record with (events off, no progress file, or no timeout(1) to bound the record); the caller then execs node as
+# before.
+run_chain() {
+  [ -r "$gate_cli" ] && [ "${AUTOPILOT_GATE_EVENTS:-}" != off ] && command -v timeout >/dev/null 2>&1 || return 0
+  if [ -z "$chain_log" ] && chain_tmp=$(mktemp -u "${TMPDIR:-/tmp}/fleet-hook-replay.XXXXXX" 2>/dev/null); then
+    ! chain_log_open "$chain_tmp" || rm -f "$chain_tmp"
+  fi
+  [ -n "$chain_log" ] || return 0
+  set -- "$@" --progress-fd=5
+  node_pid=
+  trap 'chain_signal HUP' HUP
+  trap 'chain_signal INT' INT
+  trap 'chain_signal TERM' TERM
+  # A background job gets /dev/null as stdin unless it is handed another fd.
+  exec 3<&0
+  node "$@" <&3 3<&- 4<&- 6<&- &
+  node_pid=$!
+  wait "$node_pid" 2>/dev/null
+  node_rc=$?
+  trap - HUP INT TERM
+  # The chain's caller used to see node's own signal. `wait` gives 128+n for it, the same number node can return by itself;
+  # only a chain without its `done` line is taken as killed, because a chain that ends by itself always writes that line.
+  if chain_abort "$node_rc" && [ "$node_rc" -gt 128 ]; then
+    case $((node_rc - 128)) in
+      # Stop, continue and ignored-by-default signals do not end a process.
+      17|18|19|20|21|22|23|28) : ;;
+      *) ulimit -c 0; kill -"$((node_rc - 128))" $$ ;;
+    esac 2>/dev/null
+  fi
+  exit "$node_rc"
+}
+
 # Run node as the last stage. Without a limit it replaces this shell. With one it runs under timeout: stdin, stdout, stderr
 # and the exit code are node's own; when the time is up the exit code is 0 and the cut is recorded. A decision node printed
 # before it hung is already on stdout and stays in force on purpose: a deny is kept, never taken back.
 run_node() {
   if [ "$limit_ms" -eq 0 ]; then
     record_cut_stages
+    case "$name ${2-}" in 'post-tool-chain --pre'|'post-tool-chain --parallel') run_chain "$@" ;; esac
     exec node "$@" 4<&-
   fi
   time_left "$node_reserve_ms"
@@ -288,7 +357,11 @@ node_fallback_replay() {
   if [ -n "$ptreplay" ] && [ -f "$ptreplay" ] && [ -r "$ptreplay" ]; then
     exec 0<"$ptreplay" 4<"$ptreplay"
     payload_fd=4
-    rm -f "$ptreplay"
+    if [ "$name" = post-tool-chain ] && chain_log_open "$ptreplay.p"; then
+      rm -f "$ptreplay" "$ptreplay.p"
+    else
+      rm -f "$ptreplay"
+    fi
     ptreplay=
   fi
   node_fallback "$@"

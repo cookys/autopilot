@@ -549,9 +549,21 @@ function mergeResults(results, event = 'PostToolUse') {
   return { code: 0, out: Buffer.from(`${JSON.stringify(merged)}\n`), err };
 }
 
+// The chain's progress for the shell that started it: one line per step, a member's name or `done`. Without the
+// argument, or when its number is not an open file, nothing is written.
+function openProgress(args) {
+  const FLAG = /^--progress-fd=(\d{1,3})$/;
+  const argv = args.filter((a) => !FLAG.test(a));
+  let fd = -1;
+  for (const a of args) if (FLAG.test(a)) fd = Number(FLAG.exec(a)[1]);
+  try { if (fd >= 0 && !fs.fstatSync(fd).isFile()) fd = -1; } catch { fd = -1; }
+  const note = (step) => { try { if (fd >= 0) fs.writeSync(fd, `${step}\n`); } catch { /* record only */ } };
+  return { argv, note };
+}
+
 // One member after another on this thread. Each keeps its own cap: the vm watchdog stops a busy member,
 // its result is "timed out" (allow) and the next one runs. A member's fd 0/1/2 calls are redirected for the whole loop.
-function runExecutor(units, stdin, dir, results) {
+function runExecutor(units, stdin, dir, results, note) {
   const originalRead = fs.readFileSync;
   const originalWrite = fs.writeSync;
   const input = Buffer.from(stdin);
@@ -577,6 +589,7 @@ function runExecutor(units, stdin, dir, results) {
   };
   try {
     for (const unit of units) {
+      note(unit.stem);
       const start = Date.now();
       const script = path.join(dir, `${unit.stem}.js`);
       const argv = process.argv;
@@ -673,7 +686,7 @@ function runMultiplexer(unit, stdin, dir, timeoutMs, immediate = false) {
 
 // AUTOPILOT_HOOK_CHAIN=0 (exactly): rollback switch. Every selected member runs as its own node process again
 // (the pre-chain shape), outputs merged by the same rules.
-async function runParallel({ stdin, members, event = 'PostToolUse' }) {
+async function runParallel({ stdin, members, event = 'PostToolUse', note = () => {} }) {
   const SPEC = event === 'PreToolUse' ? PRE_SPEC : PARALLEL_SPEC;
   if (!members) members = event === 'PreToolUse' ? PRE_MEMBERS : PARALLEL_MEMBERS;
   const dir = process.env.AUTOPILOT_PTC_DIR || __dirname;
@@ -743,9 +756,11 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
     }
   }
   if (pending.length && executorUnits.length) await new Promise((done) => setImmediate(done));
-  runExecutor(executorUnits, stdin, dir, results);
+  runExecutor(executorUnits, stdin, dir, results, note);
+  if (pending.length) note(units.filter((unit, index) => !results[index]).map((unit) => unit.stem).join(',') || 'merge');
   for (const arm of arms) arm();
   await Promise.all(pending);
+  note('merge');
   for (const { stem, code, out, ms } of results) {
     if (lookup(stem) === 'run') recordGate(stem, gateResult(code, out), ms, stdin);
   }
@@ -754,5 +769,5 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
 
 module.exports = {
   MEMBERS, runChain, readStdin, capture, MemberExit, exitStatus,
-  writeAll, PARALLEL_MEMBERS, PARALLEL_SPEC, PRE_MEMBERS, PRE_SPEC, PRE_BASH_NEEDS, preBashSkip, mergeResults, runParallel
+  writeAll, openProgress, PARALLEL_MEMBERS, PARALLEL_SPEC, PRE_MEMBERS, PRE_SPEC, PRE_BASH_NEEDS, preBashSkip, mergeResults, runParallel
 };

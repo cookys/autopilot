@@ -85,16 +85,20 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 //      a committed result ships byte-identical.
 //   5. After the rail ends, on the SAME task, in this order (the ctl reads both):
 //      a. `fleet upload <result.json> --summary …` → ref (sha256);
-//      b. the terminal receipt line via `fleet task update` (the progress field),
-//         grammar `[dispatch:offload-intake] <run_id> <status> sha=<sha|-> log=<path|->`
+//      b. the terminal receipt line via `fleet task comment` (never the progress
+//         field: the next report and the close in (d) replace it), grammar
+//         `[dispatch:offload-intake] <run_id> <status> sha=<sha|-> log=<path|->`
 //         — sha only for status=committed (the result's commit), else `-`;
-//      c. the `[offload:json] <ref>` comment via `fleet task comment`.
+//      c. the `[offload:json] <ref>` comment via `fleet task comment`;
+//      d. `fleet task close`: the task is handed back to its requester. Last on EVERY
+//         path (declined, failed and gate runs too): a ctl that reads a closed task
+//         takes what is on it as final.
 //
 // Exit codes:  0 = a rail run was relayed (the receipt pair is posted; the outcome
 //                status lives on the task and in the artifact, not in this exit code)
 //              1 = intake error after the rail ran (upload/terminal-line/comment
-//                failure — the receipt pair is incomplete; the ctl times out and
-//                refuses, never falls back)
+//                failure — the receipt pair is incomplete; the reason is on the task
+//                and the ctl refuses, never falls back)
 //              2 = declined (the rail was NOT run; the reason is on the task — a seat
 //                refusal is the exception: 席位被拒時單上不會有紀錄)
 //              64 = usage error
@@ -126,8 +130,8 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 //      first non-zero rc stops the run and IS the verdict.
 //   5. Answer on the SAME task: the verdict comment `[ctl-gate] rc=<n>` is written
 //      FIRST (the ctl parses exactly that line), then the intake's own terminal
-//      line `[dispatch:offload-intake] <run_id|-> gate rc=<n> sha=<commit> log=-`
-//      via `fleet task update`. The throwaway worktree is removed after the run.
+//      line `[dispatch:offload-intake] <run_id|-> gate rc=<n> sha=<commit> log=-`,
+//      also a comment, then the close. The throwaway worktree is removed after the run.
 //      A gate that cannot even be checked out posts NO [ctl-gate] line (nothing
 //      ran): the error goes on the task and the exit is 1 — the ctl reads no
 //      verdict and refuses, never falling back to a local run.
@@ -171,6 +175,7 @@ const REPO_ROOT_SEAM = process.env.OFFLOAD_INTAKE_REPO_ROOT || '';
 
 let SCRATCH = '';
 let FAILED = false; // post-rail failure (upload/terminal-line/comment) — exit 1 path
+let IS_OFFLOAD_TASK = false; // the task carries one of our two payload kinds
 
 function usage() {
   process.stderr.write('usage: offload-intake.js <fleet-task-id>\n');
@@ -250,15 +255,36 @@ function git(repoRoot, args, timeoutMs, extraConfig) {
 
 function decline(taskId, runId, reason) {
   const rid = cleanToken(runId) || '-';
-  const line = `[dispatch:${ROLE}] ${rid} declined sha=- log=-`;
   process.stderr.write(`offload-intake: declined: ${reason}\n`);
-  // Best effort — the reason still reaches the task even when only one write lands.
-  const up = fleet(['task', 'update', taskId, line], 60000);
-  if (up.rc !== 0) process.stderr.write(`offload-intake: warn: task update failed (rc=${up.rc}): ${firstLine(up.err || up.out)}\n`);
-  const cm = fleet(['task', 'comment', taskId, `offload-intake declined: ${reason}`], 60000);
-  if (cm.rc !== 0) process.stderr.write(`offload-intake: warn: task comment failed (rc=${cm.rc}): ${firstLine(cm.err || cm.out)}\n`);
+  // The reason first: the ctl stops waiting at the declined line and reads the reason in that same look.
+  post(taskId, `offload-intake declined: ${reason}`);
+  post(taskId, `[dispatch:${ROLE}] ${rid} declined sha=- log=-`);
+  // Only an offload child is handed in. A task that never carried one of our payloads (this adapter
+  // run on the wrong id) is somebody's work: it gets the refusal, its state stays what it was.
+  if (IS_OFFLOAD_TASK) reportTaskBack(taskId, `offload-intake: 拒接：${reason}`);
   cleanup();
   process.exit(2);
+}
+
+// Everything the ctl reads is a COMMENT. A task's progress is one string that the next report
+// replaces, and closing the task replaces it too: a receipt kept there was gone before the ctl looked
+// (Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R). Comments only accumulate, and a ctl of any age reads them.
+// fleet refuses a comment over 4,000 bytes. Returns '' when it is on the task, else why not.
+function post(taskId, text) {
+  let t = String(text);
+  if (Buffer.byteLength(t) > 3900) t = Buffer.from(t).subarray(0, 3900).toString('utf8').replace(/\uFFFD+$/, '') + '…';
+  const r = fleet(['task', 'comment', taskId, t], 60000);
+  if (r.rc === 0) return '';
+  const why = `fleet task comment failed (rc=${r.rc}): ${firstLine(r.err || r.out)}`;
+  process.stderr.write(`offload-intake: warn: ${why}\n`);
+  return why;
+}
+
+// The terminal receipt line. When it is refused, once more without the log path, the only free text on it.
+function postReceipt(taskId, line) {
+  const why = post(taskId, line);
+  const bare = line.replace(/ log=\S+$/, ' log=-');
+  return why && bare !== line ? post(taskId, bare) : why;
 }
 
 // --- fleet task read ----------------------------------------------------------
@@ -697,8 +723,9 @@ function syntheticResult(f, railRc, stdoutTail) {
 
 // The adapter's own part of the task ends when the answer is on it: report the task back to its
 // requester (assignee close = result_reported, never done). Without this every offload child stayed
-// `running` for good, committed or not. Runs AFTER the receipt pair, so the ctl has already got what
-// it waits for; a refused close is a warning and changes neither the relay nor its exit code.
+// `running` for good, whatever the outcome. ALWAYS THE LAST WRITE: a ctl that reads the closed task
+// takes it as final and stops looking, so all it needs has to be there already. A refused close is a
+// warning and changes neither the relay nor its exit code.
 function reportTaskBack(taskId, note) {
   const r = fleet(['task', 'close', taskId, '--note', note], 60000);
   if (r.error || r.rc !== 0) {
@@ -712,6 +739,15 @@ function failPostRail(taskId, why) {
   process.stderr.write(`offload-intake: error: ${why}\n`);
 }
 let POST_RAIL_ERROR = '';
+
+// The run ended but its answer is not (all) on the task: say why, hand the task in, exit 1. The ctl
+// then refuses with this reason at once instead of waiting out its whole bound.
+function handInFailure(taskId) {
+  post(taskId, `offload-intake error: ${POST_RAIL_ERROR}`);
+  reportTaskBack(taskId, `offload-intake: 交回失敗：${POST_RAIL_ERROR}`);
+  cleanup();
+  process.exit(1);
+}
 
 // normalizeNonCommittedResult — bring a NON-committed rail result to the frozen
 // contract shape before upload (a committed result is shipped untouched). The rail's
@@ -1053,9 +1089,9 @@ function mainGate(taskId, p) {
     deleteGateTempRef(repo.root, tempRef);
     const why = `could not check out the gate commit into a scratch worktree (git worktree add rc=${add.rc}): ${firstLine(add.err || add.out)}`;
     process.stderr.write(`offload-intake: error: ${why}\n`);
-    fleet(['task', 'update', taskId, `[dispatch:${ROLE}] ${cleanToken(f.runId) || '-'} gate-error sha=${f.commit} log=-`], 60000);
-    const cmErr = fleet(['task', 'comment', taskId, `offload-intake error: ${why}`], 60000);
-    if (cmErr.rc !== 0) process.stderr.write(`offload-intake: warn: error comment failed (rc=${cmErr.rc})\n`);
+    post(taskId, `offload-intake error: ${why}`);
+    post(taskId, `[dispatch:${ROLE}] ${cleanToken(f.runId) || '-'} gate-error sha=${f.commit} log=-`);
+    reportTaskBack(taskId, `offload-intake: 核對沒有跑：${why}`);
     cleanup();
     process.exit(1);
   }
@@ -1063,11 +1099,10 @@ function mainGate(taskId, p) {
   const g = runGateCommands(wt, f);
 
   // 1) the verdict line FIRST — the ctl parses exactly `[ctl-gate] rc=<n>` from this task
-  const verdict = fleet(['task', 'comment', taskId, `[ctl-gate] rc=${g.rc}`], 60000);
-  if (verdict.rc !== 0) failPostRail(taskId, `fleet task comment ([ctl-gate] line) failed (rc=${verdict.rc}): ${firstLine(verdict.err || verdict.out)}`);
+  const lost = post(taskId, `[ctl-gate] rc=${g.rc}`);
+  if (lost) failPostRail(taskId, `[ctl-gate] line: ${lost}`);
   // 2) then the intake's own terminal line (observability; the ctl does not parse it)
-  const up = fleet(['task', 'update', taskId, `[dispatch:${ROLE}] ${cleanToken(f.runId) || '-'} gate rc=${g.rc} sha=${f.commit} log=-`], 60000);
-  if (up.rc !== 0) failPostRail(taskId, `fleet task update (gate terminal line) failed (rc=${up.rc}): ${firstLine(up.err || up.out)}`);
+  post(taskId, `[dispatch:${ROLE}] ${cleanToken(f.runId) || '-'} gate rc=${g.rc} sha=${f.commit} log=-`);
 
   // 3) the throwaway worktree goes (the scratch dir itself goes via cleanup/exit),
   //    then the bundle's temp ref — only the exact full ref name this run created.
@@ -1076,10 +1111,7 @@ function mainGate(taskId, p) {
   git(repo.root, ['worktree', 'prune'], 15000);
   deleteGateTempRef(repo.root, tempRef);
 
-  if (FAILED) {
-    cleanup();
-    process.exit(1);
-  }
+  if (FAILED) handInFailure(taskId);
   reportTaskBack(taskId, `offload-intake: gate rc=${g.rc}`);
   process.stdout.write(`offload-intake: task ${taskId} gate rc=${g.rc} commit=${f.commit}\n`);
   cleanup();
@@ -1108,6 +1140,7 @@ function main() {
   if (p.schema !== SCHEMA) {
     decline(taskId, p.run_id || null, `payload schema is ${JSON.stringify(p.schema)}, expected ${SCHEMA}`);
   }
+  IS_OFFLOAD_TASK = p.kind === GATE_KIND || p.kind === KIND;
   if (p.kind === GATE_KIND) {
     mainGate(taskId, p);
     return;
@@ -1187,7 +1220,7 @@ function main() {
       bundleStamp = b.bundle;
     }
   }
-  // 6) publish: upload → terminal line → [offload:json] comment (this order)
+  // 6) publish: upload → terminal line → [offload:json] comment → close (this order)
   const resultFile = path.join(SCRATCH, 'result.json');
   let publishDoc = result || syntheticResult(f, rail.rc, resultRaw);
   // A non-committed result is normalized to the frozen contract shape BEFORE upload
@@ -1204,24 +1237,14 @@ function main() {
     failPostRail(taskId, `fleet upload of the result JSON failed (rc=${up.rc}, ref=${ref || '<none>'})`);
   }
   const line = terminalLine(publishDoc, f.runId);
-  const upTask = fleet(['task', 'update', taskId, line], 60000);
-  if (upTask.rc !== 0) {
-    failPostRail(taskId, `fleet task update (terminal line) failed (rc=${upTask.rc}): ${firstLine(upTask.err || upTask.out)}`);
+  let lost = postReceipt(taskId, line);
+  if (lost) failPostRail(taskId, `terminal line: ${lost}`);
+  if (!FAILED) {
+    lost = post(taskId, `[offload:json] ${ref}`);
+    if (lost) failPostRail(taskId, `[offload:json] line: ${lost}`);
   }
-  let cm;
-  if (FAILED) {
-    cm = fleet(['task', 'comment', taskId, `offload-intake error: ${POST_RAIL_ERROR}`], 60000);
-  } else {
-    cm = fleet(['task', 'comment', taskId, `[offload:json] ${ref}`], 60000);
-  }
-  if (cm.rc !== 0) {
-    failPostRail(taskId, `fleet task comment failed (rc=${cm.rc}): ${firstLine(cm.err || cm.out)}`);
-  }
+  if (FAILED) handInFailure(taskId);
   const published = result ? (result.status || 'failure') : 'failure';
-  if (FAILED) {
-    cleanup();
-    process.exit(1);
-  }
   reportTaskBack(taskId, `offload-intake: 已回報 ${published}`);
   process.stdout.write(`offload-intake: task ${taskId} relayed status=${published} sha=see-receipt ref=${ref}\n`);
   cleanup();

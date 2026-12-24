@@ -71,6 +71,7 @@ set -o pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INTAKE="$REPO_ROOT/scripts/offload-intake.js"
 TASK_ID="01MAA0KHVSD1AJB149AFZVGD5B"
+export FAKE_FLEET_TASK_LIB="$REPO_ROOT/hooks/tests/lib/fake-fleet-task.js"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -102,24 +103,21 @@ const calls = path.join(state, 'calls.log');
 const arg = process.argv.slice(2);
 function log(line) { fs.appendFileSync(calls, line + '\n'); }
 const verb = arg[0];
+const fakeTask = require(process.env.FAKE_FLEET_TASK_LIB); // the real task row's rules
 if (verb === 'task' && arg[1] === 'show') {
   log('task show ' + arg[2]);
   const text = fs.readFileSync(path.join(state, 'task-text.txt'), 'utf8');
   const nl = text.indexOf('\n');
   const title = nl >= 0 ? text.slice(0, nl) : text;
   const body = nl >= 0 ? text.slice(nl + 1) : '';
-  const progress = fs.existsSync(path.join(state, 'progress.txt'))
-    ? fs.readFileSync(path.join(state, 'progress.txt'), 'utf8') : '';
-  const comments = fs.existsSync(path.join(state, 'comments.jsonl'))
-    ? fs.readFileSync(path.join(state, 'comments.jsonl'), 'utf8').split('\n').filter(Boolean).map((t) => ({ text: t }))
-    : [];
+  const { state: st, progress, comments } = fakeTask.row(state);
   // The sender's address (namespace/courier/member): the intake reads the courier
   // segment for the digest-lock probe. Overridable per state dir; the default names
   // the courier the lock fixtures below grant/deny.
   const requester = fs.existsSync(path.join(state, 'requester.txt'))
     ? fs.readFileSync(path.join(state, 'requester.txt'), 'utf8').trim()
     : 'testns/test-ctl/lane';
-  process.stdout.write(JSON.stringify({ task_id: arg[2], state: 'open', title, body, progress, comments, requester }) + '\n');
+  process.stdout.write(JSON.stringify({ task_id: arg[2], state: st, title, body, progress, comments, requester }) + '\n');
   process.exit(0);
 }
 if (verb === 'lock' && arg[1] === 'list') {
@@ -155,13 +153,15 @@ if (verb === 'task' && arg[1] === 'update') {
     process.stderr.write('refused: unattributed write (no seat claims this process)\n');
     process.exit(3);
   }
-  fs.writeFileSync(path.join(state, 'progress.txt'), (arg[3] || '') + '\n');
-  process.exit(0);
+  const w = fakeTask.taskWrite(state, arg.slice(1));
+  process.stderr.write(w.err);
+  process.exit(w.rc);
 }
-if (verb === 'task' && arg[1] === 'comment') {
-  log('task comment ' + arg[2] + ' ' + (arg[3] || ''));
-  fs.appendFileSync(path.join(state, 'comments.jsonl'), (arg[3] || '') + '\n');
-  process.exit(0);
+if (verb === 'task' && (arg[1] === 'comment' || arg[1] === 'close')) {
+  log('task ' + arg[1] + ' ' + arg[2] + ' ' + (arg[1] === 'close' ? arg[4] || '' : arg[3] || ''));
+  const w = fakeTask.taskWrite(state, arg.slice(1));
+  process.stderr.write(w.err);
+  process.exit(w.rc);
 }
 if (verb === 'upload') {
   const file = arg[1];
@@ -440,17 +440,18 @@ else
   fail "a: rail received the brief byte-for-byte (prompt flag: ${PROMPT_FILE:-<none>})"
 fi
 
-# order: upload -> task update (terminal line) -> task comment ([offload:json]).
-# The intake's acceptance write ("offload-intake: 已接單 …") is an earlier task
-# update, so the TERMINAL one is the LAST `task update` in the log.
+# order: upload -> terminal line -> [offload:json] -> close. Both lines are comments: the
+# close replaces the progress field, so a receipt kept there is gone when the ctl looks.
 L_UPLOAD="$(grep -n '^upload ' "$STATE_A/calls.log" | head -1 | cut -d: -f1)"
-L_UPDATE="$(grep -n '^task update ' "$STATE_A/calls.log" | tail -1 | cut -d: -f1)"
-L_COMMENT="$(grep -n '^task comment ' "$STATE_A/calls.log" | head -1 | cut -d: -f1)"
-if [ -n "$L_UPLOAD" ] && [ -n "$L_UPDATE" ] && [ -n "$L_COMMENT" ] \
-   && [ "$L_UPLOAD" -lt "$L_UPDATE" ] && [ "$L_UPDATE" -lt "$L_COMMENT" ]; then
-  pass "a: upload ($L_UPLOAD) before terminal line ($L_UPDATE) before [offload:json] comment ($L_COMMENT)"
+L_LINE="$(grep -n '^task comment [^ ]* \[dispatch:' "$STATE_A/calls.log" | cut -d: -f1)"
+L_COMMENT="$(grep -n '^task comment [^ ]* \[offload:json\]' "$STATE_A/calls.log" | cut -d: -f1)"
+L_CLOSE="$(grep -n '^task close ' "$STATE_A/calls.log" | cut -d: -f1)"
+if [ -n "$L_UPLOAD" ] && [ -n "$L_LINE" ] && [ -n "$L_COMMENT" ] && [ -n "$L_CLOSE" ] \
+   && [ "$L_UPLOAD" -lt "$L_LINE" ] && [ "$L_LINE" -lt "$L_COMMENT" ] && [ "$L_COMMENT" -lt "$L_CLOSE" ] \
+   && [ "$L_CLOSE" = "$(wc -l < "$STATE_A/calls.log" | tr -d ' ')" ]; then
+  pass "a: upload ($L_UPLOAD), terminal line ($L_LINE), [offload:json] ($L_COMMENT), then the close as the last call ($L_CLOSE)"
 else
-  fail "a: receipt order (upload=$L_UPLOAD update=$L_UPDATE comment=$L_COMMENT)"
+  fail "a: receipt order (upload=$L_UPLOAD line=$L_LINE comment=$L_COMMENT close=$L_CLOSE)"
 fi
 
 # the acceptance write went FIRST (before upload, before the terminal line), through
@@ -470,10 +471,10 @@ case "$ACCEPT_LINE" in
 esac
 
 EXPECTED_LINE="[dispatch:offload-intake] hetero-test-run-1 committed sha=$(printf 'c%.0s' {1..39})a log=/fake/agent.log"
-if [ "$(cat "$STATE_A/progress.txt" | head -1)" = "$EXPECTED_LINE" ]; then
+if [ "$(head -1 "$STATE_A/comments.jsonl")" = "$EXPECTED_LINE" ]; then
   pass "a: terminal line grammar + fields"
 else
-  fail "a: terminal line (got: $(head -1 "$STATE_A/progress.txt"))"
+  fail "a: terminal line (got: $(head -1 "$STATE_A/comments.jsonl"))"
 fi
 REF="$(tail -1 "$STATE_A/comments.jsonl" | sed 's/^\[offload:json\] //')"
 if printf '%s' "$REF" | grep -qE '^[0-9a-f]{64}$' && [ -f "$STATE_A/uploads/$REF" ] \
@@ -505,11 +506,22 @@ write_task "$STATE_B" "$PAYLOAD_B"
 run_intake "$REPO_KNOWN" "$STATE_B" "$STATE_B/rail-args.txt"
 if [ "$RC" -eq 2 ]; then pass "b: wrong kind declines with exit 2"; else fail "b: wrong kind declines with exit 2 (rc=$RC)"; fi
 check_not "b: rail stub NOT executed (negative control)" test -f "$STATE_B/rail-args.txt"
-if grep -q 'declined sha=- log=-' "$STATE_B/progress.txt" \
+if grep -q 'declined sha=- log=-' "$STATE_B/comments.jsonl" \
    && grep -q 'wrong_kind' "$STATE_B/comments.jsonl"; then
   pass "b: declined terminal line + reason on the task"
 else
   fail "b: declined terminal line + reason on the task"
+fi
+
+# fleet refuses a comment over 4,000 bytes: a longer reason is cut, never lost
+STATE_BL="$(new_state bl)"
+write_task "$STATE_BL" "$(node -e 'process.stdout.write(JSON.stringify({ schema: 1, kind: "字".repeat(3000) }))')"
+run_intake "$REPO_KNOWN" "$STATE_BL" "$STATE_BL/rail-args.txt"
+if [ "$RC" -eq 2 ] && grep -q '^offload-intake declined: payload kind is .*…$' "$STATE_BL/comments.jsonl" \
+   && grep -q '^\[dispatch:offload-intake\] - declined ' "$STATE_BL/comments.jsonl"; then
+  pass "b: a reason over fleet's comment limit still reaches the task, cut"
+else
+  fail "b: a reason over fleet's comment limit still reaches the task (rc=$RC)"
 fi
 
 # ================= (c) unknown repo: declined, rail NOT executed, no clone =========
@@ -578,11 +590,12 @@ else
 fi
 # the verdict line is written FIRST (before the intake's own terminal line)
 G_LINE="$(grep -n 'task comment' "$STATE_D/calls.log" | grep '\[ctl-gate\]' | head -1 | cut -d: -f1)"
-T_LINE="$(grep -n '^task update ' "$STATE_D/calls.log" | tail -1 | cut -d: -f1)"
-if [ -n "$G_LINE" ] && [ -n "$T_LINE" ] && [ "$G_LINE" -lt "$T_LINE" ]; then
+T_LINE="$(grep -n '^task comment [^ ]* \[dispatch:' "$STATE_D/calls.log" | cut -d: -f1)"
+C_LINE="$(grep -n '^task close ' "$STATE_D/calls.log" | cut -d: -f1)"
+if [ -n "$G_LINE" ] && [ -n "$T_LINE" ] && [ -n "$C_LINE" ] && [ "$G_LINE" -lt "$T_LINE" ] && [ "$T_LINE" -lt "$C_LINE" ]; then
   pass "d: [ctl-gate] comment ($G_LINE) before the terminal line ($T_LINE)"
 else
-  fail "d: verdict line first (comment=$G_LINE update=$T_LINE)"
+  fail "d: verdict line first (verdict=$G_LINE line=$T_LINE close=$C_LINE)"
 fi
 if [ -f "$GATE_HEAD_FILE" ] && [ "$(cat "$GATE_HEAD_FILE")" = "$SHA_GATE" ]; then
   pass "d: commands ran in a worktree checked out at the payload commit"
@@ -927,10 +940,10 @@ if (d.offload_bundle.commit !== d.commit) process.exit(2);
 else
   fail "p: result JSON carries offload_bundle with the real commit sha (uploaded: $(ls "$P_UPLOADS" 2>/dev/null | tr '\n' ';'))"
 fi
-if grep -q '^\[dispatch:offload-intake\] offload-intake-p committed sha=' "$STATE_P/progress.txt"; then
+if grep -q '^\[dispatch:offload-intake\] offload-intake-p committed sha=' "$STATE_P/comments.jsonl"; then
   pass "p: terminal line carries the real commit sha"
 else
-  fail "p: terminal line carries the real commit sha (progress: $(cat "$STATE_P/progress.txt" 2>/dev/null || echo '<none>'))"
+  fail "p: terminal line carries the real commit sha (comments: $(cat "$STATE_P/comments.jsonl" 2>/dev/null || echo '<none>'))"
 fi
 
 # ================= (q) fake dispatch, empty stdout, rc=0: failure, no bundle ====
@@ -975,10 +988,10 @@ if (!/without a parseable result JSON/.test(d.error || "")) process.exit(4);
 else
   fail "q: published result is failure, commit null, no offload_bundle (uploaded: $(ls "$STATE_Q/uploads" 2>/dev/null | tr '\n' ';'))"
 fi
-if grep -q '^\[dispatch:offload-intake\] offload-intake-q failure sha=-' "$STATE_Q/progress.txt"; then
+if grep -q '^\[dispatch:offload-intake\] offload-intake-q failure sha=-' "$STATE_Q/comments.jsonl"; then
   pass "q: terminal line is failure sha=-"
 else
-  fail "q: terminal line is failure sha=- (progress: $(cat "$STATE_Q/progress.txt" 2>/dev/null || echo '<none>'))"
+  fail "q: terminal line is failure sha=- (comments: $(cat "$STATE_Q/comments.jsonl" 2>/dev/null || echo '<none>'))"
 fi
 
 # ================= (r) fake dispatch, non-JSON stdout, rc=0: failure, no bundle ==
@@ -1021,10 +1034,10 @@ if (!/without a parseable result JSON/.test(d.error || "")) process.exit(4);
 else
   fail "r: published result is failure, commit null, no offload_bundle (uploaded: $(ls "$STATE_R/uploads" 2>/dev/null | tr '\n' ';'))"
 fi
-if grep -q '^\[dispatch:offload-intake\] offload-intake-r failure sha=-' "$STATE_R/progress.txt"; then
+if grep -q '^\[dispatch:offload-intake\] offload-intake-r failure sha=-' "$STATE_R/comments.jsonl"; then
   pass "r: terminal line is failure sha=-"
 else
-  fail "r: terminal line is failure sha=- (progress: $(cat "$STATE_R/progress.txt" 2>/dev/null || echo '<none>'))"
+  fail "r: terminal line is failure sha=- (comments: $(cat "$STATE_R/comments.jsonl" 2>/dev/null || echo '<none>'))"
 fi
 
 # ================= (s) fake dispatch, truncated JSON stdout, rc=0: failure =======
@@ -1067,10 +1080,10 @@ if (!/without a parseable result JSON/.test(d.error || "")) process.exit(4);
 else
   fail "s: published result is failure, commit null, no offload_bundle (uploaded: $(ls "$STATE_S/uploads" 2>/dev/null | tr '\n' ';'))"
 fi
-if grep -q '^\[dispatch:offload-intake\] offload-intake-s failure sha=-' "$STATE_S/progress.txt"; then
+if grep -q '^\[dispatch:offload-intake\] offload-intake-s failure sha=-' "$STATE_S/comments.jsonl"; then
   pass "s: terminal line is failure sha=-"
 else
-  fail "s: terminal line is failure sha=- (progress: $(cat "$STATE_S/progress.txt" 2>/dev/null || echo '<none>'))"
+  fail "s: terminal line is failure sha=- (comments: $(cat "$STATE_S/comments.jsonl" 2>/dev/null || echo '<none>'))"
 fi
 
 # Helpers for the rail-stdout parsing cases below: the published result is the
@@ -1090,10 +1103,10 @@ if (!/without a parseable result JSON/.test(d.error || "")) process.exit(4);
   if [ "$_ok" -eq 1 ]; then pass "$2: published result is failure, commit null, no offload_bundle"; else fail "$2: published result is failure, commit null, no offload_bundle (uploaded: $(ls "$1/uploads" 2>/dev/null | tr '\n' ';'))"; fi
 }
 assert_terminal_failure() { # assert_terminal_failure <state> <run_id> <desc>
-  if grep -q "^\[dispatch:offload-intake\] $2 failure sha=-" "$1/progress.txt" 2>/dev/null; then
+  if grep -q "^\[dispatch:offload-intake\] $2 failure sha=-" "$1/comments.jsonl" 2>/dev/null; then
     pass "$3: terminal line is failure sha=-"
   else
-    fail "$3: terminal line is failure sha=- (progress: $(cat "$1/progress.txt" 2>/dev/null || echo '<none>'))"
+    fail "$3: terminal line is failure sha=- (comments: $(cat "$1/comments.jsonl" 2>/dev/null || echo '<none>'))"
   fi
 }
 
@@ -1137,10 +1150,10 @@ if (d.run_id !== "offload-intake-t") process.exit(2);
 ' "$_f" 2>/dev/null; then T_OK=1; break; fi
 done
 if [ "$T_OK" -eq 1 ]; then pass "t: published status is committed (hint line before the JSON ignored)"; else fail "t: published status is committed (uploaded: $(ls "$STATE_T/uploads" 2>/dev/null | tr '\n' ';'))"; fi
-if grep -q '^\[dispatch:offload-intake\] offload-intake-t committed sha=' "$STATE_T/progress.txt" 2>/dev/null; then
+if grep -q '^\[dispatch:offload-intake\] offload-intake-t committed sha=' "$STATE_T/comments.jsonl" 2>/dev/null; then
   pass "t: terminal line is committed"
 else
-  fail "t: terminal line is committed (progress: $(cat "$STATE_T/progress.txt" 2>/dev/null || echo '<none>'))"
+  fail "t: terminal line is committed (comments: $(cat "$STATE_T/comments.jsonl" 2>/dev/null || echo '<none>'))"
 fi
 
 # ================= (u) truncated last line: never fall back to an earlier line ==
@@ -1439,7 +1452,7 @@ xh_no_echo_ok() { # xh_no_echo_ok <kind> <comments-file> — 0 when the raw valu
     newline)
       ! grep -q -- "line1" "$file" && ! grep -q -- "line2" "$file" ;;
     whitespace)
-      [ "$(cat "$file")" = "$XH_DECLINE_LINE" ] ;;
+      [ "$(grep -v '^\[dispatch:' "$file")" = "$XH_DECLINE_LINE" ] ;;
     array)
       ! grep -q -- "xhAlpha" "$file" && ! grep -q -- "xhBeta" "$file" ;;
     number)
@@ -1784,10 +1797,10 @@ process.exit(ok ? 0 : 1);
 else
   fail "zb: repaired doc carries run_id + a one-line error naming the lock and holder"
 fi
-if [ "$(head -1 "$STATE_ZB/progress.txt" 2>/dev/null)" = "[dispatch:offload-intake] hetero-test-run-zb lane_busy sha=- log=-" ]; then
+if [ "$(head -1 "$STATE_ZB/comments.jsonl" 2>/dev/null)" = "[dispatch:offload-intake] hetero-test-run-zb lane_busy sha=- log=-" ]; then
   pass "zb: terminal line carries the lane_busy verdict and the payload run id"
 else
-  fail "zb: terminal line (got: $(head -1 "$STATE_ZB/progress.txt" 2>/dev/null))"
+  fail "zb: terminal line (got: $(head -1 "$STATE_ZB/comments.jsonl" 2>/dev/null))"
 fi
 # The repaired document passes the ctl's non-committed validation rules — including
 # the run-id binding that used to answer bad:run_id_missing (the ctl's own checks,
@@ -1951,13 +1964,13 @@ if [ "$RC" -eq 0 ] && [ -f "$STATE_Z1D/rail-args.txt" ] \
 else
   fail "z1d: a successful acceptance write -> the run proceeds (rc=$RC)"
 fi
-L_U="$(grep -n '^task update ' "$STATE_Z1D/calls.log" | tail -1 | cut -d: -f1)"
-L_C="$(grep -n 'task comment' "$STATE_Z1D/calls.log" | head -1 | cut -d: -f1)"
+L_U="$(grep -n '^task comment [^ ]* \[dispatch:' "$STATE_Z1D/calls.log" | cut -d: -f1)"
+L_C="$(grep -n '^task comment [^ ]* \[offload:json\]' "$STATE_Z1D/calls.log" | cut -d: -f1)"
 if [ -n "$L_U" ] && [ -n "$L_C" ] && [ "$L_U" -lt "$L_C" ] \
-   && grep -q '^task update .* \[dispatch:offload-intake\] hetero-test-run-z1d committed ' "$STATE_Z1D/calls.log"; then
-  pass "z1d: the receipt pair order is unchanged (terminal update $L_U < comment $L_C)"
+   && grep -q '^task comment .* \[dispatch:offload-intake\] hetero-test-run-z1d committed ' "$STATE_Z1D/calls.log"; then
+  pass "z1d: the receipt pair order is unchanged (terminal line $L_U < [offload:json] $L_C)"
 else
-  fail "z1d: the receipt pair order is unchanged (update=$L_U comment=$L_C)"
+  fail "z1d: the receipt pair order is unchanged (line=$L_U comment=$L_C)"
 fi
 
 # (e) the gate kind proves the seat the same way; a payload without run_id writes the
@@ -2013,8 +2026,8 @@ else
 fi
 
 # --- z1g: the control host's own parser is not fooled by the acceptance line --------
-# The acceptance line rides the same progress field the ctl reads receipts from, so
-# the ctl's own offload_parse_task_doc (extracted verbatim from dispatch-hetero.sh)
+# The ctl also reads receipts from the progress field (older build hosts), where the
+# acceptance line sits, so the ctl's own offload_parse_task_doc (extracted verbatim from dispatch-hetero.sh)
 # must keep answering the [dispatch:...] receipt, never the acceptance line.
 PARSE_FN="$WORK/offload-parse-task-doc.sh"
 awk '/^offload_parse_task_doc\(\)/{f=1} f{print} f && /^}$/{exit}' "$REPO_ROOT/scripts/dispatch-hetero.sh" > "$PARSE_FN"
@@ -2070,10 +2083,10 @@ if [ "$(cat "$STATE_Z2B/rail-env.txt" 2>/dev/null)" = "unset" ]; then
 else
   fail "z2b: different run_id/holder -> inherited refill marker scrubbed before the child (got: $(cat "$STATE_Z2B/rail-env.txt" 2>/dev/null || echo '<none>'))"
 fi
-if [ "$RC" -eq 0 ] && grep -q '^\[dispatch:offload-intake\] hetero-test-run-z2-other lane_busy ' "$STATE_Z2B/progress.txt" 2>/dev/null; then
+if [ "$RC" -eq 0 ] && grep -q '^\[dispatch:offload-intake\] hetero-test-run-z2-other lane_busy ' "$STATE_Z2B/comments.jsonl" 2>/dev/null; then
   pass "z2b: another dispatch (different run_id, different holder) is still blocked (lane_busy)"
 else
-  fail "z2b: another dispatch (different run_id, different holder) is still blocked (rc=$RC progress=$(head -1 "$STATE_Z2B/progress.txt" 2>/dev/null))"
+  fail "z2b: another dispatch (different run_id, different holder) is still blocked (rc=$RC comments=$(head -1 "$STATE_Z2B/comments.jsonl" 2>/dev/null))"
 fi
 
 echo

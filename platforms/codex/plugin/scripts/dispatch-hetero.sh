@@ -12159,6 +12159,9 @@ const cmds = JSON.parse(process.argv[1] || "[]");
 process.stdout.write(JSON.stringify({
   schema: 1,
   kind: "hetero_ctl_gate",
+  // Without it two checks of one tip are the same text, and fleet refuses the second for 24 h
+  // while the first child is still open (dispatch_duplicate).
+  run_id: process.argv[8] || null,
   host: process.argv[2],
   repo: process.argv[3],
   commit: process.argv[4],
@@ -12167,14 +12170,16 @@ process.stdout.write(JSON.stringify({
   bundle_base: process.argv[7] || null,
   commands: cmds
 }));
-' "${TIP_VERIFY_CMDS_JSON:-[]}" "$host" "$repo_url" "${HEAD_SHA:-}" "${BRANCH:-}" "$bundle_ref" "$bundle_base")" || payload=""
+' "${TIP_VERIFY_CMDS_JSON:-[]}" "$host" "$repo_url" "${HEAD_SHA:-}" "${BRANCH:-}" "$bundle_ref" "$bundle_base" "${DISPATCH_RUN_ID:-}")" || payload=""
   if [ -z "$payload" ]; then
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate payload failed"}]}'
     return 1
   fi
   title="hetero ctl gate: ${BRANCH:-<branch>}"
   rc=0
-  offload_capture timeout 60 "$fleet_bin" dispatch "$host" --root new "${title}"$'\n\n'"${payload}" || rc=$?
+  # --size: fleet refuses a dispatch without one (size_missing). Always XS: running a few fixed
+  # commands is XS work whatever the size of the ticket whose tip they check.
+  offload_capture timeout 60 "$fleet_bin" dispatch "$host" --root new --size XS "${title}"$'\n\n'"${payload}" || rc=$?
   out="${OFFLOAD_CAP_OUT:-}"
   if [ "$rc" -ne 0 ]; then
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} failed (rc=${rc}); not running gates locally" >&2
@@ -12209,6 +12214,8 @@ process.stdin.on("end", () => {
   # remote's reason in the failure record, never a pass.
   local _gate_bound="${VERIFY_TIMEOUT:-1800}"
   [[ "$_gate_bound" =~ ^[1-9][0-9]*$ ]] || _gate_bound=1800
+  # The same 300 s of courier grace as the offload wait: the child is picked up first, then it runs.
+  _gate_bound=$((_gate_bound + 300))
   _gate_rc=0
   offload_wait_for_task "$fleet_bin" "$task_id" "$_gate_bound" "ctl_gate" || _gate_rc=$?
   if [ "$_gate_rc" -eq 2 ]; then
@@ -12230,6 +12237,7 @@ process.stdin.on("end", () => {
   fi
   offload_parse_task_doc "${OFFLOAD_WAIT_DOC:-}"
   gate_rc="${CTL_GATE_RC:-}"
+  [ -z "$gate_rc" ] || offload_accept_child "$fleet_bin" "$task_id"
   if [ -z "$gate_rc" ]; then
     printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
@@ -12976,8 +12984,9 @@ fi
 #      fleet-fetched brief_ref artifact) to a prompt file for --prompt-file; unknown
 #      payload fields are ignored, never spliced into the command line;
 #   3. after the rail ends: `fleet upload <result.json> --summary …`, then answer on
-#      the SAME task — the terminal receipt line FIRST (`fleet task update`, the
-#      progress field), then the `[offload:json] <ref>` comment (`fleet task comment`).
+#      the SAME task — the terminal receipt line FIRST, then the `[offload:json] <ref>` line, both as
+#      comments (the progress field is replaced by the next report), then the close.
+#      A ctl also reads the receipt from the progress field: older intakes put it there.
 #      For the gate kind instead (no rail): a throwaway worktree of payload.commit,
 #      payload.commands in order, then the `[ctl-gate] rc=<n>` comment FIRST, the
 #      intake's own terminal line after, and the worktree removed.
@@ -13211,6 +13220,32 @@ process.stdin.on("end", () => {
     [ "$remaining" -lt 1 ] && return 1
     sleep $(( interval < remaining ? interval : remaining ))
   done
+}
+
+# offload_accept_child — the ctl has taken over the child's answer, so the child is finished:
+# `fleet task accept` (requester side) ends it `done`. The answer is on the task a moment before the
+# build host closes it, hence the short retry while fleet still says not_result_reported (an older
+# build host never closes; the child then stays open, as before). Never changes the run's outcome.
+offload_accept_child() { # $1 fleet binary  $2 task id
+  local try=0 gap="" rc=0
+  gap="$(offload_poll_seconds)"
+  [ "$gap" -le 5 ] || gap=5
+  while :; do
+    rc=0
+    offload_capture timeout 30 "$1" task accept "$2" --note "dispatch-hetero: 結果已收回" || rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    case "${OFFLOAD_CAP_ERR:-}${OFFLOAD_CAP_OUT:-}" in
+      *already_accepted*) return 0 ;;
+      *not_result_reported*) ;;
+      *) break ;;
+    esac
+    try=$((try + 1))
+    [ "$try" -lt 5 ] || break
+    sleep "$gap"
+  done
+  printf 'dispatch-hetero: warn: offload: 子單 %s 沒有收掉（rc=%s）：%s\n' "$2" "$rc" \
+    "$(printf '%s' "${OFFLOAD_CAP_ERR:-${OFFLOAD_CAP_OUT:-}}" | head -n 1 | tr -d '[:cntrl:]' | cut -c1-200)" >&2
+  return 0
 }
 
 # Parse a task-show document: extract the last [dispatch:...] receipt line
@@ -14597,6 +14632,7 @@ process.stdout.write(JSON.stringify(doc) + "\n");
   # validator above already refused every artifact whose status disagrees with the
   # receipt, so a committed result reaching here is committed AND bound AND locally
   # re-derived.
+  offload_accept_child "$fleet_bin" "$task_id"
   case "$receipt_status" in
     committed) exit 0 ;;
     *) exit 1 ;;

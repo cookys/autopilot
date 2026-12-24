@@ -211,6 +211,7 @@ chmod +x "$STUB"
 FLEET_STATE="$TEST_TMP/fleet-state"
 mkdir -p "$FLEET_STATE"
 export FAKE_FLEET_STATE="$FLEET_STATE" \
+  FAKE_FLEET_TASK_LIB="$REPO_ROOT/hooks/tests/lib/fake-fleet-task.js" \
   FAKE_FLEET_TASK_ID="01CTLGATEFAKEREMOTE00000001" \
   FAKE_FLEET_COUNT="$REMOTE_COUNT" \
   FAKE_FLEET_DISPATCH_LOG="$TEST_TMP/remote.dispatch" \
@@ -253,6 +254,9 @@ case "$cmd" in
     # The task text is the last positional: dispatch <host> --root new <text>.
     text=""
     for a in "$@"; do text="$a"; done
+    # The hub refuses a dispatch without a size (size_missing); a new task starts with an empty row.
+    case " $* " in *" --size "*) ;; *) printf 'refused: size_missing\n' >&2; exit 1 ;; esac
+    rm -f "$STATE/state.txt" "$STATE/progress.txt" "$STATE/comments.jsonl"
     printf '%s' "$text" > "$STATE/task-text.txt"
     # The build host runs the REAL intake in its OWN clone (repo root seam), with the
     # build-host stubs on PATH and a rail bin that must never be reached for a gate.
@@ -302,29 +306,22 @@ case "$cmd" in
 const fs = require("fs");
 const path = require("path");
 const state = process.env.FAKE_FLEET_STATE;
-function read(f) { try { return fs.readFileSync(path.join(state, f), "utf8"); } catch (e) { return ""; } }
-const text = read("task-text.txt");
+const text = fs.readFileSync(path.join(state, "task-text.txt"), "utf8");
 const nl = text.indexOf("\n");
 const title = nl >= 0 ? text.slice(0, nl) : text;
 const body = nl >= 0 ? text.slice(nl + 1) : "";
 process.stdout.write(JSON.stringify({
   task_id: process.argv[1],
-  state: "open",
   title: title,
   body: body,
-  progress: read("progress.txt"),
-  comments: read("comments.jsonl").split("\n").filter(Boolean).map((t) => ({ text: t })),
+  ...require(process.env.FAKE_FLEET_TASK_LIB).row(state),
 }) + "\n");
 ' "${1:-}"
         exit 0
         ;;
-      update)
-        printf '%s\n' "${2:-}" > "$STATE/progress.txt"
-        exit 0
-        ;;
-      comment)
-        printf '%s\n' "${2:-}" >> "$STATE/comments.jsonl"
-        exit 0
+      update | comment | close | accept)
+        node "$FAKE_FLEET_TASK_LIB" "$STATE" "$sub" "$@"
+        exit $?
         ;;
     esac
     exit 1

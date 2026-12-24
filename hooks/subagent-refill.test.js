@@ -88,6 +88,12 @@ function run(sb, payload, extra) {
   });
 }
 
+function markStarted(sb, sid, agentId) {
+  const dir = path.join(sb.live, 'subagent-refill', sid, 'agent-start');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, agentId), '0\n');
+}
+
 function consoleDoc(open, subagents, runningTasks = 0, ready = []) {
   return {
     lines: [{ line_id: 'seat1', tasks: { running: runningTasks }, open, ready }],
@@ -177,6 +183,7 @@ test('console cache miss: one audit line, no stdout, stale pending dropped, no f
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const seeded = { task_id: TASK, title: '舊的', deficit: 1, at_ms: Date.now() };
   fs.writeFileSync(pendingFile(sb, 'sess-5'), `${JSON.stringify(seeded)}\n`);
+  markStarted(sb, 'sess-5', 'child-5');
   const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-5', agent_id: 'child-5' }, { AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' });
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
@@ -269,6 +276,7 @@ test('a stale leftover lock does not block publishing', () => {
   fs.mkdirSync(lock);
   const old = new Date(Date.now() - 11000);
   fs.utimesSync(lock, old, old);
+  markStarted(sb, 'sess-stale', 'c1');
   const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-stale', agent_id: 'c1' });
   assert.equal(r.status, 0);
   assert.equal(published(sb, 'sess-stale').task_id, TASK);
@@ -315,6 +323,7 @@ test('seat shape: many running tasks with no subagent are candidates and get ref
   const sb = sandbox();
   const rows = ['A', 'B', 'C'].map((c) => ({ task_id: `01RUNNING${c}`.padEnd(26, '0'), title: `跑中${c}`, state: 'running' }));
   writeConsole(sb, consoleDoc(rows, [{ agent_id: 'child-r', state: 'running' }], 3));
+  markStarted(sb, 'sess-r', 'child-r');
   const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-r', agent_id: 'child-r' });
   assert.equal(r.stdout, '');
   const pending = published(sb, 'sess-r');
@@ -334,6 +343,7 @@ test('a task already named by a live subagent is not a candidate again', () => {
     [{ task_id: covered, title: '有人做', state: 'running' }, { task_id: free, title: '沒人做', state: 'running' }],
     [{ agent_id: 'child-c', state: 'running' }, { agent_id: 'w', state: 'running', description: `Fleet-Task: ${covered} 實作` }],
   ));
+  markStarted(sb, 'sess-c', 'child-c');
   run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-c', agent_id: 'child-c' });
   const [a] = auditLines(sb, 'sess-c');
   assert.equal(a.candidates, 1);
@@ -349,6 +359,7 @@ test('backlog READY rows count as candidates alongside tasks', () => {
     0,
     [{ id: 'BL-0042', title: '待開工列', status: 'READY' }],
   ));
+  markStarted(sb, 'sess-b', 'child-b');
   run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-b', agent_id: 'child-b' });
   const [a] = auditLines(sb, 'sess-b');
   assert.equal(a.candidates, 2);
@@ -359,7 +370,9 @@ test('backlog READY rows count as candidates alongside tasks', () => {
 test('every stop writes one audit line, including when there is no candidate (negative control)', () => {
   const sb = sandbox();
   writeConsole(sb, consoleDoc([], [{ agent_id: 'a', state: 'running' }, { agent_id: 'x', state: 'running' }]));
+  markStarted(sb, 'sess-n', 'a');
   run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-n', agent_id: 'a' });
+  markStarted(sb, 'sess-n', 'a');
   run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-n', agent_id: 'a' });
   const lines = auditLines(sb, 'sess-n');
   assert.equal(lines.length, 2);
@@ -378,11 +391,14 @@ test('every stop writes one audit line, including when there is no candidate (ne
 test('audit reasons: covered work is no_deficit; recently named is already_suggested', () => {
   const sb = sandbox();
   writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'a', state: 'open' }], [{ agent_id: 'a', state: 'running' }, { agent_id: 'x', state: 'running' }]));
+  markStarted(sb, 'sess-q', 'a');
   run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-q', agent_id: 'a' });
   assert.equal(auditLines(sb, 'sess-q')[0].reason, 'no_deficit');
   writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'a', state: 'open' }], [{ agent_id: 'a', state: 'running' }]));
+  markStarted(sb, 'sess-q2', 'a');
   run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-q2', agent_id: 'a' });
   run(sb, { hook_event_name: 'Stop', session_id: 'sess-q2' });
+  markStarted(sb, 'sess-q2', 'a');
   run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-q2', agent_id: 'a' });
   const l = auditLines(sb, 'sess-q2');
   assert.equal(l[0].decision, 'refill');
@@ -411,6 +427,7 @@ test('fill block: a listed task already named by a live subagent is skipped', ()
     { agent_id: 'c2', state: 'running', description: `做 ${F1}` },
   ], 0));
   const tp = transcriptWith(sb, FILL_TEXT);
+  markStarted(sb, 'sf2', 'c1');
   run(sb, { hook_event_name: 'SubagentStop', session_id: 'sf2', agent_id: 'c1', transcript_path: tp });
   const pending = published(sb, 'sf2');
   assert.deepEqual(pending.fill_ids, [F2, F3]);
@@ -421,6 +438,7 @@ test('fill block: SubagentStart reports child-start once per listed task', () =>
   const sb = sandbox();
   writeConsole(sb, consoleDoc([], [{ agent_id: 'c1', state: 'running' }], 0));
   const tp = transcriptWith(sb, FILL_TEXT);
+  markStarted(sb, 'sf3', 'c1');
   run(sb, { hook_event_name: 'SubagentStop', session_id: 'sf3', agent_id: 'c1', transcript_path: tp });
   run(sb, { hook_event_name: 'Stop', session_id: 'sf3' });
   fs.writeFileSync(sb.argvLog, '');
@@ -444,6 +462,7 @@ test('negative controls: braked, malformed-only, stale and absent block keep the
     const sb = sandbox();
     writeConsole(sb, consoleDoc([{ task_id: TASK, title: '舊路徑', state: 'open' }], [{ agent_id: 'c1', state: 'running' }], 1));
     const tp = transcriptWith(sb, text, age);
+    markStarted(sb, `sn-${name}`, 'c1');
     run(sb, { hook_event_name: 'SubagentStop', session_id: `sn-${name}`, agent_id: 'c1', transcript_path: tp });
     const pending = published(sb, `sn-${name}`);
     assert.equal(pending.task_id, TASK, name);
@@ -859,6 +878,7 @@ test('context gate at the hook: 180k skips a new non-P0 and still refills P0', (
     [{ task_id: TASK, title: '非P0', state: 'open', priority: 'normal' }],
     [{ agent_id: 'child-1', state: 'running' }],
   ));
+  markStarted(sb, sid, 'child-1');
   run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1' }, seatEnv(sb));
   assert.equal(fs.existsSync(pendingFile(sb, sid)) || hints(sb, sid).length > 0, false);
 
@@ -868,6 +888,7 @@ test('context gate at the hook: 180k skips a new non-P0 and still refills P0', (
     [{ task_id: TASK, title: 'P0', state: 'open', priority: 'P0' }],
     [{ agent_id: 'child-1', state: 'running' }],
   ));
+  markStarted(sb2, sid, 'child-1');
   run(sb2, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1' }, seatEnv(sb2));
   const pending = published(sb2, sid);
   assert.equal(pending.task_id, TASK);
@@ -883,6 +904,7 @@ test('context gate at the hook: 250k with the line not ready still refills P0', 
     [{ task_id: TASK, title: 'P0', state: 'open', priority: 'P0' }],
     [{ agent_id: 'child-1', state: 'running' }, { agent_id: 'live-1', state: 'running', task_id: 'T1' }],
   ));
+  markStarted(sb, sid, 'child-1');
   run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1', cwd: sb.root }, seatEnv(sb));
   const pending = published(sb, sid);
   assert.equal(pending.task_id, TASK);
@@ -899,6 +921,7 @@ test('clock reading is written on the context-budget state and does not rotate',
     [{ task_id: TASK, title: '一', state: 'open' }],
     [{ agent_id: 'child-1', state: 'running' }],
   ));
+  markStarted(sb, sid, 'child-1');
   const ran = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1' }, seatEnv(sb));
   assert.equal(ran.status, 0);
   const st = JSON.parse(fs.readFileSync(path.join(sb.live, 'context-budget', `${sid}.json`), 'utf8'));
@@ -926,6 +949,7 @@ test('fill batch keeps one non-P0 slot and still admits each P0', () => {
   ));
   const text = `wake\n[fill] seat=seat1 startable=3 pool_reading=ok five_hour_pct=10\nfill: ${a} 甲\nfill: ${b} 乙\nfill: ${p0} 急\n`;
   const tp = transcriptWith(sb, text);
+  markStarted(sb, sid, 'child-1');
   run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1', transcript_path: tp }, seatEnv(sb));
   const pending = published(sb, sid);
   assert.deepEqual(pending.fill_ids, [a, p0]);
@@ -942,6 +966,7 @@ test('win32 pressure at the hook uses the injected probe and fails open low', ()
     [{ task_id: TASK, title: '可開', state: 'open' }],
     [{ agent_id: 'child-1', state: 'running' }],
   ));
+  markStarted(fail, sid, 'child-1');
   const failed = run(fail, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1' }, {
     AUTOPILOT_SEAT_DISPATCH: 'on',
     AUTOPILOT_SEAT_DISPATCH_PLATFORM: 'win32',
@@ -956,6 +981,7 @@ test('win32 pressure at the hook uses the injected probe and fails open low', ()
   const running = [{ agent_id: 'child-1', state: 'running', priority: 'normal' }];
   for (let i = 0; i < 7; i += 1) running.push({ agent_id: `n${i}`, state: 'running', priority: 'normal', started_ms: i });
   writeConsole(hot, consoleDoc([{ task_id: TASK, title: '可開', state: 'open' }], running));
+  markStarted(hot, sid, 'child-1');
   run(hot, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-1' }, {
     AUTOPILOT_SEAT_DISPATCH: 'on',
     AUTOPILOT_SEAT_DISPATCH_PLATFORM: 'win32',
@@ -1046,6 +1072,7 @@ function capRun(count, runningN, sid, hubExtra) {
 test('SubagentStop reads cached --seat-view without starting any fleet process', () => {
   const sb = sandbox();
   writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-1', state: 'running' }], 1));
+  markStarted(sb, 'sess-sv', 'child-1');
   const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-sv', agent_id: 'child-1' }, { AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' });
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
@@ -1058,6 +1085,7 @@ test('SubagentStop reads cached --seat-view without starting any fleet process',
 test('SubagentStop falls back to cached plain console --json when --seat-view cache is absent (zero fleet processes)', () => {
   const sb = sandbox();
   writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-1', state: 'running' }], 1), { full: true });
+  markStarted(sb, 'sess-full', 'child-1');
   const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-full', agent_id: 'child-1' }, { AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' });
   assert.equal(r.status, 0);
   assert.equal(fs.existsSync(sb.argvLog), false, 'fallback reads local cache only');
@@ -1069,12 +1097,14 @@ test('SubagentStop local --seat-view cache is isolated per seat and ignores expi
   const sb = sandbox();
   writeConsole(sb, consoleDoc([{ task_id: TASK, title: 't', state: 'open' }], [{ agent_id: 'c1', state: 'running' }], 1));
   const quiet = { AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
+  markStarted(sb, 'sess-other-seat', 'c1');
   const other = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-other-seat', agent_id: 'c1' }, { ...quiet, FLEET_ADDRESS: 'ns/c/seat2' });
   assert.equal(other.status, 0);
   assert.equal(hints(sb, 'sess-other-seat').length, 0);
   assert.match(fs.readFileSync(path.join(path.dirname(pendingFile(sb, 'sess-other-seat')), 'audit.jsonl'), 'utf8'), /console cache_miss/);
 
   writeConsole(sb, consoleDoc([{ task_id: TASK, title: 'stale', state: 'open' }], [{ agent_id: 'c2', state: 'running' }], 1), { ageMs: 65000 });
+  markStarted(sb, 'sess-stale-cache', 'c2');
   const stale = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-stale-cache', agent_id: 'c2' }, quiet);
   assert.equal(stale.status, 0);
   assert.equal(hints(sb, 'sess-stale-cache').length, 0);
@@ -1102,6 +1132,7 @@ test('SubagentStop records a hint as suggested only after the advisory sink acce
   // Block advisory-queue directory creation with a regular file so tri-state.hint() returns 'skipped'.
   const blocker = path.join(sb.live, 'advisory-queue');
   fs.writeFileSync(blocker, 'not-a-dir');
+  markStarted(sb, sid, 'c1');
   const rejected = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'c1' }, quiet);
   assert.equal(rejected.status, 0);
   const rows = fs.readFileSync(path.join(dir, 'delivered.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -1111,6 +1142,7 @@ test('SubagentStop records a hint as suggested only after the advisory sink acce
   assert.equal(fs.existsSync(path.join(dir, 'delivered.json')), false, 'rejected hint must not write delivered.json');
   // Once the sink is writable, the next SubagentStop delivers and records it.
   fs.unlinkSync(blocker);
+  markStarted(sb, sid, 'c1');
   const accepted = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'c1' }, quiet);
   assert.equal(accepted.status, 0);
   assert.equal(hints(sb, sid).length, 1);
@@ -1164,6 +1196,7 @@ test('background task of someone else (id absent from this agent transcript): be
     { id: 'child-fin', type: 'subagent', status: 'running', description: 'self' },
     { id: 'zzparentshell', type: 'shell', status: 'running', description: 'parent shell' },
   ];
+  markStarted(sb, 'sess-bg2', 'child-fin');
   const r = run(sb, bgPayload(sb, 'sess-bg2', 'child-fin', tasks, '{"tool_result":"all done"}\n'));
   assert.equal(r.status, 0);
   assert.match(fs.readFileSync(sb.argvLog, 'utf8'), /child end .*--child child-fin .*--status ok/);
@@ -1304,6 +1337,7 @@ test('C3: Stop, UserPromptSubmit and PostToolUse are no-ops: no fleet process, n
 test('C3: SubagentStop delivers the refill at once as a hint in the parent session advisory queue, stdout stays empty', () => {
   const sb = sandbox();
   writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-1', state: 'running' }], 1));
+  markStarted(sb, 'sess-h', 'child-1');
   const r = run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-h', agent_id: 'child-1' });
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
@@ -1318,6 +1352,7 @@ test('C3: SubagentStop delivers the refill at once as a hint in the parent sessi
   assert.equal(row.sent, true);
   // The same task is not named twice inside the 10-minute window.
   writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-2', state: 'running' }], 1));
+  markStarted(sb, 'sess-h', 'child-2');
   run(sb, { hook_event_name: 'SubagentStop', session_id: 'sess-h', agent_id: 'child-2' });
   assert.equal(hints(sb, 'sess-h').length, 1);
   fs.rmSync(sb.root, { recursive: true, force: true });
@@ -1428,6 +1463,7 @@ test('subagent-refill-hint ON (config or env): SubagentStop queues child end AND
   const cfgEnv = { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' };
 
   writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-on', state: 'running' }], 1));
+  markStarted(sb, sid, 'child-on');
   const stop = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-on' }, cfgEnv);
   assert.equal(stop.status, 0);
   assert.equal(stop.stdout, '');
@@ -1452,6 +1488,7 @@ test('subagent-refill-hint ON (config or env): SubagentStop queues child end AND
   const sb2 = sandbox();
   const sid2 = 'sess-hint-on-env';
   writeConsole(sb2, consoleDoc([{ task_id: TASK, title: '環境變數開', state: 'open' }], [{ agent_id: 'child-env', state: 'running' }], 1));
+  markStarted(sb2, sid2, 'child-env');
   const stopEnv = run(sb2, { hook_event_name: 'SubagentStop', session_id: sid2, agent_id: 'child-env' },
     { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '1', AUTOPILOT_WRITE_OUTBOX: '1', AUTOPILOT_WRITE_OUTBOX_KICK: '0' });
   assert.equal(stopEnv.status, 0);
@@ -1578,6 +1615,293 @@ test('subagent-refill-hint off -> on: a 1-minute-old pending.json from while hin
   const out = JSON.parse(onSecond.stdout);
   assert.match(out.hookSpecificOutput.additionalContext, new RegExp(`子代理上限 8，只為可開工的工作開，不補滿，沒有每回合補單閘。 候選單 ${postSwitchTask}`));
   fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+// ---- refilladdr1-1224 (Fleet-Task 01MAKJQ1K6MRMN5W46026M4FH0): same member name on two hosts, owner checks, start record ----
+
+test('refilladdr1: same member on two hosts picks the line with this full address and skips the other seat task', () => {
+  const sb = sandbox();
+  const sid = 'sess-same-member';
+  const hostA = 'ns/hostA/foo--claude';
+  const hostB = 'ns/hostB/foo--claude';
+  const taskA = '01SAMEHOST0000000000000A01';
+  const taskB = '01SAMEHOST0000000000000B01';
+  const doc = {
+    lines: [
+      { line_id: 'foo--claude', lead: hostB, open: [{ task_id: taskB, title: '別席的單', state: 'open' }], ready: [] },
+      { line_id: 'foo--claude', lead: hostA, open: [{ task_id: taskA, title: '自己的單', state: 'open' }], ready: [] },
+    ],
+    seats: [
+      { seat: hostA, subagents: [{ agent_id: 'child-a', state: 'running' }] },
+      { seat: hostB, subagents: [{ agent_id: 'child-b', state: 'running' }] },
+    ],
+  };
+  writeConsole(sb, doc, { address: hostA, envAddress: hostA });
+  markStarted(sb, sid, 'child-a');
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-a' }, { FLEET_ADDRESS: hostA });
+  assert.equal(r.status, 0);
+  const pending = published(sb, sid);
+  assert.equal(pending.task_id, taskA);
+  const got = hints(sb, sid);
+  assert.equal(got.length, 1);
+  assert.match(got[0], new RegExp(taskA));
+  assert.equal(got.some((text) => text.includes(taskB)), false, 'the other host seat task is not named');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('refilladdr1: a short-only line with two same-member seats is ambiguous: no hint and one audit reason', () => {
+  const sb = sandbox();
+  const sid = 'sess-same-ambig';
+  const hostA = 'ns/hostA/foo--claude';
+  const hostB = 'ns/hostB/foo--claude';
+  const doc = {
+    lines: [{ line_id: 'foo--claude', open: [{ task_id: TASK, title: '同名線', state: 'open' }], ready: [] }],
+    seats: [
+      { seat: hostA, subagents: [{ agent_id: 'child-a', state: 'running' }] },
+      { seat: hostB, subagents: [{ agent_id: 'child-b', state: 'running' }] },
+    ],
+  };
+  writeConsole(sb, doc, { address: hostA, envAddress: hostA });
+  markStarted(sb, sid, 'child-a');
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-a' }, { FLEET_ADDRESS: hostA });
+  assert.equal(r.status, 0);
+  assert.equal(fs.existsSync(pendingFile(sb, sid)) || hints(sb, sid).length > 0, false);
+  const audit = fs.readFileSync(path.join(path.dirname(pendingFile(sb, sid)), 'audit.jsonl'), 'utf8');
+  assert.match(audit, /console line ambiguous/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('refilladdr1: open and ready rows owned by another seat are excluded from candidates and deficit', () => {
+  const sb = sandbox();
+  const sid = 'sess-foreign-rows';
+  const other = 'ns/hostB/foo--claude';
+  const otherOpen = '01OPENOTH00000000000000001';
+  const otherReady = '01READYOTH0000000000000001';
+  const ownReady = '01READYOWN000000000000001';
+  writeConsole(sb, consoleDoc(
+    [{ task_id: otherOpen, title: '別席的 open', state: 'open', assignee_addr: other }],
+    [{ agent_id: 'child-r', state: 'running' }],
+    0,
+    [
+      { id: otherReady, title: '別席的待開工', assignee_addr: other },
+      { id: ownReady, title: '自己的待開工', assignee_addr: ADDRESS },
+    ],
+  ));
+  markStarted(sb, sid, 'child-r');
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-r' });
+  assert.equal(r.status, 0);
+  const pending = published(sb, sid);
+  assert.equal(pending.task_id, ownReady);
+  assert.equal(pending.deficit, 1);
+  const got = hints(sb, sid);
+  assert.equal(got.some((text) => text.includes(otherOpen) || text.includes(otherReady)), false);
+  assert.equal(got.length, 1);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('refilladdr1: SubagentStop without its SubagentStart record gives no hint but still queues child end', () => {
+  const sb = sandbox();
+  const sid = 'sess-no-start';
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '不該提示', state: 'open' }], [{ agent_id: 'child-ns', state: 'running' }], 1));
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-ns' });
+  assert.equal(r.status, 0);
+  assert.equal(fs.existsSync(pendingFile(sb, sid)) || hints(sb, sid).length > 0, false);
+  assert.match(fs.readFileSync(sb.argvLog, 'utf8'), /child end .*--child child-ns/);
+  const audit = fs.readFileSync(path.join(path.dirname(pendingFile(sb, sid)), 'audit.jsonl'), 'utf8');
+  assert.match(audit, /no SubagentStart record/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('refilladdr1: SubagentStop with a real SubagentStart record still hints', () => {
+  const sb = sandbox();
+  const sid = 'sess-started';
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '照舊提示', state: 'open' }], [{ agent_id: 'child-s', state: 'running' }], 1));
+  const start = run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-s' });
+  assert.equal(start.status, 0);
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-s' });
+  assert.equal(r.status, 0);
+  assert.equal(published(sb, sid).task_id, TASK);
+  assert.equal(hints(sb, sid).length, 1);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('refilladdr1: unsafe agent id writes no start record and gets no hint', () => {
+  const sb = sandbox();
+  const sid = 'sess-unsafe-id';
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '不該提示', state: 'open' }], [{ agent_id: '../escape', state: 'running' }], 1));
+  const start = run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: '../escape' });
+  assert.equal(start.status, 0);
+  assert.equal(fs.existsSync(path.join(sb.live, 'subagent-refill', 'escape')), false);
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: '../escape' });
+  assert.equal(r.status, 0);
+  assert.equal(fs.existsSync(pendingFile(sb, sid)) || hints(sb, sid).length > 0, false);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+// ---- refilladdr2-1224 (Fleet-Task 01MAKJQ1K6MRMN5W46026M4FH0): all-line foreign owners, single-use start record, atomic record write ----
+
+test('refilladdr2: a ticket owned by another seat on another line is excluded from tasks even when this line lists the same id without an owner', () => {
+  const sb = sandbox();
+  const sid = 'sess-fx-tasks';
+  const hostA = 'ns/hostA/foo--claude';
+  const hostB = 'ns/hostB/foo--claude';
+  const foreign = '01FXOTHERLINE0000000000001';
+  const own = '01FXOWN0000000000000000001';
+  const doc = {
+    lines: [
+      { line_id: 'foo--claude', lead: hostB, open: [{ task_id: foreign, title: '別席有主的單', state: 'open', assignee_addr: hostB }], ready: [] },
+      { line_id: 'foo--claude', lead: hostA, open: [{ task_id: foreign, title: '同號無主的列', state: 'open' }, { task_id: own, title: '自己的單', state: 'open' }], ready: [] },
+    ],
+    seats: [
+      { seat: hostA, subagents: [{ agent_id: 'child-a', state: 'running' }] },
+      { seat: hostB, subagents: [] },
+    ],
+  };
+  writeConsole(sb, doc, { address: hostA, envAddress: hostA });
+  markStarted(sb, sid, 'child-a');
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-a' }, { FLEET_ADDRESS: hostA });
+  assert.equal(r.status, 0);
+  const pending = published(sb, sid);
+  assert.equal(pending.task_id, own);
+  assert.equal(pending.deficit, 1);
+  const [a] = auditLines(sb, sid);
+  assert.equal(a.candidates, 1);
+  assert.equal(a.deficit, 1);
+  const got = hints(sb, sid);
+  assert.equal(got.length, 1);
+  assert.match(got[0], new RegExp(own));
+  assert.equal(got.some((text) => text.includes(foreign)), false, 'the other-seat ticket is not named');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('refilladdr2: a ready id owned by another seat on another line is excluded from ready candidates', () => {
+  const sb = sandbox();
+  const sid = 'sess-fx-ready';
+  const hostA = 'ns/hostA/foo--claude';
+  const hostB = 'ns/hostB/foo--claude';
+  const foreign = '01FXREADYOTH00000000000001';
+  const own = '01FXREADYOWN00000000000001';
+  const doc = {
+    lines: [
+      { line_id: 'foo--claude', lead: hostB, open: [], ready: [{ id: foreign, title: '別席待開工', assignee_addr: hostB }] },
+      { line_id: 'foo--claude', lead: hostA, open: [], ready: [{ id: foreign, title: '同號無主的 ready', assignee_addr: hostA }, { id: own, title: '自己的待開工', assignee_addr: hostA }] },
+    ],
+    seats: [
+      { seat: hostA, subagents: [{ agent_id: 'child-b', state: 'running' }] },
+      { seat: hostB, subagents: [] },
+    ],
+  };
+  writeConsole(sb, doc, { address: hostA, envAddress: hostA });
+  markStarted(sb, sid, 'child-b');
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-b' }, { FLEET_ADDRESS: hostA });
+  assert.equal(r.status, 0);
+  const pending = published(sb, sid);
+  assert.equal(pending.task_id, own);
+  const [a] = auditLines(sb, sid);
+  assert.equal(a.candidates, 1);
+  assert.equal(a.deficit, 1);
+  const got = hints(sb, sid);
+  assert.equal(got.length, 1);
+  assert.equal(got.some((text) => text.includes(foreign)), false, 'the other-seat ready ticket is not named');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('refilladdr2: a [fill] task owned by another seat on another line is dropped from the fill list', () => {
+  const sb = sandbox();
+  const sid = 'sess-fx-fill';
+  const hostA = 'ns/hostA/foo--claude';
+  const hostB = 'ns/hostB/foo--claude';
+  const foreign = '01FXFILLOTH000000000000001';
+  const own = '01FXFILLOWN000000000000001';
+  const doc = {
+    lines: [
+      { line_id: 'foo--claude', lead: hostB, open: [{ task_id: foreign, title: '別席有主的單', state: 'open', assignee_addr: hostB }], ready: [] },
+      { line_id: 'foo--claude', lead: hostA, open: [], ready: [] },
+    ],
+    seats: [
+      { seat: hostA, subagents: [{ agent_id: 'child-c', state: 'running' }] },
+      { seat: hostB, subagents: [] },
+    ],
+  };
+  writeConsole(sb, doc, { address: hostA, envAddress: hostA });
+  const tp = transcriptWith(sb, `wake\n[fill] seat=seat1 startable=2 pool_reading=ok five_hour_pct=10\nfill: ${foreign} 別席的\nfill: ${own} 自己的\n`);
+  markStarted(sb, sid, 'child-c');
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-c', transcript_path: tp }, { FLEET_ADDRESS: hostA });
+  assert.equal(r.status, 0);
+  const pending = published(sb, sid);
+  assert.deepEqual(pending.fill_ids, [own]);
+  assert.equal(pending.deficit, 1);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('refilladdr2: the same agent stopped twice is hinted once (the start record is single-use)', () => {
+  const sb = sandbox();
+  const sid = 'sess-once';
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-o', state: 'running' }], 1));
+  markStarted(sb, sid, 'child-o');
+  const first = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-o' });
+  assert.equal(first.status, 0);
+  assert.equal(hints(sb, sid).length, 1, 'first stop: record consumed, one hint');
+  assert.equal(fs.existsSync(path.join(sb.live, 'subagent-refill', sid, 'agent-start', 'child-o')), false, 'the record was deleted');
+  const second = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-o' });
+  assert.equal(second.status, 0);
+  assert.equal(hints(sb, sid).length, 1, 'second stop: record gone, no second hint');
+  assert.match(fs.readFileSync(path.join(path.dirname(pendingFile(sb, sid)), 'audit.jsonl'), 'utf8'), /refill hint skipped no SubagentStart record/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('refilladdr2: an undeletable start record is not a launch: no hint on either stop, child end still sent', () => {
+  // Red-on-old contrast: the old consume stat-checked the file and treated a failed delete as best-effort,
+  // so an undeletable record still produced a hint on every stop. A read-only agent-start dir makes stat
+  // succeed and the delete fail (EACCES) for any non-root user; root bypasses file modes, so skip there.
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+  const sb = sandbox();
+  const sid = 'sess-undel';
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '不該提示', state: 'open' }], [{ agent_id: 'child-u', state: 'running' }], 1));
+  markStarted(sb, sid, 'child-u');
+  const adir = path.join(sb.live, 'subagent-refill', sid, 'agent-start');
+  fs.chmodSync(adir, 0o500);
+  const first = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-u' });
+  assert.equal(first.status, 0);
+  const second = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-u' });
+  assert.equal(second.status, 0);
+  assert.equal(hints(sb, sid).length, 0, 'an undeletable record is not a launch record: no hint on either stop');
+  assert.equal(fs.existsSync(pendingFile(sb, sid)), false);
+  assert.match(fs.readFileSync(path.join(path.dirname(pendingFile(sb, sid)), 'audit.jsonl'), 'utf8'), /refill hint skipped no SubagentStart record/);
+  const ends = fs.readFileSync(sb.argvLog, 'utf8').split('child end').length - 1;
+  assert.equal(ends, 2, 'the rest of the stop cleanup still ran: child end sent on both stops');
+  fs.chmodSync(adir, 0o700);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('refilladdr2: a start-record write that cannot be renamed in leaves no record and no temp file', () => {
+  const sb = sandbox();
+  const sid = 'sess-atomic';
+  const adir = path.join(sb.live, 'subagent-refill', sid, 'agent-start');
+  // A non-empty directory at the record path: rename cannot replace it, so the write fails and must clean up.
+  fs.mkdirSync(path.join(adir, 'child-t', 'inner'), { recursive: true });
+  const start = run(sb, { hook_event_name: 'SubagentStart', session_id: sid, agent_id: 'child-t' });
+  assert.equal(start.status, 0);
+  assert.deepEqual(fs.readdirSync(adir).sort(), ['child-t'], 'no temp file left behind');
+  assert.ok(fs.statSync(path.join(adir, 'child-t')).isDirectory(), 'the record path was not turned into an empty file');
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '不該提示', state: 'open' }], [{ agent_id: 'child-t', state: 'running' }], 1));
+  const r = run(sb, { hook_event_name: 'SubagentStop', session_id: sid, agent_id: 'child-t' });
+  assert.equal(r.status, 0);
+  assert.equal(fs.existsSync(pendingFile(sb, sid)) || hints(sb, sid).length > 0, false, 'a failed record write is not a start record');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('refilladdr2: the start record is written temp-then-renamed, never directly to the record path', () => {
+  // Red-on-old contrast: the old code wrote the record file directly, so a failed write could leave an empty
+  // record behind that a later stop would consume as a launch. The temp+rename pattern is pinned here.
+  const src = fs.readFileSync(HOOK, 'utf8');
+  const m = /function writeAgentStartRecord\([\s\S]*?\n\}/.exec(src);
+  assert.ok(m, 'writeAgentStartRecord found');
+  const body = m[0];
+  assert.match(body, /writeFileSync\(tmp/, 'the record is written to a temp file first');
+  assert.match(body, /renameSync\(tmp, file\)/, 'then renamed into place');
+  assert.match(body, /unlinkSync\(tmp\)/, 'the temp file is cleaned up when the write fails');
+  assert.doesNotMatch(body, /writeFileSync\(path\.join\(dir, agentId\)/, 'a direct write to the record path could leave an empty record');
 });
 
 test('config-keys.json: subagent-refill knob notes match current rules (no legacy stop-fill gate or seat-floor nudge claims)', () => {

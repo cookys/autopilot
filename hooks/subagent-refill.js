@@ -262,6 +262,46 @@ function writeChildTaskFile(sessionId, agentId, childTaskId) {
   } catch { /* fail soft: without the record there is nothing to close or comment later */ }
 }
 
+// SubagentStart/SubagentStop pairing for refill hints: a stop without its own start record gets no hint. The record
+// lives under `<refillDir>/agent-start/<agent_id>`; an unsafe id is ignored and a write failure means no record.
+function agentStartDir(sessionId) {
+  return path.join(refillDir(sessionId), 'agent-start');
+}
+
+// Written to a temp name and renamed in, like the other state files here: a stop never sees an empty or
+// half-written record, and a failed write cleans up its temp file instead of leaving one behind
+// (01MAKJQ1K6MRMN5W46026M4FH0 refilladdr2).
+function writeAgentStartRecord(sessionId, agentId) {
+  if (typeof sessionId !== 'string' || !sessionId || typeof agentId !== 'string' || !SAFE_AGENT_ID_RE.test(agentId)) return;
+  const dir = agentStartDir(sessionId);
+  const file = path.join(dir, agentId);
+  let tmp = null;
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, `${Date.now()}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    tmp = null;
+  } catch {
+    if (tmp) { try { fs.unlinkSync(tmp); } catch { /* best effort */ } }
+    /* no record: the stop will skip only the refill hint */
+  }
+}
+
+// The start record is single-use: only a successful delete counts as a launch record. Absent (already
+// consumed by another stop) or undeletable, it is treated as no record: the caller skips only the refill
+// hint and runs the rest of its cleanup as usual (01MAKJQ1K6MRMN5W46026M4FH0 refilladdr2).
+function consumeAgentStartRecord(sessionId, agentId) {
+  if (typeof sessionId !== 'string' || !sessionId || typeof agentId !== 'string' || !SAFE_AGENT_ID_RE.test(agentId)) return false;
+  const file = path.join(agentStartDir(sessionId), agentId);
+  try {
+    fs.unlinkSync(file);
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 function audit(sessionId, line) {
   try {
     const sid = typeof sessionId === 'string' && sessionId ? sessionId : 'unknown';
@@ -645,6 +685,7 @@ function onSubagentStop(payload) {
   const agentId = payload.agent_id;
   if (typeof sessionId !== 'string' || !sessionId || typeof agentId !== 'string' || !agentId) return;
 
+  const started = consumeAgentStartRecord(sessionId, agentId);
   const address = cachedOwnerAddress(sessionId);
   if (!address) {
     audit(sessionId, 'subagent-stop skipped address not cached');
@@ -687,6 +728,10 @@ function onSubagentStop(payload) {
     }
   }
   if (!refillHintEnabled()) return;
+  if (!started) {
+    audit(sessionId, 'refill hint skipped no SubagentStart record');
+    return;
+  }
 
   // Dropped up front, under the generation claim: a failed or older query must not
   // leave an earlier instruction, and must not republish over a newer conclusion.
@@ -716,9 +761,14 @@ function onSubagentStop(payload) {
   }
 
   const member = address.slice(address.lastIndexOf('/') + 1);
-  const line = doc.lines.find((row) => row && row.line_id === member);
+  const found = findConsoleLine(doc, address, member);
+  if (!found.line) {
+    audit(sessionId, found.why || `console line ambiguous ${member}`);
+    return;
+  }
+  const line = found.line;
   const seat = doc.seats.find((row) => row && row.seat === address);
-  if (!line || !seat || !Array.isArray(seat.subagents) || !Array.isArray(line.open)) {
+  if (!seat || !Array.isArray(seat.subagents) || !Array.isArray(line.open)) {
     audit(sessionId, 'console missing line, seat, open or subagents');
     return;
   }
@@ -727,14 +777,31 @@ function onSubagentStop(payload) {
   const running = seat.subagents.filter((row) => row && row.state === 'running' && row.agent_id !== agentId);
   // Subagents carry only a free-text description, so a task counts as covered when a live one names its id.
   const described = running.map((row) => String(row.description || '')).join('\n');
+  // 01MAKJQ1K6MRMN5W46026M4FH0 (refilladdr2): a ticket whose owner is written as another seat is never a candidate
+  // for this seat, no matter which console line it is listed on: the foreign ids come from every line's open and
+  // ready rows (rowOwner + sameSeat). A second row for the same ticket without an owner is excluded the same way,
+  // by id — the tasks, ready and transcript-sourced candidates are all filtered against this set.
+  const foreignIds = new Set();
+  for (const row of doc.lines) {
+    if (!row || typeof row !== 'object') continue;
+    const listed = [...(Array.isArray(row.open) ? row.open : []), ...(Array.isArray(row.ready) ? row.ready : [])];
+    for (const r of listed) {
+      if (!r || typeof r !== 'object') continue;
+      const owner = rowOwner(r);
+      if (!owner || sameSeat(owner, address)) continue;
+      const id = typeof r.task_id === 'string' ? r.task_id : (typeof r.id === 'string' ? r.id : '');
+      if (id) foreignIds.add(id);
+    }
+  }
   const tasks = line.open.filter((row) => {
     if (!row || typeof row.task_id !== 'string' || !row.task_id) return false;
     if (row.state !== 'open' && row.state !== 'queued' && row.state !== 'running') return false;
     if (row.waiting_on || row.blocked_on) return false;
+    if (foreignOwnedRow(row, address) || foreignIds.has(row.task_id)) return false;
     return true;
   });
   const ready = (Array.isArray(line.ready) ? line.ready : [])
-    .filter((row) => row && typeof row.id === 'string' && row.id)
+    .filter((row) => row && typeof row.id === 'string' && row.id && !foreignOwnedRow(row, address) && !foreignIds.has(row.id))
     .map((row) => ({ task_id: row.id, title: row.title, kind: 'ready' }));
   const seen = new Set();
   const candidates = [...tasks.filter((row) => !described.includes(row.task_id)), ...ready].filter((row) => {
@@ -748,7 +815,7 @@ function onSubagentStop(payload) {
   let fillIds = null;
   const fill = fillFromTranscript(payload.transcript_path, now);
   if (fill) {
-    const uncovered = fill.tasks.filter((row) => !described.includes(row.task_id));
+    const uncovered = fill.tasks.filter((row) => !described.includes(row.task_id) && !foreignIds.has(row.task_id));
     const fresh = uncovered.filter((row) => !recent.has(row.task_id));
     candidates.length = 0;
     candidates.push(...uncovered);
@@ -1189,6 +1256,45 @@ function hubById(rows) {
 
 const TASK_WAIT = /^task:([A-Za-z0-9]{20,32})(?:@merged)?$/i;
 const ENDED_TASK = new Set(['done', 'accepted', 'cancelled', 'canceled', 'rejected', 'failed', 'declined', 'closed', 'result_reported', 'dropped']);
+
+const FULL_ADDR_RE = /^[^/\s]+\/[^/\s]+\/[^/\s]+$/;
+const LINE_ADDR_FIELDS = ['lead', 'line_addr', 'line_address', 'address', 'addr', 'seat_addr', 'seat_address', 'seat'];
+
+// A console line may carry its full seat address (fleet's `lead`). Short `line_id` alone is usable only when both
+// the line and the seat are unambiguous; otherwise the stop names nobody and audits why.
+function lineFullAddress(row) {
+  if (!row || typeof row !== 'object') return '';
+  for (const key of ['line_id', ...LINE_ADDR_FIELDS]) {
+    const v = row[key];
+    if (typeof v !== 'string') continue;
+    const addr = v.trim().replace(/@.*$/, '');
+    if (FULL_ADDR_RE.test(addr)) return addr;
+  }
+  return '';
+}
+
+function findConsoleLine(doc, address, member) {
+  const me = String(address || '').trim().replace(/@.*$/, '');
+  const lines = doc.lines.filter((row) => row && typeof row === 'object');
+  const full = lines.filter((row) => {
+    const addr = lineFullAddress(row);
+    return addr !== '' && addr === me;
+  });
+  if (full.length === 1) return { line: full[0], why: null };
+  if (full.length > 1) return { line: null, why: `console line ambiguous duplicate ${me}` };
+  const sameName = lines.filter((row) => row.line_id === member);
+  const shortOnly = sameName.filter((row) => !lineFullAddress(row));
+  const seats = doc.seats.filter((row) => row && typeof row.seat === 'string'
+    && row.seat.trim().replace(/@.*$/, '').slice(row.seat.trim().replace(/@.*$/, '').lastIndexOf('/') + 1) === member);
+  if (sameName.length === 1 && shortOnly.length === 1 && seats.length === 1) return { line: shortOnly[0], why: null };
+  return { line: null, why: `console line ambiguous ${member}` };
+}
+
+// A listed row owned by another full seat is never a refill candidate for this seat.
+function foreignOwnedRow(row, address) {
+  const owner = rowOwner(row);
+  return !!owner && !sameSeat(owner, address);
+}
 
 function sameSeat(owner, me) {
   if (typeof owner !== 'string' || typeof me !== 'string' || !owner || !me) return false;
@@ -1879,6 +1985,7 @@ function onSubagentStart(payload) {
   const sessionId = payload.session_id;
   const agentId = payload.agent_id;
   if (typeof sessionId !== 'string' || !sessionId || typeof agentId !== 'string' || !agentId) return;
+  writeAgentStartRecord(sessionId, agentId);
   const dir = refillDir(sessionId);
   const file = path.join(dir, 'delivered.json');
   const now = Date.now();

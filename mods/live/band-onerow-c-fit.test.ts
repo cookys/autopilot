@@ -518,10 +518,9 @@ test('80x24 mounted AbovePrompt opens Decide page via digit hotkey 2 at maxRows=
 test('R3 codex Critical: single-card mode (v) shrinks pane height to content with zero blank filler rows below background', () => {
   const mk = (type: string) => (props: any) => ({ type, props, children: props.children })
   const el = { Box: mk('Box'), Text: mk('Text'), Link: mk('Link'), Button: mk('Button'), Input: mk('Input') }
-  // Panewidth 1223: at 195 cols the decide box draws two columns (left list +
-  // right detail) instead of the retired single-card C draw, and the detail
-  // fills the box. The filler-block rule survives: at most one blank separator
-  // between background and options, never a multi-row blank block.
+  // Panel3a: at 195 cols the decide box is three columns. Background is the
+  // right column, options are the middle. A blank run inside the middle column
+  // stays at most one row (the gap between options), never a filler block.
   const tree = Pane(
     el,
     null,
@@ -555,12 +554,13 @@ test('R3 codex Critical: single-card mode (v) shrinks pane height to content wit
   const innerLines = rowBoxes.map(b => text(b).replace(/^│ /, '').replace(/ │$/, '').trim())
   // The right column's rows (after the last ` │ ` separator): options sit at
   // most one separator row after the background line — never a filler block.
-  const rightLines = innerLines.map(l => (l.split(' │ ').pop() ?? '').trim())
-  const bgIdx = rightLines.findIndex(l => l.includes('背景'))
-  const optAIdx = rightLines.findIndex(l => l.includes('立刻合併'))
-  expect(bgIdx).toBeGreaterThan(-1)
-  expect(optAIdx).toBeGreaterThan(bgIdx)
-  expect(optAIdx - bgIdx).toBeLessThanOrEqual(2)
+  const parts = innerLines.map(l => l.split(' │ '))
+  const midLines = parts.map(p => (p[1] ?? '').trim())
+  const rightCol = parts.map(p => (p[p.length - 1] ?? '').trim())
+  expect(rightCol.some(l => l.includes('背景')), 'background is the right column').toBe(true)
+  const optRows = midLines.map((l, i) => l.includes('立刻合併') || l.includes('暫緩一天') ? i : -1).filter(i => i >= 0)
+  expect(optRows.length).toBeGreaterThan(0)
+  for (let i = 1; i < optRows.length; i++) expect(optRows[i] - optRows[i - 1]).toBeLessThanOrEqual(2)
   expect(innerLines.join('\n')).toContain('暫緩一天')
 })
 
@@ -604,7 +604,7 @@ test('R3 Major3 & Carbon M1/M3: bottom border hints list Enter, j/k and w across
   }
 })
 
-test('R3 Carbon M3: 120-col dual-column right detail orders 背景 before 選項 (matching C) and aligns scrollbar █ with zero 1-cell shift on option rows', () => {
+test('R3 Carbon M3: wide three-column detail keeps 背景 in the right column and options in the middle, and every body row stays on the frame width', () => {
   const longCards: DecideCard[] = [
     {
       id: 'd-scroll-1',
@@ -635,19 +635,22 @@ test('R3 Carbon M3: 120-col dual-column right detail orders 背景 before 選項
     v74: { pm: null, pmFetchedMs: null, decide: longCards, todo: null, nav: { cursor: 0, picks: {}, notes: {}, noteMode: false } },
   }
   const dualOut = decidePage.render(dualCtx as never)
-  const rightLines = dualOut.body.map(r => rowText(r).split(' │ ').slice(1).join(' │ '))
-  const bgIdxDual = rightLines.findIndex(l => l.includes('背景'))
-  const optAIdxDual = rightLines.findIndex(l => l.includes('立刻合併'))
-  expect(bgIdxDual).toBeGreaterThan(-1)
-  expect(optAIdxDual).toBeGreaterThan(bgIdxDual)
+  const split = dualOut.body.map(r => rowText(r).split(' │ ')).filter(p => p.length >= 3)
+  expect(split.length, 'three columns at 161').toBeGreaterThan(0)
+  const midLines = split.map(p => p[1] ?? '')
+  const rightCol = split.map(p => p[p.length - 1] ?? '')
+  expect(rightCol.some(l => l.includes('背景'))).toBe(true)
+  expect(midLines.some(l => l.includes('立刻合併'))).toBe(true)
+  expect(rightCol.some(l => l.includes('立刻合併'))).toBe(false)
+  expect(dualOut.body.some(r => rowText(r).includes('…'))).toBe(false)
 
-  // Matches single-card C order (背景 before 選項)
+  // Narrow single column (under 160) still prints 背景 before 選項.
   const singleOut = decidePage.render({ ...dualCtx, decide: { ...NO_NAV, style: 'C' as const }, size: { cols: 111, rows: 22 }, maxRows: 22 } as never)
   const singleLines = singleOut.body.map(rowText)
   expect(singleLines.findIndex(l => l.includes('背景'))).toBeLessThan(singleLines.findIndex(l => l.includes('立刻合併')))
 
-  // Verify scrollbar alignment under host hotkey rendering (pane.tsx stripLead + host `x: ` prefix):
-  // Previously `[a] ` (4 cells) was stripped and drawn as `a: ` (3 cells), shifting █ left by 1 cell.
+  // Host hotkey rendering (pane.tsx stripLead + host `x: ` prefix) must not
+  // shift a row off the frame width. `[a] ` (4 cells) used to become `a: ` (3).
   const hostRenderedWidth = (row: { text: string; press?: string }[]): number => {
     let total = 0
     const used = new Set<string>()
@@ -670,13 +673,12 @@ test('R3 Carbon M3: 120-col dual-column right detail orders 背景 before 選項
     }
     return total
   }
-  // The two-column rows pad to the box width behind the columns, so the
-  // scrollbar seg is not the last one; detect it anywhere in the row.
-  const scrollRows = dualOut.body.filter(r => r.some(s => s.text === GLYPHS.scrollbar.thumb || s.text === GLYPHS.scrollbar.track))
-  expect(scrollRows.some(r => r.some(s => s.text === GLYPHS.scrollbar.thumb))).toBe(true)
-  expect(scrollRows.some(r => r.some(s => s.press === 'key:a'))).toBe(true)
-  for (const r of scrollRows) {
-    expect(hostRenderedWidth(r), 'scrollbar row width aligned: ' + rowText(r)).toBe(161)
+  // Three columns at this height fit the question and the options, so the
+  // middle does not scroll. Option rows still carry key:a, and every body row
+  // stays on the inner frame width.
+  expect(dualOut.body.some(r => r.some(s => s.press === 'key:a'))).toBe(true)
+  for (const r of dualOut.body) {
+    expect(hostRenderedWidth(r), 'row width aligned: ' + rowText(r)).toBe(161)
   }
 })
 

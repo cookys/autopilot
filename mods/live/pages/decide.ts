@@ -23,7 +23,7 @@ import type { Page, PageCtx } from './frame'
 import { TINY_FRAME_ROWS, actionRows as frameActionRows, decideFullWidth, decideListMode, narrowAmbiguous } from './layout'
 import { brokenRow, pendingMissingReason, pendingSourceMissing, wrapRow, awaitingTitleLine, cleanCardLines, WRAP_HANG } from './rows'
 import type { Row } from './rows'
-import { DECIDE_COL_SEP_W, DECIDE_COMPACT_MAX_ROWS, DECIDE_DUAL_MIN_COLS, DECIDE_HYSTERESIS, DECIDE_MIN_COL_W, DECIDE_SINGLE_MAX_COLS, DECIDE_TWO_RIGHT_W, STRIP_SPLIT_COLS, decideBackToList, decideColumnWidths, decideLayoutMode, decideTwoColumn, decideTwoColumnWidths } from './layout'
+import { DECIDE_COL_SEP_W, DECIDE_COMPACT_MAX_ROWS, DECIDE_DUAL_MIN_COLS, DECIDE_HYSTERESIS, DECIDE_MIN_COL_W, DECIDE_SINGLE_MAX_COLS, DECIDE_TWO_RIGHT_W, STRIP_SPLIT_COLS, decideBackToList, decideColumnWidths, decideLayoutMode, decideThreeColumnWidths, decideTwoColumn, decideTwoColumnWidths } from './layout'
 import type { DecideLayoutMode } from './layout'
 import { PICK_KEYS, isCardExpired, pickIndex, pickKeys, sortDecideCards } from '../v74/contract'
 import type { AskRow } from '../v74/feeds'
@@ -1144,11 +1144,13 @@ function mergedColumnOf(ctx: DecideCtx, v: NonNullable<PageCtx['v74']>, nav: Dec
 // two cells + the marker run (✧ / ○ / →a). Shared by renderBoxD (the left column's
 // width) and pane.tsx's decideFrameCols (the frame's width), so the frame never sizes
 // the left column differently from the draw inside it.
-export function decideListWant(cards: readonly DecideCard[], picks: Record<string, number>): number {
+export function decideListWant(cards: readonly DecideCard[], picks: Record<string, number>, statusOf?: (id: string) => string): number {
   return cards.reduce((m, x) => {
     const hasRec = x.options.some(o => o.recommended)
     const picked = picks[x.id]
-    const markW = 2 + 3 + displayWidth(x.title) + 2 + (hasRec ? 1 : 0) + (picked !== undefined ? 2 + displayWidth(pickLetter(x, picked)) : 2)
+    const status = statusOf?.(x.id) ?? ''
+    const statusW = status === '' ? 0 : 1 + displayWidth(status)
+    const markW = 2 + 3 + displayWidth(x.title) + 2 + (hasRec ? 1 : 0) + (picked !== undefined ? 2 + displayWidth(pickLetter(x, picked)) : 2) + statusW
     return Math.max(m, markW)
   }, 0)
 }
@@ -1359,9 +1361,214 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     return content.slice(0, contentRoom)
   }
 
-  const { leftW, rightW } = three
-    ? decideTwoColumnWidths(frameCols, decideListWant(cards, nav.picks))
+  // Panel3a three columns. Middle is what you read and press (question, options, the
+  // recommendation, the send state). Right is context (background, blocks, who runs it,
+  // what is not authorized, steps, the note, the key line). A missing field draws no
+  // heading. Option details wrap whole — never cut with an ellipsis. Blank lines between
+  // options go first; then the right column scrolls alone; the middle scrolls last.
+  // PgUp/PgDn and the wheel move pendingScroll.detail, which is bound to the middle when
+  // the middle overflows and to the right otherwise.
+  function renderThree(widths: { leftW: number; midW: number; rightW: number; gap: number }): { body: Row[]; actions: Row[] } {
+    const { leftW: lW, midW, rightW: rW, gap } = widths
+    const midRoom = Math.max(1, room - 2)
+    const sep: Row = [dimSeg(' ' + GLYPHS.structure.bandSep + ' ')]
+    const extra = c as DecideCard & { blocks?: string | null; executor?: string | null; executor_display?: string | null; not_authorized?: string | null; notAuthorized?: string | null; why?: string | null }
+    const textOf = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+    const buildMid = (detailW: number, tight: boolean): Row[] => {
+      const innerW = Math.max(10, detailW - 2)
+      const out: Row[] = []
+      const q = c.question.trim()
+      const title = c.title.trim()
+      if (q !== '' && (title === '' || q === title || q.startsWith(title))) out.push(...wrapRow([seg(q, { here: true })], innerW, 2))
+      else out.push(...wrapRow([seg(c.title, { here: true }), ...tailSegs(c)], innerW, 2))
+      const keys = pickKeys(c.options)
+      c.options.forEach((o, k) => {
+        if (k > 0 && !tight) out.push([seg('')])
+        const mark = picked === k ? ' ' + GLYPHS.structure.answer : ''
+        const tone = picked === k ? pickedTone() : o.recommended ? { color: recColor(ctx) } : {}
+        const keyLabel = (k < PICK_KEYS.length ? keys[k] : letterOf(k))
+        const rec = o.recommended ? [seg('  ' + GLYPHS.structure.recommend + ' ' + t('v74.d.rec'), { color: recColor(ctx) })] : []
+        out.push(...wrapRow([seg('  '), seg(`${keyLabel}: ${o.label}${mark}`, { ...tone, ...(ctx.pendingScroll !== undefined && canSend(c.id, nav) && k < PICK_KEYS.length ? { press: 'key:' + keys[k] } : {}) }), ...rec], innerW, 6))
+        if (o.detail !== '') out.push(...wrapRow([seg('      '), dimSeg(o.detail)], innerW, 6))
+      })
+      if (recIx >= 0) {
+        const why = textOf(extra.why)
+        const line = t('v74.d.rec') + ' ' + c.options[recIx].label + (why === '' ? '' : ' ' + why)
+        out.push(...wrapRow([seg('  ' + GLYPHS.structure.recommend + ' ' + line, { color: recColor(ctx) })], innerW, 2))
+      }
+      const unsent = phase === 'unsent'
+      if (held) out.push([seg('  '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked), n: heldLeft(nav, c.id, ctx.nowMs) }))])
+      else if (claiming) out.push([seg('  '), dimSeg(t('v74.d.sending'))])
+      else if (sent) out.push([seg('  '), dimSeg(t('v74.d.sent'))])
+      else if (unsent) out.push([seg('  '), dimSeg(t('decide.unsent'))])
+      return out
+    }
+    const buildRight = (detailW: number): Row[] => {
+      const innerW = Math.max(10, detailW - 2)
+      const out: Row[] = []
+      const pushField = (label: string, value: string): void => {
+        if (value === '') return
+        out.push(...labelledBox(label, value, innerW))
+      }
+      pushField(t('v74.d.bg'), c.background ?? '')
+      pushField(t('page.decide.k_blocks'), textOf(extra.blocks))
+      const who = textOf(extra.executor) || textOf(extra.executor_display)
+      if (who !== '') out.push(...wrapRow([dimSeg(t('page.decide.exec', { who }))], innerW, 2))
+      pushField(t('decide.k_not_authorized'), textOf(extra.not_authorized) || textOf(extra.notAuthorized))
+      if (c.operator_steps !== undefined && c.operator_steps.length > 0) {
+        out.push([dimSeg('  ' + t('v74.d.steps'))])
+        c.operator_steps.forEach((s, i) => {
+          const prefix = '      ' + String(i + 1) + '. '
+          out.push(...wrapRow([seg(prefix + s)], innerW, displayWidth(prefix)))
+        })
+      }
+      const note = nav.notes[c.id] ?? ''
+      const noteText = nav.textMode ? nav.textBuf + CARET : note === '' ? t('v74.d.note_empty') : note
+      out.push(...wrapRow([seg('  m ' + t('v74.d.note')), seg(noteText)], innerW, 6))
+      out.push(...wrapRow([dimSeg(t('v74.b.short.decide_two', { ud: GLYPHS.structure.up + GLYPHS.structure.behind }))], innerW, 2))
+      return out
+    }
+    const midLoose = buildMid(midW, false)
+    const midRows = midLoose.length <= midRoom ? midLoose : buildMid(midW, true)
+    const rightRows = buildRight(rW)
+    const midOverflow = midRows.length > midRoom
+    const rightOverflow = rightRows.length > midRoom
+    const pinOffset = (rows: Row[], vis: number, modelOffset: number): number => {
+      if (!nav.textMode) return modelOffset
+      const at = rows.findIndex(row => row.some(s => s.text.includes(CARET)))
+      if (at < 0) return modelOffset
+      if (at < modelOffset || at >= modelOffset + vis) return Math.max(0, Math.min(at - vis + 1, Math.max(0, rows.length - vis)))
+      return modelOffset
+    }
+    // The middle column never cuts an option line to make room for the unseen-row
+    // hint: the hint takes its own row. The right column keeps scrollDetail (the
+    // thumb the wide frame already draws).
+    const scrollMid = (rows: Row[], detailW: number): Row[] => {
+      const vis = Math.max(1, midRoom - 1)
+      if (ctx.pendingScroll === undefined) {
+        const shown = Array.from({ length: vis }, (_, i) => padRowTo(rows[i] ?? [seg('')], detailW))
+        const left = rows.length - vis
+        shown.push(padRowTo([dimSeg(left > 0 ? t('shell.more_down', { n: left }) : '')], detailW))
+        return shown.slice(0, midRoom)
+      }
+      const model = ctx.pendingScroll.detail
+      keyed(model, c.id)
+      const win = fixedWindow(rows.length, vis, model)
+      const textW = Math.max(1, detailW - 1)
+      const thumb = thumbOf(rows.length, win.rows, win.offset)
+      const shown: Row[] = []
+      for (let i = 0; i < win.rows; i++) {
+        const row = rows[win.offset + i] ?? [seg('')]
+        if (thumb === null) shown.push(padRowTo(row, detailW))
+        else {
+          const on = i >= thumb.top && i < thumb.top + thumb.len
+          shown.push([...padRowTo(row, textW), seg(on ? GLYPHS.scrollbar.thumb : GLYPHS.scrollbar.track, { color: on ? PALETTE.here : PALETTE.structure })])
+        }
+      }
+      const hintText = [
+        win.above > 0 ? GLYPHS.structure.up + ' ' + t('shell.more_up', { n: win.above }) : '',
+        win.below > 0 ? GLYPHS.structure.behind + ' ' + t('shell.more_down', { n: win.below }) : '',
+      ].filter(Boolean).join('  ')
+      shown.push(padRowTo([dimSeg(hintText)], detailW))
+      while (shown.length < midRoom) shown.push(padRowTo([seg('')], detailW))
+      return shown.slice(0, midRoom)
+    }
+    const showRight = (rows: Row[], detailW: number, scroll: boolean): Row[] => {
+      if (!scroll) {
+        const offset = pinOffset(rows, midRoom, 0)
+        return Array.from({ length: midRoom }, (_, i) => padRowTo(rows[offset + i] ?? [seg('')], detailW))
+      }
+      if (nav.textMode && ctx.pendingScroll !== undefined) {
+        const model = ctx.pendingScroll.detail
+        model.offset = pinOffset(rows, midRoom, model.offset)
+      }
+      return scrollDetail(rows, detailW, midRoom)
+    }
+    const midShown = midOverflow ? scrollMid(midRows, midW) : Array.from({ length: midRoom }, (_, i) => padRowTo(midRows[i] ?? [seg('')], midW))
+    const rightShown = showRight(rightRows, rW, !midOverflow && rightOverflow)
+    const renderLeftRow = (item: DecideCard, idx: number): Row => {
+      const isCur = idx === cursor
+      const p = nav.picks[item.id]
+      const hasRec = item.options.some(o => o.recommended)
+      const num = String(idx + 1).padStart(2, '0') + ' '
+      const status = listRowStatus(nav, item.id, ctx)
+      const suffix = (hasRec ? GLYPHS.structure.recommend : '') + (p !== undefined ? (hasRec ? ' ' : '') + GLYPHS.structure.answer + pickLetter(item, p) : (hasRec ? ' ' : '') + GLYPHS.state.pending) + (status === '' ? '' : ' ' + status)
+      const prefixW = 2 + displayWidth(num)
+      const titleRoom = Math.max(4, lW - prefixW - 2 - displayWidth(suffix))
+      const title = displayWidth(item.title) <= titleRoom ? item.title : truncateToWidth(item.title, titleRoom)
+      const row: Row = isCur
+        ? [seg(CURSOR_MARK, { color: PALETTE.here }), seg(' ' + num + title, { here: true }), seg('  '), dimSeg(suffix)]
+        : [seg('  ' + num + title, { press: 'card:' + idx }), seg('  '), dimSeg(suffix)]
+      return padRowTo(row, lW)
+    }
+    const leftShown: Row[] = []
+    const needListHint = cards.length > midRoom && midRoom >= 2
+    const listCap = needListHint ? midRoom - 1 : midRoom
+    let listOffset = 0
+    let listCount = Math.min(cards.length, listCap)
+    let listAbove = 0
+    let listBelow = 0
+    if (ctx.pendingScroll !== undefined) {
+      const listState = ctx.pendingScroll.list
+      keyedGrow(listState, cards.map(x => x.id))
+      const margin = Math.min(2, Math.floor(listCap / 3))
+      if (ctx.pendingScroll.cursor !== c.id) {
+        if (cursor < listState.offset + margin) listState.offset = Math.max(0, cursor - margin)
+        else if (cursor >= listState.offset + listCap - margin) listState.offset = Math.max(0, cursor - listCap + margin + 1)
+        ctx.pendingScroll.cursor = c.id
+      }
+      const listWin = fixedWindow(cards.length, listCap, listState)
+      listOffset = listWin.offset
+      listCount = listWin.rows
+      listAbove = listWin.above
+      listBelow = listWin.below
+    } else {
+      const maxOff = Math.max(0, cards.length - listCap)
+      listOffset = Math.max(0, Math.min(maxOff, cursor < listCap ? 0 : cursor - listCap + 1))
+      listCount = Math.min(cards.length - listOffset, listCap)
+      listAbove = listOffset
+      listBelow = Math.max(0, cards.length - listOffset - listCount)
+    }
+    for (let k = 0; k < listCount; k++) leftShown.push(renderLeftRow(cards[listOffset + k], listOffset + k))
+    if (needListHint && (listAbove > 0 || listBelow > 0)) {
+      const hiddenPicked = cards.filter((x, idx) => (idx < listOffset || idx >= listOffset + listCount) && nav.picks[x.id] !== undefined).length
+      const pickedTail = hiddenPicked > 0 ? '（已選 ' + hiddenPicked + '）' : ''
+      const hintStr = listAbove > 0 && listBelow > 0
+        ? GLYPHS.structure.up + ' ' + listAbove + ' 張 ' + GLYPHS.structure.behind + ' ' + listBelow + ' 張' + pickedTail
+        : [
+            listAbove > 0 ? GLYPHS.structure.up + ' 上面還有 ' + listAbove + ' 張' : '',
+            listBelow > 0 ? GLYPHS.structure.behind + ' 下面還有 ' + listBelow + ' 張' : '',
+          ].filter(Boolean).join(' ') + pickedTail
+      leftShown.push(padRowTo([dimSeg(hintStr)], lW))
+    }
+    while (leftShown.length < midRoom) leftShown.push(padRowTo([seg('')], lW))
+    const frameW = lW + DECIDE_COL_SEP_W + midW + DECIDE_COL_SEP_W + rW
+    const padGap = (r: Row): Row => (gap > 0 ? [...r, seg(' '.repeat(gap))] : r)
+    const longList = ctx.t('v74.d.list_long', { n: cards.length })
+    const listLabel = displayWidth(longList) <= lW ? longList : ctx.t('v74.d.list_short', { n: cards.length })
+    const leftHead = padRowTo([dimSeg(listLabel)], lW)
+    const cardHead = cards.length === 1
+      ? ctx.t('v74.d.card_single')
+      : ctx.t('v74.d.card_of', { k: String(cursor + 1).padStart(2, '0'), n: cards.length })
+    const midHead = padRowTo([dimSeg(`${cardHead} · ${statusText}${recText}${ageSuffix}`)], midW)
+    const rightHead = padRowTo([seg('')], rW)
+    const headRow: Row = padGap([...leftHead, ...sep, ...midHead, ...sep, ...rightHead])
+    const sepRow: Row = padGap([dimSeg(GLYPHS.structure.rule.repeat(lW + 1) + GLYPHS.structure.bandSep + GLYPHS.structure.rule.repeat(midW + 2) + GLYPHS.structure.bandSep + GLYPHS.structure.rule.repeat(rW + 1))])
+    const body: Row[] = [...topBanners, headRow, sepRow]
+    for (let i = 0; i < midRoom; i++) body.push(padGap([...leftShown[i], ...sep, ...midShown[i], ...sep, ...rightShown[i]]))
+    if (ctx.size.cols > frameW + gap) {
+      const extraPad = ctx.size.cols - frameW - gap
+      for (let i = topBanners.length; i < body.length; i++) body[i] = [...body[i], seg(' '.repeat(extraPad))]
+    }
+    return { body, actions }
+  }
+
+  const listWant = decideListWant(cards, nav.picks, id => listRowStatus(nav, id, ctx))
+  const threeWidths = three ? decideThreeColumnWidths(cols, listWant) : null
+  const { leftW, rightW } = three && threeWidths === null
+    ? decideTwoColumnWidths(frameCols, listWant)
     : { leftW: 0, rightW: Math.min(DECIDE_SINGLE_MAX_COLS, ctx.size.cols) }
+  if (three && threeWidths !== null) return renderThree(threeWidths)
   if (!three) {
     // Single-column draw (below DECIDE_THREE_MIN_COLS or too short for the pair): the
     // scrollable detail at most DECIDE_SINGLE_MAX_COLS wide, under the count head and

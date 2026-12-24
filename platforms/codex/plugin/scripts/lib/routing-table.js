@@ -198,6 +198,23 @@ function findImplementerEngine(name, opts = {}) {
   return null;
 }
 
+// localRouteForModel — the local seat a bare model name (no runner, no endpoint) belongs to:
+// { runner: 'local', endpoint, engine } when the table (aliases included) lists the model as a
+// LOCAL engine, else null. The offload sender and the build host both call this one lookup, so
+// the two ends cannot pick differently (Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R). It reads the
+// table only: whether THIS host can reach the endpoint is the caller's readiness check, and an
+// unset URL must surface there, never read as "not a local model". For the same reason a table
+// without an engine list, or a local row without an endpoint, throws (code 3) instead of null.
+function localRouteForModel(name, opts = {}) {
+  const invalid = (why) => Object.assign(new Error(`routing-table: ${why}`), { code: 3 });
+  const engines = load().implementer_engines;
+  if (!engines || typeof engines !== 'object' || Array.isArray(engines)) throw invalid('no implementer_engines object');
+  const entry = findImplementerEngine(name, opts);
+  if (!entry || entry.local !== true) return null;
+  if (typeof entry.endpoint !== 'string' || !entry.endpoint.trim()) throw invalid(`local engine '${name}' has no endpoint`);
+  return { runner: 'local', endpoint: entry.endpoint, engine: entry.key || entry.model || '' };
+}
+
 function implementerEngine(name, opts = {}) {
   const matched = findImplementerEngine(name, opts);
   if (!matched) return poolImplementerEngine(name, opts);
@@ -352,6 +369,12 @@ function main(argv) {
     process.stdout.write(`${JSON.stringify(entry)}\n`);
     return 0;
   }
+  if (cmd === 'local-route') {
+    // stdout: the endpoint name, or nothing when the model is not a local engine. Non-zero = no answer.
+    const route = localRouteForModel(name);
+    if (route) process.stdout.write(`${route.endpoint}\n`);
+    return 0;
+  }
   if (cmd === 'trio') {
     process.stdout.write(`${JSON.stringify(trio())}\n`);
     return 0;
@@ -367,6 +390,7 @@ module.exports = {
   implementerEngines,
   implementerEngine,
   findImplementerEngine,
+  localRouteForModel,
   engineSelectable,
   endpointMaxRunning,
   trio,

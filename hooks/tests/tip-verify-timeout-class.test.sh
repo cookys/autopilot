@@ -355,4 +355,58 @@ assert_eq "$(step_status impl)" "impl_failed" "a real verify failure is impl_fai
 assert_eq "$(step_status review)" "skipped" "a real verify failure skips review"
 assert_eq "$(jget "$TR_JSON" terminal)" "impl_failed" "a real verify failure is terminal impl_failed"
 
+# --- The verify environment lacks a program: tip and base stop on the same missing name. The error
+# names it; nothing was verified, so status and exit stay verify_failed / 3. One run, every shape.
+# Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R
+run_case tvc-missing \
+  --verify-cmd "echo 'run-tests: missing-dependency: batsx not installed (see README)' >&2; exit 3" \
+  --verify-cmd "no-such-prog-batsx --run" \
+  --verify-cmd "bash -c '/opt/no-such-dir/bin/batsx --version'" \
+  --verify-cmd "ignored-probe || true; bash -c '/opt/no-such-dir/bin/after-bare'" \
+  --verify-cmd "missing-runner || { rc=\$?; cat < ./reports/result.xml || true; exit \"\$rc\"; }" \
+  --verify-cmd "'/opt/no such dir/bin/spaced'"
+assert_eq "$EXIT" "3" "missing programs: still exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "missing programs: still verify_failed"
+assert_contains "$(jget "$J" error)" "核對指令回報找不到：batsx、no-such-prog-batsx、/opt/no-such-dir/bin/batsx、ignored-probe、/opt/no-such-dir/bin/after-bare（還有 3 個）；" "missing programs: the error lists five in order and counts the rest"
+assert_eq "$(jget "$J" tip_verify.commands.1.baseline.missing_program)" "no-such-prog-batsx" "a single missing program is listed alone"
+assert_eq "$(jget "$J" tip_verify.commands.3.baseline.missing_program)" "ignored-probe、/opt/no-such-dir/bin/after-bare" "an ignored probe and the path after it are both listed"
+assert_eq "$(jget "$J" tip_verify.commands.4.baseline.missing_program)" "missing-runner、./reports/result.xml" "the runner stays listed next to a missing redirection target"
+assert_eq "$(jget "$J" tip_verify.commands.5.baseline.missing_program)" "/opt/no such dir/bin/spaced" "a path with spaces is named whole"
+# The same names in another order on the base, and two long paths that differ only at the end.
+DEEP="/opt/$(printf 'deep%.0s' {1..60})"
+run_case tvc-missing-same \
+  --verify-cmd "if test -f ok.txt; then no-prog-b; no-prog-a; else no-prog-a; no-prog-b; fi" \
+  --verify-cmd "bash -c '$DEEP/a; $DEEP/b'"
+assert_eq "$(jget "$J" tip_verify.commands.0.baseline.missing_program)" "no-prog-b、no-prog-a" "the order on the base does not matter"
+assert_eq "$(jget "$J" tip_verify.commands.1.baseline.missing_program)" "$DEEP/a、$DEEP/b" "long paths are listed whole"
+# Negative controls. Commands 0-1: only the tip lacks it (the change broke it). 2: the words without
+# rc 127. 3: really missing on both, and still not blamed while another command is red for real.
+run_case tvc-missing-not \
+  --verify-cmd "if test -f ok.txt; then no-such-prog-batsx; else true; fi" \
+  --verify-cmd "if test -f ok.txt; then /opt/no-such-dir/bin/batsx; else true; fi" \
+  --verify-cmd "/opt/no-such-dir/bin/batsx; exit 1" \
+  --verify-cmd "no-such-prog-batsx"
+assert_eq "$EXIT" "3" "not the environment: exits 3"
+assert_not_contains "$(jget "$J" error)" "核對指令回報找不到" "not the environment: the error does not blame it"
+for _i in 0 1 2; do
+  assert_eq "$(jget "$J" "tip_verify.commands.$_i.baseline.missing_program")" "" "command $_i names no missing program"
+done
+assert_eq "$(jget "$J" tip_verify.commands.3.baseline.missing_program)" "no-such-prog-batsx" "command 3 names its missing program"
+
+# --- The CLI refuses its own arguments at startup: no model ran, so it is not a question. Colour as
+# a CLI prints it: an OSC title and a bare reset line (CRLF), then a red "error:".
+STARTUP_LINE='error: invalid model selection (--model "x-1" --effort "high"): --effort is not supported for model "x-1"'
+printf '#!/usr/bin/env bash\nprintf "\\033]0;agy\\007\\033[0m\\r\\n\\033[1;31merror:\\033[0m %%s\\n" %q >&2\nexit 1\n' "${STARTUP_LINE#error: }" > "$TEST_TMP/agy-colour"
+printf '#!/usr/bin/env bash\nprintf "Which file?\\n%%s\\n" %q >&2\nexit 1\n' "$STARTUP_LINE" > "$TEST_TMP/agy-quotes-it"
+chmod +x "$TEST_TMP/agy-colour" "$TEST_TMP/agy-quotes-it"
+make_agy_stub_versioned "$TEST_TMP/agy-colour"
+make_agy_stub_versioned "$TEST_TMP/agy-quotes-it"
+STUB_KEEP="$STUB"
+STUB="$TEST_TMP/agy-colour"; run_case tvc-startup-colour --no-verify-tip
+assert_eq "$(jget "$J" status)" "failure" "startup argument error is a failure, not a question"
+assert_eq "$(jget "$J" error)" "$STARTUP_LINE" "startup argument error carries the CLI's own line, without colour codes"
+STUB="$TEST_TMP/agy-quotes-it"; run_case tvc-startup-quoted --no-verify-tip
+assert_eq "$(jget "$J" status)" "question_suspected" "the same words after other output stay a question"
+STUB="$STUB_KEEP"
+
 finalize_test

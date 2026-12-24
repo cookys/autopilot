@@ -4,6 +4,7 @@
 // disk-guard.js - refuse to create a worktree on a nearly full disk.
 //
 //   node scripts/lib/disk-guard.js check --path <dir> [--repo <abs>] [--min-free-pct 20] [--reclaim]
+//     [--estimated-bytes N]
 //
 // Exit 0 ok, 3 refused (one-line reason on stderr: free %, threshold, biggest reclaimable declared
 // artifact dirs). Below the threshold it first runs `sweep` (non-dry) on the repo and re-checks.
@@ -19,6 +20,8 @@
 // --reclaim: a disk-cleanup dispatch (fleet 01MA23GEBJB80Y5WMR4PRWKKKK). The threshold becomes
 // "at least 1 GiB free" — the percentage and large-disk rules do not apply — so a P0 reclaim ticket
 // can still be dispatched on a nearly full disk; below 1 GiB it still refuses.
+// --estimated-bytes: what the coming checkout will write; it is taken off the free space before the
+// rule is applied, and the refusal names free, estimate and threshold. Omitted = unchanged.
 // Test seam: AUTOPILOT_DISK_GUARD_FAKE_STATFS = JSON file {"free_pct":[5,50]} (number or list; one value
 // per statfs call, the last repeats) so no test fills a real disk.
 
@@ -253,7 +256,7 @@ function printOccupants(repo) {
 }
 
 function main(argv) {
-  if (argv.shift() !== 'check') { process.stderr.write('usage: disk-guard.js check --path <dir> [--repo <abs>] [--min-free-pct N] [--reclaim]\n'); return 2; }
+  if (argv.shift() !== 'check') { process.stderr.write('usage: disk-guard.js check --path <dir> [--repo <abs>] [--min-free-pct N] [--reclaim] [--estimated-bytes N]\n'); return 2; }
   const o = {};
   let reclaim = false;
   while (argv.length) {
@@ -283,10 +286,13 @@ function main(argv) {
     ? largeDiskMinGb()
     : LARGE_MIN_DEFAULT;
   const enough = (space) => {
-    if (checkoutEstimate == null) return reclaim ? space.bytes >= gib : space.total >= 500 * gib ? space.bytes >= largeMin * gib : percent ? space.pct >= min : space.bytes >= needed * gib;
-    if (!Number.isFinite(space.bytes) || !Number.isFinite(space.total)) return false;
-    const threshold = reclaim ? gib : space.total >= 500 * gib ? largeMin * gib : percent ? space.total * min / 100 : needed * gib;
-    return space.bytes - checkoutEstimate >= threshold;
+    // The bytes this checkout will write are spent before the rule is applied. A percent-only
+    // fixture has no byte count to spend them from, so it keeps the plain percentage rule.
+    const left = space.bytes - (checkoutEstimate || 0);
+    if (reclaim) return left >= gib;
+    if (space.total >= 500 * gib) return left >= largeMin * gib;
+    if (!percent) return left >= needed * gib;
+    return (Number.isFinite(space.total) ? (100 * left) / space.total : space.pct) >= min;
   };
   if (enough(free)) return 0;
   if (repo) {
@@ -313,8 +319,10 @@ function main(argv) {
   const settingNote = largeDisk
     ? `; remaining ${human(free.bytes)}; required ${minLabel} GiB; set disk_guard.large_min_gb or AUTOPILOT_DISK_GUARD_LARGE_MIN_GB`
     : '';
-  const estimateNote = checkoutEstimate == null ? '' : `; remaining ${free.bytes} bytes; estimated ${checkoutEstimate} bytes; threshold ${reclaim ? gib : largeDisk ? largeMin * gib : percent ? free.total * min / 100 : needed * gib} bytes`;
-  process.stderr.write(`disk-guard: refused: ${checkoutEstimate == null ? reason : 'insufficient space after checkout estimate'}${estimateNote} on ${dir}; biggest reclaimable declared artifacts: ${hint}; ${fixHint}${settingNote}\n`);
+  const threshold = reclaim ? gib : largeDisk ? largeMin * gib : percent ? (free.total * min) / 100 : needed * gib;
+  const estimateNote = checkoutEstimate == null || !Number.isFinite(free.bytes) ? ''
+    : `; remaining ${human(free.bytes)} - estimated checkout ${human(checkoutEstimate)} < threshold ${human(threshold)}`;
+  process.stderr.write(`disk-guard: refused: ${reason}${estimateNote} on ${dir}; biggest reclaimable declared artifacts: ${hint}; ${fixHint}${settingNote}\n`);
   printOccupants(repo);
   return 3;
 }

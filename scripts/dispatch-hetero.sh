@@ -1091,9 +1091,19 @@ KEEP_FLAG_EXPLICIT=0
 BRANCH=""
 PROMPT_FILE=""
 SPARSE_EXCLUDED_JSON="[]"
+SPARSE_SOURCE="none"  # who chose the exclusions: config | inherited | reused_worktree | none
+SPARSE_REASON=""
+CHECKOUT_ESTIMATE_BYTES=""  # empty = not measured
+CHECKOUT_ESTIMATE_UNKNOWN=0
 SPARSE_PROMPT_FILE=""
 SPARSE_NEED_DIRS=()
 SPARSE_ADD_ARGS=()
+sparse_result_fields() { # JSON members shared by the result line and the manifest
+  local reason=null
+  [ -z "${SPARSE_REASON:-}" ] || reason="\"$(_flat_json_escape "$SPARSE_REASON")\""
+  printf '"sparse_source": "%s", "sparse_reason": %s, "checkout_estimate_bytes": %s, "checkout_estimate_unknown": %s' \
+    "${SPARSE_SOURCE:-none}" "$reason" "${CHECKOUT_ESTIMATE_BYTES:-null}" "${CHECKOUT_ESTIMATE_UNKNOWN:-0}"
+}
 FILL_FILE_ARG=""    # --fill-file; wake-brief text with the [fill] block
 CONTINUATION_CHECKPOINT=""
 CONTINUATION_DURABLE=""
@@ -4103,7 +4113,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -7591,7 +7601,7 @@ write_manifest() {
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
       "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}, \"knowledge_lookup\": ${KNOWLEDGE_LOOKUP_MANIFEST_JSON:-null}" \
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
-      "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}" > "$tmp"
+      "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}" > "$tmp"
   } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   if [ -n "${ENGINE_PREFLIGHT_JSON:-}" ]; then
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.engine_preflight=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$ENGINE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
@@ -8849,12 +8859,16 @@ NODE
   SPARSE_EXCLUDED_JSON="$_sparse_parse"
   if [ "$SCRATCH" -eq 1 ]; then SPARSE_EXCLUDED_JSON='[]'; fi
 fi
-if [ "$SPARSE_EXCLUDED_JSON" != '[]' ]; then
+_sparse_announce() { # the worktree starts without SPARSE_EXCLUDED_JSON; tell the worker so
   [ -n "$REUSE_WORKTREE" ] || SPARSE_ADD_ARGS=(--no-checkout)
   SPARSE_PROMPT_FILE="$(mktemp -t dispatch-hetero-sparse-prompt-XXXXXX)" || die_precondition "cannot create sparse prompt"
   cat -- "$PROMPT_FILE" > "$SPARSE_PROMPT_FILE"
   printf '\nDirectories not checked out (not deleted): %s\n' "$SPARSE_EXCLUDED_JSON" >> "$SPARSE_PROMPT_FILE"
   PROMPT_FILE="$SPARSE_PROMPT_FILE"
+}
+if [ "$SPARSE_EXCLUDED_JSON" != '[]' ]; then
+  if [ -n "$REUSE_WORKTREE" ]; then SPARSE_SOURCE="reused_worktree"; else SPARSE_SOURCE="config"; fi
+  _sparse_announce
 fi
 [ "$SCRATCH" -eq 0 ] || [ -z "$REUSE_WORKTREE" ] || die_precondition "--scratch cannot be combined with --reuse-worktree"
 # --- ticket resolution: ONE implementation for every consumer (the per-ticket lock below, the
@@ -14738,6 +14752,33 @@ if [ "$_detach_preclaim" -eq 1 ] \
 fi
 unset _detach_preclaim _preclaim _preclaim_err _preclaim_diag
 
+# What the new worktree leaves out when the repo configured nothing, and how many bytes the
+# checkout will write (lib/sparse-inherit.js; Fleet-Task 01MAKH3E6S3Z1SYHRTVNGGT229). Runs here
+# because it needs the final base commit and must still precede the prompt assembly and the disk
+# guard. A sparse source with a large left-out part is followed through the same path as
+# sparse_exclude_dirs; anything smaller or unreadable keeps the full checkout below. The exam
+# rail pins its prompt bytes, so nothing is inherited there. A helper failure costs only the
+# estimate and the inheritance.
+if [ -z "$REUSE_WORKTREE" ] && [ "$SCRATCH" -ne 1 ]; then
+  _sp_args=(--cwd . --base "${REUSE_BRANCH_PRE_TIP:-$BASE_SHA}" --brief "$PROMPT_FILE" --config "$_sparse_config_file" --excluded "$SPARSE_EXCLUDED_JSON")
+  [ "${#SPARSE_NEED_DIRS[@]}" -eq 0 ] || _sp_args+=(--need "$_sparse_need_json")
+  if [ "$_sparse_configured" -eq 1 ] || [ -n "${_exam_expected_prompt_sha:-}" ]; then _sp_args+=(--no-inherit); fi
+  _sp_out="$(node "$SELF_DIR/lib/sparse-inherit.js" plan "${_sp_args[@]}")" || _sp_out=""
+  if [ -n "$_sp_out" ]; then
+    { IFS= read -r _sp_dirs; IFS= read -r _sp_source; IFS= read -r SPARSE_REASON
+      IFS= read -r CHECKOUT_ESTIMATE_BYTES; IFS= read -r CHECKOUT_ESTIMATE_UNKNOWN; } <<< "$_sp_out"
+    if [ "$_sp_source" = inherited ]; then
+      SPARSE_EXCLUDED_JSON="$_sp_dirs"
+      SPARSE_SOURCE=inherited
+      _sparse_announce
+    fi
+  else
+    SPARSE_REASON="helper_failed"
+  fi
+  [ "$_sparse_configured" -eq 0 ] || SPARSE_REASON="configured"
+  unset _sp_args _sp_out _sp_dirs _sp_source
+fi
+
 # Resolve effective skill mode and build prompt-pack if requested
 if [[ "$SKILL_MODE" != "off" ]]; then
   EFFECTIVE_SKILL_MODE="$SKILL_MODE"
@@ -15722,6 +15763,7 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
   fi
   _dg_extra=""
   [ "$_dg_reclaim" -eq 1 ] && _dg_extra="--reclaim"
+  [ -z "$CHECKOUT_ESTIMATE_BYTES" ] || _dg_extra="$_dg_extra --estimated-bytes $CHECKOUT_ESTIMATE_BYTES"
   _dg_out="$(node "$SELF_DIR/lib/disk-guard.js" check --path "$WT" --repo "$(git rev-parse --show-toplevel 2>/dev/null)" $_dg_extra 2>&1 >/dev/null)" && _dg_rc=0 || _dg_rc=$?
   # The original argv, verbatim, for the rerun line (ORIG_ARGS was captured before any shift).
   _dr_rerun=""
@@ -16171,7 +16213,8 @@ if [ "$SPARSE_EXCLUDED_JSON" != '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_R
   MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
 elif [ "$SPARSE_EXCLUDED_JSON" = '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_REUSED" -eq 0 ] \
   && [ "$(git -C "$WT" config --get core.sparseCheckout 2>/dev/null || true)" = "true" ]; then
-  # No deliberate exclusion this round, but the NEW worktree inherited the source
+  # No exclusion this round (none configured, and the source's own range was not worth
+  # following or not readable: lib/sparse-inherit.js), but the NEW worktree inherited the source
   # checkout's sparse state (fleet 01MAGKNZE7THCFNBPGSJGBTV01): subdirectory edits are
   # skipped by `git add` (the proxy commit loses them and the round reads dirty) and the
   # worker's own `git add` of those paths is refused. Restore a full checkout in the new
@@ -21594,7 +21637,7 @@ dispatch_detached_run() {
   # written into it afterwards.
   ( umask 077; : > "$state_file.tmp" ) || die_precondition "detach: cannot create state temp $state_file.tmp 0600 (umask 077)"
   {
-  declare -p SPARSE_EXCLUDED_JSON MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
+  declare -p SPARSE_EXCLUDED_JSON SPARSE_SOURCE SPARSE_REASON CHECKOUT_ESTIMATE_BYTES CHECKOUT_ESTIMATE_UNKNOWN MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
       WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE KNOWLEDGE_NO_WEB OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
@@ -21761,7 +21804,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
+    declare -f sparse_result_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \

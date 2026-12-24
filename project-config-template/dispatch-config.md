@@ -19,6 +19,12 @@
 # A dispatch can restore one with --need-dir <path> or a brief line need_dir: <path>.
 # Invalid settings warn and fall back to a full checkout.
 # sparse_exclude_dirs: ["datasets", "large-assets"]
+#
+# Without that list, a dispatch from a sparse checkout leaves out the top-level directories
+# the checkout itself leaves out, once they add up to this many MB (default 500; 0 = always
+# restore a full checkout). A directory checked out in part is restored whole, and need_dir
+# or the brief's SCOPE line restores a directory. Writing into a left-out one is rejected.
+# sparse_inherit_min_mb: 500
 
 ## Parallel Dispatch
 # Ordered preference for skills that fan out work (think-tank, think-tank-dialectic,

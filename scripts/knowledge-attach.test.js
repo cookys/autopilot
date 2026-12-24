@@ -47,7 +47,7 @@ function writeLookupScript(repo, body) {
   fs.mkdirSync(scripts, { recursive: true });
   fs.writeFileSync(path.join(scripts, 'knowledge-lookup.py'), body, { mode: 0o755 });
   execFileSync('git', ['add', 'scripts/knowledge-lookup.py'], { cwd: repo });
-  execFileSync('git', ['commit', '-q', '-m', 'lookup'], { cwd: repo });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'lookup'], { cwd: repo });
 }
 
 test('repo_without_script_unchanged', () => {
@@ -127,7 +127,7 @@ test('symlink_or_untracked_script_not_run', () => {
     fs.writeFileSync(path.join(linkRepo, 'lookup-real.py'), 'print("real")\n', { mode: 0o755 });
     fs.symlinkSync(path.join(linkRepo, 'lookup-real.py'), path.join(scripts, 'knowledge-lookup.py'));
     execFileSync('git', ['add', 'scripts/knowledge-lookup.py'], { cwd: linkRepo });
-    execFileSync('git', ['commit', '-q', '-m', 'link'], { cwd: linkRepo });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'link'], { cwd: linkRepo });
   }
   // (b) untracked script
   const untrackedRepo = mkrepo();

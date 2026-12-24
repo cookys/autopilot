@@ -211,7 +211,4 @@ assert_eq "$RUN_RC" "0" "(3) packed-prompt exit code"
 assert_eq "$(jget "$J" status)" "committed" "(3) status committed (scope check read the brief with the SCOPE line)"
 assert_eq "$(jget "$J" skill_mode_effective)" "prompt" "(3) skill pack was active"
 
-if [ "${#__TEST_FAIL_MSGS[@]}" -gt 0 ]; then
-  exit 1
-fi
-exit 0
+finalize_test

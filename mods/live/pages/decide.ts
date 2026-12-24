@@ -1550,9 +1550,18 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
       const prefix = isCur ? CURSOR_MARK + ' ' + num : '  ' + num
       const prefixW = displayWidth(prefix)
       const titleRoom = Math.max(4, lW - prefixW - 2 - displayWidth(suffix))
-      const chunks = full
-        ? wrapRow([seg(item.title)], titleRoom, 0).map(r => r.map(s => s.text).join(''))
-        : [displayWidth(item.title) <= titleRoom ? item.title : truncateToWidth(item.title, titleRoom)]
+      // A title that is the question, or the question cut short (titleIsQuestionStart), is the
+      // question's first line. Wrap it, three lines at most; only the third line takes an ellipsis.
+      // A title written on its own stays the short title, wrapped as before.
+      const qLine = (cleanCardLines(item.question)[0] ?? '').trim()
+      const fromQuestion = qLine !== '' && titleIsQuestionStart(item.title, item.question)
+      const label = fromQuestion ? qLine : item.title
+      const wrapped = wrapRow([seg(label)], titleRoom, 0).map(r => r.map(s => s.text).join(''))
+      const chunks = !full
+        ? [displayWidth(label) <= titleRoom ? label : truncateToWidth(label, titleRoom)]
+        : !fromQuestion || wrapped.length <= 3
+          ? wrapped
+          : [...wrapped.slice(0, 2), truncateToWidth(wrapped.slice(2).join(''), titleRoom)]
       return chunks.map((chunk, line) => {
         const row: Row = line === 0
           ? (isCur

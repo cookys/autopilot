@@ -1456,6 +1456,7 @@ SCAFFOLD_TIER_ARG="auto"      # --scaffold-tier auto|T0|T1|T2 (explicit may only
 SCAFFOLD_TIER_EFFECTIVE="off" # recorded in the run manifest
 SCAFFOLD_PROMPT_FILE=""       # tier-envelope temp; init early for trap reap
 KNOWLEDGE_PROMPT_FILE=""      # knowledge-lookup attach temp; init early for trap reap
+KNOWLEDGE_NO_WEB=0            # 1 only when this dispatch actually attached; crosses detach
 KNOWLEDGE_LOOKUP_MANIFEST_JSON=null # knowledge-lookup one-line result; null until the tool ran
 AGY_ENVELOPE=""       # private native JSON stdout; never exposed as agent_log
 CCSHIM_ENVELOPE=""    # private claude -p --output-format json stdout; result text is what reaches LOG
@@ -14930,6 +14931,14 @@ if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -n
       local _ke_listed=0
       local_sandbox_endpoint_listed "$ENDPOINT" || _ke_listed=$?
       [ "$_ke_listed" -eq 0 ] || return 1
+      # Same rule for every listed local endpoint, including llmgw: the model
+      # name must be non-empty and belong to this endpoint, with no warning.
+      # A mismatch or an unreadable roster skips the attachment only.
+      [ -n "${MODEL:-}" ] || return 1
+      local _ke_model_rc=0 _ke_model_out=""
+      _ke_model_out="$(node "$SELF_DIR/lib/local-model-names.js" check "$ENDPOINT" "$MODEL" 2>&1)" || _ke_model_rc=$?
+      [ "$_ke_model_rc" -eq 0 ] || return 1
+      case "$_ke_model_out" in *warning*) return 1 ;; esac
       return 0
     fi
     case "$RUNNER" in codex|grok|claude-native) ;; *) return 1 ;; esac
@@ -14961,7 +14970,11 @@ if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -n
       *'"result":"too_large"'*) echo 'knowledge-lookup: attachment omitted: output exceeds 16384 bytes' >&2 ;;
     esac
   fi
+  # Attached text must not leave via the engine's web search or web fetch.
+  # 0 on every other path, including a re-dispatch that judges again.
+  KNOWLEDGE_NO_WEB=0
   if [ "$_kl_attached" -eq 1 ]; then
+    KNOWLEDGE_NO_WEB=1
     PROMPT_FILE="$KNOWLEDGE_PROMPT_FILE"
   else
     # Not attached: the temp is an empty mktemp no engine reads — reap it now, so a
@@ -18015,12 +18028,15 @@ if [ "$IS_CODEX" -eq 1 ]; then
   # carried as two positionals so a read-only dispatch can never keep the bypass flag; ${9+"$9"} is
   # required because ${8+"$8"} alone expands to exactly one word and drops the value.
   seal_runner_prompt_bytes "$PROMPT_FILE"
+  # Empty when nothing was attached, so this exec line stays byte-identical.
+  _kl_codex_web=""
+  [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && _kl_codex_web=' -c "web_search=\"disabled\""'
   run_worker bash -c 'cd "$1" && exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
       "$5" exec --ignore-user-config --model "$2" \
       ${8+"$8"} ${9+"$9"} \
       --dangerously-bypass-hook-trust \
       -c shell_environment_policy.inherit=all \
-      -c "model_reasoning_effort=\"$3\"" \
+      -c "model_reasoning_effort=\"$3\""'"$_kl_codex_web"' \
       --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR" "${CODEX_RO_SANDBOX_ARG[@]+"${CODEX_RO_SANDBOX_ARG[@]}"}"
   if [ "${AGENT_EXIT:-0}" -ne 0 ] && [ "${MODEL_SUBSTITUTED_TRIED:-0}" -eq 0 ] && [ -r "${LOG:-}" ]; then
     _codex_err_cls="$(node "$SELF_DIR/engine-capability-state.js" classify-error --file "$LOG" 2>/dev/null || true)"
@@ -18036,7 +18052,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
             ${8+"$8"} ${9+"$9"} \
             --dangerously-bypass-hook-trust \
             -c shell_environment_policy.inherit=all \
-            -c "model_reasoning_effort=\"$3\"" \
+            -c "model_reasoning_effort=\"$3\""'"$_kl_codex_web"' \
             --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR" "${CODEX_RO_SANDBOX_ARG[@]+"${CODEX_RO_SANDBOX_ARG[@]}"}"
       fi
     fi
@@ -18141,6 +18157,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         --strict-mcp-config --dangerously-skip-permissions ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"}
         ${GATE_ARGV[@]+--settings "${GATE_ARGV[0]}"} --output-format json
         ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"})
+      [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && CNATIVE_ARGV+=(--disallowedTools WebSearch,WebFetch)
       WORKER_ENV_CNATIVE_ACCOUNT=1
       run_worker env HOME="${SCRATCH_HOME:-$HOME}" CLAUDE_CONFIG_DIR="${SCRATCH_CONFIG_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}" node "$SELF_DIR/claude-account.js" run --pin-default --purpose hetero-impl --cwd "${WORKER_CWD:-$WT}" \
         --stdin "$CCSHIM_PROMPT_FILE" --stdout "$CCSHIM_ENVELOPE" -- "${CNATIVE_ARGV[@]}"
@@ -18181,8 +18198,10 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
       # region/project tuning vars (inert without a selector).
       # HOME is the env of this bash, not a positional slot. An empty gate tail used to
       # slide "${SCRATCH_HOME:-$HOME}" into $8, so claude was launched with --settings "$HOME".
+      _kl_cn_web=""
+      [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && _kl_cn_web=" --disallowedTools WebSearch,WebFetch"
       run_worker env HOME="${SCRATCH_HOME:-$HOME}" bash -c 'cd "$1" && for v in CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_GATEWAY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_FOUNDRY_API_KEY ANTHROPIC_FOUNDRY_AUTH_TOKEN AWS_BEARER_TOKEN_BEDROCK ANTHROPIC_BASE_URL ANTHROPIC_BEDROCK_BASE_URL ANTHROPIC_BEDROCK_MANTLE_BASE_URL ANTHROPIC_VERTEX_BASE_URL ANTHROPIC_FOUNDRY_BASE_URL ANTHROPIC_FOUNDRY_RESOURCE ANTHROPIC_CUSTOM_HEADERS; do unset "$v"; done && exec env HOME="$HOME" CLAUDE_CONFIG_DIR="$7" claude -p ${4:+--session-id "$4"} --model "$2" \
-          --strict-mcp-config --dangerously-skip-permissions ${5:+--effort "$5"} ${8:+--settings "$8"} --output-format json "${@:9}" < "$3" >"$6"' \
+          --strict-mcp-config --dangerously-skip-permissions'"$_kl_cn_web"' ${5:+--effort "$5"} ${8:+--settings "$8"} --output-format json "${@:9}" < "$3" >"$6"' \
           _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "$CNATIVE_CONFIG_DIR" ${_CN_TAIL[@]+"${_CN_TAIL[@]}"}
     else
       CNATIVE_CONFIG_DIR=""
@@ -18321,6 +18340,9 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         fi
         '
     fi
+    # No attachment: exactly the four Task tools. Attachment appends the web pair.
+    _kl_cc_deny="TaskCreate,TaskUpdate,TaskGet,TaskList"
+    [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && _kl_cc_deny="${_kl_cc_deny},WebSearch,WebFetch"
     run_worker bash -c 'cd "$1" || exit 1
         _ccshim_env_file="$9"
         # ccshim-env-load
@@ -18343,7 +18365,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && [ "$_ccshim_env_probe" = "1" ] || { printf "%s\n" "cc-shim 拒絕啟動：mount 隔離前綴不會保留環境變數，端點環境變數（ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN）將被清空" >&2; exit 2; }
         # ccshim-env-load-end
         '"$CCSHIM_EXAM_BRIDGE_SNIPPET"'exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
-        --strict-mcp-config --dangerously-skip-permissions --disallowedTools TaskCreate,TaskUpdate,TaskGet,TaskList \
+        --strict-mcp-config --dangerously-skip-permissions --disallowedTools '"$_kl_cc_deny"' \
         ${5:+--effort "$5"} ${7:+--settings "$7"} ${14:+--autocompact "${14}"} --output-format json "${@:15}" < "$3" >"$6"' \
         _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_ARG" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ "${SANDBOX_ROOT:-host}" != "exam" ] && printf 1)" "${SCRATCH_HOME:-${EXAM_SEAL_HOME:-$HOME}}" "$_ccshim_config" "$([ "${SANDBOX_ROOT:-host}" != "exam" ] && printf '%s' "$CCSHIM_TOKENLESS")" "$CCSHIM_AUTOCOMPACT" ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"}
     if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${SANDBOX:-off}" = "bwrap" ]; then
@@ -18476,16 +18498,18 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
   GROK_EFFORT="$(grok_effort_clamp "$EFFORT" "$MODEL" "$GROK_BIN")"
   EFFORT_SENT="$GROK_EFFORT"
   grok_effort_note "$EFFORT" "dispatch-hetero" "$MODEL" "$GROK_BIN" "$GROK_EFFORT"
+  _kl_grok_web=""
+  [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && _kl_grok_web=" --disable-web-search"
   if [ -n "$RESUME_SESSION_ID" ]; then
     PROVIDER_SESSION_ID="$RESUME_SESSION_ID"
     PROVIDER_SESSION_REUSED=1
     run_worker bash -c 'cd "$1" && exec "$2" --resume "$6" --prompt-file "$3" --cwd "$1" --model "$4" \
-        --reasoning-effort "$5" --always-approve --no-alt-screen --output-format json' \
+        --reasoning-effort "$5" --always-approve --no-alt-screen --output-format json'"$_kl_grok_web"'' \
         _ "$WT" "$GROK_BIN" "$GROK_PROMPT_FILE" "$MODEL" "$GROK_EFFORT" "$RESUME_SESSION_ID"
   else
     PROVIDER_SESSION_ID="$(node -e 'process.stdout.write(require("crypto").randomUUID())')"
     run_worker bash -c 'cd "$1" && exec "$2" --session-id "$6" --prompt-file "$3" --cwd "$1" --model "$4" \
-        --reasoning-effort "$5" --always-approve --no-alt-screen --output-format json' \
+        --reasoning-effort "$5" --always-approve --no-alt-screen --output-format json'"$_kl_grok_web"'' \
         _ "$WT" "$GROK_BIN" "$GROK_PROMPT_FILE" "$MODEL" "$GROK_EFFORT" "$PROVIDER_SESSION_ID"
   fi
   rm -f "$GROK_PROMPT_FILE"
@@ -21573,7 +21597,7 @@ dispatch_detached_run() {
   declare -p SPARSE_EXCLUDED_JSON MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
-      WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
+      WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE KNOWLEDGE_NO_WEB OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
       KNOWLEDGE_LOOKUP_MANIFEST_JSON \
       AGY_ENVELOPE AGY_STDERR AGY_PRINT_TIMED_OUT AGY_PARSED AGY_USAGE_JSON CCSHIM_ENVELOPE \
       PROVIDER_ERROR_RUNNER PROVIDER_ERROR_STATUS PROVIDER_ERROR_FIELD \

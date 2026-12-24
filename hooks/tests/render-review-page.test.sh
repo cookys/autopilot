@@ -27,6 +27,9 @@
 #   FAIL [render-review-page] phase labels: evidenceLower: '"evidenceLower":true' not found in output
 #   FAIL [render-review-page] phase labels: every enumerated producer value ... has a zh-TW label: '"noRaw":true' not found in output
 # Mutation controls (run-w/land/mut-label-*.txt): no-completed, evidence-case-sensitive, drop-orphan, raw-fallback-changed, new-producer (a new appendRoundProgress literal) each go red; GREEN 236.
+# reviewretain2 (01MAKK4NGCRXXPCKSE3V9P5FMT) addition RED at 4bcea09c: an interrupted publish (version dir placed, current not switched) made the just-stepped-down version's supersede time the orphan's name-sorted time, so it was deleted right away; now the stepped-down dir's mtime is stamped to the switching publish's published_at and an old version's supersede time is the later of its next version's time and its own dir mtime:
+#   FAIL [render-review-page] interrupted: A (just stepped down past the orphan B) is NOT deleted by C: expected 'yes', got ''
+#   FAIL [render-review-page] interrupted: A's dir mtime is stamped to C's published_at (the real step-down time): expected 'stamped', got ''
 # Pure fixtures: fake HOME / CLAUDE_CONFIG_DIR / AUTOPILOT_LIVE_DIR (/dev/shm) / costs file; the renderer
 # is never allowed to call the real `autopilot status task` (a fixture receipt or a fake bin is always given).
 . "$(dirname "$0")/lib.sh"
@@ -683,5 +686,97 @@ assert_not_contains "$(cat "$SB/pnw2.html")" "來源未接" "CLI with every inpu
 assert_contains "$(cat "$SB/pnw2.html")" "section>p,li,dd{overflow-wrap:break-word}" "cardwrap: li/dd break only when a token overflows"
 assert_not_contains "$(cat "$SB/pnw2.html")" "li,dd{overflow-wrap:anywhere}" "cardwrap: no overflow-wrap:anywhere on li/dd (it splits URLs)"
 assert_contains "$(cat "$SB/pnw2.html")" "code{font-size:.85em;word-break:break-all}" "cardwrap: code still breaks anywhere"
+
+# ---- 18. per-version retention: old pages are cleared even when the watcher re-publishes every 26 s ----------
+v26() {
+  node -e 'const b=Date.parse("2026-10-04T03:00:00.000Z");process.stdout.write("v-"+new Date(b+Number(process.argv[1])*26000).toISOString().replace(/[-:]/g,""))' "$1"
+}
+oldv() {
+  node -e 'const b=Date.parse("2026-01-01T00:00:00.000Z");process.stdout.write("v-"+new Date(b+Number(process.argv[1])*1000).toISOString().replace(/[-:]/g,""))' "$1"
+}
+R100=aaaa000000000010; D100="$REVIEW_HOME/$R100/2026-10-04/J1"
+mapfile -t T100 < <(node -e 'const b=Date.parse("2026-10-04T03:00:00.000Z");for(let i=0;i<100;i++)process.stdout.write(new Date(b+i*26000).toISOString()+"\n")')
+for i in "${!T100[@]}"; do
+  pubr "$R100" J1 "${T100[$i]}"
+  assert_eq "$RC" "0" "retention 26s: publish $i rc 0 (stderr: $(head -c 120 "$PUB_ERR"))"
+done
+assert_eq "$(readlink "$D100/current")" "$(v26 99)" "retention 26s: current is the 100th version"
+assert_eq "$(find "$D100" -maxdepth 1 -mindepth 1 -type d -name 'v-*' | wc -l | tr -d ' ')" "25" "retention 26s: 25 versions remain (current + previous + superseded < 10 min)"
+assert_eq "$([ -d "$D100/$(v26 99)" ] && echo yes)" "yes" "retention 26s: current version kept"
+assert_eq "$([ -d "$D100/$(v26 98)" ] && echo yes)" "yes" "retention 26s: previous version kept"
+assert_eq "$([ -d "$D100/$(v26 75)" ] && echo yes)" "yes" "retention 26s: superseded 23*26s ago (< 10 min) is kept"
+assert_eq "$([ -d "$D100/$(v26 74)" ] && echo yes || echo no)" "no" "retention 26s: superseded 24*26s ago (>= 10 min) is deleted"
+
+ROLD=aaaa000000000011; DOLD="$REVIEW_HOME/$ROLD/2026-10-04/J1"
+node -e 'const fs=require("fs"),path=require("path");const d=process.argv[1];fs.mkdirSync(d,{recursive:true});const b=Date.parse("2026-01-01T00:00:00.000Z");for(let i=0;i<1200;i++){const p=path.join(d,"v-"+new Date(b+i*1000).toISOString().replace(/[-:]/g,""));fs.mkdirSync(p);fs.utimesSync(p,0,new Date(b+i*1000));}' "$DOLD"
+assert_eq "$(find "$DOLD" -maxdepth 1 -mindepth 1 -type d -name 'v-*' | wc -l | tr -d ' ')" "1200" "retention 1200: seeded 1200 old versions"
+pubr "$ROLD" J1 "2026-10-04T02:00:00.000Z"
+assert_eq "$RC" "0" "retention 1200: first publish rc 0 (stderr: $(head -c 120 "$PUB_ERR"))"
+assert_eq "$(find "$DOLD" -maxdepth 1 -mindepth 1 -type d -name 'v-*' | wc -l | tr -d ' ')" "701" "retention 1200: first publish deletes 500 (701 version dirs remain)"
+assert_eq "$([ -d "$DOLD/$(oldv 0)" ] && echo yes || echo no)" "no" "retention 1200: oldest of the first 500 deleted"
+assert_eq "$([ -d "$DOLD/$(oldv 500)" ] && echo yes)" "yes" "retention 1200: first surviving old version stays until the next publish"
+pubr "$ROLD" J1 "2026-10-04T02:10:01.000Z"
+assert_eq "$RC" "0" "retention 1200: second publish rc 0 (stderr: $(head -c 120 "$PUB_ERR"))"
+assert_eq "$(find "$DOLD" -maxdepth 1 -mindepth 1 -type d -name 'v-*' | wc -l | tr -d ' ')" "202" "retention 1200: second publish deletes another 500 (202 version dirs remain)"
+assert_eq "$([ -d "$DOLD/$(oldv 999)" ] && echo yes || echo no)" "no" "retention 1200: second batch deleted"
+assert_eq "$([ -d "$DOLD/$(oldv 1000)" ] && echo yes)" "yes" "retention 1200: third batch still waiting"
+pubr "$ROLD" J1 "2026-10-04T02:20:02.000Z"
+assert_eq "$RC" "0" "retention 1200: third publish rc 0 (stderr: $(head -c 120 "$PUB_ERR"))"
+assert_eq "$(find "$DOLD" -maxdepth 1 -mindepth 1 -type d -name 'v-*' | wc -l | tr -d ' ')" "2" "retention 1200: third publish finishes the backlog (only current + previous remain)"
+assert_eq "$(readlink "$DOLD/current")" "v-20261004T022002.000Z" "retention 1200: current points at the third publish"
+assert_eq "$([ -d "$DOLD/$(oldv 1199)" ] && echo yes || echo no)" "no" "retention 1200: no seeded old version remains"
+assert_eq "$([ -d "$DOLD/v-20261004T021001.000Z" ] && echo yes)" "yes" "retention 1200: previous publish kept"
+
+RCUR=aaaa000000000012; DCUR="$REVIEW_HOME/$RCUR/2026-10-04/J1"
+pubr "$RCUR" J1 "2026-10-04T04:00:00.000Z"
+assert_eq "$RC" "0" "retention rollback: first publish rc 0"
+pubr "$RCUR" J1 "2026-10-04T04:01:00.000Z"
+assert_eq "$RC" "0" "retention rollback: second publish rc 0"
+assert_eq "$(readlink "$DCUR/current")" "v-20261004T040100.000Z" "retention rollback: current moved to the second publish"
+pubr "$RCUR" J1 "2026-10-04T03:59:00.000Z"
+assert_eq "$RC" "0" "retention rollback: publish with an older --now is not an error"
+assert_eq "$(readlink "$DCUR/current")" "v-20261004T040100.000Z" "retention rollback: current does not move backwards"
+assert_eq "$([ -d "$DCUR/v-20261004T040100.000Z" ] && echo yes)" "yes" "retention rollback: current version is not deleted"
+assert_eq "$([ -d "$DCUR/v-20261004T040000.000Z" ] && echo yes)" "yes" "retention rollback: previous version is not deleted"
+assert_eq "$(find "$DCUR" -maxdepth 1 -mindepth 1 -type d -name 'v-*' | wc -l | tr -d ' ')" "2" "retention rollback: nothing is deleted on a backwards clock"
+
+RCUR2=aaaa000000000013; DCUR2="$REVIEW_HOME/$RCUR2/2026-10-04/J1"
+AUTOPILOT_REVIEW_RETAIN_MS=0 pubr "$RCUR2" J1 "2026-10-04T05:00:00.000Z"
+AUTOPILOT_REVIEW_RETAIN_MS=0 pubr "$RCUR2" J1 "2026-10-04T05:00:01.000Z"
+AUTOPILOT_REVIEW_RETAIN_MS=0 pubr "$RCUR2" J1 "2026-10-04T05:00:02.000Z"
+assert_eq "$RC" "0" "retention current: zero-window publish rc 0"
+CURT="$(readlink "$DCUR2/current")"
+assert_eq "$CURT" "v-20261004T050002.000Z" "retention current: current points at the newest publish"
+assert_eq "$([ -d "$DCUR2/$CURT" ] && echo yes)" "yes" "retention current: the version current points at is kept"
+assert_eq "$([ -d "$DCUR2/v-20261004T050001.000Z" ] && echo yes)" "yes" "retention current: previous version is kept"
+assert_eq "$([ -d "$DCUR2/v-20261004T050000.000Z" ] && echo yes || echo no)" "no" "retention current: older version is removed at zero window"
+
+# ---- 18b. interrupted publish: the just-stepped-down version keeps its full window -----------------------------
+# A at 04:00 (current); B at 04:01 placed its dir but died before the switch (current still -> A); C at 04:12
+# switches. Old code took A's supersede time from the name-sorted neighbour B (04:01) and deleted A at once.
+RINT=aaaa000000000014; DINT="$REVIEW_HOME/$RINT/2026-10-04/J1"
+VA="v-20261004T040000.000Z"; VB="v-20261004T040100.000Z"; VD="v-20261004T041226.000Z"
+pubr "$RINT" J1 "2026-10-04T04:00:00.000Z"
+assert_eq "$RC" "0" "interrupted: A publish rc 0 (stderr: $(head -c 120 "$PUB_ERR"))"
+assert_eq "$(readlink "$DINT/current")" "$VA" "interrupted: current points at A"
+mkdir -p "$DINT/$VB"
+printf '<html><body>orphan</body></html>\n' > "$DINT/$VB/index.html"
+printf '{"published_at":"2026-10-04T04:01:00.000Z"}\n' > "$DINT/$VB/model.json"
+node -e 'fs=require("fs");fs.utimesSync(process.argv[1],0,new Date(Date.parse("2026-10-04T04:01:00.000Z")))' "$DINT/$VB"
+assert_eq "$(readlink "$DINT/current")" "$VA" "interrupted: B dir placed without a switch, current still points at A"
+pubr "$RINT" J1 "2026-10-04T04:12:00.000Z"
+assert_eq "$RC" "0" "interrupted: C publish rc 0 (stderr: $(head -c 120 "$PUB_ERR"))"
+assert_eq "$(readlink "$DINT/current")" "v-20261004T041200.000Z" "interrupted: C switched current"
+assert_eq "$([ -d "$DINT/$VA" ] && echo yes)" "yes" "interrupted: A (just stepped down past the orphan B) is NOT deleted by C"
+assert_eq "$(node -e 'const m=require("fs").statSync(process.argv[1]).mtimeMs;const t=Date.parse("2026-10-04T04:12:00.000Z");process.stdout.write(Math.abs(m-t)<=1000?"stamped":"unstamped "+m)' "$DINT/$VA")" "stamped" "interrupted: A's dir mtime is stamped to C's published_at (the real step-down time)"
+pubr "$RINT" J1 "2026-10-04T04:12:26.000Z"
+assert_eq "$RC" "0" "interrupted: D publish 26 s later rc 0"
+assert_eq "$([ -d "$DINT/$VA" ] && echo yes)" "yes" "interrupted: 26 s after C, A is still inside its 10 minute window"
+pubr "$RINT" J1 "2026-10-04T04:22:00.000Z"
+assert_eq "$RC" "0" "interrupted: publish 10 minutes after C rc 0"
+assert_eq "$([ -d "$DINT/$VA" ] && echo yes || echo no)" "no" "interrupted: A is deleted only once its real step-down (C) is 10 minutes old"
+assert_eq "$([ -d "$DINT/$VB" ] && echo yes || echo no)" "no" "interrupted: the orphan B, superseded by C, goes with the window"
+assert_eq "$([ -d "$DINT/$VD" ] && echo yes)" "yes" "interrupted: the previous version D is still kept"
+assert_eq "$(readlink "$DINT/current")" "v-20261004T042200.000Z" "interrupted: current points at the 10-minute-later publish"
 
 finalize_test

@@ -724,25 +724,49 @@ function projectStep(p) {
   const hold = Number(process.env.AUTOPILOT_REVIEW_HOLD_MS);
   if (Number.isFinite(hold) && hold > 0) sleepMs(hold);
   if (process.env.AUTOPILOT_REVIEW_FAIL_AT === 'before-switch') throw new Error('injected failure before switch (AUTOPILOT_REVIEW_FAIL_AT)');
-  let oldSwitchMs = null;
-  try { oldSwitchMs = fs.lstatSync(current).mtimeMs; } catch (_e) { /* none */ }
   const finalDir = path.join(jobDir, version);
   if (cand !== finalDir) { rmTree(finalDir); fs.renameSync(cand, finalDir); }
   const tmp = path.join(jobDir, `current.tmp-${process.pid}`);
   try { fs.unlinkSync(tmp); } catch (_e) { /* none */ }
   fs.symlinkSync(version, tmp);
   fs.renameSync(tmp, current);
-  // keep new + previous; older ones only once >= retain ms after the switch that superseded them
-  const retain = Number.isFinite(Number(process.env.AUTOPILOT_REVIEW_RETAIN_MS)) && process.env.AUTOPILOT_REVIEW_RETAIN_MS !== undefined && process.env.AUTOPILOT_REVIEW_RETAIN_MS !== ''
-    ? Number(process.env.AUTOPILOT_REVIEW_RETAIN_MS) : 10 * 60 * 1000;
-  const windowPassed = oldSwitchMs === null || Date.now() - oldSwitchMs >= retain;
-  if (windowPassed) {
-    for (const n of fs.readdirSync(jobDir)) {
-      if (VERSION.test(n) && n !== version && n !== curTarget) rmTree(path.join(jobDir, n));
-    }
-  }
   // The switch has happened: a failure from here on is a warning, never "current unchanged".
   const warnings = [];
+  const retain = Number.isFinite(Number(process.env.AUTOPILOT_REVIEW_RETAIN_MS)) && process.env.AUTOPILOT_REVIEW_RETAIN_MS !== undefined && process.env.AUTOPILOT_REVIEW_RETAIN_MS !== ''
+    ? Number(process.env.AUTOPILOT_REVIEW_RETAIN_MS) : 10 * 60 * 1000;
+  const nowMs = Date.parse(publishedAt);
+  // The version current pointed at before this switch just stepped down: this publish never
+  // deletes it, and its dir mtime is stamped to this publish's publishedAt — the real step-down
+  // time. An interrupted publish can place a newer-named dir without ever switching, so the
+  // name-sorted neighbour is not a trustworthy supersede time; the stamped mtime is. A stamp
+  // failure is a warning only; the publish result and the keep are unaffected.
+  if (curTarget) {
+    try { fs.utimesSync(path.join(jobDir, curTarget), 0, new Date(nowMs)); }
+    catch (_e) { warnings.push(`mtime stamp failed for ${curTarget}; it is not deleted by this publish anyway`); }
+  }
+  // keep current + previous; an older version goes once retain ms has passed since it was really
+  // superseded — the later of its NEXT version's time and its own dir mtime
+  const versions = [];
+  for (const n of fs.readdirSync(jobDir)) {
+    if (!VERSION.test(n)) continue;
+    const ms = versionMs(n);
+    if (!Number.isFinite(ms)) continue;
+    versions.push({ name: n, ms });
+  }
+  versions.sort((a, b) => a.ms - b.ms || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const curIdx = versions.findIndex((v) => v.name === version);
+  let removed = 0;
+  for (let i = 0; curIdx > 0 && i < curIdx - 1 && removed < 500; i += 1) {
+    if (versions[i].name === curTarget) continue; // the just-stepped-down version never goes this publish
+    let dirMtimeMs = null;
+    try { dirMtimeMs = fs.statSync(path.join(jobDir, versions[i].name)).mtimeMs; } catch (_e) { dirMtimeMs = null; }
+    if (dirMtimeMs === null) continue; // mtime unreadable: keep it
+    const supersededAt = Math.max(versions[i + 1].ms, dirMtimeMs);
+    if (Number.isFinite(nowMs) && nowMs - supersededAt >= retain) {
+      rmTree(path.join(jobDir, versions[i].name));
+      removed += 1;
+    }
+  }
   try {
     if (process.env.AUTOPILOT_REVIEW_FAIL_AT === 'after-switch') throw new Error('injected failure after switch (AUTOPILOT_REVIEW_FAIL_AT)');
     regenProjectIndex({ outRoot, project: p.project, displayName: p.displayName });

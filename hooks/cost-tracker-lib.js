@@ -236,6 +236,78 @@ function scanSince(file, saved, count) {
   };
 }
 
+// Start time of a process (clock ticks since boot, /proc/<pid>/stat field 22); '' when it is gone or there is no /proc.
+function processStart(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] || '';
+  } catch { return ''; }
+}
+
+// Lock body: "<pid> <start time>". The start time tells a reused pid from the holder.
+function lockHolderAlive(body) {
+  const [pid, start] = body.split(' ');
+  if (start) return processStart(pid) === start;
+  try { process.kill(Number(pid) || NaN, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+// Take lockFile without waiting. Returns the body written, or null while a live process holds it. The body is linked
+// into place complete, so nobody ever reads a half-written lock; a dead holder's lock is moved aside and checked first.
+function tryLock(lockFile) {
+  const body = `${process.pid} ${processStart(process.pid)}`;
+  const mine = `${lockFile}.${process.pid}.${process.hrtime.bigint()}`;
+  fs.writeFileSync(mine, body, { flag: 'wx', mode: 0o600 });
+  try {
+    for (;;) {
+      try { fs.linkSync(mine, lockFile); return body; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+      let holder;
+      try { holder = fs.readFileSync(lockFile, 'utf8'); } catch { continue; } // released just now
+      if (lockHolderAlive(holder)) return null;
+      const stale = `${mine}.stale`;
+      try { fs.renameSync(lockFile, stale); } catch { continue; } // someone else took it over
+      if (fs.readFileSync(stale, 'utf8') !== holder) {
+        try { fs.linkSync(stale, lockFile); } catch { /* a newer lock exists */ }
+      }
+      fs.unlinkSync(stale);
+    }
+  } finally { fs.unlinkSync(mine); }
+}
+
+function unlock(lockFile, body) {
+  try { if (fs.readFileSync(lockFile, 'utf8') === body) fs.unlinkSync(lockFile); } catch { /* already gone */ }
+}
+
+const MAX_REDO = 2;
+
+// Run pass() under <base>.lock, never waiting for it. A caller that finds it held leaves <base>.again ({session, at})
+// and returns: the holder runs pass() again for it, up to MAX_REDO times. No request falls between the two: the caller
+// tries the lock once more after writing the marker, and the holder looks for the marker once more after unlocking.
+// Returns whether this process ran pass().
+function runExclusive(base, session, pass) {
+  const lockFile = `${base}.lock`;
+  const again = `${base}.again`;
+  let held = tryLock(lockFile);
+  if (!held) {
+    const tmp = `${again}.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify({ session, at: new Date().toISOString() }), { mode: 0o600 });
+    fs.renameSync(tmp, again);
+    held = tryLock(lockFile);
+    if (!held) return false;
+  }
+  let runs = 0;
+  while (held) {
+    try {
+      do {
+        fs.rmSync(again, { force: true }); // before the scan: whatever its writer had to log is in the files by now
+        pass();
+        runs++;
+      } while (runs <= MAX_REDO && fs.existsSync(again));
+    } finally { unlock(lockFile, held); }
+    held = runs <= MAX_REDO && fs.existsSync(again) ? tryLock(lockFile) : null;
+  }
+  return true;
+}
+
 function readLines(path, visit) {
   const fd = fs.openSync(path, 'r');
   try {
@@ -301,5 +373,5 @@ module.exports = {
   readAgentTree,
   PRICING, CACHE_READ_MULT, CACHE_WRITE_MULT, normalizeModel,
   getRate, hasPriceRow, parseAssistantTurns, costOf, aggregateSince,
-  scanTranscript, prefixAnchor, readLines, scanSince,
+  scanTranscript, prefixAnchor, readLines, scanSince, CURSOR_VERSION, tryLock, unlock, runExclusive,
 };

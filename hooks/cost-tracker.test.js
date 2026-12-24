@@ -198,7 +198,7 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const { spawn, spawnSync } = require('node:child_process');
-const { scanSince } = require('./cost-tracker-lib.js');
+const { scanSince, tryLock, unlock, runExclusive } = require('./cost-tracker-lib.js');
 
 const HOOK = path.join(__dirname, 'cost-tracker.js');
 const LIB = path.join(__dirname, 'cost-tracker-lib.js');
@@ -339,7 +339,7 @@ function hookSandbox(t, fleetSleep = 0) {
   const dir = tmpDir(t);
   for (const d of ['home', 'state', 'run', 't/subagents']) fs.mkdirSync(path.join(dir, d), { recursive: true, mode: 0o700 });
   const fleet = path.join(dir, 'fleet');
-  fs.writeFileSync(fleet, `#!/bin/sh\nsleep ${fleetSleep}\nexit 1\n`, { mode: 0o755 });
+  fs.writeFileSync(fleet, `#!/bin/sh\n: > '${dir}/fleet-called'\nsleep ${fleetSleep}\nexit 1\n`, { mode: 0o755 });
   const ledger = path.join(dir, 'costs.jsonl');
   const env = {
     PATH: '/usr/bin:/bin', HOME: path.join(dir, 'home'), XDG_STATE_HOME: path.join(dir, 'state'),
@@ -405,7 +405,7 @@ test('hook: two Stops at once log each turn once; without the lock they log it t
   assert.equal(await turnsAfterRace([], hookSandbox(t, 0.5)), 2);
   const open = hookSandbox(t, 0.5);
   const noLock = path.join(open.dir, 'no-lock.js');
-  fs.writeFileSync(noLock, `require(${JSON.stringify(path.join(__dirname, '..', 'scripts', 'lib', 'jsonl-store.js'))}).acquireLock = () => {};\n`);
+  fs.writeFileSync(noLock, "const fs = require('fs'); const { linkSync } = fs;\nfs.linkSync = (a, b) => (b.endsWith('.json.lock') ? undefined : linkSync(a, b));\n");
   assert.equal(await turnsAfterRace(['--require', noLock], open), 4, 'control: the race is really exercised');
 });
 
@@ -416,4 +416,95 @@ test('hook: a lock left by a killed Stop is taken over', (t) => {
   fs.writeFileSync(path.join(sb.cursorDir, 'ct-unit.json.lock'), String(spawnSync('/bin/true').pid));
   sb.stop();
   assert.equal(sb.rows().length, 1);
+});
+
+test('hook: a lock whose pid now belongs to another process is taken over', (t) => {
+  const sb = hookSandbox(t);
+  fs.writeFileSync(sb.main, `${keyed('1', u(1, 1))}\n`);
+  fs.mkdirSync(sb.cursorDir, { recursive: true });
+  // This test process is alive, but it did not start at tick 1.
+  fs.writeFileSync(path.join(sb.cursorDir, 'ct-unit.json.lock'), `${process.pid} 1`);
+  sb.stop();
+  assert.equal(sb.rows().length, 1);
+});
+
+test('hook: a Stop that finds the lock held does not wait, and the holder logs its turns', async (t) => {
+  const sb = hookSandbox(t, 0.6);
+  fs.writeFileSync(sb.main, `${keyed('1', u(1, 1))}\n`);
+  let done = false;
+  const holder = sb.stopAsync().then(() => { done = true; });
+  const flag = path.join(sb.dir, 'fleet-called');
+  while (!fs.existsSync(flag) && !done) await new Promise((r) => setTimeout(r, 5));
+  // The holder has scanned the transcript and waits for the fleet; this is the session's last Stop.
+  fs.appendFileSync(sb.main, `${keyed('2', u(2, 2))}\n`);
+  await sb.stopAsync();
+  assert.equal(done, false, 'the second Stop ended while the holder was still running');
+  await holder;
+  assert.deepEqual(sb.rows().map((r) => r.input_tokens), [1, 2]);
+  assert.deepEqual(fs.readdirSync(sb.cursorDir).filter((n) => n.startsWith('ct-unit')), ['ct-unit.json']);
+});
+
+test('runExclusive: no request is lost between marker and lock, and redo is bounded', (t) => {
+  const base = path.join(tmpDir(t), 'c.json');
+  const request = () => fs.writeFileSync(`${base}.again`, '{}');
+  const patched = (name, fn, run) => {
+    const real = fs[name];
+    fs[name] = (...a) => fn(real, ...a);
+    try { return run(); } finally { fs[name] = real; }
+  };
+  let runs = 0;
+  const pass = () => { runs++; };
+
+  // A request that arrives right after the holder unlocked.
+  let armed = true;
+  patched('unlinkSync', (real, p) => { real(p); if (p === `${base}.lock` && armed) { armed = false; request(); } }, () => runExclusive(base, 's', pass));
+  assert.equal(runs, 2);
+
+  // The holder unlocks between the caller's failed try and its marker.
+  runs = 0;
+  const held = tryLock(`${base}.lock`);
+  assert.ok(held);
+  const ran = patched('renameSync', (real, a, b) => { if (b === `${base}.again`) unlock(`${base}.lock`, held); return real(a, b); }, () => runExclusive(base, 's', pass));
+  assert.equal(ran, true);
+  assert.equal(runs, 1);
+
+  // Held all along: nothing runs, the marker holds only session and time.
+  runs = 0;
+  const other = tryLock(`${base}.lock`);
+  assert.equal(runExclusive(base, 's', pass), false);
+  assert.equal(runs, 0);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(`${base}.again`, 'utf8'))), ['session', 'at']);
+  unlock(`${base}.lock`, other);
+
+  // A request during every pass: one run plus two redos, then the lock is free.
+  runExclusive(base, 's', () => { runs++; request(); });
+  assert.equal(runs, 3);
+  assert.equal(fs.existsSync(`${base}.lock`), false);
+});
+
+test('hook: same size and mtime is skipped only for the same inode and cursor version', (t) => {
+  const before = `${keyed('1', u(1, 1))}\n${keyed('1', u(1, 1))}\n`;
+  const after = `${keyed('1', u(1, 1))}\n${keyed('2', u(1, 1))}\n`;
+  assert.equal(before.length, after.length);
+  const when = new Date(1700000000000);
+  const agentTurnsAfter = (change) => {
+    const sb = hookSandbox(t);
+    const file = sb.agent('a1');
+    fs.writeFileSync(sb.main, `${keyed('m', u(1, 1))}\n`);
+    fs.writeFileSync(file, before);
+    fs.utimesSync(file, when, when);
+    sb.stop();
+    change(file, path.join(sb.cursorDir, 'ct-unit.json'));
+    fs.utimesSync(file, when, when);
+    sb.stop();
+    return sb.rows().filter((r) => r.agent_id === 'a1').reduce((a, r) => a + r.turns, 0);
+  };
+  assert.equal(agentTurnsAfter((file) => fs.writeFileSync(file, after)), 1, 'control: same inode and version is skipped');
+  assert.equal(agentTurnsAfter((file) => { fs.writeFileSync(`${file}.next`, after); fs.renameSync(`${file}.next`, file); }), 2, 'new inode');
+  assert.equal(agentTurnsAfter((file, cursorFile) => {
+    fs.writeFileSync(file, after);
+    const c = JSON.parse(fs.readFileSync(cursorFile, 'utf8'));
+    c.agent_files.a1.v = 0;
+    fs.writeFileSync(cursorFile, JSON.stringify(c));
+  }), 2, 'other version');
 });

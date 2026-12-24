@@ -1455,6 +1455,8 @@ CURSOR_FAST=0          # --cursor-fast opt-in (default non-fast); runner-scoped,
 SCAFFOLD_TIER_ARG="auto"      # --scaffold-tier auto|T0|T1|T2 (explicit may only ADD scaffolding)
 SCAFFOLD_TIER_EFFECTIVE="off" # recorded in the run manifest
 SCAFFOLD_PROMPT_FILE=""       # tier-envelope temp; init early for trap reap
+KNOWLEDGE_PROMPT_FILE=""      # knowledge-lookup attach temp; init early for trap reap
+KNOWLEDGE_LOOKUP_MANIFEST_JSON=null # knowledge-lookup one-line result; null until the tool ran
 AGY_ENVELOPE=""       # private native JSON stdout; never exposed as agent_log
 CCSHIM_ENVELOPE=""    # private claude -p --output-format json stdout; result text is what reaches LOG
 _NO_REDIRECT_RELAY_PID=""       # cc-shim named-endpoint loopback relay child pid
@@ -2811,6 +2813,9 @@ cleanup() {
   release_local_lease || true
   [ "${LOCAL_LEASE_GRANTED:-0}" -eq 1 ] && write_manifest "$$" 2>/dev/null || true
   [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
+  # The knowledge-attach temp is the brief while it is attached: the closeout is the first
+  # point where nothing reads it anymore (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ).
+  [ -n "${KNOWLEDGE_PROMPT_FILE:-}" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
   [ -n "${SPARSE_PROMPT_FILE:-}" ] && rm -f "$SPARSE_PROMPT_FILE"
   [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
   [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ] && rm -f "$CODEX_TICKET_PREFETCH_FILE"
@@ -7583,7 +7588,7 @@ write_manifest() {
       "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$usage_manifest_json" "$tip_verify_json" "$tip_verify_source_json" "$tip_verify_baseline_json" "$parent_json" "$root_json" "$depth_json" \
       "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}" "${DISPATCH_SIZE_VALUE:-}")" \
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
-      "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}" \
+      "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}, \"knowledge_lookup\": ${KNOWLEDGE_LOOKUP_MANIFEST_JSON:-null}" \
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
       "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}" > "$tmp"
   } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
@@ -14865,6 +14870,36 @@ if [ "$SCAFFOLD_TIER_ARG" != "off" ] \
   unset _resolved_tier _effective_tier
 fi
 
+# --- knowledge-lookup attach (Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ) ---
+# Target repos that ship scripts/knowledge-lookup.py get one prior-art lookup appended
+# to the brief here: AFTER the scaffold envelope and BEFORE the outbound scans below,
+# so the attached text is scanned with everything else the engine reads. Best effort by
+# contract — any non-"attached" result leaves PROMPT_FILE untouched and dispatches as before.
+if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -ne 1 ] \
+  && [ -z "$CAMPAIGN_PROMPT_FILE" ] && [ -n "$REPO_ROOT" ] && [ -n "${PROMPT_FILE:-}" ]; then
+  KNOWLEDGE_PROMPT_FILE="$(mktemp -t 'dispatch-hetero-knowledge-prompt-XX''XX''XX')"
+  _kl_result_json="$(node "$SELF_DIR/lib/knowledge-attach.js" \
+    --repo "$REPO_ROOT" --brief "$PROMPT_FILE" --out "$KNOWLEDGE_PROMPT_FILE" --timeout-ms 2000 2>/dev/null)" \
+    && _kl_rc=0 || _kl_rc=$?
+  _kl_attached=0
+  if [ "$_kl_rc" -eq 0 ] && [ -n "$_kl_result_json" ]; then
+    KNOWLEDGE_LOOKUP_MANIFEST_JSON="$_kl_result_json"
+    case "$_kl_result_json" in
+      *'"result":"attached"'*) _kl_attached=1 ;;
+    esac
+  fi
+  if [ "$_kl_attached" -eq 1 ]; then
+    PROMPT_FILE="$KNOWLEDGE_PROMPT_FILE"
+  else
+    # Not attached: the temp is an empty mktemp no engine reads — reap it now, so a
+    # non-attach leaves no temp behind (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ). An attached one
+    # IS the prompt and is reaped with the runner prompt temps at their cleanup sites.
+    [ -n "$KNOWLEDGE_PROMPT_FILE" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
+    KNOWLEDGE_PROMPT_FILE=""
+  fi
+  unset _kl_rc _kl_result_json _kl_attached
+fi
+
 if [ "${SCRATCH:-0}" -eq 1 ]; then
   SCRATCH_FINAL_PROMPT="$SCRATCH_WORK_DIR/final-prompt.md"
   cp -- "$PROMPT_FILE" "$SCRATCH_FINAL_PROMPT" || die_precondition "--scratch could not copy the final assembled prompt"
@@ -16395,6 +16430,7 @@ abort_dispatch() {
   [ "${SANDBOX:-off}" != bwrap ] || sandbox_teardown
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   [ -n "$SCAFFOLD_PROMPT_FILE" ] && rm -f "$SCAFFOLD_PROMPT_FILE"
+  [ -n "$KNOWLEDGE_PROMPT_FILE" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
   [ -n "$GROK_PROMPT_FILE" ] && rm -f "$GROK_PROMPT_FILE"
   [ -n "$CCSHIM_PROMPT_FILE" ] && rm -f "$CCSHIM_PROMPT_FILE"
   [ -n "${SCRATCH_DIR:-}" ] && rm -rf -- "$SCRATCH_DIR"
@@ -18322,6 +18358,13 @@ fs.appendFileSync(logPath, out);
 NODE
   fi
   rm -f "$CCSHIM_PROMPT_FILE"
+  # The attached knowledge temp (if any) is NOT reaped here. When EVIDENCE_NOTES_PATH is
+  # set, run_agent repoints PROMPT_FILE at a fresh copy of the brief (evidence-notes
+  # section appended) before the engine starts, and the scope check (write-scope scope
+  # --brief "$PROMPT_FILE", fail closed) reads that COPY — only when no such copy exists
+  # does it read this temp directly. Engine exit does not track which of the two the
+  # check will see, so the temp lives until the whole dispatch's cleanup() like the
+  # other prompt temps.
   if [ "${SANDBOX:-off}" = "bwrap" ]; then
     sandbox_count_denied   # after the result text is in LOG
     sandbox_teardown
@@ -18373,6 +18416,8 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         _ "$WT" "$GROK_BIN" "$GROK_PROMPT_FILE" "$MODEL" "$GROK_EFFORT" "$PROVIDER_SESSION_ID"
   fi
   rm -f "$GROK_PROMPT_FILE"
+  # The attached knowledge temp (if any) is NOT reaped here: it lives until the whole
+  # dispatch's cleanup() (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ), like the cc-shim branch.
 elif [ "$IS_QODER" -eq 1 ]; then
   EFFORT_SENT="$EFFORT"
   # Qoder CLI CN (qoderclicn 1.1.89). EDIT-ONLY + wrapper-commit, same rail as grok.
@@ -21216,6 +21261,7 @@ detached_main() {
   KEEP=1
   local packed_prompt_for_child="${PACKED_PROMPT_TEMP:-}"
   local campaign_prompt_for_child="${CAMPAIGN_PROMPT_FILE:-}"
+  local knowledge_prompt_for_child="${KNOWLEDGE_PROMPT_FILE:-}"
   # Decouple from the caller's prompt temp lifecycle: copy it into a child-owned file so the
   # parent's EXIT cleanup cannot yank it mid-run.
   local child_prompt="$RESULTS_DIR/${RUN_ID}.${STAGE}.prompt"
@@ -21382,6 +21428,9 @@ detached_main() {
   rm -f "$child_prompt" 2>/dev/null || true
   [ -n "$packed_prompt_for_child" ] && rm -f "$packed_prompt_for_child" 2>/dev/null || true
   [ -n "$campaign_prompt_for_child" ] && rm -f "$campaign_prompt_for_child" 2>/dev/null || true
+  # Same ownership as PACKED_PROMPT_TEMP above: the detached child reaps the attached
+  # knowledge temp with its prompt copies; the parent cleared its own reference at spawn.
+  [ -n "$knowledge_prompt_for_child" ] && rm -f "$knowledge_prompt_for_child" 2>/dev/null || true
   [ -n "${AGY_ENVELOPE:-}" ] && rm -f "$AGY_ENVELOPE" 2>/dev/null || true
   [ -n "${AGY_STDERR:-}" ] && rm -f "$AGY_STDERR" 2>/dev/null || true
   [ -n "${AGY_PARSED:-}" ] && rm -f "$AGY_PARSED" 2>/dev/null || true
@@ -21451,7 +21500,8 @@ dispatch_detached_run() {
   declare -p SPARSE_EXCLUDED_JSON MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
-      WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
+      WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
+      KNOWLEDGE_LOOKUP_MANIFEST_JSON \
       AGY_ENVELOPE AGY_STDERR AGY_PRINT_TIMED_OUT AGY_PARSED AGY_USAGE_JSON CCSHIM_ENVELOPE \
       PROVIDER_ERROR_RUNNER PROVIDER_ERROR_STATUS PROVIDER_ERROR_FIELD \
       PACKED_PROMPT_TEMP LEDGER RUN_ID STAGE RESULTS_DIR RESULT_FILE EXIT_FILE HEARTBEAT_SECS \
@@ -21643,6 +21693,11 @@ dispatch_detached_run() {
   # The detached child now owns and removes this prompt copy.
   unset PACKED_PROMPT_TEMP
   unset CAMPAIGN_PROMPT_FILE
+  # The attached knowledge temp now belongs to the detached child (same transfer as
+  # PACKED_PROMPT_TEMP above). Cleared, NOT unset: cleanup() and the state readers
+  # dereference it directly, and the parent's EXIT cleanup must not delete the file
+  # out from under the child (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ).
+  KNOWLEDGE_PROMPT_FILE=""
   # Transfer continuation WO ownership to detached child: parent must NOT mark WO failed on EXIT
   # with a stale empty OUTCOME (child serializes/updates its own terminal state).
   # State file already snapshotted DISPATCH_CLOSEOUT_ARMED=1 for the child. Disarm the
@@ -21968,8 +22023,10 @@ if [ -n "${AFTER_RUN_CMD:-}" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
 fi
 run_agent
 capture_scratch_files || { AGENT_EXIT=1; }
-[ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
-[ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
+# The prompt temps (PACKED_PROMPT_TEMP / CAMPAIGN_PROMPT_FILE / the knowledge-attach temp)
+# are deliberately NOT reaped here: readers between the engine and the closeout (the
+# write-scope brief parse in compute_artifacts / classify_outcome) still follow PROMPT_FILE.
+# The EXIT cleanup() owns their reap, same site for every path.
 trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
 trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
 trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP

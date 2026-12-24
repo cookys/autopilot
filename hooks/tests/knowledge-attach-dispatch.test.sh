@@ -142,7 +142,6 @@ mk_stub_codex_kt() { # <path> <capture-file> <body-lines...>
 }
 CAP1="$TEST_TMP/captured-c1.txt"; : > "$CAP1"
 STUB_OK="$(mk_stub_kt "$TEST_TMP/grok-ok" "$CAP1" 'echo feature > feature.txt')"
-STUB_CODEX_OK="$(mk_stub_codex_kt "$TEST_TMP/codex-ok" "$CAP1" 'echo feature > feature.txt')"
 STUB_CODEX_OUTSIDE="$(mk_stub_codex_kt "$TEST_TMP/codex-outside" "$TEST_TMP/captured-c2-unused.txt" 'echo outside > outside.txt')"
 
 last_json() { printf '%s\n' "$1" | grep '^{' | tail -n 1; }
@@ -252,18 +251,42 @@ BRIEF="$TEST_TMP/brief.txt"; mk_brief "$BRIEF"
 # (1) attached_then_scope_check_commits: DETACHED dispatch, lookup
 # attached, engine edits an in-scope file. The attached temp is the
 # detached child's to reap: nothing may survive the dispatch.
+# Not codex: a detached codex run that commits is still reported as
+# failure (old background-mode bug, fixed elsewhere). Same local seat
+# wiring as (e) run_local_detach_web: glm_local / GLM-5.3-Flash.
 # =====================================================================
 R1="$TEST_TMP/c1"; setup_repo "$R1/repo" py
 RUNS1="$R1/runs"; W1="$R1/wts"; KTMP1="$R1/tmp"; mkdir -p "$R1" "$RUNS1" "$W1"
 LEDGER1="$R1/ledger.jsonl"; bash "$LEDGER_SH" init --ledger "$LEDGER1" >/dev/null
+# Local claude stand-in (same shape as (e)): stdin is the full prompt.
+sealed_fixture_install "$R1/bin"
+cat > "$R1/bin/claude" <<EOF
+#!/usr/bin/env bash
+trap '$(printf '%q' "$R1/bin/sealed-fixture-reap-own-bridge") $(printf '%q' "$R1/bin/.sealed-fixture-bridge-pids")' EXIT
+cat >> "$CAP1"
+echo feature > feature.txt
+git add feature.txt
+git -c user.email=t@t -c user.name=t commit -q -m local-stub
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+EOF
+chmod +x "$R1/bin/claude"
 run_detached1() {
+  TEST_BIN="$R1/bin"
   cd "$R1/repo" || return 1
+  PATH="$TEST_BIN:$PATH" \
   TMPDIR="$KTMP1" DISPATCH_HEARTBEAT_SECS=1 AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS1" \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=kt-local \
+  AUTOPILOT_ENDPOINTS_ENV="$KTMP1/no-endpoints.env" \
+  AUTOPILOT_GATEWAY_TOKEN_DIR="$KTMP1/gw-tokens" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-kt-token" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
   env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-  "$SCRIPT" --no-verify-tip --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --effort low \
-    --codex-bin "$STUB_CODEX_OK" --worktree-parent "$W1" --context-window off \
-    --repo-root "$R1/repo" --scaffold-tier off \
-    --branch feat-attach --prompt-file "$BRIEF" --ledger "$LEDGER1" --run-id kt1 --stage implement \
+  "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+    --pin-reason "test fixture" --model GLM-5.3-Flash \
+    --worktree-parent "$W1" --repo-root "$R1/repo" --scaffold-tier off \
+    --branch feat-attach --prompt-file "$BRIEF" --endpoint glm_local \
+    --ledger "$LEDGER1" --run-id kt1 --stage implement \
     >"$RUNS1/wrapper.out" 2>"$RUNS1/wrapper.err"
 }
 start c1 run_detached1

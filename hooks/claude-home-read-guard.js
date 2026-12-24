@@ -2182,6 +2182,8 @@ function stdinBodyText(command, segment, previous) {
 // 狀態只在引號外更新（引號裡未閉合的 $(( 是文字），ignoreQuotes 沒有引號狀態、照舊會數。
 // ignoreQuotes：同一行不看引號再數一次，引號字元當一般字元——heredocWriteBody 用兩種數法
 // 對比，判斷這一行是不是看不準；兩種數法共用同一個收尾字讀法。
+// readhole7：原始文字非空、去掉引號與反斜線後是空字串（<<'' 或 <<""）仍是合法開頭——
+// shell 規則是空字串也是收尾字，遇到第一個空行就結束；完全沒有收尾字的照舊略過。
 function lineHeredocOpeners(line, ignoreQuotes = false) {
   const openers = [];
   let quote = '';
@@ -2206,7 +2208,9 @@ function lineHeredocOpeners(line, ignoreQuotes = false) {
     j = word.j;
     if (!raw) { i += 1; continue; }
     const delim = raw.replace(/['"\\]/g, '');
-    if (!delim) { i = j; continue; }
+    // readhole7: 原始文字非空、去掉引號與反斜線後是空字串（<<'' 或 <<"")仍是合法開頭——
+    // 收尾字是空字串，heredoc 遇到第一個空行就結束，照記（空收尾字由空字串收尾判定）。
+    // 完全沒有收尾字的（<< 後直接行尾或運算子）已在上方的 !raw 略過。
     if (arith > 0 && /^[0-9]+$/.test(delim)) { i = j; continue; }
     openers.push({ delim, stripTabs });
     i = j;

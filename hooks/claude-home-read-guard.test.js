@@ -4179,3 +4179,67 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole6 MUTANT C: without the dedicated-fd ru
     allowed(call('Bash', { command }, {}, dir));
   } finally { fs.rmSync(mutantFile, { force: true }); }
 });
+
+// readhole7 (Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S): 收尾字整段是引號（<<'' 或 <<""）時，
+// 去掉引號後是空字串，舊讀法把這個開頭丟掉——內文完全沒被判。修法是原始文字非空、去掉
+// 引號與反斜線後是空字串時仍記成開頭，收尾字為空字串（shell 規則：空字串也是合法收尾字，
+// 遇到第一個空行就結束）；完全沒有收尾字的（<< 後直接行尾或運算子）照舊略過。反例見下方
+// MUTANT：拿掉修法，兩題空收尾字的寫入要放過去（紅）。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole7: quote-only delims (<<\'\' and <<"") are counted with an empty terminator', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole7-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  fs.writeFileSync(X, 'READHOLE7-FAKE-SECRET\n');
+  const badPy = `import pathlib\nprint(pathlib.Path("${X}").read_text())\n`;
+  fs.writeFileSync(path.join(dir, 'p.py'), 'print("hello")\n');
+  const cases = [
+    // a. 擋：<<'' 寫入讀設定檔的內文、空行收尾、之後執行 → 內文被數到 → 擋。
+    ['單引號空收尾字擋', `cat > p.py <<''\n${badPy}\npython3 p.py`, true],
+    // b. 擋：<<"" 同型。
+    ['雙引號空收尾字擋', `cat > p.py <<""\n${badPy}\npython3 p.py`, true],
+    // c. 放：內文無害，同樣空行收尾。
+    ['空收尾字無害內文放', `cat > p.py <<''\nprint("hello")\n\npython3 p.py`, false],
+    // d. 放：提到設定檔的無關文字在空行收尾之後才出現，不屬於內文。
+    ['空行之後的無關文字放', `cat > p.py <<''\nprint("hello")\n\nconfig at ${X}\npython3 p.py`, false],
+    // e. 放：完全沒有收尾字（<< 後直接行尾）照舊略過，內文不判。
+    ['無收尾字照舊略過放', `cat > p.py <<\nconfig at ${X}\npython3 p.py`, false],
+  ];
+  for (const [name, command, shouldDeny] of cases) {
+    if (shouldDeny) denied(call('Bash', { command }, {}, dir));
+    else allowed(call('Bash', { command }, {}, dir));
+  }
+});
+
+// 反例（negative control）：拿掉修法（去掉引號後是空字串就略過）——兩題空收尾字的寫入都
+// 放過去，要紅；同一命令在正式版要擋。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole7 MUTANT: skipping the empty-stripped delim lets the quote-only-delimiter writes through', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const needle = String.raw`    const delim = raw.replace(/['"\\]/g, '');`;
+  assert.ok(src.includes(needle), 'readhole7 hunk missing');
+  const mutantFile = path.join(__dirname, `.chrg-rh7-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, src.replace(needle, needle + '\n    if (!delim) { i = j; continue; }'));
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole7-mutant-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  const badPy = `import pathlib\nprint(pathlib.Path("${X}").read_text())\n`;
+  fs.writeFileSync(path.join(dir, 'p.py'), 'print("hello")\n');
+  const commands = [
+    `cat > p.py <<''\n${badPy}\npython3 p.py`,
+    `cat > p.py <<""\n${badPy}\npython3 p.py`,
+  ];
+  const child = `
+    const { handle } = require(process.argv[1]);
+    const cwd = process.argv[2];
+    const command = process.argv[3];
+    const r = handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+    console.log(r ? 'DENY' : 'ALLOW');
+  `;
+  const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd };
+  try {
+    for (const command of commands) {
+      const r = spawnSync(process.execPath, ['-e', child, mutantFile, dir, command], { encoding: 'utf8', timeout: 15000, env });
+      assert.equal(String(r.stdout).trim(), 'ALLOW', `mutant（略過空收尾字）必須放行空引號收尾字寫入——那正是修法治掉的紅燈\n${r.stderr || ''}`);
+      // 同一命令、同一磁碟現況，正式版要擋：紅燈差在開頭數不數得到，不是其他判法。
+      denied(call('Bash', { command }, {}, dir));
+    }
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+});

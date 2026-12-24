@@ -17,7 +17,7 @@
  * - chmod 600 on all output files
  * - Reads only what the transcript gained since the last compaction: ~/.autopilot/compaction-cursor-<session_id>.json
  *   (0600, tmp + rename) keeps the file identity (inode, prefix anchor), the byte offset of the last complete line, the
- *   counts, and the byte locations of the kept turns and unanswered messages, never their text. A cursor that does not
+ *   counts, and the byte locations of the kept turns and unanswered messages, never their text, plus a checksum of all that. A cursor that does not
  *   match (other inode, shorter file, changed prefix, other version, damaged) means a full read, with the same output.
  *   Cursors untouched for 7 days are removed.
  *

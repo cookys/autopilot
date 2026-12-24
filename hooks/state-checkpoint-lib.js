@@ -11,6 +11,7 @@
 
 'use strict';
 
+const { createHash } = require('crypto');
 const { StringDecoder } = require('string_decoder');
 
 // === Constants (overridable via env in the wrapper; defaults are the contract here) ===
@@ -237,8 +238,16 @@ function createTranscriptScanner({ tailN, inboundOnly = false, from = null } = {
 const CURSOR_VERSION = 'autopilot.compaction-cursor/1';
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
 
+// A damaged cursor can still be valid JSON with plausible fields (an emptied pending list would drop unanswered
+// messages), so it carries a checksum of its other fields.
+function sealCursor({ sum, ...fields }) {
+  return { ...fields, sum: createHash('sha256').update(JSON.stringify(fields)).digest('hex') };
+}
+
 // Turns a saved snapshot back into scanner state, fetching each kept line with readLine(offset, length) -> Buffer.
 // null when the cursor is malformed or a line no longer holds what it pointed at.
+// Trade-off: the cursor must not store conversation text, so the kept lines are read again from the transcript on every
+// resume. That cost grows with the number of unanswered messages, not with the transcript.
 function reviveCursor(c, tailN, readLine) {
   try {
     if (!['offset', 'totalRecords', 'filteredOut', 'oversizeSkipped', 'errors', 'totalTurns'].every((k) => isCount(c[k]))) return null;
@@ -292,12 +301,12 @@ function readTranscript({ fs, file, tailN, cursor = null, anchorOf }) {
       const snapshot = scanner.snapshot();
       const parsed = scanner.finish();
       let next = null;
-      try { if (snapshot.offset > 0) next = { v: CURSOR_VERSION, ino: stat.ino, tailN, anchor: anchorOf(fd, snapshot.offset), ...snapshot }; } catch { /* no cursor: the next scan is a full one */ }
+      try { if (snapshot.offset > 0) next = sealCursor({ v: CURSOR_VERSION, ino: stat.ino, tailN, anchor: anchorOf(fd, snapshot.offset), ...snapshot }); } catch { /* no cursor: the next scan is a full one */ }
       return { parsed, cursor: next };
     };
     let from = null;
     try {
-      if (cursor && cursor.v === CURSOR_VERSION && cursor.ino === stat.ino && cursor.tailN === tailN
+      if (cursor && cursor.v === CURSOR_VERSION && cursor.sum === sealCursor(cursor).sum && cursor.ino === stat.ino && cursor.tailN === tailN
         && isCount(cursor.offset) && cursor.offset > 0 && cursor.offset <= stat.size
         && anchorOf(fd, cursor.offset) === cursor.anchor) from = reviveCursor(cursor, tailN, readLine);
     } catch { from = null; }
@@ -469,6 +478,7 @@ module.exports = {
   createTranscriptScanner,
   readTranscript,
   CURSOR_VERSION,
+  sealCursor,
   escapeInboundText,
   // Constants
   PER_TURN_BUDGET,

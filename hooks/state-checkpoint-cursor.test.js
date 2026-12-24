@@ -141,8 +141,23 @@ test('a cursor that does not match falls back to the full read', () => {
   for (const [name, change] of Object.entries(cases)) {
     const s = start();
     change(s);
+    // resealed: each check must catch its own case, not lean on the checksum
+    if (!Array.isArray(s.cursor)) s.cursor = lib.sealCursor(s.cursor);
     assert.deepStrictEqual(read(s.file, s.cursor).parsed, read(s.file, null).parsed, name);
   }
+});
+
+test('a cursor that is valid JSON but altered fails its checksum', () => {
+  const file = fresh();
+  fs.writeFileSync(file, sample());
+  const cursor = saved(read(file, null).cursor);
+  const full = read(file, null).parsed;
+  assert.equal(full.inbound.length, 1);
+  for (const change of [{ pending: [] }, { turns: [] }, { totalRecords: cursor.totalRecords + 1 }, { sum: undefined }]) {
+    assert.deepStrictEqual(read(file, { ...cursor, ...change }).parsed, full, JSON.stringify(change));
+  }
+  // counter-example: with a matching checksum the emptied list would lose the message
+  assert.equal(read(file, lib.sealCursor({ ...cursor, pending: [] })).parsed.inbound.length, 0);
 });
 
 test('counter-examples: no anchor check, or an ignored offset, gives a wrong result', () => {

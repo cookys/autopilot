@@ -3,7 +3,7 @@
 // stage-event.js — one fleet progress line for a transition the calling script just caused,
 // and one fleet comment for a dispatch or merge failure.
 //
-//   emitStage({ taskId, stage, sha, detail, repoRoot, headSha }) -> { ok, skipped? }
+//   emitStage({ taskId, stage, sha, detail, repoRoot, headSha, parkReleaseWait }) -> { ok, skipped? }
 //   emitFailure({ taskId, phase, kind, engine, eventId, counted, detail }) -> { ok, line, skipped?, error? }
 //
 // Task id: the argument when it is a non-empty string, else the session marker's fleet_task_id
@@ -15,7 +15,10 @@
 // A fleet failure prints exactly one stderr line `stage-event: <reason>` per process and does not throw.
 //
 // stage === 'merged' additionally parks the task on the typed release wait and carries the next step,
-// under the same idempotent key (the pair runs after the progress line; one process emits them once):
+// unless the caller passes parkReleaseWait: false (land-branch's pushed land already decided the
+// wait — ok, failed, or skipped — and a second park must not overwrite or backfill it). Other
+// callers omit the flag and keep this park. The pair runs under the same idempotent key
+// (after the progress line; one process emits them once):
 //   fleet task progress <id> waiting --waiting-on release:<repo>@<sha10> \
 //     stage-event: merged, awaiting rollout readback --next-step "換版上線後在原單讀回交件 by <UTC today+1 YYYY-MM-DD>"
 // <repo> is repoRoot's `git remote get-url origin` last segment (trailing slashes and one `.git` stripped;
@@ -212,7 +215,7 @@ function writeKeys(file, keys) {
   fs.renameSync(tmp, file);
 }
 
-function emitStage({ taskId, stage, sha, detail, repoRoot, headSha } = {}) {
+function emitStage({ taskId, stage, sha, detail, repoRoot, headSha, parkReleaseWait } = {}) {
   const id = resolveTaskId(taskId);
   if (!id) return { ok: true, skipped: 'no-task' };
   const stageName = String(stage || '');
@@ -230,7 +233,9 @@ function emitStage({ taskId, stage, sha, detail, repoRoot, headSha } = {}) {
   // Anything else, including every classification failure, falls through to the writes below.
   const waitSkip = merged ? mergedWaitSkipReason(repoRoot, shaText, headSha, id) : '';
   if (waitSkip) return { ok: true, skipped: waitSkip };
-  const waitArgs = merged
+  // parkReleaseWait defaults to true. false skips only the typed wait; the [stage:] line
+  // still goes out. Callers that do not register a wait themselves omit the flag.
+  const waitArgs = merged && parkReleaseWait !== false
     ? [
       'task', 'progress', id, 'waiting',
       '--waiting-on', `release:${mergedRepoName(repoRoot)}@${shaText.slice(0, 10)}`,

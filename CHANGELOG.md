@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 合併寫回單的新格式與等上線並存，審查憑據檢查維持原樣（Fleet-Task 01MAGJMWGWVZ4K6PTYV9JBMV39，no version bump）：憑據沒有可用的 head_sha 一律拒絕合併（review_head_moved），不退回分支最新提交。推上去之後先追加一行本機紀錄（release_wait 為 requested 或 skipped，不回寫該檔），再留 `[land]` 留言，然後呼叫 `fleet task progress … waiting --waiting-on release:<成分>@<合併前12碼>`；呼叫結果 ok、failed、skipped 只出現在標準輸出。stage-event 的等上線照主幹一併寫出。等待沒寫成不影響合併結果。
 - 壓縮前存檔逐行讀取對話紀錄，限制記憶體並保留尾端與未回覆訊息（Fleet-Task 01MAKNSGQN20Q3XHC1FAWK77JW）。
 - 派工副本池支援安全重用、滿池額外副本與用量統計；隔離 Git 環境、checkout 前再次驗證鎖定身分，並保留命令自行退出的狀態碼（Fleet-Task 01MAKH3E6S3Z1SYHRTVNGGT229）。
 - 讀取守門少了兩種誤擋（Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S，no version bump）：用 heredoc 寫純文件、路徑帶多個大括號選項，不再被誤擋。

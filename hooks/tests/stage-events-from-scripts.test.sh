@@ -69,7 +69,7 @@ CHECKS_JSON="$(node -e 'process.stdout.write(JSON.stringify([process.argv.slice(
 LAND_RC=$?
 MERGE_SHA="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).sha)' "$TEST_TMP/land.out")"
 assert_exit_code "$LAND_RC" "0" "land exits 0"
-assert_contains "$(cat "$FLEET_LOG")" "task update $TASK [stage:merged] $MERGE_SHA" "land writes [stage:merged]"
+assert_contains "$(cat "$FLEET_LOG")" "task update $TASK [stage:merged] ${MERGE_SHA:0:16}" "land writes [stage:merged]"
 BEFORE="$(updates)"
 node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3]})' \
   "$REPO_ROOT/scripts/lib/stage-event.js" "$TASK" "$MERGE_SHA"
@@ -79,6 +79,21 @@ assert_contains "$(cat "$FLEET_LOG")" "task progress $TASK waiting --waiting-on 
 assert_contains "$(cat "$FLEET_LOG")" "@${MERGE_SHA:0:10}" "release wait names repo at the first 10 sha chars"
 assert_contains "$(cat "$FLEET_LOG")" "換版上線後在原單讀回交件 by $(node -e 'process.stdout.write(new Date(Date.now()+24*60*60*1000).toISOString().slice(0,10))')" "merged next step carries the readback date (UTC tomorrow)"
 assert_contains "$(cat "$FLEET_LOG")" "--next-step " "merged wait carries --next-step"
+# Direct emitStage, not via land-branch: still one wait, release:<repo>@<sha10>.
+reset_log
+rm -f "$MODE/stage-events.json"
+DIRECT_SHA="$(git -C "$WORK" rev-parse HEAD)"
+DIRECT_REPO="$(basename "$(git -C "$WORK" remote get-url origin)")"
+DIRECT_REPO="${DIRECT_REPO%.git}"
+(
+  cd "$WORK"
+  node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3], repoRoot:process.cwd()})' \
+    "$REPO_ROOT/scripts/lib/stage-event.js" "$TASK" "$DIRECT_SHA"
+)
+DIRECT_WAITS="$(grep -c -- '--waiting-on release:' "$FLEET_LOG" || true)"
+assert_eq "$DIRECT_WAITS" "1" "direct stage-event parks exactly one release wait"
+assert_contains "$(cat "$FLEET_LOG")" "task progress $TASK waiting --waiting-on release:${DIRECT_REPO}@${DIRECT_SHA:0:10} " "direct stage-event keeps release:<repo>@<sha10>"
+assert_contains "$(cat "$FLEET_LOG")" "task update $TASK [stage:merged] ${DIRECT_SHA:0:16}" "direct stage-event still writes the stage line"
 reset_log
 rm -f "$MODE/stage-events.json"
 # No task id: no fleet call at all, including the wait.
@@ -438,7 +453,7 @@ export AUTOPILOT_SESSION_ID="stage-ev-finish"
 FIN_RC=$?
 FIN_SHA="$(git -C "$FIN_REPO" rev-parse HEAD)"
 assert_exit_code "$FIN_RC" "0" "stage-advance --to finish exits 0"
-assert_contains "$(cat "$FLEET_LOG")" "task update $TASK [stage:finish] $FIN_SHA" "finish writes [stage:finish]"
+assert_contains "$(cat "$FLEET_LOG")" "task update $TASK [stage:finish] ${FIN_SHA:0:16}" "finish writes [stage:finish]"
 unset AUTOPILOT_SESSION_ID
 
 finalize_test

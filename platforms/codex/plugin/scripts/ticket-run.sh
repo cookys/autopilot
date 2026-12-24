@@ -219,6 +219,9 @@
 #   TICKET_RUN_REVIEW   default <repo>/scripts/dispatch-review.sh
 #   TICKET_RUN_SUITES   default <repo>/scripts/affected-suites.js
 #   TICKET_RUN_LAND     default <repo>/scripts/land-branch.js (the --known-red merge path)
+#   TICKET_RUN_LAND_HOSTS / TICKET_RUN_LAND_KIND / TICKET_RUN_LAND_NEXT
+#                       when set, forwarded to land-branch as --hosts/--kind/--next for the
+#                       `[land]` line; unset, land-branch derives the fields itself
 #   TICKET_RUN_HOT_PATH default <repo>/scripts/lib/hot-path.js
 #   TICKET_RUN_PINS_SNAPSHOT  absolute path to readable JSON snapshot; default empty
 #   TICKET_RUN_PINS_JSON_BIN  default $HOME/projects/hangar/bin/pins-json
@@ -259,6 +262,8 @@ REVIEW_SCRIPT="${TICKET_RUN_REVIEW:-$SELF_DIR/dispatch-review.sh}"
 SUITES_SCRIPT="${TICKET_RUN_SUITES:-$SELF_DIR/affected-suites.js}"
 # The landing rail (--known-red merge path only): same seam precedence as lane-ops.sh.
 LAND_SCRIPT="${TICKET_RUN_LAND:-$SELF_DIR/land-branch.js}"
+# The direct merge path's [land] writeback (the shared rail land-branch uses).
+LAND_WRITEBACK_SCRIPT="${TICKET_RUN_LAND_WRITEBACK:-$SELF_DIR/lib/land-writeback.js}"
 HOT_PATH_SCRIPT="${TICKET_RUN_HOT_PATH:-$SELF_DIR/lib/hot-path.js}"
 # The judge runs after the branch is checked out in repo-root; when this script lives
 # inside that checkout, the branch's own hot-path.js would judge itself. Snapshot it now.
@@ -279,8 +284,10 @@ FLEET_TASK_JS="${AUTOPILOT_FLEET_TASK_JS:-$SELF_DIR/lib/fleet-task.js}"
 # the writeback must never fall back to task.version — the admit dedup key, free text).
 # AUTOPILOT_TICKET_CLAIM_KEY_JS overrides the path (test seam), same precedence as the others.
 TICKET_CLAIM_KEY_JS="${AUTOPILOT_TICKET_CLAIM_KEY_JS:-$SELF_DIR/lib/ticket-claim-key.js}"
-# The merged-stage stage event (scripts/lib/stage-event.js): one progress line plus the typed
-# release wait the ticket parks on until the rollout goes live. AUTOPILOT_STAGE_EVENT_JS
+# The merged-stage stage event (scripts/lib/stage-event.js): one progress line for the merged
+# transition, and the typed release wait. Both are written: the `[land]` line (component,
+# hosts, kind, next) and `fleet task progress … waiting --waiting-on release:…`. A pure
+# test/docs merge still skips that wait and may auto-close. AUTOPILOT_STAGE_EVENT_JS
 # overrides the path (test seam), same precedence as dispatch-hetero.sh / land-branch.js.
 STAGE_EVENT_JS="${AUTOPILOT_STAGE_EVENT_JS:-$SELF_DIR/lib/stage-event.js}"
 # The delivery-receipt attach (scripts/attach-receipt.js + lib/delivery-receipt.js): on the merged
@@ -1005,7 +1012,7 @@ fixcap_note() { # <class> <reason>
 # exhausted) parks the ticket on the typed wait `needs_review_escalation` and stops re-dispatching.
 # Both auto entries already skip any row carrying a non-empty wait (dispatch-skip.js hasWait()),
 # so the shared predicate needs no new class; what this adds is the WRITE, in the exact shape the
-# other writers use (lib/stage-event.js release wait, land-branch.js requestReleaseWait,
+# other writers use (lib/stage-event.js progress line, land-branch.js [land] comment,
 # release-wait-backfill.js applyWaits):
 #   fleet task progress <id> waiting --waiting-on <value> <note>
 # The value is NOT hardcoded here: it comes from the shared lib (dispatch-skip.escalationWait())
@@ -1652,9 +1659,9 @@ run_live_check() {
   intake_comment "readback" "${HEAD_SHA12:--}" "$LAST_REVIEW" "-" "-" "$LAST_READBACK" "ticket"
 }
 
-# The merged stage event: [stage:merged] plus the typed release wait (S8 — the ticket parks on
-# release:<repo>@<sha10> and carries the next step until the rollout goes live; the readback
-# rail's release-handin.js acts on it afterwards). AUTOPILOT_TICKET_RUN_NO_COMMENT=1 suppresses
+# The merged stage event: one [stage:merged] progress line. Both are written: the `[land]`
+# line and the typed release wait (`waiting --waiting-on release:…`). A pure test/docs merge
+# still skips the wait. AUTOPILOT_TICKET_RUN_NO_COMMENT=1 suppresses
 # it with the [intake] comments. A missing script, timeout or non-zero exit is one stderr line
 # and never changes the terminal or the exit code.
 # obswait-1224: the merged stage event did NOT report a deliberate no-wait (a failed or
@@ -4347,6 +4354,13 @@ if [ -n "$KNOWN_RED" ] && [ "$merge_ok" -eq 1 ]; then
     --base-ref "$BASE"
   )
   [ "$NO_PUSH" -eq 0 ] && LAND_ARGS+=(--push)
+  # The land line's post-live fields are given only when the caller set them
+  # (TICKET_RUN_LAND_HOSTS / _KIND / _NEXT, e.g. a train caller that already
+  # knows the hosts); unset, land-branch derives kind/next/hosts itself from
+  # the ticket's done_when and the change set.
+  [ -n "${TICKET_RUN_LAND_HOSTS:-}" ] && LAND_ARGS+=(--hosts "$TICKET_RUN_LAND_HOSTS")
+  [ -n "${TICKET_RUN_LAND_KIND:-}" ] && LAND_ARGS+=(--kind "$TICKET_RUN_LAND_KIND")
+  [ -n "${TICKET_RUN_LAND_NEXT:-}" ] && LAND_ARGS+=(--next "$TICKET_RUN_LAND_NEXT")
   LAND_STDOUT_FILE="$(mktemp -t ticket-run-land-stdout-XXXXXX.out)"
   # land-branch merges on a detached HEAD inside the repo it is run from and pushes/
   # reaps from there (the suites argv it may run is relative to that root too). It runs
@@ -4607,6 +4621,21 @@ else
         const [rc,log] = process.argv.slice(1);
         process.stdout.write(JSON.stringify({detail:{push_rc:Number(rc),merge_log:log}}));
       ' "$PUSH_RC" "$MERGE_LOG")"
+    fi
+    # Push succeeded: write the [land] line through the shared rail. A
+    # writeback failure never changes the merge result or the exit code.
+    # AUTOPILOT_TICKET_RUN_NO_COMMENT=1 skips the fleet comment inside the
+    # writer; the local record is still written.
+    if [ -n "$MERGE_SHA" ]; then
+      LAND_WB_ARGS=(
+        --repo "$REPO_ROOT" --merge "$MERGE_SHA" --target develop
+        --fleet-task "$FLEET_TASK" --cleanup ok
+      )
+      [ -n "${TICKET_RUN_LAND_HOSTS:-}" ] && LAND_WB_ARGS+=(--hosts "$TICKET_RUN_LAND_HOSTS")
+      [ -n "${TICKET_RUN_LAND_KIND:-}" ] && LAND_WB_ARGS+=(--kind "$TICKET_RUN_LAND_KIND")
+      [ -n "${TICKET_RUN_LAND_NEXT:-}" ] && LAND_WB_ARGS+=(--next "$TICKET_RUN_LAND_NEXT")
+      timeout "$TIMEOUT_GIT" node "$LAND_WRITEBACK_SCRIPT" "${LAND_WB_ARGS[@]}" >>"$MERGE_LOG" 2>&1 || \
+        echo "ticket-run: land-writeback failed (merge already pushed; terminal unchanged)" >>"$MERGE_LOG"
     fi
   fi
   if [ "$merge_ok" -eq 1 ] && [ -n "$MERGE_SHA" ]; then

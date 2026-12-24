@@ -90,8 +90,9 @@ function checkRow(b, want) {
   const got = rows(b);
   assert.strictEqual(got.length, 1, `exactly one chain_abort row, got ${JSON.stringify(got)}`);
   const [row] = got;
-  assert.deepStrictEqual(Object.keys(row).sort(), ['at', 'code', 'digest', 'gate', 'ms', 'result', 'seat', 'signal', 'stage', 'tool']);
-  assert.deepStrictEqual({ gate: row.gate, seat: row.seat, tool: row.tool, stage: row.stage, code: row.code, signal: row.signal },
+  // guard and path_class are there only when the call was blocked because of that guard.
+  assert.deepStrictEqual(Object.keys(row).sort(), ['at', 'code', 'digest', 'gate', 'ms', 'result', 'seat', 'signal', 'stage', 'tool', ...(want.guard ? ['guard', 'path_class'] : [])].sort());
+  assert.deepStrictEqual({ gate: row.gate, seat: row.seat, tool: row.tool, stage: row.stage, code: row.code, signal: row.signal, ...(want.guard ? { guard: row.guard } : {}) },
     { gate: 'post-tool-chain', seat: 'stub-seat', tool: 'Bash', ...want });
   assert.ok(Number.isFinite(Date.parse(row.at)) && row.ms >= 0);
   assert.ok(!JSON.stringify(row).includes('command-text'), 'no command text');
@@ -101,9 +102,9 @@ function checkRow(b, want) {
 
 test('out of memory: one row, and it names the member', () => withBox({ 'claude-home-read-guard': 'oom' }, (b) => {
   const r = run(b, PRE, LOW);
-  assert.deepStrictEqual([r.status, r.signal], [null, 'SIGABRT'], r.stderr.slice(0, 300));
-  assert.strictEqual(r.stdout, '');
-  checkRow(b, { stage: 'claude-home-read-guard', code: null, signal: 'SIGABRT' });
+  assert.deepStrictEqual([r.status, r.signal], [0, null], r.stderr.slice(0, 300));
+  assert.match(r.stdout, /"permissionDecision":"deny"/);
+  checkRow(b, { stage: 'claude-home-read-guard', code: null, signal: 'SIGABRT', guard: 'claude-home-read-guard' });
   assert.deepStrictEqual(fs.readdirSync(path.join(b.base, 'tmp')), [], 'no temp file left');
 }));
 
@@ -115,7 +116,7 @@ test('killed by SIGKILL: one row, in both chains and with the early exit off', (
   });
   withBox({ 'secret-output-redact': 'sigkill' }, (b) => {
     run(b, POST);
-    checkRow(b, { stage: 'secret-output-redact', code: null, signal: 'SIGKILL' });
+    checkRow(b, { stage: 'secret-output-redact', code: null, signal: 'SIGKILL', guard: 'secret-output-redact' });
   });
   withBox({ 'lease-progress-emit': 'sigkill' }, (b) => {
     // The rollback switch hands the input straight to node, so the tool name is not known.
@@ -145,8 +146,8 @@ test('the chain cannot start: one row with the exit code', () => withBox({}, (b)
   fs.mkdirSync(path.join(root, 'hooks'), { recursive: true });
   fs.cpSync(path.join(ROOT, 'hooks', '_shared'), path.join(root, 'hooks', '_shared'), { recursive: true });
   fs.writeFileSync(path.join(root, 'hooks', 'post-tool-chain.js'), 'throw new Error("broken install");\n');
-  assert.strictEqual(run(b, PRE, { CLAUDE_PLUGIN_ROOT: root }).status, 1);
-  checkRow(b, { stage: 'start', code: 1, signal: null });
+  assert.match(run(b, PRE, { CLAUDE_PLUGIN_ROOT: root }).stdout, /"permissionDecision":"deny"/);
+  checkRow(b, { stage: 'start', code: 1, signal: null, guard: 'chain' });
 }));
 
 test('normal ends write no row and the verdict is the one of node alone', () => {
@@ -213,7 +214,7 @@ test('without timeout(1) nothing is recorded and the verdict stays', () => {
   withBox({ 'claude-home-read-guard': 'deny' }, (b) => {
     assert.match(run(b, PRE, { PATH: bin(b) }).stdout, /"permissionDecision":"deny"/);
   });
-  withBox({ 'claude-home-read-guard': 'sigkill' }, (b) => {
+  withBox({ 'lease-progress-emit': 'sigkill' }, (b) => {
     assert.strictEqual(run(b, PRE, { PATH: bin(b) }).signal, 'SIGKILL');
     assert.deepStrictEqual(rows(b), []);
     assert.deepStrictEqual(fs.readdirSync(path.join(b.base, 'tmp')), [], 'no temp file left');
@@ -227,7 +228,7 @@ test('AUTOPILOT_GATE_EVENTS=off writes nothing', () => withBox({ 'lease-progress
 
 test('negative control: a wrapper that does not record is caught', () => withBox({ 'claude-home-read-guard': 'oom' }, (b) => {
   const text = fs.readFileSync(WRAPPER, 'utf8');
-  const broken = text.replace('if chain_abort "$node_rc" &&', 'if');
+  const broken = text.replace('chain_records || return 0\n  [ -n "$chain_at" ]', 'return 0\n  [ -n "$chain_at" ]');
   assert.notStrictEqual(broken, text, 'the edit must match the script');
   const copy = path.join(b.base, 'wrapper.sh');
   fs.writeFileSync(copy, broken);

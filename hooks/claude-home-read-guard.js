@@ -643,11 +643,15 @@ function grantScopeBound(grant, verify, show) {
   }
   return true;
 }
+function cardDir() {
+  const os = require('node:os');
+  const dir = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), 'autopilot', 'card-exceptions');
+  return dir;
+}
 // All courier-verified grants for a mode (first one only unless `all`). copy grants also need items, dest and a future expiry.
 function cardGrants(wanted = 'usage', all = false) {
-  const os = require('node:os');
   const { spawnSync } = require('node:child_process');
-  const dir = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), 'autopilot', 'card-exceptions');
+  const dir = cardDir();
   let names; const found = [];
   try { names = fs.readdirSync(dir); } catch { return found; }
   for (const name of names) {
@@ -943,6 +947,25 @@ function ownProjectRoots(payload) {
   }
   return dirs.map((d) => path.join(cfg, 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
 }
+// The kind of path seen so far, for the event rows: a name from this list, never the path. The last one that applies stays.
+const PATH_CLASSES = ['not_parsed', 'general', 'unresolved', 'ancestor', 'session', 'seat_config', 'operator_config', 'card_file', 'key_file'];
+let seenClass = 0;
+function pathClass(p, homes) {
+  if (isUnresolvedPath(p) || !path.isAbsolute(p)) return 'unresolved';
+  if (p === driftMdPath()) return 'card_file';
+  const home = configRoot(p, homes);
+  if (!home) return ancestorOfHome(p, homes) ? 'ancestor' : 'general';
+  if (CRED_NAME.test(path.basename(p))) return 'key_file';
+  const red = redlineAccounts();
+  if (red.includes('*') || red.includes(path.basename(home))) return 'operator_config';
+  return /\/projects(\/|$)/.test(p) ? 'session' : 'seat_config';
+}
+function noteClass(name) {
+  const at = PATH_CLASSES.indexOf(name);
+  if (at <= seenClass) return;
+  seenClass = at;
+  require('./_shared/guard-progress.js').report({ path_class: name });
+}
 function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false, variant = false, home = null, namesOnly = false } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
   if (!resolved && !variant) {
@@ -954,10 +977,11 @@ function targetDecision(raw, payload, { write = false, hooksRead = true, homes =
     return null;
   }
   const p = resolved ? raw : expand(raw, payload.cwd || process.cwd(), home);
-  if (isUnresolvedPath(p)) return p;
+  if (isUnresolvedPath(p)) { noteClass('unresolved'); return p; }
   const resolvedHomes = homes || protectedHomes();
   const root = configRoot(p, resolvedHomes, cfgDirs);
-  if (!root) return null;
+  if (!root) { if (!seenClass) noteClass('general'); return null; }
+  noteClass(pathClass(p, resolvedHomes));
   if (ownSeatConfigRead(p, write, namesOnly)) return null;
   const mode = process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION;
   for (const own of ownProjectRoots(payload)) {
@@ -1577,20 +1601,40 @@ function makeUnrelatedDir(cfgDirs) {
 function scandirFailureOn(dir, e) {
   return Boolean(e) && e.path === dir;
 }
+// An entry that disappears while its directory is listed (a process under /proc that ends) makes the listing with types
+// throw for that entry alone. The names are then read and looked up one by one: an entry that is gone is left out, any
+// other failure means the directory could not be judged (null).
+function listEntryByEntry(dir, budget) {
+  const ents = [];
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      if ((ents.length & 63) === 0 && Date.now() >= budget.deadline) return null;
+      let st;
+      try { st = fs.lstatSync(dir === '/' ? `/${name}` : `${dir}/${name}`); }
+      catch (e) { if (e && ['ENOENT', 'ENOTDIR', 'ESRCH'].includes(e.code)) continue; return null; }
+      ents.push({ name, isDirectory: () => st.isDirectory(), isSymbolicLink: () => st.isSymbolicLink(), isFile: () => st.isFile() });
+    }
+  } catch { return null; }
+  return ents;
+}
 function readGlobEntries(dir, budget, matchSeg) {
   if (Date.now() >= budget.deadline) return null;
   if (budget.dirs >= budget.maxDirs) return null;
   let ents;
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); }
   catch (e) {
-    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return [];
+    const gone = Boolean(e) && ['ENOENT', 'ENOTDIR', 'ESRCH'].includes(e.code);
+    if (!scandirFailureOn(dir, e) && gone) {
+      ents = listEntryByEntry(dir, budget);
+      if (ents === null) return null;
+    } else if (gone && e.code !== 'ESRCH') return [];
     // EACCES/EPERM below: empty only when the failure is a scandir failure on the requested dir
     // itself (e.path === dir) AND the dir provably cannot reach a config dir. An entry-level
     // metadata failure keeps the fail-closed null: the listing exists, only one entry is unreadable.
     // The empty listing still owes the post-read deadline check and the directory counter below
     // (astra g3): repeated unreadable dirs must not escape maxDirs, and a permission failure
     // completing after the deadline must not be accepted as empty.
-    if (e && (e.code === 'EACCES' || e.code === 'EPERM') && scandirFailureOn(dir, e) && budget.unrelatedDir && budget.unrelatedDir(dir)) ents = [];
+    else if (e && (e.code === 'EACCES' || e.code === 'EPERM') && scandirFailureOn(dir, e) && budget.unrelatedDir && budget.unrelatedDir(dir)) ents = [];
     else return null;
   }
   if (Date.now() >= budget.deadline) return null;
@@ -2048,7 +2092,9 @@ function isSqliteData(buf, n) {
     (buf[18] === 1 || buf[18] === 2) && (buf[19] === 1 || buf[19] === 2) &&
     buf[21] === 64 && buf[22] === 32 && buf[23] === 32;
 }
+let bodiesRead = new Set(); // by the current handle()
 function readBounded(file, { dataArg = false } = {}) {
+  bodiesRead.add(file);
   try {
     if (!fs.statSync(file).isFile()) return null;
     const fd = fs.openSync(file, 'r');
@@ -2922,7 +2968,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const childHome = !isShellScript && parsed.homeOverride !== null
           ? resolveHomeOverride(parsed.homeOverride, cwd)
           : null;
-        const hit = isShellScript
+        // redirectScriptDecision may just have judged this same script with the same cwd and dotglob state: same key, same rule
+        // (seen at this depth or shallower is not judged twice).
+        const seenKey = `${scriptPath}\0${cwd}\0${cmdDotglob ? 1 : 0}`;
+        const seenAt = isShellScript && here.scriptSeen ? here.scriptSeen.get(seenKey) : undefined;
+        const judged = seenAt !== undefined && seenAt <= depth + 1;
+        if (isShellScript && here.scriptSeen && !judged) here.scriptSeen.set(seenKey, depth + 1);
+        const hit = judged ? null : isShellScript
           ? bashDecision(content, { ...here, scriptPath, scriptLines: content.split('\n').length }, depth + 1, deadline)
           : textWriteDecision(content, here, { home: childHome, jsComments: isJsScript });
         if (hit) return hit;
@@ -3108,6 +3160,8 @@ function handle(payload) {
   resolvedByPathKey.clear();
   protectedHomesCache = null;
   deniedTrigger.clear(); deniedTrigger.started = performance.now();
+  seenClass = 0;
+  bodiesRead = new Set();
   const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null; let rule = 'targetDecision';
   if (name === 'Bash') {
     const command = input.command || '';
@@ -3131,7 +3185,7 @@ function handle(payload) {
   if (hit && name === 'Bash' && /^\s*(?:tar|find|sha256sum)\s/.test(input.command || '') &&
       cardGrants('copy', true).some((g) => copyCommandAllowed(input.command, payload, g))) hit = null;
   if (hit && rule === 'fleetDrift') deniedTrigger.set(hit, 'fleet-drift');
-  if (hit) recordDenyRow(rule, hit);
+  if (hit) { recordDenyRow(rule, hit); noteClass(pathClass(String(hit), protectedHomes())); }
   return hit ? deny(hit, denyExtra(payload, hit)) : null;
 }
 // A deny row for the 7-day count. Never throws; the verdict does not depend on it.
@@ -3142,8 +3196,49 @@ function recordDenyRow(rule, hit) {
     require('./lib/gate-mode.js').recordDeny('claude-home-read-guard', { rule, hit: text, operatorDir });
   } catch { /* logging must never change the verdict */ }
 }
+// The same command again within two minutes of a block (_shared/guard-resend.js).
+function resendKeyOf(payload) {
+  const guard = { expand, readScript: readBounded, isProtected: (p) => CRED_NAME.test(path.basename(p)) || Boolean(configRoot(p, protectedHomes())) };
+  return require('./_shared/guard-resend.js').resendKey(payload, guard, [__filename, path.join(__dirname, 'claude-home-redline-accounts.json'), cardDir()]);
+}
+// For whoever stopped this guard before it could answer: the chain, or the shell when the chain itself died.
+function rememberBlocked(payload) {
+  try { const id = resendKeyOf(payload); if (id) require('./_shared/guard-resend.js').remember(id.key); } catch { /* judged as usual next time */ }
+}
+// One run: a resend is blocked without judging. A new block is remembered when every script body that was read is part of
+// the key; otherwise a repaired script would stay blocked.
+function runGuard(payload) {
+  const resend = require('./_shared/guard-resend.js');
+  let id;
+  try {
+    if (payload.tool_name === 'Bash' && resend.anyRecent()) {
+      id = resendKeyOf(payload);
+      if (id && resend.isResend(id.key)) {
+        require('./_shared/hook-log.js').recordGate('claude-home-read-guard', 'resend_blocked', 0, JSON.stringify(payload));
+        return JSON.parse(require('./_shared/guard-progress.js').denyText(resend.RESEND_REASON));
+      }
+    }
+  } catch { id = undefined; }
+  const result = handle(payload);
+  if (result && payload.tool_name === 'Bash') try {
+    const read = bodiesRead;
+    bodiesRead = new Set();
+    if (id === undefined) id = resendKeyOf(payload);
+    if (id && [...read].every((f) => id.files.has(f))) resend.remember(id.key);
+  } catch { /* judged as usual next time */ }
+  return result;
+}
 if (require.main === module) {
-  try { const result = handle(JSON.parse(fs.readFileSync(0, 'utf8'))); if (result) process.stdout.write(JSON.stringify(result)); }
-  catch (e) { process.stderr.write(`claude-home-read-guard: internal error; allowing (${e.message})\n`); }
+  let payload = null;
+  try { payload = JSON.parse(fs.readFileSync(0, 'utf8')); }
+  catch (e) { process.stderr.write(`claude-home-read-guard: unreadable input; allowing (${e.message})\n`); }
+  if (payload) {
+    try { const result = runGuard(payload); if (result) process.stdout.write(JSON.stringify(result)); }
+    catch (e) {
+      process.stderr.write(`claude-home-read-guard: internal error (${e.message})\n`);
+      process.stdout.write(require('./_shared/guard-progress.js').denyText());
+    }
+  }
 }
 module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision, isPlainNameFind };
+module.exports.rememberBlocked = rememberBlocked;

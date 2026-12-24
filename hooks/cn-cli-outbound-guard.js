@@ -266,7 +266,12 @@ function main() {
   const command = String((input.tool_input && input.tool_input.command) || '');
   if (!command.trim()) process.exit(0);
 
-  const hit = check(command, input.cwd);
+  let hit;
+  try { hit = check(command, input.cwd); }
+  catch (e) {
+    process.stderr.write(`${require('./_shared/guard-progress.js').INCOMPLETE_REASON} [cn-cli-outbound-guard: ${e.message}]\n`);
+    process.exit(2);
+  }
   if (!hit) process.exit(0);
   process.stderr.write(
     `BLOCKED: 這個指令會把主機事實（${hit.classes.join('、')}）送給雲端中國供應商 CLI「${hit.program}」（${hit.family}）。`

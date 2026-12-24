@@ -58,6 +58,7 @@ const { gateHint } = require('./lib/gate-hint.js');
 const { record, callFields, recordGate: recordGateEvent } = require('./_shared/hook-log');
 const { registry } = require('./_shared/gate-registry.js');
 const { dedupe } = require('./_shared/hook-output.js');
+const guardProgress = require('./_shared/guard-progress.js');
 // Set where the payload is parsed so record sites (including ones not edited at the call) keep tool/recipient.
 let hookLogPayload = null;
 // Bash-launch hazards (BL-0019): recursive rm guards, secret-print.
@@ -170,6 +171,7 @@ function classAllows(category, cmd) {
 }
 
 (function main() {
+  let unsettled = false;
   try {
     const cfg = loadConfig();
 
@@ -181,6 +183,7 @@ function classAllows(category, cmd) {
     if (!payload || typeof payload !== 'object') process.exit(0);
     if (payload.tool_name !== 'Bash' || !payload.tool_input || typeof payload.tool_input.command !== 'string') process.exit(0);
     const cmd = payload.tool_input.command;
+    unsettled = true;
     // One registry read per call. Only skipped_expired/skipped_disabled retires a category; a broken
     // or unreadable table, or a missing row, keeps judging (prefer blocking).
     let lookup = () => 'run';
@@ -193,6 +196,7 @@ function classAllows(category, cmd) {
     if (categoryActive('depth0-secret-print')) {
       const secret = cfg.secretMode === 'off' ? null : detectSecretPrint(cmd, {
         cwd: typeof payload.cwd === 'string' ? payload.cwd : '',
+        strict: true,
       });
       const secretReason = secret && `${secret.why} (${secret.rule})`;
       if (secret && cfg.secretMode === 'block') {
@@ -204,6 +208,9 @@ function classAllows(category, cmd) {
         launchWarns.push(secretReason);
       }
     }
+    // The rules below may fail open; only the part above must finish.
+    unsettled = false;
+    guardProgress.report({ settled: true });
     const { gateMode, recordGate, withPassLine, judgeTmux } = require('./lib/gate-mode.js');
     if (categoryActive('depth0-tmux-server')) {
       const tmuxHit = judgeTmux(cmd);
@@ -288,6 +295,7 @@ function classAllows(category, cmd) {
     }
     process.exit(0);
   } catch {
+    if (unsettled) emitDeny(guardProgress.INCOMPLETE_REASON);
     process.exit(0); // fail-open: a nudge must never wedge a tool call by crashing
   }
 })();

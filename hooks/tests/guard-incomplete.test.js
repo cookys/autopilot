@@ -1,0 +1,279 @@
+#!/usr/bin/env node
+'use strict';
+// hooks/tests/guard-incomplete.test.js — a guard that must finish and does not, blocks the call
+// (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q; hooks/_shared/guard-progress.js).
+//
+// The registered entry (hooks/fleet-hook-run.sh post-tool-chain --pre ...) runs with stub members that hang, throw, run
+// out of memory or are killed. Negative controls run the same checks on broken copies of the tree.
+// Temp HOME / state / TMPDIR only; the stubs carry no real command.
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn, spawnSync } = require('node:child_process');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const GUARDS = ['cn-cli-outbound-guard', 'depth0-delegate-gate', 'claude-home-read-guard'];
+const PRE = ['--pre', 'lease-progress-emit', ...GUARDS, 'lease-reclaim-guard'];
+const REASON = '檢查逾時，請把命令拆短或寫明確路徑再跑';
+
+// Behaviour comes from <stem>.js.mode; the guard's reports go through the real module.
+const STUB = `'use strict';
+const fs = require('fs');
+let mode = ''; try { mode = fs.readFileSync(__filename + '.mode', 'utf8'); } catch {}
+fs.appendFileSync(process.env.HOME + '/order', require('path').basename(__filename, '.js') + '\\n');
+let progress = { report() {} }; try { progress = require(process.env.CLAUDE_PLUGIN_ROOT + '/hooks/_shared/guard-progress.js'); } catch {}
+for (const step of mode.split('+')) {
+  if (step === 'settled') progress.report({ settled: true });
+  if (step === 'class') progress.report({ path_class: 'ancestor' });
+  if (step === 'oom') { const keep = []; for (;;) keep.push(new Array(1e5).fill(Math.random())); }
+  if (step === 'sigkill') { process.kill(process.pid, 'SIGKILL'); for (;;) {} }
+  if (step === 'fifo') fs.readFileSync(process.env.HOME + '/fifo');
+  if (step === 'deny') process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'stub said no' } }));
+  if (step === 'exit2') { process.stderr.write('stub block'); process.exit(2); }
+  if (step === 'throw') throw new Error('stub crash');
+  if (step === 'spin') for (;;) {}
+}
+`;
+
+function withBox(modes, fn, root = ROOT) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-incomplete-'));
+  try {
+    const dir = path.join(base, 'members');
+    for (const d of [dir, path.join(base, 'tmp'), path.join(base, 'state')]) fs.mkdirSync(d);
+    for (const f of ['gates-registry.tsv', 'gates-nongate.txt']) fs.copyFileSync(path.join(ROOT, 'hooks', f), path.join(dir, f));
+    for (const stem of PRE.slice(1)) {
+      fs.writeFileSync(path.join(dir, `${stem}.js`), STUB);
+      if (modes[stem]) fs.writeFileSync(path.join(dir, `${stem}.js.mode`), modes[stem]);
+    }
+    spawnSync('mkfifo', [path.join(base, 'fifo')]);
+    return fn({ base, dir, root });
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+}
+
+function run(b, extra = {}, { tool = 'Bash', event = 'PreToolUse', wrapper } = {}) {
+  const env = { ...process.env, HOME: b.base, XDG_STATE_HOME: path.join(b.base, 'state'), TMPDIR: path.join(b.base, 'tmp'),
+    CLAUDE_PLUGIN_ROOT: b.root, AUTOPILOT_PTC_DIR: b.dir, FLEET_SEAT: 'stub-seat', FLEET_HOOK_OFF: '1' };
+  for (const k of Object.keys(env)) if (/^(AUTOPILOT_(?!PTC_DIR)|FLEET_(?!SEAT|HOOK_OFF)|NODE_OPTIONS)/.test(k)) delete env[k];
+  const input = JSON.stringify({ hook_event_name: event, tool_name: tool, session_id: 's', tool_input: { command: 'echo hi' } });
+  return spawnSync('sh', [wrapper || path.join(b.root, 'hooks', 'fleet-hook-run.sh'), 'post-tool-chain', ...PRE], { input, env: { ...env, ...extra }, encoding: 'utf8', timeout: 60000 });
+}
+function rows(b) {
+  try { return fs.readFileSync(path.join(b.base, 'state', 'autopilot', 'gate-events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
+}
+const decision = (r) => (r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {});
+function blocked(r, what) {
+  assert.strictEqual(r.status, 0, `${what}: ${r.signal} ${r.stderr.slice(0, 300)}`);
+  assert.deepStrictEqual([decision(r).permissionDecision, decision(r).permissionDecisionReason], ['deny', REASON], what);
+}
+const passes = (r, what) => { assert.ok(r.status !== 2, what); assert.strictEqual(decision(r).permissionDecision, undefined, what); };
+const SHORT = { AUTOPILOT_PTC_TIMEOUT_MS: '500' };
+
+// A wrapper copy with the chain limit cut to one second.
+function shortLimit(b, edit = (s) => s) {
+  const text = fs.readFileSync(path.join(b.root, 'hooks', 'fleet-hook-run.sh'), 'utf8');
+  assert.strictEqual(text.split('chain_limit_s=90\n').length, 2, 'the limit is 90 s');
+  const wrapper = path.join(b.base, 'wrapper.sh');
+  fs.writeFileSync(wrapper, edit(text.replace('chain_limit_s=90\n', 'chain_limit_s=1\n')));
+  return wrapper;
+}
+
+function timedOutOrCrashed(root) {
+  for (const guard of GUARDS) for (const [mode, why] of [['spin', 'timeout'], ['throw', 'crash']]) for (const chain of ['1', '0']) {
+    withBox({ [guard]: mode }, (b) => {
+      const what = `${guard} ${mode} chain=${chain}`;
+      blocked(run(b, { ...SHORT, ...(mode === 'throw' ? { AUTOPILOT_PTC_TIMEOUT_MS: '5000' } : {}), AUTOPILOT_HOOK_CHAIN: chain }), what);
+      const row = rows(b).find((x) => x.result === 'guard_incomplete');
+      assert.deepStrictEqual([row?.gate, row?.why, row?.path_class], [guard, why, 'not_parsed'], what);
+    }, root);
+  }
+}
+test('a guard that times out or crashes blocks, in the chain and as its own process', () => timedOutOrCrashed(ROOT));
+
+test('the class the guard had seen is in the row', () => {
+  for (const chain of ['1', '0']) withBox({ 'claude-home-read-guard': 'class+spin' }, (b) => {
+    blocked(run(b, { ...SHORT, AUTOPILOT_PTC_TIMEOUT_MS: '1500', AUTOPILOT_HOOK_CHAIN: chain }), chain);
+    assert.strictEqual(rows(b).find((x) => x.result === 'guard_incomplete').path_class, 'ancestor');
+  });
+});
+
+function chainDies(root) {
+  for (const [mode, extra, signal] of [['oom', { NODE_OPTIONS: '--max-old-space-size=64' }, 'SIGABRT'], ['sigkill', {}, 'SIGKILL']]) {
+    withBox({ 'claude-home-read-guard': mode }, (b) => {
+      blocked(run(b, extra), mode);
+      const row = rows(b).find((x) => x.result === 'chain_abort');
+      assert.deepStrictEqual([row.stage, row.guard, row.path_class, row.signal], ['claude-home-read-guard', 'claude-home-read-guard', 'not_parsed', signal]);
+      assert.deepStrictEqual(fs.readdirSync(path.join(b.base, 'tmp')), [], 'no temp file left');
+    }, root);
+  }
+}
+test('the chain dies while a guard is judging: blocked by the shell', () => chainDies(ROOT));
+
+test('blocked without the events, without a progress file, and with the early exit off', () => {
+  const dies = { 'depth0-delegate-gate': 'sigkill' };
+  withBox(dies, (b) => { blocked(run(b, { AUTOPILOT_GATE_EVENTS: 'off' }), 'events off'); assert.deepStrictEqual(rows(b), []); });
+  withBox(dies, (b) => blocked(run(b, { AUTOPILOT_SH_EARLY_EXIT: '0' }), 'early exit off'));
+  withBox(dies, (b) => blocked(run(b, { TMPDIR: path.join(b.base, 'missing') }), 'no temp dir'));
+});
+
+function chainCut(root) {
+  // A read of a FIFO nobody writes to cannot be interrupted by the member's own limit.
+  withBox({ 'claude-home-read-guard': 'fifo' }, (b) => {
+    blocked(run(b, {}, { wrapper: shortLimit(b) }), 'guard stuck');
+    const row = rows(b).find((x) => x.result === 'chain_abort');
+    assert.deepStrictEqual([row.code, row.guard], [124, 'claude-home-read-guard']);
+  }, root);
+  withBox({ 'claude-home-read-guard': 'deny', 'lease-reclaim-guard': 'fifo' }, (b) => blocked(run(b, {}, { wrapper: shortLimit(b) }), 'denied, then a later member is stuck'), root);
+}
+test('the whole chain is cut while a guard is judging, or after one said no: blocked', () => chainCut(ROOT));
+
+test('all guards passed: a later member that is stuck, killed, timed out or crashed blocks nothing', () => {
+  for (const mode of ['fifo', 'sigkill']) withBox({ 'lease-reclaim-guard': mode }, (b) => {
+    passes(run(b, {}, { wrapper: shortLimit(b) }), mode);
+    assert.strictEqual(rows(b).find((x) => x.result === 'chain_abort').guard, undefined);
+  });
+  for (const chain of ['1', '0']) withBox({ 'lease-reclaim-guard': 'spin' }, (b) => {
+    const r = run(b, { ...SHORT, AUTOPILOT_HOOK_CHAIN: chain });
+    passes(r, 'timeout');
+    assert.match(r.stderr, /lease-reclaim-guard timed out after 500ms/);
+    assert.strictEqual(rows(b).find((x) => x.gate === 'lease-reclaim-guard').why, 'timeout');
+  });
+  withBox({ 'lease-reclaim-guard': 'throw' }, (b) => passes(run(b), 'crash'));
+});
+
+test('depth0: once the part that must finish is judged, the rest may time out or crash', () => {
+  for (const mode of ['settled+spin', 'settled+throw']) for (const chain of ['1', '0']) withBox({ 'depth0-delegate-gate': mode }, (b) => {
+    passes(run(b, { AUTOPILOT_PTC_TIMEOUT_MS: '1500', AUTOPILOT_HOOK_CHAIN: chain }), `${mode} ${chain}`);
+  });
+});
+
+test('the guards run first; normal verdicts and texts stay', () => {
+  withBox({}, (b) => {
+    const r = run(b);
+    assert.deepStrictEqual([r.status, r.stdout], [0, '']);
+    assert.deepStrictEqual(fs.readFileSync(path.join(b.base, 'order'), 'utf8').trim().split('\n').slice(0, 3), GUARDS);
+    assert.deepStrictEqual(rows(b).filter((x) => /incomplete|abort/.test(x.result) || x.why), []);
+  });
+  withBox({ 'claude-home-read-guard': 'deny' }, (b) => assert.strictEqual(decision(run(b)).permissionDecisionReason, 'stub said no'));
+  withBox({ 'cn-cli-outbound-guard': 'exit2' }, (b) => { const r = run(b); assert.deepStrictEqual([r.status, r.stderr], [2, 'stub block']); });
+});
+
+// A plugin copy: hooks and scripts/lib without tests, with one edit.
+function brokenTree(file, from, to, fn) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-incomplete-tree-'));
+  try {
+    for (const d of ['hooks', 'scripts/lib']) fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true, filter: (f) => !/\.test\.|\/tests(\/|$)/.test(f) });
+    const f = path.join(root, file);
+    const text = fs.readFileSync(f, 'utf8');
+    assert.ok(text.includes(from), `anchor in ${file}`);
+    fs.writeFileSync(f, text.replace(from, () => to));
+    fn(root);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+test('the chain cannot start: Bash is blocked, a tool or event those guards do not judge is not', () => {
+  brokenTree('hooks/post-tool-chain.js', "'use strict';\n", "'use strict';\nthrow new Error('broken');\n", (root) => {
+    withBox({}, (b) => blocked(run(b), 'Bash'), root);
+    withBox({}, (b) => passes(run(b, {}, { tool: 'mcp__x__y' }), 'other tool'), root);
+    withBox({}, (b) => passes(run(b, {}, { event: 'PostToolUse' }), 'other event'), root);
+  });
+  // The shell's tool list is the union of the guards' matchers.
+  const { PRE_SPEC } = require(path.join(ROOT, 'hooks', 'post-tool-chain-lib.js'));
+  const { INCOMPLETE_DENIES } = require(path.join(ROOT, 'hooks', '_shared', 'guard-progress.js'));
+  const want = [...new Set([...INCOMPLETE_DENIES].flatMap((s) => PRE_SPEC[s].matcher.split('|')))].sort();
+  const shell = fs.readFileSync(path.join(ROOT, 'hooks', 'fleet-hook-run.sh'), 'utf8');
+  assert.deepStrictEqual(/case \$\{pttool-\} in ''\|([A-Za-z|]+)\)/.exec(shell)[1].split('|').sort(), want);
+  assert.ok(shell.includes(`"permissionDecisionReason":"${REASON}"`));
+});
+
+test('the guards themselves: an exception while judging blocks', () => {
+  const env = { ...process.env, HOME: os.tmpdir(), AUTOPILOT_GATE_EVENTS: 'off', AUTOPILOT_HOOK_LOG: 'off' };
+  const guard = (stem, input, pre = []) => spawnSync(process.execPath, [...pre, path.join(ROOT, 'hooks', `${stem}.js`)], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', ...input }), env, encoding: 'utf8' });
+  const preload = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'guard-incomplete-pre-')), 'p.js');
+  try {
+    fs.writeFileSync(preload, `const lib = require(${JSON.stringify(path.join(ROOT, 'scripts/lib/bash-launch-rules.js'))}); lib.detectSecretPrint = () => { throw new RangeError('stack'); };\n`
+      + `require(${JSON.stringify(path.join(ROOT, 'scripts/lib/cn-model-dispatch-gate.js'))}).familyOf = () => { throw new RangeError('stack'); };\n`
+      + `const real = Map.prototype.clear; Map.prototype.clear = function () { if (/read-guard/.test(process.argv[1])) throw new RangeError('stack'); return real.call(this); };\n`);
+    blocked(guard('claude-home-read-guard', { tool_input: { command: 'echo hi' } }, ['--require', preload]), 'read guard');
+    blocked(guard('depth0-delegate-gate', { tool_input: { command: 'echo hi' } }, ['--require', preload]), 'depth0');
+    const cn = guard('cn-cli-outbound-guard', { tool_input: { command: 'echo hi' } }, ['--require', preload]);
+    assert.strictEqual(cn.status, 2);
+    assert.ok(cn.stderr.startsWith(REASON), cn.stderr);
+  } finally { fs.rmSync(path.dirname(preload), { recursive: true, force: true }); }
+  // The rule library lets the exception out only when asked to.
+  const { detectSecretPrint } = require(path.join(ROOT, 'scripts/lib/bash-launch-rules.js'));
+  const opts = (strict) => ({ strict, get cwd() { throw new Error('unreadable'); } });
+  assert.strictEqual(detectSecretPrint('echo hi', opts(false)), null);
+  assert.throws(() => detectSecretPrint('echo hi', opts(true)), /unreadable/);
+});
+
+// A process that ends while /proc is listed: the listing with types fails on that one entry, not on the directory.
+function entryGone(root) {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'guard-incomplete-gone-')));
+  try {
+    const pids = path.join(base, 'pids');
+    fs.mkdirSync(path.join(pids, '1'), { recursive: true });
+    fs.mkdirSync(path.join(base, '.claude'));
+    fs.writeFileSync(path.join(base, '.claude', 'settings.json'), '{"fake":1}');
+    fs.symlinkSync(base, path.join(pids, '1', 'cwd'));
+    const go = (command, code, list) => {
+      fs.writeFileSync(path.join(base, 'p.js'), `const fs = require('fs'); const real = fs.readdirSync; const dir = ${JSON.stringify(pids)};
+fs.readdirSync = function (d, o) {
+  if (d !== dir) return real.apply(this, arguments);
+  const fail = (syscall, p) => { throw Object.assign(new Error('${code}'), { code: '${code}', syscall, path: p }); };
+  if (${JSON.stringify(list)} === 'fails') fail('scandir', dir);
+  if (o && o.withFileTypes) fail('lstat', dir + '/99');
+  return ['99', ...real.apply(this, arguments)];
+};\n`);
+      const env = { ...process.env, HOME: base, XDG_STATE_HOME: path.join(base, 'state'), AUTOPILOT_CLAUDE_HOME_ROOTS: path.dirname(base), AUTOPILOT_GATE_EVENTS: 'off' };
+      const r = spawnSync(process.execPath, ['--require', path.join(base, 'p.js'), path.join(root, 'hooks', 'claude-home-read-guard.js')],
+        { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: base, tool_input: { command } }), env, encoding: 'utf8' });
+      return decision(r).permissionDecision;
+    };
+    const hit = `cat ${pids}/[0-9]*/cwd/.claude/settings.json`;
+    assert.strictEqual(go(hit, 'ENOENT', 'entry'), 'deny', 'one entry is gone, the others are judged');
+    assert.strictEqual(go(hit, 'ESRCH', 'entry'), 'deny', 'the same with ESRCH');
+    assert.strictEqual(go(`cat ${pids}/[0-9]*/status`, 'ENOENT', 'entry'), undefined, 'nothing protected among the others');
+    assert.strictEqual(go(hit, 'EIO', 'fails'), 'deny', 'the whole listing failed');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+}
+test('one entry disappears while a directory is listed: only that entry is skipped', () => entryGone(ROOT));
+
+test('only the shell is killed: the chain ends at its own limit', () => {
+  // The shell starts the PreToolUse chain under timeout(1), which outlives it.
+  withBox({ 'claude-home-read-guard': 'fifo' }, (b) => {
+    const wrapper = shortLimit(b);
+    const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's', tool_input: { command: 'echo hi' } });
+    fs.writeFileSync(path.join(b.base, 'in.json'), input);
+    const env = { PATH: process.env.PATH, HOME: b.base, XDG_STATE_HOME: path.join(b.base, 'state'), TMPDIR: path.join(b.base, 'tmp'), CLAUDE_PLUGIN_ROOT: b.root, AUTOPILOT_PTC_DIR: b.dir, FLEET_HOOK_OFF: '1' };
+    const alive = () => fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p) && (() => {
+      try { return fs.readFileSync(`/proc/${p}/environ`, 'utf8').includes(`HOME=${b.base}\0`) && !/^\d+ \(.*\) Z/.test(fs.readFileSync(`/proc/${p}/stat`, 'utf8')); } catch { return false; }
+    })());
+    const shell = spawn('sh', ['-c', 'exec sh "$0" "$@" < "$HOME/in.json"', wrapper, 'post-tool-chain', ...PRE], { env, stdio: 'ignore' });
+    const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    // The guard is reached once its stub has written its name.
+    const until = Date.now() + 20000;
+    const reached = () => { try { return fs.readFileSync(path.join(b.base, 'order'), 'utf8').includes('claude-home-read-guard'); } catch { return false; } };
+    while (!reached() && Date.now() < until) nap(20);
+    process.kill(shell.pid, 'SIGKILL');
+    nap(50);
+    assert.ok(alive().length > 0, 'the chain is still there right after the shell died');
+    nap(2000);
+    assert.deepStrictEqual(alive(), [], 'gone within the limit plus one second');
+  });
+});
+
+test('negative controls: broken copies are red on the same checks', () => {
+  brokenTree('hooks/_shared/guard-progress.js', "new Set(['cn-cli-outbound-guard', 'depth0-delegate-gate', 'claude-home-read-guard'])", 'new Set()', (root) => {
+    assert.throws(() => timedOutOrCrashed(root), assert.AssertionError);
+  });
+  brokenTree('hooks/claude-home-read-guard.js', "if (!scandirFailureOn(dir, e) && gone)", 'if (false)', (root) => {
+    assert.throws(() => entryGone(root), assert.AssertionError);
+  });
+  brokenTree('hooks/fleet-hook-run.sh', 'chain_blocks() {\n', 'chain_blocks() {\n  return 1\n', (root) => {
+    assert.throws(() => chainDies(root), assert.AssertionError);
+    assert.throws(() => chainCut(root), assert.AssertionError);
+  });
+});

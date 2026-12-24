@@ -37,11 +37,29 @@ function handle(payload) {
   };
 }
 
-if (require.main === module) {
-  try {
-    const output = handle(JSON.parse(fs.readFileSync(0, 'utf8')));
-    if (output) process.stdout.write(JSON.stringify(output));
-  } catch { /* Invalid hook input: no output, never echo the unredacted payload. */ }
+// Used when the masking did not finish: the output is replaced, not shown as it came. The command itself has already run.
+const COVER_TEXT = '輸出遮罩沒有完成，這次的輸出不顯示。命令已經跑過；要看結果，請縮小輸出再查一次。';
+function coverOutput(payload) {
+  if (payload?.hook_event_name !== 'PostToolUse' || payload.tool_name !== 'Bash') return null;
+  const response = payload.tool_response;
+  if (!response || typeof response !== 'object' || Array.isArray(response)
+      || typeof response.stdout !== 'string' || secretMode() === 'off') return null;
+  return {
+    hookSpecificOutput: {
+      hookEventName: 'PostToolUse',
+      updatedToolOutput: { ...response, stdout: COVER_TEXT, stderr: '' },
+    },
+  };
 }
 
-module.exports = { handle, secretMode };
+if (require.main === module) {
+  let payload = null;
+  try { payload = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { /* Invalid hook input: no output, never echo the unredacted payload. */ }
+  let output;
+  // --cover: fleet-hook-run.sh, when the chain died before this hook had answered.
+  try { output = process.argv.includes('--cover') ? coverOutput(payload) : handle(payload); }
+  catch { output = coverOutput(payload); }
+  if (output) process.stdout.write(JSON.stringify(output));
+}
+
+module.exports = { handle, secretMode, coverOutput, COVER_TEXT };

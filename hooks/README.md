@@ -485,6 +485,8 @@ gate pass. Knobs: `AUTOPILOT_LIVE_DIR` (override base, still probed), `AUTOPILOT
 
 The `no-op-rerun-guard` rows (PreToolUse, PostToolUse, Stop) are wired as `sh .../fleet-hook-run.sh <name>`. With no executable `fleet-hook` binary (`$FLEET_HOOK_BIN`, default under `~/.local/share/fleet/current/bin/`) or with `FLEET_HOOK_OFF=1`, the wrapper runs `node hooks/<name>.js` as before. Otherwise it runs `fleet-hook run <name>` under a 2 s limit and honours only exit 0 or 2; any other status discards the binary's output and replays the same stdin into the node hook (`FLEET_HOOK_NODE=<name>|all` forces node inside the binary). Tooling that reads command strings unwraps them with `unwrapHookCommand` (`scripts/lib/chain-command.js`). Until fleet ticket 01MAJQ5887TFBF77EMBHS3BPWQ ships and reads back, the wrapper also pre-pins `decision-recall-guard`, `depth0-delegate-gate` and `pm-terminal-call-guard` into `FLEET_HOOK_NODE` (fleet 01M9V94HT5PSXH5PH9X1P428SF): a preset `all`/`1` is kept, `0`/empty/unset becomes the three names, and any other list gains them appended — so the native twins of these three (still on pre-2026-12-21 behaviour) stop over-blocking; the `hooks.json` rows that call `fleet-hookq` directly are unaffected.
 
+改了有原生版的 hook 的判定、結束碼或輸出文字，同一個合併要重錄樣本並比對，做法見 `docs/dev/scripts-index.md` 的 `hookq-parity.sh` 那段。
+
 | Event | Command | Note |
 |-------|---------|------|
 | SessionStart | `version-drift-check.js` | version-drift-check: dev-clone-only advisory (silent no-op for release/marketplace users). Wired here — NOT in settings.example.json — because ${CLAUDE_PLUGIN_ROOT} only expands inside the plugin's own hooks.json, never in a user's settings.json. |

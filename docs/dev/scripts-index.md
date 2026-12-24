@@ -74,6 +74,8 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 
 **Task tree & risk** — `tree.js` `risk-counter.js` `brain-tier-report.js` `check-batch-overlap.js` `hook-harness-matrix.js` `lib/chain-command.js` `hookq-parity.sh` `hook-native-status.sh`
 
+`hookq-parity.sh` 行為合約：hookq 路由、有原生版的 hook，改了 node 版（`hooks/<hook>.js`）的判定、結束碼或輸出文字時，同一個合併要附——(1) 用改後 node 版重錄這支的樣本，放 fleet repo `courier/crates/hook/tests/samples-<hook>/` 由 fleet 席收，本 repo 公開不放樣本、單上只貼筆數；(2) 跑一次 `scripts/hookq-parity.sh --samples`，把「幾筆、幾筆不同」寫在合併訊息；(3) 不同筆數不是 0 時，把這支加進 `hooks/fleet-hook-run.sh` 的 `fleet_hook_node_pin` 先由 node 判，原生版跟上、比到 0 才拿掉。原因：2026-12-21 node 版拿掉兩行證據要求、原生版沒跟，線上因此多擋正常訊息，到 12-24 才修。
+
 **Single home** — `check-single-home.sh` `suite-cpu-affinity.test.js` `lib/pm-address.js` `seat-context-baseline.js`
 **Sync, drift & release gates** — `sync-all.sh` `sync-version.js` `sync-agent-bodies.sh` `sync-model-routing.sh` `sync-codex-plugin-skills.sh` `sync-opencode-plugin.sh` `check-canonical-invariants.sh` `check-settings-changelog.js` `check-reference-sizes.js` `check-supersession-anchors.js` `check-claude-md-inventory.js` `check-tmp-residue-registry.js` `check-config-docs.js` `config-keys.json` `check-guidance-eval.js` `check-contract-schema.js` `check-hook-inventory.js` `check-js-syntax.js` `check-optin-changelog.js` `check-readme-parity.js` `check-plan-graduation.js` `preflight-portability.sh` `preflight-release.sh` `report-roster-field-consumers.js` `validate.sh` `validate-json-schema.js` `doc-drift-gate.js` `test-doc-drift-gate.sh` `check-stage-vocab.js` `layout-lint.js`
 `check-config-docs.test.js`

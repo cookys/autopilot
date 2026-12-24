@@ -432,7 +432,7 @@ mkdir -p "$REPO_ROOT/.scratch"
 rm -rf "$FLEET_SHORT"
 FLEET_UID_PARENT="$FLEET_SHORT/tmux-$UID_NUM"
 mkdir -p "$FLEET_UID_PARENT"
-FLEET_SOCK="$FLEET_UID_PARENT/s.sock"
+FLEET_SOCK="$FLEET_UID_PARENT/s$$"
 
 FLEET_TTD="$FLEET_SHORT/ttd"
 mkdir -p "$FLEET_TTD/tmux-$UID_NUM"
@@ -649,7 +649,7 @@ if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
 fi
 
 # Python listener is a fake endpoint; never start or connect to tmux.
-OWN_MARK="f$$"
+OWN_MARK="s$$"
 OWN_DIR="$FLEET_UID_PARENT"
 OWN_SOCK="$FLEET_SOCK"
 TMUX_DIR="$FLEET_UID_PARENT"
@@ -721,7 +721,7 @@ assert_not_contains "$PROBE" "$OWN_MARK" "(b) host socket-dir content ($OWN_MARK
 # (c) with the same argv shape, a fake server's socket under that dir is unreachable.
 SOCK_SEEN=1
 if bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs "$TMUX_DIR" -- \
-    sh -c "ls -A -- '$OWN_DIR'" 2>/dev/null | grep -q '^s.sock$'; then SOCK_SEEN=0; fi
+    sh -c "ls -A -- '$OWN_DIR'" 2>/dev/null | grep -Fxq -- "$OWN_MARK"; then SOCK_SEEN=0; fi
 assert_eq "$SOCK_SEEN" "1" "(c) inside the masked argv the fake socket file is not listed"
 
 # --- Part 3: mutants — remove the fix, (a) and (c) must go red ---
@@ -756,7 +756,7 @@ assert_contains "$PROBE_C" "$OWN_MARK" "mutant (no socket-dir tmpfs): host socke
 # Same mutant argv shape, direct check: without the tmpfs the fake socket is reachable.
 SOCK_SEEN=1
 if bwrap --ro-bind / / --dev /dev --proc /proc -- \
-    sh -c "ls -A -- '$OWN_DIR'" 2>/dev/null | grep -q '^s.sock$'; then SOCK_SEEN=0; fi
+    sh -c "ls -A -- '$OWN_DIR'" 2>/dev/null | grep -Fxq -- "$OWN_MARK"; then SOCK_SEEN=0; fi
 assert_eq "$SOCK_SEEN" "0" "mutant (no tmpfs): unmasked argv lists the fake socket file (c control)"
 
 # Fleet live probes (this host can create a namespace). The child is started

@@ -841,8 +841,11 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
       recordGate(stem, 'guard_incomplete', ms, stdin, undefined, incomplete);
       // The guard was stopped before it could remember the command itself. Bounded: it reads the files the command names.
       // A guard that did not finish blocks the call (mustFinish), so every one of them remembers the command: the
-      // unchanged resend is stopped by the same check, within the same window.
-      if (mustFinish(stem)) {
+      // unchanged resend is stopped by the same check, within the same window. The mask is the exception: it only
+      // withholds the output when it produced a replacement (masking on and something to mask); remembering the
+      // command otherwise would stop an unchanged rerun as a resend although nothing was withheld from it.
+      const withheld = stem !== INCOMPLETE_COVERS || /"updatedToolOutput"/.test(out.toString('utf8'));
+      if (mustFinish(stem) && withheld) {
         capture(() => require('./claude-home-read-guard.js').rememberBlocked(JSON.parse(stdin)), { capMs: 1000 });
       }
     } else if (lookup(stem) === 'run') recordGate(stem, gateResult(code, out), ms, stdin, undefined, { ...extra, ...(timedOut ? { why: 'timeout' } : {}) });

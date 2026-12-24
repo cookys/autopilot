@@ -15,7 +15,9 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const GUARDS = ['cn-cli-outbound-guard', 'depth0-delegate-gate', 'claude-home-read-guard'];
+const DENIES = ['cn-cli-outbound-guard', 'depth0-delegate-gate']; // must finish: an unfinished call is blocked
+const GUARD = 'claude-home-read-guard'; // no longer in the set: an unfinished call is allowed with a timeout record
+const GUARDS = [...DENIES, GUARD];
 const PRE = ['--pre', 'lease-progress-emit', ...GUARDS, 'lease-reclaim-guard'];
 const REASON = '檢查逾時，請把命令拆短或寫明確路徑再跑';
 
@@ -102,7 +104,7 @@ function shortLimit(b, edit = (s) => s) {
 }
 
 function timedOutOrCrashed(root) {
-  for (const guard of GUARDS) for (const [mode, why] of [['spin', 'timeout'], ['throw', 'crash']]) for (const chain of ['1', '0']) {
+  for (const guard of DENIES) for (const [mode, why] of [['spin', 'timeout'], ['throw', 'crash']]) for (const chain of ['1', '0']) {
     withBox({ [guard]: mode }, (b) => {
       const what = `${guard} ${mode} chain=${chain}`;
       blocked(run(b, { ...SHORT, ...(mode === 'throw' ? { AUTOPILOT_PTC_TIMEOUT_MS: '5000' } : {}), AUTOPILOT_HOOK_CHAIN: chain }), what);
@@ -111,26 +113,54 @@ function timedOutOrCrashed(root) {
     }, root);
   }
 }
-test('a guard that times out or crashes blocks, in the chain and as its own process', () => timedOutOrCrashed(ROOT));
+test('a guard that must finish and does not blocks, in the chain and as its own process', () => timedOutOrCrashed(ROOT));
 
-test('the class the guard had seen is in the row', () => {
-  for (const chain of ['1', '0']) withBox({ 'claude-home-read-guard': 'class+spin' }, (b) => {
-    blocked(run(b, { ...SHORT, AUTOPILOT_PTC_TIMEOUT_MS: '1500', AUTOPILOT_HOOK_CHAIN: chain }), chain);
-    assert.strictEqual(rows(b).find((x) => x.result === 'guard_incomplete').path_class, 'ancestor');
+// PM 01MAMMZCG48GFQ4N274SKRSXD9: the read guard is not in the set — an unfinished read guard lets the call
+// through and leaves one timeout record (the ordinary non-must-finish row), not a guard_incomplete row.
+function readGuardUnfinished(root) {
+  for (const [mode, why] of [['spin', 'timeout'], ['throw', 'crash']]) for (const chain of ['1', '0']) {
+    withBox({ [GUARD]: mode }, (b) => {
+      const what = `${GUARD} ${mode} chain=${chain}`;
+      passes(run(b, { ...SHORT, ...(mode === 'throw' ? { AUTOPILOT_PTC_TIMEOUT_MS: '5000' } : {}), AUTOPILOT_HOOK_CHAIN: chain }), what);
+      const row = rows(b).find((x) => x.gate === GUARD);
+      if (mode === 'spin') assert.deepStrictEqual([row?.result, row?.why], ['allow', 'timeout'], what);
+      else assert.strictEqual(row?.result, 'warn', what);
+      assert.strictEqual(rows(b).find((x) => x.result === 'guard_incomplete'), undefined, what);
+    }, root);
+  }
+}
+test('the read guard that times out or crashes: the call passes, one timeout record, no incomplete row', () => readGuardUnfinished(ROOT));
+
+test('the class the guard had seen is in the row for a guard that must finish, and nowhere for the read guard', () => {
+  for (const chain of ['1', '0']) withBox({ 'cn-cli-outbound-guard': 'class+spin' }, (b) => {
+    blocked(run(b, { ...SHORT, AUTOPILOT_PTC_TIMEOUT_MS: '1500', AUTOPILOT_HOOK_CHAIN: chain }), `${chain} cn`);
+    assert.strictEqual(rows(b).find((x) => x.result === 'guard_incomplete').path_class, 'ancestor', chain);
+  });
+  for (const chain of ['1', '0']) withBox({ [GUARD]: 'class+spin' }, (b) => {
+    passes(run(b, { ...SHORT, AUTOPILOT_PTC_TIMEOUT_MS: '1500', AUTOPILOT_HOOK_CHAIN: chain }), `${chain} read`);
+    assert.ok(!JSON.stringify(rows(b)).includes('ancestor'), `${chain} no class is recorded for the read guard`);
   });
 });
 
 function chainDies(root) {
   for (const [mode, extra, signal] of [['oom', { NODE_OPTIONS: '--max-old-space-size=64' }, 'SIGABRT'], ['sigkill', {}, 'SIGKILL']]) {
-    withBox({ 'claude-home-read-guard': mode }, (b) => {
-      blocked(run(b, extra), mode);
+    // A guard that must finish is still judging when the chain dies: the shell blocks and names the guard.
+    withBox({ 'depth0-delegate-gate': mode }, (b) => {
+      blocked(run(b, extra), `depth0 ${mode}`);
       const row = rows(b).find((x) => x.result === 'chain_abort');
-      assert.deepStrictEqual([row.stage, row.guard, row.path_class, row.signal], ['claude-home-read-guard', 'claude-home-read-guard', 'not_parsed', signal]);
+      assert.deepStrictEqual([row.stage, row.guard, row.path_class, row.signal], ['depth0-delegate-gate', 'depth0-delegate-gate', 'not_parsed', signal]);
+      assert.deepStrictEqual(fs.readdirSync(path.join(b.base, 'tmp')), [], 'no temp file left');
+    }, root);
+    // The read guard is judging when the chain dies: the call passes; the row names the member, not a guard.
+    withBox({ [GUARD]: mode }, (b) => {
+      passes(run(b, extra), `${GUARD} ${mode}`);
+      const row = rows(b).find((x) => x.result === 'chain_abort');
+      assert.deepStrictEqual([row.stage, row.guard, row.path_class, row.signal], [GUARD, undefined, undefined, signal]);
       assert.deepStrictEqual(fs.readdirSync(path.join(b.base, 'tmp')), [], 'no temp file left');
     }, root);
   }
 }
-test('the chain dies while a guard is judging: blocked by the shell', () => chainDies(ROOT));
+test('the chain dies while a guard is judging: blocked only when a guard that must finish was judging', () => chainDies(ROOT));
 
 test('blocked without the events, without a progress file, and with the early exit off', () => {
   const dies = { 'depth0-delegate-gate': 'sigkill' };
@@ -141,14 +171,19 @@ test('blocked without the events, without a progress file, and with the early ex
 
 function chainCut(root) {
   // A read of a FIFO nobody writes to cannot be interrupted by the member's own limit.
-  withBox({ 'claude-home-read-guard': 'fifo' }, (b) => {
-    blocked(run(b, {}, { wrapper: shortLimit(b) }), 'guard stuck');
+  withBox({ 'depth0-delegate-gate': 'fifo' }, (b) => {
+    blocked(run(b, {}, { wrapper: shortLimit(b) }), 'a guard that must finish is stuck');
     const row = rows(b).find((x) => x.result === 'chain_abort');
-    assert.deepStrictEqual([row.code, row.guard], [124, 'claude-home-read-guard']);
+    assert.deepStrictEqual([row.code, row.guard], [124, 'depth0-delegate-gate']);
   }, root);
-  withBox({ 'claude-home-read-guard': 'deny', 'lease-reclaim-guard': 'fifo' }, (b) => blocked(run(b, {}, { wrapper: shortLimit(b) }), 'denied, then a later member is stuck'), root);
+  withBox({ [GUARD]: 'fifo' }, (b) => {
+    passes(run(b, {}, { wrapper: shortLimit(b) }), 'the read guard is stuck: the call passes');
+    const row = rows(b).find((x) => x.result === 'chain_abort');
+    assert.deepStrictEqual([row.code, row.guard], [124, undefined], 'the row names the member, not a guard');
+  }, root);
+  withBox({ 'cn-cli-outbound-guard': 'exit2', 'lease-reclaim-guard': 'fifo' }, (b) => blocked(run(b, {}, { wrapper: shortLimit(b) }), 'denied, then a later member is stuck'), root);
 }
-test('the whole chain is cut while a guard is judging, or after one said no: blocked', () => chainCut(ROOT));
+test('the whole chain is cut: blocked when a guard that must finish is stuck or said no', () => chainCut(ROOT));
 
 test('all guards passed: a later member that is stuck, killed, timed out or crashed blocks nothing', () => {
   for (const mode of ['fifo', 'sigkill']) withBox({ 'lease-reclaim-guard': mode }, (b) => {
@@ -170,11 +205,12 @@ test('depth0: once the part that must finish is judged, the rest may time out or
   });
 });
 
-test('the guards run first; normal verdicts and texts stay', () => {
+test('the guards that must finish run first; normal verdicts and texts stay', () => {
   withBox({}, (b) => {
     const r = run(b);
     assert.deepStrictEqual([r.status, r.stdout], [0, '']);
-    assert.deepStrictEqual(fs.readFileSync(path.join(b.base, 'order'), 'utf8').trim().split('\n').slice(0, 3), GUARDS);
+    assert.deepStrictEqual(fs.readFileSync(path.join(b.base, 'order'), 'utf8').trim().split('\n'),
+      ['cn-cli-outbound-guard', 'depth0-delegate-gate', 'lease-progress-emit', GUARD, 'lease-reclaim-guard']);
     assert.deepStrictEqual(rows(b).filter((x) => /incomplete|abort/.test(x.result) || x.why), []);
   });
   withBox({ 'claude-home-read-guard': 'deny' }, (b) => assert.strictEqual(decision(run(b)).permissionDecisionReason, 'stub said no'));
@@ -248,12 +284,16 @@ test('a restarted chain still blocks with the guard\'s own words', async () => {
 
 test('a run that wrote progress, or was cut, starts exactly once', () => {
   startupTree((root) => {
-    withBox({ 'claude-home-read-guard': 'sigkill' }, (b) => {
-      blocked(run(b), 'killed after it began judging');
+    withBox({ 'depth0-delegate-gate': 'sigkill' }, (b) => {
+      blocked(run(b), 'killed while a guard that must finish was judging');
       assert.strictEqual(chainRuns(b), 1, 'no restart once progress was written');
     }, root);
-    withBox({ 'claude-home-read-guard': 'fifo' }, (b) => {
-      blocked(run(b, {}, { wrapper: shortLimit(b) }), 'cut at the chain limit');
+    withBox({ [GUARD]: 'sigkill' }, (b) => {
+      passes(run(b), 'killed after it began judging: the call passes');
+      assert.strictEqual(chainRuns(b), 1, 'no restart once progress was written');
+    }, root);
+    withBox({ [GUARD]: 'fifo' }, (b) => {
+      passes(run(b, {}, { wrapper: shortLimit(b) }), 'cut at the chain limit: the call passes');
       assert.strictEqual(chainRuns(b), 1, 'no restart for a cut chain');
     }, root);
   });
@@ -267,16 +307,24 @@ test('a healthy chain starts exactly once and leaves no row', () => {
   }, root));
 });
 
-test('the chain cannot start: Bash is blocked, a tool or event those guards do not judge is not', () => {
+test('the chain cannot start: Bash is blocked, a tool only the read guard judges passes with a row, other tools or events are not blocked', () => {
   brokenTree('hooks/post-tool-chain.js', "'use strict';\n", "'use strict';\nthrow new Error('broken');\n", (root) => {
     withBox({}, (b) => blocked(run(b), 'Bash'), root);
+    withBox({}, (b) => {
+      const r = run(b, {}, { tool: 'Read' });
+      passes(r, 'a tool only the read guard judges');
+      assert.strictEqual(r.status, 1, 'the chain still did not finish');
+      const row = rows(b).find((x) => x.result === 'chain_abort');
+      assert.deepStrictEqual([row.stage, row.code, row.guard], ['start', 1, undefined], 'allowed, with the record');
+    }, root);
     withBox({}, (b) => passes(run(b, {}, { tool: 'mcp__x__y' }), 'other tool'), root);
     withBox({}, (b) => passes(run(b, {}, { event: 'PostToolUse' }), 'other event'), root);
   });
-  // The shell's tool list is the union of the guards' matchers.
+  // The shell's tool list is the union of the must-finish guards' matchers.
   const { PRE_SPEC } = require(path.join(ROOT, 'hooks', 'post-tool-chain-lib.js'));
   const { INCOMPLETE_DENIES } = require(path.join(ROOT, 'hooks', '_shared', 'guard-progress.js'));
   const want = [...new Set([...INCOMPLETE_DENIES].flatMap((s) => PRE_SPEC[s].matcher.split('|')))].sort();
+  assert.deepStrictEqual(want, ['Bash'], 'only Bash is covered by the must-finish guards');
   const shell = fs.readFileSync(path.join(ROOT, 'hooks', 'fleet-hook-run.sh'), 'utf8');
   assert.deepStrictEqual(/case \$\{pttool-\} in ''\|([A-Za-z|]+)\)/.exec(shell)[1].split('|').sort(), want);
   assert.ok(shell.includes(`"permissionDecisionReason":"${REASON}"`));
@@ -360,7 +408,7 @@ test('only the shell is killed: the chain ends at its own limit', () => {
 });
 
 test('negative controls: broken copies are red on the same checks', () => {
-  brokenTree('hooks/_shared/guard-progress.js', "new Set(['cn-cli-outbound-guard', 'depth0-delegate-gate', 'claude-home-read-guard'])", 'new Set()', (root) => {
+  brokenTree('hooks/_shared/guard-progress.js', "new Set(['cn-cli-outbound-guard', 'depth0-delegate-gate'])", 'new Set()', (root) => {
     assert.throws(() => timedOutOrCrashed(root), assert.AssertionError);
   });
   brokenTree('hooks/claude-home-read-guard.js', "if (!scandirFailureOn(dir, e) && gone)", 'if (false)', (root) => {

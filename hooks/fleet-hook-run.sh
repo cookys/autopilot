@@ -277,15 +277,17 @@ chain_abort() {
 
 # chain_blocks <exit code>: must the call be blocked because the PreToolUse chain ended before the guards that must finish
 # (hooks/_shared/guard-progress.js) had answered, or after one of them said no? Without a `=` line the chain died before it
-# knew its members: then the tool decides (the matcher of those guards; an unreadable payload counts as matching).
-# A missing node (126, 127) blocks nothing: no hook at all can run there.
+# knew its members: then the tool decides — only the tools the must-finish guards cover (their matchers in
+# hooks/post-tool-chain-lib.js, read from hooks.json's registration) are blocked; a tool only the read guard covers
+# (Read, Grep, Glob, ...) is allowed, and the chain_abort row that follows is the record (PM 01MAMMZCG48GFQ4N274SKRSXD9).
+# An unreadable payload or tool name counts as matching. A missing node (126, 127) blocks nothing: no hook at all can run there.
 chain_blocks() {
   case $1 in 2|126|127) return 1 ;; esac
   case $chain_hold in
     free) return 1 ;;
     '') chain_hold='hold chain not_parsed'
       case ${ptpayload-} in ''|*'"PreToolUse"'*) : ;; *) return 1 ;; esac
-      case ${pttool-} in ''|Read|Grep|Glob|Bash|Edit|Write|MultiEdit|NotebookEdit) : ;; *) return 1 ;; esac ;;
+      case ${pttool-} in ''|Bash) : ;; *) return 1 ;; esac ;;
   esac
 }
 

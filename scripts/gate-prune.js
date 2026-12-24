@@ -14,7 +14,8 @@
 //   --import-repo  append new IDs from <path>/docs/gates-registry.md (repeatable)
 //
 // Registry: tab-separated, header row id<TAB>owner_repo<TAB>incident<TAB>added_at<TAB>expires<TAB>enabled<TAB>hard_exempt.
-// Events: one JSON object per line {"at","gate","seat","result","ms","tool","digest"}; result allow|deny|warn|skipped_*.
+// Events: one JSON object per line {"at","gate","seat","result","ms","tool","digest"}; result allow|deny|warn|skipped_*|inner_timeout
+// (a wrapper stage was cut; "stage" names it, counted as neither a block nor an allow).
 // Only rows inside the 14-day window ending at --now count.
 //
 // The three depth0-delegate-gate rule classes (hooks/depth0-delegate-gate.js) write their deny/warn/allow

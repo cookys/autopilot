@@ -3,11 +3,6 @@
  * fleet-send-work-order-guard — PreToolUse, matcher mcp__fleet__send (and
  * mcp__fleet__dispatch for PM plan-first guard).
  *
- * mcp__fleet__reply to a courier wake (`from` ends in `/courier`) is denied: reply cannot
- * reach that address (member_unknown). The reason tells the sender to use task_comment
- * and includes `task_id:` from that message body when the line is present. An id that
- * is not in the transcript is allowed.
- *
  * mcp__fleet__send, mcp__fleet__dispatch and mcp__fleet__task_comment: each real
  * ~/.claude path (`~/`, `$HOME/`, `/home/<user>/`, `/Users/<user>/`) is judged alone.
  * A path under `.claude/projects/` is allowed. Any other occurrence is allowed only
@@ -62,8 +57,6 @@ const REPLY_DENY_REASON = '這則 reply 是在派工（要對方現在做事或�
 // noun 回報 (a mention, e.g. "晚點補完整回報") stays allowed under fyi.
 const FYI_BENIGN_PHRASES = Object.freeze(['回報']);
 const HEADER_TASK_ID_RE = /^task_id:\s*[0-9A-HJKMNP-TV-Z]{26}\s*$/m;
-const BODY_TASK_ID_RE = /(?:^|\n)task_id:\s*([0-9A-HJKMNP-TV-Z]{26})\s*(?:\n|$)/;
-const COURIER_REPLY_REASON = 'reply 不能回 courier 的 wake 訊息，請改用 task_comment（task_id 見該訊息的 task_id 行）' + gateHint('回 courier 的 wake 訊息改用 task_comment（task_id 見該訊息的 task_id 行）', 'hooks/README.md');
 const CLAUDE_HOME_RE = /(?:~\/|\$HOME\/|\/home\/[^/\s]+\/|\/Users\/[^/\s]+\/)\.claude(?![\w-])(?!\/projects(?:\/|$))/;
 const CLAUDE_NEGATOR_RE = /不需要讀|不必讀|不要讀|不用讀|不能讀|禁止讀|別讀|勿讀|不碰|不讀|never read|do not read|don't read|must not read|do not touch|never/i;
 const CLAUDE_PATH_DENY = '這則訊息要對方讀真實的 ~/.claude。讀取真實 ~/.claude 需要操作員本人的卡。請改請該席用自己被允許的讀取方式提供資料，或拿掉這一步。' + gateHint('改請該席用自己被允許的讀取方式提供資料，或拿掉讀 ~/.claude 這一步', 'hooks/README.md');
@@ -179,63 +172,6 @@ function decideDispatch(input) {
   // so a lone size denial stays byte-identical. A legacy plan is not that hint.
   const hint = !effectiveSize && !parsed.plan;
   return { reasons, hint };
-}
-
-function channelAttrs(attrText) {
-  const attrs = {};
-  const re = /([A-Za-z_][\w-]*)="([^"]*)"/g;
-  let m;
-  while ((m = re.exec(attrText))) attrs[m[1]] = m[2];
-  return attrs;
-}
-
-function textParts(content) {
-  if (typeof content === 'string') return [content];
-  if (!Array.isArray(content)) return [];
-  return content.filter((b) => b && typeof b.text === 'string').map((b) => b.text);
-}
-
-// Last matching inbound channel. Missing file or id => null (allow; do not guess).
-function fleetChannel(transcriptPath, messageId) {
-  if (typeof transcriptPath !== 'string' || !transcriptPath || typeof messageId !== 'string' || !messageId) return null;
-  let raw;
-  try { raw = fs.readFileSync(transcriptPath, 'utf8'); } catch { return null; }
-  if (!raw.includes(messageId)) return null;
-  let found = null;
-  for (const line of raw.split('\n')) {
-    if (!line.includes(messageId)) continue;
-    let rec;
-    try { rec = JSON.parse(line); } catch { continue; }
-    const content = rec && rec.message && rec.message.content;
-    for (const text of textParts(content)) {
-      const openRe = /<channel\s+([^>]+)>/g;
-      let m;
-      while ((m = openRe.exec(text))) {
-        const attrs = channelAttrs(m[1]);
-        if (attrs.source !== 'fleet' || attrs.message_id !== messageId) continue;
-        const next = text.indexOf('<channel ', m.index + m[0].length);
-        let inner = text.slice(m.index + m[0].length, next === -1 ? text.length : next);
-        const close = inner.lastIndexOf('</channel>');
-        if (close >= 0) inner = inner.slice(0, close);
-        found = { from: String(attrs.from || '').replace(/@[^@/]*$/, ''), body: inner };
-      }
-    }
-  }
-  return found;
-}
-
-function courierReplyDeny(input) {
-  if (!input || input.tool_name !== 'mcp__fleet__reply') return null;
-  const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
-  // The courier's model-reply probe (message_id model-probe-*) is answered with reply by design; denying it makes the probe retry every few seconds and burn a model turn each time.
-  if (typeof toolInput.message_id === 'string' && toolInput.message_id.startsWith('model-probe-')) return null;
-  const hit = fleetChannel(input.transcript_path, toolInput.message_id);
-  if (!hit || !hit.from.endsWith('/courier')) return null;
-  const id = BODY_TASK_ID_RE.exec(hit.body);
-  const reason = id
-    ? `reply 不能回 courier 的 wake 訊息，請改用 task_comment（task_id: ${id[1]}）` + gateHint('回 courier 的 wake 訊息改用 task_comment（task_id: ' + id[1] + '）', 'hooks/README.md')
-    : COURIER_REPLY_REASON;
-  return preToolDeny(reason);
 }
 
 function clauseStart(text, index) {
@@ -573,7 +509,6 @@ function ruleOf(input, out) {
   if (!o) return input && input.tool_name ? `${String(input.tool_name).replace('mcp__fleet__', '')}-pass` : 'pass';
   if (o.permissionDecision === 'allow') return 'reply-header-autofill';
   const r = o.permissionDecisionReason || '';
-  if (r === COURIER_REPLY_REASON) return 'courier-reply';
   if (r.includes('~/.claude')) return 'claude-home-path';
   if (input && input.tool_name === 'mcp__fleet__dispatch') return 'dispatch-plan';
   return input && input.tool_name === 'mcp__fleet__reply' ? 'reply-work-order' : 'send-work-order';

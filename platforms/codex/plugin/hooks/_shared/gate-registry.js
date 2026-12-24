@@ -259,6 +259,17 @@ if (require.main === module) {
       process.exit(result === 'duplicate' ? 2 : result ? 0 : 1);
     } catch { process.exit(1); }
   }
+  if (process.argv[2] === 'inner_timeout') {
+    // inner_timeout <gate> <stage> <ms> [<stage> <ms>]...: fleet-hook-run.sh cut these stages. One row each.
+    // The result is neither allow nor deny, so gate-prune counts it as neither.
+    const [gate, ...cuts] = process.argv.slice(3);
+    let raw;
+    try { raw = fs.readFileSync(0); } catch { /* no payload */ }
+    for (let i = 0; i + 1 < cuts.length; i += 2) {
+      recordGate(gate, 'inner_timeout', Number(cuts[i + 1]), raw, process.env, { stage: cuts[i] });
+    }
+    return;
+  }
   const { gateResult } = require('./hook-log.js');
   const [cmd, gate, code, output, marker, start] = process.argv.slice(2);
   try {

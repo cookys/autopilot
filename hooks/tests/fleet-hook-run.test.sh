@@ -430,14 +430,14 @@ FLEET_HOOKQ_BIN="$TEST_TMP/hookq-hang" FAKE_STATUS=2 FAKE_DECISION=block CLAUDE_
 status=$?
 t1=$(date +%s)
 if [ "$status" -eq 2 ] && [ -f "$TEST_TMP/fake.args" ] && [ $((t1 - t0)) -lt 5 ]; then
-  ok "hookq: a hung hookq is cut at 2.5s and the fleet-hook path decides inside the 5s hook limit"
+  ok "hookq: a hung hookq is cut and the fleet-hook path decides inside the 5s hook limit"
 else
-  no "hookq: a hung hookq is cut at 2.5s and the fleet-hook path decides inside the 5s hook limit (status=$status, $((t1 - t0))s)"
+  no "hookq: a hung hookq is cut and the fleet-hook path decides inside the 5s hook limit (status=$status, $((t1 - t0))s)"
 fi
 
 export FLEET_HOOKQ_BIN="$TEST_TMP/no-such-hookq" FLEET_HOOK_BIN="$TEST_TMP/no-such-bin"
 
-sed 's|^  exec node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"$|  node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"; exit 0|' \
+sed 's|^  exit "$node_rc"$|  exit 0|' \
   "$WRAP" >"$TEST_TMP/mutant"
 if ! cmp -s "$WRAP" "$TEST_TMP/mutant"; then ok "mutant differs"; else no "mutant differs"; fi
 export FLEET_HOOK_BIN="$TEST_TMP/no-such-bin"

@@ -270,7 +270,7 @@ function appendMeasurement(file, row) {
 }
 
 // Gate events never change the hook's verdict, even on a broken state volume.
-function recordGate(gate, result, ms, raw, env = process.env) {
+function recordGate(gate, result, ms, raw, env = process.env, extra = {}) {
   try {
     const override = envVar(env, 'AUTOPILOT_GATE_EVENTS');
     if (override === 'off') return;
@@ -288,7 +288,7 @@ function recordGate(gate, result, ms, raw, env = process.env) {
     appendMeasurement(file, {
       at: new Date().toISOString(), gate, seat: env.FLEET_SEAT || '', result,
       ms: Math.max(0, Math.round(ms) || 0),
-      tool: typeof payload?.tool_name === 'string' ? payload.tool_name : '', digest,
+      tool: typeof payload?.tool_name === 'string' ? payload.tool_name : '', digest, ...extra,
     });
   } catch { /* measurement only */ }
 }

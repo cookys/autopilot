@@ -1,0 +1,180 @@
+'use strict';
+// scripts/lib/knowledge-attach.js: attach a target repo's own scripts/knowledge-lookup.py
+// output to a dispatch brief — only when the lookup is a committed, HEAD-identical regular
+// file (no symlinks), and never on timeout / error / empty / oversized output.
+// Run: node --test scripts/knowledge-attach.test.js < /dev/null
+require('./lib/test-git-env');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+const TOOL = path.join(__dirname, 'lib', 'knowledge-attach.js');
+const MARKER = '<!-- knowledge-lookup -->';
+
+function mkrepo() {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-attach-'));
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  return repo;
+}
+
+// A fake python3 that leaves a marker when it runs, so "absent" cases can prove
+// python was never spawned. Injected by prefixing its dir to PATH.
+function fakePythonDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-attach-py-'));
+  const marker = path.join(dir, 'marker');
+  fs.writeFileSync(path.join(dir, 'python3'), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+  return { dir, marker };
+}
+
+function runTool(repo, brief, out, extraEnv) {
+  const env = { ...process.env, ...extraEnv };
+  return execFileSync(process.execPath, [
+    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '2000',
+  ], { env, encoding: 'utf8' });
+}
+
+function parseResult(stdout) {
+  const lines = stdout.trim().split('\n');
+  assert.equal(lines.length, 1, `tool prints exactly one line, got: ${stdout}`);
+  return JSON.parse(lines[0]);
+}
+
+function writeLookupScript(repo, body) {
+  const scripts = path.join(repo, 'scripts');
+  fs.mkdirSync(scripts, { recursive: true });
+  fs.writeFileSync(path.join(scripts, 'knowledge-lookup.py'), body, { mode: 0o755 });
+  execFileSync('git', ['add', 'scripts/knowledge-lookup.py'], { cwd: repo });
+  execFileSync('git', ['commit', '-q', '-m', 'lookup'], { cwd: repo });
+}
+
+test('repo_without_script_unchanged', () => {
+  const repo = mkrepo();
+  const brief = path.join(repo, 'brief.md');
+  fs.writeFileSync(brief, '# 任務\n\n做一件事。\n');
+  const out = path.join(repo, 'out.md');
+  const fake = fakePythonDir();
+  const { result } = parseResult(runTool(repo, brief, out, {
+    PATH: `${fake.dir}${path.delimiter}${process.env.PATH}`,
+  }));
+  assert.equal(result, 'absent');
+  assert.equal(fs.existsSync(out), false, 'no --out written');
+  assert.equal(fs.existsSync(fake.marker), false, 'python3 never spawned');
+});
+
+test('lookup_output_appended', () => {
+  const repo = mkrepo();
+  writeLookupScript(repo, 'import sys\nsys.stdout.write("## 相關舊做法\\n\\n- prior art A\\n")\n');
+  const brief = path.join(repo, 'brief.md');
+  const briefBody = '# 任務\n\n做一件事。\n';
+  fs.writeFileSync(brief, briefBody);
+  const briefBefore = fs.readFileSync(brief);
+  const out = path.join(repo, 'out.md');
+  const { result, bytes, ms } = parseResult(runTool(repo, brief, out));
+  assert.equal(result, 'attached');
+  assert.ok(Number.isFinite(ms) && ms >= 0);
+  const combined = fs.readFileSync(out);
+  const expected = Buffer.concat([
+    briefBefore,
+    Buffer.from(`\n${MARKER}\n## 相關舊做法\n\n- prior art A\n`, 'utf8'),
+  ]);
+  assert.deepEqual(combined, expected, 'brief first, blank line, marker line, lookup output last');
+  assert.equal(bytes, combined.length - briefBefore.length, 'bytes counts only the appended part');
+  assert.deepEqual(fs.readFileSync(brief), briefBefore, 'brief file byte-for-byte unchanged');
+  // Second attach on a brief that already carries the marker: nothing appended again.
+  const { result: again } = parseResult(runTool(repo, out, path.join(repo, 'out2.md')));
+  assert.equal(again, 'already');
+  assert.equal(fs.existsSync(path.join(repo, 'out2.md')), false);
+});
+
+test('lookup_timeout_dispatches_anyway', () => {
+  const repo = mkrepo();
+  writeLookupScript(repo, 'import time\nprint("late")\ntime.sleep(30)\n');
+  const brief = path.join(repo, 'brief.md');
+  fs.writeFileSync(brief, '# 任務\n');
+  const out = path.join(repo, 'out.md');
+  const started = Date.now();
+  const stdout = execFileSync(process.execPath, [
+    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '300',
+  ], { encoding: 'utf8' });
+  const elapsed = Date.now() - started;
+  const { result } = parseResult(stdout);
+  assert.equal(result, 'timeout');
+  assert.ok(elapsed < 2000, `tool returns well before the 30s sleep ends (took ${elapsed}ms)`);
+  assert.equal(process.exitCode, undefined);
+  assert.equal(fs.existsSync(out), false, 'no --out written');
+});
+
+test('lookup_error_dispatches_anyway', () => {
+  const repo = mkrepo();
+  writeLookupScript(repo, 'import sys\nprint("boom", file=sys.stderr)\nsys.exit(1)\n');
+  const brief = path.join(repo, 'brief.md');
+  fs.writeFileSync(brief, '# 任務\n');
+  const out = path.join(repo, 'out.md');
+  const { result } = parseResult(runTool(repo, brief, out, { PATH: process.env.PATH }));
+  assert.equal(result, 'error');
+  assert.equal(fs.existsSync(out), false, 'no --out written');
+});
+
+test('symlink_or_untracked_script_not_run', () => {
+  // (a) committed symlink
+  const linkRepo = mkrepo();
+  {
+    const scripts = path.join(linkRepo, 'scripts');
+    fs.mkdirSync(scripts, { recursive: true });
+    fs.writeFileSync(path.join(linkRepo, 'lookup-real.py'), 'print("real")\n', { mode: 0o755 });
+    fs.symlinkSync(path.join(linkRepo, 'lookup-real.py'), path.join(scripts, 'knowledge-lookup.py'));
+    execFileSync('git', ['add', 'scripts/knowledge-lookup.py'], { cwd: linkRepo });
+    execFileSync('git', ['commit', '-q', '-m', 'link'], { cwd: linkRepo });
+  }
+  // (b) untracked script
+  const untrackedRepo = mkrepo();
+  {
+    const scripts = path.join(untrackedRepo, 'scripts');
+    fs.mkdirSync(scripts, { recursive: true });
+    fs.writeFileSync(path.join(scripts, 'knowledge-lookup.py'), 'print("untracked")\n', { mode: 0o755 });
+  }
+  // (c) tracked but differs from HEAD
+  const dirtyRepo = mkrepo();
+  {
+    writeLookupScript(dirtyRepo, 'print("v1")\n');
+    fs.writeFileSync(path.join(dirtyRepo, 'scripts', 'knowledge-lookup.py'), 'print("v2")\n');
+  }
+  const fake = fakePythonDir();
+  for (const repo of [linkRepo, untrackedRepo, dirtyRepo]) {
+    const brief = path.join(repo, 'brief.md');
+    fs.writeFileSync(brief, '# 任務\n');
+    const out = path.join(repo, 'out.md');
+    const { result } = parseResult(runTool(repo, brief, out, {
+      PATH: `${fake.dir}${path.delimiter}${process.env.PATH}`,
+    }));
+    assert.equal(result, 'absent', repo);
+    assert.equal(fs.existsSync(out), false, `${repo}: no --out written`);
+  }
+  assert.equal(fs.existsSync(fake.marker), false, 'python3 never spawned in any absent case');
+});
+
+test('dispatch_wires_attach_before_outbound_scan', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'dispatch-hetero.sh'), 'utf8');
+  const attachIdx = src.indexOf('lib/knowledge-attach.js');
+  assert.ok(attachIdx > 0, 'dispatch-hetero.sh calls knowledge-attach.js');
+  assert.equal(src.indexOf('lib/knowledge-attach.js', attachIdx + 1), -1, 'exactly one attach call site');
+  // After the scaffold envelope section ends.
+  const scaffoldEnd = src.indexOf('unset _resolved_tier _effective_tier');
+  assert.ok(scaffoldEnd > 0 && scaffoldEnd < attachIdx);
+  const fiEnd = src.indexOf('\nfi\n', scaffoldEnd);
+  assert.ok(fiEnd > 0 && fiEnd < attachIdx, 'attach sits after the scaffold fi');
+  // Before the SCRATCH branch and the outbound scans that follow the attach point.
+  const scratchIdx = src.indexOf('if [ "${SCRATCH:-0}" -eq 1 ]', fiEnd);
+  assert.ok(scratchIdx > attachIdx, 'attach runs before the SCRATCH branch');
+  const scanIdx = src.indexOf('cn-model-dispatch-gate.js', attachIdx);
+  assert.ok(scanIdx > attachIdx, 'an outbound scan follows the attach point');
+  // Guarded by the EXAM / SCRATCH / read-only / campaign conditions.
+  const condStart = src.lastIndexOf('\nif ', attachIdx);
+  const cond = src.slice(condStart, attachIdx);
+  for (const needle of ['EXAM', 'SCRATCH', 'FLEET_READONLY', 'CAMPAIGN_PROMPT_FILE']) {
+    assert.ok(cond.includes(needle), `attach condition mentions ${needle}`);
+  }
+});

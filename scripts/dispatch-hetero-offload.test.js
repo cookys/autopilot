@@ -176,6 +176,8 @@ case "$1 $2" in
 esac
 `,
   };
+  // cc-shim / local spellings: the isolated PATH carries no Claude Code CLI.
+  runnerStub.claude = '#!/usr/bin/env bash\nexit 0\n';
   for (const [runnerBin, stub] of Object.entries(runnerStub)) {
     fs.writeFileSync(path.join(bin, runnerBin), stub, { mode: 0o755 });
   }
@@ -255,6 +257,8 @@ const reasonComment = ${JSON.stringify(reasonComment)};
 const showSilentFails = ${JSON.stringify(showSilentFails)};
 const declinedAtEol = ${JSON.stringify(declinedAtEol)};
 const pushControl = ${JSON.stringify(pushControl)};
+const digestLock = ${JSON.stringify(opts.digestLock === true)};
+const keptDoc = ${JSON.stringify(opts.keptDoc || null)};
 const resultError = ${JSON.stringify(resultError)};
 const resultErrorNull = ${JSON.stringify(resultErrorNull)};
 const resultErrorMissing = ${JSON.stringify(resultErrorMissing)};
@@ -480,6 +484,13 @@ if (args[0] === 'dispatch') {
     } else if (mode === 'lane_busy_raw') {
       doc.error = null;
       delete doc.run_id;
+    }
+    // keptDoc: the rail's own document for a commit that failed its checks, brought to the wire
+    // shape by the REAL intake repair (same rule as lane_busy above).
+    if (keptDoc) {
+      doc = require(INTAKE_MODULE).normalizeNonCommittedResult({ ...doc, ...keptDoc }, {
+        base: doc.base, branch, runId: submittedRunId, repoRoot: '/srv/clone-of-repo',
+      });
     }
     if (refused && resultError) doc.error = resultError;
     if (resultErrorNull) doc.error = null;
@@ -721,6 +732,16 @@ if (args[0] === 'fetch') {
   }
   process.exit(1);
 }
+if (digestLock && args[0] === 'lock') {
+  // The hub's lock table, one file: acquire writes the row, release drops it.
+  log('lock ' + args.slice(1).join(' '));
+  if (args[1] === 'acquire') { fs.writeFileSync(w.lockRow, args[2]); process.stdout.write('acquired: ' + args[2] + '\\n'); }
+  if (args[1] === 'list' && fs.existsSync(w.lockRow)) {
+    process.stdout.write(JSON.stringify([{ name: fs.readFileSync(w.lockRow, 'utf8'), state: 'ACTIVE', mine: true, holder: 'build' }]) + '\\n');
+  }
+  if (args[1] === 'release') { fs.rmSync(w.lockRow, { force: true }); process.stdout.write('released: ' + args[2] + '\\n'); }
+  process.exit(0);
+}
 if (args[0] === 'whoami') {
   log('whoami ' + args.slice(1).join(' '));
   process.stdout.write(JSON.stringify({ address: 'testns/build/lane--claude', courier: 'build' }) + '\\n');
@@ -753,6 +774,7 @@ function setupFixture(dir, opts = {}) {
     showSplitCountFile: path.join(dir, 'task-show-split-count.txt'),
     showSuccessCountFile: path.join(dir, 'task-show-success-count.txt'),
     bundle: path.join(dir, 'candidate.bundle'),
+    lockRow: path.join(dir, 'digest-lock-row.txt'),
   };
   // Push-counting pre-receive hook on the bare origin: the bundle path must
   // never push, and a push-then-delete would leave no ref behind — only this
@@ -788,6 +810,9 @@ function dispatch(cwd, env, branch, opts = {}) {
     // role implementer); a caller-supplied --model/--runner must agree or the strict
     // preflight refuses before the offload decision.
     args.push('--runner', 'codex', '--model', 'gpt-5.3-codex-spark', '--pin-reason', 'test fixture');
+  } else if (opts.modelOnly) {
+    // A bare model name: no --runner, no --endpoint. The rail has to pick the seat.
+    args.push('--pin-reason', 'test fixture', '--model', opts.modelOnly);
   } else if (opts.noEngine) {
     // No engine flags at all: the rail's own selection logic picks the seat, and the
     // offload payload must carry runner/model as null (the executor picks its own).
@@ -3690,4 +3715,232 @@ test('publish public guard negative control: alias resolution, stricter-of-two, 
     assert.strictEqual(parsed && parsed.reason, 'offload_publish_remote_mismatch', `negE: without the ssh scheme handling git+ssh:// must NOT be judged as github.com\n${combined}`);
     assert.notStrictEqual(parsed && parsed.reason, 'publish_public_refused', combined);
   }
+});
+
+// ── §8: one offload walked end to end (Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R) ─────────────
+
+// A host whose llmgw endpoint is (or is not) usable, plus an agy that must never run.
+function localSeatFixture(prefix, opts = {}) {
+  const dir = mk(prefix);
+  const fx = setupFixture(dir, { pollInterval: 1, ...opts });
+  for (const k of Object.keys(fx.env)) if (/^AUTOPILOT_ENDPOINT_/.test(k)) delete fx.env[k];
+  if (opts.endpointReady !== false) {
+    fx.env.AUTOPILOT_ENDPOINT_LLMGW_URL = 'http://127.0.0.1:9/v1';
+    fx.env.AUTOPILOT_ENDPOINT_LLMGW_TOKEN = 'fixture-value';
+  }
+  fx.env.AUTOPILOT_ENDPOINT_PREPROBE = 'off';
+  // The rail's own helper qualifies the worktree parent (same probe as the bridge test above).
+  for (const base of [process.env.AUTOPILOT_LOCAL_SANDBOX_PARENT, os.tmpdir(), path.join(REPO_ROOT, '..')].filter(Boolean)) {
+    const probe = cp.spawnSync(process.execPath, [path.join(SCRIPTS, 'lib', 'local-sandbox-parent.js'), base], { encoding: 'utf8' });
+    if (probe.status === 0 && probe.stdout.trim()) { fx.env.AUTOPILOT_LOCAL_SANDBOX_PARENT = probe.stdout.trim().split('\n').pop(); break; }
+  }
+  fs.writeFileSync(path.join(fx.bin, 'bwrap'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+  const agyRan = path.join(dir, 'agy-ran');
+  fs.writeFileSync(path.join(fx.bin, 'agy'), `#!/usr/bin/env bash\n: > '${agyRan}'\nexit 1\n`, { mode: 0o755 });
+  return { ...fx, dir, agyRan };
+}
+
+test('local model with no runner: the ctl sends local + llmgw, agy never runs', { timeout: 90000 }, () => {
+  for (const model of ['glimmer-1.5', 'Muse-Glimmer-1.5']) {
+    const fx = localSeatFixture('offload-localroute-', { target: 'ns/build/courier', executor: 'ok' });
+    const { res } = dispatch(fx.cloneRepo, fx.env, 'feat/offload-localroute', { modelOnly: model });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(res.status, 0, combined);
+    const payload = JSON.parse(fs.readFileSync(fx.w.payload, 'utf8'));
+    assert.deepStrictEqual([payload.runner, payload.endpoint, payload.model, payload.local_only], ['local', 'llmgw', model, true], combined);
+    assert.match(res.stderr, /依路由表選 --runner local --endpoint llmgw/, combined);
+    assert.ok(!fs.existsSync(fx.agyRan), 'agy must not run');
+  }
+});
+
+test('local model with no runner, endpoint unusable: refused with the flags to add, nothing sent, no agy', { timeout: 90000 }, () => {
+  const fx = localSeatFixture('offload-localroute-down-', { target: 'ns/build/courier', endpointReady: false });
+  const { res, parsed } = dispatch(fx.cloneRepo, fx.env, 'feat/offload-localroute-down', { modelOnly: 'glimmer-1.5' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, combined);
+  assert.strictEqual(parsed && parsed.status, 'precondition_failed', combined);
+  assert.match(parsed.error, /--runner local --endpoint llmgw/, combined);
+  assert.ok(!fs.existsSync(fx.w.payload), 'nothing may be dispatched');
+  assert.ok(!fs.existsSync(fx.agyRan), 'agy must not run');
+});
+
+test('bare model name, no answer from the routing table: refused, nothing sent, no agy', { timeout: 120000 }, () => {
+  const table = JSON.parse(fs.readFileSync(path.join(SCRIPTS, 'lib', 'routing-table.json'), 'utf8'));
+  const row = Object.values(table.implementer_engines).find((e) => e.local === true && e.endpoint === 'llmgw');
+  row.aliases = [...(row.aliases || []), 'glimmer-1.5'];
+  row.endpoint = '';
+  for (const [name, body] of [['no-endpoint', JSON.stringify(table)], ['broken', '{ not json']]) {
+    const fx = localSeatFixture(`offload-localroute-${name}-`, { target: 'ns/build/courier', executor: 'ok' });
+    fx.env.AUTOPILOT_ROUTING_TABLE_PATH = path.join(fx.dir, 'routing-table.json');
+    fs.writeFileSync(fx.env.AUTOPILOT_ROUTING_TABLE_PATH, body);
+    const { res, parsed } = dispatch(fx.cloneRepo, fx.env, `feat/offload-localroute-${name}`, { modelOnly: 'glimmer-1.5' });
+    const combined = `${name}\n${res.stdout || ''}\n${res.stderr || ''}`;
+    assert.strictEqual(parsed && parsed.status, 'precondition_failed', combined);
+    assert.match(parsed.error, /查不出模型 'glimmer-1\.5'.*routing-table: /, combined);
+    assert.ok(!fs.existsSync(fx.w.payload), `nothing may be dispatched: ${combined}`);
+    assert.ok(!fs.existsSync(fx.agyRan), `agy must not run: ${combined}`);
+  }
+});
+
+test('build host: a payload with runner null takes the same local seat, never agy', { timeout: 120000 }, () => {
+  // The payload an older ctl sends: only the model. Real intake, real rail; the endpoint is
+  // unusable here, so the rail must refuse on the local seat instead of falling through to agy.
+  const fx = localSeatFixture('offload-localroute-build-', { endpointReady: false });
+  const intake = intakeFixture(fx.dir, {
+    schema: 1, kind: 'hetero_dispatch', task: null, run_id: 'hetero-old-ctl-1', branch: 'feat/old-ctl', base: 'develop',
+    base_sha: fx.baseSha, runner: null, model: 'glimmer-1.5', effort: 'low', size: null, endpoint: null, local_only: false,
+    timeouts: { wall: '15s', idle: '15s', hard: null }, wall_seconds: 15, brief: 'Make a small clean update.\n', brief_ref: null, publish_branch: null,
+  });
+  const res = cp.spawnSync('node', [path.join(SCRIPTS, 'offload-intake.js'), '01M0FF40ADTESTTASK0000000A'], {
+    encoding: 'utf8', cwd: fx.cloneRepo, timeout: 100000,
+    env: { ...fx.env, AUTOPILOT_FLEET_BIN: intake.fleetBin, FLEET_BIN: intake.fleetBin, INTAKE_STATE: intake.state, OFFLOAD_INTAKE_DISPATCH_BIN: HETERO },
+  });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  const doc = uploadedResult(intake);
+  assert.strictEqual(doc.status, 'precondition_failed', combined);
+  assert.match(doc.error, /--runner local --endpoint llmgw/, combined);
+  assert.ok(!fs.existsSync(fx.agyRan), `agy must not run\n${combined}`);
+});
+
+// The result document the intake uploaded (one JSON among its uploads).
+function uploadedResult(intake) {
+  const dir = path.join(intake.state, 'uploads');
+  for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+    try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { /* a bundle */ }
+  }
+  return {};
+}
+
+test('cloud model with no runner: the payload is what it was (runner and endpoint null)', { timeout: 90000 }, () => {
+  const fx = localSeatFixture('offload-cloudroute-', { target: 'ns/build/courier', executor: 'ok' });
+  const { res } = dispatch(fx.cloneRepo, fx.env, 'feat/offload-cloudroute', { modelOnly: 'grok-4.5' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, combined);
+  const payload = JSON.parse(fs.readFileSync(fx.w.payload, 'utf8'));
+  assert.deepStrictEqual([payload.runner, payload.endpoint, payload.model], [null, null, 'grok-4.5'], combined);
+  assert.doesNotMatch(res.stderr, /依路由表選/, combined);
+});
+
+test('offload closeout: no Bad file descriptor, both locks freed, no temp file left', { timeout: 90000 }, () => {
+  const ticket = '01M0FF40ADTESTTASK0000000C';
+  const fx = localSeatFixture('offload-closeout-', { target: 'ns/build/courier', executor: 'bundle', digestLock: true });
+  // Named here, never searched for: the runner of this suite may export its own directory.
+  const lockDir = path.join(fx.dir, 'ticket-locks');
+  fx.env.AUTOPILOT_TICKET_LOCK_DIR = lockDir;
+  const { res } = dispatch(fx.cloneRepo, fx.env, 'feat/offload-closeout', { fleetTask: ticket });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 0, combined);
+  assert.doesNotMatch(res.stderr, /Bad file descriptor/, combined);
+  const calls = fs.readFileSync(fx.w.calls, 'utf8');
+  assert.match(calls, new RegExp(`lock acquire digest:${ticket}`), calls);
+  assert.match(calls, new RegExp(`lock release digest:${ticket}`), calls);
+  assert.ok(!fs.existsSync(fx.w.lockRow), 'the digest lock must be freed');
+  // The ticket lock: free (flock -n admits a contender) and its holder record emptied.
+  const lock = path.join(lockDir, `autopilot-ticket-${ticket}.lock`);
+  assert.ok(fs.existsSync(lock), `the run must have taken ${lock}`);
+  assert.strictEqual(fs.readFileSync(lock, 'utf8'), '', `${lock} still names a holder`);
+  assert.strictEqual(cp.spawnSync('flock', ['-n', lock, 'true']).status, 0, `${lock} is still held`);
+  const left = fs.readdirSync(path.join(fx.dir, 'tmp')).filter((f) => f.startsWith('dispatch-hetero-offload-'));
+  assert.deepStrictEqual(left, [], 'payload/result temps must be gone');
+});
+
+test('ticket lock helper: a closed fd reads as closed even when bash would reuse its number', () => {
+  const src = fs.readFileSync(HETERO, 'utf8');
+  const fn = src.slice(src.indexOf('\n_ticket_lock_release() {') + 1);
+  const file = path.join(mk('tlr-'), 'lock');
+  const run = cp.spawnSync('bash', ['-c', `set -uo pipefail
+${fn.slice(0, fn.indexOf('\n}\n') + 3)}
+exec {_ticket_lock_fd}>"$1"
+exec {_ticket_meta_fd}>"$1.meta"
+exec {_ticket_meta_fd}>&-
+AUTOPILOT_TICKET_LOCK_PATH="$1"
+_ticket_lock_release
+echo still-audible >&2`, 'x', file], { encoding: 'utf8' });
+  assert.strictEqual(run.stderr, 'still-audible\n');
+});
+
+test('ticket lock: the metadata fd name is cleared with every close', () => {
+  // A stale number is worse than noise: a later "{ exec {fd}>&-; } 2>/dev/null" on it leaves that
+  // shell's stderr on /dev/null for good.
+  const lines = fs.readFileSync(HETERO, 'utf8').split('\n');
+  const at = lines.map((l, i) => (/^\s*exec \{_ticket_meta_fd\}>&-$/.test(l) ? i : -1)).filter((i) => i >= 0);
+  assert.strictEqual(at.length, 3);
+  for (const i of at) assert.ok(lines.slice(i + 1, i + 4).some((l) => l.trim() === '_ticket_meta_fd=""'), `line ${i + 1}`);
+});
+
+test('offload wait bound: covers the remote tip verification, not only the engine wall', () => {
+  const src = fs.readFileSync(HETERO, 'utf8');
+  const fn = src.slice(src.indexOf('\noffload_wait_seconds_bound() {') + 1);
+  const def = (/^VERIFY_TIMEOUT_DEFAULT=\d+$/m.exec(src) || [''])[0];
+  // --verify-timeout 100 on the ctl never reaches the build host, which keeps its 1800s default.
+  const run = cp.spawnSync('bash', ['-c', `normalize_timeout_seconds() { echo 60; }
+${def}
+VERIFY_TIMEOUT=100
+${fn.slice(0, fn.indexOf('\n}\n') + 3)}
+offload_wait_seconds_bound`], { encoding: 'utf8' });
+  assert.strictEqual(run.stdout, String(60 + 300 + 2 * 1800));
+});
+
+const KEPT_SHA = 'd'.repeat(40);
+const KEPT_ERR = `tip verification failed at ${KEPT_SHA}; commit kept for inspection; worktree kept`;
+
+test('failed verification: the ctl learns the commit and where it stays, and fetches nothing', { timeout: 90000 }, () => {
+  const fx = localSeatFixture('offload-kept-', {
+    target: 'ns/build/courier', executor: 'refused', receiptStatus: 'verify_failed',
+    keptDoc: { status: 'verify_failed', commit: KEPT_SHA, branch: 'feat/offload-kept', worktree: '/srv/wt/kept-1', error: KEPT_ERR },
+  });
+  const { res, parsed } = dispatch(fx.cloneRepo, fx.env, 'feat/offload-kept', { repoRoot: fx.mainRepo });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 1, combined);
+  assert.strictEqual(parsed.status, 'verify_failed', combined);
+  assert.deepStrictEqual([parsed.commit, parsed.branch, parsed.repo_root_branch], [null, null, null], combined);
+  assert.deepStrictEqual(parsed.kept_result, {
+    commit: KEPT_SHA, branch: 'feat/offload-kept', host: os.hostname(), worktree: '/srv/wt/kept-1', repo: '/srv/clone-of-repo',
+  });
+  assert.match(res.stderr, new RegExp(`${KEPT_SHA}.*${os.hostname()}.*/srv/wt/kept-1`), combined);
+  for (const repo of [fx.cloneRepo, fx.mainRepo]) {
+    assert.strictEqual(git(repo, ['for-each-ref', '--format=%(refname)'], fx.env).includes('offload-kept'), false, 'no ref may be created');
+  }
+});
+
+test('failed verification from an older build host (no kept_result): read as before', { timeout: 90000 }, () => {
+  const fx = localSeatFixture('offload-kept-old-', { target: 'ns/build/courier', executor: 'refused', receiptStatus: 'verify_failed', resultError: KEPT_ERR });
+  const { res, parsed } = dispatch(fx.cloneRepo, fx.env, 'feat/offload-kept-old');
+  assert.strictEqual(res.status, 1, res.stderr);
+  assert.strictEqual(parsed.status, 'verify_failed');
+  assert.ok(!('kept_result' in parsed));
+  assert.doesNotMatch(res.stderr, /成果沒有帶回/);
+});
+
+test('intake: the offload child is reported back after the receipt pair', { timeout: 60000 }, () => {
+  const fx = localSeatFixture('offload-reportback-');
+  const intake = intakeFixture(fx.dir, {
+    schema: 1, kind: 'hetero_dispatch', task: null, run_id: 'r-1', branch: 'feat/x', base: 'develop', base_sha: fx.baseSha,
+    runner: 'grok', model: 'grok-4.5', endpoint: null, timeouts: {}, brief: 'x\n',
+  });
+  const log = path.join(intake.state, 'calls.log');
+  const stub = fs.readFileSync(intake.fleetBin, 'utf8');
+  for (const rc of [0, 3]) {
+    fs.rmSync(log, { force: true });
+    fs.writeFileSync(intake.fleetBin, stub.replace("if (a[0] === 'upload')", `if (a[1] === 'close') { log('task close ' + a[2]); process.exit(${rc}); }\nif (a[0] === 'upload')`));
+    const res = runIntake(intake, fx.cloneRepo);
+    assert.strictEqual(res.status, 0, `a refused close (rc=${rc}) never changes the relay\n${res.stderr}`);
+    const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
+    assert.match(calls[calls.length - 2], /^task comment \[offload:json\]/);
+    assert.strictEqual(calls[calls.length - 1], 'task close 01M0FF40ADTESTTASK0000000A');
+  }
+});
+
+test('intake: the rail runs under the sender ticket even when the brief does not name it', { timeout: 60000 }, () => {
+  const ticket = '01M0FF40ADTESTTASK0000000C';
+  const fx = localSeatFixture('offload-ticket-');
+  const intake = intakeFixture(fx.dir, {
+    schema: 1, kind: 'hetero_dispatch', task: ticket, run_id: 'r-1', branch: 'feat/x', base: 'develop', base_sha: fx.baseSha,
+    runner: 'grok', model: 'grok-4.5', endpoint: null, timeouts: {}, brief: 'x\n',
+  });
+  const seen = path.join(intake.state, 'ticket.txt');
+  fs.writeFileSync(intake.railBin, fs.readFileSync(intake.railBin, 'utf8').replace("const args =", `fs.writeFileSync(${JSON.stringify(seen)}, String(process.env.AUTOPILOT_FLEET_TASK));\nconst args =`));
+  const res = runIntake(intake, fx.cloneRepo);
+  assert.strictEqual(res.status, 0, res.stderr);
+  assert.strictEqual(fs.readFileSync(seen, 'utf8'), ticket);
 });

@@ -1567,7 +1567,8 @@ STRICT_POSTCHECK_ERROR=""
 # Tip verification (default on). Arrays exist before detach's declare -p.
 NO_VERIFY_TIP=0
 RECLAIM=0            # --reclaim: disk-cleanup dispatch; lowers the disk-guard bar to 1 GiB free
-VERIFY_TIMEOUT=1800
+VERIFY_TIMEOUT_DEFAULT=1800
+VERIFY_TIMEOUT="$VERIFY_TIMEOUT_DEFAULT"
 VERIFY_CMDS=()
 TIP_VERIFY_SKIP=0
 TIP_VERIFY_SOURCE=""
@@ -2258,10 +2259,17 @@ _ticket_lock_release() {
   # unset snapshot name aborts the shell, replacing the refusal's exit code). Probe fd2
   # first and skip the snapshot/restore when it is closed — no error, same exit code.
   _tlr_open=""
-  { : >&"${_ticket_lock_fd}"; } 2>/dev/null && _tlr_open="$_tlr_open $_ticket_lock_fd"
-  if [ -n "${_ticket_meta_fd:-}" ] && [ "$_ticket_meta_fd" != "$_ticket_lock_fd" ]; then
-    { : >&"${_ticket_meta_fd}"; } 2>/dev/null && _tlr_open="$_tlr_open $_ticket_meta_fd"
-  fi
+  # The probe must not carry a redirection of its own: `{ : >&N; } 2>/dev/null` makes bash park
+  # the real stderr on the lowest free fd >= 10, which is exactly the number a stale name holds,
+  # so a closed fd read as open and the close below then killed the fd2 snapshot
+  # ("2: Bad file descriptor", Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R). Look at the fd table instead.
+  for _tlr_fd in "$_ticket_lock_fd" "${_ticket_meta_fd:-}"; do
+    [ -n "$_tlr_fd" ] || continue
+    case " $_tlr_open " in *" $_tlr_fd "*) continue ;; esac
+    if [ -e "/proc/self/fd/$_tlr_fd" ] || [ -e "/dev/fd/$_tlr_fd" ]; then
+      _tlr_open="$_tlr_open $_tlr_fd"
+    fi
+  done
   _tlr_fd2_open=0
   if [ -e /proc/self/fd/2 ] || [ -e /dev/fd/2 ]; then
     _tlr_fd2_open=1
@@ -8590,6 +8598,34 @@ apply_runner_local() {
   fi
   resolve_local_lane
 }
+# route_model_to_local_seat — `--model X` alone (no runner or auto, no endpoint), X a LOCAL engine in
+# the routing table: take that row's seat (Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R). Auto used to match
+# vendor families only, so a local model fell through to agy, which cannot serve it. The control
+# host and the build host both run this one lookup (lib/routing-table.js local-route); the result is
+# exactly the spelled-out `--runner local --endpoint <name>`, every later check included. A model the
+# table does not list as local, and every explicit --runner/--endpoint, is untouched.
+route_model_to_local_seat() {
+  [ "$MODEL_SUPPLIED" -eq 1 ] && [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_SUPPLIED" -eq 0 ] || return 0
+  [ "${RUNNER:-auto}" = "auto" ] && [ -z "${ENDPOINT:-}" ] && [ "${STRICT_CONTRACT:-0}" -eq 0 ] || return 0
+  local ep="" missing=""
+  # rc 0 + empty = the table was read and the model is not local. Any other rc (unreadable table, a
+  # local row with no endpoint) is no answer at all, and must not read as "not local".
+  if ! ep="$(node "$SELF_DIR/lib/routing-table.js" local-route "$MODEL" 2>/dev/null)"; then
+    missing="$(node "$SELF_DIR/lib/routing-table.js" local-route "$MODEL" 2>&1 >/dev/null | tr -d '[:cntrl:]' | cut -c1-300 || true)"
+    die_precondition "查不出模型 '$MODEL' 該用哪個執行器（${missing:-路由表查詢失敗}）；修好路由表，或明寫 --runner（本機模型再加 --endpoint）後再派，不會改派其他執行器"
+  fi
+  [ -n "$ep" ] || return 0
+  if ! missing="$("$SELF_DIR/resolve-endpoint.sh" "$ep" 2>/dev/null)"; then
+    missing="$(printf '%s' "$missing" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
+    die_precondition "模型 '$MODEL' 在路由表是本機執行器，但端點 '$ep' 在這台不能用（${missing:-端點沒有設定}）；設好端點後明寫 --runner local --endpoint $ep 再派，不會改派其他執行器"
+  fi
+  RUNNER="local"; RUNNER_SUPPLIED=1
+  ENDPOINT="$ep"; ENDPOINT_SUPPLIED=1
+  # The offload payload carries the seat too, so an older build host needs no lookup of its own.
+  OFFLOAD_SUP_RUNNER="local"; OFFLOAD_SUP_ENDPOINT="$ep"
+  printf 'dispatch-hetero: 沒寫執行器，依路由表選 --runner local --endpoint %s（模型 %s）\n' "$ep" "$MODEL" >&2
+}
+route_model_to_local_seat
 if [ "$RUNNER" = "local" ]; then
   apply_runner_local
 fi
@@ -8934,6 +8970,7 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
       [[ "$_ticket_holder" =~ ^[0-9]+$ ]] || _ticket_holder=null
       flock -u "$_ticket_meta_fd"
       exec {_ticket_meta_fd}>&-
+      _ticket_meta_fd=""
       # Early refusal with a resolved id (review r1 item E): hand the relay the ticket ONCE,
       # detached, AFTER both of this process's lock fds are closed — the contender's flock -n
       # probe from the relay MUST succeed, so no held fd may survive into the spawn.
@@ -8946,6 +8983,9 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   printf '%s\n' "$$" > "$_ticket_lock_path"
   flock -u "$_ticket_meta_fd"
   exec {_ticket_meta_fd}>&-
+  # Clear the name with the close: a stale number is reused by bash, and every later
+  # `{ exec {_ticket_meta_fd}>&-; } 2>/dev/null` on it would leave that shell's stderr on /dev/null.
+  _ticket_meta_fd=""
   export AUTOPILOT_TICKET_LOCK_PATH="$_ticket_lock_path"
   # Ownership record for the release helper (_ticket_lock_owned) and the hook's
   # same-round identity: the fd THIS process opened, plus the pid that acquired it.
@@ -12600,6 +12640,24 @@ function pinBase(cmd, forBaseline) {
   return text.replace(BASE_REF_RE, (m, sep) =>
     "--base" + sep + baseSha + (forBaseline && !hasHead ? " --head " + commit : ""));
 }
+// Everything a run says it could not find, each name once, in the order printed. The shell's own
+// words count only on rc 127, its code for it; a runner's explicit missing-dependency line counts on
+// any rc. Which one ended the run is not judged: an ignored probe or a redirection reads the same.
+function missingPrograms(text, rc) {
+  const shapes = [/\bmissing-dependency:\s*([\w.+-]+)\s+(?:is )?not (?:installed|found)/g];
+  if (rc === 127) {
+    shapes.push(
+      /(?:^|:[ \t]*)([\w.+\/-]+|[^\n:]*\/[^\n:]*): (?:command )?not found\s*$/gm,
+      /\benv: ['‘"]?([^\n:'’"]+)['’"]?: No such file or directory/g,
+      // bash run on a path: "bash: line 1: /opt/ci/bin/bats: No such file or directory"
+      /: line \d+: ([^\n:]*\/[^\n:]*): No such file or directory\s*$/gm,
+    );
+  }
+  const found = shapes.flatMap((re) => [...text.matchAll(re)]).sort((a, b) => a.index - b.index);
+  return [...new Set(found.map((m) => m[1].trim()))];
+}
+const missingLabel = (names) => names.slice(0, 5).join("、") + (names.length > 5 ? `（還有 ${names.length - 5} 個）` : "");
+const missingSeen = new Set();
 function compareOnBase(cmd, tipResult, tipRc) {
   const cwd = ensureBaseWt();
   if (!cwd) return refusedBaseline(tipResult, "base worktree unavailable");
@@ -12643,6 +12701,9 @@ function compareOnBase(cmd, tipResult, tipRc) {
   const baseSum = summaryStats(baseText);
   if (tipSum.lines < baseSum.lines) unnamed.push("summary lines fewer");
   if (tipSum.failed > baseSum.failed) unnamed.push("summary failed up");
+  const missingTip = tipReds.length === 0 && baseReds.length === 0 && baseRc === tipRc ? missingPrograms(tipText, tipRc) : [];
+  const missing = missingTip.length > 0 && JSON.stringify(missingPrograms(baseText, baseRc).sort()) === JSON.stringify([...missingTip].sort()) ? missingLabel(missingTip) : "";
+  if (missing) for (const name of missingTip) missingSeen.add(name);
   const accepted = tipReds.length > 0 && baseRc === tipRc && newReds.length === 0 && unnamed.length === 0;
   return {
     base: baseSha,
@@ -12653,6 +12714,7 @@ function compareOnBase(cmd, tipResult, tipRc) {
     accepted,
     unnamed,
     ...(accepted ? { note: `基線原本 ${baseReds.length} 紅` } : {}),
+    ...(missing ? { missing_program: missing } : {}),
   };
 }
 const commands = [];
@@ -12780,6 +12842,12 @@ const status = anyFail ? "fail" : (anyTimeout ? "timeout" : "pass");
 const code = status === "pass" ? 0 : (status === "timeout" ? 2 : 1);
 const payload = { status, commit, source, commands };
 if (verifyTail) payload.verify_tail = verifyTail;
+// Every red command could not start for want of a program, on the base just as on the tip: name it.
+// The status stays fail — nothing was verified.
+const redRows = commands.filter((c) => c.rc !== 0 && !(c.baseline && c.baseline.accepted === true));
+if (status === "fail" && redRows.length > 0 && redRows.every((c) => c.baseline && c.baseline.missing_program)) {
+  payload.missing_program = missingLabel([...missingSeen]);
+}
 emit(payload, code);
 NODE
 )" || tip_verify_rc=$?
@@ -13207,8 +13275,8 @@ process.stdin.on("end", () => {
 }
 # One stderr line naming the wait; the wait itself polls `fleet task show`.
 offload_wait_seconds_bound() {
-  # Contract wall when known, else the wall timeout + a 300s courier grace, so an
-  # executor that legitimately runs to its wall still gets its artifact through.
+  # Contract wall when known, else the wall timeout + a 300s courier grace + the remote's tip
+  # verification, so an executor that legitimately runs to its wall still gets its artifact through.
   local secs
   if [ -n "${CONTRACT_FILE:-}" ] && [ -r "${CONTRACT_FILE:-}" ]; then
     secs="$(extract_file_json_value "$CONTRACT_FILE" "budget.wall_seconds" 2>/dev/null || true)"
@@ -13216,7 +13284,12 @@ offload_wait_seconds_bound() {
   else
     secs="$(normalize_timeout_seconds "${TIMEOUT:-9m}" 2>/dev/null || true)"
     [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs="540"
-    secs=$((secs + 300))
+    # The build host re-runs the acceptance commands after the engine stops, on the tip and, when
+    # that is red, on the base: each up to its own verify timeout. Without that share the ctl gave up
+    # at wall+300 while the remote was still verifying, and a good commit was never fetched back.
+    # The payload carries no --verify-timeout, so the remote always runs on the DEFAULT; this
+    # host's own value says nothing about it.
+    secs=$((secs + 300 + 2 * VERIFY_TIMEOUT_DEFAULT))
   fi
   printf '%s' "$secs"
 }
@@ -14400,6 +14473,10 @@ console.log("ok");
     # control codes must not be able to repaint or mask this line.
     _remote_reason="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=d.error;process.stdout.write(e==null?"":String(e).split("\n")[0].trim().slice(0,300))}catch{}' "$result_file" 2>/dev/null | tr -d '[:cntrl:]' || true)"
     printf 'dispatch-hetero: offload: 遠端結果 %s（單 %s）：%s\n' "$receipt_status" "$task_id" "${_remote_reason:-（遠端沒有給原因）}" >&2
+    # Unverified work the remote kept: say which commit and where. It travels in its own field,
+    # never in commit/branch, so nothing here can fetch, sync or merge it.
+    _remote_kept="$(node -e 'try{const k=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).kept_result;if(k&&/^[0-9a-f]{40,64}$/.test(k.commit)){const v=(x)=>typeof x==="string"&&x?x.slice(0,300):"（未知）";process.stdout.write("提交 "+k.commit+"（分支 "+v(k.branch)+"）留在 "+v(k.host)+"："+v(k.worktree||k.repo))}}catch{}' "$result_file" 2>/dev/null | tr -d '[:cntrl:]' || true)"
+    [ -z "$_remote_kept" ] || printf 'dispatch-hetero: offload: 成果沒有帶回、也不算完成：%s\n' "$_remote_kept" >&2
   fi
 
   # --- repository synchronization, AFTER the artifact + run-ID validation ---
@@ -20557,6 +20634,8 @@ classify_outcome() {
           OUTCOME_STATUS="verify_failed"
           OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
           OUTCOME_ERR="tip verification failed at $HEAD_SHA; commit kept for inspection; worktree kept"
+          _tv_missing="$(node -e 'try{const m=JSON.parse(process.argv[1]).missing_program;if(typeof m==="string")process.stdout.write(m)}catch{}' "${TIP_VERIFY_RESULT_JSON:-}" 2>/dev/null || true)"
+          [ -z "$_tv_missing" ] || OUTCOME_ERR="核對指令回報找不到：${_tv_missing}；底版和新提交都跑不起來，$HEAD_SHA 還沒有驗過; commit kept for inspection; worktree kept"
           OUTCOME_EXIT=3
         fi
       fi
@@ -20669,6 +20748,20 @@ classify_outcome() {
       if _is_engine_unavailable "$CLASSIFIED_ERROR"; then
         OUTCOME_STATUS="engine_unavailable"
         OUTCOME_ERR="engine unavailable ($CLASSIFIED_ERROR): worker exited non-zero (agent exit $AGENT_EXIT); worktree kept"
+      else
+        # The CLI rejected its own arguments: its FIRST output line is the refusal, so no model ever
+        # ran and there is no question to answer. Later lines never count — a worker may quote one.
+        # Colour codes go first, as whole sequences: dropping only ESC would leave "[31m" in the line.
+        # Then the CR of a CRLF, or a line of nothing but codes would not read as blank.
+        _ansi_esc=$'\033' _ansi_bel=$'\007' _ansi_cr=$'\015'
+        _startup_err="$(LC_ALL=C sed -e "s/${_ansi_esc}\[[0-?]*[ -\/]*[@-~]//g" -e "s/${_ansi_esc}\][^${_ansi_bel}${_ansi_esc}]*${_ansi_bel}//g" \
+            -e "s/${_ansi_esc}\][^${_ansi_bel}${_ansi_esc}]*${_ansi_esc}\\\\//g" -e "s/${_ansi_cr}\$//" "${LOG:-/dev/null}" 2>/dev/null \
+          | awk 'NF && $0 !~ /^\[dispatch-hetero:/ { print; exit }' | tr -d '[:cntrl:]' \
+          | grep -E '^error: (invalid model selection|unexpected argument|unrecognized (option|argument)|unknown (option|argument)|invalid value )' | cut -c1-300 || true)"
+        if [ -n "$_startup_err" ]; then
+          OUTCOME_STATUS="failure"
+          OUTCOME_ERR="$_startup_err"
+        fi
       fi
     fi
   fi
@@ -21066,6 +21159,7 @@ detached_main() {
     printf '%s\n' "$$" > "$AUTOPILOT_TICKET_LOCK_PATH"
     flock -u "$_ticket_meta_fd"
     exec {_ticket_meta_fd}>&-
+    _ticket_meta_fd=""
     # The child rewrote the holder metadata to its own $$: record it as the family pid
     # so the closeout's identity block can match a lane_busy against a pid THIS
     # attempt established, not one read out of the file (MUST-FIX

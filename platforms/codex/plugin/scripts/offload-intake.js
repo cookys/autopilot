@@ -580,8 +580,8 @@ function railArgs(f, promptFile) {
 // gate uses), a holder that is someone else (the refusal is wanted), or a payload
 // without a usable 26-char task id (nothing to compare) all leave the child env with
 // NO AUTOPILOT_REFILL_CHILD (an inherited value cannot leak across
-// run_ids/dispatches). Apart from that marker the child env is inherited verbatim;
-// no other variable is added or changed.
+// run_ids/dispatches). Apart from that marker and AUTOPILOT_FLEET_TASK (the payload's own
+// ticket, set where the rail is started) the child env is inherited verbatim.
 
 // The courier segment of a fleet address: `namespace/courier/member` (the two-segment
 // `courier/member` form too) — the courier is the host identity a fleet lock holder
@@ -695,6 +695,17 @@ function syntheticResult(f, railRc, stdoutTail) {
   };
 }
 
+// The adapter's own part of the task ends when the answer is on it: report the task back to its
+// requester (assignee close = result_reported, never done). Without this every offload child stayed
+// `running` for good, committed or not. Runs AFTER the receipt pair, so the ctl has already got what
+// it waits for; a refused close is a warning and changes neither the relay nor its exit code.
+function reportTaskBack(taskId, note) {
+  const r = fleet(['task', 'close', taskId, '--note', note], 60000);
+  if (r.error || r.rc !== 0) {
+    process.stderr.write(`offload-intake: warn: fleet task close failed (rc=${r.error ? 'spawn' : r.rc}): ${firstLine(r.err || r.out)}; the task stays open\n`);
+  }
+}
+
 function failPostRail(taskId, why) {
   FAILED = true;
   POST_RAIL_ERROR = why;
@@ -711,6 +722,13 @@ let POST_RAIL_ERROR = '';
 //   branch, commit -> null (a non-committed result never carries either)
 //   runner, model  -> the rail's value when a non-empty string, else the payload's,
 //                     else "unknown"
+//   kept_result    -> only when the rail DID leave a commit (verify_failed and the like):
+//                     { commit, branch, host, worktree, repo } — which commit, and where on
+//                     this host it stays. commit/branch themselves stay null, so a ctl of
+//                     either age still reads "not committed" and can neither fetch nor merge
+//                     it; an older ctl ignores the extra field. The candidate bundle is NOT
+//                     shipped for it: unverified objects would have to live somewhere in the
+//                     ctl's repo, and the sha plus the host path already recover the work.
 //   base           -> the rail's value when a string, else the payload's base
 //   files_changed / insertions / deletions -> the rail's number, else 0
 //   run_id         -> the rail's value when a non-empty string, else the payload's
@@ -732,6 +750,15 @@ function normalizeNonCommittedResult(doc, f) {
   out.branch = null;
   out.commit = null;
   const nonEmpty = (v) => (typeof v === 'string' && v.trim() ? v : null);
+  if (typeof doc.commit === 'string' && /^[0-9a-f]{40,64}$/.test(doc.commit)) {
+    out.kept_result = {
+      commit: doc.commit,
+      branch: nonEmpty(doc.branch) || nonEmpty(f.branch),
+      host: os.hostname(),
+      worktree: nonEmpty(doc.worktree),
+      repo: nonEmpty(f.repoRoot),
+    };
+  }
   out.runner = nonEmpty(doc.runner) || nonEmpty(f.runner) || 'unknown';
   out.model = nonEmpty(doc.model) || nonEmpty(f.model) || 'unknown';
   out.base = typeof doc.base === 'string' ? doc.base : f.base;
@@ -1053,6 +1080,7 @@ function mainGate(taskId, p) {
     cleanup();
     process.exit(1);
   }
+  reportTaskBack(taskId, `offload-intake: gate rc=${g.rc}`);
   process.stdout.write(`offload-intake: task ${taskId} gate rc=${g.rc} commit=${f.commit}\n`);
   cleanup();
   process.exit(0);
@@ -1098,6 +1126,7 @@ function main() {
   // 2) repo binding — the payload's repo must already be a known clone here
   const repo = resolveRepoRoot();
   if (!repo.ok) decline(taskId, f.runId, repo.reason);
+  f.repoRoot = repo.root;
   const known = checkRepoKnown(repo.root, f);
   if (!known.ok) decline(taskId, f.runId, known.reason);
 
@@ -1130,6 +1159,11 @@ function main() {
     process.stderr.write(`offload-intake: digest lock digest:${p.task} is held by the sender's courier; starting the rail as a refill child (AUTOPILOT_REFILL_CHILD=1)\n`);
     railEnv.AUTOPILOT_REFILL_CHILD = '1';
   }
+  // The sender's ticket. When only its flags named it, the brief does not, and the build host used to
+  // run with no ticket at all: no Fleet-Task trailer on the commit, no per-ticket lock. By env, not
+  // --fleet-task: the flag re-runs the already-merged refusal the sender has decided on already
+  // (its --allow-merged does not travel).
+  if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(f.task || '')) railEnv.AUTOPILOT_FLEET_TASK = f.task;
   const rail = run(DISPATCH_BIN, railArgs(f, promptFile), {
     cwd: repo.root,
     env: railEnv,
@@ -1188,6 +1222,7 @@ function main() {
     cleanup();
     process.exit(1);
   }
+  reportTaskBack(taskId, `offload-intake: 已回報 ${published}`);
   process.stdout.write(`offload-intake: task ${taskId} relayed status=${published} sha=see-receipt ref=${ref}\n`);
   cleanup();
   process.exit(0);

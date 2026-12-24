@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 控制主機派出的本機模型派工修通（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）：`dispatch-hetero.sh` 只帶 `--model`、模型在路由表是本機引擎時，直接選該列的 `--runner local --endpoint`，端點不能用、該列沒有端點或路由表讀不出來都拒絕派工，不再落到 agy。底版和新提交回報缺少的項目相同時，錯誤寫「核對指令回報找不到：A、B」（最多列 5 個，不判斷哪個是主因），狀態仍是 `verify_failed`。引擎第一行就拒絕自己的參數時記 `failure` 並帶原文，不再是 `question_suspected`。收尾不再誤判過期的 fd 編號（`2: Bad file descriptor`）。控制主機的等待上限加上建置端預設的兩輪驗證時間，不看自己的 `--verify-timeout`（不會傳過去）。`offload-intake.js` 對沒過核對的提交另帶 `kept_result`（提交、分支、主機、路徑；`commit`、`branch` 仍是 null），把派單方的單號交給派工，回報後收掉子單。
 - grok 邊界紀錄邊寫邊精簡並設上限，背景派工結束會刪掉（Fleet-Task 01MAKYB4TMTV3W1E6EQFZS6BN2，no version bump）：`scripts/lib/grok-boundary-compact.js` 在工人跑的時候把判讀用得到的行接到 `.part` 並還掉讀過的空間；精簡後超過 200 MB，或原檔占用到 1 GB 仍壓不下來，就標記超過上限。正常結束由父行程的 `cleanup()` 或背景子行程的 EXIT trap 刪掉紀錄；被強制結束留下的目前沒有人自動刪，會留在原處。判讀規則不變。主目錄有變但紀錄超過上限或精簡失敗時退件並寫明原因。
 - 隔離執行工具（`isolated-run.sh`）：保存輸入用的檔案代號 9 不再漏給被測程式。
 - 審查與代寫的派工登記活行程時帶上單號（Fleet-Task 01MAM0R0VPY0HVC4S2QRNDB1TK，no version bump）：`dispatch-review.sh` 與 `dispatch-author.sh` 呼叫 `agent_event_emit_init` 時帶第四個參數，解析順序 `--fleet-task` → 環境變數（`AUTOPILOT_FLEET_TASK`、`AUTOPILOT_UPSTREAM_TASK_ID`）→ 任務書或規格檔的 `Fleet-Task` 那一行 → cwd 頭提交的 trailer，解析共用 `scripts/lib/fleet-task-ref.js` 的 `resolve-parent`／`find-in-file`（新 helper `agent_event_resolve_task_id` 在 `scripts/lib/agent-event-emit.sh`）；格式不合法視同沒有。三支派工腳本（hetero、review、author）都沒有單號時照常派工，標準錯誤印一行含「沒綁單」的提示，行為、結束碼與其他行程不變。測試：`hooks/tests/dispatch-carries-task.test.js`。

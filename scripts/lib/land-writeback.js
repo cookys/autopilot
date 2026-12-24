@@ -11,9 +11,9 @@
 //   3. when kind=close and the merge was pushed, one `fleet task result <task> done`
 //      hand-in after a successful comment (never when --not-pushed), and only
 //      when every file the merge commit changes against its first parent is a
-//      test or a doc. Product code, including a product path the merge commit
-//      itself adds, edits, or deletes (renames count as a delete plus an add),
-//      or a change list that cannot be read, does not hand in; a comment says
+//      test or a doc according to stage-event's shared classifier, with no prior
+//      merge for this ticket. Product paths, either side of a rename, or an
+//      unreadable classification do not hand in; a comment says
 //      有產品碼，等上線. An explicit kind=close (CLI or env) uses the same gate.
 // Hosts defaults still come from the merged branch (HEAD^1..HEAD^2). The
 // close gate compares the merge commit with its first parent, never the
@@ -201,26 +201,20 @@ function commentsSuppressed() {
   return process.env.AUTOPILOT_TICKET_RUN_NO_COMMENT === '1';
 }
 
-// The merge commit's change list against its first parent (merge^1 vs the
-// merge commit). --no-renames keeps a rename as a delete plus an add, so a
-// deleted product path counts. ok:false means the list is missing, empty, or
-// not entirely tests and docs — hand-in must not fire. ticket-run's close
-// judgment (close_merged_ticket) reuses THIS function as its test/docs-only
-// gate for a merged run: a merge it answers true for may auto-close, anything
-// else — product code, an unreadable list, a merge that is not this run's own
-// — must not. There is no second copy of the test/docs judgment.
-function closeChangeListAllows(git, merge) {
-  if (typeof git !== 'function') return false;
-  const listed = git(['diff', '--name-only', '--no-renames', `${merge}^1`, merge]);
-  if (!listed || listed.status !== 0) return false;
-  const files = String(listed.stdout || '').split('\n').map((line) => line.trim()).filter(Boolean);
-  if (files.length === 0) return false;
-  return files.every((file) => landFields.isTestOrDocsFile(file));
-}
-
-function handInClose(taskId, merge, target, checks, git) {
+// The shared classifier validates both merge parents, changed paths and prior ticket history.
+// Run it with a clean Git environment and a deadline; uncertainty always withholds hand-in.
+function handInClose(taskId, merge, target, checks, git, repo) {
   try {
-    if (!closeChangeListAllows(git, merge)) {
+    const env = { ...process.env };
+    delete env.GIT_DIR; delete env.GIT_WORK_TREE; delete env.GIT_INDEX_FILE;
+    const parent = spawnSync('git', ['-C', String(repo || ''), 'rev-parse', '--verify', `${merge}^2`], {
+      encoding: 'utf8', timeout: 15000, env,
+    });
+    const classified = parent.status === 0 && parent.stdout.trim() && spawnSync(process.execPath, ['-e',
+      'const [lib, repo, merge, head, task] = process.argv.slice(1); process.stdout.write(require(lib).mergedWaitSkipReason(repo, merge, head, task));',
+      path.join(__dirname, 'stage-event.js'), String(repo || ''), merge, parent.stdout.trim(), taskId,
+    ], { encoding: 'utf8', timeout: 60000, env });
+    if (!classified || classified.status !== 0 || classified.stdout !== 'no_product_files') {
       if (commentsSuppressed()) return { ok: true, withheld: true };
       const note = writeTaskComment(taskId, '有產品碼，等上線');
       if (!note.ok) return { ok: false, error: note.error || 'product comment failed' };
@@ -444,7 +438,7 @@ function writebackMergeResult(opts, git, { merge, cleanup, target, checks }) {
   const fleetResult = writeTaskComment(taskId, commentLine);
   const outcome = { writeback: fleetResult.ok ? 'ok' : 'spooled' };
   if (fleetResult.ok && fields.kind === 'close' && !opts.notPushed && !opts.backfill) {
-    const handin = handInClose(taskId, merge, target, checks, git);
+    const handin = handInClose(taskId, merge, target, checks, git, opts.repo);
     if (!handin.ok) outcome.handin = 'failed';
   }
   return outcome;
@@ -501,7 +495,6 @@ module.exports = {
   appendLandRecord,
   hasLandRecord,
   handInClose,
-  closeChangeListAllows,
   writeTaskComment,
   seatAddress,
   readDoneWhen,

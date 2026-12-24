@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 自動結單與合併交件共用 stage-event 分類：外掛載入的 Markdown、改名兩端的產品檔、同單先前合併及無法判定的情況都不自動結單；純測試合併仍可結單（Fleet-Task 01MAGJMWGWVZ4K6PTYV9JBMV39）。
 - 合併後只留下 [land] 紀錄，不再新增版本等待；產品碼合併仍保留單等待後續處理。
 - 舊做法附件僅提供給允許的引擎；超過 16,384 位元組（中文約 5,400 字）或含金鑰時整段不附（Fleet-Task 01MAMCNKVWJDNB2WNNX7Q6XH8S，no version bump）。
 - 整串 hook 檢查中途中斷會留一筆紀錄（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：鏈的行程被殺、記憶體用光或當掉時，`gate-events.jsonl` 多一筆 `result: chain_abort`，記時間、席位、工具名、結束碼或訊號、停在哪支檢查；正常結束與正常擋下不多記，判定不變。

@@ -192,11 +192,17 @@ git init -q --bare "$EMPTY_REPO"
 MERGE="$(git -C "$WORK" rev-parse develop)"
 HEAD_SHA_TEST="$(git -C "$WORK" rev-parse "${MERGE}^2")"
 CLASSIFIER="$TEST_TMP/close-classifier.js"
-awk '/Classify only this run/{seen=1; next} seen && /const \{ spawnSync \}/{copy=1} copy {print} copy && /process.exit\(require\(lib\)/{exit}' "$SCRIPT" > "$CLASSIFIER"
-GIT_DIR="$EMPTY_REPO" GIT_WORK_TREE="$TEST_TMP" GIT_INDEX_FILE="$TEST_TMP/foreign-index" node -e "$(cat "$CLASSIFIER")" "$REPO_ROOT/scripts/lib/land-writeback.js" "$WORK" "$MERGE" "$HEAD_SHA_TEST"
+awk '/Classify only this run/{seen=1; next} seen && /const \{ spawnSync \}/{copy=1} copy {print} copy && /process.exit\(result.status/{exit}' "$SCRIPT" > "$CLASSIFIER"
+GIT_DIR="$EMPTY_REPO" GIT_WORK_TREE="$TEST_TMP" GIT_INDEX_FILE="$TEST_TMP/foreign-index" node -e "$(cat "$CLASSIFIER")" "$REPO_ROOT/scripts/lib/stage-event.js" "$WORK" "$MERGE" "$HEAD_SHA_TEST" "$FLEET_ID"
 assert_eq "0" "$?" "foreign git environment: test-only merge classifies as closable"
+# A probe checks what the classifier process receives, independently of its own Git cleanup.
+cat > "$TEST_TMP/env-probe.js" <<'EOF'
+exports.mergedWaitSkipReason = () => process.env.GIT_DIR || process.env.GIT_WORK_TREE || process.env.GIT_INDEX_FILE ? '' : 'no_product_files';
+EOF
+GIT_DIR="$EMPTY_REPO" GIT_WORK_TREE="$TEST_TMP" GIT_INDEX_FILE="$TEST_TMP/foreign-index" node -e "$(cat "$CLASSIFIER")" "$TEST_TMP/env-probe.js" "$WORK" "$MERGE" "$HEAD_SHA_TEST" "$FLEET_ID"
+assert_eq "0" "$?" "foreign git environment: classifier receives clean environment"
 sed '/delete env.GIT_DIR;/d' "$CLASSIFIER" > "$TEST_TMP/close-classifier-mutant.js"
-GIT_DIR="$EMPTY_REPO" node -e "$(cat "$TEST_TMP/close-classifier-mutant.js")" "$REPO_ROOT/scripts/lib/land-writeback.js" "$WORK" "$MERGE" "$HEAD_SHA_TEST"
+GIT_DIR="$EMPTY_REPO" node -e "$(cat "$TEST_TMP/close-classifier-mutant.js")" "$TEST_TMP/env-probe.js" "$WORK" "$MERGE" "$HEAD_SHA_TEST" "$FLEET_ID"
 assert_neq "0" "$?" "foreign git environment negative control: inherited GIT_DIR fails classification"
 
 # ---- 2. docsonly: a pure docs merge behaves the same ---------------------------------------
@@ -237,7 +243,7 @@ mkdir -p "$GATE_BIN"
 cat > "$GATE_BIN/git" <<'EOF'
 #!/usr/bin/env bash
 case " $* " in
-  *" diff --name-only --no-renames "*) printf '%s\n' invoked >> "$GATE_HITS"; exit 1 ;;
+  *" diff --raw --no-abbrev "*) printf '%s\n' invoked >> "$GATE_HITS"; exit 1 ;;
 esac
 exec "$REAL_GIT" "$@"
 EOF
@@ -337,6 +343,26 @@ assert_eq "0" "$TICKET_RC" "later-docs: the rerun exits 0"
 assert_eq "merged" "$(state_field "$STATE" terminal)" "later-docs: the rerun's terminal is merged"
 assert_eq "0" "$(log_index "task result $FLEET_ID done")" "later-docs: nothing closed the ticket"
 
+# A prior product merge for this same ticket prevents a later test-only auto-close.
+case_env priormerge
+merged_fixture priormerge
+git -C "$WORK" checkout -q -b prior-product develop
+printf 'product from earlier merge\n' > "$WORK/prior-product.txt"
+git -C "$WORK" add prior-product.txt
+git -C "$WORK" commit -qm 'prior product change'
+git -C "$WORK" checkout -q develop
+git -C "$WORK" merge -q --no-ff prior-product -m "prior merge Fleet-Task: $FLEET_ID"
+git -C "$WORK" push -q origin develop
+git -C "$WORK" checkout -q feat/ticket
+git -C "$WORK" reset -q --hard develop
+impl_files 'hooks/tests/prior-merge.test.sh|echo ok'
+STATE="$TEST_TMP/state-priormerge.json"
+FAKE_FLEET_MODE=allow run_ticket "$WORK" "$STATE"
+assert_eq "0" "$TICKET_RC" "prior-merge: merged run exits 0"
+assert_eq "merged" "$(state_field "$STATE" terminal)" "prior-merge: terminal merged"
+assert_eq "0" "$(log_index "task result $FLEET_ID done")" "prior-merge: nothing closed the ticket"
+assert_eq "withheld" "$(outbox_field "$STATE" "o => o.close")" "prior-merge: close withheld"
+
 # ---- 11. skill_md_only (obsocl-1224): a plugin-loaded SKILL.md is a PRODUCT change ---------
 case_env skillmd
 merged_fixture skillmd
@@ -416,11 +442,17 @@ assert_eq "withheld" "$(outbox_field "$STATE" "o => o.close")" "second-parent: t
 NCSP_DIR="$TEST_TMP/nc-secondparent"
 mkdir -p "$NCSP_DIR/scripts"
 for __e in "$REPO_ROOT"/scripts/*; do
-  case "$(basename "$__e")" in ticket-run.sh) continue ;; esac
+  case "$(basename "$__e")" in ticket-run.sh|lib) continue ;; esac
   ln -sfn "$__e" "$NCSP_DIR/scripts/$(basename "$__e")"
 done
-sed_mutant "$REPO_ROOT/scripts/ticket-run.sh" "$NCSP_DIR/scripts/ticket-run.sh" \
-  's/parent.status !== 0 || parent.stdout.trim() !== head/parent.status !== 0/'
+mkdir -p "$NCSP_DIR/scripts/lib"
+for __e in "$REPO_ROOT"/scripts/lib/*; do
+  case "$(basename "$__e")" in stage-event.js) continue ;; esac
+  ln -sfn "$__e" "$NCSP_DIR/scripts/lib/$(basename "$__e")"
+done
+cp "$REPO_ROOT/scripts/ticket-run.sh" "$NCSP_DIR/scripts/ticket-run.sh"
+sed_mutant "$REPO_ROOT/scripts/lib/stage-event.js" "$NCSP_DIR/scripts/lib/stage-event.js" \
+  's/ !== head) return/ === "invalid") return/'
 ORIG_SCRIPT="$SCRIPT"
 SCRIPT="$NCSP_DIR/scripts/ticket-run.sh"
 case_env ncsecondparent

@@ -2012,9 +2012,8 @@ CLOSE_GAP_JSON=""
 # written or queued): the close is withheld and release-handin.js hands the ticket in after
 # the rollout readback. Set by emit_merged_stage_event.
 RELEASE_WAIT_PARKED=0
-# obsnorel-1224: the merged stage event deliberately wrote NO release wait because every
-# changed file of the merge is test/docs (reason: no_product_files). The close then fires as
-# for a ticket with no online need; the reason rides the result file (write_state).
+# Legacy result field: the merged stage event no longer sets a release-wait skip reason.
+# Auto-close independently uses stage-event's shared merge classifier below.
 RELEASE_WAIT_SKIPPED=""
 # obswait-1224: 1 = the merged stage event did NOT write the release wait (a failed or
 # refused write, a timeout, a missing stage-event script, an unknown skip): the close is
@@ -2072,15 +2071,16 @@ close_merged_ticket() { # — called with the terminal; fires only on a merged, 
   # Classify only this run's merge, using the same gate as land writeback.
   if ! node -e '
     const { spawnSync } = require("child_process");
-    const [lib, repo, merge, head] = process.argv.slice(1);
-    if (!merge || !head) process.exit(1);
+    const [lib, repo, merge, head, task] = process.argv.slice(1);
+    if (!merge || !head || !task) process.exit(1);
     const env = { ...process.env };
     delete env.GIT_DIR; delete env.GIT_WORK_TREE; delete env.GIT_INDEX_FILE;
-    const git = args => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", timeout: 15000, env });
-    const parent = git(["rev-parse", "--verify", `${merge}^2`]);
-    if (parent.status !== 0 || parent.stdout.trim() !== head) process.exit(1);
-    process.exit(require(lib).closeChangeListAllows(git, merge) ? 0 : 1);
-  ' "$SELF_DIR/lib/land-writeback.js" "$REPO_ROOT" "${MERGE_SHA:-}" "${HEAD_SHA:-}"; then
+    const result = spawnSync(process.execPath, ["-e", `
+      const [lib, repo, merge, head, task] = process.argv.slice(1);
+      process.stdout.write(require(lib).mergedWaitSkipReason(repo, merge, head, task));
+    `, lib, repo, merge, head, task], { encoding: "utf8", timeout: 60000, env });
+    process.exit(result.status === 0 && result.stdout === "no_product_files" ? 0 : 1);
+  ' "$SELF_DIR/lib/stage-event.js" "$REPO_ROOT" "${MERGE_SHA:-}" "${HEAD_SHA:-}" "$FLEET_TASK"; then
     CLOSE_STATE="withheld"
     echo "ticket-run: 合併包含產品碼或無法判定變更，單未結（task $FLEET_TASK）" >&2
     return 0

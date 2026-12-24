@@ -125,10 +125,8 @@ function priorMergeMentionsTicket(repoRoot, sha, ticketId) {
 // new-mechanism-gate.js's changedFiles/isProductPath — the same list the M6 gate judges, never
 // a second copy, extended only by isProductishPath above. Fail-safe: a git failure, an empty
 // file list, a classifier error or a timeout answers ''.
-// Kept as the exported classifier of "is this run's own merge test/docs-only" (stage-event's
-// own test suite exercises it); emitStage no longer calls it — the merged stage event writes
-// only the [stage:merged] line, and ticket-run's close judgment decides the close from
-// land-writeback's own test/docs gate (scripts/lib/land-writeback.js closeChangeListAllows).
+// Shared by ticket-run and land-writeback for the auto-close decision; emitStage only
+// writes the [stage:merged] line and does not make that decision.
 // obsfold-1224 (M3): `ticketId` — when this ticket's full ancestor history already carries
 // an earlier merge, the answer is '' no matter how test-only THIS merge is; a lookup failure
 // answers '' too.

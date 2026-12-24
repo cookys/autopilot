@@ -1,0 +1,97 @@
+{
+  "plan": "autopilot:project/plans/2026-12-24-obseatsq10-1224.md@02dc9075489e94eaeb7e40c647780a771fe4fa85#obseatsq10-1224",
+  "plan_base_sha": "02dc9075489e94eaeb7e40c647780a771fe4fa85",
+  "trio_artifact": "trio-obseatsq10-1224.json",
+  "pm_ruling": "01MAJK2YQE080BPGXBASAVP4QT",
+  "note": "PM ruling 01MAJK2YQE080BPGXBASAVP4QT: one single-seat SHIP-AS-IS review (of e2b8f2913e5ee1c88d0ec6d2f4dfd8be3b8aa355) counts as implements.",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.3-astra",
+    "verdict": "implements",
+    "mechanism_id": "obseatsq10-1224",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "e2b8f2913e5ee1c88d0ec6d2f4dfd8be3b8aa355",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.3-astra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "🔵 [gap-trailing-newline] REVOKED: 計數程式使用 process.stdout.write(String(j.close_gap.length))，不附加換行。現有執行路徑無法產生尾隨換行的零。\nclass: gap-trailing-newline\nclass_sites: [\"scripts/ticket-run.sh:2227\"]\n🔵 [gap-exact-zero] REVOKED: 經 Array.isArray 驗證後，陣列長度轉為十進位字串不會帶前導零。現有執行路徑無法產生 00。\nclass: gap-exact-zero\nclass_sites: [\"scripts/ticket-run.sh:2242\"]",
+      "findings_list": [
+        "🔵 [gap-trailing-newline] REVOKED: 計數程式使用 process.stdout.write(String(j.close_gap.length))，不附加換行。現有執行路徑無法產生尾隨換行的零。\nclass: gap-trailing-newline\nclass_sites: [\"scripts/ticket-run.sh:2227\"]",
+        "🔵 [gap-exact-zero] REVOKED: 經 Array.isArray 驗證後，陣列長度轉為十進位字串不會帶前導零。現有執行路徑無法產生 00。\nclass: gap-exact-zero\nclass_sites: [\"scripts/ticket-run.sh:2242\"]"
+      ],
+      "no_finding_proof": "checked=ticket-run.sh 合併收尾的位置參數順序,stage-event.js 與缺項計數檢查; evidence=呼叫端與解構順序一致,合併分類核對第二父提交與 reviewed head,case 能攔截空字串及包含換行與 warning 的計數並走缺項檢查沒跑成的留言路徑.本次僅靜態審查 diff,未執行測試; conclusion=作者對兩項舊意見的反駁成立,指定範圍內未發現此次差異造成且具有實際觸發路徑的必修問題",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot--claude/dispatch-review-log-ql7Wyv",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "f938c15b015d4b50293a00e1d3b0ca47a7d0c59c449d203a34130ab4da3c7953",
+      "head_sha": "e2b8f2913e5ee1c88d0ec6d2f4dfd8be3b8aa355",
+      "read_sha": "e2b8f2913e5ee1c88d0ec6d2f4dfd8be3b8aa355"
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/attach-receipt.js",
+      "mode": "100644",
+      "before": "b34a48a3035db584a1df03c9298a0179149e89c7",
+      "after": "a8fe3bcaf56c4579f752a0df706193ca13055a21"
+    },
+    {
+      "path": "scripts/dispatch-ticket.sh",
+      "mode": "100755",
+      "before": "1a277328d66754f70ef06e8257e4f7e1267d2f9f",
+      "after": "69fe1e66886e3185b8c61428474077a887fa378c"
+    },
+    {
+      "path": "scripts/fleet-outbox-drain.js",
+      "mode": "100644",
+      "before": "78c3f431bb9d12e4b61dde514a6ecda1efaef619",
+      "after": "6fafb774fb82f49a302899f965250dfe9de330fa"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "0a7e246c3a44c0b92f36b1bf4495201a95253080",
+      "after": "e769104cbf4497c3d45e8a9cd18fcbbae0de98b8"
+    },
+    {
+      "path": "scripts/lib/fleet-seat-write.js",
+      "mode": "100644",
+      "before": null,
+      "after": "4ae1e8b4ed6563bd627a4692cabe143cc682d735"
+    },
+    {
+      "path": "scripts/lib/fleet-task.js",
+      "mode": "100644",
+      "before": "5f61d5363da800a275b6abc1633fc7a7f93dc196",
+      "after": "983ea442ef251e0141f992a0ded659d30664027c"
+    },
+    {
+      "path": "scripts/lib/fleet-write-outbox.js",
+      "mode": "100644",
+      "before": "3ec75e26ab42421d9155bc09b9a9e12bdf82378c",
+      "after": "4e5cdbf205b4bce3c14b2ca1f53b51022eb268e6"
+    },
+    {
+      "path": "scripts/lib/new-mechanism-gate.js",
+      "mode": "100644",
+      "before": "ed71b4e582ec6a072f9e89bdcb89a64e0bc9d9c8",
+      "after": "5c6cad29c7adaee39a3ac079f369075d8b219aab"
+    },
+    {
+      "path": "scripts/lib/stage-event.js",
+      "mode": "100644",
+      "before": "35d058afc4c5c264081fb5f6e1b51fef1ee7c216",
+      "after": "aa136df390d8d5ff7397f3a85b4f77b8b1acc3a9"
+    },
+    {
+      "path": "scripts/ticket-run.sh",
+      "mode": "100755",
+      "before": "1168028f376beb04b9e5ce9a37dc4a0cb1f4deea",
+      "after": "cb086db16c33926683196f338b7bbbc7da09e134"
+    }
+  ]
+}

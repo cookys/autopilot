@@ -587,7 +587,7 @@ case_assert_switch_local_to_cn_removed() {
   collect c8b
   assert_contains "$(cat "$CAP8B_LOCAL" 2>/dev/null)" "knowledge-lookup" "(8b) the first, local seat received the attachment"
   assert_contains "$(cat "$CAP8B_LOCAL" 2>/dev/null)" "$FAKE_HOST_KT" "(8b) the first, local seat received the lookup output"
-  assert_contains "$(cat "$TEST_TMP/c8b.out" 2>/dev/null)" '"runner":"opencode"' "(8b) the run finished on the China-cloud seat"
+  assert_eq "$(jget "$(last_json "$(cat "$TEST_TMP/c8b.out" 2>/dev/null)")" runner)" "opencode" "(8b) the run finished on the China-cloud seat"
   assert_contains "$(cat "$CAP8B_CN" 2>/dev/null)" "add a file" "(8b) the China-cloud seat was handed the brief"
   assert_not_contains "$(cat "$CAP8B_CN" 2>/dev/null)" "knowledge-lookup" "(8b) the China-cloud seat got no marker"
   assert_not_contains "$(cat "$CAP8B_CN" 2>/dev/null)" "$FAKE_HOST_KT" "(8b) the China-cloud seat got no fake intranet hostname"

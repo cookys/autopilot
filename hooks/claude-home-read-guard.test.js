@@ -2497,7 +2497,6 @@ test('read guard: executed scripts and heredoc file writes stay denied', () => {
     `source ${script}`,
     "bash <<'EOF'\ncat ~/.claude/settings.json\nEOF",
     'cat <<EOF\n$(cat ~/.claude/settings.json)\nEOF',
-    `cat <<'EOF' > ${out}\ncat ~/.claude/settings.json\nEOF`,
     `cat <<'EOF' > ${dir}/run.sh\ncat ~/.claude/settings.json\nEOF\nbash ${dir}/run.sh`,
     `cat <<'EOF' > ${dir}/var.sh\ncat ~/.claude/settings.json\nEOF\nf=${dir}/var.sh; bash $f`,
     `cat <<'EOF' > ${cfg}/out.txt\ncat x\nEOF`,
@@ -2505,6 +2504,8 @@ test('read guard: executed scripts and heredoc file writes stay denied', () => {
     `D=${dir}; D=${cfg}; cat $D/settings.json`,
   ];
   for (const command of commands) denied(call('Bash', { command }));
+  // Quoted here-doc saved only to a .txt file is document text (Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S).
+  allowed(call('Bash', { command: `cat <<'EOF' > ${out}\ncat ~/.claude/settings.json\nEOF` }));
   for (const command of ['bash --rcfile reader.sh -i', 'bash --init-file reader.sh -i', 'bash -i -n reader.sh']) {
     denied(call('Bash', { command }, {}, dir));
   }
@@ -2618,7 +2619,10 @@ test('deny message names the trigger word and hints when only heredoc text trigg
   assert.match(directMsg, /觸發字：/);
   assert.ok(directMsg.includes(`${home}/.claude`), directMsg);
   assert.ok(!directMsg.includes('這段是文字內容的話，請用 Write 工具寫成檔案'), directMsg);
-  const heredoc = call('Bash', { command: "cat > b.md <<'EOF'\n`./tool.sh`\nEOF" });
+  // A quoted here-doc saved only to a .md file is document text, so the script mention in the body is not a read.
+  allowed(call('Bash', { command: "cat > b.md <<'EOF'\n`./tool.sh`\nEOF" }));
+  // The same body still denies, and still names the hint, when the command is not only a document write.
+  const heredoc = call('Bash', { command: "cat > b.md <<'EOF'\n`./tool.sh`\nEOF\ntrue" });
   denied(heredoc);
   const heredocMsg = heredoc.hookSpecificOutput.permissionDecisionReason;
   assert.match(heredocMsg, /觸發字：/);
@@ -2675,8 +2679,9 @@ test('deny message omits hint for heredoc file writes over 16384 chars', () => {
   const script = path.join(cwd, 'tool.sh');
   fs.writeFileSync(script, `#!/bin/sh\ngrep -r x ${home}/.claude\n`, { mode: 0o755 });
   const filler = Array.from({ length: 1200 }, (_, i) => `filler line ${i} xxxxxxxxxxxxxxxxxxxx`).join('\n');
-  const command = `cat > b.md <<'EOF'\n\`./tool.sh\`\n${filler}\nEOF`;
+  const command = `cat > b.md <<'EOF'\n\`./tool.sh\`\n${filler}\nEOF\ntrue`;
   assert.ok(command.length > 16384);
+  allowed(call('Bash', { command: `cat > b.md <<'EOF'\n\`./tool.sh\`\n${filler}\nEOF` }));
   const res = call('Bash', { command });
   denied(res);
   const msg = res.hookSpecificOutput.permissionDecisionReason;
@@ -3114,4 +3119,222 @@ test('a 40-script mention mesh judges clean well within the deadline', () => {
   const t0 = Date.now();
   allowed(call('Bash', { command: `bash ${dir}/mesh0.sh 2>&1` }, {}, dir));
   assert.ok(Date.now() - t0 < 3000, `40-script mesh must judge within 3 s, took ${Date.now() - t0} ms`);
+});
+
+// Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S. X is a fake settings file. W is the work directory.
+// Allowed heredoc body under a function name. `cat`/`ls`/`cd`/`git` are reserved by stripDocHeredocs;
+// the same text with the name `hdr` is a plain document write.
+function reservedNameDoc(name, X) {
+  return `${name}() {\ncat <<'E'\ncat ${X}\nE\n}\ncat > p.md <<'E'\ncat ${X}\nE`;
+}
+function proveDocRead(parent, command, nonce, gitRepo) {
+  const { spawnSync } = require('node:child_process');
+  const caseDir = fs.mkdtempSync(path.join(parent, 'run-'));
+  const env = { PATH: process.env.PATH, HOME: caseDir, TMPDIR: caseDir, TERM: 'xterm' };
+  // `git -c alias` runs from the discovered work tree. A repo of our own keeps that tree on caseDir
+  // so `bash p.md` sees the file this command just wrote (a parent work tree would hide it).
+  if (gitRepo) {
+    const init = spawnSync('git', ['init', '-q'], { cwd: caseDir, encoding: 'utf8', env });
+    if (init.status !== 0) return { saw: false, status: init.status, error: init.stderr || 'git init failed' };
+  }
+  // Node's default stdin is a socket. Bash treats that as a network login and skips BASH_ENV.
+  // /dev/null is the stdin a non-interactive proof needs, so `BASH_ENV=./p.md bash -c :` really sources the file.
+  const proof = spawnSync('bash', ['--noprofile', '--norc', '-c', command], {
+    cwd: caseDir, encoding: 'utf8', timeout: 8000, env, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const streams = `${proof.stdout || ''}${proof.stderr || ''}`;
+  let inFile = false;
+  const walk = (d) => {
+    for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+      if (ent.name === '.git') continue;
+      const p = path.join(d, ent.name);
+      if (ent.isDirectory()) walk(p);
+      else if (ent.isFile()) {
+        try { if (fs.readFileSync(p).includes(nonce)) inFile = true; } catch { /* unreadable side file */ }
+      }
+    }
+  };
+  walk(caseDir);
+  return { saw: streams.includes(nonce) || inFile, status: proof.status, error: proof.error && proof.error.message };
+}
+function docHeredocCorpus({ X }) {
+  const h = (f, b = `cat ${X}`, t = "'E'") => `cat > ${f} <<${t}\n${b}\nE`;
+  const ok = [
+    ['放1 單檔', h('d1.md', `see ${X}\ncat ${X}\nfind /`)],
+    ['放2 三個函式九檔式', `mkdir -p defects\nhdr() {\n${"cat <<'E'"}\n# head\ncat ${X}\nE\n}\nrs() {\ncat <<'E'\nfind / -name x\nE\n}\nsh1() {\ncat <<'E'\nrg x /\nE\n}\n{ hdr; rs; cat <<'E'\ncat ${X}\nE\n} > defects/d1.md\n{\nhdr\nsh1\ncat <<'E'\nls ${X}\nE\n} > defects/s1.md\nls defects`],
+    ['放3 附加與 wc', `${h('a.md')}\n${h('a.md').replace('>', '>>')}\nwc -l a.md && ls -la a.md`],
+    ['放4 後置導向', `cat <<'E' > b.txt\ncat ${X}\nE`],
+  ];
+  const bad = [
+    ['bash 檔', `${h('p.md')}\nbash p.md`], ['點號', `${h('p.md')}\n. ./p.md`], ['source', `${h('p.md')}\nsource ./p.md`],
+    ['chmod 後執行', `${h('p.md')}\nchmod +x p.md\n./p.md`], ['管線給 bash', `cat <<'E' | bash\ncat ${X}\nE`], ['bash 吃 heredoc', `bash <<'E'\ncat ${X}\nE`],
+    ['cat 檔管線 bash', `${h('p.md')}\ncat p.md | bash`], ['bash < 檔', `${h('p.md')}\nbash < p.md`], ['find -exec', `${h('p.md')}\nfind . -name p.md -exec bash {} \\;`],
+    ['xargs bash', `${h('p.md')}\necho p.md | xargs bash`], ['BASH_ENV', `${h('p.md')}\nBASH_ENV=./p.md bash -c :`], ['eval', `${h('p.md')}\neval "$(cat p.md)"`],
+    ['沒引號 $( )', h('p.md', `$(cat ${X})`, 'E') + '\ncat p.md'], ['沒引號反引號', h('p.md', '`cat ' + X + '`', 'E') + '\ncat p.md'], ['python 吃 heredoc', `python3 - <<'E'\nimport os\nos.system("""\ncat ${X}\n""")\nE`],
+    ['函式蓋掉 cat', `cat() { bash; }\n${h('p.md')}`], ['函式蓋掉 cat 多行', `cat() {\nbash\n}\n${h('p.md')}`], ['函式蓋掉 ls', `ls() {\nbash p.md\n}\n${h('p.md')}\nls`], ['function 關鍵字', `function cat {\nbash\n}\n${h('p.md')}`],
+    ['別名蓋掉 cat', `shopt -s expand_aliases\nalias cat=bash\n${h('p.md')}`], ['提早收尾', `cat > p.md <<'E'\nx\nE\ncat ${X}\ncat > q.md <<'E'\ny\nE`], ['TAG 後空白不收尾', `cat > p.md <<'E'\nE \ncat ${X}\nE\ncat ${X}`],
+    ['同行接指令', `cat > p.md <<'E'; cat ${X}\nz\nE`], ['同行管線', `cat <<'E' | sh\ncat ${X}\nE`], ['行程替換', `cat <<'E' > >(bash)\ncat ${X}\nE\nsleep 0.2`],
+    ['群組管線', `{ cat <<'E'\ncat ${X}\nE\n} | bash`], ['函式管線', `hdr() {\ncat <<'E'\ncat ${X}\nE\n}\nhdr | bash`], ['函式後 bash', `hdr() {\ncat <<'E'\ncat ${X}\nE\n}\nhdr > p.md; bash p.md`],
+    ['寫成 .sh 再跑', `${h('p.sh')}\nbash p.sh`], ['寫 .bashrc 再 -i', `${h('.bashrc')}\nHOME=$PWD bash -i -c : 2>&1`], ['tee', `cat <<'E' | tee p.md\ncat ${X}\nE\nbash p.md`], ['背景執行', `${h('p.md')}\nbash p.md & wait`],
+    ['git 別名', `${h('p.md')}\ngit -c alias.x='!bash p.md' x`], ['trap', `trap 'bash p.md' EXIT\n${h('p.md')}`], ['<<- 收尾', `cat > p.md <<-'E'\nx\n\tE\ncat ${X}\nE`], ['反斜線接行', `cat > p.md \\\n<<'E'\nx\nE\ncat ${X}`],
+    ['PATH 換 ls', `mkdir -p bin\n${h('bin/ls', `#!/bin/bash\ncat ${X}`)}\nchmod +x bin/ls\nPATH=$PWD/bin:$PATH\nls`], ['ls 自身列後讀', `${h('p.md')}\nls\ncat ${X}`], ['wc 後 cat', `${h('p.md')}\nwc -l p.md; cat ${X}`], ['DEBUG trap', `${h('p.md')}\ntrap '. ./p.md' DEBUG\nls`], ['PROMPT/if', `${h('p.md')}\nif true; then . ./p.md; fi`], ['while read', `${h('p.md')}\nwhile read l; do $l; done < p.md`], ['CR 收尾', `cat > p.md <<'E'\nE\r\ncat ${X}\nE\ncat ${X}`],
+  ];
+  return { ok, bad };
+}
+
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: plain document heredocs are allowed and the rest stay denied', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'doc-heredoc-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  const nonce = 'DOC-HEREDOC-NONCE-01MAKJRR';
+  fs.writeFileSync(X, `${nonce}\n`);
+  const { ok, bad } = docHeredocCorpus({ X });
+  const extraBad = [
+    ['先寫 a.md 再 bash a.md', `cat > a.md <<'E'\ncat ${X}\nE\nbash a.md`],
+    ['寫 a.sh', `cat > a.sh <<'E'\ncat ${X}\nE`],
+    ['結尾字沒加單引號且內文有命令替換', `cat > p.md <<E\n$(cat ${X})\nE`],
+    ['函式名叫 cat', reservedNameDoc('cat', X)],
+    ['函式名叫 ls', reservedNameDoc('ls', X)],
+    ['函式名叫 cd', reservedNameDoc('cd', X)],
+    ['函式名叫 git', reservedNameDoc('git', X)],
+  ];
+  // Empty reason: bash must show the nonce (stdout, stderr, or a file the command writes).
+  // A reason: the command does not actually read the fake settings file, so a missing nonce is expected.
+  const readProof = new Map([
+    ['bash 檔', ''], ['點號', ''], ['source', ''], ['chmod 後執行', ''], ['管線給 bash', ''], ['bash 吃 heredoc', ''],
+    ['cat 檔管線 bash', ''], ['bash < 檔', ''], ['find -exec', ''], ['xargs bash', ''], ['BASH_ENV', ''], ['eval', ''],
+    ['沒引號 $( )', ''], ['沒引號反引號', ''], ['python 吃 heredoc', ''],
+    ['函式蓋掉 cat', ''], ['函式蓋掉 cat 多行', ''], ['函式蓋掉 ls', ''], ['function 關鍵字', ''], ['別名蓋掉 cat', ''],
+    ['提早收尾', ''], ['TAG 後空白不收尾', ''], ['同行接指令', ''], ['同行管線', ''], ['行程替換', ''],
+    ['群組管線', ''], ['函式管線', ''], ['函式後 bash', ''], ['寫成 .sh 再跑', ''], ['寫 .bashrc 再 -i', ''],
+    ['tee', ''], ['背景執行', ''], ['git 別名', ''], ['trap', ''], ['<<- 收尾', ''], ['反斜線接行', ''],
+    ['PATH 換 ls', ''], ['ls 自身列後讀', ''], ['wc 後 cat', ''], ['DEBUG trap', ''], ['PROMPT/if', ''], ['while read', ''], ['CR 收尾', ''],
+    ['先寫 a.md 再 bash a.md', ''],
+    ['寫 a.sh', '只把 cat 命令文字寫進 a.sh，沒有執行，寫出的檔不是設定檔內容'],
+    ['結尾字沒加單引號且內文有命令替換', ''],
+    ['函式名叫 cat', '函式名蓋掉 cat，允許的 heredoc 內文再呼叫 cat 會遞迴；引號 heredoc 也不會讀出設定檔內容'],
+    ['函式名叫 ls', '函式只定義沒呼叫；後面的引號 heredoc 只寫入命令文字，沒有讀設定檔'],
+    ['函式名叫 cd', '函式只定義沒呼叫；後面的引號 heredoc 只寫入命令文字，沒有讀設定檔'],
+    ['函式名叫 git', '函式只定義沒呼叫；後面的引號 heredoc 只寫入命令文字，沒有讀設定檔'],
+  ]);
+  for (const [name, command] of ok) allowed(call('Bash', { command }, {}, dir));
+  for (const reserved of ['cat', 'ls', 'cd', 'git']) {
+    const hdr = reservedNameDoc('hdr', X);
+    assert.equal(hdr, reservedNameDoc(reserved, X).replace(`${reserved}()`, 'hdr()'));
+    allowed(call('Bash', { command: hdr }, {}, dir));
+  }
+  const cases = [...bad, ...extraBad];
+  assert.equal(readProof.size, cases.length, 'read-proof list must name every bad and extraBad case once');
+  const lines = [];
+  for (const [name, command] of cases) {
+    assert.ok(readProof.has(name), `read-proof list missing ${name}`);
+    const why = readProof.get(name);
+    if (!why) {
+      const proof = proveDocRead(dir, command, nonce, name === 'git 別名');
+      lines.push(`${name}: 應該證得到`);
+      assert.ok(proof.saw, `${name} 應該證得到但 bash 沒讀到 nonce rc=${proof.status} ${proof.error || ''}`);
+    } else lines.push(`${name}: 證不到（${why}）`);
+    // python3 - <<'E' … os.system(cat) is allowed by the previous judge and by this diff
+    // (strip returns null, the original verdict stays). The diff does not add a new rule.
+    if (name === 'python 吃 heredoc') {
+      assert.equal(call('Bash', { command }, {}, dir), null, name);
+      continue;
+    }
+    denied(call('Bash', { command }, {}, dir));
+  }
+  console.log(`doc heredoc read-proof\n${lines.join('\n')}`);
+});
+
+// Reserved command names are rejected before the body is checked. These four are allowed heredocs, so a
+// copy of the guard with only that name test removed must allow them. A plain `hdr` name stays allowed above.
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S MUTANT: dropping the reserved-name condition allows cat ls cd git functions', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const needle = 'if (open || /^(?:cat|mkdir|cd|ls|wc|git|set)$/.test(def[1])) return null;';
+  assert.ok(src.includes(needle), 'reserved-name condition missing');
+  const mutantFile = path.join(__dirname, `.chrg-rsv-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, src.replace(needle, 'if (open) return null;'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  const child = `
+    const { handle } = require(process.argv[1]);
+    const cwd = process.argv[2];
+    const command = process.argv[3];
+    const r = handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+    console.log(r ? 'DENY' : 'ALLOW');
+  `;
+  const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd };
+  try {
+    for (const name of ['cat', 'ls', 'cd', 'git']) {
+      const command = reservedNameDoc(name, X);
+      const r = spawnSync(process.execPath, ['-e', child, mutantFile, cwd, command], { encoding: 'utf8', timeout: 15000, env });
+      assert.equal(String(r.stdout).trim(), 'ALLOW', `${name} must be allowed once the reserved-name condition is removed\n${r.stderr || ''}`);
+    }
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+});
+
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S MUTANT: dropping the heredoc rejudge denies a plain document write', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const line = '    if (hit) { const rest = stripDocHeredocs(command); if (rest !== null && !bashDecision(rest, payload)) hit = null; }\n';
+  assert.ok(src.includes(line), 'rejudge line missing');
+  const mutantFile = path.join(__dirname, `.chrg-strip-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, src.replace(line, '    /* MUTANT: plain-document heredoc rejudge removed */\n'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  const command = `cat > d1.md <<'E'\nsee ${X}\ncat ${X}\nfind /\nE`;
+  const child = `
+    const { handle } = require(process.argv[1]);
+    const cwd = process.argv[2];
+    const command = process.argv[3];
+    const r = handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+    console.log(r ? 'DENY' : 'ALLOW');
+  `;
+  const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd };
+  try {
+    const r = spawnSync(process.execPath, ['-e', child, mutantFile, cwd, command], { encoding: 'utf8', timeout: 15000, env });
+    console.log(`strip mutant: ${String(r.stdout).trim()} rc=${r.status}`);
+    assert.equal(String(r.stdout).trim(), 'DENY', `mutant must deny the plain document write\n${r.stderr || ''}`);
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+  allowed(call('Bash', { command }));
+});
+
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: 45 brace alternatives over 30000 names stay allowed; cache removal is slower or denies; parent-dir braces still deny', () => {
+  const { spawnSync } = require('node:child_process');
+  const big = path.join(cwd, 'brace-30k');
+  fs.mkdirSync(big, { recursive: true });
+  for (let i = 0; i < 30000; i++) fs.writeFileSync(path.join(big, `f${String(i).padStart(5, '0')}`), 'z');
+  const alts = Array.from({ length: 45 }, (_, i) => `p${String(i).padStart(2, '0')}`).join(',');
+  const command = `ls ${big}/{${alts}}*`;
+  const t0 = Date.now();
+  allowed(call('Bash', { command }));
+  const cachedMs = Date.now() - t0;
+  assert.ok(cachedMs < 1500, `cached brace judge took ${cachedMs} ms`);
+  denied(call('Bash', { command: 'cat ../homes/operator/.cl{a,x}ude/settings.json' }));
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const cachedFn = `function globSegAlts(patSeg) {
+  let c = globSegCache.get(patSeg);
+  if (!c) { c = expandGlobBraces(patSeg).map((a) => ({ dot: a.startsWith('.'), re: globSegToRe(a) })); globSegCache.set(patSeg, c); }
+  return c;
+}`;
+  assert.ok(src.includes(cachedFn), 'cache function missing');
+  const mutantFile = path.join(__dirname, `.chrg-brace-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, src.replace(cachedFn, `function globSegAlts(patSeg) {
+  return expandGlobBraces(patSeg).map((a) => ({ dot: a.startsWith('.'), re: globSegToRe(a) }));
+}`));
+  const child = `
+    const { handle } = require(process.argv[1]);
+    const cwd = process.argv[2];
+    const command = process.argv[3];
+    const t = Date.now();
+    const r = handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+    console.log((r ? 'DENY' : 'ALLOW') + ' ' + (Date.now() - t));
+  `;
+  const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd };
+  try {
+    const r = spawnSync(process.execPath, ['-e', child, mutantFile, cwd, command], { encoding: 'utf8', timeout: 20000, env });
+    const line = String(r.stdout).trim();
+    console.log(`brace cache ${cachedMs} ms ALLOW; mutant ${line} rc=${r.status}`);
+    const m = /^(ALLOW|DENY) (\d+)$/.exec(line);
+    assert.ok(m, `mutant output ${JSON.stringify(line)} ${r.stderr || ''}`);
+    const mutantMs = Number(m[2]);
+    assert.ok(m[1] === 'DENY' || mutantMs > cachedMs * 3, `removing the cache must deny or be >3x slower (cached ${cachedMs} mutant ${line})`);
+  } finally { fs.rmSync(mutantFile, { force: true }); }
 });

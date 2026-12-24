@@ -39,10 +39,15 @@ resolve_with() { # resolve_with <env-assignments...> -> LOCAL_LANE, or REFUSED w
 unset AUTOPILOT_LANE FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER FLEET_SEAT 2>/dev/null || true
 unset PROMPT_FILE CLAUDE_CODE_SESSION_ID AUTOPILOT_SESSION_ID 2>/dev/null || true
 
-# 1. No lane source at all: the account name, not "autopilot".
+# 1. No lane source at all: the account name, not "autopilot". The neq check
+#    applies only when the account is not itself named "autopilot": for that
+#    account the fallback IS the account name, so asserting != "autopilot"
+#    would red the suite against a correct result.
 OUT="$(PATH="$NO_FLEET:$PATH" resolve_with 'true')"
 assert_eq "$OUT" "$(id -un)" "no lane source: LOCAL_LANE is the account name (id -un)"
-assert_neq "$OUT" "autopilot" "no lane source: LOCAL_LANE is not the fixed string autopilot"
+if [ "$(id -un)" != "autopilot" ]; then
+  assert_neq "$OUT" "autopilot" "no lane source: LOCAL_LANE is not the fixed string autopilot"
+fi
 
 # 2. FLEET_MEMBER set: the explicit seat wins, behaviour unchanged.
 OUT="$(PATH="$NO_FLEET:$PATH" resolve_with 'FLEET_MEMBER=seat-nine')"

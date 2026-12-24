@@ -16,6 +16,8 @@
 #                             dispatch succeeds (pre-fix the bwrap argv carried the
 #                             symlink path as a mount destination and aborted) and
 #                             the worker cannot read the target's secret.
+#   case B4 (bwrap)         : .claude is a symlink to a NON-EXISTENT target -> the
+#                             dispatch commits and the run never creates the target.
 #
 # Evidence channel (why the stub writes into the worktree): under bwrap the root
 # is ro-bind /, so the worker's only durable writable space is the worktree
@@ -177,8 +179,26 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / --dev /dev --proc /pr
   assert_dispatch_ok "case B3 (bwrap, symlinked .claude)" feat/b3-symlinked
   assert_eq "$(git -C "$SBX" show "feat/b3-symlinked:leak-probe.txt" 2>/dev/null)" "EMPTY" "case B3: the worker cannot read the symlink target's secret"
   if [ "${#__TEST_FAIL_MSGS[@]}" -gt "$__case_fails" ]; then dispatch_stderr_tail "case B3 (bwrap, symlinked .claude)"; fi
+
+  # B4: .claude is a symlink to a target that does NOT exist (dangling) — the
+  # pre-fix mask logic resolved the target as a mount destination and the bwrap
+  # setup aborted; now the dispatch commits (the stub marker is read back from
+  # the commit, like every branch case) and the run never creates the missing
+  # target.
+  rm -f "$SENTINEL"
+  B4_HOME="$TEST_TMP/b4-home"; mkdir -p "$B4_HOME"
+  B4_TARGET="$B4_HOME/.claude-dangling-target"
+  ln -s "$B4_TARGET" "$B4_HOME/.claude"
+  export HOME="$B4_HOME"
+  run_case feat/b4-dangling --sandbox bwrap
+  export HOME="$OUT_HOME_SAVED"
+  __case_fails=${#__TEST_FAIL_MSGS[@]}
+  assert_dispatch_ok "case B4 (bwrap, dangling .claude symlink)" feat/b4-dangling
+  assert_eq "$(git -C "$SBX" show "feat/b4-dangling:leak-probe.txt" 2>/dev/null)" "EMPTY" "case B4: the worker cannot read the missing target's secret"
+  assert_file_absent "$B4_TARGET" "case B4: the missing symlink target was never created by the dispatch"
+  if [ "${#__TEST_FAIL_MSGS[@]}" -gt "$__case_fails" ]; then dispatch_stderr_tail "case B4 (bwrap, dangling .claude symlink)"; fi
 else
-  echo "SKIP [dispatch-local-missing-home] bwrap cases cannot run on this host (host rerun covers B1-B3)"
+  echo "SKIP [dispatch-local-missing-home] bwrap cases cannot run on this host (host rerun covers B1-B4)"
 fi
 
 finalize_test

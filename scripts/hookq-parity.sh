@@ -8,6 +8,10 @@
 # $HOME/.local/state/fleet/guardd.sock) and passed explicitly. Compares exit code + stdout + stderr (minus the
 # last marker line). One line per sample: hook sample node_exit native_exit native_decided(yes|no) match|DIFF.
 # native_decided=no means the Rust side punted the run back to node, so its agreement is not parity evidence.
+# The native side runs with FLEET_HOOKQ_MARKER=1 (both modes) — only with it does the binary print the
+# `fleet-hook-ok v1 <hook> <verdict>` marker line the script reads native_decided from; the node side gets
+# the variable unset instead, so neither the sample env nor, in legacy fixture mode, the caller can leak it
+# there.
 #
 # Sample sources (with none of them nothing runs and the exit code is 1):
 #   Default: repo fixtures hooks/tests/fixtures/hookq-parity/<hook>/*.json; positional args select hooks,
@@ -31,6 +35,16 @@
 #   touches files outside its sandbox (checked lexically before anything is created; symlink targets are not
 #   followed here). A hook whose hooks/<hook>.js is missing records its whole group as no_node_hook; nothing
 #   runs for it.
+#   Companion files: files sharing the sample's base name are part of the recorded input — <base>.in.json is
+#   the input, and any other <base>.* file that does not itself end in .in.json / .node.json is a companion
+#   input (a longer-named sample like 01-a.v2.in.json is its own input, never 01-a's companion). A companion
+#   whose content is not an empty object/array — decided by parsing the JSON, so `{ }` and a newline inside
+#   the brackets are still empty, a parse failure is content — means the .in.json alone is not the whole
+#   input: the sample is
+#   recorded unsupported with detail `companion: <files>` and does not run — it never runs half-fed. A
+#   <base>.node.json is ignored entirely: it holds the node exit recorded at capture time, and the native side
+#   was written to match that recorded behavior — so when node's behavior has since changed and the native side
+#   did not follow, that is exactly a real difference and must surface as a DIFF, never be explained away.
 #   --max-per-hook N  run at most N samples per hook, spread evenly over the filename sort, not the first N
 #                     (default 40).
 #   --jobs N          run up to N samples concurrently, clamped to 1..8 (default 4). Output order is fixed:
@@ -38,7 +52,7 @@
 #   --require-native  count only native_decided=yes samples into total; the rest are reported as fallback=<n>.
 #                     Zero native-decided samples then fails the run (exit 1): an all-fallback run is not a pass.
 # After the sample lines one subtotal per hook:
-#   hook=<hook> ran=<n> diff=<n> native_decided=<n> blocked=<n> unsupported=<n>     (or)  hook=<hook> no_node_hook
+#   hook=<hook> ran=<n> diff=<n> native_decided=<n> blocked=<n> unsupported=<n>   (or)  hook=<hook> no_node_hook
 # Last line: total=<n> diff=<n> native_decided=<n> blocked=<n> unsupported=<n> rejected=<n> [fallback=<n>]
 # blocked=<n> counts ran samples the node side blocked: hook exit code 2, or stdout a JSON object with
 # decision=block or hookSpecificOutput.permissionDecision=deny (with --require-native only the native-decided
@@ -88,8 +102,8 @@ mkdir -p "$work/res"
 
 cat >"$work/prep.js" <<'PREP_JS'
 // prep.js — helper for scripts/hookq-parity.sh. Modes:
-//   validate <sample.json> <plan.json>                   schema-check a .in.json sample, write a plan
-//                                                        (rc 0 ok; 3 unsupported)
+//   validate <sample.json> <plan.json>                   schema-check a .in.json sample, check its companion
+//                                                        files, write a plan (rc 0 ok; 3 unsupported)
 //   materialize <plan.json> <sb> <stdin> <env0> [setup]  substitute {{SB}} with <sb>, create dirs/files/links
 //                                                        inside <sb>, write stdin + NUL-separated env
 //                                                        (rc 0 ok; 4 rejected: path outside <sb>)
@@ -113,8 +127,44 @@ function deepSub(v, sbRoot) {
   return v;
 }
 
+// jsonEmpty <string> — true when the text parses as JSON to an empty object or empty array (`{ }` with
+// whitespace and a newline inside the brackets included); a parse failure is content, not empty.
+function jsonEmpty(s) {
+  let j;
+  try { j = JSON.parse(s); } catch (e) { return false; }
+  if (Array.isArray(j)) return j.length === 0;
+  if (j !== null && typeof j === 'object') return Object.keys(j).length === 0;
+  return false;
+}
+
+// companionDetail <in.json path> — files sharing the sample's base name are part of the recorded input:
+// <base>.in.json is the input, <base>.node.json holds the node result recorded at capture time, and any other
+// <base>.* file is a companion input. Every <base>.* name ending in .in.json or .node.json is excluded
+// outright — a longer-named sample (01-a.v2.in.json) is its own input, never 01-a's companion. Returns the
+// space-separated companion file names whose content is not an empty object/array (decided by jsonEmpty, so
+// `{ }` and `[\n]` are still empty; a parse failure is content) — non-empty means the .in.json alone is not
+// the whole input and the sample must not run half-fed; empty string means no non-empty companion, the sample
+// runs.
+function companionDetail(src) {
+  if (!src.endsWith('.in.json')) return '';
+  const stem = path.basename(src).slice(0, -'.in.json'.length);
+  const dir = path.dirname(src);
+  const names = fs.readdirSync(dir)
+    .filter((n) => n.startsWith(stem + '.') && !n.endsWith('.in.json') && !n.endsWith('.node.json'))
+    .sort();
+  const bad = [];
+  for (const n of names) {
+    let t = '';
+    try { t = fs.readFileSync(path.join(dir, n), 'utf8'); } catch (e) {}
+    const empty = jsonEmpty(t); // NEGCTRL-EMPTY: the previous round's trim test goes red on `{ }` companions
+    if (!empty) bad.push(n);
+  }
+  return bad.join(' ');
+}
+
 if (mode === 'validate') {
   const [src, dst] = args;
+  const comp = companionDetail(src); if (comp) unsupported('companion: ' + comp); // NEGCTRL-COMPANION
   let s;
   try { s = JSON.parse(fs.readFileSync(src, 'utf8')); } catch (e) { unsupported('not parseable JSON: ' + e.message); }
   if (!plain(s)) unsupported('sample is not a JSON object');
@@ -362,6 +412,10 @@ run_one_sample() {
       if [ -s "$sb/env0" ]; then
         while IFS= read -r -d '' kv; do export "${kv%%=*}=${kv#*=}"; done <"$sb/env0"
       fi
+      # the real binary prints its fleet-hook-ok marker line only with FLEET_HOOKQ_MARKER=1, set after the
+      # sample env so a sample cannot drop it; the node side gets the variable unset instead, so neither the
+      # sample env (samples mode) nor the caller (legacy fixture mode) can bias it
+      if [ "$side" = native ]; then export FLEET_HOOKQ_MARKER=1; else unset FLEET_HOOKQ_MARKER; fi # NEGCTRL-MARKER, NEGCTRL-UNSET
       if [ -s "$sb/setup" ]; then ( HOME="$sb/home" sh "$sb/setup" ) </dev/null >/dev/null 2>&1; fi
       timeout 20 "${cmd[@]}" <"$sb/in" >"$nout.$side.out" 2>"$nout.$side.err"
     )

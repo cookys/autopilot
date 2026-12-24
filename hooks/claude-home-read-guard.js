@@ -2041,7 +2041,14 @@ function binaryContentSkip(file, buf, n) {
   try { st = fs.statSync(resolved); } catch { return false; }
   return st.isFile() && st.uid === 0 && !(st.mode & 0o022);
 }
-function readBounded(file) {
+function isSqliteData(buf, n) {
+  if (n < 100 || !buf.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'))) return false;
+  const pageSize = buf.readUInt16BE(16);
+  return (pageSize === 1 || (pageSize >= 512 && pageSize <= 32768 && (pageSize & (pageSize - 1)) === 0)) &&
+    (buf[18] === 1 || buf[18] === 2) && (buf[19] === 1 || buf[19] === 2) &&
+    buf[21] === 64 && buf[22] === 32 && buf[23] === 32;
+}
+function readBounded(file, { dataArg = false } = {}) {
   try {
     if (!fs.statSync(file).isFile()) return null;
     const fd = fs.openSync(file, 'r');
@@ -2049,6 +2056,7 @@ function readBounded(file) {
       const buf = Buffer.alloc(SCRIPT_SCAN_BYTES);
       const n = fs.readSync(fd, buf, 0, SCRIPT_SCAN_BYTES, 0);
       if (binaryContentSkip(file, buf, n)) return null;
+      if (dataArg && isSqliteData(buf, n)) return null;
       return buf.toString('utf8', 0, n);
     } finally { fs.closeSync(fd); }
   } catch { return null; }
@@ -2585,19 +2593,56 @@ function redirectScriptDecision(segment, here, depth, deadline) {
   // 守門修正
   const plainOut = new Set();
   const alsoUsed = new Set();
+  const stdinPaths = new Set();
   const rawRedir = redirAwareWords(segment);
+  // Positional words with each redirect operator AND its target consumed (grok review
+  // redir-target-as-script, 01MAKJRRJ4GY3V1K0XDS49SZ5S): a bare filter would drop the operator
+  // but keep the target, so `python3 < /dev/null -I tool.py` would take /dev/null as the
+  // interpreter word and `python3 < /etc/hosts db` would take /etc/hosts as the script.
+  const positional = [];
   for (let i = 0; i < rawRedir.length; i += 1) {
     const red = redirTok(rawRedir[i]);
     if (red) {
       let target = red.target;
       if (red.needsTarget) target = (rawRedir[++i] || '').replace(/^['"]|['"]$/g, '');
       else target = String(target).replace(/^['"]|['"]$/g, '');
-      if (target) (red.op === '>' || red.op === '>>' ? plainOut : alsoUsed).add(expand(target, cwd));
+      if (target) {
+        const targetPath = expand(target, cwd);
+        (red.op === '>' || red.op === '>>' ? plainOut : alsoUsed).add(targetPath);
+        if (red.op.includes('<')) stdinPaths.add(targetPath);
+      }
       continue;
     }
     const word = rawRedir[i].replace(/^['"]|['"]$/g, '');
-    if (word) alsoUsed.add(expand(word, cwd));
+    if (word) {
+      positional.push(word);
+      alsoUsed.add(expand(word, cwd));
+    }
   }
+  // Only a direct, literal interpreter invocation with a distinct script can treat SQLite as data.
+  const words = positional;
+  const interpreter = path.basename(words[0] || '');
+  const python = /^python(?:3(?:\.\d+)?)?$/.test(interpreter);
+  let scriptIndex = 1;
+  if (python) while (/^-[IBuEsO]+$/.test(words[scriptIndex] || '')) scriptIndex++;
+  const script = words[scriptIndex];
+  const forbidden = (word) => {
+    const name = path.basename(word);
+    return INTERPRETERS.has(name) || /^python3\.\d+$/.test(name) ||
+      ['php', 'lua', 'dash', 'source', '.', 'exec', 'eval', 'xargs', 'env', 'ssh'].includes(name) || shells.has(name);
+  };
+  let scriptReal = null;
+  if ((python || interpreter === 'node') && script && !script.startsWith('-') &&
+      !words.some((word) => /[`$]/.test(word)) && !words.slice(1).some(forbidden)) {
+    try {
+      const scriptPath = expand(script, cwd);
+      if (fs.statSync(scriptPath).isFile()) scriptReal = fs.realpathSync(scriptPath);
+    } catch { /* ambiguous script: scan normally */ }
+  }
+  const dataArg = (p) => {
+    if (!scriptReal || stdinPaths.has(p) || /<\(/.test(segment)) return false;
+    try { return fs.realpathSync(p) !== scriptReal; } catch { return false; }
+  };
   const judged = files.filter((p) => {
     if (dropArgs.has(p)) return false;
     if (plainOut.has(p) && !alsoUsed.has(p)) return false;
@@ -2606,7 +2651,7 @@ function redirectScriptDecision(segment, here, depth, deadline) {
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
     const hit = textWriteDecision(segment, here); if (hit) return hit;
     if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
-      const content = readBounded(p); if (content === null) continue;
+      const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
       const hit = textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) });
       if (hit) return hit;
     }
@@ -2623,7 +2668,7 @@ function redirectScriptDecision(segment, here, depth, deadline) {
     const key = `${p}\0${cwd}\0${cmdDotglob ? 1 : 0}`;
     const seenAt = here.scriptSeen.get(key);
     if (seenAt !== undefined && seenAt <= nextDepth) continue;
-    const content = readBounded(p); if (content === null) continue;
+    const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
     here.scriptSeen.set(key, nextDepth);
     const hit = bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, nextDepth, deadline);
     if (hit) return hit;

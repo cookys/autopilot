@@ -19,7 +19,7 @@ import { actionable, cardKey } from './decidebatch'
 import { consoleBarStrip, consoleStrip } from './consoletabs'
 import type { ConsoleNav, ConsoleTab } from './consoletabs'
 import { cardTitleOf } from './cardtitle'
-import { cleanTargets, NO_DECIDE, bandAsks, bandIsDecide, bandIsQuiet, bandIsStalled, bandIsWaiting, DEFAULT_PANE_COLS, NOT_WIRED_ID, PANE_TABS, QUOTA_KEYS, RECENT_EXPANDED_LINES, SECTION, TODO_TOOLS_ID, agoText, attentionReason, bgLabel, collapsedPrompt, commonDirOf, DECIDE_UNDO_MS, decideDialog, decideFixing, decideHeld, decideLine, decideOpen, decidePick, isStepCard, recommendedIndex, elapsedFrom, exitCodeOf, hygieneChip, oneLine, runAgedOut, runEndedMs, runSubject, slotUnit, staleSuffix, tabLabel, truncateToWidth, verdictOf, vetoStep, walkSegs, wrapLines } from './model'
+import { cleanTargets, NO_DECIDE, bandAsks, bandIsDecide, bandIsQuiet, bandIsStalled, bandIsWaiting, DEFAULT_PANE_COLS, NOT_WIRED_ID, PANE_TABS, QUOTA_KEYS, RECENT_EXPANDED_LINES, SECTION, TODO_TOOLS_ID, agoText, attentionReason, bgLabel, collapsedPrompt, commonDirOf, DECIDE_UNDO_MS, decideDialog, decideFixing, decideHeld, decideJobLocks, decideLine, decideOpen, decidePick, decideResendable, isStepCard, recommendedIndex, elapsedFrom, exitCodeOf, hygieneChip, oneLine, runAgedOut, runEndedMs, runSubject, slotUnit, staleSuffix, tabLabel, truncateToWidth, verdictOf, vetoStep, walkSegs, wrapLines } from './model'
 import type { AccountSnap, BandView, CodeReviewView, LiveDecision, LivePaneRow, LiveSnapshot, PaneCtx, PaneLine, PaneTab, PlanReviewView, QuotaWindow, RecentGroup, ReviewSeat, Seg, SpendView, VerdictKind } from './model'
 import type { Ctx as UiCtx, Column as UiColumn, FactId, FmtKind, Frag, LineKind, RunSubject, SegRole, Stated, TableListRow as UiTableListRow } from './ui'
 
@@ -431,11 +431,20 @@ function decideCards(u: UiCtx, ctx: PaneCtx, snap: LiveSnapshot): PaneLine[] {
   const list = dv.batch === undefined ? decisionPending : actionable(decisionPending, dv.batch, dv)
   const open0 = U.sectionOpen(ctx.folded, id0)
   const needYou = ui.stateOf('verdict', 'DECIDE')
-  if (list.length === 0) return [ui.header(u, t('decide.title'), { id: id0, open: open0 }), ...(open0 ? [ui.empty(t('decide.none'), F)] : [])]
+  // the frozen sends that did not get out (undomin1-1224), drawn from their jobs: visible on this section even when no card is left here
+  const notices = (dv.pending ?? []).filter(j => j.stage === 'unsent').sort((a, b) => a.seq - b.seq).map(j => ui.jobNotice(
+    j.taken === true
+      ? (j.winner !== undefined && j.winner !== '' ? t('decide.job.taken', { title: j.title, answer: j.winner }) : t('decide.job.taken_unknown', { title: j.title }))
+      : t('decide.job.unsent', { title: j.title }),
+    F))
+  // the resends the send press takes (undomin3-1224): the send button stays live for them even when no card is left in the list
+  const again = decideResendable(dv)
+  const sendBar = (): PaneLine[] => ui.asBar(ui.actionRow(u, t('decide.submit', { n: again.length, total: again.length }), { fact: F, note: t('decide.submit_note'), press: 'submit' }))
+  if (list.length === 0) return [ui.header(u, t('decide.title'), { id: id0, open: open0 }), ...(open0 ? [...notices, ...(again.length > 0 ? sendBar() : []), ui.empty(t('decide.none'), F)] : [])]
   const head = ui.header(u, t('decide.title'), { id: id0, open: open0 }, { right: ui.countChip(u, needYou, list.length, F), fact: F })
   if (!open0) return [head]
   const sentState = ui.stateOf('task', 'PENDING') // a question already sent: not yet closed by the session
-  const out: PaneLine[] = [head]
+  const out: PaneLine[] = [head, ...notices]
   const batch = dv.batch
   const shown: { d: LiveDecision | null; key: string }[] = batch === undefined ? list.map(d => ({ d, key: cardKey(d) })) : batch.order.map(key => ({ d: list.find(x => cardKey(x) === key) ?? null, key }))
   shown.forEach(({ d, key }, i) => {
@@ -453,7 +462,7 @@ function decideCards(u: UiCtx, ctx: PaneCtx, snap: LiveSnapshot): PaneLine[] {
     const fixing = decideFixing(d, dv)
     const held = decideHeld(d, dv)
     const sent = id !== null && dv.sent[id] !== undefined && !fixing
-    const locked = sent || held // no option Button and no field: the answer is waiting out its undo window, or already went
+    const locked = sent || held || decideJobLocks(dv, id) // no option Button and no field: waiting out its undo window, running, or already registered (the answer cannot change)
     const meta = held ? t('decide.held') : sent ? t('decide.sent') : fixing ? t('decide.fixing') : undefined
     out.push(...ui.cardTitle(u, locked ? sentState : needYou, num + '. ' + cardTitleOf(d) + staleSuffix(d, t), meta, { fact: F, sent: locked }))
     if (cardTitleOf(d) !== d.question) out.push(...ui.cardParaRows(u, t('decide.k_question'), ui.cardParas(d.question), { fact: F })) // the heading is the short title: the full question stays on the card
@@ -485,11 +494,15 @@ function decideCards(u: UiCtx, ctx: PaneCtx, snap: LiveSnapshot): PaneLine[] {
   })
   const mine = list.filter(d => d.id !== null && !decideDialog(d)) // a question with no id, or one the asker's dialog answers, cannot be answered from here: it only says so
   const open = mine.filter(d => decideOpen(d, dv))
-  const answered = open.filter(d => !decideHeld(d, dv) && decideLine(d, dv) !== null).length
-  if (mine.length === 0) return out.slice(0, -1) // no send row: drop the blank that closed the last card
+  // undomin3-1224: the resends the cards above do not cover (a locked card, a card gone from the list) keep the send press alive too
+  const answeredIds = open.filter(d => !decideHeld(d, dv) && decideLine(d, dv) !== null).map(d => d.id as string)
+  const covered = new Set(answeredIds)
+  const resent = again.filter(j => !covered.has(j.id))
+  const answered = answeredIds.length + resent.length
+  if (mine.length === 0 && resent.length === 0) return out.slice(0, -1) // no send row: drop the blank that closed the last card
   // the send row(s) are tagged `bar`: pane.tsx draws them in the fixed action strip under the scrolling cards (§12.10), not among the cards
-  if (open.length === 0) out.push(...ui.asBar(ui.actionRow(u, t('decide.sent_all'), { fact: F })))
-  else out.push(...ui.asBar(ui.actionRow(u, t('decide.submit', { n: answered, total: open.length }), { fact: F, note: t('decide.submit_note'), ...(answered > 0 ? { press: 'submit' } : {}) })))
+  if (open.length === 0 && resent.length === 0) out.push(...ui.asBar(ui.actionRow(u, t('decide.sent_all'), { fact: F })))
+  else out.push(...ui.asBar(ui.actionRow(u, t('decide.submit', { n: answered, total: open.length + resent.length }), { fact: F, note: t('decide.submit_note'), ...(answered > 0 ? { press: 'submit' } : {}) })))
   return out
 }
 // Step cards (`--kind step`) and persistent `給你看` rows (`--kind look`): listed under `要你做或看` until dismissed.

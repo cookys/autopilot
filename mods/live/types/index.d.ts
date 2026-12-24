@@ -6,8 +6,24 @@
 //   hold   decision id -> clock ms its undo window ends (send pressed, nothing sent yet)
 //   fixing decision id -> clock ms a sent card was reopened with 改答案 to correct
 //   dismissed decision id -> clock ms a step / 給你看 card was dismissed from the pane
+//   pending  the frozen sends (DecideJob in mods/live/model.ts): one per card pressed send on, from the countdown through the send
 //   clean  residue worktree path -> what the 殘留 tab's cleanup button reported (ok, or the reason it was kept)
 // mods/live/model.ts `DecideState` is the same shape; keep the two equal.
+export type LiveDecideJob = {
+  id: string
+  seq: number
+  title: string
+  card: { id: string; title: string | null; question: string; background: string | null; options: { label: string; description: string }[] } & Record<string, unknown>
+  answer: { option: string; freeText?: string } | { freeText: string }
+  entry: 'page' | 'v74'
+  correction: boolean
+  until: number
+  stage: 'holding' | 'sending' | 'unsent'
+  answerId?: string | null
+  error?: string
+  taken?: boolean
+  winner?: string
+}
 export type LiveDecideState = {
   picks: Record<string, number>
   notes: Record<string, string>
@@ -15,6 +31,7 @@ export type LiveDecideState = {
   hold?: Record<string, number>
   fixing?: Record<string, number>
   dismissed?: Record<string, number>
+  pending?: LiveDecideJob[]
   clean?: Record<string, { ok: boolean; note: string }>
 }
 

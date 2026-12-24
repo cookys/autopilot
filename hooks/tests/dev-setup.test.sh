@@ -41,6 +41,22 @@ OUT="$(bash "$SCRIPT" --install 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "1" "--install without harness/all exits 1"
 assert_contains "$OUT" "--install requires --harness" "--install without target explains required selector"
 
+# --enable-fleet-stop: the fleet-stop hook was removed (2026-12-25). The old flag is still
+# accepted as a deprecated no-op so existing setup commands keep working: it prints one
+# removal line to stderr and the run continues exactly as if the flag were absent — the flag
+# itself must not fail the install. (Negative control: make the flag `die` again and the
+# "continues into normal validation" assertions go red — the output becomes
+# "unknown argument" instead of the ordinary --install validation.)
+ERRF="$TEST_TMP/efs-stderr.txt"
+OUTF="$TEST_TMP/efs-stdout.txt"
+bash "$SCRIPT" --enable-fleet-stop --install >"$OUTF" 2>"$ERRF"; EXIT=$?
+assert_eq "$EXIT" "1" "--enable-fleet-stop is no longer rejected as an unknown argument"
+assert_contains "$(cat "$ERRF")" "--enable-fleet-stop 已移除，這個選項不再有作用" "removal notice printed to stderr"
+assert_not_contains "$(cat "$OUTF")" "已移除" "removal notice stays off stdout"
+assert_contains "$(cat "$ERRF")" "--install requires --harness" "run continues into normal validation (flag does not fail it)"
+assert_not_contains "$(cat "$ERRF")" "unknown argument" "flag is not reported as unknown"
+assert_not_contains "$(bash "$SCRIPT" --help 2>&1)" "--enable-fleet-stop" "--help does not list the removed flag"
+
 # Stub claude CLI: records the marketplace registration, never touches a real ~/.claude.
 CLAUDE_STUB="$TEST_TMP/claude-stub"
 cat > "$CLAUDE_STUB" <<'SH'

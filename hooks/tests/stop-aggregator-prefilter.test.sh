@@ -31,8 +31,8 @@ printf '%s\n' "\$*" >>"$NODE_CALLS"
 EOF
 chmod +x "$STUBBIN/node"
 
-STEMS=(native-msg-record redo-on-reject owner-question-guard fleet-stop askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate)
-FULL_ARGS="native-msg-record redo-on-reject owner-question-guard fleet-stop askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate"
+STEMS=(native-msg-record redo-on-reject owner-question-guard askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate)
+FULL_ARGS="native-msg-record redo-on-reject owner-question-guard askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate"
 
 SID=bench-stop-agg
 XDG="$TEST_TMP/xdg"
@@ -235,8 +235,9 @@ done
 ok "needle drift tripwire walked the rule constants"
 
 # --- 10. removed names from hooks.json 23ce19828 are kept for node, and a live member still blocks
-# pm-intake-b, inbox-drain-gate, pm-own-fault-gate are no longer members. The filter does not know
-# the member table; it forwards them. stop-aggregator then skips only those and still blocks.
+# pm-intake-b, inbox-drain-gate, pm-own-fault-gate are no longer members, and fleet-stop went away with
+# 01MAKR2MQWD241R4T6S3KGD50Q. The filter does not know the member table; it forwards them.
+# stop-aggregator then skips only the removed names and still blocks.
 OLD_STOP="native-msg-record operator-quote-source-guard redo-on-reject owner-question-guard fleet-stop pm-intake-b askpm-remind context-land-gate inbox-drain-gate per-turn-gate pm-p0-stop-gate pm-own-fault-gate pm-backlog-stop-gate"
 old_pm="$TEST_TMP/old-pm"
 mkdir -p "$old_pm/.git" "$old_pm/.claude"

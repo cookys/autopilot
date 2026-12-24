@@ -309,14 +309,13 @@ function loadHookClasses(repoRoot = DEFAULT_REPO_ROOT) {
     UserPromptSubmit: ['scheduled-wakeup-guard', 'lane-misroute-guard'],
     PreToolUse: [
       'branch-protection', 'commit-secret-scan', 'large-file-warner',
-      'config-protection', 'mcp-health', 'dispatch-model-guard', 'orchestrator-edit-gate',
+      'dispatch-model-guard', 'orchestrator-edit-gate',
       'run-approval-gate', 'scheduled-wakeup-guard',
     ],
     PostToolUse: [
       'context-budget', 'accumulator', 'test-runner', 'design-quality', 'plan-gap-hint',
       'work-order-adopt', 'reload-watch', 'run-approval-gate',
     ],
-    PostToolUseFailure: ['mcp-health'],
     Stop: [
       'cost-tracker', 'session-summary', 'check-console', 'batch-format', 'askpm-log',
     ],

@@ -37,7 +37,7 @@ Rule for every Stop member, whatever its class: an unknown state never holds a S
 | `stop-aggregator` total gate | Stop | (rule above) | member unknown, member timeout, stale or missing required evidence: allow and log | C2 |
 | `native-msg-record` | Stop | local-state (transcript) | its own `stop_unknown` (oversized transcript line) is allowed and logged by the aggregator; a timeout is logged as `unknown` with a patrol notice, as before | C2 (aggregator rule) |
 | `pm-intake-b` | Stop | local-state (transcript) | its `stop_unknown` (transcript unreadable) is allowed and logged by the aggregator | C2 (aggregator rule) |
-| `owner-question-guard`, `fleet-stop`, `context-land-gate`, `inbox-drain-gate` | Stop | reminder for their fleet-derived parts | timeout or `stop_unknown`: allowed and logged by the aggregator. Their blocks do not carry `evidence_at_ms` yet, so a block built on a fleet read is not yet checked for age | C2 (aggregator rule); evidence in C6 |
+| `owner-question-guard`, `context-land-gate`, `inbox-drain-gate` | Stop | reminder for their fleet-derived parts | timeout or `stop_unknown`: allowed and logged by the aggregator. Their blocks do not carry `evidence_at_ms` yet, so a block built on a fleet read is not yet checked for age | C2 (aggregator rule); evidence in C6 |
 | `askpm-remind`, `per-turn-gate` | Stop | local-state | no fleet read; timeout allowed and logged | C2 (aggregator rule) |
 
 ## Retired

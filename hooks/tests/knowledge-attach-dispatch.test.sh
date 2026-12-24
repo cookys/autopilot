@@ -13,7 +13,11 @@
 # this temp directly. Either way the engine-exit path does not track which one the check
 # will see, so the temp is uniformly kept until closeout: reaped at the EXIT
 # cleanup / by the detached child's tail, never right after the engine. All cases here
-# are sandboxed: a throwaway git repo, a fake grok engine, a scratch TMPDIR, no network.
+# are sandboxed: a throwaway git repo, a fake engine, a scratch TMPDIR, no network.
+# grok is not on the attach allowlist (its CLI cannot record the request it sends,
+# so a web-search-off claim cannot be shown). Cases that need an attachment use
+# codex or the local seat. --resume-session is verified only for grok, so the
+# resume case checks that grok still receives the original brief and no search flag.
 #
 #   (1) attached_then_scope_check_commits — DETACHED dispatch with the lookup attached:
 #       the child commits, the manifest records knowledge_lookup=attached, the engine
@@ -30,7 +34,12 @@
 # run; the fake engine binaries save the FULL prompt they were handed to baked capture
 # files; all data is fake, nothing touches the network, and every original brief is clean.
 #   (4) attach_local_received — a LOCAL seat (--runner local, LOCAL_RUNNER=1) receives the
-#       marker and the lookup output.
+#       marker and the lookup output. This is the listed-endpoint control (b): glm_local
+#       is on local-sandbox-endpoints.json, so the attachment still arrives.
+#   (4u) attach_local_unlisted_never — --runner local --endpoint minimax (not on that
+#       list): the fake engine's captured prompt has no attachment and the manifest
+#       records engine_not_allowed. An empty capture is a failure: the engine has to
+#       run and the original brief has to arrive.
 #   (5) attach_secret_only_dropped — the lookup output carries a fake AWS-shaped key
 #       (assembled from parts in the test and the lookup; no full literal in any file):
 #       the local dispatch still runs, receives the ORIGINAL brief unchanged, stderr names
@@ -113,9 +122,27 @@ mk_stub_kt() { # <path> <capture-file> <body-lines...> → executable stub that 
   chmod +x "$path"
   printf '%s' "$path"
 }
+# Codex stand-in for cases that used to attach through grok. Prompt is stdin on `exec`.
+mk_stub_codex_kt() { # <path> <capture-file> <body-lines...>
+  local path="$1" capture="$2"
+  shift 2
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'case "$*" in\n'
+    printf '  *"exec --help"*) printf -- '"'"'--dangerously-bypass-approvals-and-sandbox\\n--dangerously-bypass-hook-trust\\n  -s, --sandbox <MODE>\\n'"'"'; exit 0 ;;\n'
+    printf '  *"--version"*) echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;\n'
+    printf 'esac\n'
+    printf 'case " $* " in *" exec "*) cat >> %q ;; esac\n' "$capture"
+    printf '%s\n' "$@"
+    printf 'git add -A && git -c user.email=t@t -c user.name=t commit -q -m codex-stub || true\n'
+    printf 'exit 0\n'
+  } > "$path"
+  chmod +x "$path"
+  printf '%s' "$path"
+}
 CAP1="$TEST_TMP/captured-c1.txt"; : > "$CAP1"
 STUB_OK="$(mk_stub_kt "$TEST_TMP/grok-ok" "$CAP1" 'echo feature > feature.txt')"
-STUB_OUTSIDE="$(mk_stub_kt "$TEST_TMP/grok-outside" "" 'echo outside > outside.txt')"
+STUB_CODEX_OUTSIDE="$(mk_stub_codex_kt "$TEST_TMP/codex-outside" "$TEST_TMP/captured-c2-unused.txt" 'echo outside > outside.txt')"
 
 last_json() { printf '%s\n' "$1" | grep '^{' | tail -n 1; }
 jget() { node -e 'const o=JSON.parse(process.argv[1]);let v=o;for(const k of process.argv[2].split("."))v=v?.[k];process.stdout.write(v===undefined||v===null?"":String(v))' "$1" "$2"; }
@@ -183,6 +210,18 @@ run_inline() {
     --repo-root "$repo" --scaffold-tier off \
     --branch "$branch" --prompt-file "$BRIEF" "$@" 2>"$runs/dispatch.stderr")
 }
+run_inline_codex() { # <repo> <wtp> <stub> <runs> <ktmp> <branch>
+  local repo="$1" wtp="$2" stub="$3" runs="$4" ktmp="$5" branch="$6"
+  mkdir -p "$runs" "$wtp" "$ktmp"
+  (cd "$repo" && \
+    TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+    env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
+    "$SCRIPT" --no-verify-tip --runner codex --pin-reason "test fixture" \
+    --model gpt-5.3-codex-spark --effort low --codex-bin "$stub" \
+    --worktree-parent "$wtp" --context-window off \
+    --repo-root "$repo" --scaffold-tier off \
+    --branch "$branch" --prompt-file "$BRIEF" 2>"$runs/dispatch.stderr")
+}
 
 # start <case> <cmd...> — run one dispatch in the background; stdout and rc land in files.
 # collect <case> — wait for it, then set OUT / RUN_RC / J.
@@ -212,18 +251,42 @@ BRIEF="$TEST_TMP/brief.txt"; mk_brief "$BRIEF"
 # (1) attached_then_scope_check_commits: DETACHED dispatch, lookup
 # attached, engine edits an in-scope file. The attached temp is the
 # detached child's to reap: nothing may survive the dispatch.
+# Not codex: a detached codex run that commits is still reported as
+# failure (old background-mode bug, fixed elsewhere). Same local seat
+# wiring as (e) run_local_detach_web: glm_local / GLM-5.3-Flash.
 # =====================================================================
 R1="$TEST_TMP/c1"; setup_repo "$R1/repo" py
 RUNS1="$R1/runs"; W1="$R1/wts"; KTMP1="$R1/tmp"; mkdir -p "$R1" "$RUNS1" "$W1"
 LEDGER1="$R1/ledger.jsonl"; bash "$LEDGER_SH" init --ledger "$LEDGER1" >/dev/null
+# Local claude stand-in (same shape as (e)): stdin is the full prompt.
+sealed_fixture_install "$R1/bin"
+cat > "$R1/bin/claude" <<EOF
+#!/usr/bin/env bash
+trap '$(printf '%q' "$R1/bin/sealed-fixture-reap-own-bridge") $(printf '%q' "$R1/bin/.sealed-fixture-bridge-pids")' EXIT
+cat >> "$CAP1"
+echo feature > feature.txt
+git add feature.txt
+git -c user.email=t@t -c user.name=t commit -q -m local-stub
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+EOF
+chmod +x "$R1/bin/claude"
 run_detached1() {
+  TEST_BIN="$R1/bin"
   cd "$R1/repo" || return 1
+  PATH="$TEST_BIN:$PATH" \
   TMPDIR="$KTMP1" DISPATCH_HEARTBEAT_SECS=1 AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS1" \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=kt-local \
+  AUTOPILOT_ENDPOINTS_ENV="$KTMP1/no-endpoints.env" \
+  AUTOPILOT_GATEWAY_TOKEN_DIR="$KTMP1/gw-tokens" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-kt-token" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
   env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-  "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
-    --grok-bin "$STUB_OK" --worktree-parent "$W1" --context-window off \
-    --repo-root "$R1/repo" --scaffold-tier off \
-    --branch feat-attach --prompt-file "$BRIEF" --ledger "$LEDGER1" --run-id kt1 --stage implement \
+  "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+    --pin-reason "test fixture" --model GLM-5.3-Flash \
+    --worktree-parent "$W1" --repo-root "$R1/repo" --scaffold-tier off \
+    --branch feat-attach --prompt-file "$BRIEF" --endpoint glm_local \
+    --ledger "$LEDGER1" --run-id kt1 --stage implement \
     >"$RUNS1/wrapper.out" 2>"$RUNS1/wrapper.err"
 }
 start c1 run_detached1
@@ -235,7 +298,7 @@ start c1 run_detached1
 # =====================================================================
 R2="$TEST_TMP/c2"; setup_repo "$R2/repo" py
 RUNS2="$R2/runs"; W2="$R2/wts"; KTMP2="$R2/tmp"; mkdir -p "$R2"
-start c2 run_inline "$R2/repo" "$W2" "$STUB_OUTSIDE" "$RUNS2" "$KTMP2" feat-scope
+start c2 run_inline_codex "$R2/repo" "$W2" "$STUB_CODEX_OUTSIDE" "$RUNS2" "$KTMP2" feat-scope
 
 # =====================================================================
 # (3) packed_prompt_scope_check_commits: no attach (no lookup script),
@@ -328,6 +391,7 @@ cat > "$TEST_BIN/claude" <<EOF
 __sf_reap=$__sf_reap_q
 __sf_log=$__sf_log_q
 trap '"\$__sf_reap" "\$__sf_log"' EXIT
+case " \$* " in *" -p "*|*" --disallowedTools "*) printf '%s\n' "\$@" > "$TEST_TMP/c4-claude.argv" ;; esac
 cat >> "$CL_LOCAL_CAP"
 echo local-feature > feature.txt
 git add feature.txt
@@ -355,13 +419,22 @@ run_local_case() { # <repo> <wtp> <runs> <ktmp> <branch> <prompt-file>
 }
 start c4 run_local_case "$R4/repo" "$W4" "$RUNS4" "$KTMP4" feat-local-attach "$BRIEF"
 
+# --- (4u) attach_local_unlisted_never: --runner local --endpoint minimax is not a
+#          listed local sandbox endpoint. Same local stub as (4); the attachment must
+#          not be in the prompt the stub actually reads. ---
+R4U="$TEST_TMP/c4u"; setup_repo "$R4U/repo" py
+RUNS4U="$R4U/runs"; W4U="$R4U/wts"; KTMP4U="$R4U/tmp"; mkdir -p "$R4U" "$RUNS4U" "$W4U"
+CAP4U="$TEST_TMP/captured-c4u.txt"; : > "$CAP4U"
+
 # --- (5) attach_secret_only_dropped: the local dispatch runs, sends the ORIGINAL brief,
 #         stderr names the secret scan; a China-cloud model on opencode go gets none ---
 R5="$TEST_TMP/c5"; setup_repo "$R5/repo" secret
 RUNS5="$R5/runs"; W5="$R5/wts"; KTMP5="$R5/tmp"; mkdir -p "$R5"
 CAP5="$TEST_TMP/captured-c5.txt"; : > "$CAP5"
-STUB_SECRET_GROK="$(mk_stub_kt "$TEST_TMP/grok-secret" "$CAP5" 'echo feature > feature.txt')"
-start c5 run_inline "$R5/repo" "$W5" "$STUB_SECRET_GROK" "$RUNS5" "$KTMP5" feat-secret
+STUB_SECRET_CODEX="$(mk_stub_codex_kt "$TEST_TMP/codex-secret" "$CAP5" 'echo feature > feature.txt')"
+start c5 run_inline_args "$R5/repo" "$W5" "$RUNS5" "$KTMP5" \
+  --runner codex --model gpt-5.3-codex-spark --effort low --codex-bin "$STUB_SECRET_CODEX" \
+  --branch feat-secret --prompt-file "$BRIEF"
 
 R5B="$TEST_TMP/c5b"; setup_repo "$R5B/repo" secret
 RUNS5B="$R5B/runs"; W5B="$R5B/wts"; KTMP5B="$R5B/tmp"; mkdir -p "$R5B"
@@ -381,12 +454,13 @@ R5D="$TEST_TMP/c5d"; setup_repo "$R5D/repo" -
 RUNS5D="$R5D/runs"; W5D="$R5D/wts"; KTMP5D="$R5D/tmp"; mkdir -p "$R5D"
 CAP5C="$TEST_TMP/captured-c5c.txt"; : > "$CAP5C"
 CAP5D="$TEST_TMP/captured-c5d.txt"; : > "$CAP5D"
-kt_local_stub_install() { # <bin-dir> <capture-file> — sealed-fixture bin dir + the local
-  local bin="$1" cap="$2"                            # claude stub that captures its stdin (the FULL
-  sealed_fixture_install "$bin"                     # prompt the rail hands the local engine)
+kt_local_stub_install() { # <bin-dir> <capture-file> [argv-file] — sealed-fixture bin dir + the local
+  local bin="$1" cap="$2" argv="${3:-}"             # claude stub that captures its stdin (the FULL
+  sealed_fixture_install "$bin"                    # prompt the rail hands the local engine)
   cat > "$bin/claude" <<EOF
 #!/usr/bin/env bash
 trap '$(printf '%q' "$bin/sealed-fixture-reap-own-bridge") $(printf '%q' "$bin/.sealed-fixture-bridge-pids")' EXIT
+$( [ -n "$argv" ] && printf 'case " $* " in *" -p "*|*" --disallowedTools "*) printf '"'"'%%s\\n'"'"' "$@" > %q ;; esac\n' "$argv" )
 cat >> "$cap"
 echo local-feature > feature.txt
 git add feature.txt
@@ -395,8 +469,29 @@ printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOF
   chmod +x "$bin/claude"
 }
+ARGV5D="$TEST_TMP/c5d-claude.argv"
 kt_local_stub_install "$TEST_TMP/kt-bin-5c" "$CAP5C"
-kt_local_stub_install "$TEST_TMP/kt-bin-5d" "$CAP5D"
+kt_local_stub_install "$TEST_TMP/kt-bin-5d" "$CAP5D" "$ARGV5D"
+kt_local_stub_install "$TEST_TMP/kt-bin-4u" "$CAP4U"
+run_local_unlisted_case() {
+  TEST_BIN="$TEST_TMP/kt-bin-4u"   # start() runs this in a subshell: the override stays local
+  local repo="$R4U/repo" wtp="$W4U" runs="$RUNS4U" ktmp="$KTMP4U"
+  mkdir -p "$runs" "$wtp" "$ktmp"
+  (cd "$repo" && \
+    PATH="$TEST_BIN:$PATH" \
+    MINIMAX_API_KEY="fake-kt-minimax-key" \
+    TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+    AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=kt-local \
+    AUTOPILOT_ENDPOINTS_ENV="$ktmp/no-endpoints.env" \
+    AUTOPILOT_GATEWAY_TOKEN_DIR="$ktmp/gw-tokens" \
+    env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
+    "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+    --pin-reason "test fixture" --model GLM-5.3-Flash \
+    --worktree-parent "$wtp" --repo-root "$repo" --scaffold-tier off \
+    --branch feat-local-unlisted --prompt-file "$BRIEF" --endpoint minimax \
+    2>"$runs/dispatch.stderr")
+}
+start c4u run_local_unlisted_case
 run_local_secret_case() {
   TEST_BIN="$TEST_TMP/kt-bin-5c"   # start() runs this in a subshell: the override stays local
   run_local_case "$R5C/repo" "$W5C" "$RUNS5C" "$KTMP5C" feat-local-secret "$BRIEF"
@@ -528,14 +623,156 @@ start c8b run_attached_switch_case
 R9A="$TEST_TMP/c9a"; setup_repo "$R9A/repo" cap
 RUNS9A="$R9A/runs"; W9A="$R9A/wts"; KTMP9A="$R9A/tmp"; mkdir -p "$R9A"
 CAP9A="$TEST_TMP/captured-c9a.txt"; : > "$CAP9A"
-STUB_CAP_GROK="$(mk_stub_kt "$TEST_TMP/grok-cap" "$CAP9A" 'echo feature > feature.txt')"
-start c9a run_inline "$R9A/repo" "$W9A" "$STUB_CAP_GROK" "$RUNS9A" "$KTMP9A" feat-cap-ok
+STUB_CAP_CODEX="$(mk_stub_codex_kt "$TEST_TMP/codex-cap" "$CAP9A" 'echo feature > feature.txt')"
+start c9a run_inline_args "$R9A/repo" "$W9A" "$RUNS9A" "$KTMP9A" \
+  --runner codex --model gpt-5.3-codex-spark --effort low --codex-bin "$STUB_CAP_CODEX" \
+  --branch feat-cap-ok --prompt-file "$BRIEF"
 
 R9B="$TEST_TMP/c9b"; setup_repo "$R9B/repo" capover
 RUNS9B="$R9B/runs"; W9B="$R9B/wts"; KTMP9B="$R9B/tmp"; mkdir -p "$R9B"
 CAP9B="$TEST_TMP/captured-c9b.txt"; : > "$CAP9B"
-STUB_CAPOVER_GROK="$(mk_stub_kt "$TEST_TMP/grok-capover" "$CAP9B" 'echo feature > feature.txt')"
-start c9b run_inline "$R9B/repo" "$W9B" "$STUB_CAPOVER_GROK" "$RUNS9B" "$KTMP9B" feat-cap-over
+STUB_CAPOVER_CODEX="$(mk_stub_codex_kt "$TEST_TMP/codex-capover" "$CAP9B" 'echo feature > feature.txt')"
+start c9b run_inline_args "$R9B/repo" "$W9B" "$RUNS9B" "$KTMP9B" \
+  --runner codex --model gpt-5.3-codex-spark --effort low --codex-bin "$STUB_CAPOVER_CODEX" \
+  --branch feat-cap-over --prompt-file "$BRIEF"
+
+# Web-tool flag cases. Stubs record the argv they were handed. (b) reuses the
+# listed local dispatch (c4). (e) is the same seat with detach left on.
+mk_stub_grok_argv() { # <path> <argv-file> [prompt-capture]
+  local path="$1" argvfile="$2" capture="${3:-}"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'if [ "${1:-}" = "--version" ]; then echo "grok 0.0.0-test"; exit 0; fi\n'
+    printf 'case " $* " in *" --prompt-file "*) printf "%%s\\n" "$@" > "%s" ;; esac\n' "$argvfile"
+    printf 'prompt=""; cwd="."\n'
+    printf 'while [ $# -gt 0 ]; do case "$1" in --prompt-file) prompt="$2"; shift 2 ;; --cwd) cwd="$2"; shift 2 ;; *) shift ;; esac; done\n'
+    if [ -n "$capture" ]; then
+      printf '[ -n "$prompt" ] && cat "$prompt" >> %q\n' "$capture"
+    fi
+    printf 'cd "$cwd" || exit 1\n'
+    printf 'echo feature > feature.txt\n'
+    printf "node -e 'process.stdout.write(JSON.stringify({text:\"done\",stopReason:\"EndTurn\"})+\"\\\\n\")'\n"
+    printf 'exit 0\n'
+  } > "$path"
+  chmod +x "$path"
+  printf '%s' "$path"
+}
+mk_stub_codex_argv() { # <path> <argv-file> [stdin-capture]
+  local path="$1" argvfile="$2" capture="${3:-}"
+  cat > "$path" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n  -s, --sandbox <MODE>\n'; exit 0 ;;
+  *"--version"*) echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
+esac
+case " \$* " in
+  *" exec --help "*|*" --version "*) ;;
+  *" exec "*)
+    printf '%s\n' "\$@" > $(printf '%q' "$argvfile")
+    $( [ -n "$capture" ] && printf 'cat > %q\n' "$capture" )
+    ;;
+esac
+echo feature > feature.txt
+exit 0
+EOF
+  chmod +x "$path"
+  printf '%s' "$path"
+}
+ARGV_GROK_ON="$TEST_TMP/grok-web-on.argv"
+ARGV_GROK_OFF="$TEST_TMP/grok-web-off.argv"
+CAP_GROK_ON="$TEST_TMP/captured-grok-web-on.txt"; : > "$CAP_GROK_ON"
+ARGV_CODEX_ON="$TEST_TMP/codex-web-on.argv"
+ARGV_CODEX_OFF="$TEST_TMP/codex-web-off.argv"
+R_GW="$TEST_TMP/c-web-grok"; setup_repo "$R_GW/repo" py
+mkdir -p "$R_GW/runs" "$R_GW/wts" "$R_GW/tmp"
+STUB_GROK_ON="$(mk_stub_grok_argv "$TEST_TMP/grok-web-on" "$ARGV_GROK_ON" "$CAP_GROK_ON")"
+start c-web-grok run_inline "$R_GW/repo" "$R_GW/wts" "$STUB_GROK_ON" "$R_GW/runs" "$R_GW/tmp" feat-web-grok
+# (g) grok --resume-session. Only grok implements this flag. The lookup script is
+# present; the resume argv must still carry the original brief and no search flag.
+ARGV_GROK_RESUME="$TEST_TMP/grok-resume.argv"
+CAP_GROK_RESUME="$TEST_TMP/captured-grok-resume.txt"; : > "$CAP_GROK_RESUME"
+R_GR="$TEST_TMP/c-web-grok-resume"; setup_repo "$R_GR/repo" py
+mkdir -p "$R_GR/runs" "$R_GR/wts" "$R_GR/tmp"
+STUB_GROK_RESUME="$(mk_stub_grok_argv "$TEST_TMP/grok-resume" "$ARGV_GROK_RESUME" "$CAP_GROK_RESUME")"
+start c-web-grok-resume run_inline "$R_GR/repo" "$R_GR/wts" "$STUB_GROK_RESUME" "$R_GR/runs" "$R_GR/tmp" feat-web-grok-resume \
+  --resume-session 11111111-1111-4111-8111-111111111111
+R_GO="$TEST_TMP/c-web-grok-off"; setup_repo "$R_GO/repo" -
+mkdir -p "$R_GO/runs" "$R_GO/wts" "$R_GO/tmp"
+STUB_GROK_OFF="$(mk_stub_grok_argv "$TEST_TMP/grok-web-off" "$ARGV_GROK_OFF")"
+start c-web-grok-off run_inline "$R_GO/repo" "$R_GO/wts" "$STUB_GROK_OFF" "$R_GO/runs" "$R_GO/tmp" feat-web-grok-off
+R_CW="$TEST_TMP/c-web-codex"; setup_repo "$R_CW/repo" py
+mkdir -p "$R_CW/runs" "$R_CW/wts" "$R_CW/tmp"
+STUB_CODEX_ON="$(mk_stub_codex_argv "$TEST_TMP/codex-web-on" "$ARGV_CODEX_ON")"
+start c-web-codex run_inline_args "$R_CW/repo" "$R_CW/wts" "$R_CW/runs" "$R_CW/tmp" \
+  --runner codex --model gpt-5.3-codex-spark --codex-bin "$STUB_CODEX_ON" \
+  --branch feat-web-codex --prompt-file "$BRIEF"
+R_CO="$TEST_TMP/c-web-codex-off"; setup_repo "$R_CO/repo" -
+mkdir -p "$R_CO/runs" "$R_CO/wts" "$R_CO/tmp"
+STUB_CODEX_OFF="$(mk_stub_codex_argv "$TEST_TMP/codex-web-off" "$ARGV_CODEX_OFF")"
+start c-web-codex-off run_inline_args "$R_CO/repo" "$R_CO/wts" "$R_CO/runs" "$R_CO/tmp" \
+  --runner codex --model gpt-5.3-codex-spark --codex-bin "$STUB_CODEX_OFF" \
+  --branch feat-web-codex-off --prompt-file "$BRIEF"
+
+# --- (f) attached, then switched onto an allowlisted engine: the local seat
+#         receives the attachment, dies on a quota error, and the chain retry
+#         re-execs onto codex. The second seat receives the attachment and its
+#         argv disables web search. Same harness as (8b), different pool row. ---
+R8F="$TEST_TMP/c8f"; setup_repo "$R8F/repo" py
+RUNS8F="$R8F/runs"; W8F="$R8F/wts"; KTMP8F="$R8F/tmp"; mkdir -p "$R8F/aphome" "$R8F/cap" "$R8F/bin"
+CAP8F_LOCAL="$TEST_TMP/captured-c8f-local.txt"; : > "$CAP8F_LOCAL"
+CAP8F_CODEX="$TEST_TMP/captured-c8f-codex.txt"; : > "$CAP8F_CODEX"
+ARGV8F="$TEST_TMP/c8f-codex.argv"
+sealed_fixture_install "$R8F/bin"
+cat > "$R8F/bin/claude" <<EOF
+#!/usr/bin/env bash
+__sf_reap=$(printf '%q' "$R8F/bin/sealed-fixture-reap-own-bridge")
+__sf_log=$(printf '%q' "$R8F/bin/.sealed-fixture-bridge-pids")
+trap '"\$__sf_reap" "\$__sf_log"' EXIT
+cat >> "$CAP8F_LOCAL"
+echo 'local stub: quota exceeded for this account' >&2
+exit 1
+EOF
+chmod +x "$R8F/bin/claude"
+mk_stub_codex_argv "$R8F/bin/codex" "$ARGV8F" "$CAP8F_CODEX" >/dev/null
+node -e 'const doc={schema:"fleet.model-pool/1",version:1,role_pools:{implementer:{cloud:[{runner:"codex",model:"gpt-5.3-codex-spark",hint:"fixture row"}],local:[]}}};process.stdout.write(JSON.stringify({entries:[{name:"fleet.model-pool",payload:JSON.stringify(doc)}]})+"\n")' > "$R8F/pool.json"
+FLEET_POOL_STUB_F="$R8F/fleet-pool"
+printf '#!/usr/bin/env bash\nif [ "${1:-}" = feed ]; then cat %q; exit 0; fi\nprintf '"'"'{"status":"open"}\\n'"'"'\n' "$R8F/pool.json" > "$FLEET_POOL_STUB_F"; chmod +x "$FLEET_POOL_STUB_F"
+run_attached_switch_allowed() {
+  TEST_BIN="$R8F/bin"
+  export AUTOPILOT_LOCAL_BUSY_NEXT="none/none" AUTOPILOT_HOME="$R8F/aphome" \
+    ENGINE_CAPABILITY_DIR="$R8F/cap" FLEET_BIN="$FLEET_POOL_STUB_F" AUTOPILOT_FLEET_BIN="$FLEET_POOL_STUB_F"
+  run_local_case "$R8F/repo" "$W8F" "$RUNS8F" "$KTMP8F" feat-attached-switch-allowed "$BRIEF"
+}
+start c8f run_attached_switch_allowed
+
+# (e) detached local seat, attachment on, argv recorded by the staged claude stub.
+R_DET="$TEST_TMP/c-web-detach"; setup_repo "$R_DET/repo" py
+RUNS_DET="$R_DET/runs"; W_DET="$R_DET/wts"; KTMP_DET="$R_DET/tmp"
+mkdir -p "$RUNS_DET" "$W_DET" "$KTMP_DET"
+LEDGER_DET="$R_DET/ledger.jsonl"; bash "$LEDGER_SH" init --ledger "$LEDGER_DET" >/dev/null
+ARGV_DET="$TEST_TMP/c-web-detach.argv"
+CAP_DET="$TEST_TMP/captured-web-detach.txt"; : > "$CAP_DET"
+kt_local_stub_install "$R_DET/bin" "$CAP_DET" "$ARGV_DET"
+run_local_detach_web() {
+  TEST_BIN="$R_DET/bin"
+  cd "$R_DET/repo" || return 1
+  PATH="$TEST_BIN:$PATH" \
+  TMPDIR="$KTMP_DET" DISPATCH_HEARTBEAT_SECS=1 AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DET" \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=kt-local \
+  AUTOPILOT_ENDPOINTS_ENV="$KTMP_DET/no-endpoints.env" \
+  AUTOPILOT_GATEWAY_TOKEN_DIR="$KTMP_DET/gw-tokens" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-kt-token" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
+  env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
+  "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+    --pin-reason "test fixture" --model GLM-5.3-Flash \
+    --worktree-parent "$W_DET" --repo-root "$R_DET/repo" --scaffold-tier off \
+    --branch feat-web-detach --prompt-file "$BRIEF" --endpoint glm_local \
+    --ledger "$LEDGER_DET" --run-id ktweb --stage implement \
+    >"$RUNS_DET/wrapper.out" 2>"$RUNS_DET/wrapper.err"
+}
+start c-web-detach run_local_detach_web
 
 # =====================================================================
 # Collect and assert.
@@ -569,7 +806,7 @@ assert_eq "$(jget "$J" status)" "committed" "(3) status committed (scope check r
 assert_eq "$(jget "$J" skill_mode_effective)" "prompt" "(3) skill pack was active"
 
 # --- case assertion functions; each prints `ok <case>` / `not ok <case>` and the
-#     tail prints CASES_OK n/6 over the six allowlist/scan/cap cases. ---
+#     tail prints CASES_OK n/8 over the allowlist/scan/cap cases. ---
 # kt_knowledge_result <runs-dir> <label> — the manifest's knowledge_lookup.result; on a
 # missing manifest, fail with the dispatch's own stderr tail so the precondition is visible.
 kt_knowledge_result() {
@@ -613,6 +850,125 @@ case_assert_local_received() {
   assert_contains "$(cat "$CL_LOCAL_CAP" 2>/dev/null)" "knowledge-lookup" "(4) local engine received the marker"
   assert_contains "$(cat "$CL_LOCAL_CAP" 2>/dev/null)" "Prior-art sweep" "(4) local engine received the lookup output"
   assert_contains "$(cat "$CL_LOCAL_CAP" 2>/dev/null)" "SCOPE:" "(4) the original brief body still reaches the local engine"
+}
+# (a) unlisted local endpoint. The engine's captured prompt must not carry the
+# attachment, and the manifest records engine_not_allowed. An empty capture
+# fails: the engine has to run.
+case_assert_local_unlisted_never() {
+  collect c4u
+  local cap; cap="$(cat "$CAP4U" 2>/dev/null)"
+  if [ -z "$cap" ]; then
+    fail "(4u) engine capture is empty; dispatch.stderr: $(tail -c 500 "$RUNS4U/dispatch.stderr" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  printf 'c4u-engine-ran\n'
+  assert_not_contains "$cap" "knowledge-lookup" "(4u) unlisted local endpoint received no marker"
+  assert_not_contains "$cap" "Prior-art sweep" "(4u) unlisted local endpoint received no lookup output"
+  assert_contains "$cap" "SCOPE:" "(4u) the original brief still reaches the engine"
+  assert_eq "$(kt_knowledge_result "$RUNS4U" c4u "(4u)")" "engine_not_allowed" "(4u) manifest engine_not_allowed"
+  if [ -s "$R4U/repo/lookup-runs.log" ]; then
+    fail "(4u) the lookup script ran for an unlisted local endpoint"
+  fi
+}
+# Pull knowledge_engine_allowed out of a dispatch-hetero.sh copy and define it here.
+# The copy's scripts/lib is what local_sandbox_endpoint_listed reads (SELF_DIR).
+kt_define_allowed_from() {
+  local script="$1"
+  local body
+  body="$(awk '
+    index($0, "knowledge_engine_allowed() {") {on=1}
+    on {
+      line=$0
+      sub(/^  /, "", line)
+      print line
+      if (line == "}") {exit}
+    }
+  ' "$script")"
+  [ -n "$body" ] || { fail "could not extract knowledge_engine_allowed from $script"; return 1; }
+  eval "$body"
+}
+# (c) registry unreadable on a COPY of scripts: attachment not allowed.
+# (d) the same copy with the new condition removed allows the (a) seat, so the
+#     test can see the condition.
+case_assert_registry_and_negative() {
+  local copy="$TEST_TMP/scripts-copy-ke"
+  rm -rf "$copy"
+  mkdir -p "$copy"
+  cp -a "$REPO_ROOT/scripts/dispatch-hetero.sh" "$copy/dispatch-hetero.sh"
+  mkdir -p "$copy/lib"
+  cp -a "$REPO_ROOT/scripts/lib/local-sandbox-endpoint.sh" "$copy/lib/local-sandbox-endpoint.sh"
+  cp -a "$REPO_ROOT/scripts/lib/local-sandbox-endpoints.json" "$copy/lib/local-sandbox-endpoints.json"
+  cp -a "$REPO_ROOT/scripts/lib/model-pool.js" "$copy/lib/model-pool.js"
+  # Break only the copy. The worktree original stays readable.
+  printf 'NOT JSON\n' > "$copy/lib/local-sandbox-endpoints.json"
+  (
+    unset LOCAL_RUNNER CCSHIM_LOCAL_LANE ENDPOINT RUNNER MODEL
+    export SELF_DIR="$copy"
+    # shellcheck disable=SC1091
+    . "$copy/lib/local-sandbox-endpoint.sh"
+    kt_define_allowed_from "$copy/dispatch-hetero.sh" || exit 1
+    LOCAL_RUNNER=1 RUNNER=cc-shim ENDPOINT=glm_local CCSHIM_LOCAL_LANE=0
+    if knowledge_engine_allowed; then
+      echo "allowed-unreadable"
+      exit 1
+    fi
+    LOCAL_RUNNER=0 CCSHIM_LOCAL_LANE=1 ENDPOINT=glm_local RUNNER=cc-shim
+    if knowledge_engine_allowed; then
+      echo "allowed-unreadable-lane"
+      exit 1
+    fi
+    echo "denied-unreadable"
+  ) > "$TEST_TMP/ke-unreadable.out" 2>"$TEST_TMP/ke-unreadable.err"
+  assert_eq "$(cat "$TEST_TMP/ke-unreadable.out")" "denied-unreadable" "(c) unreadable registry copy denies attachment"
+  # (d) negative control: drop the listed-endpoint condition from the copy, then
+  # the (a) seat (LOCAL_RUNNER=1, endpoint minimax) is allowed again.
+  local neg="$TEST_TMP/scripts-copy-ke-neg"
+  rm -rf "$neg"
+  mkdir -p "$neg/lib"
+  cp -a "$REPO_ROOT/scripts/dispatch-hetero.sh" "$neg/dispatch-hetero.sh"
+  cp -a "$REPO_ROOT/scripts/lib/local-sandbox-endpoint.sh" "$neg/lib/local-sandbox-endpoint.sh"
+  cp -a "$REPO_ROOT/scripts/lib/local-sandbox-endpoints.json" "$neg/lib/local-sandbox-endpoints.json"
+  cp -a "$REPO_ROOT/scripts/lib/model-pool.js" "$neg/lib/model-pool.js"
+  python3 - "$neg/dispatch-hetero.sh" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = '''    if [ "${LOCAL_RUNNER:-0}" = 1 ] || { [ "$RUNNER" = cc-shim ] && [ "${CCSHIM_LOCAL_LANE:-0}" = 1 ]; }; then
+      [ -n "${ENDPOINT:-}" ] || return 1
+      local _ke_listed=0
+      local_sandbox_endpoint_listed "$ENDPOINT" || _ke_listed=$?
+      [ "$_ke_listed" -eq 0 ] || return 1
+      # Same rule for every listed local endpoint, including llmgw: the model
+      # name must be non-empty and belong to this endpoint, with no warning.
+      # A mismatch or an unreadable roster skips the attachment only.
+      [ -n "${MODEL:-}" ] || return 1
+      local _ke_model_rc=0 _ke_model_out=""
+      _ke_model_out="$(node "$SELF_DIR/lib/local-model-names.js" check "$ENDPOINT" "$MODEL" 2>&1)" || _ke_model_rc=$?
+      [ "$_ke_model_rc" -eq 0 ] || return 1
+      case "$_ke_model_out" in *warning*) return 1 ;; esac
+      return 0
+    fi'''
+new = '''    if [ "${LOCAL_RUNNER:-0}" = 1 ] || { [ "$RUNNER" = cc-shim ] && [ "${CCSHIM_LOCAL_LANE:-0}" = 1 ]; }; then
+      return 0
+    fi'''
+if old not in t:
+    raise SystemExit("negative-control pattern missing")
+p.write_text(t.replace(old, new, 1))
+PY
+  (
+    unset LOCAL_RUNNER CCSHIM_LOCAL_LANE ENDPOINT RUNNER MODEL
+    export SELF_DIR="$neg"
+    # shellcheck disable=SC1091
+    . "$neg/lib/local-sandbox-endpoint.sh"
+    kt_define_allowed_from "$neg/dispatch-hetero.sh" || exit 1
+    LOCAL_RUNNER=1 RUNNER=cc-shim ENDPOINT=minimax CCSHIM_LOCAL_LANE=0
+    knowledge_engine_allowed && echo "allowed-without-condition" || echo "still-denied"
+  ) > "$TEST_TMP/ke-negative.out" 2>"$TEST_TMP/ke-negative.err"
+  assert_eq "$(cat "$TEST_TMP/ke-negative.out")" "allowed-without-condition" "(d) removing the new condition allows the unlisted local seat"
+  # The worktree original is still valid JSON.
+  node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' \
+    "$REPO_ROOT/scripts/lib/local-sandbox-endpoints.json" \
+    || fail "(c) worktree registry was modified"
 }
 case_assert_secret_only_dropped() {
   collect c5
@@ -743,17 +1099,109 @@ kt_case() { # <case-name> <assert-fn>: run the assertions, tag the case ok/not o
     KT_CASEResults+=("not ok $name")
   fi
 }
+# (a) listed endpoint, model name that is not one of its names. The earlier
+# model check refuses the whole dispatch (die_precondition), so this judges
+# knowledge_engine_allowed directly.
+case_assert_model_name_mismatch() {
+  (
+    unset LOCAL_RUNNER CCSHIM_LOCAL_LANE ENDPOINT RUNNER MODEL
+    export SELF_DIR="$REPO_ROOT/scripts"
+    # shellcheck disable=SC1091
+    . "$SELF_DIR/lib/local-sandbox-endpoint.sh"
+    kt_define_allowed_from "$SCRIPT" || exit 1
+    LOCAL_RUNNER=1 RUNNER=cc-shim ENDPOINT=glm_local CCSHIM_LOCAL_LANE=0 MODEL=kimi-k2
+    if knowledge_engine_allowed; then echo "allowed-mismatch"; exit 1; fi
+    MODEL=""
+    if knowledge_engine_allowed; then echo "allowed-empty"; exit 1; fi
+    MODEL="GLM-5.3-Flash"
+    knowledge_engine_allowed || { echo "denied-match"; exit 1; }
+    ENDPOINT=llmgw MODEL=GLM-5.3-Flash
+    if knowledge_engine_allowed; then echo "allowed-llmgw-mismatch"; exit 1; fi
+    MODEL="glimmer-1.5"
+    knowledge_engine_allowed || { echo "denied-llmgw-match"; exit 1; }
+    echo "model-name-ok"
+  ) > "$TEST_TMP/ke-model.out" 2>"$TEST_TMP/ke-model.err"
+  assert_eq "$(cat "$TEST_TMP/ke-model.out")" "model-name-ok" "(a) listed endpoint with a foreign model name is engine_not_allowed ($(cat "$TEST_TMP/ke-model.err" | tr '\n' ' '))"
+}
+kt_disallowed_has_task_and_web() { # <argv-file> <label>
+  local file="$1" label="$2" flat
+  flat="$(tr '\n' ' ' < "$file" 2>/dev/null || true)"
+  assert_contains "$flat" "--disallowedTools TaskCreate,TaskUpdate,TaskGet,TaskList,WebSearch,WebFetch" "$label disables WebSearch,WebFetch and keeps the four Task tools"
+}
+case_assert_web_local_attached() {
+  collect c4
+  kt_disallowed_has_task_and_web "$TEST_TMP/c4-claude.argv" "(b) local attached"
+}
+case_assert_web_grok_codex() {
+  collect c-web-grok
+  assert_eq "$RUN_RC" "0" "(h) grok dispatch exit"
+  assert_eq "$(kt_knowledge_result "$R_GW/runs" c-web-grok "(h)")" "engine_not_allowed" "(h) grok manifest engine_not_allowed"
+  assert_contains "$(cat "$R_GW/runs/dispatch.stderr" 2>/dev/null)" "attachment omitted: engine not allowed" "(h) grok stderr names engine not allowed"
+  assert_contains "$(cat "$CAP_GROK_ON" 2>/dev/null)" "SCOPE:" "(h) grok received the original brief"
+  assert_contains "$(cat "$CAP_GROK_ON" 2>/dev/null)" "add a file" "(h) grok received the brief task line"
+  assert_not_contains "$(cat "$CAP_GROK_ON" 2>/dev/null)" "knowledge-lookup" "(h) grok received no attachment marker"
+  assert_not_contains "$(cat "$CAP_GROK_ON" 2>/dev/null)" "Prior-art sweep" "(h) grok received no lookup output"
+  assert_not_contains "$(cat "$ARGV_GROK_ON" 2>/dev/null)" "--disable-web-search" "(h) grok argv has no web-search flag"
+  assert_not_contains "$(cat "$ARGV_GROK_ON" 2>/dev/null)" "web_search" "(h) grok argv has no web_search setting"
+  collect c-web-codex
+  assert_eq "$RUN_RC" "0" "(c) codex attached dispatch exit ($(tail -c 400 "$R_CW/runs/dispatch.stderr" 2>/dev/null | tr '\n' ' '))"
+  assert_contains "$(cat "$ARGV_CODEX_ON" 2>/dev/null)" 'web_search="disabled"' "(c) codex attached argv disables web search"
+}
+case_assert_grok_resume_unattached() {
+  collect c-web-grok-resume
+  assert_eq "$RUN_RC" "0" "(g) grok resume dispatch exit ($(tail -c 400 "$R_GR/runs/dispatch.stderr" 2>/dev/null | tr '\n' ' '))"
+  assert_eq "$(kt_knowledge_result "$R_GR/runs" c-web-grok-resume "(g)")" "engine_not_allowed" "(g) grok resume manifest engine_not_allowed"
+  assert_contains "$(cat "$CAP_GROK_RESUME" 2>/dev/null)" "SCOPE:" "(g) grok resume received the original brief"
+  assert_not_contains "$(cat "$CAP_GROK_RESUME" 2>/dev/null)" "knowledge-lookup" "(g) grok resume received no attachment marker"
+  assert_contains "$(cat "$ARGV_GROK_RESUME" 2>/dev/null)" "--resume" "(g) grok resume argv still passes --resume"
+  assert_not_contains "$(cat "$ARGV_GROK_RESUME" 2>/dev/null)" "--disable-web-search" "(g) grok resume argv has no web-search flag"
+}
+case_assert_switch_to_allowed() {
+  collect c8f
+  assert_contains "$(cat "$CAP8F_LOCAL" 2>/dev/null)" "knowledge-lookup" "(f) the first, local seat received the attachment"
+  assert_eq "$(jget "$(last_json "$(cat "$TEST_TMP/c8f.out" 2>/dev/null)")" runner)" "codex" "(f) the run finished on codex ($(tail -c 500 "$RUNS8F/dispatch.stderr" 2>/dev/null | tr '\n' ' '))"
+  assert_contains "$(cat "$CAP8F_CODEX" 2>/dev/null)" "knowledge-lookup" "(f) the second seat received the attachment marker"
+  assert_contains "$(cat "$CAP8F_CODEX" 2>/dev/null)" "Prior-art sweep" "(f) the second seat received the lookup output"
+  assert_contains "$(cat "$ARGV8F" 2>/dev/null)" 'web_search="disabled"' "(f) the second seat argv disables web search"
+}
+case_assert_web_absent_without_attach() {
+  collect c-web-grok-off
+  assert_eq "$RUN_RC" "0" "(d) grok no-attach dispatch exit"
+  assert_not_contains "$(cat "$ARGV_GROK_OFF" 2>/dev/null)" "--disable-web-search" "(d) grok without an attachment has no web-search flag"
+  collect c-web-codex-off
+  assert_eq "$RUN_RC" "0" "(d) codex no-attach dispatch exit"
+  assert_not_contains "$(cat "$ARGV_CODEX_OFF" 2>/dev/null)" "web_search" "(d) codex without an attachment has no web_search setting"
+  collect c5d
+  assert_not_contains "$(cat "$ARGV5D" 2>/dev/null)" "WebSearch" "(d) local without an attachment does not name WebSearch"
+  assert_not_contains "$(cat "$ARGV5D" 2>/dev/null)" "WebFetch" "(d) local without an attachment does not name WebFetch"
+  assert_contains "$(cat "$ARGV5D" 2>/dev/null)" "TaskCreate,TaskUpdate,TaskGet,TaskList" "(d) local without an attachment keeps the four Task tools"
+}
+case_assert_web_local_detached() {
+  collect c-web-detach
+  local result="${LEDGER_DET}.results/ktweb.implement.result.json"
+  poll_until 90 test -f "$result" || fail "(e) detached local child never landed its result (wrapper stderr: $(tail -c 500 "$RUNS_DET/wrapper.err" 2>/dev/null | tr '\n' ' '))"
+  kt_disallowed_has_task_and_web "$ARGV_DET" "(e) detached local attached"
+}
 kt_case attach_local_received case_assert_local_received
+kt_case attach_local_unlisted_never case_assert_local_unlisted_never
+kt_case attach_registry_unreadable_and_negative case_assert_registry_and_negative
 kt_case attach_secret_only_dropped case_assert_secret_only_dropped
 kt_case attach_cn_cloud_never case_assert_cn_cloud_never
 kt_case attach_unknown_runner_never case_assert_unknown_runner_never
 kt_case attach_switch_local_to_cn_removed case_assert_switch_local_to_cn_removed
 kt_case attach_cap_exact_and_over case_assert_cap_exact_and_over
+kt_case attach_model_name_mismatch case_assert_model_name_mismatch
+kt_case attach_web_local case_assert_web_local_attached
+kt_case attach_web_grok_codex case_assert_web_grok_codex
+kt_case attach_grok_resume_unattached case_assert_grok_resume_unattached
+kt_case attach_switch_to_allowed case_assert_switch_to_allowed
+kt_case attach_web_absent_without_attach case_assert_web_absent_without_attach
+kt_case attach_web_local_detached case_assert_web_local_detached
 KT_OK=0
 for _kt_r in "${KT_CASEResults[@]}"; do
   case "$_kt_r" in "ok "*) KT_OK=$((KT_OK + 1)) ;; esac
 done
-printf 'CASES_OK %s/6\n' "$KT_OK"
+printf 'CASES_OK %s/15\n' "$KT_OK"
 unset _kt_r
 
 finalize_test

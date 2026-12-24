@@ -1,5 +1,7 @@
 # scripts/ name index (grouped)
 
+`clone-pool.js` `clone-pool.test.js`
+
 Moved out of `scripts/CLAUDE.md` so the always-loaded file stays small. Every shipped script must be named here or in `scripts/CLAUDE.md`; `scripts/check-claude-md-inventory.js` enforces it. Descriptions: [`docs/scripts-inventory.md`](../scripts-inventory.md).
 
 Most scripts answer `<script> --help`, but 37 do not parse argv at all, and a few of those are installers that act immediately, so `--help` runs them. Check the header comment first when a script is unfamiliar. JSON emitters have stable schemas with exit codes documented in their own header.

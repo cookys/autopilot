@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 子代理不再每次重讀整份對話紀錄，兩支事前 hook 併進工具鏈（Fleet-Task 01MAKTHQKS6EC6NTG2ECNN02S3，no version bump）：`lease-progress-emit` 在旗標已存在時不再開啟子代理紀錄；`firstUserMessage` 每次讀 64KB、接到完整行才解析，找到第一則 user 就停；`context-budget` 的 live 目錄改走 `liveBase()`。`seat-test-direct-log` 與 `session-poll-warn` 併入 PreToolUse 工具鏈（`claude-home-read-guard` 之後、`lease-reclaim-guard` 之前），Bash 沒有相關字就不載入。
 - 面板查單狀態，慢的查詢 60 秒內沿用上次結果（Fleet-Task 01MAKTBRVKDJSPQ2B4V7SSVS49，no version bump）：看守的 `pollTask` 在查詢耗時達到 2 秒、任務輸入檔未變、且距離查完不到 60 秒時，直接交回上次的 digest，不再起子行程；耗時與查完時間用可注入的 `elapsed`（預設 `hrtime`），不用一輪開始的 `now`。快的查詢、已結束單的 15 秒節奏、以及直接跑 `autopilot status task` 都不沿用。
 - hook 鏈遇到不認得的名稱只略過那一個
 - 清審查頁舊版的命令補緊邊界（Fleet-Task 01MABH0WT8971NYHZPV4TY36HK，no version bump）：`--prune-superseded` 不能跟 `--reap`、`--serve-stop`、`--print`、`--runs` 同時給，`--apply` 只能配 `--prune-superseded`，違反印一行原因、結束碼 2、什麼都不做。current 的目標先驗是單一段且符合 VERSION，不符就跳過、不對目標做 lstat。`dirBytes` 讀不到目錄或檔時整頁 SKIP、不刪、不計入合計。`--apply` 的子行程只回件數、容量與鎖檔旁邊的刪除清單路徑（在 job 目錄外），父行程讀完就刪，六千個版本不會把整包清單塞回子行程標準輸出。標準輸出最後一行一定是 `total pages=N versions=N bytes=N`，鎖檔那行在它前面。拿掉 `AUTOPILOT_REVIEW_LOCK_WAIT_S`，等鎖固定 60 秒，發布與 reap 的等待不變；測試要縮短就在 PATH 前面放假 flock。測試補八題：旗標互斥、目標不是單一段、讀不到的目錄與檔、六千版、合計行在最後、假 flock 等鎖、鎖內才重讀 current（先拿鎖、確認在等、再切換）、三種跳過各留三個本來會刪的版本且修好 current 後才刪。`scripts/lib/config-keys.json` 回到 develop（不再登記該環境變數）。`platforms/codex/plugin/scripts/render-review-page.js` 鏡像由 `bash scripts/sync-all.sh` 重生。

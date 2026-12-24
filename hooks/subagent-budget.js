@@ -434,9 +434,57 @@ function firstUserFromLines(lines) {
   return { valid, firstUser };
 }
 
+// Join held fragments with the new slice once. A trailing CR belongs to the CRLF
+// that ended the line, including when that CR was the last byte of the previous read.
+function takeLine(parts, tail, tailFrom, tailTo) {
+  let end = tailTo;
+  let trimHeld = false;
+  if (end > tailFrom && tail[end - 1] === 0x0d) end--;
+  else if (end === tailFrom && parts.length && parts[parts.length - 1][parts[parts.length - 1].length - 1] === 0x0d) trimHeld = true;
+  const slices = [];
+  let total = 0;
+  for (let i = 0; i < parts.length; i++) {
+    let part = parts[i];
+    if (trimHeld && i === parts.length - 1) {
+      if (part.length <= 1) continue;
+      part = part.subarray(0, part.length - 1);
+    }
+    slices.push(part);
+    total += part.length;
+  }
+  if (end > tailFrom) {
+    slices.push(tail.subarray(tailFrom, end));
+    total += end - tailFrom;
+  }
+  parts.length = 0;
+  if (slices.length === 0) return '';
+  if (slices.length === 1) return slices[0].toString('utf8');
+  return Buffer.concat(slices, total).toString('utf8');
+}
+
 function firstUserMessage(file) {
-  const raw = fs.readFileSync(file, 'utf8');
-  return firstUserFromLines(raw.split('\n')).firstUser || '';
+  const CHUNK = 64 * 1024;
+  const fd = fs.openSync(file, 'r');
+  try {
+    const parts = [];
+    const buf = Buffer.alloc(CHUNK);
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, CHUNK, null);
+      if (n === 0) break;
+      let start = 0;
+      for (let i = 0; i < n; i++) {
+        if (buf[i] !== 0x0a) continue;
+        const got = firstUserFromLines([takeLine(parts, buf, start, i)]);
+        start = i + 1;
+        if (got.firstUser !== null) return got.firstUser;
+      }
+      if (start < n) parts.push(Buffer.from(buf.subarray(start, n)));
+    }
+    if (parts.length) return firstUserFromLines([takeLine(parts, buf, 0, 0)]).firstUser || '';
+    return '';
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 // Same brief = same text after trimming. A reopen means the same brief again, not a parallel dispatch with another scope.

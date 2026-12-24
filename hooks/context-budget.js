@@ -92,7 +92,8 @@ const path = require('path');
 const {
   lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat, ownerMember, readContextTokens, readContextUsage, budgetDecision, inferWindowTokens, scaleTiers, tiersForKnownWindow, unreachableT2Warning, BASE_WINDOW, noteSkillLanding,
 } = require('./context-budget-lib.js');
-const { resolveLiveDir, sanitizeSessionId, readLive } = require('../scripts/lib/live-state-dir.js');
+const { sanitizeSessionId, readLive } = require('../scripts/lib/live-state-dir.js');
+const { liveBase } = require('./live-session-lib.js');
 const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
 const { writeLiveRecord } = require('../scripts/statusline-live-tee.js');
 const autocompact = require('../scripts/lib/autocompact-window.js');
@@ -545,7 +546,7 @@ function liveTotalOf(cw, window) {
     if (!tpath || typeof tpath !== 'string') process.exit(0);
 
     const sid = getSessionId(payload);
-    const live = resolveLiveDir();
+    const live = { base: liveBase() };
     const stDir = stateDirOf(live.base);
     const handoffPath = sessionHandoffPath(sid);
     const seatStore = storeSeat();

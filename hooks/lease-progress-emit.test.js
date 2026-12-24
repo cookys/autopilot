@@ -225,6 +225,71 @@ test('accepted: AUTOPILOT_LEASE_PROGRESS=off sends nothing', () => {
   assert.equal(runAcc(ctx, { env: { AUTOPILOT_LEASE_PROGRESS: 'off' } }).length, 0);
 });
 
+test('accepted: an existing flag does not open the subagent transcript', () => {
+  const ctx = setup();
+  const state = path.join(ctx.dir, 'state');
+  const flag = path.join(state, 'lease-accepted', 'claude-a1');
+  fs.mkdirSync(path.dirname(flag), { recursive: true });
+  fs.writeFileSync(flag, '1\n');
+  const sentinel = path.join(ctx.dir, 'SENTINEL-transcript.jsonl');
+  fs.writeFileSync(sentinel, `${JSON.stringify({ type: 'user', message: { content: `Fleet-Task: ${TASK}\n` } })}\n`);
+  const origStat = fs.statSync;
+  const origOpen = fs.openSync;
+  const origRead = fs.readFileSync;
+  let hits = 0;
+  const see = (p) => { if (String(p).includes('SENTINEL')) hits += 1; };
+  fs.statSync = function (p, ...a) { see(p); return origStat.call(this, p, ...a); };
+  fs.openSync = function (p, ...a) { see(p); return origOpen.call(this, p, ...a); };
+  fs.readFileSync = function (p, ...a) { see(p); return origRead.call(this, p, ...a); };
+  try {
+    const emit = require('./lease-progress-emit');
+    const payload = {
+      hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {}, session_id: SID,
+      agent_id: 'a1', agent_transcript_path: sentinel, transcript_path: sentinel, cwd: ctx.repo,
+    };
+    const env = {
+      ...process.env, FLEET_BIN: ctx.stub, FLEET_ADDRESS: 'ns/courier/seat',
+      AUTOPILOT_FLEET_STATE_DIR: state, AUTOPILOT_WRITE_OUTBOX: '0',
+    };
+    assert.equal(emit.handleAccepted(payload, env, 1700000000000), null);
+    assert.equal(hits, 0);
+    assert.equal(fs.existsSync(ctx.log) ? fs.readFileSync(ctx.log, 'utf8') : '', '');
+  } finally {
+    fs.statSync = origStat;
+    fs.openSync = origOpen;
+    fs.readFileSync = origRead;
+    fs.rmSync(ctx.dir, { recursive: true, force: true });
+  }
+});
+
+test('accepted: unresolved SubagentStart writes no flag; the first tool call sends once; the second does not', () => {
+  const ctx = setup({ task: null });
+  const flag = path.join(ctx.dir, 'state', 'lease-accepted', 'claude-a1');
+  assert.equal(runAcc(ctx, { event: 'SubagentStart' }).length, 0);
+  assert.equal(fs.existsSync(flag), false);
+  const ev = runAcc(ctx);
+  assert.equal(ev.length, 1);
+  assert.equal(fs.existsSync(flag), true);
+  const rest = { ...ev[0] };
+  for (const k of ['ts', 'seq', 'event_id', 'lease_due_ms']) delete rest[k];
+  assert.deepEqual(rest, {
+    schema: 'autopilot.agent-event/1',
+    seat: 'ns/courier/seat',
+    session_id: 'claude:a1',
+    runner: 'claude',
+    agent_kind: 'subagent',
+    lane: 'autopilot',
+    state: 'accepted',
+    run_id: 'claude:a1',
+    stage: 'accepted',
+    task_id: 'unbound',
+    detail: 'accepted',
+  });
+  assert.equal(ev[0].lease_due_ms, ev[0].ts + 20 * 60000);
+  assert.equal(runAcc(ctx).length, 1);
+  fs.rmSync(ctx.dir, { recursive: true, force: true });
+});
+
 test('PostToolUse refreshes a live lease heartbeat and leaves a silent one', () => {
   const ctx = setup();
   const state = path.join(ctx.dir, 'state');

@@ -210,6 +210,32 @@ function scanTranscript(path, resume) {
   } finally { fs.closeSync(fd); }
 }
 
+// Bump when the meaning of a saved scan position changes: an entry with another version is ignored (full scan).
+const CURSOR_VERSION = 1;
+
+// Turns of `file` not logged yet. `saved` is the `cursor` a previous call returned, `count` the turns already logged.
+// Only the bytes past saved.offset are read while saved still describes this file (version, inode, size, prefix anchor)
+// and this count; otherwise the whole file is read and the count rule of aggregateSince decides. Both ways give the
+// same totalTurns and deltas: saved.keys holds every (message.id, requestId) already counted, so a response whose
+// lines straddle two reads is one turn, logged with the values of the first read (as the count rule does).
+function scanSince(file, saved, count) {
+  let resumed = false;
+  const scan = scanTranscript(file, (fd, stat) => {
+    resumed = !!saved && typeof saved === 'object' && saved.v === CURSOR_VERSION && saved.ino === stat.ino &&
+      Number.isInteger(saved.offset) && saved.offset >= 0 && stat.size >= saved.offset &&
+      typeof saved.keys === 'string' && saved.keys.length % 12 === 0 && saved.turns === count &&
+      prefixAnchor(fd, saved.offset) === saved.anchor;
+    return resumed ? { offset: saved.offset, keys: new Set(saved.keys.match(/.{12}/g) || []) } : null;
+  });
+  const { totalTurns, deltas } = resumed
+    ? { totalTurns: count + scan.turns.length, deltas: aggregateSince(scan.turns, 0).deltas }
+    : aggregateSince(scan.turns, count);
+  return {
+    totalTurns, deltas,
+    cursor: { v: CURSOR_VERSION, ino: scan.ino, offset: scan.offset, anchor: scan.anchor, keys: [...scan.keys].join(''), turns: totalTurns },
+  };
+}
+
 function readLines(path, visit) {
   const fd = fs.openSync(path, 'r');
   try {
@@ -275,5 +301,5 @@ module.exports = {
   readAgentTree,
   PRICING, CACHE_READ_MULT, CACHE_WRITE_MULT, normalizeModel,
   getRate, hasPriceRow, parseAssistantTurns, costOf, aggregateSince,
-  scanTranscript, prefixAnchor, readLines,
+  scanTranscript, prefixAnchor, readLines, scanSince,
 };

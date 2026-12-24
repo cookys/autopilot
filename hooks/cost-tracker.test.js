@@ -191,3 +191,229 @@ test('parseAssistantTurns: adds ts (epoch ms) only when the record timestamp par
   assert.equal('ts' in turns[1], false);
   assert.equal('ts' in turns[2], false);
 });
+
+// ── scanSince / the hook itself: reading only what was appended gives the rows a full re-read gives ──
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const Module = require('node:module');
+const { spawn, spawnSync } = require('node:child_process');
+const { scanSince } = require('./cost-tracker-lib.js');
+
+const HOOK = path.join(__dirname, 'cost-tracker.js');
+const LIB = path.join(__dirname, 'cost-tracker-lib.js');
+const tmpDir = (t) => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-test-cost-'));
+  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  return d;
+};
+const keyed = (id, usage, text = '') => JSON.stringify({
+  type: 'assistant', requestId: `req-${id}`, message: { id: `msg-${id}`, model: 'claude-opus-4-8', content: text, usage },
+});
+const user = (text) => JSON.stringify({ type: 'user', message: { role: 'user', content: text } });
+// The reference: read everything, then skip the turns already counted.
+const fullRead = (file, count) => aggregateSince(parseAssistantTurns(fs.readFileSync(file, 'utf8')), count);
+// Bytes read through fs.readSync while fn runs.
+function bytesRead(fn) {
+  const real = fs.readSync;
+  let bytes = 0;
+  fs.readSync = (...a) => { const n = real(...a); bytes += n; return n; };
+  try { return { value: fn(), bytes }; } finally { fs.readSync = real; }
+}
+// The library with one source fragment replaced (negative controls).
+function mutatedLib(from, to) {
+  const src = fs.readFileSync(LIB, 'utf8');
+  assert.equal(src.split(from).length, 2, `mutation target must occur once: ${from}`);
+  const m = new Module(LIB, module);
+  m.filename = LIB;
+  m.paths = module.paths;
+  m._compile(src.replace(from, () => to), LIB);
+  return m.exports;
+}
+
+// One response split over two lines, an id-less line, multi-byte text, and byte cuts inside each of them.
+function segmentedTranscript(tag) {
+  const lines = [
+    user('開始'), keyed(`${tag}1`, u(10, 1, 100, 5), '第一段'), keyed(`${tag}1`, u(10, 9, 100, 5), '第二段'),
+    asst('claude-haiku-4-5', u(3, 2)), user('工具輸出'.repeat(50)),
+    keyed(`${tag}2`, u(20, 4, 200), '多位元組'), keyed(`${tag}3`, u(30, 5, 300)), keyed(`${tag}2`, u(20, 8, 200)),
+    asst('claude-haiku-4-5', u(4, 1)),
+  ];
+  const bytes = Buffer.from(`${lines.join('\n')}\n`);
+  const at = (s) => { const i = bytes.indexOf(s); assert.ok(i > 0, s); return i; };
+  const cuts = [
+    at('第一段') + 1,                 // inside a multi-byte character
+    at('第二段') - 40,                // the response's second line is half written
+    at('claude-haiku-4-5'),           // middle of an id-less line
+    at('多位元組') + 4,
+    at(`msg-${tag}3`),
+    bytes.lastIndexOf(`msg-${tag}2`), // between the split response's lines, the second one half written
+    bytes.length - 1,                 // everything but the last newline
+    bytes.length,
+  ];
+  assert.deepEqual([...cuts].sort((a, b) => a - b), cuts);
+  return { bytes, cuts };
+}
+
+test('scanSince: segment by segment equals a full re-read at every cut', (t) => {
+  const file = path.join(tmpDir(t), 't.jsonl');
+  const { bytes, cuts } = segmentedTranscript('a');
+  let saved = null;
+  let count = 0;
+  for (const cut of cuts) {
+    fs.writeFileSync(file, bytes.subarray(0, cut));
+    const want = fullRead(file, count);
+    const got = scanSince(file, saved, count);
+    assert.deepEqual({ totalTurns: got.totalTurns, deltas: got.deltas }, want, `cut ${cut}`);
+    saved = JSON.parse(JSON.stringify(got.cursor));
+    count = got.totalTurns;
+  }
+  assert.equal(count, 5);
+});
+
+test('scanSince: a second run reads the appended bytes plus the fixed anchors; ignoring the offset is caught', (t) => {
+  const file = path.join(tmpDir(t), 't.jsonl');
+  fs.writeFileSync(file, `${[asst('claude-opus-4-8', u(1, 1)), user('x'.repeat(200000)), keyed('1', u(1, 1))].join('\n')}\n`);
+  const first = scanSince(file, null, 0);
+  const added = `${keyed('2', u(2, 2))}\n`;
+  fs.appendFileSync(file, added);
+  const limit = Buffer.byteLength(added) + 4 * 4096; // two anchors (check, save), each first + last 4096 bytes
+  const good = bytesRead(() => scanSince(file, first.cursor, 2));
+  assert.equal(good.value.totalTurns, 3);
+  assert.ok(good.bytes <= limit, `${good.bytes} > ${limit}`);
+  const bad = bytesRead(() => mutatedLib('{ offset: saved.offset, keys:', '{ offset: 0, keys:').scanSince(file, first.cursor, 2));
+  assert.ok(bad.bytes > limit, 'control: reading from 0 exceeds the limit');
+  assert.notEqual(bad.value.totalTurns, 3, 'control: reading from 0 counts the id-less turn again');
+});
+
+test('scanSince: shorter file, new inode, rewritten head, broken or old cursor all fall back to the full read', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 't.jsonl');
+  const base = `${[keyed('1', u(1, 1)), user('y'.repeat(100000)), keyed('2', u(2, 2)), keyed('3', u(3, 3))].join('\n')}\n`;
+  const reset = () => { fs.writeFileSync(file, base); return scanSince(file, null, 0).cursor; };
+  const check = (label, saved, count = 3) => {
+    const want = fullRead(file, count);
+    const size = fs.statSync(file).size;
+    const got = bytesRead(() => scanSince(file, saved, count));
+    assert.deepEqual({ totalTurns: got.value.totalTurns, deltas: got.value.deltas }, want, label);
+    assert.ok(got.bytes >= size, `${label}: whole file read`);
+    return want;
+  };
+  const more = `${keyed('4', u(4, 4))}\n`;
+
+  let saved = reset();
+  fs.writeFileSync(file, `${keyed('9', u(9, 9))}\n`);
+  check('shorter', saved);
+
+  saved = reset();
+  fs.writeFileSync(path.join(dir, 'next'), base + more);
+  fs.renameSync(path.join(dir, 'next'), file);
+  assert.equal(check('new inode', saved).deltas[0].turns, 1);
+
+  saved = reset();
+  const rewritten = base.replace('msg-1', 'msg-7').replace('req-1', 'req-7');
+  assert.equal(rewritten.length, base.length);
+  fs.writeFileSync(file, rewritten);
+  check('same size, other head', saved);
+  const noAnchor = mutatedLib('prefixAnchor(fd, saved.offset) === saved.anchor', 'true');
+  assert.ok(bytesRead(() => noAnchor.scanSince(file, saved, 3)).bytes < base.length, 'control: without the anchor check the rewritten file is resumed');
+
+  saved = reset();
+  fs.appendFileSync(file, more);
+  for (const [label, cursor] of Object.entries({
+    'old entry without a position': { size: 1, mtimeMs: 1 },
+    'other version': { ...saved, v: 0 },
+    'bad offset': { ...saved, offset: '12' },
+    'negative offset': { ...saved, offset: -1 },
+    'bad keys': { ...saved, keys: saved.keys.slice(1) },
+    'keys missing': { ...saved, keys: undefined },
+    'other count': { ...saved, turns: 2 },
+    'not an object': 'x',
+    'null': null,
+  })) assert.equal(check(label, cursor).deltas[0].turns, 1, label);
+});
+
+// A private HOME, state, runtime dir, ledger and fleet for the real hook. The fake fleet sleeps, so a Stop stays
+// between its cursor read and its cursor write for that long.
+function hookSandbox(t, fleetSleep = 0) {
+  const dir = tmpDir(t);
+  for (const d of ['home', 'state', 'run', 't/subagents']) fs.mkdirSync(path.join(dir, d), { recursive: true, mode: 0o700 });
+  const fleet = path.join(dir, 'fleet');
+  fs.writeFileSync(fleet, `#!/bin/sh\nsleep ${fleetSleep}\nexit 1\n`, { mode: 0o755 });
+  const ledger = path.join(dir, 'costs.jsonl');
+  const env = {
+    PATH: '/usr/bin:/bin', HOME: path.join(dir, 'home'), XDG_STATE_HOME: path.join(dir, 'state'),
+    XDG_RUNTIME_DIR: path.join(dir, 'run'), TMPDIR: dir, FLEET_BIN: fleet, AUTOPILOT_COSTS_FILE: ledger,
+  };
+  const main = path.join(dir, 't.jsonl');
+  const input = JSON.stringify({ session_id: 'ct-unit', transcript_path: main, hook_event_name: 'Stop', cwd: dir });
+  const rows = () => (fs.existsSync(ledger) ? fs.readFileSync(ledger, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  return {
+    dir, env, main, input, rows,
+    agent: (id) => path.join(dir, 't', 'subagents', `agent-${id}.jsonl`),
+    cursorDir: path.join(dir, 'home', '.claude', 'metrics', '.cursors'),
+    stop() {
+      const r = spawnSync(process.execPath, [HOOK], { env, input, encoding: 'utf8' });
+      assert.equal(r.status, 0);
+      assert.equal(r.stderr, '');
+    },
+    stopAsync: (nodeArgs = []) => new Promise((resolve, reject) => {
+      const p = spawn(process.execPath, [...nodeArgs, HOOK], { env, stdio: ['pipe', 'ignore', 'ignore'] });
+      p.on('error', reject);
+      p.on('exit', resolve);
+      p.stdin.end(input);
+    }),
+  };
+}
+const rowOf = (r) => ({
+  agent: r.agent_id || null, model: r.model, input: r.input_tokens, output: r.output_tokens,
+  cacheRead: r.cache_read_tokens, cacheWrite: r.cache_write_tokens, turns: r.turns, cost_usd: r.cost_usd,
+});
+
+test('hook: main and subagent rows of every Stop equal a full re-read of both files', (t) => {
+  const sb = hookSandbox(t);
+  const files = [[null, sb.main, segmentedTranscript('m')], ['a1', sb.agent('a1'), segmentedTranscript('s')]];
+  const counts = {};
+  for (let i = 0; i < files[0][2].cuts.length; i++) {
+    const want = [];
+    for (const [agent, file, seg] of files) {
+      fs.writeFileSync(file, seg.bytes.subarray(0, seg.cuts[i]));
+      const agg = fullRead(file, counts[agent] || 0);
+      counts[agent] = agg.totalTurns;
+      for (const d of agg.deltas) {
+        want.push({ agent, model: d.model, input: d.input, output: d.output, cacheRead: d.cacheRead, cacheWrite: d.cacheWrite, turns: d.turns, cost_usd: d.cost_usd });
+      }
+    }
+    const before = sb.rows().length;
+    sb.stop();
+    // A main transcript without a single complete turn ends the Stop before the subagents are read.
+    if (counts.null === 0) { assert.equal(sb.rows().length, before); counts.a1 = 0; continue; }
+    assert.deepEqual(sb.rows().slice(before).map(rowOf), want, `stop ${i}`);
+  }
+  assert.equal(sb.rows().filter((r) => r.agent_id === 'a1').reduce((a, r) => a + r.turns, 0), 5);
+  assert.deepEqual(fs.readdirSync(sb.cursorDir).filter((n) => n.startsWith('ct-unit')), ['ct-unit.json'], 'no lock or tmp file left');
+  assert.equal(fs.statSync(path.join(sb.cursorDir, 'ct-unit.json')).mode & 0o777, 0o600);
+});
+
+test('hook: two Stops at once log each turn once; without the lock they log it twice', async (t) => {
+  const turnsAfterRace = async (nodeArgs, sb) => {
+    fs.writeFileSync(sb.main, `${keyed('1', u(1, 1))}\n`);
+    fs.writeFileSync(sb.agent('a1'), `${keyed('2', u(2, 2))}\n`);
+    await Promise.all([sb.stopAsync(nodeArgs), sb.stopAsync(nodeArgs)]);
+    return sb.rows().reduce((a, r) => a + r.turns, 0);
+  };
+  assert.equal(await turnsAfterRace([], hookSandbox(t, 0.5)), 2);
+  const open = hookSandbox(t, 0.5);
+  const noLock = path.join(open.dir, 'no-lock.js');
+  fs.writeFileSync(noLock, `require(${JSON.stringify(path.join(__dirname, '..', 'scripts', 'lib', 'jsonl-store.js'))}).acquireLock = () => {};\n`);
+  assert.equal(await turnsAfterRace(['--require', noLock], open), 4, 'control: the race is really exercised');
+});
+
+test('hook: a lock left by a killed Stop is taken over', (t) => {
+  const sb = hookSandbox(t);
+  fs.writeFileSync(sb.main, `${keyed('1', u(1, 1))}\n`);
+  fs.mkdirSync(sb.cursorDir, { recursive: true });
+  fs.writeFileSync(path.join(sb.cursorDir, 'ct-unit.json.lock'), String(spawnSync('/bin/true').pid));
+  sb.stop();
+  assert.equal(sb.rows().length, 1);
+});

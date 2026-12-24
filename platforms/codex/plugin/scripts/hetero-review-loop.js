@@ -1020,6 +1020,10 @@ function runSeatDispatchOnceRaw(seat, repoRoot, ledgerPhaseGDir, specFile, timeo
     }
 
     const childEnv = { ...process.env };
+    // This loop owns the single format re-ask (FORMAT_RETRY_LIMIT=1); disable
+    // dispatch-review.sh's outer self-retry so the two layers never stack into
+    // two retry rounds for the same seat.
+    childEnv.AUTOPILOT_REVIEW_SELF_RETRY = '0';
     if (retryNote) {
       childEnv.AUTOPILOT_REVIEW_RETRY_NOTE = retryNote;
     } else {

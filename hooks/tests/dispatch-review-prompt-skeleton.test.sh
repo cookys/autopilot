@@ -100,6 +100,31 @@ assert_contains "$CAPTURED" "+const a = 2" "prompt must contain fixture diff lin
 assert_contains "$CAPTURED" "Do not translate them" "prompt must forbid translating the machine-read literals"
 assert_contains "$CAPTURED" "VERDICT, FINDINGS, NO-FINDING-PROOF, SHIP-AS-IS, FIX-THEN-SHIP" \
   "prompt must name every machine-read literal"
+# 7c. The closing format reminder repeats the machine-read contract right at the very end
+# (after the END marker): literal English field names/verdicts, the real BEGIN line as the
+# first line, and the exact VERDICT line as the second. It stays within 6 lines and adds no
+# END standalone line / Diff under review heading / FINDINGS template that prompt_framing_leakage
+# would reject, and no NO-FINDING-PROOF example content that could be copied.
+REMINDER_TAIL="$(tail -n 6 "$TEST_TMP/captured-prompt.txt")"
+REMINDER_ONLY="$(printf '%s\n' "$CAPTURED" | sed -n '/^Format reminder/,$p')"
+assert_contains "$REMINDER_TAIL" "Format reminder" "prompt ends with the short format reminder"
+assert_contains "$REMINDER_TAIL" "VERDICT: SHIP-AS-IS" "closing reminder names the ship verdict line"
+assert_contains "$REMINDER_TAIL" "FIX-THEN-SHIP" "closing reminder names the fix verdict word"
+BEGIN_LINE="$(printf '%s\n' "$CAPTURED" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
+assert_contains "$REMINDER_TAIL" "$BEGIN_LINE" "closing reminder repeats the actual BEGIN marker line"
+assert_contains "$REMINDER_TAIL" "Keep VERDICT, FINDINGS, NO-FINDING-PROOF, SHIP-AS-IS, FIX-THEN-SHIP in English exactly as written." \
+  "closing reminder keeps the five literals in English even for Chinese specs"
+assert_not_contains "$REMINDER_ONLY" "NO-FINDING-PROOF: checked=" "closing reminder carries no copyable proof example"
+assert_not_contains "$REMINDER_ONLY" "FINDINGS: one finding per line, or the single word none" \
+  "closing reminder avoids the leakage-scanned FINDINGS template line"
+assert_not_contains "$(printf '%s\n' "$REMINDER_ONLY" | grep -E '^<<<AUTOPILOT-END-' || true)" "<<<AUTOPILOT-END-" \
+  "closing reminder has no standalone END marker line"
+assert_not_contains "$(printf '%s\n' "$REMINDER_ONLY" | grep -E '^Diff under review:[[:space:]]*$' || true)" "Diff under review:" \
+  "closing reminder has no standalone Diff under review heading"
+REMINDER_LINES="$(printf '%s\n' "$REMINDER_ONLY" | wc -l | tr -d ' ')"
+[ "$REMINDER_LINES" -le 6 ] || fail "closing reminder must be at most 6 lines (got $REMINDER_LINES)"
+__TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+
 # Each execution mode assembles the same prompt body (one heredoc in dispatch-review.sh), but
 # each runner path is verified once: codex was captured above; grok here.
 PROMPT_CAPTURE_FILE="$TEST_TMP/captured-prompt-grok.txt" \
@@ -122,6 +147,27 @@ PROMPT_CAPTURE_FILE="$TEST_TMP/captured-prompt-neg.txt" \
 assert_eq "0" "$?" "negative-control capture exit code must be 0"
 assert_not_contains "$(cat "$TEST_TMP/captured-prompt-neg.txt")" "Do not translate them" \
   "negative control: stripped sentence disappears from the prompt (the 7b assertion is red on the mutant)"
+# 7c negative control: a mutant whose reminder loses the BEGIN line entirely (the whole
+# template line, marker included, is replaced) makes the tail assertion red. Each side is
+# judged against its OWN run's marker: the two runs use different 32-hex nonces, so holding
+# the mutant against the first run's marker proves nothing — it would pass on the nonce
+# difference alone (Fleet-Task 01MAHB15Z5J0B876MW1Z67MVT2).
+NEG_REMINDER="$TEST_TMP/neg-reminder"
+cp -a "$REPO_ROOT/scripts/." "$NEG_REMINDER/"
+sed_mutant "$REPO_ROOT/scripts/dispatch-review.sh" "$NEG_REMINDER/dispatch-review.sh" \
+  's/^First line must be: \${BEGIN}$/REMINDER-BEGIN-LINE-REMOVED/'
+PROMPT_CAPTURE_FILE="$TEST_TMP/captured-prompt-neg-reminder.txt" \
+  bash "$NEG_REMINDER/dispatch-review.sh" --runner codex --model gpt-test \
+  --diff-file "$TEST_TMP/fixture.diff" --bin "$TEST_TMP/capture-stub.sh" \
+  > "$TEST_TMP/dr-out-neg-reminder.json" 2> "$TEST_TMP/dr-err-neg-reminder.txt"
+assert_eq "0" "$?" "negative-control reminder capture exit code must be 0"
+NEG_REMINDER_TAIL="$(tail -n 6 "$TEST_TMP/captured-prompt-neg-reminder.txt")"
+assert_contains "$NEG_REMINDER_TAIL" "REMINDER-BEGIN-LINE-REMOVED" \
+  "negative control: the mutant really replaced the reminder's BEGIN line in the tail"
+NEG_BEGIN_LINE="$(printf '%s\n' "$(cat "$TEST_TMP/captured-prompt-neg-reminder.txt")" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
+[ -n "$NEG_BEGIN_LINE" ] || fail "negative control: mutant prompt carries no BEGIN marker to compare against"
+assert_not_contains "$NEG_REMINDER_TAIL" "$NEG_BEGIN_LINE" \
+  "negative control: mutant reminder drops the mutant run's own BEGIN line from the tail (the 7c assertion is red on the mutant)"
 
 REVIEWER_BODY="$(cat "$REPO_ROOT/agents/reviewer.md")"
 assert_contains "$REVIEWER_BODY" "bounded keep/cut list and a minimum shippable version" \

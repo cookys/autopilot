@@ -144,11 +144,16 @@ test('budgetDecision: a drop of >= step (compaction) starts a new reminder cycle
 // its own PATH, or its own seat vars via freshEnv's `extra` (e.g. graceRun's FLEET_ADDRESS),
 // overrides all of this — the test's own fixtures win.
 const SEAT_ENV_KEYS = ['AUTOPILOT_FLEET_ADDRESS', 'AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S'];
+// A temp path can legitimately contain an apostrophe (TMPDIR is whatever the host sets). Inside
+// a single-quoted sh string the only special character is the quote itself, so embed it as
+// '\'': close the quote, escaped quote, reopen. Without this an apostrophe in TMPDIR terminates
+// the path early, the stub script fails to parse, and it never logs.
+const shSingleQuote = (s) => `'${s.replace(/'/g, "'\\''")}'`;
 const fakeFleetDir = mkTmp(os.tmpdir(), 'ctxbud-fake-fleet-bin-');
 const fakeFleetLog = path.join(fakeFleetDir, 'invocations.log');
 fs.writeFileSync(path.join(fakeFleetDir, 'fleet'), [
   '#!/bin/sh',
-  `printf '%s\\n' "$*" >> '${fakeFleetLog}'`,
+  `printf '%s\\n' "$*" >> ${shSingleQuote(fakeFleetLog)}`,
   'exit 1',
   '',
 ].join('\n'), { mode: 0o755 });
@@ -1090,7 +1095,7 @@ test('external_fleet_not_used: an outside fleet identity and a PATH-front fleet 
   const sentinelLog = path.join(sentinelDir, 'sentinel-called.log');
   fs.writeFileSync(path.join(sentinelDir, 'fleet'), [
     '#!/bin/sh',
-    `printf '%s\\n' "$*" >> '${sentinelLog}'`,
+    `printf '%s\\n' "$*" >> ${shSingleQuote(sentinelLog)}`,
     'exit 1',
     '',
   ].join('\n'), { mode: 0o755 });

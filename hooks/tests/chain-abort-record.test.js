@@ -33,6 +33,7 @@ const act = () => {
   if (mode === 'wait') { fs.writeFileSync(__filename + '.started', ''); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000); }
   if (mode === 'deny') process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'stub' } }));
   if (mode === 'exit2') { process.stderr.write('stub block'); process.exitCode = 2; }
+  if (mode === 'exit137') process.exitCode = 137;
   if (mode === 'throw') throw new Error('stub crash');
   if (mode === 'spin') { const end = Date.now() + 5000; while (Date.now() < end) {} }
   return process.exitCode || 0;
@@ -100,7 +101,7 @@ function checkRow(b, want) {
 
 test('out of memory: one row, and it names the member', () => withBox({ 'claude-home-read-guard': 'oom' }, (b) => {
   const r = run(b, PRE, LOW);
-  assert.strictEqual(r.status, 134, r.stderr.slice(0, 300));
+  assert.deepStrictEqual([r.status, r.signal], [null, 'SIGABRT'], r.stderr.slice(0, 300));
   assert.strictEqual(r.stdout, '');
   checkRow(b, { stage: 'claude-home-read-guard', code: null, signal: 'SIGABRT' });
   assert.deepStrictEqual(fs.readdirSync(path.join(b.base, 'tmp')), [], 'no temp file left');
@@ -108,7 +109,8 @@ test('out of memory: one row, and it names the member', () => withBox({ 'claude-
 
 test('killed by SIGKILL: one row, in both chains and with the early exit off', () => {
   withBox({ 'lease-progress-emit': 'sigkill' }, (b) => {
-    assert.strictEqual(run(b).status, 137);
+    const r = run(b);
+    assert.deepStrictEqual([r.status, r.signal], [null, 'SIGKILL'], 'the caller sees the signal, as with node alone');
     checkRow(b, { stage: 'lease-progress-emit', code: null, signal: 'SIGKILL' });
   });
   withBox({ 'secret-output-redact': 'sigkill' }, (b) => {
@@ -152,6 +154,7 @@ test('normal ends write no row and the verdict is the one of node alone', () => 
     ['nothing to say', {}, {}],
     ['deny', { 'claude-home-read-guard': 'deny' }, {}],
     ['exit 2', { 'claude-home-read-guard': 'exit2' }, {}],
+    ['node itself returns 137', { 'claude-home-read-guard': 'exit137' }, {}],
     ['a member throws', { 'lease-progress-emit': 'throw' }, {}],
     ['a member times out', { 'lease-progress-emit': 'spin' }, { AUTOPILOT_PTC_TIMEOUT_MS: '400' }],
     ['members as own processes', { 'claude-home-read-guard': 'deny' }, { AUTOPILOT_HOOK_CHAIN: '0' }],
@@ -162,12 +165,59 @@ test('normal ends write no row and the verdict is the one of node alone', () => 
         const r = run(b, args, extra);
         assert.deepStrictEqual(rows(b), [], `${name}: no row`);
         const n = runNode(b, args, extra);
-        assert.deepStrictEqual([r.status, r.stdout], [n.status, n.stdout], `${name}: same verdict`);
+        assert.deepStrictEqual([r.status, r.signal, r.stdout], [n.status, n.signal, n.stdout], `${name}: same verdict`);
         if (name === 'deny') assert.match(r.stdout, /"permissionDecision":"deny"/);
         if (name === 'exit 2') assert.deepStrictEqual([r.status, r.stderr], [2, 'stub block']);
       });
     }
   }
+});
+
+// A wrapper copy whose progress file turns into a directory right after it was made: opening it fails.
+const OPENED = `  [ -n "$chain_log" ] || return 1\n`;
+function unopenable(b, edit = (s) => s) {
+  const text = fs.readFileSync(WRAPPER, 'utf8');
+  assert.strictEqual(text.split(OPENED).length, 2, 'the edit must match the script');
+  const copy = path.join(b.base, 'wrapper.sh');
+  fs.writeFileSync(copy, edit(text.replace(OPENED, () => `${OPENED}  rm -f "$1"; mkdir "$1"\n`)));
+  return copy;
+}
+
+test('the progress file cannot be opened: the chain still runs and a deny still denies', () => {
+  for (const [args, extra] of [[PRE, {}], [PRE, { AUTOPILOT_SH_EARLY_EXIT: '0' }]]) {
+    withBox({ 'claude-home-read-guard': 'deny' }, (b) => {
+      const r = run(b, args, extra, unopenable(b));
+      assert.match(r.stdout, /"permissionDecision":"deny"/);
+      assert.strictEqual(r.status, 0);
+    });
+  }
+  withBox({ 'claude-home-read-guard': 'exit2' }, (b) => assert.strictEqual(run(b, PRE, {}, unopenable(b)).status, 2));
+  // Negative control: with a plain exec the shell ends there and nothing is judged.
+  withBox({ 'claude-home-read-guard': 'deny' }, (b) => {
+    const r = run(b, PRE, {}, unopenable(b, (s) => s.replace('  command exec 5>>', '  exec 5>>')));
+    assert.strictEqual(r.stdout, '');
+  });
+});
+
+test('without timeout(1) nothing is recorded and the verdict stays', () => {
+  const bin = (b) => {
+    const dir = path.join(b.base, 'bin');
+    fs.mkdirSync(dir);
+    for (const name of ['awk', 'cat', 'cut', 'date', 'dirname', 'id', 'mkdir', 'mktemp', 'rm', 'sed', 'sh', 'tail', 'tee']) {
+      const found = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).stdout.trim();
+      fs.symlinkSync(found, path.join(dir, name));
+    }
+    fs.symlinkSync(process.execPath, path.join(dir, 'node'));
+    return dir;
+  };
+  withBox({ 'claude-home-read-guard': 'deny' }, (b) => {
+    assert.match(run(b, PRE, { PATH: bin(b) }).stdout, /"permissionDecision":"deny"/);
+  });
+  withBox({ 'claude-home-read-guard': 'sigkill' }, (b) => {
+    assert.strictEqual(run(b, PRE, { PATH: bin(b) }).signal, 'SIGKILL');
+    assert.deepStrictEqual(rows(b), []);
+    assert.deepStrictEqual(fs.readdirSync(path.join(b.base, 'tmp')), [], 'no temp file left');
+  });
 });
 
 test('AUTOPILOT_GATE_EVENTS=off writes nothing', () => withBox({ 'lease-progress-emit': 'sigkill' }, (b) => {
@@ -177,7 +227,7 @@ test('AUTOPILOT_GATE_EVENTS=off writes nothing', () => withBox({ 'lease-progress
 
 test('negative control: a wrapper that does not record is caught', () => withBox({ 'claude-home-read-guard': 'oom' }, (b) => {
   const text = fs.readFileSync(WRAPPER, 'utf8');
-  const broken = text.replace('  chain_abort "$node_rc"\n', '');
+  const broken = text.replace('if chain_abort "$node_rc" &&', 'if');
   assert.notStrictEqual(broken, text, 'the edit must match the script');
   const copy = path.join(b.base, 'wrapper.sh');
   fs.writeFileSync(copy, broken);

@@ -353,12 +353,17 @@ print_move_hint() {
 refuse_existing_job() { # <terminal text or ""> — prints the two lines, exits 1
   local terminal="${1:-unreadable}"
   echo "dispatch-ticket: run for $TICKET already finished (terminal=$terminal); job=$out_file" >&2
+  # A merged run whose close is still parked in the seat write outbox says so here: the
+  # reader of the result sees the queued state, not just the terminal field.
+  [ -n "$JOB_NOTE" ] && echo "dispatch-ticket: $JOB_NOTE" >&2
   print_move_hint
   exit 1
 }
 
 previous_terminal=""
 terminal_class=""   # "" = no job file; running|merged|dry_run|failed|unknown once read
+JOB_NOTE=""         # the job's outbox.note (merged-but-close-still-queued), shown with the terminal
+TAB="$(printf '\t')"
 # The serialization lock is taken BEFORE the existing-job check: check-through-launch is
 # one serialized section (a second invocation exits 1 on the held lock, never launches).
 dispatch_lock
@@ -366,8 +371,11 @@ if [ -e "$out_file" ]; then
   previous_terminal="$(node -e '
     try { const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
           const t = (j && typeof j.terminal === "string") ? j.terminal.trim() : "";
-          process.stdout.write(t); } catch { process.stdout.write(""); }
-  ' "$out_file" 2>/dev/null)" || previous_terminal=""
+          const n = (j && j.outbox && typeof j.outbox.note === "string") ? j.outbox.note : "";
+          process.stdout.write(t + "\t" + n); } catch { process.stdout.write("\t"); }
+  ' "$out_file" 2>/dev/null)" || previous_terminal="	"
+  JOB_NOTE="${previous_terminal#*$TAB}"
+  previous_terminal="${previous_terminal%%$TAB*}"
   if [ -z "$previous_terminal" ]; then
     # The job file exists but its terminal cannot be read or parsed: refuse — an unreadable
     # state is never launched over. The terminal line names the file instead of a state.

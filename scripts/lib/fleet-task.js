@@ -101,7 +101,21 @@ function progress(taskId, text) {
 
 // One comment line on the task. Never `task update`: the comment family is what readers
 // (intake-stats and friends) scan. A failure is returned, never thrown — the caller swallows it.
-function comment(taskId, text) {
+// opts.seatQueue (detached-run writes, ticket 01M9TH43500T3NVNW7517GKB3V): the comment goes
+// through lib/fleet-seat-write.js — direct first, and ONLY a seat-identity refusal
+// (seat_mismatch / unattributed) parks the row in the write outbox for the seat's next
+// foreground flush. Every other refusal is returned as before, nothing queued. BOTH paths
+// send shortHex(text): fleet refuses any argv that carries a 32+ hex run, and the queued
+// row must carry exactly the text the direct path would have sent.
+function comment(taskId, text, opts = {}) {
+  if (opts.seatQueue) {
+    const seatWrite = require('./fleet-seat-write.js');
+    return seatWrite.seatWrite({
+      argv: ['task', 'comment', String(taskId), shortHex(text)],
+      purpose: opts.purpose || 'writeback',
+      timeoutMs: opts.timeoutMs,
+    });
+  }
   return run(['task', 'comment', String(taskId), shortHex(text)]);
 }
 
@@ -155,8 +169,12 @@ function writebackVerified(taskId, runId, version, text, verify, opts = {}) {
   if (pre.ok && pre.comments.some(keyLine)) {
     return { ok: true, key, verdict: v.verdict || null, comments: 0, already_present: true };
   }
-  const first = comment(taskId, body);
-  if (first.ok) return { ok: true, key, verdict: v.verdict || null, comments: 1 };
+  const first = comment(taskId, body, opts);
+  // obsfin-1224: a QUEUED comment reports the parked row's id as write_id — the caller's
+  // result record carries it, and the close binds itself to that row (row.after) so it can
+  // never run ahead of a writeback that the foreground flush later rejects. A direct send
+  // needs no binding (it landed); null keeps the field explicit either way.
+  if (first.ok) return { ok: true, key, verdict: v.verdict || null, comments: 1, write_mode: first.mode || 'direct', write_id: first.mode === 'queued' ? first.id : null };
   // Unknown outcome: a spawn timeout, the hub breaker, a killed/no-status write, or a
   // timeout exit code (124). Anything else (a definite fleet error with a status) is a
   // real failure: report it, never retry.
@@ -172,8 +190,8 @@ function writebackVerified(taskId, runId, version, text, verify, opts = {}) {
   if (rc.comments.some(keyLine)) {
     return { ok: true, key, verdict: v.verdict || null, comments: 0, already_present: true };
   }
-  const second = comment(taskId, body);
-  if (second.ok) return { ok: true, key, verdict: v.verdict || null, comments: 1, retried: true };
+  const second = comment(taskId, body, opts);
+  if (second.ok) return { ok: true, key, verdict: v.verdict || null, comments: 1, retried: true, write_mode: second.mode || 'direct', write_id: second.mode === 'queued' ? second.id : null };
   return { ok: false, reason: 'comment_timeout_unconfirmed', error: second.error, key, retried: true };
 }
 

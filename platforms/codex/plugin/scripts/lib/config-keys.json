@@ -12455,6 +12455,19 @@
       "note": "Overrides the stage-event.js CLI path used to write fleet task fail/review lines (default: scripts/lib/stage-event.js beside the caller); read by dispatch-hetero.sh's fail-line helpers and land-branch.js's noteTaskFail."
     },
     {
+      "name": "AUTOPILOT_STAGE_EVENT_PRODUCT_GATE_JS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/stage-event.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Overrides the classifier module mergedWaitSkipReason loads to judge whether a merge is pure test/docs (default: scripts/lib/new-mechanism-gate.js beside stage-event.js); test-only — a throwing stand-in exercises the fail-safe path."
+    },
+    {
       "name": "AUTOPILOT_TASK_FAIL_WRITE",
       "kind": "env",
       "audience": "internal",
@@ -13370,6 +13383,36 @@
       "doc": null,
       "relates": [],
       "note": "Path of the fleet-task library lib/fleet-task.js ticket-run.sh uses for writebackKey/readComments/writebackVerified; defaults to $SELF_DIR/lib/fleet-task.js."
+    },
+    {
+      "name": "AUTOPILOT_FLEET_SEAT_WRITE_JS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_FLEET_TASK_JS"
+      ],
+      "note": "Path of the seat-write entry lib/fleet-seat-write.js ticket-run.sh routes every fleet write through (intake comments, escalation wait, close); defaults to $SELF_DIR/lib/fleet-seat-write.js. A mutant copy without the queue-on-refusal branch lets negative controls show the writes-lost behavior red."
+    },
+    {
+      "name": "AUTOPILOT_FLEET_WRITE_OUTBOX_JS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/ticket-run.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_FLEET_SEAT_WRITE_JS"
+      ],
+      "note": "Path of the seat write outbox lib/fleet-write-outbox.js the writeback judgement pass reads queued done-when attach rows from (evidence in flight, not missing); defaults to $SELF_DIR/lib/fleet-write-outbox.js."
     },
     {
       "name": "AUTOPILOT_REFILL_CLASSIFY",

@@ -191,6 +191,12 @@ function classifyRelocation({ newFiles, kinds, added, removed, cfgPatterns = [] 
 const TEST_FILE_RE = [/(^|\/)test-[^/]*\.sh$/, /\.test\.(sh|js)$/, /(^|\/)hooks\/tests\//];
 const isTestFile = (f) => TEST_FILE_RE.some((re) => re.test(f));
 
+// A product path can reach the live binary: not a test file, not prose (*.md, docs/), not
+// agent-local state (.autopilot/). Shared with lib/stage-event.js — a merge whose every
+// changed path is test/docs parks no release wait and auto-closes (obsnorel-1224); the M6
+// relocation verdict uses the same predicate, so there is exactly one copy of the list.
+const isProductPath = (p) => !isTestFile(p) && !/\.md$/.test(p) && !/^docs\//.test(p) && !/^\.autopilot\//.test(p);
+
 // Pure: kinds -> {logOnly, reason}; `referenced(path)` says whether a non-test file calls it.
 function classifyTestOnly({ kinds, referenced = () => false }) {
   const no = (reason) => ({ logOnly: false, reason });
@@ -488,7 +494,6 @@ function relocationVerdict({ root, base, tip, gateCfg, det }) {
     const cfgPatterns = [...(gateCfg.block_branch_patterns || []), ...(gateCfg.auto_action_patterns || [])].map((p) => new RegExp(p));
     // Deleted lines only count as a relocation source when they come from product code: removals in tests, docs or
     // evidence cannot make a new production file look moved, nor cancel its new block-path lines.
-    const isProductPath = (p) => !isTestFile(p) && !/\.md$/.test(p) && !/^docs\//.test(p) && !/^\.autopilot\//.test(p);
     const removed = Object.entries(removedByFile).filter(([p]) => isProductPath(p)).flatMap(([, v]) => v);
     const addedProd = Object.fromEntries(Object.entries(added).filter(([p]) => det.kinds.a.includes(p) || isProductPath(p)));
     return classifyRelocation({ newFiles: det.kinds.a, kinds: det.kinds, added: addedProd, removed, cfgPatterns });
@@ -640,4 +645,4 @@ function run(flags, env = process.env) {
   return res.result === 'block' ? 1 : 0;
 }
 
-module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES, GENERATION_CAP, resolveTrunkRef, classifyRelocation, parseDiffLines, classifyTestOnly, testOnlyVerdict };
+module.exports = { git, run, evaluate, detect, loadConfig, parseScope, withoutScope, trailer, PLAN_RE, changedFiles, DEFAULT_CONFIG, GATE, PLAN_REPO_NAME_ALIASES, GENERATION_CAP, resolveTrunkRef, classifyRelocation, parseDiffLines, classifyTestOnly, testOnlyVerdict, isProductPath };

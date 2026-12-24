@@ -200,3 +200,133 @@ test('emitReview: no task id skips', () => {
   assert.strictEqual(result.ok, true);
   assert.strictEqual(result.skipped, 'no-task');
 });
+
+// ---- mergedWaitSkipReason (obsfold-1224 M3) ------------------------------------------------
+// A ticket whose FIRST merge carried product files parks a release wait and stays open for
+// the rollout readback. A LATER test-only merge on the same ticket used to classify as
+// no_product_files and auto-close the ticket — ending it while the earlier product merge's
+// wait is still pending. The fix: a first-parent history that already mentions the ticket
+// (or a failed lookup) always answers '' — the wait is written, the close is withheld.
+const { execFileSync } = require('child_process');
+
+function git(dir, args) {
+  return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+}
+
+// A repo whose first-parent history is: base -> MERGE-1 (message mentions <ticket>) ->
+// MERGE-2 (test-only). Returns { repo, merge2, feat2Tip }.
+function repoWithPriorMerge(dir, ticket) {
+  fs.mkdirSync(dir, { recursive: true });
+  git(dir, ['init', '-q', '-b', 'main']);
+  git(dir, ['config', 'user.email', 't@example.test']);
+  git(dir, ['config', 'user.name', 't']);
+  fs.writeFileSync(path.join(dir, 'a.js'), 'x\n');
+  git(dir, ['add', 'a.js']);
+  git(dir, ['commit', '-qm', 'base']);
+  git(dir, ['checkout', '-qb', 'feat1']);
+  fs.writeFileSync(path.join(dir, 'b.js'), 'x\n');
+  git(dir, ['add', 'b.js']);
+  git(dir, ['commit', '-qm', 'product']);
+  git(dir, ['checkout', '-q', 'main']);
+  git(dir, ['merge', '--no-ff', '-qm', `merge for ${ticket} (product files)`, 'feat1']);
+  const merge1 = git(dir, ['rev-parse', 'HEAD']).trim();
+  git(dir, ['checkout', '-qb', 'feat2']);
+  fs.writeFileSync(path.join(dir, 't.test.js'), 'x\n');
+  git(dir, ['add', 't.test.js']);
+  git(dir, ['commit', '-qm', 'tests only']);
+  const feat2Tip = git(dir, ['rev-parse', 'HEAD']).trim();
+  git(dir, ['checkout', '-q', 'main']);
+  git(dir, ['merge', '--no-ff', '-qm', `merge 2 for ${ticket} (tests only)`, 'feat2']);
+  const merge2 = git(dir, ['rev-parse', 'HEAD']).trim();
+  return { merge1, merge2, feat2Tip };
+}
+
+test('mergedWaitSkipReason: a prior merge for the SAME ticket writes the wait (no auto-close)', () => {
+  const { mergedWaitSkipReason } = require(SE_PATH);
+  const dir = path.join(tmpDir(), 'repo');
+  const ticket = '01MREPRO123ABC';
+  const { merge2, feat2Tip } = repoWithPriorMerge(dir, ticket);
+  const skip = mergedWaitSkipReason(dir, merge2, feat2Tip, ticket);
+  assert.strictEqual(skip, '', `a prior merge for the ticket must write the wait, got: ${skip}`);
+});
+
+test('mergedWaitSkipReason: no prior merge for the ticket — a pure test merge still skips', () => {
+  const { mergedWaitSkipReason } = require(SE_PATH);
+  const dir = path.join(tmpDir(), 'repo');
+  const { merge2, feat2Tip } = repoWithPriorMerge(dir, '01MREPRO123ABC');
+  // A DIFFERENT ticket id, absent from history: the classification decides (test-only skip).
+  const skip = mergedWaitSkipReason(dir, merge2, feat2Tip, '01MOTHER999XYZ');
+  assert.strictEqual(skip, 'no_product_files', `an unrelated ticket's test-only merge still skips the wait, got: ${skip}`);
+});
+
+// A repo whose main first-parent history is: base -> MERGE-1 (its message mentions only
+// otherTicket, but the merged branch carries a product commit mentioning branchTicket) ->
+// MERGE-2 (test-only). Returns { merge2, feat2Tip }.
+function repoWithTicketOnMergedBranch(dir, branchTicket, otherTicket) {
+  fs.mkdirSync(dir, { recursive: true });
+  git(dir, ['init', '-q', '-b', 'main']);
+  git(dir, ['config', 'user.email', 't@example.test']);
+  git(dir, ['config', 'user.name', 't']);
+  fs.writeFileSync(path.join(dir, 'a.js'), 'x\n');
+  git(dir, ['add', 'a.js']);
+  git(dir, ['commit', '-qm', 'base']);
+  git(dir, ['checkout', '-qb', 'feat1']);
+  fs.writeFileSync(path.join(dir, 'b.js'), 'x\n');
+  git(dir, ['add', 'b.js']);
+  git(dir, ['commit', '-qm', `product for ${branchTicket}`]);
+  git(dir, ['checkout', '-q', 'main']);
+  git(dir, ['merge', '--no-ff', '-qm', `merge for ${otherTicket} (product files)`, 'feat1']);
+  git(dir, ['checkout', '-qb', 'feat2']);
+  fs.writeFileSync(path.join(dir, 't.test.js'), 'x\n');
+  git(dir, ['add', 't.test.js']);
+  git(dir, ['commit', '-qm', 'tests only']);
+  const feat2Tip = git(dir, ['rev-parse', 'HEAD']).trim();
+  git(dir, ['checkout', '-q', 'main']);
+  git(dir, ['merge', '--no-ff', '-qm', 'merge 2 (tests only)', 'feat2']);
+  const merge2 = git(dir, ['rev-parse', 'HEAD']).trim();
+  return { merge2, feat2Tip };
+}
+
+test('mergedWaitSkipReason: a prior merge whose branch carried this ticket writes the wait', () => {
+  const { mergedWaitSkipReason } = require(SE_PATH);
+  const dir = path.join(tmpDir(), 'repo');
+  const ticket = '01M9TH43500T3NVNW7517GKB3V';
+  const { merge2, feat2Tip } = repoWithTicketOnMergedBranch(dir, ticket, '01MOTHER999XYZ');
+  const skip = mergedWaitSkipReason(dir, merge2, feat2Tip, ticket);
+  assert.strictEqual(skip, '', `a prior merge whose branch carried the ticket must write the wait, got: ${skip}`);
+});
+
+test('mergedWaitSkipReason: ticket absent from all ancestors — a pure test merge still skips', () => {
+  const { mergedWaitSkipReason } = require(SE_PATH);
+  const dir = path.join(tmpDir(), 'repo');
+  const { merge2, feat2Tip } = repoWithTicketOnMergedBranch(dir, '01MBRANCHOTHER', '01MOTHER999XYZ');
+  const skip = mergedWaitSkipReason(dir, merge2, feat2Tip, '01MABSENT999XYZ');
+  assert.strictEqual(skip, 'no_product_files', `an absent ticket's test-only merge still skips the wait, got: ${skip}`);
+});
+
+test('mergedWaitSkipReason: a failed history lookup writes the wait (fail-safe)', () => {
+  const { mergedWaitSkipReason } = require(SE_PATH);
+  const dir = path.join(tmpDir(), 'repo');
+  const { merge2, feat2Tip } = repoWithTicketOnMergedBranch(dir, '01MBRANCHOTHER', '01MOTHER999XYZ');
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(realGit, 'git must be on PATH');
+  const wrapDir = tmpDir();
+  const wrapper = path.join(wrapDir, 'git');
+  fs.writeFileSync(wrapper, [
+    '#!/usr/bin/env bash',
+    'for arg in "$@"; do',
+    '  if [ "$arg" = "log" ]; then exit 1; fi',
+    'done',
+    `exec ${JSON.stringify(realGit)} "$@"`,
+    '',
+  ].join('\n'));
+  fs.chmodSync(wrapper, 0o755);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${wrapDir}:${oldPath || ''}`;
+  try {
+    const skip = mergedWaitSkipReason(dir, merge2, feat2Tip, '01MABSENT999XYZ');
+    assert.strictEqual(skip, '', `a failed lookup must write the wait, got: ${skip}`);
+  } finally {
+    process.env.PATH = oldPath;
+  }
+});

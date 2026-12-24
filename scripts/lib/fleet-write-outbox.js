@@ -16,6 +16,9 @@
 //   - a crash between the send and the done mark resends that ONE row on restart. Every moved write is safe to
 //     repeat: event emit carries event_id, task update/comment text carries run id / sha.
 // Writes the hook reads back (patrol floor-event, advisory-relay claim/verify, finish-triage --accept) are not moved.
+// A row may carry `after: <row id>`: it is sent only once that row is delivered (done), and is blocked (dead,
+// reason `blocked_after:<id>`) when the predecessor is dead or blocked — same in flushSeat and the drainer. Rows
+// without `after` behave exactly as before. An optional `purpose` rides the row for the caller's reporting.
 // AUTOPILOT_WRITE_OUTBOX=0 -> enqueue() returns {ok:false, why:'off'} and the caller sends synchronously as before.
 const fs = require('fs');
 const path = require('path');
@@ -34,14 +37,36 @@ const SEAT_SEND_CAP_MS = 1500;
 // progress text may mention the words, so the match is anchored to the reason field, not a substring.
 // `task_unknown` is deliberately NOT terminal: a hub cut off from the seat, or one whose local replica has
 // not received the task yet, answers task_unknown too — that row goes through the 8-fails/24 h rule instead.
-const DEAD_REFUSAL_RE = /refused: (task_terminal|not_assignee)\b/;
+// `done_when_cmd_evidence_requester_only` IS terminal: the requester-only rule refuses this attach for good.
+const DEAD_REFUSAL_RE = /refused: (task_terminal|not_assignee|done_when_cmd_evidence_requester_only)\b/;
+// `done_when_evidence_exists` is NOT a failure at all: the evidence this attach would add is already on
+// the ticket (a prior attach landed; done-when is idempotent). The row is as good as delivered — it is
+// recorded done (with h, so a later duplicate row still dedupes), never counted as a failure, and the
+// rows behind it follow it as after a normal success.
+const EVIDENCE_EXISTS_RE = /refused: done_when_evidence_exists\b/;
 const UNATTRIBUTED_RE = /unattributed/;
 /** True when a refused row's stderr is a terminal refusal: the row can never succeed. Shared with the drainer. */
 function isTerminalRefusal(stderr) { return DEAD_REFUSAL_RE.test(String(stderr)); }
+/** True when the refusal means the row already achieved its effect (the evidence is on the ticket). */
+function isEvidenceExistsRefusal(stderr) { return EVIDENCE_EXISTS_RE.test(String(stderr)); }
 /** True when the refusal means this process has no seat identity: every row would be refused the same way. */
 function isUnattributedRefusal(stderr) { return UNATTRIBUTED_RE.test(String(stderr)); }
 
 const posNum = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
+
+// obsfold-1224 (M1/T1): rows enqueued by an OLDER build may still carry long hex in their
+// stored argv. shortenRowArgv re-applies lib/fleet-task.js's shortHex to a `task` row's text
+// args at send time (the same rule the seatWrite entry applies to new rows), so a legacy row
+// cannot walk into a secret_detected refusal and block the rows chained behind it.
+// `task done-when ... attach` keeps every arg — its commit argument must stay FULL. The
+// require is deferred: fleet-task.js lazily requires fleet-seat-write.js, which requires
+// this module — resolving shortHex on first send keeps the cycle out of load order.
+let _ftShortHex = null;
+function shortenRowArgv(argv) {
+  if (!Array.isArray(argv) || argv[0] !== 'task' || argv[1] === 'done-when') return argv;
+  if (!_ftShortHex) _ftShortHex = require('./fleet-task.js').shortHex;
+  return argv.map((a, i) => (i >= 3 && typeof a === 'string' ? _ftShortHex(a) : a));
+}
 
 /** FLEET_SEAT made safe as one directory name; anything unusable becomes '_noseat'. */
 function seatName(env = process.env) {
@@ -225,6 +250,12 @@ function enqueue(row, { env = process.env } = {}) {
     const rec = { id, h: hashOf(row.bin, row.argv, row.stdin), ts: Date.now(), bin: row.bin, argv: row.argv };
     if (row.stdin != null) rec.stdin = row.stdin;
     if (row.env) rec.env = row.env;
+    // Ordered rows (ticket 01M9TH43500T3NVNW7517GKB3V): `after` = the row id this row must
+    // follow — flushSeat/the drainer send it only once that row is delivered, and block it
+    // when the predecessor is dead or blocked. `purpose` is the human-readable why the
+    // caller's result file lists (e.g. ticket-run's writeback / close).
+    if (row.after) rec.after = row.after;
+    if (row.purpose) rec.purpose = row.purpose;
     const buf = Buffer.from(`${JSON.stringify(rec)}\n`);
     withAppendLock(p, () => {
       fd = fs.openSync(p.outbox, 'a', 0o600);
@@ -238,6 +269,21 @@ function enqueue(row, { env = process.env } = {}) {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* ignore */ } }
     return { ok: false, why: e && e.message ? e.message : 'error' };
   }
+}
+
+/** 'pending' | 'ok' | 'gone' for the row id an `after` field points at: gone = the predecessor
+ *  was dead-lettered or blocked, so a dependent row can never be delivered and must be
+ *  blocked in its turn (traced, never sent). No done record yet = still pending. */
+function afterStateOf(p, afterId) {
+  const rec = readJsonl(p.done).find((d) => d && d.id === afterId);
+  if (rec) return rec.dead || rec.blocked ? 'gone' : 'ok';
+  // No done record: compact() wipes the done journal once the outbox empties, so a predecessor
+  // delivered before that compact leaves no done trace at all. The remaining journals decide:
+  // still queued in the outbox -> pending; traced in the dead journal (dead or blocked) -> gone;
+  // in neither -> delivered and compacted away -> ok.
+  if (readJsonl(p.outbox).some((r) => r && r.id === afterId)) return 'pending';
+  if (readJsonl(p.dead).some((r) => r && r.id === afterId)) return 'gone';
+  return 'ok';
 }
 
 /** Rows still to send, in enqueue order: not done by id, not a content duplicate of a row done < 10 min ago. */
@@ -258,6 +304,13 @@ function pending(env = process.env) {
     out.push(r);
   }
   return out;
+}
+
+/** Like pending(), but never creates the seat dir: a seat with no queue yet reads as [].
+ *  Read-only probes (who else is parked?) must not materialize the dir as a side effect. */
+function pendingIfPresent(env = process.env) {
+  try { if (!fs.statSync(path.join(seatDir(env), 'outbox.jsonl')).size) return []; } catch { return []; }
+  return pending(env);
 }
 
 /** Per-row seat-send failure counts, keyed by row id; dead-letter at >= 8 failures once older than 24 h. */
@@ -323,12 +376,28 @@ function flushSeat(env = process.env, { maxRows = 3, budgetMs = 2000, minGapMs =
       });
       for (const r of rows) {
         if (sent >= maxRows || Date.now() >= deadline) break;
+        if (r.after) {
+          // Ordered row: hold its place until the predecessor is delivered; block it for
+          // good when the predecessor can never be delivered (dead/blocked). A held row
+          // burns neither a send nor budget — it is simply not this flush's yet.
+          const afterSt = afterStateOf(p, r.after);
+          if (afterSt === 'pending') continue;
+          if (afterSt === 'gone') {
+            try {
+              appendLocked(p, p.dead, { ...r, dead_at: Date.now(), status: null, reason: `blocked_after:${r.after}` });
+              appendLocked(p, p.done, { id: r.id, ts: Date.now(), blocked: true, after: r.after });
+              dead += 1;
+            } catch { /* next round */ }
+            continue;
+          }
+        }
         const remaining = Math.min(SEAT_SEND_CAP_MS, deadline - Date.now());
         if (tried && remaining < 750) break; // too little budget left for a fair try: next flush
         tried += 1;
+        const sendArgv = shortenRowArgv(r.argv);
         const g = breaker.begin(env, r.bin);
         if (g.open) break; // hub down: leave the row for a later flush
-        const res = spawnSync(r.bin, r.argv, {
+        const res = spawnSync(r.bin, sendArgv, {
           input: r.stdin == null ? undefined : r.stdin, encoding: 'utf8', killSignal: 'SIGKILL',
           timeout: remaining, stdio: ['pipe', 'ignore', 'pipe'], env: { ...env, ...(r.env || {}) },
         });
@@ -353,6 +422,13 @@ function flushSeat(env = process.env, { maxRows = 3, budgetMs = 2000, minGapMs =
           } catch { /* next round */ }
           continue;
         }
+        if (isEvidenceExistsRefusal(stderr)) {
+          // The evidence is already on the ticket: this attach's effect is achieved. Record it
+          // done exactly like an rc 0 send (with h — a later duplicate row must dedupe), count
+          // it as sent, and let the rows chained behind it proceed.
+          try { appendLocked(p, p.done, { id: r.id, h: r.h, ts: Date.now() }); sent += 1; delete fails[r.id]; } catch { break; }
+          continue;
+        }
         // Other refusal: skip this row, keep it for next time; dead-letter only at >= 8 fails past 24 h.
         const n = ((fails[r.id] && fails[r.id].n) || 0) + 1;
         fails[r.id] = { n, first: (fails[r.id] && fails[r.id].first) || Date.now() };
@@ -371,4 +447,4 @@ function flushSeat(env = process.env, { maxRows = 3, budgetMs = 2000, minGapMs =
   } catch { return { ok: false, why: 'error' }; }
 }
 
-module.exports = { enqueue, kick, pending, paths, readJsonl, lockHeld, takeLock, releaseLock, withAppendLock, procStart, hashOf, MAX_BYTES, DEDUPE_MS, needsSeat, seatName, seatDir, compact, flushSeat, appendLocked, isTerminalRefusal, isUnattributedRefusal };
+module.exports = { enqueue, kick, pending, pendingIfPresent, afterStateOf, paths, readJsonl, lockHeld, takeLock, releaseLock, withAppendLock, procStart, hashOf, MAX_BYTES, DEDUPE_MS, needsSeat, seatName, seatDir, compact, flushSeat, appendLocked, isTerminalRefusal, isUnattributedRefusal, isEvidenceExistsRefusal };

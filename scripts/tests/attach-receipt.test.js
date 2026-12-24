@@ -88,7 +88,7 @@ function mutantRun(dir, manifest, mutation, extraArgs = [], showFixture = null) 
     // expose the missing call is the fleet log itself — exactly the astra finding's shape
     // (an assertion on the defective behavior alone stays green).
     mutated = src.replace(
-      'const r = run([\'task\', \'done-when\', task, \'attach\', String(n), commit]);',
+      'const r = seatWrite.seatWrite({ argv: [\'task\', \'done-when\', task, \'attach\', String(n), commit], purpose: \'delivery_receipt\', timeoutMs: 15000 });',
       'const r = { ok: true, status: 0 }; // MUTANT: no attach call'
     );
     if (MUTANT_SKIP_EARLY === 'no-attach') {
@@ -98,8 +98,8 @@ function mutantRun(dir, manifest, mutation, extraArgs = [], showFixture = null) 
       // acceptance's JSON assertions and the task-show call both fail on it), so it
       // cannot be accepted as evidence the guard was removed.
       mutated = mutated.replace(
-        '  const attached = [];\n  const skipped = [];',
-        '  emit({ ok: true, task, commit, attached: [], skipped: [], error: null }, 0); // MUTANT: early skip\n  const attached = [];\n  const skipped = [];'
+        '  const attached = [];\n  const queued = [];\n  const skipped = [];',
+        '  emit({ ok: true, task, commit, attached: [], skipped: [], error: null }, 0); // MUTANT: early skip\n  const attached = [];\n  const queued = [];\n  const skipped = [];'
       );
     }
   } else if (mutation === 'no-unsuccessful-skip') {
@@ -545,7 +545,7 @@ if (MUTANT === 'no-skip') {
     const src = fs.readFileSync(SCRIPT, 'utf8');
     assert.ok(src.includes("if (g6.hasRef(item)) { skipped.push({ n, text, reason: 'already_has_ref' }); return; }"),
       'no-skip injection point missing');
-    assert.ok(src.includes("const r = run(['task', 'done-when', task, 'attach', String(n), commit]);"),
+    assert.ok(src.includes("const r = seatWrite.seatWrite({ argv: ['task', 'done-when', task, 'attach', String(n), commit], purpose: 'delivery_receipt', timeoutMs: 15000 });"),
       'no-attach injection point missing');
     assert.ok(src.includes("if (UNSUCCESSFUL_STATUSES.has(String(receipt.final_status || ''))) {"),
       'no-unsuccessful-skip injection point missing');

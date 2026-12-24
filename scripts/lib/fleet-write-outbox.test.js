@@ -570,3 +570,40 @@ test('full outbox: agent-event-emit and card-notice drop instead of a synchronou
   assert.equal(fs.existsSync(calls), false, `fleet was spawned synchronously: ${fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : ''} ${r.stderr}`);
   assert.match(r.stderr, /outbox full/);
 });
+
+// obswait-1224: afterStateOf judged a compacted-away predecessor directly, with NAMED
+// assertions. Before this case existed, a regression here surfaced only as a flush that
+// waited forever (a timeout), never as a failing assert that names the rule.
+test('after_state_post_compaction: a delivered+compacted predecessor reads ok, a dead one gone', () => {
+  const o = require(LIB);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wo-afterstate-'));
+  // A paths()-shaped view over journals we control: done compacted away (empty), so the
+  // predecessor's state is decided by what remains in the other journals.
+  const p = {
+    outbox: path.join(dir, 'outbox.jsonl'),
+    done: path.join(dir, 'done.jsonl'),
+    dead: path.join(dir, 'dead.jsonl'),
+  };
+  try {
+    // Done journal compacted away, predecessor in neither remaining journal: it was
+    // delivered before the compact — ok, never a forever-pending.
+    assert.strictEqual(o.afterStateOf(p, 'row-1'), 'ok');
+    // Same compacted state, but the predecessor is traced in the dead journal (its done
+    // record wiped with the rest): gone — a dependent row must be blocked, not sent.
+    fs.writeFileSync(p.dead, `${JSON.stringify({ id: 'row-1', dead: true, reason: 'task_terminal' })}\n`, { mode: 0o600 });
+    assert.strictEqual(o.afterStateOf(p, 'row-1'), 'gone');
+    // A blocked trace reads gone the same way.
+    fs.writeFileSync(p.dead, `${JSON.stringify({ id: 'row-1', blocked: true })}\n`, { mode: 0o600 });
+    assert.strictEqual(o.afterStateOf(p, 'row-1'), 'gone');
+    // A healthy done record (no dead/blocked flag): ok even when the row is named there.
+    fs.writeFileSync(p.dead, '', { mode: 0o600 });
+    fs.writeFileSync(p.done, `${JSON.stringify({ id: 'row-1', ts: Date.now() })}\n`, { mode: 0o600 });
+    assert.strictEqual(o.afterStateOf(p, 'row-1'), 'ok');
+    // No done record, but the row is still queued in the outbox: pending.
+    fs.writeFileSync(p.done, '', { mode: 0o600 });
+    fs.writeFileSync(p.outbox, `${JSON.stringify({ id: 'row-1', argv: ['event', 'emit', 'one'] })}\n`, { mode: 0o600 });
+    assert.strictEqual(o.afterStateOf(p, 'row-1'), 'pending');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

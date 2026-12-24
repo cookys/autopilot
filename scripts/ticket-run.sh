@@ -287,6 +287,18 @@ STAGE_EVENT_JS="${AUTOPILOT_STAGE_EVENT_JS:-$SELF_DIR/lib/stage-event.js}"
 # terminal, attach the run's commit to the ticket's done_when items that carry no evidence ref yet.
 # AUTOPILOT_ATTACH_RECEIPT_JS overrides the path (test seam), same precedence as STAGE_EVENT_JS.
 ATTACH_RECEIPT_JS="${AUTOPILOT_ATTACH_RECEIPT_JS:-$SELF_DIR/attach-receipt.js}"
+# The shared fleet-write entry (scripts/lib/fleet-seat-write.js): EVERY fleet write of this
+# script (stage comments, escalation wait, delivery receipt, delivery writeback, close) sends
+# direct first, and ONLY a seat-identity refusal (seat_mismatch / unattributed — this run is
+# detached by dispatch-ticket, outside the seat's process tree) parks the row in the seat
+# write outbox for the seat's next foreground flush (existing hook timing). AUTOPILOT_FLEET_SEAT_WRITE_JS
+# overrides the path (test seam), same precedence as the seams above.
+SEAT_WRITE_JS="${AUTOPILOT_FLEET_SEAT_WRITE_JS:-$SELF_DIR/lib/fleet-seat-write.js}"
+# The seat write outbox (scripts/lib/fleet-write-outbox.js): the writeback judges evidence
+# against the ticket AND the queue — an attach still parked there is evidence in flight, not
+# missing evidence. AUTOPILOT_FLEET_WRITE_OUTBOX_JS overrides the path (test seam), same
+# precedence as the seams above.
+WRITE_OUTBOX_JS="${AUTOPILOT_FLEET_WRITE_OUTBOX_JS:-$SELF_DIR/lib/fleet-write-outbox.js}"
 
 TIMEOUT_IMPL=3600
 TIMEOUT_REVIEW=1800
@@ -1014,21 +1026,16 @@ fixcap_write_wait() { # <note>
   note="${1:-repair loop spent; needs a human}"
   # bin() inside resolves FLEET_BIN (test seam), else ~/.local/bin/fleet, else `fleet` on PATH.
   # The hub-down breaker is parked off: an escalation line must not ride a shared state file.
+  # The write rides the shared seat-write entry: a seat-identity refusal (detached run) parks
+  # the row in the write outbox for the seat's foreground flush instead of losing the wait.
   AUTOPILOT_HUB_BREAKER=0 node -e '
-    const fs = require("node:fs");
-    const { spawnSync } = require("node:child_process");
-    const ft = require(process.argv[1]);
     const [id, value, note] = process.argv.slice(2);
-    const args = ["task", "progress", String(id), "waiting", "--waiting-on", String(value), String(note)];
-    const run = spawnSync(ft.bin(), args, { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
-    if (!run) { process.stderr.write("ticket-run: escalation wait write failed (no result)\n"); process.exit(0); }
-    if (run.error) { process.stderr.write(`ticket-run: escalation wait write failed (${run.error.message})\n`); process.exit(0); }
-    if (run.status !== 0) {
-      const why = String(run.stderr || run.stdout || "").trim().split("\n")[0] || `exit ${run.status}`;
-      process.stderr.write(`ticket-run: escalation wait write failed (${why})\n`);
-      process.exit(0);
-    }
-  ' "$FLEET_TASK_JS" "$FLEET_TASK" "$value" "$note" >/dev/null
+    const res = require(process.argv[1]).seatWrite({
+      argv: ["task", "progress", id, "waiting", "--waiting-on", value, note],
+      purpose: "escalation_wait",
+    });
+    if (!res.ok) process.stderr.write(`ticket-run: escalation wait write failed (${res.error || res.status})\n`);
+  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "$value" "$note" >/dev/null
   return 0
 }
 
@@ -1376,6 +1383,7 @@ WRITEBACK_JSON=""
 # (needs_fix, or the escalated that marks its detail review_exhausted). One line, read by
 # writeback_result; every other terminal falls through to its own detail cause.
 FIRST_FINDING=""
+WRITEBACK_VERDICT=""
 # AUTOPILOT_TICKET_RUN_NO_COMMENT=1 suppresses the fleet call entirely (a caller that keeps
 # the run off the hub; tests default to their own stub via FLEET_BIN instead).
 intake_comment() { # step head_sha review gate_run load readback next [--detail <text>]
@@ -1392,15 +1400,19 @@ intake_comment() { # step head_sha review gate_run load readback next [--detail 
     process.stdout.write(line);
   ' "$1" "$FLEET_TASK" "$BRANCH" "${2:--}" "${3:--:-}" "${4:--}" "${5:--/-}" "${6:--}" "${7:--}" "$detail" "${HOT_STATE:-}" 2>/dev/null)" || return 0
   [ -n "$line" ] || return 0
-  # node -e cannot require by relative path; hand the lib an absolute one. bin() inside
-  # reads FLEET_BIN (test seam), else ~/.local/bin/fleet, else `fleet` on PATH. The
-  # hub-down breaker is parked off: a ticket line must not open or ride a shared state
-  # file, and a refused write is reported, never retried.
+  # node -e cannot require by relative path; hand the lib an absolute one. The shared
+  # seat-write entry (bin() inside resolves FLEET_BIN (test seam), else ~/.local/bin/fleet,
+  # else `fleet` on PATH) sends direct first; a seat-identity refusal queues the row for the
+  # seat's foreground flush instead of losing it. The hub-down breaker is parked off: a
+  # ticket line must not open or ride a shared state file, and a refused write is reported,
+  # never retried.
   AUTOPILOT_HUB_BREAKER=0 node -e '
-    const ft = require(process.argv[1]);
-    const res = ft.comment(process.argv[2], process.argv[3]);
+    const res = require(process.argv[1]).seatWrite({
+      argv: ["task", "comment", process.argv[3], process.argv[4]],
+      purpose: "intake:" + process.argv[2],
+    });
     if (!res.ok) process.stderr.write(`ticket-run: [intake] comment failed (${res.error || res.status})\n`);
-  ' "$FLEET_TASK_JS" "$FLEET_TASK" "$line" >/dev/null || \
+  ' "$SEAT_WRITE_JS" "$1" "$FLEET_TASK" "$line" >/dev/null || \
     echo "ticket-run: [intake] comment call failed for step=$1" >&2
   return 0
 }
@@ -1409,7 +1421,7 @@ write_state() { # terminal [extra_json_object]
   local terminal="$1" extra="${2:-}"
   local out_dir out_tmp cp_rc mv_rc
   node -e '
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson,hasKnownRed,knownRedJson,writebackJson,trioSnap,modelPoolJs] = process.argv.slice(1);
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson,hasKnownRed,knownRedJson,writebackJson,trioSnap,modelPoolJs,closeState,releaseWaitSkipped,seatWriteJs,closeGapJson] = process.argv.slice(1);
     const doc = {
       task, branch, base, repo_root: repoRoot,
       steps: JSON.parse(stepsJson),
@@ -1424,6 +1436,35 @@ write_state() { # terminal [extra_json_object]
     // Verified writeback (deliverable 3): the terminal result record rides the state JSON.
     // An absent or unparseable value stays absent — the state never invents a writeback.
     if (writebackJson) { try { doc.writeback = JSON.parse(writebackJson); } catch {} }
+    // Queued writes (ticket 01M9TH43500T3NVNW7517GKB3V): rows this run parked in the seat
+    // write outbox because fleet refused them seat_mismatch/unattributed. The list is read
+    // from the outbox itself (id + purpose + after), so it is the truth at --out write time.
+    // A merged run whose close is still parked says so in words: neither a success claim
+    // nor a failure — the foreground flush of the seat delivers the rows.
+    doc.outbox = { queued: [], close: closeState || "none" };
+    if (closeState === "queued") doc.outbox.note = "合併了，但單還沒結，排在佇列裡";
+    if (closeState === "release_wait") doc.outbox.note = "合併了，但單要等上線讀回，留給 release-handin 讀回後交件";
+    // obswait-1224: the stage event did NOT write the release wait (failure, refusal,
+    // timeout, missing script) — the close is withheld and the record says the wait is
+    // missing, never that a readback is coming.
+    if (closeState === "wait_unwritten") doc.outbox.note = "合併了，但上線等待沒寫成，單未結";
+    // obsfin3-1224: a withheld close lists WHAT the ticket is still missing — the same items
+    // the stderr line and the close_note comment carry, on the record too.
+    if (closeState === "withheld" && closeGapJson) {
+      try {
+        const g = JSON.parse(closeGapJson);
+        if (Array.isArray(g.close_gap) && g.close_gap.length) doc.close_gap = g.close_gap;
+      } catch {}
+    }
+    // obsnorel-1224: a pure test/docs merge parks no release wait and auto-closes — the result
+    // file says so in words, so the record explains why no release wait and no readback follow.
+    if (releaseWaitSkipped === "no_product_files") {
+      doc.release_wait = { skipped: "no_product_files", note: "純測試或文件改動，不寫上線等待" };
+    }
+    try {
+      const w = require(seatWriteJs);
+      doc.outbox.queued = w.queuedRows(process.env, task).map((r) => ({ id: r.id, purpose: r.purpose, after: r.after }));
+    } catch { /* the outbox dir is optional: an empty list is the record */ }
     if (trioSnap) {
       try {
         const t = require(modelPoolJs).readTrioSnapshot(trioSnap);
@@ -1433,7 +1474,7 @@ write_state() { # terminal [extra_json_object]
       } catch {}
     }
     process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" "${HAS_KNOWN_RED_FLAG:-}" "${KNOWN_RED_JSON:-}" "${WRITEBACK_JSON:-}" "${AUTOPILOT_TRIO_SNAPSHOT:-}" "$SELF_DIR/lib/model-pool.js" > "$STATE_TMP" \
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" "${HAS_KNOWN_RED_FLAG:-}" "${KNOWN_RED_JSON:-}" "${WRITEBACK_JSON:-}" "${AUTOPILOT_TRIO_SNAPSHOT:-}" "$SELF_DIR/lib/model-pool.js" "${CLOSE_STATE:-none}" "${RELEASE_WAIT_SKIPPED:-}" "$SEAT_WRITE_JS" "${CLOSE_GAP_JSON:-}" > "$STATE_TMP" \
     || { echo "ticket-run: cannot write state" >&2; exit 1; }
   # Write a sibling temp, then mv onto --out so readers never see a partial file.
   out_dir="$(dirname "$OUT")"
@@ -1616,20 +1657,75 @@ run_live_check() {
 # rail's release-handin.js acts on it afterwards). AUTOPILOT_TICKET_RUN_NO_COMMENT=1 suppresses
 # it with the [intake] comments. A missing script, timeout or non-zero exit is one stderr line
 # and never changes the terminal or the exit code.
-emit_merged_stage_event() { # $1 merge sha
-  local sha="${1:-}"
-  [ -n "$sha" ] || return 0
-  if [ ! -f "$STAGE_EVENT_JS" ]; then
-    echo "ticket-run: stage event not written (stage-event missing)" >&2
+# obswait-1224: the merged stage event did NOT report a deliberate no-wait (a failed or
+# refused write, a timeout, a missing script, an unknown skip): the typed release wait is not
+# on the ticket, so the close must NOT fire. RELEASE_WAIT_PARKED withholds the close;
+# RELEASE_WAIT_UNWRITTEN makes close_merged_ticket say the wait is MISSING (nothing for
+# release-handin to read back) instead of "waits for the readback".
+stage_wait_unwritten() {
+  RELEASE_WAIT_PARKED=1
+  RELEASE_WAIT_UNWRITTEN=1
+}
+
+emit_merged_stage_event() { # $1 merge sha, $2 head sha (this run's reviewed tip)
+  local sha="${1:-}" head_sha="${2:-}"
+  if [ -z "$sha" ]; then
+    echo "ticket-run: stage event not written (no merge sha)" >&2
+    stage_wait_unwritten
     return 0
   fi
-  local rc=0
-  AUTOPILOT_HUB_BREAKER=0 timeout 15 node -e '
-    const [js, task, sha, repoRoot] = process.argv.slice(1);
-    const res = require(js).emitStage({ taskId: task, stage: "merged", sha, detail: sha, repoRoot });
-    if (!res.ok && !res.skipped) { process.stderr.write(`ticket-run: stage event failed (${res.error || "unknown"})\n`); process.exitCode = 3; }
-  ' "$STAGE_EVENT_JS" "$FLEET_TASK" "$sha" "$REPO_ROOT" >/dev/null || rc=$?
-  [ "$rc" -ne 0 ] && echo "ticket-run: stage event not written (rc $rc)" >&2
+  if [ ! -f "$STAGE_EVENT_JS" ]; then
+    echo "ticket-run: stage event not written (stage-event missing)" >&2
+    stage_wait_unwritten
+    return 0
+  fi
+  local rc=0 wait_parked=""
+  wait_parked="$(AUTOPILOT_HUB_BREAKER=0 timeout 15 node -e '
+    const [js, task, sha, repoRoot, headSha] = process.argv.slice(1);
+    const res = require(js).emitStage({ taskId: task, stage: "merged", sha, detail: sha, repoRoot, headSha });
+    // 1 = the typed release wait is parked (written, queued, or already there from an earlier
+    // pass) — the close must NOT fire. skip:<reason> = the wait was deliberately NOT written
+    // because the merge is a pure test/docs change (obsnorel-1224) — only that explicit
+    // answer may let the close fire. Everything else — a failed or refused write, fleet
+    // down, an unknown skip (obswait-1224) — is "the wait was NOT written": the close must
+    // not fire, so the answer is "fail", never "0". On a failure the reason rides stdout as
+    // fail:<reason> (newlines and runs of whitespace collapsed to one space, 200 chars max):
+    // the shell folds it into its one stderr line, so no scratch file is needed
+    // (obsprefix-1224). exitCode 3 marks the failure for the shell rc branch.
+    const parked = res.ok === true && (!res.skipped || res.skipped === "duplicate");
+    if (parked) {
+      process.stdout.write("1");
+    } else if (res.ok === true) {
+      process.stdout.write(`skip:${res.skipped}`);
+    } else {
+      const reason = String(res.error || res.skipped || "unknown").replace(/\s+/g, " ").trim().slice(0, 200);
+      process.stdout.write(reason ? `fail:${reason}` : "fail");
+      process.exitCode = 3;
+    }
+  ' "$STAGE_EVENT_JS" "$FLEET_TASK" "$sha" "$REPO_ROOT" "$head_sha" 2>/dev/null)" || rc=$?
+  # The node pass answers on stdout: 1, skip:<reason> or fail[:<reason>]. A fail reason (why
+  # the wait was not written) rides the same one stderr line below.
+  if [ "$rc" -ne 0 ]; then
+    case "$wait_parked" in
+      fail:*) echo "ticket-run: stage event not written (rc $rc, ${wait_parked#fail:})" >&2 ;;
+      *) echo "ticket-run: stage event not written (rc $rc)" >&2 ;;
+    esac
+    stage_wait_unwritten
+  elif [ "$wait_parked" = "1" ]; then
+    RELEASE_WAIT_PARKED=1
+  elif [ "$wait_parked" = "skip:no_product_files" ]; then
+    RELEASE_WAIT_SKIPPED="no_product_files"
+    echo "ticket-run: 純測試或文件改動，不寫上線等待，合併即結單（task $FLEET_TASK）" >&2
+  else
+    # Anything that is not an explicit, deliberate no-wait is an unwritten wait: the close
+    # must not fire (obswait-1224). The mapped fail reason (the fail: prefix stripped) rides
+    # the same stderr line.
+    case "$wait_parked" in
+      fail:*) echo "ticket-run: stage event not written (${wait_parked#fail:})" >&2 ;;
+      *) echo "ticket-run: stage event not written (${wait_parked:-no answer})" >&2 ;;
+    esac
+    stage_wait_unwritten
+  fi
   return 0
 }
 
@@ -1688,7 +1784,7 @@ writeback_result() { # terminal rc extra_json
     // The masking pass for a recorded fleet refusal lives next to fleet-task.js in lib/.
     const { maskSecrets } = require(require("path").join(require("path").dirname(process.argv[1]), "mask-secrets.js"));
     const claimKeyJs = process.argv[2];
-    const [fleetBin, task, runId, version, terminal, rc, stepsJson, commit, mergeSha, review, extraJson, firstFinding] = process.argv.slice(3);
+    const [fleetBin, task, runId, version, terminal, rc, stepsJson, commit, mergeSha, review, extraJson, firstFinding, outboxJs, headSha] = process.argv.slice(3);
     const { spawnSync } = require("child_process");
     const out = {
       run_id: runId, task, version: version || null, terminal,
@@ -1727,14 +1823,57 @@ writeback_result() { # terminal rc extra_json
       out.version = revNow;
     }
     out.owner = typeof flat.assignee === "string" && flat.assignee !== "" ? flat.assignee : null;
-    // Per-done_when evidence correspondence: every item must carry its own evidence ref.
+    // Does the re-read ticket park on a release? SAME criterion release-handin.js uses for
+    // "this ticket waits for a rollout": a release:<component>@<sha> ref in the declared wait
+    // fields (waiting_on.raw, evidence_extension_reason, next_step, state_note, title), or a
+    // wait the courier already cleared onto the train (ball_reason keeps only the component).
+    const waitRaw = flat.waiting_on && typeof flat.waiting_on === "object"
+      ? String(flat.waiting_on.raw == null ? "" : flat.waiting_on.raw)
+      : (typeof flat.waiting_on === "string" ? flat.waiting_on : "");
+    const waitText = [waitRaw, flat.evidence_extension_reason, flat.next_step, flat.state_note, flat.title]
+      .map((v) => (typeof v === "string" ? v : "")).join("\n");
+    const releaseRefs = waitText.match(/release:[a-z][a-z0-9_-]*@[0-9a-f]{7,40}/g) || [];
+    const waitCleared = /^release:[a-z][a-z0-9_-]*$/i.test(String(flat.ball_reason || "").trim());
+    out.release_wait = releaseRefs.length > 0 || waitCleared;
+    // Per-done_when evidence correspondence: every item must carry its own evidence ref — on
+    // the ticket OR in the seat write outbox as an attach still queued (a detached run parks
+    // `task done-when <id> attach <n> <sha>` there; the foreground flush of the seat delivers
+    // it before every row chained behind it). An item with a queued attach is evidence IN
+    // FLIGHT: the record marks it queued, and only items with neither a ref nor a queued
+    // attach are missing.
     const items = Array.isArray(flat.done_when_items) ? flat.done_when_items : [];
-    out.done_when = items.map((it, i) => ({
-      n: i + 1,
-      text: it && typeof it.text === "string" ? it.text : "",
-      ref: it && typeof it.evidence === "string" && it.evidence.trim() !== "" ? it.evidence.trim() : null,
-    }));
-    const missing = out.done_when.filter((e) => !e.ref).map((e) => e.n);
+    const queuedAttach = new Set();
+    try {
+      // outboxJs rides the same positional string as extraJson/firstFinding above (review,
+      // extraJson, firstFinding, outboxJs, headSha): the merged order, caller and destructure
+      // agree, so the binding here — not a hand-counted argv index — is the read.
+      for (const r of require(outboxJs).pendingIfPresent(process.env)) {
+        const a = r && Array.isArray(r.argv) ? r.argv : null;
+        if (!a || a[0] !== "task" || a[1] !== "done-when" || a[2] !== task || a[3] !== "attach") continue;
+        const n = Number.parseInt(a[4], 10);
+        if (n > 0) queuedAttach.add(n);
+      }
+    } catch { /* no outbox dir: nothing is in flight */ }
+    out.done_when = items.map((it, i) => {
+      const ref = it && typeof it.evidence === "string" && it.evidence.trim() !== "" ? it.evidence.trim() : null;
+      const row = { n: i + 1, text: it && typeof it.text === "string" ? it.text : "", ref };
+      if (!ref && queuedAttach.has(row.n)) row.queued = true;
+      // obsfin3-1224: attach_delivery_receipt ran BEFORE this re-read, so an item this run
+      // left bare always reads as evidenced here — the ref is the commit THIS run attached.
+      // A ref that only carries this run merge/commit/head sha (case-insensitive 12-hex
+      // prefix; absent values are skipped, never compared as the empty string) is marked
+      // by_run: not independent acceptance, and the close must withhold on it
+      // (close_merged_ticket).
+      if (ref) {
+        const hay = ref.toLowerCase();
+        const runSha = [mergeSha, commit, headSha]
+          .filter((v) => typeof v === "string" && v.trim() !== "")
+          .some((v) => hay.includes(v.trim().slice(0, 12).toLowerCase()));
+        if (runSha) row.by_run = true;
+      }
+      return row;
+    });
+    const missing = out.done_when.filter((e) => !e.ref && !e.queued).map((e) => e.n);
     if (missing.length) bad("evidence_missing", { gap: `done_when items without an evidence ref: ${missing.join(",")}` });
     // Verified: compose the result record and post it once under the idempotency key.
     out.verdict = "success";
@@ -1808,7 +1947,7 @@ writeback_result() { # terminal rc extra_json
       `tests=${testsStep && testsStep.status ? testsStep.status : "-"}`,
       `review=${review ? String(review).split(":").pop() : "-"}`,
     ].filter(Boolean).join("\n");
-    const res = ft.writebackVerified(task, runId, version, body, () => ({ ok: true, verdict: out.verdict }));
+    const res = ft.writebackVerified(task, runId, version, body, () => ({ ok: true, verdict: out.verdict }), { seatQueue: true, purpose: "writeback" });
     if (!res.ok) {
       out.reason = res.reason || "comment_failed";
       out.writeback = "not_written";
@@ -1821,11 +1960,18 @@ writeback_result() { # terminal rc extra_json
     }
     out.comments = res.comments || 0;
     if (res.already_present) out.idempotent_hit = true;
-    out.writeback = "written";
+    // A queued write (seat-identity refusal above) is a delivery in flight, not a landed
+    // one: the record says queued so no reader mistakes it for a posted comment.
+    out.writeback = res.write_mode === "queued" ? "queued" : "written";
+    // obsfin-1224: when the writeback is parked in the seat outbox, the row id rides the
+    // record — close_merged_ticket binds the close to THIS row (row.after), so a close that
+    // fires after the row was rejected by the foreground flush is refused instead of going
+    // out as an unconditional independent row.
+    if (res.write_mode === "queued" && res.write_id) out.write_id = res.write_id;
     process.stdout.write(JSON.stringify(out));
   ' "$FLEET_TASK_JS" "$TICKET_CLAIM_KEY_JS" "$fleet_bin" "$FLEET_TASK" "$REFILL_TICKET_RUN_ID" "$WRITEBACK_VER" \
     "$terminal" "$rc" "$STEPS_JSON" "${COMMIT:-}" "${MERGE_SHA:-}" "${LAST_REVIEW:--:-}" \
-    "${extra:-}" "${FIRST_FINDING:-}" 2>/dev/null)" || res_json=""
+    "${extra:-}" "${FIRST_FINDING:-}" "$WRITE_OUTBOX_JS" "${HEAD_SHA:-}" 2>/dev/null)" || res_json=""
   if [ -z "$res_json" ]; then
     echo "ticket-run: writeback failed for $FLEET_TASK (judgement pass crashed); result stays on the state record" >&2
     # A crashed node pass is an EXCEPTION like any refusal: persist the synthetic record into
@@ -1842,6 +1988,7 @@ writeback_result() { # terminal rc extra_json
         comments: 0, writeback: "not_written",
       }));
     ' "$FLEET_TASK" "$REFILL_TICKET_RUN_ID" "$WRITEBACK_VER" "$terminal" "$rc" 2>/dev/null)" || WRITEBACK_JSON=""
+    WRITEBACK_VERDICT="exception"
     persist_writeback_record
     return 0
   fi
@@ -1850,6 +1997,17 @@ writeback_result() { # terminal rc extra_json
   verdict="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).verdict||""))}catch{process.stdout.write("")}' "$WRITEBACK_JSON" 2>/dev/null)" || verdict=""
   local wb_error
   wb_error="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String((j&&j.error)||""))}catch{process.stdout.write("")}' "$WRITEBACK_JSON" 2>/dev/null)" || wb_error=""
+  # obsfold-1224 (M2): the close fires ONLY when the writeback landed (written) or is parked
+  # in the seat outbox (queued). The verdict alone can read "success" while the comment never
+  # reached the ticket (a refused comment keeps verdict=success but writeback=not_written) —
+  # closing on it would end a ticket whose result never landed. A refused writeback makes
+  # WRITEBACK_VERDICT non-success, so close_merged_ticket withholds the close.
+  local wb_state
+  wb_state="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String((j&&j.writeback)||""))}catch{process.stdout.write("")}' "$WRITEBACK_JSON" 2>/dev/null)" || wb_state=""
+  case "$wb_state" in
+    written|queued) WRITEBACK_VERDICT="$verdict" ;;
+    *) WRITEBACK_VERDICT="not_written" ;;
+  esac
   if [ "$verdict" != "success" ]; then
     # Exception (unreadable / version changed / evidence missing): one line, no comment, and
     # the state carries the exception — a refused writeback is never a success claim. The
@@ -1860,7 +2018,8 @@ writeback_result() { # terminal rc extra_json
     persist_writeback_record
     return 0
   fi
-  if [ "$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).writeback||""))}catch{}' "$WRITEBACK_JSON" 2>/dev/null)" != "written" ]; then
+  if [ "$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).writeback||""))}catch{}' "$WRITEBACK_JSON" 2>/dev/null)" != "written" ] \
+    && [ "$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).writeback||""))}catch{}' "$WRITEBACK_JSON" 2>/dev/null)" != "queued" ]; then
     echo "ticket-run: writeback not confirmed for $FLEET_TASK; result stays on the state record" >&2
     [ -n "$wb_error" ] && echo "ticket-run: fleet refusal: $wb_error" >&2
   fi
@@ -1895,6 +2054,246 @@ persist_writeback_record() {
   fi
 }
 
+# ---- the merged run's close (結單) ----
+# A merged run whose verified writeback succeeded closes the ticket in the same breath
+# (`fleet task result <id> done`): the run IS the acceptance record. The close rides the
+# SAME shared seat-write entry as every other write, so a detached run whose close is
+# refused for lack of seat identity parks it in the write outbox (ordered after the
+# writeback row) instead of losing it. While the close is queued the state is NEITHER a
+# success claim nor a failure: the result file and stderr say the ticket is merged but not
+# closed yet (write_state embeds outbox.note; the row list carries id and purpose).
+CLOSE_STATE="none"
+# obsfin3-1224: the close-gap items (close_merged_ticket's withheld judgment) ride the result
+# file as close_gap — empty until a withheld close fills it.
+CLOSE_GAP_JSON=""
+# 1 = this run parked the typed release wait on the ticket (the merged stage event landed,
+# written or queued): the close is withheld and release-handin.js hands the ticket in after
+# the rollout readback. Set by emit_merged_stage_event.
+RELEASE_WAIT_PARKED=0
+# obsnorel-1224: the merged stage event deliberately wrote NO release wait because every
+# changed file of the merge is test/docs (reason: no_product_files). The close then fires as
+# for a ticket with no online need; the reason rides the result file (write_state).
+RELEASE_WAIT_SKIPPED=""
+# obswait-1224: 1 = the merged stage event did NOT write the release wait (a failed or
+# refused write, a timeout, a missing stage-event script, an unknown skip): the close is
+# withheld as wait_unwritten and the record says the wait is missing — never "waits for the
+# readback", which would promise a readback nothing can produce.
+RELEASE_WAIT_UNWRITTEN=0
+# obsfin4-1224: the ONE close_note a withheld close leaves. The dedup record lives in THIS
+# run's state directory — the directory holding this run's --out state JSON, next to every
+# other run's record, keyed on the run id (no new env var, no config key): the same run_id
+# never leaves a second close_note, even when the gap text changed between reruns. The
+# same-text comparison reads the ticket back and compares against the SHORTENED text
+# seatWrite actually delivers (shortenArgvText runs fleet-task.js shortHex over the comment
+# body before the send). When the ticket read fails, the record decides: already sent or
+# queued for THIS run_id -> nothing again; never recorded -> send. A comment seatWrite
+# delivered direct or parked in the outbox writes the record — best effort, a state dir
+# that cannot be written only means the next run may repeat the comment.
+leave_close_note() { # <comment> <after>
+  local comment="$1" after="$2" marker
+  marker="$(dirname "$OUT")/close-note-${FLEET_TASK}-${REFILL_TICKET_RUN_ID}"
+  AUTOPILOT_HUB_BREAKER=0 node -e '
+    const fs = require("fs");
+    const { spawnSync } = require("child_process");
+    const seatWriteJs = process.argv[1], task = process.argv[2], comment = process.argv[3];
+    const after = process.argv[4], marker = process.argv[5], fleetTaskJs = process.argv[6], fleetBin = process.argv[7];
+    const { shortHex } = require(fleetTaskJs);
+    const sent = shortHex(comment);
+    try {
+      if (fs.existsSync(marker)) process.exit(0); // this run_id already left its one close_note
+      const r = spawnSync(fleetBin, ["task", "show", task, "--json"], { encoding: "utf8", timeout: 20000, maxBuffer: 256 * 1024 * 1024 });
+      let doc = null;
+      if (!r.error && r.status === 0 && r.stdout) { try { doc = JSON.parse(r.stdout); } catch { doc = null; } }
+      const flat = doc && doc.task && typeof doc.task === "object" ? doc.task : doc;
+      if (flat && Array.isArray(flat.comments) && flat.comments.some((c) => String((c && c.text) || "").trim() === sent)) process.exit(0);
+    } catch { /* a failed readback falls through: the record above already had its say */ }
+    const res = require(seatWriteJs).seatWrite({
+      argv: ["task", "comment", task, comment],
+      purpose: "close_note",
+      after: after || undefined,
+    });
+    if (!res.ok) process.stderr.write(`ticket-run: close_note comment failed for ${task} (${res.error || res.status})\n`);
+    else { try { fs.writeFileSync(marker, `${sent}\n`); } catch { /* best effort */ } }
+  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "$comment" "$after" "$marker" "$SELF_DIR/lib/fleet-task.js" \
+    "${FLEET_BIN:-${AUTOPILOT_FLEET_BIN:-fleet}}" >/dev/null || \
+    echo "ticket-run: close_note comment call failed for $FLEET_TASK" >&2
+}
+close_merged_ticket() { # — called with the terminal; fires only on a merged, successfully written-back run
+  [ "$1" = "merged" ] || return 0
+  # obsfin-1224: a MISSING release wait must be recorded even when the writeback was refused —
+  # the wait is absent from the ticket whether or not the result record landed, so this state
+  # is judged BEFORE the writeback verdict guard below, which returns early on a refusal and
+  # used to leave CLOSE_STATE at none with the wait loss unrecorded. Only this one case moved
+  # ahead of the guard; the release_wait path further down keeps its order.
+  if [ "${RELEASE_WAIT_PARKED:-0}" = "1" ] && [ "${RELEASE_WAIT_UNWRITTEN:-0}" = "1" ]; then
+    CLOSE_STATE="wait_unwritten"
+    echo "ticket-run: 上線等待沒寫成，單未結（task ${FLEET_TASK:-}）" >&2
+    return 0
+  fi
+  [ "${WRITEBACK_VERDICT:-}" = "success" ] || return 0
+  [ -n "$FLEET_TASK" ] || return 0
+  # A ticket with an online wait is NOT closed at merge: release-handin.js hands it in after
+  # the rollout readback (a closed ticket reads as handed_in there and is skipped forever —
+  # the Goal is 合併、上線讀回). Two signals, one criterion — release-handin's own sense of
+  # "parks on a release": this run just parked the typed release wait (RELEASE_WAIT_PARKED,
+  # written or queued by the merged stage event), or the writeback re-read found a release
+  # wait already declared on the ticket (release_wait in the record below). Only a run that
+  # needs no online readback auto-closes here. obswait-1224: when this run's stage event
+  # FAILED to write the wait, the close is withheld as wait_unwritten — the record must not
+  # claim a readback is coming when nothing was written for it to read.
+  if [ "${RELEASE_WAIT_PARKED:-0}" = "1" ]; then
+    CLOSE_STATE="release_wait"
+    echo "ticket-run: 合併了，但單要等上線讀回，不結單，留給 release-handin 讀回後交件（task $FLEET_TASK）" >&2
+    return 0
+  fi
+  if [ "$(node -e 'try{process.stdout.write(JSON.parse(process.argv[1]).release_wait?"1":"0")}catch{process.stdout.write("0")}' "${WRITEBACK_JSON:-}" 2>/dev/null)" = "1" ]; then
+    CLOSE_STATE="release_wait"
+    echo "ticket-run: 合併了，但單要等上線讀回，不結單，留給 release-handin 讀回後交件（task $FLEET_TASK）" >&2
+    return 0
+  fi
+  local res_json state
+  # obsfin3-1224: the close-gap judgment, run ONLY on the path that would otherwise close
+  # (every wait path and a refused writeback returned above — they neither call fleet tasks
+  # nor leave a close_note). What the ticket is STILL missing:
+  #   a done_when item whose evidence is absent, still queued in the seat outbox, or only
+  #   this run's own attach (by_run — the writeback re-read it AFTER attach_delivery_receipt,
+  #   so a bare item always reads as evidenced; only an independent ref closes a ticket), and
+  #   a sub-task whose state is not terminal (TERMINAL_STATES from lib/g6-fleet-fields.js —
+  #   the confirmed field list, never a second copy). `fleet tasks --all --json` is ~18 MB
+  #   live: maxBuffer 256 MB (the 1 MB spawnSync default would truncate), timeout 20 s, and
+  #   ONLY stdout parses — the CLI's warnings ride stderr. A failed, timed-out, unparseable
+  #   or self-less answer reads as 子單清單讀不到 and withholds the close.
+  # Any gap: the close is withheld (state withheld), the record carries close_gap, one
+  # stderr line names the items, and ONE close_note comment goes to the ticket through the
+  # same shared seat-write entry (after = the writeback row when this run queued one; a
+  # failure is one stderr line, never an exit code). The comment carries no full commit sha
+  # (item text and 10-char sub-task ids only) and is left once per run: the ticket already
+  # carrying the exact line means it is posted — never a second copy.
+  local close_after
+  close_after="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).write_id||""))}catch{process.stdout.write("")}' "${WRITEBACK_JSON:-}" 2>/dev/null)" || close_after=""
+  local gap_json
+  gap_json="$(AUTOPILOT_HUB_BREAKER=0 node -e '
+    const g6 = require(process.argv[1]);
+    const fleetBin = process.argv[2], task = process.argv[3], wbJson = process.argv[4];
+    const { spawnSync } = require("child_process");
+    const out = { close_gap: [], comment: "", joined: "" };
+    // obsfin4-1224: a writeback record that did not parse, carries no done_when field, or
+    // carries a non-array is 驗收條件讀不到 — only an EXPLICIT empty array means the ticket
+    // has no acceptance criteria.
+    const wb = (() => { try { const j = JSON.parse(wbJson); return j && typeof j === "object" && !Array.isArray(j) ? j : null; } catch { return null; } })();
+    const items = wb && "done_when" in wb && Array.isArray(wb.done_when) ? wb.done_when : null;
+    // obsfin4-1224: every item text is ONE line — newlines and whitespace runs collapse to
+    // a single space before the 40-char cut — and 驗收條件 prefixes only the FIRST item;
+    // the rest ride as number + text.
+    const dwParts = items === null ? [] : items
+      .filter((e) => e && (!e.ref || e.queued || e.by_run))
+      .map((e) => `${e.n}「${String(e.text || "").replace(/\s+/g, " ").slice(0, 40)}」`);
+    const dw = items === null ? ["驗收條件讀不到"] : dwParts.length ? [`驗收條件 ${dwParts.join("、")}`] : [];
+    const TERMINAL = g6.TERMINAL_STATES;
+    const notTerminal = (x) => !TERMINAL.has(String(x.state || ""));
+    let sub = [];
+    let unreadable = false;
+    const r = spawnSync(fleetBin, ["tasks", "--all", "--json"], { encoding: "utf8", timeout: 20000, maxBuffer: 256 * 1024 * 1024 });
+    let rows = null;
+    if (!r.error && r.status === 0 && r.stdout) { try { rows = JSON.parse(r.stdout); } catch { rows = null; } }
+    if (!Array.isArray(rows)) unreadable = true;
+    else {
+      const self = rows.find((x) => x && x.task_id === task);
+      if (!self) unreadable = true;
+      else {
+        // obsfin4-1224: only parent_task_id names a sub-task — parent_id is never consulted.
+        const kids = rows.filter((x) => x && x.task_id !== task && String(x.parent_task_id || "") === task);
+        sub = kids.filter(notTerminal).map((x) => `子單 ${String(x.task_id).slice(0, 10)}（${String(x.state || "")}）`);
+      }
+    }
+    const subPart = unreadable ? ["子單清單讀不到"] : sub;
+    out.close_gap = [...dw, ...subPart];
+    const parts = [];
+    if (dw.length) parts.push(dw.join("、"));
+    if (unreadable) parts.push("子單清單讀不到");
+    else if (sub.length) parts.push(sub.join("、"));
+    out.comment = `已合併，還差：${parts.join("；")}`;
+    out.joined = out.close_gap.join("、");
+    process.stdout.write(JSON.stringify(out));
+  ' "$SELF_DIR/lib/g6-fleet-fields.js" "${FLEET_BIN:-${AUTOPILOT_FLEET_BIN:-fleet}}" "$FLEET_TASK" "${WRITEBACK_JSON:-}" 2>/dev/null)" || gap_json=""
+  local gap_count
+  # obsfin4-1224: the count is trusted only when the check RAN. A crashed check, empty
+  # output, unparseable JSON, a non-array close_gap or a failed counter maps to "" — the
+  # check did not run — never to 0, which would close. Only a valid EMPTY array closes.
+  # obsfix5-1224: "" alone is not enough — the counter's whole answer must be a PURE NUMBER
+  # before it is read as a count at all. Empty output, output with a newline, or output
+  # carrying any other text is "the check did not run"; no subprocess is spawned for the
+  # judgment, a case glob decides. Only an exact digit count proceeds, and only 0 closes.
+  gap_count="$(node -e 'const j=JSON.parse(process.argv[1]);if(!j||!Array.isArray(j.close_gap))process.exit(1);process.stdout.write(String(j.close_gap.length))' "${gap_json:-}" 2>/dev/null)" || gap_count=""
+  case "$gap_count" in
+    ''|*[!0-9]*)
+      # obsfin4-1224: the close-gap check itself failed (a crash, no output, bad JSON, a
+      # non-array close_gap, a failed counter — obsfix5-1224: or a count that is not a
+      # pure number): the ticket is treated as MISSING items —
+      # 缺項檢查沒跑成 — and the close is withheld through the same one-comment path, never
+      # read as "no gap".
+      CLOSE_STATE="withheld"
+      CLOSE_GAP_JSON='{"close_gap":["缺項檢查沒跑成"]}'
+      echo "ticket-run: 已合併，但單還沒結，還差：缺項檢查沒跑成（task $FLEET_TASK）" >&2
+      leave_close_note "已合併，還差：缺項檢查沒跑成" "$close_after"
+      return 0
+      ;;
+  esac
+  if [ "$gap_count" -gt 0 ]; then
+    CLOSE_STATE="withheld"
+    CLOSE_GAP_JSON="$gap_json"
+    local gap_items
+    gap_items="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).joined||""))}catch{}' "$gap_json" 2>/dev/null)" || gap_items=""
+    echo "ticket-run: 已合併，但單還沒結，還差：${gap_items}（task $FLEET_TASK）" >&2
+    local gap_comment
+    gap_comment="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).comment||""))}catch{}' "$gap_json" 2>/dev/null)" || gap_comment=""
+    leave_close_note "$gap_comment" "$close_after"
+    return 0
+  fi
+  # obsfin-1224: the close binds to the writeback row THIS run queued (write_id in the
+  # result record). seatWrite refuses the close when that row is gone (dead-lettered or
+  # blocked by a foreground flush between the writeback and here) — the ticket of a run
+  # whose result never landed stays open.
+  res_json="$(AUTOPILOT_HUB_BREAKER=0 node -e '
+    const [task, runId, sha, after] = process.argv.slice(2);
+    const res = require(process.argv[1]).seatWrite({
+      argv: ["task", "result", task, "done", `terminal=merged run=${runId}${sha ? ` sha=${sha}` : ""}`],
+      purpose: "close",
+      after: after || undefined,
+    });
+    process.stdout.write(JSON.stringify(res));
+  ' "$SEAT_WRITE_JS" "$FLEET_TASK" "$REFILL_TICKET_RUN_ID" "${MERGE_SHA:-}" "$close_after" 2>/dev/null)" || res_json=""
+  state="$(node -e '
+    try {
+      const j = JSON.parse(process.argv[1]);
+      process.stdout.write(j && j.ok ? (j.mode || "direct") : "refused");
+    } catch { process.stdout.write("refused"); }
+  ' "${res_json:-null}" 2>/dev/null)" || state="refused"
+  CLOSE_STATE="$state"
+  if [ "$state" = "queued" ]; then
+    echo "ticket-run: 合併了，但單還沒結，排在佇列裡（task $FLEET_TASK：close 列由席位前景 flush 送出）" >&2
+  elif [ "$state" = "refused" ]; then
+    # obsfin-1224: say WHY — a close blocked behind a rejected writeback must be readable as
+    # exactly that (blocked_after:<row id>), not a generic close refusal.
+    # obsfin2-1224: only blocked_after: IS that sentence — every other refusal prints its own
+    # reason verbatim instead of being misreported as a blocked-after close.
+    local close_err
+    close_err="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String((j&&j.error)||""))}catch{process.stdout.write("")}' "${res_json:-null}" 2>/dev/null)" || close_err=""
+    case "$close_err" in
+      blocked_after:*)
+        echo "ticket-run: close refused for $FLEET_TASK: 前一則寫回被拒，不結單（$close_err）" >&2
+        ;;
+      "")
+        echo "ticket-run: close refused for $FLEET_TASK; the state record stays the result" >&2
+        ;;
+      *)
+        echo "ticket-run: close refused for $FLEET_TASK: $close_err" >&2
+        ;;
+    esac
+  fi
+  return 0
+}
+
 finish() { # terminal exit_code [extra_json_object]
   local terminal="$1" rc="$2" extra="${3:-}"
   TERMINAL_NOW="$terminal"
@@ -1917,7 +2316,11 @@ finish() { # terminal exit_code [extra_json_object]
     intake_comment "handin" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "$LAST_READBACK" "$handin_next"
     # S8: the merged terminal also parks the ticket on the typed release wait via the
     # stage event, so the rollout readback (release-handin.js) has something to act on.
-    [ "$terminal" = "merged" ] && emit_merged_stage_event "$MERGE_SHA"
+    # obsocl-1224: on the already-merged rerun path MERGE_SHA is empty — fall back to this
+    # run's HEAD_SHA so the classification either sees THIS run's own merge (second parent
+    # == HEAD_SHA) or refuses and writes the wait; never someone else's merge, never a
+    # silent return that skips the classification without marking the wait unwritten.
+    [ "$terminal" = "merged" ] && emit_merged_stage_event "${MERGE_SHA:-$HEAD_SHA}" "$HEAD_SHA"
     # The merged terminal attaches the delivery receipt to the ticket's done_when items
     # (attach-receipt.js reads this run's state: task, commit, tip_verify, evidence).
     [ "$terminal" = "merged" ] && attach_delivery_receipt "$STATE_TMP" "${MERGE_SHA:-$HEAD_SHA}" "$terminal"
@@ -1929,6 +2332,9 @@ finish() { # terminal exit_code [extra_json_object]
   # comment once on the ORIGINAL ticket under the (run ID, ticket, version) key. Runs before
   # write_state so the record rides the state JSON; a dry-run never gets here (dry_finish).
   writeback_result "$terminal" "$rc" "$extra"
+  # The close (結單): a merged run with a successful writeback closes the ticket through the
+  # same shared seat-write entry — queued, never lost, when the run has no seat identity.
+  close_merged_ticket "$terminal"
   write_state "$terminal" "$extra"
   cat "$STATE_TMP"
   # Slot release is visible only after the terminal --out is on disk. Fire-and-forget:

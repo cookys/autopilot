@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { recordGate } = require('./hook-log.js');
+const { INCOMPLETE_DENIES, INCOMPLETE_COVERS } = require('./guard-progress.js');
 
 const COLS = ['id', 'owner_repo', 'incident', 'added_at', 'expires', 'enabled', 'hard_exempt', 'repo', 'kind', 'source'];
 function localDay(now) {
@@ -282,8 +283,9 @@ if (require.main === module) {
       : Object.keys(os.constants.signals).find(name => rc === 128 + os.constants.signals[name]) || null;
     recordGate(gate, 'chain_abort', Number(ms), JSON.stringify({ tool_name: tool }), process.env,
       { stage, code: signal ? null : rc, signal, ...(guard ? { guard, path_class: cls } : {}) });
-    // The guard was stopped before it could remember the command itself (guard-resend.js).
-    if (guard === 'claude-home-read-guard') {
+    // The guard was stopped before it could remember the command itself (guard-resend.js). Every member that blocks a
+    // call it did not finish to judge is remembered the same way, so the unchanged resend is stopped without judging.
+    if (INCOMPLETE_DENIES.has(guard) || guard === INCOMPLETE_COVERS) {
       try { require('../claude-home-read-guard.js').rememberBlocked(payload); } catch { /* judged as usual next time */ }
     }
     return;

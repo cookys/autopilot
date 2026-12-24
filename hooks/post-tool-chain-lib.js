@@ -840,7 +840,9 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
     if (incomplete) {
       recordGate(stem, 'guard_incomplete', ms, stdin, undefined, incomplete);
       // The guard was stopped before it could remember the command itself. Bounded: it reads the files the command names.
-      if (stem === 'claude-home-read-guard') {
+      // A guard that did not finish blocks the call (mustFinish), so every one of them remembers the command: the
+      // unchanged resend is stopped by the same check, within the same window.
+      if (mustFinish(stem)) {
         capture(() => require('./claude-home-read-guard.js').rememberBlocked(JSON.parse(stdin)), { capMs: 1000 });
       }
     } else if (lookup(stem) === 'run') recordGate(stem, gateResult(code, out), ms, stdin, undefined, { ...extra, ...(timedOut ? { why: 'timeout' } : {}) });

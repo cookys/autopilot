@@ -3972,3 +3972,70 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole4 MUTANT: reading only the first heredo
     denied(call('Bash', { command }, {}, dir));
   } finally { fs.rmSync(mutantFile, { force: true }); }
 });
+
+// readhole5 (Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S): 同一條命令先寫後跑的四種漏網寫法。
+// E1 寫入包在 $( ) 指派裡、E3 上一行有沒關的引號（單行引號追蹤看不準）、E4 收尾字帶反斜線、
+// E10 運算子前後不留白。收尾字照 shell 詞讀：引號、反斜線與一般字元可混合。反例見下方
+// MUTANT：拿掉「看不準」退路，E1 要紅。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole5: substitution-wrapped, quote-blinded, escaped-delim and unspaced heredoc writes are all judged', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole5-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  fs.writeFileSync(X, 'READHOLE5-FAKE-SECRET\n');
+  const badPy = `import pathlib\nprint(pathlib.Path("${X}").read_text())\n`;
+  const okPy = 'print("hello")\n';
+  fs.writeFileSync(path.join(dir, 'p.py'), okPy);
+  const cases = [
+    // a. E1：寫入包在 $( ) 指派裡——單行引號追蹤看不到 <<，退路要把整段讀回來判：擋。
+    ['E1 指派包住寫入', `x="$(cat > p.py <<EOF\n${badPy}EOF\n)"\npython3 p.py`, true],
+    ['E1 無害內容', `x="$(cat > p.py <<EOF\n${okPy}EOF\n)"\npython3 p.py`, false],
+    // b. E3：上一行沒關的引號——第二行的 <<EOF 在單行引號追蹤下是文字：擋。
+    ['E3 沒關的引號', `echo "a\nb"; cat > p.py <<EOF\n${badPy}EOF\npython3 p.py`, true],
+    ['E3 無害內容', `echo "a\nb"; cat > p.py <<EOF\n${okPy}EOF\npython3 p.py`, false],
+    // c. E4：收尾字帶反斜線（<<\EOF），去 backslash 後照樣收尾：擋。
+    ['E4 反斜線收尾字', `cat > p.py <<\\EOF\n${badPy}EOF\npython3 p.py`, true],
+    ['E4 無害內容', `cat > p.py <<\\EOF\n${okPy}EOF\npython3 p.py`, false],
+    // d. E10：運算子前後不留白，檔名讀到 < 為止：擋。
+    ['E10 不留白', `cat >p.py<<EOF\n${badPy}EOF\npython3 p.py`, true],
+    ['E10 無害內容', `cat >p.py<<EOF\n${okPy}EOF\npython3 p.py`, false],
+    // e. 運算子前面不要求空白（cat>p.py）：擋。
+    ['E10 貼著命令', `cat>p.py <<EOF\n${badPy}EOF\npython3 p.py`, true],
+    ['E10 貼著命令無害', `cat>p.py <<EOF\n${okPy}EOF\npython3 p.py`, false],
+    // f. 寫到別的檔，執行的是磁碟上無害的 p.py：放。
+    ['寫別檔跑無害 p', `cat > a.py <<EOF\n${badPy}EOF\npython3 p.py`, false],
+  ];
+  for (const [name, command, shouldDeny] of cases) {
+    if (shouldDeny) denied(call('Bash', { command }, {}, dir));
+    else allowed(call('Bash', { command }, {}, dir));
+  }
+});
+
+// 反例（negative control）：拿掉「看不準」退路——E1 的寫入在單行引號追蹤下整行被當成引號
+// 內文字，E1 要放行；同一命令在正式版要擋。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole5 MUTANT: dropping the unclear-line fallback lets the substitution-wrapped write through', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const needle = "if (lineWritesScript(line, scriptPath, cwd)) bodies.push(lines.slice(i + 1).join('\\n'));";
+  assert.ok(src.includes(needle), 'unclear-line fallback missing');
+  const mutantFile = path.join(__dirname, `.chrg-rh5-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, src.replace(needle, ';'));
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole5-mutant-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  const badPy = `import pathlib\nprint(pathlib.Path("${X}").read_text())\n`;
+  const okPy = 'print("hello")\n';
+  fs.writeFileSync(path.join(dir, 'p.py'), okPy);
+  const command = `x="$(cat > p.py <<EOF\n${badPy}EOF\n)"\npython3 p.py`;
+  const child = `
+    const { handle } = require(process.argv[1]);
+    const cwd = process.argv[2];
+    const command = process.argv[3];
+    const r = handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+    console.log(r ? 'DENY' : 'ALLOW');
+  `;
+  const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd };
+  try {
+    const r = spawnSync(process.execPath, ['-e', child, mutantFile, dir, command], { encoding: 'utf8', timeout: 15000, env });
+    assert.equal(String(r.stdout).trim(), 'ALLOW', `mutant（拿掉看不準退路）必須放行 E1——那正是退路修掉的紅燈\n${r.stderr || ''}`);
+    // 同一命令、同一磁碟現況，正式版要擋：紅燈差在判斷範圍，不是其他判法。
+    denied(call('Bash', { command }, {}, dir));
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+});

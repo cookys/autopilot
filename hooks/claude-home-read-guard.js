@@ -2173,35 +2173,43 @@ function stdinBodyText(command, segment, previous) {
 // 任何一個寫入目標（> >> >| 1> &> 與 tee／tee -a 後面的檔名）等於被執行的腳本，就把
 // 該行每一段內文全部放進結果，不去配對哪段屬於哪個目標。收尾字照 shell 規則：
 // <<- 的收尾字前可有 tab，<< 的收尾字要整行相同。
-// 一行裡的全部 heredoc 開頭，依序：<< 與 <<-，收尾字可帶引號可不帶。引號裡的 << 是
-// 文字不是運算子；<<< 是 here-string，不算。
-function lineHeredocOpeners(line) {
+// 一行裡的全部 heredoc 開頭，依序：<< 與 <<-。收尾字讀一個 shell 詞：可混合引號、反斜線
+// 與一般字元，到空白或 ; & | < > ( ) 為止，去掉引號與反斜線後當收尾字（<<'EOF'、<<"\EOF"
+// 、<<\EOF 的收尾字都是 EOF）。引號裡的 << 是文字不是運算子；<<< 是 here-string，不算。
+// 純數字收尾字在 $(( 或 (( 裡是左移，不算。ignoreQuotes：同一行不看引號再數一次，引號
+// 字元當一般字元——heredocWriteBody 用兩種數法對比，判斷這一行是不是看不準。
+function lineHeredocOpeners(line, ignoreQuotes = false) {
   const openers = [];
   let quote = '';
+  let arith = 0;
   let i = 0;
   while (i < line.length) {
     const c = line[i];
+    if (c === '$' && line[i + 1] === '(' && line[i + 2] === '(') { arith += 1; i += 3; continue; }
+    if (c === '(' && line[i + 1] === '(') { arith += 1; i += 2; continue; }
+    if (c === ')' && arith > 0 && line[i + 1] === ')') { arith -= 1; i += 2; continue; }
     if (quote) { if (c === quote) quote = ''; i += 1; continue; }
     if (c === '\\') { i += 2; continue; }
-    if (c === "'" || c === '"') { quote = c; i += 1; continue; }
+    if (!ignoreQuotes && (c === "'" || c === '"')) { quote = c; i += 1; continue; }
     if (c !== '<' || line[i + 1] !== '<') { i += 1; continue; }
     if (line[i + 2] === '<') { i += 3; continue; }
     let j = i + 2;
     const stripTabs = line[j] === '-';
     if (stripTabs) j += 1;
     while (line[j] === ' ' || line[j] === '\t') j += 1;
-    let delim = '';
-    if (line[j] === "'" || line[j] === '"') {
-      const end = line.indexOf(line[j], j + 1);
-      if (end < 0) { i += 1; continue; }
-      delim = line.slice(j + 1, end);
-      j = end + 1;
-    } else {
-      const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(line.slice(j));
-      if (!m) { i += 1; continue; }
-      delim = m[0];
-      j += delim.length;
+    let raw = '';
+    while (j < line.length) {
+      const d = line[j];
+      if (d === '\\') { raw += d; j += 1; if (j < line.length) { raw += line[j]; j += 1; } continue; }
+      if (d === "'" || d === '"') { raw += d; j += 1; continue; }
+      if (/\s/.test(d) || ';|&<>()'.includes(d)) break;
+      raw += d;
+      j += 1;
     }
+    if (!raw) { i += 1; continue; }
+    const delim = raw.replace(/['"\\]/g, '');
+    if (!delim) { i = j; continue; }
+    if (arith > 0 && /^[0-9]+$/.test(delim)) { i = j; continue; }
     openers.push({ delim, stripTabs });
     i = j;
   }
@@ -2213,8 +2221,9 @@ function heredocTerminatorHit(line, opener) {
   return (opener.stripTabs ? line.replace(/^\t+/, '') : line) === opener.delim;
 }
 // 寫入目標運算子：> >> >| 1>（含 1>>、&>、&>>）後面接的檔名，以及 tee（含 tee -a）
-// 後面的檔名。
-const HEREDOC_WRITE_TARGET_RE = /(?:^|\s)(&>>|&>|1>>|1>\||1>|>>|>\||>)\s*('[^']*'|"[^"]*"|\S+)/g;
+// 後面的檔名。運算子前面不要求空白或行首（cat>p.py<<EOF 照樣算）；沒加引號時檔名
+// 讀到空白或 ; & | < > ( ) 為止（>p.py<<EOF 的檔名是 p.py，>p.py) 的檔名是 p.py）。
+const HEREDOC_WRITE_TARGET_RE = /(&>>|&>|1>>|1>\||1>|>>|>\||>)\s*('[^']*'|"[^"]*"|[^\s;&|<>()]+)/g;
 function lineWritesScript(line, scriptPath, cwd) {
   for (const m of line.matchAll(HEREDOC_WRITE_TARGET_RE)) {
     if (expand(m[2].replace(/^['"]|['"]$/g, ''), cwd) === scriptPath) return true;
@@ -2238,9 +2247,20 @@ function heredocWriteBody(command, scriptPath, cwd) {
   while (i < lines.length) {
     const line = lines[i];
     const openers = lineHeredocOpeners(line);
+    // 引號追蹤只看單行，前一沒關的引號會讓這行看不準。同一行再用「不管引號」的方式數
+    // 一次開頭：兩種數法相同就照逐段讀；不同（看不準）而這行又有寫入目標等於被執行的
+    // 腳本，就把下一行起到整條命令結尾的全文放進結果，只前進一行，後面的行照常再掃。
+    const plain = lineHeredocOpeners(line, true);
     // 不是 heredoc 開頭的行：下一行。是 heredoc 開頭：依序讀出每一段內文，全部讀完才往下
     // 一行；讀不到收尾就讀到結尾，照判。
-    if (!openers.length) { i += 1; continue; }
+    if (!openers.length && !plain.length) { i += 1; continue; }
+    const same = openers.length === plain.length
+      && openers.every((o, k) => o.delim === plain[k].delim && o.stripTabs === plain[k].stripTabs);
+    if (!same) {
+      if (lineWritesScript(line, scriptPath, cwd)) bodies.push(lines.slice(i + 1).join('\n'));
+      i += 1;
+      continue;
+    }
     i += 1;
     const lineBodies = [];
     for (const opener of openers) {

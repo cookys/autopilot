@@ -156,6 +156,129 @@ test('symlink_or_untracked_script_not_run', () => {
   assert.equal(fs.existsSync(fake.marker), false, 'python3 never spawned in any absent case');
 });
 
+test('assume_unchanged_modified_script_not_run', () => {
+  // Round-1 finding: `git diff --quiet HEAD` is fooled by an assume-unchanged entry —
+  // edited bytes can report clean — so uncommitted code must never run. The tool has to
+  // compare the actual working-tree bytes with the HEAD blob.
+  const repo = mkrepo();
+  writeLookupScript(repo, 'print("v1")\n');
+  execFileSync('git', ['update-index', '--assume-unchanged', 'scripts/knowledge-lookup.py'], { cwd: repo });
+  fs.writeFileSync(path.join(repo, 'scripts', 'knowledge-lookup.py'), 'print("v2-edited")\n');
+  // The finding's premise, asserted so the test stays honest about what it reproduces.
+  const diff = spawnSync('git', ['diff', '--quiet', 'HEAD', '--', 'scripts/knowledge-lookup.py'], { cwd: repo });
+  assert.equal(diff.status, 0, 'git diff --quiet HEAD reports the edited file clean (assume-unchanged)');
+  const fake = fakePythonDir();
+  const brief = path.join(repo, 'brief.md');
+  fs.writeFileSync(brief, '# 任務\n');
+  const out = path.join(repo, 'out.md');
+  const { result } = parseResult(runTool(repo, brief, out, {
+    PATH: `${fake.dir}${path.delimiter}${process.env.PATH}`,
+  }));
+  assert.equal(result, 'absent', 'bytes differ from HEAD: treat as absent');
+  assert.equal(fs.existsSync(out), false, 'no --out written');
+  assert.equal(fs.existsSync(fake.marker), false, 'python3 never spawned');
+});
+
+test('lookup_timeout_with_inheriting_descendant_bounds_call', () => {
+  // Round-1 finding: a descendant that inherits the lookup's output pipes must not be
+  // able to hold the synchronous call open past the timeout.
+  const repo = mkrepo();
+  writeLookupScript(repo, 'import subprocess, time\nsubprocess.Popen(["sleep", "5"])\ntime.sleep(30)\n');
+  const brief = path.join(repo, 'brief.md');
+  fs.writeFileSync(brief, '# 任務\n');
+  const out = path.join(repo, 'out.md');
+  const started = Date.now();
+  const stdout = execFileSync(process.execPath, [
+    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '300',
+  ], { encoding: 'utf8', timeout: 20000 });
+  const elapsed = Date.now() - started;
+  const { result } = parseResult(stdout);
+  assert.equal(result, 'timeout');
+  assert.ok(elapsed < 3000, `call stays bounded despite the pipe-holding descendant (took ${elapsed}ms)`);
+  assert.equal(fs.existsSync(out), false, 'no --out written');
+});
+
+test('lookup_normal_exit_with_pipe_holding_descendant_bounds_call', () => {
+  // Round-1 finding, normal-exit variant: the lookup exits 0 but a descendant it
+  // spawned inherits the output pipes and outlives it. On pipe stdio spawnSync waits
+  // for pipe EOF, so the call stays open for the descendant's whole lifetime — the
+  // promised bound is gone. With file stdio the call returns at lookup exit.
+  const repo = mkrepo();
+  writeLookupScript(repo, 'import subprocess\nsubprocess.Popen(["sleep", "4"])\nprint("done")\n');
+  const brief = path.join(repo, 'brief.md');
+  fs.writeFileSync(brief, '# 任務\n');
+  const out = path.join(repo, 'out.md');
+  const started = Date.now();
+  const stdout = execFileSync(process.execPath, [
+    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '2000',
+  ], { encoding: 'utf8', timeout: 20000 });
+  const elapsed = Date.now() - started;
+  const { result } = parseResult(stdout);
+  assert.equal(result, 'attached');
+  assert.ok(elapsed < 2000, `call returns at lookup exit, not at descendant exit (took ${elapsed}ms)`);
+  assert.ok(fs.readFileSync(out, 'utf8').includes('done'), 'the lookup output is attached');
+});
+
+test('lookup_huge_stderr_within_stdout_cap_attaches', () => {
+  // Round-1 finding: the 16 KB cap is on the lookup OUTPUT (stdout). A valid small
+  // stdout plus oversized stderr diagnostics must still attach — stderr must not be
+  // able to abort an otherwise successful lookup.
+  const repo = mkrepo();
+  writeLookupScript(repo, 'import sys\nsys.stderr.write("w" * 20000 + "\\n")\nsys.stdout.write("## 相關舊做法\\n\\n- prior art A\\n")\n');
+  const brief = path.join(repo, 'brief.md');
+  const briefBody = '# 任務\n\n做一件事。\n';
+  fs.writeFileSync(brief, briefBody);
+  const briefBefore = fs.readFileSync(brief);
+  const out = path.join(repo, 'out.md');
+  const { result } = parseResult(runTool(repo, brief, out));
+  assert.equal(result, 'attached', 'stdout within the cap attaches regardless of stderr size');
+  const combined = fs.readFileSync(out);
+  const expected = Buffer.concat([
+    briefBefore,
+    Buffer.from(`\n${MARKER}\n## 相關舊做法\n\n- prior art A\n`, 'utf8'),
+  ]);
+  assert.deepEqual(combined, expected, 'only the brief and the stdout section are attached');
+  assert.deepEqual(fs.readFileSync(brief), briefBefore, 'brief file byte-for-byte unchanged');
+});
+
+test('marker_inline_mention_not_suppressed', () => {
+  // Round-1 finding: the marker counts only as a COMPLETE line. A brief that merely
+  // mentions it inside a sentence has no marker line and must still get the lookup.
+  const repo = mkrepo();
+  writeLookupScript(repo, 'import sys\nsys.stdout.write("## 相關舊做法\\n\\n- prior art A\\n")\n');
+  const brief = path.join(repo, 'brief.md');
+  const briefBody = `# 任務\n\n說明裡提到 ${MARKER} 這個標記行的用途，但本行不是標記行。\n`;
+  fs.writeFileSync(brief, briefBody);
+  const briefBefore = fs.readFileSync(brief);
+  const out = path.join(repo, 'out.md');
+  const { result } = parseResult(runTool(repo, brief, out));
+  assert.equal(result, 'attached', 'inline mention is not a marker line');
+  const combined = fs.readFileSync(out);
+  const expected = Buffer.concat([
+    briefBefore,
+    Buffer.from(`\n${MARKER}\n## 相關舊做法\n\n- prior art A\n`, 'utf8'),
+  ]);
+  assert.deepEqual(combined, expected, 'brief first, blank line, marker line, lookup output last');
+  assert.deepEqual(fs.readFileSync(brief), briefBefore, 'brief file byte-for-byte unchanged');
+});
+
+test('oversized_stdout_not_attached', () => {
+  // The 16 KB cap still holds for stdout itself: over the cap nothing is attached and
+  // the tool still exits 0 (dispatch proceeds unchanged).
+  const repo = mkrepo();
+  writeLookupScript(repo, 'import sys\nsys.stdout.write("x".repeat(20000))\n');
+  const brief = path.join(repo, 'brief.md');
+  fs.writeFileSync(brief, '# 任務\n');
+  const out = path.join(repo, 'out.md');
+  const run = spawnSync(process.execPath, [
+    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '2000',
+  ], { encoding: 'utf8' });
+  assert.equal(run.status, 0, 'tool exits 0 even over the cap');
+  const { result } = parseResult(run.stdout);
+  assert.equal(result, 'error', 'over-cap stdout is not attached');
+  assert.equal(fs.existsSync(out), false, 'no --out written');
+});
+
 test('scan_hit_not_attached', () => {
   // 查詢輸出帶假秘密時整段不附：result scan_hit、bytes 0、--out 不寫、結束碼 0、
   // stdout 不出現那段內容也不印是哪一類。假秘密用字串接出來，檔案裡不留完整樣子。

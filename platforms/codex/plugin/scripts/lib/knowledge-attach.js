@@ -9,15 +9,20 @@
 //
 // The lookup counts as present only when <root>/scripts/knowledge-lookup.py is ALL of:
 // a regular file, not a symlink (the scripts/ dir is not a symlink either), tracked by git
-// (`git ls-files --error-unmatch`), and identical to HEAD (`git diff --quiet HEAD --`). Anything
-// else is "absent": python is never spawned. When present, runs
-// `python3 scripts/knowledge-lookup.py <absolute brief path>` with cwd=<root>, the given
-// timeout (killSignal SIGKILL) and a 16 KB stdout cap.
+// (`git ls-files --error-unmatch`), and byte-identical to the HEAD blob (compared directly —
+// `git diff --quiet HEAD` can be fooled by an assume-unchanged entry). Anything else is
+// "absent": python is never spawned. When present, runs
+// `python3 scripts/knowledge-lookup.py <absolute brief path>` with cwd=<root> and the given
+// timeout (killSignal SIGKILL). The lookup's stdout/stderr land in private temp files, not
+// pipes, so a descendant that inherits them cannot keep the synchronous call open past the
+// timeout; the 16 KB cap is checked on the captured stdout bytes alone — oversized stderr
+// can never abort an otherwise good lookup.
 //
 // On success ("attached") writes <brief> + one blank line + the `<!-- knowledge-lookup -->`
 // marker line + the lookup output to <out>; the brief file itself is never modified. A brief
-// that already carries the marker is "already" and nothing is written. Timeout, non-zero exit,
-// empty output or output over the cap write nothing to <out>.
+// that already carries the marker as a complete line is "already" and nothing is written (an
+// inline mention inside a sentence does not count). Timeout, non-zero exit, empty output or
+// stdout over the cap write nothing to <out>.
 //
 // Before anything is written, the lookup output alone is scanned with the repo's own
 // scripts/lib/outbound-secret-scan.js (the same scanner the caller runs on the whole prompt,
@@ -33,11 +38,15 @@
 "use strict";
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 
 const MARKER = "<!-- knowledge-lookup -->";
 const MAX_BUFFER = 16 * 1024;
+// The HEAD blob of the lookup script itself (source, not output): generous, but a blob
+// over this is treated as unusable rather than read unbounded.
+const HEAD_MAX_BUFFER = 1024 * 1024;
 
 function parseArgs(argv) {
   const opts = {};
@@ -72,10 +81,27 @@ function lookupScriptUsable(repo) {
     cwd: repo, maxBuffer: MAX_BUFFER,
   });
   if (tracked.status !== 0) return false;
-  const sameAsHead = spawnSync("git", ["diff", "--quiet", "HEAD", "--", "scripts/knowledge-lookup.py"], {
-    cwd: repo, maxBuffer: MAX_BUFFER,
+  // `git diff --quiet HEAD` is NOT enough for the HEAD comparison: an assume-unchanged
+  // entry makes git skip the worktree stat and report edited bytes as clean, so
+  // uncommitted code could run. Compare the actual working-tree bytes with the HEAD
+  // blob instead; any difference (or an unreadable blob) is "absent".
+  const headBlob = spawnSync("git", ["cat-file", "blob", "HEAD:scripts/knowledge-lookup.py"], {
+    cwd: repo, maxBuffer: HEAD_MAX_BUFFER,
   });
-  return sameAsHead.status === 0;
+  if (headBlob.status !== 0 || !Buffer.isBuffer(headBlob.stdout)) return false;
+  let worktreeBytes;
+  try {
+    worktreeBytes = fs.readFileSync(path.join(repo, "scripts", "knowledge-lookup.py"));
+  } catch {
+    return false;
+  }
+  return headBlob.stdout.equals(worktreeBytes);
+}
+
+// The marker counts only as a COMPLETE line (whitespace around it aside): a brief that
+// merely mentions it inside a sentence has no marker line and must still get the lookup.
+function hasMarkerLine(text) {
+  return text.split("\n").some((line) => line.trim() === MARKER);
 }
 
 // Scan ONLY the lookup output with the same outbound-secret-scan the caller runs on the
@@ -124,26 +150,45 @@ function main() {
       return finish("error");
     }
     const briefText = briefBytes.toString("utf8");
-    if (briefText.includes(MARKER)) return finish("already");
+    if (hasMarkerLine(briefText)) return finish("already");
 
     if (!lookupScriptUsable(repo)) return finish("absent");
 
-    const run = spawnSync(
-      "python3",
-      ["scripts/knowledge-lookup.py", path.resolve(brief)],
-      { cwd: repo, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER },
-    );
-    if (run.error && run.error.code === "ETIMEDOUT") return finish("timeout");
-    if (run.signal) return finish("timeout"); // killed via killSignal at the timeout
-    if (run.status !== 0) return finish("error");
-    const lookupText = run.stdout ? run.stdout.toString("utf8") : "";
-    if (lookupText.trim().length === 0) return finish("empty");
+    // stdout/stderr go to a private temp FILE, never to pipes: spawnSync waits for pipe
+    // EOF on the normal-exit path, so a descendant that inherits the lookup's output
+    // would keep the synchronous call open for its whole lifetime — far past the
+    // promised timeout. With file stdio the call returns at lookup exit no matter what
+    // outlives it. stderr is discarded: the 16 KB cap is on the lookup output (stdout)
+    // alone and is checked here, so oversized stderr can never abort a good lookup.
+    const capDir = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-attach-run-"));
+    try {
+      const capFile = path.join(capDir, "stdout");
+      const capFd = fs.openSync(capFile, "wx", 0o600);
+      let run;
+      try {
+        run = spawnSync(
+          "python3",
+          ["scripts/knowledge-lookup.py", path.resolve(brief)],
+          { cwd: repo, timeout: timeoutMs, killSignal: "SIGKILL", stdio: ["ignore", capFd, "ignore"] },
+        );
+      } finally {
+        try { fs.closeSync(capFd); } catch {}
+      }
+      if (run.error && run.error.code === "ETIMEDOUT") return finish("timeout");
+      if (run.signal) return finish("timeout"); // killed via killSignal at the timeout
+      if (run.status !== 0) return finish("error");
+      if (fs.statSync(capFile).size > MAX_BUFFER) return finish("error"); // over the cap: attach nothing
+      const lookupText = fs.readFileSync(capFile, "utf8");
+      if (lookupText.trim().length === 0) return finish("empty");
 
-    const separator = briefText.endsWith("\n") ? "\n" : "\n\n";
-    if (!scanLookupOutput(out, lookupText)) return finish("scan_hit");
-    const appended = Buffer.from(`${separator}${MARKER}\n${lookupText}`, "utf8");
-    fs.writeFileSync(out, Buffer.concat([briefBytes, appended]));
-    return finish("attached", appended.length);
+      const separator = briefText.endsWith("\n") ? "\n" : "\n\n";
+      if (!scanLookupOutput(out, lookupText)) return finish("scan_hit");
+      const appended = Buffer.from(`${separator}${MARKER}\n${lookupText}`, "utf8");
+      fs.writeFileSync(out, Buffer.concat([briefBytes, appended]));
+      return finish("attached", appended.length);
+    } finally {
+      try { fs.rmSync(capDir, { recursive: true, force: true }); } catch {}
+    }
   } catch {
     return finish("error");
   }

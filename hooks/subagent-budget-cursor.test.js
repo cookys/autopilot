@@ -275,6 +275,31 @@ function mutant(from, to) {
   m._compile(src.replace(from, () => to), HOOK);
   return m.exports;
 }
+// Damage that keeps the shape: an unchanged and a grown transcript must both be read whole again.
+const DAMAGE = {
+  'cursor missing': (e) => { delete e.cur; e.n += 1; },
+  'one key altered, same length': (e) => { e.cur.keys = `${e.cur.keys.slice(0, -8)}AAAAAAAA`; },
+  'one cost altered': (e) => { e.t[1] = 9; },
+};
+function damaged(name, grown, hook = real) {
+  const s = session();
+  fs.writeFileSync(s.file, BASE);
+  same(s, hook);
+  editEntry(s, DAMAGE[name]);
+  if (grown) fs.appendFileSync(s.file, turn('p59', 130, 500)); // repeats the last response: its key must still be known
+  else assert.ok(reads(() => hook.collect(s.payload)) >= fs.statSync(s.file).size, `${name}: read whole`);
+  same(s, hook, name);
+}
+for (const name of Object.keys(DAMAGE)) {
+  test(`damaged entry, unchanged file: ${name}`, () => damaged(name, false));
+  test(`damaged entry, grown file: ${name}`, () => damaged(name, true));
+}
+test('negative control: dropping the checksum is caught', () => {
+  const hook = mutant('entry.sum === entrySum(entry)', 'true');
+  assert.throws(() => damaged('cursor missing', false, hook), assert.AssertionError);
+  assert.throws(() => damaged('one key altered, same length', false, hook), assert.AssertionError);
+  assert.throws(() => damaged('one key altered, same length', true, hook), assert.AssertionError);
+});
 test('negative control: ignoring the offset is caught', () => {
   const hook = mutant('prev ? prev.cur.offset : 0, st.size', '0, st.size');
   const s = session();

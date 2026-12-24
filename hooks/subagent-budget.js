@@ -14,9 +14,9 @@
  *
  * PARSE CACHE: an unchanged transcript is not opened. One that GREW is read from the last complete line only: its entry
  * carries `cur` (inode, byte offset, prefix anchor, one 6-byte key hash per turn, the token counts of the last few
- * turns), never conversation text. A different inode, a file that did not grow, a changed prefix, an unusable `cur`,
- * another schema, or a repeated response older than those last few turns all read the whole file again. The result is
- * the one a whole read gives. An unfinished last line is read again next time. The meta.json sidecar is read
+ * turns), never conversation text. A different inode, a file that did not grow, a changed prefix, an entry
+ * that does not match its own checksum `sum` (checked before any reuse), another schema, or a repeated response older
+ * than those last few turns all read the whole file again. The result is the one a whole read gives. An unfinished last line is read again next time. The meta.json sidecar is read
  * whenever its transcript changed.
  *
  * LANE KEY: first of the brief's first 5 lines matching `Lane: <slug>`; else the Agent `description`, first line, trimmed,
@@ -578,21 +578,21 @@ function readNewLines(fd, start, end, visit) {
   return { offset, tail: rest.toString('utf8'), tailBytes: rest.length };
 }
 
-const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
+// Checksum of a cache entry over every other field. An entry that lost its cursor or was altered does not match, and
+// its transcript is read whole. It catches damage, not a forger.
+function entrySum(entry) {
+  const { sum, ...rest } = entry;
+  return crypto.createHash('sha1').update(JSON.stringify(rest)).digest('hex');
+}
 
-// The cached entry can be continued: every field the scan builds on has the shape this version writes.
+function intact(entry) {
+  return Boolean(entry) && typeof entry === 'object' && typeof entry.sum === 'string' && entry.sum === entrySum(entry);
+}
+
+// An intact entry can be continued when it has a cursor and its counts survived JSON (NaN and Infinity become null).
 function resumable(e) {
-  const c = e && e.cur;
-  if (!c || typeof c !== 'object' || !isCount(c.ino) || !isCount(c.offset) || c.offset === 0) return false;
-  if (typeof c.anchor !== 'string' || typeof c.open !== 'boolean' || typeof c.head !== 'boolean') return false;
-  if (!isCount(e.n) || !Array.isArray(e.t) || e.t.length !== 2 * e.n) return false;
-  if (!e.t.every((v, i) => Number.isFinite(v) || (v === null && i % 2 === 0))) return false; // a timestamp may be null, a cost may not
-  if (typeof c.keys !== 'string' || c.keys.length !== TURN_KEY_LEN * e.n) return false;
-  if (!Array.isArray(c.recent) || c.recent.length !== Math.min(e.n, CURSOR_RECENT_TURNS)) return false;
-  if (!c.recent.every((u) => u && [u.input, u.output, u.cacheRead, u.cacheWrite].every(Number.isFinite))) return false;
-  if (e.startMs !== null && !Number.isFinite(e.startMs)) return false;
-  return typeof e.produced === 'boolean' && typeof e.reviewer === 'boolean' && typeof e.briefHash === 'string'
-    && (e.briefLane === null || typeof e.briefLane === 'string') && (e.ticket === null || typeof e.ticket === 'string');
+  return Boolean(e.cur) && e.t.every((v, i) => Number.isFinite(v) || (v === null && i % 2 === 0)) // a timestamp may be null
+    && e.cur.recent.every((u) => [u.input, u.output, u.cacheRead, u.cacheWrite].every(Number.isFinite));
 }
 
 // Running totals of one transcript, empty or continued from a cached entry.
@@ -1236,7 +1236,7 @@ function collect(payload) {
     const file = path.join(dir, name);
     let st;
     try { st = fs.statSync(file); } catch (e) { if (e && e.code === 'ENOENT') continue; throw e; }
-    const hit = cached[name];
+    const hit = intact(cached[name]) ? cached[name] : null;
     if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.ino === st.ino) {
       next[name] = hit;
       continue;
@@ -1245,6 +1245,7 @@ function collect(payload) {
     // Same or smaller size with a new mtime is a rewrite, not an append: no cursor.
     const prev = hit && st.size > hit.size ? hit : null;
     next[name] = { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, ...parseTranscript(file, meta, prev) };
+    next[name].sum = entrySum(next[name]);
     dirty = true;
   }
   if (Object.keys(cached).some((k) => !next[k])) dirty = true;

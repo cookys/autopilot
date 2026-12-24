@@ -23,6 +23,9 @@ const TOMBSTONES = [
   'close-dangling-guard',
   'bash-test-timeout-guard',
   'residue-auto-reap',
+  'mcp-health',
+  'config-protection',
+  'fleet-stop',
 ];
 const extra = fs.readFileSync(path.join(__dirname, 'tests', 'pm-seat-gate-tombstones.txt'), 'utf8')
   .split('\n').map((l) => l.trim()).filter(Boolean);

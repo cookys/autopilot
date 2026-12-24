@@ -1534,7 +1534,10 @@ function detectSecretPrint(cmd, opts) {
     const cwd = opts && typeof opts.cwd === 'string' && opts.cwd ? opts.cwd : null;
     return secretText(cmd, 0, cwd) ? { rule: 'secret-print', why: SECRET_MESSAGE } : null;
   }
-  catch { return null; } // same bounded/fail-open policy as the other Bash guard rules
+  catch (e) {
+    if (opts && opts.strict) throw e; // the caller blocks what could not be judged
+    return null; // same bounded/fail-open policy as the other Bash guard rules
+  }
 }
 
 // ---- Rule 9 (rm-wrapped): deny rm inside sh -c / bash -c / zsh -c, executed heredoc, loop, xargs, or find ----

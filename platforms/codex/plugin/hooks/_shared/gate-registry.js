@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { recordGate } = require('./hook-log.js');
+const { INCOMPLETE_DENIES, INCOMPLETE_COVERS } = require('./guard-progress.js');
 
 const COLS = ['id', 'owner_repo', 'incident', 'added_at', 'expires', 'enabled', 'hard_exempt', 'repo', 'kind', 'source'];
 function localDay(now) {
@@ -271,16 +272,22 @@ if (require.main === module) {
     return;
   }
   if (process.argv[2] === 'chain_abort') {
-    // chain_abort <gate> <stage> <exit code | signal> <ms>: the hook chain ended without finishing. One row; of the
-    // payload only the tool name is used. Neither allow nor deny.
-    const [gate, stage, how, ms] = process.argv.slice(3);
-    let tool = '';
-    try { tool = JSON.parse(fs.readFileSync(0, 'utf8')).tool_name; } catch { /* no payload */ }
+    // chain_abort <gate> <stage> <exit code | signal> <ms> [<guard> <class>]: the hook chain ended without finishing. One
+    // row; of the payload only the tool name is used. The guard is given when the call was blocked because of it.
+    const [gate, stage, how, ms, guard, cls] = process.argv.slice(3);
+    let payload;
+    try { payload = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { /* no payload */ }
+    const tool = payload?.tool_name;
     const rc = /^\d+$/.test(how) ? Number(how) : null;
     const signal = rc === null ? how
       : Object.keys(os.constants.signals).find(name => rc === 128 + os.constants.signals[name]) || null;
     recordGate(gate, 'chain_abort', Number(ms), JSON.stringify({ tool_name: tool }), process.env,
-      { stage, code: signal ? null : rc, signal });
+      { stage, code: signal ? null : rc, signal, ...(guard ? { guard, path_class: cls } : {}) });
+    // The guard was stopped before it could remember the command itself (guard-resend.js). Every member that blocks a
+    // call it did not finish to judge is remembered the same way, so the unchanged resend is stopped without judging.
+    if (INCOMPLETE_DENIES.has(guard) || guard === INCOMPLETE_COVERS) {
+      try { require('../claude-home-read-guard.js').rememberBlocked(payload); } catch { /* judged as usual next time */ }
+    }
     return;
   }
   const { gateResult } = require('./hook-log.js');

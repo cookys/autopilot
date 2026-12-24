@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 四類守門沒判完就擋下，原樣重送直接擋（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：設定目錄、外送對象、祕密輸出三支事前檢查逾時、當掉或整條鏈被中斷時改成擋下，並排在鏈的最前面；輸出遮罩沒跑完時蓋掉那次輸出；其他檢查逾時照舊放行並留紀錄。設定目錄守門對同一支腳本不再判兩次；剛被擋過、命令和腳本都沒變的命令，120 秒內直接擋下，只存雜湊和時間；紀錄多記路徑類別，不記路徑。事前檢查整條鏈上限 90 秒，祕密輸出那支由 60 秒改 5 秒。
 - 舊做法附件僅提供給允許的引擎；超過 16,384 位元組（中文約 5,400 字）或含金鑰時整段不附（Fleet-Task 01MAMCNKVWJDNB2WNNX7Q6XH8S，no version bump）。
 - 整串 hook 檢查中途中斷會留一筆紀錄（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：鏈的行程被殺、記憶體用光或當掉時，`gate-events.jsonl` 多一筆 `result: chain_abort`，記時間、席位、工具名、結束碼或訊號、停在哪支檢查；正常結束與正常擋下不多記，判定不變。
 - 設定目錄守門不再因資料參數中的 SQLite 資料庫內容誤擋一般指令（Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S）。

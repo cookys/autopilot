@@ -7,7 +7,7 @@
  * executor continues); outputs merged into one (see mergeResults in the lib). One thread per hook cost more CPU than
  * one process per hook.
  * `--pre <stem>...`: the same executor for the PreToolUse Bash guards (PRE_SPEC); exit 2 from any member blocks, permissionDecision
- * deny > ask > allow. `AUTOPILOT_HOOK_CHAIN=0` runs every member as its own process again (rollback).
+ * deny > ask > allow; a guard that must finish and did not (guard-progress.js) blocks as well. `AUTOPILOT_HOOK_CHAIN=0` runs every member as its own process again (rollback).
  * Without `--parallel`: the sequential observer chain (BL-0241); argv = observer stems, default MEMBERS.
  */
 'use strict';
@@ -30,8 +30,9 @@ if (argv[0] === '--parallel' || argv[0] === '--pre') {
   const members = given.length ? given.filter((s) => known.includes(s)) : known;
   if (given.length && members.length === 0) process.exit(0);
   runParallel({ stdin: readStdin(), members, event, note })
-    .then(({ code, out, err }) => {
+    .then(({ code, out, err, onWritten }) => {
       writeAll(1, out);
+      onWritten();
       writeAll(2, err);
       note('done');
       process.exit(code);

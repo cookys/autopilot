@@ -628,7 +628,7 @@ test('parallel: negative controls, a chain without the time cap or without conte
   const noCap = mutant('if (options.capMs) runMemberWithinCap(memberBody, options.capMs);\n    else memberBody();', 'memberBody();');
   assert.throws(() => assertSame(fakeRun({ 'intent-capture': FAKES['intent-capture'], 'secret-output-redact': FAKES['secret-output-redact'] }, noCap)));
   // the executor must continue after a stuck member: stopping the loop drops the later member
-  const noResume = mutant('        continue;\n      }\n      results[unit.index] = {\n        stem: unit.stem,\n        ms: Date.now() - start,', '        return;\n      }\n      results[unit.index] = {\n        stem: unit.stem,\n        ms: Date.now() - start,');
+  const noResume = mutant('        continue;\n      }\n      results[unit.index] = guards.settle(unit.stem, {\n        stem: unit.stem,\n        ms: Date.now() - start,', '        return;\n      }\n      results[unit.index] = guards.settle(unit.stem, {\n        stem: unit.stem,\n        ms: Date.now() - start,');
   assert.throws(() => assertSame(fakeRun({ 'secret-output-redact': FAKES['secret-output-redact'], 'pm-output-cap': FAKES['pm-output-cap'] }, noResume)));
   const noMerge = mutant("join(merged[key], hookKey, hookValue)", 'void 0');
   assert.throws(() => assertSame(fakeRun({ 'intent-capture': FAKES['intent-capture'], 'pm-output-cap': FAKES['pm-output-cap'] }, noMerge)));

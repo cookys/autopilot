@@ -235,54 +235,126 @@ chain_log_open() {
   command exec 5>>"$1" 6<"$1" || { chain_log=; rm -f "$1"; return 1; }
 } 2>/dev/null
 
-# chain_abort <exit code | signal name>: one chain_abort row in the gate events when the chain did not finish (killed, out of
-# memory, crashed). The chain writes the name of each member before it runs and `done` as its last line; a normal end and a
-# normal block both have `done`, and then this returns 1. Record only: the exit code and the output stay what they were.
-chain_abort() {
+# chain_read: chain_at = the last step the chain noted, chain_hold = its last `=` line (which guard still has to answer).
+chain_read() {
   chain_at=
-  while IFS= read -r chain_line <&6; do chain_at=$chain_line; done
-  [ "$chain_at" != done ] || return 1
-  # Without a progress line (a chain that writes none) these codes say nothing.
-  case $1 in 0|2) [ -n "$chain_at" ] || return 1 ;; esac
-  [ -n "$chain_at" ] || chain_at=start
+  chain_hold=
+  [ -n "$chain_log" ] || return 0
+  while IFS= read -r chain_line <&6; do
+    case $chain_line in =*) chain_hold=${chain_line#=} ;; *) chain_at=$chain_line ;; esac
+  done
+}
+
+# chain_finished <exit code>: the chain writes the name of each member before it runs and `done` as its last line; a normal
+# end and a normal block both have `done`.
+chain_finished() {
+  [ "$chain_at" != done ] || return 0
+  case $1 in
+    # Without a progress line (no file, or a chain that writes none) these codes say nothing.
+    0|2) [ -z "$chain_at" ] ;;
+    1) [ -z "$chain_log" ] ;;
+    *) return 1 ;;
+  esac
+}
+
+# Is there anything to record with? Without timeout(1) the record would have no bound.
+chain_records() {
+  [ -r "$gate_cli" ] && [ "${AUTOPILOT_GATE_EVENTS:-}" != off ] && command -v timeout >/dev/null 2>&1
+}
+
+# chain_abort <exit code | signal name> [<guard> <class>]: one chain_abort row in the gate events for a chain that did not
+# finish (killed, out of memory, crashed, cut). The guard is named when the call was blocked because of it.
+chain_abort() {
+  chain_records || return 0
+  [ -n "$chain_at" ] || { chain_at=start; [ -n "$chain_log" ] || chain_at=unknown; }
   mono
-  set -- chain_abort "$name" "$chain_at" "$1" "$((mono_ms - began_ms))"
+  chain_how=$1
+  shift
+  set -- chain_abort "$name" "$chain_at" "$chain_how" "$((mono_ms - began_ms))" "$@"
   if [ -n "$payload_fd" ]; then exec 3<&4; else exec 3</dev/null; fi
   timeout -s KILL 2 node "$gate_cli" "$@" <&3 >/dev/null 2>&1 || :
+}
+
+# chain_blocks <exit code>: must the call be blocked because the PreToolUse chain ended before the guards that must finish
+# (hooks/_shared/guard-progress.js) had answered, or after one of them said no? Without a `=` line the chain died before it
+# knew its members: then the tool decides (the matcher of those guards; an unreadable payload counts as matching).
+# A missing node (126, 127) blocks nothing: no hook at all can run there.
+chain_blocks() {
+  case $1 in 2|126|127) return 1 ;; esac
+  case $chain_hold in
+    free) return 1 ;;
+    '') chain_hold='hold chain not_parsed'
+      case ${ptpayload-} in ''|*'"PreToolUse"'*) : ;; *) return 1 ;; esac
+      case ${pttool-} in ''|Read|Grep|Glob|Bash|Edit|Write|MultiEdit|NotebookEdit) : ;; *) return 1 ;; esac ;;
+  esac
 }
 
 chain_signal() {
   [ -z "$node_pid" ] || { kill -TERM "$node_pid"; wait "$node_pid"; } 2>/dev/null
   trap '' HUP INT TERM
-  chain_abort "SIG$1"
+  chain_read
+  chain_finished "SIG$1" || chain_abort "SIG$1"
   trap - HUP INT TERM
   kill -"$1" $$
 }
 
-# The chain runs as a child so that this shell is still there when it dies. No limit is added here. Returns when there is
-# nothing to record with (events off, no progress file, or no timeout(1) to bound the record); the caller then execs node as
-# before.
+# chain_covers <exit code>: the PostToolUse chain ended before the output was masked, or the masked output was lost with it:
+# print a replacement for the output. The hook itself decides whether there is one (tool, mode); when it cannot run either, a
+# fixed one is printed. Fails when nothing was printed. It reads its own descriptor (7): 4 is for the record that follows.
+chain_covers() {
+  case $1 in 126|127) return 1 ;; esac
+  [ "$chain_hold" != free ] || return 1
+  if [ -n "$payload_fd" ]; then
+    chain_cover=$(node "${CLAUDE_PLUGIN_ROOT}/hooks/secret-output-redact.js" --cover <&7 2>/dev/null) && {
+      [ -n "$chain_cover" ] || return 1
+      printf '%s\n' "$chain_cover"
+      return 0
+    }
+  fi
+  # Nothing known about the call: only the chain's own line says that there was an output to mask.
+  [ -n "$chain_hold" ] || return 1
+  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"stdout":"輸出遮罩沒有完成，這次的輸出不顯示。命令已經跑過；要看結果，請縮小輸出再查一次。","stderr":"","interrupted":false,"isImage":false}}}'
+}
+
+# The chain runs as a child so that this shell is still there when it dies. The PreToolUse chain is cut after chain_limit_s,
+# well before the host gives up on the hook and lets the call through.
+chain_limit_s=90
 run_chain() {
-  [ -r "$gate_cli" ] && [ "${AUTOPILOT_GATE_EVENTS:-}" != off ] && command -v timeout >/dev/null 2>&1 || return 0
+  chain_mode=$2
   if [ -z "$chain_log" ] && chain_tmp=$(mktemp -u "${TMPDIR:-/tmp}/fleet-hook-replay.XXXXXX" 2>/dev/null); then
     ! chain_log_open "$chain_tmp" || rm -f "$chain_tmp"
   fi
-  [ -n "$chain_log" ] || return 0
-  set -- "$@" --progress-fd=5
+  [ -z "$chain_log" ] || set -- "$@" --progress-fd=5
+  set -- node "$@"
+  if [ "$chain_mode" = --pre ] && command -v timeout >/dev/null 2>&1; then set -- timeout -k 0.2 "$chain_limit_s" "$@"; fi
   node_pid=
   trap 'chain_signal HUP' HUP
   trap 'chain_signal INT' INT
   trap 'chain_signal TERM' TERM
   # A background job gets /dev/null as stdin unless it is handed another fd.
   exec 3<&0
-  node "$@" <&3 3<&- 4<&- 6<&- &
+  "$@" <&3 3<&- 4<&- 6<&- 7<&- &
   node_pid=$!
   wait "$node_pid" 2>/dev/null
   node_rc=$?
   trap - HUP INT TERM
+  chain_read
+  chain_finished "$node_rc" && exit "$node_rc"
+  if [ "$chain_mode" = --pre ] && chain_blocks "$node_rc"; then
+    # Same text as guard-progress.js.
+    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"檢查逾時，請把命令拆短或寫明確路徑再跑"}}'
+    chain_hold=${chain_hold#* }
+    chain_abort "$node_rc" "${chain_hold%% *}" "${chain_hold#* }"
+    exit 0
+  fi
+  if [ "$chain_mode" = --parallel ] && chain_covers "$node_rc"; then
+    chain_abort "$node_rc" secret-output-redact not_parsed
+    exit 0
+  fi
   # The chain's caller used to see node's own signal. `wait` gives 128+n for it, the same number node can return by itself;
   # only a chain without its `done` line is taken as killed, because a chain that ends by itself always writes that line.
-  if chain_abort "$node_rc" && [ "$node_rc" -gt 128 ]; then
+  chain_abort "$node_rc"
+  if [ "$node_rc" -gt 128 ]; then
     case $((node_rc - 128)) in
       # Stop, continue and ignored-by-default signals do not end a process.
       17|18|19|20|21|22|23|28) : ;;
@@ -299,7 +371,7 @@ run_node() {
   if [ "$limit_ms" -eq 0 ]; then
     record_cut_stages
     case "$name ${2-}" in 'post-tool-chain --pre'|'post-tool-chain --parallel') run_chain "$@" ;; esac
-    exec node "$@" 4<&-
+    exec node "$@" 4<&- 7<&-
   fi
   time_left "$node_reserve_ms"
   node_cap_ms=$left_ms
@@ -312,7 +384,7 @@ run_node() {
     trap 'node_signal TERM' TERM
     # A background job gets /dev/null as stdin unless it is handed another fd.
     exec 3<&0
-    timeout -k 0.2 "$left_s" node "$@" <&3 3<&- 4<&- &
+    timeout -k 0.2 "$left_s" node "$@" <&3 3<&- 4<&- 7<&- &
     node_pid=$!
     wait "$node_pid"
     node_rc=$?
@@ -355,7 +427,7 @@ node_fallback() {
 # an exec'd node leaves no shell to run an EXIT trap.
 node_fallback_replay() {
   if [ -n "$ptreplay" ] && [ -f "$ptreplay" ] && [ -r "$ptreplay" ]; then
-    exec 0<"$ptreplay" 4<"$ptreplay"
+    exec 0<"$ptreplay" 4<"$ptreplay" 7<"$ptreplay"
     payload_fd=4
     if [ "$name" = post-tool-chain ] && chain_log_open "$ptreplay.p"; then
       rm -f "$ptreplay" "$ptreplay.p"
@@ -705,7 +777,7 @@ case $status in
     ;;
 esac
 
-exec 0<"$tmp/in" 4<"$tmp/in"
+exec 0<"$tmp/in" 4<"$tmp/in" 7<"$tmp/in"
 payload_fd=4
 cleanup
 trap - EXIT HUP INT TERM

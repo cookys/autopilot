@@ -9667,6 +9667,19 @@
       "note": "Seat identity for hetero child start/end when FLEET_ADDRESS is unset. A full namespace/courier/member value is used as-is; a bare seat name is composed with fleet whoami namespace/courier. Consulted before whoami. A resolved member of fleet-cli is skipped."
     },
     {
+      "name": "PROBE_LANE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/endpoint-probe.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "The pre-dispatch probe's x-lane value, sent verbatim when non-empty. endpoint-probe.sh passes the formal call's already-resolved LOCAL_LANE so the probe carries the same lane header the dispatch would send; empty/unset falls back to local-impl-slot probeLaneValue's shared judgment (in-code no_token roster records, published pool rows, then the seat name). A lane name, not a credential."
+    },
+    {
       "name": "ROUNDTABLE_FLEET_BIN",
       "kind": "env",
       "audience": "internal",

@@ -8,6 +8,9 @@
 #   PROBE_SERVED_MODEL  the first listed id when <model> is not listed (ok, not pinned); "" otherwise
 # A third argument (any non-empty value) pins <model>: the id is left unchanged (reachability only).
 # AUTOPILOT_ENDPOINT_PREPROBE=off turns the probe off (a LAN endpoint that serves no /models).
+# The formal call's resolved LOCAL_LANE travels as PROBE_LANE so the probe carries the same
+# x-lane the dispatch would send; empty/unset falls back to the probe's own seat-name judgment
+# (scripts/lib/local-impl-slot.js probeLaneValue), never a rejection.
 # Pure: no state is written, so one failed probe never marks the endpoint down for the next dispatch.
 
 endpoint_preprobe() {
@@ -24,7 +27,7 @@ endpoint_preprobe() {
     probe_out="$(mktemp "${TMPDIR:-/tmp}/ep-out.XXXXXX")"
     mkfifo "$note_fifo" "$ack_fifo"
     exec {note_fd}<>"$note_fifo"
-    DISPATCH_NOTE_FIFO="$note_fifo" DISPATCH_ACK_FIFO="$ack_fifo" \
+    PROBE_LANE="${LOCAL_LANE:-}" DISPATCH_NOTE_FIFO="$note_fifo" DISPATCH_ACK_FIFO="$ack_fifo" \
       node "$helper_dir/endpoint-probe.js" --endpoint "$name" --model "$model" ${strict:+--strict-model} >"$probe_out" 2>/dev/null < /dev/null &
     probe_pid=$!
     while kill -0 "$probe_pid" 2>/dev/null; do
@@ -40,7 +43,7 @@ endpoint_preprobe() {
     exec {note_fd}>&-
     rm -f "$note_fifo" "$ack_fifo" "$probe_out"
   else
-    PROBE_JSON="$(node "$helper_dir/endpoint-probe.js" --endpoint "$name" --model "$model" ${strict:+--strict-model} 2>/dev/null < /dev/null)" || PROBE_JSON=""
+    PROBE_JSON="$(PROBE_LANE="${LOCAL_LANE:-}" node "$helper_dir/endpoint-probe.js" --endpoint "$name" --model "$model" ${strict:+--strict-model} 2>/dev/null < /dev/null)" || PROBE_JSON=""
   fi
   [ -n "$PROBE_JSON" ] || return 0
   local parsed

@@ -10,6 +10,8 @@
 
 'use strict';
 
+const { StringDecoder } = require('string_decoder');
+
 // === Constants (overridable via env in the wrapper; defaults are the contract here) ===
 const PER_TURN_BUDGET = 1500;            // bytes, applies to OLDER turns; newest turn exempt
 const THINKING_BLOCK_CAP = 500;          // bytes per thinking block
@@ -116,40 +118,78 @@ function extractTurn(record) {
   }
 }
 
-function parseTranscriptText(raw) {
-  // Pure parse of transcript JSONL text. Returns the same shape as
-  // parseTranscript in the wrapper, minus the fs.readFileSync. Wrapper calls:
-  //   parseTranscriptText(fs.readFileSync(path, 'utf8'))
+// Both in-memory callers and the file reader feed this byte-oriented line scanner.
+function createTranscriptScanner({ tailN, inboundOnly = false } = {}) {
   const stats = { totalRecords: 0, filteredOut: 0, oversizeSkipped: 0, errors: 0 };
   const turns = [];
-
-  // Tolerate CRLF — normalize
-  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-
-  const lines = normalized.split('\n');
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
-      stats.oversizeSkipped++;
-      continue;
+  let totalTurns = 0;
+  const pending = new Map();
+  let parts = [], length = 0, oversized = false, nonblank = false, previousCR = false;
+  let whitespaceDecoder = new StringDecoder('utf8');
+  function finishLine() {
+    if (!nonblank && whitespaceDecoder.end().trim()) nonblank = true;
+    if (oversized) { if (nonblank) stats.oversizeSkipped++; }
+    else if (length) {
+      const line = Buffer.concat(parts, length).toString('utf8');
+      if (line.trim()) {
+        if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) stats.oversizeSkipped++;
+        else {
+          stats.totalRecords++;
+          let rec;
+          try { rec = JSON.parse(line); } catch { stats.errors++; }
+          if (rec !== undefined) {
+            processInboundRecord(rec, pending);
+            if (!inboundOnly && rec.type !== 'user' && rec.type !== 'assistant') stats.filteredOut++;
+            else if (!inboundOnly) {
+              const turn = extractTurn(rec);
+              if (turn) {
+                totalTurns++;
+                if (tailN === undefined) turns.push(turn);
+                else if (dropToolNoise([turn]).length) {
+                  turns.push(turn);
+                  if (turns.length > tailN) turns.shift();
+                }
+              }
+            }
+          }
+        }
+      }
     }
-    stats.totalRecords++;
-    let rec;
-    try {
-      rec = JSON.parse(line);
-    } catch {
-      stats.errors++;
-      continue;
-    }
-    if (rec.type !== 'user' && rec.type !== 'assistant') {
-      stats.filteredOut++;
-      continue;
-    }
-    const turn = extractTurn(rec);
-    if (turn) turns.push(turn);
+    parts = []; length = 0; oversized = false; nonblank = false;
+    whitespaceDecoder = new StringDecoder('utf8');
   }
+  function add(part) {
+    if (!part.length) return;
+    if (!nonblank && whitespaceDecoder.write(part).trim()) nonblank = true;
+    length += part.length;
+    if (length > MAX_LINE_BYTES) { oversized = true; parts = []; }
+    else if (!oversized) parts.push(Buffer.from(part));
+  }
+  return {
+    write(chunk) {
+      let start = 0;
+      for (let i = 0; i < chunk.length; i++) {
+        const b = chunk[i];
+        if (previousCR) { previousCR = false; if (b === 10) { start = i + 1; continue; } }
+        if (b === 10 || b === 13) {
+          add(chunk.subarray(start, i)); finishLine(); start = i + 1;
+          previousCR = b === 13;
+        }
+      }
+      add(chunk.subarray(start));
+    },
+    finish() {
+      finishLine();
+      return { turns, ...stats, totalTurns, inbound: finishInbound(pending) };
+    },
+  };
+}
 
-  return { turns, ...stats };
+function parseTranscriptText(raw) {
+  const scanner = createTranscriptScanner();
+  scanner.write(Buffer.from(raw, 'utf8'));
+  const { turns, totalRecords, filteredOut, oversizeSkipped, errors } = scanner.finish();
+  return { turns, totalRecords, filteredOut, oversizeSkipped, errors };
 }
 
 function buildTranscriptTail(turns, { tailN, byteCap } = {}) {
@@ -249,12 +289,7 @@ function channelAttrs(attrText) {
   return attrs;
 }
 
-function extractUnansweredChannels(raw) {
-  const pending = new Map(); // message_id -> item, insertion order = arrival order
-  for (const line of String(raw || '').replace(/\r\n?/g, '\n').split('\n')) {
-    if (!line.trim() || Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) continue;
-    let rec;
-    try { rec = JSON.parse(line); } catch { continue; }
+function processInboundRecord(rec, pending) {
     const content = rec && rec.message && rec.message.content;
     if (rec && rec.type === 'user') {
       const texts = typeof content === 'string' ? [content]
@@ -269,10 +304,11 @@ function extractUnansweredChannels(raw) {
           const end = k + 1 < opens.length ? opens[k + 1].index : text.length;
           const inner = text.slice(m.index + m[0].length, end).replace(/\s*<\/channel>\s*$/, '');
           const first = (inner.split('\n').map((l) => l.trim()).find((l) => l) || '');
+          const cut = truncateUtf8Safe(first, INBOUND_FIRST_LINE_MAX);
           pending.delete(a.message_id);
           pending.set(a.message_id, {
             message_id: a.message_id, from: (a.from || '').replace(/@[^@/]*$/, ''), kind: a.kind || '', disposition: a.disposition || '',
-            reply_to: a.reply_to || '', first_line: first,
+            reply_to: a.reply_to || '', first_line: `${cut.text}${cut.truncated ? '…' : ''}`,
           });
         });
       }
@@ -285,15 +321,21 @@ function extractUnansweredChannels(raw) {
         if (typeof id === 'string') pending.delete(id);
       }
     }
-  }
-  return [...pending.values()].map((it) => {
-    const cut = truncateUtf8Safe(it.first_line, INBOUND_FIRST_LINE_MAX);
-    return { ...it, first_line: `${cut.text}${cut.truncated ? '…' : ''}` };
-  });
+}
+
+function finishInbound(pending) {
+  return [...pending.values()];
+}
+
+function extractUnansweredChannels(raw) {
+  const scanner = createTranscriptScanner({ inboundOnly: true });
+  scanner.write(Buffer.from(String(raw || ''), 'utf8'));
+  return scanner.finish().inbound;
 }
 
 module.exports = {
   extractUnansweredChannels,
+  createTranscriptScanner,
   escapeInboundText,
   // Constants
   PER_TURN_BUDGET,

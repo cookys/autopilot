@@ -31,9 +31,9 @@ STATE_FILE="$HOOK_HOME/.autopilot/compaction-state-socket-stdin.md"
 assert_file_exists "$STATE_FILE" "per-session checkpoint written from a socket payload"
 state_content=$(cat "$STATE_FILE" 2>/dev/null || echo "")
 assert_contains "$state_content" "socket stdin marker" "transcript tail captured"
-assert_contains "$state_content" "Session: socket-stdin" "session id parsed from the payload"
 
 log_content=$(cat "$HOOK_HOME/.autopilot/.state-checkpoint.log" 2>/dev/null || echo "")
+assert_contains "$log_content" '"session_id":"socket-stdin"' "session id parsed from the payload"
 assert_not_contains "$log_content" "no_payload_skip" "no ENXIO skip logged"
 
 finalize_test

@@ -37,8 +37,7 @@ const {
   truncateUtf8Safe,
   renderContentBlocks,
   extractTurn,
-  parseTranscriptText,
-  extractUnansweredChannels,
+  createTranscriptScanner,
   buildTranscriptTail: libBuildTranscriptTail,
   dropToolNoise,
   selectFailureCounter,
@@ -124,15 +123,21 @@ function emitFailure(reason, lastStep, extraDetail = '') {
 // (imported above). They contain no IO so they are unit-tested directly.
 
 function parseTranscript(transcriptPath) {
-  // Thin IO wrapper around lib.parseTranscriptText. Splitting fs.readFileSync
-  // from parsing lets the parser run against in-memory fixtures in unit tests.
-  let raw;
+  let fd;
   try {
-    raw = fs.readFileSync(transcriptPath, 'utf8');
+    fd = fs.openSync(transcriptPath, 'r');
+    const scanner = createTranscriptScanner({ tailN: TRANSCRIPT_TAIL_N || 20 });
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    let count;
+    while ((count = fs.readSync(fd, buffer, 0, buffer.length, null)) !== 0) {
+      scanner.write(buffer.subarray(0, count));
+    }
+    return scanner.finish();
   } catch (err) {
     throw new Error(`cannot read transcript: ${err.code || err.message}`);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
-  return parseTranscriptText(raw);
 }
 
 // buildTranscriptTail moved to state-checkpoint-lib.js. Wrapper calls into the
@@ -407,8 +412,8 @@ function writeSeatHandoff(input) {
           status = 'failed';
           failureReason = 'transcript_outside_home';
         } else {
-          try { inbound = extractUnansweredChannels(fs.readFileSync(realTranscript, 'utf8')); } catch { inbound = []; }
           const parsed = parseTranscript(realTranscript);
+          inbound = parsed.inbound;
           total = parsed.totalRecords;
           filteredOut = parsed.filteredOut;
           oversizeSkipped = parsed.oversizeSkipped;
@@ -419,14 +424,14 @@ function writeSeatHandoff(input) {
           tailBlock = { header: `## Transcript Tail (hook-extracted, auxiliary reference)
 - Method: Node JSONL parser (v2.7.2)
 - Hostname: ${os.hostname()}
-- Turns captured: ${kept} (of ${parsed.turns.length} filtered turns / ${total} total records)
+- Turns captured: ${kept} (of ${parsed.totalTurns} filtered turns / ${total} total records)
 - Filtered out: ${filteredOut} non-conversation records, ${oversizeSkipped} oversize lines
 - Bytes used: ${bytesUsed} (cap: ${TRANSCRIPT_BYTE_CAP})
 - Order: newest-first selection, output chronological
 
 `, body };
 
-          if (kept === 0 && parsed.turns.length > 0) {
+          if (kept === 0 && parsed.totalTurns > 0) {
             tailBlock.body += `\n[NOTE: all turns filtered or empty after content extraction — check transcript or filter logic]\n`;
           }
           status = 'ok';

@@ -335,6 +335,7 @@ test('PostCompact: no marker and no git work tree means nothing to check, nothin
   try {
     fs.rmSync(path.join(sb.root, 'sm'), { recursive: true });
     fs.rmSync(path.join(sb.repo, '.git'), { recursive: true });
+    sb.env.GIT_CEILING_DIRECTORIES = sb.home;
     const { r, adv, log } = postCompact(sb, 'anything');
     assert.strictEqual(r.status, 0);
     assert.deepStrictEqual(adv, []);
@@ -346,4 +347,26 @@ test('hooks.json wires PostCompact to the same state-checkpoint hook', () => {
   const hooks = JSON.parse(fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8')).hooks;
   const cmds = (hooks.PostCompact || []).flatMap((g) => g.hooks.map((h) => h.command));
   assert.deepStrictEqual(cmds, ['node ${CLAUDE_PLUGIN_ROOT}/hooks/state-checkpoint.js']);
+});
+
+test('full: 400 MiB transcript keeps checkpoint peak RSS below 200 MiB', { skip: process.env.FULL_TEST !== '1', timeout: 120000 }, () => {
+  const sb = sandbox();
+  try {
+    const fd = fs.openSync(sb.transcript, 'w');
+    try {
+      const line = JSON.stringify({type:'user', message:{content:'x'.repeat(20400)}}) + '\n';
+      for (let i = 0; i < 20000; i++) fs.writeSync(fd, line);
+      const large = JSON.stringify({type:'assistant', message:{content:'y'.repeat(3 * 1024 * 1024)}}) + '\n';
+      for (let i = 0; i < 4; i++) fs.writeSync(fd, large);
+    } finally { fs.closeSync(fd); }
+    const payload = JSON.stringify({session_id: SID, transcript_path: sb.transcript, cwd: sb.repo});
+    const result = spawnSync('/usr/bin/time', ['-f', 'MAX_RSS_KB=%M', process.execPath, CHECKPOINT], {input: payload, encoding:'utf8', env: sb.env, timeout: 110000});
+    assert.equal(result.status, 0, result.stderr);
+    const match = /MAX_RSS_KB=(\d+)/.exec(result.stderr);
+    assert.ok(match, result.stderr);
+    const rss = Number(match[1]);
+    console.log(`checkpoint max RSS: ${rss} KiB; transcript: ${fs.statSync(sb.transcript).size} bytes`);
+    assert.ok(rss <= 200 * 1024, `peak RSS ${rss} KiB`);
+    assert.match(fs.readFileSync(path.join(sb.home, '.autopilot', `compaction-state-${SID}.md`), 'utf8'), /20004 filtered turns/);
+  } finally { sb.cleanup(); }
 });

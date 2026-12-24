@@ -445,7 +445,7 @@ echo 'local stub: quota exceeded for this account' >&2
 exit 1
 EOF
 chmod +x "$R8B/bin/claude"
-node -e 'const doc={schema:"fleet.model-pool/1",version:1,role_pools:{implementer:{cloud:[{runner:"opencode",model:"opencode-go/kimi-k2.5",effort:"",endpoint:""}],local:[]}}};process.stdout.write(JSON.stringify({entries:[{name:"fleet.model-pool",payload:JSON.stringify(doc)}]})+"\n")' > "$R8B/pool.json"
+node -e 'const doc={schema:"fleet.model-pool/1",version:1,role_pools:{implementer:{cloud:[{runner:"opencode",model:"opencode-go/kimi-k2.5",hint:"fixture row"}],local:[]}}};process.stdout.write(JSON.stringify({entries:[{name:"fleet.model-pool",payload:JSON.stringify(doc)}]})+"\n")' > "$R8B/pool.json"
 FLEET_POOL_STUB="$R8B/fleet-pool"
 printf '#!/usr/bin/env bash\nif [ "${1:-}" = feed ]; then cat %q; exit 0; fi\nprintf '"'"'{"status":"open"}\\n'"'"'\n' "$R8B/pool.json" > "$FLEET_POOL_STUB"; chmod +x "$FLEET_POOL_STUB"
 run_attached_switch_case() {

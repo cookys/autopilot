@@ -1224,8 +1224,10 @@ function detectRmSharedDirUnguarded(cmd, opts = {}) {
 const SECRET_RETAIN = new Set(['env', 'bash', 'sh', 'dash', 'zsh']);
 const SECRET_READERS = new Set(['cat', 'less', 'more', 'head', 'tail', 'bat', 'sed', 'awk', 'grep', 'egrep', 'rg', 'ugrep']);
 const SECRET_GREP = new Set(['grep', 'egrep', 'rg', 'ugrep']);
-// A quote followed by a mandatory letter (`key"s"`) is a literal split word, not a key name.
-const SECRET_GREP_NAME = /(?:^|[^A-Za-z0-9])(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)(?=$|[^A-Za-z0-9])(?!["'][A-Za-z0-9](?![*?{\\]))/i;
+const SECRET_GREP_NAME = /(?:^|[^A-Za-z0-9])(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)(?=$|[^A-Za-z0-9])/i;
+// A key word glued to a quote and a mandatory letter (`key"s"`): a split literal, relevant only for a walk of a code directory.
+const SPLIT_WORD_RE = /(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)["'][A-Za-z0-9](?![*?{\\])/gi;
+const CODE_DIRS = new Set(['bin', 'src', 'lib', 'scripts', 'hooks', 'test', 'tests']);
 // Program source and documents. Data and settings formats (json, yaml, conf, txt, log, no extension) are not here.
 const SOURCE_EXT = '(?:m?js|cjs|tsx?|jsx|py|sh|bash|rs|go|rb|java|cc?|h|[ch]pp|md|rst|tsv|bats)';
 const SOURCE_EXT_RE = new RegExp(`\\.(?:${SOURCE_EXT}|\\{${SOURCE_EXT}(?:,${SOURCE_EXT})*\\})$`, 'i');
@@ -1250,22 +1252,36 @@ function isSourcePath(word) {
 function namesSecret(word) {
   return [word, word.replace(/^[^:]*:/, '')].some((w) => secretPath(w) || secretPath(w.replace(/[*?]+/g, '')));
 }
-// Is the pattern after the VALUE: a key name, then = or :, then a wildcard (within one alternation branch)?
+// Is the pattern after the VALUE? Within one alternation branch, everything behind the key name must be readable as text that
+// cannot match = or : (a literal separator may follow, with literal text only behind it). Anything else counts as value-seeking.
+const PATTERN_PART_RE = /\\[\s\S]|\[\^?\]?(?:\[[:.=][^\]]*\]|[^\]\\]|\\[\s\S])*\]|\(\?:|[\s\S]/g;
+const PLAIN_CLASS_RE = /^\[(?:a-z|A-Z|0-9|\[:(?:space|blank|alnum|alpha|digit):\]|[A-Za-z0-9_ ])+\]$/;
 function seeksValue(pattern) {
-  const p = pattern.replace(/\[:\w+:\]/g, '').replace(/\(\?:/g, '(');
   const branches = [''];
-  let depth = 0;
-  for (let i = 0; i < p.length; i += 1) {
-    const esc = p[i] === '\\' && i + 1 < p.length;
-    const c = esc ? p[i += 1] : p[i];
-    if (c === '(') depth += 1;
-    else if (c === ')') depth = Math.max(0, depth - 1);
-    if (c === '\n' || (c === '|' && depth === 0)) branches.push('');
-    else branches[branches.length - 1] += esc ? `\\${c}` : c;
+  let plain = 0; // ( ) and \( \) are counted apart: which of them groups depends on the regex dialect
+  let escaped = 0;
+  for (const part of pattern.match(PATTERN_PART_RE) || []) {
+    if (part === '(' || part === '(?:') plain += 1;
+    else if (part === ')') plain = Math.max(0, plain - 1);
+    else if (part === '\\(') escaped += 1;
+    else if (part === '\\)') escaped = Math.max(0, escaped - 1);
+    if (part === '\n' || (/^\\?\|$/.test(part) && !plain && !escaped)) branches.push('');
+    else branches[branches.length - 1] += part;
   }
   return branches.some((b) => {
-    const m = /(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)[^=:]*[=:]([\s\S]*)$/i.exec(b);
-    return !!m && /\\|[.*+[(]/.test(m[1].replace(/\\[^SWDwd+]/g, ''));
+    const m = /(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)([\s\S]*)$/i.exec(b);
+    if (!m) return false;
+    let separated = false;
+    const parts = m[1].match(PATTERN_PART_RE) || [];
+    return parts.some((part, i) => {
+      if (/^\\?[=:]$/.test(part)) { separated = true; return false; }
+      if (part === '$') return i + 1 < parts.length && !/^\\?[|)]$/.test(parts[i + 1]); // an anchor, not a shell variable
+      if (separated) return !/^(?:[^\\.*+?[\](){}|^`]|[)|]|\\[^\w+?(){}|])$/.test(part);
+      if (/^\\?\)$/.test(part)) return /^(?:[*+{]|\\[+{])/.test(parts[i + 1] || ''); // a repeated group can come back to a separator
+      if (part === '(' && parts[i + 1] === '?') return true; // lookaround or inline option
+      if (part.length === 1) return /[.[`\\]/.test(part);
+      return part !== '(?:' && !/^\\(?:[bBswd]|[^\w])$/.test(part) && !PLAIN_CLASS_RE.test(part);
+    });
   });
 }
 const GREP_BOOL_LONG = new Set(['line-number', 'ignore-case', 'no-ignore-case', 'word-regexp', 'line-regexp', 'extended-regexp', 'fixed-strings',
@@ -1283,12 +1299,12 @@ function grepScope(name, args, git = false) {
   const bools = rg ? 'nNHIiSswxvFPUua0pL' : git ? 'nhHiwxvaIEFGPpWrz' : 'nHhiwxsvaEFGPIzZTbuU';
   const namesOnly = rg ? 'lcq' : 'lLcq';
   const values = `mABCef${rg ? 'gtTdM' : git ? '' : 'dD'}`;
-  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false };
+  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false };
   const words = [];
   let given = false;
   const value = (key, v) => {
     if (key === 'e' || key === 'regexp') { given = true; out.patterns.push(v); }
-    else if (key === 'f' || key === 'file') { given = true; out.files.push(v); }
+    else if (key === 'f' || key === 'file') { given = true; out.files.push(v); out.unread = true; }
     else if (['g', 'glob', 'iglob', 'include'].includes(key)) { if (!v.startsWith('!')) out.scopes.push(isSourcePath(v)); }
     else if (key === 't' || key === 'type') out.scopes.push(RG_SOURCE_TYPES.has(v));
   };
@@ -1339,10 +1355,16 @@ function grepReadsSource(scope) {
 function searchIsSafe(name, args, ctx) {
   const scope = grepScope(name, args, !!ctx.git);
   const feed = ctx.feed ? ctx.feed() : 'none';
-  if (!scope || scope.only || feed === 'xargs' || scope.patterns.some(seeksValue)) return false;
+  if (!scope || scope.only || scope.unread || feed === 'xargs' || scope.patterns.some(seeksValue)) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options
   if (!scope.files.length && feed !== 'none' && (name === 'rg' || !scope.recursive)) return feed === 'clean';
-  return grepReadsSource(scope);
+  return grepReadsSource(scope) || walksCodeForSplitWord(scope);
+}
+// `grep -r 'key"s"' src`: no key name is searched for, and the walk is over a code directory.
+function walksCodeForSplitWord(scope) {
+  return scope.recursive && scope.scopes.every(Boolean) && scope.files.length > 0
+    && scope.files.every((f) => /^[^`<>(){}\n]+$/.test(f) && CODE_DIRS.has(path.posix.basename(f)))
+    && !scope.patterns.some((p) => SECRET_GREP_NAME.test(p.replace(SPLIT_WORD_RE, '')));
 }
 const DATA_PATH_RE = /\.(?:json[lc5]?|ya?ml|toml|ini|conf|cfg|cnf|envrc|\w*rc|txt|log|xml|properties|plist|tfvars|php|bak|orig)~?$|\.\w+~$/i;
 // git output that carries names, messages or tracked source; a named data or credential file is not that.

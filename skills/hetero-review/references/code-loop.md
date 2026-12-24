@@ -58,3 +58,11 @@ Code reviews enforce incremental delta verification to prevent unbounded loops a
 - Verified findings from prior generations are tracked until closed by subsequent reviewer artifacts over the delta.
 - A reviewer withdraws its own earlier finding only by repeating the id on a line whose claim starts exactly `REVOKED:` (the `scripts/dispatch-review.sh` prompt teaches this); free-text "withdrawn" is not a withdrawal.
 - The generation chain must remain strictly contiguous from phase base to head.
+
+## Cross-family seat requirement
+
+Applies to both the plan loop and the code loop: with no reviewed seat outside Claude's family (a chair that fell back to opus@claude-native, `same_family_as_depth0`) the verdict is CONDITIONAL (`no_cross_family_seat`), never READY, and the receipt check (`check-phase-review-receipt.js`) fails; only `--same-family-exception "<d-xxxxxxxx|fleet message id>: <reason>"` lifts it. A consult answer from a Claude-family seat is labelled `same_family_opinion` and is never a review seat.
+
+## Ledger archive
+
+When `review_ledger_archive.dir` is set, finalize copies the ledger; see the `scripts/review-ledger-archive.js` row in [`skills/quality-pipeline/SKILL.md`](../../quality-pipeline/SKILL.md).

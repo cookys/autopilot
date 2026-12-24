@@ -1267,7 +1267,17 @@ function secretWords(head, args, depth, sanitized = false) {
       if (['-C', '-c', '--git-dir', '--work-tree', '--namespace'].includes(args[i])) i += 1;
       i += 1;
     }
-    return args[i] === 'grep' && secretWords('grep', args.slice(i + 1), depth + 1, sanitized);
+    if (args[i] === 'grep') return secretWords('grep', args.slice(i + 1), depth + 1, sanitized);
+    // 版本物件與工作樹的檔案同源：git show/cat-file 印出 <版本>:<路徑> 的內文，
+    // 路徑是憑證類檔案就是一次秘密輸出，與 cat 同判。metadata 類（--stat、無 rev:path）照舊放行。
+    if (args[i] === 'show' || args[i] === 'cat-file') {
+      return args.slice(i + 1).some((a) => {
+        if (!a || a.startsWith('-')) return false;
+        const m = /^[^:]+:(.+)$/.exec(a);
+        return !!m && secretPath(m[1]);
+      });
+    }
+    return false;
   }
   if (SECRET_READERS.has(name)) {
     if (name === 'sed' && !args.some((a) => /^-[a-zA-Z]*n/.test(a) || a === '--quiet' || a === '--silent')) return false;

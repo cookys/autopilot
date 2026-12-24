@@ -292,7 +292,15 @@ _hce_watch() {
     ?????????????????????????? ) start_args+=(--task "$AUTOPILOT_FLEET_TASK") ;;
   esac
   _hce_send "${start_args[@]}"
-  next=$(( $(date +%s) + ${HCE_RESEND_FIRST_S:-900} ))
+  local _hce_epoch="" hce_poll="${HCE_POLL_S:-1}" hce_fd=""
+  printf -v _hce_epoch '%(%s)T' -1
+  next=$(( _hce_epoch + ${HCE_RESEND_FIRST_S:-900} ))
+  # A pure number (optional one decimal) waits on the idle fd. Anything else keeps sleep,
+  # including a non-numeric HCE_POLL_S, so a bad value cannot become a tight read loop.
+  case "$hce_poll" in
+    *[!0-9.]*|*.*.*|*.|.*) ;;
+    *) exec {hce_fd}<> <(:) || hce_fd="" ;;
+  esac
   local rc=""
   while :; do
     if [ -f "$dir/rc" ]; then rc="$(cat "$dir/rc" 2>/dev/null)"; break; fi
@@ -301,13 +309,19 @@ _hce_watch() {
       if [ -f "$dir/rc" ]; then rc="$(cat "$dir/rc" 2>/dev/null)"; else rc=143; fi
       break
     fi
-    now="$(date +%s)"
+    printf -v now '%(%s)T' -1
     if [ "$now" -ge "$next" ]; then
       _hce_send "${start_args[@]}"
       next=$(( now + ${HCE_RESEND_EVERY_S:-600} ))
     fi
-    sleep "${HCE_POLL_S:-1}"
+    if [ -n "$hce_fd" ]; then
+      # read's timeout status is non-zero; the watcher is a set -e background shell.
+      read -t "$hce_poll" -u "$hce_fd" _ || true
+    else
+      sleep "$hce_poll"
+    fi
   done
+  [ -n "$hce_fd" ] && exec {hce_fd}>&- || true
   local end_args=(end --seat "$member" --session "$session" --child "$id" --source external
     --engine "$engine" --status "$(_hce_status_of "${rc:-1}")")
   case "${AUTOPILOT_FLEET_TASK:-}" in

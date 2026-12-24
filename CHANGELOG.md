@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 派工看守不再每 0.2 秒起行程，診斷沒開就不跑 ps，strace 改用 seccomp 模式（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：commit-quiet 的 0.2 秒等待改成閒置 fd 上的 `read -t`（開不了才退回 sleep，離開路徑都關 fd）；`ps` 與診斷用的 worktree status 只在 `AUTOPILOT_HETERO_CQ_DIAG=1` 時才組字串。子事件看守的迴圈時鐘改 `printf -v '%(%s)T'`，輪詢間隔是純數字（可含一個小數點）時同樣 `read -t`，不是純數字仍用 sleep。grok 邊界的 strace 在偵測到 `--seccomp-bpf` 結束碼 0 且標準錯誤為空時才加上該旗標，否則參數與先前相同。已知差異：strace 被 KILL 時，一般模式底下的程式會變成孤兒繼續跑，seccomp 模式會跟著結束；看守收尾本來就是整組一起收。收到 TERM 時兩種模式沒有看出差別；在 bwrap 底下兩種模式紀錄相同。
 - 工具鏈不再多開執行緒，讀取守門同一次判定內不重複查檔案（Fleet-Task 01MAKVS45QWJ9D7XM88F5M7D8M，no version bump）：`post-tool-chain` 的成員改在主執行緒依序跑，每支用 vm 時限打斷，逾時訊息與放行結果與原本相同；還原環境與監聽器在時限外面。選用子行程的計時等主執行緒成員跑完才開始，剩餘時限至少 1 秒，避免忙著跑成員時把子行程已經給出的擋丢掉。`claude-home-read-guard` 在一次 `handle()` 內記住路徑解析、lstat、stat 與受保護家目錄，呼叫一開始清空，不落檔、不跨呼叫。
 - 轉述操作員的話沒附來源改成提醒；守門修正（Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q）。
 - 守門修正（Fleet-Task 01MAKJRY7SC9XXG2ZQSSFDNS3G，no version bump）。

@@ -3487,6 +3487,48 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
     _review_resolve_lane
     _FT_HEADER="${_FT_HEADER:+${_FT_HEADER}$'\n'}x-lane: ${LOCAL_LANE}"
   fi
+  # Local-lane gateway (01MAKKKJQP2B8J3Y1P95GPG4RC): a listed local endpoint whose resolved URL
+  # is a listed gateway host authenticates by LANE IDENTITY, not by the endpoint key — the same
+  # decision dispatch-hetero makes for LOCAL_LANE_GATEWAY (the CN gate's gateway-host check on
+  # this URL; one list, never a second one), so the gateway records the request under the seat
+  # (x-lane above), not under the host key. The child gets the fixed placeholder bearer `lane`
+  # and drops the host-login fallbacks (same construction as the tokenless path below); the
+  # endpoint key stays in this process only — it never enters the child env or the command line.
+  # A no_token endpoint keeps its own tokenless placeholder (excluded by CCSHIM_TOKENLESS).
+  # Decided HERE at launch from the CURRENT endpoint and URL. This block is the only cc-shim
+  # spawn in this file (claude-native launches below are a different rail and do not consult
+  # the gateway-host list). A cloud-fallback retreat re-resolves both before this point, and
+  # the outer re-ask is a fresh process that reaches the same launch. A retreated cloud
+  # endpoint is not in the local list, so it keeps its own key and gets neither the
+  # placeholder nor a new x-lane from this block.
+  # The host key must be gone before any of those processes start: the gateway-host check
+  # runs without ANTHROPIC_AUTH_TOKEN or AUTOPILOT_ENDPOINT_*_TOKEN, and once the host is a
+  # gateway the timeout subshell below swaps in the lane bearer and drops the endpoint
+  # tokens before timeout (and the idle wrapper) exist. A non-gateway launch is unchanged.
+  _dr_drop_endpoint_tokens() {
+    local _name
+    while IFS= read -r _name; do
+      case "$_name" in
+        AUTOPILOT_ENDPOINT_*_TOKEN) unset "$_name" ;;
+      esac
+    done < <(compgen -e)
+  }
+  _LOCAL_LANE_GATEWAY_ENV=()
+  _DR_LANE_BEFORE_TIMEOUT=0
+  if [ -n "$ENDPOINT" ] && [ "${CCSHIM_TOKENLESS:-0}" -ne 1 ] \
+     && local_sandbox_endpoint_listed "$ENDPOINT"; then
+    _listed_gw="$(
+      set +x
+      unset ANTHROPIC_AUTH_TOKEN
+      _dr_drop_endpoint_tokens
+      node "$_REVIEW_SELF_DIR/lib/cn-model-dispatch-gate.js" gateway-host --url "$ANTHROPIC_BASE_URL" 2>/dev/null || true
+    )"
+    if [ "$_listed_gw" = "yes" ]; then
+      _LOCAL_LANE_GATEWAY_ENV=(-u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR ANTHROPIC_AUTH_TOKEN=lane)
+      _DR_LANE_BEFORE_TIMEOUT=1
+    fi
+    unset _listed_gw
+  fi
   # Tokenless local endpoint (CCSHIM_TOKENLESS=1): the child gets the resolved loopback/private
   # ANTHROPIC_BASE_URL with a placeholder bearer (local-no-auth) and every host-login fallback
   # dropped — CLAUDE_CODE_OAUTH_TOKEN, its refresh token and its fd descriptor — so it can never
@@ -3505,14 +3547,32 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   if [ "${EFFORT_EXPLICIT:-0}" -eq 0 ] && [ "$ENDPOINT" = "qwen_local" ]; then
     CLAUDE_EFFORT_ARG="medium"
   fi
+  # Unsets stay before the first NAME=value. uutils env (0.10) stops parsing options at the
+  # first assignment, so a later -u is executed as the program (rc 126, `env: '-u'`).
+  # GNU env accepts the same order. Tokenless and lane-gateway are mutually exclusive.
+  # Gateway: this subshell is the launch shell. It swaps the bearer and drops endpoint
+  # tokens, then execs timeout so the recorded pid stays the timeout process (same
+  # signal-forward contract). Non-gateway keeps the direct timeout launch.
   _DR_PREV_BGPID="${!-}"
   trap '_acct_forward TERM' TERM
   trap '_acct_forward INT' INT
   trap '_acct_forward HUP' HUP
-  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} HOME="$CCSHIM_CWD" \
+  if [ "${_DR_LANE_BEFORE_TIMEOUT:-0}" = 1 ]; then
+    (
+      set +x
+      export ANTHROPIC_AUTH_TOKEN=lane
+      _dr_drop_endpoint_tokens
+      exec timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_LANE_GATEWAY_ENV[@]+"${_LOCAL_LANE_GATEWAY_ENV[@]}"} ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" \
+        CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+        bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
+        _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}"
+    ) > "$RAW_LOG" 2>&1 &
+  else
+    timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_LANE_GATEWAY_ENV[@]+"${_LOCAL_LANE_GATEWAY_ENV[@]}"} ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" \
       CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
       _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>&1 &
+  fi
   # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script reaches timeout and the claude child (BL-0420); see _acct_forward.
   _ACCT_CHILD=$!
   export -n ANTHROPIC_AUTH_TOKEN 2>/dev/null || true

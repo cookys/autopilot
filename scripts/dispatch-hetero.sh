@@ -87,7 +87,8 @@
 #                                              #   plus an x-lane line after them (AUTOPILOT_LANE first; when it
 #                                              #   is unset, a `Lane: <slug>` line in the --prompt-file brief's
 #                                              #   header block — the lines before the first blank one; then the
-#                                              #   seat name; then autopilot when none of those is set). A lane
+#                                              #   seat name; then the account name (id -un) when none of those
+#                                              #   is set). A lane
 #                                              #   that is empty, "." or
 #                                              #   "..", or that contains "/" or any character outside
 #                                              #   [A-Za-z0-9._-] (including CR or LF) is refused (exit 2).
@@ -6215,8 +6216,33 @@ sandbox_setup() {
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}" -gt 0 ]; then
     SANDBOX_ARGV+=("${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}")
   else
-    [ -d "${HOME:-/nonexistent}/.claude" ] && SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$HOME/.claude")
-    [ -f "${HOME:-/nonexistent}/.claude.json" ] && SANDBOX_ARGV+=(--ro-bind /dev/null "$HOME/.claude.json")
+    # Claude-home masks (Fleet-Task 01MAMFMJ6FAQAPX0EK9VZ8AKZS): each mask is added
+    # only when the host path EXISTS after symlink resolution. Under the read-only
+    # root bind bwrap cannot create a missing mount point, and it refuses a symlinked
+    # destination ("Can't bind mount ... No such file or directory", the
+    # agy_bind_target lesson), so a home whose ~/.claude is absent or a symlink used
+    # to abort the whole dispatch at worker start. A missing or dangling-symlink path
+    # gets NO mask (there is nothing readable to hide); a live symlink is masked at
+    # its resolved target, which keeps the mask effective without mounting onto the
+    # link itself. The user's directory is never created and every other mount is
+    # unchanged. Paths are fully resolved so the mount destination is never a symlink.
+    local _ap_mask_src _ap_mask_real
+    for _ap_mask_src in .claude .claude.json; do
+      _ap_mask_real=""
+      if [ -n "${HOME:-}" ]; then
+        _ap_mask_real="$(readlink -m -- "$HOME/$_ap_mask_src" 2>/dev/null || true)"
+        # -d / -f on the RESOLVED path: a dangling link or an absent path skips its
+        # mask; a directory (resp. file) target masks exactly as before.
+        case "$_ap_mask_src" in
+          .claude)      [ -n "$_ap_mask_real" ] && [ -d "$_ap_mask_real" ] || _ap_mask_real="" ;;
+          .claude.json) [ -n "$_ap_mask_real" ] && [ -f "$_ap_mask_real" ] || _ap_mask_real="" ;;
+        esac
+      fi
+      case "$_ap_mask_src" in
+        .claude)      [ -n "$_ap_mask_real" ] && SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$_ap_mask_real") ;;
+        .claude.json) [ -n "$_ap_mask_real" ] && SANDBOX_ARGV+=(--ro-bind /dev/null "$_ap_mask_real") ;;
+      esac
+    done
   fi
   # sandbox-hide-creds
   # Hide endpoint credential dir (endpoints.env location), user ~/.ssh, and lane token dir

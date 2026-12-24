@@ -929,13 +929,22 @@ fi
 # never point at the session's socket directory. The caller's TMUX_TMPDIR is saved FIRST into
 # the private _AP_HOST_TMUX_TMPDIR: the top-level unset below must not lose it, because
 # sandbox_setup (in the inline path and in the detached child, via the state file) masks
-# ${_AP_HOST_TMUX_TMPDIR}/tmux-<uid> on top of the host /tmp when that dir exists. Then unset
+# ${_AP_HOST_TMUX_TMPDIR}/tmux-<uid> on top of the host /tmp when that dir exists. The fleet
+# seat publishes the real socket as FLEET_TMUX (`<socket>,<pid>,<session>`), the original
+# TMUX_TMPDIR as FLEET_TMUX_TMPDIR, and FLEET_TMUX_SANDBOX; those three are saved the same
+# way so the detached child can still cover the real socket after the unset. Then unset
 # (before any child, sandbox argv or detached state is built) so no worker, bwrap sandbox or
-# re-exec inherits them. The three are also absent from WORKER_ENV_ALLOWLIST_* (the allowlist
-# is explicit, so they cannot ride back in) and bwrap gets --unsetenv for all three (belt for
-# the nonclaude-home-deny prefix path, which does not go through the allowlist).
+# re-exec inherits them. They are also absent from WORKER_ENV_ALLOWLIST_* (the allowlist
+# is explicit, so they cannot ride back in) and bwrap gets --unsetenv for them (belt for
+# the nonclaude-home-deny prefix path, which does not go through the allowlist). Fleet
+# --unsetenv and socket covers are added only when a saved value is non-empty, so an
+# environment with none of the three set keeps today's sandbox argv byte for byte.
 _AP_HOST_TMUX_TMPDIR="${TMUX_TMPDIR:-}"
+_AP_HOST_FLEET_TMUX="${FLEET_TMUX:-}"
+_AP_HOST_FLEET_TMUX_TMPDIR="${FLEET_TMUX_TMPDIR:-}"
+_AP_HOST_FLEET_TMUX_SANDBOX="${FLEET_TMUX_SANDBOX:-}"
 unset TMUX TMUX_PANE TMUX_TMPDIR
+unset FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
 
 # Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF: the local-busy chain markers are for THIS process
 # only. Snapshot them into shell variables and drop the env copies here — before any child,
@@ -6185,6 +6194,12 @@ sandbox_setup() {
   if [ -n "${TMUX_TMPDIR:-}" ]; then
     SANDBOX_ARGV+=(--tmpfs "$TMUX_TMPDIR")
   fi
+  # Fleet socket covers (parent of FLEET_TMUX, then FLEET_TMUX_TMPDIR/tmux-<uid>).
+  # declare -F: an extracted sandbox_setup (tests) has not sourced the deny lib.
+  # Absent helper or empty saved values add no argv, so the unset case stays identical.
+  if declare -F ap_fleet_tmux_mask_into >/dev/null 2>&1; then
+    ap_fleet_tmux_mask_into SANDBOX_ARGV
+  fi
   if [ "${FLEET_READONLY:-0}" -eq 1 ]; then
     local fleet_bin
     fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
@@ -6339,6 +6354,9 @@ sandbox_setup() {
   # sandbox_setup is only reached with them unset, but the deny-prefix path (and any future
   # env carrier) must not resurrect TMUX / TMUX_PANE / TMUX_TMPDIR inside the sandbox.
   SANDBOX_ARGV+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)
+  if declare -F ap_fleet_tmux_unsetenv_into >/dev/null 2>&1; then
+    ap_fleet_tmux_unsetenv_into SANDBOX_ARGV
+  fi
   # depth0-H (a): the PATH the sandboxed worker actually runs with. The effective PATH is
   # the FLEET_READONLY broker bin (when present) over the inherited PATH; it is INSTALLED
   # into the sandbox with --setenv PATH so the worker and sandbox_gate_bins_json (in emit)
@@ -11306,6 +11324,12 @@ cnative_bwrap_setup() {
   [ -d "$_ap_tmux_uid_dir" ] && tmux_args+=(--tmpfs "$_ap_tmux_uid_dir")
   if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
     tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
+  fi
+  if declare -F ap_fleet_tmux_mask_into >/dev/null 2>&1; then
+    ap_fleet_tmux_mask_into tmux_args
+  fi
+  if declare -F ap_fleet_tmux_unsetenv_into >/dev/null 2>&1; then
+    ap_fleet_tmux_unsetenv_into tmux_args
   fi
   CNATIVE_BWRAP_ARGV=(
     "$bwrap_bin"
@@ -17526,8 +17550,9 @@ grok_boundary_drop() { # 停掉精簡，刪掉這一輪的紀錄與附檔
 # secrets (unrelated AUTOPILOT_ENDPOINT_*_TOKEN, CLAUDE_CODE_MESSAGING_TOKEN, SECRET_*, cloud
 # keys, etc.) never leak into the worker process. Only the variables listed here — plus the
 # rail-constructed session/git-boundary assignments added in worker_env_build — reach the child.
-# TMUX / TMUX_PANE / TMUX_TMPDIR are never in any allowlist (and are unset near the top of
-# this script), so a worker never looks like it runs inside a tmux session.
+# TMUX / TMUX_PANE / TMUX_TMPDIR and FLEET_TMUX / FLEET_TMUX_TMPDIR / FLEET_TMUX_SANDBOX
+# are never in any allowlist (and are unset near the top of this script), so a worker
+# never looks like it runs inside a tmux session and never receives the real socket path.
 #
 # Base allowlist (forwarded from caller env only when set and non-empty, for every runner):
 #   PATH                    — executable lookup for the runner binary and worker tools
@@ -17768,6 +17793,7 @@ worker_env_build() {
     # this script and absent from every allowlist, but a worker must never look like it
     # runs inside tmux, so a stray entry is dropped here too.
     case "$_var" in TMUX|TMUX_PANE|TMUX_TMPDIR) continue ;; esac
+    case "$_var" in FLEET_TMUX|FLEET_TMUX_TMPDIR|FLEET_TMUX_SANDBOX) continue ;; esac
     _val="${!_var-}"
     if [ -n "$_val" ]; then
       WORKER_ENV_ARGS+=("${_var}=${_val}")
@@ -18033,7 +18059,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
   # Empty when nothing was attached, so this exec line stays byte-identical.
   _kl_codex_web=""
   [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && _kl_codex_web=' -c "web_search=\"disabled\""'
-  run_worker bash -c 'cd "$1" && exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
+  run_worker bash -c 'cd "$1" && exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u FLEET_TMUX -u FLEET_TMUX_TMPDIR -u FLEET_TMUX_SANDBOX -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
       "$5" exec --ignore-user-config --model "$2" \
       ${8+"$8"} ${9+"$9"} \
       --dangerously-bypass-hook-trust \
@@ -18049,7 +18075,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
         MODEL_SUBSTITUTED_JSON="$(node -e 'process.stdout.write(JSON.stringify({from:process.argv[1],to:process.argv[2]}))' "$MODEL" "$_codex_sub" 2>/dev/null || true)"
         printf 'dispatch-hetero: codex model %s unsupported; retrying once with same-tier substitute %s\n' "$MODEL" "$_codex_sub" >&2
         MODEL="$_codex_sub"
-        run_worker bash -c 'cd "$1" && exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
+        run_worker bash -c 'cd "$1" && exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u FLEET_TMUX -u FLEET_TMUX_TMPDIR -u FLEET_TMUX_SANDBOX -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
             "$5" exec --ignore-user-config --model "$2" \
             ${8+"$8"} ${9+"$9"} \
             --dangerously-bypass-hook-trust \
@@ -18366,7 +18392,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         _ccshim_env_probe="${ANTHROPIC_BASE_URL:+1}"
         [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && [ "$_ccshim_env_probe" = "1" ] || { printf "%s\n" "cc-shim 拒絕啟動：mount 隔離前綴不會保留環境變數，端點環境變數（ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN）將被清空" >&2; exit 2; }
         # ccshim-env-load-end
-        '"$CCSHIM_EXAM_BRIDGE_SNIPPET"'exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
+        '"$CCSHIM_EXAM_BRIDGE_SNIPPET"'exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u FLEET_TMUX -u FLEET_TMUX_TMPDIR -u FLEET_TMUX_SANDBOX -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
         --strict-mcp-config --dangerously-skip-permissions --disallowedTools '"$_kl_cc_deny"' \
         ${5:+--effort "$5"} ${7:+--settings "$7"} ${14:+--autocompact "${14}"} --output-format json "${@:15}" < "$3" >"$6"' \
         _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_ARG" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ "${SANDBOX_ROOT:-host}" != "exam" ] && printf 1)" "${SCRATCH_HOME:-${EXAM_SEAL_HOME:-$HOME}}" "$_ccshim_config" "$([ "${SANDBOX_ROOT:-host}" != "exam" ] && printf '%s' "$CCSHIM_TOKENLESS")" "$CCSHIM_AUTOCOMPACT" ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"}
@@ -21653,6 +21679,11 @@ dispatch_detached_run() {
     # _AP_HOST_TMUX_TMPDIR: the caller's TMUX_TMPDIR saved before the top-level unset; the
     # detached child's sandbox_setup masks its tmux-<uid> dir on top of the read-only host /tmp.
     declare -p _AP_HOST_TMUX_TMPDIR 2>/dev/null || true
+    # Saved fleet socket path / tmpdir / sandbox flag: the detached child masks the real
+    # socket from these, because the top-level unset has already dropped the env copies.
+    declare -p _AP_HOST_FLEET_TMUX 2>/dev/null || true
+    declare -p _AP_HOST_FLEET_TMUX_TMPDIR 2>/dev/null || true
+    declare -p _AP_HOST_FLEET_TMUX_SANDBOX 2>/dev/null || true
     # SANDBOX_ROOT_EXAM_EXPLICIT crosses with the root: the closeout seal-error
     # overwrite is "always for an explicitly requested exam, only when nothing
     # was committed for the daily default" and the detached child owns that
@@ -21723,7 +21754,7 @@ dispatch_detached_run() {
     declare -p WT_REGISTRY_ACTIVE WT_REG_CLI WT_REG_ID WT_REG_REV WT_REG_GEN WT_REG_CREATE_OK WT_REG_ACTIVATE_OK WT_REG_ACTIVATE_PID WT_REG_CREATE_ERROR 2>/dev/null || true
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
-    declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
+    declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs ap_fleet_tmux_mask_into ap_fleet_tmux_unsetenv_into 2>/dev/null || true
     declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
     declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the

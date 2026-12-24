@@ -343,15 +343,272 @@ assert_contains "$(cat "$DENY_LIB")" \
   'NONCLAUDE_HOME_DENY_BWRAP_ARGS+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)' \
   "nonclaude-home-deny bwrap argv carries the unsetenv trio"
 
+# --- Fleet socket vars (FLEET_TMUX / FLEET_TMUX_TMPDIR / FLEET_TMUX_SANDBOX) ---
+# Same gate as the trio above. No real tmux is started. Every case unsets the
+# session vars and the three fleet vars before it sets only what that case needs.
+unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
+assert_contains "$(cat "$SCRIPT")" 'unset FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX' \
+  "top-level unset also drops the three fleet tmux variables"
+assert_contains "$(cat "$SCRIPT")" 'declare -p _AP_HOST_FLEET_TMUX' \
+  "saved FLEET_TMUX crosses the detach boundary via declare -p"
+assert_contains "$(cat "$ENV_FNS")" 'FLEET_TMUX|FLEET_TMUX_TMPDIR|FLEET_TMUX_SANDBOX) continue' \
+  "worker_env_build drops a stray fleet tmux allowlist entry"
+FLEET_ENV_OUT="$(
+  (
+    unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
+    export PATH="${PATH:-/usr/bin}" FLEET_TMUX="/tmp/not-a-socket,1,0" FLEET_TMUX_TMPDIR="/tmp" FLEET_TMUX_SANDBOX=1
+    . "$ENV_FNS"
+    WORKER_ENV_ALLOWLIST_BASE=(PATH FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX)
+    worker_env_build
+    printf '%s\n' "${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"}"
+  )
+)"
+assert_not_contains "$FLEET_ENV_OUT" "FLEET_TMUX=" "worker_env_build drops FLEET_TMUX"
+assert_not_contains "$FLEET_ENV_OUT" "FLEET_TMUX_TMPDIR=" "worker_env_build drops FLEET_TMUX_TMPDIR"
+assert_not_contains "$FLEET_ENV_OUT" "FLEET_TMUX_SANDBOX=" "worker_env_build drops FLEET_TMUX_SANDBOX"
+assert_contains "$FLEET_ENV_OUT" "PATH=" "worker_env_build still forwards PATH beside the fleet skip"
+
+# Helpers live in the deny lib. sandbox_setup calls them only when declare -F sees them,
+# so sourcing the lib here is what a real dispatch does after the top-level unset.
+argv_fleet() { # argv_fleet <out>  — caller exports _AP_HOST_FLEET_* / TMUX_TMPDIR first
+  local out="$1"
+  (
+    unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
+    export HOME="$FAKE_HOME" WT="$WT_DIR" RUNNER_RESOLVED=1 IS_CCSHIM=1
+    # shellcheck source=/dev/null
+    . "$DENY_LIB"
+    . "$FNS"
+    sandbox_setup || exit 9
+    printf '%s\n' "${SANDBOX_ARGV[@]}"
+    rm -rf "$SANDBOX_TMP"
+  ) > "$out"
+}
+
+# None of the three set: sandbox argv is byte-identical to a copy with the fleet hooks removed.
+ARGV_BARE="$TEST_TMP/argv-fleet-bare.txt"
+argv_fleet "$ARGV_BARE" || fail "sandbox_setup (no fleet vars) failed"
+MUT_BARE="$TEST_TMP/mut-fleet-hooks"
+rm -rf "$MUT_BARE"
+mkdir -p "$MUT_BARE"
+# Drop only the two declare -F hooks inside sandbox_setup. The rest of the argv stays.
+awk '
+  /declare -F ap_fleet_tmux_mask_into/ { skip=1 }
+  /declare -F ap_fleet_tmux_unsetenv_into/ { skip=1 }
+  skip && /^  fi$/ { skip=0; next }
+  skip { next }
+  { print }
+' "$SCRIPT" > "$MUT_BARE/dispatch-hetero.sh"
+grep -q 'ap_fleet_tmux_mask_into SANDBOX_ARGV' "$MUT_BARE/dispatch-hetero.sh" && fail "bare mutant still calls the fleet mask helper"
+FNS_BARE="$TEST_TMP/notmux-fns-bare.sh"
+: > "$FNS_BARE"
+for f in current_runner_name sandbox_setup; do
+  awk -v f="$f" '$0 == f "() {" {p=1} p {print} p && $0 == "}" {exit}' "$MUT_BARE/dispatch-hetero.sh" >> "$FNS_BARE"
+done
+ARGV_BARE_MUT="$TEST_TMP/argv-fleet-bare-mut.txt"
+(
+  unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
+  export HOME="$FAKE_HOME" WT="$WT_DIR" RUNNER_RESOLVED=1 IS_CCSHIM=1
+  . "$FNS_BARE"
+  sandbox_setup || exit 9
+  printf '%s\n' "${SANDBOX_ARGV[@]}"
+  rm -rf "$SANDBOX_TMP"
+) > "$ARGV_BARE_MUT" || fail "sandbox_setup (fleet hooks removed) failed"
+# mktemp gives each sandbox_setup its own scratch dir; that path is the only
+# expected difference. Compare everything else byte for byte.
+normalize_argv() { sed -E "s#$TEST_TMP/[^ ]*sandbox[^ ]*#SANDBOX#g; s#/fast/seats-twgame/seat-tmp/[^ ]*sandbox[^ ]*#SANDBOX#g" "$1"; }
+normalize_argv "$ARGV_BARE" > "$ARGV_BARE.norm"
+normalize_argv "$ARGV_BARE_MUT" > "$ARGV_BARE_MUT.norm"
+if cmp -s "$ARGV_BARE.norm" "$ARGV_BARE_MUT.norm"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "unset fleet vars must leave SANDBOX_ARGV byte-identical to the pre-fleet hooks"
+fi
+
+# Foreground cc-shim: all three set. Socket dir is named tmux-<uid>, so the whole dir is covered.
+# Short paths: an AF_UNIX name must fit in sockaddr_un (108 bytes).
+FLEET_SHORT="/tmp/apft-$$"
+rm -rf "$FLEET_SHORT"
+FLEET_UID_PARENT="$FLEET_SHORT/tmux-$UID_NUM"
+mkdir -p "$FLEET_UID_PARENT"
+FLEET_SOCK="$FLEET_UID_PARENT/s.sock"
+python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$FLEET_SOCK"
+FLEET_TTD="$FLEET_SHORT/ttd"
+mkdir -p "$FLEET_TTD/tmux-$UID_NUM"
+printf 'keep\n' > "$FLEET_TTD/tmux-$UID_NUM/sibling"
+ARGV_FG="$TEST_TMP/argv-fleet-fg.txt"
+(
+  unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
+  export HOME="$FAKE_HOME" WT="$WT_DIR" RUNNER_RESOLVED=1 IS_CCSHIM=1
+  export _AP_HOST_FLEET_TMUX="$FLEET_SOCK,9,sess" _AP_HOST_FLEET_TMUX_TMPDIR="$FLEET_TTD" _AP_HOST_FLEET_TMUX_SANDBOX=1
+  . "$DENY_LIB"
+  . "$FNS"
+  sandbox_setup || exit 9
+  printf '%s\n' "${SANDBOX_ARGV[@]}"
+  rm -rf "$SANDBOX_TMP"
+) > "$ARGV_FG" || fail "sandbox_setup (foreground fleet) failed"
+ARGV_FG_TEXT="$(paste -sd' ' "$ARGV_FG")"
+assert_contains "$ARGV_FG_TEXT" "--unsetenv FLEET_TMUX --unsetenv FLEET_TMUX_TMPDIR --unsetenv FLEET_TMUX_SANDBOX" \
+  "foreground cc-shim argv unsets the three fleet variables"
+assert_contains "$ARGV_FG_TEXT" "--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR" \
+  "foreground cc-shim argv still unsets TMUX"
+assert_contains "$ARGV_FG_TEXT" "--tmpfs $FLEET_UID_PARENT" \
+  "foreground cc-shim covers the tmux-<uid> parent of FLEET_TMUX"
+assert_contains "$ARGV_FG_TEXT" "--tmpfs $FLEET_TTD/tmux-$UID_NUM" \
+  "foreground cc-shim covers FLEET_TMUX_TMPDIR/tmux-<uid>"
+
+# Background: the saved values arrive only through declare -p, as in the detached child.
+ARGV_BG="$TEST_TMP/argv-fleet-bg.txt"
+FLEET_STATE="$(
+  _AP_HOST_FLEET_TMUX="$FLEET_SOCK,9,sess"
+  _AP_HOST_FLEET_TMUX_TMPDIR="$FLEET_TTD"
+  _AP_HOST_FLEET_TMUX_SANDBOX=1
+  declare -p _AP_HOST_FLEET_TMUX _AP_HOST_FLEET_TMUX_TMPDIR _AP_HOST_FLEET_TMUX_SANDBOX
+)"
+(
+  unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
+  unset _AP_HOST_FLEET_TMUX _AP_HOST_FLEET_TMUX_TMPDIR _AP_HOST_FLEET_TMUX_SANDBOX
+  export HOME="$FAKE_HOME" WT="$WT_DIR" RUNNER_RESOLVED=1 IS_CCSHIM=1
+  eval "$FLEET_STATE"
+  . "$DENY_LIB"
+  . "$FNS"
+  sandbox_setup || exit 9
+  printf '%s\n' "${SANDBOX_ARGV[@]}"
+  rm -rf "$SANDBOX_TMP"
+) > "$ARGV_BG" || fail "sandbox_setup (background declare -p) failed"
+normalize_argv "$ARGV_FG" > "$ARGV_FG.norm"
+normalize_argv "$ARGV_BG" > "$ARGV_BG.norm"
+if cmp -s "$ARGV_FG.norm" "$ARGV_BG.norm"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "background child argv differs from the foreground fleet argv"
+fi
+
+# Ordinary directory: only the socket file is covered. A sibling stays out of the argv.
+PLAIN_DIR="$FLEET_SHORT/x"
+mkdir -p "$PLAIN_DIR"
+PLAIN_SOCK="$PLAIN_DIR/s.sock"
+python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$PLAIN_SOCK"
+printf 'sibling\n' > "$PLAIN_DIR/other"
+ARGV_PLAIN="$TEST_TMP/argv-fleet-plain.txt"
+(
+  unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
+  export HOME="$FAKE_HOME" WT="$WT_DIR" RUNNER_RESOLVED=1 IS_CCSHIM=1
+  export _AP_HOST_FLEET_TMUX="$PLAIN_SOCK,1,0" _AP_HOST_FLEET_TMUX_TMPDIR="" _AP_HOST_FLEET_TMUX_SANDBOX=""
+  . "$DENY_LIB"
+  . "$FNS"
+  sandbox_setup || exit 9
+  printf '%s\n' "${SANDBOX_ARGV[@]}"
+  rm -rf "$SANDBOX_TMP"
+) > "$ARGV_PLAIN" || fail "sandbox_setup (plain socket dir) failed"
+ARGV_PLAIN_TEXT="$(paste -sd' ' "$ARGV_PLAIN")"
+assert_contains "$ARGV_PLAIN_TEXT" "--ro-bind /dev/null $PLAIN_SOCK" \
+  "plain parent covers only the socket file"
+assert_not_contains "$ARGV_PLAIN_TEXT" "--tmpfs $PLAIN_DIR" \
+  "plain parent is not covered as a directory"
+assert_not_contains "$ARGV_PLAIN_TEXT" "$PLAIN_DIR/other" \
+  "sibling file is not a mount target"
+# Relative socket path is ignored.
+ARGV_REL="$TEST_TMP/argv-fleet-rel.txt"
+(
+  unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
+  export HOME="$FAKE_HOME" WT="$WT_DIR" RUNNER_RESOLVED=1 IS_CCSHIM=1
+  export _AP_HOST_FLEET_TMUX="rel.sock,1,0" _AP_HOST_FLEET_TMUX_TMPDIR="rel-ttd" _AP_HOST_FLEET_TMUX_SANDBOX=1
+  . "$DENY_LIB"
+  . "$FNS"
+  sandbox_setup || exit 9
+  printf '%s\n' "${SANDBOX_ARGV[@]}"
+  rm -rf "$SANDBOX_TMP"
+) > "$ARGV_REL" || fail "sandbox_setup (relative fleet paths) failed"
+assert_not_contains "$(paste -sd' ' "$ARGV_REL")" "rel.sock" "relative FLEET_TMUX is ignored"
+assert_not_contains "$(paste -sd' ' "$ARGV_REL")" "rel-ttd" "relative FLEET_TMUX_TMPDIR is ignored"
+assert_contains "$(paste -sd' ' "$ARGV_REL")" "--unsetenv FLEET_TMUX" \
+  "relative paths still unset the fleet variables"
+
+# Non-Claude engine: the deny prefix (agy branch) covers the same socket and unsets the three.
+ARGV_AGY="$TEST_TMP/argv-fleet-agy.txt"
+(
+  unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
+  export HOME="$FAKE_HOME"
+  export _AP_HOST_FLEET_TMUX="$FLEET_SOCK,9,sess" _AP_HOST_FLEET_TMUX_TMPDIR="$FLEET_TTD" _AP_HOST_FLEET_TMUX_SANDBOX=1
+  . "$DENY_LIB"
+  NONCLAUDE_HOME_DENY_ACTIVE=1
+  NONCLAUDE_HOME_DENY_BWRAP_BIN="$(command -v bwrap || echo /usr/bin/bwrap)"
+  NONCLAUDE_HOME_DENY_BWRAP_ARGS=(--unsetenv CLAUDE_CONFIG_DIR)
+  ap_fleet_tmux_unsetenv_into NONCLAUDE_HOME_DENY_BWRAP_ARGS
+  NONCLAUDE_HOME_DENY_RUNNER=agy
+  nonclaude_home_deny_build_prefix
+  printf '%s\n' "${NONCLAUDE_HOME_DENY_PREFIX[@]}"
+) > "$ARGV_AGY" || fail "agy deny prefix (fleet) failed"
+ARGV_AGY_TEXT="$(paste -sd' ' "$ARGV_AGY")"
+assert_contains "$ARGV_AGY_TEXT" "--tmpfs $FLEET_UID_PARENT" "non-Claude prefix covers the fleet socket dir"
+assert_contains "$ARGV_AGY_TEXT" "--tmpfs $FLEET_TTD/tmux-$UID_NUM" "non-Claude prefix covers FLEET_TMUX_TMPDIR"
+assert_contains "$ARGV_AGY_TEXT" "--unsetenv FLEET_TMUX --unsetenv FLEET_TMUX_TMPDIR --unsetenv FLEET_TMUX_SANDBOX" \
+  "non-Claude prefix unsets the three fleet variables"
+# Same prefix with the three unset adds no fleet mount and no fleet --unsetenv.
+ARGV_AGY_BARE="$TEST_TMP/argv-fleet-agy-bare.txt"
+(
+  unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
+  unset _AP_HOST_FLEET_TMUX _AP_HOST_FLEET_TMUX_TMPDIR _AP_HOST_FLEET_TMUX_SANDBOX
+  export HOME="$FAKE_HOME"
+  . "$DENY_LIB"
+  NONCLAUDE_HOME_DENY_ACTIVE=1
+  NONCLAUDE_HOME_DENY_BWRAP_BIN="$(command -v bwrap || echo /usr/bin/bwrap)"
+  NONCLAUDE_HOME_DENY_BWRAP_ARGS=(--unsetenv CLAUDE_CONFIG_DIR)
+  ap_fleet_tmux_unsetenv_into NONCLAUDE_HOME_DENY_BWRAP_ARGS
+  NONCLAUDE_HOME_DENY_RUNNER=agy
+  nonclaude_home_deny_build_prefix
+  printf '%s\n' "${NONCLAUDE_HOME_DENY_PREFIX[@]}"
+) > "$ARGV_AGY_BARE" || fail "agy deny prefix (no fleet) failed"
+assert_not_contains "$(paste -sd' ' "$ARGV_AGY_BARE")" "FLEET_TMUX" \
+  "non-Claude prefix with the three unset does not mention FLEET_TMUX"
+
+# Negative: drop the fleet --unsetenv hook. The foreground assertion goes red.
+MUT_FU="$TEST_TMP/mut-fleet-unset"
+rm -rf "$MUT_FU"
+mkdir -p "$MUT_FU"
+awk '
+  /declare -F ap_fleet_tmux_unsetenv_into/ { skip=1 }
+  skip && /^  fi$/ { skip=0; next }
+  skip { next }
+  { print }
+' "$SCRIPT" > "$MUT_FU/dispatch-hetero.sh"
+grep -q 'ap_fleet_tmux_unsetenv_into SANDBOX_ARGV' "$MUT_FU/dispatch-hetero.sh" \
+  && fail "fleet-unset mutant still calls ap_fleet_tmux_unsetenv_into"
+FNS_FU="$TEST_TMP/notmux-fns-fleet-unset.sh"
+: > "$FNS_FU"
+for f in current_runner_name sandbox_setup; do
+  awk -v f="$f" '$0 == f "() {" {p=1} p {print} p && $0 == "}" {exit}' "$MUT_FU/dispatch-hetero.sh" >> "$FNS_FU"
+done
+ARGV_FU="$TEST_TMP/argv-fleet-unset-mut.txt"
+(
+  unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
+  export HOME="$FAKE_HOME" WT="$WT_DIR" RUNNER_RESOLVED=1 IS_CCSHIM=1
+  export _AP_HOST_FLEET_TMUX="$FLEET_SOCK,9,sess" _AP_HOST_FLEET_TMUX_TMPDIR="$FLEET_TTD" _AP_HOST_FLEET_TMUX_SANDBOX=1
+  . "$DENY_LIB"
+  . "$FNS_FU"
+  sandbox_setup || exit 9
+  printf '%s\n' "${SANDBOX_ARGV[@]}"
+  rm -rf "$SANDBOX_TMP"
+) > "$ARGV_FU" || fail "mutant (no fleet unsetenv) sandbox_setup failed"
+if printf '%s' "$(paste -sd' ' "$ARGV_FU")" | grep -q -- '--unsetenv FLEET_TMUX'; then
+  fail "mutant (no fleet unsetenv) still unsets FLEET_TMUX; the negative control is blind"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
+
 # --- Part 2: behavioral (real bwrap). Skip with reason when bwrap is missing or
 # user namespaces are impossible; Part 1 above already ran.
 if ! command -v bwrap >/dev/null 2>&1; then
   echo "SKIP [dispatch-hetero-sandbox-notmux] bwrap not installed: behavioral cases (a)-(c) and mutant (d) are skipped, not passed"
+  echo "主機未跑：bwrap 不在，前景／背景／非 Claude／cc-shim 的沙箱內 env 與假 socket 連線未實跑"
+  rm -rf "${FLEET_SHORT:-}"
   finalize_test
   exit 0
 fi
 if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
   echo "SKIP [dispatch-hetero-sandbox-notmux] bwrap cannot create a namespace on this host: behavioral cases (a)-(c) and mutant (d) are skipped, not passed"
+  echo "主機未跑：bwrap 無法建 namespace，前景／背景／非 Claude／cc-shim 的沙箱內 env 與假 socket 連線未實跑"
+  rm -rf "${FLEET_SHORT:-}"
   finalize_test
   exit 0
 fi
@@ -492,5 +749,40 @@ SOCK_SEEN=1
 if bwrap --ro-bind / / --dev /dev --proc /proc -- \
     sh -c "ls -A -- '$OWN_DIR'" 2>/dev/null | grep -q '^sock$'; then SOCK_SEEN=0; fi
 assert_eq "$SOCK_SEEN" "0" "mutant (no tmpfs): unmasked argv lists the fake socket file (c control)"
+
+# Fleet live probes (this host can create a namespace). The child is started
+# with the fleet vars in the environment; --unsetenv must drop them, and the
+# socket mount must make the fake socket unreachable. No tmux binary is used.
+fleet_live() { # <label> <argv-file> <sock> <sibling-or-empty>
+  local label="$1" file="$2" sock="$3" sibling="${4:-}"
+  local -a args=()
+  mapfile -t args < "$file"
+  local out="" rc=0
+  if [ "${args[-1]:-}" = "--" ]; then
+    args+=(sh -c 'printf "FT=[%s]\nTT=[%s]\nTS=[%s]\nTM=[%s]\n" "${FLEET_TMUX-}" "${FLEET_TMUX_TMPDIR-}" "${FLEET_TMUX_SANDBOX-}" "${TMUX-}"; if [ -S "$1" ]; then echo SOCK_UP; else echo SOCK_DOWN; fi; if [ -n "$2" ]; then if [ -e "$2" ]; then echo SIB_OK; else echo SIB_GONE; fi; fi' _ "$sock" "$sibling")
+  else
+    args+=(-- sh -c 'printf "FT=[%s]\nTT=[%s]\nTS=[%s]\nTM=[%s]\n" "${FLEET_TMUX-}" "${FLEET_TMUX_TMPDIR-}" "${FLEET_TMUX_SANDBOX-}" "${TMUX-}"; if [ -S "$1" ]; then echo SOCK_UP; else echo SOCK_DOWN; fi; if [ -n "$2" ]; then if [ -e "$2" ]; then echo SIB_OK; else echo SIB_GONE; fi; fi' _ "$sock" "$sibling")
+  fi
+  out="$(env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR \
+    FLEET_TMUX="$sock,9,sess" FLEET_TMUX_TMPDIR="$FLEET_TTD" FLEET_TMUX_SANDBOX=1 TMUX="host-tmux" \
+    "${args[@]}" 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
+    echo "主機未跑：${label} 的 bwrap 沙箱沒有跑起來"
+    return 0
+  fi
+  assert_contains "$out" "FT=[]" "${label}: sandbox env has no FLEET_TMUX"
+  assert_contains "$out" "TT=[]" "${label}: sandbox env has no FLEET_TMUX_TMPDIR"
+  assert_contains "$out" "TS=[]" "${label}: sandbox env has no FLEET_TMUX_SANDBOX"
+  assert_contains "$out" "TM=[]" "${label}: sandbox env has no TMUX"
+  assert_contains "$out" "SOCK_DOWN" "${label}: fake socket is not reachable"
+  if [ -n "$sibling" ]; then
+    assert_contains "$out" "SIB_OK" "${label}: sibling file remains visible"
+  fi
+}
+fleet_live "foreground cc-shim" "$ARGV_FG" "$FLEET_SOCK" ""
+fleet_live "background cc-shim" "$ARGV_BG" "$FLEET_SOCK" ""
+fleet_live "non-Claude agy" "$ARGV_AGY" "$FLEET_SOCK" ""
+fleet_live "plain socket file" "$ARGV_PLAIN" "$PLAIN_SOCK" "$PLAIN_DIR/other"
+rm -rf "$FLEET_SHORT"
 
 finalize_test

@@ -1493,53 +1493,56 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
       return modelOffset
     }
     const hintRow = (detailW: number, hintText: string): Row => padRowTo([dimSeg(hintText)], detailW)
-    const scrollCol = (rows: Row[], detailW: number): Row[] => {
-      const vis = Math.max(1, midRoom - 1)
-      const hintFor = (above: number, below: number): string => [
-        above > 0 ? GLYPHS.structure.up + ' ' + t('shell.more_up', { n: above }) : '',
-        below > 0 ? GLYPHS.structure.behind + ' ' + t('shell.more_down', { n: below }) : '',
-      ].filter(Boolean).join('  ')
-      if (ctx.pendingScroll === undefined) {
-        const shown = Array.from({ length: vis }, (_, i) => padRowTo(rows[i] ?? [seg('')], detailW))
-        shown.push(hintRow(detailW, rows.length > vis ? t('shell.more_down', { n: rows.length - vis }) : ''))
-        return shown.slice(0, midRoom)
-      }
+    const hintFor = (above: number, below: number): string => [
+      above > 0 ? GLYPHS.structure.up + ' ' + t('shell.more_up', { n: above }) : '',
+      below > 0 ? GLYPHS.structure.behind + ' ' + t('shell.more_down', { n: below }) : '',
+    ].filter(Boolean).join('  ')
+    // A column that does not fit gives one row to the hint. The caret and the
+    // page step both count that shorter window, never the full body height.
+    const visOf = (overflow: boolean): number => overflow ? Math.max(1, midRoom - 1) : midRoom
+    const colMax = (rows: Row[], overflow: boolean): number => overflow ? Math.max(0, rows.length - visOf(true)) : 0
+    // One offset walks every column that does not fit. Each column stops at its
+    // own last row, so the longer one can still move after the shorter one has
+    // landed. fixedWindow would clamp the shared model to whichever column it
+    // saw last; the shorter column must not steal the longer one's remaining rows.
+    let shared = 0
+    if ((midOverflow || rightOverflow) && ctx.pendingScroll !== undefined) {
       const model = ctx.pendingScroll.detail
       keyed(model, c.id)
-      const win = fixedWindow(rows.length, vis, model)
+      let offset = model.offset
+      if (midOverflow) offset = pinOffset(midRows, visOf(true), offset)
+      if (rightOverflow) offset = pinOffset(rightRows, visOf(true), offset)
+      const sharedMax = Math.max(colMax(midRows, midOverflow), colMax(rightRows, rightOverflow))
+      model.max = sharedMax
+      model.room = visOf(true)
+      model.framed = sharedMax > 0
+      model.total = Math.max(midOverflow ? midRows.length : 0, rightOverflow ? rightRows.length : 0)
+      model.offset = Math.max(0, Math.min(offset, sharedMax))
+      shared = model.offset
+    } else if (ctx.pendingScroll === undefined && (midOverflow || rightOverflow)) {
+      shared = 0
+    }
+    const paintCol = (rows: Row[], detailW: number, overflow: boolean): Row[] => {
+      const vis = visOf(overflow)
+      const offset = overflow
+        ? Math.min(shared, colMax(rows, true))
+        : pinOffset(rows, midRoom, 0)
+      const count = overflow ? vis : midRoom
       const shown: Row[] = []
-      for (let i = 0; i < win.rows; i++) shown.push(padRowTo(rows[win.offset + i] ?? [seg('')], detailW))
-      shown.push(hintRow(detailW, hintFor(win.above, win.below)))
+      for (let i = 0; i < count; i++) shown.push(padRowTo(rows[offset + i] ?? [seg('')], detailW))
+      if (overflow) {
+        const above = offset
+        const below = Math.max(0, rows.length - offset - count)
+        const hintText = ctx.pendingScroll === undefined
+          ? (below > 0 ? t('shell.more_down', { n: below }) : '')
+          : hintFor(above, below)
+        shown.push(hintRow(detailW, hintText))
+      }
       while (shown.length < midRoom) shown.push(padRowTo([seg('')], detailW))
       return shown.slice(0, midRoom)
     }
-    const showCol = (rows: Row[], detailW: number, scroll: boolean): Row[] => {
-      if (!scroll) {
-        const offset = pinOffset(rows, midRoom, 0)
-        return Array.from({ length: midRoom }, (_, i) => padRowTo(rows[offset + i] ?? [seg('')], detailW))
-      }
-      if (nav.textMode && ctx.pendingScroll !== undefined) {
-        const model = ctx.pendingScroll.detail
-        model.offset = pinOffset(rows, midRoom, model.offset)
-      }
-      return scrollCol(rows, detailW)
-    }
-    const midShown = showCol(midRows, midW, midOverflow)
-    const rightShown = (() => {
-      if (!rightOverflow) return showCol(rightRows, rW, false)
-      if (!midOverflow) return showCol(rightRows, rW, true)
-      const vis = Math.max(1, midRoom - 1)
-      const offset = pinOffset(rightRows, vis, 0)
-      const shown = Array.from({ length: vis }, (_, i) => padRowTo(rightRows[offset + i] ?? [seg('')], rW))
-      const below = Math.max(0, rightRows.length - offset - vis)
-      const above = offset
-      const hintText = [
-        above > 0 ? GLYPHS.structure.up + ' ' + t('shell.more_up', { n: above }) : '',
-        below > 0 ? GLYPHS.structure.behind + ' ' + t('shell.more_down', { n: below }) : '',
-      ].filter(Boolean).join('  ')
-      shown.push(padRowTo([dimSeg(hintText)], rW))
-      return shown.slice(0, midRoom)
-    })()
+    const midShown = paintCol(midRows, midW, midOverflow)
+    const rightShown = paintCol(rightRows, rW, rightOverflow)
     const leftRowsOf = (item: DecideCard, idx: number, full: boolean): Row[] => {
       const isCur = idx === cursor
       const p = nav.picks[item.id]
@@ -1567,7 +1570,7 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
           ? (isCur
             ? [seg(CURSOR_MARK, { color: PALETTE.here }), seg(' ' + num + chunk, { here: true }), seg('  '), dimSeg(suffix)]
             : [seg('  ' + num + chunk, { press: 'card:' + idx }), seg('  '), dimSeg(suffix)])
-          : [seg(' '.repeat(prefixW) + chunk)]
+          : [seg(' '.repeat(prefixW) + chunk, isCur ? {} : { press: 'card:' + idx })]
         return padRowTo(row, lW)
       })
     }

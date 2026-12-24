@@ -88,15 +88,29 @@ test('panewidth1223: list widths 200/160/159/120/80 with 6 and 20 cards never ex
 })
 
 test('panewidth1223: a long title caps the left column at 45 and truncates with …', () => {
-  const cards = [mkLong(1), mk(2, 'Short'), mk(3, 'Also short')]
-  const { body } = decidePage.render(ctxOf({ cols: 200, cards }))
-  const leftW = sepAt(body) - 1
+  // Panel3c: a title wraps, three lines at most. The ellipsis is only the third
+  // line when the title still does not fit. The left column stays at most 45.
+  const fits = [mkLong(1), mk(2, 'Short'), mk(3, 'Also short')]
+  const fitBody = decidePage.render(ctxOf({ cols: 200, cards: fits })).body
+  const leftW = sepAt(fitBody) - 1
+  expect(leftW).toBeLessThanOrEqual(DECIDE_THREE_LEFT_MAX)
   expect(leftW).toBe(DECIDE_THREE_LEFT_MAX)
-  const row = body.map(text).find(l => l.startsWith('‣ 01'))!
-  expect(row).toContain('…')
-  // the marker follows the truncated title, not the column edge
-  expect(row.slice(row.indexOf('…') + 1)).toContain('○')
-  expect(displayWidth(row.slice(0, row.indexOf('│')))).toBe(leftW + 1)
+  const fitLines = fitBody.map(text)
+  const fitLeft = fitLines.filter(l => l.includes('│')).map(l => l.slice(0, l.indexOf('│')))
+  const titleRows = fitLeft.filter(l => l.includes('T'))
+  expect(titleRows.length).toBeGreaterThan(1)
+  expect(titleRows.length).toBeLessThanOrEqual(3)
+  expect(titleRows.some(l => l.includes('…'))).toBe(false)
+  for (const l of fitLines.filter(l => l.includes('│'))) expect(displayWidth(l.slice(0, l.indexOf('│')))).toBe(leftW + 1)
+  const question = 'W'.repeat(180)
+  const over = [{ ...mk(1, question.slice(0, 20) + '…'), question }, mk(2, 'Short'), mk(3, 'Also short')]
+  const overBody = decidePage.render(ctxOf({ cols: 200, cards: over })).body
+  expect(sepAt(overBody) - 1).toBeLessThanOrEqual(DECIDE_THREE_LEFT_MAX)
+  const overLeft = overBody.map(text).filter(l => l.includes('│')).map(l => l.slice(0, l.indexOf('│'))).filter(l => l.includes('W') || l.includes('…'))
+  expect(overLeft.length).toBe(3)
+  expect(overLeft[0]).not.toContain('…')
+  expect(overLeft[1]).not.toContain('…')
+  expect(overLeft[2]).toContain('…')
 })
 
 test('panewidth1223: markers sit two cells after the title, never padded to the edge', () => {

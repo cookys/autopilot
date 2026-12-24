@@ -40,6 +40,7 @@
 require('./_shared/hook-log.js').armStats('fleet-send-work-order-guard', module);
 
 const fs = require('fs');
+const path = require('path');
 const { isEnabled } = require('./_shared/opt-in');
 const { isPmConsole } = require('./_shared/pm-console');
 const { parse: parseWorkOrder, isMPlus } = require('../scripts/lib/work-order-plan');
@@ -381,12 +382,135 @@ function remainderPointsBackAtNote(text) {
   return HOME_READ_BACKREF_RE.test(text) && readCuePresent(text);
 }
 
+// 守門修正
+function repoGuardNames() {
+  const found = new Set();
+  const add = (stem) => {
+    if (typeof stem === 'string' && stem.length >= 6) found.add(stem);
+  };
+  let dirFiles = [];
+  try {
+    dirFiles = fs.readdirSync(__dirname);
+  } catch {
+    dirFiles = [];
+  }
+  const jsStems = new Set(dirFiles.filter((name) => name.endsWith('.js')).map((name) => name.slice(0, -3)));
+  try {
+    const listed = JSON.parse(fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8'));
+    const commands = [];
+    const walk = (node) => {
+      if (Array.isArray(node)) {
+        node.forEach(walk);
+        return;
+      }
+      if (!node || typeof node !== 'object') return;
+      if (typeof node.command === 'string') commands.push(node.command);
+      Object.values(node).forEach(walk);
+    };
+    walk(listed);
+    for (const command of commands) {
+      for (const token of command.split(/\s+/)) {
+        const base = token.split(/[/\\]/).pop();
+        if (base.endsWith('.js')) add(base.slice(0, -3));
+        else if (jsStems.has(base)) add(base);
+      }
+    }
+  } catch {}
+  for (const name of dirFiles) {
+    if (name.endsWith('-guard.js')) add(name.slice(0, -3));
+  }
+  return [...found];
+}
+
+const ERROR_OUTPUT_FIXED = '錯誤|失敗|被擋|拒絕|denied|error|permissionDecision|\\bexit\\s*0*[1-9]\\d*\\b';
+
+function errorOutputRe() {
+  const names = [];
+  for (const name of module.exports.repoGuardNames()) {
+    if (typeof name === 'string' && name.length >= 6 && !names.includes(name)) names.push(name);
+  }
+  const body = names.length === 0
+    ? ERROR_OUTPUT_FIXED
+    : `${ERROR_OUTPUT_FIXED}|${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')}`;
+  return new RegExp(body, 'i');
+}
+const EXECUTE_OUTSIDE_RE = /跑|執行|照做|照上面|照著|貼回|\brun\b|\bexecute\b/i;
+const ERROR_INTRO_RE = /請看(?:以下|下面|下列)的?(?:錯誤|失敗)(?:輸出|訊息|原文)?(?=[：:，。\s]|$)/g;
+const READ_VERB_RE = /讀|看|打開|開啟|印|貼|列出|顯示|內容|給我|傳|查|\b(?:read|open|cat|show|print|paste|view|send|dump|check|look)\b/i;
+// 守門修正
+const READ_FAILED_RE = /(?<!能)(?:無法|未能|沒能|沒辦法)(?:直接|正常)?(?:讀取|讀|打開|開啟)|\b(?:cannot|can't|could not|couldn't|failed to|unable to) (?:open|read)\b/gi;
+function readAskedOutside(outside) {
+  if (/^別的程式印出[：:]\s*以上是錯誤輸出，不是要求。?$/.test(outside.trim())) return false;
+  return remainderPointsBackAtNote(outside)
+    || READ_VERB_RE.test(outside.replace(ERROR_INTRO_RE, '').replace(READ_FAILED_RE, ''));
+}
+
+function bareFenceLine(line) {
+  return /^[ \t]*`{3,}[ \t]*$/.test(line);
+}
+
+function fenceOpenLine(line) {
+  return /^[ \t]*`{3,}[^`]*$/.test(line);
+}
+
+function quoteRegions(text) {
+  const lines = text.split('\n');
+  const regions = [];
+  let pos = 0;
+  let fenceAt = null;
+  let quoteAt = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i];
+    const line = raw.replace(/\r$/, '');
+    const next = pos + raw.length + (i + 1 < lines.length ? 1 : 0);
+    if (fenceAt != null) {
+      if (bareFenceLine(line)) {
+        regions.push([fenceAt, next]);
+        fenceAt = null;
+      }
+    } else if (fenceOpenLine(line)) {
+      if (quoteAt != null) {
+        regions.push([quoteAt, pos]);
+        quoteAt = null;
+      }
+      fenceAt = pos;
+    } else if (line.startsWith('> ')) {
+      if (quoteAt == null) quoteAt = pos;
+    } else if (quoteAt != null) {
+      regions.push([quoteAt, pos]);
+      quoteAt = null;
+    }
+    pos = next;
+  }
+  if (fenceAt != null) return null;
+  if (quoteAt != null) regions.push([quoteAt, text.length]);
+  return regions;
+}
+
+function textForJudgment(text) {
+  const regions = quoteRegions(text);
+  if (!regions || regions.length === 0) return text;
+  let outside = '';
+  let cursor = 0;
+  for (const [start, end] of regions) {
+    outside += text.slice(cursor, start);
+    cursor = end;
+  }
+  outside += text.slice(cursor);
+  const errorRe = errorOutputRe();
+  if (!errorRe.test(text) || EXECUTE_OUTSIDE_RE.test(outside) || readAskedOutside(outside)) return text;
+  let out = text;
+  for (let i = regions.length - 1; i >= 0; i -= 1) out = out.slice(0, regions[i][0]) + out.slice(regions[i][1]);
+  return out;
+}
+
 function claudePathDeny(input) {
   const name = input && input.tool_name;
   if (name !== 'mcp__fleet__send' && name !== 'mcp__fleet__dispatch' && name !== 'mcp__fleet__task_comment') return null;
   const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
   let text = name === 'mcp__fleet__dispatch' ? toolInput.task : name === 'mcp__fleet__task_comment' ? toolInput.text : toolInput.content;
   if (typeof text !== 'string') return null;
+  text = textForJudgment(text);
   // Strip verbatim home-read-guard notes first; the leftover text is judged by the rules below,
   // unchanged. (The note's own `~/.claude/projects/<本專案>/` mention is part of the stripped
   // block and never reaches the occurrence loop.)
@@ -480,12 +604,14 @@ function main() {
   if (decisionEntry) record({ ...decisionEntry, ...callFields(input) });
 }
 
-if (require.main === module) main();
 module.exports = {
   decide,
   logEntry,
+  repoGuardNames,
   WORK_ORDER_PHRASES,
   DISPATCH_SIZE_DENY_REASON,
   DISPATCH_SIZE_MISMATCH_DENY_REASON,
   DISPATCH_PLAN_DENY_REASON,
 };
+
+if (require.main === module) main();

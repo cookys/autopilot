@@ -394,7 +394,7 @@ for stem in $stems; do
     fleet-stop)
       [ "$fs_enabled" = 0 ] && drop=1
       ;;
-    operator-quote-source-guard|askpm-remind)
+    askpm-remind)
       [ "$env_defined" = 1 ] && [ "$is_pm" = 0 ] && [ "$console_program" = 0 ] && drop=1
       ;;
     pm-p0-stop-gate|pm-backlog-stop-gate)

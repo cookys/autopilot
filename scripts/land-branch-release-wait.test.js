@@ -66,7 +66,7 @@ function tempDir() {
 // makeRepo: bare remote named remote.git + clone, develop pushed, feat/land one
 // commit ahead carrying the Fleet-Task trailer. The bare remote's name is the
 // default release-wait component. Clone left on develop.
-function makeRepo(dir) {
+function makeRepo(dir, feature = 'b.txt') {
   const bare = path.join(dir, 'remote.git');
   const work = path.join(dir, 'work');
   git(['init', '-q', '--bare', bare]);
@@ -77,8 +77,8 @@ function makeRepo(dir) {
   git(['commit', '-qm', 'base'], work);
   git(['push', '-q', '-u', 'origin', 'develop'], work);
   git(['checkout', '-q', '-b', 'feat/land'], work);
-  fs.writeFileSync(path.join(work, 'b.txt'), 'feature\n');
-  git(['add', 'b.txt'], work);
+  fs.writeFileSync(path.join(work, feature), 'feature\n');
+  git(['add', feature], work);
   git(['commit', '-qm', `feature\n\nFleet-Task: ${TASK_ID}\n`], work);
   git(['checkout', '-q', 'develop'], work);
   return { bare, work };
@@ -93,6 +93,8 @@ function fakeFleet(dir, { fail = false } = {}) {
   const binDir = path.join(dir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
   const bin = path.join(binDir, 'fleet');
+  const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+  fs.writeFileSync(path.join(binDir, 'git'), `#!/bin/sh\nif [ \"$1\" = -C ] && [ -z \"$2\" ]; then exit 1; fi\nexec \"${realGit}\" \"$@\"\n`, { mode: 0o755 });
   // One log line per call in a space-free argv-joined form so assertions can
   // match the full token list (the --waiting-on token included).
   fs.writeFileSync(bin, `#!/bin/sh
@@ -129,7 +131,7 @@ function progressCalls(logPath) {
 // AUTOPILOT_STATE_DIR is not set — spec: never the real home), fake fleet dir
 // prepended to PATH, temp state dir. Extra argv (for example --component foo)
 // is appended after the fixed args.
-function runLand(work, { fleetBin, binDir, stateDir, push = true, extraArgs = [] }) {
+function runLand(work, { fleetBin, binDir, stateDir, push = true, extraArgs = [], cwd = work }) {
   const home = path.join(work, '..', 'home');
   fs.mkdirSync(home, { recursive: true });
   const body = path.join(work, '..', 'body.txt');
@@ -167,7 +169,7 @@ function runLand(work, { fleetBin, binDir, stateDir, push = true, extraArgs = []
     ...extraArgs,
   ];
   if (push) args.push('--push');
-  return spawnSync('node', args, { cwd: work, encoding: 'utf8', env, timeout: 60000 });
+  return spawnSync('node', args, { cwd, encoding: 'utf8', env, timeout: 60000 });
 }
 
 function readRecord(stateDir) {
@@ -303,6 +305,50 @@ test('(e) a remote URL ending in .git/ still yields the bare repo name (grok g1)
     assert.strictEqual(waits.length, 0);
     assert.strictEqual(out.release_wait, undefined);
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const [name, feature, subdir, expected] of [
+  ['test-only', 'feature.test.js', false, true],
+  ['product', 'feature.js', false, false],
+  ['test-only from subdirectory', 'feature.test.js', true, true],
+]) {
+  test(`close hand-in: ${name}`, () => {
+    const dir = tempDir();
+    try {
+      const { work } = makeRepo(dir, feature);
+      const fleet = fakeFleet(dir);
+      const cwd = subdir ? path.join(work, 'nested') : work;
+      fs.mkdirSync(cwd, { recursive: true });
+      const result = runLand(work, { fleetBin: fleet.bin, binDir: fleet.binDir,
+        stateDir: path.join(dir, 'state'), cwd, extraArgs: ['--kind', 'close', '--next', 'done', '--hosts', 'none'] });
+      assert.strictEqual(result.status, 0, `${result.stderr}\n${result.stdout}`);
+      assert.strictEqual(JSON.parse(result.stdout).status, 'landed');
+      const handins = callsWith(fleet.log, 'task result');
+      assert.strictEqual(handins.length, expected ? 1 : 0);
+      if (!expected) assert.ok(callsWith(fleet.log, 'task comment').some(line => line.includes('產品碼')));
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+test('unreadable classification withholds hand-in and explains the failure', () => {
+  const dir = tempDir();
+  const old = process.env.FLEET_BIN;
+  const oldAuto = process.env.AUTOPILOT_FLEET_BIN;
+  try {
+    const fleet = fakeFleet(dir);
+    process.env.FLEET_BIN = fleet.bin;
+    process.env.AUTOPILOT_FLEET_BIN = fleet.bin;
+    const result = require('./lib/land-writeback').handInClose(TASK_ID, 'bad', 'develop', {}, null, path.join(dir, 'missing'));
+    assert.strictEqual(result.withheld, true);
+    assert.deepStrictEqual(callsWith(fleet.log, 'task result'), []);
+    const comments = callsWith(fleet.log, 'task comment').join('\n');
+    assert.match(comments, /分類讀不到/);
+    assert.doesNotMatch(comments, /有產品碼/);
+  } finally {
+    if (old === undefined) delete process.env.FLEET_BIN; else process.env.FLEET_BIN = old;
+    if (oldAuto === undefined) delete process.env.AUTOPILOT_FLEET_BIN; else process.env.AUTOPILOT_FLEET_BIN = oldAuto;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

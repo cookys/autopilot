@@ -207,16 +207,19 @@ function handInClose(taskId, merge, target, checks, git, repo) {
   try {
     const env = { ...process.env };
     delete env.GIT_DIR; delete env.GIT_WORK_TREE; delete env.GIT_INDEX_FILE;
-    const parent = spawnSync('git', ['-C', String(repo || ''), 'rev-parse', '--verify', `${merge}^2`], {
+    const parent = spawnSync('git', ['-C', String(repo || process.cwd()), 'rev-parse', '--verify', `${merge}^2`], {
       encoding: 'utf8', timeout: 15000, env,
     });
     const classified = parent.status === 0 && parent.stdout.trim() && spawnSync(process.execPath, ['-e',
       'const [lib, repo, merge, head, task] = process.argv.slice(1); process.stdout.write(require(lib).mergedWaitSkipReason(repo, merge, head, task));',
-      path.join(__dirname, 'stage-event.js'), String(repo || ''), merge, parent.stdout.trim(), taskId,
+      path.join(__dirname, 'stage-event.js'), String(repo || process.cwd()), merge, parent.stdout.trim(), taskId,
     ], { encoding: 'utf8', timeout: 60000, env });
     if (!classified || classified.status !== 0 || classified.stdout !== 'no_product_files') {
       if (commentsSuppressed()) return { ok: true, withheld: true };
-      const note = writeTaskComment(taskId, '有產品碼，等上線');
+      const unreadable = !classified || classified.status !== 0;
+      const note = writeTaskComment(taskId, unreadable
+        ? '分類讀不到，等上線'
+        : '分類未通過或分類讀不到（產品碼或先前合併），等上線');
       if (!note.ok) return { ok: false, error: note.error || 'product comment failed' };
       return { ok: true, withheld: true };
     }

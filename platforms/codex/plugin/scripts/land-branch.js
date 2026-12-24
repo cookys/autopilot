@@ -1283,6 +1283,7 @@ function main() {
   if (!opts.push) {
     // No push, so no reap ran: the merge lives only on the local HEAD.
     const writeback = writebackMergeResult(opts, git, {
+      repo: git(['rev-parse', '--show-toplevel']).stdout.trim(),
       cleanup: 'partial:not-pushed',
       target: mergeTargetBranch(opts.baseRef, opts.remote),
       notPushed: true,
@@ -1345,6 +1346,7 @@ function main() {
   // merged branch commits resolve the task id even after the branch was reaped.
   const cleanup = reapStatus === 'ok' ? 'ok' : `partial:${reapStatus}`;
   const writeback = writebackMergeResult(opts, git, {
+    repo: git(['rev-parse', '--show-toplevel']).stdout.trim(),
     cleanup,
     target: mergeTargetBranch(opts.baseRef, opts.remote),
     notPushed: false,
@@ -1397,11 +1399,12 @@ function noteMerged(git, taskId) {
 // first two parents (never the current HEAD) for changed files and the
 // Fleet-Task trailer. A --not-pushed merge still writes the [land] line but
 // never hands kind=close in (lib/land-writeback.js --not-pushed rule).
-function writebackMergeResult(opts, git, { cleanup, target, notPushed }) {
+function writebackMergeResult(opts, git, { repo, cleanup, target, notPushed }) {
   const merge = headSha(git);
   if (!merge) return { writeback: 'failed' };
   return require('./lib/land-writeback').writebackMergeResult(
     {
+      repo,
       fleetTask: opts.fleetTask,
       component: opts.component,
       hosts: opts.hosts,

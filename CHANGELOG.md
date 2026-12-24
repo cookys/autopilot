@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 合併交件分類改用合併所在工作樹；讀取分類失敗時保守停送並說明原因（Fleet-Task 01MAGJMWGWVZ4K6PTYV9JBMV39）。
 - 自動結單與合併交件共用 stage-event 分類：外掛載入的 Markdown、改名兩端的產品檔、同單先前合併及無法判定的情況都不自動結單；純測試合併仍可結單（Fleet-Task 01MAGJMWGWVZ4K6PTYV9JBMV39）。
 - 合併後只留下 [land] 紀錄，不再新增版本等待；產品碼合併仍保留單等待後續處理。
 - 舊做法附件僅提供給允許的引擎；超過 16,384 位元組（中文約 5,400 字）或含金鑰時整段不附（Fleet-Task 01MAMCNKVWJDNB2WNNX7Q6XH8S，no version bump）。

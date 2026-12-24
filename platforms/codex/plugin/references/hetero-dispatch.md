@@ -914,19 +914,21 @@ scripts/offload-intake.js <fleet-task-id>
    never spliced into the command line.
 5. After the rail ends, on the SAME task, in this order: `fleet upload <result.json> --summary …`
    (ref = sha256) → terminal receipt line `[dispatch:offload-intake] <run_id> <status>
-   sha=<sha|-> log=<path|->` via `fleet task update` (progress field; sha only for
-   `status=committed`) → `[offload:json] <ref>` via `fleet task comment`. A rail crash that
+   sha=<sha|-> log=<path|->` (sha only for `status=committed`) → `[offload:json] <ref>`, both
+   via `fleet task comment`: the progress field holds one value, which the close replaces. A rail crash that
    emits no result JSON publishes a synthetic `failure` document so the artifact channel
    stays complete.
-   The adapter then closes the offload task with `fleet task close` (reported, not accepted; a
-   refused close is only a warning). A result that is not `committed` keeps `commit` and `branch`
+   The close (`fleet task close`: reported, not accepted; a refused close is only a warning) is the
+   last write on every path, declined and failed ones too: the ctl takes a closed task as final.
+   Once it has verified the result (or read the gate verdict) the ctl accepts the child, which ends
+   `done`; a child whose result it refused stays `result_reported` for a person to look at. A result that is not `committed` keeps `commit` and `branch`
    null; when the rail did leave a commit, the separate `kept_result: {commit, branch, host,
    worktree, repo}` says where it is. The ctl prints it and never fetches or merges it: no bundle
    travels for unverified work.
 
 Exit codes: 0 = relayed (the outcome status lives on the task / in the artifact, not in
-the exit code) · 1 = post-rail error (upload/terminal-line/comment failed — the ctl's
-watch times out and refuses; it never falls back to a local run) · 2 = declined (a seat
+the exit code) · 1 = post-rail error (upload/terminal-line/comment failed — the reason
+is on the task and the ctl refuses; it never falls back to a local run) · 2 = declined (a seat
 refusal leaves no record on the task; every other decline writes its reason) · 64 = usage.
 
 Seams (env): `AUTOPILOT_FLEET_BIN`/`FLEET_BIN` · `OFFLOAD_INTAKE_DISPATCH_BIN` ·

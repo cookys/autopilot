@@ -132,11 +132,40 @@ test('budgetDecision: a drop of >= step (compaction) starts a new reminder cycle
 
 // ---- wrapper black-box ----
 
+// Hermetic fleet seat (Fleet-Task 01MAGKNZE7THCFNBPGSJGBTV01): a host that HAS a fleet seat
+// must not leak into these tests — neither its identity (FLEET_ADDRESS / AUTOPILOT_FLEET_ADDRESS
+// resolve the seat with no spawn at all, flipping the fresh-grace whitelist paths) nor its real
+// `fleet` binary (whoami and the restart/clear couriers spawn whatever `fleet` is on PATH, or
+// FLEET_BIN). So runHook strips every seat variable the host carries — all FLEET_* plus the seat
+// vars hooks/_shared/fleet-seat.js and hooks/lib/seat-auto-restart.js actually read — and puts
+// this stub `fleet` at the FRONT of the child's PATH: it appends its argv to a log and exits 1,
+// so any code path that still resolves `fleet` gets a deterministic, host-independent failure.
+// Only the front of PATH changes: node and the system tools stay reachable. A test that passes
+// its own PATH, or its own seat vars via freshEnv's `extra` (e.g. graceRun's FLEET_ADDRESS),
+// overrides all of this — the test's own fixtures win.
+const SEAT_ENV_KEYS = ['AUTOPILOT_FLEET_ADDRESS', 'AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S'];
+const fakeFleetDir = mkTmp(os.tmpdir(), 'ctxbud-fake-fleet-bin-');
+const fakeFleetLog = path.join(fakeFleetDir, 'invocations.log');
+fs.writeFileSync(path.join(fakeFleetDir, 'fleet'), [
+  '#!/bin/sh',
+  `printf '%s\\n' "$*" >> '${fakeFleetLog}'`,
+  'exit 1',
+  '',
+].join('\n'), { mode: 0o755 });
+
+function hermeticBaseEnv() {
+  const base = { ...process.env };
+  for (const k of Object.keys(base)) if (k.startsWith('FLEET_')) delete base[k];
+  for (const k of SEAT_ENV_KEYS) delete base[k];
+  base.PATH = `${fakeFleetDir}${path.delimiter}${base.PATH || ''}`;
+  return base;
+}
+
 function runHook(stdinObj, env) {
   return spawnSync('node', [HOOK], {
     input: typeof stdinObj === 'string' ? stdinObj : JSON.stringify(stdinObj),
     encoding: 'utf8',
-    env: { ...process.env, ...env },
+    env: { ...hermeticBaseEnv(), ...env },
   });
 }
 
@@ -1047,6 +1076,46 @@ test('whitelist does not gate the full-context path: seat off the list is still 
   const r = graceRun({ cb: { auto_restart_include: ['other--claude'] }, fleetAddr: 'cookys/h/worker--claude', steps: [160_000], state: { freshAt: Date.now() - 3_600_000 } });
   assert.strictEqual(r.status, 0, r.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
   assert.match(r.stderr, /Context budget T2/);
+});
+
+// external_fleet_not_used (Fleet-Task 01MAGKNZE7THCFNBPGSJGBTV01): an identity carried by the
+// OUTSIDE environment — here AUTOPILOT-FLEET-style vars plus a `fleet` sentinel at the front of
+// the host's PATH — must not reach the hook. The scenario reaches the auto-restart decision: a
+// T2 crossing under an auto_restart whitelist naming the ghost member releases the fresh grace
+// (and names the ghost seat in the message) if the outside identity leaks in. The stub fleet one
+// dir ahead of the sentinel on the child's PATH is the one that must answer instead: its log
+// grows, the sentinel's stays empty.
+test('external_fleet_not_used: an outside fleet identity and a PATH-front fleet sentinel are ignored', () => {
+  const sentinelDir = mkTmp(os.tmpdir(), 'ctxbud-fleet-sentinel-');
+  const sentinelLog = path.join(sentinelDir, 'sentinel-called.log');
+  fs.writeFileSync(path.join(sentinelDir, 'fleet'), [
+    '#!/bin/sh',
+    `printf '%s\\n' "$*" >> '${sentinelLog}'`,
+    'exit 1',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  const ghostMember = 'ghost-seat--claude'; // made-up seat name, not a real seat
+  const saved = { FLEET_ADDRESS: process.env.FLEET_ADDRESS, PATH: process.env.PATH };
+  process.env.FLEET_ADDRESS = `ghost-lane/h/${ghostMember}`;
+  process.env.PATH = `${sentinelDir}${path.delimiter}${saved.PATH || ''}`;
+  try {
+    const fakeRowsBefore = fs.existsSync(fakeFleetLog) ? fs.readFileSync(fakeFleetLog, 'utf8').split('\n').length : 0;
+    const r = graceRun({
+      cb: { auto_restart: true, auto_restart_include: ['worker--claude', ghostMember], fresh_grace_growth: 50_000 },
+      steps: [105_000, 160_000],
+    });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stderr, /Context budget T2/, 'the outside identity must not release the fresh grace');
+    assert.doesNotMatch(`${r.stderr}\n${r.stdout}`, new RegExp(ghostMember), 'the outside identity must not appear in the hook output');
+    const fakeRowsAfter = fs.existsSync(fakeFleetLog) ? fs.readFileSync(fakeFleetLog, 'utf8').split('\n').length : 0;
+    assert.ok(fakeRowsAfter > fakeRowsBefore, 'the stub fleet on the child PATH must be the one consulted (positive control)');
+    const called = fs.existsSync(sentinelLog) ? fs.readFileSync(sentinelLog, 'utf8') : '';
+    assert.strictEqual(called, '', `the outside fleet sentinel must never be executed; got: ${called}`);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
 });
 
 // --- live file current context vs cumulative total_input_tokens ---

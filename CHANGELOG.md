@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 審查派工走本機模型時，用派工身分的鑰匙（Fleet-Task 01MAKKKJQP2B8J3Y1P95GPG4RC，no version bump）：本機名單上的端點、網址又是閘道主機時，子行程帶固定佔位字 `lane` 與 x-lane，主機鑰匙不進子行程的環境或命令列；判斷與 `dispatch-hetero` 的 LOCAL_LANE_GATEWAY 同一套（`cn-model-dispatch-gate.js gateway-host`）。免鑰匙端點仍用 `local-no-auth`。不在名單的雲端端點，以及本機忙而退到雲端的那一輪，用雲端自己的鑰匙、不帶這組佔位。訊號轉送的啟動行與外層自動重問的內層都走同一處。
 - 合併寫回單的新格式與等上線並存，審查憑據檢查維持原樣（Fleet-Task 01MAGJMWGWVZ4K6PTYV9JBMV39，no version bump）：憑據沒有可用的 head_sha 一律拒絕合併（review_head_moved），不退回分支最新提交。推上去之後先追加一行本機紀錄（release_wait 為 requested 或 skipped，不回寫該檔），再留 `[land]` 留言，然後呼叫 `fleet task progress … waiting --waiting-on release:<成分>@<合併前12碼>`；呼叫結果 ok、failed、skipped 只出現在標準輸出。stage-event 的等上線照主幹一併寫出。等待沒寫成不影響合併結果。
 - 貼守門原文回報誤擋時不再被擋（Fleet-Task 01MAK3PKTDP9ENCXST9EKZ75K9）。
 - 非 PM 席不再載入 PM intake A、C 與 terminal call guard；未知席位保留原行為（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1）。

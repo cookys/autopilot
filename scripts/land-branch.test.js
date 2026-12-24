@@ -9,10 +9,12 @@ require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git canno
 //   with no task id at all (arg non-id, no trailer anywhere) the writeback is skipped: no fleet call,
 //   no record, output says task unknown; a Fleet-Task commit on the target branch's own history
 //   (HEAD^1) must NOT be picked up (range scoped to HEAD^1..HEAD^2)
-//   when the fleet CLI fails the merge still lands (exit 0) and the output says writeback failed
+//   when the fleet CLI fails the merge still lands (exit 0) and the output says writeback spooled
+//   (the local record, written first, still lands); when the local record cannot be written
+//   no fleet comment is sent and the output says writeback failed
 //   target= is the merge target branch (origin/develop -> develop), not the source branch
 //   the cleanup field reports the real outcome: partial:not-pushed without --push,
-//   cleanup=ok with every key=value token space-free after a clean reap
+//   cleanup=ok after a clean reap; the [land] line is v:2 (component, hosts, kind, next)
 // Fixture remotes are local bare repos; the sandbox lockdown on the file transport is dropped here.
 // Every land runs under a temp HOME with the fake fleet dir prepended to PATH (spec: the real
 // home's Claude state is never read). FLEET_BIN points at the fake for most cases; one case
@@ -25,8 +27,27 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const LAND_BRANCH = path.join(__dirname, 'land-branch.js');
-const TASK_ID = '01M9GB2AN9A20M8P01Z64NRXK9';
-const TARGET_TASK = '01M9GB2AN9A20M8P01Z64NRXK7';
+const TASK_ID = '01TESTTESTTESTTESTTESTTEST';
+const TARGET_TASK = '01TESTTESTTESTTESTTESTTES2';
+
+const FAIL_FLEET_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'land-branch-fail-fleet-'));
+const FAIL_FLEET = path.join(FAIL_FLEET_DIR, 'fleet');
+fs.writeFileSync(FAIL_FLEET, '#!/bin/sh\necho "land-branch test refused a real fleet call" >&2\nexit 1\n', { mode: 0o755 });
+const SAVED_FLEET_ENV = {
+  FLEET_BIN: process.env.FLEET_BIN,
+  AUTOPILOT_FLEET_BIN: process.env.AUTOPILOT_FLEET_BIN,
+  PATH: process.env.PATH,
+};
+process.env.FLEET_BIN = FAIL_FLEET;
+process.env.AUTOPILOT_FLEET_BIN = FAIL_FLEET;
+process.env.PATH = `${FAIL_FLEET_DIR}:${process.env.PATH || ''}`;
+test.after(() => {
+  for (const [key, value] of Object.entries(SAVED_FLEET_ENV)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  fs.rmSync(FAIL_FLEET_DIR, { recursive: true, force: true });
+});
 
 const GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'];
 
@@ -131,12 +152,19 @@ function runLand(work, { fleetBin, binDir, stateDir, fleetTask = TASK_ID, push =
   // round 2): the receipt must carry the branch tip it was given, or land-branch refuses
   // with review_head_moved before any merge write. reviewHead pins an earlier reviewed
   // sha so a follow-up commit on feat/land can be judged against that receipt.
-  const headSha = reviewHead || git(['rev-parse', 'refs/heads/feat/land^{commit}'], work);
-  fs.writeFileSync(review, JSON.stringify({ verdict: 'SHIP-AS-IS', model: 'grok-4.7', runner: 'test-runner', head_sha: headSha }));
+  // reviewHead false omits head_sha entirely (the fail-closed refusal). A string
+  // pins that sha. Anything else uses the current feat/land tip.
+  const headSha = reviewHead === false
+    ? null
+    : (reviewHead || git(['rev-parse', 'refs/heads/feat/land^{commit}'], work));
+  const reviewBody = { verdict: 'SHIP-AS-IS', model: 'grok-4.7', runner: 'test-runner' };
+  if (headSha) reviewBody.head_sha = headSha;
+  fs.writeFileSync(review, JSON.stringify(reviewBody));
   const env = {
     ...gitEnv(),
     HOME: home,
     FLEET_BIN: fleetBin,
+    AUTOPILOT_FLEET_BIN: fleetBin,
     AUTOPILOT_STATE_DIR: stateDir,
     LAND_BRANCH_CHECK_CMDS: '[]',
   };
@@ -209,31 +237,60 @@ test('landed merge writes one fleet comment and one local record', (t) => {
     const out = JSON.parse(result.stdout);
     assert.strictEqual(out.status, 'landed');
     assert.strictEqual(out.writeback, 'ok');
+    assert.strictEqual(out.release_wait, 'ok');
 
     // Exactly one fleet comment, in the fixed one-line format.
     const calls = fs.readFileSync(fleet.log, 'utf8').trim().split('\n').filter(Boolean);
     assert.strictEqual(calls.length, 1, `expected one fleet call, got: ${calls.join(' | ')}`);
     // The fake records `task comment <id> <text>`; the text is the last two fields.
-    const match = /^01M9GB2AN9A20M8P01Z64NRXK9 (\[land\] .*)$/.exec(calls[0]);
+    const match = /^01TESTTESTTESTTESTTESTTEST (\[land\] .*)$/.exec(calls[0]);
     assert.ok(match, `unexpected fleet call shape: ${calls[0]}`);
     const text = match[1];
     // target= is the merge target branch (origin/develop -> develop), not feat/land.
-    // Every value is space-free: the line parses as whitespace-delimited key=value.
-    assert.match(text, /^\[land\] merge=[0-9a-f]{12} target=develop cleanup=ok train=none$/);
+    // The v:2 line carries the fixed prefix plus component/hosts/kind/next.
+    assert.match(text, /^\[land\] merge=[0-9a-f]{12} target=develop cleanup=ok train=none component=remote hosts=registered kind=ask next=原單沒有寫上線後的下一步，請原席判一次$/);
     const tokens = text.split(' ');
-    assert.strictEqual(tokens.length, 5, `[land] line must be five space-free tokens ([land] + four key=value): ${text}`);
     assert.strictEqual(tokens[1].slice('merge='.length), out.sha.slice(0, 12));
 
-    // Exactly one JSONL record with the same fields.
+    // Exactly one JSONL record with the same fields (v:2).
     const records = fs.readFileSync(path.join(stateDir, 'land-records.jsonl'), 'utf8').trim().split('\n').filter(Boolean);
     assert.strictEqual(records.length, 1, `expected one record, got ${records.length}`);
     const record = JSON.parse(records[0]);
+    assert.strictEqual(record.v, 2);
     assert.strictEqual(record.task, TASK_ID);
     assert.strictEqual(record.merge, out.sha.slice(0, 12));
     assert.strictEqual(record.target, 'develop');
     assert.strictEqual(record.cleanup, 'ok');
     assert.strictEqual(record.train, 'none');
+    assert.strictEqual(record.release_wait, 'requested');
+    assert.strictEqual(record.component, 'remote');
+    assert.deepStrictEqual(record.hosts, ['registered']);
+    assert.strictEqual(record.kind, 'ask');
+    assert.strictEqual(record.next, '原單沒有寫上線後的下一步，請原席判一次');
     assert.ok(typeof record.at === 'string' && record.at.length > 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('review receipt without head_sha is review_head_moved and does not merge', (t) => {
+  // Contrast: restoring a branch-tip fallback, or deleting the unusable-head_sha
+  // refusal, merges feat/land and this assertion goes red (status would be landed).
+  const dir = tempDir();
+  try {
+    const { work } = makeRepo(dir);
+    const fleet = fakeFleet(dir);
+    const stateDir = path.join(dir, 'state');
+    const before = git(['rev-parse', 'HEAD'], work);
+    const result = runLand(work, {
+      fleetBin: fleet.bin, binDir: fleet.binDir, stateDir, reviewHead: false, expectFail: true,
+    });
+    assert.strictEqual(result.status, 1, `expected refusal, got exit ${result.status}: ${result.stdout}`);
+    const out = JSON.parse(result.stdout);
+    assert.strictEqual(out.status, 'review_head_moved');
+    assert.match(out.detail || '', /no usable head_sha/);
+    assert.strictEqual(git(['rev-parse', 'HEAD'], work), before, 'refusal must not create a merge commit');
+    assert.ok(!fs.existsSync(path.join(stateDir, 'land-records.jsonl')), 'a refused receipt must not write a land record');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -259,7 +316,7 @@ test('no --fleet-task id: task id comes from the merged branch trailer', (t) => 
 
     const calls = fs.readFileSync(fleet.log, 'utf8').trim().split('\n').filter(Boolean);
     assert.strictEqual(calls.length, 1, `expected one fleet call, got: ${calls.join(' | ')}`);
-    const match = /^01M9GB2AN9A20M8P01Z64NRXK9 (\[land\] merge=[0-9a-f]{12} target=develop cleanup=ok train=none)$/.exec(calls[0]);
+    const match = /^01TESTTESTTESTTESTTESTTEST (\[land\] merge=[0-9a-f]{12} target=develop cleanup=ok train=none component=remote hosts=registered kind=ask next=.*)$/.exec(calls[0]);
     assert.ok(match, `unexpected fleet call shape: ${calls[0]}`);
     assert.strictEqual(match[1].split(' ')[1].slice('merge='.length), out.sha.slice(0, 12));
 
@@ -269,6 +326,7 @@ test('no --fleet-task id: task id comes from the merged branch trailer', (t) => 
     assert.strictEqual(record.task, TASK_ID);
     assert.strictEqual(record.target, 'develop');
     assert.strictEqual(record.cleanup, 'ok');
+    assert.strictEqual(record.kind, 'ask');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -302,7 +360,7 @@ test('no task id anywhere: writeback skipped, task unknown (negative control)', 
   }
 });
 
-test('fleet failure does not fail the land: writeback failed (negative control)', (t) => {
+test('fleet failure does not fail the land: writeback spooled, record still lands (negative control)', (t) => {
   const dir = tempDir();
   try {
     const { work } = makeRepo(dir);
@@ -314,14 +372,17 @@ test('fleet failure does not fail the land: writeback failed (negative control)'
     assert.strictEqual(result.status, 0, `land failed: ${result.stderr}`);
     const out = JSON.parse(result.stdout);
     assert.strictEqual(out.status, 'landed');
-    assert.strictEqual(out.writeback, 'failed');
+    assert.strictEqual(out.writeback, 'spooled');
     // No unexpected stderr: the failure is signalled only through the output field.
     assert.ok(!/writeback/.test(result.stderr || ''), `unexpected stderr: ${result.stderr}`);
 
-    // The local record is still written.
+    // The local record is written BEFORE the comment, so it still lands complete.
     const records = fs.readFileSync(path.join(stateDir, 'land-records.jsonl'), 'utf8').trim().split('\n').filter(Boolean);
     assert.strictEqual(records.length, 1);
-    assert.strictEqual(JSON.parse(records[0]).task, TASK_ID);
+    const record = JSON.parse(records[0]);
+    assert.strictEqual(record.task, TASK_ID);
+    assert.strictEqual(record.v, 2);
+    assert.strictEqual(record.merge, out.sha.slice(0, 12));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -333,8 +394,8 @@ test('local record failure does not fail the land: writeback failed (negative co
     const { work } = makeRepo(dir);
     const fleet = fakeFleet(dir);
     // A file where the state dir must be: mkdirSync fails, appendLandRecord
-    // returns {ok:false}, and writeback must report failed even though the
-    // fleet comment succeeded.
+    // returns {ok:false}, and writeback must report failed without sending
+    // any fleet comment.
     const stateDir = path.join(dir, 'blocked-state');
     fs.writeFileSync(stateDir, 'not a directory\n');
     const result = runLand(work, { fleetBin: fleet.bin, binDir: fleet.binDir, stateDir });
@@ -343,9 +404,9 @@ test('local record failure does not fail the land: writeback failed (negative co
     const out = JSON.parse(result.stdout);
     assert.strictEqual(out.status, 'landed');
     assert.strictEqual(out.writeback, 'failed');
-    // The fleet comment was still attempted and recorded by the fake.
-    const calls = fs.readFileSync(fleet.log, 'utf8').trim().split('\n').filter(Boolean);
-    assert.strictEqual(calls.length, 1);
+    // The local record is written FIRST now, so its failure stops the
+    // writeback before the fleet comment is attempted.
+    assert.ok(!fs.existsSync(fleet.log), 'no fleet comment may go out when the record write failed');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -362,13 +423,14 @@ test('no --push: merged_not_pushed with cleanup=partial:not-pushed', (t) => {
     const out = JSON.parse(result.stdout);
     assert.strictEqual(out.status, 'merged_not_pushed');
     assert.strictEqual(out.writeback, 'ok');
+    assert.strictEqual(out.release_wait, 'skipped');
 
     const calls = fs.readFileSync(fleet.log, 'utf8').trim().split('\n').filter(Boolean);
     assert.strictEqual(calls.length, 1, `expected one fleet call, got: ${calls.join(' | ')}`);
     // cleanup carries the real outcome (reap never ran) with no internal space.
     assert.match(
       calls[0],
-      /^01M9GB2AN9A20M8P01Z64NRXK9 \[land\] merge=[0-9a-f]{12} target=develop cleanup=partial:not-pushed train=none$/,
+      /^01TESTTESTTESTTESTTESTTEST \[land\] merge=[0-9a-f]{12} target=develop cleanup=partial:not-pushed train=none component=remote hosts=registered kind=ask next=.*$/,
     );
     const records = fs.readFileSync(path.join(stateDir, 'land-records.jsonl'), 'utf8').trim().split('\n').filter(Boolean);
     assert.strictEqual(records.length, 1);
@@ -399,6 +461,7 @@ test('no FLEET_BIN: the fake fleet resolves through PATH under a temp HOME', (t)
       ...gitEnv(),
       HOME: home,
       AUTOPILOT_STATE_DIR: stateDir,
+      AUTOPILOT_FLEET_BIN: fleet.bin,
       LAND_BRANCH_SUITES_CMD: '["true"]',
       LAND_BRANCH_CHECK_CMDS: '[]',
       AUTOPILOT_SESSION_MODE_DIR: path.join(home, 'session-mode'),
@@ -826,6 +889,9 @@ test('reverse control: without the gate call the blocked fixture merges', (t) =>
     assert.ok(!mutant.includes('mechanismGate(log.logPath'), 'mutant must not call the gate');
     const mutantDir = path.join(dir, 'mutant');
     fs.mkdirSync(mutantDir, { recursive: true });
+    // The mutant still loads ./lib/land-fields and ./lib/land-writeback, so
+    // the lib directory must resolve from the mutant's own location.
+    fs.symlinkSync(path.join(__dirname, 'lib'), path.join(mutantDir, 'lib'));
     const mutantPath = path.join(mutantDir, 'land-branch.js');
     fs.writeFileSync(mutantPath, mutant);
     const result = runLand(work, {

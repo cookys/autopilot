@@ -30,9 +30,10 @@
 #       line is the rail's only post-git write to the caller's stderr PIPE — while it was
 #       still printed under REUSE_BRANCH_LOCK_FD, a full pipe (no reader) blocked the
 #       writer and every re-dispatch of the branch convoyed on the held lock. The case
-#       makes the block real: the dispatch's stderr is a FIFO nobody reads, a marker-
-#       gated filler tops the pipe buffer full by the time the line is due, and a second
-#       process acquires the SAME common-dir branch lock within 30 s. Unfixed, the
+#       makes the block real: the dispatch's stderr is a FIFO nobody reads, the fake
+#       git itself tops the pipe buffer full (O_NONBLOCK writes until EAGAIN) before
+#       it marks and exits, and a second process acquires the SAME common-dir branch
+#       lock within 30 s. Unfixed, the
 #       blocked writer still holds the lock and the acquire times out (the red); fixed,
 #       the lock is closed before the write and the acquire succeeds while the dispatch
 #       is still alive at the blocked print.
@@ -138,7 +139,11 @@ export AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs"
 # dir instead).
 T_ROOT="$REPO_ROOT/.t/dispatch-hetero-reuse-timeout.$$"
 mkdir -p "$T_ROOT"
-trap 'rm -rf "$T_ROOT"' EXIT
+# This trap overrides lib.sh's `trap cleanup_test_tmp EXIT`, so it must call
+# cleanup_test_tmp itself: otherwise TEST_TMP (the lib-allocated sandbox, the
+# ~MBs under the autopilot-tests-<uid> root) survives the run. No dispatch is
+# launched until the cont-addfail-lock section, so kill_dispatch is not needed here yet.
+trap 'rm -rf "$T_ROOT"; cleanup_test_tmp' EXIT
 export TMPDIR="$T_ROOT/tmp"; mkdir -p "$TMPDIR"
 export AUTOPILOT_ORPHAN_STATE_DIR="$T_ROOT/orphans"; mkdir -p "$AUTOPILOT_ORPHAN_STATE_DIR"; chmod 700 "$AUTOPILOT_ORPHAN_STATE_DIR"
 export XDG_RUNTIME_DIR="$T_ROOT/runtime"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
@@ -573,19 +578,11 @@ assert_eq 'true' "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/${BRA
 assert_eq "$TIP_SHA" "$(git -C "$TARGET" rev-parse --verify --quiet "refs/heads/$BRANCH_holder" 2>/dev/null || echo gone)" "cont-addfail-mutant: the held branch still survives (the blind delete only hit the new name)"
 rm -rf "$MUT_ROOT"
 
-# --- (cont-addfail-lock) the failure line is printed only AFTER the branch lock is -----
-# released: the line goes to the caller's stderr — a PIPE, and a full pipe (no reader)
-# blocks the writer. While the print was still under REUSE_BRANCH_LOCK_FD, a stalled
-# writer convoyed every re-dispatch of the branch on the held lock. This case makes the
-# stall real and proves the ordering: the dispatch's stderr is a FIFO the test opens but
-# NEVER drains; the fake git (running the refused continuation add — the rail HOLDS the
-# branch lock at that moment) touches a marker and starts a background filler that tops
-# the FIFO buffer so the rail's single failure-line write BLOCKS. On seeing the marker
-# the test tries to take the SAME common-dir branch lock within 30 s:
-#   fixed   — the lock is released before the print, so the acquire succeeds while the
-#             rail is still blocked on the line (green).
-#   unfixed — the lock is held across the blocked print, so the acquire times out
-#             (the red: revert the print-after-release fix and this goes red).
+# --- (cont-addfail-lock) release the branch lock before the failure print ---------------
+# Fill an unread stderr FIFO so the failure print blocks, then acquire the same lock.
+# timeout owns the dispatch process group; normal cleanup and EXIT share kill_dispatch.
+# Assert the group is alive before cleanup and has no live members afterward, so the
+# wedged dispatch cannot outlive this case.
 new_target cont-addfail-lock
 BRANCH_holder="$(case_branch cont-addfail-lock)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
@@ -604,10 +601,12 @@ cat > "$FAKE_BIN/git" <<'STUB'
 #!/usr/bin/env bash
 # Refuse ONLY the continuation's `worktree add -b <cont> <wt> <tip>` (WITH -b), AFTER
 # leaking the new branch ref the way real git does. At that moment the rail holds the
-# branch lock, so: touch the marker (the test starts its lock-acquire attempt on it) and
-# start a background filler that tops the caller's stderr FIFO — the rail's one small
-# failure-line write then BLOCKS on the full, undrained pipe. The filler is backgrounded
-# (it must not block the fake git, or the rail never reaches the failure line).
+# branch lock, so top the caller's stderr FIFO full and mark just before exiting —
+# SYNCHRONOUSLY, in the fake git itself: O_NONBLOCK writes until EAGAIN, topped off
+# single byte by single byte until EAGAIN, so the pipe is provably full whatever the
+# host load (no background filler, no settle delay). The test acquires the lock after
+# the fake git exits; the rail's failure-line write then BLOCKS on the full, undrained
+# pipe. If the fill fails, the marker is never touched and the case fails loudly.
 if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "add" ]; then
   _has_b=0; _newb=""; _args=()
   for a in "$@"; do
@@ -620,42 +619,146 @@ if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "add" ]; then
   done
   if [ -n "$_newb" ]; then
     /usr/bin/git branch --no-track -- "$_newb" "${_args[3]:-HEAD}" >/dev/null 2>&1 || true
-    : > "$FAKE_GIT_LOCK_MARKER"
-    ( while :; do head -c 1048576 /dev/zero; sleep 0.05; done > "$FAKE_GIT_FILL_FIFO" ) &
-    sleep 0.5
+    # Drop every inherited fd above 0/1/2 — the rail's reuse-branch lock fd among
+    # them — BEFORE the fill: the fill child would otherwise run holding a copy of
+    # the lock fd, and one inherited copy of the lock fd keeps the flock held after
+    # the rail's release-then-print (a flock only clears when the LAST copy of its
+    # open file description closes), so the case's lock-acquire assertion could
+    # never pass. The fill is synchronous — the child exits before the fake git
+    # does — but it starts with a clean descriptor table regardless. Closing the
+    # fake git's own copies never touches the rail's descriptors.
+    for _fd in $(cd /proc/self/fd && ls); do
+      case $_fd in 0|1|2) continue ;; esac
+      eval "exec $_fd>&-" 2>/dev/null || true
+    done
+    # Fill the FIFO synchronously and prove it full before marking: bulk O_NONBLOCK
+    # writes until nothing fits (EAGAIN), then single bytes until EAGAIN. Nobody
+    # reads this FIFO, so once full it stays full — no filler process, no settle
+    # delay, no host-speed dependence. Any fill failure exits without the marker,
+    # so the case fails loudly instead of passing by timing luck.
+    python3 - <<'PYFILL' || exit 1
+import os
+fd = os.open(os.environ["FAKE_GIT_FILL_FIFO"], os.O_WRONLY | os.O_NONBLOCK)
+try:
+    while True:
+        try:
+            os.write(fd, b"\0" * 65536)
+        except BlockingIOError:
+            break
+    while True:
+        try:
+            os.write(fd, b"\0")
+        except BlockingIOError:
+            break
+finally:
+    os.close(fd)
+PYFILL
     printf 'fatal: simulated worktree-add failure\n' >&2
+    : > "$FAKE_GIT_LOCK_MARKER"
     exit 128
   fi
 fi
 exec /usr/bin/git "$@"
 STUB
 chmod +x "$FAKE_BIN/git"
-# The dispatch runs in its OWN session so cleanup kills its whole tree: it ends blocked
-# on the full-FIFO write and would otherwise outlive the case. Its stderr is the FIFO.
-setsid bash -c '
-  cd "$1" || exit 1
-  exec env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
-    PATH="$2:$3:$PATH" \
-    AUTOPILOT_DISPATCH_RUNS_DIR="$4" AUTOPILOT_WORKTREE_ROOT="$5" \
-    FAKE_GIT_LOCK_MARKER="$6" FAKE_GIT_FILL_FIFO="$7" \
-    timeout 60 "$8" --no-verify-tip --runner grok --pin-reason "test fixture" \
-    --model cursor-grok-4.6 --grok-bin "$3/grok" \
-    --branch "$9" --prompt-file "${10}" --timeout 15s --reuse-branch \
-    2>"$7" >"${11}"
-' _ "$TARGET" "$FAKE_BIN" "$BINDIR" "$TEST_TMP/runs-cont-addfail-lock" \
-  "$TEST_TMP/wts-cont-addfail-lock" "$_LOCK_MARKER" "$_LOCK_FIFO" "$SCRIPT" \
-  "$BRANCH_holder" "$PROMPT" "$TEST_TMP/cont-addfail-lock.out" &
-DISPATCH_PID=$!
-# Poll for the marker: the fake git touches it while the rail holds the branch lock, so
-# its appearance means the lock is held (or, fixed, released an instant before the print).
+# The ONE cleanup for the wedged dispatch, shared by the normal path AND the EXIT trap
+# It uses ONLY the
+# $! taken at launch, which stays this shell's child and is never reaped or reused before
+# the wait. TERM the timeout wrapper first (it forwards to its child), give the tree at
+# most 2 s, then KILL the whole GROUP (GNU timeout is its own group leader: pgid == pid)
+# and the pid itself, and only then wait — never a signal after the wait, because once
+# reaped the number may already belong to someone else. The variable is cleared on entry,
+# so the EXIT trap after a normal-path cleanup (and any second call) is a no-op.
+kill_dispatch() {
+  [ -n "${DISPATCH_PID:-}" ] || return 0
+  local pid="$DISPATCH_PID" _i
+  DISPATCH_PID=""
+  kill -TERM "$pid" 2>/dev/null || true
+  for _i in $(seq 1 20); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill -KILL -- -"$pid" "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+dispatch_group_state() { # <pgid> → alive|dead; ignore zombies
+  python3 - "$1" <<'PYPROC'
+import glob, sys
+pgid = int(sys.argv[1])
+for path in glob.iglob('/proc/[0-9]*/stat'):
+    try:
+        with open(path) as f:
+            fields = f.read().rsplit(')', 1)[1].split()
+        if int(fields[2]) == pgid and fields[0] != 'Z':
+            print('alive')
+            break
+    except (OSError, ValueError, IndexError):
+        continue
+else:
+    print('dead')
+PYPROC
+}
+# launch_wedged_dispatch <name> <fake-bin> <fifo> <marker> — start the dispatch that ends
+# wedged on the full FIFO, as `timeout -k 2 60 <dispatch> &`: the background process IS
+# GNU timeout, which puts ITSELF in a new process group (pgid == its pid == $!), so the
+# whole tree — rail, fake git, the fake git's fill child — stays in ONE group, and the timeout's own
+# expiry (60 s, KILL 2 s later) is the hard upper bound even if every cleanup failed. The
+# inner bash only cd's and exec's (bash→env→rail, one pid); the rail's stderr is the FIFO.
+launch_wedged_dispatch() {
+  local name="$1" fakebin="$2" fifo="$3" marker="$4"
+  timeout -k 2 60 bash -c '
+    cd "$1" || exit 1
+    exec env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+      PATH="$2:$3:$PATH" \
+      AUTOPILOT_DISPATCH_RUNS_DIR="$4" AUTOPILOT_WORKTREE_ROOT="$5" \
+      FAKE_GIT_LOCK_MARKER="$6" FAKE_GIT_FILL_FIFO="$7" \
+      "$8" --no-verify-tip --runner grok --pin-reason "test fixture" \
+      --model cursor-grok-4.6 --grok-bin "$3/grok" \
+      --branch "$9" --prompt-file "${10}" --timeout 15s --reuse-branch \
+      2>"$7" >"${11}"
+  ' _ "$TARGET" "$fakebin" "$BINDIR" "$TEST_TMP/runs-$name" \
+    "$TEST_TMP/wts-$name" "$marker" "$fifo" "$SCRIPT" \
+    "$BRANCH_holder" "$PROMPT" "$TEST_TMP/$name.out" &
+  DISPATCH_PID=$!
+}
+# ONE cleanup for every exit path: the trap runs the same kill_dispatch as the normal
+# path (its cleared variable makes a second call a no-op), drops T_ROOT, and hands
+# TEST_TMP back to lib.sh's cleanup_test_tmp — this trap overrides lib's own
+# `trap cleanup_test_tmp EXIT`, so without the call here the lib sandbox survives the
+# run. The BASHPID guard keeps the handler a no-op should a subshell ever rerun the
+# inherited EXIT trap (the TEST_TMP cascade lib.sh guards against). INT routes through
+# `exit` so it dies through this same handler. TERM has no custom trap on purpose: bash
+# defers a TERM trap until the foreground dispatch finishes, and the test runner KILLs
+# 3-5 s later, so cleanup never runs and both temp dirs survive. Without a TERM trap bash
+# immediately runs this EXIT trap and exits; a foreground dispatch still running at the
+# moment of interruption finishes on its own timeout and may leave an empty directory.
+test_cleanup_all() {
+  [ "$BASHPID" = "$__TEST_TOP_BASHPID" ] || return 0
+  kill_dispatch
+  rm -rf "$T_ROOT"
+  cleanup_test_tmp
+}
+trap test_cleanup_all EXIT
+trap 'exit 130' INT
+launch_wedged_dispatch cont-addfail-lock "$FAKE_BIN" "$_LOCK_FIFO" "$_LOCK_MARKER"
+# Wait until fake git is about to exit; acquiring the lock below confirms it has exited.
 for _i in $(seq 1 300); do [ -e "$_LOCK_MARKER" ] && break; sleep 0.1; done
-[ -e "$_LOCK_MARKER" ] || { kill -- -"$DISPATCH_PID" 2>/dev/null; wait "$DISPATCH_PID" 2>/dev/null; fail "cont-addfail-lock: the dispatch never reached the continuation add (no marker in 30 s)"; }
+[ -e "$_LOCK_MARKER" ] || { kill_dispatch; fail "cont-addfail-lock: the dispatch never reached the continuation add (no marker in 30 s)"; }
 # Acquire the SAME common-dir branch lock the rail holds/released, within 30 s.
 flock -x -w 30 "$_LOCK_FILE" -c 'true'; _LOCK_ACQ_RC=$?
 assert_eq '0' "$_LOCK_ACQ_RC" "cont-addfail-lock: the branch lock is acquirable while the failure line is in flight (the line must be printed AFTER the lock is released)"
-# Cleanup: kill the dispatch tree (blocked on the full-FIFO write) and close the FIFO.
-kill -- -"$DISPATCH_PID" 2>/dev/null || true
-wait "$DISPATCH_PID" 2>/dev/null || true
+# The lifecycle assertions bracket the cleanup, keyed on the pgid saved BEFORE it (the
+# cleanup clears the variable; the number itself is only stable up to the wait).
+_STUCK_PGID="$DISPATCH_PID"
+assert_eq 'alive' "$(dispatch_group_state "$_STUCK_PGID")" "cont-addfail-lock: the wedged dispatch's process group has live members BEFORE the cleanup (empty or gone = broken fixture, never green)"
+kill_dispatch
+# Killed members linger as unreaped zombies for a moment — give the reaper up to 2 s.
+for _i in $(seq 1 20); do
+  [ "$(dispatch_group_state "$_STUCK_PGID")" = "dead" ] && break
+  sleep 0.1
+done
+assert_eq 'dead' "$(dispatch_group_state "$_STUCK_PGID")" "cont-addfail-lock: NO live process is left in the dispatch's process group after the cleanup (the red without kill_dispatch)"
+echo "PROBE cont-addfail-lock pgid=$_STUCK_PGID wedged tree reaped by kill_dispatch" >&2
 exec {_LOCK_FIFO_RD}>&-
 
 # --- (2j) merge-ref-quoting: a single quote in the branch name keeps the command runnable ---
@@ -894,16 +997,17 @@ assert_eq 'clean edit' "$(git -C "$TARGET" show "$BRANCH_holder:result.txt" 2>/d
 assert_eq '2' "$(git -C "$TARGET" rev-list --count develop.."$BRANCH_holder" 2>/dev/null)" "env-activate branch carries both commits"
 
 # --- (5n) negative control: revert the DIFF_BASE fix in a copy -------------------------------
-# The mutant makes the base selection read only the CLI variable again, so the env path
-# keeps DIFF_BASE_SHA at --base and the edit-only retry goes dirty with its edit
-# uncommitted — proving the case-(5) assertions above are red without the fix.
+# The mutant reverts the base lift — DIFF_BASE_SHA stays the caller's --base instead of
+# the resolved reuse tip — so the env path keeps DIFF_BASE_SHA at --base and the
+# edit-only retry goes dirty with its edit uncommitted — proving the case-(5) assertions
+# above are red without the fix.
 MUT_ROOT="$(mktemp -d "$TEST_TMP/env-activate-mutant-XXXXXX")"
 for _mut_top in src hooks references docs; do ln -s "$REPO_ROOT/$_mut_top" "$MUT_ROOT/$_mut_top"; done
 mkdir -p "$MUT_ROOT/scripts"
 for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
 rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
-  's/ -o \\( "$BRANCH_REUSE" -eq 1 \\)//' || exit 1
+  's/^  DIFF_BASE_SHA="\$REUSE_BRANCH_PRE_TIP"$/  DIFF_BASE_SHA="$BASE_SHA"/' || exit 1
 bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "env-activate-mutant: mutated script is not valid bash (sed anchor drifted)"
 new_target env-activate-mutant
 BRANCH_holder="$(case_branch env-activate-mutant)"
@@ -1439,11 +1543,20 @@ git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
 git -C "$TARGET" checkout -q develop
 make_holder cont-replay-mut-w "$BRANCH_w" >/dev/null
 ORPHIDS_W="$TEST_TMP/cont-replay-mut-w-orphids"
+DISPIDS_W="$TEST_TMP/cont-replay-mut-w-dispids"
 : > "$ORPHIDS_W"
 mkdir -p "$TARGET/.git/hooks"
+# The hook itself writes the first 1 MB SYNCHRONOUSLY — git waits for the hook, so
+# the output file ALREADY exceeds the 64 KB stderr pipe buffer when the mutant's
+# success-path replay runs (right after the add), whatever the host load. Only the
+# rest of the drip is backgrounded (the orphan), so the file keeps growing after
+# the add returns: the replay's cat fills the pipe and blocks — the pipe drains
+# only when the caller reads it at exit, so the stall is self-sustaining whatever
+# the orphan does afterwards.
 cat > "$TARGET/.git/hooks/post-checkout" <<HOOK
 #!/usr/bin/env bash
-( for _i in \$(seq 1 200); do head -c 1024 /dev/zero; sleep 0.1; done ) &
+head -c 1048576 /dev/zero
+( for _i in \$(seq 1 30); do head -c 1048576 /dev/zero; sleep 0.1; done ) &
 printf '%s\n' "\$!" >> $ORPHIDS_W
 exit 0
 HOOK
@@ -1457,7 +1570,7 @@ t0=$SECONDS
 out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-replay-mut-w" \
   AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-replay-mut-w" \
-  SCRIPT_PATH="$MUT_ROOT/scripts/dispatch-hetero.sh" G_ROK="$BINDIR/grok" P_FILE="$PROMPT" STDOUT_FILE="$STDOUT_FILE_W" \
+  SCRIPT_PATH="$MUT_ROOT/scripts/dispatch-hetero.sh" G_ROK="$BINDIR/grok" P_FILE="$PROMPT" STDOUT_FILE="$STDOUT_FILE_W" DISPIDS_W="$DISPIDS_W" \
   timeout 20 python3 -c '
 import os, signal, subprocess, sys
 cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--runner", "grok",
@@ -1467,6 +1580,10 @@ cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--runner", "grok",
        "--timeout", "15s", "--reuse-branch"]
 with open(os.environ["STDOUT_FILE"], "wb") as so:
     p = subprocess.Popen(cmd, stdout=so, stderr=subprocess.PIPE, start_new_session=True)
+    # start_new_session makes the dispatch its own session AND group leader
+    # (pgid == p.pid): the identity the post-kill ownership check matches against.
+    with open(os.environ["DISPIDS_W"], "w") as df:
+        df.write(str(p.pid))
     try:
         rc = p.wait(timeout=12)
     except subprocess.TimeoutExpired:
@@ -1482,7 +1599,16 @@ sys.exit(rc)
 _elapsed=$((SECONDS - t0))
 [ "$rc" -eq 124 ] || fail "cont-replay-mut-w: the restored replay did NOT stall the dispatch (rc=$rc, want 124 from the wrapper timeout) — the negative control is not red"
 echo "PROBE cont-replay-mut-w rc=$rc elapsed=${_elapsed}s (stall confirmed: removing the replay is what keeps (b) green)" >&2
-while IFS= read -r _p; do kill "$_p" 2>/dev/null || true; pkill -P "$_p" 2>/dev/null || true; done < "$ORPHIDS_W"
+# The orphan drip ends after ~3 s (30 × 1 MB + 0.1 s), but this kill only runs after
+# the wrapper's 12 s wait — by then the recorded number may be reaped and REUSED by
+# an unrelated process on the host. Signal a pid only if it is still a live member of
+# the dispatch's own process group (pgid == the wrapper child's pid, recorded in
+# DISPIDS_W); gone, or the number now belonging to someone else, gets nothing.
+while IFS= read -r _p; do
+  _pgid="$(sed 's/.*) //' "/proc/$_p/stat" 2>/dev/null | awk '{print $3}')"
+  [ -n "$_pgid" ] && [ "$_pgid" = "$(cat "$DISPIDS_W" 2>/dev/null)" ] || continue
+  kill "$_p" 2>/dev/null || true; pkill -P "$_p" 2>/dev/null || true
+done < "$ORPHIDS_W"
 rm -rf "$MUT_ROOT"
 
 # --- (cont-longname) the nonce is only mktemp's random suffix: a 235-byte held segment -----

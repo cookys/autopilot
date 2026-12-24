@@ -10,6 +10,18 @@
 # records into the sandbox (same pattern as advisory-relay.test.sh).
 export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"
 mkdir -p "$XDG_RUNTIME_DIR"
+# reap_worktree_minimal now asks safe-delete before remove. Unreadable root
+# processes would keep every tree; this fixture answers clear for each directory.
+cat > "$TEST_TMP/root-query.sh" <<'EOF'
+#!/bin/sh
+tr '\0' '\n' | while IFS= read -r dir; do
+  [ -n "$dir" ] || continue
+  printf '{"v":1,"path":"%s","state":"clear"}\n' "$dir"
+done
+EOF
+chmod +x "$TEST_TMP/root-query.sh"
+printf '{"safe_delete":{"root_query_command":"%s"}}\n' "$TEST_TMP/root-query.sh" > "$TEST_TMP/safe-delete-config.json"
+export AUTOPILOT_CONFIG_FILE="$TEST_TMP/safe-delete-config.json"
 
 . "$REPO_ROOT/scripts/lib/worktree-reap.sh"
 
@@ -86,11 +98,17 @@ assert_contains "$REAP_ERR" "control character" "control-char path refused with 
 assert_eq "$BAD" "$OUTCOME_ORPHAN" "orphan set on refusal"
 
 # --- 5. reap_worktree_minimal: removal failure appends to ORPHAN_LOG ---
+# Expectation change: minimal reap now removes only when HEAD equals BASE_SHA
+# (and the shared clean/unused checks pass). The failure seam still has to be
+# reached, so BASE_SHA is the worktree HEAD. Without that, the tree is kept
+# before WT_RM runs and this assertion would not be about a failed remove.
 R5="$TEST_TMP/r5"; setup_repo "$R5"
 git -C "$R5" worktree add -q "$TEST_TMP/r5-wt" -b b5
 export WT_RM="$TEST_TMP/wtrm-fail.sh"
+export BASE_SHA="$(git -C "$TEST_TMP/r5-wt" rev-parse HEAD)"
 ORPHAN_LOG="$TEST_TMP/orphans.log"
 run_reap "$R5" reap_worktree_minimal "$TEST_TMP/r5-wt"
+unset BASE_SHA
 assert_contains "$(cat "$ORPHAN_LOG" 2>/dev/null)" "$TEST_TMP/r5-wt" "minimal reap logs orphan path"
 unset WT_RM
 

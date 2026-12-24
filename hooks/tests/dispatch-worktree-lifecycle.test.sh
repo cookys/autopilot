@@ -4,6 +4,8 @@
 # the locked per-root occupancy budget. All repositories and worktrees live
 # under TEST_TMP; no real provider or model is invoked.
 . "$(dirname "$0")/lib.sh"
+# An empty GIT_ALLOW_PROTOCOL forbids the file-origin fixtures below.
+if [ -z "${GIT_ALLOW_PROTOCOL:-}" ]; then unset GIT_ALLOW_PROTOCOL; fi
 # Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
 # ambient host value would send the lifecycle rail's records into the live runtime log. Point it at
 # the test's own temp dir (same pattern as advisory-relay.test.sh).
@@ -85,6 +87,16 @@ init_repo() {
   mkdir -p "$common/info"
   printf '%s\n' ".autopilot-worktree" ".autopilot-worktree.lock" \
     >> "$common/info/exclude"
+}
+
+# The removal rule keeps a tip that is not on a remote develop/main.
+# Crash-window and dead-clean fixtures publish that tip to a local bare origin.
+publish_origin() {
+  local repo="$1" bare="${1}.origin.git"
+  git init -q --bare "$bare"
+  git -C "$bare" symbolic-ref HEAD refs/heads/develop
+  git -C "$repo" remote add origin "$bare"
+  git -C "$repo" -c protocol.file.allow=always push -q origin develop
 }
 
 linked_worktree_count() {
@@ -361,6 +373,7 @@ assert_eq "$(linked_worktree_count "$CONCURRENT_REPO")" "4" \
 # not ownership evidence and must survive.
 RECOVERY_REPO="$TEST_TMP/recovery-repo"
 init_repo "$RECOVERY_REPO"
+publish_origin "$RECOVERY_REPO"
 RECOVERY_BASE="$(git -C "$RECOVERY_REPO" rev-parse HEAD)"
 RECOVERY_COMMON="$(git -C "$RECOVERY_REPO" rev-parse --path-format=absolute --git-common-dir)"
 RECOVERY_PENDING_DIR="$RECOVERY_COMMON/autopilot-worktree-creation"
@@ -447,6 +460,7 @@ assert_contains "$(cat "$RECOVERY_COMMON/info/exclude")" ".autopilot-worktree.lo
 for checkpoint in after-pending after-add after-marker after-verification; do
   CRASH_REPO="$TEST_TMP/crash-$checkpoint-repo"
   init_repo "$CRASH_REPO"
+  publish_origin "$CRASH_REPO"
   CRASH_COMMON="$(git -C "$CRASH_REPO" rev-parse --path-format=absolute --git-common-dir)"
   ORIGINAL_ROOT_RUN_ID="$ROOT_RUN_ID"
   ROOT_RUN_ID="wlb-crash-$checkpoint"
@@ -498,6 +512,7 @@ done
 # without claiming that the not-yet-implemented lifecycle scanner handles them.
 STATE_REPO="$TEST_TMP/state-repo"
 init_repo "$STATE_REPO"
+publish_origin "$STATE_REPO"
 STATE_BASE="$(git -C "$STATE_REPO" rev-parse HEAD)"
 STATE_COMMON="$(git -C "$STATE_REPO" rev-parse --path-format=absolute --git-common-dir)"
 STATE_ROOT="wlb-state-root-p0"
@@ -673,6 +688,43 @@ assert_eq "$(
 assert_eq "$(
   git -C "$STATE_REPO" rev-parse --verify --quiet refs/heads/hetero/custom-p0 2>/dev/null || true
 )" "$CUSTOM_TIP" "normal schema-2 reclamation preserves the exact branch tip"
+
+# No remote trunk: the same dead clean tree stays. merge_unknown is the rule.
+NOORIGIN_REPO="$TEST_TMP/no-origin-repo"
+mkdir -p "$NOORIGIN_REPO"
+git -C "$NOORIGIN_REPO" init -q -b develop
+git -C "$NOORIGIN_REPO" -c user.email=wlb@test -c user.name=wlb \
+  commit -q --allow-empty -m "fixture base"
+NOORIGIN_BASE="$(git -C "$NOORIGIN_REPO" rev-parse HEAD)"
+NOORIGIN_COMMON="$(git -C "$NOORIGIN_REPO" rev-parse --path-format=absolute --git-common-dir)"
+mkdir -p "$NOORIGIN_COMMON/info"
+printf '%s\n' ".autopilot-worktree" ".autopilot-worktree.lock" \
+  >> "$NOORIGIN_COMMON/info/exclude"
+NOORIGIN_WT="$TEST_TMP/no-origin-clean"
+git -C "$NOORIGIN_REPO" worktree add -q -b "wlb/no-origin-clean" "$NOORIGIN_WT" develop
+{
+  printf 'created_at=%s\n' "$(date +%s)"
+  printf 'branch=%s\n' "wlb/no-origin-clean"
+  printf 'base_sha=%s\n' "$NOORIGIN_BASE"
+  printf 'run_id=%s\n' "no-origin-run"
+  printf 'root_run_id=%s\n' "wlb-no-origin-root"
+  printf 'loop_id=%s\n' "no-origin-loop"
+  printf 'schema=2\n'
+} > "$NOORIGIN_WT/.autopilot-worktree"
+: > "$NOORIGIN_WT/.autopilot-worktree.lock"
+ORIGINAL_ROOT_RUN_ID="$ROOT_RUN_ID"
+ROOT_RUN_ID="wlb-no-origin-root"
+dispatch_leaf \
+  "$NOORIGIN_REPO" \
+  "hetero/wlb-no-origin-replacement" \
+  "wlb-no-origin-replacement" \
+  "$STUB_AGY" >"$TEST_TMP/no-origin-dispatch.out" 2>&1
+NOORIGIN_RC=$?
+ROOT_RUN_ID="$ORIGINAL_ROOT_RUN_ID"
+assert_exit_code "$NOORIGIN_RC" "0" \
+  "a repo with no remote still admits a replacement leaf"
+assert_file_exists "$NOORIGIN_WT/.git" \
+  "dead clean worktree with no remote stays"
 
 if [ ! -x "$REPO_ROOT/scripts/reap-dispatch-worktrees.sh" ]; then
   printf '%s\n' \

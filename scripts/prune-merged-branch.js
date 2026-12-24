@@ -135,6 +135,13 @@ function pruneMergedBranch(opts) {
     ? opts.branch.slice('refs/heads/'.length)
     : opts.branch;
 
+  // Remote ancestry is still the merge check. The target name itself may only
+  // be the remote's develop or main — any other name is not deleted.
+  if (target !== 'develop' && target !== 'main') {
+    process.stderr.write(`不刪：目標 ${target} 不是遠端的 develop 或 main\n`);
+    return emit({ repo, remote, branch, target, action: 'skipped', reason: 'target_not_mainline' }, 0);
+  }
+
   if (!fs.existsSync(repo) || !git(repo, ['rev-parse', '--git-dir']).ok) {
     return emit({ repo, remote, branch, target, action: 'error', reason: 'not_a_git_repo' }, 2);
   }

@@ -42,7 +42,7 @@ const PF_KTHREAD = 0x00200000;
 
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const VALID_LOCKS = new Set(['held_by_us', 'free', 'unavailable']);
-const VALID_OUTCOMES = new Set(['removed', 'skipped', 'failed', 'pending', 'remove_failed']);
+const VALID_OUTCOMES = new Set(['removed', 'skipped', 'failed', 'pending', 'remove_failed', 'kept']);
 const VALID_PHASES = new Set(['decision', 'result']);
 const VALID_DECISIONS = new Set(['remove', 'skip', 'error', 'would_remove']);
 

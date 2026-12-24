@@ -257,6 +257,10 @@ function onPostToolUse(p) {
     const top = git(dir, ['rev-parse', '--show-toplevel']);
     if (!top) continue;
     if (hit.target !== integrationTarget(top)) continue;
+    if (hit.target !== 'develop' && hit.target !== 'main') {
+      process.stderr.write(`prune-merged-branch: 不刪：目標 ${hit.target} 不是遠端的 develop 或 main\n`);
+      continue;
+    }
     const commonDir = git(top, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
     if (!commonDir) continue;
     const range = resolvePushRange(top, commonDir, hit.remote, hit.src, hit.target, p.tool_response);

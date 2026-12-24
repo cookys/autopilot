@@ -169,11 +169,15 @@ assert_eq "$(remote_head_sha "$BARE" trunk)" "$DEV_SHA" "case3 (remote HEAD trun
 git -C "$BARE" symbolic-ref HEAD refs/heads/develop
 tgit "$WORK" remote set-head origin develop
 
-# --branch equals --target -> skipped
+# --branch equals --target -> skipped.
+# The target may only be remote develop or main, and that check runs before the
+# protected-name list. custom-target is therefore target_not_mainline, not
+# equals_target. develop and main are already protected_branch, so this case
+# cannot observe equals_target without renaming a protected branch.
 run_prune --repo "$WORK" --branch custom-target --remote origin --target custom-target
 assert_exit_code "$PRUNE_RC" 0 "case3 (equals target): exits 0"
 assert_eq "$(jget "$PRUNE_OUT" action)" "skipped" "case3 (equals target): action is skipped"
-assert_eq "$(jget "$PRUNE_OUT" reason)" "equals_target" "case3 (equals target): reason is equals_target"
+assert_eq "$(jget "$PRUNE_OUT" reason)" "target_not_mainline" "case3 (equals target): non-mainline target is refused before equals_target"
 assert_eq "$(remote_head_sha "$BARE" custom-target)" "$DEV_SHA" "case3 (equals target): untouched on origin"
 
 # ==============================================================================

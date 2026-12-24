@@ -10649,6 +10649,23 @@
       "summary": "Test/path override for the wait-dispatch-results.js binary invoked by scripts/dispatch-panel.js."
     },
     {
+      "name": "disk_guard.large_min_gb",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "residue",
+      "default": 100,
+      "readers": [
+        "scripts/lib/disk-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_DISK_GUARD_LARGE_MIN_GB"
+      ],
+      "summary": "Free GiB required before a new dispatch on a disk of at least 500 GiB. Blank, non-numeric, below 1, or above 10000 is ignored and 100 is used. A broken config file also uses 100. Does not change smaller disks, an explicit free-percent override, or --reclaim (1 GiB).",
+      "type": "number",
+      "invalid_effect": "Blank, non-numeric, below 1, or above 10000 is ignored and the guard uses 100 GiB."
+    },
+    {
       "name": "AUTOPILOT_DISK_GUARD_MIN_FREE_PCT",
       "kind": "env",
       "audience": "user",
@@ -10686,6 +10703,21 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Estimated GiB per dispatch lane on small disks."
+    },
+    {
+      "name": "AUTOPILOT_DISK_GUARD_LARGE_MIN_GB",
+      "kind": "env",
+      "audience": "user",
+      "group": "residue",
+      "default": "100",
+      "readers": [
+        "scripts/lib/disk-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "disk_guard.large_min_gb"
+      ],
+      "summary": "Free GiB required before a new dispatch on a disk of at least 500 GiB. Overrides disk_guard.large_min_gb. Blank, non-numeric, below 1, or above 10000 is ignored and 100 is used."
     },
     {
       "name": "AUTOPILOT_DISK_GUARD_FAKE_STATFS",

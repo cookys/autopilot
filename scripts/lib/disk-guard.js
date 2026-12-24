@@ -7,12 +7,17 @@
 //
 // Exit 0 ok, 3 refused (one-line reason on stderr: free %, threshold, biggest reclaimable declared
 // artifact dirs). Below the threshold it first runs `sweep` (non-dry) on the repo and re-checks.
-// Disks >= 500 GiB require 100 GiB free. Smaller disks require a 25 GiB floor
-// plus 5 GiB per lane including this dispatch; both amounts are configurable.
-// An explicit --min-free-pct or AUTOPILOT_DISK_GUARD_MIN_FREE_PCT retains
-// the percentage rule. Percent-only test fixtures retain the 20% default.
+// Disks >= 500 GiB require disk_guard.large_min_gb GiB free (default 100).
+// That setting is parsed only when the large-disk rule applies (not --reclaim,
+// and total >= 500 GiB). Other branches do not read it and do not warn.
+// Set it in ~/.autopilot/config.json or AUTOPILOT_DISK_GUARD_LARGE_MIN_GB (env wins).
+// Blank, non-numeric, or values outside 1..10000 are ignored and 100 is used.
+// Smaller disks require a 25 GiB floor plus 5 GiB per lane including this dispatch;
+// both amounts are configurable. An explicit --min-free-pct or
+// AUTOPILOT_DISK_GUARD_MIN_FREE_PCT retains the percentage rule. Percent-only
+// test fixtures retain the 20% default.
 // --reclaim: a disk-cleanup dispatch (fleet 01MA23GEBJB80Y5WMR4PRWKKKK). The threshold becomes
-// "at least 1 GiB free" — the percentage and 100 GiB rules do not apply — so a P0 reclaim ticket
+// "at least 1 GiB free" — the percentage and large-disk rules do not apply — so a P0 reclaim ticket
 // can still be dispatched on a nearly full disk; below 1 GiB it still refuses.
 // Test seam: AUTOPILOT_DISK_GUARD_FAKE_STATFS = JSON file {"free_pct":[5,50]} (number or list; one value
 // per statfs call, the last repeats) so no test fills a real disk.
@@ -21,8 +26,56 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const lib = require('./build-artifacts.js');
+const { configPath } = require('./config-path.js');
 const { runsDir } = require('./runtime-paths.js');
 const { probeAlive } = require('../dispatch-status.js');
+
+const LARGE_MIN_DEFAULT = 100;
+const LARGE_MIN_ENV = 'AUTOPILOT_DISK_GUARD_LARGE_MIN_GB';
+
+function parseLargeMinGb(raw) {
+  if (typeof raw === 'string') {
+    if (raw.trim() === '') return null;
+    raw = Number(raw.trim());
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 1 || raw > 10000) return null;
+  return raw;
+}
+
+// Host config disk_guard.large_min_gb, overridden by AUTOPILOT_DISK_GUARD_LARGE_MIN_GB.
+// Invalid values and a broken config file use 100 and say so on stderr. A missing file is the default.
+function largeDiskMinGb() {
+  if (process.env[LARGE_MIN_ENV] != null) {
+    const n = parseLargeMinGb(process.env[LARGE_MIN_ENV]);
+    if (n == null) {
+      process.stderr.write(`disk-guard: ${LARGE_MIN_ENV} is invalid; using 100 GiB (need a number from 1 to 10000)\n`);
+      return LARGE_MIN_DEFAULT;
+    }
+    return n;
+  }
+  let cfg;
+  try {
+    cfg = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return LARGE_MIN_DEFAULT;
+    process.stderr.write('disk-guard: config.json is unreadable; disk_guard.large_min_gb ignored, using 100 GiB\n');
+    return LARGE_MIN_DEFAULT;
+  }
+  if (!cfg || typeof cfg !== 'object') return LARGE_MIN_DEFAULT;
+  const block = cfg.disk_guard;
+  if (block == null) return LARGE_MIN_DEFAULT;
+  if (typeof block !== 'object' || Array.isArray(block) || block.large_min_gb === undefined) {
+    if (typeof block === 'object' && !Array.isArray(block) && block.large_min_gb === undefined) return LARGE_MIN_DEFAULT;
+    process.stderr.write('disk-guard: disk_guard.large_min_gb is invalid; using 100 GiB (need a number from 1 to 10000)\n');
+    return LARGE_MIN_DEFAULT;
+  }
+  const n = parseLargeMinGb(block.large_min_gb);
+  if (n == null) {
+    process.stderr.write('disk-guard: disk_guard.large_min_gb is invalid; using 100 GiB (need a number from 1 to 10000)\n');
+    return LARGE_MIN_DEFAULT;
+  }
+  return n;
+}
 
 function inFlight(dir, target) {
   let files;
@@ -223,7 +276,11 @@ function main(argv) {
   const flight = !reclaim && free.total < 500 * gib && !percent ? inFlight(dir, o.path) : { count: 0, unknown: false };
   if (flight.unknown) process.stderr.write('disk-guard: in_flight unknown (manifest directory unreadable; assuming 0)\n');
   const needed = floor + estimate * (1 + flight.count);
-  const enough = (space) => reclaim ? space.bytes >= gib : space.total >= 500 * gib ? space.bytes >= 100 * gib : percent ? space.pct >= min : space.bytes >= needed * gib;
+  // Skip the config/env read unless the large-disk floor can actually refuse.
+  const largeMin = !reclaim && Number.isFinite(free.total) && free.total >= 500 * gib
+    ? largeDiskMinGb()
+    : LARGE_MIN_DEFAULT;
+  const enough = (space) => reclaim ? space.bytes >= gib : space.total >= 500 * gib ? space.bytes >= largeMin * gib : percent ? space.pct >= min : space.bytes >= needed * gib;
   if (enough(free)) return 0;
   if (repo) {
     const r = lib.sweep(repo, { dryRun: false });
@@ -237,14 +294,19 @@ function main(argv) {
     const top = dry.removed.sort((a, b) => b.bytes - a.bytes).slice(0, 3).map((x) => `${x.worktree}/${x.path} ${human(x.bytes)}`);
     if (top.length) hint = top.join(', ');
   }
+  const largeDisk = !reclaim && free.total >= 500 * gib;
+  const minLabel = String(largeMin);
   const reason = reclaim
     ? `free ${human(free.bytes)} < min 1G (reclaim)`
-    : free.total >= 500 * gib ? `free ${human(free.bytes)} < min 100G` : percent ? `free ${free.pct.toFixed(1)}% < min ${min}%` : `free ${human(free.bytes)} < need ${needed}G (floor ${floor}G, estimate ${estimate}G/lane, in_flight ${flight.unknown ? 'unknown' : flight.count})`;
+    : largeDisk ? `free ${human(free.bytes)} < min ${minLabel}G` : percent ? `free ${free.pct.toFixed(1)}% < min ${min}%` : `free ${human(free.bytes)} < need ${needed}G (floor ${floor}G, estimate ${estimate}G/lane, in_flight ${flight.unknown ? 'unknown' : flight.count})`;
   // A disk-cleanup dispatch must not be dead-locked out: name the way past this refusal too.
   const fixHint = reclaim
     ? 'this check ran with --reclaim (min 1 GiB free); free at least 1 GiB and rerun'
     : 'if this is a disk-cleanup dispatch, add a whole line "Reclaim: disk" to the brief or rerun with --reclaim (min 1 GiB free)';
-  process.stderr.write(`disk-guard: refused: ${reason} on ${dir}; biggest reclaimable declared artifacts: ${hint}; ${fixHint}\n`);
+  const settingNote = largeDisk
+    ? `; remaining ${human(free.bytes)}; required ${minLabel} GiB; set disk_guard.large_min_gb or AUTOPILOT_DISK_GUARD_LARGE_MIN_GB`
+    : '';
+  process.stderr.write(`disk-guard: refused: ${reason} on ${dir}; biggest reclaimable declared artifacts: ${hint}; ${fixHint}${settingNote}\n`);
   printOccupants(repo);
   return 3;
 }

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # opencode --sandbox bwrap sealed key proxy. The can-run probe is independent of the shipped
 # probe and uses the full dynamic-loader mount set. If bwrap can start, the live cases MUST
 # actually execute (the stub writes EXECUTED=1) or this test fails red, never skips.

@@ -1,4 +1,5 @@
 'use strict';
+// isolation-exempt: 會起真 bwrap 沙箱再測修剪，隔離裡開不了第二層
 
 // Reproduction for 2026-12-22: a linked worktree under a path the bwrap sandbox
 // masks (/dev/shm or /run/user) is treated as missing by `git worktree prune`

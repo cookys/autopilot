@@ -1,4 +1,5 @@
 'use strict';
+require('../tests/isolate-self.js');
 // requestAfterHandoff: fake fleet bin records argv. Never talks to a real courier.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -775,9 +776,12 @@ test('dispatch: a contended handoff-clear.lock defers the trip instead of runnin
   const addr = 'cookys/testhost/worker--claude';
   const prev = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
   try {
-    // A real holder on its own clock: flocks the path and holds it far past any bounded wait.
+    // A real holder on its own clock: `exec` makes the flock process itself the
+    // live lock owner, held far past any bounded wait. A shell holding an
+    // inherited fd reads in /proc/locks as an already-exited helper, which the
+    // isolation namespace does not show.
     const holder = require('child_process').spawn('/bin/sh', ['-c',
-      `exec 9>>"${lockPath}"; flock -n 9 || exit 1; sleep 6`], { stdio: 'ignore' });
+      `exec flock -n "${lockPath}" sleep 6`], { stdio: 'ignore' });
     t.after(() => { try { holder.kill('SIGKILL'); } catch { /* already gone */ } });
     // Wait until the holder's flock shows in /proc/locks (by the lock file's inode): the probe
     // would be indistinguishable from a missing holder otherwise. /proc/locks is Linux-only; on
@@ -786,14 +790,13 @@ test('dispatch: a contended handoff-clear.lock defers the trip instead of runnin
     const inode = String(fs.statSync(lockPath).ino !== undefined ? fs.statSync(lockPath).ino : '');
     let locked = false;
     if (fs.existsSync('/proc/locks')) {
-      const locks = fs.readFileSync('/proc/locks', 'utf8');
       const until = Date.now() + 5000;
       while (Date.now() < until && !locked) {
-        locked = locks.includes(`:${inode} `);
+        // Re-read every pass: the holder may not have flock'ed yet, so a
+        // capture taken before the loop would spin on stale content.
+        locked = fs.readFileSync('/proc/locks', 'utf8').includes(`:${inode} `);
         if (!locked) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
       }
-      // Re-read once more if the first pass missed it (the holder may not have flock'ed yet).
-      if (!locked) locked = fs.readFileSync('/proc/locks', 'utf8').includes(`:${inode} `);
     } else {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); // no /proc/locks: give the holder a moment
       locked = true;

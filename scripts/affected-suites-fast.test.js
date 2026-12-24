@@ -1,4 +1,5 @@
 'use strict';
+require('../hooks/tests/isolate-self.js');
 require('./lib/test-git-env');
 // node --test scripts/affected-suites-fast.test.js
 // --fast selection: strong edges only, at most 2 hops, plus same-name and ALWAYS_RUN.

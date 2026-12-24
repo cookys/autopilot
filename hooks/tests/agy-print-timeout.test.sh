@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 會經 bwrap 沙箱跑本機引擎，隔離裡開不了第二層
 # agy-print-timeout.test.sh — agy parses --print-timeout as a Go duration and rejects a bare number
 # ("time: missing unit in duration"). Every rail that forwards its own --timeout to agy must go through
 # lib/agy-timeout.sh: a bare number becomes "<n>s", a unit-carrying value passes unchanged, anything

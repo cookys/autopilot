@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// isolation-exempt: 資格考的考試沙箱會起 bwrap，隔離裡開不了第二層
 'use strict';
 require('./lib/test-git-env');
 // engine-qualify implementer live rail vs the CN gate (PM ruling 01M8Z5F6PJD31GXF81ZDK7S99Z): for a restricted operator the rail

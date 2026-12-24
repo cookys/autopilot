@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
 if ! command -v bwrap >/dev/null || ! bwrap --ro-bind / / -- true < /dev/null 2>/dev/null; then

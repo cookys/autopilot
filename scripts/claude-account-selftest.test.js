@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('../hooks/tests/isolate-self.js');
 // G37 selftest --real-binary (O6) and --simulate-429 (O9) tests. Tempdir only, FAKE- tokens, Node shims
 // as the `--binary`, a local HTTP server. Never the real claude, never the Anthropic API, never a real ~/.claude.
 const test = require('node:test');

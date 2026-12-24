@@ -1,4 +1,5 @@
 'use strict';
+require('../../../hooks/tests/isolate-self.js');
 // g5: the judge sees one examinee per call, mechanical wins on the hard fails it can decide, examinee usage
 // comes from the CLI's own output, and the report names D1 / D3 separately. Stubs only, no model call.
 const test = require('node:test');

@@ -14,6 +14,7 @@
  */
 
 'use strict';
+require('./tests/isolate-self.js');
 
 require('../scripts/lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 const test = require('node:test');

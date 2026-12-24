@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/../hooks/tests/isolate-entry.sh"
 # Tests for scripts/dispatch-from-scratch.sh
 set -euo pipefail
 

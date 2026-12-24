@@ -1,4 +1,5 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
+# isolation-exempt: 會經 bwrap 沙箱跑本機引擎，隔離裡開不了第二層
 #!/usr/bin/env bash
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
 # Reviewer-seat cloud retreat (PM 01M726SXVB). The roster reviewer tuple retreats when its

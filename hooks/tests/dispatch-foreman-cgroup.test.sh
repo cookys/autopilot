@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 export AUTOPILOT_KIMI_LOCAL_ALLOW=1  # Test-only: this suite uses fake Kimi binaries.
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: stub dispatch tests carry no Size/Role/Scope
 # RED at 027f7d863: FAIL [dispatch-foreman-cgroup] 1 passed, 2 failed — containment expected 'cgroup' got 'setsid'; setsid grandchild still alive after cap teardown

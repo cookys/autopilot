@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # dispatch-hetero --sandbox-root exam: sealed networkless key-proxy sandbox.
 # The examinee sees only system dirs + its worktree: fake HOME, fake autopilot
 # repo, other exam dirs, login files and the real key stay outside. Refresh

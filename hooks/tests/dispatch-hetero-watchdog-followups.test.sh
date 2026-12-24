@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # RED at 51def4fb
 # FAIL [dispatch-hetero-watchdog-followups] assert_r6_cancel_skips_kill_when_cmdline_lacks_tag: unrelated helper 3033051 was killed
 # FAIL [dispatch-hetero-watchdog-followups] 7 passed, 1 failed

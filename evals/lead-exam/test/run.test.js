@@ -1,4 +1,5 @@
 'use strict';
+require('../../../hooks/tests/isolate-self.js');
 // run.js: --dry-run end to end, round timeout, hard stop, and the provider's lead mode via a stub codex.
 const test = require('node:test');
 const assert = require('node:assert');

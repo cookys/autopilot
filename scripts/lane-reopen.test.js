@@ -1,4 +1,5 @@
 'use strict';
+require('../hooks/tests/isolate-self.js');
 // N11: lane-reopen must not leak the token to tmux. Fake tmux (Node) captures argv; no real tmux is used.
 const test = require('node:test');
 const assert = require('node:assert');

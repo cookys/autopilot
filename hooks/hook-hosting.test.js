@@ -15,6 +15,7 @@
  * RED at 95d4a7de9: dead-watcher pid and awaiting-owner-off cases fail (calls.log has no git) because unset AUTOPILOT_RUNS_WATCH_AUTOSTART plus inherited NODE_TEST_CONTEXT disables autostart.
  */
 'use strict';
+require('./tests/isolate-self.js');
 
 require('../scripts/lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 const test = require('node:test');

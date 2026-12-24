@@ -1,4 +1,5 @@
 'use strict';
+require('../hooks/tests/isolate-self.js');
 // ticket-reconcile.test.js — five rules over one fake fleet and one fake git repo.
 //   (1) R1: a waiting ticket with no named wait (empty, and an untyped bare address) is R1;
 //       a typed wait (person:) is not; a done ticket is skipped entirely.

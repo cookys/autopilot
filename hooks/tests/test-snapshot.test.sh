@@ -208,6 +208,8 @@ copy_runner_into_fixture() {
   mkdir -p "$dest/hooks/tests" "$dest/scripts"
   cp "$REPO_ROOT/hooks/tests/run.sh" "$dest/hooks/tests/run.sh"
   cp "$REPO_ROOT/hooks/tests/lib.sh" "$dest/hooks/tests/lib.sh"
+  # lib.sh fails closed (exit 97) when isolate-entry.sh is not next to it.
+  cp "$REPO_ROOT/hooks/tests/isolate-entry.sh" "$dest/hooks/tests/isolate-entry.sh"
   cp -a "$REPO_ROOT/hooks/tests/lib" "$dest/hooks/tests/lib"
   cp -a "$REPO_ROOT/scripts/lib" "$dest/scripts/lib"
   # scripts/lib/test-git-env.sh reads REPO_SELECTING from src/status/git-env.js at source time
@@ -361,6 +363,7 @@ EOF
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 printf 'SNAPSHOT_ROOT=%s\n' "$REPO_ROOT" >"${FIXTURE_MARKER}"
 git -C "$REPO_ROOT" config --local zz.touched 1
@@ -412,6 +415,7 @@ EOF
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 printf 'SNAPSHOT_ROOT=%s\n' "$REPO_ROOT" >"${FIXTURE_MARKER}"
 git -C "$REPO_ROOT" config --local zz.touched 1
@@ -450,6 +454,7 @@ EOF
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 printf 'SNAPSHOT_ROOT=%s\n' "$REPO_ROOT" >"${FIXTURE_MARKER}"
 git -C "$REPO_ROOT" config --local zz.touched 1
@@ -490,6 +495,7 @@ EOF
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 printf 'ready\n' >"${FIXTURE_MARKER}"
 sleep 30
@@ -552,6 +558,7 @@ EOF
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 printf 'ready\n' >"${FIXTURE_MARKER}"
 sleep 3
@@ -606,6 +613,7 @@ EOF
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 printf 'SNAPSHOT_ROOT=%s\n' "$REPO_ROOT" >"${FIXTURE_MARKER}"
 finalize_test
@@ -658,6 +666,7 @@ p4b_outer_env() {
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 set +o pipefail
 yes P4B_SIGPIPE_WRITER 2>/dev/null | head -n 1 >/dev/null
@@ -689,6 +698,7 @@ EOF
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 sleep 120 &
 echo $! >"${DESCENDANT_PIDFILE}"
@@ -748,6 +758,7 @@ os.execvp("bash", ["bash"] + sys.argv[1:])
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 sleep 120 &
 echo $! >"${DESCENDANT_PIDFILE}"
@@ -804,6 +815,7 @@ os.execvp("bash", ["bash"] + sys.argv[1:])
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 finalize_test
 EOF
@@ -858,6 +870,7 @@ os.execvp("bash", ["bash"] + sys.argv[1:])
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 git -C "$REPO_ROOT" worktree add -q "$REPO_ROOT/../extra-wt" -b p4b-extra
 printf 'ok\n' >"${FIXTURE_MARKER}"
@@ -889,6 +902,7 @@ EOF
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 git -C "$REPO_ROOT" worktree add -q "$REPO_ROOT/../extra-wt" -b p4b-extra-int
 printf 'ready\n' >"${FIXTURE_MARKER}"
@@ -940,6 +954,7 @@ os.execvp("bash", ["bash"] + sys.argv[1:])
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 git -C "$FIXTURE_REAL" config --local core.inv 1
 finalize_test
@@ -973,6 +988,7 @@ EOF
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 git -C "$REPO_ROOT" config --local core.inv 1
 finalize_test
@@ -1098,6 +1114,7 @@ hide_flock_path() {
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 printf 'SNAPSHOT_ROOT=%s\n' "$REPO_ROOT" >"${FIXTURE_MARKER}"
 finalize_test
@@ -1131,6 +1148,7 @@ EOF
   copy_runner_into_fixture "$fx"
   cat >"$fx/hooks/tests/zz-fixture-one.test.sh" <<'EOF'
 #!/usr/bin/env bash
+# isolation-exempt: snapshot-flow fixture; asserts the runner's snapshot behaviour, not isolation
 . "$(dirname "$0")/lib.sh"
 git -C "$REPO_ROOT" config --local zz.touched 1
 finalize_test

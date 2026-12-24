@@ -96,10 +96,11 @@ wait_writer
 eq "yes" "$([ -n "$W_PID" ] && echo yes || echo no)" "set starts a watcher: envelope with writer.pid appears within 15 s"
 FIRST_PID="$W_PID"
 eq "$LOCK" "$(readlink "/proc/$FIRST_PID/fd/9" 2> /dev/null)" "writer.pid holds fd 9 on the project lock"
-LOCK_INO="$(stat -c %i "$LOCK" 2> /dev/null)"
-# /proc/locks names the pid of the (already exited) `flock 9` helper that took the lock on the shared open file
-# description, NOT writer.pid; the holder is verified by fd above (references/mods.md "Watcher launch").
-eq "yes" "$(grep -q ":$LOCK_INO " /proc/locks && echo yes || echo no)" "the project lock inode is in /proc/locks (held)"
+# (Held-ness is asserted by the fd-9 readlink above; the /proc/locks inode check
+# was dropped — /proc/locks there names the already exited `flock 9` helper that
+# took the lock on the shared open file description, NOT writer.pid, and the
+# isolation namespace does not list that exited helper.
+# references/mods.md "Watcher launch".)
 eq "1" "$(count_watchers)" "exactly one watcher process after the first set"
 
 # --- 2. second set while held: no second writer, holder pid printed ----------------------------------

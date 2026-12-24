@@ -1,4 +1,5 @@
 'use strict';
+require('./tests/isolate-self.js');
 // Default table (not AUTOPILOT_GATE_ASSUME_BLOCK). Reverse cases set one id back to block.
 delete process.env.AUTOPILOT_GATE_ASSUME_BLOCK;
 

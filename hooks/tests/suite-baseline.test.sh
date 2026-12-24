@@ -1,5 +1,6 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
+. "$(dirname "$0")/isolate-entry.sh"
 # suite-baseline.test.sh -- tools/migrate/suite-baseline.js on synthetic results (never runs the real suite).
 # SUITE_BASELINE_JS may point at a mutated copy to prove each negative control goes red.
 set -u

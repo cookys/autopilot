@@ -1,4 +1,5 @@
 'use strict';
+require('../../../hooks/tests/isolate-self.js');
 // g2 item 3: each round's call gets min(round timeout, remaining overall budget), and on timeout the provider's
 // whole process group is killed (SIGTERM, then SIGKILL after a short grace), not merely raced.
 const test = require('node:test');

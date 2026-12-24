@@ -1,4 +1,5 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
+# isolation-exempt: 資格考的考試沙箱會起 bwrap，隔離裡開不了第二層
 #!/usr/bin/env bash
 # corpus-version prints each role's current corpus_version and writes nothing.
 # RED at 61a8b14d8: corpus-version without --role exits 2 (expected 0) as an unknown subcommand; the JSON reader then throws ERR_INVALID_ARG_TYPE because stdout is the usage text, not an object. Later cases did not run.

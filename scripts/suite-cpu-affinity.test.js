@@ -1,5 +1,6 @@
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
+require('../hooks/tests/isolate-self.js');
 // taskset cap + hot-host refusal for affected-suites.js, taskset cap for check-single-home.sh.
 // Reverse cases: dropping the taskset prefix, the hot-host gate or the --fast exemption turns these red.
 const test = require('node:test');

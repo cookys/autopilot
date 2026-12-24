@@ -40,6 +40,8 @@ The suite runs locally, not on GitHub: ordinary merges run the affected suites p
 ```
 hooks/tests/
 ├── lib.sh                 # assertions + sandboxed run_hook
+├── isolate-entry.sh       # the process-space isolation entry (sourced by lib.sh, or directly by non-lib.sh suites)
+├── isolation-fallback.sh  # "already inside the engine sandbox?" — decides exit-97 handling (run vs fail closed)
 ├── run.sh                 # umbrella runner (L1 + L2)
 ├── fixtures/              # input files (JSONL transcripts, JSON payloads, …)
 │   └── *.{json,jsonl,md}

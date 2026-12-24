@@ -1,4 +1,5 @@
 'use strict';
+require('../../hooks/tests/isolate-self.js');
 
 // Tests for scripts/dispatch-readback.sh — the read-only readback rail's turn loop.
 // Run: timeout 120 node scripts/tests/dispatch-readback.test.js

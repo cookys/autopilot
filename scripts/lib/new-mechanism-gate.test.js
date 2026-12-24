@@ -1,4 +1,5 @@
 'use strict';
+require('../../hooks/tests/isolate-self.js');
 // M6 merge gate tests: temp git repos, temp HOME, stub fleet binary; never touches the real fleet or the real Claude config dir.
 const test = require('node:test');
 const assert = require('node:assert');

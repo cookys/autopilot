@@ -1,5 +1,6 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
+. "$(dirname "$0")/../hooks/tests/isolate-entry.sh"
 # scripts/watchdog-proc-parity.test.sh — regression parity + reverse test
 # (Fleet-Task 01MA4B4HHMDXSX763M3ZHN8RHD psfix round 3, supersedes 01MA4B4HHM item 5):
 # the NEW (pid, starttime) identity judgments in scripts/dispatch-hetero.sh must

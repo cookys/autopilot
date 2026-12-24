@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # dispatch-author — raw authoring dispatch smoke tests (local engines only, no network).
 # Covers: exact prompt forwarding, empty-output fail-closed, output parseability,
 # and precondition failures on missing CLI args / missing env constraints.

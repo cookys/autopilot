@@ -124,6 +124,11 @@ dir_excludes() {
   case "$1" in
     scripts) printf '%s\n' "${SCRIPT_EXCLUDES[@]}" ;;
     references) printf '%s\n' "CLAUDE.md" "AGENTS.md" ;;
+    # seat-auto-restart.test.js and tri-state.test.js require('../tests/isolate-self.js')
+    # at load time, and the isolation entry (isolate-self.js + its verifier and
+    # fallback) is repo-dev tooling outside the plugin payload. The mirror ships
+    # hooks/lib without these two suites instead of dragging the entry in.
+    hooks/lib) printf '%s\n' "seat-auto-restart.test.js" "tri-state.test.js" ;;
   esac
 }
 
@@ -392,16 +397,20 @@ check_dir() {
     return 1
   fi
 
-  if [ "$rel" = "scripts" ] || [ "$rel" = "references" ]; then
+  local excludes=()
+  local excluded
+  local diff_status=0
+  while IFS= read -r excluded; do
+    [ -n "$excluded" ] && excludes+=("$excluded")
+  done < <(dir_excludes "$rel")
+
+  if [ "${#excludes[@]}" -gt 0 ]; then
     local args=(-qr)
-    local excluded
-    local diff_status=0
-    while IFS= read -r excluded; do
+    for excluded in "${excludes[@]}"; do
       args+=(--exclude="$excluded")
-    done < <(dir_excludes "$rel")
+    done
     diff "${args[@]}" "$src" "$dst" || diff_status=$?
-    while IFS= read -r excluded; do
-      [ -n "$excluded" ] || continue
+    for excluded in "${excludes[@]}"; do
       case "$excluded" in
         *'*'*)
           if find "$dst" -type f -name "$excluded" -print -quit | grep -q .; then
@@ -416,7 +425,7 @@ check_dir() {
           fi
           ;;
       esac
-    done < <(dir_excludes "$rel")
+    done < <(printf '%s\n' "${excludes[@]}")
     return "$diff_status"
   fi
 
@@ -637,7 +646,7 @@ check_mirrored_file_list() {
   local src="$REPO/$rel"
   local dst="$PLUGIN/$rel"
   local status=0
-  local path
+  local path excluded keep
   if [ ! -d "$src" ] || [ ! -d "$dst" ]; then
     echo "drift: missing directory platforms/codex/plugin/$rel"
     return 1
@@ -647,7 +656,16 @@ check_mirrored_file_list() {
     echo "drift: missing file platforms/codex/plugin/$rel/$path"
     status=1
   done < <(LC_ALL=C comm -23 \
-    <(cd "$src" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) \
+    <(cd "$src" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r path; do
+        # dir_excludes names are not part of the mirrored payload: drop them
+        # from the source side. The extra-file side stays unfiltered — an
+        # excluded file in the mirror is drift.
+        keep=1
+        for excluded in $(dir_excludes "$rel"); do
+          case "$path" in $excluded) keep=0 ;; esac
+        done
+        [ "$keep" = 1 ] && printf '%s\n' "$path"
+      done) \
     <(cd "$dst" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort))
   while IFS= read -r path; do
     [ -n "$path" ] || continue

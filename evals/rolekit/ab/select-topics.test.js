@@ -1,4 +1,6 @@
 'use strict';
+// isolation-exempt: rolekit 驗收會自己探測並起 bwrap，隔離裡開不了第二層
+require('../../../hooks/tests/isolate-self.js');
 require('../../../scripts/lib/test-git-env.js');
 
 const test = require('node:test');

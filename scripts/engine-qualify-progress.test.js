@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// isolation-exempt: 資格考的考試沙箱會起 bwrap，隔離裡開不了第二層
 'use strict';
 
 // engine-qualify-progress.test.js — <raw-dir>/<role>-progress.jsonl is appended

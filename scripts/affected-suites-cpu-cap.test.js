@@ -1,4 +1,5 @@
 'use strict';
+require('../hooks/tests/isolate-self.js');
 // Reverse cases (removing the cap or the nice prefix makes these red):
 //   default pool is 2 and each child records nice 19 with at most 2 overlapping
 //   AUTOPILOT_TEST_JOBS and AUTOPILOT_SUITE_NICE override the cap

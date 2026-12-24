@@ -1,5 +1,6 @@
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
+require('../hooks/tests/isolate-self.js');
 require('./lib/test-git-env');
 // node --test scripts/review-diff-generated-filter.test.js
 // dispatch-review drops generated files (gen/**, *_pb.ts, linguist-generated=true) from the outbound diff

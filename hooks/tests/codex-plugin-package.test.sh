@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # RED at 895b778d3: extra hooks/lib file made --check exit 1 with no "drift:" line; removing a missing brief-head.js left --check exit 0 (sandbox lib file is payload.txt). 133 passed, 3 failed.
 # RED at f52f04b9256a4403b90dc4aba306c0871d335cc3: FAIL requiring mirrored session-start.js succeeds (expected 0, got 1); Cannot find module '../../../hooks/lib/brief-header-template.js'
 # RED at 0dd55318e: scratch copy of sync-codex-plugin-skills.sh with LC_ALL=C removed from both comm calls, GNU comm shim, LC_ALL=en_US.utf8: FAIL UTF-8 --check has no extra drift line for brief-header-template.js: unexpected 'brief-header-template.js' in output; FAIL UTF-8 --check does not warn that comm input is unsorted: unexpected 'not in sorted order' in output. 139 passed, 2 failed.

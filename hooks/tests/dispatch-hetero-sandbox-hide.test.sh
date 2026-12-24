@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # dispatch-hetero-sandbox-hide.test.sh — bwrap sandbox hides three extra credential
 # path classes (endpoint credentials dir, user ~/.ssh, lane token dir) and endpoint
 # unavailability fails closed by default unless --allow-cloud-fallback or

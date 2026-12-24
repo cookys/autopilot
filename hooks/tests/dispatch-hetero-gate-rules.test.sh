@@ -1,4 +1,5 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
+# isolation-exempt: 會起派工沙箱，隔離裡開不了第二層 bwrap
 #!/usr/bin/env bash
 # dispatch-hetero --gate-rules (BL-0306 P2, rail part): T-R1..T-R6 of the work order. Only the `claude`
 # binary is faked; the real dispatch-hetero.sh, per-turn-gate-arm.js, hooks/per-turn-gate.js and

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # dispatch-author-agy-bin-writable.test.sh — agy rewrites ~/.gemini/antigravity-cli/bin/agentapi on every run.
 # Under the author rail's `bwrap --ro-bind / /` that dir was read-only, so any run_command failed with EROFS
 # (<host>, hangar 01M8QYP6MS). The rail must mount a tmpfs on bin/ like log/ and crashes/.

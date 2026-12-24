@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # dispatch-hetero-sandbox-notmux.test.sh — the bwrap sandbox sees no tmux socket and
 # carries no tmux session variables (Fleet-Task 01VWEA6WY1P8HSH38FYJ5222):
 #   Part 1 (static, no bwrap): the top-level unset line (with the _AP_HOST_TMUX_TMPDIR save),

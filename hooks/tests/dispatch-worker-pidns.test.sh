@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # dispatch-worker-pidns.test.sh — host PID namespace + group-signal guard for the two
 # dispatch paths that used to run without their own PID namespace:
 #   1. dispatch-author.sh ccshim_scratch_setup (_LOCAL_WRAP, --runner local / local cc-shim)

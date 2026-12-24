@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
+require('../hooks/tests/isolate-self.js');
 // Four review paths refuse an undeclared lane and an unregistered remote base URL
 // before the fake engine is invoked, and a declared lane still reaches that engine.
 const { test } = require('node:test');

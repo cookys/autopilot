@@ -1,4 +1,5 @@
 'use strict';
+require('./tests/isolate-self.js');
 process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 // M0 Stop aggregator (plan pm:knowledge/plans/2026-12-02-mechanize-backlog-gates.md#M0).
 // The e2e cases enter through the REAL registration: the Stop command in hooks/hooks.json, run as a shell command

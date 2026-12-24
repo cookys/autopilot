@@ -38,19 +38,43 @@ else
 fi
 
 # Case 1: lib.sh pins even when the caller exports a poisoned path and HOME holds a poisoned config.
-mkdir -p "$SCRATCH/home/.autopilot"
+# The poisoned fake home is built by the probe itself (in /tmp or /dev/shm — under real isolation
+# that is the private /tmp): outside the repo, so the runner never refuses the workdir as "an
+# ancestor of a home" when the probe's lib.sh re-exec carries the poisoned HOME.
 POISON='{"topology":{"exclude_seats":["gpt-5.6-sol","claude-opus","kimi"]},"run_approval":{"mode":"ask-once"}}'
-printf '%s\n' "$POISON" >"$SCRATCH/home/.autopilot/config.json"
-out="$(env HOME="$SCRATCH/home" AUTOPILOT_CONFIG_FILE="$SCRATCH/home/.autopilot/config.json" \
-  bash -c '. "$1/hooks/tests/lib.sh"; printf "%s\n" "$AUTOPILOT_CONFIG_FILE"; tr -d "[:space:]" <"$AUTOPILOT_CONFIG_FILE"' _ "$ROOT" 2>&1)"
-path="$(printf '%s\n' "$out" | sed -n 1p)"
+cat > "$SCRATCH/lib-probe.sh" <<'EOF'
+# The entry is sourced with stdout OPEN: when isolation engages the whole
+# probe is re-executed inside this source, so the inner run's stdout (the
+# values below) only reaches the caller if this line does not redirect.
+# Only the lib.sh source that follows may suppress its own noise.
+. "$1/hooks/tests/isolate-entry.sh"
+ISO_HOME="$(mktemp -d /tmp/autopilot-ocp-home-XXXXXX 2>/dev/null || true)"
+[ -n "$ISO_HOME" ] || ISO_HOME="$(mktemp -d /dev/shm/autopilot-ocp-home-XXXXXX 2>/dev/null || true)"
+[ -n "$ISO_HOME" ] || ISO_HOME="$(mktemp -d "$2/ocp-home-XXXXXX")"
+mkdir -p "$ISO_HOME/.autopilot"
+printf '%s\n' "$3" >"$ISO_HOME/.autopilot/config.json"
+export HOME="$ISO_HOME" AUTOPILOT_CONFIG_FILE="$ISO_HOME/.autopilot/config.json"
+. "$1/hooks/tests/lib.sh" >&2
+printf "%s\n" "$ISO_HOME/.autopilot/config.json"
+printf "%s\n" "$AUTOPILOT_CONFIG_FILE"
+tr -d "[:space:]" <"$AUTOPILOT_CONFIG_FILE"
+rm -rf -- "$ISO_HOME"
+EOF
+out="$(bash "$SCRATCH/lib-probe.sh" "$ROOT" "$SCRATCH" "$POISON" 2>"$SCRATCH/lib-probe.err")"
+# An empty answer must be diagnosable: the probe's stderr carries the
+# isolation layer's own refusal (executor output), so print it verbatim.
+if [ -z "$out" ] && [ -s "$SCRATCH/lib-probe.err" ]; then
+  printf 'note: probe stderr: %s\n' "$(tr '\n' ' ' <"$SCRATCH/lib-probe.err")" >&2
+fi
+poisoned="$(printf '%s\n' "$out" | sed -n 1p)"
+path="$(printf '%s\n' "$out" | sed -n 2p)"
 body="$(printf '%s\n' "$out" | tail -n 1)"
-if [ "$path" = "$SCRATCH/home/.autopilot/config.json" ] || [ -z "$path" ]; then
-  bad "1: lib.sh left AUTOPILOT_CONFIG_FILE on the poisoned/host path (path='$path')"
-elif [ "$body" != "{}" ]; then
-  bad "1: lib.sh pin file is not an empty {} (got: $body)"
-else
+if [ -n "$path" ] && [ "$path" != "$poisoned" ] \
+  && [ "${path%/home/.autopilot/config.json}" != "$path" ] \
+  && [ "$body" = "{}" ]; then
   ok "1: lib.sh pinned a poisoned AUTOPILOT_CONFIG_FILE to an empty {}"
+else
+  bad "1: lib.sh left AUTOPILOT_CONFIG_FILE on the poisoned/host path (path='$path' poisoned='$poisoned' body='$body')"
 fi
 
 echo "PASS=$PASS FAIL=$FAIL"

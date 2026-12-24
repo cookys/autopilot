@@ -1,4 +1,6 @@
 'use strict';
+// isolation-exempt: 會起真 bwrap 沙箱再測刪除，隔離裡開不了第二層
+require('../../hooks/tests/isolate-self.js');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

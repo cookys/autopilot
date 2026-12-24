@@ -1,4 +1,5 @@
 'use strict';
+require('../hooks/tests/isolate-self.js');
 // Reverse cases for fleet exit 3/4: a stub fleet, temp HOME, never the real fleet.
 const test = require('node:test');
 const assert = require('node:assert');

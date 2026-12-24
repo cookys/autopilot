@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('../hooks/tests/isolate-self.js');
 /**
  * Tests for scripts/lib/cursor-broker-run.js — stub broker socket only, temp git worktree.
  * Run: node --test scripts/cursor-broker-run.test.js < /dev/null

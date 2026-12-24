@@ -1,4 +1,5 @@
 'use strict';
+require('../../hooks/tests/isolate-self.js');
 // G40 BL-0374: the per-alias mirror lock is an OS flock on a descriptor the writer itself keeps open (a short-lived flock/perl
 // run takes the lock on it), so a LIVE writer that stalls for any length of time cannot have the lock taken away, and nothing
 // else dying can free it. Red cases (each is run against the real module AND against a mutant):

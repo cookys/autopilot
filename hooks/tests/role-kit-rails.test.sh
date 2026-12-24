@@ -1,4 +1,5 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
+# isolation-exempt: 會起派工沙箱，隔離裡開不了第二層 bwrap
 #!/usr/bin/env bash
 # --role-kit <dir> on the Claude dispatch rails (dispatch-hetero worker: claude-native and cc-shim/local; dispatch-review, dispatch-author: claude-native).
 # No model call: `claude` is a stub that records its argv (NUL separated) and answers like the rail expects; the account

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
+// isolation-exempt: 會起派工沙箱，隔離裡開不了第二層 bwrap
 'use strict';
+require('../hooks/tests/isolate-self.js');
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co and the account's global git config so fixture git cannot write into the launching repo or run its hooks
 // G37 L12 / P6: the total test over every wired claude caller (plan 6 N9, 5.9, 7). Tempdir only, FAKE- tokens, Node shim only;
 // nothing here reads a real ~/.claude, a credentials file or ~/.config/autopilot (every env sets AUTOPILOT_ACCOUNTS_DIR).
@@ -577,21 +579,42 @@ function runIsolationSuite(extraEnv) {
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 }
 
+function runLibProbe(probe, env) {
+  // The probe lives in the system temp dir, not the source tree: the isolation
+  // entry carries a repo-external entry script into the namespace as a single
+  // read-only file, so the probe no longer needs to sit inside the repo.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'account-rails-probe-'));
+  const script = path.join(dir, 'probe.sh');
+  try {
+    fs.writeFileSync(script, `${probe}\n`);
+    return spawnSync('bash', [script, REPO], { env, encoding: 'utf8' });
+  } finally {
+    fs.unlinkSync(script);
+    fs.rmdirSync(dir);
+  }
+}
+
 test('isolation: hooks/tests/lib.sh replaces the caller\'s registry dir with one that does not exist', () => {
   const probe = [
-    '. "$1/hooks/tests/lib.sh"',
+    // Entry first with stdout open: when isolation engages, the whole probe
+    // is re-executed inside this source, so the inner run's stdout (the
+    // assertions below read it) only survives if this line does not redirect.
+    // Only the lib.sh source that follows suppresses its own noise (>&2 keeps
+    // the KEEP=1 warning readable on stderr).
+    '. "$1/hooks/tests/isolate-entry.sh"',
+    '. "$1/hooks/tests/lib.sh" >&2',
     'printf "%s\\n" "$AUTOPILOT_ACCOUNTS_DIR"',
     'if [ -e "$AUTOPILOT_ACCOUNTS_DIR" ]; then echo EXISTS; else echo MISSING; fi',
     'case "$AUTOPILOT_ACCOUNTS_DIR" in "$TEST_TMP"/*) echo UNDER_TEST_TMP ;; esac',
   ].join('\n');
   const { d, acc } = brokenRegistryDir();
   try {
-    const r = spawnSync('bash', ['-c', probe, 'x', REPO], { env: Object.assign({}, process.env, { AUTOPILOT_ACCOUNTS_DIR: acc }), encoding: 'utf8' });
+    const r = runLibProbe(probe, Object.assign({}, process.env, { AUTOPILOT_ACCOUNTS_DIR: acc }));
     const lines = r.stdout.trim().split('\n');
     assert.ok(!lines[0].startsWith(acc), `the caller's registry dir leaked through: ${lines[0]}`);
     assert.ok(lines.includes('MISSING') && lines.includes('UNDER_TEST_TMP'), r.stdout + r.stderr);
     // KEEP=1 is the only way to keep the caller's value
-    const k = spawnSync('bash', ['-c', probe, 'x', REPO], { env: Object.assign({}, process.env, { AUTOPILOT_ACCOUNTS_DIR: acc, AUTOPILOT_TEST_KEEP_ACCOUNTS_DIR: '1' }), encoding: 'utf8' });
+    const k = runLibProbe(probe, Object.assign({}, process.env, { AUTOPILOT_ACCOUNTS_DIR: acc, AUTOPILOT_TEST_KEEP_ACCOUNTS_DIR: '1' }));
     assert.strictEqual(k.stdout.split('\n')[0], acc);
     // 417c1248: the KEEP=1 warning is printed readable (a '\'' pasted into a double-quoted echo comes out literally)
     assert.match(k.stderr, /WARNING: AUTOPILOT_TEST_KEEP_ACCOUNTS_DIR=1: the caller's AUTOPILOT_ACCOUNTS_DIR is kept; a wired claude caller may read the operator's REAL account registry \(WARNING\)/);
@@ -631,7 +654,7 @@ test('isolation: run.sh, lib.sh and affected-suites.js really replace the caller
   assert.notStrictEqual(jval(jl[j]), CALLER);
   assert.strictEqual(jval(''), CALLER);
   // AUTOPILOT_TEST_KEEP_ACCOUNTS_DIR=1 keeps the caller's value and says so on stderr (b15b20ed)
-  const kept = spawnSync('bash', ['-c', '. "$1/hooks/tests/lib.sh"; printf %s "$AUTOPILOT_ACCOUNTS_DIR"', 'x', REPO], { env: { PATH: process.env.PATH, HOME: os.tmpdir(), AUTOPILOT_ACCOUNTS_DIR: CALLER, AUTOPILOT_TEST_KEEP_ACCOUNTS_DIR: '1' }, encoding: 'utf8' });
+  const kept = runLibProbe('. "$1/hooks/tests/isolate-entry.sh"; . "$1/hooks/tests/lib.sh" >&2; printf %s "$AUTOPILOT_ACCOUNTS_DIR"', { PATH: process.env.PATH, HOME: '/nonexistent/account-rails-probe', AUTOPILOT_ACCOUNTS_DIR: CALLER, AUTOPILOT_TEST_KEEP_ACCOUNTS_DIR: '1' });
   assert.strictEqual(kept.stdout.split('\n')[0], CALLER);
   assert.match(kept.stderr, /AUTOPILOT_TEST_KEEP_ACCOUNTS_DIR=1.*real|WARNING.*AUTOPILOT_TEST_KEEP_ACCOUNTS_DIR/);
 });

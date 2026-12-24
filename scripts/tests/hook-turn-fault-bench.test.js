@@ -1,4 +1,5 @@
 'use strict';
+require('../../hooks/tests/isolate-self.js');
 // R8 S4: the harness gate fails on a deliberately slow hook (negative control) and passes without it.
 const test = require('node:test');
 const assert = require('node:assert/strict');

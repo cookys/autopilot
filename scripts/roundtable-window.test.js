@@ -2,6 +2,7 @@
 // tests 7, pass 0, fail 7. Each spawn of scripts/roundtable-window.js exited
 // MODULE_NOT_FOUND (the seats case also died on missing scripts/lib/room-log.js).
 'use strict';
+require('../hooks/tests/isolate-self.js');
 
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');

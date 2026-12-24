@@ -1,5 +1,6 @@
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
+require('./tests/isolate-self.js');
 // Unit tests for hooks/post-tool-chain-lib.js (BL-0241 guard-port Phase 1). The byte-for-byte comparison with
 // the separate-process observers lives in hooks/tests/post-tool-chain-differential.test.sh; this file covers the
 // chain mechanics with fake members: failure isolation, exit handling, output flush order, large output, TERM.

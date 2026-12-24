@@ -1,5 +1,7 @@
 #!/usr/bin/env node
+// isolation-exempt: 資格考的考試沙箱會起 bwrap，隔離裡開不了第二層
 'use strict';
+require('../hooks/tests/isolate-self.js');
 // Provider CLI candidates under the exam sandbox rule: login-bound engines are
 // refused before spawn (counter stays 0); a proxy-capable claude CLI runs in
 // the sealed sandbox with the real key only on the host proxy.

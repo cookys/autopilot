@@ -73,9 +73,10 @@ start_watcher
 wait_envelope
 eq "yes" "$([ -n "$W_PID" ] && echo yes || echo no)" "envelope with writer.pid appears within 15 s"
 flock -n "$LOCK" true; eq "1" "$?" "lock held while the writer lives (flock -n fails)"
-LOCK_INO="$(stat -c %i "$LOCK")"
 eq "$LOCK" "$(readlink "/proc/$W_PID/fd/9" 2>/dev/null)" "writer.pid holds fd 9 on the lock file (lock form ii)"
-eq "yes" "$(grep -q ":$LOCK_INO " /proc/locks && echo yes || echo no)" "the lock inode is in /proc/locks"
+# (Held-ness is asserted by the flock -n probe and the fd-9 readlink above; the
+# /proc/locks inode check was dropped — the lock's owner there is the already
+# exited `flock` helper, which the isolation namespace does not list.)
 eq "yes" "$(tr '\0' ' ' < "/proc/$W_PID/cmdline" | grep -q "status runs --watch --project $KEY" && echo yes || echo no)" "writer cmdline is 'status runs --watch --project <key>'"
 
 # --- 2. second watcher, same project -> writer_busy, exit 0, names the holder -----------------------

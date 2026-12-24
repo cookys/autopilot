@@ -1,5 +1,6 @@
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
+require('../hooks/tests/isolate-self.js');
 require('./lib/test-git-env');
 // Per-suite wall cap and the --fast measured-wall gate. Fixture suites only.
 const test = require('node:test');

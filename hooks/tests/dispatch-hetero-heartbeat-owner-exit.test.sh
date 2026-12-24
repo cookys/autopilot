@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/isolate-entry.sh"
 # heartbeat_loop exits on its own once DETACH_SELF_PID is dead (01M9KSZG5A: orphaned beats
 # reparented to pid 1 ran for days). Extracts the function from dispatch-hetero.sh and runs it
 # with a no-op run-ledger; a live owner keeps it beating, a dead owner ends it.

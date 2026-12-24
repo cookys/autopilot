@@ -1,5 +1,6 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # nonclaude-home-deny.test.sh — verify non-Claude workers (codex, agy) launched by
 # dispatch-hetero.sh, dispatch-author.sh, and dispatch-review.sh are wrapped in bwrap
 # so that $HOME/.claude (and symlinked subdirs like projects -> another dir),

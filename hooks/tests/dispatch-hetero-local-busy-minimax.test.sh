@@ -1,4 +1,5 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
+# isolation-exempt: 會起派工沙箱，隔離裡開不了第二層 bwrap
 #!/usr/bin/env bash
 # Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47 (second round, PM ruling 01MAG8Z7HT): when the local
 # slot probe reports the slots full (no_free_slot) or the local engine unavailable, the

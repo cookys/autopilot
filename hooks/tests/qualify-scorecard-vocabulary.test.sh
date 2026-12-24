@@ -1,5 +1,7 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
+# isolation-exempt: 資格考的考試沙箱會起 bwrap，隔離裡開不了第二層
 #!/usr/bin/env bash
+. "$(dirname "$0")/isolate-entry.sh"
 # Vocabulary parity between the qualifier and the recorder, plus the model-id charset.
 #
 # Why this exists: on 2026-08-20 a reviewer qualification PASSED and then its own

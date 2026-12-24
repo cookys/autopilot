@@ -1,4 +1,5 @@
 'use strict';
+require('../hooks/tests/isolate-self.js');
 require('./lib/test-git-env');
 // node --test scripts/post-merge-suite.test.js
 const test = require('node:test');

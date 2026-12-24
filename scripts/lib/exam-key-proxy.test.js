@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('../../hooks/tests/isolate-self.js');
 // Proxy rules for scripts/lib/exam-key-proxy.js. No live opencode.ai call: the upstream
 // is a local server reached only through the test seam.
 const assert = require('assert');

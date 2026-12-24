@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('../hooks/tests/isolate-self.js');
 
 const assert = require('assert');
 const fs = require('fs');

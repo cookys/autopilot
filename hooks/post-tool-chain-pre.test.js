@@ -1,4 +1,5 @@
 'use strict';
+require('./tests/isolate-self.js');
 // PreToolUse chain (`post-tool-chain.js --pre`): equivalence with the one-process-per-hook shape
 // (AUTOPILOT_HOOK_CHAIN=0), merge rules, and negative controls. Sandbox HOME; the real ~/.claude is never touched.
 const test = require('node:test');

@@ -1,4 +1,6 @@
 'use strict';
+// isolation-exempt: 會起派工沙箱，隔離裡開不了第二層 bwrap
+require('../hooks/tests/isolate-self.js');
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 // node --test scripts/dispatch-hetero-env-allowlist.test.js
 //

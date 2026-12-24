@@ -10,16 +10,53 @@
 //
 // Library: module.exports = { collapse, expand, inspect } — all synchronous, never
 // throwing; any failure comes back as { ok: false, reason }. CLI:
-//   node worktree-collapse.js collapse <wt> [--keep-file <path>]
+//   node worktree-collapse.js collapse <wt> [--keep-file <path>] [--save-dirty]
 //   node worktree-collapse.js expand <wt>
 //   node worktree-collapse.js inspect <wt>
 // One JSON line on stdout; exit 0 iff ok.
+//
+// --save-dirty folds a DIRTY tree: the uncommitted state is saved to
+// <gitdir>/ap-collapse-dirty/ (tracked.patch = git diff --binary HEAD,
+// staged.patch = git diff --binary --cached HEAD, untracked.json = per-untracked-file
+// path (base64 raw bytes), size, sha256, symlink targets), read back and round-trip
+// verified (apply each patch onto HEAD in a throwaway GIT_INDEX_FILE and compare trees;
+// re-hash every untracked file), then only tracked files whose content equals HEAD are
+// folded. Modified, staged, deleted, untracked and ignored paths keep their files on
+// disk and never get a skip-worktree bit; git status must be byte-identical after the
+// fold or the fold is undone (verify_failed). Any save/verify failure stops everything
+// with reason dirty_save_failed and the tree is untouched. expand restores the folded
+// files and keeps ap-collapse-dirty/ — deleted-in-worktree tracked paths are part of the
+// saved state (marker dirty:true) and are not resurrected.
+//
+// Fold-safety round: the `collapsing` marker carries dirty:true from its first write, so
+// an interrupted --save-dirty fold expands without resurrecting deliberately deleted
+// paths. Paths git reports missing from the worktree (an intent-to-add entry whose file
+// was deleted) never enter the fold list — expand would materialize a file the user
+// deleted, empty for an ITA entry. Before any file is touched, the whole tree is refused
+// (nothing deleted, no skip-worktree bit) when a checkout might rewrite bytes: platform
+// not Linux; core.autocrlf other than unset/false/input; core.eol other than unset/lf
+// (an empty value counts); any config file from `git config --show-origin --includes -z
+// --list` whose path as written or after realpath lives inside this worktree (the git
+// dir excluded); a config key named
+// filter.unset.*, filter.unspecified.*, or filter.set.*; one `check-attr -z` over every
+// candidate for filter, ident, working-tree-encoding, eol, and text where filter, ident,
+// or encoding is not unspecified, eol is not unspecified or lf, text is outside
+// set/unset/auto/unspecified, the row count does not match, or the query fails; or any
+// candidate name is not valid UTF-8. Per file, the only remaining check is the bytes:
+// open (O_RDONLY|O_NONBLOCK|O_NOFOLLOW), fstat, read to EOF, and hash `blob <len>\0` plus the bytes in the repo's object
+// format (a symlink: the raw readlink target). The id must equal the index sha, the
+// bytes read must equal the fstat size, and a second lstat just before the fold must
+// still show the same device, inode, size, mtime, and ctime (nanoseconds), with the
+// symlink target read again. A mismatch keeps that one file. Filenames are never handed
+// to git. Folding more than 10000 paths reports the verification time as hash_ms.
 'use strict';
 const { spawnSync } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
 const MARKER_NAME = 'ap-collapse.json';
+const DIRTY_DIR_NAME = 'ap-collapse-dirty';
 // The reaper's declaration file (scripts/reap-build-artifacts.js reads it from the worktree
 // root) always survives collapse: bits are never set on it and the file is never deleted,
 // or the reaper would go blind on the collapsed tree.
@@ -122,6 +159,188 @@ function isClean(wt) {
   return ok(r) && r.stdout.length === 0;
 }
 
+function gitEnv(wt, args, input, extraEnv) {
+  try {
+    return spawnSync('git', ['-C', wt, ...args], {
+      env: { ...baseEnv(), ...extraEnv },
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: MAX_BUFFER,
+      input: input || '',
+    });
+  } catch (e) {
+    return null;
+  }
+}
+
+// Split a NUL-separated git -z stdout buffer into raw byte entries: untracked path
+// bytes must survive exactly (newline and non-UTF-8 names included), and Buffer
+// paths address them on disk without a UTF-8 round trip.
+function splitNul(buf) {
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 0) {
+      if (i > start) parts.push(buf.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < buf.length) parts.push(buf.subarray(start));
+  return parts;
+}
+
+// One record per untracked file: path as base64 of the raw bytes, then size+sha256,
+// or the link target for symlinks. Nothing here follows directories — git lists files.
+function untrackedRecords(wtReal, zBuf) {
+  const files = [];
+  for (const nameBuf of splitNul(zBuf)) {
+    const abs = Buffer.concat([Buffer.from(wtReal + path.sep), nameBuf]);
+    let st;
+    try { st = fs.lstatSync(abs); } catch (e) {
+      return { ok: false, why: 'untracked_stat' };
+    }
+    if (st.isSymbolicLink()) {
+      let link;
+      try { link = fs.readlinkSync(abs); } catch (e) {
+        return { ok: false, why: 'untracked_readlink' };
+      }
+      files.push({ p: nameBuf.toString('base64'), link });
+    } else if (st.isFile()) {
+      let hash;
+      try {
+        hash = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
+      } catch (e) {
+        return { ok: false, why: 'untracked_hash' };
+      }
+      files.push({ p: nameBuf.toString('base64'), size: st.size, sha256: hash });
+    } else {
+      return { ok: false, why: 'untracked_kind' };
+    }
+  }
+  return { ok: true, files };
+}
+
+// Re-enumerate and compare against the saved records: the round trip proves every
+// untracked path, size, hash and link target survived the JSON write/read exactly.
+function untrackedMatches(wtReal, zBuf, saved) {
+  const now = untrackedRecords(wtReal, zBuf);
+  if (!now.ok) return now;
+  if (now.files.length !== saved.files.length) return { ok: false, why: 'untracked_set' };
+  const byPath = new Map(saved.files.map((f) => [f.p, f]));
+  for (const f of now.files) {
+    const was = byPath.get(f.p);
+    if (!was) return { ok: false, why: 'untracked_set' };
+    if (f.link !== undefined || was.link !== undefined) {
+      if (f.link !== was.link) return { ok: false, why: 'untracked_link' };
+      continue;
+    }
+    if (f.size !== was.size || f.sha256 !== was.sha256) return { ok: false, why: 'untracked_hash' };
+  }
+  return { ok: true };
+}
+
+function writeAtomic(dir, name, data) {
+  const tmp = path.join(dir, '.' + name + '.tmp.' + process.pid);
+  fs.writeFileSync(tmp, data, { mode: 0o600 });
+  fs.renameSync(tmp, path.join(dir, name));
+}
+
+// Save the uncommitted state of a dirty tree into <gitdir>/ap-collapse-dirty/ and prove
+// it read-back-able BEFORE anything is folded. Every file is written to a temp name and
+// renamed (0600, dir 0700); the round-trip verification reads the SAVED bytes back:
+//   tracked.patch  applied to HEAD in a throwaway index must rebuild the tree the
+//                  worktree's tracked content hashes to;
+//   staged.patch   applied to HEAD must rebuild the current index tree;
+//   untracked.json re-parsed must match a fresh enumeration item for item.
+// Any miss => { ok:false } and the caller refuses the whole fold (reason
+// dirty_save_failed); the worktree is never touched by the save.
+function saveDirtyState(wt, res, onStage) {
+  const dir = path.join(res.gitDir, DIRTY_DIR_NAME);
+  try {
+    fs.mkdirSync(dir, { mode: 0o700 });
+  } catch (e) { /* exists */ }
+  try { fs.chmodSync(dir, 0o700); } catch (e) { /* best effort */ }
+  const tracked = git(wt, ['diff', '--binary', 'HEAD']);
+  const staged = git(wt, ['diff', '--binary', '--cached', 'HEAD']);
+  const trackedNames = git(wt, ['diff', '--name-only', '-z', 'HEAD']);
+  const stagedNames = git(wt, ['diff', '--cached', '--name-only', '-z', 'HEAD']);
+  const others = git(wt, ['ls-files', '--others', '--exclude-standard', '-z']);
+  if (!ok(tracked) || !ok(staged) || !ok(trackedNames) || !ok(stagedNames) || !ok(others)) {
+    return { ok: false, why: 'diff_failed' };
+  }
+  const recs = untrackedRecords(res.wtReal, others.stdout);
+  if (!recs.ok) return { ok: false, why: recs.why };
+  const nameSet = new Set([
+    ...splitNul(trackedNames.stdout).map((b) => b.toString()),
+    ...splitNul(stagedNames.stdout).map((b) => b.toString()),
+  ]);
+  try {
+    writeAtomic(dir, 'tracked.patch', tracked.stdout);
+    writeAtomic(dir, 'staged.patch', staged.stdout);
+    writeAtomic(dir, 'untracked.json', Buffer.from(JSON.stringify({ schema: 1, files: recs.files })));
+  } catch (e) {
+    return { ok: false, why: 'write_failed' };
+  }
+  // Test seam: the saved-but-not-yet-verified state — where a test corrupts a patch file
+  // to prove the read-back really gates the fold.
+  if (typeof onStage === 'function') onStage('after_dirty_save');
+  // --- read back and verify ---
+  let savedTracked;
+  let savedStaged;
+  let savedUntracked;
+  try {
+    savedTracked = fs.readFileSync(path.join(dir, 'tracked.patch'));
+    savedStaged = fs.readFileSync(path.join(dir, 'staged.patch'));
+    savedUntracked = JSON.parse(fs.readFileSync(path.join(dir, 'untracked.json'), 'utf8'));
+  } catch (e) {
+    return { ok: false, why: 'readback_failed' };
+  }
+  if (!savedUntracked || savedUntracked.schema !== 1 || !Array.isArray(savedUntracked.files)) {
+    return { ok: false, why: 'untracked_json' };
+  }
+  const idxTree = git(wt, ['write-tree']);
+  if (!ok(idxTree)) return { ok: false, why: 'tree_failed' };
+  const tmpA = path.join(res.gitDir, '.ap-collapse-verify-a.' + process.pid);
+  const tmpB = path.join(res.gitDir, '.ap-collapse-verify-b.' + process.pid);
+  const envA = { GIT_INDEX_FILE: tmpA };
+  const envB = { GIT_INDEX_FILE: tmpB };
+  try {
+    if (!ok(gitEnv(wt, ['read-tree', 'HEAD'], '', envA))) return { ok: false, why: 'verify_failed' };
+    if (!ok(gitEnv(wt, ['apply', '--cached', '--binary', '--allow-empty', '--whitespace=nowarn'], savedTracked, envA))) {
+      return { ok: false, why: 'tracked_apply_failed' };
+    }
+    const treeA = gitEnv(wt, ['write-tree'], '', envA);
+    if (!ok(treeA)) return { ok: false, why: 'tree_failed' };
+    if (!ok(gitEnv(wt, ['read-tree', 'HEAD'], '', envB))) return { ok: false, why: 'verify_failed' };
+    const feed = [...splitNul(trackedNames.stdout)].map((b) => b.toString() + '\0').join('');
+    if (feed && !ok(gitEnv(wt, ['update-index', '--add', '--remove', '-z', '--stdin'], feed, envB))) {
+      return { ok: false, why: 'worktree_hash_failed' };
+    }
+    const treeW = gitEnv(wt, ['write-tree'], '', envB);
+    if (!ok(treeW)) return { ok: false, why: 'tree_failed' };
+    if (treeA.stdout.toString() !== treeW.stdout.toString()) {
+      return { ok: false, why: 'tracked_tree_mismatch' };
+    }
+    if (!ok(gitEnv(wt, ['read-tree', 'HEAD'], '', envA))) return { ok: false, why: 'verify_failed' };
+    if (!ok(gitEnv(wt, ['apply', '--cached', '--binary', '--allow-empty', '--whitespace=nowarn'], savedStaged, envA))) {
+      return { ok: false, why: 'staged_apply_failed' };
+    }
+    const treeS = gitEnv(wt, ['write-tree'], '', envA);
+    if (!ok(treeS)) return { ok: false, why: 'tree_failed' };
+    if (treeS.stdout.toString() !== idxTree.stdout.toString()) {
+      return { ok: false, why: 'staged_tree_mismatch' };
+    }
+    const othersNow = git(wt, ['ls-files', '--others', '--exclude-standard', '-z']);
+    if (!ok(othersNow)) return { ok: false, why: 'untracked_failed' };
+    const untrackedMatch = untrackedMatches(res.wtReal, othersNow.stdout, savedUntracked);
+    if (!untrackedMatch.ok) return { ok: false, why: untrackedMatch.why };
+  } finally {
+    for (const t of [tmpA, tmpB]) {
+      try { fs.unlinkSync(t); } catch (e) { /* not created yet */ }
+    }
+  }
+  return { ok: true, dir, nameSet };
+}
+
 // HEAD:<keepFile> only — the worktree copy may be stale or planted; HEAD is the truth.
 // Lines: trim; blank and # skipped; trailing / = directory prefix; else exact path.
 function readKeepList(wt, keepFile) {
@@ -146,6 +365,266 @@ function kept(p, keep) {
   }
   return false;
 }
+
+// "blob <len>\0" + bytes, in the repo object format.
+function hashBlobBytes(fmt, buf) {
+  return crypto.createHash(fmt).update(`blob ${buf.length}\0`).update(buf).digest('hex');
+}
+
+function statId(st) {
+  return { dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs };
+}
+
+function sameStat(a, b) {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size
+    && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+// Open, fstat, then read through EOF. The hash counts only when the byte count equals
+// the fstat size; a short or long read keeps the file (the caller sees keep:true).
+function hashWorktreeFile(fmt, abs) {
+  let fd;
+  try {
+    fd = fs.openSync(abs, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (!st.isFile()) return { keep: true };
+    const hash = crypto.createHash(fmt);
+    hash.update(`blob ${st.size}\0`);
+    const buf = Buffer.alloc(1024 * 1024);
+    const cap = st.size;
+    let got = 0n;
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      const nB = BigInt(n);
+      if (got < cap) {
+        const room = cap - got;
+        const take = nB > room ? Number(room) : n;
+        hash.update(buf.subarray(0, take));
+      }
+      got += nB;
+    }
+    if (got !== cap) return { keep: true, ident: statId(st) };
+    return { sha: hash.digest('hex'), ident: statId(st) };
+  } catch (e) {
+    return { keep: true, enoent: !!(e && e.code === 'ENOENT') };
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch (e) { /* already closed */ }
+    }
+  }
+}
+
+// NUL-split that keeps empty fields (an empty attribute value must not shift the triples).
+// A trailing NUL does not add a final empty part.
+function splitNulKeep(buf) {
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 0) {
+      parts.push(buf.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < buf.length) parts.push(buf.subarray(start));
+  return parts;
+}
+
+const ATTR_KEYS = ['filter', 'ident', 'working-tree-encoding', 'eol', 'text'];
+const TEXT_OK = new Set(['set', 'unset', 'auto', 'unspecified']);
+
+function configGet(wt, key) {
+  const raw = git(wt, ['config', '--get', key]);
+  if (!raw || (raw.status !== 0 && raw.status !== 1)) return { error: true };
+  if (raw.status === 1) return { unset: true };
+  const s = raw.stdout.toString('utf8');
+  return { value: s.endsWith('\n') ? s.slice(0, -1) : s };
+}
+
+// `git config --show-origin --includes -z --list` records are origin\0key\nvalue\0.
+function parseConfigZ(buf) {
+  const recs = [];
+  let i = 0;
+  while (i < buf.length) {
+    const n0 = buf.indexOf(0, i);
+    if (n0 < 0) return null;
+    const origin = buf.subarray(i, n0).toString('utf8');
+    const n1 = buf.indexOf(0, n0 + 1);
+    if (n1 < 0) return null;
+    const kv = buf.subarray(n0 + 1, n1).toString('utf8');
+    const nl = kv.indexOf('\n');
+    if (nl < 0) return null;
+    recs.push({ origin, key: kv.slice(0, nl), value: kv.slice(nl + 1) });
+    i = n1 + 1;
+  }
+  return recs;
+}
+
+function isInsideDir(dir, target) {
+  const rel = path.relative(dir, target);
+  if (rel === '') return true;
+  return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+}
+
+function reservedFilterKey(key) {
+  return key.startsWith('filter.unset.')
+    || key.startsWith('filter.unspecified.')
+    || key.startsWith('filter.set.');
+}
+
+// Whole-tree refusal. Null when every gate passed. Any query failure refuses too.
+// Does not look at per-file bytes — that stays in foldKeepSet.
+function wholeTreeGate(wt, wtReal, gitDir, candidates) {
+  if (process.platform !== 'linux') {
+    return { reason: 'not_linux', why: 'platform is not linux' };
+  }
+  const ac = configGet(wt, 'core.autocrlf');
+  if (ac.error) return { reason: 'core_autocrlf', why: 'core.autocrlf unreadable' };
+  if (!ac.unset && ac.value.toLowerCase() !== 'false' && ac.value.toLowerCase() !== 'input') {
+    return { reason: 'core_autocrlf', why: `core.autocrlf effective value ${JSON.stringify(ac.value)} is not unset, false, or input` };
+  }
+  const eol = configGet(wt, 'core.eol');
+  if (eol.error) return { reason: 'core_eol', why: 'core.eol unreadable' };
+  if (!eol.unset && eol.value.toLowerCase() !== 'lf') {
+    return { reason: 'core_eol', why: eol.value === '' ? 'core.eol is empty' : `core.eol=${JSON.stringify(eol.value)} is not unset or lf` };
+  }
+  const listed = git(wt, ['config', '--show-origin', '--includes', '-z', '--list']);
+  if (!ok(listed)) return { reason: 'config_origin_failed', why: 'git config --show-origin failed' };
+  const recs = parseConfigZ(listed.stdout);
+  if (!recs) return { reason: 'config_origin_failed', why: 'config list could not be parsed' };
+  let gitDirReal = gitDir;
+  try { gitDirReal = fs.realpathSync(gitDir); } catch (e) { /* keep the rev-parse path */ }
+  for (const rec of recs) {
+    if (reservedFilterKey(rec.key)) {
+      return { reason: 'filter_reserved_name', why: `config ${rec.key} is filter.unset, filter.unspecified, or filter.set` };
+    }
+    if (!rec.origin.startsWith('file:')) continue;
+    let p = rec.origin.slice('file:'.length);
+    if (!path.isAbsolute(p)) p = path.resolve(wtReal, p);
+    let rp = p;
+    try { rp = fs.realpathSync(p); } catch (e) { /* missing file: judge the path as written */ }
+    // Either the path as written or the path after symlink resolution. The git dir
+    // stays exempt on each path on its own.
+    if (isInsideDir(wtReal, p) && !isInsideDir(gitDirReal, p)) {
+      return { reason: 'config_in_worktree', why: `config file inside the worktree: ${p}` };
+    }
+    if (isInsideDir(gitDirReal, rp)) continue;
+    if (isInsideDir(wtReal, rp)) {
+      return { reason: 'config_in_worktree', why: `config file inside the worktree: ${rp}` };
+    }
+  }
+  if (candidates.length === 0) return null;
+  const attrs = git(wt, ['check-attr', '-z', '--stdin', ...ATTR_KEYS],
+    Buffer.concat(candidates.map((c) => Buffer.concat([c.nameBuf, Buffer.from('\0')]))));
+  if (!ok(attrs)) return { reason: 'attr_failed', why: 'git check-attr failed' };
+  const parts = splitNulKeep(attrs.stdout);
+  if (parts.length !== candidates.length * ATTR_KEYS.length * 3) {
+    return { reason: 'attr_failed', why: `check-attr row count ${parts.length} != ${candidates.length * ATTR_KEYS.length * 3}` };
+  }
+  for (let i = 0; i < candidates.length; i++) {
+    const rec = {};
+    for (let k = 0; k < ATTR_KEYS.length; k++) {
+      const base = (i * ATTR_KEYS.length + k) * 3;
+      if (!parts[base].equals(candidates[i].nameBuf) || parts[base + 1].toString('utf8') !== ATTR_KEYS[k]) {
+        return { reason: 'attr_failed', why: 'check-attr rows do not match the candidate list' };
+      }
+      rec[ATTR_KEYS[k]] = parts[base + 2].toString('utf8');
+    }
+    if (rec.filter !== 'unspecified') {
+      return { reason: 'attr_unsafe', why: `filter=${rec.filter} on ${candidates[i].p}` };
+    }
+    if (rec.ident !== 'unspecified') {
+      return { reason: 'attr_unsafe', why: `ident=${rec.ident} on ${candidates[i].p}` };
+    }
+    if (rec['working-tree-encoding'] !== 'unspecified') {
+      return { reason: 'attr_unsafe', why: `working-tree-encoding=${rec['working-tree-encoding']} on ${candidates[i].p}` };
+    }
+    if (rec.eol !== 'unspecified' && rec.eol !== 'lf') {
+      return { reason: 'attr_unsafe', why: `eol=${rec.eol} on ${candidates[i].p}` };
+    }
+    if (!TEXT_OK.has(rec.text)) {
+      return { reason: 'attr_unsafe', why: `text=${rec.text} on ${candidates[i].p}` };
+    }
+  }
+  return null;
+}
+
+function dirtyNameSet(wt) {
+  const trackedNames = git(wt, ['diff', '--name-only', '-z', 'HEAD']);
+  const stagedNames = git(wt, ['diff', '--cached', '--name-only', '-z', 'HEAD']);
+  if (!ok(trackedNames) || !ok(stagedNames)) return null;
+  return new Set([
+    ...splitNul(trackedNames.stdout).map((b) => b.toString('hex')),
+    ...splitNul(stagedNames.stdout).map((b) => b.toString('hex')),
+  ]);
+}
+
+// Per-file byte check only. Candidates are { p, sha, nameBuf, kind }.
+// Returns { keep, ms, count } — keep is the set of paths that must stay on disk.
+// The git subprocess here is one object-format query; it does not grow with the file count.
+function foldKeepSet(wt, wtReal, candidates, onStage) {
+  const t0 = Date.now();
+  const keep = new Set();
+  let race = false;
+  const fmtR = git(wt, ['rev-parse', '--show-object-format']);
+  const fmt = ok(fmtR) && fmtR.stdout.toString().trim() === 'sha256' ? 'sha256' : 'sha1';
+  const rootBuf = Buffer.from(wtReal);
+  const sepBuf = Buffer.from(path.sep);
+  const opened = [];
+  for (const c of candidates) {
+    const abs = Buffer.concat([rootBuf, sepBuf, c.nameBuf]);
+    if (c.kind === 'file') {
+      const row = hashWorktreeFile(fmt, abs);
+      if (row.enoent) race = true;
+      if (row.keep || row.sha !== c.sha) keep.add(c.p);
+      else opened.push({ c, abs, ident: row.ident, target: null });
+    } else if (c.kind === 'link') {
+      let target;
+      let st;
+      try {
+        st = fs.lstatSync(abs, { bigint: true });
+        const raw = fs.readlinkSync(abs, { encoding: 'buffer' });
+        target = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+      } catch (e) {
+        keep.add(c.p);
+        if (e && e.code === 'ENOENT') race = true;
+        continue;
+      }
+      if (!st.isSymbolicLink() || hashBlobBytes(fmt, target) !== c.sha) keep.add(c.p);
+      else opened.push({ c, abs, ident: statId(st), target });
+    } else {
+      keep.add(c.p);
+    }
+  }
+  if (typeof onStage === 'function') onStage('before_recheck');
+  for (const row of opened) {
+    let now;
+    try { now = fs.lstatSync(row.abs, { bigint: true }); } catch (e) {
+      keep.add(row.c.p);
+      race = true;
+      continue;
+    }
+    let nowTarget = null;
+    if (row.target) {
+      try {
+        const rawNow = fs.readlinkSync(row.abs, { encoding: 'buffer' });
+        nowTarget = Buffer.isBuffer(rawNow) ? rawNow : Buffer.from(rawNow);
+      } catch (e) {
+        keep.add(row.c.p);
+        race = true;
+        continue;
+      }
+    }
+    const drifted = (!sameStat(row.ident, statId(now)))
+      || (row.target && !row.target.equals(nowTarget));
+    if (drifted) {
+      keep.add(row.c.p);
+      race = true;
+    }
+  }
+  return { keep, ms: Date.now() - t0, count: candidates.length, race };
+}
+
 
 function collapse(wt, opts = {}) {
   const t0 = Date.now();
@@ -191,24 +670,92 @@ function collapseInner(wt, opts, t0) {
   if (!keep.ok) return { ok: false, reason: keep.reason, deleted: 0, ms: Date.now() - t0 };
   const tCheck = Date.now();
   git(wt, ['update-index', '-q', '--refresh']);
-  if (!isClean(wt)) return { ok: false, reason: 'dirty', deleted: 0, ms: Date.now() - t0 };
+  const cleanNow = isClean(wt);
+  if (!cleanNow) {
+    // Dirty trees are refused unless --save-dirty asked for the save-then-fold path.
+    // The save itself waits until the whole-tree gate has passed, so a refusal
+    // leaves the worktree and the git dir untouched.
+    if (!opts.saveDirty) return { ok: false, reason: 'dirty', deleted: 0, ms: Date.now() - t0 };
+  }
+  const dirtyNames = cleanNow ? null : dirtyNameSet(wt);
+  if (!cleanNow && !dirtyNames) return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
   const ls = git(wt, ['ls-files', '-s', '-z']);
   if (!ok(ls)) return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
-  const list = [];
-  for (const entry of ls.stdout.toString().split('\0')) {
-    const tab = entry.indexOf('\t');
+  // Paths git already reports missing from the worktree never enter the fold list: expand
+  // would materialize a file the user deleted — empty for an intent-to-add entry. Raw
+  // byte keys, so a non-UTF-8 name cannot alias a listed path.
+  const gone = git(wt, ['ls-files', '-d', '-z']);
+  if (!ok(gone)) return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
+  const goneSet = new Set(splitNul(gone.stdout).map((b) => b.toString('hex')));
+  const candidates = [];
+  for (const entry of splitNul(ls.stdout)) {
+    const tab = entry.indexOf(0x09);
     if (tab < 0) continue;
-    const mode = entry.slice(0, tab).split(' ')[0];
-    const p = entry.slice(tab + 1);
+    const head = entry.subarray(0, tab).toString('latin1').split(' ');
+    const mode = head[0];
+    const nameBuf = entry.subarray(tab + 1);
     if (mode === '160000') {
       return { ok: false, reason: 'has_submodule', deleted: 0, ms: Date.now() - t0 };
     }
-    if (!kept(p, keep) && p !== KEEP_DECLARATION) list.push(p);
+    // A candidate name that is not valid UTF-8 refuses the whole tree. Collapse and
+    // expand still address paths as strings; this gate returns before either runs.
+    if (!kept(nameBuf.toString('utf8'), keep) && !(dirtyNames && dirtyNames.has(nameBuf.toString('hex')))
+        && !goneSet.has(nameBuf.toString('hex'))
+        && !Buffer.from(nameBuf.toString('utf8'), 'utf8').equals(nameBuf)) {
+      let present = false;
+      try { fs.lstatSync(Buffer.concat([Buffer.from(wtReal + path.sep), nameBuf])); present = true; } catch (e) { /* not on disk */ }
+      if (present) {
+        return { ok: false, reason: 'non_utf8_name', why: 'a candidate path is not valid UTF-8', deleted: 0, ms: Date.now() - t0 };
+      }
+    }
+    if (!Buffer.from(nameBuf.toString('utf8'), 'utf8').equals(nameBuf)) continue;
+    const p = nameBuf.toString('utf8');
+    // Dirty paths (modified, staged, deleted on either side of the index) keep their
+    // file and their status: the fold is only ever allowed to swallow content that is
+    // byte-identical to HEAD, which expand can rebuild from the index alone.
+    if (kept(p, keep) || p === KEEP_DECLARATION) continue;
+    if (dirtyNames && dirtyNames.has(nameBuf.toString('hex'))) continue;
+    if (goneSet.has(nameBuf.toString('hex'))) continue;
+    let kind = 'other';
+    try {
+      const st = fs.lstatSync(path.join(wtReal, p));
+      kind = st.isSymbolicLink() ? 'link' : st.isFile() ? 'file' : 'other';
+    } catch (e) {
+      continue; // not on disk: nothing to fold, no bit
+    }
+    candidates.push({ p, sha: head[1], nameBuf, kind });
+  }
+  const gate = wholeTreeGate(wt, wtReal, res.gitDir, candidates);
+  if (gate) return { ok: false, reason: gate.reason, why: gate.why, deleted: 0, ms: Date.now() - t0 };
+  let dirtyInfo = null;
+  if (!cleanNow) {
+    // The save (and its round-trip verification) runs BEFORE anything is touched and
+    // any failure keeps the whole tree as it is.
+    dirtyInfo = saveDirtyState(wt, res, onStage);
+    if (!dirtyInfo.ok) {
+      return { ok: false, reason: 'dirty_save_failed', why: dirtyInfo.why, deleted: 0, ms: Date.now() - t0 };
+    }
+  }
+  // Deleting a file is only safe when its on-disk bytes hash to the index id and still
+  // match the stat taken while hashing. Anything else stays; the rest of the tree folds.
+  const keepDisk = foldKeepSet(wt, wtReal, candidates, onStage);
+  const list = [];
+  for (const c of candidates) {
+    if (!keepDisk.keep.has(c.p)) list.push(c.p);
   }
   const headR = git(wt, ['rev-parse', 'HEAD']);
   if (!ok(headR)) return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
   const head = headR.stdout.toString().trim();
-  writeMarker(res.gitDir, { state: 'collapsing', head, at: new Date().toISOString() });
+  let statusBefore = null;
+  if (dirtyInfo) {
+    const sb = git(wt, CLEAN_ARGS);
+    if (!ok(sb)) return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
+    statusBefore = sb.stdout;
+  }
+  // The dirty flag rides the FIRST marker write: an interruption from this point on (a
+  // kill, or any verify failure below) must expand without resurrecting the deliberately
+  // deleted paths the saved dirty state stands for.
+  writeMarker(res.gitDir, { state: 'collapsing', head, at: new Date().toISOString(), ...((dirtyInfo || keepDisk.race) ? { dirty: true } : {}) });
   onStage('after_marker');
   const feed = list.length ? list.join('\0') + '\0' : '';
   if (!ok(git(wt, ['update-index', '-z', '--skip-worktree', '--stdin'], feed))) {
@@ -270,12 +817,29 @@ function collapseInner(wt, opts, t0) {
   for (const p of skipWorktreePaths(wt) || []) {
     try { fs.lstatSync(path.join(wtReal, p)); strays.push(p); } catch (e) { /* absent: good */ }
   }
-  if (!ok(head2) || head2.stdout.toString().trim() !== head || strays.length > 0 || !isClean(wt)) {
+  if (!ok(head2) || head2.stdout.toString().trim() !== head || strays.length > 0) {
     const rec = expand(wt, {});
     return { ok: false, reason: rec.ok ? 'verify_failed' : 'restore_failed', deleted, ms: Date.now() - t0 };
   }
-  writeMarker(res.gitDir, { state: 'collapsed', head, at: new Date().toISOString() });
-  return { ok: true, reason: 'collapsed', deleted, ms: Date.now() - t0 };
+  // Fold verdict: a clean tree must READ clean afterwards; a dirty tree must show the
+  // exact same status lines as before the fold — any drift means the fold ate or hid
+  // content, and the whole fold is undone.
+  if (dirtyInfo) {
+    const sa = git(wt, CLEAN_ARGS);
+    if (!ok(sa) || !sa.stdout.equals(statusBefore)) {
+      const rec = expand(wt, {});
+      return { ok: false, reason: rec.ok ? 'verify_failed' : 'restore_failed', deleted, ms: Date.now() - t0 };
+    }
+  } else if (!isClean(wt)) {
+    const rec = expand(wt, {});
+    return { ok: false, reason: rec.ok ? 'verify_failed' : 'restore_failed', deleted, ms: Date.now() - t0 };
+  }
+  writeMarker(res.gitDir, { state: 'collapsed', head, at: new Date().toISOString(), ...(dirtyInfo ? { dirty: true } : {}) });
+  const out = { ok: true, reason: 'collapsed', deleted, ms: Date.now() - t0 };
+  if (dirtyInfo) out.dirty_saved = dirtyInfo.dir;
+  // Large trees pay real time in the unfiltered fold verification: report it.
+  if (keepDisk.count > 10000) out.hash_ms = keepDisk.ms;
+  return out;
 }
 
 function expand(wt, opts = {}) {
@@ -381,10 +945,13 @@ function expandInner(wt, opts, t0) {
   // Final full check: nothing missing AND no skip-worktree bit left — an expand that
   // reports ok must never leave a path folded (hidden) behind it. A tracked file deleted
   // while collapsed outside the bit set (a keep-listed path) is restored here too.
+  // Exception — a tree folded with --save-dirty: tracked paths deleted in the worktree
+  // are part of the saved dirty state (tracked.patch, marker dirty:true); resurrecting
+  // them would undo an unstaged deletion, so only the bit paths are restored.
   const del2 = git(wt, ['ls-files', '-d', '-z']);
   if (!ok(del2)) return { ok: false, reason: 'restore_failed', restored, ms: Date.now() - t0 };
   const late = del2.stdout.toString().split('\0').filter((s) => s.length > 0);
-  if (late.length > 0) {
+  if (late.length > 0 && marker.dirty !== true) {
     if (!ok(git(wt, ['checkout-index', '-u', '-z', '--stdin'], late.join('\0') + '\0'))) {
       return { ok: false, reason: 'restore_failed', restored, ms: Date.now() - t0 };
     }
@@ -431,10 +998,12 @@ if (require.main === module) {
   let out;
   if (cmd === 'collapse') {
     let keepFile;
+    let saveDirty = false;
     for (let i = 2; i < argv.length; i++) {
       if (argv[i] === '--keep-file') keepFile = argv[++i];
+      else if (argv[i] === '--save-dirty') saveDirty = true;
     }
-    out = collapse(wt, { keepFile });
+    out = collapse(wt, { keepFile, saveDirty });
   } else if (cmd === 'expand') {
     const opts = {};
     // Test-only seam (gated like the other HETERO_TEST_* seams): bounds the index.lock

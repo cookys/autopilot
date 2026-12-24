@@ -56,6 +56,22 @@ try {
 }
 
 const { MESSAGES_EFFORT_WIRE_VALUES } = require('./lib/effort-scale');
+// Fixed Chinese label aliases for the three anchored review field names (fleet task
+// 01MAHB15Z5J0B876MW1Z67MVT2). ONE shared list — scripts/lib/review-field-aliases.json —
+// also read by dispatch-review.sh's validate_review_block; labels are never re-listed here.
+// Exact match only; the VERDICT value stays English-only (SHIP-AS-IS | FIX-THEN-SHIP) and the
+// proof's checked/evidence/conclusion field names are not aliased. A missing or unreadable
+// list degrades to English-only labels, the same fallback the shell reader applies.
+let FIELD_ALIASES = { verdict: [], findings: [], no_finding_proof: [] };
+try {
+  const parsedAliases = JSON.parse(fs.readFileSync(path.join(__dirname, 'lib', 'review-field-aliases.json'), 'utf8'));
+  const aliasList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x) : []);
+  FIELD_ALIASES = {
+    verdict: aliasList(parsedAliases.verdict),
+    findings: aliasList(parsedAliases.findings),
+    no_finding_proof: aliasList(parsedAliases.no_finding_proof),
+  };
+} catch (_err) { /* English-only fallback, same as the shell reader */ }
 // S2 gateway join (2026-11-14): the gateway joins request speed to fleet tasks by the
 // X-Fleet-Task header; the allowlist + ULID check lives only here (lib/fleet-task-header.js).
 const { HEADER_NAME: FLEET_TASK_HEADER_NAME, SOURCE_ENV: FLEET_TASK_SOURCE_ENV, resolveFleetTask, warnLine: fleetTaskWarnLine } = require('./lib/fleet-task-header');
@@ -406,6 +422,7 @@ function emitResult(result) {
   const extra = [];
   if (result.reason) extra.push(`"reason": ${jsonField(result.reason)}`);
   if (result.step) extra.push(`"step": ${jsonField(result.step)}`);
+  if (result.fieldAlias) extra.push('"field_alias": true');
   const tail = extra.length ? `, ${extra.join(', ')}` : '';
   process.stdout.write(
     `{ "runner": ${jsonField(result.runner)}, "model": ${jsonField(result.model)}, `
@@ -454,6 +471,28 @@ function parseVerdict(text) {
   const proofLines = [];
   let findingsIndex = -1;
   let inFence = false;
+  let fieldAlias = false;
+
+  // Anchored labels: English or a listed Chinese alias, half/full-width colon. Counting
+  // comes FIRST: every anchored label line outside a code fence counts, whatever its
+  // value (a second label line with a broken value is a duplicate verdict, never
+  // ignored). Only when exactly one label line remains does the value check apply —
+  // duplicates and broken values both fail closed with no verdict. The verdict VALUE
+  // stays English-only and exact; a Chinese-labeled line sets fieldAlias for the
+  // result JSON. Anything not in the shared alias list is not accepted (no fuzzy matching).
+  // Longer aliases join first so prefix-shaped labels (發現 → 發現問題) cannot shadow.
+  const byLenDesc = (arr) => [...arr].sort((a, b) => b.length - a.length);
+  const verdictLabel = ['VERDICT', ...byLenDesc(FIELD_ALIASES.verdict)].join('|');
+  const findingsLabel = ['FINDINGS', ...byLenDesc(FIELD_ALIASES.findings)].join('|');
+  const proofLabel = ['NO-FINDING-PROOF', ...byLenDesc(FIELD_ALIASES.no_finding_proof)].join('|');
+  const verdictLineRe = new RegExp(`^\\s*(${verdictLabel})(：|:)\\s*(SHIP-AS-IS|FIX-THEN-SHIP)\\s*$`);
+  const verdictHeaderRe = new RegExp(`^\\s*(${verdictLabel})(：|:)`);
+  const findingsHeaderRe = new RegExp(`^\\s*(${findingsLabel})(：|:)`);
+  const findingsStripRe = new RegExp(`^\\s*(${findingsLabel})(：|:)\\s*`);
+  const proofLineRe = new RegExp(`^(${proofLabel})(：|:)`);
+  const proofStripRe = new RegExp(`^(${proofLabel})(：|:)\\s*`);
+  const isChineseLabel = (line, labels) => labels.length > 0
+    && new RegExp(`^\\s*(${labels.join('|')})(：|:)`).test(line);
 
   lines.forEach((line, index) => {
     if (/^\s*```/.test(line)) {
@@ -461,30 +500,35 @@ function parseVerdict(text) {
       return;
     }
     if (inFence) return;
-    if (/^\s*VERDICT:\s*(SHIP-AS-IS|FIX-THEN-SHIP)\s*$/.test(line)) {
+    if (verdictHeaderRe.test(line)) {
       verdictLines.push(line);
+      if (isChineseLabel(line, FIELD_ALIASES.verdict)) fieldAlias = true;
       return;
     }
-    if (findingsIndex < 0 && /^\s*FINDINGS:/.test(line)) {
+    if (findingsIndex < 0 && findingsHeaderRe.test(line)) {
       findingsIndex = index;
+      if (isChineseLabel(line, FIELD_ALIASES.findings)) fieldAlias = true;
       return;
     }
-    if (/^NO-FINDING-PROOF:/.test(line)) {
+    if (proofLineRe.test(line)) {
       proofLines.push(line);
+      if (isChineseLabel(line, FIELD_ALIASES.no_finding_proof)) fieldAlias = true;
     }
   });
 
   let verdict = '';
-  if (verdictLines.some((line) => /FIX-THEN-SHIP/i.test(line))) {
-    verdict = 'FIX-THEN-SHIP';
-  } else if (verdictLines.some((line) => /SHIP-AS-IS/i.test(line))) {
-    verdict = 'SHIP-AS-IS';
+  if (verdictLines.length === 1 && verdictLineRe.test(verdictLines[0])) {
+    if (/FIX-THEN-SHIP/i.test(verdictLines[0])) {
+      verdict = 'FIX-THEN-SHIP';
+    } else {
+      verdict = 'SHIP-AS-IS';
+    }
   }
 
   const hasFindings = findingsIndex >= 0;
   let findings = 'none';
   if (hasFindings) {
-    const first = lines[findingsIndex].replace(/^\s*FINDINGS:\s*/, '').trim();
+    const first = lines[findingsIndex].replace(findingsStripRe, '').trim();
     const collected = [];
     if (first) {
       collected.push(first);
@@ -496,14 +540,14 @@ function parseVerdict(text) {
         findingsFence = !findingsFence;
         continue;
       }
-      if (!findingsFence && (/^\s*VERDICT:/.test(line) || /^NO-FINDING-PROOF:/.test(line))) break;
+      if (!findingsFence && (verdictHeaderRe.test(line) || proofLineRe.test(line))) break;
       if (line.trim()) collected.push(line.trim());
     }
     findings = collected.length ? collected.join('\n') : 'none';
   }
 
   const noFindingProof = proofLines.length === 1
-    ? proofLines[0].replace(/^NO-FINDING-PROOF:\s*/, '').trim()
+    ? proofLines[0].replace(proofStripRe, '').trim()
     : '';
   return {
     verdict,
@@ -511,6 +555,7 @@ function parseVerdict(text) {
     hasFindings,
     proofLineCount: proofLines.length,
     noFindingProof,
+    fieldAlias,
   };
 }
 
@@ -870,6 +915,7 @@ async function main() {
     hasFindings,
     proofLineCount,
     noFindingProof,
+    fieldAlias,
   } = parseVerdict(text);
   if (verdict !== 'SHIP-AS-IS' && verdict !== 'FIX-THEN-SHIP') {
     failNoVerdict(
@@ -906,6 +952,7 @@ async function main() {
     raw_log: rawLog,
     error: null,
     usage: null,
+    fieldAlias,
   });
   process.exit(0);
 }

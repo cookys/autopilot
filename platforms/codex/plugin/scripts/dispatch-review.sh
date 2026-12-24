@@ -148,8 +148,9 @@
 #   Needs ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN in env. READ-INTENT, best-effort surface
 #   reduction (NOT a hard sandbox — prefer codex for max isolation on untrusted diffs) via
 #   documented levers: --setting-sources project + --strict-mcp-config + --tools "" (all tools off) +
-#   HOME=<scratch> + scratch cwd + no --dangerously-skip-permissions; STDIN prompt; env -u
-#   ANTHROPIC_API_KEY.
+#   CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 (the sub-seat must not load CLAUDE.md / .claude/CLAUDE.md from
+#   above its scratch cwd) + HOME=<scratch> + scratch cwd + no --dangerously-skip-permissions; STDIN
+#   prompt; env -u ANTHROPIC_API_KEY.
 #   cursor runner: drives the Cursor CLI (`cursor-agent`, NOT `cursor`). READ-ONLY posture via
 #   `--mode ask` (P9: refused to write in the S2a spike) from a scratch cwd, prompt on STDIN
 #   (P7), `--trust` mandatory headlessly (P3), `--output-format text` (P13: clean prose on
@@ -190,6 +191,8 @@
 #     "served_model": "<model the transport's own output named as serving the response>"|null,  # null when no executor output named one; no extra request is ever sent for it
 #     "verdict": "SHIP-AS-IS|FIX-THEN-SHIP|null", "findings": "...",
 #     "findings_list"?: ["<one finding>", ...] (reviewed only; findings string unchanged),
+#     "field_alias"?: true (reviewed only; present only when an anchored field line used a listed
+#                     Chinese label from scripts/lib/review-field-aliases.json),
 #     "no_finding_proof": "...|null", "raw_log": "<path>", "error": "...",
 #     "usage": { ... }|null, "diff_sha256"?: "<64 hex of --diff-file after that precondition>", "head_sha"?: "<--head-sha echo>" }
 #   no_verdict emissions additionally carry "unratified_verdict":
@@ -417,10 +420,19 @@ _dr_outer_diff_from_stdin() {
 _dr_outer_should_reask() {
   node -e '
     const fs = require("fs");
+    // Re-ask ONLY when the framed block was complete and the failure is exactly one of the
+    // two translatable-format errors (fleet task 01MAHB15Z5J0B876MW1Z67MVT2): a verdict line
+    // that is not a valid anchored VERDICT line, or a NO-FINDING-PROOF missing one of its
+    // three fields. Anti-gaming (size cap, leakage, tautology/copy), an incomplete or
+    // duplicated frame, and trailing content are never re-asked.
+    const REASKABLE = new Set([
+      "response wrapped block has no single valid anchored VERDICT line",
+      "NO-FINDING-PROOF must contain non-empty checked, evidence, and conclusion fields",
+    ]);
     try {
       const o = JSON.parse(fs.readFileSync(process.argv[1], "utf8").trim());
       process.exit(o && o.status === "no_verdict" && o.format_reject === true
-        && o.error === "response wrapped block has no single valid anchored VERDICT line" ? 0 : 1);
+        && REASKABLE.has(o.error) ? 0 : 1);
     } catch (_e) { process.exit(1); }
   ' "$1"
 }
@@ -1734,10 +1746,36 @@ PROOF_EXAMPLE_CHECKED="the changed retry branch and its call sites"
 PROOF_EXAMPLE_EVIDENCE="the added test fails without the branch and passes with it"
 PROOF_EXAMPLE_CONCLUSION="the spec is met and no in-scope failure remains"
 
+# Fixed Chinese label aliases for the three anchored field names (fleet task 01MAHB15Z5J0B876MW1Z67MVT2).
+# ONE shared list — scripts/lib/review-field-aliases.json — read here and by dispatch-anthropic-review.js;
+# the labels are never re-listed inline. Exact match only: a label not in the list is not accepted, and the
+# VERDICT value stays English-only (SHIP-AS-IS | FIX-THEN-SHIP). Loaded at most once per process ("算一次");
+# a missing or unreadable list degrades to English-only labels, the same fallback the JS reader applies.
+REVIEW_ALIAS_VERDICT=""; REVIEW_ALIAS_FINDINGS=""; REVIEW_ALIAS_PROOF=""
+_review_aliases_loaded=0
+review_field_aliases_load() {
+  [ "$_review_aliases_loaded" -eq 1 ] && return 0
+  _review_aliases_loaded=1
+  local _out
+  _out="$(node -e '
+    const fs = require("fs");
+    let j = null;
+    try { j = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch (_e) { j = null; }
+    const jn = (v) => (Array.isArray(v)
+      ? v.filter((x) => typeof x === "string" && x).sort((a, b) => b.length - a.length).join("|")
+      : "");
+    process.stdout.write([jn(j && j.verdict), jn(j && j.findings), jn(j && j.no_finding_proof)].join("\n"));
+  ' "$_REVIEW_SELF_DIR/lib/review-field-aliases.json" 2>/dev/null)" || _out=""
+  REVIEW_ALIAS_VERDICT="$(printf '%s' "$_out" | sed -n '1p')"
+  REVIEW_ALIAS_FINDINGS="$(printf '%s' "$_out" | sed -n '2p')"
+  REVIEW_ALIAS_PROOF="$(printf '%s' "$_out" | sed -n '3p')"
+}
+
 validate_review_block() {
   local block_file="$1"
   BATTERY_VERDICT=""; BATTERY_FINDINGS=""; BATTERY_PROOF=""; BATTERY_FAIL_REASON=""
   BATTERY_FORMAT_REJECT=""
+  BATTERY_FIELD_ALIAS=0
   local block_bytes
   block_bytes="$(wc -c < "$block_file")"
   if [ "$block_bytes" -gt 16384 ]; then
@@ -1750,10 +1788,34 @@ validate_review_block() {
   # output rule (BL-0197). The size cap and the leakage scan above are anti-gaming
   # guards, not format rejects, and are never retried.
   BATTERY_FORMAT_REJECT=1
-  local total_count fix_count ship_count
-  total_count="$(awk 'BEGIN { c = 0 } /^VERDICT:/ { c += 1 } END { print c + 0 }' "$block_file")"
-  fix_count="$(awk 'BEGIN { c = 0 } /^VERDICT: FIX-THEN-SHIP$/{ c += 1 } END { print c + 0 }' "$block_file")"
-  ship_count="$(awk 'BEGIN { c = 0 } /^VERDICT: SHIP-AS-IS$/{ c += 1 } END { print c + 0 }' "$block_file")"
+  review_field_aliases_load
+  local verdict_labels="VERDICT${REVIEW_ALIAS_VERDICT:+|$REVIEW_ALIAS_VERDICT}"
+  local findings_labels="FINDINGS${REVIEW_ALIAS_FINDINGS:+|$REVIEW_ALIAS_FINDINGS}"
+  local proof_labels="NO-FINDING-PROOF${REVIEW_ALIAS_PROOF:+|$REVIEW_ALIAS_PROOF}"
+  # Anchored VERDICT lines: English label or a listed Chinese alias, half/full-width colon.
+  # The VALUE after the colon stays English-only and exact (nothing before or after it beyond
+  # padding). One fence-aware pass: a verdict line inside a code fence is a quoted example,
+  # never the anchored conclusion — the same rule the JS parser already applies — so it does
+  # not inflate the count and does not satisfy the verdict requirement.
+  local total_count fix_count ship_count alias_verdict_found
+  { read -r total_count
+    read -r fix_count
+    read -r ship_count
+    read -r alias_verdict_found
+  } < <(awk -v labels="$verdict_labels" -v chinese="$REVIEW_ALIAS_VERDICT" '
+    BEGIN { in_fence = 0; total = 0; fix = 0; ship = 0; alias = 0 }
+    /^```/ { in_fence = 1 - in_fence; next }
+    !in_fence && $0 ~ ("^(" labels ")(：|:)") {
+      total += 1
+      if (chinese != "" && $0 ~ ("^(" chinese ")(：|:)")) alias = 1
+      line = $0
+      sub("^(" labels ")(：|:)[[:space:]]*", "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (line == "FIX-THEN-SHIP") fix += 1
+      else if (line == "SHIP-AS-IS") ship += 1
+    }
+    END { print total; print fix; print ship; print alias }
+  ' "$block_file")
   if [ "${total_count:-0}" -ne 1 ] || (( fix_count + ship_count != 1 )); then
     BATTERY_FAIL_REASON="response wrapped block has no single valid anchored VERDICT line"; return 1
   fi
@@ -1762,36 +1824,45 @@ validate_review_block() {
   else
     BATTERY_VERDICT="SHIP-AS-IS"
   fi
-  local has_findings
-  has_findings="$(awk 'BEGIN { found = 0 } /^FINDINGS:/ { found = 1; exit } END { print found }' "$block_file")"
+  # FINDINGS labels are read outside code fences only (the same rule the verdict
+  # counter above applies): a label inside a fence is a quoted example, never the
+  # anchored field. A FINDINGS line that appears only inside a fence means the field
+  # is missing — rejected below as "missing a parseable FINDINGS line".
+  local has_findings alias_findings_found
+  { read -r has_findings; read -r alias_findings_found; } < <(awk -v labels="$findings_labels" -v chinese="$REVIEW_ALIAS_FINDINGS" '
+    BEGIN { in_fence = 0; found = 0; alias = 0 }
+    /^```/ { in_fence = 1 - in_fence; next }
+    !in_fence && $0 ~ ("^(" labels ")(：|:)") { found = 1; if (chinese != "" && $0 ~ ("^(" chinese ")(：|:)")) alias = 1; exit }
+    END { print found; print alias }
+  ' "$block_file")
   if [ "$has_findings" != "1" ]; then
     BATTERY_FAIL_REASON="response wrapped block missing a parseable FINDINGS line"; return 1
   fi
-  BATTERY_FINDINGS="$(awk '
+  BATTERY_FINDINGS="$(awk -v labels="$findings_labels" -v plabels="$proof_labels" '
     BEGIN { capture = 0; in_fence = 0 }
-    /^FINDINGS:/ {
+    /^```/ { in_fence = 1 - in_fence; next }
+    !in_fence && $0 ~ ("^(" labels ")(：|:)") {
       capture = 1
-      sub(/^[[:space:]]*FINDINGS:[[:space:]]*/, "", $0)
+      sub("^[[:space:]]*(" labels ")(：|:)[[:space:]]*", "", $0)
       if (length($0) > 0) {
         print $0
       }
       next
     }
     !capture { next }
-    capture && /^```/ { in_fence = 1 - in_fence; next }
-    !in_fence && /^NO-FINDING-PROOF:/ { exit }
+    !in_fence && $0 ~ ("^(" plabels ")(：|:)") { exit }
     !in_fence && length($0) > 0 { print $0 }
   ' "$block_file")"
   if [ -z "${BATTERY_FINDINGS:-}" ]; then
     BATTERY_FINDINGS="none"
   fi
-  local proof_line_count
-  proof_line_count="$(awk '
-    BEGIN { c = 0; in_fence = 0 }
+  local proof_line_count alias_proof_found
+  { read -r proof_line_count; read -r alias_proof_found; } < <(awk -v labels="$proof_labels" -v chinese="$REVIEW_ALIAS_PROOF" '
+    BEGIN { c = 0; in_fence = 0; alias = 0 }
     /^```/ { in_fence = 1 - in_fence; next }
-    !in_fence && /^NO-FINDING-PROOF:/ { c += 1 }
-    END { print c + 0 }
-  ' "$block_file")"
+    !in_fence && $0 ~ ("^(" labels ")(：|:)") { c += 1; if (chinese != "" && $0 ~ ("^(" chinese ")(：|:)")) alias = 1 }
+    END { print c + 0; print alias }
+  ' "$block_file")
   if [ "$BATTERY_VERDICT" = "SHIP-AS-IS" ]; then
     if [ "${proof_line_count:-0}" -ne 1 ]; then
       BATTERY_FAIL_REASON="SHIP-AS-IS requires exactly one anchored NO-FINDING-PROOF line"; return 1
@@ -1801,15 +1872,15 @@ validate_review_block() {
     # anchored VERDICT/FINDINGS/NO-FINDING-PROOF line. Folding only changes where
     # the three labelled fields may sit; the shape + tautology checks below still
     # apply to the folded text, so a missing or empty field still fails.
-    BATTERY_PROOF="$(awk '
+    BATTERY_PROOF="$(awk -v labels="$proof_labels" -v vlabels="$verdict_labels" -v flabels="$findings_labels" '
       BEGIN { in_fence = 0; in_proof = 0; proof = "" }
       /^```/ { in_fence = 1 - in_fence; in_proof = 0; next }
-      !in_fence && /^NO-FINDING-PROOF:/ {
-        sub(/^NO-FINDING-PROOF:[[:space:]]*/, "", $0)
+      !in_fence && $0 ~ ("^(" labels ")(：|:)") {
+        sub("^(" labels ")(：|:)[[:space:]]*", "", $0)
         proof = $0; in_proof = 1; next
       }
       in_proof && !in_fence {
-        if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^(VERDICT|FINDINGS|NO-FINDING-PROOF):/) { in_proof = 0; next }
+        if ($0 ~ /^[[:space:]]*$/ || $0 ~ ("^(" vlabels "|" flabels "|" labels ")(：|:)")) { in_proof = 0; next }
         line = $0; sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line)
         proof = proof " " line
       }
@@ -1868,6 +1939,13 @@ validate_review_block() {
       BATTERY_FAIL_REASON="${_class_err:-invalid review: finding lacks class}"
       return 1
     fi
+  fi
+  # field_alias is recorded only when an anchored field line used a listed Chinese label
+  # (fleet task 01MAHB15Z5J0B876MW1Z67MVT2); an English-only review leaves it unset in the
+  # result JSON. Observability only: it never changes the verdict or the findings.
+  if [ "${alias_verdict_found:-0}" = "1" ] || [ "${alias_findings_found:-0}" = "1" ] \
+    || [ "${alias_proof_found:-0}" = "1" ]; then
+    BATTERY_FIELD_ALIAS=1
   fi
   return 0
 }
@@ -3247,7 +3325,7 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
     CLAUDE_EFFORT_ARG="medium"
   fi
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} HOME="$CCSHIM_CWD" \
-      CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+      CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
       _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>&1 &
   # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script reaches timeout and the claude child (BL-0420); see _acct_forward.
@@ -3329,7 +3407,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   CNATIVE_CWD="$(mktemp -d -t dispatch-review-cnativecwd-XXXXXX)"
   child_marker_hook_setup || { CHILD_MARKER_SETTINGS=""; CHILD_MARKER_DIR="${AUTOPILOT_SESSION_MODE_DIR:-}"; }
   if [ "$_ACCT_ACTIVE" -eq 1 ]; then
-    timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+    timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       node "$_REVIEW_SELF_DIR/claude-account.js" run --pin-default --purpose review --stdin "$PROMPT_FILE" --cwd "$CNATIVE_CWD" -- \
       "$CC_BIN" -p ${CHILD_SESSION_ID:+--session-id "$CHILD_SESSION_ID"} --model "$MODEL" --setting-sources project --strict-mcp-config --tools "$ROLE_KIT_TOOLS" ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"} ${CHILD_MARKER_SETTINGS:+--settings "$CHILD_MARKER_SETTINGS"} ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} > "$RAW_LOG" 2>&1 &
     # The account path is backgrounded so a TERM/INT/HUP aimed at this script reaches the claude child: bash defers a
@@ -3344,7 +3422,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   # --collect-err-fd 3 and the 3>&2 below stay together: fd 3 is this script's stderr,
   # saved before stdout/stderr go to the verdict capture. The child must not inherit it.
   node "$_REVIEW_SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --hard-seconds "$(( $(timeout_to_ms "$TIMEOUT") / 1000 ))" --exec --collect-err-fd 3 -- \
-  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
+  timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
       _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$ROLE_KIT_TOOLS" ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} 3>&2 > "$RAW_LOG" 2>&1
   fi
   CNATIVE_RC=$?
@@ -3710,10 +3788,11 @@ fi
 
 review_scan_claude_home_deny
 _FINDINGS_LIST_JSON="$(printf '%s' "${FINDINGS:-none}" | node "$_REVIEW_SELF_DIR/lib/finding-class.js" split-findings)"
-_rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s", "claude_home_deny_hits": %s%s%s%s }' \
+_rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s", "claude_home_deny_hits": %s%s%s%s%s }' \
   "$RUNNER" "$(json_escape "$MODEL")" "$VERDICT" "$(json_escape "${FINDINGS:-none}")" "$_FINDINGS_LIST_JSON" \
   "$([ -n "$NO_FINDING_PROOF" ] && printf '"%s"' "$(json_escape "$NO_FINDING_PROOF")" || printf 'null')" \
   "$(json_escape "$RAW_LOG")" "$REVIEW_USAGE_JSON" "$(json_escape "$FRAME_CLOSED_BY")" "${CLAUDE_HOME_DENY_HITS:-0}" \
+  "$([ "${BATTERY_FIELD_ALIAS:-0}" = "1" ] && printf ', "field_alias": true' || printf '')" \
   "$([ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && printf ', "role_kit": %s' "$ROLE_KIT_JSON")" \
   "$(review_probe_suffix)" "$(_local_runner_fields)")"
 REVIEW_VERDICT="$VERDICT"   # the exit trap rewrites the manifest with it

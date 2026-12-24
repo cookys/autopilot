@@ -21,7 +21,7 @@ import { clock, pickedTone, wrapPlain } from '../ui'
 import type { KeyAction } from './keys'
 import type { Page, PageCtx } from './frame'
 import { TINY_FRAME_ROWS, actionRows as frameActionRows, decideFullWidth, decideListMode, narrowAmbiguous } from './layout'
-import { brokenRow, pendingMissingReason, pendingSourceMissing, wrapRow, wrapTitleText, awaitingTitleLine, cleanCardLines, WRAP_HANG } from './rows'
+import { brokenRow, pendingMissingReason, pendingSourceMissing, wrapRow, wrapTitleText, ellipsisWrappedTitle, awaitingTitleLine, cleanCardLines, WRAP_HANG } from './rows'
 import type { Row } from './rows'
 import { DECIDE_COL_SEP_W, DECIDE_COMPACT_MAX_ROWS, DECIDE_DUAL_MIN_COLS, DECIDE_HYSTERESIS, DECIDE_MIN_COL_W, DECIDE_SINGLE_MAX_COLS, DECIDE_THREE_MID_MIN, DECIDE_THREE_RIGHT_MAX, DECIDE_TWO_RIGHT_W, STRIP_SPLIT_COLS, decideBackToList, decideColumnWidths, decideLayoutMode, decideThreeColumnWidths, decideTwoColumn, decideTwoColumnWidths } from './layout'
 import type { DecideLayoutMode } from './layout'
@@ -1554,7 +1554,8 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
       const prefixW = displayWidth(prefix)
       const titleRoom = Math.max(4, lW - prefixW - 2 - displayWidth(suffix))
       // Every left-column title, whether it is the question or written on its own,
-      // wraps to three lines at most. Only the third line takes an ellipsis.
+      // wraps to three lines at most. Only the third line takes an ellipsis,
+      // and that ellipsis stays on the already-wrapped third line.
       const qLine = (cleanCardLines(item.question)[0] ?? '').trim()
       const fromQuestion = qLine !== '' && titleIsQuestionStart(item.title, item.question)
       const label = fromQuestion ? qLine : item.title
@@ -1563,7 +1564,7 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
         ? [displayWidth(label) <= titleRoom ? label : truncateToWidth(label, titleRoom)]
         : wrapped.length <= 3
           ? wrapped
-          : [...wrapped.slice(0, 2), truncateToWidth(wrapped.slice(2).join(''), titleRoom)]
+          : [...wrapped.slice(0, 2), ellipsisWrappedTitle(wrapped[2], titleRoom)]
       return chunks.map((chunk, line) => {
         const row: Row = line === 0
           ? (isCur

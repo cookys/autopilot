@@ -114,6 +114,37 @@ test('panel3d: a left-column title keeps FaceBuilder and Cloudflare DNS whole at
   expect(left).toContain('DNS')
 })
 
+// Title room is 37. Two full lines, then 13 CJK, a space, and FaceBuilder on
+// the next wrap. The third line must keep that wrap: no slice of FaceBuilder,
+// and an ellipsis. A third line that already ends on a Latin word drops the
+// whole word when the ellipsis does not fit. Joining the tail and cutting by
+// cells leaves a fragment, so removing this rule fails these two tests.
+test('panel3d: the third title line ellipsizes the wrapped line and does not cut FaceBuilder', () => {
+  const full = '字'.repeat(18) + 'x'
+  const face = full + full + '中'.repeat(13) + ' FaceBuilder後續'
+  const word = full + full + '題'.repeat(17) + 'DNS' + '後'
+  const cards = [
+    card(0, { title: '選中', question: '選中的問題？' }),
+    card(1, { title: face, question: '另一題？' }),
+    card(2, { title: word, question: '再一題？' }),
+  ]
+  const body = decidePage.render(ctxOf({ cards, cols: 209, rows: 40, cursor: 0 })).body
+  const thirdOf = (idx: number) => {
+    const rows = body.filter(row => row.some(s => s.press === 'card:' + idx))
+    expect(rows.length).toBe(3)
+    const left = text(rows[2]).slice(0, text(rows[2]).indexOf('│'))
+    return left.replace(/\s+$/, '')
+  }
+  const faceThird = thirdOf(1)
+  expect(faceThird.endsWith('…')).toBe(true)
+  expect(faceThird).not.toMatch(/[A-Za-z]/)
+  expect(faceThird).not.toContain('FaceBuilder')
+  const wordThird = thirdOf(2)
+  expect(wordThird.endsWith('…')).toBe(true)
+  expect(wordThird).not.toMatch(/DNS|DN|NS/)
+  expect(wordThird).not.toMatch(/[A-Za-z]/)
+})
+
 test('panel3d: a long custom title that is not the question stops at three lines with an ellipsis', () => {
   const title = '自訂標題' + '長'.repeat(80)
   const custom = card(1, { title, question: '這是另一個問題？' })

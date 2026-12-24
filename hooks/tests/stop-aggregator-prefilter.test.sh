@@ -83,6 +83,20 @@ assert_eq 0 "$exit_code" "all-idle: exit 0"
 assert_eq "" "$(cat "$NODE_CALLS")" "all-idle: no node started"
 assert_eq "" "$(cat "$TEST_TMP/out")" "all-idle: no stdout, like an all-pass run"
 
+# An unset plugin root resolves from the script; a missing helper keeps every member.
+: >"$NODE_CALLS"
+env -u CLAUDE_PLUGIN_ROOT PATH="$STUBBIN:$PATH" FLEET_ADDRESS="org/bench-seat--claude" \
+  sh "$FILTER" "${STEMS[@]}" <"$TEST_TMP/stdin.json" >"$TEST_TMP/out" 2>"$TEST_TMP/err"
+assert_eq 0 "$?" "unset root: exit matches normal all-idle run"
+assert_eq "" "$(cat "$NODE_CALLS")" "unset root: same all-idle routing"
+mkdir -p "$TEST_TMP/missing-plugin/hooks"
+cp "$FILTER" "$TEST_TMP/missing-plugin/hooks/"
+: >"$NODE_CALLS"
+PATH="$STUBBIN:$PATH" CLAUDE_PLUGIN_ROOT="$TEST_TMP/missing-plugin" FLEET_ADDRESS="org/bench-seat--claude" \
+  sh "$TEST_TMP/missing-plugin/hooks/stop-aggregator-prefilter.sh" "${STEMS[@]}" <"$TEST_TMP/stdin.json" >"$TEST_TMP/out" 2>"$TEST_TMP/err"
+assert_eq 0 "$?" "missing helper: node exits successfully"
+assert_contains "$(cat "$NODE_CALLS")" "$FULL_ARGS" "missing helper: all members reach node"
+
 # --- 2. negative control (real node): the would-block input still blocks --------
 queued_tp="$TEST_TMP/queued.jsonl"
 printf '%s\n' '{"type":"attachment","attachment":{"type":"queued_command","origin":{"kind":"peer","from":"peer-x--claude/s-1","msg_id":"m1"},"prompt":"please approve my request for credentials"}}' >"$queued_tp"

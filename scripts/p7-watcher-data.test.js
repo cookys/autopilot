@@ -20,6 +20,7 @@ const { createWatcher } = require('../src/status/runs-watch');
 const { scopeFromCwd } = require('../src/status/project-key');
 const { buildDecisionsSidecar } = require('../src/status/decisions-sidecar');
 const { createResiduePublisher, buildResidueFact } = require('../src/status/residue');
+const { loadResidueConfig } = require('./lib/residue-config.js');
 const { sumTodayTierSpend, createTierSpendReader, loadCostFuseConfig } = require('./lib/brain-spend');
 const { validateJsonSchema } = require('./validate-json-schema.js');
 const schemaOf = (n) => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'schemas', n), 'utf8'));
@@ -246,7 +247,7 @@ const publisherOf = (ctx, extra = {}) => {
   fs.mkdirSync(path.join(ctx.live, 'runs'), { recursive: true });
   const logs = [];
   const writeAtomic = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(`${f}.tmp`, t); fs.renameSync(`${f}.tmp`, f); };
-  return { logs, pub: createResiduePublisher({ runsDir: path.join(ctx.live, 'runs'), key: ctx.scope.project_key, repo: ctx.repo, writeAtomic, log: (m) => logs.push(m), now: () => ctx.now, ...extra }) };
+  return { logs, pub: createResiduePublisher({ runsDir: path.join(ctx.live, 'runs'), key: ctx.scope.project_key, repo: ctx.repo, writeAtomic, log: (m) => logs.push(m), now: () => ctx.now, throttleS: 60, ...extra }) };
 };
 
 test('D3 residue: one clean-integrated + one dirty worktree -> reapable_worktrees 1; throttled; second call within 60 s does not spawn', async () => {
@@ -655,6 +656,388 @@ test('D3 residue: if the main worktree cannot be resolved the publish is skipped
     assert.equal(fs.readFileSync(pub.file, 'utf8'), before);
     assert.equal(bad.logs.length, 1);
     assert.match(bad.logs[0], /cannot resolve the main worktree/);
+  } finally { ctx.cleanup(); }
+});
+
+test('hp2 residue: three watchers share partial scans for 30 min (at most 8 scans, data never older than 300 s)', async () => {
+  const ctx = mk();
+  try {
+    const counter = path.join(ctx.base, 'scans.count');
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [{ class: 'dirty' }], partial: true, needs_human: [] }));`);
+    const scans = () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0);
+    const partialFile = path.join(ctx.common, 'autopilot-residue-scan-partial.json');
+    const dataAge = (t) => {
+      try { return t - JSON.parse(fs.readFileSync(partialFile, 'utf8')).scanned_at; } catch (_e) { return 0; }
+    };
+    const pubs = [0, 1, 2].map((i) => {
+      const runs = path.join(ctx.base, `runs-${i}`);
+      fs.mkdirSync(runs, { recursive: true });
+      const writeAtomic = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(`${f}.tmp`, t); fs.renameSync(`${f}.tmp`, f); };
+      return createResiduePublisher({ runsDir: runs, key: `seat-${i}`, repo: ctx.repo, writeAtomic, log: () => {}, now: () => ctx.now, sweep: stub, throttleS: 300, maxAgeS: 600 });
+    });
+    let oldest = 0;
+    for (let t = 0; t <= 30 * 60 * 1000; t += 30 * 1000) {
+      git(ctx.repo, 'branch', `busy-${t}`);
+      oldest = Math.max(oldest, dataAge(t));
+      for (const pub of pubs) {
+        const p = pub.publish({ nowMs: t });
+        if (p) await p;
+      }
+      oldest = Math.max(oldest, dataAge(t));
+    }
+    assert.ok(scans() <= 8, `scans ${scans()} (sharing a partial result should stay near one per 300 s)`);
+    assert.ok(oldest <= 300000, `oldest data ${oldest} ms`);
+    // The watcher that scanned at 0 is not called again. A later watcher reuses the partial and must itself
+    // scan when that result hits 300 s. Pinning lastStart to scanned_at is what makes 540 s stay under 300 s.
+    fs.writeFileSync(counter, '');
+    const lateRuns = path.join(ctx.base, 'runs-late');
+    fs.mkdirSync(lateRuns, { recursive: true });
+    const writeAtomic = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(`${f}.tmp`, t); fs.renameSync(`${f}.tmp`, f); };
+    const early = createResiduePublisher({ runsDir: path.join(ctx.base, 'runs-early'), key: 'early', repo: ctx.repo, writeAtomic, log: () => {}, now: () => ctx.now, sweep: stub, throttleS: 300, maxAgeS: 600 });
+    fs.mkdirSync(path.join(ctx.base, 'runs-early'), { recursive: true });
+    const late = createResiduePublisher({ runsDir: lateRuns, key: 'late', repo: ctx.repo, writeAtomic, log: () => {}, now: () => ctx.now, sweep: stub, throttleS: 300, maxAgeS: 600 });
+    assert.equal(await early.publish({ nowMs: 0 }), true);
+    // The late watcher arrives on a different fingerprint. The interval rule still reuses the partial
+    // (value equality is not required). Requiring equal fingerprints here makes this assertion fail.
+    git(ctx.repo, 'branch', 'late-window');
+    const lateHit = late.publish({ nowMs: 240000 });
+    assert.ok(lateHit, 'the late watcher is due');
+    await lateHit;
+    assert.equal(scans(), 1, 'age 240 s reuses the partial without a second scan');
+    assert.ok(240000 - JSON.parse(fs.readFileSync(partialFile, 'utf8')).scanned_at <= 300000);
+    const due = late.publish({ nowMs: 300000 });
+    assert.ok(due, 'at 300 s the reuser is due again');
+    await due;
+    assert.equal(scans(), 2, 'the reuser scans when the shared partial reaches the interval');
+    assert.ok(540000 - JSON.parse(fs.readFileSync(partialFile, 'utf8')).scanned_at <= 300000);
+    assert.equal(late.publish({ nowMs: 540000 }), null, 'throttled after its own scan');
+  } finally { ctx.cleanup(); }
+});
+
+test('hp2 residue: a partial result is stored with partial:true and the complete cache bytes stay put', async () => {
+  const ctx = mk();
+  try {
+    const counter = path.join(ctx.base, 'scans.count');
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    fs.writeFileSync(stub, `const fs = require('fs'); const n = Number(fs.existsSync(${JSON.stringify(counter)}) ? fs.readFileSync(${JSON.stringify(counter)}, 'utf8') : 0) + 1; fs.writeFileSync(${JSON.stringify(counter)}, String(n)); const partial = n > 1; process.stdout.write(JSON.stringify({ worktrees: [], needs_human: [], ...(partial ? { partial: true } : {}) }));`);
+    const { pub } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo, throttleS: 60 });
+    const cacheFile = path.join(ctx.common, 'autopilot-residue-scan.json');
+    const partialFile = path.join(ctx.common, 'autopilot-residue-scan-partial.json');
+    assert.equal(await pub.publish({ nowMs: ctx.now }), true);
+    const before = fs.readFileSync(cacheFile);
+    git(ctx.repo, 'branch', 'partial-keeps-complete');
+    assert.equal(await pub.publish({ nowMs: ctx.now + 61000 }), true);
+    assert.deepEqual(fs.readFileSync(cacheFile), before);
+    const stored = JSON.parse(fs.readFileSync(partialFile, 'utf8'));
+    assert.equal(stored.report.partial, true);
+    assert.equal(stored.schema, 'autopilot.residue-scan-cache/1');
+  } finally { ctx.cleanup(); }
+});
+
+test('hp2 residue: an unchanged complete repo stays within 600 s across two watchers', async () => {
+  const ctx = mk();
+  try {
+    const counter = path.join(ctx.base, 'scans.count');
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [], needs_human: [] }));`);
+    const cacheFile = path.join(ctx.common, 'autopilot-residue-scan.json');
+    const mkPub = (key) => {
+      const runs = path.join(ctx.base, key);
+      fs.mkdirSync(runs, { recursive: true });
+      const writeAtomic = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(`${f}.tmp`, t); fs.renameSync(`${f}.tmp`, f); };
+      return createResiduePublisher({ runsDir: runs, key, repo: ctx.repo, writeAtomic, log: () => {}, now: () => ctx.now, sweep: stub, throttleS: 300, maxAgeS: 600 });
+    };
+    const a = mkPub('seat-a');
+    const b = mkPub('seat-b');
+    const age = (t) => t - JSON.parse(fs.readFileSync(cacheFile, 'utf8')).scanned_at;
+    const both = async (t) => {
+      const pa = a.publish({ nowMs: t });
+      if (pa) await pa;
+      const pb = b.publish({ nowMs: t });
+      if (pb) await pb;
+    };
+    await both(0);
+    assert.ok(age(420000) <= 600000);
+    await both(420000);
+    assert.ok(age(600000) <= 600000, `age at 600 s is ${age(600000)}`);
+    await both(600000);
+    assert.ok(age(720000) <= 600000, `age at 720 s is ${age(720000)}`);
+    for (let t = 750000; t <= 30 * 60 * 1000; t += 30000) {
+      assert.ok(age(t) <= 600000, `age at ${t} is ${age(t)}`);
+      await both(t);
+    }
+  } finally { ctx.cleanup(); }
+});
+
+test('hp2 residue: two watchers due together share one partial scan (the lock waiter reuses it)', async () => {
+  const ctx = mk();
+  try {
+    const counter = path.join(ctx.base, 'scans.count');
+    const hold = path.join(ctx.base, 'hold.fifo');
+    const entered = path.join(ctx.base, 'entered');
+    assert.equal(spawnSync('mkfifo', [hold]).status, 0);
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    fs.writeFileSync(stub, `const fs = require('fs'); fs.appendFileSync(${JSON.stringify(counter)}, 'x'); fs.writeFileSync(${JSON.stringify(entered)}, '1'); const fd = fs.openSync(${JSON.stringify(hold)}, 'r'); fs.readSync(fd, Buffer.alloc(1), 0, 1, null); fs.closeSync(fd); process.stdout.write(JSON.stringify({ worktrees: [{ class: 'dirty' }], partial: true, needs_human: [] }));`);
+    const scans = () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0);
+    const mkPub = (key) => {
+      const runs = path.join(ctx.base, key);
+      fs.mkdirSync(runs, { recursive: true });
+      const writeAtomic = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(`${f}.tmp`, t); fs.renameSync(`${f}.tmp`, f); };
+      return createResiduePublisher({ runsDir: runs, key, repo: ctx.repo, writeAtomic, log: () => {}, now: () => ctx.now, sweep: stub, throttleS: 300, maxAgeS: 600 });
+    };
+    const a = mkPub('seat-a');
+    const b = mkPub('seat-b');
+    const pa = a.publish({ nowMs: 1_000_000 });
+    const waitUntil = (pred) => new Promise((resolve, reject) => {
+      const start = Date.now();
+      const tick = () => {
+        if (pred()) resolve();
+        else if (Date.now() - start > 10000) reject(new Error('timed out waiting'));
+        else setImmediate(tick);
+      };
+      tick();
+    });
+    await waitUntil(() => fs.existsSync(entered));
+    const lockPath = path.join(ctx.common, 'autopilot-residue-scan.json.lock');
+    const queued = path.join(ctx.base, 'flock-queued');
+    const realFlock = spawnSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).stdout.trim();
+    const flockBin = path.join(ctx.base, 'bin');
+    fs.mkdirSync(flockBin);
+    fs.writeFileSync(path.join(flockBin, 'flock'), `#!/bin/sh
+lock="$3"
+if [ "$lock" = ${JSON.stringify(lockPath)} ]; then
+  : > ${JSON.stringify(queued)}
+fi
+exec ${JSON.stringify(realFlock)} "$@"
+`);
+    fs.chmodSync(path.join(flockBin, 'flock'), 0o755);
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${flockBin}:${savedPath}`;
+    const pb = b.publish({ nowMs: 1_000_000 });
+    try {
+    await waitUntil(() => fs.existsSync(queued));
+    const wf = fs.openSync(hold, 'w');
+    fs.writeSync(wf, 'x');
+    fs.closeSync(wf);
+    assert.equal(await pa, true);
+    assert.equal(await pb, true);
+    assert.equal(scans(), 1, 'the waiter published the partial the lock holder just wrote');
+    const stored = JSON.parse(fs.readFileSync(path.join(ctx.common, 'autopilot-residue-scan-partial.json'), 'utf8'));
+    assert.equal(stored.report.partial, true);
+    } finally { process.env.PATH = savedPath; }
+  } finally { ctx.cleanup(); }
+});
+
+test('hp2 residue: after the lock drops, a newer cache file does not move this watcher\'s next scan time', async () => {
+  const ctx = mk();
+  try {
+    const counter = path.join(ctx.base, 'scans.count');
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [{ class: 'dirty' }], partial: true, needs_human: [] }));`);
+    const partialFile = path.join(ctx.common, 'autopilot-residue-scan-partial.json');
+    const lockPath = path.join(ctx.common, 'autopilot-residue-scan.json.lock');
+    const realFlock = spawnSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).stdout.trim();
+    const flockBin = path.join(ctx.base, 'bin');
+    fs.mkdirSync(flockBin);
+    const t0 = 1_000_000;
+    const servedAt = t0 - 200000; // older partial the lock child prints
+    const replacedAt = t0 - 10000; // newer, still <= nowMs, written only after the lock drops
+    const seed = path.join(ctx.base, 'seed-cache.js');
+    const rewrite = path.join(ctx.base, 'rewrite-cache.js');
+    fs.writeFileSync(seed, `const fs = require('fs'); fs.writeFileSync(process.argv[2], JSON.stringify({ schema: 'autopilot.residue-scan-cache/1', fingerprint: 'seed', scanned_at: ${servedAt}, report: { worktrees: [{ class: 'dirty' }], partial: true, needs_human: [] } }) + '\\n');`);
+    fs.writeFileSync(rewrite, `const fs = require('fs'); const p = process.argv[2]; const doc = JSON.parse(fs.readFileSync(p, 'utf8')); doc.scanned_at = ${replacedAt}; doc.report = { worktrees: [{ class: 'live' }], partial: true, needs_human: [] }; fs.writeFileSync(p, JSON.stringify(doc) + '\\n');`);
+    fs.writeFileSync(path.join(flockBin, 'flock'), `#!/bin/sh
+lock="$3"
+if [ "$lock" = ${JSON.stringify(lockPath)} ]; then
+  if [ ! -f ${JSON.stringify(partialFile)} ]; then node ${JSON.stringify(seed)} ${JSON.stringify(partialFile)}; fi
+  ${JSON.stringify(realFlock)} "$@"
+  rc=$?
+  if [ -f ${JSON.stringify(partialFile)} ]; then node ${JSON.stringify(rewrite)} ${JSON.stringify(partialFile)}; fi
+  exit $rc
+fi
+exec ${JSON.stringify(realFlock)} "$@"
+`);
+    fs.chmodSync(path.join(flockBin, 'flock'), 0o755);
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${flockBin}:${savedPath}`;
+    try {
+      const runs = path.join(ctx.base, 'seat-a');
+      fs.mkdirSync(runs, { recursive: true });
+      const writeAtomic = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(`${f}.tmp`, t); fs.renameSync(`${f}.tmp`, f); };
+      const a = createResiduePublisher({ runsDir: runs, key: 'seat-a', repo: ctx.repo, writeAtomic, log: () => {}, now: () => ctx.now, sweep: stub, throttleS: 300, maxAgeS: 600 });
+      assert.equal(await a.publish({ nowMs: t0 }), true);
+      assert.equal(JSON.parse(fs.readFileSync(a.file, 'utf8')).by_class.dirty, 1, 'published the older partial the lock child printed');
+      assert.equal(JSON.parse(fs.readFileSync(partialFile, 'utf8')).scanned_at, replacedAt, 'the file after unlock is the newer partial');
+      assert.equal(a.publish({ nowMs: servedAt + 300000 - 1 }), null);
+      const next = a.publish({ nowMs: servedAt + 300000 });
+      assert.ok(next, 'next scan follows the report this watcher received, not the file written after unlock');
+      await next;
+      // Red if publish() re-reads the cache after the lock drops: servedAt+300000 is still inside the replaced file's interval, so next is null. AssertionError: next scan follows the report this watcher received, not the file written after unlock
+    } finally { process.env.PATH = savedPath; }
+  } finally { ctx.cleanup(); }
+});
+
+test('hp2 residue: a bad partial file, a bad schema, and a future scanned_at each scan once with no error', async () => {
+  const ctx = mk();
+  try {
+    const counter = path.join(ctx.base, 'scans.count');
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [{ class: 'dirty' }], needs_human: [] }));`);
+    const partialFile = path.join(ctx.common, 'autopilot-residue-scan-partial.json');
+    const cacheFile = path.join(ctx.common, 'autopilot-residue-scan.json');
+    const scans = () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0);
+    const cases = [
+      '{not json',
+      JSON.stringify({ schema: 'nope', scanned_at: 1, report: { worktrees: [] } }),
+      JSON.stringify({ schema: 'autopilot.residue-scan-cache/1', fingerprint: 'x', scanned_at: 9_000_000, report: { worktrees: [{ class: 'clean-integrated' }] } }),
+      JSON.stringify({ schema: 'autopilot.residue-scan-cache/1', fingerprint: 12, scanned_at: 999_000, report: { worktrees: [{ class: 'clean-integrated' }] } }),
+    ];
+    let n = 0;
+    for (const body of cases) {
+      fs.rmSync(cacheFile, { force: true });
+      fs.rmSync(partialFile, { force: true });
+      fs.writeFileSync(partialFile, body);
+      const runs = path.join(ctx.base, `bad-${n}`);
+      fs.mkdirSync(runs, { recursive: true });
+      const { pub, logs } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo, throttleS: 300, runsDir: runs, key: `bad-${n}` });
+      assert.equal(await pub.publish({ nowMs: 1_000_000 }), true);
+      n += 1;
+      assert.equal(scans(), n);
+      assert.equal(JSON.parse(fs.readFileSync(pub.file, 'utf8')).by_class.dirty, 1);
+      assert.deepEqual(logs, []);
+    }
+  } finally { ctx.cleanup(); }
+});
+
+function watcherWithSweep(sweep) {
+  const residue = require('../src/status/residue');
+  const watchPath = require.resolve('../src/status/runs-watch');
+  const orig = residue.createResiduePublisher;
+  residue.createResiduePublisher = (opts) => orig({ ...opts, sweep });
+  delete require.cache[watchPath];
+  const { createWatcher } = require(watchPath);
+  residue.createResiduePublisher = orig;
+  return createWatcher;
+}
+
+test('hp2 residue: the watcher passes scan_interval_s (120 s scans at 121 s and not at 119 s)', async () => {
+  const seats = [];
+  try {
+    const scans = (counter) => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0);
+    const waitFor = async (counter, n) => {
+      const deadline = Date.now() + 10000;
+      while (scans(counter) < n && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+      assert.equal(scans(counter), n);
+    };
+    for (const label of ['seat-a', 'seat-b']) {
+      const ctx = mk();
+      seats.push(ctx);
+      fs.writeFileSync(path.join(ctx.env.HOME, '.autopilot', 'config.json'), JSON.stringify({ residue: { scan_interval_s: 120 } }));
+      assert.equal(loadResidueConfig({ env: ctx.env, home: ctx.env.HOME }).scan_interval_s, 120);
+      const counter = path.join(ctx.base, 'scans.count');
+      const stub = `${counter}.js`;
+      fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [], partial: true, needs_human: [] }));`);
+      const createWatcherSwept = watcherWithSweep(stub);
+      ctx.now = 0;
+      const w = createWatcherSwept({ key: ctx.scope.project_key, env: ctx.env, cwd: ctx.repo, collect: () => [], now: () => ctx.now, render: null });
+      ctx.tick(w);
+      await waitFor(counter, 1);
+      ctx.now = 119000;
+      ctx.tick(w);
+      await new Promise((r) => setTimeout(r, 400));
+      assert.equal(scans(counter), 1, `${label}: 119 s is still inside the 120 s interval`);
+      ctx.now = 121000;
+      ctx.tick(w);
+      await waitFor(counter, 2);
+      const fact = path.join(ctx.live, 'runs', `${ctx.scope.project_key}.residue.json`);
+      assert.ok(fs.existsSync(fact), `${label} publishes into its own live dir`);
+      ctx.fact = fact;
+      ctx.label = label;
+    }
+    assert.notEqual(path.resolve(seats[0].live), path.resolve(seats[1].live));
+    assert.notEqual(path.resolve(seats[0].fact), path.resolve(seats[1].fact));
+    // Red if runs-watch.js drops `throttleS: loadResidueConfig({ env }).scan_interval_s`: the publisher keeps the 300 s default, so the 121 s tick does not scan. AssertionError: Expected values to be strictly equal: 1 !== 2
+  } finally { for (const ctx of seats) ctx.cleanup(); }
+});
+
+test('hp2 residue: the lock waiter publishes a cache report larger than 1 MiB whole', async () => {
+  const ctx = mk();
+  try {
+    const rows = [];
+    let reportJson = '';
+    do {
+      rows.push({ class: 'dirty', path: `wt-${rows.length}-${'x'.repeat(180)}` });
+      reportJson = JSON.stringify({ worktrees: rows, partial: true, needs_human: [], tail: 'END-MARKER-hp2c' });
+    } while (Buffer.byteLength(reportJson) <= 1024 * 1024);
+    const counter = path.join(ctx.base, 'scans.count');
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [{ class: 'dirty', path: 'fallback' }], partial: true, needs_human: [] }));`);
+    const partialFile = path.join(ctx.common, 'autopilot-residue-scan-partial.json');
+    const lockPath = path.join(ctx.common, 'autopilot-residue-scan.json.lock');
+    const t0 = 1_000_000;
+    const big = { schema: 'autopilot.residue-scan-cache/1', fingerprint: 'big', scanned_at: t0 - 1000, report: JSON.parse(reportJson) };
+    const bigFile = path.join(ctx.base, 'big.json');
+    fs.writeFileSync(bigFile, JSON.stringify(big));
+    const seed = path.join(ctx.base, 'seed-big.js');
+    fs.writeFileSync(seed, `require('fs').copyFileSync(process.argv[2], process.argv[3]);`);
+    const realFlock = spawnSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).stdout.trim();
+    const flockBin = path.join(ctx.base, 'bin');
+    fs.mkdirSync(flockBin);
+    fs.writeFileSync(path.join(flockBin, 'flock'), `#!/bin/sh
+lock="$3"
+if [ "$lock" = ${JSON.stringify(lockPath)} ]; then
+  if [ ! -f ${JSON.stringify(partialFile)} ]; then node ${JSON.stringify(seed)} ${JSON.stringify(bigFile)} ${JSON.stringify(partialFile)}; fi
+  exec ${JSON.stringify(realFlock)} "$@"
+fi
+exec ${JSON.stringify(realFlock)} "$@"
+`);
+    fs.chmodSync(path.join(flockBin, 'flock'), 0o755);
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${flockBin}:${savedPath}`;
+    try {
+      const runs = path.join(ctx.base, 'seat-wait');
+      fs.mkdirSync(runs, { recursive: true });
+      const writeAtomic = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(`${f}.tmp`, t); fs.renameSync(`${f}.tmp`, f); };
+      const waiter = createResiduePublisher({ runsDir: runs, key: 'seat-wait', repo: ctx.repo, writeAtomic, log: () => {}, now: () => ctx.now, sweep: stub, throttleS: 300, maxAgeS: 600 });
+      assert.equal(await waiter.publish({ nowMs: t0 }), true);
+      const fact = JSON.parse(fs.readFileSync(waiter.file, 'utf8'));
+      assert.equal(fact.by_class.dirty, rows.length);
+      assert.equal(Buffer.byteLength(reportJson) > 1024 * 1024, true);
+      assert.equal(fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0, 0, 'the waiter published the cache and did not scan');
+      // Red if SCAN_LOCK_PROGRAM process.exit runs before stdout drains: the pipe cuts the report, adopt fails, and the fallback scan publishes one dirty row. AssertionError: Expected values to be strictly equal: <rows.length> !== 1
+    } finally { process.env.PATH = savedPath; }
+  } finally { ctx.cleanup(); }
+});
+
+test('hp2 residue: bad JSON from the lock child falls back to a local scan and still publishes', async () => {
+  const ctx = mk();
+  try {
+    const counter = path.join(ctx.base, 'scans.count');
+    const stub = path.join(ctx.base, 'sweep-stub.js');
+    fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [{ class: 'dirty' }], partial: true, needs_human: [] }));`);
+    const lockPath = path.join(ctx.common, 'autopilot-residue-scan.json.lock');
+    const realFlock = spawnSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).stdout.trim();
+    const flockBin = path.join(ctx.base, 'bin');
+    fs.mkdirSync(flockBin);
+    fs.writeFileSync(path.join(flockBin, 'flock'), `#!/bin/sh
+lock="$3"
+if [ "$lock" = ${JSON.stringify(lockPath)} ]; then
+  printf '%s' '{not-json'
+  exit 0
+fi
+exec ${JSON.stringify(realFlock)} "$@"
+`);
+    fs.chmodSync(path.join(flockBin, 'flock'), 0o755);
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${flockBin}:${savedPath}`;
+    try {
+      const { pub } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo, throttleS: 300 });
+      assert.equal(await pub.publish({ nowMs: 1_000_000 }), true);
+      assert.equal(fs.readFileSync(counter, 'utf8').length, 1, 'bad lock JSON fell back to one local scan');
+      assert.equal(JSON.parse(fs.readFileSync(pub.file, 'utf8')).by_class.dirty, 1);
+      // Red if adoptLocked returns false on a JSON parse error: publish stops and the local scan never runs. AssertionError: Expected values to be strictly equal: false !== true
+    } finally { process.env.PATH = savedPath; }
   } finally { ctx.cleanup(); }
 });
 

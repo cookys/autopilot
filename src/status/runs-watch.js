@@ -57,6 +57,7 @@ const { createQcPublisher } = require('./qc-fact');
 const { createLoadSourcePublisher, isolatedEnv } = require('./load-source');
 const { createReviewPublisher } = require('./review-input');
 const { createResiduePublisher } = require('./residue');
+const { loadResidueConfig } = require('../../scripts/lib/residue-config.js');
 const { cleanGitEnv } = require('./git-env');
 const { taskArtifactPath } = require('./task-runtime');
 const { createStageWalkPublisher } = require('./stage-walk');
@@ -548,7 +549,7 @@ function createWatcher({
   const qcFact = createQcPublisher({ ...sidecarArgs, repo: cwd }); // stage-graph P7c: <project_key>.qc.json
   const loadSourceSidecar = createLoadSourcePublisher({ live, env, sessionId, repoDir: path.resolve(__dirname, '..', '..'), writeAtomic, log: (m) => log(m) }); // P7b: <live>/load-source.json; sessionId = declared-seat-profile trust (01M8V347W)
   const reviewSidecar = createReviewPublisher({ runsDir, key, live, env, getIdentity: () => identity, writeAtomic, log: (m) => log(m) }); // P7d: <project_key>.review.json
-  const residueSidecar = createResiduePublisher({ runsDir, key, repo: () => repoDir(), writeAtomic, log: (m) => log(m), now }); // P7 D3: <project_key>.residue.json (async scan, 60 s throttle)
+  const residueSidecar = createResiduePublisher({ runsDir, key, repo: () => repoDir(), writeAtomic, log: (m) => log(m), now, throttleS: loadResidueConfig({ env }).scan_interval_s }); // P7 D3: <project_key>.residue.json (async scan, residue.scan_interval_s)
   const spendHistory = createSpendHistoryPublisher({ live, writeAtomic, log: (m) => log(m) }); // follow-up C: <live>/runs/spend-history.json (host-wide, one sample per 15 min, 48 h)
   const stageWalkSidecar = createStageWalkPublisher({ live, writeAtomic, log: (m) => log(m) }); // P7 D4: <live>/stage/<sid>.json
   const state = {

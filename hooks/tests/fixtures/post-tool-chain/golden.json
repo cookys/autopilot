@@ -1,5 +1,5 @@
 {
- "source_ref": "1b4923736",
+ "source_ref": "1b4923736 minus log-error (task 01MAKQK7M6B8X0KF897WM3HM6Q, 2026-12-25)",
  "source_sha": "1b492373636ab2ce9396db0c81a5c0b4cc887eb6",
  "fixtures": {
   "quiet-bash-success": {
@@ -20,12 +20,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -107,12 +101,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -141,12 +129,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -185,12 +167,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L2]\\n\\nThird consecutive Bash failure. MANDATORY investigation steps:\\n1. Read the error message word by word — 90% of answers are in the error text\\n2. Search (WebSearch / Grep) for the core problem\\n3. Read the original context around the failure (50 lines up/down)\\n4. List 3 fundamentally different hypotheses\\n5. Reverse your main assumption — what if the problem is NOT where you think it is?\"}}\n",
@@ -219,12 +195,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -263,12 +233,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L4]\\n\\nFive or more consecutive Bash failures. You MUST produce a structured failure report NOW:\\n\\n1. **Verified facts** — what do you KNOW with evidence?\\n2. **Excluded possibilities** — what have you ruled out, with evidence for each?\\n3. **Narrowed problem scope** — where exactly is the problem?\\n4. **Recommended next steps** — what should be tried next?\\n5. **Approaches tried** — list each approach and why it failed\\n\\nIf you are genuinely stuck after exhausting all approaches, this report IS the deliverable. A well-documented dead end is more valuable than continued spinning.\"}}\n",
@@ -297,12 +261,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -388,12 +346,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -422,12 +374,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -466,12 +412,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -500,12 +440,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -591,12 +525,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -625,12 +553,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -716,12 +638,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -791,12 +707,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -825,12 +735,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -917,12 +821,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -1022,12 +920,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -1114,12 +1006,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -1189,12 +1075,6 @@
        "stderr": "audit-log: live-state hosting fail-open: Unexpected token 'o', \"not json {\" is not valid JSON\n"
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -1259,12 +1139,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -1339,12 +1213,6 @@
        "stderr": "audit-log: live-state hosting fail-open: Expected property name or '}' in JSON at position 1 (line 1 column 2)\n"
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -1414,12 +1282,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -1465,10 +1327,6 @@
      "mode": "644",
      "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] cat big\n"
     },
-    "home/.claude/error-log.md": {
-     "mode": "644",
-     "content": "### 2026-01-01T00:00:00.000Z\n**Tool:** Bash\n**Input:** `{\"command\":\"cat big\"}`\n```\nerror ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: error ENOENT fatal: ...\n```\n**Solution:** (fill in after fix)\n\n---\n"
-    },
     "run/": {
      "mode": "755"
     },
@@ -1499,12 +1357,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -1574,12 +1426,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -1657,12 +1503,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -1716,7 +1556,7 @@
     }
    }
   },
-  "log-error-keyword-read": {
+  "error-keyword-read": {
    "steps": [
     {
      "per": [
@@ -1734,12 +1574,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -1773,12 +1607,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -1818,13 +1646,6 @@
      "mode": "600",
      "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Edit\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Edit /y\",\n  \"tool_count_session\": 2,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
     },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/error-log.md": {
-     "mode": "644",
-     "content": "### 2026-01-01T00:00:00.000Z\n**Tool:** Read\n**Input:** `{\"file_path\":\"/x\"}`\n```\npermission denied while reading\n```\n**Solution:** (fill in after fix)\n\n---\n### 2026-01-01T00:00:00.000Z\n**Tool:** Edit\n**Input:** `{\"file_path\":\"/y\"}`\n```\nx\n```\n**Solution:** (fill in after fix)\n\n---\n"
-    },
     "run/": {
      "mode": "755"
     },
@@ -1855,12 +1676,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -1931,12 +1746,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -1965,12 +1774,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -2053,12 +1856,6 @@
        "stderr": "audit-log error: EEXIST: file already exists, mkdir '/tmp/ptc-fixed-sandbox/home/.claude'\n"
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": "log-error error: EEXIST: file already exists, mkdir '/tmp/ptc-fixed-sandbox/home/.claude'\n"
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -2068,7 +1865,7 @@
      "agg": {
       "code": 0,
       "stdout": "",
-      "stderr": "audit-log error: EEXIST: file already exists, mkdir '/tmp/ptc-fixed-sandbox/home/.claude'\nlog-error error: EEXIST: file already exists, mkdir '/tmp/ptc-fixed-sandbox/home/.claude'\n"
+      "stderr": "audit-log error: EEXIST: file already exists, mkdir '/tmp/ptc-fixed-sandbox/home/.claude'\n"
      }
     }
    ],
@@ -2132,12 +1929,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -2166,12 +1957,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -2222,10 +2007,6 @@
      "mode": "644",
      "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo from-transcript\n[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo from-transcript\n"
     },
-    "home/.claude/error-log.md": {
-     "mode": "644",
-     "content": "### 2026-01-01T00:00:00.000Z\n**Tool:** Bash\n**Input:** `{\"command\":\"echo from-transcript\"}`\n```\nerror: failed\n```\n**Solution:** (fill in after fix)\n\n---\n### 2026-01-01T00:00:00.000Z\n**Tool:** Bash\n**Input:** `{\"command\":\"echo from-transcript\"}`\n```\nerror: failed\n```\n**Solution:** (fill in after fix)\n\n---\n"
-    },
     "home/.claude/projects/": {
      "mode": "755"
     },
@@ -2271,12 +2052,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -2305,12 +2080,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -2396,12 +2165,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -2463,12 +2226,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -2510,10 +2267,6 @@
      "mode": "644",
      "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo \"2026-01-01T00:00:00.123Z build-host-1 f.4242.tmp\"\n"
     },
-    "home/.claude/error-log.md": {
-     "mode": "644",
-     "content": "### 2026-01-01T00:00:00.000Z\n**Tool:** Bash\n**Input:** `{\"command\":\"echo \\\"2026-01-01T00:00:00.123Z build-host-1 f.4242.tmp\\\"\"}`\n```\nerror: at 2026-02-02T02:02:02.222Z on build-host-1\n```\n**Solution:** (fill in after fix)\n\n---\n"
-    },
     "run/": {
      "mode": "755"
     },
@@ -2544,12 +2297,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -2588,13 +2335,6 @@
     "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
      "mode": "600",
      "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Read\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Read /x\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/error-log.md": {
-     "mode": "644",
-     "content": "### 2026-01-01T00:00:00.000Z\n**Tool:** Read\n**Input:** `{\"file_path\":\"/x\"}`\n```\nerror: first\n### 2026-03-03T03:03:03.333Z\n**Tool:** not-a-heading\nlast\n```\n**Solution:** (fill in after fix)\n\n---\n"
     },
     "run/": {
      "mode": "755"
@@ -2631,12 +2371,6 @@
        "stderr": ""
       },
       {
-       "hook": "log-error",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "failure-escalation",
        "code": 0,
        "stdout": "",
@@ -2671,13 +2405,6 @@
      "mode": "600",
      "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Read\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Read /x\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
     },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/error-log.md": {
-     "mode": "644",
-     "content": "### 2026-01-01T00:00:00.000Z\n**Tool:** Read\n**Input:** `{\"file_path\":\"/x\"}`\n```\nerror: before\n```\n**Solution:** (fill in after fix)\n\n---\n### 2026-03-03T03:03:03.333Z\n**Tool:** fake\n**Input:** `{}`\n```\nafter\n```\n**Solution:** (fill in after fix)\n\n---\n"
-    },
     "run/": {
      "mode": "755"
     },
@@ -2708,12 +2435,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -2764,10 +2485,6 @@
      "mode": "644",
      "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo \"<ROOT> <LIVE> <CWDSHA1> <CWDSHA12> <TS> <HOST> /tmp/ptc-fixed-sandbox/home /dev/shm/ptc-fixed-live\"\n"
     },
-    "home/.claude/error-log.md": {
-     "mode": "644",
-     "content": "### 2026-01-01T00:00:00.000Z\n**Tool:** Bash\n**Input:** `{\"command\":\"echo \\\"<ROOT> <LIVE> <CWDSHA1> <CWDSHA12> <TS> <HOST> /tmp/ptc-fixed-sandbox/home /dev/shm/ptc-fixed-live\\\"\"}`\n```\nerror: <ROOT>/x <CWDSHA12> /tmp/ptc-fixed-sandbox/cwd <LIVE>\n```\n**Solution:** (fill in after fix)\n\n---\n"
-    },
     "run/": {
      "mode": "755"
     },
@@ -2798,12 +2515,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""
@@ -2843,13 +2554,6 @@
      "mode": "600",
      "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Read\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Read /x\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
     },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/error-log.md": {
-     "mode": "644",
-     "content": "### 2026-01-01T00:00:00.000Z\n**Tool:** Read\n**Input:** `{\"file_path\":\"/x\"}`\n```\nerror: bad � byte\n```\n**Solution:** (fill in after fix)\n\n---\n"
-    },
     "run/": {
      "mode": "755"
     },
@@ -2880,12 +2584,6 @@
       },
       {
        "hook": "audit-log",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
-       "hook": "log-error",
        "code": 0,
        "stdout": "",
        "stderr": ""

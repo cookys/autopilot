@@ -413,20 +413,38 @@ test('CLI: unknown member names fail open (exit 0, one stderr line) and run noth
   assert.strictEqual(r.stdout, '');
 });
 
-// An unknown name is skipped; a known neighbour still runs. All-unknown does not fall back to the default set.
+// A tombstoned name (log-error, removed 2026-12-25) is dropped silently; an unknown name is warned about and
+// skipped; a known neighbour still runs. All-unknown does not fall back to the default set.
 test('CLI: one unknown sequential name is skipped and the known member still runs', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-skip-seq-'));
   const payload = JSON.stringify({
     hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: home,
-    tool_response: 'fatal error from the tool', is_error: true,
+    tool_input: { command: 'echo boom' }, tool_response: 'fatal error from the tool', is_error: true,
   });
-  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), 'rm-rf', 'log-error'], {
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), 'rm-rf', 'audit-log'], {
     input: payload, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home },
   });
   try {
     assert.strictEqual(r.status, 0);
     assert.match(r.stderr, /unknown member\(s\): rm-rf/);
-    assert.ok(fs.existsSync(path.join(home, '.claude', 'error-log.md')), 'log-error still wrote the error log');
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'bash-commands.log')), 'audit-log still wrote its log');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('CLI: the tombstoned log-error name is accepted without an unknown-member line and runs nothing', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-tombstone-seq-'));
+  const payload = JSON.stringify({
+    hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: home,
+    tool_input: { command: 'echo boom' }, tool_response: 'fatal error from the tool', is_error: true,
+  });
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), 'audit-log', 'log-error'], {
+    input: payload, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
+  try {
+    assert.strictEqual(r.status, 0);
+    assert.doesNotMatch(r.stderr, /unknown member/);
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'bash-commands.log')), 'audit-log still wrote its log');
+    assert.equal(fs.existsSync(path.join(home, '.claude', 'error-log.md')), false, 'log-error writes no error log');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -434,15 +452,15 @@ test('CLI: one unknown --parallel name is skipped and the known member still run
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-skip-par-'));
   const payload = JSON.stringify({
     hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: home,
-    tool_response: 'fatal error from the tool', is_error: true,
+    tool_input: { command: 'echo boom' }, tool_response: 'fatal error from the tool', is_error: true,
   });
-  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'not-a-member', 'log-error'], {
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'not-a-member', 'audit-log'], {
     input: payload, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home },
   });
   try {
     assert.strictEqual(r.status, 0);
     assert.match(r.stderr, /unknown member\(s\): not-a-member/);
-    assert.ok(fs.existsSync(path.join(home, '.claude', 'error-log.md')), 'log-error still wrote the error log');
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'bash-commands.log')), 'audit-log still wrote its log');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -450,7 +468,7 @@ test('CLI: --parallel names that are all unknown run nothing and do not fall bac
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-skip-none-'));
   const payload = JSON.stringify({
     hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: home,
-    tool_response: 'fatal error from the tool', is_error: true,
+    tool_input: { command: 'echo boom' }, tool_response: 'fatal error from the tool', is_error: true,
   });
   const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'rm-rf', 'also-gone'], {
     input: payload, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home },
@@ -485,7 +503,7 @@ test('hooks.json registers one parallel chain for every PARALLEL_MEMBERS hook', 
   // negative controls: dropping a member, or registering one directly as well, is detected
   assert.ok(!wiringOk(members.slice(1), hooksJson));
   const dup = JSON.parse(JSON.stringify(hooksJson));
-  dup.hooks.PostToolUse[0].hooks.push({ type: 'command', command: 'node ${CLAUDE_PLUGIN_ROOT}/hooks/log-error.js' });
+  dup.hooks.PostToolUse[0].hooks.push({ type: 'command', command: 'node ${CLAUDE_PLUGIN_ROOT}/hooks/audit-log.js' });
   assert.ok(!wiringOk(members, dup));
 });
 
@@ -507,7 +525,7 @@ function parEnv(extra = {}) {
 }
 // The old configuration: one process per registration whose matcher hits the tool (three observers shared one).
 const hit = (stem, tool) => new RegExp(`^(?:${PARALLEL_SPEC[stem].matcher})$`).test(tool);
-const OBSERVERS = ['intent-capture', 'audit-log', 'log-error'];
+const OBSERVERS = ['intent-capture', 'audit-log'];
 function runOld(dir, members, input, env, killMs = 20000) {
   const tool = JSON.parse(input).tool_name;
   const units = [];
@@ -564,6 +582,35 @@ test('parallel: real hooks, old per-hook registrations and the chain give the sa
     sawUpdate = sawUpdate || chainEffects(b).updated.length > 0;
   });
   assert.ok(sawContext && sawUpdate, `the corpus exercises context (${sawContext}) and output rewrite (${sawUpdate})`);
+});
+
+// Tombstone contract (log-error removed 2026-12-25): a seat that has not reloaded still passes the OLD registration
+// argv, log-error included. The chain must take the same bytes and exit code as the new list, redact as before,
+// keep every other member running and write no error log. Negative control: without the tombstone acceptance in
+// post-tool-chain.js (isKnown), the "unknown member(s)" line comes back and this test goes red.
+test('parallel: the old registration argv (with log-error) gives the same bytes, redaction and exit as the new list', () => {
+  const payload = (i) => JSON.stringify({
+    session_id: 'ptc-tombstone', hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: `t${i}`,
+    tool_input: { command: 'false' }, cwd: '/',
+    tool_response: { stdout: `contact someone${'@'}fixture.test`, stderr: 'boom', exit_code: 1, interrupted: false },
+    exit_code: 1,
+  });
+  const OLD_LIST = ['intent-capture', 'audit-log', 'log-error', 'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact', 'suggest-compact', 'pm-output-cap'];
+  const oldEnv = parEnv(); const newEnv = parEnv();
+  const withTomb = runNew(OLD_LIST, payload(1), oldEnv.env);
+  const withoutTomb = runNew(OLD_LIST.filter((s) => s !== 'log-error'), payload(1), newEnv.env);
+  assert.strictEqual(withTomb.status, withoutTomb.status, `exit: ${withTomb.stderr}`);
+  assert.strictEqual(withTomb.stdout.toString(), withoutTomb.stdout.toString(), 'stdout bytes');
+  assert.doesNotMatch(withTomb.stderr, /unknown member/);
+  // secret-output-redact still ran: the email came back masked as an updatedToolOutput, not verbatim
+  const out = JSON.parse(withTomb.stdout);
+  const updated = out.hookSpecificOutput && out.hookSpecificOutput.updatedToolOutput;
+  const text = typeof updated === 'string' ? updated : JSON.stringify(updated);
+  assert.ok(updated && /PII:email|masked|REDACTED/.test(text) && !text.includes('someone@fixture.test'), `redaction: ${text}`);
+  const home = oldEnv.env.HOME;
+  assert.equal(fs.existsSync(path.join(home, '.claude', 'error-log.md')), false, 'no error log is written');
+  // the other members still ran in the same process: audit-log's state file exists
+  assert.ok(fs.existsSync(path.join(home, '.claude', 'bash-commands.log')), 'audit-log still wrote its log');
 });
 
 const ctxScript = (text) => `process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:${JSON.stringify(text)}}}));`;

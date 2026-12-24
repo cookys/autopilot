@@ -13,8 +13,12 @@
 'use strict';
 
 const {
-  MEMBERS, PARALLEL_MEMBERS, PRE_MEMBERS, runChain, runParallel, readStdin, writeAll, openProgress
+  MEMBERS, PARALLEL_MEMBERS, PRE_MEMBERS, TOMBSTONED_MEMBERS, runChain, runParallel, readStdin, writeAll, openProgress
 } = require('./post-tool-chain-lib.js');
+
+// A removed member's stem (TOMBSTONED_MEMBERS) still arrives from a seat that has not reloaded. It counts as known
+// (no "unknown member" line) and is dropped from the run list; its file is a tombstone that would exit 0 anyway.
+const isKnown = (known, stem) => known.includes(stem) || TOMBSTONED_MEMBERS.includes(stem);
 
 // `--progress-fd=<n>` comes from fleet-hook-run.sh, which reads the lines when this process did not finish.
 const { argv, note } = openProgress(process.argv.slice(2));
@@ -22,7 +26,7 @@ if (argv[0] === '--parallel' || argv[0] === '--pre') {
   const event = argv[0] === '--pre' ? 'PreToolUse' : 'PostToolUse';
   const known = event === 'PreToolUse' ? PRE_MEMBERS : PARALLEL_MEMBERS;
   const given = argv.slice(1);
-  const bad = given.filter((s) => !known.includes(s));
+  const bad = given.filter((s) => !isKnown(known, s));
   if (bad.length > 0) {
     process.stderr.write(`post-tool-chain: unknown member(s): ${bad.join(', ')}\n`);
   }
@@ -43,7 +47,7 @@ if (argv[0] === '--parallel' || argv[0] === '--pre') {
       process.exit(event === 'PreToolUse' && code === 1 ? CHAIN_DONE_1_RC : code);
     });
 } else {
-  const bad = argv.filter((s) => !MEMBERS.includes(s));
+  const bad = argv.filter((s) => !isKnown(MEMBERS, s));
   if (bad.length > 0) {
     process.stderr.write(`post-tool-chain: unknown member(s): ${bad.join(', ')}\n`);
   }

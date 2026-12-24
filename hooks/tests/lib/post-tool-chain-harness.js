@@ -349,7 +349,7 @@ const FIXTURES = [
   { name: 'ask-user-question-live-state', steps: [post('AskUserQuestion', { questions: [{ question: 'q?' }] })] },
   { name: 'attention-pending-resolved-by-posttool', setup: (sb) => seedAttention(sb, 'AskUserQuestion', { questions: [{ question: 'q?' }] }), steps: [post('AskUserQuestion', { questions: [{ question: 'q?' }] }, { cwd: '/x' })] },
   { name: 'bash-secret-redaction-multiline', steps: [bashOk('echo "token=<redacted-secret>"\nsecond line')] },
-  { name: 'log-error-keyword-read', steps: [post('Read', { file_path: '/x' }, { tool_response: 'permission denied while reading' }), post('Edit', { file_path: '/y' }, { is_error: true, tool_response: 'x' })] },
+  { name: 'error-keyword-read', steps: [post('Read', { file_path: '/x' }, { tool_response: 'permission denied while reading' }), post('Edit', { file_path: '/y' }, { is_error: true, tool_response: 'x' })] },
   { name: 'intent-disable-flag-active', setup: (sb) => { const d = path.join(sb.home, '.autopilot'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'intent-capture.disabled'), JSON.stringify({ disabled_at: '2026-01-01T00:00:00.000Z', reason: 'x', plugin_version: 'unknown' })); }, steps: [bashOk('echo hi')] },
   { name: 'intent-breaker-trips', setup: (sb) => { const d = path.join(sb.home, '.autopilot'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, '.intent-capture-failures'), '9'); fs.writeFileSync(path.join(d, 'intent'), 'not a dir'); }, steps: [bashOk('echo hi'), bashOk('echo again')] },
   { name: 'home-dot-claude-is-a-file', setup: (sb) => { fs.writeFileSync(path.join(sb.home, '.claude'), 'file'); }, steps: [post('Bash', { command: 'echo err' }, { exit_code: 0, tool_response: 'error: nope' })] },
@@ -672,12 +672,16 @@ const yieldToSignals = () => new Promise((res) => setImmediate(res));
 async function main() {
   const origDir = useOrig ? buildOrigTree() : null;
   if (mode === 'gen-golden') {
-    if (!origDir) { console.error('gen-golden needs the pinned sha in this clone'); process.exit(2); }
-    const golden = { source_ref: ORIG_REF, source_sha: spawnSync('git', ['-C', REPO, 'rev-parse', ORIG_REF], { encoding: 'utf8' }).stdout.trim(), fixtures: {} };
-    for (const fx of FIXTURES) { await yieldToSignals(); golden.fixtures[fx.name] = toGolden(runFixture(fx, 'orig', origDir)); }
+    // Golden bytes come from the ORIG arm (code outside the tree under test). When the pinned sha is absent
+    // (re-rooted history), fall back to the cur arm — the observers of THIS tree as separate processes — and
+    // label the source, so a deliberate behaviour change can still regenerate the golden with this one tool.
+    const genArm = origDir ? 'orig' : 'cur';
+    const sourceRef = origDir ? ORIG_REF : `cur (pinned sha ${ORIG_REF} absent)`;
+    const golden = { source_ref: sourceRef, source_sha: spawnSync('git', ['-C', REPO, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), fixtures: {} };
+    for (const fx of FIXTURES) { await yieldToSignals(); golden.fixtures[fx.name] = toGolden(runFixture(fx, genArm, origDir)); }
     fs.mkdirSync(path.dirname(GOLDEN), { recursive: true });
     fs.writeFileSync(GOLDEN, JSON.stringify(golden, null, 1) + '\n');
-    console.log(`golden written: ${GOLDEN} (${FIXTURES.length} fixtures, source ${golden.source_sha})`);
+    console.log(`golden written: ${GOLDEN} (${FIXTURES.length} fixtures, source ${genArm} @ ${golden.source_sha})`);
     return;
   }
   if (mode === 'serial-orig-vs-cur') {

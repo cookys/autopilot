@@ -42,7 +42,6 @@
     "hooks/lease-progress-emit.js",
     "hooks/lease-reclaim-guard.js",
     "hooks/live-session-lib.js",
-    "hooks/log-error.js",
     "hooks/merge-task-status-lib.js",
     "hooks/native-msg-flush.js",
     "hooks/native-msg-record.js",

@@ -48,7 +48,7 @@ mk_chain_dir() {
   mkdir -p "$d"
   cp "$HOOKS_DIR/post-tool-chain.js" "$HOOKS_DIR/post-tool-chain-lib.js" "$d/"
   ln -sfn "$HOOKS_DIR/_shared" "$d/_shared"   # the lib requires ./_shared/hook-output.js (BL-0304)
-  for s in intent-capture reload-watch audit-log log-error failure-escalation; do
+  for s in intent-capture reload-watch audit-log failure-escalation; do
     ln -sf "$HOOKS_DIR/$s.js" "$d/$s.js"
   done
 }
@@ -89,10 +89,10 @@ neg() { # <label> <sed command> <fixture the mutation must break>
 }
 neg exit-code 's/if (r.code > status) status = r.code;/status = 1;/' quiet-bash-success
 neg stdout-byte 's/  if (held.length === 1) emitOut(held\[0\].out);/  if (held.length === 1) emitOut(held[0].out.subarray(0, held[0].out.length - 1));/' bash-fail-escalation-ladder
-neg aggregate-order "s/const MEMBERS = \['intent-capture', 'reload-watch', 'audit-log', 'log-error', 'failure-escalation'\];/const MEMBERS = ['intent-capture', 'failure-escalation', 'audit-log', 'log-error', 'reload-watch'];/" reload-and-failure-both-emit
+neg aggregate-order "s/const MEMBERS = \['intent-capture', 'reload-watch', 'audit-log', 'failure-escalation'\];/const MEMBERS = ['intent-capture', 'failure-escalation', 'audit-log', 'reload-watch'];/" reload-and-failure-both-emit
 neg member-order-sorted "s/for (const stem of members) {/for (const stem of members.slice().sort()) {/" reload-and-failure-both-emit
 neg no-context-merge 's/    if (events.length === 1) {/    if (false) {/' reload-and-failure-both-emit
-neg drop-state-write "s/for (const stem of members) {/for (const stem of members.filter((m) => m !== 'log-error')) {/" log-error-keyword-read
+neg drop-state-write "s/for (const stem of members) {/for (const stem of members.filter((m) => m !== 'audit-log')) {/" quiet-bash-success
 
 # --- negative controls: pollution, exit status, order (unit tests red on a broken lib) and the umask pin ---
 # (the unit-test controls are below, after unit_neg is defined)
@@ -134,14 +134,7 @@ norm_neg() { # <label> <member> <sed command> <fixture name that must go red>
   assert_contains "$H_OUT" "$4" "negative control '$1': the '$4' fixture goes red"
 }
 norm_neg literal-timestamp-in-command audit-log "s#redacted.replace(#redacted.replace(/00:00:00.123Z/g, '00:00:00.999Z').replace(#" literal-timestamp-hostname-pid-in-user-text
-norm_neg heading-shaped-line-in-error-text log-error "s#^\( *\)truncError,\$#\1truncError.replace(/03:03:03.333Z/, '03:03:03.999Z'),#" user-error-text-with-heading-shaped-line
-
-norm_neg corrupted-error-block-empty-tool log-error 's#\*\*Tool:\*\* ${toolName}#**Tool:** #' user-error-text-with-heading-shaped-line
-norm_neg embedded-terminator-user-date-changed log-error 's#^\( *\)truncError,$#\1truncError.replace(/03:03:03.333Z/, "03:03:03.999Z"),#' user-error-text-embeds-terminator-and-heading
-norm_neg one-byte-of-user-error-text log-error 's#^\( *\)truncError,$#\1truncError.replace(/before/, "befora"),#' user-error-text-embeds-terminator-and-heading
-
-# EF BF BD (U+FFFD) turned into FF in the written log: UTF-8 decoding used to make them look the same
-norm_neg invalid-utf8-byte-in-state-file log-error 's#fs.appendFileSync(logPath, entry);#fs.appendFileSync(logPath, Buffer.from(Buffer.from(entry).toString("latin1").replace(/\\xef\\xbf\\xbd/g, "\\xff"), "latin1"));#' lone-surrogate-escape-in-error-text
+# (log-error's own normalization controls went with the hook on 2026-12-25: its written error-log.md no longer exists.)
 
 # --- negative control: without the freeze module the arms disagree on clock / hostname (the freeze really is what makes them equal) ---
 run_harness --no-freeze --only quiet-bash-success --no-orig

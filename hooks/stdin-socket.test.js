@@ -61,13 +61,13 @@ test('design-quality flags a stock design from a socket payload', () => {
   assert.match(r.stderr, /Inter font/);
 });
 
-test('log-error logs a failing tool result from a socket payload', () => {
+test('log-error tombstone drains a socket payload and writes no error log', () => {
   const { home, r } = run('log-error.js',
     { tool_name: 'Bash', tool_input: { command: 'x' }, tool_response: 'fatal: boom' }, {});
   assert.strictEqual(r.status, 0);
-  const f = path.join(home, '.claude', 'error-log.md');
-  assert.ok(fs.existsSync(f), 'error-log.md missing');
-  assert.match(fs.readFileSync(f, 'utf8'), /fatal: boom/);
+  assert.strictEqual(r.stdout, '');
+  assert.strictEqual(r.stderr, '');
+  assert.equal(fs.existsSync(path.join(home, '.claude', 'error-log.md')), false, 'error-log.md must not be written');
 });
 
 test('intent-capture records tool_name from a socket payload', () => {

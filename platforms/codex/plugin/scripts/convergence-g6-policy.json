@@ -151,10 +151,6 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "log-error": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "native-msg-flush": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"

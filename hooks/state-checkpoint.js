@@ -12,7 +12,7 @@
  * - Per-block thinking truncation (preserves reasoning shape, prevents bloat)
  * - Visible failure diagnostic INTO checkpoint file + stderr emit
  * - Diagnostic log at ~/.autopilot/.state-checkpoint.log (JSONL, rotate 1MB)
- * - Fail-open: exit 0 even on errors (matches large-file-warner / log-error
+ * - Fail-open: exit 0 even on errors (matches large-file-warner
  *   / reload-watch convention)
  * - chmod 600 on all output files
  *
